@@ -89,7 +89,7 @@ fn process_id_native() isize {
 }
 
 fn exit_native(code: i32) {
-  os.exit_process(#cast(u8, code & 255))
+  os.exit_process(code & 255)
 }
 
 fn current_directory_native(destination: []u8) []u8!io.IoErr {

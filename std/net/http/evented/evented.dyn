@@ -1388,7 +1388,7 @@ fn worker_main(worker: *Worker) isize {
       // QUIC timers (acknowledgements, loss recovery) run in this loop.
       timeout = #cast(i32, worker.quic_timer)
     }
-    waited := event.wait(worker.scratch, &worker.queue, #cast(i64, timeout) * clock.Millisecond) catch err {
+    waited := event.wait(worker.scratch, &worker.queue, timeout * clock.Millisecond) catch err {
       worker.stop_failed = true
       worker.stop_error = err
       break

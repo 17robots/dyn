@@ -109,7 +109,7 @@ pub fn csrf_ok(session: *const Session, presented: []const u8) bool {
 }
 
 fn hex_nibble(c: u8) usize {
-  if c >= '0' && c <= '9' { return #cast(usize, c - '0') }
+  if c >= '0' && c <= '9' { return c - '0' }
   if c >= 'a' && c <= 'f' { return #cast(usize, c - 'a') + 10 }
   if c >= 'A' && c <= 'F' { return #cast(usize, c - 'A') + 10 }
   return #cast(usize, c) & 15

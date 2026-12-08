@@ -362,18 +362,9 @@ static void error_value_types(Sema *sema, DynAstProgram *a, DynSpan span, DynExp
   DynSpan written = expr_full_span(a, value, 0);
   /* The text as the program wrote it: a module's source is rewritten with
      mangled names, so read the span back from the original. */
-  const char *text = s->text + written.start_byte;
-  int length = (int)(written.end_byte - written.start_byte);
-  if (length > 0) {
-    const char *path, *first_text, *last_text;
-    size_t first_length, first, last_length, last;
-    dyn_source_position(s, written.start_byte, &path, &first_text, &first_length, &first);
-    dyn_source_position(s, written.end_byte - 1, &path, &last_text, &last_length, &last);
-    if (first_text == last_text && last >= first && last < last_length) {
-      text = first_text + first;
-      length = (int)(last - first + 1);
-    }
-  }
+  size_t written_length;
+  const char *text = dyn_source_written(s, written.start_byte, written.end_byte, &written_length);
+  int length = (int)written_length;
   bool shown = length > 0 && length <= 48 && !memchr(text, '\n', (size_t)length);
   DynExprKind kind = a->expressions[value].kind;
   bool literal = kind == DYN_EXPR_INT || kind == DYN_EXPR_FLOAT || kind == DYN_EXPR_CHAR;
@@ -1262,11 +1253,13 @@ static void vet_cast_report(const DynSource *s, DynSpan span, DynSpan inner, boo
   DynVetCasts *casts = s->context.vet_casts;
   if (!casts) {
     if (redundant) {
-      if (inner.end_byte > inner.start_byte && inner.end_byte <= s->length &&
-          inner.end_byte - inner.start_byte < 128) {
+      size_t len = 0;
+      const char *written = inner.end_byte > inner.start_byte && inner.end_byte <= s->length
+                                ? dyn_source_written(s, inner.start_byte, inner.end_byte, &len)
+                                : NULL;
+      if (written && len < 128) {
         char buf[128];
-        size_t len = inner.end_byte - inner.start_byte;
-        memcpy(buf, s->text + inner.start_byte, len);
+        memcpy(buf, written, len);
         buf[len] = '\0';
         dyn_diagnostic_fix(s, span.start_byte, span.start_byte, span.end_byte, buf, true);
       }
@@ -2922,11 +2915,17 @@ static void vet_operand_cast(Sema *sema, DynAstProgram *a, const DynSource *s, D
   /* Beside a literal cast, only an operand that keeps its own type makes the
      cast redundant: dropping casts on both sides changes the type. */
   bool literal = vet_distinct_literal_cast(sema, a, s, e);
+  /* An other side whose range fits the operand's own type, such as x >> 64
+     beside a u64, narrows to it once the cast is gone: the operator would
+     then work in the narrower type. */
+  DynType other_type = a->expressions[other].type;
+  bool other_narrows = other_type != from && range_narrows(sema, a, other, other_type, from);
   bool redundant = (from == e->type && !literal) ||
       (literal && a->expressions[other].type == e->type && vet_fixed_type(sema, a, other, s, 0)) ||
-      (a->expressions[other].kind != DYN_EXPR_CAST && a->expressions[other].type == e->type &&
+      (!other_narrows && a->expressions[other].kind != DYN_EXPR_CAST && a->expressions[other].type == e->type &&
        lossless(sema, from, e->type) && vet_fixed_type(sema, a, other, s, 0)) ||
-      (target_typed && widens_to_target(sema, from, e->type) && vet_fixed_type(sema, a, other, s, 0));
+      (!other_narrows && target_typed && widens_to_target(sema, from, e->type) &&
+       vet_fixed_type(sema, a, other, s, 0));
   DynSpan inner = a->expressions[e->left].span;
   if (a->expressions[e->left].kind == DYN_EXPR_BINARY) {
     DynSpan full = vet_cast_inner_span(s, e->span, inner);

@@ -129,10 +129,12 @@ DynCheckResult dyn_vet_sources(const DynSources *sources, const char *main_path,
     for (size_t i = 0; i < casts->count; ++i) {
       if (casts->items[i].inner_end > casts->items[i].inner_start &&
           casts->items[i].inner_end <= merged.length) {
-        size_t ilen = casts->items[i].inner_end - casts->items[i].inner_start;
+        size_t ilen;
+        const char *written = dyn_source_written(&merged, casts->items[i].inner_start,
+                                                 casts->items[i].inner_end, &ilen);
         if (ilen < 128) {
           char inner[128];
-          memcpy(inner, merged.text + casts->items[i].inner_start, ilen);
+          memcpy(inner, written, ilen);
           inner[ilen] = '\0';
           dyn_diagnostic_fix(&merged, casts->items[i].start, casts->items[i].start,
                              casts->items[i].end, inner, true);

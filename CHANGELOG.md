@@ -69,6 +69,19 @@ servers so they pick up the new `dyn`.
   HTTP from localhost; clear `cookie.secure` to try a server over plain HTTP
   from another host.
 
+### Fewer casts
+
+- **Std drops casts that do nothing:** 118 casts the compiler already makes
+  implicitly on every target are gone from core, heap and std, and
+  `tests/std-casts.py` keeps them out. The casts left in std narrow, change
+  sign, or set the width of arithmetic, so each one is worth reading.
+- **`rand.below` takes and returns `usize`:** the result indexes a slice of
+  `limit` items without a cast.
+- **Vet keeps casts that set arithmetic width:** a widening cast beside an
+  operand that would narrow to the cast's source type (`#cast(u128, t) +
+  (s >> 64)`) is no longer called implicit, and the suggested fix in a
+  module names constants as the source writes them.
+
 ## 0.1.0-preview.70
 
 ### Tooling, Optimizer & Standard Library

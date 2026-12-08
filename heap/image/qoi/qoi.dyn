@@ -54,7 +54,7 @@ fn add(byte_value: u8, amount: i16) u8 {
 // Decodes the pixels of the image info describes into destination, four
 // bytes each.
 fn decode_into(info: Info, destination: []u8, source: []const u8) !parse.ParseErr {
-  count := #cast(usize, info.width) * #cast(usize, info.height)
+  count := info.width * info.height
   payload_end := source.len - 8
   for i in 0..8 {
     expected: u8 = 0
@@ -139,7 +139,7 @@ fn delta(current: u8, previous: u8) i16 {
 // Encodes width * height pixels of channels bytes into destination, which
 // holds the worst case: a tag byte more per pixel, header and end marker.
 fn encode_into(destination: []u8, pixels: []const u8, width: usize, height: usize, channels: u8, srgb: bool) []u8 {
-  count := #cast(usize, width) * #cast(usize, height)
+  count := width * height
   destination[0] = 'q'
   destination[1] = 'o'
   destination[2] = 'i'

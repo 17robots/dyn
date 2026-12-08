@@ -67,7 +67,7 @@ fn parse_u32_decimal(text: []const u8, limit: u32) u32!io.IoErr {
   value: u32 = 0
   for b in text {
     if b < '0' || b > '9' { fail .InvalidInput }
-    value = value * 10 + #cast(u32, b - '0')
+    value = value * 10 + (b - '0')
     if value > limit { fail .InvalidInput }
   }
   return value

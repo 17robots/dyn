@@ -99,7 +99,7 @@ fn scalar(point: Point, key: []const u8) Point {
     digit := #cast(u64, (key[window / 2] >> #cast(u8, (window % 2) * 4)) & 15)
     chosen = identity()
     for i in 0..16 {
-      difference := #cast(u64, i) ^ digit
+      difference := i ^ digit
       bit := 1 - ((difference | #wrapping(0 - difference)) >> 63)
       f.assign(&chosen.x, &table[i].x, bit)
       f.assign(&chosen.y, &table[i].y, bit)

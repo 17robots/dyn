@@ -68,11 +68,11 @@ fn statx_metadata(directory: isize, path: *const u8, flags: usize, info: *Metada
   info.* = Metadata{ size: raw[5], inode: raw[4], device: raw[17], mode: #cast(u16, (raw[3] >> 32)) }
   if (raw[0] & 64) != 0 {
     info.modified_seconds = #bitcast(i64, raw[14])
-    info.modified_nanoseconds = #cast(u32, raw[15] & 4294967295)
+    info.modified_nanoseconds = raw[15] & 4294967295
   }
   if (raw[0] & 128) != 0 {
     info.changed_seconds = #bitcast(i64, raw[12])
-    info.changed_nanoseconds = #cast(u32, raw[13] & 4294967295)
+    info.changed_nanoseconds = raw[13] & 4294967295
   }
   return 0
 }

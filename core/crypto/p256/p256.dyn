@@ -565,7 +565,7 @@ fn scalar_base(value: Number) Point {
       x := Comb[32 * table]
       y := Comb[32 * table + 1]
       for d in 1..16 {
-        same := #wrapping((#cast(u64, d) ^ digit) - 1) >> 63
+        same := #wrapping((d ^ digit) - 1) >> 63
         x = choose(x, Comb[32 * table + 2 * d], same)
         y = choose(y, Comb[32 * table + 2 * d + 1], same)
       }
@@ -595,7 +595,7 @@ fn scalar(point: Point, value: Number) Point {
     chosen := identity()
     for i in 0..16 {
       // All ones when i == digit: i ^ digit - 1 wraps only from 0.
-      difference := #cast(u64, i) ^ digit
+      difference := i ^ digit
       bit := #wrapping(difference - 1) >> 63
       chosen = select(chosen, table[i], bit)
     }

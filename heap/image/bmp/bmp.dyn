@@ -167,7 +167,7 @@ pub fn encode(arena: *mem.Arena, pixels: []const u8, width, height: usize, chann
     header = 122
     dib = 108
   }
-  row := (#cast(usize, width) * #cast(usize, channels) + 3) & ~#cast(usize, 3)
+  row := (width * channels + 3) & ~#cast(usize, 3)
   size := header + row * height
   output := mem.push_array<u8>(arena, size)
   output[0] = 66
@@ -191,7 +191,7 @@ pub fn encode(arena: *mem.Arena, pixels: []const u8, width, height: usize, chann
   for y in 0..#cast(usize, height) {
     for x in 0..#cast(usize, width) {
       src := (y * width + x) * channels
-      dst := header + (#cast(usize, height) - 1 - y) * row + x * channels
+      dst := header + (height - 1 - y) * row + x * channels
       output[dst] = pixels[src + 2]
       output[dst + 1] = pixels[src + 1]
       output[dst + 2] = pixels[src]

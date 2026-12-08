@@ -343,7 +343,7 @@ fn parse_f64_into(text: []const u8, output: *f64) bool {
       }
       if significant < 800 {
         if significant <= 15 {
-          small = #wrapping(small * 10 + #cast(u64, byte - '0'))
+          small = #wrapping(small * 10 + (byte - '0'))
         }
         if byte != '0' || significant > 0 {
           significant += 1

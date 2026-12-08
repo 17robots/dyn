@@ -115,9 +115,9 @@ fn put_u16(dst: []u8, pos: usize, v: u16) {
 }
 
 fn put_u24(dst: []u8, pos: usize, v: usize) {
-  dst[pos] = #cast(u8, (v >> 16) & 0xff)
-  dst[pos + 1] = #cast(u8, (v >> 8) & 0xff)
-  dst[pos + 2] = #cast(u8, v & 0xff)
+  dst[pos] = (v >> 16) & 0xff
+  dst[pos + 1] = (v >> 8) & 0xff
+  dst[pos + 2] = v & 0xff
 }
 
 fn get_u16(src: []const u8, pos: usize) u16 {
@@ -316,7 +316,7 @@ fn compute_nonce(keys: *const TrafficKeys) [12]u8 {
   seq := keys.seq
   for i in 0..8 {
     shift := #cast(u64, 56 - i * 8)
-    nonce[4 + i] ^= #cast(u8, (seq >> shift) & 0xff)
+    nonce[4 + i] ^= (seq >> shift) & 0xff
   }
   return nonce
 }

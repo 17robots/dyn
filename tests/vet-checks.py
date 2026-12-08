@@ -62,6 +62,21 @@ fn main() {
     operands = subprocess.run([DYN, 'vet', str(root)], capture_output=True, text=True, timeout=60)
     found = sorted(int(line.split(':')[1]) for line in operands.stderr.splitlines() if 'cast is implicit here' in line)
     assert found == [2, 5, 8], operands.stderr
+    # Beside an operand whose range fits the cast's source type (s >> 64 is
+    # at most a u64), the cast sets the arithmetic: without it the add would
+    # work in u64. Beside a plain u128 it is still implicit.
+    (root/'main.dyn').write_text('''fn carry(t: u64, s: u128, big: u128) u64 {
+  e := #cast(u64, #cast(u128, t) + (s >> 64))
+  k: u128 = #cast(u128, t) + big
+  return e + #cast(u64, k >> 64)
+}
+fn main() {
+  _ = carry(1, 2, 3)
+}
+''')
+    ranged = subprocess.run([DYN, 'vet', str(root)], capture_output=True, text=True, timeout=60)
+    found = sorted(int(line.split(':')[1]) for line in ranged.stderr.splitlines() if 'cast is implicit here' in line)
+    assert found == [3], ranged.stderr
     # A cast through a per-target alias is reported only when no target
     # needs it: c.char is u8 on AArch64 Linux, socket.Descriptor is isize on
     # Windows, c.long is i32 or i64 and widens to i64 everywhere.
@@ -109,4 +124,23 @@ fn main() {
     cast_fix = subprocess.run([DYN, 'vet', str(root)], capture_output=True, text=True, timeout=60)
     assert "fix: replace '#cast(u64, resp.status)' with 'resp.status'" in cast_fix.stderr, cast_fix.stderr
     assert "with 'a + b'" not in cast_fix.stderr, cast_fix.stderr
+    # In a module the fix names what the source says, not the mangled names.
+    for name in list(root.iterdir()):
+        if name.is_file():
+            name.unlink()
+    (root/'game').mkdir()
+    (root/'game'/'game.dyn').write_text('''pub const Columns: usize = 8
+pub fn cell(cells: []bool, row, column: usize) bool {
+  return cells[#cast(usize, row * Columns + column)]
+}
+''')
+    (root/'main.dyn').write_text('''use "game"
+fn main() {
+  cells: [16]bool
+  _ = game.cell(cells[..], 1, 2)
+}
+''')
+    module_fix = subprocess.run([DYN, 'vet', str(root)], capture_output=True, text=True, timeout=60)
+    assert "with 'row * Columns + column'" in module_fix.stderr, module_fix.stderr
+    assert 'dyn_m' not in module_fix.stderr, module_fix.stderr
 print('PASS vet: unused locals, implicit casts, the unsafe report and errors dropped by an empty catch')

@@ -381,7 +381,7 @@ pub fn largest_free(tree: *const Tree, taken: []const Reg) Reg!FdtErr {
       count += 1
     }
   }
-  holes[count] = Reg{ address: #cast(u64, #cast(usize, &tree.blob[0])), size: #cast(u64, tree.blob.len) }
+  holes[count] = Reg{ address: #cast(usize, &tree.blob[0]), size: tree.blob.len }
   count += 1
   for i in 0..16 {
     entry := reservation(tree, i) catch { break }

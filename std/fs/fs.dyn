@@ -573,13 +573,13 @@ fn copy_through(source: *File, offset: u64, destination: *File, length: u64, scr
   done: u64 = 0
   for done < length {
     wanted := scratch.len
-    if #cast(u64, wanted) > length - done {
+    if wanted > length - done {
       wanted = #cast(usize, length - done)
     }
     count := try read(source, scratch[..wanted])
     if count == 0 { break }
     try write(destination, scratch[..count])
-    done += #cast(u64, count)
+    done += count
   }
   return done
 }
@@ -707,7 +707,7 @@ pub fn lock(file: *File, operation: usize) !io.IoErr {
 // InvalidInput.
 pub fn truncate(path: []const u8, length: usize) !io.IoErr {
   if length > 9223372036854775807 { fail .InvalidInput }
-  try check(native_truncate(path, #cast(u64, length)))
+  try check(native_truncate(path, length))
 }
 
 // A file written under a temporary name and renamed onto its destination

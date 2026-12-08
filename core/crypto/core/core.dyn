@@ -24,7 +24,7 @@ pub fn equal_constant_time(left: []const u8, right: []const u8) bool {
 // must not overlap input, aad, key or nonce either.
 pub fn aead_valid(sealing: bool, output: []const u8, tag: []const u8, input: []const u8, aad: []const u8, key: []const u8, nonce: []const u8, nonce_min: usize, nonce_max: usize, input_max: u64, aad_max: u64) bool {
   if key.len != 32 || nonce.len < nonce_min || nonce.len > nonce_max || output.len != input.len || tag.len != 16 ||
-    #cast(u64, input.len) > input_max || #cast(u64, aad.len) > aad_max {
+    input.len > input_max || aad.len > aad_max {
     return false
   }
   if bytes.overlaps(output, key) || bytes.overlaps(output, nonce) || bytes.overlaps(output, aad) || bytes.overlaps(output, tag) {
