@@ -1,5 +1,6 @@
 #target(kernel: windows)
 use io "core/io"
+use bytes "core/bytes"
 use mem "heap/mem"
 use utf16 "core/unicode/utf16"
 use win "std/os/windows"
@@ -230,8 +231,8 @@ pub fn next(state: *Watcher) Event!io.IoErr {
       }
       mask = mask & slot.mask
       if mask == 0 { continue }
-      bytes := #slice(#cast(*u8, &slot.buffer[0]), 4096)
-      names := #slice(#cast(*u16, &bytes[at + 12]), length / 2)
+      raw := bytes.of(slot.buffer[..])
+      names := bytes.view<u16>(raw[at + 12..at + 12 + length])
       // A name that is not UTF-16, or does not fit storage, is lost.
       used := utf16.to_utf8(state.storage, names)
       if used == 0 { return rescan(state, slot.id) }

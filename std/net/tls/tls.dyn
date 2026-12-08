@@ -1,6 +1,8 @@
 // OpenSSL 3 TLS adapter (delegating to vendor/openssl/tls) for evented servers
 // and systems requiring OpenSSL interop. For pure-Dyn TLS 1.3 with zero C
 // dependencies, prefer std/net/tls13.
+use c "heap/c"
+use bytes "core/bytes"
 use provider "vendor/openssl/tls"
 use mem "heap/mem"
 use io "core/io"
@@ -54,7 +56,7 @@ pub fn certificate_subject(arena: *mem.Arena, certificate: Certificate) []u8!io.
     length += 1
   }
   output := mem.push_bytes(arena, length)
-  source := #slice(formatted, length)
+  source := c.array(formatted, length)
   for i in 0..length {
     output[i] = source[i]
   }

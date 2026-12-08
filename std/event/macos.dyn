@@ -41,7 +41,7 @@ fn native_control(queue: *Queue, index: usize, entry: Entry) !io.IoErr {
 const NativeEventSize: usize = #sizeof(Kevent)
 
 fn native_wait(arena: *mem.Arena, queue: *Queue, milliseconds: i32) []Event!io.IoErr {
-  native := #slice(#cast(*Kevent, &queue.native[0]), queue.batch)
+  native := bytes.view<Kevent>(bytes.of(queue.native))[..queue.batch]
   timeout := Timeout{}
   pointer: *Timeout = nil
   if milliseconds >= 0 {

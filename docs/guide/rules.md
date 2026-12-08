@@ -88,7 +88,8 @@ behavior (std, vendor) is not language and is documented with each module.
 25. **No hidden allocation.** Memory comes from arenas or storage you declare. Returning or
     storing the address of a local where it outlives the function is an error.
 26. **Bounds, nil and alignment are always checked.** `#slice(pointer, count)` makes a pointer
-    range you vouch for, and indexing it is checked against that count.
+    range you vouch for, and indexing it is checked against that count. Prefer `bytes.at`,
+    `bytes.view` and `c.array`, which check the range too.
 27. **A `nocopy` type is never copied.** Borrow it with `&value`; `#take(&value)` moves it out
     and leaves `value` fresh.
 

@@ -12,8 +12,8 @@ fn check(value: isize) isize!io.IoErr {
 }
 
 fn no_arguments() [][]const u8 {
-  pointer: *[]const u8 = nil
-  return #slice(pointer, 0)
+  empty: [][]const u8
+  return empty
 }
 
 // Linux exposes argv as NUL-separated bytes through procfs. Returned slices live

@@ -1,4 +1,6 @@
 #target(kernel: windows)
+use cabi "heap/c"
+use raw_bytes "core/bytes"
 use win "std/os/windows"
 pub const AddressFamilyIpv6: usize = 23
 pub type Descriptor = isize
@@ -58,7 +60,7 @@ fn native_shutdown(descriptor: isize, how: usize) isize {
 }
 fn native_connect(descriptor: isize, address: *const u8, length: usize) isize {
   if length > 2147483647 { return -22 }
-  if win.socket_connect(#cast(usize, descriptor), #slice(address, length)) { return 0 }
+  if win.socket_connect(#cast(usize, descriptor), cabi.array(address, length)) { return 0 }
   return win.socket_error()
 }
 fn native_bind(descriptor: isize, address: *const u8, length: usize) isize {
@@ -133,7 +135,7 @@ fn poll_native(items: []PollDescriptor, milliseconds: i32) isize {
     items[i].events = requested
   }
   // The private saved field uses WSAPOLLFD padding; native stride remains 16.
-  native := #slice(#cast(*win.PollDescriptor, &items[0]), items.len)
+  native := raw_bytes.view<win.PollDescriptor>(raw_bytes.of(items))
   value := win.event_poll(native, milliseconds)
   for i in 0..items.len {
     items[i].events = items[i].saved_events

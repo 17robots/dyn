@@ -74,6 +74,7 @@ NativeActivity calls (windows, input queues, the looper, logcat):
 
 ```dyn
 use activity "std/os/android/activity"
+use c "heap/c"
 
 export fn create "ANativeActivity_onCreate"(a: *activity.Activity, saved: rawptr, size: usize) {
   a.callbacks.on_native_window_created = draw
@@ -84,7 +85,7 @@ fn draw(a: *activity.Activity, window: rawptr) {
   _ = activity.set_buffers_geometry(window, 0, 0, activity.FormatRgba8888)
   buffer: activity.WindowBuffer
   if activity.lock(window, &buffer, nil) != 0 { return }
-  pixels := #slice(#cast(*u32, buffer.bits), #cast(usize, buffer.height * buffer.stride))
+  pixels := c.array_mut(#cast(*u32, buffer.bits), #cast(usize, buffer.height * buffer.stride))
   for *pixel in pixels {
     pixel.* = 0xff808000
   }

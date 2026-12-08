@@ -404,6 +404,12 @@ or slice, a `usize`. Slices are not comparable with `==`; `slice.equal<T>(a, b)`
 `bytes.equal` compare contents.
 `rawptr` has no direct indexing or slicing. Cast it explicitly to `*T`, then use
 `#slice`: `#slice(#cast(*T, memory), count)`.
+Most code needs neither: `core/bytes` reads typed values out of bytes with the checks a cast
+skips. `bytes.at<T>(data, offset)` returns a `*const T` after checking that it fits and is
+aligned, `bytes.view<T>(data)` gives the bytes as a `[]T`, and `bytes.of(items)` gives a slice's
+bytes. `T` must hold no pointers, so bytes from a file or the network never become a pointer.
+For memory a C function hands over, `c.array(pointer, count)` from `heap/c` makes the slice
+and rejects a nil pointer with a nonzero count; `#slice` is left for allocators and OS mappings.
 `rawptr` has native pointer size/alignment, zero-initializes to `nil`, and supports equality and
 an implicit conversion from mutable typed pointers, and explicit casts to/from compatible typed
 pointers or native-width integers. It has no pointee,

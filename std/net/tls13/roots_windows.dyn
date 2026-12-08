@@ -1,5 +1,6 @@
 #target(kernel: windows)
 
+use cabi "heap/c"
 use io "core/io"
 use slice "core/slice"
 use array "heap/container/array"
@@ -45,7 +46,7 @@ fn load_platform_roots(arena: *mem.Arena) []const []const u8!io.IoErr {
     if (cur.encoding & 1) == 0 || cur.encoded == nil || cur.size == 0 { continue }
     n := #cast(usize, cur.size)
     dst := mem.push_bytes(arena, n)
-    _ = slice.copy(dst, #slice(cur.encoded, n))
+    _ = slice.copy(dst, cabi.array(cur.encoded, n))
     array.push(&list, dst)
   }
   if list.items.len == 0 { fail .NotFound }

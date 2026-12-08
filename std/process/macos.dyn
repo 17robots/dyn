@@ -2,6 +2,7 @@
 #link("System")
 // Native Darwin adapter: pipes through libSystem, the environment through
 // std/os/macos and the arguments through the runtime.
+use c "heap/c"
 use io "core/io"
 use fs "std/fs"
 use os "std/os/macos"
@@ -58,13 +59,13 @@ fn arguments_native(arena: *mem.Arena) [][]const u8!io.IoErr {
   count := argument_count().*
   if count < 0 { fail .InvalidInput }
   result := argument_slots(arena, #cast(usize, count))
-  vector := #slice(argument_vector().*, count)
+  vector := c.array(argument_vector().*, #cast(usize, count))
   at: usize = 0
   for at < #cast(usize, count) {
     source := vector[at]
     size := argument_length(source)
     destination := mem.push_bytes(arena, size)
-    _ = slice.copy(destination, #slice(source, size))
+    _ = slice.copy(destination, c.array(source, size))
     result[at] = destination
     at += 1
   }

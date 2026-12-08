@@ -81,7 +81,7 @@ pub fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr {
   if value == nil { fail .NotFound }
   length: usize = 0
   for {
-    view := #slice(value, length + 1)
+    view := cstrings.array(value, length + 1)
     if view[length] == 0 { break }
     if length == destination.len { fail .Capacity }
     destination[length] = view[length]

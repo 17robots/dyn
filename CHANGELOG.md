@@ -41,6 +41,13 @@ servers so they pick up the new `dyn`.
   address versions are `get_ref` and `last_ref`. A growing map always moves
   to new tables and keeps the old ones until release, so an old address reads
   an old copy, never another key's value or reused memory.
+- **Typed views instead of pointer casts:** `bytes.at<T>(data, offset)`,
+  `bytes.view<T>(data)` and `bytes.of(items)` (`core/bytes`) read and write
+  typed values in bytes with bounds and alignment checked, and reject types
+  that hold pointers at compile time. `c.array(pointer, count)` and
+  `c.array_mut` (`heap/c`) make a slice of C memory and reject a nil pointer
+  with a nonzero count. Std uses them in place of `#slice`, which now stays
+  in allocators, OS mappings and fiber stacks.
 
 ## 0.1.0-preview.70
 

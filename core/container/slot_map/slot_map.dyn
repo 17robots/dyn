@@ -11,14 +11,11 @@
 
 pub struct Handle { index: u32, generation: u32 }
 
-// Prepares a fresh or reused slot: zeroes every field except generation and
-// marks the slot live.
+// Prepares a fresh or reused slot: gives every field except generation its
+// fresh value and marks the slot live.
 pub fn reset<T>(node: *T) {
   generation := node.generation
-  bytes := #slice(#cast(*u8, node), #sizeof(T))
-  for i in 0..bytes.len {
-    bytes[i] = 0
-  }
+  #init(node)
   if generation % 2 == 0 {
     generation = generation + 1
   }
