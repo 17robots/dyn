@@ -27,10 +27,10 @@ fn bump(x: i32) i32 {
 fn main() {
   program := process.start()
   arena := mem.arena_alloc(0)
-  m: map.Map<u64, u64>
-  map.init(&m, arena, 0)
+  m := map.make_in<u64, u64>(arena)
+  defer map.release(&m)
   map.insert(&m, 18446744073709551615, 7)
-  console.println("std {}", map.get(&m, 18446744073709551615).*)
+  console.println("std {}", map.get(&m, 18446744073709551615) catch 0)
   high: u32 = 0x80000000
   console.println("wrapping {} {}", #wrapping(high * 2), #wrapping(high * 2 + 1))
   mode := program.args.len

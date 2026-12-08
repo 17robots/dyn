@@ -1,6 +1,9 @@
 #target(kernel: windows)
 // Address space each arena block reserves by default. Only touched pages cost memory.
 const DefaultBlock: usize = 64 * GiB
+// Block reservation for arenas a program may have thousands of, such as a
+// container's own arena: reserved address space only, so 1 GiB is cheap.
+pub const SmallArenaBlock: usize = 1 * GiB
 extern fn arena_virtual_alloc "dyn_win_virtual_alloc"(address: rawptr, size: usize, allocation: u32, protection: u32) rawptr
 extern fn arena_virtual_free "dyn_win_virtual_free"(address: rawptr, size: usize, operation: u32) i32
 // Separate link name avoids duplicate Dyn foreign declarations when os/windows

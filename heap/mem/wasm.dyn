@@ -8,6 +8,8 @@ const WasmPage: usize = 65536
 // Linear memory each arena block backs by default, right away: 64 pages,
 // the region header included, so no 65th page sits unused past the block.
 const DefaultBlock: usize = 4 * MiB - #sizeof(WasmRegion)
+// Block size for arenas a program may have many of, such as a container's own.
+pub const SmallArenaBlock: usize = 64 * KiB
 
 fn mapping_allocate(size: usize) Mapping {
   header := #sizeof(WasmRegion)

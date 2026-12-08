@@ -28,8 +28,7 @@ struct Page {
 
 // The names of SOURCE/*.txt, in arena.
 fn list_pages(arena: *mem.Arena, source: []const u8) [][]const u8!io.IoErr {
-  names: array.Array<[]const u8>
-  array.init(&names, arena, 0)
+  names := array.make_in<[]const u8>(arena)
   for entry in try fs.list(arena, source) {
     if bytes.equal(path.extension(entry.name), ".txt") {
       array.push(&names, entry.name)
@@ -111,8 +110,8 @@ fn main() i32 {
   // Each step that can fail says which path it was working on.
   names := list_pages(keep, source) catch err { return report(source, err) }
   fs.make_directory(output) catch err { return report(output, err) }
-  pages: array.Array<Page>
-  array.init(&pages, keep, 0)
+  // A Page holds text in keep: the list borrows it.
+  pages := array.make_borrowing<Page>(keep)
   for file_name in names {
     page := build_page(keep, scratch, source, output, file_name) catch err { return report(file_name, err) }
     array.push(&pages, page)

@@ -152,7 +152,8 @@ fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   editor := Editor{ text: arena }
-  array.init(&editor.lines, arena, 0)
+  // The lines are text in arena, shared with the undo and redo stacks.
+  editor.lines = array.make_borrowing<[]const u8>(arena)
   stack.init(&editor.undo, arena)
   stack.init(&editor.redo, arena)
 

@@ -9,11 +9,11 @@ In Dyn, text is a plain byte slice (`[]const u8`): there is no hidden heap-alloc
 | --- | --- | --- |
 | Search, split, trim, line iteration (zero alloc) | `core/bytes` | `bytes.trim`, `bytes.find_byte`, `bytes.lines` |
 | Build or format owned text in an arena | `heap/strings` | `strings.format(arena, ...)`, `strings.Builder`, `strings.clone` |
-| Growing dynamic list | `heap/container/array` | `list := array.make<T>(arena)`, `array.push(&list, v)` |
-| Hash map (strings, integers, enums, pointers) | `heap/container/map` | `m := map.make<K, V>(arena)`, `map.get` / `map.insert` / `map.walk` |
+| Growing dynamic list | `heap/container/array` | `list := array.make<T>()`, `array.push(&list, v)`, `array.release(&list)` |
+| Hash map (strings, integers, enums, pointers) | `heap/container/map` | `m := map.make<K, V>()`, `map.get` / `map.insert` / `map.walk`, `map.release(&m)` |
 | Fixed-capacity object slots with stale checks | `heap/container/pool` | `p := pool.make<T>(arena, n)` |
 
-> Tip: `array.make<T>(arena)` and `map.make<K, V>(arena)` are the everyday one-line constructors. Use `array.init(&a, arena, cap)` or `map.init(&m, arena, cap)` when you want to pre-allocate an exact initial capacity or initialize a field inside an existing struct.
+> Tip: Arrays and maps own their memory. `make` gives one an arena of its own on OS pages, `make_in(arena)` takes its blocks from an arena you have, and `release` gives the memory back, so pair each `make` with `defer release`. `array.reserve` and `map.reserve` take room up front when you know the count.
 
 # Distinct types, maps and sorting
 `distinct type Cents = i64` creates a brand-new type backed by `i64` so money amounts can never accidentally mix with raw integers or counts. Functions are ordinary values too, so `sort.sort_by` accepts a plain comparator function directly.
@@ -22,7 +22,6 @@ In Dyn, text is a plain byte slice (`[]const u8`): there is no hidden heap-alloc
 use "core/sort"
 use "heap/container/array"
 use "heap/container/map"
-use "heap/mem"
 use "std/console"
 
 distinct type Cents = i64
@@ -42,10 +41,8 @@ fn larger(a: Row, b: Row) bool {
 }
 
 fn main() {
-  arena := mem.arena_alloc(64 * mem.KiB)
-  defer mem.arena_release(arena)
-
-  totals := map.make<[]const u8, Cents>(arena)
+  totals := map.make<[]const u8, Cents>()
+  defer map.release(&totals)
   spent: [4]Row = [
     Row{ name: "food", total: cents(1250) },
     Row{ name: "rent", total: cents(90000) },
@@ -53,15 +50,12 @@ fn main() {
     Row{ name: "books", total: cents(2400) },
   ]
   for row in spent {
-    found := map.get(&totals, row.name)
-    if found == nil {
-      map.insert(&totals, row.name, row.total)
-    } else {
-      found.* += row.total
-    }
+    map.upsert(&totals, row.name, 0).* += row.total
   }
 
-  rows := array.make<Row>(arena)
+  // A Row's name points at the map's copy of the key, so the array borrows.
+  rows := array.make_borrowing<Row>(nil)
+  defer array.release(&rows)
   walk := map.walk(&totals)
   for map.next(&walk) {
     array.push(&rows, Row{ name: walk.entry.key, total: walk.entry.value })
@@ -75,19 +69,22 @@ fn main() {
 
 # Walking through it
 ## Type safety with distinct type
-Unlike a transparent alias (`type Bytes = []const u8`), `distinct type Cents = i64` forbids passing a raw `i64` where `Cents` is expected, while still letting two `Cents` values be added (`found.* += row.total`) or compared (`a.total > b.total`). Untyped numeric literals still work directly (`total: Cents = 0`, `row.total > 0`); only an already-typed `i64` requires `#cast`.
+Unlike a transparent alias (`type Bytes = []const u8`), `distinct type Cents = i64` forbids passing a raw `i64` where `Cents` is expected, while still letting two `Cents` values be added (`.* += row.total`) or compared (`a.total > b.total`). Untyped numeric literals still work directly (`total: Cents = 0`, `row.total > 0`); only an already-typed `i64` requires `#cast`.
 
 ## Updating map entries in place
-`map.make<[]const u8, Cents>(arena)` allocates its bucket table from `arena` with built-in byte-slice hashing and equality. Calling `map.get(&totals, row.name)` returns `*Cents` pointing directly into the bucket (or `nil` if absent), so updating an existing category (`found.* += row.total`) avoids a second hash lookup. You can also write `slot := map.upsert(&totals, row.name, 0); slot.* += row.total` in two lines.
+`map.make<[]const u8, Cents>()` gives the map its own memory, with built-in byte-slice hashing and equality. `map.upsert(&totals, row.name, 0)` returns the address of the category's total, adding it as 0 first when it is new, so each row takes one lookup. `map.get(&totals, name)` returns a copy instead, and fails with `NotFound` when the key is absent: `map.get(&totals, "food") catch 0`.
+
+## Who owns what
+A map copies text keys and values into its own memory, so a key can come from a buffer you overwrite next. A key or value type that points anywhere else, such as a struct with a text field, is a compile error at `make`: the map could not keep that memory alive. `make_borrowing` says you will, and copies nothing. Here `rows` holds names that point at the map's copies, so it borrows, and its `defer` runs before the map's.
 
 ## Iterating array.Array
 An `array.Array<T>` stores its live elements in the ordinary slice `rows.items`. Pass `rows.items` straight to `sort.sort_by` and iterate with `for row in rows.items`.
 
-> Pitfall: Never store a slice pointing into a temporary buffer (like a CSV reader's scratch line) as a map key without cloning it into the map's arena first (`strings.clone(arena, key)`). Once the scratch buffer is overwritten, the map's key bytes would change underneath its hash!
+> Pitfall: An address from `upsert` or `get_ref` stops being the map's value at the next insert or remove, because a growing map moves to new tables. Use it right away, as `.* += row.total` does, rather than keeping it.
 
 # Read the code
-`examples/06-ledger` parses CSV with `core/encoding/csv` without floating point, totals expenses by category and month, clones new keys into the arena before inserting, and prints aligned reports. See [Arena-backed collections](../../guide/collections.md) for chunk lists, intrusive lists, and ring buffers.
+`examples/06-ledger` parses CSV with `core/encoding/csv` without floating point, totals expenses by category and month with `map.upsert`, and prints aligned reports. See [Arena-backed collections](../../guide/collections.md) for chunk lists, intrusive lists, and ring buffers.
 
 # Try it
-- Replace the `map.get` / `map.insert` branch with `map.upsert(&totals, row.name, 0)`.
+- Print the food total with `map.get(&totals, "food") catch 0`.
 - Format each total as dollars and cents (`$900.00`) using `strings.Builder`.

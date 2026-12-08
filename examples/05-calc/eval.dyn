@@ -69,9 +69,10 @@ fn evaluate(e: *const Expr, names: *const map.Map<[]const u8, f64>) Value {
       return Value{ number: n }
     }
     .Variable(v) => {
-      found := map.get(names, v.name)     // nil when absent
-      if found == nil { return failure(.UnknownName, v.offset) }
-      return Value{ number: found.* }
+      number := map.get(names, v.name) catch {
+        return failure(.UnknownName, v.offset)
+      }
+      return Value{ number: number }
     }
     .Negate(inner) => {
       value := evaluate(inner, names)

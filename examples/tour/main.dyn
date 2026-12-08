@@ -460,24 +460,20 @@ fn variadics() {
 
 // ------------------------------------------------- Collections in std ---
 fn collections() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  // A growing array that keeps its arena.
-  names: array.Array<[]const u8>
-  array.init(&names, arena, 0)
+  // A growing array that owns its memory; text pushed in is copied.
+  names := array.make<[]const u8>()
+  defer array.release(&names)
   array.push(&names, "ada")
   array.push(&names, "grace")
   array.push(&names, "ada")
-  // A hash map: pass the arena and a starting capacity (0 grows on demand).
-  counts: map.Map<[]const u8, u32>
-  map.init(&counts, arena, 0)
+  // A hash map that owns its memory, keys copied in.
+  counts := map.make<[]const u8, u32>()
+  defer map.release(&counts)
   for name in names.items {
     map.upsert(&counts, name, 0).* += 1   // one lookup, adds when missing
   }
-  ada := map.get(&counts, "ada")          // a pointer, or nil when absent
-  if ada != nil {
-    console.println("ada appears {} times", ada.*)
-  }
+  ada := map.get(&counts, "ada") catch 0  // a copy; NotFound when absent
+  console.println("ada appears {} times", ada)
   it := map.walk(&counts)
   for map.next(&it) {
     console.println("  {} -> {}", it.entry.key, it.entry.value)

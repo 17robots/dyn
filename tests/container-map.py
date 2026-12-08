@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-container-map-') as temporary:
                         '--output', str(program)], check=True, timeout=120)
         if not emulator or shutil.which(emulator[0]):
             subprocess.run([*emulator, str(program)], check=True, timeout=60)
-    # insert before init names the fix.
+    # insert on a map no make function set up names the fix.
     unset = Path(temporary) / 'unset'
     unset.mkdir()
     (unset / 'main.dyn').write_text('use "heap/container/map"\n'
@@ -24,5 +24,17 @@ with tempfile.TemporaryDirectory(prefix='dyn-container-map-') as temporary:
     subprocess.run([DYN, 'build', str(unset), '--quiet', '--no-cache', '--output', str(unset / 'program')],
                    check=True, timeout=120)
     result = subprocess.run([str(unset / 'program')], capture_output=True, text=True, timeout=30)
-    assert result.returncode != 0 and 'call map.init before adding to a map' in result.stderr, result
+    assert result.returncode != 0 and 'make the map with map.make' in result.stderr, result
+    # Compile errors: pointer keys or values without make_borrowing, and copies of a map.
+    for label, body, message in (
+            ('pointer-key', '  m := map.make<*u8, i32>()\n  map.release(&m)\n',
+             'the key type holds pointers the map would not own; use map.make_borrowing'),
+            ('pointer-value', '  m := map.make_in<u64, []i32>(nil)\n  map.release(&m)\n',
+             'the value type holds pointers the map would not own; use map.make_borrowing'),
+            ('copy', '  m := map.make<u64, i32>()\n  n := m\n  map.release(&n)\n', 'nocopy')):
+        case = Path(temporary) / label
+        case.mkdir()
+        (case / 'main.dyn').write_text('use "heap/container/map"\nfn main() {\n' + body + '}\n')
+        result = subprocess.run([DYN, 'check', str(case)], capture_output=True, text=True, timeout=120)
+        assert result.returncode != 0 and message in result.stderr + result.stdout, (label, result)
 print('PASS container map')

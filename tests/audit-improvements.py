@@ -169,7 +169,7 @@ fn main() {
   check(rp == p_pt && p_pt == rp, "rawptr == *T")
 
   // 5. Stdlib conveniences
-  xs := array.make<i32>(arena)
+  xs := array.make_in<i32>(arena)
   array.reserve(&xs, 8)
   array.push(&xs, 10)
   array.push(&xs, 30)
@@ -182,11 +182,11 @@ fn main() {
   check(xs.items.len == 1, "array truncate")
 
   // Generic inference with []u8 -> []const u8 via can_convert
-  emails := array.make<[]const u8>(arena)
+  emails := array.make_in<[]const u8>(arena)
   array.push(&emails, strings.ascii_lower(arena, "Alice@Example.COM"))
   check(bytes.equal(emails.items[0], "alice@example.com"), "strings.ascii_lower + generic infer")
 
-  m := map.make<[]const u8, i32>(arena)
+  m := map.make_in<[]const u8, i32>(arena)
   map.reserve(&m, 16)
   map.insert(&m, strings.concat(arena, "foo", "bar"), 42)
   check(map.contains(&m, "foobar") && map.get_or(&m, "foobar", 0) == 42 && map.get_or(&m, "nope", -1) == -1, "map helpers")
@@ -224,7 +224,7 @@ fn main() {
     sp_count += sp.item.len
   }
   check(sp_count == 3, "bytes.next splitter")
-  check(array.len(&emails) == 1 && !array.is_empty(&emails) && array.capacity(&emails) >= 1 && array.last(&emails) != nil, "array uniform")
+  check(array.len(&emails) == 1 && !array.is_empty(&emails) && array.capacity(&emails) >= 1 && bytes.equal(array.last(&emails) catch "", "alice@example.com"), "array uniform")
   popped_email := array.pop(&emails) catch { #panic("array.pop") }
   check(bytes.equal(popped_email, "alice@example.com") && array.is_empty(&emails), "array.pop value")
   check(bytes.equal(array.pop(&emails) catch "empty", "empty"), "array.pop empty fails")

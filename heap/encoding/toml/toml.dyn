@@ -3,7 +3,7 @@ use io "core/io"
 use parse "core/parse"
 use utf8 "core/unicode/utf8"
 use "core/bytes"
-use "heap/container/array"
+use strings "heap/strings"
 // TOML 1.0 tree. All parsed strings, keys and scalar lexemes are arena-owned.
 // Integer/float/date/time text preserves spelling
 // no conversion loses precision.
@@ -108,8 +108,7 @@ fn quoted(parser: *Parser, key: bool) []const u8 {
     parser.at += 2
     _ = newline(parser)
   }
-  output: array.Array<u8>
-  array.init(&output, parser.arena, 0)
+  output := strings.make_builder(parser.arena, 0)
   for parser.at < parser.source.len {
     c := peek(parser)
     if c == quote {
@@ -120,34 +119,34 @@ fn quoted(parser: *Parser, key: bool) []const u8 {
       }
       if !multiline {
         parser.at -= count - 1
-        return output.items
+        return output.storage[..output.length]
       }
       if count >= 3 {
         if count > 5 {
           parser.failed = true
-          return output.items
+          return output.storage[..output.length]
         }
         for i in 3..count {
-          array.push(&output, quote)
+          strings.append_byte(parser.arena, &output, quote)
         }
-        return output.items
+        return output.storage[..output.length]
       }
       for i in 0..count {
-        array.push(&output, quote)
+        strings.append_byte(parser.arena, &output, quote)
       }
       continue
     }
     if c == 10 || c == 13 {
       if !multiline || !newline(parser) {
         parser.failed = true
-        return output.items
+        return output.storage[..output.length]
       }
-      array.push(&output, #cast(u8, 10))
+      strings.append_byte(parser.arena, &output, #cast(u8, 10))
       continue
     }
     if (c < 32 && c != 9) || c == 127 {
       parser.failed = true
-      return output.items
+      return output.storage[..output.length]
     }
     parser.at += 1
     if c == 92 && quote == 34 {
@@ -163,13 +162,13 @@ fn quoted(parser: *Parser, key: bool) []const u8 {
         }
         if parser.at != escape_start {
           parser.failed = true
-          return output.items
+          return output.storage[..output.length]
         }
       }
       c = peek(parser)
       if parser.at == parser.source.len {
         parser.failed = true
-        return output.items
+        return output.storage[..output.length]
       }
       parser.at += 1
       if c == 98 {
@@ -190,13 +189,13 @@ fn quoted(parser: *Parser, key: bool) []const u8 {
         scalar: u32 = 0
         if count > parser.source.len - parser.at {
           parser.failed = true
-          return output.items
+          return output.storage[..output.length]
         }
         for i in 0..count {
           digit := hex(parser.source[parser.at + i])
           if digit < 0 {
             parser.failed = true
-            return output.items
+            return output.storage[..output.length]
           }
           scalar = (scalar << 4) | #cast(u32, digit)
         }
@@ -205,19 +204,19 @@ fn quoted(parser: *Parser, key: bool) []const u8 {
         width := utf8.encode(encoded[..], scalar)
         if width == 0 {
           parser.failed = true
-          return output.items
+          return output.storage[..output.length]
         }
-        array.push_all(&output, encoded[..width])
+        strings.append(parser.arena, &output, encoded[..width])
         continue
       } else if c != 34 && c != 92 {
         parser.failed = true
-        return output.items
+        return output.storage[..output.length]
       }
     }
-    array.push(&output, c)
+    strings.append_byte(parser.arena, &output, c)
   }
   parser.failed = true
-  return output.items
+  return output.storage[..output.length]
 }
 fn bare(c: u8) bool {
   return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95
@@ -604,22 +603,22 @@ pub fn parse(arena: *mem.Arena, source: []const u8) *const Value!parse.ParseErr 
   }
   return root
 }
-fn emit_string(output: *array.Array<u8>, text: []const u8) {
-  array.push(output, #cast(u8, 34))
+fn emit_string(output: *strings.Builder, text: []const u8) {
+  strings.append_byte(output.arena, output, #cast(u8, 34))
   hexes := "0123456789abcdef"
   for c in text {
     if c == 34 || c == 92 {
-      array.push(output, #cast(u8, 92))
-      array.push(output, c)
+      strings.append_byte(output.arena, output, #cast(u8, 92))
+      strings.append_byte(output.arena, output, c)
     } else if c < 32 || c == 127 {
-      array.push_all(output, "\\u00")
-      array.push(output, hexes[c >> 4])
-      array.push(output, hexes[c & 15])
+      strings.append(output.arena, output, "\\u00")
+      strings.append_byte(output.arena, output, hexes[c >> 4])
+      strings.append_byte(output.arena, output, hexes[c & 15])
     } else {
-      array.push(output, c)
+      strings.append_byte(output.arena, output, c)
     }
   }
-  array.push(output, #cast(u8, 34))
+  strings.append_byte(output.arena, output, #cast(u8, 34))
 }
 fn valid_children(current: *const Value) bool {
   slow := current.first
@@ -643,7 +642,7 @@ fn valid_children(current: *const Value) bool {
   }
   return true
 }
-fn emit(output: *array.Array<u8>, current: *const Value, depth: usize) bool {
+fn emit(output: *strings.Builder, current: *const Value, depth: usize) bool {
   if current == nil || depth >= 64 { return false }
   if current.kind == .String {
     if !utf8.valid(current.text) { return false }
@@ -656,29 +655,29 @@ fn emit(output: *array.Array<u8>, current: *const Value, depth: usize) bool {
       opening = 123
       closing = 125
     }
-    array.push(output, opening)
+    strings.append_byte(output.arena, output, opening)
     child := current.first
     for child != nil {
       if current.kind == .Table {
         emit_string(output, child.key)
-        array.push_all(output, " = ")
+        strings.append(output.arena, output, " = ")
       }
       if !emit(output, child, depth + 1) { return false }
       child = child.next
       if child != nil {
-        array.push_all(output, ", ")
+        strings.append(output.arena, output, ", ")
       }
     }
-    array.push(output, closing)
+    strings.append_byte(output.arena, output, closing)
   } else if current.kind == .Bool {
     if current.boolean {
-      array.push_all(output, "true")
+      strings.append(output.arena, output, "true")
     } else {
-      array.push_all(output, "false")
+      strings.append(output.arena, output, "false")
     }
   } else {
     if current.kind == .Missing || scalar_kind(current.text) != current.kind { return false }
-    array.push_all(output, current.text)
+    strings.append(output.arena, output, current.text)
   }
   return true
 }
@@ -689,8 +688,7 @@ fn emit(output: *array.Array<u8>, current: *const Value, depth: usize) bool {
 pub fn encode(arena: *mem.Arena, root: *const Value) []u8!io.IoErr {
   if root == nil || root.kind != .Table || !valid_children(root) { fail .InvalidInput }
   mark := mem.arena_mark(arena)
-  output: array.Array<u8>
-  array.init(&output, arena, 0)
+  output := strings.make_builder(arena, 0)
   child := root.first
   for child != nil {
     if !utf8.valid(child.key) {
@@ -698,14 +696,14 @@ pub fn encode(arena: *mem.Arena, root: *const Value) []u8!io.IoErr {
       fail .InvalidInput
     }
     emit_string(&output, child.key)
-    array.push_all(&output, " = ")
+    strings.append(arena, &output, " = ")
     if !emit(&output, child, 0) {
       mem.arena_rewind(arena, mark)
       fail .InvalidInput
     }
-    array.push(&output, #cast(u8, 10))
+    strings.append_byte(arena, &output, #cast(u8, 10))
     child = child.next
   }
-  return output.items
+  return output.storage[..output.length]
 }
 

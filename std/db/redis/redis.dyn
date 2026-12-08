@@ -249,15 +249,16 @@ pub fn close_tls(conn: *TlsConn) {
 
 // ---- Command Pipelining ----
 
-pub struct Pipeline {
+pub nocopy struct Pipeline {
   wire: array.Array<u8>,
   count: usize,
 }
 
 pub fn pipeline_init(arena: *mem.Arena) Pipeline {
   p := Pipeline{}
-  array.init(&p.wire, arena, 256)
-  return p
+  p.wire = array.make_in<u8>(arena)
+  array.reserve(&p.wire, 256)
+  return #take(&p)
 }
 
 fn pipeline_append(wire: *array.Array<u8>, text: []const u8) {

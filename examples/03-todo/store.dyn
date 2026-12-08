@@ -44,7 +44,7 @@ fn load(tasks: *array.Array<Task>, arena: *mem.Arena, path: []const u8) !(io.IoE
 // write fails, try returns before the rename. (On Linux, fs.write_atomic
 // does both steps and can also make them durable.)
 fn save(tasks: []const Task, arena: *mem.Arena, path: []const u8) !io.IoErr {
-  text := array.make<u8>(arena)
+  text := array.make_in<u8>(arena)
   for task in tasks {
     array.push_all(&text, marker(task.state))
     array.push_all(&text, task.text)

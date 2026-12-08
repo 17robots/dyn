@@ -102,11 +102,11 @@ fn load_lexicon(arena: *mem.Arena, root: []const u8) Lexicon!io.IoErr {
   statements := try read_source(arena, root, "src/parser_source.inc")
   table := try read_source(arena, root, "src/builtins.inc")
 
-  keywords := array.make<[]const u8>(arena)
+  keywords := array.make_in<[]const u8>(arena)
   parser_keywords(&keywords, parser)
   parser_keywords(&keywords, statements)
 
-  types := array.make<[]const u8>(arena)
+  types := array.make_in<[]const u8>(arena)
   marker := "static bool primitive(Parser *p) {"
   at := bytes.find(parser, marker) catch parser.len
   if at < parser.len {
@@ -115,7 +115,7 @@ fn load_lexicon(arena: *mem.Arena, root: []const u8) Lexicon!io.IoErr {
     quoted_words(&types, rest[..end])
   }
 
-  builtins := array.make<[]const u8>(arena)
+  builtins := array.make_in<[]const u8>(arena)
   lines := bytes.splitter(table, "\n")
   for {
     line := bytes.next_split(&lines)

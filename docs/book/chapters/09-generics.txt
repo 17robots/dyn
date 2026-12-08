@@ -5,7 +5,7 @@ Built on `examples/07-editor`, a line editor with undo and redo. Dyn supports co
 # Generic structs and type inference
 - A **generic struct** lists its type parameters in angle brackets: `struct Stack<T> { ... }`.
 - A **generic function** lists `<T>` after the function name: `fn push<T>(s: *Stack<T>, value: T)`.
-- At call sites, **the compiler infers `T` from the arguments** whenever possible (`push(&undo, "insert line 1")` infers `T = []const u8` from `&undo`). You only need explicit `<T>` when `T` cannot be deduced from arguments — such as `mem.push_array<[]const u8>(arena, 8)` or `array.make<i32>(arena)`.
+- At call sites, **the compiler infers `T` from the arguments** whenever possible (`push(&undo, "insert line 1")` infers `T = []const u8` from `&undo`). You only need explicit `<T>` when `T` cannot be deduced from arguments — such as `mem.push_array<[]const u8>(arena, 8)` or `array.make_in<i32>(arena)`.
 
 ```dyn
 use "heap/mem"

@@ -13,6 +13,8 @@ extern fn memory_end "dyn_memory_end"() usize
 extern heap_boot "__dyn_heap_boot": u8
 // Region bytes each arena block takes by default.
 const DefaultBlock: usize = 1 * MiB
+// Block size for arenas a program may have many of, such as a container's own.
+pub const SmallArenaBlock: usize = 64 * KiB
 // Bytes in use from the region start.
 bare_used: usize
 region_start: usize

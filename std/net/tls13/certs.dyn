@@ -503,8 +503,9 @@ pub fn verify_cert_chain(
 
 // Decodes every `-----BEGIN CERTIFICATE-----` block in pem_text into DER slices.
 pub fn load_pem_roots(arena: *mem.Arena, pem_text: []const u8) []const []const u8!io.IoErr {
-  list: array.Array<[]const u8>
-  array.init(&list, arena, 8)
+  // The slices point into arena, and the list's blocks stay there too.
+  list := array.make_borrowing<[]const u8>(arena)
+  array.reserve(&list, 8)
   pos: usize = 0
   for pos < pem_text.len {
     rel := bytes.find(pem_text[pos..], "-----BEGIN ") catch { break }

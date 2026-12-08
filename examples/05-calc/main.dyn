@@ -12,7 +12,6 @@ use "heap/container/map"
 use "std/console"
 use "core/math"
 use "heap/mem"
-use "heap/strings"
 use "core/bytes"
 
 // Prints the line with a caret under offset.
@@ -27,14 +26,12 @@ fn point_at(offset: usize, message: []const u8) {
 
 fn main() {
   // The tree for each line lives in frame, reset after every line. The
-  // variables outlive their line, so their names go in permanent.
-  permanent := mem.arena_alloc(0)
-  defer mem.arena_release(permanent)
+  // variables outlive their line: the map keeps its own copy of each name.
   frame := mem.arena_alloc(0)
   defer mem.arena_release(frame)
 
-  names: map.Map<[]const u8, f64>
-  map.init(&names, permanent, 0)
+  names := map.make<[]const u8, f64>()
+  defer map.release(&names)
   map.insert(&names, "pi", 3.141592653589793)
 
   input_storage: [4096]u8
@@ -58,9 +55,8 @@ fn main() {
     if value.problem != .None {
       point_at(value.offset, problem_text(value.problem))
     } else if statement.name.len > 0 {
-      // The name points into the reader's storage. Copy it before keeping it.
-      name: []const u8 = strings.clone(permanent, statement.name)
-      map.insert(&names, name, value.number)
+      // The name points into the reader's storage; insert copies it.
+      map.insert(&names, statement.name, value.number)
       console.println("{} = {}", statement.name, value.number)
     } else {
       console.println("{}", value.number)

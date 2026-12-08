@@ -35,11 +35,10 @@ fn churn(m: *map.Map<u64, u64>, count: u64) {
     }
   }
   for i in 0..count {
-    found := map.get(m, i * 7919)
     if i % 4 == 0 && i + 3 < count {
-      check(found == nil)
+      check(!map.contains(m, i * 7919))
     } else {
-      check(found.* == i)
+      check((map.get(m, i * 7919) catch 0) == i)
     }
   }
 }
@@ -51,22 +50,38 @@ fn check(ok: bool) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  ages: map.Map<[]const u8, i32>
-  check(map.get(&ages, "ada") == nil)
-  map.init(&ages, arena, 0)
-  check(map.get(&ages, "ada") == nil)
+  ages := map.make<[]const u8, i32>()
+  defer map.release(&ages)
+  check(!map.contains(&ages, "ada"))
   check(!map.remove(&ages, "ada"))
   map.insert(&ages, "ada", 36)
   map.insert(&ages, "alan", 41)
   map.insert(&ages, "ada", 37)
-  check(ages.count == 2 && map.get(&ages, "ada").* == 37)
-  map.get(&ages, "alan").* += 1
-  check(map.get(&ages, "alan").* == 42)
-  check(map.remove(&ages, "ada") && map.get(&ages, "ada") == nil && ages.count == 1)
+  check(ages.count == 2 && (map.get(&ages, "ada") catch 0) == 37)
+  alan := map.get_ref(&ages, "alan") catch { #panic("alan") }
+  alan.* += 1
+  check((map.get(&ages, "alan") catch 0) == 42)
+  check(map.remove(&ages, "ada") && !map.contains(&ages, "ada") && ages.count == 1)
+  missing := false
+  _ = map.get(&ages, "ada") catch err {
+    missing = err == .NotFound
+    break 0
+  }
+  check(missing)
+  check(map.get_or(&ages, "ada", -1) == -1)
 
-  numbers: map.Map<u64, u64>
-  map.init_with(&numbers, arena, 0, 12345, map.default_hash, map.default_equal)
+  /* Text keys and values are copied in: the caller's buffer can change. */
+  names := map.make<[]const u8, []const u8>()
+  defer map.release(&names)
+  buffer: [4]u8 = ['g', 'r', 'a', 'c']
+  map.insert(&names, buffer[..], buffer[..2])
+  buffer[0] = 'x'
+  buffer[1] = 'x'
+  check(map.contains(&names, "grac") && !map.contains(&names, "xrac"))
+  check((map.get(&names, "grac") catch "").len == 2 && (map.get(&names, "grac") catch "")[0] == 'g')
+
+  numbers := map.make_with<u64, u64>(nil, 12345, map.default_hash, map.default_equal)
+  defer map.release(&numbers)
   for i in 0..10000 {
     map.insert(&numbers, #cast(u64, i), #cast(u64, i) * 3)
   }
@@ -77,34 +92,33 @@ fn main() {
     }
   }
   for i in 0..10000 {
-    found := map.get(&numbers, #cast(u64, i))
     if i % 3 == 0 {
-      check(found == nil)
+      check(!map.contains(&numbers, #cast(u64, i)))
     } else {
-      check(found != nil && found.* == #cast(u64, i) * 3)
+      check((map.get(&numbers, #cast(u64, i)) catch 0) == #cast(u64, i) * 3)
     }
   }
   walked: usize = 0
   it := map.walk(&numbers)
   for map.next(&it) {
-    check(map.get(&numbers, it.entry.key) == &it.entry.value)
+    check((map.get_ref(&numbers, it.entry.key) catch nil) == &it.entry.value)
     walked += 1
   }
   check(!map.next(&it) && it.entry == nil)
+  check(walked == numbers.count)
 
   /* upsert adds with the initial value once, then returns the same entry. */
-  tally: map.Map<u64, u64>
-  map.init(&tally, arena, 0)
+  tally := map.make<u64, u64>()
+  defer map.release(&tally)
   for i in 0..30 {
     map.upsert(&tally, #cast(u64, i) % 4, 100).* += 1
   }
   check(tally.count == 4)
-  check(map.get(&tally, 0).* == 108 && map.get(&tally, 3).* == 107)
-  check(walked == numbers.count)
+  check((map.get(&tally, 0) catch 0) == 108 && (map.get(&tally, 3) catch 0) == 107)
 
   /* Every key in two probe runs: removal must keep the rest reachable. */
-  crowded: map.Map<u64, i32>
-  map.init_with(&crowded, arena, 0, map.DefaultSeed, colliding_hash, colliding_equal)
+  crowded := map.make_with<u64, i32>(nil, map.DefaultSeed, colliding_hash, colliding_equal)
+  defer map.release(&crowded)
   for i in 0..200 {
     map.insert(&crowded, #cast(u64, i), #cast(i32, i))
   }
@@ -112,72 +126,85 @@ fn main() {
     check(map.remove(&crowded, #cast(u64, i * 2)))
   }
   for i in 0..100 {
-    check(map.get(&crowded, #cast(u64, i * 2)) == nil)
-    check(map.get(&crowded, #cast(u64, i * 2 + 1)).* == #cast(i32, i * 2 + 1))
+    check(!map.contains(&crowded, #cast(u64, i * 2)))
+    check((map.get(&crowded, #cast(u64, i * 2 + 1)) catch -1) == #cast(i32, i * 2 + 1))
   }
 
-  points: map.Map<Point, []const u8>
-  map.init_with(&points, arena, 0, map.DefaultSeed, point_hash, point_equal)
+  points := map.make_with<Point, []const u8>(nil, map.DefaultSeed, point_hash, point_equal)
+  defer map.release(&points)
   map.insert(&points, Point{ x: 1, y: 2 }, "home")
-  check(map.get(&points, Point{ x: 1, y: 2 }).*.len == 4)
-  check(map.get(&points, Point{ x: 2, y: 1 }) == nil)
+  check((map.get(&points, Point{ x: 1, y: 2 }) catch "").len == 4)
+  check(!map.contains(&points, Point{ x: 2, y: 1 }))
 
-  /* Growth at the arena's top doubles the tables where they are: they keep
-     their address and the arena holds one copy. */
-  alone := mem.arena_alloc(0)
-  top: map.Map<u64, u64>
-  map.init(&top, alone, 0)
-  map.insert(&top, 1, 1)
-  first := #cast(usize, &top.entries[0])
+  /* Growth moves to new tables and leaves the old ones untouched: an
+     address from before reads the old copy, not another key's value. */
+  top := map.make<u64, u64>()
+  defer map.release(&top)
+  map.insert(&top, 1, 10)
+  old := map.get_ref(&top, 1) catch { #panic("top") }
   churn(&top, 50000)
-  check(#cast(usize, &top.entries[0]) == first)
-  check(mem.arena_used(alone) <= top.tags.len * (#sizeof(map.Entry<u64, u64>) + 1) + 16)
+  check(old.* == 10)
   check(top.tags.len == 65536)
-  mem.arena_release(alone)
 
-  /* Two maps growing in turn: neither is at the top when it grows, so each
-     moves to new tables. */
-  left: map.Map<u64, u64>
-  right: map.Map<u64, u64>
-  map.init(&left, arena, 0)
-  map.init(&right, arena, 0)
+  /* Maps in a parent arena: blocks go back to the parent at release and the
+     next map reuses them. */
+  parent := mem.arena_alloc(0)
+  left := map.make_in<u64, u64>(parent)
+  right := map.make_in<u64, u64>(parent)
   for i in 0..20000 {
     map.insert(&left, #cast(u64, i), #cast(u64, i) + 1)
     map.insert(&right, #cast(u64, i) * 3, #cast(u64, i) + 2)
   }
   for i in 0..20000 {
-    check(map.get(&left, #cast(u64, i)).* == #cast(u64, i) + 1)
-    check(map.get(&right, #cast(u64, i) * 3).* == #cast(u64, i) + 2)
+    check((map.get(&left, #cast(u64, i)) catch 0) == #cast(u64, i) + 1)
+    check((map.get(&right, #cast(u64, i) * 3) catch 0) == #cast(u64, i) + 2)
   }
+  map.release(&left)
+  map.release(&right)
+  used := mem.arena_used(parent)
+  again := map.make_in<u64, u64>(parent)
+  for i in 0..20000 {
+    map.insert(&again, #cast(u64, i), #cast(u64, i))
+  }
+  check(mem.arena_used(parent) == used)
+  map.release(&again)
+  check(again.count == 0 && !map.contains(&again, 1))
+  map.insert(&again, 5, 6)
+  check((map.get(&again, 5) catch 0) == 6)
+  map.release(&again)
+  mem.arena_release(parent)
 
-  /* Probe runs that wrap past the end survive growth in place. */
-  wrap_arena := mem.arena_alloc(0)
-  wrapped: map.Map<u64, i32>
-  map.init_with(&wrapped, wrap_arena, 0, map.DefaultSeed, wrapping_hash, colliding_equal)
+  /* Probe runs that wrap past the end survive growth. */
+  wrapped := map.make_with<u64, i32>(nil, map.DefaultSeed, wrapping_hash, colliding_equal)
+  defer map.release(&wrapped)
   for i in 0..300 {
     map.insert(&wrapped, #cast(u64, i), #cast(i32, i))
-    check(map.get(&wrapped, #cast(u64, i / 2)).* == #cast(i32, i / 2))
+    check((map.get(&wrapped, #cast(u64, i / 2)) catch -1) == #cast(i32, i / 2))
   }
   for i in 0..300 {
-    check(map.get(&wrapped, #cast(u64, i)).* == #cast(i32, i))
+    check((map.get(&wrapped, #cast(u64, i)) catch -1) == #cast(i32, i))
   }
-  mem.arena_release(wrap_arena)
 
-  /* A capacity takes the tables up front: no growth until it is reached. */
-  sized: map.Map<u64, u64>
-  map.init(&sized, arena, 100)
-  check(sized.tags.len == 256 && sized.count == 0 && map.get(&sized, 4) == nil)
-  used := mem.arena_used(arena)
+  /* reserve takes the tables up front: no growth until it is reached. */
+  sized := map.make<u64, u64>()
+  defer map.release(&sized)
+  map.reserve(&sized, 100)
+  check(sized.tags.len == 256 && sized.count == 0 && !map.contains(&sized, 4))
+  first := #cast(usize, &sized.entries[0])
   for i in 0..100 {
     map.insert(&sized, #cast(u64, i), #cast(u64, i))
   }
-  check(sized.tags.len == 256 && mem.arena_used(arena) == used)
   map.insert(&sized, 1000, 1)
-  check(sized.tags.len == 256)
-  small: map.Map<u64, u64>
-  map.init(&small, arena, 6)
+  check(sized.tags.len == 256 && #cast(usize, &sized.entries[0]) == first)
+  small := map.make<u64, u64>()
+  defer map.release(&small)
+  map.reserve(&small, 6)
   check(small.tags.len == 8)
 
-  unset: map.Map<u64, i32>
-  check(map.get(&unset, 1) == nil && !map.remove(&unset, 1))
+  /* Keys that point elsewhere need make_borrowing. */
+  target: u64 = 7
+  by_address := map.make_borrowing<*u64, i32>(nil)
+  defer map.release(&by_address)
+  map.insert(&by_address, &target, 1)
+  check((map.get(&by_address, &target) catch 0) == 1)
 }

@@ -1735,12 +1735,15 @@ needs an operating system.
 
 ## heap/container/array
 
-- `struct Array<T> { items: []T, storage: []T, arena: *mem.Arena, }`: items is the used front of storage.
-- `fn init<T>(a: *Array<T>, arena: *mem.Arena, capacity: usize)`: Sets up an empty array with room for capacity elements, pushed from arena now.
-- `fn make<T>(arena: *mem.Arena) Array<T>`: Returns an empty array backed by arena.
+- `nocopy struct Array<T> { items: []T, storage: []T, // The array's own arena: nil until the first push, and after release. arena: *mem.Arena, // Where the arena's blocks come from; nil for OS pages. parent: *mem.Arena, // Set by the make functions. made: bool, // Text elements are copied into the arena; false for make_borrowing. copies_text: bool, }`: items is the used front of storage.
+- `enum ArrayErr { OutOfRange }`: OutOfRange: the index is past the end, or the array is empty.
+- `fn make<T>() Array<T>`: Returns an empty array on OS pages.
+- `fn make_in<T>(parent: *mem.Arena) Array<T>`: Returns an empty array whose arena takes its blocks from parent, a few KiB at a time, and gives them back to parent at release.
+- `fn make_borrowing<T>(parent: *mem.Arena) Array<T>`: Like make_in, for elements that point to memory the array does not own.
+- `fn release<T>(a: *Array<T>)`: Gives the array's memory back and leaves it empty, ready for reuse.
 - `fn reserve<T>(a: *Array<T>, capacity: usize)`: Ensures room for at least capacity elements without changing a.items.len.
 - `fn push<T>(a: *Array<T>, value: T)`: Adds value at the end.
-- `fn push_ref<T>(a: *Array<T>, value: T) *T`: Adds value at the end and returns its address, which goes stale at the next push.
+- `fn push_ref<T>(a: *Array<T>, value: T) *T`: Adds value at the end and returns its address, which may stop being the array's element at the next push.
 - `fn push_all<T>(a: *Array<T>, values: []const T)`: Adds every value at the end.
 - `fn insert<T>(a: *Array<T>, index: usize, value: T)`: Inserts value at index, shifting later elements right.
 - `fn remove<T>(a: *Array<T>, index: usize) T`: Removes and returns the element at index, preserving order.
@@ -1750,9 +1753,11 @@ needs an operating system.
 - `fn capacity<T>(a: *const Array<T>) usize`: Allocated element capacity.
 - `fn is_empty<T>(a: *const Array<T>) bool`: Whether the array has no elements.
 - `fn slice<T>(a: *const Array<T>) []T`: View of the active elements.
-- `fn get<T>(a: *const Array<T>, index: usize) *T`: The element at index, or nil past the end.
-- `fn last<T>(a: *const Array<T>) *T`: The last element, or nil when the array is empty.
-- `fn pop<T>(a: *Array<T>) T!`: Removes and returns the last element, or fails when the array is empty.
+- `fn get<T>(a: *const Array<T>, index: usize) T!ArrayErr`: A copy of the element at index, or OutOfRange past the end.
+- `fn get_ref<T>(a: *const Array<T>, index: usize) *T!ArrayErr`: The address of the element at index, or OutOfRange past the end.
+- `fn last<T>(a: *const Array<T>) T!ArrayErr`: A copy of the last element, or OutOfRange when the array is empty.
+- `fn last_ref<T>(a: *const Array<T>) *T!ArrayErr`: The address of the last element, or OutOfRange when the array is empty.
+- `fn pop<T>(a: *Array<T>) T!ArrayErr`: Removes and returns the last element, or fails when the array is empty.
 - `fn clear<T>(a: *Array<T>)`: Empties the array.
 
 ## heap/container/chain
@@ -1773,26 +1778,31 @@ needs an operating system.
 ## heap/container/map
 
 - `struct Entry<K, V> { key: K, value: V }`
-- `struct Map<K, V> { tags: []u8, entries: []Entry<K, V>, count: usize, arena: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool, }`: Two parallel arrays in one push, tags after entries.
-- `const DefaultSeed: u64 = 0x243f6a8885a308d3`: The seed init uses.
-- `fn init<K, V>(m: *Map<K, V>, arena: *mem.Arena, capacity: usize)`: Sets up an empty map with room for capacity entries before it grows.
-- `fn make<K, V>(arena: *mem.Arena) Map<K, V>`: Returns an empty map backed by arena with the default hash and equality.
+- `nocopy struct Map<K, V> { tags: []u8, entries: []Entry<K, V>, count: usize, // The map's own arena: nil until the first insert, and after release. arena: *mem.Arena, // Where the arena's blocks come from; nil for OS pages. parent: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool, // Text keys and values are copied into the arena; false for make_borrowing. copies_text: bool, }`: Two parallel arrays in one push, tags after entries.
+- `enum MapErr { NotFound }`: NotFound: the key is absent.
+- `const DefaultSeed: u64 = 0x243f6a8885a308d3`: The seed make uses.
+- `fn make<K, V>() Map<K, V>`: Returns an empty map on OS pages.
+- `fn make_in<K, V>(parent: *mem.Arena) Map<K, V>`: Returns an empty map whose arena takes its blocks from parent, a few KiB at a time, and gives them back to parent at release.
+- `fn make_with<K, V>(parent: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) Map<K, V>`: Like make_in, with a seed, passed to every hash_key call, and the key's hash and equality: fn(seed, key) u64 and fn(a, b) bool.
+- `fn make_borrowing<K, V>(parent: *mem.Arena) Map<K, V>`: Like make_in, for keys or values that point to memory the map does not own.
+- `fn make_borrowing_with<K, V>(parent: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) Map<K, V>`: make_borrowing with the seed, hash and equality of make_with.
+- `fn release<K, V>(m: *Map<K, V>)`: Gives the map's memory back and leaves it empty, ready for reuse.
 - `fn default_hash<K>(seed: u64, key: K) u64`: The default hash of a key: compile-time dispatch on K, zero pointer-punning for text, bools, and integers;
 - `fn default_equal<K>(left: K, right: K) bool`
-- `fn init_with<K, V>(m: *Map<K, V>, arena: *mem.Arena, capacity: usize, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool)`: init with a seed, passed to every hash_key call, and the key's hash and equality: fn(seed, key) u64 and fn(a, b) bool.
 - `fn text_hash(seed: u64, key: []const u8) u64`
 - `fn integer_hash(seed: u64, key: u64) u64`: Finalizer from MurmurHash3: sequential integers must not cluster.
 - `fn integer_equal(left: u64, right: u64) bool`
-- `fn reserve<K, V>(m: *Map<K, V>, expected: usize)`: Ensures room for at least expected entries without rehashing.
+- `fn reserve<K, V>(m: *Map<K, V>, expected: usize)`: Ensures room for at least expected entries without moving the tables.
 - `fn insert<K, V>(m: *Map<K, V>, key: K, value: V)`: Sets key to value, adding it when absent.
-- `fn upsert<K, V>(m: *Map<K, V>, key: K, initial: V) *V`: The value for key, added as initial when absent: one lookup for counting, as in map.upsert(&counts, word, 0).* += 1.
-- `fn get<K, V>(m: *const Map<K, V>, key: K) *V`: The value for key, or nil when key is absent.
+- `fn upsert<K, V>(m: *Map<K, V>, key: K, initial: V) *V`: The address of key's value, added as initial when absent: one lookup for counting, as in map.upsert(&counts, word, 0).* += 1.
+- `fn get<K, V>(m: *const Map<K, V>, key: K) V!MapErr`: A copy of key's value, or NotFound.
+- `fn get_ref<K, V>(m: *const Map<K, V>, key: K) *V!MapErr`: The address of key's value, or NotFound.
 - `fn contains<K, V>(m: *const Map<K, V>, key: K) bool`: Whether key is present in the map.
 - `fn get_or<K, V>(m: *const Map<K, V>, key: K, fallback: V) V`: The value for key, or fallback when key is absent.
 - `fn len<K, V>(m: *const Map<K, V>) usize`: Number of entries currently stored in the map.
 - `fn capacity<K, V>(m: *const Map<K, V>) usize`: Backing slot capacity of the hash table.
 - `fn is_empty<K, V>(m: *const Map<K, V>) bool`: Whether the map has no entries.
-- `fn clear<K, V>(m: *Map<K, V>)`: Empties the map while keeping its backing storage in the arena.
+- `fn clear<K, V>(m: *Map<K, V>)`: Empties the map.
 - `fn remove<K, V>(m: *Map<K, V>, key: K) bool`: Removes key.
 - `struct Walk<K, V> { map: *const Map<K, V>, at: usize, entry: *Entry<K, V> }`: A walk over a map's entries.
 - `fn walk<K, V>(m: *const Map<K, V>) Walk<K, V>`
@@ -2149,6 +2159,7 @@ needs an operating system.
 
 ## heap/mem
 
+- `const SmallArenaBlock: usize = 1 * GiB`: Block reservation for arenas a program may have thousands of, such as a container's own arena: reserved address space only, so 1 GiB is ...
 - `nocopy struct Arena { // First block only: the newest block, where pushes go. current: *Arena, // The block before this one; nil for the first block. previous: *Arena, // This block's bytes, header included. data: []u8, // Position of data[0]. base: usize, // Bytes used in this block, header included. offset: usize, // Bytes of this block ready to use: what the OS has committed of a // mapping (only Windows commits on demand), or a whole caller buffer. committed: usize, // From this offset on, the block was never handed out and still holds the // zeros the OS gave it, so zeroing pushes skip it and its pages stay // untouched. The block's length when its memory may hold old bytes. fresh: usize, // This block is an OS mapping that release returns. owns_memory: bool, // First block only. Never add blocks: set for arena_from_buffer. fixed_buffer: bool, // First block only. Opt-in diagnostic scribble; does not make expired pointers safe. poison_on_rewind: bool, // First block only. Opt-in: rewound and reset whole OS pages, and released // OS blocks, become inaccessible (see quarantine). protect_on_rewind: bool, // First block only. Opt-in thread-affinity check on push/rewind/release. check_thread: bool, // First block only: where new blocks come from. source: Source, // First block only: backing bytes across all blocks. backing: usize, // First block only: bumped on rewind, reset, and release (for mem.Ref<T>). generation: u64, // First block only: thread id owning this arena when check_thread is enabled. owner_thread: u64, // This block only: byte offset from which pages are currently PROT_NONE (0 = none). protected_from: usize, // First block only: blocks returned by released sub-arenas (mem.within / // mem.sub_arena), reused by later sub-arenas before carving fresh bytes. recycled_blocks: *RecycledBlock, }`: An arena is a chain of blocks.
 - `struct Source { context: rawptr, take: fn(rawptr, usize) []u8, give: fn(rawptr, []u8), // Preferred size of each block; zero picks the default for the source. block_size: usize, // Cap on backing bytes across all blocks, headers included; zero means none. limit: usize, }`: Where an arena's blocks come from.
 - `const ArenaHeader: usize = 160`: Bytes the arena header takes at the start of each block, and of every arena_from_buffer buffer.
@@ -2187,6 +2198,7 @@ needs an operating system.
 - `fn try_push_value<T>(arena: *Arena, value: T) *T!AllocErr`: Fallible push of one T initialized to value.
 - `fn try_push_array<T>(arena: *Arena, count: usize) []T!AllocErr`: Fallible push of count zeroed T elements.
 - `fn try_push_bytes(arena: *Arena, count: usize) []u8!AllocErr`: Fallible push of count uninitialized bytes.
+- `const SmallArenaBlock: usize = 64 * KiB`: Block size for arenas a program may have many of, such as a container's own.
 - `fn set_region(start: usize, end: usize)`: Bare metal: arenas take their memory from [start, end) from now on, instead of the board's heap or the memory found at boot.
 - `const KiB: usize = 1024`: Binary byte units.
 - `const MiB: usize = 1024 * KiB`
@@ -2679,7 +2691,7 @@ needs an operating system.
 - `struct TlsConn { tcp: net.Connection, tls: *tls13.Session, redis: Client, }`
 - `fn connect_tls(arena: *mem.Arena, addr: *const socket.Ipv4Address, cfg: tls13.ClientConfig) *TlsConn!io.IoErr`: Connects over TCP + pure-Dyn TLS 1.3 to a TLS-enabled Redis server.
 - `fn close_tls(conn: *TlsConn)`
-- `struct Pipeline { wire: array.Array<u8>, count: usize, }`
+- `nocopy struct Pipeline { wire: array.Array<u8>, count: usize, }`
 - `fn pipeline_init(arena: *mem.Arena) Pipeline`
 - `fn pipeline_push(p: *Pipeline, arena: *mem.Arena, args: []const []const u8)`
 - `fn pipeline_exec(c: *Client, p: *Pipeline, arena: *mem.Arena) []Value!io.IoErr`: Flushes all queued pipeline commands in one write and reads every reply in order.
