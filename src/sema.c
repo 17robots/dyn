@@ -360,8 +360,21 @@ static void error_value_types(Sema *sema, DynAstProgram *a, DynSpan span, DynExp
   display_type_name(a, expected, s, want, sizeof(want));
   display_type_name(a, found, s, got, sizeof(got));
   DynSpan written = expr_full_span(a, value, 0);
+  /* The text as the program wrote it: a module's source is rewritten with
+     mangled names, so read the span back from the original. */
+  const char *text = s->text + written.start_byte;
   int length = (int)(written.end_byte - written.start_byte);
-  bool shown = length > 0 && length <= 48 && !memchr(s->text + written.start_byte, '\n', (size_t)length);
+  if (length > 0) {
+    const char *path, *first_text, *last_text;
+    size_t first_length, first, last_length, last;
+    dyn_source_position(s, written.start_byte, &path, &first_text, &first_length, &first);
+    dyn_source_position(s, written.end_byte - 1, &path, &last_text, &last_length, &last);
+    if (first_text == last_text && last >= first && last < last_length) {
+      text = first_text + first;
+      length = (int)(last - first + 1);
+    }
+  }
+  bool shown = length > 0 && length <= 48 && !memchr(text, '\n', (size_t)length);
   DynExprKind kind = a->expressions[value].kind;
   bool literal = kind == DYN_EXPR_INT || kind == DYN_EXPR_FLOAT || kind == DYN_EXPR_CHAR;
   if (literal) {
@@ -373,7 +386,7 @@ static void error_value_types(Sema *sema, DynAstProgram *a, DynSpan span, DynExp
     return;
   }
   char replacement[512];
-  snprintf(replacement, sizeof(replacement), "#cast(%s, %.*s)", want, length, s->text + written.start_byte);
+  snprintf(replacement, sizeof(replacement), "#cast(%s, %.*s)", want, length, text);
   dyn_diagnostic_fix(s, span.start_byte, written.start_byte, written.end_byte, replacement, false);
   error_format(span, s, e, "%s (expected %s, found %s): write %s", m, want, got, replacement);
 }
