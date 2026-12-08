@@ -107,11 +107,11 @@ fn main() {
   check(!map.next(&it) && it.entry == nil)
   check(walked == numbers.count)
 
-  /* upsert adds with the initial value once, then returns the same entry. */
+  /* upsert_ref adds with the initial value once, then returns the same entry. */
   tally := map.make<u64, u64>()
   defer map.release(&tally)
   for i in 0..30 {
-    map.upsert(&tally, #cast(u64, i) % 4, 100).* += 1
+    map.upsert_ref(&tally, #cast(u64, i) % 4, 100).* += 1
   }
   check(tally.count == 4)
   check((map.get(&tally, 0) catch 0) == 108 && (map.get(&tally, 3) catch 0) == 107)

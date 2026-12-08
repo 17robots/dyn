@@ -116,6 +116,28 @@ pub fn wrapper_into(out: *u8) {}
         self.assertEqual([line for line, _ in self.check_source(source, 'std/other/raw.dyn')],
                          [1, 1, 1, 4, 4])
 
+    def test_short_name_is_the_safe_one(self):
+        problems = self.check_source('''pub fn get(m: *Map, key: u64) u64 {}
+pub fn get_ref(m: *Map, key: u64) *u64 {}
+pub fn make_with(seed: u64) Map {}
+pub fn make_borrowing_with(seed: u64) Map {}
+pub fn lone_ref(m: *Map) *u64 {}
+pub fn copy_unchecked(m: *Map) {}
+pub fn read_unsafe(m: *Map) {}
+pub fn deref(m: *Map) *u64 {}
+''')
+        self.assertEqual([line for line, _ in problems], [6, 7])
+        self.assertIn('plain form copy', problems[0][1])
+        self.assertIn('name the risk', problems[1][1])
+
+    def test_growing_containers_name_addresses_ref(self):
+        source = '''pub fn upsert(m: *Map, key: u64) *u64 {}
+pub fn get(m: *Map, key: u64) u64 {}
+pub fn get_ref(m: *Map, key: u64) *u64 {}
+'''
+        self.assertEqual([line for line, _ in self.check_source(source, 'heap/container/map/map.dyn')], [1])
+        self.assertEqual(self.check_source(source, 'heap/container/pool/pool.dyn'), [])
+
 
 if __name__ == '__main__':
     unittest.main()

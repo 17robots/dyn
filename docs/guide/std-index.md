@@ -1799,7 +1799,7 @@ needs an operating system.
 - `fn integer_equal(left: u64, right: u64) bool`
 - `fn reserve<K, V>(m: *Map<K, V>, expected: usize)`: Ensures room for at least expected entries without moving the tables.
 - `fn insert<K, V>(m: *Map<K, V>, key: K, value: V)`: Sets key to value, adding it when absent.
-- `fn upsert<K, V>(m: *Map<K, V>, key: K, initial: V) *V`: The address of key's value, added as initial when absent: one lookup for counting, as in map.upsert(&counts, word, 0).* += 1.
+- `fn upsert_ref<K, V>(m: *Map<K, V>, key: K, initial: V) *V`: The address of key's value, added as initial when absent: one lookup for counting, as in map.upsert_ref(&counts, word, 0).* += 1.
 - `fn get<K, V>(m: *const Map<K, V>, key: K) V!MapErr`: A copy of key's value, or NotFound.
 - `fn get_ref<K, V>(m: *const Map<K, V>, key: K) *V!MapErr`: The address of key's value, or NotFound.
 - `fn contains<K, V>(m: *const Map<K, V>, key: K) bool`: Whether key is present in the map.

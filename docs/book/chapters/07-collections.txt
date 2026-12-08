@@ -50,7 +50,7 @@ fn main() {
     Row{ name: "books", total: cents(2400) },
   ]
   for row in spent {
-    map.upsert(&totals, row.name, 0).* += row.total
+    map.upsert_ref(&totals, row.name, 0).* += row.total
   }
 
   // A Row's name points at the map's copy of the key, so the array borrows.
@@ -72,7 +72,7 @@ fn main() {
 Unlike a transparent alias (`type Bytes = []const u8`), `distinct type Cents = i64` forbids passing a raw `i64` where `Cents` is expected, while still letting two `Cents` values be added (`.* += row.total`) or compared (`a.total > b.total`). Untyped numeric literals still work directly (`total: Cents = 0`, `row.total > 0`); only an already-typed `i64` requires `#cast`.
 
 ## Updating map entries in place
-`map.make<[]const u8, Cents>()` gives the map its own memory, with built-in byte-slice hashing and equality. `map.upsert(&totals, row.name, 0)` returns the address of the category's total, adding it as 0 first when it is new, so each row takes one lookup. `map.get(&totals, name)` returns a copy instead, and fails with `NotFound` when the key is absent: `map.get(&totals, "food") catch 0`.
+`map.make<[]const u8, Cents>()` gives the map its own memory, with built-in byte-slice hashing and equality. `map.upsert_ref(&totals, row.name, 0)` returns the address of the category's total, adding it as 0 first when it is new, so each row takes one lookup. `map.get(&totals, name)` returns a copy instead, and fails with `NotFound` when the key is absent: `map.get(&totals, "food") catch 0`.
 
 ## Who owns what
 A map copies text keys and values into its own memory, so a key can come from a buffer you overwrite next. A key or value type that points anywhere else, such as a struct with a text field, is a compile error at `make`: the map could not keep that memory alive. `make_borrowing` says you will, and copies nothing. Here `rows` holds names that point at the map's copies, so it borrows, and its `defer` runs before the map's.
@@ -80,10 +80,10 @@ A map copies text keys and values into its own memory, so a key can come from a 
 ## Iterating array.Array
 An `array.Array<T>` stores its live elements in the ordinary slice `rows.items`. Pass `rows.items` straight to `sort.sort_by` and iterate with `for row in rows.items`.
 
-> Pitfall: An address from `upsert` or `get_ref` stops being the map's value at the next insert or remove, because a growing map moves to new tables. Use it right away, as `.* += row.total` does, rather than keeping it.
+> Pitfall: An address from `upsert_ref` or `get_ref` stops being the map's value at the next insert or remove, because a growing map moves to new tables. Use it right away, as `.* += row.total` does, rather than keeping it.
 
 # Read the code
-`examples/06-ledger` parses CSV with `core/encoding/csv` without floating point, totals expenses by category and month with `map.upsert`, and prints aligned reports. See [Arena-backed collections](../../guide/collections.md) for chunk lists, intrusive lists, and ring buffers.
+`examples/06-ledger` parses CSV with `core/encoding/csv` without floating point, totals expenses by category and month with `map.upsert_ref`, and prints aligned reports. See [Arena-backed collections](../../guide/collections.md) for chunk lists, intrusive lists, and ring buffers.
 
 # Try it
 - Print the food total with `map.get(&totals, "food") catch 0`.

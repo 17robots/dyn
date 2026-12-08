@@ -22,7 +22,7 @@ struct Row {
 // overwrites; that is fine, because a map copies a new text key into its
 // own memory.
 fn add_to(totals: *map.Map<[]const u8, Total>, key: []const u8, amount: Cents) {
-  total := map.upsert(totals, key, Total{})
+  total := map.upsert_ref(totals, key, Total{})
   total.amount += amount
   total.count += 1
 }

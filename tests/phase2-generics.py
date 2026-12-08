@@ -122,8 +122,8 @@ fn main() {
   if nums.items.len != 2 || nums.items[1] != 20 { #panic("array") }
 
   counts := map.make_in<[]const u8, u32>(arena)
-  map.upsert(&counts, "alpha", 0).* += 3
-  map.upsert(&counts, "beta", 0).* += 7
+  map.upsert_ref(&counts, "alpha", 0).* += 3
+  map.upsert_ref(&counts, "beta", 0).* += 7
   got := map.get(&counts, "alpha") catch 0
   if got != 3 { #panic("map") }
 

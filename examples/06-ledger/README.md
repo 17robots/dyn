@@ -30,7 +30,7 @@ carries on. See [session.txt](session.txt).
   like `"Pizza, two slices"` and `"Lamp ""reading"" bulb"` just work. Each
   column gets its own stack buffer so a record's fields stay readable together.
 - **Maps own their text.** A field's buffer is overwritten by the next row,
-  but `map.upsert` copies a new text key into the map's own memory, so
+  but `map.upsert_ref` copies a new text key into the map's own memory, so
   `add_to` can pass the field straight in.
 - **Sorting with function values.** A map has no order, so `rows` copies its
   entries into an array. `sort.sort_by(table, larger_amount)` takes the

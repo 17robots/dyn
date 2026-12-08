@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-single-') as directory:
     (work / 'maps.dyn').write_text('use "heap/container/map"\nuse "std/console"\nuse "heap/mem"\n\nfn main() {\n'
         '  arena := mem.arena_alloc(0)\n  ids := map.make_in<u64, u32>(arena)\n'
         '  map.insert(&ids, 9, 4)\n  words := map.make<[]const u8, u32>()\n'
-        '  map.upsert(&words, "hi", 1).* += 2\n'
+        '  map.upsert_ref(&words, "hi", 1).* += 2\n'
         '  console.println("{} {}", map.get(&ids, 9) catch 0, map.get(&words, "hi") catch 0)\n}\n')
     result = dyn('run', str(work / 'maps.dyn'))
     assert result.stdout.endswith('4 3\n'), result
