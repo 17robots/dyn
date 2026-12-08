@@ -313,8 +313,10 @@ fn memory() {
   scores[0] = 99
   bytes := mem.push_bytes(arena, 4)   // uninitialized: write before reading
   bytes[3] = 7
-  // #slice makes a slice from a pointer and a count you vouch for.
-  run := #slice(&scores[0], 2)
+  // A slice of a slice is checked. #slice(pointer, count) makes one from a
+  // raw pointer and a count you vouch for, for C and OS memory; dyn vet --raw
+  // lists every one.
+  run := scores[..2]
   run[1] = 1
   console.println("memory {} {} {} {} {}", p.name, p.health, scores[0], scores[1], bytes[3])
 }

@@ -4,10 +4,10 @@
 
 | Command | Does |
 | --- | --- |
-| `dyn check DIR` | Parse and type-check a module; libraries need no `main`. `--targets a,b` or `--all-targets` checks once per target |
+| `dyn check DIR` | Parse and type-check a module; libraries need no `main`. `--targets a,b` or `--all-targets` checks once per target; `--strict` adds every `dyn vet --raw` finding |
 | `dyn fix DIR` | Apply every certain fix `check` reports to the module's own files, repeat until none is left, then check; `--targets a,b` or `--all-targets` fixes every target's files |
-| `dyn vet DIR` | Check, then report suspicious but valid code; exits 1 on findings |
-| `dyn build DIR` | Build an executable (`--debug` default, or `--release`) |
+| `dyn vet DIR` | Check, then report suspicious but valid code; exits 1 on findings. `--raw` (or `--strict`) also lists raw code |
+| `dyn build DIR` | Build an executable (`--debug` default, or `--release`); `--strict` turns on `--check-overflow`, `--check-memory` and `--race`, as it does for `run` and `test` |
 | `dyn run DIR` | Build and run; `dyn run DIR a b` passes `a b` to the program and returns its exit code. The program is cached: see [scripts](#scripts) |
 | `dyn FILE.dyn ARGS` | Run a script: the same as `dyn run FILE.dyn ARGS`, for a `#!/usr/bin/env dyn` line |
 | `dyn test DIR` | Run every `test_` function, `*_test.dyn` files included; see [tests, benchmarks and fuzzing](#tests-benchmarks-and-fuzzing) |
@@ -237,33 +237,45 @@ It also checks failure handling by shape:
 - A struct copied with `copy := original`, with both copies then passed by
   mutable pointer to the same function, such as `fs.close(&file)` and
   `fs.close(&copy)`. Whatever it releases is released twice.
-- A pointer or slice from an arena used after the arena took that memory
-  back: after `mem.arena_rewind` to an earlier mark, `arena_reset` or
-  `arena_release`, in the same block. `--check-memory` finds the rest at
-  run time; see [debugging](debugging.md#stale-arena-memory).
+- A local's address, or a slice of a local array, stored through a
+  parameter (`node.next = &item` where `node` is a parameter) or into memory
+  a call returned, such as `mem.push<T>(arena)`. That memory outlives the
+  function, so the address goes stale when it returns. Returning a local's
+  address or storing it in a global is a compile error.
 
 Editors flag unused parameters except those named with a leading `_`, such as
 `_signal` in a callback that ignores it.
 Editors leave the cast check to `dyn vet`, since it checks every target.
-`dyn vet --unsafe` also lists every `#slice` and pointer cast in your
-code, so a review can see new unsafe sites. Language servers show the same findings
-as warnings. Run `dyn vet` in CI next to `dyn fmt --check`.
+`dyn vet --raw` also lists raw code in your program: every `#slice`, pointer
+cast, untagged union field and size multiplication that can wrap, so a review
+can see each new one. Language servers show the same findings as warnings.
+
+`--strict` turns on every check a command has, so CI needs one flag:
+`dyn check --strict` and `dyn vet --strict` fail on every vet finding, raw
+code included, and `dyn build`, `dyn run` and `dyn test --strict` add
+`--check-overflow`, `--check-memory` and `--race`. Run `dyn check --strict`
+and `dyn test --strict` in CI next to `dyn fmt --check`; kernels and other
+code built on raw memory use plain `dyn vet` instead.
 Editor packages for VS Code, Zed, Neovim, Helix and Sublime live in the
 `dyn-editors` repository and all use `dyn lsp`.
 
 None of the tools below add ownership annotations, garbage collection or an
 effect system.
 
-## Compiler lifetime diagnostics
+## Memory checks
 
-`dyn check` and `dyn build` reject some proven straight-line escapes through local
-pointer/slice aliases and direct aggregate fields. They also diagnose reads/writes
-through tracked arena allocations after `heap/mem.arena_reset`.
+Dyn does not prove memory correct. It makes the common mistakes hard to write
+and catches the direct ones cheaply:
 
-This is deliberately incomplete. Control-flow joins, deferred cleanup, indirect
-writes and unknown calls discard facts. Rewind offsets, failed release, foreign
-code, concurrent access and arbitrary alias graphs are not proved safe. A successful
-check is not a lifetime proof. Continue following the [memory rules](memory.md).
+- `dyn check` rejects returning a local's address, storing it in a global,
+  and returning an `any` or error value that holds one.
+- `dyn vet` flags a local's address stored through a parameter or into arena
+  memory, copying an arena, and closing two copies of one handle.
+- `--check-memory` makes rewound and released arena memory fault and never
+  be reused, so a stale pointer stops at its first use, and reports arenas
+  never released. See [debugging](debugging.md#stale-arena-memory).
+
+Follow the [memory rules](memory.md) for the rest.
 
 ## Semantic program database
 

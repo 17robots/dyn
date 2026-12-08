@@ -1022,7 +1022,8 @@ static int assemble_link_inputs(DynOptions *options, const DynTarget *target) {
 static int execute_command(DynOptions *options, const char *compiler) {
   DynWork work = {.remaining = options->max_work};
   unsigned vet_findings = 0;
-  bool vet = is_command(options, "vet");
+  /* check --strict runs vet's checks too. */
+  bool vet = is_command(options, "vet") || (is_command(options, "check") && options->strict);
   DynVetCasts vet_casts = {0};
   /* --no-float selects #target(float: none) files, such as the scalar
      search routines instead of the SSE ones. */
@@ -1046,7 +1047,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
     no_float_target.supervisor = options->optimization.board && board.supervisor;
     selected_target = &no_float_target;
   }
-  DynContext context = {.diagnostic = options->fix_pass ? silent_diagnostic : NULL, .work = options->max_work ? &work : NULL, .target = selected_target, .optimization = &options->optimization, .runtime_support = options->runtime_support, .json_diagnostics = options->json_diagnostics, .vet = vet, .vet_unsafe = options->vet_unsafe, .vet_findings = &vet_findings, .vet_casts = vet ? &vet_casts : NULL, .timings = options->timings, .strict_syntax = true, .fix_pass = options->fix_pass};
+  DynContext context = {.diagnostic = options->fix_pass ? silent_diagnostic : NULL, .work = options->max_work ? &work : NULL, .target = selected_target, .optimization = &options->optimization, .runtime_support = options->runtime_support, .json_diagnostics = options->json_diagnostics, .vet = vet, .vet_raw = options->vet_raw, .vet_findings = &vet_findings, .vet_casts = vet ? &vet_casts : NULL, .timings = options->timings, .strict_syntax = true, .fix_pass = options->fix_pass};
   if (is_command(options, "help")) {
     dyn_cli_help(options->input);
     return 0;

@@ -121,7 +121,7 @@ typedef struct {
   bool runtime_support; /* Internal freestanding support-object compilation. */
   DynDiagnosticSink diagnostic;
   void *diagnostic_data;
-  bool json_diagnostics, vet, vet_unsafe;
+  bool json_diagnostics, vet, vet_raw;
   /* `dyn vet`: run the vet checks, counting findings when vet_findings is set. */
   unsigned *vet_findings;
   DynVetCasts *vet_casts; /* Borrowed; NULL reports casts directly. */
@@ -162,7 +162,7 @@ typedef struct {
   const char *command, *input, *output, *target, *filter;
   uint64_t iterations;
   DynOptimization optimization;
-  bool vet_unsafe, release, debug_info, debug_info_set, overflow_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, no_link, shared, timings, no_cache;
+  bool vet_raw, strict, release, debug_info, debug_info_set, overflow_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, no_link, shared, timings, no_cache;
   DynBackend backend;
   bool native_backend; /* Resolved for this command; part of the build cache key. */
   bool format_check, format_diff, fix_dry_run, docs_json, json_diagnostics;

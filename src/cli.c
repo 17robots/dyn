@@ -15,7 +15,8 @@ void dyn_cli_help(const char *command) {
     if (!strcmp(command, "check")) {
       puts("Usage: dyn check [options] <directory|file.dyn>\n\n"
            "Parse and type-check a module without building.\n"
-           "Options: --target <t>  --targets <a,b>  --all-targets  --diagnostics json  --quiet  --timings");
+           "Options: --strict  --target <t>  --targets <a,b>  --all-targets  --diagnostics json  --quiet  --timings\n\n"
+           "--strict also runs dyn vet --raw: every finding fails.");
       return;
     }
     if (!strcmp(command, "fix")) {
@@ -27,7 +28,9 @@ void dyn_cli_help(const char *command) {
     if (!strcmp(command, "vet")) {
       puts("Usage: dyn vet [options] <directory|file.dyn>\n\n"
            "Check a module (including *_test.dyn) and report suspicious code.\n"
-           "Options: --unsafe  --target <t>  --diagnostics json  --quiet");
+           "Options: --raw  --strict  --target <t>  --diagnostics json  --quiet\n\n"
+           "--raw also lists raw code: #slice, pointer casts, untagged union fields.\n"
+           "--strict is --raw: every finding fails.");
       return;
     }
     if (!strcmp(command, "fmt")) {
@@ -45,14 +48,14 @@ void dyn_cli_help(const char *command) {
     if (!strcmp(command, "build") || !strcmp(command, "run")) {
       printf("Usage: dyn %s [options] <directory|file.dyn>%s\n\n"
              "Options: --debug  --release  --output <path>  --target <t>  --no-cache\n"
-             "         --check-overflow  --check-memory  --race  --no-float  --link <file>\n",
+             "         --check-overflow  --check-memory  --race  --strict  --no-float  --link <file>\n",
              command, !strcmp(command, "run") ? " [program-args...]" : "");
       return;
     }
     if (!strcmp(command, "test") || !strcmp(command, "bench") || !strcmp(command, "fuzz")) {
       printf("Usage: dyn %s [options] [directory]\n\n"
              "Discover and run %s_* functions (including *_test.dyn).\n"
-             "Options: --filter <substring>  --iterations <count>  --release  --check-memory  --race\n",
+             "Options: --filter <substring>  --iterations <count>  --release  --check-memory  --race  --strict\n",
              command, command);
       return;
     }
@@ -84,6 +87,7 @@ void dyn_cli_help(const char *command) {
       "  --check-overflow  (panic when + - * << or negation in the program's own code overflows)\n"
       "  --check-memory  (rewound and released arena memory faults and is never reused, poison, thread affinity, unreleased arenas reported)\n"
       "  --race  (instrument shared memory reads/writes for dynamic data-race detection)\n"
+      "  --strict  (build, run, test: --check-overflow --check-memory --race; check, vet: vet --raw)\n"
       "  --no-float  (reject float code; generated code uses no FP or SIMD registers)\n"
       "  --filter <substring>  (filter tests/benchmarks/fuzz targets by name)\n"
       "  --iterations <count>  (iteration count for dyn bench / dyn fuzz)\n"
@@ -123,7 +127,7 @@ static bool is_run_compiler_option(const char *a) {
     "--backend", "--board", "--runtime", "--linker-script", "--opt-remarks",
     "--emit-ir", "--emit-object", "--emit-asm", "--no-link", "--shared",
     "--check-overflow", "--no-check-overflow", "--no-float", "--check-memory",
-    "--race", "--debug", "--no-lto", "--release", "--debug-info", "--quiet",
+    "--race", "--strict", "--debug", "--no-lto", "--release", "--debug-info", "--quiet",
     "--verbose", "--timings", "--no-cache", "--"
   };
   for (size_t i = 0; i < sizeof(opts) / sizeof(*opts); ++i)
@@ -279,8 +283,13 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
     } else if (strcmp(a, "--debug-info") == 0) {
       o->debug_info = true;
       o->debug_info_set = true;
-    } else if (strcmp(a, "--unsafe") == 0)
-      o->vet_unsafe = true;
+    } else if (strcmp(a, "--unsafe") == 0) {
+      fprintf(stderr, "error: --unsafe is now --raw\n");
+      return 2;
+    } else if (strcmp(a, "--raw") == 0)
+      o->vet_raw = true;
+    else if (strcmp(a, "--strict") == 0)
+      o->strict = true;
     else if (strcmp(a, "--quiet") == 0)
       o->quiet = true;
     else if (strcmp(a, "--verbose") == 0)
@@ -341,6 +350,21 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       o->optimization.remarks || o->backend != DYN_BACKEND_AUTO)) {
     fprintf(stderr, "error: --emit-ir requires build without code-generation, link or optimization options\n");
     return 2;
+  }
+  /* --strict turns on every check the command has: the run-time checks for
+     a program, vet's findings and raw code for check and vet. */
+  if (o->strict) {
+    if (!strcmp(o->command, "check") || !strcmp(o->command, "vet")) {
+      o->vet_raw = true;
+    } else if (!strcmp(o->command, "build") || !strcmp(o->command, "run") || !strcmp(o->command, "test")) {
+      o->overflow_set = true;
+      o->no_check_overflow = false;
+      o->optimization.check_memory = true;
+      o->optimization.race = true;
+    } else {
+      fprintf(stderr, "error: --strict is for check, vet, build, run and test\n");
+      return 2;
+    }
   }
   /* Integer arithmetic wraps in every build; --check-overflow opts in. */
   o->optimization.check_overflow = o->overflow_set && !o->no_check_overflow;

@@ -1000,8 +1000,10 @@ static bool renamed_member_error(DynSpan declaration, DynSpan member, const DynS
 static bool vet_path_skipped(const char *path) {
   return !path || dyn_path_in_library(path);
 }
-static void sema_vet_note(const DynSource *s, DynSpan span, bool unsafe_note, const char *message) {
-  if (!s->context.vet || (unsafe_note && !s->context.vet_unsafe)) return;
+static void sema_vet_note(const DynSource *s, DynSpan span, bool raw_note, const char *message) {
+  if (!s->context.vet || (raw_note && !s->context.vet_raw)) return;
+  /* The prelude the compiler adds is not the program's code. */
+  if (dyn_source_in_prelude(s, span.start_byte)) return;
   const char *path, *text; size_t length, at;
   dyn_source_position(s, span.start_byte, &path, &text, &length, &at);
   if (path && vet_path_skipped(path)) return;
@@ -4358,7 +4360,7 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     }
     if (pointer && a->expressions[id].boolean)
       sema_vet_note(s, a->expressions[id].span, true,
-                    "unsafe: #slice");
+                    "raw: #slice");
     if (pointer && !a->expressions[id].boolean) {
       error_span(a->expressions[id].span, s, errors,
                  "slice a pointer with #slice(pointer, count)");
@@ -4764,7 +4766,7 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     }
     a->expressions[id].integer = field;
     if (a->structs[sid].is_union)
-      sema_vet_note(s, a->expressions[id].span, true, "unsafe: untagged union field access");
+      sema_vet_note(s, a->expressions[id].span, true, "raw: untagged union field access");
     return a->expressions[id].type = a->fields[a->structs[sid].field_start + field].type;
   }
   if (a->expressions[id].kind == DYN_EXPR_INT) {
@@ -6131,6 +6133,42 @@ static bool returns_local_address(Sema *sema, DynAstProgram *a, DynExprId id) {
 
 
 
+/* vet: target = &local (or a slice of a local array) where target is
+   reached through a pointer the caller gave, or one a call returned, such
+   as mem.push<T>(arena). That memory outlives the function, so the address
+   goes stale when it returns. Pointers to this function's own storage are
+   not followed: only a parameter or a local declared from a call counts. */
+static void vet_local_escape(Sema *sema, DynAstProgram *a, const DynSource *s, const DynAstStmt *st) {
+  if (sema->current_function == UINT32_MAX) return;
+  const DynAstFn *fn = &a->functions[sema->current_function];
+  if (fn->is_instance) return;
+  bool through_pointer = false;
+  DynExprId id = st->target;
+  for (unsigned depth = 0; id != DYN_NO_EXPR && depth < 64; ++depth) {
+    const DynAstExpr *e = &a->expressions[id];
+    if (e->kind == DYN_EXPR_FIELD || e->kind == DYN_EXPR_INDEX) {
+      DynType base = underlying_type(a, a->expressions[e->left].type);
+      if (dyn_type_is_pointer(base) || dyn_type_is_slice(base)) through_pointer = true;
+      id = e->left;
+    } else if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF) {
+      through_pointer = true;
+      id = e->left;
+    } else {
+      break;
+    }
+  }
+  if (!through_pointer || id == DYN_NO_EXPR) return;
+  const DynAstExpr *root = &a->expressions[id];
+  if (root->kind != DYN_EXPR_NAME || root->integer >= a->local_count) return;
+  uint64_t local = root->integer;
+  if (local >= fn->local_start && local < (uint64_t)fn->local_start + fn->param_count)
+    sema_vet_note(s, st->span, false,
+                  "stores a local's address through a parameter; it goes stale when the function returns");
+  else if (a->locals[local].from_call && a->locals[local].owner_function == sema->current_function)
+    sema_vet_note(s, st->span, false,
+                  "stores a local's address in memory a call returned, such as an arena's; it goes stale when "
+                  "the function returns");
+}
 /* Storage a global owns: the global itself, or a field or array element of
    it reached without going through a pointer. */
 static bool global_storage(DynAstProgram *a, DynExprId id) {
@@ -6796,6 +6834,10 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
                       .has_untyped = pristine != DYN_NO_EXPR,
                       .untyped = pristine,
                       .owner_function = sema->current_function};
+    if (st->expression != DYN_NO_EXPR && a->expressions[st->expression].kind == DYN_EXPR_CALL) {
+      DynType held = underlying_type(a, type);
+      a->locals[st->local_id].from_call = dyn_type_is_pointer(held) || dyn_type_is_slice(held);
+    }
     return false;
   }
   if (st->target != DYN_NO_EXPR) {
@@ -6805,6 +6847,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
     check_nocopy_value(a, st->expression, s, errors);
     if (global_storage(a, st->target) && returns_local_address(sema, a, st->expression))
       error_span(st->span, s, errors, "stores the address of function-local storage in a global");
+    else if (s->context.vet && returns_local_address(sema, a, st->expression))
+      vet_local_escape(sema, a, s, st);
     if (target != DYN_TYPE_ERROR && !expr_is_lvalue(a, st->target))
       error_span(st->span, s, errors, "assignment target is not assignable");
     if (!field_shift)
@@ -8055,14 +8099,14 @@ bool dyn_sema_base(DynAstProgram *a, const DynSource *s, unsigned *errors) {
         bool left_size = l->span.end_byte - l->span.start_byte > 7 && !memcmp(s->text + l->span.start_byte, "#sizeof", 7);
         bool right_size = r->span.end_byte - r->span.start_byte > 7 && !memcmp(s->text + r->span.start_byte, "#sizeof", 7);
         if ((left_size && r->kind != DYN_EXPR_INT) || (right_size && l->kind != DYN_EXPR_INT))
-          sema_vet_note(s, e->span, true, "unsafe: size multiplication wraps; check the count");
+          sema_vet_note(s, e->span, true, "raw: size multiplication wraps; check the count");
       }
       else if ((e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_BITCAST) && e->left != DYN_NO_EXPR) {
         DynType from = a->expressions[e->left].type;
         bool to_pointer = dyn_type_is_pointer(e->type) || e->type == DYN_TYPE_RAWPTR;
         bool from_pointer = dyn_type_is_pointer(from) || from == DYN_TYPE_RAWPTR;
         if (to_pointer || from_pointer)
-          sema_vet_note(s, e->span, true, "unsafe: pointer cast");
+          sema_vet_note(s, e->span, true, "raw: pointer cast");
       }
     }
   }
