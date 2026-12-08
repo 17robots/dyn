@@ -48,6 +48,8 @@ fn mapping_commit(bytes: []u8, from: usize, to: usize) bool {
  return !mock_commit_fail
 }
 fn mapping_sparse(bytes: []u8) { _ = bytes }
+fn mapping_discard(bytes: []u8, fault: bool) { _ = bytes
+  _ = fault }
 fn mapping_protect(bytes: []u8, from: usize, to: usize, accessible: bool) bool { _ = bytes
  _ = from
  _ = to

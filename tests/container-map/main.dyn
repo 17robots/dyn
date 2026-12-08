@@ -136,15 +136,33 @@ fn main() {
   check((map.get(&points, Point{ x: 1, y: 2 }) catch "").len == 4)
   check(!map.contains(&points, Point{ x: 2, y: 1 }))
 
-  /* Growth moves to new tables and leaves the old ones untouched: an
-     address from before reads the old copy, not another key's value. */
+  /* Growth with an address out moves to new tables and gives the old pages
+     back: an address from before reads zeros or the old copy, never another
+     key's value. */
   top := map.make<u64, u64>()
   defer map.release(&top)
   map.insert(&top, 1, 10)
   old := map.get_ref(&top, 1) catch { #panic("top") }
   churn(&top, 50000)
-  check(old.* == 10)
+  check(old.* == 10 || old.* == 0)
   check(top.tags.len == 65536)
+
+  /* A map nobody took an address from gives old tables back as it grows,
+     so it holds one table. */
+  flat := map.make<u64, u64>()
+  defer map.release(&flat)
+  churn(&flat, 50000)
+  check(flat.tags.len == 65536)
+  check(mem.arena_used(flat.tables) < 65536 * 17 + 4096)
+  // A walk hands out addresses too.
+  held := map.make<u64, u64>()
+  defer map.release(&held)
+  map.insert(&held, 1, 10)
+  held_walk := map.walk(&held)
+  check(map.next(&held_walk))
+  walked_entry := held_walk.entry
+  churn(&held, 50000)
+  check(walked_entry.value == 10 || walked_entry.value == 0)
 
   /* Maps in a parent arena: blocks go back to the parent at release and the
      next map reuses them. */

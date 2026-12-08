@@ -43,6 +43,20 @@ fn mapping_sparse(bytes: []u8) {
   }
 }
 
+// Replaces the whole pages inside bytes with fresh zero pages, or with
+// inaccessible ones when fault is set; the addresses stay reserved.
+fn mapping_discard(bytes: []u8, fault: bool) {
+  if bytes.len == 0 { return }
+  start := (#cast(usize, &bytes[0]) + 4095) & ~#cast(usize, 4095)
+  end := (#cast(usize, &bytes[0]) + bytes.len) & ~#cast(usize, 4095)
+  if end <= start { return }
+  protection: usize = 3
+  if fault {
+    protection = 0
+  }
+  _ = sys.syscall6(sys.Mmap, start, end - start, protection, 16434, -1, 0)
+}
+
 extern fn rt_memory_checks "dyn_memory_checks_enabled"() bool
 
 fn mapping_protect(bytes: []u8, from: usize, to: usize, accessible: bool) bool {

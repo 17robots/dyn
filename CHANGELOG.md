@@ -38,9 +38,18 @@ servers so they pick up the new `dyn`.
   `make_with` for a custom hash or seed, and `reserve` for a capacity.
 - **Lookups return copies:** `map.get` returns `V!MapErr` (`NotFound`),
   `array.get` and `array.last` return `T!ArrayErr` (`OutOfRange`), and the
-  address versions are `get_ref` and `last_ref`. A growing map always moves
-  to new tables and keeps the old ones until release, so an old address reads
-  an old copy, never another key's value or reused memory.
+  address versions are `get_ref` and `last_ref`. A growing map doubles in
+  place until an address is handed out; after that it moves to new tables and
+  the old ones give their pages back, so an old address reads zeros or an old
+  copy, never another key's value or reused memory, and faults under
+  `--check-memory`. Arrays keep text copies in a second arena so storage grows
+  in place.
+- **`mem.discard_pages(bytes)`** gives the whole pages inside `bytes` back to
+  the OS. The addresses stay valid and read zeros, or fault under
+  `--check-memory`.
+- **Plain builds drop `--check-memory` bookkeeping:** the compiler folds
+  `if` branches on the memory-check flag before pruning, so arena labels and
+  thread checks cost nothing in builds without the flag.
 - **Typed views instead of pointer casts:** `bytes.at<T>(data, offset)`,
   `bytes.view<T>(data)` and `bytes.of(items)` (`core/bytes`) read and write
   typed values in bytes with bounds and alignment checked, and reject types

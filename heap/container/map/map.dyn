@@ -1,6 +1,6 @@
-// Hash maps that own their memory. A map keeps its tables, and copies of
-// its text keys and values, in an arena of its own, made at the first insert
-// and given back by release:
+// Hash maps that own their memory. A map keeps its tables in an arena of its
+// own, and copies of its text keys and values in a second one, made at the
+// first insert and given back by release:
 //
 //   ages := map.make<[]const u8, i32>()
 //   defer map.release(&ages)
@@ -15,12 +15,15 @@
 // which copies nothing: whatever they point to must stay put while the map
 // uses it. A map is nocopy: pass &ages around.
 //
-// get returns a copy of the value. get_ref returns its address, which stays
-// readable until release but stops being the map's value when the map grows
-// or a key is removed. Growth always moves to new tables and keeps the old
-// ones until release, so a stale address reads an old copy, never memory
-// that something else now uses. reserve avoids the moves, when the count is
-// known.
+// get returns a copy of the value. get_ref returns its address, which stops
+// being the map's value when the map grows or a key is removed. Growth
+// doubles the tables in place while no address from get_ref, upsert_ref or
+// a walk is out. Otherwise it moves the entries to new tables, and the old
+// ones keep their addresses but give their pages back: a stale address
+// reads zeros or an old copy, and faults under --check-memory, but never
+// reaches memory that something else now uses. A map made with make_in
+// keeps tables that were handed out in its arena until release. reserve
+// avoids growth, when the count is known.
 //
 // Keys that are integers, enums, bools, pointers or text hash and compare by
 // value with a fixed seed. For other keys, or keys an attacker chooses, use
@@ -46,10 +49,17 @@ pub nocopy struct Map<K, V> {
   tags: []u8,
   entries: []Entry<K, V>,
   count: usize,
-  // The map's own arena: nil until the first insert, and after release.
+  // The arena holding the tables: nil until the first insert, and after
+  // release.
+  tables: *mem.Arena,
+  // True once an address into the tables in that arena was handed out, so
+  // they must stay until release. It lives in that arena, which lets get_ref
+  // and walks set it through a *const Map.
+  pinned: *bool,
+  // Copies of text keys and values: nil until the first copy.
   arena: *mem.Arena,
-  // Where the arena's blocks come from; nil for OS pages.
-  parent: *mem.Arena,
+  // Where the arenas' blocks come from; take is nil for OS pages.
+  source: mem.Source,
   seed: u64,
   hash_key: fn(u64, K) u64,
   equal_key: fn(K, K) bool,
@@ -68,14 +78,17 @@ pub const DefaultSeed: u64 = 0x243f6a8885a308d3
 // for others. Keys and values must not hold pointers other than text; see
 // make_borrowing.
 pub fn make<K, V>() Map<K, V> {
-  return make_with<K, V>(nil, DefaultSeed, default_hash, default_equal)
+  owned_types<K, V>()
+  pages: mem.Source
+  return made<K, V>(pages, DefaultSeed, default_hash, default_equal, true)
 }
 
 // Returns an empty map whose arena takes its blocks from parent, a few KiB
 // at a time, and gives them back to parent at release. A rewind or reset of
 // parent that takes those blocks back ends the map.
 pub fn make_in<K, V>(parent: *mem.Arena) Map<K, V> {
-  return make_with<K, V>(parent, DefaultSeed, default_hash, default_equal)
+  owned_types<K, V>()
+  return made<K, V>(carve(parent), DefaultSeed, default_hash, default_equal, true)
 }
 
 // Like make_in, with a seed, passed to every hash_key call, and the key's
@@ -83,6 +96,24 @@ pub fn make_in<K, V>(parent: *mem.Arena) Map<K, V> {
 // means OS pages. A seed from std/crypto/random, with default_hash<K> and
 // default_equal<K>, suits keys an attacker may choose.
 pub fn make_with<K, V>(parent: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) Map<K, V> {
+  owned_types<K, V>()
+  return made<K, V>(carve(parent), seed, hash_key, equal_key, true)
+}
+
+// Like make_in, for keys or values that point to memory the map does not
+// own. Text is not copied either. Whatever they point to must stay put
+// while the map uses it.
+pub fn make_borrowing<K, V>(parent: *mem.Arena) Map<K, V> {
+  return made<K, V>(carve(parent), DefaultSeed, default_hash, default_equal, false)
+}
+
+// make_borrowing with the seed, hash and equality of make_with.
+pub fn make_borrowing_with<K, V>(parent: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) Map<K, V> {
+  return made<K, V>(carve(parent), seed, hash_key, equal_key, false)
+}
+
+// Keys and values a map can own: no pointers apart from text.
+fn owned_types<K, V>() {
   case K {
     []const u8, []u8 => {}
     _ => {
@@ -95,25 +126,26 @@ pub fn make_with<K, V>(parent: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, 
       #assert(!#typeof(V).has_pointers, "map.make: the value type holds pointers the map would not own; use map.make_borrowing")
     }
   }
-  m := make_borrowing_with<K, V>(parent, seed, hash_key, equal_key)
-  m.copies_text = true
-  return #take(&m)
 }
 
-// Like make_in, for keys or values that point to memory the map does not
-// own. Text is not copied either. Whatever they point to must stay put
-// while the map uses it.
-pub fn make_borrowing<K, V>(parent: *mem.Arena) Map<K, V> {
-  return make_borrowing_with<K, V>(parent, DefaultSeed, default_hash, default_equal)
+// Blocks a few KiB at a time from parent, or OS pages for nil. Only maps
+// made with a parent reach the code that carves.
+fn carve(parent: *mem.Arena) mem.Source {
+  source: mem.Source
+  if parent != nil {
+    source = mem.within(parent, 0)
+    source.block_size = 4096
+  }
+  return source
 }
 
-// make_borrowing with the seed, hash and equality of make_with.
-pub fn make_borrowing_with<K, V>(parent: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) Map<K, V> {
+fn made<K, V>(source: mem.Source, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool, copies_text: bool) Map<K, V> {
   m: Map<K, V>
-  m.parent = parent
+  m.source = source
   m.seed = seed
   m.hash_key = hash_key
   m.equal_key = equal_key
+  m.copies_text = copies_text
   return #take(&m)
 }
 
@@ -121,7 +153,10 @@ pub fn make_borrowing_with<K, V>(parent: *mem.Arena, seed: u64, hash_key: fn(u64
 // address and text from the map goes stale. Releasing a map that never
 // allocated does nothing.
 pub fn release<K, V>(m: *Map<K, V>) {
+  mem.arena_release(m.tables)
   mem.arena_release(m.arena)
+  m.tables = nil
+  m.pinned = nil
   m.arena = nil
   m.tags = m.tags[..0]
   m.entries = m.entries[..0]
@@ -220,39 +255,107 @@ fn table_units<K, V>(size: usize) usize {
   return size + (size + unit - 1) / unit
 }
 
-// The map's arena, made on first use.
-fn own_arena<K, V>(m: *Map<K, V>) *mem.Arena {
-  if m.arena != nil { return m.arena }
+// A new arena on OS pages, or from source.
+fn new_arena(source: mem.Source, label: []const u8) *mem.Arena {
+  if source.take == nil {
+    arena := mem.arena_alloc(mem.SmallArenaBlock)
+    mem.arena_label(arena, label)
+    return arena
+  }
+  return mem.arena_from_source(source)
+}
+
+// Marks the current tables as handed out: they stay until release.
+fn pin<K, V>(m: *const Map<K, V>) {
+  if m.pinned != nil {
+    m.pinned.* = true
+  }
+}
+
+// Doubles tables nobody holds an address into, where they lie, when they
+// end at their arena's cursor: no copy of the entries and one table's
+// memory. Returns false when they are pinned or the block has no room.
+fn grow_in_place<K, V>(m: *Map<K, V>) bool {
+  old := m.tags.len
+  if old == 0 || #sizeof(Entry<K, V>) == 0 || m.pinned.* { return false }
+  size := old * 2
+  if size > #max(usize) / (#sizeof(Entry<K, V>) + 1) { return false }
+  first := &m.entries[0]
+  block := m.tables.current
+  cursor := #cast(usize, &block.data[0]) + block.offset
+  start := #cast(usize, first)
+  unit := #sizeof(Entry<K, V>)
+  if start + table_units<K, V>(old) * unit != cursor { return false }
+  extra := table_units<K, V>(size) - table_units<K, V>(old)
+  if (block.data.len - block.offset) / unit < extra { return false }
+  more := mem.push_array<Entry<K, V>>(m.tables, extra)
+  if #cast(usize, &more[0]) != cursor { return false }
+  entries := #slice(first, size)
+  // The new tags lie past the old push, in zeroed memory. A moved tag is
+  // Pending until its entry finds its slot.
+  tags := #slice(#cast(*u8, start + size * unit), size)
+  old_tags := m.tags
+  for i in 0..old {
+    tags[i] = old_tags[i] >> 7
+  }
+  m.entries = entries
+  m.tags = tags
+  mask := size - 1
+  // Each entry goes to the first slot from its home that is not placed. A
+  // probe only ever passes placed slots, which stay, so lookups stay right.
+  // Reaching a Pending slot, the entry takes it and the one there moves on.
+  for i in 0..old {
+    if tags[i] == Pending {
+      tags[i] = 0
+      entry := entries[i]
+      for {
+        code := m.hash_key(m.seed, entry.key)
+        at := #cast(usize, code) & mask
+        for tags[at] >= 0x80 {
+          at = (at + 1) & mask
+        }
+        held := tags[at]
+        tags[at] = tag_of(code)
+        if held == 0 {
+          entries[at] = entry
+          break
+        }
+        moved := entries[at]
+        entries[at] = entry
+        entry = moved
+      }
+    }
+  }
+  return true
+}
+
+// A tag no placed entry has (they all have 0x80 set), for grow_in_place:
+// a placed tag shifted right by 7.
+const Pending: u8 = 1
+
+// Moves the entries to new tables of size slots. Old tables that were
+// handed out stay in their arena, untouched, until release; others go back
+// with their arena.
+fn grow_to<K, V>(m: *Map<K, V>, size: usize) {
   if m.hash_key == nil {
     #panic("make the map with map.make, map.make_in or map.make_borrowing first")
   }
-  if m.parent == nil {
-    m.arena = mem.arena_alloc(mem.SmallArenaBlock)
-    mem.arena_label(m.arena, "map")
-  } else {
-    source := mem.within(m.parent, 0)
-    source.block_size = 4096
-    m.arena = mem.arena_from_source(source)
-  }
-  return m.arena
-}
-
-// Points m at empty tables of size slots, pushed from its arena.
-fn place_tables<K, V>(m: *Map<K, V>, size: usize) {
   if size > #max(usize) / (#sizeof(Entry<K, V>) + 1) {
     #panic("map capacity overflow")
   }
-  block := mem.push_array<Entry<K, V>>(own_arena(m), table_units<K, V>(size))
-  m.entries = block[..size]
-  m.tags = #slice(#cast(*u8, &block[size]), size)
-}
-
-// Moves the entries to new tables of size slots. The old tables stay in the
-// arena, untouched, until release.
-fn grow_to<K, V>(m: *Map<K, V>, size: usize) {
   old_tags := m.tags
   old_entries := m.entries
-  place_tables(m, size)
+  old := m.tables
+  // A map carved from a parent swaps arenas when nothing is pinned, so the
+  // old tables' blocks go back to the parent.
+  replace := old != nil && m.source.take != nil && !m.pinned.*
+  if old == nil || replace {
+    m.tables = new_arena(m.source, "map")
+    m.pinned = mem.push<bool>(m.tables)
+  }
+  block := mem.push_array<Entry<K, V>>(m.tables, table_units<K, V>(size))
+  m.entries = block[..size]
+  m.tags = #slice(#cast(*u8, &block[size]), size)
   tags := m.tags
   entries := m.entries
   mask := size - 1
@@ -267,9 +370,19 @@ fn grow_to<K, V>(m: *Map<K, V>, size: usize) {
       entries[at] = old_entries[i]
     }
   }
+  if replace {
+    mem.arena_release(old)
+  } else if old != nil && m.source.take == nil && old_tags.len != 0 && #sizeof(Entry<K, V>) != 0 {
+    // On OS pages the old tables keep their addresses but give their pages
+    // back: a stale address reads zeros, or faults under --check-memory.
+    // The new tables have handed out nothing yet.
+    mem.discard_pages(#slice(#cast(*u8, &old_entries[0]), table_units<K, V>(old_tags.len) * #sizeof(Entry<K, V>)))
+    m.pinned.* = false
+  }
 }
 
 fn grow<K, V>(m: *Map<K, V>) {
+  if grow_in_place(m) { return }
   size := m.tags.len * 2
   if size == 0 {
     size = 8
@@ -283,6 +396,9 @@ fn own<K, V, T>(m: *Map<K, V>, value: T) T {
   case T {
     []const u8, []u8 => {
       if !m.copies_text || value.len == 0 { return value }
+      if m.arena == nil {
+        m.arena = new_arena(m.source, "map text")
+      }
       copy := mem.push_array<u8>(m.arena, value.len)
       _ = slice.copy(copy, value)
       return copy
@@ -335,6 +451,7 @@ pub fn upsert_ref<K, V>(m: *Map<K, V>, key: K, initial: V) *V {
     m.entries[at] = Entry<K, V>{ key: own(m, key), value: own(m, initial) }
     m.count += 1
   }
+  m.pinned.* = true
   return &m.entries[at].value
 }
 
@@ -352,6 +469,7 @@ pub fn get_ref<K, V>(m: *const Map<K, V>, key: K) *V!MapErr {
   if m.count == 0 { fail .NotFound }
   at := locate(m, key, m.hash_key(m.seed, key))
   if m.tags[at] == 0 { fail .NotFound }
+  pin(m)
   return &m.entries[at].value
 }
 
@@ -430,6 +548,7 @@ pub fn next<K, V>(it: *Walk<K, V>) bool {
     at := it.at
     it.at += 1
     if tags[at] != 0 {
+      pin(it.map)
       it.entry = &it.map.entries[at]
       return true
     }

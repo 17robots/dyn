@@ -20,7 +20,7 @@ verified by `tests/book.py`.
 - **`--check-memory` replaces `--check-lifetimes`:** Debug builds with `--check-memory` never reuse rewound or released arena memory, protect and poison it, name the arena in the fault message, check thread affinity, and warn at exit about arenas that were never released.
 - **Containers own their memory:** `array.Array<T>` and `map.Map<K, V>` are `nocopy` and keep an arena of their own.
 - **Lookups return copies:** `map.get` returns `V!MapErr` (`NotFound`), `array.get` and `array.last` return `T!ArrayErr` (`OutOfRange`), and the address versions are `get_ref` and `last_ref`.
-- **Typed views instead of pointer casts:** `bytes.at<T>(data, offset)`, `bytes.view<T>(data)` and `bytes.of(items)` (`core/bytes`) read and write typed values in bytes with bounds and alignment checked, and reject types that hold pointers at compile time.
+- **`mem.discard_pages(bytes)`:** gives the whole pages inside `bytes` back to the OS.
 
 ## Language lexicon
 
@@ -66,7 +66,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **170 modules** (3,709 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **170 modules** (3,710 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |
