@@ -307,6 +307,7 @@ bool dyn_source_reflection(const DynSource *, bool *);
 void dyn_source_discard_syntax(DynSource *);
 void dyn_source_free(DynSource *source);
 void dyn_source_position(const DynSource *, size_t, const char **, const char **, size_t *, size_t *);
+const char *dyn_source_written(const DynSource *, size_t start, size_t end, size_t *length);
 void dyn_source_location(const DynSource *source, size_t byte, const char **path, unsigned *line, unsigned *column);
 DynCheckResult dyn_check_sources(const DynSources *sources, const char *main_path, bool require_main);
 DynCheckResult dyn_check_sources_owned(DynSources *sources, const char *main_path, bool require_main);

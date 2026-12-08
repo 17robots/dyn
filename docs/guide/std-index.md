@@ -1230,7 +1230,7 @@ needs an operating system.
 - `struct State { value: u64 }`: A zero-initialized State lazily starts the same sequence as seeded(0).
 - `fn seeded(seed: u64) State`
 - `fn next_u64(state: *State) u64`
-- `fn below(state: *State, limit: u64) u64`: Unbiased result in [0, limit).
+- `fn below(state: *State, limit: usize) usize`: Unbiased result in [0, limit), ready to index a slice of limit items.
 - `fn fill(state: *State, destination: []u8)`
 
 ## core/reflect

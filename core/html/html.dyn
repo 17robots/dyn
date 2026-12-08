@@ -368,7 +368,7 @@ fn escape_into(destination: []u8, text: []const u8, clean: usize) usize {
       copy[4] = #cast(u8, word >> 32)
       copy[5] = #cast(u8, word >> 40)
       copy[6] = #cast(u8, word >> 48)
-      copy[7] = #cast(u8, word >> 56)
+      copy[7] = word >> 56
       used += 8
     } else {
       for byte in block {
@@ -381,8 +381,8 @@ fn escape_into(destination: []u8, text: []const u8, clean: usize) usize {
         entity[4] = #cast(u8, escaped >> 32)
         entity[5] = #cast(u8, escaped >> 40)
         entity[6] = #cast(u8, escaped >> 48)
-        entity[7] = #cast(u8, escaped >> 56)
-        used += #cast(usize, escaped >> 56)
+        entity[7] = escaped >> 56
+        used += escaped >> 56
       }
     }
     at += 8
@@ -391,7 +391,7 @@ fn escape_into(destination: []u8, text: []const u8, clean: usize) usize {
   // length is counted first, then the rest exactly.
   total := used
   for byte in text[at..] {
-    total += #cast(usize, Escapes[byte] >> 56)
+    total += Escapes[byte] >> 56
   }
   for at < text.len && used + 8 <= total {
     escaped := Escapes[text[at]]
@@ -403,8 +403,8 @@ fn escape_into(destination: []u8, text: []const u8, clean: usize) usize {
     entity[4] = #cast(u8, escaped >> 32)
     entity[5] = #cast(u8, escaped >> 40)
     entity[6] = #cast(u8, escaped >> 48)
-    entity[7] = #cast(u8, escaped >> 56)
-    used += #cast(usize, escaped >> 56)
+    entity[7] = escaped >> 56
+    used += escaped >> 56
     at += 1
   }
   for at < text.len {

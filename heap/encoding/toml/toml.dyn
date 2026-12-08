@@ -98,7 +98,7 @@ fn spaces(parser: *Parser) {
 fn hex(c: u8) i32 {
   d := parse.digit_value(c)
   if d >= 16 { return -1 }
-  return #cast(i32, d)
+  return d
 }
 fn quoted(parser: *Parser, key: bool) []const u8 {
   quote := peek(parser)
@@ -141,7 +141,7 @@ fn quoted(parser: *Parser, key: bool) []const u8 {
         parser.failed = true
         return output.storage[..output.length]
       }
-      strings.append_byte(parser.arena, &output, #cast(u8, 10))
+      strings.append_byte(parser.arena, &output, 10)
       continue
     }
     if (c < 32 && c != 9) || c == 127 {
@@ -604,11 +604,11 @@ pub fn parse(arena: *mem.Arena, source: []const u8) *const Value!parse.ParseErr 
   return root
 }
 fn emit_string(output: *strings.Builder, text: []const u8) {
-  strings.append_byte(output.arena, output, #cast(u8, 34))
+  strings.append_byte(output.arena, output, 34)
   hexes := "0123456789abcdef"
   for c in text {
     if c == 34 || c == 92 {
-      strings.append_byte(output.arena, output, #cast(u8, 92))
+      strings.append_byte(output.arena, output, 92)
       strings.append_byte(output.arena, output, c)
     } else if c < 32 || c == 127 {
       strings.append(output.arena, output, "\\u00")
@@ -618,7 +618,7 @@ fn emit_string(output: *strings.Builder, text: []const u8) {
       strings.append_byte(output.arena, output, c)
     }
   }
-  strings.append_byte(output.arena, output, #cast(u8, 34))
+  strings.append_byte(output.arena, output, 34)
 }
 fn valid_children(current: *const Value) bool {
   slow := current.first
@@ -701,7 +701,7 @@ pub fn encode(arena: *mem.Arena, root: *const Value) []u8!io.IoErr {
       mem.arena_rewind(arena, mark)
       fail .InvalidInput
     }
-    strings.append_byte(arena, &output, #cast(u8, 10))
+    strings.append_byte(arena, &output, 10)
     child = child.next
   }
   return output.storage[..output.length]

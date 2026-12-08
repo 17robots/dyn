@@ -291,8 +291,8 @@ pub fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: u
   bitmap.y_offset = #cast(i32, top)
   bitmap.width = #cast(usize, math.ceil((x1 - outline.origin.x) * scale) - left)
   bitmap.height = #cast(usize, math.ceil((outline.origin.y - y0) * scale) - top)
-  width = #cast(usize, bitmap.width)
-  height = #cast(usize, bitmap.height)
+  width = bitmap.width
+  height = bitmap.height
   if width > 4096 || height > 4096 || (width != 0 && height > 1048576 / width) { fail .TooLarge(0) }
   bitmap.pixels = bitmap.pixels[..width * height]
   for *point in points {

@@ -42,7 +42,7 @@ pub fn next(state: *Reader) Field!parse.ParseErr {
   }
   at := start + key.consumed
   wire := #cast(u8, key.value & 7)
-  field := Field{ number: #cast(u32, key.value >> 3), wire: enums.from_int<Wire>(#cast(u64, wire)) }
+  field := Field{ number: #cast(u32, key.value >> 3), wire: enums.from_int<Wire>(wire) }
   if field.wire == .Varint {
     value := binary.uleb128_decode(state.source[at..]) catch { fail failed(state, .Invalid(at)) }
     field.value = value.value

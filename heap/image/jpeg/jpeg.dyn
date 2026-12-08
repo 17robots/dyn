@@ -241,8 +241,8 @@ fn frame(_arena: *mem.Arena, decoder: *Decoder, payload: []const u8) bool {
   return true
 }
 fn allocate_planes(arena: *mem.Arena, decoder: *Decoder) bool {
-  columns := (#cast(usize, decoder.width) + #cast(usize, decoder.hmax) * 8 - 1) / (#cast(usize, decoder.hmax) * 8)
-  rows := (#cast(usize, decoder.height) + #cast(usize, decoder.vmax) * 8 - 1) / (#cast(usize, decoder.vmax) * 8)
+  columns := (decoder.width + #cast(usize, decoder.hmax) * 8 - 1) / (#cast(usize, decoder.hmax) * 8)
+  rows := (decoder.height + #cast(usize, decoder.vmax) * 8 - 1) / (#cast(usize, decoder.vmax) * 8)
   total: u64 = 0
   for i in 0..decoder.count {
     component := &decoder.components[i]
@@ -295,12 +295,12 @@ fn scan(decoder: *Decoder, payload: []const u8) bool {
     }
     component.prediction = 0
   }
-  columns := (#cast(usize, decoder.width) + #cast(usize, decoder.hmax) * 8 - 1) / (#cast(usize, decoder.hmax) * 8)
-  rows := (#cast(usize, decoder.height) + #cast(usize, decoder.vmax) * 8 - 1) / (#cast(usize, decoder.vmax) * 8)
+  columns := (decoder.width + #cast(usize, decoder.hmax) * 8 - 1) / (#cast(usize, decoder.hmax) * 8)
+  rows := (decoder.height + #cast(usize, decoder.vmax) * 8 - 1) / (#cast(usize, decoder.vmax) * 8)
   if count == 1 {
     component := &decoder.components[selected[0]]
-    columns = (#cast(usize, decoder.width) * #cast(usize, component.h) + #cast(usize, decoder.hmax) * 8 - 1) / (#cast(usize, decoder.hmax) * 8)
-    rows = (#cast(usize, decoder.height) * #cast(usize, component.v) + #cast(usize, decoder.vmax) * 8 - 1) / (#cast(usize, decoder.vmax) * 8)
+    columns = (decoder.width * component.h + #cast(usize, decoder.hmax) * 8 - 1) / (#cast(usize, decoder.hmax) * 8)
+    rows = (decoder.height * component.v + #cast(usize, decoder.vmax) * 8 - 1) / (#cast(usize, decoder.vmax) * 8)
   }
   bits := Bits{ source: decoder.source, at: decoder.at }
   units: usize = 0
@@ -353,8 +353,8 @@ fn scan(decoder: *Decoder, payload: []const u8) bool {
 }
 fn channel(decoder: *const Decoder, index: usize, x, y: usize) i32 {
   component := &decoder.components[index]
-  sx := #cast(usize, x) * #cast(usize, component.h) / #cast(usize, decoder.hmax)
-  sy := #cast(usize, y) * #cast(usize, component.v) / #cast(usize, decoder.vmax)
+  sx := x * component.h / decoder.hmax
+  sy := y * component.v / decoder.vmax
   return component.pixels[sy * component.stride + sx]
 }
 // Ownership: pixels borrow arena backing; source is read only during this call.
@@ -422,7 +422,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr 
       }
       for y in 0..decoder.height {
         for x in 0..decoder.width {
-          dst := (#cast(usize, y) * #cast(usize, decoder.width) + #cast(usize, x)) * 4
+          dst := (y * decoder.width + x) * 4
           a := channel(&decoder, indices[0], x, y)
           r := a
           g := a
@@ -462,7 +462,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr 
     if marker == 192 {
       ok = frame(arena, &decoder, payload)
       if ok {
-        pixels = mem.push_array<u8>(arena, #cast(usize, decoder.width) * #cast(usize, decoder.height) * 4)
+        pixels = mem.push_array<u8>(arena, decoder.width * decoder.height * 4)
         scratch = mem.arena_mark(arena)
         ok = allocate_planes(arena, &decoder)
       }

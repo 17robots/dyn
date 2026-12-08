@@ -197,7 +197,7 @@ fn main() {
   defer {
     gpu.close_batch(batch)
   }
-  vertices := mem.push_array<f32>(persistent, #cast(usize, 14 * 6 * 16384))
+  vertices := mem.push_array<f32>(persistent, 14 * 6 * 16384)
   app := mem.push<App>(persistent)
   app.atlas = atlas
   app.zoom = 1.0

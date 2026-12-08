@@ -736,5 +736,5 @@ fn h3_send_data(worker: *Worker, connection: *Connection, stream_index: usize, d
 
 // Waits for a datagram; a failure only ends the wait.
 fn wait_udp(worker: *Worker, milliseconds: i32) {
-  _ = socket.wait(worker.udp, socket.PollReadable, #cast(i64, milliseconds) * clock.Millisecond) catch { return }
+  _ = socket.wait(worker.udp, socket.PollReadable, milliseconds * clock.Millisecond) catch { return }
 }

@@ -159,7 +159,7 @@ pub fn render(game: *const Game, frame: *mem.Arena, pixels: []u32) {
   for row < Rows {
     column: i32 = 0
     for column < Columns {
-      if game.bricks[#cast(usize, row * Columns + column)] {
+      if game.bricks[row * Columns + column] {
         color := 0xFF3060E0 + #cast(u32, row) * 0x00201000
         brick := Rect{ x: column * BrickWidth + 1, y: BrickTop + row * BrickHeight + 1, width: BrickWidth - 2, height: BrickHeight - 2, color: color }
         add(&list, brick)

@@ -183,7 +183,7 @@ fn parse_iso8601_into(input: []const u8, output: *DateTime) bool {
     scale: u32 = 100000000
     for at < input.len && decimal(input[at]) {
       if scale > 0 {
-        nanos += #cast(u32, input[at] - '0') * scale
+        nanos += (input[at] - '0') * scale
         scale /= 10
       }
       at += 1

@@ -721,6 +721,20 @@ void dyn_source_position(const DynSource *s, size_t byte, const char **path,
   if (!s->map_count && s->span_count) source_span_offset(s->spans, s->span_count, byte, &offset);
   *original = text; *original_length = length; *original_offset = offset;
 }
+/* The bytes start..end as the program wrote them: module sources are
+   rewritten with mangled names, so the span is read back from the original.
+   Falls back to the rewritten text when the span crosses files. */
+const char *dyn_source_written(const DynSource *s, size_t start, size_t end, size_t *length) {
+  *length = end > start ? end - start : 0;
+  if (end <= start) return s->text + start;
+  const char *path, *first_text, *last_text;
+  size_t first_length, first, last_length, last;
+  dyn_source_position(s, start, &path, &first_text, &first_length, &first);
+  dyn_source_position(s, end - 1, &path, &last_text, &last_length, &last);
+  if (first_text != last_text || last < first || last >= last_length) return s->text + start;
+  *length = last - first + 1;
+  return first_text + first;
+}
 bool dyn_source_in_prelude(const DynSource *s, size_t byte) {
   return s->map_count && byte < s->maps[0].start;
 }

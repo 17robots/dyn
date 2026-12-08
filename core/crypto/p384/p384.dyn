@@ -74,7 +74,7 @@ fn sub_raw(a, b: [6]u64) [6]u64 {
   borrow: u128 = 0
   for i in 0..6 {
     av := #cast(u128, a[i])
-    bv := #cast(u128, b[i]) + borrow
+    bv := b[i] + borrow
     if av >= bv {
       out[i] = #cast(u64, av - bv)
       borrow = 0
@@ -118,23 +118,23 @@ fn mont_mul(a, b, m: [6]u64, m0_inv: u64) [6]u64 {
     c: u128 = 0
     ai := #cast(u128, a[i])
     for j in 0..6 {
-      prod := ai * #cast(u128, b[j]) + #cast(u128, t[j]) + c
+      prod := ai * b[j] + t[j] + c
       t[j] = #cast(u64, prod)
       c = prod >> 64
     }
-    s := #cast(u128, t[6]) + c
+    s := t[6] + c
     t[6] = #cast(u64, s)
-    t[7] = #cast(u64, s >> 64)
+    t[7] = s >> 64
 
     q := #cast(u64, #cast(u128, t[0]) * #cast(u128, m0_inv))
     qv := #cast(u128, q)
-    c2 := (#cast(u128, t[0]) + qv * #cast(u128, m[0])) >> 64
+    c2 := (t[0] + qv * m[0]) >> 64
     for j in 1..6 {
-      prod := #cast(u128, t[j]) + qv * #cast(u128, m[j]) + c2
+      prod := t[j] + qv * m[j] + c2
       t[j - 1] = #cast(u64, prod)
       c2 = prod >> 64
     }
-    s2 := #cast(u128, t[6]) + c2
+    s2 := t[6] + c2
     t[5] = #cast(u64, s2)
     t[6] = #cast(u64, #cast(u128, t[7]) + (s2 >> 64))
     t[7] = 0

@@ -142,7 +142,7 @@ fn filter_row(output: []u8, row: []const u8, previous: []const u8, channels: usi
 // into pixels, with room in compressed for every IDAT byte and scanlines for
 // the filtered rows.
 fn decode_into(info: image.Info, pixels: []u8, compressed: []u8, scanlines: []u8, source: []const u8) !parse.ParseErr {
-  row_size := #cast(usize, info.width) * #cast(usize, info.channels)
+  row_size := info.width * info.channels
   scanline_size := (row_size + 1) * info.height
   at: usize = 8
   compressed_used: usize = 0
@@ -233,7 +233,7 @@ const Overhead: usize = 63
 // without an encoder stored unfiltered and uncompressed.
 fn encode_into(destination: []u8, scanlines: []u8, zeros: []const u8, encoder: *deflate.Encoder, level: i32,
   pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr {
-  row_size := #cast(usize, width) * #cast(usize, channels)
+  row_size := width * channels
   scanline_size := (row_size + 1) * height
   for y in 0..height {
     scanline_at := y * (row_size + 1)

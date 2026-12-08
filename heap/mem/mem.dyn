@@ -277,7 +277,7 @@ fn describe_address(address: u64, buffer: *u8, capacity: u64) u64 {
         text_put(&out, "  the address is in memory that ")
         text_arena(&out, tracked[i].label)
         text_put(&out, " took back with a rewind or reset\n")
-        return #cast(u64, out.count)
+        return out.count
       }
       block = block.previous
     }
@@ -287,7 +287,7 @@ fn describe_address(address: u64, buffer: *u8, capacity: u64) u64 {
       text_put(&out, "  the address is in memory that ")
       text_arena(&out, quarantine_labels[i])
       text_put(&out, " released\n")
-      return #cast(u64, out.count)
+      return out.count
     }
   }
   return 0
@@ -312,7 +312,7 @@ fn report_unreleased(buffer: *u8, capacity: u64) u64 {
   if found {
     text_put(&out, "  release it in the scope that made it, with defer: mem.arena_release(arena), map.release(&m) or array.release(&a)\n")
   }
-  return #cast(u64, out.count)
+  return out.count
 }
 
 fn arena_check_thread(arena: *const Arena) {

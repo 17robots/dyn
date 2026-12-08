@@ -663,7 +663,7 @@ fn spec_piece(spec: []const u8) Piece {
   width: u32 = 0
   width_digits: usize = 0
   for i < spec.len && digit(spec[i]) {
-    width = width * 10 + #cast(u32, spec[i] - '0')
+    width = width * 10 + (spec[i] - '0')
     width_digits += 1
     if width_digits > 5 || width > 65535 { return bad }
     i += 1
@@ -677,7 +677,7 @@ fn spec_piece(spec: []const u8) Piece {
     precision: u32 = 0
     precision_digits: usize = 0
     for i < spec.len && digit(spec[i]) {
-      precision = precision * 10 + #cast(u32, spec[i] - '0')
+      precision = precision * 10 + (spec[i] - '0')
       precision_digits += 1
       if precision_digits > 2 || precision > 15 { return bad }
       i += 1
@@ -790,11 +790,11 @@ fn put_hex_case(state: *Buffer, value: any, uppercase: bool) bool {
     u32(item) => { bits = item }
     u64(item) => { bits = item }
     usize(item) => { bits = item }
-    i8(item) => { bits = #cast(u64, #bitcast(u8, item)) }
-    i16(item) => { bits = #cast(u64, #bitcast(u16, item)) }
-    i32(item) => { bits = #cast(u64, #bitcast(u32, item)) }
+    i8(item) => { bits = #bitcast(u8, item) }
+    i16(item) => { bits = #bitcast(u16, item) }
+    i32(item) => { bits = #bitcast(u32, item) }
     i64(item) => { bits = #bitcast(u64, item) }
-    isize(item) => { bits = #cast(u64, #bitcast(usize, item)) }
+    isize(item) => { bits = #bitcast(usize, item) }
     _ => { return false }
   }
   start := state.length

@@ -135,7 +135,7 @@ pub fn encode(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize
   if #cast(u64, width) * #cast(u64, height) > #cast(u64, (#max(usize) - header) / channels) {
     fail .Capacity
   }
-  count := #cast(usize, width) * #cast(usize, height) * #cast(usize, channels)
+  count := width * height * channels
   if pixels.len != count { fail .InvalidInput }
   output := mem.push_array<u8>(arena, header + count)
   output[0] = 'P'

@@ -235,7 +235,7 @@ pub fn write_frame_head(destination: []u8, opcode: u8, length: usize, final: boo
   if masked {
     destination[1] |= 128
     at := 2 + extended
-    destination[at] = #cast(u8, mask >> 24)
+    destination[at] = mask >> 24
     destination[at + 1] = #cast(u8, mask >> 16)
     destination[at + 2] = #cast(u8, mask >> 8)
     destination[at + 3] = #cast(u8, mask)
@@ -294,7 +294,7 @@ fn scan_frame(input: []const u8) Scanned {
     size = 0
     for i in 0..8 {
       if size > (#max(usize) >> 8) { return Scanned{ invalid: true, offset: 2 + i } }
-      size = (size << 8) | #cast(usize, input[2 + i])
+      size = (size << 8) | input[2 + i]
     }
     at = 10
     if size <= 65535 { return Scanned{ invalid: true, offset: 2 } }

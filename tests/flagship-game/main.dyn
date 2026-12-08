@@ -21,7 +21,7 @@ fn autopilot(game: *const breakout.Game) breakout.Input {
 fn hash_pixels(hash: u64, pixels: []const u32) u64 {
   value := hash
   for pixel in pixels {
-    value = #wrapping((value ^ #cast(u64, pixel)) * 0x100000001B3)
+    value = #wrapping((value ^ pixel) * 0x100000001B3)
   }
   return value
 }
@@ -64,6 +64,6 @@ fn main() {
   print_field("score", #cast(u64, game.score))
   print_field("lives", #cast(u64, game.lives))
   print_field("hash", hash)
-  print_field("frame_peak", #cast(u64, frame_peak))
-  print_field("retained", #cast(u64, retained))
+  print_field("frame_peak", frame_peak)
+  print_field("retained", retained)
 }

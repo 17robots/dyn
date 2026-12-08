@@ -15,7 +15,7 @@ h2_writer: atomic.AtomicU64
 fn connection_of(response: *http.Response) *Connection {
   if response.output.write == output_write { return #cast(*Connection, response.output.data) }
   writer := atomic.load_u64(&h2_writer, atomic.Acquire)
-  if writer == 0 || #cast(u64, #cast(usize, #cast(rawptr, response.output.write))) != writer { return nil }
+  if writer == 0 || #cast(usize, #cast(rawptr, response.output.write)) != writer { return nil }
   return #cast(*Connection, response.output.data)
 }
 

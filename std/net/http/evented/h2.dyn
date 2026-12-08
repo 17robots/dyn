@@ -261,7 +261,7 @@ fn h2_valid(config: Config) bool {
 }
 
 fn h2_start(arena: *mem.Arena, worker: *Worker) {
-  atomic.store_u64(&h2_writer, #cast(u64, #cast(usize, #cast(rawptr, h2_write_stream))), atomic.Release)
+  atomic.store_u64(&h2_writer, #cast(usize, #cast(rawptr, h2_write_stream)), atomic.Release)
   config := worker.config
   pool := &worker.h2
   pool.states = mem.push_array<H2>(arena, config.http2_connections)

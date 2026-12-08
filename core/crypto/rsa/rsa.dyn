@@ -135,7 +135,7 @@ fn limbs_to_be(dst: []u8, src: []const u64, k: usize) {
     limb_idx := i / 8
     shift := #cast(u64, (i % 8) * 8)
     if limb_idx < k {
-      dst[n - 1 - i] = #cast(u8, (src[limb_idx] >> shift) & 0xff)
+      dst[n - 1 - i] = (src[limb_idx] >> shift) & 0xff
     }
   }
 }
@@ -154,7 +154,7 @@ fn limbs_sub(a: []u64, b: []const u64, k: usize) {
   borrow: u128 = 0
   for i in 0..k {
     ai := #cast(u128, a[i])
-    bi := #cast(u128, b[i]) + borrow
+    bi := b[i] + borrow
     if ai >= bi {
       a[i] = #cast(u64, ai - bi)
       borrow = 0
@@ -179,13 +179,13 @@ fn mont_mul(out: []u64, a: []const u64, b: []const u64, n: []const u64, k: usize
     c: u128 = 0
     ai := #cast(u128, a[i])
     for j in 0..k {
-      sum := #cast(u128, t[j]) + ai * #cast(u128, b[j]) + c
+      sum := t[j] + ai * b[j] + c
       t[j] = #cast(u64, sum)
       c = sum >> 64
     }
-    sum_hi := #cast(u128, t[k]) + c
+    sum_hi := t[k] + c
     t[k] = #cast(u64, sum_hi)
-    t[k + 1] = #cast(u64, sum_hi >> 64)
+    t[k + 1] = sum_hi >> 64
 
     m := #wrapping(t[0] * n0_inv)
     cm: u128 = (#cast(u128, t[0]) + #cast(u128, m) * #cast(u128, n[0])) >> 64
@@ -194,7 +194,7 @@ fn mont_mul(out: []u64, a: []const u64, b: []const u64, n: []const u64, k: usize
       t[j - 1] = #cast(u64, sum2)
       cm = sum2 >> 64
     }
-    sum_k := #cast(u128, t[k]) + cm
+    sum_k := t[k] + cm
     t[k - 1] = #cast(u64, sum_k)
     t[k] = #wrapping(t[k + 1] + #cast(u64, sum_k >> 64))
     t[k + 1] = 0
@@ -335,10 +335,10 @@ fn mgf1_xor(alg: HashAlg, dst: []u8, seed: []const u8) {
   counter: u32 = 0
   block: [64]u8
   for pos < dst.len {
-    in_buf[seed.len] = #cast(u8, (counter >> 24) & 0xff)
-    in_buf[seed.len + 1] = #cast(u8, (counter >> 16) & 0xff)
-    in_buf[seed.len + 2] = #cast(u8, (counter >> 8) & 0xff)
-    in_buf[seed.len + 3] = #cast(u8, counter & 0xff)
+    in_buf[seed.len] = (counter >> 24) & 0xff
+    in_buf[seed.len + 1] = (counter >> 16) & 0xff
+    in_buf[seed.len + 2] = (counter >> 8) & 0xff
+    in_buf[seed.len + 3] = counter & 0xff
     _ = hash_sum(alg, block[..], in_buf[..seed.len + 4])
     take := dst.len - pos
     if take > hlen { take = hlen }
