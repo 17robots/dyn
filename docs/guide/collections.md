@@ -219,7 +219,7 @@ fn main() {
   _ = age
   visits := map.make<[]const u8, u64>()
   defer map.release(&visits)
-  map.upsert(&visits, "ada", 0).* += 1
+  map.upsert_ref(&visits, "ada", 0).* += 1
   it := map.walk(&visits)
   for map.next(&it) {
     _ = it.entry.value
@@ -241,7 +241,7 @@ keys an attacker chooses, pass a seed from `std/crypto/random` to
 
 `get` returns a copy of the value, or fails with `NotFound`; `contains` and `get_or`
 answer without a catch. `get_ref` returns the value's address. `insert` sets a value.
-`upsert(&m, key, initial)` returns the value's address, adding `initial` first when it is
+`upsert_ref(&m, key, initial)` returns the value's address, adding `initial` first when it is
 absent, so counting takes one lookup. `walk` and `next` visit every entry, in no useful
 order, through `it.entry`. A map is `nocopy`: pass `&ages`.
 
@@ -249,7 +249,7 @@ Each entry has a one-byte tag beside its key and value. A lookup reads tags firs
 only reads an entry whose tag matches, so large maps touch less memory.
 
 A full map doubles its tables by moving to new ones. The old tables stay, untouched,
-until `release`: an address from `get_ref` or `upsert` stops being the map's value at the
+until `release`: an address from `get_ref` or `upsert_ref` stops being the map's value at the
 next insert or remove, but still reads an old copy rather than another key's value or
 reused memory. `map.reserve(&m, n)` takes tables for `n` entries up front.
 

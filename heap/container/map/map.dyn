@@ -6,7 +6,7 @@
 //   defer map.release(&ages)
 //   map.insert(&ages, "ada", 36)
 //   age := map.get(&ages, "ada") catch 0
-//   map.upsert(&counts, word, 0).* += 1
+//   map.upsert_ref(&counts, word, 0).* += 1
 //
 // make takes OS pages; make_in(parent) carves the map's blocks from parent,
 // for many small maps. Keys and values must not hold pointers, apart from
@@ -322,9 +322,9 @@ pub fn insert<K, V>(m: *Map<K, V>, key: K, value: V) {
 }
 
 // The address of key's value, added as initial when absent: one lookup for
-// counting, as in map.upsert(&counts, word, 0).* += 1. The address stops
-// being the map's value at the next insert, upsert or remove.
-pub fn upsert<K, V>(m: *Map<K, V>, key: K, initial: V) *V {
+// counting, as in map.upsert_ref(&counts, word, 0).* += 1. The address stops
+// being the map's value at the next insert, upsert_ref or remove.
+pub fn upsert_ref<K, V>(m: *Map<K, V>, key: K, initial: V) *V {
   if (m.count + 1) * 4 > m.tags.len * 3 {
     grow(m)
   }
@@ -347,7 +347,7 @@ pub fn get<K, V>(m: *const Map<K, V>, key: K) V!MapErr {
 }
 
 // The address of key's value, or NotFound. It stops being the map's value
-// at the next insert, upsert or remove, and goes stale at release.
+// at the next insert, upsert_ref or remove, and goes stale at release.
 pub fn get_ref<K, V>(m: *const Map<K, V>, key: K) *V!MapErr {
   if m.count == 0 { fail .NotFound }
   at := locate(m, key, m.hash_key(m.seed, key))

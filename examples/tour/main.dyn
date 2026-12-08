@@ -470,7 +470,7 @@ fn collections() {
   counts := map.make<[]const u8, u32>()
   defer map.release(&counts)
   for name in names.items {
-    map.upsert(&counts, name, 0).* += 1   // one lookup, adds when missing
+    map.upsert_ref(&counts, name, 0).* += 1   // one lookup, adds when missing
   }
   ada := map.get(&counts, "ada") catch 0  // a copy; NotFound when absent
   console.println("ada appears {} times", ada)

@@ -140,6 +140,27 @@ def imports(source):
                 yield match[1], number
 
 
+# The naming rule: the short name is the safe form, and a riskier variant
+# carries a marker. _ref returns an address into storage the container owns,
+# _borrowing keeps pointers it does not own, _unchecked skips a check. A
+# _borrowing or _unchecked name needs its plain form beside it in the
+# module; a _ref may stand alone when no copying form makes sense, as
+# map.upsert_ref.
+MARKERS = ('_ref', '_borrowing', '_unchecked')
+# Containers whose storage moves as they grow: an address into them goes
+# stale at the next change, so every function returning one is a _ref.
+GROWING = (('heap', 'container', 'array'), ('heap', 'container', 'map'))
+
+
+def marked_base(name):
+    for marker in MARKERS:
+        at = name.find(marker)
+        end = at + len(marker)
+        if at > 0 and (end == len(name) or name[end] == '_'):
+            return marker, name[:at] + name[end:]
+    return None, None
+
+
 def check(path):
     path = Path(path)
     problems = []
@@ -152,6 +173,11 @@ def check(path):
         return problems
     declarations_found = list(declarations(path.read_text()))
     names = {name: parameters for name, _, parameters, _, _ in declarations_found}
+    module_names = set(names)
+    for sibling in path.parent.glob('*.dyn'):
+        if sibling != path:
+            module_names.update(name for name, _, _, _, _ in declarations(sibling.read_text()))
+    growing = any(path.parts[i:i + 3] == part for part in GROWING for i in range(len(path.parts) - 2))
     # Raw extern declarations must preserve the platform/C ABI, including out
     # pointers and signed results. This does not exempt ordinary wrappers in
     # these directories, or extern declarations elsewhere in std.
@@ -173,6 +199,13 @@ def check(path):
                     problems.append((number, f'{name}: size companion of {base}; size the output inside it'))
         if any(p[:3] in (['output', ':', '*'], ['out', ':', '*']) for p in parameters):
             problems.append((number, f'{name}: out parameter; return the value, as T!E when it can fail'))
+        marker, base = marked_base(name)
+        if marker and marker != '_ref' and base not in module_names:
+            problems.append((number, f'{name}: the {marker[1:]} form needs its plain form {base} in the module; the short name is the safe one'))
+        if 'unsafe' in name.split('_'):
+            problems.append((number, f'{name}: name the risk instead: _ref, _borrowing or _unchecked'))
+        if growing and result[:1] == ['*'] and marker != '_ref':
+            problems.append((number, f'{name}: returns an address into storage that moves as it grows; name it with _ref'))
         if name.startswith('find') and result == ['isize']:
             problems.append((number, f'{name}: returns isize; return usize and the length on a miss'))
     return problems

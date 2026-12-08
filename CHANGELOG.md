@@ -82,6 +82,18 @@ servers so they pick up the new `dyn`.
   (s >> 64)`) is no longer called implicit, and the suggested fix in a
   module names constants as the source writes them.
 
+### Names say the risk
+
+- **The short name is the safe one:** a riskier variant carries a marker:
+  `_ref` returns an address into storage the container owns, `_borrowing`
+  keeps pointers it does not own, `_unchecked` skips a check. `tools/std-lint.py`
+  requires a `_borrowing` or `_unchecked` function to sit beside its plain
+  form, rejects `unsafe` in names, and requires every function of a growing
+  container that returns an address to be a `_ref`.
+- **`map.upsert` is `map.upsert_ref`:** it returns the value's address, which
+  stops being the map's value at the next insert or remove. `dyn fix`
+  renames calls.
+
 ## 0.1.0-preview.70
 
 ### Tooling, Optimizer & Standard Library
