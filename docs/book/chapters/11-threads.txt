@@ -1,6 +1,6 @@
 Chapter 11: Threads, thread pools and atomics
 
-Built on `examples/09-primes`, a prime counter that splits work across CPU cores without a mutex. This chapter introduces Dyn's explicit concurrency model: scoped OS threads, bounded thread pools, and atomic memory orderings.
+Built on `examples/09-primes`, a prime counter that splits work across CPU cores without a mutex. This chapter introduces Dyn's explicit concurrency model: splitting work, guarding what is left with `sync.Locked`, scoped OS threads, bounded thread pools, and atomic memory orderings.
 
 # How Dyn threads work (and why)
 Dyn intentionally has no closures. Starting a thread takes a plain function pointer `fn(*C)` and a pointer `*C` to a context struct holding everything the worker needs. Defining that small struct takes a few lines, and in return **every single byte shared across threads is visible right in the type definition** — nothing is captured implicitly behind your back.
@@ -9,10 +9,64 @@ Choose the level of control that matches your workload:
 
 | Tool | Best for |
 | --- | --- |
+| `thread.parallel_for` | One loop split across every core, joined before it returns |
 | `thread.scope` + `thread.scope_run` | Fan-out/fan-in work borrowing data from the current stack frame |
 | `std/thread/pool` (`pool.open` / `pool.submit`) | Many small jobs sharing a fixed set of reusable worker threads |
 | `std/fiber` (Chapter 12) | Hundreds or thousands of cooperative tasks that yield or spawn children |
 | `thread.run` / `thread.spawn_with_size` | Long-lived daemon threads or custom stack buffers / exit codes |
+
+# Five rules for threads
+Most thread bugs come from two threads reaching the same memory. These rules keep that rare, and std is built so following them is the short path:
+
+1. **Threads end in their scope.** `parallel_for` and `scope_join` wait for every thread before the function returns, so a thread never outlives what it uses.
+2. **Split the work.** Give each thread its own range of the output. Nothing to lock.
+3. **Move, do not share.** A channel carries plain data, or moves a `nocopy` owner with `#take`: the sender no longer has it.
+4. **Reading is fine.** `parallel_for` hands every part the shared context as `*const C`.
+5. **Lock only what is left,** with `sync.Locked<T>`: the value is reachable only through `sync.acquire`, and `defer sync.release` gives the lock back.
+
+```dyn
+use "heap/mem"
+use "std/console"
+use "std/sync"
+use "std/thread"
+
+// Every part reads input, writes only its own range of output, and adds
+// to largest under its lock.
+struct Job {
+  input: []const u64,
+  output: []u64,
+  largest: *sync.Locked<u64>,
+}
+
+fn square(job: *const Job, start: usize, end: usize) {
+  local: u64 = 0
+  for i in start..end {
+    job.output[i] = job.input[i] * job.input[i]
+    if job.output[i] > local { local = job.output[i] }
+  }
+  largest := sync.acquire(job.largest)
+  defer sync.release(job.largest)
+  if local > largest.* { largest.* = local }
+}
+
+fn main() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  input := mem.push_array<u64>(arena, 1000)
+  for i in 0..1000 {
+    input[i] = #cast(u64, i)
+  }
+  largest := sync.locked<u64>(0)
+  job := Job{ input: input, output: mem.push_array<u64>(arena, 1000), largest: &largest }
+  thread.parallel_for(arena, 1000, &job, square) catch {
+    #panic("cannot start a thread")
+  }
+  console.println("largest square {}", sync.acquire(&largest).*)
+  sync.release(&largest)
+}
+```
+
+`parallel_for` splits `0..1000` into one part per core, runs them, and joins them all before it returns. The output slice is a field of the shared context, so each part can still write its own range; the `Locked` is reached through a pointer, since a `*const Job` cannot hand out a writable field.
 
 # Scoped threads and atomics
 In this example, four threads race to claim 1,000 numbered tickets from one shared atomic counter (`atomic.AtomicU64`). Each worker only writes to its own `Worker` struct, so no mutex is needed:
@@ -72,7 +126,7 @@ fn main() {
 | `atomic.Release` / `atomic.Acquire` | Synchronizes writes before `Release` with reads after `Acquire` | Publishing data structures, producer/consumer flags |
 | `atomic.SeqCst` | Single global total order across all threads | Default whenever you are unsure |
 
-> Pitfall: Arenas (`*mem.Arena`) are **thread-confined** — never allocate from the same arena concurrently on two threads. Give each worker thread its own arena (or pass `dyn test --race` to catch accidental shared-memory races dynamically).
+> Pitfall: Arenas (`*mem.Arena`) are **thread-confined** — never allocate from the same arena concurrently on two threads. Give each worker thread its own arena; `--check-memory` checks which thread uses an arena, and `dyn test --race` catches other shared-memory races.
 
 # Reusing workers with a thread pool
 When you have hundreds of jobs, spawning a fresh OS thread per job is wasteful. `std/thread/pool` keeps a fixed worker pool alive and drains a bounded job queue:
@@ -119,4 +173,4 @@ fn main() {
 
 # Try it
 - Run the scoped-threads sample with `dyn run --race` to verify it is data-race free.
-- Pass `std/sync` channels (`sync.channel<T>`) between a producer and consumer thread.
+- Pass `std/sync` channels (`sync.channel<T>`) between a producer and consumer thread. Try a `sync.channel<[]const u8>` and read the error: text points at memory both threads could reach, so it takes `sync.channel_borrowing`.

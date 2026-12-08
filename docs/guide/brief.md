@@ -164,7 +164,7 @@ arena, and `std/` needs an operating system.
 | `heap/path` | `join`, `basename`, `dirname`, `stem`, `extension` |
 | `heap/container/array`, `map`, `pool`, `core/container/ring` | `array.make<T>()`, `map.make<K, V>()` (own their memory; `release`), `pool.make<T>(arena, n)`; `ring.init(&ring, storage)` |
 | `std/net/http`, `tls13`, `std/db/{postgres,redis}` | Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3, WebSockets, Postgres & Redis clients |
-| `std/thread`, `std/fiber`, `std/sync` | `scope`/`scope_spawn`/`scope_join`, `fiber.WorkPool`, `channel<T>`, mutexes |
+| `std/thread`, `std/fiber`, `std/sync` | `parallel_for`, `scope`/`scope_spawn`/`scope_join`, `sync.Locked<T>` (`acquire`/`release`), `channel<T>`, `fiber.WorkPool` |
 
 ## Not X, write Y
 

@@ -4025,12 +4025,18 @@ needs an operating system.
 - `enum ChannelErr { Closed }`: Why a channel call did not move a value: the channel was closed (and, for a receive, is drained).
 - `nocopy struct Channel<T> { lock: Mutex, readable: Condition, writable: Condition, items: []T, head: usize, count: usize, closed: bool, }`: A bounded first-in first-out queue between threads.
 - `fn channel<T>(arena: *mem.Arena, capacity: usize) *Channel<T>`: A channel that holds up to capacity values.
+- `fn channel_borrowing<T>(arena: *mem.Arena, capacity: usize) *Channel<T>`: Like channel, for values that point to memory the threads share, such as text in an arena both can read, or an arena handed from one thread ...
 - `fn send<T>(c: *Channel<T>, value: T) !ChannelErr`: Queues value, waiting while the channel is full.
 - `fn try_send<T>(c: *Channel<T>, value: T) bool!ChannelErr`: As send, without waiting: whether value was queued;
 - `fn receive<T>(c: *Channel<T>) T!ChannelErr`: The oldest queued value, waiting while the channel is empty.
 - `fn try_receive<T>(c: *Channel<T>, destination: *T) bool!ChannelErr`: As receive, without waiting: whether a value was taken into destination;
 - `fn close<T>(c: *Channel<T>)`: Stops further sends and wakes every waiting thread.
 - `fn channel_count<T>(c: *Channel<T>) usize`: Values queued right now.
+- `nocopy struct Locked<T> { lock: Mutex, value: T }`: A value and the mutex that guards it, so the value is only reached under its lock:  hits := sync.locked<u64>(0) count := ...
+- `fn locked<T>(value: T) Locked<T>`: A Locked holding value.
+- `fn acquire<T>(guarded: *Locked<T>) *T`: Waits for the lock and returns the value's address.
+- `fn try_acquire<T>(guarded: *Locked<T>) *T`: As acquire, without waiting: the value's address, or nil when another thread holds the lock.
+- `fn release<T>(guarded: *Locked<T>)`: Gives the lock back.
 - `struct Mutex { state: atomic.AtomicU32 }`
 - `fn mutex() Mutex`
 - `fn try_lock(value: *Mutex) bool`
@@ -4131,6 +4137,7 @@ needs an operating system.
 - `fn scope_spawn<C>(scope: *Scope, stack_size: usize, entry: fn(*C) isize, context: *C) !io.IoErr`: Starts entry(context) on a new thread with an owned stack of stack_size bytes.
 - `fn scope_run<C>(scope: *Scope, entry: fn(*C), context: *C, options: SpawnOptions) !io.IoErr`: Starts entry(context) inside scope with no exit code required and a default stack size (DefaultStackSize when options.stack_size == 0).
 - `fn scope_join(scope: *Scope)`: Waits for every thread the scope started, newest first.
+- `fn parallel_for<C>(arena: *mem.Arena, count: usize, context: *const C, body: fn(*const C, usize, usize)) !io.IoErr`: Runs body over 0..count, split into one contiguous part per core, on threads that are all joined before parallel_for returns:  try ...
 - `struct Thread { handle: rawptr, identifier: u32, entry: fn(rawptr) isize, context: rawptr, ready: atomic.AtomicU32 }`
 - `fn join(thread: *Thread) !io.IoErr`: Ownership: success ends worker access and clears the native owner.
 - `fn id(thread: *const Thread) u32`: Mach thread identifier while unjoined;

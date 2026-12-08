@@ -1,0 +1,43 @@
+#target(pointer_bits: 64)
+
+// A value and the mutex that guards it, so the value is only reached under
+// its lock:
+//
+//   hits := sync.locked<u64>(0)
+//   count := sync.acquire(&hits)
+//   defer sync.release(&hits)
+//   count.* += 1
+//
+// acquire waits for the lock and returns the value's address; release gives
+// the lock back. The address is the value's only while the lock is held, so
+// use it between the two and do not keep it. A Locked is nocopy: a copy would
+// guard nothing. Hold one lock at a time where you can, and take several in
+// the same order everywhere.
+pub nocopy struct Locked<T> { lock: Mutex, value: T }
+
+// A Locked holding value. A zero Locked holds a zero value and works as well.
+pub fn locked<T>(value: T) Locked<T> {
+  result: Locked<T>
+  result.lock = mutex()
+  result.value = #take(&value)
+  return #take(&result)
+}
+
+// Waits for the lock and returns the value's address. Pair it with
+// release, usually as defer sync.release(&guarded).
+pub fn acquire<T>(guarded: *Locked<T>) *T {
+  lock(&guarded.lock)
+  return &guarded.value
+}
+
+// As acquire, without waiting: the value's address, or nil when another
+// thread holds the lock.
+pub fn try_acquire<T>(guarded: *Locked<T>) *T {
+  if !try_lock(&guarded.lock) { return nil }
+  return &guarded.value
+}
+
+// Gives the lock back. The address from acquire stops being safe to use.
+pub fn release<T>(guarded: *Locked<T>) {
+  unlock(&guarded.lock)
+}

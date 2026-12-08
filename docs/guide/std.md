@@ -382,6 +382,23 @@ GUI message pumping and cross-thread wakeups remain application responsibilities
 
 ### Threads, channels and fibers
 
+Five rules keep threads from reaching the same memory by accident: threads end
+in their scope, split the work, move rather than share, reading is fine, and
+lock only what is left. `thread.parallel_for(arena, count, &shared, body)`
+does the first four for a loop: it runs `body(shared, start, end)` over one
+part of `0..count` per core, hands every part `shared` as `*const C`, and joins
+them all before it returns. For the fifth, `sync.Locked<T>` keeps a value
+behind its mutex, so it is reachable only through `sync.acquire`:
+
+```dyn
+hits := sync.locked<u64>(0)
+count := sync.acquire(&hits)
+defer sync.release(&hits)
+count.* += 1
+```
+
+`sync.Mutex` stays as the building block for `Locked` and condition waits.
+
 `thread.scope(arena)` collects the threads that `thread.scope_spawn` starts,
 and `thread.scope_join` waits for all of them. Defer the join right after
 making the scope: it then also runs when `try` or `fail` leaves early, so
@@ -394,7 +411,10 @@ try thread.scope_spawn(&scope, 65536, work, &job)
 ```
 
 `sync.channel<T>(arena, capacity)` makes a bounded queue whose storage all
-comes from the arena. `send` waits while it is full and `receive` while it is
+comes from the arena. Values move through it: `T` is plain data, or `nocopy`,
+sent as `sync.send(c, #take(&owner))` so the sender no longer has it. A `T`
+that holds other pointers, such as text, needs `sync.channel_borrowing`, which
+says both threads may reach what it points to. `send` waits while it is full and `receive` while it is
 empty; `try_send(c, value)` and `try_receive(c, &value)` never wait and return
 `false` instead. After `close` (which may be called more than once), `send`
 and `try_send` fail with `.Closed` at once, and `receive` returns the values

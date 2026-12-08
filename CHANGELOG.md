@@ -48,6 +48,13 @@ servers so they pick up the new `dyn`.
   `c.array_mut` (`heap/c`) make a slice of C memory and reject a nil pointer
   with a nonzero count. Std uses them in place of `#slice`, which now stays
   in allocators, OS mappings and fiber stacks.
+- **Threads share through std:** `sync.Locked<T>` keeps a value behind its
+  mutex, reached only through `sync.acquire` and given back with
+  `sync.release`. `thread.parallel_for(arena, count, &shared, body)` splits a
+  range across cores, hands every part the shared context as `*const C`, and
+  joins before it returns. `sync.channel<T>` takes plain data or a `nocopy`
+  owner, which `send(c, #take(&owner))` moves; a `T` holding other pointers
+  needs `sync.channel_borrowing`.
 
 ## 0.1.0-preview.70
 

@@ -8,8 +8,10 @@ pub enum ChannelErr { Closed }
 
 // A bounded first-in first-out queue between threads. channel takes all
 // storage from the arena up front; send and receive never allocate. Values
-// are copied in and out. A channel lives in its arena and must not move;
-// keep the arena alive until every thread is done with it.
+// move in and out: plain data is copied, and a nocopy owner sent with
+// sync.send(c, #take(&owner)) belongs to the receiver. A channel lives in its
+// arena and must not move; keep the arena alive until every thread is done
+// with it.
 pub nocopy struct Channel<T> {
   lock: Mutex,
   readable: Condition,
@@ -20,8 +22,21 @@ pub nocopy struct Channel<T> {
   closed: bool,
 }
 
-// A channel that holds up to capacity values. A capacity of zero panics.
+// A channel that holds up to capacity values. A capacity of zero panics. T
+// is plain data, or nocopy so that sending moves it; a T that holds other
+// pointers is a compile error, since both threads could then reach the same
+// memory: see channel_borrowing.
 pub fn channel<T>(arena: *mem.Arena, capacity: usize) *Channel<T> {
+  #assert(!#typeof(T).has_pointers || #typeof(T).nocopy,
+    "sync.channel: T holds pointers both threads could reach; send plain data or a nocopy owner, or use sync.channel_borrowing")
+  return channel_borrowing<T>(arena, capacity)
+}
+
+// Like channel, for values that point to memory the threads share, such as
+// text in an arena both can read, or an arena handed from one thread to the
+// next. The sender must not touch what a sent value points to afterwards;
+// a receiving thread that takes over an arena calls mem.arena_transfer.
+pub fn channel_borrowing<T>(arena: *mem.Arena, capacity: usize) *Channel<T> {
   if capacity == 0 { #panic("sync.channel needs a capacity of at least 1") }
   c := mem.push<Channel<T>>(arena)
   c.lock = mutex()
@@ -39,21 +54,20 @@ fn channel_check<T>(c: *const Channel<T>) {
 fn channel_put<T>(c: *Channel<T>, value: T) {
   idx := c.head + c.count
   if idx >= c.items.len { idx -= c.items.len }
-  c.items[idx] = value
+  c.items[idx] = #take(&value)
   c.count += 1
   condition_signal(&c.readable)
 }
 
 // Caller holds the lock and has checked that a value is queued.
 fn channel_take<T>(c: *Channel<T>) T {
-  value := c.items[c.head]
-  #init(&c.items[c.head])
+  value := #take(&c.items[c.head])
   next := c.head + 1
   if next == c.items.len { next = 0 }
   c.head = next
   c.count -= 1
   condition_signal(&c.writable)
-  return value
+  return #take(&value)
 }
 
 // Queues value, waiting while the channel is full. Fails with Closed, queuing
@@ -68,7 +82,7 @@ pub fn send<T>(c: *Channel<T>, value: T) !ChannelErr {
     unlock(&c.lock)
     fail .Closed
   }
-  channel_put(c, value)
+  channel_put(c, #take(&value))
   unlock(&c.lock)
 }
 
@@ -85,7 +99,7 @@ pub fn try_send<T>(c: *Channel<T>, value: T) bool!ChannelErr {
     unlock(&c.lock)
     return false
   }
-  channel_put(c, value)
+  channel_put(c, #take(&value))
   unlock(&c.lock)
   return true
 }
@@ -104,7 +118,7 @@ pub fn receive<T>(c: *Channel<T>) T!ChannelErr {
   }
   value := channel_take(c)
   unlock(&c.lock)
-  return value
+  return #take(&value)
 }
 
 // As receive, without waiting: whether a value was taken into destination;
