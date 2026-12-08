@@ -335,6 +335,38 @@ fn memory_describe(address: u64) {
   if count != 0 && count <= #cast(u64, memory_text.len) { trace_write(&memory_text[0], count) }
 }
 
+// --check-memory: a call whose locals have their address taken keeps them
+// in a debug frame of fresh pages instead of on the stack. When the call
+// returns the pages go back and their addresses are never handed out again,
+// so an address that outlives its call faults at its first use.
+const debug_page: u64 = 4096
+fn debug_frame_bytes(size: u64) u64 {
+  return (size + debug_page - 1) / debug_page * debug_page
+}
+
+// Fresh zeroed pages for size bytes of locals.
+pub fn dyn_debug_frame(size: usize) usize {
+  base := runtime_pages(debug_frame_bytes(size))
+  if base == 0 {
+    message := "--check-memory: out of memory for a debug frame"
+    panic_raw(&message[0], #cast(u64, message.len))
+  }
+  return #cast(usize, base)
+}
+
+// The call returned: its frame's addresses fault from now on.
+pub fn dyn_debug_frame_end(base: usize, size: usize) {
+  runtime_retire_pages(base, debug_frame_bytes(size))
+}
+
+// Zeroes a local in a debug frame each time its declaration runs.
+pub fn dyn_debug_zero(address: usize, size: usize) {
+  bytes := #slice(#cast(*u8, address), size)
+  for i in 0..bytes.len {
+    bytes[i] = 0
+  }
+}
+
 // Runs when main returns under --check-memory.
 pub fn dyn_memory_exit() {
   if memory_report_hook == nil { return }

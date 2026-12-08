@@ -4,12 +4,18 @@ extern fn get_handle "GetStdHandle"(kind: u32) rawptr
 extern fn write_file "WriteFile"(handle: rawptr, data: rawptr, size: u32, written: *u32, overlapped: rawptr) i32
 pub _fltused: i32
 extern fn virtual_alloc "dyn_win_virtual_alloc"(address: rawptr, size: usize, kind: u32, protect: u32) rawptr
+extern fn virtual_free "dyn_win_virtual_free"(address: rawptr, size: usize, operation: u32) i32
 // Runtime slot chunks: 64 threads per chunk, more chunks on demand.
 const unwind_chunk_slots: usize = 64
 const unwind_hint_count: usize = 64
 // Committed read-write pages; Windows backs them physically on first touch.
 fn runtime_pages(bytes: u64) u64 {
   return #cast(usize, virtual_alloc(nil, #cast(usize, bytes), 12288, 4))
+}
+// Decommits the pages and keeps them reserved, so a later use faults and
+// nothing reuses the addresses.
+fn runtime_retire_pages(address: u64, bytes: u64) {
+  _ = virtual_free(#cast(rawptr, #cast(usize, address)), #cast(usize, bytes), 16384)
 }
 fn thread_id() u64 {
   return get_tid()

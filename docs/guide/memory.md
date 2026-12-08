@@ -262,7 +262,7 @@ stale pointers safe.
 To find stale pointers, run `dyn vet`, which reports a view used after a
 rewind, reset or release it can see, and build with `--check-memory`,
 which makes rewound pages and released blocks fault. See
-[debugging](debugging.md#stale-arena-memory).
+[debugging](debugging.md#stale-memory).
 
 ## Cleanup failures
 

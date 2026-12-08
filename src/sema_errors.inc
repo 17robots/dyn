@@ -1563,10 +1563,264 @@ static bool sema_fn_needs_error_lowering(const DynAstProgram *a, const DynAstFn 
   return needs;
 }
 
-static void sema_lower_errors_function(DynAstProgram *a, uint32_t fn_id, bool has_errdefer,
+/* --check-memory: each call keeps the locals whose address it takes in a
+   debug frame of fresh pages instead of on the stack, and gives the pages
+   back when it returns without ever handing their addresses out again. An
+   address that outlives its call then faults at its first use. Only the
+   program's own functions on systems with page protection get one; the
+   locals are declared with `name := value` or `name: T` and are not
+   parameters, constants or loop variables. */
+typedef struct {
+  uint32_t frame_fn, frame_end_fn, zero_fn;
+  uint32_t local_start, local_count;
+  /* Per local of the function: 1 address taken, 2 declared by a statement. */
+  unsigned char *flags;
+  /* Per local: its pointer into the frame, or UINT32_MAX, and its size. */
+  uint32_t *slot;
+  uint64_t *sizes;
+} ElFrame;
+
+static uint32_t el_address_root(const DynAstProgram *a, DynExprId id, unsigned depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 64) return UINT32_MAX;
+  const DynAstExpr *e = &a->expressions[id];
+  if (e->kind == DYN_EXPR_NAME) return (uint32_t)e->integer;
+  if (e->kind == DYN_EXPR_FIELD && e->left != DYN_NO_EXPR &&
+      !dyn_type_is_pointer(underlying_type((DynAstProgram *)a, a->expressions[e->left].type)))
+    return el_address_root(a, e->left, depth + 1);
+  if (e->kind == DYN_EXPR_INDEX && e->left != DYN_NO_EXPR &&
+      dyn_type_is_array(underlying_type((DynAstProgram *)a, a->expressions[e->left].type)))
+    return el_address_root(a, e->left, depth + 1);
+  return UINT32_MAX;
+}
+static void el_frame_mark(ElFrame *f, uint32_t local, unsigned char flag) {
+  if (local != UINT32_MAX && local >= f->local_start && local - f->local_start < f->local_count)
+    f->flags[local - f->local_start] |= flag;
+}
+static void el_frame_scan_block(const DynAstProgram *a, ElFrame *f, uint32_t start, uint32_t count, unsigned depth);
+static void el_frame_scan_expr(const DynAstProgram *a, ElFrame *f, DynExprId id, unsigned depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 512) return;
+  const DynAstExpr *e = &a->expressions[id];
+  if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS)
+    el_frame_mark(f, el_address_root(a, e->left, 0), 1);
+  if (e->kind == DYN_EXPR_SLICE && e->left != DYN_NO_EXPR &&
+      dyn_type_is_array(underlying_type((DynAstProgram *)a, a->expressions[e->left].type)))
+    el_frame_mark(f, el_address_root(a, e->left, 0), 1);
+  el_frame_scan_expr(a, f, e->left, depth + 1);
+  el_frame_scan_expr(a, f, e->right, depth + 1);
+  if (e->kind == DYN_EXPR_SLICE) el_frame_scan_expr(a, f, (DynExprId)e->integer, depth + 1);
+  if (e->kind == DYN_EXPR_CATCH && e->boolean)
+    el_frame_scan_block(a, f, e->item_start, e->item_count, depth + 1);
+  else if (e->kind != DYN_EXPR_OFFSET)
+    for (uint32_t i = 0; i < e->item_count; ++i)
+      el_frame_scan_expr(a, f, a->items[e->item_start + i].expression, depth + 1);
+}
+static void el_frame_scan_block(const DynAstProgram *a, ElFrame *f, uint32_t start, uint32_t count, unsigned depth) {
+  if (depth > 512) return;
+  for (uint32_t i = 0; i < count; ++i) {
+    const DynAstStmt *st = &a->statements[a->children[start + i]];
+    if (st->kind == DYN_STMT_LOCAL) el_frame_mark(f, st->local_id, 2);
+    el_frame_scan_expr(a, f, st->expression, depth + 1);
+    el_frame_scan_expr(a, f, st->target, depth + 1);
+    el_frame_scan_block(a, f, st->body_start, st->body_count, depth + 1);
+    el_frame_scan_block(a, f, st->else_start, st->else_count, depth + 1);
+    if (st->kind == DYN_STMT_CASE)
+      for (uint32_t j = 0; j < st->case_arm_count; ++j) {
+        const DynAstCaseArm *arm = &a->case_arms[st->case_arm_start + j];
+        el_frame_scan_block(a, f, arm->body_start, arm->body_count, depth + 1);
+      }
+  }
+}
+/* *slot, read as the local it stands for. */
+static DynExprId el_frame_deref(ErrLower *el, uint32_t pointer, DynType type, DynSpan span) {
+  DynExprId name = el_expr_name(el, pointer, sema_intern_pointer(el->a, type, false), span);
+  if (name == DYN_NO_EXPR) return DYN_NO_EXPR;
+  DynExprId id = sema_push_expr(el->a, (DynAstExpr){
+      .kind = DYN_EXPR_UNARY, .op = DYN_OP_DEREF, .type = type, .span = span,
+      .left = name, .right = DYN_NO_EXPR});
+  if (id == DYN_NO_EXPR) el->oom = true;
+  return id;
+}
+static DynExprId el_frame_usize(ErrLower *el, uint64_t value, DynSpan span) {
+  DynExprId id = sema_push_expr(el->a, (DynAstExpr){
+      .kind = DYN_EXPR_INT, .type = DYN_TYPE_USIZE, .span = span,
+      .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .integer = value});
+  if (id == DYN_NO_EXPR) el->oom = true;
+  return id;
+}
+static DynExprId el_frame_call(ErrLower *el, uint32_t fn, const DynExprId *args, uint32_t count,
+                               DynType type, DynSpan span) {
+  DynAstProgram *a = el->a;
+  uint32_t start = (uint32_t)a->item_count;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (args[i] == DYN_NO_EXPR || !el_reserve_item(a)) { el->oom = true; return DYN_NO_EXPR; }
+    a->items[a->item_count++] = (DynAstItem){.expression = args[i], .field_index = UINT32_MAX};
+  }
+  DynExprId id = sema_push_expr(a, (DynAstExpr){
+      .kind = DYN_EXPR_CALL, .type = type, .span = span, .left = DYN_NO_EXPR,
+      .right = DYN_NO_EXPR, .integer = fn, .item_start = start, .item_count = count});
+  if (id == DYN_NO_EXPR) el->oom = true;
+  return id;
+}
+static void el_frame_rewrite_block(ErrLower *el, ElFrame *f, uint32_t start, uint32_t count, unsigned depth);
+static void el_frame_rewrite_expr(ErrLower *el, ElFrame *f, DynExprId id, unsigned depth) {
+  DynAstProgram *a = el->a;
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 512 || el->oom) return;
+  if (a->expressions[id].kind == DYN_EXPR_NAME) {
+    uint64_t local = a->expressions[id].integer;
+    if (local >= f->local_start && local - f->local_start < f->local_count &&
+        f->slot[local - f->local_start] != UINT32_MAX) {
+      DynType type = a->expressions[id].type;
+      DynExprId name = el_expr_name(el, f->slot[local - f->local_start],
+                                    sema_intern_pointer(a, type, false), a->expressions[id].span);
+      if (name == DYN_NO_EXPR) return;
+      DynAstExpr *e = &a->expressions[id];
+      e->kind = DYN_EXPR_UNARY;
+      e->op = DYN_OP_DEREF;
+      e->left = name;
+      e->right = DYN_NO_EXPR;
+    }
+    return;
+  }
+  DynExprId left = a->expressions[id].left, right = a->expressions[id].right;
+  DynExprKind kind = a->expressions[id].kind;
+  bool block = kind == DYN_EXPR_CATCH && a->expressions[id].boolean;
+  uint32_t item_start = a->expressions[id].item_start, item_count = a->expressions[id].item_count;
+  uint64_t upper = a->expressions[id].integer;
+  el_frame_rewrite_expr(el, f, left, depth + 1);
+  el_frame_rewrite_expr(el, f, right, depth + 1);
+  if (kind == DYN_EXPR_SLICE) el_frame_rewrite_expr(el, f, (DynExprId)upper, depth + 1);
+  if (block)
+    el_frame_rewrite_block(el, f, item_start, item_count, depth + 1);
+  else if (kind != DYN_EXPR_OFFSET)
+    for (uint32_t i = 0; i < item_count; ++i)
+      el_frame_rewrite_expr(el, f, a->items[item_start + i].expression, depth + 1);
+}
+static void el_frame_rewrite_block(ErrLower *el, ElFrame *f, uint32_t start, uint32_t count, unsigned depth) {
+  DynAstProgram *a = el->a;
+  if (depth > 512) return;
+  for (uint32_t i = 0; i < count && !el->oom; ++i) {
+    uint32_t sid = a->children[start + i];
+    el_frame_rewrite_expr(el, f, a->statements[sid].expression, depth + 1);
+    el_frame_rewrite_expr(el, f, a->statements[sid].target, depth + 1);
+    DynAstStmt st = a->statements[sid];
+    uint32_t local = st.local_id;
+    bool framed = local != UINT32_MAX && local >= f->local_start && local - f->local_start < f->local_count &&
+                  f->slot[local - f->local_start] != UINT32_MAX &&
+                  (st.kind == DYN_STMT_LOCAL || st.kind == DYN_STMT_ASSIGN);
+    if (framed) {
+      DynType type = a->locals[local].type;
+      uint32_t pointer = f->slot[local - f->local_start];
+      if (st.kind == DYN_STMT_LOCAL && st.expression == DYN_NO_EXPR) {
+        /* name: T zeroes the local each time the declaration runs. */
+        DynExprId address = sema_push_expr(a, (DynAstExpr){
+            .kind = DYN_EXPR_CAST, .type = DYN_TYPE_USIZE, .span = st.span,
+            .left = el_expr_name(el, pointer, sema_intern_pointer(a, type, false), st.span),
+            .right = DYN_NO_EXPR});
+        DynExprId args[2] = {address, el_frame_usize(el, f->sizes[local - f->local_start], st.span)};
+        DynExprId call = el_frame_call(el, f->zero_fn, args, 2, DYN_TYPE_VOID, st.span);
+        DynAstStmt *out = &a->statements[sid];
+        out->kind = DYN_STMT_EXPR;
+        out->expression = call;
+        out->target = DYN_NO_EXPR;
+        out->local_id = UINT32_MAX;
+      } else {
+        DynExprId target = el_frame_deref(el, pointer, type, st.span);
+        DynAstStmt *out = &a->statements[sid];
+        if (st.kind == DYN_STMT_LOCAL) out->assignment_op = DYN_OP_NONE;
+        out->kind = DYN_STMT_ASSIGN;
+        out->target = target;
+        out->local_id = UINT32_MAX;
+      }
+    }
+    el_frame_rewrite_block(el, f, st.body_start, st.body_count, depth + 1);
+    el_frame_rewrite_block(el, f, st.else_start, st.else_count, depth + 1);
+    if (st.kind == DYN_STMT_CASE)
+      for (uint32_t j = 0; j < st.case_arm_count; ++j) {
+        DynAstCaseArm arm = a->case_arms[st.case_arm_start + j];
+        el_frame_rewrite_block(el, f, arm.body_start, arm.body_count, depth + 1);
+      }
+  }
+}
+/* Moves the function's address-taken locals into a debug frame and pushes
+   the statements that open and close it onto prefix. */
+static void el_debug_frame(ErrLower *el, Sema *sema, ElFrame *f, ErrStmtBuf *prefix) {
+  DynAstProgram *a = el->a;
+  DynAstFn *fn = &a->functions[el->fn_id];
+  f->local_start = fn->local_start;
+  f->local_count = fn->local_count;
+  if (!f->local_count) return;
+  f->flags = calloc(f->local_count, 1);
+  f->slot = malloc(f->local_count * sizeof(*f->slot));
+  if (!f->flags || !f->slot) { el->oom = true; return; }
+  el_frame_scan_block(a, f, fn->body_start, fn->body_count, 0);
+  uint64_t total = 0;
+  bool any = false;
+  uint64_t *offsets = calloc(f->local_count, sizeof(*offsets));
+  uint64_t *sizes = f->sizes = calloc(f->local_count, sizeof(*sizes));
+  if (!offsets || !sizes) { free(offsets); el->oom = true; return; }
+  for (uint32_t i = 0; i < f->local_count; ++i) {
+    f->slot[i] = UINT32_MAX;
+    if (f->flags[i] != 3) continue;
+    uint32_t local = f->local_start + i;
+    if (local < fn->local_start + fn->param_count) continue;
+    const DynAstLocal *l = &a->locals[local];
+    if (l->is_const || l->loop_variable || l->type == DYN_TYPE_ERROR || l->type == DYN_TYPE_VOID) continue;
+    uint64_t size = sema_type_layout(sema, a, l->type, false);
+    uint64_t align = sema_type_layout(sema, a, l->type, true);
+    if (!size || !align) continue;
+    total = (total + align - 1) / align * align;
+    offsets[i] = total;
+    sizes[i] = size;
+    total += size;
+    any = true;
+  }
+  if (!any) { free(offsets); return; }
+  DynSpan span = fn->span;
+  uint32_t base = el_new_local(el, DYN_TYPE_USIZE);
+  if (el->oom) { free(offsets); return; }
+  DynExprId size_arg = el_frame_usize(el, total, span);
+  DynExprId open = el_frame_call(el, f->frame_fn, &size_arg, 1, DYN_TYPE_USIZE, span);
+  el_buf_push(prefix, el_stmt_local(el, base, DYN_TYPE_USIZE, open, span, 0), a);
+  /* defer dyn_debug_frame_end(base, total): first in, so it runs last. */
+  DynExprId end_args[2] = {el_expr_name(el, base, DYN_TYPE_USIZE, span), el_frame_usize(el, total, span)};
+  DynExprId close = el_frame_call(el, f->frame_end_fn, end_args, 2, DYN_TYPE_VOID, span);
+  uint32_t close_stmt = el_push_stmt(el, (DynAstStmt){
+      .kind = DYN_STMT_EXPR, .span = span, .expression = close, .target = DYN_NO_EXPR,
+      .local_id = UINT32_MAX, .loop_depth = 0, .target_loop_id = UINT32_MAX});
+  ErrStmtBuf body;
+  el_buf_init(&body);
+  el_buf_push(&body, close_stmt, a);
+  uint32_t body_start = 0, body_count = 0;
+  el_commit_children(el, &body, &body_start, &body_count);
+  el_buf_free(&body);
+  el_buf_push(prefix, el_push_stmt(el, (DynAstStmt){
+      .kind = DYN_STMT_DEFER, .span = span, .expression = DYN_NO_EXPR, .target = DYN_NO_EXPR,
+      .local_id = UINT32_MAX, .body_start = body_start, .body_count = body_count,
+      .loop_depth = 0, .target_loop_id = UINT32_MAX}), a);
+  for (uint32_t i = 0; i < f->local_count && !el->oom; ++i) {
+    if (!sizes[i]) continue;
+    uint32_t local = f->local_start + i;
+    DynType type = a->locals[local].type;
+    DynType pointer_type = sema_intern_pointer(a, type, false);
+    uint32_t pointer = el_new_local(el, pointer_type);
+    if (el->oom) break;
+    f->slot[i] = pointer;
+    DynExprId sum = sema_push_expr(a, (DynAstExpr){
+        .kind = DYN_EXPR_BINARY, .op = DYN_OP_ADD, .type = DYN_TYPE_USIZE, .span = span,
+        .left = el_expr_name(el, base, DYN_TYPE_USIZE, span), .right = el_frame_usize(el, offsets[i], span)});
+    DynExprId cast = sema_push_expr(a, (DynAstExpr){
+        .kind = DYN_EXPR_CAST, .type = pointer_type, .span = span, .left = sum, .right = DYN_NO_EXPR});
+    if (sum == DYN_NO_EXPR || cast == DYN_NO_EXPR) { el->oom = true; break; }
+    el_buf_push(prefix, el_stmt_local(el, pointer, pointer_type, cast, span, 0), a);
+  }
+  free(offsets);
+  if (!el->oom) el_frame_rewrite_block(el, f, fn->body_start, fn->body_count, 0);
+}
+
+static void sema_lower_errors_function(Sema *sema, DynAstProgram *a, uint32_t fn_id, bool has_errdefer,
                                        bool instrument_race, uint32_t race_read_fn,
                                        uint32_t race_write_fn, uint32_t set_memory_checks_fn,
-                                       uint32_t memory_exit_fn) {
+                                       uint32_t memory_exit_fn, const uint32_t *frame_fns) {
   DynAstFn *fn = &a->functions[fn_id];
   bool is_fall = type_is_fallible(a, fn->return_type);
   ErrLower el = {
@@ -1581,13 +1835,24 @@ static void sema_lower_errors_function(DynAstProgram *a, uint32_t fn_id, bool ha
     el.failed_local = el_new_local(&el, DYN_TYPE_BOOL);
     if (el.oom) return;
   }
+  ErrStmtBuf frame_prefix;
+  el_buf_init(&frame_prefix);
+  if (frame_fns) {
+    ElFrame frame = {.frame_fn = frame_fns[0], .frame_end_fn = frame_fns[1], .zero_fn = frame_fns[2]};
+    el_debug_frame(&el, sema, &frame, &frame_prefix);
+    free(frame.flags);
+    free(frame.slot);
+    free(frame.sizes);
+    fn = &a->functions[fn_id];
+    if (el.oom) { el_buf_free(&frame_prefix); return; }
+  }
   uint32_t bs = fn->body_start, bc = fn->body_count;
   el_lower_block(&el, &bs, &bc, 0);
-  if (el.oom) return;
+  if (el.oom) { el_buf_free(&frame_prefix); return; }
   bool prepend_failed = el.failed_local != UINT32_MAX;
   bool prepend_memory_checks = fn->is_main && set_memory_checks_fn != UINT32_MAX;
   bool append_ok = is_fall && el.fn_ok == DYN_TYPE_VOID;
-  if (prepend_failed || prepend_memory_checks || append_ok) {
+  if (prepend_failed || prepend_memory_checks || append_ok || frame_prefix.count) {
     ErrStmtBuf full;
     el_buf_init(&full);
     DynSpan fspan = a->functions[fn_id].span;
@@ -1633,6 +1898,8 @@ static void sema_lower_errors_function(DynAstProgram *a, uint32_t fn_id, bool ha
         }
       }
     }
+    for (uint32_t i = 0; i < frame_prefix.count; ++i)
+      el_buf_push(&full, frame_prefix.data[i], a);
     if (prepend_failed)
       el_buf_push(&full, el_stmt_local(&el, el.failed_local, DYN_TYPE_BOOL, DYN_NO_EXPR, fspan, 0), a);
     for (uint32_t i = 0; i < bc; ++i)
@@ -1645,6 +1912,7 @@ static void sema_lower_errors_function(DynAstProgram *a, uint32_t fn_id, bool ha
     el_commit_children(&el, &full, &bs, &bc);
     el_buf_free(&full);
   }
+  el_buf_free(&frame_prefix);
   a->functions[fn_id].body_start = bs;
   a->functions[fn_id].body_count = bc;
 }
@@ -1720,9 +1988,25 @@ static bool el_relocate_fn_locals(DynAstProgram *a, uint32_t fn_id) {
   return true;
 }
 
-static void sema_lower_errors_all(DynAstProgram *a, const DynSource *s) {
+/* A function of the program's own, not std, vendor or the prelude. */
+static bool el_program_function(const DynSource *s, DynSpan span) {
+  if (!s || dyn_reflection_prelude_span(span, s) || dyn_source_in_prelude(s, span.start_byte)) return false;
+  const char *path, *text; size_t length, at;
+  dyn_source_position(s, span.start_byte, &path, &text, &length, &at);
+  return path && !dyn_path_in_library(path) && !strstr(path, "/runtime/");
+}
+static void sema_lower_errors_all(Sema *sema, DynAstProgram *a, const DynSource *s) {
   const DynOptimization *opt = s ? s->context.optimization : NULL;
   bool check_memory = opt && opt->check_memory && !s->context.runtime_support;
+  /* Debug frames need page protection: Linux, macOS and Windows. */
+  const char *kernel = s ? dyn_context_target(&s->context)->kernel : NULL;
+  bool frames = check_memory && kernel &&
+                (!strcmp(kernel, "linux") || !strcmp(kernel, "darwin") || !strcmp(kernel, "windows"));
+  uint32_t frame_fns[3] = {
+      frames ? prelude_function(a, s, "dyn_debug_frame") : UINT32_MAX,
+      frames ? prelude_function(a, s, "dyn_debug_frame_end") : UINT32_MAX,
+      frames ? prelude_function(a, s, "dyn_debug_zero") : UINT32_MAX};
+  frames = frames && frame_fns[0] != UINT32_MAX && frame_fns[1] != UINT32_MAX && frame_fns[2] != UINT32_MAX;
   bool race = opt && opt->race && !s->context.runtime_support;
   uint32_t set_memory_checks_fn = check_memory ? prelude_function(a, s, "dyn_set_memory_checks") : UINT32_MAX;
   uint32_t memory_exit_fn = check_memory ? prelude_function(a, s, "dyn_memory_exit") : UINT32_MAX;
@@ -1735,11 +2019,12 @@ static void sema_lower_errors_all(DynAstProgram *a, const DynSource *s) {
     bool fn_race = race && race_read_fn != UINT32_MAX && race_write_fn != UINT32_MAX &&
                    !el_skip_race_span(s, fn->span);
     bool fn_memory_checks = fn->is_main && set_memory_checks_fn != UINT32_MAX;
-    if (!sema_fn_needs_error_lowering(a, fn, &has_errdefer) && !fn_race && !fn_memory_checks) continue;
+    bool fn_frame = frames && fn->local_count && !fn->asm_only && el_program_function(s, fn->span);
+    if (!sema_fn_needs_error_lowering(a, fn, &has_errdefer) && !fn_race && !fn_memory_checks && !fn_frame) continue;
     if (!el_relocate_fn_locals(a, f)) return;
-    sema_lower_errors_function(a, f, has_errdefer, fn_race, race_read_fn, race_write_fn,
+    sema_lower_errors_function(sema, a, f, has_errdefer, fn_race, race_read_fn, race_write_fn,
                                fn_memory_checks ? set_memory_checks_fn : UINT32_MAX,
-                               fn_memory_checks ? memory_exit_fn : UINT32_MAX);
+                               fn_memory_checks ? memory_exit_fn : UINT32_MAX, fn_frame ? frame_fns : NULL);
     fn = &a->functions[f];
     fn->local_count = (uint32_t)a->local_count - fn->local_start;
     if (fn->is_main) {

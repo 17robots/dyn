@@ -530,7 +530,10 @@ static const char instrumentation_prelude[] =
     "extern fn dyn_race_read \"dyn_race_read\"(address: u64, size: u64)\n"
     "extern fn dyn_race_write \"dyn_race_write\"(address: u64, size: u64)\n"
     "extern fn dyn_set_memory_checks \"dyn_set_memory_checks\"(enabled: u64)\n"
-    "extern fn dyn_memory_exit \"dyn_memory_exit\"()\n";
+    "extern fn dyn_memory_exit \"dyn_memory_exit\"()\n"
+    "extern fn dyn_debug_frame \"dyn_debug_frame\"(size: usize) usize\n"
+    "extern fn dyn_debug_frame_end \"dyn_debug_frame_end\"(base: usize, size: usize)\n"
+    "extern fn dyn_debug_zero \"dyn_debug_zero\"(address: usize, size: usize)\n";
 static size_t compiler_prelude_length(void) {
   size_t total = 0;
   for (size_t i = 0; i < sizeof(compiler_prelude) / sizeof(*compiler_prelude); ++i)

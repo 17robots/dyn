@@ -108,6 +108,15 @@ servers so they pick up the new `dyn`.
   (such as `mem.push<T>(arena)`) is reported; the address goes stale when
   the function returns.
 
+### Locals checked after their call returns
+
+- **`--check-memory` covers locals:** each call of the program's own
+  functions keeps the locals whose address it takes in a frame of fresh
+  pages and gives them back when it returns, never handing the addresses out
+  again. A pointer to such a local used after its call faults at that use
+  instead of reading the next call's stack. Std and vendor functions keep
+  their locals on the stack, and builds without the flag do not change.
+
 ## 0.1.0-preview.70
 
 ### Tooling, Optimizer & Standard Library
