@@ -192,15 +192,16 @@ fn untrack(arena: *Arena) []const u8 {
 // The label of a listed arena; empty for any other.
 fn tracked_label(arena: *Arena) []const u8 {
   label: []const u8
-  if !arena.check_thread { return label }
-  atomic.lock(&tracked_lock)
-  for i in 0..TrackedSlots {
-    if tracked[i].arena == arena {
-      label = tracked[i].label
-      break
+  if mapping_check_memory() && arena.check_thread {
+    atomic.lock(&tracked_lock)
+    for i in 0..TrackedSlots {
+      if tracked[i].arena == arena {
+        label = tracked[i].label
+        break
+      }
     }
+    atomic.unlock(&tracked_lock)
   }
-  atomic.unlock(&tracked_lock)
   return label
 }
 
@@ -208,15 +209,16 @@ fn tracked_label(arena: *Arena) []const u8 {
 // list of arenas never released say "arena 'request'". label must outlive
 // the arena; a string literal does. Without the flag it does nothing.
 pub fn arena_label(arena: *Arena, label: []const u8) {
-  if arena == nil || !arena.check_thread { return }
-  atomic.lock(&tracked_lock)
-  for i in 0..TrackedSlots {
-    if tracked[i].arena == arena {
-      tracked[i].label = label
-      break
+  if mapping_check_memory() && arena != nil && arena.check_thread {
+    atomic.lock(&tracked_lock)
+    for i in 0..TrackedSlots {
+      if tracked[i].arena == arena {
+        tracked[i].label = label
+        break
+      }
     }
+    atomic.unlock(&tracked_lock)
   }
-  atomic.unlock(&tracked_lock)
 }
 
 // Text for the runtime's hooks, written into caller memory.
@@ -610,7 +612,7 @@ pub fn arena_release(arena: *Arena) {
   arena.generation += 1
   if arena.generation == 0 { arena.generation = 1 }
   label: []const u8
-  if arena.check_thread {
+  if mapping_check_memory() && arena.check_thread {
     label = untrack(arena)
   }
   release_blocks_after(arena, arena, label)
@@ -980,6 +982,16 @@ fn push_raw(arena: *Arena, size: usize, alignment: usize) *u8 {
   memory := arena_push_fast(arena, size, alignment)
   if memory != nil { return memory }
   return arena_push_slow(arena, size, alignment, false)
+}
+
+// Gives the whole pages inside bytes back to the system while keeping their
+// addresses: afterwards they read as zeros, and under --check-memory any
+// access faults. For memory nothing will be handed out from again but a
+// stale address may still reach, such as a container's old tables. Partial
+// pages at either end keep their contents. Targets without virtual memory
+// keep the pages as they are.
+pub fn discard_pages(bytes: []u8) {
+  mapping_discard(bytes, mapping_check_memory())
 }
 
 // Tells the OS that bytes will be touched sparsely, such as one receive

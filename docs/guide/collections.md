@@ -109,10 +109,11 @@ fn main() {
   `OutOfRange` when the array is empty, and `clear` empties the array.
 - `get` and `last` return a copy, or fail with `OutOfRange`. `get_ref` and
   `last_ref` return the element's address.
-- A full array grows to twice the size: in place when nothing else was pushed
-  after it, otherwise by copying to new storage. The old storage stays,
-  untouched, until `release`, so an element address or a copy of `items` from
-  before the push reads an old copy, never memory something else now uses.
+- A full array grows to twice the size. Copies of text elements live in a
+  second arena, so the storage usually grows in place. When it cannot, the
+  elements move to new storage and the old storage stays, untouched, until
+  `release`: an element address or a copy of `items` from before the push
+  reads an old copy, never memory something else now uses.
   `array.reserve(&a, n)` takes room for `n` elements up front.
 
 Walking an array uses the ordinary `for` forms on `items`: a copy of each
@@ -248,10 +249,13 @@ order, through `it.entry`. A map is `nocopy`: pass `&ages`.
 Each entry has a one-byte tag beside its key and value. A lookup reads tags first and
 only reads an entry whose tag matches, so large maps touch less memory.
 
-A full map doubles its tables by moving to new ones. The old tables stay, untouched,
-until `release`: an address from `get_ref` or `upsert_ref` stops being the map's value at the
-next insert or remove, but still reads an old copy rather than another key's value or
-reused memory. `map.reserve(&m, n)` takes tables for `n` entries up front.
+A full map doubles its tables in place while no address from `get_ref`, `upsert_ref`
+or a walk is out, so a map that only inserts and gets keeps one table's worth of memory.
+After an address is handed out, growth moves the entries to new tables instead. The old
+tables keep their addresses but give their pages back to the OS, so an old address reads
+zeros or an old copy, never another key's value or memory something else now uses, and
+faults under `--check-memory`. A `make_in` map keeps the old tables until `release`.
+`map.reserve(&m, n)` takes tables for `n` entries up front.
 
 The intrusive table below allocates nothing after its slots and never moves nodes.
 A table is a slot slice, `[]*T`, and nodes chain through `key`, `hash` and

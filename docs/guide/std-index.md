@@ -1740,7 +1740,7 @@ needs an operating system.
 
 ## heap/container/array
 
-- `nocopy struct Array<T> { items: []T, storage: []T, // The array's own arena: nil until the first push, and after release. arena: *mem.Arena, // Where the arena's blocks come from; nil for OS pages. parent: *mem.Arena, // Set by the make functions. made: bool, // Text elements are copied into the arena; false for make_borrowing. copies_text: bool, }`: items is the used front of storage.
+- `nocopy struct Array<T> { items: []T, storage: []T, // The array's own arena, for storage: nil until the first push, and after // release. arena: *mem.Arena, // Copies of text elements, apart from storage so storage stays the // storage arena's newest push and grows in place; nil until the first copy. text: *mem.Arena, // Where the arenas' blocks come from; take is nil for OS pages. source: mem.Source, // Set by the make functions. made: bool, // Text elements are copied into the arena; false for make_borrowing. copies_text: bool, }`: items is the used front of storage.
 - `enum ArrayErr { OutOfRange }`: OutOfRange: the index is past the end, or the array is empty.
 - `fn make<T>() Array<T>`: Returns an empty array on OS pages.
 - `fn make_in<T>(parent: *mem.Arena) Array<T>`: Returns an empty array whose arena takes its blocks from parent, a few KiB at a time, and gives them back to parent at release.
@@ -1783,7 +1783,7 @@ needs an operating system.
 ## heap/container/map
 
 - `struct Entry<K, V> { key: K, value: V }`
-- `nocopy struct Map<K, V> { tags: []u8, entries: []Entry<K, V>, count: usize, // The map's own arena: nil until the first insert, and after release. arena: *mem.Arena, // Where the arena's blocks come from; nil for OS pages. parent: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool, // Text keys and values are copied into the arena; false for make_borrowing. copies_text: bool, }`: Two parallel arrays in one push, tags after entries.
+- `nocopy struct Map<K, V> { tags: []u8, entries: []Entry<K, V>, count: usize, // The arena holding the tables: nil until the first insert, and after // release. tables: *mem.Arena, // True once an address into the tables in that arena was handed out, so // they must stay until release. It lives in that arena, which lets get_ref // and walks set it through a *const Map. pinned: *bool, // Copies of text keys and values: nil until the first copy. arena: *mem.Arena, // Where the arenas' blocks come from; take is nil for OS pages. source: mem.Source, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool, // Text keys and values are copied into the arena; false for make_borrowing. copies_text: bool, }`: Two parallel arrays in one push, tags after entries.
 - `enum MapErr { NotFound }`: NotFound: the key is absent.
 - `const DefaultSeed: u64 = 0x243f6a8885a308d3`: The seed make uses.
 - `fn make<K, V>() Map<K, V>`: Returns an empty map on OS pages.
@@ -2190,6 +2190,7 @@ needs an operating system.
 - `fn arena_mark(arena: *const Arena) usize`: The arena's current position, for arena_rewind.
 - `fn arena_reset(arena: *Arena)`: Takes back everything pushed.
 - `fn arena_rewind(arena: *Arena, mark: usize)`: Takes back everything pushed after mark, and frees the blocks added since.
+- `fn discard_pages(bytes: []u8)`: Gives the whole pages inside bytes back to the system while keeping their addresses: afterwards they read as zeros, and under ...
 - `fn advise_sparse(bytes: []u8)`: Tells the OS that bytes will be touched sparsely, such as one receive buffer per connection of which few are busy: on Linux the whole pages ...
 - `fn push<T>(arena: *Arena) *T`: Pushes one fresh T: zeroed, then T's field defaults.
 - `fn push_value<T>(arena: *Arena, value: T) *T`: Pushes one T initialized to value and returns its address in the arena.

@@ -1,6 +1,6 @@
-// Growing arrays that own their memory. An array keeps its elements, and
-// copies of text elements, in an arena of its own, made at the first push and
-// given back by release:
+// Growing arrays that own their memory. An array keeps its elements in an
+// arena of its own, and copies of text elements in a second one, made at the
+// first push and given back by release:
 //
 //   enemies := array.make<Enemy>()
 //   defer array.release(&enemies)
@@ -32,10 +32,14 @@ use "core/slice"
 pub nocopy struct Array<T> {
   items: []T,
   storage: []T,
-  // The array's own arena: nil until the first push, and after release.
+  // The array's own arena, for storage: nil until the first push, and after
+  // release.
   arena: *mem.Arena,
-  // Where the arena's blocks come from; nil for OS pages.
-  parent: *mem.Arena,
+  // Copies of text elements, apart from storage so storage stays the
+  // storage arena's newest push and grows in place; nil until the first copy.
+  text: *mem.Arena,
+  // Where the arenas' blocks come from; take is nil for OS pages.
+  source: mem.Source,
   // Set by the make functions.
   made: bool,
   // Text elements are copied into the arena; false for make_borrowing.
@@ -48,31 +52,52 @@ pub enum ArrayErr { OutOfRange }
 // Returns an empty array on OS pages. Nothing is allocated until the first
 // push. Elements must not hold pointers other than text; see make_borrowing.
 pub fn make<T>() Array<T> {
-  return make_in<T>(nil)
+  owned_type<T>()
+  pages: mem.Source
+  return made<T>(pages, true)
 }
 
 // Returns an empty array whose arena takes its blocks from parent, a few KiB
 // at a time, and gives them back to parent at release. A rewind or reset of
 // parent that takes those blocks back ends the array.
 pub fn make_in<T>(parent: *mem.Arena) Array<T> {
-  case T {
-    []const u8, []u8 => {}
-    _ => {
-      #assert(!#typeof(T).has_pointers, "array.make: the element type holds pointers the array would not own; use array.make_borrowing")
-    }
-  }
-  a := make_borrowing<T>(parent)
-  a.copies_text = true
-  return #take(&a)
+  owned_type<T>()
+  return made<T>(carve(parent), true)
 }
 
 // Like make_in, for elements that point to memory the array does not own.
 // Text is not copied either. Whatever they point to must stay put while the
 // array uses it.
 pub fn make_borrowing<T>(parent: *mem.Arena) Array<T> {
+  return made<T>(carve(parent), false)
+}
+
+// Elements an array can own: no pointers apart from text.
+fn owned_type<T>() {
+  case T {
+    []const u8, []u8 => {}
+    _ => {
+      #assert(!#typeof(T).has_pointers, "array.make: the element type holds pointers the array would not own; use array.make_borrowing")
+    }
+  }
+}
+
+// Blocks a few KiB at a time from parent, or OS pages for nil. Only arrays
+// made with a parent reach the code that carves.
+fn carve(parent: *mem.Arena) mem.Source {
+  source: mem.Source
+  if parent != nil {
+    source = mem.within(parent, 0)
+    source.block_size = 4096
+  }
+  return source
+}
+
+fn made<T>(source: mem.Source, copies_text: bool) Array<T> {
   a: Array<T>
-  a.parent = parent
+  a.source = source
   a.made = true
+  a.copies_text = copies_text
   return #take(&a)
 }
 
@@ -80,25 +105,30 @@ pub fn make_borrowing<T>(parent: *mem.Arena) Array<T> {
 // element address, copy of items and text from the array goes stale.
 pub fn release<T>(a: *Array<T>) {
   mem.arena_release(a.arena)
+  mem.arena_release(a.text)
   a.arena = nil
+  a.text = nil
   a.items = a.items[..0]
   a.storage = a.storage[..0]
 }
 
-// The array's arena, made on first use.
+// A new arena on OS pages, or from source.
+fn new_arena(source: mem.Source, label: []const u8) *mem.Arena {
+  if source.take == nil {
+    arena := mem.arena_alloc(mem.SmallArenaBlock)
+    mem.arena_label(arena, label)
+    return arena
+  }
+  return mem.arena_from_source(source)
+}
+
+// The array's storage arena, made on first use.
 fn own_arena<T>(a: *Array<T>) *mem.Arena {
   if a.arena != nil { return a.arena }
   if !a.made {
     #panic("make the array with array.make, array.make_in or array.make_borrowing first")
   }
-  if a.parent == nil {
-    a.arena = mem.arena_alloc(mem.SmallArenaBlock)
-    mem.arena_label(a.arena, "array")
-  } else {
-    source := mem.within(a.parent, 0)
-    source.block_size = 4096
-    a.arena = mem.arena_from_source(source)
-  }
+  a.arena = new_arena(a.source, "array")
   return a.arena
 }
 
@@ -108,7 +138,10 @@ fn own<T>(a: *Array<T>, value: T) T {
   case T {
     []const u8, []u8 => {
       if !a.copies_text || value.len == 0 { return value }
-      copy := mem.push_array<u8>(a.arena, value.len)
+      if a.text == nil {
+        a.text = new_arena(a.source, "array text")
+      }
+      copy := mem.push_array<u8>(a.text, value.len)
       _ = slice.copy(copy, value)
       return copy
     }

@@ -83,6 +83,12 @@ fn mapping_sparse(bytes: []u8) {
   _ = bytes
 }
 
+// No virtual memory: the pages stay as they are.
+fn mapping_discard(bytes: []u8, fault: bool) {
+  _ = bytes
+  _ = fault
+}
+
 // No way to keep an address while dropping its memory: release at once.
 fn mapping_retire(bytes: []u8) bool {
   _ = bytes

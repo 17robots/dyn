@@ -34,6 +34,19 @@ fn mapping_sparse(bytes: []u8) {
   _ = bytes
 }
 
+// Decommits the whole pages inside bytes, then commits them again as fresh
+// zero pages unless fault is set; the addresses stay reserved.
+fn mapping_discard(bytes: []u8, fault: bool) {
+  if bytes.len == 0 { return }
+  start := (#cast(usize, &bytes[0]) + 4095) & ~#cast(usize, 4095)
+  end := (#cast(usize, &bytes[0]) + bytes.len) & ~#cast(usize, 4095)
+  if end <= start { return }
+  if arena_virtual_free(#cast(rawptr, start), end - start, 16384) == 0 { return }
+  if !fault {
+    _ = arena_virtual_alloc(#cast(rawptr, start), end - start, 4096, 4)
+  }
+}
+
 extern fn rt_memory_checks "dyn_memory_checks_enabled"() bool
 
 // Inaccessible: the whole pages inside bytes[from..to] are decommitted, so

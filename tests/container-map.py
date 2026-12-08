@@ -25,6 +25,19 @@ with tempfile.TemporaryDirectory(prefix='dyn-container-map-') as temporary:
                    check=True, timeout=120)
     result = subprocess.run([str(unset / 'program')], capture_output=True, text=True, timeout=30)
     assert result.returncode != 0 and 'make the map with map.make' in result.stderr, result
+    # Under --check-memory, an address from before growth faults and names the map.
+    stale = Path(temporary) / 'stale'
+    stale.mkdir()
+    (stale / 'main.dyn').write_text('use "heap/container/map"\n'
+        'fn main() {\n  m := map.make<u64, u64>()\n  defer map.release(&m)\n'
+        '  for i in 0..20000 {\n    map.insert(&m, #cast(u64, i), 10)\n  }\n'
+        '  old := map.get_ref(&m, 1) catch { return }\n'
+        '  for i in 20000..100000 {\n    map.insert(&m, #cast(u64, i), 0)\n  }\n'
+        '  if old.* == 7 {\n    map.insert(&m, 0, 0)\n  }\n}\n')
+    subprocess.run([DYN, 'build', str(stale), '--check-memory', '--quiet', '--no-cache',
+                    '--output', str(stale / 'program')], check=True, timeout=120)
+    result = subprocess.run([str(stale / 'program')], capture_output=True, text=True, timeout=30)
+    assert result.returncode != 0 and "arena 'map'" in result.stderr, result
     # Compile errors: pointer keys or values without make_borrowing, and copies of a map.
     for label, body, message in (
             ('pointer-key', '  m := map.make<*u8, i32>()\n  map.release(&m)\n',
