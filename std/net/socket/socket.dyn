@@ -450,9 +450,9 @@ pub fn poll(descriptors: []PollDescriptor, timeout: i64) usize!io.IoErr {
 // Waits at most timeout nanoseconds for events on one descriptor: the events
 // that happened, 0 on timeout. A negative timeout waits indefinitely.
 pub fn wait(descriptor: isize, events: i16, timeout: i64) i16!io.IoErr {
-  item := PollDescriptor{ descriptor: #cast(Descriptor, descriptor), events: events, returned: 0 }
-  if try poll(#slice(&item, 1), timeout) == 0 { return 0 }
-  return item.returned
+  items: [1]PollDescriptor = [PollDescriptor{ descriptor: #cast(Descriptor, descriptor), events: events, returned: 0 }]
+  if try poll(items[..], timeout) == 0 { return 0 }
+  return items[0].returned
 }
 
 pub fn poll_has(item: *const PollDescriptor, events: i16) bool {

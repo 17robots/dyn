@@ -154,8 +154,8 @@ fn callback(_stream: rawptr, info: rawptr, count: usize, paths: rawptr, flags: *
     atomic.store_u32(&slot.owner.lost, 1, atomic.SeqCst)
     count = 1024
   }
-  names := #slice(#cast(**const u8, paths), count)
-  kinds := #slice(flags, count)
+  names := c.array(#cast(*const *const u8, paths), count)
+  kinds := c.array(flags, count)
   for i in 0..count {
     kind := kinds[i]
     // Dropped/coalesced history, root changes, mount changes, or wrapped IDs

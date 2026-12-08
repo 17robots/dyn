@@ -45,6 +45,32 @@ pub fn bytes_from_string(value: string, maximum: usize) []const u8!io.IoErr {
   return #slice(value, count)
 }
 
+// count elements from a C pointer, borrowed and read-only: the view is good
+// for as long as the C side keeps the memory. Empty for a count of 0; panics
+// for a nil pointer with a nonzero count. Copy what must outlive the call.
+pub fn array<T>(pointer: *const T, count: usize) []const T {
+  if count == 0 {
+    empty: []const T
+    return empty
+  }
+  if pointer == nil {
+    #panic("c.array: nil pointer with a nonzero count")
+  }
+  return #slice(pointer, count)
+}
+
+// array, writable, for buffers the C side lends to be filled.
+pub fn array_mut<T>(pointer: *T, count: usize) []T {
+  if count == 0 {
+    empty: []T
+    return empty
+  }
+  if pointer == nil {
+    #panic("c.array_mut: nil pointer with a nonzero count")
+  }
+  return #slice(pointer, count)
+}
+
 pub fn errno_from_result(value: isize) isize {
   if value < 0 { return 0 - value }
   return 0

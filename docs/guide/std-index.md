@@ -473,6 +473,9 @@ needs an operating system.
 - `struct Cut { before: []const u8, after: []const u8, found: bool, }`: Result of bytes.cut: before and after the first separator.
 - `fn cut(text: []const u8, separator: []const u8) Cut`: Splits text around the first occurrence of separator.
 - `fn glob_match(pattern: []const u8, text: []const u8) bool`: Byte wildcard matching: * matches any sequence, ? one byte, backslash escapes.
+- `fn at<T>(data: []const u8, offset: usize) *const T`: The T at offset in data, read-only.
+- `fn view<T>(data: []u8) []T`: data as whole Ts, writable: data.len / #sizeof(T) of them, any bytes past the last whole T left out.
+- `fn of<T>(items: []T) []u8`: The bytes of items, writable.
 
 ## core/bytes/search
 
@@ -514,7 +517,7 @@ needs an operating system.
 ## core/container/slot_map
 
 - `struct Handle { index: u32, generation: u32 }`
-- `fn reset<T>(node: *T)`: Prepares a fresh or reused slot: zeroes every field except generation and marks the slot live.
+- `fn reset<T>(node: *T)`: Prepares a fresh or reused slot: gives every field except generation its fresh value and marks the slot live.
 - `fn retire<T>(node: *T)`: Marks a live slot free.
 - `fn is_live<T>(node: *const T) bool`
 - `fn handle_of<T>(slots: []T, node: *const T) Handle`: The handle for node, which must be an element of slots.
@@ -1693,6 +1696,8 @@ needs an operating system.
 - `type pointer = rawptr`
 - `fn string_length(value: string, maximum: usize) usize`: Bounded scan: never reads beyond `maximum`;
 - `fn bytes_from_string(value: string, maximum: usize) []const u8!io.IoErr`: The bytes of a NUL-terminated string, borrowed.
+- `fn array<T>(pointer: *const T, count: usize) []const T`: count elements from a C pointer, borrowed and read-only: the view is good for as long as the C side keeps the memory.
+- `fn array_mut<T>(pointer: *T, count: usize) []T`: array, writable, for buffers the C side lends to be filled.
 - `fn errno_from_result(value: isize) isize`
 - `fn succeeded(value: isize) bool`
 - `fn string_into(destination: []u8, source: []const u8) string!io.IoErr`: Raw C-ABI scratch conversion.

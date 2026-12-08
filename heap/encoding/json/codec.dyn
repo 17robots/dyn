@@ -52,7 +52,7 @@ fn alloc_aligned_zero(arena: *mem.Arena, size: usize, alignment: usize) usize {
   raw := mem.push_bytes(arena, size + align - 1)
   base := #cast(usize, &raw[0])
   aligned := (base + align - 1) & ~(align - 1)
-  dest := #slice(#cast(*u8, aligned), size)
+  dest := raw[aligned - base..aligned - base + size]
   for i in 0..size { dest[i] = 0 }
   return aligned
 }

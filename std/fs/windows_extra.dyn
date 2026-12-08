@@ -1,6 +1,8 @@
 #target(kernel: windows)
 use io "core/io"
 use utf16 "core/unicode/utf16"
+use c "heap/c"
+use bytes "core/bytes"
 use win "std/os/windows"
 
 extern fn win_lock "dyn_fs_lock"(handle: rawptr, flags: u32, reserved: u32, low: u32, high: u32, overlapped: *u64) i32
@@ -99,12 +101,12 @@ fn native_set_permissions(file: *const File, mode: usize) isize {
 fn same_sid(a: rawptr, b: rawptr) bool {
   left := #cast(*const u8, a)
   right := #cast(*const u8, b)
-  head_left := #slice(left, 8)
-  head_right := #slice(right, 8)
+  head_left := c.array(left, 8)
+  head_right := c.array(right, 8)
   length := 8 + 4 * #cast(usize, head_left[1])
   if head_left[1] != head_right[1] { return false }
-  first := #slice(left, length)
-  second := #slice(right, length)
+  first := c.array(left, length)
+  second := c.array(right, length)
   for i in 0..length {
     if first[i] != second[i] { return false }
   }
@@ -148,7 +150,7 @@ fn native_preserve_permissions(file: *const File, source_path: []const u8) isize
     if owner == nil || group == nil || new_owner == nil || new_group == nil || acl == nil { return -50 }
     if !same_sid(owner, new_owner) || !same_sid(group, new_group) { return -50 }
     // SECURITY_DESCRIPTOR control, at byte 2 of any descriptor form.
-    header := #slice(#cast(*const u8, descriptor), 4)
+    header := c.array(#cast(*const u8, descriptor), 4)
     control := #cast(u32, header[2]) | #cast(u32, header[3]) << 8
     if (control & 4) == 0 { return -50 }
     // DACL_SECURITY_INFORMATION, with PROTECTED_DACL_SECURITY_INFORMATION
@@ -339,7 +341,7 @@ fn native_read_link(path: []const u8, destination: []u8) isize {
     if error == 4390 { return -87 }
     return 0 - #cast(isize, error)
   }
-  units := #slice(#cast(*u16, &data[0]), 8192)
+  units := bytes.view<u16>(bytes.of(data[..]))
   names: usize = 0
   if data[0] == 2684354572 {
     names = 10

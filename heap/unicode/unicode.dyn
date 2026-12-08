@@ -137,7 +137,7 @@ fn compose(left: u32, right: u32) u32 {
 fn normalize_into(destination: []u8, source: []const u8, form: Form, work: []u32) Result {
   if bytes.overlaps(destination, source) { return Result{ error: true } }
   if work.len > 0 {
-    workspace := #slice(#cast(*u8, &work[0]), work.len * 4)
+    workspace := bytes.of(work)
     if bytes.overlaps(workspace, source) || bytes.overlaps(workspace, destination) {
       return Result{ error: true }
     }
@@ -312,7 +312,7 @@ pub fn normalize(arena: *mem.Arena, source: []const u8, form: Form) []u8!parse.P
     padding := #alignof(u32) - 1
     allocation := mem.push_bytes(arena, work_bytes + capacity + padding)
     skip := (#alignof(u32) - (#cast(usize, &allocation[0]) & padding)) & padding
-    work := #slice(#cast(*u32, &allocation[skip]), work_count)
+    work := bytes.view<u32>(allocation[skip..skip + work_bytes])
     space := allocation[skip + work_bytes..skip + work_bytes + capacity]
     // Decomposition and reordering initialize their slots before reading them.
     result := normalize_into(space, source, form, work)

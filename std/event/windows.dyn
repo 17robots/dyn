@@ -1,4 +1,5 @@
 #target(kernel: windows)
+use c "heap/c"
 use "std/net/socket"
 use win "std/os/windows"
 use "std/dynlib"
@@ -252,7 +253,7 @@ fn wait_iocp_afd(arena: *mem.Arena, queue: *Queue, timeout: i32) []Event!io.IoEr
   out_buf := #cast(*OverlappedEntry, &queue.native[0])
   ok := api.get_queued_ex(iocp, out_buf, max_entries, &removed, wait_ms, 0)
   if ok != 0 {
-    completed := #slice(out_buf, #cast(usize, removed))
+    completed := c.array(out_buf, #cast(usize, removed))
     for item in completed {
       tag := #cast(usize, item.overlapped)
       if tag == 0 || tag > count { continue }

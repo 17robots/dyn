@@ -194,8 +194,8 @@ pub fn map(file: *const File) []const u8!io.IoErr {
   if size == 0 { return empty }
   address := native_map(file.descriptor, size)
   if address < 0 { fail native_err(address) }
-  bytes := #cast(*const u8, #cast(usize, address))
-  return #slice(bytes, size)
+  start := #cast(*const u8, #cast(usize, address))
+  return #slice(start, size)
 }
 // Releases a mapping and empties it. Unmapping an empty view does nothing.
 pub fn unmap(mapping: *[]const u8) {
