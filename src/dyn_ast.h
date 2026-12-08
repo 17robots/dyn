@@ -273,6 +273,8 @@ typedef struct {
   bool has_payload;
   /* Some variant sets its tag: Ok = 0, NoEnt = 2. Tags still increase. */
   bool explicit_tags;
+  /* nocopy enum: values move with #take, never copy. */
+  bool nocopy;
   bool is_public;
   uint64_t module_owner;
   /* Generic enums follow generic structs: see DynAstStruct. */
@@ -329,6 +331,8 @@ typedef struct {
   DynType target;
   DynAstCompactRef compact_type;
   bool distinct;
+  /* nocopy distinct type: values move with #take, never copy. */
+  bool nocopy;
   bool is_public;
   uint64_t module_owner;
   unsigned char state;
