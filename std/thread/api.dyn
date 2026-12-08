@@ -115,3 +115,51 @@ pub fn scope_join(scope: *Scope) {
     scope.first = node.next
   }
 }
+
+// Runs body over 0..count, split into one contiguous part per core, on
+// threads that are all joined before parallel_for returns:
+//
+//   try thread.parallel_for(arena, pixels.len, &job, shade)
+//
+// body(context, start, end) handles start..end. Every part shares context
+// read-only: write results into your own part of an output slice (a slice
+// field of the context stays writable), and keep anything every part
+// updates in a sync.Locked or an atomic. The calling thread runs the last
+// part. A count of 0 does nothing. Thread nodes and stacks come from arena.
+// When a thread cannot start, the parts already started finish and the
+// failure is returned; the remaining parts do not run.
+pub fn parallel_for<C>(arena: *mem.Arena, count: usize, context: *const C, body: fn(*const C, usize, usize)) !io.IoErr {
+  if count == 0 { return }
+  parts := cpu_count()
+  if parts > count {
+    parts = count
+  }
+  if parts < 1 {
+    parts = 1
+  }
+  size := (count + parts - 1) / parts
+  group := scope(arena)
+  defer scope_join(&group)
+  start: usize = 0
+  for count - start > size {
+    part := mem.push<Part>(arena)
+    part.context = #cast(rawptr, context)
+    part.body = #cast(fn(rawptr, usize, usize), body)
+    part.start = start
+    part.end = start + size
+    try scope_run(&group, run_part, part, SpawnOptions{})
+    start += size
+  }
+  body(context, start, count)
+}
+
+struct Part {
+  context: rawptr,
+  body: fn(rawptr, usize, usize),
+  start: usize,
+  end: usize,
+}
+
+fn run_part(part: *Part) {
+  part.body(part.context, part.start, part.end)
+}

@@ -66,7 +66,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **170 modules** (3,697 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **170 modules** (3,704 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |
@@ -94,8 +94,9 @@ Every runnable host sample in the Book is compiled in debug and release mode and
 | [08-parsing.txt#1](chapters/08-parsing.txt) | `40 + 2 = 42` |
 | [09-generics.txt#1](chapters/09-generics.txt) | `undo delete line 3 / then insert line 1` |
 | [10-projects.txt#1](chapters/10-projects.txt) | `<h1>Fish &amp; &lt;Chips&gt;</h1> / out/fish.html` |
-| [11-threads.txt#1](chapters/11-threads.txt) | `1000 tickets` |
-| [11-threads.txt#2](chapters/11-threads.txt) | `sum of squares = 30` |
+| [11-threads.txt#1](chapters/11-threads.txt) | `largest square 998001` |
+| [11-threads.txt#2](chapters/11-threads.txt) | `1000 tickets` |
+| [11-threads.txt#3](chapters/11-threads.txt) | `sum of squares = 30` |
 | [12-fibers.txt#1](chapters/12-fibers.txt) | `sum=36 completed=8` |
 | [14-layout.txt#1](chapters/14-layout.txt) | `header=3B version=2 flags=5 / 1.5 as hex bits = 0x3fc00000 / counter align=64B size=64B` |
 | [15-simd.txt#1](chapters/15-simd.txt) | `lanes: 12 24 36 48` |
