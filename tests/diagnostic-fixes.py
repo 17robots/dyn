@@ -54,5 +54,18 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-corpus-') as temporary:
     text = run('check', str(project)).stderr
     assert " fix: replace 'push_bytes_uninit' with 'push_bytes'" in text, text
     assert " suggestion: replace 'push_aray' with 'push_array'" in text, text
+# A cast suggestion in an imported module names what the source says, not
+# the module's mangled name for it.
+with tempfile.TemporaryDirectory(prefix='dyn-fix-module-names-') as temporary:
+    project = Path(temporary)
+    (project / 'game').mkdir()
+    (project / 'game/game.dyn').write_text('use "heap/mem"\n\npub const Count: i32 = 4\n\n'
+                                           'pub fn take(arena: *mem.Arena) []u8 {\n'
+                                           '  return mem.push_array<u8>(arena, Count)\n}\n')
+    (project / 'main.dyn').write_text('use "game"\nuse "heap/mem"\n\nfn main() {\n'
+                                      '  _ = game.take(mem.arena_alloc(0))\n}\n')
+    text = run('check', str(project)).stderr
+    assert "write #cast(usize, Count)" in text and "replace 'Count' with '#cast(usize, Count)'" in text, text
+    assert 'dyn_m' not in text, text
 print(f'PASS diagnostic fixes: JSON and text fixes; dyn fix solves {solved} of {len(cases)} corpus modules '
       'and leaves the expected diagnostics in the rest')
