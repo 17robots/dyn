@@ -35,7 +35,7 @@ fn main() {
 
 Each `draft` is formatted in `scratch`, cloned into `keep`, and immediately discarded by `mem.arena_rewind`. Whether the loop runs 3 times or 3 million times, `scratch` reuses the exact same memory without touching the OS allocator.
 
-> Pitfall: Never keep a slice or pointer into `scratch` after `mem.arena_rewind(scratch, mark)`. If you want the compiler and runtime to catch stale arena pointers immediately during testing, run `dyn test --check-lifetimes` or `dyn run --check-lifetimes` — rewound pages are unmapped/poisoned so any use-after-rewind faults immediately.
+> Pitfall: Never keep a slice or pointer into `scratch` after `mem.arena_rewind(scratch, mark)`. If you want the compiler and runtime to catch stale arena pointers immediately during testing, run `dyn test --check-memory` or `dyn run --check-memory` — rewound pages are unmapped/poisoned so any use-after-rewind faults immediately.
 
 # Sub-arenas and object pools
 Bump arenas handle phase and request lifetimes cleanly, and two companion tools cover the remaining real-world patterns:

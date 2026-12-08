@@ -45,14 +45,14 @@ void dyn_cli_help(const char *command) {
     if (!strcmp(command, "build") || !strcmp(command, "run")) {
       printf("Usage: dyn %s [options] <directory|file.dyn>%s\n\n"
              "Options: --debug  --release  --output <path>  --target <t>  --no-cache\n"
-             "         --check-overflow  --check-lifetimes  --race  --no-float  --link <file>\n",
+             "         --check-overflow  --check-memory  --race  --no-float  --link <file>\n",
              command, !strcmp(command, "run") ? " [program-args...]" : "");
       return;
     }
     if (!strcmp(command, "test") || !strcmp(command, "bench") || !strcmp(command, "fuzz")) {
       printf("Usage: dyn %s [options] [directory]\n\n"
              "Discover and run %s_* functions (including *_test.dyn).\n"
-             "Options: --filter <substring>  --iterations <count>  --release  --check-lifetimes  --race\n",
+             "Options: --filter <substring>  --iterations <count>  --release  --check-memory  --race\n",
              command, command);
       return;
     }
@@ -82,7 +82,7 @@ void dyn_cli_help(const char *command) {
       "  --jobs <1..256>  --max-work <positive frontend work units>\n"
       "  --cpu <generic|native>  --opt-level <1|2|3>  --opt-remarks\n"
       "  --check-overflow  (panic when + - * << or negation in the program's own code overflows)\n"
-      "  --check-lifetimes  (stale arena memory faults: rewound pages and released blocks inaccessible, poison, thread affinity)\n"
+      "  --check-memory  (rewound and released arena memory faults and is never reused, poison, thread affinity, unreleased arenas reported)\n"
       "  --race  (instrument shared memory reads/writes for dynamic data-race detection)\n"
       "  --no-float  (reject float code; generated code uses no FP or SIMD registers)\n"
       "  --filter <substring>  (filter tests/benchmarks/fuzz targets by name)\n"
@@ -122,7 +122,7 @@ static bool is_run_compiler_option(const char *a) {
     "--cpu", "--opt-level", "--sample-profile", "--profile-generate", "--profile-use",
     "--backend", "--board", "--runtime", "--linker-script", "--opt-remarks",
     "--emit-ir", "--emit-object", "--emit-asm", "--no-link", "--shared",
-    "--check-overflow", "--no-check-overflow", "--no-float", "--check-lifetimes",
+    "--check-overflow", "--no-check-overflow", "--no-float", "--check-memory",
     "--race", "--debug", "--no-lto", "--release", "--debug-info", "--quiet",
     "--verbose", "--timings", "--no-cache", "--"
   };
@@ -259,8 +259,11 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       o->all_targets = true;
     } else if (strcmp(a, "--no-float") == 0) {
       o->optimization.no_float = true;
+    } else if (strcmp(a, "--check-memory") == 0) {
+      o->optimization.check_memory = true;
     } else if (strcmp(a, "--check-lifetimes") == 0) {
-      o->optimization.check_lifetimes = true;
+      fprintf(stderr, "error: --check-lifetimes is now --check-memory\n");
+      return 2;
     } else if (strcmp(a, "--race") == 0) {
       o->optimization.race = true;
     } else if (strcmp(a, "--debug") == 0) {

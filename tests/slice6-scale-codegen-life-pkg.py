@@ -154,16 +154,13 @@ fn main() {
             run([str(DYN), "build", str(d), "--release", "--target", target, "--no-link", "--emit-object", "--no-cache", "--output", str(obj)])
 
 
-def test_cfg_arena_lifetime() -> None:
-    print("  [3/4] Intra-function CFG arena-lifetime analysis...")
+def test_check_memory_runtime() -> None:
+    print("  [3/4] --check-memory: stale arena use faults at the line, names the arena...")
     with tempfile.TemporaryDirectory(prefix="dyn-life-") as td:
         d = pathlib.Path(td)
-
-        # Positive case: pre-mark allocation remains valid after arena_rewind
-        good = d / "good"
-        good.mkdir()
-        (good / "main.dyn").write_text(
-            """use mem "heap/mem"
+        cases = {
+            # Valid: pre-mark allocation stays valid after arena_rewind; nothing reported.
+            "good": ("""use mem "heap/mem"
 struct Box { x: i64 }
 fn main() {
   arena := mem.arena_alloc(4096)
@@ -176,70 +173,72 @@ fn main() {
   mem.arena_rewind(arena, mark)
   if outer.x != 42 { #panic("bad outer") }
 }
-"""
-        )
-        good_vet = run([str(DYN), "vet", str(good), "--no-cache"])
-        assert "arena" not in good_vet.stderr.lower() and "storage" not in good_vet.stderr.lower(), (
-            f"unexpected vet warning on valid arena use:\n{good_vet.stderr}"
-        )
-
-        # Negative cases: must be warned by `dyn vet` (both straight-line and CFG branch/loop)!
-        bad_cases = {
-            "after_release": """use mem "heap/mem"
+""", 0, ""),
+            "after_release": ("""use "std/console"
+use mem "heap/mem"
 struct Box { x: i64 }
 fn main() {
-  arena := mem.arena_alloc(4096)
+  arena := mem.arena_alloc(0)
+  mem.arena_label(arena, "work")
   p := mem.push<Box>(arena)
+  p.x = 5
   mem.arena_release(arena)
-  _ = p.x
+  console.println("{}", p.x)
 }
-""",
-            "after_reset_branch": """use mem "heap/mem"
-fn bad(cond: bool) u8 {
-  arena := mem.arena_alloc(4096)
-  defer mem.arena_release(arena)
-  buf := mem.push_bytes(arena, 16)
-  if cond {
-    mem.arena_reset(arena)
-  }
-  return buf[0]
-}
-fn main() { _ = bad(true) }
-""",
-            "after_rewind_post_mark": """use mem "heap/mem"
-struct Box { x: i64 }
+""", 101, "the address is in memory that arena 'work' released"),
+            "after_rewind": ("""use "std/console"
+use mem "heap/mem"
 fn main() {
-  arena := mem.arena_alloc(4096)
+  arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
+  mem.arena_label(arena, "frame")
   mark := mem.arena_mark(arena)
-  inner := mem.push<Box>(arena)
+  big := mem.push_array<u8>(arena, 65536)
+  big[9000] = 1
   mem.arena_rewind(arena, mark)
-  _ = inner.x
+  console.println("{}", big[9000])
 }
-""",
-            "loop_rewind": """use mem "heap/mem"
-struct Box { x: i64 }
+""", 101, "arena 'frame' took back with a rewind or reset"),
+            "never_reused": ("""use "std/console"
+use mem "heap/mem"
 fn main() {
-  arena := mem.arena_alloc(4096)
+  arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   mark := mem.arena_mark(arena)
-  p := mem.push<Box>(arena)
-  for i in 0..2 {
-    _ = p.x
-    mem.arena_rewind(arena, mark)
-  }
+  first := mem.push_array<u8>(arena, 65536)
+  at := #cast(usize, &first[0])
+  mem.arena_rewind(arena, mark)
+  again := mem.push_array<u8>(arena, 65536)
+  small_mark := mem.arena_mark(arena)
+  small := mem.push<u64>(arena)
+  mem.arena_rewind(arena, small_mark)
+  console.println("{} {}", at == #cast(usize, &again[0]), small.* == 0xDDDDDDDDDDDDDDDD)
 }
-""",
+""", 0, ""),
+            "unreleased": ("""use mem "heap/mem"
+fn main() {
+  kept := mem.arena_alloc(0)
+  mem.arena_label(kept, "cache")
+  _ = mem.push_bytes(kept, 100)
+}
+""", 0, "arena 'cache' was never released (100 bytes in use)"),
         }
-        for name, src in bad_cases.items():
+        for name, (src, code, expected) in cases.items():
             sub = d / name
             sub.mkdir()
             (sub / "main.dyn").write_text(src)
-            res = run([str(DYN), "vet", str(sub), "--no-cache"], expect_ok=False)
-            lower = res.stderr.lower()
-            assert "warning:" in lower and ("storage" in lower or "arena" in lower), (
-                f"{name}: expected vet warning, got stderr:\n{res.stderr}"
-            )
+            res = subprocess.run([str(DYN), "run", str(sub), "--check-memory", "--no-cache"],
+                                 capture_output=True, text=True, timeout=120)
+            assert res.returncode == code, f"{name}: exit {res.returncode}\n{res.stdout}\n{res.stderr}"
+            assert expected in res.stderr, f"{name}: expected {expected!r} in\n{res.stderr}"
+            if name == "never_reused":
+                assert res.stdout == "false true\n", res.stdout
+            if name == "good":
+                assert "warning" not in res.stderr and "fault" not in res.stderr, res.stderr
+            # Without the flag nothing is reported.
+            if name == "unreleased":
+                plain = subprocess.run([str(DYN), "run", str(sub), "--no-cache"], capture_output=True, text=True, timeout=120)
+                assert plain.returncode == 0 and plain.stderr == "", plain.stderr
 
 
 def test_transitive_dyn_get() -> None:
@@ -332,7 +331,7 @@ def test_transitive_dyn_get() -> None:
 def main() -> int:
     test_scale_35k_structs()
     test_slice_autovec()
-    test_cfg_arena_lifetime()
+    test_check_memory_runtime()
     test_transitive_dyn_get()
     print("PASS slice6-scale-codegen-life-pkg")
     return 0

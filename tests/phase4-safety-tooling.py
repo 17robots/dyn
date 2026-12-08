@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 4 verification: nocopy + #take, shebang, CFG stack-escape, hardened arenas, mem.Ref, --check-lifetimes, --race, dyn test/bench/fuzz."""
+"""Phase 4 verification: nocopy + #take, shebang, CFG stack-escape, hardened arenas, mem.Ref, --check-memory, --race, dyn test/bench/fuzz."""
 import os
 from pathlib import Path
 import subprocess
@@ -173,7 +173,7 @@ cfg_escape_positives = [
 for src in cfg_escape_positives:
     check_dyn(src, expect_ok=True)
 
-# 4. Hardened Arenas: mem.Ref<T>, PROT_NONE trapping, thread-affinity, --check-lifetimes
+# 4. Hardened Arenas: mem.Ref<T>, PROT_NONE trapping, thread-affinity, --check-memory
 ref_valid_src = """
 use "heap/mem"
 
@@ -218,14 +218,14 @@ fn main() {
   b1 := mem.push_bytes(a, 16384)
   b1[8192] = 42
   mem.arena_rewind(a, mark)
-  // Re-allocating must restore PROT_READ|PROT_WRITE cleanly
+  // The next push gets fresh, writable memory (never the rewound addresses)
   b2 := mem.push_bytes(a, 16384)
   b2[8192] = 99
   if b2[8192] != 99 { #panic("restore failed") }
 }
 """
 run_dyn(prot_restore_src, expect_rc=0)
-run_dyn(prot_restore_src, extra_args=("--check-lifetimes",), expect_rc=0)
+run_dyn(prot_restore_src, extra_args=("--check-memory",), expect_rc=0)
 
 prot_trap_src = """
 use "heap/mem"
@@ -236,12 +236,12 @@ fn main() {
   b1 := mem.push_bytes(a, 16384)
   b1[8192] = 42
   mem.arena_rewind(a, mark)
-  // Accessing rewound page under --check-lifetimes must fault!
+  // Accessing rewound page under --check-memory must fault!
   if b1[8192] == 42 { #panic("should have faulted") }
 }
 """
-res = run_dyn(prot_trap_src, extra_args=("--check-lifetimes",), expect_rc=None)
-assert res.returncode != 0, "expected PROT_NONE fault under --check-lifetimes"
+res = run_dyn(prot_trap_src, extra_args=("--check-memory",), expect_rc=None)
+assert res.returncode != 0, "expected PROT_NONE fault under --check-memory"
 assert "should have faulted" not in res.stderr, res.stderr
 
 # Thread-affinity check + arena_transfer
@@ -266,7 +266,7 @@ fn main() {
   thread.join(t) catch { #panic("join") }
 }
 """
-res = run_dyn(thread_affinity_bad, extra_args=("--check-lifetimes",), expect_rc=101)
+res = run_dyn(thread_affinity_bad, extra_args=("--check-memory",), expect_rc=101)
 assert "other than its owner" in res.stderr, res.stderr
 
 thread_affinity_transfer = """
@@ -294,7 +294,7 @@ fn main() {
   _ = mem.push<u64>(a)
 }
 """
-run_dyn(thread_affinity_transfer, extra_args=("--check-lifetimes",), expect_rc=0)
+run_dyn(thread_affinity_transfer, extra_args=("--check-memory",), expect_rc=0)
 
 # 5. Dynamic Data-Race Detector (--race)
 race_bad_src = """
@@ -452,9 +452,9 @@ fn fuzz_parser(data: []const u8) {
     assert tf.returncode == 0, tf.stderr
     assert "PASS test_add_fallible" in tf.stdout and "test_add_basic" not in tf.stdout, tf.stdout
 
-    # dyn test with --check-lifetimes and --race
-    tl = run_cmd([DYN, "test", d, "--check-lifetimes", "--race"])
-    assert tl.returncode == 0, f"dyn test --check-lifetimes --race failed:\n{tl.stdout}\n{tl.stderr}"
+    # dyn test with --check-memory and --race
+    tl = run_cmd([DYN, "test", d, "--check-memory", "--race"])
+    assert tl.returncode == 0, f"dyn test --check-memory --race failed:\n{tl.stdout}\n{tl.stderr}"
 
     # dyn bench
     b = run_cmd([DYN, "bench", d, "--iterations", "50"])
@@ -475,4 +475,4 @@ fn test_fail_case() !FailErr { fail .Boom }
     assert tfail.returncode != 0, tfail.stdout
     assert "FAIL test_fail_case" in tfail.stdout, tfail.stdout
 
-print("PASS Phase 4 safety & tooling (shebang, nocopy/#take, CFG lifetime, hardened arenas, --check-lifetimes, --race, dyn test/bench/fuzz)")
+print("PASS Phase 4 safety & tooling (shebang, nocopy/#take, local addresses, hardened arenas, --check-memory, --race, dyn test/bench/fuzz)")

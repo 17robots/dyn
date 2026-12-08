@@ -38,7 +38,7 @@ def test_slice4_native_and_modes():
         [],
         ["--release"],
         ["--check-overflow"],
-        ["--check-lifetimes"],
+        ["--check-memory"],
         ["--race"],
     ]:
         run([DYN, "test", *flags, mod])

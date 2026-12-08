@@ -247,11 +247,11 @@ fn append_index(buffer: []u8, at: usize, value: u64) usize {
   return used
 }
 
-// Dynamic data-race detector (--race) and lifetime-check flag (--check-lifetimes).
+// Dynamic data-race detector (--race) and memory-check flag (--check-memory).
 // Zero pages are allocated unless --race actually executes instrumented accesses.
 race_table: u64
 race_epoch: u64
-lifetime_checks_flag: u64
+memory_checks_flag: u64
 const race_slots: usize = 65536
 const race_table_bytes: u64 = 524288
 
@@ -308,10 +308,36 @@ pub fn dyn_race_write(address: u64, size: u64) {
   race_access(address, size, 1)
 }
 
-pub fn dyn_set_lifetime_checks(enabled: u64) {
-  atomic_store(&lifetime_checks_flag, enabled)
+pub fn dyn_set_memory_checks(enabled: u64) {
+  atomic_store(&memory_checks_flag, enabled)
 }
 
-pub fn dyn_lifetime_checks_enabled() bool {
-  return atomic_load(&lifetime_checks_flag) != 0
+pub fn dyn_memory_checks_enabled() bool {
+  return atomic_load(&memory_checks_flag) != 0
+}
+
+// --check-memory hooks a memory library installs: describe names the memory
+// at a faulting address, report lists what is still held when main returns.
+// Each writes up to capacity bytes of text into buffer and returns the count.
+memory_describe_hook: fn(u64, *u8, u64) u64
+memory_report_hook: fn(*u8, u64) u64
+memory_text: [4096]u8
+
+pub fn dyn_set_memory_hooks(describe: fn(u64, *u8, u64) u64, report: fn(*u8, u64) u64) {
+  memory_describe_hook = describe
+  memory_report_hook = report
+}
+
+// Called by the fault handler with the faulting address.
+fn memory_describe(address: u64) {
+  if memory_describe_hook == nil { return }
+  count := memory_describe_hook(address, &memory_text[0], #cast(u64, memory_text.len))
+  if count != 0 && count <= #cast(u64, memory_text.len) { trace_write(&memory_text[0], count) }
+}
+
+// Runs when main returns under --check-memory.
+pub fn dyn_memory_exit() {
+  if memory_report_hook == nil { return }
+  count := memory_report_hook(&memory_text[0], #cast(u64, memory_text.len))
+  if count != 0 && count <= #cast(u64, memory_text.len) { trace_write(&memory_text[0], count) }
 }

@@ -52,7 +52,7 @@ All of this documentation (plus 207 generated API & Vendor reference pages) is p
 
 - [Tools](guide/tools.md): `dyn test`/`bench`/`fuzz`/`fmt`/`vet`/`fix`/`lsp`/`docs`
 - [Packages](guide/packages.md): `dyn.dcf`, `dyn get`, and `dyn.lock`
-- [Debugging](guide/debugging.md): DWARF, LLDB/GDB, `--check-lifetimes`, `--race`
+- [Debugging](guide/debugging.md): DWARF, LLDB/GDB, `--check-memory`, `--race`
 - [Independent toolchain](guide/independent-toolchain.md): Dyn's built-in backend, assembler, and linker
 - [Security](guide/security.md): security model and review checklist
 - [Stability](guide/stability.md): preview compatibility and support policy

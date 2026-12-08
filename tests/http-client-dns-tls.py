@@ -242,7 +242,7 @@ fn main() {{
   console.println("http client dns+tls ok")
 }}
 ''')
-            for tag, flags in (('debug', ['--debug']), ('lifetimes', ['--debug', '--check-lifetimes']), ('release', ['--release'])):
+            for tag, flags in (('debug', ['--debug']), ('memory', ['--debug', '--check-memory']), ('release', ['--release'])):
                 out = pathlib.Path(d) / f'prog-{tag}'
                 subprocess.run([DYN, 'build', str(proj), *flags, '--no-cache', '--quiet', '--output', str(out)],
                                env=ENV, check=True)

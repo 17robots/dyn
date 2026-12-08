@@ -1565,7 +1565,8 @@ static bool sema_fn_needs_error_lowering(const DynAstProgram *a, const DynAstFn 
 
 static void sema_lower_errors_function(DynAstProgram *a, uint32_t fn_id, bool has_errdefer,
                                        bool instrument_race, uint32_t race_read_fn,
-                                       uint32_t race_write_fn, uint32_t set_lifetimes_fn) {
+                                       uint32_t race_write_fn, uint32_t set_memory_checks_fn,
+                                       uint32_t memory_exit_fn) {
   DynAstFn *fn = &a->functions[fn_id];
   bool is_fall = type_is_fallible(a, fn->return_type);
   ErrLower el = {
@@ -1584,13 +1585,13 @@ static void sema_lower_errors_function(DynAstProgram *a, uint32_t fn_id, bool ha
   el_lower_block(&el, &bs, &bc, 0);
   if (el.oom) return;
   bool prepend_failed = el.failed_local != UINT32_MAX;
-  bool prepend_lifetimes = fn->is_main && set_lifetimes_fn != UINT32_MAX;
+  bool prepend_memory_checks = fn->is_main && set_memory_checks_fn != UINT32_MAX;
   bool append_ok = is_fall && el.fn_ok == DYN_TYPE_VOID;
-  if (prepend_failed || prepend_lifetimes || append_ok) {
+  if (prepend_failed || prepend_memory_checks || append_ok) {
     ErrStmtBuf full;
     el_buf_init(&full);
     DynSpan fspan = a->functions[fn_id].span;
-    if (prepend_lifetimes) {
+    if (prepend_memory_checks) {
       DynExprId one = sema_push_expr(a, (DynAstExpr){
           .kind = DYN_EXPR_INT, .type = DYN_TYPE_U64, .span = fspan,
           .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .integer = 1});
@@ -1599,13 +1600,37 @@ static void sema_lower_errors_function(DynAstProgram *a, uint32_t fn_id, bool ha
         a->items[a->item_count++] = (DynAstItem){.expression = one, .field_index = UINT32_MAX};
         DynExprId call = sema_push_expr(a, (DynAstExpr){
             .kind = DYN_EXPR_CALL, .type = DYN_TYPE_VOID, .span = fspan,
-            .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .integer = set_lifetimes_fn,
+            .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .integer = set_memory_checks_fn,
             .item_start = istart, .item_count = 1});
         if (call != DYN_NO_EXPR)
           el_buf_push(&full, el_push_stmt(&el, (DynAstStmt){
               .kind = DYN_STMT_EXPR, .span = fspan, .expression = call,
               .target = DYN_NO_EXPR, .local_id = UINT32_MAX,
               .loop_depth = 0, .target_loop_id = UINT32_MAX}), a);
+      }
+      /* defer dyn_memory_exit(): the unreleased-arena report runs on every
+         return from main. */
+      if (memory_exit_fn != UINT32_MAX) {
+        DynExprId report = sema_push_expr(a, (DynAstExpr){
+            .kind = DYN_EXPR_CALL, .type = DYN_TYPE_VOID, .span = fspan,
+            .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .integer = memory_exit_fn,
+            .item_start = (uint32_t)a->item_count, .item_count = 0});
+        uint32_t report_stmt = report == DYN_NO_EXPR ? UINT32_MAX : el_push_stmt(&el, (DynAstStmt){
+            .kind = DYN_STMT_EXPR, .span = fspan, .expression = report,
+            .target = DYN_NO_EXPR, .local_id = UINT32_MAX,
+            .loop_depth = 0, .target_loop_id = UINT32_MAX});
+        if (report_stmt != UINT32_MAX) {
+          ErrStmtBuf body;
+          el_buf_init(&body);
+          el_buf_push(&body, report_stmt, a);
+          uint32_t body_start = 0, body_count = 0;
+          el_commit_children(&el, &body, &body_start, &body_count);
+          el_buf_free(&body);
+          el_buf_push(&full, el_push_stmt(&el, (DynAstStmt){
+              .kind = DYN_STMT_DEFER, .span = fspan, .expression = DYN_NO_EXPR,
+              .target = DYN_NO_EXPR, .local_id = UINT32_MAX, .body_start = body_start,
+              .body_count = body_count, .loop_depth = 0, .target_loop_id = UINT32_MAX}), a);
+        }
       }
     }
     if (prepend_failed)
@@ -1697,9 +1722,10 @@ static bool el_relocate_fn_locals(DynAstProgram *a, uint32_t fn_id) {
 
 static void sema_lower_errors_all(DynAstProgram *a, const DynSource *s) {
   const DynOptimization *opt = s ? s->context.optimization : NULL;
-  bool check_lifetimes = opt && opt->check_lifetimes && !s->context.runtime_support;
+  bool check_memory = opt && opt->check_memory && !s->context.runtime_support;
   bool race = opt && opt->race && !s->context.runtime_support;
-  uint32_t set_lifetimes_fn = check_lifetimes ? prelude_function(a, s, "dyn_set_lifetime_checks") : UINT32_MAX;
+  uint32_t set_memory_checks_fn = check_memory ? prelude_function(a, s, "dyn_set_memory_checks") : UINT32_MAX;
+  uint32_t memory_exit_fn = check_memory ? prelude_function(a, s, "dyn_memory_exit") : UINT32_MAX;
   uint32_t race_read_fn = race ? prelude_function(a, s, "dyn_race_read") : UINT32_MAX;
   uint32_t race_write_fn = race ? prelude_function(a, s, "dyn_race_write") : UINT32_MAX;
   for (uint32_t f = 0; f < a->function_count && !a->allocation_failed; ++f) {
@@ -1708,11 +1734,12 @@ static void sema_lower_errors_all(DynAstProgram *a, const DynSource *s) {
     bool has_errdefer = false;
     bool fn_race = race && race_read_fn != UINT32_MAX && race_write_fn != UINT32_MAX &&
                    !el_skip_race_span(s, fn->span);
-    bool fn_lifetimes = fn->is_main && set_lifetimes_fn != UINT32_MAX;
-    if (!sema_fn_needs_error_lowering(a, fn, &has_errdefer) && !fn_race && !fn_lifetimes) continue;
+    bool fn_memory_checks = fn->is_main && set_memory_checks_fn != UINT32_MAX;
+    if (!sema_fn_needs_error_lowering(a, fn, &has_errdefer) && !fn_race && !fn_memory_checks) continue;
     if (!el_relocate_fn_locals(a, f)) return;
     sema_lower_errors_function(a, f, has_errdefer, fn_race, race_read_fn, race_write_fn,
-                               fn_lifetimes ? set_lifetimes_fn : UINT32_MAX);
+                               fn_memory_checks ? set_memory_checks_fn : UINT32_MAX,
+                               fn_memory_checks ? memory_exit_fn : UINT32_MAX);
     fn = &a->functions[f];
     fn->local_count = (uint32_t)a->local_count - fn->local_start;
     if (fn->is_main) {

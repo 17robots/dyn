@@ -15,9 +15,9 @@ static void run_panic_hook(const unsigned char *message, uint64_t length) {
   dyn_panic_hook = 0;
   if (hook) hook(message, length);
 }
-static uint64_t dyn_lifetime_checks_flag = 0;
-void dyn_set_lifetime_checks(uint64_t enabled) { dyn_lifetime_checks_flag = enabled; }
-uint8_t dyn_lifetime_checks_enabled(void) { return dyn_lifetime_checks_flag != 0; }
+static uint64_t dyn_memory_checks_flag = 0;
+void dyn_set_memory_checks(uint64_t enabled) { dyn_memory_checks_flag = enabled; }
+uint8_t dyn_memory_checks_enabled(void) { return dyn_memory_checks_flag != 0; }
 void dyn_race_sync(void) {}
 void dyn_race_read(uint64_t address, uint64_t size) { (void)address; (void)size; }
 void dyn_race_write(uint64_t address, uint64_t size) { (void)address; (void)size; }
@@ -288,3 +288,5 @@ void dyn_trace_start(uintptr_t header) { trace_header = header; }
 void dyn_trace_capture(uintptr_t pc, uintptr_t fp) { (void)pc; (void)fp; }
 void dyn_trace_dump(void) {}
 #endif
+void dyn_set_memory_hooks(void *describe, void *report) { (void)describe; (void)report; }
+void dyn_memory_exit(void) {}

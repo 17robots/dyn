@@ -10,12 +10,14 @@
 // Reset or rewind invalidates affected allocations. Reuse of individual
 // objects is intrusive: see core/container/list free lists.
 //
-// Finding stale use: build with --check-lifetimes (any build mode) and every
-// arena poisons what a rewind or reset takes back with 0xDD, makes its whole
-// OS pages inaccessible, and keeps the newest released OS blocks reserved
-// with no access, so a stale pointer faults instead of reading the next
-// arena's data. Without the flag none of it runs; arena_enable_protect turns
-// on the page part for one arena. dyn vet reports the stale uses it can see.
+// Finding stale use: build or test with --check-memory (any build mode) and
+// every arena poisons what a rewind or reset takes back with 0xDD, makes its
+// whole OS pages inaccessible and never hands those addresses out again, and
+// keeps the newest released OS blocks reserved with no access, so a stale
+// pointer faults at the line that uses it instead of reading the next
+// allocation's data. The fault names the arena (see arena_label), and when
+// main returns every OS arena still unreleased is reported. Without the flag
+// none of it runs; arena_enable_protect turns on the page part for one arena.
 
 use atomic "core/sync/atomic"
 
@@ -136,12 +138,181 @@ fn block_init(bytes: []u8, base: usize, owns_memory: bool, committed: usize, zer
 }
 
 fn arena_apply_hardening(arena: *Arena) {
-  if mapping_check_lifetimes() {
+  if mapping_check_memory() {
     arena.poison_on_rewind = true
     arena.protect_on_rewind = true
     arena.check_thread = true
     arena.owner_thread = mapping_thread_id()
+    if arena.owns_memory && arena.source.take == nil {
+      track(arena)
+    }
   }
+}
+
+// --check-memory bookkeeping: every live arena on OS pages with its label, so
+// a fault inside one names it and main's return reports the ones never
+// released. Sub-arenas and buffer arenas end with their storage and are not
+// listed. Nothing here runs without the flag.
+struct Tracked { arena: *Arena, label: []const u8 }
+const TrackedSlots: usize = 4096
+tracked: [4096]Tracked
+tracked_lock: atomic.SpinLock
+tracked_hooks: bool
+
+fn track(arena: *Arena) {
+  atomic.lock(&tracked_lock)
+  if !tracked_hooks {
+    tracked_hooks = true
+    mapping_install_hooks(describe_address, report_unreleased)
+  }
+  for i in 0..TrackedSlots {
+    if tracked[i].arena == nil {
+      tracked[i] = Tracked{ arena: arena }
+      break
+    }
+  }
+  atomic.unlock(&tracked_lock)
+}
+
+// Drops arena from the list and returns its label.
+fn untrack(arena: *Arena) []const u8 {
+  label: []const u8
+  atomic.lock(&tracked_lock)
+  for i in 0..TrackedSlots {
+    if tracked[i].arena == arena {
+      label = tracked[i].label
+      tracked[i] = Tracked{}
+      break
+    }
+  }
+  atomic.unlock(&tracked_lock)
+  return label
+}
+
+// The label of a listed arena; empty for any other.
+fn tracked_label(arena: *Arena) []const u8 {
+  label: []const u8
+  if !arena.check_thread { return label }
+  atomic.lock(&tracked_lock)
+  for i in 0..TrackedSlots {
+    if tracked[i].arena == arena {
+      label = tracked[i].label
+      break
+    }
+  }
+  atomic.unlock(&tracked_lock)
+  return label
+}
+
+// Names an arena for --check-memory reports: a fault in its memory and the
+// list of arenas never released say "arena 'request'". label must outlive
+// the arena; a string literal does. Without the flag it does nothing.
+pub fn arena_label(arena: *Arena, label: []const u8) {
+  if arena == nil || !arena.check_thread { return }
+  atomic.lock(&tracked_lock)
+  for i in 0..TrackedSlots {
+    if tracked[i].arena == arena {
+      tracked[i].label = label
+      break
+    }
+  }
+  atomic.unlock(&tracked_lock)
+}
+
+// Text for the runtime's hooks, written into caller memory.
+struct TextOut { bytes: []u8, count: usize }
+
+fn text_put(out: *TextOut, text: []const u8) {
+  for b in text {
+    if out.count < out.bytes.len {
+      out.bytes[out.count] = b
+      out.count += 1
+    }
+  }
+}
+
+fn text_number(out: *TextOut, value: usize) {
+  digits: [20]u8
+  count: usize = 0
+  rest := value
+  for {
+    digits[count] = #cast(u8, rest % 10) + '0'
+    count += 1
+    rest /= 10
+    if rest == 0 { break }
+  }
+  for count != 0 {
+    count -= 1
+    text_put(out, digits[count..count + 1])
+  }
+}
+
+fn text_arena(out: *TextOut, label: []const u8) {
+  if label.len == 0 {
+    text_put(out, "an unnamed arena")
+    return
+  }
+  text_put(out, "arena '")
+  text_put(out, label)
+  text_put(out, "'")
+}
+
+fn text_in(bytes: []u8, address: usize) bool {
+  if bytes.len == 0 { return false }
+  base := #cast(usize, &bytes[0])
+  return address >= base && address - base < bytes.len
+}
+
+// The fault hook. Runs in the fault handler, so it takes no lock: it only
+// reads the lists.
+fn describe_address(address: u64, buffer: *u8, capacity: u64) u64 {
+  out := TextOut{ bytes: #slice(buffer, #cast(usize, capacity)) }
+  at := #cast(usize, address)
+  for i in 0..TrackedSlots {
+    arena := tracked[i].arena
+    if arena == nil { continue }
+    block := arena.current
+    for block != nil {
+      if text_in(block.data, at) {
+        text_put(&out, "  the address is in memory that ")
+        text_arena(&out, tracked[i].label)
+        text_put(&out, " took back with a rewind or reset\n")
+        return #cast(u64, out.count)
+      }
+      block = block.previous
+    }
+  }
+  for i in 0..QuarantineSlots {
+    if text_in(quarantine[i], at) {
+      text_put(&out, "  the address is in memory that ")
+      text_arena(&out, quarantine_labels[i])
+      text_put(&out, " released\n")
+      return #cast(u64, out.count)
+    }
+  }
+  return 0
+}
+
+// The report when main returns: every listed arena still unreleased.
+fn report_unreleased(buffer: *u8, capacity: u64) u64 {
+  out := TextOut{ bytes: #slice(buffer, #cast(usize, capacity)) }
+  found := false
+  atomic.lock(&tracked_lock)
+  for i in 0..TrackedSlots {
+    arena := tracked[i].arena
+    if arena == nil { continue }
+    found = true
+    text_put(&out, "warning: ")
+    text_arena(&out, tracked[i].label)
+    text_put(&out, " was never released (")
+    text_number(&out, arena_used(arena))
+    text_put(&out, " bytes in use)\n")
+  }
+  atomic.unlock(&tracked_lock)
+  if found {
+    text_put(&out, "  release each arena in the scope that made it: defer mem.arena_release(arena)\n")
+  }
+  return #cast(u64, out.count)
 }
 
 fn arena_check_thread(arena: *const Arena) {
@@ -154,7 +325,7 @@ fn arena_check_thread(arena: *const Arena) {
 }
 
 // Makes rewound and reset whole OS pages of this arena inaccessible, and
-// keeps its released OS blocks reserved with no access, as --check-lifetimes
+// keeps its released OS blocks reserved with no access, as --check-memory
 // does for every arena. Costs a system call per rewind and per push into
 // protected pages; for finding stale pointers, not for production.
 pub fn arena_enable_protect(arena: *Arena) {
@@ -385,15 +556,17 @@ fn new_block(source: *const Source, size: usize, base: usize) *Arena {
 // way to drop pages but keep the address (bare metal, wasm) release at once.
 const QuarantineSlots: usize = 256
 quarantine: [256][]u8
+quarantine_labels: [256][]const u8
 quarantine_next: usize
 quarantine_lock: atomic.SpinLock
 
-fn quarantine_block(bytes: []u8) bool {
+fn quarantine_block(bytes: []u8, label: []const u8) bool {
   if !mapping_retire(bytes) { return false }
   atomic.lock(&quarantine_lock)
   slot := quarantine_next % QuarantineSlots
   oldest := quarantine[slot]
   quarantine[slot] = bytes
+  quarantine_labels[slot] = label
   quarantine_next += 1
   atomic.unlock(&quarantine_lock)
   if oldest.len != 0 && mapping_release(oldest) != 0 {
@@ -403,10 +576,10 @@ fn quarantine_block(bytes: []u8) bool {
 }
 
 // Returns a block to where it came from.
-fn give_block(arena: *const Arena, block: *Arena) {
+fn give_block(arena: *const Arena, block: *Arena, label: []const u8) {
   bytes := block.data
   if block.owns_memory {
-    if arena.protect_on_rewind && quarantine_block(bytes) { return }
+    if arena.protect_on_rewind && quarantine_block(bytes, label) { return }
     if mapping_release(bytes) != 0 {
       #panic("cannot release arena memory")
     }
@@ -417,12 +590,12 @@ fn give_block(arena: *const Arena, block: *Arena) {
 
 // Frees every block that is not the first. Release with the newest first, so a
 // bare-metal region is returned in order.
-fn release_blocks_after(arena: *Arena, keep: *Arena) {
+fn release_blocks_after(arena: *Arena, keep: *Arena, label: []const u8) {
   for arena.current != nil && arena.current != keep {
     block := arena.current
     arena.current = block.previous
     arena.backing -= block.data.len
-    give_block(arena, block)
+    give_block(arena, block, label)
   }
 }
 
@@ -436,9 +609,13 @@ pub fn arena_release(arena: *Arena) {
   arena.recycled_blocks = nil
   arena.generation += 1
   if arena.generation == 0 { arena.generation = 1 }
-  release_blocks_after(arena, arena)
+  label: []const u8
+  if arena.check_thread {
+    label = untrack(arena)
+  }
+  release_blocks_after(arena, arena, label)
   if arena.owns_memory || arena.source.give != nil {
-    give_block(arena, arena)
+    give_block(arena, arena, label)
     return
   }
   arena.* = Arena{}
@@ -576,7 +753,7 @@ pub fn arena_rewind(arena: *Arena, mark: usize) {
     block := arena.current
     arena.current = block.previous
     arena.backing -= block.data.len
-    give_block(arena, block)
+    give_block(arena, block, tracked_label(arena))
   }
   block := arena.current
   at := target - block.base
@@ -754,17 +931,23 @@ fn arena_push_slow(arena: *Arena, size: usize, alignment: usize, zero_memory: bo
         if block.owns_memory && end > block.committed && !arena_commit(block, end) {
           #panic("cannot commit arena memory")
         }
-        if block.protected_from != 0 && end > block.protected_from {
-          _ = mapping_protect(block.data, block.protected_from, end, true)
-          block.protected_from = end
+        // With protection on, rewound addresses are never handed out
+        // again: the push goes to a new block and a stale pointer keeps
+        // faulting.
+        reuse := block.protected_from != 0 && end > block.protected_from
+        if !(reuse && arena.protect_on_rewind && block.owns_memory) {
+          if reuse {
+            _ = mapping_protect(block.data, block.protected_from, end, true)
+            block.protected_from = end
+          }
+          memory := &available[padding]
+          prior := block.offset
+          block.offset = end
+          if zero_memory {
+            zero_pushed(block, memory, size, prior)
+          }
+          return memory
         }
-        memory := &available[padding]
-        prior := block.offset
-        block.offset = end
-        if zero_memory {
-          zero_pushed(block, memory, size, prior)
-        }
-        return memory
       }
     }
     if grew {

@@ -12,6 +12,24 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## Unreleased
+
+### Memory model: memory smart, not memory safe
+
+- **Lifetime pass removed:** The compiler no longer tracks arena marks, rewinds
+  or borrows across statements. It still rejects the direct mistakes: returning
+  the address of a local, storing a local's address in a global, and returning
+  an `any` or error value that holds a local's address.
+- **Reflection memory facts:** `TypeInfo` gains `has_pointers` and `nocopy`, both
+  usable in `#assert`. `nocopy` now also applies to enums and distinct types
+  (`nocopy distinct type Fd = i32`).
+- **`--check-memory` replaces `--check-lifetimes`:** Debug builds with
+  `--check-memory` never reuse rewound or released arena memory, protect and
+  poison it, name the arena in the fault message, check thread affinity, and
+  warn at exit about arenas that were never released. Use
+  `mem.arena_label(&arena, "name")` to name an arena in these reports. The old
+  flag prints the new name and exits.
+
 ## 0.1.0-preview.70
 
 ### Tooling, Optimizer & Standard Library

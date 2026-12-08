@@ -33,8 +33,10 @@ const signal_on_stack: u64 = 0x08000000
 const signal_information: u64 = 4
 const signal_bus: i64 = 7
 const signal_segv: i64 = 11
-fn fault_handler(_signal: i32, _information: rawptr, context: rawptr) {
+fn fault_handler(_signal: i32, information: rawptr, context: rawptr) {
   write_string("memory fault: invalid address\n")
+  // siginfo_t: si_addr follows signo, errno, code and padding.
+  memory_describe(#cast(*const u64, #cast(usize, information) + 16).*)
   address := #cast(usize, context)
   trace_fault(fault_pc(address), fault_fp(address))
   _ = syscall_raw(exit_number(), 101, 0, 0, 0, 0, 0)

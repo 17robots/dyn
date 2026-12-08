@@ -529,7 +529,8 @@ bool dyn_module_member_gap(const DynContext *context, const char *directory, con
 static const char instrumentation_prelude[] =
     "extern fn dyn_race_read \"dyn_race_read\"(address: u64, size: u64)\n"
     "extern fn dyn_race_write \"dyn_race_write\"(address: u64, size: u64)\n"
-    "extern fn dyn_set_lifetime_checks \"dyn_set_lifetime_checks\"(enabled: u64)\n";
+    "extern fn dyn_set_memory_checks \"dyn_set_memory_checks\"(enabled: u64)\n"
+    "extern fn dyn_memory_exit \"dyn_memory_exit\"()\n";
 static size_t compiler_prelude_length(void) {
   size_t total = 0;
   for (size_t i = 0; i < sizeof(compiler_prelude) / sizeof(*compiler_prelude); ++i)
@@ -544,7 +545,7 @@ int dyn_sources_merge(const DynSources *sources, const char *module_name,
   size_t total = 0;
   bool reflection = false;
   bool instrumentation = out->context.optimization &&
-                         (out->context.optimization->check_lifetimes ||
+                         (out->context.optimization->check_memory ||
                           out->context.optimization->race) &&
                          !out->context.runtime_support;
   for (size_t i = 0; i < sources->count; ++i) {
