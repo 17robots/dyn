@@ -46,6 +46,10 @@ fn clamp(value: i32, low: i32, high: i32) i32 {
   `alloc`/`release` make and free an owner, `open`/`close` hold an OS resource,
   and `init(&x)` fills storage that already exists. Conversions are
   `X_from_Y`: the result first, then the source.
+- The short name is the safe one. A riskier variant carries a marker: `_ref`
+  for an address into storage that can move, `_borrowing` for pointers kept but
+  not owned, `_unchecked` for a skipped check. See
+  [names say the risk](memory.md#names-say-the-risk).
 
 ## Number types in public APIs
 

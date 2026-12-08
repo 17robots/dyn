@@ -19,7 +19,7 @@ Every fallible call must be handled explicitly at the call site:
 | `fail .NotFound` | Return an error from the current fallible function |
 
 # Streaming a file with defer
-`process.start()` gives a program its command-line arguments (`program.args`, each a `[]const u8`) and a program-lifetime arena (`program.arena`). `defer` schedules a cleanup statement to run whenever the enclosing function exits — whether by normal `return`, `try`, or `fail`.
+`process.start()` gives a program its command-line arguments (`program.args`, each a `[]const u8`) and an arena that lasts the whole run (`program.arena`). `defer` schedules a cleanup statement to run whenever the enclosing function exits — whether by normal `return`, `try`, or `fail`.
 
 ```dyn
 use "std/console"

@@ -54,13 +54,13 @@ or constant initialized with an array literal (`routes: [_]Route = [...]`).
 They do not accept runtime lengths. See the tested
 [memory patterns](memory-patterns.md) for complete examples.
 
-## Choose storage from the lifetime
+## Choose storage from how long it is needed
 
 Dyn does not hide allocation. Start by deciding how long the value must live.
 
 - Small, fixed, local value: ordinary local or fixed array.
 - Output whose maximum size is known: caller-provided slice.
-- Many values sharing one lifetime: arena.
+- Many values needed for the same span: arena.
 - Temporary work inside a function: mark and rewind a scratch arena.
 - Per-frame or per-request data: reset a dedicated arena after each iteration.
 - Foreign or OS resource: use its explicit acquire/release pair.
@@ -107,7 +107,7 @@ bytes plus up to 15 initial alignment bytes, so provide payload size plus
 buffer that cannot hold the header panics. After releasing a buffer arena,
 initialize its backing with `arena_from_buffer` again before reuse.
 
-For long-running programs, partition one root arena by lifetime:
+For long-running programs, partition one root arena by how long each part is needed:
 
 ```dyn
 root := mem.arena_alloc(mem.MiB)
@@ -160,8 +160,9 @@ fn main() {
 }
 ```
 
-Do not retain a pointer or slice after its stack frame, arena mark, reset, or mapping has ended. Dyn
-checks bounds, nil, and alignment, but it does not prove lifetimes.
+Do not keep a pointer or slice after its stack frame, arena mark, reset, or mapping has ended. Dyn
+checks bounds, nil, and alignment always; `--check-memory` catches a use after the memory went
+away. The [four memory rules](memory.md#four-rules) are the whole model.
 
 ## Functions and conversions
 
@@ -419,10 +420,10 @@ promoted types. Do not expose Dyn slices, strings, or `any` as if they were C va
 
 ## Practical rules
 
-- Make ownership and lifetime visible in parameter names and documentation.
+- Make ownership visible in parameter names and documentation: say which arena a result lives in.
 - Let callers provide buffers or arenas; do not allocate secretly.
-- Group allocations by lifetime instead of freeing objects individually.
-- Keep scratch results inside the scratch lifetime.
+- Group allocations by how long they are needed instead of freeing objects individually.
+- Use scratch results before the scratch arena is rewound or released.
 - Prefer `[]const u8` and `*const T` when mutation is unnecessary.
 - Use lossless implicit conversions; make lossy intent visible with `#cast`.
 - Check expected failures; panic only when continuing would violate an invariant.
