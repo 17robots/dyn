@@ -267,6 +267,8 @@ bool dyn_ir_lower(const DynAstProgram *ast, const DynSource *source, DynIrProgra
 bool dyn_ir_lower_structural(const DynAstProgram *ast, const DynSource *source, DynIrProgram *ir);
 /* Only for complete executables without externally required public symbols.
    Retains stable indices, callbacks and all global initialization effects. */
+/* Empties if branches that --check-memory rules out; see ir.c. */
+bool dyn_ir_fold_build_flags(DynIrProgram *ir, bool memory_checks);
 bool dyn_ir_prune_functions(DynIrProgram *ir);
 /* With called_foreign, an extern fn is live only when live code calls it:
    a Wasm module then imports only what it uses. */

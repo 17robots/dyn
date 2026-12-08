@@ -1070,6 +1070,73 @@ bool dyn_ir_lower_structural(const DynAstProgram *a, const DynSource *source, Dy
   return lower_ir(a, source, ir, false);
 }
 
+/* The truth of a condition known while compiling: 0 or 1, or -1 when only
+   running it can tell. The runtime's dyn_memory_checks_enabled is the
+   --check-memory flag; a call with no arguments to a function whose body is
+   one return of a known condition has that value. */
+static int fold_condition(const DynIrProgram *ir, DynExprId id, const signed char *known, bool memory_checks, unsigned depth) {
+  if (id >= ir->expression_count || depth > 64) return -1;
+  const DynIrExpr *e = &ir->expressions[id];
+  switch (e->kind) {
+  case DYN_EXPR_BOOL:
+    return e->boolean ? 1 : 0;
+  case DYN_EXPR_CALL: {
+    if (e->integer >= ir->function_count || e->item_count) return -1;
+    const DynIrFunction *callee = &ir->functions[e->integer];
+    if (callee->foreign) return callee->link_name && !strcmp(callee->link_name, "dyn_memory_checks_enabled") ? memory_checks : -1;
+    return known[e->integer];
+  }
+  case DYN_EXPR_UNARY: {
+    if (e->op != DYN_OP_NOT) return -1;
+    int value = fold_condition(ir, e->left, known, memory_checks, depth + 1);
+    return value < 0 ? -1 : !value;
+  }
+  case DYN_EXPR_BINARY: {
+    if (e->op != DYN_OP_LOGICAL_AND && e->op != DYN_OP_LOGICAL_OR) return -1;
+    int left = fold_condition(ir, e->left, known, memory_checks, depth + 1);
+    if (left < 0) return -1;
+    if (e->op == DYN_OP_LOGICAL_AND && !left) return 0;
+    if (e->op == DYN_OP_LOGICAL_OR && left) return 1;
+    return fold_condition(ir, e->right, known, memory_checks, depth + 1);
+  }
+  default:
+    return -1;
+  }
+}
+
+/* Empties the side of each if that the build flags rule out, so the code
+   only --check-memory runs is not reachable, and not emitted, without it. */
+bool dyn_ir_fold_build_flags(DynIrProgram *ir, bool memory_checks) {
+  signed char *known = malloc(ir->function_count ? ir->function_count : 1);
+  if (!known) return false;
+  memset(known, -1, ir->function_count ? ir->function_count : 1);
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (size_t i = 0; i < ir->function_count; ++i) {
+      const DynIrFunction *fn = &ir->functions[i];
+      if (known[i] >= 0 || fn->foreign || fn->body_count != 1 || fn->return_type != DYN_TYPE_BOOL ||
+          fn->body_start >= ir->child_count)
+        continue;
+      uint32_t statement = ir->children[fn->body_start];
+      if (statement >= ir->statement_count || ir->statements[statement].kind != DYN_STMT_RETURN) continue;
+      int value = fold_condition(ir, ir->statements[statement].expression, known, memory_checks, 0);
+      if (value >= 0) {
+        known[i] = (signed char)value;
+        changed = true;
+      }
+    }
+  }
+  for (size_t i = 0; i < ir->statement_count; ++i) {
+    DynIrStmt *st = &ir->statements[i];
+    if (st->kind != DYN_STMT_IF) continue;
+    int value = fold_condition(ir, st->expression, known, memory_checks, 0);
+    if (value == 0) st->body_count = 0;
+    else if (value == 1) st->else_count = 0;
+  }
+  free(known);
+  return true;
+}
+
 bool dyn_ir_prune_functions(DynIrProgram *ir) {
   return dyn_ir_prune_functions_imports(ir, false);
 }

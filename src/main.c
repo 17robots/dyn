@@ -1513,7 +1513,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
          options->optimization.no_float) &&
         !options->runtime_support) {
       struct timespec pruning = timer_start();
-      if (!dyn_ir_prune_functions_imports(&prepared, !strcmp(context.target->arch, "wasm32"))) {
+      if (!dyn_ir_fold_build_flags(&prepared, options->optimization.check_memory)) result = 2;
+      if (!result && !dyn_ir_prune_functions_imports(&prepared, !strcmp(context.target->arch, "wasm32"))) {
         fprintf(stderr, "error: failed to compute executable reachability\n");
         result = 2;
       }
