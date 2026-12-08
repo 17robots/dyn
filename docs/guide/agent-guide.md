@@ -108,11 +108,11 @@ native resource first. An arena reset does not close files or join threads.
 
 | Mechanism | Enforced or observed | Not established |
 | --- | --- | --- |
-| Compiler escape diagnostic | Direct escapes, straight-line aliases and proven reset misuse | Complete lifetime proof |
+| Compiler and vet local-address checks | Returning a local's address, storing it in a global (error), through a parameter or into arena memory (vet) | Every stale pointer |
 | Bounds/nil/alignment checks | Those checked access conditions | Allocation still alive |
 | Slot-map handle lookup | Index and live generation in the supplied slot array | Backing identity, forgery resistance or validity of retained raw views |
 | Explicit value copy | Independent storage for copied scalar or fixed-array fields | Deep copying of pointer/slice fields |
-| Arena poison | Diagnostic overwrite on rewind/reset | Reliable stale-access trap |
+| `--check-memory` | Faults on use of rewound, reset or released arena pages and of a returned call's address-taken locals | Stale bytes that share a page with live data (poisoned only) |
 | `mem.arena_used` | Bytes pushed at the moment you ask | Peaks, synchronization or whole-program tracing |
 | `std/profile` | Bounded timing events and overflow count | Unlimited retention or owned event-name strings |
 
@@ -120,7 +120,7 @@ Use handles when objects die independently. Keep generation backing alive, initi
 it to zero once, and preserve it on reinitialization. Never serialize handles or
 reuse cleared backing while stale handles exist. Reacquire borrowed slot views at
 the point of use; copy retained values into disjoint caller storage. Copy pointer
-and slice payloads separately when their backing must outlive the original.
+and slice payloads separately when their backing must stay after the original goes.
 
 Represent meaningful alternatives with enums when that removes contradictory fields.
 Missing resources and validation failures remain normal program states. Do not add
@@ -128,7 +128,7 @@ an abstraction merely to label a state; choose behavior callers can use consiste
 
 ## Validate behavior, not just compilation
 
-The tested programs in [memory patterns](memory-patterns.md) show lifetimes,
+The tested programs in [memory patterns](memory-patterns.md) show arena grouping,
 scratch reuse and typed pushes. For new application code, test the actual result, exhausted capacity, cleanup on
 failure, and retained output after scratch reuse. Report separately what compiled,
 what ran, and what remains unverified. An AI success-rate claim needs an available
@@ -140,5 +140,5 @@ repair rounds for any agent command.
 Semantic project queries, bounded events and sandbox execution are documented in
 [tools](tools.md). They complement declaration exports.
 
-The compiler's lifetime diagnostics are deliberately narrow; do not assume
-wrapper calls or arbitrary callbacks are tracked.
+The compiler's memory checks are deliberately narrow; follow the
+[four memory rules](memory.md#four-rules) and run tests with `--strict`.

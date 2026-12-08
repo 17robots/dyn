@@ -100,7 +100,7 @@ source value in current storage and the `any` points to that copy. Copying an `a
 copies both words, not the referenced value. Globals and direct function results of type `any` are
 rejected. Consequently an `any`, a native variadic pack, and a
 value extracted from that pack are borrowed and must not outlive the boxing call/frame or borrowed
-source. The compiler diagnoses some directly proven local return escapes but does not provide complete lifetime analysis; violating this rule is the same class of
+source. The compiler rejects returning one directly and `dyn vet` flags some stores, but no analysis follows them further; violating this rule is the same class of
 program error as retaining an ordinary dangling pointer. Type cases are the only checked unboxing
 operation.
 
@@ -395,8 +395,8 @@ so `&f()` is an error; bind it first (`p := f()`, then `&p`). The compiler also 
 local's address in a global, and `dyn vet` flags storing one through a parameter or into arena
 memory, where it would outlive the function.
 
-Pointers are thin. Dereference checks nil and alignment, but not lifetime or allocation
-bounds. Thin pointers cannot be indexed or sliced with `[..]`. `#slice(pointer, count)` makes a slice
+Pointers are thin. Dereference checks nil and alignment, but not whether the memory was freed
+or allocation bounds. Thin pointers cannot be indexed or sliced with `[..]`. `#slice(pointer, count)` makes a slice
 from a pointer and a length the compiler cannot verify, so a wrong count reads out of bounds. Slices are `{data, len}` descriptors and are
 never comparable. Fixed arrays copy by value; omitted literal elements zero-fill, including typed
 `[]`. Array/slice indexing is bounds-checked. Indexes and slice bounds accept an integer type that converts to `usize` on every target: one of at most 32 bits, signed or not, or `usize` or `isize`. A negative signed value fails the bounds check like any other out-of-range index. A 64-bit index may not fit `usize` on a 32-bit target, so `i64` and `u64` need `#cast(usize, i)` on every target; the compiler offers that fix. Exclusive ranges support `[..]`, `[..end]`,
@@ -414,7 +414,7 @@ and rejects a nil pointer with a nonzero count; `#slice` is left for allocators 
 `rawptr` has native pointer size/alignment, zero-initializes to `nil`, and supports equality and
 an implicit conversion from mutable typed pointers, and explicit casts to/from compatible typed
 pointers or native-width integers. It has no pointee,
-ownership, lifetime, arithmetic, indexing, or dereference operation.
+ownership, arithmetic, indexing, or dereference operation.
 
 ## Control flow and cleanup
 

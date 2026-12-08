@@ -1,7 +1,7 @@
 # Memory patterns
 
-Choose fixed caller storage or an owned, chained arena according to the
-application lifetime and budget. Measure actual use with `arena_used`. A
+Choose fixed caller storage or an owned, chained arena according to how
+long the data stays and the budget. Measure actual use with `arena_used`. A
 byte unit makes a budget readable; it does not choose the budget for you. Owned
 arenas grow automatically; give `arena_from_source` a source with a limit to
 cap their backing.
@@ -178,7 +178,7 @@ a second time. OS release failure is not exercised by these examples.
   handles (`core/container/list`, `slot_map`), for independent deletion. Resolve a handle at each use; a stale
   handle gives the stub.
 - Hash-table removal unlinks the node but does not reclaim its memory. Reuse
-  nodes through a free list, or use an arena per table lifetime.
+  nodes through a free list, or give each table its own arena.
 - Keep thread context, stack, and the Thread descriptor alive and unmoved through
   successful join. Cancellation is an application protocol, not proof of completion.
   A failed join does not authorize reclamation. Linux raw threads do not establish

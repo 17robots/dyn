@@ -6,7 +6,7 @@ buffers can be stack arrays, slices carved from an arena, or foreign storage.
 Native resources (files, sockets, threads, provider objects) have their own
 close or join operation; resetting an arena never closes them.
 
-This follows the lifetime grouping in Ryan Fleury's
+This follows the grouping in Ryan Fleury's
 [arena article](https://www.dgtlgrove.com/p/untangling-lifetimes-the-arena-allocator)
 and the shallow error handling in his
 [error article](https://www.dgtlgrove.com/p/the-easiest-way-to-handle-errors).
@@ -16,13 +16,70 @@ For complete, tested programs see [memory patterns](memory-patterns.md). For
 caller-buffer functions and their error reporting see
 [buffer contracts](buffer-contracts.md).
 
+## Four rules
+
+Dyn is memory smart, not memory safe. There are no borrows, ownership
+annotations or `unsafe` blocks to learn; memory stays correct when code follows
+four rules:
+
+1. **A scratch arena made in a function is released in that function,** with
+   `defer` on the line after it is made.
+2. **A stack value can be copied out or stored, but never its address.** Return
+   or store the value; never `&local`.
+3. **Do not use something after freeing what it points to.** A rewind, reset or
+   release ends everything pushed into that memory.
+4. **Do not use a struct after freeing its children.** A struct that points into
+   an arena is done when the arena is.
+
+```dyn
+fn handle(request: *const http.Request, response: *http.Response) !io.IoErr {
+  scratch := mem.arena_alloc(mem.SmallArenaBlock)
+  defer mem.arena_release(scratch)              // rule 1: released where made
+  page := try render(scratch, request)          // page points into scratch
+  try http.respond(response, 200, page)         // used before the release: rule 3
+}
+```
+
+Std is shaped so the easy code follows them. Containers own their memory and
+copy text in, so `map.make` and `array.make` with `defer map.release(&m)` need
+no other care. Lookups return copies (`map.get`, `array.get`); an address into
+storage that moves carries `_ref` in its name (`map.get_ref`,
+`map.upsert_ref`). Threads end in the scope that starts them
+(`thread.parallel_for`), and shared values live behind their lock
+(`sync.Locked`); see [threads](std.md#threads-channels-and-fibers).
+
+When a rule is broken anyway, the tools say where:
+
+- `dyn check` rejects returning a local's address, storing it in a global, and
+  returning an `any` or error value that holds one.
+- `dyn vet` flags a local's address stored through a parameter or into arena
+  memory, a copied arena and two copies of one handle both closed.
+- `--check-memory` makes rewound and released arena memory, and the
+  address-taken locals of a call that returned, fault at their next use and
+  never be reused, and reports arenas never released. `dyn test --strict` turns
+  it on with the overflow and race checks.
+
+### Names say the risk
+
+The short name is the safe one. A riskier variant carries a marker, so a
+reviewer sees it:
+
+| Marker | Means | Examples |
+| --- | --- | --- |
+| `_ref` | Returns an address into storage the container owns; it goes stale when the container changes | `map.get_ref`, `map.upsert_ref`, `array.get_ref`, `array.last_ref` |
+| `_borrowing` | Keeps pointers it does not own; what they point to must stay put | `map.make_borrowing`, `array.make_borrowing`, `sync.channel_borrowing` |
+| `_unchecked` | Skips a check the plain form makes | none in std yet |
+
+Std's lint keeps to this, and `dyn vet --raw` lists the raw code (`#slice`,
+pointer casts, untagged union fields) a review should read.
+
 ## Who decides what
 
 | Layer | Responsibility |
 | --- | --- |
-| Compiler | Type parameters for typed pushes, `#sizeof`/`#alignof`, narrow escape and arena-copy checks |
+| Compiler | Type parameters for typed pushes, `#sizeof`/`#alignof`, the local-address and arena-copy checks |
 | Std | Arenas, typed pushes, mark/rewind/reset/release; growing arrays in `heap/container/array`, intrusive free lists in `core/container/list` |
-| Application | Lifetime grouping, budgets, synchronization, cleanup order, recovery policy |
+| Application | Grouping memory by how long it is needed, budgets, synchronization, cleanup order, recovery policy |
 
 The compiler's checks are deliberately narrow. There is no borrow checker,
 ownership annotation, reference counting or automatic cleanup, and a clean
@@ -163,7 +220,7 @@ reset. An array or builder alone on its arena therefore never leaves copies
 behind. Pointers into the old storage do not follow a move. For elements that
 must never move, use a chunk list (`heap/container/chunk`).
 
-### Other lifetime patterns
+### Other patterns
 
 - Data that must survive exactly one frame lives in one of two arenas that
   swap each frame: reset the older one and make it current.
@@ -204,24 +261,25 @@ Go or Odin. Copy a handle freely; close it once.
   both copies then passed to the same function, as in
   `copy := file`, `fs.close(&file)`, `fs.close(&copy)`.
 
-## Lifetimes
+## When memory goes away
 
-A slice or pointer borrows storage; copying it never extends the storage's life.
+A slice or pointer borrows storage; copying it never keeps the storage around.
 
 - Rewind invalidates everything pushed after the mark, reset invalidates
   everything in the arena, and release invalidates everything backed by it.
-- A stack-backed arena expires with its stack array, and a child arena cannot
-  outlive its parent's allocation.
+- A stack-backed arena ends with its stack array, and a child arena ends when
+  its parent's allocation does.
 - Share an arena by passing its pointer. The pointer-based API does not enforce
   uncopiability: explicitly copying `arena.*` still copies the header and breaks
   ownership and allocation bookkeeping. Never copy or reconstruct live headers.
 - Arenas are not thread-safe. Synchronize when sharing one.
-- Pointers carry no bounds or lifetime. Bounds checks protect slices, and nil and
-  alignment checks protect dereferences, but nothing detects use after reset.
+- Pointers carry no bounds and no owner. Bounds checks protect slices, and nil
+  and alignment checks protect dereferences; `--check-memory` finds a use after
+  a rewind, reset or release.
 
 ### Scratch and retained output
 
-A function that needs temporary memory plus output that outlives the call takes
+A function that needs temporary memory plus output the caller keeps takes
 two arenas: `output` for the result and `scratch` for the work. The scratch
 arena must not share backing with the output. Rewind scratch to a mark taken
 on entry, and never return scratch data. When the output size can be bounded,

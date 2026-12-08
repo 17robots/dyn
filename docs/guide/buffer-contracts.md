@@ -63,7 +63,7 @@ Arena functions in this table panic when the arena is exhausted, with a
 message that says whether a buffer was full, a limit was reached or the OS
 refused memory. Size the arena from the input.
 
-Retained-result lifetimes are listed in [memory](memory.md#what-each-result-borrows).
+What each retained result points into is listed in [memory](memory.md#what-each-result-borrows).
 A numeric mark is not a generation-checked token: do not reuse marks across
 reset or release, or with another arena.
 

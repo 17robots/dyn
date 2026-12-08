@@ -382,10 +382,21 @@ GUI message pumping and cross-thread wakeups remain application responsibilities
 
 ### Threads, channels and fibers
 
-Five rules keep threads from reaching the same memory by accident: threads end
-in their scope, split the work, move rather than share, reading is fine, and
-lock only what is left. `thread.parallel_for(arena, count, &shared, body)`
-does the first four for a loop: it runs `body(shared, start, end)` over one
+Five rules keep threads from reaching the same memory by accident, as the
+[four memory rules](memory.md#four-rules) do for one thread:
+
+1. **A thread ends in the scope that starts it.** Join before the function
+   returns, so everything the caller owns is still there for the whole run.
+2. **Split the work.** Each thread gets its own part, its own output slot and
+   its own arena; read the results after the join.
+3. **Move rather than share.** A channel carries plain values, or a `nocopy`
+   owner such as a whole arena sent with `#take`; once sent it is the
+   receiver's.
+4. **Reading is fine** while nobody writes the data until the join.
+5. **Lock only what is left,** with the lock next to its data.
+
+`thread.parallel_for(arena, count, &shared, body)` does the first four for a
+loop: it runs `body(shared, start, end)` over one
 part of `0..count` per core, hands every part `shared` as `*const C`, and joins
 them all before it returns. For the fifth, `sync.Locked<T>` keeps a value
 behind its mutex, so it is reachable only through `sync.acquire`:

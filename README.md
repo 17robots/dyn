@@ -201,7 +201,7 @@ source build. Keep the compiler in its build directory so it can locate the SDK.
 
 The Linux full suite additionally needs `just`, Zig 0.16.0 and Python 3.12+;
 [the CI setup](.github/actions/setup-compiler/action.yml) records the dependencies.
-`just test` covers compiler, LSP, lifetime, semantic and ABI regressions.
+`just test` covers compiler, LSP, memory-check, semantic and ABI regressions.
 [Native host CI](.github/workflows/compiler-hosts.yml) tests Windows/macOS compiler
 and standard streams; native output jobs execute Windows x64/ARM64, macOS x64/ARM64 and ARM64
 Linux probes, with RISC-V64 runtime and linker checks under QEMU. `python3 tests/standard-streams.py --host-only` tests host streams.
@@ -223,8 +223,8 @@ installation directory. This copies the SDK but does not bundle third-party host
 This is a preview, not a stable language/API promise. Intel Mac downloads,
 Windows ARM downloads, Alpine/musl and older glibc are not supported by these SDKs.
 Optional native providers and cross-target toolchains have additional requirements.
-Native terminal controls remain Linux-only. Arenas and borrowed values require
-explicit lifetime care; lifetime diagnostics are not general memory safety.
+Native terminal controls remain Linux-only. Dyn is memory smart, not memory safe: follow the
+four memory rules in the guide, and run tests with `--strict` to catch what slips through.
 Use `dyn help`, `dyn docs MODULE --json` and `dyn query PROJECT --json` to explore.
 
 ## Compiler, SDK and qualification notes
