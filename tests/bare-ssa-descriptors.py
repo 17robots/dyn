@@ -218,7 +218,7 @@ def main():
                 completed += 1
                 (project/'main.dyn').write_text('pub fn rejected(x:any) any { return x }\nfn main() {}\n')
                 result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
-                assert result.returncode != 0 and 'returning any would escape borrowed storage' in result.stdout + result.stderr, (target, mode, result)
+                assert result.returncode != 0 and 'a function cannot return any: an any holds the address of its value' in result.stdout + result.stderr, (target, mode, result)
                 rejected += 1
             print(f'PASS {target}: SSA/tree exact output; {len(POSITIVE)} named SSA, {len(FALLBACK)} fallback; any-return rejected in both modes', flush=True)
     print(f'{"PASS" if completed else "SKIP"} descriptors: {completed}/4 guests; {rejected}/4 frontend negatives; {controls} lowering negative controls', flush=True)

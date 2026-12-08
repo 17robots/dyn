@@ -116,13 +116,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-sema-parallel-') as temporary:
         body = ''.join(special.get(i, '').format(i=i) or function(i) for i in range(FUNCTIONS))
         (broken / 'main.dyn').write_text(HEAD + body + '\nfn main() {}\n')
         for command in (['check'], ['vet']):
-            for lifetimes in ('1', ''):
-                runs = {}
-                for mode in ('serial', 'default', 'three'):
-                    result = run(command[0], str(broken), '--no-cache', mode=mode,
-                                 extra={'DYN_SERIAL_LIFETIMES': lifetimes})
-                    runs[mode] = (result.returncode, result.stdout, result.stderr)
-                for mode in runs:
-                    assert runs[mode] == runs['serial'], (shape, command, lifetimes, mode, runs[mode], runs['serial'])
-                assert runs['serial'][0] != 0 or command[0] == 'vet', (shape, command, runs['serial'])
+            runs = {}
+            for mode in ('serial', 'default', 'three'):
+                result = run(command[0], str(broken), '--no-cache', mode=mode)
+                runs[mode] = (result.returncode, result.stdout, result.stderr)
+            for mode in runs:
+                assert runs[mode] == runs['serial'], (shape, command, mode, runs[mode], runs['serial'])
+            assert runs['serial'][0] != 0 or command[0] == 'vet', (shape, command, runs['serial'])
 print('PASS parallel sema: IR, output and diagnostics match serial checking with 1 to 7 workers')

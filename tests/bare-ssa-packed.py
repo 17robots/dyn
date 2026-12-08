@@ -132,7 +132,7 @@ def rejections(base):
                     '--release', '--no-cache', '--opt-remarks', '--output', str(project/(mode+'.elf'))],
                     capture_output=True, text=True, env=environment(mode), timeout=120)
                 log = result.stdout + result.stderr
-                expected = {'anyreturn': 'returning any would escape borrowed storage',
+                expected = {'anyreturn': 'a function cannot return any: an any holds the address of its value',
                     'pointer': 'native variadic function pointers are not supported',
                     'generic': 'native variadic function pointers are not supported'}.get(name, 'native emission failed')
                 assert result.returncode != 0 and expected in log, (target, name, mode, log)

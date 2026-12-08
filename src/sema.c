@@ -29,9 +29,6 @@ typedef struct {
   size_t active_loop_count, active_loop_capacity;
   /* Set by an endless for (no condition, no break) as its statement ends. */
   bool last_endless;
-  /* Per function: 0 unknown, 1 not a heap/mem function, 2 + i is mem_names[i]. */
-  /* On a lifetime-check worker: where its vet findings count (SemaLate). */
-  unsigned *late_vet;
   /* Format call arguments evaluated once into unnamed locals, in order, by
      statements placed just before the statement that makes the call. */
   struct SemaHoist { DynExprId call, init; uint32_t local, stmt, local_stmt; } *hoists;
@@ -6060,7 +6057,7 @@ static bool function_storage(Sema *sema, DynAstProgram *a, DynExprId id) {
   return false;
 }
 
-static bool returns_local_borrow(Sema *sema, DynAstProgram *a, DynExprId id) {
+static bool returns_local_address(Sema *sema, DynAstProgram *a, DynExprId id) {
   if (id == DYN_NO_EXPR || id >= a->expression_count)
     return false;
   DynAstExpr *e = &a->expressions[id];
@@ -6071,24 +6068,38 @@ static bool returns_local_borrow(Sema *sema, DynAstProgram *a, DynExprId id) {
   if (e->kind == DYN_EXPR_SLICE) {
     DynType base = underlying_type(a, a->expressions[e->left].type);
     return (dyn_type_is_array(base) && function_storage(sema, a, e->left)) ||
-           returns_local_borrow(sema, a, e->left);
+           returns_local_address(sema, a, e->left);
   }
   if (e->kind == DYN_EXPR_CONVERT || e->kind == DYN_EXPR_CAST ||
       e->kind == DYN_EXPR_BITCAST) {
     DynType type = underlying_type(a, e->type);
     if (dyn_type_is_pointer(type) || dyn_type_is_slice(type) ||
         type == DYN_TYPE_RAWPTR)
-      return returns_local_borrow(sema, a, e->left);
+      return returns_local_address(sema, a, e->left);
   }
   if (e->kind == DYN_EXPR_STRUCT || e->kind == DYN_EXPR_ARRAY)
     for (uint32_t i = 0; i < e->item_count; ++i)
-      if (returns_local_borrow(sema, a, a->items[e->item_start + i].expression))
+      if (returns_local_address(sema, a, a->items[e->item_start + i].expression))
         return true;
   return false;
 }
 
 
-#include "lifetime.h"
+
+/* Storage a global owns: the global itself, or a field or array element of
+   it reached without going through a pointer. */
+static bool global_storage(DynAstProgram *a, DynExprId id) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count)
+    return false;
+  DynAstExpr *e = &a->expressions[id];
+  if (e->kind == DYN_EXPR_GLOBAL)
+    return true;
+  if (e->kind == DYN_EXPR_FIELD)
+    return !dyn_type_is_pointer(underlying_type(a, a->expressions[e->left].type)) && global_storage(a, e->left);
+  if (e->kind == DYN_EXPR_INDEX)
+    return dyn_type_is_array(underlying_type(a, a->expressions[e->left].type)) && global_storage(a, e->left);
+  return false;
+}
 
 static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
                               const DynSource *s, unsigned *errors);
@@ -6267,8 +6278,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
       DynType value = check_expr(sema, a, st->expression, s, errors, err_t);
       check_nocopy_value(a, st->expression, s, errors);
       vet_cast(sema, a, s, st->expression, err_t);
-      if (returns_local_borrow(sema, a, st->expression))
-        error_span(st->span, s, errors, "error value borrows function-local storage");
+      if (returns_local_address(sema, a, st->expression))
+        error_span(st->span, s, errors, "error value holds the address of function-local storage");
       if (value != err_t && value != DYN_TYPE_ERROR) {
         if (can_convert(sema, a, value, err_t))
           st->expression = convert_expr(a, st->expression, err_t);
@@ -6344,9 +6355,9 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
       DynType value = check_expr(sema, a, st->expression, s, errors, ret_t);
       check_nocopy_value(a, st->expression, s, errors);
       vet_cast(sema, a, s, st->expression, ret_t);
-      if (returns_local_borrow(sema, a, st->expression))
+      if (returns_local_address(sema, a, st->expression))
         error_span(st->span, s, errors,
-                   "returned value borrows function-local storage");
+                   "returns the address of function-local storage");
       if (value != ret_t && value != DYN_TYPE_ERROR) {
         if (can_convert(sema, a, value, ret_t))
           st->expression = convert_expr(a, st->expression, ret_t);
@@ -6747,6 +6758,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
     DynType target = check_expr(sema, a, st->target, s, errors, DYN_TYPE_INFER),
             value = check_expr(sema, a, st->expression, s, errors, field_shift ? DYN_TYPE_USIZE : target);
     check_nocopy_value(a, st->expression, s, errors);
+    if (global_storage(a, st->target) && returns_local_address(sema, a, st->expression))
+      error_span(st->span, s, errors, "stores the address of function-local storage in a global");
     if (target != DYN_TYPE_ERROR && !expr_is_lvalue(a, st->target))
       error_span(st->span, s, errors, "assignment target is not assignable");
     if (!field_shift)
@@ -6861,6 +6874,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
   DynType value = check_expr(sema, a, st->expression, s, errors,
                              shift ? DYN_TYPE_USIZE : target);
   check_nocopy_value(a, st->expression, s, errors);
+  if (global != UINT32_MAX && returns_local_address(sema, a, st->expression))
+    error_span(st->span, s, errors, "stores the address of function-local storage in a global");
   if (!shift)
     vet_cast(sema, a, s, st->expression, target);
   if (shift) {
@@ -7134,114 +7149,43 @@ static int assert_value(DynAstProgram *a, DynExprId id, unsigned depth) {
   default: return order >= 0;
   }
 }
-/* ---- Lifetime checks on worker threads ----
-
-   Lifetime checks only read the program, so a large one has every body
-   checked first and then runs its lifetime checks on worker threads.
-   Diagnostics keep the serial order: the body pass keeps its own, each
-   check keeps its own, and the replay reports a function's body
-   diagnostics and then its check's. As in a serial run, a check runs only
-   while nothing has failed: candidates are the functions before the first
-   body error, and the replay stops after the first check with an error. */
-typedef struct {
-  uint32_t function;
-  size_t body_end; /* body diagnostics reported before this check */
-  unsigned errors, vet;
-  DynDiagnosticCapture diagnostics;
-} SemaLateCheck;
-typedef struct {
-  Sema *sema;
-  DynAstProgram *a;
-  const DynSource *s;
-  SemaLateCheck *checks;
-  size_t count, capacity;
-  DynDiagnosticCapture body, *outer;
-  char gap_module[sizeof(sema_report.gap_module)];
-#ifndef _WIN32
-  atomic_size_t next;
-#endif
-} SemaLate;
-enum { SEMA_LATE_FUNCTIONS = 512, SEMA_LATE_WORKERS = 16 };
-/* The deferred checks' state, or NULL to check each function in place. */
-static SemaLate *sema_late_start(Sema *sema, DynAstProgram *a, const DynSource *s) {
-#ifdef _WIN32
-  (void)sema; (void)a; (void)s;
-  return NULL;
-#else
-  /* DYN_SERIAL_LIFETIMES=1 checks each function in place, for comparison. */
-  const char *serial = getenv("DYN_SERIAL_LIFETIMES");
-  if (a->function_count < SEMA_LATE_FUNCTIONS || sysconf(_SC_NPROCESSORS_ONLN) < 2 || (serial && *serial == '1'))
-    return NULL;
-  SemaLate *late = calloc(1, sizeof(*late));
-  if (!late) return NULL;
-  late->sema = sema; late->a = a; late->s = s;
-  late->outer = dyn_diagnostic_capture;
-  dyn_diagnostic_capture = &late->body;
-  return late;
-#endif
-}
-/* False when there is no room: the caller checks the function now. */
-static bool sema_late_add(SemaLate *late, uint32_t function) {
-  if (late->count == late->capacity) {
-    size_t capacity = late->capacity ? 2 * late->capacity : 256;
-    SemaLateCheck *grown = realloc(late->checks, capacity * sizeof(*grown));
-    if (!grown) return false;
-    late->checks = grown; late->capacity = capacity;
-  }
-  late->checks[late->count++] = (SemaLateCheck){.function = function, .body_end = late->body.count};
-  return true;
-}
-#ifndef _WIN32
-static void sema_late_worker(void *argument, unsigned id, unsigned total) {
-  (void)id; (void)total;
-  SemaLate *late = argument;
-  Sema sema = *late->sema;
-  sema.locals = (SemaNames){0}; sema.indexed_locals = 0;
-  sema.active_loops = NULL; sema.active_loop_count = sema.active_loop_capacity = 0;
-  memset(&sema_report, 0, sizeof(sema_report));
-  memcpy(sema_report.gap_module, late->gap_module, sizeof(late->gap_module));
-  for (;;) {
-    size_t i = atomic_fetch_add(&late->next, 1);
-    if (i >= late->count) break;
-    SemaLateCheck *c = &late->checks[i];
-    sema.current_function = c->function;
-    sema.late_vet = &c->vet;
-    dyn_diagnostic_capture = &c->diagnostics;
-    life_check_function(&sema, late->a, late->s, &c->errors, &late->a->functions[c->function]);
-  }
-  dyn_diagnostic_capture = NULL;
-}
-#endif
-static void sema_late_finish(SemaLate *late, unsigned *errors) {
-  dyn_diagnostic_capture = late->outer;
-#ifndef _WIN32
-  memcpy(late->gap_module, sema_report.gap_module, sizeof(late->gap_module));
-  atomic_init(&late->next, 0);
-  unsigned workers = dyn_pool_online();
-  if (workers > SEMA_LATE_WORKERS) workers = SEMA_LATE_WORKERS;
-  if (workers > late->count) workers = (unsigned)late->count;
-  dyn_pool_run(sema_late_worker, late, workers);
-#endif
-  size_t reported = 0;
-  bool failed = false;
-  for (size_t i = 0; i < late->count; ++i) {
-    SemaLateCheck *c = &late->checks[i];
-    dyn_diagnostic_replay(&late->body, reported, c->body_end - reported);
-    reported = c->body_end;
-    if (!failed) {
-      dyn_diagnostic_replay(&c->diagnostics, 0, c->diagnostics.count);
-      *errors += c->errors;
-      if (late->s->context.vet_findings) *late->s->context.vet_findings += c->vet;
-      DynAstFn *fn = &late->a->functions[c->function];
-      if (c->errors && fn->is_instance) instance_trace(late->a, late->s, fn->instance);
-      failed = c->errors != 0;
+/* A local that only ever holds the address of the function's own storage,
+   as in `p := &x` with no other assignment and no `&p`, still holds it at
+   any return: returning it is the same mistake as `return &x`. One pass over
+   the program's statements; no flow is followed. */
+static void sema_returned_local_addresses(Sema *sema, DynAstProgram *a, const DynSource *s, unsigned *errors) {
+  if (!a->local_count) return;
+  uint8_t *state = calloc(a->local_count, 1); /* bit 1: holds own storage, bit 2: anything else */
+  if (!state) { a->allocation_failed = true; return; }
+  uint32_t saved = sema->current_function;
+  for (size_t i = 0; i < a->expression_count; ++i) {
+    const DynAstExpr *e = &a->expressions[i];
+    if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS && e->left < a->expression_count) {
+      const DynAstExpr *named = &a->expressions[e->left];
+      if (named->kind == DYN_EXPR_NAME && named->integer < a->local_count) state[named->integer] |= 2;
     }
-    dyn_diagnostic_capture_free(&c->diagnostics);
   }
-  dyn_diagnostic_replay(&late->body, reported, late->body.count - reported);
-  dyn_diagnostic_capture_free(&late->body);
-  free(late->checks);
-  free(late);
+  for (size_t i = 0; i < a->statement_count; ++i) {
+    const DynAstStmt *st = &a->statements[i];
+    bool sets = st->kind == DYN_STMT_LOCAL ||
+                (st->kind == DYN_STMT_ASSIGN && st->target == DYN_NO_EXPR);
+    if (!sets || st->local_id >= a->local_count) continue;
+    if (st->kind == DYN_STMT_ASSIGN && st->assignment_op != DYN_OP_NONE) { state[st->local_id] |= 2; continue; }
+    sema->current_function = a->locals[st->local_id].owner_function;
+    state[st->local_id] |= st->expression != DYN_NO_EXPR && returns_local_address(sema, a, st->expression) ? 1 : 2;
+  }
+  for (size_t i = 0; i < a->statement_count; ++i) {
+    const DynAstStmt *st = &a->statements[i];
+    if ((st->kind != DYN_STMT_RETURN && st->kind != DYN_STMT_FAIL) || st->expression >= a->expression_count) continue;
+    DynExprId id = st->expression;
+    while (id < a->expression_count && a->expressions[id].kind == DYN_EXPR_CONVERT) id = a->expressions[id].left;
+    if (id >= a->expression_count) continue;
+    const DynAstExpr *e = &a->expressions[id];
+    if (e->kind == DYN_EXPR_NAME && e->integer < a->local_count && state[e->integer] == 1)
+      error_span(st->span, s, errors, "returns the address of function-local storage");
+  }
+  sema->current_function = saved;
+  free(state);
 }
 /* export fn: a C-boundary signature under a symbol no other export, extern
    or runtime name in the build uses. A clash shows both declarations. */
@@ -7310,13 +7254,12 @@ static void sema_check_export(DynAstProgram *a, const DynSource *s, unsigned *er
 /* Checks function f's signature rules and body: one turn of
    sema_program's loop. A continue in the body ends the turn. */
 #include "sema_errors.inc"
-static void sema_check_function(Sema *sema, DynAstProgram *a, const DynSource *s, unsigned *errors, uint32_t f,
-                                SemaLate *late) {
+static void sema_check_function(Sema *sema, DynAstProgram *a, const DynSource *s, unsigned *errors, uint32_t f) {
   do {
     DynAstFn *fn = &a->functions[f];
     if (fn->return_type == DYN_TYPE_ANY)
       error_span(fn->name, s, errors,
-                 "returning any would escape borrowed storage");
+                 "a function cannot return any: an any holds the address of its value");
     if (fn->foreign) {
       if (fn->variadic && fn->param_count == 0)
         error_span(fn->name, s, errors,
@@ -7445,9 +7388,6 @@ static void sema_check_function(Sema *sema, DynAstProgram *a, const DynSource *s
     if (sema->hoist_count && !sema_work) sema_place_hoists(sema, a, fn, s, errors);
     sema->hoist_count = 0;
     fn->local_count = (uint32_t)a->local_count - fn->local_start;
-    /* A worker leaves lifetimes to the commit, which runs them in order. */
-    if (!sema_work && (!late || (!*errors && fn->local_count && !sema_late_add(late, f))))
-      life_check_function(sema,a,s,errors,fn);
     bool void_return = fn->return_type == DYN_TYPE_VOID ||
                        (type_is_fallible(a, fn->return_type) &&
                         a->enums[fn->return_type - DYN_TYPE_ENUM_BASE].ok_type == DYN_TYPE_VOID);
@@ -7496,7 +7436,7 @@ static bool sema_program(Sema *sema, DynAstProgram *a, const DynSource *s,
     }
     if (g->type == DYN_TYPE_ANY)
       error_span(g->name, s, errors,
-                 "global any would escape borrowed storage");
+                 "a global cannot be any: an any holds the address of its value");
     if (g->initializer == DYN_NO_EXPR && !g->is_const && struct_has_defaults(a, g->type, 0)) {
       DynExprId fresh = fresh_struct(a, g->type, g->name);
       g = &a->globals[i];
@@ -7584,14 +7524,13 @@ static bool sema_program(Sema *sema, DynAstProgram *a, const DynSource *s,
       error_span(as->span, s, errors, message);
     }
   }
-  SemaLate *late = sema_late_start(sema, a, s);
   uint32_t first = 0;
 #ifndef _WIN32
-  first = sema_parallel(sema, a, s, errors, late);
+  first = sema_parallel(sema, a, s, errors);
 #endif
   for (uint32_t f = first; f < a->function_count && dyn_work_step(&s->context, 1); ++f)
-    sema_check_function(sema, a, s, errors, f, late);
-  if (late) sema_late_finish(late, errors);
+    sema_check_function(sema, a, s, errors, f);
+  if (!*errors) sema_returned_local_addresses(sema, a, s, errors);
   sema_fill_type_table(sema, a, s, errors);
   sema_report.assert_failed = false;
   sema->current_function = UINT32_MAX;
@@ -7843,350 +7782,6 @@ done:
   free(filled_by);
   free(filled_at);
 }
-/* dyn vet: a pointer or slice from an arena, used after a call took that
-   arena's memory back. No function or type is known by name; the shape is:
-   - A call takes back what its argument handed out when its function bumps
-     that parameter's `generation` field (`arena.generation += 1`), or passes
-     the parameter on to such a function. heap/mem's arena_rewind,
-     arena_reset and arena_release do; an arena of your own that keeps a
-     generation gets the same check.
-   - A local pointer or slice comes from an arena when the call that made it
-     took the arena, as `p := mem.push<T>(arena)`, or it is a view of one
-     (`q := p[1..]`, `r := &p[0]`).
-   - A mark is an integer local from a call that took the arena. A take-back
-     call given a mark invalidates what came after the mark; one given only
-     the arena invalidates everything. Any other take-back call is skipped.
-   Only straight-line code counts: a take-back inside an if, a loop body or
-   a case arm applies only within it, and defers are skipped. */
-typedef struct {
-  const DynAstProgram *a;
-  const DynSource *s;
-  bool *takes_back; /* per param slot */
-  DynType *arena_types;
-  size_t arena_type_count;
-  uint32_t first, count; /* the function's locals */
-  uint32_t *origin, *born, *mark_of, *mark_at;
-  bool *stale;
-  DynExprId *stale_call;
-  struct VetUndo { uint32_t local, origin, born, mark_of, mark_at; bool stale, assigned; DynExprId stale_call; } *undo;
-  size_t undo_count, undo_capacity;
-  uint32_t sequence;
-  bool failed;
-} VetRewind;
-static bool vet_generation_field(const DynAstProgram *a, const DynSource *s, DynExprId id, uint32_t *local) {
-  if (id >= a->expression_count) return false;
-  const DynAstExpr *e = &a->expressions[id];
-  if (e->kind != DYN_EXPR_FIELD || e->left >= a->expression_count ||
-      e->span.end_byte - e->span.start_byte != 10 || memcmp(s->text + e->span.start_byte, "generation", 10))
-    return false;
-  const DynAstExpr *base = &a->expressions[e->left];
-  if (base->kind != DYN_EXPR_NAME || base->integer >= a->local_count || !dyn_type_is_pointer(base->type)) return false;
-  *local = (uint32_t)base->integer;
-  return true;
-}
-/* The local an argument names, as `arena` or `&arena`. */
-static bool vet_argument_local(const DynAstProgram *a, DynExprId id, uint32_t *local) {
-  while (id < a->expression_count && a->expressions[id].kind == DYN_EXPR_CONVERT) id = a->expressions[id].left;
-  if (id >= a->expression_count) return false;
-  const DynAstExpr *e = &a->expressions[id];
-  if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS) return vet_local_name(a, e->left, local);
-  return vet_local_name(a, id, local) && dyn_type_is_pointer(a->locals[*local].type);
-}
-static int vet_param_index(const DynAstProgram *a, const DynAstFn *f, uint32_t local) {
-  for (uint32_t p = 0; p < f->param_count; ++p)
-    if (a->params[f->param_start + p].local_id == local) return (int)p;
-  return -1;
-}
-/* Marks params of f that its statements take back: a generation bump, or a
-   call passing the param where the callee takes it back. Returns whether
-   anything changed. */
-static bool vet_takes_back_block(VetRewind *v, const DynAstFn *f, uint32_t start, uint32_t count, unsigned depth);
-static bool vet_takes_back_expr(VetRewind *v, const DynAstFn *f, DynExprId id, unsigned depth) {
-  const DynAstProgram *a = v->a;
-  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 256) return false;
-  const DynAstExpr *e = &a->expressions[id];
-  /* Both sides are walked, so neither is skipped when the other changed. */
-  bool changed = vet_takes_back_expr(v, f, e->left, depth + 1);
-  changed |= vet_takes_back_expr(v, f, e->right, depth + 1);
-  if (e->kind == DYN_EXPR_CATCH && e->boolean) {
-    changed |= vet_takes_back_block(v, f, e->item_start, e->item_count, depth + 1);
-    return changed;
-  }
-  if (e->kind == DYN_EXPR_OFFSET) return changed;
-  for (uint32_t k = 0; k < e->item_count; ++k)
-    changed |= vet_takes_back_expr(v, f, a->items[e->item_start + k].expression, depth + 1);
-  if (e->kind != DYN_EXPR_CALL || e->integer >= a->function_count) return changed;
-  const DynAstFn *callee = &a->functions[e->integer];
-  for (uint32_t k = 0; k < e->item_count && k < callee->param_count; ++k) {
-    uint32_t local;
-    if (!v->takes_back[callee->param_start + k] ||
-        !vet_local_name(a, a->items[e->item_start + k].expression, &local)) continue;
-    int p = vet_param_index(a, f, local);
-    if (p >= 0 && !v->takes_back[f->param_start + (uint32_t)p]) {
-      v->takes_back[f->param_start + (uint32_t)p] = true;
-      changed = true;
-    }
-  }
-  return changed;
-}
-static bool vet_takes_back_block(VetRewind *v, const DynAstFn *f, uint32_t start, uint32_t count, unsigned depth) {
-  const DynAstProgram *a = v->a;
-  bool changed = false;
-  if (depth > 256) return false;
-  for (uint32_t i = 0; i < count; ++i) {
-    const DynAstStmt *st = &a->statements[a->children[start + i]];
-    if (st->kind == DYN_STMT_ERRDEFER) continue;
-    uint32_t local;
-    if (st->kind == DYN_STMT_ASSIGN && vet_generation_field(a, v->s, st->target, &local)) {
-      int p = vet_param_index(a, f, local);
-      if (p >= 0 && !v->takes_back[f->param_start + (uint32_t)p]) {
-        v->takes_back[f->param_start + (uint32_t)p] = true;
-        changed = true;
-      }
-    }
-    changed |= vet_takes_back_expr(v, f, st->expression, depth + 1);
-    changed |= vet_takes_back_expr(v, f, st->target, depth + 1);
-    changed |= vet_takes_back_block(v, f, st->body_start, st->body_count, depth + 1);
-    changed |= vet_takes_back_block(v, f, st->else_start, st->else_count, depth + 1);
-    if (st->kind == DYN_STMT_CASE)
-      for (uint32_t j = 0; j < st->case_arm_count; ++j) {
-        const DynAstCaseArm *arm = &a->case_arms[st->case_arm_start + j];
-        changed |= vet_takes_back_block(v, f, arm->body_start, arm->body_count, depth + 1);
-      }
-  }
-  return changed;
-}
-/* Arena types are compared by what they point at, so `*const Arena` and
-   `*Arena` are one. */
-static DynType vet_pointee(const DynAstProgram *a, DynType t) {
-  if (!dyn_type_is_pointer(t) || t - DYN_TYPE_POINTER_BASE >= a->pointer_count) return DYN_TYPE_ERROR;
-  return a->pointers[t - DYN_TYPE_POINTER_BASE].pointee;
-}
-static bool vet_arena_type(const VetRewind *v, DynType t) {
-  t = vet_pointee(v->a, t);
-  if (t == DYN_TYPE_ERROR) return false;
-  for (size_t i = 0; i < v->arena_type_count; ++i)
-    if (v->arena_types[i] == t) return true;
-  return false;
-}
-static bool vet_in_function(const VetRewind *v, uint32_t local) {
-  return local >= v->first && local - v->first < v->count;
-}
-static void vet_save(VetRewind *v, uint32_t local, bool assigned) {
-  if (v->failed) return;
-  if (v->undo_count == v->undo_capacity) {
-    size_t grown = v->undo_capacity ? v->undo_capacity * 2 : 64;
-    struct VetUndo *more = realloc(v->undo, grown * sizeof(*more));
-    if (!more) { v->failed = true; return; }
-    v->undo = more;
-    v->undo_capacity = grown;
-  }
-  uint32_t i = local - v->first;
-  v->undo[v->undo_count++] = (struct VetUndo){local, v->origin[i], v->born[i], v->mark_of[i], v->mark_at[i],
-                                              v->stale[i], assigned, v->stale_call[i]};
-}
-/* The arena an argument list hands memory out of: the first argument whose
-   type some function takes back. */
-static uint32_t vet_call_arena(const VetRewind *v, const DynAstExpr *call) {
-  const DynAstProgram *a = v->a;
-  for (uint32_t k = 0; k < call->item_count; ++k) {
-    DynExprId item = a->items[call->item_start + k].expression;
-    uint32_t local;
-    if (!vet_argument_local(a, item, &local) || !vet_in_function(v, local)) continue;
-    if (vet_arena_type(v, a->expressions[item].type)) return local;
-  }
-  return UINT32_MAX;
-}
-/* The local a view expression reads from: p, p[a..b], &p[i], &p.field. */
-static bool vet_view_base(const DynAstProgram *a, DynExprId id, uint32_t *local) {
-  for (unsigned depth = 0; depth < 32 && id < a->expression_count; ++depth) {
-    const DynAstExpr *e = &a->expressions[id];
-    if (e->kind == DYN_EXPR_CONVERT || e->kind == DYN_EXPR_SLICE) { id = e->left; continue; }
-    if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS) {
-      id = e->left;
-      while (id < a->expression_count &&
-             (a->expressions[id].kind == DYN_EXPR_INDEX || a->expressions[id].kind == DYN_EXPR_FIELD))
-        id = a->expressions[id].left;
-      return vet_local_name(a, id, local);
-    }
-    return vet_local_name(a, id, local);
-  }
-  return false;
-}
-static DynExprId vet_unwrap_call(const DynAstProgram *a, DynExprId id) {
-  for (unsigned depth = 0; depth < 8 && id < a->expression_count; ++depth) {
-    const DynAstExpr *e = &a->expressions[id];
-    if (e->kind == DYN_EXPR_TRY || e->kind == DYN_EXPR_CATCH || e->kind == DYN_EXPR_CONVERT) { id = e->left; continue; }
-    return e->kind == DYN_EXPR_CALL ? id : DYN_NO_EXPR;
-  }
-  return DYN_NO_EXPR;
-}
-/* A local gets a new value: from an arena, a view of one, a mark, or none. */
-static void vet_assign(VetRewind *v, uint32_t local, DynExprId value) {
-  const DynAstProgram *a = v->a;
-  if (!vet_in_function(v, local)) return;
-  /* An arena local with a new value no longer names the arena that made
-     its pointers and marks: `created = nil` before a release of `created`. */
-  for (uint32_t k = 0; k < v->count; ++k) {
-    if (v->origin[k] != local && v->mark_of[k] != local) continue;
-    vet_save(v, v->first + k, true);
-    if (v->origin[k] == local) v->origin[k] = UINT32_MAX;
-    if (v->mark_of[k] == local) v->mark_of[k] = UINT32_MAX;
-  }
-  vet_save(v, local, true);
-  uint32_t i = local - v->first;
-  v->origin[i] = v->mark_of[i] = UINT32_MAX;
-  v->stale[i] = false;
-  if (value == DYN_NO_EXPR) return;
-  DynType type = a->locals[local].type;
-  bool view = dyn_type_is_pointer(type) || dyn_type_is_slice(type);
-  DynExprId call = vet_unwrap_call(a, value);
-  if (call != DYN_NO_EXPR) {
-    uint32_t arena = vet_call_arena(v, &a->expressions[call]);
-    if (arena == UINT32_MAX || arena == local) return;
-    if (view) {
-      v->origin[i] = arena;
-      v->born[i] = ++v->sequence;
-    } else if (type >= DYN_TYPE_I8 && type <= DYN_TYPE_USIZE) {
-      v->mark_of[i] = arena;
-      v->mark_at[i] = ++v->sequence;
-    }
-    return;
-  }
-  uint32_t base;
-  if (view && vet_view_base(a, value, &base) && vet_in_function(v, base) && base != local) {
-    uint32_t b = base - v->first;
-    v->origin[i] = v->origin[b];
-    v->born[i] = v->born[b];
-    v->stale[i] = v->stale[b];
-    v->stale_call[i] = v->stale_call[b];
-  }
-}
-static void vet_take_back(VetRewind *v, DynExprId call_id, uint32_t arena) {
-  const DynAstProgram *a = v->a;
-  const DynAstExpr *call = &a->expressions[call_id];
-  uint32_t after = 0;
-  bool known = call->item_count == 1;
-  for (uint32_t k = 0; k < call->item_count && !known; ++k) {
-    uint32_t mark;
-    if (vet_local_name(a, a->items[call->item_start + k].expression, &mark) && vet_in_function(v, mark) &&
-        v->mark_of[mark - v->first] == arena) {
-      after = v->mark_at[mark - v->first];
-      known = true;
-    }
-  }
-  if (!known) return;
-  for (uint32_t i = 0; i < v->count; ++i) {
-    if (v->origin[i] != arena || v->born[i] <= after || v->stale[i]) continue;
-    vet_save(v, v->first + i, false);
-    v->stale[i] = true;
-    v->stale_call[i] = call_id;
-  }
-}
-static void vet_report_stale(VetRewind *v, uint32_t local, DynSpan at) {
-  const DynAstProgram *a = v->a;
-  uint32_t i = local - v->first;
-  const DynAstExpr *call = &a->expressions[v->stale_call[i]];
-  const DynAstFn *callee = &a->functions[call->integer];
-  const char *callee_name = v->s->text + callee->name.start_byte;
-  size_t callee_length = callee->name.end_byte - callee->name.start_byte;
-  size_t prefix = dyn_module_prefix_length(callee_name, callee_length);
-  DynSpan name = a->locals[local].name, arena = a->locals[v->origin[i]].name;
-  const char *path, *text;
-  size_t length, offset;
-  dyn_source_position(v->s, call->span.start_byte, &path, &text, &length, &offset);
-  unsigned line = 1;
-  for (size_t k = 0; k < offset && k < length; ++k) line += text[k] == '\n';
-  char message[400];
-  snprintf(message, sizeof(message),
-           "'%.*s' points into memory from '%.*s' that %.*s took back on line %u; use it before that call, "
-           "or make it again after",
-           (int)(name.end_byte - name.start_byte), v->s->text + name.start_byte,
-           (int)(arena.end_byte - arena.start_byte), v->s->text + arena.start_byte,
-           (int)(callee_length - prefix), callee_name + prefix, line);
-  sema_vet_note(v->s, at, false, message);
-  /* One report for each take-back. */
-  vet_save(v, local, true);
-  v->stale[i] = false;
-  v->origin[i] = UINT32_MAX;
-}
-static void vet_rewind_block(VetRewind *v, uint32_t start, uint32_t count, unsigned depth);
-static void vet_rewind_expr(VetRewind *v, DynExprId id, unsigned depth) {
-  const DynAstProgram *a = v->a;
-  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 256 || v->failed) return;
-  const DynAstExpr *e = &a->expressions[id];
-  uint32_t local;
-  if (vet_local_name(a, id, &local)) {
-    if (vet_in_function(v, local) && v->stale[local - v->first]) vet_report_stale(v, local, e->span);
-    return;
-  }
-  vet_rewind_expr(v, e->left, depth + 1);
-  vet_rewind_expr(v, e->right, depth + 1);
-  if (e->kind == DYN_EXPR_SLICE) vet_rewind_expr(v, (DynExprId)e->integer, depth + 1);
-  if (e->kind == DYN_EXPR_CATCH && e->boolean) {
-    vet_rewind_block(v, e->item_start, e->item_count, depth + 1);
-    return;
-  }
-  if (e->kind == DYN_EXPR_OFFSET) return;
-  for (uint32_t k = 0; k < e->item_count; ++k)
-    vet_rewind_expr(v, a->items[e->item_start + k].expression, depth + 1);
-  if (e->kind != DYN_EXPR_CALL || e->integer >= a->function_count) return;
-  const DynAstFn *callee = &a->functions[e->integer];
-  for (uint32_t k = 0; k < e->item_count && k < callee->param_count; ++k) {
-    if (v->takes_back[callee->param_start + k] &&
-        vet_argument_local(a, a->items[e->item_start + k].expression, &local) && vet_in_function(v, local))
-      vet_take_back(v, id, local);
-  }
-}
-/* Leaving a block: what became stale inside it may not have happened, so
-   each local goes back to what it was before the block, except that one
-   assigned (or reported) inside it is no longer known. */
-static void vet_leave_block(VetRewind *v, size_t mark) {
-  for (size_t u = v->undo_count; u > mark; --u) {
-    const struct VetUndo *undo = &v->undo[u - 1];
-    uint32_t i = undo->local - v->first;
-    v->origin[i] = undo->origin;
-    v->born[i] = undo->born;
-    v->mark_of[i] = undo->mark_of;
-    v->mark_at[i] = undo->mark_at;
-    v->stale[i] = undo->stale;
-    v->stale_call[i] = undo->stale_call;
-  }
-  for (size_t u = mark; u < v->undo_count; ++u) {
-    if (!v->undo[u].assigned) continue;
-    uint32_t i = v->undo[u].local - v->first;
-    v->origin[i] = v->mark_of[i] = UINT32_MAX;
-    v->stale[i] = false;
-  }
-  v->undo_count = mark;
-}
-static void vet_rewind_nested(VetRewind *v, uint32_t start, uint32_t count, unsigned depth) {
-  size_t mark = v->undo_count;
-  vet_rewind_block(v, start, count, depth);
-  vet_leave_block(v, mark);
-}
-static void vet_rewind_block(VetRewind *v, uint32_t start, uint32_t count, unsigned depth) {
-  const DynAstProgram *a = v->a;
-  if (depth > 256) return;
-  for (uint32_t i = 0; i < count && !v->failed; ++i) {
-    const DynAstStmt *st = &a->statements[a->children[start + i]];
-    if (st->kind == DYN_STMT_DEFER || st->kind == DYN_STMT_ERRDEFER) continue;
-    vet_rewind_expr(v, st->target, depth + 1);
-    vet_rewind_expr(v, st->expression, depth + 1);
-    if (st->kind == DYN_STMT_LOCAL) vet_assign(v, st->local_id, st->expression);
-    else if (st->kind == DYN_STMT_ASSIGN && st->target == DYN_NO_EXPR && st->assignment_op == DYN_OP_NONE)
-      vet_assign(v, st->local_id, st->expression);
-    else if (st->kind == DYN_STMT_ASSIGN && st->target == DYN_NO_EXPR)
-      vet_assign(v, st->local_id, DYN_NO_EXPR);
-    if (st->body_count) vet_rewind_nested(v, st->body_start, st->body_count, depth + 1);
-    if (st->else_count) vet_rewind_nested(v, st->else_start, st->else_count, depth + 1);
-    if (st->kind == DYN_STMT_CASE)
-      for (uint32_t j = 0; j < st->case_arm_count; ++j) {
-        const DynAstCaseArm *arm = &a->case_arms[st->case_arm_start + j];
-        vet_rewind_nested(v, arm->body_start, arm->body_count, depth + 1);
-      }
-  }
-}
 /* dyn vet, like Go vet's printf check: a call to a template function with
    a literal template is checked by vet_template_call. A template function
    has a []const u8 template parameter and an any values parameter, a ...any
@@ -8321,70 +7916,6 @@ done:
   free(owner);
   free(param);
 }
-static void vet_rewound_views(const DynAstProgram *a, const DynSource *s) {
-  if (!a->function_count || !a->param_count) return;
-  VetRewind v = {.a = a, .s = s};
-  v.takes_back = calloc(a->param_count, sizeof(bool));
-  if (!v.takes_back) return;
-  /* Take-back functions, to a fixed point: a function that hands its
-     parameter on to one is one. */
-  for (unsigned pass = 0; pass < 16; ++pass) {
-    bool changed = false;
-    for (size_t f = 0; f < a->function_count; ++f) {
-      const DynAstFn *fn = &a->functions[f];
-      if (fn->is_generic || fn->foreign || fn->body_pending || !fn->param_count) continue;
-      changed |= vet_takes_back_block(&v, fn, fn->body_start, fn->body_count, 0);
-    }
-    if (!changed) break;
-  }
-  for (size_t p = 0; p < a->param_count; ++p) {
-    if (!v.takes_back[p]) continue;
-    DynType t = vet_pointee(a, a->params[p].type);
-    if (t == DYN_TYPE_ERROR || vet_arena_type(&v, a->params[p].type)) continue;
-    DynType *more = realloc(v.arena_types, (v.arena_type_count + 1) * sizeof(*more));
-    if (!more) goto done;
-    v.arena_types = more;
-    v.arena_types[v.arena_type_count++] = t;
-  }
-  if (!v.arena_type_count) goto done;
-  for (size_t f = 0; f < a->function_count; ++f) {
-    const DynAstFn *fn = &a->functions[f];
-    if (fn->is_generic || fn->is_instance || fn->foreign || fn->body_pending || !fn->local_count || !fn->body_count)
-      continue;
-    const char *path, *text;
-    size_t length, at;
-    dyn_source_position(s, fn->name.start_byte, &path, &text, &length, &at);
-    if (path && vet_path_skipped(path)) continue;
-    v.first = fn->local_start;
-    v.count = fn->local_count;
-    if (v.first >= a->local_count || a->local_count - v.first < v.count) continue;
-    v.origin = malloc(v.count * sizeof(uint32_t));
-    v.born = calloc(v.count, sizeof(uint32_t));
-    v.mark_of = malloc(v.count * sizeof(uint32_t));
-    v.mark_at = calloc(v.count, sizeof(uint32_t));
-    v.stale = calloc(v.count, sizeof(bool));
-    v.stale_call = calloc(v.count, sizeof(DynExprId));
-    if (v.origin && v.born && v.mark_of && v.mark_at && v.stale && v.stale_call) {
-      for (uint32_t i = 0; i < v.count; ++i) v.origin[i] = v.mark_of[i] = UINT32_MAX;
-      v.undo_count = 0;
-      v.sequence = 0;
-      vet_rewind_block(&v, fn->body_start, fn->body_count, 0);
-    }
-    free(v.origin);
-    free(v.born);
-    free(v.mark_of);
-    free(v.mark_at);
-    free(v.stale);
-    free(v.stale_call);
-    v.origin = v.born = v.mark_of = v.mark_at = NULL;
-    v.stale = NULL;
-    v.stale_call = NULL;
-  }
-done:
-  free(v.takes_back);
-  free(v.arena_types);
-  free(v.undo);
-}
 /* main takes nothing: a program that wants its arguments calls
    process.start() itself, so nothing runs before main's first line. */
 static void sema_main_init(DynAstProgram *a, const DynSource *s, unsigned *errors) {
@@ -8470,7 +8001,6 @@ bool dyn_sema_base(DynAstProgram *a, const DynSource *s, unsigned *errors) {
     }
     vet_copied_handles(a, s);
     vet_unread_state(a, s);
-    vet_rewound_views(a, s);
     vet_format_templates(a, s);
     for (size_t i = 0; i < a->expression_count; ++i) {
       const DynAstExpr *e = &a->expressions[i];

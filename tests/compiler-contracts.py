@@ -208,7 +208,7 @@ class Contracts(unittest.TestCase):
                         with self.subTest(source=source, command=command):
                             self.assertEqual(result.returncode, 0 if accepted else 1, result.stderr)
                             if not accepted:
-                                self.assertIn('returned value borrows function-local storage', result.stderr)
+                                self.assertIn('returns the address of function-local storage', result.stderr)
 
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'native Linux link fixture')
