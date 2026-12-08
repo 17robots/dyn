@@ -272,8 +272,9 @@ and catches the direct ones cheaply:
 - `dyn vet` flags a local's address stored through a parameter or into arena
   memory, copying an arena, and closing two copies of one handle.
 - `--check-memory` makes rewound and released arena memory fault and never
-  be reused, so a stale pointer stops at its first use, and reports arenas
-  never released. See [debugging](debugging.md#stale-arena-memory).
+  be reused, does the same for a call's address-taken locals when it
+  returns, so a stale pointer stops at its first use, and reports arenas
+  never released. See [debugging](debugging.md#stale-memory).
 
 Follow the [memory rules](memory.md) for the rest.
 

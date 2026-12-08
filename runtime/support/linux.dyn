@@ -10,6 +10,12 @@ fn runtime_pages(bytes: u64) u64 {
   if address < 0 { return 0 }
   return #cast(u64, address)
 }
+// Gives the pages back and keeps the addresses: a fresh inaccessible
+// mapping replaces them, so a later use faults and nothing reuses them.
+fn runtime_retire_pages(address: u64, bytes: u64) {
+  // PROT_NONE; MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | MAP_NORESERVE.
+  _ = syscall_raw(mmap_number(), #cast(i64, address), #cast(i64, bytes), 0, 16434, -1, 0)
+}
 fn thread_id() u64 {
   return #cast(u64, syscall_raw(thread_number(), 0, 0, 0, 0, 0, 0))
 }

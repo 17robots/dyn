@@ -8111,7 +8111,7 @@ bool dyn_sema_base(DynAstProgram *a, const DynSource *s, unsigned *errors) {
     }
   }
   if (ok) {
-    sema_lower_errors_all(a, s);
+    sema_lower_errors_all(&sema, a, s);
     if (a->allocation_failed) {
       error_span((DynSpan){0}, s, errors, "out of memory lowering error handling");
       ok = false;

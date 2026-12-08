@@ -85,7 +85,7 @@ void dyn_cli_help(const char *command) {
       "  --jobs <1..256>  --max-work <positive frontend work units>\n"
       "  --cpu <generic|native>  --opt-level <1|2|3>  --opt-remarks\n"
       "  --check-overflow  (panic when + - * << or negation in the program's own code overflows)\n"
-      "  --check-memory  (rewound and released arena memory faults and is never reused, poison, thread affinity, unreleased arenas reported)\n"
+      "  --check-memory  (rewound and released arena memory and the address-taken locals of a returned call fault and are never reused, poison, thread affinity, unreleased arenas reported)\n"
       "  --race  (instrument shared memory reads/writes for dynamic data-race detection)\n"
       "  --strict  (build, run, test: --check-overflow --check-memory --race; check, vet: vet --raw)\n"
       "  --no-float  (reject float code; generated code uses no FP or SIMD registers)\n"

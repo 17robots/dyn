@@ -13,6 +13,8 @@ fn runtime_pages(bytes: u64) u64 {
   }
   return 0
 }
+fn runtime_retire_pages(_address: u64, _bytes: u64) {
+}
 fn thread_id() u64 {
   return 1
 }
