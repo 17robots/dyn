@@ -1936,10 +1936,13 @@ static bool inline_cast_call(Inline *b, const InlineScope *scope,
   }
   /* A call that does not expand leaves no captures behind unless an argument
      of a non-variadic direct call expands in left-to-right order before the
-     call runs. */
+     call runs. The input shares the output's expression array, so every call
+     that can grow it moves the site: read it again by id. */
+  site = &b->in->expressions[id];
   bool expanded = !b->failed &&
                   (inline_call(b, scope, site, &body, result, depth) ||
-                   inline_guarded_call(b, scope, site, &body, result, depth));
+                   inline_guarded_call(b, scope, &b->in->expressions[id], &body, result, depth));
+  site = &b->in->expressions[id];
   if (!expanded && !b->failed && scope->expand && depth < 16 &&
       site->kind == DYN_EXPR_CALL && site->integer < b->in->function_count &&
       !b->in->functions[site->integer].variadic &&
@@ -1953,8 +1956,9 @@ static bool inline_cast_call(Inline *b, const InlineScope *scope,
     if (last_expanding >= 0) {
       DynExprId args[32];
       bool any_arg_expanded = false;
-      for (uint32_t i = 0; i < site->item_count && !b->failed; ++i) {
+      for (uint32_t i = 0; i < site->item_count && !b->failed; ++i, site = &b->in->expressions[id]) {
         DynExprId arg = b->in->items[site->item_start + i].expression;
+        DynSpan site_span = site->span;
         InlineList arg_body = {0};
         DynExprId arg_val = DYN_NO_EXPR;
         bool arg_exp = inline_cast_call(b, scope, arg, &arg_body, &arg_val, depth + 1);
@@ -1970,12 +1974,12 @@ static bool inline_cast_call(Inline *b, const InlineScope *scope,
             uint32_t local;
             INLINE_APPEND(b, local, locals_cap, holder, local);
             if (!b->failed) {
-              DynIrStmt cap = inline_empty(DYN_STMT_LOCAL, site->span);
+              DynIrStmt cap = inline_empty(DYN_STMT_LOCAL, site_span);
               cap.check_origin = scope->check_origin;
               cap.local_id = local;
               cap.expression = arg_val;
               inline_statement(b, &body, cap);
-              arg_val = inline_name(b, local, site->span);
+              arg_val = inline_name(b, local, site_span);
             }
           }
           args[i] = arg_val;
@@ -1984,17 +1988,18 @@ static bool inline_cast_call(Inline *b, const InlineScope *scope,
           uint32_t local;
           INLINE_APPEND(b, local, locals_cap, holder, local);
           if (!b->failed) {
-            DynIrStmt cap = inline_empty(DYN_STMT_LOCAL, site->span);
+            DynIrStmt cap = inline_empty(DYN_STMT_LOCAL, site_span);
             cap.check_origin = scope->check_origin;
             cap.local_id = local;
             cap.expression = inline_expr(b, scope, arg, 0);
             inline_statement(b, &body, cap);
-            args[i] = inline_name(b, local, site->span);
+            args[i] = inline_name(b, local, site_span);
           }
         } else {
           args[i] = inline_expr(b, scope, arg, 0);
         }
       }
+      site = &b->in->expressions[id];
       if (!b->failed && any_arg_expanded) {
         *result = inline_call_of(b, site, DYN_EXPR_CALL, site->integer, DYN_NO_EXPR, args);
         expanded = true;
