@@ -77,10 +77,12 @@ pub fn remember(cache: *Cache, token: []const u8, user: i64, csrf: []const u8, d
 }
 
 // A fresh token and CSRF secret in arena, and the cookie that carries the
-// token for a session that lasts duration nanoseconds (HttpOnly,
+// token for a session that lasts duration nanoseconds (Secure, HttpOnly,
 // SameSite=Lax, Path=/; the cookie's Max-Age counts whole seconds): pass it
-// in ResponseOptions.cookies or to http.redirect. Fails with System when the
-// system has no randomness.
+// in ResponseOptions.cookies or to http.redirect. Browsers keep Secure
+// cookies sent over plain HTTP only from localhost; to try a server over
+// plain HTTP from another host, clear cookie.secure. Fails with System when
+// the system has no randomness.
 pub fn start(arena: *mem.Arena, duration: i64) New!io.IoErr {
   seconds := duration / NanosecondsPerSecond
   // Hex takes two characters a byte.
@@ -89,7 +91,7 @@ pub fn start(arena: *mem.Arena, duration: i64) New!io.IoErr {
   token := hex.encode(arena, raw[..])
   random.fill(raw[..CsrfLength / 2]) catch { fail .System(0) }
   csrf := hex.encode(arena, raw[..CsrfLength / 2])
-  cookie := http.Cookie{ name: CookieName, value: token, path: "/", max_age: seconds, http_only: true, same_site: .Lax }
+  cookie := http.Cookie{ name: CookieName, value: token, path: "/", max_age: seconds, secure: true, http_only: true, same_site: .Lax }
   return New{ token: token, csrf: csrf, cookie: cookie }
 }
 
@@ -97,7 +99,7 @@ pub fn start(arena: *mem.Arena, duration: i64) New!io.IoErr {
 // forgets what it holds. Returns the cookie that clears the session cookie.
 pub fn forget(shared: *Shared) http.Cookie {
   versions.changed(&shared.sessions)
-  return http.Cookie{ name: CookieName, path: "/", max_age: -1, http_only: true, same_site: .Lax }
+  return http.Cookie{ name: CookieName, path: "/", max_age: -1, secure: true, http_only: true, same_site: .Lax }
 }
 
 // Whether presented (a form field or header) is the session's CSRF secret,

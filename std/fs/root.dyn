@@ -1,0 +1,120 @@
+use io "core/io"
+use mem "heap/mem"
+
+// Files inside one directory, opened by names that came from outside the
+// program: a request path, an archive entry, a name a user typed. A name that
+// tries to leave the directory fails with InvalidInput instead of opening
+// something else, so code that serves files needs no checks of its own.
+//
+// A name is relative and plain: parts split by '/', none of them empty, "."
+// or "..", no '\', ':' or NUL byte, no Windows device name such as CON or
+// nul.txt, and at most 1024 bytes in all. A symbolic link anywhere under the
+// root (on Windows, also a junction) fails with InvalidInput; the root itself
+// may be a link. The same names fail on every system.
+//
+// The checks look at each directory before the file is opened, so another
+// program that can write inside the root could swap a directory for a link
+// in between. They guard against names from outside, not against other
+// programs on the machine; on Linux, std/fs/capability has the same rules
+// enforced by the kernel.
+pub struct Root { path: []const u8 }
+
+const NameLimit: usize = 1024
+
+// Fails with InvalidInput unless name is a plain relative name (see Root).
+pub fn check_name(name: []const u8) !io.IoErr {
+  if name.len == 0 || name.len > NameLimit { fail .InvalidInput }
+  start: usize = 0
+  end := name.len + 1
+  for i in 0..end {
+    if i == name.len || name[i] == '/' {
+      try check_part(name[start..i])
+      start = i + 1
+    } else if name[i] == 0 || name[i] == '\\' || name[i] == ':' { fail .InvalidInput }
+  }
+}
+
+fn check_part(part: []const u8) !io.IoErr {
+  if part.len == 0 { fail .InvalidInput }
+  if part[0] == '.' && (part.len == 1 || (part.len == 2 && part[1] == '.')) { fail .InvalidInput }
+  if device_name(part) { fail .InvalidInput }
+}
+
+// Windows opens these names as devices in every directory, whatever follows
+// the first dot and with trailing spaces.
+fn device_name(part: []const u8) bool {
+  length: usize = 0
+  for length < part.len && part[length] != '.' {
+    length += 1
+  }
+  for length > 0 && part[length - 1] == ' ' {
+    length -= 1
+  }
+  stem := part[..length]
+  if length == 3 {
+    return same_letters(stem, "con") || same_letters(stem, "prn") || same_letters(stem, "aux") ||
+      same_letters(stem, "nul")
+  }
+  if length == 4 && stem[3] >= '1' && stem[3] <= '9' {
+    return same_letters(stem[..3], "com") || same_letters(stem[..3], "lpt")
+  }
+  return (length == 6 && same_letters(stem, "conin$")) || (length == 7 && same_letters(stem, "conout$"))
+}
+
+// text matches lower, ignoring the case of ASCII letters. Same lengths.
+fn same_letters(text: []const u8, lower: []const u8) bool {
+  for i in 0..lower.len {
+    if (text[i] | 0x20) != lower[i] { return false }
+  }
+  return true
+}
+
+// root.path and name joined in storage, after checking name and that no
+// directory between them is a link.
+fn inside(root: Root, name: []const u8, storage: []u8) []const u8!io.IoErr {
+  try check_name(name)
+  base := root.path.len
+  if base == 0 || base + 1 + name.len > storage.len { fail .InvalidInput }
+  for i in 0..base {
+    storage[i] = root.path[i]
+  }
+  at := base
+  if root.path[base - 1] != '/' {
+    storage[at] = '/'
+    at += 1
+  }
+  for i in 0..name.len {
+    if name[i] == '/' {
+      info := try link_metadata(storage[..at + i])
+      if is_symbolic_link(info) { fail .InvalidInput }
+    }
+    storage[at + i] = name[i]
+  }
+  return storage[..at + name.len]
+}
+
+// Opens name inside root for reading. The file's path is name.
+pub fn open_in(root: Root, name: []const u8) File!io.IoErr {
+  storage: [4096]u8
+  path := try inside(root, name, storage[..])
+  file := try open_no_follow(path)
+  file.path = name
+  return file
+}
+
+// Reads name inside root into arena storage, bounded by maximum, like
+// read_all.
+pub fn read_in(arena: *mem.Arena, root: Root, name: []const u8, maximum: usize) []u8!io.IoErr {
+  file := try open_in(root, name)
+  defer close(&file)
+  return try read_contents(arena, &file, maximum)
+}
+
+// Metadata for name inside root.
+pub fn metadata_in(root: Root, name: []const u8) Metadata!io.IoErr {
+  storage: [4096]u8
+  path := try inside(root, name, storage[..])
+  info := try link_metadata(path)
+  if is_symbolic_link(info) { fail .InvalidInput }
+  return info
+}

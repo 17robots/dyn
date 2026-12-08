@@ -14,8 +14,9 @@ Trust boundaries:
   configure hostnames, and destroy owned provider objects.
 - FFI and `rawptr` are unsafe boundaries. Generate bindings from the exact target headers, validate
   sizes/alignment, and never infer union, bitfield, callback, or ownership semantics.
-- Filesystem paths and process arguments are untrusted capabilities. Canonicalize dependency roots,
-  reject traversal, avoid shell interpolation, and use explicit descriptors/argument arrays.
+- Filesystem paths and process arguments are untrusted capabilities. Open files named from
+  outside through `fs.Root` (`fs.read_in`, `fs.open_in`), which rejects traversal, device names
+  and links under the root; avoid shell interpolation, and use explicit argument arrays.
 - Concurrent code must synchronize shared mutable memory. Arenas are not thread-safe unless an
   application supplies synchronization or partitions ownership.
 

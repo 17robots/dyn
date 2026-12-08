@@ -56,6 +56,19 @@ servers so they pick up the new `dyn`.
   owner, which `send(c, #take(&owner))` moves; a `T` holding other pointers
   needs `sync.channel_borrowing`.
 
+### Safe defaults
+
+- **Files by outside names:** `fs.Root{ path: "public" }` with `fs.open_in`,
+  `fs.read_in` and `fs.metadata_in` opens files by names from requests,
+  archives or users without leaving the directory. Absolute names, empty,
+  `.` and `..` parts, backslashes, colons, NUL bytes, Windows device names
+  and symbolic links under the root fail with InvalidInput, the same on every
+  system. `fs.check_name` checks a name alone.
+- **Session cookies are Secure:** `sessions.start` and `sessions.forget` set
+  `Secure` beside HttpOnly and SameSite=Lax. Browsers accept it over plain
+  HTTP from localhost; clear `cookie.secure` to try a server over plain HTTP
+  from another host.
+
 ## 0.1.0-preview.70
 
 ### Tooling, Optimizer & Standard Library
