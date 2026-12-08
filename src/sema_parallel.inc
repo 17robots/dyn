@@ -496,7 +496,7 @@ static void sema_check_part(SemaWork *k, uint32_t f) {
   k->aborted = false;
   dyn_diagnostic_capture = &k->capture;
   unsigned errors = 0;
-  sema_check_function(&k->sema, w, k->plan->s, &errors, f, NULL);
+  sema_check_function(&k->sema, w, k->plan->s, &errors, f);
   dyn_diagnostic_capture = NULL;
   if (w->allocation_failed && !k->aborted) sema_out_of_memory(k->plan);
   SemaShift m = {expressions, (uint32_t)w->expression_count - expressions, 0, items, (uint32_t)w->item_count - items, 0,
@@ -571,7 +571,6 @@ static void *sema_worker(void *argument) {
   k.sema.program = &k.w;
   k.sema.locals = (SemaNames){0}; k.sema.indexed_locals = 0;
   k.sema.active_loops = NULL; k.sema.active_loop_count = k.sema.active_loop_capacity = 0;
-  k.sema.late_vet = NULL;
   memset(&sema_report, 0, sizeof(sema_report));
   sema_work = &k;
   for (;;) {
@@ -643,7 +642,7 @@ static bool sema_room(SemaPlan *plan, uint32_t ci, uint32_t f, unsigned k, size_
 static void sema_apply_fixes(SemaPlan *plan, SemaChunk *c, const SemaPart *part);
 /* Function f, which a worker left, checked here with its appends above
    every block, then moved down like a worker's. */
-static bool sema_commit_serial(SemaPlan *plan, uint32_t ci, unsigned *errors, uint32_t f, SemaLate *late) {
+static bool sema_commit_serial(SemaPlan *plan, uint32_t ci, unsigned *errors, uint32_t f) {
   DynAstProgram *a = plan->a;
   SemaRanges r;
   bool dense = sema_ranges(&r, a, &a->functions[f]);
@@ -662,7 +661,7 @@ static bool sema_commit_serial(SemaPlan *plan, uint32_t ci, unsigned *errors, ui
   /* Statements, arms and patterns the check appends (a hoisted local's
      declaration) stay where they are, past the function's ranges. */
   uint32_t appended[3] = {(uint32_t)a->statement_count, (uint32_t)a->case_arm_count, (uint32_t)a->pattern_count};
-  sema_check_function(plan->sema, a, plan->s, errors, f, late);
+  sema_check_function(plan->sema, a, plan->s, errors, f);
   bool ok = !a->allocation_failed;
   for (unsigned k = 0; k < 3; ++k) {
     length[k] = *sema_count(a, k) - base[k];
@@ -691,7 +690,7 @@ static bool sema_commit_serial(SemaPlan *plan, uint32_t ci, unsigned *errors, ui
   }
   return ok;
 }
-static bool sema_commit_part(SemaPlan *plan, uint32_t ci, unsigned *errors, uint32_t f, SemaLate *late) {
+static bool sema_commit_part(SemaPlan *plan, uint32_t ci, uint32_t f) {
   DynAstProgram *a = plan->a;
   SemaChunk *c = &plan->chunks[ci];
   SemaPart *part = &c->parts[f - c->first];
@@ -720,19 +719,10 @@ static bool sema_commit_part(SemaPlan *plan, uint32_t ci, unsigned *errors, uint
     if (!x.global) x.target = sema_shift(x.target, m.local_from, m.local_count, m.local_to);
     a->expansions[a->expansion_count++] = x;
   }
-  /* A lifetime check now reads the body, so its fixes go in first; one
-     queued on late runs after the fixers. */
   DynAstFn *fn = &a->functions[f];
   if (fn->foreign || fn->interface_only) return !a->allocation_failed;
-  if (!late || *errors || !fn->local_count || !sema_late_add(late, f)) {
-    sema_apply_fixes(plan, c, part);
-    part->fix_end = part->fix_start;
-    if (!late || (!*errors && fn->local_count)) {
-      plan->sema->current_function = f;
-      life_check_function(plan->sema, a, plan->s, errors, fn);
-      plan->sema->current_function = UINT32_MAX;
-    }
-  }
+  sema_apply_fixes(plan, c, part);
+  part->fix_end = part->fix_start;
   return !a->allocation_failed;
 }
 /* Rewrites the fields a function's worker listed, once the commit has
@@ -805,7 +795,7 @@ static unsigned sema_parallel_workers(const DynAstProgram *a, const DynSource *s
 /* Checks the functions there are now, [0, n), as the serial loop would,
    and returns n; 0 when it could not start, with nothing changed. The
    instances their checks create come after n. */
-static uint32_t sema_parallel(Sema *sema, DynAstProgram *a, const DynSource *s, unsigned *errors, SemaLate *late) {
+static uint32_t sema_parallel(Sema *sema, DynAstProgram *a, const DynSource *s, unsigned *errors) {
   unsigned workers = sema_parallel_workers(a, s);
   if (!workers) return 0;
   uint32_t n = (uint32_t)a->function_count;
@@ -871,7 +861,7 @@ static uint32_t sema_parallel(Sema *sema, DynAstProgram *a, const DynSource *s, 
       if (counts[k] && !(c->map[k] = calloc(counts[k], sizeof(DynType)))) ok = false;
     for (uint32_t f = c->first; ok && f < c->last; ++f) {
       bool serial = c->failed || !c->parts || c->parts[f - c->first].serial;
-      ok = serial ? sema_commit_serial(&plan, i, errors, f, late) : sema_commit_part(&plan, i, errors, f, late);
+      ok = serial ? sema_commit_serial(&plan, i, errors, f) : sema_commit_part(&plan, i, f);
     }
   }
   /* Every private type a fix can name was created by a committed function

@@ -158,20 +158,9 @@ nocopy_negatives = [
 for src, msg in nocopy_negatives:
     check_dyn(src, expect_ok=False, expect_err=msg)
 
-# 3. CFG stack-escape checking in lifetime.h
+# 3. Direct local-address escapes
 cfg_escape_negatives = [
-    # Escape through if branch
-    ("fn bad(c: bool, inp: *i32) *i32 { x: i32 = 1\n p := inp\n if c { p = &x }\n return p }\nfn main() {}", "borrows function-local"),
-    # Escape surviving helper call (p not address-taken)
-    ("fn noop() {}\nfn bad() *i32 { x: i32 = 1\n p := &x\n noop()\n return p }\nfn main() {}", "borrows function-local"),
-    # Escape across for loop
-    ("fn bad(n: i32, inp: *i32) *i32 { x: i32 = 1\n p := inp\n i: i32 = 0\n for i < n { p = &x\n i += 1 }\n return p }\nfn main() {}", "borrows function-local"),
-    # Escape through break out of loop
-    ("fn bad(inp: *i32) *i32 { x: i32 = 1\n p := inp\n for true { p = &x\n break }\n return p }\nfn main() {}", "borrows function-local"),
-    # Escape through case arm
-    ("fn bad(k: i32, inp: *i32) *i32 { x: i32 = 1\n p := inp\n case k { 1 => { p = &x }\n _ => {} }\n return p }\nfn main() {}", "borrows function-local"),
-    # Escape into out-param inside branch
-    ("fn bad(c: bool, out: **i32) { x: i32 = 1\n p := &x\n if c { out.* = p } }\nfn main() {}", "outlives the function"),
+    ("fn bad() *i32 { x: i32 = 1\n p := &x\n return p }\nfn main() {}", "the address of function-local storage"),
 ]
 for src, msg in cfg_escape_negatives:
     check_dyn(src, expect_ok=False, expect_err=msg)

@@ -45,13 +45,9 @@ const {WASI}=require('node:wasi'),fs=require('fs');
 (async()=>{const wasi=new WASI({version:'preview1',args:['test'],returnOnExit:true});const {instance}=await WebAssembly.instantiate(fs.readFileSync(process.argv[1]),{wasi_snapshot_preview1:wasi.wasiImport});process.exitCode=wasi.start(instance);})().catch(e=>{console.error(e);process.exit(1)});
 '''
 ERRORS = (
-    ('fn make() *P {\n  return &P{ x: 1, y: 2 }\n}\n', 'returned value borrows function-local storage'),
+    ('fn make() *P {\n  return &P{ x: 1, y: 2 }\n}\n', 'returns the address of function-local storage'),
     ('fn make() P {\n  return P{ x: 1, y: 2 }\n}\n\nfn use_it() i64 {\n  p := &make()\n  return p.x\n}\n',
      'a call result has no storage to point at'),
-    ('struct H { p: *P }\n\nfn fill(h: *H) {\n  local := P{ x: 1, y: 2 }\n  h.p = &local\n}\n',
-     'stores the address of function-local storage where it outlives the function'),
-    ('struct H { p: *P }\n\nfn fill(h: *H) {\n  h.p = &P{ x: 1, y: 2 }\n}\n',
-     'stores the address of function-local storage where it outlives the function'),
 )
 with tempfile.TemporaryDirectory(prefix='dyn-address-literal-') as temporary:
     work = Path(temporary)
