@@ -9,7 +9,6 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
 PROGRAM = '''use bytes "core/bytes"
-use array "heap/container/array"
 use mem "heap/mem"
 use pool "heap/container/pool"
 use strings "heap/strings"
@@ -21,7 +20,9 @@ struct Enemy {
 
 struct Room {
   name: str,
-  messages: array.Array<str>,
+  // Text in the slot's arena. A Room is a plain value, so it holds no
+  // nocopy container: pools copy values in.
+  messages: strings.List,
 }
 
 fn check(ok: bool, what: []const u8) {
@@ -134,14 +135,12 @@ fn main() {
   check((pool.arena(&rooms, lobby) catch { #panic("arena lobby 2") }) == a_lobby, "same slot arena")
   r_lobby := pool.get(&rooms, lobby) catch { #panic("get lobby") }
   r_lobby.name = strings.clone(a_lobby, "lobby")
-  r_lobby.messages = array.make<str>(a_lobby)
-  array.push(&r_lobby.messages, strings.format(a_lobby, "hi {}", 1))
+  strings.list_push_format(a_lobby, &r_lobby.messages, "hi {}", 1)
 
   a_games := pool.arena(&rooms, games) catch { #panic("arena games") }
   r_games := pool.get(&rooms, games) catch { #panic("get games") }
   r_games.name = strings.clone(a_games, "games")
-  r_games.messages = array.make<str>(a_games)
-  array.push(&r_games.messages, strings.format(a_games, "chess"))
+  strings.list_push(a_games, &r_games.messages, strings.format(a_games, "chess"))
 
   used_before := mem.arena_used(app)
   // Releasing lobby returns its sub-arena block to app; reopening reuses it with 0 growth.
@@ -152,7 +151,7 @@ fn main() {
   r_music := pool.get(&rooms, music) catch { #panic("get music") }
   r_music.name = strings.clone(a_music, "music")
   check(mem.arena_used(app) == used_before, "pool.release recycled sub-arena block")
-  check(bytes.equal(r_games.name, "games") && bytes.equal(r_games.messages.items[0], "chess"), "sibling intact")
+  check(bytes.equal(r_games.name, "games") && bytes.equal(r_games.messages.first.value, "chess"), "sibling intact")
   check(bytes.equal(r_music.name, "music"), "reopened room intact")
 
   // pool.clear releases every live slot's sub-arena and recycles all blocks.

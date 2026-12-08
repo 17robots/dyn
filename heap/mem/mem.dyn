@@ -310,7 +310,7 @@ fn report_unreleased(buffer: *u8, capacity: u64) u64 {
   }
   atomic.unlock(&tracked_lock)
   if found {
-    text_put(&out, "  release each arena in the scope that made it: defer mem.arena_release(arena)\n")
+    text_put(&out, "  release it in the scope that made it, with defer: mem.arena_release(arena), map.release(&m) or array.release(&a)\n")
   }
   return #cast(u64, out.count)
 }

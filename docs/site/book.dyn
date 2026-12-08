@@ -231,7 +231,7 @@ fn book_chapter(r: *Render, o: *Out, source: []const u8) {
   }
   heading(r, o, 1, chapter_name(title), true)
   block := Block.Nothing
-  paragraph := array.make<[]const u8>(r.scratch)
+  paragraph := array.make_in<[]const u8>(r.scratch)
   i: usize = 1
   for i < lines.len {
     raw_line := lines[i]
@@ -248,7 +248,7 @@ fn book_chapter(r: *Render, o: *Out, source: []const u8) {
       block = .Nothing
       info := bytes.trim(line[3..])
       language := info[..(bytes.find_byte(info, ' ') catch info.len)]
-      body := array.make<[]const u8>(r.scratch)
+      body := array.make_in<[]const u8>(r.scratch)
       i += 1
       for i < lines.len && !bytes.starts_with(bytes.trim(lines[i]), "```") {
         array.push(&body, lines[i])
@@ -263,7 +263,7 @@ fn book_chapter(r: *Render, o: *Out, source: []const u8) {
     } else if bytes.starts_with(line, "> ") {
       close_block(o, block)
       block = .Nothing
-      quote_lines := array.make<[]const u8>(r.scratch)
+      quote_lines := array.make_in<[]const u8>(r.scratch)
       for i < lines.len && bytes.starts_with(bytes.trim(lines[i]), "> ") {
         q := bytes.trim(lines[i])
         array.push(&quote_lines, q[2..])

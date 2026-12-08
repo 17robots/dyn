@@ -37,8 +37,9 @@ Errors point at the problem:
   cannot (unknown names, division by zero), so `eval.dyn` defines
   `Value { number, problem, offset }`. The zero `Problem` means success.
 - **Maps.** `map.Map<[]const u8, f64>` holds the variables. `map.get` returns
-  a pointer, or `nil` when the key is absent. Keys must outlive the map, so a
-  new variable's name is copied into the permanent arena.
+  a copy of the value, or fails with `NotFound` when the key is absent. The
+  map owns its memory and copies each new name in, so a name can come
+  straight from the reader's buffer.
 - **Generic functions from std.** `math.sqrt`, `math.pow` and `math.min`
   work on any numeric type; the type is inferred from the arguments.
 

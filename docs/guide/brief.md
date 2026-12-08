@@ -162,7 +162,7 @@ arena, and `std/` needs an operating system.
 | `heap/strings` | `format`, `format_u64`, `Builder`, `split`, `join`, `concat`, `ascii_lower`, `clone` |
 | `core/bytes` | `equal`, `find`, `cut`, `trim`, `lines`, `contains`, `starts_with`, `ends_with`, `glob_match` |
 | `heap/path` | `join`, `basename`, `dirname`, `stem`, `extension` |
-| `heap/container/array`, `map`, `pool`, `core/container/ring` | `array.make<T>(arena)`, `map.make<K, V>(arena)`, `pool.make<T>(arena, n)`; `ring.init(&ring, storage)` |
+| `heap/container/array`, `map`, `pool`, `core/container/ring` | `array.make<T>()`, `map.make<K, V>()` (own their memory; `release`), `pool.make<T>(arena, n)`; `ring.init(&ring, storage)` |
 | `std/net/http`, `tls13`, `std/db/{postgres,redis}` | Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3, WebSockets, Postgres & Redis clients |
 | `std/thread`, `std/fiber`, `std/sync` | `scope`/`scope_spawn`/`scope_join`, `fiber.WorkPool`, `channel<T>`, mutexes |
 
@@ -189,7 +189,7 @@ From Go, Rust, Zig and C:
 | `file.close()`, methods | `fs.close(&file)` |
 | `f()?`, `err != nil` | `try f()`, `f() catch err { ... }` |
 | `malloc`, `Box::new`, `allocator.create` | `mem.push<T>(arena)` |
-| `Vec<T>`, `ArrayList(T)`, `append` | `items := array.make<T>(arena)`, `array.push(&items, v)` (`heap/container/array`) |
+| `Vec<T>`, `ArrayList(T)`, `append` | `items := array.make<T>()`, `array.push(&items, v)`, `defer array.release(&items)` (`heap/container/array`) |
 | `fmt.Printf("%d", n)`, `println!("{}", n)` | `console.println("{}", n)` |
 | `printf("%#lx", n)`, `println!("{:#x}", n)` | `console.println("0x{x}", n)` |
 | `printf("%-8s %6.2f", s, x)`, `{:<8} {:>6.2}` | `console.println("{:<8} {:6.2}", s, x)` |

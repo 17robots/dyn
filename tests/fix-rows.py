@@ -263,26 +263,28 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-rows-') as temporary:
     ran = run('run', '--quiet', str(directory))
     assert ran.returncode == 0 and ran.stdout == '0 0\n', ran.stdout + ran.stderr
 
-    # map.init, map.init_with and array.init took a capacity: the old
-    # argument counts get a 0, aliases kept; the new counts are fine.
+    # Containers own their memory: make takes no arena. The array row
+    # rewrites to make_in; the map row, with two type arguments, only hints.
+    # init is gone and names its replacement.
     main.write_text('use "heap/container/map"\nuse arr "heap/container/array"\nuse "std/console"\nuse "heap/mem"\n\n'
-                    'fn main() {\n  arena := mem.arena_alloc(0)\n  m: map.Map<u64, u64>\n  map.init(&m, arena)\n'
-                    '  n: map.Map<u64, u64>\n  map.init_with(&n, arena, 9, map.default_hash, map.default_equal)\n'
-                    '  a: arr.Array<u8>\n  arr.init(&a, arena)\n  b: arr.Array<u8>\n  arr.init(&b, arena, 4)\n'
-                    '  map.insert(&m, 1, 2)\n  map.insert(&n, 3, 4)\n  arr.push(&a, 5)\n'
-                    '  console.println("{} {} {} {}", m.count, n.count, a.items.len, b.storage.len)\n}\n')
+                    'fn main() {\n  arena := mem.arena_alloc(0)\n  m := map.make<u64, u64>(arena)\n'
+                    '  a := arr.make<u8>(arena)\n  b: arr.Array<u8>\n  arr.init(&b, arena, 4)\n'
+                    '  map.insert(&m, 1, 2)\n  arr.push(&a, 5)\n'
+                    '  console.println("{} {}", m.count, a.items.len)\n}\n')
     checked = run('check', str(directory))
     assert checked.returncode == 1, checked.stderr
     for expected in (
-            "error: 'map.init' takes different arguments now: map.init takes a starting capacity",
-            " fix: replace 'map.init(&m, arena)' with 'map.init(&m, arena, 0)'",
-            " fix: replace 'map.init_with(&n, arena, 9, map.default_hash, map.default_equal)' with "
-            "'map.init_with(&n, arena, 0, 9, map.default_hash, map.default_equal)'",
-            " fix: replace 'arr.init(&a, arena)' with 'arr.init(&a, arena, 0)'"):
+            "error: 'map.make' takes different arguments now: maps own their memory now: map.make<K, V>() takes "
+            "OS pages, map.make_in<K, V>(arena) takes blocks from arena",
+            "error: 'arr.make' takes different arguments now: arrays own their memory now",
+            " fix: replace 'arr.make<u8>(arena)' with 'arr.make_in<u8>(arena)'",
+            "'arr.init' was removed: arrays own their memory now: a := array.make<T>(), or array.make_in<T>(arena)"):
         assert expected in checked.stderr, (expected, checked.stderr)
     assert checked.stderr.count('error:') == 3, checked.stderr
     fixed = run('fix', str(directory))
-    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    assert 'arr.make_in<u8>(arena)' in main.read_text(), main.read_text()
+    main.write_text(main.read_text().replace('map.make<u64, u64>(arena)', 'map.make_in<u64, u64>(arena)')
+                    .replace('  b: arr.Array<u8>\n  arr.init(&b, arena, 4)\n', ''))
     ran = run('run', '--quiet', str(directory))
-    assert ran.returncode == 0 and ran.stdout == '1 1 1 4\n', ran.stdout + ran.stderr
+    assert ran.returncode == 0 and ran.stdout == '1 1\n', ran.stdout + ran.stderr
 print('PASS fix rows')

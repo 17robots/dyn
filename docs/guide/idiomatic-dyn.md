@@ -287,9 +287,9 @@ pub fn unpack(arena: *mem.Arena, data: []const u8, limit: usize) []const u8!pars
 
 Other outcomes are values, not failures:
 
-- **Absence in memory you own:** `map.get` returns `nil` and tree navigation
-  returns an empty stub. Lookups into input (JSON, INI, HTTP) fail with
-  `NotFound` instead.
+- **Absence in memory you own:** tree navigation returns an empty stub.
+  `map.get` fails with `NotFound`, like lookups into input (JSON, INI,
+  HTTP); `map.contains` and `map.get_or` answer without a catch.
 - **A search that misses fails:** every byte `find*` (`bytes.find`,
   `find_byte`, `find_last`) and `sort.search` returns `usize!`. Handle the
   miss with `try`, a fallback such as `bytes.find(text, ",") catch text.len`,

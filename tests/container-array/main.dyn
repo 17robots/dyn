@@ -12,32 +12,43 @@ struct Enemy {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  enemies: array.Array<Enemy>
-  array.init(&enemies, arena, 0)
-  check(enemies.items.len == 0 && array.get(&enemies, 0) == nil)
+  enemies := array.make<Enemy>()
+  defer array.release(&enemies)
+  check(enemies.items.len == 0)
+  empty := false
+  _ = array.get(&enemies, 0) catch err {
+    empty = err == .OutOfRange
+    break Enemy{}
+  }
+  check(empty)
   for i in 0..1000 {
     array.push(&enemies, Enemy{ hp: #cast(i32, i) })
   }
-  check(enemies.items.len == 1000 && array.get(&enemies, 999).hp == 999)
-  check(array.get(&enemies, 1000) == nil)
+  check(enemies.items.len == 1000 && (array.get(&enemies, 999) catch (Enemy{})).hp == 999)
+  check((array.get(&enemies, 1000) catch (Enemy{ hp: -7 })).hp == -7)
+  check((array.last(&enemies) catch (Enemy{})).hp == 999)
 
   /* push_ref: the new element, writable until the next push. */
   boss := array.push_ref(&enemies, Enemy{ hp: 300 })
   boss.hp -= 50
   check(enemies.items[1000].hp == 250)
+  first := array.get_ref(&enemies, 0) catch { #panic("first") }
+  first.hp = 5
+  check(enemies.items[0].hp == 5)
 
-  /* Growth on a shared arena: other allocations between pushes. */
-  other: array.Array<u64>
-  array.init(&other, arena, 0)
+  /* Arrays sharing a parent arena, growing in turn. */
+  parent := mem.arena_alloc(0)
+  other := array.make_in<u64>(parent)
+  more := array.make_in<Enemy>(parent)
   for i in 0..500 {
     array.push(&other, #cast(u64, i))
-    array.push(&enemies, Enemy{ hp: -1 })
+    array.push(&more, Enemy{ hp: -1 })
   }
   for i in 0..500 {
     check(other.items[i] == #cast(u64, i))
   }
-  check(enemies.items[999].hp == 999 && enemies.items.len == 1501)
+  check(more.items[499].hp == -1 && more.items.len == 500)
+  array.release(&more)
 
   extra: [3]u64 = [7, 8, 9]
   array.push_all(&other, extra[..])
@@ -49,28 +60,44 @@ fn main() {
   check(other.items.len == 0 && (array.pop(&other) catch 999) == 999)
   array.push(&other, 42)
   check(other.items[0] == 42)
+  array.release(&other)
+  mem.arena_release(parent)
 
   /* Alone on its arena, an array grows in place: 1,048,576 slots in
      8 MiB, not the 16 MiB its moves would leave behind. */
-  alone := mem.arena_alloc(0)
-  numbers: array.Array<u64>
-  array.init(&numbers, alone, 0)
+  numbers := array.make<u64>()
+  defer array.release(&numbers)
   for i in 0..1000000 {
     array.push(&numbers, #cast(u64, i) * 3)
   }
   check(numbers.items.len == 1000000 && numbers.items[999999] == 2999997 && numbers.items[12345] == 37035)
-  check(mem.arena_used(alone) < 9 * mem.MiB)
+  check(mem.arena_used(numbers.arena) < 9 * mem.MiB)
 
-  /* A capacity takes the storage at init: pushes up to it never move it. */
-  sized: array.Array<u64>
-  array.init(&sized, arena, 100)
+  /* reserve takes the storage up front: pushes up to it never move it. */
+  sized := array.make<u64>()
+  defer array.release(&sized)
+  array.reserve(&sized, 100)
   check(sized.items.len == 0 && sized.storage.len == 100)
   start := #cast(usize, &sized.storage[0])
   for i in 0..100 {
     array.push(&sized, #cast(u64, i))
-    array.push(&other, #cast(u64, i))
   }
   check(#cast(usize, &sized.items[0]) == start && sized.items[99] == 99 && sized.storage.len == 100)
   array.push(&sized, 100)
   check(sized.items.len == 101 && sized.items[100] == 100 && sized.items[7] == 7)
+
+  /* Text elements are copied in. */
+  words := array.make<[]const u8>()
+  defer array.release(&words)
+  buffer: [3]u8 = ['c', 'a', 't']
+  array.push(&words, buffer[..])
+  buffer[0] = 'b'
+  check(words.items[0][0] == 'c')
+
+  /* Elements that point elsewhere need make_borrowing. */
+  target: i32 = 3
+  pointers := array.make_borrowing<*i32>(nil)
+  defer array.release(&pointers)
+  array.push(&pointers, &target)
+  check(pointers.items[0].* == 3)
 }

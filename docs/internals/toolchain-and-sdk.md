@@ -215,7 +215,7 @@ non-aliasing merely because they are `const`.
 - `heap/container/chain`: the slot count is fixed when the table is made and
   insertion never allocates, so size the slots for the expected entry count.
   `heap/container/map` grows instead; for keys from untrusted input, pass a seed
-  from `std/crypto/random` to `map.init_with`.
+  from `std/crypto/random` to `map.make_with`.
 - `strings.reserve` (`heap/strings`): extends the last arena allocation in place when
   possible; otherwise copies live bytes to new storage. Interleaved allocations
   can therefore increase retained storage. Reacquire views after mutation.

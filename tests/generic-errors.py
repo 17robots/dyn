@@ -20,10 +20,8 @@ struct Point {
 
 fn main() {
   arena := mem.arena_alloc(0)
-  points: map.Map<Point, u32>
-  map.init(&points, arena, 0)
-  names: array.Array<u32>
-  array.init(&names, arena, 0)
+  points := map.make_in<Point, u32>(arena)
+  names := array.make_in<u32>(arena)
   array.push(&names, "hello")
 }
 '''
@@ -34,9 +32,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-generic-errors-') as directory:
     assert result.returncode != 0, result
     lines = result.stderr.splitlines()
     main = str(work / 'main.dyn')
-    assert any(line.startswith(main + ':16:22: error: T is u32 from `&names`, but this argument makes it []const u8')
+    assert any(line.startswith(main + ':14:22: error: T is u32 from `&names`, but this argument makes it []const u8')
                for line in lines), result.stderr
-    assert any(line.startswith(main + ':13:3: error: #assert failed: map.init: keys must be') for line in lines), result.stderr
+    assert any(line.startswith(main + ':12:13: error: #assert failed: map.make: keys must be') for line in lines), result.stderr
     assert any('map.dyn' in line and 'note: reported inside the library here' in line for line in lines), result.stderr
     assert not any('map.dyn' in line and ': error:' in line for line in lines), result.stderr
 

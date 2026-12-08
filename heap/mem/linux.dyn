@@ -2,6 +2,9 @@
 use "std/os/linux/sys"
 // Address space each arena block reserves by default. Only touched pages cost memory.
 const DefaultBlock: usize = 64 * GiB
+// Block reservation for arenas a program may have thousands of, such as a
+// container's own arena: reserved address space only, so 1 GiB is cheap.
+pub const SmallArenaBlock: usize = 1 * GiB
 fn mapping_allocate(size: usize) Mapping {
   address := sys.syscall6(sys.Mmap, 0, size, 3, 16418, -1, 0)
   if address < 0 { return Mapping{ error: address } }

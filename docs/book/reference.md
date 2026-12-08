@@ -18,6 +18,8 @@ verified by `tests/book.py`.
 - **Lifetime pass removed:** The compiler no longer tracks arena marks, rewinds or borrows across statements.
 - **Reflection memory facts:** `TypeInfo` gains `has_pointers` and `nocopy`, both usable in `#assert`.
 - **`--check-memory` replaces `--check-lifetimes`:** Debug builds with `--check-memory` never reuse rewound or released arena memory, protect and poison it, name the arena in the fault message, check thread affinity, and warn at exit about arenas that were never released.
+- **Containers own their memory:** `array.Array<T>` and `map.Map<K, V>` are `nocopy` and keep an arena of their own.
+- **Lookups return copies:** `map.get` returns `V!MapErr` (`NotFound`), `array.get` and `array.last` return `T!ArrayErr` (`OutOfRange`), and the address versions are `get_ref` and `last_ref`.
 
 ## Language lexicon
 
@@ -63,7 +65,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **170 modules** (3,680 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **170 modules** (3,692 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |

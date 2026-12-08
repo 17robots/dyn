@@ -63,7 +63,15 @@ static const RemovedApi removed_apis[] = {
   {"core/hash", "hash64", "fnv1a64", "it is FNV-1a: hash.fnv1a64(source)"},
   {"core/bufio", "ReadStatus", NULL, "bufio.read_until returns the record; it sets reader.ended at the end and fails with Capacity when destination fills"},
   {"core/bufio", "ReadResult", NULL, "bufio.read_until returns the record as []u8"},
-  {"heap/container/map", "init_seeded_with", "init_with", "map.init_with takes the seed after the arena"},
+  {"heap/container/map", "init_seeded", NULL, "m := map.make_with<K, V>(arena, seed, map.default_hash, map.default_equal)"},
+  {"heap/container/map", "init_seeded_with", NULL, "m := map.make_with<K, V>(arena, seed, hash_key, equal_key)"},
+  /* Containers own their memory */
+  {"heap/container/map", "init", NULL,
+   "maps own their memory now: m := map.make<K, V>(), or map.make_in<K, V>(arena) for blocks from arena; map.reserve(&m, n) for a capacity; map.release(&m) gives it back"},
+  {"heap/container/map", "init_with", NULL,
+   "m := map.make_with<K, V>(arena, seed, hash_key, equal_key); a nil arena means OS pages"},
+  {"heap/container/array", "init", NULL,
+   "arrays own their memory now: a := array.make<T>(), or array.make_in<T>(arena) for blocks from arena; array.reserve(&a, n) for a capacity; array.release(&a) gives it back"},
   {"core/crypto/x509", "Reason", "CertErr", "the error is x509.CertErr; validate fails with it"},
   {"core/bytes", "ascii_to_lower", "ascii_lower", "use bytes.ascii_lower(byte); bytes.ascii_lower_in_place(text) lowers a slice"},
   {"core/bytes", "ascii_to_upper", "ascii_upper", "use bytes.ascii_upper(byte)"},
@@ -220,7 +228,7 @@ static const RemovedApi removed_apis[] = {
   {"std/time", "DeadlineResult", NULL, "deadline functions return their values"},
   {"std/time", "ExpiredResult", NULL, "deadline functions return their values"},
   /* core: std cleanup for preview 48 (docs/migrations/std-48-core.md) */
-  {"std/collections", "map_contains", NULL, "use map.get(&m, key) != nil from heap/container/map"},
+  {"std/collections", "map_contains", NULL, "use map.contains(&m, key) from heap/container/map"},
   {"core/slice", "eql", "equal", "use slice.equal(a, b)"},
   {"std/testing", "expect_equal_bytes", "expect_equal",
    "use testing.expect_equal(left, right, message); write expect_equal<[]const u8> when one side is mutable"},
@@ -394,7 +402,7 @@ static const MovedApi moved_apis[] = {
   {"core/bytes", "Builder", "heap/strings", "Builder", false,
    "start from strings.Builder{} and grow it with strings.append(arena, &b, bytes)"},
   /* heap/mem: growable arrays live in heap/container/array */
-  {"heap/mem", "append", "heap/container/array", "push", false, "array.init(&items, arena, 0), then array.push(&items, value)"},
+  {"heap/mem", "append", "heap/container/array", "push", false, "items := array.make_in<T>(arena), then array.push(&items, value)"},
   {"heap/mem", "append_many", "heap/container/array", "push_all", false, "array.push_all(&items, values)"},
   /* crypto: facades merged into their primitives, SHA-256 and HMAC out of core/crypto/core */
   {"std/crypto/aes", "gcm_seal", "heap/crypto/aead", "seal", false,
@@ -453,8 +461,8 @@ static const MovedApi moved_apis[] = {
   {"core/crypto/sha2", "equal_constant_time", "core/crypto/core", "equal_constant_time", true, NULL},
   /* core: std cleanup for preview 48 (docs/migrations/std-48-core.md) */
   {"std/collections", "Array", "heap/container/array", "Array", true, NULL},
-  {"std/collections", "array", "heap/container/array", "init", false,
-   "declare items: array.Array<T> and call array.init(&items, arena, 0)"},
+  {"std/collections", "array", "heap/container/array", "make_in", false,
+   "items := array.make<T>(), or array.make_in<T>(arena)"},
   {"std/collections", "push", "heap/container/array", "push", true, NULL},
   {"std/collections", "push_ref", "heap/container/array", "push_ref", true, NULL},
   {"std/collections", "push_all", "heap/container/array", "push_all", true, NULL},
@@ -464,14 +472,14 @@ static const MovedApi moved_apis[] = {
   {"std/collections", "Entry", "heap/container/map", "Entry", true, NULL},
   {"std/collections", "Map", "heap/container/map", "Map", true, NULL},
   {"std/collections", "Walk", "heap/container/map", "Walk", true, "it.entry now points at the entry"},
-  {"std/collections", "map", "heap/container/map", "init", false,
-   "declare m: map.Map<K, V> and call map.init(&m, arena, 0)"},
-  {"std/collections", "map_seeded", "heap/container/map", "init_with", false,
-   "declare m: map.Map<K, V> and call map.init_with(&m, arena, 0, seed, map.default_hash, map.default_equal)"},
-  {"std/collections", "map_with", "heap/container/map", "init_with", false,
-   "declare m: map.Map<K, V> and call map.init_with(&m, arena, 0, map.DefaultSeed, hash_key, equal_key)"},
-  {"std/collections", "map_seeded_with", "heap/container/map", "init_with", false,
-   "declare m: map.Map<K, V> and call map.init_with(&m, arena, 0, seed, hash_key, equal_key)"},
+  {"std/collections", "map", "heap/container/map", "make_in", false,
+   "m := map.make<K, V>(), or map.make_in<K, V>(arena)"},
+  {"std/collections", "map_seeded", "heap/container/map", "make_with", false,
+   "m := map.make_with<K, V>(arena, seed, map.default_hash, map.default_equal)"},
+  {"std/collections", "map_with", "heap/container/map", "make_with", false,
+   "m := map.make_with<K, V>(arena, map.DefaultSeed, hash_key, equal_key)"},
+  {"std/collections", "map_seeded_with", "heap/container/map", "make_with", false,
+   "m := map.make_with<K, V>(arena, seed, hash_key, equal_key)"},
   {"std/collections", "map_insert", "heap/container/map", "insert", true, NULL},
   {"std/collections", "map_get", "heap/container/map", "get", true, NULL},
   {"std/collections", "map_upsert", "heap/container/map", "upsert", true, NULL},
@@ -651,7 +659,6 @@ static const PatternApi pattern_apis[] = {
   {"core/math", "min_value", 0, "#min($T)", "write #min(T)", NULL},
   {"heap/encoding/mdesk", "empty", 0, "&$Q.Nil", "the stub is &mdesk.Nil", NULL},
   {"heap/strings", "from_buffer", 1, "$Q.Builder{ storage: $1 }", "start from strings.Builder{ storage: bytes }; strings.append(arena, &b, bytes) grows it", NULL},
-  {"heap/container/map", "init_seeded", 3, "$Q.init_with($1, $2, 0, $3, $Q.default_hash, $Q.default_equal)", "pass the seed to map.init_with(&m, arena, 0, seed, map.default_hash, map.default_equal)", NULL},
   /* core/parse: one failure model, T!ParseErr */
   {"core/parse", "u64_decimal", 1, "$Q.value<u64>($1)", "use parse.value<u64>(text)", NULL},
   {"core/parse", "i64_decimal", 1, "$Q.value<i64>($1)", "use parse.value<i64>(text)", NULL},
@@ -676,10 +683,9 @@ static const PatternApi pattern_apis[] = {
    with the old count (arguments) is an error whose fix rewrites it from
    pattern, as in pattern_apis. A call with any other count is left to sema. */
 static const PatternApi reshaped_apis[] = {
-  /* A capacity up front: 0 keeps the old growth from empty */
-  {"heap/container/map", "init", 2, "$Q.init($1, $2, 0)", "map.init takes a starting capacity: map.init(&m, arena, 0) grows from empty", NULL},
-  {"heap/container/map", "init_with", 5, "$Q.init_with($1, $2, 0, $3, $4, $5)", "map.init_with takes a starting capacity after the arena: map.init_with(&m, arena, 0, seed, hash, equal)", NULL},
-  {"heap/container/array", "init", 2, "$Q.init($1, $2, 0)", "array.init takes a starting capacity: array.init(&a, arena, 0) grows from empty", NULL},
+  /* Containers own their memory: make takes no arena */
+  {"heap/container/map", "make", 1, NULL, "maps own their memory now: map.make<K, V>() takes OS pages, map.make_in<K, V>(arena) takes blocks from arena", NULL},
+  {"heap/container/array", "make", 1, "$Q.make_in<$T>($1)", "arrays own their memory now: array.make<T>() takes OS pages, array.make_in<T>(arena) takes blocks from arena", NULL},
 };
 
 /* Names other languages use for std functions, and the Dyn function to use

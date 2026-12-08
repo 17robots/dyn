@@ -7,7 +7,6 @@ use "core/fmt"
 use "std/console"
 use "heap/mem"
 use "core/sort"
-use "heap/strings"
 
 struct Total {
   amount: Cents,
@@ -19,24 +18,19 @@ struct Row {
   total: Total,
 }
 
-// Adds amount under key. A map stores the key slice, not its bytes, and key
-// points into a buffer the next CSV field overwrites, so a new key is copied
-// into the arena first.
-fn add_to(totals: *map.Map<[]const u8, Total>, arena: *mem.Arena, key: []const u8, amount: Cents) {
-  found := map.get(totals, key)
-  if found == nil {
-    kept: []const u8 = strings.clone(arena, key)
-    map.insert(totals, kept, Total{ amount: amount, count: 1 })
-    return
-  }
-  found.amount += amount
-  found.count += 1
+// Adds amount under key. key points into a buffer the next CSV field
+// overwrites; that is fine, because a map copies a new text key into its
+// own memory.
+fn add_to(totals: *map.Map<[]const u8, Total>, key: []const u8, amount: Cents) {
+  total := map.upsert(totals, key, Total{})
+  total.amount += amount
+  total.count += 1
 }
 
 // A map has no order. Copy its entries into an array to sort them.
 fn rows(totals: *const map.Map<[]const u8, Total>, arena: *mem.Arena) []Row {
-  result: array.Array<Row>
-  array.init(&result, arena, 0)
+  // A Row's name is the map's copy of the key: the array borrows it.
+  result := array.make_borrowing<Row>(arena)
   walk := map.walk(totals)
   for map.next(&walk) {
     array.push(&result, Row{ name: walk.entry.key, total: walk.entry.value })

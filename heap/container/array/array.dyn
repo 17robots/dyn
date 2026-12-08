@@ -1,48 +1,119 @@
-// Growing arrays on an arena. init takes the arena once, with the number of
-// elements to make room for up front (0 when unknown); push adds to the end:
+// Growing arrays that own their memory. An array keeps its elements, and
+// copies of text elements, in an arena of its own, made at the first push and
+// given back by release:
 //
-//   enemies: array.Array<Enemy>
-//   array.init(&enemies, arena, 0)
+//   enemies := array.make<Enemy>()
+//   defer array.release(&enemies)
 //   array.push(&enemies, Enemy{ hp: 10 })
-//   first := array.get(&enemies, 0)
+//   first := array.get(&enemies, 0) catch (Enemy{})
 //   for e in enemies.items {
 //     use(e)
 //   }
 //
-// items is an ordinary slice: index it, walk it, pass it on. get returns nil
-// past the end. Arrays share arenas freely. When one is full it grows to
-// twice the size: in place when its storage is the arena's newest push and
-// the block has room, otherwise by moving to new storage, which leaves the
-// old storage in the arena. Either way, element pointers and copies of items
-// go stale at the next push. A capacity at init avoids both, when the count
-// is known. For items that must never move, give a slice its own arena and
-// use mem.append, or use a chunk list.
+// items is an ordinary slice: index it, walk it, pass it on. make takes OS
+// pages; make_in(parent) carves the array's blocks from parent, for many
+// small arrays. Elements must not hold pointers, apart from text ([]u8,
+// []const u8), which the array copies in. Elements that point elsewhere need
+// make_borrowing, which copies nothing: whatever they point to must stay put
+// while the array uses it. An array is nocopy: pass &enemies around.
+//
+// When an array is full it grows to twice the size: in place when its
+// storage is the arena's newest push and the block has room, so nothing
+// moves, otherwise by copying to new storage and keeping the old storage,
+// untouched, until release. An element address or a copy of items from
+// before a push may therefore read an old copy, but never memory that
+// something else now uses. reserve avoids the moves, when the count is known.
+// For elements that must never move, use a chunk list.
 
 use mem "heap/mem"
 use "core/slice"
 
 // items is the used front of storage.
-pub struct Array<T> {
+pub nocopy struct Array<T> {
   items: []T,
   storage: []T,
+  // The array's own arena: nil until the first push, and after release.
   arena: *mem.Arena,
+  // Where the arena's blocks come from; nil for OS pages.
+  parent: *mem.Arena,
+  // Set by the make functions.
+  made: bool,
+  // Text elements are copied into the arena; false for make_borrowing.
+  copies_text: bool,
 }
 
-// Sets up an empty array with room for capacity elements, pushed from arena
-// now. A capacity of 0 allocates nothing until the first push.
-pub fn init<T>(a: *Array<T>, arena: *mem.Arena, capacity: usize) {
-  empty: Array<T>
-  a.* = empty
-  a.arena = arena
-  a.storage = mem.push_array<T>(arena, capacity)
-  a.items = a.storage[..0]
+// OutOfRange: the index is past the end, or the array is empty.
+pub enum ArrayErr { OutOfRange }
+
+// Returns an empty array on OS pages. Nothing is allocated until the first
+// push. Elements must not hold pointers other than text; see make_borrowing.
+pub fn make<T>() Array<T> {
+  return make_in<T>(nil)
 }
 
-// Returns an empty array backed by arena. Nothing is allocated until the first push.
-pub fn make<T>(arena: *mem.Arena) Array<T> {
-  result: Array<T>
-  result.arena = arena
-  return result
+// Returns an empty array whose arena takes its blocks from parent, a few KiB
+// at a time, and gives them back to parent at release. A rewind or reset of
+// parent that takes those blocks back ends the array.
+pub fn make_in<T>(parent: *mem.Arena) Array<T> {
+  case T {
+    []const u8, []u8 => {}
+    _ => {
+      #assert(!#typeof(T).has_pointers, "array.make: the element type holds pointers the array would not own; use array.make_borrowing")
+    }
+  }
+  a := make_borrowing<T>(parent)
+  a.copies_text = true
+  return #take(&a)
+}
+
+// Like make_in, for elements that point to memory the array does not own.
+// Text is not copied either. Whatever they point to must stay put while the
+// array uses it.
+pub fn make_borrowing<T>(parent: *mem.Arena) Array<T> {
+  a: Array<T>
+  a.parent = parent
+  a.made = true
+  return #take(&a)
+}
+
+// Gives the array's memory back and leaves it empty, ready for reuse. Every
+// element address, copy of items and text from the array goes stale.
+pub fn release<T>(a: *Array<T>) {
+  mem.arena_release(a.arena)
+  a.arena = nil
+  a.items = a.items[..0]
+  a.storage = a.storage[..0]
+}
+
+// The array's arena, made on first use.
+fn own_arena<T>(a: *Array<T>) *mem.Arena {
+  if a.arena != nil { return a.arena }
+  if !a.made {
+    #panic("make the array with array.make, array.make_in or array.make_borrowing first")
+  }
+  if a.parent == nil {
+    a.arena = mem.arena_alloc(mem.SmallArenaBlock)
+    mem.arena_label(a.arena, "array")
+  } else {
+    source := mem.within(a.parent, 0)
+    source.block_size = 4096
+    a.arena = mem.arena_from_source(source)
+  }
+  return a.arena
+}
+
+// A copy of text in the array's arena, for arrays that copy text; any other
+// value as it is.
+fn own<T>(a: *Array<T>, value: T) T {
+  case T {
+    []const u8, []u8 => {
+      if !a.copies_text || value.len == 0 { return value }
+      copy := mem.push_array<u8>(a.arena, value.len)
+      _ = slice.copy(copy, value)
+      return copy
+    }
+    _ => { return value }
+  }
 }
 
 // Ensures room for at least capacity elements without changing a.items.len.
@@ -57,14 +128,14 @@ pub fn push<T>(a: *Array<T>, value: T) {
   _ = push_ref(a, value)
 }
 
-// Adds value at the end and returns its address, which goes stale at the
-// next push.
+// Adds value at the end and returns its address, which may stop being the
+// array's element at the next push.
 pub fn push_ref<T>(a: *Array<T>, value: T) *T {
   count := a.items.len
   if count == a.storage.len {
     grow(a, count + 1)
   }
-  a.storage[count] = value
+  a.storage[count] = own(a, value)
   a.items = a.storage[..count + 1]
   return &a.storage[count]
 }
@@ -82,9 +153,7 @@ fn at_cursor<T>(arena: *const mem.Arena, storage: []const T, extra: usize) bool 
 // Room for at least need elements, doubling. Storage that is the arena's
 // newest push grows in place, with no copy.
 fn grow<T>(a: *Array<T>, need: usize) {
-  if a.arena == nil {
-    #panic("call array.init before array.push")
-  }
+  arena := own_arena(a)
   capacity := a.storage.len * 2
   if capacity < 8 {
     capacity = 8
@@ -93,15 +162,15 @@ fn grow<T>(a: *Array<T>, need: usize) {
     capacity = need
   }
   extra := capacity - a.storage.len
-  if at_cursor(a.arena, a.storage, extra) {
-    more := mem.push_array<T>(a.arena, extra)
+  if at_cursor(arena, a.storage, extra) {
+    more := mem.push_array<T>(arena, extra)
     if #cast(usize, &more[0]) == #cast(usize, &a.storage[0]) + a.storage.len * #sizeof(T) {
       a.storage = #slice(&a.storage[0], capacity)
       a.items = a.storage[..a.items.len]
       return
     }
   }
-  fresh := mem.push_array<T>(a.arena, capacity)
+  fresh := mem.push_array<T>(arena, capacity)
   _ = slice.copy(fresh, a.items)
   a.storage = fresh
   a.items = fresh[..a.items.len]
@@ -118,6 +187,14 @@ pub fn push_all<T>(a: *Array<T>, values: []const T) {
     grow(a, total)
   }
   _ = slice.move(a.storage[count..], values)
+  case T {
+    []const u8, []u8 => {
+      for i in count..total {
+        a.storage[i] = own(a, a.storage[i])
+      }
+    }
+    _ => {}
+  }
   a.items = a.storage[..total]
 }
 
@@ -133,7 +210,7 @@ pub fn insert<T>(a: *Array<T>, index: usize, value: T) {
   if index < count {
     _ = slice.move(a.storage[index + 1..count + 1], a.storage[index..count])
   }
-  a.storage[index] = value
+  a.storage[index] = own(a, value)
   a.items = a.storage[..count + 1]
 }
 
@@ -167,7 +244,7 @@ pub fn swap_remove<T>(a: *Array<T>, index: usize) T {
   return removed
 }
 
-// Shortens the array to at most length elements. Its storage stays in the arena.
+// Shortens the array to at most length elements. Its storage stays in its arena.
 pub fn truncate<T>(a: *Array<T>, length: usize) {
   if length < a.items.len {
     a.items = a.items[..length]
@@ -194,28 +271,41 @@ pub fn slice<T>(a: *const Array<T>) []T {
   return a.items
 }
 
-// The element at index, or nil past the end.
-pub fn get<T>(a: *const Array<T>, index: usize) *T {
-  if index >= a.items.len { return nil }
+// A copy of the element at index, or OutOfRange past the end.
+pub fn get<T>(a: *const Array<T>, index: usize) T!ArrayErr {
+  if index >= a.items.len { fail .OutOfRange }
+  return a.items[index]
+}
+
+// The address of the element at index, or OutOfRange past the end. It may
+// stop being the array's element at the next push, and goes stale at release.
+pub fn get_ref<T>(a: *const Array<T>, index: usize) *T!ArrayErr {
+  if index >= a.items.len { fail .OutOfRange }
   return &a.items[index]
 }
 
-// The last element, or nil when the array is empty.
-pub fn last<T>(a: *const Array<T>) *T {
-  if a.items.len == 0 { return nil }
+// A copy of the last element, or OutOfRange when the array is empty.
+pub fn last<T>(a: *const Array<T>) T!ArrayErr {
+  if a.items.len == 0 { fail .OutOfRange }
+  return a.items[a.items.len - 1]
+}
+
+// The address of the last element, or OutOfRange when the array is empty.
+pub fn last_ref<T>(a: *const Array<T>) *T!ArrayErr {
+  if a.items.len == 0 { fail .OutOfRange }
   return &a.items[a.items.len - 1]
 }
 
 // Removes and returns the last element, or fails when the array is empty.
-pub fn pop<T>(a: *Array<T>) T! {
+pub fn pop<T>(a: *Array<T>) T!ArrayErr {
   count := a.items.len
-  if count == 0 { fail }
+  if count == 0 { fail .OutOfRange }
   result := a.items[count - 1]
   a.items = a.items[..count - 1]
   return result
 }
 
-// Empties the array. Its storage stays in the arena.
+// Empties the array. Its storage stays in its arena until release.
 pub fn clear<T>(a: *Array<T>) {
   a.items = a.items[..0]
 }

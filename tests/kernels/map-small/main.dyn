@@ -3,15 +3,14 @@ use "std/console"
 use "heap/mem"
 fn main() {
   arena := mem.arena_alloc(0)
-  m: map.Map<u64, u64>
-  map.init(&m, arena, 0)
+  m := map.make_in<u64, u64>(arena)
   t: u64 = 0
   for r in 0..20000 {
     for i in 0..1000 {
       map.insert(&m, #cast(u64, i) * 7, #cast(u64, i))
     }
     for i in 0..1000 {
-      t += map.get(&m, #cast(u64, i) * 7).*
+      t += map.get(&m, #cast(u64, i) * 7) catch 0
     }
   }
   console.println("{}", t)

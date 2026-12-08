@@ -3,10 +3,10 @@
 | Need | Use | Moves items | Allocates on add |
 | --- | --- | --- | --- |
 | Bytes or text | `strings.Builder` (`heap/strings`) | Yes, when it grows | Yes |
-| Everyday growing list | `array.Array<T>` (`heap/container/array`) | Yes, when it grows | Yes |
+| Everyday growing list | `array.Array<T>` (`heap/container/array`), owns its memory | Yes, when it grows | Yes |
 | Long list with stable items | Chunk list | Never | One chunk at a time |
 | Links through your own nodes | Intrusive list or tree | Never | No |
-| Lookup by key | `heap/container/map` | Yes, when it grows | Yes |
+| Lookup by key | `map.Map<K, V>` (`heap/container/map`), owns its memory | Yes, when it grows | Yes |
 | Lookup through your own nodes | `heap/container/chain` | Never | No, only the slots |
 | Objects deleted one by one, behind stale checks | `pool.Pool<T>` (`heap/container/pool`) | Never | No, slots come at init |
 | Stale checks on your own slot array | Generation handles | Never | No |
@@ -50,10 +50,10 @@ shape:
 | Job | Shape |
 | --- | --- |
 | Fixed list | a slice from `mem.push_array<T>(arena, n)` |
-| Growing list | `array.Array<T>` with `array.make<T>(arena)` (`heap/container/array`) |
+| Growing list | `array.Array<T>` with `array.make<T>()` (`heap/container/array`) |
 | Growing list on a shared arena | a chunk list (`heap/container/chunk`) |
 | Trees, free lists, an item in several lists | intrusive links (`core/container/list`) |
-| Lookup by key | `map.Map<K, V>` with `map.make<K, V>(arena)` (`heap/container/map`) |
+| Lookup by key | `map.Map<K, V>` with `map.make<K, V>()` (`heap/container/map`) |
 | Lookup through your own nodes | hash slots chained through `hash_next` (`heap/container/chain`) |
 | Objects deleted one by one, referred to by handle | `pool.Pool<T>` with `pool.make<T>(arena, capacity)` (`heap/container/pool`) |
 | References into slots you lay out yourself | generation handles (`core/container/slot_map`) |
@@ -68,45 +68,52 @@ const nil_entity: Entity = Entity{}
 
 ## Arrays
 
-`heap/container/array` is the everyday growing list. Like a map, it takes its arena
-once, and arrays can share one:
+`heap/container/array` is the everyday growing list. An array owns its memory:
+an arena of its own, made at the first push and given back by `release`.
 
 ```dyn
 use "heap/container/array"
-use "heap/mem"
 
 struct Enemy {
   hp: i32,
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  enemies := array.make<Enemy>(arena)
+  enemies := array.make<Enemy>()
+  defer array.release(&enemies)
   array.push(&enemies, Enemy{ hp: 10 })
   boss := array.push_ref(&enemies, Enemy{ hp: 300 })
   boss.hp -= 50
-  first := array.get(&enemies, 0)
-  if first != nil {
-    first.hp += 1
-  }
-  for e in enemies.items {
-    _ = e.hp
+  first := array.get(&enemies, 0) catch (Enemy{})
+  _ = first.hp
+  for *e in enemies.items {
+    e.hp += 1
   }
 }
 ```
 
-- `array.make<T>(arena)` is the everyday one-line constructor (starts empty and allocates on the first push). Use `array.init(&a, arena, n)` when you want to pre-allocate room for `n` elements up front or initialize a field inside an existing struct.
+- `array.make<T>()` takes OS pages. `array.make_in<T>(arena)` takes its blocks
+  from `arena`, a few KiB at a time, for many small arrays; `release` gives them
+  back to `arena` for the next array.
+- Elements must not hold pointers, apart from text (`[]u8`, `[]const u8`),
+  which `push` copies into the array. An element type that points elsewhere,
+  such as a struct with a text field, is a compile error at `make`; use
+  `array.make_borrowing<T>(arena)`, which copies nothing, and keep what the
+  elements point to alive while the array uses it.
+- An `Array` is `nocopy`: pass `&enemies`. A struct holding one is `nocopy` too.
 - `items` is an ordinary slice: index it, walk it, pass it on. An `Array`
   itself is not iterable, so `for e in enemies` is an error; loop over
   `enemies.items`.
 - `push` adds to the end; `push_ref` also returns the new element. `push_all`
-  adds a slice, `pop` removes and returns the last element and fails (`T!`)
-  when the array is empty, and `clear` empties the array.
-- `get` returns nil past the end.
-- A full array grows to twice the size, so element pointers and copies of
-  `items` go stale at the next push. Storage that is the arena's newest push
-  grows in place when its block has room; otherwise the array moves and the
-  old storage stays in the arena. A pre-sized capacity (`array.init` or `array.reserve`) avoids both.
+  adds a slice, `pop` removes and returns the last element and fails with
+  `OutOfRange` when the array is empty, and `clear` empties the array.
+- `get` and `last` return a copy, or fail with `OutOfRange`. `get_ref` and
+  `last_ref` return the element's address.
+- A full array grows to twice the size: in place when nothing else was pushed
+  after it, otherwise by copying to new storage. The old storage stays,
+  untouched, until `release`, so an element address or a copy of `items` from
+  before the push reads an old copy, never memory something else now uses.
+  `array.reserve(&a, n)` takes room for `n` elements up front.
 
 Walking an array uses the ordinary `for` forms on `items`: a copy of each
 element, a pointer to change it in place, and the index when the body needs it:
@@ -117,9 +124,8 @@ use "heap/mem"
 use "std/console"
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  scores := array.make<i32>(arena)
+  scores := array.make<i32>()
+  defer array.release(&scores)
   array.push(&scores, 90)
   array.push(&scores, 85)
   for score, i in scores.items {
@@ -199,22 +205,20 @@ fn reuse(first_free: **Node, root: *Node, arena: *mem.Arena) *Node {
 
 ## Hash tables
 
-`heap/container/map` is the everyday map. It grows, takes any key type, and needs
-no node struct:
+`heap/container/map` is the everyday map. Like an array, it owns its memory and
+needs no node struct:
 
 ```dyn
 use "heap/container/map"
-use "heap/mem"
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  ages := map.make<[]const u8, i32>(arena)
+  ages := map.make<[]const u8, i32>()
+  defer map.release(&ages)
   map.insert(&ages, "ada", 36)
-  age := map.get(&ages, "ada")
-  if age != nil {
-    age.* += 1
-  }
-  visits := map.make<[]const u8, u64>(arena)
+  age := map.get(&ages, "ada") catch 0
+  _ = age
+  visits := map.make<[]const u8, u64>()
+  defer map.release(&visits)
   map.upsert(&visits, "ada", 0).* += 1
   it := map.walk(&visits)
   for map.next(&it) {
@@ -223,27 +227,31 @@ fn main() {
 }
 ```
 
-`map.make<K, V>(arena)` (and `map.init(&m, arena, cap)` for pre-sized or in-place initialization) works for keys that are integers, enums, bools, pointers or text
-(`[]u8`, `[]const u8`): they hash and compare by value, text by content. Any other key type is a
-compile error at that `make`/`init`; give `map.init_with(&m, arena, 0, map.DefaultSeed, hash, equal)`
-a pair instead: `fn(seed: u64, key: K) u64` and `fn(a: K, b: K) bool`.
+`map.make<K, V>()` and `map.make_in<K, V>(arena)` work for keys that are integers, enums,
+bools, pointers or text (`[]u8`, `[]const u8`): they hash and compare by value, text by
+content. Any other key type is a compile error at that `make`; give
+`map.make_with<K, V>(arena, map.DefaultSeed, hash, equal)` a pair instead:
+`fn(seed: u64, key: K) u64` and `fn(a: K, b: K) bool`. A nil arena means OS pages.
 
-`get` returns a pointer or nil, and that pointer goes stale at the next `insert`. Text
-keys are borrowed. For keys an attacker chooses, pass a seed from `std/crypto/random` to
-`map.init_with(&m, arena, 0, seed, map.default_hash, map.default_equal)`.
+Text keys and values are copied into the map, so a key can come from a buffer that
+changes next. Keys or values that hold other pointers are a compile error at `make`; use
+`map.make_borrowing<K, V>(arena)` (or `make_borrowing_with`), which copies nothing. For
+keys an attacker chooses, pass a seed from `std/crypto/random` to
+`map.make_with<K, V>(arena, seed, map.default_hash, map.default_equal)`.
 
-`insert` sets a value. `upsert(&m, key, initial)` returns the value for key, adding
-`initial` first when it is absent, so counting takes one lookup. `walk` and `next`
-visit every entry, in no useful order, through `it.entry`.
+`get` returns a copy of the value, or fails with `NotFound`; `contains` and `get_or`
+answer without a catch. `get_ref` returns the value's address. `insert` sets a value.
+`upsert(&m, key, initial)` returns the value's address, adding `initial` first when it is
+absent, so counting takes one lookup. `walk` and `next` visit every entry, in no useful
+order, through `it.entry`. A map is `nocopy`: pass `&ages`.
 
 Each entry has a one-byte tag beside its key and value. A lookup reads tags first and
 only reads an entry whose tag matches, so large maps touch less memory.
 
-The last argument of `init` is a starting capacity: `map.init(&m, arena, n)` takes tables
-for `n` entries at once, and 0 takes nothing until the first insert. A full map doubles
-its tables. Tables that are the arena's newest push grow in place when the block has
-room; otherwise the map moves to new tables and the old ones stay in the arena. When the
-count is known, a capacity avoids both.
+A full map doubles its tables by moving to new ones. The old tables stay, untouched,
+until `release`: an address from `get_ref` or `upsert` stops being the map's value at the
+next insert or remove, but still reads an old copy rather than another key's value or
+reused memory. `map.reserve(&m, n)` takes tables for `n` entries up front.
 
 The intrusive table below allocates nothing after its slots and never moves nodes.
 A table is a slot slice, `[]*T`, and nodes chain through `key`, `hash` and

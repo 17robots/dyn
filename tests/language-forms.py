@@ -12,8 +12,8 @@ ERRORS = {
     # A branch on a constant is still type-checked: folding is not `when`.
     'fn count<K>(key: K) usize {\n  if #typeof(K).kind == TypeKind.Slice {\n    return key.len\n  }\n  return 1\n}\nfn main() {\n  _ = count(4)\n}\n':
         'field access requires struct or struct pointer',
-    'use "heap/container/map"\nuse "heap/mem"\nstruct P { x: i32 }\nfn main() {\n  m: map.Map<P, i32>\n  map.init(&m, mem.arena_alloc(0), 0)\n}\n':
-        'map.init: keys must be integers, enums, bools, pointers or text; use map.init_with for other keys',
+    'use "heap/container/map"\nuse "heap/mem"\nstruct P { x: i32 }\nfn main() {\n  m := map.make_in<P, i32>(mem.arena_alloc(0))\n  map.release(&m)\n}\n':
+        'map.make: keys must be integers, enums, bools, pointers or text; use map.make_with for other keys',
     'fn only<K>(key: K) K {\n  #assert(#typeof(K).kind == TypeKind.Integer, "only integers")\n  return key\n}\nfn main() {\n  _ = only(true)\n}\n':
         '#assert failed: only integers',
     'fn main() {\n  big: u64 = 1\n  at: usize = big\n  _ = at\n}\n':

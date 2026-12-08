@@ -25,5 +25,5 @@ with tempfile.TemporaryDirectory(prefix='dyn-container-array-') as temporary:
     subprocess.run([DYN, 'build', str(unset), '--quiet', '--no-cache', '--output', str(unset / 'program')],
                    check=True, timeout=120)
     result = subprocess.run([str(unset / 'program')], capture_output=True, text=True, timeout=30)
-    assert result.returncode != 0 and 'call array.init before array.push' in result.stderr, result
+    assert result.returncode != 0 and 'make the array with array.make' in result.stderr, result
 print('PASS container array')

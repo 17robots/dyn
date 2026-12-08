@@ -116,18 +116,16 @@ fn main() {
   if xs[0] != 3 || xs[2] != 1 { #panic("slice.reverse") }
 
   // 7. generic containers
-  nums: array.Array<i32>
-  array.init(&nums, arena, 0)
+  nums := array.make_in<i32>(arena)
   array.push(&nums, 10)
   array.push(&nums, 20)
   if nums.items.len != 2 || nums.items[1] != 20 { #panic("array") }
 
-  counts: map.Map<[]const u8, u32>
-  map.init(&counts, arena, 0)
+  counts := map.make_in<[]const u8, u32>(arena)
   map.upsert(&counts, "alpha", 0).* += 3
   map.upsert(&counts, "beta", 0).* += 7
-  got := map.get(&counts, "alpha")
-  if got == nil || got.* != 3 { #panic("map") }
+  got := map.get(&counts, "alpha") catch 0
+  if got != 3 { #panic("map") }
 
   q: ring.Ring<u32>
   ring.init(&q, mem.push_array<u32>(arena, 4))

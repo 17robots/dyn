@@ -29,6 +29,18 @@ servers so they pick up the new `dyn`.
   warn at exit about arenas that were never released. Use
   `mem.arena_label(&arena, "name")` to name an arena in these reports. The old
   flag prints the new name and exits.
+- **Containers own their memory:** `array.Array<T>` and `map.Map<K, V>` are
+  `nocopy` and keep an arena of their own. `make()` takes OS pages,
+  `make_in(arena)` takes blocks from an arena, and `release` gives the memory
+  back. Text elements, keys and values are copied in. Element, key and value
+  types that hold other pointers are a compile error at `make`; use
+  `make_borrowing`. `init` and `init_with` are gone; use
+  `make_with` for a custom hash or seed, and `reserve` for a capacity.
+- **Lookups return copies:** `map.get` returns `V!MapErr` (`NotFound`),
+  `array.get` and `array.last` return `T!ArrayErr` (`OutOfRange`), and the
+  address versions are `get_ref` and `last_ref`. A growing map always moves
+  to new tables and keeps the old ones until release, so an old address reads
+  an old copy, never another key's value or reused memory.
 
 ## 0.1.0-preview.70
 

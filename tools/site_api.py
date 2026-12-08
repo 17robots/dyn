@@ -121,7 +121,7 @@ use "std/console"
 fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  list := array.make<i32>(arena)
+  list := array.make_in<i32>(arena)
   array.push(&list, 10)
   array.push(&list, 20)
   array.push(&list, 30)
@@ -134,7 +134,7 @@ use "std/console"
 fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  scores := map.make<[]const u8, i32>(arena)
+  scores := map.make_in<[]const u8, i32>(arena)
   map.insert(&scores, "ada", 42)
   value := map.get_or(&scores, "ada", 0)
   console.println("ada={}", value)
