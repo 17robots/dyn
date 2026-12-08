@@ -16,7 +16,7 @@ start true 64 32 sid
 cold false
 remembered true hit true user 7 data ann csrf true false
 expired false
-forget sid=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax
+forget sid=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax
 after forget false
 assets 2 text/javascript; charset=utf-8 text/css; charset=utf-8
 env yes fallback

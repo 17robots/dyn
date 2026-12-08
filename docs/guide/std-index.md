@@ -2873,6 +2873,11 @@ needs an operating system.
 - `const RemovalScratch: usize = 1048`: Scratch bytes per frame that remove_tree accepts on every platform: enough for one directory read of the longest name.
 - `struct RemovalFrame { directory: Directory, name: []const u8, parent: isize }`: One directory remove_tree is inside: name borrows the parent frame's directory storage, and parent is the parent's descriptor (on Windows ...
 - `fn remove_tree(path: []const u8, frames: []RemovalFrame, scratch: []u8) !io.IoErr`: Removes path and everything under it, without following symbolic links.
+- `struct Root { path: []const u8 }`: Files inside one directory, opened by names that came from outside the program: a request path, an archive entry, a name a user typed.
+- `fn check_name(name: []const u8) !io.IoErr`: Fails with InvalidInput unless name is a plain relative name (see Root).
+- `fn open_in(root: Root, name: []const u8) File!io.IoErr`: Opens name inside root for reading.
+- `fn read_in(arena: *mem.Arena, root: Root, name: []const u8, maximum: usize) []u8!io.IoErr`: Reads name inside root into arena storage, bounded by maximum, like read_all.
+- `fn metadata_in(root: Root, name: []const u8) Metadata!io.IoErr`: Metadata for name inside root.
 
 ## std/fs/capability
 
@@ -3192,7 +3197,7 @@ needs an operating system.
 - `fn token(request: *const http.Request) []const u8`: The request's session token, or empty when it has none of the right form.
 - `fn cached(cache: *Cache, shared: *Shared, token: []const u8, now: i64) Session!io.IoErr`: The session for token from the cache: a store answer for it that is unexpired at now and not forgotten since.
 - `fn remember(cache: *Cache, token: []const u8, user: i64, csrf: []const u8, data: []const u8, expires: i64) Session!io.IoErr`: Caches what the store returned for token and returns it as a Session.
-- `fn start(arena: *mem.Arena, duration: i64) New!io.IoErr`: A fresh token and CSRF secret in arena, and the cookie that carries the token for a session that lasts duration nanoseconds (HttpOnly ...
+- `fn start(arena: *mem.Arena, duration: i64) New!io.IoErr`: A fresh token and CSRF secret in arena, and the cookie that carries the token for a session that lasts duration nanoseconds (Secure ...
 - `fn forget(shared: *Shared) http.Cookie`: After the app deleted a session from its store: every worker's cache forgets what it holds.
 - `fn csrf_ok(session: *const Session, presented: []const u8) bool`: Whether presented (a form field or header) is the session's CSRF secret, compared in constant time.
 

@@ -2567,7 +2567,7 @@ static const char *const guide_page_6[] = {
     "| `core/io` | `Reader`/`Writer` callbacks, `Cursor`, `buffer_writer`, `print_to`, `copy` and `IoErr` |\n",
     "| `std/console` | Standard streams (`stdin`, `stdout`, `stderr`) and `print`/`println`/`eprint`/`eprintln` |\n",
     "| `core/bufio` | Buffered readers and writers over caller storage |\n",
-    "| `std/fs` | Files, directories, metadata, `exists`, links, permissions, private files, atomic writes, clones, locks and read-only mappings |\n",
+    "| `std/fs` | Files, directories, metadata, `exists`, links, permissions, private files, atomic writes, clones, locks, read-only mappings, and `Root` for files named from outside the program |\n",
     "| `std/fs/capability` | File access limited to a directory descriptor (Linux, not Android) |\n",
     "| `std/fs/watch` | File watching: inotify, kqueue or ReadDirectoryChangesW |\n",
     "| `heap/path` | Lexical slash-separated paths |\n",

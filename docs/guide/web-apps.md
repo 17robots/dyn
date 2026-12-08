@@ -122,10 +122,12 @@ fn current(cache: *sessions.Cache, shared: *sessions.Shared, request: *const htt
 ```
 
 `sessions.start(arena, duration)` (nanoseconds, such as `time.Hour`) makes a token, a CSRF secret and the
-cookie (`sid`, HttpOnly, SameSite=Lax) for a new session to store: pass
+cookie (`sid`, Secure, HttpOnly, SameSite=Lax) for a new session to store: pass
 `started.cookie` in `ResponseOptions.cookies` or to `http.redirect`. After
 deleting one from the store, `sessions.forget(&shared)` empties every worker's
 cache and returns the cookie that clears it.
+Browsers keep a Secure cookie over plain HTTP only from localhost; to try
+the server over plain HTTP from another machine, clear `started.cookie.secure`.
 `sessions.csrf_ok(&session, presented)` compares a form field or
 `X-CSRF-Token` header in constant time; require it on every state-changing
 request. `data` (up to 64 bytes) is yours, such as the user's name.
@@ -316,6 +318,31 @@ bytes, the client accepts gzip and the result is smaller, and sends `Vary:
 Accept-Encoding`. Each worker keeps one encoder (about 300 KiB). Outside the
 evented server, `http.respond_compressed` takes the encoder and level, and
 `gzip.compress_to` compresses into caller storage.
+
+## Files named by requests
+
+Open files whose names come from a request through an `fs.Root`, never by
+joining the name onto a directory yourself:
+
+```dyn
+use fs "std/fs"
+use io "core/io"
+use mem "heap/mem"
+
+const Public: fs.Root = fs.Root{ path: "public" }
+
+// name is the request path after /files/.
+fn file_body(arena: *mem.Arena, name: []const u8) []u8!io.IoErr {
+  return try fs.read_in(arena, Public, name, 16 * mem.MiB)
+}
+```
+
+`fs.read_in`, `fs.open_in` and `fs.metadata_in` take only plain relative
+names: `..`, `.`, empty parts, absolute paths, backslashes, colons, NUL bytes
+and Windows device names such as `CON` fail with InvalidInput, and so does a
+symbolic link anywhere under the root. Answer InvalidInput and NotFound with
+404 alike. `http.load_directory` already loads a tree at startup with the
+same care; use a root for files that change while the server runs.
 
 ## Forms and uploads
 

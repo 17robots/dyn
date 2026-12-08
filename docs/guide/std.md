@@ -229,7 +229,7 @@ loop simply does not run.
 | `core/io` | `Reader`/`Writer` callbacks, `Cursor`, `buffer_writer`, `print_to`, `copy` and `IoErr` |
 | `std/console` | Standard streams (`stdin`, `stdout`, `stderr`) and `print`/`println`/`eprint`/`eprintln` |
 | `core/bufio` | Buffered readers and writers over caller storage |
-| `std/fs` | Files, directories, metadata, `exists`, links, permissions, private files, atomic writes, clones, locks and read-only mappings |
+| `std/fs` | Files, directories, metadata, `exists`, links, permissions, private files, atomic writes, clones, locks, read-only mappings, and `Root` for files named from outside the program |
 | `std/fs/capability` | File access limited to a directory descriptor (Linux, not Android) |
 | `std/fs/watch` | File watching: inotify, kqueue or ReadDirectoryChangesW |
 | `heap/path` | Lexical slash-separated paths |
