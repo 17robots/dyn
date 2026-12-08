@@ -55,7 +55,7 @@ See the [language reference](../guide/language.md) for exact rules.
 | `dyn help` | show help (dyn help <command>) |
 | `dyn version` | show version |
 
-**Build and global flags (41):** `--all-targets`, `--backend`, `--board`, `--check`, `--check-memory`, `--check-overflow`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-ir`, `--emit-object`, `--filter`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-float`, `--no-link`, `--opt-level`, `--opt-remarks`, `--output`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--shared`, `--target`, `--targets`, `--timings`, `--verbose`
+**Build and global flags (43):** `--all-targets`, `--backend`, `--board`, `--check`, `--check-memory`, `--check-overflow`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-ir`, `--emit-object`, `--filter`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-float`, `--no-link`, `--opt-level`, `--opt-remarks`, `--output`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--shared`, `--strict`, `--target`, `--targets`, `--timings`, `--verbose`
 
 ## Targets and boards
 

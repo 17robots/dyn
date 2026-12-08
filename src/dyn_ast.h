@@ -432,6 +432,9 @@ typedef struct {
   DynSpan name;
   DynType type;
   bool active, is_const, used, has_untyped, loop_variable;
+  /* Declared from a call's pointer or slice, such as mem.push<T>(arena):
+     memory that outlives this function's frame (vet). */
+  bool from_call;
   DynExprId untyped;
   /* Block nesting where the name lives; a nested block may shadow it. */
   uint32_t depth;

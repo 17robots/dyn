@@ -48,6 +48,9 @@ Add runtime bug detectors to `dyn build`, `dyn run`, or `dyn test` whenever you 
 - `--check-overflow`: panic immediately on integer arithmetic overflow.
 - `--check-memory`: poison rewound arena pages and catch stale arena pointers on access.
 - `--race`: instrument shared memory accesses for dynamic data-race detection.
+- `--strict`: all three at once, so CI needs one flag: `dyn test --strict DIR`.
+
+`dyn vet --raw DIR` also lists raw code: every `#slice`, pointer cast and untagged union field, so a review sees each new one. `dyn check --strict DIR` runs the same checks and fails on any finding; run it in CI next to `dyn test --strict` and `dyn fmt --check`.
 
 # Formatting, LSP and docs
 Dyn enforces **one canonical source layout** with `dyn fmt`:

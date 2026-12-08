@@ -94,6 +94,20 @@ servers so they pick up the new `dyn`.
   stops being the map's value at the next insert or remove. `dyn fix`
   renames calls.
 
+### One flag for every check
+
+- **`--strict`:** `dyn build`, `run` and `test --strict` turn on
+  `--check-overflow`, `--check-memory` and `--race`; `dyn check` and
+  `dyn vet --strict` fail on every vet finding, raw code included.
+- **`dyn vet --raw` replaces `--unsafe`:** it lists `#slice`, pointer casts,
+  untagged union fields and size multiplications that can wrap, each as
+  `raw: ...`. The old flag prints the new name and exits. Raw code in the
+  prelude the compiler adds is no longer reported against the program.
+- **Vet flags a local's address that escapes:** storing `&local`, or a slice
+  of a local array, through a parameter or into memory a call returned
+  (such as `mem.push<T>(arena)`) is reported; the address goes stale when
+  the function returns.
+
 ## 0.1.0-preview.70
 
 ### Tooling, Optimizer & Standard Library

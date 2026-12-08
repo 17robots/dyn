@@ -216,7 +216,7 @@ A backtick string, `` `C:\temp\n` ``, is raw: no escape is processed and it may 
 
 `distinct`, `packed`, `union`, `nocopy`, `align`, `thread_local` and `type` are reserved keywords and cannot be names.
 
-Untagged `union Name { a: T, b: U }` lays all fields at byte offset 0 with size and alignment equal to the maximum across members; reading or writing union fields is flagged by `dyn vet --unsafe` (for tagged sum types, prefer a payload `enum`; for single-scalar bit reinterpretation, `#bitcast`; the error-enum union `A | B` is written with `|`, see [errors](#errors)).
+Untagged `union Name { a: T, b: U }` lays all fields at byte offset 0 with size and alignment equal to the maximum across members; reading or writing union fields is flagged by `dyn vet --raw` (for tagged sum types, prefer a payload `enum`; for single-scalar bit reinterpretation, `#bitcast`; the error-enum union `A | B` is written with `|`, see [errors](#errors)).
 
 `align(N)` (where `N` is a compile-time power of two) may precede a `struct`, `union`, `fn`, `export fn`, `const`, `thread_local`, or mutable global declaration to raise its minimum alignment.
 
@@ -392,7 +392,8 @@ points at the literal's own storage, which lives until the end of its block, lik
 there. In a loop each iteration fills the same storage again. `return &Point{x: 1}` is an error,
 as `return &local` is. A call result has no storage of its own,
 so `&f()` is an error; bind it first (`p := f()`, then `&p`). The compiler also rejects storing a
-local's address through a parameter or into a global, where it would outlive the function.
+local's address in a global, and `dyn vet` flags storing one through a parameter or into arena
+memory, where it would outlive the function.
 
 Pointers are thin. Dereference checks nil and alignment, but not lifetime or allocation
 bounds. Thin pointers cannot be indexed or sliced with `[..]`. `#slice(pointer, count)` makes a slice

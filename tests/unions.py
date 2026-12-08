@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Untagged unions and align(N) declarations: positive, negative, vet --unsafe, and cross-target emission."""
+"""Untagged unions and align(N) declarations: positive, negative, vet --raw, and cross-target emission."""
 import os
 from pathlib import Path
 import subprocess
@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-unions-') as temporary:
         res = subprocess.run([DYN, 'check', str(mod)], env=ENV, capture_output=True, text=True, timeout=60)
         assert res.returncode != 0 and expected_msg in res.stderr, (idx, expected_msg, res.stderr)
 
-    # 2. vet --unsafe reports untagged union field access
+    # 2. vet --raw reports untagged union field access
     vet_mod = tmp / 'vet_union'
     vet_mod.mkdir()
     (vet_mod / 'main.dyn').write_text(
@@ -39,8 +39,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-unions-') as temporary:
         '  _ = b.u\n'
         '}\n'
     )
-    vet = subprocess.run([DYN, 'vet', '--unsafe', str(vet_mod)], env=ENV, capture_output=True, text=True, timeout=60)
-    assert 'unsafe: untagged union field access' in vet.stderr, vet.stderr
+    vet = subprocess.run([DYN, 'vet', '--raw', str(vet_mod)], env=ENV, capture_output=True, text=True, timeout=60)
+    assert 'raw: untagged union field access' in vet.stderr, vet.stderr
 
     # 3. Cross-target object emission (ELF x86_64/aarch64/riscv64, Mach-O aarch64, COFF x86_64, Wasm32)
     cross_mod = tmp / 'cross'
@@ -64,4 +64,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-unions-') as temporary:
         )
         assert res.returncode == 0, (target, res.stderr)
 
-print('PASS unions: untagged unions, align(N), diagnostics, vet --unsafe, and cross-target emission')
+print('PASS unions: untagged unions, align(N), diagnostics, vet --raw, and cross-target emission')
