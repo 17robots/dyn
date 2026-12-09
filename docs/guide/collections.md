@@ -57,7 +57,7 @@ shape:
 | Lookup through your own nodes | hash slots chained through `hash_next` (`heap/container/chain`) |
 | Objects deleted one by one, referred to by handle | `pool.Pool<T>` with `pool.make<T>(arena, capacity)` (`heap/container/pool`) |
 | References into slots you lay out yourself | generation handles (`core/container/slot_map`) |
-| First in, first out over fixed storage | `ring.Ring<T>` with `ring.init(&ring, storage)` (`core/container/ring`) |
+| First in, first out over fixed storage | `ring.Ring<T>` from `ring.make<T>(storage)` (`core/container/ring`) |
 
 Lookups that can miss take a stub and return it instead of nil. A stub is a
 constant, so reading it is safe and writing through it is a compile error:
@@ -290,12 +290,11 @@ fn lookup(table: []*Symbol, name: []const u8, seed: u64) *Symbol {
 ## Pools
 
 `heap/container/pool` keeps up to a fixed number of values of one type and
-hands out a `Handle` for each. Releasing a value frees its slot for reuse, and
+hands out a `Handle` for each. Removing a value frees its slot for reuse, and
 every copy of the old handle stops resolving: `get` fails with
-`PoolErr.Missing` instead of returning the next value's memory.
+`PoolErr.Missing` instead of returning the next value.
 
 ```dyn
-use mem "heap/mem"
 use pool "heap/container/pool"
 
 struct Enemy {
@@ -303,41 +302,43 @@ struct Enemy {
 }
 
 fn hit(enemies: *pool.Pool<Enemy>, target: pool.Handle) !pool.PoolErr {
-  enemy := try pool.get(enemies, target)
+  enemy := try pool.get_ref(enemies, target)
   enemy.hp -= 10
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  enemies := pool.make<Enemy>(arena, 1024)
-  boss := pool.alloc(&enemies, Enemy{ hp: 300 }) catch { #panic("no room") }
+  enemies := pool.make<Enemy>(1024)
+  defer pool.release(&enemies)
+  boss := pool.add(&enemies, Enemy{ hp: 300 }) catch { #panic("no room") }
   hit(&enemies, boss) catch {}
-  pool.release(&enemies, boss)
+  pool.remove(&enemies, boss)
   hit(&enemies, boss) catch {}  // Missing: the boss is gone
 }
 ```
 
-- `pool.make<T>(arena, capacity)` (or `pool.init(&pool, arena, capacity)` for in-place struct fields) takes all the storage at once: `capacity * (#sizeof(T) + 8)` bytes
-  from the arena. `alloc` fails with `Full` when every slot is live.
-- `get` fails with `Missing` for a released, reused, zero or out-of-range
-  handle. `is_live` asks the same question as a `bool`.
+- `pool.make<T>(capacity)` takes all the slots at once on OS pages of the
+  pool's own, `capacity * (#sizeof(T) + 8)` bytes, and `release` gives them
+  back. `pool.make_in<T>(arena, capacity)` takes them from `arena` instead,
+  where they stay until the arena goes. `add` fails with `Full` when every
+  slot is live.
+- `get` returns a copy and `get_ref` the value's address. Both fail with
+  `Missing` for a removed, reused, zero or out-of-range handle. `is_live`
+  asks the same question as a `bool`.
 - `arena(&pool, handle)` lazily creates a per-slot `mem.sub_arena` inside the
-  pool's backing arena for dynamic strings, arrays, or maps owned by that slot.
-  `release` and `clear` automatically release the slot's sub-arena and recycle
-  its blocks back to the backing arena. Flat pools that never call `arena` pay
-  no sub-arena cost.
-- `release` zeroes the value, releases any per-slot sub-arena, and frees the
-  slot; releasing a stale handle does nothing, like releasing nil.
-- `next_item(&pool, &cursor)` walks the live values in slot order, with each
-  one's handle in `cursor.handle`, and sets `cursor.ended` after the last.
-- Values never move, so the pointer from `get` is good until its slot is
-  released. Keep the handle, not the pointer, across code that may release.
+  pool's arena for text, arrays or maps owned by that slot. `remove`, `clear`
+  and `release` release the slot's sub-arena and recycle its blocks. Flat
+  pools that never call `arena` pay no sub-arena cost.
+- `remove` zeroes the value, releases any per-slot sub-arena, and puts the
+  slot at the back of the free list, so a stale address reads zeros for as
+  long as possible. Removing a stale handle does nothing.
+- `walk` and `next` visit the live values in slot order, with each one's
+  handle in `it.handle` and its address in `it.value`. Removing the value
+  just visited is fine.
+- Values never move, so the address from `get_ref` is good until its slot
+  is removed. Keep the handle, not the address, across code that may remove.
 - The check is the whole cost: one compare with the capacity and one with
-  the slot's generation. In a release build `get` measures 5.2 ns against
-  0.4 ns for a plain index (x86_64, 4096 slots, random order); `is_live`
-  then `enemies.items[h.index]` measures 1.4 ns, because a call that can
-  fail is not inlined yet.
-- A slot's generation grows by one at each alloc and release. A slot that
+  the slot's generation.
+- A slot's generation grows by one at each add and remove. A slot that
   reaches the last generation is retired instead of reused, so an old
   handle can never match a newer value. Handles are process-local; they
   are not IDs to save or a security capability.

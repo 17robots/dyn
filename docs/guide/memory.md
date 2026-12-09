@@ -239,7 +239,7 @@ must never move, use a chunk list (`heap/container/chunk`).
   list.free_push(&state.first_free, spark)
   ```
 - `heap/container/pool` keeps values deleted one by one behind
-  generation-checked handles: `get` on a released handle fails with
+  generation-checked handles: `get` on a removed handle fails with
   `Missing`. `core/container/slot_map` does the same for a slot array you
   lay out yourself. See [collections](collections.md).
 

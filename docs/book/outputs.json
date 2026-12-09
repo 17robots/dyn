@@ -4,7 +4,7 @@
   "03-files.txt#1": "",
   "04-modules.txt#1": "done 2\n",
   "06-arenas.txt#1": "note 1, note 2, note 3\n",
-  "06-arenas.txt#2": "sub-arena: job #7\nlive: client-1\nafter release: Missing\n",
+  "06-arenas.txt#2": "sub-arena: job #7\nlive: client-1\nafter remove: Missing\n",
   "07-collections.txt#1": "rent 90000\nbooks 2400\nfood 2050\n",
   "08-parsing.txt#1": "40 + 2 = 42\n",
   "09-generics.txt#1": "undo delete line 3\nthen insert line 1\n",
