@@ -1,0 +1,3 @@
+pub enum Kind { A, Duration, Size }
+pub struct Duration { n: i64 }
+pub enum Err { Duration, Other }

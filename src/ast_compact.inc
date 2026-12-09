@@ -444,6 +444,15 @@ static DynType compact_case_type(CompactNode n, const DynSource *s, DynAstProgra
     if (!compact_template(a, compact_span(compact_first(n)), s, NULL, NULL)) return DYN_TYPE_ERROR;
     return compact_instance(compact_first(n), compact_next(compact_first(n)), s, a);
   }
+  /* Kind.Duration names a member of the type Kind, such as a variant, even
+     when a type Duration exists; only a module qualifies a type name. */
+  if (kind == EXP_FIELD) {
+    CompactNode owner = compact_unwrap(compact_child(n, 0));
+    uint16_t owner_kind = compact_kind(owner);
+    if ((owner_kind == EXP_NAME || owner_kind == EXP_GENERIC_TYPE || owner_kind == EXP_FIELD) &&
+        compact_case_type(owner, s, a) != DYN_TYPE_ERROR)
+      return DYN_TYPE_ERROR;
+  }
   return parse_type_name(compact_span(n), s, a);
 }
 static DynExprId compact_type_expr(CompactNode n, const DynSource *s, DynAstProgram *a, unsigned *errors) {

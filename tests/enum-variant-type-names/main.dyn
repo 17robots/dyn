@@ -1,0 +1,80 @@
+use "./lib"
+// Each enum has a variant spelled like a type, module alias or function in scope.
+pub enum Kind { A, Duration, Size, lib, helper, Tag }
+pub struct Duration { n: i64 }
+pub struct Tag { n: i64 }
+pub enum Shape { Duration(i64), Tag(Tag), Empty }
+pub enum FsErr { Duration, Size }
+enum Slot<T> { Empty, Full(T) }
+struct Empty { n: i32 }
+fn helper() i32 {
+  return 1
+}
+fn name(k: Kind) i32 {
+  if k == Kind.Duration { return 2 }
+  case k {
+    .A => { return 1 }
+    Kind.Duration, Kind.Size => { return 2 }
+    Kind.lib => { return 3 }
+    Kind.helper, Kind.Tag => { return 4 }
+  }
+}
+fn shape(s: Shape) i64 {
+  case s {
+    Shape.Duration(n) => { return n }
+    Shape.Tag(t) => { return t.n }
+    Shape.Empty => { return 0 }
+  }
+}
+fn other(k: lib.Kind) i32 {
+  case k {
+    lib.Kind.A => { return 1 }
+    lib.Kind.Duration => { return 2 }
+    lib.Kind.Size => { return 3 }
+  }
+}
+fn either(e: FsErr | lib.Err) i32 {
+  case e {
+    FsErr.Duration => { return 1 }
+    FsErr.Size => { return 2 }
+    lib.Err.Duration, lib.Err.Other => { return 3 }
+  }
+}
+fn count(s: Slot<i32>) i32 {
+  case s {
+    Slot<i32>.Empty => { return 0 }
+    Slot<i32>.Full(v) => { return v }
+  }
+}
+// A bare or module-qualified type name is still a type pattern.
+fn typed(v: any) i32 {
+  case v {
+    Duration => { return 1 }
+    lib.Duration => { return 2 }
+    _ => { return 0 }
+  }
+}
+fn main() {
+  if name(Kind.A) != 1 || name(Kind.Duration) != 2 || name(Kind.Size) != 2 {
+    #panic("Kind.Duration pattern")
+  }
+  if name(Kind.lib) != 3 || name(Kind.helper) != 4 || name(Kind.Tag) != 4 {
+    #panic("Kind.lib, Kind.helper or Kind.Tag pattern")
+  }
+  if shape(Shape.Duration(7)) != 7 || shape(Shape.Tag(Tag{ n: 5 })) != 5 || shape(Shape.Empty) != 0 {
+    #panic("payload variant pattern")
+  }
+  if other(lib.Kind.Duration) != 2 || other(lib.Kind.Size) != 3 {
+    #panic("module-qualified variant pattern")
+  }
+  if either(FsErr.Duration) != 1 || either(lib.Err.Duration) != 3 {
+    #panic("error union variant pattern")
+  }
+  e := Empty{ n: 9 }
+  if count(Slot<i32>.Full(e.n)) != 9 || count(Slot<i32>.Empty) != 0 || helper() != 1 {
+    #panic("generic enum variant pattern")
+  }
+  if typed(Duration{ n: 1 }) != 1 || typed(lib.Duration{ n: 1 }) != 2 || typed(3) != 0 {
+    #panic("type pattern")
+  }
+}
