@@ -145,6 +145,11 @@ servers so they pick up the new `dyn`.
 - **`enums.all<E>()` and `#variants(E)`** list every variant of an enum
   without payloads, in declaration order, as a `[]const E` in read-only data:
   `for dir in enums.all<Dir>()`. An enum with payloads is a compile error.
+- **Plain structs are map keys:** `map.make<Point, V>()` works for structs and
+  arrays of integers, enums and bools with no padding bytes; they hash and
+  compare as their bytes. `TypeInfo.unique_bytes` says whether a type
+  qualifies. A padded struct, or one holding a float or text, still needs
+  `map.make_with` (or an explicit pad field).
 
 ### Safe defaults
 

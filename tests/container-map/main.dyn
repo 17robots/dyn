@@ -3,6 +3,11 @@ use "heap/mem"
 
 struct Point { x: i32, y: i32 }
 
+enum(u8) Facing { North, East, South, West }
+
+// No padding: 8 + 8 + 4 + 1 + 1 + 2 bytes.
+struct State { at: [2]i64, steps: u32, facing: Facing, done: bool, pad: [2]u8 }
+
 fn point_hash(seed: u64, key: Point) u64 {
   return map.integer_hash(seed, #cast(u64, key.x) * 31 + #cast(u64, key.y))
 }
@@ -218,6 +223,33 @@ fn main() {
   defer map.release(&small)
   map.reserve(&small, 6)
   check(small.tags.len == 8)
+
+  /* Structs and arrays of integers, enums and bools without padding are
+     keys as they are: they hash and compare as their bytes. */
+  seen := map.make<Point, i32>()
+  defer map.release(&seen)
+  for y in 0..60 {
+    for x in 0..60 {
+      map.insert(&seen, Point{ x: #cast(i32, x) - 30, y: #cast(i32, y) - 30 }, #cast(i32, x * 100 + y))
+    }
+  }
+  check(map.len(&seen) == 3600 && (map.get(&seen, Point{ x: -30, y: 29 }) catch 0) == 59)
+  check(!map.contains(&seen, Point{ x: 30, y: 0 }) && map.contains(&seen, Point{ x: 29, y: -30 }))
+  check(map.remove(&seen, Point{ x: 0, y: 0 }) && !map.contains(&seen, Point{ x: 0, y: 0 }))
+  states := map.make<State, u32>()
+  defer map.release(&states)
+  start := State{ at: [-1, 1], steps: 3, facing: .West }
+  map.insert(&states, start, 7)
+  map.insert(&states, State{ at: [-1, 1], steps: 3, facing: .East }, 8)
+  map.insert(&states, State{ at: [-1, 1], steps: 3, facing: .West, done: true }, 9)
+  check(map.len(&states) == 3 && (map.get(&states, start) catch 0) == 7)
+  check((map.get(&states, State{ at: [-1, 1], steps: 3, facing: .East }) catch 0) == 8)
+  cells := map.make<[3]u16, bool>()
+  defer map.release(&cells)
+  cell: [3]u16 = [1, 2, 3]
+  turned: [3]u16 = [3, 2, 1]
+  map.insert(&cells, cell, true)
+  check(map.contains(&cells, cell) && !map.contains(&cells, turned))
 
   /* Keys that point elsewhere need make_borrowing. */
   target: u64 = 7

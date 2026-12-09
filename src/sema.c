@@ -3039,6 +3039,28 @@ static bool type_has_pointers(DynAstProgram *a, DynType t, unsigned depth) {
   return false;
 }
 static bool type_is_nocopy(DynAstProgram *a, DynType t, unsigned depth);
+/* Two values of t are equal exactly when their bytes are: integers, bools,
+   pointers, enums without payloads, and arrays and structs of them with no
+   padding and no bitfields. Floats (-0 and NaN), slices, functions and any
+   are not. */
+static bool type_unique_bytes(Sema *sema, DynAstProgram *a, DynType t, unsigned depth) {
+  if (depth > 64 || t == DYN_TYPE_ERROR || t == DYN_TYPE_VOID) return false;
+  while (dyn_type_is_distinct(t) && t - DYN_TYPE_DISTINCT_BASE < a->alias_count)
+    t = a->aliases[t - DYN_TYPE_DISTINCT_BASE].target;
+  if (t == DYN_TYPE_BOOL || integer(sema, t) || dyn_type_is_pointer(t) || t == DYN_TYPE_RAWPTR) return true;
+  if (dyn_type_is_enum(t)) return !a->enums[t - DYN_TYPE_ENUM_BASE].has_payload;
+  if (dyn_type_is_array(t)) return type_unique_bytes(sema, a, a->arrays[t - DYN_TYPE_ARRAY_BASE].element, depth + 1);
+  if (!dyn_type_is_struct(t)) return false;
+  DynAstStruct *st = &a->structs[t - DYN_TYPE_STRUCT_BASE];
+  if (st->is_union) return false;
+  uint64_t used = 0;
+  for (uint32_t i = 0; i < st->field_count; ++i) {
+    const DynAstField *field = &a->fields[st->field_start + i];
+    if (field->bit_width || !type_unique_bytes(sema, a, field->type, depth + 1)) return false;
+    used += sema_type_layout(sema, a, field->type, false);
+  }
+  return used == sema_type_layout(sema, a, t, false);
+}
 /* A TypeInfo literal for operand; reflected_fn names a function whose
    parameter names the arguments take. DYN_NO_EXPR after reporting. */
 static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, uint32_t reflected_fn,
@@ -3062,7 +3084,7 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
   DynAstStruct *st = &a->structs[info];
   DynAstEnum *en = &a->enums[kind_enum];
   bool abi =
-      st->field_count == 14 && a->structs[member].field_count == 3 &&
+      st->field_count == 15 && a->structs[member].field_count == 3 &&
       en->variant_count >= 13 &&
       a->fields[st->field_start].type == DYN_TYPE_U64 &&
       a->fields[st->field_start + 1].type == DYN_TYPE_ENUM_BASE + kind_enum &&
@@ -3073,7 +3095,8 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
       a->fields[st->field_start + 7].type == DYN_TYPE_U64 &&
       a->fields[st->field_start + 8].type == DYN_TYPE_USIZE &&
       a->fields[st->field_start + 12].type == DYN_TYPE_BOOL &&
-      a->fields[st->field_start + 13].type == DYN_TYPE_BOOL;
+      a->fields[st->field_start + 13].type == DYN_TYPE_BOOL &&
+      a->fields[st->field_start + 14].type == DYN_TYPE_BOOL;
   if (!abi) {
     error_span(span, s, errors, "compiler TypeInfo ABI mismatch");
     return DYN_NO_EXPR;
@@ -3081,7 +3104,7 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
   char name[512];
   type_name_into(a, operand, s, name, sizeof(name));
   size_t length = strlen(name);
-  if (!reserve_reflection_string(a) || !reserve_reflection_items(a, 14)) {
+  if (!reserve_reflection_string(a) || !reserve_reflection_items(a, 15)) {
     error_out_of_memory(span, s, errors);
     return DYN_NO_EXPR;
   }
@@ -3095,8 +3118,8 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
   uint32_t string = (uint32_t)a->string_count;
   a->strings[a->string_count++] = (DynAstString){bytes, length};
   uint32_t start = (uint32_t)a->item_count;
-  a->item_count += 14;
-  DynExprId values[14];
+  a->item_count += 15;
+  DynExprId values[15];
   values[0] =
       reflection_expr(a, DYN_EXPR_INT, DYN_TYPE_U64, reflection_type_id(a, operand));
   unsigned k = reflection_kind(a, sema, operand);
@@ -3156,6 +3179,8 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
   if (values[12] != DYN_NO_EXPR) a->expressions[values[12]].boolean = type_has_pointers(a, operand, 0);
   values[13] = reflection_expr(a, DYN_EXPR_BOOL, DYN_TYPE_BOOL, 0);
   if (values[13] != DYN_NO_EXPR) a->expressions[values[13]].boolean = type_is_nocopy(a, operand, 0);
+  values[14] = reflection_expr(a, DYN_EXPR_BOOL, DYN_TYPE_BOOL, 0);
+  if (values[14] != DYN_NO_EXPR) a->expressions[values[14]].boolean = type_unique_bytes(sema, a, operand, 0);
   if (dyn_type_is_struct(operand)) {
     DynAstStruct *subject = &a->structs[operand - DYN_TYPE_STRUCT_BASE];
     DynSpan *names = calloc(subject->field_count, sizeof(*names));
@@ -3205,7 +3230,7 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
     free(names);
     free(types);
   }
-  for (uint32_t i = 0; i < 14; ++i) {
+  for (uint32_t i = 0; i < 15; ++i) {
     if (values[i] == DYN_NO_EXPR) {
       error_out_of_memory(span, s, errors);
       return DYN_NO_EXPR;
@@ -3215,7 +3240,7 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
   }
   DynExprId built = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_STRUCT, .boolean_reflection = true,
       .type = DYN_TYPE_STRUCT_BASE + info, .integer = info, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
-      .item_start = start, .item_count = 14, .span = span});
+      .item_start = start, .item_count = 15, .span = span});
   if (built == DYN_NO_EXPR) error_out_of_memory(span, s, errors);
   return built;
 }

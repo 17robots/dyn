@@ -14,8 +14,8 @@ use "heap/container/map"
 use "heap/mem"
 
 struct Point {
-  x: i32,
-  y: i32
+  x: f32,
+  y: f32
 }
 
 fn main() {

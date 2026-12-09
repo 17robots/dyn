@@ -44,10 +44,16 @@ with tempfile.TemporaryDirectory(prefix='dyn-container-map-') as temporary:
              'the key type holds pointers the map would not own; use map.make_borrowing'),
             ('pointer-value', '  m := map.make_in<u64, []i32>(nil)\n  map.release(&m)\n',
              'the value type holds pointers the map would not own; use map.make_borrowing'),
-            ('copy', '  m := map.make<u64, i32>()\n  n := m\n  map.release(&n)\n', 'nocopy')):
+            ('copy', '  m := map.make<u64, i32>()\n  n := m\n  map.release(&n)\n', 'nocopy'),
+            # Struct keys hash their bytes: padding, floats or text inside name the fix.
+            ('padded-key', '  m := map.make<Padded, i32>()\n  map.release(&m)\n', 'give a padded struct an explicit pad field'),
+            ('float-key', '  m := map.make<Spot, i32>()\n  map.release(&m)\n', 'or pass a hash and equal to map.make_with'),
+            ('text-in-key', '  m := map.make_borrowing<Named, i32>(nil)\n  map.release(&m)\n', 'map.make_with')):
         case = Path(temporary) / label
         case.mkdir()
-        (case / 'main.dyn').write_text('use "heap/container/map"\nfn main() {\n' + body + '}\n')
+        (case / 'main.dyn').write_text('use "heap/container/map"\nstruct Padded { a: u8, b: u32 }\n'
+                                       'struct Spot { x: f32, y: f32 }\nstruct Named { name: []const u8 }\n'
+                                       'fn main() {\n' + body + '}\n')
         result = subprocess.run([DYN, 'check', str(case)], capture_output=True, text=True, timeout=120)
         assert result.returncode != 0 and message in result.stderr + result.stdout, (label, result)
 print('PASS container map')
