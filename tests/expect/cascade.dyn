@@ -7,3 +7,15 @@ fn main() {
   total := y + z
   _ = total
 }
+
+// A missing use reports the module once per use of it: values that come
+// from it are not reported again where they take a type from it, such as
+// nil and .Variant arguments, ! on a field, or .Variant compared with one.
+fn listing() {
+  storage: [64]u8
+  folders := fs.open_directory(".", storage[..]) catch { return } // error: unknown name 'fs'; add use "std/fs"
+  for !folders.ended {
+    entry := fs.next_entry(&folders, nil, .Skip) catch { return } // error: unknown name 'fs'; add use "std/fs"
+    if entry.kind != .Directory { continue }
+  }
+}

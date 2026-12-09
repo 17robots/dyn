@@ -3892,8 +3892,9 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
                                        ? expected - DYN_TYPE_ENUM_BASE : UINT32_MAX)
                                 : sema_expr_enum(a, a->expressions[id].left, s);
   if (shorthand_enum && qualified_enum == UINT32_MAX) {
-    error_span(a->expressions[id].span, s, errors,
-               "enum shorthand .Variant requires an expected enum type");
+    if (expected != DYN_TYPE_ERROR)
+      error_span(a->expressions[id].span, s, errors,
+                 "enum shorthand .Variant requires an expected enum type");
     return a->expressions[id].type = DYN_TYPE_ERROR;
   }
   if (a->expressions[id].kind == DYN_EXPR_ENUM && !shorthand_enum && qualified_enum == UINT32_MAX) {
@@ -4149,9 +4150,12 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       } else if (target != DYN_TYPE_ERROR)
         error_span(call_span, s, errors,
                    "call target must be function pointer");
+      /* A target that already failed, such as fs.open in a file without
+         use "std/fs": arguments that take their type from the parameter
+         (nil, .Variant) have nothing to say about it. */
       for (uint32_t i = 0; i < item_count; ++i)
         (void)check_expr(sema, a, a->items[item_start + i].expression, s,
-                         errors, DYN_TYPE_INFER);
+                         errors, target == DYN_TYPE_ERROR ? DYN_TYPE_ERROR : DYN_TYPE_INFER);
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
     DynAstFnType signature_value = *signature;
@@ -4767,7 +4771,8 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     return a->expressions[id].type;
   if (a->expressions[id].kind == DYN_EXPR_NIL) {
     if (!dyn_type_is_pointer(expected) && expected != DYN_TYPE_RAWPTR) {
-      error_span(a->expressions[id].span, s, errors, "nil requires expected pointer type");
+      if (expected != DYN_TYPE_ERROR)
+        error_span(a->expressions[id].span, s, errors, "nil requires expected pointer type");
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
     return a->expressions[id].type = expected;
@@ -5306,7 +5311,9 @@ binary_left_checked:
       }
       return a->expressions[id].type = p->pointee;
     }
-    if (a->expressions[id].op == DYN_OP_NOT && left != DYN_TYPE_BOOL)
+    if (left == DYN_TYPE_ERROR)
+      ; /* Already reported where the operand failed. */
+    else if (a->expressions[id].op == DYN_OP_NOT && left != DYN_TYPE_BOOL)
       error_span(a->expressions[id].span, s, errors, "! requires bool");
     else if (a->expressions[id].op == DYN_OP_BIT_NOT &&
              !(integer(sema, left) || (dyn_type_is_simd(left) && !dyn_simd_is_float(left))))
