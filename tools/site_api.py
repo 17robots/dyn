@@ -262,12 +262,12 @@ use "std/console"
 fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  h := heap_alloc.heap(arena)
-  defer heap_alloc.destroy(&h)
+  h := heap_alloc.make_in(arena)
+  defer heap_alloc.release(&h)
   nums := heap_alloc.alloc_array<i32>(&h, 4)
   nums[0] = 42
   console.println("first={} mapped={}", nums[0], heap_alloc.mapped_bytes(&h))
-  heap_alloc.release_array(&h, nums)
+  heap_alloc.free_array(&h, nums)
 }''',
     'std/db/postgres': '''use "heap/mem"
 use "std/console"

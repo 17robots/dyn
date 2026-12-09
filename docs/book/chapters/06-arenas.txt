@@ -88,7 +88,7 @@ fn main() {
 | Temporary work inside a loop | `mem.arena_mark` / `mem.arena_rewind` | Instant offset rewind |
 | One phase, request, or command | `mem.arena_alloc` or `mem.sub_arena` | `mem.arena_release` in O(1) |
 | Entities / connections freed out of order | `pool.make<T>` (+ `pool.arena` per slot) | `pool.remove` recycles slot & sub-arena |
-| Independent allocations of arbitrary sizes | `heap/mem/heap` (`heap.alloc` / `heap.release`) | Individual `heap.release` |
+| Independent allocations of arbitrary sizes | `heap/mem/heap` (`heap.alloc` / `heap.free`) | Individual `heap.free` |
 
 For the four memory rules and five more runnable patterns, see [Memory and ownership](../../guide/memory.md) and [Memory patterns](../../guide/memory-patterns.md).
 
