@@ -273,7 +273,7 @@ fn main() {
   if listener.active {
     net.listener_close(&listener)
   }
-  for worker in workers {
+  for *worker in workers {
     if worker.send_pool.free_count != config.overflow_send_count { #panic("overflow block leaked") }
   }
 }

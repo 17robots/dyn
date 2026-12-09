@@ -9,7 +9,7 @@ use clock "std/time"
 // debt, never block anyone else. Safe from any thread.
 pub struct Bucket { key: u64, tokens: i64, updated: i64, used: bool }
 
-pub struct Limiter {
+pub nocopy struct Limiter {
   lock: sync.Mutex,
   buckets: []Bucket,
   // Tokens are counted in thousandths.

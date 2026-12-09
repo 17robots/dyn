@@ -29,7 +29,7 @@ pub struct Value {
   items: []Value,
 }
 
-pub struct Client {
+pub nocopy struct Client {
   input: io.Reader,
   output: io.Writer,
   buf: [8192]u8,

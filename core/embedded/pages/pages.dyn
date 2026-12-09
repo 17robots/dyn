@@ -6,7 +6,7 @@
 // zeroes one). It is not synchronized: guard it with a lock when several
 // harts or interrupt handlers use it.
 
-pub struct Pool {
+pub nocopy struct Pool {
   free: usize,
   next: usize,
   end: usize,

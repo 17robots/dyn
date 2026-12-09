@@ -39,7 +39,7 @@ pub struct Response { hovered: bool, held: bool, focused: bool, activated: bool,
 // owner. IDs are caller-assigned, nonzero, stable, and unique within each frame.
 // Overlapping widgets give pointer priority to the first submitted widget.
 struct FocusTarget { bounds: Rect, clip: Rect, color: Color }
-pub struct Context {
+pub nocopy struct Context {
   style: Style,
   active: u64, focused: u64, hot: u64,
   input: Input, previous_down: bool,

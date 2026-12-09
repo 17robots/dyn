@@ -101,7 +101,7 @@ pub struct Request {
 
 // A response being written. Once a write fails the response is finished:
 // later writes fail with InvalidInput rather than send a broken message.
-pub struct Response {
+pub nocopy struct Response {
   output: io.Writer,
   // Optional transport-owned response storage. Both callbacks use output.data.
   // reserve_body returns exclusive writable storage until commit or handler return.
@@ -151,7 +151,7 @@ pub struct ResponseOptions {
 
 // After a failure the stream position is lost, so the server stays failed:
 // later receives fail with InvalidInput.
-pub struct Server {
+pub nocopy struct Server {
   failed: bool,
   ended: bool,
   input: io.Reader,
@@ -168,7 +168,7 @@ pub struct Server {
 pub struct Received { request: Request, response: Response, ended: bool }
 
 // A streamed response body. A failed write finishes it, like Response.
-pub struct Body {
+pub nocopy struct Body {
   output: io.Writer,
   finished: bool,
   // A HEAD response: writes succeed and send nothing.

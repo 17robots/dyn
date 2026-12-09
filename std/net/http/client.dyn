@@ -301,7 +301,7 @@ struct PooledConn {
   transport: TlsTransport,
 }
 
-pub struct ClientPool {
+pub nocopy struct ClientPool {
   entries: [8]PooledConn,
   tls_insecure_skip_verify: bool,
   tls_anchors: []const []const u8,

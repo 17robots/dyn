@@ -11,7 +11,7 @@ pub enum Kind { Start, End, Text, Comment, Processing, Cdata }
 // event, at the end of the input or after a failure; that event is zero.
 pub struct Event { kind: Kind, name: []const u8, text: []const u8, attributes: []const u8, self_closing: bool }
 pub struct Scanner { source: []const u8, offset: usize, failed: bool, ended: bool }
-pub struct StreamScanner { input: io.Reader, storage: []u8, used: usize, consumed: usize, scanned: usize, quote: u8, input_done: bool, failed: bool, ended: bool }
+pub nocopy struct StreamScanner { input: io.Reader, storage: []u8, used: usize, consumed: usize, scanned: usize, quote: u8, input_done: bool, failed: bool, ended: bool }
 pub struct AttributeScanner { source: []const u8, offset: usize, failed: bool, ended: bool }
 pub struct Attribute { name: []const u8, value: []const u8 }
 pub struct Writer { sink: io.Writer }

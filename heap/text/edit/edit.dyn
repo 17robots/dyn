@@ -10,7 +10,7 @@ pub struct Context { text: []const u8, cursor: usize, anchor: usize, token: u64,
 pub struct Replacement { text: []const u8, start: usize, end: usize, token: u64 }
 // token zero means unpublished. A successful application invalidates it;
 // publish a fresh context before accepting another correction.
-pub struct Buffer { storage: []u8, length: usize, cursor: usize, anchor: usize, token: u64 }
+pub nocopy struct Buffer { storage: []u8, length: usize, cursor: usize, anchor: usize, token: u64 }
 pub struct Tracker {
   serial: u64,
   token: u64,

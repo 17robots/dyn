@@ -182,7 +182,7 @@ pub fn stop(pool: *Pool) !io.IoErr {
 
 // A counter that waiters block on until it returns to zero, for fan-out work
 // that does not use a pool. Zero is ready to use.
-pub struct Group { lock: sync.Mutex, done: sync.Condition, count: usize }
+pub nocopy struct Group { lock: sync.Mutex, done: sync.Condition, count: usize }
 
 pub fn group_add(group: *Group, amount: usize) {
   sync.lock(&group.lock)

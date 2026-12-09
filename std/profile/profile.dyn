@@ -11,7 +11,7 @@ pub struct Event {
 pub struct Span { name: []const u8, started: clock.Instant }
 
 // Events go in caller storage; once it is full, finish counts them in dropped.
-pub struct Trace {
+pub nocopy struct Trace {
   events: []Event,
   count: usize,
   dropped: usize,

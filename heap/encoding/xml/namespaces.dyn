@@ -2,7 +2,7 @@
 // copied scope names and normalized namespace URIs; capacity failure is explicit.
 pub struct NamespaceBinding { prefix: []const u8, uri: []const u8 }
 pub struct NamespaceFrame { name: []const u8, bindings: usize, used: usize }
-pub struct Namespaces {
+pub nocopy struct Namespaces {
   bindings: []NamespaceBinding, frames: []NamespaceFrame, storage: []u8,
   count: usize, depth: usize, used: usize,
 }

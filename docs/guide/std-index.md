@@ -414,7 +414,7 @@ needs an operating system.
 - `fn reader(source: []const u8) ArchiveReader`
 - `fn next(state: *ArchiveReader) Entry!parse.ParseErr`: Names and payload borrow source.
 - `struct Entry { name: []const u8, prefix: []const u8, link_name: []const u8, size: u64, kind: u8, data: []const u8, }`
-- `struct StreamReader { source_reader: io.Reader, metadata: []u8, spare: []u8, metadata_used: usize, defaults: Overrides, header_storage: []u8, remaining: usize, padding: usize, active: bool, // Turns true when next_stream returns no entry, at the end of the archive // or after a failure. ended: bool, offset: usize, failed: bool, failure: io.IoErr, }`
+- `nocopy struct StreamReader { source_reader: io.Reader, metadata: []u8, spare: []u8, metadata_used: usize, defaults: Overrides, header_storage: []u8, remaining: usize, padding: usize, active: bool, // Turns true when next_stream returns no entry, at the end of the archive // or after a failure. ended: bool, offset: usize, failed: bool, failure: io.IoErr, }`
 - `struct StreamEntry { name: []const u8, prefix: []const u8, link_name: []const u8, size: u64, typeflag: u8, offset: usize, }`: typeflag is the TAR protocol byte.
 - `fn stream_reader(input: io.Reader, header_storage: []u8, metadata: []u8) StreamReader`: Header and metadata storage must not overlap;
 - `fn next_stream(state: *StreamReader) StreamEntry!io.IoErr`: Input, header, and metadata storage must be disjoint.
@@ -422,12 +422,12 @@ needs an operating system.
 
 ## core/bufio
 
-- `struct Writer { destination: io.Writer, storage: []u8, used: usize, }`: Collects small writes in storage and passes them on in large ones.
+- `nocopy struct Writer { destination: io.Writer, storage: []u8, used: usize, }`: Collects small writes in storage and passes them on in large ones.
 - `fn writer(destination: io.Writer, storage: []u8) Writer`
 - `fn writer_buffered(state: *const Writer) usize`
 - `fn writer_flush(state: *Writer) !io.IoErr`: Writes everything buffered.
 - `fn writer_adapter(state: *Writer) io.Writer`
-- `struct Reader { source: io.Reader, storage: []u8, start: usize, end: usize, // The source reported its end. input_done: bool, pending: [2]u8, pending_count: usize, // Set by a read_line call that returns no line: at the end of the input, // or after a failure. ended: bool, // read_line is dropping the rest of a line too long for storage. skipping: bool, }`: Reads source a buffer at a time.
+- `nocopy struct Reader { source: io.Reader, storage: []u8, start: usize, end: usize, // The source reported its end. input_done: bool, pending: [2]u8, pending_count: usize, // Set by a read_line call that returns no line: at the end of the input, // or after a failure. ended: bool, // read_line is dropping the rest of a line too long for storage. skipping: bool, }`: Reads source a buffer at a time.
 - `fn reader(source: io.Reader, storage: []u8) Reader`
 - `fn reader_adapter(state: *Reader) io.Reader`
 - `fn read_until(state: *Reader, destination: []u8, delimiter: u8) []u8!io.IoErr`: The next record up to delimiter, which is consumed and left out, copied into destination;
@@ -744,7 +744,7 @@ needs an operating system.
 
 ## core/embedded/pages
 
-- `struct Pool { free: usize, next: usize, end: usize, size: usize, available: usize, }`
+- `nocopy struct Pool { free: usize, next: usize, end: usize, size: usize, available: usize, }`
 - `fn pool(start: usize, end: usize, size: usize) Pool`: The pages of [start, end) that are aligned to size, a power of two.
 - `fn take(p: *Pool) usize`: A page, or 0 when none is left.
 - `fn give(p: *Pool, page: usize)`: Returns page, which take handed out, to the pool.
@@ -811,8 +811,8 @@ needs an operating system.
 ## core/encoding/csv
 
 - `struct Scanner { source: []const u8, offset: usize, final_returned: bool, ended: bool }`: final_returned is set once the input's last field has been returned;
-- `struct StreamScanner { input: io.Reader, lookahead: u8, has_lookahead: bool, record_ended: bool, input_done: bool, final_returned: bool, ended: bool, pending: [512]u8, pending_at: usize, pending_used: usize, }`: pending holds bytes read ahead from input and not scanned yet, so the stream is read a block at a time.
-- `struct BufferedScanner { input: io.Reader, storage: []u8, // storage[consumed..used] is read and not returned yet; scanned bytes of it // were searched for the end of the record, with quoted inside a quote. used: usize, consumed: usize, scanned: usize, quoted: bool, // The current record and where it starts in storage; in_record while it // has fields left. record: Scanner, record_start: usize, in_record: bool, input_done: bool, records: usize, failed: bool, ended: bool, }`: Reads a stream a record at a time into caller storage and scans its fields there, like the byte scanner;
+- `nocopy struct StreamScanner { input: io.Reader, lookahead: u8, has_lookahead: bool, record_ended: bool, input_done: bool, final_returned: bool, ended: bool, pending: [512]u8, pending_at: usize, pending_used: usize, }`: pending holds bytes read ahead from input and not scanned yet, so the stream is read a block at a time.
+- `nocopy struct BufferedScanner { input: io.Reader, storage: []u8, // storage[consumed..used] is read and not returned yet; scanned bytes of it // were searched for the end of the record, with quoted inside a quote. used: usize, consumed: usize, scanned: usize, quoted: bool, // The current record and where it starts in storage; in_record while it // has fields left. record: Scanner, record_start: usize, in_record: bool, input_done: bool, records: usize, failed: bool, ended: bool, }`: Reads a stream a record at a time into caller storage and scans its fields there, like the byte scanner;
 - `struct Field { text: []u8, end_record: bool, end_input: bool }`
 - `struct Writer { sink: io.Writer, fields: usize }`
 - `fn scanner(source: []const u8) Scanner`
@@ -854,7 +854,7 @@ needs an operating system.
 
 ## core/fmt
 
-- `struct Buffer { data: []u8, length: usize, broken: bool }`: Writes into storage.
+- `nocopy struct Buffer { data: []u8, length: usize, broken: bool }`: Writes into storage.
 - `fn buffer(storage: []u8) Buffer`
 - `fn finish(state: *const Buffer) []const u8!`: The text written;
 - `fn overflowed(state: *const Buffer) bool`: Whether a write did not fit.
@@ -905,7 +905,7 @@ needs an operating system.
 
 - `struct Trusted { bytes: []const u8 }`: Markup the program vouches for: literals and output of other Writers.
 - `fn trusted(markup: []const u8) Trusted`: Marks bytes as markup.
-- `struct Writer { buffer: fmt.Buffer }`: Writes markup into storage like fmt.Buffer: a write that does not fit stops the writer, later writes do nothing, and finish fails.
+- `nocopy struct Writer { buffer: fmt.Buffer }`: Writes markup into storage like fmt.Buffer: a write that does not fit stops the writer, later writes do nothing, and finish fails.
 - `fn writer(storage: []u8) Writer`
 - `fn markup(destination: *Writer, value: Trusted)`
 - `fn text(destination: *Writer, value: []const u8)`: Escaped text.
@@ -1172,8 +1172,8 @@ needs an operating system.
 - `const EntryOverhead: usize = 32`: Bytes each entry adds to a table's size besides its name and value.
 - `const StaticCount: usize = 61`
 - `struct Entry { offset: usize, name_length: usize, value_length: usize }`
-- `struct Table { storage: []u8, start: usize, end: usize, entries: []Entry, first: usize, count: usize, size: usize, max_size: usize, limit: usize, }`: Entry bytes live in storage[start..end], oldest first;
-- `struct Decoder { table: Table, // A field was decoded since decode_begin: size updates must come first. fields: bool, }`
+- `nocopy struct Table { storage: []u8, start: usize, end: usize, entries: []Entry, first: usize, count: usize, size: usize, max_size: usize, limit: usize, }`: Entry bytes live in storage[start..end], oldest first;
+- `nocopy struct Decoder { table: Table, // A field was decoded since decode_begin: size updates must come first. fields: bool, }`
 - `struct Field { name: []const u8, value: []const u8, consumed: usize, update: bool, // A never-indexed literal: intermediaries must not compress it. sensitive: bool, }`: One decoded representation.
 - `fn decoder(storage: []u8, entries: []Entry) Decoder`: Storage bounds the table: limit is storage.len bytes, and at most EntryOverhead bytes per entry (see entries_for).
 - `fn entries_for(storage_size: usize) usize`: Entries a decoder needs for storage bytes of table.
@@ -1203,7 +1203,7 @@ needs an operating system.
 
 - `enum Kind { Allocated, AllocationFailed, Reclaimed, Released, ResourceOpened, ResourceClosed, Denied, Checkpoint }`: Optional, allocation-free runtime events: what happened to which resource.
 - `struct Event { kind: Kind, resource: u64, value: u64, source: []const u8, line: usize }`
-- `struct Log { events: []Event, count: usize, dropped: usize }`
+- `nocopy struct Log { events: []Event, count: usize, dropped: usize }`
 - `fn log(events: []Event) Log`
 - `fn record(destination: *Log, event: Event)`: Full logs drop new events and count them in dropped;
 - `fn recorded(value: *const Log) []const Event`
@@ -1583,7 +1583,7 @@ needs an operating system.
 - `fn store_ptr<T>(cell: *AtomicPtr<T>, desired: *T, order: Ordering)`
 - `fn exchange_ptr<T>(cell: *AtomicPtr<T>, desired: *T, order: Ordering) *T`
 - `fn compare_exchange_ptr<T>(cell: *AtomicPtr<T>, expected: *T, desired: *T, order: Ordering) bool`
-- `struct SpinLock { held: AtomicU32 }`: A test-and-set lock for short critical sections between harts or CPUs.
+- `nocopy struct SpinLock { held: AtomicU32 }`: A test-and-set lock for short critical sections between harts or CPUs.
 - `fn try_lock(lock: *SpinLock) bool`
 - `fn lock(lock: *SpinLock)`
 - `fn unlock(lock: *SpinLock)`
@@ -1654,7 +1654,7 @@ needs an operating system.
 - `fn open_checked(source: []const u8) ArchiveReader!io.IoErr`: Checks directory framing and every local-header/descriptor relationship up front.
 - `struct Entry { name: []const u8, payload: []const u8, method: u16, flags: u16, checksum: u32, compressed_size: usize, uncompressed_size: usize, directory: bool, }`
 - `struct ArchiveReader { source: []const u8, offset: usize, indexed: bool, directory_start: usize, directory_end: usize, remaining: usize, failed: bool, failure: io.IoErr, ended: bool }`: After a failure a reader stays failed: next fails the same way again.
-- `struct StreamReader { source_reader: io.Reader, header_storage: []u8, name_storage: []u8, payload_storage: []u8, ended: bool, offset: usize, failed: bool, failure: io.IoErr, }`
+- `nocopy struct StreamReader { source_reader: io.Reader, header_storage: []u8, name_storage: []u8, payload_storage: []u8, ended: bool, offset: usize, failed: bool, failure: io.IoErr, }`
 - `fn stream_reader(input: io.Reader, header_storage: []u8, name_storage: []u8, payload_storage: []u8) StreamReader`: The three storages must not overlap;
 - `fn next_stream(state: *StreamReader) Entry!io.IoErr`: Reads one local-file entry from a stream.
 - `fn open(source: []const u8) ArchiveReader`
@@ -1707,7 +1707,7 @@ needs an operating system.
 ## heap/compress/deflate
 
 - `struct Progress { written: usize, consumed: usize, ended: bool, full: bool }`: One step of an incremental codec.
-- `struct Decoder { engine: InflateState, source_reader: io.Reader, compressed_storage: []u8, output_storage: []u8, compressed_used: usize, offset: usize, source_ended: bool, finished: bool, // The first failure; every later read fails with it. failed: bool, failure: io.IoErr, gzip: bool, phase: u8, flags: u8, extra: usize, header_crc: u32, checksum: u32, member_size: u32, members: usize, }`: Both buffers and this state must remain alive and disjoint while reading.
+- `nocopy struct Decoder { engine: InflateState, source_reader: io.Reader, compressed_storage: []u8, output_storage: []u8, compressed_used: usize, offset: usize, source_ended: bool, finished: bool, // The first failure; every later read fails with it. failed: bool, failure: io.IoErr, gzip: bool, phase: u8, flags: u8, extra: usize, header_crc: u32, checksum: u32, member_size: u32, members: usize, }`: Both buffers and this state must remain alive and disjoint while reading.
 - `fn decoder(input: io.Reader, compressed_bytes: []u8, history: []u8) Decoder`
 - `struct GzipHeader { phase: u8, flags: u8, extra: usize, crc: u32, invalid: bool }`: A gzip member header (RFC 1952) read in pieces: each step takes what it can of the bytes it is given and keeps its place, so a name or ...
 - `fn gzip_header_step(header: *GzipHeader, input: []const u8) usize`: Reads header bytes from input;
@@ -1938,7 +1938,7 @@ needs an operating system.
 - `fn encode(arena: *mem.Arena, value: *const Value) []u8`: value as compact JSON, in arena.
 - `fn encode_pretty(arena: *mem.Arena, value: *const Value, indent: usize) []u8`: value as JSON indented by indent spaces per level, in arena.
 - `const MaxDepth: usize = 256`: JSON output into bounded caller storage, without a Value tree.
-- `struct Writer { buffer: fmt.Buffer, // The innermost open container: whether it is an object, and whether it // holds a member yet. object: bool, member: bool, // Whether each container around it is an object: bit level % 64 of word // level / 64 for the one at depth level. Those containers all hold a // member already, the one the inner container is. objects: [MaxDepth / 64]u64, depth: usize, // An object member's key was written and its value is due. keyed: bool, // Misuse or a value JSON cannot hold stopped the writer. invalid: bool, // Spaces per nesting level. Zero, the default, writes compact JSON; set it // after writer() to start each member and element on its own line, // indented, with ": " after each key. indent: usize, // For the Value encoders: when drains is set, a full buffer is handed to // sink (when it has a write function) and emptied, so output is not // bounded by storage; flushed counts the bytes handed over, and // sink_failed and sink_error keep the sink's first failure. drains: bool, sink: io.Writer, flushed: usize, sink_failed: bool, sink_error: io.IoErr, }`
+- `nocopy struct Writer { buffer: fmt.Buffer, // The innermost open container: whether it is an object, and whether it // holds a member yet. object: bool, member: bool, // Whether each container around it is an object: bit level % 64 of word // level / 64 for the one at depth level. Those containers all hold a // member already, the one the inner container is. objects: [MaxDepth / 64]u64, depth: usize, // An object member's key was written and its value is due. keyed: bool, // Misuse or a value JSON cannot hold stopped the writer. invalid: bool, // Spaces per nesting level. Zero, the default, writes compact JSON; set it // after writer() to start each member and element on its own line, // indented, with ": " after each key. indent: usize, // For the Value encoders: when drains is set, a full buffer is handed to // sink (when it has a write function) and emptied, so output is not // bounded by storage; flushed counts the bytes handed over, and // sink_failed and sink_error keep the sink's first failure. drains: bool, sink: io.Writer, flushed: usize, sink_failed: bool, sink_error: io.IoErr, }`
 - `fn writer(storage: []u8) Writer`
 - `fn finish(target: *const Writer) []const u8!`: The JSON written.
 - `fn object_begin(target: *Writer)`
@@ -2011,7 +2011,7 @@ needs an operating system.
 
 - `struct NamespaceBinding { prefix: []const u8, uri: []const u8 }`: Namespace context works with buffered or streaming events.
 - `struct NamespaceFrame { name: []const u8, bindings: usize, used: usize }`
-- `struct Namespaces { bindings: []NamespaceBinding, frames: []NamespaceFrame, storage: []u8, count: usize, depth: usize, used: usize, }`
+- `nocopy struct Namespaces { bindings: []NamespaceBinding, frames: []NamespaceFrame, storage: []u8, count: usize, depth: usize, used: usize, }`
 - `struct ExpandedName { prefix: []const u8, local: []const u8, uri: []const u8 }`
 - `fn namespaces(bindings: []NamespaceBinding, frames: []NamespaceFrame, storage: []u8) Namespaces`
 - `fn namespace_resolve(state: *const Namespaces, name: []const u8, attribute: bool) ExpandedName!io.IoErr`: The expanded name of an element or attribute name in the current scope.
@@ -2028,7 +2028,7 @@ needs an operating system.
 - `enum Kind { Start, End, Text, Comment, Processing, Cdata }`
 - `struct Event { kind: Kind, name: []const u8, text: []const u8, attributes: []const u8, self_closing: bool }`: Malformed text fails with Invalid at its offset (a stream scanner: with InvalidInput, or Capacity for an event larger than storage).
 - `struct Scanner { source: []const u8, offset: usize, failed: bool, ended: bool }`
-- `struct StreamScanner { input: io.Reader, storage: []u8, used: usize, consumed: usize, scanned: usize, quote: u8, input_done: bool, failed: bool, ended: bool }`
+- `nocopy struct StreamScanner { input: io.Reader, storage: []u8, used: usize, consumed: usize, scanned: usize, quote: u8, input_done: bool, failed: bool, ended: bool }`
 - `struct AttributeScanner { source: []const u8, offset: usize, failed: bool, ended: bool }`
 - `struct Attribute { name: []const u8, value: []const u8 }`
 - `struct Writer { sink: io.Writer }`
@@ -2208,18 +2208,18 @@ needs an operating system.
 
 ## heap/mem/heap
 
-- `nocopy struct Heap { arena: *mem.Arena, use_pages: bool, free: [13]*Free, slabs: [13]*Slab, large: *Large, mapped_bytes: usize, }`
-- `fn heap(arena: *mem.Arena) Heap`
-- `fn heap_pages() Heap`: A heap backed directly by OS pages instead of an arena.
+- `nocopy struct Heap { arena: *mem.Arena, use_pages: bool, free: [13]*Free, slabs: [13]*Slab, large: *Large, page_blocks: *PageBlock, mapped_bytes: usize, }`
+- `fn make_in(arena: *mem.Arena) Heap`: A heap whose memory comes from arena and goes back with it.
+- `fn make() Heap`: A heap backed directly by OS pages.
 - `fn reclaim(h: *Heap)`: Returns every empty OS slab in a page-backed heap to the OS.
-- `fn destroy(h: *Heap)`: Releases all slabs owned by a page-backed heap and resets h to zero.
+- `fn release(h: *Heap)`: Gives every block of a page-backed heap back to the OS and leaves h empty.
 - `fn mapped_bytes(h: *const Heap) usize`: Current OS bytes mapped by a page-backed heap (0 for arena-backed heaps).
 - `fn alloc<T>(h: *Heap) *T`: One fresh T: zeroed, then T's field defaults.
 - `fn try_alloc<T>(h: *Heap) *T!mem.AllocErr`: Fallible allocation of one fresh T.
-- `fn release<T>(h: *Heap, value: *T)`: Gives value's block back for reuse (or back to the OS for page-backed heaps).
+- `fn free<T>(h: *Heap, value: *T)`: Gives value's block back for reuse (or back to the OS for page-backed heaps).
 - `fn alloc_array<T>(h: *Heap, count: usize) []T`: count fresh elements.
 - `fn try_alloc_array<T>(h: *Heap, count: usize) []T!mem.AllocErr`: Fallible allocation of count fresh elements.
-- `fn release_array<T>(h: *Heap, items: []T)`: Gives a slice from alloc_array or resize_array back, whole.
+- `fn free_array<T>(h: *Heap, items: []T)`: Gives a slice from alloc_array or resize_array back, whole.
 - `fn resize_array<T>(h: *Heap, items: []T, count: usize) []T`: A slice of count elements that starts with items' elements;
 - `fn try_resize_array<T>(h: *Heap, items: []T, count: usize) []T!mem.AllocErr`: Fallible resize_array: on failure, items remains live and untouched.
 
@@ -2251,7 +2251,7 @@ needs an operating system.
 
 ## heap/strings
 
-- `struct Builder { storage: []u8, length: usize, arena: *mem.Arena }`: Byte and UTF-8 string construction share this byte-oriented builder.
+- `nocopy struct Builder { storage: []u8, length: usize, arena: *mem.Arena }`: Byte and UTF-8 string construction share this byte-oriented builder.
 - `fn make_builder(arena: *mem.Arena, capacity: usize) Builder`: Returns a builder with at least capacity bytes preallocated in arena.
 - `fn bytes(state: *const Builder) []const u8`: Ownership: returned view borrows builder storage;
 - `fn len(state: *const Builder) usize`: Number of bytes currently written to state.
@@ -2282,7 +2282,7 @@ needs an operating system.
 - `fn format_arguments(arena: *mem.Arena, template: []const u8, arguments: []const any) []u8`: Formats into arena using the io.print template language: {} inserts a value, {x} an integer in hexadecimal, {{ and }} write literal braces.
 - `fn format(arena: *mem.Arena, template: []const u8, arguments: ...any) []u8`: Formats template (with `{}` placeholders) and arguments into arena.
 - `struct ListNode { next: *ListNode, value: []const u8, }`: Singly linked list of string views whose nodes live in an arena.
-- `struct List { first: *ListNode, last: *ListNode, count: usize, total: usize, }`
+- `nocopy struct List { first: *ListNode, last: *ListNode, count: usize, total: usize, }`
 - `fn list_push(arena: *mem.Arena, list: *List, value: []const u8)`: Pushes one node;
 - `fn list_push_format(arena: *mem.Arena, list: *List, template: []const u8, arguments: ...any)`: Formats into arena, then pushes the result.
 - `fn list_join(arena: *mem.Arena, list: *const List, separator: []const u8) []u8`: Joins every node into one arena allocation.
@@ -2302,7 +2302,7 @@ needs an operating system.
 - `enum Cause { Other, InputMethod }`
 - `struct Context { text: []const u8, cursor: usize, anchor: usize, token: u64, cause: Cause }`
 - `struct Replacement { text: []const u8, start: usize, end: usize, token: u64 }`
-- `struct Buffer { storage: []u8, length: usize, cursor: usize, anchor: usize, token: u64 }`: token zero means unpublished.
+- `nocopy struct Buffer { storage: []u8, length: usize, cursor: usize, anchor: usize, token: u64 }`: token zero means unpublished.
 - `struct Tracker { serial: u64, token: u64, owner: u64, length: usize, cursor: usize, anchor: usize, cause: Cause, bytes: [4096]u8, }`
 - `enum EditErr { InvalidInput, Capacity, Stale }`: Validates the shared bounded context.
 - `fn validate(context: *const Context) !EditErr`
@@ -2352,7 +2352,7 @@ needs an operating system.
 - `struct Style { background: Color, hover: Color, held: Color, foreground: Color, accent: Color, disabled: Color, padding: i32, }`
 - `const DefaultStyle: Style = Style{ background: Color{ r: 48, g: 52, b: 60, a: 255 }, hover: Color{ r: 64, g: 76, b: 92, a: 255 }, held: Color{ r: 38, g: 105, b: 165, a: 255 }, foreground: Color{ r: 235, g: 239, b: 244, a: 255 }, accent: Color{ r: 80, g: 170, b: 240, a: 255 }, disabled: Color{ r: 100, g: 104, b: 112, a: 255 }, padding: 4, }`
 - `struct Response { hovered: bool, held: bool, focused: bool, activated: bool, changed: bool, captured: bool }`
-- `struct Context { style: Style, active: u64, focused: u64, hot: u64, input: Input, previous_down: bool, arena: *mem.Arena, viewport: Rect, clip: Rect, first: *Command, last: *Command, building: bool, active_seen: bool, focus_seen: bool, consumed: bool, first_focus: u64, focus_from: u64, focus_pending: bool, focus_moved: bool, focus_target: FocusTarget, first_target: FocusTarget, }`
+- `nocopy struct Context { style: Style, active: u64, focused: u64, hot: u64, input: Input, previous_down: bool, arena: *mem.Arena, viewport: Rect, clip: Rect, first: *Command, last: *Command, building: bool, active_seen: bool, focus_seen: bool, consumed: bool, first_focus: u64, focus_from: u64, focus_pending: bool, focus_moved: bool, focus_target: FocusTarget, first_target: FocusTarget, }`
 - `fn intersect(a, b: Rect) Rect`
 - `fn contains(bounds: Rect, x, y: i32) bool`
 - `fn inset(bounds: Rect, padding: i32) Rect`
@@ -2398,7 +2398,7 @@ needs an operating system.
 - `struct Box { key: u64, flags: u32, // Layout axis for children: 0 stacks them left to right, 1 top to bottom. axis: u8, width: Size, height: Size, // Container inset in physical pixels. padding: [2]f32, text: []const u8, background: ui.Color, border: ui.Color, foreground: ui.Color, hot_color: ui.Color, active_color: ui.Color, // Corner radius in pixels for the background. radius: i32, // Pixel offset and selection span for editable text. Reset by build. text_offset: f32, selection: [2]f32, // Floating boxes take this position relative to the parent's content. floating: [2]f32, // Tree links, rebuilt every frame. parent: *Box, first: *Box, last: *Box, next: *Box, // Persistent state. hash_next: *Box, touched: u64, // Caller-owned identity associated with this cached box. Preserved across // builds, cleared when an expired box is recycled for a new key. user_data: usize, size: [2]f32, position: [2]f32, // Absolute screen rectangle of the last layout: x0, y0, x1, y1. rect: [4]f32, // Visible part after ancestor clips, for input. visible: [4]f32, hot_t: f32, active_t: f32, view: [2]f32, view_target: [2]f32, content: [2]f32, }`
 - `struct Input { x: f32, y: f32, down: bool, // Scroll in pixels this frame, positive scrolls content up and left. scroll_x: f32, scroll_y: f32, // UTF-8 text typed this frame, and editing keys pressed this frame. text: []const u8, backspace: bool, delete: bool, left: bool, right: bool, home: bool, end: bool, enter: bool, escape: bool, tab: bool, shift: bool, control: bool, select_all: bool, copy: bool, cut: bool, paste: bool, // The clipboard text offered for paste this frame. clipboard: []const u8, // The input method's in-progress composition (preedit), shown at the focused // text field's caret but not yet inserted. composition_cursor is a byte // offset into it, or -1. composition: []const u8, composition_cursor: i32, // Editing/navigation keys in this poll were consumed by the input method, // including the poll that clears preedit. Committed text still inserts. composition_handled: bool, // One complete correction as its own ordered input step. Do not combine it // with unrelated keyboard/text input. Stale or invalid corrections fail closed. correction: *const text_edits.Replacement, }`
 - `struct Signal { box: *Box, hovered: bool, pressed: bool, released: bool, clicked: bool, dragging: bool, // Pointer movement since the press while dragging. drag_x: f32, drag_y: f32, }`
-- `struct State { arena: *mem.Arena, frame: *mem.Arena, buckets: []*Box, free: *Box, frame_index: u64, root: *Box, parents: [parent_limit]*Box, depth: usize, input: Input, previous_down: bool, press_x: f32, press_y: f32, hot: u64, next_hot: u64, active: u64, dt: f32, // Text measurement in pixels, and the line height used for Text sizes. measure: fn(rawptr, []const u8) f32, measure_data: rawptr, line_height: f32, // Seconds for animations to close half their remaining distance. half_life: f32, // Keyboard focus, and text that a copy or cut this frame produced. focused: u64, focus_claimed: bool, // Snap animations instead of easing them, for users who ask for reduced // motion. reduced_motion: bool, // Display scale applied to pixel sizes and text padding. Pass a font // rasterized at the same scale. scale: f32, copied: []const u8, // Owned previous preedit for change-driven redraw; native snapshots cap256. composition_text: [256]u8, composition_length: usize, composition_cursor: i32, // Set during building when a focused text field wants text input: pass // text_input and text_input_rect (x, y, width, height in window pixels) to // the window so the input method places its candidates at the caret. text_input: bool, text_input_rect: [4]f32, text_input_anchor: *Box, // Publish this bounded context to a native input method before enabling the // focused field. Tracker lifetime must match one window, not one widget. text_context: text_edits.Context, // Why this frame's context could not be published, when it could not. text_context_failed: bool, text_context_error: text_edits.EditErr, text_tracker: text_edits.Tracker, }`
+- `nocopy struct State { arena: *mem.Arena, frame: *mem.Arena, buckets: []*Box, free: *Box, frame_index: u64, root: *Box, parents: [parent_limit]*Box, depth: usize, input: Input, previous_down: bool, press_x: f32, press_y: f32, hot: u64, next_hot: u64, active: u64, dt: f32, // Text measurement in pixels, and the line height used for Text sizes. measure: fn(rawptr, []const u8) f32, measure_data: rawptr, line_height: f32, // Seconds for animations to close half their remaining distance. half_life: f32, // Keyboard focus, and text that a copy or cut this frame produced. focused: u64, focus_claimed: bool, // Snap animations instead of easing them, for users who ask for reduced // motion. reduced_motion: bool, // Display scale applied to pixel sizes and text padding. Pass a font // rasterized at the same scale. scale: f32, copied: []const u8, // Owned previous preedit for change-driven redraw; native snapshots cap256. composition_text: [256]u8, composition_length: usize, composition_cursor: i32, // Set during building when a focused text field wants text input: pass // text_input and text_input_rect (x, y, width, height in window pixels) to // the window so the input method places its candidates at the caret. text_input: bool, text_input_rect: [4]f32, text_input_anchor: *Box, // Publish this bounded context to a native input method before enabling the // focused field. Tracker lifetime must match one window, not one widget. text_context: text_edits.Context, // Why this frame's context could not be published, when it could not. text_context_failed: bool, text_context_error: text_edits.EditErr, text_tracker: text_edits.Tracker, }`
 - `fn push_state<C>(arena: *mem.Arena, measure: fn(*C, []const u8) f32, measure_data: *C, line_height: f32) *State`: A state in arena.
 - `fn display_text(label: []const u8) []const u8`: The visible part of a label: text before "##" is shown, the whole label is hashed.
 - `fn key(seed: u64, label: []const u8) u64`
@@ -2654,8 +2654,8 @@ needs an operating system.
 - `fn decode_f64_be(src: []const u8) f64!io.IoErr`
 - `fn query_binary(c: *Client, arena: *mem.Arena, sql: []const u8, params: []const []const u8) QueryResult!io.IoErr`: Executes a parameterized Extended Query requesting binary result columns (format code 1).
 - `struct PoolConfig { addr: socket.Ipv4Address, user: []const u8, database: []const u8, password: []const u8, use_tls: bool, tls: tls13.ClientConfig, }`
-- `struct PooledConn { conn: net.Connection, tls: *tls13.Session, pg: Client, active: bool, in_use: bool, }`
-- `struct Pool { config: PoolConfig, slots: [8]PooledConn, }`
+- `nocopy struct PooledConn { conn: net.Connection, tls: *tls13.Session, pg: Client, active: bool, in_use: bool, }`
+- `nocopy struct Pool { config: PoolConfig, slots: [8]PooledConn, }`
 - `fn pool_init(config: PoolConfig) Pool`
 - `fn pool_acquire(pool: *Pool, arena: *mem.Arena) *PooledConn!io.IoErr`
 - `fn pool_release(slot: *PooledConn)`
@@ -2679,7 +2679,7 @@ needs an operating system.
 
 - `enum RespKind { SimpleString, Error, Integer, BulkString, Null, Array, Boolean, }`
 - `struct Value { kind: RespKind, text: []const u8, integer: i64, boolean: bool, items: []Value, }`
-- `struct Client { input: io.Reader, output: io.Writer, buf: [8192]u8, pos: usize, len: usize, }`
+- `nocopy struct Client { input: io.Reader, output: io.Writer, buf: [8192]u8, pos: usize, len: usize, }`
 - `fn client(input: io.Reader, output: io.Writer) Client`
 - `fn encode_command(arena: *mem.Arena, args: []const []const u8) []u8`: Encodes a Redis command array into arena using RESP2 bulk-array framing: *<argc>\r\n$<len>\r\n<arg>\r\n...
 - `fn read_value(c: *Client, arena: *mem.Arena) Value!io.IoErr`
@@ -2974,7 +2974,7 @@ needs an operating system.
 - `fn client_do_with( arena: *mem.Arena, input: io.Reader, output: io.Writer, request: ClientRequest, ) ClientResponse!io.IoErr`
 - `struct TlsTransport { handle: rawptr, reader: io.Reader, writer: io.Writer, close: fn(rawptr), }`: Optional custom TLS transport returned by ClientPool.tls_dial (for example, to plug in std/net/tls for TLS 1.2 / OpenSSL or custom mTLS ...
 - `type TlsDialFn = fn(*mem.Arena, rawptr, *net.Connection, []const u8) TlsTransport!io.IoErr`
-- `struct ClientPool { entries: [8]PooledConn, tls_insecure_skip_verify: bool, tls_anchors: []const []const u8, tls_now_unix: i64, // Per-operation socket/DNS timeout in nanoseconds; 0 disables timeouts. timeout_ns: i64, // Optional explicit DNS server for testing or custom resolution. dns_server: socket.Ipv4Address, has_dns_server: bool, // Optional custom TLS dialer (overrides built-in pure-Dyn tls13 when non-nil). tls_dial: TlsDialFn, tls_dial_user: rawptr, }`
+- `nocopy struct ClientPool { entries: [8]PooledConn, tls_insecure_skip_verify: bool, tls_anchors: []const []const u8, tls_now_unix: i64, // Per-operation socket/DNS timeout in nanoseconds; 0 disables timeouts. timeout_ns: i64, // Optional explicit DNS server for testing or custom resolution. dns_server: socket.Ipv4Address, has_dns_server: bool, // Optional custom TLS dialer (overrides built-in pure-Dyn tls13 when non-nil). tls_dial: TlsDialFn, tls_dial_user: rawptr, }`
 - `fn pool_load_system_roots(arena: *mem.Arena, pool: *ClientPool) !io.IoErr`: Preloads OS system root CAs into pool from a pool-lived arena so repeated HTTPS handshakes do not re-read the OS certificate bundle.
 - `fn pool_close(pool: *ClientPool)`
 - `fn client_fetch( arena: *mem.Arena, pool: *ClientPool, url_text: []const u8, method: []const u8, headers: []const Header, body: []const u8, max_redirects: u32, ) ClientResponse!io.IoErr`: Performs an HTTP/HTTPS request with DNS resolution (IPv4 + IPv6), OS system CA roots, connection pooling, custom headers, keep-alive reuse ...
@@ -3034,12 +3034,12 @@ needs an operating system.
 - `const StatusPayloadTooLarge: u16 = 413`
 - `const StatusInternalServerError: u16 = 500`
 - `struct Request { raw: []const u8, method: []const u8, target: []const u8, // target before '?', and after it (empty when absent). Both borrow raw. path: []const u8, query: []const u8, body: []const u8, header_length: usize, keep_alive: bool, // Borrowed application state given to serve_stream or an evented start; nil otherwise. context: rawptr, // Path parameters captured by a Routes pattern such as /users/:id. Read // them with param. params: [MaxParams]Header, param_count: usize, }`
-- `struct Response { output: io.Writer, // Optional transport-owned response storage. Both callbacks use output.data. // reserve_body returns exclusive writable storage until commit or handler return. // commit_body queues a copied head followed by the first length body bytes, // and returns the count queued. reserve_body: fn(rawptr, usize) []u8, commit_body: fn(rawptr, []const u8, usize) usize!io.IoErr, reserved: []u8, started: bool, finished: bool, // The request was HEAD: the head is sent with the Content-Length the body // would have, and the body is dropped. head_only: bool, // Preformatted IMF-fixdate for the Date header, kept current by the server // loop. Empty: response_begin reads the clock itself. date: []const u8, // Set by servers that also speak HTTP/3: an Alt-Svc value (RFC 7838) sent // with every response, such as h3=":443"; ma=86400. Empty sends none. alt_svc: []const u8, // The status sent, once the head is written; 0 before. status: u16, // Set by a server that closes the connection after this response: the // head then says Connection: close whatever the options say. closing: bool, // Optional server-owned scratch of at least 8 KiB, reused for every // response: the head and a small body are composed in it. Empty: // response_begin uses its own stack buffer, zeroed on each call. staging: []u8, }`: A response being written.
+- `nocopy struct Response { output: io.Writer, // Optional transport-owned response storage. Both callbacks use output.data. // reserve_body returns exclusive writable storage until commit or handler return. // commit_body queues a copied head followed by the first length body bytes, // and returns the count queued. reserve_body: fn(rawptr, usize) []u8, commit_body: fn(rawptr, []const u8, usize) usize!io.IoErr, reserved: []u8, started: bool, finished: bool, // The request was HEAD: the head is sent with the Content-Length the body // would have, and the body is dropped. head_only: bool, // Preformatted IMF-fixdate for the Date header, kept current by the server // loop. Empty: response_begin reads the clock itself. date: []const u8, // Set by servers that also speak HTTP/3: an Alt-Svc value (RFC 7838) sent // with every response, such as h3=":443"; ma=86400. Empty sends none. alt_svc: []const u8, // The status sent, once the head is written; 0 before. status: u16, // Set by a server that closes the connection after this response: the // head then says Connection: close whatever the options say. closing: bool, // Optional server-owned scratch of at least 8 KiB, reused for every // response: the head and a small body are composed in it. Empty: // response_begin uses its own stack buffer, zeroed on each call. staging: []u8, }`: A response being written.
 - `struct Header { name: []const u8, value: []const u8 }`
 - `struct ResponseOptions { status: u16, reason: []const u8, content_type: []const u8, close_connection: bool, // Leaves out the Date header that every response otherwise carries. omit_date: bool, // Extra response headers, written in order. Names must be tokens and values // must not hold CR, LF or NUL; otherwise respond fails with Invalid before // writing anything, so request data cannot inject headers. headers: []const Header, // Set-Cookie headers, written from each Cookie (see set_cookie for what // is refused). A bad cookie fails respond before anything is written. cookies: []const Cookie, }`
-- `struct Server { failed: bool, ended: bool, input: io.Reader, output: io.Writer, storage: []u8, used: usize, consumed: usize, // Copied into every received Request. context: rawptr, }`: After a failure the stream position is lost, so the server stays failed: later receives fail with InvalidInput.
+- `nocopy struct Server { failed: bool, ended: bool, input: io.Reader, output: io.Writer, storage: []u8, used: usize, consumed: usize, // Copied into every received Request. context: rawptr, }`: After a failure the stream position is lost, so the server stays failed: later receives fail with InvalidInput.
 - `struct Received { request: Request, response: Response, ended: bool }`: A received request and the response to write.
-- `struct Body { output: io.Writer, finished: bool, // A HEAD response: writes succeed and send nothing. discard: bool, // The response's staging, where small chunks are framed; empty: a stack // buffer, zeroed on each write. staging: []u8, }`: A streamed response body.
+- `nocopy struct Body { output: io.Writer, finished: bool, // A HEAD response: writes succeed and send nothing. discard: bool, // The response's staging, where small chunks are framed; empty: a stack // buffer, zeroed on each write. staging: []u8, }`: A streamed response body.
 - `type IoErr = io.IoErr`
 - `type Handler = fn(*Response, *const Request) !io.IoErr`: Handles one request: writes the response.
 - `fn server(input: io.Reader, output: io.Writer, storage: []u8) Server`
@@ -3062,7 +3062,7 @@ needs an operating system.
 - `fn body_abort(body: *Body)`: Stops the body without the last chunk, so the client sees it cut short.
 - `fn serve_stream(input: io.Reader, output: io.Writer, storage: []u8, handler: Handler, context: rawptr) !io.IoErr`: Serves HTTP/1.1 on one stream until the client closes or a request fails, one request at a time on the calling thread.
 - `struct Bucket { key: u64, tokens: i64, updated: i64, used: bool }`: Token buckets keyed by a 64-bit client key (see ip_key), for rate limits such as "5 logins per minute per address".
-- `struct Limiter { lock: sync.Mutex, buckets: []Bucket, // Tokens are counted in thousandths. burst: i64, rate: i64, period_milliseconds: i64, }`
+- `nocopy struct Limiter { lock: sync.Mutex, buckets: []Bucket, // Tokens are counted in thousandths. burst: i64, rate: i64, period_milliseconds: i64, }`
 - `fn limiter(storage: []Bucket, burst: u32, rate: u32, period: i64) Limiter`: A limiter over storage (a multiple of 8 buckets;
 - `fn allow(limiter: *Limiter, key: u64) bool`: Spends one token for key: true when allowed.
 - `fn allow_at(limiter: *Limiter, key: u64, at: i64) bool`: allow with an explicit monotonic time in nanoseconds, for tests.
@@ -3137,7 +3137,7 @@ needs an operating system.
 - `struct Transport { data: rawptr, open: fn(rawptr, isize) rawptr, handshake: fn(rawptr) TransportIo!io.IoErr, read: fn(rawptr, []u8) TransportIo!io.IoErr, write: fn(rawptr, []const u8) TransportIo!io.IoErr, close: fn(rawptr), // The application protocol the handshake agreed on (TLS ALPN), such as // "h2"; nil when the transport has none. protocol: fn(rawptr) []const u8, // The transport calls C code that keeps per-thread state; start then // requires Config.spawner. needs_native_threads: bool, }`: A byte-stream layer over each accepted nonblocking socket, such as TLS.
 - `fn default_config() Config`
 - `fn storage_size(config: Config, worker_count: usize) usize`: Bytes of backing storage start needs for this many workers.
-- `struct Worker { thread: *threading.Thread, // Handle from Config.spawner, instead of thread. native: rawptr, listener: *net.Listener, // Set by start_shared: this worker's own SO_REUSEPORT listener. own_listener: net.Listener, handler: http.Handler, context: rawptr, config: Config, connections: []Connection, free: []usize, free_count: usize, // Connections whose requests finish after this pass's events (later). later: []usize, later_count: usize, later_done: usize, // One past the highest slot ever taken. Free slots are reused last in, // first out, so scans over connections stop here, not at the capacity. slots_used: usize, send_pool: SendPool, upload_pool: SendPool, queue: event.Queue, // False while every slot is busy: the level-triggered listener would // otherwise wake the loop continuously. listening: bool, scratch: *mem.Arena, // Set by run and later on first use, and by open_stream: the loop reaches // job and stream code only through these, so a server that never defers or // streams does not link it. on_deferred: fn(*Worker, usize) bool, on_job_done: fn(*Worker, usize), on_later: fn(*Worker), on_deliver: fn(*Worker, usize, Post, []const u8), // Where response heads are composed: 8 KiB, reused by every response this // worker writes, so none zeroes a buffer of its own. head_staging: []u8, // Shared send buffer lent to a plain TCP connection for the duration of its // handler and immediate flush, so slots whose writes drain at once never // fault pages of slot_output. send_staging: []u8, // Every slot's input and output buffers, receive_size and send_size each. slot_input: []u8, slot_output: []u8, // Job storage, job_stride bytes per slot. A slot's job arena is made on // its first job, so idle slots leave their pages untouched. job_bytes: []u8, job_stride: usize, // Why the loop stopped, reported by join. stop_failed: bool, stop_error: io.IoErr, // Set by invoke when the handler call just made failed; handled clears it. request_failed: bool, request_error: io.IoErr, stopping: atomic.AtomicU32, // Counters are written by the worker only; read them after join. accepted: u64, requests: u64, rejected: u64, // Connections closed to make room, and connections refused with 503. evicted: u64, refused: u64, id: u32, waker: event.Waker, inbox: Inbox, // Jobs submitted and not yet finished; only the worker changes it. jobs_running: usize, // Connections in regular slots, at most connections_per_worker, and // clients parked in reserve slots. serving: usize, parked: usize, // All workers started together, and whether this one has no regular slot // free: on a shared listener, a full worker leaves accepting to the others. group: []Worker, full: atomic.AtomicU32, // Current IMF-fixdate for Date headers, refreshed once per loop pass. date: [http.DateLength]u8, date_second: i64, // Workspace for respond_gzip; nil when Config.compress_level is zero. encoder: *deflate.Encoder, // The request arena; nil when Config.request_arena_size is zero. request_arena: *mem.Arena, h2: H2Pool, // HTTP/3: the UDP socket, QUIC listener, milliseconds to its next timer, // the QUIC connections' slots, and the Alt-Svc value for TCP responses. udp: isize, quic_listener: rawptr, quic_timer: i64, h3_connections: []usize, h3_count: usize, alt_svc: [48]u8, alt_svc_length: usize, }`
+- `nocopy struct Worker { thread: *threading.Thread, // Handle from Config.spawner, instead of thread. native: rawptr, listener: *net.Listener, // Set by start_shared: this worker's own SO_REUSEPORT listener. own_listener: net.Listener, handler: http.Handler, context: rawptr, config: Config, connections: []Connection, free: []usize, free_count: usize, // Connections whose requests finish after this pass's events (later). later: []usize, later_count: usize, later_done: usize, // One past the highest slot ever taken. Free slots are reused last in, // first out, so scans over connections stop here, not at the capacity. slots_used: usize, send_pool: SendPool, upload_pool: SendPool, queue: event.Queue, // False while every slot is busy: the level-triggered listener would // otherwise wake the loop continuously. listening: bool, scratch: *mem.Arena, // Set by run and later on first use, and by open_stream: the loop reaches // job and stream code only through these, so a server that never defers or // streams does not link it. on_deferred: fn(*Worker, usize) bool, on_job_done: fn(*Worker, usize), on_later: fn(*Worker), on_deliver: fn(*Worker, usize, Post, []const u8), // Where response heads are composed: 8 KiB, reused by every response this // worker writes, so none zeroes a buffer of its own. head_staging: []u8, // Shared send buffer lent to a plain TCP connection for the duration of its // handler and immediate flush, so slots whose writes drain at once never // fault pages of slot_output. send_staging: []u8, // Every slot's input and output buffers, receive_size and send_size each. slot_input: []u8, slot_output: []u8, // Job storage, job_stride bytes per slot. A slot's job arena is made on // its first job, so idle slots leave their pages untouched. job_bytes: []u8, job_stride: usize, // Why the loop stopped, reported by join. stop_failed: bool, stop_error: io.IoErr, // Set by invoke when the handler call just made failed; handled clears it. request_failed: bool, request_error: io.IoErr, stopping: atomic.AtomicU32, // Counters are written by the worker only; read them after join. accepted: u64, requests: u64, rejected: u64, // Connections closed to make room, and connections refused with 503. evicted: u64, refused: u64, id: u32, waker: event.Waker, inbox: Inbox, // Jobs submitted and not yet finished; only the worker changes it. jobs_running: usize, // Connections in regular slots, at most connections_per_worker, and // clients parked in reserve slots. serving: usize, parked: usize, // All workers started together, and whether this one has no regular slot // free: on a shared listener, a full worker leaves accepting to the others. group: []Worker, full: atomic.AtomicU32, // Current IMF-fixdate for Date headers, refreshed once per loop pass. date: [http.DateLength]u8, date_second: i64, // Workspace for respond_gzip; nil when Config.compress_level is zero. encoder: *deflate.Encoder, // The request arena; nil when Config.request_arena_size is zero. request_arena: *mem.Arena, h2: H2Pool, // HTTP/3: the UDP socket, QUIC listener, milliseconds to its next timer, // the QUIC connections' slots, and the Alt-Svc value for TCP responses. udp: isize, quic_listener: rawptr, quic_timer: i64, h3_connections: []usize, h3_count: usize, alt_svc: [48]u8, alt_svc_length: usize, }`
 - `fn state<T>(request: *const http.Request) *T`: The state a typed start or serve bound, from a request: for the untyped hooks, such as a large_bodies handler, that receive only the ...
 - `fn start<T>(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr`: Starts one event loop per worker, all accepting from listener (made nonblocking here).
 - `fn start_shared<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, backlog: usize, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr`: Like start, but every worker owns a listener on address with SO_REUSEPORT, so the kernel spreads new connections across workers instead of ...
@@ -3321,7 +3321,7 @@ needs an operating system.
 - `struct ClientConfig { hostname: []const u8, alpn: []const u8, cipher_suite: u16, anchors: []const []const u8, now_unix: i64, insecure_skip_verify: bool, }`
 - `struct ServerConfig { certificate_der: []const u8, signature_scheme: u16, private_key: []const u8, public_key: []const u8, cipher_suite: u16, alpn: []const u8, }`
 - `struct SessionTicket { lifetime: u32, age_add: u32, nonce: [64]u8, nonce_len: usize, ticket: [1024]u8, ticket_len: usize, valid: bool, }`
-- `struct Session { input: io.Reader, output: io.Writer, cipher_suite: u16, is_server: bool, key_updates: u32, ticket: SessionTicket, read_keys: TrafficKeys, write_keys: TrafficKeys, client_app_secret: [48]u8, server_app_secret: [48]u8, read_buf: [MAX_RECORD + 32]u8, work_buf: [MAX_RECORD + 32]u8, scratch_buf: [MAX_RECORD + 32]u8, read_pos: usize, read_len: usize, closed: bool, }`
+- `nocopy struct Session { input: io.Reader, output: io.Writer, cipher_suite: u16, is_server: bool, key_updates: u32, ticket: SessionTicket, read_keys: TrafficKeys, write_keys: TrafficKeys, client_app_secret: [48]u8, server_app_secret: [48]u8, read_buf: [MAX_RECORD + 32]u8, work_buf: [MAX_RECORD + 32]u8, scratch_buf: [MAX_RECORD + 32]u8, read_pos: usize, read_len: usize, closed: bool, }`
 - `fn hkdf_expand_label(out: []u8, secret: []const u8, label: []const u8, context: []const u8) !io.IoErr`
 - `fn derive_secret(out: []u8, secret: []const u8, label: []const u8, transcript_hash: []const u8) !io.IoErr`
 - `fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, config: ClientConfig) *Session!io.IoErr`
@@ -3340,7 +3340,7 @@ needs an operating system.
 - `enum WebSocketEventKind { None, Ready, Ping, Pong, Close }`: None: a fragment was stored and the message goes on.
 - `struct WebSocketMessageState { used: usize, opcode: u8, fragmented: bool, closed: bool, enforce_mask: bool, masked: bool }`
 - `struct WebSocketEvent { payload: []u8, detail: WebSocketEventKind, opcode: u8, close_code: u16 }`
-- `struct WebSocketConnection { input: io.Reader, output: io.Writer, frames: []u8, // Retain unread wire bytes; compact only on the next receive. frame_used: usize, frame_consumed: usize, input_ended: bool, message: []u8, control: []u8, state: WebSocketMessageState, client: bool, active: bool, // After a failure the stream position is lost: later calls fail with // InvalidInput. failed: bool, close_sent: bool, }`
+- `nocopy struct WebSocketConnection { input: io.Reader, output: io.Writer, frames: []u8, // Retain unread wire bytes; compact only on the next receive. frame_used: usize, frame_consumed: usize, input_ended: bool, message: []u8, control: []u8, state: WebSocketMessageState, client: bool, active: bool, // After a failure the stream position is lost: later calls fail with // InvalidInput. failed: bool, close_sent: bool, }`
 - `fn accept(destination: []u8, key: []const u8) []u8`: The RFC 6455 Sec-WebSocket-Accept value for key, in the first 28 bytes of destination;
 - `fn validate_upgrade_request(request: []const u8) []const u8!io.IoErr`: Checks the RFC 6455 upgrade fields of a request head;
 - `fn validate_upgrade_response(response: []const u8, key: []const u8) !io.IoErr`: Checks a server's 101 response for key.
@@ -4015,7 +4015,7 @@ needs an operating system.
 
 - `struct Event { name: []const u8, started_nanoseconds: i64, duration_nanoseconds: i64, }`: Caller-backed monotonic profiling: how long named work took.
 - `struct Span { name: []const u8, started: clock.Instant }`
-- `struct Trace { events: []Event, count: usize, dropped: usize, }`: Events go in caller storage;
+- `nocopy struct Trace { events: []Event, count: usize, dropped: usize, }`: Events go in caller storage;
 - `fn trace(events: []Event) Trace`
 - `fn begin(name: []const u8) Span`
 - `fn finish(destination: *Trace, span: Span)`: Records span as ended now.
@@ -4039,14 +4039,14 @@ needs an operating system.
 - `fn acquire<T>(guarded: *Locked<T>) *T`: Waits for the lock and returns the value's address.
 - `fn try_acquire<T>(guarded: *Locked<T>) *T`: As acquire, without waiting: the value's address, or nil when another thread holds the lock.
 - `fn release<T>(guarded: *Locked<T>)`: Gives the lock back.
-- `struct Mutex { state: atomic.AtomicU32 }`
+- `nocopy struct Mutex { state: atomic.AtomicU32 }`
 - `fn mutex() Mutex`
 - `fn try_lock(value: *Mutex) bool`
 - `fn lock(value: *Mutex)`
 - `fn unlock(value: *Mutex)`
-- `struct Condition { sequence: atomic.AtomicU32 }`
-- `struct Semaphore { count: atomic.AtomicU32 }`
-- `struct Once { state: atomic.AtomicU32 }`
+- `nocopy struct Condition { sequence: atomic.AtomicU32 }`
+- `nocopy struct Semaphore { count: atomic.AtomicU32 }`
+- `nocopy struct Once { state: atomic.AtomicU32 }`
 - `fn condition() Condition`
 - `fn condition_wait(value: *Condition, lock_value: *Mutex)`: Mutex must be held on entry.
 - `enum Wait { Signaled, TimedOut }`
@@ -4159,7 +4159,7 @@ needs an operating system.
 - `fn wait(pool: *Pool)`: Blocks until every queued task has finished, including tasks submitted by running tasks.
 - `fn start_spawned(arena: *mem.Arena, workers: usize, capacity: usize, stack_size: usize, spawner: *const thread.Spawner) *Pool!io.IoErr`: Like start, with threads from spawner, such as std/thread/posix spawner() for tasks that call C libraries.
 - `fn stop(pool: *Pool) !io.IoErr`: Finishes queued tasks, then joins every worker.
-- `struct Group { lock: sync.Mutex, done: sync.Condition, count: usize }`: A counter that waiters block on until it returns to zero, for fan-out work that does not use a pool.
+- `nocopy struct Group { lock: sync.Mutex, done: sync.Condition, count: usize }`: A counter that waiters block on until it returns to zero, for fan-out work that does not use a pool.
 - `fn group_add(group: *Group, amount: usize)`
 - `fn group_done(group: *Group)`: Marks one unit finished.
 - `fn group_wait(group: *Group)`

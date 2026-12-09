@@ -8,7 +8,7 @@ use reflect "core/reflect"
 // before that write and stops it: later writes do nothing, so the text never
 // has a gap. Callers write freely and call finish once at the end. A zero
 // Buffer writes nothing.
-pub struct Buffer { data: []u8, length: usize, broken: bool }
+pub nocopy struct Buffer { data: []u8, length: usize, broken: bool }
 pub fn buffer(storage: []u8) Buffer {
   return Buffer{ data: storage, length: 0 }
 }

@@ -21,7 +21,7 @@ pub struct Entry { offset: usize, name_length: usize, value_length: usize }
 // Entry bytes live in storage[start..end], oldest first; entries is a ring,
 // oldest at first. size is the RFC 7541 4.1 size; max_size the current limit,
 // at most limit (the size we advertised).
-pub struct Table {
+pub nocopy struct Table {
   storage: []u8,
   start: usize,
   end: usize,
@@ -33,7 +33,7 @@ pub struct Table {
   limit: usize,
 }
 
-pub struct Decoder {
+pub nocopy struct Decoder {
   table: Table,
   // A field was decoded since decode_begin: size updates must come first.
   fields: bool,
@@ -66,7 +66,7 @@ pub fn decoder(storage: []u8, entries: []Entry) Decoder {
     size = DefaultTableSize
   }
   table := Table{ storage: storage, entries: entries, max_size: size, limit: limit }
-  return Decoder{ table: table }
+  return Decoder{ table: #take(&table) }
 }
 
 // Entries a decoder needs for storage bytes of table.

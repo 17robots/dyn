@@ -19,7 +19,7 @@ pub enum WebSocketEventKind { None, Ready, Ping, Pong, Close }
 pub struct WebSocketMessageState { used: usize, opcode: u8, fragmented: bool, closed: bool, enforce_mask: bool, masked: bool }
 pub struct WebSocketEvent { payload: []u8, detail: WebSocketEventKind, opcode: u8, close_code: u16 }
 
-pub struct WebSocketConnection {
+pub nocopy struct WebSocketConnection {
   input: io.Reader,
   output: io.Writer,
   frames: []u8,

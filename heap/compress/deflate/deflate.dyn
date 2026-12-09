@@ -11,7 +11,7 @@ pub struct Progress { written: usize, consumed: usize, ended: bool, full: bool }
 // Both buffers and this state must remain alive and disjoint while reading.
 // 1024 input bytes and 33026 history bytes suffice regardless of stream length.
 // Smaller buffers work for streams whose headers/history fit; capacity is explicit.
-pub struct Decoder {
+pub nocopy struct Decoder {
   engine: InflateState,
   source_reader: io.Reader,
   compressed_storage: []u8,

@@ -599,7 +599,7 @@ pub struct PoolConfig {
   tls: tls13.ClientConfig,
 }
 
-pub struct PooledConn {
+pub nocopy struct PooledConn {
   conn: net.Connection,
   tls: *tls13.Session,
   pg: Client,
@@ -607,7 +607,7 @@ pub struct PooledConn {
   in_use: bool,
 }
 
-pub struct Pool {
+pub nocopy struct Pool {
   config: PoolConfig,
   slots: [8]PooledConn,
 }
