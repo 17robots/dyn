@@ -153,9 +153,8 @@ fn main() {
   check(set.remove(&seen, Point{ x: 49, y: 9 }) && !set.remove(&seen, Point{ x: 49, y: 9 }))
   total: i64 = 0
   visited: usize = 0
-  it := set.walk(&seen)
-  for set.next(&it) {
-    total += it.key.x + it.key.y * 50
+  for key in set.walk(&seen) {
+    total += key.x + key.y * 50
     visited += 1
   }
   check(visited == 499 && total == 499 * 498 / 2)

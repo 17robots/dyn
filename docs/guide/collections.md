@@ -226,9 +226,8 @@ fn main() {
   visits := map.make<[]const u8, u64>()
   defer map.release(&visits)
   map.upsert_ref(&visits, "ada", 0).* += 1
-  it := map.walk(&visits)
-  for map.next(&it) {
-    _ = it.entry.value
+  for entry in map.walk(&visits) {
+    _ = entry.value
   }
 }
 ```
@@ -252,8 +251,9 @@ keys an attacker chooses, pass a seed from `std/crypto/random` to
 `get` returns a copy of the value, or fails with `NotFound`; `contains` and `get_or`
 answer without a catch. `get_ref` returns the value's address. `insert` sets a value.
 `upsert_ref(&m, key, initial)` returns the value's address, adding `initial` first when it is
-absent, so counting takes one lookup. `walk` and `next` visit every entry, in no useful
-order, through `it.entry`. A map is `nocopy`: pass `&ages`.
+absent, so counting takes one lookup. `for entry in map.walk(&m)` visits every entry, in no useful
+order; `entry` points at it. (`walk` and `next` are the iterator underneath: `it.item` is
+the entry.) A map is `nocopy`: pass `&ages`.
 
 Each entry has a one-byte tag beside its key and value. A lookup reads tags first and
 only reads an entry whose tag matches, so large maps touch less memory.
@@ -400,9 +400,8 @@ fn main() {
     // first visit
   }
   _ = set.contains(&visited, Point{ x: 1, y: 2 })
-  it := set.walk(&visited)
-  for set.next(&it) {
-    _ = it.key.x
+  for key in set.walk(&visited) {
+    _ = key.x
   }
 }
 ```
@@ -411,7 +410,8 @@ fn main() {
   `contains`, `remove` (false when absent), `len`, `is_empty` and `clear` work as
   for maps.
 - `make_in`, `make_with` and `make_borrowing` mirror the map's constructors.
-- `walk` and `next` visit every key, in no useful order, through `it.key`, a copy.
+- `for key in set.walk(&s)` visits every key, in no useful order, as a copy (`walk`
+  and `next` underneath, with the key in `it.item`).
 
 ## Priority queues
 

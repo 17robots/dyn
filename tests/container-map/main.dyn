@@ -106,10 +106,10 @@ fn main() {
   walked: usize = 0
   it := map.walk(&numbers)
   for map.next(&it) {
-    check((map.get_ref(&numbers, it.entry.key) catch nil) == &it.entry.value)
+    check((map.get_ref(&numbers, it.item.key) catch nil) == &it.item.value)
     walked += 1
   }
-  check(!map.next(&it) && it.entry == nil)
+  check(!map.next(&it) && it.item == nil)
   check(walked == numbers.count)
 
   /* upsert_ref adds with the initial value once, then returns the same entry. */
@@ -165,7 +165,7 @@ fn main() {
   map.insert(&held, 1, 10)
   held_walk := map.walk(&held)
   check(map.next(&held_walk))
-  walked_entry := held_walk.entry
+  walked_entry := held_walk.item
   churn(&held, 50000)
   check(walked_entry.value == 10 || walked_entry.value == 0)
 

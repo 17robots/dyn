@@ -78,7 +78,9 @@ fn main() i32 {
   infers `N` from the literal), `[]T` a slice (`xs.len`), `*T` a pointer
   (`p.*` reads it; fields auto-deref). Raw strings use backticks.
 - `for` is the only loop: `for cond`, `for {}`, `for i in 0..n`,
-  `for value in values`, `for *value in values`, `for value, i in values`.
+  `for value in values`, `for *value in values`, `for value, i in values`,
+  and `for line in bytes.lines(text)` over an iterator (a struct with an `item` field and a
+  `next...(*S) bool` function in its module).
   A label names a loop for `break` and `continue`: `outer: for { break outer }`.
 - `case` arms are `pattern => { ... }` or a single statement `pattern => stmt`.
   Enum cases list every variant or have `_`; integer and text cases always have

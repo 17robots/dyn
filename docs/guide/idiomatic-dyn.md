@@ -362,7 +362,10 @@ Use `for item in values` when copying each element is fine. Use `for *item` when
 elements in place. Use `for item, i in values` (or `for *item, i`) when the body needs the element
 and its `usize` index. Use `for i in 0..count` for index loops instead of a manual counter; use `..=`
 when the last value is included. Use `for i in #reverse(0..count)` or `for value in
-#reverse(values)` to walk backwards instead of a manual down-counter. Use condition-form `for condition` or bare `for {}` for state
+#reverse(values)` to walk backwards instead of a manual down-counter. Use `for line in
+bytes.lines(text)` (or `map.walk`, `set.walk`, `parse.integers`) instead of a `for next(&it)` loop
+that reads `it.item` by hand; give your own iterator struct an `item` field and a `next...` function
+to get the same form. Use condition-form `for condition` or bare `for {}` for state
 machines and event loops. Loop and block names are reusable once their scope ends, so consecutive
 loops can all use `i` or `value`.
 

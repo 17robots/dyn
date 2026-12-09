@@ -56,9 +56,8 @@ fn main() {
   // A Row's name points at the map's copy of the key, so the array borrows.
   rows := array.make_borrowing<Row>(nil)
   defer array.release(&rows)
-  walk := map.walk(&totals)
-  for map.next(&walk) {
-    array.push(&rows, Row{ name: walk.entry.key, total: walk.entry.value })
+  for entry in map.walk(&totals) {
+    array.push(&rows, Row{ name: entry.key, total: entry.value })
   }
   sort.sort_by(rows.items, larger)
   for row in rows.items {
