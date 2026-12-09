@@ -31,6 +31,19 @@ servers so they pick up the new `dyn`.
   now gets its hint instead of "is not pub".
 - **`dyn fix` leaves `deps/` alone** in a project with `dyn.dcf`: those files
   belong to `dyn get` and are fixed upstream.
+- **`dyn fix` respects module-wide names:** it no longer adds an import whose
+  name a local or parameter in another file of the module already uses. A
+  file still importing the removed `heap/io` now gets `core/io` and
+  `std/console` in its place.
+- **Enum variants named like types:** `Kind.Duration =>` in a `case` means the
+  variant even when the module also declares a type `Duration`.
+- **`dyn test --check-memory` is quiet for clean tests:** the test, bench and
+  fuzz harness no longer leaves an arena of its own behind, so only arenas
+  your code makes are reported.
+- **`dyn fmt` indents nested argument lists:** a call split one argument per
+  line inside another call's arguments keeps its own indent level.
+- **Panic traces on riscv64-none:** a zero return address ends the trace walk
+  instead of overflowing inside the panic reporter.
 
 ## 0.1.0-preview.71
 
