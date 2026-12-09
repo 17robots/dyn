@@ -305,6 +305,45 @@ pub fn next_line(state: *Lines) bool {
   return true
 }
 
+// Field iterator over text split by ASCII whitespace (space, tab, '\r',
+// '\n'): each field is a run of other bytes, and any amount of whitespace
+// between, before or after them is skipped, so "  12 ab\t\n" gives "12" and
+// "ab". Text with no other bytes gives no fields.
+pub struct Fields {
+  value: []const u8,
+  offset: usize,
+  item: []const u8,
+  ended: bool,
+}
+
+// Creates a field iterator over value.
+pub fn fields(value: []const u8) Fields {
+  return Fields{ value: value, offset: 0, item: "", ended: false }
+}
+
+// Advances to the next field, storing it in state.item and returning true.
+// Returns false and sets state.ended after the last field.
+pub fn next_field(state: *Fields) bool {
+  value := state.value
+  at := state.offset
+  for at < value.len && ascii_is_whitespace(value[at]) {
+    at += 1
+  }
+  if at == value.len {
+    state.offset = at
+    state.item = ""
+    state.ended = true
+    return false
+  }
+  start := at
+  for at < value.len && !ascii_is_whitespace(value[at]) {
+    at += 1
+  }
+  state.item = value[start..at]
+  state.offset = at
+  return true
+}
+
 // Empty slices never overlap. Uses differences so address addition cannot overflow.
 pub fn overlaps(left: []const u8, right: []const u8) bool {
   if left.len == 0 || right.len == 0 { return false }

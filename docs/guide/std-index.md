@@ -451,6 +451,9 @@ needs an operating system.
 - `struct Lines { value: []const u8, offset: usize, item: []const u8, ended: bool, }`: Line iterator over '\n' or '\r\n'-delimited text.
 - `fn lines(value: []const u8) Lines`: Creates a line iterator over value handling both '\n' and '\r\n'.
 - `fn next_line(state: *Lines) bool`: Advances to the next line, storing it in state.item and returning true.
+- `struct Fields { value: []const u8, offset: usize, item: []const u8, ended: bool, }`: Field iterator over text split by ASCII whitespace (space, tab, '\r', '\n'): each field is a run of other bytes, and any amount of ...
+- `fn fields(value: []const u8) Fields`: Creates a field iterator over value.
+- `fn next_field(state: *Fields) bool`: Advances to the next field, storing it in state.item and returning true.
 - `fn overlaps(left: []const u8, right: []const u8) bool`: Empty slices never overlap.
 - `fn ascii_is_digit(byte: u8) bool`: Returns true if byte is an ASCII decimal digit ('0'..'9').
 - `fn ascii_is_lower(byte: u8) bool`: Returns true if byte is an ASCII lowercase letter ('a'..'z').
@@ -1216,6 +1219,10 @@ needs an operating system.
 
 ## core/parse
 
+- `struct Integers { text: []const u8, offset: usize, item: i64, ended: bool, failed: bool, failure: ParseErr, }`: A walk over the integers in text: each run of decimal digits, with the '-' or '+' just before it as its sign unless a digit comes before ...
+- `fn integers(text: []const u8) Integers`: Creates an integer walk over text.
+- `fn next_integer(state: *Integers) bool`: Advances to the next integer, storing it in state.item and returning true.
+- `fn integers_to(storage: []i64, text: []const u8) []i64!ParseErr`: Fills storage with the integers in text, as the integers walk finds them, and returns the filled front of storage.
 - `fn value<T>(text: []const u8) T!ParseErr`: Parses the whole text as T: an integer type, f32, f64 or bool ("true" or "false").
 - `fn value_base<T>(text: []const u8, base: u8) T!ParseErr`: Like value for integer types, in base 2 through 36.
 - `fn digit_value(byte: u8) u8`: The value of byte as a digit of a base up to 36: '0'-'9' are 0-9, and 'a'-'z' and 'A'-'Z' are 10-35.
@@ -2304,6 +2311,7 @@ needs an operating system.
 - `fn concat(arena: *mem.Arena, left: []const u8, right: []const u8) []u8`: Concatenates left and right into a single allocation in arena.
 - `fn join(arena: *mem.Arena, parts: []const []const u8, separator: []const u8) []u8`: Joins parts with separator between them.
 - `fn split(arena: *mem.Arena, source: []const u8, separator: []const u8) [][]const u8`: Splits source on separator.
+- `fn integers(arena: *mem.Arena, text: []const u8) []i64!parse.ParseErr`: Every integer in text, in a slice from arena, as parse.integers finds them: "Button A: X+94, Y-34" gives [94, -34].
 - `fn replace(arena: *mem.Arena, source: []const u8, needle: []const u8, replacement: []const u8) []u8`: A copy of source with every needle replaced.
 - `fn format_u64_base(arena: *mem.Arena, value: u64, base: u8, uppercase: bool) []u8`: value in base 2 through 36.
 - `fn format_u64(arena: *mem.Arena, value: u64) []u8`: Formats an unsigned 64-bit integer in base 10 into arena.

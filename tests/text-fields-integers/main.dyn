@@ -1,0 +1,81 @@
+use "core/bytes"
+use "core/parse"
+use "heap/mem"
+use "heap/strings"
+use "std/console"
+
+fn check(ok: bool, message: []const u8) {
+  if !ok {
+    #panic(message)
+  }
+}
+
+// The fields of text joined by '|', in buffer.
+fn joined(buffer: []u8, text: []const u8) []const u8 {
+  used: usize = 0
+  walk := bytes.fields(text)
+  for bytes.next_field(&walk) {
+    if used > 0 {
+      buffer[used] = '|'
+      used += 1
+    }
+    for byte in walk.item {
+      buffer[used] = byte
+      used += 1
+    }
+  }
+  check(walk.ended, "fields end")
+  return buffer[..used]
+}
+
+// The integers of text, which must be exactly want.
+fn same(text: []const u8, want: []const i64) bool {
+  walk := parse.integers(text)
+  count: usize = 0
+  for parse.next_integer(&walk) {
+    if count == want.len || walk.item != want[count] { return false }
+    count += 1
+  }
+  return count == want.len && walk.ended && !walk.failed
+}
+
+fn main() {
+  buffer: [64]u8
+  check(bytes.equal(joined(buffer[..], "467..114.. 35  633\n"), "467..114..|35|633"), "fields")
+  check(bytes.equal(joined(buffer[..], "  \t a\r\n\r\nbb   c"), "a|bb|c"), "any whitespace")
+  check(joined(buffer[..], "").len == 0 && joined(buffer[..], " \n\t ").len == 0, "no fields")
+  check(bytes.equal(joined(buffer[..], "one"), "one"), "one field")
+
+  check(same("Button A: X+94, Y-34", [94, -34]), "signed")
+  check(same("Prize: X=8400, Y=5400", [8400, 5400]), "after =")
+  check(same("p=0,4 v=-3,-3", [0, 4, -3, -3]), "robots")
+  check(same("2-4,6-8", [2, 4, 6, 8]), "ranges are not negative")
+  check(same("Game 12: 3 blue, 4 red", [12, 3, 4]), "game")
+  check(same("--5 +-7 a-0 007", [-5, -7, 0, 7]), "signs")
+  check(same("no digits here", []), "none")
+  check(same("-9223372036854775808 9223372036854775807", [-9223372036854775807 - 1, 9223372036854775807]), "limits")
+  wide := parse.integers("1 99999999999999999999 3")
+  check(parse.next_integer(&wide) && wide.item == 1, "before overflow")
+  check(!parse.next_integer(&wide) && wide.failed && wide.ended, "overflow stops")
+  check(parse.offset(wide.failure) == 2, "overflow offset")
+
+  storage: [4]i64
+  values := parse.integers_to(storage[..], "x=-5 y=12") catch { #panic("integers_to") }
+  check(values.len == 2 && values[0] == -5 && values[1] == 12, "integers_to")
+  full := parse.integers_to(storage[..], "1 2 3 4 -55") catch err {
+    check(parse.offset(err) == 8, "past storage offset")
+    break storage[..0]
+  }
+  check(full.len == 0, "past storage fails")
+  _ = parse.integers_to(storage[..], "9223372036854775808") catch err {
+    check(parse.offset(err) == 0, "too large")
+    break storage[..0]
+  }
+
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  numbers := strings.integers(arena, "7: 1 -2 30\n8: -40") catch { #panic("strings.integers") }
+  check(numbers.len == 6 && numbers[0] == 7 && numbers[2] == -2 && numbers[5] == -40, "strings.integers")
+  check((strings.integers(arena, "") catch { #panic("empty") }).len == 0, "empty")
+  console.println("ok")
+}

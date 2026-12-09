@@ -159,8 +159,9 @@ arena, and `std/` needs an operating system.
 | `std/fs` | `open`, `create`, `read`, `write`, `close`, `read_all`, `write_all`, `copy_file_in`, `remove_tree_in`, `exists`, `list`, `remove`, `rename`, `metadata`, `make_directory`, `make_directory_all`, `atomic_begin`/`atomic_commit` |
 | `std/process` | `start().args`, `current_directory`, `set_current_directory`, `process_id`, `exit`, `environment`, `spawn`, `wait` |
 | `heap/encoding/json` | `parse`, `get<T>(value, key)`, `is_string`, `is_number`, `writer` |
-| `heap/strings` | `format`, `format_u64`, `Builder`, `split`, `join`, `concat`, `ascii_lower`, `clone` |
-| `core/bytes` | `equal`, `find`, `cut`, `trim`, `lines`, `contains`, `starts_with`, `ends_with`, `glob_match` |
+| `heap/strings` | `format`, `format_u64`, `Builder`, `split`, `join`, `concat`, `ascii_lower`, `clone`, `integers` |
+| `core/bytes` | `equal`, `find`, `cut`, `trim`, `lines`, `fields`, `contains`, `starts_with`, `ends_with`, `glob_match` |
+| `core/parse` | `value<T>(text)`, every integer in a line: `integers`/`next_integer`, `integers_to(storage, text)` |
 | `heap/path` | `join`, `basename`, `dirname`, `stem`, `extension` |
 | `heap/container/array`, `map`, `set`, `pqueue`, `pool`, `core/container/ring` | `array.make<T>()`, `map.make<K, V>()`, `set.make<K>()`, `pqueue.make<T>(less)` (own their memory; `release`), `pool.make<T>(n)`; `ring.make<T>(storage)` |
 | `std/net/http`, `tls13`, `std/db/{postgres,redis}` | Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3, WebSockets, Postgres & Redis clients |

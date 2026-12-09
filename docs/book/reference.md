@@ -66,7 +66,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **172 modules** (3,715 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **172 modules** (3,723 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |
