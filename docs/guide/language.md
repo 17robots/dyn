@@ -646,6 +646,7 @@ write a brace.
 | `{:.P}` | an `f32` or `f64` rounded to `P` decimals, 0 to 15 |
 | `{:N.P}` `{:<N.P}` `{:>N.P}` | width and precision together |
 | `{:08x}` `{:<8X}` | hexadecimal with a width |
+| `{c}` `{:3c}` `{:<3c}` | an integer as the character it codes, in UTF-8 (`'#'` for 35); U+FFFD for a value that is no character |
 
 The grammar is `{}`, `{x}`, `{X}` or `{:` [`<` or `>`] [`0`] [width] [`.` precision] [`x` or `X`]
 `}`. Width is 1 to 65535; an alignment or `0` needs one, and `0` takes no alignment. Precision
@@ -680,6 +681,10 @@ later value:
 
 A lone brace prints as itself. `io` functions fail with `InvalidInput` after writing a line
 with markers; `console` ignores that, and `strings.format` returns the text.
+
+An array or a slice prints its elements, each as `{}` prints it: `[3, -4, 5]`, and `[[35, 46], [46, 35]]`
+for a `[2][2]u8` (use `{c}` on an element to see a grid's characters). `u128` and `i128` print in decimal.
+A pointer has no text form; `dyn vet` says so where a template prints one.
 
 A struct or enum value prints its contents, read at run time through its `TypeInfo`:
 `console.println("{}", unit)` prints `Unit{name: ada, at: Vec2{x: 1.5, y: 2}, op: Sub}`. A plain enum

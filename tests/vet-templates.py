@@ -121,5 +121,5 @@ with tempfile.TemporaryDirectory(prefix='dyn-vet-templates-') as directory:
             found.append((item['range']['start']['line'], item['message']))
     assert sorted(found) == sorted(EXPECTED), '\n'.join(map(str, found))
     notes = [json.loads(line)['message'] for line in vetted.stderr.splitlines()]
-    assert 'specs: {} {x} {X} {:N} {:<N} {:>N} {:0N} {:.P} {:N.P} {:08x}; {{ and }} write a brace' in notes, notes
+    assert 'specs: {} {x} {X} {c} {:N} {:<N} {:>N} {:0N} {:.P} {:N.P} {:08x} {:3c}; {{ and }} write a brace' in notes, notes
 print('PASS dyn vet: template functions inferred across wrappers and modules; exec, log and html.print not checked')

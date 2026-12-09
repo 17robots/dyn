@@ -2257,7 +2257,7 @@ static DynExprId reflection_members(DynAstProgram *a, const DynSource *s,
 /* Format templates, for dyn vet: the spec grammar of fmt.template_piece, in
    C. vet_format_templates below finds the template functions and checks
    their calls that pass a literal template. */
-typedef enum { SPEC_TEXT, SPEC_HOLE, SPEC_HEX, SPEC_BAD, SPEC_STRAY } SpecKind;
+typedef enum { SPEC_TEXT, SPEC_HOLE, SPEC_HEX, SPEC_BAD, SPEC_STRAY, SPEC_CHAR } SpecKind;
 typedef struct {
   SpecKind kind;
   size_t end;
@@ -2271,6 +2271,7 @@ static bool spec_digit(unsigned char c) { return c >= '0' && c <= '9'; }
 static SpecKind spec_kind(const unsigned char *spec, size_t n, SpecPiece *piece) {
   if (n == 0) return SPEC_HOLE;
   if (n == 1 && (spec[0] == 'x' || spec[0] == 'X')) return SPEC_HEX;
+  if (n == 1 && spec[0] == 'c') return SPEC_CHAR;
   if (spec[0] != ':') return SPEC_BAD;
   size_t i = 1;
   bool align = false;
@@ -2297,6 +2298,7 @@ static SpecKind spec_kind(const unsigned char *spec, size_t n, SpecPiece *piece)
   }
   SpecKind kind = SPEC_HOLE;
   if (i < n && (spec[i] == 'x' || spec[i] == 'X') && !piece->precision && width) { kind = SPEC_HEX; ++i; }
+  else if (i < n && spec[i] == 'c' && !piece->precision && !piece->zero && width) { kind = SPEC_CHAR; ++i; }
   if (i != n || (!width && !piece->precision)) return SPEC_BAD;
   return kind;
 }
@@ -2371,8 +2373,9 @@ static void vet_template_call(DynAstProgram *a, const DynSource *s, DynExprId ca
       wrong = true;
       snprintf(message, sizeof(message), "unknown format spec '%.*s'", length, (const char *)t + at);
       vet_note_with(s, span, message,
-                    "specs: {} {x} {X} {:N} {:<N} {:>N} {:0N} {:.P} {:N.P} {:08x}; {{ and }} write a brace");
-    } else if (piece.kind == SPEC_HOLE || piece.kind == SPEC_HEX) {
+                    "specs: {} {x} {X} {c} {:N} {:<N} {:>N} {:0N} {:.P} {:N.P} {:08x} {:3c}; {{ and }} write a "
+                    "brace");
+    } else if (piece.kind == SPEC_HOLE || piece.kind == SPEC_HEX || piece.kind == SPEC_CHAR) {
       if (holes < values) {
         DynExprId value = a->items[a->expressions[call].item_start + callee->param_count + holes].expression;
         while (value != DYN_NO_EXPR && a->expressions[value].kind == DYN_EXPR_CONVERT &&
@@ -2383,7 +2386,7 @@ static void vet_template_call(DynAstProgram *a, const DynSource *s, DynExprId ca
         bool is_float = type == DYN_TYPE_F32 || type == DYN_TYPE_F64;
         const char *needs = NULL;
         if (type == DYN_TYPE_ANY || type == DYN_TYPE_ERROR) needs = NULL;
-        else if (piece.kind == SPEC_HEX && !is_integer) needs = "an integer";
+        else if ((piece.kind == SPEC_HEX || piece.kind == SPEC_CHAR) && !is_integer) needs = "an integer";
         else if (piece.precision && !is_float) needs = "an f32 or f64";
         else if (piece.zero && !is_integer && !is_float) needs = "a number";
         if (needs) {
@@ -2392,6 +2395,13 @@ static void vet_template_call(DynAstProgram *a, const DynSource *s, DynExprId ca
           snprintf(message, sizeof(message), "format spec '%.*s' needs %s, but the value is %s", length,
                    (const char *)t + at, needs, found);
           vet_note_with(s, a->expressions[value].span, message, NULL);
+        } else if (piece.kind == SPEC_HOLE && (dyn_type_is_pointer(type) || type == DYN_TYPE_RAWPTR)) {
+          /* A pointer has no text form: it prints {!no text: *Node}. */
+          char found[128];
+          display_type_name(a, type, s, found, sizeof(found));
+          snprintf(message, sizeof(message), "%.100s has no text form and prints {!no text: %.100s}", found, found);
+          vet_note_with(s, a->expressions[value].span, message,
+                        "print what it points at, such as p.*, or a field of it");
         }
       }
       ++holes;
