@@ -2,30 +2,22 @@
 // values of any type. Bytes are a Ring<u8>:
 //
 //   storage: [64]u8
-//   bytes: ring.Ring<u8>
-//   ring.init(&bytes, storage[..])
+//   bytes := ring.make<u8>(storage[..])
 //   ring.push(&bytes, 'a') catch { ... full ... }
-//   oldest := ring.pop(&bytes)
+//   oldest := ring.pop(&bytes) catch { ... empty ... }
 //
-// A zero Ring is empty and has no room.
-pub struct Ring<T> {
+// A zero Ring is empty and has no room. A ring is nocopy: two copies would
+// read and write the same storage with separate counts.
+pub nocopy struct Ring<T> {
   data: []T,
   read: usize,
   length: usize,
 }
 
-// Sets state up as an empty ring over backing.
-pub fn init<T>(state: *Ring<T>, backing: []T) {
-  state.* = Ring<T>{ data: backing }
-}
-
 // Returns an empty ring over backing.
 pub fn make<T>(backing: []T) Ring<T> {
-  return Ring<T>{ data: backing }
-}
-
-pub fn count<T>(state: *const Ring<T>) usize {
-  return state.length
+  r := Ring<T>{ data: backing }
+  return #take(&r)
 }
 
 pub fn len<T>(state: *const Ring<T>) usize {

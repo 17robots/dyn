@@ -239,11 +239,11 @@ fn main() {
   ring.clear(&rg)
   check(ring.is_empty(&rg) && (ring.peek(&rg) catch -1) == -1, "ring clear")
 
-  pl := pool.make<i32>(arena, 4)
+  pl := pool.make_in<i32>(arena, 4)
   check(pool.is_empty(&pl) && pool.len(&pl) == 0 && pool.capacity(&pl) == 4, "pool make")
-  h1 := pool.alloc(&pl, 100) catch { #panic("pool alloc 1") }
-  h2 := pool.alloc(&pl, 200) catch { #panic("pool alloc 2") }
-  check(pool.contains(&pl, h1) && pool.contains(&pl, h2) && pool.len(&pl) == 2, "pool contains")
+  h1 := pool.add(&pl, 100) catch { #panic("pool add 1") }
+  h2 := pool.add(&pl, 200) catch { #panic("pool add 2") }
+  check(pool.is_live(&pl, h1) && pool.is_live(&pl, h2) && pool.len(&pl) == 2, "pool contains")
   pit := pool.walk(&pl)
   psum: i32 = 0
   for pool.next(&pit) {
@@ -251,7 +251,7 @@ fn main() {
   }
   check(psum == 300, "pool walk/next")
   pool.clear(&pl)
-  check(pool.is_empty(&pl) && !pool.contains(&pl, h1) && !pool.contains(&pl, h2), "pool clear")
+  check(pool.is_empty(&pl) && !pool.is_live(&pl, h1) && !pool.is_live(&pl, h2), "pool clear")
 
   tok: Tok = .Name("guard")
   if tok != .Name(g) { #panic("ne guard") }

@@ -138,6 +138,17 @@ pub fn get_ref(m: *Map, key: u64) *u64 {}
         self.assertEqual([line for line, _ in self.check_source(source, 'heap/container/map/map.dyn')], [1])
         self.assertEqual(self.check_source(source, 'heap/container/pool/pool.dyn'), [])
 
+    def test_container_reads_return_copies(self):
+        source = '''pub fn get(p: *Pool, h: Handle) *u64 {}
+pub fn get_ref(p: *Pool, h: Handle) *u64 {}
+pub fn peek(r: *Ring) *u64 {}
+pub fn arena(p: *Pool, h: Handle) *Arena {}
+'''
+        problems = self.check_source(source, 'heap/container/pool/pool.dyn')
+        self.assertEqual([line for line, _ in problems], [1, 3])
+        self.assertIn('get_ref', problems[0][1])
+        self.assertEqual(self.check_source(source, 'core/container/list/list.dyn'), [])
+
 
 if __name__ == '__main__':
     unittest.main()

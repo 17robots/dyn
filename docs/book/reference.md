@@ -20,7 +20,7 @@ verified by `tests/book.py`.
 - **`--check-memory` replaces `--check-lifetimes`:** Debug builds with `--check-memory` never reuse rewound or released arena memory, protect and poison it, name the arena in the fault message, check thread affinity, and warn at exit about arenas that were never released.
 - **Containers own their memory:** `array.Array<T>` and `map.Map<K, V>` are `nocopy` and keep an arena of their own.
 - **Lookups return copies:** `map.get` returns `V!MapErr` (`NotFound`), `array.get` and `array.last` return `T!ArrayErr` (`OutOfRange`), and the address versions are `get_ref` and `last_ref`.
-- **`mem.discard_pages(bytes)`:** gives the whole pages inside `bytes` back to the OS.
+- **Pools match the other containers:** `pool.make<T>(capacity)` takes OS pages of the pool's own and `pool.release(&p)` gives them back; `pool.make_in<T>(arena, capacity)` takes the slots from an arena.
 
 ## Language lexicon
 
@@ -66,7 +66,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **170 modules** (3,710 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **170 modules** (3,706 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |
@@ -89,7 +89,7 @@ Every runnable host sample in the Book is compiled in debug and release mode and
 | [03-files.txt#1](chapters/03-files.txt) | *(no output)* |
 | [04-modules.txt#1](chapters/04-modules.txt) | `done 2` |
 | [06-arenas.txt#1](chapters/06-arenas.txt) | `note 1, note 2, note 3` |
-| [06-arenas.txt#2](chapters/06-arenas.txt) | `sub-arena: job #7 / live: client-1 / after release: Missing` |
+| [06-arenas.txt#2](chapters/06-arenas.txt) | `sub-arena: job #7 / live: client-1 / after remove: Missing` |
 | [07-collections.txt#1](chapters/07-collections.txt) | `rent 90000 / books 2400 / food 2050` |
 | [08-parsing.txt#1](chapters/08-parsing.txt) | `40 + 2 = 42` |
 | [09-generics.txt#1](chapters/09-generics.txt) | `undo delete line 3 / then insert line 1` |

@@ -44,6 +44,18 @@ servers so they pick up the new `dyn`.
   copy, never another key's value or reused memory, and faults under
   `--check-memory`. Arrays keep text copies in a second arena so storage grows
   in place.
+- **Pools match the other containers:** `pool.make<T>(capacity)` takes OS
+  pages of the pool's own and `pool.release(&p)` gives them back;
+  `pool.make_in<T>(arena, capacity)` takes the slots from an arena. `pool.init`
+  is gone. `get` returns a copy and `get_ref` the address. `alloc` is now
+  `add`, and freeing one slot is `remove` (was `release(&p, handle)`).
+  `count`, `contains` and `next_item` with `Cursor` are gone; use `len`,
+  `is_live` and `walk`/`next`. A removed slot goes to the back of the free
+  list, so a stale address reads zeros for as long as possible.
+- **Rings and chunk lists are `nocopy`:** `ring.make<T>(storage)` replaces
+  `ring.init(&r, storage)`, and `ring.count` is gone; use `ring.len`.
+- **Naming lint:** in arrays, maps, pools and rings, `get`, `first`, `last`,
+  `peek`, `pop` and `at` must return a copy; the address form ends in `_ref`.
 - **`mem.discard_pages(bytes)`** gives the whole pages inside `bytes` back to
   the OS. The addresses stay valid and read zeros, or fault under
   `--check-memory`.

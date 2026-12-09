@@ -140,7 +140,6 @@ fn main() {
   console.println("ada={}", value)
 }''',
     'heap/container/pool': '''use "heap/container/pool"
-use "heap/mem"
 use "heap/strings"
 use "std/console"
 
@@ -149,16 +148,15 @@ struct Tab {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  tabs := pool.make<Tab>(arena, 8)
-  id := pool.alloc(&tabs, Tab{}) catch { return }
-  slot := pool.get(&tabs, id) catch { return }
-  // Attach a per-slot sub-arena released automatically on pool.release.
+  tabs := pool.make<Tab>(8)
+  defer pool.release(&tabs)
+  id := pool.add(&tabs, Tab{}) catch { return }
+  slot := pool.get_ref(&tabs, id) catch { return }
+  // A per-slot sub-arena, released when the slot is removed.
   slot_arena := pool.arena(&tabs, id) catch { return }
   slot.title = strings.clone(slot_arena, "Welcome")
   console.println("tab: {}", slot.title)
-  pool.release(&tabs, id)
+  pool.remove(&tabs, id)
 }''',
     'heap/strings': '''use "heap/mem"
 use "heap/strings"

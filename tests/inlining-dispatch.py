@@ -29,7 +29,6 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
 SOURCE = '''use "std/console"
-use "heap/mem"
 use "heap/container/pool"
 
 enum Err { Bad, Worse, Odd }
@@ -185,14 +184,13 @@ fn main() {
   r := depth(10) catch 1
   s := depth(60) catch 2
   console.println("{} {}", r, s)
-  arena := mem.arena_alloc(mem.MiB)
-  slots: pool.Pool<Pair>
-  pool.init(&slots, arena, 8)
+  slots := pool.make<Pair>(8)
+  defer pool.release(&slots)
   handles: [8]pool.Handle
   for i in 0..8 {
-    handles[i] = pool.alloc(&slots, Pair{ low: #cast(u64, i) }) catch { return }
+    handles[i] = pool.add(&slots, Pair{ low: #cast(u64, i) }) catch { return }
   }
-  pool.release(&slots, handles[3])
+  pool.remove(&slots, handles[3])
   live: u64 = 0
   for h in handles {
     item := pool.get(&slots, h) catch { continue }

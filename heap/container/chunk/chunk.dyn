@@ -6,7 +6,7 @@
 use mem "heap/mem"
 
 pub struct Chunk<T> { next: *Chunk<T>, count: usize, items: [64]T }
-pub struct List<T> { first: *Chunk<T>, last: *Chunk<T>, total: usize }
+pub nocopy struct List<T> { first: *Chunk<T>, last: *Chunk<T>, total: usize }
 
 // Pushes a zeroed value typed like the like argument. Lets push allocate a
 // chunk without naming the chunk type.

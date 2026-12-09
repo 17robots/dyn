@@ -41,7 +41,7 @@ Each `draft` is formatted in `scratch`, cloned into `keep`, and immediately disc
 Bump arenas handle a phase or a request cleanly, and two companion tools cover the remaining real-world patterns:
 
 - **One job at a time (`mem.sub_arena`):** Carve a cleanable child arena out of `parent` for one job, document, or HTTP request. Calling `mem.arena_release(child)` recycles its blocks straight back to `parent` without asking the OS for new pages.
-- **Objects freed out of order (`heap/container/pool`):** `pool.make<T>(root, capacity)` creates a slot pool with generation-checked handles (`pool.Handle`). Releasing a slot bumps its generation, so a stale handle fails safely with `.Missing` instead of aliasing a newly allocated object. Even better, `pool.arena(&conns, h)` lazily attaches a per-slot sub-arena that automatically releases and recycles its blocks when you release `h`.
+- **Objects freed out of order (`heap/container/pool`):** `pool.make<T>(capacity)` creates a slot pool with generation-checked handles (`pool.Handle`), and `pool.make_in<T>(root, capacity)` takes its slots from `root`. Removing a slot bumps its generation, so a stale handle fails safely with `.Missing` instead of aliasing a newly added object. Even better, `pool.arena(&conns, h)` lazily attaches a per-slot sub-arena that automatically releases and recycles its blocks when you remove `h`.
 
 ```dyn
 use "heap/container/pool"
@@ -64,17 +64,18 @@ fn main() {
   mem.arena_release(job)
 
   // 2. Object pool: objects freed out of order, with stale-handle protection.
-  conns := pool.make<Connection>(root, 8)
-  h := pool.alloc(&conns, Connection{}) catch { #panic("pool full") }
+  conns := pool.make_in<Connection>(root, 8)
+  defer pool.release(&conns)
+  h := pool.add(&conns, Connection{}) catch { #panic("pool full") }
   slot_arena := pool.arena(&conns, h) catch { #panic("missing") }
-  conn := pool.get(&conns, h) catch { #panic("missing") }
+  conn := pool.get_ref(&conns, h) catch { #panic("missing") }
   conn.label = strings.format(slot_arena, "client-{}", 1)
   console.println("live: {}", conn.label)
 
-  // Releasing the handle frees the slot and recycles its per-slot sub-arena.
-  pool.release(&conns, h)
+  // Removing the handle frees the slot and recycles its per-slot sub-arena.
+  pool.remove(&conns, h)
   _ = pool.get(&conns, h) catch err {
-    console.println("after release: {}", err)
+    console.println("after remove: {}", err)
     return
   }
 }
@@ -86,7 +87,7 @@ fn main() {
 | --- | --- | --- |
 | Temporary work inside a loop | `mem.arena_mark` / `mem.arena_rewind` | Instant offset rewind |
 | One phase, request, or command | `mem.arena_alloc` or `mem.sub_arena` | `mem.arena_release` in O(1) |
-| Entities / connections freed out of order | `pool.make<T>` (+ `pool.arena` per slot) | `pool.release` recycles slot & sub-arena |
+| Entities / connections freed out of order | `pool.make<T>` (+ `pool.arena` per slot) | `pool.remove` recycles slot & sub-arena |
 | Independent allocations of arbitrary sizes | `heap/mem/heap` (`heap.alloc` / `heap.release`) | Individual `heap.release` |
 
 For the four memory rules and five more runnable patterns, see [Memory and ownership](../../guide/memory.md) and [Memory patterns](../../guide/memory-patterns.md).

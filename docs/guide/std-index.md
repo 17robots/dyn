@@ -501,10 +501,8 @@ needs an operating system.
 
 ## core/container/ring
 
-- `struct Ring<T> { data: []T, read: usize, length: usize, }`: A ring buffer over caller storage: first in, first out, at most data.len values of any type.
-- `fn init<T>(state: *Ring<T>, backing: []T)`: Sets state up as an empty ring over backing.
+- `nocopy struct Ring<T> { data: []T, read: usize, length: usize, }`: A ring buffer over caller storage: first in, first out, at most data.len values of any type.
 - `fn make<T>(backing: []T) Ring<T>`: Returns an empty ring over backing.
-- `fn count<T>(state: *const Ring<T>) usize`
 - `fn len<T>(state: *const Ring<T>) usize`
 - `fn capacity<T>(state: *const Ring<T>) usize`
 - `fn is_empty<T>(state: *const Ring<T>) bool`
@@ -1775,7 +1773,7 @@ needs an operating system.
 ## heap/container/chunk
 
 - `struct Chunk<T> { next: *Chunk<T>, count: usize, items: [64]T }`
-- `struct List<T> { first: *Chunk<T>, last: *Chunk<T>, total: usize }`
+- `nocopy struct List<T> { first: *Chunk<T>, last: *Chunk<T>, total: usize }`
 - `fn push<L, E>(arena: *mem.Arena, list: *L, value: E) *E`: Appends value and returns its stable address.
 - `fn at<L, E>(list: *const L, index: usize, nil_node: *const E) *E`: Element number index, or nil_node when index is past the end.
 - `fn to_slice<T, L>(arena: *mem.Arena, list: *const L) []T`: Copies every element, in order, into one new contiguous slice from arena.
@@ -1816,26 +1814,24 @@ needs an operating system.
 ## heap/container/pool
 
 - `struct Handle { index: u32, generation: u32 }`: A reference to one slot.
-- `enum PoolErr { Missing, Full }`: Missing: the handle's slot was released (and maybe reused), or the handle is zero or from another pool.
-- `nocopy struct Pool<T> { parent: *mem.Arena, items: []T, generations: []u32, // The next free slot after this one while it is free; NoSlot at the end. links: []u32, // Lazily allocated on the first pool.arena() call; empty for flat pools. arenas: []*mem.Arena, free_first: u32, // Live slots. count: usize, }`
-- `struct Cursor { index: usize, // The handle of the item next_item last returned. handle: Handle, ended: bool, }`: Walks the live slots in index order;
-- `fn init<T>(pool: *Pool<T>, arena: *mem.Arena, capacity: usize)`: Takes storage for capacity slots from arena: capacity * (#sizeof(T) + 8) bytes, which stay with the arena.
-- `fn alloc<T>(pool: *Pool<T>, value: T) Handle!PoolErr`: Stores value in a free slot and returns its handle.
-- `fn get<T>(pool: *Pool<T>, handle: Handle) *T!PoolErr`: The value handle refers to.
-- `fn arena<T>(pool: *Pool<T>, handle: Handle) *mem.Arena!PoolErr`: A per-slot sub-arena carved from the pool's backing arena, created lazily on first request and released automatically when handle is ...
-- `fn make<T>(arena: *mem.Arena, capacity: usize) Pool<T>`: Returns an initialized pool with capacity slots from arena.
+- `enum PoolErr { Missing, Full }`: Missing: the handle's slot was removed (and maybe reused), or the handle is zero or from another pool.
+- `nocopy struct Pool<T> { // The pool's own arena for make; nil for make_in. own: *mem.Arena, // Where slot arenas come from: own, or make_in's parent. parent: *mem.Arena, items: []T, generations: []u32, // The next free slot after this one while it is free; NoSlot at the end. links: []u32, // Lazily allocated on the first pool.arena() call; empty for flat pools. arenas: []*mem.Arena, free_first: u32, free_last: u32, // Live slots. count: usize, }`
+- `fn make<T>(capacity: usize) Pool<T>`: Returns a pool of capacity free slots on OS pages of its own.
+- `fn make_in<T>(parent: *mem.Arena, capacity: usize) Pool<T>`: Returns a pool whose slots, capacity * (#sizeof(T) + 8) bytes, come from parent and stay with it;
+- `fn release<T>(pool: *Pool<T>)`: Releases every slot arena and, for make, the slots themselves.
+- `fn add<T>(pool: *Pool<T>, value: T) Handle!PoolErr`: Stores value in a free slot and returns its handle.
+- `fn get<T>(pool: *const Pool<T>, handle: Handle) T!PoolErr`: A copy of the value handle refers to.
+- `fn get_ref<T>(pool: *Pool<T>, handle: Handle) *T!PoolErr`: The address of the value handle refers to, which stays the value's until its slot is removed.
+- `fn arena<T>(pool: *Pool<T>, handle: Handle) *mem.Arena!PoolErr`: A per-slot sub-arena carved from the pool's arena, created lazily on first request and released when the slot is removed or the pool is ...
 - `fn is_live<T>(pool: *const Pool<T>, handle: Handle) bool`: Whether handle still refers to a live value.
-- `fn contains<T>(pool: *const Pool<T>, handle: Handle) bool`: Whether handle refers to a live value (same as is_live).
-- `fn release<T>(pool: *Pool<T>, handle: Handle)`: Frees handle's slot, so every copy of the handle stops resolving.
-- `fn clear<T>(pool: *Pool<T>)`: Releases every live slot, keeping backing storage and invalidating all previously issued handles.
-- `fn count<T>(pool: *const Pool<T>) usize`: Live values.
-- `fn len<T>(pool: *const Pool<T>) usize`: Live values (same as count).
+- `fn remove<T>(pool: *Pool<T>, handle: Handle)`: Frees handle's slot, so every copy of the handle stops resolving.
+- `fn clear<T>(pool: *Pool<T>)`: Removes every live value, keeping the slots and invalidating every handle issued so far.
+- `fn len<T>(pool: *const Pool<T>) usize`: Live values.
 - `fn is_empty<T>(pool: *const Pool<T>) bool`: Whether no slots are live.
 - `fn capacity<T>(pool: *const Pool<T>) usize`: Slots, live or not.
-- `struct Walk<T> { pool: *Pool<T>, index: usize, handle: Handle, value: *T, }`: A walk over a pool's live values, matching map.Walk / map.next:  it := pool.walk(&enemies) for pool.next(&it) { it.value.hp -= 1 }
+- `struct Walk<T> { pool: *Pool<T>, index: usize, handle: Handle, value: *T, }`: A walk over a pool's live values, matching map.Walk / map.next.
 - `fn walk<T>(pool: *Pool<T>) Walk<T>`
 - `fn next<T>(it: *Walk<T>) bool`: Moves to the next live value, setting it.handle and it.value, or returns false at the end.
-- `fn next_item<T>(pool: *Pool<T>, cursor: *Cursor) *T`: The next live value after the one cursor is at, with its handle in cursor.handle;
 
 ## heap/crypto/aead
 

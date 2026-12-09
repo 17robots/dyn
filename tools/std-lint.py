@@ -150,6 +150,10 @@ MARKERS = ('_ref', '_borrowing', '_unchecked')
 # Containers whose storage moves as they grow: an address into them goes
 # stale at the next change, so every function returning one is a _ref.
 GROWING = (('heap', 'container', 'array'), ('heap', 'container', 'map'))
+# Every container that holds values: a read by the short name returns a
+# copy, and the address form is the _ref.
+HOLDING = GROWING + (('heap', 'container', 'pool'), ('core', 'container', 'ring'))
+READS = ('get', 'first', 'last', 'peek', 'pop', 'at')
 
 
 def marked_base(name):
@@ -178,6 +182,7 @@ def check(path):
         if sibling != path:
             module_names.update(name for name, _, _, _, _ in declarations(sibling.read_text()))
     growing = any(path.parts[i:i + 3] == part for part in GROWING for i in range(len(path.parts) - 2))
+    holding = any(path.parts[i:i + 3] == part for part in HOLDING for i in range(len(path.parts) - 2))
     # Raw extern declarations must preserve the platform/C ABI, including out
     # pointers and signed results. This does not exempt ordinary wrappers in
     # these directories, or extern declarations elsewhere in std.
@@ -206,6 +211,8 @@ def check(path):
             problems.append((number, f'{name}: name the risk instead: _ref, _borrowing or _unchecked'))
         if growing and result[:1] == ['*'] and marker != '_ref':
             problems.append((number, f'{name}: returns an address into storage that moves as it grows; name it with _ref'))
+        elif holding and name in READS and result[:1] == ['*']:
+            problems.append((number, f'{name}: the short read returns a copy; name the address form {name}_ref'))
         if name.startswith('find') and result == ['isize']:
             problems.append((number, f'{name}: returns isize; return usize and the length on a miss'))
     return problems
