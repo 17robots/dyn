@@ -13,6 +13,10 @@ import shutil
 import subprocess
 import tempfile
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
@@ -94,7 +98,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-inline-lit-partial-') as temporary:
     ):
         program = Path(temporary) / label
         env = dict(os.environ, **extra_env)
-        subprocess.run([compiler, 'build', str(path), *flags, '--no-cache', '--quiet', '--output', str(program)],
+        subprocess.run([compiler, 'build', '--no-check-overflow', str(path), *flags, '--no-cache', '--quiet', '--output', str(program)],
                        check=True, env=env)
         outputs[label] = subprocess.run([str(program)], capture_output=True, text=True, check=True).stdout
     assert len(set(outputs.values())) == 1, outputs

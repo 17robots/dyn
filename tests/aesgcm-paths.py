@@ -43,9 +43,9 @@ const Aads: [4]usize = [AADS]
 const Nonces: [6]usize = [NONCES]
 
 fn next() u8 {
-  state ^= state << 13
+  state ^= #wrapping(state << 13)
   state ^= state >> 7
-  state ^= state << 17
+  state ^= #wrapping(state << 17)
   return #cast(u8, state & 255)
 }
 fn fill(destination: []u8) {

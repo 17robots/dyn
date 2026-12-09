@@ -286,7 +286,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-asm-differential-') as directory:
             continue
         source = program(arch, random.Random(f'{SEED}-{arch}'))
         for mode in ('--debug', '--release'):
-            executable = build(arch, source, mode, directory)
+            # The model wraps like the instructions, and so do the generated
+            # functions' sums: build without the default overflow checks.
+            executable = build(arch, source, mode, directory, ('--no-check-overflow',))
             status, out, err = run(arch, executable, timeout=300)
             if status != 0 or not out.endswith('\n0 failures\n') and out != '0 failures\n':
                 failed.append(f'{arch} {mode}: status {status}\n{out}{err}')

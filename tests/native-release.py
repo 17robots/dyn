@@ -21,11 +21,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-native-release-') as directory:
         subprocess.run([str(DYN), 'build', str(root), '--backend', 'native', '--release',
                         '--no-cache', '--quiet', '--output', str(output)], check=True)
         subprocess.run([str(output)], check=True)
-    # Runtime overflow wraps at the type's width.
+    # Runtime overflow wraps at the type's width once --no-check-overflow
+    # turns off the default overflow checks.
     source.write_text('''fn value(start: u8) u8 { return start + 10 }
 fn main() { if value(250) != 4 { #panic("wrap") } }
 ''')
-    subprocess.run([str(DYN), 'build', str(root), '--backend', 'native', '--release',
+    subprocess.run([str(DYN), 'build', str(root), '--backend', 'native', '--release', '--no-check-overflow',
                     '--no-cache', '--quiet', '--output', str(output)], check=True)
     subprocess.run([str(output)], check=True)
 print('PASS native release literal folding, integer boundaries and wrapping')

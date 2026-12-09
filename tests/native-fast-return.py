@@ -9,6 +9,10 @@ import struct
 import subprocess
 import tempfile
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 if platform.system() != 'Linux' or platform.machine() != 'x86_64':
@@ -84,7 +88,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-base-return-') as directory:
     for mode in ('ssa','tree'):
         output=work/mode
         env=dict(os.environ,DYN_NO_SSA='1' if mode=='tree' else '0')
-        build=subprocess.run([DYN,'build',str(work),'--release','--no-cache','--emit-object','--output',str(output)],
+        build=subprocess.run([DYN,'build','--no-check-overflow',str(work),'--release','--no-cache','--emit-object','--output',str(output)],
                              env=env,text=True,capture_output=True,timeout=120)
         assert build.returncode==0,build.stderr
         result=subprocess.run([str(output)],text=True,capture_output=True,timeout=20)
@@ -113,7 +117,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-base-return-') as directory:
         for mode in ('ssa','tree'):
             output=work/('panic-'+mode)
             env=dict(os.environ,DYN_NO_SSA='1' if mode=='tree' else '0')
-            subprocess.run([DYN,'build',str(work),'--release','--no-cache','--quiet','--output',str(output)],env=env,check=True,timeout=120)
+            subprocess.run([DYN,'build','--no-check-overflow',str(work),'--release','--no-cache','--quiet','--output',str(output)],env=env,check=True,timeout=120)
             result=subprocess.run([str(output)],text=True,capture_output=True,timeout=20)
             assert result.returncode!=0 and 'overflow.ok' in result.stderr,(call,mode,result)
             failures.append(result.returncode)

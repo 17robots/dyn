@@ -9,6 +9,10 @@ import re
 import subprocess
 import tempfile
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "std/console"
@@ -105,7 +109,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-pairs-') as directory:
     for name, flags in (('debug', ['--debug', '--no-check-overflow']), ('o2', ['--release', '--opt-level', '2']),
                         ('o3', ['--release', '--opt-level', '3'])):
         program = work / name
-        result = subprocess.run([DYN, 'build', str(work), *flags, '--quiet', '--no-cache', '--opt-remarks',
+        result = subprocess.run([DYN, 'build', '--no-check-overflow', str(work), *flags, '--quiet', '--no-cache', '--opt-remarks',
                                  '--output', str(program)], capture_output=True, text=True, timeout=120)
         assert result.returncode == 0, result.stderr
         if name == 'o3':

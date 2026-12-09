@@ -32,17 +32,17 @@ fn main() {
   storage: [200]u8
   alphabet := "ab \t\n\r,"
   for trial in 0..40000 {
-    seed = seed * 1664525 + 1013904223
+    seed = #wrapping(seed * 1664525 + 1013904223)
     size := #cast(usize, (seed >> 8) % 200)
     for i in 0..size {
-      seed = seed * 1664525 + 1013904223
+      seed = #wrapping(seed * 1664525 + 1013904223)
       storage[i] = alphabet[#cast(usize, (seed >> 24) % 7)]
     }
     text := storage[..size]
     state := scanner.scanner(text)
     model := Model{ source: text }
     for !state.ended {
-      seed = seed * 1664525 + 1013904223
+      seed = #wrapping(seed * 1664525 + 1013904223)
       choice := (seed >> 24) % 4
       start := model.offset
       if choice == 0 {

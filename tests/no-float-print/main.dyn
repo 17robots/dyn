@@ -13,7 +13,8 @@ enum(u16) Level {
 }
 
 // A global, so the 64-bit division and multiplication run on the target
-// (the 32-bit targets call the runtime's helpers).
+// (the 32-bit targets call the runtime's helpers). The product wraps on
+// purpose.
 divisor: u64 = 1000003
 
 fn main() {
@@ -25,5 +26,5 @@ fn main() {
   console.println("{} {} {} {} {} {}", color, level, count, delta, name, true)
   console.println("{x}", count)
   big: u64 = 0x0123456789abcdef
-  console.println("{} {} {}", big / divisor, big % divisor, big * divisor)
+  console.println("{} {} {}", big / divisor, big % divisor, #wrapping(big * divisor))
 }

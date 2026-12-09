@@ -19,6 +19,10 @@ import struct
 import subprocess
 import tempfile
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(os.environ.get('ROOT', Path(__file__).resolve().parents[1])).resolve()
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 CLANG = shlex.split(os.environ.get('CLANG', 'clang'))
@@ -273,7 +277,7 @@ def main():
                 if mode == 'tree':
                     env['DYN_NO_SSA'] = '1'
                 image = work/f'{mode}.elf'
-                build = subprocess.run([DYN, 'build', str(project), '--release', '--target', target,
+                build = subprocess.run([DYN, 'build', '--no-check-overflow', str(project), '--release', '--target', target,
                                         '--no-cache', '--opt-remarks', '--link', str(obj), '--output', str(image)],
                                        env=env, capture_output=True, text=True, timeout=120)
                 log = build.stdout + build.stderr

@@ -17,6 +17,10 @@ import shutil
 import subprocess
 import tempfile
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
@@ -370,7 +374,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-asm-') as directory:
         mattr = ['--mattr=+a'] if arch.startswith('riscv') else ['--triple=thumbv7em'] if arch == 'thumbv7em' else []
         for mode in ([], ['--release']):
             out = work / f'{arch}-out{"-release" if mode else ""}'
-            run(DYN, 'build', app, '--target', target, '--quiet', '--no-cache', '--output', out, *mode)
+            run(DYN, 'build', '--no-check-overflow', app, '--target', target, '--quiet', '--no-cache', '--output', out, *mode)
             if runner is not None and (not runner or shutil.which(runner[0])):
                 printed = run(*runner, out, timeout=60).stdout
                 assert printed == expected, (arch, mode, printed)

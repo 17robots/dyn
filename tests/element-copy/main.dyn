@@ -19,7 +19,7 @@ fn copy_words(destination: []u32, source: []const u32) {
 fn checksum(bytes: []const u8) u64 {
   total: u64 = 0
   for i in 0..bytes.len {
-    total = total * 31 + #cast(u64, bytes[i])
+    total = #wrapping(total * 31 + #cast(u64, bytes[i]))
   }
   return total
 }
@@ -39,7 +39,7 @@ fn main() {
     }
     _ = slice.copy(scratch[5..5 + n], buffer[n..2 * n])
     copy_bytes(scratch[120..], buffer[3..], n)
-    total = total * 7 + checksum(scratch[..])
+    total = #wrapping(total * 7 + checksum(scratch[..]))
   }
   // Overlap: the destination above the source repeats the pattern, below it
   // shifts, as a forward byte loop does.
@@ -49,9 +49,9 @@ fn main() {
       overlap[i] = #cast(u8, i)
     }
     copy_bytes(overlap[distance..], overlap[..], 40)
-    total = total * 7 + checksum(overlap[..])
+    total = #wrapping(total * 7 + checksum(overlap[..]))
     copy_bytes(overlap[..], overlap[distance..], 40)
-    total = total * 7 + checksum(overlap[..])
+    total = #wrapping(total * 7 + checksum(overlap[..]))
   }
   words: [40]u32
   copies: [40]u32
@@ -60,7 +60,7 @@ fn main() {
   }
   copy_words(copies[..], words[..])
   for i in 0..copies.len {
-    total = total * 3 + #cast(u64, copies[i])
+    total = #wrapping(total * 3 + #cast(u64, copies[i]))
   }
   // Longer copies: 16 bytes at a time below 1024 bytes, rep movsb from
   // there, and the same lengths overlapping either way.
@@ -78,7 +78,7 @@ fn main() {
       target[i] = 0
     }
     copy_bytes(target[7..], large[3 + step..], n)
-    total = total * 7 + checksum(target[..])
+    total = #wrapping(total * 7 + checksum(target[..]))
   }
   for distance in 1..48 {
     for i in 0..target.len {
@@ -86,9 +86,9 @@ fn main() {
     }
     length := 40 + distance * 23
     copy_bytes(target[distance..], target[..], length)
-    total = total * 7 + checksum(target[..])
+    total = #wrapping(total * 7 + checksum(target[..]))
     copy_bytes(target[..], target[distance * 9..], length)
-    total = total * 7 + checksum(target[..])
+    total = #wrapping(total * 7 + checksum(target[..]))
   }
   console.println("{}", total)
   // A destination shorter than the count fails at its first missing index.

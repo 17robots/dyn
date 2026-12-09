@@ -18,8 +18,12 @@ SOURCE = ROOT / 'tests/vector-loops'
 with tempfile.TemporaryDirectory(prefix='dyn-vector-loops-') as directory:
     work = Path(directory)
     results = {}
-    for name, flags in (('debug', ['--debug', '--no-check-overflow']), ('o2', ['--release']), ('o3', ['--release', '--opt-level', '3']),
-                        ('native', ['--release', '--opt-level', '3', '--cpu', 'native'])):
+    # The loops wrap on purpose, as their vector lanes do, and the test is about
+    # what the vectorizer makes of them, so every build opts out of the default
+    # overflow checks.
+    for name, flags in (('debug', ['--debug', '--no-check-overflow']), ('o2', ['--release', '--no-check-overflow']),
+                        ('o3', ['--release', '--no-check-overflow', '--opt-level', '3']),
+                        ('native', ['--release', '--no-check-overflow', '--opt-level', '3', '--cpu', 'native'])):
         build = subprocess.run([DYN, 'build', str(SOURCE), *flags, '--no-cache', '--quiet', '--opt-remarks',
                                 '--output', str(work / name)], capture_output=True, text=True, timeout=300)
         assert build.returncode == 0, build.stderr
@@ -38,7 +42,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-vector-loops-') as directory:
     # AArch64 runs the same programs under QEMU when it is installed.
     if shutil.which('qemu-aarch64'):
         arm = {}
-        for name, flags in (('debug', ['--debug', '--no-check-overflow']), ('o3', ['--release', '--opt-level', '3'])):
+        for name, flags in (('debug', ['--debug', '--no-check-overflow']), ('o3', ['--release', '--no-check-overflow', '--opt-level', '3'])):
             build = subprocess.run([DYN, 'build', str(SOURCE), '--target', 'aarch64-linux', *flags, '--no-cache', '--quiet',
                                     '--opt-remarks', '--output', str(work / ('arm-' + name))], capture_output=True, text=True, timeout=300)
             assert build.returncode == 0, build.stderr

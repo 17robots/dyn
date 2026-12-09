@@ -21,6 +21,10 @@ import shutil
 import subprocess
 import tempfile
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
@@ -113,7 +117,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-narrow-uses-') as temporary:
     outputs = {}
     for label, compiler, flags, extra in (('o2', DYN, ['--release'], {}), ('o3', DYN, ['--release', '--opt-level', '3'], {}),
                                           ('tree', DYN, ['--release'], {'DYN_NO_SSA': '1'}), ('debug', DEBUG, [], {})):
-        built = subprocess.run([compiler, 'build', str(source), *flags, '--no-cache', '--quiet', '--output', str(work / label)],
+        built = subprocess.run([compiler, 'build', '--no-check-overflow', str(source), *flags, '--no-cache', '--quiet', '--output', str(work / label)],
                                capture_output=True, text=True, env=dict(os.environ, **extra))
         assert built.returncode == 0, (label, built.stdout, built.stderr)
         run = subprocess.run([str(work / label)], capture_output=True, text=True, timeout=30)

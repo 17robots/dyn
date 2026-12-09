@@ -82,11 +82,11 @@ def program(directory, source):
 with tempfile.TemporaryDirectory(prefix='dyn-wrap-enum-') as temporary:
   work = Path(temporary)
   project = program(work / 'pass', SOURCE)
-  # The program checks wrapping itself, so debug builds opt out of overflow checks.
+  # The program checks how + - * << and negation wrap, so both modes opt out
+  # of overflow checks, which are on by default.
   for mode in ('--debug', '--release'):
     output = work / ('pass' + mode)
-    flags = ['--no-check-overflow'] if mode == '--debug' else []
-    subprocess.run([DYN, 'build', str(project), mode, *flags, '--no-cache', '--quiet', '--output', str(output)],
+    subprocess.run([DYN, 'build', str(project), mode, '--no-check-overflow', '--no-cache', '--quiet', '--output', str(output)],
                    cwd=ROOT, check=True, timeout=120)
     subprocess.run([str(output)], check=True, timeout=10)
   for index, (label, (body, check)) in enumerate(PANICS.items()):

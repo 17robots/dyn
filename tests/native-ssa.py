@@ -15,6 +15,10 @@ from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import private_display  # hides the desktop display; see tests/private_display.py
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve()
 CONSTANTS = [2, 3, 5, 6, 7, 9, 10, 12, 25, 100, 125, 641, 1000, 1000003, 65535, 65536, 2147483647,
@@ -261,7 +265,7 @@ def run_programs(work):
         name, (target, runner), (mode, environment) = case
         directory = work/name
         output = directory/f'{target}-{mode}'
-        subprocess.run([DYN, 'build', directory, '--release', '--no-cache', '--quiet', '--target', target,
+        subprocess.run([DYN, 'build', '--no-check-overflow', directory, '--release', '--no-cache', '--quiet', '--target', target,
                         '--output', output], check=True, timeout=300, env=dict(os.environ, **environment))
         result = subprocess.run([*runner, output], capture_output=True, text=True, timeout=120, cwd=directory)
         return name, target, mode, (result.returncode, result.stdout)
@@ -282,15 +286,15 @@ def main():
         (work/'main.dyn').write_text(division_program())
         for name, environment in (('ssa', {}), ('tree', {'DYN_NO_SSA': '1'})):
             output = work/name
-            subprocess.run([DYN, 'build', work, '--release', '--no-cache', '--quiet', '--output', output],
+            subprocess.run([DYN, 'build', '--no-check-overflow', work, '--release', '--no-cache', '--quiet', '--output', output],
                            check=True, timeout=300, env=dict(os.environ, **environment))
             result = subprocess.run([output], capture_output=True, text=True, timeout=60)
             assert result.returncode == 0, (name, result.stderr)
         targets = run_programs(work)
-        remarks = subprocess.run([DYN, 'build', work/'unroll-jam', '--release', '--no-cache', '--opt-remarks',
+        remarks = subprocess.run([DYN, 'build', '--no-check-overflow', work/'unroll-jam', '--release', '--no-cache', '--opt-remarks',
                                   '--output', work/'unroll-jam'/'remarks'], capture_output=True, text=True, timeout=300)
         assert remarks.stderr.count('unrolled and jammed') == 2, remarks.stderr
-        remarks = subprocess.run([DYN, 'build', work/'accumulate', '--release', '--no-cache', '--opt-remarks',
+        remarks = subprocess.run([DYN, 'build', '--no-check-overflow', work/'accumulate', '--release', '--no-cache', '--opt-remarks',
                                   '--output', work/'accumulate'/'remarks'], capture_output=True, text=True, timeout=300)
         accumulated = re.findall(r'remark: (\w+): self-recursive', remarks.stderr)
         # Release additions wrap, so signed and overflowing sums accumulate
@@ -299,7 +303,7 @@ def main():
         # Struct parameters, literals and results stay in registers: `step`
         # never touches its frame.
         output = work/'struct-values'/'listing'
-        subprocess.run([DYN, 'build', work/'struct-values', '--release', '--no-cache', '--quiet', '--emit-asm',
+        subprocess.run([DYN, 'build', '--no-check-overflow', work/'struct-values', '--release', '--no-cache', '--quiet', '--emit-asm',
                         '--target', 'x86_64-linux', '--output', output], check=True, timeout=300)
         listing = output.with_suffix('.s').read_text()
         body = listing.split('"step":', 1)[1].split('ret', 1)[0]

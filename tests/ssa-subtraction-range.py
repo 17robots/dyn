@@ -7,6 +7,10 @@ import shutil
 import subprocess
 import tempfile
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 FUNCS = 'use "std/console"\nflags: [64]u8\npub fn safe(round:usize) usize {\n  if round >= 4 { return 0 }\n  limit := flags.len - round * 3\n  for i in 2..limit {\n    flags[i] = 1\n    j := i * 2\n    for j < limit { flags[j] = 0\n    j += i }\n  }\n  return limit\n}\npub fn unsigned(a:u64,b:u64) u64 { return a-b }\npub fn signed(a:i64,b:i64) i64 { return a-b }\npub fn narrow(a:i8,b:i8) i8 { return a-b }\npub fn wrapped(a:u64,b:u64) u64 { return (a-b) }\npub fn read(a:u64,b:u64) u8 { return flags[#cast(usize, a-b)] }\npub fn read_wrap(a:u64,b:u64) u8 { return flags[#cast(usize, (a-b))] }\npub fn dynamic(n:usize) { for i in 0..n { flags[i] = 1 } }\npub fn cleanup(a:u64,b:u64) u64 {\n  defer { console.print("CLEAN\\n") }\n  return a-b\n}\npub fn left() u64 { console.print("LEFT\\n")\nreturn 0 }\npub fn right() u64 { console.print("RIGHT\\n")\nreturn 1 }\n'
@@ -42,7 +46,7 @@ def main():
                 for name, body, panic, prefix in CASES:
                     (work/'main.dyn').write_text(FUNCS+'\nfn main() {\n'+body+'\nconsole.print("OK\\n") }\n')
                     binary = work/'test'
-                    build = subprocess.run([DYN, 'build', str(work), '--release', '--opt-level', '3',
+                    build = subprocess.run([DYN, 'build', '--no-check-overflow', str(work), '--release', '--opt-level', '3',
                         '--no-cache', '--quiet', '--opt-remarks', '--target', target,
                         '--output', str(binary)], env=env, capture_output=True, text=True, timeout=120)
                     assert build.returncode == 0, (target, mode, name, build.stderr)
@@ -62,7 +66,7 @@ def main():
                         # function in a separate shared build so code-shape proof remains.
                         (work/'main.dyn').write_text(FUNCS)
                         shared = work/'proof.so'
-                        proof = subprocess.run([DYN, 'build', str(work), '--shared', '--release',
+                        proof = subprocess.run([DYN, 'build', '--no-check-overflow', str(work), '--shared', '--release',
                             '--opt-level', '3', '--no-cache', '--quiet', '--opt-remarks',
                             '--target', target, '--output', str(shared)], env=env,
                             capture_output=True, text=True, timeout=120)

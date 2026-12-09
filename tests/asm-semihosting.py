@@ -25,6 +25,10 @@ import sys
 import tempfile
 from qemu_find import find_qemu
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
 DYN = str(Path(os.environ.get('DYN', BUILD / 'dyn-release')).resolve())
@@ -121,7 +125,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-asm-semihosting-') as directory:
         (source / 'main.dyn').write_text(PROGRAM.replace('%T', kind).replace('%BLOCK%', block))
         for mode in ([], ['--release']):
             image = work / f'{target}-{len(mode)}.elf'
-            subprocess.run([DYN, 'build', str(source), '--target', target, '--no-cache', '--quiet',
+            subprocess.run([DYN, 'build', '--no-check-overflow', str(source), '--target', target, '--no-cache', '--quiet',
                             '--output', str(image), *mode], check=True, timeout=120)
             status, output = run_guest([*qemu, *options, *SEMIHOSTING, '-kernel', str(image)])
             assert status == 0 and output == '16\n', (target, mode, status, output)

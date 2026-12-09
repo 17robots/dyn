@@ -13,6 +13,10 @@ import shutil
 import subprocess
 import tempfile
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
@@ -58,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-fold-addr-') as temporary:
         if emu and not shutil.which(emu):
             continue
         prog = Path(temporary) / label
-        subprocess.run([comp, 'build', str(path), *flags, *(['--target', target] if target else []),
+        subprocess.run([comp, 'build', '--no-check-overflow', str(path), *flags, *(['--target', target] if target else []),
                         '--no-cache', '--quiet', '--output', str(prog)], check=True)
         run = [emu, str(prog)] if emu else [str(prog)]
         outputs[label] = subprocess.run(run, capture_output=True, text=True, check=True, timeout=60).stdout

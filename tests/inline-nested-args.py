@@ -19,7 +19,7 @@ struct Rng { state: u64 }
 fn next_rand(rng: *Rng) u64 {
   x := rng.state
   x = x ^ (x >> 12)
-  x = x ^ (x << 25)
+  x = x ^ #wrapping(x << 25)
   x = x ^ (x >> 27)
   rng.state = x
   return #wrapping(x * 2685821657736338717)
@@ -38,13 +38,13 @@ fn large_sink(a, b, c: u64) u64 {
     acc = #wrapping(acc * 6364136223846793005 + 1442695040888963407)
     acc = acc ^ (acc >> 17)
     if (acc & 3) == 1 { acc = #wrapping(acc + i) }
-    if (acc & 7) == 3 { acc = acc ^ (acc << 9) }
+    if (acc & 7) == 3 { acc = acc ^ #wrapping(acc << 9) }
     if (acc & 15) == 5 { acc = #wrapping(acc - i * 3) }
     if (acc & 31) == 7 { acc = acc ^ (acc >> 11) }
     if (acc & 63) == 9 { acc = #wrapping(acc + (b >> 3)) }
     if (acc & 127) == 11 { acc = acc ^ (c + i) }
     if (acc & 255) == 13 { acc = #wrapping(acc + i * 7) }
-    if (acc & 511) == 15 { acc = acc ^ (acc << 5) }
+    if (acc & 511) == 15 { acc = acc ^ #wrapping(acc << 5) }
     if (acc & 1023) == 17 { acc = #wrapping(acc - i * 11) }
     if (acc & 2047) == 19 { acc = acc ^ (acc >> 13) }
     if (acc & 4095) == 21 { acc = #wrapping(acc + a) }

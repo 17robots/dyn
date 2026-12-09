@@ -10,7 +10,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 with tempfile.TemporaryDirectory(prefix='dyn-slice-sum-') as temporary:
     root = Path(temporary)
-    for name, flags in (('debug', ['--debug', '--no-check-overflow']), ('release', ['--release']), ('vector', ['--release', '--opt-level', '3', '--opt-remarks'])):
+    # The sums wrap on purpose, as the vectorized reductions do, so every build
+    # opts out of the default overflow checks; the vectorizer is what is tested.
+    for name, flags in (('debug', ['--debug', '--no-check-overflow']), ('release', ['--release', '--no-check-overflow']),
+                        ('vector', ['--release', '--no-check-overflow', '--opt-level', '3', '--opt-remarks'])):
         program = root / name
         run = subprocess.run([DYN, 'build', str(ROOT / 'tests/slice-sum'), *flags, '--no-cache', '--quiet',
                               '--output', str(program)], capture_output=True, text=True, timeout=120)
@@ -20,7 +23,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-slice-sum-') as temporary:
         subprocess.run([str(program)], check=True, timeout=30)
     for test, target, emulator in (('slice-sum', 'aarch64-linux', 'qemu-aarch64'), ('float-elements', 'aarch64-linux', 'qemu-aarch64')):
         program = root / (test + target)
-        run = subprocess.run([DYN, 'build', str(ROOT / 'tests' / test), '--target', target, '--release', '--opt-level', '3',
+        run = subprocess.run([DYN, 'build', str(ROOT / 'tests' / test), '--target', target, '--release', '--no-check-overflow', '--opt-level', '3',
                               '--opt-remarks', '--no-cache', '--quiet', '--output', str(program)], capture_output=True, text=True, timeout=120)
         assert run.returncode == 0 and 'vectorized' in run.stdout + run.stderr, run.stdout + run.stderr
         if shutil.which(emulator):

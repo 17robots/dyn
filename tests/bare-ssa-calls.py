@@ -21,6 +21,10 @@ import tempfile
 # per-function compiler hooks), so keep every call out of line.
 os.environ['DYN_NO_INLINE'] = '1'
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(os.environ.get('ROOT', Path(__file__).resolve().parents[1])).resolve()
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 CLANG = shlex.split(os.environ.get('CLANG', 'clang'))
@@ -230,7 +234,7 @@ def main():
                 ('null', src.replace('cb=cwide', 'cb=cwide\n_=invoke(nil,1)'),
                  (101, b'call through a nil function pointer (function.nonnull.ok) in invoke\n', b'')),
                 ('overflow', src.replace('cb=cwide', 'cb=cwide\n_=checkedcall(0x6789abcde543210f)'),
-                 (0, b'CALLS OK\n', b'')),  # integer overflow wraps
+                 (0, b'CALLS OK\n', b'')),  # integer overflow wraps (--no-check-overflow)
             ]
             for name, source, expected in cases:
                 (project/'main.dyn').write_text(source)
@@ -240,7 +244,7 @@ def main():
                     if mode == 'tree':
                         env['DYN_NO_SSA'] = '1'
                     image = work/f'{name}-{mode}.elf'
-                    build = subprocess.run([DYN, 'build', str(project), '--release', '--target', target,
+                    build = subprocess.run([DYN, 'build', '--no-check-overflow', str(project), '--release', '--target', target,
                         '--no-cache', '--opt-remarks', '--link', str(obj), '--output', str(image)],
                         env=env, capture_output=True, text=True, timeout=120)
                     log = build.stdout + build.stderr

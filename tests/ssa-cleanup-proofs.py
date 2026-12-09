@@ -8,6 +8,10 @@ import shutil
 import subprocess
 import tempfile
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve()
 FUNCTIONS = r'''
@@ -163,7 +167,7 @@ size_t foreign_alignment(void) { return (uintptr_t)&foreign_byte & 7; }
     source=work/'source';source.mkdir(exist_ok=True)
     (source/'main.dyn').write_text(FUNCTIONS+'\nfn main() {\n'+body+'\nconsole.print("OK\\n")\n}\n')
     binary=work/'program'
-    built=run([DYN,'build',source,'--release','--opt-level','3','--no-cache','--quiet','--opt-remarks','--link',work/'opaque.o','--output',binary],env=env)
+    built=run([DYN,'build','--no-check-overflow',source,'--release','--opt-level','3','--no-cache','--quiet','--opt-remarks','--link',work/'opaque.o','--output',binary],env=env)
     assert built.returncode==0,(mode,name,built.stderr)
     if mode=='ssa' and name in ('success','local'):
      functions=('local_plain','local_deferred','incoming') if name=='local' else ('loop_sum','nested','reversed','false_edge','contradiction','swapped','joined','equality','signed','changed','phi')
@@ -199,7 +203,7 @@ size_t foreign_alignment(void) { return (uintptr_t)&foreign_byte & 7; }
   (source/'main.dyn').write_text(FUNCTIONS+'\nfn main() {\n'+CASES[0][1].replace('opaque(18446744073709551615)','opaque(3)')+'\n}\n')
   env=dict(os.environ,DYN_SDK=str(ROOT));env.pop('DYN_NO_SSA',None)
   for target in ('riscv32-none','riscv32-none-soft','thumbv7em-none','thumbv7em-none-soft'):
-   built=run([DYN,'build',source,'--target',target,'--release','--opt-level','3','--no-cache','--quiet','--opt-remarks','--emit-object','--no-link','--output',work/'cross.o'],env=env)
+   built=run([DYN,'build','--no-check-overflow',source,'--target',target,'--release','--opt-level','3','--no-cache','--quiet','--opt-remarks','--emit-object','--no-link','--output',work/'cross.o'],env=env)
    assert built.returncode==0,(target,built.stderr)
    for function in ('loop_sum','nested','reversed','false_edge','contradiction','swapped','joined','equality','signed','changed','phi'):
     assert re.search(r'remark: '+function+r': SSA code generation,',built.stderr),(target,function,built.stderr)
