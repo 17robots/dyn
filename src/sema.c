@@ -419,6 +419,35 @@ static void error_value_types(Sema *sema, DynAstProgram *a, DynSpan span, DynExp
   error_format(span, s, e, "%s (expected %s, found %s): write %s", m, want, got, replacement);
 }
 
+/* total := 0 makes total an i32, so total += count with a usize count
+   would suggest narrowing the count. The fix that keeps the value is to
+   declare total as wide as the value: suggest total: usize = 0. */
+static bool error_literal_local(Sema *sema, DynAstProgram *a, const DynSource *s, unsigned *e,
+                                const DynAstStmt *st, uint32_t local, DynType target, DynType value) {
+  if (local == UINT32_MAX || !integer(sema, target) || !integer(sema, value)) return false;
+  if (!a->locals[local].from_literal) return false;
+  DynExprId literal = a->locals[local].literal;
+  if (literal == DYN_NO_EXPR || literal >= a->expression_count) return false;
+  DynSpan name = a->locals[local].name, initial = a->expressions[literal].span;
+  if (name.end_byte >= initial.start_byte || initial.end_byte > s->length) return false;
+  char want[128], got[128], replacement[256], message[640];
+  display_type_name(a, value, s, want, sizeof(want));
+  display_type_name(a, target, s, got, sizeof(got));
+  int name_length = (int)(name.end_byte - name.start_byte);
+  int literal_length = (int)(initial.end_byte - initial.start_byte);
+  if (name_length > 64 || literal_length > 32) return false;
+  snprintf(replacement, sizeof(replacement), ": %s = ", want);
+  dyn_diagnostic_fix(s, st->span.start_byte, name.end_byte, initial.start_byte, replacement, false);
+  snprintf(message, sizeof(message),
+           "assignment type mismatch (expected %s, found %s): %.*s := %.*s gave %.*s type %s; declare it "
+           "%.*s: %s = %.*s",
+           got, want, name_length, s->text + name.start_byte, literal_length, s->text + initial.start_byte,
+           name_length, s->text + name.start_byte, got, name_length, s->text + name.start_byte, want,
+           literal_length, s->text + initial.start_byte);
+  error_span(st->span, s, e, message);
+  return true;
+}
+
 static unsigned name_distance(DynSpan unknown, DynSpan candidate,
                               const DynSource *s) {
   size_t an = 0, bn = candidate.end_byte - candidate.start_byte;
@@ -6909,6 +6938,10 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
     if (st->expression != DYN_NO_EXPR && st->is_const && type == DYN_TYPE_INFER &&
         untyped_constant(sema, a, st->expression, s, 0))
       pristine = copy_untyped(a, st->expression);
+    DynExprId literal = DYN_NO_EXPR;
+    if (st->expression != DYN_NO_EXPR && type == DYN_TYPE_INFER && !st->is_const &&
+        a->expressions[st->expression].kind == DYN_EXPR_INT)
+      literal = st->expression;
     if (st->expression != DYN_NO_EXPR) {
       DynType value = check_expr(sema, a, st->expression, s, errors, type);
       check_nocopy_value(a, st->expression, s, errors);
@@ -6947,6 +6980,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
                       .depth = sema->block_depth,
                       .has_untyped = pristine != DYN_NO_EXPR,
                       .untyped = pristine,
+                      .from_literal = literal != DYN_NO_EXPR,
+                      .literal = literal,
                       .owner_function = sema->current_function};
     if (st->expression != DYN_NO_EXPR && a->expressions[st->expression].kind == DYN_EXPR_CALL) {
       DynType held = underlying_type(a, type);
@@ -7089,7 +7124,7 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
     if ((can_convert(sema, a, value, target) && st->assignment_op == DYN_OP_NONE) ||
         compound_widens(sema, st->assignment_op, value, target))
       st->expression = convert_expr(a, st->expression, target);
-    else
+    else if (!error_literal_local(sema, a, s, errors, st, local, target, value))
       error_value_types(sema, a, st->span, st->expression, s, errors, "assignment type mismatch", target,
                         value);
   }

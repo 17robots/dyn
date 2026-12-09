@@ -433,11 +433,14 @@ enum { DYN_TEXT_CASE_CHAIN_PATTERNS = 4 };
 typedef struct {
   DynSpan name;
   DynType type;
-  bool active, is_const, used, has_untyped, loop_variable;
+  bool active, is_const, used, has_untyped, loop_variable, from_literal;
   /* Declared from a call's pointer or slice, such as mem.push<T>(arena):
      memory that outlives this function's frame (vet). */
   bool from_call;
   DynExprId untyped;
+  /* x := 0: the integer literal that gave this local its default type, so an
+     assignment of a wider value can suggest declaring x wider instead. */
+  DynExprId literal;
   /* Block nesting where the name lives; a nested block may shadow it. */
   uint32_t depth;
   uint32_t owner_function;

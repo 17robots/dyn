@@ -89,5 +89,14 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-struct-field-') as temporary:
     assert "struct field initializer type mismatch (expected i32, found usize): write #cast(i32, column)" in text, text
     assert "replace 'column' with '#cast(i32, column)'" in text, text
     assert "struct field initializer type mismatch (expected []const u8, found i32)" in text, text
+# total := 0 is an i32; adding a usize to it suggests declaring total as a
+# usize, not narrowing the value into an i32.
+with tempfile.TemporaryDirectory(prefix='dyn-fix-literal-local-') as temporary:
+    project = Path(temporary)
+    (project / 'main.dyn').write_text('fn main() {\n  total := 0\n  for i in 0..10 {\n    total += i * i\n  }\n}\n')
+    text = run('check', str(project)).stderr
+    assert "total := 0 gave total type i32; declare it total: usize = 0" in text, text
+    assert "replace ' := ' with ': usize = '" in text, text
+    assert "#cast(i32" not in text, text
 print(f'PASS diagnostic fixes: JSON and text fixes; dyn fix solves {solved} of {len(cases)} corpus modules '
       'and leaves the expected diagnostics in the rest')
