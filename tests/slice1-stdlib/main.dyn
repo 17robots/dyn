@@ -161,8 +161,8 @@ fn test_mem_try_push() {
 }
 
 fn test_heap_pages_reclaim() {
-  h := heap.heap_pages()
-  defer heap.destroy(&h)
+  h := heap.make()
+  defer heap.release(&h)
 
   // Small allocations across multiple slabs + release + reclaim.
   ptrs: [64]*Item
@@ -174,18 +174,18 @@ fn test_heap_pages_reclaim() {
   if heap.mapped_bytes(&h) == 0 { #panic("expected mapped_bytes > 0") }
   for i in 0..64 {
     if ptrs[i].id != #cast(u32, i + 1) { #panic("corrupt heap item") }
-    heap.release(&h, ptrs[i])
+    heap.free(&h, ptrs[i])
   }
   heap.reclaim(&h)
   if heap.mapped_bytes(&h) != 0 { #panic("expected all small slabs reclaimed") }
 
-  // Large allocation (> 64 KiB) returns to OS immediately on release_array.
+  // Large allocation (> 64 KiB) returns to OS immediately on free_array.
   big := heap.try_alloc_array<u64>(&h, 16384) catch { #panic("large try_alloc_array failed") }
   if big.len != 16384 || big[0] != 0 || big[16383] != 0 { #panic("bad large array") }
   big[1234] = 9999
   grown := heap.try_resize_array(&h, big, 20000) catch { #panic("large try_resize_array failed") }
   if grown[1234] != 9999 || grown[19999] != 0 { #panic("bad grown array") }
-  heap.release_array(&h, grown)
+  heap.free_array(&h, grown)
   if heap.mapped_bytes(&h) != 0 { #panic("expected large block returned to OS") }
 }
 

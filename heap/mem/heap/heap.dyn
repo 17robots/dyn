@@ -3,13 +3,13 @@
 // Arenas stay the default: use a heap only when objects do not share a
 // lifetime.
 //
-//   h := heap.heap(arena)
+//   h := heap.make_in(arena)
 //   node := heap.alloc<Node>(&h)
-//   heap.release(&h, node)
+//   heap.free(&h, node)
 //
 // All memory comes from arena and goes back to it only when the arena is
 // reset or released; freed blocks are reused by later allocations. Blocks
-// have no header: release takes the type (and release_array the slice) to know the
+// have no header: free takes the type (and free_array the slice) to know the
 // size. Sizes up to 64 KiB use power-of-two classes; larger blocks are
 // rounded to 4 KiB pages and reused first-fit.
 //
@@ -26,6 +26,9 @@ const slab_header_align: usize = 64
 
 struct Free { next: *Free }
 struct Large { next: *Large, size: usize }
+// A live block above the largest class in a page-backed heap, so release
+// can give it back.
+struct PageBlock { next: *PageBlock, memory: []u8 }
 
 struct Slab {
   prev: *Slab,
@@ -45,19 +48,24 @@ pub nocopy struct Heap {
   free: [13]*Free,
   slabs: [13]*Slab,
   large: *Large,
+  page_blocks: *PageBlock,
   mapped_bytes: usize,
 }
 
-pub fn heap(arena: *mem.Arena) Heap {
-  return Heap{ arena: arena }
+// A heap whose memory comes from arena and goes back with it. release only
+// empties the heap; the arena keeps the memory until it is reset or released.
+pub fn make_in(arena: *mem.Arena) Heap {
+  h := Heap{ arena: arena }
+  return #take(&h)
 }
 
-// A heap backed directly by OS pages instead of an arena. Freed large blocks
-// (> 64 KiB) return to the OS immediately, empty slabs return when reclaim or
-// destroy runs (and automatically when a class already has another slab with
-// room). Call destroy(&h) when finished.
-pub fn heap_pages() Heap {
-  return Heap{ use_pages: true }
+// A heap backed directly by OS pages. Freed large blocks (> 64 KiB) return
+// to the OS immediately, empty slabs return when reclaim or release runs
+// (and automatically when a class already has another slab with room).
+// Call release(&h) when finished.
+pub fn make() Heap {
+  h := Heap{ use_pages: true }
+  return #take(&h)
 }
 
 // Returns every empty OS slab in a page-backed heap to the OS.
@@ -77,10 +85,16 @@ pub fn reclaim(h: *Heap) {
   }
 }
 
-// Releases all slabs owned by a page-backed heap and resets h to zero.
-// All pointers allocated from h become invalid.
-pub fn destroy(h: *Heap) {
+// Gives every block of a page-backed heap back to the OS and leaves h
+// empty. Every pointer allocated from h becomes invalid.
+pub fn release(h: *Heap) {
   if h.use_pages {
+    block := h.page_blocks
+    for block != nil {
+      next := block.next
+      mem.pages_release(block.memory)
+      block = next
+    }
     for class in 0..13 {
       slab := h.slabs[class]
       for slab != nil {
@@ -115,7 +129,7 @@ pub fn try_alloc<T>(h: *Heap) *T!mem.AllocErr {
 }
 
 // Gives value's block back for reuse (or back to the OS for page-backed heaps). nil does nothing.
-pub fn release<T>(h: *Heap, value: *T) {
+pub fn free<T>(h: *Heap, value: *T) {
   if value == nil { return }
   give(h, #cast(*u8, value), #sizeof(T), #alignof(T))
 }
@@ -152,7 +166,7 @@ pub fn try_alloc_array<T>(h: *Heap, count: usize) []T!mem.AllocErr {
 }
 
 // Gives a slice from alloc_array or resize_array back, whole.
-pub fn release_array<T>(h: *Heap, items: []T) {
+pub fn free_array<T>(h: *Heap, items: []T) {
   if items.len == 0 { return }
   give(h, #cast(*u8, &items[0]), items.len * #sizeof(T), #alignof(T))
 }
@@ -164,7 +178,7 @@ pub fn resize_array<T>(h: *Heap, items: []T, count: usize) []T {
   kept := items.len
   if count < kept { kept = count }
   _ = slice.copy(fresh[..kept], items[..kept])
-  release_array(h, items)
+  free_array(h, items)
   return fresh
 }
 
@@ -174,7 +188,7 @@ pub fn try_resize_array<T>(h: *Heap, items: []T, count: usize) []T!mem.AllocErr 
   kept := items.len
   if count < kept { kept = count }
   _ = slice.copy(fresh[..kept], items[..kept])
-  release_array(h, items)
+  free_array(h, items)
   return fresh
 }
 
@@ -268,7 +282,13 @@ fn alloc_page_slab(h: *Heap, class: usize, bytes: usize) *Slab!mem.AllocErr {
 
 fn take_pages(h: *Heap, bytes: usize) *u8!mem.AllocErr {
   if bytes > largest_class {
-    mapping := try mem.try_pages_alloc(bytes)
+    // The record sits past the caller's bytes, in the same mapping.
+    at := (bytes + #alignof(PageBlock) - 1) & ~(#alignof(PageBlock) - 1)
+    mapping := try mem.try_pages_alloc(at + #sizeof(PageBlock))
+    record := #cast(*PageBlock, &mapping[at])
+    record.memory = mapping
+    record.next = h.page_blocks
+    h.page_blocks = record
     h.mapped_bytes += mapping.len
     return &mapping[0]
   }
@@ -296,9 +316,18 @@ fn take_pages(h: *Heap, bytes: usize) *u8!mem.AllocErr {
 
 fn give_pages(h: *Heap, memory: *u8, bytes: usize) {
   if bytes > largest_class {
-    h.mapped_bytes -= bytes
-    mem.pages_release(#slice(memory, bytes))
-    return
+    link := &h.page_blocks
+    for link.* != nil {
+      record := link.*
+      if &record.memory[0] == memory {
+        link.* = record.next
+        h.mapped_bytes -= record.memory.len
+        mem.pages_release(record.memory)
+        return
+      }
+      link = &record.next
+    }
+    #panic("heap.free: block is not from this heap")
   }
   class := class_of(bytes)
   address := #cast(usize, memory)
@@ -324,7 +353,7 @@ fn give_pages(h: *Heap, memory: *u8, bytes: usize) {
     }
     slab = slab.next
   }
-  #panic("heap.release: pointer does not belong to this page-backed heap")
+  #panic("heap.free: pointer does not belong to this page-backed heap")
 }
 
 fn try_push_pages(arena: *mem.Arena, size: usize) []u8!mem.AllocErr {
@@ -338,7 +367,7 @@ fn try_push_pages(arena: *mem.Arena, size: usize) []u8!mem.AllocErr {
 fn try_take(h: *Heap, size: usize, alignment: usize) *u8!mem.AllocErr {
   bytes := try try_block_size(size, alignment)
   if h.use_pages { return try take_pages(h, bytes) }
-  if h.arena == nil { #panic("create a heap with heap.heap or heap.heap_pages before allocating") }
+  if h.arena == nil { #panic("make the heap with heap.make or heap.make_in before allocating") }
   if bytes > largest_class { return try try_take_large(h, bytes) }
   class := class_of(bytes)
   if h.free[class] == nil { try try_refill(h, class, bytes) }
