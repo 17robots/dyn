@@ -142,6 +142,9 @@ servers so they pick up the new `dyn`.
 - **`enums.from_int` fails for an unknown tag:** it returns `E!` and fails
   when no variant has the tag, where it used to give the first variant.
   Write `enums.from_int<Op>(byte) catch Op.Nop` where a default fits.
+- **`enums.all<E>()` and `#variants(E)`** list every variant of an enum
+  without payloads, in declaration order, as a `[]const E` in read-only data:
+  `for dir in enums.all<Dir>()`. An enum with payloads is a compile error.
 
 ### Safe defaults
 

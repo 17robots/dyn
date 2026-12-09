@@ -93,6 +93,7 @@
     "#target",
     "#trunc",
     "#typeof",
+    "#variants",
     "#volatile_load",
     "#volatile_store",
     "#wrapping"

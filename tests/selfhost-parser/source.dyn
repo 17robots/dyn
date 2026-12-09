@@ -478,7 +478,7 @@ fn src_expression_start(p: *Parser) bool {
   }
   kind := p.token.kind
   if kind == .Name || kind == .Number || kind == .Text || kind == .Character { return true }
-  starts: [33][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#max", "#min", "#len", "#init", "#take", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#volatile_load", "#volatile_store"]
+  starts: [34][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#variants", "#max", "#min", "#len", "#init", "#take", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#volatile_load", "#volatile_store"]
   for candidate in starts {
     if token_is(p, candidate) { return true }
   }

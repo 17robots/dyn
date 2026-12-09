@@ -30,6 +30,8 @@ static const DynBuiltin dyn_builtins[] = {
    "Returns a field's byte offset, a constant (an #asm immediate too)."},
   {"#typeof", DYN_BUILTIN_EXPRESSION, "#typeof(type_or_value) -> TypeInfo", "#typeof(${1:type_or_value})",
    "Returns reflection metadata for a type or value."},
+  {"#variants", DYN_BUILTIN_EXPRESSION, "#variants(Enum) -> []const Enum", "#variants(${1:Enum})",
+   "Every variant of an enum without payloads, in declaration order, in read-only data."},
   {"#slice", DYN_BUILTIN_EXPRESSION, "#slice(pointer, count) -> []T", "#slice(${1:pointer}, ${2:count})",
    "Makes a slice from a pointer and a count you vouch for; indexing it is checked against the count."},
   {"#init", DYN_BUILTIN_EXPRESSION, "#init(pointer)", "#init(${1:pointer})",

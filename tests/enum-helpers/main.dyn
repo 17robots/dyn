@@ -5,6 +5,14 @@ use "core/math"
 enum Key { Null, Space, Shift }
 enum(i32) Errno { Ok = 0, NoEnt = 2, Io = 5 }
 
+fn scribble(value: u64) u64 {
+  junk: [64]u64
+  for i in 0..64 {
+    junk[i] = value
+  }
+  return junk[7]
+}
+
 fn main() {
   if enums.count<Key>() != 3 || (enums.from_int<Key>(2) catch Key.Null) != Key.Shift {
     #panic("enums")
@@ -18,6 +26,24 @@ fn main() {
   }
   if !bytes.equal(enums.name(Key.Space), "Space") {
     #panic("name")
+  }
+  // all lists the variants in declaration order, from read-only data that
+  // outlives any call: overwrite the stack between taking and reading it.
+  keys := enums.all<Key>()
+  errnos := enums.all<Errno>()
+  _ = scribble(9)
+  if keys.len != 3 || keys[0] != Key.Null || keys[1] != Key.Space || keys[2] != Key.Shift {
+    #panic("all")
+  }
+  if errnos.len != 3 || #cast(i32, errnos[1]) != 2 || errnos[2] != Errno.Io {
+    #panic("all with set tags")
+  }
+  seen: u64 = 0
+  for key in enums.all<Key>() {
+    seen = seen * 10 + #cast(u64, key) + 1
+  }
+  if seen != 123 || #variants(Key).len != 3 {
+    #panic("for over all")
   }
   if math.div_or_zero(7, 0) != 0 || math.rem_or_zero(7, 2) != 1 {
     #panic("or zero")

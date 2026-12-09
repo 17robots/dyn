@@ -98,7 +98,7 @@ behavior (std, vendor) is not language and is documented with each module.
 28. **No code is special.** The compiler treats every module the same, whatever its name or path.
     Std, core and heap are ordinary Dyn code that anyone could write.
 29. **Builtins start with `#`** and exist only for what the compiler must provide: `#cast`,
-    `#bitcast`, `#wrapping`, `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#slice`, `#init`,
+    `#bitcast`, `#wrapping`, `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#variants`, `#slice`, `#init`,
     `#take`, `#assert`, `#panic`, `#reverse`, `#max`, `#min`, `#load`,
     `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma` where hardware has the
     instruction, `#volatile_load`, `#volatile_store` for device registers, and `#asm` for
