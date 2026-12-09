@@ -81,6 +81,8 @@ typedef struct {
      change. */
   bool has_origin;
   DynSpan origin;
+  /* The innermost instance being checked, or UINT32_MAX. */
+  uint32_t instance;
   /* The last module reported as having no source file for the target. */
   char gap_module[4096];
 } SemaReport;
@@ -112,6 +114,7 @@ static bool target_gap_reported(DynSpan span, const DynSource *s) {
   return true;
 }
 static int assert_value(DynAstProgram *a, DynExprId id, unsigned depth);
+static void owned_check_fix(DynAstProgram *a, const DynSource *s, size_t at);
 static DynExprId sema_push_expr(DynAstProgram *a, DynAstExpr e);
 static DynExprId convert_expr(DynAstProgram *a, DynExprId source, DynType target);
 static bool span_in_library(const DynSource *s, DynSpan span) {
@@ -291,10 +294,192 @@ static bool error_field_argument(Sema *sema, DynAstProgram *a, DynExprId argumen
 }
 static void error_value_types(Sema *sema, DynAstProgram *a, DynSpan span, DynExprId value, const DynSource *s,
                               unsigned *e, const char *m, DynType expected, DynType found);
+/* A fix for text sema did not rewrite: module qualifiers are respelled in
+   sema's text, and an edit inside one would land off by the difference.
+   Nothing when the bytes around start..end differ from the file's. */
+static void fix_verbatim(const DynSource *s, size_t at, size_t start, size_t end, const char *replacement) {
+  size_t from = start ? start - 1 : start, to = end < s->length ? end + 1 : end, length;
+  const char *written = dyn_source_written(s, from, to, &length);
+  if (length != to - from || memcmp(written, s->text + from, length)) return;
+  dyn_diagnostic_fix(s, at, start, end, replacement, true);
+}
+static bool type_is_plain_integer(DynType t) {
+  return t >= DYN_TYPE_I8 && t <= DYN_TYPE_USIZE;
+}
+/* A thread entry from before preview 71, fn(*C) isize, passed where
+   fn(*C) goes: the fix drops the return type from the entry's signature.
+   Its `return 0`s are fixed where they then fail. */
+static void entry_return_fix(DynAstProgram *a, DynExprId argument, const DynSource *s, DynType expected,
+                             DynType found) {
+  const DynAstExpr *x = &a->expressions[argument];
+  /* A function value is a pointer to its function type. */
+  DynAstPointer *want_pointer = dyn_type_is_pointer(expected) ? pointer_info(a, expected) : NULL,
+                *got_pointer = dyn_type_is_pointer(found) ? pointer_info(a, found) : NULL;
+  if (want_pointer) expected = want_pointer->pointee;
+  if (got_pointer) found = got_pointer->pointee;
+  if (x->kind != DYN_EXPR_FUNCTION || !dyn_type_is_function(expected) || !dyn_type_is_function(found) ||
+      x->integer >= a->function_count)
+    return;
+  const DynAstFnType *want = &a->fn_types[expected - DYN_TYPE_FN_BASE], *got = &a->fn_types[found - DYN_TYPE_FN_BASE];
+  if (want->return_type != DYN_TYPE_VOID || !type_is_plain_integer(got->return_type) ||
+      want->param_count != got->param_count || want->variadic != got->variadic)
+    return;
+  for (uint32_t i = 0; i < want->param_count; ++i)
+    if (a->fn_type_params[want->param_start + i] != a->fn_type_params[got->param_start + i]) return;
+  const DynAstFn *fn = &a->functions[x->integer];
+  if (fn->is_instance || fn->is_generic || fn->foreign || span_in_library(s, fn->name)) return;
+  /* fn name(parameters) T { */
+  size_t at = fn->name.end_byte, end = fn->span.end_byte, depth = 0;
+  while (at < end && s->text[at] != '(') ++at;
+  for (; at < end; ++at) {
+    if (s->text[at] == '(') ++depth;
+    else if (s->text[at] == ')' && !--depth) break;
+  }
+  if (at >= end) return;
+  size_t type = ++at;
+  while (type < end && s->text[type] == ' ') ++type;
+  size_t brace = type;
+  while (brace < end && ((s->text[brace] >= 'a' && s->text[brace] <= 'z') || (s->text[brace] >= '0' && s->text[brace] <= '9')))
+    ++brace;
+  if (brace == type || brace >= end) return;
+  size_t open = brace;
+  while (open < end && s->text[open] == ' ') ++open;
+  if (open >= end || s->text[open] != '{') return;
+  fix_verbatim(s, x->span.start_byte, at, open, " ");
+}
+/* Whether struct sid is the one named name declared under directory, such
+   as heap/strings/ Builder. */
+static bool struct_is_named(DynAstProgram *a, const DynSource *s, uint32_t sid, const char *directory,
+                            const char *name) {
+  if (sid >= a->struct_count || a->structs[sid].is_template) return false;
+  DynSpan span = a->structs[sid].name;
+  size_t prefix = dyn_module_prefix_length(s->text + span.start_byte, span.end_byte - span.start_byte);
+  size_t length = strlen(name);
+  if (span.end_byte - span.start_byte - prefix != length || memcmp(s->text + span.start_byte + prefix, name, length))
+    return false;
+  const char *path, *text;
+  size_t text_length, offset;
+  dyn_source_position(s, span.start_byte, &path, &text, &text_length, &offset);
+  return path && strstr(path, directory);
+}
+static bool type_is_builder(DynAstProgram *a, const DynSource *s, DynType t) {
+  return dyn_type_is_struct(t) && struct_is_named(a, s, t - DYN_TYPE_STRUCT_BASE, "heap/strings/", "Builder");
+}
+/* The one *mem.Arena local or parameter in scope, or false. */
+static bool sole_arena(Sema *sema, DynAstProgram *a, const DynSource *s, DynSpan *name) {
+  if (sema->current_function >= a->function_count) return false;
+  bool found = false;
+  for (size_t i = a->functions[sema->current_function].local_start; i < a->local_count; ++i) {
+    const DynAstLocal *local = &a->locals[i];
+    if (!local->active || !dyn_type_is_pointer(local->type)) continue;
+    DynAstPointer *pointer = pointer_info(a, local->type);
+    if (!pointer || !dyn_type_is_struct(pointer->pointee) ||
+        !struct_is_named(a, s, pointer->pointee - DYN_TYPE_STRUCT_BASE, "heap/mem/", "Arena"))
+      continue;
+    if (found) return false;
+    *name = local->name;
+    found = true;
+  }
+  return found;
+}
+/* The name this file gives heap/strings, read from its `use` line. */
+static bool strings_module_name(const DynSource *s, size_t byte, char *out, size_t capacity) {
+  const char *path, *text;
+  size_t length, offset;
+  dyn_source_position(s, byte, &path, &text, &length, &offset);
+  for (size_t at = 0; at + 4 < length; ++at) {
+    if ((at && text[at - 1] != '\n') || memcmp(text + at, "use ", 4)) continue;
+    const char *line = text + at + 4, *end = memchr(line, '\n', length - at - 4);
+    size_t rest = end ? (size_t)(end - line) : length - at - 4;
+    const char *quote = memchr(line, '"', rest);
+    if (!quote || (size_t)(line + rest - quote) < 14 || memcmp(quote, "\"heap/strings\"", 14)) continue;
+    size_t alias = (size_t)(quote - line);
+    while (alias && line[alias - 1] == ' ') --alias;
+    if (!alias) return (size_t)snprintf(out, capacity, "strings") < capacity;
+    return (size_t)snprintf(out, capacity, "%.*s", (int)alias, line) < capacity;
+  }
+  return false;
+}
+/* `dyn fix`: preview 71 builders hold their arena, and one made without it
+   panics on its first push. A strings.Builder literal with neither arena
+   nor storage, or a literal of a struct that leaves out a Builder field,
+   gets the one *mem.Arena in scope: Builder{ arena: arena }, or
+   Config{ b: strings.Builder{ arena: arena } }. Nothing when two arenas are
+   in scope. */
+static void builder_literal_fix(Sema *sema, DynAstProgram *a, DynExprId id, uint32_t sid, const DynSource *s) {
+  const DynAstExpr *x = &a->expressions[id];
+  if (span_in_library(s, x->span)) return;
+  /* The literal's span is its type: its braces follow. */
+  size_t open = x->span.end_byte, close;
+  while (open < s->length && (s->text[open] == ' ' || s->text[open] == '\t')) ++open;
+  if (open >= s->length || s->text[open] != '{') return;
+  if (x->item_count)
+    close = open;
+  else {
+    close = open + 1;
+    while (close < s->length && (s->text[close] == ' ' || s->text[close] == '\t' || s->text[close] == '\n'))
+      ++close;
+    if (close >= s->length || s->text[close] != '}') return;
+    ++close;
+  }
+  bool builder = struct_is_named(a, s, sid, "heap/strings/", "Builder");
+  const DynAstField *missing = NULL;
+  const DynAstStruct *st = &a->structs[sid];
+  /* A library struct's own functions set up its builder. */
+  for (uint32_t f = 0; f < st->field_count && !builder && !span_in_library(s, st->name); ++f) {
+    const DynAstField *field = &a->fields[st->field_start + f];
+    if (!type_is_builder(a, s, field->type) || field->has_default) continue;
+    bool given = false;
+    for (uint32_t i = 0; i < x->item_count && !given; ++i)
+      given = dyn_span_text_equal(a->items[x->item_start + i].name, field->name, s);
+    if (!given) {
+      missing = field;
+      break;
+    }
+  }
+  if (builder)
+    for (uint32_t i = 0; i < x->item_count; ++i) {
+      DynSpan name = a->items[x->item_start + i].name;
+      size_t length = name.end_byte - name.start_byte;
+      if ((length == 5 && !memcmp(s->text + name.start_byte, "arena", 5)) ||
+          (length == 7 && !memcmp(s->text + name.start_byte, "storage", 7)))
+        return;
+    }
+  if (!builder && !missing) return;
+  DynSpan arena;
+  char member[320], module[64];
+  /* A parallel worker reports nothing: the function is checked again
+     serially, which offers the fix. */
+  SEMA_SERIAL_ONLY(return);
+  if (!sole_arena(sema, a, s, &arena)) return;
+  int arena_length = (int)(arena.end_byte - arena.start_byte);
+  if (arena_length > 128) return;
+  if (builder)
+    snprintf(member, sizeof(member), "arena: %.*s", arena_length, s->text + arena.start_byte);
+  else {
+    int field_length = (int)(missing->name.end_byte - missing->name.start_byte);
+    if (field_length > 64 || !strings_module_name(s, x->span.start_byte, module, sizeof(module))) return;
+    snprintf(member, sizeof(member), "%.*s: %s.Builder{ arena: %.*s }", field_length,
+             s->text + missing->name.start_byte, module, arena_length, s->text + arena.start_byte);
+  }
+  char replacement[400];
+  if (x->item_count) {
+    /* Before the first field given. */
+    size_t first = a->items[x->item_start].name.start_byte;
+    snprintf(replacement, sizeof(replacement), "%s, ", member);
+    fix_verbatim(s, x->span.start_byte, first, first, replacement);
+  } else {
+    snprintf(replacement, sizeof(replacement), "{ %s }", member);
+    fix_verbatim(s, x->span.start_byte, open, close, replacement);
+  }
+  dyn_diagnostic_source("note", s, x->span.start_byte, x->span.end_byte,
+                        builder ? "a strings.Builder holds its arena" : "this struct's strings.Builder holds its arena");
+}
 static void error_argument(Sema *sema, DynAstProgram *a, const DynSource *s, unsigned *e, DynExprId argument,
                            DynType expected, DynType found) {
   if (error_array_argument(a, argument, s, e, expected, found)) return;
   if (error_field_argument(sema, a, argument, s, e, expected, found)) return;
+  if (!sema_work) entry_return_fix(a, argument, s, expected, found);
   error_value_types(sema, a, a->expressions[argument].span, argument, s, e, "function argument type mismatch",
                     expected, found);
 }
@@ -3042,9 +3227,11 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
       if (can_convert(sema, a, values[i], target))
         arg = convert_expr(a, arg, target);
       else
-        if (!error_array_argument(a, arg, s, errors, target, values[i]))
+        if (!error_array_argument(a, arg, s, errors, target, values[i])) {
+          if (!sema_work) entry_return_fix(a, arg, s, target, values[i]);
           error_value_types(sema, a, a->expressions[arg].span, arg, s, errors,
                             "function argument type mismatch", target, values[i]);
+        }
     }
     a->items[item_start + kept++] = (DynAstItem){.expression = arg, .field_index = UINT32_MAX};
   }
@@ -3692,6 +3879,33 @@ static bool expr_is_lvalue(const DynAstProgram *a, DynExprId id) {
     return false;
   }
   return false;
+}
+/* `return 0` in a function that returns nothing now, such as a thread
+   entry from before preview 71: the last statement of the body goes, any
+   other becomes `return`. */
+static void void_return_fix(Sema *sema, DynAstProgram *a, const DynAstStmt *st, const DynSource *s) {
+  const DynAstFn *fn = &a->functions[sema->current_function];
+  bool last = fn->body_count && &a->statements[a->children[fn->body_start + fn->body_count - 1]] == st;
+  size_t start = st->span.start_byte, end = st->span.end_byte;
+  if (!last) {
+    fix_verbatim(s, start, start, end, "return");
+    return;
+  }
+  size_t line = start;
+  while (line && (s->text[line - 1] == ' ' || s->text[line - 1] == '\t')) --line;
+  if (end < s->length && s->text[end] == '\n') ++end;
+  if (line && s->text[line - 1] != '\n') line = start;
+  fix_verbatim(s, start, line, end, "");
+}
+/* `return x` of a nocopy local moves it: #take(&x). */
+static void nocopy_return_fix(DynAstProgram *a, DynExprId id, const DynSource *s) {
+  const DynAstExpr *x = &a->expressions[id];
+  if (x->kind != DYN_EXPR_NAME || x->type == DYN_TYPE_ERROR || !type_is_nocopy(a, x->type, 0)) return;
+  char take[160];
+  int length = (int)(x->span.end_byte - x->span.start_byte);
+  if (length <= 0 || length > 128) return;
+  snprintf(take, sizeof(take), "#take(&%.*s)", length, s->text + x->span.start_byte);
+  fix_verbatim(s, x->span.start_byte, x->span.start_byte, x->span.end_byte, take);
 }
 static void check_nocopy_value(DynAstProgram *a, DynExprId id, const DynSource *s,
                                unsigned *errors) {
@@ -4937,6 +5151,7 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     }
     a->expressions[id].integer = sid;
     a->expressions[id].type = DYN_TYPE_STRUCT_BASE + sid;
+    if (s->context.fix_pass) builder_literal_fix(sema, a, id, sid, s);
     if (struct_has_defaults(a, DYN_TYPE_STRUCT_BASE + sid, 0)) {
       /* Omitted fields take their defaults; omitted struct fields their own. */
       DynAstStruct *model = &a->structs[sid];
@@ -6908,6 +7123,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
         bool quoted = m.end_byte > m.start_byte + 1;
         snprintf(message, sizeof(message), "#assert failed%s%.*s", quoted ? ": " : "",
                  quoted ? (int)(m.end_byte - m.start_byte - 2) : 0, quoted ? s->text + m.start_byte + 1 : "");
+        if (!sema_work && !sema_report.assert_failed)
+          owned_check_fix(a, s, sema_report.has_origin ? sema_report.origin.start_byte : st->span.start_byte);
         /* The prelude's checks (#sqrt of an integer) belong at the call. */
         if (sema_report.has_origin && dyn_reflection_prelude_span(st->span, s)) {
           bool origin = sema_report.has_origin;
@@ -6947,12 +7164,16 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
                         ? a->enums[sema->current_return_type - DYN_TYPE_ENUM_BASE].ok_type
                         : sema->current_return_type;
     if (ret_t == DYN_TYPE_VOID) {
-      if (st->expression != DYN_NO_EXPR)
+      if (st->expression != DYN_NO_EXPR) {
+        if (!sema_work && a->expressions[st->expression].kind == DYN_EXPR_INT)
+          void_return_fix(sema, a, st, s);
         error_span(st->span, s, errors, "void function cannot return a value");
+      }
     } else if (st->expression == DYN_NO_EXPR)
       error_span(st->span, s, errors, "non-void function must return a value");
     else {
       DynType value = check_expr(sema, a, st->expression, s, errors, ret_t);
+      if (!sema_work) nocopy_return_fix(a, st->expression, s);
       check_nocopy_value(a, st->expression, s, errors);
       vet_cast(sema, a, s, st->expression, ret_t);
       if (returns_local_address(sema, a, st->expression))
@@ -7660,6 +7881,37 @@ failed:
 static uint32_t instance_caller(DynAstProgram *a, uint32_t instance) {
   return a->instances[instance].caller;
 }
+/* A container's make_in checks that its elements hold no pointers the
+   container would not own. When that #assert fails for a call in program
+   code, the fix calls make_borrowing, which every heap/container module
+   with that check has. at is where the error is reported. */
+static void owned_check_fix(DynAstProgram *a, const DynSource *s, size_t at) {
+  for (uint32_t instance = sema_report.instance, guard = 0; instance != UINT32_MAX && guard < 64;
+       instance = instance_caller(a, instance), ++guard) {
+    DynAstInstance in = a->instances[instance];
+    DynSpan name = a->functions[a->generics[in.generic].function].name;
+    const char *path, *text;
+    size_t length, offset;
+    dyn_source_position(s, name.start_byte, &path, &text, &length, &offset);
+    size_t prefix = dyn_module_prefix_length(s->text + name.start_byte, name.end_byte - name.start_byte);
+    if (name.end_byte - name.start_byte - prefix != 7 || memcmp(s->text + name.start_byte + prefix, "make_in", 7) ||
+        !path || !strstr(path, "heap/container/") || span_in_library(s, in.call))
+      continue;
+    /* Sema's text spells module qualifiers its own way: the callee is
+       rewritten whole from the file's text. */
+    const char *file, *file_text;
+    size_t file_length, from, to;
+    dyn_source_position(s, in.call.start_byte, &file, &file_text, &file_length, &from);
+    dyn_source_position(s, in.call.end_byte, &path, &text, &length, &to);
+    char callee[256];
+    if (!file || !path || strcmp(file, path) || to < from + 7 || to - from + 8 > sizeof(callee) ||
+        memcmp(file_text + to - 7, "make_in", 7))
+      return;
+    snprintf(callee, sizeof(callee), "%.*sborrowing", (int)(to - from - 2), file_text + from);
+    dyn_diagnostic_fix(s, at, in.call.start_byte, in.call.end_byte, callee, true);
+    return;
+  }
+}
 /* Name the instance and the calls that required it, innermost first. */
 static void instance_trace(DynAstProgram *a, const DynSource *s, uint32_t instance) {
   for (unsigned line = 0; instance != UINT32_MAX; ++line) {
@@ -7981,6 +8233,7 @@ static void sema_check_function(Sema *sema, DynAstProgram *a, const DynSource *s
       }
     }
     sema_report.has_origin = false;
+    sema_report.instance = fn->is_instance ? fn->instance : UINT32_MAX;
     if (fn->is_instance) {
       uint32_t outer = fn->instance;
       for (unsigned guard = 0; guard < 64; ++guard) {

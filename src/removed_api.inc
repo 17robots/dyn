@@ -668,8 +668,9 @@ static const MovedApi moved_apis[] = {
    writes it, $M to_module's name in the file, and $&1 an argument with a
    leading & dropped (for a field read that replaces a pointer-taking call). `dyn fix` applies the rewrite when
    the call has exactly arguments arguments (and one type argument when the
-   template names $T); otherwise check reports the hint alone. The member
-   must no longer exist. The first row is a placeholder. */
+   template names $T); otherwise check reports the hint alone. $C is the
+   callee as written, type arguments and all, for a call that keeps its name.
+   The member must no longer exist. The first row is a placeholder. */
 typedef struct PatternApi {
   const char *module, *member;
   unsigned arguments;
@@ -730,6 +731,22 @@ static const PatternApi reshaped_apis[] = {
   {"heap/strings", "reserve", 3, "$Q.reserve($2, $3)", "the builder holds its arena: strings.reserve(&b, capacity)", NULL},
   {"heap/container/array", "make", 1, "$Q.make_in<$T>($1)", "arrays own their memory now: array.make<T>() takes OS pages, array.make_in<T>(arena) takes blocks from arena", NULL},
 };
+
+/* Calls of members that still exist and take as many arguments as before,
+   in another order: a call is the old one only when its last argument takes
+   an address (the old context) or its second is a number, arithmetic or a
+   slice (the old stack). That call is an error whose fix rewrites it from
+   pattern; any other call is left to sema. */
+static const PatternApi reordered_apis[] = {
+  /* Preview 71: threads take SpawnOptions last and their entries return nothing */
+  {"std/thread", "spawn", 4, "$C($1, $3, $4, $Q.SpawnOptions{ stack: $2 })", "thread.spawn(arena, entry, &context, thread.SpawnOptions{ stack: bytes }); the entry is fn(*C) and returns nothing", NULL},
+  {"std/thread", "scope_spawn", 4, "$C($1, $3, $4, $Q.SpawnOptions{ stack_size: $2 })", "thread.scope_spawn(&scope, entry, &context, thread.SpawnOptions{ stack_size: size }); the entry is fn(*C) and returns nothing", NULL},
+  {"std/thread/posix", "spawn", 4, "$C($1, $3, $4, $M.SpawnOptions{ stack_size: $2 })", "posix.spawn(arena, entry, &context, thread.SpawnOptions{ stack_size: size }); the entry is fn(*C) and returns nothing", "std/thread"},
+};
+
+/* heap/strings calls whose second argument points at a strings.Builder that
+   now holds the first as its arena; see builder_arena_fix. */
+static const char *const builder_arena_members[] = {"append", "append_byte", "reserve"};
 
 /* Names other languages use for std functions, and the Dyn function to use
    instead. A use reports the hint, and a suggestion (never applied by dyn

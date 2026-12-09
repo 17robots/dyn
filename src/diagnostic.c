@@ -28,7 +28,8 @@ static void quote(const char *s) {
 typedef struct PendingFix {
   const DynSource *source;
   size_t at, start, end;
-  char replacement[256];
+  /* A call rewritten whole keeps its arguments, which can run long. */
+  char replacement[4096];
   bool set, certain, insert_use;
   /* The second edit; see dyn_diagnostic_fix_also. */
   size_t also_start, also_end;
