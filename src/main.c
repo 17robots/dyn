@@ -327,6 +327,7 @@ typedef struct FixEdits {
   FixEdit *items;
   size_t count, capacity;
   const char *root; /* Only files under this real directory change. */
+  bool project;     /* root holds dyn.dcf: its deps/ is left alone. */
   bool failed;
 } FixEdits;
 /* Adds one edit. A second edit at the same offset is the same one unless
@@ -364,6 +365,12 @@ static void fix_collect(const DynFixReport *fix, void *data) {
   char *real = realpath(path, NULL);
   size_t root = strlen(edits->root);
   if (!real || strncmp(real, edits->root, root) || (real[root] != '/' && real[root] != '\\' && real[root])) {
+    free(real);
+    return;
+  }
+  /* deps/ under a project holds dependencies dyn get placed and dyn.lock
+     pins; they are fixed upstream, not here. */
+  if (edits->project && (!strncmp(real + root, "/deps/", 6) || !strncmp(real + root, "\\deps\\", 6))) {
     free(real);
     return;
   }
@@ -523,8 +530,11 @@ static int fix_command(DynOptions *options, const char *compiler) {
     if (target_count == SIZE_MAX) { free(root); return 2; }
   }
   size_t total = 0;
+  char *manifest = dyn_path_is_directory(root) ? dyn_path_join(root, "dyn.dcf") : NULL;
+  bool project = manifest && access(manifest, F_OK) == 0;
+  free(manifest);
   for (unsigned pass = 0; pass < 16; ++pass) {
-    FixEdits edits = {.root = root};
+    FixEdits edits = {.root = root, .project = project};
     dyn_diagnostic_fix_sink(fix_collect, &edits);
     for (size_t t = 0; t < target_count && !edits.failed; ++t) {
       DynOptions check = *options;

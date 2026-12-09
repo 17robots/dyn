@@ -330,7 +330,8 @@ error: binding it to a new name, passing it by value, assigning it, or reading i
 with `p.*`. The rule carries over to every struct, array or enum that contains one. Pass `&session`
 to borrow it. `#take(&session)` moves the value out and leaves `session` fresh, as a declaration
 without an initializer would, so the old name no longer owns it. A function may still return a
-`nocopy` value it made. `mem.Arena`, `heap.Heap` (`heap/mem/heap`), `pool.Pool<T>`
+`nocopy` value it made. Containers hold `nocopy` values moved in with `#take`
+(`array.push(&items, #take(&session))`). `mem.Arena`, `heap.Heap` (`heap/mem/heap`), `pool.Pool<T>`
 (`heap/container/pool`), `sync.Channel<T>`, `thread.Scope` and `fiber.Fiber` are `nocopy`.
 Handles to outside resources, such as `fs.File` or `net.Connection`, are plain values instead: a
 copy names the same descriptor, and the program decides which variable closes it (see

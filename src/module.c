@@ -1073,9 +1073,21 @@ static int validate_member_at(Resolver *r, uint32_t start, uint32_t end, const D
       if (!dyn_module_target_message(&s->context, targets[found], message, sizeof(message)))
         snprintf(message, sizeof(message), "%s is not available for target %s", module,
                  dyn_context_target(&s->context)->name);
-    } else if (decl_named(r, targets[found], member, &pub))
-      snprintf(message, sizeof(message), "'%s.%s' is not pub; only pub declarations can be used from another module",
-               qualifier, member);
+    } else if (decl_named(r, targets[found], member, &pub)) {
+      /* A removed member can live on as a private helper: its row says what
+         replaced it. */
+      if (pattern_member(targets[found], member, &pattern, storage, sizeof(storage))) {
+        snprintf(message, sizeof(message), "'%s.%s' was removed: %s", qualifier, member,
+                 pattern.hint ? pattern.hint : "the call changed shape");
+        pattern_fix(r, s, directory, aliases, targets, count, locals, start, &pattern);
+      } else if (removed_member(targets[found], member)) {
+        const RemovedApi *api = removed_member(targets[found], member);
+        snprintf(message, sizeof(message), "'%s.%s' was removed: %s", qualifier, member, api->hint);
+        if (api->rename) fix_member(s, start, end, member, api->rename, true);
+      } else
+        snprintf(message, sizeof(message), "'%s.%s' is not pub; only pub declarations can be used from another module",
+                 qualifier, member);
+    }
     else if (dyn_module_member_gap(&s->context, targets[found], qualifier, member, message, sizeof(message))) {
       /* Declared only in the module's files for other targets: the first
          such member a source uses stands for the rest. */

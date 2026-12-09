@@ -23,6 +23,12 @@ verified by `tests/book.py`.
 - **`strings.Builder` holds its arena:** `push`, `push_byte` and `push_format` are the only appends, and `reserve(&b, capacity)` takes no arena.
 - **One thread spawn:** `thread.spawn(arena, entry, &context, options)` and `thread.scope_spawn(&scope, entry, &context, options)` replace `spawn_with_size`, `run` and `scope_run`.
 
+### Unreleased changes on main
+
+- **Containers hold `nocopy` values:** `array.push`, `insert`, `remove`, `swap_remove` and `pop`, `map.insert` and `upsert_ref`, `ring.push` and `pop`, and `chunk.push` move their values instead of copying them, so a struct that holds an array, a builder or a lock can live in a container: `array.push(&stages, #take(&stage))`.
+- **`dyn fix` knows the preview 71 names:** it rewrites `time.monotonic`, `sort.search_by`, `mem.Ref`, `push_ref` and `deref`, `thread.run`, `scope_run` and `spawn_with_size`, `pool.start`, `fiber.pool_start`, `evented.listen_with`, `postgres.pool_init`, `redis.pipeline_init`, the hash `init` calls, and the builder's `append`, `append_byte` and `reserve` (dropping the arena argument).
+- **`dyn fix` leaves `deps/` alone:** in a project with `dyn.dcf`: those files belong to `dyn get` and are fixed upstream.
+
 ## Language lexicon
 
 - **Keywords (31):** `align`, `break`, `case`, `catch`, `const`, `continue`, `defer`, `distinct`, `else`, `enum`, `errdefer`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `if`, `in`, `nil`, `nocopy`, `packed`, `pub`, `return`, `struct`, `thread_local`, `true`, `try`, `type`, `union`, `use`

@@ -11,6 +11,20 @@ struct Enemy {
   hp: i32,
 }
 
+// Holds an array, so it is nocopy itself.
+struct Squad {
+  name: []const u8,
+  members: array.Array<i32>,
+}
+
+fn squad(name: []const u8, size: usize) Squad {
+  result := Squad{ name: name, members: array.make<i32>() }
+  for i in 0..size {
+    array.push(&result.members, #cast(i32, i))
+  }
+  return #take(&result)
+}
+
 fn main() {
   enemies := array.make<Enemy>()
   defer array.release(&enemies)
@@ -100,4 +114,28 @@ fn main() {
   defer array.release(&pointers)
   array.push(&pointers, &target)
   check(pointers.items[0].* == 3)
+
+  /* nocopy elements move in with #take and out with remove, swap_remove and pop. */
+  squads := array.make_borrowing<Squad>(nil)
+  defer array.release(&squads)
+  for i in 0..20 {
+    next := squad("squad", i)
+    array.push(&squads, #take(&next))
+  }
+  front := squad("front", 2)
+  array.insert(&squads, 0, #take(&front))
+  check(front.members.items.len == 0)
+  check(squads.items.len == 21 && squads.items[0].members.items.len == 2 && squads.items[20].members.items.len == 19)
+  moved := array.remove(&squads, 0)
+  check(moved.members.items.len == 2 && squads.items[0].members.items.len == 0)
+  array.release(&moved.members)
+  swapped := array.swap_remove(&squads, 1)
+  check(swapped.members.items.len == 1 && squads.items[1].members.items.len == 19)
+  array.release(&swapped.members)
+  popped := array.pop(&squads) catch { #panic("pop") }
+  check(popped.members.items.len == 18)
+  array.release(&popped.members)
+  for *each in squads.items {
+    array.release(&each.members)
+  }
 }
