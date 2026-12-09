@@ -231,7 +231,11 @@ fn main() {
 
 `map.make<K, V>()` and `map.make_in<K, V>(arena)` work for keys that are integers, enums,
 bools, pointers or text (`[]u8`, `[]const u8`): they hash and compare by value, text by
-content. Any other key type is a compile error at that `make`; give
+content. Structs and arrays of integers, enums and bools work too when they have no padding
+bytes (`TypeInfo.unique_bytes`), so `struct Point { x: i32, y: i32 }` is a key as it is: they
+hash and compare as their bytes. Give a struct with a gap, such as `{ a: u8, b: u32 }`, an
+explicit `pad: [3]u8` field. Any other key type, such as a struct holding a float or text, is a
+compile error at that `make`; give
 `map.make_with<K, V>(arena, map.DefaultSeed, hash, equal)` a pair instead:
 `fn(seed: u64, key: K) u64` and `fn(a: K, b: K) bool`. A nil arena means OS pages.
 

@@ -8,9 +8,12 @@
 // underlying_id: the type a distinct type is made from, 0 for any other.
 // has_pointers: a value holds a pointer, slice, any or function at any depth
 // (fields, array elements, enum payloads). nocopy: values move, never copy.
+// unique_bytes: two values are equal exactly when their bytes are: integers,
+// bools, pointers, enums without payloads, and arrays and structs of them
+// with no padding.
 enum TypeKind { Invalid, Void, Bool, Integer, Float, Pointer, Array, Slice, Struct, Enum, Function, Rawptr, Any }
 struct TypeMember { name: []const u8, type_id: u64, value: u64 }
-struct TypeInfo { id: u64, kind: TypeKind, name: []const u8, size: usize, alignment: usize, signed: bool, element_id: u64, underlying_id: u64, length: usize, fields: []const TypeMember, variants: []const TypeMember, arguments: []const TypeMember, has_pointers: bool, nocopy: bool }
+struct TypeInfo { id: u64, kind: TypeKind, name: []const u8, size: usize, alignment: usize, signed: bool, element_id: u64, underlying_id: u64, length: usize, fields: []const TypeMember, variants: []const TypeMember, arguments: []const TypeMember, has_pointers: bool, nocopy: bool, unique_bytes: bool }
 
 // The TypeInfo of every type the program boxes into any, and of the types
 // inside them, sorted by id. The compiler fills it in after checking the

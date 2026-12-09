@@ -26,10 +26,12 @@
 // avoids growth, when the count is known.
 //
 // Keys that are integers, enums, bools, pointers or text hash and compare by
-// value with a fixed seed. For other keys, or keys an attacker chooses, use
-// make_with: a seed from std/crypto/random with default_hash<K> and
-// default_equal<K>, or your own pair. Walk the entries,
-// in no useful order, with
+// value with a fixed seed, and so do structs and arrays of integers, enums
+// and bools with no padding, such as struct Point { x: i32, y: i32 }: they
+// hash and compare as their bytes. For other keys, or keys an attacker
+// chooses, use make_with: a seed from std/crypto/random with default_hash<K>
+// and default_equal<K>, or your own pair. Walk the entries, in no useful
+// order, with
 //
 //   it := map.walk(&ages)
 //   for map.next(&it) {
@@ -74,8 +76,9 @@ pub enum MapErr { NotFound }
 pub const DefaultSeed: u64 = 0x243f6a8885a308d3
 
 // Returns an empty map on OS pages. Nothing is allocated until the first
-// insert. Keys are integers, enums, bools, pointers or text; see make_with
-// for others. Keys and values must not hold pointers other than text; see
+// insert. Keys are integers, enums, bools, pointers, text, or structs and
+// arrays of integers, enums and bools with no padding; see make_with for
+// others. Keys and values must not hold pointers other than text; see
 // make_borrowing.
 pub fn make<K, V>() Map<K, V> {
   owned_types<K, V>()
@@ -164,7 +167,9 @@ pub fn release<K, V>(m: *Map<K, V>) {
 }
 
 // The default hash of a key: compile-time dispatch on K, zero pointer-punning
-// for text, bools, and integers; enums and pointers fall back to tag/address bits.
+// for text, bools, and integers; enums and pointers fall back to tag/address
+// bits, and structs and arrays without padding (TypeInfo.unique_bytes) hash
+// their bytes.
 pub fn default_hash<K>(seed: u64, key: K) u64 {
   case K {
     []const u8, []u8 => { return text_hash(seed, key) }
@@ -179,8 +184,13 @@ pub fn default_hash<K>(seed: u64, key: K) u64 {
     i64 => { return integer_hash(seed, #bitcast(u64, key)) }
     isize => { return integer_hash(seed, #cast(u64, #bitcast(usize, key))) }
     _ => {
-      #assert(#typeof(K).kind == TypeKind.Enum || #typeof(K).kind == TypeKind.Pointer,
-        "map.make: keys must be integers, enums, bools, pointers or text; use map.make_with for other keys")
+      // A struct or array key hashes and compares as its bytes, so every
+      // byte must belong to a field (no padding, no floats) and none may be
+      // a pointer.
+      #assert(#typeof(K).kind == TypeKind.Enum || #typeof(K).kind == TypeKind.Pointer ||
+          ((#typeof(K).kind == TypeKind.Struct || #typeof(K).kind == TypeKind.Array) && #typeof(K).unique_bytes && !#typeof(K).has_pointers),
+        "map.make: keys must be integers, enums, bools, pointers, text, or structs and arrays of integers, enums and bools with no padding bytes; give a padded struct an explicit pad field, or pass a hash and equal to map.make_with")
+      if #typeof(K).kind == TypeKind.Struct || #typeof(K).kind == TypeKind.Array { return plain_hash(seed, key) }
       if #sizeof(K) == 8 { return integer_hash(seed, #cast(*const u64, &key).*) }
       if #sizeof(K) == 4 { return integer_hash(seed, #cast(u64, #cast(*const u32, &key).*)) }
       if #sizeof(K) == 2 { return integer_hash(seed, #cast(u64, #cast(*const u16, &key).*)) }
@@ -194,12 +204,37 @@ pub fn default_equal<K>(left: K, right: K) bool {
     []const u8, []u8 => { return bytes.equal(left, right) }
     bool, u8, u16, u32, u64, usize, i8, i16, i32, i64, isize => { return left == right }
     _ => {
+      if #typeof(K).kind == TypeKind.Struct || #typeof(K).kind == TypeKind.Array { return plain_equal(left, right) }
       if #sizeof(K) == 8 { return #cast(*const u64, &left).* == #cast(*const u64, &right).* }
       if #sizeof(K) == 4 { return #cast(*const u32, &left).* == #cast(*const u32, &right).* }
       if #sizeof(K) == 2 { return #cast(*const u16, &left).* == #cast(*const u16, &right).* }
       return #cast(*const u8, &left).* == #cast(*const u8, &right).*
     }
   }
+}
+
+// The bytes of a struct or array key, which default_hash has checked hold
+// no padding.
+fn key_bytes<K>(key: *const K) []const u8 {
+  return #slice(#cast(*const u8, key), #sizeof(K))
+}
+
+// Keys of up to eight bytes mix as one integer; longer ones go through
+// SipHash.
+fn plain_hash<K>(seed: u64, key: K) u64 {
+  data := key_bytes(&key)
+  if #sizeof(K) <= 8 {
+    word: u64 = 0
+    for byte, i in data {
+      word |= #cast(u64, byte) << #cast(u64, i * 8)
+    }
+    return integer_hash(seed, word)
+  }
+  return hash.siphash13(seed, data)
+}
+
+fn plain_equal<K>(left: K, right: K) bool {
+  return bytes.equal(key_bytes(&left), key_bytes(&right))
 }
 
 pub fn text_hash(seed: u64, key: []const u8) u64 {

@@ -852,6 +852,10 @@ pointer's pointee, an array's or slice's element, a function's result, an enum's
 a `distinct` type is made from) and an array's `length`; an absent id is 0. `TypeKind` has
 `Rawptr` and `Any` for those two types. Only types passed to `#typeof` emit name metadata. Bare
 function names are accepted.
+`has_pointers` (a value holds a pointer, slice, `any` or function at any depth), `nocopy`, and
+`unique_bytes` (two values are equal exactly when their bytes are: integers, bools, pointers,
+enums without payloads, and arrays and structs of them with no padding) fold to constants for
+`#assert`.
 Struct fields, enum variants, and function arguments expose immutable name/type-ID descriptors
 (`TypeMember`); its `value` is a field's byte offset or a variant's tag;
 recursive relationships use IDs rather than nested metadata.
