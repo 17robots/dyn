@@ -388,7 +388,8 @@ static int format_insert_order(const void *a, const void *b) {
 
 /* Indentation: two spaces per enclosing bracket, measured from the line that
    starts the statement. A line ending in a binary operator continues its
-   statement one level deeper. Leading closers return to their opener's level.
+   statement one level deeper. A bracket's contents sit one level past the
+   line that opens it. Leading closers return to their opener's level.
    Block comment interiors keep their text. Unbalanced input is left as is. */
 typedef struct {
   unsigned statement;
@@ -491,13 +492,12 @@ static char *format_reindent(const char *text, size_t length, size_t *result_len
         indent = statement = stack[depth - leading].statement;
       } else {
         indent = (depth ? stack[depth - 1].statement + 1 : 0) + (continued ? 1 : 0);
-        if (continued)
-          statement = previous_statement;
-        else if (depth && stack[depth - 1].kind != '{')
-          statement = stack[depth - 1].statement;
-        else
-          statement = indent;
+        statement = continued ? previous_statement : indent;
       }
+      /* Brackets opened on this line nest under it; closing one that was
+         open when the line began returns to that bracket's statement, so
+         `right: i64) i64 {` opens its body at the signature's level. */
+      size_t floor = depth;
       memset(out + at, ' ', 2 * (size_t)indent);
       at += 2 * (size_t)indent;
       memcpy(out + at, text + first, end - first);
@@ -558,8 +558,10 @@ static char *format_reindent(const char *text, size_t length, size_t *result_len
         else if (c == ')' || c == ']' || c == '}') {
           if (!depth || stack[depth - 1].kind != (c == ')' ? '(' : c == ']' ? '[' : '{'))
             balanced = false;
-          else
-            --depth;
+          else if (--depth < floor) {
+            floor = depth;
+            statement = stack[depth].statement;
+          }
         }
         code[code_length++] = c;
       }
