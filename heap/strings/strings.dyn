@@ -3,6 +3,7 @@ use raw_bytes "core/bytes"
 use io "core/io"
 use "core/fmt"
 use "core/slice"
+use parse "core/parse"
 
 // UTF-8 strings are immutable byte slices. Operations work on bytes unless named otherwise.
 
@@ -95,6 +96,19 @@ pub fn split(arena: *mem.Arena, source: []const u8, separator: []const u8) [][]c
   }
   values[count - 1] = source[at..]
   return values
+}
+
+// Every integer in text, in a slice from arena, as parse.integers finds
+// them: "Button A: X+94, Y-34" gives [94, -34]. Fails with TooLarge at a
+// number that does not fit an i64.
+pub fn integers(arena: *mem.Arena, text: []const u8) []i64!parse.ParseErr {
+  walk := parse.integers(text)
+  count: usize = 0
+  for parse.next_integer(&walk) {
+    count += 1
+  }
+  if walk.failed { fail walk.failure }
+  return try parse.integers_to(mem.push_array<i64>(arena, count), text)
 }
 
 // A copy of source with every needle replaced. Panics when needle is empty.

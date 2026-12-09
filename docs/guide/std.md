@@ -16,8 +16,8 @@ search for a word finds the function that does it.
 | --- | --- | --- |
 | Print & read console I/O | `std/console` | `println`, `eprintln`, `print`, `read_line`, `read_all` |
 | Format into a buffer / writer | `core/fmt` | Allocation-free formatting |
-| Byte search, trim, lines, ASCII case | `core/bytes` | Allocation-free slice ops (`lines`, `find_byte`, `trim`) |
-| Parse numbers from text | `core/parse` | `parse.value<T>` |
+| Byte search, trim, lines, ASCII case | `core/bytes` | Allocation-free slice ops (`lines`, `fields`, `find_byte`, `trim`) |
+| Parse numbers from text | `core/parse` | `parse.value<T>`; every integer in a line with `parse.integers` |
 | Allocate/split/join/build strings | `heap/strings` | Arena-backed `Builder`, `clone`, `format` |
 | Arenas & sub-arenas | `heap/mem` | `arena_alloc`, `sub_arena`, `push`, `push_bytes` |
 | Dynamic arrays, maps, sets, priority queues, pools | `heap/container/{array,map,set,pqueue,pool}` | `array.make`, `map.make`, `set.make`, `pqueue.make(less)`, `pool.make` (+ per-slot `pool.arena`) |
@@ -128,9 +128,9 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | --- | --- |
 | `heap/mem` | Arenas on OS pages, caller buffers or any block source; typed pushes, marks, reset and release |
 | `heap/mem/heap` | Opt-in allocator on an arena for objects freed one at a time: size classes, no headers, not thread-safe |
-| `core/bytes` | Byte-slice operations, search, trimming, ASCII classes and case folding, and a splitter |
+| `core/bytes` | Byte-slice operations, search, trimming, ASCII classes and case folding, and splitter, line and whitespace-field iterators |
 | `core/bytes/search` | Prepared KMP search |
-| `heap/strings` | Split, join, format, replace, ASCII case, `Builder`, and string lists in an arena; byte search, trimming and glob matching are in `core/bytes`, number parsing in `core/parse`, line scanning in `core/text/scanner` |
+| `heap/strings` | Split, join, format, replace, ASCII case, every integer in text (`integers`), `Builder`, and string lists in an arena; byte search, trimming and glob matching are in `core/bytes`, number parsing in `core/parse`, line scanning in `core/text/scanner` |
 | `core/fmt` | Formatting into a bounded caller buffer: the template specs `{}` `{x}` `{X}` `{:N}` `{:<N}` `{:>N}` `{:0N}` `{:.P}` `{:N.P}` `{:08x}` (see [Format templates](language.md#format-templates)), structs and enums through `TypeInfo`, and shortest round-trip floats |
 | `heap/unicode`, `core/unicode/utf8`, `utf16` | Case folding, normalization, and grapheme, word and line segmentation; strict UTF-8 and UTF-16 |
 | `core/text/scanner` | Line, field and delimiter scanner with line and column positions |

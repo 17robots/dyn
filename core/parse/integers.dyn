@@ -1,0 +1,102 @@
+// Every integer written in text, such as 94 and -34 in
+// "Button A: X+94, Y-34", without allocating: the integers iterator and
+// integers_to, which fills caller storage.
+
+// A walk over the integers in text: each run of decimal digits, with the
+// '-' or '+' just before it as its sign unless a digit comes before that,
+// so "x=-5" gives -5 and the range "2-4" gives 2 and 4. Other bytes are
+// skipped. A number that does not fit an i64 stops the walk with failed set
+// and failure holding TooLarge at its offset.
+pub struct Integers {
+  text: []const u8,
+  offset: usize,
+  item: i64,
+  ended: bool,
+  failed: bool,
+  failure: ParseErr,
+}
+
+// Creates an integer walk over text.
+pub fn integers(text: []const u8) Integers {
+  return Integers{ text: text }
+}
+
+// Advances to the next integer, storing it in state.item and returning true.
+// Returns false and sets state.ended after the last one, or at a number too
+// large for an i64, which also sets state.failed and state.failure.
+pub fn next_integer(state: *Integers) bool {
+  text := state.text
+  at := state.offset
+  for at < text.len && !digit_byte(text[at]) {
+    at += 1
+  }
+  if at == text.len || state.failed {
+    state.offset = text.len
+    state.ended = true
+    return false
+  }
+  start := at
+  negative := false
+  if signed_at(text, at) {
+    start = at - 1
+    negative = text[at - 1] == '-'
+  }
+  // The magnitude, up to 2^63 for a negative number.
+  limit: u64 = 0x7fffffffffffffff
+  if negative {
+    limit = 0x8000000000000000
+  }
+  magnitude: u64 = 0
+  for at < text.len && digit_byte(text[at]) {
+    digit := #cast(u64, text[at] - '0')
+    if magnitude > (limit - digit) / 10 {
+      state.offset = text.len
+      state.failed = true
+      state.failure = .TooLarge(start)
+      state.ended = true
+      return false
+    }
+    magnitude = magnitude * 10 + digit
+    at += 1
+  }
+  state.offset = at
+  if negative {
+    state.item = #bitcast(i64, #wrapping(0 - magnitude))
+  } else {
+    state.item = #cast(i64, magnitude)
+  }
+  return true
+}
+
+// Fills storage with the integers in text, as the integers walk finds them,
+// and returns the filled front of storage. Fails with TooLarge at the
+// offset of a number that does not fit an i64, or of the first number past
+// storage.len.
+pub fn integers_to(storage: []i64, text: []const u8) []i64!ParseErr {
+  walk := integers(text)
+  count: usize = 0
+  for next_integer(&walk) {
+    if count == storage.len { fail .TooLarge(sign_start(text, walk.offset)) }
+    storage[count] = walk.item
+    count += 1
+  }
+  if walk.failed { fail walk.failure }
+  return storage[..count]
+}
+
+// Where the integer whose digits end at end starts, sign included.
+fn sign_start(text: []const u8, end: usize) usize {
+  at := end
+  for at > 0 && digit_byte(text[at - 1]) {
+    at -= 1
+  }
+  if signed_at(text, at) { return at - 1 }
+  return at
+}
+
+// Whether the digits at at carry a sign: a '-' or '+' just before them with
+// no digit before that.
+fn signed_at(text: []const u8, at: usize) bool {
+  if at == 0 || (text[at - 1] != '-' && text[at - 1] != '+') { return false }
+  return at == 1 || !digit_byte(text[at - 2])
+}

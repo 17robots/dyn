@@ -156,6 +156,12 @@ servers so they pick up the new `dyn`.
   `less` function: `push`, `pop` and `peek` (both `T!QueueErr`, failing with
   `Empty`). Both own their memory with `make`, `make_in`, `make_borrowing` and
   `release`.
+- **Puzzle-line parsing:** `bytes.fields(text)` walks runs of
+  non-whitespace (`for bytes.next_field(&walk) { walk.item }`).
+  `parse.integers(text)` walks every integer in a line, signs included
+  (`"Button A: X+94, Y-34"` gives 94 and -34; the range `2-4` gives 2 and 4);
+  `parse.integers_to(storage, text)` fills caller storage and
+  `strings.integers(arena, text)` returns a slice from an arena.
 
 ### Safe defaults
 
