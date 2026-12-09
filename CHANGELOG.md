@@ -40,6 +40,9 @@ servers so they pick up the new `dyn`.
 - **`dyn test --check-memory` is quiet for clean tests:** the test, bench and
   fuzz harness no longer leaves an arena of its own behind, so only arenas
   your code makes are reported.
+- **The program arena is not reported:** the arena from `process.start()` lives
+  until the program ends, so `--check-memory` no longer lists it as never
+  released. `mem.arena_lives_for_program(arena)` marks another one the same way.
 - **`dyn fmt` indents nested argument lists:** a call split one argument per
   line inside another call's arguments keeps its own indent level.
 - **Panic traces on riscv64-none:** a zero return address ends the trace walk

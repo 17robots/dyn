@@ -153,7 +153,7 @@ fn arena_apply_hardening(arena: *Arena) {
 // a fault inside one names it and main's return reports the ones never
 // released. Sub-arenas and buffer arenas end with their storage and are not
 // listed. Nothing here runs without the flag.
-struct Tracked { arena: *Arena, label: []const u8 }
+struct Tracked { arena: *Arena, label: []const u8, whole_program: bool }
 const TrackedSlots: usize = 4096
 tracked: [4096]Tracked
 tracked_lock: atomic.SpinLock
@@ -214,6 +214,23 @@ pub fn arena_label(arena: *Arena, label: []const u8) {
     for i in 0..TrackedSlots {
       if tracked[i].arena == arena {
         tracked[i].label = label
+        break
+      }
+    }
+    atomic.unlock(&tracked_lock)
+  }
+}
+
+// Marks an arena that lives for the whole program, like the one
+// process.start() makes: the operating system takes its pages back when the
+// program ends, so --check-memory does not list it as never released. Faults
+// in its memory still name it. Without the flag it does nothing.
+pub fn arena_lives_for_program(arena: *Arena) {
+  if mapping_check_memory() && arena != nil && arena.check_thread {
+    atomic.lock(&tracked_lock)
+    for i in 0..TrackedSlots {
+      if tracked[i].arena == arena {
+        tracked[i].whole_program = true
         break
       }
     }
@@ -302,7 +319,7 @@ fn report_unreleased(buffer: *u8, capacity: u64) u64 {
   atomic.lock(&tracked_lock)
   for i in 0..TrackedSlots {
     arena := tracked[i].arena
-    if arena == nil { continue }
+    if arena == nil || tracked[i].whole_program { continue }
     found = true
     text_put(&out, "warning: ")
     text_arena(&out, tracked[i].label)

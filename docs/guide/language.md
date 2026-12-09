@@ -10,6 +10,7 @@ sorted canonically for deterministic processing. `dyn build DIR` requires `DIR/m
 containing `fn main()`, which is never `pub`. `fn main() i32` returns the process exit code; plain
 `fn main()` exits 0. `main` takes no parameters, so nothing runs before its first line; for the
 arguments and an arena that lives for the whole program, call `process.start()` yourself.
+That arena is released when the program ends, so main needs no `defer` for it.
 `dyn check` also accepts library modules.
 
 ```dyn
