@@ -91,7 +91,12 @@ static const RemovedApi removed_apis[] = {
   {"std/net/http/evented", "respond_compressed", "respond_gzip", "use evented.respond_gzip; http.respond_compressed takes the encoder and level"},
   /* One fixed-storage byte writer: fmt.Buffer */
   {"core/io", "buffer_writer_adapter", "buffer_writer", "make the buffer with fmt.buffer(storage) and pass io.buffer_writer(&buffer)"},
-  {"heap/strings", "append_grow", "append", "strings.append(arena, &b, bytes) grows in the arena"},
+  {"heap/strings", "append_grow", "push", "strings.push(&b, bytes) grows in the builder's arena"},
+  /* heap/strings: a builder holds its arena; push is the only append */
+  {"heap/strings", "append", "push", "strings.push(&b, bytes) grows in the arena the builder holds (strings.Builder{ arena: arena })"},
+  {"heap/strings", "append_byte", "push_byte", "strings.push_byte(&b, byte) grows in the arena the builder holds"},
+  {"heap/strings", "append_format", "push_format", "strings.push_format(&b, template, ...) grows in the arena the builder holds"},
+  {"heap/strings", "make_writer", "writer", "strings.writer(&b) is the io.Writer; it grows in the arena the builder holds"},
   /* std/net/http: a route table is data */
   {"std/net/http", "form_value", "form", "use http.form(request, name, destination), or http.form_or with a fallback"},
   {"std/net/http", "query_value", "query", "use http.query(request, name, destination), or http.query_or with a fallback"},
@@ -402,7 +407,7 @@ static const MovedApi moved_apis[] = {
   {"heap/strings", "ends_with", "core/bytes", "ends_with", true, NULL},
   /* core/bytes */
   {"core/bytes", "Builder", "heap/strings", "Builder", false,
-   "start from strings.Builder{} and grow it with strings.append(arena, &b, bytes)"},
+   "start from strings.Builder{ arena: arena } and grow it with strings.push(&b, bytes)"},
   /* heap/mem: growable arrays live in heap/container/array */
   {"heap/mem", "append", "heap/container/array", "push", false, "items := array.make_in<T>(arena), then array.push(&items, value)"},
   {"heap/mem", "append_many", "heap/container/array", "push_all", false, "array.push_all(&items, values)"},
@@ -426,8 +431,8 @@ static const MovedApi moved_apis[] = {
   {"std/crypto/exchange", "x25519", "core/crypto/x25519", "shared", false,
    "it returns no slice; on success the secret is destination[..32]"},
   {"std/crypto/sha512", "State", "core/crypto/sha512", "State", true, NULL},
-  {"std/crypto/sha512", "init", "core/crypto/sha512", "init", false,
-   "declare state: sha512.State (zero is an empty stream), or reset one with sha512.init(&state)"},
+  {"std/crypto/sha512", "init", "core/crypto/sha512", "make", false,
+   "state := sha512.make() (a zero sha512.State is an empty stream too)"},
   {"std/crypto/sha512", "update", "core/crypto/sha512", "update", true, NULL},
   {"std/crypto/sha512", "finish", "core/crypto/sha512", "finish", true, NULL},
   {"std/crypto/sha512", "digest", "core/crypto/sha512", "sum", true, NULL},
@@ -660,7 +665,7 @@ static const PatternApi pattern_apis[] = {
   {"core/math", "max_value", 0, "#max($T)", "write #max(T)", NULL},
   {"core/math", "min_value", 0, "#min($T)", "write #min(T)", NULL},
   {"heap/encoding/mdesk", "empty", 0, "&$Q.Nil", "the stub is &mdesk.Nil", NULL},
-  {"heap/strings", "from_buffer", 1, "$Q.Builder{ storage: $1 }", "start from strings.Builder{ storage: bytes }; strings.append(arena, &b, bytes) grows it", NULL},
+  {"heap/strings", "from_buffer", 1, "$Q.Builder{ storage: $1 }", "start from strings.Builder{ storage: bytes, arena: arena }; strings.push(&b, bytes) grows it", NULL},
   /* core/parse: one failure model, T!ParseErr */
   {"core/parse", "u64_decimal", 1, "$Q.value<u64>($1)", "use parse.value<u64>(text)", NULL},
   {"core/parse", "i64_decimal", 1, "$Q.value<i64>($1)", "use parse.value<i64>(text)", NULL},

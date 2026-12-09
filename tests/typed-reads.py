@@ -102,11 +102,7 @@ fn main() {
   check(bytes.contains("abc", "") && !bytes.contains("abc", "d"), "contains")
   parts := bytes.splitter("a,,b", ",")
   count: usize = 0
-  for {
-    _ = bytes.next_split(&parts)
-    if parts.ended {
-      break
-    }
+  for bytes.next(&parts) {
     count += 1
   }
   check(count == 3, "split pieces")

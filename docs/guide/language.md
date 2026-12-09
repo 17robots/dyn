@@ -127,7 +127,7 @@ meeting are an error naming both, as `max(a, b)` with `a: i64` and `b: u64` repo
 ``T is i64 from `a`, but this argument makes it u64``; cast one argument. A type parameter an earlier
 parameter fixes exactly, as `items: *Array<T>` does, or one written explicitly, does not widen. A
 number literal or `nil` takes the type the other arguments give, so
-`thread.spawn(arena, stack, worker, nil)` infers `C` from `worker`. When a type parameter appears
+`thread.spawn(arena, worker, nil, thread.SpawnOptions{ stack: stack })` infers `C` from `worker`. When a type parameter appears
 only in the result or the body, the call writes the arguments: `mem.push<Node>(arena)`,
 `size<u8>()`. Explicit arguments are always allowed, as in `max<i64>(1, 2)`.
 

@@ -10,10 +10,10 @@ Choose the level of control that matches your workload:
 | Tool | Best for |
 | --- | --- |
 | `thread.parallel_for` | One loop split across every core, joined before it returns |
-| `thread.scope` + `thread.scope_run` | Fan-out/fan-in work borrowing data from the current stack frame |
+| `thread.scope` + `thread.scope_spawn` | Fan-out/fan-in work borrowing data from the current stack frame |
 | `std/thread/pool` (`pool.open` / `pool.submit`) | Many small jobs sharing a fixed set of reusable worker threads |
 | `std/fiber` (Chapter 12) | Hundreds or thousands of cooperative tasks that yield or spawn children |
-| `thread.run` / `thread.spawn_with_size` | Long-lived daemon threads or custom stack buffers / exit codes |
+| `thread.spawn` | Long-lived daemon threads, or a custom stack size or buffer through `thread.SpawnOptions` |
 
 # Five rules for threads
 Most thread bugs come from two threads reaching the same memory. These rules keep that rare, and std is built so following them is the short path:
@@ -102,7 +102,7 @@ fn main() {
   scope := thread.scope(arena)
   for i in 0..4 {
     workers[i].shared = &shared
-    thread.scope_run(&scope, work, &workers[i], thread.SpawnOptions{}) catch {
+    thread.scope_spawn(&scope, work, &workers[i], thread.SpawnOptions{}) catch {
       #panic("cannot start a thread")
     }
   }
@@ -116,7 +116,7 @@ fn main() {
 ```
 
 # Walking through it
-`thread.scope_run(&scope, work, &workers[i], thread.SpawnOptions{})` starts a thread with the default stack (`thread.DefaultStackSize` = 128 KiB). Because `thread.scope_join(&scope)` waits for all four threads to finish before `main` reads `workers[i].taken`, every worker's writes are guaranteed visible when `main` sums them.
+`thread.scope_spawn(&scope, work, &workers[i], thread.SpawnOptions{})` starts a thread with the default stack (`thread.DefaultStackSize` = 128 KiB). Because `thread.scope_join(&scope)` waits for all four threads to finish before `main` reads `workers[i].taken`, every worker's writes are guaranteed visible when `main` sums them.
 
 ## Choosing an atomic memory ordering
 

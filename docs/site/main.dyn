@@ -34,9 +34,8 @@ fn make_dirs(scratch: *mem.Arena, base: []const u8, rel: []const u8) !io.IoErr {
   if dir.len == 0 || bytes.equal(dir, ".") { return }
   current := base
   parts := bytes.splitter(dir, "/")
-  for {
-    part := bytes.next_split(&parts)
-    if parts.ended { break }
+  for bytes.next(&parts) {
+    part := parts.item
     if part.len == 0 { continue }
     current = path.join(scratch, current, part)
     try fs.make_directory(current)
@@ -55,9 +54,8 @@ fn read_nav(keep: *mem.Arena, scratch: *mem.Arena, base: []const u8, nav_rel: []
   listing := try fs.read_all(keep, path.join(keep, base, nav_rel), MaxPageBytes)
   group: []const u8 = ""
   lines := bytes.splitter(listing, "\n")
-  for {
-    line := bytes.next_split(&lines)
-    if lines.ended { break }
+  for bytes.next(&lines) {
+    line := lines.item
     if bytes.trim(line).len == 0 || bytes.starts_with(line, "//") { continue }
     if line[0] != ' ' {
       group = bytes.trim(line)

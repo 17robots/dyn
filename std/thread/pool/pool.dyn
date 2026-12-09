@@ -18,6 +18,8 @@ pub struct Options {
 }
 
 // Opens a thread pool using options with defaults for any zero fields.
+// Storage comes from arena; on failure the arena is rewound and any started
+// workers are stopped. Stacks under 256 bytes fail with InvalidInput.
 pub fn open(arena: *mem.Arena, options: Options) *Pool!io.IoErr {
   workers := options.workers
   if workers == 0 { workers = 4 }
@@ -49,7 +51,7 @@ pub nocopy struct Pool {
 }
 
 
-fn worker(pool: *Pool) isize {
+fn worker(pool: *Pool) {
   sync.lock(&pool.lock)
   for true {
     for pool.count == 0 && !pool.stopping {
@@ -71,14 +73,11 @@ fn worker(pool: *Pool) isize {
     }
   }
   sync.unlock(&pool.lock)
-  return 0
 }
 
 // Starts workers threads, each with an owned stack of stack_size bytes, and a
-// queue of capacity tasks. Storage comes from arena; on failure the arena is
-// rewound and any started workers are stopped. No workers or capacity, or
-// stacks under 256 bytes, fail with InvalidInput.
-pub fn start(arena: *mem.Arena, workers: usize, capacity: usize, stack_size: usize) *Pool!io.IoErr {
+// queue of capacity tasks.
+fn start(arena: *mem.Arena, workers: usize, capacity: usize, stack_size: usize) *Pool!io.IoErr {
   if workers == 0 || capacity == 0 || stack_size < 256 { fail .InvalidInput }
   mark := mem.arena_mark(arena)
   pool := mem.push<Pool>(arena)
@@ -88,7 +87,7 @@ pub fn start(arena: *mem.Arena, workers: usize, capacity: usize, stack_size: usi
   pool.tasks = mem.push_array<Task>(arena, capacity)
   pool.workers = mem.push_array<*thread.Thread>(arena, workers)
   for i in 0..workers {
-    spawned := thread.spawn_with_size(arena, stack_size, worker, pool) catch err {
+    spawned := thread.spawn(arena, worker, pool, thread.SpawnOptions{ stack_size: stack_size }) catch err {
       stop(pool) catch {}
       mem.arena_rewind(arena, mark)
       fail err

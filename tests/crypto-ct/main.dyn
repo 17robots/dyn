@@ -252,11 +252,11 @@ fn main() {
     if name == 15 {
       _ = base64.encode_to(encoded[..], secret[..48])
     }
-    start := time.monotonic()
+    start := time.monotonic_ns()
     for r in 0..repeats {
       run(name)
     }
-    times[s] = time.monotonic() - start
+    times[s] = time.monotonic_ns() - start
   }
   for s in 0..samples {
     console.println("{} {}", classes[s], times[s])

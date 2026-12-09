@@ -16,11 +16,10 @@ struct Producer {
   count: u64,
 }
 
-fn produce(p: *Producer) isize {
+fn produce(p: *Producer) {
   for i in 0..p.count {
-    sync.send(p.out, p.first + i) catch { return 1 }
+    sync.send(p.out, p.first + i) catch { return }
   }
-  return 0
 }
 
 struct Consumer {
@@ -29,14 +28,13 @@ struct Consumer {
   received: u64,
 }
 
-fn consume(c: *Consumer) isize {
+fn consume(c: *Consumer) {
   for {
     // The only failure is Closed: the producers are done.
     value := sync.receive(c.input) catch { break }
     c.sum += value
     c.received += 1
   }
-  return 0
 }
 
 // 0 when a value arrived, else 1 Closed.
@@ -88,12 +86,12 @@ fn pipeline(arena: *mem.Arena) !io.IoErr {
   defer thread.scope_join(&scope)
   for *c in consumers {
     c.input = numbers
-    try thread.scope_spawn(&scope, 65536, consume, c)
+    try thread.scope_spawn(&scope, consume, c, thread.SpawnOptions{ stack_size: 65536 })
   }
   workers := thread.scope(arena)
   for i in 0..producers.len {
     producers[i] = Producer{ out: numbers, first: #cast(u64, i) * 1000, count: 1000 }
-    try thread.scope_spawn(&workers, 65536, produce, &producers[i])
+    try thread.scope_spawn(&workers, produce, &producers[i], thread.SpawnOptions{ stack_size: 65536 })
   }
   thread.scope_join(&workers)
   sync.close(numbers)
@@ -120,7 +118,7 @@ fn typed_pool(arena: *mem.Arena) {
   for i in 0..values.len {
     values[i] = #cast(u64, i + 1)
   }
-  workers := pool.start(arena, 3, 128, 65536) catch { #panic("pool start") }
+  workers := pool.open(arena, pool.Options{ workers: 3, capacity: 128, stack_size: 65536 }) catch { #panic("pool start") }
   check(workers != nil, "pool starts")
   for *v in values {
     check(pool.submit(workers, add_value, v), "submit")
@@ -135,7 +133,7 @@ fn bad_spawn(arena: *mem.Arena) {
   defer thread.scope_join(&scope)
   unused: Producer
   invalid := false
-  thread.scope_spawn(&scope, 16, produce, &unused) catch err {
+  thread.scope_spawn(&scope, produce, &unused, thread.SpawnOptions{ stack_size: 16 }) catch err {
     case err {
       .InvalidInput => { invalid = true }
       _ => {}

@@ -205,7 +205,7 @@ fn worker_next_task(w: *WorkerSlot) *Fiber {
   return nil
 }
 
-fn worker_entry(w: *WorkerSlot) isize {
+fn worker_entry(w: *WorkerSlot) {
   active_worker = w
   defer active_worker = nil
   pool := w.pool
@@ -264,7 +264,6 @@ fn worker_entry(w: *WorkerSlot) isize {
       }
     }
   }
-  return 0
 }
 
 // Default per-fiber stack size used by pool_open when PoolOptions.stack_size is 0.
@@ -277,8 +276,9 @@ pub struct PoolOptions {
   stack_size: usize,
 }
 
-// Starts a work-stealing fiber pool using options with defaults for any zero
-// fields. Use pool_start when you want explicit positional control.
+// Starts a multi-threaded work-stealing fiber pool, with defaults for any
+// zero fields. Workers are clamped to 1..POOL_MAX_WORKERS. arena holds the
+// WorkPool and Fiber headers and must stay alive until pool_shutdown returns.
 pub fn pool_open(arena: *mem.Arena, options: PoolOptions) *WorkPool!FiberErr {
   workers := options.workers
   if workers == 0 { workers = 4 }
@@ -287,10 +287,7 @@ pub fn pool_open(arena: *mem.Arena, options: PoolOptions) *WorkPool!FiberErr {
   return try pool_start(arena, workers, stack_size)
 }
 
-// Starts a multi-threaded work-stealing fiber pool with `worker_count` OS threads
-// (clamped to 1..POOL_MAX_WORKERS). `arena` holds the WorkPool and Fiber headers
-// and must stay alive until `pool_shutdown` returns.
-pub fn pool_start(arena: *mem.Arena, worker_count: usize, stack_size: usize) *WorkPool!FiberErr {
+fn pool_start(arena: *mem.Arena, worker_count: usize, stack_size: usize) *WorkPool!FiberErr {
   if stack_size < 4096 || stack_size > #max(usize) - StackGuard - 65536 { fail .InvalidInput }
   nw := worker_count
   if nw == 0 { nw = 1 }
@@ -310,7 +307,7 @@ pub fn pool_start(arena: *mem.Arena, worker_count: usize, stack_size: usize) *Wo
     w.pool = pool
     w.id = i
     w.rng = #wrapping(#cast(u64, i + 1) * 0x9e3779b97f4a7c15)
-    t := thread.spawn_with_size<WorkerSlot>(arena, 262144, worker_entry, w) catch {
+    t := thread.spawn(arena, worker_entry, w, thread.SpawnOptions{ stack_size: 262144 }) catch {
       atomic.store_u32(&pool.stopping, 1, atomic.Release)
       sync.lock(&pool.global_mu)
       sync.condition_broadcast(&pool.wake_cond)

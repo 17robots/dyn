@@ -33,7 +33,7 @@ documentation site, the Book and the guides, is built by
 | --- | --- | --- |
 | [11 Threads, thread pools and atomics](chapters/11-threads.txt) | [09-primes](../../examples/09-primes) | explicit `*Context`, `thread.scope`, `std/thread/pool`, `core/sync/atomic` orderings |
 | [12 Work-stealing fibers and thread-locals](chapters/12-fibers.txt) | `std/fiber` | OS threads vs fibers, `fiber.WorkPool`, `pool_yield`, `thread_local` |
-| [13 Networking, TLS and web services](chapters/13-web.txt) | `std/net/http` | `evented.listen`, `listen_with`, request arenas, pure-Dyn `tls13`, `std/db` & `vendor/sqlite` |
+| [13 Networking, TLS and web services](chapters/13-web.txt) | `std/net/http` | `evented.listen`, `http.get` routes, request arenas, pure-Dyn `tls13`, `std/db` & `vendor/sqlite` |
 
 ## Part IV — Systems & Low-Level
 

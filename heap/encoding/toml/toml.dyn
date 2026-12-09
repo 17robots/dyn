@@ -127,12 +127,12 @@ fn quoted(parser: *Parser, key: bool) []const u8 {
           return output.storage[..output.length]
         }
         for i in 3..count {
-          strings.append_byte(parser.arena, &output, quote)
+          strings.push_byte(&output, quote)
         }
         return output.storage[..output.length]
       }
       for i in 0..count {
-        strings.append_byte(parser.arena, &output, quote)
+        strings.push_byte(&output, quote)
       }
       continue
     }
@@ -141,7 +141,7 @@ fn quoted(parser: *Parser, key: bool) []const u8 {
         parser.failed = true
         return output.storage[..output.length]
       }
-      strings.append_byte(parser.arena, &output, 10)
+      strings.push_byte(&output, 10)
       continue
     }
     if (c < 32 && c != 9) || c == 127 {
@@ -206,14 +206,14 @@ fn quoted(parser: *Parser, key: bool) []const u8 {
           parser.failed = true
           return output.storage[..output.length]
         }
-        strings.append(parser.arena, &output, encoded[..width])
+        strings.push(&output, encoded[..width])
         continue
       } else if c != 34 && c != 92 {
         parser.failed = true
         return output.storage[..output.length]
       }
     }
-    strings.append_byte(parser.arena, &output, c)
+    strings.push_byte(&output, c)
   }
   parser.failed = true
   return output.storage[..output.length]
@@ -604,21 +604,21 @@ pub fn parse(arena: *mem.Arena, source: []const u8) *const Value!parse.ParseErr 
   return root
 }
 fn emit_string(output: *strings.Builder, text: []const u8) {
-  strings.append_byte(output.arena, output, 34)
+  strings.push_byte(output, 34)
   hexes := "0123456789abcdef"
   for c in text {
     if c == 34 || c == 92 {
-      strings.append_byte(output.arena, output, 92)
-      strings.append_byte(output.arena, output, c)
+      strings.push_byte(output, 92)
+      strings.push_byte(output, c)
     } else if c < 32 || c == 127 {
-      strings.append(output.arena, output, "\\u00")
-      strings.append_byte(output.arena, output, hexes[c >> 4])
-      strings.append_byte(output.arena, output, hexes[c & 15])
+      strings.push(output, "\\u00")
+      strings.push_byte(output, hexes[c >> 4])
+      strings.push_byte(output, hexes[c & 15])
     } else {
-      strings.append_byte(output.arena, output, c)
+      strings.push_byte(output, c)
     }
   }
-  strings.append_byte(output.arena, output, 34)
+  strings.push_byte(output, 34)
 }
 fn valid_children(current: *const Value) bool {
   slow := current.first
@@ -655,29 +655,29 @@ fn emit(output: *strings.Builder, current: *const Value, depth: usize) bool {
       opening = 123
       closing = 125
     }
-    strings.append_byte(output.arena, output, opening)
+    strings.push_byte(output, opening)
     child := current.first
     for child != nil {
       if current.kind == .Table {
         emit_string(output, child.key)
-        strings.append(output.arena, output, " = ")
+        strings.push(output, " = ")
       }
       if !emit(output, child, depth + 1) { return false }
       child = child.next
       if child != nil {
-        strings.append(output.arena, output, ", ")
+        strings.push(output, ", ")
       }
     }
-    strings.append_byte(output.arena, output, closing)
+    strings.push_byte(output, closing)
   } else if current.kind == .Bool {
     if current.boolean {
-      strings.append(output.arena, output, "true")
+      strings.push(output, "true")
     } else {
-      strings.append(output.arena, output, "false")
+      strings.push(output, "false")
     }
   } else {
     if current.kind == .Missing || scalar_kind(current.text) != current.kind { return false }
-    strings.append(output.arena, output, current.text)
+    strings.push(output, current.text)
   }
   return true
 }
@@ -696,12 +696,12 @@ pub fn encode(arena: *mem.Arena, root: *const Value) []u8!io.IoErr {
       fail .InvalidInput
     }
     emit_string(&output, child.key)
-    strings.append(arena, &output, " = ")
+    strings.push(&output, " = ")
     if !emit(&output, child, 0) {
       mem.arena_rewind(arena, mark)
       fail .InvalidInput
     }
-    strings.append_byte(arena, &output, 10)
+    strings.push_byte(&output, 10)
     child = child.next
   }
   return output.storage[..output.length]

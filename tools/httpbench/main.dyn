@@ -85,16 +85,16 @@ fn too_large(storage: []u8, used: usize) bool {
   return head.header_length + head.content_length > storage.len
 }
 
-fn client_main(client: *Client) isize {
+fn client_main(client: *Client) {
   storage: [ReceiveSize]u8
   connection := net.connect_tcp_ipv4(&client.shared.address) catch {
     client.errors += 1
-    return 0
+    return
   }
   socket.no_delay(connection.descriptor, true) catch {
     net.connection_close(&connection)
     client.errors += 1
-    return 0
+    return
   }
   for atomic.load_u32(&client.shared.stopping, atomic.SeqCst) == 0 {
     started := now_micros()
@@ -106,7 +106,6 @@ fn client_main(client: *Client) isize {
     client.requests += 1
   }
   net.connection_close(&connection)
-  return 0
 }
 
 // Zero for a missing or malformed number; callers reject zero.
@@ -174,7 +173,7 @@ fn main() i32 {
   started: usize = 0
   for i in 0..count {
     clients[i].shared = shared
-    clients[i].thread = thread.spawn_with_size(arena, ReceiveSize + 128 * 1024, client_main, &clients[i]) catch {
+    clients[i].thread = thread.spawn(arena, client_main, &clients[i], thread.SpawnOptions{ stack_size: ReceiveSize + 128 * 1024 }) catch {
       console.eprintln("httpbench: cannot start client threads")
       atomic.store_u32(&shared.stopping, 1, atomic.SeqCst)
       break

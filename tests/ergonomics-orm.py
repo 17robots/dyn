@@ -336,11 +336,11 @@ fn main() {
   strings.push_format(&b, " FROM {} LIMIT {}", "posts", 20)
   check(bytes.equal(strings.bytes(&b), "SELECT * FROM posts LIMIT 20"), "push/push_byte/push_format")
 
-  // Backwards compatibility: zero-init Builder{} + append still works and binds arena
-  b2: strings.Builder
-  strings.append(arena, &b2, "hi")
+  // A literal builder names its arena
+  b2 := strings.Builder{ arena: arena }
+  strings.push(&b2, "hi")
   strings.push_byte(&b2, '!')
-  check(bytes.equal(strings.bytes(&b2), "hi!"), "append then push_byte")
+  check(bytes.equal(strings.bytes(&b2), "hi!"), "literal builder push")
 
   console.println("BUILDER_OK")
 }

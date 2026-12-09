@@ -10,7 +10,7 @@ r"""Comprehensive regression suite for the language audit improvements:
   {X}/{:08x}/{:04}/{:.2}, array.make/insert/remove/swap_remove/truncate/reserve,
   map.make/contains/get_or/clear/reserve, mem.push_value, bytes.cut/ascii_upper_in_place,
   strings.ascii_lower/ascii_upper/concat/format_*, builder.append_byte/append_format/writer,
-  slice.find_last, sort.is_sorted/lower_bound/search_by, fs.exists/make_directory_all,
+  slice.find_last, sort.is_sorted/lower_bound/partition_point, fs.exists/make_directory_all,
   time.Day/since/RFC3339 parse_iso8601)
 - CLI/tooling/diagnostics (dyn help <cmd>, dyn docs --search, dyn fmt --diff & *_test.dyn,
   dyn fix --dry-run on single file, dyn test --filter non-zero on miss, diagnostic hints).
@@ -198,17 +198,16 @@ fn main() {
   check(bytes.glob_match("*.dyn", "main.dyn") && !bytes.glob_match("*.dyn", "main.c"), "bytes.glob_match")
   check(bytes.ascii_is_hex_digit('f') && bytes.ascii_is_alnum('9') && bytes.ascii_is_lower('a') && bytes.ascii_is_upper('Z'), "bytes ascii")
 
-  b: builder.Builder
-  builder.append_byte(arena, &b, '[')
-  builder.append_format(arena, &b, "{:04} {:08X} {:.2}", 7, #cast(u32, 0xbeef), 1.5)
-  bw := builder.make_writer(arena, &b)
-  io.print_to(builder.writer(&bw), " {:8}]", "ok") catch { #panic("bw") }
+  b := builder.Builder{ arena: arena }
+  builder.push_byte(&b, '[')
+  builder.push_format(&b, "{:04} {:08X} {:.2}", 7, #cast(u32, 0xbeef), 1.5)
+  io.print_to(builder.writer(&b), " {:8}]", "ok") catch { #panic("bw") }
   check(bytes.equal(builder.bytes(&b), "[0007 0000BEEF 1.50 ok      ]"), "builder + format specifiers")
 
   nums: [5]i32 = [1, 3, 5, 5, 9]
   check((slice.find_last(nums[..], 5) catch 99) == 3, "slice.find_last")
   check((slice.find(nums[..], 99) catch 42) == 42, "slice.find miss")
-  check(sort.is_sorted(nums[..]) && (sort.search(nums[..], 5) catch 99) == 2 && (sort.search(nums[..], 4) catch 99) == 99 && sort.lower_bound(nums[..], 5) == 2 && sort.search_by(nums[..], ge_five) == 2, "sort helpers")
+  check(sort.is_sorted(nums[..]) && (sort.search(nums[..], 5) catch 99) == 2 && (sort.search(nums[..], 4) catch 99) == 99 && sort.lower_bound(nums[..], 5) == 2 && sort.partition_point(nums[..], ge_five) == 2, "sort helpers")
 
   // Zen improvements: str alias, flat != enum guard, unified strings.Builder,
   // uniform container len/capacity/is_empty/pop/walk/next, and bytes.next.
@@ -216,7 +215,7 @@ fn main() {
   joined := strings.join(arena, parts[..], " ")
   check(bytes.equal(joined, "hello zen"), "str alias + strings.join const slice")
   sb := strings.make_builder(arena, 16)
-  strings.append(arena, &sb, "ok")
+  strings.push(&sb, "ok")
   check(strings.len(&sb) == 2 && !strings.is_empty(&sb) && bytes.equal(strings.bytes(&sb), "ok"), "strings.make_builder")
   sp := bytes.splitter("a,b,c", ",")
   sp_count: usize = 0

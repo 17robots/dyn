@@ -14,7 +14,7 @@ struct Shared {
   mutex: sync.Mutex, condition: sync.Condition, gate: sync.Semaphore,
   once: sync.Once, arrived: u32, completed: u32, total: u64, value: u64
 }
-fn worker(shared: *Shared) isize {
+fn worker(shared: *Shared) {
   sync.lock(&shared.mutex)
   shared.arrived += 1
   sync.condition_broadcast(&shared.condition)
@@ -34,7 +34,6 @@ fn worker(shared: *Shared) isize {
   shared.completed += 1
   sync.condition_signal(&shared.condition)
   sync.unlock(&shared.mutex)
-  return 0
 }
 fn main() {
   arena := mem.arena_alloc(0)
@@ -45,7 +44,7 @@ fn main() {
   sync.unlock(&shared.mutex)
   threads: [4]*thread.Thread
   for i in 0..4 {
-    threads[i]=thread.spawn_with_size(arena,131072,worker,&shared) catch { #panic("unexpected failure") }
+    threads[i]=thread.spawn(arena, worker, &shared, thread.SpawnOptions{ stack_size: 131072 }) catch { #panic("unexpected failure") }
   }
   sync.lock(&shared.mutex)
   for shared.arrived != 4 { sync.condition_wait(&shared.condition, &shared.mutex) }

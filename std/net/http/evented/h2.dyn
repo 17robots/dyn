@@ -1529,7 +1529,7 @@ fn send_data(worker: *Worker, connection: *Connection, stream_index: usize, data
 // keeping the rest for later. Waits up to write_timeout.
 fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bool {
   h2 := connection.h2
-  started := clock.monotonic()
+  started := clock.monotonic_ns()
   // Updates may already be buffered behind the frame being answered.
   if !control_scan(worker, connection) { return false }
   for {
@@ -1537,7 +1537,7 @@ fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bo
     stream := &h2.streams[stream_index]
     if stream.reset || stream.phase == .Free { return true }
     if stream.send_window > 0 && h2.send_window > 0 { return true }
-    if clock.monotonic() - started > connection.write_timeout || connection.used == connection.input.len {
+    if clock.monotonic_ns() - started > connection.write_timeout || connection.used == connection.input.len {
       return false
     }
     received := connection_read(connection, connection.input[connection.used..]) catch { return false }
@@ -1552,7 +1552,7 @@ fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bo
     }
     if received.status != .Ok || received.count == 0 { return false }
     connection.used += received.count
-    connection.last_active = clock.monotonic()
+    connection.last_active = clock.monotonic_ns()
     if !control_scan(worker, connection) { return false }
   }
   return false

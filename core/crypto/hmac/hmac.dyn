@@ -25,12 +25,12 @@ fn prepare(state: *Sha256Key, key: []const u8) {
   for i in 0..64 {
     pad[i] = key_block[i] ^ 0x36
   }
-  sha.init(&state.inner)
+  state.inner = sha.make()
   sha.update(&state.inner, pad[..])
   for i in 0..64 {
     pad[i] = key_block[i] ^ 0x5c
   }
-  sha.init(&state.outer)
+  state.outer = sha.make()
   sha.update(&state.outer, pad[..])
 }
 

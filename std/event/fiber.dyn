@@ -119,7 +119,7 @@ pub fn wait_io(descriptor: isize, events: u32, timeout_ns: i64) u32!io.IoErr {
   task.ready_events = 0
   if timeout_ns >= 0 {
     task.has_deadline = true
-    task.deadline_ns = clock.monotonic() + timeout_ns
+    task.deadline_ns = clock.monotonic_ns() + timeout_ns
   } else {
     task.has_deadline = false
     task.deadline_ns = 0
@@ -144,7 +144,7 @@ pub fn sleep_ns(duration_ns: i64) {
   task.state = .Sleeping
   task.descriptor = -1
   task.has_deadline = true
-  task.deadline_ns = clock.monotonic() + duration_ns
+  task.deadline_ns = clock.monotonic_ns() + duration_ns
   fiber.yield_now()
 }
 
@@ -188,7 +188,7 @@ pub fn scheduler_run(sched: *Scheduler, scratch: *mem.Arena) !io.IoErr {
     if sched.live_count == 0 { break }
 
     // 2. Wake any expired timers/IO deadlines and find the earliest remaining deadline.
-    now := clock.monotonic()
+    now := clock.monotonic_ns()
     has_next := false
     next_deadline: i64 = 0
     has_io := false

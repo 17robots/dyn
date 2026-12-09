@@ -44,7 +44,7 @@ search for a word finds the function that does it.
 - **Borrowing is the default.** Returned slices borrow the input, the caller's
   buffer or the arena, as each function's comment says. Reader-backed scanners
   return views that last until the next call.
-- **Zero is initialization.** A zeroed data struct is a valid empty value: `Builder{}`,
+- **Zero is initialization.** A zeroed data struct is a valid empty value:
   `process.Options{}` (inherit every stream), and scanners given only their
   `source`. Arena handles are pointers to backing headers and require
   `arena_alloc` or `arena_from_buffer`; a nil arena handle does not allocate.
@@ -418,7 +418,7 @@ thread contexts can live on the caller's stack.
 ```dyn
 scope := thread.scope(arena)
 defer thread.scope_join(&scope)
-try thread.scope_spawn(&scope, 65536, work, &job)
+try thread.scope_spawn(&scope, work, &job, thread.SpawnOptions{ stack_size: 65536 })
 ```
 
 `sync.channel<T>(arena, capacity)` makes a bounded queue whose storage all

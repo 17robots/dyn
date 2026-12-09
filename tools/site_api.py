@@ -81,8 +81,7 @@ fn check_sig(pubkey: []const u8, sha384_digest: []const u8, raw_rs: []const u8) 
 use "core/crypto/sha512"
 
 fn sha384_digest(message: []const u8, out: []u8) {
-  state: sha512.State
-  rsa.sha384_init(&state)
+  state := rsa.make_sha384()
   sha512.update(&state, message)
   rsa.sha384_finish(&state, out)
 }''',

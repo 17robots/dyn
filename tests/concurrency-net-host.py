@@ -15,7 +15,7 @@ use mem "heap/mem"
 use "core/bytes"
 use atomic "core/sync/atomic"
 struct Context { listener: net.Listener, ready: atomic.AtomicU32, count: atomic.AtomicU64 }
-fn worker(shared: *Context) isize {
+fn worker(shared: *Context) {
   for atomic.load_u32(&shared.ready, atomic.SeqCst) == 0 { thread.yield_now() }
   connection := net.listener_accept(&shared.listener) catch { #panic("net.listener_accept") }
   defer { net.connection_close(&connection) }
@@ -29,7 +29,6 @@ fn worker(shared: *Context) isize {
   if !bytes.equal(buffer[..], "ping") { #panic("request") }
   _ = net.connection_write(&connection, "pong") catch { #panic("net.connection_write") }
   for i in 0..10000 { _ = atomic.fetch_add_u64(&shared.count, 1, atomic.SeqCst) }
-  return 0
 }
 fn receive_would_block(udp: isize, buffer: []u8, address: []u8, length: *u32) bool {
   _ = socket.receive_from(udp, buffer, 0, address, length) catch err { return socket.would_block(err) }
@@ -37,7 +36,7 @@ fn receive_would_block(udp: isize, buffer: []u8, address: []u8, length: *u32) bo
 }
 // Whether a spawn with too small a stack fails with InvalidInput.
 fn short_stack_rejected(arena: *mem.Arena, stack: []u8) bool {
-  _ = thread.spawn(arena, stack, worker, nil) catch err {
+  _ = thread.spawn(arena, worker, nil, thread.SpawnOptions{ stack: stack }) catch err {
     case err {
       .InvalidInput => { return true }
       _ => { return false }
@@ -53,7 +52,7 @@ fn main() {
   if thread.id(&idle) != 0 { #panic("empty join") }
   stack: [131072]u8
   mark:=mem.arena_mark(arena)
-  if !short_stack_rejected(arena, stack[..0]) || mem.arena_mark(arena)!=mark { #panic("short stack") }
+  if !short_stack_rejected(arena, stack[..1]) || mem.arena_mark(arena)!=mark { #panic("short stack") }
   address := socket.ipv4(127, 0, 0, 1, 0)
   shared := Context{ listener: net.listen_tcp_ipv4(&address, 4) catch { #panic("listen") } }
   defer { net.listener_close(&shared.listener) }
@@ -62,7 +61,7 @@ fn main() {
   if local.length != 16 { #panic("local address") }
   port := (#cast(u16, local.bytes[2]) << 8) | #cast(u16, local.bytes[3])
   if port == 0 { #panic("ephemeral port") }
-  active:=thread.spawn(arena, stack[..], worker, &shared) catch { #panic("unexpected failure") }
+  active:=thread.spawn(arena, worker, &shared, thread.SpawnOptions{ stack: stack[..] }) catch { #panic("unexpected failure") }
   if active==nil || thread.id(active)==0 { #panic("active ownership") }
   atomic.store_u32(&shared.ready, 1, atomic.SeqCst)
   address = socket.ipv4(127, 0, 0, 1, port)

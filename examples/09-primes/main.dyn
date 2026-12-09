@@ -90,7 +90,7 @@ fn main() i32 {
   scope := thread.scope(program.arena)
   for i in 0..count {
     workers[i].shared = &shared
-    thread.scope_run(&scope, work, &workers[i], thread.SpawnOptions{}) catch {
+    thread.scope_spawn(&scope, work, &workers[i], thread.SpawnOptions{}) catch {
       #panic("cannot start a worker thread")
     }
   }

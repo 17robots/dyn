@@ -156,15 +156,13 @@ fn hmac_sha384(out: []u8, key: []const u8, msg: []const u8) {
     ipad[i] = kblock[i] ^ 0x36
     opad[i] = kblock[i] ^ 0x5c
   }
-  inner: sha512.State
-  sha512.sha384_init(&inner)
+  inner := sha512.make_384()
   sha512.update(&inner, ipad[..])
   sha512.update(&inner, msg)
   inner_sum: [48]u8
   _ = sha512.sha384_finish(&inner, inner_sum[..])
 
-  outer: sha512.State
-  sha512.sha384_init(&outer)
+  outer := sha512.make_384()
   sha512.update(&outer, opad[..])
   sha512.update(&outer, inner_sum[..])
   _ = sha512.sha384_finish(&outer, out[..48])
@@ -210,8 +208,8 @@ struct Transcript {
 }
 
 fn transcript_init(t: *Transcript) {
-  sha.init(&t.h256)
-  sha512.sha384_init(&t.h384)
+  t.h256 = sha.make()
+  t.h384 = sha512.make_384()
   t.cipher = 0
 }
 

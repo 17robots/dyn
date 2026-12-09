@@ -78,15 +78,15 @@ fn test_sort_by_ctx() {
     #panic("sort_by_ctx not sorted")
   }
 
-  // Test search_by_ctx on ascending x.
+  // Test partition_point_ctx on ascending x.
   asc: [4]Item = [
     Item{ id: 1, x: 2 },
     Item{ id: 2, x: 5 },
     Item{ id: 3, x: 10 },
     Item{ id: 4, x: 20 },
   ]
-  idx := sort.search_by_ctx(asc[..], item_at_least, &origin)
-  if idx != 2 { #panic("search_by_ctx wrong index") }
+  idx := sort.partition_point_ctx(asc[..], item_at_least, &origin)
+  if idx != 2 { #panic("partition_point_ctx wrong index") }
 }
 
 fn test_slice_by() {

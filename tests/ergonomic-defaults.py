@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Exercise progressive-disclosure defaults: stateless HTTP routing/listen,
-socket.parse_ipv4, fs.IoErr, thread.run/scope_run, thread/pool.open, and
+"""Exercise progressive-disclosure defaults: HTTP routing/listen,
+socket.parse_ipv4, fs.IoErr, thread.spawn/scope_spawn, thread/pool.open, and
 fiber.pool_open."""
 import os
 from pathlib import Path
@@ -24,12 +24,16 @@ use "std/net/socket"
 use "std/thread"
 use tpool "std/thread/pool"
 
-fn hello(res: *http.Response, req: *const http.Request) !http.IoErr {
+struct App {}
+
+fn hello(res: *http.Response, req: *const http.Request, app: *App) !http.IoErr {
   _ = req
+  _ = app
   try http.text(res, 200, "hello")
 }
 
-fn greet(res: *http.Response, req: *const http.Request) !http.IoErr {
+fn greet(res: *http.Response, req: *const http.Request, app: *App) !http.IoErr {
+  _ = app
   name := try http.param(req, "name")
   try http.text(res, 200, name)
 }
@@ -68,25 +72,26 @@ fn test_parse_ipv4() {
   }
 }
 
-fn test_stateless_http() {
+fn test_http_routes() {
+  app := App{}
   routes := [
-    http.handle_get("/", hello),
-    http.handle_get("/hi/:name", greet),
+    http.get("/", hello),
+    http.get("/hi/:name", greet),
   ]
-  table := http.plain_router(routes[..])
-  if table.failed { #panic("valid plain_router failed") }
+  table := http.router(routes[..], &app)
+  if table.failed { #panic("valid router failed") }
 
-  bad_routes := [http.handle_get("no-slash", hello)]
-  bad_table := http.plain_router(bad_routes[..])
-  if !bad_table.failed { #panic("bad plain_router accepted") }
+  bad_routes := [http.get("no-slash", hello)]
+  bad_table := http.router(bad_routes[..], &app)
+  if !bad_table.failed { #panic("bad router accepted") }
 
   // listen refuses bad address or bad routes before binding.
   bad_addr_ok := true
-  evented.listen("not-an-address", routes[..], evented.ListenOptions{}) catch { bad_addr_ok = false }
+  evented.listen("not-an-address", routes[..], &app, evented.ListenOptions{}) catch { bad_addr_ok = false }
   if bad_addr_ok { #panic("listen accepted bad address") }
 
   bad_route_ok := true
-  evented.listen("127.0.0.1:0", bad_routes[..], evented.ListenOptions{}) catch { bad_route_ok = false }
+  evented.listen("127.0.0.1:0", bad_routes[..], &app, evented.ListenOptions{}) catch { bad_route_ok = false }
   if bad_route_ok { #panic("listen accepted bad route") }
 
   // Dispatch directly in memory via http.server / io.Reader + io.Writer.
@@ -97,10 +102,10 @@ fn test_stateless_http() {
   storage: [1024]u8
   srv := http.server(io.cursor_reader(&in_cursor), io.buffer_writer(&out_cursor), storage[..])
   rec := http.receive(&srv) catch { #panic("receive failed") }
-  http.dispatch_plain(&table, &rec.response, &rec.request) catch { #panic("dispatch_plain failed") }
+  http.dispatch(&table, &rec.response, &rec.request) catch { #panic("dispatch failed") }
   written := fmt.bytes(&out_cursor)
   if !bytes.contains(written, "200 OK") || !bytes.contains(written, "dyn") {
-    #panic("unexpected stateless dispatch output")
+    #panic("unexpected dispatch output")
   }
 }
 
@@ -116,14 +121,14 @@ fn test_thread_and_pools() {
 
   // thread.run + join
   c := Counter{}
-  t := thread.run(arena, bump, &c, thread.SpawnOptions{}) catch { #panic("thread.run") }
+  t := thread.spawn(arena, bump, &c, thread.SpawnOptions{}) catch { #panic("thread.run") }
   thread.join(t) catch { #panic("thread.join") }
 
   // thread.scope_run
   scope := thread.scope(arena)
   for i in 0..4 {
     _ = i
-    thread.scope_run(&scope, bump, &c, thread.SpawnOptions{}) catch { #panic("scope_run") }
+    thread.scope_spawn(&scope, bump, &c, thread.SpawnOptions{}) catch { #panic("scope_run") }
   }
   thread.scope_join(&scope)
 
@@ -158,4 +163,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-ergonomics-') as tmp:
     res = subprocess.run([DYN, 'test', str(mod)], capture_output=True, text=True, env=ENV, timeout=120)
     assert res.returncode == 0, res.stdout + res.stderr
     assert '4 passed; 0 failed' in res.stdout, res.stdout
-print('PASS ergonomic defaults: parse_ipv4, stateless HTTP/listen, fs.IoErr, thread.run/scope_run, pool.open, fiber.pool_open')
+print('PASS ergonomic defaults: parse_ipv4, HTTP routes/listen, fs.IoErr, thread.spawn/scope_spawn, pool.open, fiber.pool_open')

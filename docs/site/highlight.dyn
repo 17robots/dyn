@@ -117,9 +117,8 @@ fn load_lexicon(arena: *mem.Arena, root: []const u8) Lexicon!io.IoErr {
 
   builtins := array.make_in<[]const u8>(arena)
   lines := bytes.splitter(table, "\n")
-  for {
-    line := bytes.next_split(&lines)
-    if lines.ended { break }
+  for bytes.next(&lines) {
+    line := lines.item
     if bytes.starts_with(line, "  {\"#") {
       name := line[4..]
       array.push(&builtins, name[..(bytes.find_byte(name, '"') catch name.len)])

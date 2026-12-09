@@ -314,7 +314,7 @@ fn main() {{
   anchors := tls13.load_pem_roots(arena, pem) catch {{ #panic("parse pem") }}
 
   // 1. Postgres Pool + SSLRequest->TLS13 + SCRAM-SHA-256 + binary query + pool reuse
-  pool := pg.pool_init(pg.PoolConfig{{
+  pool := pg.pool_open(pg.PoolConfig{{
     addr: socket.ipv4(127, 0, 0, 1, {pg_port}),
     user: "dynuser",
     database: "dyndb",
@@ -340,7 +340,7 @@ fn main() {{
   rc := redis.connect_tls(arena, &raddr, tls13.ClientConfig{{ hostname: "localhost", anchors: anchors }}) catch {{ #panic("redis connect_tls") }}
   defer redis.close_tls(rc)
 
-  pipe := redis.pipeline_init(arena)
+  pipe := redis.pipeline_make_in(arena)
   c1: [1][]const u8 = ["PING"]
   c2: [3][]const u8 = ["SET", "k", "hello"]
   c3: [2][]const u8 = ["GET", "k"]

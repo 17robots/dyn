@@ -40,9 +40,31 @@ fn trampoline(context: rawptr) rawptr {
 // and context must stay alive and unmoved until join succeeds. Arena
 // exhaustion panics; a native failure restores the arena mark.
 // Starts entry(context) on a POSIX thread; context stays alive until join.
-// A stack under 16 KiB or a nil entry fails with InvalidInput.
-pub fn spawn<C>(arena: *mem.Arena, stack_size: usize, entry: fn(*C) isize, context: *C) *Thread!io.IoErr {
-  return try spawn_untyped(arena, stack_size, #cast(fn(rawptr) isize, entry), context)
+// The system owns the stack: options.stack_size bytes, or
+// threading.DefaultStackSize when 0; a borrowed options.stack is not
+// supported. A stack under 16 KiB or a nil entry fails with InvalidInput.
+pub fn spawn<C>(arena: *mem.Arena, entry: fn(*C), context: *C, options: threading.SpawnOptions) *Thread!io.IoErr {
+  if entry == nil || options.stack.len != 0 { fail .InvalidInput }
+  mark := mem.arena_mark(arena)
+  box := mem.push<VoidEntry>(arena)
+  box.run = #cast(fn(rawptr), entry)
+  box.data = context
+  size := options.stack_size
+  if size == 0 { size = threading.DefaultStackSize }
+  return spawn_untyped(arena, size, #cast(fn(rawptr) isize, run_void_entry), box) catch err {
+    mem.arena_rewind(arena, mark)
+    fail err
+  }
+}
+
+struct VoidEntry {
+  run: fn(rawptr),
+  data: rawptr,
+}
+
+fn run_void_entry(entry: *VoidEntry) isize {
+  entry.run(entry.data)
+  return 0
 }
 
 fn spawn_untyped(arena: *mem.Arena, stack_size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr {

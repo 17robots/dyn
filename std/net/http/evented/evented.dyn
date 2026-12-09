@@ -1139,7 +1139,7 @@ fn on_readable(worker: *Worker, index: usize) {
       return
     }
     connection.used += received.count
-    connection.last_active = clock.monotonic()
+    connection.last_active = clock.monotonic_ns()
     if !serve_buffered(worker, index) {
       close_connection(worker, index)
       return
@@ -1163,7 +1163,7 @@ fn on_writable(worker: *Worker, index: usize) {
     }
     return
   }
-  connection.last_active = clock.monotonic()
+  connection.last_active = clock.monotonic_ns()
   connection.writing = false
   if !set_interest(worker, index, event.Readable) {
     close_connection(worker, index)
@@ -1202,7 +1202,7 @@ fn on_handshake(worker: *Worker, index: usize) {
     return
   }
   connection.handshaking = false
-  connection.last_active = clock.monotonic()
+  connection.last_active = clock.monotonic_ns()
   if has_http2(worker.config) && connection.transport.protocol != nil &&
     bytes.equal(connection.transport.protocol(connection.session), "h2") {
     connection.fresh = false
@@ -1256,7 +1256,7 @@ fn other_has_room(worker: *const Worker) bool {
 // Starts serving a placed connection: reads, or a TLS handshake first.
 fn begin(worker: *Worker, index: usize) {
   connection := &worker.connections[index]
-  connection.last_active = clock.monotonic()
+  connection.last_active = clock.monotonic_ns()
   connection.fresh = true
   if !set_interest(worker, index, event.Readable) {
     close_connection(worker, index)
@@ -1312,7 +1312,7 @@ fn on_accept(worker: *Worker) {
     socket.no_delay(descriptor, true) catch {}
     worker.accepted += 1
     // Only now, with a client waiting, make room for it.
-    regular := worker.serving < worker.config.connections_per_worker || evict_idle(worker, clock.monotonic())
+    regular := worker.serving < worker.config.connections_per_worker || evict_idle(worker, clock.monotonic_ns())
     if !regular {
       atomic.store_u32(&worker.full, 1, atomic.SeqCst)
     }
@@ -1328,7 +1328,7 @@ fn on_accept(worker: *Worker) {
     connection.descriptor = descriptor
     connection.active = true
     connection.remote = remote
-    connection.last_active = clock.monotonic()
+    connection.last_active = clock.monotonic_ns()
     connection.write_timeout = worker.config.write_timeout
     connection.interest = 0
     if regular {
@@ -1376,10 +1376,10 @@ fn refresh_date(worker: *Worker) {
   _ = http.format_date(worker.date[..], now.seconds)
 }
 
-fn worker_main(worker: *Worker) isize {
+fn worker_main(worker: *Worker) {
   if worker.scratch != nil { mem.arena_transfer(worker.scratch) }
   if worker.request_arena != nil { mem.arena_transfer(worker.request_arena) }
-  last_sweep := clock.monotonic()
+  last_sweep := clock.monotonic_ns()
   refresh_date(worker)
   for atomic.load_u32(&worker.stopping, atomic.SeqCst) == 0 {
     mark := mem.arena_mark(worker.scratch)
@@ -1427,12 +1427,12 @@ fn worker_main(worker: *Worker) isize {
     }
     // Parked clients take slots from connections that have since gone idle.
     if worker.parked > 0 {
-      now := clock.monotonic()
+      now := clock.monotonic_ns()
       for worker.parked > 0 && evict_idle(worker, now) {
       }
     }
     if worker.config.idle_timeout > 0 {
-      now := clock.monotonic()
+      now := clock.monotonic_ns()
       if now - last_sweep >= clock.Second {
         sweep_idle(worker, now)
         last_sweep = now
@@ -1463,7 +1463,6 @@ fn worker_main(worker: *Worker) isize {
   event.remove(&worker.queue, worker.waker.descriptor) catch {}
   event.close(&worker.queue)
   event.waker_close(&worker.waker)
-  return 0
 }
 
 // An invalid Config, or a worker still running, fails with InvalidInput.
@@ -1588,7 +1587,7 @@ fn start_worker(outer: *mem.Arena, worker: *Worker) !io.IoErr {
     if worker.native == nil { fail .System(0) }
   } else {
     stack := mem.push_bytes(arena, config.stack_size)
-    worker.thread = try threading.spawn(arena, stack, worker_main, worker)
+    worker.thread = try threading.spawn(arena, worker_main, worker, threading.SpawnOptions{ stack: stack })
   }
 }
 
@@ -1806,7 +1805,7 @@ pub fn worker_index(response: *http.Response) usize {
 
 pub type IoErr = io.IoErr
 
-// High-level options for listen / listen_handler / listen_with. Every zero
+// High-level options for listen and listen_handler. Every zero
 // field chooses a sensible default: 2 workers, default_config() limits and
 // 1 MiB of extra arena headroom.
 pub struct ListenOptions {
@@ -1837,26 +1836,6 @@ fn listen_extra(options: ListenOptions) usize {
   return options.extra_arena
 }
 
-fn plain_route_dispatch(response: *http.Response, request: *const http.Request, table: *http.PlainRouter) !io.IoErr {
-  try http.dispatch_plain(table, response, request)
-}
-
-// Listens on address ("127.0.0.1:8080", "localhost:8080" or ":8080") with a
-// stateless route table (http.handle_get / handle_post / ...) until SIGINT or
-// SIGTERM. Allocates and releases its own worker storage; use serve_router or
-// start_shared when you want to supply the arena, workers or TLS config.
-pub fn listen(address: []const u8, routes: []const http.PlainRoute, options: ListenOptions) !io.IoErr {
-  table := http.plain_router(routes)
-  if table.failed { fail table.failure }
-  parsed := try socket.parse_ipv4(address)
-  config := listen_config(options)
-  count := listen_worker_count(options)
-  arena := mem.arena_alloc(storage_size(config, count) + count * #sizeof(Worker) + listen_extra(options))
-  defer mem.arena_release(arena)
-  workers := mem.push_array<Worker>(arena, count)
-  try serve(arena, workers, parsed, config, plain_route_dispatch, &table)
-}
-
 // Listens on address with a single stateless handler until SIGINT or SIGTERM.
 pub fn listen_handler(address: []const u8, handler: http.Handler, options: ListenOptions) !io.IoErr {
   if handler == nil { fail .InvalidInput }
@@ -1869,9 +1848,12 @@ pub fn listen_handler(address: []const u8, handler: http.Handler, options: Liste
   try serve_raw(arena, workers, parsed, config, handler, nil)
 }
 
-// Listens on address with a stateful route table (http.get / post / ...) and
-// shared state pointer until SIGINT or SIGTERM.
-pub fn listen_with<T>(address: []const u8, routes: []const http.Route<T>, state: *T, options: ListenOptions) !io.IoErr {
+// Listens on address ("127.0.0.1:8080", "localhost:8080" or ":8080") with a
+// route table (http.get / post / ...) and the state every handler receives,
+// until SIGINT or SIGTERM. Allocates and releases its own worker storage; use
+// serve_router or start_shared when you want to supply the arena, workers or
+// TLS config.
+pub fn listen<T>(address: []const u8, routes: []const http.Route<T>, state: *T, options: ListenOptions) !io.IoErr {
   table := http.router(routes, state)
   if table.failed { fail table.failure }
   parsed := try socket.parse_ipv4(address)
