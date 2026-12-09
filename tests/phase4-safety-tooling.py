@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 4 verification: nocopy + #take, shebang, CFG stack-escape, hardened arenas, mem.Ref, --check-memory, --race, dyn test/bench/fuzz."""
+"""Phase 4 verification: nocopy + #take, shebang, CFG stack-escape, hardened arenas, mem.Handle, --check-memory, --race, dyn test/bench/fuzz."""
 import os
 from pathlib import Path
 import subprocess
@@ -173,7 +173,7 @@ cfg_escape_positives = [
 for src in cfg_escape_positives:
     check_dyn(src, expect_ok=True)
 
-# 4. Hardened Arenas: mem.Ref<T>, PROT_NONE trapping, thread-affinity, --check-memory
+# 4. Hardened Arenas: mem.Handle<T>, PROT_NONE trapping, thread-affinity, --check-memory
 ref_valid_src = """
 use "heap/mem"
 
@@ -183,12 +183,13 @@ fn main() {
   a := mem.arena_alloc(65536)
   defer mem.arena_release(a)
   mark := mem.arena_mark(a)
-  r := mem.push_ref<Node>(a)
-  if !mem.ref_valid(r) { #panic("expected valid ref") }
-  mem.deref(r).val = 777
-  if mem.deref(r).val != 777 { #panic("wrong value") }
+  r := mem.push_handle<Node>(a)
+  if !mem.is_live(r) { #panic("expected live handle") }
+  node := mem.resolve(r) catch { #panic("resolve") }
+  node.val = 777
+  if (mem.resolve(r) catch { #panic("resolve again") }).val != 777 { #panic("wrong value") }
   mem.arena_rewind(a, mark)
-  if mem.ref_valid(r) { #panic("expected invalid ref after rewind") }
+  if mem.is_live(r) { #panic("expected stale handle after rewind") }
 }
 """
 run_dyn(ref_valid_src, expect_rc=0)
@@ -199,13 +200,13 @@ fn main() {
   a := mem.arena_alloc(65536)
   defer mem.arena_release(a)
   mark := mem.arena_mark(a)
-  r := mem.push_ref<i64>(a)
+  r := mem.push_handle<i64>(a)
   mem.arena_rewind(a, mark)
-  _ = mem.deref(r).*
+  _ = mem.resolve(r) catch { #panic("stale mem.Handle") }
 }
 """
 res = run_dyn(ref_dangling_src, expect_rc=101)
-assert "dangling mem.Ref" in res.stderr, res.stderr
+assert "stale mem.Handle" in res.stderr, res.stderr
 
 # PROT_NONE trapping on rewound OS pages + restore on subsequent push
 prot_restore_src = """
@@ -251,9 +252,8 @@ use "std/thread"
 
 struct Ctx { arena: *mem.Arena }
 
-fn worker(ctx: *Ctx) isize {
+fn worker(ctx: *Ctx) {
   _ = mem.push<u64>(ctx.arena)
-  return 0
 }
 
 fn main() {
@@ -262,7 +262,7 @@ fn main() {
   ta := mem.arena_alloc(65536)
   defer mem.arena_release(ta)
   ctx := Ctx{ arena: a }
-  t := thread.spawn_with_size(ta, 65536, worker, &ctx) catch { #panic("spawn") }
+  t := thread.spawn(ta, worker, &ctx, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
   thread.join(t) catch { #panic("join") }
 }
 """
@@ -275,11 +275,10 @@ use "std/thread"
 
 struct Ctx { arena: *mem.Arena }
 
-fn worker(ctx: *Ctx) isize {
+fn worker(ctx: *Ctx) {
   mem.arena_transfer(ctx.arena)
   p := mem.push<u64>(ctx.arena)
   p.* = 123
-  return 0
 }
 
 fn main() {
@@ -288,7 +287,7 @@ fn main() {
   ta := mem.arena_alloc(65536)
   defer mem.arena_release(ta)
   ctx := Ctx{ arena: a }
-  t := thread.spawn_with_size(ta, 65536, worker, &ctx) catch { #panic("spawn") }
+  t := thread.spawn(ta, worker, &ctx, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
   thread.join(t) catch { #panic("join") }
   mem.arena_transfer(a)
   _ = mem.push<u64>(a)
@@ -305,19 +304,18 @@ shared_counter: u64 = 0
 
 struct Ctx { dummy: u64 }
 
-fn racer(ctx: *Ctx) isize {
+fn racer(ctx: *Ctx) {
   _ = ctx
   for i in 0..20000 {
     shared_counter = shared_counter + 1
   }
-  return 0
 }
 
 fn main() {
   ta := mem.arena_alloc(65536)
   defer mem.arena_release(ta)
   ctx := Ctx{ dummy: 0 }
-  t := thread.spawn_with_size(ta, 65536, racer, &ctx) catch { #panic("spawn") }
+  t := thread.spawn(ta, racer, &ctx, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
   for i in 0..20000 {
     shared_counter = shared_counter + 1
   }
@@ -337,14 +335,13 @@ mu: sync.Mutex
 
 struct Ctx { dummy: u64 }
 
-fn safe_worker(ctx: *Ctx) isize {
+fn safe_worker(ctx: *Ctx) {
   _ = ctx
   for i in 0..200 {
     sync.lock(&mu)
     shared_counter = shared_counter + 1
     sync.unlock(&mu)
   }
-  return 0
 }
 
 fn main() {
@@ -352,7 +349,7 @@ fn main() {
   ta := mem.arena_alloc(65536)
   defer mem.arena_release(ta)
   ctx := Ctx{ dummy: 0 }
-  t := thread.spawn_with_size(ta, 65536, safe_worker, &ctx) catch { #panic("spawn") }
+  t := thread.spawn(ta, safe_worker, &ctx, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
   for i in 0..200 {
     sync.lock(&mu)
     shared_counter = shared_counter + 1
@@ -366,20 +363,20 @@ run_dyn(race_good_src, extra_args=("--race",), expect_rc=0)
 
 posix_race_good_src = """
 use "heap/mem"
+use "std/thread"
 use "std/thread/posix"
 
 struct Task { input: u64, output: u64 }
 
-fn posix_worker(t: *Task) isize {
+fn posix_worker(t: *Task) {
   t.output = t.input * 2 + 1
-  return 0
 }
 
 fn main() {
   ta := mem.arena_alloc(65536)
   defer mem.arena_release(ta)
   task := Task{ input: 21, output: 0 }
-  th := posix.spawn<Task>(ta, 65536, posix_worker, &task) catch { #panic("spawn") }
+  th := posix.spawn(ta, posix_worker, &task, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
   posix.join(th) catch { #panic("join") }
   if task.output != 43 { #panic("wrong output") }
 }

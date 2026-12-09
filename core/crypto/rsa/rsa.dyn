@@ -24,8 +24,8 @@ pub struct PublicKey {
 }
 
 // FIPS 180-4 SHA-384 wrappers forwarding to core/crypto/sha512.
-pub fn sha384_init(state: *sha512.State) {
-  sha512.sha384_init(state)
+pub fn make_sha384() sha512.State {
+  return sha512.make_384()
 }
 
 pub fn sha384_finish(state: *sha512.State, out: []u8) {

@@ -79,13 +79,13 @@ fn compress(state: *State, last: bool) {
   }
 }
 
-// Sets state up for a length-byte digest (1-64), keyed when key is not
-// empty (at most 64 bytes). An invalid length or key makes finish fail.
-pub fn init(state: *State, length: usize, key: []const u8) {
-  state.* = State{ length: length }
+// A stream for a length-byte digest (1-64), keyed when key is not empty
+// (at most 64 bytes). An invalid length or key makes finish fail.
+pub fn make(length: usize, key: []const u8) State {
+  state := State{ length: length }
   if length == 0 || length > 64 || key.len > 64 {
     state.failed = true
-    return
+    return state
   }
   for i in 0..8 {
     state.hash[i] = Iv[i]
@@ -97,6 +97,7 @@ pub fn init(state: *State, length: usize, key: []const u8) {
     }
     state.used = 128
   }
+  return state
 }
 
 fn advance(state: *State, count: u64) {
@@ -150,8 +151,7 @@ pub fn finish(state: *State, destination: []u8) []u8 {
 
 // One-shot digest of input, destination.len bytes long (1-64), unkeyed.
 pub fn sum(destination: []u8, input: []const u8) []u8 {
-  state: State
-  init(&state, destination.len, "")
+  state := make(destination.len, "")
   update(&state, input)
   return finish(&state, destination)
 }

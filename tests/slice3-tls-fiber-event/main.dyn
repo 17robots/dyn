@@ -19,7 +19,7 @@ struct TlsWorkerCtx {
   addr: usize,
 }
 
-fn tls_worker(ctx: *TlsWorkerCtx) isize {
+fn tls_worker(ctx: *TlsWorkerCtx) {
   ctx.saw_init = tl_init
   ctx.saw_zero = tl_zero
   ctx.aligned_ok = (#cast(usize, &tl_aligned[0]) & 63) == 0
@@ -34,7 +34,6 @@ fn tls_worker(ctx: *TlsWorkerCtx) isize {
     }
   }
   ctx.final_val = tl_init + tl_zero
-  return 0
 }
 
 fn test_thread_local_isolation() {
@@ -52,7 +51,7 @@ fn test_thread_local_isolation() {
   handles: [4]*thread.Thread
   for i in 0..4 {
     ctxs[i].id = i + 1
-    h := thread.spawn_with_size<TlsWorkerCtx>(arena, 65536, tls_worker, &ctxs[i]) catch {
+    h := thread.spawn(arena, tls_worker, &ctxs[i], thread.SpawnOptions{ stack_size: 65536 }) catch {
       #panic("thread spawn failed")
     }
     handles[i] = h
@@ -100,15 +99,15 @@ struct ThreadFiberCtx {
   panicked_isolated: bool,
 }
 
-fn thread_fiber_worker(ctx: *ThreadFiberCtx) isize {
+fn thread_fiber_worker(ctx: *ThreadFiberCtx) {
   arena := mem.arena_alloc(65536)
   defer mem.arena_release(arena)
 
   w1 := FiberWork{ should_panic: false }
   w2 := FiberWork{ should_panic: true }
-  f1 := fiber.alloc<FiberWork>(arena, 65536, fiber_body, &w1) catch { return 1 }
+  f1 := fiber.alloc<FiberWork>(arena, 65536, fiber_body, &w1) catch { return }
   defer fiber.release(f1)
-  f2 := fiber.alloc_isolated<FiberWork>(arena, 65536, fiber_body, &w2) catch { return 1 }
+  f2 := fiber.alloc_isolated<FiberWork>(arena, 65536, fiber_body, &w2) catch { return }
   defer fiber.release(f2)
 
   for {
@@ -118,7 +117,6 @@ fn thread_fiber_worker(ctx: *ThreadFiberCtx) isize {
   }
   ctx.ok = w1.steps == 105 && fiber.current() == nil
   ctx.panicked_isolated = f2.state == .Panicked && fiber.panic_message(f2).len > 0
-  return 0
 }
 
 fn test_multithreaded_fibers() {
@@ -129,7 +127,7 @@ fn test_multithreaded_fibers() {
   handles: [4]*thread.Thread
   for i in 0..4 {
     ctxs[i].id = i
-    h := thread.spawn_with_size<ThreadFiberCtx>(arena, 131072, thread_fiber_worker, &ctxs[i]) catch {
+    h := thread.spawn(arena, thread_fiber_worker, &ctxs[i], thread.SpawnOptions{ stack_size: 131072 }) catch {
       #panic("thread spawn failed")
     }
     handles[i] = h
@@ -230,8 +228,8 @@ fn test_work_stealing_fiber_pool() {
   arena := mem.arena_alloc(512 * 1024)
   defer mem.arena_release(arena)
 
-  pool := fiber.pool_start(arena, 4, 32768) catch {
-    #panic("pool_start failed")
+  pool := fiber.pool_open(arena, fiber.PoolOptions{ workers: 4, stack_size: 32768 }) catch {
+    #panic("pool_open failed")
   }
   defer fiber.pool_shutdown(pool)
 

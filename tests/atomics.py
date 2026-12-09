@@ -77,7 +77,7 @@ struct Shared {
   big: atomic.AtomicU32,
 }
 
-fn work(shared: *Shared) isize {
+fn work(shared: *Shared) {
   i: u32 = 0
   for i < Rounds {
     _ = atomic.fetch_add_u64(&shared.seq, 1, atomic.SeqCst)
@@ -91,7 +91,6 @@ fn work(shared: *Shared) isize {
     atomic.unlock(&shared.guard)
     i += 1
   }
-  return 0
 }
 
 fn main() {
@@ -101,7 +100,7 @@ fn main() {
   stacks: [Workers][65536]u8
   workers: [Workers]*thread.Thread
   for i in 0..Workers {
-    workers[i] = thread.spawn(arena, stacks[i][..], work, &shared) catch { #panic("spawn") }
+    workers[i] = thread.spawn(arena, work, &shared, thread.SpawnOptions{ stack: stacks[i][..] }) catch { #panic("spawn") }
   }
   for i in 0..Workers {
     thread.join(workers[i]) catch { #panic("join") }

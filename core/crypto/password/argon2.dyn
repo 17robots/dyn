@@ -53,8 +53,7 @@ fn put32(state: *blake2b.State, value: u32) {
 fn long_hash(destination: []u8, first: []const u8, second: []const u8) {
   length := destination.len
   if length <= 64 {
-    state: blake2b.State
-    blake2b.init(&state, length, "")
+    state := blake2b.make(length, "")
     put32(&state, #cast(u32, length))
     blake2b.update(&state, first)
     blake2b.update(&state, second)
@@ -62,8 +61,7 @@ fn long_hash(destination: []u8, first: []const u8, second: []const u8) {
     return
   }
   previous: [64]u8
-  state: blake2b.State
-  blake2b.init(&state, 64, "")
+  state := blake2b.make(64, "")
   put32(&state, #cast(u32, length))
   blake2b.update(&state, first)
   blake2b.update(&state, second)
@@ -509,8 +507,7 @@ fn derive(destination: []u8, password: []const u8, salt: []const u8, secret: []c
   total := lane_length * lanes
   memory := workspace[..total * BlockWords]
   scratch := workspace[total * BlockWords..total * BlockWords + 2 * BlockWords]
-  initial: blake2b.State
-  blake2b.init(&initial, 64, "")
+  initial := blake2b.make(64, "")
   put32(&initial, parameters.parallelism)
   put32(&initial, #cast(u32, destination.len))
   put32(&initial, parameters.memory)

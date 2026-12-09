@@ -254,7 +254,7 @@ pub nocopy struct Pipeline {
   count: usize,
 }
 
-pub fn pipeline_init(arena: *mem.Arena) Pipeline {
+pub fn pipeline_make_in(arena: *mem.Arena) Pipeline {
   p := Pipeline{}
   p.wire = array.make_in<u8>(arena)
   array.reserve(&p.wire, 256)

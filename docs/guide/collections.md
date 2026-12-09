@@ -14,9 +14,10 @@
 ## Byte/string builder
 
 `strings.Builder` in `heap/strings` is a byte-oriented builder usable for UTF-8 strings
-without imposing text validation. `strings.Builder{}` starts empty; `strings.make_builder(arena, cap)`
-preallocates; `strings.Builder{ storage: bytes }` uses borrowed stack or arena storage first.
-It never stores an allocator or obtains heap memory implicitly. For fixed storage that must
+without imposing text validation. `strings.Builder{ arena: arena }` starts empty;
+`strings.make_builder(arena, cap)` preallocates; `strings.Builder{ storage: bytes, arena: arena }`
+uses borrowed stack or arena storage first. The builder grows only in the arena it holds and
+never obtains heap memory implicitly. For fixed storage that must
 never grow, write into a `fmt.Buffer` instead.
 
 ```dyn
@@ -26,21 +27,21 @@ use "heap/strings"
 fn main() {
   storage: [256]u8
   arena := mem.arena_from_buffer(storage[..])
-  text := strings.Builder{}
-  strings.append(arena, &text, "hello")
+  text := strings.Builder{ arena: arena }
+  strings.push(&text, "hello")
   _ = strings.bytes(&text)
 }
 ```
 
-- `append(arena, &builder, bytes)` grows geometrically; `reserve` reserves exact capacity
-  from an arena. Both panic when the arena runs out, like any arena push; they cannot
+- `push(&builder, bytes)`, `push_byte` and `push_format` grow geometrically; `reserve`
+  reserves exact capacity. Both use the builder's arena. Both panic when the arena runs out, like any arena push; they cannot
   fail otherwise.
 - Appending bytes borrowed from the same builder is supported, including during growth.
 - `clear` retains capacity.
 - Reacquire byte views after mutation. Old arena buffers remain allocated; growth cannot
   reclaim them without invalidating other arena allocations. Reset/release the owning arena
   only after all builder uses and borrowed views have ended.
-- Do not independently mutate copies of a builder sharing storage. No internal locking.
+- A builder is `nocopy`: pass it by pointer. No internal locking.
 
 Most collections are slices and plain structs that you declare, and std supplies
 generic functions that work on them. `array.Array<T>`, `chunk.List<T>`,

@@ -123,8 +123,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-crypto-') as temporary:
             "on success the signature is destination[..64]\n",
             "error: 'aes.gcm_seal' moved to heap/crypto/aead as aead.seal: pass the cipher after the arena: "
             "aead.seal(arena, aead.Cipher.Aes256Gcm, plaintext, additional, key, nonce)\n",
-            "error: 'sha.init' moved to core/crypto/sha512 as sha512.init: declare state: sha512.State (zero is an "
-            "empty stream), or reset one with sha512.init(&state)\n"):
+            "error: 'sha.init' moved to core/crypto/sha512 as sha512.make: state := sha512.make() (a zero "
+            "sha512.State is an empty stream too)\n"):
         assert message in fixed.stderr, (message, fixed.stderr)
     # Only the same-argument verify was rewritten.
     assert (hinted / 'main.dyn').read_text() == source.replace(

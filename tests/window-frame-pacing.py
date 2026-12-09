@@ -96,12 +96,12 @@ fn swap(host: *window.Window) {
 }
 // Polls until the requested frame is signaled; returns the wait in ns.
 fn await_signal(host: *window.Window) i64 {
-  started := time.monotonic()
+  started := time.monotonic_ns()
   for {
     window.poll(host) catch { #panic("poll") }
     timing := window.frame_timing(host)
-    if pacing.due(&timing) { return time.monotonic() - started }
-    check(time.monotonic() - started < 2000000000, "frame signal never arrived")
+    if pacing.due(&timing) { return time.monotonic_ns() - started }
+    check(time.monotonic_ns() - started < 2000000000, "frame signal never arrived")
     window.wait(host, 1000)
   }
   return 0
@@ -146,7 +146,7 @@ fn main() {
     level := #cast(f32, i % 10) / 10.0
     clear_color(level, 0.2, 0.4, 1.0)
     clear(16384)
-    swapped := time.monotonic()
+    swapped := time.monotonic_ns()
     swap(&host)
     pending := window.frame_timing(&host)
     check(pending.requested == pending.frame && pending.requested == #cast(u64, i + 2), "the swap carries the request")
@@ -154,7 +154,7 @@ fn main() {
     timing := window.frame_timing(&host)
     check(timing.signaled == timing.requested && timing.signal_ns >= swapped, "signal follows its swap")
     // poll runs right after wait returns, so the signal is seen promptly.
-    if time.monotonic() - timing.signal_ns > 4000000 {
+    if time.monotonic_ns() - timing.signal_ns > 4000000 {
       slow_wakes += 1
     }
     if previous_signal != 0 {
@@ -163,7 +163,7 @@ fn main() {
     previous_signal = timing.signal_ns
     if timing.presented != 0 {
       // gamescope reports the refresh a frame was latched for just before it.
-      check(timing.presented <= timing.frame && timing.shown_ns <= time.monotonic() + 100000000, "shown frames are not far ahead")
+      check(timing.presented <= timing.frame && timing.shown_ns <= time.monotonic_ns() + 100000000, "shown frames are not far ahead")
       if timing.sequence != previous_sequence && previous_sequence != 0 {
         presented += 1
         if timing.sequence > previous_sequence + 1 {

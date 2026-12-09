@@ -92,6 +92,51 @@ servers so they pick up the new `dyn`.
   owner, which `send(c, #take(&owner))` moves; a `T` holding other pointers
   needs `sync.channel_borrowing`.
 
+### One name per job
+
+- **`strings.Builder` holds its arena:** `push`, `push_byte` and
+  `push_format` are the only appends, and `reserve(&b, capacity)` takes no
+  arena. `append`, `append_byte` and `append_format` are gone. Start from
+  `strings.make_builder(arena, capacity)`, `strings.Builder{ arena: arena }`,
+  or `strings.Builder{ storage: bytes, arena: arena }` to fill stack bytes
+  first. `strings.writer(&b)` is the `io.Writer`; the `Writer` struct and
+  `make_writer` are gone.
+- **One thread spawn:** `thread.spawn(arena, entry, &context, options)` and
+  `thread.scope_spawn(&scope, entry, &context, options)` replace
+  `spawn_with_size`, `run` and `scope_run`. The entry is `fn(*C)` and returns
+  nothing. `thread.SpawnOptions{ stack_size, stack }` picks the stack: zero
+  means `thread.DefaultStackSize` (128 KiB), and a nonempty `stack` runs on
+  caller memory. A failed spawn rewinds the arena. `std/thread/posix` spawn
+  takes the same entry and options.
+- **One pool constructor:** `pool.open(arena, pool.Options{...})` and
+  `fiber.pool_open(arena, fiber.PoolOptions{...})` are the only ways to start
+  a thread or fiber pool; `pool.start` and `fiber.pool_start` are private.
+- **One HTTP router:** every handler takes the application state,
+  `fn(*http.Response, *const http.Request, *App) !io.IoErr`; a server with no
+  state declares `struct App {}`. `evented.listen(address, routes, &app,
+  options)` replaces `listen_with`. The stateless `http.PlainRoute`,
+  `handle_get` and the other `handle_*` helpers, `plain_router` and
+  `dispatch_plain` are gone; `evented.listen_handler` stays for a single
+  handler.
+- **`time.monotonic_ns()`** replaces `time.monotonic()`, so the unit is in
+  the name.
+- **One splitter step:** `for bytes.next(&splitter) { field := splitter.item }`
+  is the only way to walk a `bytes.Splitter`; `next_split` is gone.
+- **`sort.partition_point`** replaces `sort.search_by`, and
+  `partition_point_ctx` replaces `search_by_ctx`. It returns the first index
+  where the predicate turns true, or `values.len`.
+- **`mem.Handle<T>`** replaces `mem.Ref<T>`: `mem.push_handle<T>(arena)`
+  makes one, `mem.resolve(handle)` returns `*T!` and fails once the arena
+  rewound past it, and `mem.is_live(handle)` checks without failing.
+- **Hash and MAC states are made, not initialized:** `sha256.make()`,
+  `sha512.make()`, `sha512.make_384()`, `blake2b.make(length, key)`,
+  `poly1305.make(key)` and `rsa.make_sha384()` replace the `init(*State)`
+  forms; `sha384_init` is gone. A zero sha256 or sha512 `State` is still an
+  empty stream.
+- **Database constructors:** `postgres.pool_open` replaces `pool_init`, and
+  `redis.pipeline_make_in` replaces `pipeline_init`. `pool_acquire` and
+  `pool_release` stay as a pair, like `sync.acquire` and `sync.release`.
+
 ### Safe defaults
 
 - **Files by outside names:** `fs.Root{ path: "public" }` with `fs.open_in`,

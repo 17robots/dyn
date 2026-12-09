@@ -43,14 +43,14 @@ fn down(n: u64) u64 {
   return down(n - 1) + 1
 }
 
-fn worker(context: *u8) isize {
+fn worker(context: *u8) {
   _ = context
-  return #cast(isize, down(100000000))
+  _ = down(100000000)
 }
 
 fn main() {
   arena := mem.arena_alloc(0)
-  spawned := thread.spawn_with_size(arena, 1048576, worker, nil) catch { #panic("spawn") }
+  spawned := thread.spawn(arena, worker, nil, thread.SpawnOptions{ stack_size: 1048576 }) catch { #panic("spawn") }
   thread.join(spawned) catch { #panic("join") }
 }
 ''')

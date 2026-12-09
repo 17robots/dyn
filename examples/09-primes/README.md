@@ -11,9 +11,8 @@ output.
 
 ## What it teaches
 
-- **Threads with typed context.** `thread.spawn_with_size(arena, stack_size,
-  work, &workers[i])` starts `work` on a new thread with its own stack. The
-  entry point is `fn work(w: *Worker) isize`: `spawn` infers the context type
+- **Threads with typed context.** `thread.scope_spawn(&scope, work, &workers[i], thread.SpawnOptions{})` starts `work` on a new thread with its own stack. The
+  entry point is `fn work(w: *Worker)`: `scope_spawn` infers the context type
   from it and checks that the pointer you pass is a `*Worker`.
 - **Who owns what.** Each `Worker` is touched only by its own thread until
   `thread.join` returns, so its counts need no locks. The workers live in

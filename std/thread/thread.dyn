@@ -5,9 +5,9 @@ use "std/os/linux/sys"
 use os "std/os/linux"
 use atomic "core/sync/atomic"
 
-// stack is the mapping spawn_with_size made for the thread, or empty.
+// stack is the mapping spawn made for the thread, or empty.
 // When libc is linked (directly or transitively through any shared library),
-// spawn/spawn_with_size automatically create pthreads so C libraries have full
+// spawn automatically creates pthreads so C libraries have full
 // per-thread libc state (errno, malloc caches, OpenSSL, SQLite). Freestanding
 // zero-libc executables continue to use raw clone threads with zero libc dependency.
 pub struct Thread {

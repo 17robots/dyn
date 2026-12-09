@@ -17,7 +17,7 @@ use fiber "std/fiber"
 
 struct Shared { listener: net.Listener, count: atomic.AtomicU64 }
 
-fn serve(shared: *Shared) isize {
+fn serve(shared: *Shared) {
   connection := net.listener_accept(&shared.listener) catch { #panic("accept") }
   buffer: [4]u8
   at: usize = 0
@@ -29,7 +29,6 @@ fn serve(shared: *Shared) isize {
   net.connection_write(&connection, "pong") catch { #panic("server write") }
   net.connection_close(&connection)
   _ = atomic.fetch_add_u64(&shared.count, 1, atomic.SeqCst)
-  return 0
 }
 
 struct Counter { value: u64 }
@@ -66,9 +65,9 @@ fn main() {
   fs.remove("work/b.txt") catch { #panic("remove") }
   fs.remove_directory("work") catch { #panic("rmdir") }
   // Clocks, sleep, random bytes.
-  start := time.monotonic()
+  start := time.monotonic_ns()
   time.sleep(time.Millisecond)
-  if time.monotonic() <= start { #panic("clock") }
+  if time.monotonic_ns() <= start { #panic("clock") }
   noise: [16]u8
   random.fill(noise[..]) catch { #panic("random") }
   // A pipe through an event queue.
@@ -87,7 +86,7 @@ fn main() {
   local := socket.Address{}
   socket.local_address(shared.listener.descriptor, &local) catch { #panic("local_address") }
   port := (#cast(u16, local.bytes[2]) << 8) | #cast(u16, local.bytes[3])
-  server := thread.spawn_with_size(arena, 1 << 18, serve, &shared) catch { #panic("thread") }
+  server := thread.spawn(arena, serve, &shared, thread.SpawnOptions{ stack_size: 1 << 18 }) catch { #panic("thread") }
   address = socket.ipv4(127, 0, 0, 1, port)
   connection := net.connect_tcp_ipv4(&address) catch { #panic("connect") }
   net.connection_write(&connection, "ping") catch { #panic("client write") }

@@ -8,11 +8,14 @@ shutdown. Each section names the std pieces and the costs they carry. The
 ## The server
 
 For a quick start without manual worker or arena setup, use `evented.listen`
-with stateless routes (`http.handle_get`, `http.handle_post`, ...),
-`evented.listen_handler` for a single handler, or `evented.listen_with` when
-routes share an `*App` state pointer. All three accept an address string such
-as `"127.0.0.1:8080"` or `":8080"` and an `evented.ListenOptions` struct whose
-zero fields pick sensible defaults (2 workers, default buffer sizes).
+with a route table (`http.get`, `http.post`, ...) and a pointer to the state
+every handler shares, or `evented.listen_handler` for a single handler. The
+state is any type you choose: `http.Route<T>` and `evented.listen<T>` are
+generic, so routes over `*Db` take `&db` directly. This guide calls it `App`. A
+server with no shared state passes an empty struct. Both forms accept an
+address string such as `"127.0.0.1:8080"` or `":8080"` and an
+`evented.ListenOptions` struct whose zero fields pick sensible defaults (2
+workers, default buffer sizes).
 
 When you want explicit control over worker storage, TLS, HTTP/2, HTTP/3 or
 graceful shutdown, `evented` runs one event loop per worker thread over many

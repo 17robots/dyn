@@ -68,7 +68,7 @@ pub nocopy struct Arena {
   source: Source,
   // First block only: backing bytes across all blocks.
   backing: usize,
-  // First block only: bumped on rewind, reset, and release (for mem.Ref<T>).
+  // First block only: bumped on rewind, reset, and release (for mem.Handle<T>).
   generation: u64,
   // First block only: thread id owning this arena when check_thread is enabled.
   owner_thread: u64,
@@ -1022,30 +1022,31 @@ pub fn push_value<T>(arena: *Arena, value: T) *T {
   return slot
 }
 
-// Generational arena reference. Panics on deref after the arena has been
-// rewound, reset, or released, keeping 8-byte *T free of overhead elsewhere.
-pub struct Ref<T> {
+// A generation-checked handle to one value in an arena, like a pool.Handle:
+// resolve fails once the arena was rewound, reset or released, so a kept
+// handle never reaches memory the arena gave out again.
+pub struct Handle<T> {
   ptr: *T,
   arena: *const Arena,
   generation: u64,
 }
 
-// Pushes one fresh T and returns a generational Ref<T> bound to arena's current generation.
-pub fn push_ref<T>(arena: *Arena) Ref<T> {
-  return Ref<T>{ ptr: push<T>(arena), arena: arena, generation: arena.generation }
+// Pushes one fresh T and returns its handle, bound to arena's current
+// generation.
+pub fn push_handle<T>(arena: *Arena) Handle<T> {
+  return Handle<T>{ ptr: push<T>(arena), arena: arena, generation: arena.generation }
 }
 
-// Validates that ref's arena has not been rewound, reset, or released, and returns *T.
-pub fn deref<T>(ref: Ref<T>) *T {
-  if ref.ptr == nil || ref.arena == nil || ref.arena.generation != ref.generation {
-    #panic("dangling mem.Ref: arena was rewound, reset, or released")
-  }
-  return ref.ptr
+// The value's address, or a failure when the arena was rewound, reset or
+// released since push_handle, or the handle is zero.
+pub fn resolve<T>(handle: Handle<T>) *T! {
+  if !is_live(handle) { fail }
+  return handle.ptr
 }
 
-// Reports whether ref still points into a live generation of its arena.
-pub fn ref_valid<T>(ref: Ref<T>) bool {
-  return ref.ptr != nil && ref.arena != nil && ref.arena.generation == ref.generation
+// Whether handle still points into a live generation of its arena.
+pub fn is_live<T>(handle: Handle<T>) bool {
+  return handle.ptr != nil && handle.arena != nil && handle.arena.generation == handle.generation
 }
 
 // Pushes count zeroed elements.

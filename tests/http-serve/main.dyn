@@ -41,7 +41,7 @@ fn main() i32 {
   arguments := process.arguments(arena) catch { return 1 }
   if arguments.len != 2 { return 2 }
   port := parse.value<u16>(arguments[1]) catch { return 2 }
-  raw := pool.start(arena, 2, 16, 64 * mem.KiB) catch { return 1 }
+  raw := pool.open(arena, pool.Options{ workers: 2, capacity: 16, stack_size: 64 * mem.KiB }) catch { return 1 }
   spawner := posix.spawner()
   libc := pool.start_spawned(arena, 2, 16, 64 * mem.KiB, &spawner) catch { return 1 }
   workers: [2]evented.Worker

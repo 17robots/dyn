@@ -67,7 +67,7 @@ pub fn realtime_now() Instant {
 }
 // The monotonic clock in nanoseconds, for timestamps that are only compared
 // or subtracted, like the durations they give.
-pub fn monotonic() i64 {
+pub fn monotonic_ns() i64 {
   now := native_clock(true)
   return now.seconds * Second + now.nanoseconds
 }

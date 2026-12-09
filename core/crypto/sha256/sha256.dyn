@@ -78,23 +78,20 @@ fn block(state: *[8]u32, input: []const u8) {
   state.*[7] = #wrapping(state.*[7] + h)
 }
 
-// Zero is an empty SHA-256 stream. Explicit init resets a used or failed stream.
+// Zero is an empty SHA-256 stream; make gives one too, and assigning make()
+// resets a used or failed stream.
 pub struct State { state: [8]u32, tail: [64]u8, tail_length: usize, length: u64, initialized: bool, failed: bool }
 
-// Starts context as an empty stream, or resets a used or failed one.
-pub fn init(context: *State) {
-  context.state = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
-  context.tail_length = 0
-  context.length = 0
-  context.initialized = true
-  context.failed = false
+// An empty stream.
+pub fn make() State {
+  return State{ state: [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225], initialized: true }
 }
 
 // Adds one chunk. Input past SHA-256's limit (2^61 bytes in all) latches
 // failed, and finish then gives an empty digest.
 pub fn update(context: *State, input: []const u8) {
   if !context.initialized {
-    init(context)
+    context.* = make()
   }
   if context.failed { return }
   input_length: u64 = input.len
@@ -136,10 +133,10 @@ pub fn update(context: *State, input: []const u8) {
 }
 
 // Finishes into 32 caller-owned bytes, or returns an empty slice on failure.
-// An oversized update latches failed; init resets the context for reuse.
+// An oversized update latches failed; assign make() to reuse the context.
 pub fn finish(context: *State, destination: []u8) []u8 {
   if !context.initialized {
-    init(context)
+    context.* = make()
   }
   if context.failed { return destination[..0] }
   if destination.len < 32 { return destination[..0] }
@@ -176,8 +173,7 @@ pub fn finish(context: *State, destination: []u8) []u8 {
 // Writes the 32-byte SHA-256 digest. Empty slice means destination too small
 // or oversized input.
 pub fn sum(destination: []u8, input: []const u8) []u8 {
-  context := State{}
-  init(&context)
+  context := make()
   update(&context, input)
   return finish(&context, destination)
 }

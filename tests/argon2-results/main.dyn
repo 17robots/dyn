@@ -36,8 +36,7 @@ fn main() {
   }
   if bytes.equal(arguments[1], "blake2b") {
     digest: [64]u8
-    state: blake2b.State
-    blake2b.init(&state, number(arguments[2]), arguments[3])
+    state := blake2b.make(number(arguments[2]), arguments[3])
     text := arguments[4]
     // Fed in uneven pieces to cross block boundaries.
     at: usize = 0

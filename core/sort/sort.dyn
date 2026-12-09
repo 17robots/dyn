@@ -629,7 +629,7 @@ pub fn lower_bound<T>(values: []const T, target: T) usize {
 
 // First index in values where predicate(values[i]) is true, assuming
 // predicate is false on a prefix and true on the remaining suffix, or values.len.
-pub fn search_by<T>(values: []const T, predicate: fn(T) bool) usize {
+pub fn partition_point<T>(values: []const T, predicate: fn(T) bool) usize {
   lo: usize = 0
   hi := values.len
   for lo < hi {
@@ -810,7 +810,7 @@ pub fn is_sorted_by_ctx<T, C>(values: []const T, less: fn(T, T, *C) bool, contex
 }
 
 // First index in values where predicate(values[i], context) is true, or values.len.
-pub fn search_by_ctx<T, C>(values: []const T, predicate: fn(T, *C) bool, context: *C) usize {
+pub fn partition_point_ctx<T, C>(values: []const T, predicate: fn(T, *C) bool, context: *C) usize {
   lo: usize = 0
   hi := values.len
   for lo < hi {

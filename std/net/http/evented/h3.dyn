@@ -252,7 +252,7 @@ fn h3_accept(worker: *Worker, handle: rawptr) {
   connection.descriptor = -1
   connection.active = true
   connection.mode = .Http2
-  connection.last_active = clock.monotonic()
+  connection.last_active = clock.monotonic_ns()
   connection.write_timeout = worker.config.write_timeout
   connection.remote.length = quic.peer(handle, connection.remote.bytes[..])
   worker.serving += 1
@@ -314,7 +314,7 @@ fn h3_service(worker: *Worker, index: usize) bool {
   for {
     accepted := quic.accept_stream(h2.handle)
     if accepted.handle == nil { break }
-    connection.last_active = clock.monotonic()
+    connection.last_active = clock.monotonic_ns()
     if accepted.unidirectional {
       if h2.uni_count == UniStreams {
         quic.reset(accepted.handle, H3StreamCreationError)
@@ -431,7 +431,7 @@ fn h3_read_stream(worker: *Worker, index: usize, stream_index: usize) {
       h3_finished(worker, index, stream_index)
       return
     }
-    connection.last_active = clock.monotonic()
+    connection.last_active = clock.monotonic_ns()
     h3_frames(worker, index, stream_index, buffer[..read.count])
   }
 }
@@ -672,7 +672,7 @@ fn h3_write(worker: *Worker, connection: *Connection, stream_index: usize, sourc
   if handle == nil || stream.reset { return true }
   if !blocking && quic.writable(handle) < source.len { return false }
   at: usize = 0
-  started := clock.monotonic()
+  started := clock.monotonic_ns()
   for at < source.len || conclude {
     last := conclude && at == source.len
     written := quic.write(handle, source[at..], false) catch { return false }
@@ -682,7 +682,7 @@ fn h3_write(worker: *Worker, connection: *Connection, stream_index: usize, sourc
     at += written.count
     if written.status == .Ok && last { return true }
     if written.status == .WouldBlock {
-      if !blocking || clock.monotonic() - started > connection.write_timeout { return false }
+      if !blocking || clock.monotonic_ns() - started > connection.write_timeout { return false }
       // Let QUIC send and take acknowledgements, then wait for packets.
       timer := quic.handle_events(worker.quic_listener)
       wait := 10

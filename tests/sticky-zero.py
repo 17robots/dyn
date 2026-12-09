@@ -46,10 +46,10 @@ fn main() {
   fmt.write(&bad, "")
   check(fmt.overflowed(&bad) && bad.length == 5, "fmt invalid cursor fails before slicing")
   arena := mem.arena_alloc(0)
-  text: builder.Builder
-  builder.append(arena, &text, "abc")
+  text := builder.Builder{ arena: arena }
+  builder.push(&text, "abc")
   builder.clear(&text)
-  builder.append(arena, &text, "grown")
+  builder.push(&text, "grown")
   check(slice.equal(builder.bytes(&text), "grown"), "builder clear")
   arguments: [1][]const u8 = ["true"]
   spawned := process.spawn(arena, "/bin/true", arguments[..], process.Options{}) catch { #panic("zero options spawn") }

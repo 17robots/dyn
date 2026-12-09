@@ -184,7 +184,7 @@ pub fn sign(output: []u8, message: []const u8, key: []const u8) ! {
   reduce(r[..])
   encoded: [32]u8
   encode(encoded[..], base(r[..32]))
-  sha512.init(&state)
+  state = sha512.make()
   sha512.update(&state, encoded[..])
   sha512.update(&state, public[..])
   sha512.update(&state, message)

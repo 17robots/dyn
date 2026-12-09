@@ -117,10 +117,11 @@ lifecycle against each host's installed library. Linux also qualifies the select
 in `just test-vendors-native`. These gates qualify their named providers and host
 versions, not every optional provider or every ABI/version combination.
 
-`thread.spawn_with_size(&thread, bytes, entry, context)` owns the native stack
-until successful join. Linux maps and releases it explicitly; Windows/macOS use
-OS-managed stacks. The existing `spawn` borrows a caller stack on Linux and uses
-its length as an OS stack-size request on Windows/macOS. The thread and context
+`thread.spawn(arena, entry, context, thread.SpawnOptions{ stack_size: bytes })`
+owns the native stack until successful join. Linux maps and releases it
+explicitly; Windows/macOS use OS-managed stacks. With `SpawnOptions{ stack: bytes }`
+it borrows a caller stack on Linux and uses its length as an OS stack-size
+request on Windows/macOS. The thread and context
 must remain valid and unmoved until join; live owners must not be copied.
 
 Watcher owners and their caller output buffers must remain alive until successful

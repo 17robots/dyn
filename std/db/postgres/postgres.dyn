@@ -612,7 +612,7 @@ pub nocopy struct Pool {
   slots: [8]PooledConn,
 }
 
-pub fn pool_init(config: PoolConfig) Pool {
+pub fn pool_open(config: PoolConfig) Pool {
   return Pool{ config: config }
 }
 

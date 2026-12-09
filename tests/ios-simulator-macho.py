@@ -76,19 +76,18 @@ use dynlib "std/dynlib"
 
 struct Shared { lock: sync.Mutex, total: u64 }
 
-fn add(shared: *Shared) isize {
+fn add(shared: *Shared) {
   sync.lock(&shared.lock)
   shared.total += 1
   sync.unlock(&shared.lock)
-  return 0
 }
 
 fn main() {
   arena := mem.arena_alloc(1 << 20)
   shared := Shared{}
-  worker := thread.spawn_with_size(arena, 65536, add, &shared) catch { return }
+  worker := thread.spawn(arena, add, &shared, thread.SpawnOptions{ stack_size: 65536 }) catch { return }
   thread.join(worker) catch { return }
-  console.println("{} {}", shared.total, time.monotonic() > 0)
+  console.println("{} {}", shared.total, time.monotonic_ns() > 0)
   text := fs.read_all(arena, "missing", 16) catch { return }
   console.println("{}", text.len)
   console.println("{}", process.environment_or(arena, "HOME", ""))

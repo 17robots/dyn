@@ -52,7 +52,7 @@ fn main() {
     checksum += #cast(i64, found.value)
     testing.expect(chain.remove(names, found), "remove")
   }
-  built := builder.Builder{ storage: backing[..0] }
-  for i in 0..1024 { builder.append(arena, &built, "x") }
+  built := builder.Builder{ storage: backing[..0], arena: arena }
+  for i in 0..1024 { builder.push(&built, "x") }
   console.println("checksum={} arena_used={}", checksum, memory.arena_used(arena))
 }

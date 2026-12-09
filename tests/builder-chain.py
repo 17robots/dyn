@@ -20,14 +20,14 @@ fn moving(block: usize, bounded: bool) {
   source.block_size = block
   arena = mem.arena_from_source(source)
   defer mem.arena_release(arena)
-  state: builder.Builder
-  builder.reserve(arena, &state, 8)
-  builder.append(arena, &state, "abcdefgh")
+  state := builder.Builder{ arena: arena }
+  builder.reserve(&state, 8)
+  builder.push(&state, "abcdefgh")
   old := state.storage
   first := arena.current
   for i in mem.ArenaHeader + 8..first.data.len { first.data[i] = 85 }
   mark := mem.arena_mark(arena)
-  builder.reserve(arena, &state, 64)
+  builder.reserve(&state, 64)
   if &state.storage[0] == &old[0] { #panic("builder move required") }
   require(bytes.equal(builder.bytes(&state), "abcdefgh"))
   require(bytes.equal(old, "abcdefgh"))
@@ -35,7 +35,7 @@ fn moving(block: usize, bounded: bool) {
   for i in 0..56 { state.storage[8+i] = #cast(u8, i) }
   state.length = 64
   before := state.storage
-  builder.append(arena, &state, before)
+  builder.push(&state, before)
   require(state.length == 128 && &state.storage[0] != &before[0])
   require(bytes.equal(state.storage[..64], before) && bytes.equal(state.storage[64..128], before))
   require(bytes.equal(old, "abcdefgh"))
@@ -51,19 +51,19 @@ fn current_block() {
   defer mem.arena_release(arena)
   guard := mem.push_bytes(arena, 100)
   slice.fill(guard, 91)
-  state: builder.Builder
-  builder.reserve(arena, &state, 64)
+  state := builder.Builder{ arena: arena }
+  builder.reserve(&state, 64)
   require(arena.current.previous == arena)
-  builder.append(arena, &state, "seed")
+  builder.push(&state, "seed")
   previous := &state.storage[0]
   mark := mem.arena_mark(arena)
-  builder.reserve(arena, &state, 80)
+  builder.reserve(&state, 80)
   require(&state.storage[0] == previous && mem.arena_mark(arena) == mark + 16)
   require(bytes.equal(builder.bytes(&state), "seed"))
   // Another allocation makes the builder non-topmost even in the same block.
   other := mem.push_bytes(arena, 1)
   other[0] = 37
-  builder.reserve(arena, &state, 96)
+  builder.reserve(&state, 96)
   require(&state.storage[0] != previous && other[0] == 37)
   for value in guard { require(value == 91) }
   require(bytes.equal(builder.bytes(&state), "seed"))
@@ -81,15 +81,15 @@ PANICS = {
   source.block_size = mem.ArenaHeader + 16
   arena := mem.arena_from_source(source)
   defer mem.arena_release(arena)
-  state: builder.Builder
-  builder.reserve(arena, &state, 8)
-  builder.reserve(arena, &state, 64)''',
+  state := builder.Builder{ arena: arena }
+  builder.reserve(&state, 8)
+  builder.reserve(&state, 64)''',
     'fixed': '''backing: [16 + mem.ArenaBufferOverhead]u8
   arena := mem.arena_from_buffer(backing[..])
   arena = mem.arena_from_buffer(arena.data[..mem.ArenaHeader + 16])
-  state: builder.Builder
-  builder.reserve(arena, &state, 8)
-  builder.reserve(arena, &state, 64)''',
+  state := builder.Builder{ arena: arena }
+  builder.reserve(&state, 8)
+  builder.reserve(&state, 64)''',
 }
 
 

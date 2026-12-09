@@ -4,31 +4,36 @@ Dyn ships a pure-Dyn networking stack right in `std/`: non-blocking sockets, DNS
 
 The HTTP server (`std/net/http` + `std/net/http/evented`) runs an event loop (`epoll` on Linux, `kqueue` on macOS) per worker thread, so thousands of idle keep-alive connections never tie up threads.
 
-# A stateless server first
-When your endpoints do not need shared state, write plain handlers with signature `fn(*http.Response, *const http.Request) !http.IoErr`, declare routes as a plain array, and call `evented.listen`:
+# A first server
+Handlers take the response, the request and a pointer to the state they share, `fn(*http.Response, *const http.Request, *T) !http.IoErr`. `T` is any type you choose: a `Db`, a `Config`, or a struct holding several. This chapter calls it `App`. A server with no shared state passes an empty struct, so every route table has one shape. Declare routes as a plain array and call `evented.listen`:
 
 ```dyn
 use "std/console"
 use "std/net/http"
 use "std/net/http/evented"
 
-fn home(res: *http.Response, req: *const http.Request) !http.IoErr {
+struct App {}
+
+fn home(res: *http.Response, req: *const http.Request, app: *App) !http.IoErr {
   _ = req
+  _ = app
   try http.text(res, 200, "hello from dyn\n")
 }
 
-fn greet(res: *http.Response, req: *const http.Request) !http.IoErr {
+fn greet(res: *http.Response, req: *const http.Request, app: *App) !http.IoErr {
+  _ = app
   name := try http.param(req, "name")
   try http.text(res, 200, name)
 }
 
 fn main() i32 {
+  app := App{}
   routes := [
-    http.handle_get("/", home),
-    http.handle_get("/hello/:name", greet),
+    http.get("/", home),
+    http.get("/hello/:name", greet),
   ]
   console.println("listening on http://127.0.0.1:8080")
-  evented.listen("127.0.0.1:8080", routes[..], evented.ListenOptions{}) catch err {
+  evented.listen("127.0.0.1:8080", routes[..], &app, evented.ListenOptions{}) catch err {
     console.eprintln("server: {}", err)
     return 1
   }
@@ -42,7 +47,7 @@ Only three imports are needed (`http.IoErr` is re-exported from `core/io`, and `
 Passing `evented.ListenOptions{}` uses defaults (2 workers and standard buffer sizes). Tune only the fields you need — for example, `evented.ListenOptions{ workers: 4 }`.
 
 # Shared state and per-request arenas
-Once handlers need shared configuration, a cache, or a database handle, put it in an `App` struct, register routes with `http.get` / `http.post` (whose handlers receive `*App`), and call `evented.listen_with`:
+Once handlers need shared configuration, a cache, or a database handle, put it in the `App` struct, or pass that value itself as the state. Every handler already receives `*App`:
 
 ```dyn
 use "heap/strings"
@@ -66,7 +71,7 @@ fn main() i32 {
   app := App{}
   routes := [http.get("/", index)]
   console.println("listening on http://127.0.0.1:8080")
-  evented.listen_with("127.0.0.1:8080", routes[..], &app, evented.ListenOptions{ workers: 2 }) catch err {
+  evented.listen("127.0.0.1:8080", routes[..], &app, evented.ListenOptions{ workers: 2 }) catch err {
     console.eprintln("notes: {}", err)
     return 1
   }

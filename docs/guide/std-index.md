@@ -445,10 +445,9 @@ needs an operating system.
 - `fn find_last(value: []const u8, needle: []const u8) usize!`: An empty needle matches at value.len.
 - `fn contains(value: []const u8, needle: []const u8) bool`: Returns true when needle occurs anywhere inside value.
 - `fn count_occurrences(value: []const u8, needle: []const u8) usize`: Non-overlapping occurrences of needle, left to right.
-- `struct Splitter { value: []const u8, separator: []const u8, offset: usize, // Current piece set by next (and next_split). item: []const u8, // Set after the last piece is returned. done: bool, // Set by the next/next_split call after that, which returns false / "". ended: bool, }`
+- `struct Splitter { value: []const u8, separator: []const u8, offset: usize, // Current piece set by next. item: []const u8, // Set after the last piece is returned. done: bool, // Set by the next call after that, which returns false. ended: bool, }`
 - `fn splitter(value: []const u8, separator: []const u8) Splitter`: Creates a streaming splitter over value delimited by non-empty separator.
 - `fn next(state: *Splitter) bool`: Advances to the next piece, storing it in state.item and returning true.
-- `fn next_split(state: *Splitter) []const u8`: The next piece.
 - `struct Lines { value: []const u8, offset: usize, item: []const u8, ended: bool, }`: Line iterator over '\n' or '\r\n'-delimited text.
 - `fn lines(value: []const u8) Lines`: Creates a line iterator over value handling both '\n' and '\r\n'.
 - `fn next_line(state: *Lines) bool`: Advances to the next line, storing it in state.item and returning true.
@@ -529,7 +528,7 @@ needs an operating system.
 ## core/crypto/blake2b
 
 - `struct State { hash: [8]u64, block: [128]u8, used: usize, // Bytes compressed so far, as a 128-bit counter. low: u64, high: u64, length: usize, failed: bool, }`
-- `fn init(state: *State, length: usize, key: []const u8)`: Sets state up for a length-byte digest (1-64), keyed when key is not empty (at most 64 bytes).
+- `fn make(length: usize, key: []const u8) State`: A stream for a length-byte digest (1-64), keyed when key is not empty (at most 64 bytes).
 - `fn update(state: *State, input: []const u8)`
 - `fn finish(state: *State, destination: []u8) []u8`: Writes the digest into the first length bytes of destination;
 - `fn sum(destination: []u8, input: []const u8) []u8`: One-shot digest of input, destination.len bytes long (1-64), unkeyed.
@@ -637,7 +636,7 @@ needs an operating system.
 ## core/crypto/poly1305
 
 - `struct State { r: [5]u64, h: [5]u64, pad: [4]u32, buffer: [16]u8, used: usize, keyed: bool }`: RFC 8439 section 2.5.
-- `fn init(state: *State, key: []const u8) !`: A key that is not 32 bytes fails with InvalidInput.
+- `fn make(key: []const u8) State!`: A key that is not 32 bytes fails with InvalidInput.
 - `fn update(state: *State, input: []const u8)`: Adds input.
 - `fn finish(state: *State) [16]u8`: The 16-byte tag.
 - `fn authenticate(message: []const u8, key: []const u8) [16]u8!`
@@ -647,7 +646,7 @@ needs an operating system.
 
 - `enum HashAlg { Sha256, Sha384, Sha512, }`
 - `struct PublicKey { modulus: []const u8, exponent: []const u8, }`
-- `fn sha384_init(state: *sha512.State)`: FIPS 180-4 SHA-384 wrappers forwarding to core/crypto/sha512.
+- `fn make_sha384() sha512.State`: FIPS 180-4 SHA-384 wrappers forwarding to core/crypto/sha512.
 - `fn sha384_finish(state: *sha512.State, out: []u8)`
 - `fn sha384_sum(out: []u8, msg: []const u8)`
 - `fn parse_pkcs1(pkcs1_der: []const u8) PublicKey!parse.ParseErr`: Parses DER RSAPublicKey ::= SEQUENCE { modulus INTEGER, publicExponent INTEGER }.
@@ -659,8 +658,8 @@ needs an operating system.
 ## core/crypto/sha256
 
 - `fn compress(state: *[8]u32, data: []const u8)`: Compresses each whole 64-byte block of data into state, a raw SHA-256 chaining value, with no padding or length.
-- `struct State { state: [8]u32, tail: [64]u8, tail_length: usize, length: u64, initialized: bool, failed: bool }`: Zero is an empty SHA-256 stream.
-- `fn init(context: *State)`: Starts context as an empty stream, or resets a used or failed one.
+- `struct State { state: [8]u32, tail: [64]u8, tail_length: usize, length: u64, initialized: bool, failed: bool }`: Zero is an empty SHA-256 stream;
+- `fn make() State`: An empty stream.
 - `fn update(context: *State, input: []const u8)`: Adds one chunk.
 - `fn finish(context: *State, destination: []u8) []u8`: Finishes into 32 caller-owned bytes, or returns an empty slice on failure.
 - `fn sum(destination: []u8, input: []const u8) []u8`: Writes the 32-byte SHA-256 digest.
@@ -668,11 +667,11 @@ needs an operating system.
 ## core/crypto/sha512
 
 - `struct State { words: [8]u64, buffer: [128]u8, used: usize, low: u64, high: u64, initialized: bool, failed: bool }`: Zero is an empty SHA-512 stream.
-- `fn init(state: *State)`: Starts state as an empty stream, or resets a used or failed one.
+- `fn make() State`: An empty SHA-512 stream;
 - `fn update(state: *State, input: []const u8)`: Adds input.
 - `fn finish(state: *State, destination: []u8) []u8`: Finishes into 64 caller-owned bytes, or returns an empty slice when destination is shorter or an update failed.
 - `fn sum(destination: []u8, input: []const u8) []u8`: Writes the 64-byte SHA-512 digest.
-- `fn sha384_init(state: *State)`: Starts state as an empty FIPS 180-4 SHA-384 stream.
+- `fn make_384() State`: An empty FIPS 180-4 SHA-384 stream.
 - `fn sha384_finish(state: *State, destination: []u8) []u8`: Finishes a SHA-384 stream into 48 caller-owned bytes, or empty slice on failure/short destination.
 - `fn sha384_sum(destination: []u8, input: []const u8) []u8`: Writes the 48-byte SHA-384 digest.
 
@@ -1508,11 +1507,11 @@ needs an operating system.
 - `fn is_sorted<T>(values: []const T) bool`: Whether values is in ascending order.
 - `fn is_sorted_by<T>(values: []const T, less: fn(T, T) bool) bool`: Whether values is ordered according to less.
 - `fn lower_bound<T>(values: []const T, target: T) usize`: First index in sorted values where !(values[i] < target), or values.len.
-- `fn search_by<T>(values: []const T, predicate: fn(T) bool) usize`: First index in values where predicate(values[i]) is true, assuming predicate is false on a prefix and true on the remaining suffix, or ...
+- `fn partition_point<T>(values: []const T, predicate: fn(T) bool) usize`: First index in values where predicate(values[i]) is true, assuming predicate is false on a prefix and true on the remaining suffix, or ...
 - `fn sort_by_ctx<T, C>(values: []T, less: fn(T, T, *C) bool, context: *C)`: Sorts in place by less(a, b, context) without allocating.
 - `fn stable_by_ctx<T, C>(values: []T, scratch: []T, less: fn(T, T, *C) bool, context: *C)`: Sorts in place by less(a, b, context), keeping equal elements in original order.
 - `fn is_sorted_by_ctx<T, C>(values: []const T, less: fn(T, T, *C) bool, context: *C) bool`: Whether values is ordered according to less(a, b, context).
-- `fn search_by_ctx<T, C>(values: []const T, predicate: fn(T, *C) bool, context: *C) usize`: First index in values where predicate(values[i], context) is true, or values.len.
+- `fn partition_point_ctx<T, C>(values: []const T, predicate: fn(T, *C) bool, context: *C) usize`: First index in values where predicate(values[i], context) is true, or values.len.
 
 ## core/sync/atomic
 
@@ -2161,7 +2160,7 @@ needs an operating system.
 ## heap/mem
 
 - `const SmallArenaBlock: usize = 1 * GiB`: Block reservation for arenas a program may have thousands of, such as a container's own arena: reserved address space only, so 1 GiB is ...
-- `nocopy struct Arena { // First block only: the newest block, where pushes go. current: *Arena, // The block before this one; nil for the first block. previous: *Arena, // This block's bytes, header included. data: []u8, // Position of data[0]. base: usize, // Bytes used in this block, header included. offset: usize, // Bytes of this block ready to use: what the OS has committed of a // mapping (only Windows commits on demand), or a whole caller buffer. committed: usize, // From this offset on, the block was never handed out and still holds the // zeros the OS gave it, so zeroing pushes skip it and its pages stay // untouched. The block's length when its memory may hold old bytes. fresh: usize, // This block is an OS mapping that release returns. owns_memory: bool, // First block only. Never add blocks: set for arena_from_buffer. fixed_buffer: bool, // First block only. Opt-in diagnostic scribble; does not make expired pointers safe. poison_on_rewind: bool, // First block only. Opt-in: rewound and reset whole OS pages, and released // OS blocks, become inaccessible (see quarantine). protect_on_rewind: bool, // First block only. Opt-in thread-affinity check on push/rewind/release. check_thread: bool, // First block only: where new blocks come from. source: Source, // First block only: backing bytes across all blocks. backing: usize, // First block only: bumped on rewind, reset, and release (for mem.Ref<T>). generation: u64, // First block only: thread id owning this arena when check_thread is enabled. owner_thread: u64, // This block only: byte offset from which pages are currently PROT_NONE (0 = none). protected_from: usize, // First block only: blocks returned by released sub-arenas (mem.within / // mem.sub_arena), reused by later sub-arenas before carving fresh bytes. recycled_blocks: *RecycledBlock, }`: An arena is a chain of blocks.
+- `nocopy struct Arena { // First block only: the newest block, where pushes go. current: *Arena, // The block before this one; nil for the first block. previous: *Arena, // This block's bytes, header included. data: []u8, // Position of data[0]. base: usize, // Bytes used in this block, header included. offset: usize, // Bytes of this block ready to use: what the OS has committed of a // mapping (only Windows commits on demand), or a whole caller buffer. committed: usize, // From this offset on, the block was never handed out and still holds the // zeros the OS gave it, so zeroing pushes skip it and its pages stay // untouched. The block's length when its memory may hold old bytes. fresh: usize, // This block is an OS mapping that release returns. owns_memory: bool, // First block only. Never add blocks: set for arena_from_buffer. fixed_buffer: bool, // First block only. Opt-in diagnostic scribble; does not make expired pointers safe. poison_on_rewind: bool, // First block only. Opt-in: rewound and reset whole OS pages, and released // OS blocks, become inaccessible (see quarantine). protect_on_rewind: bool, // First block only. Opt-in thread-affinity check on push/rewind/release. check_thread: bool, // First block only: where new blocks come from. source: Source, // First block only: backing bytes across all blocks. backing: usize, // First block only: bumped on rewind, reset, and release (for mem.Handle<T>). generation: u64, // First block only: thread id owning this arena when check_thread is enabled. owner_thread: u64, // This block only: byte offset from which pages are currently PROT_NONE (0 = none). protected_from: usize, // First block only: blocks returned by released sub-arenas (mem.within / // mem.sub_arena), reused by later sub-arenas before carving fresh bytes. recycled_blocks: *RecycledBlock, }`: An arena is a chain of blocks.
 - `struct Source { context: rawptr, take: fn(rawptr, usize) []u8, give: fn(rawptr, []u8), // Preferred size of each block; zero picks the default for the source. block_size: usize, // Cap on backing bytes across all blocks, headers included; zero means none. limit: usize, }`: Where an arena's blocks come from.
 - `const ArenaHeader: usize = 160`: Bytes the arena header takes at the start of each block, and of every arena_from_buffer buffer.
 - `const ArenaBufferOverhead: usize = ArenaHeader + 15`: Maximum bytes consumed by the header and aligning arbitrary caller storage.
@@ -2190,10 +2189,10 @@ needs an operating system.
 - `fn advise_sparse(bytes: []u8)`: Tells the OS that bytes will be touched sparsely, such as one receive buffer per connection of which few are busy: on Linux the whole pages ...
 - `fn push<T>(arena: *Arena) *T`: Pushes one fresh T: zeroed, then T's field defaults.
 - `fn push_value<T>(arena: *Arena, value: T) *T`: Pushes one T initialized to value and returns its address in the arena.
-- `struct Ref<T> { ptr: *T, arena: *const Arena, generation: u64, }`: Generational arena reference.
-- `fn push_ref<T>(arena: *Arena) Ref<T>`: Pushes one fresh T and returns a generational Ref<T> bound to arena's current generation.
-- `fn deref<T>(ref: Ref<T>) *T`: Validates that ref's arena has not been rewound, reset, or released, and returns *T.
-- `fn ref_valid<T>(ref: Ref<T>) bool`: Reports whether ref still points into a live generation of its arena.
+- `struct Handle<T> { ptr: *T, arena: *const Arena, generation: u64, }`: A generation-checked handle to one value in an arena, like a pool.Handle: resolve fails once the arena was rewound, reset or released, so a ...
+- `fn push_handle<T>(arena: *Arena) Handle<T>`: Pushes one fresh T and returns its handle, bound to arena's current generation.
+- `fn resolve<T>(handle: Handle<T>) *T!`: The value's address, or a failure when the arena was rewound, reset or released since push_handle, or the handle is zero.
+- `fn is_live<T>(handle: Handle<T>) bool`: Whether handle still points into a live generation of its arena.
 - `fn push_array<T>(arena: *Arena, count: usize) []T`: Pushes count zeroed elements.
 - `fn push_bytes(arena: *Arena, count: usize) []u8`: Pushes count uninitialized bytes, for buffers that are written before they are read.
 - `fn try_push<T>(arena: *Arena) *T!AllocErr`: Fallible push of one fresh T: zeroed, then T's field defaults.
@@ -2257,16 +2256,11 @@ needs an operating system.
 - `fn len(state: *const Builder) usize`: Number of bytes currently written to state.
 - `fn is_empty(state: *const Builder) bool`: Whether no bytes have been written to state.
 - `fn clear(state: *Builder)`: Empties the builder.
-- `fn reserve(arena: *mem.Arena, state: *Builder, capacity: usize)`: Exact capacity reservation.
-- `fn append(arena: *mem.Arena, state: *Builder, source: []const u8)`: Appends source, growing geometrically.
-- `fn append_byte(arena: *mem.Arena, state: *Builder, byte: u8)`: Appends one byte, growing geometrically in arena when needed.
-- `struct Writer { arena: *mem.Arena, builder: *Builder, }`: Binds an arena and Builder so io.print_to and io.write can grow the builder.
-- `fn make_writer(arena: *mem.Arena, state: *Builder) Writer`: Creates an io.Writer adapter that appends written bytes into state using arena.
-- `fn writer(state: *Writer) io.Writer`: An io.Writer that appends into state.builder using state.arena.
-- `fn append_format(arena: *mem.Arena, state: *Builder, template: []const u8, arguments: ...any)`: Formats template with arguments directly onto the end of state, growing in arena.
-- `fn push(state: *Builder, source: []const u8)`: Appends source using the arena bound to state (via make_builder or a prior append).
-- `fn push_byte(state: *Builder, byte: u8)`: Appends one byte using the arena bound to state.
-- `fn push_format(state: *Builder, template: []const u8, arguments: ...any)`: Formats template with arguments onto state using the arena bound to state.
+- `fn reserve(state: *Builder, capacity: usize)`: Exact capacity reservation in the builder's arena.
+- `fn push(state: *Builder, source: []const u8)`: Appends source, growing geometrically in the builder's arena.
+- `fn push_byte(state: *Builder, byte: u8)`: Appends one byte, growing geometrically in the builder's arena.
+- `fn writer(state: *Builder) io.Writer`: An io.Writer that appends written bytes into state, growing in its arena.
+- `fn push_format(state: *Builder, template: []const u8, arguments: ...any)`: Formats template with arguments onto the end of state, growing in its arena.
 - `fn clone(arena: *mem.Arena, source: []const u8) []u8`: Copies source into arena.
 - `fn ascii_lower(arena: *mem.Arena, source: []const u8) []u8`: Copies source into arena with ASCII uppercase letters lowered.
 - `fn ascii_upper(arena: *mem.Arena, source: []const u8) []u8`: Copies source into arena with ASCII lowercase letters raised.
@@ -2656,7 +2650,7 @@ needs an operating system.
 - `struct PoolConfig { addr: socket.Ipv4Address, user: []const u8, database: []const u8, password: []const u8, use_tls: bool, tls: tls13.ClientConfig, }`
 - `nocopy struct PooledConn { conn: net.Connection, tls: *tls13.Session, pg: Client, active: bool, in_use: bool, }`
 - `nocopy struct Pool { config: PoolConfig, slots: [8]PooledConn, }`
-- `fn pool_init(config: PoolConfig) Pool`
+- `fn pool_open(config: PoolConfig) Pool`
 - `fn pool_acquire(pool: *Pool, arena: *mem.Arena) *PooledConn!io.IoErr`
 - `fn pool_release(slot: *PooledConn)`
 - `fn pool_close(pool: *Pool)`
@@ -2694,7 +2688,7 @@ needs an operating system.
 - `fn connect_tls(arena: *mem.Arena, addr: *const socket.Ipv4Address, cfg: tls13.ClientConfig) *TlsConn!io.IoErr`: Connects over TCP + pure-Dyn TLS 1.3 to a TLS-enabled Redis server.
 - `fn close_tls(conn: *TlsConn)`
 - `nocopy struct Pipeline { wire: array.Array<u8>, count: usize, }`
-- `fn pipeline_init(arena: *mem.Arena) Pipeline`
+- `fn pipeline_make_in(arena: *mem.Arena) Pipeline`
 - `fn pipeline_push(p: *Pipeline, arena: *mem.Arena, args: []const []const u8)`
 - `fn pipeline_exec(c: *Client, p: *Pipeline, arena: *mem.Arena) []Value!io.IoErr`: Flushes all queued pipeline commands in one write and reads every reply in order.
 - `struct PubSubMessage { kind: []const u8, channel: []const u8, pattern: []const u8, payload: []const u8, count: i64, }`
@@ -2767,8 +2761,7 @@ needs an operating system.
 - `nocopy struct WorkPool { workers: [POOL_MAX_WORKERS]WorkerSlot, worker_count: usize, stack_size: usize, arena: *mem.Arena, alloc_mu: sync.Mutex, free_list: *Fiber, free_count: usize, global_mu: sync.Mutex, wake_cond: sync.Condition, idle_cond: sync.Condition, global_q: [GLOBAL_Q_CAP]*Fiber, global_head: usize, global_count: usize, pending: atomic.AtomicUsize, steals: atomic.AtomicUsize, completed: atomic.AtomicUsize, stopping: atomic.AtomicU32, }`
 - `const DefaultStackSize: usize = 64 * mem.KiB`: Default per-fiber stack size used by pool_open when PoolOptions.stack_size is 0.
 - `struct PoolOptions { workers: usize, stack_size: usize, }`: Options for pool_open.
-- `fn pool_open(arena: *mem.Arena, options: PoolOptions) *WorkPool!FiberErr`: Starts a work-stealing fiber pool using options with defaults for any zero fields.
-- `fn pool_start(arena: *mem.Arena, worker_count: usize, stack_size: usize) *WorkPool!FiberErr`: Starts a multi-threaded work-stealing fiber pool with `worker_count` OS threads (clamped to 1..POOL_MAX_WORKERS).
+- `fn pool_open(arena: *mem.Arena, options: PoolOptions) *WorkPool!FiberErr`: Starts a multi-threaded work-stealing fiber pool, with defaults for any zero fields.
 - `fn pool_submit<C>(pool: *WorkPool, work: fn(*C), context: *C) !FiberErr`: Submits a fiber task to the work-stealing pool.
 - `fn pool_yield()`: Yields the running pool fiber back to the work-stealing scheduler.
 - `fn pool_wait_idle(pool: *WorkPool)`: Blocks until all submitted fibers have completed.
@@ -3086,16 +3079,6 @@ needs an operating system.
 - `struct Router<T> { routes: []const Route<T>, state: *T, // Runs when no route matches the path; nil answers 404. fallback: fn(*Response, *const Request, *T) !io.IoErr, failed: bool, failure: io.IoErr, failed_route: usize, }`: A route table bound to its state.
 - `fn router<T>(routes: []const Route<T>, state: *T) Router<T>`
 - `fn dispatch<T>(table: *Router<T>, response: *Response, request: *const Request) !io.IoErr`: Runs the matching route.
-- `struct PlainRoute { method: []const u8, pattern: []const u8, handler: Handler, }`: A stateless route: a method, a path pattern (with optional :name segments), and a plain Handler with no shared state parameter.
-- `fn handle_get(pattern: []const u8, handler: Handler) PlainRoute`
-- `fn handle_post(pattern: []const u8, handler: Handler) PlainRoute`
-- `fn handle_put(pattern: []const u8, handler: Handler) PlainRoute`
-- `fn handle_patch(pattern: []const u8, handler: Handler) PlainRoute`
-- `fn handle_delete(pattern: []const u8, handler: Handler) PlainRoute`
-- `fn handle(method: []const u8, pattern: []const u8, handler: Handler) PlainRoute`
-- `struct PlainRouter { routes: []const PlainRoute, fallback: Handler, failed: bool, failure: io.IoErr, failed_route: usize, }`: A stateless route table checked once by plain_router.
-- `fn plain_router(routes: []const PlainRoute) PlainRouter`
-- `fn dispatch_plain(table: *PlainRouter, response: *Response, request: *const Request) !io.IoErr`
 - `fn param(request: *const Request, name: []const u8) []const u8!io.IoErr`: Path parameter captured by a route pattern, still percent-encoded.
 - `struct Asset { // URL path below the mount, without a leading slash: "css/app.css". path: []const u8, content_type: []const u8, body: []const u8, // Empty when gzip would not be smaller. gzip: []const u8, // Quoted strong validator: "\"0123456789abcdef\"". etag: []const u8, // Unix seconds for Last-Modified, or 0 to leave it out. modified: i64, }`
 - `struct Assets { items: []Asset, count: usize }`: Assets in caller storage;
@@ -3149,10 +3132,9 @@ needs an operating system.
 - `fn arena(response: *http.Response) *mem.Arena`: Scratch for the current handler, in the worker's request arena: allocate from it and never free.
 - `fn worker_index(response: *http.Response) usize`: Which of the started workers runs this handler, from 0: an index into per-worker state, such as one database connection each, which then ...
 - `type IoErr = io.IoErr`
-- `struct ListenOptions { workers: usize, connections_per_worker: usize, request_arena_size: usize, extra_arena: usize, }`: High-level options for listen / listen_handler / listen_with.
-- `fn listen(address: []const u8, routes: []const http.PlainRoute, options: ListenOptions) !io.IoErr`: Listens on address ("127.0.0.1:8080", "localhost:8080" or ":8080") with a stateless route table (http.handle_get / handle_post / ...) until ...
+- `struct ListenOptions { workers: usize, connections_per_worker: usize, request_arena_size: usize, extra_arena: usize, }`: High-level options for listen and listen_handler.
 - `fn listen_handler(address: []const u8, handler: http.Handler, options: ListenOptions) !io.IoErr`: Listens on address with a single stateless handler until SIGINT or SIGTERM.
-- `fn listen_with<T>(address: []const u8, routes: []const http.Route<T>, state: *T, options: ListenOptions) !io.IoErr`: Listens on address with a stateful route table (http.get / post / ...) and shared state pointer until SIGINT or SIGTERM.
+- `fn listen<T>(address: []const u8, routes: []const http.Route<T>, state: *T, options: ListenOptions) !io.IoErr`: Listens on address ("127.0.0.1:8080", "localhost:8080" or ":8080") with a route table (http.get / post / ...) and the state every handler ...
 - `fn serve<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr`: Runs the server until SIGINT or SIGTERM: watches the signals first (before any thread starts, as std/process/signal requires), starts ...
 - `fn serve_router<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config, table: *http.Router<T>) !io.IoErr`: serve with a route table.
 - `const Http2Streams: usize = 100`
@@ -4128,16 +4110,13 @@ needs an operating system.
 ## std/thread
 
 - `type IoErr = io.IoErr`
-- `const DefaultStackSize: usize = 128 * mem.KiB`: Default thread stack size used by run and scope_run when SpawnOptions.stack_size is 0.
-- `struct SpawnOptions { stack_size: usize, }`: Options for run and scope_run.
+- `const DefaultStackSize: usize = 128 * mem.KiB`: Stack size of a thread whose SpawnOptions leave both stack fields zero.
+- `struct SpawnOptions { stack_size: usize, stack: []u8, }`: How a thread gets its stack.
 - `struct Spawner { data: rawptr, spawn: fn(rawptr, *mem.Arena, usize, fn(rawptr) isize, rawptr) rawptr, join: fn(rawptr, rawptr) bool, }`: A thread creator chosen by the caller, for code that starts threads on someone else's behalf (servers, pools).
-- `fn spawn<C>(arena: *mem.Arena, stack: []u8, entry: fn(*C) isize, context: *C) *Thread!io.IoErr`: Starts entry(context) on a new thread with stack as its stack.
-- `fn spawn_with_size<C>(arena: *mem.Arena, size: usize, entry: fn(*C) isize, context: *C) *Thread!io.IoErr`: As spawn, with a stack of size bytes that the thread owns until join.
-- `fn run<C>(arena: *mem.Arena, entry: fn(*C), context: *C, options: SpawnOptions) *Thread!io.IoErr`: Starts entry(context) on a new thread with no exit code required and a default stack size (DefaultStackSize when options.stack_size == 0).
+- `fn spawn<C>(arena: *mem.Arena, entry: fn(*C), context: *C, options: SpawnOptions) *Thread!io.IoErr`: Starts entry(context) on a new thread.
 - `nocopy struct Scope { arena: *mem.Arena, first: *ScopeThread, }`: Threads started through a scope are all joined by scope_join, so their contexts may live on the stack of the function that owns the scope:  ...
 - `fn scope(arena: *mem.Arena) Scope`
-- `fn scope_spawn<C>(scope: *Scope, stack_size: usize, entry: fn(*C) isize, context: *C) !io.IoErr`: Starts entry(context) on a new thread with an owned stack of stack_size bytes.
-- `fn scope_run<C>(scope: *Scope, entry: fn(*C), context: *C, options: SpawnOptions) !io.IoErr`: Starts entry(context) inside scope with no exit code required and a default stack size (DefaultStackSize when options.stack_size == 0).
+- `fn scope_spawn<C>(scope: *Scope, entry: fn(*C), context: *C, options: SpawnOptions) !io.IoErr`: Starts entry(context) inside scope, as spawn does.
 - `fn scope_join(scope: *Scope)`: Waits for every thread the scope started, newest first.
 - `fn parallel_for<C>(arena: *mem.Arena, count: usize, context: *const C, body: fn(*const C, usize, usize)) !io.IoErr`: Runs body over 0..count, split into one contiguous part per core, on threads that are all joined before parallel_for returns:  try ...
 - `struct Thread { handle: rawptr, identifier: u32, entry: fn(rawptr) isize, context: rawptr, ready: atomic.AtomicU32 }`
@@ -4145,7 +4124,7 @@ needs an operating system.
 - `fn id(thread: *const Thread) u32`: Mach thread identifier while unjoined;
 - `fn yield_now()`
 - `fn cpu_count() usize`: Logical CPUs currently available (hw.activecpu), at least 1.
-- `struct Thread { tid: atomic.AtomicU32, stack: []u8, pthread_handle: rawptr, pthread_entry: fn(rawptr) isize, pthread_context: rawptr, is_pthread: bool, joined: bool, }`: stack is the mapping spawn_with_size made for the thread, or empty.
+- `struct Thread { tid: atomic.AtomicU32, stack: []u8, pthread_handle: rawptr, pthread_entry: fn(rawptr) isize, pthread_context: rawptr, is_pthread: bool, joined: bool, }`: stack is the mapping spawn made for the thread, or empty.
 - `struct Thread { native: win.Thread }`
 
 ## std/thread/pool
@@ -4154,7 +4133,6 @@ needs an operating system.
 - `struct Options { workers: usize, capacity: usize, stack_size: usize, }`: Options for open.
 - `fn open(arena: *mem.Arena, options: Options) *Pool!io.IoErr`: Opens a thread pool using options with defaults for any zero fields.
 - `nocopy struct Pool { lock: sync.Mutex, ready: sync.Condition, idle: sync.Condition, tasks: []Task, head: usize, count: usize, running: usize, stopping: bool, workers: []*thread.Thread, // Handles from spawner instead of workers, when started by start_spawned. natives: []rawptr, spawner: *const thread.Spawner, started: usize, }`: Pools live in the caller's arena and must not move.
-- `fn start(arena: *mem.Arena, workers: usize, capacity: usize, stack_size: usize) *Pool!io.IoErr`: Starts workers threads, each with an owned stack of stack_size bytes, and a queue of capacity tasks.
 - `fn submit<C>(pool: *Pool, work: fn(*C), context: *C) bool`: Queues work(context) to run on a worker thread.
 - `fn wait(pool: *Pool)`: Blocks until every queued task has finished, including tasks submitted by running tasks.
 - `fn start_spawned(arena: *mem.Arena, workers: usize, capacity: usize, stack_size: usize, spawner: *const thread.Spawner) *Pool!io.IoErr`: Like start, with threads from spawner, such as std/thread/posix spawner() for tasks that call C libraries.
@@ -4167,7 +4145,7 @@ needs an operating system.
 ## std/thread/posix
 
 - `struct Thread { handle: rawptr, entry: fn(rawptr) isize, context: rawptr, joined: bool }`: One shape on Linux and macOS.
-- `fn spawn<C>(arena: *mem.Arena, stack_size: usize, entry: fn(*C) isize, context: *C) *Thread!io.IoErr`: The system owns the stack;
+- `fn spawn<C>(arena: *mem.Arena, entry: fn(*C), context: *C, options: threading.SpawnOptions) *Thread!io.IoErr`: The system owns the stack;
 - `fn join(thread: *Thread) !io.IoErr`: Waits for the thread.
 - `fn spawner() threading.Spawner`: A std/thread Spawner that starts these threads, for servers and pools.
 
@@ -4189,7 +4167,7 @@ needs an operating system.
 - `fn since(start: Instant) i64`: Nanoseconds elapsed since start on the monotonic clock.
 - `fn monotonic_now() Instant`: The clocks.
 - `fn realtime_now() Instant`
-- `fn monotonic() i64`: The monotonic clock in nanoseconds, for timestamps that are only compared or subtracted, like the durations they give.
+- `fn monotonic_ns() i64`: The monotonic clock in nanoseconds, for timestamps that are only compared or subtracted, like the durations they give.
 - `fn sleep(duration: i64)`: Sleeps at least duration nanoseconds;
 - `fn deadline_after(duration: i64) Deadline`: The deadline duration from now.
 - `fn deadline_expired(deadline: *const Deadline) bool`

@@ -22,11 +22,10 @@ use atomic "core/sync/atomic"
 '''
 SOURCE = IMPORTS + r'''
 struct Shared { gate: atomic.AtomicU32, arrived: atomic.AtomicU32, value: u32 }
-fn worker(shared: *Shared) isize {
+fn worker(shared: *Shared) {
   atomic.store_u32(&shared.arrived, 1, atomic.SeqCst)
   for atomic.load_u32(&shared.gate, atomic.SeqCst) == 0 { thread.yield_now() }
   shared.value = 42
-  return 0
 }
 // Whether err is InvalidInput and the arena is back at mark.
 fn rejected(err: io.IoErr, arena: *mem.Arena, mark: usize) bool {
@@ -35,15 +34,15 @@ fn rejected(err: io.IoErr, arena: *mem.Arena, mark: usize) bool {
     _ => { return false }
   }
 }
-fn sized_invalid(arena: *mem.Arena, size: usize, entry: fn(*Shared) isize, mark: usize) {
-  _ = thread.spawn_with_size(arena, size, entry, nil) catch err {
+fn sized_invalid(arena: *mem.Arena, size: usize, entry: fn(*Shared), mark: usize) {
+  _ = thread.spawn(arena, entry, nil, thread.SpawnOptions{ stack_size: size }) catch err {
     if !rejected(err, arena, mark) { #panic("invalid input result/rollback") }
     return
   }
   #panic("invalid input result/rollback")
 }
-fn stack_invalid(arena: *mem.Arena, stack: []u8, entry: fn(*Shared) isize, mark: usize) {
-  _ = thread.spawn(arena, stack, entry, nil) catch err {
+fn stack_invalid(arena: *mem.Arena, stack: []u8, entry: fn(*Shared), mark: usize) {
+  _ = thread.spawn(arena, entry, nil, thread.SpawnOptions{ stack: stack }) catch err {
     if !rejected(err, arena, mark) { #panic("invalid input result/rollback") }
     return
   }
@@ -63,19 +62,20 @@ fn main() {
   _ = mem.push_bytes(arena, 7)
   mark := mem.arena_mark(arena)
   stack: [131072]u8
-  for size in [0, 1, 255] {
+  // Zero stack fields pick the default stack, so only 1 and 255 are too small.
+  for size in [1, 255] {
     sized_invalid(arena, #cast(usize, size), worker, mark)
     stack_invalid(arena, stack[..size], worker, mark)
   }
-  no_entry: fn(*Shared) isize = nil
+  no_entry: fn(*Shared) = nil
   sized_invalid(arena, 131072, no_entry, mark)
   stack_invalid(arena, stack[..], no_entry, mark)
   first := Shared{}
   second := Shared{}
-  stable := thread.spawn_with_size(arena, 131072, worker, &first) catch { #panic("owned spawn") }
+  stable := thread.spawn(arena, worker, &first, thread.SpawnOptions{ stack_size: 131072 }) catch { #panic("owned spawn") }
   if stable == nil { #panic("owned spawn") }
   owned_mark := mem.arena_mark(arena)
-  borrowed := thread.spawn(arena, stack[..], worker, &second) catch { #panic("borrowed spawn") }
+  borrowed := thread.spawn(arena, worker, &second, thread.SpawnOptions{ stack: stack[..] }) catch { #panic("borrowed spawn") }
   if borrowed == nil { #panic("borrowed spawn") }
   if borrowed == stable || owned_mark <= mark { #panic("stable distinct nodes") }
   for atomic.load_u32(&first.arrived, atomic.SeqCst) == 0 || atomic.load_u32(&second.arrived, atomic.SeqCst) == 0 { thread.yield_now() }
@@ -106,8 +106,9 @@ fn main() {
 }
 '''
 EXHAUSTION = IMPORTS + r'''
-fn forbidden(context: *u8) isize { if context == nil { #panic("WORKER_STARTED") }
-return 0 }
+fn forbidden(context: *u8) {
+  if context == nil { #panic("WORKER_STARTED") }
+}
 fn main() {
   backing: [mem.ArenaBufferOverhead]u8
   skip := (16-(#cast(usize,&backing[0]) & 15)) & 15
@@ -141,8 +142,8 @@ def main():
             output = build(work, SOURCE, mode)
             result = subprocess.run([str(output)], capture_output=True, timeout=20)
             assert result.returncode == 0, (mode, result.returncode, result.stdout, result.stderr)
-            for call in ('thread.spawn_with_size(arena, 131072, forbidden, nil)',
-                         'thread.spawn(arena, stack[..], forbidden, nil)'):
+            for call in ('thread.spawn(arena, forbidden, nil, thread.SpawnOptions{ stack_size: 131072 })',
+                         'thread.spawn(arena, forbidden, nil, thread.SpawnOptions{ stack: stack[..] })'):
                 output = build(work, EXHAUSTION.replace('SPAWN\n', '_ = ' + call + ' catch { #panic("spawn failed") }\n'), mode)
                 result = subprocess.run([str(output)], capture_output=True, timeout=10)
                 diagnostic = result.stdout + result.stderr
@@ -151,7 +152,7 @@ def main():
             print('PASS native thread results and arena exhaustion ' + mode, flush=True)
             if args.cross:
                 for target in ('x86_64-windows', 'aarch64-macos'):
-                    for source in (SOURCE, EXHAUSTION.replace('SPAWN\n', '_ = thread.spawn_with_size(arena, 131072, forbidden, nil) catch { #panic("spawn failed") }\n')):
+                    for source in (SOURCE, EXHAUSTION.replace('SPAWN\n', '_ = thread.spawn(arena, forbidden, nil, thread.SpawnOptions{ stack_size: 131072 }) catch { #panic("spawn failed") }\n')):
                         build(work, source, mode, target)
                     print('PASS target link ' + target + ' ' + mode + ' (execution requires native host)', flush=True)
 

@@ -23,16 +23,15 @@ use "heap/mem"
 use "std/console"
 use "std/thread"
 
-fn worker(out: *i32) isize {
+fn worker(out: *i32) {
   out.* = 42
-  return 0
 }
 
 fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   val: i32 = 0
-  t := thread.spawn_with_size(arena, 65536, worker, &val) catch { #panic("spawn") }
+  t := thread.spawn(arena, worker, &val, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
   thread.join(t) catch { #panic("join") }
   panic.assert(!t.is_pthread, "static binary should use clone")
   panic.assert(val == 42, "worker value")
@@ -53,14 +52,13 @@ use "std/thread"
 extern fn c_malloc "malloc"(n: usize) rawptr
 extern fn c_free "free"(p: rawptr)
 
-fn worker(out: *i32) isize {
+fn worker(out: *i32) {
   for i in 0..200 {
     ptr := c_malloc(64 + #cast(usize, i))
-    if ptr == nil { return 1 }
+    if ptr == nil { return }
     c_free(ptr)
   }
   out.* = 11
-  return 0
 }
 
 fn main() {
@@ -69,7 +67,7 @@ fn main() {
   vals: [8]i32
   threads: [8]*thread.Thread
   for i in 0..8 {
-    threads[i] = thread.spawn_with_size(arena, 65536, worker, &vals[i]) catch { #panic("spawn") }
+    threads[i] = thread.spawn(arena, worker, &vals[i], thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
   }
   sum: i32 = 0
   for i in 0..8 {

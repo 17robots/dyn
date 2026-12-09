@@ -3,16 +3,17 @@ use io "core/io"
 use "core/slice"
 
 // Byte and UTF-8 string construction share this byte-oriented builder. No UTF-8
-// validation is implied. A builder grows in an arena: start from strings.Builder{},
-// strings.make_builder(arena, capacity), or strings.Builder{ storage: bytes } to use
-// caller storage first. For fixed storage that must not grow, write into a fmt.Buffer.
+// validation is implied. A builder grows in the arena it holds: start from
+// strings.make_builder(arena, capacity), strings.Builder{ arena: arena }, or
+// strings.Builder{ storage: bytes, arena: arena } to use caller storage first.
+// For fixed storage that must not grow, write into a fmt.Buffer.
 pub nocopy struct Builder { storage: []u8, length: usize, arena: *mem.Arena }
 
 // Returns a builder with at least capacity bytes preallocated in arena.
 pub fn make_builder(arena: *mem.Arena, capacity: usize) Builder {
   state := Builder{ arena: arena }
   if capacity > 0 {
-    reserve(arena, &state, capacity)
+    reserve(&state, capacity)
   }
   return #take(&state)
 }
@@ -39,15 +40,19 @@ pub fn clear(state: *Builder) {
   state.length = 0
 }
 
-// Exact capacity reservation. Panics when the arena is exhausted. Storage
-// that is the arena's newest push grows in place when its block has room;
-// otherwise the bytes move and the old buffer stays allocated until the
-// caller rewinds or resets the arena.
-pub fn reserve(arena: *mem.Arena, state: *Builder, capacity: usize) {
+// Exact capacity reservation in the builder's arena. Panics when the builder
+// has no arena or the arena is exhausted. Storage that is the arena's newest
+// push grows in place when its block has room; otherwise the bytes move and
+// the old buffer stays allocated until the caller rewinds or resets the arena.
+pub fn reserve(state: *Builder, capacity: usize) {
   if state.length > state.storage.len {
     #panic("builder length is past its storage")
   }
   if capacity <= state.storage.len { return }
+  arena := state.arena
+  if arena == nil {
+    #panic("strings.Builder has no arena (use strings.make_builder or Builder{ arena: arena })")
+  }
   if at_cursor(arena, state.storage, capacity - state.storage.len) {
     _ = mem.push_bytes(arena, capacity - state.storage.len)
     state.storage = #slice(&state.storage[0], capacity)
@@ -67,13 +72,11 @@ fn at_cursor(arena: *const mem.Arena, data: []const u8, extra: usize) bool {
   return #cast(usize, &data[0]) + data.len == cursor && block.data.len - block.offset >= extra
 }
 
-// Appends source, growing geometrically. Panics when the arena cannot hold
-// the selected capacity. Existing views must be reacquired after mutation.
-// Source may borrow this builder.
-pub fn append(arena: *mem.Arena, state: *Builder, source: []const u8) {
-  if state.arena == nil {
-    state.arena = arena
-  }
+// Appends source, growing geometrically in the builder's arena. Panics when
+// the builder has no arena or the arena cannot hold the selected capacity.
+// Existing views must be reacquired after mutation. Source may borrow this
+// builder.
+pub fn push(state: *Builder, source: []const u8) {
   if state.length > state.storage.len {
     #panic("builder length is past its storage")
   }
@@ -94,67 +97,29 @@ pub fn append(arena: *mem.Arena, state: *Builder, source: []const u8) {
       }
       capacity *= 2
     }
-    reserve(arena, state, capacity)
+    reserve(state, capacity)
   }
   _ = slice.move(state.storage[state.length..], source)
   state.length += source.len
 }
 
-// Appends one byte, growing geometrically in arena when needed.
-pub fn append_byte(arena: *mem.Arena, state: *Builder, byte: u8) {
+// Appends one byte, growing geometrically in the builder's arena.
+pub fn push_byte(state: *Builder, byte: u8) {
   one: [1]u8 = [byte]
-  append(arena, state, one[..])
-}
-
-// Binds an arena and Builder so io.print_to and io.write can grow the builder.
-pub struct Writer {
-  arena: *mem.Arena,
-  builder: *Builder,
-}
-
-// Creates an io.Writer adapter that appends written bytes into state using arena.
-pub fn make_writer(arena: *mem.Arena, state: *Builder) Writer {
-  return Writer{ arena: arena, builder: state }
+  push(state, one[..])
 }
 
 fn builder_write(data: rawptr, source: []const u8) usize!io.IoErr {
-  state := #cast(*Writer, data)
-  append(state.arena, state.builder, source)
+  push(#cast(*Builder, data), source)
   return source.len
 }
 
-// An io.Writer that appends into state.builder using state.arena.
-pub fn writer(state: *Writer) io.Writer {
+// An io.Writer that appends written bytes into state, growing in its arena.
+pub fn writer(state: *Builder) io.Writer {
   return io.Writer{ data: state, write: builder_write }
 }
 
-// Formats template with arguments directly onto the end of state, growing in arena.
-pub fn append_format(arena: *mem.Arena, state: *Builder, template: []const u8, arguments: ...any) {
-  w := Writer{ arena: arena, builder: state }
-  io.print_arguments(writer(&w), template, arguments) catch {}
-}
-
-// Appends source using the arena bound to state (via make_builder or a prior append).
-pub fn push(state: *Builder, source: []const u8) {
-  if state.arena == nil {
-    #panic("strings.push requires a builder with an arena (use strings.make_builder)")
-  }
-  append(state.arena, state, source)
-}
-
-// Appends one byte using the arena bound to state.
-pub fn push_byte(state: *Builder, byte: u8) {
-  if state.arena == nil {
-    #panic("strings.push_byte requires a builder with an arena (use strings.make_builder)")
-  }
-  append_byte(state.arena, state, byte)
-}
-
-// Formats template with arguments onto state using the arena bound to state.
+// Formats template with arguments onto the end of state, growing in its arena.
 pub fn push_format(state: *Builder, template: []const u8, arguments: ...any) {
-  if state.arena == nil {
-    #panic("strings.push_format requires a builder with an arena (use strings.make_builder)")
-  }
-  w := Writer{ arena: state.arena, builder: state }
-  io.print_arguments(writer(&w), template, arguments) catch {}
+  io.print_arguments(writer(state), template, arguments) catch {}
 }

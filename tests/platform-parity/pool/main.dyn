@@ -38,9 +38,9 @@ fn grouped(unused: *u8) {
   pool.group_done(&group)
 }
 
-// Whether starting a pool of no workers fails with InvalidInput.
+// Whether a pool with a stack too small to run on fails with InvalidInput.
 fn start_invalid(arena: *mem.Arena) bool {
-  _ = pool.start(arena, 0, 8, 65536) catch err {
+  _ = pool.open(arena, pool.Options{ workers: 1, capacity: 8, stack_size: 100 }) catch err {
     case err {
       .InvalidInput => { return true }
       _ => { return false }
@@ -55,7 +55,7 @@ fn main() {
     mem.arena_release(arena)
   }
   check(start_invalid(arena))
-  workers := pool.start(arena, 4, 64, 65536) catch { #panic("start") }
+  workers := pool.open(arena, pool.Options{ workers: 4, capacity: 64, stack_size: 65536 }) catch { #panic("start") }
   shared = workers
   for i in 0..1001 {
     values[i] = #cast(u64, i)
