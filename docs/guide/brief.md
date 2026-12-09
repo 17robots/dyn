@@ -87,11 +87,12 @@ fn main() i32 {
 - Generics use `<T>`: `fn max<T>(a: T, b: T) T` infers `T` from arguments;
   `mem.push<Node>(arena)` names it. Inside a generic, `case T { ... }` picks
   code per type at compile time.
-- Print templates: `{}` the next value, `{x}`/`{X}` hexadecimal, `{:N}`
-  pads to N columns (numbers right, text left), `{:<N}`/`{:>N}` left/right,
-  `{:0N}` zero-padded number, `{:.P}` float decimals, `{:N.P}` both,
-  `{:08x}` hex with width, `{{`/`}}` a brace. Structs and enums print their
-  fields and variants. `dyn vet` reports a literal template whose specs or
+- Print templates: `{}` the next value, `{x}`/`{X}` hexadecimal, `{c}` an
+  integer as its character (`'#'`, not `35`), `{:N}` pads to N columns
+  (numbers right, text left), `{:<N}`/`{:>N}` left/right, `{:0N}`
+  zero-padded number, `{:.P}` float decimals, `{:N.P}` both, `{:08x}` hex
+  with width, `{{`/`}}` a brace. Structs and enums print their fields and
+  variants, arrays and slices their elements: `[1, 2, 3]`. `dyn vet` reports a literal template whose specs or
   value count are wrong; at run time a mismatch prints a marker such as
   `{!missing}` or `{!extra: 42}` in place.
 - `defer` runs at block exit. A panic ends the program; it is for bugs.
