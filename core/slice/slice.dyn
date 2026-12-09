@@ -49,7 +49,7 @@ pub fn equal_by<T>(a: []const T, b: []const T, eq: fn(T, T) bool) bool {
 }
 
 // Context-passing element-wise equality check.
-pub fn equal_by_ctx<T, C>(a: []const T, b: []const T, eq: fn(T, T, *C) bool, context: *C) bool {
+pub fn equal_by_ctx<T, C>(a: []const T, b: []const T, eq: fn(T, T, *const C) bool, context: *const C) bool {
   if a.len != b.len { return false }
   for i in 0..a.len {
     if !eq(a[i], b[i], context) { return false }
@@ -66,7 +66,7 @@ pub fn find_by<T>(items: []const T, predicate: fn(T) bool) usize! {
 }
 
 // Returns the first index where `predicate(items[i], context)` is true, or fails if absent.
-pub fn find_by_ctx<T, C>(items: []const T, predicate: fn(T, *C) bool, context: *C) usize! {
+pub fn find_by_ctx<T, C>(items: []const T, predicate: fn(T, *const C) bool, context: *const C) usize! {
   for i in 0..items.len {
     if predicate(items[i], context) { return i }
   }
@@ -84,7 +84,7 @@ pub fn find_last_by<T>(items: []const T, predicate: fn(T) bool) usize! {
 }
 
 // Returns the last index where `predicate(items[i], context)` is true, or fails if absent.
-pub fn find_last_by_ctx<T, C>(items: []const T, predicate: fn(T, *C) bool, context: *C) usize! {
+pub fn find_last_by_ctx<T, C>(items: []const T, predicate: fn(T, *const C) bool, context: *const C) usize! {
   i := items.len
   for i > 0 {
     i -= 1
@@ -100,7 +100,7 @@ pub fn contains_by<T>(items: []const T, predicate: fn(T) bool) bool {
 }
 
 // Returns true when `predicate(item, context)` matches at least one element of `items`.
-pub fn contains_by_ctx<T, C>(items: []const T, predicate: fn(T, *C) bool, context: *C) bool {
+pub fn contains_by_ctx<T, C>(items: []const T, predicate: fn(T, *const C) bool, context: *const C) bool {
   _ = find_by_ctx(items, predicate, context) catch { return false }
   return true
 }

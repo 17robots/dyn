@@ -185,6 +185,10 @@ servers so they pick up the new `dyn`.
   bools, enums without payloads, pointers or such structs compare field by
   field: `if a == b`, `if p != (Point{ x: 0, y: 0 })`. Structs holding
   floats, text, slices, arrays or unions are still an error.
+- **Context functions take `*const C`:** the `_ctx` sorts and searches in
+  `core/sort` and `core/slice` pass the context as `*const C`, so a
+  read-only context is written as one. A comparator or predicate declared
+  with `*Ctx` must change to `*const Ctx`; `&value` still passes.
 - **More values print:** `{c}` prints an integer as its character (UTF-8,
   `{:3c}` pads), arrays and slices print as `[1, 2, 3]`, and `u128`/`i128`
   print in decimal. Printing a pointer warns that it has no text form.

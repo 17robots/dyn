@@ -16,7 +16,7 @@ struct Origin {
   x: i32,
 }
 
-fn item_dist_less(a: Item, b: Item, origin: *Origin) bool {
+fn item_dist_less(a: Item, b: Item, origin: *const Origin) bool {
   da := a.x - origin.x
   if da < 0 { da = -da }
   db := b.x - origin.x
@@ -24,7 +24,7 @@ fn item_dist_less(a: Item, b: Item, origin: *Origin) bool {
   return da < db
 }
 
-fn item_near(a: Item, origin: *Origin) bool {
+fn item_near(a: Item, origin: *const Origin) bool {
   d := a.x - origin.x
   if d < 0 { d = -d }
   return d <= 2
@@ -34,7 +34,7 @@ fn item_eq_id(a: Item, b: Item) bool {
   return a.id == b.id
 }
 
-fn item_eq_with_tol(a: Item, b: Item, tol: *i32) bool {
+fn item_eq_with_tol(a: Item, b: Item, tol: *const i32) bool {
   d := a.x - b.x
   if d < 0 { d = -d }
   return d <= tol.*
@@ -44,7 +44,7 @@ fn item_is_even(a: Item) bool {
   return (a.id & 1) == 0
 }
 
-fn item_at_least(a: Item, origin: *Origin) bool {
+fn item_at_least(a: Item, origin: *const Origin) bool {
   return a.x >= origin.x
 }
 

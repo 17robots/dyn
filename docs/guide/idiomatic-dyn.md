@@ -201,7 +201,7 @@ receives `*C`, here the scores that the indices name.
 ```dyn
 use "core/sort"
 
-fn higher(a: usize, b: usize, scores: *[]const i32) bool {
+fn higher(a: usize, b: usize, scores: *const []const i32) bool {
   return scores.*[a] > scores.*[b]
 }
 

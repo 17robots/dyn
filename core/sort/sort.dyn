@@ -646,7 +646,7 @@ pub fn partition_point<T>(values: []const T, predicate: fn(T) bool) usize {
 // Context-passing comparator versions: less(a, b, context) says a goes before b.
 // Lets callers sort by runtime state (such as distance to a point or an external
 // key table) without closures or globals.
-fn sift_by_ctx<T, C>(values: []T, root_value, length: usize, less: fn(T, T, *C) bool, context: *C) {
+fn sift_by_ctx<T, C>(values: []T, root_value, length: usize, less: fn(T, T, *const C) bool, context: *const C) {
   root := root_value
   for root < length / 2 {
     child := root * 2 + 1
@@ -661,7 +661,7 @@ fn sift_by_ctx<T, C>(values: []T, root_value, length: usize, less: fn(T, T, *C) 
   }
 }
 
-fn insertion_by_ctx<T, C>(values: []T, less: fn(T, T, *C) bool, context: *C) {
+fn insertion_by_ctx<T, C>(values: []T, less: fn(T, T, *const C) bool, context: *const C) {
   for i in 1..values.len {
     value := values[i]
     j := i
@@ -673,7 +673,7 @@ fn insertion_by_ctx<T, C>(values: []T, less: fn(T, T, *C) bool, context: *C) {
   }
 }
 
-fn heap_by_ctx<T, C>(values: []T, less: fn(T, T, *C) bool, context: *C) {
+fn heap_by_ctx<T, C>(values: []T, less: fn(T, T, *const C) bool, context: *const C) {
   length := values.len
   parent := length / 2
   for parent > 0 {
@@ -690,7 +690,7 @@ fn heap_by_ctx<T, C>(values: []T, less: fn(T, T, *C) bool, context: *C) {
   }
 }
 
-fn introsort_by_ctx<T, C>(input: []T, depth_value: usize, less: fn(T, T, *C) bool, context: *C) {
+fn introsort_by_ctx<T, C>(input: []T, depth_value: usize, less: fn(T, T, *const C) bool, context: *const C) {
   values := input
   depth := depth_value
   for values.len >= 16 {
@@ -748,7 +748,7 @@ fn introsort_by_ctx<T, C>(input: []T, depth_value: usize, less: fn(T, T, *C) boo
 }
 
 // Sorts in place by less(a, b, context) without allocating. Not stable.
-pub fn sort_by_ctx<T, C>(values: []T, less: fn(T, T, *C) bool, context: *C) {
+pub fn sort_by_ctx<T, C>(values: []T, less: fn(T, T, *const C) bool, context: *const C) {
   remaining := values.len
   depth: usize = 0
   for remaining > 1 {
@@ -760,7 +760,7 @@ pub fn sort_by_ctx<T, C>(values: []T, less: fn(T, T, *C) bool, context: *C) {
 
 // Sorts in place by less(a, b, context), keeping equal elements in original order.
 // Panics when scratch is shorter than values.
-pub fn stable_by_ctx<T, C>(values: []T, scratch: []T, less: fn(T, T, *C) bool, context: *C) {
+pub fn stable_by_ctx<T, C>(values: []T, scratch: []T, less: fn(T, T, *const C) bool, context: *const C) {
   count := values.len
   if count < 2 { return }
   if scratch.len < count {
@@ -802,7 +802,7 @@ pub fn stable_by_ctx<T, C>(values: []T, scratch: []T, less: fn(T, T, *C) bool, c
 }
 
 // Whether values is ordered according to less(a, b, context).
-pub fn is_sorted_by_ctx<T, C>(values: []const T, less: fn(T, T, *C) bool, context: *C) bool {
+pub fn is_sorted_by_ctx<T, C>(values: []const T, less: fn(T, T, *const C) bool, context: *const C) bool {
   for i in 1..values.len {
     if less(values[i], values[i - 1], context) { return false }
   }
@@ -810,7 +810,7 @@ pub fn is_sorted_by_ctx<T, C>(values: []const T, less: fn(T, T, *C) bool, contex
 }
 
 // First index in values where predicate(values[i], context) is true, or values.len.
-pub fn partition_point_ctx<T, C>(values: []const T, predicate: fn(T, *C) bool, context: *C) usize {
+pub fn partition_point_ctx<T, C>(values: []const T, predicate: fn(T, *const C) bool, context: *const C) usize {
   lo: usize = 0
   hi := values.len
   for lo < hi {

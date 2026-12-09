@@ -518,7 +518,7 @@ static const char *const guide_page_2[] = {
     "```dyn\n",
     "use \"core/sort\"\n",
     "\n",
-    "fn higher(a: usize, b: usize, scores: *[]const i32) bool {\n",
+    "fn higher(a: usize, b: usize, scores: *const []const i32) bool {\n",
     "  return scores.*[a] > scores.*[b]\n",
     "}\n",
     "\n",
