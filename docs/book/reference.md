@@ -28,6 +28,9 @@ verified by `tests/book.py`.
 - **Containers hold `nocopy` values:** `array.push`, `insert`, `remove`, `swap_remove` and `pop`, `map.insert` and `upsert_ref`, `ring.push` and `pop`, and `chunk.push` move their values instead of copying them, so a struct that holds an array, a builder or a lock can live in a container: `array.push(&stages, #take(&stage))`.
 - **`dyn fix` knows the preview 71 names:** it rewrites `time.monotonic`, `sort.search_by`, `mem.Ref`, `push_ref` and `deref`, `thread.run`, `scope_run` and `spawn_with_size`, `pool.start`, `fiber.pool_start`, `evented.listen_with`, `postgres.pool_init`, `redis.pipeline_init`, the hash `init` calls, and the builder's `append`, `append_byte` and `reserve` (dropping the arena argument).
 - **`dyn fix` leaves `deps/` alone:** in a project with `dyn.dcf`: those files belong to `dyn get` and are fixed upstream.
+- **`dyn fix` respects module-wide names:** it no longer adds an import whose name a local or parameter in another file of the module already uses.
+- **Enum variants named like types:** `Kind.Duration =>` in a `case` means the variant even when the module also declares a type `Duration`.
+- **`dyn test --check-memory` is quiet for clean tests:** the test, bench and fuzz harness no longer leaves an arena of its own behind, so only arenas your code makes are reported.
 
 ## Language lexicon
 
