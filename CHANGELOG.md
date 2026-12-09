@@ -157,7 +157,7 @@ servers so they pick up the new `dyn`.
   `Empty`). Both own their memory with `make`, `make_in`, `make_borrowing` and
   `release`.
 - **Puzzle-line parsing:** `bytes.fields(text)` walks runs of
-  non-whitespace (`for bytes.next_field(&walk) { walk.item }`).
+  non-whitespace (`for field in bytes.fields(line) { ... }`).
   `parse.integers(text)` walks every integer in a line, signs included
   (`"Button A: X+94, Y-34"` gives 94 and -34; the range `2-4` gives 2 and 4);
   `parse.integers_to(storage, text)` fills caller storage and
@@ -168,6 +168,32 @@ servers so they pick up the new `dyn`.
   clockwise from up; `in_bounds`, `get` (fails off the grid), `get_or` (a
   fallback off the grid), `find`, `cells` and `index` keep every cast inside
   the module.
+
+### Loops, comparisons and printing
+
+- **`for x in it` walks iterators:** any struct with an `item` field and
+  one function in its module named `next...` that takes `*S` and returns
+  `bool` works in a for-in: `for line in bytes.lines(text)`,
+  `for n in parse.integers(line)`, `for entry in map.walk(&m)`,
+  `for key in set.walk(&s)`. A variable is advanced in place, so
+  `walk.failed` is readable after the loop; other expressions are copied.
+  Iterators bind by value only (no `*x`, no index).
+- **Walks name their current value `item`:** `map.Walk.entry` and
+  `set.Walk.key` are now `item`, like the text iterators. Rename
+  `walk.entry` and `walk.key` to `walk.item`, or switch to a for-in.
+- **`==` and `!=` on plain structs:** structs whose fields are integers,
+  bools, enums without payloads, pointers or such structs compare field by
+  field: `if a == b`, `if p != (Point{ x: 0, y: 0 })`. Structs holding
+  floats, text, slices, arrays or unions are still an error.
+- **More values print:** `{c}` prints an integer as its character (UTF-8,
+  `{:3c}` pads), arrays and slices print as `[1, 2, 3]`, and `u128`/`i128`
+  print in decimal. Printing a pointer warns that it has no text form.
+- **Diagnostics for small programs:** a struct literal in an `if` or `for`
+  head says to wrap it in parentheses, with a fix; `total := 0` used where a
+  `usize` is needed suggests `total: usize = 0`; struct field mismatches name
+  both types; the cast suggestion covers the whole call or index; enum casts
+  point at `enums.from_int`; and errors that follow from an earlier one are
+  no longer repeated.
 
 ### Safe defaults
 

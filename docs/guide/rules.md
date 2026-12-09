@@ -62,7 +62,8 @@ behavior (std, vendor) is not language and is documented with each module.
 17. **`if` and `for` conditions are `bool`.** There is no truthiness.
 18. **`for` has four forms:** condition, infinite, range (`a..b`, `a..=b`, `#reverse(a..b)`), and
     over an array or slice (`for value in values`, `for *value`, `for value, i`). A range steps by
-    one; any other step is a condition loop.
+    one; any other step is a condition loop. `for value in it` also walks an iterator: a struct
+    with an `item` field and a `next...(*S) bool` function in its module.
 19. **`break` and `continue` act on the innermost loop, or on the loop their label names**
     (`break outer`). `break value` is the one exception (rule 24). A `for` with no condition and
     no `break` leaves only by `return` or a panic, so no `return` needs to follow it.

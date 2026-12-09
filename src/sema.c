@@ -30,8 +30,11 @@ typedef struct {
   /* Set by an endless for (no condition, no break) as its statement ends. */
   bool last_endless;
   /* Format call arguments evaluated once into unnamed locals, in order, by
-     statements placed just before the statement that makes the call. */
-  struct SemaHoist { DynExprId call, init; uint32_t local, stmt, local_stmt; } *hoists;
+     statements placed just before the statement that makes the call; or,
+     with into_body, placed first in that statement's body (an iterator
+     for-in's binding). Placed once the function is checked, since adding a
+     statement during the check would move statements callers point at. */
+  struct SemaHoist { DynExprId call, init; uint32_t local, stmt, local_stmt; bool into_body; } *hoists;
   size_t hoist_count, hoist_capacity;
   uint32_t defer_depth;
   /* The catch blocks on calls with a value that enclose the statement being
@@ -6476,6 +6479,211 @@ static bool global_storage(DynAstProgram *a, DynExprId id) {
   return false;
 }
 
+static bool sema_grow_array(void **array, size_t *capacity, size_t need, size_t element);
+/* `for x in it` over an iterator: a struct S with an `item` field and a
+   function of S's module named next..., taking *S and returning bool, that
+   advances it (bytes.lines, bytes.fields, parse.integers, map.walk). The
+   loop becomes
+     hidden := it            (or hidden := &it when it is storage or a *S)
+     for next(&hidden) { x := hidden.item  body }
+   so `it` is evaluated once and, when it names storage, the walk advances it
+   in place: walk.failed after the loop is the loop's. */
+static uint32_t iterator_next_function(Sema *sema, DynAstProgram *a, const DynSource *s, DynType state,
+                                       DynSpan span, unsigned *errors, bool *ambiguous) {
+  const DynAstStruct *st = &a->structs[state - DYN_TYPE_STRUCT_BASE];
+  uint64_t owner = st->module_owner;
+  DynType wanted = sema_intern_pointer(a, state, false);
+  uint32_t found = UINT32_MAX, found_generic = UINT32_MAX, matches = 0;
+  DynType found_args[DYN_MAX_TYPE_PARAMS];
+  for (uint32_t i = 0; i < a->function_count; ++i) {
+    const DynAstFn *fn = &a->functions[i];
+    if (fn->is_instance || fn->module_owner != owner) continue;
+    if ((fn->is_generic ? a->generics[fn->generic].return_pattern : fn->return_type) != DYN_TYPE_BOOL) continue;
+    /* An imported module's names are rewritten to dyn_m<hex path>_name. */
+    const char *name = s->text + fn->name.start_byte;
+    size_t length = fn->name.end_byte - fn->name.start_byte;
+    if (length > 5 && !memcmp(name, "dyn_m", 5)) {
+      const char *after = memchr(name + 5, '_', length - 5);
+      if (after) {
+        length -= (size_t)(after + 1 - name);
+        name = after + 1;
+      }
+    }
+    if (length < 4 || memcmp(name, "next", 4)) continue;
+    if (fn->is_generic) {
+      const DynAstGeneric *g = &a->generics[fn->generic];
+      if (g->param_count != 1 || g->variadic) continue;
+      DynType args[DYN_MAX_TYPE_PARAMS];
+      for (uint32_t k = 0; k < DYN_MAX_TYPE_PARAMS; ++k) args[k] = DYN_TYPE_INFER;
+      uint32_t conflict = 0;
+      const DynAstGenericParam *p = &a->generic_params[g->param_start];
+      if (p->is_type || !bind_pattern(a, p->pattern, wanted, args, &conflict)) continue;
+      bool bound = true;
+      for (uint32_t k = 0; k < g->type_param_count; ++k)
+        bound = bound && args[k] != DYN_TYPE_INFER && args[k] != DYN_TYPE_ERROR;
+      if (!bound) continue;
+      ++matches;
+      found_generic = fn->generic;
+      memcpy(found_args, args, sizeof(args));
+      continue;
+    }
+    if (fn->param_count != 1 || fn->variadic || a->params[fn->param_start].type != wanted) continue;
+    ++matches;
+    found = i;
+  }
+  *ambiguous = matches > 1;
+  if (matches != 1) return UINT32_MAX;
+  if (found != UINT32_MAX) return found;
+  uint32_t generic = found_generic, type_params = a->generics[generic].type_param_count;
+  for (size_t i = 0; i < a->instance_count; ++i)
+    if (a->instances[i].generic == generic && !memcmp(a->instances[i].args, found_args, type_params * sizeof(DynType)))
+      return a->instances[i].function;
+  uint32_t depth = 0;
+  if (sema->current_function != UINT32_MAX && a->functions[sema->current_function].is_instance)
+    depth = a->instances[a->functions[sema->current_function].instance].depth + 1;
+  if (depth >= DYN_MAX_INSTANCE_DEPTH) {
+    error_span(span, s, errors, "generic instances nest too deeply (limit 32)");
+    return UINT32_MAX;
+  }
+  SEMA_SERIAL_ONLY(return UINT32_MAX);
+  uint32_t function = dyn_ast_instantiate(a, s, generic, found_args, depth, span,
+                                          instance_hash(a, s, found_args, type_params));
+  if (function != UINT32_MAX) sema_instance_caller(sema, a, function);
+  return function;
+}
+/* Returns false when collection is no iterator, so the caller reports the
+   plain for-in error; true once the loop is checked or its error reported. */
+static bool sema_iterator_for(Sema *sema, DynAstProgram *a, DynAstStmt *st, DynType collection,
+                              const DynSource *s, unsigned *errors) {
+  DynType state = collection;
+  bool through_pointer = false;
+  if (dyn_type_is_pointer(collection)) {
+    DynAstPointer *p = pointer_info(a, collection);
+    if (!p || !dyn_type_is_struct(p->pointee)) return false;
+    if (p->is_const) {
+      error_span(st->span, s, errors, "an iterator for-in advances its state: it needs a *T, not a *const T");
+      return true;
+    }
+    state = p->pointee;
+    through_pointer = true;
+  }
+  if (!dyn_type_is_struct(state)) return false;
+  const DynAstStruct *info = &a->structs[state - DYN_TYPE_STRUCT_BASE];
+  uint32_t item = UINT32_MAX;
+  for (uint32_t i = 0; i < info->field_count; ++i)
+    if (span_is(a->fields[info->field_start + i].name, s, "item")) item = i;
+  if (item == UINT32_MAX || info->is_union) return false;
+  bool ambiguous = false;
+  unsigned before = *errors;
+  uint32_t next = iterator_next_function(sema, a, s, state, st->span, errors, &ambiguous);
+  char type_text[128];
+  type_name_into(a, state, s, type_text, sizeof(type_text));
+  if (next == UINT32_MAX) {
+    if (ambiguous)
+      error_format(st->span, s, errors,
+                   "for-in over a %s: its module has more than one next function taking *%s; call the one you "
+                   "mean in a condition loop",
+                   type_text, type_text);
+    else if (*errors == before)
+      error_format(st->span, s, errors,
+                   "for-in over a %s needs a function of its module named next... that takes *%s and returns "
+                   "bool",
+                   type_text, type_text);
+    return true;
+  }
+  if (st->for_pointer || st->for_index) {
+    error_span(st->span, s, errors,
+               st->for_pointer ? "an iterator for-in binds a copy of each item; remove the *"
+                               : "an iterator for-in has no index; count in the body");
+    return true;
+  }
+  /* A constant iterator is copied like any other value, so walking it leaves the constant alone. */
+  bool in_place = !through_pointer && expr_is_lvalue(a, st->target) && !lvalue_const(a, st->target);
+  /* The hidden state: the iterator itself, or a pointer to it. */
+  DynType pointer = sema_intern_pointer(a, state, false);
+  DynType hidden_type = through_pointer || in_place ? pointer : state;
+  DynExprId init = st->target;
+  if (in_place) {
+    init = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_UNARY, .op = DYN_OP_ADDRESS, .type = pointer,
+                                          .left = st->target, .right = DYN_NO_EXPR,
+                                          .span = a->expressions[st->target].span});
+    if (init == DYN_NO_EXPR) {
+      error_out_of_memory(st->span, s, errors);
+      return true;
+    }
+  }
+  SEMA_SERIAL_ONLY(return true);
+  if (sema->hoist_count == sema->hoist_capacity) {
+    size_t c = sema->hoist_capacity ? sema->hoist_capacity * 2 : 8;
+    struct SemaHoist *grown = realloc(sema->hoists, c * sizeof(*grown));
+    if (!grown) { error_out_of_memory(st->span, s, errors); return true; }
+    sema->hoists = grown;
+    sema->hoist_capacity = c;
+  }
+  if (!reserve_local(a)) { error_out_of_memory(st->span, s, errors); return true; }
+  uint32_t hidden = (uint32_t)a->local_count;
+  a->locals[a->local_count++] = (DynAstLocal){.type = hidden_type, .used = true, .depth = sema->block_depth,
+                                              .owner_function = sema->current_function};
+  uint32_t statement = (uint32_t)(st - a->statements);
+  sema->hoists[sema->hoist_count++] = (struct SemaHoist){.call = DYN_NO_EXPR, .init = init, .local = hidden,
+                                                         .stmt = statement, .local_stmt = UINT32_MAX};
+  /* &hidden, or hidden when it already is the pointer. */
+  DynSpan span = a->expressions[st->target].span;
+  DynExprId name = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_NAME, .type = hidden_type, .integer = hidden,
+                                                  .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .span = span});
+  DynExprId state_pointer = name;
+  if (name != DYN_NO_EXPR && hidden_type == state)
+    state_pointer = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_UNARY, .op = DYN_OP_ADDRESS, .type = pointer,
+                                                   .left = name, .right = DYN_NO_EXPR, .span = span});
+  if (state_pointer == DYN_NO_EXPR || !reserve_reflection_items(a, 1)) {
+    error_out_of_memory(st->span, s, errors);
+    return true;
+  }
+  uint32_t argument = (uint32_t)a->item_count;
+  a->items[a->item_count++] = (DynAstItem){.expression = state_pointer};
+  DynExprId call = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_CALL, .type = DYN_TYPE_BOOL, .integer = next,
+                                                  .item_start = argument, .item_count = 1, .left = DYN_NO_EXPR,
+                                                  .right = DYN_NO_EXPR, .span = span});
+  DynType item_type = a->fields[a->structs[state - DYN_TYPE_STRUCT_BASE].field_start + item].type;
+  DynExprId item_value = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_FIELD, .type = item_type, .boolean = true,
+                                                        .integer = item, .left = copy_untyped(a, state_pointer),
+                                                        .right = DYN_NO_EXPR, .span = span});
+  if (call == DYN_NO_EXPR || item_value == DYN_NO_EXPR) {
+    error_out_of_memory(st->span, s, errors);
+    return true;
+  }
+  /* The loop's binding, declared like a range loop's. */
+  st = &a->statements[statement];
+  bool discard = discard_name(st->name, s);
+  if (!discard && local_name_conflict(sema, a, st->name, s, true)) {
+    error_span(st->name, s, errors, local_name_conflict(sema, a, st->name, s, true));
+    return true;
+  }
+  if (!reserve_local(a)) { error_out_of_memory(st->span, s, errors); return true; }
+  uint32_t binding = (uint32_t)a->local_count;
+  a->locals[a->local_count++] = (DynAstLocal){.name = st->name, .type = item_type, .active = !discard,
+                                              .used = discard, .depth = sema->block_depth + 1,
+                                              .loop_variable = true, .owner_function = sema->current_function};
+  st->target = DYN_NO_EXPR;
+  st->expression = call;
+  st->local_id = UINT32_MAX;
+  bool pushed = push_loop(sema, st, s, errors);
+  (void)sema_block(sema, a, st->body_start, st->body_count, s, errors, true);
+  if (pushed) pop_loop(sema);
+  a->locals[binding].active = false;
+  /* x := hidden.item, placed first in the body once the function is checked. */
+  if (sema->hoist_count == sema->hoist_capacity) {
+    size_t c = sema->hoist_capacity * 2;
+    struct SemaHoist *grown = realloc(sema->hoists, c * sizeof(*grown));
+    if (!grown) { error_out_of_memory(a->statements[statement].span, s, errors); return true; }
+    sema->hoists = grown;
+    sema->hoist_capacity = c;
+  }
+  sema->hoists[sema->hoist_count++] = (struct SemaHoist){.call = DYN_NO_EXPR, .init = item_value, .local = binding,
+                                                         .stmt = statement, .local_stmt = UINT32_MAX,
+                                                         .into_body = true};
+  return true;
+}
 static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
                               const DynSource *s, unsigned *errors);
 static bool sema_stmt(Sema *sema, DynAstProgram *a, DynAstStmt *st,
@@ -6511,14 +6719,14 @@ static bool hoist_block(Sema *sema, DynAstProgram *a, uint32_t *start, uint32_t 
       if (arm->body_count && !hoist_block(sema, a, &arm->body_start, &arm->body_count, depth + 1)) return false;
     }
     for (size_t h = 0; h < sema->hoist_count; ++h)
-      if (sema->hoists[h].stmt == id) ++extra;
+      if (sema->hoists[h].stmt == id && !sema->hoists[h].into_body) ++extra;
   }
   if (!extra) return true;
   uint32_t fresh = (uint32_t)a->child_count;
   for (uint32_t i = 0; i < *count; ++i) {
     uint32_t id = a->children[*start + i];
     for (size_t h = 0; h < sema->hoist_count; ++h) {
-      if (sema->hoists[h].stmt != id) continue;
+      if (sema->hoists[h].stmt != id || sema->hoists[h].into_body) continue;
       if (!sema_grow_array((void **)&a->children, &a->child_capacity, a->child_count + 1, sizeof(*a->children))) return false;
       a->children[a->child_count++] = sema->hoists[h].local_stmt;
     }
@@ -6547,6 +6755,23 @@ static void sema_place_hoists(Sema *sema, DynAstProgram *a, DynAstFn *fn, const 
                                                        .local_id = x->local,
                                                        .loop_depth = a->statements[x->stmt].loop_depth,
                                                        .target_loop_id = UINT32_MAX};
+    if (x->into_body) {
+      DynAstStmt *owner = &a->statements[x->stmt];
+      a->statements[x->local_stmt].span = owner->name;
+      a->statements[x->local_stmt].name = owner->name;
+      a->statements[x->local_stmt].loop_depth = owner->loop_depth + 1;
+      uint32_t body_start = owner->body_start, body_count = owner->body_count;
+      if (!sema_grow_array((void **)&a->children, &a->child_capacity, a->child_count + body_count + 1,
+                           sizeof(*a->children))) {
+        error_out_of_memory(fn->name, s, errors);
+        return;
+      }
+      uint32_t fresh = (uint32_t)a->child_count;
+      a->children[a->child_count++] = x->local_stmt;
+      for (uint32_t i = 0; i < body_count; ++i) a->children[a->child_count++] = a->children[body_start + i];
+      a->statements[x->stmt].body_start = fresh;
+      a->statements[x->stmt].body_count = body_count + 1;
+    }
     any = true;
   }
   if (any && !hoist_block(sema, a, &fn->body_start, &fn->body_count, 0)) error_out_of_memory(fn->name, s, errors);
@@ -6918,7 +7143,10 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
       DynAstArray *ar = array_info(a, collection);
       DynAstSlice *sl = slice_info(a, collection);
       if (!ar && !sl) {
-        error_span(st->span, s, errors, "for-in requires array or slice");
+        if (collection == DYN_TYPE_ERROR || sema_iterator_for(sema, a, st, collection, s, errors)) return false;
+        error_span(st->span, s, errors,
+                   "for-in requires an array, a slice, a range or an iterator (a struct with an item field and "
+                   "a next... function)");
         return false;
       }
       if (st->for_pointer && ar) {

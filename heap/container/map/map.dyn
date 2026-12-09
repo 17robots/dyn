@@ -33,9 +33,8 @@
 // and default_equal<K>, or your own pair. Walk the entries, in no useful
 // order, with
 //
-//   it := map.walk(&ages)
-//   for map.next(&it) {
-//     use(it.entry.key, it.entry.value)
+//   for entry in map.walk(&ages) {
+//     use(entry.key, entry.value)
 //   }
 
 use bytes "core/bytes"
@@ -568,7 +567,7 @@ pub fn remove<K, V>(m: *Map<K, V>, key: K) bool {
 
 // A walk over a map's entries. Adding or removing entries during a walk may
 // skip or repeat some.
-pub struct Walk<K, V> { map: *const Map<K, V>, at: usize, entry: *Entry<K, V> }
+pub struct Walk<K, V> { map: *const Map<K, V>, at: usize, item: *Entry<K, V> }
 
 pub fn walk<K, V>(m: *const Map<K, V>) Walk<K, V> {
   it: Walk<K, V>
@@ -576,7 +575,7 @@ pub fn walk<K, V>(m: *const Map<K, V>) Walk<K, V> {
   return it
 }
 
-// Moves to the next entry and sets it.entry, or returns false at the end.
+// Moves to the next entry and sets it.item, or returns false at the end.
 pub fn next<K, V>(it: *Walk<K, V>) bool {
   tags := it.map.tags
   for it.at < tags.len {
@@ -584,10 +583,10 @@ pub fn next<K, V>(it: *Walk<K, V>) bool {
     it.at += 1
     if tags[at] != 0 {
       pin(it.map)
-      it.entry = &it.map.entries[at]
+      it.item = &it.map.entries[at]
       return true
     }
   }
-  it.entry = nil
+  it.item = nil
   return false
 }

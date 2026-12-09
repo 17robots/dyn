@@ -31,9 +31,8 @@ fn add_to(totals: *map.Map<[]const u8, Total>, key: []const u8, amount: Cents) {
 fn rows(totals: *const map.Map<[]const u8, Total>, arena: *mem.Arena) []Row {
   // A Row's name is the map's copy of the key: the array borrows it.
   result := array.make_borrowing<Row>(arena)
-  walk := map.walk(totals)
-  for map.next(&walk) {
-    array.push(&result, Row{ name: walk.entry.key, total: walk.entry.value })
+  for entry in map.walk(totals) {
+    array.push(&result, Row{ name: entry.key, total: entry.value })
   }
   return result.items
 }

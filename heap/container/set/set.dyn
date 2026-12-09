@@ -11,9 +11,8 @@
 //
 // Walk the keys, in no useful order, with
 //
-//   it := set.walk(&visited)
-//   for set.next(&it) {
-//     use(it.key)
+//   for key in set.walk(&visited) {
+//     use(key)
 //   }
 //
 // make takes OS pages and make_in(parent) blocks from parent, as for maps;
@@ -109,7 +108,7 @@ pub fn clear<K>(s: *Set<K>) {
 
 // A walk over a set's keys. Adding or removing keys during a walk may skip
 // or repeat some.
-pub struct Walk<K> { keys: map.Walk<K, Present>, key: K }
+pub struct Walk<K> { keys: map.Walk<K, Present>, item: K }
 
 // Starts a walk over s's keys; set.next moves to each one.
 pub fn walk<K>(s: *const Set<K>) Walk<K> {
@@ -118,9 +117,9 @@ pub fn walk<K>(s: *const Set<K>) Walk<K> {
   return it
 }
 
-// Moves to the next key and sets it.key, or returns false at the end.
+// Moves to the next key and sets it.item, or returns false at the end.
 pub fn next<K>(it: *Walk<K>) bool {
   if !map.next(&it.keys) { return false }
-  it.key = it.keys.entry.key
+  it.item = it.keys.item.key
   return true
 }

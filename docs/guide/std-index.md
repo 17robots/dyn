@@ -1832,9 +1832,9 @@ needs an operating system.
 - `fn is_empty<K, V>(m: *const Map<K, V>) bool`: Whether the map has no entries.
 - `fn clear<K, V>(m: *Map<K, V>)`: Empties the map.
 - `fn remove<K, V>(m: *Map<K, V>, key: K) bool`: Removes key.
-- `struct Walk<K, V> { map: *const Map<K, V>, at: usize, entry: *Entry<K, V> }`: A walk over a map's entries.
+- `struct Walk<K, V> { map: *const Map<K, V>, at: usize, item: *Entry<K, V> }`: A walk over a map's entries.
 - `fn walk<K, V>(m: *const Map<K, V>) Walk<K, V>`
-- `fn next<K, V>(it: *Walk<K, V>) bool`: Moves to the next entry and sets it.entry, or returns false at the end.
+- `fn next<K, V>(it: *Walk<K, V>) bool`: Moves to the next entry and sets it.item, or returns false at the end.
 
 ## heap/container/pool
 
@@ -1890,9 +1890,9 @@ needs an operating system.
 - `fn len<K>(s: *const Set<K>) usize`: Number of keys in the set.
 - `fn is_empty<K>(s: *const Set<K>) bool`: Whether the set has no keys.
 - `fn clear<K>(s: *Set<K>)`: Empties the set.
-- `struct Walk<K> { keys: map.Walk<K, Present>, key: K }`: A walk over a set's keys.
+- `struct Walk<K> { keys: map.Walk<K, Present>, item: K }`: A walk over a set's keys.
 - `fn walk<K>(s: *const Set<K>) Walk<K>`: Starts a walk over s's keys;
-- `fn next<K>(it: *Walk<K>) bool`: Moves to the next key and sets it.key, or returns false at the end.
+- `fn next<K>(it: *Walk<K>) bool`: Moves to the next key and sets it.item, or returns false at the end.
 
 ## heap/crypto/aead
 

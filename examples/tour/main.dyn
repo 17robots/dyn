@@ -476,9 +476,9 @@ fn collections() {
   }
   ada := map.get(&counts, "ada") catch 0  // a copy; NotFound when absent
   console.println("ada appears {} times", ada)
-  it := map.walk(&counts)
-  for map.next(&it) {
-    console.println("  {} -> {}", it.entry.key, it.entry.value)
+  // map.walk is an iterator: a struct with an item field and a next function.
+  for entry in map.walk(&counts) {
+    console.println("  {} -> {}", entry.key, entry.value)
   }
 }
 

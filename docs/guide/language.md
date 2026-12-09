@@ -296,6 +296,13 @@ bindings are rejected. Inclusive ranges may end at the type's maximum without ov
 slice elements from last to first. `#reverse` is valid only as a `for` iterable and never wraps an
 unsigned bound. A loop that steps by more than one is a condition loop: `i := first`, then
 `for i < last { ...; i += step }`.
+`for value in it` also walks an iterator: a struct `S` with an `item` field and exactly one
+function in `S`'s module whose name starts with `next`, which takes `*S` and returns `bool`. Each
+pass calls `next`, stops when it returns `false`, and otherwise copies `it.item` into `value`:
+`for line in bytes.lines(text)`, `for entry in map.walk(&ages)`. The iterator is evaluated once.
+When it is a variable (or a `*S`), the loop advances that storage in place, so fields such as
+`ints.failed` are readable after the loop; any other expression is copied into a hidden local. An
+iterator binds by value only: `for *value` and `for value, i` are errors there.
 `break` and `continue` act on the innermost loop. A label before a loop lets them name an outer
 one: `outer: for row in rows { for cell in row { if cell == 0 { continue outer } } }`. Transfers run
 defers for every exited scope.

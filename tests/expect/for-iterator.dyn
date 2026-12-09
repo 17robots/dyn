@@ -1,0 +1,25 @@
+// for x in it walks a struct with an item field and a next... function.
+struct Count { item: i32, left: i32 }
+fn next_count(it: *Count) bool {
+  if it.left == 0 { return false }
+  it.left -= 1
+  it.item += 1
+  return true
+}
+struct Stuck { item: i32 }
+struct Twice { item: i32 }
+fn next_a(it: *Twice) bool { return false }
+fn next_b(it: *Twice) bool { return false }
+const Fixed: Count = Count{ left: 2 }
+
+fn main() {
+  counter := Count{ left: 3 }
+  for *n in counter { _ = n } // error: binds a copy of each item
+  for n, i in counter { _ = n } // error: has no index
+  for n in (Stuck{}) { _ = n } // error: needs a function of its module named next
+  for n in (Twice{}) { _ = n } // error: more than one next function
+  for n in Fixed { _ = n } // a constant is copied, so this walks it
+  view: *const Count = &counter
+  for n in view { _ = n } // error: not a *const T
+  for n in 7 { _ = n } // error: or an iterator
+}
