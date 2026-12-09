@@ -194,6 +194,22 @@ fn sum(values: ...usize) usize {
 Use `...any` only when heterogeneous values are genuinely useful. Values in an `any` pack are
 borrowed; inspect them with an exhaustive type `case` and do not retain them.
 
+Dyn has no closures. A function value that needs outside state takes it as a context pointer, and
+the API that calls it passes the pointer through: `sort.sort_by_ctx` sorts by a `less` that also
+receives `*C`, here the scores that the indices name.
+
+```dyn
+use "core/sort"
+
+fn higher(a: usize, b: usize, scores: *[]const i32) bool {
+  return scores.*[a] > scores.*[b]
+}
+
+fn rank(order: []usize, scores: []const i32) {
+  sort.sort_by_ctx(order, higher, &scores)
+}
+```
+
 ## Errors and cleanup
 
 A function that can fail returns `T!E`: its value, or an error `E`. `E` is
