@@ -56,6 +56,21 @@ servers so they pick up the new `dyn`.
   `ring.init(&r, storage)`, and `ring.count` is gone; use `ring.len`.
 - **Naming lint:** in arrays, maps, pools and rings, `get`, `first`, `last`,
   `peek`, `pop` and `at` must return a copy; the address form ends in `_ref`.
+- **`heap.Heap` follows the container names:** `heap.make()` (OS pages) and
+  `heap.make_in(arena)` replace `heap.heap_pages()` and `heap.heap(arena)`;
+  `heap.release(&h)` replaces `destroy`, and one block is given back with
+  `heap.free` and `heap.free_array` (were `release` and `release_array`).
+  `release` on a page-backed heap now also returns live blocks above
+  64 KiB, which it used to leak.
+- **Stateful values are `nocopy`:** buffers and streams (`fmt.Buffer`,
+  `bufio.Reader` and `Writer`, `strings.Builder`, `strings.List`, the csv,
+  xml, tar, zip and deflate readers, `json.Writer`, `hpack.Table`), protocol
+  state (`tls13.Session`, websocket connections, `http.Response`, `Server`
+  and `Body`, the HTTP client pool, Redis and Postgres clients and pools),
+  and locks (`sync.Mutex`, `Condition`, `Semaphore`, `Once`, `SpinLock`,
+  `thread.Group`, `http.Limiter`). Copying one is a compile error; pass the
+  address, or move it with `#take`. A copied `tls13.Session` could reuse
+  an AEAD nonce. OS handles such as `fs.File` stay plain values.
 - **`mem.discard_pages(bytes)`** gives the whole pages inside `bytes` back to
   the OS. The addresses stay valid and read zeros, or fault under
   `--check-memory`.

@@ -200,7 +200,7 @@ pub struct ListNode {
   next: *ListNode,
   value: []const u8,
 }
-pub struct List {
+pub nocopy struct List {
   first: *ListNode,
   last: *ListNode,
   count: usize,

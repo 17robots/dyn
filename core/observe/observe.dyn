@@ -4,7 +4,7 @@
 // Keep event backing and labels alive until consumers finish. Thread-confined.
 pub enum Kind { Allocated, AllocationFailed, Reclaimed, Released, ResourceOpened, ResourceClosed, Denied, Checkpoint }
 pub struct Event { kind: Kind, resource: u64, value: u64, source: []const u8, line: usize }
-pub struct Log { events: []Event, count: usize, dropped: usize }
+pub nocopy struct Log { events: []Event, count: usize, dropped: usize }
 pub fn log(events: []Event) Log {
   return Log{ events: events }
 }

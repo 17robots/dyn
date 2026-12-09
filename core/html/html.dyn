@@ -56,7 +56,7 @@ pub fn trusted(markup: []const u8) Trusted {
 
 // Writes markup into storage like fmt.Buffer: a write that does not fit stops
 // the writer, later writes do nothing, and finish fails.
-pub struct Writer { buffer: fmt.Buffer }
+pub nocopy struct Writer { buffer: fmt.Buffer }
 
 pub fn writer(storage: []u8) Writer {
   return Writer{ buffer: fmt.buffer(storage) }

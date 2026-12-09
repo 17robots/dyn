@@ -131,7 +131,7 @@ pub fn add<T>(pool: *Pool<T>, value: T) Handle!PoolErr {
   }
   generation := pool.generations[slot] + 1
   pool.generations[slot] = generation
-  pool.items[slot] = value
+  pool.items[slot] = #take(&value)
   pool.count += 1
   return Handle{ index: index, generation: generation }
 }

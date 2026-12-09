@@ -12,13 +12,13 @@ use "core/slice"
 pub struct Scanner { source: []const u8, offset: usize, final_returned: bool, ended: bool }
 // pending holds bytes read ahead from input and not scanned yet, so the
 // stream is read a block at a time.
-pub struct StreamScanner {
+pub nocopy struct StreamScanner {
   input: io.Reader, lookahead: u8, has_lookahead: bool, record_ended: bool, input_done: bool, final_returned: bool, ended: bool,
   pending: [512]u8, pending_at: usize, pending_used: usize,
 }
 // Reads a stream a record at a time into caller storage and scans its fields
 // there, like the byte scanner; see buffered_scanner.
-pub struct BufferedScanner {
+pub nocopy struct BufferedScanner {
   input: io.Reader, storage: []u8,
   // storage[consumed..used] is read and not returned yet; scanned bytes of it
   // were searched for the end of the record, with quoted inside a quote.

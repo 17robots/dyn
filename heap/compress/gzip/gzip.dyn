@@ -81,7 +81,7 @@ pub fn resume(state: *State, destination: []u8, input: []const u8) deflate.Progr
 pub fn decoder(input: io.Reader, compressed_bytes: []u8, history: []u8) deflate.Decoder {
   state := deflate.decoder(input, compressed_bytes, history)
   state.gzip = true
-  return state
+  return #take(&state)
 }
 pub fn decoder_reader(state: *deflate.Decoder) io.Reader {
   return deflate.decoder_reader(state)

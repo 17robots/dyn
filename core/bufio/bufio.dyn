@@ -6,7 +6,7 @@ use "core/io"
 
 // Collects small writes in storage and passes them on in large ones. Call
 // writer_flush when done; what is still buffered is not written.
-pub struct Writer {
+pub nocopy struct Writer {
   destination: io.Writer,
   storage: []u8,
   used: usize,
@@ -67,7 +67,7 @@ pub fn writer_adapter(state: *Writer) io.Writer {
 
 // Reads source a buffer at a time. Storage and the source are borrowed; both
 // must outlive the Reader.
-pub struct Reader {
+pub nocopy struct Reader {
   source: io.Reader,
   storage: []u8,
   start: usize,

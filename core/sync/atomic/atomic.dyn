@@ -339,7 +339,7 @@ fn word_fetch_add_u16(cell: *AtomicU16, amount: u16, order: Ordering) u16 {
 // A test-and-set lock for short critical sections between harts or CPUs.
 // It does not mask interrupts: pair it with core/embedded/interrupt when an
 // interrupt handler takes the same lock.
-pub struct SpinLock { held: AtomicU32 }
+pub nocopy struct SpinLock { held: AtomicU32 }
 
 pub fn try_lock(lock: *SpinLock) bool {
   return compare_exchange_u32(&lock.held, 0, 1, Acquire)

@@ -397,7 +397,7 @@ struct Connection {
   fresh: bool,
 }
 
-pub struct Worker {
+pub nocopy struct Worker {
   thread: *threading.Thread,
   // Handle from Config.spawner, instead of thread.
   native: rawptr,

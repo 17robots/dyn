@@ -142,7 +142,7 @@ pub struct Signal {
 const bucket_count: usize = 4096
 const parent_limit: usize = 256
 
-pub struct State {
+pub nocopy struct State {
   arena: *mem.Arena,
   frame: *mem.Arena,
   buckets: []*Box,

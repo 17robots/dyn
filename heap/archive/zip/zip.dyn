@@ -17,7 +17,7 @@ pub struct Entry {
 // reader's ended turns true when next returns no entry, at the end of the
 // archive or after a failure; offset is the position after the last entry.
 pub struct ArchiveReader { source: []const u8, offset: usize, indexed: bool, directory_start: usize, directory_end: usize, remaining: usize, failed: bool, failure: io.IoErr, ended: bool }
-pub struct StreamReader {
+pub nocopy struct StreamReader {
   source_reader: io.Reader,
   header_storage: []u8,
   name_storage: []u8,

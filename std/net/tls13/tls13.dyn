@@ -89,7 +89,7 @@ pub struct SessionTicket {
   valid: bool,
 }
 
-pub struct Session {
+pub nocopy struct Session {
   input: io.Reader,
   output: io.Writer,
   cipher_suite: u16,

@@ -6,7 +6,7 @@ use "core/slice"
 // validation is implied. A builder grows in an arena: start from strings.Builder{},
 // strings.make_builder(arena, capacity), or strings.Builder{ storage: bytes } to use
 // caller storage first. For fixed storage that must not grow, write into a fmt.Buffer.
-pub struct Builder { storage: []u8, length: usize, arena: *mem.Arena }
+pub nocopy struct Builder { storage: []u8, length: usize, arena: *mem.Arena }
 
 // Returns a builder with at least capacity bytes preallocated in arena.
 pub fn make_builder(arena: *mem.Arena, capacity: usize) Builder {
@@ -14,7 +14,7 @@ pub fn make_builder(arena: *mem.Arena, capacity: usize) Builder {
   if capacity > 0 {
     reserve(arena, &state, capacity)
   }
-  return state
+  return #take(&state)
 }
 
 // Ownership: returned view borrows builder storage; no copy.

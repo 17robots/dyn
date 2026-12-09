@@ -1245,7 +1245,7 @@ fn h2_response(worker: *Worker, connection: *Connection, stream_index: usize) ht
     response.alt_svc = alt_svc(worker)
   }
   response.head_only = stream.head_only
-  return response
+  return #take(&response)
 }
 
 fn dispatch(worker: *Worker, index: usize, stream_index: usize) {

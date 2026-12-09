@@ -155,7 +155,7 @@ fn main() i32 {
   evented.stop(workers)
   joined := true
   evented.join(workers) catch { joined = false }
-  for worker in workers {
+  for *worker in workers {
     if worker.send_pool.free_count != config.overflow_send_count { #panic("overflow block leaked") }
   }
   tls.config_release(&context)

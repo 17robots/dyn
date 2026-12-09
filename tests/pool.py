@@ -20,8 +20,8 @@ struct Enemy {
 
 struct Room {
   name: str,
-  // Text in the slot's arena. A Room is a plain value, so it holds no
-  // nocopy container: pools copy values in.
+  // Text in the slot's arena. strings.List is nocopy, so a Room is too:
+  // add moves it in, and get_ref reaches it.
   messages: strings.List,
 }
 

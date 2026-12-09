@@ -12,7 +12,7 @@ use utf8 "core/unicode/utf8"
 // through a Writer too, so every JSON output escapes text the same way.
 pub const MaxDepth: usize = 256
 
-pub struct Writer {
+pub nocopy struct Writer {
   buffer: fmt.Buffer,
   // The innermost open container: whether it is an object, and whether it
   // holds a member yet.
@@ -655,7 +655,7 @@ fn draining(storage: []u8, sink: io.Writer, indent: usize) Writer {
   result.drains = true
   result.sink = sink
   result.indent = indent
-  return result
+  return #take(&result)
 }
 
 // Writes the rest and reports how the writer ended: the sink's failure, or
