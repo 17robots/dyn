@@ -108,9 +108,12 @@ pub fn environment(arena: *mem.Arena, name: []const u8) []u8!io.IoErr {
 pub struct Program { arena: *mem.Arena, args: [][]const u8 }
 
 // Call it on main's first line: `program := process.start()`. It panics only
-// when the arguments cannot be read.
+// when the arguments cannot be read. The arena is released when the program
+// ends, so main needs no defer for it and --check-memory does not report it.
 pub fn start() Program {
   arena := mem.arena_alloc(0)
+  mem.arena_label(arena, "program")
+  mem.arena_lives_for_program(arena)
   args := arguments(arena) catch { #panic("process.start could not read the arguments") }
   return Program{ arena: arena, args: args }
 }

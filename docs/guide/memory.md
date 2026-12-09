@@ -56,8 +56,10 @@ When a rule is broken anyway, the tools say where:
   memory, a copied arena and two copies of one handle both closed.
 - `--check-memory` makes rewound and released arena memory, and the
   address-taken locals of a call that returned, fault at their next use and
-  never be reused, and reports arenas never released. `dyn test --strict` turns
-  it on with the overflow and race checks.
+  never be reused, and reports arenas never released. The arena from
+  `process.start()` lives until the program ends and is not reported; mark
+  another whole-program arena with `mem.arena_lives_for_program(arena)`.
+  `dyn test --strict` turns it on with the overflow and race checks.
 
 ### Names say the risk
 
