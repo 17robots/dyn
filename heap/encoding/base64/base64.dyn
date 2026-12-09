@@ -204,7 +204,7 @@ const Highs: u64 = 0x8080808080808080
 // below 128: adding 128 - low sets a byte's top bit from low up, and adding
 // 127 - high from just past high up, with no carry between bytes.
 fn between(word: u64, low: u64, high: u64) u64 {
-  return (word + (128 - low) * Ones) & ~(word + (127 - high) * Ones) & Highs
+  return #wrapping(word + (128 - low) * Ones) & ~#wrapping(word + (127 - high) * Ones) & Highs
 }
 
 // The eight characters of word as 6-bit values, one per byte, and 0x80 in
