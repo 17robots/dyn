@@ -4,7 +4,7 @@ enum Color { Red, Green }
 
 fn main() {
   tag := #cast(u32, Color.Green)
-  color := #cast(Color, tag) // error: use enums.from_int(Enum, value)
+  color := #cast(Color, tag) // error: use enums.from_int<Color>(value)
   value: u32 = 1
   pointer := &value
   other := #bitcast(*i32, pointer) // error: #bitcast takes numbers only; convert pointers with #cast

@@ -4689,8 +4689,11 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       a->expressions[id].left = inner;
     }
     if (!valid && integer(sema, source) && target_tag) {
-      error_span(a->expressions[id].span, s, errors,
-                 "#cast cannot make an enum from an integer; use enums.from_int(Enum, value)");
+      char to[128];
+      type_name_into(a, target, s, to, sizeof(to));
+      error_format(a->expressions[id].span, s, errors,
+                   "#cast cannot make an enum from an integer; use enums.from_int<%s>(value) from \"core/enums\"",
+                   to);
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
     if (!valid) {
