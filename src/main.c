@@ -706,15 +706,17 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
   bool ok = strbuf_append(&code, &len, &cap,
                           "use __dyn_console \"std/console\"\n"
                           "use __dyn_process \"std/process\"\n"
+                          "use __dyn_mem \"heap/mem\"\n"
                           "use __dyn_fmt \"core/fmt\"\n");
   if (is_bench)
     ok = ok && strbuf_append(&code, &len, &cap, "use __dyn_time \"std/time\"\n");
   ok = ok && strbuf_append(&code, &len, &cap,
                            "fn main() i32 {\n"
                            "  __dyn_buf: [1024]u8\n"
-                           "  __dyn_program := __dyn_process.start()\n"
+                           "  __dyn_index_buf: [1024]u8\n"
+                           "  __dyn_index_arena := __dyn_mem.arena_from_buffer(__dyn_index_buf[..])\n"
                            "  __dyn_index: usize = 0\n"
-                           "  for __dyn_digit in __dyn_process.environment_or(__dyn_program.arena, \"" DYN_HARNESS_INDEX "\", \"0\") {\n"
+                           "  for __dyn_digit in __dyn_process.environment_or(__dyn_index_arena, \"" DYN_HARNESS_INDEX "\", \"0\") {\n"
                            "    __dyn_index = __dyn_index * 10 + #cast(usize, __dyn_digit) - 48\n"
                            "  }\n");
   if (is_bench) {
