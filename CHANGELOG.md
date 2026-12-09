@@ -162,6 +162,12 @@ servers so they pick up the new `dyn`.
   (`"Button A: X+94, Y-34"` gives 94 and -34; the range `2-4` gives 2 and 4);
   `parse.integers_to(storage, text)` fills caller storage and
   `strings.integers(arena, text)` returns a slice from an arena.
+- **`core/grid`:** `grid.view(text)` reads lines of equal length (`\n` or
+  `\r\n`, final break optional) as a grid with `i32` `width` and `height`.
+  `grid.Point` is `math.Vec2i`; `Steps4` and `Steps8` are the neighbor steps
+  clockwise from up; `in_bounds`, `get` (fails off the grid), `get_or` (a
+  fallback off the grid), `find`, `cells` and `index` keep every cast inside
+  the module.
 
 ### Safe defaults
 

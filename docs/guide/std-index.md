@@ -894,6 +894,24 @@ needs an operating system.
 - `fn write_formatted(state: *Buffer, piece: Piece, value: any)`: Writes value according to piece (handling {}, {x}, {X}, width, alignment, zero-padding, and float precision).
 - `fn write_hex(state: *Buffer, value: any)`: value, an integer, as {x} writes it: lowercase hexadecimal at its width.
 
+## core/grid
+
+- `type Point = math.Vec2i`: A cell, or a step between cells: math.Vec2i, so core/math's vec2i functions work on it too.
+- `const Steps4: [4]Point = [Point{ x: 0, y: -1 }, Point{ x: 1, y: 0 }, Point{ x: 0, y: 1 }, Point{ x: -1, y: 0 }]`: The four steps to a cell's side neighbors, clockwise from up: up, right, down, left.
+- `const Steps8: [8]Point = [Point{ x: 0, y: -1 }, Point{ x: 1, y: -1 }, Point{ x: 1, y: 0 }, Point{ x: 1, y: 1 }, Point{ x: 0, y: 1 }, Point{ x: -1, y: 1 }, Point{ x: -1, y: 0 }, Point{ x: -1, y: -1 }]`: The eight steps to a cell's neighbors, sides and corners, clockwise from up: up, up-right, right, down-right, down, down-left, left ...
+- `fn add(a: Point, b: Point) Point`: a moved by b.
+- `fn sub(a: Point, b: Point) Point`: The step from b to a.
+- `fn equal(a: Point, b: Point) bool`: Whether a and b are the same cell.
+- `struct Grid { text: []const u8, width: i32, height: i32, stride: usize, }`: A view of text as rows of width bytes.
+- `fn view(text: []const u8) Grid!parse.ParseErr`: A grid over text: lines of equal length, separated by '\n' or '\r\n', with or without a final line break.
+- `fn in_bounds(g: Grid, point: Point) bool`: Whether point is a cell of g.
+- `fn get(g: Grid, point: Point) u8!`: The byte at point;
+- `fn get_or(g: Grid, point: Point, fallback: u8) u8`: The byte at point, or fallback when point is off the grid: a wall around the grid, as in grid.get_or(g, next, '#').
+- `fn find(g: Grid, byte: u8) Point!`: The first cell holding byte, reading rows top to bottom and each left to right;
+- `fn cells(g: Grid) usize`: The number of cells, width * height: the length of a per-cell array.
+- `fn index(g: Grid, point: Point) usize`: point's place in a per-cell array of cells(g) values, row by row: y * width + x.
+- `fn point_from_index(g: Grid, at: usize) Point`: The cell a per-cell array index names: the inverse of index.
+
 ## core/hash
 
 - `fn fnv1a64(source: []const u8) u64`: 64-bit FNV-1a.

@@ -246,6 +246,7 @@
     "core/encoding/jsonrpc",
     "core/enums",
     "core/fmt",
+    "core/grid",
     "core/hash",
     "core/html",
     "core/image",

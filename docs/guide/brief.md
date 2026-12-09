@@ -163,6 +163,7 @@ arena, and `std/` needs an operating system.
 | `core/bytes` | `equal`, `find`, `cut`, `trim`, `lines`, `fields`, `contains`, `starts_with`, `ends_with`, `glob_match` |
 | `core/parse` | `value<T>(text)`, every integer in a line: `integers`/`next_integer`, `integers_to(storage, text)` |
 | `heap/path` | `join`, `basename`, `dirname`, `stem`, `extension` |
+| `core/grid` | `view(text)` lines as a grid, `Point`, `add`, `Steps4`, `Steps8`, `in_bounds`, `get`, `get_or`, `find`, `index` |
 | `heap/container/array`, `map`, `set`, `pqueue`, `pool`, `core/container/ring` | `array.make<T>()`, `map.make<K, V>()`, `set.make<K>()`, `pqueue.make<T>(less)` (own their memory; `release`), `pool.make<T>(n)`; `ring.make<T>(storage)` |
 | `std/net/http`, `tls13`, `std/db/{postgres,redis}` | Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3, WebSockets, Postgres & Redis clients |
 | `std/thread`, `std/fiber`, `std/sync` | `parallel_for`, `scope`/`scope_spawn`/`scope_join`, `sync.Locked<T>` (`acquire`/`release`), `channel<T>`, `fiber.WorkPool` |
