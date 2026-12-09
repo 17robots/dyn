@@ -113,7 +113,12 @@ fn trace_walk(pc: usize, fp: usize, exact: bool, frames: []usize) u64 {
     if frame == 0 || frame % #sizeof(usize) != 0 { return total }
     // Callers' frames sit at higher addresses.
     previous := trace_word(frame + previous_offset)
-    address = trace_code(table, trace_word(frame + return_offset)) - 1
+    // A zero return address (the end of the chain, or a frame the walk
+    // cannot read) stays 0, which the loop treats as outside traced code.
+    address = trace_code(table, trace_word(frame + return_offset))
+    if address != 0 {
+      address -= 1
+    }
     if previous <= frame { return total }
     frame = previous
   }
