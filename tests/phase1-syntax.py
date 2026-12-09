@@ -181,7 +181,8 @@ ERRORS = {
     'fn main() {\n  outer: for {\n    outer: for {\n      break outer\n    }\n  }\n}\n': 'duplicate active loop label',
     'fn main() {\n  for {\n    break missing\n  }\n}\n': 'unknown active loop label',
     'enum Color { Red, Green }\nfn main() {\n  c := .Red\n  _ = c\n}\n': 'enum shorthand .Variant requires an expected enum type',
-    'struct P { x: i32 }\nfn main() {\n  p := P{ x: 1 }\n  if p.x == P{ x: 1 }.x {}\n}\n': 'expected',
+    'struct P { x: i32 }\nfn main() {\n  p := P{ x: 1 }\n  if p.x == P{ x: 1 }.x {}\n}\n': 'needs parentheses',
+    'struct P { x: i32 }\nfn main() {\n  p := P{}\n  if p == P{} { p.x = 1 }\n}\n': 'needs parentheses: `(P{})`',
     'enum S { Empty, Num(f64) }\nfn main() {\n  s := S.Num(1.0)\n  case s {\n    S.Empty => {}\n    S.Num(*r) => { r += 1.0 }\n  }\n}\n': 'expected *f64, found f64',
 }
 

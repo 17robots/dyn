@@ -949,6 +949,46 @@ static bool loop_line_at(const char *text, size_t length, size_t at, size_t *lin
   return ls + 5 <= length && !memcmp(text + ls, "loop", 4) &&
          (text[ls + 4] == ' ' || text[ls + 4] == '\t' || text[ls + 4] == '{');
 }
+/* `if p == Point{ x: 1 } {`: in an if or for condition, `{` after a name
+   opens the block, so a struct literal there needs parentheses. When the
+   error at at sits inside such a literal on a condition line, *type_at is
+   where the literal's type name starts and *close_at its closing brace. */
+static bool struct_condition_at(const char *text, size_t length, size_t at, size_t *type_at, size_t *close_at) {
+  size_t ls = at;
+  while (ls > 0 && text[ls - 1] != '\n') --ls;
+  while (ls < at && (text[ls] == ' ' || text[ls] == '\t' || text[ls] == '}')) ++ls;
+  if (at - ls > 5 && !memcmp(text + ls, "else ", 5)) ls += 5;
+  if (!((at - ls > 3 && !memcmp(text + ls, "if ", 3)) || (at - ls > 4 && !memcmp(text + ls, "for ", 4))))
+    return false;
+  /* The nearest `{` before at that follows a type name, with no `}` between; or an empty `{}`
+     just before at, which the parser took as the loop or if body. */
+  size_t brace = at, back = at;
+  while (back > ls && (text[back - 1] == ' ' || text[back - 1] == '\t')) --back;
+  bool empty = back - ls >= 2 && text[back - 1] == '}' && text[back - 2] == '{';
+  if (empty) brace = back - 1;
+  while (!empty && brace > ls && text[brace - 1] != '{' && text[brace - 1] != '}' && text[brace - 1] != '\n') --brace;
+  if (brace <= ls || text[brace - 1] != '{') return false;
+  size_t name_end = brace - 1;
+  while (name_end > ls && text[name_end - 1] == ' ') --name_end;
+  size_t name = name_end;
+  while (name > ls && (isalnum((unsigned char)text[name - 1]) || text[name - 1] == '_' || text[name - 1] == '.'))
+    --name;
+  if (name == name_end || !isupper((unsigned char)text[name])) {
+    /* A qualified name: the type is the part after the last dot. */
+    size_t dot = name_end;
+    while (dot > name && text[dot - 1] != '.') --dot;
+    if (dot == name || !isupper((unsigned char)text[dot])) return false;
+  }
+  size_t depth = 1, k = brace;
+  for (; k < length && text[k] != '\n'; ++k) {
+    if (text[k] == '{') ++depth;
+    else if (text[k] == '}' && --depth == 0) break;
+  }
+  if (k >= length || text[k] != '}') return false;
+  *type_at = name;
+  *close_at = k;
+  return true;
+}
 /* Syntax from other languages, or removed Dyn syntax, gets Dyn's spelling:
    message is rewritten, and fix is set when the rewrite is mechanical. */
 void dyn_syntax_hint(const char *text, size_t length, size_t start, const char *error, char *message,
@@ -970,6 +1010,18 @@ void dyn_syntax_hint(const char *text, size_t length, size_t start, const char *
              (text[start + 5] == ' ' || text[start + 5] == '(')) {
     snprintf(message, capacity, "Dyn has no while: write `for condition {`");
     *fix = (DynSyntaxFix){.start = start, .end = start + 5, .replacement = "for", .set = true};
+  } else if ((!strncmp(error, "expected", 8) || !strcmp(error, "unexpected token") ||
+              !strcmp(error, "each statement must start on its own line")) &&
+             struct_condition_at(text, length, start, &name_at, &name_end)) {
+    snprintf(message, capacity,
+             "a struct literal in an if or for condition needs parentheses: `(%.*s)`, since `{` there opens "
+             "the block",
+             (int)(name_end + 1 - name_at < 48 ? name_end + 1 - name_at : 48), text + name_at);
+    if (name_end + 1 - name_at + 3 < sizeof(fix->replacement)) {
+      *fix = (DynSyntaxFix){.start = name_at, .end = name_end + 1, .set = true};
+      snprintf(fix->replacement, sizeof(fix->replacement), "(%.*s)", (int)(name_end + 1 - name_at),
+               text + name_at);
+    }
   } else if (increment_at(text, length, start, &operator_at)) {
     bool add = text[operator_at] == '+';
     snprintf(message, capacity, "Dyn has no %s: write `x %s= 1`", add ? "++" : "--", add ? "+" : "-");
