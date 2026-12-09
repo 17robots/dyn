@@ -218,7 +218,7 @@ fn compute_r2(r2: []u64, n: []const u64, k: usize) {
     carry: u64 = 0
     for i in 0..k {
       v := r2[i]
-      r2[i] = (v << 1) | carry
+      r2[i] = #wrapping(v << 1) | carry
       carry = v >> 63
     }
     if carry != 0 || limbs_ge(r2[..k], n[..k], k) {

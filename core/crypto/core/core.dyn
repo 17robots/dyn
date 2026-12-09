@@ -75,7 +75,7 @@ fn portable_multiply_add(sum: Wide, a: u64, b: u64) Wide {
   p11 := a1 * b1
   // The middle column holds three 32-bit values, so it fits in 64 bits.
   middle := (p00 >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
-  low := (middle << 32) | (p00 & 0xffffffff)
+  low := #wrapping(middle << 32) | (p00 & 0xffffffff)
   high := p11 + (p01 >> 32) + (p10 >> 32) + (middle >> 32)
   return add_wide(sum, Wide{ low: low, high: high })
 }
