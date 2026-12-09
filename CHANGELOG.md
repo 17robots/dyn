@@ -13,7 +13,7 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
-## Unreleased
+## 0.1.0-preview.72
 
 - **Containers hold `nocopy` values:** `array.push`, `insert`, `remove`,
   `swap_remove` and `pop`, `map.insert` and `upsert_ref`, `ring.push` and
