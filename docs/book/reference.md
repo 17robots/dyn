@@ -66,12 +66,12 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **170 modules** (3,685 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **172 modules** (3,715 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |
 | `core/` | OS-free, allocation-free (works on bare metal and Wasm) | 70 |
-| `heap/` | Arena-backed, OS-free | 49 |
+| `heap/` | Arena-backed, OS-free | 51 |
 | `std/` | OS-backed (files, console, threads, fibers, sockets, TLS, DBs) | 51 |
 
 - **`core/`:** `core/arch`, `core/archive`, `core/bufio`, `core/bytes`, `core/container`, `core/crypto`, `core/embedded`, `core/encoding`, `core/enums`, `core/fmt`, `core/hash`, `core/html`, `core/image`, `core/io`, `core/log`, `core/math`, `core/net`, `core/observe`, `core/panic`, `core/parse`, `core/rand`, `core/reflect`, `core/semver`, `core/simd`, `core/slice`, `core/sort`, `core/sync`, `core/text`, `core/unicode`

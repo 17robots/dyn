@@ -1,0 +1,177 @@
+use "core/bytes"
+use "heap/container/map"
+use "heap/container/pqueue"
+use "heap/container/set"
+use "heap/mem"
+use "core/slice"
+
+struct Point { x: i32, y: i32 }
+
+struct Step { cost: u32, at: Point }
+
+struct Job { priority: i32, name: []const u8 }
+
+fn check(ok: bool) {
+  if !ok {
+    #panic("check failed")
+  }
+}
+
+fn smaller(a: u64, b: u64) bool {
+  return a < b
+}
+
+fn cheaper(a: Step, b: Step) bool {
+  return a.cost < b.cost
+}
+
+fn shorter(a: []const u8, b: []const u8) bool {
+  return a.len < b.len
+}
+
+fn urgent(a: Job, b: Job) bool {
+  return a.priority > b.priority
+}
+
+fn add(a: Point, b: Point) Point {
+  return Point{ x: a.x + b.x, y: a.y + b.y }
+}
+
+// The cheapest path cost from S to E over the digits of a grid, where
+// entering a cell costs its digit: Dijkstra with a queue of steps, a set of
+// settled cells and a map of best costs.
+fn shortest(text: []const u8) u32 {
+  width: i32 = 0
+  height: i32 = 0
+  start: Point
+  goal: Point
+  lines := bytes.lines(text)
+  for bytes.next_line(&lines) {
+    row := lines.item
+    width = #cast(i32, row.len)
+    for byte, x in row {
+      if byte == 'S' {
+        start = Point{ x: #cast(i32, x), y: height }
+      } else if byte == 'E' {
+        goal = Point{ x: #cast(i32, x), y: height }
+      }
+    }
+    height += 1
+  }
+  steps: [4]Point = [Point{ x: 1 }, Point{ x: -1 }, Point{ y: 1 }, Point{ y: -1 }]
+  frontier := pqueue.make<Step>(cheaper)
+  defer pqueue.release(&frontier)
+  settled := set.make<Point>()
+  defer set.release(&settled)
+  best := map.make<Point, u32>()
+  defer map.release(&best)
+  pqueue.push(&frontier, Step{ cost: 0, at: start })
+  map.insert(&best, start, 0)
+  for !pqueue.is_empty(&frontier) {
+    step := pqueue.pop(&frontier) catch { break }
+    if step.at.x == goal.x && step.at.y == goal.y { return step.cost }
+    if !set.insert(&settled, step.at) { continue }
+    for delta in steps {
+      next := add(step.at, delta)
+      if next.x < 0 || next.y < 0 || next.x >= width || next.y >= height { continue }
+      byte := text[next.y * (width + 1) + next.x]
+      enter: u32 = 1
+      if byte >= '0' && byte <= '9' {
+        enter = byte - '0'
+      }
+      cost := step.cost + enter
+      if cost < map.get_or(&best, next, #max(u32)) {
+        map.insert(&best, next, cost)
+        pqueue.push(&frontier, Step{ cost: cost, at: next })
+      }
+    }
+  }
+  return #max(u32)
+}
+
+fn main() {
+  // Values come out smallest first, whatever order they went in.
+  numbers := pqueue.make<u64>(smaller)
+  defer pqueue.release(&numbers)
+  check((pqueue.pop(&numbers) catch 99) == 99 && (pqueue.peek(&numbers) catch 98) == 98)
+  seed: u64 = 12345
+  for _ in 0..1000 {
+    seed = #wrapping(seed * 6364136223846793005 + 1442695040888963407)
+    pqueue.push(&numbers, (seed >> 33) % 500)
+  }
+  check(pqueue.len(&numbers) == 1000)
+  previous: u64 = 0
+  for i in 0..1000 {
+    top := pqueue.peek(&numbers) catch 0
+    value := pqueue.pop(&numbers) catch 0
+    check(value == top && value >= previous)
+    previous = value
+    if i == 499 {
+      pqueue.push(&numbers, 0)
+      check((pqueue.pop(&numbers) catch 1) == 0)
+    }
+  }
+  check(pqueue.is_empty(&numbers))
+  pqueue.push(&numbers, 4)
+  pqueue.clear(&numbers)
+  check(pqueue.len(&numbers) == 0)
+
+  // Text values are copied in, so the buffer they came from can change.
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  names := pqueue.make_in<[]const u8>(arena, shorter)
+  defer pqueue.release(&names)
+  buffer := mem.push_array<u8>(arena, 4)
+  _ = slice.copy(buffer, "abcd")
+  pqueue.push(&names, buffer[..3])
+  buffer[0] = 'x'
+  pqueue.push(&names, "a")
+  pqueue.push(&names, "ab")
+  check(bytes.equal(pqueue.pop(&names) catch "", "a") && bytes.equal(pqueue.pop(&names) catch "", "ab"))
+  check(bytes.equal(pqueue.pop(&names) catch "", "abc") && pqueue.is_empty(&names))
+
+  // Values that hold other pointers need make_borrowing.
+  jobs := pqueue.make_borrowing<Job>(nil, urgent)
+  defer pqueue.release(&jobs)
+  pqueue.push(&jobs, Job{ priority: 1, name: "low" })
+  pqueue.push(&jobs, Job{ priority: 9, name: "high" })
+  pqueue.push(&jobs, Job{ priority: 5, name: "mid" })
+  nobody := Job{}
+  check(bytes.equal((pqueue.pop(&jobs) catch nobody).name, "high"))
+  check(bytes.equal((pqueue.pop(&jobs) catch nobody).name, "mid"))
+  check(bytes.equal((pqueue.pop(&jobs) catch nobody).name, "low"))
+
+  // insert reports whether the key was new.
+  seen := set.make<Point>()
+  defer set.release(&seen)
+  check(set.is_empty(&seen) && !set.contains(&seen, Point{}))
+  check(set.insert(&seen, Point{ x: 1, y: 2 }) && !set.insert(&seen, Point{ x: 1, y: 2 }))
+  for i in 0..500 {
+    _ = set.insert(&seen, Point{ x: i % 50, y: #cast(i32, i / 50) })
+  }
+  check(set.len(&seen) == 500 && set.contains(&seen, Point{ x: 49, y: 9 }))
+  check(set.remove(&seen, Point{ x: 49, y: 9 }) && !set.remove(&seen, Point{ x: 49, y: 9 }))
+  total: i64 = 0
+  visited: usize = 0
+  it := set.walk(&seen)
+  for set.next(&it) {
+    total += it.key.x + it.key.y * 50
+    visited += 1
+  }
+  check(visited == 499 && total == 499 * 498 / 2)
+  set.clear(&seen)
+  check(set.len(&seen) == 0 && !set.contains(&seen, Point{ x: 1, y: 2 }))
+
+  words := set.make_in<[]const u8>(arena)
+  defer set.release(&words)
+  word := mem.push_array<u8>(arena, 3)
+  _ = slice.copy(word, "cat")
+  check(set.insert(&words, word))
+  word[0] = 'b'
+  check(set.insert(&words, word) && set.contains(&words, "cat") && set.len(&words) == 2)
+
+  grid := "S19\n111\n91E\n"
+  check(shortest(grid) == 4)
+  maze := "S9999\n11119\n99919\n9111E\n"
+  check(shortest(maze) == 7)
+}

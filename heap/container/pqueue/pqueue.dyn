@@ -1,0 +1,144 @@
+// Priority queues that own their memory: a binary heap in an array of its
+// own, made at the first push and given back by release. pop takes the value
+// that sorts first under the queue's less function:
+//
+//   fn closer(a: Step, b: Step) bool { return a.cost < b.cost }
+//
+//   frontier := pqueue.make<Step>(closer)
+//   defer pqueue.release(&frontier)
+//   pqueue.push(&frontier, Step{ cost: 0, at: start })
+//   for !pqueue.is_empty(&frontier) {
+//     step := pqueue.pop(&frontier) catch { break }
+//     ...
+//   }
+//
+// Values that compare equal come out in no particular order. make takes OS
+// pages; make_in(parent) carves the queue's blocks from parent. Values must
+// not hold pointers, apart from text ([]u8, []const u8), which the queue
+// copies in; make_borrowing copies nothing. A queue is nocopy: pass
+// &frontier around. push and pop cost O(log n), peek O(1).
+
+use array "heap/container/array"
+use mem "heap/mem"
+
+// A priority queue of T; make one with pqueue.make.
+pub nocopy struct Queue<T> {
+  // The heap: values[0] sorts first, and each parent sorts before its
+  // children at 2i + 1 and 2i + 2.
+  values: array.Array<T>,
+  less: fn(T, T) bool,
+}
+
+// Empty: the queue has no values.
+pub enum QueueErr { Empty }
+
+// Returns an empty queue on OS pages, ordered by less: less(a, b) is true
+// when a comes out before b. Nothing is allocated until the first push.
+// Values must not hold pointers other than text; see make_borrowing.
+pub fn make<T>(less: fn(T, T) bool) Queue<T> {
+  return made<T>(nil, less)
+}
+
+// Like make, with blocks a few KiB at a time from parent, given back to
+// parent at release.
+pub fn make_in<T>(parent: *mem.Arena, less: fn(T, T) bool) Queue<T> {
+  return made<T>(parent, less)
+}
+
+// Like make_in, for values that point to memory the queue does not own.
+// Text is not copied either. Whatever they point to must stay put while the
+// queue uses it. A parent of nil means OS pages.
+pub fn make_borrowing<T>(parent: *mem.Arena, less: fn(T, T) bool) Queue<T> {
+  q: Queue<T>
+  q.values = array.make_borrowing<T>(parent)
+  q.less = less
+  return #take(&q)
+}
+
+// A queue on an array that copies text in, and refuses other values that
+// hold pointers with the queue's own message.
+fn made<T>(parent: *mem.Arena, less: fn(T, T) bool) Queue<T> {
+  q: Queue<T>
+  case T {
+    []const u8, []u8 => { q.values = array.make_in<T>(parent) }
+    _ => {
+      #assert(!#typeof(T).has_pointers, "pqueue.make: the value type holds pointers the queue would not own; use pqueue.make_borrowing")
+      q.values = array.make_borrowing<T>(parent)
+    }
+  }
+  q.less = less
+  return #take(&q)
+}
+
+// Gives the queue's memory back and leaves it empty, ready for reuse.
+pub fn release<T>(q: *Queue<T>) {
+  array.release(&q.values)
+}
+
+// Ensures room for capacity values without growing.
+pub fn reserve<T>(q: *Queue<T>, capacity: usize) {
+  array.reserve(&q.values, capacity)
+}
+
+// Adds value.
+pub fn push<T>(q: *Queue<T>, value: T) {
+  array.push(&q.values, value)
+  items := q.values.items
+  at := items.len - 1
+  for at > 0 {
+    parent := (at - 1) / 2
+    if !q.less(items[at], items[parent]) { break }
+    swap(items, at, parent)
+    at = parent
+  }
+}
+
+// Removes and returns the value that sorts first, or Empty.
+pub fn pop<T>(q: *Queue<T>) T!QueueErr {
+  if q.values.items.len == 0 { fail .Empty }
+  items := q.values.items
+  first := items[0]
+  count := items.len - 1
+  items[0] = items[count]
+  array.truncate(&q.values, count)
+  at: usize = 0
+  for {
+    left := 2 * at + 1
+    if left >= count { break }
+    child := left
+    if left + 1 < count && q.less(items[left + 1], items[left]) {
+      child = left + 1
+    }
+    if !q.less(items[child], items[at]) { break }
+    swap(items, at, child)
+    at = child
+  }
+  return first
+}
+
+// A copy of the value that sorts first, without removing it, or Empty.
+pub fn peek<T>(q: *const Queue<T>) T!QueueErr {
+  if q.values.items.len == 0 { fail .Empty }
+  return q.values.items[0]
+}
+
+// Number of values in the queue.
+pub fn len<T>(q: *const Queue<T>) usize {
+  return q.values.items.len
+}
+
+// Whether the queue has no values.
+pub fn is_empty<T>(q: *const Queue<T>) bool {
+  return q.values.items.len == 0
+}
+
+// Empties the queue. Its storage stays until release.
+pub fn clear<T>(q: *Queue<T>) {
+  array.clear(&q.values)
+}
+
+fn swap<T>(items: []T, a: usize, b: usize) {
+  held := items[a]
+  items[a] = items[b]
+  items[b] = held
+}

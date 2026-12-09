@@ -1833,6 +1833,42 @@ needs an operating system.
 - `fn walk<T>(pool: *Pool<T>) Walk<T>`
 - `fn next<T>(it: *Walk<T>) bool`: Moves to the next live value, setting it.handle and it.value, or returns false at the end.
 
+## heap/container/pqueue
+
+- `nocopy struct Queue<T> { // The heap: values[0] sorts first, and each parent sorts before its // children at 2i + 1 and 2i + 2. values: array.Array<T>, less: fn(T, T) bool, }`: A priority queue of T;
+- `enum QueueErr { Empty }`: Empty: the queue has no values.
+- `fn make<T>(less: fn(T, T) bool) Queue<T>`: Returns an empty queue on OS pages, ordered by less: less(a, b) is true when a comes out before b.
+- `fn make_in<T>(parent: *mem.Arena, less: fn(T, T) bool) Queue<T>`: Like make, with blocks a few KiB at a time from parent, given back to parent at release.
+- `fn make_borrowing<T>(parent: *mem.Arena, less: fn(T, T) bool) Queue<T>`: Like make_in, for values that point to memory the queue does not own.
+- `fn release<T>(q: *Queue<T>)`: Gives the queue's memory back and leaves it empty, ready for reuse.
+- `fn reserve<T>(q: *Queue<T>, capacity: usize)`: Ensures room for capacity values without growing.
+- `fn push<T>(q: *Queue<T>, value: T)`: Adds value.
+- `fn pop<T>(q: *Queue<T>) T!QueueErr`: Removes and returns the value that sorts first, or Empty.
+- `fn peek<T>(q: *const Queue<T>) T!QueueErr`: A copy of the value that sorts first, without removing it, or Empty.
+- `fn len<T>(q: *const Queue<T>) usize`: Number of values in the queue.
+- `fn is_empty<T>(q: *const Queue<T>) bool`: Whether the queue has no values.
+- `fn clear<T>(q: *Queue<T>)`: Empties the queue.
+
+## heap/container/set
+
+- `struct Present {}`: The map's value: nothing.
+- `nocopy struct Set<K> { keys: map.Map<K, Present>, }`: A set of K;
+- `fn make<K>() Set<K>`: Returns an empty set on OS pages.
+- `fn make_in<K>(parent: *mem.Arena) Set<K>`: Returns an empty set whose blocks come from parent, a few KiB at a time, and go back to parent at release.
+- `fn make_with<K>(parent: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) Set<K>`: Like make_in, with a seed, passed to every hash_key call, and the key's hash and equality, as for map.make_with.
+- `fn make_borrowing<K>(parent: *mem.Arena) Set<K>`: Like make_in, for keys that point to memory the set does not own.
+- `fn release<K>(s: *Set<K>)`: Gives the set's memory back and leaves it empty, ready for reuse.
+- `fn reserve<K>(s: *Set<K>, expected: usize)`: Ensures room for expected keys without growing.
+- `fn insert<K>(s: *Set<K>, key: K) bool`: Adds key.
+- `fn contains<K>(s: *const Set<K>, key: K) bool`: Whether key is in the set.
+- `fn remove<K>(s: *Set<K>, key: K) bool`: Removes key.
+- `fn len<K>(s: *const Set<K>) usize`: Number of keys in the set.
+- `fn is_empty<K>(s: *const Set<K>) bool`: Whether the set has no keys.
+- `fn clear<K>(s: *Set<K>)`: Empties the set.
+- `struct Walk<K> { keys: map.Walk<K, Present>, key: K }`: A walk over a set's keys.
+- `fn walk<K>(s: *const Set<K>) Walk<K>`: Starts a walk over s's keys;
+- `fn next<K>(it: *Walk<K>) bool`: Moves to the next key and sets it.key, or returns false at the end.
+
 ## heap/crypto/aead
 
 - `enum Cipher { Aes256Gcm, Chacha20Poly1305 }`

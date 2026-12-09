@@ -149,7 +149,8 @@ def imports(source):
 MARKERS = ('_ref', '_borrowing', '_unchecked')
 # Containers whose storage moves as they grow: an address into them goes
 # stale at the next change, so every function returning one is a _ref.
-GROWING = (('heap', 'container', 'array'), ('heap', 'container', 'map'))
+GROWING = (('heap', 'container', 'array'), ('heap', 'container', 'map'), ('heap', 'container', 'pqueue'),
+           ('heap', 'container', 'set'))
 # Every container that holds values: a read by the short name returns a
 # copy, and the address form is the _ref.
 HOLDING = GROWING + (('heap', 'container', 'pool'), ('core', 'container', 'ring'))

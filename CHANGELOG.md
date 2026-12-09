@@ -150,6 +150,12 @@ servers so they pick up the new `dyn`.
   compare as their bytes. `TypeInfo.unique_bytes` says whether a type
   qualifies. A padded struct, or one holding a float or text, still needs
   `map.make_with` (or an explicit pad field).
+- **Sets and priority queues:** `set.Set<K>` (`heap/container/set`) is a map
+  without values; `set.insert` returns whether the key was new.
+  `pqueue.Queue<T>` (`heap/container/pqueue`) is a binary heap ordered by a
+  `less` function: `push`, `pop` and `peek` (both `T!QueueErr`, failing with
+  `Empty`). Both own their memory with `make`, `make_in`, `make_borrowing` and
+  `release`.
 
 ### Safe defaults
 
