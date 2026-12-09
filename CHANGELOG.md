@@ -213,8 +213,7 @@ servers so they pick up the new `dyn`.
   base64's SWAR range test, RSA's limb doubling, the 32-bit (wasm32, riscv32,
   thumbv7em) 64-bit product of `core/crypto/core`, and the xorshift of
   `dyn fuzz`'s input generator were not, and are now. The runtime support
-  objects (soft float, panic and fault reporting) are built without the
-  checks, as the prelude is.
+  objects (soft float, panic and fault reporting) keep the checks too.
 - **Files by outside names:** `fs.Root{ path: "public" }` with `fs.open_in`,
   `fs.read_in` and `fs.metadata_in` opens files by names from requests,
   archives or users without leaving the directory. Absolute names, empty,
