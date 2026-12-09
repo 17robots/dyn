@@ -4,16 +4,7 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.70
-
-- **`dyn init` project scaffolding:** Added `dyn init [--lib] [dir]` to create a canonical, vetted, testable starter executable (`dyn.dcf`, `main.dyn`, `main_test.dyn`, `.gitignore`) or library (`lib.dyn`, `lib_test.dyn`) module without overwriting existing files.
-- **Nested direct-call argument inlining:** The native IR inliner now plans and expands eligible call arguments (such as `map_get(&m, next_rand(&rng))`) even when the outer call itself stays a direct call, strictly preserving left-to-right evaluation and side-effect order.
-- **AArch64 and RISC-V64 optimizer parity:** Enabled runtime quotient/remainder reuse (`ssa_division_pair`) and uniform constant-argument propagation across all 64-bit SSA targets (`x86_64`, `aarch64`, and `riscv64`).
-- **Expanded `core/simd`:** Added saturating integer arithmetic (`add_sat_*`/`sub_sat_*` for `u8x16`/`i8x16`/`u16x8`/`i16x8`), widening and saturating narrowing conversions (`widen_*`, `narrow_sat_*`, `i32x* <-> f32x*`), `sum_i32x8`/`sum_u32x8`, and `hmin_f64x*`/`hmax_f64x*`.
-- **Dynamic race-detector sync across thread backends:** Added `dyn_race_sync()` happens-before edges to `std/thread/posix`, `std/thread/macos`, and `std/thread/windows` spawn and join paths so `--race` no longer reports false positives on thread-spawn handoffs.
-- **Crypto & TLS 1.3 fuzz coverage:** Added `tests/crypto-tls-fuzz.py` exercising DER, X.509, RSA, PEM, P-256, Ed25519, AEAD, and TLS 1.3 client/server handshakes under `dyn fuzz` (debug and `--release --check-lifetimes`).
-
-### Unreleased changes on main
+## Release 0.1.0-preview.71
 
 - **Lifetime pass removed:** The compiler no longer tracks arena marks, rewinds or borrows across statements.
 - **Reflection memory facts:** `TypeInfo` gains `has_pointers` and `nocopy`, both usable in `#assert`.
@@ -21,6 +12,16 @@ verified by `tests/book.py`.
 - **Containers own their memory:** `array.Array<T>` and `map.Map<K, V>` are `nocopy` and keep an arena of their own.
 - **Lookups return copies:** `map.get` returns `V!MapErr` (`NotFound`), `array.get` and `array.last` return `T!ArrayErr` (`OutOfRange`), and the address versions are `get_ref` and `last_ref`.
 - **Pools match the other containers:** `pool.make<T>(capacity)` takes OS pages of the pool's own and `pool.release(&p)` gives them back; `pool.make_in<T>(arena, capacity)` takes the slots from an arena.
+- **Rings and chunk lists are `nocopy`:** `ring.make<T>(storage)` replaces `ring.init(&r, storage)`, and `ring.count` is gone; use `ring.len`.
+- **Naming lint:** in arrays, maps, pools and rings, `get`, `first`, `last`, `peek`, `pop` and `at` must return a copy; the address form ends in `_ref`.
+- **`heap.Heap` follows the container names:** `heap.make()` (OS pages) and `heap.make_in(arena)` replace `heap.heap_pages()` and `heap.heap(arena)`; `heap.release(&h)` replaces `destroy`, and one block is given back with `heap.free` and `heap.free_array` (were `release` and `release_array`).
+- **Stateful values are `nocopy`:** buffers and streams (`fmt.Buffer`, `bufio.Reader` and `Writer`, `strings.Builder`, `strings.List`, the csv, xml, tar, zip and deflate readers, `json.Writer`, `hpack.Table`), protocol state (`tls13.Session`, websocket connections, `http.Response`, `Server` and `Body`, the HTTP client pool, Redis and Postgres clients and pools), and locks (`sync.Mutex`, `Condition`, `Semaphore`, `Once`, `SpinLock`, `thread.Group`, `http.Limiter`).
+- **`mem.discard_pages(bytes)`:** gives the whole pages inside `bytes` back to the OS.
+- **Plain builds drop `--check-memory` bookkeeping:** the compiler folds `if` branches on the memory-check flag before pruning, so arena labels and thread checks cost nothing in builds without the flag.
+- **Typed views instead of pointer casts:** `bytes.at<T>(data, offset)`, `bytes.view<T>(data)` and `bytes.of(items)` (`core/bytes`) read and write typed values in bytes with bounds and alignment checked, and reject types that hold pointers at compile time.
+- **Threads share through std:** `sync.Locked<T>` keeps a value behind its mutex, reached only through `sync.acquire` and given back with `sync.release`.
+- **`strings.Builder` holds its arena:** `push`, `push_byte` and `push_format` are the only appends, and `reserve(&b, capacity)` takes no arena.
+- **One thread spawn:** `thread.spawn(arena, entry, &context, options)` and `thread.scope_spawn(&scope, entry, &context, options)` replace `spawn_with_size`, `run` and `scope_run`.
 
 ## Language lexicon
 
