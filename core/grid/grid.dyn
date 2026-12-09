@@ -1,0 +1,154 @@
+// Two-dimensional character grids read from text, without allocating: a
+// Grid views lines of equal length, one row per line, and a Point names a
+// cell, with x counting bytes along a line and y counting lines down the
+// text:
+//
+//   g := grid.view(text) catch { return }
+//   start := grid.find(g, 'S') catch { return }
+//   for step in grid.Steps4 {
+//     next := grid.add(start, step)
+//     if grid.get_or(g, next, '#') != '#' { ... }
+//   }
+//
+// Coordinates are i32, like width and height, so a point can step off the
+// grid and come back without casts; the module turns them into offsets.
+
+use "core/parse"
+use math "core/math"
+
+// A cell, or a step between cells: math.Vec2i, so core/math's vec2i
+// functions work on it too.
+pub type Point = math.Vec2i
+
+// The four steps to a cell's side neighbors, clockwise from up: up, right,
+// down, left. The next step clockwise from Steps4[i] is Steps4[(i + 1) % 4].
+pub const Steps4: [4]Point = [Point{ x: 0, y: -1 }, Point{ x: 1, y: 0 }, Point{ x: 0, y: 1 }, Point{ x: -1, y: 0 }]
+
+// The eight steps to a cell's neighbors, sides and corners, clockwise from
+// up: up, up-right, right, down-right, down, down-left, left, up-left.
+pub const Steps8: [8]Point = [Point{ x: 0, y: -1 }, Point{ x: 1, y: -1 }, Point{ x: 1, y: 0 }, Point{ x: 1, y: 1 }, Point{ x: 0, y: 1 }, Point{ x: -1, y: 1 }, Point{ x: -1, y: 0 }, Point{ x: -1, y: -1 }]
+
+// a moved by b.
+pub fn add(a: Point, b: Point) Point {
+  return Point{ x: a.x + b.x, y: a.y + b.y }
+}
+
+// The step from b to a.
+pub fn sub(a: Point, b: Point) Point {
+  return Point{ x: a.x - b.x, y: a.y - b.y }
+}
+
+// Whether a and b are the same cell. Structs have no ==.
+pub fn equal(a: Point, b: Point) bool {
+  return a.x == b.x && a.y == b.y
+}
+
+// A view of text as rows of width bytes. The text is borrowed, not copied.
+// stride is the distance from one row's start to the next: width plus the
+// line break.
+pub struct Grid {
+  text: []const u8,
+  width: i32,
+  height: i32,
+  stride: usize,
+}
+
+// A grid over text: lines of equal length, separated by '\n' or '\r\n',
+// with or without a final line break. Empty text is a grid with no cells.
+// Fails with Invalid at the start of a line whose length or line break
+// differs from the first line's, and TooLarge when a side passes i32.
+pub fn view(text: []const u8) Grid!parse.ParseErr {
+  // Drop the final line breaks, so a last line with or without one reads
+  // the same.
+  end := text.len
+  for end > 0 && (text[end - 1] == '\n' || text[end - 1] == '\r') {
+    end -= 1
+  }
+  body := text[..end]
+  if body.len == 0 { return Grid{ text: body } }
+  width: usize = 0
+  for width < body.len && body[width] != '\n' {
+    width += 1
+  }
+  crlf := width > 0 && width < body.len && body[width - 1] == '\r'
+  if crlf {
+    width -= 1
+  }
+  stride := width + 1
+  if crlf {
+    stride += 1
+  }
+  if width > 0x7fffffff { fail .TooLarge(0) }
+  // Every row is width bytes and its line break, apart from the last,
+  // which has no break.
+  rows: usize = 0
+  at: usize = 0
+  for {
+    if body.len - at < width { fail .Invalid(at) }
+    line_end := at + width
+    rows += 1
+    if line_end == body.len { break }
+    if crlf {
+      if body.len - line_end < 2 || body[line_end] != '\r' || body[line_end + 1] != '\n' { fail .Invalid(at) }
+    } else if body[line_end] != '\n' { fail .Invalid(at) }
+    at += stride
+    if at >= body.len { fail .Invalid(at) }
+  }
+  if rows > 0x7fffffff { fail .TooLarge(0) }
+  return Grid{ text: body, width: #cast(i32, width), height: #cast(i32, rows), stride: stride }
+}
+
+// Whether point is a cell of g.
+pub fn in_bounds(g: Grid, point: Point) bool {
+  return point.x >= 0 && point.y >= 0 && point.x < g.width && point.y < g.height
+}
+
+// The byte at point; fails when point is off the grid.
+pub fn get(g: Grid, point: Point) u8! {
+  if !in_bounds(g, point) { fail }
+  return g.text[offset(g, point)]
+}
+
+// The byte at point, or fallback when point is off the grid: a wall around
+// the grid, as in grid.get_or(g, next, '#').
+pub fn get_or(g: Grid, point: Point, fallback: u8) u8 {
+  if !in_bounds(g, point) { return fallback }
+  return g.text[offset(g, point)]
+}
+
+// The first cell holding byte, reading rows top to bottom and each left to
+// right; fails when no cell does.
+pub fn find(g: Grid, byte: u8) Point! {
+  for y in 0..g.height {
+    row := g.text[#cast(usize, y) * g.stride..]
+    for x in 0..g.width {
+      if row[x] == byte { return Point{ x: x, y: y } }
+    }
+  }
+  fail
+}
+
+// The number of cells, width * height: the length of a per-cell array.
+pub fn cells(g: Grid) usize {
+  return #cast(usize, g.width) * #cast(usize, g.height)
+}
+
+// point's place in a per-cell array of cells(g) values, row by row: y *
+// width + x. Panics when point is off the grid.
+pub fn index(g: Grid, point: Point) usize {
+  if !in_bounds(g, point) {
+    #panic("grid.index: the point is off the grid")
+  }
+  return #cast(usize, point.y) * #cast(usize, g.width) + #cast(usize, point.x)
+}
+
+// The cell a per-cell array index names: the inverse of index.
+pub fn point_from_index(g: Grid, at: usize) Point {
+  width := #cast(usize, g.width)
+  return Point{ x: #cast(i32, at % width), y: #cast(i32, at / width) }
+}
+
+// The text offset of a cell on the grid.
+fn offset(g: Grid, point: Point) usize {
+  return #cast(usize, point.y) * g.stride + #cast(usize, point.x)
+}

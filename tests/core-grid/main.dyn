@@ -1,0 +1,97 @@
+use "core/grid"
+use "core/math"
+use "core/parse"
+use "std/console"
+
+fn check(ok: bool, message: []const u8) {
+  if !ok {
+    #panic(message)
+  }
+}
+
+// Rolls of paper ('@') with fewer than four rolls among their eight
+// neighbors.
+fn reachable(g: grid.Grid) usize {
+  count: usize = 0
+  for y in 0..g.height {
+    for x in 0..g.width {
+      here := grid.Point{ x: x, y: y }
+      if (grid.get(g, here) catch '.') != '@' { continue }
+      around: usize = 0
+      for step in grid.Steps8 {
+        if grid.get_or(g, grid.add(here, step), '.') == '@' {
+          around += 1
+        }
+      }
+      if around < 4 {
+        count += 1
+      }
+    }
+  }
+  return count
+}
+
+// Walks up from '^', turning right at each '#', until the guard leaves the
+// grid; returns the cells visited.
+fn patrol(g: grid.Grid) usize {
+  visited: [256]bool
+  check(grid.cells(g) <= visited.len, "room")
+  at := grid.find(g, '^') catch { #panic("no guard") }
+  facing: usize = 0
+  count: usize = 0
+  for grid.in_bounds(g, at) {
+    cell := grid.index(g, at)
+    if !visited[cell] {
+      visited[cell] = true
+      count += 1
+    }
+    check(grid.equal(grid.point_from_index(g, cell), at), "index round trip")
+    ahead := grid.add(at, grid.Steps4[facing])
+    if grid.get_or(g, ahead, '.') == '#' {
+      facing = (facing + 1) % 4
+    } else {
+      at = ahead
+    }
+  }
+  return count
+}
+
+fn main() {
+  rolls := "..@@.@@@@.\n@@@.@.@.@@\n@@@@@.@.@@\n@.@@@@..@.\n@@.@@@@.@@\n.@@@@@@@.@\n.@.@.@.@@@\n@.@@@.@@@@\n.@@@@@@@@.\n@.@.@@@.@.\n"
+  g := grid.view(rolls) catch { #panic("view") }
+  check(g.width == 10 && g.height == 10 && grid.cells(g) == 100, "size")
+  check(reachable(g) == 13, "reachable rolls")
+
+  lab := "....#.....\r\n.........#\r\n..........\r\n..#.......\r\n.......#..\r\n..........\r\n.#..^.....\r\n........#.\r\n#.........\r\n......#..."
+  room := grid.view(lab) catch { #panic("crlf view") }
+  check(room.width == 10 && room.height == 10 && room.stride == 12, "crlf size")
+  start := grid.find(room, '^') catch { #panic("find") }
+  check(start.x == 4 && start.y == 6, "find")
+  check(patrol(room) == 41, "patrol")
+
+  check((grid.get(room, grid.Point{ x: 10, y: 0 }) catch 'X') == 'X', "past the right edge fails")
+  check((grid.get(room, grid.Point{ x: 0, y: -1 }) catch 'X') == 'X', "above fails")
+  check((grid.get(room, grid.Point{ x: 9, y: 9 }) catch 'X') == '.', "last cell")
+  check(!grid.in_bounds(room, grid.Point{ x: -1, y: 3 }) && grid.in_bounds(room, grid.Point{ x: 0, y: 9 }), "bounds")
+  missing := grid.find(room, 'Z') catch grid.Point{ x: -1, y: -1 }
+  check(missing.x == -1, "find fails")
+
+  // A Point is math.Vec2i, and a step's opposite undoes it.
+  step := math.vec2i_add(grid.Steps4[1], grid.Steps4[3])
+  check(step.x == 0 && step.y == 0 && grid.equal(grid.sub(grid.add(start, grid.Steps8[3]), grid.Steps8[3]), start), "steps")
+
+  empty := grid.view("") catch { #panic("empty") }
+  check(empty.width == 0 && empty.height == 0 && grid.cells(empty) == 0, "empty")
+  one := grid.view("abc") catch { #panic("one line") }
+  check(one.width == 3 && one.height == 1 && (grid.get(one, grid.Point{ x: 2, y: 0 }) catch 0) == 'c', "one line")
+  ragged := grid.view("abc\nab\nabc\n") catch err {
+    check(parse.offset(err) == 4, "ragged offset")
+    break grid.Grid{}
+  }
+  check(ragged.height == 0, "ragged fails")
+  _ = grid.view("ab\r\ncd\nef") catch err {
+    check(parse.offset(err) == 4, "mixed breaks")
+    break grid.Grid{}
+  }
+  console.println("ok")
+}

@@ -22,6 +22,7 @@ search for a word finds the function that does it.
 | Arenas & sub-arenas | `heap/mem` | `arena_alloc`, `sub_arena`, `push`, `push_bytes` |
 | Dynamic arrays, maps, sets, priority queues, pools | `heap/container/{array,map,set,pqueue,pool}` | `array.make`, `map.make`, `set.make`, `pqueue.make(less)`, `pool.make` (+ per-slot `pool.arena`) |
 | Intrusive lists, rings, slot maps | `core/container/{list,ring,slot_map}` | Zero-allocation containers |
+| Character grids from text | `core/grid` | `grid.view(text)`, `Point`, `Steps4`/`Steps8`, `get_or`, `find` |
 | JSON, TOML, CSV, XML | `heap/encoding/{json,toml,xml}`, `core/encoding/csv` | Streaming JSON scanner in `core/encoding/json/scan` |
 | Regular expressions & diffs | `heap/text/regex`, `heap/text/diff` | Arena-backed |
 | CLI flags | `heap/flags` | Typed flag parsing |
@@ -134,6 +135,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `core/fmt` | Formatting into a bounded caller buffer: the template specs `{}` `{x}` `{X}` `{:N}` `{:<N}` `{:>N}` `{:0N}` `{:.P}` `{:N.P}` `{:08x}` (see [Format templates](language.md#format-templates)), structs and enums through `TypeInfo`, and shortest round-trip floats |
 | `heap/unicode`, `core/unicode/utf8`, `utf16` | Case folding, normalization, and grapheme, word and line segmentation; strict UTF-8 and UTF-16 |
 | `core/text/scanner` | Line, field and delimiter scanner with line and column positions |
+| `core/grid` | Equal-length lines of text as a grid of cells: `i32` points, side and corner steps, bounds-checked reads, `find` and per-cell indexes |
 | `core/text/position` | Line/column positions in bytes, UTF-16 units or code points and the byte offsets they name, with LSP line breaks |
 | `core/text/fuzzy` | Allocation-free fuzzy scoring with match positions, word-prefix and case-insensitive substring matching, for pickers and palettes |
 | `heap/text/diff` | Exact line diffs as insert, delete and change hunks: Myers within a caller's edit bound, memory from arenas |
