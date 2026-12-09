@@ -49,3 +49,11 @@ pub fn name<E>(value: E) []const u8 {
   if index == info.variants.len { return "" }
   return info.variants[index].name
 }
+
+// Every variant of E in declaration order, in read-only memory, for a loop
+// over them: for dir in enums.all<Dir>() { ... }. E must be an enum without
+// payloads.
+pub fn all<E>() []const E {
+  #assert(#typeof(E).kind == TypeKind.Enum, "enums.all: E must be an enum without payloads")
+  return #variants(E)
+}

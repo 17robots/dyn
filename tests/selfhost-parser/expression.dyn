@@ -617,14 +617,14 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
       primary = true
     }
   } else if token_is(p, "#sizeof") || token_is(p, "#alignof") || token_is(p, "#typeof") || token_is(p, "#offsetof") ||
-    token_is(p, "#max") || token_is(p, "#min") {
+    token_is(p, "#max") || token_is(p, "#min") || token_is(p, "#variants") {
     kind := ExpOffset
-    // #max and #min share #sizeof's node.
+    // #max and #min share #sizeof's node, and #variants #typeof's.
     if token_is(p, "#sizeof") || token_is(p, "#max") || token_is(p, "#min") {
       kind = ExpSize
     } else if token_is(p, "#alignof") {
       kind = ExpAlign
-    } else if token_is(p, "#typeof") {
+    } else if token_is(p, "#typeof") || token_is(p, "#variants") {
       kind = ExpTypeof
     }
     lex(p)

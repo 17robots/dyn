@@ -850,6 +850,7 @@ needs an operating system.
 - `fn count<E>() usize`
 - `fn from_int<E>(value: u64) E!`: The variant with this tag, or a failure when no variant has it.
 - `fn name<E>(value: E) []const u8`: The variant's source name, or "" for a tag that is not a variant.
+- `fn all<E>() []const E`: Every variant of E in declaration order, in read-only memory, for a loop over them: for dir in enums.all<Dir>() { ...
 
 ## core/fmt
 

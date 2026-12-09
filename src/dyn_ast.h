@@ -100,6 +100,8 @@ typedef enum {
   DYN_EXPR_INDIRECT_CALL,
   DYN_EXPR_SIZE,
   DYN_EXPR_ALIGN,
+  /* #typeof(T), or #variants(E) when op is DYN_OP_ADDRESS: sema replaces
+     both with constant data. */
   DYN_EXPR_TYPEOF,
   DYN_EXPR_CAST,
   DYN_EXPR_BITCAST,

@@ -4401,6 +4401,55 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     }
     return a->expressions[id].type = DYN_TYPE_USIZE;
   }
+  if (a->expressions[id].kind == DYN_EXPR_TYPEOF && a->expressions[id].op == DYN_OP_ADDRESS) {
+    /* #variants(E): a slice of an array literal of every variant, which
+       lowers to read-only data. */
+    DynType operand = a->expressions[id].boolean ? (DynType)a->expressions[id].integer : DYN_TYPE_ERROR;
+    DynAstEnum *subject = dyn_type_is_enum(operand) && operand - DYN_TYPE_ENUM_BASE < a->enum_count
+                              ? &a->enums[operand - DYN_TYPE_ENUM_BASE]
+                              : NULL;
+    if (!subject || subject->has_payload) {
+      char name[128] = "";
+      if (operand != DYN_TYPE_ERROR) type_name_into(a, operand, s, name, sizeof(name));
+      if (subject)
+        error_format(a->expressions[id].span, s, errors,
+                     "#variants lists the variants of an enum without payloads, and %s has payloads", name);
+      else
+        error_span(a->expressions[id].span, s, errors, "#variants takes an enum type without payloads");
+      return a->expressions[id].type = DYN_TYPE_ERROR;
+    }
+    DynType slice_type = sema_intern_slice(a, operand, true);
+    uint32_t count = subject->variant_count, variant_start = subject->variant_start;
+    DynExprId built = DYN_NO_EXPR;
+    if (!count)
+      built = reflection_expr(a, DYN_EXPR_NIL, slice_type, 0);
+    else if (reserve_reflection_items(a, count)) {
+      uint32_t array_start = (uint32_t)a->item_count;
+      a->item_count += count;
+      bool made = true;
+      for (uint32_t i = 0; i < count && made; ++i) {
+        DynExprId variant = reflection_expr(a, DYN_EXPR_ENUM, operand, variant_start + i);
+        made = variant != DYN_NO_EXPR;
+        a->items[array_start + i] = (DynAstItem){.expression = variant};
+      }
+      DynExprId array = made ? reflection_expr(a, DYN_EXPR_ARRAY, sema_intern_array(a, operand, count), 0)
+                             : DYN_NO_EXPR;
+      built = array != DYN_NO_EXPR ? reflection_expr(a, DYN_EXPR_SLICE, slice_type, DYN_NO_EXPR) : DYN_NO_EXPR;
+      if (built != DYN_NO_EXPR) {
+        a->expressions[array].item_start = array_start;
+        a->expressions[array].item_count = count;
+        a->expressions[built].left = array;
+      }
+    }
+    if (built == DYN_NO_EXPR) {
+      error_out_of_memory(a->expressions[id].span, s, errors);
+      return a->expressions[id].type = DYN_TYPE_ERROR;
+    }
+    DynSpan span = a->expressions[id].span;
+    a->expressions[id] = a->expressions[built];
+    a->expressions[id].span = span;
+    return a->expressions[id].type;
+  }
   if (a->expressions[id].kind == DYN_EXPR_TYPEOF) {
     DynType operand;
     uint32_t reflected_fn = UINT32_MAX;

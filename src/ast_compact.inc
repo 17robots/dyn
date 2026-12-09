@@ -756,6 +756,9 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
       e.kind = DYN_EXPR_LIMIT;
       e.op = s->text[e.span.start_byte + 2] == 'a' ? DYN_OP_GT : DYN_OP_LT;
     }
+    if (e.kind == DYN_EXPR_TYPEOF && e.span.end_byte - e.span.start_byte > 9 &&
+        !memcmp(s->text + e.span.start_byte, "#variants", 9))
+      e.op = DYN_OP_ADDRESS;
     CompactNode operand = compact_child(node, 0);
     if (!(compact_kind(operand) != EXP_TYPE)) {
       DynType parsed = compact_type(operand, s, a);

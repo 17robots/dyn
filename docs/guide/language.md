@@ -697,7 +697,7 @@ collections, and ordinary algorithms belong in libraries.
 
 - Conversion: `#cast(Type, value)` and `#bitcast(Type, value)`.
 - Arithmetic that wraps on purpose: `#wrapping(expr)`.
-- Layout and reflection: `#sizeof`, `#alignof`, `#offsetof`, and `#typeof`.
+- Layout and reflection: `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, and `#variants`.
 - Integer limits: `#max` and `#min`.
 - Representation and pointers: `#slice` and `#init`.
 - Ownership: `#take(&value)` moves a `nocopy` value out and leaves `value` fresh.
@@ -857,6 +857,10 @@ Struct fields, enum variants, and function arguments expose immutable name/type-
 recursive relationships use IDs rather than nested metadata.
 `TypeInfo`, `TypeMember` and `TypeKind` are builtin type names: no module may declare a type with
 one of them.
+
+`#variants(Enum)` is every variant of an enum without payloads, in declaration order, as a
+`[]const Enum` in read-only data: `for dir in #variants(Dir)`. `enums.all<E>()` (`core/enums`) is the
+same slice for generic code. An enum with payloads is a compile error.
 
 ## Removed/deferred syntax
 

@@ -679,9 +679,10 @@ static uint32_t parse(Parser *p, int minimum) {
       primary = true;
     }
   } else if (is(p, "#sizeof") || is(p, "#alignof") || is(p, "#typeof") || is(p, "#offsetof") ||
-             is(p, "#max") || is(p, "#min")) {
-    /* #max and #min share #sizeof's node; compaction tells them apart by name. */
-    ExpKind kind = is(p, "#sizeof") || is(p, "#max") || is(p, "#min") ? EXP_SIZE : is(p, "#alignof") ? EXP_ALIGN : is(p, "#typeof") ? EXP_TYPEOF : EXP_OFFSET;
+             is(p, "#max") || is(p, "#min") || is(p, "#variants")) {
+    /* #max and #min share #sizeof's node and #variants #typeof's; compaction
+       tells them apart by name. */
+    ExpKind kind = is(p, "#sizeof") || is(p, "#max") || is(p, "#min") ? EXP_SIZE : is(p, "#alignof") ? EXP_ALIGN : is(p, "#typeof") || is(p, "#variants") ? EXP_TYPEOF : EXP_OFFSET;
     lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
     ++p->bracket_depth;
