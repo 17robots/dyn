@@ -13,7 +13,10 @@
    modules that replace it. Nothing is applied to the `use`, but its
    members still get moved_apis and removed_apis hints (removed_api.inc),
    and `dyn fix` applies the same-argument moves. Once nothing names the
-   module any more, `dyn fix` deletes the `use`.
+   module any more, `dyn fix` deletes the `use`. When the rest of its
+   members all moved to one module that binds the same name (heap/io's
+   streams to core/io), the name stays taken and `dyn fix` imports that
+   module in place of the removed one instead.
 
    Add a row in the change that moves or removes the module; the old path
    must no longer exist in the SDK, or the row is never consulted.
