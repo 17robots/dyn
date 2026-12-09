@@ -177,12 +177,59 @@ static void error_literal(DynAstProgram *a, DynSpan span, const DynSource *s, un
   if (length > 64) length = 64;
   error_format(span, s, e, "%s %s: %.*s does not fit", m, want, length, s->text + span.start_byte);
 }
+static DynAstPointer *pointer_info(DynAstProgram *a, DynType t);
+/* The directory of the module that declares the struct or enum t is built
+   on, such as std/thread/posix, or false. */
+static bool type_module(DynAstProgram *a, DynType t, const DynSource *s, char *out, size_t capacity) {
+  for (unsigned depth = 0; depth < 8; ++depth) {
+    if (dyn_type_is_pointer(t) && pointer_info(a, t)) t = pointer_info(a, t)->pointee;
+    else if (dyn_type_is_slice(t) && t - DYN_TYPE_SLICE_BASE < a->slice_count) t = a->slices[t - DYN_TYPE_SLICE_BASE].element;
+    else if (dyn_type_is_array(t) && t - DYN_TYPE_ARRAY_BASE < a->array_count) t = a->arrays[t - DYN_TYPE_ARRAY_BASE].element;
+    else break;
+  }
+  DynSpan name;
+  if (dyn_type_is_struct(t) && t - DYN_TYPE_STRUCT_BASE < a->struct_count) name = a->structs[t - DYN_TYPE_STRUCT_BASE].name;
+  else if (dyn_type_is_enum(t) && t - DYN_TYPE_ENUM_BASE < a->enum_count) name = a->enums[t - DYN_TYPE_ENUM_BASE].name;
+  else return false;
+  const char *path, *text;
+  size_t length, offset;
+  dyn_source_position(s, name.start_byte, &path, &text, &length, &offset);
+  if (!path) return false;
+  const char *slash = strrchr(path, '/'), *start = path;
+  if (!slash) return false;
+  /* SDK modules by their import path: std/..., heap/..., core/... */
+  static const char *const layers[] = {"/std/", "/heap/", "/core/", "/vendor/"};
+  for (size_t i = 0; i < sizeof(layers) / sizeof(layers[0]); ++i) {
+    const char *found = NULL;
+    for (const char *at = strstr(path, layers[i]); at && at < slash; at = strstr(at + 1, layers[i])) found = at;
+    if (found) {
+      start = found + 1;
+      break;
+    }
+  }
+  if (start == path && path[0] == '.' && path[1] == '/') start = path + 2;
+  return (size_t)snprintf(out, capacity, "%.*s", (int)(slash - start), start) < capacity;
+}
+/* Both types' names for a mismatch. Two types that print alike, such as
+   thread.Thread and posix.Thread, each name the module that declares them. */
+static void display_type_pair(DynAstProgram *a, DynType expected, DynType found, const DynSource *s, char *want,
+                              char *got, size_t capacity) {
+  display_type_name(a, expected, s, want, capacity);
+  display_type_name(a, found, s, got, capacity);
+  char from[256], to[256];
+  if (expected == found || strcmp(want, got) || !type_module(a, expected, s, from, sizeof(from)) ||
+      !type_module(a, found, s, to, sizeof(to)) || !strcmp(from, to))
+    return;
+  size_t used = strlen(want);
+  snprintf(want + used, capacity - used, " from %s", from);
+  used = strlen(got);
+  snprintf(got + used, capacity - used, " from %s", to);
+}
 static void error_types(DynAstProgram *a, DynSpan span, const DynSource *s,
                         unsigned *e, const char *m, DynType expected,
                         DynType found) {
   char detail[1024], want[384], got[384];
-  display_type_name(a, expected, s, want, sizeof(want));
-  display_type_name(a, found, s, got, sizeof(got));
+  display_type_pair(a, expected, found, s, want, got, sizeof(want));
   snprintf(detail, sizeof(detail), "%s (expected %s, found %s)", m, want, got);
   error_span(span, s, e, detail);
 }
@@ -582,8 +629,7 @@ static void error_value_types(Sema *sema, DynAstProgram *a, DynSpan span, DynExp
     return;
   }
   char want[384], got[384];
-  display_type_name(a, expected, s, want, sizeof(want));
-  display_type_name(a, found, s, got, sizeof(got));
+  display_type_pair(a, expected, found, s, want, got, sizeof(want));
   DynSpan written = expr_written_span(a, s, value, 0);
   /* The text as the program wrote it: a module's source is rewritten with
      mangled names, so read the span back from the original. */

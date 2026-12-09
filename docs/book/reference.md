@@ -19,6 +19,8 @@ verified by `tests/book.py`.
 ### Unreleased changes on main
 
 - **`dyn fix` finishes the preview 71 port:** it now ports dam's preview 70 code with no hand edits, where preview 72 left 28 errors and 96 builders that panicked at their first push.
+- **`dyn check` checks test files:** it type-checks a module's `*_test.dyn` files, as `dyn vet`, `fix` and `test` already did, so a test that no longer compiles fails `check` too.
+- **Same-named types say where they come from:** a mismatch between two types that print alike names each one's module: "expected *Thread from std/thread, found *Thread from std/thread/posix".
 
 ## Language lexicon
 
