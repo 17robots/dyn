@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Integer arithmetic wraps in every build. --check-overflow opts in, in debug
-and release: + - * << and negation then panic on overflow in every module,
-std included; #wrapping(...) never checks, and std's
-hashes (the map below) wrap inside #wrapping."""
+"""Integer overflow panics in every build, debug and release alike: + - * <<
+and negation panic on overflow in every module, std included. --check-overflow
+is still accepted and changes nothing; --no-check-overflow opts out, and then
+they wrap. #wrapping(...) never checks, and std's hashes (the map below) wrap
+inside #wrapping."""
 import os
 from pathlib import Path
 import platform
@@ -53,8 +54,9 @@ fn main() {
 with tempfile.TemporaryDirectory(prefix='dyn-check-overflow-') as directory:
     work = Path(directory)
     (work / 'main.dyn').write_text(SOURCE)
-    for checked, flags in ((False, []), (True, ['--check-overflow']), (False, ['--no-check-overflow']),
-                           (False, ['--release']), (True, ['--release', '--check-overflow'])):
+    for checked, flags in ((True, []), (True, ['--check-overflow']), (False, ['--no-check-overflow']),
+                           (True, ['--release']), (True, ['--release', '--check-overflow']),
+                           (False, ['--release', '--no-check-overflow'])):
         output = work / ('checked' if checked else 'plain')
         built = subprocess.run([DYN, 'build', *flags, '--no-cache', str(work), '--output', str(output)],
                                capture_output=True, text=True, timeout=120)
@@ -69,4 +71,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-check-overflow-') as directory:
                 assert '--release' in flags or f'main.dyn:{line}\n' in result.stderr, (line, result.stderr)
             else:
                 assert result.returncode == 0 and result.stdout.endswith('bump -2147483648\n'), result
-print('PASS overflow checks: wrap by default; --check-overflow checks every module; #wrapping wraps (debug/release)')
+print('PASS overflow checks: panic by default in every module; --no-check-overflow wraps; #wrapping wraps (debug/release)')

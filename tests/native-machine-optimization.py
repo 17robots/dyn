@@ -8,6 +8,10 @@ import shutil
 import subprocess
 import tempfile
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 def run(*args):
@@ -102,7 +106,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-machine-opt-') as directory:
     (module/'main.dyn').write_text(source)
     for level in (2, 3):
         output = work/f'o{level}'
-        p = run(DYN, 'build', module, '--release', '--opt-level', level,
+        p = run(DYN, 'build', '--no-check-overflow', module, '--release', '--opt-level', level,
                 '--opt-remarks', '--emit-object', '--output', output)
         run(output)
         if level == 2 and platform.machine().lower() in ('x86_64', 'amd64') and shutil.which('objdump'):
@@ -133,13 +137,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-machine-opt-') as directory:
     # Cross-host execution proves the AArch64 encodings and callee saves too.
     if platform.system() == 'Linux' and platform.machine().lower() in ('x86_64', 'amd64') and shutil.which('qemu-aarch64'):
         output = work/'arm64'
-        run(DYN, 'build', module, '--release', '--opt-level', 3, '--target', 'aarch64-linux', '--output', output)
+        run(DYN, 'build', '--no-check-overflow', module, '--release', '--opt-level', 3, '--target', 'aarch64-linux', '--output', output)
         run('qemu-aarch64', output)
     # RV64 currently has scalar lowering only. Matching vector kernels must
     # remain valid RV64 code at O3, never fall through to x86 instruction bytes.
     if shutil.which('qemu-riscv64'):
         output = work/'riscv64'
-        p = run(DYN, 'build', module, '--release', '--opt-level', 3,
+        p = run(DYN, 'build', '--no-check-overflow', module, '--release', '--opt-level', 3,
                 '--opt-remarks', '--target', 'riscv64-linux', '--output', output)
         assert 'vectorized' not in p.stderr, p.stderr
         run('qemu-riscv64', output)
@@ -147,7 +151,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-machine-opt-') as directory:
     # Debug locations retain stack homes; checked arithmetic cannot use the
     # wrapping vector path, even when every other loop condition matches.
     debug = work/'debug'
-    p = run(DYN, 'build', module, '--release', '--opt-level', 3, '--debug-info',
+    p = run(DYN, 'build', '--no-check-overflow', module, '--release', '--opt-level', 3, '--debug-info',
             '--opt-remarks', '--output', debug)
     run(debug)
     assert 'allocated to callee-saved registers' not in p.stderr, p.stderr
@@ -161,7 +165,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-machine-opt-') as directory:
   for i in 0..19 { c[i] = a[i] + b[i] }
 }''')
     checked = work/'checked'
-    p = run(DYN, 'build', module, '--release', '--opt-level', 3,
+    p = run(DYN, 'build', '--no-check-overflow', module, '--release', '--opt-level', 3,
             '--opt-remarks', '--output', checked)
     assert 'vectorized' in p.stderr, p.stderr
     subprocess.run([str(checked)], check=True, capture_output=True)

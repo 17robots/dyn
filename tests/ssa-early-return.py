@@ -17,6 +17,10 @@ import subprocess
 import tempfile
 import private_display  # hides the desktop display; see tests/private_display.py
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "std/console"
@@ -100,7 +104,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-early-return-') as temporary:
                                            ('riscv64-linux', ['qemu-riscv64'], None), ('x86_64-windows', ['wine'], None)):
         for name, env in (('tree', {'DYN_NO_SSA': '1'}), ('ssa', {'DYN_NO_INLINE': '1'}), ('inlined', {})):
             program = Path(temporary) / f'{target}-{name}{".exe" if "windows" in target else ""}'
-            subprocess.run([DYN, 'build', str(source), '--release', '--target', target, '--no-cache', '--quiet',
+            subprocess.run([DYN, 'build', '--no-check-overflow', str(source), '--release', '--target', target, '--no-cache', '--quiet',
                             '--output', str(program)], check=True, timeout=120, env={**os.environ, **env})
             if name == 'ssa' and disassembler and shutil.which(disassembler[0]):
                 listing = subprocess.run([*disassembler, '-d', '--no-show-raw-insn', str(program)], capture_output=True,

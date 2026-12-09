@@ -16,7 +16,7 @@ const High: u64 = 0xff00000000000000 >> 56
 const Signed: i32 = -1 << 4
 const Limit: u32 = 7
 fn slot(key: u64) usize {
-  return #cast(usize, ((key * 11400714819323198485) >> (64 - Bits)))
+  return #cast(usize, (#wrapping(key * 11400714819323198485) >> (64 - Bits)))
 }
 fn read(p: *const u32) u32 {
   return p.*
@@ -39,7 +39,7 @@ def main():
         for release in (False, True):
             output = project / ('release' if release else 'debug')
             build = subprocess.run([DYN, 'build', str(project), '--no-cache', '--output', str(output),
-                                    *(['--release', '--opt-remarks'] if release else ['--quiet', '--no-check-overflow'])],
+                                    *(['--release', '--opt-remarks'] if release else ['--quiet'])],
                                    capture_output=True, text=True, timeout=90)
             assert build.returncode == 0, build.stdout + build.stderr
             if release:

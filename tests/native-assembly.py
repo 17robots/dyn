@@ -9,6 +9,10 @@ import struct
 import subprocess
 import tempfile
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn')).resolve())
 CLANG = shutil.which('clang') if os.environ.get('DYN_ASSEMBLY_ORACLE') != '0' else None
@@ -65,7 +69,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-native-asm-') as directory:
     (module/'main.dyn').write_text(SOURCE)
     for target,triple in TARGETS.items():
         output=work/target
-        run(DYN,'build',module,'--backend','native','--release','--debug-info','--shared',
+        run(DYN,'build','--no-check-overflow',module,'--backend','native','--release','--debug-info','--shared',
             '--no-link','--emit-object','--emit-asm','--target',target,'--output',output)
         assembly=output.with_suffix('.s');original=output.with_suffix('.o');rebuilt=work/(target+'-roundtrip.o')
         text=assembly.read_text()
@@ -120,7 +124,7 @@ int main(void) {
 }''')
     for target in ('x86_64-linux', 'aarch64-linux'):
         output = work/('optimized-'+target)
-        run(DYN, 'build', module, '--release', '--opt-level', 3, '--shared', '--no-link',
+        run(DYN, 'build', '--no-check-overflow', module, '--release', '--opt-level', 3, '--shared', '--no-link',
             '--emit-object', '--emit-asm', '--target', target, '--output', output)
         assembly = output.with_suffix('.s')
         text = assembly.read_text()

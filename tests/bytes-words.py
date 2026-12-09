@@ -62,19 +62,19 @@ fn main() {
   h: [300]u8
   n: [300]u8
   for trial in 0..200000 {
-    seed = seed * 1664525 + 1013904223
+    seed = #wrapping(seed * 1664525 + 1013904223)
     size := #cast(usize, (seed >> 8) % 120)
-    seed = seed * 1664525 + 1013904223
+    seed = #wrapping(seed * 1664525 + 1013904223)
     nsize := #cast(usize, (seed >> 8) % 12)
     if trial % 97 == 0 { nsize = #cast(usize, (seed >> 4) % 280) }
-    seed = seed * 1664525 + 1013904223
+    seed = #wrapping(seed * 1664525 + 1013904223)
     alphabet := (seed >> 24) % 3 + 1
     for i in 0..size {
-      seed = seed * 1664525 + 1013904223
+      seed = #wrapping(seed * 1664525 + 1013904223)
       h[i] = #cast(u8, 'a' + (seed >> 24) % alphabet)
     }
     for i in 0..nsize {
-      seed = seed * 1664525 + 1013904223
+      seed = #wrapping(seed * 1664525 + 1013904223)
       n[i] = #cast(u8, 'a' + (seed >> 24) % alphabet)
     }
     hay := h[..size]

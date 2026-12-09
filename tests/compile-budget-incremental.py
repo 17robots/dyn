@@ -25,6 +25,10 @@ import sys
 import tempfile
 import time
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 MODULES = 16
@@ -164,8 +168,8 @@ def main():
         for mode in ('--debug', '--release'):
             par_obj = work / f'par-{mode[2:]}.o'
             ser_obj = work / f'ser-{mode[2:]}.o'
-            run_timed([DYN, 'build', source, mode, '--no-cache', '--no-link', '--emit-object', '--output', par_obj], env)
-            run_timed([DYN, 'build', source, mode, '--no-cache', '--no-link', '--emit-object', '--output', ser_obj], serial_env)
+            run_timed([DYN, 'build', '--no-check-overflow', source, mode, '--no-cache', '--no-link', '--emit-object', '--output', par_obj], env)
+            run_timed([DYN, 'build', '--no-check-overflow', source, mode, '--no-cache', '--no-link', '--emit-object', '--output', ser_obj], serial_env)
             if sha256(par_obj) != sha256(ser_obj):
                 sys.exit(f'FAIL incremental compile budget: {mode} parallel object differs from single-threaded')
 
@@ -179,11 +183,11 @@ def main():
         peak, wall, _, _ = run_timed([DYN, 'check', source, '--no-cache', '--quiet'], env)
         results['check'] = (peak, wall)
 
-        peak, wall, _, _ = run_timed([DYN, 'build', source, '--debug', '--output', out_dbg], env)
+        peak, wall, _, _ = run_timed([DYN, 'build', '--no-check-overflow', source, '--debug', '--output', out_dbg], env)
         results['debug-cold'] = (peak, wall)
         first_run = subprocess.run([str(out_dbg)], capture_output=True, text=True, timeout=10, check=True).stdout.strip()
 
-        peak, wall, out, err = run_timed([DYN, 'build', source, '--debug', '--timings', '--output', out_dbg], env)
+        peak, wall, out, err = run_timed([DYN, 'build', '--no-check-overflow', source, '--debug', '--timings', '--output', out_dbg], env)
         results['debug-warm'] = (peak, wall)
         if 'cached ' not in out or 'timing detail native emit' in err:
             sys.exit(f'FAIL incremental compile budget: expected warm cache hit\nstdout={out}\nstderr={err}')
@@ -192,7 +196,7 @@ def main():
         main_path = source / 'main.dyn'
         original = main_path.read_text()
         main_path.write_text(original.replace('return 1', 'return 2', 1))
-        peak, wall, out, _ = run_timed([DYN, 'build', source, '--debug', '--output', out_dbg], env)
+        peak, wall, out, _ = run_timed([DYN, 'build', '--no-check-overflow', source, '--debug', '--output', out_dbg], env)
         results['debug-1edit'] = (peak, wall)
         if 'cached ' in out:
             sys.exit('FAIL incremental compile budget: one-line edit unexpectedly hit cache')
@@ -200,7 +204,7 @@ def main():
         if first_run == second_run:
             sys.exit(f'FAIL incremental compile budget: one-line edit did not change output ({first_run})')
 
-        peak, wall, _, _ = run_timed([DYN, 'build', source, '--release', '--no-cache', '--quiet', '--output', out_rel], env)
+        peak, wall, _, _ = run_timed([DYN, 'build', '--no-check-overflow', source, '--release', '--no-cache', '--quiet', '--output', out_rel], env)
         results['release-cold'] = (peak, wall)
 
         failures = []

@@ -15,6 +15,10 @@ import subprocess
 import tempfile
 import private_display  # hides the desktop display; see tests/private_display.py
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "std/console"
@@ -70,7 +74,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-self-inline-') as temporary:
                               ('riscv64-linux', ['qemu-riscv64']), ('x86_64-windows', ['wine'])):
         for name, env in (('tree', {'DYN_NO_SSA': '1'}), ('ssa', {})):
             program = Path(temporary) / f'{target}-{name}{".exe" if "windows" in target else ""}'
-            built = subprocess.run([DYN, 'build', str(source), '--release', '--target', target, '--no-cache', '--quiet',
+            built = subprocess.run([DYN, 'build', '--no-check-overflow', str(source), '--release', '--target', target, '--no-cache', '--quiet',
                                     '--opt-remarks', '--output', str(program)], capture_output=True, text=True, check=True,
                                    timeout=120, env={**os.environ, **env})
             if name == 'ssa':

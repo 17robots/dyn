@@ -6,8 +6,8 @@ DYN_QEMU_RISCV32 and DYN_QEMU_ARM are shell-split command prefixes.
 Container wrappers must mount TMPDIR at the same path and bound the guest
 (e.g. timeout 15 qemu-system-arm). TemporaryDirectory respects TMPDIR.
 37 arithmetic fixtures + 7 order/shift/cleanup fixtures + 1 extrema fixture.
-Overflow and shift-count fixtures check that release arithmetic wraps and masks
-the same way on both paths.
+Overflow and shift-count fixtures check that release arithmetic built with
+--no-check-overflow wraps and masks the same way on both paths.
 """
 import os
 from pathlib import Path
@@ -31,6 +31,10 @@ CHECK_WORDS = {'overflow.ok': 'integer overflow', 'divide.ok': 'division by zero
                'index.ok': 'index out of bounds', 'slice.order.ok': 'slice start after its end',
                'slice.bounds.ok': 'slice end out of bounds', 'enum.cast.ok': 'value is not a variant of the enum',
                'enum.tag.ok': 'invalid enum tag'}
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(os.environ.get('ROOT', Path(__file__).resolve().parents[1])).resolve()
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 TARGETS = (
@@ -124,7 +128,7 @@ def main():
                     if mode == 'tree':
                         env['DYN_NO_SSA'] = '1'
                     image = project/(mode+'.elf')
-                    build = subprocess.run([DYN, 'build', str(project), '--release',
+                    build = subprocess.run([DYN, 'build', '--no-check-overflow', str(project), '--release',
                         '--target', target, '--no-cache', '--opt-remarks', '--output', str(image)],
                         env=env, capture_output=True, text=True, timeout=120)
                     log = build.stdout + build.stderr
@@ -134,8 +138,8 @@ def main():
                 assert outputs[0] == outputs[1], (target, name, outputs)
                 status, stdout, stderr = outputs[0]
                 if panic in ('overflow', 'shift'):
-                    # Integer overflow wraps and shift counts are masked; --check-overflow
-                    # is debug-only and these are release builds.
+                    # Integer overflow wraps and shift counts are masked: these
+                    # builds pass --no-check-overflow.
                     expected = {'cleanup': b'CLEAN\nOK\n', 'caller_cleanup': b'OK\nOUTER\n'}.get(name, b'OK\n')
                     assert (status, stdout, stderr) == (0, expected, b''), (target, name, outputs)
                 elif panic:

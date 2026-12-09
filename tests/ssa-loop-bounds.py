@@ -6,6 +6,10 @@ import re
 import subprocess
 import tempfile
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 FUNCTIONS = '''use "std/console"
@@ -69,7 +73,7 @@ def main():
    for name,body,panic in CASES:
     (work/'main.dyn').write_text(FUNCTIONS+'\nfn main() {\n'+body+'\nconsole.print("OK\\n")\n}\n')
     binary=work/'program'
-    build=subprocess.run([DYN,'build',str(work),'--release','--opt-level','3','--no-cache','--quiet','--opt-remarks','--output',str(binary)],env=env,text=True,capture_output=True,timeout=120)
+    build=subprocess.run([DYN,'build','--no-check-overflow',str(work),'--release','--opt-level','3','--no-cache','--quiet','--opt-remarks','--output',str(binary)],env=env,text=True,capture_output=True,timeout=120)
     assert build.returncode==0,(mode,name,build.stderr)
     if mode=='ssa' and name=='success':
      for function in ('loop_sum','reversed','false_edge','joined','equality','signed','changed','phi'):

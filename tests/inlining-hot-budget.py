@@ -11,6 +11,10 @@ import shutil
 import subprocess
 import tempfile
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve()
 HARNESS = r'''
@@ -173,7 +177,7 @@ def main():
         for mode in ('ssa','tree'):
             current=dict(env)
             if mode=='tree':current['DYN_NO_SSA']='1'
-            binary=work/(mode+'.so');built=run([DYN,'build',module,'--release','--shared','--opt-level','3','--no-cache','--quiet','--output',binary],current)
+            binary=work/(mode+'.so');built=run([DYN,'build','--no-check-overflow',module,'--release','--shared','--opt-level','3','--no-cache','--quiet','--output',binary],current)
             assert built.returncode==0,built.stderr
             lib=ctypes.CDLL(str(binary));lib.hot.restype=lib.cold_only.restype=lib.conditional.restype=ctypes.c_uint64
             lib.hot.argtypes=[ctypes.c_uint64,ctypes.c_size_t];lib.cold_only.argtypes=[ctypes.c_uint64];lib.conditional.argtypes=[ctypes.c_uint64,ctypes.c_size_t]

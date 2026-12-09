@@ -20,7 +20,8 @@ fn scaled(n: u64) u64 {
 fn huge() u64 {
   t: u64 = 0
   for i in 0..10 {
-    t += #cast(u64, i) * 0x2000000000000001
+    // Wraps on purpose: the scaled bound would wrap too.
+    t = #wrapping(t + #cast(u64, i) * 0x2000000000000001)
   }
   return t
 }

@@ -9,6 +9,10 @@ import shutil
 import subprocess
 import tempfile
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT=Path(__file__).resolve().parents[1]
 DYN=Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve()
 ENV={**os.environ,'DYN_SDK':str(ROOT)}
@@ -139,7 +143,7 @@ def run(*args,success=True,env=None):
 
 
 def build(project,output,*flags,cache=False,env=None):
-    return run(DYN,'build',project,'--quiet','--output',output,*flags,*([] if cache else ['--no-cache']),env=env)
+    return run(DYN,'build','--no-check-overflow',project,'--quiet','--output',output,*flags,*([] if cache else ['--no-cache']),env=env)
 
 
 def body(output,name):

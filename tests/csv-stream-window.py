@@ -40,13 +40,13 @@ fn main() {
   text: [160]u8
   alphabet := "ab,\"\r\n "
   for trial in 0..30000 {
-    seed = seed * 1664525 + 1013904223
+    seed = #wrapping(seed * 1664525 + 1013904223)
     size := #cast(usize, (seed >> 8) % 160)
     for i in 0..size {
-      seed = seed * 1664525 + 1013904223
+      seed = #wrapping(seed * 1664525 + 1013904223)
       text[i] = alphabet[#cast(usize, (seed >> 24) % 7)]
     }
-    seed = seed * 1664525 + 1013904223
+    seed = #wrapping(seed * 1664525 + 1013904223)
     step := #cast(usize, (seed >> 8) % 9) + 1
     input := text[..size]
     plain := csv.scanner(input)

@@ -16,8 +16,10 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 with tempfile.TemporaryDirectory(prefix='dyn-narrow-hoist-') as temporary:
     work = Path(temporary)
     outputs = []
-    # The helpers mean to wrap, so the debug build drops overflow checks.
-    for flags in (['--debug', '--no-check-overflow'], ['--release'], ['--release', '--opt-level', '3']):
+    # The helpers mean to wrap, and the test is about the narrow arithmetic the
+    # optimizer hoists, so every build drops the default overflow checks.
+    for flags in (['--debug', '--no-check-overflow'], ['--release', '--no-check-overflow'],
+                  ['--release', '--no-check-overflow', '--opt-level', '3']):
         program = work / 'program'
         subprocess.run([DYN, 'build', str(ROOT / 'tests/native-narrow-hoist'), *flags, '--quiet', '--no-cache',
                         '--output', str(program)], check=True, timeout=180)
@@ -26,8 +28,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-narrow-hoist-') as temporary:
     assert outputs[0].count('\n') == 3 and outputs[0].split('\n')[2].startswith('true '), outputs[0]
     if platform.machine() in ('x86_64', 'AMD64'):
         listing = work / 'program.s'
-        subprocess.run([DYN, 'build', str(ROOT / 'tests/native-narrow-hoist'), '--release', '--quiet', '--no-cache',
-                        '--emit-asm', '--output', str(listing)], check=True, timeout=180)
+        subprocess.run([DYN, 'build', str(ROOT / 'tests/native-narrow-hoist'), '--release', '--no-check-overflow',
+                        '--quiet', '--no-cache', '--emit-asm', '--output', str(listing)], check=True, timeout=180)
         text = (work / 'program.s.s').read_text() if (work / 'program.s.s').exists() else listing.read_text()
         main = text[text.index('_main"'):] if '_main"' in text else text
         # Instructions print as themselves, or as a comment over .byte lines.
@@ -39,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-narrow-hoist-') as temporary:
     if qemu:
         program = work / 'program-a64'
         subprocess.run([DYN, 'build', str(ROOT / 'tests/native-narrow-hoist'), '--release', '--target', 'aarch64-linux',
-                        '--quiet', '--no-cache', '--output', str(program)], check=True, timeout=180)
+                        '--no-check-overflow', '--quiet', '--no-cache', '--output', str(program)], check=True, timeout=180)
         result = subprocess.run([qemu, str(program)], capture_output=True, text=True, check=True, timeout=60).stdout
         assert result == outputs[0], (result, outputs[0])
 print('native narrow hoist ok')

@@ -19,8 +19,8 @@ fn main() {
   console.println("{} {}", index + medium, ratio * small)
   console.println("{} {}", (small | large) & 0xff, medium ^ large)
 
-  // Narrow operands still wrap before they widen.
-  wrapped := medium * medium + large
+  // Narrow operands still wrap before they widen (here on purpose).
+  wrapped := #wrapping(medium * medium) + large
   console.println("{}", wrapped)
 
   large += medium

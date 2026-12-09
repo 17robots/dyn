@@ -27,6 +27,10 @@ import time
 # per-function compiler hooks), so keep every call out of line.
 os.environ['DYN_NO_INLINE'] = '1'
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(os.environ.get('ROOT', Path(__file__).resolve().parents[1])).resolve()
 
 def mod(name):
@@ -204,7 +208,8 @@ def fixtures():
       source+=f'pub fn {name}(a:{ty},b:{ty}) {ty} {{ defer mark("CHECK\\n")\nreturn a{sym}b }}\n'
       bits=int(ty[1:]);sign=ty[0]=='i';mx=2**(bits-sign)-1;mn=-2**(bits-1) if sign else 0
       a,v=(mx,2) if op=='mul' else (mx,1) if op=='add' else (mn,1) if op=='sub' else (1,0)
-      # Integer overflow wraps; only division keeps its runtime check.
+      # Integer overflow wraps (--no-check-overflow); only division keeps its
+      # runtime check.
       if op in ('div','rem'):
        cases.append((name,f'_={name}({a},{v})',101,f'division by zero (divide.ok) in {name}\n'.encode()))
       else:
@@ -368,7 +373,7 @@ def build_run(work, source, oracle, names, expected, target, flags, qemu, board,
         if mode == 'tree':
             env['DYN_NO_SSA'] = '1'
         image = work/(mode+'.elf')
-        result = subprocess.run([b.DYN, 'build', str(work), '--release', '--target', target,
+        result = subprocess.run([b.DYN, 'build', '--no-check-overflow', str(work), '--release', '--target', target,
             '--no-cache', '--opt-remarks', '--output', str(image), '--link', str(obj)],
             env=env, capture_output=True, text=True, timeout=120)
         log = result.stdout + result.stderr

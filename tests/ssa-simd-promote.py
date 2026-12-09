@@ -11,6 +11,10 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parent.parent
 DYN = Path(os.environ.get("DYN", str(ROOT / "build" / "dyn-release"))).resolve()
 if not DYN.exists():
@@ -216,7 +220,7 @@ with tempfile.TemporaryDirectory(prefix="dyn-simd-promote-") as td:
         ("native", ["--release", "--cpu", "native"]),
     ]:
         exe = td / label
-        subprocess.run([DYN, "build", "--no-cache", "--quiet", *flags, str(src), "--output", str(exe)],
+        subprocess.run([DYN, "build", "--no-check-overflow", "--no-cache", "--quiet", *flags, str(src), "--output", str(exe)],
                        env=ENV, check=True)
         r = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
         assert r.stdout.strip() == "ok", (label, r.stdout, r.stderr)
@@ -251,7 +255,7 @@ with tempfile.TemporaryDirectory(prefix="dyn-simd-promote-") as td:
 
     # Verify AArch64 NEON register promotion (SC_V128) + unaligned ldr q when qemu-aarch64 / llvm-objdump exist.
     a64_exe = td / "a64_release"
-    subprocess.run([DYN, "build", "--no-cache", "--quiet", "--release", "--target", "aarch64-linux",
+    subprocess.run([DYN, "build", "--no-check-overflow", "--no-cache", "--quiet", "--release", "--target", "aarch64-linux",
                     str(src), "--output", str(a64_exe)], env=ENV, check=True)
     if shutil.which("qemu-aarch64"):
         r_a64 = subprocess.run(["qemu-aarch64", str(a64_exe)], capture_output=True, text=True, check=True)
@@ -264,7 +268,7 @@ with tempfile.TemporaryDirectory(prefix="dyn-simd-promote-") as td:
 
     # Verify aarch64-macos --release does NOT leave a stray *.dynnative.o beside the output.
     mac_exe = td / "mac_release"
-    subprocess.run([DYN, "build", "--no-cache", "--quiet", "--release", "--target", "aarch64-macos",
+    subprocess.run([DYN, "build", "--no-check-overflow", "--no-cache", "--quiet", "--release", "--target", "aarch64-macos",
                     str(src), "--output", str(mac_exe)], env=ENV, check=True)
     assert not (td / "mac_release.dynnative.o").exists(), "release aarch64-macos left .dynnative.o"
 

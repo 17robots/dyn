@@ -20,6 +20,10 @@ import shutil
 import subprocess
 import tempfile
 
+# Overflow checks are on by default. This test is about the code the optimizer
+# and backend emit for arithmetic that may wrap, so its builds pass
+# --no-check-overflow and keep testing what they tested before the default
+# changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "std/console"
@@ -117,7 +121,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-codegen-shape-') as temporary:
     source = Path(temporary) / 'main.dyn'
     source.write_text(SOURCE)
     program = Path(temporary) / 'program'
-    subprocess.run([DYN, 'build', str(source), '--release', '--no-cache', '--quiet', '--output', str(program)],
+    subprocess.run([DYN, 'build', '--no-check-overflow', str(source), '--release', '--no-cache', '--quiet', '--output', str(program)],
                    check=True, timeout=120, env={**os.environ, 'DYN_NO_INLINE': '1'})
     result = subprocess.run([str(program)], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0 and result.stdout == '50000005000000 true true true\n', result

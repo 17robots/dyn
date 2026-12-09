@@ -42,9 +42,9 @@ fn main() {
   }
   seed: u32 = 12345
   for i in 0..200000 {
-    seed = seed * 1103515245 + 12345
+    seed = #wrapping(seed * 1103515245 + 12345)
     x := #bitcast(f32, seed)
-    hash = hash * 31 + show(#sqrt(x)) + show(#floor(x)) * 3 + show(#ceil(x)) * 5 + show(#trunc(x)) * 7 + show(#round(x)) * 11
+    hash = #wrapping(hash * 31 + show(#sqrt(x)) + show(#floor(x)) * 3 + show(#ceil(x)) * 5 + show(#trunc(x)) * 7 + show(#round(x)) * 11)
   }
   console.println("{}", hash)
 }

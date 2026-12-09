@@ -38,9 +38,9 @@ rng: u64 = 88172645463325252
 const Names: [17][]const u8 = ["equal", "chacha20", "poly1305", "poly1305-equal", "chachapoly-seal", "chachapoly-open", "aesgcm-seal", "aesgcm-open", "x25519", "ed25519-sign", "p256-sign", "hmac-sha256", "x25519-public", "ed25519-public", "base64-encode", "base64-decode", "leaky-equal"]
 
 fn next() u64 {
-  rng ^= rng << 13
+  rng ^= #wrapping(rng << 13)
   rng ^= rng >> 7
-  rng ^= rng << 17
+  rng ^= #wrapping(rng << 17)
   return rng
 }
 
