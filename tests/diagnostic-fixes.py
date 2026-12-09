@@ -67,5 +67,16 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-module-names-') as temporary:
     text = run('check', str(project)).stderr
     assert "write #cast(usize, Count)" in text and "replace 'Count' with '#cast(usize, Count)'" in text, text
     assert 'dyn_m' not in text, text
+# A cast suggestion on a call or an index covers the whole expression, its
+# arguments and closing bracket included, not only the function's name.
+with tempfile.TemporaryDirectory(prefix='dyn-fix-call-span-') as temporary:
+    project = Path(temporary)
+    (project / 'main.dyn').write_text('use "core/math"\n\nfn width<T>() i64 { return 1 }\n\nfn main() {\n'
+                                      '  total: u64 = 0\n  values: [3]i64\n  total += math.abs(values[0])\n'
+                                      '  total += values[1]\n  total += width<u8>()\n}\n')
+    text = run('check', str(project)).stderr
+    assert "replace 'math.abs(values[0])' with '#cast(u64, math.abs(values[0]))'" in text, text
+    assert "replace 'values[1]' with '#cast(u64, values[1])'" in text, text
+    assert "replace 'width<u8>()' with '#cast(u64, width<u8>())'" in text, text
 print(f'PASS diagnostic fixes: JSON and text fixes; dyn fix solves {solved} of {len(cases)} corpus modules '
       'and leaves the expected diagnostics in the rest')
