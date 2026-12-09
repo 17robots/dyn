@@ -346,6 +346,43 @@ static DynSpan expr_full_span(const DynAstProgram *a, DynExprId id, unsigned dep
   }
   return sp;
 }
+/* The span of an expression as written, closing brackets included: a call's
+   own span covers only its name, so it grows to its arguments and the ')'
+   after them, and an index grows to its ']'. */
+static DynSpan expr_written_span(const DynAstProgram *a, const DynSource *s, DynExprId id, unsigned depth) {
+  DynSpan sp = expr_full_span(a, id, depth);
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth >= 32 || sp.end_byte == 0) return sp;
+  const DynAstExpr *e = &a->expressions[id];
+  char close = 0;
+  if (e->kind == DYN_EXPR_CALL) {
+    close = ')';
+    for (uint32_t i = 0; i < e->item_count; ++i) {
+      DynSpan argument = expr_written_span(a, s, a->items[e->item_start + i].expression, depth + 1);
+      if (argument.end_byte > sp.end_byte) sp.end_byte = argument.end_byte;
+    }
+  } else if (e->kind == DYN_EXPR_INDEX && e->right != DYN_NO_EXPR) {
+    close = ']';
+    DynSpan index = expr_written_span(a, s, e->right, depth + 1);
+    if (index.end_byte > sp.end_byte) sp.end_byte = index.end_byte;
+  }
+  if (!close) return sp;
+  /* Skip type arguments, an empty argument list's '(', trailing commas and
+     spaces; stop at the closing bracket or anything unexpected. */
+  size_t at = sp.end_byte, nesting = 0;
+  while (at < s->length) {
+    char c = s->text[at];
+    if (c == close && nesting == 0) {
+      sp.end_byte = (uint32_t)(at + 1);
+      break;
+    }
+    if (c == '<') ++nesting;
+    else if (c == '>' && nesting > 0) --nesting;
+    else if (!(nesting > 0 || c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',' || (c == '(' && close == ')')))
+      break;
+    ++at;
+  }
+  return sp;
+}
 /* A value of one number type where another goes: the message shows the
    #cast that converts it, and suggests it when value is not a literal (a
    literal that does not fit wants a different literal or type instead).
@@ -359,7 +396,7 @@ static void error_value_types(Sema *sema, DynAstProgram *a, DynSpan span, DynExp
   char want[384], got[384];
   display_type_name(a, expected, s, want, sizeof(want));
   display_type_name(a, found, s, got, sizeof(got));
-  DynSpan written = expr_full_span(a, value, 0);
+  DynSpan written = expr_written_span(a, s, value, 0);
   /* The text as the program wrote it: a module's source is rewritten with
      mangled names, so read the span back from the original. */
   size_t written_length;
