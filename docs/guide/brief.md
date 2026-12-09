@@ -162,7 +162,7 @@ arena, and `std/` needs an operating system.
 | `heap/strings` | `format`, `format_u64`, `Builder`, `split`, `join`, `concat`, `ascii_lower`, `clone` |
 | `core/bytes` | `equal`, `find`, `cut`, `trim`, `lines`, `contains`, `starts_with`, `ends_with`, `glob_match` |
 | `heap/path` | `join`, `basename`, `dirname`, `stem`, `extension` |
-| `heap/container/array`, `map`, `pool`, `core/container/ring` | `array.make<T>()`, `map.make<K, V>()` (own their memory; `release`), `pool.make<T>(n)`; `ring.make<T>(storage)` |
+| `heap/container/array`, `map`, `set`, `pqueue`, `pool`, `core/container/ring` | `array.make<T>()`, `map.make<K, V>()`, `set.make<K>()`, `pqueue.make<T>(less)` (own their memory; `release`), `pool.make<T>(n)`; `ring.make<T>(storage)` |
 | `std/net/http`, `tls13`, `std/db/{postgres,redis}` | Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3, WebSockets, Postgres & Redis clients |
 | `std/thread`, `std/fiber`, `std/sync` | `parallel_for`, `scope`/`scope_spawn`/`scope_join`, `sync.Locked<T>` (`acquire`/`release`), `channel<T>`, `fiber.WorkPool` |
 

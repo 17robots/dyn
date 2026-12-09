@@ -7,6 +7,8 @@
 | Long list with stable items | Chunk list | Never | One chunk at a time |
 | Links through your own nodes | Intrusive list or tree | Never | No |
 | Lookup by key | `map.Map<K, V>` (`heap/container/map`), owns its memory | Yes, when it grows | Yes |
+| Membership | `set.Set<K>` (`heap/container/set`), owns its memory | Yes, when it grows | Yes |
+| Smallest (or most urgent) first | `pqueue.Queue<T>` (`heap/container/pqueue`), owns its memory | Yes, when it grows | Yes |
 | Lookup through your own nodes | `heap/container/chain` | Never | No, only the slots |
 | Objects deleted one by one, behind stale checks | `pool.Pool<T>` (`heap/container/pool`) | Never | No, slots come at init |
 | Stale checks on your own slot array | Generation handles | Never | No |
@@ -45,7 +47,7 @@ fn main() {
 
 Most collections are slices and plain structs that you declare, and std supplies
 generic functions that work on them. `array.Array<T>`, `chunk.List<T>`,
-`map.Map<K, V>` and `ring.Ring<T>` are the generic types. Each job has one
+`map.Map<K, V>`, `set.Set<K>`, `pqueue.Queue<T>` and `ring.Ring<T>` are the generic types. Each job has one
 shape:
 
 | Job | Shape |
@@ -55,6 +57,8 @@ shape:
 | Growing list on a shared arena | a chunk list (`heap/container/chunk`) |
 | Trees, free lists, an item in several lists | intrusive links (`core/container/list`) |
 | Lookup by key | `map.Map<K, V>` with `map.make<K, V>()` (`heap/container/map`) |
+| Membership, such as cells already visited | `set.Set<K>` with `set.make<K>()` (`heap/container/set`) |
+| Take the smallest next, as in Dijkstra's search | `pqueue.Queue<T>` with `pqueue.make<T>(less)` (`heap/container/pqueue`) |
 | Lookup through your own nodes | hash slots chained through `hash_next` (`heap/container/chain`) |
 | Objects deleted one by one, referred to by handle | `pool.Pool<T>` with `pool.make<T>(arena, capacity)` (`heap/container/pool`) |
 | References into slots you lay out yourself | generation handles (`core/container/slot_map`) |
@@ -376,14 +380,74 @@ fn damage(enemies: []Enemy, target: slots.Handle) {
 - Handles are process-local; they are not IDs to serialize or a security
   capability.
 
-## Sets and priority queues
+## Sets
 
-There is no set type. A set is a hash table whose nodes hold only `key`, `hash`
-and `hash_next`, and membership is a `chain.find` that does not return the stub.
+`heap/container/set` is a map without values. Its keys are the map's keys, struct
+keys without padding included, and it owns its memory the same way:
 
-For a priority queue, keep a slice of items and restore order with a binary heap
-in the slice: place a new item at the end and swap it with its parent while it
-sorts first. To pop, move the last item to the front and swap it with its first
-child while it sorts after one. Parents are at `(i - 1) / 2`, children at
-`2 * i + 1` and `2 * i + 2`. A short loop of your own keeps the comparison visible
-and needs no callback.
+```dyn
+use "heap/container/set"
+
+struct Point {
+  x: i32,
+  y: i32,
+}
+
+fn main() {
+  visited := set.make<Point>()
+  defer set.release(&visited)
+  if set.insert(&visited, Point{ x: 1, y: 2 }) {
+    // first visit
+  }
+  _ = set.contains(&visited, Point{ x: 1, y: 2 })
+  it := set.walk(&visited)
+  for set.next(&it) {
+    _ = it.key.x
+  }
+}
+```
+
+- `insert` returns true when the key was new, so "visit once" takes one lookup.
+  `contains`, `remove` (false when absent), `len`, `is_empty` and `clear` work as
+  for maps.
+- `make_in`, `make_with` and `make_borrowing` mirror the map's constructors.
+- `walk` and `next` visit every key, in no useful order, through `it.key`, a copy.
+
+## Priority queues
+
+`heap/container/pqueue` is a binary heap in an array of its own. `pop` returns the
+value that sorts first under the `less` function the queue was made with:
+
+```dyn
+use "heap/container/pqueue"
+
+struct Step {
+  cost: u32,
+  node: u32,
+}
+
+fn cheaper(a: Step, b: Step) bool {
+  return a.cost < b.cost
+}
+
+fn main() {
+  frontier := pqueue.make<Step>(cheaper)
+  defer pqueue.release(&frontier)
+  pqueue.push(&frontier, Step{ cost: 0, node: 0 })
+  for !pqueue.is_empty(&frontier) {
+    step := pqueue.pop(&frontier) catch { break }
+    _ = step.node
+  }
+}
+```
+
+- `less(a, b)` is true when `a` comes out first; flip it (`a.cost > b.cost`) for
+  the largest first. Values that compare equal come out in no particular order.
+- `push` and `pop` cost O(log n). `pop` and `peek` (a copy, without removing)
+  fail with `QueueErr.Empty` on an empty queue.
+- Values follow the array's rules: no pointers apart from text values, which are
+  copied in; `make_borrowing` takes values that point elsewhere. `make_in` takes
+  blocks from an arena.
+- The queue holds no index of its values, so it cannot lower a value's
+  priority in place. Push the value again with its new cost and skip stale ones
+  when they come out, as Dijkstra's search does with a set of settled nodes.

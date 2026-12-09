@@ -20,7 +20,7 @@ search for a word finds the function that does it.
 | Parse numbers from text | `core/parse` | `parse.value<T>` |
 | Allocate/split/join/build strings | `heap/strings` | Arena-backed `Builder`, `clone`, `format` |
 | Arenas & sub-arenas | `heap/mem` | `arena_alloc`, `sub_arena`, `push`, `push_bytes` |
-| Dynamic arrays, maps, pools | `heap/container/{array,map,pool}` | `array.make`, `map.make`, `pool.make` (+ per-slot `pool.arena`) |
+| Dynamic arrays, maps, sets, priority queues, pools | `heap/container/{array,map,set,pqueue,pool}` | `array.make`, `map.make`, `set.make`, `pqueue.make(less)`, `pool.make` (+ per-slot `pool.arena`) |
 | Intrusive lists, rings, slot maps | `core/container/{list,ring,slot_map}` | Zero-allocation containers |
 | JSON, TOML, CSV, XML | `heap/encoding/{json,toml,xml}`, `core/encoding/csv` | Streaming JSON scanner in `core/encoding/json/scan` |
 | Regular expressions & diffs | `heap/text/regex`, `heap/text/diff` | Arena-backed |
@@ -145,6 +145,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `heap/container/pool` | Fixed-capacity pools of values behind generation-checked handles |
 | `core/container/slot_map` | Generation handles into caller slot arrays |
 | `heap/container/array`, `map` | Growing arrays and hash maps of any element and key type on an arena |
+| `heap/container/set`, `pqueue` | Hash sets (a map without values) and binary-heap priority queues ordered by a `less` function |
 | `core/container/ring` | Ring buffer of any element type over caller storage |
 | `core/sort` | In-place sort and binary search for any ordered element type |
 | `core/simd` | Portable 128-bit integer and floating-point lanes; supported O3 operations use SSE2/NEON |

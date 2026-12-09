@@ -1,0 +1,126 @@
+// Hash sets that own their memory: a map.Map whose values take no room. Keys
+// are the map's keys: integers, enums, bools, pointers, text, and structs and
+// arrays of integers, enums and bools with no padding; text is copied in.
+//
+//   visited := set.make<Point>()
+//   defer set.release(&visited)
+//   if set.insert(&visited, start) {
+//     ...first visit...
+//   }
+//   if set.contains(&visited, Point{ x: 1, y: 2 }) { ... }
+//
+// Walk the keys, in no useful order, with
+//
+//   it := set.walk(&visited)
+//   for set.next(&it) {
+//     use(it.key)
+//   }
+//
+// make takes OS pages and make_in(parent) blocks from parent, as for maps;
+// make_with takes a seed and the key's hash and equality, and make_borrowing
+// keys that point to memory the set does not own. A set is nocopy: pass
+// &visited around.
+
+use map "heap/container/map"
+use mem "heap/mem"
+
+// The map's value: nothing.
+pub struct Present {}
+
+// A set of K; make one with set.make.
+pub nocopy struct Set<K> {
+  keys: map.Map<K, Present>,
+}
+
+// Returns an empty set on OS pages. Nothing is allocated until the first
+// insert. Keys must not hold pointers other than text; see make_borrowing.
+pub fn make<K>() Set<K> {
+  s: Set<K>
+  s.keys = map.make<K, Present>()
+  return #take(&s)
+}
+
+// Returns an empty set whose blocks come from parent, a few KiB at a time,
+// and go back to parent at release.
+pub fn make_in<K>(parent: *mem.Arena) Set<K> {
+  s: Set<K>
+  s.keys = map.make_in<K, Present>(parent)
+  return #take(&s)
+}
+
+// Like make_in, with a seed, passed to every hash_key call, and the key's
+// hash and equality, as for map.make_with. A parent of nil means OS pages.
+pub fn make_with<K>(parent: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) Set<K> {
+  s: Set<K>
+  s.keys = map.make_with<K, Present>(parent, seed, hash_key, equal_key)
+  return #take(&s)
+}
+
+// Like make_in, for keys that point to memory the set does not own. Text is
+// not copied either. Whatever they point to must stay put while the set
+// uses it.
+pub fn make_borrowing<K>(parent: *mem.Arena) Set<K> {
+  s: Set<K>
+  s.keys = map.make_borrowing<K, Present>(parent)
+  return #take(&s)
+}
+
+// Gives the set's memory back and leaves it empty, ready for reuse.
+pub fn release<K>(s: *Set<K>) {
+  map.release(&s.keys)
+}
+
+// Ensures room for expected keys without growing.
+pub fn reserve<K>(s: *Set<K>, expected: usize) {
+  map.reserve(&s.keys, expected)
+}
+
+// Adds key. Returns true when it was new, false when it was already there.
+pub fn insert<K>(s: *Set<K>, key: K) bool {
+  before := s.keys.count
+  map.insert(&s.keys, key, Present{})
+  return s.keys.count != before
+}
+
+// Whether key is in the set.
+pub fn contains<K>(s: *const Set<K>, key: K) bool {
+  return map.contains(&s.keys, key)
+}
+
+// Removes key. Returns false when it was absent.
+pub fn remove<K>(s: *Set<K>, key: K) bool {
+  return map.remove(&s.keys, key)
+}
+
+// Number of keys in the set.
+pub fn len<K>(s: *const Set<K>) usize {
+  return s.keys.count
+}
+
+// Whether the set has no keys.
+pub fn is_empty<K>(s: *const Set<K>) bool {
+  return s.keys.count == 0
+}
+
+// Empties the set. Its tables and text stay until release.
+pub fn clear<K>(s: *Set<K>) {
+  map.clear(&s.keys)
+}
+
+// A walk over a set's keys. Adding or removing keys during a walk may skip
+// or repeat some.
+pub struct Walk<K> { keys: map.Walk<K, Present>, key: K }
+
+// Starts a walk over s's keys; set.next moves to each one.
+pub fn walk<K>(s: *const Set<K>) Walk<K> {
+  it: Walk<K>
+  it.keys = map.walk(&s.keys)
+  return it
+}
+
+// Moves to the next key and sets it.key, or returns false at the end.
+pub fn next<K>(it: *Walk<K>) bool {
+  if !map.next(&it.keys) { return false }
+  it.key = it.keys.entry.key
+  return true
+}

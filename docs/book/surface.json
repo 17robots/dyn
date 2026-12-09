@@ -279,6 +279,8 @@
     "heap/container/chunk",
     "heap/container/map",
     "heap/container/pool",
+    "heap/container/pqueue",
+    "heap/container/set",
     "heap/crypto/aead",
     "heap/crypto/pem",
     "heap/encoding/base32",
