@@ -116,7 +116,7 @@ pub fn next(state: *Reader) Token!parse.ParseErr {
   at := start + 1
   token := Token{}
   if major <= 6 {
-    token.kind = enums.from_int<Kind>(major)
+    token.kind = enums.from_int<Kind>(major) catch { fail failed(state, .Invalid(start)) }
   }
   value := #cast(u64, info)
   if info >= 28 && info <= 30 { fail failed(state, .Invalid(start)) }

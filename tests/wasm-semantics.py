@@ -15,7 +15,7 @@ struct Pair { x: i32, y: i32 }
 pub fn rem64(a: f64,b: f64) f64 { return a % b }
 pub fn rem32(a: f32,b: f32) f32 { return a % b }
 pub fn high() u32 { return 4294967295 }
-pub fn goodenum(x: i64) i8 { return #cast(i8, enums.from_int<Sign>(#cast(u64, x))) }
+pub fn goodenum(x: i64) i8 { return #cast(i8, enums.from_int<Sign>(#cast(u64, x)) catch Sign.Zero) }
 pub fn divsmall(x: i8, y: i8) i8 { return x / y }
 pub fn remsmall(x: i8, y: i8) i8 { return x % y }
 pub fn deref(p: *i32) i32 { return p.* }

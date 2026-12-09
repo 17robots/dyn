@@ -37,12 +37,10 @@ pub fn next(state: *Reader) Field!parse.ParseErr {
   }
   start := state.offset
   key := binary.uleb128_decode(state.source[start..]) catch { fail failed(state, .Invalid(start)) }
-  if (key.value >> 3) == 0 || (key.value >> 3) > 536870911 || (key.value & 7) > 5 {
-    fail failed(state, .Invalid(start))
-  }
+  if (key.value >> 3) == 0 || (key.value >> 3) > 536870911 { fail failed(state, .Invalid(start)) }
   at := start + key.consumed
-  wire := #cast(u8, key.value & 7)
-  field := Field{ number: #cast(u32, key.value >> 3), wire: enums.from_int<Wire>(wire) }
+  wire := enums.from_int<Wire>(key.value & 7) catch { fail failed(state, .Invalid(start)) }
+  field := Field{ number: #cast(u32, key.value >> 3), wire: wire }
   if field.wire == .Varint {
     value := binary.uleb128_decode(state.source[at..]) catch { fail failed(state, .Invalid(at)) }
     field.value = value.value

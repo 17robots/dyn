@@ -137,6 +137,12 @@ servers so they pick up the new `dyn`.
   `redis.pipeline_make_in` replaces `pipeline_init`. `pool_acquire` and
   `pool_release` stay as a pair, like `sync.acquire` and `sync.release`.
 
+### Puzzle-sized helpers
+
+- **`enums.from_int` fails for an unknown tag:** it returns `E!` and fails
+  when no variant has the tag, where it used to give the first variant.
+  Write `enums.from_int<Op>(byte) catch Op.Nop` where a default fits.
+
 ### Safe defaults
 
 - **Files by outside names:** `fs.Root{ path: "public" }` with `fs.open_in`,
