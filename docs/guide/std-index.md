@@ -901,7 +901,7 @@ needs an operating system.
 - `const Steps8: [8]Point = [Point{ x: 0, y: -1 }, Point{ x: 1, y: -1 }, Point{ x: 1, y: 0 }, Point{ x: 1, y: 1 }, Point{ x: 0, y: 1 }, Point{ x: -1, y: 1 }, Point{ x: -1, y: 0 }, Point{ x: -1, y: -1 }]`: The eight steps to a cell's neighbors, sides and corners, clockwise from up: up, up-right, right, down-right, down, down-left, left ...
 - `fn add(a: Point, b: Point) Point`: a moved by b.
 - `fn sub(a: Point, b: Point) Point`: The step from b to a.
-- `fn equal(a: Point, b: Point) bool`: Whether a and b are the same cell.
+- `fn equal(a: Point, b: Point) bool`: Whether a and b are the same cell;
 - `struct Grid { text: []const u8, width: i32, height: i32, stride: usize, }`: A view of text as rows of width bytes.
 - `fn view(text: []const u8) Grid!parse.ParseErr`: A grid over text: lines of equal length, separated by '\n' or '\r\n', with or without a final line break.
 - `fn in_bounds(g: Grid, point: Point) bool`: Whether point is a cell of g.

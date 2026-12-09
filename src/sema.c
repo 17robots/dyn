@@ -448,6 +448,132 @@ static bool error_literal_local(Sema *sema, DynAstProgram *a, const DynSource *s
   return true;
 }
 
+static DynExprId copy_untyped(DynAstProgram *a, DynExprId id);
+static void type_name_into(DynAstProgram *a, DynType t, const DynSource *s, char *out, size_t cap);
+/* == and != on structs. A struct compares when every field is an integer,
+   bool, enum without payloads, pointer, or such a struct; a.f == b.f for
+   each field, joined by &&. Floats (NaN), slices (contents or identity),
+   arrays and unions stay errors. On failure, *field names the first field
+   that does not compare and *field_type its type. */
+static bool struct_comparable(DynAstProgram *a, DynType type, unsigned depth, DynSpan *field, DynType *field_type) {
+  if (!dyn_type_is_struct(type) || depth > 16) return false;
+  const DynAstStruct *st = &a->structs[type - DYN_TYPE_STRUCT_BASE];
+  if (st->is_union) return false;
+  for (uint32_t i = 0; i < st->field_count; ++i) {
+    DynType t = a->fields[st->field_start + i].type, plain = underlying_type(a, t);
+    bool ok = (plain >= DYN_TYPE_I8 && plain <= DYN_TYPE_USIZE) || plain == DYN_TYPE_I128 ||
+              plain == DYN_TYPE_U128 || plain == DYN_TYPE_BOOL || plain == DYN_TYPE_RAWPTR ||
+              dyn_type_is_pointer(plain) ||
+              (dyn_type_is_enum(plain) && !a->enums[plain - DYN_TYPE_ENUM_BASE].has_payload);
+    if (!ok && dyn_type_is_struct(plain)) {
+      DynSpan inner = {0, 0};
+      DynType inner_type = DYN_TYPE_ERROR;
+      ok = struct_comparable(a, plain, depth + 1, &inner, &inner_type);
+    }
+    if (!ok) {
+      *field = a->fields[st->field_start + i].name;
+      *field_type = t;
+      return false;
+    }
+  }
+  return true;
+}
+/* Whether evaluating id twice is the same as once: names, fields, indexes,
+   literals and dereferences, with no call that could have an effect. */
+static bool pure_operand(const DynAstProgram *a, DynExprId id, unsigned depth) {
+  if (id == DYN_NO_EXPR) return true;
+  if (depth > 32) return false;
+  const DynAstExpr *e = &a->expressions[id];
+  switch (e->kind) {
+  case DYN_EXPR_INT: case DYN_EXPR_INT128: case DYN_EXPR_FLOAT: case DYN_EXPR_BOOL: case DYN_EXPR_CHAR:
+  case DYN_EXPR_STRING: case DYN_EXPR_NAME: case DYN_EXPR_GLOBAL: case DYN_EXPR_NIL: case DYN_EXPR_LEN:
+  case DYN_EXPR_ENUM: case DYN_EXPR_FIELD: case DYN_EXPR_INDEX: case DYN_EXPR_CONVERT: case DYN_EXPR_CAST:
+  case DYN_EXPR_UNARY: case DYN_EXPR_BINARY: case DYN_EXPR_STRUCT: case DYN_EXPR_ARRAY:
+    break;
+  default:
+    return false;
+  }
+  if (e->kind == DYN_EXPR_ENUM && e->item_count) return false;
+  if (!pure_operand(a, e->left, depth + 1) || !pure_operand(a, e->right, depth + 1)) return false;
+  if (e->kind == DYN_EXPR_STRUCT || e->kind == DYN_EXPR_ARRAY)
+    for (uint32_t i = 0; i < e->item_count; ++i)
+      if (!pure_operand(a, a->items[e->item_start + i].expression, depth + 1)) return false;
+  return true;
+}
+/* left.f == right.f for every leaf field of type, joined by && (or
+   left.f != right.f joined by || for !=); DYN_NO_EXPR when out of memory. */
+static DynExprId struct_compare_fields(DynAstProgram *a, DynType type, DynExprId left, DynExprId right,
+                                       bool equal, DynSpan span, unsigned depth) {
+  const DynAstStruct *st = &a->structs[type - DYN_TYPE_STRUCT_BASE];
+  uint32_t field_start = st->field_start, field_count = st->field_count;
+  DynExprId result = DYN_NO_EXPR;
+  for (uint32_t i = 0; i < field_count; ++i) {
+    DynType t = a->fields[field_start + i].type;
+    DynExprId l = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_FIELD, .type = t, .left = copy_untyped(a, left),
+                                                 .right = DYN_NO_EXPR, .integer = i, .span = span});
+    DynExprId r = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_FIELD, .type = t, .left = copy_untyped(a, right),
+                                                 .right = DYN_NO_EXPR, .integer = i, .span = span});
+    if (l == DYN_NO_EXPR || r == DYN_NO_EXPR) return DYN_NO_EXPR;
+    DynExprId compare;
+    if (dyn_type_is_struct(underlying_type(a, t)))
+      compare = struct_compare_fields(a, underlying_type(a, t), l, r, equal, span, depth + 1);
+    else
+      compare = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_BINARY, .type = DYN_TYPE_BOOL,
+                                               .op = equal ? DYN_OP_EQ : DYN_OP_NE, .left = l, .right = r,
+                                               .span = span});
+    if (compare == DYN_NO_EXPR) return DYN_NO_EXPR;
+    if (result == DYN_NO_EXPR) {
+      result = compare;
+      continue;
+    }
+    result = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_BINARY, .type = DYN_TYPE_BOOL,
+                                            .op = equal ? DYN_OP_LOGICAL_AND : DYN_OP_LOGICAL_OR, .left = result,
+                                            .right = compare, .span = span});
+    if (result == DYN_NO_EXPR) return DYN_NO_EXPR;
+  }
+  if (result == DYN_NO_EXPR) /* A struct with no fields: all values are equal. */
+    result = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_BOOL, .type = DYN_TYPE_BOOL, .boolean = equal,
+                                            .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .span = span});
+  return result;
+}
+/* Rewrites the struct comparison id in place; false after reporting why
+   it cannot compare. */
+static bool rewrite_struct_compare(DynAstProgram *a, DynExprId id, const DynSource *s, unsigned *errors,
+                                   DynType type) {
+  DynSpan field = {0, 0};
+  DynType field_type = DYN_TYPE_ERROR;
+  char type_text[128], field_text[128];
+  type_name_into(a, type, s, type_text, sizeof(type_text));
+  if (!struct_comparable(a, type, 0, &field, &field_type)) {
+    if (a->structs[type - DYN_TYPE_STRUCT_BASE].is_union) {
+      error_format(a->expressions[id].span, s, errors, "%s is a union; unions are not comparable with ==",
+                   type_text);
+      return false;
+    }
+    type_name_into(a, field_type, s, field_text, sizeof(field_text));
+    error_format(a->expressions[id].span, s, errors,
+                 "%s is not comparable with ==: its field '%.*s' is %s; compare the fields you mean", type_text,
+                 (int)(field.end_byte - field.start_byte), s->text + field.start_byte, field_text);
+    return false;
+  }
+  DynExprId left = a->expressions[id].left, right = a->expressions[id].right;
+  if (!pure_operand(a, left, 0) || !pure_operand(a, right, 0)) {
+    error_format(a->expressions[id].span, s, errors,
+                 "== on a %s compares field by field, so each side must be a value, not a call: "
+                 "store the call's result in a local first",
+                 type_text);
+    return false;
+  }
+  DynExprId result = struct_compare_fields(a, type, left, right, a->expressions[id].op == DYN_OP_EQ,
+                                           a->expressions[id].span, 0);
+  if (result == DYN_NO_EXPR) {
+    error_out_of_memory(a->expressions[id].span, s, errors);
+    return false;
+  }
+  a->expressions[id] = a->expressions[result];
+  return true;
+}
+
 static unsigned name_distance(DynSpan unknown, DynSpan candidate,
                               const DynSource *s) {
   size_t an = 0, bn = candidate.end_byte - candidate.start_byte;
@@ -5439,6 +5565,12 @@ binary_left_checked:
     return a->expressions[id].type = DYN_TYPE_BOOL;
   }
   if (a->expressions[id].op >= DYN_OP_EQ && a->expressions[id].op <= DYN_OP_GE) {
+    if (dyn_type_is_struct(left) && (op == DYN_OP_EQ || op == DYN_OP_NE) &&
+        a->expressions[id].kind == DYN_EXPR_BINARY) {
+      if (!rewrite_struct_compare(a, id, s, errors, left))
+        return a->expressions[id].type = DYN_TYPE_ERROR;
+      return DYN_TYPE_BOOL;
+    }
     if (left == DYN_TYPE_STRING || left == DYN_TYPE_ANY || dyn_type_is_struct(left) ||
         dyn_type_is_array(left) || dyn_type_is_slice(left) ||
         (dyn_type_is_enum(left) &&

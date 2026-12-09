@@ -303,9 +303,16 @@ defers for every exited scope.
 Struct field order determines layout. Packed structs preserve order, remove inter-field padding,
 and have alignment 1. Construction gives every field its default (zero when it declares none), then
 applies explicit literal members. A literal always names its type:
-`Point{ x: 1 }`. Struct assignment copies by value. Unknown/duplicate fields, duplicate declarations,
-by-value recursion and aggregate comparison fail. Empty structs have size and alignment 1 so arrays
+`Point{ x: 1 }`. Struct assignment copies by value. Unknown/duplicate fields, duplicate declarations
+and by-value recursion fail. Empty structs have size and alignment 1 so arrays
 have stable element stride and distinct elements have distinct addresses.
+
+`==` and `!=` compare two values of a struct field by field when every field is an integer, a
+bool, an enum without payloads, a pointer, or such a struct: `next == start` is
+`next.x == start.x && next.y == start.y`. A struct with a float (NaN), slice (contents or identity),
+array or payload-enum field, and a union, do not compare; the error names the field. Since each
+side is read once per field, each must be a value, such as a local, a field or a literal, not a
+call: store a call's result in a local first.
 
 An `if`, `for` or `case` header cannot hold a bare struct literal, since its `{` would read as the
 body: write `if p == (Point{ x: 1 }) { ... }`.

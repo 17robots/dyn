@@ -1,0 +1,22 @@
+// == and != compare plain-value structs field by field; anything else
+// says which field stops it, and a call on either side asks for a local.
+struct Point { x: i32, y: i32 }
+struct Named { name: []const u8 }
+struct Real { x: f64 }
+union Bits { word: u32, bytes: [4]u8 }
+
+fn origin() Point {
+  return Point{}
+}
+
+fn main() {
+  a := Point{ x: 1 }
+  named := Named{}
+  real := Real{}
+  bits := Bits{ word: 1 }
+  _ = a == (Point{ x: 1 })
+  _ = named == named // error: Named is not comparable with ==: its field 'name' is []const u8
+  _ = real != real // error: Real is not comparable with ==: its field 'x' is f64
+  _ = bits == bits // error: Bits is a union; unions are not comparable with ==
+  _ = origin() == a // error: each side must be a value, not a call
+}
