@@ -779,10 +779,33 @@ static bool local_named(const DynScopeIndex *locals, const char *name) {
     if (locals->items[i].length == length && !memcmp(locals->items[i].name, name, length)) return true;
   return false;
 }
+/* The files of the module whose references validate_source_refs checks. A
+   `use` in one file binds its name in every file, and a local anywhere in
+   the module cannot take a module's name, so a name an added `use` would
+   bind must be free in all of them. */
+static _Thread_local const DynSource *module_files;
+static _Thread_local size_t module_file_count;
+/* Whether a local or parameter of a file of the module other than s, whose
+   locals the caller has, takes name. Only a fix that adds a `use` asks, so
+   the other files' scopes are built here rather than kept. A file whose
+   scope cannot be built counts as taking it. */
+static bool module_local_named(const DynSource *s, const char *name) {
+  for (size_t i = 0; i < module_file_count; ++i) {
+    const DynSource *file = &module_files[i];
+    if (file->text == s->text) continue;
+    DynScopeIndex locals;
+    if (!dyn_scope_build(&locals, file)) return true;
+    bool named = local_named(&locals, name);
+    dyn_scope_free(&locals);
+    if (named) return true;
+  }
+  return false;
+}
 /* The name s calls the module to_module by at start: the file's alias for
    it, or its basename when the file does not import it (then *use_needed),
-   in out. True when that name means something else here; *found says
-   whether to_module resolves. */
+   in out. True when that name means something else here, or, for a name
+   the added `use` would bind, anywhere in the module; *found says whether
+   to_module resolves. */
 static bool module_name_taken(Resolver *r, uint32_t start, const DynSource *s, const char *directory, char **aliases,
                               char **targets, size_t count, const DynScopeIndex *locals, const char *to_module,
                               char *out, size_t capacity, bool *use_needed, bool *found) {
@@ -798,7 +821,7 @@ static bool module_name_taken(Resolver *r, uint32_t start, const DynSource *s, c
     bool pub = false;
     size_t bound = base ? alias_index(aliases, count, base) : count;
     taken = !base || (bound < count && (!target || strcmp(targets[bound], target))) ||
-            decl_named(r, directory, base, &pub) || local_named(locals, base);
+            decl_named(r, directory, base, &pub) || local_named(locals, base) || module_local_named(s, base);
   }
   *use_needed = !alias;
   *found = target != NULL;
@@ -829,9 +852,16 @@ static void moved_member_report(Resolver *r, uint32_t start, uint32_t end, const
   bool taken = module_name_taken(r, start, s, directory, aliases, targets, count, locals, api->to_module, name,
                                  sizeof(name), &use_needed, &found);
   const char *hint = api->hint ? api->hint : "";
+  size_t bound = alias_index(aliases, count, name);
+  const char *gone = bound < count ? gone_target_path(targets[bound]) : NULL;
   if (!api->same_arguments)
     snprintf(message, capacity, "'%s.%s' moved to %s as %s.%s%s%s", qualifier, member, api->to_module, name,
              api->to_member, hint[0] ? ": " : "", hint);
+  else if (taken && gone && !strcmp(name, qualifier))
+    /* The removed module's own `use` holds the name: report_gone_module
+       swaps it for to_module once nothing else needs it. */
+    snprintf(message, capacity, "'%s.%s' moved to %s: write %s.%s, importing %s in place of %s%s%s", qualifier,
+             member, api->to_module, name, api->to_member, api->to_module, gone, hint[0] ? "; " : "", hint);
   else if (taken)
     snprintf(message, capacity, "'%s.%s' moved to %s: write %s.%s, importing %s under a name that is free here%s%s",
              qualifier, member, api->to_module, name, api->to_member, api->to_module, hint[0] ? "; " : "", hint);
@@ -1138,10 +1168,16 @@ static int validate_member_at(Resolver *r, uint32_t start, uint32_t end, const D
   return 0;
 }
 #include "module_compact_refs.h"
-static int validate_source_refs(Resolver *r, const DynSource *s,
+/* files..files + file_count are the module's sources, s among them. */
+static int validate_source_refs(Resolver *r, const DynSource *s, const DynSource *files, size_t file_count,
                                 const char *directory, char **aliases, char **targets,
                                 size_t count, const DynScopeIndex *locals) {
-  return validate_compact_refs(r, s, dyn_compact_tree(s), directory, aliases, targets, count, locals);
+  module_files = files;
+  module_file_count = file_count;
+  int errors = validate_compact_refs(r, s, dyn_compact_tree(s), directory, aliases, targets, count, locals);
+  module_files = NULL;
+  module_file_count = 0;
+  return errors;
 }
 /* Whether any file of the module names alias outside its `use` lines.
    A local of that name counts too, so the answer errs towards yes. */
@@ -1161,6 +1197,51 @@ static bool alias_referenced(const DynSources *sources, const char *alias) {
     }
   }
   return false;
+}
+/* The module every reference through alias in the module's files moved to,
+   by the moved_apis rows of the removed module gone, in out. True only when
+   alias is named, and only as alias.member, where member moved to that one
+   module under its own name with the same arguments: then importing that
+   module under alias in place of gone keeps every reference. A split
+   module's members that moved elsewhere are fixed first, so this holds once
+   only the rest are left. */
+static bool alias_members_moved_to(const DynSources *sources, const char *alias, const char *gone, char *out,
+                                   size_t capacity) {
+  size_t length = strlen(alias);
+  char directory[300], storage[2048], member[256];
+  int written = snprintf(directory, sizeof(directory), "%s%s", GONE_TARGET, gone);
+  if (written < 0 || (size_t)written >= sizeof(directory)) return false;
+  out[0] = 0;
+  for (size_t i = 0; i < sources->count; ++i) {
+    const DynSource *s = &sources->items[i];
+    const ExpSnapshotTree *tree = dyn_compact_tree(s);
+    if (!tree) return false;
+    const ExpNode *nodes = tree->nodes;
+    for (uint32_t n = 0; n < tree->count; ++n) {
+      const ExpNode *node = &nodes[n];
+      if (node->kind != EXP_NAME || node->end - node->start != length || memcmp(s->text + node->start, alias, length))
+        continue;
+      uint32_t up = node->parent;
+      while (up != UINT32_MAX && nodes[up].kind != SRC_USE) up = nodes[up].parent;
+      if (up != UINT32_MAX) continue;
+      uint32_t parent = node->parent, next = node->next;
+      if (parent == UINT32_MAX || nodes[parent].first != n || next == UINT32_MAX || nodes[next].kind != EXP_NAME ||
+          (nodes[parent].kind != EXP_FIELD && nodes[parent].kind != EXP_FIELD_TYPE && nodes[parent].kind != EXP_STRUCT) ||
+          nodes[next].end - nodes[next].start >= sizeof(member))
+        return false;
+      memcpy(member, s->text + nodes[next].start, nodes[next].end - nodes[next].start);
+      member[nodes[next].end - nodes[next].start] = 0;
+      MovedApi moved;
+      if (!moved_member(directory, member, &moved, storage, sizeof(storage)) || !moved.same_arguments ||
+          strcmp(moved.to_member, member) || (out[0] && strcmp(out, moved.to_module)))
+        return false;
+      if (!out[0]) {
+        written = snprintf(out, capacity, "%s", moved.to_module);
+        if (written < 0 || (size_t)written >= capacity) return false;
+      }
+    }
+  }
+  return out[0] != 0;
 }
 /* The bytes to delete to drop the import that starts at start: the whole
    line of a `use` that imports only it, or it and one neighboring comma in a
@@ -1196,7 +1277,8 @@ static bool import_removal_span(const DynSource *s, uint32_t start, size_t *from
 /* The error for a `use` of a removed_modules path. A moved module's fix
    rewrites the path, writing the old bound name as an alias when the new
    path ends differently. A removed module has no fix until nothing names
-   it; then the fix deletes the import. */
+   it, and then the fix deletes the import, or until all that still names it
+   moved to one module of the same name, and then the fix imports that. */
 static void report_gone_module(Resolver *r, const char *directory, const DynSources *sources, const DynSource *s,
                                const DynImportView *item, const char *path, const char *alias,
                                const RemovedModule *gone) {
@@ -1230,8 +1312,22 @@ static void report_gone_module(Resolver *r, const char *directory, const DynSour
   } else {
     snprintf(message, sizeof(message), "module '%s' was removed: %s", path, hint[0] ? hint : "nothing replaces it");
     size_t from, to;
-    if (!alias_referenced(sources, alias) && import_removal_span(s, item->start, &from, &to))
-      dyn_diagnostic_fix(s, item->start, from, to, "", true);
+    char module[256];
+    if (!alias_referenced(sources, alias)) {
+      if (import_removal_span(s, item->start, &from, &to)) dyn_diagnostic_fix(s, item->start, from, to, "", true);
+    } else if (alias_members_moved_to(sources, alias, path, module, sizeof(module))) {
+      /* What is left of a split module lives in one module that binds the
+         same name (heap/io's streams in core/io): import it in place. A
+         module whose name differs gets its references rewritten instead. */
+      char *base = dyn_path_basename(module);
+      char *resolved = resolve(r, directory, module);
+      size_t at = (size_t)(item->path - s->text), end = at + item->path_length;
+      bool quoted = at && end < s->length && s->text[at - 1] == '"' && s->text[end] == '"';
+      if (base && !strcmp(base, alias) && resolved && dyn_path_is_directory(resolved) && quoted)
+        dyn_diagnostic_fix(s, item->start, at, end, module, true);
+      free(base);
+      free(resolved);
+    }
   }
   dyn_diagnostic_source("error", s, item->start, item->end, message);
 }
@@ -1440,7 +1536,7 @@ static int visit(Resolver *r, const char *directory,
     const DynSource *s = &sources->items[si];
     DynScopeIndex locals = {0};
     if (!dyn_scope_build(&locals, s)) result = 2;
-    else result += validate_source_refs(r, s, directory, aliases,
+    else result += validate_source_refs(r, s, sources->items, sources->count, directory, aliases,
                                 targets, alias_count, &locals);
     dyn_scope_free(&locals);
   }
@@ -1632,7 +1728,7 @@ static int check_refs(Resolver *r, const DeferredRefs *d, const DynSource *s,
   DynScopeIndex locals = {0};
   int result;
   if (!dyn_scope_build(&locals, s)) result = -1;
-  else result = validate_source_refs(r, s, d->directory, d->aliases,
+  else result = validate_source_refs(r, s, r->out->items + d->first, d->count, d->directory, d->aliases,
                               d->targets, d->alias_count, &locals) ? 1 : 0;
   if (!result && keep_locals) {
     *keep_locals = locals;

@@ -216,6 +216,64 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     checked = run('check', str(removed_member), env=dict(ENV, DYN_TEST_MOVES=''))
     assert "'bytes.cursor' was removed: slice the bytes with an offset" in checked.stderr, checked.stderr
 
+    # A `use` binds its name in every file of the module, and no local or
+    # parameter anywhere in it may take a module's name: a local `slice` in
+    # another file keeps mem.copy a hint, where a fix adding `use
+    # "core/slice"` would break the module.
+    real = dict(ENV, DYN_TEST_MOVES='')
+    source = 'use "heap/mem"\n\nfn main() {\n  a: [4]u8\n  b: [4]u8\n  _ = mem.copy(a[..], b[..])\n  _ = pick(a[..])\n}\n'
+    for other in ('fn pick(items: []u8) u8 {\n  slice := items[0..1]\n  return slice[0]\n}\n',
+                  'fn pick(slice: []u8) u8 {\n  return slice[0]\n}\n'):
+        shared = Path(temporary) / 'shared'
+        shutil.rmtree(shared, ignore_errors=True)
+        project(temporary, 'shared', source)
+        (shared / 'pick.dyn').write_text(other)
+        fixed = run('fix', str(shared), env=real)
+        assert ("'mem.copy' moved to core/slice: write slice.copy, importing core/slice under a name that is free "
+                "here") in fixed.stderr, fixed.stderr
+        assert '0 fixes applied' in fixed.stdout, (fixed.stdout, fixed.stderr)
+        assert (shared / 'main.dyn').read_text() == source and (shared / 'pick.dyn').read_text() == other
+    # Without the other file's local the same module is fixed.
+    (shared / 'pick.dyn').write_text('fn pick(items: []u8) u8 {\n  return items[0]\n}\n')
+    fixed = run('fix', str(shared), env=real)
+    assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
+    assert (shared / 'main.dyn').read_text() == source.replace('use "heap/mem"\n', 'use "heap/mem"\nuse "core/slice"\n') \
+        .replace('mem.copy', 'slice.copy')
+
+    # heap/io split into std/console (printing, stdin/stdout/stderr) and
+    # core/io (streams, IoErr). Its console members are rewritten first; the
+    # rest keep the name io, so then core/io is imported in place of heap/io,
+    # in each file that imported it.
+    split_io = project(temporary, 'split_io', 'use "heap/io"\n\nfn main() {\n  io.println("x {}", 1)\n  show()\n}\n')
+    (split_io / 'show.dyn').write_text('use "heap/io"\n\nfn show() {\n  w: io.Writer = io.stdout()\n'
+                                       '  io.write(w, "y") catch {}\n  _ = io.IoErr.NotFound\n  io.eprintln("z")\n}\n')
+    checked = run('check', str(split_io), env=real)
+    assert " fix: replace 'io.println' with 'console.println', and insert 'use \"std/console\"'" in checked.stderr
+    fixed = run('fix', str(split_io), env=real)
+    assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
+    assert (split_io / 'main.dyn').read_text() == ('use "core/io"\nuse "std/console"\n\nfn main() {\n'
+                                                   '  console.println("x {}", 1)\n  show()\n}\n'), \
+        (split_io / 'main.dyn').read_text()
+    assert (split_io / 'show.dyn').read_text() == ('use "core/io"\nuse "std/console"\n\nfn show() {\n'
+                                                   '  w: io.Writer = console.stdout()\n  io.write(w, "y") catch {}\n'
+                                                   '  _ = io.IoErr.NotFound\n  console.eprintln("z")\n}\n'), \
+        (split_io / 'show.dyn').read_text()
+    # Only console members: the use goes once they are rewritten.
+    console_only = project(temporary, 'console_only', 'use "heap/io"\n\nfn main() {\n  io.println("x")\n}\n')
+    assert run('fix', str(console_only), env=real).returncode == 0
+    assert (console_only / 'main.dyn').read_text() == 'use "std/console"\n\nfn main() {\n  console.println("x")\n}\n'
+    # A local `console` anywhere in the module keeps io.println a hint, and
+    # heap/io stays until it is moved by hand.
+    source = 'use "heap/io"\n\nfn main() {\n  io.println("x")\n  w: io.Writer\n  _ = w\n  show()\n}\n'
+    blocked = project(temporary, 'blocked', source)
+    (blocked / 'show.dyn').write_text('fn show() {\n  console := 1\n  _ = console\n}\n')
+    fixed = run('fix', str(blocked), env=real)
+    assert ("'io.println' moved to std/console: write console.println, importing std/console under a name that is "
+            "free here") in fixed.stderr, fixed.stderr
+    assert ("'io.Writer' moved to core/io: write io.Writer, importing core/io in place of heap/io"
+            in fixed.stderr), fixed.stderr
+    assert '0 fixes applied' in fixed.stdout and (blocked / 'main.dyn').read_text() == source, fixed.stdout
+
     # The language server publishes both edits in data.fix and its quick fix
     # applies them together.
     lsp = Path(temporary) / 'lsp'
@@ -259,4 +317,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     edits = actions[0]['edit']['changes'][path.as_uri()]
     assert edits == [{'range': fix['range'], 'newText': 'bytes.equal'}, fix['also']], edits
 print('PASS moved modules: moved and removed use paths, alias kept, cross-module member moves and hints, '
-      'dyn fix and LSP quick fix, preview 48 core rows')
+      'module-wide import names, heap/io split, dyn fix and LSP quick fix, preview 48 core rows')
