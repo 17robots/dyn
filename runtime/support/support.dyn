@@ -229,7 +229,7 @@ fn append_index(buffer: []u8, at: usize, value: u64) usize {
   if (value >> 63) != 0 {
     buffer[used] = '-'
     used += 1
-    magnitude = 0 - value
+    magnitude = #wrapping(0 - value)
   }
   digits: [20]u8
   count: usize = 0
