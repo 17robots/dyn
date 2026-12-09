@@ -154,6 +154,110 @@ fn main() {
   }
 }
 '''
+# A call, struct or array literal nested in a split argument list indents
+# one level past the line that opens it, and its closer lines up with that line.
+NESTED = '''struct Point { x: i64, y: i64 }
+fn pair(a: i64, b: i64) i64 { return a + b }
+fn sum(values: []const i64) i64 {
+  total: i64 = 0
+  for v in values { total += v }
+  return total
+}
+fn x_of(p: Point) i64 { return p.x }
+fn make() i64 {
+return pair(
+1,
+pair(
+2,
+pair(
+3,
+4,
+),
+),
+)
+}
+fn main() {
+total := pair(
+pair(
+1,
+2,
+),
+x_of(
+Point{
+x: 3,
+y: 4,
+},
+),
+)
+listed := pair(
+sum(
+[
+1,
+2,
+],
+),
+5,
+)
+_ = pair(
+pair(1,
+2),
+3)
+if total + listed + make() != 24 {
+#panic("sum")
+}
+}
+'''
+NESTED_EXPECTED = '''struct Point { x: i64, y: i64 }
+fn pair(a: i64, b: i64) i64 { return a + b }
+fn sum(values: []const i64) i64 {
+  total: i64 = 0
+  for v in values { total += v }
+  return total
+}
+fn x_of(p: Point) i64 { return p.x }
+fn make() i64 {
+  return pair(
+    1,
+    pair(
+      2,
+      pair(
+        3,
+        4,
+      ),
+    ),
+  )
+}
+fn main() {
+  total := pair(
+    pair(
+      1,
+      2,
+    ),
+    x_of(
+      Point{
+        x: 3,
+        y: 4,
+      },
+    ),
+  )
+  listed := pair(
+    sum(
+      [
+        1,
+        2,
+      ],
+    ),
+    5,
+  )
+  _ = pair(
+    pair(1,
+      2),
+    3)
+  if total + listed + make() != 24 {
+    #panic("sum")
+  }
+}
+'''
 DIFF_BEFORE = ''.join(f'// line {n}\n' for n in range(1, 9)) + 'fn main(){\n}\n' + ''.join(f'// tail {n}\n' for n in range(1, 9))
 DIFF_HUNK = '''@@ -6,7 +6,7 @@
  // line 6
@@ -204,6 +308,18 @@ with tempfile.TemporaryDirectory(prefix='dyn-formatter-') as temporary:
     assert fmt(braces, '--check').returncode == 0
     checked = subprocess.run([DYN, 'check', str(braces), '--quiet'], capture_output=True, text=True)
     assert checked.returncode == 0, checked.stderr
+
+    # Nested split argument lists: each level adds two spaces.
+    nested = work / 'nested'
+    nested.mkdir()
+    (nested / 'main.dyn').write_text(NESTED)
+    assert fmt(nested).returncode == 0
+    assert (nested / 'main.dyn').read_text() == NESTED_EXPECTED, (nested / 'main.dyn').read_text()
+    assert fmt(nested, '--check').returncode == 0
+    built = subprocess.run([DYN, 'build', str(nested), '--quiet', '--no-cache', '--output', str(work / 'nested-program')],
+                           capture_output=True, text=True, timeout=120)
+    assert built.returncode == 0, built.stderr
+    assert subprocess.run([str(work / 'nested-program')], timeout=10).returncode == 0
 
     # --diff prints unified hunks with three lines of context.
     diffed = work / 'diffed'
