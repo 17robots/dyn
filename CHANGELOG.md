@@ -13,7 +13,7 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
-## Unreleased
+## 0.1.0-preview.73
 
 - **`dyn fix` finishes the preview 71 port:** it now ports dam's preview 70
   code with no hand edits, where preview 72 left 28 errors and 96 builders

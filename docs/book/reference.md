@@ -4,19 +4,7 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.72
-
-- **Containers hold `nocopy` values:** `array.push`, `insert`, `remove`, `swap_remove` and `pop`, `map.insert` and `upsert_ref`, `ring.push` and `pop`, and `chunk.push` move their values instead of copying them, so a struct that holds an array, a builder or a lock can live in a container: `array.push(&stages, #take(&stage))`.
-- **`dyn fix` knows the preview 71 names:** it rewrites `time.monotonic`, `sort.search_by`, `mem.Ref`, `push_ref` and `deref`, `thread.run`, `scope_run` and `spawn_with_size`, `pool.start`, `fiber.pool_start`, `evented.listen_with`, `postgres.pool_init`, `redis.pipeline_init`, the hash `init` calls, and the builder's `append`, `append_byte` and `reserve` (dropping the arena argument).
-- **`dyn fix` leaves `deps/` alone:** in a project with `dyn.dcf`: those files belong to `dyn get` and are fixed upstream.
-- **`dyn fix` respects module-wide names:** it no longer adds an import whose name a local or parameter in another file of the module already uses.
-- **Enum variants named like types:** `Kind.Duration =>` in a `case` means the variant even when the module also declares a type `Duration`.
-- **`dyn test --check-memory` is quiet for clean tests:** the test, bench and fuzz harness no longer leaves an arena of its own behind, so only arenas your code makes are reported.
-- **The program arena is not reported:** the arena from `process.start()` lives until the program ends, so `--check-memory` no longer lists it as never released.
-- **`dyn fmt` indents nested argument lists:** a call split one argument per line inside another call's arguments keeps its own indent level.
-- **Panic traces on riscv64-none:** a zero return address ends the trace walk instead of overflowing inside the panic reporter.
-
-### Unreleased changes on main
+## Release 0.1.0-preview.73
 
 - **`dyn fix` finishes the preview 71 port:** it now ports dam's preview 70 code with no hand edits, where preview 72 left 28 errors and 96 builders that panicked at their first push.
 - **`dyn check` checks test files:** it type-checks a module's `*_test.dyn` files, as `dyn vet`, `fix` and `test` already did, so a test that no longer compiles fails `check` too.
