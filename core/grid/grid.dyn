@@ -38,7 +38,7 @@ pub fn sub(a: Point, b: Point) Point {
   return Point{ x: a.x - b.x, y: a.y - b.y }
 }
 
-// Whether a and b are the same cell. Structs have no ==.
+// Whether a and b are the same cell; the same as a == b.
 pub fn equal(a: Point, b: Point) bool {
   return a.x == b.x && a.y == b.y
 }
