@@ -44,11 +44,10 @@ The same discovery pattern powers benchmarking and fuzzing:
 | `dyn fuzz DIR` | `fuzz_*([]const u8)` | Mutation-guided fuzz targets |
 | `dyn vet DIR` | All modules | Suspicious patterns (e.g. ignored results) |
 
-Add runtime bug detectors to `dyn build`, `dyn run`, or `dyn test` whenever you want extra checking:
-- `--check-overflow`: panic immediately on integer arithmetic overflow.
+Integer overflow already panics in every build (`--no-check-overflow` turns that off). Add runtime bug detectors to `dyn build`, `dyn run`, or `dyn test` whenever you want extra checking:
 - `--check-memory`: poison rewound arena pages and catch stale arena pointers, and pointers to a returned call's locals, on access.
 - `--race`: instrument shared memory accesses for dynamic data-race detection.
-- `--strict`: all three at once, so CI needs one flag: `dyn test --strict DIR`.
+- `--strict`: both, with overflow checks on even after `--no-check-overflow`, so CI needs one flag: `dyn test --strict DIR`.
 
 `dyn vet --raw DIR` also lists raw code: every `#slice`, pointer cast and untagged union field, so a review sees each new one. `dyn check --strict DIR` runs the same checks and fails on any finding; run it in CI next to `dyn test --strict` and `dyn fmt --check`.
 

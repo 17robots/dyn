@@ -76,7 +76,7 @@ Dyn uses `for` for every kind of loop (there is no `while` or `loop` keyword):
 | `for n > 0` | Condition loop (like `while` in C/Go) |
 | `for` | Infinite loop exited with `break` or `return` |
 
-> Pitfall: Integer arithmetic wraps in both debug and release builds (for example, subtracting `1` from `0` on a `usize` wraps around). Pass `--check-overflow` to `dyn build` or `dyn test` to turn arithmetic overflow into an immediate panic during development.
+> Pitfall: Integer overflow panics in both debug and release builds (for example, subtracting `1` from `0` on a `usize`), so an answer past `i32` or `u64` fails loudly instead of coming out wrong. Write `#wrapping(a * b)` where arithmetic wraps on purpose, such as a hash; `--no-check-overflow` lets all arithmetic wrap.
 
 > Note: Use `#panic("message")` only for programmer bugs and broken invariants, never for expected user or I/O errors. Chapter 3 covers Dyn's fallible return values (`T!E`).
 

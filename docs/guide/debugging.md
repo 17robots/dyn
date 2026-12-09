@@ -86,10 +86,11 @@ the debugger's C-like casts when inspecting values.
 
 ## Overflow checks
 
-Integer arithmetic wraps. To find overflow that is not meant, build with `--check-overflow`:
-`+`, `-`, `*`, `<<` and negation in your own modules then panic with `overflow.ok` and a stack
-trace. Library code keeps wrapping. Write `#wrapping(a + b)` where your code wraps on
-purpose. The flag works in debug and release builds.
+Integer overflow panics in every build, debug and release alike: `+`, `-`, `*`, `<<` and
+negation that overflow, in any module, panic with `overflow.ok` and a stack trace (release
+builds name the function). Write `#wrapping(a + b)` where your code wraps on purpose, such as a
+hash or a random number generator. `--no-check-overflow` turns the checks off, and the
+arithmetic wraps; `--check-overflow` is still accepted and changes nothing.
 
 ## Memory faults
 

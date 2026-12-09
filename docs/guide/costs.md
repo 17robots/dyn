@@ -36,6 +36,7 @@ threads. Programs without cleanup frames reserve nothing. Bare-metal targets use
 one fixed slot instead. Debug tracing uses the same scheme.
 
 Release omits diagnostic function tracing. It does not disable division, bounds, nil or
-alignment checks. Integer overflow and shift counts have defined results, not checks. Benchmark matched algorithms, ownership, and I/O strategies before
+alignment checks, nor integer overflow checks (`--no-check-overflow` and `#wrapping(...)` drop
+those; shift counts are masked, not checked). Benchmark matched algorithms, ownership, and I/O strategies before
 attributing a difference to the language.
 

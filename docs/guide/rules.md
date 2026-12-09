@@ -44,9 +44,9 @@ behavior (std, vendor) is not language and is documented with each module.
     side must contain no calls.
 12. **Three operators narrow without a cast** where their range fits: `x & M`, unsigned `x >> k`
     and unsigned `x % M` with a constant `M` or `k`.
-13. **Integer arithmetic wraps.** `--check-overflow` turns overflow of `+ - * <<` and negation
-    into a panic in every module, std included; arithmetic inside `#wrapping(...)` still wraps.
-    Division by zero always panics.
+13. **Integer overflow panics.** Overflow of `+ - * <<` and negation panics in every build,
+    debug and release, in every module, std included; arithmetic inside `#wrapping(...)` wraps.
+    `--no-check-overflow` lets all of it wrap. Division by zero always panics.
 14. **`*const T` and `[]const T` are shallow.** They forbid writes through that view only.
     `*T` converts to `*const T` and to `rawptr`, never back.
 
