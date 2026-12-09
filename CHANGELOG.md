@@ -13,6 +13,25 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## Unreleased
+
+- **Containers hold `nocopy` values:** `array.push`, `insert`, `remove`,
+  `swap_remove` and `pop`, `map.insert` and `upsert_ref`, `ring.push` and
+  `pop`, and `chunk.push` move their values instead of copying them, so a
+  struct that holds an array, a builder or a lock can live in a container:
+  `array.push(&stages, #take(&stage))`. Growing and shifting move elements as
+  bytes, which also makes array growth faster.
+- **`dyn fix` knows the preview 71 names:** it rewrites `time.monotonic`,
+  `sort.search_by`, `mem.Ref`, `push_ref` and `deref`, `thread.run`,
+  `scope_run` and `spawn_with_size`, `pool.start`, `fiber.pool_start`,
+  `evented.listen_with`, `postgres.pool_init`, `redis.pipeline_init`, the
+  hash `init` calls, and the builder's `append`, `append_byte` and
+  `reserve` (dropping the arena argument). Removed plain-router names say
+  what replaces them. A removed member that lives on as a private helper
+  now gets its hint instead of "is not pub".
+- **`dyn fix` leaves `deps/` alone** in a project with `dyn.dcf`: those files
+  belong to `dyn get` and are fixed upstream.
+
 ## 0.1.0-preview.71
 
 ### Memory model: memory smart, not memory safe

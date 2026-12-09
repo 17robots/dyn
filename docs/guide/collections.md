@@ -106,6 +106,9 @@ fn main() {
   `array.make_borrowing<T>(arena)`, which copies nothing, and keep what the
   elements point to alive while the array uses it.
 - An `Array` is `nocopy`: pass `&enemies`. A struct holding one is `nocopy` too.
+  Arrays, maps, rings and chunk lists can hold `nocopy` values: move one in
+  with `array.push(&squads, #take(&squad))`, and `remove`, `swap_remove` and
+  `pop` move it back out. `get` copies, so use `get_ref` for them.
 - `items` is an ordinary slice: index it, walk it, pass it on. An `Array`
   itself is not iterable, so `for e in enemies` is an error; loop over
   `enemies.items`.

@@ -24,7 +24,7 @@ pub fn push<L, E>(arena: *mem.Arena, list: *L, value: E) *E {
     list.last = chunk
   }
   slot := &chunk.items[chunk.count]
-  slot.* = value
+  slot.* = #take(&value)
   chunk.count += 1
   list.total += 1
   return slot

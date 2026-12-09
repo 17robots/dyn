@@ -1,5 +1,9 @@
+use "heap/container/array"
 use "heap/container/map"
 use "heap/mem"
+
+// Holds an array, so it is nocopy itself.
+struct Squad { members: array.Array<i32> }
 
 struct Point { x: i32, y: i32 }
 
@@ -257,4 +261,28 @@ fn main() {
   defer map.release(&by_address)
   map.insert(&by_address, &target, 1)
   check((map.get(&by_address, &target) catch 0) == 1)
+
+  /* nocopy values move in with #take and survive growth and removal shifts. */
+  squads := map.make_borrowing<u64, Squad>(nil)
+  defer map.release(&squads)
+  for i in 0..200 {
+    squad := Squad{ members: array.make<i32>() }
+    array.push(&squad.members, #cast(i32, i))
+    map.insert(&squads, #cast(u64, i), #take(&squad))
+    check(squad.members.items.len == 0)
+  }
+  for i in 0..100 {
+    check(map.remove(&squads, #cast(u64, i * 2)))
+  }
+  check(map.len(&squads) == 100)
+  for i in 0..100 {
+    odd := map.get_ref(&squads, #cast(u64, i * 2 + 1)) catch { #panic("odd squad") }
+    check(odd.members.items[0] == #cast(i32, i * 2 + 1))
+  }
+  fresh := Squad{ members: array.make<i32>() }
+  added := map.upsert_ref(&squads, #cast(u64, 1000), #take(&fresh))
+  array.push(&added.members, 7)
+  for entry in map.walk(&squads) {
+    array.release(&entry.value.members)
+  }
 }

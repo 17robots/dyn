@@ -47,7 +47,7 @@ pub fn push<T>(state: *Ring<T>, value: T) ! {
   if state.length == state.data.len || state.data.len == 0 { fail }
   idx := state.read + state.length
   if idx >= state.data.len { idx -= state.data.len }
-  state.data[idx] = value
+  state.data[idx] = #take(&value)
   state.length += 1
 }
 
@@ -60,10 +60,10 @@ pub fn peek<T>(state: *const Ring<T>) T! {
 // Removes and returns the oldest value, or fails when the ring is empty.
 pub fn pop<T>(state: *Ring<T>) T! {
   if state.length == 0 { fail }
-  result := state.data[state.read]
+  result := #take(&state.data[state.read])
   next := state.read + 1
   if next == state.data.len { next = 0 }
   state.read = next
   state.length -= 1
-  return result
+  return #take(&result)
 }

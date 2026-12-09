@@ -145,8 +145,20 @@ fn own<T>(a: *Array<T>, value: T) T {
       _ = slice.copy(copy, value)
       return copy
     }
-    _ => { return value }
+    _ => { return #take(&value) }
   }
+}
+
+// Moves elements to a new place in the array's own storage as raw bytes;
+// the ranges may overlap. The old slots are abandoned, so this is a move,
+// not a copy, and nocopy elements may move too. Bytes are also faster than
+// an element-by-element copy.
+fn shift<T>(destination: []T, source: []const T) {
+  if source.len == 0 || #sizeof(T) == 0 { return }
+  size := source.len * #sizeof(T)
+  to := #slice(#cast(*u8, &destination[0]), size)
+  from := #slice(#cast(*const u8, &source[0]), size)
+  _ = slice.move(to, from)
 }
 
 // Ensures room for at least capacity elements without changing a.items.len.
@@ -158,7 +170,7 @@ pub fn reserve<T>(a: *Array<T>, capacity: usize) {
 
 // Adds value at the end.
 pub fn push<T>(a: *Array<T>, value: T) {
-  _ = push_ref(a, value)
+  _ = push_ref(a, #take(&value))
 }
 
 // Adds value at the end and returns its address, which may stop being the
@@ -168,7 +180,7 @@ pub fn push_ref<T>(a: *Array<T>, value: T) *T {
   if count == a.storage.len {
     grow(a, count + 1)
   }
-  a.storage[count] = own(a, value)
+  a.storage[count] = own(a, #take(&value))
   a.items = a.storage[..count + 1]
   return &a.storage[count]
 }
@@ -204,7 +216,7 @@ fn grow<T>(a: *Array<T>, need: usize) {
     }
   }
   fresh := mem.push_array<T>(arena, capacity)
-  _ = slice.copy(fresh, a.items)
+  shift(fresh[..a.items.len], a.items)
   a.storage = fresh
   a.items = fresh[..a.items.len]
 }
@@ -241,9 +253,9 @@ pub fn insert<T>(a: *Array<T>, index: usize, value: T) {
     grow(a, count + 1)
   }
   if index < count {
-    _ = slice.move(a.storage[index + 1..count + 1], a.storage[index..count])
+    shift(a.storage[index + 1..count + 1], a.storage[index..count])
   }
-  a.storage[index] = own(a, value)
+  a.storage[index] = own(a, #take(&value))
   a.items = a.storage[..count + 1]
 }
 
@@ -253,12 +265,12 @@ pub fn remove<T>(a: *Array<T>, index: usize) T {
   if index >= count {
     #panic("array.remove: index out of bounds")
   }
-  removed := a.items[index]
+  removed := #take(&a.storage[index])
   if index + 1 < count {
-    _ = slice.move(a.storage[index..count - 1], a.storage[index + 1..count])
+    shift(a.storage[index..count - 1], a.storage[index + 1..count])
   }
   a.items = a.storage[..count - 1]
-  return removed
+  return #take(&removed)
 }
 
 // Removes and returns the element at index in O(1) by moving the last element into its slot.
@@ -268,13 +280,13 @@ pub fn swap_remove<T>(a: *Array<T>, index: usize) T {
   if index >= count {
     #panic("array.swap_remove: index out of bounds")
   }
-  removed := a.items[index]
+  removed := #take(&a.storage[index])
   last := count - 1
   if index < last {
-    a.storage[index] = a.storage[last]
+    a.storage[index] = #take(&a.storage[last])
   }
   a.items = a.storage[..last]
-  return removed
+  return #take(&removed)
 }
 
 // Shortens the array to at most length elements. Its storage stays in its arena.
@@ -333,9 +345,9 @@ pub fn last_ref<T>(a: *const Array<T>) *T!ArrayErr {
 pub fn pop<T>(a: *Array<T>) T!ArrayErr {
   count := a.items.len
   if count == 0 { fail .OutOfRange }
-  result := a.items[count - 1]
+  result := #take(&a.storage[count - 1])
   a.items = a.items[..count - 1]
-  return result
+  return #take(&result)
 }
 
 // Empties the array. Its storage stays in its arena until release.

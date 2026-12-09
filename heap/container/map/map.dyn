@@ -341,7 +341,7 @@ fn grow_in_place<K, V>(m: *Map<K, V>) bool {
   for i in 0..old {
     if tags[i] == Pending {
       tags[i] = 0
-      entry := entries[i]
+      entry := #take(&entries[i])
       for {
         code := m.hash_key(m.seed, entry.key)
         at := #cast(usize, code) & mask
@@ -351,17 +351,18 @@ fn grow_in_place<K, V>(m: *Map<K, V>) bool {
         held := tags[at]
         tags[at] = tag_of(code)
         if held == 0 {
-          entries[at] = entry
+          entries[at] = #take(&entry)
           break
         }
-        moved := entries[at]
-        entries[at] = entry
-        entry = moved
+        moved := #take(&entries[at])
+        entries[at] = #take(&entry)
+        entry = #take(&moved)
       }
     }
   }
   return true
 }
+
 
 // A tag no placed entry has (they all have 0x80 set), for grow_in_place:
 // a placed tag shifted right by 7.
@@ -401,7 +402,7 @@ fn grow_to<K, V>(m: *Map<K, V>, size: usize) {
         at = (at + 1) & mask
       }
       tags[at] = old_tags[i]
-      entries[at] = old_entries[i]
+      entries[at] = #take(&old_entries[i])
     }
   }
   if replace {
@@ -437,7 +438,7 @@ fn own<K, V, T>(m: *Map<K, V>, value: T) T {
       _ = slice.copy(copy, value)
       return copy
     }
-    _ => { return value }
+    _ => { return #take(&value) }
   }
 }
 
@@ -468,7 +469,7 @@ pub fn insert<K, V>(m: *Map<K, V>, key: K, value: V) {
     entry.key = own(m, key)
     m.count += 1
   }
-  entry.value = own(m, value)
+  entry.value = own(m, #take(&value))
 }
 
 // The address of key's value, added as initial when absent: one lookup for
@@ -482,7 +483,7 @@ pub fn upsert_ref<K, V>(m: *Map<K, V>, key: K, initial: V) *V {
   at := locate(m, key, code)
   if m.tags[at] == 0 {
     m.tags[at] = tag_of(code)
-    m.entries[at] = Entry<K, V>{ key: own(m, key), value: own(m, initial) }
+    m.entries[at] = Entry<K, V>{ key: own(m, key), value: own(m, #take(&initial)) }
     m.count += 1
   }
   m.pinned.* = true
@@ -555,7 +556,7 @@ pub fn remove<K, V>(m: *Map<K, V>, key: K) bool {
     // Probe distances are circular: they wrap.
     if (#wrapping(next - home) & mask) >= (#wrapping(next - at) & mask) {
       m.tags[at] = m.tags[next]
-      m.entries[at] = m.entries[next]
+      m.entries[at] = #take(&m.entries[next])
       at = next
     }
     next = (next + 1) & mask
