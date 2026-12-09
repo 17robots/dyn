@@ -4827,8 +4827,8 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
         if (can_convert(sema, a, value, target))
           a->items[item_index].expression = convert_expr(a, a->items[item_index].expression, target);
         else
-          error_span(a->items[item_index].name, s, errors,
-                     "struct field initializer type mismatch");
+          error_value_types(sema, a, a->items[item_index].name, a->items[item_index].expression, s, errors,
+                            "struct field initializer type mismatch", target, value);
       }
     }
     return a->expressions[id].type;

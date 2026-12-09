@@ -78,5 +78,16 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-call-span-') as temporary:
     assert "replace 'math.abs(values[0])' with '#cast(u64, math.abs(values[0]))'" in text, text
     assert "replace 'values[1]' with '#cast(u64, values[1])'" in text, text
     assert "replace 'width<u8>()' with '#cast(u64, width<u8>())'" in text, text
+# A struct field of the wrong type names both types, and a number field
+# suggests the cast like an assignment does.
+with tempfile.TemporaryDirectory(prefix='dyn-fix-struct-field-') as temporary:
+    project = Path(temporary)
+    (project / 'main.dyn').write_text('struct Point { x: i32, y: i32 }\nstruct Named { name: []const u8 }\n\n'
+                                      'fn main() {\n  column: usize = 1\n  point := Point{ x: column, y: 0 }\n'
+                                      '  named := Named{ name: 4 }\n  _ = point\n  _ = named\n}\n')
+    text = run('check', str(project)).stderr
+    assert "struct field initializer type mismatch (expected i32, found usize): write #cast(i32, column)" in text, text
+    assert "replace 'column' with '#cast(i32, column)'" in text, text
+    assert "struct field initializer type mismatch (expected []const u8, found i32)" in text, text
 print(f'PASS diagnostic fixes: JSON and text fixes; dyn fix solves {solved} of {len(cases)} corpus modules '
       'and leaves the expected diagnostics in the rest')
