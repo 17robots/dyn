@@ -260,7 +260,7 @@ float. Constants adapt when their specific value fits, and a literal that does n
 its context is a compile error, checked again for each type a generic function is called with.
 An integer literal in a float context is that float when it is exact (up to 2^24 for `f32`,
 2^53 for `f64`), so `x * 2` works for any numeric `T`. Integer overflow
-wraps in every build; `--check-overflow` makes it panic instead (see [numeric rules](#numeric-rules)). Floats use IEEE-754. Expression evaluation is left-to-right.
+panics in every build; `#wrapping(...)` and `--no-check-overflow` make it wrap (see [numeric rules](#numeric-rules)). Floats use IEEE-754. Expression evaluation is left-to-right.
 A float literal with no float context is `f64`, so `x := 1.5` is `f64`.
 A float literal needs a digit after the dot: write `2.0`, not `2.`, which is an error. `2..3` is an
 integer range.
@@ -560,20 +560,21 @@ put a `catch` fallback in parentheses: `if (sqlite.first(lookup, id) catch false
 ## Numeric rules
 
 Integer widths are fixed except `isize`/`usize`, which match the target pointer width. Signed values
-use two's-complement representation. `+`, `-`, `*`, `<<` and unary negation wrap at runtime; overflow
-in a constant expression is a compile error. Shift counts are masked to the left operand's width, so
+use two's-complement representation. `+`, `-`, `*`, `<<` and unary negation panic when they
+overflow at runtime (below); overflow in a constant expression is a compile error. Shift counts are masked to the left operand's width, so
 `x << 33` on a `u32` shifts by 1. Right shift is arithmetic for signed and logical for unsigned
 values. Bitwise operators require integers. Division and remainder by zero panic, and the signed
 minimum divided by `-1` panics. `core/math` has `add_overflows`, `sub_overflows`, `mul_overflows` and
 saturating arithmetic for code that wants them.
 
-Integer arithmetic wraps in debug and release builds alike. `--check-overflow`, in either mode,
-makes `+`, `-`, `*`, `<<`, unary negation and their compound assignments panic with
-`overflow.ok` instead of wrapping, in every module, std and vendor included. Write
+Integer overflow panics in debug and release builds alike: `+`, `-`, `*`, `<<`, unary negation
+and their compound assignments panic with `overflow.ok` when the result does not fit, in every
+module, std and vendor included, so the two builds still behave the same. Write
 `#wrapping(expr)` where code means to wrap, such as a hash or a rotation: its integer arithmetic
-wraps even in a checked build, and it compiles to the same instructions as without it. Calls
-inside it keep their own rules. The checks find overflow bugs; they do not change
-the meaning of a correct program.
+wraps, and it compiles to the same instructions as unchecked code. Calls inside it keep their
+own rules. `--no-check-overflow` turns the checks off for a whole build, and then all of this
+arithmetic wraps; `--check-overflow` is still accepted and changes nothing. The checks find
+overflow bugs; they do not change the meaning of a correct program.
 
 Untyped integer constants are evaluated exactly for the implemented constant-expression operators,
 then adapted only when their value is representable in the expected type. Runtime implicit numeric

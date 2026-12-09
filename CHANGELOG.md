@@ -171,6 +171,20 @@ servers so they pick up the new `dyn`.
 
 ### Safe defaults
 
+- **(breaking) Integer overflow panics by default, in debug and release
+  alike:** `+`, `-`, `*`, `<<`, negation and their compound assignments panic
+  with `overflow.ok` when the result does not fit, in every module, std and
+  vendor included, so a sum past `i32` or `u64` fails instead of giving a
+  wrong answer. Write `#wrapping(expr)` where arithmetic wraps on purpose
+  (hashes, random number generators, rotations, SWAR byte tricks); it compiles
+  to the same instructions as before. `--no-check-overflow` turns the checks
+  off for a whole build; `--check-overflow` is still accepted and changes
+  nothing. Std's own wrapping code is marked and runs clean with the checks:
+  base64's SWAR range test, RSA's limb doubling, the 32-bit (wasm32, riscv32,
+  thumbv7em) 64-bit product of `core/crypto/core`, and the xorshift of
+  `dyn fuzz`'s input generator were not, and are now. The runtime support
+  objects (soft float, panic and fault reporting) are built without the
+  checks, as the prelude is.
 - **Files by outside names:** `fs.Root{ path: "public" }` with `fs.open_in`,
   `fs.read_in` and `fs.metadata_in` opens files by names from requests,
   archives or users without leaving the directory. Absolute names, empty,
@@ -210,7 +224,8 @@ servers so they pick up the new `dyn`.
 ### One flag for every check
 
 - **`--strict`:** `dyn build`, `run` and `test --strict` turn on
-  `--check-overflow`, `--check-memory` and `--race`; `dyn check` and
+  `--check-memory` and `--race` and keep overflow checks on even with
+  `--no-check-overflow`; `dyn check` and
   `dyn vet --strict` fail on every vet finding, raw code included.
 - **`dyn vet --raw` replaces `--unsafe`:** it lists `#slice`, pointer casts,
   untagged union fields and size multiplications that can wrap, each as

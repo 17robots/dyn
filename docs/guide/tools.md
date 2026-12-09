@@ -7,7 +7,7 @@
 | `dyn check DIR` | Parse and type-check a module; libraries need no `main`. `--targets a,b` or `--all-targets` checks once per target; `--strict` adds every `dyn vet --raw` finding |
 | `dyn fix DIR` | Apply every certain fix `check` reports to the module's own files, repeat until none is left, then check; `--targets a,b` or `--all-targets` fixes every target's files |
 | `dyn vet DIR` | Check, then report suspicious but valid code; exits 1 on findings. `--raw` (or `--strict`) also lists raw code |
-| `dyn build DIR` | Build an executable (`--debug` default, or `--release`); `--strict` turns on `--check-overflow`, `--check-memory` and `--race`, as it does for `run` and `test` |
+| `dyn build DIR` | Build an executable (`--debug` default, or `--release`); `--strict` turns on `--check-memory` and `--race` and keeps overflow checks on even with `--no-check-overflow`, as it does for `run` and `test` |
 | `dyn run DIR` | Build and run; `dyn run DIR a b` passes `a b` to the program and returns its exit code. The program is cached: see [scripts](#scripts) |
 | `dyn FILE.dyn ARGS` | Run a script: the same as `dyn run FILE.dyn ARGS`, for a `#!/usr/bin/env dyn` line |
 | `dyn test DIR` | Run every `test_` function, `*_test.dyn` files included; see [tests, benchmarks and fuzzing](#tests-benchmarks-and-fuzzing) |
@@ -253,7 +253,8 @@ can see each new one. Language servers show the same findings as warnings.
 `--strict` turns on every check a command has, so CI needs one flag:
 `dyn check --strict` and `dyn vet --strict` fail on every vet finding, raw
 code included, and `dyn build`, `dyn run` and `dyn test --strict` add
-`--check-overflow`, `--check-memory` and `--race`. Run `dyn check --strict`
+`--check-memory` and `--race` and keep the default overflow checks on even
+with `--no-check-overflow`. Run `dyn check --strict`
 and `dyn test --strict` in CI next to `dyn fmt --check`; kernels and other
 code built on raw memory use plain `dyn vet` instead.
 Editor packages for VS Code, Zed, Neovim, Helix and Sublime live in the

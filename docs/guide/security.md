@@ -2,8 +2,9 @@
 
 Dyn keeps allocation, ownership, foreign calls, and unsafe pointer conversion visible. Bounds,
 nil, alignment and division checks remain enabled in release builds unless the compiler proves
-them redundant. Integer arithmetic wraps and shift counts are masked in every build;
-`--check-overflow` adds overflow checks to the program's own code. Arenas group memory so it is freed together, but they do not prevent stale
+them redundant. Integer overflow panics in every build, std included, unless the arithmetic is
+inside `#wrapping(...)` or the build passes `--no-check-overflow`; shift counts are masked.
+Arenas group memory so it is freed together, but they do not prevent stale
 slices, aliasing mistakes, data races, or incorrect foreign layouts; the
 [four memory rules](memory.md#four-rules) and `--check-memory` cover those.
 
