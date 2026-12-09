@@ -16,6 +16,10 @@ verified by `tests/book.py`.
 - **`dyn fmt` indents nested argument lists:** a call split one argument per line inside another call's arguments keeps its own indent level.
 - **Panic traces on riscv64-none:** a zero return address ends the trace walk instead of overflowing inside the panic reporter.
 
+### Unreleased changes on main
+
+- **`dyn fix` finishes the preview 71 port:** it now ports dam's preview 70 code with no hand edits, where preview 72 left 28 errors and 96 builders that panicked at their first push.
+
 ## Language lexicon
 
 - **Keywords (31):** `align`, `break`, `case`, `catch`, `const`, `continue`, `defer`, `distinct`, `else`, `enum`, `errdefer`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `if`, `in`, `nil`, `nocopy`, `packed`, `pub`, `return`, `struct`, `thread_local`, `true`, `try`, `type`, `union`, `use`

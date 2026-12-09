@@ -13,6 +13,33 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## Unreleased
+
+- **`dyn fix` finishes the preview 71 port:** it now ports dam's preview 70
+  code with no hand edits, where preview 72 left 28 errors and 96 builders
+  that panicked at their first push.
+  - Builders hold their arena. When `dyn fix` turns
+    `strings.append(arena, &b, x)` into `strings.push(&b, x)`, it gives the
+    literal that made `b` (or `cfg` for `&cfg.b`) that arena. Any other
+    `strings.Builder{}` with neither arena nor storage, and any literal of
+    your own struct that leaves out a builder field, gets the one
+    `*mem.Arena` in scope: `cfg := Config{ b: strings.Builder{ arena: arena } }`.
+    With two arenas in scope it leaves the literal alone.
+  - Appends whose arguments run past 256 bytes are rewritten too. Before,
+    they were left as errors without a word.
+  - `array.make<T>(arena)` becomes `array.make_borrowing<T>(arena)` when `T`
+    holds pointers, where it used to become a `make_in` that failed to
+    compile.
+  - The old spawns are rewritten to the new shape:
+    - `thread.spawn(arena, stack, entry, &context)` becomes
+      `thread.spawn(arena, entry, &context, thread.SpawnOptions{ stack: stack })`.
+    - `thread.scope_spawn(&scope, size, entry, &context)` gets
+      `thread.SpawnOptions{ stack_size: size }`.
+    - `posix.spawn(arena, size, entry, ctx)` gets the same options.
+  - A thread entry that still returns `isize` loses its return type. Its
+    `return 0`s are then dropped, or become `return` mid-body.
+  - `return x` of a `nocopy` local becomes `return #take(&x)`.
+
 ## 0.1.0-preview.72
 
 - **Containers hold `nocopy` values:** `array.push`, `insert`, `remove`,
