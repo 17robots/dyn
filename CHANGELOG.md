@@ -40,6 +40,13 @@ servers so they pick up the new `dyn`.
     `return 0`s are then dropped, or become `return` mid-body.
   - `return x` of a `nocopy` local becomes `return #take(&x)`.
 
+- **`dyn check` checks test files:** it type-checks a module's
+  `*_test.dyn` files, as `dyn vet`, `fix` and `test` already did, so a test
+  that no longer compiles fails `check` too.
+- **Same-named types say where they come from:** a mismatch between two
+  types that print alike names each one's module: "expected *Thread from
+  std/thread, found *Thread from std/thread/posix".
+
 ## 0.1.0-preview.72
 
 - **Containers hold `nocopy` values:** `array.push`, `insert`, `remove`,

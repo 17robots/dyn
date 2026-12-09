@@ -1135,8 +1135,9 @@ static int execute_command(DynOptions *options, const char *compiler) {
     options->no_cache = true;
     if (!options->verbose) options->quiet = true;
   }
-  /* `dyn fix` and `dyn vet` include the module's *_test.dyn files too. */
-  if (options->fix_pass || vet) context.include_tests = true;
+  /* `dyn check`, `dyn fix` and `dyn vet` include the module's *_test.dyn
+     files too: a test that no longer compiles fails check, not only test. */
+  if (options->fix_pass || vet || is_command(options, "check")) context.include_tests = true;
   if (!is_command(options, "check") && !vet && !is_command(options, "build") && !is_command(options, "query") && !run) {
     /* A misspelled command names the closest one. */
     static const char *const commands[] = {"check", "fix", "vet", "build", "run", "test", "bench", "fuzz", "fmt",

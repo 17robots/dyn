@@ -14,7 +14,7 @@ void dyn_cli_help(const char *command) {
     }
     if (!strcmp(command, "check")) {
       puts("Usage: dyn check [options] <directory|file.dyn>\n\n"
-           "Parse and type-check a module without building.\n"
+           "Parse and type-check a module, including its *_test.dyn files, without building.\n"
            "Options: --strict  --target <t>  --targets <a,b>  --all-targets  --diagnostics json  --quiet  --timings\n\n"
            "--strict also runs dyn vet --raw: every finding fails.");
       return;
