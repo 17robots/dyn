@@ -1,10 +1,11 @@
 # Changelog
 
 Upgrade notes for Dyn code and the agents that write it. Newest release first.
-Previews 9 to 11 are backward compatible: code that built on preview 8 still
-builds. The one tooling exception is `dyn fmt --check`, which applies stricter
-layout rules from preview 9 on. The other migrations below are cleanups, not
-required fixes.
+Preview 71 breaks existing code: integer overflow panics by default,
+containers own their memory, and several std names changed.
+[docs/migrations/0.1.0-preview.71.md](docs/migrations/0.1.0-preview.71.md)
+shows each change with before and after code. Removed names print their
+replacement, and `dyn fix` rewrites the mechanical ones.
 
 ## Upgrading
 
