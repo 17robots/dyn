@@ -1510,13 +1510,13 @@ needs an operating system.
 - `fn find_last<T>(items: []const T, target: T) usize!`: Returns the last index where `items[i] == target`, or fails if absent.
 - `fn contains<T>(items: []const T, target: T) bool`: Returns true when `target` appears in `items`.
 - `fn equal_by<T>(a: []const T, b: []const T, eq: fn(T, T) bool) bool`: Returns true when `a` and `b` have the same length and equal(a[i], b[i]) holds for every element.
-- `fn equal_by_ctx<T, C>(a: []const T, b: []const T, eq: fn(T, T, *C) bool, context: *C) bool`: Context-passing element-wise equality check.
+- `fn equal_by_ctx<T, C>(a: []const T, b: []const T, eq: fn(T, T, *const C) bool, context: *const C) bool`: Context-passing element-wise equality check.
 - `fn find_by<T>(items: []const T, predicate: fn(T) bool) usize!`: Returns the first index where `predicate(items[i])` is true, or fails if absent.
-- `fn find_by_ctx<T, C>(items: []const T, predicate: fn(T, *C) bool, context: *C) usize!`: Returns the first index where `predicate(items[i], context)` is true, or fails if absent.
+- `fn find_by_ctx<T, C>(items: []const T, predicate: fn(T, *const C) bool, context: *const C) usize!`: Returns the first index where `predicate(items[i], context)` is true, or fails if absent.
 - `fn find_last_by<T>(items: []const T, predicate: fn(T) bool) usize!`: Returns the last index where `predicate(items[i])` is true, or fails if absent.
-- `fn find_last_by_ctx<T, C>(items: []const T, predicate: fn(T, *C) bool, context: *C) usize!`: Returns the last index where `predicate(items[i], context)` is true, or fails if absent.
+- `fn find_last_by_ctx<T, C>(items: []const T, predicate: fn(T, *const C) bool, context: *const C) usize!`: Returns the last index where `predicate(items[i], context)` is true, or fails if absent.
 - `fn contains_by<T>(items: []const T, predicate: fn(T) bool) bool`: Returns true when `predicate` matches at least one element of `items`.
-- `fn contains_by_ctx<T, C>(items: []const T, predicate: fn(T, *C) bool, context: *C) bool`: Returns true when `predicate(item, context)` matches at least one element of `items`.
+- `fn contains_by_ctx<T, C>(items: []const T, predicate: fn(T, *const C) bool, context: *const C) bool`: Returns true when `predicate(item, context)` matches at least one element of `items`.
 - `fn copy<T>(destination: []T, source: []const T) usize`: Copies source into the start of destination and returns source.len.
 - `fn move<T>(destination: []T, source: []const T) usize`: Like copy, but destination and source may overlap: copies as if through a temporary.
 - `fn swap<T>(a, b: *T)`: Exchanges the values behind a and b.
@@ -1534,10 +1534,10 @@ needs an operating system.
 - `fn is_sorted_by<T>(values: []const T, less: fn(T, T) bool) bool`: Whether values is ordered according to less.
 - `fn lower_bound<T>(values: []const T, target: T) usize`: First index in sorted values where !(values[i] < target), or values.len.
 - `fn partition_point<T>(values: []const T, predicate: fn(T) bool) usize`: First index in values where predicate(values[i]) is true, assuming predicate is false on a prefix and true on the remaining suffix, or ...
-- `fn sort_by_ctx<T, C>(values: []T, less: fn(T, T, *C) bool, context: *C)`: Sorts in place by less(a, b, context) without allocating.
-- `fn stable_by_ctx<T, C>(values: []T, scratch: []T, less: fn(T, T, *C) bool, context: *C)`: Sorts in place by less(a, b, context), keeping equal elements in original order.
-- `fn is_sorted_by_ctx<T, C>(values: []const T, less: fn(T, T, *C) bool, context: *C) bool`: Whether values is ordered according to less(a, b, context).
-- `fn partition_point_ctx<T, C>(values: []const T, predicate: fn(T, *C) bool, context: *C) usize`: First index in values where predicate(values[i], context) is true, or values.len.
+- `fn sort_by_ctx<T, C>(values: []T, less: fn(T, T, *const C) bool, context: *const C)`: Sorts in place by less(a, b, context) without allocating.
+- `fn stable_by_ctx<T, C>(values: []T, scratch: []T, less: fn(T, T, *const C) bool, context: *const C)`: Sorts in place by less(a, b, context), keeping equal elements in original order.
+- `fn is_sorted_by_ctx<T, C>(values: []const T, less: fn(T, T, *const C) bool, context: *const C) bool`: Whether values is ordered according to less(a, b, context).
+- `fn partition_point_ctx<T, C>(values: []const T, predicate: fn(T, *const C) bool, context: *const C) usize`: First index in values where predicate(values[i], context) is true, or values.len.
 
 ## core/sync/atomic
 
