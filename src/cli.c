@@ -48,7 +48,7 @@ void dyn_cli_help(const char *command) {
     if (!strcmp(command, "build") || !strcmp(command, "run")) {
       printf("Usage: dyn %s [options] <directory|file.dyn>%s\n\n"
              "Options: --debug  --release  --output <path>  --target <t>  --no-cache\n"
-             "         --check-overflow  --check-memory  --race  --strict  --no-float  --link <file>\n",
+             "         --no-check-overflow  --check-memory  --race  --strict  --no-float  --link <file>\n",
              command, !strcmp(command, "run") ? " [program-args...]" : "");
       return;
     }
@@ -84,10 +84,10 @@ void dyn_cli_help(const char *command) {
       "  --targets <a,b,...>  --all-targets  (check and fix: once per target, so every target's #target files are seen)\n"
       "  --jobs <1..256>  --max-work <positive frontend work units>\n"
       "  --cpu <generic|native>  --opt-level <1|2|3>  --opt-remarks\n"
-      "  --check-overflow  (panic when + - * << or negation in the program's own code overflows)\n"
+      "  --no-check-overflow  (let + - * << and negation wrap; by default overflow panics in debug and release)\n"
       "  --check-memory  (rewound and released arena memory and the address-taken locals of a returned call fault and are never reused, poison, thread affinity, unreleased arenas reported)\n"
       "  --race  (instrument shared memory reads/writes for dynamic data-race detection)\n"
-      "  --strict  (build, run, test: --check-overflow --check-memory --race; check, vet: vet --raw)\n"
+      "  --strict  (build, run, test: overflow checks --check-memory --race; check, vet: vet --raw)\n"
       "  --no-float  (reject float code; generated code uses no FP or SIMD registers)\n"
       "  --filter <substring>  (filter tests/benchmarks/fuzz targets by name)\n"
       "  --iterations <count>  (iteration count for dyn bench / dyn fuzz)\n"
@@ -366,8 +366,10 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       return 2;
     }
   }
-  /* Integer arithmetic wraps in every build; --check-overflow opts in. */
-  o->optimization.check_overflow = o->overflow_set && !o->no_check_overflow;
+  /* Integer overflow panics in every build, debug and release alike, so the
+     two still behave the same; --no-check-overflow opts out, and
+     #wrapping(...) marks arithmetic that wraps on purpose. */
+  o->optimization.check_overflow = !o->no_check_overflow;
   if (o->docs_json && strcmp(o->command, "docs")) {
     fprintf(stderr, "error: --json is only supported by docs\n");
     return 2;
