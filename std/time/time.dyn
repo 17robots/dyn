@@ -306,7 +306,8 @@ pub fn instant_of(value: *const DateTime, offset: i64) Instant {
 pub fn weekday(value: *const DateTime) Weekday {
   days := days_from_civil(value.year, value.month, value.day)
   index := floor_divide(days + 4, 7)
-  return enums.from_int<Weekday>(#cast(u64, days + 4 - index * 7))
+  // The index is 0 to 6, so the catch never runs.
+  return enums.from_int<Weekday>(#cast(u64, days + 4 - index * 7)) catch Weekday.Sunday
 }
 
 // Day of the year, from 1 for January 1.

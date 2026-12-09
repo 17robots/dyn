@@ -118,8 +118,8 @@ fn main() {
   #init(pushed)
   check(pushed.health == 100, "#init")
   // Explicit enum values.
-  errno := enums.from_int<Errno>(5)
-  check(#cast(i32, Errno.NoMem) == 12 && errno == Errno.Io && enums.from_int<Errno>(3) == Errno.Ok, "enum values")
+  errno := enums.from_int<Errno>(5) catch Errno.Ok
+  check(#cast(i32, Errno.NoMem) == 12 && errno == Errno.Io && (enums.from_int<Errno>(3) catch Errno.Ok) == Errno.Ok, "enum values")
   check(enums.name(Errno.Intr).len == 4 && enums.name(errno).len == 2, "enum names")
   // usize widens to u64 and u32 to usize on every target.
   index: usize = 3

@@ -337,14 +337,13 @@ where an unset tag is the previous one plus one (`Io` is 5). Set tags are consta
 increase, and the first must be 0, so zeroed storage (`x: Color`, omitted struct fields,
 `mem.push`) always holds the first variant; make that variant mean empty, `Null` or `Ok`. Enums
 with payloads keep automatic tags. `enums.from_int<Errno>(n)` turns an external number into the
-variant with that tag, or the first variant when none has it; dense enums check a range and enums
-with set tags search their variants. Variants are written `Enum.Variant`. Where exactly one enum type is expected, in an assignment,
+variant with that tag and fails when none has it (`enums.from_int<Errno>(n) catch Errno.Ok` picks a
+default); dense enums check a range and enums with set tags search their variants. Variants are written `Enum.Variant`. Where exactly one enum type is expected, in an assignment,
 a return, a struct literal field, an argument, a comparison with an enum value, `fail` or a
 `case` arm, `.Variant` is enough:
 `c: Color = .Green`, `fail .NotFound`. On a union `A | B` the enum is always written. Enums support
 equality and copy by value. `#cast(u8, op)` gives the tag. An integer
-becomes an enum only through `enums.from_int<Op>(byte)`, which gives the first variant for a tag
-that names none; `#cast(Op, byte)` is an error. An exhaustive `case` that meets a tag matching no
+becomes an enum only through `enums.from_int<Op>(byte)`, which fails for a tag that names none; `#cast(Op, byte)` is an error. An exhaustive `case` that meets a tag matching no
 variant panics with `enum.tag.ok`. Enums without payloads have the size and alignment of the
 backing integer.
 

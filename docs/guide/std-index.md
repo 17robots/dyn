@@ -848,7 +848,7 @@ needs an operating system.
 ## core/enums
 
 - `fn count<E>() usize`
-- `fn from_int<E>(value: u64) E`: The variant with this tag, or the first variant when no variant has it.
+- `fn from_int<E>(value: u64) E!`: The variant with this tag, or a failure when no variant has it.
 - `fn name<E>(value: E) []const u8`: The variant's source name, or "" for a tag that is not a variant.
 
 ## core/fmt

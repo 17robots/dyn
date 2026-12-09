@@ -88,7 +88,7 @@ fn main() {
   unit := Unit{name: "ada", at: Vec2{x: 1.5, y: 2}, op: Op.Sub}
   // A struct or enum in a literal template prints its contents.
   console.println("unit {} at {} op {} errno {}", unit, unit.at, unit.op, Errno.NoEnt)
-  console.println("op {} {}", enums.from_int<Op>(2) == Op.Sub, enums.from_int<Op>(9) == Op.Nop)
+  console.println("op {} {}", (enums.from_int<Op>(2) catch Op.Nop) == Op.Sub, (enums.from_int<Op>(9) catch Op.Nop) == Op.Nop)
   // Any struct or enum expression prints; each argument is evaluated once, in order.
   arena := mem.arena_alloc(0)
   made: i32 = 0

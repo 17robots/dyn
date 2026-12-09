@@ -21,12 +21,13 @@ fn index_of<E>(tag: u64) usize {
   return total
 }
 
-// The variant with this tag, or the first variant when no variant has it.
-// Use this to bring external numbers into an enum.
-pub fn from_int<E>(value: u64) E {
+// The variant with this tag, or a failure when no variant has it. Use this to
+// bring external numbers into an enum, with a catch where a default fits:
+// enums.from_int<Op>(byte) catch Op.Nop.
+pub fn from_int<E>(value: u64) E! {
   #assert(#typeof(E).kind == TypeKind.Enum, "enums.from_int: E must be an enum without payloads")
   result: E
-  if index_of<E>(value) == count<E>() { return result }
+  if index_of<E>(value) == count<E>() { fail }
   // The tag is the enum's backing integer: write it at the enum's own width.
   size := #sizeof(E)
   if size == 1 {

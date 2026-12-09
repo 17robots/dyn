@@ -135,8 +135,8 @@ enum Color {
 }
 
 // An explicit backing type. #cast(u8, op) reads the tag; an integer becomes
-// an enum only through enums.from_int, which gives the first variant when no
-// variant has that tag.
+// an enum only through enums.from_int, which fails when no variant has that
+// tag.
 enum(u8) Op {
   Nop,
   Add,
@@ -183,7 +183,7 @@ fn grow(s: *Shape) {
 
 fn enums() {
   c := Color.Green
-  op := enums.from_int<Op>(2)                // an integer becomes an enum only here
+  op := enums.from_int<Op>(2) catch .Nop   // an integer becomes an enum only here
   console.println("color tag {} op is Sub {} errno {}", #cast(u32, c), op == .Sub, #cast(i32, Errno.Io))
   circle := Shape.Circle(2.0)
   grow(&circle)

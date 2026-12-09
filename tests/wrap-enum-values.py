@@ -57,9 +57,9 @@ fn main() {
   expect(#cast(u8, Op.Sub) == 2 && #cast(u8, Op.Halt) == 3, "dense values")
   expect(#cast(i32, Dir.Forward) == 2 && #cast(u32, Plain.C) == 2, "signed and plain")
   byte: u8 = 3
-  expect(enums.from_int<Op>(byte) == Op.Halt, "from integer")
-  expect(name(enums.from_int<Op>(2)).len == 3, "case on converted value")
-  expect(enums.from_int<Op>(200) == Op.Nop, "unknown tag gives the first variant")
+  expect((enums.from_int<Op>(byte) catch Op.Nop) == Op.Halt, "from integer")
+  expect(name(enums.from_int<Op>(2) catch Op.Nop).len == 3, "case on converted value")
+  expect((enums.from_int<Op>(200) catch Op.Sub) == Op.Sub, "unknown tag fails")
 }
 '''
 PANICS = {

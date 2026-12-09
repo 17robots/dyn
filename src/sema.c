@@ -4560,7 +4560,7 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     bool source_ptr = dyn_type_is_pointer(source) || source == DYN_TYPE_RAWPTR;
     bool target_ptr = dyn_type_is_pointer(target) || target == DYN_TYPE_RAWPTR;
     /* A plain enum casts to its tag. An integer becomes an enum only through
-       enums.from_int, which maps unknown tags to the first variant. */
+       enums.from_int, which fails for unknown tags. */
     bool source_tag = dyn_type_is_enum(source) &&
                       !a->enums[source - DYN_TYPE_ENUM_BASE].has_payload;
     bool target_tag = dyn_type_is_enum(target) &&

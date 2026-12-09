@@ -3,10 +3,18 @@ use "core/enums"
 use "core/math"
 
 enum Key { Null, Space, Shift }
+enum(i32) Errno { Ok = 0, NoEnt = 2, Io = 5 }
 
 fn main() {
-  if enums.count<Key>() != 3 || enums.from_int<Key>(2) != Key.Shift || enums.from_int<Key>(9) != Key.Null {
+  if enums.count<Key>() != 3 || (enums.from_int<Key>(2) catch Key.Null) != Key.Shift {
     #panic("enums")
+  }
+  // A tag no variant has fails instead of becoming the first variant.
+  if (enums.from_int<Key>(9) catch Key.Space) != Key.Space || (enums.from_int<Key>(3) catch Key.Space) != Key.Space {
+    #panic("from_int out of range")
+  }
+  if (enums.from_int<Errno>(5) catch Errno.Ok) != Errno.Io || (enums.from_int<Errno>(3) catch Errno.Io) != Errno.Io {
+    #panic("from_int with set tags")
   }
   if !bytes.equal(enums.name(Key.Space), "Space") {
     #panic("name")
