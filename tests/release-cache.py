@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-release-cache-') as directory:
     (source/'main.dyn').write_text('use "./value"\nuse "std/console"\n'
                                   'fn main() { console.println(value.text()) }\n')
     body = dependency/'main.dyn'
-    body.write_text('pub fn text() []const u8 { return "first" }\n')
+    body.write_text('pub fn text() str { return "first" }\n')
     cache = root/'cache'
     env = dict(os.environ, DYN_CACHE_DIR=str(cache))
     output = root/'program'
@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-release-cache-') as directory:
     assert not (root/'program.dyncache').exists()
     relinked = build('first')
     assert 'timing detail native emit' not in relinked, relinked
-    body.write_text('pub fn text() []const u8 { return "second" }\n')
+    body.write_text('pub fn text() str { return "second" }\n')
     changed = build('second', preserve_output=True)
     assert 'timing detail native emit' in changed, changed
     fresh = build('second', '--no-cache')

@@ -25,7 +25,7 @@ static void analysis_main(const DynSource *s, const char *main_path, uint32_t na
     ++r->errors;
   }
   if (has_signature) {
-    dyn_diagnostic_source("error", s, start, end, "entry signature must be 'fn main()' or 'fn main() i32'");
+    dyn_diagnostic_source("error", s, start, end, "entry signature must be 'fn main()', 'fn main() i32', or fallible '!E' / 'i32!E'");
     ++r->errors;
   }
 }
@@ -46,8 +46,9 @@ static CompactDeclarationStatus analysis_compact_tree(
     for (uint32_t child = name->next; child != UINT32_MAX; child = nodes[child].next) {
       if (!dyn_work_step(&s->context, 1)) goto cancelled;
       const ExpNode *n = &nodes[child];
-      /* main may return an i32 exit code. */
+      /* main may return an i32 exit code or a fallible !E / ! / i32!E (validated in sema). */
       if (n->kind == EXP_TYPE && n->end - n->start == 3 && !memcmp(s->text + start + n->start, "i32", 3)) continue;
+      if (n->kind == EXP_TYPE && n->first != UINT32_MAX && nodes[n->first].kind == EXP_FALLIBLE_TYPE) continue;
       /* One parameter, an Init struct, is checked by sema. */
       if (n->kind == SRC_FN_PARAM && (n->next == UINT32_MAX || nodes[n->next].kind != SRC_FN_PARAM)) continue;
       if (n->kind == SRC_FN_PARAM || n->kind == EXP_TYPE) { signature = true; break; }

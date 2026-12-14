@@ -1,16 +1,16 @@
 use mem "heap/mem"
 use parse "core/parse"
 pub struct URL {
-  scheme: []const u8,
-  authority: []const u8,
-  path: []const u8,
-  query: []const u8,
-  fragment: []const u8,
+  scheme: str,
+  authority: str,
+  path: str,
+  query: str,
+  fragment: str,
 }
 
 // Splits text into its parts (RFC 3986), borrowing text. Only the scheme is
 // checked; a bad scheme fails with Invalid at its offset.
-pub fn parse(text: []const u8) URL!parse.ParseErr {
+pub fn parse(text: str) URL!parse.ParseErr {
   empty := text[0..0]
   result := URL{ scheme: empty, authority: empty, path: empty, query: empty, fragment: empty }
   at: usize = 0
@@ -79,7 +79,7 @@ fn hex_value(byte: u8) isize {
 }
 // Encode one component, including slashes. Source and destination must not overlap.
 // Capacity/validation failures leave destination unchanged.
-fn percent_encode_into(destination: []u8, source: []const u8) Encoded {
+fn percent_encode_into(destination: []u8, source: str) Encoded {
   required: usize = 0
   for byte in source {
     amount: usize = 3
@@ -111,7 +111,7 @@ fn percent_encode_into(destination: []u8, source: []const u8) Encoded {
 // and otherwise stays literal. The decoded bytes, a prefix of destination.
 // Fails with Invalid at a malformed escape and TooLarge at the first byte of
 // source that does not fit; destination is then partly written.
-pub fn percent_decode_to(destination: []u8, source: []const u8, plus_as_space: bool) []u8!parse.ParseErr {
+pub fn percent_decode_to(destination: []u8, source: str, plus_as_space: bool) []u8!parse.ParseErr {
   at: usize = 0
   i: usize = 0
   for i < source.len {
@@ -137,17 +137,17 @@ pub fn percent_decode_to(destination: []u8, source: []const u8, plus_as_space: b
 }
 
 // One component percent-encoded, slashes included, in arena.
-pub fn percent_encode(arena: *mem.Arena, source: []const u8) []u8 {
+pub fn percent_encode(arena: *mem.Arena, source: str) str {
   mark := mem.arena_mark(arena)
   space := mem.push_bytes(arena, 3 * source.len)
   encoded := percent_encode_into(space, source)
   mem.arena_rewind(arena, mark + encoded.value.len)
-  return encoded.value
+  return #cast(str, encoded.value)
 }
 
 // source with %XX escapes decoded, in arena. '+' stays literal. A malformed
 // escape fails with Invalid at its offset, with nothing pushed.
-pub fn percent_decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr {
+pub fn percent_decode(arena: *mem.Arena, source: str) str!parse.ParseErr {
   mark := mem.arena_mark(arena)
   // Decoding never grows text, so a TooLarge failure cannot happen.
   decoded := percent_decode_to(mem.push_bytes(arena, source.len), source, false) catch err {
@@ -155,5 +155,5 @@ pub fn percent_decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr
     fail err
   }
   mem.arena_rewind(arena, mark + decoded.len)
-  return decoded
+  return #cast(str, decoded)
 }

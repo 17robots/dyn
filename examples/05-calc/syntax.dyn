@@ -16,7 +16,7 @@ use "core/parse"
 enum Token {
   End,
   Number(f64),
-  Name([]const u8),
+  Name(str),
   Symbol(u8),
 }
 
@@ -35,13 +35,13 @@ struct Operation {
 }
 
 struct FunctionCall {
-  name: []const u8,
+  name: str,
   argument: *Expr,
   offset: usize,
 }
 
 struct Reference {
-  name: []const u8,
+  name: str,
   offset: usize,
 }
 
@@ -75,7 +75,7 @@ fn syntax_offset(err: SyntaxErr) usize {
   }
 }
 
-fn syntax_text(err: SyntaxErr) []const u8 {
+fn syntax_text(err: SyntaxErr) str {
   case err {
     .NotANumber => return "not a number"
     .ExpectedValue => return "expected a value"
@@ -90,7 +90,7 @@ fn syntax_text(err: SyntaxErr) []const u8 {
 // Invalid node and changes nothing, so the grammar functions read straight
 // through and parse_line checks once.
 struct Parser {
-  text: []const u8,
+  text: str,
   offset: usize,
   current: Lexeme,
   arena: *mem.Arena,
@@ -239,16 +239,16 @@ fn sum(p: *Parser) *Expr {
 
 // One parsed line: an expression, maybe assigned to a name.
 struct Statement {
-  name: []const u8,     // empty when the line is a bare expression
+  name: str,     // empty when the line is a bare expression
   value: *Expr,
 }
 
 // A malformed line fails with the first SyntaxErr.
-fn parse_line(arena: *mem.Arena, text: []const u8) Statement!SyntaxErr {
+fn parse_line(arena: *mem.Arena, text: str) Statement!SyntaxErr {
   p := Parser{ text: text, arena: arena }
   advance(&p)
   statement: Statement
-  if p.current.token == .Name(name) && bytes.equal(name, "let") {
+  if p.current.token == .Name(name) && name == "let" {
     advance(&p)
     if p.current.token == .Name(target) {
       statement.name = target

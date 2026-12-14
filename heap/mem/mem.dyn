@@ -126,15 +126,27 @@ fn mapping_with_header(size: usize) Mapping {
   return mapping
 }
 
+// Puts a block header at the start of bytes with an explicit fresh watermark.
+fn block_init_fresh(bytes: []u8, base: usize, owns_memory: bool, committed: usize, fresh: usize) *Arena {
+  block := #cast(*Arena, &bytes[0])
+  mark := fresh
+  if mark < header_size() {
+    mark = header_size()
+  }
+  if mark > bytes.len {
+    mark = bytes.len
+  }
+  block.* = Arena{ data: bytes, base: base, offset: header_size(), owns_memory: owns_memory, committed: committed, fresh: mark, generation: 1 }
+  return block
+}
+
 // Puts a block header at the start of bytes.
 fn block_init(bytes: []u8, base: usize, owns_memory: bool, committed: usize, zeroed: bool) *Arena {
-  block := #cast(*Arena, &bytes[0])
   fresh := bytes.len
   if zeroed {
     fresh = header_size()
   }
-  block.* = Arena{ data: bytes, base: base, offset: header_size(), owns_memory: owns_memory, committed: committed, fresh: fresh, generation: 1 }
-  return block
+  return block_init_fresh(bytes, base, owns_memory, committed, fresh)
 }
 
 fn arena_apply_hardening(arena: *Arena) {
@@ -510,6 +522,10 @@ pub enum AllocErr {
 // panicking when the source or OS cannot supply the block.
 fn try_new_block(source: *const Source, size: usize, base: usize) *Arena!AllocErr {
   if source.take == nil {
+    cached := cache_take(size)
+    if cached.bytes.len == size {
+      return block_init_fresh(cached.bytes, base, true, size, cached.dirty)
+    }
     mapping := mapping_with_header(size)
     if !mapping.ok { fail .OutOfMemory }
     return block_init(mapping.bytes, base, true, mapping.committed, mapping.zeroed)
@@ -552,6 +568,10 @@ pub fn pages_release(bytes: []u8) {
 // A block of size bytes at position base, from source.
 fn new_block(source: *const Source, size: usize, base: usize) *Arena {
   if source.take == nil {
+    cached := cache_take(size)
+    if cached.bytes.len == size {
+      return block_init_fresh(cached.bytes, base, true, size, cached.dirty)
+    }
     mapping := mapping_with_header(size)
     if !mapping.ok {
       #panic("cannot reserve arena memory")
@@ -566,6 +586,16 @@ fn new_block(source: *const Source, size: usize, base: usize) *Arena {
     #panic("arena source block is not 16-byte aligned")
   }
   return block_init(bytes, base, false, bytes.len, false)
+}
+
+// Reclaim thresholds for arena_rewind/arena_reset page discarding and the
+// recycled-block payload returned by platform cache_take/cache_give hooks.
+const ReclaimKeepBytes: usize = 256 * KiB
+const ReclaimThreshold: usize = 1 * MiB
+
+struct CachedBlock {
+  bytes: []u8,
+  dirty: usize,
 }
 
 // With protect_on_rewind, the newest released OS blocks stay reserved and
@@ -599,6 +629,13 @@ fn give_block(arena: *const Arena, block: *Arena, label: []const u8) {
   bytes := block.data
   if block.owns_memory {
     if arena.protect_on_rewind && quarantine_block(bytes, label) { return }
+    dirty := block.fresh
+    if block.offset > dirty {
+      dirty = block.offset
+    }
+    if !arena.protect_on_rewind && block.protected_from == 0 && block.committed == bytes.len && cache_give(bytes, dirty) {
+      return
+    }
     if mapping_release(bytes) != 0 {
       #panic("cannot release arena memory")
     }
@@ -710,6 +747,25 @@ pub fn arena_reset(arena: *Arena) {
   arena_rewind(arena, header_size())
 }
 
+// Scoped temporary arena state: save at entry, rewind on exit with defer:
+//
+//   scratch := mem.temp_begin(arena)
+//   defer mem.temp_end(scratch)
+pub struct Temp {
+  arena: *Arena,
+  mark: usize,
+}
+
+pub fn temp_begin(arena: *Arena) Temp {
+  return Temp{ arena: arena, mark: arena_mark(arena) }
+}
+
+pub fn temp_end(temp: Temp) {
+  if temp.arena != nil {
+    arena_rewind(temp.arena, temp.mark)
+  }
+}
+
 fn recycled_block_lives_before(keep: *const Arena, keep_at: usize, addr: usize, size: usize) bool {
   keep_base := #cast(usize, &keep.data[0])
   keep_start := keep_base + header_size()
@@ -795,6 +851,13 @@ pub fn arena_rewind(arena: *Arena, mark: usize) {
     _ = mapping_protect(block.data, at, protect_end, false)
     if block.protected_from == 0 || at < block.protected_from {
       block.protected_from = at
+    }
+  } else if block.owns_memory && !arena.poison_on_rewind && block.protected_from == 0 && at <= #max(usize) - ReclaimKeepBytes {
+    keep := align_size(at + ReclaimKeepBytes, 4096)
+    if keep != 0 && block.fresh > keep && block.fresh - keep >= ReclaimThreshold {
+      if mapping_discard_range(block.data, keep, block.fresh) {
+        block.fresh = keep
+      }
     }
   }
   block.offset = at

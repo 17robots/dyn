@@ -1862,7 +1862,7 @@ static bool inline_scalar_operand(const DynIrProgram *ir, DynExprId id) {
   unsigned budget = 32;
   if (id >= ir->expression_count || inline_has_call(ir, id, &budget)) return false;
   DynType t = ir->expressions[id].type;
-  return (t >= DYN_TYPE_BOOL && t <= DYN_TYPE_F64) || t == DYN_TYPE_RAWPTR ||
+  return (t >= DYN_TYPE_BOOL && t <= DYN_TYPE_F64) || t == DYN_TYPE_RAWPTR || t == DYN_TYPE_CSTR ||
          dyn_type_is_pointer(t) || dyn_type_is_enum(t);
 }
 static DynExprId inline_spine(const DynIrProgram *ir, const bool *addressed, DynExprId id,

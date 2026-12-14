@@ -52,7 +52,7 @@ fn main() {
   arena := mem.arena_alloc(0)
   defer { mem.arena_release(arena) }
   regular := system.describe(arena, "regular.ttf", regular_data[..])
-  check(bytes.equal(regular.family, "Test 😀") && bytes.equal(regular.style, "Regular"), "check 39")
+  check(regular.family == "Test 😀" && regular.style == "Regular", "check 39")
   check(regular.weight == 400 && regular.monospace && !regular.italic, "check 40")
   bold := system.describe(arena, "bold.ttf", bold_data[..])
   check(bold.weight == 700 && bold.italic, "check 42")
@@ -61,7 +61,7 @@ fn main() {
   check(system.find(entries[..], "missing", 400, false).path.len == 0, "check 45")
   check(system.monospace(entries[..]) == &entries[0], "check 46")
   check(system.sans(entries[..]).path.len == 0, "check 47")
-  preferred: [2][]const u8 = ["missing", "Test 😀"]
+  preferred: [2]str = ["missing", "Test 😀"]
   check(system.first_of(entries[..], preferred[..], 400, false) == &entries[0], "check 49")
   before := mem.arena_mark(arena)
   for n in 0..regular_data.len {
@@ -72,7 +72,7 @@ fn main() {
   check(rejected.family.len == 0 && mem.arena_mark(arena) == before, "check 56")
   // Strings remain valid after the caller mutates the original file bytes.
   for i in 0..regular_data.len { regular_data[i] = 0 }
-  check(bytes.equal(regular.family, "Test 😀"), "check 59")
+  check(regular.family == "Test 😀", "check 59")
 }'''
 SCAN_SOURCE = r'''use system "std/font/system"
 use mem "heap/mem"
@@ -80,7 +80,7 @@ fn check(ok: bool) { if !ok { #panic("font scan contract") } }
 fn main() {
   arena := mem.arena_alloc(0)
   defer { mem.arena_release(arena) }
-  directories: [2][]const u8 = ["MISSING_DIRECTORY", "FONT_DIRECTORY"]
+  directories: [2]str = ["MISSING_DIRECTORY", "FONT_DIRECTORY"]
   check(system.scan_directories(arena, directories[..], 0).len == 0)
   entries := system.scan_directories(arena, directories[..], 20)
   check(entries.len == 2)

@@ -144,7 +144,7 @@ static void sema_range_expr(SemaRanges *r, const DynAstProgram *a, DynExprId id,
   sema_range_expr(r, a, e->left, depth + 1);
   sema_range_expr(r, a, e->right, depth + 1);
   if (e->kind == DYN_EXPR_SLICE) sema_range_expr(r, a, (DynExprId)e->integer, depth + 1);
-  if (e->kind == DYN_EXPR_CATCH && e->boolean) {
+  if (dyn_expr_has_block(e)) {
     sema_range_block(r, a, e->item_start, e->item_count, depth + 1);
   } else if (e->kind != DYN_EXPR_OFFSET && e->item_count) {
     if ((uint64_t)e->item_start + e->item_count > a->item_count) { r->failed = true; return; }
@@ -287,7 +287,7 @@ static unsigned sema_fields(DynAstProgram *a, unsigned array, uint32_t index, Se
     if ((e->kind == DYN_EXPR_CATCH && e->boolean) ||
         (e->kind == DYN_EXPR_BINARY && e->enum_match))
       out[n++] = (SemaField){&e->catch_local, SEMA_LOCAL_ID, false};
-    else
+    else if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
       out[n++] = (SemaField){e->kind != DYN_EXPR_OFFSET ? &e->item_start : NULL, SEMA_ITEM_ID, false};
     unsigned holds = sema_integer_holds(e);
     /* integer is 64 bits wide; the ids and types it holds fit 32. */

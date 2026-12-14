@@ -49,7 +49,7 @@ pub fn darwin_err(code: isize) IoErr {
 
 // The system's own reason for a native code, such as "is a directory" for
 // Linux's -21; empty when the portable kind says enough.
-pub fn linux_text(code: isize) []const u8 {
+pub fn linux_text(code: isize) str {
   case magnitude(code) {
     1 => { return "operation not permitted" }
     2 => { return "no such file or directory" }
@@ -80,7 +80,7 @@ pub fn linux_text(code: isize) []const u8 {
     _ => { return "" }
   }
 }
-pub fn darwin_text(code: isize) []const u8 {
+pub fn darwin_text(code: isize) str {
   value := magnitude(code)
   if value <= 34 { return linux_text(code) }
   case value {
@@ -97,7 +97,7 @@ pub fn darwin_text(code: isize) []const u8 {
     _ => { return "" }
   }
 }
-pub fn windows_text(code: isize) []const u8 {
+pub fn windows_text(code: isize) str {
   case magnitude(code) {
     2 => { return "no such file or directory" }
     3 => { return "no such file or directory" }
@@ -116,7 +116,7 @@ pub fn windows_text(code: isize) []const u8 {
     _ => { return "" }
   }
 }
-pub fn wasi_text(code: isize) []const u8 {
+pub fn wasi_text(code: isize) str {
   case magnitude(code) {
     2 => { return "permission denied" }
     20 => { return "already exists" }

@@ -6,7 +6,7 @@ use "core/slice"
 // Zone files are small; a larger file is not a zone.
 const tzif_limit: usize = 1048576
 
-fn read_zone(arena: *mem.Arena, name: []const u8, path: []const u8) Zone!io.IoErr {
+fn read_zone(arena: *mem.Arena, name: str, path: str) Zone!io.IoErr {
   mark := mem.arena_mark(arena)
   data := try fs.read_all(arena, path, tzif_limit)
   parsed := parse_tzif(arena, name, data) catch {
@@ -16,13 +16,13 @@ fn read_zone(arena: *mem.Arena, name: []const u8, path: []const u8) Zone!io.IoEr
   return parsed
 }
 
-fn posix_load(arena: *mem.Arena, name: []const u8) Zone!io.IoErr {
+fn posix_load(arena: *mem.Arena, name: str) Zone!io.IoErr {
   mark := mem.arena_mark(arena)
   path := mem.push_bytes(arena, zoneinfo_root.len + 1 + name.len)
-  _ = slice.copy(path, zoneinfo_root)
+  _ = slice.copy(path, #cast([]const u8, zoneinfo_root))
   path[zoneinfo_root.len] = '/'
-  _ = slice.copy(path[zoneinfo_root.len + 1..], name)
-  loaded := read_zone(arena, name, path) catch err {
+  _ = slice.copy(path[zoneinfo_root.len + 1..], #cast([]const u8, name))
+  loaded := read_zone(arena, name, #cast(str, path)) catch err {
     mem.arena_rewind(arena, mark)
     fail err
   }
@@ -31,14 +31,14 @@ fn posix_load(arena: *mem.Arena, name: []const u8) Zone!io.IoErr {
 
 // The zone name of /etc/localtime, from its symbolic link target when it is
 // one ("/usr/share/zoneinfo/Europe/Berlin" names "Europe/Berlin").
-fn local_name(arena: *mem.Arena) []const u8 {
+fn local_name(arena: *mem.Arena) str {
   storage: [4096]u8
   length := read_link("/etc/localtime\x00", storage[..])
   if length > 0 {
     target := storage[..#cast(usize, length)]
-    marker := "zoneinfo/"
+    marker: []const u8 = "zoneinfo/"
     at := bytes.find(target, marker) catch target.len
-    if at != target.len { return strings.clone(arena, target[at + marker.len..]) }
+    if at != target.len { return strings.clone(arena, #cast(str, target[at + marker.len..])) }
   }
   return "localtime"
 }

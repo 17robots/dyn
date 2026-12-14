@@ -53,7 +53,7 @@ fn main() {
   defer mem.arena_release(arena)
   server := socket.ipv4(127,0,0,1,53)
   require(resolve_fails(arena, &server) && mem.arena_mark(arena) == mem.ArenaHeader)
-  arguments: [3][]const u8 = ["sh", "-c", "exit 0"]
+  arguments: [3]str = ["sh", "-c", "exit 0"]
   captured := process.capture(arena, "/bin/sh", arguments[..], process.Options{}, process.CaptureOptions{timeout:1000 * time.Millisecond}) catch { #panic("capture") }
   require(captured.exit.finished && captured.exit.code == 0)
   wait_status: i32 = 0

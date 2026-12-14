@@ -30,7 +30,7 @@ struct Tally {
   words: usize,
 }
 
-fn count(arena: *mem.Arena, text: []const u8) Tally {
+fn count(arena: *mem.Arena, text: str) Tally {
   tally := Tally{}
   for line in strings.split(arena, text, "\n") {
     if line.len == 0 { continue }
@@ -49,10 +49,10 @@ fn main() i32 {
   program := process.start()
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  text: []const u8 = "one two\nthree\n"
+  text: str = "one two\nthree\n"
   if program.args.len > 1 {
     path := program.args[1]
-    text = fs.read_all(arena, path, mem.MiB) catch err {
+    text = fs.read_text(arena, path) catch err {
       console.eprintln("count: {}: {}", path, err)
       return 1
     }
@@ -66,24 +66,33 @@ fn main() i32 {
 ## Shape
 
 - A directory is a module. Its `.dyn` files share one namespace; `main.dyn`
-  holds `fn main()` or `fn main() i32`. Imports are `use "std/console"` and
-  every imported name is qualified: `console.println`, `io.IoErr`.
+  holds `fn main()`, `fn main() i32`, or a fallible entry (`!E`, `!`, `i32!E`).
+  Imports are `use "std/console"` and every imported name is qualified: `console.println`, `io.IoErr`.
 - One statement per line, no semicolons. `x := value` declares, `x: T`
   declares a zero (or field-default) value. No shadowing: pick a new name.
-- Struct literals name their type: `Tally{ lines: 1 }`. An enum variant may
+- Struct literals name their type (`Tally{ lines: 1 }`), or use `.{ lines: 1 }`
+  where the struct type is already known. An enum variant may
   hold a value: `enum Shape { Dot, Circle(f64) }`. Write `Shape.Circle(1.5)`,
   or `.Circle(1.5)` where the enum type is already known. Conversions that
   can lose information need `#cast(T, value)`.
-- Text is `[]const u8`: bytes and a length. `[N]T` is an array (`x: [_]T = [...]`
-  infers `N` from the literal), `[]T` a slice (`xs.len`), `*T` a pointer
-  (`p.*` reads it; fields auto-deref). Raw strings use backticks.
+- `str` is the distinct immutable text type (supports `==`/`!=` and `case`),
+  `[]const u8` is a byte slice, and `cstr` is a NUL-terminated C string pointer.
+  String literals default to `str` and adapt to `cstr` or `[]const u8` when expected;
+  convert explicitly with `#cast([]const u8, s)` and `#cast(str, bytes)`.
+  `[N]T` is an array (`x: [_]T = [...]` infers `N`), `[]T` a slice (`xs.len`),
+  `*T` a pointer (`p.*` reads it; fields auto-deref). Raw strings use backticks.
+- Vector primitives (`f32x2`, `f32x3`, `f32x4`, `f64x3`, `i32x2`, `i32x3`,
+  `u32x2`, `u32x3`, `u8x4`, plus 128/256-bit SIMD lanes) support elementwise
+  arithmetic, scalar broadcast (`v * s`), `.x/.y/.z/.w` lanes, and swizzles (`v.xyz`).
 - `for` is the only loop: `for cond`, `for {}`, `for i in 0..n`,
   `for value in values`, `for *value in values`, `for value, i in values`,
   and `for line in bytes.lines(text)` over an iterator (a struct with an `item` field and a
   `next...(*S) bool` function in its module).
   A label names a loop for `break` and `continue`: `outer: for { break outer }`.
-- `case` arms are `pattern => { ... }` or a single statement `pattern => stmt`.
-  Enum cases list every variant or have `_`; integer and text cases always have
+- `if cond { a } else { b }` and `case x { ... }` also work as expressions
+  (multi-statement branches yield a value with `break value`).
+- `case` arms are `pattern => { ... }` or a single statement/expression `pattern => value`.
+  Enum cases list every variant or have `_`; integer and `str` cases always have
   `_`. Unit variants compare directly with `==` / `!=` (`if err == .NotFound`),
   and `if`/`for` conditions can bind a payload (`if tok == .Name(n) && ...`).
 - Generics use `<T>`: `fn max<T>(a: T, b: T) T` infers `T` from arguments;
@@ -137,13 +146,14 @@ overflow: check `fmt.overflowed(&buffer)` once, or let `finish` fail.
 - `mem.push<T>(arena)`, `mem.push_value(arena, value)`,
   `mem.push_array<T>(arena, n)` (zeroed), `mem.push_bytes(arena, n)` (uninitialized);
   use `mem.try_push*` for fallible allocation (`T!mem.AllocErr`).
-- Temporary work: `mark := mem.arena_mark(arena)`,
-  `defer mem.arena_rewind(arena, mark)`. Per loop or request:
-  `mem.arena_reset(arena)`. `dyn vet` warns on stale arena views across straight-line
-  code, branches, and loops.
+- Temporary work: `tmp := mem.temp_begin(arena)`, `defer mem.temp_end(tmp)`
+  (or `mark := mem.arena_mark(arena)`, `defer mem.arena_rewind(arena, mark)`).
+  Per loop or request: `mem.arena_reset(arena)`. `dyn vet` warns on stale arena views.
 - `mem.push*` panics on out-of-memory; `mem.try_push*` returns an error. Functions
   that allocate take the arena first: `fs.read_all(arena, path, maximum)`.
-- Growing lists: `heap/container/array`; bytes/strings: `strings.Builder` (`heap/strings`).
+- Growing lists, maps and sets: `heap/container/array`, `heap/container/map`
+  (`make` for arena-backed, `make_heap` + `destroy` for standalone heap-backed),
+  `heap/container/set`, and `strings.Builder` (`heap/strings`).
 
 ## Where things are
 

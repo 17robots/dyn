@@ -67,18 +67,15 @@ fn main() {
  path:[4300]u8
  slice.fill(path[..],'a')
  removed := false
- fs.remove(path[..]) catch { removed = true }
+ fs.remove(#cast(str, path[..])) catch { removed = true }
  check(removed)
  for byte in path { check(byte=='a') }
 }
 '''
 SQLITE = r'''use sqlite "vendor/sqlite"
 fn main() {
- backing:[11]u8
- for *byte in backing { byte.*=165 }
- database:=sqlite.open(":memory:",backing[1..10]) catch { #panic("SQLite exact CString buffer") }
- if database==nil { #panic("SQLite exact CString buffer") }
- if backing[0]!=165 || backing[10]!=165 { #panic("SQLite CString canaries") }
+ database:=sqlite.open(":memory:") catch { #panic("SQLite open") }
+ if database==nil { #panic("SQLite open") }
  sqlite.close(database)
 }
 '''

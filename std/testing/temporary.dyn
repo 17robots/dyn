@@ -4,10 +4,10 @@ use io "core/io"
 use mem "heap/mem"
 use atomic "core/sync/atomic"
 use "core/slice"
-pub struct TemporaryDirectory { path: []const u8, active: bool }
+pub struct TemporaryDirectory { path: str, active: bool }
 // Reserves a private temporary directory. Its path is in arena. A prefix
 // holding NUL, '/' or '\' fails with InvalidInput.
-pub fn temporary_directory(arena: *mem.Arena, prefix: []const u8) TemporaryDirectory!io.IoErr {
+pub fn temporary_directory(arena: *mem.Arena, prefix: str) TemporaryDirectory!io.IoErr {
   for byte in prefix {
     if byte == 0 || byte == '/' || byte == '\\' { fail .InvalidInput }
   }
@@ -41,7 +41,7 @@ pub fn remove_temporary_in(arena: *mem.Arena, directory: *TemporaryDirectory) !i
 // Generates a process-local unique candidate name; it does not reserve a file.
 // Use fs.create_exclusive to claim it, or a caller-selected private directory.
 temporary_path_sequence: atomic.AtomicU64
-pub fn temporary_path(arena: *mem.Arena, prefix: []const u8, suffix: []const u8) []u8 {
+pub fn temporary_path(arena: *mem.Arena, prefix: str, suffix: str) str {
   root := temporary_root(arena)
   for root.len > 1 && (root[root.len - 1] == '/' || root[root.len - 1] == '\\') {
     root = root[..root.len - 1]
@@ -54,5 +54,5 @@ pub fn temporary_path(arena: *mem.Arena, prefix: []const u8, suffix: []const u8)
   }
   output := mem.push_bytes(arena, state.length)
   _ = slice.copy(output, fmt.bytes(&state))
-  return output
+  return #cast(str, output)
 }

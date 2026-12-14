@@ -7,7 +7,6 @@
 //
 // Run: dyn run examples/08-site -- examples/08-site/pages build/site
 
-use "core/bytes"
 use "heap/container/array"
 use "std/fs"
 use "core/html"
@@ -22,15 +21,15 @@ use "heap/strings"
 const MaxPageBytes: usize = 1 << 20
 
 struct Page {
-  name: []const u8,    // "intro" for intro.txt
-  title: []const u8,
+  name: str,    // "intro" for intro.txt
+  title: str,
 }
 
 // The names of SOURCE/*.txt, in arena.
-fn list_pages(arena: *mem.Arena, source: []const u8) [][]const u8!io.IoErr {
-  names := array.make_in<[]const u8>(arena)
+fn list_pages(arena: *mem.Arena, source: str) []str!io.IoErr {
+  names := array.make_in<str>(arena)
   for entry in try fs.list(arena, source) {
-    if bytes.equal(path.extension(entry.name), ".txt") {
+    if path.extension(entry.name) == ".txt" {
       array.push(&names, entry.name)
     }
   }
@@ -38,7 +37,7 @@ fn list_pages(arena: *mem.Arena, source: []const u8) [][]const u8!io.IoErr {
 }
 
 fn earlier_title(a: Page, b: Page) bool {
-  return bytes.compare(a.title, b.title) < 0
+  return strings.compare(a.title, b.title) < 0
 }
 
 // Builds one page. Everything this needs only while it runs goes in
@@ -46,12 +45,12 @@ fn earlier_title(a: Page, b: Page) bool {
 // deferred rewind give all of it back when the function returns, so a site
 // of a thousand pages needs no more scratch than its largest page. What
 // must outlive the call, the page's name and title, goes in keep.
-fn build_page(keep: *mem.Arena, scratch: *mem.Arena, source: []const u8, output: []const u8, file_name: []const u8) Page!io.IoErr {
+fn build_page(keep: *mem.Arena, scratch: *mem.Arena, source: str, output: str, file_name: str) Page!io.IoErr {
   mark := mem.arena_mark(scratch)
   defer mem.arena_rewind(scratch, mark)
 
   input := path.join(scratch, source, file_name)
-  read := try fs.read_all(scratch, input, MaxPageBytes)
+  read := #cast(str, try fs.read_all(scratch, input, MaxPageBytes))
   // Escaping turns one byte into at most six ("&quot;"), plus room for tags.
   // Sized for the worst case of escaping, so the writer cannot run out.
   writer := html.writer(mem.push_bytes(scratch, 6 * read.len + 1024))
@@ -65,7 +64,7 @@ fn build_page(keep: *mem.Arena, scratch: *mem.Arena, source: []const u8, output:
   return Page{ name: strings.clone(keep, stem), title: strings.clone(keep, page_title(read)) }
 }
 
-fn build_index(scratch: *mem.Arena, output: []const u8, pages: []const Page) !io.IoErr {
+fn build_index(scratch: *mem.Arena, output: str, pages: []const Page) !io.IoErr {
   mark := mem.arena_mark(scratch)
   defer mem.arena_rewind(scratch, mark)
   size: usize = 1024
@@ -90,7 +89,7 @@ fn build_index(scratch: *mem.Arena, output: []const u8, pages: []const Page) !io
 }
 
 // Names the path that failed and why; the exit code.
-fn report(where: []const u8, err: io.IoErr) i32 {
+fn report(where: str, err: io.IoErr) i32 {
   console.eprintln("site: {}: {}", where, err)
   return 1
 }

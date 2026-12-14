@@ -4,17 +4,17 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.73
+## Release 0.1.0-preview.74
 
-- **`dyn fix` finishes the preview 71 port:** it now ports dam's preview 70 code with no hand edits, where preview 72 left 28 errors and 96 builders that panicked at their first push.
-- **`dyn check` checks test files:** it type-checks a module's `*_test.dyn` files, as `dyn vet`, `fix` and `test` already did, so a test that no longer compiles fails `check` too.
-- **Same-named types say where they come from:** a mismatch between two types that print alike names each one's module: "expected *Thread from std/thread, found *Thread from std/thread/posix".
+- **First-class `str` type and stdlib migration:** `str` is now a distinct built-in type (`TypeKind.String`) instead of an alias for `[]const u8`.
+- **Language ergonomics:** - Built-in `cstr` type for NUL-terminated C interop strings across `heap/c` and `vendor/*` bindings.
+- **Runtime and stdlib performance:** - `heap/mem`: sharded lock-free-fast-path block cache and `mapping_discard_range` (`MADV_DONTNEED` on Linux / `MADV_FREE` on macOS) when rewinding large arenas, eliminating mmap/munmap churn and RSS bloat on steady-state servers.
 
 ## Language lexicon
 
 - **Keywords (31):** `align`, `break`, `case`, `catch`, `const`, `continue`, `defer`, `distinct`, `else`, `enum`, `errdefer`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `if`, `in`, `nil`, `nocopy`, `packed`, `pub`, `return`, `struct`, `thread_local`, `true`, `try`, `type`, `union`, `use`
-- **Scalar & special types (19):** `any`, `bool`, `f16`, `f32`, `f64`, `i128`, `i16`, `i32`, `i64`, `i8`, `isize`, `rawptr`, `str`, `u128`, `u16`, `u32`, `u64`, `u8`, `usize`
-- **SIMD vector types (14):** `f32x4`, `f32x8`, `f64x2`, `f64x4`, `i16x8`, `i32x4`, `i32x8`, `i64x2`, `i8x16`, `u16x8`, `u32x4`, `u32x8`, `u64x2`, `u8x16`
+- **Scalar & special types (20):** `any`, `bool`, `cstr`, `f16`, `f32`, `f64`, `i128`, `i16`, `i32`, `i64`, `i8`, `isize`, `rawptr`, `str`, `u128`, `u16`, `u32`, `u64`, `u8`, `usize`
+- **SIMD vector types (22):** `f32x2`, `f32x3`, `f32x4`, `f32x8`, `f64x2`, `f64x3`, `f64x4`, `i16x8`, `i32x2`, `i32x3`, `i32x4`, `i32x8`, `i64x2`, `i8x16`, `u16x8`, `u32x2`, `u32x3`, `u32x4`, `u32x8`, `u64x2`, `u8x16`, `u8x4`
 - **Builtins (28):** `#alignof`, `#asm`, `#assert`, `#bitcast`, `#cast`, `#ceil`, `#floor`, `#fma`, `#init`, `#link`, `#load`, `#max`, `#min`, `#offsetof`, `#panic`, `#reverse`, `#round`, `#sizeof`, `#slice`, `#sqrt`, `#take`, `#target`, `#trunc`, `#typeof`, `#variants`, `#volatile_load`, `#volatile_store`, `#wrapping`
 
 See the [language reference](../guide/language.md) for exact rules.
@@ -54,7 +54,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **173 modules** (3,739 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **173 modules** (3,816 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |

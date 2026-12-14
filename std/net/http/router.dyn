@@ -1,8 +1,8 @@
 // Route tables: method and path patterns with :name segments, typed handlers.
 
 // A GET route also answers HEAD; the response then sends its head only.
-fn method_matches(route: []const u8, method: []const u8) bool {
-  return bytes.equal(route, method) || (bytes.equal(route, "GET") && bytes.equal(method, "HEAD"))
+fn method_matches(route: str, method: str) bool {
+  return route == method || (route == "GET" && method == "HEAD")
 }
 
 // A route table is data: a module-level array of routes, checked once by
@@ -16,28 +16,28 @@ fn method_matches(route: []const u8, method: []const u8) bool {
 // them. A path that matches with another method gets 405 with an Allow
 // header; no match runs fallback, or 404 when fallback is nil.
 pub struct Route<T> {
-  method: []const u8,
-  pattern: []const u8,
+  method: str,
+  pattern: str,
   handler: fn(*Response, *const Request, *T) !io.IoErr,
 }
 
-pub fn get<T>(pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
+pub fn get<T>(pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
   return Route<T>{ method: "GET", pattern: pattern, handler: handler }
 }
-pub fn post<T>(pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
+pub fn post<T>(pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
   return Route<T>{ method: "POST", pattern: pattern, handler: handler }
 }
-pub fn put<T>(pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
+pub fn put<T>(pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
   return Route<T>{ method: "PUT", pattern: pattern, handler: handler }
 }
-pub fn patch<T>(pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
+pub fn patch<T>(pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
   return Route<T>{ method: "PATCH", pattern: pattern, handler: handler }
 }
-pub fn delete<T>(pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
+pub fn delete<T>(pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
   return Route<T>{ method: "DELETE", pattern: pattern, handler: handler }
 }
 // A route for any other method.
-pub fn route<T>(method: []const u8, pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
+pub fn route<T>(method: str, pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
   return Route<T>{ method: method, pattern: pattern, handler: handler }
 }
 
@@ -56,7 +56,7 @@ pub struct Router<T> {
   failed_route: usize,
 }
 
-fn valid_route_pattern(pattern: []const u8) bool {
+fn valid_route_pattern(pattern: str) bool {
   return pattern.len > 0 && pattern[0] == '/' && pattern_params(pattern) <= MaxParams
 }
 
@@ -69,7 +69,7 @@ fn fill_params(request: *const Request, captures: []const Header, count: usize) 
   return matched
 }
 
-fn respond_method_not_allowed(response: *Response, allow: []const u8) !io.IoErr {
+fn respond_method_not_allowed(response: *Response, allow: str) !io.IoErr {
   headers: [1]Header = [Header{ name: "Allow", value: allow }]
   try respond(response, "method not allowed\n", ResponseOptions{ status: StatusMethodNotAllowed,
     content_type: "text/plain; charset=utf-8", headers: headers[..] })
@@ -115,10 +115,10 @@ pub fn dispatch<T>(table: *Router<T>, response: *Response, request: *const Reque
       return
     }
     if allow.length > 0 { fmt.write(&allow, ", ") }
-    fmt.write(&allow, candidate.method)
+    fmt.write_str(&allow, candidate.method)
   }
   if allow.length > 0 && !fmt.overflowed(&allow) {
-    try respond_method_not_allowed(response, fmt.bytes(&allow))
+    try respond_method_not_allowed(response, fmt.text(&allow))
     return
   }
   if table.fallback != nil {
@@ -128,7 +128,7 @@ pub fn dispatch<T>(table: *Router<T>, response: *Response, request: *const Reque
   try respond_not_found(response)
 }
 
-fn pattern_params(pattern: []const u8) usize {
+fn pattern_params(pattern: str) usize {
   count: usize = 0
   for i in 0..pattern.len {
     if pattern[i] == ':' && i > 0 && pattern[i - 1] == '/' {
@@ -139,7 +139,7 @@ fn pattern_params(pattern: []const u8) usize {
 }
 
 // The number of :name captures written to captures, or -1 for no match.
-fn match_captures(pattern: []const u8, path: []const u8, captures: []Header) isize {
+fn match_captures(pattern: str, path: str, captures: []Header) isize {
   count: usize = 0
   p: usize = 0
   q: usize = 0
@@ -155,8 +155,8 @@ fn match_captures(pattern: []const u8, path: []const u8, captures: []Header) isi
       q += 1
       continue
     }
-    name_end := p + (bytes.find_byte(pattern[p..], '/') catch pattern.len - p)
-    value_end := q + (bytes.find_byte(path[q..], '/') catch path.len - q)
+    name_end := p + (bytes.find_byte(#cast([]const u8, pattern[p..]), '/') catch pattern.len - p)
+    value_end := q + (bytes.find_byte(#cast([]const u8, path[q..]), '/') catch path.len - q)
     if value_end == q || count >= captures.len { return -1 }
     captures[count] = Header{ name: pattern[p + 1..name_end], value: path[q..value_end] }
     count += 1
@@ -169,15 +169,9 @@ fn match_captures(pattern: []const u8, path: []const u8, captures: []Header) isi
 
 // Path parameter captured by a route pattern, still percent-encoded.
 // NotFound when the pattern has no such parameter.
-pub fn param(request: *const Request, name: []const u8) []const u8!io.IoErr {
-  return try present(find_param(request, name))
-}
-
-fn find_param(request: *const Request, name: []const u8) HttpHeader {
+pub fn param(request: *const Request, name: str) str!io.IoErr {
   for i in 0..request.param_count {
-    if bytes.equal(request.params[i].name, name) {
-      return HttpHeader{ name: request.params[i].name, value: request.params[i].value, found: true }
-    }
+    if request.params[i].name == name { return request.params[i].value }
   }
-  return HttpHeader{}
+  fail .NotFound
 }

@@ -13,7 +13,7 @@ pub enum Framing { None, Length, Chunked, Close }
 // unavailable position for semantic URL/upgrade validation without a source cursor.
 pub struct HttpHead { framing: Framing, code: u16, header_length: usize, content_length: usize, keep_alive: bool, chunked: bool }
 struct HttpHeader { name: []const u8, value: []const u8, found: bool }
-pub struct Url { scheme: []const u8, host: []const u8, port: u16, target: []const u8, secure: bool }
+pub struct Url { scheme: str, host: str, port: u16, target: str, secure: bool }
 
 // A head as parsed, before anyone is told: failed with the offset where the
 // input went wrong. Framing paths use it with no status.
@@ -83,11 +83,11 @@ pub const StatusInternalServerError: u16 = 500
 
 pub struct Request {
   raw: []const u8,
-  method: []const u8,
-  target: []const u8,
+  method: str,
+  target: str,
   // target before '?', and after it (empty when absent). Both borrow raw.
-  path: []const u8,
-  query: []const u8,
+  path: str,
+  query: str,
   body: []const u8,
   header_length: usize,
   keep_alive: bool,
@@ -117,10 +117,10 @@ pub nocopy struct Response {
   head_only: bool,
   // Preformatted IMF-fixdate for the Date header, kept current by the server
   // loop. Empty: response_begin reads the clock itself.
-  date: []const u8,
+  date: str,
   // Set by servers that also speak HTTP/3: an Alt-Svc value (RFC 7838) sent
   // with every response, such as h3=":443"; ma=86400. Empty sends none.
-  alt_svc: []const u8,
+  alt_svc: str,
   // The status sent, once the head is written; 0 before.
   status: u16,
   // Set by a server that closes the connection after this response: the
@@ -131,12 +131,12 @@ pub nocopy struct Response {
   staging: []u8,
 }
 
-pub struct Header { name: []const u8, value: []const u8 }
+pub struct Header { name: str, value: str }
 
 pub struct ResponseOptions {
   status: u16,
-  reason: []const u8,
-  content_type: []const u8,
+  reason: str,
+  content_type: str,
   close_connection: bool,
   // Leaves out the Date header that every response otherwise carries.
   omit_date: bool,
@@ -218,10 +218,10 @@ fn request_parts(input: []const u8, head: HttpHead) Request {
   }
   return Request{
     raw: input[..total],
-    method: input[..first_space],
-    target: target,
-    path: target[..question],
-    query: query,
+    method: #cast(str, input[..first_space]),
+    target: #cast(str, target),
+    path: #cast(str, target[..question]),
+    query: #cast(str, query),
     body: input[head.header_length..total],
     header_length: head.header_length,
     keep_alive: head.keep_alive,
@@ -374,7 +374,7 @@ pub fn receive(state: *Server) Received!io.IoErr {
         request.context = state.context
         if request.method.len == 0 { fail receive_failed(state, .InvalidInput) }
         state.consumed = head.header_length + scanned.consumed
-        return Received{ request: request, response: Response{ output: state.output, head_only: bytes.equal(request.method, "HEAD") } }
+        return Received{ request: request, response: Response{ output: state.output, head_only: request.method == "HEAD" } }
       }
       if scanned.scan != .More { fail receive_failed(state, .InvalidInput) }
     } else if head_checked {
@@ -387,7 +387,7 @@ pub fn receive(state: *Server) Received!io.IoErr {
         request.context = state.context
         if request.method.len == 0 { fail receive_failed(state, .InvalidInput) }
         state.consumed = total
-        return Received{ request: request, response: Response{ output: state.output, head_only: bytes.equal(request.method, "HEAD") } }
+        return Received{ request: request, response: Response{ output: state.output, head_only: request.method == "HEAD" } }
       }
     }
     // End is a transport state until all buffered requests have been consumed.
@@ -406,7 +406,7 @@ pub fn receive(state: *Server) Received!io.IoErr {
 }
 
 // Reason phrase for status, or "Status" for codes without a registered one.
-pub fn status_reason(status: u16) []const u8 {
+pub fn status_reason(status: u16) str {
   case status {
     100 => { return "Continue" }
     101 => { return "Switching Protocols" }
@@ -492,7 +492,7 @@ fn header_valid(item: Header) bool {
   }
   return true
 }
-fn text_valid(value: []const u8) bool {
+fn text_valid(value: str) bool {
   for byte in value {
     if byte == '\r' || byte == '\n' || byte == 0 { return false }
   }
@@ -510,16 +510,19 @@ fn head_emit(writer: *HeadWriter, piece: []const u8) !io.IoErr {
     fmt.write(&writer.staging, piece)
   }
 }
-fn head_write(writer: *HeadWriter, options: ResponseOptions, status: u16, reason: []const u8, content_type: []const u8, body_length: usize, chunked: bool, date: []const u8) !io.IoErr {
+fn head_emit_str(writer: *HeadWriter, piece: str) !io.IoErr {
+  try head_emit(writer, #cast([]const u8, piece))
+}
+fn head_write(writer: *HeadWriter, options: ResponseOptions, status: u16, reason: str, content_type: str, body_length: usize, chunked: bool, date: str) !io.IoErr {
   number_storage: [20]u8
   try head_emit(writer, "HTTP/1.1 ")
   try head_emit(writer, decimal(number_storage[..], status))
   try head_emit(writer, " ")
-  try head_emit(writer, reason)
+  try head_emit_str(writer, reason)
   if status_has_body(status) {
     if content_type.len > 0 {
       try head_emit(writer, "\r\nContent-Type: ")
-      try head_emit(writer, content_type)
+      try head_emit_str(writer, content_type)
     }
     if chunked {
       try head_emit(writer, "\r\nTransfer-Encoding: chunked")
@@ -530,23 +533,23 @@ fn head_write(writer: *HeadWriter, options: ResponseOptions, status: u16, reason
   }
   if date.len > 0 {
     try head_emit(writer, "\r\nDate: ")
-    try head_emit(writer, date)
+    try head_emit_str(writer, date)
   }
   if writer.response.alt_svc.len > 0 {
     try head_emit(writer, "\r\nAlt-Svc: ")
-    try head_emit(writer, writer.response.alt_svc)
+    try head_emit_str(writer, writer.response.alt_svc)
   }
   for item in options.headers {
     try head_emit(writer, "\r\n")
-    try head_emit(writer, item.name)
+    try head_emit_str(writer, item.name)
     try head_emit(writer, ": ")
-    try head_emit(writer, item.value)
+    try head_emit_str(writer, item.value)
   }
   for item in options.cookies {
     // Checked in response_begin, so formatting succeeds here.
     storage: [CookieLength]u8
     try head_emit(writer, "\r\nSet-Cookie: ")
-    try head_emit(writer, set_cookie(storage[..], item) catch storage[..0])
+    try head_emit_str(writer, set_cookie(storage[..], item) catch "")
   }
   if options.close_connection || writer.response.closing {
     try head_emit(writer, "\r\nConnection: close\r\n\r\n")
@@ -591,7 +594,7 @@ fn response_begin(response: *Response, options: ResponseOptions, body_length: us
   date_storage: [DateLength]u8
   date := response.date
   if options.omit_date {
-    date = date_storage[..0]
+    date = ""
   } else if date.len == 0 {
     date = format_date(date_storage[..], clock.realtime_now().seconds)
   }
@@ -611,8 +614,8 @@ fn response_begin(response: *Response, options: ResponseOptions, body_length: us
   try response_send(response, options, code, reason, content_type, body_length, chunked, date, payload, buffered, staging[..])
 }
 
-fn response_send(response: *Response, options: ResponseOptions, code: u16, reason: []const u8,
-  content_type: []const u8, body_length: usize, chunked: bool, date: []const u8, payload: []const u8, buffered: bool,
+fn response_send(response: *Response, options: ResponseOptions, code: u16, reason: str,
+  content_type: str, body_length: usize, chunked: bool, date: str, payload: []const u8, buffered: bool,
   staging: []u8) !io.IoErr {
   // One pass: the head goes straight into staging, and overflow says when it
   // did not fit (then it is written out directly, or refused when buffered).
@@ -662,8 +665,8 @@ fn response_send(response: *Response, options: ResponseOptions, code: u16, reaso
 // The value of the first request header named name (ASCII case-insensitive),
 // borrowing request.raw; NotFound when there is none. Each call scans the
 // head. Read an optional header with catch "".
-pub fn request_header(request: *const Request, name: []const u8) []const u8!io.IoErr {
-  return try present(find_header(request, name))
+pub fn request_header(request: *const Request, name: str) str!io.IoErr {
+  return #cast(str, try present(find_header(request, #cast([]const u8, name))))
 }
 
 // The head was validated when the request was framed: no second parse.
@@ -741,6 +744,11 @@ pub fn respond_buffered(response: *Response, length: usize, options: ResponseOpt
 pub fn respond(response: *Response, body: []const u8, options: ResponseOptions) !io.IoErr {
   try response_begin(response, options, body.len, false, body, false)
   response.finished = true
+}
+
+// Writes the whole response with a text (str) body.
+pub fn respond_str(response: *Response, body: str, options: ResponseOptions) !io.IoErr {
+  try respond(response, #cast([]const u8, body), options)
 }
 
 // Writes the head of a chunked response; write the body through body_writer
@@ -848,7 +856,7 @@ pub fn serve_stream(input: io.Reader, output: io.Writer, storage: []u8, handler:
 fn reply_rejected(output: io.Writer, err: io.IoErr) {
   rejected := Response{ output: output }
   options := ResponseOptions{ status: StatusBadRequest, content_type: "text/plain; charset=utf-8", close_connection: true }
-  body := "bad request\n"
+  body: []const u8 = "bad request\n"
   case err {
     .InvalidInput => {}
     .Capacity => {

@@ -66,7 +66,7 @@ fn main() {
   if !invalid(buffered_err(&r, 1, http.ResponseOptions{ content_type: "bad\r\n" })) { #panic("header injection") }
   huge: [9000]u8
   for i in 0..huge.len { huge[i] = 'a' }
-  if !capacity(buffered_err(&r, 1, http.ResponseOptions{ reason: huge[..] })) { #panic("head capacity") }
+  if !capacity(buffered_err(&r, 1, http.ResponseOptions{ reason: #cast(str, huge[..]) })) { #panic("head capacity") }
   if sink.commits != 0 || r.started { #panic("published invalid head") }
   http.respond_buffered(&r, 1, http.ResponseOptions{}) catch { #panic("commit") }
   if !r.finished || sink.commits != 1 || sink.writes != 0 { #panic("commit") }

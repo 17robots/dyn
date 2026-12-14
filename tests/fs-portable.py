@@ -50,24 +50,24 @@ fn require(ok: bool, what: []const u8) {
     #panic(what)
   }
 }
-fn stop(what: []const u8, err: io.IoErr) {
+fn stop(what: str, err: io.IoErr) {
   console.println("FAIL {} {}", what, kind(err))
   #panic(what)
 }
-fn info_of(path: []const u8) fs.Metadata {
+fn info_of(path: str) fs.Metadata {
   return fs.metadata(path) catch err {
     stop(path, err)
     return fs.Metadata{}
   }
 }
-fn exists(path: []const u8) bool {
+fn exists(path: str) bool {
   _ = fs.link_metadata(path) catch { return false }
   return true
 }
-fn put(path: []const u8, text: []const u8) {
+fn put(path: str, text: []const u8) {
   fs.write_all(path, text) catch err { stop(path, err) }
 }
-fn same_text(arena: *mem.Arena, path: []const u8, expected: []const u8) bool {
+fn same_text(arena: *mem.Arena, path: str, expected: []const u8) bool {
   got := fs.read_all(arena, path, 1048576) catch { return false }
   if got.len != expected.len { return false }
   for i in 0..got.len {
@@ -83,7 +83,7 @@ fn position(file: *fs.File) usize {
 }
 
 // Each reports its failure's kind and whether it opened a file anyway.
-fn private_again(path: []const u8) bool {
+fn private_again(path: str) bool {
   file := fs.create_private(path) catch err {
     console.println("private_again {}", kind(err))
     return false
@@ -91,7 +91,7 @@ fn private_again(path: []const u8) bool {
   fs.close(&file)
   return true
 }
-fn opened_no_follow(path: []const u8) bool {
+fn opened_no_follow(path: str) bool {
   file := fs.open_no_follow(path) catch err {
     console.println("open_no_follow link {}", kind(err))
     return false
@@ -99,7 +99,7 @@ fn opened_no_follow(path: []const u8) bool {
   fs.close(&file)
   return true
 }
-fn cloned_again(source: *fs.File, path: []const u8, scratch: []u8) bool {
+fn cloned_again(source: *fs.File, path: str, scratch: []u8) bool {
   file := fs.clone_file(source, path, scratch) catch err {
     console.println("clone_again {}", kind(err))
     return false

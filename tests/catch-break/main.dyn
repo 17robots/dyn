@@ -29,7 +29,7 @@ fn either(key: i32) i32!(LookupErr | OtherErr) {
   return key
 }
 
-fn sum(texts: []const []const u8) i32 {
+fn sum(texts: []const str) i32 {
   total: i32 = 0
   for text in texts {
     n := parse.value<i32>(text) catch err {
@@ -41,7 +41,7 @@ fn sum(texts: []const []const u8) i32 {
   return total
 }
 
-fn nested(text: []const u8) i32 {
+fn nested(text: str) i32 {
   outer := parse.value<i32>(text) catch {
     inner := parse.value<i32>("7") catch {
       break -1
@@ -51,7 +51,7 @@ fn nested(text: []const u8) i32 {
   return outer
 }
 
-fn with_defer(text: []const u8) i32 {
+fn with_defer(text: str) i32 {
   n := parse.value<i32>(text) catch {
     defer bump()
     if counter > 100 { break 2 }
@@ -60,7 +60,7 @@ fn with_defer(text: []const u8) i32 {
   return n
 }
 
-fn in_inner_loop(text: []const u8) i32 {
+fn in_inner_loop(text: str) i32 {
   n := parse.value<i32>(text) catch {
     for i: i32 in 0..10 {
       if i == 3 { break i * 10 }
@@ -70,7 +70,7 @@ fn in_inner_loop(text: []const u8) i32 {
   return n
 }
 
-fn labeled(texts: []const []const u8) i32 {
+fn labeled(texts: []const str) i32 {
   seen: i32 = 0
   outer: for text in texts {
     n := parse.value<i32>(text) catch {
@@ -82,7 +82,7 @@ fn labeled(texts: []const []const u8) i32 {
   return seen
 }
 
-fn name_value(text: []const u8) i32 {
+fn name_value(text: str) i32 {
   fallback: i32 = 42
   n := parse.value<i32>(text) catch {
     break fallback
@@ -100,7 +100,7 @@ fn union_error(key: i32) i32 {
   return v
 }
 
-fn constant_branch(text: []const u8) i32 {
+fn constant_branch(text: str) i32 {
   n := parse.value<i32>(text) catch {
     if true { break 7 }
     break 3
@@ -109,12 +109,12 @@ fn constant_branch(text: []const u8) i32 {
 }
 
 fn main() {
-  texts: [4][]const u8 = ["1", "x", "20", "300"]
+  texts: [4]str = ["1", "x", "20", "300"]
   console.println("sum {}", sum(texts[..]))
   console.println("nested {} {}", nested("5"), nested("bad"))
   console.println("defer {} {} counter {}", with_defer("8"), with_defer("bad"), counter)
   console.println("loop {} {}", in_inner_loop("4"), in_inner_loop("bad"))
-  words: [4][]const u8 = ["1", "no", "2", "long!"]
+  words: [4]str = ["1", "no", "2", "long!"]
   console.println("labeled {}", labeled(words[..]))
   console.println("name {} {}", name_value("3"), name_value("bad"))
   console.println("union {} {} {}", union_error(5), union_error(1), union_error(2))

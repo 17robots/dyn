@@ -1,7 +1,7 @@
-// A struct literal names its type: Point{...}, never .{...}.
+// An inferred struct literal `.{...}` needs an expected struct type.
 struct Point { x: i32, y: i32 }
 
 fn main() {
-  p: Point = .{ x: 1, y: 2 } // error: write Type{...}, not .{...}
+  p := .{ x: 1, y: 2 } // error: inferred struct literal requires expected struct type
   _ = p
 }

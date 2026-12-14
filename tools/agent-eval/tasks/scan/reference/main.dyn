@@ -1,4 +1,3 @@
-use "core/bytes"
 use "heap/encoding/json"
 use "std/fs"
 use "std/console"
@@ -6,15 +5,16 @@ use "heap/mem"
 use "core/parse"
 use "heap/path"
 use "std/process"
+use "heap/strings"
 
 // Reads the whole-number "port" of the JSON file at path into value. On
 // failure prints one line that says why and returns false.
-fn port(arena: *mem.Arena, name: []const u8, file: []const u8, value: *i64) bool {
+fn port(arena: *mem.Arena, name: str, file: str, value: *i64) bool {
   text := fs.read_all(arena, file, mem.MiB) catch err {
     console.eprintln("scan: {}: {}", name, err)
     return false
   }
-  root := json.parse(arena, text) catch err {
+  root := json.parse_bytes(arena, text) catch err {
     console.eprintln("scan: {}: invalid JSON at byte {}", name, parse.offset(err))
     return false
   }
@@ -44,7 +44,7 @@ fn main() i32 {
   good: usize = 0
   bad: usize = 0
   for entry in entries {
-    if !bytes.ends_with(entry.name, ".json") { continue }
+    if !strings.ends_with(entry.name, ".json") { continue }
     mark := mem.arena_mark(arena)
     value: i64 = 0
     if !port(arena, entry.name, path.join(arena, directory, entry.name), &value) {

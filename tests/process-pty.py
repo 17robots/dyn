@@ -48,7 +48,7 @@ fn main() i32 {
   value := process.environment_or(arena, "PTY_VALUE", "unset")
   marker := fs.read_all(arena, "marker", 64) catch { #panic("marker") }
   buffer: [256]u8
-  if arguments.len > 1 && bytes.equal(arguments[1], "hang") {
+  if arguments.len > 1 && arguments[1] == "hang" {
     console.println("hanging")
     for {
       _ = line(buffer[..])
@@ -210,10 +210,10 @@ fn explain(what: []const u8, err: io.IoErr) {
 }
 
 // /bin/sh on a terminal, as Linux and macOS run it, read through std/event.
-fn shell(arena: *mem.Arena, directory: []const u8) {
-  script: []const u8 = "exec 3</dev/tty && printf ctty:; printf ready:%s:%s: \"$PTY_VALUE\" \"$(cat marker)\"; stty size; read a; stty size; read x; echo got:$x; exit 7"
-  arguments: [3][]const u8 = ["sh", "-c", script]
-  environment: [2][]const u8 = ["PATH=/usr/bin:/bin", "PTY_VALUE=shell"]
+fn shell(arena: *mem.Arena, directory: str) {
+  script: str = "exec 3</dev/tty && printf ctty:; printf ready:%s:%s: \"$PTY_VALUE\" \"$(cat marker)\"; stty size; read a; stty size; read x; echo got:$x; exit 7"
+  arguments: [3]str = ["sh", "-c", script]
+  environment: [2]str = ["PATH=/usr/bin:/bin", "PTY_VALUE=shell"]
   options := pty.Options{ environment: environment[..], directory: directory, size: pty.Size{ columns: 80, rows: 24 } }
   terminal := pty.spawn(arena, "/bin/sh", arguments[..], options) catch err {
     explain("spawn shell", err)
@@ -255,9 +255,9 @@ fn shell(arena: *mem.Arena, directory: []const u8) {
 }
 
 // The Dyn child, on every platform.
-fn child(arena: *mem.Arena, executable: []const u8, directory: []const u8) {
-  arguments: [2][]const u8 = [executable, "first-argument"]
-  environment: [2][]const u8 = ["PTY_VALUE=dyn", "SystemRoot=C:\\Windows"]
+fn child(arena: *mem.Arena, executable: str, directory: str) {
+  arguments: [2]str = [executable, "first-argument"]
+  environment: [2]str = ["PTY_VALUE=dyn", "SystemRoot=C:\\Windows"]
   options := pty.Options{ environment: environment[..], directory: directory, size: pty.Size{ columns: 90, rows: 30 } }
   terminal := pty.spawn(arena, executable, arguments[..], options) catch { #panic("spawn child") }
   defer pty.close(terminal)
@@ -301,8 +301,8 @@ fn child(arena: *mem.Arena, executable: []const u8, directory: []const u8) {
 }
 
 // close on a running child kills and reaps it.
-fn abandon(arena: *mem.Arena, executable: []const u8, directory: []const u8) {
-  arguments: [2][]const u8 = [executable, "hang"]
+fn abandon(arena: *mem.Arena, executable: str, directory: str) {
+  arguments: [2]str = [executable, "hang"]
   options := pty.Options{ directory: directory }
   terminal := pty.spawn(arena, executable, arguments[..], options) catch { #panic("spawn hang") }
   output: Output
@@ -323,15 +323,15 @@ fn abandon(arena: *mem.Arena, executable: []const u8, directory: []const u8) {
   #panic("read after close")
 }
 
-fn rejects(arena: *mem.Arena, executable: []const u8) {
-  arguments: [1][]const u8 = [executable]
-  none: [0][]const u8
+fn rejects(arena: *mem.Arena, executable: str) {
+  arguments: [1]str = [executable]
+  none: [0]str
   _ = pty.spawn(arena, executable, none[..], pty.Options{}) catch err {
     if !invalid(err) { #panic("empty argv") }
-    bad: [1][]const u8 = ["NOEQUALS"]
+    bad: [1]str = ["NOEQUALS"]
     _ = pty.spawn(arena, executable, arguments[..], pty.Options{ environment: bad[..] }) catch environment_err {
       if !invalid(environment_err) { #panic("environment entry") }
-      missing: [1][]const u8 = ["missing"]
+      missing: [1]str = ["missing"]
       _ = pty.spawn(arena, "/nonexistent/program", missing[..], pty.Options{}) catch {
         _ = pty.spawn(arena, executable, arguments[..], pty.Options{ directory: "/nonexistent/directory" }) catch { return }
         #panic("missing directory accepted")
@@ -375,7 +375,7 @@ fn open_descriptors(arena: *mem.Arena) usize {
 '''
 LINUX = r'''#target(kernel: linux)
 use "std/os/linux/sys"
-const DESCRIPTOR_DIRECTORY: []const u8 = "/proc/self/fd"
+const DESCRIPTOR_DIRECTORY: str = "/proc/self/fd"
 // wait4(-1, WNOHANG) fails with ECHILD once every child is reaped.
 fn no_children() bool {
   status: i32 = 0
@@ -384,7 +384,7 @@ fn no_children() bool {
 '''
 MACOS = r'''#target(kernel: darwin)
 use "std/os/macos/sys"
-const DESCRIPTOR_DIRECTORY: []const u8 = "/dev/fd"
+const DESCRIPTOR_DIRECTORY: str = "/dev/fd"
 fn no_children() bool {
   status: i32 = 0
   return sys.syscall4(sys.Wait4, -1, &status, 1, 0) == -10

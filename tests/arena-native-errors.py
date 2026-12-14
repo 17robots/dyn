@@ -62,6 +62,16 @@ fn mapping_check_memory() bool { return false }
 fn mapping_install_hooks(_describe: fn(u64, *u8, u64) u64, _report: fn(*u8, u64) u64) {}
 fn mapping_release(bytes: []u8) isize { mock_releases += 1
  return 0 }
+fn mapping_discard_range(bytes: []u8, from: usize, to: usize) bool { _ = bytes
+ _ = from
+ _ = to
+ return false }
+fn cache_take(size: usize) CachedBlock { _ = size
+ empty: CachedBlock
+ return empty }
+fn cache_give(bytes: []u8, dirty: usize) bool { _ = bytes
+ _ = dirty
+ return false }
 '''
 SOURCE = r'''use mem "./model"
 fn require(ok: bool) { if !ok { #panic("arena native contract") } }

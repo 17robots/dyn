@@ -58,7 +58,7 @@ for n in range(300):
 for k in range(20):
     cases.append('x' * k + '{}' + 'y' * (19 - k) + '}}' + 'z' * k)
 
-lines = ['use "core/html"', 'use "std/console"', '', 'fn show(template: []const u8) {', '  storage: [4096]u8',
+lines = ['use "core/html"', 'use "std/console"', '', 'fn show(template: str) {', '  storage: [4096]u8',
          '  page := html.writer(storage[..])', '  html.print(&page, template, "a&b", 42, html.trusted("<i>"), true)',
          '  console.println("{}", html.output(&page).bytes)', '  page = html.writer(storage[..])',
          '  read := html.template(template)', '  html.render(&page, &read, "a&b", 42, html.trusted("<i>"), true)',

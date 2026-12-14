@@ -1019,7 +1019,7 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
     e.type = body_type(&m, e.type);
     e.left = BODY_SHIFT(e.left, be, de);
     e.right = BODY_SHIFT(e.right, be, de);
-    if (e.kind == DYN_EXPR_CATCH && e.boolean) e.item_start = BODY_SHIFT(e.item_start, bc, dc);
+    if (dyn_expr_has_block(&e)) e.item_start = BODY_SHIFT(e.item_start, bc, dc);
     else if (e.kind != DYN_EXPR_OFFSET) e.item_start = BODY_SHIFT(e.item_start, bi, di);
     if (e.kind == DYN_EXPR_SLICE) e.integer = BODY_SHIFT((uint32_t)e.integer, be, de);
     else if (e.kind == DYN_EXPR_STRING || e.kind == DYN_EXPR_ASM) e.integer = (uint32_t)e.integer + dstr;

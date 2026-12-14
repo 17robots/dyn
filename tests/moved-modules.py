@@ -106,12 +106,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     # A member that moved to another module with the same arguments: the
     # reference is rewritten and the use added, in one fix.
     source = ('use "std/console"\nuse "heap/strings"\n\nfn main() {\n'
-              '  if strings.equal("a", "b") || strings.starts_with("ab", "a") {\n    console.print("x")\n  }\n'
+              '  if strings.equal("a", "b") || strings.ascii_is_digit(\'5\') {\n    console.print("x")\n  }\n'
               '  _ = strings.List{}\n}\n')
     member = project(temporary, 'member', source)
     report = [json.loads(line) for line in run('check', str(member), '--diagnostics', 'json').stderr.splitlines()]
     assert [r['message'] for r in report] == ["'strings.equal' moved to core/bytes: write bytes.equal",
-                                              "'strings.starts_with' moved to core/bytes: write bytes.starts_with"], report
+                                              "'strings.ascii_is_digit' moved to core/bytes: write bytes.ascii_is_digit"], report
     fix = report[0]['fix']
     assert fix['certain'] and fix['replacement'] == 'bytes.equal', fix
     assert source.encode()[fix['offset']:fix['offset'] + fix['length']] == b'strings.equal', fix
@@ -120,13 +120,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     fixed = run('fix', str(member))
     assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
     assert (member / 'main.dyn').read_text() == source.replace('use "heap/strings"\n', 'use "heap/strings"\nuse "core/bytes"\n') \
-        .replace('strings.equal', 'bytes.equal').replace('strings.starts_with', 'bytes.starts_with')
+        .replace('strings.equal', 'bytes.equal').replace('strings.ascii_is_digit', 'bytes.ascii_is_digit')
     # A file that already imports the new module, under any name, gets no
     # second use.
-    source = 'use b "core/bytes"\nuse "heap/strings"\n\nfn main() {\n  _ = strings.contains("ab", "b")\n}\n'
+    source = 'use b "core/bytes"\nuse "heap/strings"\n\nfn main() {\n  _ = strings.ascii_is_digit(\'5\')\n}\n'
     imported = project(temporary, 'imported', source)
     assert run('fix', str(imported)).returncode == 0
-    assert (imported / 'main.dyn').read_text() == source.replace('strings.contains', 'b.contains')
+    assert (imported / 'main.dyn').read_text() == source.replace('strings.ascii_is_digit', 'b.ascii_is_digit')
     # When the new module's name means something else here, it is a hint.
     source = 'use "heap/strings"\n\nfn main() {\n  bytes := 1\n  _ = bytes\n  _ = strings.equal("a", "b")\n}\n'
     taken = project(temporary, 'taken', source)
@@ -206,10 +206,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     fixed = run('fix', str(text_rows), env=dict(ENV, DYN_TEST_MOVES=''))
     assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
     assert (text_rows / 'main.dyn').read_text() == (
-        'use "std/console"\nuse "heap/strings"\nuse text "heap/unicode"\nuse "core/text/scanner"\nuse "core/parse"\n'
-        'use "core/bytes"\n\nfn main() {\n'
+        'use "std/console"\nuse "heap/strings"\nuse text "heap/unicode"\nuse "core/text/scanner"\nuse "core/parse"\n\nfn main() {\n'
         '  lines := scanner.scanner("a\\nb")\n  first := scanner.next_line(&lines)\n'
-        '  n := (parse.value<i32>(bytes.trim(" 7 ")) catch 0)\n'
+        '  n := (parse.value<i32>(strings.trim(" 7 ")) catch 0)\n'
         '  console.println("{} {} {}", first, n, text.UnicodeVersion)\n}\n'), (text_rows / 'main.dyn').read_text()
     # A removed member names what to write instead and is left alone.
     removed_member = project(temporary, 'removed_member', 'use "core/bytes"\n\nfn main() {\n  _ = bytes.cursor("x")\n}\n')

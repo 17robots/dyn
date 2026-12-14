@@ -8,7 +8,7 @@ use unix "std/os/unix"
 // capture's pipes do not block at the read end.
 const PipeNonblocking: bool = true
 
-fn spawn_native(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, configuration: Options) Child!io.IoErr {
+fn spawn_native(arena: *mem.Arena, path: str, arguments: []const str, configuration: Options) Child!io.IoErr {
   process := try unix.spawn(arena, path, arguments, configuration.environment, unix.StartOptions{
     input: native_stream(configuration.input), output: native_stream(configuration.output),
     error: native_stream(configuration.error), directory: configuration.directory, group: configuration.group,

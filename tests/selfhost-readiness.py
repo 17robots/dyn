@@ -12,27 +12,26 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
-SOURCE = r'''use "core/bytes"
-use "std/console"
+SOURCE = r'''use "std/console"
 use "heap/mem"
 use "std/process"
-struct Symbol { name: []const u8, value: u8 }
+struct Symbol { name: str, value: u8 }
 struct Symbols { entries: [8]Symbol, count: usize }
 struct Lookup { value: u8, ok: bool }
-fn insert(table: *Symbols, name: []const u8, value: u8) bool {
-  for i in 0..table.count { if bytes.equal(table.entries[i].name, name) { return false } }
+fn insert(table: *Symbols, name: str, value: u8) bool {
+  for i in 0..table.count { if table.entries[i].name == name { return false } }
   if table.count == 8 { return false }
   table.entries[table.count] = Symbol{ name: name, value: value }
   table.count += 1
   return true
 }
-fn lookup(table: *const Symbols, name: []const u8) Lookup {
+fn lookup(table: *const Symbols, name: str) Lookup {
   for i in 0..table.count {
-    if bytes.equal(table.entries[i].name, name) { return Lookup{ value: table.entries[i].value, ok: true } }
+    if table.entries[i].name == name { return Lookup{ value: table.entries[i].value, ok: true } }
   }
   return Lookup{}
 }
-struct Compiler { source: []const u8, cursor: usize, code: [64]u8, used: usize, failed: bool, offset: usize }
+struct Compiler { source: str, cursor: usize, code: [64]u8, used: usize, failed: bool, offset: usize }
 fn fail(p: *Compiler, offset: usize) {
   if !p.failed { p.failed = true
   p.offset = offset }

@@ -75,7 +75,7 @@ pub fn make_borrowing<T>(parent: *mem.Arena) Array<T> {
 // Elements an array can own: no pointers apart from text.
 fn owned_type<T>() {
   case T {
-    []const u8, []u8 => {}
+    []const u8, []u8, str => {}
     _ => {
       #assert(!#typeof(T).has_pointers, "array.make: the element type holds pointers the array would not own; use array.make_borrowing")
     }
@@ -144,6 +144,15 @@ fn own<T>(a: *Array<T>, value: T) T {
       copy := mem.push_array<u8>(a.text, value.len)
       _ = slice.copy(copy, value)
       return copy
+    }
+    str => {
+      if !a.copies_text || value.len == 0 { return value }
+      if a.text == nil {
+        a.text = new_arena(a.source, "array text")
+      }
+      copy := mem.push_array<u8>(a.text, value.len)
+      _ = slice.copy(copy, #cast([]const u8, value))
+      return #cast(str, copy)
     }
     _ => { return #take(&value) }
   }
@@ -233,7 +242,7 @@ pub fn push_all<T>(a: *Array<T>, values: []const T) {
   }
   _ = slice.move(a.storage[count..], values)
   case T {
-    []const u8, []u8 => {
+    []const u8, []u8, str => {
       for i in count..total {
         a.storage[i] = own(a, a.storage[i])
       }

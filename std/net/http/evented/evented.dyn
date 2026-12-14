@@ -521,8 +521,8 @@ fn log_request(worker: *const Worker, remote: *const socket.Address, request: *c
     log.Field{ name: "client", value: socket.ip_text(address[..], socket.address_ip(remote)) },
     log.Field{ name: "method", value: request.method },
     log.Field{ name: "path", value: request.path },
-    log.Field{ name: "status", value: fmt.bytes(&status_text) },
-    log.Field{ name: "us", value: fmt.bytes(&micros_text) },
+    log.Field{ name: "status", value: fmt.text(&status_text) },
+    log.Field{ name: "us", value: fmt.text(&micros_text) },
   ]
   // A failed log write does not fail the request.
   log.write(worker.config.access_log, .Info, "request", fields[..]) catch {}
@@ -535,7 +535,7 @@ fn log_slow(worker: *const Worker, request: *const http.Request, elapsed: i64) {
   fields: [3]log.Field = [
     log.Field{ name: "method", value: request.method },
     log.Field{ name: "path", value: request.path },
-    log.Field{ name: "us", value: fmt.bytes(&micros_text) },
+    log.Field{ name: "us", value: fmt.text(&micros_text) },
   ]
   standard := log.logger(console.stderr(), .Warning)
   destination := worker.config.access_log
@@ -791,7 +791,7 @@ fn new_response(connection: *Connection) http.Response {
   }
   borrow_send_staging(connection)
   return http.Response{ output: io.Writer{ data: connection, write: output_write },
-    reserve_body: reserve_body, commit_body: commit_body, date: connection.worker.date[..], alt_svc: alt_svc(connection.worker),
+    reserve_body: reserve_body, commit_body: commit_body, date: #cast(str, connection.worker.date[..]), alt_svc: alt_svc(connection.worker),
     staging: connection.worker.head_staging }
 }
 
@@ -808,7 +808,7 @@ fn rejection_handler(worker: *const Worker, status: u16) http.Handler {
 fn reject(connection: *Connection, status: u16, body: []const u8, input: []const u8) {
   worker := connection.worker
   borrow_send_staging(connection)
-  response := http.Response{ output: io.Writer{ data: connection, write: output_write }, date: worker.date[..], closing: true }
+  response := http.Response{ output: io.Writer{ data: connection, write: output_write }, date: #cast(str, worker.date[..]), closing: true }
   connection.close_after = true
   connection.rejected = true
   handler := rejection_handler(worker, status)
@@ -969,7 +969,7 @@ fn serve_buffered(worker: *Worker, index: usize) bool {
     request := framed.request
     request.context = worker.context
     response := new_response(connection)
-    response.head_only = bytes.equal(request.method, "HEAD")
+    response.head_only = request.method == "HEAD"
     worker.requests += 1
     started := log_start(worker)
     invoke(worker, worker.handler, &response, &request)
@@ -1558,17 +1558,17 @@ fn start_worker(outer: *mem.Arena, worker: *Worker) !io.IoErr {
     worker.inbox.bytes[half] = mem.push_bytes(arena, config.inbox_bytes)
     worker.inbox.done[half] = mem.push_array<usize>(arena, count)
   }
-  worker.scratch = mem.arena_from_buffer(mem.push_bytes(arena, scratch_size(config)))
+  worker.scratch = mem.arena_from_zeroed(mem.push_bytes(arena, scratch_size(config)))
   worker.head_staging = mem.push_bytes(arena, 8 * mem.KiB)
   worker.send_staging = mem.push_bytes(arena, config.send_size)
   if config.compress_level > 0 {
-    worker.encoder = mem.push<deflate.Encoder>(arena)
+    worker.encoder = &mem.push_array<deflate.Encoder>(arena, 1)[0]
   }
   if has_http2(config) {
     config.http2.start(arena, worker)
   }
   if config.request_arena_size > 0 {
-    worker.request_arena = mem.arena_from_buffer(mem.push_bytes(arena, config.request_arena_size + mem.ArenaBufferOverhead))
+    worker.request_arena = mem.arena_from_zeroed(mem.push_bytes(arena, config.request_arena_size + mem.ArenaBufferOverhead))
   }
   try socket.nonblocking(worker.listener.descriptor, true)
   worker.queue = try event.open(arena, count + 2)
@@ -1837,7 +1837,7 @@ fn listen_extra(options: ListenOptions) usize {
 }
 
 // Listens on address with a single stateless handler until SIGINT or SIGTERM.
-pub fn listen_handler(address: []const u8, handler: http.Handler, options: ListenOptions) !io.IoErr {
+pub fn listen_handler(address: str, handler: http.Handler, options: ListenOptions) !io.IoErr {
   if handler == nil { fail .InvalidInput }
   parsed := try socket.parse_ipv4(address)
   config := listen_config(options)
@@ -1853,7 +1853,7 @@ pub fn listen_handler(address: []const u8, handler: http.Handler, options: Liste
 // until SIGINT or SIGTERM. Allocates and releases its own worker storage; use
 // serve_router or start_shared when you want to supply the arena, workers or
 // TLS config.
-pub fn listen<T>(address: []const u8, routes: []const http.Route<T>, state: *T, options: ListenOptions) !io.IoErr {
+pub fn listen<T>(address: str, routes: []const http.Route<T>, state: *T, options: ListenOptions) !io.IoErr {
   table := http.router(routes, state)
   if table.failed { fail table.failure }
   parsed := try socket.parse_ipv4(address)

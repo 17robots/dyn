@@ -30,7 +30,7 @@ pub fn upgrade(response: *http.Response, request: *const http.Request, topic: u6
   connection := connection_of(response)
   if connection != nil && connection.h2 != nil { return try connection.worker.config.http2.upgrade(connection, response, topic) }
   if connection == nil || connection.mode != .Http || response.started || response.finished { fail .InvalidInput }
-  if !bytes.equal(request.method, "GET") { fail .InvalidInput }
+  if request.method != "GET" { fail .InvalidInput }
   key := try websocket.validate_upgrade_request(request.raw[..request.header_length])
   accept_storage: [64]u8
   accepted := websocket.accept(accept_storage[..], key)

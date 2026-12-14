@@ -16,21 +16,21 @@ pub const Global: i32 = 256
 // Opens the library at path. The loader gives no reason on POSIX, so a
 // library that does not load fails with NotFound; Windows keeps its code. A
 // path too long to pass fails with InvalidInput.
-pub fn open(path: []const u8, flags: i32) Handle!io.IoErr {
+pub fn open(path: str, flags: i32) Handle!io.IoErr {
   storage: [4096 + mem.ArenaBufferOverhead]u8
   if path.len >= storage.len { fail .InvalidInput }
-  name := try cabi.string_into(storage[..], path)
+  name := try cabi.string_into(storage[..], #cast([]const u8, path))
   return try platform_open(name, flags)
 }
 
 // The address of the symbol called name. A symbol may itself be nil; a
 // missing one fails with NotFound, and a handle that is not open with
 // InvalidInput.
-pub fn symbol(handle: Handle, name: []const u8) rawptr!io.IoErr {
+pub fn symbol(handle: Handle, name: str) rawptr!io.IoErr {
   if handle == nil { fail .InvalidInput }
   storage: [4096 + mem.ArenaBufferOverhead]u8
   if name.len >= storage.len { fail .InvalidInput }
-  native_name := try cabi.string_into(storage[..], name)
+  native_name := try cabi.string_into(storage[..], #cast([]const u8, name))
   return try platform_symbol(handle, native_name)
 }
 

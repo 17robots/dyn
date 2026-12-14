@@ -7,16 +7,16 @@ use tls13 "std/net/tls13"
 
 // A request or response with Connection: close and Content-Length, at the
 // start of destination; empty when it does not fit.
-fn request_into(destination: []u8, method: []const u8, target: []const u8, host: []const u8, body: []const u8) []u8 {
+fn request_into(destination: []u8, method: str, target: str, host: str, body: []const u8) []u8 {
   out := fmt.buffer(destination)
-  fmt.write(&out, method)
+  fmt.write_str(&out, method)
   fmt.write(&out, " ")
   if target.len > 0 && target[0] == '?' {
     fmt.write(&out, "/")
   }
-  fmt.write(&out, target)
+  fmt.write_str(&out, target)
   fmt.write(&out, " HTTP/1.1\r\nHost: ")
-  fmt.write(&out, host)
+  fmt.write_str(&out, host)
   fmt.write(&out, "\r\nConnection: close\r\nContent-Length: ")
   fmt.write_u64(&out, body.len)
   fmt.write(&out, "\r\n\r\n")
@@ -24,14 +24,14 @@ fn request_into(destination: []u8, method: []const u8, target: []const u8, host:
   return written(destination, &out)
 }
 
-fn response_into(destination: []u8, code: u16, reason: []const u8, content_type: []const u8, body: []const u8) []u8 {
+fn response_into(destination: []u8, code: u16, reason: str, content_type: str, body: []const u8) []u8 {
   out := fmt.buffer(destination)
   fmt.write(&out, "HTTP/1.1 ")
   fmt.write_u64(&out, code)
   fmt.write(&out, " ")
-  fmt.write(&out, reason)
+  fmt.write_str(&out, reason)
   fmt.write(&out, "\r\nContent-Type: ")
-  fmt.write(&out, content_type)
+  fmt.write_str(&out, content_type)
   fmt.write(&out, "\r\nConnection: close\r\nContent-Length: ")
   fmt.write_u64(&out, body.len)
   fmt.write(&out, "\r\n\r\n")
@@ -54,10 +54,10 @@ pub struct ClientResponse {
 // Complete exchange; returned response slices belong to arena. Failures
 // rewind. A malformed or cut-short response fails with InvalidInput.
 pub fn client_do(arena: *mem.Arena, input: io.Reader, output: io.Writer,
-  method: []const u8, target: []const u8, host: []const u8, body: []const u8) ClientResponse!io.IoErr {
-  validate_borrow(arena, method)
-  validate_borrow(arena, target)
-  validate_borrow(arena, host)
+  method: str, target: str, host: str, body: []const u8) ClientResponse!io.IoErr {
+  validate_borrow(arena, #cast([]const u8, method))
+  validate_borrow(arena, #cast([]const u8, target))
+  validate_borrow(arena, #cast([]const u8, host))
   validate_borrow(arena, body)
   mark := mem.arena_mark(arena)
   errdefer mem.arena_rewind(arena, mark)
@@ -67,7 +67,7 @@ pub fn client_do(arena: *mem.Arena, input: io.Reader, output: io.Writer,
   return try client_receive(arena, input, method)
 }
 
-fn client_receive(arena: *mem.Arena, input: io.Reader, method: []const u8) ClientResponse!io.IoErr {
+fn client_receive(arena: *mem.Arena, input: io.Reader, method: str) ClientResponse!io.IoErr {
   // The response is the arena's last allocation: it grows by moving into a
   // larger one, and completion rewinds the arena to its end.
   response_storage: []u8
@@ -100,7 +100,7 @@ fn client_receive(arena: *mem.Arena, input: io.Reader, method: []const u8) Clien
         continue
       }
       framing := head.framing
-      if bytes.equal(method, "HEAD") || (bytes.equal(method, "CONNECT") && head.code >= 200 && head.code < 300) {
+      if method == "HEAD" || (method == "CONNECT" && head.code >= 200 && head.code < 300) {
         framing = .None
       }
       body_length: usize = 0
@@ -133,9 +133,19 @@ fn client_receive(arena: *mem.Arena, input: io.Reader, method: []const u8) Clien
     }
     if ended { fail .InvalidInput }
     if response_storage.len - used < 4096 {
-      grown := mem.push_bytes(arena, 2 * response_storage.len + 4096)
-      _ = slice.copy(grown, response_storage[..used])
-      response_storage = grown
+      target_len := 2 * response_storage.len + 4096
+      extra := target_len - response_storage.len
+      block := arena.current
+      if response_storage.len > 0 &&
+        #cast(usize, &response_storage[0]) + response_storage.len == #cast(usize, &block.data[0]) + block.offset &&
+        block.data.len - block.offset >= extra {
+        _ = mem.push_bytes(arena, extra)
+        response_storage = #slice(&response_storage[0], target_len)
+      } else {
+        grown := mem.push_bytes(arena, target_len)
+        _ = slice.copy(grown, response_storage[..used])
+        response_storage = grown
+      }
     }
     count := try io.read(input, response_storage[used..])
     used += count
@@ -145,16 +155,16 @@ fn client_receive(arena: *mem.Arena, input: io.Reader, method: []const u8) Clien
 }
 
 pub fn client_do_connection(arena: *mem.Arena, connection: *net.Connection,
-  method: []const u8, target: []const u8, host: []const u8, body: []const u8) ClientResponse!io.IoErr {
+  method: str, target: str, host: str, body: []const u8) ClientResponse!io.IoErr {
   return try client_do(arena, net.connection_reader(connection), net.connection_writer(connection),
     method, target, host, body)
 }
 
 // A complete HTTP/1.1 request with Connection: close, in arena.
-pub fn write_request(arena: *mem.Arena, method: []const u8, target: []const u8, host: []const u8, body: []const u8) []u8 {
-  validate_borrow(arena, method)
-  validate_borrow(arena, target)
-  validate_borrow(arena, host)
+pub fn write_request(arena: *mem.Arena, method: str, target: str, host: str, body: []const u8) []u8 {
+  validate_borrow(arena, #cast([]const u8, method))
+  validate_borrow(arena, #cast([]const u8, target))
+  validate_borrow(arena, #cast([]const u8, host))
   validate_borrow(arena, body)
   digits: usize = 1
   number := body.len
@@ -180,7 +190,7 @@ pub fn write_request(arena: *mem.Arena, method: []const u8, target: []const u8, 
 }
 
 // A complete HTTP/1.1 response with Connection: close, in arena.
-pub fn write_response(arena: *mem.Arena, code: u16, reason: []const u8, content_type: []const u8, body: []const u8) []u8 {
+pub fn write_response(arena: *mem.Arena, code: u16, reason: str, content_type: str, body: []const u8) []u8 {
   size: usize = 96 + reason.len + content_type.len + body.len
   mark := mem.arena_mark(arena)
   space := mem.push_bytes(arena, size)
@@ -192,9 +202,9 @@ pub fn write_response(arena: *mem.Arena, code: u16, reason: []const u8, content_
 // ---- Production HTTP/1.1 client: custom headers, keep-alive pooling, redirects, TLS 1.3 ----
 
 pub struct ClientRequest {
-  method: []const u8,
-  target: []const u8,
-  host: []const u8,
+  method: str,
+  target: str,
+  host: str,
   headers: []const Header,
   body: []const u8,
   keep_alive: bool,
@@ -202,16 +212,16 @@ pub struct ClientRequest {
 
 pub fn write_request_with(
   arena: *mem.Arena,
-  method: []const u8,
-  target: []const u8,
-  host: []const u8,
+  method: str,
+  target: str,
+  host: str,
   headers: []const Header,
   body: []const u8,
   keep_alive: bool,
 ) []u8 {
-  validate_borrow(arena, method)
-  validate_borrow(arena, target)
-  validate_borrow(arena, host)
+  validate_borrow(arena, #cast([]const u8, method))
+  validate_borrow(arena, #cast([]const u8, target))
+  validate_borrow(arena, #cast([]const u8, host))
   validate_borrow(arena, body)
   size: usize = 128 + method.len + target.len + host.len + body.len
   for h in headers {
@@ -220,7 +230,7 @@ pub fn write_request_with(
   mark := mem.arena_mark(arena)
   space := mem.push_bytes(arena, size)
   out := fmt.buffer(space)
-  fmt.write(&out, method)
+  fmt.write_str(&out, method)
   fmt.write(&out, " ")
   if target.len == 0 {
     fmt.write(&out, "/")
@@ -228,10 +238,10 @@ pub fn write_request_with(
     if target[0] == '?' {
       fmt.write(&out, "/")
     }
-    fmt.write(&out, target)
+    fmt.write_str(&out, target)
   }
   fmt.write(&out, " HTTP/1.1\r\nHost: ")
-  fmt.write(&out, host)
+  fmt.write_str(&out, host)
   if keep_alive {
     fmt.write(&out, "\r\nConnection: keep-alive")
   } else {
@@ -239,11 +249,11 @@ pub fn write_request_with(
   }
   for h in headers {
     fmt.write(&out, "\r\n")
-    fmt.write(&out, h.name)
+    fmt.write_str(&out, h.name)
     fmt.write(&out, ": ")
-    fmt.write(&out, h.value)
+    fmt.write_str(&out, h.value)
   }
-  if body.len > 0 || bytes.equal(method, "POST") || bytes.equal(method, "PUT") || bytes.equal(method, "PATCH") {
+  if body.len > 0 || method == "POST" || method == "PUT" || method == "PATCH" {
     fmt.write(&out, "\r\nContent-Length: ")
     fmt.write_u64(&out, body.len)
   }
@@ -255,11 +265,11 @@ pub fn write_request_with(
 }
 
 // Case-insensitive header lookup on a ClientResponse.
-pub fn client_header(response: *const ClientResponse, name: []const u8) []const u8!io.IoErr {
+pub fn client_header(response: *const ClientResponse, name: str) str!io.IoErr {
   head_end := response.raw.len - response.body.len
-  found := field_in(response.raw[..head_end], name)
+  found := field_in(response.raw[..head_end], #cast([]const u8, name))
   if !found.found { fail .NotFound }
-  return found.value
+  return #cast(str, found.value)
 }
 
 pub fn client_do_with(
@@ -286,7 +296,7 @@ pub struct TlsTransport {
   close: fn(rawptr),
 }
 
-pub type TlsDialFn = fn(*mem.Arena, rawptr, *net.Connection, []const u8) TlsTransport!io.IoErr
+pub type TlsDialFn = fn(*mem.Arena, rawptr, *net.Connection, str) TlsTransport!io.IoErr
 
 struct PooledConn {
   host: [256]u8,
@@ -333,7 +343,7 @@ struct AcquiredConn {
   reused: bool,
 }
 
-fn pool_resolve_ipv4(arena: *mem.Arena, pool: *const ClientPool, host: []const u8) []dns.Ipv4!io.IoErr {
+fn pool_resolve_ipv4(arena: *mem.Arena, pool: *const ClientPool, host: str) []dns.Ipv4!io.IoErr {
   timeout := pool.timeout_ns
   if timeout <= 0 { timeout = 5 * clock.Second }
   if pool.has_dns_server {
@@ -347,7 +357,7 @@ fn pool_resolve_ipv4(arena: *mem.Arena, pool: *const ClientPool, host: []const u
   return try dns.lookup_ipv4(arena, host, timeout)
 }
 
-fn pool_resolve_ipv6(arena: *mem.Arena, pool: *const ClientPool, host: []const u8) []dns.Ipv6!io.IoErr {
+fn pool_resolve_ipv6(arena: *mem.Arena, pool: *const ClientPool, host: str) []dns.Ipv6!io.IoErr {
   timeout := pool.timeout_ns
   if timeout <= 0 { timeout = 5 * clock.Second }
   if pool.has_dns_server {
@@ -361,7 +371,7 @@ fn pool_resolve_ipv6(arena: *mem.Arena, pool: *const ClientPool, host: []const u
   return try dns.lookup_ipv6(arena, host, timeout)
 }
 
-fn pool_connect_tcp(arena: *mem.Arena, pool: *const ClientPool, host: []const u8, port: u16) net.Connection!io.IoErr {
+fn pool_connect_tcp(arena: *mem.Arena, pool: *const ClientPool, host: str, port: u16) net.Connection!io.IoErr {
   // Direct IPv6 literal (e.g. "::1" from "http://[::1]:8080/").
   ip6_lit := dns.parse_ipv6_literal(host) catch {
     // Try IPv4 first (literal, hosts, A record), then fall back to IPv6 (hosts, AAAA record).
@@ -429,10 +439,10 @@ fn pool_drop_slot(pool: *ClientPool, idx: usize) {
   e.active = false
 }
 
-fn pool_acquire(arena: *mem.Arena, pool: *ClientPool, host: []const u8, port: u16, secure: bool) AcquiredConn!io.IoErr {
+fn pool_acquire(arena: *mem.Arena, pool: *ClientPool, host: str, port: u16, secure: bool) AcquiredConn!io.IoErr {
   if host.len == 0 || host.len > 256 { fail .InvalidInput }
   for *e, idx in pool.entries[..] {
-    if e.active && e.port == port && e.secure == secure && e.host_len == host.len && bytes.equal(e.host[..e.host_len], host) {
+    if e.active && e.port == port && e.secure == secure && e.host_len == host.len && bytes.equal(e.host[..e.host_len], #cast([]const u8, host)) {
       return AcquiredConn{ index: idx, reused: true }
     }
   }
@@ -462,7 +472,7 @@ fn pool_acquire(arena: *mem.Arena, pool: *ClientPool, host: []const u8, port: u1
   }
   e := &pool.entries[slot_idx]
   e.* = PooledConn{}
-  _ = slice.copy(e.host[..host.len], host)
+  _ = slice.copy(e.host[..host.len], #cast([]const u8, host))
   e.host_len = host.len
   e.port = port
   e.secure = secure
@@ -507,8 +517,8 @@ fn pool_acquire(arena: *mem.Arena, pool: *ClientPool, host: []const u8, port: u1
 pub fn client_fetch(
   arena: *mem.Arena,
   pool: *ClientPool,
-  url_text: []const u8,
-  method: []const u8,
+  url_text: str,
+  method: str,
   headers: []const Header,
   body: []const u8,
   max_redirects: u32,
@@ -556,31 +566,31 @@ pub fn client_fetch(
     }
     // Check if peer requested Connection: close.
     conn_hdr := client_header(&resp, "Connection") catch ""
-    if conn_hdr.len > 0 && starts_ascii_case(conn_hdr, 0, "close") {
+    if conn_hdr.len > 0 && starts_ascii_case(#cast([]const u8, conn_hdr), 0, "close") {
       pool_drop_slot(pool, slot_idx)
     }
     is_redir := resp.status == 301 || resp.status == 302 || resp.status == 303 || resp.status == 307 || resp.status == 308
     if is_redir && redirects < max_redirects {
       loc := client_header(&resp, "Location") catch ""
       if loc.len > 0 {
-        if resp.status == 303 || ((resp.status == 301 || resp.status == 302) && bytes.equal(cur_method, "POST")) {
+        if resp.status == 303 || ((resp.status == 301 || resp.status == 302) && cur_method == "POST") {
           cur_method = "GET"
           cur_body = ""
         }
         if loc[0] == '/' {
           // Relative redirect: rebuild full URL against current scheme/host/port.
-          has_colon := (bytes.find_byte(parsed.host, ':') catch parsed.host.len) < parsed.host.len
+          has_colon := (bytes.find_byte(#cast([]const u8, parsed.host), ':') catch parsed.host.len) < parsed.host.len
           url_buf := mem.push_bytes(arena, parsed.scheme.len + 5 + parsed.host.len + 8 + loc.len)
           uout := fmt.buffer(url_buf)
-          fmt.write(&uout, parsed.scheme)
+          fmt.write_str(&uout, parsed.scheme)
           fmt.write(&uout, "://")
           if has_colon { fmt.write(&uout, "[") }
-          fmt.write(&uout, parsed.host)
+          fmt.write_str(&uout, parsed.host)
           if has_colon { fmt.write(&uout, "]") }
           fmt.write(&uout, ":")
           fmt.write_u64(&uout, parsed.port)
-          fmt.write(&uout, loc)
-          cur_url = written(url_buf, &uout)
+          fmt.write_str(&uout, loc)
+          cur_url = #cast(str, written(url_buf, &uout))
         } else {
           cur_url = loc
         }
@@ -598,8 +608,8 @@ pub fn client_fetch(
 // reuse keep-alive connections across multiple calls.
 pub fn client_request(
   arena: *mem.Arena,
-  url_text: []const u8,
-  method: []const u8,
+  url_text: str,
+  method: str,
   headers: []const Header,
   body: []const u8,
 ) ClientResponse!io.IoErr {
@@ -609,7 +619,7 @@ pub fn client_request(
 }
 
 // One-shot HTTP/HTTPS GET request.
-pub fn client_get(arena: *mem.Arena, url_text: []const u8) ClientResponse!io.IoErr {
+pub fn client_get(arena: *mem.Arena, url_text: str) ClientResponse!io.IoErr {
   no_headers: []const Header
   return try client_request(arena, url_text, "GET", no_headers, "")
 }
@@ -617,8 +627,8 @@ pub fn client_get(arena: *mem.Arena, url_text: []const u8) ClientResponse!io.IoE
 // One-shot HTTP/HTTPS POST request with Content-Type and body.
 pub fn client_post(
   arena: *mem.Arena,
-  url_text: []const u8,
-  content_type: []const u8,
+  url_text: str,
+  content_type: str,
   body: []const u8,
 ) ClientResponse!io.IoErr {
   if content_type.len > 0 {

@@ -35,7 +35,7 @@ fn moving(block: usize, bounded: bool) {
   for i in 0..56 { state.storage[8+i] = #cast(u8, i) }
   state.length = 64
   before := state.storage
-  builder.push(&state, before)
+  builder.push_bytes(&state, before)
   require(state.length == 128 && &state.storage[0] != &before[0])
   require(bytes.equal(state.storage[..64], before) && bytes.equal(state.storage[64..128], before))
   require(bytes.equal(old, "abcdefgh"))

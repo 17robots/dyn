@@ -18,7 +18,7 @@
 // precision); length returns f32, normalize and lerp return Vec2. lerp's t is
 // f32. Vec2i min/max return Vec2i. No integer division or rounding is implied.
 
-pub struct Vec2 { x: f32, y: f32 }
+pub type Vec2 = f32x2
 
 pub fn vec2_add(a, b: Vec2) Vec2 {
   return Vec2{ x: a.x + b.x, y: a.y + b.y }
@@ -58,7 +58,7 @@ pub fn vec2_max(a, b: Vec2) Vec2 {
   return Vec2{ x: max(a.x, b.x), y: max(a.y, b.y) }
 }
 
-pub struct Vec3 { x: f32, y: f32, z: f32 }
+pub type Vec3 = f32x3
 
 pub fn vec3_add(a, b: Vec3) Vec3 {
   return Vec3{ x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
@@ -102,7 +102,7 @@ pub fn vec3_cross(a, b: Vec3) Vec3 {
   return Vec3{ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
 }
 
-pub struct Vec4 { x: f32, y: f32, z: f32, w: f32 }
+pub type Vec4 = f32x4
 
 pub fn vec4_add(a, b: Vec4) Vec4 {
   return Vec4{ x: a.x + b.x, y: a.y + b.y, z: a.z + b.z, w: a.w + b.w }
@@ -144,7 +144,7 @@ pub fn vec4_max(a, b: Vec4) Vec4 {
   return Vec4{ x: max(a.x, b.x), y: max(a.y, b.y), z: max(a.z, b.z), w: max(a.w, b.w) }
 }
 
-pub struct Vec2i { x: i32, y: i32 }
+pub type Vec2i = i32x2
 
 pub fn vec2i_add(a, b: Vec2i) Vec2i {
   return Vec2i{ x: a.x + b.x, y: a.y + b.y }

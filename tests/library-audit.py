@@ -12,11 +12,10 @@ use json "heap/encoding/json"
 use memory "heap/mem"
 use "core/slice"
 use strings "heap/strings"
-use bytes "core/bytes"
-fn expect_decimal(value:f64, precision:usize, expected:[]const u8) {
+fn expect_decimal(value:f64, precision:usize, expected:str) {
   output:[128 + memory.ArenaBufferOverhead]u8
   scratch:=memory.arena_from_buffer(output[..])
-  if !bytes.equal(strings.format_f64(scratch,value,precision),expected) { #panic("decimal rounding") }
+  if strings.format_f64(scratch,value,precision)!=expected { #panic("decimal rounding") }
 }
 fn main() {
   backing:[16384]u8
@@ -27,20 +26,20 @@ fn main() {
     control[0]=#cast(u8, i)
     encoded:[16 + memory.ArenaBufferOverhead]u8
     encoded_arena:=memory.arena_from_buffer(encoded[..])
-    written:=json.write_string(encoded_arena,control[..])
+    written:=json.write_string(encoded_arena,#cast(str, control[..]))
     if written.len==0 { #panic("control escape") }
     root:=json.parse(arena,written) catch { #panic("control roundtrip") }
     if root.text.len!=1 || root.text[0]!=control[0] { #panic("control roundtrip") }
     roundtrip:[16 + memory.ArenaBufferOverhead]u8
     roundtrip_arena:=memory.arena_from_buffer(roundtrip[..])
-    if !bytes.equal(json.encode(roundtrip_arena,root),written) { #panic("node encode") }
+    if json.encode(roundtrip_arena,root)!=written { #panic("node encode") }
   }
   memory.arena_reset(arena)
   source:[6002]u8
   source[0]='"'
   for i in 0..1000 { _=slice.copy(source[1+i*6..],"\\u0061") }
   source[6001]='"'
-  root:=json.parse(arena,source[..]) catch { #panic("retained string size") }
+  root:=json.parse_bytes(arena,source[..]) catch { #panic("retained string size") }
   if root.text.len!=1000 || memory.arena_used(arena)!=#sizeof(json.Value)+1000 { #panic("retained string size") }
   for byte in root.text { if byte!='a' { #panic("rewind changed retained bytes") } }
   expect_decimal(4503599627370497.0,0,"4503599627370497")
@@ -84,12 +83,13 @@ fn main() {
     seed = (seed * 1664525 + 1013904223) % 4294967296
     index := #cast(usize, (seed % 128))
     text := strings.format_u64(scratch, #cast(u64, index))
+    _ = text
     if (seed / 128) % 2 == 0 {
       if live[index] == nil {
         entry := list.free_pop(&first_free, &nil_entry)
         if entry == &nil_entry { #panic("free list exhausted") }
         slots.reset(entry)
-        entry.key = strings.format_u64(owned, #cast(u64, index))
+        entry.key = strings.as_bytes(strings.format_u64(owned, #cast(u64, index)))
         entry.value = index
         entry.hash = hash.siphash13(1, entry.key)
         chain.insert(table, entry)
@@ -106,7 +106,7 @@ fn main() {
     }
     if step % 13 == 0 {
       for i in 0..128 {
-        name := strings.format_u64(scratch, #cast(u64, i))
+        name := strings.as_bytes(strings.format_u64(scratch, #cast(u64, i)))
         found := chain.find(table, hash.siphash13(1, name), name, &nil_entry)
         if (found != &nil_entry) != (live[i] != nil) { #panic("collision chain") }
         if live[i] != nil {

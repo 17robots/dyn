@@ -1,4 +1,5 @@
 #target(kernel: darwin)
+use atomic "core/sync/atomic"
 use "std/os/macos/sys"
 // Address space each arena block reserves by default. Only touched pages cost memory.
 const DefaultBlock: usize = 64 * GiB
@@ -12,6 +13,71 @@ fn mapping_allocate(size: usize) Mapping {
 }
 fn mapping_release(bytes: []u8) isize {
   return sys.syscall2(sys.Munmap, &bytes[0], bytes.len)
+}
+fn mapping_discard_range(bytes: []u8, from: usize, to: usize) bool {
+  _ = bytes
+  _ = from
+  _ = to
+  return false
+}
+// Sharded cache of recycled DefaultBlock OS mappings so short-lived
+// arena_alloc(0)/arena_release pairs avoid mmap/munmap churn.
+const CacheShards: usize = 16
+const CacheSlotsPerShard: usize = 4
+const CacheKeepBytes: usize = 256 * KiB
+
+struct BlockShard {
+  lock: atomic.SpinLock,
+  count: usize,
+  slots: [CacheSlotsPerShard]CachedBlock,
+  pad: [24]u8,
+}
+
+block_cache: [CacheShards]BlockShard
+
+fn cache_shard_index() usize {
+  probe: usize = 0
+  return (#cast(usize, &probe) >> 16) & (CacheShards - 1)
+}
+
+fn cache_take(size: usize) CachedBlock {
+  empty: CachedBlock
+  if size != DefaultBlock || mapping_check_memory() { return empty }
+  start := cache_shard_index()
+  for step in 0..2 {
+    idx := (start + step) & (CacheShards - 1)
+    shard := &block_cache[idx]
+    atomic.lock(&shard.lock)
+    if shard.count > 0 {
+      shard.count -= 1
+      found := shard.slots[shard.count]
+      shard.slots[shard.count] = empty
+      atomic.unlock(&shard.lock)
+      return found
+    }
+    atomic.unlock(&shard.lock)
+  }
+  return empty
+}
+
+fn cache_give(bytes: []u8, dirty: usize) bool {
+  if bytes.len != DefaultBlock || mapping_check_memory() { return false }
+  keep_dirty := dirty
+  if keep_dirty > CacheKeepBytes {
+    if !mapping_discard_range(bytes, CacheKeepBytes, keep_dirty) { return false }
+    keep_dirty = CacheKeepBytes
+  }
+  idx := cache_shard_index()
+  shard := &block_cache[idx]
+  atomic.lock(&shard.lock)
+  if shard.count < CacheSlotsPerShard {
+    shard.slots[shard.count] = CachedBlock{ bytes: bytes, dirty: keep_dirty }
+    shard.count += 1
+    atomic.unlock(&shard.lock)
+    return true
+  }
+  atomic.unlock(&shard.lock)
+  return false
 }
 // Drops a mapping's pages but keeps its addresses, with no access: a fixed
 // PROT_NONE anonymous mapping over it (MAP_PRIVATE|MAP_FIXED|MAP_ANON).

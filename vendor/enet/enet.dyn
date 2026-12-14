@@ -18,8 +18,7 @@ pub fn init() !io.IoErr {
 pub extern fn quit "enet_deinitialize"()
 // Convenience listener uses loopback and one channel; port=0 is ephemeral.
 pub fn listen_owned(port: u16, peers: usize) Host!io.IoErr {
-  buffer: [16]u8
-  return try listen_at_owned("127.0.0.1", port, peers, 1, buffer[..])
+  return try listen_at_owned("127.0.0.1", port, peers, 1)
 }
 pub fn client_owned(peers: usize) Host!io.IoErr {
   return try client_channels_owned(peers, 1)
@@ -30,8 +29,8 @@ pub fn destroy_owned(host: Host) {
   }
 }
 pub extern fn port "dyn_enet_port"(host: Host) u16
-pub fn connect(host: Host, ip: []const u8, port: u16, buffer: []u8) Peer!io.IoErr {
-  return try connect_channels(host, ip, port, 1, buffer)
+pub fn connect(host: Host, ip: []const u8, port: u16) Peer!io.IoErr {
+  return try connect_channels(host, ip, port, 1)
 }
 // Service both endpoints. Every received packet must be destroyed, including
 // packets the app ignores. A socket failure fails with Library and ENet's code.
@@ -87,8 +86,9 @@ extern fn native_disconnect "enet_peer_disconnect"(peer: Peer, data: u32)
 // Numeric IPv4 only. Use "0.0.0.0" to accept connections on all interfaces.
 // channels must be 1..255. No DNS lookup or hidden filesystem/network work.
 // A bad address, channel count or port in use fails with InvalidInput.
-pub fn listen_at_owned(ip: []const u8, port: u16, peers: usize, channels: usize, buffer: []u8) Host!io.IoErr {
-  encoded := try c.string_into(buffer, ip)
+pub fn listen_at_owned(ip: []const u8, port: u16, peers: usize, channels: usize) Host!io.IoErr {
+  buffer: [128]u8
+  encoded := try c.string_into(buffer[..], ip)
   host := native_host(encoded, port, peers, channels)
   if host == nil { fail .InvalidInput }
   return host
@@ -98,8 +98,9 @@ pub fn client_channels_owned(peers: usize, channels: usize) Host!io.IoErr {
   if host == nil { fail .InvalidInput }
   return host
 }
-pub fn connect_channels(host: Host, ip: []const u8, port: u16, channels: usize, buffer: []u8) Peer!io.IoErr {
-  encoded := try c.string_into(buffer, ip)
+pub fn connect_channels(host: Host, ip: []const u8, port: u16, channels: usize) Peer!io.IoErr {
+  buffer: [128]u8
+  encoded := try c.string_into(buffer[..], ip)
   peer := native_connect(host, encoded, port, channels)
   if peer == nil { fail .InvalidInput }
   return peer

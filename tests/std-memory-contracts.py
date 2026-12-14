@@ -28,9 +28,9 @@ fn ini_offset(arena: *mem.Arena, source: []const u8) usize {
 fn main() {
   storage: [8 * mem.KiB + mem.ArenaBufferOverhead]u8
   arena := mem.arena_from_buffer(storage[..])
-  expect(bytes.equal(strings.clone(arena, "retained"), "retained"))
-  parts: [2][]const u8 = ["one", "two"]
-  expect(bytes.equal(strings.join(arena, parts[..], "/"), "one/two"))
+  expect(strings.clone(arena, "retained") == "retained")
+  parts: [2]str = ["one", "two"]
+  expect(strings.join(arena, parts[..], "/") == "one/two")
   parsed := ini.parse(arena, "[window]\nwidth=80\nheight=25\n") catch { #panic("ini.parse") }
   expect(parsed.len == 3)
   expect(bytes.equal(parsed[2].section, "window") && bytes.equal(parsed[2].value, "25"))
@@ -103,7 +103,7 @@ fn main() {
   mem.arena_release(sib_a)
   sib_c := mem.sub_arena(parent, 0)
   msg_c := strings.clone(sib_c, "room-c")
-  expect(bytes.equal(msg_b, "room-b") && bytes.equal(msg_c, "room-c"))
+  expect(msg_b == "room-b" && msg_c == "room-c")
   expect(mem.arena_used(parent) == used_after_big)
   mem.arena_release(sib_b)
   mem.arena_release(sib_c)
@@ -130,7 +130,7 @@ fn main() {
   mid := mem.sub_arena(rw_parent, 0)
   leaf := mem.sub_arena(mid, 4 * mem.KiB)
   leaf_s := strings.clone(leaf, "nested")
-  expect(bytes.equal(leaf_s, "nested"))
+  expect(leaf_s == "nested")
   mem.arena_release(leaf)
   mem.arena_release(mid)
   mem.arena_reset(rw_parent)

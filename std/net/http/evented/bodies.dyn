@@ -45,7 +45,7 @@ fn body_begin(worker: *Worker, index: usize, head: http.FrameResult) bool {
   connection.body_started = false
   request := head_request(connection)
   response := new_response(connection)
-  response.head_only = bytes.equal(request.method, "HEAD")
+  response.head_only = request.method == "HEAD"
   worker.requests += 1
   invoke(worker, worker.config.large_body.handler, &response, &request)
   _ = handled(worker, &request, &response, !connection.body_started && connection.mode != .Deferred)
@@ -140,7 +140,7 @@ fn body_end(worker: *Worker, index: usize, outcome: BodyEnd) bool {
   connection := &worker.connections[index]
   request := head_request(connection)
   response := new_response(connection)
-  response.head_only = bytes.equal(request.method, "HEAD")
+  response.head_only = request.method == "HEAD"
   data := connection.body_data
   done := connection.body_finish
   connection.body_started = false

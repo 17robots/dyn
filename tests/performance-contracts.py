@@ -52,7 +52,7 @@ fn main() {''']
     def position(found, text): return len(text) if found < 0 else found  # a miss is the length
     def literal(data): return '"'+''.join('\\x%02x'%v for v in data)+'"'
     for text, needle in cases:
-        body += ['if true {',f'text := {literal(text)}',f'needle := {literal(needle)}',
+        body += ['if true {',f'text: []const u8 = {literal(text)}',f'needle: []const u8 = {literal(needle)}',
                  'table: [64]usize','p := search.prepare(needle, table[..]) catch { #panic("prepare") }',
                  f't.expect((search.find(p, text) catch text.len) == {position(text.find(needle), text)}, "KMP oracle")',
                  f't.expect((bytes.find(text, needle) catch text.len) == {position(text.find(needle), text)}, "find oracle")',
@@ -70,7 +70,7 @@ fn main() {''']
   buffered = bufio.writer(io.Writer{data: #cast(rawptr, &sink), write: sink_write}, staging[..])
   t.expect(write_fails(&buffered, "abcdefghijkl") && sink.used == 3 && buffered.used == 0, "partial direct failure")
   chunk_storage: [8]u8
-  text := "abcdefghijklmnopqrst"
+  text: []const u8 = "abcdefghijklmnopqrst"
   for capacity in 1..9 {
     for size in 0..21 {
       sink = Sink{}
@@ -91,7 +91,7 @@ fn main() {''']
   for i in 0..1000 { builder.push(&built, "x") }
   t.expect(built.length == 1000, "builder growth")
   t.expect(mem.arena_used(arena) == 1024, "last allocation extends without retained old buffers")
-  view := builder.bytes(&built)
+  view := builder.text(&built)
   builder.push(&built, view)
   t.expect(built.length == 2000 && mem.arena_used(arena) == 2048, "self append in place")
   _ = mem.push<u8>(arena)

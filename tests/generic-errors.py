@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-generic-errors-') as directory:
     assert result.returncode != 0, result
     lines = result.stderr.splitlines()
     main = str(work / 'main.dyn')
-    assert any(line.startswith(main + ':14:22: error: T is u32 from `&names`, but this argument makes it []const u8')
+    assert any(line.startswith(main + ':14:22: error: string literal requires str, cstr, or []const u8, but this context expects u32')
                for line in lines), result.stderr
     assert any(line.startswith(main + ':12:13: error: #assert failed: map.make: keys must be') for line in lines), result.stderr
     assert any('map.dyn' in line and 'note: reported inside the library here' in line for line in lines), result.stderr

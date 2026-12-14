@@ -6,7 +6,7 @@ fn check(ok: bool) {
   }
 }
 
-fn open_fails(path: []const u8) bool {
+fn open_fails(path: str) bool {
   _ = dl.open(path, dl.Now) catch { return true }
   return false
 }

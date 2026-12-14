@@ -4,24 +4,23 @@
 //   - API & Vendor: rustdoc-inspired 2-column layout with in-sidebar section
 //     navigation, layer switcher, and wide signature canvas.
 
-use "core/bytes"
 use "heap/strings"
 
-const Tagline: []const u8 = "A small systems language empowering everyone to build reliable, fast software with explicit memory."
+const Tagline: str = "A small systems language empowering everyone to build reliable, fast software with explicit memory."
 
-const Logo: []const u8 = "<svg class=\"logo\" viewBox=\"0 0 32 32\" aria-hidden=\"true\"><rect width=\"32\" height=\"32\" rx=\"6\"/><circle cx=\"14\" cy=\"18.5\" r=\"6\"/><path d=\"M20 6.5v18\"/></svg>"
+const Logo: str = "<svg class=\"logo\" viewBox=\"0 0 32 32\" aria-hidden=\"true\"><rect width=\"32\" height=\"32\" rx=\"6\"/><circle cx=\"14\" cy=\"18.5\" r=\"6\"/><path d=\"M20 6.5v18\"/></svg>"
 
-const MenuIcon: []const u8 = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 7h16M4 12h16M4 17h16\"/></svg>"
+const MenuIcon: str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 7h16M4 12h16M4 17h16\"/></svg>"
 
-const SearchIcon: []const u8 = "<svg class=\"sicon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"M20 20l-3.5-3.5\"/></svg>"
+const SearchIcon: str = "<svg class=\"sicon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"M20 20l-3.5-3.5\"/></svg>"
 
-const ThemeIcon: []const u8 = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 3v18\"/><path d=\"M12 7.5l4.5 4.5-4.5 4.5\"/></svg>"
+const ThemeIcon: str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 3v18\"/><path d=\"M12 7.5l4.5 4.5-4.5 4.5\"/></svg>"
 
 // Runs before the first paint so the stored theme (light, warm, or dark)
 // and collapsed sidebar state never flash.
-const ThemeScript: []const u8 = "<script>try{var t=localStorage.getItem(\"dyn-theme\");if(t)document.documentElement.dataset.theme=t;if(localStorage.getItem(\"dyn-side\")===\"1\")document.documentElement.classList.add(\"side-collapsed\")}catch(e){}</script>"
+const ThemeScript: str = "<script>try{var t=localStorage.getItem(\"dyn-theme\");if(t)document.documentElement.dataset.theme=t;if(localStorage.getItem(\"dyn-side\")===\"1\")document.documentElement.classList.add(\"side-collapsed\")}catch(e){}</script>"
 
-fn section_tab(o: *Out, prefix: []const u8, target: []const u8, label: []const u8, active: bool) {
+fn section_tab(o: *Out, prefix: str, target: str, label: str, active: bool) {
   raw(o, "<a href=\"")
   text(o, prefix)
   text(o, target)
@@ -32,7 +31,7 @@ fn section_tab(o: *Out, prefix: []const u8, target: []const u8, label: []const u
   raw(o, "</a>")
 }
 
-fn head(o: *Out, prefix: []const u8, title: []const u8, description: []const u8) {
+fn head(o: *Out, prefix: str, title: str, description: str) {
   raw(o, "<!doctype html>\n<html lang=\"en\" data-root=\"")
   text(o, prefix)
   raw(o, "\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>")
@@ -50,7 +49,7 @@ fn head(o: *Out, prefix: []const u8, title: []const u8, description: []const u8)
   raw(o, "site.js\" defer></script>\n</head>\n")
 }
 
-fn top_bar(o: *Out, prefix: []const u8, active_section: []const u8, has_sidebar: bool) {
+fn top_bar(o: *Out, prefix: str, active_section: str, has_sidebar: bool) {
   raw(o, "<a class=\"skip\" href=\"#dyn-content\">Skip to content</a>\n<header class=\"top\">\n<div class=\"top-inner\">\n")
   if has_sidebar {
     raw(o, "<button class=\"icon menu\" type=\"button\" title=\"Toggle sidebar\" aria-label=\"Toggle navigation sidebar\" aria-controls=\"dyn-sidebar\" aria-expanded=\"true\">")
@@ -63,9 +62,9 @@ fn top_bar(o: *Out, prefix: []const u8, active_section: []const u8, has_sidebar:
   raw(o, Logo)
   raw(o, "<span>Dyn</span></a>\n<nav class=\"sections\" aria-label=\"Sections\">")
   section_tab(o, prefix, "book/01-start.html#install", "Install", false)
-  section_tab(o, prefix, "book/index.html", "Book", bytes.equal(active_section, "book"))
-  section_tab(o, prefix, "guide/index.html", "Guides", bytes.equal(active_section, "guide"))
-  section_tab(o, prefix, "api/index.html", "API", bytes.equal(active_section, "api"))
+  section_tab(o, prefix, "book/index.html", "Book", active_section == "book")
+  section_tab(o, prefix, "guide/index.html", "Guides", active_section == "guide")
+  section_tab(o, prefix, "api/index.html", "API", active_section == "api")
   raw(o, "</nav>\n<div class=\"search\" role=\"search\">")
   raw(o, SearchIcon)
   raw(o, "<input id=\"dyn-search\" type=\"search\" placeholder=\"Search docs...\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Search the documentation\" aria-controls=\"dyn-results\"><kbd>/</kbd><div id=\"dyn-panel\" class=\"search-panel\" hidden><div id=\"dyn-search-tabs\" class=\"search-tabs\" role=\"tablist\" aria-label=\"Filter search results\"></div><ul id=\"dyn-results\" role=\"listbox\"></ul><div id=\"dyn-search-foot\" class=\"search-foot\"><span><kbd>&#8593;</kbd><kbd>&#8595;</kbd> navigate</span><span><kbd>&#8629;</kbd> open</span><span><kbd>Esc</kbd> close</span></div></div></div>\n")
@@ -76,7 +75,7 @@ fn top_bar(o: *Out, prefix: []const u8, active_section: []const u8, has_sidebar:
   raw(o, "\">GitHub</a>\n</div>\n</header>\n")
 }
 
-fn sidebar_link(o: *Out, prefix: []const u8, page: Page, is_current: bool) {
+fn sidebar_link(o: *Out, prefix: str, page: Page, is_current: bool) {
   raw(o, "<li><a href=\"")
   text(o, prefix)
   text(o, page.output)
@@ -100,7 +99,7 @@ fn sidebar_link(o: *Out, prefix: []const u8, page: Page, is_current: bool) {
   raw(o, "</a></li>\n")
 }
 
-fn layer_pill(o: *Out, prefix: []const u8, href: []const u8, label: []const u8, active: bool) {
+fn layer_pill(o: *Out, prefix: str, href: str, label: str, active: bool) {
   raw(o, "<a href=\"")
   text(o, prefix)
   text(o, href)
@@ -115,12 +114,12 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
   cur := site.pages[current]
   sec := cur.section
   prefix := root_prefix(o.arena, cur.output)
-  is_api := bytes.equal(sec, "api")
+  is_api := sec == "api"
 
   raw(o, "<nav class=\"sidebar\" id=\"dyn-sidebar\" aria-label=\"Documentation\">\n")
   raw(o, "<div class=\"mobile-tabs\" aria-label=\"Sections\">")
-  section_tab(o, prefix, "book/index.html", "Book", bytes.equal(sec, "book"))
-  section_tab(o, prefix, "guide/index.html", "Guides", bytes.equal(sec, "guide"))
+  section_tab(o, prefix, "book/index.html", "Book", sec == "book")
+  section_tab(o, prefix, "guide/index.html", "Guides", sec == "guide")
   section_tab(o, prefix, "api/index.html", "API", is_api)
   raw(o, "</div>\n")
 
@@ -135,10 +134,10 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
     raw(o, "</p>\n<p class=\"rustdoc-title\">")
     text(o, cur.title)
     raw(o, "</p>\n<div class=\"layer-pills\" aria-label=\"Package layers\">")
-    layer_pill(o, prefix, "api/core.html", "core", bytes.equal(cur.group, "Core") || bytes.equal(cur.output, "api/core.html"))
-    layer_pill(o, prefix, "api/heap.html", "heap", bytes.equal(cur.group, "Heap") || bytes.equal(cur.output, "api/heap.html"))
-    layer_pill(o, prefix, "api/std.html", "std", bytes.equal(cur.group, "Std") || bytes.equal(cur.output, "api/std.html"))
-    layer_pill(o, prefix, "api/vendor.html", "vendor", bytes.equal(cur.group, "Vendor") || bytes.equal(cur.output, "api/vendor.html"))
+    layer_pill(o, prefix, "api/core.html", "core", cur.group == "Core" || cur.output == "api/core.html")
+    layer_pill(o, prefix, "api/heap.html", "heap", cur.group == "Heap" || cur.output == "api/heap.html")
+    layer_pill(o, prefix, "api/std.html", "std", cur.group == "Std" || cur.output == "api/std.html")
+    layer_pill(o, prefix, "api/vendor.html", "vendor", cur.group == "Vendor" || cur.output == "api/vendor.html")
     raw(o, "</div>\n</div>\n")
 
     // In-page section links live directly inside the rustdoc sidebar.
@@ -166,7 +165,7 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
 
   i: usize = 0
   for i < site.pages.len {
-    if !bytes.equal(site.pages[i].section, sec) {
+    if site.pages[i].section != sec {
       i += 1
       continue
     }
@@ -176,8 +175,8 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
     end := i + 1
     count: usize = 1
     has_current := i == current
-    for end < site.pages.len && bytes.equal(site.pages[end].group, group) {
-      if bytes.equal(site.pages[end].section, sec) {
+    for end < site.pages.len && site.pages[end].group == group {
+      if site.pages[end].section == sec {
         count += 1
         if end == current { has_current = true }
       }
@@ -185,7 +184,7 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
     }
 
     // On API tab, layer-pills already jump to core/heap/std/vendor; show just Overview.
-    if is_api && bytes.equal(group, "API Reference") {
+    if is_api && group == "API Reference" {
       raw(o, "<div class=\"nav-section\">\n<ul>\n")
       sidebar_link(o, prefix, site.pages[i], i == current)
       raw(o, "</ul>\n</div>\n")
@@ -194,10 +193,10 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
     }
     if use_details {
       is_open := has_current ||
-        (bytes.equal(group, "Core") && bytes.equal(cur.output, "api/core.html")) ||
-        (bytes.equal(group, "Heap") && bytes.equal(cur.output, "api/heap.html")) ||
-        (bytes.equal(group, "Std") && bytes.equal(cur.output, "api/std.html")) ||
-        (bytes.equal(group, "Vendor") && bytes.equal(cur.output, "api/vendor.html"))
+        (group == "Core" && cur.output == "api/core.html") ||
+        (group == "Heap" && cur.output == "api/heap.html") ||
+        (group == "Std" && cur.output == "api/std.html") ||
+        (group == "Vendor" && cur.output == "api/vendor.html")
       raw(o, "<details class=\"nav-group\"")
       if is_open { raw(o, " open data-default-open=\"1\"") }
       raw(o, "><summary class=\"group\"><span>")
@@ -206,7 +205,7 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
       number(o, count)
       raw(o, "</span></summary>\n<ul>\n")
       for index in i..end {
-        if bytes.equal(site.pages[index].section, sec) {
+        if site.pages[index].section == sec {
           sidebar_link(o, prefix, site.pages[index], index == current)
         }
       }
@@ -216,7 +215,7 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
       text(o, group)
       raw(o, "</span></p>\n<ul>\n")
       for index in i..end {
-        if bytes.equal(site.pages[index].section, sec) {
+        if site.pages[index].section == sec {
           sidebar_link(o, prefix, site.pages[index], index == current)
         }
       }
@@ -233,7 +232,7 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
     raw(o, "guide/vendor.html\">Vendor guide &#8594;</a><a href=\"")
     text(o, prefix)
     raw(o, "guide/ffi.html\">C interop (FFI) &#8594;</a></div>\n")
-  } else if bytes.equal(sec, "guide") {
+  } else if sec == "guide" {
     raw(o, "<div class=\"side-foot\"><a href=\"")
     text(o, prefix)
     raw(o, "api/index.html\">API Reference &#8594;</a></div>\n")
@@ -264,7 +263,7 @@ fn contents(o: *Out, headings: []const Heading) {
   raw(o, "</aside>\n")
 }
 
-fn pager_link(o: *Out, prefix: []const u8, page: Page, class: []const u8, label: []const u8) {
+fn pager_link(o: *Out, prefix: str, page: Page, class: str, label: str) {
   raw(o, "<a class=\"")
   raw(o, class)
   raw(o, "\" href=\"")
@@ -283,11 +282,11 @@ fn footer(o: *Out) {
   raw(o, "\">Dyn repository</a> by a static generator written in Dyn.</p></footer>\n")
 }
 
-fn api_breadcrumb(o: *Out, prefix: []const u8, page: Page) {
-  layer := "core"
-  if bytes.equal(page.group, "Heap") { layer = "heap" }
-  if bytes.equal(page.group, "Std") { layer = "std" }
-  if bytes.equal(page.group, "Vendor") { layer = "vendor" }
+fn api_breadcrumb(o: *Out, prefix: str, page: Page) {
+  layer: str = "core"
+  if page.group == "Heap" { layer = "heap" }
+  if page.group == "Std" { layer = "std" }
+  if page.group == "Vendor" { layer = "vendor" }
   raw(o, "<p class=\"rustdoc-crumb\"><a href=\"")
   text(o, prefix)
   raw(o, "api/index.html\">api</a><span>/</span><a href=\"")
@@ -302,11 +301,11 @@ fn api_breadcrumb(o: *Out, prefix: []const u8, page: Page) {
 }
 
 // A whole page around body, the page's rendered contents.
-fn page_frame(r: *Render, o: *Out, body: []const u8) {
+fn page_frame(r: *Render, o: *Out, body: str) {
   site := r.site
   page := site.pages[r.page]
   prefix := root_prefix(r.scratch, page.output)
-  is_rustdoc := bytes.equal(page.section, "api")
+  is_rustdoc := page.section == "api"
   title := page.title
   if page.chapter != 0 { title = chapter_name(page.title) }
   head(o, prefix, strings.format(r.scratch, "{} - Dyn", title), r.description)
@@ -337,7 +336,7 @@ fn page_frame(r: *Render, o: *Out, body: []const u8) {
     j := r.page
     for j > 0 {
       j -= 1
-      if bytes.equal(site.pages[j].section, page.section) {
+      if site.pages[j].section == page.section {
         has_prev = true
         prev_idx = j
         break
@@ -348,7 +347,7 @@ fn page_frame(r: *Render, o: *Out, body: []const u8) {
     pager_link(o, prefix, site.pages[prev_idx], "previous", "Previous")
   }
   for j in (r.page + 1)..site.pages.len {
-    if bytes.equal(site.pages[j].section, page.section) {
+    if site.pages[j].section == page.section {
       pager_link(o, prefix, site.pages[j], "next", "Next")
       break
     }
@@ -356,7 +355,7 @@ fn page_frame(r: *Render, o: *Out, body: []const u8) {
   raw(o, "</nav>\n<p class=\"source\"><a href=\"")
   raw(o, Repository)
   if page.generated {
-    if bytes.equal(page.source, "api/index.md") {
+    if page.source == "api/index.md" {
       raw(o, "/blob/main/tools/site_api.py\">View API generator source</a></p>\n")
     } else {
       rel := page.source[4..page.source.len - 3]
@@ -377,7 +376,7 @@ fn page_frame(r: *Render, o: *Out, body: []const u8) {
   raw(o, "</div>\n</body>\n</html>\n")
 }
 
-fn crate_row(o: *Out, href: []const u8, name: []const u8, count: usize, words: []const u8) {
+fn crate_row(o: *Out, href: str, name: str, count: usize, words: str) {
   raw(o, "<a class=\"crate-card\" href=\"")
   text(o, href)
   raw(o, "\"><div class=\"crate-head\"><span class=\"crate-name\">")
@@ -389,7 +388,7 @@ fn crate_row(o: *Out, href: []const u8, name: []const u8, count: usize, words: [
   raw(o, "</p></a>\n")
 }
 
-fn domain_card(o: *Out, href: []const u8, title: []const u8, words: []const u8, cta: []const u8) {
+fn domain_card(o: *Out, href: str, title: str, words: str, cta: str) {
   raw(o, "<div class=\"domain\"><h3>")
   text(o, title)
   raw(o, "</h3><p>")
@@ -401,7 +400,7 @@ fn domain_card(o: *Out, href: []const u8, title: []const u8, words: []const u8, 
   raw(o, " &#8594;</a></div>\n")
 }
 
-fn ecosystem_card(o: *Out, href: []const u8, badge: []const u8, name: []const u8, words: []const u8, meta: []const u8) {
+fn ecosystem_card(o: *Out, href: str, badge: str, name: str, words: str, meta: str) {
   raw(o, "<a class=\"eco-card\" href=\"")
   text(o, href)
   raw(o, "\"><div class=\"eco-top\"><span class=\"eco-badge\">")
@@ -415,7 +414,7 @@ fn ecosystem_card(o: *Out, href: []const u8, badge: []const u8, name: []const u8
   raw(o, "</span></a>\n")
 }
 
-fn stat_cell(o: *Out, count: usize, label: []const u8) {
+fn stat_cell(o: *Out, count: usize, label: str) {
   raw(o, "<div class=\"stat\"><span class=\"stat-n\">")
   number(o, count)
   raw(o, "</span><span class=\"stat-l\">")
@@ -424,7 +423,7 @@ fn stat_cell(o: *Out, count: usize, label: []const u8) {
 }
 
 // The home page: bold, crisp, zero-dependency showcase.
-fn home(o: *Out, site: *const Site, program: []const u8) {
+fn home(o: *Out, site: *const Site, program: str) {
   core_n: usize = 0
   heap_n: usize = 0
   std_n: usize = 0
@@ -433,10 +432,10 @@ fn home(o: *Out, site: *const Site, program: []const u8) {
   for page in site.pages {
     if page.chapter != 0 { chapter_n += 1 }
     if !page.api_module { continue }
-    if bytes.equal(page.group, "Core") { core_n += 1 }
-    if bytes.equal(page.group, "Heap") { heap_n += 1 }
-    if bytes.equal(page.group, "Std") { std_n += 1 }
-    if bytes.equal(page.group, "Vendor") { vendor_n += 1 }
+    if page.group == "Core" { core_n += 1 }
+    if page.group == "Heap" { heap_n += 1 }
+    if page.group == "Std" { std_n += 1 }
+    if page.group == "Vendor" { vendor_n += 1 }
   }
   total_mods := core_n + heap_n + std_n + vendor_n
 
@@ -455,7 +454,7 @@ fn home(o: *Out, site: *const Site, program: []const u8) {
   text(o, site.release)
   raw(o, "'</code><button type=\"button\" class=\"install-copy\" data-copy-target=\"dyn-install-cmd\" aria-label=\"Copy install command\">Copy</button></div>\n<p class=\"install-meta\">Linux x64 &#183; macOS ARM64 &#183; Windows x64 &#183; Zero LLVM or system toolchain required</p>\n</div>\n</div>\n")
   raw(o, "<div class=\"hero-code\">\n<div class=\"hero-window\">\n<div class=\"hero-chrome\"><span class=\"dots\" aria-hidden=\"true\"><i></i><i></i><i></i></span><span class=\"file-tab\">main.dyn</span><span class=\"chrome-tag\">native binary</span></div>\n<div class=\"code\" data-lang=\"dyn\"><pre><code>")
-  highlight_dyn(o, &site.lexicon, bytes.trim_right(program))
+  highlight_dyn(o, &site.lexicon, strings.trim_right(program))
   raw(o, "</code></pre></div>\n<div class=\"hero-term\"><span class=\"t-prompt\">$</span> <span class=\"t-cmd\">dyn run . -- main.dyn</span><span class=\"t-out\">26 main.dyn</span></div>\n</div>\n</div>\n</div>\n")
   raw(o, "<div class=\"band-inner\">\n<div class=\"stats-bar\">\n")
   stat_cell(o, chapter_n, "Tested Book Chapters")

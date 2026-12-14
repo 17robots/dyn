@@ -89,7 +89,7 @@ fn bare_return_newline(flag: bool) {
 
 fn main() {
   // Raw multi-line string: preserves backslashes, quotes, and newlines verbatim.
-  raw := `line1\\n"quoted"
+  raw: []const u8 = `line1\\n"quoted"
   indented line2`
   if raw.len != 32 || !bytes.contains(raw, "\\\\n") || !bytes.contains(raw, "\\n  indented") {
     #panic("raw string")

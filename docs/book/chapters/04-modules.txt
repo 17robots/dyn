@@ -14,7 +14,7 @@ An `enum` defines a closed set of variants. When you branch on an enum with `cas
 
 - `.Variant` infers the enum type from context (`return .Add`, `fail .Unknown`, or inside `case` arms).
 - Single-statement `case` arms can omit braces: `.Add => console.println("add")`.
-- `case` also works on integers and byte slices (`[]const u8`), where `_` catches all remaining inputs.
+- `case` also works on integers and `str` text values, where `_` catches all remaining inputs.
 
 # Domain error enums
 Good Dyn code translates low-level errors (`parse.ParseErr`, `fs.IoErr`) into an application error enum at module boundaries so callers handle meaningful failures instead of internal details. When a function genuinely has two distinct error categories, `T!(A | B)` lets it fail with either.
@@ -34,7 +34,7 @@ enum CommandErr {
   BadNumber,
 }
 
-fn command(word: []const u8) Command!CommandErr {
+fn command(word: str) Command!CommandErr {
   case word {
     "add" => return .Add
     "done" => return .Done
@@ -43,7 +43,7 @@ fn command(word: []const u8) Command!CommandErr {
   }
 }
 
-fn task_number(text: []const u8) u32!CommandErr {
+fn task_number(text: str) u32!CommandErr {
   return parse.value<u32>(text) catch { fail .BadNumber }
 }
 

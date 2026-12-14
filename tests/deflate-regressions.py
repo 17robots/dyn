@@ -55,7 +55,7 @@ fn check(encoded: []const u8, expected: []const u8, wrapped: bool, corrupt: bool
     }
   }
 }
-fn fixture(encoded_path: []const u8, expected_path: []const u8, wrapped: bool, corrupt: bool) {
+fn fixture(encoded_path: str, expected_path: str, wrapped: bool, corrupt: bool) {
   owned := memory.arena_alloc(4000000)
   encoded := fs.read_all(owned, encoded_path, 1000000) catch { #panic("cannot read a fixture") }
   expected := fs.read_all(owned, expected_path, 1000000) catch { #panic("cannot read a fixture") }

@@ -15,8 +15,8 @@ use "core/io"
 use "std/net/socket"
 use mem "heap/mem"
 fn check(ok: bool) { if !ok { #panic("event readiness") } }
-fn is(err: io.IoErr, text: []const u8) bool {
-  return bytes.equal(io.text(err), text)
+fn is(err: io.IoErr, text: str) bool {
+  return io.text(err) == text
 }
 fn open_err(arena: *mem.Arena, capacity: usize) io.IoErr {
   _ = event.open(arena, capacity) catch err { return err }

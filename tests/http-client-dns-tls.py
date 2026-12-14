@@ -144,7 +144,7 @@ use "std/net/socket"
 use "std/net/tls13"
 use "std/time"
 
-fn passthrough_tls_dial(arena: *mem.Arena, user: rawptr, conn: *net.Connection, host: []const u8) http.TlsTransport!io.IoErr {{
+fn passthrough_tls_dial(arena: *mem.Arena, user: rawptr, conn: *net.Connection, host: str) http.TlsTransport!io.IoErr {{
   _ = arena
   _ = host
   called := #cast(*u32, user)

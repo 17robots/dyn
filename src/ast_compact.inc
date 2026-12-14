@@ -100,7 +100,7 @@ static bool foreign_type_message(const char *name, size_t length, char *message,
   }
   /* A primitive in the wrong case, such as I32 or Usize. */
   static const char *const primitives[] = {"i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32",
-                                           "u64", "u128", "usize", "f16", "f32", "f64", "bool", "str", "rawptr"};
+                                           "u64", "u128", "usize", "f16", "f32", "f64", "bool", "str", "cstr", "rawptr"};
   for (size_t i = 0; i < sizeof(primitives) / sizeof(primitives[0]); ++i) {
     if (strlen(primitives[i]) != length) continue;
     size_t k = 0;
@@ -209,6 +209,7 @@ static DynType compact_type_for_init(CompactNode type_node, CompactNode init_nod
 }
 static DynType compact_instance(CompactNode, CompactNode, const DynSource *, DynAstProgram *);
 static DynExprId compact_expr(CompactNode, const DynSource *, DynAstProgram *, unsigned *);
+static uint32_t compact_stmt(CompactNode, const DynSource *, DynAstProgram *, unsigned *, uint32_t);
 static CompactNode compact_parent(CompactNode n) {
   if (!compact_null(n)) n.id = compact_data(n)->parent;
   return n;
@@ -691,6 +692,10 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
       CompactNode begin = compact_child(node, 0),
              end = compact_child(node, first - 1);
       e.span = (DynSpan){compact_span(begin).start_byte, compact_span(end).end_byte};
+      if (e.type == DYN_TYPE_INFER) {
+        DynType resolved = parse_type_name(e.span, s, a);
+        if (dyn_type_is_simd(resolved)) e.type = resolved;
+      }
     } else {
       e.span = compact_span(node);
       e.boolean = true;
@@ -806,7 +811,8 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
       return DYN_NO_EXPR;
     }
     e.kind = DYN_EXPR_STRING;
-    e.type = DYN_TYPE_STRING;
+    e.type = intern_slice(a, DYN_TYPE_U8, true);
+    e.boolean = true;
     e.integer = (uint32_t)a->string_count;
     a->strings[a->string_count++] = (DynAstString){data, length};
   } else if (!(k != EXP_OFFSET)) {
@@ -927,6 +933,17 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
     } else {
       e.boolean = false;
       e.right = compact_expr(c1, s, a, errors);
+    }
+  } else if (k == EXP_IF || k == EXP_CASE) {
+    e.kind = k == EXP_IF ? DYN_EXPR_IF : DYN_EXPR_CASE;
+    e.type = DYN_TYPE_INFER;
+    e.boolean = true;
+    e.catch_local = UINT32_MAX;
+    uint32_t stmt = compact_stmt(node, s, a, errors, a->current_loop_depth);
+    e.item_start = (uint32_t)a->child_count;
+    if (reserve_child(a)) {
+      a->children[a->child_count++] = stmt;
+      e.item_count = 1;
     }
   } else {
     compact_diagnostic(node, s, errors,
@@ -1182,7 +1199,7 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
     }
     st.expression = compact_expr(compact_last(n), s, a, errors);
     st.assignment_op = compact_operator(n, s);
-  } else if (!(k != SRC_IF)) {
+  } else if (k == SRC_IF || k == EXP_IF) {
     st.kind = DYN_STMT_IF;
     st.expression = compact_expr(compact_child(n, 0), s, a, errors);
     CompactNode b = compact_child(n, 1);
@@ -1216,7 +1233,7 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
       .boolean = true, .span = open, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR};
     st.expression = (DynExprId)a->expression_count++;
     compact_block(n, s, a, errors, loop_depth, &st.body_start, &st.body_count);
-  } else if (!(k != SRC_CASE)) {
+  } else if (k == SRC_CASE || k == EXP_CASE) {
     compact_case(n, s, a, errors, loop_depth, &st);
   } else if (!(k != SRC_FOR)) {
     st.kind = DYN_STMT_FOR;
@@ -1274,7 +1291,7 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
       /* A lone name is a loop label or, in a catch block, a value; sema
          decides. Any other expression is `break value`. */
       CompactNode child = compact_child(n, 0);
-      if (compact_kind(child) == EXP_NAME)
+      if (compact_kind(child) == EXP_NAME && !compact_flag(n, EXP_PRIMARY))
         st.control_label = compact_span(child);
       else
         st.expression = compact_expr(child, s, a, errors);

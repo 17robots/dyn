@@ -211,8 +211,8 @@ fn h3_stop(worker: *Worker) {
 }
 
 // The Alt-Svc value for TCP responses, or empty.
-fn alt_svc(worker: *Worker) []const u8 {
-  return worker.alt_svc[..worker.alt_svc_length]
+fn alt_svc(worker: *Worker) str {
+  return #cast(str, worker.alt_svc[..worker.alt_svc_length])
 }
 
 // ---------------------------------------------------------------- connections

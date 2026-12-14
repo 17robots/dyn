@@ -48,14 +48,14 @@ fn pipe_write_native(handle: isize, source: []const u8) usize!io.IoErr {
 // A regular file with an execute bit, symlinks followed (stat, which never
 // opens the file).
 fn executable_native(path: []const u8) bool {
-  information := fs.metadata(path) catch { return false }
+  information := fs.metadata(#cast(str, path)) catch { return false }
   return (information.mode & 0o170000) == 0o100000 && (information.mode & 0o111) != 0
 }
 
 extern fn argument_count "dyn_arguments_count"() *i32
 extern fn argument_length "dyn_arguments_length"(value: *const u8) usize
 extern fn argument_vector "dyn_arguments_vector"() ***const u8
-fn arguments_native(arena: *mem.Arena) [][]const u8!io.IoErr {
+fn arguments_native(arena: *mem.Arena) []str!io.IoErr {
   count := argument_count().*
   if count < 0 { fail .InvalidInput }
   result := argument_slots(arena, #cast(usize, count))
@@ -66,7 +66,7 @@ fn arguments_native(arena: *mem.Arena) [][]const u8!io.IoErr {
     size := argument_length(source)
     destination := mem.push_bytes(arena, size)
     _ = slice.copy(destination, c.array(source, size))
-    result[at] = destination
+    result[at] = #cast(str, destination)
     at += 1
   }
   return result

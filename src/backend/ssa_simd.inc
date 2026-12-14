@@ -3,8 +3,9 @@
    vectors); AArch64 emits hardware NEON; RISC-V, Thumb-2 and --no-float
    lower to portable scalar lane loops over the aligned vector storage. */
 
-static bool ssa_simd_hw(const Ssa *s) {
-  return !s->ctx->no_float && !s->ctx->rv64 && !s->ctx->rv32 && !s->ctx->t32;
+static bool ssa_simd_hw(const Ssa *s, DynType vtype) {
+  unsigned bytes = dyn_simd_bytes(vtype);
+  return (bytes == 16 || bytes == 32) && !s->ctx->no_float && !s->ctx->rv64 && !s->ctx->rv32 && !s->ctx->t32;
 }
 
 static int32_t ssa_simd_splat(Ssa *s, DynType vtype, int32_t elem_val) {
@@ -77,14 +78,14 @@ static int32_t ssa_simd_scalar_binary(Ssa *s, DynType vtype, DynOperator op, int
 }
 
 static int32_t ssa_simd_unary(Ssa *s, DynType vtype, DynOperator op, int32_t src_addr) {
-  if (!ssa_simd_hw(s)) return ssa_simd_scalar_unary(s, vtype, op, src_addr);
+  if (!ssa_simd_hw(s, vtype)) return ssa_simd_scalar_unary(s, vtype, op, src_addr);
   int32_t dst = ssa_temporary(s, vtype);
   ssa_emit(s, SO_SIMD, SC_NONE, dst, src_addr, -1, (int64_t)vtype, (int64_t)op);
   return dst;
 }
 
 static int32_t ssa_simd_binary(Ssa *s, DynType vtype, DynOperator op, int32_t lhs_addr, int32_t rhs_addr) {
-  if (!ssa_simd_hw(s)) return ssa_simd_scalar_binary(s, vtype, op, lhs_addr, rhs_addr);
+  if (!ssa_simd_hw(s, vtype)) return ssa_simd_scalar_binary(s, vtype, op, lhs_addr, rhs_addr);
   if (op == DYN_OP_EQ || op == DYN_OP_NE)
     return ssa_emit(s, SO_SIMD_CMP, SC_INT, lhs_addr, rhs_addr, -1, (int64_t)vtype, (int64_t)op);
   int32_t dst = ssa_temporary(s, vtype);
@@ -93,9 +94,9 @@ static int32_t ssa_simd_binary(Ssa *s, DynType vtype, DynOperator op, int32_t lh
 }
 
 static void ssa_simd_assign_op(Ssa *s, int32_t target_addr, DynType vtype, DynOperator op, int32_t rhs_addr) {
-  if (!ssa_simd_hw(s)) {
+  if (!ssa_simd_hw(s, vtype)) {
     int32_t res = ssa_simd_scalar_binary(s, vtype, op, target_addr, rhs_addr);
-    ssa_copy_aggregate(s, target_addr, res, dyn_simd_bytes(vtype), dyn_simd_bytes(vtype));
+    ssa_copy_aggregate(s, target_addr, res, dyn_simd_bytes(vtype), dyn_simd_align(vtype));
     return;
   }
   ssa_emit(s, SO_SIMD, SC_NONE, target_addr, target_addr, rhs_addr, (int64_t)vtype, (int64_t)op);

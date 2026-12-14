@@ -4,10 +4,10 @@ use platform "std/os/macos"
 use proc "std/process"
 use mem "heap/mem"
 
-fn temporary_root(arena: *mem.Arena) []const u8 {
+fn temporary_root(arena: *mem.Arena) str {
   root := proc.environment_or(arena, "TMPDIR", "/tmp")
   if root.len == 0 { return "/tmp" }
   return root
 }
 
-const TempSeparator: []const u8 = "/"
+const TempSeparator: str = "/"

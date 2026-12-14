@@ -34,6 +34,10 @@ pub fn overflowed(state: *const Buffer) bool {
 pub fn bytes(state: *const Buffer) []const u8 {
   return state.data[..state.length]
 }
+// The text written so far as a str view.
+pub fn text(state: *const Buffer) str {
+  return #cast(str, state.data[..state.length])
+}
 pub fn remaining(state: *const Buffer) usize {
   if state.length > state.data.len { return 0 }
   return state.data.len - state.length
@@ -308,6 +312,9 @@ fn put_one(state: *Buffer, value: any) bool {
     usize(item) => {
       ok = put_u64(state, item)
     }
+    str(item) => {
+      ok = put(state, #cast([]const u8, item))
+    }
     []const u8(item) => {
       ok = put(state, item)
     }
@@ -439,6 +446,9 @@ fn put_u64_width(state: *Buffer, value: u64, width: usize, padding: u8) bool {
 pub fn write(state: *Buffer, value: []const u8) {
   _ = put(state, value)
 }
+pub fn write_str(state: *Buffer, value: str) {
+  _ = put(state, #cast([]const u8, value))
+}
 pub fn write_byte(state: *Buffer, value: u8) {
   _ = put_byte(state, value)
 }
@@ -542,11 +552,11 @@ pub fn write_values(state: *Buffer, values: ...any) {
 //   {!no text: *Node}           a value with no text form, by its type
 // io.print and the other SDK print functions write the same markers. Sticky
 // like the other writes.
-pub fn print(state: *Buffer, template: []const u8, arguments: ...any) {
+pub fn print(state: *Buffer, template: str, arguments: ...any) {
   print_arguments(state, template, arguments)
 }
 
-pub fn print_arguments(state: *Buffer, template: []const u8, arguments: []const any) {
+pub fn print_arguments(state: *Buffer, template: str, arguments: []const any) {
   if stopped(state) { return }
   start := state.length
   next_argument: usize = 0
@@ -556,7 +566,7 @@ pub fn print_arguments(state: *Buffer, template: []const u8, arguments: []const 
     piece := template_piece(template, at)
     at = piece.end
     if piece.kind == .Text || piece.kind == .Stray {
-      ok = put(state, piece.text)
+      ok = put(state, #cast([]const u8, piece.text))
     } else if next_argument < arguments.len {
       ok = put_piece_value(state, piece, arguments[next_argument])
       next_argument += 1
@@ -589,7 +599,7 @@ pub enum Align { Auto, Left, Right }
 // for Text, Stray and Bad: a run of literal text, one brace for {{, }} or a
 // lone brace, or the whole bad spec. end is where the next piece starts.
 pub struct Piece {
-  text: []const u8,
+  text: str,
   end: usize,
   kind: PieceKind,
   width: u16,
@@ -611,7 +621,7 @@ pub struct Piece {
 //   {c} {:3c}  an integer as the character it codes, such as '#' for 35
 // A brace, up to 32 bytes with no space, quote or brace, and a closing
 // brace that is none of these is Bad; any other lone brace is Stray.
-pub fn template_piece(template: []const u8, at: usize) Piece {
+pub fn template_piece(template: str, at: usize) Piece {
   end := at
   for end < template.len && template[end] != '{' && template[end] != '}' {
     end += 1
@@ -628,7 +638,7 @@ pub fn template_piece(template: []const u8, at: usize) Piece {
   if byte != '{' || close >= template.len || close - at > 33 || template[close] != '}' {
     return Piece{ text: template[at..at + 1], end: at + 1, kind: .Stray }
   }
-  piece := spec_piece(template[at + 1..close])
+  piece := spec_piece(#cast([]const u8, template[at + 1..close]))
   piece.text = template[at..close + 1]
   piece.end = close + 1
   return piece
@@ -1043,14 +1053,16 @@ fn put_piece(state: *Buffer, piece: Piece, value: any) bool {
 
 // The spec inside a piece's braces, such as :<x10.
 fn spec_text(piece: Piece) []const u8 {
-  if piece.text.len < 2 { return piece.text }
-  return piece.text[1..piece.text.len - 1]
+  raw := #cast([]const u8, piece.text)
+  if raw.len < 2 { return raw }
+  return raw[1..raw.len - 1]
 }
 
 // What a value's type is called in a marker: text for text, else its
 // TypeInfo name.
 fn put_type_name(state: *Buffer, value: any) bool {
   case value {
+    str => { return put(state, "str") }
     []const u8 => { return put(state, "text") }
     []u8 => { return put(state, "text") }
     _ => {}

@@ -12,7 +12,7 @@ use parse "core/parse"
 use mem "heap/mem"
 use strings "heap/strings"
 use "core/bytes"
-fn semver_failure(input: []const u8) parse.ParseErr {
+fn semver_failure(input: str) parse.ParseErr {
   _ = semver.parse(input) catch err { return err }
   #panic("semver should fail")
 }
@@ -30,11 +30,11 @@ fn invalid_at(err: parse.ParseErr) usize {
     .Unsupported(offset) => { #panic("unexpected TooLarge") }
   }
 }
-fn url_offset(input: []const u8) usize {
+fn url_offset(input: str) usize {
   _ = url.parse(input) catch err { return invalid_at(err) }
   #panic("url should fail")
 }
-fn decode_offset(arena: *mem.Arena, input: []const u8) usize {
+fn decode_offset(arena: *mem.Arena, input: str) usize {
   _ = url.percent_decode(arena, input) catch err { return invalid_at(err) }
   #panic("decode should fail")
 }
@@ -50,7 +50,7 @@ fn main() {
     if !too_large(semver_failure(input)) { #panic("semver overflow") }
   }
   parsed := url.parse("https://example.com/p?q#f") catch { #panic("url valid") }
-  if !bytes.equal(parsed.path, "/p") { #panic("url valid") }
+  if parsed.path != "/p" { #panic("url valid") }
   for input in [":x", "1:x", "a!:x"] {
     _ = url_offset(input)
   }
@@ -66,9 +66,9 @@ fn main() {
     if decode_offset(arena, input) != 3 || mem.arena_mark(arena) != mark { #panic("decode offset rollback") }
   }
   good_decode := url.percent_decode(arena, "a%20b+") catch { #panic("decode success") }
-  if !bytes.equal(good_decode, "a b+") || mem.arena_mark(arena) != mark + 4 { #panic("decode success ownership") }
+  if good_decode != "a b+" || mem.arena_mark(arena) != mark + 4 { #panic("decode success ownership") }
   encoded := url.percent_encode(arena, "a b/")
-  if !bytes.equal(encoded, "a%20b%2f") || mem.arena_mark(arena) != mark + 12 { #panic("encode ownership") }
+  if encoded != "a%20b%2f" || mem.arena_mark(arena) != mark + 12 { #panic("encode ownership") }
   empty := url.percent_decode(arena, "") catch { #panic("decode empty") }
   if empty.len != 0 { #panic("decode empty") }
 }

@@ -15,7 +15,7 @@ use mem "heap/mem"
 use fs "std/fs"
 use process "std/process"
 use "core/parse"
-use "core/bytes"
+use "heap/strings"
 fn main() {
   arena := mem.arena_alloc(0)
   defer { mem.arena_release(arena) }
@@ -35,12 +35,12 @@ fn main() {
 }
 
 // Writes data to path; whether it worked.
-fn fs_write_file(path: []const u8, data: []const u8) bool {
+fn fs_write_file(path: str, data: []const u8) bool {
   fs.write_all(path, data) catch { return false }
   return true
 }
 '''
-ENCODER='''if bytes.starts_with(args[1], "encode") {
+ENCODER='''if strings.starts_with(args[1], "encode") {
   channels := parse.value<u8>(args[1][6..]) catch 0
   pixels: [16]u8
   for i in 0..4 { for j in 0..#cast(usize, channels) { pixels[i * #cast(usize, channels) + j] = #cast(u8, (i * 51 + j * 37)) } }

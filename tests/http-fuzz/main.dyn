@@ -48,10 +48,10 @@ fn form_round_trip(context: rawptr, input: []const u8) bool {
     encoded[3 * i + 2] = hex_digit(input[i] & 15)
   }
   decoded: [256]u8
-  value := http.form_decode(decoded[..], encoded[..3 * input.len]) catch { return false }
-  if !bytes.equal(value, input) { return false }
+  value := http.form_decode(decoded[..], #cast(str, encoded[..3 * input.len])) catch { return false }
+  if !bytes.equal(#cast([]const u8, value), input) { return false }
   small: [8]u8
-  raw := http.form_decode(small[..], input) catch { return true }
+  raw := http.form_decode(small[..], #cast(str, input)) catch { return true }
   return raw.len <= input.len
 }
 
@@ -76,7 +76,7 @@ fn header_injection(context: rawptr, input: []const u8) bool {
   split := bytes.find_byte(input, ':') catch { return true }
   capture := Capture{}
   response := http.Response{ output: io.Writer{ data: &capture, write: capture_write } }
-  headers: [1]http.Header = [http.Header{ name: input[..split], value: input[split + 1..] }]
+  headers: [1]http.Header = [http.Header{ name: #cast(str, input[..split]), value: #cast(str, input[split + 1..]) }]
   http.respond(&response, "", http.ResponseOptions{ content_type: "text/plain", headers: headers[..] }) catch { return capture.length == 0 }
   head := capture.bytes[..capture.length]
   lines: usize = 0
@@ -96,7 +96,7 @@ fn escaping(context: rawptr, input: []const u8) bool {
   storage: [8 * 256]u8
   if input.len > 256 { return true }
   page := html.writer(storage[..])
-  html.text(&page, input)
+  html.text(&page, #cast(str, input))
   output := html.output(&page).bytes
   expected: usize = 0
   for byte in input {
@@ -114,7 +114,7 @@ fn escaping(context: rawptr, input: []const u8) bool {
   return true
 }
 
-fn run(name: []const u8, cases: usize, corpus: []const []const u8, predicate: fn(rawptr, []const u8) bool) {
+fn run(name: str, cases: usize, corpus: []const []const u8, predicate: fn(rawptr, []const u8) bool) {
   work: [2048]u8
   result := testing.fuzz(testing.FuzzOptions{ seed: 20261110, cases: cases, shrink_checks: 20000 }, corpus, work[..], predicate, nil)
   if !result.passed {

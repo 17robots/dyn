@@ -17,15 +17,15 @@ use io "core/io"
 // blocks the signals it watches, and a new program must not inherit that.
 pub struct StartOptions {
   input: isize, output: isize, error: isize,
-  directory: []const u8, group: bool, session: bool,
+  directory: str, group: bool, session: bool,
 }
 
 // value as a NUL-terminated string in arena; text holding NUL fails.
-fn c_string(arena: *mem.Arena, value: []const u8) *const u8!io.IoErr {
-  return try c.string_from_bytes(arena, value)
+fn c_string(arena: *mem.Arena, value: str) *const u8!io.IoErr {
+  return try c.string_from_bytes(arena, #cast([]const u8, value))
 }
 
-fn c_vector(arena: *mem.Arena, values: [][]const u8) *CString!io.IoErr {
+fn c_vector(arena: *mem.Arena, values: []const str) *CString!io.IoErr {
   slots := mem.push_array<CString>(arena, values.len + 1)
   for at in 0..values.len {
     slots[at].value = try c_string(arena, values[at])
@@ -47,7 +47,7 @@ fn close_raw(descriptor: isize) {
 // Failure: an empty path or text holding NUL fails with InvalidInput. A child
 // that cannot start (a missing program or directory) fails here with the
 // reason exec gave, the child reaped.
-pub fn spawn(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, environment: [][]const u8, options: StartOptions) isize!io.IoErr {
+pub fn spawn(arena: *mem.Arena, path: str, arguments: []const str, environment: []const str, options: StartOptions) isize!io.IoErr {
   if path.len == 0 { fail .InvalidInput }
   mark := mem.arena_mark(arena)
   defer mem.arena_rewind(arena, mark)

@@ -10,28 +10,29 @@ extern fn threadsafe "sqlite3_threadsafe"() i32
 fn close(database: sqlite.Database) {
   sqlite.close(database)
 }
-fn fails(name: []const u8, scratch: []u8) bool {
-  _ = sqlite.open_with_options(name, scratch, sqlite.OpenOptions{caller_serialized:true}) catch { return true }
+fn fails(name: []const u8) bool {
+  _ = sqlite.open_with_options(name, sqlite.OpenOptions{caller_serialized:true}) catch { return true }
   return false
 }
 fn main() {
-  scratch:[128]u8
-  defaults:=sqlite.open_with_options(":memory:",scratch[..],sqlite.OpenOptions{}) catch { #panic("open") }
+  defaults:=sqlite.open_with_options(":memory:",sqlite.OpenOptions{}) catch { #panic("open") }
   defer close(defaults)
   if threadsafe()==1 && db_mutex(defaults)==nil { #panic("default changed") }
-  owned:=sqlite.open_with_options(":memory:",scratch[..],sqlite.OpenOptions{caller_serialized:true}) catch { #panic("open") }
+  owned:=sqlite.open_with_options(":memory:",sqlite.OpenOptions{caller_serialized:true}) catch { #panic("open") }
   if db_mutex(owned)!=nil { #panic("caller serialized flag") }
   defer close(owned)
-  sqlite.execute(owned,"CREATE TABLE counter(value INTEGER); INSERT INTO counter VALUES(0); UPDATE counter SET value=value+1",scratch[..]) catch { #panic("execute") }
+  sqlite.execute(owned,"CREATE TABLE counter(value INTEGER); INSERT INTO counter VALUES(0); UPDATE counter SET value=value+1") catch { #panic("execute") }
   prepared:=sqlite.prepare(owned,"SELECT value FROM counter") catch { #panic("prepare") }
   statement:=prepared.statement
   defer sqlite.finalize(&statement)
   stepped:=sqlite.step(&statement) catch { #panic("step") }
   column:=sqlite.column(&statement,0) catch { #panic("column") }
   if stepped!=sqlite.State.Row || column.integer!=1 { #panic("query") }
-  if !fails("bad\0name",scratch[..]) { #panic("nul") }
-  if !fails(":memory:",scratch[..0]) { #panic("capacity") }
-  if !fails("/no-such-dyn-test-directory-7341/file.sqlite3",scratch[..]) { #panic("provider error") }
+  if !fails("bad\0name") { #panic("nul") }
+  too_long:[4100]u8
+  for *b in too_long { b.* = 'a' }
+  if !fails(too_long[..]) { #panic("capacity") }
+  if !fails("/no-such-dyn-test-directory-7341/file.sqlite3") { #panic("provider error") }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-sqlite-open-') as tmp:
@@ -55,8 +56,8 @@ extern fn set_mode(value:i32)
 extern fn close_count() i32
 extern fn flag_check() i32
 // Whether opening fails with SQLITE_CANTOPEN, which is NotFound.
-fn cannot_open(scratch: []u8) bool {
- _=sqlite.open_with_options(":memory:",scratch,sqlite.OpenOptions{caller_serialized:true}) catch err {
+fn cannot_open() bool {
+ _=sqlite.open_with_options(":memory:",sqlite.OpenOptions{caller_serialized:true}) catch err {
   case err {
    .NotFound => { return true }
    _ => { return false }
@@ -65,10 +66,9 @@ fn cannot_open(scratch: []u8) bool {
  return false
 }
 fn main(){
- scratch:[64]u8
- if !cannot_open(scratch[..]) || close_count()!=1 || flag_check()!=1 { #panic("owned failure cleanup") }
+ if !cannot_open() || close_count()!=1 || flag_check()!=1 { #panic("owned failure cleanup") }
  set_mode(1)
- if !cannot_open(scratch[..]) || close_count()!=1 { #panic("null failure cleanup") }
+ if !cannot_open() || close_count()!=1 { #panic("null failure cleanup") }
 }
 ''')
     for mode in ['--debug','--release']:

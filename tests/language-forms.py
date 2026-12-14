@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-language-forms-') as temporary:
     crash = Path(temporary) / 'crash'
     crash.mkdir()
     (crash / 'main.dyn').write_text('use "std/console"\nuse "core/panic"\n'
-        'fn report(message: []const u8) { console.eprintln("report: {}", message) }\n'
+        'fn report(message: str) { console.eprintln("report: {}", message) }\n'
         'fn work() {\n  defer console.eprintln("cleanup")\n  #panic("disk full")\n}\n'
         'fn main() {\n  panic.set_handler(report)\n  work()\n}\n')
     for name, flags in (('debug', ['--debug']), ('release', ['--release'])):

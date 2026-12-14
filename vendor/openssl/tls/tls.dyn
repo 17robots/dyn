@@ -67,10 +67,11 @@ pub fn context_free_owned(context: Context) {
 }
 
 // Creates a server context and loads PEM certificate chain/private key.
-pub fn server_context_create_owned(certificate: []const u8, key: []const u8,
-  certificate_buffer: []u8, key_buffer: []u8) Context!io.IoErr {
-  certificate_path := try c.string_into(certificate_buffer, certificate)
-  key_path := try c.string_into(key_buffer, key)
+pub fn server_context_create_owned(certificate: []const u8, key: []const u8) Context!io.IoErr {
+  certificate_buffer: [4096]u8
+  key_buffer: [4096]u8
+  certificate_path := try c.string_into(certificate_buffer[..], certificate)
+  key_path := try c.string_into(key_buffer[..], key)
   return try server_context_from_paths(certificate_path, key_path)
 }
 
@@ -197,11 +198,11 @@ pub fn certificate_free_owned(certificate: Certificate) {
   }
 }
 
-// Configures both certificate hostname verification and SNI. name_buffer must
-// fit hostname plus NUL and is only borrowed during this call.
-pub fn connection_create_owned(context: Context, descriptor: i32, hostname: []const u8, name_buffer: []u8) Connection!io.IoErr {
+// Configures both certificate hostname verification and SNI.
+pub fn connection_create_owned(context: Context, descriptor: i32, hostname: []const u8) Connection!io.IoErr {
   if context == nil || descriptor < 0 || hostname.len == 0 { fail .InvalidInput }
-  name := try c.string_into(name_buffer, hostname)
+  name_buffer: [512]u8
+  name := try c.string_into(name_buffer[..], hostname)
   return try connection_from_name(context, descriptor, name, hostname.len)
 }
 

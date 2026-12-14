@@ -2,7 +2,7 @@ use fs "std/fs"
 use io "core/io"
 use bytes "core/bytes"
 
-fn check(ok: bool, message: []const u8) {
+fn check(ok: bool, message: str) {
   if !ok {
     #panic(message)
   }
@@ -10,7 +10,7 @@ fn check(ok: bool, message: []const u8) {
 
 // Removes what main makes. Cleanup: a missing entry does not stop the rest.
 fn clean() {
-  paths: [3][]const u8 = ["listing/alpha.txt", "listing/βeta.txt", "listing/renamed.txt"]
+  paths: [3]str = ["listing/alpha.txt", "listing/βeta.txt", "listing/renamed.txt"]
   for path in paths {
     fs.remove(path) catch {}
   }
@@ -32,12 +32,12 @@ fn is_already_exists(err: io.IoErr) bool {
   }
 }
 
-fn exists(path: []const u8) bool {
+fn exists(path: str) bool {
   _ = fs.metadata(path) catch { return false }
   return true
 }
 
-fn open_fails_not_found(path: []const u8, storage: []u8) bool {
+fn open_fails_not_found(path: str, storage: []u8) bool {
   directory := fs.open_directory(path, storage) catch err { return is_not_found(err) }
   fs.close_directory(&directory)
   return false
@@ -59,13 +59,13 @@ fn run() !io.IoErr {
     entry := try fs.next_entry(&directory)
     if directory.ended { break }
     count += 1
-    if bytes.equal(entry.name, "alpha.txt") {
+    if entry.name == "alpha.txt" {
       seen_alpha = entry.kind == .File
     }
-    if bytes.equal(entry.name, "βeta.txt") {
+    if entry.name == "βeta.txt" {
       seen_beta = entry.kind == .File
     }
-    if bytes.equal(entry.name, "inner") {
+    if entry.name == "inner" {
       seen_inner = entry.kind == .Directory
     }
   }

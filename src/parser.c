@@ -309,14 +309,17 @@ static uint32_t expression(Parser *p, int minimum);
 static uint32_t type(Parser *p);
 static uint32_t return_type(Parser *p, bool stop_at_brace);
 static uint32_t src_block(Parser *p);
+static uint32_t src_if_expr(Parser *p);
+static uint32_t src_case_expr(Parser *p);
 static uint32_t aggregate(Parser *p);
 static uint32_t expression_tail(Parser *p, uint32_t left, bool primary, int minimum);
 static bool primitive(Parser *p) {
   static const char *const names[] = {
       "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128",
-      "f16", "f32", "f64", "isize", "usize", "bool", "str", "rawptr", "any",
+      "f16", "f32", "f64", "isize", "usize", "bool", "str", "cstr", "rawptr", "any",
       "u8x16", "i8x16", "u16x8", "i16x8", "u32x4", "i32x4", "u64x2", "i64x2",
-      "f32x4", "f64x2", "u32x8", "i32x8", "f32x8", "f64x4"};
+      "f32x4", "f64x2", "u32x8", "i32x8", "f32x8", "f64x4",
+      "u8x4", "i32x2", "i32x3", "u32x2", "u32x3", "f32x2", "f32x3", "f64x3"};
   for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i)
     if (is(p, names[i])) return true;
   return false;
@@ -550,9 +553,6 @@ static uint32_t aggregate(Parser *p) {
         append(p, &first, &last, name(p));
         while (take(p, ".") && !p->tree->error) append(p, &first, &last, name(p));
       }
-    } else {
-      fail(p, p->token.start - 1, "a struct literal needs its type: write Type{...}, not .{...}");
-      return NONE;
     }
     expect(p, "{");
   }
@@ -587,8 +587,8 @@ static bool line_break_between(const Parser *p, uint32_t start, uint32_t end) {
    on the next line (`count := first` then `{`) stays a block. */
 static bool struct_start(Parser *p) {
   if (p->tree->error) return false;
-  if (is(p, ".")) return src_next_is(p, "{");
   if (p->no_struct_literal) return false;
+  if (is(p, ".")) return src_next_is(p, "{");
   if (is(p, "true") || is(p, "false") || is(p, "nil")) return false;
   if (p->token.kind != NAME) return false;
   Parser probe = *p;
@@ -652,6 +652,10 @@ static uint32_t parse(Parser *p, int minimum) {
       left = mark(p, node(p, EXP_GROUP, token.start, end, child, (Token){0}), EXP_WRAPPING);
       primary = true;
     }
+  } else if (is(p, "if")) {
+    left = src_if_expr(p);
+  } else if (is(p, "case")) {
+    left = src_case_expr(p);
   } else if (is(p, "try")) {
     lex(p);
     uint32_t child = expression(p, 12);

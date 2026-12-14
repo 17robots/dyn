@@ -61,7 +61,7 @@ use "core/panic"
 calls:u64
 fn side(x:u64) u64 { calls+=1
 return x }
-fn report(message:[]const u8) { console.println("{}",calls) }
+fn report(message:str) { console.println("{}",calls) }
 fn main() {
  panic.set_handler(report)
  pointer:*u8=nil

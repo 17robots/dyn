@@ -3,8 +3,16 @@ use "std/os/linux/sys"
 #target(kernel: linux)
 
 // A descriptor, or a negative code: -36 for a path that cannot be passed.
-fn open_flags(path: []const u8, flags: usize, mode: usize) isize {
+fn open_flags_long(path: []const u8, flags: usize, mode: usize) isize {
   storage: [4096]u8
+  raw := terminated(path, storage[..])
+  if raw == nil { return -36 }
+  return sys.syscall4(sys.Openat, -100, raw, flags | 524288, mode)
+}
+
+fn open_flags(path: []const u8, flags: usize, mode: usize) isize {
+  if path.len >= 256 { return open_flags_long(path, flags, mode) }
+  storage: [256]u8
   raw := terminated(path, storage[..])
   if raw == nil { return -36 }
   return sys.syscall4(sys.Openat, -100, raw, flags | 524288, mode)

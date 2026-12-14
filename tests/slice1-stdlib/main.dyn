@@ -275,8 +275,8 @@ fn test_json_nested_object_of() {
   w := json.writer(buf[..])
   json.object_of(&w, rec)
   out := json.finish(&w) catch { #panic("json.object_of nested failed") }
-  expected := `{"id":7,"name":"dyn","meta":{"score":42,"status":"Active"},"tags":["fast","clean"],"nums":[1,2,3],"extra":{"score":99,"status":"Done"},"missing":null}`
-  if !bytes.equal(out, expected) {
+  expected: str = `{"id":7,"name":"dyn","meta":{"score":42,"status":"Active"},"tags":["fast","clean"],"nums":[1,2,3],"extra":{"score":99,"status":"Done"},"missing":null}`
+  if out != expected {
     #panic("json.object_of nested output mismatch")
   }
 
@@ -285,7 +285,7 @@ fn test_json_nested_object_of() {
   vals: [3]i32 = [-1, 0, 5]
   json.value_of(&w2, vals[..])
   out2 := json.finish(&w2) catch { #panic("json.value_of slice failed") }
-  if !bytes.equal(out2, "[-1,0,5]") {
+  if out2 != "[-1,0,5]" {
     #panic("json.value_of slice mismatch")
   }
 }

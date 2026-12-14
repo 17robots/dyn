@@ -71,7 +71,7 @@ fn bidi_reorder(a0: *mem.Arena, p0: *const bidi.Api, p1: *const bidi.Paragraph, 
 }
 
 struct dynlib_open_Outcome { value: dynlib.Handle, failure: Failure, kind: Kind }
-fn dynlib_open(p0: []const u8, p1: i32) dynlib_open_Outcome {
+fn dynlib_open(p0: str, p1: i32) dynlib_open_Outcome {
   value := dynlib.open(p0, p1) catch err {
     failure := failure_of(err)
     return dynlib_open_Outcome{ failure: failure, kind: failure.kind }
@@ -94,7 +94,7 @@ fn append(out:[]u8,at:*usize,value:u32) {
  binary.store_u32_le(out[at.*..at.*+4],value)
  at.*+=4
 }
-fn save(arena:*mem.Arena,api:*const bidi.Api,text:[]const u8,base:u32,path:[]const u8) {
+fn save(arena:*mem.Arena,api:*const bidi.Api,text:[]const u8,base:u32,path:str) {
  result:=bidi_resolve(arena,api,text,base)
  check(!failed(result.failure))
  p:=result.value
@@ -188,7 +188,7 @@ fn main() {
 }
 
 // Writes data to path; whether it worked.
-fn fs_write_file(path: []const u8, data: []const u8) bool {
+fn fs_write_file(path: str, data: []const u8) bool {
   fs.write_all(path, data) catch { return false }
   return true
 }

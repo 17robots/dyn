@@ -15,7 +15,7 @@ fn mdesk_offset(arena:*mem.Arena, source:[]const u8) usize {
   _=mdesk.parse(arena,source) catch err { return parse.offset(err) }
   #panic("mdesk accepted malformed text")
 }
-fn json_offset(arena:*mem.Arena, source:[]const u8) usize {
+fn json_offset(arena:*mem.Arena, source:str) usize {
   _=json.parse(arena,source) catch err { return parse.offset(err) }
   #panic("JSON accepted malformed text")
 }

@@ -22,7 +22,7 @@ fn main() {
   defer mem.arena_release(keep)
   scratch := mem.arena_alloc(64 * mem.KiB)
   defer mem.arena_release(scratch)
-  notes: [3][]const u8
+  notes: [3]str
   for i in 0..3 {
     mark := mem.arena_mark(scratch)
     draft := strings.format(scratch, "note {}", i + 1)
@@ -50,7 +50,7 @@ use "heap/strings"
 use "std/console"
 
 struct Connection {
-  label: []const u8,
+  label: str,
 }
 
 fn main() {

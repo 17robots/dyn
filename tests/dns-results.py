@@ -87,7 +87,7 @@ fn record(status: *Status, err: io.IoErr) {
  }
 }
 // Status-shaped wrappers, so each case reads as one call and one check.
-fn parse4(arena: *mem.Arena, status: *Status, data: []const u8, id: u16, name: []const u8) []dns.Ipv4 {
+fn parse4(arena: *mem.Arena, status: *Status, data: []const u8, id: u16, name: str) []dns.Ipv4 {
   empty: []dns.Ipv4
   result := dns.parse_ipv4(arena, data, id, name) catch err {
     record(status, err)
@@ -95,7 +95,7 @@ fn parse4(arena: *mem.Arena, status: *Status, data: []const u8, id: u16, name: [
   }
   return result
 }
-fn parse6(arena: *mem.Arena, status: *Status, data: []const u8, id: u16, name: []const u8) []dns.Ipv6 {
+fn parse6(arena: *mem.Arena, status: *Status, data: []const u8, id: u16, name: str) []dns.Ipv6 {
   empty: []dns.Ipv6
   result := dns.parse_ipv6(arena, data, id, name) catch err {
     record(status, err)
@@ -103,7 +103,7 @@ fn parse6(arena: *mem.Arena, status: *Status, data: []const u8, id: u16, name: [
   }
   return result
 }
-fn query4(arena: *mem.Arena, status: *Status, name: []const u8, id: u16) []u8 {
+fn query4(arena: *mem.Arena, status: *Status, name: str, id: u16) []u8 {
   empty: []u8
   result := dns.query_ipv4(arena, name, id) catch err {
     record(status, err)
@@ -111,7 +111,7 @@ fn query4(arena: *mem.Arena, status: *Status, name: []const u8, id: u16) []u8 {
   }
   return result
 }
-fn query6(arena: *mem.Arena, status: *Status, name: []const u8, id: u16) []u8 {
+fn query6(arena: *mem.Arena, status: *Status, name: str, id: u16) []u8 {
   empty: []u8
   result := dns.query_ipv6(arena, name, id) catch err {
     record(status, err)
@@ -119,7 +119,7 @@ fn query6(arena: *mem.Arena, status: *Status, name: []const u8, id: u16) []u8 {
   }
   return result
 }
-fn resolve4(arena: *mem.Arena, status: *Status, name: []const u8, server: *const socket.Ipv4Address, timeout: i64) []dns.Ipv4 {
+fn resolve4(arena: *mem.Arena, status: *Status, name: str, server: *const socket.Ipv4Address, timeout: i64) []dns.Ipv4 {
   empty: []dns.Ipv4
   result := dns.resolve_ipv4(arena, name, server, timeout) catch err {
     record(status, err)
@@ -127,7 +127,7 @@ fn resolve4(arena: *mem.Arena, status: *Status, name: []const u8, server: *const
   }
   return result
 }
-fn resolve6(arena: *mem.Arena, status: *Status, name: []const u8, server: *const socket.Ipv4Address, timeout: i64) []dns.Ipv6 {
+fn resolve6(arena: *mem.Arena, status: *Status, name: str, server: *const socket.Ipv4Address, timeout: i64) []dns.Ipv6 {
   empty: []dns.Ipv6
   result := dns.resolve_ipv6(arena, name, server, timeout) catch err {
     record(status, err)
@@ -185,17 +185,17 @@ source += f'''fn aliases() {{
   text := "example.test"
   for i in 0..text.len {{ payload[i] = text[i] }}
   overlapping: Status
-  result = parse4(arena, &overlapping, data[..], 7, payload[..text.len])
+  result = parse4(arena, &overlapping, data[..], 7, #cast(str, payload[..text.len]))
   require(overlapping.failed && mem.arena_mark(arena) == mem.ArenaHeader)
   inside: Status
-  query := query4(arena, &inside, payload[..text.len], 7)
+  query := query4(arena, &inside, #cast(str, payload[..text.len]), 7)
   require(query.len == 0 && inside.failure.kind == Kind.InvalidInput && mem.arena_mark(arena) == mem.ArenaHeader)
   for i in 0..text.len {{ require(payload[i] == text[i]) }}
   server := socket.ipv4(127,0,0,1,53)
   rejected4: Status
   rejected6: Status
-  _ = resolve4(arena, &rejected4, payload[..text.len], &server, 0)
-  _ = resolve6(arena, &rejected6, payload[..text.len], &server, 0)
+  _ = resolve4(arena, &rejected4, #cast(str, payload[..text.len]), &server, 0)
+  _ = resolve6(arena, &rejected6, #cast(str, payload[..text.len]), &server, 0)
   require(rejected4.failed && rejected6.failed && mem.arena_mark(arena) == mem.ArenaHeader)
   invalid4: Status
   invalid6: Status
@@ -205,7 +205,7 @@ source += f'''fn aliases() {{
   // Borrowing a live prefix is safe; output is after it.
   _ = mem.push_bytes(arena, text.len)
   borrowed: Status
-  result = parse4(arena, &borrowed, data[..], 7, payload[..text.len])
+  result = parse4(arena, &borrowed, data[..], 7, #cast(str, payload[..text.len]))
   require(!borrowed.failed && result.len == 2)
   building: Status
   built4 := query4(arena, &building, "example.test", 7)

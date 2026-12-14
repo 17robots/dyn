@@ -47,7 +47,7 @@ pub fn equal(a: Point, b: Point) bool {
 // stride is the distance from one row's start to the next: width plus the
 // line break.
 pub struct Grid {
-  text: []const u8,
+  text: str,
   width: i32,
   height: i32,
   stride: usize,
@@ -57,7 +57,7 @@ pub struct Grid {
 // with or without a final line break. Empty text is a grid with no cells.
 // Fails with Invalid at the start of a line whose length or line break
 // differs from the first line's, and TooLarge when a side passes i32.
-pub fn view(text: []const u8) Grid!parse.ParseErr {
+pub fn view(text: str) Grid!parse.ParseErr {
   // Drop the final line breaks, so a last line with or without one reads
   // the same.
   end := text.len

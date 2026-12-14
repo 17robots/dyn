@@ -19,7 +19,7 @@ use io "core/io"
 use "std/console"
 use mem "heap/mem"
 
-fn try_name(arena: *mem.Arena, site: fs.Root, name: []const u8) {
+fn try_name(arena: *mem.Arena, site: fs.Root, name: str) {
   text := fs.read_in(arena, site, name, 4096) catch err {
     console.println("[{}] {}", name, io.text(err))
     return
@@ -31,7 +31,7 @@ fn main() {
   arena := mem.arena_alloc(mem.SmallArenaBlock)
   defer mem.arena_release(arena)
   site := fs.Root{ path: "site" }
-  names: [_][]const u8 = [
+  names: [_]str = [
     "index.html", "sub/a.txt", "sub//a.txt", "./index.html", "sub/../index.html", "../secret.txt",
     "/etc/hostname", "", "sub/", "sub\\a.txt", "c:index.html", "index.html\x00", "CON", "nul.txt",
     "Com1.log", "conin$", "console.txt", "link.txt", "linkdir/a.txt", "missing.txt",
@@ -43,7 +43,7 @@ fn main() {
   for i in 0..long.len {
     long[i] = 'a'
   }
-  try_name(arena, site, long[..1025])
+  try_name(arena, site, #cast(str, long[..1025]))
   info := fs.metadata_in(site, "sub/a.txt") catch err {
     console.println("metadata {}", io.text(err))
     return

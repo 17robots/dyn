@@ -17,7 +17,9 @@ typedef enum {
   EXP_DOT_NAME, EXP_UNION_TYPE, EXP_FALLIBLE_TYPE, EXP_TRY, EXP_CATCH, EXP_TAKE,
   /* #asm(template, operands...): the template is a string, or an EXP_ARRAY of
      the strings of #asm({ "line" "line" }, ...). */
-  EXP_ASM
+  EXP_ASM,
+  EXP_IF,
+  EXP_CASE
 } ExpKind;
 typedef enum {
   SRC_FILE = 1000, SRC_DECLARATION, SRC_TARGET, SRC_TARGET_CONDITION, SRC_LINK,

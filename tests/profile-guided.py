@@ -62,7 +62,7 @@ fn classify(n: u64) u64 {
 }
 
 fn main() {
-  text := "the quick brown fox, 42 times"
+  text: []const u8 = "the quick brown fox, 42 times"
   sum: u64 = 0
   for i: u64 in 0..20000 {
     sum += scan(text[..]) + classify(i)

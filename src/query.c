@@ -138,7 +138,7 @@ int dyn_query_sources(const DynSources *sources, const char *main_path) {
     query_location(&merged,e->span); putchar('}');
   }
   printf("],\"types\":["); comma = false;
-  const size_t counts[] = {DYN_TYPE_F64X4+1,a.struct_count,a.enum_count,a.pointer_count,a.array_count,a.slice_count,a.fn_type_count,a.alias_count};
+  const size_t counts[] = {DYN_TYPE_CSTR+1,a.struct_count,a.enum_count,a.pointer_count,a.array_count,a.slice_count,a.fn_type_count,a.alias_count};
   const DynType bases[] = {0,DYN_TYPE_STRUCT_BASE,DYN_TYPE_ENUM_BASE,DYN_TYPE_POINTER_BASE,DYN_TYPE_ARRAY_BASE,DYN_TYPE_SLICE_BASE,DYN_TYPE_FN_BASE,DYN_TYPE_DISTINCT_BASE};
   for (size_t group = 0; group < 8; ++group) for (size_t i = 0; i < counts[group]; ++i) {
     if (group == 7 && !a.aliases[i].distinct) continue;

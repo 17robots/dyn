@@ -1,7 +1,7 @@
 use "core/io"
 
 pub enum Level { Debug, Info, Warning, Error }
-pub struct Field { name: []const u8, value: []const u8 }
+pub struct Field { name: str, value: str }
 pub struct Logger { output: io.Writer, minimum: Level }
 pub fn logger(output: io.Writer, minimum: Level) Logger {
   return Logger{ output: output, minimum: minimum }
@@ -10,7 +10,7 @@ pub fn logger(output: io.Writer, minimum: Level) Logger {
 fn enabled(level, minimum: Level) bool {
   return #cast(u32, level) >= #cast(u32, minimum)
 }
-fn name(level: Level) []const u8 {
+fn name(level: Level) str {
   if level == .Debug { return "debug" }
   if level == .Info { return "info" }
   if level == .Warning { return "warning" }
@@ -18,7 +18,7 @@ fn name(level: Level) []const u8 {
 }
 // Writes one line, "level: message name=value ...", when level is at least
 // the logger's minimum.
-pub fn write(target: *Logger, level: Level, message: []const u8, fields: []const Field) !io.IoErr {
+pub fn write(target: *Logger, level: Level, message: str, fields: []const Field) !io.IoErr {
   if !enabled(level, target.minimum) { return }
   // A line that fits goes out in one write, so lines from several threads
   // do not interleave; a longer one is written in pieces.
@@ -37,20 +37,20 @@ pub fn write(target: *Logger, level: Level, message: []const u8, fields: []const
     try io.write(target.output, line[..length])
     return
   }
-  try io.write(target.output, name(level))
-  try io.write(target.output, ": ")
-  try io.write(target.output, message)
+  try io.write_str(target.output, name(level))
+  try io.write_str(target.output, ": ")
+  try io.write_str(target.output, message)
   for field in fields {
-    try io.write(target.output, " ")
-    try io.write(target.output, field.name)
-    try io.write(target.output, "=")
-    try io.write(target.output, field.value)
+    try io.write_str(target.output, " ")
+    try io.write_str(target.output, field.name)
+    try io.write_str(target.output, "=")
+    try io.write_str(target.output, field.value)
   }
-  try io.write(target.output, "\n")
+  try io.write_str(target.output, "\n")
 }
 
 // Appends text at length, or returns more than line.len once it no longer fits.
-fn put(line: []u8, length: usize, text: []const u8) usize {
+fn put(line: []u8, length: usize, text: str) usize {
   if length > line.len || text.len > line.len - length { return line.len + 1 }
   for i in 0..text.len {
     line[length + i] = text[i]

@@ -65,7 +65,7 @@ fn test_parse_ipv4() {
   if local.bytes[4] != 127 || local.bytes[7] != 1 { #panic("localhost ip") }
   exact := socket.parse_ipv4("10.0.1.42:443") catch { #panic("exact") }
   if exact.bytes[4] != 10 || exact.bytes[6] != 1 || exact.bytes[7] != 42 { #panic("exact ip") }
-  bad := ["", "127.0.0.1", "127.0.0.1:", "127.0.0.1:70000", "256.0.0.1:80", "1.2.3:80", "1.2.3.4.5:80", "a:b:80"]
+  bad: [8]str = ["", "127.0.0.1", "127.0.0.1:", "127.0.0.1:70000", "256.0.0.1:80", "1.2.3:80", "1.2.3.4.5:80", "a:b:80"]
   for text in bad {
     _ = socket.parse_ipv4(text) catch { continue }
     #panic("accepted bad ipv4")
@@ -95,7 +95,7 @@ fn test_http_routes() {
   if bad_route_ok { #panic("listen accepted bad route") }
 
   // Dispatch directly in memory via http.server / io.Reader + io.Writer.
-  req_bytes := "GET /hi/dyn HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n"
+  req_bytes: []const u8 = "GET /hi/dyn HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n"
   in_cursor := io.cursor(req_bytes)
   out_buf: [512]u8
   out_cursor := fmt.buffer(out_buf[..])

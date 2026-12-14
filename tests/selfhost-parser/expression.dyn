@@ -40,6 +40,8 @@ const ExpTry: u16 = 37
 const ExpCatch: u16 = 38
 const ExpTake: u16 = 39
 const ExpAsm: u16 = 40
+const ExpIf: u16 = 41
+const ExpCase: u16 = 42
 
 const FlagConst: u16 = 1
 const FlagPublic: u16 = 2
@@ -124,11 +126,12 @@ fn precedence(p: *const Parser) i32 {
 }
 
 fn primitive(p: *const Parser) bool {
-  names: [33][]const u8 = [
+  names: [42][]const u8 = [
     "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128",
-    "f16", "f32", "f64", "isize", "usize", "bool", "str", "rawptr", "any",
+    "f16", "f32", "f64", "isize", "usize", "bool", "str", "cstr", "rawptr", "any",
     "u8x16", "i8x16", "u16x8", "i16x8", "u32x4", "i32x4", "u64x2", "i64x2",
     "f32x4", "f64x2", "u32x8", "i32x8", "f32x8", "f64x4",
+    "u8x4", "i32x2", "i32x3", "u32x2", "u32x3", "f32x2", "f32x3", "f64x3",
   ]
   for candidate in names {
     if token_is(p, candidate) { return true }
@@ -454,13 +457,10 @@ fn aggregate(p: *Parser) u32 {
           chain(p, &first, &last, parse_name(p))
         }
       }
-    } else {
-      fail(p, p.token.start - 1, "a struct literal needs its type: write Type{...}, not .{...}")
-      return None
     }
     expect(p, "{")
   }
-  close := "}"
+  close: []const u8 = "}"
   if array {
     close = "]"
   }
@@ -511,8 +511,8 @@ fn line_break_between(p: *Parser, start: u32, end: u32) bool {
 // on the next line (`count := first` then `{`) stays a block.
 fn struct_start(p: *Parser) bool {
   if p.tree.failed { return false }
-  if token_is(p, ".") { return src_next_is(p, "{") }
   if p.no_struct_literal { return false }
+  if token_is(p, ".") { return src_next_is(p, "{") }
   if token_is(p, "true") || token_is(p, "false") || token_is(p, "nil") { return false }
   if p.token.kind != .Name { return false }
   probe := p.*
@@ -582,6 +582,10 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
       left = mark(p, add_node(p, ExpGroup, token.start, end, child), FlagWrapping)
       primary = true
     }
+  } else if token_is(p, "if") {
+    left = src_if_expr(p)
+  } else if token_is(p, "case") {
+    left = src_case_expr(p)
   } else if token_is(p, "-") || token_is(p, "&") || token_is(p, "!") || token_is(p, "~") {
     lex(p)
     child := expression(p, 12)

@@ -52,7 +52,7 @@ fn tail(arena: *mem.Arena, out: *text.Builder) {
   text.append(arena, out, "!")
 }
 
-fn add(arena: *mem.Arena, config: *Config, bytes: []const u8) {
+fn add(arena: *mem.Arena, config: *Config, bytes: str) {
   text.append(arena, &config.b, bytes)
 }
 

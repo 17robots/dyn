@@ -73,7 +73,7 @@ fn skip_name(packet: []const u8, start: usize) usize {
   if !parsed.ok { return 0 }
   return parsed.end
 }
-fn question_matches(packet: []const u8, name: []const u8) bool {
+fn question_matches(packet: []const u8, name: str) bool {
   storage: [254]u8
   parsed := read_name(packet, 12, storage[..])
   encoded: [512]u8
@@ -86,15 +86,15 @@ fn question_matches(packet: []const u8, name: []const u8) bool {
 
 // An A query for name, in arena. A name that is not a valid DNS name, or that
 // lies in the arena's free space, fails with InvalidInput.
-pub fn query_ipv4(arena: *mem.Arena, name: []const u8, identifier: u16) []u8!io.IoErr {
+pub fn query_ipv4(arena: *mem.Arena, name: str, identifier: u16) []u8!io.IoErr {
   return try query_arena(arena, name, identifier, 1)
 }
 // An AAAA query for name, in arena, by the rules of query_ipv4.
-pub fn query_ipv6(arena: *mem.Arena, name: []const u8, identifier: u16) []u8!io.IoErr {
+pub fn query_ipv6(arena: *mem.Arena, name: str, identifier: u16) []u8!io.IoErr {
   return try query_arena(arena, name, identifier, 28)
 }
-fn query_arena(arena: *mem.Arena, name: []const u8, identifier: u16, kind: u16) []u8!io.IoErr {
-  if conflicts(arena, name) { fail .InvalidInput }
+fn query_arena(arena: *mem.Arena, name: str, identifier: u16, kind: u16) []u8!io.IoErr {
+  if conflicts(arena, #cast([]const u8, name)) { fail .InvalidInput }
   storage: [272]u8
   encoded := query(storage[..], name, identifier, kind)
   if encoded.len == 0 { fail .InvalidInput }
@@ -102,7 +102,7 @@ fn query_arena(arena: *mem.Arena, name: []const u8, identifier: u16, kind: u16) 
   _ = slice.copy(output, encoded)
   return output
 }
-fn query(destination: []u8, name: []const u8, identifier: u16, kind: u16) []u8 {
+fn query(destination: []u8, name: str, identifier: u16, kind: u16) []u8 {
   if destination.len < 17 || name.len == 0 || name.len > 253 { return destination[..0] }
   for i in 0..12 {
     destination[i] = 0
@@ -141,19 +141,19 @@ fn query(destination: []u8, name: []const u8, identifier: u16, kind: u16) []u8 {
 // publish no addresses and consume no arena bytes. Exhaustion panics. A
 // malformed response fails with InvalidInput; a DNS error code with NotFound
 // (NXDOMAIN) or System(-code).
-pub fn parse_ipv4(arena: *mem.Arena, packet: []const u8, identifier: u16, name: []const u8) []Ipv4!io.IoErr {
+pub fn parse_ipv4(arena: *mem.Arena, packet: []const u8, identifier: u16, name: str) []Ipv4!io.IoErr {
   empty4: []Ipv4
   empty6: []Ipv6
-  if conflicts(arena, packet) || conflicts(arena, name) { fail .InvalidInput }
+  if conflicts(arena, packet) || conflicts(arena, #cast([]const u8, name)) { fail .InvalidInput }
   count := try parse(packet, identifier, name, empty4, empty6, 1, false)
   output := mem.push_array<Ipv4>(arena, count)
   _ = try parse(packet, identifier, name, output, empty6, 1, true)
   return output
 }
-pub fn parse_ipv6(arena: *mem.Arena, packet: []const u8, identifier: u16, name: []const u8) []Ipv6!io.IoErr {
+pub fn parse_ipv6(arena: *mem.Arena, packet: []const u8, identifier: u16, name: str) []Ipv6!io.IoErr {
   empty4: []Ipv4
   empty6: []Ipv6
-  if conflicts(arena, packet) || conflicts(arena, name) { fail .InvalidInput }
+  if conflicts(arena, packet) || conflicts(arena, #cast([]const u8, name)) { fail .InvalidInput }
   count := try parse(packet, identifier, name, empty4, empty6, 28, false)
   output := mem.push_array<Ipv6>(arena, count)
   _ = try parse(packet, identifier, name, empty4, output, 28, true)
@@ -208,7 +208,7 @@ fn canonical_owner(packet: []const u8, start: usize, answers: usize, owner: []u8
   return Name{ offset: start }
 }
 // A malformed response fails with InvalidInput.
-fn parse(packet: []const u8, identifier: u16, name: []const u8, addresses: []Ipv4, ipv6: []Ipv6, query_kind: u16, writing: bool) usize!io.IoErr {
+fn parse(packet: []const u8, identifier: u16, name: str, addresses: []Ipv4, ipv6: []Ipv6, query_kind: u16, writing: bool) usize!io.IoErr {
   if packet.len < 12 { fail .InvalidInput }
   if load_u16(packet, 0) != identifier { fail .InvalidInput }
   if (load_u16(packet, 2) & 32768) == 0 { fail .InvalidInput }
@@ -290,16 +290,16 @@ fn parse(packet: []const u8, identifier: u16, name: []const u8, addresses: []Ipv
 // One deadline, timeout nanoseconds from now (negative waits forever),
 // covers UDP, TCP connect, framing, and every partial transfer. Running out
 // of time fails with Interrupted.
-pub fn resolve_ipv4(arena: *mem.Arena, name: []const u8, server: *const socket.Ipv4Address,
+pub fn resolve_ipv4(arena: *mem.Arena, name: str, server: *const socket.Ipv4Address,
   timeout: i64) []Ipv4!io.IoErr {
-  if conflicts(arena, name) { fail .InvalidInput }
+  if conflicts(arena, #cast([]const u8, name)) { fail .InvalidInput }
   packet: [65535]u8
   received := try exchange(name, server, packet[..], timeout, 1)
   return try parse_ipv4(arena, packet[..received.length], received.identifier, name)
 }
-pub fn resolve_ipv6(arena: *mem.Arena, name: []const u8, server: *const socket.Ipv4Address,
+pub fn resolve_ipv6(arena: *mem.Arena, name: str, server: *const socket.Ipv4Address,
   timeout: i64) []Ipv6!io.IoErr {
-  if conflicts(arena, name) { fail .InvalidInput }
+  if conflicts(arena, #cast([]const u8, name)) { fail .InvalidInput }
   packet: [65535]u8
   received := try exchange(name, server, packet[..], timeout, 28)
   return try parse_ipv6(arena, packet[..received.length], received.identifier, name)
@@ -336,7 +336,7 @@ fn transfer(descriptor: isize, buffer: []u8, sending: bool, deadline: *const tim
     at += moved.count
   }
 }
-fn tcp(name: []const u8, server: *const socket.Ipv4Address, packet: []u8,
+fn tcp(name: str, server: *const socket.Ipv4Address, packet: []u8,
   identifier: u16, kind: u16, deadline: *const time.Deadline, finite: bool) Packet!io.IoErr {
   request := query(packet, name, identifier, kind)
   if request.len == 0 { fail .InvalidInput }
@@ -365,7 +365,7 @@ fn tcp(name: []const u8, server: *const socket.Ipv4Address, packet: []u8,
   try transfer(descriptor, packet[..length], false, deadline, finite)
   return Packet{ length: length, identifier: identifier }
 }
-fn exchange(name: []const u8, server: *const socket.Ipv4Address, packet: []u8,
+fn exchange(name: str, server: *const socket.Ipv4Address, packet: []u8,
   timeout: i64, kind: u16) Packet!io.IoErr {
   finite := timeout >= 0
   deadline := time.Deadline{}
@@ -420,7 +420,7 @@ fn exchange(name: []const u8, server: *const socket.Ipv4Address, packet: []u8,
 }
 
 // Parses a dotted-quad IPv4 literal ("127.0.0.1") into an Ipv4 value.
-pub fn parse_ipv4_literal(text: []const u8) Ipv4! {
+pub fn parse_ipv4_literal(text: str) Ipv4! {
   octets: [4]u8
   part: usize = 0
   val: u32 = 0
@@ -455,12 +455,12 @@ fn hex_val(c: u8) i32 {
 
 // Parses an IPv6 literal (with optional surrounding `[...]` and optional
 // `%zone` suffix, including `::` compression and IPv4-mapped `::ffff:1.2.3.4`).
-pub fn parse_ipv6_literal(text: []const u8) Ipv6! {
+pub fn parse_ipv6_literal(text: str) Ipv6! {
   s := text
   if s.len >= 2 && s[0] == '[' && s[s.len - 1] == ']' {
     s = s[1..s.len - 1]
   }
-  zone := bytes.find_byte(s, '%') catch s.len
+  zone := bytes.find_byte(#cast([]const u8, s), '%') catch s.len
   s = s[..zone]
   if s.len < 2 { fail }
 
@@ -566,9 +566,9 @@ fn is_space(c: u8) bool {
 }
 
 // Looks up IPv4 entries for name in the OS hosts file (/etc/hosts on Unix).
-pub fn lookup_hosts_ipv4(arena: *mem.Arena, name: []const u8) []Ipv4!io.IoErr {
-  if conflicts(arena, name) || name.len == 0 { fail .InvalidInput }
-  paths: [2][]const u8 = [
+pub fn lookup_hosts_ipv4(arena: *mem.Arena, name: str) []Ipv4!io.IoErr {
+  if conflicts(arena, #cast([]const u8, name)) || name.len == 0 { fail .InvalidInput }
+  paths: [2]str = [
     "/etc/hosts",
     "C:\\Windows\\System32\\drivers\\etc\\hosts",
   ]
@@ -597,13 +597,13 @@ pub fn lookup_hosts_ipv4(arena: *mem.Arena, name: []const u8) []Ipv4!io.IoErr {
     pos: usize = 0
     for pos < entry.len && !is_space(entry[pos]) { pos += 1 }
     ip_token := entry[..pos]
-    ip := parse_ipv4_literal(ip_token) catch { continue }
+    ip := parse_ipv4_literal(#cast(str, ip_token)) catch { continue }
     // Remaining tokens are hostnames.
     for pos < entry.len {
       for pos < entry.len && is_space(entry[pos]) { pos += 1 }
       start := pos
       for pos < entry.len && !is_space(entry[pos]) { pos += 1 }
-      if pos > start && bytes.equal_ascii_fold(entry[start..pos], name) {
+      if pos > start && bytes.equal_ascii_fold(entry[start..pos], #cast([]const u8, name)) {
         if count < 32 {
           found[count] = ip
           count += 1
@@ -620,9 +620,9 @@ pub fn lookup_hosts_ipv4(arena: *mem.Arena, name: []const u8) []Ipv4!io.IoErr {
 }
 
 // Looks up IPv6 entries for name in the OS hosts file (/etc/hosts on Unix).
-pub fn lookup_hosts_ipv6(arena: *mem.Arena, name: []const u8) []Ipv6!io.IoErr {
-  if conflicts(arena, name) || name.len == 0 { fail .InvalidInput }
-  paths: [2][]const u8 = [
+pub fn lookup_hosts_ipv6(arena: *mem.Arena, name: str) []Ipv6!io.IoErr {
+  if conflicts(arena, #cast([]const u8, name)) || name.len == 0 { fail .InvalidInput }
+  paths: [2]str = [
     "/etc/hosts",
     "C:\\Windows\\System32\\drivers\\etc\\hosts",
   ]
@@ -649,12 +649,12 @@ pub fn lookup_hosts_ipv6(arena: *mem.Arena, name: []const u8) []Ipv6!io.IoErr {
     if entry.len == 0 { continue }
     pos: usize = 0
     for pos < entry.len && !is_space(entry[pos]) { pos += 1 }
-    ip := parse_ipv6_literal(entry[..pos]) catch { continue }
+    ip := parse_ipv6_literal(#cast(str, entry[..pos])) catch { continue }
     for pos < entry.len {
       for pos < entry.len && is_space(entry[pos]) { pos += 1 }
       start := pos
       for pos < entry.len && !is_space(entry[pos]) { pos += 1 }
-      if pos > start && bytes.equal_ascii_fold(entry[start..pos], name) {
+      if pos > start && bytes.equal_ascii_fold(entry[start..pos], #cast([]const u8, name)) {
         if count < 32 {
           found[count] = ip
           count += 1
@@ -690,7 +690,7 @@ pub fn system_nameservers(arena: *mem.Arena) []socket.Ipv4Address {
       addr_text := bytes.trim(rest)
       end: usize = 0
       for end < addr_text.len && !is_space(addr_text[end]) { end += 1 }
-      ip := parse_ipv4_literal(addr_text[..end]) catch { continue }
+      ip := parse_ipv4_literal(#cast(str, addr_text[..end])) catch { continue }
       if count < 16 {
         found[count] = socket.ipv4(ip.a, ip.b, ip.c, ip.d, 53)
         count += 1
@@ -714,10 +714,10 @@ pub fn system_nameservers(arena: *mem.Arena) []socket.Ipv4Address {
 // 3. OS hosts file (/etc/hosts),
 // 4. OS nameservers (/etc/resolv.conf).
 // timeout is per nameserver query in nanoseconds (negative waits forever).
-pub fn lookup_ipv4(arena: *mem.Arena, name: []const u8, timeout: i64) []Ipv4!io.IoErr {
-  if conflicts(arena, name) || name.len == 0 { fail .InvalidInput }
+pub fn lookup_ipv4(arena: *mem.Arena, name: str, timeout: i64) []Ipv4!io.IoErr {
+  if conflicts(arena, #cast([]const u8, name)) || name.len == 0 { fail .InvalidInput }
   parsed := parse_ipv4_literal(name) catch {
-    if bytes.equal_ascii_fold(name, "localhost") {
+    if bytes.equal_ascii_fold(#cast([]const u8, name), "localhost") {
       one := mem.push_array<Ipv4>(arena, 1)
       one[0] = Ipv4{ a: 127, b: 0, c: 0, d: 1 }
       return one
@@ -746,10 +746,10 @@ pub fn lookup_ipv4(arena: *mem.Arena, name: []const u8, timeout: i64) []Ipv4!io.
 // 2. "localhost" loopback (::1),
 // 3. OS hosts file (/etc/hosts),
 // 4. OS nameservers (/etc/resolv.conf) AAAA query.
-pub fn lookup_ipv6(arena: *mem.Arena, name: []const u8, timeout: i64) []Ipv6!io.IoErr {
-  if conflicts(arena, name) || name.len == 0 { fail .InvalidInput }
+pub fn lookup_ipv6(arena: *mem.Arena, name: str, timeout: i64) []Ipv6!io.IoErr {
+  if conflicts(arena, #cast([]const u8, name)) || name.len == 0 { fail .InvalidInput }
   parsed := parse_ipv6_literal(name) catch {
-    if bytes.equal_ascii_fold(name, "localhost") {
+    if bytes.equal_ascii_fold(#cast([]const u8, name), "localhost") {
       one := mem.push_array<Ipv6>(arena, 1)
       one[0] = Ipv6{}
       one[0].bytes[15] = 1

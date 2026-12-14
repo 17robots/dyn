@@ -10,8 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "core/bytes"
-use "core/io"
+SOURCE = '''use "core/io"
 use "std/console"
 use "heap/mem"
 use "std/net/socket"
@@ -27,7 +26,7 @@ fn index(response: *http.Response, request: *const http.Request, app: *App) !io.
 good: [3]http.Route<App> = [http.get("/", index), http.post("/posts/:id", index), http.route("OPTIONS", "/", index)]
 bad: [2]http.Route<App> = [http.get("/", index), http.get("posts", index)]
 
-fn check(ok: bool, message: []const u8) {
+fn check(ok: bool, message: str) {
   if !ok { #panic(message) }
 }
 
@@ -40,7 +39,7 @@ fn code(err: io.IoErr) u8 {
   }
 }
 
-fn query_err(request: *const http.Request, name: []const u8) u8 {
+fn query_err(request: *const http.Request, name: str) u8 {
   storage: [4]u8
   _ = http.query_or(request, name, storage[..], "fallback") catch err { return code(err) }
   return 0
@@ -64,13 +63,13 @@ fn main() {
 
   request := http.Request{ query: "a=1&empty=&bad=%zz&long=abcdef", body: "name=dyn+lang" }
   storage: [16]u8
-  check(bytes.equal(http.query_or(&request, "a", storage[..], "x") catch "", "1"), "present")
-  check(bytes.equal(http.query_or(&request, "missing", storage[..], "x") catch "", "x"), "absent")
-  check(bytes.equal(http.query_or(&request, "empty", storage[..], "x") catch "!", ""), "empty value")
+  check((http.query_or(&request, "a", storage[..], "x") catch "") == "1", "present")
+  check((http.query_or(&request, "missing", storage[..], "x") catch "") == "x", "absent")
+  check((http.query_or(&request, "empty", storage[..], "x") catch "!") == "", "empty value")
   check(query_err(&request, "bad") == 1, "malformed still fails")
   check(query_err(&request, "long") == 2, "too long still fails")
-  check(bytes.equal(http.form_or(&request, "name", storage[..], "") catch "", "dyn lang"), "form")
-  check(bytes.equal(http.form_or(&request, "none", storage[..], "-") catch "", "-"), "form absent")
+  check((http.form_or(&request, "name", storage[..], "") catch "") == "dyn lang", "form")
+  check((http.form_or(&request, "none", storage[..], "-") catch "") == "-", "form absent")
   _ = http.query(&request, "missing", storage[..]) catch err {
     check(code(err) == 3, "query NotFound")
     console.println("ok")

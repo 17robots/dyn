@@ -10,14 +10,15 @@
 // tree, and concurrent changes may make it fail.
 // Too little scratch fails with InvalidInput, a tree deeper than frames
 // with Capacity.
-pub fn remove_tree(path: []const u8, frames: []RemovalFrame, scratch: []u8) !io.IoErr {
+pub fn remove_tree(path: str, frames: []RemovalFrame, scratch: []u8) !io.IoErr {
   if frames.len == 0 || scratch.len / frames.len < removal_scratch { fail .InvalidInput }
   stride := scratch.len / frames.len
-  opened := native_open_directory_at(current_directory, path)
+  raw := #cast([]const u8, path)
+  opened := native_open_directory_at(current_directory, raw)
   if opened < 0 {
     // Not a directory, or a symbolic link: remove just that name.
     if opened != -20 && opened != link_loop_error { fail native_err(opened) }
-    try check(native_unlink_at(current_directory, path, 0))
+    try check(native_unlink_at(current_directory, raw, 0))
     return
   }
   frames[0] = RemovalFrame{ directory: removal_directory(opened, scratch[..stride], path), name: path, parent: current_directory }
@@ -34,19 +35,20 @@ pub fn remove_tree(path: []const u8, frames: []RemovalFrame, scratch: []u8) !io.
     try check(listed)
     if item.name.len == 0 {
       frame := &frames[depth - 1]
-      try check(native_unlink_at(frame.parent, frame.name, remove_directory_flag))
+      try check(native_unlink_at(frame.parent, #cast([]const u8, frame.name), remove_directory_flag))
       close_directory(&frame.directory)
       depth -= 1
       continue
     }
     parent := directory_handle(&frames[depth - 1].directory)
+    item_bytes := #cast([]const u8, item.name)
     // Try unlink first; type bytes may be DT_UNKNOWN. Unlinking a directory
     // fails with EISDIR on Linux and EPERM on macOS: then descend.
-    removed_file := native_unlink_at(parent, item.name, 0)
+    removed_file := native_unlink_at(parent, item_bytes, 0)
     if removed_file == 0 || removed_file == -2 { continue }
     if removed_file != -21 && removed_file != -1 { fail native_err(removed_file) }
     if depth == frames.len { fail .Capacity }
-    descended := native_open_directory_at(parent, item.name)
+    descended := native_open_directory_at(parent, item_bytes)
     if descended < 0 {
       // Not a directory after all: the unlink failure stands.
       if descended == -20 || descended == link_loop_error { fail native_err(removed_file) }
@@ -57,6 +59,6 @@ pub fn remove_tree(path: []const u8, frames: []RemovalFrame, scratch: []u8) !io.
   }
 }
 
-fn removal_directory(descriptor: isize, storage: []u8, name: []const u8) Directory {
+fn removal_directory(descriptor: isize, storage: []u8, name: str) Directory {
   return Directory{ storage: storage, path: name, state: directory_state_at(descriptor) }
 }

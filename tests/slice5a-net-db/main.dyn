@@ -53,7 +53,7 @@ fn tls_server_worker(arg: *TlsServerArg) {
     buf: [1024]u8
     n := tls13.read(sess, buf[..]) catch { return }
     if n == 0 { return }
-    reply := "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\nHELLO_PURE_TLS"
+    reply: []const u8 = "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\nHELLO_PURE_TLS"
     _ = tls13.write(sess, reply) catch { return }
     _ = tls13.close_notify(sess) catch {}
     arg.done_ok = true
@@ -141,10 +141,10 @@ fn http_server_worker(arg: *HttpServerArg) {
       arg.saw_custom_header = true
     }
     if bytes.contains(req, "GET /start ") {
-      r1 := "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+      r1: []const u8 = "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
       net.connection_write(&conn, r1) catch { return }
     } else {
-      r2 := "HTTP/1.1 200 OK\r\nX-Reply: yes\r\nContent-Length: 10\r\nConnection: close\r\n\r\nFINAL_BODY"
+      r2: []const u8 = "HTTP/1.1 200 OK\r\nX-Reply: yes\r\nContent-Length: 10\r\nConnection: close\r\n\r\nFINAL_BODY"
       net.connection_write(&conn, r2) catch { return }
     }
   }
@@ -172,7 +172,7 @@ fn test_http_client_pool_redirects_and_https() {
   expect(resp.status == 200, "http redirected status 200")
   expect(bytes.equal(resp.body, "FINAL_BODY"), "http redirected body")
   xrep := http.client_header(&resp, "x-reply") catch ""
-  expect(bytes.equal(xrep, "yes"), "http case-insensitive response header")
+  expect(xrep == "yes", "http case-insensitive response header")
   thread.join(t) catch { #panic("http join") }
   expect(harg.requests_served == 2, "keep-alive reused single TCP connection for both requests")
   expect(harg.saw_custom_header, "server received custom header")
@@ -201,11 +201,11 @@ fn test_http_client_pool_redirects_and_https() {
   expect(targ.done_ok, "https server worker ok")
 }
 
-fn format_local_url(dst: []u8, scheme: []const u8, port: u16, path: []const u8) []u8 {
+fn format_local_url(dst: []u8, scheme: []const u8, port: u16, path: []const u8) str {
   pos: usize = 0
   _ = slice.copy(dst[pos..pos + scheme.len], scheme)
   pos += scheme.len
-  mid := "://127.0.0.1:"
+  mid: []const u8 = "://127.0.0.1:"
   _ = slice.copy(dst[pos..pos + mid.len], mid)
   pos += mid.len
   // Write port digits
@@ -227,7 +227,7 @@ fn format_local_url(dst: []u8, scheme: []const u8, port: u16, path: []const u8) 
   }
   _ = slice.copy(dst[pos..pos + path.len], path)
   pos += path.len
-  return dst[..pos]
+  return #cast(str, dst[..pos])
 }
 
 // ---- Test 3: Pure-Dyn Redis RESP2/RESP3 client ----
@@ -284,15 +284,15 @@ fn test_redis_client() {
   pong := redis.ping(&rc, arena) catch { #panic("redis ping") }
   expect(pong, "redis ping -> PONG")
   sv := redis.set(&rc, arena, "k", "value") catch { #panic("redis set") }
-  expect(sv.kind == .SimpleString && bytes.equal(sv.text, "OK"), "redis set -> OK")
+  expect(sv.kind == .SimpleString && sv.text == "OK", "redis set -> OK")
   gv := redis.get(&rc, arena, "k") catch { #panic("redis get") }
-  expect(gv.kind == .BulkString && bytes.equal(gv.text, "value"), "redis get -> value")
+  expect(gv.kind == .BulkString && gv.text == "value", "redis get -> value")
   cnt := redis.incr(&rc, arena, "c") catch { #panic("redis incr") }
   expect(cnt == 42, "redis incr -> 42")
-  largs: [4][]const u8 = ["LRANGE", "list", "0", "-1"]
+  largs: [4]str = ["LRANGE", "list", "0", "-1"]
   av := redis.command(&rc, arena, largs[..]) catch { #panic("redis lrange") }
   expect(av.kind == .Array && av.items.len == 2, "redis array len 2")
-  expect(av.items[0].kind == .BulkString && bytes.equal(av.items[0].text, "one"), "redis array[0]")
+  expect(av.items[0].kind == .BulkString && av.items[0].text == "one", "redis array[0]")
   expect(av.items[1].kind == .Null, "redis array[1] null")
 
   thread.join(t) catch { #panic("redis join") }
@@ -402,11 +402,11 @@ fn test_postgres_client() {
 
   res := pg.query(&pc, arena, "SELECT id, name FROM users") catch { #panic("pg query") }
   expect(!res.has_error, "pg no error")
-  expect(res.columns.len == 2 && bytes.equal(res.columns[0].name, "id") && bytes.equal(res.columns[1].name, "name"), "pg columns")
+  expect(res.columns.len == 2 && res.columns[0].name == "id" && res.columns[1].name == "name", "pg columns")
   expect(res.rows.len == 1 && res.rows[0].fields.len == 2, "pg row count")
-  expect(!res.rows[0].fields[0].is_null && bytes.equal(res.rows[0].fields[0].value, "1"), "pg col 0 = 1")
+  expect(!res.rows[0].fields[0].is_null && res.rows[0].fields[0].value == "1", "pg col 0 = 1")
   expect(res.rows[0].fields[1].is_null, "pg col 1 = NULL")
-  expect(bytes.equal(res.command_tag, "SELECT 1"), "pg command tag")
+  expect(res.command_tag == "SELECT 1", "pg command tag")
 
   pg.terminate(&pc) catch { #panic("pg terminate") }
   thread.join(t) catch { #panic("pg join") }

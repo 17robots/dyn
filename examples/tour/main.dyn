@@ -349,7 +349,7 @@ fn read_config(arena: *mem.Arena) {
 // bug, there is no recovery, and expected failures are returned errors.
 // panic.set_handler runs one function before the panic reports and exits,
 // for logs or crash reports.
-fn crash_report(message: []const u8) {
+fn crash_report(message: str) {
   console.eprintln("crash: {}", message)
 }
 
@@ -448,7 +448,7 @@ fn total(values: ...i32) i32 {
 fn kind_of(value: any) []const u8 {
   case value {
     i32(n) => { return "an i32" }
-    []const u8(text) => { return "text" }
+    str, []const u8 => { return "text" }
     Vec2(v) => { return "a Vec2" }
     _ => { return "something else" }
   }

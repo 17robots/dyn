@@ -5,7 +5,9 @@ use base64 "heap/encoding/base64"
 use bytes "core/bytes"
 use fmt "core/fmt"
 use http "std/net/http"
+use net "std/net"
 use parse "core/parse"
+use random "std/crypto/random"
 use utf8 "core/unicode/utf8"
 use "core/slice"
 
@@ -538,4 +540,106 @@ pub fn connection_receive(state: *WebSocketConnection) WebSocketEvent!io.IoErr {
     state.input_ended = count == 0
   }
   return WebSocketEvent{}
+}
+
+fn ws_random_mask() u32!io.IoErr {
+  raw: [4]u8
+  random.fill(raw[..]) catch { fail .System(0) }
+  return binary.load_u32_be(raw[..])
+}
+
+struct HeadRead {
+  end: usize,
+  used: usize,
+}
+
+fn ws_read_http_head(input: io.Reader, buf: []u8) HeadRead!io.IoErr {
+  used: usize = 0
+  for used < buf.len {
+    n := try io.read(input, buf[used..])
+    if n == 0 { fail .InvalidInput }
+    used += n
+    if used >= 4 {
+      for i in 0..used - 3 {
+        if buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n' {
+          return HeadRead{ end: i + 4, used: used }
+        }
+      }
+    }
+  }
+  fail .Capacity
+}
+
+// Performs the server-side RFC 6455 HTTP upgrade handshake on conn and returns a
+// ready WebSocketConnection with arena-backed frame/message/control buffers.
+pub fn accept_connection(arena: *mem.Arena, conn: *net.Connection) WebSocketConnection!io.IoErr {
+  input := net.connection_reader(conn)
+  output := net.connection_writer(conn)
+  frames := mem.push_bytes(arena, 16 * mem.KiB)
+  message := mem.push_bytes(arena, 64 * mem.KiB)
+  control := mem.push_bytes(arena, 1024)
+  head := try ws_read_http_head(input, frames)
+  key := try validate_upgrade_request(frames[..head.end])
+  scratch := mem.temp_begin(arena)
+  reply := write_upgrade_response(arena, key)
+  try io.write(output, reply)
+  mem.temp_end(scratch)
+  ws := connection(input, output, frames, message, control, false)
+  rem := head.used - head.end
+  if rem > 0 {
+    for i in 0..rem {
+      ws.frames[i] = ws.frames[head.end + i]
+    }
+    ws.frame_used = rem
+  }
+  return #take(&ws)
+}
+
+// Performs the client-side RFC 6455 HTTP upgrade handshake on conn and returns a
+// ready WebSocketConnection with arena-backed frame/message/control buffers.
+pub fn connect_connection(arena: *mem.Arena, conn: *net.Connection, host: str, path: str) WebSocketConnection!io.IoErr {
+  input := net.connection_reader(conn)
+  output := net.connection_writer(conn)
+  nonce: [16]u8
+  random.fill(nonce[..]) catch { fail .System(0) }
+  key_buf: [32]u8
+  key := base64.encode_to(key_buf[..], nonce[..])
+  req_target := if path.len > 0 { path } else { "/" }
+  req_buf: [2048]u8
+  req := fmt.buffer(req_buf[..])
+  fmt.print(&req, "GET {} HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {}\r\nSec-WebSocket-Version: 13\r\n\r\n", req_target, host, key)
+  if req.broken { fail .Capacity }
+  try io.write(output, fmt.bytes(&req))
+  frames := mem.push_bytes(arena, 16 * mem.KiB)
+  message := mem.push_bytes(arena, 64 * mem.KiB)
+  control := mem.push_bytes(arena, 1024)
+  head := try ws_read_http_head(input, frames)
+  try validate_upgrade_response(frames[..head.end], key)
+  ws := connection(input, output, frames, message, control, true)
+  rem := head.used - head.end
+  if rem > 0 {
+    for i in 0..rem {
+      ws.frames[i] = ws.frames[head.end + i]
+    }
+    ws.frame_used = rem
+  }
+  return #take(&ws)
+}
+
+// Sends a complete UTF-8 text message (opcode 1), masking automatically for clients.
+pub fn send_text(state: *WebSocketConnection, text: str) !io.IoErr {
+  mask: u32 = 0
+  if state.client {
+    mask = try ws_random_mask()
+  }
+  try connection_send(state, 1, #cast([]const u8, text), true, mask)
+}
+
+// Sends a complete binary message (opcode 2), masking automatically for clients.
+pub fn send_binary(state: *WebSocketConnection, data: []const u8) !io.IoErr {
+  mask: u32 = 0
+  if state.client {
+    mask = try ws_random_mask()
+  }
+  try connection_send(state, 2, data, true, mask)
 }

@@ -423,6 +423,10 @@ static size_t literal(BackendContext *ctx, const char *s, size_t length) {
         !memcmp(ctx->rodata.data + at, s, length)) return at;
   }
   size_t at = literal_store(ctx, s, length);
+  if (!ctx->rodata.failed) {
+    static const char nul = 0;
+    literal_store(ctx, &nul, 1);
+  }
   if (!ctx->rodata.failed) { ctx->strings[j].offset = at; ctx->strings[j].length = length; ++ctx->string_count; }
   return at;
 }
@@ -813,7 +817,7 @@ static void saturating_float_to_int(BackendContext *ctx, bool f32, DynType to) {
   isa_pop(ctx, R_C);
 }
 static unsigned memory_bits(DynType type) {
-  if (dyn_type_is_pointer(type) || dyn_type_is_function(type) || type==DYN_TYPE_RAWPTR) return backend_pointer_bits;
+  if (dyn_type_is_pointer(type) || dyn_type_is_function(type) || type==DYN_TYPE_RAWPTR || type==DYN_TYPE_CSTR) return backend_pointer_bits;
   return type==DYN_TYPE_F16?16:type==DYN_TYPE_F32?32:integer_bits(type);
 }
 /* Address in RAX for loads; destination in R11 and value in RAX for stores. */
@@ -956,7 +960,7 @@ static bool layout_walk(const DynIrProgram *ir, DynType type, uint32_t *size, ui
     *size=(uint32_t)e->size; *alignment=(uint32_t)e->alignment; return true;
   }
   if (int128_type(type)) { *size=16; *alignment=16; return true; }
-  if (dyn_type_is_simd(type)) { *size=*alignment=dyn_simd_bytes(type); return true; }
+  if (dyn_type_is_simd(type)) { *size=dyn_simd_bytes(type); *alignment=dyn_simd_align(type); return true; }
   if (descriptor(type)) {
     /* any keeps a 64-bit type identifier; slices are two pointer-sized words. */
     unsigned word=type==DYN_TYPE_ANY?8:backend_pointer_bits/8;
@@ -1062,9 +1066,12 @@ static bool array_parts(const DynIrProgram *ir,DynType type,uint32_t offset,Arra
     if (!layout(ir,array->element,&element,&a,0)) return false;
     for (uint64_t i=0;i<array->length;++i) if (!array_parts(ir,array->element,offset+(uint32_t)i*element,out,count,depth+1)) return false;
   } else if (dyn_type_is_simd(type)) {
-    unsigned unit_bytes = backend_pointer_bits == 32 ? 4u : 8u;
-    DynType unit = backend_pointer_bits == 32 ? DYN_TYPE_U32 : DYN_TYPE_U64;
-    unsigned chunks = dyn_simd_bytes(type) / unit_bytes;
+    unsigned bytes = dyn_simd_bytes(type);
+    unsigned elem_bytes = bytes / dyn_simd_lanes(type);
+    unsigned unit_bytes = (bytes % 8 == 0 && backend_pointer_bits != 32) ? 8u
+                        : (bytes % 4 == 0) ? 4u : elem_bytes;
+    DynType unit = unit_bytes == 8 ? DYN_TYPE_U64 : unit_bytes == 4 ? DYN_TYPE_U32 : unit_bytes == 2 ? DYN_TYPE_U16 : DYN_TYPE_U8;
+    unsigned chunks = bytes / unit_bytes;
     if (chunks > 512 - *count) return false;
     for (unsigned i = 0; i < chunks; ++i) out[(*count)++] = (ArrayPart){unit, offset + i * unit_bytes};
   } else if (payload_enum(ir,type)) {
@@ -1547,7 +1554,7 @@ static void shift(BackendContext *ctx, const DynIrFunction *f, bool signed_opera
 }
 static bool float_type(DynType t) { return t == DYN_TYPE_F32 || t == DYN_TYPE_F64; }
 static bool scalar(const DynIrProgram *ir, DynType t) {
-  return (dyn_type_is_enum(t) && t-DYN_TYPE_ENUM_BASE<ir->enum_count && !payload_enum(ir,t)) || integer_type(t) || float_type(t) || is_f16(t) || dyn_type_is_function(t) || dyn_type_is_pointer(t) || t==DYN_TYPE_RAWPTR;
+  return (dyn_type_is_enum(t) && t-DYN_TYPE_ENUM_BASE<ir->enum_count && !payload_enum(ir,t)) || integer_type(t) || float_type(t) || is_f16(t) || dyn_type_is_function(t) || dyn_type_is_pointer(t) || t==DYN_TYPE_RAWPTR || t==DYN_TYPE_CSTR;
 }
 static bool binary_result(BackendContext *ctx, const DynIrProgram *, const DynIrFunction *, const DynIrExpr *);
 static bool expression_value(BackendContext *ctx, const DynIrProgram *, const DynIrFunction *, const DynIrExpr *, unsigned);
@@ -2099,7 +2106,7 @@ static bool expression_value(BackendContext *ctx, const DynIrProgram *ir, const 
       isa_rodata_address(ctx, R_A, at);
       isa_immediate(ctx, R_D, string->length); return !ctx->rodata.failed;
     }
-    if (e->kind==DYN_EXPR_CONVERT) {
+    if (e->kind==DYN_EXPR_CONVERT || e->kind==DYN_EXPR_CAST) {
       return e->left<ir->expression_count && descriptor(ir->expressions[e->left].type) && expression(ctx, ir,f,e->left,depth+1);
     }
     if (e->kind==DYN_EXPR_GLOBAL || e->kind==DYN_EXPR_NAME || e->kind==DYN_EXPR_FIELD || e->kind==DYN_EXPR_INDEX ||
@@ -2187,7 +2194,14 @@ static bool expression_value(BackendContext *ctx, const DynIrProgram *ir, const 
     isa_symbol_address(ctx, R_A, ctx->function_symbols[e->integer]);
     return !ctx->text.failed && !ctx->relocation_failed;
   }
-  if (e->kind == DYN_EXPR_NIL && (dyn_type_is_pointer(e->type) || e->type==DYN_TYPE_RAWPTR)) { isa_zero(ctx, R_A); return true; }
+  if (e->kind == DYN_EXPR_NIL && (dyn_type_is_pointer(e->type) || e->type==DYN_TYPE_RAWPTR || e->type==DYN_TYPE_CSTR)) { isa_zero(ctx, R_A); return true; }
+  if (e->kind == DYN_EXPR_STRING && e->type == DYN_TYPE_CSTR) {
+    if (e->integer >= ir->string_count) return false;
+    const DynIrString *string = &ir->strings[e->integer];
+    size_t at = literal(ctx, (const char *)string->data, string->length);
+    isa_rodata_address(ctx, R_A, at);
+    return !ctx->rodata.failed;
+  }
   if (e->kind == DYN_EXPR_CALL || e->kind == DYN_EXPR_INDIRECT_CALL) return call_value(ctx, ir, f, e, depth);
   if (e->kind == DYN_EXPR_BITCAST) {
     if (e->left>=ir->expression_count || !scalar(ir, ir->expressions[e->left].type) ||
@@ -2200,12 +2214,14 @@ static bool expression_value(BackendContext *ctx, const DynIrProgram *ir, const 
   if (e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_CONVERT) {
     if (e->left >= ir->expression_count) return false;
     DynType from=storage_type(ir,ir->expressions[e->left].type);
+    if (descriptor(e->type) && e->type != DYN_TYPE_ANY && descriptor(from))
+      return expression(ctx, ir, f, e->left, depth + 1);
     if (dyn_type_is_enum(e->type)) {
       if (payload_enum(ir,e->type) || !integer_type(from) || !expression(ctx,ir,f,e->left,depth+1)) return false;
       normalize(ctx,e->type); return !ctx->text.failed;
     }
-    bool from_pointer=dyn_type_is_pointer(from)||from==DYN_TYPE_RAWPTR;
-    bool to_pointer=dyn_type_is_pointer(e->type)||e->type==DYN_TYPE_RAWPTR;
+    bool from_pointer=dyn_type_is_pointer(from)||from==DYN_TYPE_RAWPTR||from==DYN_TYPE_CSTR;
+    bool to_pointer=dyn_type_is_pointer(e->type)||e->type==DYN_TYPE_RAWPTR||e->type==DYN_TYPE_CSTR;
     bool pointer_conversion=(from_pointer||to_pointer) &&
       (from_pointer||integer_type(from)) && (to_pointer||integer_type(e->type));
     bool integer_float=integer_type(from)&&float_type(e->type), float_integer=float_type(from)&&integer_type(e->type);
@@ -3605,7 +3621,7 @@ static bool static_scalar(const DynIrProgram *ir, DynExprId id, uint64_t *value,
   if (e->kind==DYN_EXPR_ENUM && e->integer<ir->variant_count && !payload_enum(ir,e->type)) *value=ir->variants[e->integer].tag;
   else if (e->kind==DYN_EXPR_INT) *value=e->integer;
   else if (e->kind==DYN_EXPR_BOOL) *value=e->boolean;
-  else if (e->kind==DYN_EXPR_NIL && (dyn_type_is_pointer(e->type)||e->type==DYN_TYPE_RAWPTR)) *value=0;
+  else if (e->kind==DYN_EXPR_NIL && (dyn_type_is_pointer(e->type)||e->type==DYN_TYPE_RAWPTR||e->type==DYN_TYPE_CSTR)) *value=0;
   else if (e->kind==DYN_EXPR_FLOAT) {
     if (e->type==DYN_TYPE_F16) *value=dyn_f64_to_f16(e->floating);
     else if (e->type==DYN_TYPE_F32) { float v=(float)e->floating; uint32_t raw; memcpy(&raw,&v,4); *value=raw; }
@@ -3703,6 +3719,10 @@ static bool constant_value(BackendContext *ctx,const DynIrProgram *ir,DynType ty
     if (target->kind==DYN_EXPR_FUNCTION && target->integer<ir->function_count)
       return size==backend_pointer_bits/8 && constant_relocation(ctx,offset,ctx->function_symbols[target->integer],0);
   }
+  if (e->kind==DYN_EXPR_STRING && type==DYN_TYPE_CSTR && e->integer<ir->string_count) {
+    const DynIrString *string=&ir->strings[e->integer]; size_t at=literal(ctx,(const char*)string->data,string->length);
+    return size==backend_pointer_bits/8 && constant_relocation(ctx,offset,1,(int64_t)at) && !ctx->rodata.failed;
+  }
   if (e->kind==DYN_EXPR_STRING && descriptor(type) && e->integer<ir->string_count) {
     const DynIrString *string=&ir->strings[e->integer]; size_t at=literal(ctx,(const char*)string->data,string->length);
     if (!constant_relocation(ctx,offset,1,(int64_t)at)) return false;
@@ -3710,6 +3730,9 @@ static bool constant_value(BackendContext *ctx,const DynIrProgram *ir,DynType ty
     for (unsigned i=0;i<word;++i) ctx->constants_data.data[offset+word+i]=(unsigned char)(string->length>>(8*i));
     return !ctx->rodata.failed;
   }
+  if ((e->kind==DYN_EXPR_CAST || e->kind==DYN_EXPR_CONVERT) && descriptor(type) && type!=DYN_TYPE_ANY &&
+      e->left<ir->expression_count && descriptor(ir->expressions[e->left].type))
+    return constant_value(ctx,ir,ir->expressions[e->left].type,e->left,offset,depth+1);
   if (e->kind==DYN_EXPR_SLICE && descriptor(type) && e->left<ir->expression_count) {
     bool const_slice = type==DYN_TYPE_STRING || (dyn_type_is_slice(type) &&
       type-DYN_TYPE_SLICE_BASE<ir->slice_count && ir->slices[type-DYN_TYPE_SLICE_BASE].is_const);
@@ -4053,7 +4076,7 @@ static unsigned dwarf_type(BackendContext *ctx, const DynIrProgram *ir, DynType 
     unsigned encoding = t == DYN_TYPE_BOOL ? 2 : (float_type(t) || is_f16(t)) ? 4 : (signed_scalar(t) || t == DYN_TYPE_I128) ? 5 : 7;
     unsigned bytes = int128_type(t) ? 16 : (memory_bits(t) + 7) / 8;
     id = backend_dwarf_base_type(d, name, encoding, bytes);
-  } else if (t == DYN_TYPE_RAWPTR || dyn_type_is_function(t)) {
+  } else if (t == DYN_TYPE_RAWPTR || t == DYN_TYPE_CSTR || dyn_type_is_function(t)) {
     id = backend_dwarf_pointer_type(d, 0);
   } else if (dyn_type_is_pointer(t)) {
     dwarf_type_set(ctx, t, 1 + (id = backend_dwarf_pointer_type(d, 0)));
@@ -4425,6 +4448,8 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     ctx->function_symbols[i]=ctx->function_live[i]?(unsigned)ctx->runtime_base++:0;
 
   for (size_t i=0;i<ir->global_count;++i) ctx->global_symbols[i]=ctx->global_live[i]?(unsigned)ctx->runtime_base++:0;
+  /* Reserve byte 0 of .rodata as NUL so empty cstr "" at offset 0 is terminated. */
+  { static const char nul = 0; literal_store(ctx, &nul, 1); }
   bool literals = constant_literals(ctx, ir);
   free(ctx->expression_live); ctx->expression_live = NULL;
   if (!literals) { dyn_location_free(&locations); return false; }

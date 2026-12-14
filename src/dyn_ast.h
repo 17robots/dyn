@@ -61,6 +61,15 @@ enum {
   DYN_TYPE_I32X8,
   DYN_TYPE_F32X8,
   DYN_TYPE_F64X4,
+  DYN_TYPE_U8X4,
+  DYN_TYPE_I32X2,
+  DYN_TYPE_I32X3,
+  DYN_TYPE_U32X2,
+  DYN_TYPE_U32X3,
+  DYN_TYPE_F32X2,
+  DYN_TYPE_F32X3,
+  DYN_TYPE_F64X3,
+  DYN_TYPE_CSTR,
   /* 27-bit index per composite kind (134,217,728 types per kind, all <= INT_MAX). */
   DYN_TYPE_STRUCT_BASE = 0x08000000,
   DYN_TYPE_ENUM_BASE = 0x10000000,
@@ -126,26 +135,29 @@ typedef enum {
   DYN_EXPR_ASM,
   /* Operand integer's value after the #asm just before it: the right side of
      the assignment that writes each output operand. */
-  DYN_EXPR_ASM_RESULT
+  DYN_EXPR_ASM_RESULT,
+  /* Expression if / case: lowered to statements in sema_errors.inc before IR. */
+  DYN_EXPR_IF,
+  DYN_EXPR_CASE
 } DynExprKind;
 static inline bool dyn_type_is_param(DynType t) {
   return t >= DYN_TYPE_PARAM_BASE && t < DYN_TYPE_PARAM_BASE + DYN_MAX_TYPE_PARAMS;
 }
 static inline bool dyn_type_is_simd(DynType t) {
-  return t >= DYN_TYPE_U8X16 && t <= DYN_TYPE_F64X4;
+  return t >= DYN_TYPE_U8X16 && t <= DYN_TYPE_F64X3;
 }
 static inline DynType dyn_simd_elem(DynType t) {
   switch (t) {
-  case DYN_TYPE_U8X16: return DYN_TYPE_U8;
+  case DYN_TYPE_U8X16: case DYN_TYPE_U8X4: return DYN_TYPE_U8;
   case DYN_TYPE_I8X16: return DYN_TYPE_I8;
   case DYN_TYPE_U16X8: return DYN_TYPE_U16;
   case DYN_TYPE_I16X8: return DYN_TYPE_I16;
-  case DYN_TYPE_U32X4: case DYN_TYPE_U32X8: return DYN_TYPE_U32;
-  case DYN_TYPE_I32X4: case DYN_TYPE_I32X8: return DYN_TYPE_I32;
+  case DYN_TYPE_U32X2: case DYN_TYPE_U32X3: case DYN_TYPE_U32X4: case DYN_TYPE_U32X8: return DYN_TYPE_U32;
+  case DYN_TYPE_I32X2: case DYN_TYPE_I32X3: case DYN_TYPE_I32X4: case DYN_TYPE_I32X8: return DYN_TYPE_I32;
   case DYN_TYPE_U64X2: return DYN_TYPE_U64;
   case DYN_TYPE_I64X2: return DYN_TYPE_I64;
-  case DYN_TYPE_F32X4: case DYN_TYPE_F32X8: return DYN_TYPE_F32;
-  case DYN_TYPE_F64X2: case DYN_TYPE_F64X4: return DYN_TYPE_F64;
+  case DYN_TYPE_F32X2: case DYN_TYPE_F32X3: case DYN_TYPE_F32X4: case DYN_TYPE_F32X8: return DYN_TYPE_F32;
+  case DYN_TYPE_F64X2: case DYN_TYPE_F64X3: case DYN_TYPE_F64X4: return DYN_TYPE_F64;
   default: return DYN_TYPE_ERROR;
   }
 }
@@ -154,7 +166,9 @@ static inline unsigned dyn_simd_lanes(DynType t) {
   case DYN_TYPE_U8X16: case DYN_TYPE_I8X16: return 16;
   case DYN_TYPE_U16X8: case DYN_TYPE_I16X8:
   case DYN_TYPE_U32X8: case DYN_TYPE_I32X8: case DYN_TYPE_F32X8: return 8;
-  case DYN_TYPE_U32X4: case DYN_TYPE_I32X4: case DYN_TYPE_F32X4: case DYN_TYPE_F64X4: return 4;
+  case DYN_TYPE_U8X4: case DYN_TYPE_U32X4: case DYN_TYPE_I32X4: case DYN_TYPE_F32X4: case DYN_TYPE_F64X4: return 4;
+  case DYN_TYPE_U32X3: case DYN_TYPE_I32X3: case DYN_TYPE_F32X3: case DYN_TYPE_F64X3: return 3;
+  case DYN_TYPE_U32X2: case DYN_TYPE_I32X2: case DYN_TYPE_F32X2:
   case DYN_TYPE_U64X2: case DYN_TYPE_I64X2: case DYN_TYPE_F64X2: return 2;
   default: return 0;
   }
@@ -162,13 +176,44 @@ static inline unsigned dyn_simd_lanes(DynType t) {
 static inline unsigned dyn_simd_bytes(DynType t) {
   if (t >= DYN_TYPE_U8X16 && t <= DYN_TYPE_F64X2) return 16;
   if (t >= DYN_TYPE_U32X8 && t <= DYN_TYPE_F64X4) return 32;
-  return 0;
+  switch (t) {
+  case DYN_TYPE_U8X4: return 4;
+  case DYN_TYPE_I32X2: case DYN_TYPE_U32X2: case DYN_TYPE_F32X2: return 8;
+  case DYN_TYPE_I32X3: case DYN_TYPE_U32X3: case DYN_TYPE_F32X3: return 12;
+  case DYN_TYPE_F64X3: return 24;
+  default: return 0;
+  }
+}
+static inline unsigned dyn_simd_align(DynType t) {
+  if (t >= DYN_TYPE_U8X16 && t <= DYN_TYPE_F64X2) return 16;
+  if (t >= DYN_TYPE_U32X8 && t <= DYN_TYPE_F64X4) return 32;
+  switch (t) {
+  case DYN_TYPE_U8X4: return 1;
+  case DYN_TYPE_I32X2: case DYN_TYPE_I32X3:
+  case DYN_TYPE_U32X2: case DYN_TYPE_U32X3:
+  case DYN_TYPE_F32X2: case DYN_TYPE_F32X3: return 4;
+  case DYN_TYPE_F64X3: return 8;
+  default: return 0;
+  }
+}
+static inline DynType dyn_simd_with_lanes(DynType elem, unsigned lanes) {
+  if (elem == DYN_TYPE_F32) return lanes == 2 ? DYN_TYPE_F32X2 : lanes == 3 ? DYN_TYPE_F32X3 : lanes == 4 ? DYN_TYPE_F32X4 : DYN_TYPE_ERROR;
+  if (elem == DYN_TYPE_F64) return lanes == 2 ? DYN_TYPE_F64X2 : lanes == 3 ? DYN_TYPE_F64X3 : lanes == 4 ? DYN_TYPE_F64X4 : DYN_TYPE_ERROR;
+  if (elem == DYN_TYPE_I32) return lanes == 2 ? DYN_TYPE_I32X2 : lanes == 3 ? DYN_TYPE_I32X3 : lanes == 4 ? DYN_TYPE_I32X4 : DYN_TYPE_ERROR;
+  if (elem == DYN_TYPE_U32) return lanes == 2 ? DYN_TYPE_U32X2 : lanes == 3 ? DYN_TYPE_U32X3 : lanes == 4 ? DYN_TYPE_U32X4 : DYN_TYPE_ERROR;
+  if (elem == DYN_TYPE_U8) return lanes == 4 ? DYN_TYPE_U8X4 : DYN_TYPE_ERROR;
+  if (elem == DYN_TYPE_I64) return lanes == 2 ? DYN_TYPE_I64X2 : DYN_TYPE_ERROR;
+  if (elem == DYN_TYPE_U64) return lanes == 2 ? DYN_TYPE_U64X2 : DYN_TYPE_ERROR;
+  return DYN_TYPE_ERROR;
 }
 static inline bool dyn_simd_is_float(DynType t) {
-  return t == DYN_TYPE_F32X4 || t == DYN_TYPE_F64X2 || t == DYN_TYPE_F32X8 || t == DYN_TYPE_F64X4;
+  return t == DYN_TYPE_F32X2 || t == DYN_TYPE_F32X3 || t == DYN_TYPE_F32X4 || t == DYN_TYPE_F32X8 ||
+         t == DYN_TYPE_F64X2 || t == DYN_TYPE_F64X3 || t == DYN_TYPE_F64X4;
 }
 static inline bool dyn_simd_is_signed(DynType t) {
-  return t == DYN_TYPE_I8X16 || t == DYN_TYPE_I16X8 || t == DYN_TYPE_I32X4 || t == DYN_TYPE_I64X2 || t == DYN_TYPE_I32X8;
+  return t == DYN_TYPE_I8X16 || t == DYN_TYPE_I16X8 ||
+         t == DYN_TYPE_I32X2 || t == DYN_TYPE_I32X3 || t == DYN_TYPE_I32X4 || t == DYN_TYPE_I32X8 ||
+         t == DYN_TYPE_I64X2;
 }
 
 typedef enum {
@@ -224,7 +269,11 @@ typedef struct {
   };
 } DynAstExpr;
 _Static_assert(sizeof(DynAstExpr) <= 48, "DynAstExpr grew past 48 bytes");
-_Static_assert(DYN_EXPR_TAKE <= UINT8_MAX, "DynExprKind no longer fits uint8_t");
+_Static_assert(DYN_EXPR_CASE <= UINT8_MAX, "DynExprKind no longer fits uint8_t");
+static inline bool dyn_expr_has_block(const DynAstExpr *e) {
+  return (e->kind == DYN_EXPR_CATCH && e->boolean) ||
+         e->kind == DYN_EXPR_IF || e->kind == DYN_EXPR_CASE;
+}
 _Static_assert(DYN_OP_SHR <= UINT8_MAX, "DynOperator no longer fits uint8_t");
 typedef struct {
   DynSpan name;

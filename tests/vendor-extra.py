@@ -109,8 +109,7 @@ fn main() {
   smoke := args.len == 2 && bytes.equal(args[1], "--smoke")
   sdl.init_video() catch { #panic("unexpected failure") }
   defer sdl.quit()
-  text: [256]u8
-  window := sdl.window_create("Dyn interactive UI", text[..], 640, 360, sdl.WindowResizable) catch { #panic("unexpected failure") }
+  window := sdl.window_create("Dyn interactive UI", 640, 360, sdl.WindowResizable) catch { #panic("unexpected failure") }
   defer sdl.window_destroy_owned(window)
   renderer := sdl.renderer_create_default_owned(window) catch { #panic("unexpected failure") }
   defer sdl.renderer_destroy_owned(renderer)
@@ -140,14 +139,14 @@ fn main() {
       ui.mouse(context, 70, 90, action)
     }
     ui.begin(context) catch { #panic("unexpected failure") }
-    if (ui.window(context, "Debug panel", text[..], ui.Rectangle{ x: 20, y: 20, width: 300, height: 220 }) catch false) {
+    if (ui.window(context, "Debug panel", ui.Rectangle{ x: 20, y: 20, width: 300, height: 220 }) catch false) {
       if clicked {
-        ui.label(context, "Button clicked!", text[..]) catch { #panic("unexpected failure") }
+        ui.label(context, "Button clicked!") catch { #panic("unexpected failure") }
       }
       else {
-        ui.label(context, "Click the button below", text[..]) catch { #panic("unexpected failure") }
+        ui.label(context, "Click the button below") catch { #panic("unexpected failure") }
       }
-      if (ui.button(context, "Click me", text[..]) catch false) {
+      if (ui.button(context, "Click me") catch false) {
         clicked = true
       }
       ui.window_end(context) catch { #panic("unexpected failure") }
@@ -175,8 +174,8 @@ use "std/console"
 use "heap/strings"
 use "core/bytes"
 use "std/time"
-fn sound_fails(arena: *mem.Arena, engine: rawptr, path: []const u8, buffer: []u8) bool {
-  _ = audio.sound_create(arena, engine, path, buffer) catch { return true }
+fn sound_fails(arena: *mem.Arena, engine: rawptr, path: []const u8) bool {
+  _ = audio.sound_create(arena, engine, path) catch { return true }
   return false
 }
 fn main() {
@@ -191,12 +190,11 @@ fn main() {
   offline := args.len == 3 && bytes.equal(args[2], "--offline")
   engine := audio.engine_create(arena, !offline) catch { #panic("unexpected failure") }
   defer audio.engine_close(engine)
-  path: [4096]u8
   mark := mem.arena_mark(arena)
-  if !sound_fails(arena, engine, "/nonexistent/dyn-audio-fixture", path[..]) || mem.arena_mark(arena) != mark {
+  if !sound_fails(arena, engine, "/nonexistent/dyn-audio-fixture") || mem.arena_mark(arena) != mark {
     #panic("sound failure rollback")
   }
-  sound := audio.sound_create(arena, engine, args[1], path[..]) catch { #panic("unexpected failure") }
+  sound := audio.sound_create(arena, engine, args[1]) catch { #panic("unexpected failure") }
   defer audio.sound_close(sound)
   audio.sound_volume(sound, 0.5) catch { #panic("unexpected failure") }
   negative := false
@@ -250,7 +248,7 @@ fn rejected(compress: bool, destination: []u8, source: []const u8) bool {
 fn main() {
   compressed: [128]u8
   output: [128]u8
-  source := "caller buffers caller buffers caller buffers"
+  source: []const u8 = "caller buffers caller buffers caller buffers"
   written := lz4.compress_to(compressed[..], source) catch { #panic("unexpected failure") }
   decoded := lz4.decompress_to(output[..], written) catch { #panic("unexpected failure") }
   if !bytes.equal(decoded, source) {
@@ -302,7 +300,7 @@ fn no_color(model: cgltf.Model, material: usize) bool {
   return false
 }
 fn main() {
-  document := "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{}],\"buffers\":[{\"byteLength\":12,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAgD8AAABA\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":12}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}]}"
+  document: []const u8 = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{}],\"buffers\":[{\"byteLength\":12,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAgD8AAABA\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":12}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}]}"
   model := cgltf.parse_owned(document) catch { #panic("unexpected failure") }
   defer cgltf.destroy_owned(model)
   cgltf.validate(model) catch { #panic("unexpected failure") }
@@ -378,7 +376,7 @@ fn main() {
   }
   args := linux.process_arguments(backing)
   if args.len == 2 {
-    file := fs.read_all(backing, args[1], 1024 * 1024) catch { #panic("cannot read a fixture") }
+    file := fs.read_all(backing, #cast(str, args[1]), 1024 * 1024) catch { #panic("cannot read a fixture") }
     binary := cgltf.parse_owned(file) catch { #panic("unexpected failure") }
     defer cgltf.destroy_owned(binary)
     cgltf.load_embedded(binary) catch { #panic("unexpected failure") }
@@ -491,8 +489,7 @@ fn rejected(step: fn(ui.Context) !io.IoErr, context: ui.Context) bool {
   return false
 }
 fn outside_label(context: ui.Context) !io.IoErr {
-  buffer: [64]u8
-  try ui.label(context, "outside frame", buffer[..])
+  try ui.label(context, "outside frame")
 }
 fn main() {
   storage := mem.arena_alloc(1024 * 1024)
@@ -500,7 +497,6 @@ fn main() {
     mem.arena_release(storage)
   }
   context := ui.create(storage) catch { #panic("unexpected failure") }
-  buffer: [256]u8
   if !rejected(outside_label, context) || !rejected(ui.end, context) {
     #panic("invalid UI state accepted")
   }
@@ -510,11 +506,11 @@ fn main() {
     if !rejected(ui.begin, context) {
       #panic("UI frame")
     }
-    if !(ui.window(context, "Debug", buffer[..], ui.Rectangle{ x: 10, y: 10, width: 300, height: 200 }) catch false) {
+    if !(ui.window(context, "Debug", ui.Rectangle{ x: 10, y: 10, width: 300, height: 200 }) catch false) {
       #panic("UI window")
     }
-    ui.label(context, "arena backed", buffer[..]) catch { #panic("unexpected failure") }
-    _ = ui.button(context, "Button", buffer[..]) catch { #panic("unexpected failure") }
+    ui.label(context, "arena backed") catch { #panic("unexpected failure") }
+    _ = ui.button(context, "Button") catch { #panic("unexpected failure") }
     if !rejected(ui.end, context) {
       #panic("UI balance")
     }
@@ -554,20 +550,19 @@ fn client_fails(peers: usize, channels: usize) bool {
   enet.destroy_owned(host)
   return false
 }
-fn listen_fails(ip: []const u8, buffer: []u8) bool {
-  host := enet.listen_at_owned(ip, 0, 1, 1, buffer) catch { return true }
+fn listen_fails(ip: []const u8) bool {
+  host := enet.listen_at_owned(ip, 0, 1, 1) catch { return true }
   enet.destroy_owned(host)
   return false
 }
 fn main() {
   enet.init() catch { #panic("unexpected failure") }
   defer enet.quit()
-  path: [64]u8
-  server := enet.listen_at_owned("0.0.0.0", 0, 2, 2, path[..]) catch { #panic("unexpected failure") }
+  server := enet.listen_at_owned("0.0.0.0", 0, 2, 2) catch { #panic("unexpected failure") }
   defer enet.destroy_owned(server)
   client := enet.client_channels_owned(1, 2) catch { #panic("unexpected failure") }
   defer enet.destroy_owned(client)
-  peer := enet.connect_channels(client, "127.0.0.1", enet.port(server), 2, path[..]) catch { #panic("unexpected failure") }
+  peer := enet.connect_channels(client, "127.0.0.1", enet.port(server), 2) catch { #panic("unexpected failure") }
   no_peer := false
   enet.send(nil, "bad") catch { no_peer = true }
   if !no_peer || !client_fails(0, 1) {
@@ -603,7 +598,7 @@ fn main() {
   }
   bad_channel := false
   enet.send_channel(peer, 2, "invalid") catch { bad_channel = true }
-  if !bad_channel || !client_fails(1, 256) || !listen_fails("bad address", path[..]) {
+  if !bad_channel || !client_fails(1, 256) || !listen_fails("bad address") {
     #panic("invalid ENet configuration")
   }
   enet.disconnect_with_reason(peer, 42)
@@ -656,7 +651,7 @@ fn main() {
   if args.len != 2 {
     #panic("WAV path required")
   }
-  bytes := fs.read_all(storage, args[1], 1024 * 1024) catch { #panic("cannot read a fixture") }
+  bytes := fs.read_all(storage, #cast(str, args[1]), 1024 * 1024) catch { #panic("cannot read a fixture") }
   mark := mem.arena_mark(storage)
   if (audio.decoder_create(storage, "invalid") catch nil) != nil || mem.arena_mark(storage) != mark {
     #panic("invalid decoder rollback")
@@ -689,8 +684,7 @@ fn main() {
   }
   engine := audio.engine_create(storage, false) catch { #panic("unexpected failure") }
   defer audio.engine_close(engine)
-  path: [4096]u8
-  audio.play_file(engine, args[1], path[..]) catch { #panic("unexpected failure") }
+  audio.play_file(engine, args[1]) catch { #panic("unexpected failure") }
   heard = false
   iterations = 0
   for !heard && iterations < 200 {
@@ -729,7 +723,7 @@ fn main() {
   if args.len != 2 {
     #panic("WAV path required")
   }
-  bytes := fs.read_all(storage, args[1], 1024 * 1024) catch { #panic("cannot read a fixture") }
+  bytes := fs.read_all(storage, #cast(str, args[1]), 1024 * 1024) catch { #panic("cannot read a fixture") }
   mixer.init() catch { #panic("unexpected failure") }
   defer mixer.quit()
   engine := mixer.create_owned() catch { #panic("unexpected failure") }

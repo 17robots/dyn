@@ -39,7 +39,7 @@ EXPECTED = '''[[35, 46, 35], [46, 35, 46]]
 [3, -4, 5] [3, -4] []
 [Point{x: 1, y: 2}, Point{x: 3, y: 4}]
 \U0001F600�
-{!spec 'c' on text: x}
+{!spec 'c' on str: x}
 '''
 
 with tempfile.TemporaryDirectory(prefix='dyn-print-values-') as temporary:
@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-print-values-') as temporary:
         result = subprocess.run([str(program)], capture_output=True, text=True, timeout=30)
         assert result.returncode == 0 and result.stdout == EXPECTED, (mode, result)
     vet = subprocess.run([DYN, 'vet', str(project)], capture_output=True, text=True, timeout=120)
-    assert "format spec '{c}' needs an integer, but the value is []const u8" in vet.stderr, vet.stderr
+    assert "format spec '{c}' needs an integer, but the value is str" in vet.stderr, vet.stderr
     assert "unknown format spec" not in vet.stderr, vet.stderr
     (project / 'main.dyn').write_text('use "std/console"\n\nstruct Node { value: i32 }\n\n'
                                       'fn show(node: *Node) {\n  console.println("{} {}", node, node.*)\n}\n\n'

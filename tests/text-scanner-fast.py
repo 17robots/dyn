@@ -39,7 +39,7 @@ fn main() {
       storage[i] = alphabet[#cast(usize, (seed >> 24) % 7)]
     }
     text := storage[..size]
-    state := scanner.scanner(text)
+    state := scanner.scanner(#cast(str, text))
     model := Model{ source: text }
     for !state.ended {
       seed = #wrapping(seed * 1664525 + 1013904223)
@@ -53,7 +53,7 @@ fn main() {
           found := bytes.find_byte(text[start..], '\n') catch text.len - start
           want := text[start..start + found]
           if want.len > 0 && want[want.len - 1] == '\r' { want = want[..want.len - 1] }
-          expect(bytes.equal(line, want), "line text")
+          expect(bytes.equal(#cast([]const u8, line), want), "line text")
           if start + found < text.len { step(&model, start + found + 1) } else { step(&model, text.len) }
         }
       } else if choice == 1 {
@@ -62,7 +62,7 @@ fn main() {
           expect(state.ended && piece.len == 0, "until end")
         } else {
           found := bytes.find_byte(text[start..], ',') catch text.len - start
-          expect(bytes.equal(piece, text[start..start + found]), "until text")
+          expect(bytes.equal(#cast([]const u8, piece), text[start..start + found]), "until text")
           if start + found < text.len { step(&model, start + found + 1) } else { step(&model, text.len) }
         }
       } else if choice == 2 {
@@ -72,7 +72,7 @@ fn main() {
         begin := at
         for at < text.len && !blank(text[at]) { at += 1 }
         step(&model, at)
-        expect(bytes.equal(field, text[begin..at]) && (begin < at || state.ended), "field")
+        expect(bytes.equal(#cast([]const u8, field), text[begin..at]) && (begin < at || state.ended), "field")
       } else {
         amount := #cast(usize, (seed >> 8) % 9)
         ok := scanner.advance(&state, amount)

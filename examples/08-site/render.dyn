@@ -5,9 +5,9 @@
 // other lines are paragraphs separated by blank lines. A line that starts
 // with ``` opens a code block, kept exactly as written until the next ```.
 
-use "core/bytes"
 use "core/html"
 use "core/text/scanner"
+use "heap/strings"
 
 enum Block {
   Nothing,
@@ -33,7 +33,7 @@ fn close_block(w: *html.Writer, block: Block) {
   }
 }
 
-fn header(w: *html.Writer, title: []const u8) {
+fn header(w: *html.Writer, title: str) {
   open_tag(w, "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>")
   html.text(w, title)
   open_tag(w, "</title></head>\n<body>\n<h1>")
@@ -46,31 +46,31 @@ fn footer(w: *html.Writer) {
 }
 
 // The first line of a page, trimmed.
-fn page_title(text: []const u8) []const u8 {
+fn page_title(text: str) str {
   scan := scanner.scanner(text)
-  return bytes.trim(scanner.next_line(&scan))
+  return strings.trim(scanner.next_line(&scan))
 }
 
-fn render_page(w: *html.Writer, text: []const u8) {
+fn render_page(w: *html.Writer, text: str) {
   scan := scanner.scanner(text)
-  title := bytes.trim(scanner.next_line(&scan))
+  title := strings.trim(scanner.next_line(&scan))
   header(w, title)
   open_tag(w, "<p><a href=\"index.html\">All pages</a></p>\n")
   block := Block.Nothing
   for {
     raw := scanner.next_line(&scan)
     if scan.ended { break }
-    line := bytes.trim(raw)
+    line := strings.trim(raw)
     if block == .Code {
       // Inside a code block every line is text, indentation included.
-      if bytes.starts_with(line, "```") {
+      if strings.starts_with(line, "```") {
         close_block(w, block)
         block = .Nothing
       } else {
         html.text(w, raw)
         open_tag(w, "\n")
       }
-    } else if bytes.starts_with(line, "```") {
+    } else if strings.starts_with(line, "```") {
       // What follows the fence on its line (```dyn) names the language.
       close_block(w, block)
       open_tag(w, "<pre><code>")
@@ -78,13 +78,13 @@ fn render_page(w: *html.Writer, text: []const u8) {
     } else if line.len == 0 {
       close_block(w, block)
       block = .Nothing
-    } else if bytes.starts_with(line, "# ") {
+    } else if strings.starts_with(line, "# ") {
       close_block(w, block)
       block = .Nothing
       open_tag(w, "<h2>")
       html.text(w, line[2..])
       open_tag(w, "</h2>\n")
-    } else if bytes.starts_with(line, "- ") {
+    } else if strings.starts_with(line, "- ") {
       if block != .List {
         close_block(w, block)
         open_tag(w, "<ul>\n")

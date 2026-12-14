@@ -31,7 +31,7 @@ fn is_space(byte: u8) bool {
 
 // Counting happens chunk by chunk, so the state lives in Counts, not in a
 // local of this function.
-fn count_chunk(counts: *Counts, chunk: str) {
+fn count_chunk(counts: *Counts, chunk: []const u8) {
   counts.bytes += chunk.len
   for byte in chunk {
     if byte == '\n' {
@@ -89,8 +89,8 @@ fn show(counts: Counts, name: str) {
   fmt.write_u64_width(&row, counts.characters, 8, ' ')
   fmt.write_u64_width(&row, counts.bytes, 8, ' ')
   if name.len > 0 {
-    fmt.write(&row, " ")
-    fmt.write(&row, name)
+    fmt.write_str(&row, " ")
+    fmt.write_str(&row, name)
   }
   if fmt.overflowed(&row) {
     #panic("a row is longer than its buffer")

@@ -1,4 +1,5 @@
 #target(kernel: linux)
+use atomic "core/sync/atomic"
 use "std/os/linux/sys"
 // Address space each arena block reserves by default. Only touched pages cost memory.
 const DefaultBlock: usize = 64 * GiB
@@ -8,19 +9,89 @@ pub const SmallArenaBlock: usize = 1 * GiB
 fn mapping_allocate(size: usize) Mapping {
   address := sys.syscall6(sys.Mmap, 0, size, 3, 16418, -1, 0)
   if address < 0 { return Mapping{ error: address } }
-  // With transparent huge pages set to "always", the first touch of a large
-  // aligned reservation faults a whole 2 MiB page, so every small arena would
-  // cost 2 MiB resident. Opt only the leading 2 MiB out; bigger arenas still
-  // get huge pages for the rest. Advice failure only loses the saving.
-  head := size
-  if head > 2 * MiB {
-    head = 2 * MiB
-  }
-  _ = sys.syscall3(sys.Madvise, address, head, 15)
+  // With transparent huge pages set to "always", touching any sparse offset
+  // inside a large reservation faults a full 2 MiB page. Opt the entire
+  // mapping out (a single O(1) VMA flag in the kernel) so arenas stay 4 KiB
+  // granular even past 2 MiB.
+  _ = sys.syscall3(sys.Madvise, address, size, 15)
   return Mapping{ bytes: #slice(#cast(*u8, address), size), committed: size, ok: true, zeroed: true }
 }
 fn mapping_release(bytes: []u8) isize {
   return sys.syscall2(sys.Munmap, &bytes[0], bytes.len)
+}
+// Drops physical pages in [from, to) (whole 4 KiB pages) back to the OS via
+// MADV_DONTNEED. On Linux anonymous private mappings this frees RSS at once
+// and guarantees the pages read back as zero on next touch.
+fn mapping_discard_range(bytes: []u8, from: usize, to: usize) bool {
+  if bytes.len == 0 || to <= from || to > bytes.len { return false }
+  base := #cast(usize, &bytes[0])
+  pstart := (base + from + 4095) & ~#cast(usize, 4095)
+  pend := (base + to + 4095) & ~#cast(usize, 4095)
+  limit := base + bytes.len
+  if pend > limit { pend = limit }
+  if pend <= pstart { return true }
+  return sys.syscall3(sys.Madvise, pstart, pend - pstart, 4) == 0
+}
+// Sharded cache of recycled DefaultBlock OS mappings so short-lived
+// arena_alloc(0)/arena_release pairs avoid mmap/madvise/munmap and cross-CPU
+// TLB shootdowns. Each cached block keeps at most CacheKeepBytes dirty; excess
+// pages are returned to the OS via mapping_discard before caching.
+const CacheShards: usize = 16
+const CacheSlotsPerShard: usize = 4
+const CacheKeepBytes: usize = 256 * KiB
+
+struct BlockShard {
+  lock: atomic.SpinLock,
+  count: usize,
+  slots: [CacheSlotsPerShard]CachedBlock,
+  pad: [24]u8,
+}
+
+block_cache: [CacheShards]BlockShard
+
+fn cache_shard_index() usize {
+  probe: usize = 0
+  return (#cast(usize, &probe) >> 16) & (CacheShards - 1)
+}
+
+fn cache_take(size: usize) CachedBlock {
+  empty: CachedBlock
+  if size != DefaultBlock || mapping_check_memory() { return empty }
+  start := cache_shard_index()
+  for step in 0..2 {
+    idx := (start + step) & (CacheShards - 1)
+    shard := &block_cache[idx]
+    atomic.lock(&shard.lock)
+    if shard.count > 0 {
+      shard.count -= 1
+      found := shard.slots[shard.count]
+      shard.slots[shard.count] = empty
+      atomic.unlock(&shard.lock)
+      return found
+    }
+    atomic.unlock(&shard.lock)
+  }
+  return empty
+}
+
+fn cache_give(bytes: []u8, dirty: usize) bool {
+  if bytes.len != DefaultBlock || mapping_check_memory() { return false }
+  keep_dirty := dirty
+  if keep_dirty > CacheKeepBytes {
+    if !mapping_discard_range(bytes, CacheKeepBytes, keep_dirty) { return false }
+    keep_dirty = CacheKeepBytes
+  }
+  idx := cache_shard_index()
+  shard := &block_cache[idx]
+  atomic.lock(&shard.lock)
+  if shard.count < CacheSlotsPerShard {
+    shard.slots[shard.count] = CachedBlock{ bytes: bytes, dirty: keep_dirty }
+    shard.count += 1
+    atomic.unlock(&shard.lock)
+    return true
+  }
+  atomic.unlock(&shard.lock)
+  return false
 }
 // Drops a mapping's pages but keeps its addresses, with no access: a fixed
 // PROT_NONE anonymous mapping over it (MAP_PRIVATE|ANONYMOUS|FIXED|NORESERVE).

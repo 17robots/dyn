@@ -117,13 +117,13 @@ pub fn make_borrowing_with<K, V>(parent: *mem.Arena, seed: u64, hash_key: fn(u64
 // Keys and values a map can own: no pointers apart from text.
 fn owned_types<K, V>() {
   case K {
-    []const u8, []u8 => {}
+    []const u8, []u8, str => {}
     _ => {
       #assert(!#typeof(K).has_pointers, "map.make: the key type holds pointers the map would not own; use map.make_borrowing")
     }
   }
   case V {
-    []const u8, []u8 => {}
+    []const u8, []u8, str => {}
     _ => {
       #assert(!#typeof(V).has_pointers, "map.make: the value type holds pointers the map would not own; use map.make_borrowing")
     }
@@ -172,6 +172,7 @@ pub fn release<K, V>(m: *Map<K, V>) {
 pub fn default_hash<K>(seed: u64, key: K) u64 {
   case K {
     []const u8, []u8 => { return text_hash(seed, key) }
+    str => { return text_hash(seed, #cast([]const u8, key)) }
     bool => {
       if key { return integer_hash(seed, 1) }
       return integer_hash(seed, 0)
@@ -201,6 +202,7 @@ pub fn default_hash<K>(seed: u64, key: K) u64 {
 pub fn default_equal<K>(left: K, right: K) bool {
   case K {
     []const u8, []u8 => { return bytes.equal(left, right) }
+    str => { return left == right }
     bool, u8, u16, u32, u64, usize, i8, i16, i32, i64, isize => { return left == right }
     _ => {
       if #typeof(K).kind == TypeKind.Struct || #typeof(K).kind == TypeKind.Array { return plain_equal(left, right) }
@@ -437,6 +439,15 @@ fn own<K, V, T>(m: *Map<K, V>, value: T) T {
       copy := mem.push_array<u8>(m.arena, value.len)
       _ = slice.copy(copy, value)
       return copy
+    }
+    str => {
+      if !m.copies_text || value.len == 0 { return value }
+      if m.arena == nil {
+        m.arena = new_arena(m.source, "map text")
+      }
+      copy := mem.push_array<u8>(m.arena, value.len)
+      _ = slice.copy(copy, #cast([]const u8, value))
+      return #cast(str, copy)
     }
     _ => { return #take(&value) }
   }

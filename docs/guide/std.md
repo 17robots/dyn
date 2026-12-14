@@ -199,7 +199,7 @@ use "std/console"
 fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  source := `{"name": "ada", "scores": [90, 85, 77], "admin": true}`
+  source: str = `{"name": "ada", "scores": [90, 85, 77], "admin": true}`
   root := json.parse(arena, source) catch {
     console.eprintln("not valid JSON")
     return
@@ -215,7 +215,7 @@ fn main() {
     total += json.as<i64>(score) catch 0
     score = score.next
   }
-  name := json.get<[]const u8>(root, "name") catch "anonymous"
+  name := json.get<str>(root, "name") catch "anonymous"
   console.println("{} scored {}", name, total)
 }
 ```

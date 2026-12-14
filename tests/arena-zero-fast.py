@@ -131,7 +131,7 @@ use "std/console"
 use "core/panic"
 failure_backing:[mem.ArenaBufferOverhead+16]u8
 failure_arena:*mem.Arena
-fn report(message:[]const u8) {
+fn report(message:str) {
  if failure_arena.offset!=mem.ArenaHeader+3 { #panic("typed array failure state") }
  console.println("FAILURE STATE PASS")
 }

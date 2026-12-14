@@ -5,6 +5,7 @@ use "std/console"
 use "heap/mem"
 use "heap/path"
 use "std/process"
+use "heap/strings"
 
 fn main() i32 {
   program := process.start()
@@ -24,7 +25,7 @@ fn main() i32 {
   lines := fmt.buffer(text)
   total: usize = 0
   for entry in entries {
-    if !bytes.ends_with(entry.name, ".txt") { continue }
+    if !strings.ends_with(entry.name, ".txt") { continue }
     file := path.join(arena, source, entry.name)
     content := fs.read_all(arena, file, 1 << 30) catch err {
       console.eprintln("summary: {}: {}", file, err)

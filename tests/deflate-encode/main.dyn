@@ -22,13 +22,13 @@ fn main() {
 }
 
 // Writes data to path; whether it worked.
-fn fs_write_file(path: []const u8, data: []const u8) bool {
+fn fs_write_file(path: str, data: []const u8) bool {
   fs.write_all(path, data) catch { return false }
   return true
 }
 
 // The whole file at path; empty when it cannot be read.
-fn fs_read_file(arena: *mem.Arena, path: []const u8, maximum: usize) []u8 {
+fn fs_read_file(arena: *mem.Arena, path: str, maximum: usize) []u8 {
   empty: []u8
   data := fs.read_all(arena, path, maximum) catch { return empty }
   return data

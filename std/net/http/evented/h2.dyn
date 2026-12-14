@@ -1226,7 +1226,7 @@ fn stream_request(worker: *Worker, stream: *Stream) http.Request {
     query = target[question + 1..]
   }
   _ = line_end
-  return http.Request{ raw: raw, method: raw[..first], target: target, path: target[..question], query: query,
+  return http.Request{ raw: raw, method: #cast(str, raw[..first]), target: #cast(str, target), path: #cast(str, target[..question]), query: #cast(str, query),
     body: raw[stream.head_length..], header_length: stream.head_length, keep_alive: true, context: worker.context }
 }
 
@@ -1240,7 +1240,7 @@ fn h2_response(worker: *Worker, connection: *Connection, stream_index: usize) ht
   stream := &h2.streams[stream_index]
   stream.output = .Head
   response := http.Response{ output: io.Writer{ data: connection, write: h2_write_stream }, reserve_body: h2_reserve,
-    commit_body: h2_commit, date: worker.date[..] }
+    commit_body: h2_commit, date: #cast(str, worker.date[..]) }
   if !h2.quic {
     response.alt_svc = alt_svc(worker)
   }
@@ -1253,7 +1253,7 @@ fn dispatch(worker: *Worker, index: usize, stream_index: usize) {
   h2 := connection.h2
   stream := &h2.streams[stream_index]
   request := stream_request(worker, stream)
-  stream.head_only = bytes.equal(request.method, "HEAD")
+  stream.head_only = request.method == "HEAD"
   stream.phase = .Answering
   response := h2_response(worker, connection, stream_index)
   worker.requests += 1
@@ -1781,7 +1781,7 @@ fn large_begin(worker: *Worker, index: usize, stream_index: usize) {
   stream.phase = .LargeHead
   request := stream_request(worker, stream)
   request.body = request.body[..0]
-  stream.head_only = bytes.equal(request.method, "HEAD")
+  stream.head_only = request.method == "HEAD"
   response := h2_response(worker, connection, stream_index)
   worker.requests += 1
   invoke(worker, worker.config.large_body.handler, &response, &request)

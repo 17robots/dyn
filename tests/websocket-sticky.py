@@ -83,7 +83,7 @@ fn same(a: io.IoErr, b: io.IoErr) bool {
     .System(y) => { return false }
     _ => {}
   }
-  return bytes.equal(io.text(a), io.text(b))
+  return io.text(a) == io.text(b)
 }
 fn failed_with(err: io.IoErr, expected: io.IoErr) {
   if !same(err, expected) { #panic("structured failure") }

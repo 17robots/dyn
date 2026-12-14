@@ -59,7 +59,7 @@ fn executable_native(path: []const u8) bool {
   return (mode & 0o170000) == 0o100000 && (mode & 0o111) != 0
 }
 
-fn arguments_native(arena: *mem.Arena) [][]const u8!io.IoErr {
+fn arguments_native(arena: *mem.Arena) []str!io.IoErr {
   raw := try fs.read_all(arena, "/proc/self/cmdline", #max(usize))
   count: usize = 0
   for byte in raw {
@@ -75,7 +75,7 @@ fn arguments_native(arena: *mem.Arena) [][]const u8!io.IoErr {
   index: usize = 0
   for at < raw.len {
     if raw[at] == 0 {
-      result[index] = raw[start..at]
+      result[index] = #cast(str, raw[start..at])
       index += 1
       start = at + 1
     }

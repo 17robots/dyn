@@ -26,14 +26,14 @@ fn marshal_arena<T>(arena: *mem.Arena, value: T, indent: usize) []u8!io.IoErr {
 // Encodes value as compact JSON in arena, sizing the allocation exactly.
 // Fails with InvalidInput if value contains invalid UTF-8, non-finite floats,
 // nesting past MaxDepth, or a type JSON cannot represent.
-pub fn marshal<T>(arena: *mem.Arena, value: T) []u8!io.IoErr {
-  return try marshal_arena(arena, value, 0)
+pub fn marshal<T>(arena: *mem.Arena, value: T) str!io.IoErr {
+  return #cast(str, try marshal_arena(arena, value, 0))
 }
 
 // Encodes value as pretty-printed JSON in arena, indented by indent spaces per
 // nesting level.
-pub fn marshal_pretty<T>(arena: *mem.Arena, value: T, indent: usize) []u8!io.IoErr {
-  return try marshal_arena(arena, value, indent)
+pub fn marshal_pretty<T>(arena: *mem.Arena, value: T, indent: usize) str!io.IoErr {
+  return #cast(str, try marshal_arena(arena, value, indent))
 }
 
 // Streams value directly as compact JSON to destination without building an
@@ -68,9 +68,12 @@ fn decode_member(arena: *mem.Arena, value: *const Value, at: usize, type_id: u64
   if depth > MaxDepth { fail .TooLarge(0) }
   if type_id == #typeof(i64).id {
     try decode_number_into<i64>(value, at)
+  } else if type_id == #typeof(str).id {
+    if value.kind != .String { fail .Invalid(0) }
+    #cast(*str, at).* = value.text
   } else if type_id == #typeof([]const u8).id {
     if value.kind != .String { fail .Invalid(0) }
-    #cast(*[]const u8, at).* = value.text
+    #cast(*[]const u8, at).* = #cast([]const u8, value.text)
   } else if type_id == #typeof([]u8).id {
     if value.kind != .String { fail .Invalid(0) }
     copied := mem.push_bytes(arena, value.text.len)
@@ -117,7 +120,7 @@ fn decode_reflected_at(arena: *mem.Arena, value: *const Value, at: usize, type_i
     .Struct => {
       if value.kind != .Object { fail .Invalid(0) }
       for member in info.fields {
-        child := object_get(value, member.name)
+        child := object_get(value, #cast(str, member.name))
         if child.kind == .Missing || child.kind == .Null { continue }
         try decode_member(arena, child, at + #cast(usize, member.value), member.type_id, depth + 1)
       }
@@ -139,7 +142,7 @@ fn decode_reflected_at(arena: *mem.Arena, value: *const Value, at: usize, type_i
     .Slice => {
       if info.element_id == #typeof(u8).id {
         if value.kind != .String { fail .Invalid(0) }
-        #cast(*[]const u8, at).* = value.text
+        #cast(*[]const u8, at).* = #cast([]const u8, value.text)
         return
       }
       if value.kind != .Array { fail .Invalid(0) }
@@ -183,7 +186,7 @@ fn decode_reflected_at(arena: *mem.Arena, value: *const Value, at: usize, type_i
       matched := false
       tag: u64 = 0
       for variant in info.variants {
-        if bytes.equal(variant.name, value.text) {
+        if bytes.equal(variant.name, #cast([]const u8, value.text)) {
           tag = variant.value
           matched = true
           break
@@ -219,7 +222,13 @@ pub fn decode<T>(arena: *mem.Arena, value: *const Value) T!parse.ParseErr {
 }
 
 // Parses JSON source and decodes it directly into a typed Dyn value T.
-pub fn unmarshal<T>(arena: *mem.Arena, source: []const u8) T!parse.ParseErr {
+pub fn unmarshal<T>(arena: *mem.Arena, source: str) T!parse.ParseErr {
   root := try parse(arena, source)
+  return try decode<T>(arena, root)
+}
+
+// Parses raw UTF-8 JSON bytes and decodes them directly into a typed Dyn value T.
+pub fn unmarshal_bytes<T>(arena: *mem.Arena, source: []const u8) T!parse.ParseErr {
+  root := try parse_bytes(arena, source)
   return try decode<T>(arena, root)
 }

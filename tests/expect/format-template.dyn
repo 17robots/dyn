@@ -9,6 +9,6 @@ fn main() {
   console.println("{}", 1, 2)
   console.println("[{:<x10}] {:.2}", 1, "text")
   console.println("a { b")
-  text := "{}"
+  text: str = "{}"
   console.println(text, 1, 2)
 }

@@ -29,10 +29,11 @@ pub fn error_text(code: isize) []const u8 {
   return c.bytes_from_string(sqlite_error_text(#cast(i32, code)), 160) catch ""
 }
 
-// Opens or creates the database at name; buffer holds name as a C string.
+// Opens or creates the database at name.
 // The connection must be closed; a failure leaves nothing to close.
-pub fn open(name: []const u8, buffer: []u8) Database!io.IoErr {
-  path := try c.string_into(buffer, name)
+pub fn open(name: []const u8) Database!io.IoErr {
+  storage: [4096]u8
+  path := try c.string_into(storage[..], name)
   database: rawptr = nil
   code := sqlite_open(path, &database)
   if code != 0 {
@@ -48,9 +49,10 @@ pub fn open(name: []const u8, buffer: []u8) Database!io.IoErr {
 // The provider's default mutex mode remains the default for all existing calls.
 pub struct OpenOptions { caller_serialized: bool }
 extern fn sqlite_open_flags "sqlite3_open_v2"(name: c.string, database: *rawptr, flags: i32, vfs: c.string) i32
-pub fn open_with_options(name: []const u8, buffer: []u8, options: OpenOptions) Database!io.IoErr {
-  if !options.caller_serialized { return try open(name, buffer) }
-  path := try c.string_into(buffer, name)
+pub fn open_with_options(name: []const u8, options: OpenOptions) Database!io.IoErr {
+  if !options.caller_serialized { return try open(name) }
+  storage: [4096]u8
+  path := try c.string_into(storage[..], name)
   database: rawptr = nil
   // READWRITE | CREATE | NOMUTEX: file locking/durability are unchanged.
   code := sqlite_open_flags(path, &database, 0x8006, nil)
@@ -70,13 +72,21 @@ pub fn close(database: Database) {
 
 extern fn sqlite_close_v2 "sqlite3_close_v2"(database: rawptr) c.int
 
-// SQL is borrowed only for the call; buffer holds it as a C string.
-// error_message(database) gives SQLite's description of a failure.
-pub fn execute(database: Database, sql: []const u8, buffer: []u8) !io.IoErr {
+// Runs one or more SQL statements separated by semicolons. SQL is borrowed only
+// for the call; error_message(database) gives SQLite's description of a failure.
+pub fn execute(database: Database, sql: []const u8) !io.IoErr {
   if database == nil { fail .InvalidInput }
-  text := try c.string_into(buffer, sql)
-  code := sqlite_exec(database, text, nil, nil, nil)
-  try checked(code)
+  rest := sql
+  for rest.len > 0 {
+    prepared := try prepare(database, rest)
+    if !prepared.empty {
+      stmt := prepared.statement
+      defer finalize(&stmt)
+      for try step(&stmt) == .Row {}
+    }
+    if prepared.consumed == 0 { break }
+    rest = rest[prepared.consumed..]
+  }
 }
 
 // Returned bytes borrow database and expire at next SQLite call or close.

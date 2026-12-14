@@ -215,7 +215,7 @@ return state}
 fn divide_loop(value,radix:u64)u64{ remaining:=value
 for remaining>0{ remaining/=radix }
 return remaining }
-fn report(message:[]const u8){ console.println("cleanup {}",state) }
+fn report(message:str){ console.println("cleanup {}",state) }
 fn main(){ panic.set_handler(report)
 _ = divide_loop(next(),0) }
 ''')
@@ -231,7 +231,7 @@ return -9223372036854775807 - 1}
 fn signed_loop(value,divisor:i64)i64{ result:i64=0
 for i in 0..1 { result=value/divisor }
 return result }
-fn report(message:[]const u8){ console.println("cleanup {}",state) }
+fn report(message:str){ console.println("cleanup {}",state) }
 fn main(){panic.set_handler(report)
 _ = signed_loop(next_min(),-1) }
 ''')

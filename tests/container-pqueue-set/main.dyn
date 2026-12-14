@@ -40,12 +40,12 @@ fn add(a: Point, b: Point) Point {
 // The cheapest path cost from S to E over the digits of a grid, where
 // entering a cell costs its digit: Dijkstra with a queue of steps, a set of
 // settled cells and a map of best costs.
-fn shortest(text: []const u8) u32 {
+fn shortest(text: str) u32 {
   width: i32 = 0
   height: i32 = 0
   start: Point
   goal: Point
-  lines := bytes.lines(text)
+  lines := bytes.lines(#cast([]const u8, text))
   for bytes.next_line(&lines) {
     row := lines.item
     width = #cast(i32, row.len)

@@ -67,8 +67,8 @@ pub fn markup(destination: *Writer, value: Trusted) {
 }
 
 // Escaped text.
-pub fn text(destination: *Writer, value: []const u8) {
-  write_escaped(&destination.buffer, value)
+pub fn text(destination: *Writer, value: str) {
+  write_escaped(&destination.buffer, #cast([]const u8, value))
 }
 
 // Writes template with each {} replaced by the next value: Trusted template as
@@ -82,18 +82,19 @@ pub fn text(destination: *Writer, value: []const u8) {
 // print reads the template on every call, eight bytes at a time between
 // braces. A template written many times, such as a table row, can be read
 // once with template() and written with render().
-pub fn print(destination: *Writer, template: []const u8, values: ...any) {
+pub fn print(destination: *Writer, template: str, values: ...any) {
+  raw := #cast([]const u8, template)
   next: usize = 0
   start: usize = 0
   at: usize = 0
-  for at < template.len {
-    at += brace_free(template[at..])
-    if at == template.len { break }
-    byte := template[at]
-    fmt.write(&destination.buffer, template[start..at])
+  for at < raw.len {
+    at += brace_free(raw[at..])
+    if at == raw.len { break }
+    byte := raw[at]
+    fmt.write(&destination.buffer, raw[start..at])
     following: u8 = 0
-    if at + 1 < template.len {
-      following = template[at + 1]
+    if at + 1 < raw.len {
+      following = raw[at + 1]
     }
     if byte == '{' && following == '}' {
       if next < values.len {
@@ -111,7 +112,7 @@ pub fn print(destination: *Writer, template: []const u8, values: ...any) {
     }
     start = at
   }
-  fmt.write(&destination.buffer, template[start..])
+  fmt.write(&destination.buffer, raw[start..])
   for next < values.len {
     fmt.write(&destination.buffer, " {!extra: ")
     write_value(destination, values[next])
@@ -123,6 +124,7 @@ pub fn print(destination: *Writer, template: []const u8, values: ...any) {
 // One value of print or render.
 fn write_value(destination: *Writer, value: any) {
   case value {
+    str(text) => { write_escaped(&destination.buffer, #cast([]const u8, text)) }
     []const u8(text) => { write_escaped(&destination.buffer, text) }
     []u8(text) => { write_escaped(&destination.buffer, text) }
     Trusted(markup) => { fmt.write(&destination.buffer, markup.bytes) }
@@ -172,22 +174,23 @@ struct Piece { start: u32, end: u32, hole: bool }
 // {} and at each doubled brace. It refers to the text, which must outlive it,
 // and holds nothing else: a program keeps it where it keeps other
 // per-program state (a global, or its App struct).
-pub struct Template { text: []const u8, pieces: [TemplatePieces]Piece, count: usize }
+pub struct Template { text: str, pieces: [TemplatePieces]Piece, count: usize }
 
 // Reads template as print does. Panics when it needs more than
 // TemplatePieces pieces or is longer than 4 GiB: templates are program text.
-pub fn template(text: []const u8) Template {
-  if text.len > #cast(usize, #max(u32)) { #panic("html.template: template longer than 4 GiB") }
+pub fn template(text: str) Template {
+  raw := #cast([]const u8, text)
+  if raw.len > #cast(usize, #max(u32)) { #panic("html.template: template longer than 4 GiB") }
   result := Template{ text: text }
   start: usize = 0
   at: usize = 0
-  for at < text.len {
-    at += brace_free(text[at..])
-    if at == text.len { break }
-    byte := text[at]
+  for at < raw.len {
+    at += brace_free(raw[at..])
+    if at == raw.len { break }
+    byte := raw[at]
     following: u8 = 0
-    if at + 1 < text.len {
-      following = text[at + 1]
+    if at + 1 < raw.len {
+      following = raw[at + 1]
     }
     if byte == '{' && following == '}' {
       add_piece(&result, start, at, true)
@@ -203,8 +206,8 @@ pub fn template(text: []const u8) Template {
       at += 1
     }
   }
-  if start < text.len || result.count == 0 {
-    add_piece(&result, start, text.len, false)
+  if start < raw.len || result.count == 0 {
+    add_piece(&result, start, raw.len, false)
   }
   return result
 }
@@ -220,7 +223,7 @@ pub fn render(destination: *Writer, template: *const Template, values: ...any) {
   next: usize = 0
   for i in 0..template.count {
     piece := template.pieces[i]
-    fmt.write(&destination.buffer, template.text[piece.start..piece.end])
+    fmt.write_str(&destination.buffer, template.text[piece.start..piece.end])
     if piece.hole {
       if next < values.len {
         write_value(destination, values[next])

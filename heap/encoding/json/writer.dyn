@@ -59,7 +59,13 @@ fn rejected(target: *Writer, message: []const u8) {
 
 // The JSON written. Fails, like every builder's finish, when a write did not
 // fit, after misuse, or while a container or member is still open.
-pub fn finish(target: *const Writer) []const u8! {
+pub fn finish(target: *const Writer) str! {
+  if target.invalid || target.depth != 0 || target.keyed || target.buffer.broken { fail }
+  return fmt.text(&target.buffer)
+}
+
+// Like finish, returning raw bytes.
+pub fn finish_bytes(target: *const Writer) []const u8! {
   if target.invalid || target.depth != 0 || target.keyed || target.buffer.broken { fail }
   return fmt.bytes(&target.buffer)
 }
@@ -324,14 +330,14 @@ fn quoted(target: *Writer, value: []const u8) {
 }
 
 // The next object member's name.
-pub fn key(target: *Writer, name: []const u8) {
+pub fn key(target: *Writer, name: str) {
   if failed(target) { return }
   if target.depth == 0 || !target.object || target.keyed {
     rejected(target, "a key outside an object, or two keys in a row")
     return
   }
   separate(target)
-  quoted(target, name)
+  quoted(target, #cast([]const u8, name))
   if target.indent == 0 {
     put_byte(target, ':')
   } else {
@@ -340,9 +346,9 @@ pub fn key(target: *Writer, name: []const u8) {
   target.keyed = true
 }
 
-pub fn text(target: *Writer, value: []const u8) {
+pub fn text(target: *Writer, value: str) {
   if before_value(target) {
-    quoted(target, value)
+    quoted(target, #cast([]const u8, value))
   }
 }
 
@@ -389,20 +395,21 @@ pub fn null(target: *Writer) {
 
 // Already-encoded JSON, written as is: output of another Writer or encode.
 // The caller vouches that it is one valid JSON value.
-pub fn raw(target: *Writer, encoded: []const u8) {
+pub fn raw(target: *Writer, encoded: str) {
   if before_value(target) {
-    put(target, encoded)
+    put(target, #cast([]const u8, encoded))
   }
 }
 
-// An object member in one call: key, then value written as text ([]const u8
+// An object member in one call: key, then value written as text (str, []const u8
 // or []u8), integer (any width), unsigned, float or bool. Another type fails
 // the writer.
-pub fn field(target: *Writer, name: []const u8, value: any) {
+pub fn field(target: *Writer, name: str, value: any) {
   key(target, name)
   case value {
-    []const u8(v) => { text(target, v) }
-    []u8(v) => { text(target, v) }
+    str(v) => { text(target, v) }
+    []const u8(v) => { text(target, #cast(str, v)) }
+    []u8(v) => { text(target, #cast(str, v)) }
     i64(v) => { integer(target, v) }
     i32(v) => { integer(target, v) }
     i16(v) => { integer(target, v) }
@@ -457,7 +464,7 @@ fn object_at<T>(target: *Writer, value: *const T) {
   base := #cast(usize, value)
   object_begin(target)
   for member in info.fields {
-    key(target, member.name)
+    key(target, #cast(str, member.name))
     write_member(target, base + #cast(usize, member.value), member.type_id, 1)
   }
   object_end(target)
@@ -471,8 +478,10 @@ fn write_member(target: *Writer, at: usize, type_id: u64, depth: usize) {
   }
   if type_id == #typeof(i64).id {
     integer(target, #cast(*const i64, at).*)
+  } else if type_id == #typeof(str).id {
+    text(target, #cast(*const str, at).*)
   } else if type_id == #typeof([]const u8).id || type_id == #typeof([]u8).id {
-    text(target, #cast(*const []const u8, at).*)
+    text(target, #cast(str, #cast(*const []const u8, at).*))
   } else if type_id == #typeof(bool).id {
     boolean(target, #cast(*const bool, at).*)
   } else if type_id == #typeof(i32).id {
@@ -523,7 +532,7 @@ fn write_reflected_at(target: *Writer, at: usize, type_id: u64, depth: usize) {
     .Struct => {
       object_begin(target)
       for member in info.fields {
-        key(target, member.name)
+        key(target, #cast(str, member.name))
         write_member(target, at + #cast(usize, member.value), member.type_id, depth + 1)
       }
       object_end(target)
@@ -543,7 +552,7 @@ fn write_reflected_at(target: *Writer, at: usize, type_id: u64, depth: usize) {
     }
     .Slice => {
       if info.element_id == #typeof(u8).id {
-        text(target, #cast(*const []const u8, at).*)
+        text(target, #cast(str, #cast(*const []const u8, at).*))
         return
       }
       elem_info := type_info_for(info.element_id)
@@ -590,7 +599,7 @@ fn write_reflected_at(target: *Writer, at: usize, type_id: u64, depth: usize) {
       }
       for variant in info.variants {
         if variant.value == tag {
-          text(target, variant.name)
+          text(target, #cast(str, variant.name))
           return
         }
       }

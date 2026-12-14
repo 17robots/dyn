@@ -32,13 +32,13 @@ assert all(not grammar.fullmatch(raw) for raw, _ in invalid)
 checks = []
 for index, raw in enumerate(valid):
     checks.append('''if true {
-      raw := %s
+      raw: str = %s
       result := parse(arena, raw)
       require(result.code == 0 && result.root.kind == json.Kind.Number, "numeric kind %d")
-      require(slice.equal(result.root.text, raw), "numeric exact token %d")
+      require(result.root.text == raw, "numeric exact token %d")
       state := json.tokenizer(raw)
       token := json.next_token(&state)
-      require(token.kind == json.TokenKind.Number && token.offset == 0 && slice.equal(token.text, raw) && state.offset == raw.len, "numeric tokenizer %d")
+      require(token.kind == json.TokenKind.Number && token.offset == 0 && token.text == raw && state.offset == raw.len, "numeric tokenizer %d")
       require(json.next_token(&state).kind == json.TokenKind.End, "numeric end")
       mem.arena_rewind(arena, mark)
     }''' % (quote(raw), index, index, index))
@@ -58,11 +58,10 @@ for raw in [b'-', b'1.', b'1e', b'1e+', b'1e-', b'1.e2', b'1e.2']:
     }''' % quote(raw))
 source = '''use json "heap/encoding/json"
 use mem "heap/mem"
-use "core/slice"
-fn require(ok: bool, message: []const u8) { if !ok { #panic(message) } }
+fn require(ok: bool, message: str) { if !ok { #panic(message) } }
 // code: 0 parsed, 1 Invalid, 2 TooLarge; a failed parse leaves the missing root.
 struct Parsed { root: *const json.Value, offset: usize, code: u8 }
-fn parse(arena: *mem.Arena, source: []const u8) Parsed {
+fn parse(arena: *mem.Arena, source: str) Parsed {
   root := json.parse(arena, source) catch err {
     case err {
       .Invalid(at) => { return Parsed{ root: &json.Nil, offset: at, code: 1 } }
@@ -81,9 +80,9 @@ fn main() {
     byte := #cast(u8, item)
     accepted := byte == 32 || byte == 9 || byte == 10 || byte == 13
     data: [5]u8 = [byte, 'n', 'u', 'l', 'l']
-    result := parse(arena, data[..])
+    result := parse(arena, #cast(str, data[..]))
     require((result.code == 0) == accepted, "all-byte whitespace acceptance")
-    state := json.tokenizer(data[..])
+    state := json.tokenizer(#cast(str, data[..]))
     token := json.next_token(&state)
     if accepted {
       require(result.root.kind == json.Kind.Null && token.kind == json.TokenKind.Null && token.offset == 1 && state.offset == 5, "whitespace token advancement")
@@ -94,11 +93,11 @@ fn main() {
     }
     mem.arena_rewind(arena, mark)
     suffix: [5]u8 = ['n', 'u', 'l', 'l', byte]
-    result = parse(arena, suffix[..])
+    result = parse(arena, #cast(str, suffix[..]))
     require((result.code == 0) == accepted, "all-byte trailing whitespace")
     mem.arena_rewind(arena, mark)
     numeric: [2]u8 = ['1', byte]
-    result = parse(arena, numeric[..])
+    result = parse(arena, #cast(str, numeric[..]))
     decimal := byte >= '0' && byte <= '9'
     require((result.code == 0) == (accepted || decimal), "all-byte numeric continuation")
     if result.code == 0 {
@@ -114,11 +113,11 @@ fn main() {
     for i in 0..whitespace.len { whitespace[i] = 32 }
     whitespace[131071] = '0'
     hold := mem.arena_mark(arena)
-    result := parse(arena, whitespace)
-    require(result.code == 0 && slice.equal(result.root.text, "0"), "large whitespace bounds")
+    result := parse(arena, #cast(str, whitespace))
+    require(result.code == 0 && result.root.text == "0", "large whitespace bounds")
     mem.arena_rewind(arena, hold)
     whitespace[131071] = 32
-    result = parse(arena, whitespace)
+    result = parse(arena, #cast(str, whitespace))
     require(result.code != 0 && result.offset == whitespace.len && mem.arena_mark(arena) == hold, "all whitespace EOF bounds")
     mem.arena_rewind(arena, mark)
   }
@@ -126,11 +125,11 @@ fn main() {
     digits := mem.push_bytes(arena, 65536)
     for i in 0..digits.len { digits[i] = '9' }
     hold := mem.arena_mark(arena)
-    result := parse(arena, digits)
-    require(result.code == 0 && result.root.text.len == digits.len && slice.equal(result.root.text, digits), "large number bounds")
+    result := parse(arena, #cast(str, digits))
+    require(result.code == 0 && result.root.text.len == digits.len && result.root.text == #cast(str, digits), "large number bounds")
     mem.arena_rewind(arena, hold)
     digits[digits.len-1] = '.'
-    result = parse(arena, digits)
+    result = parse(arena, #cast(str, digits))
     require(result.code != 0 && result.offset == digits.len && mem.arena_mark(arena) == hold, "large fraction EOF bounds")
     mem.arena_rewind(arena, mark)
   }

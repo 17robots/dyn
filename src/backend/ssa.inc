@@ -610,7 +610,7 @@ static int64_t ssa_memory_type(const DynIrProgram *ir, DynType type) {
 static int32_t ssa_normalize(Ssa *s, int32_t v, DynType type) {
   if (payload_enum(s->ir, type) || float_type(type)) return v;
   type = storage_type(s->ir, type);
-  unsigned bits = dyn_type_is_pointer(type) || dyn_type_is_function(type) || type == DYN_TYPE_RAWPTR
+  unsigned bits = dyn_type_is_pointer(type) || dyn_type_is_function(type) || type == DYN_TYPE_RAWPTR || type == DYN_TYPE_CSTR
                     ? backend_pointer_bits : integer_bits(type);
   if (bits >= 64) return v;
   return ssa_emit(s, SO_EXT, SC_INT, v, -1, -1, bits, signed_scalar(type));
@@ -990,7 +990,7 @@ static int32_t ssa_cast(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
       int32_t lo = ssa_expr(s, e->left, &hi, depth + 1);
       if (float_type(e->type) || is_f16(e->type))
         return ssa_i128_to_float(s, from, e->type, lo, hi);
-      if (integer_type(e->type) || dyn_type_is_pointer(e->type) || dyn_type_is_function(e->type) || e->type == DYN_TYPE_RAWPTR ||
+      if (integer_type(e->type) || dyn_type_is_pointer(e->type) || dyn_type_is_function(e->type) || e->type == DYN_TYPE_RAWPTR || e->type == DYN_TYPE_CSTR ||
           (dyn_type_is_enum(e->type) && !payload_enum(ir, e->type)))
         return ssa_normalize(s, lo, e->type);
       SSA_GIVE_UP(s); return 0;
@@ -998,7 +998,7 @@ static int32_t ssa_cast(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
     int32_t v = ssa_expr(s, e->left, NULL, depth + 1);
     if (float_type(from) || is_f16(from))
       return ssa_float_to_i128(s, from, e->type, v, second);
-    if (integer_type(from) || dyn_type_is_pointer(from) || dyn_type_is_function(from) || from == DYN_TYPE_RAWPTR) {
+    if (integer_type(from) || dyn_type_is_pointer(from) || dyn_type_is_function(from) || from == DYN_TYPE_RAWPTR || from == DYN_TYPE_CSTR) {
       int32_t hi = (integer_type(from) && signed_scalar(from))
                        ? ssa_emit(s, SO_SAR, SC_INT, v, ssa_const(s, 63, SC_INT), -1, 0, 0)
                        : ssa_const(s, 0, SC_INT);
@@ -1030,8 +1030,8 @@ static int32_t ssa_cast(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
     int32_t v = ssa_expr(s, e->left, NULL, depth + 1);
     return ssa_normalize(s, v, e->type);
   }
-  bool from_pointer = dyn_type_is_pointer(from) || dyn_type_is_function(from) || from == DYN_TYPE_RAWPTR;
-  bool to_pointer = dyn_type_is_pointer(e->type) || dyn_type_is_function(e->type) || e->type == DYN_TYPE_RAWPTR;
+  bool from_pointer = dyn_type_is_pointer(from) || dyn_type_is_function(from) || from == DYN_TYPE_RAWPTR || from == DYN_TYPE_CSTR;
+  bool to_pointer = dyn_type_is_pointer(e->type) || dyn_type_is_function(e->type) || e->type == DYN_TYPE_RAWPTR || e->type == DYN_TYPE_CSTR;
   bool pointer_conversion = (from_pointer || to_pointer) &&
     (from_pointer || integer_type(from)) && (to_pointer || integer_type(e->type));
   bool integer_float = integer_type(from) && float_type(e->type), float_integer = float_type(from) && integer_type(e->type);
@@ -1184,7 +1184,7 @@ static bool asm_constant(const DynIrProgram *ir, const DynIrExpr *e, int64_t *va
 static unsigned asm_value_width(DynType t) {
   if (t == DYN_TYPE_BOOL) return 8;
   if (integer_type(t)) return integer_bits(t);
-  if (dyn_type_is_pointer(t) || t == DYN_TYPE_RAWPTR || dyn_type_is_function(t)) return backend_pointer_bits;
+  if (dyn_type_is_pointer(t) || t == DYN_TYPE_RAWPTR || t == DYN_TYPE_CSTR || dyn_type_is_function(t)) return backend_pointer_bits;
   return 0;
 }
 static void asm_operands(BackendContext *ctx, const DynIrProgram *ir, const DynIrExpr *e, AsmHoleInfo *infos,
@@ -1615,10 +1615,11 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
     SSA_GIVE_UP(s); return 0; /* constant_bits handles every valid literal */
   case DYN_EXPR_NIL:
     if (pair_value(e->type)) { if (second) *second = ssa_const(s, 0, SC_INT); return ssa_const(s, 0, SC_INT); }
-    if (dyn_type_is_pointer(e->type) || e->type == DYN_TYPE_RAWPTR || dyn_type_is_function(e->type)) return ssa_const(s, 0, SC_INT);
+    if (dyn_type_is_pointer(e->type) || e->type == DYN_TYPE_RAWPTR || e->type == DYN_TYPE_CSTR || dyn_type_is_function(e->type)) return ssa_const(s, 0, SC_INT);
     break;
   case DYN_EXPR_STRING: {
-    if (e->integer >= ir->string_count || !descriptor(e->type)) break;
+    bool is_cstr = e->type == DYN_TYPE_CSTR;
+    if (e->integer >= ir->string_count || (!descriptor(e->type) && !is_cstr)) break;
     const DynIrString *string = &ir->strings[e->integer];
     if (s->defer_literals && string->length) {
       /* Equal contents share one placeholder, as they share one offset. */
@@ -1626,18 +1627,18 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
       if (s->failed) return 0;
       uint32_t canonical = s->ctx->literal_canonical[e->integer];
       s->literal_uses[s->literal_use_count++] = canonical;
-      if (second) *second = ssa_const(s, string->length, SC_INT);
+      if (!is_cstr && second) *second = ssa_const(s, string->length, SC_INT);
       return ssa_symbol(s, SSA_PENDING_LITERAL, SYM_LOCAL, (int64_t)canonical);
     }
     /* Empty strings take offset 0 without interning; workers must not read
        the shared section state. */
     if (s->defer_literals) {
-      if (second) *second = ssa_const(s, 0, SC_INT);
+      if (!is_cstr && second) *second = ssa_const(s, 0, SC_INT);
       return ssa_symbol(s, 1, SYM_LOCAL, 0);
     }
     size_t at = literal(s->ctx, (const char *)string->data, string->length);
     if (s->ctx->rodata.failed) { ssa_out_of_memory(s); return 0; }
-    if (second) *second = ssa_const(s, string->length, SC_INT);
+    if (!is_cstr && second) *second = ssa_const(s, string->length, SC_INT);
     return ssa_symbol(s, 1, SYM_LOCAL, (int64_t)at);
   }
   case DYN_EXPR_NAME: {
@@ -1698,6 +1699,9 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
     }
     /* fall through */
   case DYN_EXPR_CAST:
+    if (descriptor(e->type) && e->type != DYN_TYPE_ANY && e->left < ir->expression_count &&
+        descriptor(ir->expressions[e->left].type))
+      return ssa_expr(s, e->left, second, depth + 1);
     if (dyn_type_is_simd(e->type)) {
       if (e->left >= ir->expression_count) break;
       if (ir->expressions[e->left].type == e->type) return ssa_expr(s, e->left, NULL, depth + 1);
@@ -2485,7 +2489,7 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
                              : callee->variadic_type;
     if (c_variadic && i >= fixed && type != DYN_TYPE_I32 && type != DYN_TYPE_U32 && type != DYN_TYPE_I64 &&
         type != DYN_TYPE_U64 && type != DYN_TYPE_ISIZE && type != DYN_TYPE_USIZE && type != DYN_TYPE_F64 &&
-        type != DYN_TYPE_RAWPTR && !dyn_type_is_pointer(type)) { SSA_GIVE_UP(s); break; }
+        type != DYN_TYPE_RAWPTR && type != DYN_TYPE_CSTR && !dyn_type_is_pointer(type)) { SSA_GIVE_UP(s); break; }
     unsigned count; bool by_pointer;
     /* RISC-V passes variadic floats in integer registers; Windows on Arm
        passes every float argument of a variadic call that way. */
@@ -4520,7 +4524,8 @@ static void ssa_find_addresses(Ssa *s, DynExprId id, bool address, unsigned dept
     return;
   }
   bool through = (e->kind == DYN_EXPR_FIELD && e->left < ir->expression_count && !dyn_type_is_pointer(ir->expressions[e->left].type)) ||
-                 (e->kind == DYN_EXPR_INDEX && e->left < ir->expression_count && dyn_type_is_array(ir->expressions[e->left].type)) ||
+                 (e->kind == DYN_EXPR_INDEX && e->left < ir->expression_count &&
+                  (dyn_type_is_array(ir->expressions[e->left].type) || dyn_type_is_simd(ir->expressions[e->left].type))) ||
                  (e->kind == DYN_EXPR_SLICE && e->left < ir->expression_count && dyn_type_is_array(ir->expressions[e->left].type));
   ssa_find_addresses(s, e->left, (address && through) || (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS) ||
                                  (e->kind == DYN_EXPR_SLICE && through), depth + 1);

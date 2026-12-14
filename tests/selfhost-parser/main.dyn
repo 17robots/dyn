@@ -13,7 +13,7 @@ struct Output {
   count: usize,
 }
 
-fn put(out: *Output, arena: *mem.Arena, text: []const u8) {
+fn put(out: *Output, arena: *mem.Arena, text: str) {
   for byte in text {
     _ = append_grow(&out.data, &out.count, arena, byte)
   }

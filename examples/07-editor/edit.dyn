@@ -7,13 +7,13 @@ use "heap/container/array"
 // it back; Change keeps both texts.
 struct LineText {
   index: usize,
-  text: []const u8,
+  text: str,
 }
 
 struct LineChange {
   index: usize,
-  before: []const u8,
-  after: []const u8,
+  before: str,
+  after: str,
 }
 
 enum Edit {
@@ -35,7 +35,7 @@ fn inverse(e: Edit) Edit {
   }
 }
 
-fn apply(lines: *array.Array<[]const u8>, e: Edit) {
+fn apply(lines: *array.Array<str>, e: Edit) {
   case e {
     .None => {}
     .Insert(line) => {

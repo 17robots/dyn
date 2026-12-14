@@ -31,8 +31,8 @@ use "heap/mem"
 use "core/bytes"
 use "core/io"
 // Leaves message where the test runner can read it, then stops.
-fn stop(message: []const u8) {
-  fs.write_all("failure", message) catch {}
+fn stop(message: str) {
+  fs.write_all("failure", #cast([]const u8, message)) catch {}
   #panic(message)
 }
 fn is_kind(err: io.IoErr, invalid: bool) bool {
@@ -41,17 +41,17 @@ fn is_kind(err: io.IoErr, invalid: bool) bool {
     _ => { return !invalid }
   }
 }
-fn capture(arena: *mem.Arena, command: []const u8, arguments: [][]const u8, configuration: process.Options) process.Captured!io.IoErr {
+fn capture(arena: *mem.Arena, command: str, arguments: []const str, configuration: process.Options) process.Captured!io.IoErr {
   return try process.capture(arena, command, arguments, configuration, process.CaptureOptions{timeout: 2000 * time.Millisecond})
 }
 // Whether spawning fails, and with InvalidInput when invalid is true.
-fn spawn_fails(arena: *mem.Arena, command: []const u8, arguments: [][]const u8, configuration: process.Options, invalid: bool) bool {
+fn spawn_fails(arena: *mem.Arena, command: str, arguments: []const str, configuration: process.Options, invalid: bool) bool {
   _ = process.spawn(arena, command, arguments, configuration) catch err { return is_kind(err, invalid) }
   return false
 }
 fn run(arena: *mem.Arena) !io.IoErr {
-  command: []const u8 = EXECUTABLE
-  arguments: [1][]const u8 = [command]
+  command: str = EXECUTABLE
+  arguments: [1]str = [command]
   configuration := process.Options{}
   configuration.directory = DIRECTORY
   result := try capture(arena, command, arguments[..], configuration)

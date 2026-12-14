@@ -20,7 +20,7 @@ fn resident_kib() u64 {
   for end < rest.len && rest[end] != ' ' {
     end += 1
   }
-  return (parse.value<u64>(rest[..end]) catch 0) * 4
+  return (parse.value_bytes<u64>(rest[..end]) catch 0) * 4
 }
 
 fn main() {
@@ -48,7 +48,7 @@ fn arena_empty() []u8 {
   return empty
 }
 
-fn fs_read_file(arena: *mem.Arena, path: []const u8, maximum: usize) []u8 {
+fn fs_read_file(arena: *mem.Arena, path: str, maximum: usize) []u8 {
   data := fs.read_all(arena, path, maximum) catch { return arena_empty() }
   return data
 }

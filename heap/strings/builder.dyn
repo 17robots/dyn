@@ -1,5 +1,6 @@
 use "heap/mem"
 use io "core/io"
+use "core/fmt"
 use "core/slice"
 
 // Byte and UTF-8 string construction share this byte-oriented builder. No UTF-8
@@ -23,6 +24,11 @@ pub fn make_builder(arena: *mem.Arena, capacity: usize) Builder {
 // Allocation: none.
 pub fn bytes(state: *const Builder) []const u8 {
   return state.storage[..state.length]
+}
+
+// Ownership: returned str view borrows builder storage; no copy.
+pub fn text(state: *const Builder) str {
+  return #cast(str, state.storage[..state.length])
 }
 
 // Number of bytes currently written to state.
@@ -72,11 +78,11 @@ fn at_cursor(arena: *const mem.Arena, data: []const u8, extra: usize) bool {
   return #cast(usize, &data[0]) + data.len == cursor && block.data.len - block.offset >= extra
 }
 
-// Appends source, growing geometrically in the builder's arena. Panics when
+// Appends source bytes, growing geometrically in the builder's arena. Panics when
 // the builder has no arena or the arena cannot hold the selected capacity.
 // Existing views must be reacquired after mutation. Source may borrow this
 // builder.
-pub fn push(state: *Builder, source: []const u8) {
+pub fn push_bytes(state: *Builder, source: []const u8) {
   if state.length > state.storage.len {
     #panic("builder length is past its storage")
   }
@@ -103,14 +109,19 @@ pub fn push(state: *Builder, source: []const u8) {
   state.length += source.len
 }
 
+// Appends source text, growing geometrically in the builder's arena.
+pub fn push(state: *Builder, source: str) {
+  push_bytes(state, #cast([]const u8, source))
+}
+
 // Appends one byte, growing geometrically in the builder's arena.
 pub fn push_byte(state: *Builder, byte: u8) {
   one: [1]u8 = [byte]
-  push(state, one[..])
+  push_bytes(state, one[..])
 }
 
 fn builder_write(data: rawptr, source: []const u8) usize!io.IoErr {
-  push(#cast(*Builder, data), source)
+  push_bytes(#cast(*Builder, data), source)
   return source.len
 }
 
@@ -120,6 +131,20 @@ pub fn writer(state: *Builder) io.Writer {
 }
 
 // Formats template with arguments onto the end of state, growing in its arena.
-pub fn push_format(state: *Builder, template: []const u8, arguments: ...any) {
+pub fn push_format(state: *Builder, template: str, arguments: ...any) {
+  stack: [512]u8
+  fast := fmt.buffer(stack[..])
+  overflowed := false
+  io.print_buffer(&fast, template, arguments) catch err {
+    case err {
+      .InvalidInput => {}
+      .Capacity => { overflowed = true }
+      _ => {}
+    }
+  }
+  if !overflowed && !fmt.overflowed(&fast) {
+    push_bytes(state, stack[..fast.length])
+    return
+  }
   io.print_arguments(writer(state), template, arguments) catch {}
 }

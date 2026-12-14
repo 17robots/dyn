@@ -8,7 +8,7 @@
 // On Wasm a panic traps at once, with no report, so the handler never runs
 // there.
 
-handler: fn([]const u8)
+handler: fn(str)
 
 fn run(message: *const u8, length: u64) {
   callback := handler
@@ -17,11 +17,11 @@ fn run(message: *const u8, length: u64) {
     callback("")
     return
   }
-  callback(#slice(message, #cast(usize, length)))
+  callback(#cast(str, #slice(message, #cast(usize, length))))
 }
 
 // Installs the handler, replacing any earlier one.
-pub fn set_handler(callback: fn(message: []const u8)) {
+pub fn set_handler(callback: fn(message: str)) {
   handler = callback
   install()
 }
@@ -29,6 +29,6 @@ pub fn set_handler(callback: fn(message: []const u8)) {
 // Panics with message when condition is false: a check for a bug that is
 // part of the program, in every build. #assert checks constants at compile
 // time instead.
-pub fn assert(condition: bool, message: []const u8) {
+pub fn assert(condition: bool, message: str) {
   if !condition { #panic(message) }
 }

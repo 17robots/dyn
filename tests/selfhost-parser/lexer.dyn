@@ -2,6 +2,7 @@
 // work charging match the C parser byte for byte so the dumps can be compared.
 use "core/bytes"
 use "heap/mem"
+use "heap/strings"
 use slices "core/slice"
 
 const None: u32 = 0xFFFFFFFF
@@ -32,7 +33,7 @@ struct Tree {
   nodes: []Node,
   count: usize,
   failed: bool,
-  error: []const u8,
+  error: str,
   error_offset: u32,
   error_kind: ErrorKind,
 }
@@ -86,15 +87,15 @@ fn space(c: u8) bool {
   return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x0C || c == 0x0B
 }
 
-fn fail(p: *Parser, offset: u32, message: []const u8) {
+fn fail(p: *Parser, offset: u32, message: str) {
   if p.tree.failed { return }
   p.tree.failed = true
   p.tree.error = message
   p.tree.error_offset = offset
   p.tree.error_kind = .Syntax
-  if bytes.equal(message, "out of memory") {
+  if message == "out of memory" {
     p.tree.error_kind = .Allocation
-  } else if bytes.equal(message, "tree too large") || bytes.contains(message, "limit exceeded") {
+  } else if message == "tree too large" || strings.contains(message, "limit exceeded") {
     p.tree.error_kind = .Limit
   }
 }

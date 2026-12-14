@@ -17,12 +17,12 @@ use mem "heap/mem"
 // in between. They guard against names from outside, not against other
 // programs on the machine; on Linux, std/fs/capability has the same rules
 // enforced by the kernel.
-pub struct Root { path: []const u8 }
+pub struct Root { path: str }
 
 const NameLimit: usize = 1024
 
 // Fails with InvalidInput unless name is a plain relative name (see Root).
-pub fn check_name(name: []const u8) !io.IoErr {
+pub fn check_name(name: str) !io.IoErr {
   if name.len == 0 || name.len > NameLimit { fail .InvalidInput }
   start: usize = 0
   end := name.len + 1
@@ -34,7 +34,7 @@ pub fn check_name(name: []const u8) !io.IoErr {
   }
 }
 
-fn check_part(part: []const u8) !io.IoErr {
+fn check_part(part: str) !io.IoErr {
   if part.len == 0 { fail .InvalidInput }
   if part[0] == '.' && (part.len == 1 || (part.len == 2 && part[1] == '.')) { fail .InvalidInput }
   if device_name(part) { fail .InvalidInput }
@@ -42,7 +42,7 @@ fn check_part(part: []const u8) !io.IoErr {
 
 // Windows opens these names as devices in every directory, whatever follows
 // the first dot and with trailing spaces.
-fn device_name(part: []const u8) bool {
+fn device_name(part: str) bool {
   length: usize = 0
   for length < part.len && part[length] != '.' {
     length += 1
@@ -62,7 +62,7 @@ fn device_name(part: []const u8) bool {
 }
 
 // text matches lower, ignoring the case of ASCII letters. Same lengths.
-fn same_letters(text: []const u8, lower: []const u8) bool {
+fn same_letters(text: str, lower: str) bool {
   for i in 0..lower.len {
     if (text[i] | 0x20) != lower[i] { return false }
   }
@@ -71,7 +71,7 @@ fn same_letters(text: []const u8, lower: []const u8) bool {
 
 // root.path and name joined in storage, after checking name and that no
 // directory between them is a link.
-fn inside(root: Root, name: []const u8, storage: []u8) []const u8!io.IoErr {
+fn inside(root: Root, name: str, storage: []u8) str!io.IoErr {
   try check_name(name)
   base := root.path.len
   if base == 0 || base + 1 + name.len > storage.len { fail .InvalidInput }
@@ -85,16 +85,16 @@ fn inside(root: Root, name: []const u8, storage: []u8) []const u8!io.IoErr {
   }
   for i in 0..name.len {
     if name[i] == '/' {
-      info := try link_metadata(storage[..at + i])
+      info := try link_metadata(#cast(str, storage[..at + i]))
       if is_symbolic_link(info) { fail .InvalidInput }
     }
     storage[at + i] = name[i]
   }
-  return storage[..at + name.len]
+  return #cast(str, storage[..at + name.len])
 }
 
 // Opens name inside root for reading. The file's path is name.
-pub fn open_in(root: Root, name: []const u8) File!io.IoErr {
+pub fn open_in(root: Root, name: str) File!io.IoErr {
   storage: [4096]u8
   path := try inside(root, name, storage[..])
   file := try open_no_follow(path)
@@ -104,14 +104,14 @@ pub fn open_in(root: Root, name: []const u8) File!io.IoErr {
 
 // Reads name inside root into arena storage, bounded by maximum, like
 // read_all.
-pub fn read_in(arena: *mem.Arena, root: Root, name: []const u8, maximum: usize) []u8!io.IoErr {
+pub fn read_in(arena: *mem.Arena, root: Root, name: str, maximum: usize) []u8!io.IoErr {
   file := try open_in(root, name)
   defer close(&file)
   return try read_contents(arena, &file, maximum)
 }
 
 // Metadata for name inside root.
-pub fn metadata_in(root: Root, name: []const u8) Metadata!io.IoErr {
+pub fn metadata_in(root: Root, name: str) Metadata!io.IoErr {
   storage: [4096]u8
   path := try inside(root, name, storage[..])
   info := try link_metadata(path)

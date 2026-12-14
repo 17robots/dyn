@@ -3,7 +3,7 @@ use "heap/mem"
 fn sum(xs: []i32) i32 {
   t: i32 = 0
   for x in xs {
-    t += x * x
+    t = #wrapping(t + #wrapping(x * x))
   }
   return t
 }
@@ -16,7 +16,7 @@ fn main() {
   t: i32 = 0
   for r in 0..200000 {
     xs[r % 100000] += 1
-    t += sum(xs)
+    t = #wrapping(t + sum(xs))
   }
   console.println("{}", t)
 }

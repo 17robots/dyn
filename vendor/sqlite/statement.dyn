@@ -175,6 +175,7 @@ fn bind_list(statement: *Statement, values: []const any) !io.IoErr {
         }
         try bind_i64(statement, index, flag)
       }
+      str(value) => { try bind_text(statement, index, #cast([]const u8, value)) }
       []const u8(value) => { try bind_text(statement, index, value) }
       []u8(value) => { try bind_text(statement, index, value) }
       Blob(value) => { try bind_blob(statement, index, value.bytes) }

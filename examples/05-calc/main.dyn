@@ -15,7 +15,7 @@ use "heap/mem"
 use "core/bytes"
 
 // Prints the line with a caret under offset.
-fn point_at(offset: usize, message: []const u8) {
+fn point_at(offset: usize, message: str) {
   storage: [256]u8
   indent := storage[..math.min(offset, storage.len)]
   for *byte in indent {
@@ -30,7 +30,7 @@ fn main() {
   frame := mem.arena_alloc(0)
   defer mem.arena_release(frame)
 
-  names := map.make<[]const u8, f64>()
+  names := map.make<str, f64>()
   defer map.release(&names)
   map.insert(&names, "pi", 3.141592653589793)
 
@@ -47,7 +47,7 @@ fn main() {
 
     // Everything a line puts in frame is gone at the end of the iteration.
     defer mem.arena_reset(frame)
-    statement := parse_line(frame, line) catch err {
+    statement := parse_line(frame, #cast(str, line)) catch err {
       point_at(syntax_offset(err), syntax_text(err))
       continue
     }

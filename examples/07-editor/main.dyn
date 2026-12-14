@@ -12,7 +12,6 @@
 
 use "./stack"
 use "core/bufio"
-use "core/bytes"
 use "heap/container/array"
 use "std/console"
 use "heap/mem"
@@ -20,7 +19,7 @@ use "core/parse"
 use "heap/strings"
 
 struct Editor {
-  lines: array.Array<[]const u8>,
+  lines: array.Array<str>,
   undo: stack.Stack<Edit>,       // an instance of the generic type
   redo: stack.Stack<Edit>,
   text: *mem.Arena,              // every line's text, kept for undo
@@ -64,14 +63,14 @@ fn step_forward(editor: *Editor) {
 // "insert 2 some text" as its parts.
 struct Arguments {
   line: usize,         // 0 when the command has no line number
-  text: []const u8,
+  text: str,
   valid: bool,
 }
 
-fn arguments(rest: []const u8, wants_line: bool, wants_text: bool) Arguments {
+fn arguments(rest: str, wants_line: bool, wants_text: bool) Arguments {
   result := Arguments{ text: rest, valid: true }
   if wants_line {
-    space := bytes.find_byte(rest, ' ') catch rest.len
+    space := strings.find_byte(rest, ' ') catch rest.len
     number := parse.value<u64>(rest[..space]) catch 0
     if number == 0 { return Arguments{} }
     result.line = #cast(usize, number)
@@ -84,13 +83,13 @@ fn arguments(rest: []const u8, wants_line: bool, wants_text: bool) Arguments {
   return result
 }
 
-fn run(editor: *Editor, line: []const u8) {
-  text := bytes.trim(line)
-  space := bytes.find_byte(text, ' ') catch text.len
+fn run(editor: *Editor, line: str) {
+  text := strings.trim(line)
+  space := strings.find_byte(text, ' ') catch text.len
   name := text[..space]
-  rest: []const u8 = ""
+  rest: str = ""
   if space < text.len {
-    rest = bytes.trim(text[space + 1..])
+    rest = strings.trim(text[space + 1..])
   }
   count := editor.lines.items.len
   case name {
@@ -153,7 +152,7 @@ fn main() {
   defer mem.arena_release(arena)
   editor := Editor{ text: arena }
   // The lines are text in arena, shared with the undo and redo stacks.
-  editor.lines = array.make_borrowing<[]const u8>(arena)
+  editor.lines = array.make_borrowing<str>(arena)
   stack.init(&editor.undo, arena)
   stack.init(&editor.redo, arena)
 
@@ -165,6 +164,6 @@ fn main() {
       return
     }
     if reader.ended { return }
-    run(&editor, line)
+    run(&editor, #cast(str, line))
   }
 }

@@ -38,7 +38,7 @@ fn wide_failure(source: []const u8) io.IoErr {
 // more NUL; no entries give two NULs. What spawn passes. Windows only.
 // Fails with InvalidInput for an entry that is not UTF-8 or holds NUL, and
 // Capacity for a block longer than Windows allows (32767 units).
-pub fn windows_environment_block(arena: *mem.Arena, environment: [][]const u8) []u16!io.IoErr {
+pub fn windows_environment_block(arena: *mem.Arena, environment: []const str) []u16!io.IoErr {
   capacity: usize = 2
   for item in environment {
     if item.len > 32766 || capacity > 32767 - item.len - 1 { fail .Capacity }
@@ -51,7 +51,7 @@ pub fn windows_environment_block(arena: *mem.Arena, environment: [][]const u8) [
   entries := storage[..environment.len]
   index: usize = 0
   for entry in environment {
-    converted := wide(arena, entry)
+    converted := wide(arena, #cast([]const u8, entry))
     if !converted.ok { fail .InvalidInput }
     position := index
     for position > 0 && win.compare_ordinal_raw(&entries[position - 1].data[0], #cast(i32, entries[position - 1].data.len) - 1, &converted.data[0], #cast(i32, converted.data.len) - 1, 1) == 3 {
@@ -74,15 +74,17 @@ pub fn windows_environment_block(arena: *mem.Arena, environment: [][]const u8) [
   block[used] = 0
   return block[..used + 1]
 }
-fn spawn_native(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, configuration: Options) Child!io.IoErr {
+fn spawn_native(arena: *mem.Arena, path: str, arguments: []const str, configuration: Options) Child!io.IoErr {
   mark := mem.arena_mark(arena)
   defer mem.arena_rewind(arena, mark)
-  application := wide(arena, path)
-  if !application.ok { fail wide_failure(path) }
+  raw_path := #cast([]const u8, path)
+  application := wide(arena, raw_path)
+  if !application.ok { fail wide_failure(raw_path) }
   directory: rawptr = nil
   if configuration.directory.len > 0 {
-    converted_directory := wide(arena, configuration.directory)
-    if !converted_directory.ok { fail wide_failure(configuration.directory) }
+    raw_dir := #cast([]const u8, configuration.directory)
+    converted_directory := wide(arena, raw_dir)
+    if !converted_directory.ok { fail wide_failure(raw_dir) }
     directory = &converted_directory.data[0]
   }
   // The command line spawn passes is the one windows_command_line documents.
@@ -91,7 +93,7 @@ fn spawn_native(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, co
     // The command line is too long.
     fail .Capacity
   }
-  command := wide(arena, line)
+  command := wide(arena, #cast([]const u8, line))
   if !command.ok {
     // An argument cannot be passed on a Windows command line.
     fail .InvalidInput
@@ -251,7 +253,7 @@ fn pipe_write_native(value: isize, source: []const u8) usize!io.IoErr {
 }
 // Any file that is not a directory; the extension decides executability.
 fn executable_native(path: []const u8) bool {
-  information := fs.metadata(path) catch { return false }
+  information := fs.metadata(#cast(str, path)) catch { return false }
   return (information.mode & 0o170000) == 0o100000
 }
 // A pipe with nothing to read yet is no failure: count 0, not ended.
@@ -290,7 +292,7 @@ fn duplicate_native(value: isize) isize!io.IoErr {
 
 // The process's own command line, split by the C runtime's rules
 // (split_wide in command_line.dyn).
-fn arguments_native(arena: *mem.Arena) [][]const u8!io.IoErr {
+fn arguments_native(arena: *mem.Arena) []str!io.IoErr {
   raw := argument_command()
   if raw == nil { fail .InvalidInput }
   native := c.array(raw, 32767)

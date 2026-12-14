@@ -29,7 +29,7 @@ fn joined(buffer: []u8, text: []const u8) []const u8 {
 }
 
 // The integers of text, which must be exactly want.
-fn same(text: []const u8, want: []const i64) bool {
+fn same(text: str, want: []const i64) bool {
   walk := parse.integers(text)
   count: usize = 0
   for parse.next_integer(&walk) {

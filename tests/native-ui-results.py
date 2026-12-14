@@ -80,7 +80,7 @@ fn check(ok: bool) { if !ok { #panic("native GPU UI contract") } }
 fn bitmap(data: rawptr, codepoint: u32) software.Glyph {
  _ = data
  if codepoint == 0 { return software.Glyph{width:-1} }
- coverage := "\xff\x80\x00xx\x00\x80\xff"
+ coverage: []const u8 = "\xff\x80\x00xx\x00\x80\xff"
  return software.Glyph{pixels:coverage,width:3,height:2,stride:5,advance:4,x_offset:-1,y_offset:1}
 }
 struct Wide { pixels: []u8 }
