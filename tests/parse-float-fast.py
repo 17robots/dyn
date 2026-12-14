@@ -33,7 +33,7 @@ rows = []
 for text in cases:
     rows.append(f'  check("{text}", {bits(text)})')
 source = '''use parse "core/parse"
-fn check(text: []const u8, expected: u64) {
+fn check(text: str, expected: u64) {
   value := parse.value<f64>(text) catch { #panic(text) }
   if #bitcast(u64, value) != expected { #panic(text) }
 }

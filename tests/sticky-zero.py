@@ -51,7 +51,7 @@ fn main() {
   builder.clear(&text)
   builder.push(&text, "grown")
   check(slice.equal(builder.bytes(&text), "grown"), "builder clear")
-  arguments: [1][]const u8 = ["true"]
+  arguments: [1]str = ["true"]
   spawned := process.spawn(arena, "/bin/true", arguments[..], process.Options{}) catch { #panic("zero options spawn") }
   exited := process.wait(spawned, false) catch { #panic("zero options wait") }
   check(exited.code == 0, "zero options inherit")

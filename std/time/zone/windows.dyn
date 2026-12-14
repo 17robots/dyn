@@ -7,13 +7,13 @@ use utf16 "core/unicode/utf16"
 extern fn zone_information "dyn_time_zone_information"(information: *u8) u32
 
 // Unused on Windows; the shared POSIX loader needs them to compile.
-const zoneinfo_root: []const u8 = ""
+const zoneinfo_root: str = ""
 fn read_link(_path: []const u8, _storage: []u8) isize {
   return -1
 }
 
 // Windows has no zoneinfo database.
-fn platform_load(_arena: *mem.Arena, name: []const u8) Zone!io.IoErr {
+fn platform_load(_arena: *mem.Arena, name: str) Zone!io.IoErr {
   _ = name
   fail .Unsupported
 }
@@ -27,7 +27,7 @@ fn long(data: []const u8, at: usize) i32 {
 }
 
 // A zero-terminated UTF-16 field of at most units code units, as UTF-8.
-fn name(arena: *mem.Arena, data: []const u8, at: usize, units: usize) []const u8 {
+fn name(arena: *mem.Arena, data: []const u8, at: usize, units: usize) str {
   wide: [128]u16
   count: usize = 0
   for count < units && word(data, at + count * 2) != 0 {
@@ -38,7 +38,7 @@ fn name(arena: *mem.Arena, data: []const u8, at: usize, units: usize) []const u8
   // empty.
   output := mem.push_bytes(arena, count * 3)
   used := utf16.to_utf8(output, wide[..count])
-  return output[..used]
+  return #cast(str, output[..used])
 }
 
 // SYSTEMTIME at offset: year, month, weekday, day (week 1-5), hour, minute, second.

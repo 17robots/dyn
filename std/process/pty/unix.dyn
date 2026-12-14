@@ -28,7 +28,7 @@ fn close_raw(descriptor: isize) {
   }
 }
 
-fn spawn_native(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, configuration: Options, size: Size) Terminal!io.IoErr {
+fn spawn_native(arena: *mem.Arena, path: str, arguments: []const str, configuration: Options, size: Size) Terminal!io.IoErr {
   master := native_open_master()
   if master < 0 { fail native_err(master) }
   errdefer close_raw(master)

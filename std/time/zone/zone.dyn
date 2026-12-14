@@ -10,7 +10,7 @@ use io "core/io"
 use strings "heap/strings"
 
 // One local-time type: seconds east of UTC, daylight flag and abbreviation.
-pub struct Type { offset: i32, dst: bool, abbreviation: []const u8 }
+pub struct Type { offset: i32, dst: bool, abbreviation: str }
 
 // A yearly transition date. Month rules (kind 2) name the week (1-5, 5 is
 // last) and weekday (0 is Sunday) of month. Kind 0 is a Julian day 1-365 that
@@ -22,7 +22,7 @@ pub struct Rule { kind: u8, month: u8, week: u8, weekday: u8, day: u16, time: i3
 // applies. After the last transition, or with no transitions, the recurring
 // rule applies when has_rule is set.
 pub struct Zone {
-  name: []const u8,
+  name: str,
   transitions: []i64,
   transition_types: []u8,
   types: []Type,
@@ -36,7 +36,7 @@ pub struct Zone {
 
 
 // A local time with the type in effect at that instant.
-pub struct Local { value: time.DateTime, offset: i32, dst: bool, abbreviation: []const u8 }
+pub struct Local { value: time.DateTime, offset: i32, dst: bool, abbreviation: str }
 
 // UTC with no daylight saving time.
 pub fn utc() Zone {
@@ -150,7 +150,7 @@ fn read_i64(data: []const u8, at: usize) i64 {
 // Parses a TZif file (RFC 8536, versions 1 through 4) into arena storage. The
 // result borrows nothing from data. name is copied into the zone.
 // Data that is not a valid TZif file fails with Invalid(0).
-pub fn parse_tzif(arena: *mem.Arena, name: []const u8, data: []const u8) Zone!parse.ParseErr {
+pub fn parse_tzif(arena: *mem.Arena, name: str, data: []const u8) Zone!parse.ParseErr {
   if data.len < 44 || !bytes.starts_with(data, "TZif") { fail .Invalid(0) }
   mark := mem.arena_mark(arena)
   version := data[4]
@@ -201,7 +201,7 @@ pub fn parse_tzif(arena: *mem.Arena, name: []const u8, data: []const u8) Zone!pa
   }
   types_at := indexes + transition_count
   characters_at := types_at + type_count * 6
-  characters := strings.clone(arena, data[characters_at..characters_at + character_count])
+  characters := strings.clone(arena, #cast(str, data[characters_at..characters_at + character_count]))
   for i in 0..type_count {
     entry := types_at + i * 6
     designation := #cast(usize, data[entry + 5])
@@ -223,7 +223,7 @@ pub fn parse_tzif(arena: *mem.Arena, name: []const u8, data: []const u8) Zone!pa
         close += 1
       }
       if close < data.len && close > footer + 1 {
-        rule := parse_posix(arena, data[footer + 1..close]) catch {
+        rule := parse_posix(arena, #cast(str, data[footer + 1..close])) catch {
           mem.arena_rewind(arena, mark)
           fail .Invalid(footer + 1)
         }
@@ -239,7 +239,7 @@ pub fn parse_tzif(arena: *mem.Arena, name: []const u8, data: []const u8) Zone!pa
   return zone
 }
 
-struct Cursor { text: []const u8, at: usize, ok: bool }
+struct Cursor { text: str, at: usize, ok: bool }
 
 fn peek(cursor: *Cursor) u8 {
   if cursor.at >= cursor.text.len { return 0 }
@@ -267,7 +267,7 @@ fn number(cursor: *Cursor, maximum: i64) i64 {
   return value
 }
 
-fn abbreviation(arena: *mem.Arena, cursor: *Cursor) []const u8 {
+fn abbreviation(arena: *mem.Arena, cursor: *Cursor) str {
   start := cursor.at
   if peek(cursor) == '<' {
     cursor.at += 1
@@ -355,7 +355,7 @@ fn rule(cursor: *Cursor) Rule {
 // no transition table. POSIX offsets count west of UTC; Type offsets count east.
 // A text that is not a valid POSIX TZ rule fails with Invalid at where the
 // rule stopped.
-pub fn parse_posix(arena: *mem.Arena, text: []const u8) Zone!parse.ParseErr {
+pub fn parse_posix(arena: *mem.Arena, text: str) Zone!parse.ParseErr {
   mark := mem.arena_mark(arena)
   cursor := Cursor{ text: text, ok: true }
   zone := Zone{ name: strings.clone(arena, text), has_rule: true }
@@ -393,8 +393,8 @@ pub fn parse_posix(arena: *mem.Arena, text: []const u8) Zone!parse.ParseErr {
 // system zoneinfo database. Windows has no database and fails with
 // Unsupported. Something other than a zone name fails with InvalidInput, as
 // does a zone file that does not parse; a missing zone with NotFound.
-pub fn load(arena: *mem.Arena, name: []const u8) Zone!io.IoErr {
-  if name.len == 0 || name[0] == '/' || bytes.contains(name, "..") { fail .InvalidInput }
+pub fn load(arena: *mem.Arena, name: str) Zone!io.IoErr {
+  if name.len == 0 || name[0] == '/' || strings.contains(name, "..") { fail .InvalidInput }
   return try platform_load(arena, name)
 }
 
@@ -405,10 +405,10 @@ pub fn system(arena: *mem.Arena) Zone!io.IoErr {
   return try platform_system(arena)
 }
 
-const weekday_names: [7][]const u8 = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
-const month_names: [12][]const u8 = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+const weekday_names: [7]str = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+const month_names: [12]str = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
-fn put(output: []u8, used: *usize, text: []const u8) bool {
+fn put(output: []u8, used: *usize, text: str) bool {
   if used.* + text.len > output.len { return false }
   for i in 0..text.len {
     output[used.* + i] = text[i]
@@ -431,11 +431,11 @@ fn put_number(output: []u8, used: *usize, value: i64, width: usize) bool {
     count += 1
   }
   if negative && !put(output, used, "-") { return false }
-  return put(output, used, digits[24 - count..])
+  return put(output, used, #cast(str, digits[24 - count..]))
 }
 
 fn put_offset(output: []u8, used: *usize, offset: i32, colon: bool) bool {
-  sign := "+"
+  sign: str = "+"
   magnitude := offset
   if offset < 0 {
     sign = "-"
@@ -452,12 +452,9 @@ fn put_offset(output: []u8, used: *usize, offset: i32, colon: bool) bool {
 // %d day, %H hour, %M minute, %S second, %j day of year, %a and %A weekday,
 // %b and %B month, %Z abbreviation, %z offset as +hhmm, %:z as +hh:mm and %%
 // a percent sign. Other bytes copy through. An unknown directive returns "".
-pub fn format(arena: *mem.Arena, pattern: []const u8, value: *const Local) []u8 {
+pub fn format(arena: *mem.Arena, pattern: str, value: *const Local) str {
   date := &value.value
-  if !time.valid(date) {
-    empty: []u8
-    return empty
-  }
+  if !time.valid(date) { return "" }
   mark := mem.arena_mark(arena)
   capacity := pattern.len * (12 + value.abbreviation.len) + 16
   output := mem.push_bytes(arena, capacity)
@@ -518,13 +515,13 @@ pub fn format(arena: *mem.Arena, pattern: []const u8, value: *const Local) []u8 
   }
   if !ok || !time.valid(date) {
     mem.arena_rewind(arena, mark)
-    return output[..0]
+    return ""
   }
   mem.arena_rewind(arena, mark + used)
-  return output[..used]
+  return #cast(str, output[..used])
 }
 
 // RFC 3339 with the zone offset, such as 2026-10-26T14:05:09+01:00, or "".
-pub fn format_rfc3339(arena: *mem.Arena, value: *const Local) []u8 {
+pub fn format_rfc3339(arena: *mem.Arena, value: *const Local) str {
   return format(arena, "%Y-%m-%dT%H:%M:%S%:z", value)
 }

@@ -42,12 +42,12 @@ fn inflate_fails(arena: *mem.Arena, data: []const u8) bool {{
 }}
 fn main() {{
   arena := mem.arena_alloc(0)
-  check(bytes.equal(strings.join(arena, strings.split(arena, "a,b,c", ","), "+"), "a+b+c"), "join split")
-  check(bytes.equal(strings.replace(arena, "a-b-c", "-", "::"), "a::b::c"), "replace")
-  check(bytes.equal(strings.format_i64(arena, -42), "-42") && bytes.equal(strings.format_u64_base(arena, 255, 16, false), "ff"), "fmt")
+  check(strings.join(arena, strings.split(arena, "a,b,c", ","), "+") == "a+b+c", "join split")
+  check(strings.replace(arena, "a-b-c", "-", "::") == "a::b::c", "replace")
+  check(strings.format_i64(arena, -42) == "-42" && strings.format_u64_base(arena, 255, 16, false) == "ff", "fmt")
   digits: [3 + mem.ArenaBufferOverhead]u8
   fixed := mem.arena_from_buffer(digits[..])
-  check(bytes.equal(strings.format_u64(fixed, 123), "123") && mem.arena_used(fixed) == 3, "fixed storage")
+  check(strings.format_u64(fixed, 123) == "123" && mem.arena_used(fixed) == 3, "fixed storage")
   encoded := base64.encode(arena, "hello")
   check(bytes.equal(encoded, "aGVsbG8="), "base64 encode")
   before := mem.arena_used(arena)
@@ -56,7 +56,7 @@ fn main() {{
   check(bytes.equal(decoded, "hello"), "base64 decode")
   doc := json.push_object(arena)
   _ = json.add_member(doc, "name", json.push_string(arena, "boss"))
-  check(bytes.equal(json.encode(arena, doc), "{{\\"name\\":\\"boss\\"}}"), "json encode")
+  check(json.encode(arena, doc) == "{{\\"name\\":\\"boss\\"}}", "json encode")
   mark := mem.arena_used(arena)
   big := deflate.decompress(arena, {literal(DEFLATED)}) catch {{ #panic("inflate") }}
   check(big.value.len == {len(PAYLOAD)} && big.value[{len(PAYLOAD) - 1}] == {PAYLOAD[-1]}, "inflate grows")
@@ -65,7 +65,7 @@ fn main() {{
   check(member.value.len == {len(PAYLOAD)} && member.consumed == {len(GZIPPED)}, "gunzip")
   check(inflate_fails(arena, "\\xff\\xff"), "corrupt inflate")
   joined := path.join(arena, "a/b", "c")
-  check(bytes.equal(joined, "a/b/c"), "path join")
+  check(joined == "a/b/c", "path join")
 }}
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-arena-producers-') as temporary:

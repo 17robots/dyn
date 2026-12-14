@@ -51,9 +51,8 @@ survives the rewind; copying a slice descriptor would not.
 use "heap/mem"
 use "core/slice"
 use "heap/strings"
-use "core/bytes"
 
-fn make_label(output: *mem.Arena, scratch: *mem.Arena) []u8 {
+fn make_label(output: *mem.Arena, scratch: *mem.Arena) str {
   mark := mem.arena_mark(scratch)
   defer mem.arena_rewind(scratch, mark)
   text := strings.clone(scratch, "retained")
@@ -69,7 +68,7 @@ fn main() {
   label := make_label(output, scratch)
   if mem.arena_used(scratch) != 0 { #panic("scratch contract") }
   slice.zero(scratch.data[mem.ArenaHeader..])
-  if !bytes.equal(label, "retained") { #panic("retained output") }
+  if label != "retained" { #panic("retained output") }
 }
 ```
 

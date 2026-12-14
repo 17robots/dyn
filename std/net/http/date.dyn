@@ -12,9 +12,9 @@ fn put_two(destination: []u8, at: usize, value: u32) {
 // IMF-fixdate (RFC 9110 5.6.7) for unix_seconds, such as
 // "Sun, 06 Nov 1994 08:49:37 GMT", into the first DateLength bytes of
 // destination. Empty when destination is shorter or the year is outside 1-9999.
-pub fn format_date(destination: []u8, unix_seconds: i64) []u8 {
+pub fn format_date(destination: []u8, unix_seconds: i64) str {
   if destination.len < DateLength || unix_seconds < -62135596800 || unix_seconds > 253402300799 {
-    return destination[..0]
+    return ""
   }
   days := unix_seconds / 86400
   seconds := unix_seconds % 86400
@@ -50,11 +50,11 @@ pub fn format_date(destination: []u8, unix_seconds: i64) []u8 {
   destination[26] = 'G'
   destination[27] = 'M'
   destination[28] = 'T'
-  return destination[..DateLength]
+  return #cast(str, destination[..DateLength])
 }
 
 
-fn two_digits(text: []const u8, at: usize) i64 {
+fn two_digits(text: str, at: usize) i64 {
   high := text[at]
   low := text[at + 1]
   if high < '0' || high > '9' || low < '0' || low > '9' { return -1 }
@@ -63,12 +63,12 @@ fn two_digits(text: []const u8, at: usize) i64 {
 
 // Unix seconds from an IMF-fixdate, as in If-Modified-Since. The obsolete
 // RFC 850 and asctime forms fail with Invalid.
-pub fn parse_date(text: []const u8) i64!parse.ParseErr {
+pub fn parse_date(text: str) i64!parse.ParseErr {
   if text.len != DateLength || text[3] != ',' || text[4] != ' ' || text[7] != ' ' || text[11] != ' ' ||
-    text[16] != ' ' || text[19] != ':' || text[22] != ':' || !bytes.equal(text[25..], " GMT") { fail .Invalid(0) }
+    text[16] != ' ' || text[19] != ':' || text[22] != ':' || text[25..] != " GMT" { fail .Invalid(0) }
   month: usize = 12
   for i in 0..12 {
-    if bytes.equal(text[8..11], MonthNames[i * 3..i * 3 + 3]) {
+    if bytes.equal(#cast([]const u8, text[8..11]), MonthNames[i * 3..i * 3 + 3]) {
       month = i
       break
     }

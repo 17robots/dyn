@@ -62,14 +62,14 @@ pub fn write_pipe(handle: isize, source: []const u8) usize!io.IoErr {
   return try pipe_write_native(handle, source)
 }
 // The variable's value in arena, or fallback when it is unset or unreadable.
-pub fn environment_or(arena: *mem.Arena, name: []const u8, fallback: []const u8) []const u8 {
+pub fn environment_or(arena: *mem.Arena, name: str, fallback: str) str {
   value := environment(arena, name) catch { return fallback }
   return value
 }
 
 // The value of environment variable name, in arena. Fails with NotFound when
 // it is unset, and InvalidInput for an empty name or one holding '=' or NUL.
-pub fn environment(arena: *mem.Arena, name: []const u8) []u8!io.IoErr {
+pub fn environment(arena: *mem.Arena, name: str) str!io.IoErr {
   if name.len == 0 { fail .InvalidInput }
   for byte in name {
     if byte == 0 || byte == '=' { fail .InvalidInput }
@@ -79,10 +79,11 @@ pub fn environment(arena: *mem.Arena, name: []const u8) []u8!io.IoErr {
   if capacity > room {
     capacity = room
   }
+  raw_name := #cast([]const u8, name)
   for capacity <= #max(usize) / 4 {
     mark := mem.arena_mark(arena)
     // Too small a buffer is retried bigger.
-    value := environment_native(name, mem.push_bytes(arena, capacity)) catch err {
+    value := environment_native(raw_name, mem.push_bytes(arena, capacity)) catch err {
       mem.arena_rewind(arena, mark)
       case err {
         .Capacity => {}
@@ -98,14 +99,14 @@ pub fn environment(arena: *mem.Arena, name: []const u8) []u8!io.IoErr {
       continue
     }
     mem.arena_rewind(arena, mark + value.len)
-    return value
+    return #cast(str, value)
   }
   #panic("output size overflows")
 }
 
 // What process.start() returns: an arena that lives for the
 // whole program and the arguments, argv[0] first, stored in it.
-pub struct Program { arena: *mem.Arena, args: [][]const u8 }
+pub struct Program { arena: *mem.Arena, args: []str }
 
 // Call it on main's first line: `program := process.start()`. It panics only
 // when the arguments cannot be read. The arena is released when the program
@@ -128,8 +129,8 @@ pub fn exit(code: i32) {
   exit_native(code)
 }
 
-// Returns the current process working directory as UTF-8 bytes in arena.
-pub fn current_directory(arena: *mem.Arena) []u8!io.IoErr {
+// Returns the current process working directory as UTF-8 text in arena.
+pub fn current_directory(arena: *mem.Arena) str!io.IoErr {
   mark := mem.arena_mark(arena)
   errdefer mem.arena_rewind(arena, mark)
   capacity: usize = 256
@@ -147,25 +148,25 @@ pub fn current_directory(arena: *mem.Arena) []u8!io.IoErr {
       }
     }
     mem.arena_rewind(arena, mark + value.len)
-    return value
+    return #cast(str, value)
   }
 }
 
 // Changes the current process working directory to path.
-pub fn set_current_directory(path: []const u8) !io.IoErr {
-  try set_current_directory_native(path)
+pub fn set_current_directory(path: str) !io.IoErr {
+  try set_current_directory_native(#cast([]const u8, path))
 }
 
 // Includes argv[0]. Descriptors and argument bytes belong to arena.
 // Unix preserves native bytes; Windows converts UTF-16 to UTF-8.
 // Failure rewinds arena; success lives until its next reset/rewind/destroy.
-pub fn arguments(arena: *mem.Arena) [][]const u8!io.IoErr {
+pub fn arguments(arena: *mem.Arena) []str!io.IoErr {
   mark := mem.arena_mark(arena)
   errdefer mem.arena_rewind(arena, mark)
   return try arguments_native(arena)
 }
-fn argument_slots(arena: *mem.Arena, count: usize) [][]const u8 {
-  empty: [][]const u8
+fn argument_slots(arena: *mem.Arena, count: usize) []str {
+  empty: []str
   if count == 0 { return empty }
-  return mem.push_array<[]const u8>(arena, count)
+  return mem.push_array<str>(arena, count)
 }

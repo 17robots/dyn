@@ -91,7 +91,7 @@ fn native_directory_next(directory: *Directory, entry: *DirectoryEntry) isize {
       } else if (attributes & 16) != 0 {
         kind = .Directory
       }
-      entry.* = DirectoryEntry{ name: name, kind: kind }
+      entry.* = DirectoryEntry{ name: #cast(str, name), kind: kind }
       return 0
     }
   }

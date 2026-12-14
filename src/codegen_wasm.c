@@ -268,7 +268,7 @@ static unsigned wa(WG *g, DynType t) {
   if (t == DYN_TYPE_I128 || t == DYN_TYPE_U128)
     return 16;
   if (dyn_type_is_simd(t))
-    return dyn_simd_bytes(t);
+    return dyn_simd_align(t);
   if (t == DYN_TYPE_I64 || t == DYN_TYPE_U64 || t == DYN_TYPE_F64 ||
       t == DYN_TYPE_ANY)
     return 8;
@@ -324,7 +324,7 @@ static unsigned wsize(WG *g, DynType t) {
   if (t == DYN_TYPE_ANY || t == DYN_TYPE_I128 || t == DYN_TYPE_U128)
     return 16;
   if (dyn_type_is_simd(t))
-    return dyn_simd_bytes(t);
+    return dyn_simd_align(t);
   return wa(g, t);
 }
 static bool wagg(WG *g, DynType t) {
@@ -912,7 +912,7 @@ static unsigned binary(WG *g, DynOperator o, DynType t, DynType rt, unsigned l,
       if (o == DYN_OP_NE) { get(g, acc); op(g, 0x45); acc = save(g, 0x7f); }
       return acc;
     }
-    unsigned dst = slot(g, bytes, bytes);
+    unsigned dst = slot(g, bytes, dyn_simd_align(t));
     unsigned simd_op = wsimd_bin_opcode(o, elem);
     if (simd_op && (bytes == 16 || bytes == 32)) {
       for (unsigned off = 0; off < bytes; off += 16) {
@@ -1362,6 +1362,8 @@ static unsigned expr(WG *g, DynExprId id) {
   case DYN_EXPR_INDEX:
     return load(g, address(g, id), e->type);
   case DYN_EXPR_STRING:
+    if (e->type == DYN_TYPE_CSTR)
+      return symaddr(g, g->string_symbol[e->integer]);
     p = slot(g, 8, 4);
     store(g, p, symaddr(g, g->string_symbol[e->integer]), DYN_TYPE_RAWPTR);
     store(g, offset(g, p, 4),
@@ -1483,7 +1485,7 @@ static unsigned expr(WG *g, DynExprId id) {
       DynType elem = dyn_simd_elem(e->type);
       unsigned bytes = dyn_simd_bytes(e->type);
       unsigned lanes = dyn_simd_lanes(e->type), esize = bytes / lanes;
-      p = slot(g, bytes, bytes);
+      p = slot(g, bytes, dyn_simd_align(e->type));
       unsigned splat_op = wsimd_splat_opcode(elem);
       if (splat_op && (bytes == 16 || bytes == 32) && !wagg(g, from) && !w128(from) && !wf16(from)) {
         unsigned cv = convert(g, v, wtag(g, from), wtag(g, elem), false);
@@ -1533,7 +1535,7 @@ static unsigned expr(WG *g, DynExprId id) {
       unsigned bytes = dyn_simd_bytes(e->type);
       unsigned lanes = dyn_simd_lanes(e->type), esize = bytes / lanes;
       unsigned evt = wvt(g, elem);
-      p = slot(g, bytes, bytes);
+      p = slot(g, bytes, dyn_simd_align(e->type));
       unsigned un_op = wsimd_unary_opcode(e->op, elem);
       if (un_op && (bytes == 16 || bytes == 32)) {
         for (unsigned off = 0; off < bytes; off += 16) {
@@ -2270,8 +2272,13 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   for (size_t i = 0; i < ir->string_count; i++) {
     char name[64];
     snprintf(name, sizeof(name), ".dyn.string.%zu", i);
-    g.string_symbol[i] = datasym(&g, name, (unsigned)ir->strings[i].length, 1,
-                                 ir->strings[i].data, 2);
+    size_t slen = ir->strings[i].length;
+    unsigned char *zbuf = malloc(slen + 1);
+    if (!zbuf) allocation_failure();
+    if (slen) memcpy(zbuf, ir->strings[i].data, slen);
+    zbuf[slen] = 0;
+    g.string_symbol[i] = datasym(&g, name, (unsigned)(slen + 1), 1, zbuf, 2);
+    free(zbuf);
   }
   static_literals(&g);
   wu(&g.code, defined + 1);

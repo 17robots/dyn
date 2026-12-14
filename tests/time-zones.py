@@ -27,7 +27,7 @@ if not Path('/usr/share/zoneinfo/Europe/Berlin').exists():
 lines = ['use time "std/time"', 'use zone "std/time/zone"', 'use mem "heap/mem"', 'use "std/console"', '',
          f'const instants: [{len(instants)}]i64 = [{", ".join(map(str, instants))}]',
          f'const days: [{len(calendar_days)}]i64 = [{", ".join(map(str, calendar_days))}]', '',
-         'fn posix_fails(arena: *mem.Arena, text: []const u8) bool {', '  _ = zone.parse_posix(arena, text) catch { return true }', '  return false', '}', '', 'fn main() {', '  arena := mem.arena_alloc(16777216)', '  defer {', '    mem.arena_release(arena)', '  }',
+         'fn posix_fails(arena: *mem.Arena, text: str) bool {', '  _ = zone.parse_posix(arena, text) catch { return true }', '  return false', '}', '', 'fn main() {', '  arena := mem.arena_alloc(16777216)', '  defer {', '    mem.arena_release(arena)', '  }',
          '  for day in days {', '    date := time.civil_from_days(day)',
          '    console.println("day {} {} {} {} {} {}", day, date.year, date.month, date.day, time.days_from_civil(date.year, date.month, date.day), #cast(u8, time.weekday(&date)))',
          '  }']
@@ -103,7 +103,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-time-zones-') as directory:
         (windows / 'main.dyn').write_text('''use zone "std/time/zone"
 use mem "heap/mem"
 
-fn load_unsupported(arena: *mem.Arena, name: []const u8) bool {
+fn load_unsupported(arena: *mem.Arena, name: str) bool {
   _ = zone.load(arena, name) catch err {
     case err {
       .Unsupported => { return true }

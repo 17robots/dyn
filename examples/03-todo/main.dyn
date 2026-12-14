@@ -44,7 +44,7 @@ fn task_index(text: str, count: usize) usize {
 }
 
 // The task named by "todo done N", or count after reporting why not.
-fn chosen(args: []str, count: usize) usize {
+fn chosen(args: []const str, count: usize) usize {
   if args.len != 3 {
     _ = usage()
     return count
@@ -80,7 +80,7 @@ fn main() i32 {
 
   changed := false
   command := args[1]
-  // case on text compares bytes; _ takes every other command.
+  // case on str compares bytes; _ takes every other command.
   case command {
     "list" => {
       show(tasks.items)

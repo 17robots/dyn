@@ -122,7 +122,7 @@ fn main() {
   drain(&sink)
   console.println("{} {} {}", sink.total, sink.drained, trace % 1000000)
   trace = 0
-  words := ["if", "for", "fn", "return", "case"]
+  words: [5][]const u8 = ["if", "for", "fn", "return", "case"]
   hits: u64 = 0
   for w in words {
     if same(w, "for") { hits += 1 }

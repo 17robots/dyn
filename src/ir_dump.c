@@ -77,7 +77,9 @@ static const char *builtin(DynType t) {
     B(U32X4,"u32x4"); B(I32X4,"i32x4"); B(U64X2,"u64x2"); B(I64X2,"i64x2");
     B(F32X4,"f32x4"); B(F64X2,"f64x2"); B(U32X8,"u32x8"); B(I32X8,"i32x8");
     B(F32X8,"f32x8"); B(F64X4,"f64x4");
-    B(STRING,"string"); B(RAWPTR,"rawptr"); B(ANY,"any");
+    B(U8X4,"u8x4"); B(I32X2,"i32x2"); B(I32X3,"i32x3"); B(U32X2,"u32x2");
+    B(U32X3,"u32x3"); B(F32X2,"f32x2"); B(F32X3,"f32x3"); B(F64X3,"f64x3");
+    B(STRING,"string"); B(RAWPTR,"rawptr"); B(CSTR,"cstr"); B(ANY,"any");
 #undef B
     default: return NULL;
   }
@@ -256,7 +258,7 @@ static void expression(Dump *d, const DynIrExpr *e) {
     case DYN_EXPR_OFFSET:
       /* Source-only nodes that sema must lower before IR. */
       d->valid=false; break;
-    case DYN_EXPR_TRY: case DYN_EXPR_CATCH: case DYN_EXPR_TAKE: break;
+    case DYN_EXPR_TRY: case DYN_EXPR_CATCH: case DYN_EXPR_TAKE: case DYN_EXPR_IF: case DYN_EXPR_CASE: break;
     case DYN_EXPR_NIL: case DYN_EXPR_TYPE: break;
   }
 }

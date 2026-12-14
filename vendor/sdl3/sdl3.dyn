@@ -51,9 +51,10 @@ fn checked(operation: []const u8, ok: bool) !io.IoErr {
 
 // The calls below fail with Library(0) when SDL fails; last_error gives SDL's
 // message.
-pub fn window_create(title: []const u8, title_buffer: []u8, width: i32, height: i32, flags: u64) Window!io.IoErr {
+pub fn window_create(title: []const u8, width: i32, height: i32, flags: u64) Window!io.IoErr {
   if width <= 0 || height <= 0 { fail .InvalidInput }
-  native_title := try c.string_into(title_buffer, title)
+  storage: [1024]u8
+  native_title := try c.string_into(storage[..], title)
   value := native_create_window(native_title, width, height, flags)
   if value == nil {
     try record_error("create window")

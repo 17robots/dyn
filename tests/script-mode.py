@@ -34,7 +34,7 @@ fn main() i32 {
   return 0
 }
 '''
-LIB = '''pub fn message() []const u8 {
+LIB = '''pub fn message() str {
   return "one"
 }
 '''
@@ -105,7 +105,7 @@ def main():
         # A new file in an imported module's directory rebuilds.
         (work / 'lib' / 'extra.dyn').write_text('pub fn other() i32 {\n  return 1\n}\n')
         assert run('run', 'tool.dyn').stdout == 'two\n'
-        (work / 'lib' / 'extra.dyn').write_text('pub fn message() []const u8 {\n  return "clash"\n}\n')
+        (work / 'lib' / 'extra.dyn').write_text('pub fn message() str {\n  return "clash"\n}\n')
         clash = run('run', 'tool.dyn', check_status=1)
         assert 'message' in clash.stderr, clash.stderr
         (work / 'lib' / 'extra.dyn').unlink()
@@ -119,7 +119,7 @@ def main():
         assert run('run', 'tool.dyn').stdout == 'six\n'
         # A file the program embeds with #load.
         (work / 'lib' / 'lib.dyn').write_text(
-            'pub fn message() []const u8 {\n  return #load("message.txt")\n}\n')
+            'pub fn message() str {\n  return #cast(str, #load("message.txt"))\n}\n')
         (work / 'lib' / 'message.txt').write_text('loaded')
         assert run('run', 'tool.dyn').stdout == 'loaded\n'
         time.sleep(0.01)

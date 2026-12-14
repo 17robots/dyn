@@ -78,7 +78,7 @@ fn main() {
 use "std/console"
 use "core/panic"
 fn add(a: i8, b: i8) i8 { return a / b }
-fn report(message: []const u8) { console.println("cleanup") }
+fn report(message: str) { console.println("cleanup") }
 fn main() {
   panic.set_handler(report)
   for i in 0..1 { value := add(127, 0)

@@ -193,10 +193,10 @@ pub fn parse_request(input: []const u8) HttpHead!parse.ParseErr {
 // The value of the first header field called name, matched without case, in
 // a complete head. A missing field fails with NotFound, a malformed head
 // with InvalidInput. Read an optional field with catch "".
-pub fn header(input: []const u8, name: []const u8) []const u8!io.IoErr {
+pub fn header(input: []const u8, name: str) str!io.IoErr {
   parsed := http_parse_head(input, starts_ascii_case(input, 0, "HTTP/"))
   if parsed.failed { fail .InvalidInput }
-  return try present(field(input, parsed.head, name))
+  return #cast(str, try present(field(input, parsed.head, #cast([]const u8, name))))
 }
 
 // The value of found, or NotFound: the shared end of every public lookup.
@@ -589,12 +589,12 @@ pub struct Chunked { value: []u8, consumed: usize }
 
 // An http or https URL with its host, port and request target. A malformed
 // URL fails with Invalid at the offset where it went wrong.
-pub fn parse_url(input: []const u8) Url!parse.ParseErr {
+pub fn parse_url(input: str) Url!parse.ParseErr {
   value := try urls.parse(input)
-  secure := bytes.equal_ascii_fold(value.scheme, "https")
-  if !secure && !bytes.equal_ascii_fold(value.scheme, "http") { fail .Invalid(0) }
+  secure := bytes.equal_ascii_fold(#cast([]const u8, value.scheme), "https")
+  if !secure && !bytes.equal_ascii_fold(#cast([]const u8, value.scheme), "http") { fail .Invalid(0) }
   authority_at := value.scheme.len + 3
-  authority := value.authority
+  authority := #cast([]const u8, value.authority)
   if authority.len == 0 { fail .Invalid(authority_at) }
   at_sign := bytes.find_byte(authority, '@') catch authority.len
   if at_sign < authority.len { fail .Invalid(authority_at + at_sign) }
@@ -628,12 +628,13 @@ pub fn parse_url(input: []const u8) Url!parse.ParseErr {
     if number.value == 0 || number.value > 65535 { fail .Invalid(authority_at + port_start) }
     port = #cast(u16, number.value)
   } else if authority[authority.len - 1] == ':' { fail .Invalid(authority_at + authority.len) }
-  target: []const u8 = "/"
+  target: str = "/"
   // Borrow the original suffix to retain query bytes; fragments are never sent.
   path_at := value.scheme.len + 3 + authority.len
-  end := path_at + (bytes.find_byte(input[path_at..], '#') catch input.len - path_at)
+  raw_in := #cast([]const u8, input)
+  end := path_at + (bytes.find_byte(raw_in[path_at..], '#') catch input.len - path_at)
   if path_at < end {
     target = input[path_at..end]
   }
-  return Url{ scheme: value.scheme, host: authority[host_start..host_end], port: port, target: target, secure: secure }
+  return Url{ scheme: value.scheme, host: #cast(str, authority[host_start..host_end]), port: port, target: target, secure: secure }
 }

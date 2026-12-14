@@ -42,7 +42,7 @@ fn resident_kib() u64 {
   for end < rest.len && rest[end] != ' ' {
     end += 1
   }
-  return (parse.value<u64>(rest[..end]) catch 0) * 4
+  return (parse.value_bytes<u64>(rest[..end]) catch 0) * 4
 }
 
 fn main() {

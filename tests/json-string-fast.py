@@ -54,7 +54,7 @@ for n, (raw, expected) in enumerate(valid):
     require(result.code == 0, "valid {n}")
     member := result.root.first
     for i in 0..data.len {{ data[i] = 255 }}
-    require(slice.equal(member.key, expected[..]) && slice.equal(member.text, expected[..]), "owned key/value {n}")
+    require(member.key == #cast(str, expected[..]) && member.text == #cast(str, expected[..]), "owned key/value {n}")
     mem.arena_reset(arena)
   }}''')
 for n, raw in enumerate(invalid):
@@ -67,12 +67,11 @@ for n, raw in enumerate(invalid):
   }}''')
 source = '''use json "heap/encoding/json"
 use mem "heap/mem"
-use "core/slice"
-fn require(ok: bool, message: []const u8) { if !ok { #panic(message) } }
+fn require(ok: bool, message: str) { if !ok { #panic(message) } }
 // code: 0 parsed, 1 Invalid, 2 TooLarge; a failed parse leaves the missing root.
 struct Parsed { root: *const json.Value, offset: usize, code: u8 }
 fn parse(arena: *mem.Arena, source: []const u8) Parsed {
-  root := json.parse(arena, source) catch err {
+  root := json.parse_bytes(arena, source) catch err {
     case err {
       .Invalid(at) => { return Parsed{ root: &json.Nil, offset: at, code: 1 } }
       .TooLarge(at) => { return Parsed{ root: &json.Nil, offset: at, code: 2 } }

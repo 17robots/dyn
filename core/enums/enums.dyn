@@ -43,11 +43,11 @@ pub fn from_int<E>(value: u64) E! {
 }
 
 // The variant's source name, or "" for a tag that is not a variant.
-pub fn name<E>(value: E) []const u8 {
+pub fn name<E>(value: E) str {
   index := index_of<E>(#cast(u64, value))
   info := #typeof(E)
   if index == info.variants.len { return "" }
-  return info.variants[index].name
+  return #cast(str, info.variants[index].name)
 }
 
 // Every variant of E in declaration order, in read-only memory, for a loop

@@ -286,15 +286,15 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
                '  process.close_pipe(pipe.input)\n  process.close_pipe(pipe.output)\n'
                '  console.println("{} {}", program.args.len, home)\n}\n',
         'spawn': 'use process "std/process"\n\nfn main() {\n  program := process.start()\n'
-                 '  argv: [1][]const u8 = ["/bin/true"]\n'
+                 '  argv: [1]str = ["/bin/true"]\n'
                  '  child := process.spawn(program.arena, "/bin/true", argv[..], process.Options{}) catch { return }\n'
                  '  _ = process.wait(child, false) catch { return }\n}\n',
         'pty': 'use pty "std/process/pty"\nuse process "std/process"\n\nfn main() {\n'
-               '  program := process.start()\n  argv: [1][]const u8 = ["/bin/sh"]\n'
+               '  program := process.start()\n  argv: [1]str = ["/bin/sh"]\n'
                '  t := pty.spawn(program.arena, "/bin/sh", argv[..], pty.Options{}) catch { return }\n'
                '  pty.close(t)\n}\n',
         'unix': 'use mem "heap/mem"\nuse unix "std/os/unix"\n\nfn main() {\n  arena := mem.arena_alloc(0)\n'
-                '  argv: [1][]const u8 = ["/bin/true"]\n'
+                '  argv: [1]str = ["/bin/true"]\n'
                 '  _ = unix.spawn(arena, "/bin/true", argv[..], argv[..0], unix.StartOptions{}) catch { return }\n}\n',
     }
     for name, text in programs.items():

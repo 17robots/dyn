@@ -3,6 +3,7 @@
 // trust-store loading for std/net/tls13.
 
 use bytes "core/bytes"
+use atomic "core/sync/atomic"
 use der "core/crypto/der"
 use ed "core/crypto/ed25519"
 use p256 "core/crypto/p256"
@@ -393,7 +394,7 @@ fn dns_pattern_matches(pattern: []const u8, host: []const u8) bool {
   return false
 }
 
-fn match_hostname(cert: *const ParsedCert, hostname: []const u8) bool {
+fn match_hostname(cert: *const ParsedCert, hostname: str) bool {
   if hostname.len == 0 { return true }
   ip4: [4]u8
   is_ip4 := true
@@ -426,7 +427,7 @@ fn match_hostname(cert: *const ParsedCert, hostname: []const u8) bool {
       entry := der.next(&entries) catch { break }
       // dNSName [2] IMPLICIT IA5String (tag 0x82)
       if !is_ip && entry.tag == 0x82 {
-        if dns_pattern_matches(entry.content, hostname) { return true }
+        if dns_pattern_matches(entry.content, #cast([]const u8, hostname)) { return true }
       }
       // iPAddress [7] IMPLICIT OCTET STRING (tag 0x87)
       if is_ip4 && entry.tag == 0x87 && entry.content.len == 4 {
@@ -439,7 +440,7 @@ fn match_hostname(cert: *const ParsedCert, hostname: []const u8) bool {
     return false
   }
   // Fallback to Subject CN when no SAN extension is present.
-  if !is_ip && cert.cn.len > 0 { return dns_pattern_matches(cert.cn, hostname) }
+  if !is_ip && cert.cn.len > 0 { return dns_pattern_matches(cert.cn, #cast([]const u8, hostname)) }
   return false
 }
 
@@ -449,7 +450,7 @@ pub fn verify_cert_chain(
   arena: *mem.Arena,
   chain_ders: []const []const u8,
   anchors: []const []const u8,
-  hostname: []const u8,
+  hostname: str,
 ) !io.IoErr {
   if chain_ders.len == 0 || anchors.len == 0 { fail .PermissionDenied }
   mark := mem.arena_mark(arena)
@@ -521,28 +522,23 @@ pub fn load_pem_roots(arena: *mem.Arena, pem_text: []const u8) []const []const u
   return list.items
 }
 
-// Loads OS system root CA certificates from SSL_CERT_FILE / CURL_CA_BUNDLE
-// (when set), the native Windows ROOT certificate store, or standard system
-// PEM bundle locations on Linux, macOS, BSD, and Windows.
-pub fn load_system_roots(arena: *mem.Arena) []const []const u8!io.IoErr {
-  empty_bytes: []u8
+// Process-wide cache of decoded OS system CA roots (both default OS bundle and
+// SSL_CERT_FILE / CURL_CA_BUNDLE, verified by path + size + mtime). Avoids
+// re-reading and PEM-decoding 100+ roots on every one-shot HTTPS request.
+system_roots_lock: atomic.SpinLock
+system_roots_ready: bool
+system_roots_arena: *mem.Arena
+system_roots_path: str
+system_roots_size: u64
+system_roots_mtime_s: i64
+system_roots_mtime_ns: u32
+system_roots_cache: []const []const u8
+
+fn load_default_system_roots(arena: *mem.Arena) []const []const u8!io.IoErr {
   empty_roots: []const []const u8
-  env_vars: [2][]const u8 = ["SSL_CERT_FILE", "CURL_CA_BUNDLE"]
-  for env_name in env_vars {
-    em := mem.arena_mark(arena)
-    env_file := process.environment(arena, env_name) catch empty_bytes
-    if env_file.len > 0 {
-      raw := fs.read_all(arena, env_file, 16 * mem.MiB) catch empty_bytes
-      if raw.len > 0 {
-        roots := load_pem_roots(arena, raw) catch empty_roots
-        if roots.len > 0 { return roots }
-      }
-    }
-    mem.arena_rewind(arena, em)
-  }
   native_roots := load_platform_roots(arena) catch empty_roots
   if native_roots.len > 0 { return native_roots }
-  candidates: [10][]const u8 = [
+  candidates: [10]str = [
     "/etc/ssl/certs/ca-certificates.crt",
     "/etc/pki/tls/certs/ca-bundle.crt",
     "/etc/ssl/ca-bundle.pem",
@@ -568,4 +564,84 @@ pub fn load_system_roots(arena: *mem.Arena) []const []const u8!io.IoErr {
     mem.arena_rewind(arena, pm)
   }
   fail .NotFound
+}
+
+// Loads OS system root CA certificates from SSL_CERT_FILE / CURL_CA_BUNDLE
+// (when set), the native Windows ROOT certificate store, or standard system
+// PEM bundle locations on Linux, macOS, BSD, and Windows.
+pub fn load_system_roots(arena: *mem.Arena) []const []const u8!io.IoErr {
+  empty_bytes: []u8
+  empty_roots: []const []const u8
+  env_vars: [2]str = ["SSL_CERT_FILE", "CURL_CA_BUNDLE"]
+  for env_name in env_vars {
+    em := mem.arena_mark(arena)
+    env_file := process.environment(arena, env_name) catch ""
+    if env_file.len > 0 {
+      meta_ok := true
+      meta := fs.metadata(env_file) catch {
+        meta_ok = false
+        break fs.Metadata{}
+      }
+      if meta_ok {
+        atomic.lock(&system_roots_lock)
+        if system_roots_ready && system_roots_path.len > 0 && system_roots_path == env_file &&
+          system_roots_size == meta.size && system_roots_mtime_s == meta.modified_seconds &&
+          system_roots_mtime_ns == meta.modified_nanoseconds {
+          cached := system_roots_cache
+          atomic.unlock(&system_roots_lock)
+          mem.arena_rewind(arena, em)
+          return cached
+        }
+        atomic.unlock(&system_roots_lock)
+        cache_arena := mem.arena_alloc(0)
+        raw := fs.read_all(cache_arena, env_file, 16 * mem.MiB) catch empty_bytes
+        if raw.len > 0 {
+          roots := load_pem_roots(cache_arena, raw) catch empty_roots
+          if roots.len > 0 {
+            saved_path := mem.push_bytes(cache_arena, env_file.len)
+            _ = slice.copy(saved_path, #cast([]const u8, env_file))
+            atomic.lock(&system_roots_lock)
+            old_arena := system_roots_arena
+            system_roots_arena = cache_arena
+            system_roots_path = #cast(str, saved_path)
+            system_roots_size = meta.size
+            system_roots_mtime_s = meta.modified_seconds
+            system_roots_mtime_ns = meta.modified_nanoseconds
+            system_roots_cache = roots
+            system_roots_ready = true
+            atomic.unlock(&system_roots_lock)
+            if old_arena != nil { mem.arena_release(old_arena) }
+            mem.arena_rewind(arena, em)
+            return roots
+          }
+        }
+        mem.arena_release(cache_arena)
+      }
+    }
+    mem.arena_rewind(arena, em)
+  }
+  atomic.lock(&system_roots_lock)
+  if system_roots_ready && system_roots_path.len == 0 {
+    cached := system_roots_cache
+    atomic.unlock(&system_roots_lock)
+    if cached.len > 0 { return cached }
+    fail .NotFound
+  }
+  cache_arena := mem.arena_alloc(0)
+  loaded := load_default_system_roots(cache_arena) catch err {
+    mem.arena_release(cache_arena)
+    atomic.unlock(&system_roots_lock)
+    fail err
+  }
+  old_arena := system_roots_arena
+  system_roots_arena = cache_arena
+  system_roots_path = ""
+  system_roots_size = 0
+  system_roots_mtime_s = 0
+  system_roots_mtime_ns = 0
+  system_roots_cache = loaded
+  system_roots_ready = true
+  atomic.unlock(&system_roots_lock)
+  if old_arena != nil { mem.arena_release(old_arena) }
+  return loaded
 }

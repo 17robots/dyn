@@ -4,8 +4,9 @@ use "vendor/sdl3"
 #link("SDL3_image")
 // SDL_image 3.x. The surface is provider-owned; use sdl3.surface_destroy_owned.
 // A failure returns an io.IoErr; sdl3.last_error reads SDL's message.
-pub fn load_owned(path: []const u8, path_buffer: []u8) sdl3.Surface!io.IoErr {
-  encoded := try c.string_into(path_buffer, path)
+pub fn load_owned(path: []const u8) sdl3.Surface!io.IoErr {
+  storage: [4096]u8
+  encoded := try c.string_into(storage[..], path)
   value := native_load(encoded)
   if value == nil {
     try sdl3.record_error("load image")

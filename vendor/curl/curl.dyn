@@ -38,16 +38,17 @@ fn receive(data: *const u8, size: usize, count: usize, context: rawptr) usize {
   }
   return length
 }
-// Synchronous HTTP(S) GET. URL copied through caller scratch; response goes into
-// caller storage. TLS verification remains enabled. Redirects are not followed.
+// Synchronous HTTP(S) GET; response goes into caller storage.
+// TLS verification remains enabled. Redirects are not followed.
 // An HTTP error response is not a failure: inspect http_status. A response
 // larger than destination fails with Capacity; a timeout with Interrupted, an
 // unknown host with NotFound, a bad URL with InvalidInput, and other transport
 // failures with Library and curl's code (error_text gives curl's message). On
 // failure destination holds partial bytes, not a response. No borrows escape.
-pub fn get_into(url: []const u8, url_buffer: []u8, destination: []u8, timeout_ms: i32) Response!io.IoErr {
+pub fn get_into(url: []const u8, destination: []u8, timeout_ms: i32) Response!io.IoErr {
   if timeout_ms <= 0 { fail .InvalidInput }
-  encoded := try c.string_into(url_buffer, url)
+  url_buffer: [8192]u8
+  encoded := try c.string_into(url_buffer[..], url)
   easy := native_easy_init()
   if easy == nil { fail .Capacity }
   defer native_easy_cleanup(easy)

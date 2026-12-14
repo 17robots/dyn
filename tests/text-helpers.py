@@ -16,8 +16,8 @@ raw = bytes(range(0, 256, 7))
 codec_checks = []
 for name, encoded in (('hex', raw.hex().encode()), ('base64', base64.b64encode(raw)), ('base32', base64.b32encode(raw))):
     codec_checks.append(f'''  if true {{
-    raw := {literal(raw)}
-    want := {literal(encoded)}
+    raw: []const u8 = {literal(raw)}
+    want: []const u8 = {literal(encoded)}
     expect({name}.encoded_len(raw.len) == want.len, "{name} encoded_len")
     expect((({name}.decoded_len(want)) catch 0) == raw.len, "{name} decoded_len")
     text_storage: [200]u8
@@ -66,7 +66,7 @@ fn main() {
   expect(json.kind(root) == json.Kind.Object && json.count(root) == 3, "object kind/count")
   items := json.object_get(root, "a")
   expect(json.kind(items) == json.Kind.Array && json.count(items) == 3, "array")
-  expect(bytes.equal(json.at(items, 2).text, "3") && json.at(items, 3) == &json.Nil, "at")
+  expect(json.at(items, 2).text == "3" && json.at(items, 3) == &json.Nil, "at")
   expect(json.object_get(root, "s").text.len == 3 && json.count(json.object_get(root, "s")) == 0 && json.kind(nil) == json.Kind.Missing && json.count(nil) == 0, "string, nil")
   expect(json.at(root, 0) == &json.Nil, "at on an object")
   // A missing value has no JSON form.
@@ -74,7 +74,7 @@ fn main() {
   failed := false
   json.write(io.Writer{ data: &total, write: count_write }, json.object_get(root, "nope")) catch { failed = true }
   expect(failed, "write of a missing value fails")
-  expect(bytes.equal(json.write_string(arena, "\\x08\\x0c\\x01"), "\\"\\\\b\\\\f\\\\u0001\\""), "short escapes")
+  expect(json.write_string(arena, "\\x08\\x0c\\x01") == "\\"\\\\b\\\\f\\\\u0001\\"", "short escapes")
   // Writer with indent matches encode_pretty.
   storage: [256]u8
   w := json.writer(storage[..])
@@ -95,7 +95,7 @@ fn main() {
   json.object_end(&w)
   json.object_end(&w)
   written := json.finish(&w) catch { #panic("writer") }
-  expect(bytes.equal(written, json.encode_pretty(arena, root, 2)), "indented writer")
+  expect(written == json.encode_pretty(arena, root, 2), "indented writer")
   // Deep nesting: 256 levels fit the Writer.
   // Closing a container restores the kind of the one around it.
   mixed_storage: [64]u8
@@ -117,7 +117,7 @@ fn main() {
   json.integer(&mixed, 3)
   json.object_end(&mixed)
   mixed_text := json.finish(&mixed) catch { #panic("mixed nesting") }
-  expect(bytes.equal(mixed_text, "{\\"a\\":[{\\"b\\":[1,{}]},2],\\"c\\":3}"), "mixed nesting")
+  expect(mixed_text == "{\\"a\\":[{\\"b\\":[1,{}]},2],\\"c\\":3}", "mixed nesting")
   wrong := json.writer(mixed_storage[..])
   json.array_begin(&wrong)
   json.object_begin(&wrong)

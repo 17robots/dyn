@@ -79,7 +79,7 @@ fn overlap(hex: bool, start: usize) {
   backing: [32 + mem.ArenaBufferOverhead]u8
   snapshot: [32]u8
   slice.fill(backing[..], 99)
-  input := "!!!!"
+  input: []const u8 = "!!!!"
   a := mem.arena_from_buffer(backing[..])
   payload := a.data[mem.ArenaHeader..mem.ArenaHeader + 32]
   _ = slice.copy(payload[start..], input)

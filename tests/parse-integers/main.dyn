@@ -2,18 +2,18 @@
 use "std/console"
 use "core/parse"
 
-fn check(ok: bool, label: []const u8) {
+fn check(ok: bool, label: str) {
   if !ok {
     #panic(label)
   }
 }
 
-fn u64_failure(text: []const u8) parse.ParseErr {
+fn u64_failure(text: str) parse.ParseErr {
   _ = parse.value<u64>(text) catch err { return err }
   #panic("u64 should fail")
 }
 
-fn i64_failure(text: []const u8) parse.ParseErr {
+fn i64_failure(text: str) parse.ParseErr {
   _ = parse.value<i64>(text) catch err { return err }
   #panic("i64 should fail")
 }
@@ -25,11 +25,11 @@ fn too_large(err: parse.ParseErr) bool {
   }
 }
 
-fn u64(text: []const u8) u64 {
+fn u64(text: str) u64 {
   return parse.value<u64>(text) catch { #panic("u64") }
 }
 
-fn i64(text: []const u8) i64 {
+fn i64(text: str) i64 {
   return parse.value<i64>(text) catch { #panic("i64") }
 }
 

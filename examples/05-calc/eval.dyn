@@ -1,6 +1,5 @@
 // Computing the value of an Expr tree.
 
-use "core/bytes"
 use "heap/container/map"
 use "core/math"
 
@@ -19,7 +18,7 @@ struct Value {
   offset: usize,      // where in the line the problem is
 }
 
-fn problem_text(problem: Problem) []const u8 {
+fn problem_text(problem: Problem) str {
   case problem {
     .None => { return "" }
     .UnknownName => { return "unknown name" }
@@ -60,7 +59,7 @@ fn apply(operator: Operation, left: f64, right: f64) Value {
 
 // A recursive walk. case is exhaustive: add a variant to Expr and every
 // case that does not handle it stops compiling.
-fn evaluate(e: *const Expr, names: *const map.Map<[]const u8, f64>) Value {
+fn evaluate(e: *const Expr, names: *const map.Map<str, f64>) Value {
   case e.* {
     .Invalid => {
       #panic("a tree with a parse failure is never evaluated")

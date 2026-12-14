@@ -15,24 +15,25 @@ use "core/io"
 use "heap/container/array"
 use "heap/mem"
 use "heap/path"
+use "heap/strings"
 use "std/console"
 use "std/fs"
 
 const MaxSourceBytes: usize = 16 << 20
 
 struct Lexicon {
-  keywords: [][]const u8,
-  types: [][]const u8,
-  builtins: [][]const u8,
+  keywords: []str,
+  types: []str,
+  builtins: []str,
 }
 
 // Words the parser tests only to reject them with a better message, and the
 // wildcard pattern: none of them is a keyword.
-const NotKeywords: [4][]const u8 = ["_", "import", "is", "package"]
+const NotKeywords: [4]str = ["_", "import", "is", "package"]
 
-fn listed(words: []const []const u8, word: []const u8) bool {
+fn listed(words: []const str, word: str) bool {
   for candidate in words {
-    if bytes.equal(candidate, word) { return true }
+    if candidate == word { return true }
   }
   return false
 }
@@ -45,7 +46,7 @@ fn is_name_byte(byte: u8) bool {
   return bytes.ascii_is_alpha(byte) || bytes.ascii_is_digit(byte) || byte == '_'
 }
 
-fn name_end(text: []const u8, start: usize) usize {
+fn name_end(text: str, start: usize) usize {
   end := start
   for end < text.len && is_name_byte(text[end]) {
     end += 1
@@ -54,10 +55,10 @@ fn name_end(text: []const u8, start: usize) usize {
 }
 
 // Adds every word that follows a call such as is(p, " in source.
-fn parser_words(words: *array.Array<[]const u8>, source: []const u8, call: []const u8) {
+fn parser_words(words: *array.Array<str>, source: str, call: str) {
   at: usize = 0
   for {
-    found := bytes.find(source[at..], call) catch { break }
+    found := strings.find(source[at..], call) catch { break }
     start := at + found + call.len
     end := start
     for end < source.len && (bytes.ascii_is_alpha(source[end]) || source[end] == '_') {
@@ -71,57 +72,57 @@ fn parser_words(words: *array.Array<[]const u8>, source: []const u8, call: []con
   }
 }
 
-fn parser_keywords(words: *array.Array<[]const u8>, source: []const u8) {
+fn parser_keywords(words: *array.Array<str>, source: str) {
   parser_words(words, source, "is(p, \"")
   parser_words(words, source, "take(p, \"")
   parser_words(words, source, "expect(p, \"")
 }
 
 // The quoted words on one line.
-fn quoted_words(words: *array.Array<[]const u8>, line: []const u8) {
+fn quoted_words(words: *array.Array<str>, line: str) {
   at: usize = 0
   for at < line.len {
-    open := bytes.find_byte(line[at..], '"') catch { break }
+    open := strings.find_byte(line[at..], '"') catch { break }
     start := at + open + 1
-    close := bytes.find_byte(line[start..], '"') catch { break }
+    close := strings.find_byte(line[start..], '"') catch { break }
     word := line[start..start + close]
     array.push(words, word)
     at = start + close + 1
   }
 }
 
-fn read_source(arena: *mem.Arena, root: []const u8, name: []const u8) []const u8!io.IoErr {
-  return try fs.read_all(arena, path.join(arena, root, name), MaxSourceBytes)
+fn read_source(arena: *mem.Arena, root: str, name: str) str!io.IoErr {
+  return #cast(str, try fs.read_all(arena, path.join(arena, root, name), MaxSourceBytes))
 }
 
 // Reads the three word lists from the compiler sources under root. A list
 // that comes out short means the sources moved: fail rather than publish a
 // site that colors nothing.
-fn load_lexicon(arena: *mem.Arena, root: []const u8) Lexicon!io.IoErr {
+fn load_lexicon(arena: *mem.Arena, root: str) Lexicon!io.IoErr {
   parser := try read_source(arena, root, "src/parser.c")
   statements := try read_source(arena, root, "src/parser_source.inc")
   table := try read_source(arena, root, "src/builtins.inc")
 
-  keywords := array.make_in<[]const u8>(arena)
+  keywords := array.make_in<str>(arena)
   parser_keywords(&keywords, parser)
   parser_keywords(&keywords, statements)
 
-  types := array.make_in<[]const u8>(arena)
-  marker := "static bool primitive(Parser *p) {"
-  at := bytes.find(parser, marker) catch parser.len
+  types := array.make_in<str>(arena)
+  marker: str = "static bool primitive(Parser *p) {"
+  at := strings.find(parser, marker) catch parser.len
   if at < parser.len {
     rest := parser[at + marker.len..]
-    end := bytes.find(rest, "};") catch rest.len
+    end := strings.find(rest, "};") catch rest.len
     quoted_words(&types, rest[..end])
   }
 
-  builtins := array.make_in<[]const u8>(arena)
-  lines := bytes.splitter(table, "\n")
-  for bytes.next(&lines) {
+  builtins := array.make_in<str>(arena)
+  lines := strings.splitter(table, "\n")
+  for strings.next(&lines) {
     line := lines.item
-    if bytes.starts_with(line, "  {\"#") {
+    if strings.starts_with(line, "  {\"#") {
       name := line[4..]
-      array.push(&builtins, name[..(bytes.find_byte(name, '"') catch name.len)])
+      array.push(&builtins, name[..(strings.find_byte(name, '"') catch name.len)])
     }
   }
 
@@ -133,7 +134,7 @@ fn load_lexicon(arena: *mem.Arena, root: []const u8) Lexicon!io.IoErr {
   return Lexicon{ keywords: keywords.items, types: types.items, builtins: builtins.items }
 }
 
-fn span(o: *Out, class: []const u8, value: []const u8) {
+fn span(o: *Out, class: str, value: str) {
   raw(o, "<span class=\"")
   raw(o, class)
   raw(o, "\">")
@@ -141,13 +142,13 @@ fn span(o: *Out, class: []const u8, value: []const u8) {
   raw(o, "</span>")
 }
 
-fn line_end(code: []const u8, start: usize) usize {
-  return start + (bytes.find_byte(code[start..], '\n') catch code[start..].len)
+fn line_end(code: str, start: usize) usize {
+  return start + (strings.find_byte(code[start..], '\n') catch code[start..].len)
 }
 
 // The end of a quoted string or character starting at start, past its
 // closing quote; a string never crosses a line.
-fn quoted_end(code: []const u8, start: usize, quote: u8) usize {
+fn quoted_end(code: str, start: usize, quote: u8) usize {
   i := start + 1
   for i < code.len && code[i] != '\n' {
     if code[i] == '\\' {
@@ -162,7 +163,7 @@ fn quoted_end(code: []const u8, start: usize, quote: u8) usize {
   return i
 }
 
-fn number_end(code: []const u8, start: usize) usize {
+fn number_end(code: str, start: usize) usize {
   i := start
   for i < code.len {
     byte := code[i]
@@ -178,9 +179,9 @@ fn number_end(code: []const u8, start: usize) usize {
 }
 
 // The class of an identifier, or "" for a plain name.
-fn word_class(lexicon: *const Lexicon, code: []const u8, start: usize, end: usize) []const u8 {
+fn word_class(lexicon: *const Lexicon, code: str, start: usize, end: usize) str {
   word := code[start..end]
-  if bytes.equal(word, "true") || bytes.equal(word, "false") || bytes.equal(word, "nil") { return "l" }
+  if word == "true" || word == "false" || word == "nil" { return "l" }
   if listed(lexicon.keywords, word) { return "k" }
   if listed(lexicon.types, word) { return "t" }
   if word[0] >= 'A' && word[0] <= 'Z' { return "t" }
@@ -189,12 +190,12 @@ fn word_class(lexicon: *const Lexicon, code: []const u8, start: usize, end: usiz
 }
 
 // Dyn source as highlighted HTML.
-fn highlight_dyn(o: *Out, lexicon: *const Lexicon, code: []const u8) {
+fn highlight_dyn(o: *Out, lexicon: *const Lexicon, code: str) {
   plain: usize = 0
   i: usize = 0
   for i < code.len {
     byte := code[i]
-    class: []const u8 = ""
+    class: str = ""
     end := i + 1
     if byte == '/' && end < code.len && code[end] == '/' {
       class = "c"
@@ -204,7 +205,7 @@ fn highlight_dyn(o: *Out, lexicon: *const Lexicon, code: []const u8) {
       end = quoted_end(code, i, byte)
     } else if byte == '`' {
       class = "s"
-      close := bytes.find_byte(code[end..], '`') catch code[end..].len
+      close := strings.find_byte(code[end..], '`') catch code[end..].len
       end = end + close + 1
       if end > code.len { end = code.len }
     } else if bytes.ascii_is_digit(byte) && (i == 0 || !is_name_byte(code[i - 1])) {
@@ -228,7 +229,7 @@ fn highlight_dyn(o: *Out, lexicon: *const Lexicon, code: []const u8) {
 }
 
 // Shell: comments only, so commands read as written.
-fn highlight_shell(o: *Out, code: []const u8) {
+fn highlight_shell(o: *Out, code: str) {
   plain: usize = 0
   i: usize = 0
   for i < code.len {
@@ -246,10 +247,10 @@ fn highlight_shell(o: *Out, code: []const u8) {
 }
 
 // A fenced block: dyn and sh are colored, anything else is plain text.
-fn highlight(o: *Out, lexicon: *const Lexicon, language: []const u8, code: []const u8) {
-  if bytes.equal(language, "dyn") {
+fn highlight(o: *Out, lexicon: *const Lexicon, language: str, code: str) {
+  if language == "dyn" {
     highlight_dyn(o, lexicon, code)
-  } else if bytes.equal(language, "sh") {
+  } else if language == "sh" {
     highlight_shell(o, code)
   } else {
     text(o, code)

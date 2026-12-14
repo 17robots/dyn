@@ -104,7 +104,7 @@ pub fn parse_spki(spki_der: []const u8) PublicKey!parse.ParseErr {
   alg_cur := der.enter(alg)
   oid_el := try der.next(&alg_cur)
   if alg_cur.ended || oid_el.tag != 6 { fail .Invalid(0) }
-  rsa_oid := "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01"
+  rsa_oid: []const u8 = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01"
   if !bytes.equal(oid_el.content, rsa_oid) { fail .Invalid(0) }
   return try parse_pkcs1(bits.content[1..])
 }

@@ -54,7 +54,7 @@ const MAX_PLAINTEXT: usize = 16384
 const MAX_RECORD: usize = 16384 + 256
 
 pub struct ClientConfig {
-  hostname: []const u8,
+  hostname: str,
   alpn: []const u8,
   cipher_suite: u16,
   anchors: []const []const u8,
@@ -103,6 +103,9 @@ pub nocopy struct Session {
   read_buf: [MAX_RECORD + 32]u8,
   work_buf: [MAX_RECORD + 32]u8,
   scratch_buf: [MAX_RECORD + 32]u8,
+  raw_in: [4096]u8,
+  raw_pos: usize,
+  raw_len: usize,
   read_pos: usize,
   read_len: usize,
   closed: bool,
@@ -134,6 +137,33 @@ fn read_exact(r: io.Reader, dst: []u8) !io.IoErr {
     n := try io.read(r, dst[got..])
     if n == 0 { fail .InvalidInput }
     got += n
+  }
+}
+
+fn session_read_exact(session: *Session, dst: []u8) !io.IoErr {
+  got: usize = 0
+  for got < dst.len {
+    if session.raw_pos < session.raw_len {
+      avail := session.raw_len - session.raw_pos
+      need := dst.len - got
+      take := avail
+      if need < take { take = need }
+      _ = slice.copy(dst[got..got + take], session.raw_in[session.raw_pos..session.raw_pos + take])
+      session.raw_pos += take
+      got += take
+      continue
+    }
+    need := dst.len - got
+    if need >= session.raw_in.len {
+      n := try io.read(session.input, dst[got..])
+      if n == 0 { fail .InvalidInput }
+      got += n
+      continue
+    }
+    n := try io.read(session.input, session.raw_in[..])
+    if n == 0 { fail .InvalidInput }
+    session.raw_pos = 0
+    session.raw_len = n
   }
 }
 
@@ -351,13 +381,13 @@ fn build_cert_verify_input(out: []u8, transcript: []const u8) usize {
 fn send_record(session: *Session, content_type: u8, payload: []const u8) !io.IoErr {
   if payload.len > MAX_PLAINTEXT { fail .InvalidInput }
   if !session.write_keys.active {
-    hdr: [5]u8
-    hdr[0] = content_type
-    hdr[1] = 0x03
-    hdr[2] = 0x03
-    put_u16(hdr[..], 3, #cast(u16, payload.len))
-    try write_all(session.output, hdr[..])
-    try write_all(session.output, payload)
+    frame := session.scratch_buf[..5 + payload.len]
+    frame[0] = content_type
+    frame[1] = 0x03
+    frame[2] = 0x03
+    put_u16(frame, 3, #cast(u16, payload.len))
+    _ = slice.copy(frame[5..], payload)
+    try write_all(session.output, frame)
     return
   }
   inner_len := payload.len + 1
@@ -366,27 +396,26 @@ fn send_record(session: *Session, content_type: u8, payload: []const u8) !io.IoE
   plain[payload.len] = content_type
 
   ct_len := inner_len + 16
-  hdr: [5]u8
-  hdr[0] = RECORD_APP_DATA
-  hdr[1] = 0x03
-  hdr[2] = 0x03
-  put_u16(hdr[..], 3, #cast(u16, ct_len))
+  frame := session.scratch_buf[..5 + ct_len]
+  frame[0] = RECORD_APP_DATA
+  frame[1] = 0x03
+  frame[2] = 0x03
+  put_u16(frame, 3, #cast(u16, ct_len))
 
   nonce := compute_nonce(&session.write_keys)
   session.write_keys.seq += 1
 
-  out := session.scratch_buf[..ct_len]
+  out := frame[5..5 + ct_len]
   if session.cipher_suite == CIPHER_CHACHA20_POLY1305_SHA256 {
-    chacha.seal(out[..inner_len], out[inner_len..ct_len], plain[..inner_len], hdr[..], session.write_keys.key[..32], nonce[..]) catch {
+    chacha.seal(out[..inner_len], out[inner_len..ct_len], plain[..inner_len], frame[..5], session.write_keys.key[..32], nonce[..]) catch {
       fail .InvalidInput
     }
   } else {
-    aes.seal(out[..inner_len], out[inner_len..ct_len], plain[..inner_len], hdr[..], session.write_keys.key[..32], nonce[..]) catch {
+    aes.seal(out[..inner_len], out[inner_len..ct_len], plain[..inner_len], frame[..5], session.write_keys.key[..32], nonce[..]) catch {
       fail .InvalidInput
     }
   }
-  try write_all(session.output, hdr[..])
-  try write_all(session.output, out[..ct_len])
+  try write_all(session.output, frame)
 }
 
 struct ReceivedRecord {
@@ -397,7 +426,7 @@ struct ReceivedRecord {
 fn recv_record(session: *Session, dst: []u8) ReceivedRecord!io.IoErr {
   for {
     hdr: [5]u8
-    try read_exact(session.input, hdr[..])
+    try session_read_exact(session, hdr[..])
     rec_type := hdr[0]
     rec_len := #cast(usize, get_u16(hdr[..], 3))
     if rec_len > MAX_RECORD || rec_len > dst.len { fail .InvalidInput }
@@ -405,16 +434,16 @@ fn recv_record(session: *Session, dst: []u8) ReceivedRecord!io.IoErr {
       // Middlebox compatibility CCS ignored in TLS 1.3.
       discard: [64]u8
       if rec_len > 64 { fail .InvalidInput }
-      try read_exact(session.input, discard[..rec_len])
+      try session_read_exact(session, discard[..rec_len])
       continue
     }
     if !session.read_keys.active {
-      try read_exact(session.input, dst[..rec_len])
+      try session_read_exact(session, dst[..rec_len])
       return ReceivedRecord{ content_type: rec_type, length: rec_len }
     }
     if rec_type != RECORD_APP_DATA || rec_len < 17 { fail .InvalidInput }
     raw := session.scratch_buf[..rec_len]
-    try read_exact(session.input, raw)
+    try session_read_exact(session, raw)
     ct_len := rec_len - 16
     nonce := compute_nonce(&session.read_keys)
     session.read_keys.seq += 1
@@ -524,7 +553,7 @@ fn derive_handshake_and_master(
 pub fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, config: ClientConfig) *Session!io.IoErr {
   mark := mem.arena_mark(arena)
   errdefer mem.arena_rewind(arena, mark)
-  session := mem.push<Session>(arena)
+  session := &mem.push_array<Session>(arena, 1)[0]
   session.input = input
   session.output = output
   session.is_server = false
@@ -588,7 +617,7 @@ pub fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, 
     pos += 1
     put_u16(ch[..], pos, #cast(u16, config.hostname.len))
     pos += 2
-    _ = slice.copy(ch[pos..pos + config.hostname.len], config.hostname)
+    _ = slice.copy(ch[pos..pos + config.hostname.len], #cast([]const u8, config.hostname))
     pos += config.hostname.len
   }
 
@@ -646,7 +675,7 @@ pub fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, 
 
   hs_mark := mem.arena_mark(arena)
   defer mem.arena_rewind(arena, hs_mark)
-  hr := mem.push<HandshakeReader>(arena)
+  hr := &mem.push_array<HandshakeReader>(arena, 1)[0]
 
   // Receive ServerHello.
   sh_msg := try recv_handshake_msg_stream(session, hr, arena, HS_SERVER_HELLO)
@@ -817,7 +846,7 @@ pub fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, 
 pub fn server_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, config: ServerConfig) *Session!io.IoErr {
   mark := mem.arena_mark(arena)
   errdefer mem.arena_rewind(arena, mark)
-  session := mem.push<Session>(arena)
+  session := &mem.push_array<Session>(arena, 1)[0]
   session.input = input
   session.output = output
   session.is_server = true

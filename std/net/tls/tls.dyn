@@ -48,7 +48,7 @@ pub fn certificate_release(certificate: *Certificate) {
 // Complete provider-formatted subject copied into arena. Failure publishes an
 // empty value and consumes no arena bytes. Exhaustion panics.
 // https://github.com/openssl/openssl/blob/master/crypto/x509/x509_obj.c
-pub fn certificate_subject(arena: *mem.Arena, certificate: Certificate) []u8!io.IoErr {
+pub fn certificate_subject(arena: *mem.Arena, certificate: Certificate) str!io.IoErr {
   formatted := try provider.subject_text_owned(certificate)
   defer provider.subject_text_free_owned(formatted)
   length: usize = 0
@@ -60,7 +60,7 @@ pub fn certificate_subject(arena: *mem.Arena, certificate: Certificate) []u8!io.
   for i in 0..length {
     output[i] = source[i]
   }
-  return output
+  return #cast(str, output)
 }
 // Runs the handshake. On a nonblocking socket it may stop with a want; call
 // it again once the socket is ready. Want.Nothing means it completed.
@@ -84,12 +84,12 @@ pub fn shutdown(connection: Connection) Want!io.IoErr {
   return try provider.shutdown(connection)
 }
 // The provider's text for an error code, in arena.
-pub fn error_string(arena: *mem.Arena, code: u64) []u8 {
+pub fn error_string(arena: *mem.Arena, code: u64) str {
   mark := mem.arena_mark(arena)
   space := mem.push_bytes(arena, 256)
   output := provider.error_string(space, code)
   mem.arena_rewind(arena, mark + output.len)
-  return output
+  return #cast(str, output)
 }
 
 pub fn client_config_alloc() Context!io.IoErr {
@@ -97,10 +97,10 @@ pub fn client_config_alloc() Context!io.IoErr {
 }
 pub fn server_config_alloc(
   arena: *mem.Arena,
-  certificate: []const u8,
-  key: []const u8,
+  certificate: str,
+  key: str,
 ) Context!io.IoErr {
-  return try provider.server_context_create(arena, certificate, key)
+  return try provider.server_context_create(arena, #cast([]const u8, certificate), #cast([]const u8, key))
 }
 // Frees the configuration and clears the handle; releasing a cleared handle does nothing.
 pub fn config_release(context: *Context) {
@@ -112,9 +112,9 @@ pub fn client_connection_alloc(
   arena: *mem.Arena,
   context: Context,
   descriptor: i32,
-  hostname: []const u8,
+  hostname: str,
 ) Connection!io.IoErr {
-  return try provider.connection_create(arena, context, descriptor, hostname)
+  return try provider.connection_create(arena, context, descriptor, #cast([]const u8, hostname))
 }
 pub fn server_connection_alloc(context: Context, descriptor: i32) Connection!io.IoErr {
   return try provider.server_connection_create_owned(context, descriptor)

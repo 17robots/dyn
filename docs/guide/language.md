@@ -19,7 +19,7 @@ use "std/process"
 
 fn main() i32 {
   program := process.start()
-  name: []const u8 = "world"
+  name: str = "world"
   if program.args.len > 1 {
     name = program.args[1]
   }

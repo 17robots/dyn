@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-single-') as directory:
     result = dyn('run', str(work / 'maps.dyn'))
     assert result.stdout.endswith('4 3\n'), result
     (work / 'entry.dyn').write_text('use "heap/container/array"\nuse "std/console"\nuse "std/process"\n\n'
-        'fn main() i32 {\n  program := process.start()\n  words := array.make<[]const u8>()\n'
+        'fn main() i32 {\n  program := process.start()\n  words := array.make<str>()\n'
         '  for arg in program.args[1..] {\n    array.push(&words, arg)\n  }\n'
         '  console.println("{} {}", words.items.len, words.items[0])\n  return #cast(i32, program.args.len)\n}\n')
     result = dyn('run', str(work / 'entry.dyn'), '--', 'alpha', 'beta')

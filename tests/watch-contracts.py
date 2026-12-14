@@ -53,7 +53,7 @@ fn remove_fails(state: *watch.Watcher, id: i32) bool {
   watch.remove(state, id) catch { return true }
   return false
 }
-fn create(path: []const u8) {
+fn create(path: str) {
   opened := fs.create(path) catch { #panic("create file") }
   fs.close(&opened)
 }

@@ -122,7 +122,7 @@ pub fn phi(s:[]const u8,i:usize,choose:bool) u8 {
 }
 '''
 CASES = [
- ('success', '''s:="abc"
+ ('success', '''s: []const u8 = "abc"
  if loop_sum(s)!=294 || loop_sum("")!=0 || nested(s)!=392 || reversed(s,opaque(1))!=98 || reversed(s,opaque(3))!=0 || false_edge(s,opaque(2))!=99 || false_edge(s,opaque(3))!=0 || contradiction(s,opaque(1))!=98 || swapped(s,opaque(1))!=98 || reversed(s,opaque(18446744073709551615))!=0 || joined(s,opaque(2),true)!=99 || equality(s,opaque(1))!=98 || signed(s,#cast(isize,opaque(1)))!=98 || changed(s,opaque(0))!=98 || phi(s,opaque(1),false)!=98 { #panic("value") }''', False, 15),
  ('joined', '_=joined("abc",opaque(3),false)', True, 1),
  ('equality', '_=equality("abc",opaque(3))', True, 1),

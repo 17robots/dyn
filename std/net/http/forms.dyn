@@ -3,8 +3,8 @@
 // application/x-www-form-urlencoded value into destination: '+' becomes a
 // space and %XX a byte. Fails with Invalid at a bad escape and TooLarge
 // where destination runs out; destination contents are then unspecified.
-pub fn form_decode(destination: []u8, source: []const u8) []u8!parse.ParseErr {
-  return try urls.percent_decode_to(destination, source, true)
+pub fn form_decode(destination: []u8, source: str) str!parse.ParseErr {
+  return #cast(str, try urls.percent_decode_to(destination, source, true))
 }
 
 fn find_form_field(form: []const u8, name: []const u8) HttpHeader {
@@ -25,22 +25,22 @@ fn find_form_field(form: []const u8, name: []const u8) HttpHeader {
 // Decoded query parameter name into destination ("?debug" has debug, with an
 // empty value). Fails with NotFound when absent, InvalidInput for bad
 // percent-encoding, Capacity when destination is too small.
-pub fn query(request: *const Request, name: []const u8, destination: []u8) []u8!io.IoErr {
-  return try decoded_field(find_form_field(request.query, name), destination)
+pub fn query(request: *const Request, name: str, destination: []u8) str!io.IoErr {
+  return try decoded_field(find_form_field(#cast([]const u8, request.query), #cast([]const u8, name)), destination)
 }
 
 // query for a parameter that may be missing: fallback when it is absent.
 // Present but malformed still fails with InvalidInput, and too long for
 // destination with Capacity.
-pub fn query_or(request: *const Request, name: []const u8, destination: []u8, fallback: []const u8) []const u8!io.IoErr {
-  found := find_form_field(request.query, name)
+pub fn query_or(request: *const Request, name: str, destination: []u8, fallback: str) str!io.IoErr {
+  found := find_form_field(#cast([]const u8, request.query), #cast([]const u8, name))
   if !found.found { return fallback }
   return try decoded_field(found, destination)
 }
 
-fn decoded_field(found: HttpHeader, destination: []u8) []u8!io.IoErr {
+fn decoded_field(found: HttpHeader, destination: []u8) str!io.IoErr {
   if !found.found { fail .NotFound }
-  decoded := form_decode(destination, found.value) catch err {
+  decoded := form_decode(destination, #cast(str, found.value)) catch err {
     case err {
       .TooLarge(_) => { fail .Capacity }
       _ => { fail .InvalidInput }
@@ -51,13 +51,13 @@ fn decoded_field(found: HttpHeader, destination: []u8) []u8!io.IoErr {
 
 // Decoded urlencoded body field name into destination, by the rules of
 // query. The caller checks the content type when it matters.
-pub fn form(request: *const Request, name: []const u8, destination: []u8) []u8!io.IoErr {
-  return try decoded_field(find_form_field(request.body, name), destination)
+pub fn form(request: *const Request, name: str, destination: []u8) str!io.IoErr {
+  return try decoded_field(find_form_field(request.body, #cast([]const u8, name)), destination)
 }
 
 // form for a field that may be missing, by the rules of query_or.
-pub fn form_or(request: *const Request, name: []const u8, destination: []u8, fallback: []const u8) []const u8!io.IoErr {
-  found := find_form_field(request.body, name)
+pub fn form_or(request: *const Request, name: str, destination: []u8, fallback: str) str!io.IoErr {
+  found := find_form_field(request.body, #cast([]const u8, name))
   if !found.found { return fallback }
   return try decoded_field(found, destination)
 }

@@ -13,6 +13,47 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.74
+
+- **First-class `str` type and stdlib migration:** `str` is now a distinct
+  built-in type (`TypeKind.String`) instead of an alias for `[]const u8`.
+  - Value equality (`==`, `!=`), `case` dispatch, indexing, slicing, and
+    `for-in` work directly on `str`, with explicit zero-copy `#cast([]const u8, s)`
+    and `#cast(str, b)` conversions at binary boundaries.
+  - Migrated text-bearing APIs across `core/`, `heap/`, and `std/` to `str`
+    (`core/fmt`, `core/io`, `core/parse`, `core/log`, `core/panic`, `core/html`,
+    `core/enums`, `core/semver`, `core/grid`, `core/text/*`, `heap/strings`,
+    `heap/path`, `heap/net/url`, `heap/flags`, `heap/errors`,
+    `heap/encoding/json`, `std/console`, `std/fs`, `std/process`,
+    `std/process/pty`, `std/dynlib`, `std/testing`, `std/time/zone`,
+    `std/font/system`, `std/net/*`, `std/db/postgres`, `std/db/redis`), while
+    preserving byte APIs and `*_bytes` parser variants (`json.parse_bytes`,
+    `json.parse_borrowed_bytes`, `json.unmarshal_bytes`, `parse.value_bytes`,
+    `strings.push_bytes`).
+  - Added full zero-alloc `str` helpers in `heap/strings` (`compare`,
+    `equal_ascii_fold`, `starts_with`, `ends_with`, `contains`, `find*`,
+    `trim*`, `strip_*`, `cut`, `glob_match`, `Splitter`/`Lines`/`Fields`) and
+    `http.respond_str`.
+- **Language ergonomics:**
+  - Built-in `cstr` type for NUL-terminated C interop strings across `heap/c`
+    and `vendor/*` bindings.
+  - Inferred struct literals (`.{ field: value }`) in typed contexts (returns,
+    assignments, call arguments, initializers).
+  - Expression `if` / `case` and fallible `main() !E` / `main() i32!E`.
+  - Ergonomic SDK defaults (`fs.read_text`, `fs.write_text`, `fs.write_atomic_text`,
+    `json.marshal`/`unmarshal`, `http.listen`, `postgres.connect`/`query_rows`,
+    `redis.connect`, `websocket.accept_connection`/`connect_connection`/`send_text`).
+- **Runtime and stdlib performance:**
+  - `heap/mem`: sharded lock-free-fast-path block cache and `mapping_discard_range`
+    (`MADV_DONTNEED` on Linux / `MADV_FREE` on macOS) when rewinding large
+    arenas, eliminating mmap/munmap churn and RSS bloat on steady-state servers.
+  - `heap/encoding/json`: added `parse_borrowed` / `parse_borrowed_bytes` for
+    zero-copy unescaped JSON parsing without copying every string/key into the
+    arena; faster string/number scanning and `Writer` formatting.
+  - `heap/strings`: 512-byte single-pass stack fast path in `Builder.push_format`.
+  - `core/fmt`, `core/bytes`, `std/net/http`: faster integer/string formatting,
+    zero-copy header scanning, and reduced per-request allocations.
+
 ## 0.1.0-preview.73
 
 - **`dyn fix` finishes the preview 71 port:** it now ports dam's preview 70

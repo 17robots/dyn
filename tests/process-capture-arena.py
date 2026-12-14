@@ -50,7 +50,7 @@ use "core/bytes"
 use "core/io"
 // The capture, or why it failed.
 struct Capture { result: process.Captured, failed: bool, error: io.IoErr }
-fn run_capture(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, options: process.Options, policy: process.CaptureOptions) Capture {
+fn run_capture(arena: *mem.Arena, path: str, arguments: []const str, options: process.Options, policy: process.CaptureOptions) Capture {
   result := process.capture(arena, path, arguments, options, policy) catch err { return Capture{ failed: true, error: err } }
   return Capture{ result: result }
 }
@@ -70,9 +70,9 @@ fn main() {
   storage: [2097152]u8
   arena := mem.arena_from_buffer(storage[..])
   // Live argument bytes allocated before capture must survive setup and growth.
-  command := copy(arena, PYTHON)
-  script := copy(arena, SCRIPT)
-  argv: [3][]const u8 = [command, script, "large"]
+  command := #cast(str, copy(arena, PYTHON))
+  script := #cast(str, copy(arena, SCRIPT))
+  argv: [3]str = [command, script, "large"]
   result_status := run_capture(arena, command, argv[..], process.Options{}, process.CaptureOptions{})
   result := result_status.result
   if result_status.failed || result.output.len != 131072 || result.errors.len != 131072 { #panic("large lengths") }
@@ -80,7 +80,7 @@ fn main() {
     if result.output[i] != #cast(u8, i / 1024) || result.errors[i] != #cast(u8, 255 - i / 1024) { #panic("growth prefix") }
   }
   _ = copy(arena, "later allocation")
-  if result.output[0] != 0 || result.errors[131071] != 128 || !bytes.equal(command, PYTHON) { #panic("lifetime") }
+  if result.output[0] != 0 || result.errors[131071] != 128 || command != PYTHON { #panic("lifetime") }
   argv[2] = "exit"
   exited_status := run_capture(arena, command, argv[..], process.Options{}, process.CaptureOptions{timeout: -9})
   exited := exited_status.result
@@ -110,12 +110,12 @@ fn main() {
   invalid_status := run_capture(arena, "", argv[..], process.Options{}, process.CaptureOptions{})
   invalid := invalid_status.result
   if !invalid_input(invalid_status) || invalid.output.len != 0 || invalid.errors.len != 0 || mem.arena_mark(arena) != mark { #panic("invalid rollback") }
-  rejected_status := run_capture(arena, arena.data[mark..mark+1], argv[..], process.Options{}, process.CaptureOptions{})
+  rejected_status := run_capture(arena, #cast(str, arena.data[mark..mark+1]), argv[..], process.Options{}, process.CaptureOptions{})
   rejected := rejected_status.result
   if !invalid_input(rejected_status) || mem.arena_mark(arena) != mark { #panic("input overlap") }
-  alignment := #alignof([]const u8)
+  alignment := #alignof(str)
   slot_start := (mark + alignment - 1) & ~(alignment - 1)
-  slots := #slice(#cast(*[]const u8, &arena.data[slot_start]), 1)
+  slots := #slice(#cast(*str, &arena.data[slot_start]), 1)
   slots[0] = command
   descriptors_status := run_capture(arena, command, slots, process.Options{}, process.CaptureOptions{})
   descriptors := descriptors_status.result
@@ -137,7 +137,7 @@ fn main() {
 use "heap/mem"
 fn main() { storage: [16384]u8
 arena := mem.arena_from_buffer(storage[..])
-argv: [4][]const u8 = [PYTHON, SCRIPT, "exhaust", PID]
+argv: [4]str = [PYTHON, SCRIPT, "exhaust", PID]
 _ = process.capture(arena, PYTHON, argv[..], process.Options{}, process.CaptureOptions{}) catch { return }
 }'''.replace('PYTHON', json.dumps(sys.executable)).replace('SCRIPT', json.dumps(str(child))).replace('PID', json.dumps(str(pidfile))))
         panic_program = root / ('panic-' + mode)

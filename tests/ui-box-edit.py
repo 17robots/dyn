@@ -38,7 +38,7 @@ fn main() {
     mem.arena_release(persistent) }
   state := box.push_state(persistent, measure, nil, 16.0)
   app := App{}
-  initial := "héllo world"
+  initial: []const u8 = "héllo world"
   _ = slice.copy(app.storage[..initial.len], initial)
   app.edit.length = initial.len
   frame(state, arena, &app, box.Input{})

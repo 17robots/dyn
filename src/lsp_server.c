@@ -19,7 +19,7 @@ static bool lsp_is_keyword(const char *word, size_t length) {
       "catch",   "extern", "packed",  "nocopy",  "distinct", "true",
       "false",   "nil",    "and",     "or",      "not",      "as",
       "comptime","inline", "align",   "asm",     "volatile", "any",
-      "void",    "bool",   "str",     "rawptr",  "i8",       "i16",
+      "void",    "bool",   "str",     "cstr",    "rawptr",  "i8",       "i16",
       "i32",     "i64",    "i128",    "isize",   "u8",       "u16",
       "u32",     "u64",    "u128",    "usize",   "f16",      "f32",
       "f64",     NULL};

@@ -34,7 +34,7 @@ fn weighted(values: []const i32) usize {
   return sum
 }
 
-fn kind(word: []const u8) i32 {
+fn kind(word: str) i32 {
   case word {
     "go", "run" => { return 1 }
     "" => { return 2 }
@@ -43,7 +43,7 @@ fn kind(word: []const u8) i32 {
   }
 }
 
-fn next(calls: *i32) []const u8 {
+fn next(calls: *i32) str {
   calls.* += 1
   return "edit"
 }
@@ -58,7 +58,7 @@ fn pick(calls: *i32) Op {
   return Op.Add
 }
 
-fn where_now(arena: *mem.Arena, calls: *i32) []u8 {
+fn where_now(arena: *mem.Arena, calls: *i32) str {
   return strings.format(arena, "at {} after {}", spot(calls), calls.*)
 }
 

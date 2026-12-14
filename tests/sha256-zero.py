@@ -14,7 +14,7 @@ for length in (0, 1, 3, 55, 56, 63, 64, 65, 1000):
     text = ''.join('\\x%02x' % byte for byte in data)
     golden = ','.join(map(str, hashlib.sha256(data).digest()))
     source.append(f'''fn case_{length}() {{
-  input := "{text}"
+  input: []const u8 = "{text}"
   expected:[32]u8=[{golden}]
   zero:sha.State
   explicit:=sha.make()

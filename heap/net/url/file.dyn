@@ -18,7 +18,7 @@ fn slash(byte: u8, style: PathStyle) bool {
 }
 // Appends source to destination at *at, percent-encoding every byte but
 // unreserved ones; separators become '/'.
-fn escape(destination: []u8, at: *usize, source: []const u8, style: PathStyle) {
+fn escape(destination: []u8, at: *usize, source: str, style: PathStyle) {
   for byte in source {
     if slash(byte, style) {
       destination[at.*] = '/'
@@ -43,7 +43,7 @@ fn escape(destination: []u8, at: *usize, source: []const u8, style: PathStyle) {
 // Failure: Invalid at the offset of a NUL byte, or at 0 for a path that is
 // not absolute in style (a relative path, "C:a", or a Windows "\a" with no
 // drive); nothing is pushed.
-pub fn file_uri_from_path(arena: *mem.Arena, path: []const u8, style: PathStyle) []u8!parse.ParseErr {
+pub fn file_uri_from_path(arena: *mem.Arena, path: str, style: PathStyle) str!parse.ParseErr {
   for byte, index in path {
     if byte == 0 { fail .Invalid(index) }
   }
@@ -100,15 +100,15 @@ pub fn file_uri_from_path(arena: *mem.Arena, path: []const u8, style: PathStyle)
   }
   escape(space, &at, rest, style)
   mem.arena_rewind(arena, mark + at)
-  return space[..at]
+  return #cast(str, space[..at])
 }
 
 // Decodes the %XX escapes of source into destination at *used, which has
 // room for them; offset is where source starts in the URI, for failures. An
 // escaped NUL (%00) fails: a path cannot hold one. Escapes before it are
 // checked first, so the failure is at the first bad byte.
-fn unescape(destination: []u8, used: *usize, source: []const u8, offset: usize) !parse.ParseErr {
-  nul := bytes.find(source, "%00") catch source.len
+fn unescape(destination: []u8, used: *usize, source: str, offset: usize) !parse.ParseErr {
+  nul := bytes.find(#cast([]const u8, source), "%00") catch source.len
   decoded := percent_decode_to(destination[used.*..], source[..nul], false) catch err { fail parse.shifted(err, offset) }
   used.* += decoded.len
   if nul < source.len { fail .Invalid(offset + nul) }
@@ -124,7 +124,7 @@ fn unescape(destination: []u8, used: *usize, source: []const u8, offset: usize) 
 // does not start with '/'; Unsupported for a host other than localhost
 // under Posix, or a path with no drive and no host under Windows. Nothing is
 // pushed on failure.
-pub fn path_from_file_uri(arena: *mem.Arena, uri: []const u8, style: PathStyle) []u8!parse.ParseErr {
+pub fn path_from_file_uri(arena: *mem.Arena, uri: str, style: PathStyle) str!parse.ParseErr {
   if uri.len < 5 || bytes.ascii_lower(uri[0]) != 'f' || bytes.ascii_lower(uri[1]) != 'i' || bytes.ascii_lower(uri[2]) != 'l' || bytes.ascii_lower(uri[3]) != 'e' || uri[4] != ':' {
     fail .Invalid(0)
   }
@@ -189,5 +189,5 @@ pub fn path_from_file_uri(arena: *mem.Arena, uri: []const u8, style: PathStyle) 
     }
   }
   mem.arena_rewind(arena, mark + used)
-  return space[..used]
+  return #cast(str, space[..used])
 }

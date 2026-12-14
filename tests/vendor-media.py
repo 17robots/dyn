@@ -104,7 +104,7 @@ fn main() {
     #panic("match allocation")
   }
   defer regex.match_data_destroy_owned(data)
-  subject := "name=ada"
+  subject: []const u8 = "name=ada"
   if !(regex.match(compiled, data, subject, 0) catch false) {
     #panic("match")
   }
@@ -208,7 +208,7 @@ fn main() {
     console.println("usage: archive-example ARCHIVE")
     return
   }
-  loaded := fs.read_all(storage, args[1], 8 * 1024 * 1024) catch { #panic("cannot read a fixture") }
+  loaded := fs.read_all(storage, #cast(str, args[1]), 8 * 1024 * 1024) catch { #panic("cannot read a fixture") }
   reader := archive.open_memory_owned(loaded) catch { #panic("unexpected failure") }
   defer {
     archive.destroy_owned(&reader)
@@ -245,9 +245,8 @@ fn main() {
   }
   curl.init() catch { #panic("unexpected failure") }
   defer curl.cleanup()
-  url: [4096]u8
   response: [16384]u8
-  result := curl.get_into(args[1], url[..], response[..], 5000) catch { #panic("unexpected failure") }
+  result := curl.get_into(args[1], response[..], 5000) catch { #panic("unexpected failure") }
   console.println("HTTP {}", result.http_status)
   console.print("{}", response[..result.written])
 }
@@ -273,10 +272,9 @@ fn main() {
     console.println("usage: sdl3-image-example IMAGE")
     return
   }
-  path: [4096]u8
-  surface := image.load_owned(args[1], path[..]) catch { #panic("unexpected failure") }
+  surface := image.load_owned(args[1]) catch { #panic("unexpected failure") }
   defer sdl3.surface_destroy_owned(surface)
-  bytes := fs.read_all(storage, args[1], 8 * 1024 * 1024) catch { #panic("cannot read a fixture") }
+  bytes := fs.read_all(storage, #cast(str, args[1]), 8 * 1024 * 1024) catch { #panic("cannot read a fixture") }
   decoded := image.decode_owned(bytes) catch { #panic("unexpected failure") }
   defer sdl3.surface_destroy_owned(decoded)
   if decodes("not an image") {
@@ -290,8 +288,8 @@ use ttf "vendor/sdl3/ttf"
 use "heap/mem"
 use "std/os/linux"
 use "std/console"
-fn opens(file: []const u8, buffer: []u8, points: f32) bool {
-  font := ttf.open_owned(file, buffer, points) catch { return false }
+fn opens(file: []const u8, points: f32) bool {
+  font := ttf.open_owned(file, points) catch { return false }
   ttf.destroy_owned(font)
   return true
 }
@@ -305,8 +303,7 @@ fn main() {
   }
   ttf.init() catch { #panic("unexpected failure") }
   defer ttf.quit()
-  path: [4096]u8
-  font := ttf.open_owned(args[1], path[..], 20.0) catch { #panic("unexpected failure") }
+  font := ttf.open_owned(args[1], 20.0) catch { #panic("unexpected failure") }
   defer ttf.destroy_owned(font)
   empty := ttf.measure(font, "") catch { #panic("empty text") }
   if empty.width != 0 {
@@ -318,7 +315,7 @@ fn main() {
   }
   surface := ttf.render_owned(font, "Hello Dyn", sdl3.Color{ red: 255, green: 255, blue: 255, alpha: 255 }) catch { #panic("unexpected failure") }
   defer sdl3.surface_destroy_owned(surface)
-  if opens(args[1], path[..], 0.0) {
+  if opens(args[1], 0.0) {
     #panic("font size validation")
   }
   console.println("SDL_ttf: measured and rendered text")
@@ -465,8 +462,7 @@ fn main() {
   sdl3.init_video() catch { #panic("unexpected failure") }
   defer sdl3.quit()
   sdl3.gl_request_core(3, 3) catch { #panic("unexpected failure") }
-  title: [64]u8
-  window := sdl3.window_create("Dyn OpenGL triangle", title[..], 640, 480, sdl3.WindowOpenGL | sdl3.WindowResizable) catch { #panic("unexpected failure") }
+  window := sdl3.window_create("Dyn OpenGL triangle", 640, 480, sdl3.WindowOpenGL | sdl3.WindowResizable) catch { #panic("unexpected failure") }
   defer sdl3.window_destroy_owned(window)
   context := sdl3.gl_create_owned(window) catch { #panic("unexpected failure") }
   defer sdl3.gl_destroy_owned(context)
@@ -583,12 +579,12 @@ use "heap/mem"
 use "std/os/linux"
 use "core/bytes"
 // Whether a transfer fails; capacity says it failed with Capacity.
-fn get_fails(url: []const u8, url_buffer: []u8, destination: []u8, timeout_ms: i32) bool {
-  _ = curl.get_into(url, url_buffer, destination, timeout_ms) catch { return true }
+fn get_fails(url: []const u8, destination: []u8, timeout_ms: i32) bool {
+  _ = curl.get_into(url, destination, timeout_ms) catch { return true }
   return false
 }
-fn get_capacity(url: []const u8, url_buffer: []u8, destination: []u8, timeout_ms: i32) bool {
-  _ = curl.get_into(url, url_buffer, destination, timeout_ms) catch err {
+fn get_capacity(url: []const u8, destination: []u8, timeout_ms: i32) bool {
+  _ = curl.get_into(url, destination, timeout_ms) catch err {
     case err {
       .Capacity => { return true }
       _ => { return false }
@@ -603,18 +599,19 @@ fn main() {
   if args.len != 3 { #panic("URL required") }
   curl.init() catch { #panic("unexpected failure") }
   defer curl.cleanup()
-  url: [4096]u8
   output: [256]u8
-  result := curl.get_into(args[1], url[..], output[..], 5000) catch { #panic("unexpected failure") }
+  result := curl.get_into(args[1], output[..], 5000) catch { #panic("unexpected failure") }
   if result.http_status != 200 || !bytes.equal(output[..result.written], "vendor transfer\n") { #panic("transfer") }
-  missing := curl.get_into(args[2], url[..], output[..], 5000) catch { #panic("unexpected failure") }
+  missing := curl.get_into(args[2], output[..], 5000) catch { #panic("unexpected failure") }
   if missing.http_status != 404 { #panic("HTTP status is not transport error") }
   small: [1]u8
-  if !get_capacity(args[1], url[..], small[..], 5000) { #panic("bounded output") }
-  if !get_fails(args[1], small[..], output[..], 5000) { #panic("URL capacity") }
-  if !get_fails("http://invalid\x00suffix", url[..], output[..], 5000) { #panic("URL NUL") }
-  if !get_fails(args[1], url[..], output[..], 0) { #panic("timeout validation") }
-  if !get_fails("file:///etc/passwd", url[..], output[..], 5000) { #panic("protocol restriction") }
+  if !get_capacity(args[1], small[..], 5000) { #panic("bounded output") }
+  long_url: [8200]u8
+  for *b in long_url { b.* = 'a' }
+  if !get_fails(long_url[..], output[..], 5000) { #panic("URL capacity") }
+  if !get_fails("http://invalid\x00suffix", output[..], 5000) { #panic("URL NUL") }
+  if !get_fails(args[1], output[..], 0) { #panic("timeout validation") }
+  if !get_fails("file:///etc/passwd", output[..], 5000) { #panic("protocol restriction") }
 }
 ''',
     'provider-abi': r'''use ts "vendor/tree_sitter"
@@ -634,20 +631,19 @@ fn main() {
   arena := mem.arena_from_buffer(backing[..])
   args := linux.process_arguments(arena)
   if args.len != 3 { #panic("image and font paths required") }
-  buffer: [4096]u8
-  surface := image.load_owned(args[1], buffer[..]) catch { #panic("unexpected failure") }
+  surface := image.load_owned(args[1]) catch { #panic("unexpected failure") }
   defer sdl3.surface_destroy_owned(surface)
   if surface_valid(surface) == 0 { #panic("image dimensions") }
   ttf.init() catch { #panic("unexpected failure") }
   defer ttf.quit()
-  font := ttf.open_owned(args[2], buffer[..], 18.0) catch { #panic("unexpected failure") }
+  font := ttf.open_owned(args[2], 18.0) catch { #panic("unexpected failure") }
   defer ttf.destroy_owned(font)
   rendered := ttf.render_owned(font, "Dyn", sdl3.Color{ red: 255, green: 127, blue: 64, alpha: 255 }) catch { #panic("unexpected failure") }
   defer sdl3.surface_destroy_owned(rendered)
   if surface_valid(rendered) == 0 { #panic("text dimensions") }
   sdl3.init_video() catch { #panic("unexpected failure") }
   defer sdl3.quit()
-  window := sdl3.window_create("provider test", buffer[..], 64, 64, sdl3.WindowHidden) catch { #panic("unexpected failure") }
+  window := sdl3.window_create("provider test", 64, 64, sdl3.WindowHidden) catch { #panic("unexpected failure") }
   defer sdl3.window_destroy_owned(window)
   renderer := sdl3.renderer_create_default_owned(window) catch { #panic("unexpected failure") }
   defer sdl3.renderer_destroy_owned(renderer)

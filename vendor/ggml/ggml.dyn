@@ -144,11 +144,11 @@ pub fn compute(context: Context, graph: Graph, threads: u32) !io.IoErr {
   if status != 0 { fail .Library(#cast(isize, status)) }
 }
 
-// Reads a GGUF file and its tensors' data into a new context. path_buffer
-// receives a NUL-terminated copy of path. A file ggml cannot read fails
-// with NotFound.
-pub fn load(path: []const u8, path_buffer: []u8) Model!io.IoErr {
-  name := try c.string_into(path_buffer, path)
+// Reads a GGUF file and its tensors' data into a new context. A file ggml
+// cannot read fails with NotFound.
+pub fn load(path: []const u8) Model!io.IoErr {
+  path_buffer: [4096]u8
+  name := try c.string_into(path_buffer[..], path)
   weights: rawptr = nil
   gguf := native_gguf_open(name, GgufParams{ no_alloc: false, context: &weights })
   if gguf == nil { fail .NotFound }
@@ -163,10 +163,10 @@ pub fn close(model: *Model) {
   model.* = Model{}
 }
 
-// The model's tensor called name. name_buffer receives the NUL-terminated
-// copy.
-pub fn weight(model: *const Model, name: []const u8, name_buffer: []u8) Tensor!io.IoErr {
-  encoded := try c.string_into(name_buffer, name)
+// The model's tensor called name.
+pub fn weight(model: *const Model, name: []const u8) Tensor!io.IoErr {
+  name_buffer: [512]u8
+  encoded := try c.string_into(name_buffer[..], name)
   handle := native_get_tensor(model.weights.handle, encoded)
   if handle == nil { fail .NotFound }
   return Tensor{ handle: handle }
@@ -177,8 +177,9 @@ pub fn tensor_count(model: *const Model) usize {
   return #cast(usize, native_gguf_tensors(model.gguf))
 }
 
-fn key(model: *const Model, name: []const u8, name_buffer: []u8, kind: i32) i64!io.IoErr {
-  encoded := try c.string_into(name_buffer, name)
+fn key(model: *const Model, name: []const u8, kind: i32) i64!io.IoErr {
+  name_buffer: [512]u8
+  encoded := try c.string_into(name_buffer[..], name)
   found := native_gguf_find(model.gguf, encoded)
   if found < 0 { fail .NotFound }
   if native_gguf_type(model.gguf, found) != kind { fail .InvalidInput }
@@ -186,12 +187,12 @@ fn key(model: *const Model, name: []const u8, name_buffer: []u8, kind: i32) i64!
 }
 
 // A u32 metadata value.
-pub fn metadata_u32(model: *const Model, name: []const u8, name_buffer: []u8) u32!io.IoErr {
-  return native_gguf_u32(model.gguf, try key(model, name, name_buffer, GgufU32))
+pub fn metadata_u32(model: *const Model, name: []const u8) u32!io.IoErr {
+  return native_gguf_u32(model.gguf, try key(model, name, GgufU32))
 }
 
 // A string metadata value, borrowed from the model.
-pub fn metadata_text(model: *const Model, name: []const u8, name_buffer: []u8) []const u8!io.IoErr {
-  value := native_gguf_text(model.gguf, try key(model, name, name_buffer, GgufString))
+pub fn metadata_text(model: *const Model, name: []const u8) []const u8!io.IoErr {
+  value := native_gguf_text(model.gguf, try key(model, name, GgufString))
   return try c.bytes_from_string(value, 65536)
 }

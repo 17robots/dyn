@@ -43,7 +43,7 @@ fn exchange(listener: *net.Listener, connection: *net.Connection) {
 fn main() {
   check(socket.unix("").length == 0 && socket.unix("bad\x00path").length == 0)
   oversized: [108]u8
-  check(socket.unix(oversized[..]).length == 0)
+  check(socket.unix(#cast(str, oversized[..])).length == 0)
   empty := socket.unix("")
   check(listen_rejected(&empty))
   empty.length = 111

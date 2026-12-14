@@ -36,7 +36,7 @@ CASES = (
     # fix that adds it; a struct with two fitting fields gets the plain error.
     ('use "std/fs"\n\nfn main() {\n  entry: fs.DirectoryEntry\n'
      '  fs.remove(entry) catch {}\n}\n',
-     "function argument type mismatch (expected []const u8, found DirectoryEntry): did you mean entry.name?\n"
+     "function argument type mismatch (expected str, found DirectoryEntry): did you mean entry.name?\n"
      " 5 |   fs.remove(entry) catch {}\n   |             ^~~~~\n fix: insert '.name' at 5:18"),
     ('struct Pair { a: []const u8, b: []const u8 }\nfn take(text: []const u8) {\n  _ = text\n}\n\nfn main() {\n'
      '  pair: Pair\n  take(pair)\n}\n',

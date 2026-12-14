@@ -21,7 +21,7 @@ const Columns := 4
 struct Largest {
   amount: Cents,
   storage: [128]u8,     // its own copy of the description
-  description: str,
+  description: []const u8,
   line: u32,
 }
 
@@ -38,15 +38,15 @@ fn main() i32 {
     return 1
   }
 
-  categories := map.make_in<str, Total>(arena)
-  months := map.make_in<str, Total>(arena)
+  categories := map.make_in<[]const u8, Total>(arena)
+  months := map.make_in<[]const u8, Total>(arena)
   largest: Largest
   skipped: u32 = 0
 
   // One buffer per column: csv.next copies each field, unquoted, into the
   // buffer it is given, and a record's fields must all stay readable.
   storage: [Columns][128]u8
-  fields: [Columns]str
+  fields: [Columns][]const u8
   scan := csv.scanner(file)
   line: u32 = 0
   ended := false

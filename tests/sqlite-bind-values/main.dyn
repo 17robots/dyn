@@ -14,9 +14,8 @@ fn column(statement: *sqlite.Statement, index: usize) sqlite.Column {
 }
 
 fn main() {
-  scratch: [512]u8
-  database := sqlite.open(":memory:", scratch[..]) catch { #panic("unexpected failure") }
-  sqlite.execute(database, "CREATE TABLE t(a INTEGER, b TEXT, c BLOB, d REAL, e)", scratch[..]) catch { #panic("unexpected failure") }
+  database := sqlite.open(":memory:") catch { #panic("unexpected failure") }
+  sqlite.execute(database, "CREATE TABLE t(a INTEGER, b TEXT, c BLOB, d REAL, e)") catch { #panic("unexpected failure") }
   prepared := sqlite.prepare(database, "INSERT INTO t VALUES(?1, ?2, ?3, ?4, ?5)") catch { #panic("prepare") }
   statement := prepared.statement
   id: usize = 42

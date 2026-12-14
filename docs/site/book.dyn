@@ -15,7 +15,7 @@ enum Block {
   List,
 }
 
-fn find_book_bold_end(source: []const u8, from: usize) usize {
+fn find_book_bold_end(source: str, from: usize) usize {
   i := from
   for i + 1 < source.len {
     if source[i] == '`' {
@@ -32,7 +32,7 @@ fn find_book_bold_end(source: []const u8, from: usize) usize {
   return source.len
 }
 
-fn find_book_link_end(source: []const u8, from: usize) usize {
+fn find_book_link_end(source: str, from: usize) usize {
   depth: usize = 0
   i := from
   for i < source.len {
@@ -55,7 +55,7 @@ fn find_book_link_end(source: []const u8, from: usize) usize {
   return source.len
 }
 
-fn book_inline(r: *Render, o: *Out, source: []const u8, plain: bool) {
+fn book_inline(r: *Render, o: *Out, source: str, plain: bool) {
   start: usize = 0
   i: usize = 0
   for i < source.len {
@@ -96,11 +96,11 @@ fn book_inline(r: *Render, o: *Out, source: []const u8, plain: bool) {
     } else if source[i] == '[' {
       label_end := find_book_link_end(source, i + 1)
       if label_end + 1 < source.len && source[label_end + 1] == '(' {
-        href_end := bytes.find_byte(source[label_end + 2..], ')') catch source.len
+        href_end := strings.find_byte(source[label_end + 2..], ')') catch source.len
         if href_end < source.len {
           piece(o, plain, source[start..i])
           label := source[i + 1..label_end]
-          href := bytes.trim(source[label_end + 2..label_end + 2 + href_end])
+          href := strings.trim(source[label_end + 2..label_end + 2 + href_end])
           if plain {
             book_inline(r, o, label, true)
           } else {
@@ -123,7 +123,7 @@ fn book_inline(r: *Render, o: *Out, source: []const u8, plain: bool) {
   piece(o, plain, source[start..])
 }
 
-fn book_plain(r: *Render, source: []const u8) []const u8 {
+fn book_plain(r: *Render, source: str) str {
   o := out(r.scratch)
   book_inline(r, &o, source, true)
   return written(&o)
@@ -138,8 +138,8 @@ fn close_block(o: *Out, block: Block) {
 }
 
 // "Chapter 01: Getting started" is chapter 1, "Getting started".
-fn chapter_number(title: []const u8) usize {
-  if !bytes.starts_with(title, "Chapter ") { return 0 }
+fn chapter_number(title: str) usize {
+  if !strings.starts_with(title, "Chapter ") { return 0 }
   value: usize = 0
   i := "Chapter ".len
   for i < title.len && bytes.ascii_is_digit(title[i]) {
@@ -149,28 +149,28 @@ fn chapter_number(title: []const u8) usize {
   return value
 }
 
-fn chapter_name(title: []const u8) []const u8 {
-  colon := bytes.find(title, ": ") catch { return title }
+fn chapter_name(title: str) str {
+  colon := strings.find(title, ": ") catch { return title }
   return title[colon + 2..]
 }
 
-fn render_book_callout(r: *Render, o: *Out, joined: []const u8) {
-  kind: []const u8 = ""
-  label: []const u8 = ""
+fn render_book_callout(r: *Render, o: *Out, joined: str) {
+  kind: str = ""
+  label: str = ""
   body := joined
-  if bytes.starts_with(joined, "Note: ") {
+  if strings.starts_with(joined, "Note: ") {
     kind = "note"
     label = "Note"
     body = joined["Note: ".len..]
-  } else if bytes.starts_with(joined, "Tip: ") {
+  } else if strings.starts_with(joined, "Tip: ") {
     kind = "tip"
     label = "Tip"
     body = joined["Tip: ".len..]
-  } else if bytes.starts_with(joined, "Pitfall: ") {
+  } else if strings.starts_with(joined, "Pitfall: ") {
     kind = "pitfall"
     label = "Common pitfall"
     body = joined["Pitfall: ".len..]
-  } else if bytes.starts_with(joined, "Warning: ") {
+  } else if strings.starts_with(joined, "Warning: ") {
     kind = "warn"
     label = "Warning"
     body = joined["Warning: ".len..]
@@ -190,7 +190,7 @@ fn render_book_callout(r: *Render, o: *Out, joined: []const u8) {
   }
 }
 
-fn render_book_table(r: *Render, o: *Out, lines: []const []const u8, start: usize) usize {
+fn render_book_table(r: *Render, o: *Out, lines: []const str, start: usize) usize {
   header := table_cells(r, lines[start])
   aligns_raw := table_cells(r, lines[start + 1])
   raw(o, "<div class=\"table\"><table>\n<thead><tr>")
@@ -203,7 +203,7 @@ fn render_book_table(r: *Render, o: *Out, lines: []const []const u8, start: usiz
   }
   raw(o, "</tr></thead>\n<tbody>\n")
   i := start + 2
-  for i < lines.len && bytes.starts_with(bytes.trim_left(lines[i]), "|") {
+  for i < lines.len && strings.starts_with(strings.trim_left(lines[i]), "|") {
     cells := table_cells(r, lines[i])
     raw(o, "<tr>")
     for col in 0..header.len {
@@ -220,9 +220,9 @@ fn render_book_table(r: *Render, o: *Out, lines: []const []const u8, start: usiz
   return i
 }
 
-fn book_chapter(r: *Render, o: *Out, source: []const u8) {
+fn book_chapter(r: *Render, o: *Out, source: str) {
   lines := split_lines(r, source)
-  title := bytes.trim(lines[0])
+  title := strings.trim(lines[0])
   number := chapter_number(title)
   if number != 0 {
     raw(o, "<p class=\"eyebrow\">Chapter ")
@@ -231,26 +231,26 @@ fn book_chapter(r: *Render, o: *Out, source: []const u8) {
   }
   heading(r, o, 1, chapter_name(title), true)
   block := Block.Nothing
-  paragraph := array.make_in<[]const u8>(r.scratch)
+  paragraph := array.make_in<str>(r.scratch)
   i: usize = 1
   for i < lines.len {
     raw_line := lines[i]
-    line := bytes.trim(raw_line)
-    is_special := line.len == 0 || bytes.starts_with(line, "```") || bytes.starts_with(line, "# ") ||
-      bytes.starts_with(line, "## ") || bytes.starts_with(line, "- ") || bytes.starts_with(line, "> ") ||
+    line := strings.trim(raw_line)
+    is_special := line.len == 0 || strings.starts_with(line, "```") || strings.starts_with(line, "# ") ||
+      strings.starts_with(line, "## ") || strings.starts_with(line, "- ") || strings.starts_with(line, "> ") ||
       starts_table(lines, i)
     if block == .Paragraph && is_special {
       paragraph_words(r, book_plain(r, strings.join(r.scratch, paragraph.items, " ")))
       array.clear(&paragraph)
     }
-    if bytes.starts_with(line, "```") {
+    if strings.starts_with(line, "```") {
       close_block(o, block)
       block = .Nothing
-      info := bytes.trim(line[3..])
-      language := info[..(bytes.find_byte(info, ' ') catch info.len)]
-      body := array.make_in<[]const u8>(r.scratch)
+      info := strings.trim(line[3..])
+      language := info[..(strings.find_byte(info, ' ') catch info.len)]
+      body := array.make_in<str>(r.scratch)
       i += 1
-      for i < lines.len && !bytes.starts_with(bytes.trim(lines[i]), "```") {
+      for i < lines.len && !strings.starts_with(strings.trim(lines[i]), "```") {
         array.push(&body, lines[i])
         i += 1
       }
@@ -260,12 +260,12 @@ fn book_chapter(r: *Render, o: *Out, source: []const u8) {
       block = .Nothing
       i = render_book_table(r, o, lines, i)
       continue
-    } else if bytes.starts_with(line, "> ") {
+    } else if strings.starts_with(line, "> ") {
       close_block(o, block)
       block = .Nothing
-      quote_lines := array.make_in<[]const u8>(r.scratch)
-      for i < lines.len && bytes.starts_with(bytes.trim(lines[i]), "> ") {
-        q := bytes.trim(lines[i])
+      quote_lines := array.make_in<str>(r.scratch)
+      for i < lines.len && strings.starts_with(strings.trim(lines[i]), "> ") {
+        q := strings.trim(lines[i])
         array.push(&quote_lines, q[2..])
         i += 1
       }
@@ -274,15 +274,15 @@ fn book_chapter(r: *Render, o: *Out, source: []const u8) {
     } else if line.len == 0 {
       close_block(o, block)
       block = .Nothing
-    } else if bytes.starts_with(line, "## ") {
+    } else if strings.starts_with(line, "## ") {
       close_block(o, block)
       block = .Nothing
       heading(r, o, 3, line[3..], true)
-    } else if bytes.starts_with(line, "# ") {
+    } else if strings.starts_with(line, "# ") {
       close_block(o, block)
       block = .Nothing
       heading(r, o, 2, line[2..], true)
-    } else if bytes.starts_with(line, "- ") {
+    } else if strings.starts_with(line, "- ") {
       if block != .List {
         close_block(o, block)
         raw(o, "<ul>\n")

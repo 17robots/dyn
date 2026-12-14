@@ -133,11 +133,11 @@ fn main() {
   _ = bio_free(bio)
   check(cert != nil)
   subject := tls.certificate_subject(arena, cert) catch { #panic("certificate subject") }
-  check(subject.len > 1023 && slice.equal(subject, ORACLE))
+  check(subject.len > 1023 && subject == ORACLE)
   check(mem.arena_mark(arena) == mark + subject.len)
   tls.certificate_release(&cert)
   tls.certificate_release(&cert)
-  check(cert == nil && slice.equal(subject, ORACLE))
+  check(cert == nil && subject == ORACLE)
   for byte in prefix { check(byte == 165) }
   for byte in arena.data[mem.arena_mark(arena)..] { check(byte == 165) }
 }

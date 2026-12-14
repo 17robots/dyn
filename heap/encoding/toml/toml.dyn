@@ -206,7 +206,7 @@ fn quoted(parser: *Parser, key: bool) []const u8 {
           parser.failed = true
           return output.storage[..output.length]
         }
-        strings.push(&output, encoded[..width])
+        strings.push_bytes(&output, encoded[..width])
         continue
       } else if c != 34 && c != 92 {
         parser.failed = true
@@ -677,7 +677,7 @@ fn emit(output: *strings.Builder, current: *const Value, depth: usize) bool {
     }
   } else {
     if current.kind == .Missing || scalar_kind(current.text) != current.kind { return false }
-    strings.push(output, current.text)
+    strings.push_bytes(output, current.text)
   }
   return true
 }

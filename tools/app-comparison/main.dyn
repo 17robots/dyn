@@ -16,11 +16,11 @@ use "core/sync/atomic"
 use "std/net/socket"
 
 const Maximum: u64 = 9007199254740991
-const Services: [16][]const u8 = ["svc00", "svc01", "svc02", "svc03", "svc04", "svc05", "svc06", "svc07", "svc08", "svc09", "svc10", "svc11", "svc12", "svc13", "svc14", "svc15"]
+const Services: [16]str = ["svc00", "svc01", "svc02", "svc03", "svc04", "svc05", "svc06", "svc07", "svc08", "svc09", "svc10", "svc11", "svc12", "svc13", "svc14", "svc15"]
 struct Summary { totals: [4]u64, services: [16][4]u64 }
 struct Search { files: u64, bytes: u64, lines: u64, matching_lines: u64, matching_files: u64 }
 struct Number { value: u64, ok: bool }
-fn numeric(root: *const json.Value, key: []const u8) Number {
+fn numeric(root: *const json.Value, key: str) Number {
   node := json.object_get(root, key)
   if node.kind != .Number { return Number{} }
   // Integer fields normally use the integer reader. Fraction/exponent spellings
@@ -41,7 +41,7 @@ fn add_record(summary: *Summary, root: *const json.Value) bool {
   if service.kind != .String { return false }
   index: usize = 16
   for i in 0..16 {
-    if bytes.equal(service.text, Services[i]) {
+    if service.text == Services[i] {
       index = i
       break
     }
@@ -63,10 +63,10 @@ fn add_record(summary: *Summary, root: *const json.Value) bool {
   }
   return true
 }
-fn member(arena: *mem.Arena, root: *json.Value, key: []const u8, value: u64) {
+fn member(arena: *mem.Arena, root: *json.Value, key: str, value: u64) {
   json.add_member(root, key, json.push_number(arena, strings.format_u64(arena, value)))
 }
-fn encoded_summary(arena: *mem.Arena, summary: *const Summary) []u8 {
+fn encoded_summary(arena: *mem.Arena, summary: *const Summary) str {
   root := json.push_object(arena)
   member(arena, root, "records", summary.totals[0])
   member(arena, root, "bytes", summary.totals[1])
@@ -83,11 +83,11 @@ fn encoded_summary(arena: *mem.Arena, summary: *const Summary) []u8 {
   json.add_member(root, "services", groups)
   return json.encode(arena, root)
 }
-fn print_json(value: []const u8) {
-  io.write(console.stdout(), value) catch { #panic("write output") }
-  io.write(console.stdout(), "\n") catch { #panic("write output") }
+fn print_json(value: str) {
+  io.write_str(console.stdout(), value) catch { #panic("write output") }
+  io.write_str(console.stdout(), "\n") catch { #panic("write output") }
 }
-fn report(file: []const u8) {
+fn report(file: str) {
   input := mem.arena_alloc(mem.GiB)
   defer mem.arena_release(input)
   read := fs.read_all(input, file, 1024 * mem.MiB) catch { #panic("read input") }
@@ -99,7 +99,7 @@ fn report(file: []const u8) {
     rest := read[at..]
     length := bytes.find_byte(rest, '\n') catch rest.len
     if length != 0 {
-      record := json.parse(scratch, rest[..length]) catch { #panic("invalid record") }
+      record := json.parse_bytes(scratch, rest[..length]) catch { #panic("invalid record") }
       if !add_record(&summary, record) {
         #panic("invalid record")
       }
@@ -112,7 +112,7 @@ fn report(file: []const u8) {
   }
   print_json(encoded_summary(scratch, &summary))
 }
-fn search_walk(directory: []const u8, result: *Search) !io.IoErr {
+fn search_walk(directory: str, result: *Search) !io.IoErr {
   buffer: [32768]u8
   state := try fs.open_directory(directory, buffer[..])
   defer fs.close_directory(&state)
@@ -130,7 +130,7 @@ fn search_walk(directory: []const u8, result: *Search) !io.IoErr {
     joined := path.join(scratch, directory, entry.name)
     if entry.kind == .Directory {
       try search_walk(joined, result)
-    } else if bytes.ends_with(entry.name, ".txt") {
+    } else if strings.ends_with(entry.name, ".txt") {
       read := try fs.read_all(scratch, joined, 1024 * mem.MiB)
       result.files += 1
       result.bytes += #cast(u64, read.len)
@@ -156,7 +156,7 @@ fn search_walk(directory: []const u8, result: *Search) !io.IoErr {
     mem.arena_reset(scratch)
   }
 }
-fn search(directory: []const u8) {
+fn search(directory: str) {
   result: Search
   // A benchmark: any failure ends it.
   search_walk(directory, &result) catch err {
@@ -175,43 +175,43 @@ fn search(directory: []const u8) {
 }
 struct App { quit: atomic.AtomicU32 }
 fn handle(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
-  if bytes.equal(request.method, "GET") && bytes.equal(request.target, "/health") {
-    try http.respond(response, "ok\n", http.ResponseOptions{ content_type: "text/plain", close_connection: true })
+  if request.method == "GET" && request.target == "/health" {
+    try http.respond_str(response, "ok\n", http.ResponseOptions{ content_type: "text/plain", close_connection: true })
     return
   }
-  if bytes.equal(request.method, "POST") && bytes.equal(request.target, "/quit") {
-    try http.respond(response, "bye\n", http.ResponseOptions{ close_connection: true })
+  if request.method == "POST" && request.target == "/quit" {
+    try http.respond_str(response, "bye\n", http.ResponseOptions{ close_connection: true })
     atomic.store_u32(&app.quit, 1, atomic.SeqCst)
     return
   }
-  if !bytes.equal(request.method, "POST") || !bytes.equal(request.target, "/summarize") {
-    try http.respond(response, "not found\n", http.ResponseOptions{ status: 404, close_connection: true })
+  if request.method != "POST" || request.target != "/summarize" {
+    try http.respond_str(response, "not found\n", http.ResponseOptions{ status: 404, close_connection: true })
     return
   }
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   if request.body.len > mem.MiB {
-    try http.respond(response, "invalid\n", http.ResponseOptions{ status: 400, close_connection: true })
+    try http.respond_str(response, "invalid\n", http.ResponseOptions{ status: 400, close_connection: true })
     return
   }
-  root := json.parse(arena, request.body) catch {
-    try http.respond(response, "invalid\n", http.ResponseOptions{ status: 400, close_connection: true })
+  root := json.parse_bytes(arena, request.body) catch {
+    try http.respond_str(response, "invalid\n", http.ResponseOptions{ status: 400, close_connection: true })
     return
   }
   if root.kind != .Array {
-    try http.respond(response, "invalid\n", http.ResponseOptions{ status: 400, close_connection: true })
+    try http.respond_str(response, "invalid\n", http.ResponseOptions{ status: 400, close_connection: true })
     return
   }
   summary: Summary
   child := root.first
   for child != nil {
     if !add_record(&summary, child) {
-      try http.respond(response, "invalid\n", http.ResponseOptions{ status: 400, close_connection: true })
+      try http.respond_str(response, "invalid\n", http.ResponseOptions{ status: 400, close_connection: true })
       return
     }
     child = child.next
   }
-  try http.respond(response, encoded_summary(arena, &summary), http.ResponseOptions{ content_type: "application/json", close_connection: true })
+  try http.respond_str(response, encoded_summary(arena, &summary), http.ResponseOptions{ content_type: "application/json", close_connection: true })
 }
 fn serve() {
   config := evented.default_config()
@@ -236,16 +236,16 @@ fn main() {
   defer mem.arena_release(arena)
   arguments := process.arguments(arena) catch { #panic("arguments") }
   args := arguments
-  if args.len == 2 && bytes.equal(args[1], "serve") {
+  if args.len == 2 && args[1] == "serve" {
     serve()
     return
   }
   if args.len != 3 {
     #panic("usage: report FILE | search DIRECTORY | serve")
   }
-  if bytes.equal(args[1], "report") {
+  if args[1] == "report" {
     report(args[2])
-  } else if bytes.equal(args[1], "search") {
+  } else if args[1] == "search" {
     search(args[2])
   } else {
     #panic("unknown mode")

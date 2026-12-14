@@ -89,7 +89,7 @@ fn sha384_digest(message: []const u8, out: []u8) {
 use "std/console"
 
 fn main() {
-  src := "  \\"hello\\"  "
+  src: []const u8 = "  \\"hello\\"  "
   at := scan.skip_space(src, 0)
   if at < src.len && src[at] == '"' {
     plain := scan.text_prefix(src[at + 1..])
@@ -143,7 +143,7 @@ use "heap/strings"
 use "std/console"
 
 struct Tab {
-  title: []const u8,
+  title: str,
 }
 
 fn main() {
@@ -164,7 +164,7 @@ use "std/console"
 fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  parts := ["core", "heap", "std"]
+  parts: [3]str = ["core", "heap", "std"]
   joined := strings.join(arena, parts[..], " / ")
   console.println("{}", joined)
 }''',
@@ -176,7 +176,7 @@ fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   doc := json.parse(arena, "{\\"lang\\":\\"Dyn\\",\\"fast\\":true}") catch { return }
-  lang := json.get<[]const u8>(doc, "lang") catch ""
+  lang := json.get<str>(doc, "lang") catch ""
   console.println("lang={}", lang)
 }''',
     'std/console': '''use "std/console"
@@ -218,7 +218,7 @@ fn main() {
 use "vendor/sqlite"
 
 fn main() {
-  schema := ["create table items(name text, qty integer)"]
+  schema: [1][]const u8 = ["create table items(name text, qty integer)"]
   db := sqlite.open_schema(":memory:", schema[..]) catch { return }
   defer sqlite.close(db)
 
@@ -285,7 +285,7 @@ use "std/db/redis"
 fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  args := ["SET", "greeting", "hello"]
+  args: [3]str = ["SET", "greeting", "hello"]
   frame := redis.encode_command(arena, args[..])
   console.println("RESP frame: {} bytes", frame.len)
 }''',

@@ -38,7 +38,7 @@ fn next_pair<T>(it: *Pairs<T>) bool {
 fn main() {
   for line in bytes.lines("3   4\\n4 3\\n\\n2   5\\n") {
     sum: i64 = 0
-    for number in parse.integers(line) { sum += number }
+    for number in parse.integers(#cast(str, line)) { sum += number }
     fields := 0
     for field in bytes.fields(line) {
       _ = field

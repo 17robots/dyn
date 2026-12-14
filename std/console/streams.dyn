@@ -6,25 +6,29 @@ use builder "heap/strings"
 // Terminal output for every target with standard streams. These ignore write
 // failures such as a closed pipe; io.print_to and io.println_to report them.
 
-pub fn print(template: []const u8, arguments: ...any) {
+pub fn print(template: str, arguments: ...any) {
   io.print_arguments(stdout(), template, arguments) catch {}
 }
 
-pub fn println(template: []const u8, arguments: ...any) {
+pub fn println(template: str, arguments: ...any) {
   io.println_arguments(stdout(), template, arguments) catch {}
 }
 
-pub fn eprint(template: []const u8, arguments: ...any) {
+pub fn eprint(template: str, arguments: ...any) {
   io.print_arguments(stderr(), template, arguments) catch {}
 }
 
-pub fn eprintln(template: []const u8, arguments: ...any) {
+pub fn eprintln(template: str, arguments: ...any) {
   io.println_arguments(stderr(), template, arguments) catch {}
 }
 
+pub fn write_str(text: str) {
+  io.write_str(stdout(), text) catch {}
+}
+
 // Reads one line from stdin into arena, stripping trailing '\n' (and '\r').
-// Returns an empty slice at EOF without error; fails with Capacity above 16 MiB.
-pub fn read_line(arena: *mem.Arena) []const u8!io.IoErr {
+// Returns an empty str at EOF without error; fails with Capacity above 16 MiB.
+pub fn read_line(arena: *mem.Arena) str!io.IoErr {
   reader := stdin()
   line := builder.Builder{ arena: arena }
   one: [1]u8
@@ -34,11 +38,11 @@ pub fn read_line(arena: *mem.Arena) []const u8!io.IoErr {
     if n == 0 { break }
     if one[0] == '\n' { break }
     if builder.bytes(&line).len >= limit { fail io.IoErr.Capacity }
-    builder.push(&line, one[..])
+    builder.push_bytes(&line, one[..])
   }
   text := builder.bytes(&line)
-  if text.len > 0 && text[text.len - 1] == '\r' { return text[..text.len - 1] }
-  return text
+  if text.len > 0 && text[text.len - 1] == '\r' { return #cast(str, text[..text.len - 1]) }
+  return #cast(str, text)
 }
 
 // Reads all bytes from stdin into arena, up to maximum bytes. Fails with
@@ -51,7 +55,7 @@ pub fn read_all(arena: *mem.Arena, maximum: usize) []const u8!io.IoErr {
     n := try io.read(reader, chunk[..])
     if n == 0 { break }
     if builder.bytes(&out).len + n > maximum { fail io.IoErr.Capacity }
-    builder.push(&out, chunk[..n])
+    builder.push_bytes(&out, chunk[..n])
   }
   return builder.bytes(&out)
 }

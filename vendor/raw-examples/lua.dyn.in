@@ -1,7 +1,6 @@
 use "heap/mem"
 use "heap/c"
 use "heap/strings"
-use "core/bytes"
 use "std/console"
 use lua "vendor/lua/raw"
 
@@ -23,9 +22,9 @@ fn main() {
   if pointer == nil { #panic("expected Lua string") }
   // Lua's pointer borrows the live stack value. Copy before popping it.
   borrowed := #slice(#cast(*const u8, pointer), count)
-  retained := strings.clone(persistent, borrowed)
+  retained := strings.clone(persistent, #cast(str, borrowed))
   lua.lua_pop(state, 1)
   // No use of borrowed/pointer beyond this point.
-  if lua.lua_gettop(state) != 0 || !bytes.equal(retained, "retained result") { #panic("lifetime contract") }
+  if lua.lua_gettop(state) != 0 || retained != "retained result" { #panic("lifetime contract") }
   console.println("{}", retained)
 }

@@ -126,7 +126,7 @@ fn main() {
     check(feed.calls == 2, "constructor reset")
   }
   for wire in ["bad\r\n\r\n", "GET / HTTP/1.1\r\nContent-Length: 999\r\n\r\n", "GET / HTTP/1.1\r\n"] {
-    feed := Feed{ wire: wire }
+    feed := Feed{ wire: #cast([]const u8, wire) }
     sink := Sink{}
     storage: [64]u8
     state := http.server(io.Reader{ data: &feed, read: read }, io.Writer{ data: &sink, write: write }, storage[..])
@@ -136,7 +136,7 @@ fn main() {
     check(feed.calls == calls, "receive terminal replay")
   }
   for wire in ["", "GET / HTTP/1.1\r\n\r\n"] {
-    feed := Feed{ wire: wire }
+    feed := Feed{ wire: #cast([]const u8, wire) }
     sink := Sink{}
     storage: [64]u8
     state := http.server(io.Reader{ data: &feed, read: read }, io.Writer{ data: &sink, write: write }, storage[..])

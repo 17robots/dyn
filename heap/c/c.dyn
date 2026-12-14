@@ -106,3 +106,34 @@ pub fn string_from_bytes(arena: *mem.Arena, source: []const u8) string!io.IoErr 
   }
   return result
 }
+
+pub fn cstr_length(value: cstr, maximum: usize) usize {
+  return string_length(#cast(*const u8, value), maximum)
+}
+
+pub fn bytes_from_cstr(value: cstr, maximum: usize) []const u8!io.IoErr {
+  return try bytes_from_string(#cast(*const u8, value), maximum)
+}
+
+pub fn cstr_to(destination: []u8, source: []const u8) cstr!io.IoErr {
+  ptr := try string_into(destination, source)
+  return #cast(cstr, ptr)
+}
+
+pub fn cstr_from_bytes(arena: *mem.Arena, source: []const u8) cstr!io.IoErr {
+  ptr := try string_from_bytes(arena, source)
+  return #cast(cstr, ptr)
+}
+
+pub fn str_from_cstr(value: cstr, maximum: usize) str!io.IoErr {
+  bytes := try bytes_from_cstr(value, maximum)
+  return #cast(str, bytes)
+}
+
+pub fn cstr_from_str(arena: *mem.Arena, source: str) cstr!io.IoErr {
+  return try cstr_from_bytes(arena, #cast([]const u8, source))
+}
+
+pub fn cstr_from_str_to(destination: []u8, source: str) cstr!io.IoErr {
+  return try cstr_to(destination, #cast([]const u8, source))
+}

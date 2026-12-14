@@ -13,7 +13,7 @@ static const char *const compiler_prelude[] = {
     "// unique_bytes: two values are equal exactly when their bytes are: integers,\n",
     "// bools, pointers, enums without payloads, and arrays and structs of them\n",
     "// with no padding.\n",
-    "enum TypeKind { Invalid, Void, Bool, Integer, Float, Pointer, Array, Slice, Struct, Enum, Function, Rawptr, Any }\n",
+    "enum TypeKind { Invalid, Void, Bool, Integer, Float, Pointer, Array, Slice, Struct, Enum, Function, Rawptr, Any, String }\n",
     "struct TypeMember { name: []const u8, type_id: u64, value: u64 }\n",
     "struct TypeInfo { id: u64, kind: TypeKind, name: []const u8, size: usize, alignment: usize, signed: bool, element_id: u64, underlying_id: u64, length: usize, fields: []const TypeMember, variants: []const TypeMember, arguments: []const TypeMember, has_pointers: bool, nocopy: bool, unique_bytes: bool }\n",
     "\n",

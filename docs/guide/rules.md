@@ -17,10 +17,11 @@ behavior (std, vendor) is not language and is documented with each module.
    `struct Vec3 { x, y, z: f32 }`.
 4. **Zero is a valid value of every type.** A declaration without a value is zero, or its
    struct's field defaults. `#init(p)` makes `*p` that same fresh value.
-5. **Types are written in full, with one shorthand.** A struct literal always names its type,
-   there are no local type aliases, and generic types are inferred only from call arguments, or
-   from the function type a generic function is used as. `Enum.Variant` names its enum; where
-   exactly one enum type is expected, `.Variant` is enough.
+5. **Types are written in full, with two shorthands.** There are no local type aliases, and
+   generic types are inferred only from call arguments, or from the function type a generic
+   function is used as. Where an expected type is known (annotation, argument, return, field,
+   assignment), `.Variant` names an enum variant and `.{ field: value }` builds a struct literal
+   (named fields only).
 6. **Generics take `<T>`.** Functions, structs and enums declare type parameters in angle
    brackets; a call infers them from its arguments or writes them, `mem.push<Node>(arena)`.
    Arguments that give one parameter different types meet at the type the others widen to.
@@ -35,8 +36,10 @@ behavior (std, vendor) is not language and is documented with each module.
    `price == 0`, `price + 1`. So do constant expressions of literals (`100 * 2`) and constants
    declared without a type (`const Ten := 10`). A value of the base type still needs `#cast`.
    With nothing to go into, an integer literal is
-   `i32`, a float literal `f64`, a character literal `u32` and a string `[]const u8`. A range of
-   two literals counts in `usize`.
+   `i32`, a float literal `f64`, a character literal `u32` and a string literal `str`. A string
+   literal adapts to `cstr` (NUL-free) or `[]const u8` where expected; `str` and `[]const u8`
+   values are distinct and convert explicitly via `#cast([]const u8, s)` and `#cast(str, bytes)`.
+   A range of two literals counts in `usize`.
 9. **Mixed number operands meet at the wider type** when one widens to the other without loss.
 10. **Arithmetic is target-typed.** Where a value goes into a wider number type of the same kind
    (integer or float), the operators compute in that type. `#cast` and `:=` give no target.
@@ -59,7 +62,9 @@ behavior (std, vendor) is not language and is documented with each module.
 
 ## Control flow
 
-17. **`if` and `for` conditions are `bool`.** There is no truthiness.
+17. **`if` and `for` conditions are `bool`.** There is no truthiness. `if cond { a } else { b }`
+    and `case x { ... }` also work as expressions; multi-statement branches yield a value with
+    `break value` or exit via `return`, `fail`, `break`, `continue` or `#panic`.
 18. **`for` has four forms:** condition, infinite, range (`a..b`, `a..=b`, `#reverse(a..b)`), and
     over an array or slice (`for value in values`, `for *value`, `for value, i`). A range steps by
     one; any other step is a condition loop. `for value in it` also walks an iterator: a struct
@@ -67,7 +72,8 @@ behavior (std, vendor) is not language and is documented with each module.
 19. **`break` and `continue` act on the innermost loop, or on the loop their label names**
     (`break outer`). `break value` is the one exception (rule 24). A `for` with no condition and
     no `break` leaves only by `return` or a panic, so no `return` needs to follow it.
-20. **`case` on an enum lists every variant or has `_`; `case` on an integer or text always has `_`.**
+20. **`case` on an enum lists every variant or has `_`; `case` on an integer or `str` always has `_`.**
+    `str` also supports `==` and `!=` by byte content; byte slices (`[]const u8`) compare with `bytes.equal`.
 21. **`defer` runs at block exit, last first,** on every exit: fall-through, `return`, `break`,
     `continue`.
 22. **`#panic` and failed run-time checks end the program.** They print a message and trace and
@@ -76,7 +82,8 @@ behavior (std, vendor) is not language and is documented with each module.
 ## Errors
 
 23. **A function that can fail returns `T!E`.** `E` is an enum or a union of enums (`A | B`);
-    `T!` and `!` fail with no value. Failure is a return value: no exceptions, no unwinding.
+    `T!` and `!` fail with no value. `fn main()` may also return `!E`, `!` or `i32!E` (printing
+    the error and exiting non-zero on failure). Failure is a return value: no exceptions, no unwinding.
 24. **Every failure is handled.** `try` passes it on, `catch fallback` replaces it with a value,
     and `catch err { ... }` handles it; a block on a call with a value must leave with
     `break value`, `return`, `fail`, `break`, `continue` or `#panic`. `break value` ends the

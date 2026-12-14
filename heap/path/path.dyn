@@ -8,7 +8,7 @@ use "core/slice"
 struct Built { value: []u8, valid: bool }
 
 // Returns the final path component (excluding trailing slashes), or "/" for root.
-pub fn basename(path: []const u8) []const u8 {
+pub fn basename(path: str) str {
   end := path.len
   for end > 1 && path[end - 1] == '/' {
     end -= 1
@@ -21,7 +21,7 @@ pub fn basename(path: []const u8) []const u8 {
   return path[start..end]
 }
 // Returns the parent directory of path, or "." if path has no directory separator.
-pub fn dirname(path: []const u8) []const u8 {
+pub fn dirname(path: str) str {
   end := path.len
   for end > 1 && path[end - 1] == '/' {
     end -= 1
@@ -36,7 +36,7 @@ pub fn dirname(path: []const u8) []const u8 {
   return path[..end]
 }
 // Returns the final dot extension of basename(path) (for example ".dyn"), or "" if none.
-pub fn extension(path: []const u8) []const u8 {
+pub fn extension(path: str) str {
   name := basename(path)
   i := name.len
   for i > 0 {
@@ -49,17 +49,17 @@ pub fn extension(path: []const u8) []const u8 {
   return ""
 }
 // The filename without its final extension (dotfiles like ".env" keep their name).
-pub fn stem(path: []const u8) []const u8 {
+pub fn stem(path: str) str {
   name := basename(path)
   ext := extension(name)
   return name[..name.len - ext.len]
 }
 // Returns true when path starts with '/'.
-pub fn is_absolute(path: []const u8) bool {
+pub fn is_absolute(path: str) bool {
   return path.len > 0 && path[0] == '/'
 }
 
-fn join_into(destination: []u8, left: []const u8, right: []const u8) Built {
+fn join_into(destination: []u8, left: str, right: str) Built {
   separator := left.len > 0 && left[left.len - 1] != '/' && right.len > 0 && right[0] != '/'
   maximum := #max(usize)
   if left.len > maximum - right.len { return Built{ value: destination[..0], valid: false } }
@@ -71,7 +71,7 @@ fn join_into(destination: []u8, left: []const u8, right: []const u8) Built {
   if needed > destination.len { return Built{ value: destination[..0], valid: false } }
   at: usize = 0
   if left.len > 0 {
-    _ = slice.copy(destination[..left.len], left)
+    _ = slice.copy(destination[..left.len], #cast([]const u8, left))
     at = left.len
   }
   if separator {
@@ -79,13 +79,13 @@ fn join_into(destination: []u8, left: []const u8, right: []const u8) Built {
     at += 1
   }
   if right.len > 0 {
-    _ = slice.copy(destination[at..at + right.len], right)
+    _ = slice.copy(destination[at..at + right.len], #cast([]const u8, right))
     at += right.len
   }
   return Built{ value: destination[..at], valid: true }
 }
 
-fn clean_into(destination: []u8, path: []const u8) Built {
+fn clean_into(destination: []u8, path: str) Built {
   if destination.len == 0 { return Built{ value: destination[..0], valid: false } }
   absolute := is_absolute(path)
   at: usize = 0
@@ -149,13 +149,13 @@ fn clean_into(destination: []u8, path: []const u8) Built {
   return Built{ value: destination[..at], valid: true }
 }
 
-fn safe_join_into(destination: []u8, root: []const u8, child: []const u8) Built {
+fn safe_join_into(destination: []u8, root: str, child: str) Built {
   if is_absolute(child) { return Built{ value: destination[..0], valid: false } }
   temporary: [4096]u8
   root_storage: [4096]u8
   combined := join_into(temporary[..], root, child)
   if !combined.valid { return Built{ value: destination[..0], valid: false } }
-  normalized := clean_into(destination, combined.value)
+  normalized := clean_into(destination, #cast(str, combined.value))
   normalized_root := clean_into(root_storage[..], root)
   if !normalized.valid || !normalized_root.valid || normalized.value.len < normalized_root.value.len {
     return Built{ value: destination[..0], valid: false }
@@ -183,13 +183,13 @@ fn safe_join_into(destination: []u8, root: []const u8, child: []const u8) Built 
 
 // start is where the last component returned begins. ended turns true when
 // next_component finds no component left; that call returns "".
-pub struct Components { text: []const u8, offset: usize, start: usize, ended: bool }
+pub struct Components { text: str, offset: usize, start: usize, ended: bool }
 // Creates a lexical path component iterator over text.
-pub fn components(text: []const u8) Components {
+pub fn components(text: str) Components {
   return Components{ text: text }
 }
 // Returns the next non-empty path component, or "" once exhausted.
-pub fn next_component(state: *Components) []const u8 {
+pub fn next_component(state: *Components) str {
   for state.offset < state.text.len && state.text[state.offset] == '/' {
     state.offset += 1
   }
@@ -207,31 +207,31 @@ pub fn next_component(state: *Components) []const u8 {
 
 // Lexical relative path, for normalized inputs up to 4096 bytes each.
 // Absolute and relative roots cannot be mixed. No filesystem access occurs.
-fn relative_into(destination: []u8, base: []const u8, target: []const u8) Built {
+fn relative_into(destination: []u8, base: str, target: str) Built {
   base_storage: [4096]u8
   target_storage: [4096]u8
   left := clean_into(base_storage[..], base)
   right := clean_into(target_storage[..], target)
-  if !left.valid || !right.valid || is_absolute(left.value) != is_absolute(right.value) {
+  if !left.valid || !right.valid || is_absolute(#cast(str, left.value)) != is_absolute(#cast(str, right.value)) {
     return Built{ value: destination[..0] }
   }
-  left_text: []const u8 = left.value
-  right_text: []const u8 = right.value
-  if bytes.equal(left_text, ".") {
+  left_text := #cast(str, left.value)
+  right_text := #cast(str, right.value)
+  if left_text == "." {
     left_text = ""
   }
-  if bytes.equal(right_text, ".") {
+  if right_text == "." {
     right_text = ""
   }
   left_parts := components(left_text)
   right_parts := components(right_text)
   parents: usize = 0
-  remainder: []const u8 = ""
+  remainder: str = ""
   for {
     left_part := next_component(&left_parts)
     right_part := next_component(&right_parts)
-    if !left_parts.ended && !right_parts.ended && bytes.equal(left_part, right_part) { continue }
-    if !left_parts.ended && bytes.equal(left_part, "..") { return Built{ value: destination[..0] } }
+    if !left_parts.ended && !right_parts.ended && left_part == right_part { continue }
+    if !left_parts.ended && left_part == ".." { return Built{ value: destination[..0] } }
     if !left_parts.ended {
       parents = 1
       for {
@@ -285,37 +285,37 @@ fn finish(arena: *mem.Arena, mark: usize, result: Built) Built {
 }
 
 // left and right joined by one slash, in arena.
-pub fn join(arena: *mem.Arena, left: []const u8, right: []const u8) []u8 {
+pub fn join(arena: *mem.Arena, left: str, right: str) str {
   mark := mem.arena_mark(arena)
   space := mem.push_bytes(arena, left.len + right.len + 1)
   // The space fits any join, so join_into cannot fail here.
-  return finish(arena, mark, join_into(space, left, right)).value
+  return #cast(str, finish(arena, mark, join_into(space, left, right)).value)
 }
 
 // path with . and .. resolved and repeated slashes removed, in arena.
-pub fn clean(arena: *mem.Arena, path: []const u8) []u8 {
+pub fn clean(arena: *mem.Arena, path: str) str {
   mark := mem.arena_mark(arena)
   space := mem.push_bytes(arena, path.len + 1)
   // The space fits any cleaned path, so clean_into cannot fail here.
-  return finish(arena, mark, clean_into(space, path)).value
+  return #cast(str, finish(arena, mark, clean_into(space, path)).value)
 }
 
 // root joined with a relative child that cannot climb out of root, in arena.
 // A child that is absolute or escapes root fails, pushing nothing.
-pub fn safe_join(arena: *mem.Arena, root: []const u8, child: []const u8) []u8! {
+pub fn safe_join(arena: *mem.Arena, root: str, child: str) str! {
   mark := mem.arena_mark(arena)
   space := mem.push_bytes(arena, root.len + child.len + 2)
   joined := finish(arena, mark, safe_join_into(space, root, child))
   if !joined.valid { fail }
-  return joined.value
+  return #cast(str, joined.value)
 }
 
 // The path from base to target, in arena. Both must be absolute or both
 // relative, and at most 4096 bytes; anything else fails, pushing nothing.
-pub fn relative(arena: *mem.Arena, base: []const u8, target: []const u8) []u8! {
+pub fn relative(arena: *mem.Arena, base: str, target: str) str! {
   mark := mem.arena_mark(arena)
   space := mem.push_bytes(arena, 3 * base.len + target.len + 2)
   result := finish(arena, mark, relative_into(space, base, target))
   if !result.valid { fail }
-  return result.value
+  return #cast(str, result.value)
 }

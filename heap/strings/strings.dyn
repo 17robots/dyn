@@ -5,44 +5,175 @@ use "core/fmt"
 use "core/slice"
 use parse "core/parse"
 
-// UTF-8 strings are immutable byte slices. Operations work on bytes unless named otherwise.
+// UTF-8 text views (str) and arena-backed string builders. Operations work on
+// bytes unless named otherwise. Raw byte-slice utilities live in core/bytes,
+// number parsing in core/parse, and line/field scanning in core/text/scanner.
 
-// Text in an arena: clone, join, split, replace, format, Builder and a list of
-// views. Byte search, comparison, ASCII classes, trimming and prefix
-// stripping live in core/bytes, number parsing in core/parse, and line and
-// field scanning in core/text/scanner.
+// Zero-copy view of value as raw bytes.
+pub fn as_bytes(value: str) []const u8 {
+  return #cast([]const u8, value)
+}
+
+// Zero-copy view of raw bytes as str.
+pub fn from_bytes(value: []const u8) str {
+  return #cast(str, value)
+}
+
+// Lexicographic byte comparison: -1, 0, or 1.
+pub fn compare(left: str, right: str) i32 {
+  return raw_bytes.compare(#cast([]const u8, left), #cast([]const u8, right))
+}
+
+// Whether left and right match ignoring ASCII letter case.
+pub fn equal_ascii_fold(left: str, right: str) bool {
+  return raw_bytes.equal_ascii_fold(#cast([]const u8, left), #cast([]const u8, right))
+}
+
+pub fn starts_with(value: str, prefix: str) bool {
+  return raw_bytes.starts_with(#cast([]const u8, value), #cast([]const u8, prefix))
+}
+
+pub fn ends_with(value: str, suffix: str) bool {
+  return raw_bytes.ends_with(#cast([]const u8, value), #cast([]const u8, suffix))
+}
+
+pub fn contains(value: str, needle: str) bool {
+  return raw_bytes.contains(#cast([]const u8, value), #cast([]const u8, needle))
+}
+
+pub fn count_occurrences(value: str, needle: str) usize {
+  return raw_bytes.count_occurrences(#cast([]const u8, value), #cast([]const u8, needle))
+}
+
+pub fn find_byte(value: str, byte: u8) usize! {
+  return try raw_bytes.find_byte(#cast([]const u8, value), byte)
+}
+
+pub fn find_last_byte(value: str, byte: u8) usize! {
+  return try raw_bytes.find_last_byte(#cast([]const u8, value), byte)
+}
+
+pub fn find(value: str, needle: str) usize! {
+  return try raw_bytes.find(#cast([]const u8, value), #cast([]const u8, needle))
+}
+
+pub fn find_last(value: str, needle: str) usize! {
+  return try raw_bytes.find_last(#cast([]const u8, value), #cast([]const u8, needle))
+}
+
+pub fn trim(text: str) str {
+  return #cast(str, raw_bytes.trim(#cast([]const u8, text)))
+}
+
+pub fn trim_left(text: str) str {
+  return #cast(str, raw_bytes.trim_left(#cast([]const u8, text)))
+}
+
+pub fn trim_right(text: str) str {
+  return #cast(str, raw_bytes.trim_right(#cast([]const u8, text)))
+}
+
+pub fn strip_prefix(text: str, prefix: str) str {
+  return #cast(str, raw_bytes.strip_prefix(#cast([]const u8, text), #cast([]const u8, prefix)))
+}
+
+pub fn strip_suffix(text: str, suffix: str) str {
+  return #cast(str, raw_bytes.strip_suffix(#cast([]const u8, text), #cast([]const u8, suffix)))
+}
+
+pub struct Cut {
+  before: str,
+  after: str,
+  found: bool,
+}
+
+pub fn cut(text: str, separator: str) Cut {
+  part := raw_bytes.cut(#cast([]const u8, text), #cast([]const u8, separator))
+  return Cut{ before: #cast(str, part.before), after: #cast(str, part.after), found: part.found }
+}
+
+pub fn glob_match(pattern: str, text: str) bool {
+  return raw_bytes.glob_match(#cast([]const u8, pattern), #cast([]const u8, text))
+}
+
+pub struct Splitter {
+  inner: raw_bytes.Splitter,
+  item: str,
+}
+
+pub fn splitter(value: str, separator: str) Splitter {
+  return Splitter{ inner: raw_bytes.splitter(#cast([]const u8, value), #cast([]const u8, separator)) }
+}
+
+pub fn next(state: *Splitter) bool {
+  if !raw_bytes.next(&state.inner) { return false }
+  state.item = #cast(str, state.inner.item)
+  return true
+}
+
+pub struct Lines {
+  inner: raw_bytes.Lines,
+  item: str,
+}
+
+pub fn lines(value: str) Lines {
+  return Lines{ inner: raw_bytes.lines(#cast([]const u8, value)) }
+}
+
+pub fn next_line(state: *Lines) bool {
+  if !raw_bytes.next_line(&state.inner) { return false }
+  state.item = #cast(str, state.inner.item)
+  return true
+}
+
+pub struct Fields {
+  inner: raw_bytes.Fields,
+  item: str,
+}
+
+pub fn fields(value: str) Fields {
+  return Fields{ inner: raw_bytes.fields(#cast([]const u8, value)) }
+}
+
+pub fn next_field(state: *Fields) bool {
+  if !raw_bytes.next_field(&state.inner) { return false }
+  state.item = #cast(str, state.inner.item)
+  return true
+}
 
 // Builders put their output in arena, arena first. Sizes too large to
 // address panic, like any exhausted arena.
 
 // Copies source into arena.
-pub fn clone(arena: *mem.Arena, source: []const u8) []u8 {
+pub fn clone(arena: *mem.Arena, source: str) str {
   output := mem.push_bytes(arena, source.len)
-  _ = slice.copy(output, source)
-  return output
+  _ = slice.copy(output, #cast([]const u8, source))
+  return #cast(str, output)
 }
 
 // Copies source into arena with ASCII uppercase letters lowered.
-pub fn ascii_lower(arena: *mem.Arena, source: []const u8) []u8 {
-  output := clone(arena, source)
+pub fn ascii_lower(arena: *mem.Arena, source: str) str {
+  output := mem.push_bytes(arena, source.len)
+  _ = slice.copy(output, #cast([]const u8, source))
   raw_bytes.ascii_lower_in_place(output)
-  return output
+  return #cast(str, output)
 }
 
 // Copies source into arena with ASCII lowercase letters raised.
-pub fn ascii_upper(arena: *mem.Arena, source: []const u8) []u8 {
-  output := clone(arena, source)
+pub fn ascii_upper(arena: *mem.Arena, source: str) str {
+  output := mem.push_bytes(arena, source.len)
+  _ = slice.copy(output, #cast([]const u8, source))
   raw_bytes.ascii_upper_in_place(output)
-  return output
+  return #cast(str, output)
 }
 
 // Concatenates left and right into a single allocation in arena.
-pub fn concat(arena: *mem.Arena, left: []const u8, right: []const u8) []u8 {
+pub fn concat(arena: *mem.Arena, left: str, right: str) str {
   total := checked_add(left.len, right.len)
   output := mem.push_bytes(arena, total)
-  _ = slice.copy(output, left)
-  _ = slice.copy(output[left.len..], right)
-  return output
+  _ = slice.copy(output, #cast([]const u8, left))
+  _ = slice.copy(output[left.len..], #cast([]const u8, right))
+  return #cast(str, output)
 }
 
 fn checked_add(total: usize, more: usize) usize {
@@ -53,7 +184,7 @@ fn checked_add(total: usize, more: usize) usize {
 }
 
 // Joins parts with separator between them.
-pub fn join(arena: *mem.Arena, parts: []const []const u8, separator: []const u8) []u8 {
+pub fn join(arena: *mem.Arena, parts: []const str, separator: str) str {
   total: usize = 0
   for i in 0..parts.len {
     total = checked_add(total, parts[i].len)
@@ -63,36 +194,39 @@ pub fn join(arena: *mem.Arena, parts: []const []const u8, separator: []const u8)
   }
   output := mem.push_bytes(arena, total)
   at: usize = 0
+  sep_bytes := #cast([]const u8, separator)
   for i in 0..parts.len {
     if i > 0 {
-      at += slice.copy(output[at..], separator)
+      at += slice.copy(output[at..], sep_bytes)
     }
-    at += slice.copy(output[at..], parts[i])
+    at += slice.copy(output[at..], #cast([]const u8, parts[i]))
   }
-  return output
+  return #cast(str, output)
 }
 
 // Splits source on separator. Only the slice table lives in arena; elements
 // borrow source, so keep both alive. Empty fields, including the last, are
 // kept. Panics when separator is empty.
-pub fn split(arena: *mem.Arena, source: []const u8, separator: []const u8) [][]const u8 {
+pub fn split(arena: *mem.Arena, source: str, separator: str) []str {
   if separator.len == 0 {
     #panic("split separator is empty")
   }
+  src_bytes := #cast([]const u8, source)
+  sep_bytes := #cast([]const u8, separator)
   count: usize = 1
   at: usize = 0
   for {
-    rest := source[at..]
-    found := raw_bytes.find(rest, separator) catch { break }
+    rest := src_bytes[at..]
+    found := raw_bytes.find(rest, sep_bytes) catch { break }
     count += 1
-    at += found + separator.len
+    at += found + sep_bytes.len
   }
-  values := mem.push_array<[]const u8>(arena, count)
+  values := mem.push_array<str>(arena, count)
   at = 0
   for i in 0..count - 1 {
-    end := at + (raw_bytes.find(source[at..], separator) catch source.len - at)
+    end := at + (raw_bytes.find(src_bytes[at..], sep_bytes) catch src_bytes.len - at)
     values[i] = source[at..end]
-    at = end + separator.len
+    at = end + sep_bytes.len
   }
   values[count - 1] = source[at..]
   return values
@@ -101,7 +235,7 @@ pub fn split(arena: *mem.Arena, source: []const u8, separator: []const u8) [][]c
 // Every integer in text, in a slice from arena, as parse.integers finds
 // them: "Button A: X+94, Y-34" gives [94, -34]. Fails with TooLarge at a
 // number that does not fit an i64.
-pub fn integers(arena: *mem.Arena, text: []const u8) []i64!parse.ParseErr {
+pub fn integers(arena: *mem.Arena, text: str) []i64!parse.ParseErr {
   walk := parse.integers(text)
   count: usize = 0
   for parse.next_integer(&walk) {
@@ -112,70 +246,73 @@ pub fn integers(arena: *mem.Arena, text: []const u8) []i64!parse.ParseErr {
 }
 
 // A copy of source with every needle replaced. Panics when needle is empty.
-pub fn replace(arena: *mem.Arena, source: []const u8, needle: []const u8, replacement: []const u8) []u8 {
+pub fn replace(arena: *mem.Arena, source: str, needle: str, replacement: str) str {
   if needle.len == 0 {
     #panic("replace needle is empty")
   }
-  total := source.len
+  src_bytes := #cast([]const u8, source)
+  needle_bytes := #cast([]const u8, needle)
+  repl_bytes := #cast([]const u8, replacement)
+  total := src_bytes.len
   at: usize = 0
   for {
-    rest := source[at..]
-    found := raw_bytes.find(rest, needle) catch { break }
-    total = checked_add(total - needle.len, replacement.len)
-    at += found + needle.len
+    rest := src_bytes[at..]
+    found := raw_bytes.find(rest, needle_bytes) catch { break }
+    total = checked_add(total - needle_bytes.len, repl_bytes.len)
+    at += found + needle_bytes.len
   }
   output := mem.push_bytes(arena, total)
   at = 0
   written: usize = 0
   for {
-    rest := source[at..]
-    next := raw_bytes.find(rest, needle) catch { break }
+    rest := src_bytes[at..]
+    next := raw_bytes.find(rest, needle_bytes) catch { break }
     end := at + next
-    written += slice.copy(output[written..], source[at..end])
-    written += slice.copy(output[written..], replacement)
-    at = end + needle.len
+    written += slice.copy(output[written..], src_bytes[at..end])
+    written += slice.copy(output[written..], repl_bytes)
+    at = end + needle_bytes.len
   }
-  written += slice.copy(output[written..], source[at..])
-  return output
+  written += slice.copy(output[written..], src_bytes[at..])
+  return #cast(str, output)
 }
 
 // value in base 2 through 36. Panics on another base.
-pub fn format_u64_base(arena: *mem.Arena, value: u64, base: u8, uppercase: bool) []u8 {
+pub fn format_u64_base(arena: *mem.Arena, value: u64, base: u8, uppercase: bool) str {
   storage: [64]u8
-  return clone(arena, fmt.u64_base_to(storage[..], value, base, uppercase))
+  return clone(arena, #cast(str, fmt.u64_base_to(storage[..], value, base, uppercase)))
 }
 
 // Formats an unsigned 64-bit integer in base 10 into arena.
-pub fn format_u64(arena: *mem.Arena, value: u64) []u8 {
+pub fn format_u64(arena: *mem.Arena, value: u64) str {
   storage: [20]u8
-  return clone(arena, fmt.u64_decimal_to(storage[..], value))
+  return clone(arena, #cast(str, fmt.u64_decimal_to(storage[..], value)))
 }
 
 // Formats a signed 64-bit integer in base 10 into arena.
-pub fn format_i64(arena: *mem.Arena, value: i64) []u8 {
+pub fn format_i64(arena: *mem.Arena, value: i64) str {
   storage: [20]u8
-  return clone(arena, fmt.i64_decimal_to(storage[..], value))
+  return clone(arena, #cast(str, fmt.i64_decimal_to(storage[..], value)))
 }
 
 // Rounded decimal with up to 15 fractional digits; trailing zeroes are
 // removed. Very small or large magnitudes use a decimal exponent. Not a
 // shortest-roundtrip format. Panics when precision is above 15.
-pub fn format_f64(arena: *mem.Arena, value: f64, precision: usize) []u8 {
+pub fn format_f64(arena: *mem.Arena, value: f64, precision: usize) str {
   if precision > 15 {
     #panic("strings.format_f64: precision above 15")
   }
   storage: [64]u8
-  return clone(arena, fmt.f64_decimal_to(storage[..], value, precision))
+  return clone(arena, #cast(str, fmt.f64_decimal_to(storage[..], value, precision)))
 }
 
 // The shortest round-trip text of value in arena storage; see
 // fmt.write_f64_shortest. At most 24 bytes.
-pub fn format_f64_shortest(arena: *mem.Arena, value: f64) []u8 {
+pub fn format_f64_shortest(arena: *mem.Arena, value: f64) str {
   storage: [32]u8
   // 32 bytes always fit.
   state := fmt.buffer(storage[..])
   fmt.write_f64_shortest(&state, value)
-  return clone(arena, fmt.bytes(&state))
+  return clone(arena, fmt.text(&state))
 }
 
 fn count_write(data: rawptr, source: []const u8) usize!io.IoErr {
@@ -188,7 +325,24 @@ fn count_write(data: rawptr, source: []const u8) usize!io.IoErr {
 // {x} an integer in hexadecimal, {{ and }} write literal braces. Allocates exactly the formatted length.
 // A template that does not match its arguments formats with io.print's
 // markers, such as {!missing}.
-pub fn format_arguments(arena: *mem.Arena, template: []const u8, arguments: []const any) []u8 {
+pub fn format_arguments(arena: *mem.Arena, template: str, arguments: []const any) str {
+  // Fast single-pass path into stack storage (avoids double template parsing,
+  // double formatting, and indirect io.Writer dispatch for typical strings).
+  stack: [512]u8
+  fast := fmt.buffer(stack[..])
+  overflowed := false
+  io.print_buffer(&fast, template, arguments) catch err {
+    case err {
+      .InvalidInput => {}
+      .Capacity => { overflowed = true }
+      _ => { #panic("strings.format: write") }
+    }
+  }
+  if !overflowed && !fmt.overflowed(&fast) {
+    output := mem.push_bytes(arena, fast.length)
+    _ = slice.copy(output, stack[..fast.length])
+    return #cast(str, output)
+  }
   size: usize = 0
   // Neither writer can fail: one counts, the other has exactly that room.
   // InvalidInput only says the markers were written.
@@ -200,11 +354,11 @@ pub fn format_arguments(arena: *mem.Arena, template: []const u8, arguments: []co
   io.print_arguments(io.buffer_writer(&buffer), template, arguments) catch err {
     if err != .InvalidInput { #panic("strings.format: write") }
   }
-  return output
+  return #cast(str, output)
 }
 
 // Formats template (with `{}` placeholders) and arguments into arena.
-pub fn format(arena: *mem.Arena, template: []const u8, arguments: ...any) []u8 {
+pub fn format(arena: *mem.Arena, template: str, arguments: ...any) str {
   return format_arguments(arena, template, arguments)
 }
 
@@ -212,7 +366,7 @@ pub fn format(arena: *mem.Arena, template: []const u8, arguments: ...any) []u8 {
 // never copies the bytes; use list_push_format or clone for owned text.
 pub struct ListNode {
   next: *ListNode,
-  value: []const u8,
+  value: str,
 }
 pub nocopy struct List {
   first: *ListNode,
@@ -222,7 +376,7 @@ pub nocopy struct List {
 }
 
 // Pushes one node; value is not copied.
-pub fn list_push(arena: *mem.Arena, list: *List, value: []const u8) {
+pub fn list_push(arena: *mem.Arena, list: *List, value: str) {
   node := mem.push<ListNode>(arena)
   node.value = value
   if list.last == nil { list.first = node } else { list.last.next = node }
@@ -232,25 +386,26 @@ pub fn list_push(arena: *mem.Arena, list: *List, value: []const u8) {
 }
 
 // Formats into arena, then pushes the result.
-pub fn list_push_format(arena: *mem.Arena, list: *List, template: []const u8, arguments: ...any) {
+pub fn list_push_format(arena: *mem.Arena, list: *List, template: str, arguments: ...any) {
   list_push(arena, list, format_arguments(arena, template, arguments))
 }
 
 // Joins every node into one arena allocation.
-pub fn list_join(arena: *mem.Arena, list: *const List, separator: []const u8) []u8 {
+pub fn list_join(arena: *mem.Arena, list: *const List, separator: str) str {
   size := list.total
   if list.count > 1 {
     size += (list.count - 1) * separator.len
   }
   output := mem.push_bytes(arena, size)
   at: usize = 0
+  sep_bytes := #cast([]const u8, separator)
   node := list.first
   for node != nil {
     if node != list.first {
-      at += slice.copy(output[at..], separator)
+      at += slice.copy(output[at..], sep_bytes)
     }
-    at += slice.copy(output[at..], node.value)
+    at += slice.copy(output[at..], #cast([]const u8, node.value))
     node = node.next
   }
-  return output
+  return #cast(str, output)
 }

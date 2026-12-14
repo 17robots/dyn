@@ -10,7 +10,7 @@ use "heap/mem"
 use "core/parse"
 use "std/process"
 
-fn number(text: []const u8) u32 {
+fn number(text: str) u32 {
   return #cast(u32, parse.value<u64>(text) catch 0)
 }
 
@@ -18,7 +18,7 @@ fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
-  if bytes.equal(arguments[1], "rfc") {
+  if arguments[1] == "rfc" {
     secret_password: [32]u8
     salt: [16]u8
     secret: [8]u8
@@ -34,10 +34,10 @@ fn main() {
     console.println("{}", hex.encode(arena, tag[..]))
     return
   }
-  if bytes.equal(arguments[1], "blake2b") {
+  if arguments[1] == "blake2b" {
     digest: [64]u8
-    state := blake2b.make(number(arguments[2]), arguments[3])
-    text := arguments[4]
+    state := blake2b.make(number(arguments[2]), #cast([]const u8, arguments[3]))
+    text := #cast([]const u8, arguments[4])
     // Fed in uneven pieces to cross block boundaries.
     at: usize = 0
     step: usize = 1
@@ -56,10 +56,10 @@ fn main() {
   parameters := password.Argon2Parameters{ memory: number(arguments[3]), iterations: number(arguments[4]), parallelism: number(arguments[5]) }
   workspace := mem.push_array<u64>(arena, password.argon2id_workspace_words(parameters))
   hash := mem.push_bytes(arena, number(arguments[6]))
-  password.argon2id(hash, arguments[1], arguments[2], parameters, workspace) catch { #panic("unexpected failure") }
+  password.argon2id(hash, #cast([]const u8, arguments[1]), #cast([]const u8, arguments[2]), parameters, workspace) catch { #panic("unexpected failure") }
   text: [512]u8
-  encoded := password.argon2id_encode(text[..], parameters, arguments[2], hash)
+  encoded := password.argon2id_encode(text[..], parameters, #cast([]const u8, arguments[2]), hash)
   console.println("{}", encoded)
-  if !(password.argon2id_verify(encoded, arguments[1], workspace) catch false) { #panic("verify") }
+  if !(password.argon2id_verify(encoded, #cast([]const u8, arguments[1]), workspace) catch false) { #panic("verify") }
   if (password.argon2id_verify(encoded, "wrong password", workspace) catch true) { #panic("verify wrong") }
 }

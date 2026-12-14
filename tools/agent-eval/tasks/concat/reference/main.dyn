@@ -4,7 +4,7 @@ use "std/console"
 use "std/process"
 
 // Appends every byte of path to output, a buffer at a time.
-fn append(output: *fs.File, path: []const u8) !io.IoErr {
+fn append(output: *fs.File, path: str) !io.IoErr {
   input := try fs.open(path)
   defer fs.close(&input)
   buffer: [65536]u8

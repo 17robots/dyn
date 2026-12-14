@@ -23,6 +23,22 @@ fn mapping_release(bytes: []u8) isize {
   if arena_virtual_free(&bytes[0], 0, 32768) == 0 { return #cast(isize, arena_last_error()) }
   return 0
 }
+fn mapping_discard_range(bytes: []u8, from: usize, to: usize) bool {
+  _ = bytes
+  _ = from
+  _ = to
+  return false
+}
+fn cache_take(size: usize) CachedBlock {
+  _ = size
+  empty: CachedBlock
+  return empty
+}
+fn cache_give(bytes: []u8, dirty: usize) bool {
+  _ = bytes
+  _ = dirty
+  return false
+}
 // Decommits a mapping (MEM_DECOMMIT): its pages are dropped, its addresses
 // stay reserved, and any access faults.
 fn mapping_retire(bytes: []u8) bool {

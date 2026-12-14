@@ -65,7 +65,7 @@ fn work(w: *Worker) {
   }
 }
 
-fn argument(args: []str, index: usize, fallback: u64) u64 {
+fn argument(args: []const str, index: usize, fallback: u64) u64 {
   if index >= args.len { return fallback }
   value := parse.value<u64>(args[index]) catch {
     console.eprintln("primes: {} is not a number", args[index])

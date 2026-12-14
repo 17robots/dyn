@@ -84,7 +84,7 @@ fn bidi_load(p0: dynlib.Handle) bidi_load_Outcome {
 }
 
 struct dynlib_open_Outcome { value: dynlib.Handle, failure: Failure, kind: Kind }
-fn dynlib_open(p0: []const u8, p1: i32) dynlib_open_Outcome {
+fn dynlib_open(p0: str, p1: i32) dynlib_open_Outcome {
   value := dynlib.open(p0, p1) catch err {
     failure := failure_of(err)
     return dynlib_open_Outcome{ failure: failure, kind: failure.kind }
@@ -110,7 +110,7 @@ fn context_select(data:rawptr,text:[]const u8) layout.Face {
  return layout.Face{font:data,data:data}
 }
 fn reject(data:rawptr,text:[]const u8) layout.Face {return layout.Face{}}
-fn save(arena:*mem.Arena,result:*const layout.Layout,path:[]const u8) {
+fn save(arena:*mem.Arena,result:*const layout.Layout,path:str) {
  out:=mem.push_bytes(arena,4+result.glyphs.len*32)
  binary.store_u32_le(out[..4],#cast(u32,result.glyphs.len))
  for i in 0..result.glyphs.len {
@@ -208,7 +208,7 @@ fn main() {
 }
 
 // Writes data to path; whether it worked.
-fn fs_write_file(path: []const u8, data: []const u8) bool {
+fn fs_write_file(path: str, data: []const u8) bool {
   fs.write_all(path, data) catch { return false }
   return true
 }

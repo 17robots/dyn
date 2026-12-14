@@ -116,7 +116,7 @@ fn hb_load(p0: dynlib.Handle) hb_load_Outcome {
 }
 
 struct dynlib_open_Outcome { value: dynlib.Handle, failure: Failure, kind: Kind }
-fn dynlib_open(p0: []const u8, p1: i32) dynlib_open_Outcome {
+fn dynlib_open(p0: str, p1: i32) dynlib_open_Outcome {
   value := dynlib.open(p0, p1) catch err {
     failure := failure_of(err)
     return dynlib_open_Outcome{ failure: failure, kind: failure.kind }
@@ -143,7 +143,7 @@ fn failed(failure: Failure) bool {
 }
 
 fn check(ok: bool){if !ok {#panic("font vendor contract")}}
-fn save(arena: *mem.Arena, glyphs: []const hb.Glyph, path: []const u8){
+fn save(arena: *mem.Arena, glyphs: []const hb.Glyph, path: str){
  output := mem.push_array<u8>(arena, 4+glyphs.len*24)
  binary.store_u32_le(output[..4],#cast(u32,glyphs.len))
  for i in 0..glyphs.len{glyph := glyphs[i]
@@ -276,7 +276,7 @@ fn main(){
 }
 
 // Writes data to path; whether it worked.
-fn fs_write_file(path: []const u8, data: []const u8) bool {
+fn fs_write_file(path: str, data: []const u8) bool {
   fs.write_all(path, data) catch { return false }
   return true
 }

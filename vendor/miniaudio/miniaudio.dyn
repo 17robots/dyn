@@ -65,13 +65,14 @@ pub fn engine_create(arena: *mem.Arena, device: bool) rawptr!io.IoErr {
   }
   return state
 }
-// Starts playing the file at path; buffer holds the C copy of path.
-pub fn play_file(engine: rawptr, path: []const u8, buffer: []u8) !io.IoErr {
+// Starts playing the file at path.
+pub fn play_file(engine: rawptr, path: []const u8) !io.IoErr {
   if engine == nil {
     try audio_failed("play file", -2)
     return
   }
-  encoded := try c.string_into(buffer, path)
+  storage: [4096]u8
+  encoded := try c.string_into(storage[..], path)
   code := native_play(engine, encoded)
   if code != 0 {
     try audio_failed("play file", code)
@@ -96,12 +97,13 @@ pub extern fn engine_close "dyn_ma_engine_close"(engine: rawptr)
 
 // Sound state lives in arena; provider synchronously decodes the file. Close
 // sounds BEFORE their engine, then rewind/release storage. Starts paused.
-pub fn sound_create(arena: *mem.Arena, engine: rawptr, path: []const u8, buffer: []u8) rawptr!io.IoErr {
+pub fn sound_create(arena: *mem.Arena, engine: rawptr, path: []const u8) rawptr!io.IoErr {
   if arena == nil || engine == nil {
     try audio_failed("open sound", -2)
     return nil
   }
-  encoded := try c.string_into(buffer, path)
+  storage: [4096]u8
+  encoded := try c.string_into(storage[..], path)
   mark := mem.arena_mark(arena)
   state := native_storage(arena, sound_size(), sound_align())
   code := sound_init(state, engine, encoded)

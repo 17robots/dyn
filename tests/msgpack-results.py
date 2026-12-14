@@ -42,7 +42,7 @@ fn bad(source: []const u8) {
 fn main() {
  arena := mem.arena_alloc(0)
  defer { mem.arena_release(arena) }
- golden := "\x82\xa1a\x93\x00\xcc\x80\xff\xa1b\xc4\x02hi"
+ golden: []const u8 = "\x82\xa1a\x93\x00\xcc\x80\xff\xa1b\xc4\x02hi"
  state := mp.reader(golden)
  tokens: [9]mp.Token
  count: usize = 0

@@ -10,7 +10,7 @@ fn outside() {
   break 0 // error: `break value` works only in a catch block on a call that returns a value
 }
 
-fn wrong_type(text: []const u8) i32 {
+fn wrong_type(text: str) i32 {
   wrong := parse.value<i32>(text) catch {
     break text.len // error: break value type mismatch (expected i32, found usize)
   }

@@ -48,7 +48,7 @@ fn native_directory_next(directory: *Directory, entry: *DirectoryEntry) isize {
     dot := name.len == 1 && name[0] == '.'
     dot_dot := name.len == 2 && name[0] == '.' && name[1] == '.'
     if !dot && !dot_dot {
-      entry.* = DirectoryEntry{ name: name, kind: entry_kind(kind) }
+      entry.* = DirectoryEntry{ name: #cast(str, name), kind: entry_kind(kind) }
       return 0
     }
   }
@@ -85,8 +85,15 @@ fn native_file_metadata(file: *const File, info: *Metadata) isize {
   return statx_metadata(file.descriptor, &empty[0], 4096, info)
 }
 // By path, so a file that cannot be opened, or a FIFO, still reports.
+fn path_metadata_long(path: []const u8, flags: usize, info: *Metadata) isize {
+  storage: [4096]u8
+  raw := terminated(path, storage[..])
+  if raw == nil { return -36 }
+  return statx_metadata(-100, raw, flags, info)
+}
 fn path_metadata(path: []const u8, flags: usize, info: *Metadata) isize {
-  storage: [4096 + mem.ArenaBufferOverhead]u8
+  if path.len >= 256 { return path_metadata_long(path, flags, info) }
+  storage: [256]u8
   raw := terminated(path, storage[..])
   if raw == nil { return -36 }
   return statx_metadata(-100, raw, flags, info)
@@ -99,27 +106,57 @@ fn native_link_metadata(path: []const u8, info: *Metadata) isize {
   return path_metadata(path, 256, info)
 }
 
-fn native_remove(path: []const u8) isize {
-  storage: [4096 + mem.ArenaBufferOverhead]u8
+fn native_remove_long(path: []const u8) isize {
+  storage: [4096]u8
   raw := terminated(path, storage[..])
   if raw == nil { return -36 }
   return sys.syscall3(sys.Unlinkat, -100, raw, 0)
 }
-fn native_remove_directory(path: []const u8) isize {
-  storage: [4096 + mem.ArenaBufferOverhead]u8
+fn native_remove(path: []const u8) isize {
+  if path.len >= 256 { return native_remove_long(path) }
+  storage: [256]u8
+  raw := terminated(path, storage[..])
+  if raw == nil { return -36 }
+  return sys.syscall3(sys.Unlinkat, -100, raw, 0)
+}
+fn native_remove_directory_long(path: []const u8) isize {
+  storage: [4096]u8
   raw := terminated(path, storage[..])
   if raw == nil { return -36 }
   return sys.syscall3(sys.Unlinkat, -100, raw, 512)
 }
-fn native_make_directory(path: []const u8, mode: usize) isize {
-  storage: [4096 + mem.ArenaBufferOverhead]u8
+fn native_remove_directory(path: []const u8) isize {
+  if path.len >= 256 { return native_remove_directory_long(path) }
+  storage: [256]u8
+  raw := terminated(path, storage[..])
+  if raw == nil { return -36 }
+  return sys.syscall3(sys.Unlinkat, -100, raw, 512)
+}
+fn native_make_directory_long(path: []const u8, mode: usize) isize {
+  storage: [4096]u8
   raw := terminated(path, storage[..])
   if raw == nil { return -36 }
   return sys.syscall3(sys.Mkdirat, -100, raw, mode)
 }
+fn native_make_directory(path: []const u8, mode: usize) isize {
+  if path.len >= 256 { return native_make_directory_long(path, mode) }
+  storage: [256]u8
+  raw := terminated(path, storage[..])
+  if raw == nil { return -36 }
+  return sys.syscall3(sys.Mkdirat, -100, raw, mode)
+}
+fn native_rename_long(old_path: []const u8, new_path: []const u8) isize {
+  old_storage: [4096]u8
+  new_storage: [4096]u8
+  old_raw := terminated(old_path, old_storage[..])
+  new_raw := terminated(new_path, new_storage[..])
+  if old_raw == nil || new_raw == nil { return -36 }
+  return sys.syscall5(sys.Renameat2, -100, old_raw, -100, new_raw, 0)
+}
 fn native_rename(old_path: []const u8, new_path: []const u8) isize {
-  old_storage: [4096 + mem.ArenaBufferOverhead]u8
-  new_storage: [4096 + mem.ArenaBufferOverhead]u8
+  if old_path.len >= 256 || new_path.len >= 256 { return native_rename_long(old_path, new_path) }
+  old_storage: [256]u8
+  new_storage: [256]u8
   old_raw := terminated(old_path, old_storage[..])
   new_raw := terminated(new_path, new_storage[..])
   if old_raw == nil || new_raw == nil { return -36 }
@@ -265,15 +302,29 @@ const remove_directory_flag: usize = 512
 const link_loop_error: isize = -40
 // At least one getdents64 record for the longest name (255 bytes).
 const removal_scratch: usize = 280
-fn native_unlink_at(parent: isize, name: []const u8, flags: usize) isize {
+fn native_unlink_at_long(parent: isize, name: []const u8, flags: usize) isize {
   storage: [4096]u8
   raw := terminated(name, storage[..])
   if raw == nil { return -36 }
   return sys.syscall3(sys.Unlinkat, parent, raw, flags)
 }
+fn native_unlink_at(parent: isize, name: []const u8, flags: usize) isize {
+  if name.len >= 256 { return native_unlink_at_long(parent, name, flags) }
+  storage: [256]u8
+  raw := terminated(name, storage[..])
+  if raw == nil { return -36 }
+  return sys.syscall3(sys.Unlinkat, parent, raw, flags)
+}
 // O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC. Never descends through symlinks.
-fn native_open_directory_at(parent: isize, name: []const u8) isize {
+fn native_open_directory_at_long(parent: isize, name: []const u8) isize {
   storage: [4096]u8
+  raw := terminated(name, storage[..])
+  if raw == nil { return -36 }
+  return sys.syscall4(sys.Openat, parent, raw, directory_flag | no_follow_flag | 524288, 0)
+}
+fn native_open_directory_at(parent: isize, name: []const u8) isize {
+  if name.len >= 256 { return native_open_directory_at_long(parent, name) }
+  storage: [256]u8
   raw := terminated(name, storage[..])
   if raw == nil { return -36 }
   return sys.syscall4(sys.Openat, parent, raw, directory_flag | no_follow_flag | 524288, 0)

@@ -9,9 +9,9 @@ const DefaultExtensions: []const u8 = ".COM;.EXE;.BAT;.CMD"
 // The path of the program name would run as, looked up like `which` on PATH
 // from the environment, in arena. See find_executable_in for the rules.
 // Fails with NotFound when PATH is unset or holds no match.
-pub fn find_executable(arena: *mem.Arena, name: []const u8) []u8!io.IoErr {
+pub fn find_executable(arena: *mem.Arena, name: str) str!io.IoErr {
   empty: []const u8
-  return try find_program(arena, name, empty, true)
+  return #cast(str, try find_program(arena, #cast([]const u8, name), empty, true))
 }
 
 // The path of the program name, looked up in search, a list of directories
@@ -32,9 +32,10 @@ pub fn find_executable(arena: *mem.Arena, name: []const u8) []u8!io.IoErr {
 //
 // Fails with InvalidInput for an empty name, NUL in name, or name or search
 // in the arena's unallocated space, and NotFound when nothing matches.
-pub fn find_executable_in(arena: *mem.Arena, name: []const u8, search: []const u8) []u8!io.IoErr {
-  if mem.arena_overlaps_unallocated(arena, search) { fail .InvalidInput }
-  return try find_program(arena, name, search, false)
+pub fn find_executable_in(arena: *mem.Arena, name: str, search: str) str!io.IoErr {
+  search_bytes := #cast([]const u8, search)
+  if mem.arena_overlaps_unallocated(arena, search_bytes) { fail .InvalidInput }
+  return #cast(str, try find_program(arena, #cast([]const u8, name), search_bytes, false))
 }
 
 fn find_program(arena: *mem.Arena, name: []const u8, given: []const u8, from_environment: bool) []u8!io.IoErr {
@@ -58,16 +59,17 @@ fn find_program(arena: *mem.Arena, name: []const u8, given: []const u8, from_env
   end := mem.arena_mark(arena)
   search := given
   if from_environment {
-    search = environment(arena, "PATH") catch err {
+    search_str := environment(arena, "PATH") catch err {
       case err {
         .NotFound => { fail .NotFound }
         _ => { fail err }
       }
     }
+    search = #cast([]const u8, search_str)
   }
   extensions: []const u8 = DefaultExtensions
   if WindowsPaths {
-    extensions = environment_or(arena, "PATHEXT", DefaultExtensions)
+    extensions = #cast([]const u8, environment_or(arena, "PATHEXT", #cast(str, DefaultExtensions)))
     if extensions.len == 0 {
       extensions = DefaultExtensions
     }
@@ -81,7 +83,7 @@ fn find_program(arena: *mem.Arena, name: []const u8, given: []const u8, from_env
 
 // How long the variable's value is now; 0 when it is unset or unreadable.
 // Nothing stays in arena.
-fn variable_size(arena: *mem.Arena, name: []const u8) usize {
+fn variable_size(arena: *mem.Arena, name: str) usize {
   mark := mem.arena_mark(arena)
   defer mem.arena_rewind(arena, mark)
   value := environment(arena, name) catch { return 0 }

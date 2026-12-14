@@ -43,7 +43,7 @@ fn main() {
  arena := mem.arena_alloc(0)
  defer { mem.arena_release(arena) }
  // RFC8949 Appendix A: {"a":1,"b":[2,3]}, indefinite [1,[2,3],4,5].
- golden := "\xa2\x61a\x01\x61b\x82\x02\x03"
+ golden: []const u8 = "\xa2\x61a\x01\x61b\x82\x02\x03"
  state := cbor.reader(golden)
  tokens: [20]cbor.Token
  count: usize = 0
@@ -85,7 +85,7 @@ fn main() {
  check(item.code == 0 && count == 5)
  encoded = encode(arena,tokens[..count])
  check(encoded.code == 0 && bytes.equal(encoded.value,golden))
- floats := "\xf9\x3e\x00\xfa\xbf\xc0\x00\x00\xfb\x3f\xf8\x00\x00\x00\x00\x00\x00\xf9\x00\x01\xf9\x80\x00\xf9\x7c\x00\xf9\x7e\x00"
+ floats: []const u8 = "\xf9\x3e\x00\xfa\xbf\xc0\x00\x00\xfb\x3f\xf8\x00\x00\x00\x00\x00\x00\xf9\x00\x01\xf9\x80\x00\xf9\x7c\x00\xf9\x7e\x00"
  state = cbor.reader(floats)
  check(next(&state).value.real == 1.5)
  check(next(&state).value.real == -1.5)

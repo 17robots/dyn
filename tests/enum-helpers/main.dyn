@@ -24,7 +24,7 @@ fn main() {
   if (enums.from_int<Errno>(5) catch Errno.Ok) != Errno.Io || (enums.from_int<Errno>(3) catch Errno.Io) != Errno.Io {
     #panic("from_int with set tags")
   }
-  if !bytes.equal(enums.name(Key.Space), "Space") {
+  if enums.name(Key.Space) != "Space" {
     #panic("name")
   }
   // all lists the variants in declaration order, from read-only data that

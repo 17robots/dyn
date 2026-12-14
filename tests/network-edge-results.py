@@ -37,7 +37,7 @@ fn head(input: []const u8, response: bool, offset: usize) {
   }
   #panic("malformed head accepted")
 }
-fn url_at(input: []const u8, offset: usize) {
+fn url_at(input: str, offset: usize) {
   _ = http.parse_url(input) catch err {
     malformed_at(err, offset)
     return

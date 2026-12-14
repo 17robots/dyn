@@ -12,8 +12,8 @@ fn main() {
   }
   allocation := mem.arena_alloc(1024*1024)
   defer mem.arena_release(allocation)
-  argv: [4][]const u8 = [executable(), "argument with spaces", "quote\"and\\slashes\\", ""]
-  environment: [1][]const u8 = ["DYN_PROCESS_CHILD=yes"]
+  argv: [4]str = [executable(), "argument with spaces", "quote\"and\\slashes\\", ""]
+  environment: [1]str = ["DYN_PROCESS_CHILD=yes"]
   options := process.Options{}
   options.environment = environment[..]
   output: [8]u8

@@ -9,7 +9,7 @@ use "std/time"
 use "std/net/socket"
 
 // The JSON a writer finished, or "" when it failed.
-fn finished(w: *const json.Writer) []const u8 {
+fn finished(w: *const json.Writer) str {
   return json.finish(w) catch ""
 }
 // Whether finishing the writer fails.
@@ -58,7 +58,7 @@ fn whole_consumed(message: []const u8) usize {
   return first.consumed
 }
 
-fn kind(err: io.IoErr) []const u8 {
+fn kind(err: io.IoErr) str {
   case err {
     .NotFound => { return "NotFound" }
     .InvalidInput => { return "InvalidInput" }
@@ -67,22 +67,22 @@ fn kind(err: io.IoErr) []const u8 {
   }
 }
 
-fn cookie_kind(storage: []u8, item: http.Cookie) []const u8 {
+fn cookie_kind(storage: []u8, item: http.Cookie) str {
   _ = http.set_cookie(storage, item) catch err { return kind(err) }
   return "Ok"
 }
 
-fn event_kind(storage: []u8, event: []const u8, id: []const u8, data: []const u8) []const u8 {
+fn event_kind(storage: []u8, event: []const u8, id: []const u8, data: []const u8) str {
   _ = http.sse_event(storage, event, id, data) catch err { return kind(err) }
   return "Ok"
 }
 
-fn date_kind(text: []const u8) []const u8 {
+fn date_kind(text: str) str {
   _ = http.parse_date(text) catch { return "InvalidInput" }
   return "Ok"
 }
 
-fn cookie_missing(request: *const http.Request, name: []const u8) bool {
+fn cookie_missing(request: *const http.Request, name: str) bool {
   _ = http.cookie(request, name) catch err {
     case err {
       .NotFound => { return true }
@@ -106,8 +106,8 @@ fn main() {
   console.println("{}", date_kind("Sunday, 06-Nov-94 08:49:37 GMT"))
   console.println("{}", http.status_reason(304))
   console.println("{}", http.status_reason(599))
-  console.println("{}", http.set_cookie(storage[..], http.Cookie{ name: "sid", value: "abc", path: "/", max_age: 60, http_only: true, secure: true, same_site: .Strict }) catch storage[..0])
-  console.println("{}", http.set_cookie(storage[..], http.Cookie{ name: "sid", value: "", max_age: -1 }) catch storage[..0])
+  console.println("{}", http.set_cookie(storage[..], http.Cookie{ name: "sid", value: "abc", path: "/", max_age: 60, http_only: true, secure: true, same_site: .Strict }) catch "")
+  console.println("{}", http.set_cookie(storage[..], http.Cookie{ name: "sid", value: "", max_age: -1 }) catch "")
   console.println("{}", cookie_kind(storage[..], http.Cookie{ name: "x", value: "a;b" }))
   console.println("{}", cookie_kind(storage[..], http.Cookie{ name: "x", value: "1", same_site: .None }))
   with_cookies := request("GET / HTTP/1.1\r\nHost: x\r\nCookie: a=1; theme=\"dark\"\r\nCookie: sid=s3\r\n\r\n")

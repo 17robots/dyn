@@ -10,14 +10,13 @@ use fs "std/fs"
 use font "heap/font"
 use process "std/process"
 use strings "heap/strings"
-use bytes "core/bytes"
 use utf8 "core/unicode/utf8"
 use binary "core/encoding/binary"
 
 pub struct Entry {
-  path: []const u8,
-  family: []const u8,
-  style: []const u8,
+  path: str,
+  family: str,
+  style: str,
   // OS/2 usWeightClass: 400 regular, 700 bold.
   weight: u16,
   italic: bool,
@@ -30,7 +29,7 @@ const depth_limit: usize = 8
 
 // A name table string as UTF-8 in arena: Windows Unicode records in English
 // preferred, then any Windows Unicode record, then Macintosh Roman ASCII.
-fn name(arena: *mem.Arena, names: []const u8, wanted: u16) []const u8 {
+fn name(arena: *mem.Arena, names: []const u8, wanted: u16) str {
   if names.len < 6 { return "" }
   count := #cast(usize, binary.load_u16_be(names[2..]))
   storage := #cast(usize, binary.load_u16_be(names[4..]))
@@ -70,7 +69,7 @@ fn name(arena: *mem.Arena, names: []const u8, wanted: u16) []const u8 {
       if raw[i] >= 128 || raw[i] == 0 { return "" }
       copied[i] = raw[i]
     }
-    return copied
+    return #cast(str, copied)
   }
   if length % 2 != 0 { return "" }
   output := mem.push_bytes(arena, length / 2 * 3 + 4)
@@ -89,12 +88,12 @@ fn name(arena: *mem.Arena, names: []const u8, wanted: u16) []const u8 {
     if unit == 0 { return "" }
     used += utf8.encode(output[used..], unit)
   }
-  return output[..used]
+  return #cast(str, output[..used])
 }
 
 // Describes a supported TrueType face. Strings are owned by arena; invalid
 // data returns nil_entry. No input bytes are retained.
-pub fn describe(arena: *mem.Arena, path: []const u8, data: []const u8) Entry {
+pub fn describe(arena: *mem.Arena, path: str, data: []const u8) Entry {
   mark := mem.arena_mark(arena)
   result := describe_data(arena, path, data)
   if result.family.len == 0 {
@@ -103,7 +102,7 @@ pub fn describe(arena: *mem.Arena, path: []const u8, data: []const u8) Entry {
   return result
 }
 
-fn describe_data(arena: *mem.Arena, path: []const u8, data: []const u8) Entry {
+fn describe_data(arena: *mem.Arena, path: str, data: []const u8) Entry {
   if data.len < 12 || binary.load_u32_be(data) != 65536 { return nil_entry }
   count := #cast(usize, binary.load_u16_be(data[4..]))
   if count > (data.len - 12) / 16 { return nil_entry }
@@ -143,21 +142,21 @@ fn describe_data(arena: *mem.Arena, path: []const u8, data: []const u8) Entry {
   return entry
 }
 
-fn font_file(name: []const u8) bool {
+fn font_file(name: str) bool {
   if name.len < 4 { return false }
   ending := name[name.len - 4..]
-  return bytes.equal_ascii_fold(ending, ".ttf") || bytes.equal_ascii_fold(ending, ".otf")
+  return strings.equal_ascii_fold(ending, ".ttf") || strings.equal_ascii_fold(ending, ".otf")
 }
 
 struct Walk { entries: []Entry, count: usize }
 
-fn map_file(path: []const u8) []const u8!io.IoErr {
+fn map_file(path: str) []const u8!io.IoErr {
   handle := try fs.open(path)
   defer fs.close(&handle)
   return try fs.map(&handle)
 }
 
-fn visit(arena: *mem.Arena, scratch: *mem.Arena, walk: *Walk, directory: []const u8, depth: usize) {
+fn visit(arena: *mem.Arena, scratch: *mem.Arena, walk: *Walk, directory: str, depth: usize) {
   if depth > depth_limit || walk.count == walk.entries.len { return }
   storage: [8192]u8
   listing := fs.open_directory(directory, storage[..]) catch { return }
@@ -166,7 +165,7 @@ fn visit(arena: *mem.Arena, scratch: *mem.Arena, walk: *Walk, directory: []const
     item := fs.next_entry(&listing) catch { break }
     if listing.ended { break }
     mark := mem.arena_mark(scratch)
-    parts: [2][]const u8 = [directory, item.name]
+    parts: [2]str = [directory, item.name]
     path := strings.join(scratch, parts[..], "/")
     if item.kind == .Directory {
       // Directories recurse with their own scratch path, then release it.
@@ -195,7 +194,7 @@ fn visit(arena: *mem.Arena, scratch: *mem.Arena, walk: *Walk, directory: []const
 // Unreadable paths and unsupported faces are skipped. No symlink directories
 // are followed. Returned paths and metadata belong to arena. Enumeration order
 // is filesystem order; callers can reorder entries before fallback selection.
-pub fn scan_directories(arena: *mem.Arena, directories: []const []const u8, limit: usize) []Entry {
+pub fn scan_directories(arena: *mem.Arena, directories: []const str, limit: usize) []Entry {
   walk := Walk{ entries: mem.push_array<Entry>(arena, limit) }
   scratch := mem.arena_alloc(16777216)
   defer {
@@ -214,12 +213,12 @@ pub fn scan(arena: *mem.Arena, limit: usize) []Entry {
   defer {
     mem.arena_release(scratch)
   }
-  directories: [6][]const u8
+  directories: [6]str
   count := font_directories(scratch, directories[..])
   return scan_directories(arena, directories[..count], limit)
 }
 
-fn home(arena: *mem.Arena) []const u8 {
+fn home(arena: *mem.Arena) str {
   return process.environment_or(arena, "HOME", "")
 }
 
@@ -238,12 +237,12 @@ fn closeness(entry: *const Entry, weight: u16, italic: bool) u32 {
 
 // The entry in family closest to weight and slant, or nil_entry. Family names
 // compare without regard to ASCII case.
-pub fn find(entries: []const Entry, family: []const u8, weight: u16, italic: bool) *const Entry {
+pub fn find(entries: []const Entry, family: str, weight: u16, italic: bool) *const Entry {
   best: *const Entry = &nil_entry
   best_score: u32 = 4294967295
   for i in 0..entries.len {
     entry := &entries[i]
-    if bytes.equal_ascii_fold(entry.family, family) {
+    if strings.equal_ascii_fold(entry.family, family) {
       score := closeness(entry, weight, italic)
       if score < best_score {
         best_score = score
@@ -255,7 +254,7 @@ pub fn find(entries: []const Entry, family: []const u8, weight: u16, italic: boo
 }
 
 // The first family in preferred that is installed, at weight and slant.
-pub fn first_of(entries: []const Entry, preferred: []const []const u8, weight: u16, italic: bool) *const Entry {
+pub fn first_of(entries: []const Entry, preferred: []const str, weight: u16, italic: bool) *const Entry {
   for family in preferred {
     found := find(entries, family, weight, italic)
     if found.path.len != 0 { return found }
@@ -263,8 +262,8 @@ pub fn first_of(entries: []const Entry, preferred: []const []const u8, weight: u
   return &nil_entry
 }
 
-const monospace_families: [9][]const u8 = ["JetBrains Mono", "Cascadia Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", "Ubuntu Mono", "SF Mono", "Menlo", "Consolas"]
-const sans_families: [8][]const u8 = ["Inter", "Noto Sans", "DejaVu Sans", "Liberation Sans", "Ubuntu", "Segoe UI", "Helvetica Neue", "Arial"]
+const monospace_families: [9]str = ["JetBrains Mono", "Cascadia Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", "Ubuntu Mono", "SF Mono", "Menlo", "Consolas"]
+const sans_families: [8]str = ["Inter", "Noto Sans", "DejaVu Sans", "Liberation Sans", "Ubuntu", "Segoe UI", "Helvetica Neue", "Arial"]
 
 // A regular monospace face: a well-known family when installed, otherwise
 // any face whose post table marks it fixed pitch.

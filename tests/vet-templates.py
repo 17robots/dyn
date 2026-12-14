@@ -37,12 +37,12 @@ fn log(label: []const u8, values: ...any) {
 
 // A template function of the program's own: it passes its template and
 // values to io, which hands the template to fmt.template_piece.
-fn report(template: []const u8, values: ...any) {
+fn report(template: str, values: ...any) {
   io.println_arguments(console.stdout(), template, values) catch {}
 }
 
 // A wrapper of a wrapper.
-fn shout(template: []const u8, values: ...any) {
+fn shout(template: str, values: ...any) {
   logs.forward(template, values)
 }
 
@@ -78,11 +78,11 @@ LOGS = '''use "std/console"
 use "core/io"
 
 // Another module's template functions.
-pub fn note(template: []const u8, values: ...any) {
+pub fn note(template: str, values: ...any) {
   io.println_arguments(console.stdout(), template, values) catch {}
 }
 
-pub fn forward(template: []const u8, values: []const any) {
+pub fn forward(template: str, values: []const any) {
   io.println_arguments(console.stdout(), template, values) catch {}
 }
 '''
@@ -97,7 +97,7 @@ EXPECTED = [
     (line_of('logs.note("{:<x10}"'), "unknown format spec '{:<x10}'"),
     (line_of('shout("{} {}", 1, 2, 3)'), 'format template has 2 holes but the call passes 3 values'),
     (line_of('"{x}", 2.5'), "format spec '{x}' needs an integer, but the value is f64"),
-    (line_of('"{:.2}", "text"'), "format spec '{:.2}' needs an f32 or f64, but the value is []const u8"),
+    (line_of('"{:.2}", "text"'), "format spec '{:.2}' needs an f32 or f64, but the value is str"),
     (line_of('"a { b"'), "lone '{' in format template; write {{ for a brace"),
     (line_of('"x =", 4'), 'format template has 0 holes but the call passes 1 value'),
     (line_of('"{:08}", true'), "format spec '{:08}' needs a number, but the value is bool"),

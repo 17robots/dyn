@@ -24,7 +24,7 @@ fn check(ok: bool, message: []const u8) {
   }
 }
 struct Parsed { root: *const json.Value, failed: bool }
-fn too_large_at<T>(input: []const u8) usize {
+fn too_large_at<T>(input: str) usize {
   _ = numbers.value<T>(input) catch err {
     case err {
       .TooLarge(at) => { return at }
@@ -33,7 +33,7 @@ fn too_large_at<T>(input: []const u8) usize {
   }
   return 999
 }
-fn invalid_at<T>(input: []const u8) usize {
+fn invalid_at<T>(input: str) usize {
   _ = numbers.value<T>(input) catch err {
     case err {
       .Invalid(at) => { return at }
@@ -46,7 +46,7 @@ fn date_fails(input: []const u8) bool {
   _ = time.parse_iso8601(input) catch { return true }
   return false
 }
-fn parse(arena: *mem.Arena, source: []const u8) Parsed {
+fn parse(arena: *mem.Arena, source: str) Parsed {
   root := json.parse(arena, source) catch { return Parsed{ root: &json.Nil, failed: true } }
   return Parsed{ root: root }
 }
@@ -58,11 +58,11 @@ fn code_of(err: io.IoErr) u8 {
     _ => { return 3 }
   }
 }
-fn get_i32_err(object: *const json.Value, key: []const u8) u8 {
+fn get_i32_err(object: *const json.Value, key: str) u8 {
   _ = json.get<i32>(object, key) catch err { return code_of(err) }
   return 0
 }
-fn get_text_err(object: *const json.Value, key: []const u8) u8 {
+fn get_text_err(object: *const json.Value, key: str) u8 {
   _ = json.get<[]const u8>(object, key) catch err { return code_of(err) }
   return 0
 }
@@ -74,10 +74,10 @@ fn hex_fails(arena: *mem.Arena, source: []const u8) bool {
   _ = hex.decode(arena, source) catch { return true }
   return false
 }
-fn f32_of(object: *const json.Value, key: []const u8) f32 {
+fn f32_of(object: *const json.Value, key: str) f32 {
   return json.get<f32>(object, key) catch { #panic("json f32") }
 }
-fn i32_of(object: *const json.Value, key: []const u8) i32 {
+fn i32_of(object: *const json.Value, key: str) i32 {
   return json.get<i32>(object, key) catch { #panic("json i32") }
 }
 fn main() {
@@ -93,7 +93,7 @@ fn main() {
   check((numbers.value_base<u32>("ff", 16) catch 0) == 255 && too_large_at<u8>("777") == 0, "bases")
   check(too_large_at<u64>("18446744073709551616") == 19, "u64 overflow offset")
   check((numbers.value<isize>("-5") catch 0) == -5 && (numbers.value<usize>("5") catch 0) == 5, "pointer-sized")
-  name := "config.json"
+  name: []const u8 = "config.json"
   dot := bytes.find(name, ".") catch { #panic("find") }
   check(dot == 6 && bytes.equal(name[..dot], "config"), "find")
   missing := bytes.find(name, "#") catch name.len
@@ -109,11 +109,11 @@ fn main() {
   lines := text.scanner("one\r\ntwo")
   first := text.next_line(&lines)
   second := text.next_line(&lines)
-  check(bytes.equal(first, "one") && bytes.equal(second, "two") && !lines.ended, "scanner")
+  check(first == "one" && second == "two" && !lines.ended, "scanner")
   _ = text.next_line(&lines)
   check(lines.ended, "scanner end")
   fields := text.Scanner{ source: "a  bc" }
-  check(bytes.equal(text.next_field(&fields), "a") && bytes.equal(text.next_field(&fields), "bc"), "fields")
+  check(text.next_field(&fields) == "a" && text.next_field(&fields) == "bc", "fields")
   doc := parse(arena, "{\"x\": 2.5, \"name\": \"boss\", \"hp\": 40, \"alive\": true, \"tags\": [1, 2]}")
   check(!doc.failed, "json parse")
   check(f32_of(doc.root, "x") == 2.5 && i32_of(doc.root, "hp") == 40, "json numbers")

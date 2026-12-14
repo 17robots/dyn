@@ -1,2 +1,2 @@
 #target(kernel: linux)
-fn executable() []const u8 { return "./build/process-platform" }
+fn executable() str { return "./build/process-platform" }

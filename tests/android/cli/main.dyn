@@ -7,7 +7,7 @@ fn main() {
   arena := mem.arena_alloc(1 << 16)
   defer mem.arena_release(arena)
   arguments := process.arguments(arena) catch { #panic("arguments") }
-  last := "none"
+  last: str = "none"
   if arguments.len > 1 {
     last = arguments[arguments.len - 1]
   }

@@ -56,7 +56,7 @@ def program(seed):
             jumps.append(choice.split('\n')[-1].lstrip().startswith('return') or choice.startswith('{ return'))
             return choice
         wildcard = rng.randint(0, len(arms))
-        lines = [f'fn pick{number}(key: []const u8) i32 {{', '  hits: i32 = 0', '  case key {']
+        lines = [f'fn pick{number}(key: str) i32 {{', '  hits: i32 = 0', '  case key {']
         for i, patterns in enumerate(arms):
             if i == wildcard:
                 lines.append('    _ => ' + body(-7))
@@ -81,7 +81,7 @@ def program(seed):
 
 # Bodies that leave a loop: break and continue run at the leaf.
 LOOP = '''use "std/console"
-fn count(words: [][]const u8) i32 {
+fn count(words: []str) i32 {
   total: i32 = 0
   for w in words {
     case w {
@@ -97,7 +97,7 @@ fn count(words: [][]const u8) i32 {
   return total
 }
 fn main() {
-  words: [8][]const u8 = ["alpha", "beta", "delta", "gamma", "zeta", "epsilon", "stop", "alpha"]
+  words: [8]str = ["alpha", "beta", "delta", "gamma", "zeta", "epsilon", "stop", "alpha"]
   console.println("{}", count(words[..]))
 }
 '''
@@ -105,7 +105,7 @@ fn main() {
 # The shape of a command table, with lengths 2 to 8 so the length dispatch
 # is dense enough for a jump table; for the machine-code checks below.
 TABLE = '''use "std/console"
-fn pick(key: []const u8) i32 {
+fn pick(key: str) i32 {
   case key {
     "open" => { return 0 }
     "close" => { return 1 }
@@ -122,7 +122,7 @@ fn pick(key: []const u8) i32 {
     _ => { return -1 }
   }
 }
-keep: fn(key: []const u8) i32 = pick
+keep: fn(key: str) i32 = pick
 fn main() {
   console.println("{} {} {}", keep("split"), keep("quit"), keep("nope"))
 }

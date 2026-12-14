@@ -15,7 +15,7 @@ use "core/slice"
 const NanosecondsPerSecond: i64 = 1_000_000_000
 
 // The cookie's name, and the lengths of a token and a CSRF secret (hex).
-pub const CookieName: []const u8 = "sid"
+pub const CookieName: str = "sid"
 pub const TokenLength: usize = 64
 pub const CsrfLength: usize = 32
 pub const Slots: usize = 256
@@ -23,7 +23,7 @@ pub const DataSize: usize = 64
 
 // A session as handlers see it. csrf and data point into the cache, valid
 // until the worker's next request.
-pub struct Session { user: i64, csrf: []const u8, data: []const u8 }
+pub struct Session { user: i64, csrf: str, data: []const u8 }
 
 struct Slot { token: [TokenLength]u8, user: i64, csrf: [CsrfLength]u8, data: [DataSize]u8, data_length: usize, expires: i64 }
 
@@ -35,10 +35,10 @@ pub struct Cache { slots: [Slots]Slot, copy: versions.Copy }
 pub struct Shared { sessions: versions.Shared }
 
 // A new session to store: token, csrf, and the Set-Cookie value.
-pub struct New { token: []const u8, csrf: []const u8, cookie: http.Cookie }
+pub struct New { token: str, csrf: str, cookie: http.Cookie }
 
 // The request's session token, or empty when it has none of the right form.
-pub fn token(request: *const http.Request) []const u8 {
+pub fn token(request: *const http.Request) str {
   // No session cookie is the usual case for a new visitor.
   value := http.cookie(request, CookieName) catch ""
   if value.len != TokenLength { return "" }
@@ -48,7 +48,7 @@ pub fn token(request: *const http.Request) []const u8 {
 // The session for token from the cache: a store answer for it that is
 // unexpired at now and not forgotten since. NotFound when there is none;
 // then ask the store and remember its answer.
-pub fn cached(cache: *Cache, shared: *Shared, token: []const u8, now: i64) Session!io.IoErr {
+pub fn cached(cache: *Cache, shared: *Shared, token: str, now: i64) Session!io.IoErr {
   seen := versions.stale(&cache.copy, &shared.sessions)
   if seen != 0 {
     for i in 0..Slots {
@@ -59,21 +59,21 @@ pub fn cached(cache: *Cache, shared: *Shared, token: []const u8, now: i64) Sessi
   // No session token, or not cached.
   if token.len != TokenLength { fail .NotFound }
   slot := slot_of(cache, token)
-  if slot.expires <= now || !crypto.equal_constant_time(slot.token[..], token) { fail .NotFound }
-  return Session{ user: slot.user, csrf: slot.csrf[..], data: slot.data[..slot.data_length] }
+  if slot.expires <= now || !crypto.equal_constant_time(slot.token[..], #cast([]const u8, token)) { fail .NotFound }
+  return Session{ user: slot.user, csrf: #cast(str, slot.csrf[..]), data: slot.data[..slot.data_length] }
 }
 
 // Caches what the store returned for token and returns it as a Session.
 // InvalidInput when token or csrf has the wrong length or data is too long.
-pub fn remember(cache: *Cache, token: []const u8, user: i64, csrf: []const u8, data: []const u8,
+pub fn remember(cache: *Cache, token: str, user: i64, csrf: str, data: []const u8,
   expires: i64) Session!io.IoErr {
   if token.len != TokenLength || csrf.len != CsrfLength || data.len > DataSize { fail .InvalidInput }
   slot := slot_of(cache, token)
   slot.* = Slot{ user: user, data_length: data.len, expires: expires }
-  _ = slice.copy(slot.token[..], token)
-  _ = slice.copy(slot.csrf[..], csrf)
+  _ = slice.copy(slot.token[..], #cast([]const u8, token))
+  _ = slice.copy(slot.csrf[..], #cast([]const u8, csrf))
   _ = slice.copy(slot.data[..], data)
-  return Session{ user: user, csrf: slot.csrf[..], data: slot.data[..slot.data_length] }
+  return Session{ user: user, csrf: #cast(str, slot.csrf[..]), data: slot.data[..slot.data_length] }
 }
 
 // A fresh token and CSRF secret in arena, and the cookie that carries the
@@ -88,9 +88,9 @@ pub fn start(arena: *mem.Arena, duration: i64) New!io.IoErr {
   // Hex takes two characters a byte.
   raw: [TokenLength / 2]u8
   random.fill(raw[..]) catch { fail .System(0) }
-  token := hex.encode(arena, raw[..])
+  token := #cast(str, hex.encode(arena, raw[..]))
   random.fill(raw[..CsrfLength / 2]) catch { fail .System(0) }
-  csrf := hex.encode(arena, raw[..CsrfLength / 2])
+  csrf := #cast(str, hex.encode(arena, raw[..CsrfLength / 2]))
   cookie := http.Cookie{ name: CookieName, value: token, path: "/", max_age: seconds, secure: true, http_only: true, same_site: .Lax }
   return New{ token: token, csrf: csrf, cookie: cookie }
 }
@@ -104,8 +104,8 @@ pub fn forget(shared: *Shared) http.Cookie {
 
 // Whether presented (a form field or header) is the session's CSRF secret,
 // compared in constant time. Always false for an empty Session.
-pub fn csrf_ok(session: *const Session, presented: []const u8) bool {
-  return session.csrf.len == CsrfLength && crypto.equal_constant_time(presented, session.csrf)
+pub fn csrf_ok(session: *const Session, presented: str) bool {
+  return session.csrf.len == CsrfLength && crypto.equal_constant_time(#cast([]const u8, presented), #cast([]const u8, session.csrf))
 }
 
 fn hex_nibble(c: u8) usize {
@@ -116,6 +116,6 @@ fn hex_nibble(c: u8) usize {
 }
 
 // The token's last bytes are random hex: decode their nibbles to pick its slot uniformly.
-fn slot_of(cache: *Cache, token: []const u8) *Slot {
+fn slot_of(cache: *Cache, token: str) *Slot {
   return &cache.slots[(hex_nibble(token[TokenLength - 2]) * 16 + hex_nibble(token[TokenLength - 1])) % Slots]
 }

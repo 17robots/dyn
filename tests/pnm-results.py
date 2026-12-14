@@ -45,7 +45,7 @@ fn main() {
  check(decode_fails(arena,"P5\n0 1\n255\n") && mem.arena_mark(arena) == mark)
  check(decode_fails(arena,"P5\n1 1\n255\n") && mem.arena_mark(arena) == mark)
  check(decode_fails(arena,"P2\n2 1\n255\n1") && mem.arena_mark(arena) == mark)
- golden := "P6\n2 1\n255\n\xff\x00\x77\x00\xff\xff"
+ golden: []const u8 = "P6\n2 1\n255\n\xff\x00\x77\x00\xff\xff"
  for cut in 0..golden.len { check(decode_fails(arena,golden[..cut]) && mem.arena_mark(arena) == mark) }
  for i in 0..golden.len {
   for bit in 0..8 {

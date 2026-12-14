@@ -16,23 +16,23 @@ fn main() {
   defer { mem.arena_release(arena) }
 
   greeting := strings.format(arena, "{} + {} = {}", 2, 3, 5)
-  if !bytes.equal(greeting, "2 + 3 = 5") { #panic("format") }
+  if greeting != "2 + 3 = 5" { #panic("format") }
   braces := strings.format(arena, "{{{}}}", "x")
-  if !bytes.equal(braces, "{x}") { #panic("braces") }
+  if braces != "{x}" { #panic("braces") }
 
   list: strings.List
   strings.list_push(arena, &list, "a")
   strings.list_push_format(arena, &list, "b{}", 2)
   strings.list_push(arena, &list, "")
-  if !bytes.equal(strings.list_join(arena, &list, ", "), "a, b2, ") { #panic("join") }
+  if strings.list_join(arena, &list, ", ") != "a, b2, " { #panic("join") }
   empty: strings.List
-  if !bytes.equal(strings.list_join(arena, &empty, ","), "") { #panic("empty join") }
+  if strings.list_join(arena, &empty, ",") != "" { #panic("empty join") }
 
   parts := strings.split(arena, "x,,y,", ",")
-  if parts.len != 4 || !bytes.equal(parts[2], "y") || parts[3].len != 0 { #panic("split") }
-  if !bytes.equal(strings.join(arena, parts, "-"), "x--y-") { #panic("join parts") }
+  if parts.len != 4 || parts[2] != "y" || parts[3].len != 0 { #panic("split") }
+  if strings.join(arena, parts, "-") != "x--y-" { #panic("join parts") }
   copied := strings.clone(arena, "copy")
-  if !bytes.equal(copied, "copy") { #panic("clone") }
+  if copied != "copy" { #panic("clone") }
 
   mem.arena_reset(arena)
   if mem.arena_used(arena) != 0 { #panic("reset") }

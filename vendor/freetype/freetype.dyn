@@ -140,7 +140,7 @@ pub fn renderer(adapter: *Adapter) software.Font {
 fn missing(name: []const u8) Api!io.IoErr {
   fail .NotFound
 }
-fn symbol(handle: dynlib.Handle, name: []const u8) rawptr {
+fn symbol(handle: dynlib.Handle, name: str) rawptr {
   return dynlib.symbol(handle, name) catch nil
 }
 // A missing function fails with NotFound, its name as the failure's path.

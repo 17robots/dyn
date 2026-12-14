@@ -8,13 +8,13 @@ use "core/rand"
 use "heap/strings"
 use "core/slice"
 
-fn write(arena: *mem.Arena, path: []const u8, data: []const u8) {
+fn write(arena: *mem.Arena, path: str, data: []const u8) {
   fs.write_all(path, data) catch { #panic("cannot write a PNG") }
 }
 
 // Encodes pixels at every level asked for, and through an arena too small
 // for the deflate workspace, checking each decodes back to pixels.
-fn encode_all(arena: *mem.Arena, directory: []const u8, name: []const u8, pixels: []const u8, width, height: usize,
+fn encode_all(arena: *mem.Arena, directory: str, name: str, pixels: []const u8, width, height: usize,
   channels: u8) {
   levels: [4]u8 = [0, 1, 6, 9]
   for level in levels {

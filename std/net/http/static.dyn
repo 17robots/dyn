@@ -16,13 +16,13 @@ use sorting "core/sort"
 
 pub struct Asset {
   // URL path below the mount, without a leading slash: "css/app.css".
-  path: []const u8,
-  content_type: []const u8,
+  path: str,
+  content_type: str,
   body: []const u8,
   // Empty when gzip would not be smaller.
   gzip: []const u8,
   // Quoted strong validator: "\"0123456789abcdef\"".
-  etag: []const u8,
+  etag: str,
   // Unix seconds for Last-Modified, or 0 to leave it out.
   modified: i64,
 }
@@ -31,7 +31,7 @@ pub struct Asset {
 pub struct Assets { items: []Asset, count: usize }
 
 
-struct MimeType { extension: []const u8, content_type: []const u8 }
+struct MimeType { extension: str, content_type: str }
 
 const MimeTypes: [36]MimeType = [
   MimeType{ extension: "avif", content_type: "image/avif" },
@@ -74,11 +74,12 @@ const MimeTypes: [36]MimeType = [
 
 // Content type for a file name by its extension, ASCII case-insensitive:
 // "app.CSS" is text/css. Unknown extensions are application/octet-stream.
-pub fn content_type(name: []const u8) []const u8 {
-  dot := bytes.find_last_byte(name, '.') catch { return "application/octet-stream" }
-  slash := bytes.find_last_byte(name, '/') catch name.len
+pub fn content_type(name: str) str {
+  raw := #cast([]const u8, name)
+  dot := bytes.find_last_byte(raw, '.') catch { return "application/octet-stream" }
+  slash := bytes.find_last_byte(raw, '/') catch name.len
   if slash != name.len && slash > dot { return "application/octet-stream" }
-  extension := name[dot + 1..]
+  extension := raw[dot + 1..]
   if extension.len == 0 || extension.len > 16 { return "application/octet-stream" }
   lower: [16]u8
   for i in 0..extension.len {
@@ -89,7 +90,7 @@ pub fn content_type(name: []const u8) []const u8 {
   high := MimeTypes.len
   for low < high {
     mid := low + (high - low) / 2
-    cmp := bytes.compare(MimeTypes[mid].extension, key)
+    cmp := bytes.compare(#cast([]const u8, MimeTypes[mid].extension), key)
     if cmp == 0 { return MimeTypes[mid].content_type }
     if cmp < 0 { low = mid + 1 } else { high = mid }
   }
@@ -97,16 +98,17 @@ pub fn content_type(name: []const u8) []const u8 {
 }
 
 // Media that gzip helps: text, JSON, XML, SVG, JavaScript, WebAssembly.
-fn compressible(media: []const u8) bool {
-  return bytes.starts_with(media, "text/") || bytes.starts_with(media, "application/json") ||
-    bytes.starts_with(media, "application/xml") || bytes.starts_with(media, "application/manifest+json") ||
-    bytes.starts_with(media, "image/svg+xml") || bytes.starts_with(media, "application/wasm")
+fn compressible(media: str) bool {
+  raw := #cast([]const u8, media)
+  return bytes.starts_with(raw, "text/") || bytes.starts_with(raw, "application/json") ||
+    bytes.starts_with(raw, "application/xml") || bytes.starts_with(raw, "application/manifest+json") ||
+    bytes.starts_with(raw, "image/svg+xml") || bytes.starts_with(raw, "application/wasm")
 }
 
 // An Asset for body with path, in arena: content type from the extension,
 // the strong ETag from a 64-bit FNV-1a hash, and a gzip copy at level 9 when
 // the type compresses and the copy is smaller. body is borrowed.
-pub fn push_asset(arena: *mem.Arena, path: []const u8, body: []const u8) Asset {
+pub fn push_asset(arena: *mem.Arena, path: str, body: []const u8) Asset {
   item := Asset{ path: path, content_type: content_type(path), body: body }
   digest := hash.fnv1a64(body)
   tag := mem.push_bytes(arena, 18)
@@ -116,7 +118,7 @@ pub fn push_asset(arena: *mem.Arena, path: []const u8, body: []const u8) Asset {
     tag[1 + i] = digits[#cast(usize, (digest >> #cast(u64, 60 - 4 * i)) & 15)]
   }
   tag[17] = '"'
-  item.etag = tag
+  item.etag = #cast(str, tag)
   if compressible(item.content_type) && body.len > 256 {
     mark := mem.arena_mark(arena)
     encoded := gzip.compress(arena, body, 9)
@@ -130,7 +132,7 @@ pub fn push_asset(arena: *mem.Arena, path: []const u8, body: []const u8) Asset {
 }
 
 fn asset_less(left: Asset, right: Asset) bool {
-  return bytes.compare(left.path, right.path) < 0
+  return bytes.compare(#cast([]const u8, left.path), #cast([]const u8, right.path)) < 0
 }
 
 // Assets from path, body pairs, such as ("app.js", #load("static/app.js")),
@@ -139,7 +141,7 @@ pub fn assets_of(arena: *mem.Arena, pairs: ...[]const u8) Assets {
   count := pairs.len / 2
   items := mem.push_array<Asset>(arena, count)
   for i in 0..count {
-    items[i] = push_asset(arena, pairs[2 * i], pairs[2 * i + 1])
+    items[i] = push_asset(arena, #cast(str, pairs[2 * i]), pairs[2 * i + 1])
   }
   assets := Assets{ items: items, count: count }
   sort_assets(&assets)
@@ -162,13 +164,13 @@ pub fn sort_assets(assets: *Assets) {
 }
 
 // The asset at path, or nil. assets must be sorted (sort_assets).
-pub fn find_asset(assets: *const Assets, path: []const u8) *const Asset {
+pub fn find_asset(assets: *const Assets, path: str) *const Asset {
   low: usize = 0
   high := assets.count
   for low < high {
     middle := low + (high - low) / 2
     candidate := &assets.items[middle]
-    cmp := bytes.compare(candidate.path, path)
+    cmp := bytes.compare(#cast([]const u8, candidate.path), #cast([]const u8, path))
     if cmp == 0 { return candidate }
     if cmp < 0 {
       low = middle + 1
@@ -184,14 +186,14 @@ pub fn find_asset(assets: *const Assets, path: []const u8) *const Asset {
 // when storage is too small or a file exceeds maximum bytes, InvalidInput
 // for directories nested more than 32 deep, and with the operating system's
 // failure when a directory or file cannot be read.
-pub fn load_directory(arena: *mem.Arena, root: []const u8, storage: []Asset, maximum: usize) Assets!io.IoErr {
+pub fn load_directory(arena: *mem.Arena, root: str, storage: []Asset, maximum: usize) Assets!io.IoErr {
   assets := Assets{ items: storage }
   try load_tree(arena, root, "", &assets, maximum, 0)
   sort_assets(&assets)
   return assets
 }
 
-fn join_temp_path(scratch: []u8, arena: *mem.Arena, left: []const u8, right: []const u8) []const u8 {
+fn join_temp_path(scratch: []u8, arena: *mem.Arena, left: str, right: str) str {
   if left.len + right.len + 2 + mem.ArenaBufferOverhead <= scratch.len {
     temp := mem.arena_from_buffer(scratch)
     return paths.join(temp, left, right)
@@ -199,7 +201,7 @@ fn join_temp_path(scratch: []u8, arena: *mem.Arena, left: []const u8, right: []c
   return paths.join(arena, left, right)
 }
 
-fn load_tree(arena: *mem.Arena, root: []const u8, relative: []const u8, assets: *Assets, maximum: usize, depth: usize) !io.IoErr {
+fn load_tree(arena: *mem.Arena, root: str, relative: str, assets: *Assets, maximum: usize, depth: usize) !io.IoErr {
   if depth > 32 { fail .InvalidInput }
   path_scratch: [1024 + mem.ArenaBufferOverhead]u8
   directory_path := root
@@ -232,7 +234,7 @@ fn load_tree(arena: *mem.Arena, root: []const u8, relative: []const u8, assets: 
 
 // Whether the request's Accept-Encoding allows coding (RFC 9110 12.5.3): it
 // is listed, or "*" is, with a q-value above zero.
-pub fn accepts_encoding(request: *const Request, coding: []const u8) bool {
+pub fn accepts_encoding(request: *const Request, coding: str) bool {
   header := find_header(request, "Accept-Encoding")
   if !header.found { return false }
   rest := header.value
@@ -255,7 +257,7 @@ pub fn accepts_encoding(request: *const Request, coding: []const u8) bool {
         }
       }
     }
-    if bytes.equal_ascii_fold(name, coding) { return allowed }
+    if bytes.equal_ascii_fold(name, #cast([]const u8, coding)) { return allowed }
     if bytes.equal(name, "*") {
       wildcard = allowed
     }
@@ -287,10 +289,10 @@ fn etag_matches_value(header_value: []const u8, etag: []const u8) bool {
 
 // If-None-Match against etag: "*" or a listed tag, comparing weakly (W/
 // prefixes ignored), as RFC 9110 13.1.2 requires for GET and HEAD.
-pub fn etag_matches(request: *const Request, etag: []const u8) bool {
+pub fn etag_matches(request: *const Request, etag: str) bool {
   header := find_header(request, "If-None-Match")
   if !header.found { return false }
-  return etag_matches_value(header.value, etag)
+  return etag_matches_value(header.value, #cast([]const u8, etag))
 }
 
 // A single byte range of a representation, as a half-open interval.
@@ -348,7 +350,7 @@ pub fn byte_range(request: *const Request, length: usize) ByteRange!io.IoErr {
 
 // 0 for a usable range, 1 for none (send everything), 2 past the end (416).
 fn range_outcome(request: *const Request, length: usize, wanted: *ByteRange) u8 {
-  if !bytes.equal(request.method, "GET") && !bytes.equal(request.method, "HEAD") { return 1 }
+  if request.method != "GET" && request.method != "HEAD" { return 1 }
   found := byte_range(request, length) catch err {
     case err {
       .NotFound => { return 1 }
@@ -365,8 +367,8 @@ fn range_current(request: *const Request, asset: *const Asset) bool {
   header := find_header(request, "If-Range")
   if !header.found { return true }
   value := trim_ows(header.value)
-  if value.len > 0 && value[0] == '"' { return bytes.equal(value, asset.etag) }
-  parsed := parse_date(value) catch { return false }
+  if value.len > 0 && value[0] == '"' { return bytes.equal(value, #cast([]const u8, asset.etag)) }
+  parsed := parse_date(#cast(str, value)) catch { return false }
   return asset.modified != 0 && parsed == asset.modified
 }
 
@@ -377,7 +379,7 @@ fn range_current(request: *const Request, asset: *const Asset) bool {
 // accepts gzip. cache_control is sent
 // as Cache-Control when not empty, such as "public, max-age=31536000,
 // immutable" for fingerprinted names or "no-cache" to revalidate each time.
-pub fn serve_asset(response: *Response, request: *const Request, asset: *const Asset, cache_control: []const u8) !io.IoErr {
+pub fn serve_asset(response: *Response, request: *const Request, asset: *const Asset, cache_control: str) !io.IoErr {
   headers: [7]Header
   count: usize = 0
   headers[count] = Header{ name: "ETag", value: asset.etag }
@@ -398,11 +400,11 @@ pub fn serve_asset(response: *Response, request: *const Request, asset: *const A
   not_modified := false
   if_none_match := find_header(request, "If-None-Match")
   if if_none_match.found {
-    not_modified = etag_matches_value(if_none_match.value, asset.etag)
+    not_modified = etag_matches_value(if_none_match.value, #cast([]const u8, asset.etag))
   } else if asset.modified != 0 {
     since := find_header(request, "If-Modified-Since")
     if since.found {
-      parsed := parse_date(since.value) catch 0
+      parsed := parse_date(#cast(str, since.value)) catch 0
       not_modified = parsed != 0 && parsed >= asset.modified
     }
   }
@@ -420,14 +422,14 @@ pub fn serve_asset(response: *Response, request: *const Request, asset: *const A
     fmt.write(&content_range, "bytes ")
     if outcome == 2 {
       fmt.print(&content_range, "*/{}", asset.body.len)
-      headers[count] = Header{ name: "Content-Range", value: fmt.bytes(&content_range) }
+      headers[count] = Header{ name: "Content-Range", value: fmt.text(&content_range) }
       count += 1
       try respond(response, "", ResponseOptions{ status: StatusRangeNotSatisfiable, content_type: asset.content_type,
         headers: headers[..count] })
       return
     }
     fmt.print(&content_range, "{}-{}/{}", wanted.start, wanted.end - 1, asset.body.len)
-    headers[count] = Header{ name: "Content-Range", value: fmt.bytes(&content_range) }
+    headers[count] = Header{ name: "Content-Range", value: fmt.text(&content_range) }
     count += 1
     try respond(response, asset.body[wanted.start..wanted.end], ResponseOptions{ status: StatusPartialContent,
       content_type: asset.content_type, headers: headers[..count] })

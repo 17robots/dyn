@@ -25,7 +25,7 @@ use "std/console"
 fn main() {
   scratch := mem.arena_alloc(64 * mem.KiB)
   defer mem.arena_release(scratch)
-  title := "Fish & <Chips>"
+  title: str = "Fish & <Chips>"
   writer := html.writer(mem.push_bytes(scratch, 6 * title.len + 64))
   html.markup(&writer, html.trusted("<h1>"))
   html.text(&writer, title)

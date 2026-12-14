@@ -42,7 +42,7 @@ fn count(counter: *Counter) {
 fn main() {
   program := process.start()
   arena := program.arena
-  if program.args.len > 1 && bytes.equal(program.args[1], "child") {
+  if program.args.len > 1 && program.args[1] == "child" {
     console.println("child {}", process.environment_or(arena, "DYN_SECCOMP", "unset"))
     return
   }
@@ -59,7 +59,7 @@ fn main() {
   for {
     entry := fs.next_entry(&directory) catch { #panic("next_entry") }
     if directory.ended { break }
-    if bytes.equal(entry.name, "b.txt") { entries += 1 }
+    if entry.name == "b.txt" { entries += 1 }
   }
   fs.close_directory(&directory)
   fs.remove("work/b.txt") catch { #panic("remove") }
@@ -107,8 +107,8 @@ fn main() {
   for fiber.resume(f) == .Suspended {}
   fiber.release(f)
   // A child process: this program again.
-  argv: [2][]const u8 = [program.args[0], "child"]
-  environment: [1][]const u8 = ["DYN_SECCOMP=1"]
+  argv: [2]str = [program.args[0], "child"]
+  environment: [1]str = ["DYN_SECCOMP=1"]
   captured := process.capture(arena, program.args[0], argv[..], process.Options{ environment: environment[..] },
     process.CaptureOptions{}) catch { #panic("capture") }
   if !bytes.equal(captured.output, "child 1\n") || captured.exit.code != 0 { #panic("child") }

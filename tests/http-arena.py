@@ -83,7 +83,7 @@ fn sink(raw: rawptr, data: []const u8) usize!io.IoErr {
   _ = raw
   return data.len
 }
-fn check(wire: []const u8, expected: []const u8, valid: bool, method: []const u8, capacity: usize) {
+fn check(wire: []const u8, expected: []const u8, valid: bool, method: str, capacity: usize) {
   splits := wire.len + 1
   if splits > 256 { splits = 2 }
   for cut in 0..splits {
@@ -168,7 +168,7 @@ fn live_alias_check() {
   method := mem.push_bytes(arena, 4)
   _ = slice.copy(method, "HEAD")
   feed := Feed{ data: "HTTP/1.1 200 OK\r\nContent-Length: 999999\r\n\r\n", step: 1 }
-  result := http.client_do(arena, io.Reader{ data: &feed, read: read_feed }, io.Writer{ write: sink }, method, "/", "host", "") catch { #panic("live method alias") }
+  result := http.client_do(arena, io.Reader{ data: &feed, read: read_feed }, io.Writer{ write: sink }, #cast(str, method), "/", "host", "") catch { #panic("live method alias") }
   if result.body.len != 0 || !bytes.equal(method, "HEAD") { #panic("live method alias") }
   mem.arena_release(arena)
 }

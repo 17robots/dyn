@@ -49,6 +49,11 @@ fn stream_connect(family: usize, address: []const u8) Connection!io.IoErr {
 pub fn listen_tcp_ipv4(address: *const socket.Ipv4Address, backlog: usize) Listener!io.IoErr {
   return try stream_listen(socket.AddressFamilyIpv4, address.bytes[..], backlog, false)
 }
+// Parses "a.b.c.d:port", "localhost:port", or ":port" and opens a TCP listener.
+pub fn listen_tcp(address: str, backlog: usize) Listener!io.IoErr {
+  parsed := try socket.parse_ipv4(address)
+  return try listen_tcp_ipv4(&parsed, backlog)
+}
 // Like listen_tcp_ipv4 with SO_REUSEPORT set before bind. Several listeners on
 // one address then share incoming connections, balanced by the kernel. Linux
 // only: elsewhere it fails with Unsupported.
@@ -57,6 +62,11 @@ pub fn listen_tcp_ipv4_shared(address: *const socket.Ipv4Address, backlog: usize
 }
 pub fn connect_tcp_ipv4(address: *const socket.Ipv4Address) Connection!io.IoErr {
   return try stream_connect(socket.AddressFamilyIpv4, address.bytes[..])
+}
+// Parses "a.b.c.d:port" or "localhost:port" and connects over TCP.
+pub fn connect_tcp(address: str) Connection!io.IoErr {
+  parsed := try socket.parse_ipv4(address)
+  return try connect_tcp_ipv4(&parsed)
 }
 pub fn listen_tcp_ipv6(address: *const socket.Ipv6Address, backlog: usize) Listener!io.IoErr {
   return try stream_listen(socket.AddressFamilyIpv6, address.bytes[..], backlog, false)

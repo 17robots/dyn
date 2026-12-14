@@ -13,7 +13,7 @@ use "core/parse"
 use "std/fs"
 use "heap/mem"
 fn require(ok: bool) { if !ok { #panic("integer parsing oracle") } }
-fn parses<T>(text: []const u8) bool {
+fn parses<T>(text: str) bool {
  _ = parse.value<T>(text) catch { return false }
  return true
 }
@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-string-integers-') as tmp:
   length := #cast(usize,word(data,&at))
   expected := #cast({name},word(data,&at))
   valid := word(data,&at) != 0
-  text := data[at..at+length]
+  text := #cast(str, data[at..at+length])
   at += length
   require((parse.value_base<{name}>(text, base) catch 0) == expected)
   if base == 10 {{ require(parses<{name}>(text) == valid)\n   require((parse.value<{name}>(text) catch 0) == expected) }}

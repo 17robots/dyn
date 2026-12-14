@@ -14,12 +14,12 @@ use "core/bytes"
 fn check(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 // A parse's value, or failed and its error.
 struct Outcome { value: flags.Parsed, failed: bool, failure: flags.ArgsErr }
-fn parse(arena: *mem.Arena, options: []const flags.Option, arguments: [][]const u8) Outcome {
+fn parse(arena: *mem.Arena, options: []const flags.Option, arguments: []const str) Outcome {
   value := flags.parse(arena, options, arguments) catch err { return Outcome{ failed: true, failure: err } }
   return Outcome{ value: value }
 }
-fn message(outcome: *const Outcome, text: []const u8) bool {
-  return outcome.failed && bytes.equal(flags.message(outcome.failure), text)
+fn message(outcome: *const Outcome, text: str) bool {
+  return outcome.failed && flags.message(outcome.failure) == text
 }
 fn unknown_at(outcome: *const Outcome, index: usize) bool {
   if !outcome.failed { return false }
@@ -35,19 +35,19 @@ fn main() {
   arena := mem.arena_from_buffer(backing[..])
   prefix := mem.push_array<u8>(arena, 3)
   prefix[0] = 91
-  choices: [2][]const u8 = ["fast", "slow"]
+  choices: [2]str = ["fast", "slow"]
   options: [5]flags.Option = [flags.bool_option("verbose", 'v'), flags.integer_option("count", 'n'), flags.float_option("ratio", 'r'), flags.choice_option("mode", 'm', choices[..]), flags.string_option("output", 'o')]
   options[3].default_value = "slow"
   output: [3]u8 = ['o', 'u', 't']
   positional: [3]u8 = ['s', 'r', 'c']
-  args: [10][]const u8 = ["first", "-vvn-42", "--ratio=1.25e2", "-o", output[..], positional[..], "--count", "7", "--", "-v"]
+  args: [10]str = ["first", "-vvn-42", "--ratio=1.25e2", "-o", #cast(str, output[..]), #cast(str, positional[..]), "--count", "7", "--", "-v"]
   parsed := parse(arena, options[..], args[..])
   check(!parsed.failed, "success")
   values := parsed.value.values
   check(values.len == 5 && values[0].occurrences == 2 && values[1].occurrences == 2, "occurrences")
-  check(bytes.equal(values[1].text, "7") && bytes.equal(values[2].text, "1.25e2"), "typed/last wins")
-  check(values[3].occurrences == 0 && bytes.equal(values[3].text, "slow"), "default")
-  check(parsed.value.positionals.len == 3 && bytes.equal(parsed.value.positionals[0], "first") && bytes.equal(parsed.value.positionals[2], "-v"), "positional order/terminator")
+  check(values[1].text == "7" && values[2].text == "1.25e2", "typed/last wins")
+  check(values[3].occurrences == 0 && values[3].text == "slow", "default")
+  check(parsed.value.positionals.len == 3 && parsed.value.positionals[0] == "first" && parsed.value.positionals[2] == "-v", "positional order/terminator")
   start := #cast(usize, &backing[0])
   check(#cast(usize, &values[0]) >= start && #cast(usize, &values[4]) < start + backing.len, "values owned by fixed arena")
   check(#cast(usize, &parsed.value.positionals[0]) >= start && #cast(usize, &parsed.value.positionals[2]) < start + backing.len, "positionals owned by fixed arena")
@@ -55,13 +55,13 @@ fn main() {
   positional[0] = 'S'
   check(values[4].text[0] == 'O' && parsed.value.positionals[1][0] == 'S', "borrowed strings")
   mark := mem.arena_mark(arena)
-  bad: [1][]const u8 = ["--unknown"]
+  bad: [1]str = ["--unknown"]
   failure := parse(arena, options[..], bad[..])
   check(message(&failure, "unknown option") && unknown_at(&failure, 0), "unknown diagnostic")
   check(failure.value.values.len == 0 && failure.value.positionals.len == 0 && mem.arena_mark(arena) == mark && prefix[0] == 91, "failure rollback")
-  choice_args: [2][]const u8 = ["-m", "fast"]
+  choice_args: [2]str = ["-m", "fast"]
   choice_result := parse(arena, options[..], choice_args[..])
-  check(!choice_result.failed && choice_result.value.values[3].occurrences == 1 && bytes.equal(choice_result.value.values[3].text, "fast"), "explicit choice")
+  check(!choice_result.failed && choice_result.value.values[3].occurrences == 1 && choice_result.value.values[3].text == "fast", "explicit choice")
   mem.arena_rewind(arena, mark)
   bad[0] = "-n"
   missing := parse(arena, options[..], bad[..])
@@ -74,7 +74,7 @@ fn main() {
     result := parse(arena, options[..], bad[..])
     check(message(&result, "invalid value"), "invalid typed")
   }
-  empty: [0][]const u8
+  empty: [0]str
   options[3].default_value = "invalid"
   invalid_default := parse(arena, options[..], empty[..])
   check(message(&invalid_default, "invalid value"), "invalid default")
@@ -98,7 +98,7 @@ fn main() {
   pad := (16-(#cast(usize,&storage[0])&15))&15
   arena := mem.arena_from_buffer(storage[pad..pad+mem.ArenaHeader+1])
   options: [1]flags.Option = [flags.bool_option("verbose", 'v')]
-  arguments: [0][]const u8
+  arguments: [0]str
   _ = flags.parse(arena, options[..], arguments[..]) catch { #panic("parse failed") }
 }
 '''
@@ -108,7 +108,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-flags-arena-') as temporary:
     output = project / 'out'
     for release in (False, True):
         for body, panic in ((SOURCE, False), (PANIC, True),
-                            (PANIC.replace("options: [1]flags.Option = [flags.bool_option(\"verbose\", 'v')]", 'options: [0]flags.Option').replace('arguments: [0][]const u8', 'arguments: [1][]const u8 = ["file"]'), True)):
+                            (PANIC.replace("options: [1]flags.Option = [flags.bool_option(\"verbose\", 'v')]", 'options: [0]flags.Option').replace('arguments: [0]str', 'arguments: [1]str = ["file"]'), True)):
             source.write_text(body)
             subprocess.run([DYN, 'build', str(project), '--no-cache', '--quiet', '--output', str(output),
                             *(['--release'] if release else [])], cwd=ROOT, check=True, timeout=120)

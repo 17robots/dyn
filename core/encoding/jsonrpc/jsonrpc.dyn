@@ -137,7 +137,7 @@ fn header_end(decoder: *Decoder, buffered: []const u8) usize {
 
 // The Content-Length of a header that ends with "\r\n\r\n".
 fn content_length(decoder: *const Decoder, header_text: []const u8) usize!parse.ParseErr {
-  name := "content-length"
+  name: []const u8 = "content-length"
   found := false
   length: usize = 0
   at: usize = 0

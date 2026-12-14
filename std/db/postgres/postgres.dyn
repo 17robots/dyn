@@ -22,13 +22,13 @@ pub const PROTOCOL_V3: u32 = 196608 // (3 << 16) | 0
 pub const SSL_REQUEST_CODE: u32 = 80877103
 
 pub struct Column {
-  name: []const u8,
+  name: str,
   type_oid: u32,
   type_size: i16,
 }
 
 pub struct Field {
-  value: []const u8,
+  value: str,
   is_null: bool,
 }
 
@@ -39,8 +39,8 @@ pub struct Row {
 pub struct QueryResult {
   columns: []Column,
   rows: []Row,
-  command_tag: []const u8,
-  error_message: []const u8,
+  command_tag: str,
+  error_message: str,
   has_error: bool,
 }
 
@@ -50,6 +50,11 @@ pub struct Client {
   backend_pid: i32,
   backend_key: i32,
   tx_status: u8,
+  rbuf: [4096]u8,
+  rpos: usize,
+  rlen: usize,
+  wbuf: [2048]u8,
+  wlen: usize,
 }
 
 pub fn client(input: io.Reader, output: io.Writer) Client {
@@ -81,8 +86,58 @@ fn read_exact(r: io.Reader, dst: []u8) !io.IoErr {
   }
 }
 
+fn client_read_exact(c: *Client, dst: []u8) !io.IoErr {
+  got: usize = 0
+  for got < dst.len {
+    if c.rpos < c.rlen {
+      avail := c.rlen - c.rpos
+      need := dst.len - got
+      take := avail
+      if need < take { take = need }
+      _ = slice.copy(dst[got..got + take], c.rbuf[c.rpos..c.rpos + take])
+      c.rpos += take
+      got += take
+      continue
+    }
+    need := dst.len - got
+    if need >= c.rbuf.len {
+      n := try io.read(c.input, dst[got..])
+      if n == 0 { fail .InvalidInput }
+      got += n
+      continue
+    }
+    n := try io.read(c.input, c.rbuf[..])
+    if n == 0 { fail .InvalidInput }
+    c.rpos = 0
+    c.rlen = n
+  }
+}
+
 fn write_all(w: io.Writer, src: []const u8) !io.IoErr {
   try io.write(w, src)
+}
+
+fn client_flush(c: *Client) !io.IoErr {
+  if c.wlen == 0 { return }
+  pending := c.wlen
+  c.wlen = 0
+  try io.write(c.output, c.wbuf[..pending])
+}
+
+fn client_write_buffered(c: *Client, src: []const u8) !io.IoErr {
+  if src.len == 0 { return }
+  if src.len <= c.wbuf.len - c.wlen {
+    _ = slice.copy(c.wbuf[c.wlen..c.wlen + src.len], src)
+    c.wlen += src.len
+    return
+  }
+  try client_flush(c)
+  if src.len <= c.wbuf.len {
+    _ = slice.copy(c.wbuf[..src.len], src)
+    c.wlen = src.len
+    return
+  }
+  try io.write(c.output, src)
 }
 
 struct BackendMsg {
@@ -92,26 +147,31 @@ struct BackendMsg {
 
 fn read_msg(c: *Client, arena: *mem.Arena) BackendMsg!io.IoErr {
   hdr: [5]u8
-  try read_exact(c.input, hdr[..])
+  try client_read_exact(c, hdr[..])
   tag := hdr[0]
   total_len := get_u32(hdr[..], 1)
   if total_len < 4 { fail .InvalidInput }
   body_len := #cast(usize, total_len - 4)
   body := mem.push_bytes(arena, body_len)
   if body_len > 0 {
-    try read_exact(c.input, body)
+    try client_read_exact(c, body)
   }
   return BackendMsg{ tag: tag, body: body }
 }
 
-fn send_tagged(c: *Client, tag: u8, body: []const u8) !io.IoErr {
+fn queue_tagged(c: *Client, tag: u8, body: []const u8) !io.IoErr {
   hdr: [5]u8
   hdr[0] = tag
   put_u32(hdr[..], 1, #cast(u32, body.len + 4))
-  try write_all(c.output, hdr[..])
+  try client_write_buffered(c, hdr[..])
   if body.len > 0 {
-    try write_all(c.output, body)
+    try client_write_buffered(c, body)
   }
+}
+
+fn send_tagged(c: *Client, tag: u8, body: []const u8) !io.IoErr {
+  try queue_tagged(c, tag, body)
+  try client_flush(c)
 }
 
 fn cstr_end(buf: []const u8, start: usize) usize {
@@ -133,27 +193,27 @@ fn parse_error_message(body: []const u8) []const u8 {
 }
 
 // Encodes a PostgreSQL v3.0 StartupMessage into arena.
-pub fn encode_startup(arena: *mem.Arena, user: []const u8, database: []const u8) []u8 {
+pub fn encode_startup(arena: *mem.Arena, user: str, database: str) []u8 {
   total := 4 + 4 + 5 + user.len + 1 + 9 + database.len + 1 + 1
   buf := mem.push_bytes(arena, total)
   put_u32(buf, 0, #cast(u32, total))
   put_u32(buf, 4, PROTOCOL_V3)
   pos: usize = 8
-  u_key := "user"
+  u_key: []const u8 = "user"
   _ = slice.copy(buf[pos..pos + 4], u_key)
   pos += 4
   buf[pos] = 0
   pos += 1
-  _ = slice.copy(buf[pos..pos + user.len], user)
+  _ = slice.copy(buf[pos..pos + user.len], #cast([]const u8, user))
   pos += user.len
   buf[pos] = 0
   pos += 1
-  d_key := "database"
+  d_key: []const u8 = "database"
   _ = slice.copy(buf[pos..pos + 8], d_key)
   pos += 8
   buf[pos] = 0
   pos += 1
-  _ = slice.copy(buf[pos..pos + database.len], database)
+  _ = slice.copy(buf[pos..pos + database.len], #cast([]const u8, database))
   pos += database.len
   buf[pos] = 0
   pos += 1
@@ -198,7 +258,7 @@ pub fn upgrade_tls(arena: *mem.Arena, raw_in: io.Reader, raw_out: io.Writer, cfg
 }
 
 // Performs PostgreSQL v3.0 startup & authentication (Trust / Cleartext / full RFC 7677 SCRAM-SHA-256).
-pub fn startup(c: *Client, arena: *mem.Arena, user: []const u8, database: []const u8, password: []const u8) !io.IoErr {
+pub fn startup(c: *Client, arena: *mem.Arena, user: str, database: str, password: str) !io.IoErr {
   mark := mem.arena_mark(arena)
   msg := encode_startup(arena, user, database)
   try write_all(c.output, msg)
@@ -224,7 +284,7 @@ pub fn startup(c: *Client, arena: *mem.Arena, user: []const u8, database: []cons
       if auth_kind == 3 {
         // AuthenticationCleartextPassword
         pw := mem.push_bytes(arena, password.len + 1)
-        _ = slice.copy(pw[..password.len], password)
+        _ = slice.copy(pw[..password.len], #cast([]const u8, password))
         pw[password.len] = 0
         try send_tagged(c, 'p', pw)
         mem.arena_rewind(arena, rmark)
@@ -236,12 +296,12 @@ pub fn startup(c: *Client, arena: *mem.Arena, user: []const u8, database: []cons
         random.fill(nonce_raw[..]) catch { fail .Unsupported }
         _ = pg_b64_encode(client_nonce[..], nonce_raw[..])
         // client-first-message-bare = "n=,r=" + client_nonce (29 bytes)
-        bare_prefix := "n=,r="
+        bare_prefix: []const u8 = "n=,r="
         _ = slice.copy(client_first_bare[..5], bare_prefix)
         _ = slice.copy(client_first_bare[5..29], client_nonce[..])
         client_first_bare_len = 29
 
-        mech := "SCRAM-SHA-256"
+        mech: []const u8 = "SCRAM-SHA-256"
         first_len := 3 + client_first_bare_len // "n,," + bare
         payload := mem.push_bytes(arena, mech.len + 1 + 4 + first_len)
         _ = slice.copy(payload[..mech.len], mech)
@@ -267,11 +327,11 @@ pub fn startup(c: *Client, arena: *mem.Arena, user: []const u8, database: []cons
         }
         salt_buf: [128]u8
         salt_len := try pg_b64_decode(salt_buf[..], salt_b64)
-        iters := parse.value<u32>(iter_txt) catch { fail .InvalidInput }
+        iters := parse.value_bytes<u32>(iter_txt) catch { fail .InvalidInput }
         if iters == 0 || iters > 1000000 { fail .InvalidInput }
 
         salted: [32]u8
-        try scram_hi(salted[..], password, salt_buf[..salt_len], iters)
+        try scram_hi(salted[..], #cast([]const u8, password), salt_buf[..salt_len], iters)
 
         // client-final-message-without-proof = "c=biws,r=" + full_nonce
         cf_wo_len := 9 + full_nonce.len
@@ -372,23 +432,23 @@ pub fn scram_client_proof(out: []u8, salted_password: []const u8, auth_message: 
 }
 
 // Executes a Simple Query ('Q') and collects all columns, rows, and command tag in arena.
-pub fn query(c: *Client, arena: *mem.Arena, sql: []const u8) QueryResult!io.IoErr {
+pub fn query(c: *Client, arena: *mem.Arena, sql: str) QueryResult!io.IoErr {
   qbuf := mem.push_bytes(arena, sql.len + 1)
-  _ = slice.copy(qbuf[..sql.len], sql)
+  _ = slice.copy(qbuf[..sql.len], #cast([]const u8, sql))
   qbuf[sql.len] = 0
   try send_tagged(c, 'Q', qbuf)
   return try collect_query_result(c, arena)
 }
 
 // Executes a parameterized Extended Query (Parse + Bind + Execute + Sync).
-pub fn query_params(c: *Client, arena: *mem.Arena, sql: []const u8, params: []const []const u8) QueryResult!io.IoErr {
+pub fn query_params(c: *Client, arena: *mem.Arena, sql: str, params: []const str) QueryResult!io.IoErr {
   // Parse ('P'): unnamed stmt "", query, 0 param OIDs
   pbuf := mem.push_bytes(arena, 1 + sql.len + 1 + 2)
   pbuf[0] = 0
-  _ = slice.copy(pbuf[1..1 + sql.len], sql)
+  _ = slice.copy(pbuf[1..1 + sql.len], #cast([]const u8, sql))
   pbuf[1 + sql.len] = 0
   put_u16(pbuf, 2 + sql.len, 0)
-  try send_tagged(c, 'P', pbuf)
+  try queue_tagged(c, 'P', pbuf)
 
   // Bind ('B'): portal "", stmt "", 0 format codes, N params, 0 result formats
   blen: usize = 1 + 1 + 2 + 2 + 2
@@ -407,21 +467,21 @@ pub fn query_params(c: *Client, arena: *mem.Arena, sql: []const u8, params: []co
   for p in params {
     put_u32(bbuf, bpos, #cast(u32, p.len))
     bpos += 4
-    _ = slice.copy(bbuf[bpos..bpos + p.len], p)
+    _ = slice.copy(bbuf[bpos..bpos + p.len], #cast([]const u8, p))
     bpos += p.len
   }
   put_u16(bbuf, bpos, 0)
-  try send_tagged(c, 'B', bbuf)
+  try queue_tagged(c, 'B', bbuf)
 
   // Describe Portal ('D'): 'P' + ""
   desc: [2]u8 = ['P', 0]
-  try send_tagged(c, 'D', desc[..])
+  try queue_tagged(c, 'D', desc[..])
 
   // Execute ('E'): portal "" + max_rows 0 (unlimited)
   exec: [5]u8 = [0, 0, 0, 0, 0]
-  try send_tagged(c, 'E', exec[..])
+  try queue_tagged(c, 'E', exec[..])
 
-  // Sync ('S')
+  // Sync ('S') — flushes the coalesced Parse+Bind+Describe+Execute+Sync in one write.
   empty: [0]u8
   try send_tagged(c, 'S', empty[..])
 
@@ -445,7 +505,7 @@ fn collect_query_result(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr {
       for i in 0..ncols {
         end := cstr_end(m.body, pos)
         if end + 19 > m.body.len { fail .InvalidInput }
-        cname := m.body[pos..end]
+        cname := #cast(str, m.body[pos..end])
         pos = end + 1
         // table_oid(4) + col_attr(2) + type_oid(4) + type_size(2) + type_mod(4) + fmt(2) = 18
         toid := get_u32(m.body, pos + 6)
@@ -470,7 +530,7 @@ fn collect_query_result(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr {
         } else {
           ulen := #cast(usize, flen)
           if pos + ulen > m.body.len { fail .InvalidInput }
-          fields[i] = Field{ value: m.body[pos..pos + ulen], is_null: false }
+          fields[i] = Field{ value: #cast(str, m.body[pos..pos + ulen]), is_null: false }
           pos += ulen
         }
       }
@@ -489,12 +549,12 @@ fn collect_query_result(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr {
     }
     if m.tag == 'C' {
       end := cstr_end(m.body, 0)
-      res.command_tag = m.body[..end]
+      res.command_tag = #cast(str, m.body[..end])
       continue
     }
     if m.tag == 'E' {
       res.has_error = true
-      res.error_message = parse_error_message(m.body)
+      res.error_message = #cast(str, parse_error_message(m.body))
       continue
     }
     if m.tag == 'Z' {
@@ -548,13 +608,13 @@ pub fn decode_f64_be(src: []const u8) f64!io.IoErr {
 }
 
 // Executes a parameterized Extended Query requesting binary result columns (format code 1).
-pub fn query_binary(c: *Client, arena: *mem.Arena, sql: []const u8, params: []const []const u8) QueryResult!io.IoErr {
+pub fn query_binary(c: *Client, arena: *mem.Arena, sql: str, params: []const []const u8) QueryResult!io.IoErr {
   pbuf := mem.push_bytes(arena, 1 + sql.len + 1 + 2)
   pbuf[0] = 0
-  _ = slice.copy(pbuf[1..1 + sql.len], sql)
+  _ = slice.copy(pbuf[1..1 + sql.len], #cast([]const u8, sql))
   pbuf[1 + sql.len] = 0
   put_u16(pbuf, 2 + sql.len, 0)
-  try send_tagged(c, 'P', pbuf)
+  try queue_tagged(c, 'P', pbuf)
 
   blen: usize = 1 + 1 + 2 + 2 + 4 // 1 result format code (binary = 1)
   for p in params {
@@ -577,12 +637,12 @@ pub fn query_binary(c: *Client, arena: *mem.Arena, sql: []const u8, params: []co
   }
   put_u16(bbuf, bpos, 1)
   put_u16(bbuf, bpos + 2, 1)
-  try send_tagged(c, 'B', bbuf)
+  try queue_tagged(c, 'B', bbuf)
 
   desc: [2]u8 = ['P', 0]
-  try send_tagged(c, 'D', desc[..])
+  try queue_tagged(c, 'D', desc[..])
   exec: [5]u8 = [0, 0, 0, 0, 0]
-  try send_tagged(c, 'E', exec[..])
+  try queue_tagged(c, 'E', exec[..])
   empty: [0]u8
   try send_tagged(c, 'S', empty[..])
   return try collect_query_result(c, arena)
@@ -592,9 +652,9 @@ pub fn query_binary(c: *Client, arena: *mem.Arena, sql: []const u8, params: []co
 
 pub struct PoolConfig {
   addr: socket.Ipv4Address,
-  user: []const u8,
-  database: []const u8,
-  password: []const u8,
+  user: str,
+  database: str,
+  password: str,
   use_tls: bool,
   tls: tls13.ClientConfig,
 }
@@ -666,24 +726,24 @@ pub fn pool_close(pool: *Pool) {
 // ---- Prepared Statements (Extended Query Protocol) ----
 
 pub struct PreparedStmt {
-  name: []const u8,
-  sql: []const u8,
+  name: str,
+  sql: str,
 }
 
 // Sends Parse ('P') + Sync ('S') to prepare a named statement on the server.
-pub fn prepare(c: *Client, arena: *mem.Arena, name: []const u8, sql: []const u8) PreparedStmt!io.IoErr {
+pub fn prepare(c: *Client, arena: *mem.Arena, name: str, sql: str) PreparedStmt!io.IoErr {
   pbuf := mem.push_bytes(arena, name.len + 1 + sql.len + 1 + 2)
   pos: usize = 0
-  _ = slice.copy(pbuf[pos..pos + name.len], name)
+  _ = slice.copy(pbuf[pos..pos + name.len], #cast([]const u8, name))
   pos += name.len
   pbuf[pos] = 0
   pos += 1
-  _ = slice.copy(pbuf[pos..pos + sql.len], sql)
+  _ = slice.copy(pbuf[pos..pos + sql.len], #cast([]const u8, sql))
   pos += sql.len
   pbuf[pos] = 0
   pos += 1
   put_u16(pbuf, pos, 0) // 0 explicit parameter OIDs
-  try send_tagged(c, 'P', pbuf)
+  try queue_tagged(c, 'P', pbuf)
   empty: [0]u8
   try send_tagged(c, 'S', empty[..])
   res := try collect_query_result(c, arena)
@@ -696,7 +756,7 @@ pub fn exec_prepared(
   c: *Client,
   arena: *mem.Arena,
   stmt: *const PreparedStmt,
-  params: []const []const u8,
+  params: []const str,
   binary_results: bool,
 ) QueryResult!io.IoErr {
   res_fmt_bytes: usize = 2
@@ -709,7 +769,7 @@ pub fn exec_prepared(
   pos: usize = 0
   bbuf[pos] = 0 // unnamed portal
   pos += 1
-  _ = slice.copy(bbuf[pos..pos + stmt.name.len], stmt.name)
+  _ = slice.copy(bbuf[pos..pos + stmt.name.len], #cast([]const u8, stmt.name))
   pos += stmt.name.len
   bbuf[pos] = 0
   pos += 1
@@ -720,7 +780,7 @@ pub fn exec_prepared(
   for p in params {
     put_u32(bbuf, pos, #cast(u32, p.len))
     pos += 4
-    _ = slice.copy(bbuf[pos..pos + p.len], p)
+    _ = slice.copy(bbuf[pos..pos + p.len], #cast([]const u8, p))
     pos += p.len
   }
   if binary_results {
@@ -729,13 +789,13 @@ pub fn exec_prepared(
   } else {
     put_u16(bbuf, pos, 0)
   }
-  try send_tagged(c, 'B', bbuf)
+  try queue_tagged(c, 'B', bbuf)
 
   desc: [2]u8 = ['P', 0]
-  try send_tagged(c, 'D', desc[..])
+  try queue_tagged(c, 'D', desc[..])
 
   ebuf: [5]u8 = [0, 0, 0, 0, 0]
-  try send_tagged(c, 'E', ebuf[..])
+  try queue_tagged(c, 'E', ebuf[..])
 
   empty: [0]u8
   try send_tagged(c, 'S', empty[..])
@@ -746,9 +806,9 @@ pub fn exec_prepared(
 pub fn close_prepared(c: *Client, arena: *mem.Arena, stmt: *const PreparedStmt) !io.IoErr {
   cbuf := mem.push_bytes(arena, 1 + stmt.name.len + 1)
   cbuf[0] = 'S'
-  _ = slice.copy(cbuf[1..1 + stmt.name.len], stmt.name)
+  _ = slice.copy(cbuf[1..1 + stmt.name.len], #cast([]const u8, stmt.name))
   cbuf[1 + stmt.name.len] = 0
-  try send_tagged(c, 'C', cbuf)
+  try queue_tagged(c, 'C', cbuf)
   empty: [0]u8
   try send_tagged(c, 'S', empty[..])
   res := try collect_query_result(c, arena)
@@ -769,31 +829,31 @@ pub fn rollback(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr {
   return try query(c, arena, "ROLLBACK")
 }
 
-fn concat_sql(arena: *mem.Arena, prefix: []const u8, name: []const u8) []const u8 {
+fn concat_sql(arena: *mem.Arena, prefix: str, name: str) str {
   buf := mem.push_bytes(arena, prefix.len + name.len)
-  _ = slice.copy(buf[..prefix.len], prefix)
-  _ = slice.copy(buf[prefix.len..], name)
-  return buf
+  _ = slice.copy(buf[..prefix.len], #cast([]const u8, prefix))
+  _ = slice.copy(buf[prefix.len..], #cast([]const u8, name))
+  return #cast(str, buf)
 }
 
-pub fn savepoint(c: *Client, arena: *mem.Arena, name: []const u8) QueryResult!io.IoErr {
+pub fn savepoint(c: *Client, arena: *mem.Arena, name: str) QueryResult!io.IoErr {
   return try query(c, arena, concat_sql(arena, "SAVEPOINT ", name))
 }
 
-pub fn rollback_to(c: *Client, arena: *mem.Arena, name: []const u8) QueryResult!io.IoErr {
+pub fn rollback_to(c: *Client, arena: *mem.Arena, name: str) QueryResult!io.IoErr {
   return try query(c, arena, concat_sql(arena, "ROLLBACK TO SAVEPOINT ", name))
 }
 
-pub fn release_savepoint(c: *Client, arena: *mem.Arena, name: []const u8) QueryResult!io.IoErr {
+pub fn release_savepoint(c: *Client, arena: *mem.Arena, name: str) QueryResult!io.IoErr {
   return try query(c, arena, concat_sql(arena, "RELEASE SAVEPOINT ", name))
 }
 
 // ---- COPY IN / COPY OUT Streaming ----
 
 // Starts a COPY ... FROM STDIN operation; expects CopyInResponse ('G').
-pub fn copy_in_start(c: *Client, arena: *mem.Arena, sql: []const u8) !io.IoErr {
+pub fn copy_in_start(c: *Client, arena: *mem.Arena, sql: str) !io.IoErr {
   qbuf := mem.push_bytes(arena, sql.len + 1)
-  _ = slice.copy(qbuf[..sql.len], sql)
+  _ = slice.copy(qbuf[..sql.len], #cast([]const u8, sql))
   qbuf[sql.len] = 0
   try send_tagged(c, 'Q', qbuf)
   for {
@@ -817,9 +877,9 @@ pub fn copy_in_end(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr {
 }
 
 // Executes a COPY ... TO STDOUT operation and collects all CopyData ('d') chunks.
-pub fn copy_out(c: *Client, arena: *mem.Arena, sql: []const u8) []const []const u8!io.IoErr {
+pub fn copy_out(c: *Client, arena: *mem.Arena, sql: str) []const []const u8!io.IoErr {
   qbuf := mem.push_bytes(arena, sql.len + 1)
-  _ = slice.copy(qbuf[..sql.len], sql)
+  _ = slice.copy(qbuf[..sql.len], #cast([]const u8, sql))
   qbuf[sql.len] = 0
   try send_tagged(c, 'Q', qbuf)
   cap: usize = 16
@@ -848,4 +908,138 @@ pub fn copy_out(c: *Client, arena: *mem.Arena, sql: []const u8) []const []const 
     }
   }
   return chunks[..count]
+}
+
+// ---- High-level Connection & Struct Decoding ----
+
+pub struct ConnectConfig {
+  address: str,
+  user: str,
+  database: str,
+  password: str,
+}
+
+pub struct Conn {
+  tcp: net.Connection,
+  pg: Client,
+}
+
+// Connects over TCP to cfg.address ("host:port") and completes PostgreSQL startup
+// authentication. The returned *Conn lives in arena; call close(conn) when done.
+pub fn connect(arena: *mem.Arena, cfg: ConnectConfig) *Conn!io.IoErr {
+  tcp := try net.connect_tcp(cfg.address)
+  errdefer net.connection_close(&tcp)
+  out := mem.push<Conn>(arena)
+  out.tcp = tcp
+  out.pg = client(net.connection_reader(&out.tcp), net.connection_writer(&out.tcp))
+  try startup(&out.pg, arena, cfg.user, cfg.database, cfg.password)
+  return out
+}
+
+pub fn close(conn: *Conn) {
+  if conn == nil { return }
+  _ = terminate(&conn.pg) catch {}
+  net.connection_close(&conn.tcp)
+}
+
+fn pg_decode_field(at: usize, type_id: u64, value: str) !io.IoErr {
+  if type_id == #typeof(str).id {
+    #cast(*str, at).* = value
+    return
+  }
+  if type_id == #typeof([]const u8).id {
+    #cast(*[]const u8, at).* = #cast([]const u8, value)
+    return
+  }
+  if type_id == #typeof(bool).id {
+    if value == "t" || value == "true" || value == "1" {
+      #cast(*bool, at).* = true
+      return
+    }
+    if value == "f" || value == "false" || value == "0" {
+      #cast(*bool, at).* = false
+      return
+    }
+    fail .InvalidInput
+  }
+  if type_id == #typeof(i64).id {
+    #cast(*i64, at).* = parse.value<i64>(value) catch { fail .InvalidInput }
+    return
+  }
+  if type_id == #typeof(i32).id {
+    #cast(*i32, at).* = parse.value<i32>(value) catch { fail .InvalidInput }
+    return
+  }
+  if type_id == #typeof(i16).id {
+    #cast(*i16, at).* = parse.value<i16>(value) catch { fail .InvalidInput }
+    return
+  }
+  if type_id == #typeof(u64).id {
+    #cast(*u64, at).* = parse.value<u64>(value) catch { fail .InvalidInput }
+    return
+  }
+  if type_id == #typeof(u32).id {
+    #cast(*u32, at).* = parse.value<u32>(value) catch { fail .InvalidInput }
+    return
+  }
+  if type_id == #typeof(usize).id {
+    #cast(*usize, at).* = parse.value<usize>(value) catch { fail .InvalidInput }
+    return
+  }
+  if type_id == #typeof(f64).id {
+    #cast(*f64, at).* = parse.value<f64>(value) catch { fail .InvalidInput }
+    return
+  }
+  if type_id == #typeof(f32).id {
+    #cast(*f32, at).* = parse.value<f32>(value) catch { fail .InvalidInput }
+    return
+  }
+  fail .Unsupported
+}
+
+// Decodes rows of res into a slice of structs T by matching column names to
+// struct field names. NULL columns leave fields at T's defaults.
+pub fn decode_rows<T>(arena: *mem.Arena, res: *const QueryResult) []T!io.IoErr {
+  #assert(#typeof(T).kind == TypeKind.Struct, "postgres.decode_rows: T must be a struct")
+  if res.has_error { fail .InvalidInput }
+  info := #typeof(T)
+  out := mem.push_array<T>(arena, res.rows.len)
+  if res.rows.len == 0 { return out }
+  // Precompute column -> struct field offset/type mapping once for all rows.
+  mark := mem.arena_mark(arena)
+  defer mem.arena_rewind(arena, mark)
+  col_offsets := mem.push_array<usize>(arena, res.columns.len)
+  col_types := mem.push_array<u64>(arena, res.columns.len)
+  col_matched := mem.push_array<bool>(arena, res.columns.len)
+  for col_idx in 0..res.columns.len {
+    col_name := res.columns[col_idx].name
+    for member in info.fields {
+      if bytes.equal(member.name, #cast([]const u8, col_name)) {
+        col_offsets[col_idx] = #cast(usize, member.value)
+        col_types[col_idx] = member.type_id
+        col_matched[col_idx] = true
+        break
+      }
+    }
+  }
+  for r in 0..res.rows.len {
+    #init(&out[r])
+    row := res.rows[r]
+    base := #cast(usize, &out[r])
+    limit := res.columns.len
+    if row.fields.len < limit { limit = row.fields.len }
+    for col_idx in 0..limit {
+      if !col_matched[col_idx] { continue }
+      field := row.fields[col_idx]
+      if field.is_null { continue }
+      try pg_decode_field(base + col_offsets[col_idx], col_types[col_idx], field.value)
+    }
+  }
+  return out
+}
+
+// Runs a simple SQL query and decodes every returned row into a slice of T.
+pub fn query_rows<T>(arena: *mem.Arena, c: *Client, sql: str) []T!io.IoErr {
+  res := try query(c, arena, sql)
+  return try decode_rows<T>(arena, &res)
 }

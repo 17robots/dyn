@@ -19,7 +19,7 @@ fn main() {
   arena := mem.arena_alloc(1 << 20)
   watch := signal.watch(signal.Set{ interrupt: true, terminate: true, hangup: true }) catch { #panic("watch") }
   defer signal.close(&watch)
-  arguments: [3][]const u8 = ["sh", "-c", "grep SigBlk /proc/self/status"]
+  arguments: [3]str = ["sh", "-c", "grep SigBlk /proc/self/status"]
   captured := process.capture(arena, "/bin/sh", arguments[..], process.Options{}, process.CaptureOptions{}) catch { #panic("capture") }
   console.println("{}", captured.output)
 }

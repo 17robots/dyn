@@ -31,19 +31,19 @@ fn main() {
   program := process.start()
   args := program.args
   if args.len < 2 { #panic("mode") }
-  if bytes.equal(args[1], "parent") {
-    leaf: [2][]const u8 = [args[0], "leaf"]
+  if args[1] == "parent" {
+    leaf: [2]str = [args[0], "leaf"]
     _ = process.spawn(program.arena, args[0], leaf[..], process.Options{}) catch { #panic("leaf") }
     console.print("P")
     time.sleep(30 * time.Second)
-  } else if bytes.equal(args[1], "leaf") {
+  } else if args[1] == "leaf" {
     console.print("L")
     time.sleep(30 * time.Second)
   } else {
     out := console.stdout()
     nul: [1]u8 = [0]
     for at in 2..args.len {
-      io.write(out, args[at]) catch { #panic("echo") }
+      io.write_str(out, args[at]) catch { #panic("echo") }
       io.write(out, nul[..]) catch { #panic("echo") }
     }
   }
@@ -57,14 +57,15 @@ use mem "heap/mem"
 use "core/slice"
 use time "std/time"
 use bytes "core/bytes"
+use strings "heap/strings"
 use event "std/event"
-const Helper: []const u8 = HELPER_PATH
-const Fixture: []const u8 = FIXTURE_PATH
+const Helper: str = HELPER_PATH
+const Fixture: str = FIXTURE_PATH
 // A variable, not a const: folding these branches away made the compiler
 // fail with "failed to lower typed Dyn IR".
 Posix: bool = POSIX_HOST
 
-fn check(ok: bool, message: []const u8) {
+fn check(ok: bool, message: str) {
   if !ok {
     console.println("FAIL {}", message)
     #panic(message)
@@ -91,7 +92,7 @@ fn write_some(handle: isize, source: []const u8) Outcome {
   count := process.write_pipe(handle, source) catch err { return failure(err) }
   return Outcome{ count: count }
 }
-fn find_in(arena: *mem.Arena, name: []const u8, list: []const u8) Outcome {
+fn find_in(arena: *mem.Arena, name: str, list: str) Outcome {
   found := process.find_executable_in(arena, name, list) catch err { return failure(err) }
   return Outcome{ count: found.len }
 }
@@ -99,7 +100,7 @@ fn tree_kill(child: *process.Child) Outcome {
   process.terminate_tree(child) catch err { return failure(err) }
   return Outcome{}
 }
-fn line_of(arena: *mem.Arena, arguments: [][]const u8) Outcome {
+fn line_of(arena: *mem.Arena, arguments: []const str) Outcome {
   line := process.windows_command_line(arena, arguments) catch err { return failure(err) }
   return Outcome{ count: line.len }
 }
@@ -137,7 +138,7 @@ fn ends_within(handle: isize, milliseconds: i64) bool {
 struct Tree { child: *process.Child, input: isize }
 fn tree(arena: *mem.Arena) Tree {
   out := process.open_pipe(process.PipeOptions{ nonblocking_input: true }) catch { #panic("pipe") }
-  argv: [2][]const u8 = [Helper, "parent"]
+  argv: [2]str = [Helper, "parent"]
   options := process.Options{ output: process.redirect(out.output), group: true }
   child := process.spawn(arena, Helper, argv[..], options) catch { #panic("spawn tree") }
   process.close_pipe(out.output)
@@ -175,7 +176,7 @@ fn trees(arena: *mem.Arena) {
 
 fn shell_tree(arena: *mem.Arena) {
   out := process.open_pipe(process.PipeOptions{ nonblocking_input: true }) catch { #panic("pipe") }
-  argv: [3][]const u8 = ["/bin/sh", "-c", "sleep 30 & echo started; sleep 30"]
+  argv: [3]str = ["/bin/sh", "-c", "sleep 30 & echo started; sleep 30"]
   options := process.Options{ output: process.redirect(out.output), group: true }
   child := process.spawn(arena, "/bin/sh", argv[..], options) catch { #panic("spawn sh") }
   process.close_pipe(out.output)
@@ -194,7 +195,7 @@ fn shell_tree(arena: *mem.Arena) {
 // held the input pipe, which has no reader afterwards.
 fn capture_tree(arena: *mem.Arena) {
   feed := process.open_pipe(process.PipeOptions{ nonblocking_output: true }) catch { #panic("pipe") }
-  argv: [2][]const u8 = [Helper, "parent"]
+  argv: [2]str = [Helper, "parent"]
   options := process.Options{ input: process.redirect(feed.input), group: true }
   result := process.capture(arena, Helper, argv[..], options, process.CaptureOptions{ timeout: 1500 * time.Millisecond }) catch { #panic("capture") }
   check(result.timed_out, "the grandchild keeps output open")
@@ -267,31 +268,32 @@ fn search(arena: *mem.Arena) {
 fn search_posix(arena: *mem.Arena) {
   mark := mem.arena_mark(arena)
   shell := process.find_executable(arena, "sh") catch { #panic("sh on PATH") }
-  check(bytes.ends_with(shell, "/sh"), "sh path")
+  check(strings.ends_with(shell, "/sh"), "sh path")
   check(mem.arena_mark(arena) == mark + shell.len, "only the result stays")
   entries := mem.push_bytes(arena, Fixture.len * 2 + 4)
   used := slice.copy(entries, "::")
-  used += slice.copy(entries[used..], Fixture)
+  used += slice.copy(entries[used..], #cast([]const u8, Fixture))
   entries[used] = 58
   used += 1
-  list := entries[..used]
+  list := #cast(str, entries[..used])
   tool := process.find_executable_in(arena, "tool", list) catch { #panic("tool") }
-  check(bytes.ends_with(tool, "/tool") && bytes.starts_with(tool, Fixture), "tool path")
+  check(strings.ends_with(tool, "/tool") && strings.starts_with(tool, Fixture), "tool path")
   check(find_in(arena, "plain", list).not_found, "a file without execute bits")
   check(find_in(arena, "folder", list).not_found, "a directory")
   check(find_in(arena, "tool", "").not_found, "an empty search")
   direct := process.find_executable_in(arena, tool, "") catch { #panic("direct") }
-  check(bytes.equal(direct, tool), "a path is itself")
+  check(direct == tool, "a path is itself")
   plain := mem.push_bytes(arena, Fixture.len + 6)
-  _ = slice.copy(plain, Fixture)
+  _ = slice.copy(plain, #cast([]const u8, Fixture))
   _ = slice.copy(plain[Fixture.len..], "/plain")
-  check(find_in(arena, plain, list).not_found, "a path without execute bits")
+  check(find_in(arena, #cast(str, plain), list).not_found, "a path without execute bits")
 }
 fn search_windows(arena: *mem.Arena) {
   shell := process.find_executable(arena, "cmd") catch { #panic("cmd on PATH") }
+  shell_bytes := #cast([]const u8, shell)
   lowered := mem.push_bytes(arena, shell.len)
   for at in 0..shell.len {
-    byte := shell[at]
+    byte := shell_bytes[at]
     if byte >= 65 && byte <= 90 {
       byte += 32
     }
@@ -300,11 +302,11 @@ fn search_windows(arena: *mem.Arena) {
   check(bytes.ends_with(lowered, "\\cmd.exe"), "cmd path")
   entries := mem.push_bytes(arena, Fixture.len * 2 + 8)
   used := slice.copy(entries, ";;\"")
-  used += slice.copy(entries[used..], Fixture)
+  used += slice.copy(entries[used..], #cast([]const u8, Fixture))
   used += slice.copy(entries[used..], "\";")
-  list := entries[..used]
+  list := #cast(str, entries[..used])
   tool := process.find_executable_in(arena, "tool", list) catch { #panic("tool") }
-  check(bytes.starts_with(tool, Fixture) && tool.len == Fixture.len + 9, "tool path")
+  check(strings.starts_with(tool, Fixture) && tool.len == Fixture.len + 9, "tool path")
   check(find_in(arena, "tool.exe", list).count == Fixture.len + 9, "tool.exe path")
   check(find_in(arena, "plain", list).not_found, "no extension")
   check(find_in(arena, "notes.txt", list).not_found, "an extension not in PATHEXT")
@@ -312,8 +314,8 @@ fn search_windows(arena: *mem.Arena) {
 }
 
 fn quoting(arena: *mem.Arena) {
-  tricky: [11][]const u8 = ["", "plain", "two words", "it's", "say \"hi\"", "back\\slash", "trail\\", "\\\\\"", "$HOME *", "tab\there", "line\nbreak"]
-  argv: [12][]const u8
+  tricky: [11]str = ["", "plain", "two words", "it's", "say \"hi\"", "back\\slash", "trail\\", "\\\\\"", "$HOME *", "tab\there", "line\nbreak"]
+  argv: [12]str
   argv[0] = "C:\\Program Files\\tool.exe"
   for at in 0..tricky.len {
     argv[at + 1] = tricky[at]
@@ -322,30 +324,30 @@ fn quoting(arena: *mem.Arena) {
   parsed := process.windows_arguments(arena, line) catch { #panic("parse") }
   check(parsed.len == argv.len, "argument count")
   for at in 0..argv.len {
-    check(bytes.equal(parsed[at], argv[at]), "windows round trip")
+    check(parsed[at] == argv[at], "windows round trip")
   }
   one := process.windows_quote(arena, "a\\\"b\\")
-  check(bytes.equal(one, "\"a\\\\\\\"b\\\\\""), "windows_quote")
+  check(one == "\"a\\\\\\\"b\\\\\"", "windows_quote")
   known := process.windows_arguments(arena, "  prog\\x.exe  a\\\\\\\"b \"c d\"\"e\" \\\\\\\\\"f g\" ") catch { #panic("known") }
   check(known.len == 4, "known count")
-  check(bytes.equal(known[0], "prog\\x.exe"), "argv0 keeps backslashes")
-  check(bytes.equal(known[1], "a\\\"b"), "escaped quote")
-  check(bytes.equal(known[2], "c d\"e"), "doubled quote")
-  check(bytes.equal(known[3], "\\\\f g"), "even backslashes")
-  bad: [1][]const u8 = ["a\"b"]
+  check(known[0] == "prog\\x.exe", "argv0 keeps backslashes")
+  check(known[1] == "a\\\"b", "escaped quote")
+  check(known[2] == "c d\"e", "doubled quote")
+  check(known[3] == "\\\\f g", "even backslashes")
+  bad: [1]str = ["a\"b"]
   check(line_of(arena, bad[..]).invalid, "argv0 with a quote")
   if Posix {
     quoted := process.shell_command(arena, tricky[..])
-    check(bytes.equal(process.shell_quote(arena, "it's"), "'it'\\''s'"), "shell_quote")
+    check(process.shell_quote(arena, "it's") == "'it'\\''s'", "shell_quote")
     script := mem.push_bytes(arena, quoted.len + 32)
     used := slice.copy(script, "printf '<%s>' ")
-    used += slice.copy(script[used..], quoted)
-    shell: [3][]const u8 = ["/bin/sh", "-c", script[..used]]
+    used += slice.copy(script[used..], #cast([]const u8, quoted))
+    shell: [3]str = ["/bin/sh", "-c", #cast(str, script[..used])]
     result := process.capture(arena, "/bin/sh", shell[..], process.Options{}, process.CaptureOptions{ timeout: 10000 * time.Millisecond }) catch { #panic("sh capture") }
     at: usize = 0
     for word in tricky {
       check(at < result.output.len && result.output[at] == 60, "open")
-      check(bytes.equal(result.output[at + 1..at + 1 + word.len], word), "sh round trip")
+      check(bytes.equal(result.output[at + 1..at + 1 + word.len], #cast([]const u8, word)), "sh round trip")
       at += word.len + 1
       check(result.output[at] == 62, "close")
       at += 1
@@ -353,7 +355,7 @@ fn quoting(arena: *mem.Arena) {
     check(at == result.output.len, "sh output length")
   }
   // A real spawn passes every argument through unchanged.
-  echo: [13][]const u8
+  echo: [13]str
   echo[0] = Helper
   echo[1] = "echo"
   for index in 0..tricky.len {
@@ -363,7 +365,7 @@ fn quoting(arena: *mem.Arena) {
   offset: usize = 0
   for expected in tricky {
     check(offset + expected.len < echoed.output.len, "echo length")
-    check(bytes.equal(echoed.output[offset..offset + expected.len], expected), "spawn round trip")
+    check(bytes.equal(echoed.output[offset..offset + expected.len], #cast([]const u8, expected)), "spawn round trip")
     check(echoed.output[offset + expected.len] == 0, "echo separator")
     offset += expected.len + 1
   }

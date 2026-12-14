@@ -107,9 +107,9 @@ fn either(a: bool, n: u64) bool {
 }
 
 fn main() {
-  text := "hello_World42 x+y"
+  text: []const u8 = "hello_World42 x+y"
   console.println("{} {} {}", count_word(text[..]), count_or(text[..]), scan(text[..]))
-  other := "axbxc9"
+  other: []const u8 = "axbxc9"
   console.println("{}", scan(other[..]))
   for i: u64 in 0..8 {
     a := (i & 1) != 0

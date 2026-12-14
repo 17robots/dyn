@@ -107,10 +107,10 @@ use utf8 "core/unicode/utf8"
 use "core/bytes"
 use "std/console"
 use "core/panic"
-const Texts: [COUNT][]const u8 = [
+const Texts: [COUNT]str = [
   TEXTS
 ]
-const Queries: [COUNT][]const u8 = [
+const Queries: [COUNT]str = [
   QUERIES
 ]
 fn main() {
@@ -285,16 +285,16 @@ assert inexact > 10, inexact
 
 POSITION = r'''use position "core/text/position"
 use "core/panic"
-fn offset(text: []const u8, line: usize, column: usize, unit: position.Unit) usize {
+fn offset(text: str, line: usize, column: usize, unit: position.Unit) usize {
   return position.offset_from_position(text, position.Position{ line: line, column: column }, unit) catch 9999
 }
-fn at(text: []const u8, value: usize, unit: position.Unit, line: usize, column: usize) bool {
+fn at(text: str, value: usize, unit: position.Unit, line: usize, column: usize) bool {
   found := position.position_from_offset(text, value, unit)
   return found.line == line && found.column == column
 }
 fn main() {
   // "a", e-acute, U+1F600, CR LF, "z", U+4E2D: 1 + 2 + 4 + 2 + 1 + 3 bytes.
-  text := "a\xc3\xa9\xf0\x9f\x98\x80\r\nz\xe4\xb8\xad"
+  text: str = "a\xc3\xa9\xf0\x9f\x98\x80\r\nz\xe4\xb8\xad"
   panic.assert(at(text, 7, .Utf16, 0, 4) && at(text, 7, .Codepoint, 0, 3) && at(text, 7, .Byte, 0, 7), "units")
   panic.assert(offset(text, 0, 4, .Utf16) == 7 && offset(text, 0, 3, .Codepoint) == 7 && offset(text, 0, 7, .Byte) == 7, "offsets")
   panic.assert(offset(text, 0, 3, .Utf16) == 9999, "between surrogates")
@@ -314,7 +314,7 @@ fn main() {
   panic.assert(offset("\xf0\x90\x80\x80!", 0, 2, .Utf16) == 4 && offset("\xf0\x90\x80\x80!", 0, 1, .Utf16) == 9999, "astral edge")
   panic.assert(at("\xff\xfe", 2, .Utf16, 0, 2) && offset("\xff\xfe", 0, 1, .Utf16) == 1, "invalid bytes are one unit")
   // Every code point boundary round-trips, in every unit.
-  sample := "x\xf0\x90\x80\x80y\n\xc3\xa9\r\n\r\xf0\x9f\x98\x80\n"
+  sample: str = "x\xf0\x90\x80\x80y\n\xc3\xa9\r\n\r\xf0\x9f\x98\x80\n"
   for unit in [position.Unit.Byte, position.Unit.Utf16, position.Unit.Codepoint] {
     for value in 0..sample.len + 1 {
       boundary := value == sample.len || (sample[value] & 0xc0) != 0x80
@@ -364,13 +364,13 @@ fn main() {
   some := jsonrpc.header(1234)
   panic.assert(bytes.equal(some.bytes[..some.length], "Content-Length: 1234\r\n\r\n"), "header 1234")
   // Two messages in one buffer, then each byte of a message arriving alone.
-  stream := "Content-Length: 2\r\n\r\n{}content-length:  3 \r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n[1]"
+  stream: []const u8 = "Content-Length: 2\r\n\r\n{}content-length:  3 \r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n[1]"
   decoder := jsonrpc.Decoder{}
   first := jsonrpc.decode(&decoder, stream) catch { #panic("first") }
   panic.assert(first.ready && bytes.equal(first.body, "{}") && first.length == 23, "first frame")
   second := jsonrpc.decode(&decoder, stream[first.length..]) catch { #panic("second") }
   panic.assert(second.ready && bytes.equal(second.body, "[1]") && first.length + second.length == stream.len, "second frame")
-  message := "Content-Length: 5\r\n\r\nhello"
+  message: []const u8 = "Content-Length: 5\r\n\r\nhello"
   split := jsonrpc.Decoder{}
   for end in 0..message.len {
     partial := jsonrpc.decode(&split, message[..end]) catch { #panic("partial") }
@@ -425,13 +425,13 @@ use "core/bytes"
 use "heap/mem"
 use "core/panic"
 arena: *mem.Arena
-fn uri(path: []const u8, style: url.PathStyle) []const u8 {
+fn uri(path: str, style: url.PathStyle) str {
   return url.file_uri_from_path(arena, path, style) catch { return "!" }
 }
-fn path(text: []const u8, style: url.PathStyle) []const u8 {
+fn path(text: str, style: url.PathStyle) str {
   return url.path_from_file_uri(arena, text, style) catch { return "!" }
 }
-fn path_failure(text: []const u8, style: url.PathStyle) parse.ParseErr {
+fn path_failure(text: str, style: url.PathStyle) parse.ParseErr {
   mark := mem.arena_used(arena)
   _ = url.path_from_file_uri(arena, text, style) catch err {
     panic.assert(mem.arena_used(arena) == mark, "nothing pushed on failure")
@@ -455,13 +455,13 @@ fn main() {
   arena = mem.arena_alloc(0)
   posix := url.PathStyle.Posix
   windows := url.PathStyle.Windows
-  panic.assert(bytes.equal(uri("/tmp/a #\xc3\xa9.dyn", posix), "file:///tmp/a%20%23%C3%A9.dyn"), "posix uri")
-  panic.assert(bytes.equal(path("file:///tmp/a%20%23%C3%A9.dyn", posix), "/tmp/a #\xc3\xa9.dyn"), "posix path")
-  panic.assert(bytes.equal(uri("/", posix), "file:///") && bytes.equal(path("file:///", posix), "/"), "root")
-  panic.assert(bytes.equal(uri("/a~b-c_d.e/%", posix), "file:///a~b-c_d.e/%25"), "unreserved and percent")
-  panic.assert(bytes.equal(path("FILE:/a", posix), "/a") && bytes.equal(path("file://LocalHost/a", posix), "/a"), "scheme case, localhost")
-  panic.assert(bytes.equal(path("file:///a%2fb%e4%B8%ad", posix), "/a/b\xe4\xb8\xad"), "lower and upper hex")
-  panic.assert(bytes.equal(uri("relative", posix), "!") && bytes.equal(uri("", posix), "!") && bytes.equal(uri("/a\x00b", posix), "!"), "posix invalid paths")
+  panic.assert(uri("/tmp/a #\xc3\xa9.dyn", posix) == "file:///tmp/a%20%23%C3%A9.dyn", "posix uri")
+  panic.assert(path("file:///tmp/a%20%23%C3%A9.dyn", posix) == "/tmp/a #\xc3\xa9.dyn", "posix path")
+  panic.assert(uri("/", posix) == "file:///" && path("file:///", posix) == "/", "root")
+  panic.assert(uri("/a~b-c_d.e/%", posix) == "file:///a~b-c_d.e/%25", "unreserved and percent")
+  panic.assert(path("FILE:/a", posix) == "/a" && path("file://LocalHost/a", posix) == "/a", "scheme case, localhost")
+  panic.assert(path("file:///a%2fb%e4%B8%ad", posix) == "/a/b\xe4\xb8\xad", "lower and upper hex")
+  panic.assert(uri("relative", posix) == "!" && uri("", posix) == "!" && uri("/a\x00b", posix) == "!", "posix invalid paths")
   panic.assert(invalid_at(path_failure("file:///tmp/%00x", posix)) == 12, "NUL escape")
   panic.assert(invalid_at(path_failure("file:///tmp/%4", posix)) == 12 && invalid_at(path_failure("file:///%zz", posix)) == 8, "malformed escape")
   panic.assert(invalid_at(path_failure("http:///a", posix)) == 0 && invalid_at(path_failure("file:a", posix)) == 5, "scheme and path")
@@ -469,24 +469,24 @@ fn main() {
   panic.assert(invalid_at(path_failure("file://u@h/a", posix)) == 8 && invalid_at(path_failure("file://h:1/a", posix)) == 8, "userinfo and port")
   panic.assert(unsupported_at(path_failure("file://host/path", posix)) == 7, "remote host under posix")
   // Windows: drive letters, separators, UNC and long-path prefixes.
-  panic.assert(bytes.equal(uri("C:\\Users\\me\\a b.txt", windows), "file:///C:/Users/me/a%20b.txt"), "drive uri")
-  panic.assert(bytes.equal(path("file:///C:/Users/me/a%20b.txt", windows), "C:\\Users\\me\\a b.txt"), "drive path")
-  panic.assert(bytes.equal(uri("c:/x/y", windows), "file:///c:/x/y") && bytes.equal(uri("C:\\", windows), "file:///C:/"), "forward slashes, root")
-  panic.assert(bytes.equal(path("file:///c%3A/x", windows), "c:\\x") && bytes.equal(path("file:///C:", windows), "C:\\"), "escaped colon, bare drive")
-  panic.assert(bytes.equal(path("file://localhost/D:/x", windows), "D:\\x"), "localhost drive")
-  panic.assert(bytes.equal(uri("\\\\server\\share\\a b", windows), "file://server/share/a%20b"), "unc uri")
-  panic.assert(bytes.equal(path("file://server/share/a%20b", windows), "\\\\server\\share\\a b"), "unc path")
-  panic.assert(bytes.equal(uri("\\\\?\\C:\\long\\x", windows), "file:///C:/long/x"), "long drive prefix")
-  panic.assert(bytes.equal(uri("\\\\?\\UNC\\srv\\sh\\x", windows), "file://srv/sh/x"), "long unc prefix")
-  panic.assert(bytes.equal(uri("C:x", windows), "!") && bytes.equal(uri("\\x", windows), "!") && bytes.equal(uri("x\\y", windows), "!"), "windows relative")
-  panic.assert(bytes.equal(uri("\\\\\\x", windows), "!") && bytes.equal(uri("\\\\.\\pipe\\x", windows), "!"), "empty host, device path")
+  panic.assert(uri("C:\\Users\\me\\a b.txt", windows) == "file:///C:/Users/me/a%20b.txt", "drive uri")
+  panic.assert(path("file:///C:/Users/me/a%20b.txt", windows) == "C:\\Users\\me\\a b.txt", "drive path")
+  panic.assert(uri("c:/x/y", windows) == "file:///c:/x/y" && uri("C:\\", windows) == "file:///C:/", "forward slashes, root")
+  panic.assert(path("file:///c%3A/x", windows) == "c:\\x" && path("file:///C:", windows) == "C:\\", "escaped colon, bare drive")
+  panic.assert(path("file://localhost/D:/x", windows) == "D:\\x", "localhost drive")
+  panic.assert(uri("\\\\server\\share\\a b", windows) == "file://server/share/a%20b", "unc uri")
+  panic.assert(path("file://server/share/a%20b", windows) == "\\\\server\\share\\a b", "unc path")
+  panic.assert(uri("\\\\?\\C:\\long\\x", windows) == "file:///C:/long/x", "long drive prefix")
+  panic.assert(uri("\\\\?\\UNC\\srv\\sh\\x", windows) == "file://srv/sh/x", "long unc prefix")
+  panic.assert(uri("C:x", windows) == "!" && uri("\\x", windows) == "!" && uri("x\\y", windows) == "!", "windows relative")
+  panic.assert(uri("\\\\\\x", windows) == "!" && uri("\\\\.\\pipe\\x", windows) == "!", "empty host, device path")
   panic.assert(unsupported_at(path_failure("file:///home/x", windows)) == 7, "no drive under windows")
   // Round trips.
   for original in ["/", "/a/b c/\xf0\x9f\x98\x80", "/100%/?#[]@!$&'()*+,;="] {
-    panic.assert(bytes.equal(path(uri(original, posix), posix), original), "posix round trip")
+    panic.assert(path(uri(original, posix), posix) == original, "posix round trip")
   }
   for original in ["C:\\", "Z:\\a\\b c\\\xc3\xa9", "\\\\h\\s\\x;y", "C:\\100%\\#"] {
-    panic.assert(bytes.equal(path(uri(original, windows), windows), original), "windows round trip")
+    panic.assert(path(uri(original, windows), windows) == original, "windows round trip")
   }
 }
 '''

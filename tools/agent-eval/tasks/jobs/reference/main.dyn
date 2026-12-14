@@ -2,11 +2,12 @@ use "core/bufio"
 use "core/bytes"
 use "std/fs"
 use "core/io"
+use "heap/strings"
 
 use "std/console"
 
 // Newline characters in path, read a buffer at a time.
-fn count(path: []const u8) usize!io.IoErr {
+fn count(path: str) usize!io.IoErr {
   file := try fs.open(path)
   defer fs.close(&file)
   buffer: [65536]u8
@@ -19,7 +20,7 @@ fn count(path: []const u8) usize!io.IoErr {
   return lines
 }
 
-fn copy(from: []const u8, to: []const u8) !io.IoErr {
+fn copy(from: str, to: str) !io.IoErr {
   input := try fs.open(from)
   defer fs.close(&input)
   output := try fs.create(to)
@@ -33,13 +34,13 @@ fn copy(from: []const u8, to: []const u8) !io.IoErr {
 }
 
 // Runs one command line. Returns false when it failed or was unknown.
-fn run(line: []const u8) bool {
+fn run(line: str) bool {
   command := line
-  rest: []const u8 = ""
-  space := bytes.find_byte(line, ' ') catch line.len
+  rest: str = ""
+  space := strings.find_byte(line, ' ') catch line.len
   if space < line.len {
     command = line[..space]
-    rest = bytes.trim(line[space + 1..])
+    rest = strings.trim(line[space + 1..])
   }
   case command {
     "count" => {
@@ -50,12 +51,12 @@ fn run(line: []const u8) bool {
       console.println("{} {}", rest, lines)
     }
     "copy" => {
-      split := bytes.find_byte(rest, ' ') catch {
+      split := strings.find_byte(rest, ' ') catch {
         console.eprintln("jobs: copy needs FROM and TO: {}", line)
         return false
       }
       from := rest[..split]
-      to := bytes.trim(rest[split + 1..])
+      to := strings.trim(rest[split + 1..])
       copy(from, to) catch err {
         console.eprintln("jobs: copy {} to {}: {}", from, to, err)
         return false
@@ -87,8 +88,8 @@ fn main() i32 {
       return 1
     }
     if input.ended { break }
-    text := bytes.trim(line)
-    if bytes.equal(text, "quit") { break }
+    text := strings.trim(#cast(str, line))
+    if text == "quit" { break }
     if text.len != 0 && !run(text) {
       all_good = false
     }

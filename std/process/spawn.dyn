@@ -36,7 +36,7 @@ fn native_stream(stream: Redirect) isize {
 // process it creates joins the job too. A child in its own group is outside
 // the terminal's foreground group: Ctrl-C at the terminal does not reach it,
 // and on Linux and macOS reading the terminal stops it, so redirect its input.
-pub struct Options { input: Redirect, output: Redirect, error: Redirect, environment: [][]const u8, directory: []const u8, group: bool }
+pub struct Options { input: Redirect, output: Redirect, error: Redirect, environment: []const str, directory: str, group: bool }
 // A running child process, in the arena spawn was given; pass the pointer
 // around rather than copying the Child. active is true until a wait or close
 // reaps it. group is true from a spawn with Options.group until close; job is
@@ -53,14 +53,14 @@ pub struct Captured { output: []u8, errors: []u8, exit: Exit, timed_out: bool, l
 // it), or any of them in arena's unallocated space, where spawn's own
 // allocations would overwrite it. std/process/pty checks its inputs the
 // same way.
-pub fn check_spawn(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, environment: [][]const u8, directory: []const u8) !io.IoErr {
+pub fn check_spawn(arena: *mem.Arena, path: str, arguments: []const str, environment: []const str, directory: str) !io.IoErr {
   if path.len == 0 || arguments.len == 0 { fail .InvalidInput }
-  if has_nul(path) || has_nul(directory) { fail .InvalidInput }
+  if has_nul(#cast([]const u8, path)) || has_nul(#cast([]const u8, directory)) { fail .InvalidInput }
   for argument in arguments {
-    if has_nul(argument) { fail .InvalidInput }
+    if has_nul(#cast([]const u8, argument)) { fail .InvalidInput }
   }
   for entry in environment {
-    if entry.len == 0 || entry[0] == '=' || has_nul(entry) { fail .InvalidInput }
+    if entry.len == 0 || entry[0] == '=' || has_nul(#cast([]const u8, entry)) { fail .InvalidInput }
     equal: bool = false
     for environment_byte in entry {
       if environment_byte == '=' {
@@ -74,23 +74,23 @@ pub fn check_spawn(arena: *mem.Arena, path: []const u8, arguments: [][]const u8,
 
 // Whether any input lies in the arena's unallocated tail. Already allocated
 // arena inputs stay stable.
-fn inputs_overlap(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, environment: [][]const u8, directory: []const u8) bool {
-  if mem.arena_overlaps_unallocated(arena, path) || mem.arena_overlaps_unallocated(arena, directory) {
+fn inputs_overlap(arena: *mem.Arena, path: str, arguments: []const str, environment: []const str, directory: str) bool {
+  if mem.arena_overlaps_unallocated(arena, #cast([]const u8, path)) || mem.arena_overlaps_unallocated(arena, #cast([]const u8, directory)) {
     return true
   }
   if arguments.len > 0 {
-    slots := #slice(#cast(*const u8, &arguments[0]), arguments.len * #sizeof([]const u8))
+    slots := #slice(#cast(*const u8, &arguments[0]), arguments.len * #sizeof(str))
     if mem.arena_overlaps_unallocated(arena, slots) { return true }
   }
   if environment.len > 0 {
-    slots := #slice(#cast(*const u8, &environment[0]), environment.len * #sizeof([]const u8))
+    slots := #slice(#cast(*const u8, &environment[0]), environment.len * #sizeof(str))
     if mem.arena_overlaps_unallocated(arena, slots) { return true }
   }
   for argument in arguments {
-    if mem.arena_overlaps_unallocated(arena, argument) { return true }
+    if mem.arena_overlaps_unallocated(arena, #cast([]const u8, argument)) { return true }
   }
   for entry in environment {
-    if mem.arena_overlaps_unallocated(arena, entry) { return true }
+    if mem.arena_overlaps_unallocated(arena, #cast([]const u8, entry)) { return true }
   }
   return false
 }
@@ -98,7 +98,7 @@ fn inputs_overlap(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, 
 // Starts path with arguments (argv[0] first). The Child lives in arena.
 // Inputs check_spawn rejects, an input in the arena's free space among them,
 // fail with InvalidInput.
-pub fn spawn(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, configuration: Options) *Child!io.IoErr {
+pub fn spawn(arena: *mem.Arena, path: str, arguments: []const str, configuration: Options) *Child!io.IoErr {
   try check_spawn(arena, path, arguments, configuration.environment, configuration.directory)
   child := mem.push<Child>(arena)
   child.* = try spawn_native(arena, path, arguments, configuration)
@@ -173,7 +173,7 @@ pub struct CaptureOptions { timeout: i64, no_wait: bool, output_limit: usize, er
 // it stopped early or not. A nonzero exit code is a
 // successful capture. Other failures keep nothing and rewind the capture's
 // allocations. An input in the arena's free space fails with InvalidInput.
-pub fn capture(arena: *mem.Arena, path: []const u8, arguments: [][]const u8,
+pub fn capture(arena: *mem.Arena, path: str, arguments: []const str,
   configuration: Options, policy: CaptureOptions) Captured!io.IoErr {
   // Inputs in the arena's unallocated tail would be overwritten by the
   // capture's own allocations before spawn copies them.
@@ -252,7 +252,7 @@ pub fn capture(arena: *mem.Arena, path: []const u8, arguments: [][]const u8,
           break outer
         } else if read.count > 0 {
           progress = true
-          builder.push(state, destination[..read.count])
+          builder.push_bytes(state, destination[..read.count])
         }
         if stream_index == 0 { out_end = read.ended } else { err_end = read.ended }
       }

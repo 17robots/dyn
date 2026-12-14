@@ -10,7 +10,7 @@ pub type IoErr = io.IoErr
 // number, which the system may reuse for the next file opened. File{} is not
 // open. path borrows the text the file was opened with. ended is set when a
 // read finds the end of the file.
-pub struct File { descriptor: isize, active: bool, ended: bool, path: []const u8 }
+pub struct File { descriptor: isize, active: bool, ended: bool, path: str }
 
 // Size, inode, device and the POSIX mode (type and permission bits), then
 // when the contents were last modified and when the file last changed in any
@@ -37,7 +37,7 @@ pub struct Metadata {
 pub enum EntryKind { Unknown, File, Directory, Symlink, Other }
 // One directory entry. name borrows the directory's storage until the next
 // call.
-pub struct DirectoryEntry { name: []const u8, kind: EntryKind }
+pub struct DirectoryEntry { name: str, kind: EntryKind }
 
 fn owned_file(handle: isize) File {
   return File{ descriptor: handle, active: true }
@@ -65,7 +65,7 @@ fn already_exists(code: isize) bool {
 }
 
 // A File for handle, a native result opened from path.
-fn opened_handle(path: []const u8, handle: isize) File!io.IoErr {
+fn opened_handle(path: str, handle: isize) File!io.IoErr {
   if handle < 0 { fail native_err(handle) }
   file := owned_file(handle)
   file.path = path
@@ -73,23 +73,23 @@ fn opened_handle(path: []const u8, handle: isize) File!io.IoErr {
 }
 // native_open modes: 0 read, 1 create or empty, 2 append, 3 create
 // exclusively, 4 write, creating but never emptying (copy_file).
-fn opened(path: []const u8, mode: u8) File!io.IoErr {
-  return try opened_handle(path, native_open(path, mode))
+fn opened(path: str, mode: u8) File!io.IoErr {
+  return try opened_handle(path, native_open(#cast([]const u8, path), mode))
 }
 // Opens path for reading.
-pub fn open(path: []const u8) File!io.IoErr {
+pub fn open(path: str) File!io.IoErr {
   return try opened(path, 0)
 }
 // Creates path for writing, or empties it when it exists.
-pub fn create(path: []const u8) File!io.IoErr {
+pub fn create(path: str) File!io.IoErr {
   return try opened(path, 1)
 }
 // Opens path for writing at its end, creating it when missing.
-pub fn append(path: []const u8) File!io.IoErr {
+pub fn append(path: str) File!io.IoErr {
   return try opened(path, 2)
 }
 // Creates path for writing; fails with AlreadyExists when it exists.
-pub fn create_exclusive(path: []const u8) File!io.IoErr {
+pub fn create_exclusive(path: str) File!io.IoErr {
   return try opened(path, 3)
 }
 
@@ -208,10 +208,15 @@ pub fn unmap(mapping: *[]const u8) {
 }
 
 // Reads one complete file into arena storage, bounded by maximum.
-pub fn read_all(arena: *mem.Arena, path: []const u8, maximum: usize) []u8!io.IoErr {
+pub fn read_all(arena: *mem.Arena, path: str, maximum: usize) []u8!io.IoErr {
   file := try open(path)
   defer close(&file)
   return try read_contents(arena, &file, maximum)
+}
+// Reads a complete file into arena storage as `str` (default bound: 64 MiB).
+// Use read_all when you need raw mutable bytes or a different maximum bound.
+pub fn read_text(arena: *mem.Arena, path: str) str!io.IoErr {
+  return #cast(str, try read_all(arena, path, 64 * mem.MiB))
 }
 // Reads the rest of file into arena storage, bounded by maximum. On a
 // failure, including a file larger than maximum (Capacity), the arena is as
@@ -272,10 +277,19 @@ pub fn read_contents(arena: *mem.Arena, file: *File, maximum: usize) []u8!io.IoE
       if wanted <= total {
         #panic("arena exhausted: the file does not fit")
       }
-      next := mem.push_bytes(arena, wanted)
-      _ = slice.copy(next, output[..total])
-      output = next
-      output_mark = mem.arena_mark(arena) - wanted
+      grow_by := wanted - output.len
+      block := arena.current
+      if output.len > 0 &&
+        #cast(usize, &output[0]) + output.len == #cast(usize, &block.data[0]) + block.offset &&
+        block.data.len - block.offset >= grow_by {
+        _ = mem.push_bytes(arena, grow_by)
+        output = #slice(&output[0], wanted)
+      } else {
+        next := mem.push_bytes(arena, wanted)
+        _ = slice.copy(next, output[..total])
+        output = next
+        output_mark = mem.arena_mark(arena) - wanted
+      }
       output[total] = probe[0]
       total += 1
       continue
@@ -297,21 +311,26 @@ pub fn read_contents(arena: *mem.Arena, file: *File, maximum: usize) []u8!io.IoE
 
 // Creates or replaces path with source. A failed close is not reported: use
 // write_atomic, or create, write and sync, when the write must be durable.
-pub fn write_all(path: []const u8, source: []const u8) !io.IoErr {
+pub fn write_all(path: str, source: []const u8) !io.IoErr {
   file := try create(path)
   defer close(&file)
   try write(&file, source)
 }
 
+// Creates or replaces path with text.
+pub fn write_text(path: str, text: str) !io.IoErr {
+  try write_all(path, #cast([]const u8, text))
+}
+
 // Metadata for path, following symbolic links.
-pub fn metadata(path: []const u8) Metadata!io.IoErr {
+pub fn metadata(path: str) Metadata!io.IoErr {
   info: Metadata
-  try check(native_metadata(path, &info))
+  try check(native_metadata(#cast([]const u8, path), &info))
   return info
 }
 // Whether path exists (following symbolic links). Returns false when missing
 // or inaccessible.
-pub fn exists(path: []const u8) bool {
+pub fn exists(path: str) bool {
   _ = metadata(path) catch { return false }
   return true
 }
@@ -351,22 +370,22 @@ pub fn unchanged(before: Metadata, after: Metadata) bool {
 }
 
 // Removes the file at path.
-pub fn remove(path: []const u8) !io.IoErr {
-  try check(native_remove(path))
+pub fn remove(path: str) !io.IoErr {
+  try check(native_remove(#cast([]const u8, path)))
 }
 // Renames old_path to new_path, replacing new_path when it exists.
-pub fn rename(old_path: []const u8, new_path: []const u8) !io.IoErr {
-  try check(native_rename(old_path, new_path))
+pub fn rename(old_path: str, new_path: str) !io.IoErr {
+  try check(native_rename(#cast([]const u8, old_path), #cast([]const u8, new_path)))
 }
 // Creates the directory path, readable by everyone and writable by its
 // owner (0o755). An existing directory is not a failure; an existing file
 // fails with AlreadyExists.
-pub fn make_directory(path: []const u8) !io.IoErr {
+pub fn make_directory(path: str) !io.IoErr {
   try make_directory_mode(path, 0o755)
 }
 // Creates the directory path and any missing parent directories (mode 0o755).
 // An existing directory is not a failure; an existing file fails with AlreadyExists.
-pub fn make_directory_all(path: []const u8) !io.IoErr {
+pub fn make_directory_all(path: str) !io.IoErr {
   if path.len == 0 { fail .InvalidInput }
   i: usize = 0
   // Skip leading slashes or Windows drive prefix like "C:/".
@@ -388,37 +407,43 @@ pub fn make_directory_all(path: []const u8) !io.IoErr {
 }
 // Like make_directory, with the permission bits mode (ignored on Windows),
 // such as 0o700 for a directory only its owner may enter.
-pub fn make_directory_mode(path: []const u8, mode: usize) !io.IoErr {
-  code := native_make_directory(path, mode)
+pub fn make_directory_mode(path: str, mode: usize) !io.IoErr {
+  raw := #cast([]const u8, path)
+  code := native_make_directory(raw, mode)
   if code < 0 && already_exists(code) {
     info: Metadata
-    if native_metadata(path, &info) == 0 && is_directory(info) { return }
+    if native_metadata(raw, &info) == 0 && is_directory(info) { return }
     fail .AlreadyExists
   }
   try check(code)
 }
 // Creates the directory path with mode; fails with AlreadyExists when
 // anything exists there, so the caller knows it made a new directory.
-pub fn make_directory_exclusive(path: []const u8, mode: usize) !io.IoErr {
-  try check(native_make_directory(path, mode))
+pub fn make_directory_exclusive(path: str, mode: usize) !io.IoErr {
+  try check(native_make_directory(#cast([]const u8, path), mode))
 }
 // Removes the empty directory path.
-pub fn remove_directory(path: []const u8) !io.IoErr {
-  try check(native_remove_directory(path))
+pub fn remove_directory(path: str) !io.IoErr {
+  try check(native_remove_directory(#cast([]const u8, path)))
 }
 
 // An open directory, from open_directory. path borrows the text it was
 // opened with, storage is the caller's entry storage, and ended is set when
 // next_entry finds no more entries. state belongs to the platform.
-pub struct Directory { path: []const u8, ended: bool, storage: []u8, state: DirectoryState }
+pub struct Directory { path: str, ended: bool, storage: []u8, state: DirectoryState }
 
 // Opens the directory path for listing with next_entry. storage holds
 // entry names and must outlive the directory; 4096 bytes is plenty.
-pub fn open_directory(path: []const u8, storage: []u8) Directory!io.IoErr {
+pub fn open_directory(path: str, storage: []u8) Directory!io.IoErr {
   directory: Directory
-  try check(native_open_directory(path, storage, &directory))
+  try check(native_open_directory(#cast([]const u8, path), storage, &directory))
   directory.path = path
   return directory
+}
+// Opens the directory path using a 4096-byte entry buffer from arena.
+pub fn open_dir(arena: *mem.Arena, path: str) Directory!io.IoErr {
+  storage := mem.push_bytes(arena, 4096)
+  return try open_directory(path, storage)
 }
 // The next entry, without "." and "..". At the end it sets
 // directory.ended and returns an entry with an empty name. A name is the
@@ -439,7 +464,7 @@ pub fn close_directory(directory: *Directory) {
 }
 // The names in directory path, copied into arena, without "." and "..".
 // Entries are in the system's order. On a failure the arena is as it was.
-pub fn list(arena: *mem.Arena, path: []const u8) []DirectoryEntry!io.IoErr {
+pub fn list(arena: *mem.Arena, path: str) []DirectoryEntry!io.IoErr {
   storage: [4096]u8
   directory := try open_directory(path, storage[..])
   defer close_directory(&directory)
@@ -460,8 +485,8 @@ pub fn list(arena: *mem.Arena, path: []const u8) []DirectoryEntry!io.IoErr {
       capacity *= 2
     }
     name := mem.push_bytes(arena, entry.name.len)
-    _ = slice.copy(name, entry.name)
-    entries[count] = DirectoryEntry{ name: name, kind: entry.kind }
+    _ = slice.copy(name, #cast([]const u8, entry.name))
+    entries[count] = DirectoryEntry{ name: #cast(str, name), kind: entry.kind }
     count += 1
   }
   return entries[..count]
@@ -470,17 +495,17 @@ pub fn list(arena: *mem.Arena, path: []const u8) []DirectoryEntry!io.IoErr {
 // Metadata for path itself: a symbolic link is described as a link (see
 // is_symbolic_link), not as what it points at. Windows counts symbolic links
 // and junctions as links.
-pub fn link_metadata(path: []const u8) Metadata!io.IoErr {
+pub fn link_metadata(path: str) Metadata!io.IoErr {
   info: Metadata
-  try check(native_link_metadata(path, &info))
+  try check(native_link_metadata(#cast([]const u8, path), &info))
   return info
 }
 
 // Opens path for reading, like open, but fails with InvalidInput when path
 // itself is a symbolic link (on Windows, a symbolic link or a junction).
 // Links in the directories leading to it are still followed.
-pub fn open_no_follow(path: []const u8) File!io.IoErr {
-  return try opened_handle(path, native_open_no_follow(path))
+pub fn open_no_follow(path: str) File!io.IoErr {
+  return try opened_handle(path, native_open_no_follow(#cast([]const u8, path)))
 }
 
 // Creates path for writing, readable and writable by its owner only, and
@@ -489,13 +514,13 @@ pub fn open_no_follow(path: []const u8) File!io.IoErr {
 // with a protected access control list granting only its owner, so no other
 // account ever holds a handle; on a volume that keeps no access control
 // lists, such as FAT, it fails with Unsupported and removes the file.
-pub fn create_private(path: []const u8) File!io.IoErr {
-  return try opened_handle(path, native_create_private(path, false))
+pub fn create_private(path: str) File!io.IoErr {
+  return try opened_handle(path, native_create_private(#cast([]const u8, path), false))
 }
 // Like create_private, and the owner may execute the file: mode 0o700, or
 // the Windows owner also holds FILE_EXECUTE.
-pub fn create_private_executable(path: []const u8) File!io.IoErr {
-  return try opened_handle(path, native_create_private(path, true))
+pub fn create_private_executable(path: str) File!io.IoErr {
+  return try opened_handle(path, native_create_private(#cast([]const u8, path), true))
 }
 
 // Renames old_path to new_path like rename, but fails with AlreadyExists
@@ -505,8 +530,8 @@ pub fn create_private_executable(path: []const u8) File!io.IoErr {
 // that lack renameat2 RENAME_NOREPLACE: there a file is linked under new_path,
 // then unlinked from old_path, so a crash between the two leaves both names,
 // and a directory fails with Unsupported. Windows never copies across volumes.
-pub fn rename_exclusive(old_path: []const u8, new_path: []const u8) !io.IoErr {
-  try check(native_rename_exclusive(old_path, new_path))
+pub fn rename_exclusive(old_path: str, new_path: str) !io.IoErr {
+  try check(native_rename_exclusive(#cast([]const u8, old_path), #cast([]const u8, new_path)))
 }
 
 // Sets the permission bits of an open file to mode, at most 0o7777 (more
@@ -525,19 +550,19 @@ pub fn set_permissions(file: *File, mode: usize) !io.IoErr {
 // access control list, and fails with Unsupported when the two files have
 // different owners or groups, or the list is one it cannot copy unchanged;
 // on a volume without access control lists it copies only the attribute.
-pub fn preserve_permissions(file: *File, source_path: []const u8) !io.IoErr {
+pub fn preserve_permissions(file: *File, source_path: str) !io.IoErr {
   try usable(file)
-  try check(native_preserve_permissions(file, source_path))
+  try check(native_preserve_permissions(file, #cast([]const u8, source_path)))
 }
 
 // Whether path (following links) is a regular file this process may run.
 // Linux and macOS ask the system (faccessat/access with X_OK). Windows
 // accepts a file whose extension PATHEXT lists (.COM;.EXE;.BAT;.CMD when it
 // is unset), compared without case. Any failure is false.
-pub fn is_executable(path: []const u8) bool {
+pub fn is_executable(path: str) bool {
   info := metadata(path) catch { return false }
   if !is_file(info) { return false }
-  return native_executable(path, info)
+  return native_executable(#cast([]const u8, path), info)
 }
 
 // Copies length bytes of source, starting at offset, to destination at its
@@ -594,18 +619,19 @@ fn copy_through(source: *File, offset: u64, destination: *File, length: u64, scr
 // the access control list the directory gives new files. Fails with
 // AlreadyExists when path exists; after any other failure path is removed.
 // source's position is unchanged. An empty scratch fails with InvalidInput.
-pub fn clone_file(source: *File, path: []const u8, scratch: []u8) File!io.IoErr {
+pub fn clone_file(source: *File, path: str, scratch: []u8) File!io.IoErr {
   try usable(source)
   if scratch.len == 0 { fail .InvalidInput }
   info := try file_metadata(source)
   if !is_file(info) { fail .InvalidInput }
   mode := (#cast(usize, info.mode) & 0o777) | 0o600
   cloned := false
-  handle := native_clone(source, path, mode, &cloned)
+  raw := #cast([]const u8, path)
+  handle := native_clone(source, raw, mode, &cloned)
   file := try opened_handle(path, handle)
   errdefer {
     close(&file)
-    _ = native_remove(path)
+    _ = native_remove(raw)
   }
   if !cloned {
     _ = try copy_range(source, 0, &file, #max(u64), scratch)
@@ -618,7 +644,7 @@ pub fn clone_file(source: *File, path: []const u8, scratch: []u8) File!io.IoErr 
 // scratch is the copy buffer. A failed close is not reported: sync the
 // destination when it must be durable. An empty scratch, the same file on
 // both sides, or something other than regular files fail with InvalidInput.
-pub fn copy_file(source: []const u8, destination: []const u8, scratch: []u8) usize!io.IoErr {
+pub fn copy_file(source: str, destination: str, scratch: []u8) usize!io.IoErr {
   if scratch.len == 0 { fail .InvalidInput }
   input := try open(source)
   defer close(&input)
@@ -641,7 +667,7 @@ pub fn copy_file(source: []const u8, destination: []const u8, scratch: []u8) usi
 
 // Copies source to destination using a temporary 16 KiB buffer in arena
 // (rewound before returning) and returns the bytes copied.
-pub fn copy_file_in(arena: *mem.Arena, source: []const u8, destination: []const u8) usize!io.IoErr {
+pub fn copy_file_in(arena: *mem.Arena, source: str, destination: str) usize!io.IoErr {
   mark := mem.arena_mark(arena)
   defer mem.arena_rewind(arena, mark)
   scratch := mem.push_bytes(arena, 16384)
@@ -650,7 +676,7 @@ pub fn copy_file_in(arena: *mem.Arena, source: []const u8, destination: []const 
 
 // Recursively removes path and its contents using temporary traversal storage
 // in arena (rewound before returning). Does not follow symbolic links.
-pub fn remove_tree_in(arena: *mem.Arena, path: []const u8) !io.IoErr {
+pub fn remove_tree_in(arena: *mem.Arena, path: str) !io.IoErr {
   mark := mem.arena_mark(arena)
   defer mem.arena_rewind(arena, mark)
   frames := mem.push_array<RemovalFrame>(arena, 64)
@@ -663,27 +689,27 @@ pub fn remove_tree_in(arena: *mem.Arena, path: []const u8) !io.IoErr {
 // directory link, '/' in target is written as '\\', and creating one needs
 // Developer Mode or the symbolic link privilege; without them it fails with
 // PermissionDenied.
-pub fn symbolic_link(target: []const u8, link: []const u8) !io.IoErr {
-  try check(native_symbolic_link(target, link))
+pub fn symbolic_link(target: str, link: str) !io.IoErr {
+  try check(native_symbolic_link(#cast([]const u8, target), #cast([]const u8, link)))
 }
 
 // The target of the symbolic link at path, in arena. On Windows a junction's
 // target reads as a link's does, as an extended path (\\?\C:\...).
-pub fn read_link(arena: *mem.Arena, path: []const u8) []u8!io.IoErr {
+pub fn read_link(arena: *mem.Arena, path: str) str!io.IoErr {
   mark := mem.arena_mark(arena)
   errdefer mem.arena_rewind(arena, mark)
   destination := mem.push_bytes(arena, 4096)
-  count := native_read_link(path, destination)
+  count := native_read_link(#cast([]const u8, path), destination)
   try check(count)
   mem.arena_rewind(arena, mark + #cast(usize, count))
-  return destination[..#cast(usize, count)]
+  return #cast(str, destination[..#cast(usize, count)])
 }
 
 // Makes a directory's entries durable, such as a rename into it. Windows
 // has no such call and journals renames itself: there it only checks that
 // path is a directory (NotFound otherwise).
-pub fn sync_directory(path: []const u8) !io.IoErr {
-  try check(native_sync_directory(path))
+pub fn sync_directory(path: str) !io.IoErr {
+  try check(native_sync_directory(#cast([]const u8, path)))
 }
 
 // Operation flags for lock; combine LockShared or LockExclusive with LockNonBlocking.
@@ -705,24 +731,24 @@ pub fn lock(file: *File, operation: usize) !io.IoErr {
 
 // Sets the length of the file at path. A length past #max(i64) fails with
 // InvalidInput.
-pub fn truncate(path: []const u8, length: usize) !io.IoErr {
+pub fn truncate(path: str, length: usize) !io.IoErr {
   if length > 9223372036854775807 { fail .InvalidInput }
-  try check(native_truncate(path, length))
+  try check(native_truncate(#cast([]const u8, path), length))
 }
 
 // A file written under a temporary name and renamed onto its destination
 // when committed, so the destination is never partly written.
 pub struct AtomicFile {
   file: File,
-  destination: []const u8,
-  temporary: []const u8,
+  destination: str,
+  temporary: str,
   active: bool,
 }
 
 // Both paths are borrowed until commit or abort. temporary must be a sibling
 // of destination (same directory), chosen by the caller. Empty paths fail
 // with InvalidInput.
-pub fn atomic_begin(destination: []const u8, temporary: []const u8) AtomicFile!io.IoErr {
+pub fn atomic_begin(destination: str, temporary: str) AtomicFile!io.IoErr {
   if destination.len == 0 || temporary.len == 0 { fail .InvalidInput }
   created := try create_exclusive(temporary)
   return AtomicFile{ file: created, destination: destination, temporary: temporary, active: true }
@@ -741,7 +767,7 @@ pub fn atomic_commit(transaction: *AtomicFile) !io.IoErr {
 // Also syncs the parent directory, making the committed rename durable across
 // power loss on file systems that honor fsync for directories (see
 // sync_directory for Windows).
-pub fn atomic_commit_durable(transaction: *AtomicFile, parent_directory: []const u8) !io.IoErr {
+pub fn atomic_commit_durable(transaction: *AtomicFile, parent_directory: str) !io.IoErr {
   try atomic_commit(transaction)
   try sync_directory(parent_directory)
 }
@@ -751,17 +777,22 @@ pub fn atomic_commit_durable(transaction: *AtomicFile, parent_directory: []const
 pub fn atomic_abort(transaction: *AtomicFile) {
   if !transaction.active { return }
   close(&transaction.file)
-  _ = native_remove(transaction.temporary)
+  _ = native_remove(#cast([]const u8, transaction.temporary))
   transaction.active = false
 }
 
 // Writes source to destination through the sibling temporary file and renames
 // it into place, so destination is either the old file or all of source.
-pub fn write_atomic(destination: []const u8, temporary: []const u8, source: []const u8) !io.IoErr {
+pub fn write_atomic(destination: str, temporary: str, source: []const u8) !io.IoErr {
   transaction := try atomic_begin(destination, temporary)
   defer atomic_abort(&transaction)
   try write(&transaction.file, source)
   try atomic_commit(&transaction)
+}
+
+// Writes text to destination atomically through temporary.
+pub fn write_atomic_text(destination: str, temporary: str, text: str) !io.IoErr {
+  try write_atomic(destination, temporary, #cast([]const u8, text))
 }
 
 // A per-user directory. Linux follows the XDG base directories: Home is
@@ -775,12 +806,12 @@ pub enum AppDirectory { Home, Config, Cache, Data, Runtime }
 
 // The per-user directory of kind, in arena. A directory whose variable is
 // unset or empty, or one the platform does not have, fails with NotFound.
-pub fn app_directory(arena: *mem.Arena, kind: AppDirectory) []u8!io.IoErr {
+pub fn app_directory(arena: *mem.Arena, kind: AppDirectory) str!io.IoErr {
   mark := mem.arena_mark(arena)
   errdefer mem.arena_rewind(arena, mark)
   value := try native_app_directory(kind, mem.push_bytes(arena, 4096))
   mem.arena_rewind(arena, mark + value.len)
-  return value
+  return #cast(str, value)
 }
 
 // The environment variable's value in destination; one that is unset or
@@ -807,4 +838,4 @@ pub const RemovalScratch: usize = 1048
 // One directory remove_tree is inside: name borrows the parent frame's
 // directory storage, and parent is the parent's descriptor (on Windows, the
 // length of this directory's path in the walk's path buffer).
-pub struct RemovalFrame { directory: Directory, name: []const u8, parent: isize }
+pub struct RemovalFrame { directory: Directory, name: str, parent: isize }

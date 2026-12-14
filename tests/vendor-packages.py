@@ -63,7 +63,7 @@ fn main() {
       }
       _ => { #panic("Lua runtime error kind") }
     }
-    if !bytes.contains(lua.error_message(state), "missing_function") || !bytes.equal(io.text(err), "library error") {
+    if !bytes.contains(lua.error_message(state), "missing_function") || io.text(err) != "library error" {
       #panic("Lua error message")
     }
   }
@@ -118,7 +118,7 @@ fn main() {
     #panic("match allocation")
   }
   defer regex.match_data_destroy_owned(data)
-  subject := "name=ada"
+  subject: []const u8 = "name=ada"
   if !(regex.match(pattern, data, subject, 0) catch false) {
     #panic("match")
   }
@@ -163,9 +163,8 @@ fn prepares(database: sqlite.Database, sql: []const u8) bool {
   return true
 }
 fn main() {
-  backing: [128]u8
-  database := sqlite.open(":memory:", backing[..]) catch { #panic("sqlite failed") }
-  sqlite.execute(database, "create table task(id integer);", backing[..]) catch { #panic("sqlite failed") }
+  database := sqlite.open(":memory:") catch { #panic("sqlite failed") }
+  sqlite.execute(database, "create table task(id integer);") catch { #panic("sqlite failed") }
   inserting := sqlite.prepare(database, "insert into task(id) values(?1)") catch { #panic("sqlite failed") }
   insert := inserting.statement
   sqlite.bind_i64(&insert, 1, 42) catch { #panic("sqlite failed") }
@@ -204,7 +203,7 @@ fn decompress_fails(destination: []u8, source: []const u8) bool {
 fn main() {
   compressed: [128]u8
   output: [128]u8
-  source := "caller buffers caller buffers caller buffers"
+  source: []const u8 = "caller buffers caller buffers caller buffers"
   written := lz4.compress_to(compressed[..], source) catch { #panic("unexpected failure") }
   decoded := lz4.decompress_to(output[..], written) catch { #panic("unexpected failure") }
   if !bytes.equal(decoded, source) {

@@ -47,16 +47,16 @@ fn main() {
   load(0) catch err { console.println("err: {} [{:>12}]", err, err) }
   load(1) catch err { console.println("err: {}", err) }
   load(2) catch err { console.println("err: {}", err) }
-  made := "[{:<x10}] [{}] [{name}] [{:x}] {"
+  made: str = "[{:<x10}] [{}] [{name}] [{:x}] {"
   console.println(made, 1, 2, 3, 4)
-  two := "{} and {}"
+  two: str = "{} and {}"
   console.println(two, 1)
   console.println(two, 1, 2, 3, "x")
-  typed := "{:.2} {x} {:08} {:8}"
+  typed: str = "{:.2} {x} {:08} {:8}"
   node := Node{ v: 1 }
   console.println(typed, "hello", 2.5, true, &node)
   console.println("{}", Node{ v: 2 })
-  bad_last := "{} {:<x10}"
+  bad_last: str = "{} {:<x10}"
   console.println(bad_last, 1)
   storage: [128]u8
   b := fmt.buffer(storage[..])
@@ -72,10 +72,10 @@ fn main() {
   page_storage: [128]u8
   page := html.writer(page_storage[..])
   html.print(&page, two, "<b>")
-  one := " | {}"
+  one: str = " | {}"
   html.print(&page, one, 1, 2)
   console.println("{}", html.output(&page).bytes)
-  long := "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij"
+  long: []const u8 = "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij"
   console.println("[{:>132}]", long)
 }
 '''
@@ -92,7 +92,7 @@ EXPECTED = (
     "[{!bad spec ':<x10': 1}] [2] [{!bad spec 'name': 3}] [{!bad spec ':x': 4}] {\n"
     '1 and {!missing}\n'
     '1 and 2 {!extra: 3} {!extra: x}\n'
-    "{!spec ':.2' on text: hello} {!spec 'x' on f64: 2.5} {!spec ':08' on bool: true} {!no text: *Node}\n"
+    "{!spec ':.2' on str: hello} {!spec 'x' on f64: 2.5} {!spec ':08' on bool: true} {!no text: *Node}\n"
     'Node{next: {!no text: *Node}, v: 2}\n'
     "1 {!bad spec ':<x10'}\n"
     '[a    |    b|    3] System(-5) BadLine(2)\n'

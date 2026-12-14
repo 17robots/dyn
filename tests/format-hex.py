@@ -21,7 +21,7 @@ use "heap/strings"
 fn main() {
   console.println("0x{x} {x} {x} {x} {x} {} {{x}}", #cast(u64, 0x1f40), #cast(u8, 255), #cast(i8, -1), #cast(i32, -2),
              #cast(u64, 0), 10)
-  two_hex := "{x}|{x}"
+  two_hex: str = "{x}|{x}"
   console.println(two_hex, true, #cast(usize, 0xffffffff))
   buffer: [64]u8
   b := fmt.buffer(buffer[..])

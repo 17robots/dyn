@@ -54,7 +54,7 @@ def function(rng, module, index, helpers):
         bound = rng.randint(2, 9)
         lines += [
             f'  for i in 0..{bound} {{',
-            f'    t += s.values[i % #len(s.values)] * {rng.randint(1, 7)} + #cast(i64, i)',
+            f'    t += s.values[i % s.values.len] * {rng.randint(1, 7)} + #cast(i64, i)',
             '  }',
         ]
     lines += [

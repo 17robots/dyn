@@ -3,16 +3,16 @@
 // or next_until finds nothing left; that call returns "".
 use bytes "core/bytes"
 
-pub struct Scanner { source: []const u8, offset: usize, line: usize, column: usize, ended: bool }
+pub struct Scanner { source: str, offset: usize, line: usize, column: usize, ended: bool }
 
-pub fn scanner(source: []const u8) Scanner {
+pub fn scanner(source: str) Scanner {
   return Scanner{ source: source }
 }
 
 pub fn finished(state: *const Scanner) bool {
   return state.offset == state.source.len
 }
-pub fn rest(state: *const Scanner) []const u8 {
+pub fn rest(state: *const Scanner) str {
   return state.source[state.offset..]
 }
 
@@ -23,7 +23,7 @@ fn move_to(state: *Scanner, end: usize) {
   line_start := state.offset - state.column
   at := state.offset
   for at < end {
-    found := bytes.find_byte(state.source[at..end], '\n') catch { break }
+    found := bytes.find_byte(#cast([]const u8, state.source[at..end]), '\n') catch { break }
     at += found + 1
     state.line += 1
     line_start = at
@@ -39,14 +39,14 @@ pub fn advance(state: *Scanner, amount: usize) bool {
 }
 
 // The next line without its \n or \r\n. Sets state.ended at the end.
-pub fn next_line(state: *Scanner) []const u8 {
+pub fn next_line(state: *Scanner) str {
   if finished(state) {
     state.ended = true
     return ""
   }
   start := state.offset
   rest_text := state.source[start..]
-  found := bytes.find_byte(rest_text, '\n') catch rest_text.len
+  found := bytes.find_byte(#cast([]const u8, rest_text), '\n') catch rest_text.len
   end := start + found
   line := state.source[start..end]
   if line.len > 0 && line[line.len - 1] == '\r' {
@@ -65,14 +65,14 @@ pub fn next_line(state: *Scanner) []const u8 {
 
 // The text up to the next delimiter, which is consumed, or the rest of the
 // text. Sets state.ended once the text is used up.
-pub fn next_until(state: *Scanner, delimiter: u8) []const u8 {
+pub fn next_until(state: *Scanner, delimiter: u8) str {
   if finished(state) {
     state.ended = true
     return ""
   }
   start := state.offset
   rest_text := state.source[start..]
-  found := bytes.find_byte(rest_text, delimiter) catch rest_text.len
+  found := bytes.find_byte(#cast([]const u8, rest_text), delimiter) catch rest_text.len
   end := start + found
   if found < rest_text.len {
     move_to(state, end + 1)
@@ -84,7 +84,7 @@ pub fn next_until(state: *Scanner, delimiter: u8) []const u8 {
 
 // The next run of bytes without spaces, tabs or line breaks.
 // Sets state.ended when only those are left.
-pub fn next_field(state: *Scanner) []const u8 {
+pub fn next_field(state: *Scanner) str {
   source := state.source
   at := state.offset
   line_start := at - state.column

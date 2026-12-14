@@ -16,7 +16,7 @@ struct Nested { inner: Post }
 
 // Whether the cache holds token at now.
 // The JSON a writer finished, or "" when it failed.
-fn finished(w: *const json.Writer) []const u8 {
+fn finished(w: *const json.Writer) str {
   return json.finish(w) catch ""
 }
 // Whether finishing the writer fails.
@@ -24,7 +24,7 @@ fn finish_failed(w: *const json.Writer) bool {
   _ = json.finish(w) catch { return true }
   return false
 }
-fn cached(cache: *sessions.Cache, shared: *sessions.Shared, token: []const u8, now: i64) bool {
+fn cached(cache: *sessions.Cache, shared: *sessions.Shared, token: str, now: i64) bool {
   _ = sessions.cached(cache, shared, token, now) catch { return false }
   return true
 }
@@ -52,7 +52,7 @@ fn main() {
   html.print(&inner, "<i>{}</i>", "a&b")
   page := html.writer(storage[..])
   // A template made at run time is not checked: the missing value prints {!missing}.
-  page_template := "<p id=\"{}\" class=\"{}\">{} {} {}</p><style>p {{ color: red }}</style>{} [{}] {}"
+  page_template: str = "<p id=\"{}\" class=\"{}\">{} {} {}</p><style>p {{ color: red }}</style>{} [{}] {}"
   html.print(&page, page_template, 42, "x\"y", "<b>", true, html.output(&inner), -7, html.trusted("<br>"))
   console.println("{}", html.output(&page).bytes)
 
@@ -68,7 +68,7 @@ fn main() {
   console.println("expired {}", cached(&cache, &shared, started.token, 200))
   cleared := sessions.forget(&shared)
   cookie_text: [128]u8
-  console.println("forget {}", http.set_cookie(cookie_text[..], cleared) catch cookie_text[..0])
+  console.println("forget {}", http.set_cookie(cookie_text[..], cleared) catch "")
   console.println("after forget {}", cached(&cache, &shared, started.token, 100))
 
   assets := http.assets_of(arena, "app.js", "let x = 1", "app.css", "p { }", "dangling")

@@ -11,19 +11,19 @@ use utf16 "core/unicode/utf16"
 // single quote written as '\''. `sh -c` reads it back as exactly text, any
 // bytes included; empty text is ''. NUL cannot reach a shell and is the
 // caller's to reject.
-pub fn shell_quote(arena: *mem.Arena, text: []const u8) []u8 {
+pub fn shell_quote(arena: *mem.Arena, text: str) str {
   size: usize = 2
   for byte in text {
     if byte == 39 { size += 4 } else { size += 1 }
   }
   result := mem.push_bytes(arena, size)
-  used := shell_word(result, 0, text)
-  return result[..used]
+  used := shell_word(result, 0, #cast([]const u8, text))
+  return #cast(str, result[..used])
 }
 
 // arguments as shell words separated by spaces, in arena: the command that
 // `sh -c` runs as exactly these arguments. No arguments give empty text.
-pub fn shell_command(arena: *mem.Arena, arguments: [][]const u8) []u8 {
+pub fn shell_command(arena: *mem.Arena, arguments: []const str) str {
   size: usize = 0
   for argument in arguments {
     if size > 0 {
@@ -41,9 +41,9 @@ pub fn shell_command(arena: *mem.Arena, arguments: [][]const u8) []u8 {
       result[used] = 32
       used += 1
     }
-    used = shell_word(result, used, argument_text)
+    used = shell_word(result, used, #cast([]const u8, argument_text))
   }
-  return result[..used]
+  return #cast(str, result[..used])
 }
 
 fn shell_word(destination: []u8, start: usize, text: []const u8) usize {
@@ -71,12 +71,13 @@ fn shell_word(destination: []u8, start: usize, text: []const u8) usize {
 // closing quote, doubled and each quote escaped as \". windows_arguments, and
 // every program using the Microsoft C runtime, reads it back as text. NUL
 // cannot reach a command line and is the caller's to reject.
-pub fn windows_quote(arena: *mem.Arena, text: []const u8) []u8 {
+pub fn windows_quote(arena: *mem.Arena, text: str) str {
   empty: []u8
-  size := windows_word(empty, 0, text, false, false)
+  raw := #cast([]const u8, text)
+  size := windows_word(empty, 0, raw, false, false)
   result := mem.push_bytes(arena, size)
-  _ = windows_word(result, 0, text, false, true)
-  return result
+  _ = windows_word(result, 0, raw, false, true)
+  return #cast(str, result)
 }
 
 // The Windows command line for arguments (argv[0] first), in arena, joined
@@ -86,7 +87,7 @@ pub fn windows_quote(arena: *mem.Arena, text: []const u8) []u8 {
 // with InvalidInput for no arguments, NUL in any argument, or a double quote
 // in argv[0]. Bytes are copied as they are: spawn, not this, rejects text
 // that is not UTF-8.
-pub fn windows_command_line(arena: *mem.Arena, arguments: [][]const u8) []u8!io.IoErr {
+pub fn windows_command_line(arena: *mem.Arena, arguments: []const str) str!io.IoErr {
   if arguments.len == 0 { fail .InvalidInput }
   for argument in arguments {
     for byte in argument {
@@ -103,7 +104,7 @@ pub fn windows_command_line(arena: *mem.Arena, arguments: [][]const u8) []u8!io.
     if index > 0 {
       size += 1
     }
-    size += windows_word(empty, 0, argument_text, index == 0, false)
+    size += windows_word(empty, 0, #cast([]const u8, argument_text), index == 0, false)
     index += 1
   }
   result := mem.push_bytes(arena, size)
@@ -114,10 +115,10 @@ pub fn windows_command_line(arena: *mem.Arena, arguments: [][]const u8) []u8!io.
       result[used] = 32
       used += 1
     }
-    used += windows_word(result, used, quoted_text, index == 0, true)
+    used += windows_word(result, used, #cast([]const u8, quoted_text), index == 0, true)
     index += 1
   }
-  return result
+  return #cast(str, result)
 }
 
 // One quoted argument at destination[start..]: its size, written only when
@@ -160,14 +161,15 @@ fn windows_put(destination: []u8, at: usize, byte: u8, count: usize, writing: bo
 // The arguments and their bytes are in arena. Fails with InvalidInput for
 // text that is not UTF-8 or holds NUL, and Capacity for a line longer than
 // Windows allows (32767 UTF-16 units). On failure the arena is unchanged.
-pub fn windows_arguments(arena: *mem.Arena, command_line: []const u8) [][]const u8!io.IoErr {
+pub fn windows_arguments(arena: *mem.Arena, command_line: str) []str!io.IoErr {
   // 32767 units and the NUL from_utf8 adds.
   units: [32768]u16
-  used := utf16.from_utf8(units[..], command_line)
+  raw := #cast([]const u8, command_line)
+  used := utf16.from_utf8(units[..], raw)
   if used == 0 {
     // Text shorter than units always fits: the conversion failed on it.
-    if command_line.len < units.len || !utf8.valid(command_line) { fail .InvalidInput }
-    for byte in command_line {
+    if raw.len < units.len || !utf8.valid(raw) { fail .InvalidInput }
+    for byte in raw {
       if byte == 0 { fail .InvalidInput }
     }
     fail .Capacity
@@ -244,7 +246,7 @@ fn argument_skip(command: []const u16, at: usize) usize {
   return value
 }
 // The arguments of a UTF-16 command line, in arena.
-fn split_wide(arena: *mem.Arena, command: []const u16) [][]const u8!io.IoErr {
+fn split_wide(arena: *mem.Arena, command: []const u16) []str!io.IoErr {
   empty: []u8
   count: usize = 0
   size: usize = 0
@@ -264,7 +266,7 @@ fn split_wide(arena: *mem.Arena, command: []const u16) [][]const u8!io.IoErr {
   for at < command.len {
     copied := argument_token(command, at, index == 0, bytes[used..], true)
     if !copied.ok { fail .InvalidInput }
-    result[index] = bytes[used..used + copied.length]
+    result[index] = #cast(str, bytes[used..used + copied.length])
     used += copied.length
     index += 1
     at = argument_skip(command, copied.next)

@@ -146,7 +146,7 @@ fn job_done(worker: *Worker, index: usize) {
   connection.mode = .Http
   request := connection.job_request
   response := new_response(connection)
-  response.head_only = bytes.equal(request.method, "HEAD")
+  response.head_only = request.method == "HEAD"
   started := log_start(worker)
   connection.job_finish(&response, &request, connection.job_data) catch err {
     worker.request_failed = true

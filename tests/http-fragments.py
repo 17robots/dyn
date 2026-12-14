@@ -36,7 +36,7 @@ fn invalid(err: io.IoErr) bool {
     _ => { return false }
   }
 }
-fn check(wire: []const u8, expected: []const u8, valid: bool, method: []const u8) {
+fn check(wire: []const u8, expected: []const u8, valid: bool, method: str) {
   splits := wire.len + 1
   if splits > 256 { splits = 2 }
   for cut in 0..splits {
@@ -64,9 +64,9 @@ fn server_check(wire: []const u8) {
       storage: [65536]u8
       state := http.server(io.Reader{ data: #cast(rawptr, &feed), read: read_feed }, io.Writer{ write: sink }, storage[..])
       first := receive(&state)
-      if !bytes.equal(first.request.body, "abc") || !bytes.equal(first.request.target, "/one") { #panic("first request") }
+      if !bytes.equal(first.request.body, "abc") || first.request.target != "/one" { #panic("first request") }
       second := receive(&state)
-      if !bytes.equal(second.request.body, "") || !bytes.equal(second.request.target, "/two") { #panic("second request") }
+      if !bytes.equal(second.request.body, "") || second.request.target != "/two" { #panic("second request") }
       last := receive(&state)
       if !last.ended { #panic("request eof") }
     }

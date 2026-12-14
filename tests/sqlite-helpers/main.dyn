@@ -39,13 +39,12 @@ fn schema_fails(path: []const u8, schema: []const []const u8) bool {
 fn main() {
   arena := mem.arena_alloc(mem.MiB)
   defer mem.arena_release(arena)
-  buffer: [256]u8
-  database := sqlite.open(":memory:", buffer[..]) catch { #panic("open") }
+  database := sqlite.open(":memory:") catch { #panic("open") }
   defer close(database)
-  sqlite.execute(database, "CREATE TABLE user(id INTEGER PRIMARY KEY, name TEXT UNIQUE, score INTEGER)", buffer[..]) catch { #panic("create") }
+  sqlite.execute(database, "CREATE TABLE user(id INTEGER PRIMARY KEY, name TEXT UNIQUE, score INTEGER)") catch { #panic("create") }
   statements := sqlite.cache(database)
   defer sqlite.cache_close(&statements)
-  insert := "INSERT INTO user(name, score) VALUES(?1, ?2)"
+  insert: []const u8 = "INSERT INTO user(name, score) VALUES(?1, ?2)"
   for i in 0..5 {
     names: [5][]const u8 = ["ada", "bob", "cy", "di", "ed"]
     statement := sqlite.cached(&statements, insert) catch { #panic("cached") }
@@ -77,7 +76,7 @@ fn main() {
   sqlite.done(list)
   console.println("total {} bad sql {}", total, cached_fails(&statements, "SELEKT 1"))
   // open_schema: a ready connection; transaction: rows in one commit.
-  path := process.environment_or(arena, "SQLITE_HELPERS_DB", "")
+  path := #cast([]const u8, process.environment_or(arena, "SQLITE_HELPERS_DB", ""))
   ready := sqlite.open_schema(path, Schema[..]) catch { #panic("open_schema") }
   items := sqlite.cache(ready)
   add := sqlite.cached(&items, "INSERT INTO item(name) VALUES(?1)") catch { #panic("cached") }

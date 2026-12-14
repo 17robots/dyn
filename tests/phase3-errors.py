@@ -590,9 +590,9 @@ use parse "core/parse"
 use fs "std/fs"
 use io "core/io"
 
-fn read_and_parse(arena: *mem.Arena, path: []const u8) i64!(io.IoErr | parse.ParseErr) {
+fn read_and_parse(arena: *mem.Arena, path: str) i64!(io.IoErr | parse.ParseErr) {
   raw := try fs.read_all(arena, path, 4096)
-  return try parse.value<i64>(raw)
+  return try parse.value_bytes<i64>(raw)
 }
 
 fn main() {
@@ -676,9 +676,9 @@ REJECTED = {
         'enum A { X }\nenum B { Z }\nfn g(e: A | B) {\n  case e {\n    .X => {}\n    _ => {}\n  }\n}\nfn main() { g(A.X) }\n',
         'qualify the enum name',
     ),
-    'main cannot be fallible': (
-        'enum E { A }\nfn main() !E {}\n',
-        'entry signature',
+    'main cannot return non-i32 fallible': (
+        'enum E { A }\nfn main() u64!E { return 0 }\n',
+        'fallible main must return',
     ),
     'bare fail in typed err': (
         'enum E { A }\nfn f() !E { fail }\nfn main() { f() catch {} }\n',

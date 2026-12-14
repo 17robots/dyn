@@ -340,13 +340,13 @@ static void format_spacing(FormatEdits *edits, const ExpNode *nodes, uint32_t id
   case SRC_BLOCK:
     format_braces(edits, node->start, node->end - 1, true);
     break;
-  case SRC_STRUCT: case SRC_ENUM: case SRC_CASE:
+  case SRC_STRUCT: case SRC_ENUM: case SRC_CASE: case EXP_CASE:
     format_braces(edits, format_open_brace(text, nodes, id), node->end - 1, true);
     break;
   case EXP_STRUCT:
     format_braces(edits, format_open_brace(text, nodes, id), node->end - 1, false);
     break;
-  case SRC_IF:
+  case SRC_IF: case EXP_IF:
     if (node->first != UINT32_MAX) format_condition_parens(edits, nodes, node->first);
     break;
   case SRC_FOR_CONDITION:

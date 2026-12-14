@@ -67,12 +67,12 @@ fn main() {
   arena := mem.arena_from_buffer(backing[..])
   arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
   require(arguments.len == 7, "stdlib assertion 49")
-  require(bytes.equal(arguments[1], "space argument"), "stdlib assertion 50")
-  require(bytes.equal(arguments[2], ""), "stdlib assertion 51")
-  require(bytes.equal(arguments[3], "quote\"inside"), "stdlib assertion 52")
-  require(bytes.equal(arguments[4], "trailing\\"), "stdlib assertion 53")
-  require(bytes.equal(arguments[5], "café 😀"), "stdlib assertion 54")
-  require(bytes.equal(arguments[6], "slashes\\\\\"quote"), "stdlib assertion 55")
+  require(arguments[1] == "space argument", "stdlib assertion 50")
+  require(arguments[2] == "", "stdlib assertion 51")
+  require(arguments[3] == "quote\"inside", "stdlib assertion 52")
+  require(arguments[4] == "trailing\\", "stdlib assertion 53")
+  require(arguments[5] == "café 😀", "stdlib assertion 54")
+  require(arguments[6] == "slashes\\\\\"quote", "stdlib assertion 55")
   tiny_backing: [1+mem.ArenaBufferOverhead]u8
   tiny_pad := (16-(#cast(usize,&tiny_backing[0])&15))&15
   tiny := mem.arena_from_buffer(tiny_backing[tiny_pad..tiny_pad+mem.ArenaHeader+1])
@@ -158,7 +158,7 @@ fn main() {
 }
 
 // Writes data to path; whether it worked.
-fn fs_write_file(path: []const u8, data: []const u8) bool {
+fn fs_write_file(path: str, data: []const u8) bool {
   fs.write_all(path, data) catch { return false }
   return true
 }
@@ -191,21 +191,21 @@ fn read_unopened(file: *fs.File, destination: []u8) u8 {
   _ = fs.read(file, destination) catch err { return kind_of(err) }
   return 0
 }
-fn open_kind(path: []const u8) u8 {
+fn open_kind(path: str) u8 {
   file := fs.open(path) catch err { return kind_of(err) }
   fs.close(&file)
   return 0
 }
-fn create_kind(path: []const u8) u8 {
+fn create_kind(path: str) u8 {
   file := fs.create_exclusive(path) catch err { return kind_of(err) }
   fs.close(&file)
   return 0
 }
-fn read_all_kind(arena: *mem.Arena, path: []const u8, maximum: usize) u8 {
+fn read_all_kind(arena: *mem.Arena, path: str, maximum: usize) u8 {
   _ = fs.read_all(arena, path, maximum) catch err { return kind_of(err) }
   return 0
 }
-fn environment_kind(arena: *mem.Arena, name: []const u8) u8 {
+fn environment_kind(arena: *mem.Arena, name: str) u8 {
   _ = process.environment(arena, name) catch err { return kind_of(err) }
   return 0
 }

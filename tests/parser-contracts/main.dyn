@@ -125,11 +125,11 @@ fn xml_check(source: []const u8, expected: bool) {
   }
 }
 fn json_parses(arena: *mem.Arena, source: []const u8) bool {
-  _ = json.parse(arena, source) catch { return false }
+  _ = json.parse_bytes(arena, source) catch { return false }
   return true
 }
 fn json_document(source: []const u8, expected: bool) {
-  if json.valid(source) != expected {
+  if json.valid_bytes(source) != expected {
     #panic("JSON UTF8 validity")
   }
   // Arena exhaustion panics, so one roomy arena covers acceptance and rollback.
@@ -180,7 +180,7 @@ fn json_bytes(value: []const u8, expected: bool) {
   json_document(quoted[..length], expected)
   arena_storage: [512]u8
   arena := mem.arena_from_buffer(arena_storage[..])
-  string_value := json.push_string(arena, value)
+  string_value := json.push_string(arena, #cast(str, value))
   if string_value == nil {
     #panic("JSON test string allocation")
   }
@@ -200,7 +200,7 @@ fn json_bytes(value: []const u8, expected: bool) {
   if object_value == nil || child == nil {
     #panic("JSON test member allocation")
   }
-  json.add_member(object_value, value, child)
+  json.add_member(object_value, #cast(str, value), child)
   json_stream_check(object_value, object[..length + 1 + tail.len], expected, "{")
   head := "{\"k\":"
   for i in 0..head.len {
@@ -213,12 +213,12 @@ fn json_bytes(value: []const u8, expected: bool) {
   json_document(object[..head.len + length + 1], expected)
   storage: [64 + mem.ArenaBufferOverhead]u8
   output := mem.arena_from_buffer(storage[..])
-  written := json.write_string(output, value)
+  written := json.write_string(output, #cast(str, value))
   if !expected {
     if written.len != 0 || mem.arena_used(output) != 0 {
       #panic("JSON writes invalid UTF8")
     }
-  } else if !bytes.equal(written, quoted[..length]) || mem.arena_used(output) != length {
+  } else if !bytes.equal(#cast([]const u8, written), quoted[..length]) || mem.arena_used(output) != length {
     #panic("JSON UTF8 roundtrip")
   }
 }

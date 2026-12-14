@@ -11,7 +11,12 @@ fn digit_byte(byte: u8) bool {
 // Fails with Invalid at the first byte that cannot belong to a T, or
 // TooLarge when the digits are well formed but the value does not fit T.
 // Another T panics.
-pub fn value<T>(text: []const u8) T!ParseErr {
+pub fn value<T>(text: str) T!ParseErr {
+  return try value_bytes<T>(#cast([]const u8, text))
+}
+
+// Like value, on a raw byte slice.
+pub fn value_bytes<T>(text: []const u8) T!ParseErr {
   result: T
   if !parse_into(text, 10, &result) { fail failure(text, 10) }
   return result
@@ -19,7 +24,12 @@ pub fn value<T>(text: []const u8) T!ParseErr {
 
 // Like value for integer types, in base 2 through 36. Another base fails
 // with Invalid(0).
-pub fn value_base<T>(text: []const u8, base: u8) T!ParseErr {
+pub fn value_base<T>(text: str, base: u8) T!ParseErr {
+  return try value_base_bytes<T>(#cast([]const u8, text), base)
+}
+
+// Like value_base, on a raw byte slice.
+pub fn value_base_bytes<T>(text: []const u8, base: u8) T!ParseErr {
   result: T
   if !parse_into(text, base, &result) { fail failure(text, base) }
   return result

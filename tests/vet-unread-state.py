@@ -84,12 +84,12 @@ fn main() {
 }
 
 // Status-shaped helpers: the lint knows no function by name.
-fn save(status: *Status, path: []const u8) {
+fn save(status: *Status, path: str) {
   if status.failed { return }
   fs.remove(path) catch err { record_err(status, err) }
 }
 
-fn load(arena: *mem.Arena, status: *Status, path: []const u8, maximum: usize) []u8 {
+fn load(arena: *mem.Arena, status: *Status, path: str, maximum: usize) []u8 {
   empty: []u8
   if status.failed { return empty }
   data := fs.read_all(arena, path, maximum) catch err {

@@ -19,14 +19,14 @@ Every fallible call must be handled explicitly at the call site:
 | `fail .NotFound` | Return an error from the current fallible function |
 
 # Streaming a file with defer
-`process.start()` gives a program its command-line arguments (`program.args`, each a `[]const u8`) and an arena that lasts the whole run (`program.arena`). `defer` schedules a cleanup statement to run whenever the enclosing function exits — whether by normal `return`, `try`, or `fail`.
+`process.start()` gives a program its command-line arguments (`program.args`, each a `str`) and an arena that lasts the whole run (`program.arena`). `defer` schedules a cleanup statement to run whenever the enclosing function exits — whether by normal `return`, `try`, or `fail`.
 
 ```dyn
 use "std/console"
 use "std/fs"
 use "std/process"
 
-fn count_lines(name: []const u8) u64!fs.IoErr {
+fn count_lines(name: str) u64!fs.IoErr {
   file := try fs.open(name)
   defer fs.close(&file)
   chunk: [4096]u8

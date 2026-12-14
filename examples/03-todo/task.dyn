@@ -11,12 +11,12 @@ enum State {
 }
 
 struct Task {
-  text: []const u8,
+  text: str,
   state: State,
 }
 
 // A task's line in the save file: "[ ] text" or "[x] text".
-fn marker(state: State) []const u8 {
+fn marker(state: State) str {
   case state {
     .Open => { return "[ ] " }
     .Done => { return "[x] " }
@@ -25,7 +25,7 @@ fn marker(state: State) []const u8 {
 
 // Parses one saved line. A bad line fails like any other parser: with
 // parse.ParseErr.Invalid and the byte offset where the line went wrong.
-fn parse_task(line: []const u8) Task!parse.ParseErr {
+fn parse_task(line: str) Task!parse.ParseErr {
   if line.len < 4 { fail .Invalid(line.len) }
   task := Task{ text: line[4..] }
   case line[..4] {

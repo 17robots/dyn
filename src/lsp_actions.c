@@ -189,7 +189,7 @@ static bool lsp_default_value(LspSemantic *semantic,
   }
   if (type == DYN_TYPE_BOOL) {
     DEFAULT_APPEND("false");
-  } else if (dyn_type_is_pointer(type) || type == DYN_TYPE_RAWPTR) {
+  } else if (dyn_type_is_pointer(type) || type == DYN_TYPE_RAWPTR || type == DYN_TYPE_CSTR) {
     DEFAULT_APPEND("nil");
   } else if (type >= DYN_TYPE_I8 && type <= DYN_TYPE_F64) {
     DEFAULT_APPEND("0");

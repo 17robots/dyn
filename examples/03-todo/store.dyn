@@ -16,7 +16,7 @@ enum StoreErr { BadLine(usize) }
 
 // Loads the list at path into tasks. A missing file is not a failure: it is
 // an empty list. A line that is not a task fails with its line number.
-fn load(tasks: *array.Array<Task>, arena: *mem.Arena, path: []const u8) !(io.IoErr | StoreErr) {
+fn load(tasks: *array.Array<Task>, arena: *mem.Arena, path: str) !(io.IoErr | StoreErr) {
   // "Not found" means an empty list; any other failure goes on to the
   // caller.
   read := fs.read_all(arena, path, MaxFileBytes) catch err {
@@ -24,7 +24,7 @@ fn load(tasks: *array.Array<Task>, arena: *mem.Arena, path: []const u8) !(io.IoE
     fail err
   }
   line_number: usize = 0
-  scan := scanner.scanner(read)
+  scan := scanner.scanner(#cast(str, read))
   for {
     line := scanner.next_line(&scan)
     if scan.ended { break }
@@ -43,14 +43,14 @@ fn load(tasks: *array.Array<Task>, arena: *mem.Arena, path: []const u8) !(io.IoE
 // one, so a crash halfway never leaves a half-written list behind. If the
 // write fails, try returns before the rename. (On Linux, fs.write_atomic
 // does both steps and can also make them durable.)
-fn save(tasks: []const Task, arena: *mem.Arena, path: []const u8) !io.IoErr {
-  text := array.make_in<u8>(arena)
+fn save(tasks: []const Task, arena: *mem.Arena, path: str) !io.IoErr {
+  text := strings.make_builder(arena, 0)
   for task in tasks {
-    array.push_all(&text, marker(task.state))
-    array.push_all(&text, task.text)
-    array.push(&text, '\n')
+    strings.push(&text, marker(task.state))
+    strings.push(&text, task.text)
+    strings.push_byte(&text, '\n')
   }
   temporary := strings.format(arena, "{}.tmp", path)
-  try fs.write_all(temporary, text.items)
+  try fs.write_text(temporary, strings.text(&text))
   try fs.rename(temporary, path)
 }

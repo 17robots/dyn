@@ -52,7 +52,7 @@ pub fn phi(s:[]const u8,i:usize,choose:bool) u8 {
 }
 '''
 CASES = [
- ('success', '''s:="abc"
+ ('success', '''s: []const u8 = "abc"
  if loop_sum(s)!=294 || loop_sum("")!=0 || reversed(s,1)!=98 || reversed(s,3)!=0 || false_edge(s,2)!=99 || false_edge(s,3)!=0 || joined(s,2,true)!=99 || signed(s,1)!=98 || phi(s,1,false)!=98 || equality(s,1)!=98 || changed(s,0)!=98 { #panic("value") }''', False),
  ('join', '_=joined("abc",3,false)', True),
  ('equality', '_=equality("abc",3)', True),

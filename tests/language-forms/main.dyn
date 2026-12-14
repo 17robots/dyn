@@ -59,6 +59,7 @@ fn kind_of(value: any) i32 {
   case value {
     i32(n) => { return n }
     f64 => { return 100 }
+    str(s) => { return #cast(i32, s.len) }
     []const u8(s) => { return #cast(i32, s.len) }
     bool => { return 1000 }
     _ => { return -1 }

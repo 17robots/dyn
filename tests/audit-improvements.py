@@ -93,7 +93,7 @@ fn side_unsigned(counter: *i32) u32 {
 fn classify_any(v: any) i32 {
   case v {
     i32, i64 => return 1
-    []const u8 => return 2
+    str, []const u8 => return 2
     _ => return 0
   }
 }
@@ -182,11 +182,16 @@ fn main() {
   check(xs.items.len == 1, "array truncate")
 
   // Generic inference with []u8 -> []const u8 via can_convert
-  emails := array.make_in<[]const u8>(arena)
-  array.push(&emails, strings.ascii_lower(arena, "Alice@Example.COM"))
-  check(bytes.equal(emails.items[0], "alice@example.com"), "strings.ascii_lower + generic infer")
+  raw_items := array.make_in<[]const u8>(arena)
+  raw_buf: [2]u8 = ['o', 'k']
+  array.push(&raw_items, raw_buf[..])
+  check(bytes.equal(raw_items.items[0], "ok"), "generic infer []u8 -> []const u8")
 
-  m := map.make_in<[]const u8, i32>(arena)
+  emails := array.make_in<str>(arena)
+  array.push(&emails, strings.ascii_lower(arena, "Alice@Example.COM"))
+  check(emails.items[0] == "alice@example.com", "strings.ascii_lower + generic infer")
+
+  m := map.make_in<str, i32>(arena)
   map.reserve(&m, 16)
   map.insert(&m, strings.concat(arena, "foo", "bar"), 42)
   check(map.contains(&m, "foobar") && map.get_or(&m, "foobar", 0) == 42 && map.get_or(&m, "nope", -1) == -1, "map helpers")
@@ -213,7 +218,7 @@ fn main() {
   // uniform container len/capacity/is_empty/pop/walk/next, and bytes.next.
   parts: [2]str = ["hello", "zen"]
   joined := strings.join(arena, parts[..], " ")
-  check(bytes.equal(joined, "hello zen"), "str alias + strings.join const slice")
+  check(joined == "hello zen", "str + strings.join const slice")
   sb := strings.make_builder(arena, 16)
   strings.push(&sb, "ok")
   check(strings.len(&sb) == 2 && !strings.is_empty(&sb) && bytes.equal(strings.bytes(&sb), "ok"), "strings.make_builder")
@@ -223,10 +228,10 @@ fn main() {
     sp_count += sp.item.len
   }
   check(sp_count == 3, "bytes.next splitter")
-  check(array.len(&emails) == 1 && !array.is_empty(&emails) && array.capacity(&emails) >= 1 && bytes.equal(array.last(&emails) catch "", "alice@example.com"), "array uniform")
+  check(array.len(&emails) == 1 && !array.is_empty(&emails) && array.capacity(&emails) >= 1 && (array.last(&emails) catch "") == "alice@example.com", "array uniform")
   popped_email := array.pop(&emails) catch { #panic("array.pop") }
-  check(bytes.equal(popped_email, "alice@example.com") && array.is_empty(&emails), "array.pop value")
-  check(bytes.equal(array.pop(&emails) catch "empty", "empty"), "array.pop empty fails")
+  check(popped_email == "alice@example.com" && array.is_empty(&emails), "array.pop value")
+  check((array.pop(&emails) catch "empty") == "empty", "array.pop empty fails")
   check(map.len(&m) == 0 && map.is_empty(&m) && map.capacity(&m) >= 16, "map uniform")
 
   ring_buf: [2]i32

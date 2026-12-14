@@ -10,7 +10,7 @@ DYN = os.environ.get('DYN', str(ROOT / 'build/dyn-release'))
 ENV = {**os.environ, 'DYN_SDK': str(ROOT)}
 
 SRC = r'''
-use "core/bytes"
+use "heap/strings"
 use "core/fmt"
 use "core/io"
 use "core/panic"
@@ -26,26 +26,26 @@ enum Role {
 }
 
 struct Tag {
-  key: []const u8,
-  value: []const u8,
+  key: str,
+  value: str,
 }
 
 struct User {
   id: i64,
-  name: []const u8,
+  name: str,
   active: bool = true,
   role: Role,
   port: Port,
   scores: [3]i32,
   tags: []const Tag,
-  note: *const []const u8,
+  note: *const str,
 }
 
 fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
 
-  note_val: []const u8 = "line1\nline2"
+  note_val: str = "line1\nline2"
   tags: [_]Tag = [
     Tag{ key: "env", value: "prod" },
     Tag{ key: "team", value: "core" },
@@ -63,27 +63,27 @@ fn main() {
 
   raw := json.marshal(arena, u) catch { #panic("marshal") }
   pretty := json.marshal_pretty(arena, u, 2) catch { #panic("marshal_pretty") }
-  panic.assert(bytes.contains(pretty, "\n  \"name\": \"Ada\""), "pretty")
+  panic.assert(strings.contains(pretty, "\n  \"name\": \"Ada\""), "pretty")
 
   // Streaming write_value into a buffer writer
   stream_buf: [1024]u8
   fb := fmt.buffer(stream_buf[..])
   json.write_value(io.buffer_writer(&fb), u) catch { #panic("write_value") }
-  panic.assert(bytes.equal(fmt.bytes(&fb), raw), "write_value matches marshal")
+  panic.assert(fmt.text(&fb) == raw, "write_value matches marshal")
 
   u2 := json.unmarshal<User>(arena, raw) catch { #panic("unmarshal") }
   panic.assert(u2.id == 42, "id")
-  panic.assert(bytes.equal(u2.name, "Ada"), "name")
+  panic.assert(u2.name == "Ada", "name")
   panic.assert(u2.active == true, "active")
   panic.assert(u2.role == .Admin, "role")
   panic.assert(u2.port == 8080, "port")
   panic.assert(u2.scores[0] == 10 && u2.scores[1] == 20 && u2.scores[2] == 30, "scores")
-  panic.assert(u2.tags.len == 2 && bytes.equal(u2.tags[1].value, "core"), "tags")
-  panic.assert(u2.note != nil && bytes.equal(u2.note.*, "line1\nline2"), "note")
+  panic.assert(u2.tags.len == 2 && u2.tags[1].value == "core", "tags")
+  panic.assert(u2.note != nil && u2.note.* == "line1\nline2", "note")
 
   // Partial JSON keeps struct defaults and ignores extra keys
   u3 := json.unmarshal<User>(arena, `{"id": 7, "name": "Lin", "extra": [1,2,3], "note": null}`) catch { #panic("partial") }
-  panic.assert(u3.id == 7 && bytes.equal(u3.name, "Lin") && u3.active == true && u3.note == nil, "defaults")
+  panic.assert(u3.id == 7 && u3.name == "Lin" && u3.active == true && u3.note == nil, "defaults")
 
   // Type mismatch fails cleanly
   bad_ok := false
@@ -101,7 +101,7 @@ fn main() {
   big_json := json.marshal(arena, big) catch { #panic("big marshal") }
   panic.assert(big_json.len > 100000, "big size")
   big_back := json.unmarshal<[]Tag>(arena, big_json) catch { #panic("big unmarshal") }
-  panic.assert(big_back.len == 3000 && bytes.equal(big_back[2999].value, "0123456789abcdef0123456789abcdef"), "big back")
+  panic.assert(big_back.len == 3000 && big_back[2999].value == "0123456789abcdef0123456789abcdef", "big back")
 
   console.println("json codec ok")
 }

@@ -8,33 +8,33 @@ use mem "heap/mem"
 use strings "heap/strings"
 
 pub struct WrappedIo {
-  message: []const u8,
+  message: str,
   cause: io.IoErr,
 }
 
 pub struct WrappedParse {
-  message: []const u8,
+  message: str,
   cause: parse.ParseErr,
 }
 
 pub enum Err {
-  Message([]const u8),
+  Message(str),
   Io(WrappedIo),
   Parse(WrappedParse),
 }
 
 // Wraps an existing message with no allocation.
-pub fn text(message: []const u8) Err {
+pub fn text(message: str) Err {
   return .Message(message)
 }
 
 // Builds a formatted error message in arena.
-pub fn format(arena: *mem.Arena, template: []const u8, arguments: ...any) Err {
+pub fn format(arena: *mem.Arena, template: str, arguments: ...any) Err {
   return .Message(strings.format_arguments(arena, template, arguments))
 }
 
 // Returns the human-readable message carried by err.
-pub fn message(err: Err) []const u8 {
+pub fn message(err: Err) str {
   case err {
     .Message(m) => { return m }
     .Io(w) => { return w.message }
@@ -61,7 +61,7 @@ pub fn parse_cause(err: Err) parse.ParseErr! {
 // Wraps any error value (io.IoErr, parse.ParseErr, errors.Err, or a custom
 // error enum) with a formatted context prefix in arena: "<context>: <cause>".
 // Preserves the underlying io.IoErr or parse.ParseErr across nested wraps.
-pub fn wrap(arena: *mem.Arena, cause: any, template: []const u8, arguments: ...any) Err {
+pub fn wrap(arena: *mem.Arena, cause: any, template: str, arguments: ...any) Err {
   prefix := strings.format_arguments(arena, template, arguments)
   case cause {
     io.IoErr(e) => {

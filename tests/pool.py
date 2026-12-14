@@ -15,7 +15,7 @@ use strings "heap/strings"
 
 struct Enemy {
   hp: i32,
-  name: []const u8,
+  name: str,
 }
 
 struct Room {
@@ -25,7 +25,7 @@ struct Room {
   messages: strings.List,
 }
 
-fn check(ok: bool, what: []const u8) {
+fn check(ok: bool, what: str) {
   if !ok { #panic(what) }
 }
 
@@ -166,8 +166,8 @@ fn main() {
   r_music := pool.get_ref(&rooms, music) catch { #panic("get music") }
   r_music.name = strings.clone(a_music, "music")
   check(mem.arena_used(app) == used_before, "pool.remove recycled sub-arena block")
-  check(bytes.equal(r_games.name, "games") && bytes.equal(r_games.messages.first.value, "chess"), "sibling intact")
-  check(bytes.equal(r_music.name, "music"), "reopened room intact")
+  check(r_games.name == "games" && r_games.messages.first.value == "chess", "sibling intact")
+  check(r_music.name == "music", "reopened room intact")
 
   // pool.clear removes every live slot's sub-arena and recycles all blocks.
   pool.clear(&rooms)

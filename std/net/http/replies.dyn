@@ -1,22 +1,37 @@
 use html "core/html"
+use json_codec "heap/encoding/json"
 
 // One-call answers for the usual responses. Each is respond with its
 // options filled in; pass headers for anything more.
 
 // A plain-text body with status code.
-pub fn text(response: *Response, code: u16, body: []const u8) !io.IoErr {
-  try respond(response, body, ResponseOptions{ status: code, content_type: "text/plain; charset=utf-8" })
+pub fn text(response: *Response, code: u16, body: str) !io.IoErr {
+  try respond_str(response, body, ResponseOptions{ status: code, content_type: "text/plain; charset=utf-8" })
 }
 
 // A JSON body with status code, not cached.
-pub fn json(response: *Response, code: u16, body: []const u8) !io.IoErr {
+pub fn json(response: *Response, code: u16, body: str) !io.IoErr {
   cache: [1]Header = [Header{ name: "Cache-Control", value: "no-store" }]
-  try respond(response, body, ResponseOptions{ status: code, content_type: "application/json", headers: cache[..] })
+  try respond_str(response, body, ResponseOptions{ status: code, content_type: "application/json", headers: cache[..] })
+}
+
+// Marshals value as JSON using temporary storage in arena and writes the reply.
+pub fn json_value<T>(arena: *mem.Arena, response: *Response, code: u16, value: T) !io.IoErr {
+  scratch := mem.temp_begin(arena)
+  defer mem.temp_end(scratch)
+  encoded := try json_codec.marshal<T>(arena, value)
+  try json(response, code, encoded)
+}
+
+// Decodes request.body as JSON into T, allocating any decoded slices in arena.
+pub fn read_json<T>(arena: *mem.Arena, request: *const Request) T!io.IoErr {
+  result := json_codec.unmarshal_bytes<T>(arena, request.body) catch { fail .InvalidInput }
+  return result
 }
 
 // 303 See Other to location, setting cookies (none is fine): the answer to a
 // form post.
-pub fn redirect(response: *Response, location: []const u8, cookies: []const Cookie) !io.IoErr {
+pub fn redirect(response: *Response, location: str, cookies: []const Cookie) !io.IoErr {
   headers: [1]Header = [Header{ name: "Location", value: location }]
   try respond(response, "", ResponseOptions{ status: StatusSeeOther, headers: headers[..], cookies: cookies })
 }

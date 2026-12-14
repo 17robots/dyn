@@ -22,13 +22,13 @@ use parse "core/parse"
 use url "heap/net/url"
 use websocket "std/net/websocket"
 
-fn check(ok: bool, what: []const u8) {
+fn check(ok: bool, what: str) {
   if !ok {
     console.println("FAIL {}", what)
   }
 }
 
-fn offset_of(err: parse.ParseErr) []const u8 {
+fn offset_of(err: parse.ParseErr) str {
   case err {
     .Invalid(at) => { if at == 2 { return "Invalid(2)" } else if at == 9 { return "Invalid(9)" } }
     .TooLarge(at) => { if at == 3 { return "TooLarge(3)" } }
@@ -37,12 +37,12 @@ fn offset_of(err: parse.ParseErr) []const u8 {
   return "other"
 }
 
-fn decode_failure(destination: []u8, source: []const u8) []const u8 {
+fn decode_failure(destination: []u8, source: str) str {
   _ = url.percent_decode_to(destination, source, false) catch err { return offset_of(err) }
   return "none"
 }
 
-fn file_failure(arena: *mem.Arena, uri: []const u8) []const u8 {
+fn file_failure(arena: *mem.Arena, uri: str) str {
   _ = url.path_from_file_uri(arena, uri, url.PathStyle.Posix) catch err { return offset_of(err) }
   return "none"
 }
@@ -113,17 +113,17 @@ fn main() {
   check(bytes.equal(plain, "a b+c"), "percent decode")
   form := url.percent_decode_to(out[..], "a%20b+c", true) catch out[..0]
   check(bytes.equal(form, "a b c"), "form decode")
-  check(bytes.equal(decode_failure(out[..], "ab%2"), "Invalid(2)"), "bad escape offset")
-  check(bytes.equal(decode_failure(out[..3], "abcd"), "TooLarge(3)"), "capacity offset")
+  check(decode_failure(out[..], "ab%2") == "Invalid(2)", "bad escape offset")
+  check(decode_failure(out[..3], "abcd") == "TooLarge(3)", "capacity offset")
   // A file URI fails at its first bad byte, a NUL escape or a malformed one.
-  check(bytes.equal(file_failure(arena, "file:///a%zz%00"), "Invalid(9)"), "bad escape before NUL")
-  check(bytes.equal(file_failure(arena, "file:///a%00%zz"), "Invalid(9)"), "NUL before bad escape")
-  decoded_path := url.path_from_file_uri(arena, "file:///a%20b/c", url.PathStyle.Posix) catch out[..0]
-  check(bytes.equal(decoded_path, "/a b/c"), "file URI decode")
+  check(file_failure(arena, "file:///a%zz%00") == "Invalid(9)", "bad escape before NUL")
+  check(file_failure(arena, "file:///a%00%zz") == "Invalid(9)", "NUL before bad escape")
+  decoded_path := url.path_from_file_uri(arena, "file:///a%20b/c", url.PathStyle.Posix) catch ""
+  check(decoded_path == "/a b/c", "file URI decode")
 
   // The io.Writer escaper matches the buffer one, and passes failures on.
   capture := Capture{ fail_after: 256 }
-  text := "Tom & Jerry <b>\"hi\"</b> it's"
+  text: []const u8 = "Tom & Jerry <b>\"hi\"</b> it's"
   html.write_escaped_to(io.Writer{ data: &capture, write: capture_write }, text) catch { check(false, "escape write") }
   check(bytes.equal(capture.data[..capture.used], "Tom &amp; Jerry &lt;b&gt;&quot;hi&quot;&lt;/b&gt; it&#39;s"), "escape to writer")
   failing := Capture{ fail_after: 4 }

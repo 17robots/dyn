@@ -52,12 +52,12 @@ fn failure_of(err: io.IoErr) Failure {
   }
 }
 struct Opened { value: dl.Handle, failure: Failure }
-fn open(path: []const u8, flags: i32) Opened {
+fn open(path: str, flags: i32) Opened {
   value := dl.open(path, flags) catch err { return Opened{ failure: failure_of(err) } }
   return Opened{ value: value }
 }
 struct Found { value: rawptr, failure: Failure }
-fn symbol(handle: dl.Handle, name: []const u8) Found {
+fn symbol(handle: dl.Handle, name: str) Found {
   value := dl.symbol(handle, name) catch err { return Found{ failure: failure_of(err) } }
   return Found{ value: value }
 }
@@ -76,7 +76,7 @@ fn invalid_symbol(result: Found, kind: Kind) {
 fn main() {
   invalid_open(open("bad\x00path", dl.Now))
   long_name: [4096]u8
-  invalid_open(open(long_name[..], dl.Now))
+  invalid_open(open(#cast(str, long_name[..]), dl.Now))
   invalid_symbol(symbol(nil, "malloc"), Kind.InvalidInput)
   nothing: dl.Handle
   badclose := close(&nothing)
@@ -86,7 +86,7 @@ fn main() {
   library := open(LIBC_PATH, dl.Now | dl.Local)
   check(library.failure.kind == Kind.Ok && library.value != nil)
   invalid_symbol(symbol(library.value, "bad\x00symbol"), Kind.InvalidInput)
-  invalid_symbol(symbol(library.value, long_name[..]), Kind.InvalidInput)
+  invalid_symbol(symbol(library.value, #cast(str, long_name[..])), Kind.InvalidInput)
   absent := symbol(library.value, "dyn_regression_nonexistent_symbol_17robots")
   check(absent.value == nil && absent.failure.kind == Kind.NotFound)
   found := symbol(library.value, "malloc")

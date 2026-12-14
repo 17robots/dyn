@@ -30,7 +30,7 @@ pub struct Size { columns: u16, rows: u16, width: u16, height: u16 }
 // 80 by 24 window.
 // environment holds explicit NAME=value entries; empty means the child gets
 // none, as with std/process. A size with zero columns or rows means 80 by 24.
-pub struct Options { environment: [][]const u8, directory: []const u8, size: Size }
+pub struct Options { environment: []const str, directory: str, size: Size }
 
 // An open terminal and its child. terminal is the descriptor or handle that
 // read uses and input the one write uses; on Linux and macOS they are the same
@@ -56,7 +56,7 @@ const DefaultRows: u16 = 24
 // input in the arena's free space) fail with InvalidInput. A child that
 // cannot start (a missing program or directory) fails here, with nothing
 // left open and the child reaped.
-pub fn spawn(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, configuration: Options) *Terminal!io.IoErr {
+pub fn spawn(arena: *mem.Arena, path: str, arguments: []const str, configuration: Options) *Terminal!io.IoErr {
   try process.check_spawn(arena, path, arguments, configuration.environment, configuration.directory)
   size := configuration.size
   if size.columns == 0 || size.rows == 0 {

@@ -41,21 +41,24 @@ pub fn end(context: Context) !io.IoErr {
   try ui_checked("end frame", native_end(context))
 }
 // Whether the window is open; widgets go inside an open window.
-pub fn window(context: Context, title: []const u8, buffer: []u8, bounds: Rectangle) bool!io.IoErr {
-  encoded := try ui_text("window", title, buffer)
+pub fn window(context: Context, title: []const u8, bounds: Rectangle) bool!io.IoErr {
+  storage: [4097]u8
+  encoded := try ui_text("window", title, storage[..])
   if bounds.width <= 0 || bounds.height <= 0 { fail .InvalidInput }
   return native_window(context, encoded, bounds.x, bounds.y, bounds.width, bounds.height)
 }
 pub fn window_end(context: Context) !io.IoErr {
   try ui_checked("end window", native_window_end(context))
 }
-pub fn label(context: Context, text: []const u8, buffer: []u8) !io.IoErr {
-  encoded := try ui_text("label", text, buffer)
+pub fn label(context: Context, text: []const u8) !io.IoErr {
+  storage: [4097]u8
+  encoded := try ui_text("label", text, storage[..])
   try ui_checked("label", native_label(context, encoded))
 }
 // Whether the button was clicked this frame. Inputs must arrive before begin().
-pub fn button(context: Context, text: []const u8, buffer: []u8) bool!io.IoErr {
-  encoded := try ui_text("button", text, buffer)
+pub fn button(context: Context, text: []const u8) bool!io.IoErr {
+  storage: [4097]u8
+  encoded := try ui_text("button", text, storage[..])
   clicked := native_button(context, encoded)
   if clicked < 0 { fail .InvalidInput }
   return clicked == 1

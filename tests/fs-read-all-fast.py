@@ -10,7 +10,7 @@ use "core/bytes"
 use "std/process"
 // The bytes read, or why the read failed.
 struct Outcome { data: []u8, failed: bool, error: io.IoErr }
-fn read_outcome(arena: *mem.Arena, path: []const u8, maximum: usize) Outcome {
+fn read_outcome(arena: *mem.Arena, path: str, maximum: usize) Outcome {
   data := fs.read_all(arena, path, maximum) catch err { return Outcome{ failed: true, error: err } }
   return Outcome{ data: data }
 }

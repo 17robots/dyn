@@ -20,9 +20,9 @@ pub const BonusCase: i32 = 1
 
 struct Unit { codepoint: u32, width: usize }
 
-fn unit_at(text: []const u8, offset: usize) Unit {
+fn unit_at(text: str, offset: usize) Unit {
   if text[offset] < 128 { return Unit{ codepoint: text[offset], width: 1 } }
-  decoded := utf8.decode(text, offset)
+  decoded := utf8.decode(#cast([]const u8, text), offset)
   if decoded.valid { return Unit{ codepoint: decoded.codepoint, width: decoded.width } }
   // Invalid bytes live above the code point range so they never meet a
   // real one.
@@ -37,7 +37,7 @@ fn separator(codepoint: u32) bool {
     codepoint == ':' || codepoint == '(' || codepoint == '<' || codepoint == '\\' || codepoint == '\t'
 }
 // The start of the code point that ends at offset.
-fn previous_start(text: []const u8, offset: usize) usize {
+fn previous_start(text: str, offset: usize) usize {
   start := offset - 1
   for start > 0 && offset - start < 4 && (text[start] & 0xc0) == 0x80 {
     start -= 1
@@ -46,7 +46,7 @@ fn previous_start(text: []const u8, offset: usize) usize {
   return offset - 1
 }
 
-fn subsequence(text: []const u8, query: []const u8) bool {
+fn subsequence(text: str, query: str) bool {
   at: usize = 0
   wanted: usize = 0
   for at < text.len && wanted < query.len {
@@ -64,7 +64,7 @@ fn subsequence(text: []const u8, query: []const u8) bool {
 // (space, tab, - _ / \ . : ( <), or an ASCII capital just after an ASCII
 // lowercase letter ("camelCase"). An offset past the end, or inside a code
 // point, is no word start.
-pub fn word_start(text: []const u8, offset: usize) bool {
+pub fn word_start(text: str, offset: usize) bool {
   if offset >= text.len || (text[offset] & 0xc0) == 0x80 { return false }
   if offset == 0 { return true }
   before := unit_at(text, previous_start(text, offset)).codepoint
@@ -84,7 +84,7 @@ pub fn word_start(text: []const u8, offset: usize) bool {
 // beyond query, at most 8, are subtracted, and the score is raised to at
 // least 1. An empty query scores 0 against any text. Higher is better;
 // scores compare only for the same query.
-pub fn score(text: []const u8, query: []const u8) i32 {
+pub fn score(text: str, query: str) i32 {
   empty: []usize
   return positions(text, query, empty)
 }
@@ -93,7 +93,7 @@ pub fn score(text: []const u8, query: []const u8) i32 {
 // order, in found. Offsets for code points of query past found.len are not
 // recorded: utf8.codepoint_count(query) entries hold them all. found is left
 // as it was on NoMatch.
-pub fn positions(text: []const u8, query: []const u8, found: []usize) i32 {
+pub fn positions(text: str, query: str, found: []usize) i32 {
   if query.len == 0 { return 0 }
   total: i32 = 0
   wanted: usize = 0
@@ -160,7 +160,7 @@ pub fn positions(text: []const u8, query: []const u8, found: []usize) i32 {
 // "Switch theme"; "wrtie" does not. A query with no words matches nothing.
 // Use it to decide which fuzzy-ranked rows are safe to act on directly, so a
 // typo never runs the nearest subsequence match.
-pub fn word_prefix_match(text: []const u8, query: []const u8) bool {
+pub fn word_prefix_match(text: str, query: str) bool {
   start: usize = 0
   matched := false
   for start < query.len {
@@ -179,19 +179,19 @@ pub fn word_prefix_match(text: []const u8, query: []const u8) bool {
   }
   return matched
 }
-fn word_with_prefix(text: []const u8, word: []const u8) bool {
+fn word_with_prefix(text: str, word: str) bool {
   for at in 0..text.len {
     if text.len - at < word.len { return false }
-    if word_start(text, at) && bytes.equal_ascii_fold(text[at..at + word.len], word) { return true }
+    if word_start(text, at) && bytes.equal_ascii_fold(#cast([]const u8, text[at..at + word.len]), #cast([]const u8, word)) { return true }
   }
   return false
 }
 // Whether query occurs in text as a substring, ignoring ASCII case. An empty
 // query occurs in every text.
-pub fn substring_match(text: []const u8, query: []const u8) bool {
+pub fn substring_match(text: str, query: str) bool {
   if query.len > text.len { return false }
   for at in 0..text.len - query.len + 1 {
-    if bytes.equal_ascii_fold(text[at..at + query.len], query) { return true }
+    if bytes.equal_ascii_fold(#cast([]const u8, text[at..at + query.len]), #cast([]const u8, query)) { return true }
   }
   return false
 }

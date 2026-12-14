@@ -235,6 +235,69 @@ fn src_if(p: *Parser) u32 {
   return add_node(p, SrcIf, start, src_end(p, last, start), first)
 }
 
+fn src_expr_block(p: *Parser) u32 {
+  start := p.token.start
+  prev_bd := p.bracket_depth
+  p.bracket_depth = 0
+  prev_no_struct := p.no_struct_literal
+  p.no_struct_literal = false
+  saved := p.*
+  count := p.tree.count
+  expect(p, "{")
+  if !p.tree.failed && !token_is(p, "}") && src_expression_start(p) {
+    is_decl := p.token.kind == .Name && (src_next_is(p, ":=") || src_next_is(p, ":"))
+    if !is_decl {
+      expr := expression(p, 0)
+      if !p.tree.failed && expr != None && token_is(p, "}") {
+        end := p.token.end
+        lex(p)
+        p.bracket_depth = prev_bd
+        p.no_struct_literal = prev_no_struct
+        brk := mark(p, add_node(p, SrcBreak, p.tree.nodes[expr].start, node_end(p, expr), expr), FlagPrimary)
+        return add_node(p, SrcBlock, start, end, brk)
+      }
+    }
+  }
+  if p.tree.error_kind == .Allocation || p.tree.error_kind == .Limit {
+    p.bracket_depth = prev_bd
+    p.no_struct_literal = prev_no_struct
+    return None
+  }
+  p.* = saved
+  p.tree.count = count
+  p.tree.failed = false
+  p.tree.error = ""
+  p.tree.error_kind = .Ok
+  blk := src_block(p)
+  p.bracket_depth = prev_bd
+  p.no_struct_literal = prev_no_struct
+  return blk
+}
+
+fn src_if_expr(p: *Parser) u32 {
+  start := p.token.start
+  first := None
+  last := None
+  expect(p, "if")
+  chain(p, &first, &last, src_condition(p))
+  chain(p, &first, &last, src_expr_block(p))
+  if p.tree.failed { return None }
+  if !token_is(p, "else") {
+    fail(p, p.token.start, "if expression requires an 'else' branch")
+    return None
+  }
+  begin := p.token.start
+  lex(p)
+  child := None
+  if token_is(p, "if") {
+    child = src_if_expr(p)
+  } else {
+    child = src_expr_block(p)
+  }
+  chain(p, &first, &last, add_node(p, SrcElse, begin, src_end(p, child, begin), child))
+  return add_node(p, ExpIf, start, src_end(p, last, start), first)
+}
+
 // #step was removed: a condition loop says the same.
 fn src_step_removed(p: *Parser) u32 {
   fail(p, p.token.start, "#step was removed: write a condition loop, `i := first` then `for i < last { ...; i += step }`")
@@ -372,13 +435,15 @@ fn src_extract_case_binding(p: *Parser, pattern: *u32, binding: *u32, pointer: *
   return false
 }
 
-fn src_case(p: *Parser) u32 {
+fn src_case_body(p: *Parser, is_expr: bool) u32 {
   start := p.token.start
   first := None
   last := None
   expect(p, "case")
   chain(p, &first, &last, src_condition(p))
   expect(p, "{")
+  prev_bd := p.bracket_depth
+  if is_expr { p.bracket_depth = 0 }
   for !token_is(p, "}") && !p.tree.failed {
     begin := p.token.start
     arm_first := None
@@ -447,7 +512,20 @@ fn src_case(p: *Parser) u32 {
     }
     expect(p, "=>")
     if token_is(p, "{") {
-      chain(p, &arm_first, &arm_last, src_block(p))
+      if is_expr {
+        chain(p, &arm_first, &arm_last, src_expr_block(p))
+      } else {
+        chain(p, &arm_first, &arm_last, src_block(p))
+      }
+    } else if is_expr {
+      prev_no_struct := p.no_struct_literal
+      p.no_struct_literal = false
+      expr := expression(p, 0)
+      p.no_struct_literal = prev_no_struct
+      if expr != None {
+        brk := mark(p, add_node(p, SrcBreak, p.tree.nodes[expr].start, node_end(p, expr), expr), FlagPrimary)
+        chain(p, &arm_first, &arm_last, add_node(p, SrcBlock, p.tree.nodes[expr].start, node_end(p, expr), brk))
+      }
     } else {
       sbegin := p.token.start
       single := src_statement(p)
@@ -467,15 +545,23 @@ fn src_case(p: *Parser) u32 {
   }
   end := p.token.end
   expect(p, "}")
+  if is_expr {
+    p.bracket_depth = prev_bd
+    return add_node(p, ExpCase, start, end, first)
+  }
   return add_node(p, SrcCase, start, end, first)
 }
 
+fn src_case(p: *Parser) u32 { return src_case_body(p, false) }
+fn src_case_expr(p: *Parser) u32 { return src_case_body(p, true) }
+
 fn src_expression_start(p: *Parser) bool {
   if src_distinct(p) { return false }
-  keywords: [9][]const u8 = ["return", "break", "continue", "const", "if", "case", "for", "defer", "type"]
+  keywords: [7][]const u8 = ["return", "break", "continue", "const", "for", "defer", "type"]
   for keyword in keywords {
     if token_is(p, keyword) { return false }
   }
+  if token_is(p, "if") || token_is(p, "case") { return true }
   kind := p.token.kind
   if kind == .Name || kind == .Number || kind == .Text || kind == .Character { return true }
   starts: [34][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#variants", "#max", "#min", "#len", "#init", "#take", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#volatile_load", "#volatile_store"]

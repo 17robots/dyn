@@ -820,9 +820,10 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
     const char *primitives[] = {
         "i8",    "i16",   "i32",   "i64",   "i128",  "u8",    "u16",
         "u32",   "u64",   "u128",  "f16",   "f32",   "f64",   "isize",
-        "usize", "bool",  "str",   "rawptr","any",   "u8x16", "i8x16",
+        "usize", "bool",  "str",   "cstr",  "rawptr","any",   "u8x16", "i8x16",
         "u16x8", "i16x8", "u32x4", "i32x4", "u64x2", "i64x2", "f32x4",
-        "f64x2", "u32x8", "i32x8", "f32x8", "f64x4"};
+        "f64x2", "u32x8", "i32x8", "f32x8", "f64x4", "u8x4",  "i32x2",
+        "i32x3", "u32x2", "u32x3", "f32x2", "f32x3", "f64x3"};
     for (size_t i = 0; i < sizeof(primitives) / sizeof(primitives[0]); ++i)
       if (!lsp_completion_has_label(body, at, primitives[i], strlen(primitives[i]))) {
         lsp_label_set_insert(lsp_active_labels, primitives[i], strlen(primitives[i]));

@@ -5,8 +5,8 @@ pub struct Version {
   major: u32,
   minor: u32,
   patch: u32,
-  prerelease: []const u8,
-  build: []const u8,
+  prerelease: str,
+  build: str,
 }
 
 
@@ -15,7 +15,7 @@ fn identifier_byte(byte: u8) bool {
     (byte >= 'A' && byte <= 'Z') || byte == '-'
 }
 
-fn parse_number(text: []const u8, offset: *usize, output: *u32, overflow: *bool) bool {
+fn parse_number(text: str, offset: *usize, output: *u32, overflow: *bool) bool {
   start := offset.*
   for offset.* < text.len && text[offset.*] >= '0' && text[offset.*] <= '9' {
     offset.* += 1
@@ -40,7 +40,7 @@ fn parse_number(text: []const u8, offset: *usize, output: *u32, overflow: *bool)
   return true
 }
 
-fn valid_identifiers(text: []const u8, prerelease: bool, failure: *usize) bool {
+fn valid_identifiers(text: str, prerelease: bool, failure: *usize) bool {
   failure.* = 0
   if text.len == 0 { return false }
   start: usize = 0
@@ -74,7 +74,7 @@ fn valid_identifiers(text: []const u8, prerelease: bool, failure: *usize) bool {
 
 // A version such as "1.2.3-alpha.1+build". Malformed text fails with
 // Invalid, a number past u32 with TooLarge, at the offending byte.
-pub fn parse(text: []const u8) Version!parse.ParseErr {
+pub fn parse(text: str) Version!parse.ParseErr {
   at: usize = 0
   version: Version
   overflow := false
@@ -109,7 +109,7 @@ pub fn parse(text: []const u8) Version!parse.ParseErr {
   return version
 }
 
-fn bytes_compare(a: []const u8, b: []const u8) i32 {
+fn bytes_compare(a: str, b: str) i32 {
   shared := a.len
   if b.len < shared {
     shared = b.len
@@ -123,14 +123,14 @@ fn bytes_compare(a: []const u8, b: []const u8) i32 {
   return 0
 }
 
-fn numeric_identifier(value: []const u8) bool {
+fn numeric_identifier(value: str) bool {
   for byte in value {
     if byte < '0' || byte > '9' { return false }
   }
   return true
 }
 
-fn next_identifier(text: []const u8, offset: *usize) []const u8 {
+fn next_identifier(text: str, offset: *usize) str {
   start := offset.*
   for offset.* < text.len && text[offset.*] != '.' {
     offset.* += 1
@@ -142,7 +142,7 @@ fn next_identifier(text: []const u8, offset: *usize) []const u8 {
   return result
 }
 
-fn compare_prerelease(a: []const u8, b: []const u8) i32 {
+fn compare_prerelease(a: str, b: str) i32 {
   if a.len == 0 && b.len == 0 { return 0 }
   if a.len == 0 { return 1 }
   if b.len == 0 { return -1 }

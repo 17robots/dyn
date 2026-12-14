@@ -11,8 +11,7 @@ use ggml "vendor/ggml"
 
 // A missing tensor, a missing key, a key of another type.
 fn report_tensor(model: *ggml.Model) {
-  names: [128]u8
-  missing := ggml.weight(model, "w9", names[..]) catch err {
+  missing := ggml.weight(model, "w9") catch err {
     console.println("missing tensor: {}", io.text(err))
     return
   }
@@ -20,8 +19,7 @@ fn report_tensor(model: *ggml.Model) {
 }
 
 fn report_key(model: *ggml.Model) {
-  names: [128]u8
-  absent := ggml.metadata_u32(model, "dyn.missing", names[..]) catch err {
+  absent := ggml.metadata_u32(model, "dyn.missing") catch err {
     console.println("missing key: {}", io.text(err))
     return
   }
@@ -29,8 +27,7 @@ fn report_key(model: *ggml.Model) {
 }
 
 fn report_type(model: *ggml.Model) {
-  names: [128]u8
-  wrong := ggml.metadata_u32(model, "general.name", names[..]) catch err {
+  wrong := ggml.metadata_u32(model, "general.name") catch err {
     console.println("wrong type: {}", io.text(err))
     return
   }
@@ -40,13 +37,12 @@ fn report_type(model: *ggml.Model) {
 fn main() {
   arena := mem.arena_alloc(1 << 16)
   defer mem.arena_release(arena)
-  names: [128]u8
   arguments := process.arguments(arena) catch { #panic("arguments") }
   if arguments.len < 2 {
     console.println("usage: ggml-inference model.gguf [--errors]")
     return
   }
-  model := ggml.load(arguments[1], names[..]) catch err {
+  model := ggml.load(#cast([]const u8, arguments[1])) catch err {
     console.println("load failed: {}", io.text(err))
     return
   }
@@ -57,13 +53,13 @@ fn main() {
     report_type(&model)
     return
   }
-  title := ggml.metadata_text(&model, "general.name", names[..]) catch { #panic("general.name") }
-  inputs := ggml.metadata_u32(&model, "dyn.inputs", names[..]) catch { #panic("dyn.inputs") }
+  title := ggml.metadata_text(&model, "general.name") catch { #panic("general.name") }
+  inputs := ggml.metadata_u32(&model, "dyn.inputs") catch { #panic("dyn.inputs") }
   console.println("model {} with {} tensors, {} inputs", title, ggml.tensor_count(&model), inputs)
-  w1 := ggml.weight(&model, "w1", names[..]) catch { #panic("w1") }
-  b1 := ggml.weight(&model, "b1", names[..]) catch { #panic("b1") }
-  w2 := ggml.weight(&model, "w2", names[..]) catch { #panic("w2") }
-  b2 := ggml.weight(&model, "b2", names[..]) catch { #panic("b2") }
+  w1 := ggml.weight(&model, "w1") catch { #panic("w1") }
+  b1 := ggml.weight(&model, "b1") catch { #panic("b1") }
+  w2 := ggml.weight(&model, "w2") catch { #panic("w2") }
+  b2 := ggml.weight(&model, "b2") catch { #panic("b2") }
   context := ggml.init(16 << 20) catch { #panic("context") }
   defer ggml.free(context)
   x := ggml.vector(context, #cast(usize, inputs)) catch { #panic("x") }

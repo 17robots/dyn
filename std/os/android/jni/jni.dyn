@@ -49,11 +49,11 @@ pub fn version(env: Env) i32 {
   return call(env.pointer)
 }
 
-// A new Java string with text (NewStringUTF). buffer receives a
-// NUL-terminated copy; a null result (the VM is out of memory, with an
-// exception pending) fails with Capacity.
-pub fn new_string(env: Env, text: []const u8, buffer: []u8) Object!io.IoErr {
-  encoded := try c.string_into(buffer, text)
+// A new Java string with text (NewStringUTF); a null result (the VM is out of
+// memory, with an exception pending) fails with Capacity.
+pub fn new_string(env: Env, text: []const u8) Object!io.IoErr {
+  buffer: [4096]u8
+  encoded := try c.string_into(buffer[..], text)
   call := #cast(fn(rawptr, *const u8) rawptr, function(env, SlotNewStringUTF))
   value := call(env.pointer, encoded)
   if value == nil { fail .Capacity }
@@ -74,8 +74,9 @@ pub fn string_bytes(env: Env, value: Object, buffer: []u8) []u8!io.IoErr {
 
 // The class of that name, such as "java/lang/String" (FindClass); a class
 // the VM cannot find fails with NotFound and leaves its exception pending.
-pub fn find_class(env: Env, name: []const u8, buffer: []u8) Object!io.IoErr {
-  encoded := try c.string_into(buffer, name)
+pub fn find_class(env: Env, name: []const u8) Object!io.IoErr {
+  buffer: [1024]u8
+  encoded := try c.string_into(buffer[..], name)
   call := #cast(fn(rawptr, *const u8) rawptr, function(env, SlotFindClass))
   value := call(env.pointer, encoded)
   if value == nil { fail .NotFound }

@@ -28,7 +28,9 @@ static bool compact_ref_value_type(const ExpSnapshotTree *tree, uint32_t id) {
 static bool compact_reserved_vector_name(const char *text, size_t length) {
   static const char *const names[] = {"u8x16", "i8x16", "u16x8", "i16x8", "u32x4",
                                       "i32x4", "u64x2", "i64x2", "f32x4", "f64x2",
-                                      "u32x8", "i32x8", "f32x8", "f64x4"};
+                                      "u32x8", "i32x8", "f32x8", "f64x4",
+                                      "u8x4", "i32x2", "i32x3", "u32x2", "u32x3",
+                                      "f32x2", "f32x3", "f64x3"};
   for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i)
     if (length == strlen(names[i]) && !memcmp(text, names[i], length)) return true;
   return false;
@@ -37,7 +39,8 @@ static int validate_compact_ref(Resolver *r, const DynSource *s, const ExpSnapsh
                                 uint32_t id, const char *directory, char **aliases,
                                 char **targets, size_t count, const DynScopeIndex *locals) {
   const ExpNode *nodes = tree->nodes, *node = &nodes[id];
-  if (node->kind == EXP_NAME && compact_reserved_vector_name(s->text + node->start, node->end - node->start)) {
+  if (node->kind == EXP_NAME && compact_reserved_vector_name(s->text + node->start, node->end - node->start) &&
+      !(node->parent != UINT32_MAX && nodes[node->parent].kind == EXP_STRUCT && nodes[node->parent].first == id)) {
     char message[160];
     snprintf(message, sizeof(message), "'%.*s' is reserved for a vector type; choose another name",
              (int)(node->end - node->start), s->text + node->start);

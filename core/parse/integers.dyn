@@ -8,7 +8,7 @@
 // skipped. A number that does not fit an i64 stops the walk with failed set
 // and failure holding TooLarge at its offset.
 pub struct Integers {
-  text: []const u8,
+  text: str,
   offset: usize,
   item: i64,
   ended: bool,
@@ -17,7 +17,7 @@ pub struct Integers {
 }
 
 // Creates an integer walk over text.
-pub fn integers(text: []const u8) Integers {
+pub fn integers(text: str) Integers {
   return Integers{ text: text }
 }
 
@@ -72,7 +72,7 @@ pub fn next_integer(state: *Integers) bool {
 // and returns the filled front of storage. Fails with TooLarge at the
 // offset of a number that does not fit an i64, or of the first number past
 // storage.len.
-pub fn integers_to(storage: []i64, text: []const u8) []i64!ParseErr {
+pub fn integers_to(storage: []i64, text: str) []i64!ParseErr {
   walk := integers(text)
   count: usize = 0
   for next_integer(&walk) {
@@ -85,7 +85,7 @@ pub fn integers_to(storage: []i64, text: []const u8) []i64!ParseErr {
 }
 
 // Where the integer whose digits end at end starts, sign included.
-fn sign_start(text: []const u8, end: usize) usize {
+fn sign_start(text: str, end: usize) usize {
   at := end
   for at > 0 && digit_byte(text[at - 1]) {
     at -= 1
@@ -96,7 +96,7 @@ fn sign_start(text: []const u8, end: usize) usize {
 
 // Whether the digits at at carry a sign: a '-' or '+' just before them with
 // no digit before that.
-fn signed_at(text: []const u8, at: usize) bool {
+fn signed_at(text: str, at: usize) bool {
   if at == 0 || (text[at - 1] != '-' && text[at - 1] != '+') { return false }
   return at == 1 || !digit_byte(text[at - 2])
 }

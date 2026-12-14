@@ -6,7 +6,7 @@ use "std/process"
 use "heap/strings"
 
 // TO appears only once it is complete: written beside it, then renamed.
-fn move(arena: *mem.Arena, from: []const u8, to: []const u8) !io.IoErr {
+fn move(arena: *mem.Arena, from: str, to: str) !io.IoErr {
   input := try fs.open(from)
   defer fs.close(&input)
   output := try fs.atomic_begin(to, strings.format(arena, "{}.move-partial", to))

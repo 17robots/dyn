@@ -37,7 +37,7 @@ fn main() {
   samples: [6]f32 = [-1.0,-0.5,0.0,0.25,0.5,1.0]
   audio := wav.Audio{ samples: samples[..], rate: 48000, channels: 2 }
   formats: [5]wav.Encoding = [wav.Encoding.Pcm8,wav.Encoding.Pcm16,wav.Encoding.Pcm24,wav.Encoding.Pcm32,wav.Encoding.Float32]
-  paths: [5][]const u8 = ["8.wav","16.wav","24.wav","32.wav","float.wav"]
+  paths: [5]str = ["8.wav","16.wav","24.wav","32.wav","float.wav"]
   for i in 0..5 {
     encoded := wav.encode(arena, &audio, formats[i]) catch { #panic("unexpected failure") }
     check(fs_write_file(paths[i],encoded))
@@ -84,7 +84,7 @@ fn main() {
 }
 
 // Writes data to path; whether it worked.
-fn fs_write_file(path: []const u8, data: []const u8) bool {
+fn fs_write_file(path: str, data: []const u8) bool {
   fs.write_all(path, data) catch { return false }
   return true
 }

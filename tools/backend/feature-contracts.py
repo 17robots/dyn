@@ -63,6 +63,7 @@ fn inspect(value: any) i64 {
     Message(message) => {
       return message.number
     }
+    str(text) => { return #cast(i64, text.len) }
     []const u8(text) => { return #cast(i64, text.len) }
     _ => { return -1 }
   }
