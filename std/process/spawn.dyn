@@ -47,6 +47,15 @@ pub struct Child { handle: isize, active: bool, group: bool, job: isize }
 pub struct Exit { code: u32, signal: u32, finished: bool }
 struct Read { count: usize, ended: bool }
 pub struct Captured { output: []u8, errors: []u8, exit: Exit, timed_out: bool, limit_reached: bool }
+pub struct CapturedText { output: str, errors: str, exit: Exit, timed_out: bool, limit_reached: bool }
+
+pub fn output_str(captured: *const Captured) str {
+  return #cast(str, captured.output)
+}
+
+pub fn errors_str(captured: *const Captured) str {
+  return #cast(str, captured.errors)
+}
 
 // Fails with InvalidInput for inputs spawn rejects: an empty path or
 // argv, NUL in any text, an environment entry without '=' (or starting with
@@ -275,4 +284,17 @@ pub fn capture(arena: *mem.Arena, path: str, arguments: []const str,
   result.output = output.storage[..output.length]
   result.errors = errors.storage[..errors.length]
   return result
+}
+
+// Like capture, returning stdout and stderr as str views over the captured arena bytes.
+pub fn capture_text(arena: *mem.Arena, path: str, arguments: []const str,
+  configuration: Options, policy: CaptureOptions) CapturedText!io.IoErr {
+  raw := try capture(arena, path, arguments, configuration, policy)
+  return CapturedText{
+    output: #cast(str, raw.output),
+    errors: #cast(str, raw.errors),
+    exit: raw.exit,
+    timed_out: raw.timed_out,
+    limit_reached: raw.limit_reached,
+  }
 }

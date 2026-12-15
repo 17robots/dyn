@@ -144,10 +144,11 @@ pub fn quic_server_context_create(arena: *mem.Arena, certificate: []const u8, ke
 
 // A nonblocking listener on a bound, nonblocking UDP socket; nil on failure.
 // The socket stays the caller's.
-pub fn quic_listen(context: Context, descriptor: i32) rawptr {
+pub fn quic_listen(context: Context, descriptor: isize) rawptr {
+  if descriptor < 0 || descriptor > #max(i32) { return nil }
   listener := native.ssl_new_listener(context, 0)
   if listener == nil { return nil }
-  bio := bio_new_dgram(descriptor, 0)
+  bio := bio_new_dgram(#cast(i32, descriptor), 0)
   if bio == nil {
     ssl_free(listener)
     return nil

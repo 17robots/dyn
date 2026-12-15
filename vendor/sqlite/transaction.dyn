@@ -1,9 +1,9 @@
 use "std/time"
 pub enum TransactionMode { Deferred, Immediate, Exclusive }
 // Applies to subsequent busy waits on this connection. Zero disables waiting.
-pub fn busy_timeout(database: Database, milliseconds: i32) !io.IoErr {
-  if database == nil || milliseconds < 0 { fail .InvalidInput }
-  try checked(sqlite_busy_timeout(database, milliseconds))
+pub fn busy_timeout(database: Database, milliseconds: i64) !io.IoErr {
+  if database == nil || milliseconds < 0 || milliseconds > #max(i32) { fail .InvalidInput }
+  try checked(sqlite_busy_timeout(database, #cast(i32, milliseconds)))
 }
 extern fn sqlite_busy_handler "sqlite3_busy_handler"(database: rawptr, handler: fn(rawptr, i32) i32, argument: rawptr) i32
 

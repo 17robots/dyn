@@ -83,7 +83,10 @@ fn main() {
   // case on str
   check(classify("alpha") == 1 && classify("gamma") == 2 && classify("") == 0 && classify("z") == -1, "case str")
 
-  // Zero-copy #cast between str and []const u8
+  // One-way implicit str -> []const u8 coercion (and explicit #cast back)
+  raw_implicit: []const u8 = a
+  check(raw_implicit.len == 5 && bytes.equal(raw_implicit, "hello"), "implicit str -> []const u8")
+  check(bytes.equal(a, "hello"), "str arg to []const u8 param")
   raw: []const u8 = #cast([]const u8, a)
   check(raw.len == 5 && bytes.equal(raw, "hello"), "#cast([]const u8, s)")
   back: str = #cast(str, raw)
@@ -91,6 +94,12 @@ fn main() {
   mut_buf: [3]u8 = ['a', 'b', 'c']
   from_mut := #cast(str, mut_buf[..])
   check(from_mut == "abc", "#cast(str, []u8)")
+
+  // Contextual #load into str (valid UTF-8) vs default []const u8
+  loaded_str: str = #load("utf8.txt")
+  check(loaded_str == "hello utf8\n", "#load into str")
+  loaded_bytes := #load("utf8.txt")
+  check(bytes.equal(loaded_bytes, loaded_str), "#load default []const u8")
 
   // String literal still adapts to []const u8 and cstr when expected
   raw_lit: []const u8 = "bytes"
@@ -122,8 +131,9 @@ fn main() {
 '''
 
 ERRORS = [
-    ("str != []const u8", "fn take(b: []const u8) {}\nfn main() {\n  s: str = \"hi\"\n  take(s)\n}\n", "mismatch"),
+    ("str != []u8", "fn take(b: []u8) {}\nfn main() {\n  s: str = \"hi\"\n  take(s)\n}\n", "mismatch"),
     ("[]const u8 != str", "fn take(s: str) {}\nfn main() {\n  b: []const u8 = \"hi\"\n  take(b)\n}\n", "mismatch"),
+    ("bad utf8 #load into str", "fn main() {\n  s: str = #load(\"bad.bin\")\n  _ = s\n}\n", "valid UTF-8"),
     ("no == on []const u8", "fn main() {\n  a: []const u8 = \"hi\"\n  b: []const u8 = \"hi\"\n  _ = a == b\n}\n", "bytes.equal"),
     ("no case on []const u8", "fn main() {\n  a: []const u8 = \"hi\"\n  case a {\n    \"hi\" => {}\n    _ => {}\n  }\n}\n", "case on []const u8"),
     ("no < on str", "fn main() {\n  a := \"a\"\n  b := \"b\"\n  _ = a < b\n}\n", "str supports == and != only"),
@@ -132,6 +142,7 @@ ERRORS = [
 
 with tempfile.TemporaryDirectory(prefix='dyn-str-type-') as tmp:
     work = Path(tmp)
+    (work / 'utf8.txt').write_text("hello utf8\n")
     (work / 'main.dyn').write_text(SOURCE)
     for mode in ('--debug', '--release'):
         out = work / ('prog-' + mode[2:])
@@ -144,8 +155,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-str-type-') as tmp:
                     '--quiet', '--no-cache', '--output', str(work / 'wasm.o')],
                    cwd=ROOT, env=ENV, check=True, timeout=120)
     for label, src, expect in ERRORS:
-        ep = work / ('err-' + label.replace(' ', '-').replace('/', '-').replace('[', '').replace(']', ''))
+        ep = work / ('err-' + label.replace(' ', '-').replace('/', '-').replace('[', '').replace(']', '').replace('#', ''))
         ep.mkdir()
+        (ep / 'bad.bin').write_bytes(b'\xff\xfe\x80')
         (ep / 'main.dyn').write_text(src)
         r = subprocess.run([DYN, 'check', str(ep)], cwd=ROOT, env=ENV, capture_output=True, text=True)
         assert r.returncode != 0 and expect in (r.stdout + r.stderr), (label, r.returncode, r.stdout, r.stderr)

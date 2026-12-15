@@ -58,7 +58,7 @@ fn transport_io(attempt: provider.Attempt) evented.TransportIo {
 }
 
 fn open(data: rawptr, descriptor: isize) rawptr {
-  connection := provider.server_connection_alloc(data, #cast(i32, descriptor)) catch { return nil }
+  connection := provider.server_connection_alloc(data, descriptor) catch { return nil }
   return connection
 }
 
@@ -127,7 +127,7 @@ pub fn quic(context: provider.Context) evented.Quic {
 }
 
 fn quic_listen(data: rawptr, descriptor: isize) rawptr {
-  return openssl.quic_listen(data, #cast(i32, descriptor))
+  return openssl.quic_listen(data, descriptor)
 }
 
 fn quic_accept_stream(connection: rawptr) evented.QuicStream {

@@ -9,14 +9,26 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
-PROGRAM = '''use "core/bytes"
+PROGRAM = r'''use "core/bytes"
 use "heap/mem"
 use "heap/encoding/base64"
+use "heap/encoding/hex"
 use "std/fs"
 use "std/console"
+use "std/net/http"
+use "std/process"
 use sqlite "vendor/sqlite"
 
 fn main() {
+  prog := process.start()
+  if prog.args.len == 2 && prog.args[1] == "--echo-text" {
+    console.print("hi-text")
+    return
+  }
+  if prog.args.len == 2 && prog.args[1] == "--echo-raw" {
+    console.print("hi-raw")
+    return
+  }
   arena := mem.arena_alloc(64 * mem.KiB)
   defer mem.arena_release(arena)
 
@@ -31,15 +43,39 @@ fn main() {
   }
   if !too_big { #panic("read_text_bounded should reject oversized file") }
 
-  // base64.encode_str / decode_str
-  enc := base64.encode_str(arena, "hello world")
+  // base64.encode_str / decode_str + hex.encode_str / encode_upper_str + str -> []const u8
+  msg: str = "hello world"
+  enc := base64.encode_str(arena, msg)
   if enc != "aGVsbG8gd29ybGQ=" { #panic("encode_str mismatch") }
   dec := base64.decode_str(arena, enc) catch { #panic("decode_str") }
-  if !bytes.equal(dec, "hello world") { #panic("decode_str mismatch") }
+  if !bytes.equal(dec, msg) { #panic("decode_str mismatch") }
+  hx := hex.encode_str(arena, msg)
+  if hx != "68656c6c6f20776f726c64" { #panic("hex.encode_str mismatch") }
+  hxu := hex.encode_upper_str(arena, msg)
+  if hxu != "68656C6C6F20776F726C64" { #panic("hex.encode_upper_str mismatch") }
+  hdec := hex.decode(arena, hx) catch { #panic("hex.decode str") }
+  if !bytes.equal(hdec, msg) { #panic("hex.decode mismatch") }
 
-  // vendor/sqlite *_str helpers
+  // http request_body_str / response_body_str
+  req := http.Request{ body: msg }
+  if http.request_body_str(&req) != msg { #panic("request_body_str") }
+  resp_buf := mem.push_bytes(arena, 2)
+  resp_buf[0] = 'o'
+  resp_buf[1] = 'k'
+  cresp := http.ClientResponse{ body: resp_buf, status: 200 }
+  if http.response_body_str(&cresp) != "ok" { #panic("response_body_str") }
+
+  // process.capture_text / output_str / errors_str
+  ct := process.capture_text(arena, prog.args[0], [prog.args[0], "--echo-text"], .{}, .{}) catch { #panic("capture_text") }
+  if ct.output != "hi-text" || ct.errors != "" { #panic("capture_text output") }
+  cr := process.capture(arena, prog.args[0], [prog.args[0], "--echo-raw"], .{}, .{}) catch { #panic("capture") }
+  if process.output_str(&cr) != "hi-raw" || process.errors_str(&cr) != "" { #panic("output_str") }
+
+  // vendor/sqlite *_str helpers + i64 busy_timeout
   db := sqlite.open_schema_str("str.db", ["CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)"]) catch { #panic("open_schema_str") }
   defer sqlite.close(db)
+  timeout_ms: i64 = 1000
+  sqlite.busy_timeout(db, timeout_ms) catch { #panic("busy_timeout i64") }
   sqlite.execute_str(db, "DELETE FROM kv") catch { #panic("delete") }
   cache := sqlite.cache(db)
   defer sqlite.cache_close(&cache)

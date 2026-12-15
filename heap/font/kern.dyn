@@ -37,7 +37,7 @@ fn validate_kern(bytes: []const u8, glyphs: u16) KernCheck {
 // kern table, unsupported subtable, invalid glyph index or size returns zero.
 // Supported tables add in order; an override replaces only a matching pair.
 // Requires the immutable face returned by open. No allocation or rounding.
-pub fn kerning(face: *const Face, left, right: u16, pixels_per_em: u16) f64 {
+pub fn kerning(face: *const Face, left, right: u16, pixels_per_em: usize) f64 {
   bytes := face.kern
   if bytes.len < 4 || face.units_per_em == 0 || left >= face.glyphs || right >= face.glyphs || pixels_per_em == 0 || pixels_per_em > 256 {
     return 0.0

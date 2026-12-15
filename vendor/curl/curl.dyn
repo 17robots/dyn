@@ -45,8 +45,8 @@ fn receive(data: *const u8, size: usize, count: usize, context: rawptr) usize {
 // unknown host with NotFound, a bad URL with InvalidInput, and other transport
 // failures with Library and curl's code (error_text gives curl's message). On
 // failure destination holds partial bytes, not a response. No borrows escape.
-pub fn get_into(url: []const u8, destination: []u8, timeout_ms: i32) Response!io.IoErr {
-  if timeout_ms <= 0 { fail .InvalidInput }
+pub fn get_into(url: []const u8, destination: []u8, timeout_ms: i64) Response!io.IoErr {
+  if timeout_ms <= 0 || timeout_ms > #max(i32) { fail .InvalidInput }
   url_buffer: [8192]u8
   encoded := try c.string_into(url_buffer[..], url)
   easy := native_easy_init()

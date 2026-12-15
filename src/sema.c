@@ -2008,6 +2008,8 @@ static bool can_convert(Sema *sema, DynAstProgram *a, DynType from,
   if (f && t)
     return f->pointee == t->pointee && !f->is_const && t->is_const;
   DynAstSlice *fs = slice_info(a, from), *ts = slice_info(a, to);
+  if (from == DYN_TYPE_STRING && ts && ts->element == DYN_TYPE_U8 && ts->is_const)
+    return true;
   return fs && ts && fs->element == ts->element && !fs->is_const &&
          ts->is_const;
 }
@@ -5570,8 +5572,41 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     return a->expressions[id].type = t;
   }
   if (a->expressions[id].kind == DYN_EXPR_STRING) {
-    if (a->expressions[id].boolean)
+    if (a->expressions[id].boolean) {
+      if (expected == DYN_TYPE_STRING) {
+        uint32_t sid = (uint32_t)a->expressions[id].integer;
+        if (sid < a->string_count) {
+          const unsigned char *p = a->strings[sid].data;
+          size_t n = a->strings[sid].length, i = 0;
+          bool utf8_ok = true;
+          while (i < n && utf8_ok) {
+            unsigned char b0 = p[i];
+            if (b0 < 0x80) { i += 1; continue; }
+            if (b0 >= 0xC2 && b0 <= 0xDF && i + 1 < n && (p[i + 1] & 0xC0) == 0x80) {
+              i += 2; continue;
+            }
+            if (b0 >= 0xE0 && b0 <= 0xEF && i + 2 < n &&
+                (p[i + 1] & 0xC0) == 0x80 && (p[i + 2] & 0xC0) == 0x80 &&
+                !(b0 == 0xE0 && p[i + 1] < 0xA0) && !(b0 == 0xED && p[i + 1] >= 0xA0)) {
+              i += 3; continue;
+            }
+            if (b0 >= 0xF0 && b0 <= 0xF4 && i + 3 < n &&
+                (p[i + 1] & 0xC0) == 0x80 && (p[i + 2] & 0xC0) == 0x80 && (p[i + 3] & 0xC0) == 0x80 &&
+                !(b0 == 0xF0 && p[i + 1] < 0x90) && !(b0 == 0xF4 && p[i + 1] >= 0x90)) {
+              i += 4; continue;
+            }
+            utf8_ok = false;
+          }
+          if (!utf8_ok) {
+            error_span(a->expressions[id].span, s, errors,
+                       "#load into str requires valid UTF-8");
+            return a->expressions[id].type = DYN_TYPE_ERROR;
+          }
+        }
+        return a->expressions[id].type = DYN_TYPE_STRING;
+      }
       return a->expressions[id].type = sema_intern_slice(a, DYN_TYPE_U8, true);
+    }
     /* Untyped string literals default to str, and adapt to cstr or []const u8 when expected. */
     if (expected == DYN_TYPE_INFER || expected == DYN_TYPE_ANY || expected == DYN_TYPE_STRING)
       return a->expressions[id].type = DYN_TYPE_STRING;
