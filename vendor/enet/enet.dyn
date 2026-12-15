@@ -34,9 +34,10 @@ pub fn connect(host: Host, ip: []const u8, port: u16) Peer!io.IoErr {
 }
 // Service both endpoints. Every received packet must be destroyed, including
 // packets the app ignores. A socket failure fails with Library and ENet's code.
-pub fn service(host: Host, timeout_ms: u32) Event!io.IoErr {
+pub fn service(host: Host, timeout_ms: i64) Event!io.IoErr {
+  if timeout_ms < 0 || timeout_ms > #max(u32) { fail .InvalidInput }
   event := Event{}
-  code := native_service(host, timeout_ms, &event.kind, &event.peer, &event.packet, &event.channel, &event.data)
+  code := native_service(host, #cast(u32, timeout_ms), &event.kind, &event.peer, &event.packet, &event.channel, &event.data)
   if code < 0 { fail .Library(#cast(isize, code)) }
   if code == 0 { return Event{} }
   return event

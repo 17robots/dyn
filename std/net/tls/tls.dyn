@@ -100,7 +100,7 @@ pub fn server_config_alloc(
   certificate: str,
   key: str,
 ) Context!io.IoErr {
-  return try provider.server_context_create(arena, #cast([]const u8, certificate), #cast([]const u8, key))
+  return try provider.server_context_create(arena, certificate, key)
 }
 // Frees the configuration and clears the handle; releasing a cleared handle does nothing.
 pub fn config_release(context: *Context) {
@@ -111,12 +111,12 @@ pub fn config_release(context: *Context) {
 pub fn client_connection_alloc(
   arena: *mem.Arena,
   context: Context,
-  descriptor: i32,
+  descriptor: isize,
   hostname: str,
 ) Connection!io.IoErr {
-  return try provider.connection_create(arena, context, descriptor, #cast([]const u8, hostname))
+  return try provider.connection_create(arena, context, descriptor, hostname)
 }
-pub fn server_connection_alloc(context: Context, descriptor: i32) Connection!io.IoErr {
+pub fn server_connection_alloc(context: Context, descriptor: isize) Connection!io.IoErr {
   return try provider.server_connection_create_owned(context, descriptor)
 }
 // Frees the connection state and clears the handle. The socket stays open; close it separately.

@@ -99,6 +99,11 @@ pub struct Request {
   param_count: usize,
 }
 
+// The request body viewed as str (zero-copy view into request.body).
+pub fn request_body_str(request: *const Request) str {
+  return #cast(str, request.body)
+}
+
 // A response being written. Once a write fails the response is finished:
 // later writes fail with InvalidInput rather than send a broken message.
 pub nocopy struct Response {

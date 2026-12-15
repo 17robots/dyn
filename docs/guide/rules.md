@@ -37,8 +37,9 @@ behavior (std, vendor) is not language and is documented with each module.
    declared without a type (`const Ten := 10`). A value of the base type still needs `#cast`.
    With nothing to go into, an integer literal is
    `i32`, a float literal `f64`, a character literal `u32` and a string literal `str`. A string
-   literal adapts to `cstr` (NUL-free) or `[]const u8` where expected; `str` and `[]const u8`
-   values are distinct and convert explicitly via `#cast([]const u8, s)` and `#cast(str, bytes)`.
+   literal adapts to `cstr` (NUL-free) or `[]const u8` where expected; `str` coerces one-way to
+   read-only `[]const u8` (and `#load("...")` adapts to `str` when valid UTF-8), while `[]const u8`
+   converts to `str` explicitly via `#cast(str, bytes)`.
    A range of two literals counts in `usize`.
 9. **Mixed number operands meet at the wider type** when one widens to the other without loss.
 10. **Arithmetic is target-typed.** Where a value goes into a wider number type of the same kind

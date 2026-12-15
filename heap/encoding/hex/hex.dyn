@@ -79,9 +79,19 @@ pub fn encode(arena: *mem.Arena, source: []const u8) []u8 {
   return encode_alphabet_to(mem.push_bytes(arena, encoded_len(source.len)), source, Lower)
 }
 
+// Encodes source into arena in lowercase hex as str. Size overflow panics.
+pub fn encode_str(arena: *mem.Arena, source: []const u8) str {
+  return #cast(str, encode(arena, source))
+}
+
 // Encodes source into arena in uppercase hex.
 pub fn encode_upper(arena: *mem.Arena, source: []const u8) []u8 {
   return encode_alphabet_to(mem.push_bytes(arena, encoded_len(source.len)), source, Upper)
+}
+
+// Encodes source into arena in uppercase hex as str.
+pub fn encode_upper_str(arena: *mem.Arena, source: []const u8) str {
+  return #cast(str, encode_upper(arena, source))
 }
 
 // Decodes validated input into arena. Failures preserve the arena and source:

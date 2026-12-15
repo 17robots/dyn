@@ -78,7 +78,8 @@ fn main() i32 {
 - `str` is the distinct immutable text type (supports `==`/`!=` and `case`),
   `[]const u8` is a byte slice, and `cstr` is a NUL-terminated C string pointer.
   String literals default to `str` and adapt to `cstr` or `[]const u8` when expected;
-  convert explicitly with `#cast([]const u8, s)` and `#cast(str, bytes)`.
+  `str` coerces implicitly to read-only `[]const u8` (and `#load("...")` adapts to `str` when valid UTF-8),
+  while `[]const u8` converts to `str` explicitly via `#cast(str, bytes)`.
   `[N]T` is an array (`x: [_]T = [...]` infers `N`), `[]T` a slice (`xs.len`),
   `*T` a pointer (`p.*` reads it; fields auto-deref). Raw strings use backticks.
 - Vector primitives (`f32x2`, `f32x3`, `f32x4`, `f64x3`, `i32x2`, `i32x3`,

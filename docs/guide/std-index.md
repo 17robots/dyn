@@ -1958,7 +1958,9 @@ needs an operating system.
 - `fn decoded_len(source: []const u8) usize!parse.ParseErr`: The decoded size of source, after checking all of it.
 - `fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
 - `fn encode(arena: *mem.Arena, source: []const u8) []u8`: Encodes source into arena in lowercase hex.
+- `fn encode_str(arena: *mem.Arena, source: []const u8) str`: Encodes source into arena in lowercase hex as str.
 - `fn encode_upper(arena: *mem.Arena, source: []const u8) []u8`: Encodes source into arena in uppercase hex.
+- `fn encode_upper_str(arena: *mem.Arena, source: []const u8) str`: Encodes source into arena in uppercase hex as str.
 - `fn decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr`: Decodes validated input into arena.
 
 ## heap/encoding/ini
@@ -2170,10 +2172,10 @@ needs an operating system.
 - `fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: usize) Bitmap!parse.ParseErr`: Unhinted 4x4 supersampling for simple and composite glyf outlines.
 - `struct AtlasGlyph { codepoint: u32, x: usize, y: usize, width: usize, height: usize, x_offset: i32, y_offset: i32, advance: i32 }`
 - `struct Atlas { pixels: []u8, width: usize, height: usize, line_height: i32, glyphs: []AtlasGlyph }`: Glyphs are sorted by codepoint.
-- `fn atlas(arena: *mem.Arena, face: *const Face, codepoints: []const u32, pixels_per_em: u16, width, height: usize) Atlas!parse.ParseErr`: Shelf packing with one transparent padding pixel.
+- `fn atlas(arena: *mem.Arena, face: *const Face, codepoints: []const u32, pixels_per_em: usize, width, height: usize) Atlas!parse.ParseErr`: Shelf packing with one transparent padding pixel.
 - `const nil_glyph: AtlasGlyph = AtlasGlyph{}`
 - `fn atlas_glyph(value: *const Atlas, codepoint: u32) *const AtlasGlyph`
-- `fn kerning(face: *const Face, left, right: u16, pixels_per_em: u16) f64`: Pixel adjustment added between left and right glyphs.
+- `fn kerning(face: *const Face, left, right: u16, pixels_per_em: usize) f64`: Pixel adjustment added between left and right glyphs.
 
 ## heap/image/bmp
 
@@ -3094,6 +3096,7 @@ needs an operating system.
 ## std/net/http
 
 - `struct ClientResponse { raw: []u8, body: []u8, status: u16, }`
+- `fn response_body_str(response: *const ClientResponse) str`: The response body viewed as str (zero-copy view into response.body).
 - `fn client_do(arena: *mem.Arena, input: io.Reader, output: io.Writer, method: str, target: str, host: str, body: []const u8) ClientResponse!io.IoErr`: Complete exchange;
 - `fn client_do_connection(arena: *mem.Arena, connection: *net.Connection, method: str, target: str, host: str, body: []const u8) ClientResponse!io.IoErr`
 - `fn write_request(arena: *mem.Arena, method: str, target: str, host: str, body: []const u8) []u8`: A complete HTTP/1.1 request with Connection: close, in arena.
@@ -3164,6 +3167,7 @@ needs an operating system.
 - `const StatusPayloadTooLarge: u16 = 413`
 - `const StatusInternalServerError: u16 = 500`
 - `struct Request { raw: []const u8, method: str, target: str, // target before '?', and after it (empty when absent). Both borrow raw. path: str, query: str, body: []const u8, header_length: usize, keep_alive: bool, // Borrowed application state given to serve_stream or an evented start; nil otherwise. context: rawptr, // Path parameters captured by a Routes pattern such as /users/:id. Read // them with param. params: [MaxParams]Header, param_count: usize, }`
+- `fn request_body_str(request: *const Request) str`: The request body viewed as str (zero-copy view into request.body).
 - `nocopy struct Response { output: io.Writer, // Optional transport-owned response storage. Both callbacks use output.data. // reserve_body returns exclusive writable storage until commit or handler return. // commit_body queues a copied head followed by the first length body bytes, // and returns the count queued. reserve_body: fn(rawptr, usize) []u8, commit_body: fn(rawptr, []const u8, usize) usize!io.IoErr, reserved: []u8, started: bool, finished: bool, // The request was HEAD: the head is sent with the Content-Length the body // would have, and the body is dropped. head_only: bool, // Preformatted IMF-fixdate for the Date header, kept current by the server // loop. Empty: response_begin reads the clock itself. date: str, // Set by servers that also speak HTTP/3: an Alt-Svc value (RFC 7838) sent // with every response, such as h3=":443"; ma=86400. Empty sends none. alt_svc: str, // The status sent, once the head is written; 0 before. status: u16, // Set by a server that closes the connection after this response: the // head then says Connection: close whatever the options say. closing: bool, // Optional server-owned scratch of at least 8 KiB, reused for every // response: the head and a small body are composed in it. Empty: // response_begin uses its own stack buffer, zeroed on each call. staging: []u8, }`: A response being written.
 - `struct Header { name: str, value: str }`
 - `struct ResponseOptions { status: u16, reason: str, content_type: str, close_connection: bool, // Leaves out the Date header that every response otherwise carries. omit_date: bool, // Extra response headers, written in order. Names must be tokens and values // must not hold CR, LF or NUL; otherwise respond fails with Invalid before // writing anything, so request data cannot inject headers. headers: []const Header, // Set-Cookie headers, written from each Cookie (see set_cookie for what // is refused). A bad cookie fails respond before anything is written. cookies: []const Cookie, }`
@@ -3418,8 +3422,8 @@ needs an operating system.
 - `fn client_config_alloc() Context!io.IoErr`
 - `fn server_config_alloc( arena: *mem.Arena, certificate: str, key: str, ) Context!io.IoErr`
 - `fn config_release(context: *Context)`: Frees the configuration and clears the handle;
-- `fn client_connection_alloc( arena: *mem.Arena, context: Context, descriptor: i32, hostname: str, ) Connection!io.IoErr`
-- `fn server_connection_alloc(context: Context, descriptor: i32) Connection!io.IoErr`
+- `fn client_connection_alloc( arena: *mem.Arena, context: Context, descriptor: isize, hostname: str, ) Connection!io.IoErr`
+- `fn server_connection_alloc(context: Context, descriptor: isize) Connection!io.IoErr`
 - `fn connection_release(connection: *Connection)`: Frees the connection state and clears the handle.
 - `fn reader(connection: *Connection) io.Reader`: Blocking I/O adapters borrow the Connection slot and its live handle.
 - `fn writer(connection: *Connection) io.Writer`
@@ -4102,6 +4106,9 @@ needs an operating system.
 - `struct Child { handle: isize, active: bool, group: bool, job: isize }`: A running child process, in the arena spawn was given;
 - `struct Exit { code: u32, signal: u32, finished: bool }`: How a child ended.
 - `struct Captured { output: []u8, errors: []u8, exit: Exit, timed_out: bool, limit_reached: bool }`
+- `struct CapturedText { output: str, errors: str, exit: Exit, timed_out: bool, limit_reached: bool }`
+- `fn output_str(captured: *const Captured) str`
+- `fn errors_str(captured: *const Captured) str`
 - `fn check_spawn(arena: *mem.Arena, path: str, arguments: []const str, environment: []const str, directory: str) !io.IoErr`: Fails with InvalidInput for inputs spawn rejects: an empty path or argv, NUL in any text, an environment entry without '=' (or starting ...
 - `fn spawn(arena: *mem.Arena, path: str, arguments: []const str, configuration: Options) *Child!io.IoErr`: Starts path with arguments (argv[0] first).
 - `fn wait(child: *Child, nonblocking: bool) Exit!io.IoErr`: Waits for child to end;
@@ -4110,6 +4117,7 @@ needs an operating system.
 - `fn close(child: *Child)`: Ends everything child owns, and never fails: a child spawned with Options.group has its whole tree killed (on Windows the Job Object is ...
 - `struct CaptureOptions { timeout: i64, no_wait: bool, output_limit: usize, error_limit: usize }`: Zero limits are unlimited.
 - `fn capture(arena: *mem.Arena, path: str, arguments: []const str, configuration: Options, policy: CaptureOptions) Captured!io.IoErr`: Drains both streams fairly into growing arena slices, valid until caller rewind/reset/release.
+- `fn capture_text(arena: *mem.Arena, path: str, arguments: []const str, configuration: Options, policy: CaptureOptions) CapturedText!io.IoErr`: Like capture, returning stdout and stderr as str views over the captured arena bytes.
 - `fn windows_environment_block(arena: *mem.Arena, environment: []const str) []u16!io.IoErr`: environment as the sorted UTF-16 block CreateProcessW takes with CREATE_UNICODE_ENVIRONMENT, in arena: each NAME=value entry followed by a ...
 
 ## std/process/pty
