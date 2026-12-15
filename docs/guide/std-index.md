@@ -1935,7 +1935,9 @@ needs an operating system.
 - `fn decoded_len(source: []const u8) usize!parse.ParseErr`: The decoded size of source, after checking all of it.
 - `fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
 - `fn encode(arena: *mem.Arena, source: []const u8) []u8`: Encodes source into arena.
+- `fn encode_str(arena: *mem.Arena, source: []const u8) str`: Encodes source into arena as a UTF-8 ASCII `str`.
 - `fn decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr`: Decodes validated input into arena.
+- `fn decode_str(arena: *mem.Arena, source: str) []u8!parse.ParseErr`: Decodes validated base64 `str` input into arena bytes.
 
 ## heap/encoding/cbor
 
@@ -2936,6 +2938,7 @@ needs an operating system.
 - `fn map(file: *const File) []const u8!io.IoErr`: A read-only view of the whole file, owned by the caller until unmap.
 - `fn unmap(mapping: *[]const u8)`: Releases a mapping and empties it.
 - `fn read_all(arena: *mem.Arena, path: str, maximum: usize) []u8!io.IoErr`: Reads one complete file into arena storage, bounded by maximum.
+- `fn read_text_bounded(arena: *mem.Arena, path: str, maximum: usize) str!io.IoErr`: Reads one complete file into arena storage as `str`, bounded by maximum.
 - `fn read_text(arena: *mem.Arena, path: str) str!io.IoErr`: Reads a complete file into arena storage as `str` (default bound: 64 MiB).
 - `fn read_contents(arena: *mem.Arena, file: *File, maximum: usize) []u8!io.IoErr`: Reads the rest of file into arena storage, bounded by maximum.
 - `fn write_all(path: str, source: []const u8) !io.IoErr`: Creates or replaces path with source.

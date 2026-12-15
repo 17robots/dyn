@@ -42,6 +42,9 @@ pub fn prepare(database: Database, sql: []const u8) Prepared!io.IoErr {
   }
   return Prepared{ statement: Statement{ handle: handle, columns: columns }, consumed: consumed, empty: handle == nil }
 }
+pub fn prepare_str(database: Database, sql: str) Prepared!io.IoErr {
+  return try prepare(database, #cast([]const u8, sql))
+}
 
 // Row and Done are successful, distinct outcomes. A failed step leaves the
 // statement Failed with its code; repeated calls after Done or a failure do
@@ -129,6 +132,9 @@ pub fn bind_text(statement: *Statement, index: usize, value: []const u8) !io.IoE
     if byte == 0 { fail .InvalidInput }
   }
   try checked(bind_bytes(statement, index, value, true))
+}
+pub fn bind_str(statement: *Statement, index: usize, value: str) !io.IoErr {
+  try bind_text(statement, index, #cast([]const u8, value))
 }
 pub fn bind_blob(statement: *Statement, index: usize, value: []const u8) !io.IoErr {
   try checked(bind_bytes(statement, index, value, false))

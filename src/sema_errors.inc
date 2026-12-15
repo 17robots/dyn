@@ -1814,7 +1814,7 @@ static void el_frame_scan_expr(const DynAstProgram *a, ElFrame *f, DynExprId id,
   el_frame_scan_expr(a, f, e->left, depth + 1);
   el_frame_scan_expr(a, f, e->right, depth + 1);
   if (e->kind == DYN_EXPR_SLICE) el_frame_scan_expr(a, f, (DynExprId)e->integer, depth + 1);
-  if (e->kind == DYN_EXPR_CATCH && e->boolean)
+  if (dyn_expr_has_block(e))
     el_frame_scan_block(a, f, e->item_start, e->item_count, depth + 1);
   else if (e->kind != DYN_EXPR_OFFSET)
     for (uint32_t i = 0; i < e->item_count; ++i)
@@ -1889,7 +1889,7 @@ static void el_frame_rewrite_expr(ErrLower *el, ElFrame *f, DynExprId id, unsign
   }
   DynExprId left = a->expressions[id].left, right = a->expressions[id].right;
   DynExprKind kind = a->expressions[id].kind;
-  bool block = kind == DYN_EXPR_CATCH && a->expressions[id].boolean;
+  bool block = dyn_expr_has_block(&a->expressions[id]);
   uint32_t item_start = a->expressions[id].item_start, item_count = a->expressions[id].item_count;
   uint64_t upper = a->expressions[id].integer;
   el_frame_rewrite_expr(el, f, left, depth + 1);
