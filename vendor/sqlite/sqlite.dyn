@@ -28,6 +28,9 @@ fn checked(code: i32) !io.IoErr {
 pub fn error_text(code: isize) []const u8 {
   return c.bytes_from_string(sqlite_error_text(#cast(i32, code)), 160) catch ""
 }
+pub fn error_text_str(code: isize) str {
+  return #cast(str, error_text(code))
+}
 
 // Opens or creates the database at name.
 // The connection must be closed; a failure leaves nothing to close.
@@ -43,6 +46,9 @@ pub fn open(name: []const u8) Database!io.IoErr {
     fail sqlite_err(code)
   }
   return database
+}
+pub fn open_str(name: str) Database!io.IoErr {
+  return try open(#cast([]const u8, name))
 }
 // Opt in only when the caller serializes every connection/statement operation,
 // including borrowed views, from publication until all workers have stopped.
@@ -61,6 +67,9 @@ pub fn open_with_options(name: []const u8, options: OpenOptions) Database!io.IoE
     fail sqlite_err(code)
   }
   return database
+}
+pub fn open_str_with_options(name: str, options: OpenOptions) Database!io.IoErr {
+  return try open_with_options(#cast([]const u8, name), options)
 }
 // Closes the database. Cleanup cannot fail, so it works in a defer: with
 // statements still open, SQLite defers the close until the last is
@@ -88,9 +97,15 @@ pub fn execute(database: Database, sql: []const u8) !io.IoErr {
     rest = rest[prepared.consumed..]
   }
 }
+pub fn execute_str(database: Database, sql: str) !io.IoErr {
+  try execute(database, #cast([]const u8, sql))
+}
 
 // Returned bytes borrow database and expire at next SQLite call or close.
 pub fn error_message(database: Database, maximum: usize) []const u8 {
   if database == nil { return "" }
   return c.bytes_from_string(sqlite_error_message(database), maximum) catch ""
+}
+pub fn error_message_str(database: Database, maximum: usize) str {
+  return #cast(str, error_message(database, maximum))
 }

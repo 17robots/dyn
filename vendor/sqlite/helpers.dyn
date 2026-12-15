@@ -65,6 +65,12 @@ pub fn text(arena: *mem.Arena, statement: *const Statement, index: usize) []cons
   _ = slice.copy(copy, value)
   return copy
 }
+pub fn text_str(arena: *mem.Arena, statement: *const Statement, index: usize) str {
+  return #cast(str, text(arena, statement, index))
+}
+pub fn borrowed_str(statement: *const Statement, index: usize) str {
+  return #cast(str, bytes(statement, index))
+}
 
 // Whether err is SQLite's SQLITE_CONSTRAINT, such as a UNIQUE column.
 pub fn constraint(err: io.IoErr) bool {
@@ -109,6 +115,9 @@ pub fn cached(statements: *Cache, sql: []const u8) *Statement!io.IoErr {
   statements.count += 1
   return &entry.statement
 }
+pub fn cached_str(statements: *Cache, sql: str) *Statement!io.IoErr {
+  return try cached(statements, #cast([]const u8, sql))
+}
 
 fn readable(statement: *const Statement, index: usize) bool {
   return statement != nil && statement.handle != nil && statement.state == .Row && index < statement.columns
@@ -138,6 +147,15 @@ pub fn open_schema(path: []const u8, schema: []const []const u8) Database!io.IoE
   errdefer close(database)
   for sql in schema {
     try execute(database, sql)
+  }
+  try busy_wait(database)
+  return database
+}
+pub fn open_schema_str(path: str, schema: []const str) Database!io.IoErr {
+  database := try open_str_with_options(path, OpenOptions{ caller_serialized: true })
+  errdefer close(database)
+  for sql in schema {
+    try execute_str(database, sql)
   }
   try busy_wait(database)
   return database

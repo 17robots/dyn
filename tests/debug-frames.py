@@ -47,11 +47,25 @@ fn copy_out() Point {
   return local
 }
 
+fn expr_if_case_framed(flag: bool, sel: i32) i32 {
+  pt := Point{ x: 11, y: 22 }
+  p := &pt
+  p.x += 1
+  arr: [3]i32 = [10, 20, 30]
+  a := if flag && pt.x == 12 { arr[1..2][0] } else { pt.y }
+  b := case sel {
+    1 => pt.x + arr[0]
+    _ => pt.y + arr[2]
+  }
+  return a + b
+}
+
 fn main() {
   h: Holder
   console.println("sum {}", sum(5))
   point := copy_out()
   console.println("copy {} {}", point.x, point.y)
+  console.println("expr {} {}", expr_if_case_framed(true, 1), expr_if_case_framed(false, 2))
   fill(&h)
   console.println("after {}", h.p.x)
 }
@@ -70,10 +84,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-debug-frames-') as temporary:
     for flags in ([], ['--release']):
         plain = run([DYN, 'run', '--quiet', *flags, str(source)])
         assert plain.returncode == 0, plain
-        assert plain.stdout == 'sum 10\ncopy 5 7\ninside 3 7\nafter 3\n', plain.stdout
+        assert plain.stdout == 'sum 10\ncopy 5 7\nexpr 42 74\ninside 3 7\nafter 3\n', plain.stdout
         checked = run([DYN, 'run', '--quiet', '--check-memory', *flags, str(source)])
         assert checked.returncode != 0, checked
-        assert checked.stdout == 'sum 10\ncopy 5 7\ninside 3 7\n', checked.stdout
+        assert checked.stdout == 'sum 10\ncopy 5 7\nexpr 42 74\ninside 3 7\n', checked.stdout
         if not flags:
             # Debug builds report the fault like a panic; release ones stop.
             assert 'memory fault' in checked.stderr, checked.stderr

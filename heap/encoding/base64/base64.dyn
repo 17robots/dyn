@@ -322,6 +322,11 @@ pub fn encode(arena: *mem.Arena, source: []const u8) []u8 {
   return encode_to(mem.push_bytes(arena, encoded_len(source.len)), source)
 }
 
+// Encodes source into arena as a UTF-8 ASCII `str`. Size overflow panics.
+pub fn encode_str(arena: *mem.Arena, source: []const u8) str {
+  return #cast(str, encode(arena, source))
+}
+
 // Decodes validated input into arena. Failures preserve the arena and source:
 // malformed input fails with Invalid at an offending byte, or at the
 // end of a truncated group. Arena exhaustion panics.
@@ -335,4 +340,9 @@ pub fn decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr {
   offset: usize = 0
   _ = decode_pass(output, source, true, &offset)
   return output
+}
+
+// Decodes validated base64 `str` input into arena bytes.
+pub fn decode_str(arena: *mem.Arena, source: str) []u8!parse.ParseErr {
+  return try decode(arena, #cast([]const u8, source))
 }

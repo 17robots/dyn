@@ -213,10 +213,14 @@ pub fn read_all(arena: *mem.Arena, path: str, maximum: usize) []u8!io.IoErr {
   defer close(&file)
   return try read_contents(arena, &file, maximum)
 }
+// Reads one complete file into arena storage as `str`, bounded by maximum.
+pub fn read_text_bounded(arena: *mem.Arena, path: str, maximum: usize) str!io.IoErr {
+  return #cast(str, try read_all(arena, path, maximum))
+}
 // Reads a complete file into arena storage as `str` (default bound: 64 MiB).
-// Use read_all when you need raw mutable bytes or a different maximum bound.
+// Use read_text_bounded for an explicit size limit or read_all for raw mutable bytes.
 pub fn read_text(arena: *mem.Arena, path: str) str!io.IoErr {
-  return #cast(str, try read_all(arena, path, 64 * mem.MiB))
+  return try read_text_bounded(arena, path, 64 * mem.MiB)
 }
 // Reads the rest of file into arena storage, bounded by maximum. On a
 // failure, including a file larger than maximum (Capacity), the arena is as
