@@ -278,7 +278,7 @@ fn main() {
     thread.join(t) catch {}
   }
 }
-''', 'spawned thread context escapes its enclosing region'),
+''', 'retained argument escapes its enclosing region'),
     ('thread-spawn-inner-block-stack-ctx', '''use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn main() {
@@ -291,7 +291,7 @@ fn main() {
     thread.join(t) catch {}
   }
 }
-''', 'spawned thread context escapes its enclosing region'),
+''', 'retained argument escapes its enclosing region'),
     ('thread-spawn-inner-stack-buf', '''use "std/thread"
 fn worker(p: *i64) { _ = p }
 fn main() {
@@ -306,7 +306,7 @@ fn main() {
     thread.join(t) catch {}
   }
 }
-''', 'spawned thread stack escapes its enclosing region'),
+''', 'retained argument escapes its enclosing region'),
     ('thread-spawn-struct-region-ctx', '''use "std/thread"
 struct Doc { mem: region, job: *i64 }
 fn worker(p: *i64) { _ = p.* }
@@ -321,7 +321,7 @@ fn main() {
     }
   }
 }
-''', 'spawned thread context borrows from a struct-owned region'),
+''', 'retained argument borrows from a struct-owned region'),
     ('thread-spawn-return-local-ctx', '''use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn launch() *thread.Thread!thread.IoErr in region {
@@ -346,7 +346,7 @@ fn main() {
     }
   }
 }
-''', 'cannot call thread.scope_spawn inside a shorter-lived inner region'),
+''', 'cannot call retaining function inside a shorter-lived inner region'),
     ('thread-scope-spawn-inner-block-ctx', '''use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn main() {
@@ -359,7 +359,7 @@ fn main() {
     }
   }
 }
-''', 'spawned thread context escapes its enclosing region or block into an outer thread.Scope'),
+''', 'retained argument escapes its enclosing region or block into an outer owner'),
     ('thread-scope-spawn-param-local-ctx', '''use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn helper(scope: *thread.Scope) in region {

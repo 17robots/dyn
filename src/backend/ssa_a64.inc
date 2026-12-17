@@ -113,7 +113,7 @@ static unsigned a64s_get(SsaEmit *e, int32_t id, unsigned scratch) {
   SsaValue *v = &s->values[id];
   bool floating = ssa_float_class(v->cls);
   if (floating && !a64s_floating(scratch)) scratch = X_XMM0 + A_F1;
-  if (v->op == SO_CONST && !ssa_located(v)) {
+  if (v->op == SO_CONST && !ssa_located(e->s, v)) {
     if (v->cls == SC_V128 && !v->aux) a64s_zero_v128(ctx, scratch);
     else a64s_immediate(ctx, scratch, (uint64_t)v->aux);
     return scratch;
@@ -826,7 +826,7 @@ static void a64s_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   uint64_t c;
   switch (v->op) {
   case SO_CONST:
-    if (ssa_located(v)) {
+    if (ssa_located(s, v)) {
       d = a64s_target(v);
       if (v->cls == SC_V128 && !v->aux) a64s_zero_v128(ctx, d);
       else a64s_immediate(ctx, d, (uint64_t)v->aux);
@@ -1145,6 +1145,7 @@ static void a64s_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     moves[0].dst_kind = moves[1].dst_kind = L_REG; moves[0].dst = 0; moves[1].dst = 1;
     moves[0].cls = moves[1].cls = SC_INT;
     ssa_parallel(e, moves, 2);
+    if (e->omit_fp) { a64_word(ctx, 0xa9bf7bfdu); a64_word(ctx, 0x910003fdu); } /* stp x29, x30, [sp, #-16]!; mov x29, sp */
     runtime_call(ctx, 0);
     isa_trap(ctx);
     return;

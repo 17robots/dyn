@@ -92,6 +92,7 @@ Region options:
 | `limit: usize` | Cap total backing bytes (0 = uncapped); exceeding panics |
 | `block: usize` | Preferred block size in bytes (0 = target default) |
 | `label: str` | Name shown in `--region-stats` (defaults to `"file.dyn:line"`, `"<name>"`, or `"Struct.field"`) |
+| `small_pages: bool` | Opt backing mappings out of transparent huge pages (`MADV_NOHUGEPAGE` on Linux) for sparse buffers |
 
 `in` switches the active region without creating or destroying it. It accepts a `region` or
 `*region` (a named lexical region, an `in region out` parameter, or a struct's `mem: region`
@@ -182,14 +183,15 @@ type Formatter = fn(str) str in region
 | `#alloc(T) -> *T` | Allocate one zeroed+defaulted `T` in the active region |
 | `#alloc(val) -> *T` | Allocate one `T` initialized with `val` in the active region |
 | `#alloc([]T, count) -> []T` | Allocate a zeroed slice of `count` `T`s in the active region (checked multiplication) |
+| `#try_alloc(...) -> *T! / []T!` | Fallible form of `#alloc`: fails cleanly instead of panicking on `limit:`, fixed-buffer full, size overflow, or OOM |
 | `#clone(val)` | Deep-copy `str`, `[]T`, `[..]T`, `map[K]V`, or plain non-`nocopy` value/struct (without raw pointers) into the active region |
 | `#clear(&r)` | Reset a `region` while keeping its primary backing block (panics if pinned; compile error if active in current `in` scope); also empties `[..]T` and `map[K]V` |
 | `#adopt(&outer, &inner)` | O(1) splice of `inner`'s blocks onto `outer`, leaving `inner` empty |
 
-Every allocation either succeeds or panics (like an out-of-bounds index) when a fixed buffer is
-full, a `limit` is reached, a size overflows, or the OS refuses memory. To reject oversized input
-without panicking, validate input size before allocating and give the request a `region` with an
-appropriate `limit`.
+Every `#alloc` either succeeds or panics (like an out-of-bounds index) when a fixed buffer is
+full, a `limit` is reached, a size overflows, or the OS refuses memory. Use `#try_alloc` when a
+caller needs to recover from exhaustion or oversized inputs without panicking (for example under a
+per-request `limit:` or inside a stack-backed fixed region).
 
 ## Growing data and patterns
 

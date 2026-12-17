@@ -29,6 +29,11 @@ fn runtime_discard_pages(address: u64, bytes: u64) {
   // MADV_DONTNEED = 4
   _ = syscall_raw(madvise_number(), #cast(i64, address), #cast(i64, bytes), 4, 0, 0, 0)
 }
+fn runtime_small_pages(address: u64, bytes: u64) {
+  if address == 0 || bytes == 0 { return }
+  // MADV_NOHUGEPAGE = 15
+  _ = syscall_raw(madvise_number(), #cast(i64, address), #cast(i64, bytes), 15, 0, 0, 0)
+}
 fn runtime_reserve_va(bytes: u64) u64 {
   // PROT_NONE; MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE (0x4022 = 16418).
   address := syscall_raw(mmap_number(), 0, #cast(i64, bytes), 0, 16418, -1, 0)

@@ -2,6 +2,7 @@
 #link("System")
 // macOS: pthreads from libSystem, with ARM64's 16 KiB pages.
 
+#no_race_check
 const PageSize: usize = 16384
 
 // pthread calls return a positive errno.

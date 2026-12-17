@@ -6,6 +6,7 @@ const region_flag_heap_hdr: u32 = 2
 const region_flag_from_parent: u32 = 4
 const region_flag_small_sub: u32 = 8
 const region_flag_user_block: u32 = 16
+const region_flag_small_pages: u32 = 32
 
 const region_page: usize = 4096
 const region_small_chunk: usize = 512
@@ -71,6 +72,7 @@ struct RegionHeader {
 }
 
 #assert(#sizeof(RegionHeader) <= 256, "RegionHeader exceeds 256-byte compiler stack reservation")
+#assert(#offsetof(RegionHeader, active_count) == 14 * #sizeof(usize), "RegionHeader.active_count offset must stay 14*sizeof(usize) for SSA inline pin/unpin")
 
 // Cache-line-padded per-thread shard (128 bytes on 64-bit) eliminating global
 // lock contention across worker threads on region enter/exit and entity churn.
@@ -391,8 +393,9 @@ fn region_free_small_chunk(blk: *RegionBlock) {
   region_shard_unlock(shard)
 }
 
-fn region_take_block(h: *RegionHeader, min_payload: usize) *RegionBlock {
+fn region_try_take_block(h: *RegionHeader, min_payload: usize) *RegionBlock {
   hdr_sz := region_block_hdr_size()
+  if min_payload > #max(usize) - hdr_sz - region_page { return nil }
   // 0. Small-entity sub-pool for heap-owned `mem: region` (<= 512 B initial slab).
   if (h.flags & region_flag_small_sub) != 0 && h.blocks == nil &&
     h.block_size == 0 && h.parent == nil && !dyn_memory_checks_enabled() &&
@@ -404,6 +407,7 @@ fn region_take_block(h: *RegionHeader, min_payload: usize) *RegionBlock {
   if want == 0 { want = region_default_block() }
   need := hdr_sz + min_payload
   if need > want { want = need }
+  if want > #max(usize) - region_page { return nil }
 
   // 1. Sub-region carving from parent (`from: &parent`).
   if h.parent != nil {
@@ -423,8 +427,8 @@ fn region_take_block(h: *RegionHeader, min_payload: usize) *RegionBlock {
     }
     // Otherwise carve from parent's Stream A.
     carve_sz := region_align_up(want, 16)
-    raw := dyn_region_alloc(#cast(rawptr, p), carve_sz, 16)
-    if raw == nil { region_panic("region: out of memory carving from parent") }
+    raw := dyn_region_try_alloc(#cast(rawptr, p), carve_sz, 16)
+    if raw == nil { return nil }
     blk := #cast(*RegionBlock, raw)
     blk.* = RegionBlock{ next: nil, size: carve_sz, from_parent: 1 }
     return blk
@@ -432,6 +436,7 @@ fn region_take_block(h: *RegionHeader, min_payload: usize) *RegionBlock {
 
   // 2. OS-backed block: check per-thread shard recycle cache (unless --check-memory).
   alloc_sz := region_round_page(want)
+  if alloc_sz < want { return nil }
   if !dyn_memory_checks_enabled() && alloc_sz == region_default_block() {
     shard := region_pick_shard()
     region_shard_lock(shard)
@@ -448,12 +453,22 @@ fn region_take_block(h: *RegionHeader, min_payload: usize) *RegionBlock {
   }
 
   raw_addr := runtime_pages(#cast(u64, alloc_sz))
-  if raw_addr == 0 {
-    region_panic("region: out of memory")
+  if raw_addr == 0 { return nil }
+  if (h.flags & region_flag_small_pages) != 0 {
+    runtime_small_pages(raw_addr, #cast(u64, alloc_sz))
   }
   region_stat_os_map(h)
   blk := #cast(*RegionBlock, #cast(usize, raw_addr))
   blk.* = RegionBlock{ next: nil, size: alloc_sz, from_parent: 0 }
+  return blk
+}
+
+fn region_take_block(h: *RegionHeader, min_payload: usize) *RegionBlock {
+  blk := region_try_take_block(h, min_payload)
+  if blk == nil {
+    if h.parent != nil { region_panic("region: out of memory carving from parent") }
+    region_panic("region: out of memory")
+  }
   return blk
 }
 
@@ -680,6 +695,12 @@ pub fn dyn_region_destroy(slot: *rawptr) {
   }
 }
 
+pub fn dyn_region_set_small_pages(hdr: rawptr) {
+  if hdr == nil { return }
+  h := #cast(*RegionHeader, hdr)
+  h.flags |= region_flag_small_pages
+}
+
 pub fn dyn_region_pin(hdr: rawptr) {
   if hdr == nil { return }
   h := #cast(*RegionHeader, hdr)
@@ -730,6 +751,56 @@ fn region_grow_stream_a(h: *RegionHeader, size: usize, align: usize) usize {
   aligned := region_align_up(h.a_cur, align)
   h.a_cur = aligned + size
   return aligned
+}
+
+fn region_try_grow_stream_a(h: *RegionHeader, size: usize, align: usize) usize {
+  if (h.flags & region_flag_fixed) != 0 { return 0 }
+  if size > #max(usize) - align { return 0 }
+  min_need := size + align
+  blk := region_try_take_block(h, min_need)
+  if blk == nil { return 0 }
+  blk.next = h.blocks
+  h.blocks = blk
+  hdr_sz := region_block_hdr_size()
+  h.a_base = #cast(usize, blk) + hdr_sz
+  h.a_cur = h.a_base
+  h.a_end = #cast(usize, blk) + blk.size
+  if (h.flags & region_flag_user_block) == 0 {
+    cur_bs := h.block_size
+    if cur_bs == 0 { cur_bs = region_default_block() }
+    if blk.size <= cur_bs {
+      next_sz := cur_bs * 2
+      if next_sz > region_max_block { next_sz = region_max_block }
+      h.block_size = next_sz
+    }
+  }
+  aligned := region_align_up(h.a_cur, align)
+  h.a_cur = aligned + size
+  return aligned
+}
+
+// Fallible Stream A bump allocation (zeroed, aligned). Returns nil on OOM or limit exceeded.
+pub fn dyn_region_try_alloc(hdr: rawptr, size: usize, align: usize) rawptr {
+  if hdr == nil { return nil }
+  h := #cast(*RegionHeader, hdr)
+  a := align
+  if a < 1 { a = 1 }
+  if size == 0 { return #cast(rawptr, a) }
+  if h.limit != 0 && (size > h.limit || h.used > h.limit - size) { return nil }
+  aligned := region_align_up(h.a_cur, a)
+  addr: usize = 0
+  if aligned >= h.a_cur && aligned <= h.a_end && size <= h.a_end - aligned {
+    h.a_cur = aligned + size
+    addr = aligned
+  } else {
+    addr = region_try_grow_stream_a(h, size, a)
+    if addr == 0 { return nil }
+  }
+  h.used += size
+  if (h.flags & region_flag_fixed) != 0 {
+    region_zero(addr, size)
+  }
+  return #cast(rawptr, addr)
 }
 
 // Stream A bump allocation (zeroed, aligned).
@@ -807,6 +878,9 @@ fn region_va_try_alloc_lane(h: *RegionHeader, size: usize, align: usize) rawptr 
       h.va_base = 0
     }
     return nil
+  }
+  if (h.flags & region_flag_small_pages) != 0 {
+    runtime_small_pages(#cast(u64, lane_start), #cast(u64, init_commit))
   }
   if fresh_va {
     region_stat_os_map(h)

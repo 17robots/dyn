@@ -22,6 +22,7 @@
 // library's DT_NEEDED names both. Layouts are the NDK headers'
 // (android/native_activity.h, native_window.h, input.h, looper.h, log.h).
 
+#no_race_check
 pub struct Activity {
   callbacks: *Callbacks,
   vm: rawptr,

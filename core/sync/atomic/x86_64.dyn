@@ -3,13 +3,16 @@
 // is xchg, read-modify-writes are xchg, lock xadd and lock cmpxchg, which
 // order everything.
 
+#no_race_check
 pub fn load_u32(cell: *const AtomicU32, order: Ordering) u32 {
   value: u32 = 0
   #asm("mov {}, dword ptr [{}]", value, cell)
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return value
 }
 
 pub fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering) {
+  if order.kind >= 2 { #race_sync() }
   case order.kind {
     0, 2 => { #asm("mov dword ptr [{}], {}", cell, desired) }
     _ => {
@@ -20,34 +23,42 @@ pub fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering) {
 }
 
 pub fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32 {
+  if order.kind >= 2 { #race_sync() }
   old := desired
   #asm("xchg dword ptr [{}], {}", cell, old)
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return old
 }
 
 pub fn compare_exchange_u32(cell: *AtomicU32, expected: u32, desired: u32, order: Ordering) bool {
+  if order.kind >= 2 { #race_sync() }
   stored := false
   #asm({
     "mov eax, {}"
     "lock cmpxchg dword ptr [{}], {}"
     "sete {}"
   }, expected, cell, desired, stored)
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return stored
 }
 
 pub fn fetch_add_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32 {
+  if order.kind >= 2 { #race_sync() }
   old := amount
   #asm("lock xadd dword ptr [{}], {}", cell, old)
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return old
 }
 
 pub fn load_u64(cell: *const AtomicU64, order: Ordering) u64 {
   value: u64 = 0
   #asm("mov {}, qword ptr [{}]", value, cell)
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return value
 }
 
 pub fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering) {
+  if order.kind >= 2 { #race_sync() }
   case order.kind {
     0, 2 => { #asm("mov qword ptr [{}], {}", cell, desired) }
     _ => {
@@ -58,34 +69,42 @@ pub fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering) {
 }
 
 pub fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64 {
+  if order.kind >= 2 { #race_sync() }
   old := desired
   #asm("xchg qword ptr [{}], {}", cell, old)
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return old
 }
 
 pub fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order: Ordering) bool {
+  if order.kind >= 2 { #race_sync() }
   stored := false
   #asm({
     "mov rax, {}"
     "lock cmpxchg qword ptr [{}], {}"
     "sete {}"
   }, expected, cell, desired, stored)
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return stored
 }
 
 pub fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64 {
+  if order.kind >= 2 { #race_sync() }
   old := amount
   #asm("lock xadd qword ptr [{}], {}", cell, old)
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return old
 }
 
 pub fn load_u8(cell: *const AtomicU8, order: Ordering) u8 {
   value: u8 = 0
   #asm("mov {}, byte ptr [{}]", value, cell)
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return value
 }
 
 pub fn store_u8(cell: *AtomicU8, desired: u8, order: Ordering) {
+  if order.kind >= 2 { #race_sync() }
   case order.kind {
     0, 2 => { #asm("mov byte ptr [{}], {}", cell, desired) }
     _ => {
@@ -96,34 +115,42 @@ pub fn store_u8(cell: *AtomicU8, desired: u8, order: Ordering) {
 }
 
 pub fn exchange_u8(cell: *AtomicU8, desired: u8, order: Ordering) u8 {
+  if order.kind >= 2 { #race_sync() }
   old := desired
   #asm("xchg byte ptr [{}], {}", cell, old)
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return old
 }
 
 pub fn compare_exchange_u8(cell: *AtomicU8, expected: u8, desired: u8, order: Ordering) bool {
+  if order.kind >= 2 { #race_sync() }
   stored := false
   #asm({
     "mov al, {}"
     "lock cmpxchg byte ptr [{}], {}"
     "sete {}"
   }, expected, cell, desired, stored)
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return stored
 }
 
 pub fn fetch_add_u8(cell: *AtomicU8, amount: u8, order: Ordering) u8 {
+  if order.kind >= 2 { #race_sync() }
   old := amount
   #asm("lock xadd byte ptr [{}], {}", cell, old)
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return old
 }
 
 pub fn load_u16(cell: *const AtomicU16, order: Ordering) u16 {
   value: u16 = 0
   #asm("mov {}, word ptr [{}]", value, cell)
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return value
 }
 
 pub fn store_u16(cell: *AtomicU16, desired: u16, order: Ordering) {
+  if order.kind >= 2 { #race_sync() }
   case order.kind {
     0, 2 => { #asm("mov word ptr [{}], {}", cell, desired) }
     _ => {
@@ -134,23 +161,29 @@ pub fn store_u16(cell: *AtomicU16, desired: u16, order: Ordering) {
 }
 
 pub fn exchange_u16(cell: *AtomicU16, desired: u16, order: Ordering) u16 {
+  if order.kind >= 2 { #race_sync() }
   old := desired
   #asm("xchg word ptr [{}], {}", cell, old)
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return old
 }
 
 pub fn compare_exchange_u16(cell: *AtomicU16, expected: u16, desired: u16, order: Ordering) bool {
+  if order.kind >= 2 { #race_sync() }
   stored := false
   #asm({
     "mov ax, {}"
     "lock cmpxchg word ptr [{}], {}"
     "sete {}"
   }, expected, cell, desired, stored)
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return stored
 }
 
 pub fn fetch_add_u16(cell: *AtomicU16, amount: u16, order: Ordering) u16 {
+  if order.kind >= 2 { #race_sync() }
   old := amount
   #asm("lock xadd word ptr [{}], {}", cell, old)
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return old
 }

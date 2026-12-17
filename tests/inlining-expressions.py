@@ -188,16 +188,16 @@ def main():
                 assert failures == expected_failures, (failures, expected_failures)
             if mode == 'ssa':
                 asm = run(['objdump', '-d', libpath]).stdout
-                # A call on the right of && expands inside the branch that runs it.
-                for name in ('nested', 'wrapped', 'left', 'indexed', 'field', 'index_order', 'conditional'):
+                # A call on the right of && expands inside the branch that runs it;
+                # non-logical binary ops capture the left operand in a temp so right-hand
+                # calls also expand in strict left-to-right order.
+                for name in ('nested', 'wrapped', 'left', 'right_rejected', 'indexed', 'field', 'index_order', 'conditional'):
                     body = re.search(r'<'+name+r'>:\n(.*?)(?=\n\n|\Z)', asm, re.S)
                     assert body, name
                     assert not re.search(r'call.*<(?:step|change|change_field)(?:@plt)?>', body[1]), body[1]
                 for name in ('packed_field', 'packed_index'):
                     body = re.search(r'<'+name+r'>:\n(.*?)(?=\n\n|\Z)', asm, re.S)
                     assert body and re.search(r'call.*<wide(?:@plt)?>', body[1]), name
-                body = re.search(r'<right_rejected>:\n(.*?)(?=\n\n|\Z)', asm, re.S)
-                assert body and re.search(r'call.*<step(?:@plt)?>', body[1]), 'right_rejected'
             print('PASS inline expressions', mode, 'nested values, side effects, conditional, indexed/field alias snapshots', flush=True)
         cc = shlex.split(os.environ.get('CC', 'cc'))
         (work/'harness.c').write_text(HARNESS)

@@ -10,6 +10,7 @@
 // aarch64; Darwin sets the carry flag on failure with errno in the result
 // register, which the functions negate.
 
+#no_race_check
 pub fn syscall0(number: u64) isize {
   return raw0(number)
 }

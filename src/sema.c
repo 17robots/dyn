@@ -4093,7 +4093,7 @@ static void expr_region_info(const Sema *sema, DynAstProgram *a, DynExprId id,
   const DynAstExpr *e = &a->expressions[id];
   if (e->type == DYN_TYPE_ERROR || !type_has_pointers(a, e->type, 0)) return;
 
-  if (e->kind == DYN_EXPR_ALLOC || e->kind == DYN_EXPR_CLONE) {
+  if (e->kind == DYN_EXPR_ALLOC || e->kind == DYN_EXPR_TRY_ALLOC || e->kind == DYN_EXPR_CLONE) {
     if (sema->region_depth > 0) {
       *out_depth = sema->region_stack[sema->region_depth - 1].depth;
       *out_owner = sema->region_stack[sema->region_depth - 1].owner_local;
@@ -4171,28 +4171,6 @@ static bool expr_captures_thread_local(const DynAstProgram *a, DynExprId id, uns
       if (expr_captures_thread_local(a, a->items[e->item_start + i].expression, guard + 1)) return true;
   }
   return false;
-}
-static int sema_thread_spawn_kind(DynAstProgram *a, const DynSource *s, uint32_t fn_id) {
-  if (fn_id >= a->function_count) return 0;
-  const DynAstFn *fn = &a->functions[fn_id];
-  const DynAstFn *origin = fn;
-  if (fn->is_instance && fn->instance < a->instance_count) {
-    uint32_t gen = a->instances[fn->instance].generic;
-    if (gen < a->generic_count && a->generics[gen].function < a->function_count)
-      origin = &a->functions[a->generics[gen].function];
-  }
-  const char *path = NULL, *text = NULL;
-  size_t length = 0, offset = 0;
-  dyn_source_position(s, origin->name.start_byte, &path, &text, &length, &offset);
-  if (!path || (!strstr(path, "/std/thread/") && !strstr(path, "\\std\\thread\\"))) return 0;
-  const char *raw = s->text + origin->name.start_byte;
-  size_t raw_len = origin->name.end_byte - origin->name.start_byte;
-  size_t prefix = dyn_module_prefix_length(raw, raw_len);
-  raw += prefix;
-  raw_len -= prefix;
-  if (raw_len == 5 && !memcmp(raw, "spawn", 5) && fn->param_count == 3) return 1;
-  if (raw_len == 11 && !memcmp(raw, "scope_spawn", 11) && fn->param_count == 4) return 2;
-  return 0;
 }
 static void thread_arg_lifetime(const Sema *sema, DynAstProgram *a, DynExprId id,
                                 uint32_t *out_depth, uint32_t *out_owner,
@@ -4325,79 +4303,94 @@ static void thread_arg_lifetime(const Sema *sema, DynAstProgram *a, DynExprId id
 static void check_thread_spawn_escape(Sema *sema, DynAstProgram *a, DynExprId id,
                                       uint32_t fn_id, const DynSource *s,
                                       unsigned *errors) {
-  int kind = sema_thread_spawn_kind(a, s, fn_id);
-  if (!kind || sema->region_depth == 0) return;
+  if (fn_id >= a->function_count) return;
+  const DynAstFn *fn = &a->functions[fn_id];
+  if (fn->tie_count == 0) return;
   uint32_t item_start = a->expressions[id].item_start;
   uint32_t item_count = a->expressions[id].item_count;
   DynSpan call_span = a->expressions[id].span;
-  uint32_t active_d = sema->region_stack[sema->region_depth - 1].depth;
-  uint32_t active_o = sema->region_stack[sema->region_depth - 1].owner_local;
-  if (kind == 1 && item_count >= 3) {
-    uint32_t cd = 0, co = UINT32_MAX, od = 0, oo = UINT32_MAX;
-    bool c_stack = false, o_stack = false;
-    thread_arg_lifetime(sema, a, a->items[item_start + 1].expression, &cd, &co, &c_stack, 0);
-    thread_arg_lifetime(sema, a, a->items[item_start + 2].expression, &od, &oo, &o_stack, 0);
-    if (cd > 0 && co != UINT32_MAX && co != active_o)
-      error_span(call_span, s, errors,
-                 "spawned thread context borrows from a struct-owned region that may not outlive the thread");
-    else if (cd > active_d)
-      error_span(call_span, s, errors,
-                 "spawned thread context escapes its enclosing region or block");
-    if (od > 0 && oo != UINT32_MAX && oo != active_o)
-      error_span(call_span, s, errors,
-                 "spawned thread stack borrows from a struct-owned region that may not outlive the thread");
-    else if (od > active_d)
-      error_span(call_span, s, errors,
-                 "spawned thread stack escapes its enclosing region or block");
-    if (c_stack || o_stack) a->expressions[id].thread_local_capture = true;
-  } else if (kind == 2 && item_count >= 4) {
-    uint32_t scope_loc = sema_expr_root_local(a, a->items[item_start + 0].expression);
-    uint32_t scope_d = 0;
-    bool scope_is_param = false;
-    if (scope_loc != UINT32_MAX && scope_loc < a->local_count) {
-      scope_d = a->locals[scope_loc].depth + 1;
-      if (sema->current_function < a->function_count) {
-        const DynAstFn *cf = &a->functions[sema->current_function];
-        for (uint32_t k = 0; k < cf->param_count; ++k)
-          if (a->params[cf->param_start + k].local_id == scope_loc) scope_is_param = true;
+  bool in_reg = sema->region_depth > 0;
+  uint32_t active_d = in_reg ? sema->region_stack[sema->region_depth - 1].depth : 0;
+  uint32_t active_o = in_reg ? sema->region_stack[sema->region_depth - 1].owner_local : UINT32_MAX;
+  uint8_t checked_owners[16];
+  unsigned checked_owner_count = 0;
+
+  for (unsigned ti = 0; ti < fn->tie_count; ++ti) {
+    uint8_t kind = fn->ties[ti].kind;
+    uint8_t own_idx = fn->ties[ti].owner_param;
+    uint8_t dep_idx = fn->ties[ti].dep_param;
+    if (dep_idx >= item_count) continue;
+    uint32_t dd = 0, do_owner = UINT32_MAX;
+    bool d_stack = false;
+    thread_arg_lifetime(sema, a, a->items[item_start + dep_idx].expression, &dd, &do_owner, &d_stack, 0);
+
+    if (kind == 0) {
+      /* #tie(dep): argument escapes caller permanently (global / background / DMA). */
+      if (d_stack)
+        error_span(call_span, s, errors,
+                   "retained argument references local stack storage that does not outlive the call");
+      else if (dd > 0 && do_owner != UINT32_MAX)
+        error_span(call_span, s, errors,
+                   "retained argument borrows from a struct-owned region that may not outlive the call");
+      else if (dd > 0)
+        error_span(call_span, s, errors,
+                   "retained argument escapes its enclosing region");
+    } else if (kind == 1) {
+      /* #tie(return, dep): returned value retains dep. */
+      if (in_reg) {
+        if (dd > 0 && do_owner != UINT32_MAX && do_owner != active_o)
+          error_span(call_span, s, errors,
+                     "retained argument borrows from a struct-owned region that may not outlive the returned value");
+        else if (dd > active_d)
+          error_span(call_span, s, errors,
+                     "retained argument escapes its enclosing region or block");
       }
-      if (scope_is_param) scope_d = a->functions[sema->current_function].in_region ? 1 : 0;
+      if (d_stack) a->expressions[id].thread_local_capture = true;
+    } else if (kind == 2 && own_idx < item_count) {
+      /* #tie(owner, dep): owner parameter retains dep. */
+      uint32_t scope_loc = sema_expr_root_local(a, a->items[item_start + own_idx].expression);
+      uint32_t scope_d = 0;
+      bool scope_is_param = false;
+      if (scope_loc != UINT32_MAX && scope_loc < a->local_count) {
+        scope_d = a->locals[scope_loc].depth + 1;
+        if (sema->current_function < a->function_count) {
+          const DynAstFn *cf = &a->functions[sema->current_function];
+          for (uint32_t k = 0; k < cf->param_count; ++k)
+            if (a->params[cf->param_start + k].local_id == scope_loc) scope_is_param = true;
+        }
+        if (scope_is_param) scope_d = a->functions[sema->current_function].in_region ? 1 : 0;
+      }
+      bool owner_seen = false;
+      for (unsigned oi = 0; oi < checked_owner_count; ++oi)
+        if (checked_owners[oi] == own_idx) owner_seen = true;
+      if (!owner_seen && checked_owner_count < 16) {
+        checked_owners[checked_owner_count++] = own_idx;
+        if (in_reg && fn->in_region) {
+          if (active_o != UINT32_MAX && scope_loc != active_o)
+            error_span(call_span, s, errors,
+                       "cannot retain into an outer owner from inside 'in x.mem'");
+          else if (active_o == UINT32_MAX && scope_d > 0 && active_d > scope_d)
+            error_span(call_span, s, errors,
+                       "cannot call retaining function inside a shorter-lived inner region than its owner");
+        }
+      }
+      if (dd > 0 && do_owner != UINT32_MAX && do_owner != active_o && do_owner != scope_loc)
+        error_span(call_span, s, errors,
+                   "retained argument borrows from a struct-owned region that may not outlive its owner");
+      else if (scope_is_param && d_stack)
+        error_span(call_span, s, errors,
+                   "retained argument references function-local storage passed into a caller's owner");
+      else if ((in_reg && dd > active_d) || (scope_d > 0 && dd > scope_d))
+        error_span(call_span, s, errors,
+                   "retained argument escapes its enclosing region or block into an outer owner");
     }
-    if (active_o != UINT32_MAX && scope_loc != active_o)
-      error_span(call_span, s, errors,
-                 "cannot call thread.scope_spawn into an outer thread.Scope from inside 'in x.mem'");
-    else if (active_o == UINT32_MAX && scope_d > 0 && active_d > scope_d)
-      error_span(call_span, s, errors,
-                 "cannot call thread.scope_spawn inside a shorter-lived inner region than the thread.Scope");
-    uint32_t cd = 0, co = UINT32_MAX, od = 0, oo = UINT32_MAX;
-    bool c_stack = false, o_stack = false;
-    thread_arg_lifetime(sema, a, a->items[item_start + 2].expression, &cd, &co, &c_stack, 0);
-    thread_arg_lifetime(sema, a, a->items[item_start + 3].expression, &od, &oo, &o_stack, 0);
-    if (cd > 0 && co != UINT32_MAX && co != active_o && co != scope_loc)
-      error_span(call_span, s, errors,
-                 "spawned thread context borrows from a struct-owned region that may not outlive the thread.Scope");
-    else if (scope_is_param && c_stack)
-      error_span(call_span, s, errors,
-                 "spawned thread context references function-local storage passed into a caller's thread.Scope");
-    else if (cd > active_d || (scope_d > 0 && cd > scope_d))
-      error_span(call_span, s, errors,
-                 "spawned thread context escapes its enclosing region or block into an outer thread.Scope");
-    if (od > 0 && oo != UINT32_MAX && oo != active_o && oo != scope_loc)
-      error_span(call_span, s, errors,
-                 "spawned thread stack borrows from a struct-owned region that may not outlive the thread.Scope");
-    else if (scope_is_param && o_stack)
-      error_span(call_span, s, errors,
-                 "spawned thread stack references function-local storage passed into a caller's thread.Scope");
-    else if (od > active_d || (scope_d > 0 && od > scope_d))
-      error_span(call_span, s, errors,
-                 "spawned thread stack escapes its enclosing region or block into an outer thread.Scope");
   }
 }
 static void check_region_options(Sema *sema, DynAstProgram *a, DynExprId cfg_id,
                                  const DynSource *s, unsigned *errors) {
   uint32_t start = a->expressions[cfg_id].item_start;
   uint32_t count = a->expressions[cfg_id].item_count;
-  bool seen_block = false, seen_limit = false, seen_label = false, seen_from = false;
+  bool seen_block = false, seen_limit = false, seen_label = false, seen_from = false, seen_small_pages = false;
   for (uint32_t i = 0; i < count; ++i) {
     DynAstItem *item = &a->items[start + i];
     DynSpan name = item->name;
@@ -4436,8 +4429,14 @@ static void check_region_options(Sema *sema, DynAstProgram *a, DynExprId cfg_id,
       DynAstPointer *pi = pointer_info(a, vt);
       if (vt != DYN_TYPE_ERROR && (!pi || pi->is_const || underlying_type(a, pi->pointee) != DYN_TYPE_REGION))
         error_span(name, s, errors, "region option 'from' requires *region (such as &parent)");
+    } else if (span_is(name, s, "small_pages")) {
+      if (seen_small_pages) error_span(name, s, errors, "duplicate region option 'small_pages'");
+      seen_small_pages = true;
+      DynType vt = check_expr(sema, a, item->expression, s, errors, DYN_TYPE_BOOL);
+      if (vt != DYN_TYPE_BOOL && vt != DYN_TYPE_ERROR)
+        error_span(name, s, errors, "region option 'small_pages' requires bool");
     } else {
-      error_format(name, s, errors, "unknown region option '%.*s' (valid options: block, limit, label, from)",
+      error_format(name, s, errors, "unknown region option '%.*s' (valid options: block, limit, label, from, small_pages)",
                    (int)(name.end_byte - name.start_byte), s->text + name.start_byte);
       (void)check_expr(sema, a, item->expression, s, errors, DYN_TYPE_INFER);
     }
@@ -4807,18 +4806,21 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     check_region_options(sema, a, id, s, errors);
     return a->expressions[id].type = DYN_TYPE_REGION;
   }
-  if (a->expressions[id].kind == DYN_EXPR_ALLOC) {
+  if (a->expressions[id].kind == DYN_EXPR_ALLOC || a->expressions[id].kind == DYN_EXPR_TRY_ALLOC) {
+    bool is_try = a->expressions[id].kind == DYN_EXPR_TRY_ALLOC;
+    const char *aname = is_try ? "#try_alloc" : "#alloc";
     DynSpan span = a->expressions[id].span;
     if (sema->region_depth == 0) {
-      error_span(span, s, errors, "#alloc requires an active region; wrap in 'region { ... }' or mark the function 'in region'");
+      error_format(span, s, errors, "%s requires an active region; wrap in 'region { ... }' or mark the function 'in region'", aname);
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
+    DynType result_t = DYN_TYPE_ERROR;
     if (a->expressions[id].boolean && a->expressions[id].right != DYN_NO_EXPR) {
-      /* #alloc([]T, count) */
+      /* #alloc([]T, count) / #try_alloc([]T, count) */
       DynType st = (DynType)a->expressions[id].integer;
       DynAstSlice *sl = slice_info(a, st);
       if (!sl || sl->is_const) {
-        error_span(span, s, errors, "#alloc(T, count) requires a mutable slice type []T as its first argument");
+        error_format(span, s, errors, "%s(T, count) requires a mutable slice type []T as its first argument", aname);
         return a->expressions[id].type = DYN_TYPE_ERROR;
       }
       DynType ct = check_expr(sema, a, a->expressions[id].right, s, errors, DYN_TYPE_USIZE);
@@ -4826,30 +4828,64 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
         if (can_convert(sema, a, ct, DYN_TYPE_USIZE))
           a->expressions[id].right = convert_expr(a, a->expressions[id].right, DYN_TYPE_USIZE);
         else
-          error_span(span, s, errors, "#alloc([]T, count) count requires usize");
+          error_format(span, s, errors, "%s([]T, count) count requires usize", aname);
       }
-      return a->expressions[id].type = st;
-    }
-    if (a->expressions[id].boolean) {
-      /* #alloc(T) */
+      result_t = st;
+    } else if (a->expressions[id].boolean) {
+      /* #alloc(T) / #try_alloc(T) */
       DynType target = (DynType)a->expressions[id].integer;
       if (target == DYN_TYPE_VOID || target == DYN_TYPE_ERROR) {
-        error_span(span, s, errors, "#alloc requires a concrete non-void type");
+        error_format(span, s, errors, "%s requires a concrete non-void type", aname);
         return a->expressions[id].type = DYN_TYPE_ERROR;
       }
-      return a->expressions[id].type = sema_intern_pointer(a, target, false);
-    }
-    if (a->expressions[id].right != DYN_NO_EXPR) {
-      error_span(span, s, errors, "#alloc with a count requires a slice type []T, as in #alloc([]u8, n)");
+      result_t = sema_intern_pointer(a, target, false);
+    } else if (a->expressions[id].right != DYN_NO_EXPR) {
+      error_format(span, s, errors, "%s with a count requires a slice type []T, as in %s([]u8, n)", aname, aname);
       return a->expressions[id].type = DYN_TYPE_ERROR;
+    } else {
+      DynType vt = check_expr(sema, a, a->expressions[id].left, s, errors, DYN_TYPE_INFER);
+      check_nocopy_value(a, a->expressions[id].left, s, errors);
+      if (vt == DYN_TYPE_VOID || vt == DYN_TYPE_ERROR) {
+        if (vt == DYN_TYPE_VOID) error_format(span, s, errors, "%s value cannot be void", aname);
+        return a->expressions[id].type = DYN_TYPE_ERROR;
+      }
+      result_t = sema_intern_pointer(a, vt, false);
     }
-    DynType vt = check_expr(sema, a, a->expressions[id].left, s, errors, DYN_TYPE_INFER);
-    check_nocopy_value(a, a->expressions[id].left, s, errors);
-    if (vt == DYN_TYPE_VOID || vt == DYN_TYPE_ERROR) {
-      if (vt == DYN_TYPE_VOID) error_span(span, s, errors, "#alloc value cannot be void");
-      return a->expressions[id].type = DYN_TYPE_ERROR;
+    if (is_try) {
+      SEMA_SERIAL_ONLY(return a->expressions[id].type = DYN_TYPE_ERROR);
+      return a->expressions[id].type = dyn_ast_intern_fallible(a, result_t, DYN_TYPE_VOID);
     }
-    return a->expressions[id].type = sema_intern_pointer(a, vt, false);
+    return a->expressions[id].type = result_t;
+  }
+  if (a->expressions[id].kind == DYN_EXPR_TIE) {
+    DynSpan span = a->expressions[id].span;
+    bool is_ret = a->expressions[id].boolean;
+    DynExprId left = a->expressions[id].left;
+    DynExprId right = a->expressions[id].right;
+    (void)check_expr(sema, a, left, s, errors, DYN_TYPE_INFER);
+    if (right != DYN_NO_EXPR) (void)check_expr(sema, a, right, s, errors, DYN_TYPE_INFER);
+    if (sema->current_function < a->function_count) {
+      const DynAstFn *cf = &a->functions[sema->current_function];
+      DynExprId dep_e = (!is_ret && right != DYN_NO_EXPR) ? right : left;
+      uint32_t dep_loc = sema_expr_root_local(a, dep_e);
+      bool dep_ok = false;
+      for (uint32_t k = 0; k < cf->param_count; ++k)
+        if (a->params[cf->param_start + k].local_id == dep_loc) dep_ok = true;
+      if (!dep_ok)
+        error_span(span, s, errors, "#tie dependency must reference a function parameter");
+      if (!is_ret && right != DYN_NO_EXPR) {
+        uint32_t own_loc = sema_expr_root_local(a, left);
+        bool own_ok = false;
+        for (uint32_t k = 0; k < cf->param_count; ++k)
+          if (a->params[cf->param_start + k].local_id == own_loc) own_ok = true;
+        if (!own_ok)
+          error_span(span, s, errors, "#tie owner must be 'return' or a function parameter");
+      }
+    }
+    return a->expressions[id].type = DYN_TYPE_VOID;
+  }
+  if (a->expressions[id].kind == DYN_EXPR_RACE_SYNC) {
+    return a->expressions[id].type = DYN_TYPE_VOID;
   }
   if (a->expressions[id].kind == DYN_EXPR_CLEAR) {
     DynSpan span = a->expressions[id].span;
@@ -10427,7 +10463,7 @@ static bool vet_block_uses_region(const DynAstProgram *a, uint32_t start, uint32
 static bool vet_expr_uses_region(const DynAstProgram *a, DynExprId id, uint32_t reg_local, unsigned depth) {
   if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 128) return false;
   const DynAstExpr *e = &a->expressions[id];
-  if (e->kind == DYN_EXPR_ALLOC || e->kind == DYN_EXPR_CLONE || e->kind == DYN_EXPR_PUSH ||
+  if (e->kind == DYN_EXPR_ALLOC || e->kind == DYN_EXPR_TRY_ALLOC || e->kind == DYN_EXPR_CLONE || e->kind == DYN_EXPR_PUSH ||
       e->kind == DYN_EXPR_RESERVE || e->kind == DYN_EXPR_UPSERT)
     return true;
   if (e->kind == DYN_EXPR_NAME && reg_local != UINT32_MAX && e->integer == reg_local) return true;
@@ -10752,7 +10788,7 @@ static void vet_region_walk_block(DynAstProgram *a, const DynSource *s,
     if (in_loop && st->kind == DYN_STMT_LOCAL && st->local_id < a->local_count &&
         st->expression != DYN_NO_EXPR && st->expression < a->expression_count) {
       const DynAstExpr *init = &a->expressions[st->expression];
-      bool is_reg_alloc = init->kind == DYN_EXPR_ALLOC || init->kind == DYN_EXPR_CLONE ||
+      bool is_reg_alloc = init->kind == DYN_EXPR_ALLOC || init->kind == DYN_EXPR_TRY_ALLOC || init->kind == DYN_EXPR_CLONE ||
                           (init->kind == DYN_EXPR_CALL && init->integer < a->function_count &&
                            a->functions[init->integer].in_region);
       if (is_reg_alloc && !vet_local_escapes_block(a, loop_start, loop_count, st->local_id, loop_bdepth, 0)) {

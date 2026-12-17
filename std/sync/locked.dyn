@@ -13,6 +13,7 @@
 // use it between the two and do not keep it. A Locked is nocopy: a copy would
 // guard nothing. Hold one lock at a time where you can, and take several in
 // the same order everywhere.
+#no_race_check
 pub nocopy struct Locked<T> { lock: Mutex, value: T }
 
 // A Locked holding value. A zero Locked holds a zero value and works as well.

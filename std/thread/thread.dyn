@@ -1,4 +1,5 @@
 #target(kernel: linux)
+#no_race_check
 
 use io "core/io"
 use "std/os/linux/sys"
@@ -19,7 +20,6 @@ pub struct Thread {
   is_pthread: bool,
   joined: bool,
 }
-extern fn race_sync "dyn_race_sync"()
 
 extern fn tls_prepare_thread "dyn_tls_prepare_thread"(stack_base: usize, stack_size: *usize) usize
 
@@ -98,7 +98,7 @@ fn spawn_pthread_untyped(size: usize, entry: fn(rawptr) isize, context: rawptr) 
   thread.pthread_entry = entry
   thread.pthread_context = context
   thread.is_pthread = true
-  race_sync()
+  #race_sync()
   signals := os.block_quit_signals()
   err := create_fn(&thread.pthread_handle, attr_arg, pthread_trampoline, thread)
   os.restore_signals(signals)
@@ -122,7 +122,7 @@ fn spawn_untyped(stack: []u8, entry: fn(rawptr) isize, context: rawptr) *Thread!
   thread := #alloc(Thread)
   usable := stack.len
   tls := tls_prepare_thread(#cast(usize, &stack[0]), &usable)
-  race_sync()
+  #race_sync()
   signals := os.block_quit_signals()
   value := spawn_raw(&stack[0], usable, entry, context, &thread.tid, tls)
   os.restore_signals(signals)
@@ -144,7 +144,7 @@ fn spawn_with_size_untyped(size: usize, entry: fn(rawptr) isize, context: rawptr
   thread.stack = stack.bytes
   usable := thread.stack.len - os.StackGuard
   tls := tls_prepare_thread(#cast(usize, &thread.stack[os.StackGuard]), &usable)
-  race_sync()
+  #race_sync()
   signals := os.block_quit_signals()
   value := spawn_raw(&thread.stack[os.StackGuard], usable, entry, context, &thread.tid, tls)
   os.restore_signals(signals)
@@ -168,14 +168,14 @@ pub fn join(thread: *Thread) !io.IoErr {
     value: rawptr = nil
     err := join_fn(thread.pthread_handle, &value)
     if err != 0 { fail io.linux_err(0 - #cast(isize, err)) }
-    race_sync()
+    #race_sync()
     thread.joined = true
     return
   }
   for true {
     tid := atomic.load_u32(&thread.tid, atomic.SeqCst)
     if tid == 0 {
-      race_sync()
+      #race_sync()
       os.stack_unmap(thread.stack)
       thread.stack = thread.stack[..0]
       return

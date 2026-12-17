@@ -741,14 +741,15 @@ algorithms belong in libraries.
 - Integer limits: `#max` and `#min`.
 - Representation and pointers: `#slice` and `#init`.
 - Ownership: `#take(&value)` moves a `nocopy` value out and leaves `value` fresh.
-- Regions and built-in collections: `#alloc` allocates into the active `region`; `#clone` deep-copies values or containers into the active `region`; `#clear` resets a `region`, `[..]T`, or `map[K]V`; `#adopt` splices one region's blocks into another; `#push`, `#pop`, `#delete`, `#reserve`, and `#upsert` operate on built-in `[..]T` dynamic arrays and `map[K]V` hash maps.
+- Regions and built-in collections: `#alloc` and fallible `#try_alloc` allocate into the active `region`; `#clone` deep-copies values or containers into the active `region`; `#clear` resets a `region`, `[..]T`, or `map[K]V`; `#adopt` splices one region's blocks into another; `#push`, `#pop`, `#delete`, `#reserve`, and `#upsert` operate on built-in `[..]T` dynamic arrays and `map[K]V` hash maps.
+- Concurrency & lifetime contracts: `#tie(owner, dep)` / `#tie(return, dep)` / `#tie(dep)` declares pointer retention across FFI/thread/DMA boundaries so any library gets compile-time escape checking; `#race_sync()` marks a synchronization edge for `--race` (zero cost otherwise).
 - Validation and termination: compile-time `#assert` and runtime `#panic`.
 - Build input: `#load`.
 - Iteration: `#reverse`, valid only in a `for` iterable.
 - Floating-point operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round` and `#fma`.
 - Device registers: `#volatile_load(T, address)` and `#volatile_store(T, address, value)`.
 - Instructions: `#asm`, below.
-- Module directives: `#target` and `#link`, documented with platform and FFI rules.
+- Module directives: `#target`, `#link`, and `#no_race_check` (exempts a low-level synchronization/syscall file from `--race` read/write instrumentation).
 
 `#sizeof(T)` and `#alignof(T)` are the short forms of `#typeof(T).size` and `#typeof(T).alignment`.
 

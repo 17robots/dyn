@@ -529,6 +529,7 @@ bool dyn_module_member_gap(const DynContext *context, const char *directory, con
 static const char instrumentation_prelude[] =
     "extern fn dyn_race_read \"dyn_race_read\"(address: u64, size: u64)\n"
     "extern fn dyn_race_write \"dyn_race_write\"(address: u64, size: u64)\n"
+    "extern fn dyn_race_sync \"dyn_race_sync\"()\n"
     "extern fn dyn_set_memory_checks \"dyn_set_memory_checks\"(enabled: u64)\n"
     "extern fn dyn_memory_exit \"dyn_memory_exit\"()\n"
     "extern fn dyn_debug_frame \"dyn_debug_frame\"(size: usize) usize\n"
@@ -544,6 +545,8 @@ static const char region_prelude[] =
     "extern fn dyn_region_pin \"dyn_region_pin\"(hdr: rawptr)\n"
     "extern fn dyn_region_unpin \"dyn_region_unpin\"(hdr: rawptr)\n"
     "extern fn dyn_region_alloc \"dyn_region_alloc\"(hdr: rawptr, size: usize, align: usize) rawptr\n"
+    "extern fn dyn_region_try_alloc \"dyn_region_try_alloc\"(hdr: rawptr, size: usize, align: usize) rawptr\n"
+    "extern fn dyn_region_set_small_pages \"dyn_region_set_small_pages\"(hdr: rawptr)\n"
     "extern fn dyn_region_alloc_buf \"dyn_region_alloc_buf\"(hdr: rawptr, size: usize, align: usize) rawptr\n"
     "extern fn dyn_region_realloc_buf \"dyn_region_realloc_buf\"(hdr: rawptr, old_ptr: rawptr, old_size: usize, new_size: usize, align: usize, pinned: u64) rawptr\n"
     "extern fn dyn_region_free_buf \"dyn_region_free_buf\"(hdr: rawptr, old_ptr: rawptr, old_size: usize)\n"
@@ -561,7 +564,8 @@ static bool source_mentions_region(const char *text, size_t len) {
   if (!text || len < 4) return false;
   return strstr(text, "region") != NULL || strstr(text, "[..]") != NULL ||
          strstr(text, "map[") != NULL || strstr(text, "#upsert") != NULL ||
-         strstr(text, "#alloc") != NULL || strstr(text, "#clear") != NULL ||
+         strstr(text, "#alloc") != NULL || strstr(text, "#try_alloc") != NULL ||
+         strstr(text, "#clear") != NULL ||
          strstr(text, "#adopt") != NULL || strstr(text, "#clone") != NULL ||
          strstr(text, "#push") != NULL || strstr(text, "#pop") != NULL ||
          strstr(text, "#delete") != NULL || strstr(text, "#reserve") != NULL;
@@ -647,6 +651,24 @@ int dyn_sources_merge(const DynSources *sources, const char *module_name,
     const DynSource *input = &sources->items[i];
     DynSourceMap *map = &out->maps[out->map_count++];
     map->path = strdup(input->path);
+    map->no_race_check = input->no_race_check;
+    if (!map->no_race_check && input->text && strstr(input->text, "#no_race_check")) {
+      const char *p = input->text;
+      while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+        if (p[0] == '/' && p[1] == '/') { while (*p && *p != '\n') ++p; continue; }
+        if (!strncmp(p, "#no_race_check", 14) &&
+            (p[14] == 0 || p[14] == '\n' || p[14] == '\r' || p[14] == ' ' || p[14] == '\t' || p[14] == '/')) {
+          map->no_race_check = true;
+          break;
+        }
+        if (!strncmp(p, "#target", 7) || !strncmp(p, "#link", 5) || !strncmp(p, "#!", 2)) {
+          while (*p && *p != '\n') ++p;
+          continue;
+        }
+        break;
+      }
+    }
     map->original_length =
         input->original_text ? input->original_length : input->length;
     map->original_text = malloc(map->original_length + 1);

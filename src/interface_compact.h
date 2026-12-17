@@ -23,15 +23,37 @@ static int interface_compact_declarations(const DynSource *source,const ExpSnaps
     char *raw=NULL,*text=NULL;
     size_t length=0;
     if(kind==SRC_FN) {
+      uint32_t body_id=UINT32_MAX;
       for(uint32_t child=nodes[node].first;child!=UINT32_MAX;child=nodes[child].next) {
         if(!dyn_work_step(&source->context,1)) return 1;
-        if(nodes[child].kind==SRC_BLOCK) { end=nodes[child].start; break; }
+        if(nodes[child].kind==SRC_BLOCK) { end=nodes[child].start; body_id=child; break; }
       }
-      size_t size=(size_t)(end-start)+4;
+      /* Preserve #tie(...) statements in cached module interfaces so callers retain lifetime contracts. */
+      size_t tie_bytes=0;
+      uint32_t tie_ids[16];
+      unsigned tie_n=0;
+      if(body_id!=UINT32_MAX) {
+        for(uint32_t st=nodes[body_id].first;st!=UINT32_MAX && tie_n<16;st=nodes[st].next) {
+          if(nodes[st].kind==EXP_TIE) {
+            tie_ids[tie_n++]=st;
+            tie_bytes+=(size_t)(nodes[st].end-nodes[st].start)+2;
+          }
+        }
+      }
+      size_t size=(size_t)(end-start)+tie_bytes+6;
       raw=malloc(size);
       if(!raw) return 1;
-      int written=snprintf(raw,size,"%.*s{}",(int)(end-start),source->text+start);
-      if(written>0) text=canonical(raw,(size_t)written,&length);
+      size_t pos=0;
+      int written=snprintf(raw,size,"%.*s{",(int)(end-start),source->text+start);
+      if(written>0) pos=(size_t)written;
+      for(unsigned ti=0;ti<tie_n && pos+2<size;++ti) {
+        uint32_t ts=nodes[tie_ids[ti]].start, te=nodes[tie_ids[ti]].end;
+        int w=snprintf(raw+pos,size-pos,"\n%.*s",(int)(te-ts),source->text+ts);
+        if(w>0) pos+=(size_t)w;
+      }
+      if(tie_n && pos+2<size) raw[pos++]='\n';
+      if(pos+2<=size) { raw[pos++]='}'; raw[pos]=0; }
+      if(pos>0) text=canonical(raw,pos,&length);
     } else if(kind==SRC_VARIABLE) {
       uint32_t name=dyn_compact_name(tree,wrapper),type=nodes[node].first;
       while(type!=UINT32_MAX && nodes[type].kind!=SRC_QUALIFIER && nodes[type].kind!=EXP_TYPE) type=nodes[type].next;

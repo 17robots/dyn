@@ -15,7 +15,7 @@ verified by `tests/book.py`.
 - **Keywords (33):** `align`, `break`, `case`, `catch`, `const`, `continue`, `defer`, `distinct`, `else`, `enum`, `errdefer`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `if`, `in`, `map`, `nil`, `nocopy`, `packed`, `pub`, `region`, `return`, `struct`, `thread_local`, `true`, `try`, `type`, `union`, `use`
 - **Scalar & special types (21):** `any`, `bool`, `cstr`, `f16`, `f32`, `f64`, `i128`, `i16`, `i32`, `i64`, `i8`, `isize`, `rawptr`, `region`, `str`, `u128`, `u16`, `u32`, `u64`, `u8`, `usize`
 - **SIMD vector types (22):** `f32x2`, `f32x3`, `f32x4`, `f32x8`, `f64x2`, `f64x3`, `f64x4`, `i16x8`, `i32x2`, `i32x3`, `i32x4`, `i32x8`, `i64x2`, `i8x16`, `u16x8`, `u32x2`, `u32x3`, `u32x4`, `u32x8`, `u64x2`, `u8x16`, `u8x4`
-- **Builtins (37):** `#adopt`, `#alignof`, `#alloc`, `#asm`, `#assert`, `#bitcast`, `#cast`, `#ceil`, `#clear`, `#clone`, `#delete`, `#floor`, `#fma`, `#init`, `#link`, `#load`, `#max`, `#min`, `#offsetof`, `#panic`, `#pop`, `#push`, `#reserve`, `#reverse`, `#round`, `#sizeof`, `#slice`, `#sqrt`, `#take`, `#target`, `#trunc`, `#typeof`, `#upsert`, `#variants`, `#volatile_load`, `#volatile_store`, `#wrapping`
+- **Builtins (41):** `#adopt`, `#alignof`, `#alloc`, `#asm`, `#assert`, `#bitcast`, `#cast`, `#ceil`, `#clear`, `#clone`, `#delete`, `#floor`, `#fma`, `#init`, `#link`, `#load`, `#max`, `#min`, `#no_race_check`, `#offsetof`, `#panic`, `#pop`, `#push`, `#race_sync`, `#reserve`, `#reverse`, `#round`, `#sizeof`, `#slice`, `#sqrt`, `#take`, `#target`, `#tie`, `#trunc`, `#try_alloc`, `#typeof`, `#upsert`, `#variants`, `#volatile_load`, `#volatile_store`, `#wrapping`
 
 See the [language reference](../guide/language.md) for exact rules.
 

@@ -143,6 +143,7 @@ typedef enum {
   /* Built-in regions: lowered in sema_errors.inc before IR. */
   DYN_EXPR_REGION_CONFIG,
   DYN_EXPR_ALLOC,
+  DYN_EXPR_TRY_ALLOC,
   DYN_EXPR_CLEAR,
   DYN_EXPR_ADOPT,
   DYN_EXPR_CLONE,
@@ -150,7 +151,9 @@ typedef enum {
   DYN_EXPR_POP,
   DYN_EXPR_DELETE,
   DYN_EXPR_RESERVE,
-  DYN_EXPR_UPSERT
+  DYN_EXPR_UPSERT,
+  DYN_EXPR_TIE,
+  DYN_EXPR_RACE_SYNC
 } DynExprKind;
 static inline bool dyn_type_is_param(DynType t) {
   return t >= DYN_TYPE_PARAM_BASE && t < DYN_TYPE_PARAM_BASE + DYN_MAX_TYPE_PARAMS;
@@ -444,6 +447,15 @@ typedef struct {
   uint32_t variadic_local_id;
   uint32_t region_local_id;
   uint32_t explicit_align;
+  /* Compile-time #tie(...) contracts extracted from this function's body:
+     kind 0 = global escape (#tie(dep)), 1 = tied to return (#tie(return, dep)),
+     2 = tied to owner_param (#tie(owner, dep)). */
+  uint8_t tie_count;
+  struct {
+    uint8_t kind;
+    uint8_t owner_param;
+    uint8_t dep_param;
+  } ties[16];
 } DynAstFn;
 typedef struct {
   DynSpan name;

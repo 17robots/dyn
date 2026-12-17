@@ -1,3 +1,4 @@
+#no_race_check
 use io "core/io"
 
 pub type IoErr = io.IoErr
@@ -46,6 +47,8 @@ pub struct Spawner {
 //   t := try thread.spawn(work, &job, thread.SpawnOptions{})
 //   defer thread.join(t) catch {}
 pub fn spawn<C>(entry: fn(*C), context: *C, options: SpawnOptions) *Thread!io.IoErr in region {
+  #tie(return, context)
+  #tie(return, options)
   if entry == nil { fail .InvalidInput }
   box := #alloc(VoidEntry)
   box.run = #cast(fn(rawptr), entry)
@@ -80,6 +83,8 @@ pub fn scope() Scope {
 // Starts entry(context) inside scope, as spawn does. context must stay
 // alive and unmoved until scope_join.
 pub fn scope_spawn<C>(scope: *Scope, entry: fn(*C), context: *C, options: SpawnOptions) !io.IoErr in region {
+  #tie(scope, context)
+  #tie(scope, options)
   started := try spawn(entry, context, options)
   node := #alloc(ScopeThread)
   node.thread = started

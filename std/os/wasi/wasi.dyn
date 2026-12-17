@@ -1,4 +1,5 @@
 #target(kernel: wasi)
+#no_race_check
 use io "core/io"
 // The runtime's read and write: the WASI errno, 0 on success, with the count
 // in received or written. Prefer read and write, which take slices.

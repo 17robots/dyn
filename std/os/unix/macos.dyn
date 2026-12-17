@@ -1,5 +1,6 @@
 #target(kernel: darwin)
 #link("System")
+#no_race_check
 use io "core/io"
 use os "std/os/macos"
 use "std/os/macos/sys"

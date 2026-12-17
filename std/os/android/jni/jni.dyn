@@ -14,6 +14,7 @@
 // allocates. Each call goes through the JNIEnv function table, by the slot
 // jni.h gives it.
 
+#no_race_check
 use io "core/io"
 use c "heap/c"
 

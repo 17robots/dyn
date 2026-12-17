@@ -3,6 +3,7 @@
 // Zero C wrapper required: calls libobjc (`objc_getClass`, `sel_registerName`, `objc_msgSend`)
 // directly with explicit typed ABI wrappers so arm64 and x86_64 calling conventions stay exact.
 
+#no_race_check
 use cstrings "heap/c"
 
 pub type Id = rawptr

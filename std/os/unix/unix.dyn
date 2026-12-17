@@ -1,4 +1,5 @@
 #target(family: unix)
+#no_race_check
 use c "heap/c"
 use io "core/io"
 

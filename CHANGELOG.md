@@ -13,6 +13,38 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.78
+
+- **Unblessing stdlib & region primitives:** Removed hardcoded `/std/*` compiler
+  paths in favor of general-purpose primitives available to all Dyn code:
+  - `#tie(owner, dep)` ties a borrowed dependency's lifetime to a handle across
+    `rawptr`/FFI/syscall boundaries (replacing `/std/thread/` path blessing).
+  - `#race_sync()` and `#no_race_check` let low-level synchronization, atomic,
+    and OS code coordinate with `--race` directly (replacing `/std/sync/`,
+    `/std/thread/`, `/std/os/` skiplists and removing unconditional
+    `dyn_race_sync()` overhead in release builds).
+  - `#try_alloc` provides fallible allocation (`*T!` / `[]T!`) returning an
+    error on OOM, region `limit:`, or fixed-scratch exhaustion.
+  - `region(small_pages: true)` requests `MADV_NOHUGEPAGE` on all slabs for
+    memory-tight regions.
+- **Explicit iterators:** Removed magic `for x in it` custom-iterator lowering;
+  `for x in ...` is now strictly for built-in iterables (slices, arrays,
+  `[..]T`, `map[K]V`, `str`, ranges), and iterators use explicit
+  `for mod.next_foo(&it) { ... }` loops.
+- **Native SSA, inliner, and AVX2 optimizer improvements:**
+  - Upgraded `ssa_vloops` to 256-bit AVX2 (with `vzeroupper` and range-guarded
+    64-bit integer arithmetic / `% const` vectorization via `vpmuludq`).
+  - Pure-statement `dyn_region_pin`/`unpin` elision and SSA inlining with
+    dedicated `TBAA_REGION_PIN` metadata.
+  - Bulk lowering of `for x in src { #push(&dst, x) }` into a single checked
+    capacity ensure + copy loop (`SO_COPYN`), and simplified
+    `heap/strings.push_bytes`.
+  - Fixed constant-shift folding (`SO_SHL`), added sound TBAA + post-threading
+    LICM + preheader insertion, `cmpb $imm8, mem` load-compare fusion,
+    conditional loop-update phi coalescing, signed non-negative range facts +
+    signed accumulator tail-recursion, and higher `--opt-level 3` unconditional
+    loop inlining ceilings.
+
 ## 0.1.0-preview.77
 
 - **Native regions and built-in dynamic containers:** Replaced `heap/mem`

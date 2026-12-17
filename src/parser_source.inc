@@ -553,7 +553,8 @@ static uint32_t src_statement_body(Parser *p) {
       if (kind != SRC_BLOCK && kind != EXP_CALL && kind != EXP_CATCH && kind != SRC_ASSIGNMENT &&
           kind != SRC_IF && kind != SRC_CASE && kind != SRC_FOR &&
           kind != SRC_PANIC && kind != EXP_ASM && kind != EXP_CLEAR && kind != EXP_ADOPT &&
-          kind != EXP_PUSH && kind != EXP_DELETE && kind != EXP_RESERVE && kind != EXP_UPSERT)
+          kind != EXP_PUSH && kind != EXP_DELETE && kind != EXP_RESERVE && kind != EXP_UPSERT &&
+          kind != EXP_TIE && kind != EXP_RACE_SYNC)
         fail(p, start, "invalid deferred statement");
     }
     return src_node(p, is_errdefer ? SRC_ERRDEFER : SRC_DEFER, start, src_end(p, child, start), child);
@@ -628,6 +629,8 @@ static uint32_t src_statement_body(Parser *p) {
       p->tree->nodes[value].kind != EXP_PUSH && p->tree->nodes[value].kind != EXP_DELETE &&
       p->tree->nodes[value].kind != EXP_RESERVE &&
       p->tree->nodes[value].kind != EXP_UPSERT &&
+      p->tree->nodes[value].kind != EXP_TIE &&
+      p->tree->nodes[value].kind != EXP_RACE_SYNC &&
       !(p->tree->nodes[value].kind == EXP_LEN && at(p, start, "#init"))) {
     fail(p, start, "expression is not a statement"); return NONE;
   }
@@ -969,6 +972,11 @@ static uint32_t src_directive(Parser *p) {
 }
 static uint32_t src_declaration(Parser *p) {
   if (is(p, "#target") || is(p, "#link")) return src_directive(p);
+  if (is(p, "#no_race_check")) {
+    uint32_t start = p->token.start, end = p->token.end;
+    lex(p);
+    return src_node(p, SRC_NO_RACE_CHECK, start, end, NONE);
+  }
   uint32_t start = p->token.start, child;
   bool public = take(p, "pub");
   uint32_t align_node = NONE;

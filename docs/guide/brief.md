@@ -141,13 +141,13 @@ overflow: check `fmt.overflowed(&buffer)` once, or let `finish` fail.
 ## Memory: built-in regions
 
 - Values live on the stack; dynamic memory lives in a `region { ... }` and is bulk-reclaimed at `}`.
-  Fixed storage: `region scratch(buf[..]) { ... }`. Options: `from: &parent`, `limit: N`, `block: N`, `label: "name"`.
+  Fixed storage: `region scratch(buf[..]) { ... }`. Options: `from: &parent`, `limit: N`, `block: N`, `label: "name"`, `small_pages: true`.
 - Functions that allocate in the caller's region declare `in region` (or `in region out` to switch back
   with `in out { ... }` from an inner scratch region). A plain `fn` without `in region` or a `region` block
   cannot heap-allocate.
 - Struct-owned `mem: region` fields (`nocopy`, moved with `#take`) auto-release on scope exit, overwrite,
   `#delete`, and `#clear`. Enter with `in doc.mem { ... }`.
-- Region builtins: `#alloc(T)`, `#alloc(val)`, `#alloc([]T, n)`, `#clone(val)`, `#clear(&r)`, `#adopt(&outer, &inner)`.
+- Region builtins: `#alloc(T)`, `#alloc(val)`, `#alloc([]T, n)`, `#try_alloc(...)`, `#clone(val)`, `#clear(&r)`, `#adopt(&outer, &inner)`.
 - Built-in containers (bound to the active `region`): `[..]T` (`#push`, `#pop`, `#delete`, `#reserve`, `#clear`,
   `#clone`, `xs[i]`, `xs[..]`, `for x in xs`) and `map[K]V` (`m[k] = v`, `m[k]` -> `V!`, `k in m`, `#upsert`,
   `#delete`, `for k, v in m`). Sets are `map[K]bool`. Inspect usage with `--region-stats`.

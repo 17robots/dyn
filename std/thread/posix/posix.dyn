@@ -6,6 +6,7 @@
 // libSystem; these are the same kind. Use these threads, or posix.spawner(),
 // when threads call into C libraries.
 #target(family: unix)
+#no_race_check
 
 use io "core/io"
 use threading "std/thread"
@@ -23,7 +24,6 @@ extern fn attr_stack_size "pthread_attr_setstacksize"(attributes: rawptr, size: 
 extern fn attr_destroy "pthread_attr_destroy"(attributes: rawptr) i32
 extern fn create "pthread_create"(thread: rawptr, attributes: rawptr, entry: fn(rawptr) rawptr, context: rawptr) i32
 extern fn wait "pthread_join"(thread: rawptr, value: *rawptr) i32
-extern fn race_sync "dyn_race_sync"()
 
 // One shape on Linux and macOS. The active region owns it; keep it unmoved until
 // join succeeds.
@@ -42,6 +42,8 @@ fn trampoline(context: rawptr) rawptr {
 // threading.DefaultStackSize when 0; a borrowed options.stack is not
 // supported. A stack under 16 KiB or a nil entry fails with InvalidInput.
 pub fn spawn<C>(entry: fn(*C), context: *C, options: threading.SpawnOptions) *Thread!io.IoErr in region {
+  #tie(return, context)
+  #tie(return, options)
   if entry == nil || options.stack.len != 0 { fail .InvalidInput }
   box := #alloc(VoidEntry)
   box.run = #cast(fn(rawptr), entry)
@@ -74,7 +76,7 @@ fn spawn_untyped(stack_size: usize, entry: fn(rawptr) isize, context: rawptr) *T
   thread := #alloc(Thread)
   thread.entry = entry
   thread.context = context
-  race_sync()
+  #race_sync()
   signals := block_signals()
   error = create(&thread.handle, &attributes, trampoline, thread)
   restore_signals(signals)
@@ -88,7 +90,7 @@ pub fn join(thread: *Thread) !io.IoErr {
   value: rawptr = nil
   error := wait(thread.handle, &value)
   if error != 0 { fail native_err(error) }
-  race_sync()
+  #race_sync()
   thread.joined = true
 }
 

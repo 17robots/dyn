@@ -256,7 +256,7 @@ static uint32_t sema_rewrite(const SemaShift *m, unsigned holds, uint32_t value)
 static bool sema_type_operand(const DynAstExpr *e) {
   return e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_BITCAST || e->kind == DYN_EXPR_OFFSET ||
          ((e->kind == DYN_EXPR_SIZE || e->kind == DYN_EXPR_ALIGN || e->kind == DYN_EXPR_TYPEOF ||
-           e->kind == DYN_EXPR_LIMIT || e->kind == DYN_EXPR_ALLOC) && e->boolean);
+           e->kind == DYN_EXPR_LIMIT || e->kind == DYN_EXPR_ALLOC || e->kind == DYN_EXPR_TRY_ALLOC) && e->boolean);
 }
 /* What integer holds in an expression, or UINT32_MAX when nothing to rewrite. */
 static unsigned sema_integer_holds(const DynAstExpr *e) {

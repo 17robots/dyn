@@ -4,47 +4,48 @@ const SrcDeclaration: u16 = 1001
 const SrcTarget: u16 = 1002
 const SrcTargetCondition: u16 = 1003
 const SrcLink: u16 = 1004
-const SrcUse: u16 = 1005
-const SrcImport: u16 = 1006
-const SrcVariable: u16 = 1007
-const SrcConst: u16 = 1008
-const SrcAlias: u16 = 1009
-const SrcStruct: u16 = 1010
-const SrcStructMember: u16 = 1011
-const SrcEnum: u16 = 1012
-const SrcEnumMember: u16 = 1013
-const SrcFn: u16 = 1014
-const SrcExternFn: u16 = 1015
-const SrcExternVariable: u16 = 1016
-const SrcFnParam: u16 = 1017
-const SrcVariadicParam: u16 = 1018
-const SrcVariadic: u16 = 1019
-const SrcBlock: u16 = 1020
-const SrcReturn: u16 = 1021
-const SrcContinue: u16 = 1022
-const SrcBreak: u16 = 1023
-const SrcIf: u16 = 1024
-const SrcElse: u16 = 1025
-const SrcCase: u16 = 1026
-const SrcCaseArm: u16 = 1027
-const SrcCasePattern: u16 = 1028
-const SrcTypePattern: u16 = 1029
-const SrcFor: u16 = 1030
-const SrcForCondition: u16 = 1031
-const SrcDefer: u16 = 1032
-const SrcAssignment: u16 = 1033
-const SrcAssert: u16 = 1034
-const SrcPanic: u16 = 1035
-const SrcRange: u16 = 1036
-const SrcQualifier: u16 = 1037
-const SrcReverse: u16 = 1038
-const SrcFail: u16 = 1040
-const SrcErrdefer: u16 = 1041
-const SrcAlign: u16 = 1042
-const SrcBitwidth: u16 = 1043
-const SrcRegion: u16 = 1044
-const SrcIn: u16 = 1045
-const SrcRegionClause: u16 = 1046
+const SrcNoRaceCheck: u16 = 1005
+const SrcUse: u16 = 1006
+const SrcImport: u16 = 1007
+const SrcVariable: u16 = 1008
+const SrcConst: u16 = 1009
+const SrcAlias: u16 = 1010
+const SrcStruct: u16 = 1011
+const SrcStructMember: u16 = 1012
+const SrcEnum: u16 = 1013
+const SrcEnumMember: u16 = 1014
+const SrcFn: u16 = 1015
+const SrcExternFn: u16 = 1016
+const SrcExternVariable: u16 = 1017
+const SrcFnParam: u16 = 1018
+const SrcVariadicParam: u16 = 1019
+const SrcVariadic: u16 = 1020
+const SrcBlock: u16 = 1021
+const SrcReturn: u16 = 1022
+const SrcContinue: u16 = 1023
+const SrcBreak: u16 = 1024
+const SrcIf: u16 = 1025
+const SrcElse: u16 = 1026
+const SrcCase: u16 = 1027
+const SrcCaseArm: u16 = 1028
+const SrcCasePattern: u16 = 1029
+const SrcTypePattern: u16 = 1030
+const SrcFor: u16 = 1031
+const SrcForCondition: u16 = 1032
+const SrcDefer: u16 = 1033
+const SrcAssignment: u16 = 1034
+const SrcAssert: u16 = 1035
+const SrcPanic: u16 = 1036
+const SrcRange: u16 = 1037
+const SrcQualifier: u16 = 1038
+const SrcReverse: u16 = 1039
+const SrcFail: u16 = 1041
+const SrcErrdefer: u16 = 1042
+const SrcAlign: u16 = 1043
+const SrcBitwidth: u16 = 1044
+const SrcRegion: u16 = 1045
+const SrcIn: u16 = 1046
+const SrcRegionClause: u16 = 1047
 
 fn src_end(p: *const Parser, id: u32, fallback: u32) u32 {
   if id == None { return fallback }
@@ -574,7 +575,7 @@ fn src_expression_start(p: *Parser) bool {
   if token_is(p, "if") || token_is(p, "case") { return true }
   kind := p.token.kind
   if kind == .Name || kind == .Number || kind == .Text || kind == .Character { return true }
-  starts: [43][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#variants", "#max", "#min", "#len", "#init", "#take", "#alloc", "#clear", "#adopt", "#clone", "#push", "#pop", "#delete", "#reserve", "#upsert", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#volatile_load", "#volatile_store"]
+  starts: [46][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#variants", "#max", "#min", "#len", "#init", "#take", "#alloc", "#try_alloc", "#tie", "#race_sync", "#clear", "#adopt", "#clone", "#push", "#pop", "#delete", "#reserve", "#upsert", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#volatile_load", "#volatile_store"]
   for candidate in starts {
     if token_is(p, candidate) { return true }
   }
@@ -604,7 +605,7 @@ fn src_primary_kind(kind: u16) bool {
 }
 
 fn src_deferrable(kind: u16) bool {
-  return kind == SrcBlock || kind == ExpCall || kind == ExpCatch || kind == SrcAssignment || kind == SrcIf || kind == SrcCase || kind == SrcFor || kind == SrcPanic || kind == ExpAsm || kind == ExpClear || kind == ExpAdopt || kind == ExpPush || kind == ExpDelete || kind == ExpReserve || kind == ExpUpsert
+  return kind == SrcBlock || kind == ExpCall || kind == ExpCatch || kind == SrcAssignment || kind == SrcIf || kind == SrcCase || kind == SrcFor || kind == SrcPanic || kind == ExpAsm || kind == ExpClear || kind == ExpAdopt || kind == ExpPush || kind == ExpDelete || kind == ExpReserve || kind == ExpUpsert || kind == ExpTie || kind == ExpRaceSync
 }
 
 fn region_config_start(p: *Parser) bool {
@@ -856,7 +857,7 @@ fn src_statement_body(p: *Parser) u32 {
     p.tree.nodes[value].next = right
     return add_node(p, SrcAssignment, start, node_end(p, right), value)
   }
-  if p.tree.nodes[value].kind != ExpCall && p.tree.nodes[value].kind != ExpAsm && p.tree.nodes[value].kind != ExpTry && p.tree.nodes[value].kind != ExpCatch && p.tree.nodes[value].kind != ExpClear && p.tree.nodes[value].kind != ExpAdopt && p.tree.nodes[value].kind != ExpPush && p.tree.nodes[value].kind != ExpDelete && p.tree.nodes[value].kind != ExpReserve && p.tree.nodes[value].kind != ExpUpsert && !(p.tree.nodes[value].kind == ExpLen && at(p, start, "#init")) {
+  if p.tree.nodes[value].kind != ExpCall && p.tree.nodes[value].kind != ExpAsm && p.tree.nodes[value].kind != ExpTry && p.tree.nodes[value].kind != ExpCatch && p.tree.nodes[value].kind != ExpClear && p.tree.nodes[value].kind != ExpAdopt && p.tree.nodes[value].kind != ExpPush && p.tree.nodes[value].kind != ExpDelete && p.tree.nodes[value].kind != ExpReserve && p.tree.nodes[value].kind != ExpUpsert && p.tree.nodes[value].kind != ExpTie && p.tree.nodes[value].kind != ExpRaceSync && !(p.tree.nodes[value].kind == ExpLen && at(p, start, "#init")) {
     fail(p, start, "expression is not a statement")
     return None
   }
@@ -1253,6 +1254,12 @@ fn src_directive(p: *Parser) u32 {
 }
 
 fn src_declaration(p: *Parser) u32 {
+  if token_is(p, "#no_race_check") {
+    start := p.token.start
+    end := p.token.end
+    lex(p)
+    return add_node(p, SrcNoRaceCheck, start, end, None)
+  }
   if token_is(p, "#target") || token_is(p, "#link") { return src_directive(p) }
   start := p.token.start
   child := None

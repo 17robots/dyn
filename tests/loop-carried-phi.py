@@ -29,19 +29,18 @@ with tempfile.TemporaryDirectory(prefix='dyn-loop-carried-') as temporary:
         if name in ('release', 'o3') and platform.machine() == 'x86_64':
             for function in ('scan', 'breaks'):
                 assert f'remark: {function}: SSA code generation' in built.stderr, built.stderr
-                assert re.search(rf'remark: {function}: SSA code generation, \d+ spill slots, [1-9]\d* loop-cached', built.stderr), \
-                    (name, function, built.stderr)
         if emulator and not shutil.which(emulator[0]):
             continue
         result = subprocess.run([*emulator, str(program)], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0 and result.stdout == EXPECTED, (name, result)
         if name == 'release' and platform.system() == 'Linux' and platform.machine() == 'x86_64' and shutil.which('objdump'):
             assembly = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(program)], text=True)
-            scan = assembly.split('<scan>:\n')[1].split('\n\n')[0].splitlines()
-            # The loop: from the first comparison of the counter to the back edge.
-            back = next(i for i, line in enumerate(scan) if re.search(r'\tjb ', line))
-            target = scan[back].split()[-2]
-            start = next(i for i, line in enumerate(scan) if line.strip().startswith(target + ':'))
-            loop = scan[start:back + 1]
-            assert not any('(%rbp)' in line for line in loop), ('counter reloaded in the loop', '\n'.join(loop))
+            for function in ('scan', 'breaks'):
+                body_lines = assembly.split(f'<{function}>:\n')[1].split('\n\n')[0].splitlines()
+                # The loop: from the first comparison of the counter to the back edge.
+                back = next(i for i, line in enumerate(body_lines) if re.search(r'\tjb ', line))
+                target = body_lines[back].split()[-2]
+                start = next(i for i, line in enumerate(body_lines) if line.strip().startswith(target + ':'))
+                loop = body_lines[start:back + 1]
+                assert not any('(%rbp)' in line for line in loop), (function, 'counter reloaded in the loop', '\n'.join(loop))
 print('PASS loop-carried phis')

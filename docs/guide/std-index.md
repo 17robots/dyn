@@ -1567,7 +1567,7 @@ needs an operating system.
 - `fn exchange_u16(cell: *AtomicU16, desired: u16, order: Ordering) u16`
 - `fn compare_exchange_u16(cell: *AtomicU16, expected: u16, desired: u16, order: Ordering) bool`
 - `fn fetch_add_u16(cell: *AtomicU16, amount: u16, order: Ordering) u16`
-- `struct Ordering { kind: u32 }`: A memory ordering.
+- `struct Ordering { kind: u32 }`
 - `const Relaxed := Ordering{ kind: 0 }`: No ordering beyond the operation's own atomicity.
 - `const Acquire := Ordering{ kind: 1 }`: Later reads and writes stay after this load.
 - `const Release := Ordering{ kind: 2 }`: Earlier reads and writes stay before this store.
@@ -3784,7 +3784,7 @@ needs an operating system.
 - `fn syscall4<A, B, C, D>(number: u64, a: A, b: B, c: C, d: D) isize`
 - `fn syscall5<A, B, C, D, E>(number: u64, a: A, b: B, c: C, d: D, e: E) isize`
 - `fn syscall6<A, B, C, D, E, F>(number: u64, a: A, b: B, c: C, d: D, e: E, f: F) isize`
-- `const Exit: u64 = 1`: XNU BSD system call numbers, from bsd/kern/syscalls.master, for syscall0 to syscall6 (call.dyn).
+- `const Exit: u64 = 1`
 - `const Read: u64 = 3`
 - `const Write: u64 = 4`
 - `const Open: u64 = 5`
@@ -4028,7 +4028,7 @@ needs an operating system.
 
 ## std/sync
 
-- `enum ChannelErr { Closed }`: Why a channel call did not move a value: the channel was closed (and, for a receive, is drained).
+- `enum ChannelErr { Closed }`
 - `nocopy struct Channel<T> { lock: Mutex, readable: Condition, writable: Condition, items: []T, head: usize, count: usize, closed: bool, }`: A bounded first-in first-out queue between threads.
 - `fn channel<T>(capacity: usize) *Channel<T> in region`: A channel that holds up to capacity values.
 - `fn channel_borrowing<T>(capacity: usize) *Channel<T> in region`: Like channel, for values that point to memory the threads share, such as text in a region both can read.
@@ -4038,7 +4038,7 @@ needs an operating system.
 - `fn try_receive<T>(c: *Channel<T>, destination: *T) bool!ChannelErr`: As receive, without waiting: whether a value was taken into destination;
 - `fn close<T>(c: *Channel<T>)`: Stops further sends and wakes every waiting thread.
 - `fn channel_count<T>(c: *Channel<T>) usize`: Values queued right now.
-- `nocopy struct Locked<T> { lock: Mutex, value: T }`: A value and the mutex that guards it, so the value is only reached under its lock:  hits := sync.locked<u64>(0) count := ...
+- `nocopy struct Locked<T> { lock: Mutex, value: T }`
 - `fn locked<T>(value: T) Locked<T>`: A Locked holding value.
 - `fn acquire<T>(guarded: *Locked<T>) *T`: Waits for the lock and returns the value's address.
 - `fn try_acquire<T>(guarded: *Locked<T>) *T`: As acquire, without waiting: the value's address, or nil when another thread holds the lock.

@@ -124,7 +124,7 @@ fn main() {
 | `atomic.Release` / `atomic.Acquire` | Synchronizes writes before `Release` with reads after `Acquire` | Publishing data structures, producer/consumer flags |
 | `atomic.SeqCst` | Single global total order across all threads | Default whenever you are unsure |
 
-> Pitfall: Regions are **thread-confined** — never allocate from the same `region` concurrently on two threads. Give each worker thread its own `region`; `--check-memory` checks region safety, and `dyn test --race` catches shared-memory data races.
+> Pitfall: Regions are **thread-confined** — never allocate from the same `region` concurrently on two threads. Give each worker thread its own `region`; `--check-memory` checks region safety, and `dyn test --race` catches shared-memory data races. If you build custom thread pools, locks, or DMA wrappers outside `std`, `#tie(owner, dep)` / `#tie(return, dep)` / `#tie(dep)` enforces the same compile-time lifetime contracts as `std/thread`, `#race_sync()` publishes a synchronization edge to `--race` (no-op when `--race` is off), and a file-level `#no_race_check` directive exempts low-level sync/syscall implementation files from race instrumentation.
 
 # Reusing workers with a thread pool
 When you have hundreds of jobs, spawning a fresh OS thread per job is wasteful. `std/thread/pool` keeps a fixed worker pool alive and drains a bounded job queue:

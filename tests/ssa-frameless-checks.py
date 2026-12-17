@@ -87,5 +87,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-frameless-checks-') as temporar
             for k in calls:
                 assert code[k - 4] == 'push   %rbp' and code[k - 3] == 'mov    %rsp,%rbp', (name, code[k - 4:k + 1])
         code = body(listing, 'loud')
-        assert code[0] == 'push   %rbp', code
+        assert code[0] != 'push   %rbp' and 'leave' not in code, ('loud', code)
+        panics = [k for k, line in enumerate(code) if 'dyn_panic' in line and line.startswith('call')]
+        assert panics, ('loud', code)
+        for k in panics:
+            assert code[k - 2] == 'push   %rbp' and code[k - 1] == 'mov    %rsp,%rbp', ('loud', code[k - 2:k + 1])
 print('PASS frameless checked leaves: no prologue, failure paths make the frame, panics report on x86-64 and AArch64')

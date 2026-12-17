@@ -8,6 +8,7 @@
 //     ... rebuild the worker's copy ...
 //     cache.rebuilt(&worker.posts, seen)
 //   }
+#no_race_check
 use atomic "core/sync/atomic"
 
 // The shared side: one per piece of shared data.

@@ -1,5 +1,6 @@
 #target(kernel: linux)
 
+#no_race_check
 use "std/os/linux/sys"
 use "core/io"
 use "core/slice"

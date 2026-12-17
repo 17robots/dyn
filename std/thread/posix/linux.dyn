@@ -1,6 +1,7 @@
 #target(kernel: linux)
 #link("c")
 // Linux: pthreads from libc, which std/thread's raw kernel threads lack.
+#no_race_check
 use os "std/os/linux"
 
 const PageSize: usize = 4096

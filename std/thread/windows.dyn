@@ -1,10 +1,10 @@
 #target(kernel: windows)
+#no_race_check
 
 use io "core/io"
 use win "std/os/windows"
 
 pub struct Thread { native: win.Thread }
-extern fn race_sync "dyn_race_sync"()
 
 // Windows owns the actual stack; the slice length requests its initial size.
 // Keep the region, Thread, and context alive/unmoved until successful join.
@@ -14,7 +14,7 @@ fn spawn_untyped(stack: []u8, entry: fn(rawptr) isize, context: rawptr) *Thread!
 fn spawn_with_size_untyped(stack_size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr in region {
   if stack_size < 256 || entry == nil { fail .InvalidInput }
   thread := #alloc(Thread)
-  race_sync()
+  #race_sync()
   if !win.thread_spawn(&thread.native, stack_size, entry, context) {
     error := win.thread_error()
     fail io.windows_err(error)
@@ -27,7 +27,7 @@ fn spawn_with_size_untyped(stack_size: usize, entry: fn(rawptr) isize, context: 
 pub fn join(thread: *Thread) !io.IoErr {
   if thread.native.handle == nil { return }
   if !win.thread_join(&thread.native) { fail io.windows_err(win.thread_error()) }
-  race_sync()
+  #race_sync()
 }
 
 // Identifies an unjoined thread; this is not a portable liveness check.

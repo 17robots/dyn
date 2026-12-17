@@ -45,15 +45,18 @@ const ExpIf: u16 = 42
 const ExpCase: u16 = 43
 const ExpRegionConfig: u16 = 44
 const ExpAlloc: u16 = 45
-const ExpClear: u16 = 46
-const ExpAdopt: u16 = 47
-const ExpClone: u16 = 48
-const ExpPush: u16 = 49
-const ExpPop: u16 = 50
-const ExpDelete: u16 = 51
-const ExpReserve: u16 = 52
-const ExpMapType: u16 = 53
-const ExpUpsert: u16 = 54
+const ExpTryAlloc: u16 = 46
+const ExpClear: u16 = 47
+const ExpAdopt: u16 = 48
+const ExpClone: u16 = 49
+const ExpPush: u16 = 50
+const ExpPop: u16 = 51
+const ExpDelete: u16 = 52
+const ExpReserve: u16 = 53
+const ExpMapType: u16 = 54
+const ExpUpsert: u16 = 55
+const ExpTie: u16 = 56
+const ExpRaceSync: u16 = 57
 
 const FlagConst: u16 = 1
 const FlagPublic: u16 = 2
@@ -870,7 +873,11 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     expect(p, ")")
     left = add_node(p, ExpTake, token.start, end, child)
     primary = true
-  } else if token_is(p, "#alloc") {
+  } else if token_is(p, "#alloc") || token_is(p, "#try_alloc") {
+    akind := ExpAlloc
+    if token_is(p, "#try_alloc") {
+      akind = ExpTryAlloc
+    }
     lex(p)
     expect(p, "(")
     prev_no_struct := p.no_struct_literal
@@ -887,8 +894,39 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     p.no_struct_literal = prev_no_struct
     end := p.token.end
     expect(p, ")")
-    left = add_node(p, ExpAlloc, token.start, end, first)
+    left = add_node(p, akind, token.start, end, first)
     primary = true
+  } else if token_is(p, "#tie") {
+    lex(p)
+    expect(p, "(")
+    prev_no_struct := p.no_struct_literal
+    p.no_struct_literal = false
+    p.bracket_depth += 1
+    first := None
+    if token_is(p, "return") {
+      lex(p)
+      expect(p, ",")
+      first = expression(p, 0)
+    } else {
+      first = expression(p, 0)
+      if !p.tree.failed && take(p, ",") {
+        second := expression(p, 0)
+        if first != None && !p.tree.failed {
+          p.tree.nodes[first].next = second
+        }
+      }
+    }
+    p.bracket_depth -= 1
+    p.no_struct_literal = prev_no_struct
+    end := p.token.end
+    expect(p, ")")
+    left = add_node(p, ExpTie, token.start, end, first)
+  } else if token_is(p, "#race_sync") {
+    lex(p)
+    expect(p, "(")
+    end := p.token.end
+    expect(p, ")")
+    left = add_node(p, ExpRaceSync, token.start, end, None)
   } else if token_is(p, "#clear") || token_is(p, "#clone") {
     kind := ExpClone
     if token_is(p, "#clear") {

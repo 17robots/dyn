@@ -52,7 +52,7 @@ int main(void) {
  }
  values[0].retain_constant=true; values[0].aux=INT64_C(1844674407370955161);
  if(!ssa_allocate(&alloc)) return 1;
- if(values[0].reg>=0 || values[0].slot>=0 || values[0].retain_constant || ssa_located(&values[0])) return 2;
+ if(values[0].reg>=0 || values[0].slot>=0 || values[0].retain_constant || ssa_located(&s, &values[0])) return 2;
  /* No free register and no useful eviction: reject the constant outright. */
  for(unsigned i=0;i<40;i++) {
   values[i].start=2*i; values[i].end=1000+i;
@@ -60,7 +60,7 @@ int main(void) {
  }
  alloc.spill_slots=0;
  if(!ssa_allocate(&alloc)) return 3;
- if(values[39].reg>=0 || values[39].slot>=0 || values[39].retain_constant || ssa_located(&values[39])) return 4;
+ if(values[39].reg>=0 || values[39].slot>=0 || values[39].retain_constant || ssa_located(&s, &values[39])) return 4;
  /* A repeatedly used long-lived parameter must survive cold temporaries. */
  for(unsigned i=0;i<40;i++) {
   values[i].start=2*i; values[i].end=1000-i;

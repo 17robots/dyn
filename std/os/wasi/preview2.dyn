@@ -4,6 +4,7 @@
 // of Dyn's WASI runtime so wasm32-wasi modules can target Preview 2 semantics
 // cleanly today and migrate seamlessly to component hosts.
 
+#no_race_check
 use io "core/io"
 
 // ---- wasi:clocks/monotonic-clock & wall-clock ----

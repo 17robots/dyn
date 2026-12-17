@@ -261,8 +261,9 @@ static void expression(Dump *d, const DynIrExpr *e) {
       /* Source-only nodes that sema must lower before IR. */
       d->valid=false; break;
     case DYN_EXPR_TRY: case DYN_EXPR_CATCH: case DYN_EXPR_TAKE: case DYN_EXPR_IF: case DYN_EXPR_CASE:
-    case DYN_EXPR_REGION_CONFIG: case DYN_EXPR_ALLOC: case DYN_EXPR_CLEAR: case DYN_EXPR_ADOPT: case DYN_EXPR_CLONE:
-    case DYN_EXPR_PUSH: case DYN_EXPR_POP: case DYN_EXPR_DELETE: case DYN_EXPR_RESERVE: case DYN_EXPR_UPSERT: break;
+    case DYN_EXPR_REGION_CONFIG: case DYN_EXPR_ALLOC: case DYN_EXPR_TRY_ALLOC: case DYN_EXPR_CLEAR: case DYN_EXPR_ADOPT: case DYN_EXPR_CLONE:
+    case DYN_EXPR_PUSH: case DYN_EXPR_POP: case DYN_EXPR_DELETE: case DYN_EXPR_RESERVE: case DYN_EXPR_UPSERT:
+    case DYN_EXPR_TIE: case DYN_EXPR_RACE_SYNC: break;
     case DYN_EXPR_NIL: case DYN_EXPR_TYPE: break;
   }
 }

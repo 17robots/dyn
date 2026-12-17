@@ -2,6 +2,7 @@
 
 // WaitOnAddress/WakeByAddress* are process-local synchronization primitives.
 // Runtime imports API-MS-Win-Core-Synch-l1-2-0.dll, without SDK import libraries.
+#no_race_check
 extern fn wait_address "dyn_sync_wait"(address: *u32, expected: *const u32, size: usize, milliseconds: u32) i32
 extern fn wake_single "dyn_sync_single"(address: *u32)
 extern fn wake_all "dyn_sync_all"(address: *u32)

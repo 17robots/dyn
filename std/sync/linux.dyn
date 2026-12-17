@@ -1,4 +1,5 @@
 #target(kernel: linux)
+#no_race_check
 use "std/os/linux/sys"
 fn native_wait(address: *atomic.AtomicU32, expected: u32) isize {
   return sys.syscall6(sys.Futex, address, 0, expected, 0, 0, 0)

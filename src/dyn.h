@@ -200,6 +200,7 @@ typedef struct {
   size_t original_length;
   DynSourceSpan *spans;
   size_t span_count;
+  bool no_race_check;
 } DynSourceMap;
 typedef struct {
   char *path, *text, *original_text;
@@ -222,6 +223,7 @@ typedef struct {
   const char *syntax_error, *syntax_expected;
   uint32_t syntax_error_offset;
   bool needs_reflection; /* Synthetic interface dependency on the compiler ABI.*/
+  bool no_race_check; /* File-level #no_race_check directive. */
   DynSourceMap *maps;
   size_t map_count;
   /* First source of each rewritten module owns its transitive dependencies, captured from resolved imports. Indices refer to the containing project. */

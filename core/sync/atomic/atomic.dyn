@@ -16,6 +16,7 @@
 
 // A memory ordering. Name one of the constants below: atomic.Relaxed,
 // atomic.Acquire, atomic.Release, atomic.AcqRel or atomic.SeqCst.
+#no_race_check
 pub struct Ordering { kind: u32 }
 
 // No ordering beyond the operation's own atomicity.

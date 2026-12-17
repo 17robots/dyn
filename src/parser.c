@@ -674,7 +674,7 @@ static void region_parse_options(Parser *p, uint32_t *first, uint32_t *last, boo
       append(p, first, last, buf);
       allow_buffer = false;
     } else {
-      fail(p, p->token.start, "expected region option (block:, limit:, label:, from:)");
+      fail(p, p->token.start, "expected region option (block:, limit:, label:, from:, small_pages:)");
       break;
     }
     if (!take(p, ",")) break;
@@ -891,7 +891,8 @@ static uint32_t parse(Parser *p, int minimum) {
     uint32_t end = p->token.end;
     expect(p, ")"); left = node(p, EXP_TAKE, token.start, end, child, (Token){0});
     primary = true;
-  } else if (is(p, "#alloc")) {
+  } else if (is(p, "#alloc") || is(p, "#try_alloc")) {
+    ExpKind akind = is(p, "#try_alloc") ? EXP_TRY_ALLOC : EXP_ALLOC;
     lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
     ++p->bracket_depth;
@@ -903,8 +904,34 @@ static uint32_t parse(Parser *p, int minimum) {
     --p->bracket_depth;
     p->no_struct_literal = prev_no_struct;
     uint32_t end = p->token.end;
-    expect(p, ")"); left = node(p, EXP_ALLOC, token.start, end, first, (Token){0});
+    expect(p, ")"); left = node(p, akind, token.start, end, first, (Token){0});
     primary = true;
+  } else if (is(p, "#tie")) {
+    lex(p); expect(p, "(");
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    ++p->bracket_depth;
+    Token ret_tok = (Token){0};
+    uint32_t first = NONE;
+    if (is(p, "return")) {
+      ret_tok = p->token;
+      lex(p);
+      expect(p, ",");
+      first = expression(p, 0);
+    } else {
+      first = expression(p, 0);
+      if (!p->tree->error && take(p, ",")) {
+        uint32_t second = expression(p, 0);
+        if (first != NONE && !p->tree->error) p->tree->nodes[first].next = second;
+      }
+    }
+    --p->bracket_depth;
+    p->no_struct_literal = prev_no_struct;
+    uint32_t end = p->token.end;
+    expect(p, ")"); left = node(p, EXP_TIE, token.start, end, first, ret_tok);
+  } else if (is(p, "#race_sync")) {
+    lex(p); expect(p, "(");
+    uint32_t end = p->token.end;
+    expect(p, ")"); left = node(p, EXP_RACE_SYNC, token.start, end, NONE, (Token){0});
   } else if (is(p, "#clear") || is(p, "#clone")) {
     ExpKind kind = is(p, "#clear") ? EXP_CLEAR : EXP_CLONE;
     lex(p); expect(p, "(");

@@ -69,7 +69,7 @@ static unsigned rvs_get(SsaEmit *e, int32_t id, unsigned scratch) {
   SsaValue *v = &s->values[id];
   bool floating = v->cls == SC_F64 || v->cls == SC_F32;
   if (floating && !rvs_floating(scratch)) scratch = X_XMM0 + R_F1;
-  if (v->op == SO_CONST && !ssa_located(v)) {
+  if (v->op == SO_CONST && !ssa_located(e->s, v)) {
     if (!floating && !v->aux) return 0; /* x0 */
     rvs_immediate_class(ctx, scratch, (uint64_t)v->aux, v->cls);
     return scratch;
@@ -258,7 +258,7 @@ static void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   uint64_t c;
   switch (v->op) {
   case SO_CONST:
-    if (ssa_located(v)) { d = rvs_target(v); rvs_immediate_class(ctx, d, (uint64_t)v->aux, v->cls); rvs_put(e, v, d); }
+    if (ssa_located(s, v)) { d = rvs_target(v); rvs_immediate_class(ctx, d, (uint64_t)v->aux, v->cls); rvs_put(e, v, d); }
     return;
   case SO_RESULT:
     if (s->values[v->a].block != v->block) {

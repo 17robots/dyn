@@ -56,34 +56,7 @@ pub fn reserve(state: *Builder, capacity: usize) in region {
 // Source may borrow this builder.
 pub fn push_bytes(state: *Builder, source: []const u8) in region {
   if source.len == 0 { return }
-  maximum := #cast(usize, -1)
-  if source.len > maximum - state.buf.len {
-    #panic("builder size overflow")
-  }
-  required := state.buf.len + source.len
-  // If source aliases state.buf and a resize would reallocate, copy source first.
-  src := source
-  if required > state.buf.cap && state.buf.len > 0 {
-    base := #cast(usize, &state.buf[0])
-    end := base + state.buf.len
-    sbase := #cast(usize, &source[0])
-    if sbase >= base && sbase < end {
-      src = #clone(source)
-    }
-  }
-  if required > state.buf.cap {
-    capacity := state.buf.cap
-    if capacity < 64 { capacity = 64 }
-    for capacity < required {
-      if capacity > maximum / 2 {
-        capacity = required
-        break
-      }
-      capacity *= 2
-    }
-    #reserve(&state.buf, capacity)
-  }
-  for b in src {
+  for b in source {
     #push(&state.buf, b)
   }
 }

@@ -7,6 +7,7 @@
 // ARMv7-M has no 64-bit exclusive access: a 64-bit cell masks interrupts
 // (PRIMASK) around a two-word access, which is atomic on a single core.
 
+#no_race_check
 fn before(order: Ordering) {
   case order.kind {
     0, 1 => {}

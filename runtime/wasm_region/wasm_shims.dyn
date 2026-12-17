@@ -53,6 +53,9 @@ fn runtime_free_pages(_address: u64, _bytes: u64) {
 fn runtime_discard_pages(_address: u64, _bytes: u64) {
 }
 
+fn runtime_small_pages(_address: u64, _bytes: u64) {
+}
+
 fn runtime_reserve_va(_bytes: u64) u64 {
   return 0
 }

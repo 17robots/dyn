@@ -53,5 +53,5 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-small-copies-') as temporary:
         assert found, 'put'
         body = [line.split('\t', 1)[-1].strip() for line in found.group(1).splitlines()]
         assert not any('movsb' in line or re.match(r'call.*slice\.copy', line) or '$0x20,%rcx' in line for line in body), body
-        assert sum(1 for line in body if re.match(r'mov\s+%cl,', line)) == 2, body
+        assert sum(1 for line in body if re.match(r'mov\s+%(?:[abcd]l|[sd]il|[sb]pl|r(?:[89]|1[0-5])b),', line)) == 2, body
 print(f'PASS small copies: {len(TEXTS)} literal lengths, overlapping ranges both ways, put is byte moves')

@@ -10,6 +10,7 @@
 // using the same cell cannot interleave. That is atomic on one hart
 // only: harts that share a 64-bit cell need a lock.
 
+#no_race_check
 pub fn load_u32(cell: *const AtomicU32, order: Ordering) u32 {
   value: u32 = 0
   case order.kind {

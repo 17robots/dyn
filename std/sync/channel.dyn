@@ -3,6 +3,7 @@
 // Why a channel call did not move a value: the channel was closed (and, for
 // a receive, is drained). The try_ forms, which never block, report "not
 // now" as false, not as a failure.
+#no_race_check
 pub enum ChannelErr { Closed }
 
 // A bounded first-in first-out queue between threads. channel takes all

@@ -1,5 +1,6 @@
 #target(kernel: darwin)
 
+#no_race_check
 use cstrings "heap/c"
 use "std/os/macos/sys"
 use "core/io"

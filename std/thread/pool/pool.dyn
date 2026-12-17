@@ -2,6 +2,7 @@
 // comes from the active region when the pool starts; submit never allocates
 // and reports a full queue instead of growing it.
 
+#no_race_check
 use sync "std/sync"
 use thread "std/thread"
 use io "core/io"

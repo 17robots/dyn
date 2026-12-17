@@ -31,7 +31,7 @@ fn main() {
     values := #alloc([]u64, Count)
     state: u64 = 42
     for *value in values {
-      state = (state * 6364136223846793005 + 1442695040888963407)
+      state = #wrapping(state * 6364136223846793005 + 1442695040888963407)
       value.* = state >> 1
     }
     quicksort(values)

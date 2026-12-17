@@ -12,7 +12,7 @@ static char *canonical(const char *p, size_t n, size_t *out_n);
 #include "interface_compact.h"
 
 #define DYNMI_VERSION 1u
-#define DYNMI_SCHEMA 2u
+#define DYNMI_SCHEMA 3u
 #define DYNMI_MAX_SIZE (64u * 1024u * 1024u)
 static const unsigned char magic[8] = {'D', 'Y',  'N',  'M', 'I', '\r', '\n', 0x1a};
 static uint64_t interface_hash_bytes(uint64_t h, const void *p, size_t n) {

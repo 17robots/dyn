@@ -6,7 +6,7 @@ const Inserts: usize = 4000000
 
 // Open addressing with linear probing; key 0 marks an empty slot.
 fn slot(key: u64) usize {
-  return #cast(usize, ((key * 11400714819323198485) >> (64 - Bits)))
+  return #cast(usize, (#wrapping(key * 11400714819323198485) >> (64 - Bits)))
 }
 
 fn main() {
@@ -15,7 +15,7 @@ fn main() {
     counts := #alloc([]u64, Capacity)
     state: u64 = 7
     for _ in 0..Inserts {
-      state = (state * 6364136223846793005 + 1442695040888963407)
+      state = #wrapping(state * 6364136223846793005 + 1442695040888963407)
       key := (state >> 40) | 1
       at := slot(key)
       for keys[at] != 0 && keys[at] != key {
@@ -27,7 +27,7 @@ fn main() {
     found: u64 = 0
     state = 7
     for _ in 0..2 * Inserts {
-      state = (state * 6364136223846793005 + 1442695040888963407)
+      state = #wrapping(state * 6364136223846793005 + 1442695040888963407)
       key := (state >> 40) | 1
       at := slot(key)
       for keys[at] != 0 && keys[at] != key {

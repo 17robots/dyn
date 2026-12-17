@@ -4,6 +4,7 @@
 // arrive in the C argument registers (number in rdi; the sixth argument
 // on the stack), so it moves them down one register.
 
+#no_race_check
 fn raw0(number: u64) isize {
   #asm({
     "mov rax, rdi"

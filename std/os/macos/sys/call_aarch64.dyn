@@ -3,6 +3,7 @@
 // arguments in x0-x5. Each function's parameters arrive in x0-x6 (number
 // in x0), so it moves them down one register.
 
+#no_race_check
 fn raw0(number: u64) isize {
   #asm({
     "mov x16, x0"

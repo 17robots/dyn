@@ -12,6 +12,7 @@
 // architecture's own layout. The instruction itself is #asm in
 // call_<arch>.dyn: syscall on x86_64, svc on aarch64, ecall on riscv64.
 
+#no_race_check
 pub fn syscall0(number: u64) isize {
   return raw0(number)
 }

@@ -4,6 +4,7 @@
 // Each function's parameters arrive in the C argument registers (number in
 // rdi), so it moves them over, one register down, and returns the result.
 
+#no_race_check
 fn raw0(number: u64) isize {
   #asm({
     "mov rax, rdi"

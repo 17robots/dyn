@@ -1023,8 +1023,8 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
     e.item_start = (uint32_t)a->item_count;
     e.item_count = 1;
     a->items[a->item_count++] = (DynAstItem){.expression = init_e, .field_index = UINT32_MAX};
-  } else if (k == EXP_ALLOC) {
-    e.kind = DYN_EXPR_ALLOC;
+  } else if (k == EXP_ALLOC || k == EXP_TRY_ALLOC) {
+    e.kind = k == EXP_TRY_ALLOC ? DYN_EXPR_TRY_ALLOC : DYN_EXPR_ALLOC;
     e.type = DYN_TYPE_INFER;
     CompactNode operand = compact_child(node, 0);
     CompactNode count = compact_child(node, 1);
@@ -1041,6 +1041,18 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
     } else {
       e.left = compact_expr(operand, s, a, errors);
     }
+  } else if (k == EXP_TIE) {
+    e.kind = DYN_EXPR_TIE;
+    e.type = DYN_TYPE_VOID;
+    const ExpNode *en = &node.tree->nodes[node.id];
+    e.boolean = en->operator_length > 0; /* true for #tie(return, dep) */
+    CompactNode c0 = compact_child(node, 0);
+    CompactNode c1 = compact_child(node, 1);
+    e.left = compact_expr(c0, s, a, errors);
+    if (!compact_null(c1)) e.right = compact_expr(c1, s, a, errors);
+  } else if (k == EXP_RACE_SYNC) {
+    e.kind = DYN_EXPR_RACE_SYNC;
+    e.type = DYN_TYPE_VOID;
   } else if (k == EXP_REGION_CONFIG) {
     e.kind = DYN_EXPR_REGION_CONFIG;
     e.type = DYN_TYPE_REGION;
@@ -1574,7 +1586,8 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
     }
     st.body_count = count;
   } else if (!(k != EXP_CALL) || k == EXP_LEN || k == EXP_TRY || k == EXP_CATCH ||
-             k == EXP_CLEAR || k == EXP_ADOPT || k == EXP_PUSH || k == EXP_DELETE || k == EXP_RESERVE || k == EXP_UPSERT) {
+             k == EXP_CLEAR || k == EXP_ADOPT || k == EXP_PUSH || k == EXP_DELETE || k == EXP_RESERVE || k == EXP_UPSERT ||
+             k == EXP_TIE || k == EXP_RACE_SYNC) {
     /* A call, try/catch expression, or #init(pointer), which the parser admits as a statement. */
     st.kind = DYN_STMT_EXPR;
     st.expression = compact_expr(n, s, a, errors);

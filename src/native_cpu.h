@@ -33,17 +33,30 @@ static inline bool dyn_native_fma_usable(unsigned leaf1_ecx, uint64_t xcr0) {
 static inline bool dyn_native_avx2_usable(unsigned leaf1_ecx, unsigned leaf7_ebx, uint64_t xcr0) {
   return dyn_native_avx_cpu(leaf1_ecx) && ((leaf7_ebx >> 5) & 1u) != 0 && (xcr0 & 6) == 6;
 }
+static inline bool dyn_native_avx512_usable(unsigned leaf1_ecx, unsigned leaf7_ebx, uint64_t xcr0) {
+  const unsigned avx512_bits = (1u << 16) | (1u << 30) | (1u << 31); /* avx512f, avx512bw, avx512vl */
+  return dyn_native_avx_cpu(leaf1_ecx) && (leaf7_ebx & avx512_bits) == avx512_bits && (xcr0 & 0xe6) == 0xe6;
+}
 static inline const char *dyn_native_features_from_bits(unsigned leaf1_ecx,
                                                        unsigned leaf7_ebx, uint64_t xcr0) {
   unsigned index = ((leaf7_ebx >> 8) & 1) |
                    (((leaf1_ecx >> 19) & 1) << 1) |
                    (dyn_native_fma_usable(leaf1_ecx, xcr0) ? 4u : 0u) |
-                   (dyn_native_avx2_usable(leaf1_ecx, leaf7_ebx, xcr0) ? 8u : 0u);
+                   (dyn_native_avx2_usable(leaf1_ecx, leaf7_ebx, xcr0) ? 8u : 0u) |
+                   (dyn_native_avx512_usable(leaf1_ecx, leaf7_ebx, xcr0) ? 16u : 0u);
   static const char *const features[] = {
     "", "+bmi2", "+sse4.1", "+bmi2,+sse4.1", "+fma", "+bmi2,+fma",
     "+sse4.1,+fma", "+bmi2,+sse4.1,+fma",
     "+avx2", "+bmi2,+avx2", "+sse4.1,+avx2", "+bmi2,+sse4.1,+avx2",
-    "+fma,+avx2", "+bmi2,+fma,+avx2", "+sse4.1,+fma,+avx2", "+bmi2,+sse4.1,+fma,+avx2"
+    "+fma,+avx2", "+bmi2,+fma,+avx2", "+sse4.1,+fma,+avx2", "+bmi2,+sse4.1,+fma,+avx2",
+    "+avx512f,+avx512bw,+avx512vl", "+bmi2,+avx512f,+avx512bw,+avx512vl",
+    "+sse4.1,+avx512f,+avx512bw,+avx512vl", "+bmi2,+sse4.1,+avx512f,+avx512bw,+avx512vl",
+    "+fma,+avx512f,+avx512bw,+avx512vl", "+bmi2,+fma,+avx512f,+avx512bw,+avx512vl",
+    "+sse4.1,+fma,+avx512f,+avx512bw,+avx512vl", "+bmi2,+sse4.1,+fma,+avx512f,+avx512bw,+avx512vl",
+    "+avx2,+avx512f,+avx512bw,+avx512vl", "+bmi2,+avx2,+avx512f,+avx512bw,+avx512vl",
+    "+sse4.1,+avx2,+avx512f,+avx512bw,+avx512vl", "+bmi2,+sse4.1,+avx2,+avx512f,+avx512bw,+avx512vl",
+    "+fma,+avx2,+avx512f,+avx512bw,+avx512vl", "+bmi2,+fma,+avx2,+avx512f,+avx512bw,+avx512vl",
+    "+sse4.1,+fma,+avx2,+avx512f,+avx512bw,+avx512vl", "+bmi2,+sse4.1,+fma,+avx2,+avx512f,+avx512bw,+avx512vl"
   };
   return features[index];
 }

@@ -1,4 +1,5 @@
 #target(kernel: linux)
+#no_race_check
 use io "core/io"
 use "std/os/linux/sys"
 

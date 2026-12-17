@@ -660,6 +660,79 @@ static bool compact_has_type_parameter(CompactNode n, const DynSource *s) {
   }
   return false;
 }
+static int compact_tie_param_index(CompactNode n, const DynSource *s,
+                                   const DynSpan *pnames, uint32_t pcount) {
+  for (unsigned step = 0; !compact_null(n) && step < 16; ++step) {
+    unsigned k = compact_kind(n);
+    if (k == EXP_NAME) {
+      DynSpan sp = compact_span(n);
+      size_t len = sp.end_byte - sp.start_byte;
+      for (uint32_t i = 0; i < pcount; ++i) {
+        size_t plen = pnames[i].end_byte - pnames[i].start_byte;
+        if (plen == len && !memcmp(s->text + pnames[i].start_byte, s->text + sp.start_byte, len))
+          return (int)i;
+      }
+      return -1;
+    }
+    if (k == EXP_FIELD || k == EXP_INDEX || k == EXP_SLICE || k == EXP_DEREF ||
+        k == EXP_GROUP || k == EXP_PREFIX || k == EXP_CAST) {
+      n = compact_child(n, k == EXP_CAST ? 1 : 0);
+      continue;
+    }
+    break;
+  }
+  return -1;
+}
+static void compact_scan_ties_walk(CompactNode node, const DynSource *s,
+                                   const DynSpan *pnames, uint32_t pcount,
+                                   DynAstFn *fn, unsigned depth) {
+  if (compact_null(node) || depth > 64 || fn->tie_count >= 16) return;
+  if (compact_kind(node) == EXP_TIE) {
+    const ExpNode *en = &node.tree->nodes[node.id];
+    bool is_ret = en->operator_length > 0;
+    CompactNode c0 = compact_child(node, 0);
+    CompactNode c1 = compact_child(node, 1);
+    if (is_ret) {
+      int dep = compact_tie_param_index(c0, s, pnames, pcount);
+      if (dep >= 0 && dep < 255) {
+        fn->ties[fn->tie_count].kind = 1;
+        fn->ties[fn->tie_count].owner_param = 0;
+        fn->ties[fn->tie_count].dep_param = (uint8_t)dep;
+        ++fn->tie_count;
+      }
+    } else if (!compact_null(c1)) {
+      int own = compact_tie_param_index(c0, s, pnames, pcount);
+      int dep = compact_tie_param_index(c1, s, pnames, pcount);
+      if (own >= 0 && own < 255 && dep >= 0 && dep < 255) {
+        fn->ties[fn->tie_count].kind = 2;
+        fn->ties[fn->tie_count].owner_param = (uint8_t)own;
+        fn->ties[fn->tie_count].dep_param = (uint8_t)dep;
+        ++fn->tie_count;
+      }
+    } else {
+      int dep = compact_tie_param_index(c0, s, pnames, pcount);
+      if (dep >= 0 && dep < 255) {
+        fn->ties[fn->tie_count].kind = 0;
+        fn->ties[fn->tie_count].owner_param = 0;
+        fn->ties[fn->tie_count].dep_param = (uint8_t)dep;
+        ++fn->tie_count;
+      }
+    }
+    return;
+  }
+  for (CompactNode c = compact_first(node); !compact_null(c); c = compact_next(c))
+    compact_scan_ties_walk(c, s, pnames, pcount, fn, depth + 1);
+}
+static void compact_scan_fn_ties(CompactNode fn_node, const DynSource *s,
+                                 const DynSpan *pnames, uint32_t pcount, DynAstFn *fn) {
+  if (!pcount) return;
+  for (CompactNode c = compact_child(fn_node, 0); !compact_null(c); c = compact_next(c)) {
+    if (compact_kind(c) == SRC_BLOCK) {
+      compact_scan_ties_walk(c, s, pnames, pcount, fn, 0);
+      break;
+    }
+  }
+}
 static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *errors,
                         CompactNode d, DynSpan ns, bool is_public, uint32_t explicit_align) {
   size_t parameter_capacity = 0;
@@ -772,7 +845,7 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
   if (!ok)
     g.param_count = 0;
   a->generics[a->generic_count] = g;
-  a->functions[a->function_count++] = (DynAstFn){
+  DynAstFn gfn = (DynAstFn){
       .span = compact_span(d), .name = ns, .link_name = ns,
       .in_region = g_in_region, .region_name = g_region_name, .region_local_id = UINT32_MAX,
       .return_type = DYN_TYPE_VOID, .param_start = (uint32_t)a->param_count,
@@ -780,6 +853,16 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
       .generic = (uint32_t)a->generic_count++,
       .module_owner = declaration_owner(ns, s),
       .explicit_align = explicit_align};
+  if (g.param_count > 0 && g.param_count <= 64) {
+    DynSpan gpnames[64];
+    uint32_t gpcount = 0;
+    for (uint32_t pi = 0; pi < g.param_count; ++pi) {
+      if (!a->generic_params[g.param_start + pi].is_type)
+        gpnames[gpcount++] = a->generic_params[g.param_start + pi].name;
+    }
+    compact_scan_fn_ties(d, s, gpnames, gpcount, &gfn);
+  }
+  a->functions[a->function_count++] = gfn;
   return ok;
 }
 static bool compact_add_function_signatures(const DynSource *s,
@@ -894,6 +977,12 @@ static bool compact_add_function_signatures(const DynSource *s,
       }
     }
     fn.region_local_id = UINT32_MAX;
+    if (fn.param_count > 0 && fn.param_count <= 64) {
+      DynSpan pnames[64];
+      for (uint32_t pi = 0; pi < fn.param_count; ++pi)
+        pnames[pi] = a->params[fn.param_start + pi].name;
+      compact_scan_fn_ties(d, s, pnames, fn.param_count, &fn);
+    }
     a->functions[a->function_count++] = fn;
   }
   return true;
@@ -1153,7 +1242,7 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
     else if (e.kind == DYN_EXPR_INT128) e.integer = (uint32_t)e.integer + di128;
     else if (e.kind == DYN_EXPR_CAST || e.kind == DYN_EXPR_BITCAST || e.kind == DYN_EXPR_OFFSET ||
              ((e.kind == DYN_EXPR_SIZE || e.kind == DYN_EXPR_ALIGN || e.kind == DYN_EXPR_TYPEOF ||
-               e.kind == DYN_EXPR_LIMIT || e.kind == DYN_EXPR_ALLOC) && e.boolean))
+               e.kind == DYN_EXPR_LIMIT || e.kind == DYN_EXPR_ALLOC || e.kind == DYN_EXPR_TRY_ALLOC) && e.boolean))
       e.integer = body_type(&m, (DynType)e.integer);
     a->expressions[a->expression_count++] = e;
   }

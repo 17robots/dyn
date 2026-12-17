@@ -7,7 +7,7 @@ Most systems languages make you choose between freeing every object individually
 
 A lexical `region { ... }` allocates by bumping a single offset forward and bulk-reclaims every block it owns when control leaves the block (`}`, `return`, `break`, `continue`, `try`, or `fail`). Nothing allocates behind your back: any function that allocates into its caller's region declares `in region` (or `in region out`), so you can see at a glance which calls allocate and how long their results will live.
 
-> Note: A `region` grows automatically by chaining additional blocks when needed. You can cap growth with `region(limit: 64 * 1024)`, set an initial block size with `block:`, or pass a fixed stack buffer `region scratch(buf[..])` for zero OS calls.
+> Note: A `region` grows automatically by chaining additional blocks when needed. You can cap growth with `region(limit: 64 * 1024)`, set an initial block size with `block:`, disable transparent huge pages with `small_pages: true`, or pass a fixed stack buffer `region scratch(buf[..])` for zero OS calls. Use `#try_alloc(T)` / `#try_alloc([]T, n)` when an allocation should fail with `!` instead of panicking on `limit:` or OOM.
 
 # Long-lived and scratch regions
 Most programs need only two regions: data that stays (`keep`) and temporary work discarded after each step (`scratch`). Opening `region scratch(from: &keep)` carves temporary blocks from `keep`, and `in keep { ... }` switches the active allocator back to `keep` to `#clone` the result that must survive:

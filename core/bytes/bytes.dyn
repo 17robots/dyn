@@ -7,10 +7,15 @@ pub fn equal(left: []const u8, right: []const u8) bool {
   if left.len != right.len { return false }
   length := left.len
   if length < 8 {
-    for i in 0..length {
-      if left[i] != right[i] { return false }
+    if length >= 4 {
+      return binary.load_u32_le(left[..4]) == binary.load_u32_le(right[..4]) &&
+        binary.load_u32_le(left[length - 4..]) == binary.load_u32_le(right[length - 4..])
     }
-    return true
+    if length >= 2 {
+      return binary.load_u16_le(left[..2]) == binary.load_u16_le(right[..2]) &&
+        left[length - 1] == right[length - 1]
+    }
+    return length == 0 || left[0] == right[0]
   }
   // Eight bytes at a time; the last word may overlap the one before it.
   at: usize = 0

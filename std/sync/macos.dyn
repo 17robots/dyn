@@ -1,5 +1,6 @@
 #target(kernel: darwin)
 #link("System")
+#no_race_check
 use os "std/os/macos"
 
 // macOS 14.4 public futex APIs; Dyn's macOS deployment floor is 15.0.

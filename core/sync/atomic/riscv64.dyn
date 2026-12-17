@@ -4,6 +4,7 @@
 // (unprivileged spec, table A.6) around loads and stores. A case on the
 // ordering folds once a release build inlines the call.
 
+#no_race_check
 pub fn load_u32(cell: *const AtomicU32, order: Ordering) u32 {
   value: u32 = 0
   case order.kind {
@@ -22,10 +23,12 @@ pub fn load_u32(cell: *const AtomicU32, order: Ordering) u32 {
       }, value, cell)
     }
   }
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return value
 }
 
 pub fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering) {
+  if order.kind >= 2 { #race_sync() }
   case order.kind {
     0 => { #asm("sw {}, 0({})", desired, cell) }
     _ => {
@@ -38,6 +41,7 @@ pub fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering) {
 }
 
 pub fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32 {
+  if order.kind >= 2 { #race_sync() }
   old: u32 = 0
   case order.kind {
     0 => { #asm("amoswap.w {}, {}, ({})", old, desired, cell) }
@@ -45,10 +49,12 @@ pub fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32 {
     2 => { #asm("amoswap.w.rl {}, {}, ({})", old, desired, cell) }
     _ => { #asm("amoswap.w.aqrl {}, {}, ({})", old, desired, cell) }
   }
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return old
 }
 
 pub fn compare_exchange_u32(cell: *AtomicU32, expected: u32, desired: u32, order: Ordering) bool {
+  if order.kind >= 2 { #race_sync() }
   old: u32 = 0
   status: u32 = 0
   // lr.w sign-extends what it loads: compare with expected sign-extended.
@@ -101,10 +107,12 @@ pub fn compare_exchange_u32(cell: *AtomicU32, expected: u32, desired: u32, order
       }, old, cell, old, wanted, status, desired, cell, status)
     }
   }
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return #cast(u32, old) == expected
 }
 
 pub fn fetch_add_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32 {
+  if order.kind >= 2 { #race_sync() }
   old: u32 = 0
   case order.kind {
     0 => { #asm("amoadd.w {}, {}, ({})", old, amount, cell) }
@@ -112,6 +120,7 @@ pub fn fetch_add_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32 {
     2 => { #asm("amoadd.w.rl {}, {}, ({})", old, amount, cell) }
     _ => { #asm("amoadd.w.aqrl {}, {}, ({})", old, amount, cell) }
   }
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return old
 }
 
@@ -133,10 +142,12 @@ pub fn load_u64(cell: *const AtomicU64, order: Ordering) u64 {
       }, value, cell)
     }
   }
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return value
 }
 
 pub fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering) {
+  if order.kind >= 2 { #race_sync() }
   case order.kind {
     0 => { #asm("sd {}, 0({})", desired, cell) }
     _ => {
@@ -149,6 +160,7 @@ pub fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering) {
 }
 
 pub fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64 {
+  if order.kind >= 2 { #race_sync() }
   old: u64 = 0
   case order.kind {
     0 => { #asm("amoswap.d {}, {}, ({})", old, desired, cell) }
@@ -156,10 +168,12 @@ pub fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64 {
     2 => { #asm("amoswap.d.rl {}, {}, ({})", old, desired, cell) }
     _ => { #asm("amoswap.d.aqrl {}, {}, ({})", old, desired, cell) }
   }
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return old
 }
 
 pub fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order: Ordering) bool {
+  if order.kind >= 2 { #race_sync() }
   old: u64 = 0
   status: u64 = 0
   case order.kind {
@@ -209,10 +223,12 @@ pub fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order
       }, old, cell, old, expected, status, desired, cell, status)
     }
   }
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return old == expected
 }
 
 pub fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64 {
+  if order.kind >= 2 { #race_sync() }
   old: u64 = 0
   case order.kind {
     0 => { #asm("amoadd.d {}, {}, ({})", old, amount, cell) }
@@ -220,6 +236,7 @@ pub fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64 {
     2 => { #asm("amoadd.d.rl {}, {}, ({})", old, amount, cell) }
     _ => { #asm("amoadd.d.aqrl {}, {}, ({})", old, amount, cell) }
   }
+  if order.kind == 1 || order.kind >= 3 { #race_sync() }
   return old
 }
 
