@@ -1,25 +1,24 @@
-use mem "heap/mem"
 use io "core/io"
 use parse "core/parse"
 use utf8 "core/unicode/utf8"
 use "core/bytes"
 use strings "heap/strings"
-// TOML 1.0 tree. All parsed strings, keys and scalar lexemes are arena-owned.
+// TOML 1.0 tree. All parsed strings, keys and scalar lexemes are region-owned.
 // Integer/float/date/time text preserves spelling
 // no conversion loses precision.
 pub enum Kind { Missing, String, Integer, Float, Bool, DateTime, Array, Table }
 pub struct Value { kind: Kind, text: []const u8, boolean: bool, key: []const u8, first: *Value, last: *Value, next: *Value, defined: bool, header_defined: bool, sealed: bool, table_array: bool }
 pub const Nil: Value = Value{}
-struct Parser { arena: *mem.Arena, source: []const u8, at: usize, failed: bool, depth: usize }
-fn copy(arena: *mem.Arena, source: []const u8) []u8 {
-  result := mem.push_array<u8>(arena, source.len)
+struct Parser { source: []const u8, at: usize, failed: bool, depth: usize }
+fn copy(source: []const u8) []u8 in region {
+  result := #alloc([]u8, source.len)
   for i in 0..source.len {
     result[i] = source[i]
   }
   return result
 }
-fn node(parser: *Parser, kind: Kind) *Value {
-  value := mem.push<Value>(parser.arena)
+fn node(kind: Kind) *Value in region {
+  value := #alloc(Value)
   value.kind = kind
   return value
 }
@@ -100,7 +99,7 @@ fn hex(c: u8) i32 {
   if d >= 16 { return -1 }
   return d
 }
-fn quoted(parser: *Parser, key: bool) []const u8 {
+fn quoted(parser: *Parser, key: bool) []const u8 in region out {
   quote := peek(parser)
   parser.at += 1
   multiline := !key && parser.source.len - parser.at >= 2 && parser.source[parser.at] == quote && parser.source[parser.at + 1] == quote
@@ -108,120 +107,122 @@ fn quoted(parser: *Parser, key: bool) []const u8 {
     parser.at += 2
     _ = newline(parser)
   }
-  output := strings.make_builder(parser.arena, 0)
-  for parser.at < parser.source.len {
-    c := peek(parser)
-    if c == quote {
-      count: usize = 0
-      for parser.at < parser.source.len && peek(parser) == quote {
-        count += 1
-        parser.at += 1
-      }
-      if !multiline {
-        parser.at -= count - 1
-        return output.storage[..output.length]
-      }
-      if count >= 3 {
-        if count > 5 {
-          parser.failed = true
-          return output.storage[..output.length]
+  region scratch {
+    output := strings.make_builder(0)
+    for parser.at < parser.source.len {
+      c := peek(parser)
+      if c == quote {
+        count: usize = 0
+        for parser.at < parser.source.len && peek(parser) == quote {
+          count += 1
+          parser.at += 1
         }
-        for i in 3..count {
-          strings.push_byte(&output, quote)
+        if !multiline {
+          parser.at -= count - 1
+          in out { return copy(strings.bytes(&output)) }
         }
-        return output.storage[..output.length]
-      }
-      for i in 0..count {
-        strings.push_byte(&output, quote)
-      }
-      continue
-    }
-    if c == 10 || c == 13 {
-      if !multiline || !newline(parser) {
-        parser.failed = true
-        return output.storage[..output.length]
-      }
-      strings.push_byte(&output, 10)
-      continue
-    }
-    if (c < 32 && c != 9) || c == 127 {
-      parser.failed = true
-      return output.storage[..output.length]
-    }
-    parser.at += 1
-    if c == 92 && quote == 34 {
-      if multiline {
-        escape_start := parser.at
-        horizontal(parser)
-        if newline(parser) {
-          for true {
-            horizontal(parser)
-            if !newline(parser) { break }
+        if count >= 3 {
+          if count > 5 {
+            parser.failed = true
+            return ""
           }
-          continue
-        }
-        if parser.at != escape_start {
-          parser.failed = true
-          return output.storage[..output.length]
-        }
-      }
-      c = peek(parser)
-      if parser.at == parser.source.len {
-        parser.failed = true
-        return output.storage[..output.length]
-      }
-      parser.at += 1
-      if c == 98 {
-        c = 8
-      } else if c == 116 {
-        c = 9
-      } else if c == 110 {
-        c = 10
-      } else if c == 102 {
-        c = 12
-      } else if c == 114 {
-        c = 13
-      } else if c == 117 || c == 85 {
-        count: usize = 4
-        if c == 85 {
-          count = 8
-        }
-        scalar: u32 = 0
-        if count > parser.source.len - parser.at {
-          parser.failed = true
-          return output.storage[..output.length]
+          for i in 3..count {
+            strings.push_byte(&output, quote)
+          }
+          in out { return copy(strings.bytes(&output)) }
         }
         for i in 0..count {
-          digit := hex(parser.source[parser.at + i])
-          if digit < 0 {
-            parser.failed = true
-            return output.storage[..output.length]
-          }
-          scalar = (scalar << 4) | #cast(u32, digit)
+          strings.push_byte(&output, quote)
         }
-        parser.at += count
-        encoded: [4]u8
-        width := utf8.encode(encoded[..], scalar)
-        if width == 0 {
-          parser.failed = true
-          return output.storage[..output.length]
-        }
-        strings.push_bytes(&output, encoded[..width])
         continue
-      } else if c != 34 && c != 92 {
-        parser.failed = true
-        return output.storage[..output.length]
       }
+      if c == 10 || c == 13 {
+        if !multiline || !newline(parser) {
+          parser.failed = true
+          return ""
+        }
+        strings.push_byte(&output, 10)
+        continue
+      }
+      if (c < 32 && c != 9) || c == 127 {
+        parser.failed = true
+        return ""
+      }
+      parser.at += 1
+      if c == 92 && quote == 34 {
+        if multiline {
+          escape_start := parser.at
+          horizontal(parser)
+          if newline(parser) {
+            for true {
+              horizontal(parser)
+              if !newline(parser) { break }
+            }
+            continue
+          }
+          if parser.at != escape_start {
+            parser.failed = true
+            return ""
+          }
+        }
+        c = peek(parser)
+        if parser.at == parser.source.len {
+          parser.failed = true
+          return ""
+        }
+        parser.at += 1
+        if c == 98 {
+          c = 8
+        } else if c == 116 {
+          c = 9
+        } else if c == 110 {
+          c = 10
+        } else if c == 102 {
+          c = 12
+        } else if c == 114 {
+          c = 13
+        } else if c == 117 || c == 85 {
+          count: usize = 4
+          if c == 85 {
+            count = 8
+          }
+          scalar: u32 = 0
+          if count > parser.source.len - parser.at {
+            parser.failed = true
+            return ""
+          }
+          for i in 0..count {
+            digit := hex(parser.source[parser.at + i])
+            if digit < 0 {
+              parser.failed = true
+              return ""
+            }
+            scalar = (scalar << 4) | #cast(u32, digit)
+          }
+          parser.at += count
+          encoded: [4]u8
+          width := utf8.encode(encoded[..], scalar)
+          if width == 0 {
+            parser.failed = true
+            return ""
+          }
+          strings.push_bytes(&output, encoded[..width])
+          continue
+        } else if c != 34 && c != 92 {
+          parser.failed = true
+          return ""
+        }
+      }
+      strings.push_byte(&output, c)
     }
-    strings.push_byte(&output, c)
+    parser.failed = true
+    return ""
   }
-  parser.failed = true
-  return output.storage[..output.length]
 }
 fn bare(c: u8) bool {
   return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95
 }
-fn keypart(parser: *Parser) []const u8 {
+fn keypart(parser: *Parser) []const u8 in region {
   horizontal(parser)
   if peek(parser) == 34 || peek(parser) == 39 { return quoted(parser, true) }
   start := parser.at
@@ -231,7 +232,7 @@ fn keypart(parser: *Parser) []const u8 {
   if start == parser.at {
     parser.failed = true
   }
-  return copy(parser.arena, parser.source[start..parser.at])
+  return copy(parser.source[start..parser.at])
 }
 fn digits(source: []const u8, at: *usize, base: i32) bool {
   start := at.*
@@ -367,7 +368,7 @@ fn scalar_kind(source: []const u8) Kind {
   }
   return .Integer
 }
-fn value(parser: *Parser) *Value {
+fn value(parser: *Parser) *Value in region {
   if parser.depth >= 64 {
     parser.failed = true
     return nil
@@ -378,13 +379,13 @@ fn value(parser: *Parser) *Value {
   }
   c := peek(parser)
   if c == 34 || c == 39 {
-    result := node(parser, .String)
+    result := node(.String)
     result.text = quoted(parser, false)
     return result
   }
   if c == 91 {
     parser.at += 1
-    result := node(parser, .Array)
+    result := node(.Array)
     spaces(parser)
     for peek(parser) != 93 && !parser.failed {
       child := value(parser)
@@ -408,7 +409,7 @@ fn value(parser: *Parser) *Value {
   }
   if c == 123 {
     parser.at += 1
-    result := node(parser, .Table)
+    result := node(.Table)
     horizontal(parser)
     for peek(parser) != 125 && !parser.failed {
       assign(parser, result)
@@ -458,12 +459,12 @@ fn value(parser: *Parser) *Value {
     parser.failed = true
     return nil
   }
-  result := node(parser, kind)
-  result.text = copy(parser.arena, token)
+  result := node(kind)
+  result.text = copy(token)
   result.boolean = bytes.equal(token, "true")
   return result
 }
-fn assign(parser: *Parser, table: *Value) {
+fn assign(parser: *Parser, table: *Value) in region {
   parent := table
   for true {
     key := keypart(parser)
@@ -472,7 +473,7 @@ fn assign(parser: *Parser, table: *Value) {
     if peek(parser) == 46 {
       child := find(parent, key)
       if child == nil {
-        child = node(parser, .Table)
+        child = node(.Table)
         child.key = key
         child.defined = true
         link(parent, child)
@@ -498,7 +499,7 @@ fn assign(parser: *Parser, table: *Value) {
     return
   }
 }
-fn header(parser: *Parser, root: *Value) *Value {
+fn header(parser: *Parser, root: *Value) *Value in region {
   parser.at += 1
   table_array := peek(parser) == 91
   if table_array {
@@ -513,7 +514,7 @@ fn header(parser: *Parser, root: *Value) *Value {
     final := peek(parser) != 46
     if final && table_array {
       if child == nil {
-        child = node(parser, .Array)
+        child = node(.Array)
         child.table_array = true
         child.key = key
         link(parent, child)
@@ -522,13 +523,13 @@ fn header(parser: *Parser, root: *Value) *Value {
         parser.failed = true
         return root
       }
-      element := node(parser, .Table)
+      element := node(.Table)
       element.defined = true
       link(child, element)
       parent = element
     } else {
       if child == nil {
-        child = node(parser, .Table)
+        child = node(.Table)
         child.key = key
         link(parent, child)
       }
@@ -571,18 +572,14 @@ fn bounded(value: *const Value, depth: usize) bool {
   }
   return true
 }
-// Inputs must not borrow unused backing of the output arena.
-// Failure restores the caller's arena mark
-// successful trees own all input text.
-// Inputs must be UTF-8. Nesting is limited to 64
-// exhausted arenas panic.
+// Successful trees own all input text in the active region.
+// Inputs must be UTF-8. Nesting is limited to 64.
 // Malformed input fails with Invalid at the offending byte; text that is
 // not UTF-8 with Invalid(0).
-pub fn parse(arena: *mem.Arena, source: []const u8) *const Value!parse.ParseErr {
+pub fn parse(source: []const u8) *const Value!parse.ParseErr in region {
   if !utf8.valid(source) { fail .Invalid(0) }
-  mark := mem.arena_mark(arena)
-  parser := Parser{ arena: arena, source: source }
-  root := node(&parser, .Table)
+  parser := Parser{ source: source }
+  root := node(.Table)
   current := root
   spaces(&parser)
   for parser.at < source.len && !parser.failed {
@@ -597,13 +594,10 @@ pub fn parse(arena: *mem.Arena, source: []const u8) *const Value!parse.ParseErr 
   if !parser.failed && !bounded(root, 0) {
     parser.failed = true
   }
-  if parser.failed {
-    mem.arena_rewind(arena, mark)
-    fail .Invalid(parser.at)
-  }
+  if parser.failed { fail .Invalid(parser.at) }
   return root
 }
-fn emit_string(output: *strings.Builder, text: []const u8) {
+fn emit_string(output: *strings.Builder, text: []const u8) in region {
   strings.push_byte(output, 34)
   hexes := "0123456789abcdef"
   for c in text {
@@ -642,7 +636,7 @@ fn valid_children(current: *const Value) bool {
   }
   return true
 }
-fn emit(output: *strings.Builder, current: *const Value, depth: usize) bool {
+fn emit(output: *strings.Builder, current: *const Value, depth: usize) bool in region {
   if current == nil || depth >= 64 { return false }
   if current.kind == .String {
     if !utf8.valid(current.text) { return false }
@@ -682,28 +676,25 @@ fn emit(output: *strings.Builder, current: *const Value, depth: usize) bool {
   return true
 }
 // Normalized writer uses quoted keys and inline tables, preserving scalar lexemes.
-// Inputs must not borrow unused backing of the output arena.
-// Output borrows arena
-// A tree that is not a valid TOML document fails with InvalidInput and rewinds.
-pub fn encode(arena: *mem.Arena, root: *const Value) []u8!io.IoErr {
+// Output lives in the active region.
+// A tree that is not a valid TOML document fails with InvalidInput without
+// allocating in the caller's region.
+pub fn encode(root: *const Value) []u8!io.IoErr in region out {
   if root == nil || root.kind != .Table || !valid_children(root) { fail .InvalidInput }
-  mark := mem.arena_mark(arena)
-  output := strings.make_builder(arena, 0)
-  child := root.first
-  for child != nil {
-    if !utf8.valid(child.key) {
-      mem.arena_rewind(arena, mark)
-      fail .InvalidInput
+  region scratch {
+    output := strings.make_builder(0)
+    child := root.first
+    for child != nil {
+      if !utf8.valid(child.key) { fail .InvalidInput }
+      emit_string(&output, child.key)
+      strings.push(&output, " = ")
+      if !emit(&output, child, 0) { fail .InvalidInput }
+      strings.push_byte(&output, 10)
+      child = child.next
     }
-    emit_string(&output, child.key)
-    strings.push(&output, " = ")
-    if !emit(&output, child, 0) {
-      mem.arena_rewind(arena, mark)
-      fail .InvalidInput
+    in out {
+      return copy(strings.bytes(&output))
     }
-    strings.push_byte(&output, 10)
-    child = child.next
   }
-  return output.storage[..output.length]
 }
 

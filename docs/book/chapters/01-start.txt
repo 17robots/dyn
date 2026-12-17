@@ -44,10 +44,10 @@ Run it with `dyn run hello`, or run a standalone file directly as a script with 
 # How core, heap, std and vendor fit together
 Every import path starts with one of four prefixes that tell you immediately what a module depends on:
 
-| Layer | Needs OS? | Needs Arena? | Examples |
+| Layer | Needs OS? | Needs Region? | Examples |
 | --- | --- | --- | --- |
 | `core/` | No | No | `core/bytes`, `core/fmt`, `core/parse`, `core/simd`, `core/sync/atomic`, `core/io` |
-| `heap/` | No | Yes (`*mem.Arena`) | `heap/mem`, `heap/strings`, `heap/path`, `heap/container/{array,map,pool}`, `heap/encoding/json` |
+| `heap/` | No | Yes (`in region`) | `heap/strings`, `heap/path`, `heap/container/pool`, `heap/encoding/json` |
 | `std/` | Yes | Sometimes | `std/console`, `std/fs`, `std/process`, `std/thread`, `std/fiber`, `std/net/{http,tls13}`, `std/db/{postgres,redis}` |
 | `vendor/` | Optional C lib | Sometimes | `vendor/sqlite`, `vendor/window`, `vendor/opengl`, `vendor/vulkan`, `vendor/tree_sitter`, `vendor/sdl3` |
 
@@ -59,7 +59,7 @@ Pure-Dyn code using `core/`, `heap/`, and `std/` builds with **zero external C l
 The book progresses through four parts, from first principles to bare metal:
 
 - **Part I — Foundations (Chapters 1–5):** Installation, values and loops, error handling and files, modules and pattern matching, and testing, formatting, and packages.
-- **Part II — Memory & Data (Chapters 6–10):** Arenas, sub-arenas, and pools; strings, `array.make`, `map.make`, and sorting; tagged enums and parsing; generic types; and building real filesystem CLIs.
+- **Part II — Memory & Data (Chapters 6–10):** Regions, sub-regions, and pools; strings, `[..]T`, `map[K]V`, and sorting; tagged enums and parsing; generic types; and building real filesystem CLIs.
 - **Part III — Concurrency & Services (Chapters 11–13):** OS threads, thread pools, and atomics; work-stealing fibers and thread-locals; and evented HTTP web services with TLS 1.3 and databases.
 - **Part IV — Systems & Low-Level (Chapters 14–16):** `packed struct`, `union`, and `align(N)`; portable SIMD vector math; and booting bare-metal operating system kernels in chapter 16.
 

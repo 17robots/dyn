@@ -1,13 +1,10 @@
 use "std/console"
-use "heap/mem"
 
 const Count: usize = 10000000
 
 // Hoare quicksort with a middle pivot; the same algorithm in every language.
 fn quicksort(values: []u64) {
-  if values.len < 2 {
-    return
-  }
+  if values.len < 2 { return }
   pivot := values[(values.len - 1) / 2]
   i: usize = 0
   j := values.len - 1
@@ -18,9 +15,7 @@ fn quicksort(values: []u64) {
     for values[j] > pivot {
       j -= 1
     }
-    if i >= j {
-      break
-    }
+    if i >= j { break }
     swap := values[i]
     values[i] = values[j]
     values[j] = swap
@@ -32,14 +27,14 @@ fn quicksort(values: []u64) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  values := mem.push_array<u64>(arena, Count)
-  state: u64 = 42
-  for *value in values {
-    state = (state * 6364136223846793005 + 1442695040888963407)
-    value.* = state >> 1
+  region {
+    values := #alloc([]u64, Count)
+    state: u64 = 42
+    for *value in values {
+      state = (state * 6364136223846793005 + 1442695040888963407)
+      value.* = state >> 1
+    }
+    quicksort(values)
+    console.println("{} {} {}", values[0], values[Count / 2], values[Count - 1])
   }
-  quicksort(values)
-  console.println("{} {} {}", values[0], values[Count / 2], values[Count - 1])
-  mem.arena_release(arena)
 }

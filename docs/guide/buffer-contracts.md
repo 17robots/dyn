@@ -1,24 +1,25 @@
-# Buffer and arena contracts
+# Buffer and region contracts
 
 Std has one way to produce data whose size depends on the input: the function
-takes `arena: *mem.Arena` first and returns the result in that arena. There are
+declares `in region` and returns the result in the caller's active `region`. There are
 no caller-buffer duplicates and no size-query companions (`_size`, `_count`),
 except for codecs whose exact size follows from the input (below), which add a
 `_to` form that writes into caller storage.
-To produce into fixed storage, wrap it in an arena:
+To produce into fixed storage with zero OS calls, enter a fixed-buffer `region`:
 
 ```dyn
-storage: [64 + mem.ArenaBufferOverhead]u8
-arena := mem.arena_from_buffer(storage[..])
-text := strings.format_u64(arena, 42)
+storage: [256]u8
+region scratch(storage[..]) {
+  text := strings.format_u64(42)
+  _ = text
+}
 ```
 
-Running out of arena panics, like every arena push. Producers that cannot know
-their output size in advance (inflate, case folding) write into a trial block
-and retry with a bigger one, rewinding between attempts, so the arena keeps
-only the final output. JSON encoding counts its output in a first pass and
-pushes exactly that much. A fixed-buffer arena that cannot hold the output
-panics.
+Running out of a region panics, like any allocation failure. Producers that cannot know
+their output size in advance (inflate, case folding) build into a temporary inner region
+and copy or adopt only the final output into the caller's region. JSON encoding counts its
+output in a first pass and allocates exactly that much. A fixed-buffer region that cannot
+hold the output panics.
 
 The hex, Base32 and Base64 codecs, and the CBOR, MessagePack and protobuf
 encoders, also write into caller storage: `encoded_len`/`decoded_len` (or
@@ -26,7 +27,7 @@ encoders, also write into caller storage: `encoded_len`/`decoded_len` (or
 the start of a destination at least that long (`url.percent_decode_to` follows
 the same rule). A shorter or overlapping
 destination panics; malformed input fails with `Invalid` before anything is
-written. Their arena functions push exactly that size.
+written. Their `in region` functions allocate exactly that size.
 
 Caller storage remains at fixed-size, streaming, and raw ABI boundaries:
 
@@ -40,32 +41,30 @@ Caller storage remains at fixed-size, streaming, and raw ABI boundaries:
   stream readers, `deflate.resume`. These fill the caller's buffer and report
   how much they transferred.
 
-Failure of an arena producer pushes nothing: the arena is rewound to where it
-was. Input that is not valid (bad UTF-8, a malformed escape, a corrupt stream)
-fails with `parse.ParseErr` and the byte offset; size never fails.
+Failure of an `in region` producer leaves scratch reclaimed. Input that is not valid
+(bad UTF-8, a malformed escape, a corrupt stream) fails with `parse.ParseErr` and the
+byte offset; size never fails.
 
-| Producer | Result |
+| Producer (`in region`) | Result |
 | --- | --- |
-| `strings.clone`, `join`, `split`, `replace`, `format` | Slice in arena; `split` elements borrow the source |
-| `strings.format_u64`, `format_i64`, `format_f64`, `format_u64_base` | Text in arena |
-| Hex/Base32/Base64 `encode`, `decode` | Bytes in arena; `decode` fails with `Invalid` at the offending byte |
-| JSON `encode`, `encode_pretty`, `write_string` | Text in arena; empty when the value is not encodable |
-| `path.join`, `clean`, `safe_join`, `relative`, `url.percent_encode`, `percent_decode`, `file_uri_from_path`, `path_from_file_uri` | Text in arena |
-| `diff.lines` | Hunks in arena; temporary work in a scratch arena, rewound |
-| `c.string_from_bytes` | NUL-terminated copy in arena; embedded NUL is invalid input |
-| `deflate.decompress`, `gzip.decompress`, `zstd.compress`, `decompress`, `zip.extract` | Bytes in arena |
-| `png`, `qoi` `encode`, `decode` | Bytes or pixels in arena |
-| Unicode `case_fold`, `normalize` | Text in arena; invalid UTF-8 fails with `parse.ParseErr` |
-| HTTP and WebSocket writers, DNS queries, `time.format_iso8601`, `debug.hexdump`, `flags.usage` | Bytes in arena |
-| `process.environment`, `fs.read_link`, `fs.app_directory` | Text in arena |
+| `strings.join`, `split`, `replace`, `format`, `concat` | Slice in active region; `split` elements borrow the source (use `#clone(s)` to copy a string) |
+| `strings.format_u64`, `format_i64`, `format_f64`, `format_u64_base` | Text in active region |
+| Hex/Base32/Base64 `encode`, `decode` | Bytes in active region; `decode` fails with `Invalid` at the offending byte |
+| JSON `encode`, `encode_pretty`, `write_string` | Text in active region; empty when the value is not encodable |
+| `path.join`, `clean`, `safe_join`, `relative`, `url.percent_encode`, `percent_decode`, `file_uri_from_path`, `path_from_file_uri` | Text in active region |
+| `diff.lines` | Hunks in active region; temporary work in an inner scratch region |
+| `c.string_from_bytes` | NUL-terminated copy in active region; embedded NUL is invalid input |
+| `deflate.decompress`, `gzip.decompress`, `zstd.compress`, `decompress`, `zip.extract` | Bytes in active region |
+| `png`, `qoi` `encode`, `decode` | Bytes or pixels in active region |
+| Unicode `case_fold`, `normalize` | Text in active region; invalid UTF-8 fails with `parse.ParseErr` |
+| HTTP and WebSocket writers, DNS queries, `time.format_iso8601`, `debug.hexdump`, `flags.usage` | Bytes in active region |
+| `process.environment`, `fs.read_link`, `fs.app_directory` | Text in active region |
 
-Arena functions in this table panic when the arena is exhausted, with a
-message that says whether a buffer was full, a limit was reached or the OS
-refused memory. Size the arena from the input.
+Region functions in this table panic when the active region is exhausted, with a
+message that says whether a fixed buffer was full, a `limit:` was reached or the OS
+refused memory. Size the region from the input.
 
 What each retained result points into is listed in [memory](memory.md#what-each-result-borrows).
-A numeric mark is not a generation-checked token: do not reuse marks across
-reset or release, or with another arena.
 
 ### Transport-owned HTTP response bodies
 

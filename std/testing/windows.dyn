@@ -2,12 +2,11 @@
 // The process id and temporary root on Windows.
 use platform "std/os/windows"
 use proc "std/process"
-use mem "heap/mem"
 
-fn temporary_root(arena: *mem.Arena) str {
-  root := proc.environment_or(arena, "TEMP", "")
+fn temporary_root() str in region {
+  root := proc.environment_or("TEMP", "")
   if root.len == 0 {
-    root = proc.environment_or(arena, "TMP", "C:\\Windows\\Temp")
+    root = proc.environment_or("TMP", "C:\\Windows\\Temp")
   }
   return root
 }

@@ -23,7 +23,7 @@ def literal(data):
 SOURCE = '''use parse "core/parse"
 use b "heap/encoding/base64"
 use h "heap/encoding/hex"
-use mem "heap/mem"
+use testing "std/testing"
 use "core/slice"
 use bytes "core/bytes"
 // failed: the decode failed with Invalid at offset.
@@ -35,65 +35,45 @@ fn failure(err: parse.ParseErr) Decoded {
     .Unsupported(at) => { #panic("unexpected TooLarge") }
   }
 }
-fn hd(a: *mem.Arena, input: []const u8) Decoded {
-  value := h.decode(a, input) catch err { return failure(err) }
+fn hd(input: []const u8) Decoded in region {
+  value := h.decode(input) catch err { return failure(err) }
   return Decoded{ value: value }
 }
-fn bd(a: *mem.Arena, input: []const u8) Decoded {
-  value := b.decode(a, input) catch err { return failure(err) }
+fn bd(input: []const u8) Decoded in region {
+  value := b.decode(input) catch err { return failure(err) }
   return Decoded{ value: value }
 }
 fn good(raw: []const u8, hx: []const u8, upper: []const u8, b64: []const u8) {
-  backing: [4096 + mem.ArenaBufferOverhead]u8
-  slice.fill(backing[..], 99)
-  a := mem.arena_from_buffer(backing[..])
-  prefix := mem.push_bytes(a, 7)
-  a.poison_on_rewind = true
-  x := hd(a, hx)
-  y := bd(a, b64)
-  z := hd(a, upper)
-  if x.failed || y.failed || z.failed || !bytes.equal(x.value, raw) || !bytes.equal(y.value, raw) || !bytes.equal(z.value, raw) { #panic("decode oracle") }
-  if mem.arena_mark(a) != mem.ArenaHeader + 7 + 3 * raw.len { #panic("exact decode allocation") }
-  if !bytes.equal(h.encode(a, raw), hx) || !bytes.equal(h.encode_upper(a, raw), upper) || !bytes.equal(b.encode(a, raw), b64) { #panic("encode oracle") }
-  for c in prefix { if c != 99 { #panic("success changed prefix") } }
+  backing: [4096]u8
+  region backing[..] {
+    prefix := #alloc([]u8, 7)
+    slice.fill(prefix, 99)
+    mark := testing.alloc_begin()
+    x := hd(hx)
+    y := bd(b64)
+    z := hd(upper)
+    if x.failed || y.failed || z.failed || !bytes.equal(x.value, raw) || !bytes.equal(y.value, raw) || !bytes.equal(z.value, raw) { #panic("decode oracle") }
+    if testing.alloc_used(mark) != 3 * raw.len { #panic("exact decode allocation") }
+    if !bytes.equal(h.encode(raw), hx) || !bytes.equal(h.encode_upper(raw), upper) || !bytes.equal(b.encode(raw), b64) { #panic("encode oracle") }
+    for c in prefix { if c != 99 { #panic("success changed prefix") } }
+  }
 }
 fn bad(input: []const u8, off: usize, hex: bool) {
-  backing: [128 + mem.ArenaBufferOverhead]u8
-  slice.fill(backing[..], 99)
-  a := mem.arena_from_buffer(backing[..])
-  prefix := mem.push_bytes(a, 7)
-  a.poison_on_rewind = true
-  if hex {
-    r := hd(a, input)
-    if r.value.len != 0 || r.offset != off || !r.failed { #panic("hex invalid diagnostics") }
-  } else {
-    r := bd(a, input)
-    if r.value.len != 0 || r.offset != off || !r.failed { #panic("base64 invalid diagnostics") }
+  backing: [128]u8
+  region backing[..] {
+    prefix := #alloc([]u8, 7)
+    slice.fill(prefix, 99)
+    mark := testing.alloc_begin()
+    if hex {
+      r := hd(input)
+      if r.value.len != 0 || r.offset != off || !r.failed { #panic("hex invalid diagnostics") }
+    } else {
+      r := bd(input)
+      if r.value.len != 0 || r.offset != off || !r.failed { #panic("base64 invalid diagnostics") }
+    }
+    if testing.alloc_used(mark) != 0 { #panic("invalid rollback") }
+    for c in prefix { if c != 99 { #panic("invalid changed prefix") } }
   }
-  if mem.arena_mark(a) != mem.ArenaHeader + 7 { #panic("invalid rollback") }
-  for c in a.data[mem.ArenaHeader..] { if c != 99 { #panic("invalid touched dirty arena") } }
-}
-// Invalid input in the arena's free space fails before the overlap check;
-// valid input there panics (checked by its own program below).
-fn overlap(hex: bool, start: usize) {
-  backing: [32 + mem.ArenaBufferOverhead]u8
-  snapshot: [32]u8
-  slice.fill(backing[..], 99)
-  input: []const u8 = "!!!!"
-  a := mem.arena_from_buffer(backing[..])
-  payload := a.data[mem.ArenaHeader..mem.ArenaHeader + 32]
-  _ = slice.copy(payload[start..], input)
-  _ = slice.copy(snapshot[..], payload)
-  _ = mem.push_bytes(a, 4)
-  a.poison_on_rewind = true
-  if hex {
-    r := hd(a, payload[start..start + 4])
-    if r.value.len != 0 || r.offset != 0 || !r.failed { #panic("hex overlap preflight") }
-  } else {
-    r := bd(a, payload[start..start + 4])
-    if r.value.len != 0 || r.offset != 0 || !r.failed { #panic("base64 overlap preflight") }
-  }
-  if mem.arena_mark(a) != mem.ArenaHeader + 4 || !bytes.equal(payload, snapshot[..]) { #panic("overlap changed source or arena") }
 }
 fn main() {
   z := Decoded{}
@@ -145,22 +125,18 @@ def source():
             if index % 4:
                 value = prefix + b'Zm' + bytes([byte]) + b'='
                 program += f'bad({literal(value)}, {len(prefix) + 2}, false)\n'
-    program += '''for hex in [false, true] {
-  overlap(hex, 2)
-  overlap(hex, 4)
-  overlap(hex, 5)
+    program += '''// Malformed input is validated even when no output storage remains.
+empty_backing: [0]u8
+region empty_backing[..] {
+  mark := testing.alloc_begin()
+  x := bd("AAAA!!!!")
+  y := hd("6162!!")
+  if x.offset != 4 || y.offset != 4 || !x.failed || !y.failed ||
+     x.value.len != 0 || y.value.len != 0 || testing.alloc_used(mark) != 0 { #panic("validation before exhaustion") }
+  x = bd("")
+  y = hd("")
+  if x.failed || y.failed || x.value.len != 0 || y.value.len != 0 || testing.alloc_used(mark) != 0 { #panic("empty at capacity") }
 }
-// Malformed input is validated even when no output storage remains.
-empty_backing: [mem.ArenaBufferOverhead]u8
-a := mem.arena_from_buffer(empty_backing[..])
-a = mem.arena_from_buffer(a.data[..mem.ArenaHeader])
-x := bd(a, "AAAA!!!!")
-y := hd(a, "6162!!")
-if x.offset != 4 || y.offset != 4 || !x.failed || !y.failed ||
-   x.value.len != 0 || y.value.len != 0 || mem.arena_mark(a) != mem.ArenaHeader { #panic("validation before exhaustion") }
-x = bd(a, "")
-y = hd(a, "")
-if x.failed || y.failed || x.value.len != 0 || y.value.len != 0 || mem.arena_mark(a) != mem.ArenaHeader { #panic("empty at capacity") }
 }
 '''
     return program, len(cases)
@@ -181,43 +157,36 @@ def main():
             subprocess.run([str(work / 'program')], check=True, capture_output=True, timeout=15)
             print(f'PASS encoding edges {mode}: {count} oracle cases, invalid bytes/positions, tails, rollback, overlap', flush=True)
             for module, encoded in [('base64', 'AAAA'), ('hex', '6162'), ('base32', 'MZXQ====')]:
-                (work / 'main.dyn').write_text(f'''use mem "heap/mem"
-use codec "heap/encoding/{module}"
+                (work / 'main.dyn').write_text(f'''use codec "heap/encoding/{module}"
 fn main() {{
-  backing: [mem.ArenaBufferOverhead]u8
-  arena := mem.arena_from_buffer(backing[..])
-  arena = mem.arena_from_buffer(arena.data[..mem.ArenaHeader])
-  _ = codec.decode(arena, "{encoded}") catch {{ return }}
+  backing: [0]u8
+  region backing[..] {{
+    _ = codec.decode("{encoded}") catch {{ return }}
+  }}
 }}
 ''')
                 build(work, mode)
                 result = subprocess.run([str(work / 'program')], capture_output=True, timeout=10)
                 assert result.returncode != 0, (module, mode, 'exhaustion returned')
-                assert b'arena exhausted' in result.stderr, (module, mode, result.stderr)
+                assert b'fixed buffer capacity exceeded' in result.stderr, (module, mode, result.stderr)
                 print(f'PASS {module} exhaustion panic {mode}', flush=True)
-                # Valid input in the arena's free space is a caller bug: decode panics.
-                (work / 'main.dyn').write_text(f'''use mem "heap/mem"
-use "core/slice"
+                # Overlapping source and destination in decode_to/encode_to panics.
+                (work / 'main.dyn').write_text(f'''use "core/slice"
 use codec "heap/encoding/{module}"
 fn main() {{
-  backing: [32 + mem.ArenaBufferOverhead]u8
-  arena := mem.arena_from_buffer(backing[..])
-  payload := arena.data[mem.ArenaHeader..mem.ArenaHeader + 32]
-  _ = slice.copy(payload[4..], "{encoded}")
-  _ = codec.decode(arena, payload[4..4 + {len(encoded)}]) catch {{ return }}
+  buf: [32]u8
+  _ = slice.copy(buf[..], "{encoded}")
+  _ = codec.decode_to(buf[..], buf[..{len(encoded)}]) catch {{ return }}
 }}
 ''')
                 build(work, mode)
                 result = subprocess.run([str(work / 'program')], capture_output=True, timeout=10)
-                assert result.returncode != 0 and b'overlaps arena output' in result.stderr, (module, mode, result.stderr)
-                (work / 'main.dyn').write_text(f'''use mem "heap/mem"
-use codec "heap/encoding/{module}"
+                assert result.returncode != 0 and b'overlap' in result.stderr, (module, mode, result.stderr)
+                (work / 'main.dyn').write_text(f'''use codec "heap/encoding/{module}"
 fn main() {{
-  backing: [32 + mem.ArenaBufferOverhead]u8
-  arena := mem.arena_from_buffer(backing[..])
-  input := arena.data[mem.ArenaHeader..mem.ArenaHeader+1]
-  input[0] = 'a'
-  _ = codec.encode(arena, input)
+  buf: [32]u8
+  buf[0] = 'a'
+  _ = codec.encode_to(buf[..], buf[..1])
 }}
 ''')
                 build(work, mode)

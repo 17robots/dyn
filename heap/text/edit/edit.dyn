@@ -1,6 +1,5 @@
 // Revision-tagged UTF-8 replacement. Publish one tracker per native window;
 // keep it alive across widget focus changes so tokens are never reused.
-use mem "heap/mem"
 use utf8 "core/unicode/utf8"
 use "core/slice"
 
@@ -80,17 +79,9 @@ pub fn invalidate(tracker: *Tracker) {
   tracker.token = 0
 }
 
-fn overlaps(left, right: []const u8) bool {
-  if left.len == 0 || right.len == 0 { return false }
-  a := #cast(usize, &left[0])
-  b := #cast(usize, &right[0])
-  if a >= b { return a - b < right.len }
-  return b - a < left.len
-}
-
-// All validation precedes writes. Scratch is rewound on success and failure;
-// the replacement may alias storage. Buffer metadata is unchanged on error.
-pub fn apply(scratch: *mem.Arena, buffer: *Buffer, replacement: *const Replacement) !EditErr {
+// All validation precedes writes. The replacement may alias storage.
+// Buffer metadata is unchanged on error.
+pub fn apply(buffer: *Buffer, replacement: *const Replacement) !EditErr {
   if buffer.token == 0 || replacement.token != buffer.token { fail .Stale }
   if buffer.length > buffer.storage.len || replacement.start > replacement.end || replacement.end > buffer.length {
     fail .InvalidInput
@@ -102,28 +93,16 @@ pub fn apply(scratch: *mem.Arena, buffer: *Buffer, replacement: *const Replaceme
   }
   retained := buffer.length - (replacement.end - replacement.start)
   if replacement.text.len > buffer.storage.len - retained { fail .Capacity }
-  // Reject output borrowed from the pending scratch region before allocating:
-  // even a later rewind can scribble it when diagnostic poisoning is enabled.
-  if scratch.offset > scratch.data.len { #panic("text/edit: scratch offset past its block") }
-  pending := scratch.data.len - scratch.offset
-  if pending > replacement.text.len {
-    pending = replacement.text.len
+  region scratch {
+    copied := #alloc([]u8, replacement.text.len)
+    _ = slice.move(copied, replacement.text)
+    suffix := buffer.length - replacement.end
+    destination := replacement.start + copied.len
+    _ = slice.move(buffer.storage[destination..destination + suffix], buffer.storage[replacement.end..buffer.length])
+    _ = slice.copy(buffer.storage[replacement.start..destination], copied)
+    buffer.length = retained + copied.len
+    buffer.cursor = destination
+    buffer.anchor = destination
+    buffer.token = 0
   }
-  if overlaps(scratch.data[scratch.offset..scratch.offset + pending], buffer.storage) {
-    fail .InvalidInput
-  }
-  mark := mem.arena_mark(scratch)
-  defer {
-    mem.arena_rewind(scratch, mark)
-  }
-  copied := mem.push_bytes(scratch, replacement.text.len)
-  _ = slice.move(copied, replacement.text)
-  suffix := buffer.length - replacement.end
-  destination := replacement.start + copied.len
-  _ = slice.move(buffer.storage[destination..destination + suffix], buffer.storage[replacement.end..buffer.length])
-  _ = slice.copy(buffer.storage[replacement.start..destination], copied)
-  buffer.length = retained + copied.len
-  buffer.cursor = destination
-  buffer.anchor = destination
-  buffer.token = 0
 }

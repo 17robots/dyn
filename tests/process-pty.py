@@ -23,7 +23,6 @@ CHILD = r'''use io "core/io"
 use "std/console"
 use bytes "core/bytes"
 use fs "std/fs"
-use mem "heap/mem"
 use process "std/process"
 use terminal "std/terminal"
 fn line(buffer: []u8) []u8 {
@@ -43,26 +42,27 @@ fn show_size() {
   console.println("size:{}x{}", size.rows, size.columns)
 }
 fn main() i32 {
-  arena := mem.arena_alloc(0)
-  arguments := process.arguments(arena) catch { #panic("arguments") }
-  value := process.environment_or(arena, "PTY_VALUE", "unset")
-  marker := fs.read_all(arena, "marker", 64) catch { #panic("marker") }
-  buffer: [256]u8
-  if arguments.len > 1 && arguments[1] == "hang" {
-    console.println("hanging")
-    for {
-      _ = line(buffer[..])
+  region {
+    arguments := process.arguments() catch { #panic("arguments") }
+    value := process.environment_or("PTY_VALUE", "unset")
+    marker := fs.read_all("marker", 64) catch { #panic("marker") }
+    buffer: [256]u8
+    if arguments.len > 1 && arguments[1] == "hang" {
+      console.println("hanging")
+      for {
+        _ = line(buffer[..])
+      }
     }
-  }
-  console.println("ready:{}:{}:{}", arguments[1], value, marker)
-  show_size()
-  for {
-    got := line(buffer[..])
-    if !bytes.equal(got, "size") {
-      console.println("got:{}", got)
-      return 7
-    }
+    console.println("ready:{}:{}:{}", arguments[1], value, marker)
     show_size()
+    for {
+      got := line(buffer[..])
+      if !bytes.equal(got, "size") {
+        console.println("got:{}", got)
+        return 7
+      }
+      show_size()
+    }
   }
 }
 '''
@@ -71,7 +71,6 @@ PROGRAM = r'''use pty "std/process/pty"
 use process "std/process"
 use time "std/time"
 use event "std/event"
-use mem "heap/mem"
 use "core/slice"
 use io "core/io"
 use "std/console"
@@ -155,13 +154,15 @@ fn arrives(terminal: *pty.Terminal, output: *Output, needle: []const u8, rounds:
 }
 
 // Reads into output until it holds needle, waiting on a std/event queue.
-fn expect_evented(scratch: *mem.Arena, queue: *event.Queue, terminal: *pty.Terminal, output: *Output, needle: []const u8) {
+fn expect_evented(queue: *event.Queue, terminal: *pty.Terminal, output: *Output, needle: []const u8) {
   for round in 0..400 {
     if bytes.contains(output.storage[..output.used], needle) { return }
-    mark := mem.arena_mark(scratch)
-    events := event.wait(scratch, queue, 50) catch { #panic("event wait") }
-    mem.arena_rewind(scratch, mark)
-    if events.len == 0 { continue }
+    ready_count: usize = 0
+    region scratch {
+      events := event.wait(queue, 50) catch { #panic("event wait") }
+      ready_count = events.len
+    }
+    if ready_count == 0 { continue }
     count := take(terminal, output) catch err {
       case err {
         .WouldBlock => { continue }
@@ -210,29 +211,27 @@ fn explain(what: []const u8, err: io.IoErr) {
 }
 
 // /bin/sh on a terminal, as Linux and macOS run it, read through std/event.
-fn shell(arena: *mem.Arena, directory: str) {
+fn shell(directory: str) in region {
   script: str = "exec 3</dev/tty && printf ctty:; printf ready:%s:%s: \"$PTY_VALUE\" \"$(cat marker)\"; stty size; read a; stty size; read x; echo got:$x; exit 7"
   arguments: [3]str = ["sh", "-c", script]
   environment: [2]str = ["PATH=/usr/bin:/bin", "PTY_VALUE=shell"]
   options := pty.Options{ environment: environment[..], directory: directory, size: pty.Size{ columns: 80, rows: 24 } }
-  terminal := pty.spawn(arena, "/bin/sh", arguments[..], options) catch err {
+  terminal := pty.spawn("/bin/sh", arguments[..], options) catch err {
     explain("spawn shell", err)
     #panic("spawn shell")
   }
   defer pty.close(terminal)
-  queue := event.open(arena, 4) catch { #panic("event open") }
+  queue := event.open(4) catch { #panic("event open") }
   defer event.close(&queue)
   event.add(&queue, terminal.terminal, event.Readable, 1) catch { #panic("event add") }
-  scratch := mem.arena_alloc(0)
-  defer mem.arena_release(scratch)
   output: Output
-  expect_evented(scratch, &queue, terminal, &output, "ctty:ready:shell:parent-marker:")
-  expect_evented(scratch, &queue, terminal, &output, "24 80")
+  expect_evented(&queue, terminal, &output, "ctty:ready:shell:parent-marker:")
+  expect_evented(&queue, terminal, &output, "24 80")
   pty.resize(terminal, pty.Size{ columns: 100, rows: 40, width: 800, height: 600 }) catch { #panic("resize") }
   type_line(terminal, "\n")
-  expect_evented(scratch, &queue, terminal, &output, "40 100")
+  expect_evented(&queue, terminal, &output, "40 100")
   type_line(terminal, "hello\n")
-  expect_evented(scratch, &queue, terminal, &output, "got:hello")
+  expect_evented(&queue, terminal, &output, "got:hello")
   event.remove(&queue, terminal.terminal) catch { #panic("event remove") }
   drain(terminal, &output)
   exit := pty.wait(terminal, false) catch { #panic("wait shell") }
@@ -255,11 +254,11 @@ fn shell(arena: *mem.Arena, directory: str) {
 }
 
 // The Dyn child, on every platform.
-fn child(arena: *mem.Arena, executable: str, directory: str) {
+fn child(executable: str, directory: str) in region {
   arguments: [2]str = [executable, "first-argument"]
   environment: [2]str = ["PTY_VALUE=dyn", "SystemRoot=C:\\Windows"]
   options := pty.Options{ environment: environment[..], directory: directory, size: pty.Size{ columns: 90, rows: 30 } }
-  terminal := pty.spawn(arena, executable, arguments[..], options) catch { #panic("spawn child") }
+  terminal := pty.spawn(executable, arguments[..], options) catch { #panic("spawn child") }
   defer pty.close(terminal)
   output: Output
   expect(terminal, &output, "ready:first-argument:dyn:child-marker")
@@ -301,10 +300,10 @@ fn child(arena: *mem.Arena, executable: str, directory: str) {
 }
 
 // close on a running child kills and reaps it.
-fn abandon(arena: *mem.Arena, executable: str, directory: str) {
+fn abandon(executable: str, directory: str) in region {
   arguments: [2]str = [executable, "hang"]
   options := pty.Options{ directory: directory }
-  terminal := pty.spawn(arena, executable, arguments[..], options) catch { #panic("spawn hang") }
+  terminal := pty.spawn(executable, arguments[..], options) catch { #panic("spawn hang") }
   output: Output
   expect(terminal, &output, "hanging")
   running := pty.wait(terminal, true) catch { #panic("wait hang") }
@@ -323,17 +322,17 @@ fn abandon(arena: *mem.Arena, executable: str, directory: str) {
   #panic("read after close")
 }
 
-fn rejects(arena: *mem.Arena, executable: str) {
+fn rejects(executable: str) in region {
   arguments: [1]str = [executable]
   none: [0]str
-  _ = pty.spawn(arena, executable, none[..], pty.Options{}) catch err {
+  _ = pty.spawn(executable, none[..], pty.Options{}) catch err {
     if !invalid(err) { #panic("empty argv") }
     bad: [1]str = ["NOEQUALS"]
-    _ = pty.spawn(arena, executable, arguments[..], pty.Options{ environment: bad[..] }) catch environment_err {
+    _ = pty.spawn(executable, arguments[..], pty.Options{ environment: bad[..] }) catch environment_err {
       if !invalid(environment_err) { #panic("environment entry") }
       missing: [1]str = ["missing"]
-      _ = pty.spawn(arena, "/nonexistent/program", missing[..], pty.Options{}) catch {
-        _ = pty.spawn(arena, executable, arguments[..], pty.Options{ directory: "/nonexistent/directory" }) catch { return }
+      _ = pty.spawn("/nonexistent/program", missing[..], pty.Options{}) catch {
+        _ = pty.spawn(executable, arguments[..], pty.Options{ directory: "/nonexistent/directory" }) catch { return }
         #panic("missing directory accepted")
       }
       #panic("missing program accepted")
@@ -344,33 +343,33 @@ fn rejects(arena: *mem.Arena, executable: str) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  before := open_descriptors(arena)
-  if SHELL {
-    shell(arena, PARENT)
+  region {
+    before := open_descriptors()
+    if SHELL {
+      shell(PARENT)
+    }
+    child(CHILD_PATH, CHILD_DIRECTORY)
+    abandon(CHILD_PATH, CHILD_DIRECTORY)
+    rejects(CHILD_PATH)
+    after := open_descriptors()
+    if before != after {
+      console.println("descriptors before {} after {}", before, after)
+      #panic("descriptor leak")
+    }
+    if !no_children() { #panic("unreaped child") }
+    console.println("PASS")
   }
-  child(arena, CHILD_PATH, CHILD_DIRECTORY)
-  abandon(arena, CHILD_PATH, CHILD_DIRECTORY)
-  rejects(arena, CHILD_PATH)
-  after := open_descriptors(arena)
-  if before != after {
-    console.println("descriptors before {} after {}", before, after)
-    #panic("descriptor leak")
-  }
-  if !no_children() { #panic("unreaped child") }
-  console.println("PASS")
 }
 '''
 
 # How many descriptors are open, and whether any child is left unreaped.
 UNIX = r'''#target(family: unix)
-use mem "heap/mem"
 use fs "std/fs"
-fn open_descriptors(arena: *mem.Arena) usize {
-  mark := mem.arena_mark(arena)
-  defer mem.arena_rewind(arena, mark)
-  entries := fs.list(arena, DESCRIPTOR_DIRECTORY) catch { #panic("list descriptors") }
-  return entries.len
+fn open_descriptors() usize {
+  region {
+    entries := fs.list(DESCRIPTOR_DIRECTORY) catch { #panic("list descriptors") }
+    return entries.len
+  }
 }
 '''
 LINUX = r'''#target(kernel: linux)
@@ -391,9 +390,8 @@ fn no_children() bool {
 }
 '''
 WINDOWS = r'''#target(kernel: windows)
-use mem "heap/mem"
 // Windows has no zombies; handle counts are not checked here.
-fn open_descriptors(_arena: *mem.Arena) usize {
+fn open_descriptors() usize {
   return 0
 }
 fn no_children() bool {

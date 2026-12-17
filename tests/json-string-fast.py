@@ -39,39 +39,35 @@ invalid += [b'"' + b'a' * 16 + tail for tail in (b'\\q"', b'\xc0\xaf"', b'\x00"'
 checks = []
 # Depth rejection and rollback do not depend on the optimized string route.
 deep = b'[' * 257 + b'"plain"' + b']' * 257
-checks.append(f'''  if true {{
+checks.append(f'''  region {{
     data: [{len(deep)}]u8{initializer(deep)}
-    result := parse(arena, data[..])
-    require(result.code != 0 && result.code == 1 && mem.arena_mark(arena) == mem.ArenaHeader, "depth rollback")
+    result := parse(data[..])
+    require(result.code != 0 && result.code == 1, "depth rollback")
   }}''')
 for n, (raw, expected) in enumerate(valid):
     # Both object keys and values must survive mutation of all source bytes.
     doc = b'{' + raw + b':' + raw + b'}'
-    checks.append(f'''  if true {{
+    checks.append(f'''  region {{
     data: [{len(doc)}]u8{initializer(doc)}
     expected: [{len(expected)}]u8{initializer(expected)}
-    result := parse(arena, data[..])
+    result := parse(data[..])
     require(result.code == 0, "valid {n}")
     member := result.root.first
     for i in 0..data.len {{ data[i] = 255 }}
     require(member.key == #cast(str, expected[..]) && member.text == #cast(str, expected[..]), "owned key/value {n}")
-    mem.arena_reset(arena)
   }}''')
 for n, raw in enumerate(invalid):
-    checks.append(f'''  if true {{
+    checks.append(f'''  region {{
     data: [{len(raw)}]u8{initializer(raw)}
-    mark := mem.arena_mark(arena)
-    result := parse(arena, data[..])
+    result := parse(data[..])
     require(result.code != 0 && result.offset == 1 && result.code == 1 && json.is_missing(result.root), "invalid {n}")
-    require(mem.arena_mark(arena) == mark, "rollback {n}")
   }}''')
 source = '''use json "heap/encoding/json"
-use mem "heap/mem"
 fn require(ok: bool, message: str) { if !ok { #panic(message) } }
 // code: 0 parsed, 1 Invalid, 2 TooLarge; a failed parse leaves the missing root.
 struct Parsed { root: *const json.Value, offset: usize, code: u8 }
-fn parse(arena: *mem.Arena, source: []const u8) Parsed {
-  root := json.parse_bytes(arena, source) catch err {
+fn parse(source: []const u8) Parsed in region {
+  root := json.parse_bytes(source) catch err {
     case err {
       .Invalid(at) => { return Parsed{ root: &json.Nil, offset: at, code: 1 } }
       .TooLarge(at) => { return Parsed{ root: &json.Nil, offset: at, code: 2 } }
@@ -81,11 +77,11 @@ fn parse(arena: *mem.Arena, source: []const u8) Parsed {
   return Parsed{ root: root }
 }
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
 ''' + '\n'.join(checks) + '''
-  trailing := parse(arena, "\\\"abc\\\" x")
-  require(trailing.code != 0 && trailing.offset == 6 && mem.arena_mark(arena) == mem.ArenaHeader, "trailing rollback")
+  region {
+    trailing := parse("\\\"abc\\\" x")
+    require(trailing.code != 0 && trailing.offset == 6, "trailing rollback")
+  }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-json-string-') as directory:
@@ -95,12 +91,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-json-string-') as directory:
     (project / 'main.dyn').write_text(source)
     capacity = work / 'capacity'
     capacity.mkdir()
-    (capacity / 'main.dyn').write_text('use json "heap/encoding/json"\nuse mem "heap/mem"\nfn main() {\n  backing: [2+mem.ArenaBufferOverhead]u8\n  pad := (16-(#cast(usize,&backing[0])&15))&15\n  arena := mem.arena_from_buffer(backing[pad..pad+mem.ArenaHeader+2])\n  _ = json.parse(arena, "\\"plain\\"") catch { return }\n}\n')
+    (capacity / 'main.dyn').write_text('use json "heap/encoding/json"\nfn main() {\n  backing: [16]u8\n  region backing[..] {\n    _ = json.parse("\\"plain\\"") catch { return }\n  }\n}\n')
     for mode in ('--debug', '--release'):
         output = work / 'out'
         subprocess.run([str(DYN), 'build', str(project), '--no-cache', '--quiet', '--output', str(output), mode], cwd=ROOT, check=True, timeout=120)
         subprocess.run([str(output)], check=True, timeout=30)
         subprocess.run([str(DYN), 'build', str(capacity), '--no-cache', '--quiet', '--output', str(output), mode], cwd=ROOT, check=True, timeout=120)
         result = subprocess.run([str(output)], capture_output=True, timeout=30)
-        assert result.returncode == 101 and b'arena exhausted' in result.stderr, (mode, 'fixed arena must panic')
+        assert result.returncode == 101 and b'fixed buffer capacity exceeded' in result.stderr, (mode, 'fixed region must panic', result.stderr)
 print(f'PASS JSON owned keys/strings, UTF-8, escapes, surrogates, controls, error offsets and rollback: {len(valid)} valid/{len(invalid)} invalid (debug/release)')

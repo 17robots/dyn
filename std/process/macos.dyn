@@ -55,16 +55,16 @@ fn executable_native(path: []const u8) bool {
 extern fn argument_count "dyn_arguments_count"() *i32
 extern fn argument_length "dyn_arguments_length"(value: *const u8) usize
 extern fn argument_vector "dyn_arguments_vector"() ***const u8
-fn arguments_native(arena: *mem.Arena) []str!io.IoErr {
+fn arguments_native() []str!io.IoErr in region {
   count := argument_count().*
   if count < 0 { fail .InvalidInput }
-  result := argument_slots(arena, #cast(usize, count))
+  result := argument_slots(#cast(usize, count))
   vector := c.array(argument_vector().*, #cast(usize, count))
   at: usize = 0
   for at < #cast(usize, count) {
     source := vector[at]
     size := argument_length(source)
-    destination := mem.push_bytes(arena, size)
+    destination := #alloc([]u8, size)
     _ = slice.copy(destination, c.array(source, size))
     result[at] = #cast(str, destination)
     at += 1

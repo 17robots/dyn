@@ -1,5 +1,0 @@
-// Binary byte units. Multiplication uses Dyn's checked integer arithmetic.
-// These are units, not default application budgets.
-pub const KiB: usize = 1024
-pub const MiB: usize = 1024 * KiB
-pub const GiB: usize = 1024 * MiB

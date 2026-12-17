@@ -11,27 +11,24 @@ ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 CLI='''use codec "heap/image/FORMAT"
 use "std/console"
-use mem "heap/mem"
 use fs "std/fs"
 use process "std/process"
 use "core/parse"
 use "heap/strings"
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer { mem.arena_release(arena) }
-  args := process.arguments(arena) catch { #panic("cannot read arguments") }
-  if args.len != 4 { #panic("image arguments") }
-  ENCODER
-  source := fs.read_all(arena, args[2], 64000000) catch { #panic("image source") }
-  before := mem.arena_mark(arena)
-  decoded := codec.decode(arena, source) catch {
-    if mem.arena_mark(arena) != before { #panic("image rollback") }
-    console.println("ERR")
-    return
+  region {
+    args := process.arguments() catch { #panic("cannot read arguments") }
+    if args.len != 4 { #panic("image arguments") }
+    ENCODER
+    source := fs.read_all(args[2], 64000000) catch { #panic("image source") }
+    decoded := codec.decode(source) catch {
+      console.println("ERR")
+      return
+    }
+    result := decodedIMAGE
+    if !fs_write_file(args[3], result.pixels) { #panic("image output") }
+    console.println("{} {}", result.info.width, result.info.height)
   }
-  result := decodedIMAGE
-  if !fs_write_file(args[3], result.pixels) { #panic("image output") }
-  console.println("{} {}", result.info.width, result.info.height)
 }
 
 // Writes data to path; whether it worked.
@@ -41,13 +38,13 @@ fn fs_write_file(path: str, data: []const u8) bool {
 }
 '''
 ENCODER='''if strings.starts_with(args[1], "encode") {
-  channels := parse.value<u8>(args[1][6..]) catch 0
-  pixels: [16]u8
-  for i in 0..4 { for j in 0..#cast(usize, channels) { pixels[i * #cast(usize, channels) + j] = #cast(u8, (i * 51 + j * 37)) } }
-  encoded := codec.encode(arena, pixels[..4 * #cast(usize, channels)], 2, 2, channels) catch { #panic("unexpected failure") }
-  if !fs_write_file(args[2], encoded) { #panic("image encode") }
-  return
-}'''
+    channels := parse.value<u8>(args[1][6..]) catch 0
+    pixels: [16]u8
+    for i in 0..4 { for j in 0..#cast(usize, channels) { pixels[i * #cast(usize, channels) + j] = #cast(u8, (i * 51 + j * 37)) } }
+    encoded := codec.encode(pixels[..4 * #cast(usize, channels)], 2, 2, channels) catch { #panic("unexpected failure") }
+    if !fs_write_file(args[2], encoded) { #panic("image encode") }
+    return
+  }'''
 u16=lambda x:struct.pack('<H',x)
 u32=lambda x:struct.pack('<I',x)
 def bmp(width,height,bits,raster,palette=b'',compression=0,masks=b'',dib=40):
@@ -195,7 +192,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-image-extra-') as directory:
     if shutil.which('cjpeg'):fixture_data['jpeg']=data
     for kind,fixture in fixture_data.items():
         project=work/(kind+'-portable');project.mkdir()
-        source='use codec "heap/image/'+kind+'"\nuse mem "heap/mem"\nfn main() { arena := mem.arena_alloc(0); defer { mem.arena_release(arena) }; source: ['+str(len(fixture))+']u8 = ['+','.join(map(str,fixture))+']; decoded := codec.decode(arena,source[..]) catch { #panic("portable image") }; result := decoded'+('.image' if kind=='gif' else '')+'; if result.info.width == 0 { #panic("portable image") } }'
+        source='use codec "heap/image/'+kind+'"\nfn main() { region { source: ['+str(len(fixture))+']u8 = ['+','.join(map(str,fixture))+']; decoded := codec.decode(source[..]) catch { #panic("portable image") }; result := decoded'+('.image' if kind=='gif' else '')+'; if result.info.width == 0 { #panic("portable image") } } }'
         (project/'main.dyn').write_text(source.replace('; ', '\n'))
         for target in ('aarch64-linux','riscv64-linux','x86_64-macos','aarch64-macos','x86_64-windows','aarch64-windows','wasm32-wasi'):
             subprocess.run([DYN,'build',str(project),'--release','--target',target,'--quiet','--output',str(work/(kind+'-'+target))],check=True,timeout=300)

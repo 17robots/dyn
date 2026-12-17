@@ -107,7 +107,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     # reference is rewritten and the use added, in one fix.
     source = ('use "std/console"\nuse "heap/strings"\n\nfn main() {\n'
               '  if strings.equal("a", "b") || strings.ascii_is_digit(\'5\') {\n    console.print("x")\n  }\n'
-              '  _ = strings.List{}\n}\n')
+              '  _ = strings.Builder{}\n}\n')
     member = project(temporary, 'member', source)
     report = [json.loads(line) for line in run('check', str(member), '--diagnostics', 'json').stderr.splitlines()]
     assert [r['message'] for r in report] == ["'strings.equal' moved to core/bytes: write bytes.equal",
@@ -139,8 +139,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     source = 'use "heap/mem"\n\nfn main() {\n  items: []i32\n  mem.append(&items, 1)\n}\n'
     hinted = project(temporary, 'hinted', source)
     fixed = run('fix', str(hinted))
-    assert ("'mem.append' moved to heap/container/array as array.push: items := array.make_in<T>(arena), then "
-            "array.push(&items, value)\n") in fixed.stderr, fixed.stderr
+    assert ("'mem.append' moved to heap/container/array as array.push: use built-in [..]T with "
+            "#push(&items, value)\n") in fixed.stderr, fixed.stderr
     assert ' fix:' not in fixed.stderr and (hinted / 'main.dyn').read_text() == source
 
     # The members of a removed module move one by one; dyn fix applies the
@@ -163,27 +163,30 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
 
     # Preview 48 core rows, end to end. std/os still holds std/os/linux, so
     # the removed row applies to a directory without sources of its own.
-    source = ('use col "std/collections"\nuse "std/cache"\nuse "heap/mem"\nuse "std/testing"\n\nfn main() {\n'
-              '  arena := mem.arena_alloc(0)\n  items: col.Array<i32>\n  items.arena = arena\n  col.push(&items, 4)\n'
-              '  testing.expect_equal_u64(1, 1, "one")\n  testing.expect(mem.equal(items.items, items.items), "same")\n'
+    source = ('use "std/cache"\nuse "std/testing"\n\nfn main() {\n'
+              '  testing.expect_equal_u64(1, 1, "one")\n'
               '  shared: cache.Shared\n  cache.changed(&shared)\n}\n')
     core = project(temporary, 'core', source)
     checked = run('check', str(core), env=dict(os.environ, DYN_SDK=str(ROOT)))
     assert "module 'std/cache' moved to 'std/sync/cache'" in checked.stderr, checked.stderr
-    assert "'col.Array' moved to heap/container/array: write array.Array" in checked.stderr, checked.stderr
-    assert "'mem.equal' moved to core/slice: write slice.equal" in checked.stderr, checked.stderr
     assert ("'testing.expect_equal_u64' was removed: use testing.expect_equal(left, right, message)"
             in checked.stderr), checked.stderr
     fixed = run('fix', str(core), env=dict(os.environ, DYN_SDK=str(ROOT)))
     assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
-    assert (core / 'main.dyn').read_text() == ('use "std/sync/cache"\nuse "heap/mem"\nuse "std/testing"\n'
-                                               'use "heap/container/array"\nuse "core/slice"\n\nfn main() {\n'
-                                               '  arena := mem.arena_alloc(0)\n  items: array.Array<i32>\n'
-                                               '  items.arena = arena\n  array.push(&items, 4)\n'
+    assert (core / 'main.dyn').read_text() == ('use "std/sync/cache"\nuse "std/testing"\n\nfn main() {\n'
                                                '  testing.expect_equal(1, 1, "one")\n'
-                                               '  testing.expect(slice.equal(items.items, items.items), "same")\n'
                                                '  shared: cache.Shared\n  cache.changed(&shared)\n}\n'), \
         (core / 'main.dyn').read_text()
+    # Removed heap/mem and heap/container/* report built-in region/container hints.
+    for mod, expected_hint in (
+        ('heap/mem', "use built-in regions ('region { ... }', 'in region', '#alloc', '#clone')"),
+        ('heap/container/array', "use built-in dynamic arrays '[..]T'"),
+        ('heap/container/map', "use built-in hash maps 'map[K]V'"),
+        ('heap/container/set', "use built-in 'map[K]struct{}'"),
+    ):
+        rm = project(temporary, 'rm_' + mod.replace('/', '_'), f'use "{mod}"\n\nfn main() {{}}\n')
+        chk_rm = run('check', str(rm), env=dict(os.environ, DYN_SDK=str(ROOT)))
+        assert f"error: module '{mod}' was removed: {expected_hint}" in chk_rm.stderr, (mod, chk_rm.stderr)
     gone = project(temporary, 'gone', 'use "std/os"\n\nfn main() {}\n')
     checked = run('check', str(gone), env=dict(os.environ, DYN_SDK=str(ROOT)))
     assert "error: module 'std/os' was removed: its constants were Linux-only" in checked.stderr, checked.stderr
@@ -216,28 +219,28 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     assert "'bytes.cursor' was removed: slice the bytes with an offset" in checked.stderr, checked.stderr
 
     # A `use` binds its name in every file of the module, and no local or
-    # parameter anywhere in it may take a module's name: a local `slice` in
-    # another file keeps mem.copy a hint, where a fix adding `use
-    # "core/slice"` would break the module.
+    # parameter anywhere in it may take a module's name: a local `bytes` in
+    # another file keeps strings.equal a hint, where a fix adding `use
+    # "core/bytes"` would break the module.
     real = dict(ENV, DYN_TEST_MOVES='')
-    source = 'use "heap/mem"\n\nfn main() {\n  a: [4]u8\n  b: [4]u8\n  _ = mem.copy(a[..], b[..])\n  _ = pick(a[..])\n}\n'
-    for other in ('fn pick(items: []u8) u8 {\n  slice := items[0..1]\n  return slice[0]\n}\n',
-                  'fn pick(slice: []u8) u8 {\n  return slice[0]\n}\n'):
+    source = 'use "heap/strings"\n\nfn main() {\n  _ = strings.equal("a", "b")\n  _ = pick("a")\n}\n'
+    for other in ('fn pick(items: []const u8) u8 {\n  bytes := items[0..1]\n  return bytes[0]\n}\n',
+                  'fn pick(bytes: []const u8) u8 {\n  return bytes[0]\n}\n'):
         shared = Path(temporary) / 'shared'
         shutil.rmtree(shared, ignore_errors=True)
         project(temporary, 'shared', source)
         (shared / 'pick.dyn').write_text(other)
         fixed = run('fix', str(shared), env=real)
-        assert ("'mem.copy' moved to core/slice: write slice.copy, importing core/slice under a name that is free "
+        assert ("'strings.equal' moved to core/bytes: write bytes.equal, importing core/bytes under a name that is free "
                 "here") in fixed.stderr, fixed.stderr
         assert '0 fixes applied' in fixed.stdout, (fixed.stdout, fixed.stderr)
         assert (shared / 'main.dyn').read_text() == source and (shared / 'pick.dyn').read_text() == other
     # Without the other file's local the same module is fixed.
-    (shared / 'pick.dyn').write_text('fn pick(items: []u8) u8 {\n  return items[0]\n}\n')
+    (shared / 'pick.dyn').write_text('fn pick(items: []const u8) u8 {\n  return items[0]\n}\n')
     fixed = run('fix', str(shared), env=real)
     assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
-    assert (shared / 'main.dyn').read_text() == source.replace('use "heap/mem"\n', 'use "heap/mem"\nuse "core/slice"\n') \
-        .replace('mem.copy', 'slice.copy')
+    assert (shared / 'main.dyn').read_text() == source.replace('use "heap/strings"\n', 'use "heap/strings"\nuse "core/bytes"\n') \
+        .replace('strings.equal', 'bytes.equal')
 
     # heap/io split into std/console (printing, stdin/stdout/stderr) and
     # core/io (streams, IoErr). Its console members are rewritten first; the

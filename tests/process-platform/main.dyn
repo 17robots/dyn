@@ -1,25 +1,23 @@
 use io "core/io"
 use process "std/process"
 use time "std/time"
-use mem "heap/mem"
 fn main() {
-  arena := mem.arena_alloc(0)
-  // Unset in the parent.
-  child_mode := process.environment_or(arena, "DYN_PROCESS_CHILD", "")
-  if child_mode.len != 0 {
-    if child_mode.len != 3 || child_mode[0] != 'y' { #panic("child environment") }
-    return
+  region {
+    // Unset in the parent.
+    child_mode := process.environment_or("DYN_PROCESS_CHILD", "")
+    if child_mode.len != 0 {
+      if child_mode.len != 3 || child_mode[0] != 'y' { #panic("child environment") }
+      return
+    }
+    argv: [4]str = [executable(), "argument with spaces", "quote\"and\\slashes\\", ""]
+    environment: [1]str = ["DYN_PROCESS_CHILD=yes"]
+    options := process.Options{}
+    options.environment = environment[..]
+    output: [8]u8
+    errors: [8]u8
+    result := process.capture(executable(), argv[..], options, process.CaptureOptions{timeout: 5000 * time.Millisecond}) catch { #panic("native process capture failed") }
+    if result.exit.code != 0 || result.output.len != 0 || result.errors.len != 0 { #panic("native process capture") }
+    _ = process.spawn("no-such-dyn-process-executable", argv[..], options) catch { return }
+    #panic("missing executable")
   }
-  allocation := mem.arena_alloc(1024*1024)
-  defer mem.arena_release(allocation)
-  argv: [4]str = [executable(), "argument with spaces", "quote\"and\\slashes\\", ""]
-  environment: [1]str = ["DYN_PROCESS_CHILD=yes"]
-  options := process.Options{}
-  options.environment = environment[..]
-  output: [8]u8
-  errors: [8]u8
-  result := process.capture(allocation, executable(), argv[..], options, process.CaptureOptions{timeout: 5000 * time.Millisecond}) catch { #panic("native process capture failed") }
-  if result.exit.code != 0 || result.output.len != 0 || result.errors.len != 0 { #panic("native process capture") }
-  _ = process.spawn(allocation, "no-such-dyn-process-executable", argv[..], options) catch { return }
-  #panic("missing executable")
 }

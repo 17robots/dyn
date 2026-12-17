@@ -49,7 +49,6 @@ def run(*command, timeout=120):
 
 BOOT = """#target(kernel: none)
 use "std/console"
-use mem "heap/mem"
 extern boot_dtb "dyn_boot_dtb": usize
 struct Named {
   name: []const u8,
@@ -58,11 +57,12 @@ struct Named {
 // Addresses in data, which a moved Image relocates.
 table: [2]Named = [Named{ name: "first", count: 1 }, Named{ name: "second", count: 2 }]
 fn main() {
-  a := mem.arena_alloc(1 << 20)
-  xs := mem.push_array<u8>(a, 1000)
-  xs[999] = 1
-  console.println("dtb 0x{x} arena 0x{x}", boot_dtb, #cast(usize, &xs[0]))
-  console.println("data 0x{x} {} {} {}", #cast(usize, &table[0]), table[0].name, table[1].name, table[1].count)
+  region {
+    xs := #alloc([]u8, 1000)
+    xs[999] = 1
+    console.println("dtb 0x{x} arena 0x{x}", boot_dtb, #cast(usize, &xs[0]))
+    console.println("data 0x{x} {} {} {}", #cast(usize, &table[0]), table[0].name, table[1].name, table[1].count)
+  }
 }
 """
 PANIC = """#target(kernel: none)

@@ -1,5 +1,4 @@
 use io "core/io"
-use mem "heap/mem"
 use "std/os/macos/sys"
 use platform "std/os/macos"
 #target(kernel: darwin)

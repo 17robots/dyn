@@ -44,7 +44,6 @@ use fmt "core/fmt"
 use io "core/io"
 use "std/console"
 use log "core/log"
-use mem "heap/mem"
 use net "std/net"
 use http "std/net/http"
 use websocket "std/net/websocket"
@@ -141,7 +140,7 @@ pub struct Config {
   // Set with http3(); left zero, no HTTP/3 code is linked.
   http3: Http3,
   quic: *const Quic,
-  // Bytes of each worker's request arena (see arena): scratch a handler
+  // Bytes of each worker's request region: scratch a handler
   // allocates from and never frees, reset before the next handler runs.
   request_arena_size: usize,
   // When set, one line per answered request: client, method, path, status
@@ -242,19 +241,19 @@ pub struct Transport {
 pub fn default_config() Config {
   return Config{
     connections_per_worker: 1024,
-    receive_size: 16 * mem.KiB,
-    send_size: 16 * mem.KiB,
+    receive_size: 16 * 1024,
+    send_size: 16 * 1024,
     idle_timeout: 30 * clock.Second,
     write_timeout: 5 * clock.Second,
-    stack_size: 512 * mem.KiB,
+    stack_size: 512 * 1024,
     overflow: .Wait,
     evict_idle_after: 1 * clock.Second,
-    job_size: 1 * mem.KiB,
+    job_size: 1024,
     http2_connections: 256,
     http2_slots: 64,
-    request_arena_size: 1 * mem.MiB,
+    request_arena_size: 1024 * 1024,
     inbox_messages: 1024,
-    inbox_bytes: 256 * mem.KiB,
+    inbox_bytes: 256 * 1024,
   }
 }
 
@@ -263,8 +262,6 @@ pub fn storage_size(config: Config, worker_count: usize) usize {
   return worker_count * worker_storage(config)
 }
 
-// One worker's block: start carves it from the arena in one piece, so the OS
-// can be told up front that it is touched sparsely (see mem.advise_sparse).
 fn worker_storage(config: Config) usize {
   slots := slot_count(config)
   per_connection := #sizeof(Connection) + config.receive_size + config.send_size
@@ -272,7 +269,7 @@ fn worker_storage(config: Config) usize {
   per_worker := slots * (per_connection + 2 * #sizeof(usize)) + config.stack_size + scratch_size(config) + config.send_size + 4096
   per_worker += config.overflow_send_count * (config.overflow_send_size + #sizeof(usize))
   per_worker += config.upload_count * (config.upload_size + #sizeof(usize))
-  per_worker += slots * (config.job_size + mem.ArenaBufferOverhead + 2 * #sizeof(usize))
+  per_worker += slots * (config.job_size + 64 + 2 * #sizeof(usize))
   per_worker += 2 * (config.inbox_messages * #sizeof(Post) + config.inbox_bytes) + 64
   if config.compress_level > 0 {
     per_worker += #sizeof(deflate.Encoder) + #alignof(deflate.Encoder)
@@ -283,10 +280,10 @@ fn worker_storage(config: Config) usize {
   if has_http3(config) {
     per_worker += config.http3.storage_size(config)
   }
-  per_worker += config.request_arena_size + mem.ArenaBufferOverhead + 8 * mem.KiB
+  per_worker += config.request_arena_size + 8 * 1024
   // The event queue (entry, free list, hash table per slot), thread records,
   // alignment padding.
-  per_worker += (slots + 2) * 64 + 64 * mem.KiB
+  per_worker += (slots + 2) * 64 + 64 * 1024
   return per_worker
 }
 
@@ -297,8 +294,8 @@ fn slot_count(config: Config) usize {
 }
 
 fn scratch_size(config: Config) usize {
-  // event.wait pushes the native array and the result array each call.
-  return (slot_count(config) + 2) * 64 + 4 * mem.ArenaBufferOverhead + 4096
+  // event.wait allocates the native array and the result array each call.
+  return (slot_count(config) + 2) * 64 + 4096
 }
 
 struct SendPool {
@@ -359,7 +356,7 @@ struct Connection {
   topic: u64,
   // run: the job, its functions and the request it answers. The request
   // borrows input, which stays put until finish runs.
-  jobs: *mem.Arena,
+  job_slot: []u8,
   job_data: rawptr,
   job_work: fn(rawptr),
   job_finish: fn(*http.Response, *const http.Request, rawptr) !io.IoErr,
@@ -423,7 +420,6 @@ pub nocopy struct Worker {
   // False while every slot is busy: the level-triggered listener would
   // otherwise wake the loop continuously.
   listening: bool,
-  scratch: *mem.Arena,
   // Set by run and later on first use, and by open_stream: the loop reaches
   // job and stream code only through these, so a server that never defers or
   // streams does not link it.
@@ -441,7 +437,7 @@ pub nocopy struct Worker {
   // Every slot's input and output buffers, receive_size and send_size each.
   slot_input: []u8,
   slot_output: []u8,
-  // Job storage, job_stride bytes per slot. A slot's job arena is made on
+  // Job storage, job_stride bytes per slot. A slot's job region is made on
   // its first job, so idle slots leave their pages untouched.
   job_bytes: []u8,
   job_stride: usize,
@@ -477,8 +473,6 @@ pub nocopy struct Worker {
   date_second: i64,
   // Workspace for respond_gzip; nil when Config.compress_level is zero.
   encoder: *deflate.Encoder,
-  // The request arena; nil when Config.request_arena_size is zero.
-  request_arena: *mem.Arena,
   h2: H2Pool,
   // HTTP/3: the UDP socket, QUIC listener, milliseconds to its next timer,
   // the QUIC connections' slots, and the Alt-Svc value for TCP responses.
@@ -785,10 +779,6 @@ fn commit_body(data: rawptr, head: []const u8, length: usize) usize!io.IoErr {
 }
 
 fn new_response(connection: *Connection) http.Response {
-  // Every handler call starts with an empty request arena.
-  if connection.worker.request_arena != nil {
-    mem.arena_reset(connection.worker.request_arena)
-  }
   borrow_send_staging(connection)
   return http.Response{ output: io.Writer{ data: connection, write: output_write },
     reserve_body: reserve_body, commit_body: commit_body, date: #cast(str, connection.worker.date[..]), alt_svc: alt_svc(connection.worker),
@@ -880,7 +870,7 @@ fn recycle(worker: *Worker, index: usize) {
   uploads := connection.uploads
   output := connection.base_output
   pool := connection.pool
-  jobs := connection.jobs
+  job_slot := connection.job_slot
   generation := connection.generation + 1
   if generation == 0 {
     generation = 1
@@ -893,7 +883,7 @@ fn recycle(worker: *Worker, index: usize) {
     worker.serving -= 1
   }
   connection.* = Connection{ input: input, base_input: input, uploads: uploads, output: output, base_output: output, pool: pool,
-    worker: worker, index: index, generation: generation, jobs: jobs }
+    worker: worker, index: index, generation: generation, job_slot: job_slot }
   worker.free[worker.free_count] = index
   worker.free_count += 1
   if regular && atomic.load_u32(&worker.stopping, atomic.SeqCst) == 0 {
@@ -1377,47 +1367,51 @@ fn refresh_date(worker: *Worker) {
 }
 
 fn worker_main(worker: *Worker) {
-  if worker.scratch != nil { mem.arena_transfer(worker.scratch) }
-  if worker.request_arena != nil { mem.arena_transfer(worker.request_arena) }
   last_sweep := clock.monotonic_ns()
   refresh_date(worker)
   for atomic.load_u32(&worker.stopping, atomic.SeqCst) == 0 {
-    mark := mem.arena_mark(worker.scratch)
-    timeout: i32 = 100
-    if worker.quic_listener != nil && worker.quic_timer >= 0 && worker.quic_timer < 100 {
-      // QUIC timers (acknowledgements, loss recovery) run in this loop.
-      timeout = #cast(i32, worker.quic_timer)
-    }
-    waited := event.wait(worker.scratch, &worker.queue, timeout * clock.Millisecond) catch err {
-      worker.stop_failed = true
-      worker.stop_error = err
-      break
-    }
-    refresh_date(worker)
-    for item in waited {
-      if item.token == ListenerToken {
-        on_accept(worker)
-        continue
+    loop_failed := false
+    region scratch {
+      timeout: i32 = 100
+      if worker.quic_listener != nil && worker.quic_timer >= 0 && worker.quic_timer < 100 {
+        // QUIC timers (acknowledgements, loss recovery) run in this loop.
+        timeout = #cast(i32, worker.quic_timer)
       }
-      if item.token == WakerToken {
-        event.waker_drain(&worker.waker)
-        read_inbox(worker)
-        continue
+      empty_events: []event.Event
+      waited := event.wait(&worker.queue, timeout * clock.Millisecond) catch err {
+        worker.stop_failed = true
+        worker.stop_error = err
+        loop_failed = true
+        break empty_events
       }
-      if item.token == QuicToken { continue }
-      index := #cast(usize, item.token - 1)
-      if !worker.connections[index].active { continue }
-      if (item.events & (event.Error | event.Hangup)) != 0 && (item.events & event.Readable) == 0 {
-        close_connection(worker, index)
-      } else if worker.connections[index].handshaking {
-        on_handshake(worker, index)
-      } else if worker.connections[index].writing {
-        on_writable(worker, index)
-      } else {
-        on_readable(worker, index)
+      if !loop_failed {
+        refresh_date(worker)
+        for item in waited {
+          if item.token == ListenerToken {
+            on_accept(worker)
+            continue
+          }
+          if item.token == WakerToken {
+            event.waker_drain(&worker.waker)
+            read_inbox(worker)
+            continue
+          }
+          if item.token == QuicToken { continue }
+          index := #cast(usize, item.token - 1)
+          if !worker.connections[index].active { continue }
+          if (item.events & (event.Error | event.Hangup)) != 0 && (item.events & event.Readable) == 0 {
+            close_connection(worker, index)
+          } else if worker.connections[index].handshaking {
+            on_handshake(worker, index)
+          } else if worker.connections[index].writing {
+            on_writable(worker, index)
+          } else {
+            on_readable(worker, index)
+          }
+        }
       }
     }
-    mem.arena_rewind(worker.scratch, mark)
+    if loop_failed { break }
     if worker.on_later != nil {
       worker.on_later(worker)
     }
@@ -1448,9 +1442,7 @@ fn worker_main(worker: *Worker) {
   }
   // Running jobs own their slots' storage: wait for every one to report back.
   for worker.jobs_running > 0 {
-    mark := mem.arena_mark(worker.scratch)
     wait_quietly(worker)
-    mem.arena_rewind(worker.scratch, mark)
     event.waker_drain(&worker.waker)
     read_inbox(worker)
   }
@@ -1468,12 +1460,14 @@ fn worker_main(worker: *Worker) {
 // An invalid Config, or a worker still running, fails with InvalidInput.
 // One wait while jobs finish; failures are ignored, the loop retries.
 fn wait_quietly(worker: *Worker) {
-  _ = event.wait(worker.scratch, &worker.queue, 100 * clock.Millisecond) catch { return }
+  region scratch {
+    _ = event.wait(&worker.queue, 100 * clock.Millisecond) catch { return }
+  }
 }
 
 fn valid_start(workers: []Worker, config: Config, handler: http.Handler) !io.IoErr {
   if workers.len == 0 || handler == nil || config.connections_per_worker == 0 ||
-    config.receive_size < 512 || config.send_size < 512 || config.stack_size < 64 * mem.KiB ||
+    config.receive_size < 512 || config.send_size < 512 || config.stack_size < 64 * 1024 ||
     (config.overflow_send_count == 0) != (config.overflow_send_size == 0) ||
     (config.overflow_send_count > 0 && config.overflow_send_size <= config.send_size) ||
     (config.upload_count == 0) != (config.upload_size == 0) || (config.upload_count > 0 && config.upload_size <= config.receive_size) ||
@@ -1514,39 +1508,31 @@ fn take_connection(worker: *Worker) usize {
 
 // Allocates the worker's connections and queue, then spawns its thread.
 // worker.listener and worker.own_listener are set by the caller.
-fn start_worker(outer: *mem.Arena, worker: *Worker) !io.IoErr {
+fn start_worker(worker: *Worker) !io.IoErr in region {
   config := worker.config
   count := slot_count(config)
-  // Most of a worker's storage is per-slot buffers of which few are busy.
-  // Advise before anything touches it: with transparent huge pages, a first
-  // touch would otherwise make a whole 2 MiB page resident.
-  // push_array on fresh pages leaves them untouched, and the worker's own
-  // pushes then skip zeroing them, so only slots in use cost memory.
-  backing := mem.push_array<u8>(outer, worker_storage(config))
-  mem.advise_sparse(backing)
-  arena := mem.arena_from_zeroed(backing)
-  worker.connections = mem.push_array<Connection>(arena, count)
-  worker.free = mem.push_array<usize>(arena, count)
-  worker.later = mem.push_array<usize>(arena, count)
-  worker.slot_input = mem.push_bytes(arena, count * config.receive_size)
-  worker.slot_output = mem.push_bytes(arena, count * config.send_size)
-  worker.send_pool.backing = mem.push_bytes(arena, config.overflow_send_count * config.overflow_send_size)
-  worker.send_pool.free = mem.push_array<usize>(arena, config.overflow_send_count)
+  worker.connections = #alloc([]Connection, count)
+  worker.free = #alloc([]usize, count)
+  worker.later = #alloc([]usize, count)
+  worker.slot_input = #alloc([]u8, count * config.receive_size)
+  worker.slot_output = #alloc([]u8, count * config.send_size)
+  worker.send_pool.backing = #alloc([]u8, config.overflow_send_count * config.overflow_send_size)
+  worker.send_pool.free = #alloc([]usize, config.overflow_send_count)
   worker.send_pool.free_count = config.overflow_send_count
   worker.send_pool.block_size = config.overflow_send_size
   for i in 0..config.overflow_send_count {
     worker.send_pool.free[i] = config.overflow_send_count - 1 - i
   }
-  worker.upload_pool.backing = mem.push_bytes(arena, config.upload_count * config.upload_size)
-  worker.upload_pool.free = mem.push_array<usize>(arena, config.upload_count)
+  worker.upload_pool.backing = #alloc([]u8, config.upload_count * config.upload_size)
+  worker.upload_pool.free = #alloc([]usize, config.upload_count)
   worker.upload_pool.free_count = config.upload_count
   worker.upload_pool.block_size = config.upload_size
   for i in 0..config.upload_count {
     worker.upload_pool.free[i] = config.upload_count - 1 - i
   }
   if config.job_size > 0 {
-    worker.job_stride = config.job_size + mem.ArenaBufferOverhead
-    worker.job_bytes = mem.push_bytes(arena, count * worker.job_stride)
+    worker.job_stride = config.job_size + 64
+    worker.job_bytes = #alloc([]u8, count * worker.job_stride)
   }
   // Slots are set up when first taken (take_connection).
   for c in 0..count {
@@ -1554,24 +1540,20 @@ fn start_worker(outer: *mem.Arena, worker: *Worker) !io.IoErr {
   }
   worker.free_count = count
   for half in 0..2 {
-    worker.inbox.posts[half] = mem.push_array<Post>(arena, config.inbox_messages)
-    worker.inbox.bytes[half] = mem.push_bytes(arena, config.inbox_bytes)
-    worker.inbox.done[half] = mem.push_array<usize>(arena, count)
+    worker.inbox.posts[half] = #alloc([]Post, config.inbox_messages)
+    worker.inbox.bytes[half] = #alloc([]u8, config.inbox_bytes)
+    worker.inbox.done[half] = #alloc([]usize, count)
   }
-  worker.scratch = mem.arena_from_zeroed(mem.push_bytes(arena, scratch_size(config)))
-  worker.head_staging = mem.push_bytes(arena, 8 * mem.KiB)
-  worker.send_staging = mem.push_bytes(arena, config.send_size)
+  worker.head_staging = #alloc([]u8, 8 * 1024)
+  worker.send_staging = #alloc([]u8, config.send_size)
   if config.compress_level > 0 {
-    worker.encoder = &mem.push_array<deflate.Encoder>(arena, 1)[0]
+    worker.encoder = #alloc(deflate.Encoder)
   }
   if has_http2(config) {
-    config.http2.start(arena, worker)
-  }
-  if config.request_arena_size > 0 {
-    worker.request_arena = mem.arena_from_zeroed(mem.push_bytes(arena, config.request_arena_size + mem.ArenaBufferOverhead))
+    config.http2.start(worker)
   }
   try socket.nonblocking(worker.listener.descriptor, true)
-  worker.queue = try event.open(arena, count + 2)
+  worker.queue = try event.open(count + 2)
   errdefer event.close(&worker.queue)
   worker.listening = true
   try event.add(&worker.queue, worker.listener.descriptor, event.Readable, ListenerToken)
@@ -1579,15 +1561,15 @@ fn start_worker(outer: *mem.Arena, worker: *Worker) !io.IoErr {
   errdefer event.waker_close(&worker.waker)
   try event.add(&worker.queue, worker.waker.descriptor, event.Readable, WakerToken)
   if has_http3(config) {
-    try config.http3.start(arena, worker)
+    try config.http3.start(worker)
   }
   if config.spawner != nil {
-    worker.native = config.spawner.spawn(config.spawner.data, arena, config.stack_size, #cast(fn(rawptr) isize, worker_main), worker)
+    worker.native = config.spawner.spawn(config.spawner.data, config.stack_size, #cast(fn(rawptr) isize, worker_main), worker)
     // The spawner could not start a worker.
     if worker.native == nil { fail .System(0) }
   } else {
-    stack := mem.push_bytes(arena, config.stack_size)
-    worker.thread = try threading.spawn(arena, worker_main, worker, threading.SpawnOptions{ stack: stack })
+    stack := #alloc([]u8, config.stack_size)
+    worker.thread = try threading.spawn(worker_main, worker, threading.SpawnOptions{ stack: stack })
   }
 }
 
@@ -1603,8 +1585,8 @@ fn abandon(workers: []Worker, started: usize) usize {
   return started
 }
 
-// The handler and state a typed start binds, in the arena: the one place a
-// request's context becomes *T again.
+// The handler and state a typed start binds, in the active region: the one
+// place a request's context becomes *T again.
 struct Bound<T> {
   state: *T,
   handler: fn(*http.Response, *const http.Request, *T) !io.IoErr,
@@ -1615,8 +1597,8 @@ fn bound_dispatch<T>(response: *http.Response, request: *const http.Request) !io
   try bound.handler(response, request, bound.state)
 }
 
-fn bind<T>(arena: *mem.Arena, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) *Bound<T> {
-  bound := mem.push<Bound<T>>(arena)
+fn bind<T>(handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) *Bound<T> in region {
+  bound := #alloc(Bound<T>)
   bound.state = state
   bound.handler = handler
   return bound
@@ -1629,32 +1611,31 @@ pub fn state<T>(request: *const http.Request) *T {
   return #cast(*Bound<T>, request.context).state
 }
 
-fn route_dispatch<T>(response: *http.Response, request: *const http.Request, table: *http.Router<T>) !io.IoErr {
+fn route_dispatch<T, E>(response: *http.Response, request: *const http.Request, table: *http.Router<T, E>) !io.IoErr {
   try http.dispatch(table, response, request)
 }
 
 // Starts one event loop per worker, all accepting from listener (made
 // nonblocking here). Each request runs handler with state; workers share
-// state, so synchronize what changes. arena must hold storage_size(config,
-// workers.len) and stay alive, unrewound, until join returns. Workers must
-// be zeroed or joined. After a failure the workers that started before it
-// are stopped again. A listener that is not open, or a nil handler, fails
-// with InvalidInput.
-pub fn start<T>(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, config: Config,
-  handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr {
+// state, so synchronize what changes. The active region must stay alive until
+// join returns. Workers must be zeroed or joined. After a failure the workers
+// that started before it are stopped again. A listener that is not open, or a
+// nil handler, fails with InvalidInput.
+pub fn start<T>(workers: []Worker, listener: *net.Listener, config: Config,
+  handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr in region {
   if handler == nil { fail .InvalidInput }
-  try start_raw(arena, workers, listener, config, bound_dispatch<T>, bind(arena, handler, state))
+  try start_raw(workers, listener, config, bound_dispatch<T>, bind(handler, state))
 }
 
-fn start_raw(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, config: Config,
-  handler: http.Handler, context: rawptr) !io.IoErr {
+fn start_raw(workers: []Worker, listener: *net.Listener, config: Config,
+  handler: http.Handler, context: rawptr) !io.IoErr in region {
   try valid_start(workers, config, handler)
   if listener == nil || !listener.active { fail .InvalidInput }
   for i in 0..workers.len {
     workers[i] = Worker{ listener: listener, handler: handler, context: context, config: config, id: #cast(u32, i), group: workers }
   }
   for i in 0..workers.len {
-    start_worker(arena, &workers[i]) catch err {
+    start_worker(&workers[i]) catch err {
       _ = abandon(workers, i)
       fail err
     }
@@ -1666,14 +1647,14 @@ fn start_raw(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, conf
 // of them. Port 0 picks one free port shared by all; read it back with
 // local_port. join closes the listeners. Linux only: elsewhere it fails with
 // Unsupported; use start there, or serve, which does.
-pub fn start_shared<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, backlog: usize,
-  config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr {
+pub fn start_shared<T>(workers: []Worker, address: socket.Ipv4Address, backlog: usize,
+  config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr in region {
   if handler == nil { fail .InvalidInput }
-  try start_shared_raw(arena, workers, address, backlog, config, bound_dispatch<T>, bind(arena, handler, state))
+  try start_shared_raw(workers, address, backlog, config, bound_dispatch<T>, bind(handler, state))
 }
 
-fn start_shared_raw(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, backlog: usize,
-  config: Config, handler: http.Handler, context: rawptr) !io.IoErr {
+fn start_shared_raw(workers: []Worker, address: socket.Ipv4Address, backlog: usize,
+  config: Config, handler: http.Handler, context: rawptr) !io.IoErr in region {
   try valid_start(workers, config, handler)
   for i in 0..workers.len {
     workers[i] = Worker{ handler: handler, context: context, config: config, id: #cast(u32, i), group: workers }
@@ -1697,7 +1678,7 @@ fn start_shared_raw(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Ad
     }
   }
   for i in 0..workers.len {
-    start_worker(arena, &workers[i]) catch err {
+    start_worker(&workers[i]) catch err {
       _ = abandon(workers, i)
       fail err
     }
@@ -1784,16 +1765,6 @@ pub fn respond_gzip(response: *http.Response, request: *const http.Request, body
   try http.respond_compressed(response, request, body, options, worker.config.compress_level, worker.encoder)
 }
 
-// Scratch for the current handler, in the worker's request arena: allocate
-// from it and never free. It is emptied before the next handler runs on this
-// worker, so nothing in it outlives the handler (use job storage for run).
-// nil for a response that is not evented, or with Config.request_arena_size 0.
-pub fn arena(response: *http.Response) *mem.Arena {
-  connection := connection_of(response)
-  if connection == nil { return nil }
-  return connection.worker.request_arena
-}
-
 // Which of the started workers runs this handler, from 0: an index into
 // per-worker state, such as one database connection each, which then needs
 // no lock. Workers never share a handler call.
@@ -1806,8 +1777,7 @@ pub fn worker_index(response: *http.Response) usize {
 pub type IoErr = io.IoErr
 
 // High-level options for listen and listen_handler. Every zero
-// field chooses a sensible default: 2 workers, default_config() limits and
-// 1 MiB of extra arena headroom.
+// field chooses a sensible default: 2 workers and default_config() limits.
 pub struct ListenOptions {
   workers: usize,
   connections_per_worker: usize,
@@ -1831,38 +1801,40 @@ fn listen_worker_count(options: ListenOptions) usize {
   return options.workers
 }
 
-fn listen_extra(options: ListenOptions) usize {
-  if options.extra_arena == 0 { return mem.MiB }
-  return options.extra_arena
-}
-
 // Listens on address with a single stateless handler until SIGINT or SIGTERM.
 pub fn listen_handler(address: str, handler: http.Handler, options: ListenOptions) !io.IoErr {
   if handler == nil { fail .InvalidInput }
   parsed := try socket.parse_ipv4(address)
   config := listen_config(options)
   count := listen_worker_count(options)
-  arena := mem.arena_alloc(storage_size(config, count) + count * #sizeof(Worker) + listen_extra(options))
-  defer mem.arena_release(arena)
-  workers := mem.push_array<Worker>(arena, count)
-  try serve_raw(arena, workers, parsed, config, handler, nil)
+  region server {
+    workers := #alloc([]Worker, count)
+    try serve_raw(workers, parsed, config, handler, nil)
+  }
+}
+
+// Listens on address ("127.0.0.1:8080", "localhost:8080" or ":8080") with a
+// configured http.Router (including middlewares, fallback, on_error and
+// mounted sub-routers) until SIGINT or SIGTERM.
+pub fn listen_router<T, E>(address: str, table: *http.Router<T, E>, options: ListenOptions) !io.IoErr {
+  if table == nil { fail .InvalidInput }
+  if table.failed { fail table.failure }
+  parsed := try socket.parse_ipv4(address)
+  config := listen_config(options)
+  count := listen_worker_count(options)
+  region server {
+    workers := #alloc([]Worker, count)
+    try serve_router(workers, parsed, config, table)
+  }
 }
 
 // Listens on address ("127.0.0.1:8080", "localhost:8080" or ":8080") with a
 // route table (http.get / post / ...) and the state every handler receives,
 // until SIGINT or SIGTERM. Allocates and releases its own worker storage; use
-// serve_router or start_shared when you want to supply the arena, workers or
-// TLS config.
-pub fn listen<T>(address: str, routes: []const http.Route<T>, state: *T, options: ListenOptions) !io.IoErr {
+// serve_router or start_shared when you want to supply workers or TLS config.
+pub fn listen<T, E>(address: str, routes: []const http.Route<T, E>, state: *T, options: ListenOptions) !io.IoErr {
   table := http.router(routes, state)
-  if table.failed { fail table.failure }
-  parsed := try socket.parse_ipv4(address)
-  config := listen_config(options)
-  count := listen_worker_count(options)
-  arena := mem.arena_alloc(storage_size(config, count) + count * #sizeof(Worker) + listen_extra(options))
-  defer mem.arena_release(arena)
-  workers := mem.push_array<Worker>(arena, count)
-  try serve_router(arena, workers, parsed, config, &table)
+  try listen_router(address, &table, options)
 }
 
 // Runs the server until SIGINT or SIGTERM: watches the signals first (before
@@ -1870,28 +1842,28 @@ pub fn listen<T>(address: str, routes: []const http.Route<T>, state: *T, options
 // start_shared on address, waits for a signal, then stops and joins them.
 // Where the kernel cannot balance SO_REUSEPORT listeners (macOS, Windows),
 // the workers share one listener through start instead.
-// arena must hold storage_size(config, workers.len).
-pub fn serve<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config,
-  handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr {
+pub fn serve<T>(workers: []Worker, address: socket.Ipv4Address, config: Config,
+  handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr in region {
   if handler == nil { fail .InvalidInput }
-  try serve_raw(arena, workers, address, config, bound_dispatch<T>, bind(arena, handler, state))
+  try serve_raw(workers, address, config, bound_dispatch<T>, bind(handler, state))
 }
 
 // serve with a route table. A router that recorded a bad route fails with
 // its failure before anything listens.
-pub fn serve_router<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config,
-  table: *http.Router<T>) !io.IoErr {
+pub fn serve_router<T, E>(workers: []Worker, address: socket.Ipv4Address, config: Config,
+  table: *http.Router<T, E>) !io.IoErr in region {
+  if table == nil { fail .InvalidInput }
   if table.failed { fail table.failure }
-  try serve(arena, workers, address, config, route_dispatch<T>, table)
+  try serve(workers, address, config, route_dispatch<T, E>, table)
 }
 
-fn serve_raw(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config, handler: http.Handler,
-  context: rawptr) !io.IoErr {
+fn serve_raw(workers: []Worker, address: socket.Ipv4Address, config: Config, handler: http.Handler,
+  context: rawptr) !io.IoErr in region {
   signals := try signal.watch(signal.Set{ interrupt: true, terminate: true })
   defer signal.close(&signals)
   listener := net.Listener{}
   defer net.listener_close(&listener)
-  try serve_start(arena, workers, address, &listener, config, handler, context)
+  try serve_start(workers, address, &listener, config, handler, context)
   _ = signal.wait(&signals) catch err {
     stop(workers)
     join(workers) catch {}
@@ -1903,13 +1875,13 @@ fn serve_raw(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, 
 
 // start_shared, or one shared listener through start where the system
 // cannot balance SO_REUSEPORT listeners.
-fn serve_start(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, listener: *net.Listener, config: Config,
-  handler: http.Handler, context: rawptr) !io.IoErr {
-  start_shared_raw(arena, workers, address, 1024, config, handler, context) catch err {
+fn serve_start(workers: []Worker, address: socket.Ipv4Address, listener: *net.Listener, config: Config,
+  handler: http.Handler, context: rawptr) !io.IoErr in region {
+  start_shared_raw(workers, address, 1024, config, handler, context) catch err {
     case err {
       .Unsupported => {
         listener.* = try net.listen_tcp_ipv4(&address, 1024)
-        try start_raw(arena, workers, listener, config, handler, context)
+        try start_raw(workers, listener, config, handler, context)
         return
       }
       _ => { fail err }

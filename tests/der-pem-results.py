@@ -12,7 +12,6 @@ SOURCE = r'''use parse "core/parse"
 use der "core/crypto/der"
 use pem "heap/crypto/pem"
 use x509 "core/crypto/x509"
-use mem "heap/mem"
 use strings "heap/strings"
 use "core/bytes"
 fn check(ok: bool) { if !ok { #panic("DER/PEM result regression") } }
@@ -36,8 +35,8 @@ fn next_failure(cursor: *der.Cursor) Failure {
   }
   #panic("der next should fail")
 }
-fn pem_failure(arena: *mem.Arena, input: []const u8) Failure {
-  _ = pem.decode(arena, input) catch err { return failure_of(err) }
+fn pem_failure(input: []const u8) Failure in region {
+  _ = pem.decode(input) catch err { return failure_of(err) }
   #panic("pem decode should fail")
 }
 fn next(cursor: *der.Cursor) der.Element {
@@ -68,57 +67,54 @@ fn main() {
   _ = next(&c)
   check(c.ended && c.start == 5 && der.finished(&c))
   storage: [4096]u8
-  arena := mem.arena_from_buffer(storage[..])
-  prefix := mem.push_bytes(arena, 7)
-  prefix[0] = 42
-  mark := mem.arena_mark(arena)
-  valid := pem.decode(arena, "prefix\n-----BEGIN TEST-----\nAQID\n-----END TEST-----\ntail") catch { #panic("pem") }
-  check(bytes.equal(valid.label, "TEST") && valid.consumed == 52)
-  check(valid.data.len == 3)
-  mem.arena_rewind(arena, mark)
-  empty := pem.decode(arena, "-----BEGIN TEST-----\n-----END TEST-----") catch { #panic("pem") }
-  check(empty.data.len == 0 && bytes.equal(empty.label, "TEST"))
-  mem.arena_rewind(arena, mark)
-  bad := pem_failure(arena, "-----BEGIN TEST-----\n!!!!\n-----END TEST-----")
-  check(mem.arena_mark(arena) == mark && prefix[0] == 42 && bad.offset == 21 && bad.kind == Kind.InvalidInput)
+  region storage[..] {
+    prefix := #alloc([]u8, 7)
+    prefix[0] = 42
+    valid := pem.decode("prefix\n-----BEGIN TEST-----\nAQID\n-----END TEST-----\ntail") catch { #panic("pem") }
+    check(bytes.equal(valid.label, "TEST") && valid.consumed == 52)
+    check(valid.data.len == 3)
+    empty := pem.decode("-----BEGIN TEST-----\n-----END TEST-----") catch { #panic("pem") }
+    check(empty.data.len == 0 && bytes.equal(empty.label, "TEST"))
+    bad := pem_failure("-----BEGIN TEST-----\n!!!!\n-----END TEST-----")
+    check(prefix[0] == 42 && bad.offset == 21 && bad.kind == Kind.InvalidInput)
 
-  z: der.Element
-  p: pem.Block
-  check(z.content.len == 0)
-  check(p.data.len == 0)
-  _ = next(&c)
-  malformed: [6][]const u8 = ["\x02", "\x1f\x00", "\x02\x80", "\x02\x82\x01", "\x02\x81\x00", "\x02\x03\x01"]
-  offsets: [6]usize = [0, 0, 1, 1, 2, 2]
-  for i in 0..6 {
-    c = der.cursor(malformed[i])
-    failure := next_failure(&c)
-    check(failure.kind == Kind.InvalidInput && failure.offset == offsets[i] && !der.finished(&c))
-    c.source = "\x02\x01\x07"
-    again := next_failure(&c)
-    check(again.kind == failure.kind && again.offset == failure.offset && c.offset == 0)
-  }
-  c = der.Cursor{ offset: #max(usize) }
-  check(next_failure(&c).kind == Kind.InvalidInput)
-  c = der.cursor("\x02\x89\x01\x01\x01\x01\x01\x01\x01\x01\x01")
-  check(next_failure(&c).kind == Kind.Capacity)
-  failures: [6][]const u8 = ["", "-----BEGIN -----\n", "-----BEGIN TEST-----x", "-----BEGIN TEST-----\nAQID\n-----END NO-----", "-----BEGIN TEST-----\nAQID", "-----BEGIN TEST-----\nA\n-----END TEST-----"]
-  for input in failures {
-    failure := pem_failure(arena, input)
-    check(failure.kind == Kind.InvalidInput && failure.offset <= input.len)
-    check(mem.arena_mark(arena) == mark && prefix[0] == 42)
-  }
+    z: der.Element
+    p: pem.Block
+    check(z.content.len == 0)
+    check(p.data.len == 0)
+    _ = next(&c)
+    malformed: [6][]const u8 = ["\x02", "\x1f\x00", "\x02\x80", "\x02\x82\x01", "\x02\x81\x00", "\x02\x03\x01"]
+    offsets: [6]usize = [0, 0, 1, 1, 2, 2]
+    for i in 0..6 {
+      c = der.cursor(malformed[i])
+      failure := next_failure(&c)
+      check(failure.kind == Kind.InvalidInput && failure.offset == offsets[i] && !der.finished(&c))
+      c.source = "\x02\x01\x07"
+      again := next_failure(&c)
+      check(again.kind == failure.kind && again.offset == failure.offset && c.offset == 0)
+    }
+    c = der.Cursor{ offset: #max(usize) }
+    check(next_failure(&c).kind == Kind.InvalidInput)
+    c = der.cursor("\x02\x89\x01\x01\x01\x01\x01\x01\x01\x01\x01")
+    check(next_failure(&c).kind == Kind.Capacity)
+    failures: [6][]const u8 = ["", "-----BEGIN -----\n", "-----BEGIN TEST-----x", "-----BEGIN TEST-----\nAQID\n-----END NO-----", "-----BEGIN TEST-----\nAQID", "-----BEGIN TEST-----\nA\n-----END TEST-----"]
+    for input in failures {
+      failure := pem_failure(input)
+      check(failure.kind == Kind.InvalidInput && failure.offset <= input.len)
+      check(prefix[0] == 42)
+    }
 
-  complete: []const u8 = "\x30\x03\x02\x01\x07"
-  for n in 1..5 {
-    truncated := der.cursor(complete[..n])
-    short := next_failure(&truncated)
-    check(short.kind == Kind.InvalidInput)
-    check(next_failure(&truncated).offset == short.offset)
+    complete: []const u8 = "\x30\x03\x02\x01\x07"
+    for n in 1..5 {
+      truncated := der.cursor(complete[..n])
+      short := next_failure(&truncated)
+      check(short.kind == Kind.InvalidInput)
+      check(next_failure(&truncated).offset == short.offset)
+    }
+    malformed_pem: []const u8 = "-----BEGIN TEST-----\nAQID\n-----END WRONG-----"
+    rejected := pem_failure(malformed_pem)
+    check(rejected.offset == 26 && rejected.kind == Kind.InvalidInput && prefix[0] == 42)
   }
-  arena.poison_on_rewind = true
-  malformed_pem: []const u8 = "-----BEGIN TEST-----\nAQID\n-----END WRONG-----"
-  rejected := pem_failure(arena, malformed_pem)
-  check(rejected.offset == 26 && rejected.kind == Kind.InvalidInput && mem.arena_mark(arena) == mark && prefix[0] == 42)
 
 }
 '''

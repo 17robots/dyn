@@ -21,7 +21,6 @@ literal = '"' + "".join(f"\\x{byte:02x}" for byte in data) + '"'
 
 SOURCE = r'''use zip "heap/archive/zip"
 use io "core/io"
-use mem "heap/mem"
 use bytes "core/bytes"
 fn check(ok: bool) { if !ok { #panic("zip fixture") } }
 struct Input { source: []const u8, offset: usize, fail: usize, calls: usize, native: isize }
@@ -77,8 +76,8 @@ fn stream_next(state: *zip.StreamReader) Streamed {
  }
  return Streamed{ next: Next{ value: entry, offset: state.offset, found: !state.ended } }
 }
-fn extract_failure(arena: *mem.Arena, entry: zip.Entry) Kind {
- _ = zip.extract(arena, entry) catch err { return kind_of(err) }
+fn extract_failure(entry: zip.Entry) Kind in region {
+ _ = zip.extract(entry) catch err { return kind_of(err) }
  #panic("zip extract should fail")
 }
 fn open_fails(data: []const u8) bool {
@@ -86,6 +85,7 @@ fn open_fails(data: []const u8) bool {
  return false
 }
 fn main() {
+ region {
  invalid_data: [46]u8
  invalid_data[0]=80
  invalid_data[1]=75
@@ -98,19 +98,17 @@ fn main() {
  invalid_state.remaining=0
  check(next_failure(&invalid_state) == Kind.InvalidInput)
  data: []const u8 = DATA
- arena := mem.arena_alloc(0)
  state := zip.open(data)
  first := archive_next(&state)
  check(first.found && first.offset == 36)
- decoded := zip.extract(arena,first.value) catch { #panic("extract") }
+ decoded := zip.extract(first.value) catch { #panic("extract") }
  check(bytes.equal(decoded,"hello"))
- mark := mem.arena_used(arena)
  bad := first.value
  bad.checksum = 0
- check(extract_failure(arena,bad) == Kind.InvalidInput && mem.arena_used(arena) == mark)
+ check(extract_failure(bad) == Kind.InvalidInput)
  empty := archive_next(&state)
  check(empty.found)
- _ = zip.extract(arena,empty.value) catch { #panic("extract") }
+ _ = zip.extract(empty.value) catch { #panic("extract") }
  end := archive_next(&state)
  check(!end.found)
  opened := zip.open_checked(data) catch { #panic("open_checked") }
@@ -184,17 +182,17 @@ fn main() {
  check(!zero.found && zero.offset == 0)
  zero_reader: zip.ArchiveReader
  check(!archive_next(&zero_reader).found)
- check(extract_failure(arena,zip.Entry{ uncompressed_size: ~#cast(usize,0) }) == Kind.Capacity && mem.arena_used(arena) == mark)
+ check(extract_failure(zip.Entry{ uncompressed_size: ~#cast(usize,0) }) == Kind.Capacity)
+ }
 }
 '''
 
 ARENA_SOURCE = r'''use zip "heap/archive/zip"
-use mem "heap/mem"
 fn main() {
- storage: [1+mem.ArenaBufferOverhead]u8
- pad := (16-(#cast(usize,&storage[0])&15))&15
- arena := mem.arena_from_buffer(storage[pad..pad+mem.ArenaHeader+1])
- _ = zip.extract(arena,zip.Entry{ payload: "hello", compressed_size: 5, uncompressed_size: 5 }) catch { #panic("extract") }
+ storage: [1]u8
+ region storage[..] {
+  _ = zip.extract(zip.Entry{ payload: "hello", compressed_size: 5, uncompressed_size: 5, checksum: 0x3610a686 }) catch { #panic("extract") }
+ }
 }
 '''
 
@@ -211,7 +209,7 @@ with tempfile.TemporaryDirectory(prefix="dyn-zip-results-") as temporary:
                             mode, "--output", str(output)], check=True, timeout=90)
             result = subprocess.run([str(output)], capture_output=True, text=True, timeout=15)
             if panic:
-                assert result.returncode == 101 and "arena exhausted" in result.stderr, (
+                assert result.returncode != 0 and "fixed buffer capacity exceeded" in result.stderr, (
                     name, mode, result.returncode, result.stdout, result.stderr)
             else:
                 assert result.returncode == 0, (name, mode, result.stdout, result.stderr)

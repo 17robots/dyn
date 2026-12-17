@@ -66,17 +66,17 @@ the board.
 ## What the runtime provides
 
 The table describes the built-in boards (see [Board files](#board-files)); a
-board moves the image, stack and arena memory.
+board moves the image, stack and region memory.
 
 | Need | RISC-V (`virt`) | Cortex-M7 (`mps2-an500`) |
 | --- | --- | --- |
 | Start | Code starts at `0x80000000`. The runtime sets the stack, enables the FPU, clears `.bss` and calls `main`. | The vector table is at address 0 in SSRAM1 (4 MiB, which holds the whole image). The runtime enables the FPU and the UART, clears `.bss` and calls `main`. |
 | Output | `console.stdout()` and `console.stderr()` (and so `console.println`) write to the NS16550 UART at `0x10000000`. | The CMSDK UART0 at `0x40004000`. |
-| Memory | Arenas use the RAM between the end of the image and the stack. | Arenas use 3 MiB of SSRAM2/3 from `0x20000000`. |
+| Memory | Regions use the RAM between the end of the image and the stack. | Regions use 3 MiB of SSRAM2/3 from `0x20000000`. |
 | Stack | The last 1 MiB of the default 128 MiB of RAM. | The last 1 MiB of SSRAM2/3, below `0x20400000`. |
 | Exit | Returning from `main` exits with status 0 through the SiFive test device at `0x100000`. | Arm semihosting (`SYS_EXIT_EXTENDED`); QEMU needs `-semihosting-config enable=on,target=native`. |
 
-On both boards `console.stdin()` reports end of input, and arenas take memory in
+On both boards `console.stdin()` reports end of input, and regions take memory in
 last-in first-out order. A panic runs the panic handler, prints the message (and a stack
 trace in debug builds) to the UART, then exits with status 101. Any trap or
 fault prints `unexpected trap` and exits with status 102. Generated Dyn code
@@ -136,7 +136,7 @@ is a file.
 
 A board gives the target (and `--target`, if also given, must agree), the
 memory regions, where the image is linked (`image.region`, `image.address`),
-the stack, the arena heap, the runtime (`runtime`, `privilege`),
+the stack, the region heap, the runtime (`runtime`, `privilege`),
 `float = none` for a `--no-float` build, and output sections for named
 globals. A mistake is reported at the board's line and column with the key
 path:
@@ -172,21 +172,21 @@ script is needed:
   a region and the linker symbol `__dyn_stack_limit` when it is reserved in
   the image. `"off"` emits no stack checks (use guard pages); the word then
   starts at 0, so the runtime's own checks always pass.
-- **Heap.** The memory `heap/mem` arenas take. In the image's region it
+- **Heap.** The memory `region` blocks take. In the image's region it
   starts on the first page after the image (and any placed sections) and
   ends below the stack or at the region's end, or after `heap.size` bytes.
   In another region it starts at the region's origin. Without a region,
   `heap.size` bytes are reserved in the image after the stack. Without a
-  `heap` table there is no arena memory. `heap { boot = true }` takes the
+  `heap` table there is no dynamic region memory. `heap { boot = true }` takes the
   memory found at boot instead, so the board names no RAM size: on RISC-V
-  the first arena takes the largest RAM range of the firmware's devicetree
+  the first region takes the largest RAM range of the firmware's devicetree
   (`dyn_boot_dtb`, read with `core/embedded/fdt`) that the image, the stack,
   the blob, `/memreserve/` and `/reserved-memory` leave free; on x86_64 and
   Thumb, where Dyn knows no boot protocol, there is none until the program
-  calls `mem.set_region(start, end)` with a range of its loader's memory map
-  (Limine's, UEFI's). Any bare-metal program may call `mem.set_region`
-  before its first arena to choose the region itself, as a kernel that
-  splits RAM between arenas and its page allocator does.
+  calls `dyn_region_set_heap(start, end)` with a range of its loader's memory map
+  (Limine's, UEFI's). Any bare-metal program may call `dyn_region_set_heap`
+  before its first region to choose the backing range itself, as a kernel that
+  splits RAM between regions and its page allocator does.
 - **Symbols.** The linker defines `__dyn_stack_bottom`, `__dyn_stack_top`,
   `__dyn_stack_limit`, `__dyn_heap_start`, `__dyn_heap_end`, `__dyn_heap_boot`
   (1 with `heap.boot`), `__dyn_image_end` (the image's end, placed sections
@@ -390,7 +390,7 @@ on `arch.outb` to COM1 and QEMU's `isa-debug-exit` port.
 built-in board, `boards/qemu-virt-aarch64.dcf`, is QEMU `virt`: 128 MiB of
 RAM at `0x40000000`, the image at `0x40200000` (2 MiB in, which leaves QEMU
 room for the devicetree it puts at the start of RAM), the stack the last MiB
-and the arena heap between them:
+and the region heap between them:
 
 ```sh
 dyn build app --target aarch64-none --output app.elf
@@ -494,7 +494,7 @@ system table):
 - moves to the board's stack (1 MiB reserved in the image), so the stack
   limit word starts at its bottom and an overflow prints `stack overflow`;
 - turns off the five-minute watchdog the firmware arms for a boot option;
-- with `heap { boot = true }`, takes the arena heap from boot services: the
+- with `heap { boot = true }`, takes the region heap from boot services: the
   largest free range of the memory map, less 8 MiB (or half of a range under
   16 MiB) left to the firmware, allocated as `EfiLoaderData`;
 - calls `main`. Standard output and error go to the firmware console
@@ -511,13 +511,14 @@ A program that is its own entry uses a copy of the board with
 
 ```dyn
 use uefi "core/arch/x86_64/uefi"
-use "heap/mem"
+
+extern fn set_heap "dyn_region_set_heap"(start: usize, end: usize)
 
 export fn entry "efi_main"(image: usize, table: usize) usize {
   firmware := uefi.system(image, table)
   _ = uefi.print(&firmware, "hello from UEFI\r\n")
   free := uefi.largest_free(&firmware)
-  mem.set_region(free.start, free.end)
+  set_heap(free.start, free.end)
   return uefi.Success
 }
 ```
@@ -526,7 +527,7 @@ It runs on the firmware's stack, so the stack limit word starts at 0 (no
 check), and the console and exit are its hooks. `core/arch/x86_64/uefi`
 calls the firmware: `print` (UCS-2 on `ConOut`), `largest_free` (the
 largest `EfiConventionalMemory` range of the memory map, for
-`mem.set_region`), `reset` and `firmware`. Its `call2` to `call5` are
+`dyn_region_set_heap`), `reset` and `firmware`. Its `call2` to `call5` are
 `#asm` functions that put the arguments in `rcx`, `rdx`, `r8`, `r9` and the
 stack with 32 bytes of shadow space. The image cannot be laid out by a
 linker script.
@@ -565,13 +566,12 @@ stack overflow, and an `efi_main` program.
 
 ## Memory
 
-Arenas are the only allocator, as on every target. `mem.arena_alloc` takes
-its capacity from one fixed region. Releasing the newest arena returns its
-memory to the region; releasing an older one keeps its memory reserved until
-every newer arena is released too. For predictable use, create long-lived
-arenas first and carve short-lived work out of them with
-`mem.arena_from_source(mem.within(parent, limit))`, or give
-`mem.arena_from_buffer` a module-level array.
+Built-in regions are the only allocator, as on every target. A lexical `region`
+takes its backing blocks from the board's fixed heap range (or the range passed
+to `dyn_region_set_heap`). Exiting the newest region returns its memory to the
+range; exiting an older one keeps its memory reserved until every newer region
+exits too. For predictable use, nest lexical regions (`region scratch(from: &parent, limit: N) { ... }`),
+or back a region with a static/stack buffer (`region scratch(buf[..]) { ... }`).
 
 ## Device registers
 
@@ -811,7 +811,7 @@ passes in machine and supervisor mode.
 ## Writing a kernel
 
 A kernel builds with a board file: the built-in linker places the image,
-the stack and the arena memory, `runtime = none` lets the kernel supply
+the stack and the region memory, `runtime = none` lets the kernel supply
 its own entry and console, and `sections` places boot-protocol data. A
 kernel with unusual layout needs passes `--linker-script` (Dyn's linker
 reads the script), or builds its object with `--emit-object --no-link`
@@ -965,7 +965,7 @@ a program that prints enums, integers and text on twelve native targets.
 ## Library support
 
 Every module under `core/` and `heap/` works: bytes,
-UTF-8, hashing, crypto primitives, containers, `heap/mem`, `core/io`,
+UTF-8, hashing, crypto primitives, containers, `core/io`,
 `core/embedded/mmio`, `core/fmt`, strings, parsers, codecs and images. The test suite
 checks each of them for riscv64-none, riscv32-none and thumbv7em-none. The
 std layer needs an operating system (`std/fs`, `std/net`, `std/process`,
@@ -1035,10 +1035,10 @@ USART3 TX uses PD8/AF7 with the board's default virtual-COM solder bridges.
 Code, constants and the initial writable-data image occupy the 2 MiB flash
 region starting at `0x08000000`. Writable data and BSS start at `0x24000000`
 in 512 KiB AXI SRAM. Startup copies initialized data from flash and clears
-BSS. Arenas use the remaining AXI SRAM. The stack uses the separate 128 KiB
+BSS. Regions use the remaining AXI SRAM. The stack uses the separate 128 KiB
 DTCM region ending at `0x20020000`. The linker rejects images exceeding
 flash or AXI SRAM. The runtime's unwind buffers consume much of AXI SRAM;
-size arenas accordingly (the example uses 64 KiB).
+size regions accordingly (the example uses 64 KiB).
 
 Returning from `main` records zero in `dyn_exit_status` and sleeps. Panic
 and fault paths record their nonzero status there. No semihosting debugger

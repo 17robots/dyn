@@ -15,7 +15,7 @@ def lit(data): return '"'+''.join(f'\\x{x:02x}' for x in data)+'"'
 SOURCE=r'''use io "core/io"
 use bidi "vendor/fribidi"
 use dynlib "std/dynlib"
-use mem "heap/mem"
+use testing "std/testing"
 use fs "std/fs"
 use binary "core/encoding/binary"
 use errors "core/io"
@@ -53,8 +53,8 @@ fn bidi_load(p0: dynlib.Handle) bidi_load_Outcome {
 }
 
 struct bidi_resolve_Outcome { value: bidi.Paragraph, failure: Failure, kind: Kind }
-fn bidi_resolve(a0: *mem.Arena, p0: *const bidi.Api, p1: []const u8, p2: u32) bidi_resolve_Outcome {
-  value := bidi.resolve(a0, p0, p1, p2) catch err {
+fn bidi_resolve(p0: *const bidi.Api, p1: []const u8, p2: u32) bidi_resolve_Outcome in region {
+  value := bidi.resolve(p0, p1, p2) catch err {
     failure := failure_of(err)
     return bidi_resolve_Outcome{ failure: failure, kind: failure.kind }
   }
@@ -62,8 +62,8 @@ fn bidi_resolve(a0: *mem.Arena, p0: *const bidi.Api, p1: []const u8, p2: u32) bi
 }
 
 struct bidi_reorder_Outcome { value: bidi.Line, failure: Failure, kind: Kind }
-fn bidi_reorder(a0: *mem.Arena, p0: *const bidi.Api, p1: *const bidi.Paragraph, p2, p3: usize) bidi_reorder_Outcome {
-  value := bidi.reorder(a0, p0, p1, p2, p3) catch err {
+fn bidi_reorder(p0: *const bidi.Api, p1: *const bidi.Paragraph, p2, p3: usize) bidi_reorder_Outcome in region {
+  value := bidi.reorder(p0, p1, p2, p3) catch err {
     failure := failure_of(err)
     return bidi_reorder_Outcome{ failure: failure, kind: failure.kind }
   }
@@ -94,12 +94,12 @@ fn append(out:[]u8,at:*usize,value:u32) {
  binary.store_u32_le(out[at.*..at.*+4],value)
  at.*+=4
 }
-fn save(arena:*mem.Arena,api:*const bidi.Api,text:[]const u8,base:u32,path:str) {
- result:=bidi_resolve(arena,api,text,base)
+fn save(api:*const bidi.Api,text:[]const u8,base:u32,path:str) in region {
+ result:=bidi_resolve(api,text,base)
  check(!failed(result.failure))
  p:=result.value
  n:=p.logical.len
- out:=mem.push_bytes(arena,8+n*32+4*(4+n*8))
+ out:=#alloc([]u8, 8+n*32+4*(4+n*8))
  at:usize=0
  append(out,&at,#cast(u32,n))
  append(out,&at,p.base)
@@ -117,7 +117,7 @@ fn save(arena:*mem.Arena,api:*const bidi.Api,text:[]const u8,base:u32,path:str) 
  ends:[4]usize=[n,n/2,n,n]
  if n>=3 {starts[3]=n-3}
  for k in 0..4 {
-  line:=bidi_reorder(arena,api,&p,starts[k],ends[k])
+  line:=bidi_reorder(api,&p,starts[k],ends[k])
   check(!failed(line.failure))
   append(out,&at,#cast(u32,line.value.levels.len))
   for i in 0..line.value.levels.len {
@@ -149,42 +149,48 @@ fn fail_reorder(flags:u32,types:*const u32,n,off:i32,base:u32,levels:*i8,visual:
  return 0
 }
 fn main() {
- arena:=mem.arena_alloc(0)
- defer mem.arena_release(arena)
- library:=dynlib_open("LIBRARY",dynlib.Now)
- check(!failed(library.failure))
- loaded:=bidi_load(library.value)
- check(!failed(loaded.failure))
- api:=loaded.api
- CASE_CALLS
- mark:=mem.arena_mark(arena)
- check(failed(bidi_resolve(arena,&api,"\xc0\xaf",bidi.Auto).failure) && mem.arena_mark(arena)==mark)
- check(failed(bidi_resolve(arena,&api,"a\nb",bidi.Auto).failure) && mem.arena_mark(arena)==mark)
- check(failed(bidi_resolve(arena,&api,"a\xe2\x80\xa9b",bidi.Auto).failure) && mem.arena_mark(arena)==mark)
- check(failed(bidi_resolve(arena,&api,"abc",123).failure) && mem.arena_mark(arena)==mark)
- check(failed(bidi_load(nil).failure))
- nil_api:=bidi.Api{}
- check(!failed(bidi_resolve(arena,&nil_api,"",bidi.Auto).failure))
- check(bidi_resolve(arena,&nil_api,"a",bidi.Auto).kind==Kind.InvalidInput && mem.arena_mark(arena)==mark)
- broken:=api
- broken.log2vis=fail_resolve
- check(bidi_resolve(arena,&broken,"abc",bidi.Auto).kind==Kind.System && mem.arena_mark(arena)==mark)
- source:[4]u8=[97,215,144,98]
- owned:=bidi_resolve(arena,&api,source[..],bidi.Auto)
- check(!failed(owned.failure) && owned.value.logical[1]==1488 && owned.value.starts[1]==1 && owned.value.ends[1]==3)
- source[1]=120
- paragraph:=owned.value
- saved_level:=paragraph.levels[1]
- line:=bidi_reorder(arena,&api,&paragraph,0,2)
- check(!failed(line.failure) && paragraph.levels[1]==saved_level)
- mark=mem.arena_mark(arena)
- check(failed(bidi_reorder(arena,&api,&paragraph,2,1).failure) && mem.arena_mark(arena)==mark)
- check(failed(bidi_reorder(arena,&api,&paragraph,0,4).failure) && mem.arena_mark(arena)==mark)
- broken=api
- broken.reorder_line=fail_reorder
- check(bidi_reorder(arena,&broken,&paragraph,0,2).kind==Kind.System && mem.arena_mark(arena)==mark)
- check(!failed(dynlib_close(&library.value).failure))
- check(paragraph.logical[1]==1488 && paragraph.starts[1]==1 && paragraph.ends[1]==3 && paragraph.levels[1]==saved_level)
+ region {
+  library:=dynlib_open("LIBRARY",dynlib.Now)
+  check(!failed(library.failure))
+  loaded:=bidi_load(library.value)
+  check(!failed(loaded.failure))
+  api:=loaded.api
+  CASE_CALLS
+  mark:=testing.alloc_begin()
+  check(failed(bidi_resolve(&api,"\xc0\xaf",bidi.Auto).failure) && testing.alloc_used(mark)==0)
+  check(failed(bidi_resolve(&api,"a\nb",bidi.Auto).failure) && testing.alloc_used(mark)==0)
+  check(failed(bidi_resolve(&api,"a\xe2\x80\xa9b",bidi.Auto).failure) && testing.alloc_used(mark)==0)
+  check(failed(bidi_resolve(&api,"abc",123).failure) && testing.alloc_used(mark)==0)
+  check(failed(bidi_load(nil).failure))
+  nil_api:=bidi.Api{}
+  check(!failed(bidi_resolve(&nil_api,"",bidi.Auto).failure))
+  check(bidi_resolve(&nil_api,"a",bidi.Auto).kind==Kind.InvalidInput && testing.alloc_used(mark)==0)
+  broken:=api
+  broken.log2vis=fail_resolve
+  region {
+   check(bidi_resolve(&broken,"abc",bidi.Auto).kind==Kind.System)
+  }
+  check(testing.alloc_used(mark)==0)
+  source:[4]u8=[97,215,144,98]
+  owned:=bidi_resolve(&api,source[..],bidi.Auto)
+  check(!failed(owned.failure) && owned.value.logical[1]==1488 && owned.value.starts[1]==1 && owned.value.ends[1]==3)
+  source[1]=120
+  paragraph:=owned.value
+  saved_level:=paragraph.levels[1]
+  line:=bidi_reorder(&api,&paragraph,0,2)
+  check(!failed(line.failure) && paragraph.levels[1]==saved_level)
+  mark=testing.alloc_begin()
+  check(failed(bidi_reorder(&api,&paragraph,2,1).failure) && testing.alloc_used(mark)==0)
+  check(failed(bidi_reorder(&api,&paragraph,0,4).failure) && testing.alloc_used(mark)==0)
+  broken=api
+  broken.reorder_line=fail_reorder
+  region {
+   check(bidi_reorder(&broken,&paragraph,0,2).kind==Kind.System)
+  }
+  check(testing.alloc_used(mark)==0)
+  check(!failed(dynlib_close(&library.value).failure))
+  check(paragraph.logical[1]==1488 && paragraph.starts[1]==1 && paragraph.ends[1]==3 && paragraph.levels[1]==saved_level)
+ }
 }
 
 // Writes data to path; whether it worked.
@@ -227,7 +233,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-fribidi-') as directory:
  for i,(text,base) in enumerate(CASES):
   starts=[];ends=[];offset=0
   for cp in text: starts.append(offset);offset+=len(cp.encode());ends.append(offset)
-  calls.append(f'save(arena,&api,{lit(text.encode())},{base},"{work}/dyn-{i}")')
+  calls.append(f'save(&api,{lit(text.encode())},{base},"{work}/dyn-{i}")')
   def array(values):return '{'+','.join(map(str,values or [0]))+'}'
   c_calls.append(f'{{const FriBidiChar input[]={array(list(map(ord,text)))};const uint32_t starts[]={array(starts)},ends[]={array(ends)};save(input,starts,ends,{len(text)},{base},"{work}/c-{i}");}}')
  source=SOURCE.replace('LIBRARY',library).replace('CASE_CALLS','\n'.join(calls))

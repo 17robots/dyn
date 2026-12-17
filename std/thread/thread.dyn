@@ -54,7 +54,7 @@ fn pthread_trampoline(context: rawptr) rawptr {
   return #cast(rawptr, #cast(usize, code))
 }
 
-fn spawn_pthread_untyped(arena: *mem.Arena, size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr {
+fn spawn_pthread_untyped(size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr in region {
   create_ptr := weak_pthread_create()
   join_ptr := weak_pthread_join()
   if create_ptr == nil || join_ptr == nil { fail .Unsupported }
@@ -94,8 +94,7 @@ fn spawn_pthread_untyped(arena: *mem.Arena, size: usize, entry: fn(rawptr) isize
     }
   }
 
-  mark := mem.arena_mark(arena)
-  thread := mem.push<Thread>(arena)
+  thread := #alloc(Thread)
   thread.pthread_entry = entry
   thread.pthread_context = context
   thread.is_pthread = true
@@ -103,58 +102,45 @@ fn spawn_pthread_untyped(arena: *mem.Arena, size: usize, entry: fn(rawptr) isize
   signals := os.block_quit_signals()
   err := create_fn(&thread.pthread_handle, attr_arg, pthread_trampoline, thread)
   os.restore_signals(signals)
-  if err != 0 {
-    mem.arena_rewind(arena, mark)
-    fail io.linux_err(0 - #cast(isize, err))
-  }
+  if err != 0 { fail io.linux_err(0 - #cast(isize, err)) }
   return thread
 }
 
-// Ownership: returns a stable node in the caller arena. Do not move its storage
-// or rewind, reset, or release it before successful join. Stack and context are
-// borrowed until successful join. Dyn thread_local globals are initialized per
-// thread; when libc is linked, pthreads are used automatically so C libraries
-// get full per-thread libc state.
-// Allocation: one zeroed Thread; arena exhaustion panics.
+// Ownership: returns a stable node in the active region. Keep the region alive
+// until successful join. Stack and context are borrowed until successful join.
+// Dyn thread_local globals are initialized per thread; when libc is linked,
+// pthreads are used automatically so C libraries get full per-thread libc state.
+// Allocation: one zeroed Thread in the active region.
 // Failure: invalid input has no native code; OS errors retain their negative code.
-// Failed creation rewinds the arena to its entry mark; no worker starts.
-// Thread safety: caller synchronizes arena access and shared context; one caller
+// Thread safety: caller synchronizes region access and shared context; one caller
 // controls each returned Thread's lifecycle.
-fn spawn_untyped(arena: *mem.Arena, stack: []u8, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr {
+fn spawn_untyped(stack: []u8, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr in region {
   if stack.len < 256 || entry == nil { fail .InvalidInput }
   if weak_pthread_create() != nil && weak_pthread_join() != nil {
-    return try spawn_pthread_untyped(arena, stack.len, entry, context)
+    return try spawn_pthread_untyped(stack.len, entry, context)
   }
-  mark := mem.arena_mark(arena)
-  thread := mem.push<Thread>(arena)
+  thread := #alloc(Thread)
   usable := stack.len
   tls := tls_prepare_thread(#cast(usize, &stack[0]), &usable)
   race_sync()
   signals := os.block_quit_signals()
   value := spawn_raw(&stack[0], usable, entry, context, &thread.tid, tls)
   os.restore_signals(signals)
-  if value < 0 {
-    mem.arena_rewind(arena, mark)
-    fail io.linux_err(value)
-  }
+  if value < 0 { fail io.linux_err(value) }
   return thread
 }
 
-// Same stable caller-arena node and context lifetime as spawn. Owns a mapped
-// stack until successful join; failed creation releases it and rewinds the node.
-fn spawn_with_size_untyped(arena: *mem.Arena, size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr {
+// Same stable region node and context lifetime as spawn. Owns a mapped
+// stack until successful join; failed creation releases it.
+fn spawn_with_size_untyped(size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr in region {
   if size < 256 || entry == nil || size > #max(usize) - os.StackGuard - 4096 { fail .InvalidInput }
   if weak_pthread_create() != nil && weak_pthread_join() != nil {
-    return try spawn_pthread_untyped(arena, size, entry, context)
+    return try spawn_pthread_untyped(size, entry, context)
   }
-  mark := mem.arena_mark(arena)
-  thread := mem.push<Thread>(arena)
+  thread := #alloc(Thread)
   // Private, anonymous, reserved lazily; the guard is the lowest 64 KiB.
   stack := os.stack_map(size)
-  if stack.code < 0 {
-    mem.arena_rewind(arena, mark)
-    fail io.linux_err(stack.code)
-  }
+  if stack.code < 0 { fail io.linux_err(stack.code) }
   thread.stack = stack.bytes
   usable := thread.stack.len - os.StackGuard
   tls := tls_prepare_thread(#cast(usize, &thread.stack[os.StackGuard]), &usable)
@@ -164,14 +150,13 @@ fn spawn_with_size_untyped(arena: *mem.Arena, size: usize, entry: fn(rawptr) isi
   os.restore_signals(signals)
   if value < 0 {
     os.stack_unmap(thread.stack)
-    mem.arena_rewind(arena, mark)
     fail io.linux_err(value)
   }
   return thread
 }
 
 // Ownership: success ends worker access and releases any owned stack.
-// The caller-arena node is not freed. Joining a zero or joined Thread succeeds.
+// The region-allocated node is not freed individually. Joining a zero or joined Thread succeeds.
 // Failure retains the owner; do not reclaim worker context or stack.
 // Thread safety: never join concurrently through copied Thread descriptors.
 pub fn join(thread: *Thread) !io.IoErr {

@@ -6,27 +6,27 @@ Dyn provides two TLS implementations:
   supporting `TLS_AES_256_GCM_SHA384` (hardware-accelerated AES-NI/PCLMULQDQ via
   `core/crypto/aesgcm`) and `TLS_CHACHA20_POLY1305_SHA256`, X25519 key exchange,
   Ed25519/P-256/RSA certificate verification, SNI/SAN hostname matching, OS trust-store
-  loading, and arena-allocated `*Session` state. Used automatically by `std/net/http` for
+  loading, and region-allocated `*Session` state. Used automatically by `std/net/http` for
   `https://` requests on every hosted target (Linux, macOS, Windows).
 - **`std/net/tls` (OpenSSL 3 on Linux):** Client and server TLS through OpenSSL 3.
 The binding uses `SSL_get1_peer_certificate`; OpenSSL 1.1.1 is not supported.
 
 - `client_config_create` loads provider-default trust roots and enables peer verification.
-- `server_config_create` accepts an arena for temporary PEM path strings.
-- `client_connection_create` accepts arena scratch for hostname verification and SNI,
+- `server_config_create` uses a temporary region for PEM path strings.
+- `client_connection_create` uses temporary region scratch for hostname verification and SNI,
   and does not retain it.
 - `server_connection_create` attaches an existing descriptor to a server configuration.
 - Successful configurations require `config_release(&context)`; connections
   require `connection_release(&connection)`. Both clear the handle, so a second
   release does nothing. Failed constructors release partially created handles.
-- Provider allocations are owned by OpenSSL, outside the Dyn arena. Sockets remain
+- Provider allocations are owned by OpenSSL, outside Dyn regions. Sockets remain
   caller-owned. Destroy connections before their configuration; close sockets separately.
 - `peer_certificate_owned` returns a provider reference requiring `certificate_release(&certificate)`.
 - ALPN input is validated length-prefixed wire format. Selected ALPN bytes borrow the
   connection until renegotiation or destruction. Servers choose with
   `server_alpn(context, &preference)`: the first protocol of `preference` the
   client offers wins; `preference` must outlive the context. Certificate subject/error text uses caller buffers.
-- Arena constructors rewind scratch on every return. Output slices and adapters never own it.
+- Constructors reclaim temporary scratch on every return. Output slices and adapters never own it.
 
 Calls that can fail return `T!io.IoErr`: a bad argument fails with
 `InvalidInput`, a failed certificate check with `PermissionDenied`, and any

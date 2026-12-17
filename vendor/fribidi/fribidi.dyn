@@ -1,11 +1,10 @@
 use dynlib "std/dynlib"
-use mem "heap/mem"
 use io "core/io"
 use utf8 "core/unicode/utf8"
 
 // FriBidi's fixed-width public C ABI. The API table borrows a caller-owned
 // loader handle. Keep it loaded during calls; all helper results are copied
-// into the caller arena and outlive native temporary storage/library closure.
+// into the active region and outlive native temporary storage/library closure.
 pub const Auto: u32 = 64
 pub const LeftToRight: u32 = 272
 pub const RightToLeft: u32 = 273
@@ -57,7 +56,7 @@ fn separator(cp: u32) bool {
 // in the source and maps. visual is FriBidi's convenience presentation output;
 // shape original logical source, not visual (which may contain mirrored or
 // Arabic presentation-form characters). Use levels/maps to position shaped runs.
-pub fn resolve(arena: *mem.Arena, api: *const Api, text: []const u8, base: u32) Paragraph!io.IoErr {
+pub fn resolve(api: *const Api, text: []const u8, base: u32) Paragraph!io.IoErr in region {
   if !direction(base) || text.len > 2147483647 { fail .InvalidInput }
   count: usize = 0
   offset: usize = 0
@@ -69,15 +68,14 @@ pub fn resolve(arena: *mem.Arena, api: *const Api, text: []const u8, base: u32) 
   }
   if count == 0 { return Paragraph{ base: base } }
   if api.log2vis == nil || api.get_bidi_types == nil { fail .InvalidInput }
-  mark := mem.arena_mark(arena)
-  logical := mem.push_array<u32>(arena, count)
-  visual := mem.push_array<u32>(arena, count)
-  starts := mem.push_array<usize>(arena, count)
-  ends := mem.push_array<usize>(arena, count)
-  logical_to_visual := mem.push_array<i32>(arena, count)
-  visual_to_logical := mem.push_array<i32>(arena, count)
-  levels := mem.push_array<i8>(arena, count)
-  types := mem.push_array<u32>(arena, count)
+  logical := #alloc([]u32, count)
+  visual := #alloc([]u32, count)
+  starts := #alloc([]usize, count)
+  ends := #alloc([]usize, count)
+  logical_to_visual := #alloc([]i32, count)
+  visual_to_logical := #alloc([]i32, count)
+  levels := #alloc([]i8, count)
+  types := #alloc([]u32, count)
   offset = 0
   for i in 0..count {
     decoded := utf8.decode(text, offset)
@@ -88,33 +86,25 @@ pub fn resolve(arena: *mem.Arena, api: *const Api, text: []const u8, base: u32) 
   }
   resolved := base
   if api.log2vis(&logical[0], #cast(i32, count), &resolved, &visual[0], &logical_to_visual[0], &visual_to_logical[0], &levels[0]) == 0 {
-    mem.arena_rewind(arena, mark)
     fail .Library(#cast(isize, 0))
   }
-  if !direction(resolved) {
-    mem.arena_rewind(arena, mark)
-    fail .InvalidInput
-  }
+  if !direction(resolved) { fail .InvalidInput }
   api.get_bidi_types(&logical[0], #cast(i32, count), &types[0])
   for i in 0..count {
     v := logical_to_visual[i]
     l := visual_to_logical[i]
     if v < 0 || l < 0 || #cast(usize, v) >= count || #cast(usize, l) >= count || levels[i] < 0 {
-      mem.arena_rewind(arena, mark)
       fail .InvalidInput
     }
   }
   for i in 0..count {
-    if visual_to_logical[logical_to_visual[i]] != #cast(i32, i) {
-      mem.arena_rewind(arena, mark)
-      fail .InvalidInput
-    }
+    if visual_to_logical[logical_to_visual[i]] != #cast(i32, i) { fail .InvalidInput }
   }
   return Paragraph{ logical: logical, visual: visual, starts: starts, ends: ends, logical_to_visual: logical_to_visual, visual_to_logical: visual_to_logical, levels: levels, types: types, base: resolved }
 }
 // Reorders a wrapped line with native L1/L2 handling. Does not mutate paragraph
 // levels/maps. Flags zero leave shaping, mirroring and mark placement to HB.
-pub fn reorder(arena: *mem.Arena, api: *const Api, paragraph: *const Paragraph, start, end: usize) Line!io.IoErr {
+pub fn reorder(api: *const Api, paragraph: *const Paragraph, start, end: usize) Line!io.IoErr in region {
   count := paragraph.logical.len
   if start > end || end > count || count > 2147483647 || paragraph.levels.len != count || paragraph.types.len != count || !direction(paragraph.base) {
     fail .InvalidInput
@@ -124,32 +114,26 @@ pub fn reorder(arena: *mem.Arena, api: *const Api, paragraph: *const Paragraph, 
   for i in start..end {
     if paragraph.levels[i] < 0 { fail .InvalidInput }
   }
-  mark := mem.arena_mark(arena)
-  levels := mem.push_array<i8>(arena, end - start)
-  map := mem.push_array<i32>(arena, end - start)
+  levels := #alloc([]i8, end - start)
+  map := #alloc([]i32, end - start)
   for i in 0..end - start {
     levels[i] = paragraph.levels[start + i]
     map[i] = #cast(i32, start + i)
   }
   if api.reorder_line(0, &paragraph.types[start], #cast(i32, end - start), 0, paragraph.base, &levels[0], nil, &map[0]) == 0 {
-    mem.arena_rewind(arena, mark)
     fail .Library(#cast(isize, 0))
   }
-  scratch := mem.arena_mark(arena)
-  seen := mem.push_array<u8>(arena, map.len)
-  for i in 0..map.len {
-    if map[i] < 0 || #cast(usize, map[i]) < start || #cast(usize, map[i]) >= end || levels[i] < 0 {
-      mem.arena_rewind(arena, mark)
-      fail .InvalidInput
+  region scratch {
+    seen := #alloc([]u8, map.len)
+    for i in 0..map.len {
+      if map[i] < 0 || #cast(usize, map[i]) < start || #cast(usize, map[i]) >= end || levels[i] < 0 {
+        fail .InvalidInput
+      }
+      index := #cast(usize, map[i]) - start
+      if seen[index] != 0 { fail .InvalidInput }
+      seen[index] = 1
     }
-    index := #cast(usize, map[i]) - start
-    if seen[index] != 0 {
-      mem.arena_rewind(arena, mark)
-      fail .InvalidInput
-    }
-    seen[index] = 1
   }
-  mem.arena_rewind(arena, scratch)
   return Line{ visual_to_logical: map, levels: levels }
 }
 

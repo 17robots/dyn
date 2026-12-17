@@ -49,84 +49,64 @@ distinct type UserId = u32
 ```
 
 Fixed-array lengths accept integer constants, simple nonnegative constant
-arithmetic (`[BufferCapacity]u8`, `[4 * mem.KiB]u8`), or `[_]T` on a variable
+arithmetic (`[BufferCapacity]u8`, `[4 * 1024]u8`), or `[_]T` on a variable
 or constant initialized with an array literal (`routes: [_]Route = [...]`).
 They do not accept runtime lengths. See the tested
 [memory patterns](memory-patterns.md) for complete examples.
 
 ## Choose storage from how long it is needed
 
-Dyn does not hide allocation. Start by deciding how long the value must live.
+Dyn does not hide allocation: a plain `fn` without `in region` or a `region` block cannot
+heap-allocate. Start by deciding how long the value must live:
 
-- Small, fixed, local value: ordinary local or fixed array.
-- Output whose maximum size is known: caller-provided slice.
-- Many values needed for the same span: arena.
-- Temporary work inside a function: mark and rewind a scratch arena.
-- Per-frame or per-request data: reset a dedicated arena after each iteration.
-- Foreign or OS resource: use its explicit acquire/release pair.
+- Small, fixed, local value: ordinary local or fixed array on the stack.
+- Output whose maximum size is known: caller-provided slice (or `fmt.Buffer`).
+- Temporary or scoped dynamic work: a lexical `region { ... }` block (reclaimed in bulk at `}`).
+- Bounded zero-syscall scratch: a fixed-buffer `region scratch(buf[..]) { ... }`.
+- Long-lived independent object with variable-sized data: a struct owning a `mem: region` field
+  (auto-released on scope exit, overwrite, `#delete`, or `#clear`).
+- Foreign or OS resource: use its explicit open/close pair with `defer`.
 
 ```dyn
-use "heap/mem"
-
-fn do_work(scratch: *mem.Arena) {
-  mark := mem.arena_mark(scratch)
-  defer { mem.arena_rewind(scratch, mark) }
-
-  bytes := mem.push_bytes(scratch, 1024)
-  _ = bytes
-  // bytes becomes invalid when this function rewinds scratch.
+fn do_work() {
+  region scratch(limit: 64 * 1024) {
+    bytes := #alloc([]u8, 1024)
+    _ = bytes
+    // bytes is reclaimed automatically when scratch exits at `}`.
+  }
 }
 
 fn main() {
-  root := mem.arena_alloc(mem.MiB)
-  defer mem.arena_release(root)
-  do_work(root)
+  do_work()
 }
 ```
 
-An arena is a `*mem.Arena`, with its header in its first backing block. Create it
-explicitly: `mem.arena_alloc(0)` chooses the target's default block size. Owned
-arenas add blocks when needed without moving earlier allocations. For a backing
-budget, use `mem.arena_from_source(mem.pages(limit))`; the limit includes every
-block's header. Pushes succeed or panic, like an index out of range.
-
-A nil owner pointer is inactive, not a lazily allocating arena. Pass the pointer
-directly. Never copy or reconstruct a live header through `arena.*`; pointer
-handles do not enforce uncopiability. Reset invalidates all allocations and frees
-later blocks, retaining the first block. Rewind invalidates later allocations and
-frees blocks added after the mark. Release invalidates the arena pointer too:
-release an owner once, then discard or nil the pointer. Releasing nil is safe.
-
-Where running out is an expected outcome, such as a fixed buffer sized for
-typical input, `mem.try_push<T>`, `try_push_array<T>`, `try_push_value` and
-`try_push_bytes` fail with `mem.AllocErr` instead of panicking.
-
-Caller-buffer arenas never grow. The aligned header consumes `mem.ArenaHeader`
-bytes plus up to 15 initial alignment bytes, so provide payload size plus
-`mem.ArenaBufferOverhead` bytes to guarantee that payload capacity. A smaller
-buffer that cannot hold the header panics. After releasing a buffer arena,
-initialize its backing with `arena_from_buffer` again before reuse.
-
-For long-running programs, partition one root arena by how long each part is needed:
+A function that allocates into the caller's active region declares `in region` (or `in region out`
+to bind `out: *region` so it can open an inner scratch region and switch back with `in out { ... }`):
 
 ```dyn
-root := mem.arena_alloc(mem.MiB)
-defer mem.arena_release(root)
-permanent := mem.arena_from_source(mem.within(root, 512 * mem.KiB))
-frame := mem.arena_from_source(mem.within(root, 256 * mem.KiB))
-scratch := mem.arena_from_source(mem.within(root, 256 * mem.KiB))
+use "heap/strings"
+
+fn build_greeting(name: str) str in region out {
+  region scratch(from: &out) {
+    tmp := strings.format("hello, {}!", name)
+    in out {
+      return #clone(tmp)
+    }
+  }
+}
 ```
 
-Store application state in `permanent`, reset `frame` once per loop/request, and rewind `scratch`
-inside temporary operations. Each child takes its blocks from the parent as it
-grows, and each child limit includes its blocks' headers. A result returned from a scratch operation must be copied
-into storage that lives long enough.
+Lexical regions keep a 128-byte header on the stack and recycle their primary OS block across
+consecutive scopes (~5 ns). Configure a region with `from: &parent`, `limit: N`, `block: N`, or
+`label: "name"`. Allocations succeed or panic (like an out-of-bounds index); check input sizes
+before starting and size `limit:` from your workload using `--region-stats`.
 
-`mem.KiB`, `mem.MiB`, and `mem.GiB` express binary byte units, not recommended
-budgets. The capacities above are illustrative. Name application limits and measure
-use with `mem.arena_used` before selecting budgets. For an input-dependent array count, use
-`mem.push_array<Item>(arena, count)`: it checks the size multiplication and returns
-zeroed `[]Item`.
+For per-frame or per-request loops where last frame's data must stay readable for one more frame,
+keep two `region` handles on a struct, swap them with `#take`, and `#clear` the older one each
+frame. For everyday growable lists, maps, and sets inside a region, use built-in `[..]T`,
+`map[K]V`, and `map[K]bool`. For an input-dependent fixed slice, use `#alloc([]Item, count)`: it
+checks the size multiplication and returns zeroed `[]Item`.
 
 ## Slices, strings, arrays, and pointers
 
@@ -160,9 +140,10 @@ fn main() {
 }
 ```
 
-Do not keep a pointer or slice after its stack frame, arena mark, reset, or mapping has ended. Dyn
-checks bounds, nil, and alignment always; `--check-memory` catches a use after the memory went
-away. The [four memory rules](memory.md#four-rules) are the whole model.
+Do not keep a pointer or slice after its stack frame, `region`, or mapping has ended. The compiler
+rejects region escapes and local container-borrow invalidation at compile time; bounds, nil, and
+alignment are always checked, and `--check-memory` faults stale accesses at runtime. The
+[four memory rules](memory.md#four-rules) are the whole model.
 
 ## Functions and conversions
 
@@ -221,16 +202,18 @@ gives its meaning ("not found"). The error does not carry the path, so the
 code that catches it names what it was working on:
 
 ```dyn
-fn copy(arena: *mem.Arena, path: []const u8, copy_path: []const u8) !io.IoErr {
-  text := try fs.read_all(arena, path, 1 << 20)
+fn copy(path: str, copy_path: str) !io.IoErr in region {
+  text := try fs.read_all(path, 1 << 20)
   try fs.write_all(copy_path, text)
 }
 ```
 
 ```dyn
-copy(arena, path, copy_path) catch err {
-  console.eprintln("tool: copy {}: {}", path, err)
-  return 1
+region {
+  copy(path, copy_path) catch err {
+    console.eprintln("tool: copy {}: {}", path, err)
+    return 1
+  }
 }
 ```
 
@@ -240,8 +223,8 @@ names, nested operations) without inventing ad-hoc `{ ok: bool, error: str }`
 structs, return `T!errors.Err` from `heap/errors`:
 
 ```dyn
-raw := fs.read_all(arena, path, mem.MiB) catch err {
-  fail errors.wrap(arena, err, "reading config {}", path)
+raw := fs.read_all(path, 1024 * 1024) catch err {
+  fail errors.wrap(err, "reading config {}", path)
 }
 ```
 
@@ -273,8 +256,8 @@ fn settings(root: *const json.Value) Settings!io.IoErr {
 ```
 
 Iterators return their value and set `ended` on their state at the end;
-the end of the input is not a failure. Cleanup cannot fail (`fs.close`,
-`mem.arena_release`), so it works in a `defer` after any failure.
+the end of the input is not a failure. Cleanup cannot fail (`fs.close`),
+so it works in a `defer` after any failure.
 
 ### Writing a library
 
@@ -293,8 +276,8 @@ the end of the input is not a failure. Cleanup cannot fail (`fs.close`,
    straight through.
 
 ```dyn
-pub fn unpack(arena: *mem.Arena, data: []const u8, limit: usize) []const u8!parse.ParseErr {
-  inflated := try deflate.decompress(arena, data)
+pub fn unpack(data: []const u8, limit: usize) []const u8!parse.ParseErr in region {
+  inflated := try deflate.decompress(data)
   if inflated.value.len > limit {
     fail .TooLarge(limit)
   }
@@ -305,8 +288,9 @@ pub fn unpack(arena: *mem.Arena, data: []const u8, limit: usize) []const u8!pars
 Other outcomes are values, not failures:
 
 - **Absence in memory you own:** tree navigation returns an empty stub.
-  `map.get` fails with `NotFound`, like lookups into input (JSON, INI,
-  HTTP); `map.contains` and `map.get_or` answer without a catch.
+  Built-in `map[K]V` lookup `m[k]` returns `V!` (failing when absent, handled with
+  `m[k] catch fallback` or `try m[k]`), while `k in m` tests membership without a catch and
+  `#upsert(&m, k, init)` inserts-or-returns `*V` in one lookup.
 - **A search that misses fails:** every byte `find*` (`bytes.find`,
   `find_byte`, `find_last`) and `sort.search` returns `usize!`. Handle the
   miss with `try`, a fallback such as `bytes.find(text, ",") catch text.len`,
@@ -341,13 +325,11 @@ for {
 }
 ```
 
-`pop` on `heap/container/array` and `core/container/ring` returns `T!` and fails
-when the container is empty: `last := try array.pop(&items)`, or
-`array.pop(&items) catch fallback`.
+`#pop(&xs)` on `[..]T` and `ring.pop` on `core/container/ring` return `T!` and fail
+when the container is empty: `last := try #pop(&items)`, or `#pop(&items) catch fallback`.
 
 Ownership is independent of success: say whether a returned slice borrows the
-input, occupies caller storage or lives in a supplied arena, and never allocate
-on failure.
+input, occupies caller storage, or lives in the active `region`.
 
 Use `defer` immediately after acquiring a resource. Defers run in LIFO order on normal scope exit
 and control transfer; a panic does not run them.
@@ -374,14 +356,14 @@ fn describe(state: State) []const u8 {
 }
 ```
 
-Use `for item in values` when copying each element is fine. Use `for *item` when mutating array/slice
-elements in place. Use `for item, i in values` (or `for *item, i`) when the body needs the element
-and its `usize` index. Use `for i in 0..count` for index loops instead of a manual counter; use `..=`
+Use `for item in values` when copying each element is fine. Use `for *item` when mutating array,
+slice, or `[..]T` elements in place. Use `for item, i in values` (or `for *item, i`) when the body
+needs the element and its `usize` index. For `map[K]V`, use `for k in m`, `for k, v in m`, or
+`for k, *v in m`. Use `for i in 0..count` for index loops instead of a manual counter; use `..=`
 when the last value is included. Use `for i in #reverse(0..count)` or `for value in
-#reverse(values)` to walk backwards instead of a manual down-counter. Use `for line in
-bytes.lines(text)` (or `map.walk`, `set.walk`, `parse.integers`) instead of a `for next(&it)` loop
-that reads `it.item` by hand; give your own iterator struct an `item` field and a `next...` function
-to get the same form. Use condition-form `for condition` or bare `for {}` for state
+#reverse(values)` to walk backwards instead of a manual down-counter. For iterators such as
+`bytes.lines(text)` or `parse.integers(line)`, walk them explicitly with a condition loop:
+`lines := bytes.lines(text); for bytes.next_line(&lines) { ... }`. Use condition-form `for condition` or bare `for {}` for state
 machines and event loops. Loop and block names are reusable once their scope ends, so consecutive
 loops can all use `i` or `value`.
 
@@ -439,14 +421,14 @@ promoted types. Do not expose Dyn slices, strings, or `any` as if they were C va
 
 ## Practical rules
 
-- Make ownership visible in parameter names and documentation: say which arena a result lives in.
-- Let callers provide buffers or arenas; do not allocate secretly.
-- Group allocations by how long they are needed instead of freeing objects individually.
-- Use scratch results before the scratch arena is rewound or released.
+- Make allocation visible in function signatures (`in region`) and document what each result borrows.
+- Let callers provide buffers or active regions; do not allocate secretly.
+- Group allocations by how long they are needed in lexical `region { ... }` blocks or struct-owned `mem: region` fields.
+- Wrap loop-local work in an inner `region scratch { ... }` so outer regions do not grow per iteration.
 - Prefer `[]const u8` and `*const T` when mutation is unnecessary.
 - Use lossless implicit conversions; make lossy intent visible with `#cast`.
 - Check expected failures; panic only when continuing would violate an invariant.
-- Make zero a useful empty or inactive value; initialize arena pointers before allocation.
+- Make zero a useful empty or inactive value; empty `region`, `[..]T`, and `map[K]V` fields initialize lazily on first use.
 - Keep imported names qualified and publish only the module's intended API.
 - Use `_ = function()` when intentionally discarding a non-void result.
 - Compile with `dyn check DIR`; test debug and release builds.

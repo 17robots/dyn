@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-import-suggestions-') as temporary:
     for idx, (bad, good) in enumerate((
         ('std/json', 'heap/encoding/json'),
         ('core/crypto/pem', 'heap/crypto/pem'),
-        ('array', 'heap/container/array'),
+        ('hex', 'heap/encoding/hex'),
     )):
         one = base / f'wrong_{idx}'
         one.mkdir()
@@ -63,11 +63,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-import-suggestions-') as temporary:
     (wrong / 'main.dyn').write_text(
         'use "std/json"\n'
         'use "core/crypto/pem"\n'
-        'use "array"\n'
+        'use "hex"\n'
         'fn main() {\n'
         '  _ = json.is_missing\n'
         '  _ = pem.decode\n'
-        '  _ = array.make<i32>\n'
+        '  _ = hex.encoded_len\n'
         '}\n'
     )
     fx = run('fix', str(wrong))
@@ -75,11 +75,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-import-suggestions-') as temporary:
     fixed_wrong = (wrong / 'main.dyn').read_text()
     assert 'use "heap/encoding/json"\n' in fixed_wrong, fixed_wrong
     assert 'use "heap/crypto/pem"\n' in fixed_wrong, fixed_wrong
-    assert 'use "heap/container/array"\n' in fixed_wrong, fixed_wrong
+    assert 'use "heap/encoding/hex"\n' in fixed_wrong, fixed_wrong
 
     # 2. Fuzzy typos show suggestion (not auto-applied by `dyn fix`).
     for idx, (bad, good) in enumerate((
-        ('heap/mme', 'heap/mem'),
+        ('heap/pat', 'heap/path'),
         ('std/jsno', 'heap/encoding/json'),
     )):
         typo = base / f'typo_{idx}'
@@ -96,25 +96,24 @@ with tempfile.TemporaryDirectory(prefix='dyn-import-suggestions-') as temporary:
     missing.mkdir()
     (missing / 'main.dyn').write_text(
         '#target(os: linux)\n'
-        'fn greet(a: *mem.Arena) {\n'
-        '  _ = a\n'
+        'fn greet(v: *const json.Value) {\n'
+        '  _ = v\n'
         '  console.println("hi")\n'
         '}\n'
         'fn main() {\n'
-        '  a := mem.arena_alloc(0)\n'
-        '  defer mem.arena_release(a)\n'
-        '  greet(a)\n'
+        '  v := &json.Nil\n'
+        '  greet(v)\n'
         '}\n'
     )
     chk_missing = run('check', str(missing))
-    assert 'unknown type \'mem.Arena\'; add use "heap/mem"' in chk_missing.stderr, chk_missing.stderr
+    assert 'unknown type \'json.Value\'; add use "heap/encoding/json"' in chk_missing.stderr, chk_missing.stderr
     assert 'unknown name \'console\'; add use "std/console"' in chk_missing.stderr, chk_missing.stderr
-    assert 'fix: insert \'use "heap/mem"\' at 2:1' in chk_missing.stderr, chk_missing.stderr
+    assert 'fix: insert \'use "heap/encoding/json"\' at 2:1' in chk_missing.stderr, chk_missing.stderr
     fx_missing = run('fix', str(missing))
     assert fx_missing.returncode == 0, fx_missing.stdout + fx_missing.stderr
     fixed_missing = (missing / 'main.dyn').read_text()
     assert fixed_missing.startswith('#target(os: linux)\n'), fixed_missing
-    assert 'use "heap/mem"\n' in fixed_missing and 'use "std/console"\n' in fixed_missing, fixed_missing
+    assert 'use "heap/encoding/json"\n' in fixed_missing and 'use "std/console"\n' in fixed_missing, fixed_missing
     assert run('check', str(missing)).returncode == 0
 
     # 4. Member-based disambiguation (heap/font vs heap/ui/font) and no false positives.
@@ -138,7 +137,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-import-suggestions-') as temporary:
     assert "import 'my_missing_pkg' does not resolve inside project root" in chk_loc.stderr, chk_loc.stderr
 
     # 5. `dyn docs` short names and ambiguous names.
-    for short, expected_frag in (('json', 'heap/encoding/json'), ('mem', 'heap/mem'), ('std/json', 'heap/encoding/json')):
+    for short, expected_frag in (('json', 'heap/encoding/json'), ('hex', 'heap/encoding/hex'), ('std/json', 'heap/encoding/json')):
         rd = run('docs', short)
         assert rd.returncode == 0, (short, rd.stdout, rd.stderr)
         assert expected_frag in rd.stdout, (short, rd.stdout[:300])

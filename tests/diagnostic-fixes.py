@@ -40,30 +40,31 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-corpus-') as temporary:
     # JSON carries the fix with its byte offset, and whether dyn fix applies it.
     project = Path(temporary) / 'json'
     project.mkdir()
-    (project / 'main.dyn').write_text('use "heap/mem"\nfn main() {\n  a := mem.arena_alloc(0)\n'
-                                      '  _ = mem.push_bytes_uninit(a, 1)\n  _ = mem.push_aray(u8, a, 1)\n}\n')
+    (project / 'main.dyn').write_text('use "core/bytes"\nfn main() {\n'
+                                      '  _ = bytes.ascii_to_lower(\'A\')\n  _ = bytes.equel("a", "b")\n}\n')
     reports = [json.loads(line) for line in run('check', str(project), '--diagnostics', 'json').stderr.splitlines()]
     renamed, guessed = reports
     source = (project / 'main.dyn').read_text().encode()
     fix = renamed['fix']
-    assert fix['certain'] and fix['replacement'] == 'push_bytes', renamed
-    assert source[fix['offset']:fix['offset'] + fix['length']] == b'push_bytes_uninit', fix
-    assert fix['range']['start'] == {'line': 4, 'column': 11}, fix
-    assert not guessed['fix']['certain'] and guessed['fix']['replacement'] == 'push_array', guessed
+    assert fix['certain'] and fix['replacement'] == 'ascii_lower', renamed
+    assert source[fix['offset']:fix['offset'] + fix['length']] == b'ascii_to_lower', fix
+    assert fix['range']['start'] == {'line': 3, 'column': 13}, fix
+    assert not guessed['fix']['certain'] and guessed['fix']['replacement'] == 'equal', guessed
     # Text output shows the fix under the snippet.
     text = run('check', str(project)).stderr
-    assert " fix: replace 'push_bytes_uninit' with 'push_bytes'" in text, text
-    assert " suggestion: replace 'push_aray' with 'push_array'" in text, text
+    assert " fix: replace 'ascii_to_lower' with 'ascii_lower'" in text, text
+    assert " suggestion: replace 'equel' with 'equal'" in text, text
 # A cast suggestion in an imported module names what the source says, not
 # the module's mangled name for it.
 with tempfile.TemporaryDirectory(prefix='dyn-fix-module-names-') as temporary:
     project = Path(temporary)
     (project / 'game').mkdir()
-    (project / 'game/game.dyn').write_text('use "heap/mem"\n\npub const Count: i32 = 4\n\n'
-                                           'pub fn take(arena: *mem.Arena) []u8 {\n'
-                                           '  return mem.push_array<u8>(arena, Count)\n}\n')
-    (project / 'main.dyn').write_text('use "game"\nuse "heap/mem"\n\nfn main() {\n'
-                                      '  _ = game.take(mem.arena_alloc(0))\n}\n')
+    (project / 'game/game.dyn').write_text('pub const Count: i32 = 4\n\n'
+                                           'fn reserve_bytes(n: usize) []u8 in region { return #alloc([]u8, n) }\n\n'
+                                           'pub fn take() []u8 in region {\n'
+                                           '  return reserve_bytes(Count)\n}\n')
+    (project / 'main.dyn').write_text('use "game"\n\nfn main() {\n'
+                                      '  region {\n    _ = game.take()\n  }\n}\n')
     text = run('check', str(project)).stderr
     assert "write #cast(usize, Count)" in text and "replace 'Count' with '#cast(usize, Count)'" in text, text
     assert 'dyn_m' not in text, text

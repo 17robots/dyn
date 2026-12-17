@@ -9,41 +9,40 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "std/console"
-use "heap/mem"
 
 enum Color { Red, Green, Blue }
 enum Shape { Dot, Circle(f64) }
 struct Settings { size: i32 = 7, name: []const u8 = "x", flags: u64 }
 
-fn dirty<T>(arena: *mem.Arena) *T {
-  value := mem.push<T>(arena)
+fn dirty<T>() *T in region {
+  value := #alloc(T)
   bytes := #slice(#cast(*u8, value), #sizeof(T))
   for i in 0..bytes.len { bytes[i] = 0xab }
   return value
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  s := dirty<Settings>(arena)
-  #init(s)
-  n := dirty<u64>(arena)
-  #init(n)
-  a := dirty<[5]u16>(arena)
-  #init(a)
-  t := dirty<[]const u8>(arena)
-  #init(t)
-  c := dirty<Color>(arena)
-  #init(c)
-  p := dirty<Shape>(arena)
-  #init(p)
-  f := dirty<f64>(arena)
-  #init(f)
-  pushed := mem.push<Settings>(arena)
-  console.println("{} {} {} {} {} {} {} {} {}", s.size, s.name, s.flags, n.*, a.*[4], t.*.len, c.* == Color.Red, f.*, pushed.size)
-  case p.* {
-    Shape.Dot => { console.println("dot") }
-    _ => { console.println("not dot") }
+  region {
+    s := dirty<Settings>()
+    #init(s)
+    n := dirty<u64>()
+    #init(n)
+    a := dirty<[5]u16>()
+    #init(a)
+    t := dirty<[]const u8>()
+    #init(t)
+    c := dirty<Color>()
+    #init(c)
+    p := dirty<Shape>()
+    #init(p)
+    f := dirty<f64>()
+    #init(f)
+    pushed := #alloc(Settings)
+    console.println("{} {} {} {} {} {} {} {} {}", s.size, s.name, s.flags, n.*, a.*[4], t.*.len, c.* == Color.Red, f.*, pushed.size)
+    case p.* {
+      Shape.Dot => { console.println("dot") }
+      _ => { console.println("not dot") }
+    }
   }
 }
 '''

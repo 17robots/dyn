@@ -67,8 +67,8 @@ pub fn string_bytes(env: Env, value: Object, buffer: []u8) []u8!io.IoErr {
   size := #cast(usize, bytes(env.pointer, value.pointer))
   if size >= buffer.len { fail .Capacity }
   characters := #cast(fn(rawptr, rawptr) i32, function(env, SlotGetStringLength))
-  region := #cast(fn(rawptr, rawptr, i32, i32, *u8), function(env, SlotGetStringUTFRegion))
-  region(env.pointer, value.pointer, 0, characters(env.pointer, value.pointer), &buffer[0])
+  get_region := #cast(fn(rawptr, rawptr, i32, i32, *u8), function(env, SlotGetStringUTFRegion))
+  get_region(env.pointer, value.pointer, 0, characters(env.pointer, value.pointer), &buffer[0])
   return buffer[..size]
 }
 

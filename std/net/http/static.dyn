@@ -3,7 +3,6 @@ use gzip "heap/compress/gzip"
 use files "std/fs"
 use hash "core/hash"
 use io "core/io"
-use mem "heap/mem"
 use paths "heap/path"
 use sorting "core/sort"
 
@@ -105,13 +104,13 @@ fn compressible(media: str) bool {
     bytes.starts_with(raw, "image/svg+xml") || bytes.starts_with(raw, "application/wasm")
 }
 
-// An Asset for body with path, in arena: content type from the extension,
-// the strong ETag from a 64-bit FNV-1a hash, and a gzip copy at level 9 when
-// the type compresses and the copy is smaller. body is borrowed.
-pub fn push_asset(arena: *mem.Arena, path: str, body: []const u8) Asset {
+// An Asset for body with path, in the active region: content type from the
+// extension, the strong ETag from a 64-bit FNV-1a hash, and a gzip copy at
+// level 9 when the type compresses and the copy is smaller. body is borrowed.
+pub fn push_asset(path: str, body: []const u8) Asset in region out {
   item := Asset{ path: path, content_type: content_type(path), body: body }
   digest := hash.fnv1a64(body)
-  tag := mem.push_bytes(arena, 18)
+  tag := #alloc([]u8, 18)
   digits := "0123456789abcdef"
   tag[0] = '"'
   for i in 0..16 {
@@ -120,12 +119,15 @@ pub fn push_asset(arena: *mem.Arena, path: str, body: []const u8) Asset {
   tag[17] = '"'
   item.etag = #cast(str, tag)
   if compressible(item.content_type) && body.len > 256 {
-    mark := mem.arena_mark(arena)
-    encoded := gzip.compress(arena, body, 9)
-    if encoded.len > 0 && encoded.len < body.len {
-      item.gzip = encoded
-    } else {
-      mem.arena_rewind(arena, mark)
+    region gz {
+      encoded := gzip.compress(body, 9)
+      if encoded.len > 0 && encoded.len < body.len {
+        in out {
+          dst := #alloc([]u8, encoded.len)
+          _ = slice.copy(dst, encoded)
+          item.gzip = dst
+        }
+      }
     }
   }
   return item
@@ -137,11 +139,11 @@ fn asset_less(left: Asset, right: Asset) bool {
 
 // Assets from path, body pairs, such as ("app.js", #load("static/app.js")),
 // sorted for find_asset. A last path without a body is left out.
-pub fn assets_of(arena: *mem.Arena, pairs: ...[]const u8) Assets {
+pub fn assets_of(pairs: ...[]const u8) Assets in region {
   count := pairs.len / 2
-  items := mem.push_array<Asset>(arena, count)
+  items := #alloc([]Asset, count)
   for i in 0..count {
-    items[i] = push_asset(arena, #cast(str, pairs[2 * i]), pairs[2 * i + 1])
+    items[i] = push_asset(#cast(str, pairs[2 * i]), pairs[2 * i + 1])
   }
   assets := Assets{ items: items, count: count }
   sort_assets(&assets)
@@ -181,54 +183,56 @@ pub fn find_asset(assets: *const Assets, path: str) *const Asset {
   return nil
 }
 
-// Every regular file below root, recursively, read into arena as assets in
-// storage, sorted. Names starting with '.' are skipped. Fails with Capacity
-// when storage is too small or a file exceeds maximum bytes, InvalidInput
-// for directories nested more than 32 deep, and with the operating system's
-// failure when a directory or file cannot be read.
-pub fn load_directory(arena: *mem.Arena, root: str, storage: []Asset, maximum: usize) Assets!io.IoErr {
+// Every regular file below root, recursively, read into the active region as
+// assets in storage, sorted. Names starting with '.' are skipped. Fails with
+// Capacity when storage is too small or a file exceeds maximum bytes,
+// InvalidInput for directories nested more than 32 deep, and with the
+// operating system's failure when a directory or file cannot be read.
+pub fn load_directory(root: str, storage: []Asset, maximum: usize) Assets!io.IoErr in region {
   assets := Assets{ items: storage }
-  try load_tree(arena, root, "", &assets, maximum, 0)
+  try load_tree(root, "", &assets, maximum, 0)
   sort_assets(&assets)
   return assets
 }
 
-fn join_temp_path(scratch: []u8, arena: *mem.Arena, left: str, right: str) str {
-  if left.len + right.len + 2 + mem.ArenaBufferOverhead <= scratch.len {
-    temp := mem.arena_from_buffer(scratch)
-    return paths.join(temp, left, right)
-  }
-  return paths.join(arena, left, right)
-}
-
-fn load_tree(arena: *mem.Arena, root: str, relative: str, assets: *Assets, maximum: usize, depth: usize) !io.IoErr {
+fn load_tree(root: str, relative: str, assets: *Assets, maximum: usize, depth: usize) !io.IoErr in region out {
   if depth > 32 { fail .InvalidInput }
-  path_scratch: [1024 + mem.ArenaBufferOverhead]u8
-  directory_path := root
-  if relative.len > 0 {
-    directory_path = join_temp_path(path_scratch[..], arena, root, relative)
-  }
-  listing: [4096]u8
-  directory := try files.open_directory(directory_path, listing[..])
-  defer files.close_directory(&directory)
-  for {
-    entry := try files.next_entry(&directory)
-    if directory.ended { return }
-    if entry.name.len == 0 || entry.name[0] == '.' { continue }
-    if entry.kind == .Directory {
-      child_dir := join_temp_path(path_scratch[..], arena, relative, entry.name)
-      try load_tree(arena, root, child_dir, assets, maximum, depth + 1)
-      continue
+  region dir_scratch {
+    directory_path := root
+    if relative.len > 0 {
+      directory_path = paths.join(root, relative)
     }
-    if entry.kind != .File { continue }
-    // More files than asset storage.
-    if assets.count == assets.items.len { fail .Capacity }
-    child := paths.join(arena, relative, entry.name)
-    path := join_temp_path(path_scratch[..], arena, root, child)
-    // A failed read must not become an empty asset.
-    contents := try files.read_all(arena, path, maximum)
-    assets.items[assets.count] = push_asset(arena, child, contents)
-    assets.count += 1
+    listing: [4096]u8
+    directory := try files.open_directory(directory_path, listing[..])
+    defer files.close_directory(&directory)
+    for {
+      entry := try files.next_entry(&directory)
+      if directory.ended { return }
+      if entry.name.len == 0 || entry.name[0] == '.' { continue }
+      if entry.kind == .Directory {
+        region sub_scratch {
+          child_dir := paths.join(relative, entry.name)
+          in out {
+            try load_tree(root, child_dir, assets, maximum, depth + 1)
+          }
+        }
+        continue
+      }
+      if entry.kind != .File { continue }
+      // More files than asset storage.
+      if assets.count == assets.items.len { fail .Capacity }
+      region file_scratch {
+        child_tmp := paths.join(relative, entry.name)
+        path := paths.join(root, child_tmp)
+        in out {
+          child := paths.join(relative, entry.name)
+          // A failed read must not become an empty asset.
+          contents := try files.read_all(path, maximum)
+          assets.items[assets.count] = push_asset(child, contents)
+          assets.count += 1
+        }
+      }
+    }
   }
 }
 

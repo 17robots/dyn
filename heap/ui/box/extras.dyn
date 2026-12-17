@@ -1,11 +1,10 @@
-use "core/slice"
 // Small composed widgets with caller-owned state. Build floating menus and
 // tooltips after ordinary content so they draw above it. They stay clipped to
 // the root viewport; positioning uses framebuffer coordinates.
 
 // A tab button. The selected index belongs to the caller; build the selected
 // page after the tab row. IDs need only be distinct within that tab group.
-pub fn tab(state: *State, label: []const u8, index: usize, selected: *usize) Signal {
+pub fn tab(state: *State, label: []const u8, index: usize, selected: *usize) Signal in region {
   result := button(state, label)
   if result.clicked {
     selected.* = index
@@ -21,7 +20,7 @@ pub fn tab(state: *State, label: []const u8, index: usize, selected: *usize) Sig
 // caller, which can close open before building the frame's ordinary widgets.
 pub struct Menu { open: bool, anchor: [2]f32 }
 
-pub fn menu_button(state: *State, label: []const u8, menu: *Menu) Signal {
+pub fn menu_button(state: *State, label: []const u8, menu: *Menu) Signal in region {
   result := button(state, label)
   if result.clicked {
     menu.open = !menu.open
@@ -34,7 +33,7 @@ pub fn menu_button(state: *State, label: []const u8, menu: *Menu) Signal {
 // On true, build menu_item calls (or custom content), then call menu_end.
 // On false, no parent stack changes. The returned panel can be customized
 // through parent(state), for example to set a minimum width.
-pub fn menu_begin(state: *State, label: []const u8, menu: *Menu) bool {
+pub fn menu_begin(state: *State, label: []const u8, menu: *Menu) bool in region {
   if state.input.escape {
     menu.open = false
   }
@@ -51,7 +50,7 @@ pub fn menu_begin(state: *State, label: []const u8, menu: *Menu) bool {
 
 // Closes the menu after an item activates. Finish the current menu tree even
 // after activation, then use menu.open when deciding whether to build next frame.
-pub fn menu_item(state: *State, label: []const u8, menu: *Menu) Signal {
+pub fn menu_item(state: *State, label: []const u8, menu: *Menu) Signal in region {
   result := button(state, label)
   if result.clicked {
     menu.open = false
@@ -66,15 +65,13 @@ pub fn menu_end(state: *State) {
 
 // An immediate tooltip for a hovered clickable target. Delay policy belongs
 // to the caller. Returns nil when hidden; no parent stack changes remain.
-pub fn tooltip(state: *State, label: []const u8, text: []const u8, target: *const Box) *Box {
+pub fn tooltip(state: *State, label: []const u8, text: []const u8, target: *const Box) *Box in region {
   if target == nil || state.hot != target.key || !inside(target.visible, state.input.x, state.input.y) {
     return nil
   }
   push_parent(state, state.root)
   panel := build(state, DrawBackground | DrawBorder | DrawText | FloatingX | FloatingY, label)
-  copied := mem.push_bytes(state.frame, text.len)
-  _ = slice.copy(copied, text)
-  panel.text = copied
+  panel.text = #clone(text)
   panel.width = text_size(6.0, 1.0)
   panel.height = text_size(4.0, 1.0)
   panel.floating[0] = target.rect[0]
@@ -90,7 +87,7 @@ pub struct Split { position: f32, start: f32 }
 // A six-pixel divider. Put it between two panes whose sizes derive from
 // split.position; extent is the space available to both panes, excluding the
 // divider. minimum applies to each pane, reduced when the extent is too small.
-pub fn splitter(state: *State, label: []const u8, axis: u8, extent: f32, minimum: f32, split: *Split) Signal {
+pub fn splitter(state: *State, label: []const u8, axis: u8, extent: f32, minimum: f32, split: *Split) Signal in region {
   if axis > 1 {
     #panic("splitter axis must be 0 or 1")
   }

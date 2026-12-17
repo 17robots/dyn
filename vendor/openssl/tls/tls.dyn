@@ -1,7 +1,6 @@
 use io "core/io"
 #target(kernel: linux)
 use "heap/c"
-use "heap/mem"
 #link("ssl")
 #link("crypto")
 
@@ -89,13 +88,13 @@ fn server_context_from_paths(certificate: *const u8, key: *const u8) Context!io.
   return context
 }
 
-// The arena supplies temporary C strings only; OpenSSL owns the result.
-pub fn server_context_create(arena: *mem.Arena, certificate: []const u8, key: []const u8) Context!io.IoErr {
-  mark := mem.arena_mark(arena)
-  defer mem.arena_rewind(arena, mark)
-  certificate_path := try c.string_from_bytes(arena, certificate)
-  key_path := try c.string_from_bytes(arena, key)
-  return try server_context_from_paths(certificate_path, key_path)
+// OpenSSL owns the result.
+pub fn server_context_create(certificate: []const u8, key: []const u8) Context!io.IoErr {
+  region scratch {
+    certificate_path := try c.string_from_bytes(certificate)
+    key_path := try c.string_from_bytes(key)
+    return try server_context_from_paths(certificate_path, key_path)
+  }
 }
 
 pub fn server_connection_create_owned(context: Context, descriptor: isize) Connection!io.IoErr {
@@ -225,12 +224,12 @@ fn connection_from_name(context: Context, descriptor: i32, name: *const u8, leng
   return connection
 }
 
-pub fn connection_create(arena: *mem.Arena, context: Context, descriptor: isize, hostname: []const u8) Connection!io.IoErr {
+pub fn connection_create(context: Context, descriptor: isize, hostname: []const u8) Connection!io.IoErr {
   if context == nil || descriptor < 0 || descriptor > #max(i32) || hostname.len == 0 { fail .InvalidInput }
-  mark := mem.arena_mark(arena)
-  defer mem.arena_rewind(arena, mark)
-  name := try c.string_from_bytes(arena, hostname)
-  return try connection_from_name(context, #cast(i32, descriptor), name, hostname.len)
+  region scratch {
+    name := try c.string_from_bytes(hostname)
+    return try connection_from_name(context, #cast(i32, descriptor), name, hostname.len)
+  }
 }
 
 pub fn connection_free_owned(connection: Connection) {

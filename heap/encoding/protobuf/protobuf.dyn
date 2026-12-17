@@ -1,5 +1,4 @@
 use "core/enums"
-use mem "heap/mem"
 use parse "core/parse"
 use binary "core/encoding/binary"
 use "core/slice"
@@ -156,13 +155,12 @@ pub fn encode_to(destination: []u8, fields: []const Field) []u8!parse.ParseErr {
 
 // A schema-free wire encoder. Fixed fields retain their raw bits, so floating
 // types use bitcast. bytes represent strings, packed fields or nested messages.
-// Encode error offsets are field indexes. Inputs must remain alive and must not
-// borrow unused output-arena storage. No schema, reflection or generated code.
-// Fails, writing nothing, with Invalid (TooLarge past 64 levels or past
+// Encode error offsets are field indexes. No schema, reflection or generated
+// code. Fails, writing nothing, with Invalid (TooLarge past 64 levels or past
 // usize) at the index of the offending field.
-pub fn encode(arena: *mem.Arena, fields: []const Field) []u8!parse.ParseErr {
+pub fn encode(fields: []const Field) []u8!parse.ParseErr in region {
   size := try encoded_len(fields)
-  output := mem.push_array<u8>(arena, size)
+  output := #alloc([]u8, size)
   write_fields(output, fields)
   return output
 }

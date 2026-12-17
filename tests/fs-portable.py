@@ -27,7 +27,6 @@ TARGETS = ('x86_64-linux', 'aarch64-linux', 'x86_64-macos', 'aarch64-macos', 'x8
 PROGRAM = r'''use fs "std/fs"
 use io "core/io"
 use "std/console"
-use mem "heap/mem"
 use time "std/time"
 
 fn kind(err: io.IoErr) []const u8 {
@@ -67,13 +66,15 @@ fn exists(path: str) bool {
 fn put(path: str, text: []const u8) {
   fs.write_all(path, text) catch err { stop(path, err) }
 }
-fn same_text(arena: *mem.Arena, path: str, expected: []const u8) bool {
-  got := fs.read_all(arena, path, 1048576) catch { return false }
-  if got.len != expected.len { return false }
-  for i in 0..got.len {
-    if got[i] != expected[i] { return false }
+fn same_text(path: str, expected: []const u8) bool {
+  region {
+    got := fs.read_all(path, 1048576) catch { return false }
+    if got.len != expected.len { return false }
+    for i in 0..got.len {
+      if got[i] != expected[i] { return false }
+    }
+    return true
   }
-  return true
 }
 fn position(file: *fs.File) usize {
   return fs.seek(file, 0, 1) catch err {
@@ -109,7 +110,7 @@ fn cloned_again(source: *fs.File, path: str, scratch: []u8) bool {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
+ region {
   scratch: [4096]u8
 
   // Owner-only creation, exclusive.
@@ -135,9 +136,9 @@ fn main() {
   put("old", "old")
   put("new", "new")
   fs.rename_exclusive("old", "new") catch err { console.println("rename_existing {}", kind(err)) }
-  require(same_text(arena, "old", "old") && same_text(arena, "new", "new"), "rename_exclusive changed files")
+  require(same_text("old", "old") && same_text("new", "new"), "rename_exclusive changed files")
   fs.rename_exclusive("old", "fresh") catch err { stop("rename_exclusive", err) }
-  require(same_text(arena, "fresh", "old"), "rename_exclusive lost contents")
+  require(same_text("fresh", "old"), "rename_exclusive lost contents")
   require(!exists("old"), "rename_exclusive kept the old name")
 
   // Symbolic links, where the system lets this process make them.
@@ -163,7 +164,7 @@ fn main() {
     require(fs.is_file(info_of("link")), "metadata did not follow the link")
     require(!fs.is_symbolic_link(info_of("link")), "metadata reported a link")
     require(fs.same_file(info_of("link"), info_of("target.txt")), "a link and its target differ")
-    target := fs.read_link(arena, "link") catch err {
+    target := fs.read_link("link") catch err {
       stop("read_link", err)
       return
     }
@@ -209,7 +210,7 @@ fn main() {
   original := info_of("watched")
   fs.write_atomic("watched", "watched.tmp", "replaced") catch err { stop("write_atomic", err) }
   require(!fs.same_file(original, info_of("watched")), "a replaced file kept its identity")
-  require(same_text(arena, "watched", "replaced"), "write_atomic contents")
+  require(same_text("watched", "replaced"), "write_atomic contents")
 
   // A source over two 64 KiB blocks.
   pattern := fs.create("pattern") catch err {
@@ -224,7 +225,7 @@ fn main() {
     fs.write(&pattern, block[..]) catch err { stop("write pattern", err) }
   }
   fs.close(&pattern)
-  expected := fs.read_all(arena, "pattern", 1048576) catch err {
+  expected := fs.read_all("pattern", 1048576) catch err {
     stop("read pattern", err)
     return
   }
@@ -243,10 +244,10 @@ fn main() {
   require(position(&clone) == 0, "clone_file position")
   fs.close(&clone)
   require(position(&source) == 5, "clone_file moved the source")
-  require(same_text(arena, "clone", expected), "clone_file bytes")
+  require(same_text("clone", expected), "clone_file bytes")
   require((info_of("clone").mode & 0o600) == 0o600, "clone_file owner bits")
   require(!cloned_again(&source, "clone", scratch[..]), "clone_file replaced a file")
-  require(same_text(arena, "clone", expected), "a failed clone_file touched the file")
+  require(same_text("clone", expected), "a failed clone_file touched the file")
 
   ranged := fs.create("ranged") catch err {
     stop("create ranged", err)
@@ -267,7 +268,7 @@ fn main() {
   require(position(&source) == 5, "copy_range moved the source")
   fs.close(&ranged)
   fs.close(&source)
-  wanted := mem.push_bytes(arena, 100014)
+  wanted := #alloc([]u8, 100014)
   wanted[0] = 'h'
   wanted[1] = 'e'
   wanted[2] = 'a'
@@ -278,7 +279,7 @@ fn main() {
   for i in 0..10 {
     wanted[100004 + i] = expected[199990 + i]
   }
-  require(same_text(arena, "ranged", wanted), "copy_range bytes")
+  require(same_text("ranged", wanted), "copy_range bytes")
   empty: [0]u8
   ranged_closed := fs.copy_range(&source, 0, &ranged, 1, empty[..]) catch 7
   require(ranged_closed == 7, "copy_range on closed files")
@@ -331,7 +332,7 @@ fn main() {
     stop("copy_file", err)
     return
   }
-  require(count == 3 && same_text(arena, "copied", "old"), "copy_file")
+  require(count == 3 && same_text("copied", "old"), "copy_file")
   aborted := fs.atomic_begin("kept", "kept.tmp") catch err {
     stop("atomic_begin", err)
     return
@@ -344,15 +345,15 @@ fn main() {
   }
   fs.write(&durable.file, "kept") catch err { stop("atomic write", err) }
   fs.atomic_commit_durable(&durable, ".") catch err { stop("atomic_commit_durable", err) }
-  require(same_text(arena, "kept", "kept"), "atomic_commit_durable contents")
+  require(same_text("kept", "kept"), "atomic_commit_durable contents")
   fs.sync_directory(".") catch err { stop("sync_directory", err) }
   fs.sync_directory("missing") catch err { console.println("sync_missing {}", kind(err)) }
-  home := fs.app_directory(arena, fs.AppDirectory.Home) catch err {
+  home := fs.app_directory(fs.AppDirectory.Home) catch err {
     stop("app_directory", err)
     return
   }
   require(home.len > 0, "app_directory home")
-  config := fs.app_directory(arena, fs.AppDirectory.Config) catch err {
+  config := fs.app_directory(fs.AppDirectory.Config) catch err {
     stop("app_directory config", err)
     return
   }
@@ -381,11 +382,12 @@ fn main() {
   fs.remove_tree("tree", shallow[..], tree_scratch[..fs.RemovalScratch]) catch err { console.println("remove_tree shallow {}", kind(err)) }
   fs.remove_tree("tree", frames[..], tree_scratch[..]) catch err { stop("remove_tree", err) }
   require(!exists("tree"), "remove_tree left the tree")
-  require(same_text(arena, "keep/file", "keep"), "remove_tree followed a link")
+  require(same_text("keep/file", "keep"), "remove_tree followed a link")
   fs.remove_tree("target.txt", frames[..], tree_scratch[..]) catch err { stop("remove_tree file", err) }
   small: [1]u8
   fs.remove_tree("keep", frames[..], small[..]) catch err { console.println("remove_tree small {}", kind(err)) }
   console.println("PASS")
+ }
 }
 '''
 

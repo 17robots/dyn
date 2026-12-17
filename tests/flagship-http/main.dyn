@@ -7,7 +7,6 @@ use "core/fmt"
 use "heap/strings"
 use "core/io"
 use "std/console"
-use "heap/mem"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/sync"
@@ -17,7 +16,7 @@ use "core/slice"
 use "std/net/socket"
 
 const WorkerCount: usize = 4
-const NoteCapacity: usize = 64 * mem.KiB
+const NoteCapacity: usize = 64 * 1024
 
 // Application state, shared by every worker.
 struct App {
@@ -69,12 +68,11 @@ fn handle_add(response: *http.Response, request: *const http.Request, state: *Ap
     try text(response, http.StatusPayloadTooLarge, "notes full\n")
     return
   }
-  digits: [21 + mem.ArenaBufferOverhead]u8
-  scratch := mem.arena_from_buffer(digits[..])
-  number := strings.format_u64(scratch, #cast(u64, count))
-  payload := #slice(#cast(*u8, &number[0]), number.len + 1)
-  payload[number.len] = '\n'
-  try text(response, http.StatusOk, payload)
+  digits: [64]u8
+  region digits[..] {
+    payload := strings.format("{}\n", count)
+    try text(response, http.StatusOk, payload)
+  }
 }
 
 fn handle_quit(response: *http.Response, request: *const http.Request, state: *App) !io.IoErr {
@@ -95,20 +93,20 @@ fn route(response: *http.Response, request: *const http.Request, state: *App) !i
 
 fn main() {
   config := evented.default_config()
-  arena := mem.arena_alloc(evented.storage_size(config, WorkerCount) + mem.MiB)
-  defer mem.arena_release(arena)
-  state := mem.push<App>(arena)
-  // Setup and shutdown failures end the program.
-  state.router = http.router(routes[..], state)
-  if state.router.failed { #panic("bad route") }
+  region {
+    state := #alloc(App)
+    // Setup and shutdown failures end the program.
+    state.router = http.router(routes[..], state)
+    if state.router.failed { #panic("bad route") }
 
-  workers := mem.push_array<evented.Worker>(arena, WorkerCount)
-  evented.start_shared(arena, workers, socket.ipv4(127, 0, 0, 1, 0), 64, config, route, state) catch { #panic("start server") }
-  console.println("port {}", evented.local_port(workers))
+    workers := #alloc([]evented.Worker, WorkerCount)
+    evented.start_shared(workers, socket.ipv4(127, 0, 0, 1, 0), 64, config, route, state) catch { #panic("start server") }
+    console.println("port {}", evented.local_port(workers))
 
-  for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {
-    time.sleep(10 * time.Millisecond)
+    for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {
+      time.sleep(10 * time.Millisecond)
+    }
+    evented.stop(workers)
+    evented.join(workers) catch { #panic("join server") }
   }
-  evented.stop(workers)
-  evented.join(workers) catch { #panic("join server") }
 }

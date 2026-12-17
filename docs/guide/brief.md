@@ -8,7 +8,7 @@ language rule; `dyn guide` lists the other topics.
 ```sh
 dyn docs std/fs            # public declarations of a module (--json for tools)
 dyn check app              # type-check; --diagnostics json for tools
-dyn vet app                # check, then warn on likely mistakes: print templates, stale arena views
+dyn vet app                # check, then warn on likely mistakes: print templates, region lints
 dyn fix app                # apply the fixes check reports, then check again
 dyn run app -- arguments   # build and run; dyn build app --release for a binary
 ```
@@ -21,7 +21,6 @@ those. A `suggestion:` line is a guess to check by hand.
 ```dyn
 use "std/console"
 use "std/fs"
-use "heap/mem"
 use "std/process"
 use "heap/strings"
 
@@ -30,9 +29,9 @@ struct Tally {
   words: usize,
 }
 
-fn count(arena: *mem.Arena, text: str) Tally {
+fn count(text: str) Tally in region {
   tally := Tally{}
-  for line in strings.split(arena, text, "\n") {
+  for line in strings.split(text, "\n") {
     if line.len == 0 { continue }
     tally.lines += 1
     in_word := false
@@ -47,18 +46,18 @@ fn count(arena: *mem.Arena, text: str) Tally {
 
 fn main() i32 {
   program := process.start()
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  text: str = "one two\nthree\n"
-  if program.args.len > 1 {
-    path := program.args[1]
-    text = fs.read_text(arena, path) catch err {
-      console.eprintln("count: {}: {}", path, err)
-      return 1
+  region {
+    text: str = "one two\nthree\n"
+    if program.args.len > 1 {
+      path := #clone(program.args[1])
+      text = fs.read_text(path) catch err {
+        console.eprintln("count: {}: {}", path, err)
+        return 1
+      }
     }
+    tally := count(text)
+    console.println("{} lines, {} words", tally.lines, tally.words)
   }
-  tally := count(arena, text)
-  console.println("{} lines, {} words", tally.lines, tally.words)
   return 0
 }
 ```
@@ -80,15 +79,15 @@ fn main() i32 {
   String literals default to `str` and adapt to `cstr` or `[]const u8` when expected;
   `str` coerces implicitly to read-only `[]const u8` (and `#load("...")` adapts to `str` when valid UTF-8),
   while `[]const u8` converts to `str` explicitly via `#cast(str, bytes)`.
-  `[N]T` is an array (`x: [_]T = [...]` infers `N`), `[]T` a slice (`xs.len`),
+  `[N]T` is a fixed array (`x: [_]T = [...]` infers `N`), `[]T` a slice (`xs.len`),
+  `[..]T` a built-in dynamic array, `map[K]V` a built-in hash map,
   `*T` a pointer (`p.*` reads it; fields auto-deref). Raw strings use backticks.
 - Vector primitives (`f32x2`, `f32x3`, `f32x4`, `f64x3`, `i32x2`, `i32x3`,
   `u32x2`, `u32x3`, `u8x4`, plus 128/256-bit SIMD lanes) support elementwise
   arithmetic, scalar broadcast (`v * s`), `.x/.y/.z/.w` lanes, and swizzles (`v.xyz`).
 - `for` is the only loop: `for cond`, `for {}`, `for i in 0..n`,
-  `for value in values`, `for *value in values`, `for value, i in values`,
-  and `for line in bytes.lines(text)` over an iterator (a struct with an `item` field and a
-  `next...(*S) bool` function in its module).
+  `for value in values`, `for *value in values`, and `for value, i in values`
+  (over arrays, slices, `[..]T`, `map[K]V`, and `str`).
   A label names a loop for `break` and `continue`: `outer: for { break outer }`.
 - `if cond { a } else { b }` and `case x { ... }` also work as expressions
   (multi-statement branches yield a value with `break value`).
@@ -97,7 +96,7 @@ fn main() i32 {
   `_`. Unit variants compare directly with `==` / `!=` (`if err == .NotFound`),
   and `if`/`for` conditions can bind a payload (`if tok == .Name(n) && ...`).
 - Generics use `<T>`: `fn max<T>(a: T, b: T) T` infers `T` from arguments;
-  `mem.push<Node>(arena)` names it. Inside a generic, `case T { ... }` picks
+  `pool.make<Enemy>(64)` names it. Inside a generic, `case T { ... }` picks
   code per type at compile time.
 - Print templates: `{}` the next value, `{x}`/`{X}` hexadecimal, `{c}` an
   integer as its character (`'#'`, not `35`), `{:N}` pads to N columns
@@ -133,36 +132,33 @@ fn main() i32 {
 
 Iterators return their value and set `ended` on their state at the end:
 `entry := try fs.next_entry(&directory)`, then
-`if directory.ended { break }`. Cleanup cannot fail (`fs.close(&file)`,
-`mem.arena_release(arena)`).
+`if directory.ended { break }`. Cleanup cannot fail (`fs.close(&file)`).
 
 Decoders fail with `parse.ParseErr` and the byte offset where the input went
 wrong. A builder into fixed storage, such as `fmt.Buffer`, keeps its first
 overflow: check `fmt.overflowed(&buffer)` once, or let `finish` fail.
 
-## Memory: arenas only
+## Memory: built-in regions
 
-- `arena := mem.arena_alloc(0)` then `defer mem.arena_release(arena)`.
-  Fixed storage: `mem.arena_from_buffer(storage[..])`.
-- `mem.push<T>(arena)`, `mem.push_value(arena, value)`,
-  `mem.push_array<T>(arena, n)` (zeroed), `mem.push_bytes(arena, n)` (uninitialized);
-  use `mem.try_push*` for fallible allocation (`T!mem.AllocErr`).
-- Temporary work: `tmp := mem.temp_begin(arena)`, `defer mem.temp_end(tmp)`
-  (or `mark := mem.arena_mark(arena)`, `defer mem.arena_rewind(arena, mark)`).
-  Per loop or request: `mem.arena_reset(arena)`. `dyn vet` warns on stale arena views.
-- `mem.push*` panics on out-of-memory; `mem.try_push*` returns an error. Functions
-  that allocate take the arena first: `fs.read_all(arena, path, maximum)`.
-- Growing lists, maps and sets: `heap/container/array`, `heap/container/map`
-  (`make` for arena-backed, `make_heap` + `destroy` for standalone heap-backed),
-  `heap/container/set`, and `strings.Builder` (`heap/strings`).
+- Values live on the stack; dynamic memory lives in a `region { ... }` and is bulk-reclaimed at `}`.
+  Fixed storage: `region scratch(buf[..]) { ... }`. Options: `from: &parent`, `limit: N`, `block: N`, `label: "name"`.
+- Functions that allocate in the caller's region declare `in region` (or `in region out` to switch back
+  with `in out { ... }` from an inner scratch region). A plain `fn` without `in region` or a `region` block
+  cannot heap-allocate.
+- Struct-owned `mem: region` fields (`nocopy`, moved with `#take`) auto-release on scope exit, overwrite,
+  `#delete`, and `#clear`. Enter with `in doc.mem { ... }`.
+- Region builtins: `#alloc(T)`, `#alloc(val)`, `#alloc([]T, n)`, `#clone(val)`, `#clear(&r)`, `#adopt(&outer, &inner)`.
+- Built-in containers (bound to the active `region`): `[..]T` (`#push`, `#pop`, `#delete`, `#reserve`, `#clear`,
+  `#clone`, `xs[i]`, `xs[..]`, `for x in xs`) and `map[K]V` (`m[k] = v`, `m[k]` -> `V!`, `k in m`, `#upsert`,
+  `#delete`, `for k, v in m`). Sets are `map[K]bool`. Inspect usage with `--region-stats`.
 
 ## Where things are
 
 Qualify with the module's last path element: `use "heap/encoding/json"` gives
 `json.parse`. `dyn docs MODULE` lists everything in one (`dyn docs` lists all
 modules, `dyn docs --search QUERY` searches them). The first path element is
-the layer: `core/` needs no operating system and no arena, `heap/` takes an
-arena, and `std/` needs an operating system.
+the layer: `core/` needs no operating system and no region, `heap/` allocates in
+the active `region`, and `std/` needs an operating system.
 
 | Module | Use it for |
 | --- | --- |
@@ -173,12 +169,12 @@ arena, and `std/` needs an operating system.
 | `std/fs` | `open`, `create`, `read`, `write`, `close`, `read_all`, `write_all`, `copy_file_in`, `remove_tree_in`, `exists`, `list`, `remove`, `rename`, `metadata`, `make_directory`, `make_directory_all`, `atomic_begin`/`atomic_commit` |
 | `std/process` | `start().args`, `current_directory`, `set_current_directory`, `process_id`, `exit`, `environment`, `spawn`, `wait` |
 | `heap/encoding/json` | `parse`, `get<T>(value, key)`, `is_string`, `is_number`, `writer` |
-| `heap/strings` | `format`, `format_u64`, `Builder`, `split`, `join`, `concat`, `ascii_lower`, `clone`, `integers` |
+| `heap/strings` | `format`, `format_u64`, `Builder`, `split`, `join`, `concat`, `ascii_lower`, `integers` |
 | `core/bytes` | `equal`, `find`, `cut`, `trim`, `lines`, `fields`, `contains`, `starts_with`, `ends_with`, `glob_match` |
 | `core/parse` | `value<T>(text)`, every integer in a line: `integers`/`next_integer`, `integers_to(storage, text)` |
 | `heap/path` | `join`, `basename`, `dirname`, `stem`, `extension` |
 | `core/grid` | `view(text)` lines as a grid, `Point`, `add`, `Steps4`, `Steps8`, `in_bounds`, `get`, `get_or`, `find`, `index` |
-| `heap/container/array`, `map`, `set`, `pqueue`, `pool`, `core/container/ring` | `array.make<T>()`, `map.make<K, V>()`, `set.make<K>()`, `pqueue.make<T>(less)` (own their memory; `release`), `pool.make<T>(n)`; `ring.make<T>(storage)` |
+| `heap/container/{pqueue,pool,chunk,chain}`, `core/container/ring` | `pqueue.make<T>(less)`, `pool.make<T>(n)`, `chunk.List<T>`, `chain.slots<T>(n)`, `ring.make<T>(storage)` (everyday lists/maps/sets are built-in `[..]T` and `map[K]V`) |
 | `std/net/http`, `tls13`, `std/db/{postgres,redis}` | Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3, WebSockets, Postgres & Redis clients |
 | `std/thread`, `std/fiber`, `std/sync` | `parallel_for`, `scope`/`scope_spawn`/`scope_join`, `sync.Locked<T>` (`acquire`/`release`), `channel<T>`, `fiber.WorkPool` |
 
@@ -198,14 +194,15 @@ From Go, Rust, Zig and C:
 | `fn(x: i32) i32 { ... }` as a value, closures | a named `fn` at module level, state passed as arguments |
 | `cond ? a : b` | `if cond { x = a } else { x = b }` |
 | `if x { }` on a number or pointer | `if x != 0 { }`, `if p != nil { }` |
-| `a + b` on strings | `strings.format(arena, "{}{}", a, b)` |
+| `a + b` on strings | `strings.format("{}{}", a, b)` (inside a `region`) |
 | `values` where a slice goes | `values[..]` |
 | `.{ .x = 1 }` | `Point{ x: 1 }` |
 | `x as u32`, `@intCast(x)`, `(u32)x` | `#cast(u32, x)` |
 | `file.close()`, methods | `fs.close(&file)` |
 | `f()?`, `err != nil` | `try f()`, `f() catch err { ... }` |
-| `malloc`, `Box::new`, `allocator.create` | `mem.push<T>(arena)` |
-| `Vec<T>`, `ArrayList(T)`, `append` | `items := array.make<T>()`, `array.push(&items, v)`, `defer array.release(&items)` (`heap/container/array`) |
+| `malloc`, `Box::new`, `allocator.create` | `#alloc(T)` (inside a `region`) |
+| `Vec<T>`, `ArrayList(T)`, `append` | `items: [..]T`, `#push(&items, v)` (inside a `region`) |
+| `HashMap<K, V>`, `map[K]V` (Go) | `m: map[K]V`, `m[k] = v`, `m[k] catch def`, `#upsert(&m, k, init)` |
 | `fmt.Printf("%d", n)`, `println!("{}", n)` | `console.println("{}", n)` |
 | `printf("%#lx", n)`, `println!("{:#x}", n)` | `console.println("0x{x}", n)` |
 | `printf("%-8s %6.2f", s, x)`, `{:<8} {:>6.2}` | `console.println("{:<8} {:6.2}", s, x)` |

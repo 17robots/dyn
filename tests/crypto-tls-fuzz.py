@@ -20,7 +20,6 @@ use "core/crypto/p256"
 use "core/crypto/ed25519"
 use "core/crypto/aesgcm"
 use "core/crypto/chacha20poly1305"
-use "heap/mem"
 use "heap/crypto/pem"
 use "std/net/tls13"
 
@@ -72,16 +71,16 @@ pub fn fuzz_rsa_keys(data: []const u8) {
 }
 
 pub fn fuzz_pem_and_roots(data: []const u8) {
-  arena := mem.arena_alloc(32768)
-  defer mem.arena_release(arena)
-  b := pem.decode(arena, data) catch {
-    mem.arena_reset(arena)
-    _ = tls13.load_pem_roots(arena, data) catch { return }
-    return
+  region {
+    b := pem.decode(data) catch {
+      _ = tls13.load_pem_roots(data) catch { return }
+      return
+    }
+    _ = b
   }
-  _ = b
-  mem.arena_reset(arena)
-  _ = tls13.load_pem_roots(arena, data) catch { return }
+  region {
+    _ = tls13.load_pem_roots(data) catch { return }
+  }
 }
 
 pub fn fuzz_signatures_and_aead(data: []const u8) {
@@ -114,23 +113,23 @@ pub fn fuzz_signatures_and_aead(data: []const u8) {
 }
 
 pub fn fuzz_tls13_client(data: []const u8) {
-  arena := mem.arena_alloc(131072)
-  defer mem.arena_release(arena)
-  src := SliceReader{ data: data, pos: 0 }
-  r := io.Reader{ data: #cast(rawptr, &src), read: slice_read }
-  w := io.Writer{ data: nil, write: sink_write }
-  ccfg := tls13.ClientConfig{ hostname: "example.com" }
-  _ = tls13.client_handshake(arena, r, w, ccfg) catch { return }
+  region {
+    src := SliceReader{ data: data, pos: 0 }
+    r := io.Reader{ data: #cast(rawptr, &src), read: slice_read }
+    w := io.Writer{ data: nil, write: sink_write }
+    ccfg := tls13.ClientConfig{ hostname: "example.com" }
+    _ = tls13.client_handshake(r, w, ccfg) catch { return }
+  }
 }
 
 pub fn fuzz_tls13_server(data: []const u8) {
-  arena := mem.arena_alloc(131072)
-  defer mem.arena_release(arena)
-  src := SliceReader{ data: data, pos: 0 }
-  r := io.Reader{ data: #cast(rawptr, &src), read: slice_read }
-  w := io.Writer{ data: nil, write: sink_write }
-  scfg := tls13.ServerConfig{}
-  _ = tls13.server_handshake(arena, r, w, scfg) catch { return }
+  region {
+    src := SliceReader{ data: data, pos: 0 }
+    r := io.Reader{ data: #cast(rawptr, &src), read: slice_read }
+    w := io.Writer{ data: nil, write: sink_write }
+    scfg := tls13.ServerConfig{}
+    _ = tls13.server_handshake(r, w, scfg) catch { return }
+  }
 }
 '''
 

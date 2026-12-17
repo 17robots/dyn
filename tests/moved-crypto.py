@@ -23,24 +23,23 @@ use sha "std/crypto/sha512"
 use "std/crypto/certificate"
 use "heap/encoding/hex"
 use "std/console"
-use "heap/mem"
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  short: [32]u8
-  console.println("{}", hex.encode(arena, core.sha256(short[..], "abc")))
-  long: [64]u8
-  console.println("{}", hex.encode(arena, sha.digest(long[..], "abc")))
-  state: sha.State
-  sha.update(&state, "ab")
-  sha.update(&state, "c")
-  console.println("{}", hex.encode(arena, sha.finish(&state, long[..])))
-  envelope: [10]u8 = [48, 8, 48, 0, 48, 0, 3, 2, 0, 170]
-  parsed := certificate.parse(envelope[..]) catch { #panic("parse") }
-  console.println("{}", hex.encode(arena, certificate.fingerprint_sha256(short[..], parsed)))
-  core.secure_random(short[..]) catch { #panic("random") }
-  _ = core.equal_constant_time(short[..], short[..])
+  region {
+    short: [32]u8
+    console.println("{}", hex.encode(core.sha256(short[..], "abc")))
+    long: [64]u8
+    console.println("{}", hex.encode(sha.digest(long[..], "abc")))
+    state: sha.State
+    sha.update(&state, "ab")
+    sha.update(&state, "c")
+    console.println("{}", hex.encode(sha.finish(&state, long[..])))
+    envelope: [10]u8 = [48, 8, 48, 0, 48, 0, 3, 2, 0, 170]
+    parsed := certificate.parse(envelope[..]) catch { #panic("parse") }
+    console.println("{}", hex.encode(certificate.fingerprint_sha256(short[..], parsed)))
+    core.secure_random(short[..]) catch { #panic("random") }
+    _ = core.equal_constant_time(short[..], short[..])
+  }
 }
 '''
 
@@ -49,27 +48,26 @@ use sha "std/crypto/sha512"
 use certificate "core/crypto/x509"
 use "heap/encoding/hex"
 use "std/console"
-use "heap/mem"
 use "core/crypto/sha256"
 use "core/crypto/sha512"
 use "std/crypto/random"
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  short: [32]u8
-  console.println("{}", hex.encode(arena, sha256.sum(short[..], "abc")))
-  long: [64]u8
-  console.println("{}", hex.encode(arena, sha512.sum(long[..], "abc")))
-  state: sha512.State
-  sha512.update(&state, "ab")
-  sha512.update(&state, "c")
-  console.println("{}", hex.encode(arena, sha512.finish(&state, long[..])))
-  envelope: [10]u8 = [48, 8, 48, 0, 48, 0, 3, 2, 0, 170]
-  parsed := certificate.parse(envelope[..]) catch { #panic("parse") }
-  console.println("{}", hex.encode(arena, certificate.fingerprint_sha256(short[..], parsed)))
-  random.fill(short[..]) catch { #panic("random") }
-  _ = core.equal_constant_time(short[..], short[..])
+  region {
+    short: [32]u8
+    console.println("{}", hex.encode(sha256.sum(short[..], "abc")))
+    long: [64]u8
+    console.println("{}", hex.encode(sha512.sum(long[..], "abc")))
+    state: sha512.State
+    sha512.update(&state, "ab")
+    sha512.update(&state, "c")
+    console.println("{}", hex.encode(sha512.finish(&state, long[..])))
+    envelope: [10]u8 = [48, 8, 48, 0, 48, 0, 3, 2, 0, 170]
+    parsed := certificate.parse(envelope[..]) catch { #panic("parse") }
+    console.println("{}", hex.encode(certificate.fingerprint_sha256(short[..], parsed)))
+    random.fill(short[..]) catch { #panic("random") }
+    _ = core.equal_constant_time(short[..], short[..])
+  }
 }
 '''
 
@@ -107,13 +105,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-crypto-') as temporary:
     # Moves whose calls change are hints, and dyn fix leaves them alone.
     hinted = Path(temporary) / 'hinted'
     hinted.mkdir()
-    source = ('use sig "std/crypto/signature"\nuse aes "std/crypto/aes"\nuse sha "std/crypto/sha512"\nuse mem "heap/mem"\n\n'
-              'fn main() {\n  out: [64]u8\n  key: [32]u8\n'
-              '  s := sig.ed25519_sign(out[..], "m", key[..]) catch { return }\n'
-              '  _ = sig.ed25519_verify(s, "m", key[..])\n'
-              '  arena := mem.arena_alloc(0)\n'
-              '  _ = aes.gcm_seal(arena, "p", "", key[..], key[..12]) catch { return }\n'
-              '  state := sha.init()\n  _ = state\n}\n')
+    source = ('use sig "std/crypto/signature"\nuse aes "std/crypto/aes"\nuse sha "std/crypto/sha512"\n\n'
+              'fn main() {\n  region {\n    out: [64]u8\n    key: [32]u8\n'
+              '    s := sig.ed25519_sign(out[..], "m", key[..]) catch { return }\n'
+              '    _ = sig.ed25519_verify(s, "m", key[..])\n'
+              '    _ = aes.gcm_seal("p", "", key[..], key[..12]) catch { return }\n'
+              '    state := sha.init()\n    _ = state\n  }\n}\n')
     (hinted / 'main.dyn').write_text(source)
     fixed = run('fix', str(hinted))
     assert fixed.returncode != 0, (fixed.stdout, fixed.stderr)
@@ -121,14 +118,14 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-crypto-') as temporary:
             "error: module 'std/crypto/signature' was removed: use core/crypto/ed25519 or core/crypto/p256\n",
             "error: 'sig.ed25519_sign' moved to core/crypto/ed25519 as ed25519.sign: it returns no slice; "
             "on success the signature is destination[..64]\n",
-            "error: 'aes.gcm_seal' moved to heap/crypto/aead as aead.seal: pass the cipher after the arena: "
-            "aead.seal(arena, aead.Cipher.Aes256Gcm, plaintext, additional, key, nonce)\n",
+            "error: 'aes.gcm_seal' moved to heap/crypto/aead as aead.seal: pass the cipher first: "
+            "aead.seal(aead.Cipher.Aes256Gcm, plaintext, additional, key, nonce)\n",
             "error: 'sha.init' moved to core/crypto/sha512 as sha512.make: state := sha512.make() (a zero "
             "sha512.State is an empty stream too)\n"):
         assert message in fixed.stderr, (message, fixed.stderr)
     # Only the same-argument verify was rewritten.
     assert (hinted / 'main.dyn').read_text() == source.replace(
-        'use mem "heap/mem"\n', 'use mem "heap/mem"\nuse "core/crypto/ed25519"\n').replace(
+        'use sha "std/crypto/sha512"\n', 'use sha "std/crypto/sha512"\nuse "core/crypto/ed25519"\n').replace(
         'sig.ed25519_verify', 'ed25519.verify'), (hinted / 'main.dyn').read_text()
 
     # hkdf lost its unused scratch argument; an old call names the new arity.

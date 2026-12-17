@@ -1,5 +1,4 @@
 use "std/console"
-use mem "heap/mem"
 use fs "std/fs"
 use process "std/process"
 use sys "std/os/linux/sys"
@@ -363,48 +362,48 @@ fn run_activity(mapping: *const Mapping) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(4 << 20)
-  defer mem.arena_release(arena)
-  arguments := process.arguments(arena) catch { #panic("arguments") }
-  image := fs.read_all(arena, arguments[1], 4 << 20) catch {
-    fail_with("cannot read the library")
-    return
+  region {
+    arguments := process.arguments() catch { #panic("arguments") }
+    image := fs.read_all(arguments[1], 4 << 20) catch {
+      fail_with("cannot read the library")
+      return
+    }
+    if arguments.len > 2 {
+      provide("__android_log_write", #cast(usize, fake_log))
+      provide("ANativeWindow_setBuffersGeometry", #cast(usize, fake_geometry))
+      provide("ANativeWindow_lock", #cast(usize, fake_lock))
+      provide("ANativeWindow_unlockAndPost", #cast(usize, fake_post))
+      provide("ALooper_forThread", #cast(usize, fake_looper_for_thread))
+      provide("AInputQueue_attachLooper", #cast(usize, fake_attach))
+      provide("AInputQueue_detachLooper", #cast(usize, fake_detach))
+      provide("AInputQueue_getEvent", #cast(usize, fake_next))
+      provide("AInputQueue_preDispatchEvent", #cast(usize, fake_pre_dispatch))
+      provide("AInputQueue_finishEvent", #cast(usize, fake_finish_event))
+      provide("AInputEvent_getType", #cast(usize, fake_event_type))
+      provide("AMotionEvent_getAction", #cast(usize, fake_motion_action))
+      provide("AMotionEvent_getX", #cast(usize, fake_x))
+      provide("AMotionEvent_getY", #cast(usize, fake_y))
+      provide("ANativeActivity_finish", #cast(usize, fake_finish))
+      activity_mapping := map(image)
+      run_activity(&activity_mapping)
+      return
+    }
+    mapping := map(image)
+    functions[4] = #cast(usize, get_version)
+    functions[164] = #cast(usize, utf_length)
+    functions[167] = #cast(usize, new_string_utf)
+    functions[168] = #cast(usize, utf_length)
+    functions[221] = #cast(usize, utf_region)
+    env_pointer = #cast(usize, &functions[0])
+    env := #cast(rawptr, &env_pointer)
+    on_load := #cast(fn(rawptr, rawptr) i32, find(&mapping, "JNI_OnLoad"))
+    add := #cast(fn(rawptr, rawptr, i32, i32) i32, find(&mapping, "Java_dyn_example_Native_add"))
+    greet := #cast(fn(rawptr, rawptr, rawptr) rawptr, find(&mapping, "Java_dyn_example_Native_greet"))
+    console.println("JNI_OnLoad 0x{x}", on_load(nil, nil))
+    console.println("add {}", add(env, nil, 2, 40))
+    name := JavaString{ bytes: "Android" }
+    reply := greet(env, nil, #cast(rawptr, &name))
+    if reply == nil { fail_with("greet returned null") }
+    console.println("greet {}", #cast(*const JavaString, reply).bytes)
   }
-  if arguments.len > 2 {
-    provide("__android_log_write", #cast(usize, fake_log))
-    provide("ANativeWindow_setBuffersGeometry", #cast(usize, fake_geometry))
-    provide("ANativeWindow_lock", #cast(usize, fake_lock))
-    provide("ANativeWindow_unlockAndPost", #cast(usize, fake_post))
-    provide("ALooper_forThread", #cast(usize, fake_looper_for_thread))
-    provide("AInputQueue_attachLooper", #cast(usize, fake_attach))
-    provide("AInputQueue_detachLooper", #cast(usize, fake_detach))
-    provide("AInputQueue_getEvent", #cast(usize, fake_next))
-    provide("AInputQueue_preDispatchEvent", #cast(usize, fake_pre_dispatch))
-    provide("AInputQueue_finishEvent", #cast(usize, fake_finish_event))
-    provide("AInputEvent_getType", #cast(usize, fake_event_type))
-    provide("AMotionEvent_getAction", #cast(usize, fake_motion_action))
-    provide("AMotionEvent_getX", #cast(usize, fake_x))
-    provide("AMotionEvent_getY", #cast(usize, fake_y))
-    provide("ANativeActivity_finish", #cast(usize, fake_finish))
-    activity_mapping := map(image)
-    run_activity(&activity_mapping)
-    return
-  }
-  mapping := map(image)
-  functions[4] = #cast(usize, get_version)
-  functions[164] = #cast(usize, utf_length)
-  functions[167] = #cast(usize, new_string_utf)
-  functions[168] = #cast(usize, utf_length)
-  functions[221] = #cast(usize, utf_region)
-  env_pointer = #cast(usize, &functions[0])
-  env := #cast(rawptr, &env_pointer)
-  on_load := #cast(fn(rawptr, rawptr) i32, find(&mapping, "JNI_OnLoad"))
-  add := #cast(fn(rawptr, rawptr, i32, i32) i32, find(&mapping, "Java_dyn_example_Native_add"))
-  greet := #cast(fn(rawptr, rawptr, rawptr) rawptr, find(&mapping, "Java_dyn_example_Native_greet"))
-  console.println("JNI_OnLoad 0x{x}", on_load(nil, nil))
-  console.println("add {}", add(env, nil, 2, 40))
-  name := JavaString{ bytes: "Android" }
-  reply := greet(env, nil, #cast(rawptr, &name))
-  if reply == nil { fail_with("greet returned null") }
-  console.println("greet {}", #cast(*const JavaString, reply).bytes)
 }

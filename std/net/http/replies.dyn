@@ -15,17 +15,17 @@ pub fn json(response: *Response, code: u16, body: str) !io.IoErr {
   try respond_str(response, body, ResponseOptions{ status: code, content_type: "application/json", headers: cache[..] })
 }
 
-// Marshals value as JSON using temporary storage in arena and writes the reply.
-pub fn json_value<T>(arena: *mem.Arena, response: *Response, code: u16, value: T) !io.IoErr {
-  scratch := mem.temp_begin(arena)
-  defer mem.temp_end(scratch)
-  encoded := try json_codec.marshal<T>(arena, value)
-  try json(response, code, encoded)
+// Marshals value as JSON using temporary storage and writes the reply.
+pub fn json_value<T>(response: *Response, code: u16, value: T) !io.IoErr {
+  region scratch {
+    encoded := try json_codec.marshal<T>(value)
+    try json(response, code, encoded)
+  }
 }
 
-// Decodes request.body as JSON into T, allocating any decoded slices in arena.
-pub fn read_json<T>(arena: *mem.Arena, request: *const Request) T!io.IoErr {
-  result := json_codec.unmarshal_bytes<T>(arena, request.body) catch { fail .InvalidInput }
+// Decodes request.body as JSON into T, allocating any decoded slices in the active region.
+pub fn read_json<T>(request: *const Request) T!io.IoErr in region {
+  result := json_codec.unmarshal_bytes<T>(request.body) catch { fail .InvalidInput }
   return result
 }
 

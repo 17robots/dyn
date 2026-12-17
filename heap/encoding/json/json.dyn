@@ -1,5 +1,4 @@
 use parse "core/parse"
-use "heap/mem"
 use "core/io"
 use "core/bytes"
 use "core/encoding/json/scan"
@@ -89,8 +88,8 @@ pub fn next_token(state: *Tokenizer) Token {
   return Token{ kind: kind, text: state.source[start..cursor.at], offset: start }
 }
 
-fn node(arena: *mem.Arena, kind: Kind) *Value {
-  result := mem.push<Value>(arena)
+fn node(kind: Kind) *Value in region {
+  result := #alloc(Value)
   result.kind = kind
   return result
 }
@@ -198,10 +197,10 @@ pub fn valid_bytes(source: []const u8) bool {
   return cursor.at == source.len
 }
 
-// Decodes the string at the cursor into arena (or borrows source when
+// Decodes the string at the cursor into the active region (or borrows source when
 // cursor.borrow is set and the string contains no escapes). A malformed string
 // leaves the cursor at the start of its text and sets failed.
-fn decoded_string(arena: *mem.Arena, cursor: *Cursor) []const u8 {
+fn decoded_string(cursor: *Cursor) []const u8 in region out {
   source := cursor.source
   if cursor.at >= source.len || source[cursor.at] != '"' { return failed_string(cursor) }
   cursor.at += 1
@@ -216,19 +215,20 @@ fn decoded_string(arena: *mem.Arena, cursor: *Cursor) []const u8 {
   if body.escape == end {
     cursor.at = end + 1
     if cursor.borrow { return source[start..end] }
-    output := mem.push_bytes(arena, end - start)
+    output := #alloc([]u8, end - start)
     _ = slice.copy(output, source[start..end])
     return output
   }
-  mark := mem.arena_mark(arena)
-  output := mem.push_bytes(arena, end - start)
-  decoded := scan.unescape(output, source[start..end]) catch {
-    mem.arena_rewind(arena, mark)
-    return failed_string(cursor)
+  region scratch {
+    output := #alloc([]u8, end - start)
+    decoded := scan.unescape(output, source[start..end]) catch {
+      return failed_string(cursor)
+    }
+    cursor.at = end + 1
+    in out {
+      return #clone(output[..decoded])
+    }
   }
-  cursor.at = end + 1
-  mem.arena_rewind(arena, mark + decoded)
-  return output[..decoded]
 }
 
 fn failed_string(cursor: *Cursor) []const u8 {
@@ -236,13 +236,13 @@ fn failed_string(cursor: *Cursor) []const u8 {
   return cursor.source[..0]
 }
 
-fn parse_node(arena: *mem.Arena, cursor: *Cursor, depth: usize) *Value {
+fn parse_node(cursor: *Cursor, depth: usize) *Value in region {
   skip(cursor)
   if cursor.at >= cursor.source.len { return nil }
   byte := cursor.source[cursor.at]
   if byte == 'n' {
     if !literal(cursor, "null") { return nil }
-    return node(arena, .Null)
+    return node(.Null)
   }
   if byte == 't' || byte == 'f' {
     truth := byte == 't'
@@ -251,14 +251,14 @@ fn parse_node(arena: *mem.Arena, cursor: *Cursor, depth: usize) *Value {
     } else {
       if !literal(cursor, "false") { return nil }
     }
-    bool_node := node(arena, .Bool)
+    bool_node := node(.Bool)
     bool_node.boolean = truth
     return bool_node
   }
   if byte == '"' {
-    content := decoded_string(arena, cursor)
+    content := decoded_string(cursor)
     if cursor.failed { return nil }
-    string_node := node(arena, .String)
+    string_node := node(.String)
     string_node.text = #cast(str, content)
     return string_node
   }
@@ -266,7 +266,7 @@ fn parse_node(arena: *mem.Arena, cursor: *Cursor, depth: usize) *Value {
     if depth >= MaximumDepth { return nil }
     object := byte == '{'
     cursor.at += 1
-    container := node(arena, .Array)
+    container := node(.Array)
     if object {
       container.kind = .Object
     }
@@ -282,13 +282,13 @@ fn parse_node(arena: *mem.Arena, cursor: *Cursor, depth: usize) *Value {
     for {
       key: []const u8 = cursor.source[..0]
       if object {
-        key = decoded_string(arena, cursor)
+        key = decoded_string(cursor)
         if cursor.failed { return nil }
         skip(cursor)
         if cursor.at >= cursor.source.len || cursor.source[cursor.at] != ':' { return nil }
         cursor.at += 1
       }
-      child := parse_node(arena, cursor, depth + 1)
+      child := parse_node(cursor, depth + 1)
       if child == nil { return nil }
       child.key = #cast(str, key)
       append(container, child)
@@ -305,82 +305,73 @@ fn parse_node(arena: *mem.Arena, cursor: *Cursor, depth: usize) *Value {
   }
   start := cursor.at
   if !number(cursor) { return nil }
-  number_node := node(arena, .Number)
+  number_node := node(.Number)
   number_node.text = #cast(str, cursor.source[start..cursor.at])
   return number_node
 }
 
-// Nodes, decoded strings, and object keys live in arena. Number text borrows source.
-// Source must outlive uses of number text; all nodes expire when arena storage resets.
-// Malformed input fails with Invalid at the offending byte and rewinds
-// this call's allocations. A full fixed arena panics.
-pub fn parse(arena: *mem.Arena, source: str) *const Value!parse.ParseErr {
-  return try parse_bytes(arena, #cast([]const u8, source))
+// Nodes, decoded strings, and object keys live in the active region. Number text
+// borrows source. Source must outlive uses of number text. Malformed input fails
+// with Invalid at the offending byte.
+pub fn parse(source: str) *const Value!parse.ParseErr in region {
+  return try parse_bytes(#cast([]const u8, source))
 }
 
 // Like parse, on a raw UTF-8 byte slice.
-pub fn parse_bytes(arena: *mem.Arena, source: []const u8) *const Value!parse.ParseErr {
-  mark := mem.arena_mark(arena)
+pub fn parse_bytes(source: []const u8) *const Value!parse.ParseErr in region {
   cursor := Cursor{ source: source, at: 0 }
-  root := parse_node(arena, &cursor, 0)
+  root := parse_node(&cursor, 0)
   skip(&cursor)
-  if root == nil || cursor.at != source.len {
-    mem.arena_rewind(arena, mark)
-    fail .Invalid(cursor.at)
-  }
+  if root == nil || cursor.at != source.len { fail .Invalid(cursor.at) }
   return root
 }
 
 // Like parse, but unescaped strings and object keys borrow source directly
-// instead of copying into arena. Escaped strings are still decoded into arena.
-// Keep source alive for as long as the parsed Value tree is read.
-pub fn parse_borrowed(arena: *mem.Arena, source: str) *const Value!parse.ParseErr {
-  return try parse_borrowed_bytes(arena, #cast([]const u8, source))
+// instead of copying into the active region. Escaped strings are still decoded
+// into the active region. Keep source alive for as long as the parsed Value tree is read.
+pub fn parse_borrowed(source: str) *const Value!parse.ParseErr in region {
+  return try parse_borrowed_bytes(#cast([]const u8, source))
 }
 
 // Like parse_borrowed, on a raw UTF-8 byte slice.
-pub fn parse_borrowed_bytes(arena: *mem.Arena, source: []const u8) *const Value!parse.ParseErr {
-  mark := mem.arena_mark(arena)
+pub fn parse_borrowed_bytes(source: []const u8) *const Value!parse.ParseErr in region {
   cursor := Cursor{ source: source, at: 0, borrow: true }
-  root := parse_node(arena, &cursor, 0)
+  root := parse_node(&cursor, 0)
   skip(&cursor)
-  if root == nil || cursor.at != source.len {
-    mem.arena_rewind(arena, mark)
-    fail .Invalid(cursor.at)
-  }
+  if root == nil || cursor.at != source.len { fail .Invalid(cursor.at) }
   return root
 }
 
-pub fn push_null(arena: *mem.Arena) *Value {
-  return node(arena, .Null)
+pub fn push_null() *Value in region {
+  return node(.Null)
 }
-pub fn push_bool(arena: *mem.Arena, value: bool) *Value {
-  result := node(arena, .Bool)
+pub fn push_bool(value: bool) *Value in region {
+  result := node(.Bool)
   result.boolean = value
   return result
 }
 // Retains text as a borrowed view; caller keeps it alive.
-pub fn push_number(arena: *mem.Arena, content: str) *Value {
+pub fn push_number(content: str) *Value in region {
   cursor := Cursor{ source: #cast([]const u8, content), at: 0 }
   if !number(&cursor) || cursor.at != content.len { return nil }
-  result := node(arena, .Number)
+  result := node(.Number)
   result.text = content
   return result
 }
 // Retains text as a borrowed view; caller keeps it alive.
-pub fn push_string(arena: *mem.Arena, content: str) *Value {
-  result := node(arena, .String)
+pub fn push_string(content: str) *Value in region {
+  result := node(.String)
   result.text = content
   return result
 }
-pub fn push_array(arena: *mem.Arena) *Value {
-  return node(arena, .Array)
+pub fn push_array() *Value in region {
+  return node(.Array)
 }
-pub fn push_object(arena: *mem.Arena) *Value {
-  return node(arena, .Object)
+pub fn push_object() *Value in region {
+  return node(.Object)
 }
 // A node has one parent. Reject duplicate attachment, reparenting and cycles
-// before touching links or borrowed keys; no allocation or arena rewind occurs.
+// before touching links or borrowed keys; no allocation or region reset occurs.
 fn can_append(parent: *Value, child: *Value) bool {
   if parent == nil || child == nil || child.parent != nil || child.next != nil { return false }
   if parent.kind != .Array && parent.kind != .Object { return false }
@@ -551,49 +542,33 @@ pub fn write(destination: io.Writer, value: *const Value) !io.IoErr {
   try drain_finish(&target)
 }
 
-struct ArenaSink {
-  arena: *mem.Arena,
-  buf: []u8,
-  used: usize,
+struct RegionSink {
+  buf: [..]u8,
+  reg: rawptr,
 }
 
-fn arena_sink_at_cursor(arena: *const mem.Arena, data: []const u8, extra: usize) bool {
-  if data.len == 0 { return false }
-  block := arena.current
-  cursor := #cast(usize, &block.data[0]) + block.offset
-  return #cast(usize, &data[0]) + data.len == cursor && block.data.len - block.offset >= extra
-}
-
-fn arena_sink_write(data: rawptr, source: []const u8) usize!io.IoErr {
-  s := #cast(*ArenaSink, data)
+fn region_sink_write(data: rawptr, source: []const u8) usize!io.IoErr {
+  s := #cast(*RegionSink, data)
   if source.len == 0 { return 0 }
-  need := s.used + source.len
-  if need > s.buf.len {
-    cap := s.buf.len * 2
-    if cap < 4096 { cap = 4096 }
-    for cap < need { cap *= 2 }
-    extra := cap - s.buf.len
-    if arena_sink_at_cursor(s.arena, s.buf, extra) {
-      _ = mem.push_bytes(s.arena, extra)
-      s.buf = #slice(&s.buf[0], cap)
-    } else {
-      next := mem.push_bytes(s.arena, cap)
-      _ = slice.copy(next, s.buf[..s.used])
-      s.buf = next
+  reg := #cast(*region, &s.reg)
+  in reg {
+    need := s.buf.len + source.len
+    if need > s.buf.cap {
+      #reserve(&s.buf, need)
+    }
+    for b in source {
+      #push(&s.buf, b)
     }
   }
-  _ = slice.copy(s.buf[s.used..], source)
-  s.used += source.len
   return source.len
 }
 
-// Encodes value (or a single quoted string) into arena in a single pass when
-// possible: small outputs format into stack storage and copy once; larger
-// outputs stream directly into arena with in-place cursor growth, rewinding
-// slack. Tight fixed-buffer arenas fall back to exact two-pass sizing.
-fn encode_arena(arena: *mem.Arena, value: *const Value, indent: usize, string: str, quote: bool) str {
+// Encodes value (or a single quoted string) into the active region in a single
+// pass: small outputs format into stack storage and copy once; larger outputs
+// stream into a scratch [..]u8 buffer and clone the exact length into out.
+fn encode_region(value: *const Value, indent: usize, string: str, quote: bool) str in region out {
   empty: str = ""
-  // Fast path: single-pass into 1024-byte stack buffer, then exact arena push.
+  // Fast path: single-pass into 1024-byte stack buffer, then exact allocation.
   fast_buf: [1024]u8
   fast := writer(fast_buf[..])
   fast.indent = indent
@@ -602,61 +577,37 @@ fn encode_arena(arena: *mem.Arena, value: *const Value, indent: usize, string: s
   if !failed(&fast) {
     written := finish(&fast) catch { return empty }
     if written.len == 0 { return empty }
-    output := mem.push_bytes(arena, written.len)
+    output := #alloc([]u8, written.len)
     _ = slice.copy(output, #cast([]const u8, written))
     return #cast(str, output)
   }
-  // Single-pass streaming into arena for unbounded arenas (bounded/fixed arenas
-  // use the exact two-pass sizing below so tight budgets never overflow on doubling).
-  if mem.arena_room(arena) == #max(usize) {
-    mark := mem.arena_mark(arena)
-    sink_state := ArenaSink{ arena: arena, buf: mem.push_bytes(arena, 4096), used: 0 }
+  region scratch {
+    sink_state := RegionSink{ reg: #cast(*const rawptr, &scratch).* }
+    #reserve(&sink_state.buf, 4096)
     stream_buf: [1024]u8
-    stream := draining(stream_buf[..], io.Writer{ data: &sink_state, write: arena_sink_write }, indent)
+    stream := draining(stream_buf[..], io.Writer{ data: &sink_state, write: region_sink_write }, indent)
     if quote { text(&stream, string) } else { write_tree(&stream, value, 0) }
     drain_finish(&stream) catch {
-      mem.arena_rewind(arena, mark)
       return empty
     }
-    if sink_state.used == 0 {
-      mem.arena_rewind(arena, mark)
-      return empty
+    if sink_state.buf.len == 0 { return empty }
+    in out {
+      return #cast(str, #clone(sink_state.buf[..]))
     }
-    // Rewind unused tail if sink_state.buf is still at the arena cursor.
-    if arena_sink_at_cursor(arena, sink_state.buf, 0) {
-      buf_mark := mem.arena_mark(arena) - sink_state.buf.len
-      mem.arena_rewind(arena, buf_mark + sink_state.used)
-    }
-    return #cast(str, sink_state.buf[..sink_state.used])
   }
-  // Tight fixed-buffer fallback: exact two-pass count then write.
-  scratch: [512]u8
-  sink: io.Writer
-  counter := draining(scratch[..], sink, indent)
-  if quote { text(&counter, string) } else { write_tree(&counter, value, 0) }
-  drain_finish(&counter) catch { return empty }
-  size := counter.flushed
-  if size == 0 { return empty }
-  output := mem.push_bytes(arena, size)
-  target := writer(output)
-  target.indent = indent
-  if quote { text(&target, string) } else { write_tree(&target, value, 0) }
-  written := finish(&target) catch { #panic("json: the counted size does not match the output") }
-  if written.len != size { #panic("json: the counted size does not match the output") }
-  return #cast(str, output)
 }
 
-// source as a quoted JSON string, in arena. Empty when source is not UTF-8.
-pub fn write_string(arena: *mem.Arena, source: str) str {
-  return encode_arena(arena, &Nil, 0, source, true)
+// source as a quoted JSON string, in the active region. Empty when source is not UTF-8.
+pub fn write_string(source: str) str in region {
+  return encode_region(&Nil, 0, source, true)
 }
 
-// value as compact JSON, in arena.
-pub fn encode(arena: *mem.Arena, value: *const Value) str {
-  return encode_arena(arena, value, 0, "", false)
+// value as compact JSON, in the active region.
+pub fn encode(value: *const Value) str in region {
+  return encode_region(value, 0, "", false)
 }
 
-// value as JSON indented by indent spaces per level, in arena.
-pub fn encode_pretty(arena: *mem.Arena, value: *const Value, indent: usize) str {
-  return encode_arena(arena, value, indent, "", false)
+// value as JSON indented by indent spaces per level, in the active region.
+pub fn encode_pretty(value: *const Value, indent: usize) str in region {
+  return encode_region(value, indent, "", false)
 }

@@ -1,0 +1,49 @@
+fn expect(condition: bool, message: str) {
+  if !condition { #panic(message) }
+}
+
+fn main() {
+  region {
+    // Dynamic slice [..]T growth, indexing, reserve, and iteration.
+    xs: [..]u64
+    #reserve(&xs, 16)
+    for i in 0..200 {
+      #push(&xs, #cast(u64, i * 2 + 1))
+    }
+    expect(xs.len == 200, "dynamic slice length")
+    expect(xs[0] == 1 && xs[199] == 399, "dynamic slice elements")
+    sum: u64 = 0
+    for v in xs {
+      sum += v
+    }
+    expect(sum == 40000, "dynamic slice sum")
+
+    // Built-in map[K]V insert, lookup, update, delete, and rehash.
+    table: map[u64]u64
+    for i in 0..128 {
+      k := #cast(u64, i)
+      table[k] = k * k
+    }
+    expect(table.len == 128, "map length after insert")
+    for i in 0..128 {
+      k := #cast(u64, i)
+      expect(k in table, "map membership after rehash")
+      v := table[k] catch { #panic("missing key after rehash") }
+      expect(v == k * k, "map value after rehash")
+    }
+    for i in 0..64 {
+      k := #cast(u64, i * 2)
+      expect(#delete(&table, k), "map delete existing")
+    }
+    expect(table.len == 64, "map length after delete")
+    for i in 0..128 {
+      k := #cast(u64, i)
+      if (i & 1) == 0 {
+        expect(!(k in table), "deleted key absent")
+      } else {
+        v := table[k] catch { #panic("retained key missing") }
+        expect(v == k * k, "retained key intact")
+      }
+    }
+  }
+}

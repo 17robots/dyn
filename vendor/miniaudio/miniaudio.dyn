@@ -1,10 +1,9 @@
 use io "core/io"
-use "heap/mem"
 use "heap/c"
 use "core/slice"
 #link("dyn_miniaudio")
-// miniaudio 0.11.23. Context bytes belong to caller arena. Provider owns its
-// internal allocations/workers. Close before resetting arena; never move state.
+// miniaudio 0.11.23. Context bytes belong to caller region. Provider owns its
+// internal allocations/workers. Close before releasing region; never move state.
 // Input bytes must remain alive and unchanged until decoder_close.
 // samples counts interleaved stereo values; ended is the end of the input.
 pub struct Read { samples: usize, ended: bool }
@@ -17,17 +16,15 @@ fn audio_failed(operation: []const u8, code: i32) !io.IoErr {
   if code == -4 { fail .Capacity }
   fail .Library(#cast(isize, code))
 }
-// A decoder in arena; nil on failure. Undecodable bytes fail with Library.
-pub fn decoder_create(arena: *mem.Arena, bytes: []const u8) rawptr!io.IoErr {
-  if arena == nil || bytes.len == 0 {
+// A decoder in the active region; nil on failure. Undecodable bytes fail with Library.
+pub fn decoder_create(bytes: []const u8) rawptr!io.IoErr in region {
+  if bytes.len == 0 {
     try audio_failed("open decoder", -2)
     return nil
   }
-  mark := mem.arena_mark(arena)
-  state := native_storage(arena, decoder_size(), decoder_align())
+  state := native_storage(decoder_size(), decoder_align())
   code := decoder_init(state, #cast(rawptr, &bytes[0]), bytes.len)
   if code != 0 {
-    mem.arena_rewind(arena, mark)
     try audio_failed("open decoder", code)
     return nil
   }
@@ -50,16 +47,10 @@ pub fn decoder_read(decoder: rawptr, output: []f32) Read!io.IoErr {
 pub extern fn decoder_close "dyn_ma_decoder_close"(decoder: rawptr)
 // device=false gives deterministic offline mixing. device=true opens the default
 // playback device; its availability/latency require hardware qualification.
-pub fn engine_create(arena: *mem.Arena, device: bool) rawptr!io.IoErr {
-  if arena == nil {
-    try audio_failed("open engine", -2)
-    return nil
-  }
-  mark := mem.arena_mark(arena)
-  state := native_storage(arena, engine_size(), engine_align())
+pub fn engine_create(device: bool) rawptr!io.IoErr in region {
+  state := native_storage(engine_size(), engine_align())
   code := engine_init(state, device)
   if code != 0 {
-    mem.arena_rewind(arena, mark)
     try audio_failed("open engine", code)
     return nil
   }
@@ -95,20 +86,18 @@ pub fn mix(engine: rawptr, output: []f32) usize!io.IoErr {
 }
 pub extern fn engine_close "dyn_ma_engine_close"(engine: rawptr)
 
-// Sound state lives in arena; provider synchronously decodes the file. Close
-// sounds BEFORE their engine, then rewind/release storage. Starts paused.
-pub fn sound_create(arena: *mem.Arena, engine: rawptr, path: []const u8) rawptr!io.IoErr {
-  if arena == nil || engine == nil {
+// Sound state lives in the active region; provider synchronously decodes the file.
+// Close sounds BEFORE their engine, then release storage. Starts paused.
+pub fn sound_create(engine: rawptr, path: []const u8) rawptr!io.IoErr in region {
+  if engine == nil {
     try audio_failed("open sound", -2)
     return nil
   }
   storage: [4096]u8
   encoded := try c.string_into(storage[..], path)
-  mark := mem.arena_mark(arena)
-  state := native_storage(arena, sound_size(), sound_align())
+  state := native_storage(sound_size(), sound_align())
   code := sound_init(state, engine, encoded)
   if code != 0 {
-    mem.arena_rewind(arena, mark)
     try audio_failed("open sound", code)
     return nil
   }
@@ -156,13 +145,13 @@ extern fn engine_init "dyn_ma_engine_init"(state: rawptr, device: bool) i32
 extern fn native_play "dyn_ma_play"(state: rawptr, path: c.string) i32
 extern fn native_mix "dyn_ma_mix"(state: rawptr, output: *f32, frames: u64, read: *u64) i32
 
-// Zeroed storage for a native state from arena, at the alignment the native
-// side reports. Panics when the arena is exhausted.
-fn native_storage(arena: *mem.Arena, size: usize, alignment: usize) rawptr {
+// Zeroed storage for a native state from the active region, at the alignment
+// the native side reports.
+fn native_storage(size: usize, alignment: usize) rawptr in region {
   if alignment == 0 || (alignment & (alignment - 1)) != 0 || alignment > 4096 || size > #max(usize) - alignment {
     #panic("native state has an invalid size or alignment")
   }
-  storage := mem.push_bytes(arena, size + alignment - 1)
+  storage := #alloc([]u8, size + alignment - 1)
   slice.zero(storage)
   skip := (alignment - (#cast(usize, &storage[0]) & (alignment - 1))) & (alignment - 1)
   return &storage[skip]

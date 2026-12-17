@@ -72,6 +72,7 @@ typedef struct {
   bool check_overflow;
   /* --check-memory: enables hardened arena diagnostics (PROT_NONE, poison, thread affinity). */
   bool check_memory;
+  bool region_stats;
   /* --race: instruments shared memory reads/writes for dynamic data-race detection. */
   bool race;
   /* --no-float: the program and the library code it reaches use no float
@@ -166,7 +167,8 @@ typedef struct {
   DynBackend backend;
   bool native_backend; /* Resolved for this command; part of the build cache key. */
   bool format_check, format_diff, fix_dry_run, docs_json, json_diagnostics;
-  const char *docs_search;
+  bool watch, update_snapshots;
+  const char *docs_search, *query_symbol, *query_callers, *query_file;
   /* `dyn fix`: a pass that reports nothing and hands fixes to the sink. */
   bool fix_pass;
   bool guide_brief;
@@ -502,7 +504,7 @@ int dyn_docs_directory(const char *, bool);
 int dyn_docs_list(const char *search);
 /* `dyn guide [--brief | TOPIC]`. */
 int dyn_guide(const char *topic, bool brief);
-int dyn_query_sources(const DynSources *, const char *);
+int dyn_query_sources(const DynSources *, const char *, const DynOptions *);
 int dyn_lsp(const DynTarget *target);
 
 #endif

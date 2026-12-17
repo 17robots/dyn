@@ -102,9 +102,11 @@ def fixture():
     for tag,data in tables.items(): directory+=tag.encode()+u32(0)+u32(offset)+u32(len(data));body+=data;offset+=len(data)
     return u32(0x10000)+u16(len(tables))+b'\0'*6+directory+body
 SOURCE='''use font "heap/font"
-use mem "heap/mem"
 use parse "core/parse"
 fn check(ok: bool) { if !ok { #panic("composite contract") } }
+fn region_used() usize in region out {
+  return dyn_region_used(#cast(*const rawptr, &out).*)
+}
 enum Kind { Ok, InvalidInput, Capacity, Unsupported }
 struct Failure { kind: Kind, offset: usize }
 fn failure_of(err: parse.ParseErr) Failure {
@@ -114,30 +116,29 @@ fn failure_of(err: parse.ParseErr) Failure {
   .Unsupported(at) => { return Failure{ kind: Kind.Unsupported, offset: at } }
  }
 }
-fn same(arena: *mem.Arena, face: *const font.Face, a, b: u16, size: u16) {
-  mark := mem.arena_mark(arena)
-  left := font.raster(arena, face, a, size) catch { #panic("raster") }
-  right := font.raster(arena, face, b, size) catch { #panic("raster") }
-  check(left.width == right.width && left.height == right.height)
-  check(left.x_offset == right.x_offset && left.y_offset == right.y_offset && left.advance == right.advance)
-  check(left.pixels.len == right.pixels.len)
-  for i in 0..left.pixels.len { check(left.pixels[i] == right.pixels[i]) }
-  mem.arena_rewind(arena, mark)
+fn same(face: *const font.Face, a, b: u16, size: u16) {
+  region {
+    left := font.raster(face, a, size) catch { #panic("raster") }
+    right := font.raster(face, b, size) catch { #panic("raster") }
+    check(left.width == right.width && left.height == right.height)
+    check(left.x_offset == right.x_offset && left.y_offset == right.y_offset && left.advance == right.advance)
+    check(left.pixels.len == right.pixels.len)
+    for i in 0..left.pixels.len { check(left.pixels[i] == right.pixels[i]) }
+  }
 }
-fn raster_kind(arena: *mem.Arena, face: *const font.Face, glyph: u16) Kind {
-  _ = font.raster(arena, face, glyph, 16) catch err { return failure_of(err).kind }
+fn raster_kind(face: *const font.Face, glyph: u16) Kind in region {
+  _ = font.raster(face, glyph, 16) catch err { return failure_of(err).kind }
   return Kind.Ok
 }
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer { mem.arena_release(arena) }
-  face := font.open(data[..]) catch { #panic("unexpected failure") }
+  region {
+    face := font.open(data[..]) catch { #panic("unexpected failure") }
 '''
 for a,b in pairs:
-    for size in (16,25): SOURCE+=f'  same(arena, &face, {a}, {b}, {size})\n'
+    for size in (16,25): SOURCE+=f'    same(&face, {a}, {b}, {size})\n'
 for index,kind in failures:
-    SOURCE+=f'  before_{index} := mem.arena_mark(arena)\n  check(raster_kind(arena, &face, {index}) == Kind.{ {'Syntax':'InvalidInput','Overflow':'Capacity','InvalidState':'InvalidInput'}.get(kind, kind) })\n  check(mem.arena_mark(arena) == before_{index})\n'
-SOURCE+='}\n'
+    SOURCE+=f'    before_{index} := region_used()\n    check(raster_kind(&face, {index}) == Kind.{ {'Syntax':'InvalidInput','Overflow':'Capacity','InvalidState':'InvalidInput'}.get(kind, kind) })\n    check(region_used() == before_{index})\n'
+SOURCE+='  }\n}\n'
 with tempfile.TemporaryDirectory(prefix='dyn-composite-results-') as directory:
     work=Path(directory);data=fixture()
     (work/'main.dyn').write_text('data: []const u8 = "'+''.join('\\x%02x'%byte for byte in data)+'"\n'+SOURCE)

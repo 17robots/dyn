@@ -8,7 +8,6 @@
 #target(family: unix)
 
 use io "core/io"
-use mem "heap/mem"
 use threading "std/thread"
 
 const MinimumStack: usize = 16384
@@ -26,7 +25,7 @@ extern fn create "pthread_create"(thread: rawptr, attributes: rawptr, entry: fn(
 extern fn wait "pthread_join"(thread: rawptr, value: *rawptr) i32
 extern fn race_sync "dyn_race_sync"()
 
-// One shape on Linux and macOS. The arena owns it; keep it unmoved until
+// One shape on Linux and macOS. The active region owns it; keep it unmoved until
 // join succeeds.
 pub struct Thread { handle: rawptr, entry: fn(rawptr) isize, context: rawptr, joined: bool }
 
@@ -37,24 +36,19 @@ fn trampoline(context: rawptr) rawptr {
 }
 
 // The system owns the stack; stack_size is rounded up to whole pages. thread
-// and context must stay alive and unmoved until join succeeds. Arena
-// exhaustion panics; a native failure restores the arena mark.
+// and context must stay alive and unmoved until join succeeds.
 // Starts entry(context) on a POSIX thread; context stays alive until join.
 // The system owns the stack: options.stack_size bytes, or
 // threading.DefaultStackSize when 0; a borrowed options.stack is not
 // supported. A stack under 16 KiB or a nil entry fails with InvalidInput.
-pub fn spawn<C>(arena: *mem.Arena, entry: fn(*C), context: *C, options: threading.SpawnOptions) *Thread!io.IoErr {
+pub fn spawn<C>(entry: fn(*C), context: *C, options: threading.SpawnOptions) *Thread!io.IoErr in region {
   if entry == nil || options.stack.len != 0 { fail .InvalidInput }
-  mark := mem.arena_mark(arena)
-  box := mem.push<VoidEntry>(arena)
+  box := #alloc(VoidEntry)
   box.run = #cast(fn(rawptr), entry)
   box.data = context
   size := options.stack_size
   if size == 0 { size = threading.DefaultStackSize }
-  return spawn_untyped(arena, size, #cast(fn(rawptr) isize, run_void_entry), box) catch err {
-    mem.arena_rewind(arena, mark)
-    fail err
-  }
+  return try spawn_untyped(size, #cast(fn(rawptr) isize, run_void_entry), box)
 }
 
 struct VoidEntry {
@@ -67,7 +61,7 @@ fn run_void_entry(entry: *VoidEntry) isize {
   return 0
 }
 
-fn spawn_untyped(arena: *mem.Arena, stack_size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr {
+fn spawn_untyped(stack_size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr in region {
   if stack_size < MinimumStack || entry == nil || stack_size > #max(usize) - (PageSize - 1) { fail .InvalidInput }
   attributes := Attributes{}
   error := attr_init(&attributes)
@@ -77,18 +71,14 @@ fn spawn_untyped(arena: *mem.Arena, stack_size: usize, entry: fn(rawptr) isize, 
   }
   error = attr_stack_size(&attributes, (stack_size + PageSize - 1) & ~(PageSize - 1))
   if error != 0 { fail native_err(error) }
-  mark := mem.arena_mark(arena)
-  thread := mem.push<Thread>(arena)
+  thread := #alloc(Thread)
   thread.entry = entry
   thread.context = context
   race_sync()
   signals := block_signals()
   error = create(&thread.handle, &attributes, trampoline, thread)
   restore_signals(signals)
-  if error != 0 {
-    mem.arena_rewind(arena, mark)
-    fail native_err(error)
-  }
+  if error != 0 { fail native_err(error) }
   return thread
 }
 
@@ -102,8 +92,8 @@ pub fn join(thread: *Thread) !io.IoErr {
   thread.joined = true
 }
 
-fn spawner_spawn(data: rawptr, arena: *mem.Arena, stack_size: usize, entry: fn(rawptr) isize, context: rawptr) rawptr {
-  return spawn_untyped(arena, stack_size, entry, context) catch nil
+fn spawner_spawn(data: rawptr, stack_size: usize, entry: fn(rawptr) isize, context: rawptr) rawptr in region {
+  return spawn_untyped(stack_size, entry, context) catch nil
 }
 
 fn spawner_join(data: rawptr, handle: rawptr) bool {

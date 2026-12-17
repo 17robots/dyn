@@ -10,8 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use "heap/mem"
-use "std/net/socket"
+SOURCE = r'''use "std/net/socket"
 use "core/io"
 use "std/net/http"
 use "std/net/http/evented"
@@ -28,12 +27,12 @@ fn hello(response: *http.Response, request: *const http.Request) !io.IoErr {
 }
 
 fn main() {
-  workers: [1]evented.Worker
-  config := evented.default_config()
-  LARGE
-  arena := mem.arena_alloc(evented.storage_size(config, workers.len) + mem.MiB)
-  defer mem.arena_release(arena)
-  evented.serve(arena, workers[..], socket.ipv4(127, 0, 0, 1, 0), config, page, &site) catch { #panic("serve") }
+  region {
+    workers: [1]evented.Worker
+    config := evented.default_config()
+    LARGE
+    evented.serve(workers[..], socket.ipv4(127, 0, 0, 1, 0), config, page, &site) catch { #panic("serve") }
+  }
 }
 '''
 STREAMING = ('body_begin', 'body_feed', 'body_end', 'settle_body', 'head_request')

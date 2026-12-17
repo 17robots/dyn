@@ -10,7 +10,6 @@ import private_display  # hides the desktop display; see tests/private_display.p
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 SOURCE=r'''use edit "heap/text/edit"
-use mem "heap/mem"
 use "core/slice"
 use bytes "core/bytes"
 use events "vendor/window/events"
@@ -31,8 +30,8 @@ fn snapshot(tracker: *edit.Tracker, owner: u64, text: []const u8, cursor, anchor
   value := edit.snapshot(tracker, owner, text, cursor, anchor, cause) catch err { return Snap{ failure: failure_of(err) } }
   return Snap{ value: value }
 }
-fn apply(scratch: *mem.Arena, buffer: *edit.Buffer, replacement: *const edit.Replacement) Failure {
-  edit.apply(scratch, buffer, replacement) catch err { return failure_of(err) }
+fn apply(buffer: *edit.Buffer, replacement: *const edit.Replacement) Failure {
+  edit.apply(buffer, replacement) catch err { return failure_of(err) }
   return Failure{}
 }
 struct Collected { value: edit.Replacement, ready: bool, failure: Failure }
@@ -41,8 +40,6 @@ fn collect(buffer: *events.EditBuffer, event: *const events.Event) Collected {
   return Collected{ value: result.value, ready: result.ready }
 }
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
   tracker := edit.Tracker{}
   first := snapshot(&tracker, 7, "hé world", 3, 3, edit.Cause.Other)
   again := snapshot(&tracker, 7, "hé world", 3, 3, edit.Cause.Other)
@@ -51,31 +48,22 @@ fn main() {
   _ = slice.copy(storage[..9],"hé world")
   buffer := edit.Buffer{storage:storage[..],length:9,cursor:3,anchor:3,token:first.value.token}
   replacement := edit.Replacement{start:3,end:9,text:"😀",token:first.value.token}
-  mark := mem.arena_mark(arena)
-  check(apply(arena,&buffer,&replacement).kind == Kind.Ok && buffer.length == 7 && buffer.cursor == 7 && buffer.anchor == 7 && buffer.token == 0,"atomic Unicode replacement")
-  check(bytes.equal(storage[..7],"hé😀") && mem.arena_mark(arena)==mark,"bytes and scratch lifetime")
-  check(apply(arena,&buffer,&replacement).kind == Kind.Stale && bytes.equal(storage[..7],"hé😀"),"replay rejected")
+  check(apply(&buffer,&replacement).kind == Kind.Ok && buffer.length == 7 && buffer.cursor == 7 && buffer.anchor == 7 && buffer.token == 0,"atomic Unicode replacement")
+  check(bytes.equal(storage[..7],"hé😀"),"bytes")
+  check(apply(&buffer,&replacement).kind == Kind.Stale && bytes.equal(storage[..7],"hé😀"),"replay rejected")
   next := snapshot(&tracker,7,storage[..7],7,7,edit.Cause.InputMethod)
   check(!broken(next.failure) && next.value.token != first.value.token && next.value.cause == edit.Cause.InputMethod,"changed context identity and cause")
   same := snapshot(&tracker,7,storage[..7],7,7,edit.Cause.Other)
   check(same.value.token == next.value.token && same.value.cause == edit.Cause.InputMethod,"unchanged cause is retained")
   buffer.token = next.value.token
   replacement = edit.Replacement{start:2,end:3,text:"x",token:buffer.token}
-  check(apply(arena,&buffer,&replacement).kind == Kind.InvalidInput && buffer.length == 7 && buffer.token == next.value.token && bytes.equal(storage[..7],"hé😀"),"split codepoint rejected without mutation")
+  check(apply(&buffer,&replacement).kind == Kind.InvalidInput && buffer.length == 7 && buffer.token == next.value.token && bytes.equal(storage[..7],"hé😀"),"split codepoint rejected without mutation")
   replacement = edit.Replacement{start:0,end:0,text:"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",token:buffer.token}
-  check(apply(arena,&buffer,&replacement).kind == Kind.Capacity && bytes.equal(storage[..7],"hé😀"),"capacity failure preserves bytes")
+  check(apply(&buffer,&replacement).kind == Kind.Capacity && bytes.equal(storage[..7],"hé😀"),"capacity failure preserves bytes")
   _ = slice.copy(storage[..6],"abcdef")
   buffer = edit.Buffer{storage:storage[..],length:6,cursor:3,anchor:0,token:99}
   replacement = edit.Replacement{start:0,end:3,text:storage[..2],token:99}
-  check(apply(arena,&buffer,&replacement).kind == Kind.Ok && bytes.equal(storage[..buffer.length],"abdef"),"aliased replacement")
-  scratch_backing: [64 + mem.ArenaBufferOverhead]u8
-  scratch := mem.arena_from_buffer(scratch_backing[..])
-  scratch_bytes := scratch.data[mem.ArenaHeader..]
-  _ = slice.copy(scratch_bytes[..6],"abcdef")
-  scratch.poison_on_rewind = true
-  buffer = edit.Buffer{storage:scratch_bytes[..16],length:6,cursor:0,anchor:0,token:99}
-  replacement = edit.Replacement{start:0,end:1,text:"new",token:99}
-  check(apply(scratch,&buffer,&replacement).kind == Kind.InvalidInput && mem.arena_used(scratch)==0 && bytes.equal(scratch_bytes[..6],"abcdef"),"pending scratch alias rejected")
+  check(apply(&buffer,&replacement).kind == Kind.Ok && bytes.equal(storage[..buffer.length],"abdef"),"aliased replacement")
   failed := snapshot(&tracker,7,"é",1,0,edit.Cause.Other)
   check(broken(failed.failure) && tracker.token == 0,"invalid publication invalidates old identity")
   back := snapshot(&tracker,7,"hé😀",7,7,edit.Cause.Other)
@@ -101,7 +89,7 @@ fn main() {
   large: [512]u8
   _ = slice.copy(large[..3],"old")
   buffer = edit.Buffer{storage:large[..],length:3,cursor:3,anchor:3,token:complete.value.token}
-  check(apply(arena,&buffer,&complete.value).kind == Kind.Ok && buffer.length==260 && large[259]==0x80,"assembled transaction applies")
+  check(apply(&buffer,&complete.value).kind == Kind.Ok && buffer.length==260 && large[259]==0x80,"assembled transaction applies")
   event = events.Event{kind:events.Kind.Edit,key:1,width:2,text_length:1}
   event.text[0] = 'a'
   check(!broken(collect(&collector,&event).failure),"new transaction")
@@ -110,13 +98,13 @@ fn main() {
   event = events.Event{kind:events.Kind.Edit,key:1,width:2,scancode:1,text_length:1,button:1}
   event.text[0] = 'b'
   check(broken(collect(&collector,&event).failure),"orphan final rejected")
-  golden(arena)
+  golden()
 }
 '''
 def literal(data):
     return '"'+''.join(f'\\x{b:02x}' for b in data)+'"'
 rng=random.Random(948135)
-GOLDEN='fn golden(arena: *mem.Arena) {\n'
+GOLDEN='fn golden() {\n'
 for _ in range(64):
     chars=[rng.choice(['a','é','水','😀',' ','x']) for _ in range(rng.randrange(0,14))]
     low=rng.randrange(len(chars)+1);high=rng.randrange(low,len(chars)+1)
@@ -127,7 +115,7 @@ for _ in range(64):
     GOLDEN+=f' _ = slice.copy(storage[..{len(original)}],{literal(original)})\n'
     GOLDEN+=f' buffer := edit.Buffer{{storage:storage[..],length:{len(original)},cursor:{start},anchor:{end},token:37}}\n'
     GOLDEN+=f' replacement := edit.Replacement{{start:{start},end:{end},text:{literal(incoming)},token:37}}\n'
-    GOLDEN+=f' check(apply(arena,&buffer,&replacement).kind == Kind.Ok && bytes.equal(storage[..buffer.length],{literal(expected)}) && buffer.cursor=={start+len(incoming)},"Python independent slice oracle")\n }}\n'
+    GOLDEN+=f' check(apply(&buffer,&replacement).kind == Kind.Ok && bytes.equal(storage[..buffer.length],{literal(expected)}) && buffer.cursor=={start+len(incoming)},"Python independent slice oracle")\n }}\n'
 GOLDEN+='}\n'
 # Host qualification fixture includes the independent generated vectors.
 SOURCE+=GOLDEN

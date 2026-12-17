@@ -1,8 +1,8 @@
 use "std/net/tls"
 use "core/io"
-use "heap/mem"
-fn invalid_descriptor(arena: *mem.Arena, context: tls.Context) bool {
-  _ = tls.client_connection_alloc(arena, context, -1, "example.test") catch err {
+use "std/testing"
+fn invalid_descriptor(context: tls.Context) bool {
+  _ = tls.client_connection_alloc(context, -1, "example.test") catch err {
     case err {
       .InvalidInput => { return true }
       _ => { return false }
@@ -10,18 +10,19 @@ fn invalid_descriptor(arena: *mem.Arena, context: tls.Context) bool {
   }
   return false
 }
-fn missing_files(arena: *mem.Arena) bool {
-  _ = tls.server_config_alloc(arena, "/dyn/nonexistent/certificate.pem", "/dyn/nonexistent/key.pem") catch { return true }
+fn missing_files() bool {
+  _ = tls.server_config_alloc("/dyn/nonexistent/certificate.pem", "/dyn/nonexistent/key.pem") catch { return true }
   return false
 }
 fn main() {
   context := tls.client_config_alloc() catch { #panic("native TLS trust configuration") }
   defer tls.config_release(&context)
   backing: [256]u8
-  arena := mem.arena_from_buffer(backing[..])
-  held := mem.push<u8>(arena)
-  held.* = 42
-  mark := mem.arena_mark(arena)
-  if !invalid_descriptor(arena, context) { #panic("native TLS invalid descriptor") }
-  if !missing_files(arena) || mem.arena_mark(arena) != mark || held.* != 42 { #panic("native TLS failed setup rollback") }
+  region backing[..] {
+    held := #alloc(u8)
+    held.* = 42
+    mark := testing.alloc_begin()
+    if !invalid_descriptor(context) { #panic("native TLS invalid descriptor") }
+    if !missing_files() || testing.alloc_used(mark) != 0 || held.* != 42 { #panic("native TLS failed setup rollback") }
+  }
 }

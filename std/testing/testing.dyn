@@ -2,16 +2,21 @@ use clock "std/time"
 use io "core/io"
 use bytes "core/bytes"
 use fmt "core/fmt"
+use fs "std/fs"
+use process "std/process"
+
 pub fn expect(condition: bool, message: str) {
   if !condition {
     #panic(message)
   }
 }
+
 pub fn expect_false(condition: bool, message: str) {
   if condition {
     #panic(message)
   }
 }
+
 // Panics unless actual equals expected, with message and both values, as
 // console.println prints them (text quoted). Text ([]u8, str) compares by
 // content; other values with ==.
@@ -28,6 +33,7 @@ pub fn expect_equal<T>(actual, expected: T, message: str) {
     }
   }
 }
+
 // The report: message, then "  expected: VALUE" and "  actual:   VALUE".
 fn not_equal(message: str, actual: any, expected: any) {
   storage: [2048]u8
@@ -39,6 +45,7 @@ fn not_equal(message: str, actual: any, expected: any) {
   fmt.write_value(&out, actual)
   #panic(fmt.text(&out))
 }
+
 fn text_not_equal(message: str, actual: []const u8, expected: []const u8) {
   storage: [2048]u8
   out := fmt.buffer(storage[..])
@@ -48,6 +55,171 @@ fn text_not_equal(message: str, actual: []const u8, expected: []const u8) {
   fmt.write_str(&out, "\n  actual:   ")
   fmt.write_quoted(&out, actual)
   #panic(fmt.text(&out))
+}
+
+// Panics if actual equals unexpected. Text compares by content; other values
+// with ==.
+pub fn expect_not_equal<T>(actual, unexpected: T, message: str) {
+  case T {
+    str => {
+      if actual == unexpected { text_equal_fail(message, #cast([]const u8, actual)) }
+    }
+    []const u8, []u8 => {
+      if bytes.equal(actual, unexpected) { text_equal_fail(message, actual) }
+    }
+    _ => {
+      if actual == unexpected { equal_fail(message, actual) }
+    }
+  }
+}
+
+fn equal_fail(message: str, actual: any) {
+  storage: [2048]u8
+  buf := fmt.buffer(storage[..])
+  fmt.write_str(&buf, message)
+  fmt.write_str(&buf, "\n  unexpectedly equal: ")
+  fmt.write_value(&buf, actual)
+  #panic(fmt.text(&buf))
+}
+
+fn text_equal_fail(message: str, actual: []const u8) {
+  storage: [2048]u8
+  buf := fmt.buffer(storage[..])
+  fmt.write_str(&buf, message)
+  fmt.write_str(&buf, "\n  unexpectedly equal: ")
+  fmt.write_quoted(&buf, actual)
+  #panic(fmt.text(&buf))
+}
+
+// Panics unless haystack contains needle.
+pub fn expect_contains(haystack: str, needle: str, message: str) {
+  if bytes.contains(#cast([]const u8, haystack), #cast([]const u8, needle)) { return }
+  storage: [2048]u8
+  buf := fmt.buffer(storage[..])
+  fmt.write_str(&buf, message)
+  fmt.write_str(&buf, "\n  missing:  ")
+  fmt.write_quoted(&buf, #cast([]const u8, needle))
+  fmt.write_str(&buf, "\n  haystack: ")
+  fmt.write_quoted(&buf, #cast([]const u8, haystack))
+  #panic(fmt.text(&buf))
+}
+
+// Panics unless raw haystack contains raw needle.
+pub fn expect_bytes_contains(haystack: []const u8, needle: []const u8, message: str) {
+  if bytes.contains(haystack, needle) { return }
+  storage: [2048]u8
+  buf := fmt.buffer(storage[..])
+  fmt.write_str(&buf, message)
+  fmt.write_str(&buf, "\n  missing:  ")
+  fmt.write_quoted(&buf, needle)
+  fmt.write_str(&buf, "\n  haystack: ")
+  fmt.write_quoted(&buf, haystack)
+  #panic(fmt.text(&buf))
+}
+
+// Panics unless text is empty.
+pub fn expect_empty(text: str, message: str) {
+  if text.len == 0 { return }
+  text_not_equal(message, #cast([]const u8, text), "")
+}
+
+// Snapshot of the active region's used bytes taken by alloc_begin for
+// expect_no_alloc and expect_alloc_at_most.
+pub struct AllocMark {
+  used: usize,
+}
+
+// Captures the active region's current used bytes. Pass the returned mark to
+// expect_no_alloc or expect_alloc_at_most after the code under test runs.
+pub fn alloc_begin() AllocMark in region out {
+  return AllocMark{ used: dyn_region_used(#cast(*const rawptr, &out).*) }
+}
+
+// Bytes allocated in the active region since mark.
+pub fn alloc_used(mark: AllocMark) usize in region out {
+  now := dyn_region_used(#cast(*const rawptr, &out).*)
+  if now <= mark.used { return 0 }
+  return now - mark.used
+}
+
+// Panics if more than max_bytes were allocated in the active region since mark.
+pub fn expect_alloc_at_most(mark: AllocMark, max_bytes: usize, message: str) in region out {
+  delta := alloc_used(mark)
+  if delta > max_bytes {
+    storage: [512]u8
+    buf := fmt.buffer(storage[..])
+    fmt.print(&buf, "{}\n  max bytes: {}\n  allocated: {}", message, max_bytes, delta)
+    #panic(fmt.text(&buf))
+  }
+}
+
+// Panics if any bytes were allocated in the active region since mark.
+pub fn expect_no_alloc(mark: AllocMark, message: str) in region out {
+  expect_alloc_at_most(mark, 0, message)
+}
+
+fn snapshot_updating() bool in region {
+  val := process.environment_or("DYN_UPDATE_SNAPSHOTS", "")
+  return val == "1" || val == "true" || val == "yes"
+}
+
+fn snapshot_parent(path: str) str {
+  raw := #cast([]const u8, path)
+  i := raw.len
+  for i > 0 {
+    i -= 1
+    if raw[i] == '/' { return #cast(str, raw[..i]) }
+  }
+  return ""
+}
+
+// Compares actual against the snapshot file at path. When DYN_UPDATE_SNAPSHOTS
+// is set (for example via `dyn test --update`), writes actual to path instead
+// (creating parent directories as needed).
+pub fn expect_snapshot(path: str, actual: str) {
+  region {
+    if snapshot_updating() {
+      parent := snapshot_parent(path)
+      if parent.len != 0 {
+        fs.make_directory_all(parent) catch {
+          storage: [512]u8
+          buf := fmt.buffer(storage[..])
+          fmt.print(&buf, "cannot create snapshot directory: {}", parent)
+          #panic(fmt.text(&buf))
+        }
+      }
+      fs.write_text(path, actual) catch {
+        storage: [512]u8
+        buf := fmt.buffer(storage[..])
+        fmt.print(&buf, "cannot write snapshot: {}", path)
+        #panic(fmt.text(&buf))
+      }
+      return
+    }
+    expected := fs.read_text(path) catch {
+      storage: [512]u8
+      buf := fmt.buffer(storage[..])
+      fmt.print(&buf, "snapshot missing: {} (run 'dyn test --update' to create it)", path)
+      #panic(fmt.text(&buf))
+    }
+    if actual != expected {
+      storage: [2048]u8
+      buf := fmt.buffer(storage[..])
+      fmt.print(&buf, "snapshot mismatch: {} (run 'dyn test --update' to accept)\n  expected: ", path)
+      fmt.write_quoted(&buf, #cast([]const u8, expected))
+      fmt.write_str(&buf, "\n  actual:   ")
+      fmt.write_quoted(&buf, #cast([]const u8, actual))
+      #panic(fmt.text(&buf))
+    }
+  }
+}
+
+// Like expect_snapshot, storing the snapshot under "snapshots/<name>.snap".
+pub fn expect_snapshot_named(name: str, actual: str) {
+  storage: [512]u8
+  buf := fmt.buffer(storage[..])
+  fmt.print(&buf, "snapshots/{}.snap", name)
+  expect_snapshot(fmt.text(&buf), actual)
 }
 
 // The xorshift generator fuzz and check_property mutate inputs with. Its

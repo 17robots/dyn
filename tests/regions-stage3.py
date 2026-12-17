@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""Stage 3 end-to-end tests for built-in hash maps (`map[K]V` and `map[K, hash, eq]V`):
+- `map[str]i64`, `map[i64]i64`, `map[Point]i64` (unique-bytes struct), `map[Color]str` (enum),
+  `map[Tag, tag_hash, tag_eq]i64` (custom hash/eq), `map[u64]Document` (nocopy + region auto-release)
+- `m[k] = v`, `m[k]` (`V!`), `&m[k]` (`*V!` / `*const V!`), `k in m`, `#upsert`, `#delete` (`bool`),
+  `#reserve`, `#clear`, `#clone`, `m.len`, `m.cap`
+- `for k in m`, `for k, v in m`, `for k, *v in m`
+- `str` key cloning (survives inner scratch region exit under `--check-memory`)
+- backward-shift deletion under churn, generic `map[K]V`
+- runtime pinned-delete panic + compile-time negative tests
+"""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
+DYN_DEBUG = str((BUILD / 'dyn').resolve())
+DYN_RELEASE = str(Path(os.environ.get('DYN', BUILD / 'dyn-release')).resolve())
+
+
+def run_dyn(source: str, *, compiler: str = DYN_DEBUG, extra_build: list[str] | None = None,
+            expect_compile_fail: str | None = None, expect_runtime_fail: str | None = None,
+            expect_stdout: str | None = None, label: str = 'case'):
+    with tempfile.TemporaryDirectory(prefix='dyn-region-s3-') as td:
+        d = Path(td)
+        (d / 'main.dyn').write_text(source)
+        out_bin = d / 'prog'
+        cmd = [compiler, 'build', str(d), '--no-cache', '--quiet', '--output', str(out_bin)]
+        if extra_build:
+            cmd.extend(extra_build)
+        env = dict(os.environ, DYN_SDK=str(ROOT))
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env=env)
+        if expect_compile_fail is not None:
+            assert res.returncode != 0, f'{label}: expected compile failure ({expect_compile_fail}), but succeeded!'
+            combined = res.stdout + res.stderr
+            assert expect_compile_fail in combined, f'{label}: expected {expect_compile_fail!r} in:\n{combined}'
+            return
+        assert res.returncode == 0, f'{label}: compile failed:\n{res.stdout}\n{res.stderr}'
+        run = subprocess.run([str(out_bin)], capture_output=True, text=True, timeout=30)
+        if expect_runtime_fail is not None:
+            assert run.returncode != 0, f'{label}: expected runtime panic ({expect_runtime_fail}), exited 0! stdout={run.stdout!r}'
+            combined = run.stdout + run.stderr
+            assert expect_runtime_fail in combined, f'{label}: expected {expect_runtime_fail!r} in:\n{combined}'
+            return
+        assert run.returncode == 0, f'{label}: runtime failed ({run.returncode}):\n{run.stdout}\n{run.stderr}'
+        if expect_stdout is not None:
+            assert run.stdout == expect_stdout, f'{label}: stdout mismatch:\ngot:  {run.stdout!r}\nwant: {expect_stdout!r}'
+
+
+HAPPY = r'''
+use "std/console"
+
+enum LookupErr {
+  Missing,
+}
+
+enum Color {
+  Red,
+  Green,
+  Blue,
+}
+
+struct Point {
+  x: i32,
+  y: i32,
+}
+
+struct ModKey {
+  id: u64,
+}
+
+fn mod_hash(k: ModKey) u64 {
+  // Deliberately small hash space (mod 4) to stress linear probing + backward-shift delete!
+  return k.id & 3
+}
+
+fn mod_eq(a: ModKey, b: ModKey) bool {
+  return a.id == b.id
+}
+
+struct Document {
+  title: str,
+  lines: [..]str,
+  mem: region,
+}
+
+fn doc_open(name: str, first: str) Document {
+  d: Document
+  in d.mem {
+    d.title = #clone(name)
+    #push(&d.lines, #clone(first))
+  }
+  return #take(&d)
+}
+
+fn require_key(m: *const map[str]i64, k: str) i64!LookupErr {
+  return m[k] catch { fail .Missing }
+}
+
+fn get_or<K, V>(m: *const map[K]V, k: K, def: V) V {
+  return m[k] catch def
+}
+
+fn doc_read_title(docs: *const map[u64]Document, id: u64) str! in region {
+  d := try &docs[id]
+  return #clone(d.title)
+}
+
+fn main() {
+  region app {
+    // 1. Basic map[str]i64: empty, reserve, insert, overwrite, lookup, catch, in, upsert, delete, clear, clone
+    hits: map[str]i64
+    console.println("empty:{},{}", hits.len, hits.cap)
+    #reserve(&hits, 16)
+    console.println("reserved:{},{}", hits.len, hits.cap >= 16)
+
+    hits["/home"] = 10
+    hits["/about"] = 20
+    hits[""] = 99
+    hits["/home"] = 15
+
+    // Key from a short-lived scratch region is automatically cloned into `hits`'s region!
+    region scratch {
+      tmp := #clone("/scratch-key")
+      in app {
+        hits[tmp] = 77
+      }
+    }
+
+    h1 := hits["/home"] catch -1
+    h2 := hits["/missing"] catch -1
+    h3 := hits[""] catch -1
+    h4 := hits["/scratch-key"] catch -1
+    console.println("str:{},{},{},{},{},{}", hits.len, h1, h2, h3, h4, "/about" in hits)
+    console.println("miss-in:{},req:{},{}", "/nope" in hits,
+                    require_key(&hits, "/about") catch -5,
+                    require_key(&hits, "/nope") catch -5)
+
+    // #upsert(&m, k, init)
+    #upsert(&hits, "/count", 0).* += 1
+    #upsert(&hits, "/count", 0).* += 4
+    #upsert(&hits, "/home", 999).* += 5
+    console.println("upsert:{},{}", hits["/count"] catch -1, hits["/home"] catch -1)
+
+    // &m[k] mutable & const pointer lookup
+    p_about := &hits["/about"] catch { #panic("missing /about") }
+    p_about.* += 2
+    console.println("ref:{}", hits["/about"] catch -1)
+
+    // Iteration: for k in m, for k, v in m, for k, *v in m
+    key_count: usize = 0
+    for _ in hits { key_count += 1 }
+    sum_before: i64 = 0
+    for _, v in hits { sum_before += v }
+    for _, *v in hits { v.* += 1 }
+    sum_after: i64 = 0
+    for _, v in hits { sum_after += v }
+    console.println("iter:{},{},{}", key_count, sum_before, sum_after)
+
+    // #clone(&hits), #delete(&hits, k), #clear(&hits)
+    cloned := #clone(&hits)
+    d1 := #delete(&hits, "/about")
+    d2 := #delete(&hits, "/about")
+    console.println("del:{},{},{},{}", d1, d2, hits.len, cloned.len)
+    #clear(&hits)
+    console.println("clear:{},{}", hits.len, "/home" in hits)
+
+    // 2. Heavy map[i64]i64 growth + deletion churn + generic get_or
+    nums: map[i64]i64
+    for i in 0..500 {
+      k := #cast(i64, i)
+      nums[k] = k * 3
+    }
+    for i in 0..250 {
+      _ = #delete(&nums, #cast(i64, i * 2))
+    }
+    odd_ok: usize = 0
+    even_gone: usize = 0
+    for i in 0..500 {
+      k := #cast(i64, i)
+      if i % 2 == 1 {
+        if (nums[k] catch -1) == k * 3 { odd_ok += 1 }
+      } else {
+        if !(k in nums) { even_gone += 1 }
+      }
+    }
+    console.println("nums:{},{},{},{}", nums.len, odd_ok, even_gone, get_or(&nums, #cast(i64, 99), #cast(i64, -1)))
+
+    // 3. Unique-bytes struct key `map[Point]i64` + enum key `map[Color]str`
+    grid: map[Point]i64
+    grid[Point{ x: 1, y: 2 }] = 100
+    grid[Point{ x: -3, y: 4 }] = 200
+    palette: map[Color]str
+    palette[Color.Red] = "red"
+    palette[Color.Blue] = "blue"
+    console.println("struct-enum:{},{},{}",
+                    grid[Point{ x: 1, y: 2 }] catch 0,
+                    grid[Point{ x: 9, y: 9 }] catch -1,
+                    palette[Color.Blue] catch "none")
+
+    // 4. Custom hash/eq with heavy hash collisions (tests backward-shift wrap-around!)
+    coll: map[ModKey, mod_hash, mod_eq]i64
+    for i in 0..20 {
+      coll[ModKey{ id: #cast(u64, i) }] = #cast(i64, i * 10)
+    }
+    for i in 0..10 {
+      _ = #delete(&coll, ModKey{ id: #cast(u64, i * 2) })
+    }
+    coll_sum: i64 = 0
+    for i in 0..20 {
+      v := coll[ModKey{ id: #cast(u64, i) }] catch 0
+      coll_sum += v
+    }
+    console.println("custom:{},{}", coll.len, coll_sum)
+
+    // 5. map[u64]Document (`nocopy` + `mem: region` auto-release on overwrite, #upsert hit, #delete, #clear, exit)
+    docs: map[u64]Document
+    docs[1] = doc_open("a.md", "alpha")
+    docs[2] = doc_open("b.md", "beta")
+    docs[3] = doc_open("c.md", "gamma")
+    // Overwrite key 1 -> auto-releases old a.md region
+    docs[1] = doc_open("a2.md", "alpha2")
+    // #upsert on existing key 2 -> destroys unused fallback Document without leaking!
+    u2 := #upsert(&docs, 2, doc_open("unused.md", "nope"))
+    in u2.mem {
+      #push(&u2.lines, #clone("beta2"))
+    }
+    // Delete key 3 -> auto-releases c.md region
+    del3 := #delete(&docs, 3)
+    t1 := doc_read_title(&docs, 1) catch "err"
+    t2 := doc_read_title(&docs, 2) catch "err"
+    t3 := doc_read_title(&docs, 3) catch "gone"
+    total_lines: usize = 0
+    for _, *doc in docs {
+      total_lines += doc.lines.len
+    }
+    console.println("docs:{},{},{},{},{},{}", del3, docs.len, t1, t2, t3, total_lines)
+    #clear(&docs)
+    docs[9] = doc_open("final.md", "omega")
+    console.println("docs2:{},{}", docs.len, doc_read_title(&docs, 9) catch "err")
+  }
+}
+'''
+
+# Math check:
+# hits before iter: "/home"=20, "/about"=22, ""=99, "/scratch-key"=77, "/count"=5 => 5 keys, sum = 223, after +=1 => 228
+# coll odd keys 1,3,5,7,9,11,13,15,17,19 => sum = 100 * 10 = 1000
+EXPECTED_HAPPY = (
+    'empty:0,0\n'
+    'reserved:0,true\n'
+    'str:4,15,-1,99,77,true\n'
+    'miss-in:false,req:20,-5\n'
+    'upsert:5,20\n'
+    'ref:22\n'
+    'iter:5,223,228\n'
+    'del:true,false,4,5\n'
+    'clear:0,false\n'
+    'nums:250,250,250,297\n'
+    'struct-enum:100,-1,blue\n'
+    'custom:10,1000\n'
+    'docs:true,2,a2.md,b.md,gone,3\n'
+    'docs2:1,final.md\n'
+)
+
+for name, comp, flags in [
+    ('happy-debug', DYN_DEBUG, []),
+    ('happy-release', DYN_RELEASE, ['--release']),
+    ('happy-check-memory', DYN_DEBUG, ['--check-memory']),
+]:
+    run_dyn(HAPPY, compiler=comp, extra_build=flags, expect_stdout=EXPECTED_HAPPY, label=name)
+    print(f'PASS {name}')
+
+# 1b. Regression: auto-pin & region-struct overwrite must not share AST nodes under --race
+RACE_REG = r'''
+use "std/console"
+
+struct Boxed {
+  label: str,
+  mem: region,
+}
+
+struct Holder {
+  box: Boxed,
+  slot: *Boxed,
+}
+
+fn read_and_reset(h: *Holder) str in region {
+  out := #clone(h.box.label)
+  h.box.label = ""
+  h.slot.* = Boxed{}
+  return out
+}
+
+fn main() {
+  region {
+    b := Boxed{}
+    in b.mem { b.label = #clone("ok") }
+    s := Boxed{}
+    in s.mem { s.label = #clone("old") }
+    h := Holder{ box: #take(&b), slot: &s }
+    got := read_and_reset(&h)
+    console.println("race:{}", got)
+  }
+}
+'''
+run_dyn(RACE_REG, compiler=DYN_DEBUG, extra_build=['--race'], expect_stdout='race:ok\n', label='race-autopin-overwrite')
+print('PASS race-autopin-overwrite')
+
+# 2. Runtime panic test: deleting a pinned Document inside a map
+run_dyn(r'''
+struct Doc {
+  title: str,
+  mem: region,
+}
+fn wipe(docs: *map[u64]Doc, s: str) {
+  _ = #delete(docs, 1)
+  _ = s
+}
+fn main() {
+  region {
+    docs: map[u64]Doc
+    d: Doc
+    in d.mem { d.title = #clone("pinned") }
+    docs[1] = #take(&d)
+    p := &docs[1] catch { #panic("missing") }
+    in p.mem {
+      s := p.title
+      wipe(&docs, s)
+    }
+  }
+}
+''', expect_runtime_fail='borrowed by an active', label='panic-delete-pinned-map-doc')
+print('PASS panic-delete-pinned-map-doc')
+
+# 3. Compile-time negative tests
+NEGATIVES = [
+    ('insert-no-region',
+     'fn main() {\n  m: map[str]i64\n  m["a"] = 1\n}\n',
+     'requires an active region'),
+    ('upsert-no-region',
+     'fn main() {\n  m: map[str]i64\n  _ = #upsert(&m, "a", 1)\n}\n',
+     'requires an active region'),
+    ('compound-assign',
+     'fn main() {\n  region {\n    m: map[str]i64\n    m["a"] += 1\n  }\n}\n',
+     '#upsert'),
+    ('readonly-len',
+     'fn main() {\n  region {\n    m: map[str]i64\n    m.len = 0\n  }\n}\n',
+     'not assignable'),
+    ('readonly-cap',
+     'fn main() {\n  region {\n    m: map[str]i64\n    m.cap = 0\n  }\n}\n',
+     'not assignable'),
+    ('const-insert',
+     'fn bad(m: *const map[str]i64) in region {\n  m["a"] = 1\n}\nfn main() {}\n',
+     'const'),
+    ('nocopy-val-read',
+     'struct Doc {\n  mem: region,\n}\nfn main() {\n  region {\n    docs: map[u64]Doc\n    _ = docs[1]\n  }\n}\n',
+     'nocopy'),
+    ('nocopy-for-val',
+     'struct Doc {\n  mem: region,\n}\nfn main() {\n  region {\n    docs: map[u64]Doc\n    for _, d in docs { _ = d }\n  }\n}\n',
+     'nocopy'),
+    ('ptr-key-for',
+     'fn main() {\n  region {\n    m: map[str]i64\n    for *k in m { _ = k }\n  }\n}\n',
+     'mutated by pointer'),
+    ('reverse-map',
+     'fn main() {\n  region {\n    m: map[str]i64\n    for k in #reverse(m) { _ = k }\n  }\n}\n',
+     'unordered'),
+    ('unhashable-float-key',
+     'fn main() {\n  region {\n    m: map[f64]i64\n    _ = m.len\n  }\n}\n',
+     'not default-hashable'),
+    ('invalidation-upsert-insert',
+     'fn main() {\n  region {\n    m: map[str]i64\n    p := #upsert(&m, "a", 1)\n    m["b"] = 2\n    _ = p.*\n  }\n}\n',
+     'container was modified'),
+    ('invalidation-ref-delete',
+     'fn main() {\n  region {\n    m: map[str]i64\n    m["a"] = 1\n    p := &m["a"] catch { return }\n    _ = #delete(&m, "a")\n    _ = p.*\n  }\n}\n',
+     'container was modified'),
+    ('same-call-alias',
+     'fn mutate(m: *map[str]i64, p: *i64) in region {\n  m["b"] = 2\n  _ = p.*\n}\nfn main() {\n  region {\n    m: map[str]i64\n    mutate(&m, #upsert(&m, "a", 1))\n  }\n}\n',
+     'same call'),
+    ('escape-val-inner',
+     'fn main() {\n  region outer {\n    m: map[i64]str\n    region inner {\n      s := #clone("hi")\n      m[1] = s\n    }\n  }\n}\n',
+     'shorter-lived'),
+    ('clone-nocopy-val',
+     'struct Doc {\n  mem: region,\n}\nfn main() {\n  region {\n    docs: map[u64]Doc\n    _ = #clone(&docs)\n  }\n}\n',
+     'nocopy'),
+]
+
+for label, src, err in NEGATIVES:
+    run_dyn(src, expect_compile_fail=err, label=label)
+    print(f'PASS neg:{label}')
+
+print('ALL STAGE 3 MAP TESTS PASSED!')

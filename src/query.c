@@ -21,13 +21,39 @@ static void query_location(const DynSource *s, DynSpan span) {
   printf("\"path\":"); query_text(path);
   printf(",\"line\":%u,\"column\":%u", line, column);
 }
-static void query_name(const DynSource *s, DynSpan span) {
+static size_t query_name_slice(const DynSource *s, DynSpan span, const char **out_text) {
   const char *path, *text; size_t length, offset;
   dyn_source_position(s, span.start_byte, &path, &text, &length, &offset);
   size_t end = offset;
   while (end < length && ((text[end] >= 'a' && text[end] <= 'z') ||
         (text[end] >= 'A' && text[end] <= 'Z') || (text[end] >= '0' && text[end] <= '9') || text[end] == '_')) ++end;
-  query_string(text + offset, end - offset);
+  *out_text = text + offset;
+  return end - offset;
+}
+static void query_name(const DynSource *s, DynSpan span) {
+  const char *text = NULL;
+  size_t len = query_name_slice(s, span, &text);
+  query_string(text, len);
+}
+static bool query_name_equals(const DynSource *s, DynSpan span, const char *needle) {
+  if (!needle || !*needle) return true;
+  size_t nlen = strlen(needle);
+  const char *short_text = NULL;
+  size_t short_len = query_name_slice(s, span, &short_text);
+  if (short_len == nlen && !memcmp(short_text, needle, nlen)) return true;
+  size_t rlen = span.end_byte > span.start_byte ? span.end_byte - span.start_byte : 0;
+  if (rlen == nlen && !memcmp(s->text + span.start_byte, needle, nlen)) return true;
+  return false;
+}
+static bool query_path_matches(const char *path, const char *filter) {
+  if (!filter || !*filter) return true;
+  return path && strstr(path, filter) != NULL;
+}
+static bool query_span_file_matches(const DynSource *s, DynSpan span, const char *filter) {
+  if (!filter || !*filter) return true;
+  const char *path = NULL; unsigned line = 0, column = 0;
+  dyn_source_location(s, span.start_byte, &path, &line, &column);
+  return query_path_matches(path, filter);
 }
 static void query_comments(const DynSource *s, DynSpan span) {
   const char *path, *text; size_t length, offset;
@@ -64,22 +90,156 @@ static int query_owner(DynAstProgram *a, DynSpan span) {
   if (lo && span.end_byte <= a->functions[lo - 1].span.end_byte) return (int)(lo - 1);
   return -1;
 }
-int dyn_query_sources(const DynSources *sources, const char *main_path) {
+
+static bool query_type_symbol_matches(const DynSource *s, const DynAstProgram *a,
+                                      const char *kind, uint32_t id, const char *symbol_filter) {
+  if (!symbol_filter || !*symbol_filter) return true;
+  if (!strcmp(kind, "struct") || !strcmp(kind, "union"))
+    return id < a->struct_count && query_name_equals(s, a->structs[id].name, symbol_filter);
+  if (!strcmp(kind, "enum"))
+    return id < a->enum_count && query_name_equals(s, a->enums[id].name, symbol_filter);
+  if (!strcmp(kind, "alias"))
+    return id < a->alias_count && query_name_equals(s, a->aliases[id].name, symbol_filter);
+  return false;
+}
+
+static void query_emit_type_refs(const DynSource *s, const DynAstProgram *a, DynType t,
+                                 const char *context, DynSpan at, const char *symbol_filter,
+                                 const char *file_filter, bool *comma, unsigned depth) {
+  if (depth > 16 || t == DYN_TYPE_INFER || t == DYN_TYPE_ERROR) return;
+  if (!query_span_file_matches(s, at, file_filter)) return;
+  if (t >= DYN_TYPE_POINTER_BASE && t < DYN_TYPE_ARRAY_BASE) {
+    uint32_t idx = t - DYN_TYPE_POINTER_BASE;
+    if (idx < a->pointer_count)
+      query_emit_type_refs(s, a, a->pointers[idx].pointee, context, at, symbol_filter, file_filter, comma, depth + 1);
+    return;
+  }
+  if (t >= DYN_TYPE_ARRAY_BASE && t < DYN_TYPE_SLICE_BASE) {
+    uint32_t idx = t - DYN_TYPE_ARRAY_BASE;
+    if (idx < a->array_count)
+      query_emit_type_refs(s, a, a->arrays[idx].element, context, at, symbol_filter, file_filter, comma, depth + 1);
+    return;
+  }
+  if (t >= DYN_TYPE_SLICE_BASE && t < DYN_TYPE_FN_BASE) {
+    uint32_t idx = t - DYN_TYPE_SLICE_BASE;
+    if (idx < a->slice_count)
+      query_emit_type_refs(s, a, a->slices[idx].element, context, at, symbol_filter, file_filter, comma, depth + 1);
+    return;
+  }
+  if (t >= DYN_TYPE_FN_BASE && t < DYN_TYPE_DISTINCT_BASE) {
+    uint32_t idx = t - DYN_TYPE_FN_BASE;
+    if (idx < a->fn_type_count) {
+      const DynAstFnType *ft = &a->fn_types[idx];
+      query_emit_type_refs(s, a, ft->return_type, context, at, symbol_filter, file_filter, comma, depth + 1);
+      for (uint32_t i = 0; i < ft->param_count; ++i)
+        query_emit_type_refs(s, a, a->fn_type_params[ft->param_start + i], context, at, symbol_filter, file_filter, comma, depth + 1);
+    }
+    return;
+  }
+  if (t >= DYN_TYPE_STRUCT_BASE && t < DYN_TYPE_ENUM_BASE) {
+    uint32_t idx = t - DYN_TYPE_STRUCT_BASE;
+    if (idx >= a->struct_count) return;
+    const DynAstStruct *st = &a->structs[idx];
+    uint32_t sym_id = st->template_of ? st->template_of - 1 : idx;
+    const char *kind = a->structs[sym_id].is_union ? "union" : "struct";
+    if (query_type_symbol_matches(s, a, kind, sym_id, symbol_filter)) {
+      if (*comma) putchar(',');
+      *comma = true;
+      printf("{\"symbol_id\":\"%s:%u\",\"type_id\":%u,\"context\":\"%s\",", kind, sym_id, t, context);
+      query_location(s, at);
+      putchar('}');
+    }
+    if (st->template_of) {
+      for (uint32_t i = 0; i < st->type_param_count && i < DYN_MAX_TYPE_PARAMS; ++i)
+        query_emit_type_refs(s, a, st->type_args[i], context, at, symbol_filter, file_filter, comma, depth + 1);
+    }
+    return;
+  }
+  if (t >= DYN_TYPE_ENUM_BASE && t < DYN_TYPE_POINTER_BASE) {
+    uint32_t idx = t - DYN_TYPE_ENUM_BASE;
+    if (idx >= a->enum_count) return;
+    const DynAstEnum *en = &a->enums[idx];
+    if (en->is_fallible) {
+      query_emit_type_refs(s, a, en->ok_type, context, at, symbol_filter, file_filter, comma, depth + 1);
+      query_emit_type_refs(s, a, en->err_type, context, at, symbol_filter, file_filter, comma, depth + 1);
+      return;
+    }
+    if (en->is_error_union) {
+      for (uint32_t i = 0; i < en->variant_count; ++i)
+        query_emit_type_refs(s, a, a->variants[en->variant_start + i].payload_type, context, at, symbol_filter, file_filter, comma, depth + 1);
+      return;
+    }
+    uint32_t sym_id = en->template_of ? en->template_of - 1 : idx;
+    if (query_type_symbol_matches(s, a, "enum", sym_id, symbol_filter)) {
+      if (*comma) putchar(',');
+      *comma = true;
+      printf("{\"symbol_id\":\"enum:%u\",\"type_id\":%u,\"context\":\"%s\",", sym_id, t, context);
+      query_location(s, at);
+      putchar('}');
+    }
+    if (en->template_of) {
+      for (uint32_t i = 0; i < en->type_param_count && i < DYN_MAX_TYPE_PARAMS; ++i)
+        query_emit_type_refs(s, a, en->type_args[i], context, at, symbol_filter, file_filter, comma, depth + 1);
+    }
+    return;
+  }
+  if (t >= DYN_TYPE_DISTINCT_BASE && t < DYN_TYPE_PARAM_BASE) {
+    uint32_t idx = t - DYN_TYPE_DISTINCT_BASE;
+    if (idx < a->alias_count && query_type_symbol_matches(s, a, "alias", idx, symbol_filter)) {
+      if (*comma) putchar(',');
+      *comma = true;
+      printf("{\"symbol_id\":\"alias:%u\",\"type_id\":%u,\"context\":\"%s\",", idx, t, context);
+      query_location(s, at);
+      putchar('}');
+    }
+  }
+}
+
+int dyn_query_sources(const DynSources *sources, const char *main_path, const DynOptions *options) {
+  const char *sym_filter = options ? options->query_symbol : NULL;
+  const char *callers_filter = options ? options->query_callers : NULL;
+  const char *file_filter = options ? options->query_file : NULL;
+
   DynSource merged = {0}; DynAstProgram a = {0};
   if (dyn_sources_merge(sources, main_path, &merged)) return 2;
   DynAnalysisResult analyzed = dyn_analyze(&merged, &a, (DynAnalysisOptions){.main_path = main_path});
   if (analyzed.errors) { dyn_ast_program_free(&a); dyn_source_free(&merged); return 1; }
+
+  /* When --callers <fn> is given, collect matching callee function IDs and their caller IDs. */
+  bool *caller_keep_fn = NULL;
+  if (callers_filter && *callers_filter && a.function_count) {
+    caller_keep_fn = calloc(a.function_count, sizeof(bool));
+    if (caller_keep_fn) {
+      for (size_t i = 0; i < a.function_count; ++i)
+        if (query_name_equals(&merged, a.functions[i].name, callers_filter)) caller_keep_fn[i] = true;
+      for (size_t i = 0; i < a.expression_count; ++i) {
+        DynAstExpr *e = &a.expressions[i];
+        if (e->kind == DYN_EXPR_CALL && e->integer < a.function_count &&
+            query_name_equals(&merged, a.functions[e->integer].name, callers_filter)) {
+          int owner = query_owner(&a, e->span);
+          if (owner >= 0 && (size_t)owner < a.function_count) caller_keep_fn[owner] = true;
+        }
+      }
+    }
+  }
+
   printf("{\"schema_version\":1,\"analysis\":\"semantic\",\"frontend\":\"" DYN_FRONTEND_STAMP "\",\"target\":");
   query_text(dyn_context_target(&merged.context)->name);
   printf(",\"source_fingerprint\":\"%016llx\",\"limitations\":["
-    "\"expression references only; type syntax references are not indexed\","
     "\"indirect calls and foreign effects remain unknown\","
     "\"source comments are documented contracts, not proofs\","
     "\"symbol and type IDs belong to this snapshot\"],\"sources\":[",
     (unsigned long long)dyn_interface_source_hash(sources));
-  for (size_t i = 0; i < sources->count; ++i) { if (i) putchar(','); query_text(sources->items[i].path); }
-  printf("],\"dependencies\":["); bool comma = false;
-  for (size_t i = 0; i < sources->count; ++i)
+  bool comma = false;
+  for (size_t i = 0; i < sources->count; ++i) {
+    if (!query_path_matches(sources->items[i].path, file_filter)) continue;
+    if (comma) putchar(',');
+    comma = true;
+    query_text(sources->items[i].path);
+  }
+  printf("],\"dependencies\":["); comma = false;
+  for (size_t i = 0; i < sources->count; ++i) {
+    if (!query_path_matches(sources->items[i].path, file_filter)) continue;
     for (size_t j = 0; j < sources->items[i].dependency_count; ++j) {
       size_t target = sources->items[i].dependency_sources[j];
       if (target >= sources->count) continue;
@@ -87,67 +247,138 @@ int dyn_query_sources(const DynSources *sources, const char *main_path) {
       printf("{\"source\":"); query_text(sources->items[i].path);
       printf(",\"dependency\":"); query_text(sources->items[target].path); putchar('}');
     }
+  }
   printf("],\"symbols\":["); comma = false;
-#define QUERY_SYMBOL(...) do { if (comma) { putchar(','); } comma = true; query_symbol(&merged, &a, __VA_ARGS__); } while (0)
-  for (size_t i = 0; i < a.function_count; ++i) QUERY_SYMBOL("function",i,a.functions[i].name,a.functions[i].span,a.functions[i].return_type,a.functions[i].is_public);
-  for (size_t i = 0; i < a.global_count; ++i) QUERY_SYMBOL("global",i,a.globals[i].name,a.globals[i].name,a.globals[i].type,a.globals[i].is_public);
-  for (size_t i = 0; i < a.local_count; ++i) QUERY_SYMBOL("local",i,a.locals[i].name,a.locals[i].name,a.locals[i].type,false);
-  for (size_t i = 0; i < a.struct_count; ++i) if (!a.structs[i].template_of) QUERY_SYMBOL(a.structs[i].is_union ? "union" : "struct",i,a.structs[i].name,a.structs[i].span,DYN_TYPE_STRUCT_BASE+(DynType)i,a.structs[i].is_public);
-  for (size_t i = 0; i < a.enum_count; ++i) if (!a.enums[i].template_of && !a.enums[i].is_fallible && !a.enums[i].is_error_union) QUERY_SYMBOL("enum",i,a.enums[i].name,a.enums[i].span,DYN_TYPE_ENUM_BASE+(DynType)i,a.enums[i].is_public);
-  for (size_t i = 0; i < a.alias_count; ++i) QUERY_SYMBOL("alias",i,a.aliases[i].name,a.aliases[i].name,a.aliases[i].target,a.aliases[i].is_public);
+#define QUERY_SYMBOL(kind, id, name_span, full_span, typ, pub) do { \
+    if (query_span_file_matches(&merged, (name_span), file_filter) && \
+        query_name_equals(&merged, (name_span), sym_filter)) { \
+      if (comma) { putchar(','); } comma = true; \
+      query_symbol(&merged, &a, (kind), (id), (name_span), (full_span), (typ), (pub)); \
+    } \
+  } while (0)
+  for (size_t i = 0; i < a.function_count; ++i) {
+    if (caller_keep_fn && !caller_keep_fn[i]) continue;
+    QUERY_SYMBOL("function", i, a.functions[i].name, a.functions[i].span, a.functions[i].return_type, a.functions[i].is_public);
+  }
+  if (!callers_filter) {
+    for (size_t i = 0; i < a.global_count; ++i)
+      QUERY_SYMBOL("global", i, a.globals[i].name, a.globals[i].name, a.globals[i].type, a.globals[i].is_public);
+    for (size_t i = 0; i < a.local_count; ++i)
+      QUERY_SYMBOL("local", i, a.locals[i].name, a.locals[i].name, a.locals[i].type, false);
+    for (size_t i = 0; i < a.struct_count; ++i)
+      if (!a.structs[i].template_of)
+        QUERY_SYMBOL(a.structs[i].is_union ? "union" : "struct", i, a.structs[i].name, a.structs[i].span, DYN_TYPE_STRUCT_BASE + (DynType)i, a.structs[i].is_public);
+    for (size_t i = 0; i < a.enum_count; ++i)
+      if (!a.enums[i].template_of && !a.enums[i].is_fallible && !a.enums[i].is_error_union)
+        QUERY_SYMBOL("enum", i, a.enums[i].name, a.enums[i].span, DYN_TYPE_ENUM_BASE + (DynType)i, a.enums[i].is_public);
+    for (size_t i = 0; i < a.alias_count; ++i)
+      QUERY_SYMBOL("alias", i, a.aliases[i].name, a.aliases[i].name, a.aliases[i].target, a.aliases[i].is_public);
+  }
 #undef QUERY_SYMBOL
+
   printf("],\"parameters\":["); comma = false;
-  for (size_t i = 0; i < a.function_count; ++i)
+  for (size_t i = 0; i < a.function_count; ++i) {
+    if (caller_keep_fn && !caller_keep_fn[i]) continue;
+    if (!query_span_file_matches(&merged, a.functions[i].name, file_filter)) continue;
+    if (sym_filter && !query_name_equals(&merged, a.functions[i].name, sym_filter)) continue;
     for (uint32_t j = 0; j < a.functions[i].param_count; ++j) {
-      DynAstParam *p = &a.params[a.functions[i].param_start+j];
+      DynAstParam *p = &a.params[a.functions[i].param_start + j];
       if (comma) { putchar(','); } comma = true;
-      printf("{\"function_id\":\"function:%zu\",\"position\":%u,\"type_id\":%u,\"name\":",i,j,p->type);
-      query_name(&merged,p->name); putchar('}');
+      printf("{\"function_id\":\"function:%zu\",\"position\":%u,\"type_id\":%u,\"name\":", i, j, p->type);
+      query_name(&merged, p->name); putchar('}');
     }
+  }
   printf("],\"fields\":["); comma = false;
-  for (size_t i = 0; i < a.struct_count; ++i)
-    for (uint32_t j = 0; j < a.structs[i].field_count; ++j) {
-      DynAstField *f = &a.fields[a.structs[i].field_start+j];
-      if (comma) { putchar(','); } comma = true;
-      printf("{\"owner_type\":%zu,\"position\":%u,\"type_id\":%u,\"name\":",DYN_TYPE_STRUCT_BASE+i,j,f->type);
-      query_name(&merged,f->name); putchar('}');
+  if (!callers_filter) {
+    for (size_t i = 0; i < a.struct_count; ++i) {
+      if (!query_span_file_matches(&merged, a.structs[i].name, file_filter)) continue;
+      if (sym_filter && !query_name_equals(&merged, a.structs[i].name, sym_filter)) continue;
+      for (uint32_t j = 0; j < a.structs[i].field_count; ++j) {
+        DynAstField *f = &a.fields[a.structs[i].field_start + j];
+        if (comma) { putchar(','); } comma = true;
+        printf("{\"owner_type\":%zu,\"position\":%u,\"type_id\":%u,\"name\":", DYN_TYPE_STRUCT_BASE + i, j, f->type);
+        query_name(&merged, f->name); putchar('}');
+      }
     }
+  }
   printf("],\"references\":["); comma = false;
-  for (size_t i = 0; i < a.expression_count; ++i) {
-    DynAstExpr *e = &a.expressions[i]; const char *kind = NULL;
-    if (e->kind == DYN_EXPR_NAME && e->integer < a.local_count) kind = "local";
-    else if (e->kind == DYN_EXPR_GLOBAL) kind = "global";
-    else if (e->kind == DYN_EXPR_FUNCTION || e->kind == DYN_EXPR_CALL) kind = "function";
-    if (!kind || e->type == DYN_TYPE_INFER || e->type == DYN_TYPE_ERROR) continue;
-    if (comma) { putchar(','); } comma = true;
-    printf("{\"symbol_id\":\"%s:%llu\",\"type_id\":%u,",kind,(unsigned long long)e->integer,e->type);
-    query_location(&merged,e->span); putchar('}');
+  if (!callers_filter) {
+    for (size_t i = 0; i < a.expression_count; ++i) {
+      DynAstExpr *e = &a.expressions[i]; const char *kind = NULL;
+      DynSpan target_name = {0};
+      if (e->kind == DYN_EXPR_NAME && e->integer < a.local_count) {
+        kind = "local"; target_name = a.locals[e->integer].name;
+      } else if (e->kind == DYN_EXPR_GLOBAL && e->integer < a.global_count) {
+        kind = "global"; target_name = a.globals[e->integer].name;
+      } else if ((e->kind == DYN_EXPR_FUNCTION || e->kind == DYN_EXPR_CALL) && e->integer < a.function_count) {
+        kind = "function"; target_name = a.functions[e->integer].name;
+      }
+      if (!kind || e->type == DYN_TYPE_INFER || e->type == DYN_TYPE_ERROR) continue;
+      if (!query_span_file_matches(&merged, e->span, file_filter)) continue;
+      if (sym_filter && !query_name_equals(&merged, target_name, sym_filter)) continue;
+      if (comma) { putchar(','); } comma = true;
+      printf("{\"symbol_id\":\"%s:%llu\",\"type_id\":%u,", kind, (unsigned long long)e->integer, e->type);
+      query_location(&merged, e->span); putchar('}');
+    }
+  }
+  printf("],\"type_references\":["); comma = false;
+  if (!callers_filter) {
+    for (size_t i = 0; i < a.function_count; ++i) {
+      query_emit_type_refs(&merged, &a, a.functions[i].return_type, "return", a.functions[i].name, sym_filter, file_filter, &comma, 0);
+      for (uint32_t j = 0; j < a.functions[i].param_count; ++j) {
+        DynAstParam *p = &a.params[a.functions[i].param_start + j];
+        query_emit_type_refs(&merged, &a, p->type, "param", p->name, sym_filter, file_filter, &comma, 0);
+      }
+    }
+    for (size_t i = 0; i < a.struct_count; ++i) {
+      if (a.structs[i].template_of) continue;
+      for (uint32_t j = 0; j < a.structs[i].field_count; ++j) {
+        DynAstField *f = &a.fields[a.structs[i].field_start + j];
+        query_emit_type_refs(&merged, &a, f->type, "field", f->name, sym_filter, file_filter, &comma, 0);
+      }
+    }
+    for (size_t i = 0; i < a.global_count; ++i)
+      query_emit_type_refs(&merged, &a, a.globals[i].type, "global", a.globals[i].name, sym_filter, file_filter, &comma, 0);
   }
   printf("],\"calls\":["); comma = false;
   for (size_t i = 0; i < a.expression_count; ++i) {
     DynAstExpr *e = &a.expressions[i];
     if (e->kind != DYN_EXPR_CALL && e->kind != DYN_EXPR_INDIRECT_CALL) continue;
+    if (!query_span_file_matches(&merged, e->span, file_filter)) continue;
+    int owner = query_owner(&a, e->span);
+    if (callers_filter) {
+      if (e->kind != DYN_EXPR_CALL || e->integer >= a.function_count ||
+          !query_name_equals(&merged, a.functions[e->integer].name, callers_filter))
+        continue;
+    } else if (sym_filter) {
+      bool callee_ok = e->kind == DYN_EXPR_CALL && e->integer < a.function_count &&
+                       query_name_equals(&merged, a.functions[e->integer].name, sym_filter);
+      bool caller_ok = owner >= 0 && (size_t)owner < a.function_count &&
+                       query_name_equals(&merged, a.functions[owner].name, sym_filter);
+      if (!callee_ok && !caller_ok) continue;
+    }
     if (comma) { putchar(','); } comma = true;
-    int owner = query_owner(&a,e->span);
-    printf("{\"caller_id\":"); if (owner < 0) printf("null"); else printf("\"function:%d\"",owner);
+    printf("{\"caller_id\":"); if (owner < 0) printf("null"); else printf("\"function:%d\"", owner);
     printf(",\"callee_id\":");
-    if (e->kind == DYN_EXPR_CALL) printf("\"function:%llu\"",(unsigned long long)e->integer); else printf("null");
+    if (e->kind == DYN_EXPR_CALL) printf("\"function:%llu\"", (unsigned long long)e->integer); else printf("null");
     printf(",\"kind\":\"%s\",\"effects\":\"%s\",",
       e->kind == DYN_EXPR_CALL ? "direct" : "indirect",
       e->kind == DYN_EXPR_CALL && !a.functions[e->integer].foreign ? "inspect-callee" : "unknown");
-    query_location(&merged,e->span); putchar('}');
+    query_location(&merged, e->span); putchar('}');
   }
   printf("],\"types\":["); comma = false;
-  const size_t counts[] = {DYN_TYPE_CSTR+1,a.struct_count,a.enum_count,a.pointer_count,a.array_count,a.slice_count,a.fn_type_count,a.alias_count};
-  const DynType bases[] = {0,DYN_TYPE_STRUCT_BASE,DYN_TYPE_ENUM_BASE,DYN_TYPE_POINTER_BASE,DYN_TYPE_ARRAY_BASE,DYN_TYPE_SLICE_BASE,DYN_TYPE_FN_BASE,DYN_TYPE_DISTINCT_BASE};
+  const size_t counts[] = {DYN_TYPE_REGION + 1, a.struct_count, a.enum_count, a.pointer_count, a.array_count, a.slice_count, a.fn_type_count, a.alias_count};
+  const DynType bases[] = {0, DYN_TYPE_STRUCT_BASE, DYN_TYPE_ENUM_BASE, DYN_TYPE_POINTER_BASE, DYN_TYPE_ARRAY_BASE, DYN_TYPE_SLICE_BASE, DYN_TYPE_FN_BASE, DYN_TYPE_DISTINCT_BASE};
   for (size_t group = 0; group < 8; ++group) for (size_t i = 0; i < counts[group]; ++i) {
     if (group == 7 && !a.aliases[i].distinct) continue;
-    DynType type = bases[group]+(DynType)i; char name[1024];
-    dyn_type_format(&a,type,&merged,name,sizeof(name));
+    DynType type = bases[group] + (DynType)i; char name[1024];
+    dyn_type_format(&a, type, &merged, name, sizeof(name));
+    if (sym_filter && !strstr(name, sym_filter)) continue;
     if (comma) { putchar(','); } comma = true;
-    printf("{\"id\":%u,\"name\":",type); query_text(name); putchar('}');
+    printf("{\"id\":%u,\"name\":", type); query_text(name); putchar('}');
   }
   puts("]}");
+  free(caller_keep_fn);
   dyn_ast_program_free(&a); dyn_source_free(&merged);
   return fflush(stdout) || ferror(stdout) ? 2 : 0;
 }

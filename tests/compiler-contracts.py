@@ -395,7 +395,7 @@ class Contracts(unittest.TestCase):
     def test_trace_uses_original_file_and_line(self):
         with tempfile.TemporaryDirectory(prefix='dyn-trace-') as directory:
             root = Path(directory)
-            (root / 'main.dyn').write_text('use "heap/mem"\nfn main() {\n  storage: [16 + mem.ArenaBufferOverhead]u8\n  arena := mem.arena_from_buffer(storage[..])\n  _ = arena\n  fail()\n}\n')
+            (root / 'main.dyn').write_text('fn main() {\n  storage: [128]u8\n  region storage[..] {\n    _ = #alloc([]u8, 16)\n  }\n  fail()\n}\n')
             helper = root / 'helper.dyn'
             helper.write_text('fn fail() { #panic("expected failure") }\n')
             output = root / 'program'

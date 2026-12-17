@@ -1,6 +1,5 @@
 use parse "core/parse"
 use io "core/io"
-use mem "heap/mem"
 use deflate "heap/compress/deflate"
 use hashing "core/hash"
 use binary "core/encoding/binary"
@@ -302,8 +301,8 @@ fn encode_into(destination: []u8, scanlines: []u8, zeros: []const u8, encoder: *
 }
 
 // Decodes non-interlaced 8-bit grayscale, grayscale-alpha, RGB, and RGBA PNG.
-// Pixels are in arena; failure pushes nothing.
-pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr {
+// Pixels are in the active region; failure allocates nothing in out.
+pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
   info := inspect_info(source)
   if info.width == 0 { fail .Invalid(0) }
   size := image.pixel_bytes(info.width, info.height, info.channels)
@@ -311,30 +310,29 @@ pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr 
   if size == 0 || size > limit - info.height { fail .TooLarge(0) }
   scan := size + info.height
   if size > limit - scan || source.len > limit - size - scan { fail .TooLarge(0) }
-  mark := mem.arena_mark(arena)
-  errdefer mem.arena_rewind(arena, mark)
-  pixels := mem.push_bytes(arena, size)
-  workspace := mem.arena_mark(arena)
-  compressed := mem.push_bytes(arena, source.len)
-  scanlines := mem.push_bytes(arena, scan)
-  try decode_into(info, pixels, compressed, scanlines, source)
-  mem.arena_rewind(arena, workspace)
-  return image.Image{ info: info, pixels: pixels }
+  region scratch {
+    pixels := #alloc([]u8, size)
+    compressed := #alloc([]u8, source.len)
+    scanlines := #alloc([]u8, scan)
+    try decode_into(info, pixels, compressed, scanlines, source)
+    in out {
+      return image.Image{ info: info, pixels: #clone(pixels) }
+    }
+  }
 }
 
 // Encodes tightly packed 8-bit grayscale, grayscale-alpha, RGB, or RGBA pixels
-// into arena, filtered per row and compressed at deflate.DefaultLevel. The
-// deflate workspace (deflate.Encoder, about 330 KiB) is taken from arena and
-// given back; only the output stays. An arena without room for it gets rows
-// stored uncompressed.
-pub fn encode(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr {
-  return try encode_level(arena, pixels, width, height, channels, deflate.DefaultLevel)
+// into the active region, filtered per row and compressed at
+// deflate.DefaultLevel. The deflate workspace (deflate.Encoder, about 330 KiB)
+// is allocated in a temporary scratch region; only the output stays.
+pub fn encode(pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr in region {
+  return try encode_level(pixels, width, height, channels, deflate.DefaultLevel)
 }
 
 // encode at a deflate level: 1 is fastest, 9 smallest, and 0 stores the rows
 // uncompressed, needing no workspace. Levels past 9 are 9.
-pub fn encode_level(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize, channels: u8,
-  level: i32) []u8!io.IoErr {
+pub fn encode_level(pixels: []const u8, width: usize, height: usize, channels: u8,
+  level: i32) []u8!io.IoErr in region out {
   if width == 0 || height == 0 || channels < 1 || channels > 4 { fail .InvalidInput }
   size := image.pixel_bytes(width, height, channels)
   limit := #max(usize)
@@ -346,20 +344,17 @@ pub fn encode_level(arena: *mem.Arena, pixels: []const u8, width: usize, height:
   if scan > limit - slack - Overhead { fail .Capacity }
   output := deflate.compress_bound(scan) + Overhead
   if scan > limit - output { fail .Capacity }
-  mark := mem.arena_mark(arena)
-  destination := mem.push_bytes(arena, output)
-  scanlines := mem.push_bytes(arena, scan)
-  encoder: *deflate.Encoder
-  zeros := pixels[..0]
-  row_size := size / height
-  if level > 0 && mem.arena_room(arena) >= #sizeof(deflate.Encoder) + 15 + row_size {
-    encoder = mem.push<deflate.Encoder>(arena)
-    zeros = mem.push_array<u8>(arena, row_size)
+  region scratch {
+    destination := #alloc([]u8, output)
+    scanlines := #alloc([]u8, scan)
+    encoder: *deflate.Encoder
+    zeros := pixels[..0]
+    row_size := size / height
+    if level > 0 {
+      encoder = #alloc(deflate.Encoder)
+      zeros = #alloc([]u8, row_size)
+    }
+    encoded := try encode_into(destination, scanlines, zeros, encoder, level, pixels, width, height, channels)
+    in out { return #clone(encoded) }
   }
-  encoded := encode_into(destination, scanlines, zeros, encoder, level, pixels, width, height, channels) catch err {
-    mem.arena_rewind(arena, mark)
-    fail err
-  }
-  mem.arena_rewind(arena, mark + encoded.len)
-  return encoded
 }

@@ -239,7 +239,7 @@ static DynType sema_commit_type(SemaPlan *plan, SemaChunk *c, DynType t) {
                       : a->fn_type_params[fn->param_start + i];
       params[i] = sema_commit_type(plan, c, p);
     }
-    result = sema_intern_fn_type_ex(a, params, fn->param_count, sema_commit_type(plan, c, fn->return_type), fn->variadic);
+    result = sema_intern_fn_type_full(a, params, fn->param_count, sema_commit_type(plan, c, fn->return_type), fn->variadic, fn->in_region);
   }
   c->map[kind][rel] = result;
   return result;
@@ -256,7 +256,7 @@ static uint32_t sema_rewrite(const SemaShift *m, unsigned holds, uint32_t value)
 static bool sema_type_operand(const DynAstExpr *e) {
   return e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_BITCAST || e->kind == DYN_EXPR_OFFSET ||
          ((e->kind == DYN_EXPR_SIZE || e->kind == DYN_EXPR_ALIGN || e->kind == DYN_EXPR_TYPEOF ||
-           e->kind == DYN_EXPR_LIMIT) && e->boolean);
+           e->kind == DYN_EXPR_LIMIT || e->kind == DYN_EXPR_ALLOC) && e->boolean);
 }
 /* What integer holds in an expression, or UINT32_MAX when nothing to rewrite. */
 static unsigned sema_integer_holds(const DynAstExpr *e) {
@@ -337,6 +337,7 @@ static void sema_rewrite_function(DynAstProgram *a, uint32_t f, const SemaShift 
   /* The start of the function's locals may be the end of an empty run. */
   fn->local_start = sema_shift(fn->local_start, m->local_from, m->local_count + 1, m->local_to);
   fn->variadic_local_id = sema_shift(fn->variadic_local_id, m->local_from, m->local_count, m->local_to);
+  fn->region_local_id = sema_shift(fn->region_local_id, m->local_from, m->local_count, m->local_to);
   for (uint32_t i = 0; i < fn->param_count; ++i) {
     DynAstParam *p = &a->params[fn->param_start + i];
     p->local_id = sema_shift(p->local_id, m->local_from, m->local_count, m->local_to);

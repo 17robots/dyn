@@ -1,4 +1,3 @@
-use "heap/mem"
 struct Probe { tag: u8, value: f64, samples: [3]u32 }
 extern fn mix "dyn_probe_mix"(a: i8, b: i16, c: i32, d: i64, e: f32, f: f64) f64
 extern fn storage "dyn_probe_storage"(value: *const Probe, size: usize, alignment: usize) i32
@@ -10,8 +9,8 @@ fn main() {
   if storage(&value,#sizeof(Probe),#alignof(Probe)) != 1 { #panic("storage ABI") }
   context: i64 = 3
   if invoke(callback,#cast(rawptr, &context)) != 7.5 { #panic("callback ABI") }
-  arena := mem.arena_alloc(4096)
-  bytes := mem.push_bytes(arena, 64)
-  bytes[63] = 42
-  mem.arena_release(arena)
+  region {
+    bytes := #alloc([]u8, 64)
+    bytes[63] = 42
+  }
 }

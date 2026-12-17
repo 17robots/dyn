@@ -19,10 +19,10 @@ Commands: `add TEXT`, `insert N TEXT`, `delete N`, `change N TEXT`, `undo`,
 - **A local module.** `use "./stack"` imports the `stack` directory next to
   `main.dyn`. Only `pub` declarations are visible outside it, and they are
   always qualified: `stack.push(&editor.undo, e)`.
-- **Growing storage in an arena.** When a stack is full, `push` moves its
-  items to storage twice the size with `mem.push_array<T>(...)`. The old
-  storage stays in the arena until the arena is released; with arenas you
-  free lifetimes, not objects.
+- **Growing storage in a region.** When a stack is full, `push` moves its
+  items to storage twice the size with `#alloc([]T, capacity)`. The old
+  storage stays in the region until the region ends; with regions you free
+  lifetimes, not objects.
 - **Edits as data.** Each change is an `Edit` value that records what it
   needs to be reversed: a deletion keeps the text it removed. `inverse`
   turns an edit into the edit that undoes it, so undo and redo are each a

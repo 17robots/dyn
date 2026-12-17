@@ -12,7 +12,6 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "core/io"
 use "std/console"
-use "heap/mem"
 use "std/net/socket"
 use "std/net/http"
 use "std/net/http/evented"
@@ -51,13 +50,13 @@ fn main() {
   check(!table.failed && table.routes.len == 3 && good[2].method.len == 7, "good table")
   broken := http.router(bad[..], &app)
   check(broken.failed && broken.failed_route == 1, "bad table")
-  arena := mem.arena_alloc(64 * mem.MiB)
-  defer mem.arena_release(arena)
-  workers: [1]evented.Worker
-  evented.serve_router(arena, workers[..], socket.ipv4(127, 0, 0, 1, 0), evented.default_config(), &broken) catch err {
-    case err {
-      .InvalidInput => {}
-      _ => { #panic("serve_router failure") }
+  region {
+    workers: [1]evented.Worker
+    evented.serve_router(workers[..], socket.ipv4(127, 0, 0, 1, 0), evented.default_config(), &broken) catch err {
+      case err {
+        .InvalidInput => {}
+        _ => { #panic("serve_router failure") }
+      }
     }
   }
 

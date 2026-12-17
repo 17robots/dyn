@@ -9,7 +9,6 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build'/('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve())
 SOURCE = r'''use "std/sync"
 use "std/thread"
-use mem "heap/mem"
 struct Shared {
   mutex: sync.Mutex, condition: sync.Condition, gate: sync.Semaphore,
   once: sync.Once, arrived: u32, completed: u32, total: u64, value: u64
@@ -36,28 +35,28 @@ fn worker(shared: *Shared) {
   sync.unlock(&shared.mutex)
 }
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer { mem.arena_release(arena) }
-  shared := Shared{}
-  if !sync.try_lock(&shared.mutex) { #panic("initial trylock") }
-  if sync.try_lock(&shared.mutex) { #panic("recursive trylock") }
-  sync.unlock(&shared.mutex)
-  threads: [4]*thread.Thread
-  for i in 0..4 {
-    threads[i]=thread.spawn(arena, worker, &shared, thread.SpawnOptions{ stack_size: 131072 }) catch { #panic("unexpected failure") }
+  region {
+    shared := Shared{}
+    if !sync.try_lock(&shared.mutex) { #panic("initial trylock") }
+    if sync.try_lock(&shared.mutex) { #panic("recursive trylock") }
+    sync.unlock(&shared.mutex)
+    threads: [4]*thread.Thread
+    for i in 0..4 {
+      threads[i]=thread.spawn(worker, &shared, thread.SpawnOptions{ stack_size: 131072 }) catch { #panic("unexpected failure") }
+    }
+    sync.lock(&shared.mutex)
+    for shared.arrived != 4 { sync.condition_wait(&shared.condition, &shared.mutex) }
+    sync.unlock(&shared.mutex)
+    for i in 0..4 { sync.semaphore_post(&shared.gate) }
+    sync.lock(&shared.mutex)
+    for shared.completed != 4 { sync.condition_wait(&shared.condition, &shared.mutex) }
+    if shared.total != 8000 { #panic("lost mutex updates") }
+    sync.unlock(&shared.mutex)
+    for i in 0..4 { thread.join(threads[i]) catch { #panic("join") } }
+    if sync.semaphore_try_wait(&shared.gate) || sync.once_begin(&shared.once) { #panic("consumed state") }
+    sync.semaphore_post(&shared.gate)
+    if !sync.semaphore_try_wait(&shared.gate) { #panic("semaphore try") }
   }
-  sync.lock(&shared.mutex)
-  for shared.arrived != 4 { sync.condition_wait(&shared.condition, &shared.mutex) }
-  sync.unlock(&shared.mutex)
-  for i in 0..4 { sync.semaphore_post(&shared.gate) }
-  sync.lock(&shared.mutex)
-  for shared.completed != 4 { sync.condition_wait(&shared.condition, &shared.mutex) }
-  if shared.total != 8000 { #panic("lost mutex updates") }
-  sync.unlock(&shared.mutex)
-  for i in 0..4 { thread.join(threads[i]) catch { #panic("join") } }
-  if sync.semaphore_try_wait(&shared.gate) || sync.once_begin(&shared.once) { #panic("consumed state") }
-  sync.semaphore_post(&shared.gate)
-  if !sync.semaphore_try_wait(&shared.gate) { #panic("semaphore try") }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-native-sync-') as temporary:

@@ -93,11 +93,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-png-encode-') as temporary:
             if expected is not None:
                 assert decoded['6'][:4] == expected, name
             raw = len(decoded['0'][3]) + decoded['0'][1]
-            # Level 0 and a small arena store unfiltered rows.
-            for variant in ('0', 'small'):
-                if variant in decoded:
-                    width, height, channels, _, idat, filters = decoded[variant]
-                    assert set(filters) == {0} and idat[2] & 6 == 0 and len(idat) > raw, (name, variant)
+            # Level 0 stores unfiltered rows; small fixed-buffer region still compresses via png's scratch region.
+            width, height, channels, _, idat, filters = decoded['0']
+            assert set(filters) == {0} and idat[2] & 6 == 0 and len(idat) > raw, (name, '0')
+            if 'small' in decoded:
+                assert decoded['small'][4] == decoded['6'][4], (name, 'small')
             assert decoded['default'][4] == decoded['6'][4], name
             if name in ('gradient', 'gray'):
                 for level in ('1', '6', '9'):

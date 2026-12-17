@@ -1,10 +1,9 @@
 // Contextual application errors for T!errors.Err.
 // Preserves underlying io.IoErr and parse.ParseErr causes across nested wraps
-// while formatting human-readable messages into a caller-supplied arena.
+// while formatting human-readable messages into the active region.
 
 use io "core/io"
 use parse "core/parse"
-use mem "heap/mem"
 use strings "heap/strings"
 
 pub struct WrappedIo {
@@ -28,9 +27,9 @@ pub fn text(message: str) Err {
   return .Message(message)
 }
 
-// Builds a formatted error message in arena.
-pub fn format(arena: *mem.Arena, template: str, arguments: ...any) Err {
-  return .Message(strings.format_arguments(arena, template, arguments))
+// Builds a formatted error message in the active region.
+pub fn format(template: str, arguments: ...any) Err in region {
+  return .Message(strings.format_arguments(template, arguments))
 }
 
 // Returns the human-readable message carried by err.
@@ -59,21 +58,21 @@ pub fn parse_cause(err: Err) parse.ParseErr! {
 }
 
 // Wraps any error value (io.IoErr, parse.ParseErr, errors.Err, or a custom
-// error enum) with a formatted context prefix in arena: "<context>: <cause>".
+// error enum) with a formatted context prefix in the active region: "<context>: <cause>".
 // Preserves the underlying io.IoErr or parse.ParseErr across nested wraps.
-pub fn wrap(arena: *mem.Arena, cause: any, template: str, arguments: ...any) Err {
-  prefix := strings.format_arguments(arena, template, arguments)
+pub fn wrap(cause: any, template: str, arguments: ...any) Err in region {
+  prefix := strings.format_arguments(template, arguments)
   case cause {
     io.IoErr(e) => {
-      full := strings.format(arena, "{}: {}", prefix, e)
+      full := strings.format("{}: {}", prefix, e)
       return .Io(WrappedIo{ message: full, cause: e })
     }
     parse.ParseErr(e) => {
-      full := strings.format(arena, "{}: {}", prefix, e)
+      full := strings.format("{}: {}", prefix, e)
       return .Parse(WrappedParse{ message: full, cause: e })
     }
     Err(e) => {
-      full := strings.format(arena, "{}: {}", prefix, message(e))
+      full := strings.format("{}: {}", prefix, message(e))
       case e {
         .Message(_) => { return .Message(full) }
         .Io(w) => { return .Io(WrappedIo{ message: full, cause: w.cause }) }
@@ -81,7 +80,7 @@ pub fn wrap(arena: *mem.Arena, cause: any, template: str, arguments: ...any) Err
       }
     }
     _ => {
-      full := strings.format(arena, "{}: {}", prefix, cause)
+      full := strings.format("{}: {}", prefix, cause)
       return .Message(full)
     }
   }

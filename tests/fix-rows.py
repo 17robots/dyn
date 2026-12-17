@@ -254,37 +254,14 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-rows-') as temporary:
     assert "'sync.store_u32' was removed: moved to core/sync/atomic: write atomic.store_u32(cell, value, atomic.SeqCst)" in checked.stderr, checked.stderr
     assert "with 'atomic.store_u32" not in checked.stderr, checked.stderr
 
-    # mem.clear(p) is #init(p).
-    main.write_text('use "core/io"\nuse "std/console"\nuse "heap/mem"\n\nstruct Pair { a: i32, b: i32 }\n\nfn main() {\n'
-                    '  p := Pair{ a: 1, b: 2 }\n  mem.clear(&p)\n  console.println("{} {}", p.a, p.b)\n}\n')
-    fixed = run('fix', str(directory))
-    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
-    assert '  #init(&p)\n' in main.read_text(), main.read_text()
-    ran = run('run', '--quiet', str(directory))
-    assert ran.returncode == 0 and ran.stdout == '0 0\n', ran.stdout + ran.stderr
-
-    # Containers own their memory: make takes no arena. The array row
-    # rewrites to make_in; the map row, with two type arguments, only hints.
-    # init is gone and names its replacement.
-    main.write_text('use "heap/container/map"\nuse arr "heap/container/array"\nuse "std/console"\nuse "heap/mem"\n\n'
-                    'fn main() {\n  arena := mem.arena_alloc(0)\n  m := map.make<u64, u64>(arena)\n'
-                    '  a := arr.make<u8>(arena)\n  b: arr.Array<u8>\n  arr.init(&b, arena, 4)\n'
-                    '  map.insert(&m, 1, 2)\n  arr.push(&a, 5)\n'
-                    '  console.println("{} {}", m.count, a.items.len)\n}\n')
+    # Removed arena/container modules report their built-in region/container replacements.
+    main.write_text('use "heap/container/map"\nuse arr "heap/container/array"\nuse "heap/mem"\n\nfn main() {}\n')
     checked = run('check', str(directory))
     assert checked.returncode == 1, checked.stderr
     for expected in (
-            "error: 'map.make' takes different arguments now: maps own their memory now: map.make<K, V>() takes "
-            "OS pages, map.make_in<K, V>(arena) takes blocks from arena",
-            "error: 'arr.make' takes different arguments now: arrays own their memory now",
-            " fix: replace 'arr.make<u8>(arena)' with 'arr.make_in<u8>(arena)'",
-            "'arr.init' was removed: arrays own their memory now: a := array.make<T>(), or array.make_in<T>(arena)"):
+            "error: module 'heap/container/map' was removed: use built-in hash maps 'map[K]V'",
+            "error: module 'heap/container/array' was removed: use built-in dynamic arrays '[..]T'",
+            "error: module 'heap/mem' was removed: use built-in regions ('region { ... }', 'in region', '#alloc', '#clone')"):
         assert expected in checked.stderr, (expected, checked.stderr)
     assert checked.stderr.count('error:') == 3, checked.stderr
-    fixed = run('fix', str(directory))
-    assert 'arr.make_in<u8>(arena)' in main.read_text(), main.read_text()
-    main.write_text(main.read_text().replace('map.make<u64, u64>(arena)', 'map.make_in<u64, u64>(arena)')
-                    .replace('  b: arr.Array<u8>\n  arr.init(&b, arena, 4)\n', ''))
-    ran = run('run', '--quiet', str(directory))
-    assert ran.returncode == 0 and ran.stdout == '1 1\n', ran.stdout + ran.stderr
 print('PASS fix rows')

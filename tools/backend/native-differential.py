@@ -406,17 +406,18 @@ def build_program(rng, per_function):
     dispatch_source = '\n'.join(dispatchers)
     arms = '\n'.join(dispatch_arms)
     program = f'''use "std/console"
-use "heap/mem"
 use "std/process"
 use numbers "core/parse"
 {source}
 {dispatch_source}
 fn main() {{
   backing: [65536]u8
-  arena := mem.arena_from_buffer(backing[..])
-  arguments := process.arguments(arena) catch {{ #panic("case index required") }}
-  if arguments.len < 2 {{ #panic("case index required") }}
-  index := numbers.value<u64>(arguments[1]) catch {{ #panic("bad case index") }}
+  index: u64 = 0
+  region scratch(backing[..]) {{
+    arguments := process.arguments() catch {{ #panic("case index required") }}
+    if arguments.len < 2 {{ #panic("case index required") }}
+    index = numbers.value<u64>(arguments[1]) catch {{ #panic("bad case index") }}
+  }}
   case index / 128 {{
 {arms}
     _ => {{ #panic("unknown case") }}

@@ -2,7 +2,6 @@
 // A Limine kernel with no assembly and no linker script (tests/limine.py):
 // boards/limine-x86_64.dcf lays it out, places the requests and enters kmain.
 use stdio "std/console"
-use "heap/mem"
 use arch "core/arch/x86_64"
 use stack "core/embedded/stack"
 
@@ -82,10 +81,11 @@ fn kernel_main() {
   result := arch.cpuid(0, 0)
   stdio.println("cpuid leaves {} cr0 pe {} long {}", result.eax > 0, (arch.read_cr0() & 1) == 1,
     (arch.rdmsr(0xc0000080) & 0x400) != 0)
-  arena := mem.arena_alloc(64 * 1024)
-  bytes := mem.push_bytes(arena, 16)
-  bytes[0] = 7
-  stdio.println("arena {} cs {x}", bytes[0], arch.read_cs())
+  region {
+    bytes := #alloc([]u8, 16)
+    bytes[0] = 7
+    stdio.println("arena {} cs {x}", bytes[0], arch.read_cs())
+  }
   install_idt()
   arch.int3()
   arch.int3()

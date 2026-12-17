@@ -6,34 +6,34 @@ use unicode_text "heap/unicode"
 use "core/slice"
 
 // A box that lays its children left to right.
-pub fn row(state: *State, label: []const u8) *Box {
+pub fn row(state: *State, label: []const u8) *Box in region {
   box := build(state, 0, label)
   box.axis = 0
   return box
 }
 
 // A box that lays its children top to bottom.
-pub fn column(state: *State, label: []const u8) *Box {
+pub fn column(state: *State, label: []const u8) *Box in region {
   box := build(state, 0, label)
   box.axis = 1
   return box
 }
 
-pub fn spacer(state: *State, label: []const u8, width: Size, height: Size) *Box {
+pub fn spacer(state: *State, label: []const u8, width: Size, height: Size) *Box in region {
   box := build(state, 0, label)
   box.width = width
   box.height = height
   return box
 }
 
-pub fn label(state: *State, text: []const u8) Signal {
+pub fn label(state: *State, text: []const u8) Signal in region {
   box := build(state, DrawText, text)
   box.width = text_size(4.0, 1.0)
   box.height = text_size(2.0, 1.0)
   return signal(state, box)
 }
 
-pub fn button(state: *State, label: []const u8) Signal {
+pub fn button(state: *State, label: []const u8) Signal in region {
   box := build(state, Focusable | Clickable | DrawBackground | DrawBorder | DrawText | CenterText | HotAnimation | ActiveAnimation, label)
   box.width = text_size(10.0, 1.0)
   box.height = text_size(5.0, 1.0)
@@ -41,7 +41,7 @@ pub fn button(state: *State, label: []const u8) Signal {
   return signal(state, box)
 }
 
-pub fn checkbox(state: *State, label: []const u8, value: *bool) Signal {
+pub fn checkbox(state: *State, label: []const u8, value: *bool) Signal in region {
   box := build(state, Focusable | Clickable | DrawBackground | DrawBorder | DrawText | HotAnimation | ActiveAnimation, label)
   box.width = text_size(14.0, 1.0)
   box.height = text_size(5.0, 1.0)
@@ -56,7 +56,7 @@ pub fn checkbox(state: *State, label: []const u8, value: *bool) Signal {
 }
 
 // A horizontal slider over low..high. Dragging sets the value from the pointer.
-pub fn slider(state: *State, label: []const u8, value: *f32, low, high: f32) Signal {
+pub fn slider(state: *State, label: []const u8, value: *f32, low, high: f32) Signal in region {
   track := build(state, Focusable | Clickable | DrawBackground | DrawBorder | HotAnimation, label)
   track.width = pixels(160.0, 0.5)
   track.height = text_size(5.0, 1.0)
@@ -103,7 +103,7 @@ pub fn slider(state: *State, label: []const u8, value: *f32, low, high: f32) Sig
 
 // A clipped, vertically scrolling region. Build its contents between
 // scroll_begin and scroll_end.
-pub fn scroll_begin(state: *State, label: []const u8, width: Size, height: Size) *Box {
+pub fn scroll_begin(state: *State, label: []const u8, width: Size, height: Size) *Box in region {
   box := build(state, Clip | ScrollY | DrawBackground, label)
   box.width = width
   box.height = height
@@ -121,7 +121,7 @@ pub fn scroll_end(state: *State) {
 // trailing space so the scroll extent covers count rows.
 pub struct Range { first: usize, last: usize }
 
-pub fn list_begin(state: *State, label: []const u8, width: Size, height: Size, count: usize, row_height: f32) Range {
+pub fn list_begin(state: *State, label: []const u8, width: Size, height: Size, count: usize, row_height: f32) Range in region {
   box := scroll_begin(state, label, width, height)
   // Cover the whole glide between the shown offset and its target, so rows
   // exist wherever the animation passes this frame.
@@ -152,7 +152,7 @@ pub fn list_begin(state: *State, label: []const u8, width: Size, height: Size, c
   return Range{ first: first, last: last }
 }
 
-pub fn list_end(state: *State) {
+pub fn list_end(state: *State) in region {
   box := parent(state)
   _ = spacer(state, "##after", pixels(1.0, 1.0), pixels(box.floating[1], 1.0))
   scroll_end(state)
@@ -197,30 +197,31 @@ fn selection_high(edit: *const Edit) usize {
   return edit.cursor
 }
 
-fn insert(state: *State, storage: []u8, edit: *Edit, text: []const u8) bool {
+fn insert(storage: []u8, edit: *Edit, text: []const u8) bool {
   low := selection_low(edit)
   high := selection_high(edit)
   if !utf8.valid(text) || text.len > storage.len - (edit.length - (high - low)) { return false }
   for byte in text {
     if byte == 0 || byte == 10 || byte == 13 { return false }
   }
-  replacement := mem.push_bytes(state.frame, text.len)
-  _ = slice.copy(replacement, text)
-  remove(storage, edit, low, high)
-  edit.cursor = low
-  index := edit.length
-  for index > edit.cursor {
-    index -= 1
-    storage[index + text.len] = storage[index]
+  region scratch {
+    replacement := #clone(text)
+    remove(storage, edit, low, high)
+    edit.cursor = low
+    index := edit.length
+    for index > edit.cursor {
+      index -= 1
+      storage[index + text.len] = storage[index]
+    }
+    for i in 0..text.len {
+      storage[edit.cursor + i] = replacement[i]
+    }
+    edit.length += text.len
+    edit.cursor += text.len
+    edit.anchor = edit.cursor
+    edit.selecting = false
+    return text.len != 0 || high != low
   }
-  for i in 0..text.len {
-    storage[edit.cursor + i] = replacement[i]
-  }
-  edit.length += text.len
-  edit.cursor += text.len
-  edit.anchor = edit.cursor
-  edit.selecting = false
-  return text.len != 0 || high != low
 }
 
 fn remove(storage: []u8, edit: *Edit, from: usize, to: usize) {
@@ -247,35 +248,33 @@ fn take_snapshot(tracker: *text_edits.Tracker, owner: u64, text: []const u8, cur
   return Snapshot{ context: context }
 }
 
-fn word_boundary(state: *State, text: []const u8, at: usize, forward: bool) usize {
-  mark := mem.arena_mark(state.frame)
-  defer {
-    mem.arena_rewind(state.frame, mark)
-  }
-  boundaries := unicode_text.word_breaks(state.frame, text) catch { return at }
-  if forward {
-    target := text.len
-    for boundary in boundaries {
-      if boundary > at {
-        target = boundary
-        break
+fn word_boundary(text: []const u8, at: usize, forward: bool) usize {
+  region scratch {
+    boundaries := unicode_text.word_breaks(text) catch { return at }
+    if forward {
+      target := text.len
+      for boundary in boundaries {
+        if boundary > at {
+          target = boundary
+          break
+        }
       }
+      for target < text.len && space(text[target]) {
+        target += 1
+      }
+      return target
     }
-    for target < text.len && space(text[target]) {
-      target += 1
+    target := at
+    for target > 0 && space(text[target - 1]) {
+      target -= 1
     }
-    return target
+    previous: usize = 0
+    for boundary in boundaries {
+      if boundary >= target { break }
+      previous = boundary
+    }
+    return previous
   }
-  target := at
-  for target > 0 && space(text[target - 1]) {
-    target -= 1
-  }
-  previous: usize = 0
-  for boundary in boundaries {
-    if boundary >= target { break }
-    previous = boundary
-  }
-  return previous
 }
 
 fn pointer_boundary(state: *State, box: *const Box, text: []const u8, scroll: f32) usize {
@@ -292,7 +291,7 @@ fn pointer_boundary(state: *State, box: *const Box, text: []const u8, scroll: f3
   return text.len
 }
 
-pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) FieldSignal {
+pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) FieldSignal in region {
   box := build(state, Focusable | Clickable | DrawBackground | DrawBorder | DrawText | Clip | HotAnimation, label)
   box.width = pixels(220.0, 0.5)
   box.height = text_size(5.0, 1.0)
@@ -356,7 +355,7 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
       } else {
         buffer := text_edits.Buffer{ storage: storage, length: edit.length, cursor: edit.cursor, anchor: anchor, token: before.token }
         applied := true
-        text_edits.apply(state.frame, &buffer, replacement) catch err {
+        text_edits.apply(&buffer, replacement) catch err {
           applied = false
           result.correction_failed = true
           result.correction_error = err
@@ -407,7 +406,7 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
         if !input.shift && edit.selecting {
           target = selection_low(edit)
         } else if input.control {
-          target = word_boundary(state, text, old, false)
+          target = word_boundary(text, old, false)
         } else {
           target = previous_boundary(text, old)
         }
@@ -416,7 +415,7 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
         if !input.shift && edit.selecting {
           target = selection_high(edit)
         } else if input.control {
-          target = word_boundary(state, text, old, true)
+          target = word_boundary(text, old, true)
         } else {
           target = next_boundary(text, old)
         }
@@ -438,13 +437,13 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
       if low == high {
         if input.backspace {
           if input.control {
-            low = word_boundary(state, text, low, false)
+            low = word_boundary(text, low, false)
           } else {
             low = previous_boundary(text, low)
           }
         } else {
           if input.control {
-            high = word_boundary(state, text, high, true)
+            high = word_boundary(text, high, true)
           } else {
             high = next_boundary(text, high)
           }
@@ -466,9 +465,7 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
         low = 0
         high = edit.length
       }
-      copied := mem.push_bytes(state.frame, high - low)
-      _ = slice.copy(copied, storage[low..high])
-      state.copied = copied
+      state.copied = #clone(storage[low..high])
       if input.cut && high != low {
         remove(storage, edit, low, high)
         edit.cursor = low
@@ -478,10 +475,10 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
       }
     }
     if input.paste && input.clipboard.len != 0 {
-      result.changed = insert(state, storage, edit, input.clipboard) || result.changed
+      result.changed = insert(storage, edit, input.clipboard) || result.changed
     }
     if input.correction == nil && input.text.len != 0 {
-      result.changed = insert(state, storage, edit, input.text) || result.changed
+      result.changed = insert(storage, edit, input.text) || result.changed
     }
     if input.enter {
       result.submitted = true
@@ -493,9 +490,7 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
   }
   focused = state.focused == box.key
   result.focused = focused
-  shown := mem.push_bytes(state.frame, edit.length)
-  _ = slice.copy(shown, storage[..edit.length])
-  box.text = shown
+  box.text = #clone(storage[..edit.length])
   composing := state.input.composition
   if !focused || !utf8.valid(composing) {
     composing = ""
@@ -507,7 +502,7 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
     high := selection_high(edit)
     // Preview the replacement as one text run. Overlaying a second label
     // would draw preedit on top of the unchanged suffix beneath it.
-    preview := mem.push_bytes(state.frame, edit.length - (high - low) + composing.len)
+    preview := #alloc([]u8, edit.length - (high - low) + composing.len)
     _ = slice.copy(preview[..low], storage[..low])
     _ = slice.copy(preview[low..low + composing.len], composing)
     _ = slice.copy(preview[low + composing.len..], storage[high..edit.length])

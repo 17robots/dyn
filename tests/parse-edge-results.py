@@ -9,7 +9,6 @@ DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 SOURCE = r'''use semver "core/semver"
 use url "heap/net/url"
 use parse "core/parse"
-use mem "heap/mem"
 use strings "heap/strings"
 use "core/bytes"
 fn semver_failure(input: str) parse.ParseErr {
@@ -34,8 +33,8 @@ fn url_offset(input: str) usize {
   _ = url.parse(input) catch err { return invalid_at(err) }
   #panic("url should fail")
 }
-fn decode_offset(arena: *mem.Arena, input: str) usize {
-  _ = url.percent_decode(arena, input) catch err { return invalid_at(err) }
+fn decode_offset(input: str) usize in region {
+  _ = url.percent_decode(input) catch err { return invalid_at(err) }
   #panic("decode should fail")
 }
 fn main() {
@@ -55,22 +54,22 @@ fn main() {
     _ = url_offset(input)
   }
   if url_offset(":x") != 0 || url_offset("a!:x") != 1 { #panic("url offset") }
-  backing: [128+mem.ArenaBufferOverhead]u8
-  arena := mem.arena_from_buffer(backing[..])
-  _ = mem.push_bytes(arena, 7)
-  mark := mem.arena_mark(arena)
-  for input in ["%", "%0", "%gg", "%0g"] {
-    if decode_offset(arena, input) != 0 || mem.arena_mark(arena) != mark { #panic("decode zero rollback") }
+  backing: [256]u8
+  region backing[..] {
+    _ = #alloc([]u8, 7)
+    for input in ["%", "%0", "%gg", "%0g"] {
+      if decode_offset(input) != 0 { #panic("decode zero rollback") }
+    }
+    for input in ["abc%", "abc%0", "abc%gg", "abc%0g"] {
+      if decode_offset(input) != 3 { #panic("decode offset rollback") }
+    }
+    good_decode := url.percent_decode("a%20b+") catch { #panic("decode success") }
+    if good_decode != "a b+" { #panic("decode success ownership") }
+    encoded := url.percent_encode("a b/")
+    if encoded != "a%20b%2f" { #panic("encode ownership") }
+    empty := url.percent_decode("") catch { #panic("decode empty") }
+    if empty.len != 0 { #panic("decode empty") }
   }
-  for input in ["abc%", "abc%0", "abc%gg", "abc%0g"] {
-    if decode_offset(arena, input) != 3 || mem.arena_mark(arena) != mark { #panic("decode offset rollback") }
-  }
-  good_decode := url.percent_decode(arena, "a%20b+") catch { #panic("decode success") }
-  if good_decode != "a b+" || mem.arena_mark(arena) != mark + 4 { #panic("decode success ownership") }
-  encoded := url.percent_encode(arena, "a b/")
-  if encoded != "a%20b%2f" || mem.arena_mark(arena) != mark + 12 { #panic("encode ownership") }
-  empty := url.percent_decode(arena, "") catch { #panic("decode empty") }
-  if empty.len != 0 { #panic("decode empty") }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-parse-edges-') as directory:

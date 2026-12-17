@@ -1,5 +1,4 @@
 use "std/console"
-use "heap/mem"
 fn sum(xs: []i32) i32 {
   t: i32 = 0
   for x in xs {
@@ -8,15 +7,16 @@ fn sum(xs: []i32) i32 {
   return t
 }
 fn main() {
-  arena := mem.arena_alloc(0)
-  xs := mem.push_array<i32>(arena, 100000)
-  for i in 0..xs.len {
-    xs[i] = #cast(i32, i)
+  region {
+    xs := #alloc([]i32, 100000)
+    for i in 0..xs.len {
+      xs[i] = #cast(i32, i)
+    }
+    t: i32 = 0
+    for r in 0..200000 {
+      xs[r % 100000] += 1
+      t = #wrapping(t + sum(xs))
+    }
+    console.println("{}", t)
   }
-  t: i32 = 0
-  for r in 0..200000 {
-    xs[r % 100000] += 1
-    t = #wrapping(t + sum(xs))
-  }
-  console.println("{}", t)
 }

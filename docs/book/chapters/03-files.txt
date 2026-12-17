@@ -19,7 +19,7 @@ Every fallible call must be handled explicitly at the call site:
 | `fail .NotFound` | Return an error from the current fallible function |
 
 # Streaming a file with defer
-`process.start()` gives a program its command-line arguments (`program.args`, each a `str`) and an arena that lasts the whole run (`program.arena`). `defer` schedules a cleanup statement to run whenever the enclosing function exits — whether by normal `return`, `try`, or `fail`.
+`process.start()` gives a program its command-line arguments (`program.args`, each a `str`, backed by `program.mem`). `defer` schedules a cleanup statement to run whenever the enclosing function exits — whether by normal `return`, `try`, or `fail`.
 
 ```dyn
 use "std/console"
@@ -68,7 +68,7 @@ Notice how clean the happy path stays:
 - Because `defer fs.close(&file)` sits right after `fs.open`, the descriptor is always closed even if a later `fs.read` fails.
 - In `main`, `catch err { ... }` logs a human-readable message (`lines: missing.txt: not found`), records exit code `1`, and continues to the remaining files. Returning an `i32` from `main` sets the process exit code.
 
-> Tip: For small files that fit comfortably in memory, `fs.read_all(arena, path, max_bytes)` reads the whole file in one call, and `bytes.lines(text)` splits it line by line without extra allocations.
+> Tip: For small files that fit comfortably in memory, `fs.read_all(path, max_bytes)` reads the whole file into the active region in one call, and `bytes.lines(text)` splits it line by line without extra allocations.
 
 > Pitfall: Multiple `defer` statements in the same function run in **last-in, first-out (LIFO)** order when the function returns — not at the end of an inner `if` or `for` block. Inside loops, close resources explicitly or extract a small helper function.
 

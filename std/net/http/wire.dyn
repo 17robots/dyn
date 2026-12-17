@@ -567,20 +567,13 @@ fn trailer_name_byte(reader: *ChunkReader, byte: u8) {
   reader.name_length += 1
 }
 
-// Borrowed inputs may live below the mark, but must not overlap future writes.
-fn validate_borrow(arena: *mem.Arena, input: []const u8) {
-  if mem.arena_overlaps_unallocated(arena, input) {
-    #panic("HTTP input overlaps arena output")
-  }
-}
-
 // Validate the complete wire before allocating or writing decoded payload.
 // A malformed or incomplete body fails with Invalid at its offset.
-pub fn decode_chunked(arena: *mem.Arena, input: []const u8) Chunked!parse.ParseErr {
-  validate_borrow(arena, input)
-  scanned := scan_chunked(input, arena.data[..0], false)
+pub fn decode_chunked(input: []const u8) Chunked!parse.ParseErr in region {
+  empty: []u8
+  scanned := scan_chunked(input, empty, false)
   if scanned.scan != .Done { fail .Invalid(scanned.offset) }
-  destination := mem.push_bytes(arena, scanned.count)
+  destination := #alloc([]u8, scanned.count)
   _ = scan_chunked(input[..scanned.consumed], destination, true)
   return Chunked{ value: destination, consumed: scanned.consumed }
 }

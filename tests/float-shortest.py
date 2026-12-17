@@ -23,7 +23,6 @@ rows = ',\n'.join('  ' + ', '.join(str(b) for b in bits[i:i + 6]) for i in range
 SOURCE = f'''use fmt "core/fmt"
 use "std/console"
 use "heap/strings"
-use mem "heap/mem"
 use "core/slice"
 
 const values: [{len(bits)}]u64 = [
@@ -46,10 +45,11 @@ fn main() {{
   if small.length != 0 || !fmt.overflowed(&small) {{
     #panic("rollback")
   }}
-  backing: [64 + mem.ArenaBufferOverhead]u8
-  arena := mem.arena_from_buffer(backing[..])
-  if strings.format_f64_shortest(arena, -2.5e-9) != "-2.5e-9" {{
-    #panic("arena")
+  backing: [64]u8
+  region backing[..] {{
+    if strings.format_f64_shortest(-2.5e-9) != "-2.5e-9" {{
+      #panic("region")
+    }}
   }}
 }}
 '''

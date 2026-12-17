@@ -151,6 +151,16 @@ WASM_RUNTIME = ['dynrt_wasm.o', 'dynrt_wasi_start.o', 'dynrt_wasi_support.o']
 for name in WASM_RUNTIME:
     add(name, [COMPILER/'tools/wasm-runtime.py'],
         [sys.executable, COMPILER/'tools/wasm-runtime.py', '--output', BUILD/name])
+WASM_REGION_RUNTIME = ['dynrt_wasm_region.o']
+add('dynrt_wasm_region.o',
+    [COMPILER/'tools/build-native-support.py', COMPILER/'runtime/wasm_region/wasm_shims.dyn',
+     COMPILER/'runtime/support/region.dyn', BUILD/('dyn-release.exe' if sys.platform == 'win32' else 'dyn-release')],
+    [sys.executable, COMPILER/'tools/build-native-support.py',
+     '--compiler', BUILD/('dyn-release.exe' if sys.platform == 'win32' else 'dyn-release'),
+     '--source', COMPILER/'runtime/wasm_region',
+     '--extra-file', COMPILER/'runtime/support/region.dyn',
+     '--target', 'wasm32-browser', '--output', BUILD/'dynrt_wasm_region.o'],
+    needs=['dyn-release'])
 
 add('cache-failure-test', [f'{COMPILER}/tests/cache-failure.c', f'{COMPILER}/src/cache.c', f'{COMPILER}/src/build.c', f'{COMPILER}/src/board.c', f'{COMPILER}/src/target.c', *headers],
     [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', 'tests/cache-failure.c', f'{COMPILER}/src/build.c', f'{COMPILER}/src/board.c', f'{COMPILER}/src/target.c', '-pthread', '-o', f'{BUILD}/cache-failure-test'])
@@ -215,7 +225,7 @@ add('build-plan-test', [COMPILER/'tests/build-plan.c', COMPILER/'src/build.c', *
 add('interface-test', [COMPILER/'tests/interface-cache.c', *[COMPILER/'src'/n for n in ('interface.c', 'source.c', 'source_tree.c', 'diagnostic.c', 'target.c', 'pool.c')], *headers],
     [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', COMPILER/'tests/interface-cache.c', *[COMPILER/'src'/n for n in ('interface.c', 'source.c', 'source_tree.c', 'diagnostic.c', 'target.c', 'pool.c')], *parser_sources, '-pthread', '-o', BUILD/'interface-test'])
 
-ALL = ['asm-tool', 'dynrt_wasi_start.o', 'dynrt_wasi_support.o', 'dynrt_wasm.o', 'dyn', 'dynrt_start.o', 'dynrt_release.o', 'dynrt_support.o', 'dynrt_support_pic.o', 'dynrt_aarch64_support_pic.o', 'dynrt_shared.o', 'dynrt_aarch64_shared.o', 'dynrt_aarch64_start.o', 'dynrt_aarch64_release.o', 'dynrt_aarch64_support.o', 'dynrt_windows_start.o', 'dynrt_windows_support.o', 'dynrt_macos_start.o', 'dynrt_macos_support.o', 'dynrt_windows_shared.o', 'dynrt_macos_shared.o']
+ALL = ['asm-tool', 'dynrt_wasi_start.o', 'dynrt_wasi_support.o', 'dynrt_wasm.o', 'dynrt_wasm_region.o', 'dyn', 'dynrt_start.o', 'dynrt_release.o', 'dynrt_support.o', 'dynrt_support_pic.o', 'dynrt_aarch64_support_pic.o', 'dynrt_shared.o', 'dynrt_aarch64_shared.o', 'dynrt_aarch64_start.o', 'dynrt_aarch64_release.o', 'dynrt_aarch64_support.o', 'dynrt_windows_start.o', 'dynrt_windows_support.o', 'dynrt_macos_start.o', 'dynrt_macos_support.o', 'dynrt_windows_shared.o', 'dynrt_macos_shared.o']
 
 
 ALL += ['dynrt_windows_arm64_start.o', 'dynrt_windows_arm64_shared.o', 'dynrt_windows_arm64_support.o', 'dynrt_macos_x64_start.o', 'dynrt_macos_x64_shared.o', 'dynrt_macos_x64_support.o']
@@ -230,7 +240,7 @@ ALL += ['dynrt_thumbv7em_none_soft_start.o', 'dynrt_thumbv7em_none_soft_release.
 ALL += ['dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o', *BARE_HOOKS, 'dynrt_x86_64_none_support.o',
         'dynrt_x86_64_uefi_start.o', 'dynrt_x86_64_uefi_release.o',
         'dynrt_aarch64_uefi_start.o', 'dynrt_aarch64_uefi_release.o', *UEFI_SUPPORT, 'dynrt_aarch64_none_start.o', 'dynrt_aarch64_none_release.o', 'dynrt_aarch64_none_support.o']
-HOST = ['dyn-release', *WASM_RUNTIME, *NATIVE_STARTUPS, *NATIVE_SUPPORT, *UEFI_SUPPORT]
+HOST = ['dyn-release', *WASM_RUNTIME, *WASM_REGION_RUNTIME, *NATIVE_STARTUPS, *NATIVE_SUPPORT, *UEFI_SUPPORT]
 if sys.platform == 'win32':
     for name, (inputs, command) in artifacts.items():
         if name.startswith('dyn') and not name.endswith('.o'):

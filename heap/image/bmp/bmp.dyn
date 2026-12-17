@@ -1,6 +1,5 @@
 use parse "core/parse"
 use io "core/io"
-use mem "heap/mem"
 use binary "core/encoding/binary"
 use image "core/image"
 // Windows DIB headers, uncompressed indexed/BGR and contiguous bitfields.
@@ -23,10 +22,9 @@ fn component(pixel, mask: u32, missing: u8) u8 {
   maximum := #cast(u64, mask)
   return #cast(u8, ((value * 255 + maximum / 2) / maximum))
 }
-// Ownership: pixels borrow arena backing; source is read only during this call.
-// Inputs must not borrow unused backing of the output arena.
-// Invalid/unsupported input restores the arena mark. Allocation exhaustion panics.
-pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr {
+// Ownership: pixels are allocated in the active region; source is read only
+// during this call. Invalid/unsupported input allocates nothing in out.
+pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
   if source.len < 54 || source[0] != 66 || source[1] != 77 { fail .Invalid(0) }
   dib := #cast(usize, binary.load_u32_le(source[14..]))
   if dib != 40 && dib != 52 && dib != 56 && dib != 108 && dib != 124 { fail .Unsupported(14) }
@@ -96,64 +94,59 @@ pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr 
   if declared != 0 && (declared > source.len || declared < pixel_at + row * height) {
     fail .Invalid(2)
   }
-  mark := mem.arena_mark(arena)
-  success := false
-  defer {
-    if !success {
-      mem.arena_rewind(arena, mark)
-    }
-  }
-  pixels := mem.push_array<u8>(arena, #cast(usize, width) * #cast(usize, height) * 4)
-  for y in 0..#cast(usize, height) {
-    sy := y
-    if signed_height > 0 {
-      sy = #cast(usize, height) - 1 - y
-    }
-    start := pixel_at + sy * row
-    for x in 0..#cast(usize, width) {
-      at := (y * width + x) * 4
-      if bits <= 8 {
-        index: usize = 0
-        if bits == 8 {
-          index = source[start + x]
-        } else if bits == 4 {
-          index = (source[start + x / 2] >> ((1 - x % 2) * 4)) & 15
+  region scratch {
+    pixels := #alloc([]u8, #cast(usize, width) * #cast(usize, height) * 4)
+    for y in 0..#cast(usize, height) {
+      sy := y
+      if signed_height > 0 {
+        sy = #cast(usize, height) - 1 - y
+      }
+      start := pixel_at + sy * row
+      for x in 0..#cast(usize, width) {
+        at := (y * width + x) * 4
+        if bits <= 8 {
+          index: usize = 0
+          if bits == 8 {
+            index = source[start + x]
+          } else if bits == 4 {
+            index = (source[start + x / 2] >> ((1 - x % 2) * 4)) & 15
+          } else {
+            index = (source[start + x / 8] >> (7 - x % 8)) & 1
+          }
+          if index >= palette_count { fail .Invalid(start + x * bits / 8) }
+          p := header_end + index * 4
+          pixels[at] = source[p + 2]
+          pixels[at + 1] = source[p + 1]
+          pixels[at + 2] = source[p]
+          pixels[at + 3] = 255
+        } else if bits == 24 {
+          p := start + x * 3
+          pixels[at] = source[p + 2]
+          pixels[at + 1] = source[p + 1]
+          pixels[at + 2] = source[p]
+          pixels[at + 3] = 255
         } else {
-          index = (source[start + x / 8] >> (7 - x % 8)) & 1
+          value: u32 = 0
+          if bits == 16 {
+            value = binary.load_u16_le(source[start + x * 2..])
+          } else {
+            value = binary.load_u32_le(source[start + x * 4..])
+          }
+          pixels[at] = component(value, masks[0], 0)
+          pixels[at + 1] = component(value, masks[1], 0)
+          pixels[at + 2] = component(value, masks[2], 0)
+          pixels[at + 3] = component(value, masks[3], 255)
         }
-        if index >= palette_count { fail .Invalid(start + x * bits / 8) }
-        p := header_end + index * 4
-        pixels[at] = source[p + 2]
-        pixels[at + 1] = source[p + 1]
-        pixels[at + 2] = source[p]
-        pixels[at + 3] = 255
-      } else if bits == 24 {
-        p := start + x * 3
-        pixels[at] = source[p + 2]
-        pixels[at + 1] = source[p + 1]
-        pixels[at + 2] = source[p]
-        pixels[at + 3] = 255
-      } else {
-        value: u32 = 0
-        if bits == 16 {
-          value = binary.load_u16_le(source[start + x * 2..])
-        } else {
-          value = binary.load_u32_le(source[start + x * 4..])
-        }
-        pixels[at] = component(value, masks[0], 0)
-        pixels[at + 1] = component(value, masks[1], 0)
-        pixels[at + 2] = component(value, masks[2], 0)
-        pixels[at + 3] = component(value, masks[3], 255)
       }
     }
+    in out {
+      return image.Image{ info: image.Info{ width: width, height: height, channels: 4 }, pixels: #clone(pixels) }
+    }
   }
-  success = true
-  return image.Image{ info: image.Info{ width: width, height: height, channels: 4 }, pixels: pixels }
 }
 // RGB is written as a 24-bit Windows DIB. RGBA uses V4 bitfields, preserving alpha.
-// Ownership: encoded bytes borrow arena backing; pixels are not retained.
-// Inputs must not borrow unused backing of the output arena.
-pub fn encode(arena: *mem.Arena, pixels: []const u8, width, height: usize, channels: u8) []u8!io.IoErr {
+// Ownership: encoded bytes are allocated in the active region; pixels are not retained.
+pub fn encode(pixels: []const u8, width, height: usize, channels: u8) []u8!io.IoErr in region {
   empty: []u8
   if width == 0 || height == 0 || width > 2147483647 || height > 2147483647 || (channels != 3 && channels != 4) {
     fail .InvalidInput
@@ -169,7 +162,7 @@ pub fn encode(arena: *mem.Arena, pixels: []const u8, width, height: usize, chann
   }
   row := (width * channels + 3) & ~#cast(usize, 3)
   size := header + row * height
-  output := mem.push_array<u8>(arena, size)
+  output := #alloc([]u8, size)
   output[0] = 66
   output[1] = 77
   binary.store_u32_le(output[2..], #cast(u32, size))

@@ -17,10 +17,9 @@ TARGETS = ('x86_64-linux', 'aarch64-linux', 'x86_64-macos', 'aarch64-macos', 'x8
 PROGRAM = r'''use fs "std/fs"
 use io "core/io"
 use "std/console"
-use mem "heap/mem"
 
-fn try_name(arena: *mem.Arena, site: fs.Root, name: str) {
-  text := fs.read_in(arena, site, name, 4096) catch err {
+fn try_name(site: fs.Root, name: str) in region {
+  text := fs.read_in(site, name, 4096) catch err {
     console.println("[{}] {}", name, io.text(err))
     return
   }
@@ -28,30 +27,30 @@ fn try_name(arena: *mem.Arena, site: fs.Root, name: str) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(mem.SmallArenaBlock)
-  defer mem.arena_release(arena)
-  site := fs.Root{ path: "site" }
-  names: [_]str = [
-    "index.html", "sub/a.txt", "sub//a.txt", "./index.html", "sub/../index.html", "../secret.txt",
-    "/etc/hostname", "", "sub/", "sub\\a.txt", "c:index.html", "index.html\x00", "CON", "nul.txt",
-    "Com1.log", "conin$", "console.txt", "link.txt", "linkdir/a.txt", "missing.txt",
-  ]
-  for name in names {
-    try_name(arena, site, name)
-  }
-  long: [2000]u8
-  for i in 0..long.len {
-    long[i] = 'a'
-  }
-  try_name(arena, site, #cast(str, long[..1025]))
-  info := fs.metadata_in(site, "sub/a.txt") catch err {
-    console.println("metadata {}", io.text(err))
-    return
-  }
-  console.println("metadata {}", info.size)
-  _ = fs.metadata_in(site, "link.txt") catch err {
-    console.println("metadata link {}", io.text(err))
-    return
+  region {
+    site := fs.Root{ path: "site" }
+    names: [_]str = [
+      "index.html", "sub/a.txt", "sub//a.txt", "./index.html", "sub/../index.html", "../secret.txt",
+      "/etc/hostname", "", "sub/", "sub\\a.txt", "c:index.html", "index.html\x00", "CON", "nul.txt",
+      "Com1.log", "conin$", "console.txt", "link.txt", "linkdir/a.txt", "missing.txt",
+    ]
+    for name in names {
+      try_name(site, name)
+    }
+    long: [2000]u8
+    for i in 0..long.len {
+      long[i] = 'a'
+    }
+    try_name(site, #cast(str, long[..1025]))
+    info := fs.metadata_in(site, "sub/a.txt") catch err {
+      console.println("metadata {}", io.text(err))
+      return
+    }
+    console.println("metadata {}", info.size)
+    _ = fs.metadata_in(site, "link.txt") catch err {
+      console.println("metadata link {}", io.text(err))
+      return
+    }
   }
 }
 '''

@@ -1,7 +1,6 @@
 // for x, i and text cases: the forms added by the 2026-11-13 standardization.
 use "core/enums"
 use "std/console"
-use "heap/mem"
 use "heap/strings"
 
 struct Pair { a: i32, b: i32 }
@@ -58,8 +57,8 @@ fn pick(calls: *i32) Op {
   return Op.Add
 }
 
-fn where_now(arena: *mem.Arena, calls: *i32) str {
-  return strings.format(arena, "at {} after {}", spot(calls), calls.*)
+fn where_now(calls: *i32) str in region {
+  return strings.format("at {} after {}", spot(calls), calls.*)
 }
 
 fn main() {
@@ -90,14 +89,15 @@ fn main() {
   console.println("unit {} at {} op {} errno {}", unit, unit.at, unit.op, Errno.NoEnt)
   console.println("op {} {}", (enums.from_int<Op>(2) catch Op.Nop) == Op.Sub, (enums.from_int<Op>(9) catch Op.Nop) == Op.Nop)
   // Any struct or enum expression prints; each argument is evaluated once, in order.
-  arena := mem.arena_alloc(0)
-  made: i32 = 0
-  console.println("spot {} {} {} {}", made, spot(&made), pick(&made), made)
-  line := strings.format(arena, "{}", spot(&made))
-  console.println("{} made {}", line, made)
-  line = strings.format(arena, "{} {}", pairs[made - 11], spot(&made))
-  console.println("{}", line)
-  console.println("{}", where_now(arena, &made))
+  region {
+    made: i32 = 0
+    console.println("spot {} {} {} {}", made, spot(&made), pick(&made), made)
+    line := strings.format("{}", spot(&made))
+    console.println("{} made {}", line, made)
+    line = strings.format("{} {}", pairs[made - 11], spot(&made))
+    console.println("{}", line)
+    console.println("{}", where_now(&made))
+  }
   first := &pairs[0]
   console.println("deref {}", first.*)
 }

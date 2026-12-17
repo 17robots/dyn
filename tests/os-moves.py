@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-os-moves-') as temporary:
     events = project(temporary, 'events', source)
     checked = run('check', str(events))
     assert checked.returncode == 1, checked.stderr
-    assert ("'net.event_queue' moved to std/event as event.open: queue := event.open(arena, capacity) "
+    assert ("'net.event_queue' moved to std/event as event.open: queue := event.open(capacity) "
             "gives an event.Queue; event.close(&queue) ends it") in checked.stderr, checked.stderr
     assert "'net.EventReadable' moved to std/event: write event.Readable" in checked.stderr, checked.stderr
     fixed = run('fix', str(events))

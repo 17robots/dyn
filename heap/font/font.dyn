@@ -1,5 +1,4 @@
 use parse "core/parse"
-use mem "heap/mem"
 use math "core/math"
 use binary "core/encoding/binary"
 
@@ -221,8 +220,8 @@ fn edge(edges: []Edge, used: *usize, a, b: Point) {
 // Collections, CFF, variation and hint programs remain unsupported.
 // pixels_per_em is 1..256. Limits: 1,048,576 output pixels, 8,192 points,
 // and 16,777,216 pixel-edge pairs (before 4x4 supersampling).
-// Output belongs to arena; temporary outline storage is rewound on completion.
-pub fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: usize) Bitmap!parse.ParseErr {
+// Output belongs to the active region; temporary outline storage uses an internal scratch region.
+pub fn raster(face: *const Face, index: u16, pixels_per_em: usize) Bitmap!parse.ParseErr in region out {
   if index >= face.glyphs || face.units_per_em == 0 || pixels_per_em == 0 || pixels_per_em > 256 {
     fail .Invalid(0)
   }
@@ -252,138 +251,121 @@ pub fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: u
   width := #cast(usize, bitmap.width)
   height := #cast(usize, bitmap.height)
   if width > 4096 || height > 4096 || (width != 0 && height > 1048576 / width) { fail .TooLarge(0) }
-  mark := mem.arena_mark(arena)
-  success := false
-  defer {
-    if !success {
-      mem.arena_rewind(arena, mark)
+  region scratch {
+    budget := OutlineBudget{ points: 8192, nodes: 256 }
+    outline := read_outline(face, index, 0, &budget)
+    if !outline.ok {
+      if outline.kind == .TooLarge { fail .TooLarge(0) }
+      if outline.kind == .Unsupported { fail .Unsupported(0) }
+      fail .Invalid(0)
     }
-  }
-  // Component-selected phantom origins can shift fractional pixel alignment.
-  // Reserve one extra row/column before allocating the temporary outline.
-  bitmap.pixels = mem.push_array<u8>(arena, (width + 1) * (height + 1))
-  scratch := mem.arena_mark(arena)
-  defer {
-    if success {
-      mem.arena_rewind(arena, scratch)
+    if outline.advance.x < 0.0 || outline.advance.y != 0.0 { fail .Unsupported(0) }
+    bitmap.advance = #cast(i32, math.floor(outline.advance.x * scale + 0.5))
+    points := outline.points
+    ends := outline.ends
+    count := points.len
+    if count == 0 { return Bitmap{ advance: bitmap.advance } }
+    left = math.floor((x0 - outline.origin.x) * scale)
+    top = math.floor((outline.origin.y - y1) * scale)
+    bitmap.x_offset = #cast(i32, left)
+    bitmap.y_offset = #cast(i32, top)
+    bitmap.width = #cast(usize, math.ceil((x1 - outline.origin.x) * scale) - left)
+    bitmap.height = #cast(usize, math.ceil((outline.origin.y - y0) * scale) - top)
+    width = bitmap.width
+    height = bitmap.height
+    if width > 4096 || height > 4096 || (width != 0 && height > 1048576 / width) { fail .TooLarge(0) }
+    for *point in points {
+      if point.x < x0 || point.x > x1 || point.y < y0 || point.y > y1 { fail .Invalid(0) }
+      point.x = (point.x - outline.origin.x) * scale - left
+      point.y = (outline.origin.y - point.y) * scale - top
     }
-  }
-  budget := OutlineBudget{ points: 8192, nodes: 256 }
-  outline := read_outline(arena, face, index, 0, &budget)
-  if !outline.ok {
-    if outline.kind == .TooLarge { fail .TooLarge(0) }
-    if outline.kind == .Unsupported { fail .Unsupported(0) }
-    fail .Invalid(0)
-  }
-  if outline.advance.x < 0.0 || outline.advance.y != 0.0 { fail .Unsupported(0) }
-  bitmap.advance = #cast(i32, math.floor(outline.advance.x * scale + 0.5))
-  points := outline.points
-  ends := outline.ends
-  count := points.len
-  if count == 0 {
-    // No output allocation survives. Let the failure-cleanup branch rewind
-    // all scratch; rewinding here would invalidate the later scratch mark.
-    return Bitmap{ advance: bitmap.advance }
-  }
-  left = math.floor((x0 - outline.origin.x) * scale)
-  top = math.floor((outline.origin.y - y1) * scale)
-  bitmap.x_offset = #cast(i32, left)
-  bitmap.y_offset = #cast(i32, top)
-  bitmap.width = #cast(usize, math.ceil((x1 - outline.origin.x) * scale) - left)
-  bitmap.height = #cast(usize, math.ceil((outline.origin.y - y0) * scale) - top)
-  width = bitmap.width
-  height = bitmap.height
-  if width > 4096 || height > 4096 || (width != 0 && height > 1048576 / width) { fail .TooLarge(0) }
-  bitmap.pixels = bitmap.pixels[..width * height]
-  for *point in points {
-    if point.x < x0 || point.x > x1 || point.y < y0 || point.y > y1 { fail .Invalid(0) }
-    point.x = (point.x - outline.origin.x) * scale - left
-    point.y = (outline.origin.y - point.y) * scale - top
-  }
-  // Each off-curve point produces at most 128 flattened edges; on-curve
-  // segments need one. Bound this temporary expansion explicitly.
-  if count > 8192 { fail .TooLarge(0) }
-  edges := mem.push_array<Edge>(arena, count * 129 + ends.len)
-  used: usize = 0
-  first: usize = 0
-  for last in ends {
-    a := points[first]
-    b := points[last]
-    origin := a
-    cursor := first
-    if a.on {
-      cursor += 1
-    } else if b.on {
-      origin = b
-    } else {
-      origin = midpoint(a, b)
-    }
-    current := origin
-    for cursor <= last {
-      point := points[cursor]
-      cursor += 1
-      if point.on {
-        edge(edges, &used, current, point)
-        current = point
-        continue
-      }
-      destination := origin
-      if cursor <= last {
-        destination = points[cursor]
-      }
-      if !destination.on {
-        destination = midpoint(point, destination)
-      } else if cursor <= last {
+    // Each off-curve point produces at most 128 flattened edges; on-curve
+    // segments need one. Bound this temporary expansion explicitly.
+    if count > 8192 { fail .TooLarge(0) }
+    edges := #alloc([]Edge, count * 129 + ends.len)
+    used: usize = 0
+    first: usize = 0
+    for last in ends {
+      a := points[first]
+      b := points[last]
+      origin := a
+      cursor := first
+      if a.on {
         cursor += 1
+      } else if b.on {
+        origin = b
+      } else {
+        origin = midpoint(a, b)
       }
-      curvature := math.abs(current.x - 2.0 * point.x + destination.x) + math.abs(current.y - 2.0 * point.y + destination.y)
-      steps := #cast(usize, math.ceil(math.sqrt(curvature) * 2.0))
-      if steps < 1 {
-        steps = 1
-      }
-      if steps > 128 {
-        steps = 128
-      }
-      start_point := current
-      for step in 1..steps + 1 {
-        t := #cast(f64, step) / #cast(f64, steps)
-        u := 1.0 - t
-        next := Point{ x: u * u * start_point.x + 2.0 * u * t * point.x + t * t * destination.x,
-          y: u * u * start_point.y + 2.0 * u * t * point.y + t * t * destination.y, on: true }
-        edge(edges, &used, current, next)
-        current = next
-      }
-    }
-    edge(edges, &used, current, origin)
-    first = last + 1
-  }
-  if used != 0 && width * height > 16777216 / used { fail .TooLarge(0) }
-  for y in 0..height {
-    for x in 0..width {
-      hits: u32 = 0
-      for sy in 0..4 {
-        for sx in 0..4 {
-          px := #cast(f64, x) + (#cast(f64, sx) + 0.5) / 4.0
-          py := #cast(f64, y) + (#cast(f64, sy) + 0.5) / 4.0
-          winding: i32 = 0
-          for e in edges[..used] {
-            if (e.a.y <= py && e.b.y > py) || (e.b.y <= py && e.a.y > py) {
-              crossing := e.a.x + (py - e.a.y) * (e.b.x - e.a.x) / (e.b.y - e.a.y)
-              if crossing > px {
-                if e.b.y > e.a.y { winding += 1 } else { winding -= 1 }
-              }
-            }
-          }
-          if winding != 0 {
-            hits += 1
-          }
+      current := origin
+      for cursor <= last {
+        point := points[cursor]
+        cursor += 1
+        if point.on {
+          edge(edges, &used, current, point)
+          current = point
+          continue
+        }
+        destination := origin
+        if cursor <= last {
+          destination = points[cursor]
+        }
+        if !destination.on {
+          destination = midpoint(point, destination)
+        } else if cursor <= last {
+          cursor += 1
+        }
+        curvature := math.abs(current.x - 2.0 * point.x + destination.x) + math.abs(current.y - 2.0 * point.y + destination.y)
+        steps := #cast(usize, math.ceil(math.sqrt(curvature) * 2.0))
+        if steps < 1 {
+          steps = 1
+        }
+        if steps > 128 {
+          steps = 128
+        }
+        start_point := current
+        for step in 1..steps + 1 {
+          t := #cast(f64, step) / #cast(f64, steps)
+          u := 1.0 - t
+          next := Point{ x: u * u * start_point.x + 2.0 * u * t * point.x + t * t * destination.x,
+            y: u * u * start_point.y + 2.0 * u * t * point.y + t * t * destination.y, on: true }
+          edge(edges, &used, current, next)
+          current = next
         }
       }
-      bitmap.pixels[y * width + x] = #cast(u8, ((hits * 255 + 8) / 16))
+      edge(edges, &used, current, origin)
+      first = last + 1
     }
+    if used != 0 && width * height > 16777216 / used { fail .TooLarge(0) }
+    in out {
+      bitmap.pixels = #alloc([]u8, width * height)
+    }
+    for y in 0..height {
+      for x in 0..width {
+        hits: u32 = 0
+        for sy in 0..4 {
+          for sx in 0..4 {
+            px := #cast(f64, x) + (#cast(f64, sx) + 0.5) / 4.0
+            py := #cast(f64, y) + (#cast(f64, sy) + 0.5) / 4.0
+            winding: i32 = 0
+            for e in edges[..used] {
+              if (e.a.y <= py && e.b.y > py) || (e.b.y <= py && e.a.y > py) {
+                crossing := e.a.x + (py - e.a.y) * (e.b.x - e.a.x) / (e.b.y - e.a.y)
+                if crossing > px {
+                  if e.b.y > e.a.y { winding += 1 } else { winding -= 1 }
+                }
+              }
+            }
+            if winding != 0 {
+              hits += 1
+            }
+          }
+        }
+        bitmap.pixels[y * width + x] = #cast(u8, ((hits * 255 + 8) / 16))
+      }
+    }
+    return bitmap
   }
-  success = true
-  return bitmap
 }
 
 pub struct AtlasGlyph { codepoint: u32, x: usize, y: usize, width: usize, height: usize, x_offset: i32, y_offset: i32, advance: i32 }
@@ -391,8 +373,8 @@ pub struct AtlasGlyph { codepoint: u32, x: usize, y: usize, width: usize, height
 pub struct Atlas { pixels: []u8, width: usize, height: usize, line_height: i32, glyphs: []AtlasGlyph }
 // Shelf packing with one transparent padding pixel. Requested codepoints must
 // be strictly increasing Unicode scalars. Caller chooses dimensions, 1..4096.
-// Entire output belongs to arena. A failure rewinds all allocations from this call.
-pub fn atlas(arena: *mem.Arena, face: *const Face, codepoints: []const u32, pixels_per_em: usize, width, height: usize) Atlas!parse.ParseErr {
+// Entire output belongs to the active region. A failure allocates nothing in the caller's region.
+pub fn atlas(face: *const Face, codepoints: []const u32, pixels_per_em: usize, width, height: usize) Atlas!parse.ParseErr in region out {
   if width == 0 || height == 0 || width > 4096 || height > 4096 || face.units_per_em == 0 || pixels_per_em == 0 || pixels_per_em > 256 || codepoints.len > 65536 {
     fail .Invalid(0)
   }
@@ -405,58 +387,60 @@ pub fn atlas(arena: *mem.Arena, face: *const Face, codepoints: []const u32, pixe
   line := #cast(i32, face.ascent) - #cast(i32, face.descent) + #cast(i32, face.line_gap)
   if line <= 0 { fail .Invalid(0) }
   scale := #cast(f64, pixels_per_em) / #cast(f64, face.units_per_em)
-  mark := mem.arena_mark(arena)
-  success := false
-  defer {
-    if !success {
-      mem.arena_rewind(arena, mark)
+  region work {
+    value := Atlas{ width: width, height: height, line_height: #cast(i32, math.ceil(line * scale)),
+      pixels: #alloc([]u8, width * height),
+      glyphs: #alloc([]AtlasGlyph, codepoints.len + 1) }
+    x: usize = 0
+    y: usize = 0
+    row: usize = 0
+    for i in 0..value.glyphs.len {
+      cp: u32 = 0
+      index: u16 = 0
+      if i < codepoints.len {
+        cp = codepoints[i]
+        index = glyph_index(face, cp)
+      }
+      region glyph_scratch {
+        glyph := try raster(face, index, pixels_per_em)
+        if glyph.width > width || glyph.height > height { fail .TooLarge(0) }
+        place_x: usize = 0
+        place_y: usize = 0
+        if glyph.width > 0 && glyph.height > 0 {
+          if x > width - glyph.width {
+            x = 0
+            y += row
+            row = 0
+          }
+          if y > height - glyph.height { fail .TooLarge(0) }
+          place_x = x
+          place_y = y
+        }
+        for gy in 0..glyph.height {
+          for gx in 0..glyph.width {
+            value.pixels[(place_y + gy) * width + place_x + gx] = glyph.pixels[gy * glyph.width + gx]
+          }
+        }
+        value.glyphs[i] = AtlasGlyph{ codepoint: cp, x: place_x, y: place_y, width: glyph.width, height: glyph.height,
+          x_offset: glyph.x_offset, y_offset: glyph.y_offset + #cast(i32, math.ceil(face.ascent * scale)), advance: glyph.advance }
+        if glyph.width > 0 && glyph.height > 0 {
+          x += glyph.width + 1
+          if glyph.height + 1 > row {
+            row = glyph.height + 1
+          }
+        }
+      }
+    }
+    in out {
+      return Atlas{
+        width: width,
+        height: height,
+        line_height: value.line_height,
+        pixels: #clone(value.pixels),
+        glyphs: #clone(value.glyphs),
+      }
     }
   }
-  value := Atlas{ width: width, height: height, line_height: #cast(i32, math.ceil(line * scale)),
-    pixels: mem.push_array<u8>(arena, width * height),
-    glyphs: mem.push_array<AtlasGlyph>(arena, codepoints.len + 1) }
-  scratch := mem.arena_mark(arena)
-  x: usize = 0
-  y: usize = 0
-  row: usize = 0
-  for i in 0..value.glyphs.len {
-    cp: u32 = 0
-    index: u16 = 0
-    if i < codepoints.len {
-      cp = codepoints[i]
-      index = glyph_index(face, cp)
-    }
-    glyph := try raster(arena, face, index, pixels_per_em)
-    if glyph.width > width || glyph.height > height { fail .TooLarge(0) }
-    place_x: usize = 0
-    place_y: usize = 0
-    if glyph.width > 0 && glyph.height > 0 {
-      if x > width - glyph.width {
-        x = 0
-        y += row
-        row = 0
-      }
-      if y > height - glyph.height { fail .TooLarge(0) }
-      place_x = x
-      place_y = y
-    }
-    for gy in 0..glyph.height {
-      for gx in 0..glyph.width {
-        value.pixels[(place_y + gy) * width + place_x + gx] = glyph.pixels[gy * glyph.width + gx]
-      }
-    }
-    value.glyphs[i] = AtlasGlyph{ codepoint: cp, x: place_x, y: place_y, width: glyph.width, height: glyph.height,
-      x_offset: glyph.x_offset, y_offset: glyph.y_offset + #cast(i32, math.ceil(face.ascent * scale)), advance: glyph.advance }
-    if glyph.width > 0 && glyph.height > 0 {
-      x += glyph.width + 1
-      if glyph.height + 1 > row {
-        row = glyph.height + 1
-      }
-    }
-    mem.arena_rewind(arena, scratch)
-  }
-  success = true
-  return value
 }
 pub const nil_glyph: AtlasGlyph = AtlasGlyph{}
 pub fn atlas_glyph(value: *const Atlas, codepoint: u32) *const AtlasGlyph {

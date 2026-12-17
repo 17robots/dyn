@@ -4,18 +4,18 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.74
+## Release 0.1.0-preview.77
 
-- **First-class `str` type and stdlib migration:** `str` is now a distinct built-in type (`TypeKind.String`) instead of an alias for `[]const u8`.
-- **Language ergonomics:** - Built-in `cstr` type for NUL-terminated C interop strings across `heap/c` and `vendor/*` bindings.
-- **Runtime and stdlib performance:** - `heap/mem`: sharded lock-free-fast-path block cache and `mapping_discard_range` (`MADV_DONTNEED` on Linux / `MADV_FREE` on macOS) when rewinding large arenas, eliminating mmap/munmap churn and RSS bloat on steady-state servers.
+- **Native regions and built-in dynamic containers:** Replaced `heap/mem` (`Arena`/`Allocator`) and `heap/container/{array,map,set}` with first-class lexical `region` / `in region` / struct-owned `region` fields (`nocopy`), stack-backed regions (`region scratch(buf[..])`), `#clear` / `#take`, and native `[..]T` dynamic slices and `map[K]V` maps across the compiler, runtime, standard library, vendor bindings, Book, guides, and examples.
+- **Region runtime and X11 performance optimizations:** - `runtime/support/linux.dyn`: passes `MADV_NOHUGEPAGE` on `< 2 MiB` region slabs and VA commits to prevent Linux Transparent Huge Pages (`always`) from inflating small regions into 2 MiB pages while keeping `>= 2 MiB` slabs huge-page eligible.
+- **Race instrumentation fix:** Deep-cloned auto-pinned base expressions and cached `&lhs` once on region-struct overwrites in `sema_regions.inc` so `--race` / `--strict` lowering never mutates shared AST nodes.
 
 ## Language lexicon
 
-- **Keywords (31):** `align`, `break`, `case`, `catch`, `const`, `continue`, `defer`, `distinct`, `else`, `enum`, `errdefer`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `if`, `in`, `nil`, `nocopy`, `packed`, `pub`, `return`, `struct`, `thread_local`, `true`, `try`, `type`, `union`, `use`
-- **Scalar & special types (20):** `any`, `bool`, `cstr`, `f16`, `f32`, `f64`, `i128`, `i16`, `i32`, `i64`, `i8`, `isize`, `rawptr`, `str`, `u128`, `u16`, `u32`, `u64`, `u8`, `usize`
+- **Keywords (33):** `align`, `break`, `case`, `catch`, `const`, `continue`, `defer`, `distinct`, `else`, `enum`, `errdefer`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `if`, `in`, `map`, `nil`, `nocopy`, `packed`, `pub`, `region`, `return`, `struct`, `thread_local`, `true`, `try`, `type`, `union`, `use`
+- **Scalar & special types (21):** `any`, `bool`, `cstr`, `f16`, `f32`, `f64`, `i128`, `i16`, `i32`, `i64`, `i8`, `isize`, `rawptr`, `region`, `str`, `u128`, `u16`, `u32`, `u64`, `u8`, `usize`
 - **SIMD vector types (22):** `f32x2`, `f32x3`, `f32x4`, `f32x8`, `f64x2`, `f64x3`, `f64x4`, `i16x8`, `i32x2`, `i32x3`, `i32x4`, `i32x8`, `i64x2`, `i8x16`, `u16x8`, `u32x2`, `u32x3`, `u32x4`, `u32x8`, `u64x2`, `u8x16`, `u8x4`
-- **Builtins (28):** `#alignof`, `#asm`, `#assert`, `#bitcast`, `#cast`, `#ceil`, `#floor`, `#fma`, `#init`, `#link`, `#load`, `#max`, `#min`, `#offsetof`, `#panic`, `#reverse`, `#round`, `#sizeof`, `#slice`, `#sqrt`, `#take`, `#target`, `#trunc`, `#typeof`, `#variants`, `#volatile_load`, `#volatile_store`, `#wrapping`
+- **Builtins (37):** `#adopt`, `#alignof`, `#alloc`, `#asm`, `#assert`, `#bitcast`, `#cast`, `#ceil`, `#clear`, `#clone`, `#delete`, `#floor`, `#fma`, `#init`, `#link`, `#load`, `#max`, `#min`, `#offsetof`, `#panic`, `#pop`, `#push`, `#reserve`, `#reverse`, `#round`, `#sizeof`, `#slice`, `#sqrt`, `#take`, `#target`, `#trunc`, `#typeof`, `#upsert`, `#variants`, `#volatile_load`, `#volatile_store`, `#wrapping`
 
 See the [language reference](../guide/language.md) for exact rules.
 
@@ -38,12 +38,12 @@ See the [language reference](../guide/language.md) for exact rules.
 | `dyn query` | export semantic program index as JSON |
 | `dyn lsp` | run stdio language server |
 | `dyn cache` | inspect or clean shared compilation cache |
-| `dyn init` | create a starter Dyn project (or --lib) in a directory |
+| `dyn init` | create a starter Dyn project (--lib or --web) in a directory |
 | `dyn get` | fetch dyn.dcf's dependencies into deps/, pinned in dyn.lock (-u updates, --offline, --check) |
 | `dyn help` | show help (dyn help <command>) |
 | `dyn version` | show version |
 
-**Build and global flags (43):** `--all-targets`, `--backend`, `--board`, `--check`, `--check-memory`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-ir`, `--emit-object`, `--filter`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-check-overflow`, `--no-float`, `--no-link`, `--opt-level`, `--opt-remarks`, `--output`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--shared`, `--strict`, `--target`, `--targets`, `--timings`, `--verbose`
+**Build and global flags (48):** `--all-targets`, `--backend`, `--board`, `--callers`, `--check`, `--check-memory`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-ir`, `--emit-object`, `--file`, `--filter`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-check-overflow`, `--no-float`, `--no-link`, `--opt-level`, `--opt-remarks`, `--output`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--shared`, `--strict`, `--symbol`, `--target`, `--targets`, `--timings`, `--update`, `--verbose`, `--watch`
 
 ## Targets and boards
 
@@ -54,16 +54,16 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **173 modules** (3,827 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **168 modules** (3,723 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |
 | `core/` | OS-free, allocation-free (works on bare metal and Wasm) | 71 |
-| `heap/` | Arena-backed, OS-free | 51 |
+| `heap/` | Arena-backed, OS-free | 46 |
 | `std/` | OS-backed (files, console, threads, fibers, sockets, TLS, DBs) | 51 |
 
 - **`core/`:** `core/arch`, `core/archive`, `core/bufio`, `core/bytes`, `core/container`, `core/crypto`, `core/embedded`, `core/encoding`, `core/enums`, `core/fmt`, `core/grid`, `core/hash`, `core/html`, `core/image`, `core/io`, `core/log`, `core/math`, `core/net`, `core/observe`, `core/panic`, `core/parse`, `core/rand`, `core/reflect`, `core/semver`, `core/simd`, `core/slice`, `core/sort`, `core/sync`, `core/text`, `core/unicode`
-- **`heap/`:** `heap/archive`, `heap/audio`, `heap/c`, `heap/compress`, `heap/container`, `heap/crypto`, `heap/encoding`, `heap/errors`, `heap/flags`, `heap/font`, `heap/image`, `heap/math`, `heap/mem`, `heap/net`, `heap/path`, `heap/strings`, `heap/text`, `heap/ui`, `heap/unicode`
+- **`heap/`:** `heap/archive`, `heap/audio`, `heap/c`, `heap/compress`, `heap/container`, `heap/crypto`, `heap/encoding`, `heap/errors`, `heap/flags`, `heap/font`, `heap/image`, `heap/math`, `heap/net`, `heap/path`, `heap/strings`, `heap/text`, `heap/ui`, `heap/unicode`
 - **`std/`:** `std/browser`, `std/console`, `std/crypto`, `std/db`, `std/dynlib`, `std/event`, `std/fiber`, `std/font`, `std/fs`, `std/net`, `std/os`, `std/process`, `std/profile`, `std/sync`, `std/terminal`, `std/testing`, `std/thread`, `std/time`
 
 ## Verified Book sample outputs
@@ -77,7 +77,7 @@ Every runnable host sample in the Book is compiled in debug and release mode and
 | [03-files.txt#1](chapters/03-files.txt) | *(no output)* |
 | [04-modules.txt#1](chapters/04-modules.txt) | `done 2` |
 | [06-arenas.txt#1](chapters/06-arenas.txt) | `note 1, note 2, note 3` |
-| [06-arenas.txt#2](chapters/06-arenas.txt) | `sub-arena: job #7 / live: client-1 / after remove: Missing` |
+| [06-arenas.txt#2](chapters/06-arenas.txt) | `sub-region: job #7 / live: client-1 / after remove: Missing` |
 | [07-collections.txt#1](chapters/07-collections.txt) | `rent 90000 / books 2400 / food 2050` |
 | [08-parsing.txt#1](chapters/08-parsing.txt) | `40 + 2 = 42` |
 | [09-generics.txt#1](chapters/09-generics.txt) | `undo delete line 3 / then insert line 1` |

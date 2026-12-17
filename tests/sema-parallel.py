@@ -51,9 +51,9 @@ def function(i):
 
 
 HEAD = '''use "std/console"
-use "heap/mem"
 
 struct Pair { left: i64, right: i64 }
+nocopy struct Token { value: i64 }
 
 fn same<T>(x: T) T {
   return x
@@ -76,8 +76,7 @@ fn main() {
 '''
 LIFETIME = 'fn f{i}(x: i64) *i64 {{\n  y: i64 = x\n  p := &y\n  return p\n}}\n'
 TYPE = 'fn f{i}(x: i64) i64 {{\n  y: bool = x\n  return {i}\n}}\n'
-ARENA = ('fn f{i}(x: i64) i64 {{\n  storage: [64 + mem.ArenaBufferOverhead]u8\n'
-         '  original := mem.arena_from_buffer(storage[..])\n  copy := original.*\n  _ = copy\n  return x\n}}\n')
+ARENA = ('fn f{i}(x: i64) i64 {{\n  original := Token{{ value: x }}\n  copy := original\n  _ = copy\n  return x\n}}\n')
 BROKEN = {
     'type': {300: TYPE, 1800: TYPE},
     'lifetime': {40: LIFETIME, 2210: LIFETIME},

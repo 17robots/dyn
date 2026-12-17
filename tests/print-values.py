@@ -10,27 +10,26 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/mem"
-use "heap/strings"
+SOURCE = '''use "heap/strings"
 use "std/console"
 
 struct Point { x: i32, y: i32 }
 
 fn main() {
-  grid: [2][3]u8 = [['#', '.', '#'], ['.', '#', '.']]
-  console.println("{}", grid)
-  console.println("{c}{c} [{:3c}] [{:<3c}] {c}", grid[0][0], 'a', '#', 233, -1)
-  big: u128 = 1 << 100
-  low: i128 = -170141183460469231731687303715884105728
-  console.println("{} {} {}", big, low, #cast(u128, 0))
-  values: [_]i64 = [3, -4, 5]
-  console.println("{} {} {}", values, values[..2], values[..0])
-  points: [_]Point = [Point{ x: 1, y: 2 }, Point{ x: 3, y: 4 }]
-  console.println("{}", points)
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  console.println("{}", strings.format(arena, "{c}{c}", 0x1F600, 0xD800))
-  console.println("{c}", "x")
+  region {
+    grid: [2][3]u8 = [['#', '.', '#'], ['.', '#', '.']]
+    console.println("{}", grid)
+    console.println("{c}{c} [{:3c}] [{:<3c}] {c}", grid[0][0], 'a', '#', 233, -1)
+    big: u128 = 1 << 100
+    low: i128 = -170141183460469231731687303715884105728
+    console.println("{} {} {}", big, low, #cast(u128, 0))
+    values: [_]i64 = [3, -4, 5]
+    console.println("{} {} {}", values, values[..2], values[..0])
+    points: [_]Point = [Point{ x: 1, y: 2 }, Point{ x: 3, y: 4 }]
+    console.println("{}", points)
+    console.println("{}", strings.format("{c}{c}", 0x1F600, 0xD800))
+    console.println("{c}", "x")
+  }
 }
 '''
 EXPECTED = '''[[35, 46, 35], [46, 35, 46]]

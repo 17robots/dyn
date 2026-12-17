@@ -1,12 +1,10 @@
-use mem "heap/mem"
 use image "core/image"
-use "core/slice"
 
 pub type Color = image.Rgba
 pub struct Rect { x: i32, y: i32, width: i32, height: i32 }
 pub enum Kind { None, Rectangle, Text, Glyph }
-// Command nodes and text belong to the frame arena. Read them after end and
-// before resetting that arena. Render in list order, applying each command's clip.
+// Command nodes and text belong to the active frame region. Read them after end
+// and before that region exits. Render in list order, applying each command's clip.
 // radius rounds Rectangle corners, in pixels; renderers antialias the curve.
 pub struct Command { kind: Kind, bounds: Rect, clip: Rect, color: Color, text: []const u8, codepoint: u32, glyph_x: i64, glyph_y: i64, next: *Command, radius: i32 }
 pub const nil_command: Command = Command{}
@@ -43,7 +41,7 @@ pub nocopy struct Context {
   style: Style,
   active: u64, focused: u64, hot: u64,
   input: Input, previous_down: bool,
-  arena: *mem.Arena, viewport: Rect, clip: Rect,
+  viewport: Rect, clip: Rect,
   first: *Command, last: *Command, building: bool,
   active_seen: bool, focus_seen: bool, consumed: bool,
   first_focus: u64, focus_from: u64, focus_pending: bool, focus_moved: bool,
@@ -93,9 +91,8 @@ pub fn inset(bounds: Rect, padding: i32) Rect {
   if width <= 0 || height <= 0 { return Rect{} }
   return Rect{ x: coordinate(#cast(i64, bounds.x) + #cast(i64, padding)), y: coordinate(#cast(i64, bounds.y) + #cast(i64, padding)), width: #cast(i32, width), height: #cast(i32, height) }
 }
-// begin invalidates the old command list. Reset its arena only after rendering.
-// Use an arena whose lifetime does not contain the context itself.
-pub fn begin(context: *Context, arena: *mem.Arena, input: Input, viewport: Rect) {
+// begin invalidates the old command list. Keep the frame region alive until after rendering.
+pub fn begin(context: *Context, input: Input, viewport: Rect) {
   if context.building {
     #panic("UI frame already begun")
   }
@@ -106,7 +103,6 @@ pub fn begin(context: *Context, arena: *mem.Arena, input: Input, viewport: Rect)
   context.input.pressed = input.pressed || (input.down && !context.previous_down)
   context.input.released = input.released || (!input.down && context.previous_down)
   context.previous_down = input.down
-  context.arena = arena
   context.viewport = viewport
   context.clip = viewport
   context.first = nil
@@ -121,7 +117,7 @@ pub fn begin(context: *Context, arena: *mem.Arena, input: Input, viewport: Rect)
   context.focus_moved = false
   context.building = true
 }
-pub fn end(context: *Context) {
+pub fn end(context: *Context) in region {
   frame(context)
   if !context.active_seen || context.input.released || !context.input.down {
     context.active = 0
@@ -141,7 +137,6 @@ pub fn end(context: *Context) {
     context.clip = saved
   }
   context.building = false
-  context.arena = nil
 }
 fn frame(context: *Context) {
   if !context.building {
@@ -169,33 +164,31 @@ pub fn pop_clip(context: *Context, previous: Rect) {
   frame(context)
   context.clip = intersect(context.viewport, previous)
 }
-fn emit(context: *Context, kind: Kind, bounds: Rect, tint: Color, text: []const u8) *Command {
+fn emit(context: *Context, kind: Kind, bounds: Rect, tint: Color, text: []const u8) *Command in region {
   frame(context)
   visible := intersect(bounds, context.clip)
   if visible.width == 0 || visible.height == 0 || tint.a == 0 || (kind == .Text && text.len == 0) {
     return nil
   }
-  command := mem.push<Command>(context.arena)
+  command := #alloc(Command)
   command.kind = kind
   command.bounds = bounds
   command.clip = context.clip
   command.color = tint
   if kind == .Text {
-    copied := mem.push_array<u8>(context.arena, text.len)
-    _ = slice.copy(copied, text)
-    command.text = copied
+    command.text = #clone(text)
   }
   if context.last == nil { context.first = command } else { context.last.next = command }
   context.last = command
   return command
 }
-pub fn rectangle(context: *Context, bounds: Rect, tint: Color) {
+pub fn rectangle(context: *Context, bounds: Rect, tint: Color) in region {
   _ = emit(context, .Rectangle, bounds, tint, "")
 }
 
 // A rectangle with corners rounded by radius pixels, clamped to half the
 // shorter side.
-pub fn rounded_rectangle(context: *Context, bounds: Rect, radius: i32, tint: Color) {
+pub fn rounded_rectangle(context: *Context, bounds: Rect, radius: i32, tint: Color) in region {
   command := emit(context, .Rectangle, bounds, tint, "")
   if command != nil {
     shortest := bounds.width
@@ -212,7 +205,7 @@ pub fn rounded_rectangle(context: *Context, bounds: Rect, radius: i32, tint: Col
     command.radius = value
   }
 }
-pub fn label(context: *Context, bounds: Rect, text: []const u8, tint: Color) {
+pub fn label(context: *Context, bounds: Rect, text: []const u8, tint: Color) in region {
   _ = emit(context, .Text, bounds, tint, text)
 }
 fn interact(context: *Context, id: u64, bounds: Rect, enabled: bool) Response {
@@ -281,20 +274,20 @@ fn background(context: *Context, response: Response, enabled: bool) Color {
   return context.style.background
 }
 // A one-pixel frame just inside bounds, in tint; nothing for an empty rectangle.
-pub fn outline(context: *Context, bounds: Rect, tint: Color) {
+pub fn outline(context: *Context, bounds: Rect, tint: Color) in region {
   if bounds.width <= 0 || bounds.height <= 0 { return }
   rectangle(context, Rect{ x: bounds.x, y: bounds.y, width: bounds.width, height: 1 }, tint)
   rectangle(context, Rect{ x: bounds.x, y: coordinate(#cast(i64, bounds.y) + #cast(i64, bounds.height) - 1), width: bounds.width, height: 1 }, tint)
   rectangle(context, Rect{ x: bounds.x, y: bounds.y, width: 1, height: bounds.height }, tint)
   rectangle(context, Rect{ x: coordinate(#cast(i64, bounds.x) + #cast(i64, bounds.width) - 1), y: bounds.y, width: 1, height: bounds.height }, tint)
 }
-pub fn button(context: *Context, id: u64, bounds: Rect, text: []const u8, enabled: bool) Response {
+pub fn button(context: *Context, id: u64, bounds: Rect, text: []const u8, enabled: bool) Response in region {
   response := interact(context, id, bounds, enabled)
   rectangle(context, bounds, background(context, response, enabled))
   label(context, inset(bounds, context.style.padding), text, context.style.foreground)
   return response
 }
-pub fn checkbox(context: *Context, id: u64, bounds: Rect, text: []const u8, value: *bool, enabled: bool) Response {
+pub fn checkbox(context: *Context, id: u64, bounds: Rect, text: []const u8, value: *bool, enabled: bool) Response in region {
   response := interact(context, id, bounds, enabled)
   if response.activated {
     value.* = !value.*
@@ -316,7 +309,7 @@ pub fn checkbox(context: *Context, id: u64, bounds: Rect, text: []const u8, valu
   }
   return response
 }
-pub fn slider(context: *Context, id: u64, bounds: Rect, value: *i32, low, high: i32, enabled: bool) Response {
+pub fn slider(context: *Context, id: u64, bounds: Rect, value: *i32, low, high: i32, enabled: bool) Response in region {
   if low >= high {
     #panic("invalid UI slider range")
   }
@@ -363,7 +356,7 @@ pub fn slider(context: *Context, id: u64, bounds: Rect, value: *i32, low, high: 
 
 // A positioned glyph origin shares the same font top-left convention as Text.
 // Bounds provide a text-region clip and may differ from the glyph's ink bounds.
-pub fn glyph(context: *Context, bounds: Rect, codepoint: u32, x, y: i64, tint: Color) {
+pub fn glyph(context: *Context, bounds: Rect, codepoint: u32, x, y: i64, tint: Color) in region {
   previous := context.last
   _ = emit(context, .Glyph, bounds, tint, "")
   if context.last != previous {

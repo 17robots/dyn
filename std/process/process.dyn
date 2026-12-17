@@ -1,4 +1,3 @@
-use mem "heap/mem"
 use io "core/io"
 use fs "std/fs"
 
@@ -61,62 +60,53 @@ pub fn write_pipe(handle: isize, source: []const u8) usize!io.IoErr {
   if source.len == 0 { return 0 }
   return try pipe_write_native(handle, source)
 }
-// The variable's value in arena, or fallback when it is unset or unreadable.
-pub fn environment_or(arena: *mem.Arena, name: str, fallback: str) str {
-  value := environment(arena, name) catch { return fallback }
+// The variable's value in the active region, or fallback when it is unset or unreadable.
+pub fn environment_or(name: str, fallback: str) str in region {
+  value := environment(name) catch { return fallback }
   return value
 }
 
-// The value of environment variable name, in arena. Fails with NotFound when
+// The value of environment variable name, in the active region. Fails with NotFound when
 // it is unset, and InvalidInput for an empty name or one holding '=' or NUL.
-pub fn environment(arena: *mem.Arena, name: str) str!io.IoErr {
+pub fn environment(name: str) str!io.IoErr in region out {
   if name.len == 0 { fail .InvalidInput }
   for byte in name {
     if byte == 0 || byte == '=' { fail .InvalidInput }
   }
-  room := mem.arena_room(arena)
-  capacity := #cast(usize, 256)
-  if capacity > room {
-    capacity = room
-  }
   raw_name := #cast([]const u8, name)
+  capacity := #cast(usize, 256)
   for capacity <= #max(usize) / 4 {
-    mark := mem.arena_mark(arena)
-    // Too small a buffer is retried bigger.
-    value := environment_native(raw_name, mem.push_bytes(arena, capacity)) catch err {
-      mem.arena_rewind(arena, mark)
-      case err {
-        .Capacity => {}
-        _ => { fail err }
+    region scratch {
+      // Too small a buffer is retried bigger.
+      value := environment_native(raw_name, #alloc([]u8, capacity)) catch err {
+        case err {
+          .Capacity => {
+            capacity = capacity * 2
+            continue
+          }
+          _ => { fail err }
+        }
       }
-      if capacity == room {
-        #panic("arena exhausted: the output does not fit")
+      if value.len == 0 { return "" }
+      in out {
+        return #cast(str, #clone(value))
       }
-      capacity = capacity * 2
-      if capacity > room {
-        capacity = room
-      }
-      continue
     }
-    mem.arena_rewind(arena, mark + value.len)
-    return #cast(str, value)
   }
   #panic("output size overflows")
 }
 
-// What process.start() returns: an arena that lives for the
-// whole program and the arguments, argv[0] first, stored in it.
-pub struct Program { arena: *mem.Arena, args: []str }
+// What process.start() returns: the arguments, argv[0] first, backed by mem.
+pub nocopy struct Program { args: []str, mem: region }
 
 // Call it on main's first line: `program := process.start()`. It panics only
-// when the arguments cannot be read. The arena is released when the program
-// ends, so main needs no defer for it and --check-memory does not report it.
+// when the arguments cannot be read.
 pub fn start() Program {
-  arena := mem.arena_alloc(0)
-  mem.arena_label(arena, "program")
-  mem.arena_lives_for_program(arena)
-  args := arguments(arena) catch { #panic("process.start could not read the arguments") }
-  return Program{ arena: arena, args: args }
+  p: Program
+  in p.mem {
+    p.args = arguments() catch { #panic("process.start could not read the arguments") }
+  }
+  return #take(&p)
 }
 
 // Returns the current process's operating-system identifier.
@@ -129,26 +119,27 @@ pub fn exit(code: i32) {
   exit_native(code)
 }
 
-// Returns the current process working directory as UTF-8 text in arena.
-pub fn current_directory(arena: *mem.Arena) str!io.IoErr {
-  mark := mem.arena_mark(arena)
-  errdefer mem.arena_rewind(arena, mark)
+// Returns the current process working directory as UTF-8 text in the active region.
+pub fn current_directory() str!io.IoErr in region out {
   capacity: usize = 256
   for {
-    buffer := mem.push_bytes(arena, capacity)
-    value := current_directory_native(buffer) catch err {
-      case err {
-        .Capacity => {
-          mem.arena_rewind(arena, mark)
-          if capacity >= 65536 { fail .Capacity }
-          capacity = capacity * 2
-          continue
+    region scratch {
+      buffer := #alloc([]u8, capacity)
+      value := current_directory_native(buffer) catch err {
+        case err {
+          .Capacity => {
+            if capacity >= 65536 { fail .Capacity }
+            capacity = capacity * 2
+            continue
+          }
+          _ => { fail err }
         }
-        _ => { fail err }
+      }
+      if value.len == 0 { return "" }
+      in out {
+        return #cast(str, #clone(value))
       }
     }
-    mem.arena_rewind(arena, mark + value.len)
-    return #cast(str, value)
   }
 }
 
@@ -157,16 +148,13 @@ pub fn set_current_directory(path: str) !io.IoErr {
   try set_current_directory_native(#cast([]const u8, path))
 }
 
-// Includes argv[0]. Descriptors and argument bytes belong to arena.
+// Includes argv[0]. Descriptors and argument bytes belong to the active region.
 // Unix preserves native bytes; Windows converts UTF-16 to UTF-8.
-// Failure rewinds arena; success lives until its next reset/rewind/destroy.
-pub fn arguments(arena: *mem.Arena) []str!io.IoErr {
-  mark := mem.arena_mark(arena)
-  errdefer mem.arena_rewind(arena, mark)
-  return try arguments_native(arena)
+pub fn arguments() []str!io.IoErr in region {
+  return try arguments_native()
 }
-fn argument_slots(arena: *mem.Arena, count: usize) []str {
+fn argument_slots(count: usize) []str in region {
   empty: []str
   if count == 0 { return empty }
-  return mem.push_array<str>(arena, count)
+  return #alloc([]str, count)
 }

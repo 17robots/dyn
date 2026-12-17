@@ -34,8 +34,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-check-test-files-') as temporary:
 
     project = Path(temporary) / 'threads'
     project.mkdir()
-    (project / 'main.dyn').write_text('''use "heap/mem"
-use "std/thread"
+    (project / 'main.dyn').write_text('''use "std/thread"
 use "std/thread/posix"
 
 fn work(context: *i32) {
@@ -43,11 +42,11 @@ fn work(context: *i32) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  counter: i32 = 0
-  t := posix.spawn(arena, work, &counter, thread.SpawnOptions{}) catch { return }
-  thread.join(t) catch {}
+  region {
+    counter: i32 = 0
+    t := posix.spawn(work, &counter, thread.SpawnOptions{}) catch { return }
+    thread.join(t) catch {}
+  }
 }
 ''')
     result = check(project)

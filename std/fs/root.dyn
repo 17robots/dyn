@@ -1,5 +1,4 @@
 use io "core/io"
-use mem "heap/mem"
 
 // Files inside one directory, opened by names that came from outside the
 // program: a request path, an archive entry, a name a user typed. A name that
@@ -102,12 +101,12 @@ pub fn open_in(root: Root, name: str) File!io.IoErr {
   return file
 }
 
-// Reads name inside root into arena storage, bounded by maximum, like
+// Reads name inside root into the active region, bounded by maximum, like
 // read_all.
-pub fn read_in(arena: *mem.Arena, root: Root, name: str, maximum: usize) []u8!io.IoErr {
+pub fn read_in(root: Root, name: str, maximum: usize) []u8!io.IoErr in region {
   file := try open_in(root, name)
   defer close(&file)
-  return try read_contents(arena, &file, maximum)
+  return try read_contents(&file, maximum)
 }
 
 // Metadata for name inside root.

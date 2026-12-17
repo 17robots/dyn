@@ -1,6 +1,5 @@
 #target(kernel: wasi)
 use io "core/io"
-use mem "heap/mem"
 // The runtime's read and write: the WASI errno, 0 on success, with the count
 // in received or written. Prefer read and write, which take slices.
 pub extern fn read_raw "dyn_wasi_read"(fd: u32, data: rawptr, length: usize, received: *usize) u32
@@ -44,8 +43,8 @@ pub fn random(bytes: []u8) u32 {
   if bytes.len == 0 { return 0 }
   return native_random(&bytes[0], bytes.len)
 }
-// Both strings and slice descriptors belong to the supplied arena. Failure rewinds.
-pub fn arguments(arena: *mem.Arena) [][]const u8!io.IoErr {
+// Both strings and slice descriptors belong to the active region. Failure allocates nothing in out.
+pub fn arguments() [][]const u8!io.IoErr in region out {
   empty: [][]const u8
   count: usize = 0
   size: usize = 0
@@ -56,35 +55,40 @@ pub fn arguments(arena: *mem.Arena) [][]const u8!io.IoErr {
   if count > maximum / #sizeof([]const u8) || count > maximum / #sizeof(*u8) || size == 0 {
     fail wasi_failed(48)
   }
-  mark := mem.arena_mark(arena)
-  raw := mem.push_array<*u8>(arena, count)
-  storage := mem.push_bytes(arena, size)
-  bytes := &storage[0]
-  values := mem.push_array<[]const u8>(arena, count)
-  error = native_args(#cast(*u8, &raw[0]), bytes)
-  if error != 0 {
-    mem.arena_rewind(arena, mark)
-    fail wasi_failed(error)
+  region scratch {
+    raw := #alloc([]*u8, count)
+    storage := #alloc([]u8, size)
+    bytes := &storage[0]
+    error = native_args(#cast(*u8, &raw[0]), bytes)
+    if error != 0 { fail wasi_failed(error) }
+    offsets := #alloc([]usize, count)
+    lengths := #alloc([]usize, count)
+    i: usize = 0
+    for i < count {
+      offset := #cast(usize, raw[i]) - #cast(usize, bytes)
+      if offset >= size { fail wasi_failed(28) }
+      tail := #slice(raw[i], size - offset)
+      length: usize = 0
+      for length < tail.len && tail[length] != 0 {
+        length += 1
+      }
+      if length == tail.len { fail wasi_failed(28) }
+      offsets[i] = offset
+      lengths[i] = length
+      i += 1
+    }
+    in out {
+      out_storage := #alloc([]u8, size)
+      for j in 0..size {
+        out_storage[j] = storage[j]
+      }
+      values := #alloc([][]const u8, count)
+      for k in 0..count {
+        start := offsets[k]
+        values[k] = out_storage[start..start + lengths[k]]
+      }
+      return values
+    }
   }
-  i: usize = 0
-  for i < count {
-    offset := #cast(usize, raw[i]) - #cast(usize, bytes)
-    if offset >= size {
-      mem.arena_rewind(arena, mark)
-      fail wasi_failed(28)
-    }
-    tail := #slice(raw[i], size - offset)
-    length: usize = 0
-    for length < tail.len && tail[length] != 0 {
-      length += 1
-    }
-    if length == tail.len {
-      mem.arena_rewind(arena, mark)
-      fail wasi_failed(28)
-    }
-    values[i] = tail[..length]
-    i += 1
-  }
-  return values
 }
 

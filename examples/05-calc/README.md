@@ -21,10 +21,10 @@ Errors point at the problem:
   `Name([]const u8)`. `case` binds the payload,
   `Token.Number(value) => {...}`, and must handle every variant, so adding one
   to `Expr` makes every unfinished `case` fail to compile.
-- **Trees in an arena.** `Expr.Binary` carries an `Operation` whose `left`
-  and `right` are `*Expr` nodes pushed onto the frame arena. The whole tree
-  disappears when `main` resets the frame after the line; nothing walks the
-  tree to free it.
+- **Trees in a region.** `Expr.Binary` carries an `Operation` whose `left`
+  and `right` are `*Expr` nodes allocated with `#alloc` in the active region.
+  The whole tree disappears when `region frame` ends after each line; nothing
+  walks the tree to free it.
 - **Recursive descent.** `sum` calls `product` calls `unary` calls `power`
   calls `atom`, which calls `sum` again inside parentheses. Each grammar rule
   in `syntax.dyn` is one function.
@@ -36,10 +36,10 @@ Errors point at the problem:
 - **A result type of your own.** Evaluation can fail in ways a parser
   cannot (unknown names, division by zero), so `eval.dyn` defines
   `Value { number, problem, offset }`. The zero `Problem` means success.
-- **Maps.** `map.Map<[]const u8, f64>` holds the variables. `map.get` returns
-  a copy of the value, or fails with `NotFound` when the key is absent. The
-  map owns its memory and copies each new name in, so a name can come
-  straight from the reader's buffer.
+- **Maps.** `map[str]f64` holds the variables. `names[name]` returns the
+  value or fails when the key is absent. The map allocates in its region and
+  copies each new string key in, so a name can come straight from the reader's
+  buffer.
 - **Generic functions from std.** `math.sqrt`, `math.pow` and `math.min`
   work on any numeric type; the type is inferred from the arguments.
 
@@ -47,5 +47,5 @@ Errors point at the problem:
 
 1. Add comparison operators that give 1 or 0: `<`, `>`, `==`.
 2. Add a two-argument function, `max(a, b)`. What has to change in `Expr`?
-3. Print `x = ...` for every variable when the input says `vars`. A
-   `map.walk` visits every entry.
+3. Print `x = ...` for every variable when the input says `vars`.
+   `for k, v in names` visits every entry.

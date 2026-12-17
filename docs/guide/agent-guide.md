@@ -71,49 +71,41 @@ partial index on stdout. JSON source comments retain their `//` prefixes.
 
 For every returned pointer/slice or retained callback context, answer:
 
-1. Which storage contains it: input, caller output, arena, stack, or provider?
-2. What event expires it: return, mutation, next read, rewind, reset, release?
+1. Which storage contains it: input, caller output, active `region`, struct-owned `mem: region`, stack, or provider?
+2. What event expires it: return, container mutation, next read, `#clear`, or `}` of its `region`?
 3. Do all consumers finish before that event, including asynchronous work?
 4. What happens on caller-buffer capacity or provider failure?
 
-Prefer bounded caller output slices when practical. Use separate output/scratch
-arenas for retained results and temporary work, with disjoint backing. Copy the
-retained result before scratch ends. Copying a slice descriptor does not copy data.
-Arena pushes return memory or panic; size arenas for their work. Create a
-`*mem.Arena` explicitly: `mem.arena_alloc(0)` selects the target's default block
-size, while `mem.arena_from_source(mem.pages(limit))` caps total backing, headers
-included.
-Owned arenas add blocks without moving earlier allocations. Reset releases later
-blocks and clears the first; rewind releases blocks added after its mark.
+Prefer bounded caller output slices when practical. For dynamic storage, enter a lexical
+`region { ... }` block (or `region scratch(buf[..]) { ... }` for fixed zero-syscall storage). A
+function that allocates into the caller's region declares `in region` (or `in region out`, opening
+an inner `region scratch(from: &out)` and using `in out { return #clone(tmp) }` for retained
+output). Plain functions without `in region` or a `region` block cannot heap-allocate.
 
-A caller-buffer arena never grows. Its header consumes `mem.ArenaHeader` bytes
-plus up to 15 alignment bytes; reserve payload size plus `mem.ArenaBufferOverhead`
-to guarantee payload capacity. A buffer too small for the aligned header panics.
-Subarena capacity includes its header too. See [memory](memory.md) for exact limits.
+Use `limit:` to cap backing bytes on a region, and `label:` to name it in `--region-stats`.
+Allocations (`#alloc`, `#clone`, `[..]T`, `map[K]V`) succeed or panic on exhaustion; check input
+sizes up front. Long-lived structs that own variable-sized memory carry a `mem: region` field,
+which is `nocopy`, moves with `#take`, and auto-releases on scope exit, overwrite, `#delete`, and
+`#clear`.
 
-A nil arena pointer is inactive, not a lazy allocator. A struct may keep a nil
-owner until explicitly initialized. Pass arena pointers directly; do not construct
-or copy a live header with `arena.*`. Pointer handles do not enforce uncopiability.
-Release an owned arena once, then discard or nil its pointer: both it and its
-allocations are invalid. Releasing nil is safe; releasing a stale owned pointer
-again is not. Do not independently mutate copied owning resource descriptors.
-
-An arena parameter does not imply deep copying: `strings.split` allocates its table
-in the arena but borrows input bytes for every element. JSON `parse` allocates nodes
-and decoded strings but number text borrows input. Inspect the exact source contract.
-Register native resource cleanup after arena cleanup so LIFO `defer` releases the
-native resource first. An arena reset does not close files or join threads.
+An `in region` signature does not imply deep copying: `strings.split` allocates its slice table in
+the active region but borrows input bytes for every element. `json.parse` allocates nodes and
+decoded strings but number text borrows input. Inspect the exact source contract. Register native
+resource cleanup (`defer fs.close(&file)`) inside the `region` block so LIFO `defer` closes the
+native handle before its backing region ends. Exiting or clearing a region does not close files or
+join threads.
 
 ## Choose the guarantee you need
 
 | Mechanism | Enforced or observed | Not established |
 | --- | --- | --- |
-| Compiler and vet local-address checks | Returning a local's address, storing it in a global (error), through a parameter or into arena memory (vet) | Every stale pointer |
-| Bounds/nil/alignment checks | Those checked access conditions | Allocation still alive |
+| Compile-time escape & invalidation checks | Returning local addresses, escaping inner `region` / `in x.mem` values, storing locals in globals, mutating `[..]T`/`map[K]V` while local borrows are live, `nocopy` moves | Raw-pointer aliasing across separate functions |
+| Runtime `active_count` pin check | Deterministic panic if a borrowed `mem: region` is cleared or destroyed while pinned | Synchronization across threads |
+| Bounds/nil/alignment checks | Those checked access conditions | Raw foreign pointer validity |
 | Slot-map handle lookup | Index and live generation in the supplied slot array | Backing identity, forgery resistance or validity of retained raw views |
-| Explicit value copy | Independent storage for copied scalar or fixed-array fields | Deep copying of pointer/slice fields |
-| `--check-memory` | Faults on use of rewound, reset or released arena pages and of a returned call's address-taken locals | Stale bytes that share a page with live data (poisoned only) |
-| `mem.arena_used` | Bytes pushed at the moment you ask | Peaks, synchronization or whole-program tracing |
+| `#clone(val)` | Deep copy of `str`, `[]T`, `[..]T`, `map[K]V`, or plain non-`nocopy` struct into active region | Copying `nocopy` OS/provider handles or raw pointers (compile error) |
+| `--check-memory` | Disables container free-list reuse; faults on use of freed region pages and returned address-taken locals | Stale bytes in foreign/C allocations |
+| `--region-stats` | Per-region `entries`, `peak_bytes`, `total_bytes`, `os_maps`, and `resizes` at exit | Synchronization or foreign heap usage |
 | `std/profile` | Bounded timing events and overflow count | Unlimited retention or owned event-name strings |
 
 Use handles when objects die independently. Keep generation backing alive, initialize
@@ -128,8 +120,8 @@ an abstraction merely to label a state; choose behavior callers can use consiste
 
 ## Validate behavior, not just compilation
 
-The tested programs in [memory patterns](memory-patterns.md) show arena grouping,
-scratch reuse and typed pushes. For new application code, test the actual result, exhausted capacity, cleanup on
+The tested programs in [memory patterns](memory-patterns.md) show region grouping,
+scratch reuse, struct-owned regions, and typed allocation. For new application code, test the actual result, exhausted capacity, cleanup on
 failure, and retained output after scratch reuse. Report separately what compiled,
 what ran, and what remains unverified. An AI success-rate claim needs an available
 task corpus, compiler version, and reproducible results; example compilation alone
@@ -140,5 +132,4 @@ repair rounds for any agent command.
 Semantic project queries, bounded events and sandbox execution are documented in
 [tools](tools.md). They complement declaration exports.
 
-The compiler's memory checks are deliberately narrow; follow the
-[four memory rules](memory.md#four-rules) and run tests with `--strict`.
+Follow the [four memory rules](memory.md#four-rules), run `dyn vet`, and run tests with `--strict`.

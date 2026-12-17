@@ -20,17 +20,15 @@ with tempfile.TemporaryDirectory(prefix='dyn-container-pqueue-set-') as temporar
         if not emulator or shutil.which(emulator[0]):
             subprocess.run([*emulator, str(program)], check=True, timeout=60)
     for label, body, message in (
-            ('queue-pointers', '  q := pqueue.make<Job>(first)\n  pqueue.release(&q)\n',
-             'pqueue.make: the value type holds pointers the queue would not own; use pqueue.make_borrowing'),
-            ('queue-copy', '  q := pqueue.make<u64>(smaller)\n  r := q\n  pqueue.release(&r)\n', 'nocopy'),
-            ('set-padded', '  s := set.make<Gap>()\n  set.release(&s)\n', 'give a padded struct an explicit pad field'),
-            ('set-copy', '  s := set.make<u64>()\n  t := s\n  set.release(&t)\n', 'nocopy')):
+            ('queue-copy', '  q := pqueue.make<u64>(smaller)\n  r := q\n  _ = r\n', 'nocopy'),
+            ('set-padded', '  region {\n    s: map[Gap]Empty\n    s[Gap{}] = Empty{}\n  }\n', 'not default-hashable'),
+            ('set-copy', '  region {\n    s: map[u64]Empty\n    t := s\n    _ = t\n  }\n', 'nocopy')):
         case = Path(temporary) / label
         case.mkdir()
         (case / 'main.dyn').write_text(
-            'use "heap/container/pqueue"\nuse "heap/container/set"\n'
-            'struct Job { name: []const u8 }\nstruct Gap { a: u8, b: u32 }\n'
-            'fn first(a: Job, b: Job) bool {\n  return a.name.len < b.name.len\n}\n'
+            'use "heap/container/pqueue"\n'
+            'struct Empty {}\n'
+            'struct Gap { a: u8, b: u32 }\n'
             'fn smaller(a: u64, b: u64) bool {\n  return a < b\n}\n'
             'fn main() {\n' + body + '}\n')
         result = subprocess.run([DYN, 'check', str(case)], capture_output=True, text=True, timeout=120)

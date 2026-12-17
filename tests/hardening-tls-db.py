@@ -86,33 +86,34 @@ use process "std/process"
 
 fn main() {
   prog := process.start()
-  arena := prog.arena
-  _ = tls13.load_system_roots(arena) catch []
-  pem := fs.read_all(arena, prog.args[1], 1024 * 1024) catch { #panic("read root") }
-  anchors := tls13.load_pem_roots(arena, pem) catch { #panic("parse pem") }
-  port := parse.value<u16>(prog.args[2]) catch { #panic("port") }
-  host := prog.args[3]
-  expect_fail := prog.args.len > 4 && prog.args[4] == "fail"
+  region {
+    _ = tls13.load_system_roots() catch []
+    pem := fs.read_all(prog.args[1], 1024 * 1024) catch { #panic("read root") }
+    anchors := tls13.load_pem_roots(pem) catch { #panic("parse pem") }
+    port := parse.value<u16>(prog.args[2]) catch { #panic("port") }
+    host := #clone(prog.args[3])
+    expect_fail := prog.args.len > 4 && prog.args[4] == "fail"
 
-  addr := socket.ipv4(127, 0, 0, 1, port)
-  conn := net.connect_tcp_ipv4(&addr) catch { #panic("tcp connect") }
-  defer net.connection_close(&conn)
-  cfg := tls13.ClientConfig{ hostname: host, anchors: anchors }
-  sess := tls13.client_handshake(arena, net.connection_reader(&conn), net.connection_writer(&conn), cfg) catch {
-    if expect_fail {
-      console.println("EXPECTED_FAIL_OK")
-      return
+    addr := socket.ipv4(127, 0, 0, 1, port)
+    conn := net.connect_tcp_ipv4(&addr) catch { #panic("tcp connect") }
+    defer net.connection_close(&conn)
+    cfg := tls13.ClientConfig{ hostname: host, anchors: anchors }
+    sess := tls13.client_handshake(net.connection_reader(&conn), net.connection_writer(&conn), cfg) catch {
+      if expect_fail {
+        console.println("EXPECTED_FAIL_OK")
+        return
+      }
+      #panic("tls13 handshake failed")
     }
-    #panic("tls13 handshake failed")
+    if expect_fail { #panic("should have failed verification") }
+    req: []const u8 = "GET / HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n"
+    _ = tls13.write(sess, req) catch { #panic("tls write") }
+    buf: [4096]u8
+    n := tls13.read(sess, buf[..]) catch { #panic("tls read") }
+    if n == 0 || !bytes.contains(buf[..n], "200 ok") { #panic("bad openssl response") }
+    _ = tls13.close_notify(sess) catch {}
+    console.println("OPENSSL_TLS13_OK")
   }
-  if expect_fail { #panic("should have failed verification") }
-  req: []const u8 = "GET / HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n"
-  _ = tls13.write(sess, req) catch { #panic("tls write") }
-  buf: [4096]u8
-  n := tls13.read(sess, buf[..]) catch { #panic("tls read") }
-  if n == 0 || !bytes.contains(buf[..n], "200 ok") { #panic("bad openssl response") }
-  _ = tls13.close_notify(sess) catch {}
-  console.println("OPENSSL_TLS13_OK")
 }
 '''
         )
@@ -308,50 +309,51 @@ use process "std/process"
 
 fn main() {{
   prog := process.start()
-  arena := prog.arena
-  pem := fs.read_all(arena, prog.args[1], 1024 * 1024) catch {{ #panic("read pem") }}
-  anchors := tls13.load_pem_roots(arena, pem) catch {{ #panic("parse pem") }}
+  region {{
+    pem := fs.read_all(prog.args[1], 1024 * 1024) catch {{ #panic("read pem") }}
+    anchors := tls13.load_pem_roots(pem) catch {{ #panic("parse pem") }}
 
-  // 1. Postgres Pool + SSLRequest->TLS13 + SCRAM-SHA-256 + binary query + pool reuse
-  pool := pg.pool_open(pg.PoolConfig{{
-    addr: socket.ipv4(127, 0, 0, 1, {pg_port}),
-    user: "dynuser",
-    database: "dyndb",
-    password: "supersecret",
-    use_tls: true,
-    tls: tls13.ClientConfig{{ hostname: "localhost", anchors: anchors }},
-  }})
-  defer pg.pool_close(&pool)
+    // 1. Postgres Pool + SSLRequest->TLS13 + SCRAM-SHA-256 + binary query + pool reuse
+    pool := pg.pool_open(pg.PoolConfig{{
+      addr: socket.ipv4(127, 0, 0, 1, {pg_port}),
+      user: "dynuser",
+      database: "dyndb",
+      password: "supersecret",
+      use_tls: true,
+      tls: tls13.ClientConfig{{ hostname: "localhost", anchors: anchors }},
+    }})
+    defer pg.pool_close(&pool)
 
-  params: [1][]const u8 = ["1"]
-  for _ in 0..2 {{
-    slot := pg.pool_acquire(&pool, arena) catch {{ #panic("pg pool_acquire") }}
-    res := pg.query_binary(&slot.pg, arena, "SELECT 42, 9876543210123", params[..]) catch {{ #panic("pg query_binary") }}
-    if res.rows.len != 1 || res.rows[0].fields.len != 2 {{ #panic("pg row count") }}
-    v1 := pg.decode_i32_be(#cast([]const u8, res.rows[0].fields[0].value)) catch {{ #panic("decode i32") }}
-    v2 := pg.decode_i64_be(#cast([]const u8, res.rows[0].fields[1].value)) catch {{ #panic("decode i64") }}
-    if v1 != 42 || v2 != 9876543210123 {{ #panic("pg binary values") }}
-    pg.pool_release(slot)
+    params: [1][]const u8 = ["1"]
+    for _ in 0..2 {{
+      slot := pg.pool_acquire(&pool) catch {{ #panic("pg pool_acquire") }}
+      res := pg.query_binary(&slot.pg, "SELECT 42, 9876543210123", params[..]) catch {{ #panic("pg query_binary") }}
+      if res.rows.len != 1 || res.rows[0].fields.len != 2 {{ #panic("pg row count") }}
+      v1 := pg.decode_i32_be(#cast([]const u8, res.rows[0].fields[0].value)) catch {{ #panic("decode i32") }}
+      v2 := pg.decode_i64_be(#cast([]const u8, res.rows[0].fields[1].value)) catch {{ #panic("decode i64") }}
+      if v1 != 42 || v2 != 9876543210123 {{ #panic("pg binary values") }}
+      pg.pool_release(slot)
+    }}
+
+    // 2. Redis over TLS 1.3 + command pipelining
+    raddr := socket.ipv4(127, 0, 0, 1, {rd_port})
+    rc := redis.connect_tls(&raddr, tls13.ClientConfig{{ hostname: "localhost", anchors: anchors }}) catch {{ #panic("redis connect_tls") }}
+    defer redis.close_tls(rc)
+
+    pipe := redis.pipeline_make()
+    c1: [1]str = ["PING"]
+    c2: [3]str = ["SET", "k", "hello"]
+    c3: [2]str = ["GET", "k"]
+    redis.pipeline_push(&pipe, c1[..])
+    redis.pipeline_push(&pipe, c2[..])
+    redis.pipeline_push(&pipe, c3[..])
+    replies := redis.pipeline_exec(&rc.redis, &pipe) catch {{ #panic("redis pipeline") }}
+    if replies.len != 3 {{ #panic("redis reply count") }}
+    if replies[0].text != "PONG" || replies[1].text != "OK" || replies[2].text != "hello" {{
+      #panic("redis pipeline replies")
+    }}
+    console.println("DB_HARDENING_OK")
   }}
-
-  // 2. Redis over TLS 1.3 + command pipelining
-  raddr := socket.ipv4(127, 0, 0, 1, {rd_port})
-  rc := redis.connect_tls(arena, &raddr, tls13.ClientConfig{{ hostname: "localhost", anchors: anchors }}) catch {{ #panic("redis connect_tls") }}
-  defer redis.close_tls(rc)
-
-  pipe := redis.pipeline_make_in(arena)
-  c1: [1]str = ["PING"]
-  c2: [3]str = ["SET", "k", "hello"]
-  c3: [2]str = ["GET", "k"]
-  redis.pipeline_push(&pipe, arena, c1[..])
-  redis.pipeline_push(&pipe, arena, c2[..])
-  redis.pipeline_push(&pipe, arena, c3[..])
-  replies := redis.pipeline_exec(&rc.redis, &pipe, arena) catch {{ #panic("redis pipeline") }}
-  if replies.len != 3 {{ #panic("redis reply count") }}
-  if replies[0].text != "PONG" || replies[1].text != "OK" || replies[2].text != "hello" {{
-    #panic("redis pipeline replies")
-  }}
-  console.println("DB_HARDENING_OK")
 }}
 '''
         )
@@ -564,87 +566,88 @@ use process "std/process"
 
 fn main() {{
   prog := process.start()
-  arena := prog.arena
-  pem := fs.read_all(arena, prog.args[1], 1024 * 1024) catch {{ #panic("read ca384") }}
-  anchors := tls13.load_pem_roots(arena, pem) catch {{ #panic("load ca384") }}
+  region {{
+    pem := fs.read_all(prog.args[1], 1024 * 1024) catch {{ #panic("read ca384") }}
+    anchors := tls13.load_pem_roots(pem) catch {{ #panic("load ca384") }}
 
-  // 1. P-384 TLS 1.3 handshake + NewSessionTicket + bidirectional KeyUpdate
-  taddr := socket.ipv4(127, 0, 0, 1, {tls_port})
-  tconn := net.connect_tcp_ipv4(&taddr) catch {{ #panic("tcp tls") }}
-  defer net.connection_close(&tconn)
-  sess := tls13.client_handshake(arena, net.connection_reader(&tconn), net.connection_writer(&tconn),
-    tls13.ClientConfig{{ hostname: "p384.dyn.test", anchors: anchors }}) catch {{ #panic("p384 hs") }}
-  _ = tls13.write(sess, "BEFORE_KU") catch {{ #panic("w1") }}
-  buf: [64]u8
-  n1 := tls13.read(sess, buf[..]) catch {{ #panic("r1") }}
-  if !bytes.equal(buf[..n1], "ACK_1") {{ #panic("ack1") }}
-  tkt := tls13.last_ticket(sess)
-  if !tkt.valid || tkt.ticket_len == 0 {{ #panic("ticket") }}
-  tls13.update_keys(sess, true) catch {{ #panic("ku") }}
-  _ = tls13.write(sess, "AFTER_KU") catch {{ #panic("w2") }}
-  n2 := tls13.read(sess, buf[..]) catch {{ #panic("r2") }}
-  if !bytes.equal(buf[..n2], "ACK_2") {{ #panic("ack2") }}
-  if sess.key_updates < 2 {{ #panic("ku count") }}
+    // 1. P-384 TLS 1.3 handshake + NewSessionTicket + bidirectional KeyUpdate
+    taddr := socket.ipv4(127, 0, 0, 1, {tls_port})
+    tconn := net.connect_tcp_ipv4(&taddr) catch {{ #panic("tcp tls") }}
+    defer net.connection_close(&tconn)
+    sess := tls13.client_handshake(net.connection_reader(&tconn), net.connection_writer(&tconn),
+      tls13.ClientConfig{{ hostname: "p384.dyn.test", anchors: anchors }}) catch {{ #panic("p384 hs") }}
+    _ = tls13.write(sess, "BEFORE_KU") catch {{ #panic("w1") }}
+    buf: [64]u8
+    n1 := tls13.read(sess, buf[..]) catch {{ #panic("r1") }}
+    if !bytes.equal(buf[..n1], "ACK_1") {{ #panic("ack1") }}
+    tkt := tls13.last_ticket(sess)
+    if !tkt.valid || tkt.ticket_len == 0 {{ #panic("ticket") }}
+    tls13.update_keys(sess, true) catch {{ #panic("ku") }}
+    _ = tls13.write(sess, "AFTER_KU") catch {{ #panic("w2") }}
+    n2 := tls13.read(sess, buf[..]) catch {{ #panic("r2") }}
+    if !bytes.equal(buf[..n2], "ACK_2") {{ #panic("ack2") }}
+    if sess.key_updates < 2 {{ #panic("ku count") }}
 
-  // 2. Postgres prepared statements + transactions/savepoints + COPY IN/OUT
-  paddr := socket.ipv4(127, 0, 0, 1, {pg_port})
-  pconn := net.connect_tcp_ipv4(&paddr) catch {{ #panic("tcp pg") }}
-  defer net.connection_close(&pconn)
-  c := pg.client(net.connection_reader(&pconn), net.connection_writer(&pconn))
-  pg.startup(&c, arena, "u", "d", "") catch {{ #panic("pg startup") }}
-  stmt := pg.prepare(&c, arena, "s1", "SELECT $1") catch {{ #panic("pg prep") }}
-  pp: [1]str = ["arg"]
-  pr := pg.exec_prepared(&c, arena, &stmt, pp[..], false) catch {{ #panic("pg exec_prep") }}
-  if pr.rows.len != 1 || pr.rows[0].fields[0].value != "prepared_ok" {{ #panic("pg prep val") }}
-  pg.close_prepared(&c, arena, &stmt) catch {{ #panic("pg close_prep") }}
+    // 2. Postgres prepared statements + transactions/savepoints + COPY IN/OUT
+    paddr := socket.ipv4(127, 0, 0, 1, {pg_port})
+    pconn := net.connect_tcp_ipv4(&paddr) catch {{ #panic("tcp pg") }}
+    defer net.connection_close(&pconn)
+    c := pg.client(net.connection_reader(&pconn), net.connection_writer(&pconn))
+    pg.startup(&c, "u", "d", "") catch {{ #panic("pg startup") }}
+    stmt := pg.prepare(&c, "s1", "SELECT $1") catch {{ #panic("pg prep") }}
+    pp: [1]str = ["arg"]
+    pr := pg.exec_prepared(&c, &stmt, pp[..], false) catch {{ #panic("pg exec_prep") }}
+    if pr.rows.len != 1 || pr.rows[0].fields[0].value != "prepared_ok" {{ #panic("pg prep val") }}
+    pg.close_prepared(&c, &stmt) catch {{ #panic("pg close_prep") }}
 
-  _ = pg.begin(&c, arena) catch {{ #panic("pg begin") }}
-  _ = pg.savepoint(&c, arena, "sp1") catch {{ #panic("pg sp") }}
-  _ = pg.rollback_to(&c, arena, "sp1") catch {{ #panic("pg rbt") }}
-  _ = pg.release_savepoint(&c, arena, "sp1") catch {{ #panic("pg rel") }}
-  _ = pg.commit(&c, arena) catch {{ #panic("pg commit") }}
+    _ = pg.begin(&c) catch {{ #panic("pg begin") }}
+    _ = pg.savepoint(&c, "sp1") catch {{ #panic("pg sp") }}
+    _ = pg.rollback_to(&c, "sp1") catch {{ #panic("pg rbt") }}
+    _ = pg.release_savepoint(&c, "sp1") catch {{ #panic("pg rel") }}
+    _ = pg.commit(&c) catch {{ #panic("pg commit") }}
 
-  pg.copy_in_start(&c, arena, "COPY items FROM STDIN") catch {{ #panic("pg copyin start") }}
-  pg.copy_in_data(&c, "1\\talpha\\n") catch {{ #panic("pg copyin d1") }}
-  pg.copy_in_data(&c, "2\\tbeta\\n") catch {{ #panic("pg copyin d2") }}
-  cres := pg.copy_in_end(&c, arena) catch {{ #panic("pg copyin end") }}
-  if cres.command_tag != "COPY 2" {{ #panic("pg copyin tag") }}
+    pg.copy_in_start(&c, "COPY items FROM STDIN") catch {{ #panic("pg copyin start") }}
+    pg.copy_in_data(&c, "1\\talpha\\n") catch {{ #panic("pg copyin d1") }}
+    pg.copy_in_data(&c, "2\\tbeta\\n") catch {{ #panic("pg copyin d2") }}
+    cres := pg.copy_in_end(&c) catch {{ #panic("pg copyin end") }}
+    if cres.command_tag != "COPY 2" {{ #panic("pg copyin tag") }}
 
-  chunks := pg.copy_out(&c, arena, "COPY items TO STDOUT") catch {{ #panic("pg copyout") }}
-  if chunks.len != 2 || !bytes.equal(chunks[0], "1\\talpha\\n") || !bytes.equal(chunks[1], "2\\tbeta\\n") {{
-    #panic("pg copyout chunks")
+    chunks := pg.copy_out(&c, "COPY items TO STDOUT") catch {{ #panic("pg copyout") }}
+    if chunks.len != 2 || !bytes.equal(chunks[0], "1\\talpha\\n") || !bytes.equal(chunks[1], "2\\tbeta\\n") {{
+      #panic("pg copyout chunks")
+    }}
+    pg.terminate(&c) catch {{}}
+
+    // 3. Redis Pub/Sub & Streams
+    raddr := socket.ipv4(127, 0, 0, 1, {rd_port})
+    rconn := net.connect_tcp_ipv4(&raddr) catch {{ #panic("tcp rd") }}
+    defer net.connection_close(&rconn)
+    rc := redis.client(net.connection_reader(&rconn), net.connection_writer(&rconn))
+    sub := redis.subscribe(&rc, "news") catch {{ #panic("sub") }}
+    if sub.kind != "subscribe" || sub.count != 1 {{ #panic("sub ack") }}
+    msg := redis.next_message(&rc) catch {{ #panic("next_msg") }}
+    if msg.kind != "message" || msg.channel != "news" || msg.payload != "hello" {{
+      #panic("pubsub msg")
+    }}
+    unsub := redis.unsubscribe(&rc, "news") catch {{ #panic("unsub") }}
+    if unsub.kind != "unsubscribe" || unsub.count != 0 {{ #panic("unsub ack") }}
+    pubn := redis.publish(&rc, "news", "hi") catch {{ #panic("pub") }}
+    if pubn != 1 {{ #panic("pubn") }}
+
+    fields: [2]str = ["k", "v"]
+    sid := redis.xadd(&rc, "events", "*", fields[..]) catch {{ #panic("xadd") }}
+    if sid != "1700000000000-0" {{ #panic("sid") }}
+    slen := redis.xlen(&rc, "events") catch {{ #panic("xlen") }}
+    if slen != 1 {{ #panic("slen") }}
+    xr := redis.xrange(&rc, "events", "-", "+") catch {{ #panic("xrange") }}
+    if xr.kind != .Array || xr.items.len != 1 {{ #panic("xrange val") }}
+    xrd := redis.xread(&rc, "events", "0") catch {{ #panic("xread") }}
+    if xrd.kind != .Array || xrd.items.len != 1 {{ #panic("xread val") }}
+    ack := redis.xack(&rc, "events", "g1", sid) catch {{ #panic("xack") }}
+    if ack != 1 {{ #panic("ack") }}
+
+    console.println("EXTRAS_OK")
   }}
-  pg.terminate(&c) catch {{}}
-
-  // 3. Redis Pub/Sub & Streams
-  raddr := socket.ipv4(127, 0, 0, 1, {rd_port})
-  rconn := net.connect_tcp_ipv4(&raddr) catch {{ #panic("tcp rd") }}
-  defer net.connection_close(&rconn)
-  rc := redis.client(net.connection_reader(&rconn), net.connection_writer(&rconn))
-  sub := redis.subscribe(&rc, arena, "news") catch {{ #panic("sub") }}
-  if sub.kind != "subscribe" || sub.count != 1 {{ #panic("sub ack") }}
-  msg := redis.next_message(&rc, arena) catch {{ #panic("next_msg") }}
-  if msg.kind != "message" || msg.channel != "news" || msg.payload != "hello" {{
-    #panic("pubsub msg")
-  }}
-  unsub := redis.unsubscribe(&rc, arena, "news") catch {{ #panic("unsub") }}
-  if unsub.kind != "unsubscribe" || unsub.count != 0 {{ #panic("unsub ack") }}
-  pubn := redis.publish(&rc, arena, "news", "hi") catch {{ #panic("pub") }}
-  if pubn != 1 {{ #panic("pubn") }}
-
-  fields: [2]str = ["k", "v"]
-  sid := redis.xadd(&rc, arena, "events", "*", fields[..]) catch {{ #panic("xadd") }}
-  if sid != "1700000000000-0" {{ #panic("sid") }}
-  slen := redis.xlen(&rc, arena, "events") catch {{ #panic("xlen") }}
-  if slen != 1 {{ #panic("slen") }}
-  xr := redis.xrange(&rc, arena, "events", "-", "+") catch {{ #panic("xrange") }}
-  if xr.kind != .Array || xr.items.len != 1 {{ #panic("xrange val") }}
-  xrd := redis.xread(&rc, arena, "events", "0") catch {{ #panic("xread") }}
-  if xrd.kind != .Array || xrd.items.len != 1 {{ #panic("xread val") }}
-  ack := redis.xack(&rc, arena, "events", "g1", sid) catch {{ #panic("xack") }}
-  if ack != 1 {{ #panic("ack") }}
-
-  console.println("EXTRAS_OK")
 }}
 '''
         )

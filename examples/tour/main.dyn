@@ -3,21 +3,18 @@
 //   dyn run examples/tour
 //
 // Dyn is a small, explicit systems language. No hidden allocation, no hidden
-// runtime, no garbage collector, no exceptions. Memory comes from arenas you
-// pass around. What you read is what runs.
+// runtime, no garbage collector, no exceptions. Dynamic memory lives in lexical
+// regions reclaimed at `}`. What you read is what runs.
 //
 // This file is a reference to skim. To learn by building programs, work
 // through the projects next to it, starting with examples/01-life.
 
 // ---------------------------------------------------------------- Modules ---
 // A directory is a module; this file is its main.dyn. `use` binds the module
-// by its last path segment. Names are always qualified: console.println, mem.push.
+// by its last path segment. Names are always qualified: console.println, parse.value.
 use "core/enums"
 use "std/console"
-use "heap/mem"
-use "heap/container/array"
-use "heap/container/map"
-use files "std/fs"       // an import can be renamed
+use files "std/fs" // an import can be renamed
 use "core/panic"
 use "core/parse"
 
@@ -74,7 +71,7 @@ type Grid = [Cells]u8
 
 // ---------------------------------------------------------------- Structs ---
 // A field may have a default; the rest start at zero. Literals, declarations
-// and mem.push all start from the defaults.
+// and #alloc all start from the defaults.
 struct Vec2 {
   x, y: f32,   // neighbouring fields of one type share it
 }
@@ -301,31 +298,31 @@ fn arrays() {
 }
 
 // ---------------------------------------------------------------- Memory ---
-// Arenas own memory. Allocate from one, free everything at once.
-// mem.push gives a fresh value (zeros plus field defaults); nothing is freed
+// Regions own dynamic memory. Allocate in one, reclaim everything at `}`.
+// #alloc gives a fresh value (zeros plus field defaults); nothing is freed
 // one object at a time.
 fn memory() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)      // runs when this block exits
-  p := mem.push<Player>(arena)        // a *Player with health 100
-  p.name = "bob"
-  scores := mem.push_array<u32>(arena, 8)
-  scores[0] = 99
-  bytes := mem.push_bytes(arena, 4)   // uninitialized: write before reading
-  bytes[3] = 7
-  // A slice of a slice is checked. #slice(pointer, count) makes one from a
-  // raw pointer and a count you vouch for, for C and OS memory; dyn vet --raw
-  // lists every one.
-  run := scores[..2]
-  run[1] = 1
-  console.println("memory {} {} {} {} {}", p.name, p.health, scores[0], scores[1], bytes[3])
+  region {
+    p := #alloc(Player) // a *Player with health 100
+    p.name = "bob"
+    scores := #alloc([]u32, 8)
+    scores[0] = 99
+    bytes := #alloc([]u8, 4)
+    bytes[3] = 7
+    // A slice of a slice is checked. #slice(pointer, count) makes one from a
+    // raw pointer and a count you vouch for, for C and OS memory; dyn vet --raw
+    // lists every one.
+    run := scores[..2]
+    run[1] = 1
+    console.println("memory {} {} {} {} {}", p.name, p.health, scores[0], scores[1], bytes[3])
+  }
 }
 
 // ---------------------------------------------------- Failure is a value ---
 // No exceptions. A function that can fail returns T!E: a value or an error
 // enum. try passes the failure up, catch handles it there, and case picks
 // out the kinds that matter.
-fn read_config(arena: *mem.Arena) {
+fn read_config() in region {
   // break value ends a catch block with the catch's value: report the
   // failure, then go on with a default.
   port := parse.value<u16>("80x") catch {
@@ -333,7 +330,7 @@ fn read_config(arena: *mem.Arena) {
     break 8080
   }
   console.println("port {}", port)
-  text := files.read_all(arena, "does-not-exist.conf", 1 << 20) catch err {
+  text := files.read_all("does-not-exist.conf", 1 << 20) catch err {
     case err {
       .NotFound => { console.println("config missing") }
       _ => { console.println("config unreadable: {}", err) }
@@ -460,25 +457,28 @@ fn variadics() {
     kind_of(Vec2{ x: 1.0, y: 2.0 }))
 }
 
-// ------------------------------------------------- Collections in std ---
+// --------------------------------------------------------- Collections ---
 fn collections() {
-  // A growing array that owns its memory; text pushed in is copied.
-  names := array.make<[]const u8>()
-  defer array.release(&names)
-  array.push(&names, "ada")
-  array.push(&names, "grace")
-  array.push(&names, "ada")
-  // A hash map that owns its memory, keys copied in.
-  counts := map.make<[]const u8, u32>()
-  defer map.release(&counts)
-  for name in names.items {
-    map.upsert_ref(&counts, name, 0).* += 1   // one lookup, adds when missing
-  }
-  ada := map.get(&counts, "ada") catch 0  // a copy; NotFound when absent
-  console.println("ada appears {} times", ada)
-  // map.walk is an iterator: a struct with an item field and a next function.
-  for entry in map.walk(&counts) {
-    console.println("  {} -> {}", entry.key, entry.value)
+  region {
+    // A built-in growing array in the active region.
+    names: [..]str
+    #reserve(&names, 3)
+    #push(&names, "ada")
+    #push(&names, "grace")
+    #push(&names, "ada")
+    // A built-in hash map in the active region, str keys copied in.
+    counts: map[str]u32
+    for name in names {
+      #upsert(&counts, name, 0).* += 1 // one lookup, adds when missing
+    }
+    ada := counts["ada"] catch 0 // fails when absent
+    console.println("ada appears {} times", ada)
+    // `for key, value in counts` visits every entry in unspecified order.
+    total_visits: u32 = 0
+    for _, value in counts {
+      total_visits += value
+    }
+    console.println("entries {} total visits {}", counts.len, total_visits)
   }
 }
 
@@ -509,9 +509,9 @@ fn main() {
   control()
   arrays()
   memory()
-  arena := mem.arena_alloc(0)
-  read_config(arena)
-  mem.arena_release(arena)
+  region {
+    read_config()
+  }
   cleanup()
   console.println("counter after defers {}", global_counter)
   generics()

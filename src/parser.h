@@ -10,7 +10,7 @@ typedef enum {
   EXP_NAME, EXP_NUMBER, EXP_BOOL, EXP_NIL, EXP_STRING, EXP_CHAR,
   EXP_GROUP, EXP_PREFIX, EXP_BINARY, EXP_DEREF, EXP_FIELD, EXP_CALL,
   EXP_INDEX, EXP_SLICE, EXP_POINTER_OP, EXP_LEN,
-  EXP_TYPE, EXP_TYPE_ARGUMENT, EXP_PRIMITIVE, EXP_TYPE_PARAMETER,
+  EXP_TYPE, EXP_TYPE_ARGUMENT, EXP_PRIMITIVE, EXP_TYPE_PARAMETER, EXP_TYPE_DEFAULT,
   EXP_FIELD_TYPE, EXP_POINTER_TYPE, EXP_ARRAY_TYPE, EXP_FN_TYPE,
   EXP_CAST, EXP_SIZE, EXP_ALIGN, EXP_OFFSET, EXP_TYPEOF, EXP_LOAD,
   EXP_STRUCT, EXP_MEMBER, EXP_ARRAY, EXP_GENERIC_TYPE,
@@ -19,7 +19,18 @@ typedef enum {
      the strings of #asm({ "line" "line" }, ...). */
   EXP_ASM,
   EXP_IF,
-  EXP_CASE
+  EXP_CASE,
+  EXP_REGION_CONFIG,
+  EXP_ALLOC,
+  EXP_CLEAR,
+  EXP_ADOPT,
+  EXP_CLONE,
+  EXP_PUSH,
+  EXP_POP,
+  EXP_DELETE,
+  EXP_RESERVE,
+  EXP_MAP_TYPE,
+  EXP_UPSERT
 } ExpKind;
 typedef enum {
   SRC_FILE = 1000, SRC_DECLARATION, SRC_TARGET, SRC_TARGET_CONDITION, SRC_LINK,
@@ -35,11 +46,14 @@ typedef enum {
   SRC_FAIL,
   SRC_ERRDEFER,
   SRC_ALIGN,
-  SRC_BITWIDTH
+  SRC_BITWIDTH,
+  SRC_REGION,
+  SRC_IN,
+  SRC_REGION_CLAUSE
 } ExpSourceKind;
 
 typedef enum {
-  EXP_CONST = 1, EXP_PUBLIC = 2, EXP_PACKED = 4, EXP_DISTINCT = 8,
+  EXP_CONST = 1, EXP_PUBLIC = 2, EXP_DYN_ARRAY = 2 /* EXP_ARRAY_TYPE only; EXP_PUBLIC is top-level only */, EXP_PACKED = 4, EXP_DISTINCT = 8,
   EXP_UNION = 8, /* union declaration (SRC_STRUCT only; EXP_DISTINCT is SRC_ALIAS only) */
   EXP_POINTER_BINDING = 16, EXP_INCLUSIVE = 32, EXP_ITERATION = 64,
   EXP_PRIMARY = 128, EXP_BITCAST = 256, EXP_WILDCARD = 512,
@@ -48,6 +62,7 @@ typedef enum {
   EXP_WRAPPING = 8192, /* #wrapping(expr): a group whose arithmetic wraps */
   EXP_INDEXED = 4096, /* for x, i in xs: the condition holds an index name */
   EXP_NOCOPY = 16384, /* nocopy struct: values cannot be implicitly copied */
+  EXP_IN_REGION = 16384, /* fn(...) T in region (EXP_FN_TYPE only; EXP_NOCOPY is struct/enum/alias only) */
   EXP_EXPORT = 32768, /* export fn: the body is emitted under its link-name string */
   EXP_THREAD_LOCAL = 32768 /* thread_local global (SRC_VARIABLE only; EXP_EXPORT is SRC_FN only) */
 } ExpFlag;

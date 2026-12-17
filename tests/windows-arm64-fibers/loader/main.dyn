@@ -20,7 +20,6 @@
 // When the program exits with 0, the TEB's stack fields must hold the main
 // thread's values again (exit 98 otherwise).
 use "std/console"
-use mem "heap/mem"
 use fs "std/fs"
 use process "std/process"
 use sys "std/os/linux/sys"
@@ -408,7 +407,8 @@ fn main() {
     fail("usage: loader PROGRAM.exe")
     return
   }
-  image := fs.read_all(program.arena, program.args[1], 1 << 28) catch {
+  region {
+  image := fs.read_all(program.args[1], 1 << 28) catch {
     fail("cannot read the program")
     return
   }
@@ -491,4 +491,5 @@ fn main() {
   start := #cast(fn(), base + entry)
   #asm("mov x18, {}", tib)
   start()
+  }
 }

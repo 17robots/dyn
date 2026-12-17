@@ -1,8 +1,6 @@
 use atomic "core/sync/atomic"
 use bytes "core/bytes"
 use json "heap/encoding/json"
-use heap "heap/mem/heap"
-use mem "heap/mem"
 use slice "core/slice"
 use sort "core/sort"
 
@@ -120,73 +118,41 @@ fn test_slice_by() {
   if !slice.contains_by_ctx(a[..], item_near, &near) { #panic("contains_by_ctx failed") }
 }
 
-fn test_mem_try_push() {
+fn test_region_allocations() {
   backing: [512]u8
-  arena := mem.arena_from_buffer(backing[..])
-  p := mem.try_push<Item>(arena) catch { #panic("try_push should succeed") }
-  p.id = 77
-  pv := mem.try_push_value(arena, Item{ id: 88, x: -5 }) catch { #panic("try_push_value should succeed") }
-  if pv.id != 88 || pv.x != -5 { #panic("try_push_value wrong value") }
-  arr := mem.try_push_array<u64>(arena, 8) catch { #panic("try_push_array should succeed") }
-  if arr.len != 8 || arr[7] != 0 { #panic("try_push_array bad") }
-  raw := mem.try_push_bytes(arena, 32) catch { #panic("try_push_bytes should succeed") }
-  if raw.len != 32 { #panic("try_push_bytes bad") }
-
-  // Exhaustion must return OutOfMemory instead of panicking.
-  oom := false
-  for {
-    _ = mem.try_push_bytes(arena, 4096) catch err {
-      case err {
-        .OutOfMemory => { oom = true }
-        _ => { #panic("expected OutOfMemory") }
-      }
-      break
-    }
-    break
+  region backing[..] {
+    p := #alloc(Item)
+    p.id = 77
+    pv := #alloc(Item)
+    pv.* = Item{ id: 88, x: -5 }
+    if p.id != 77 || pv.id != 88 || pv.x != -5 { #panic("fixed region value wrong") }
+    arr := #alloc([]u64, 8)
+    if arr.len != 8 || arr[7] != 0 { #panic("fixed region array bad") }
+    raw := #alloc([]u8, 32)
+    if raw.len != 32 { #panic("fixed region bytes bad") }
   }
-  if !oom { #panic("expected try_push_bytes to fail with OutOfMemory") }
-
-  ovf := false
-  for {
-    _ = mem.try_push_array<u64>(arena, #max(usize)) catch err {
-      case err {
-        .Overflow => { ovf = true }
-        _ => { #panic("expected Overflow") }
-      }
-      break
-    }
-    break
-  }
-  if !ovf { #panic("expected try_push_array to fail with Overflow") }
 }
 
-fn test_heap_pages_reclaim() {
-  h := heap.make()
-  defer heap.release(&h)
+fn test_region_dynamic_and_arrays() {
+  region {
+    // Small allocations + dynamic array growth inside a region.
+    items: [..]Item
+    for i in 0..64 {
+      #push(&items, Item{ id: #cast(u32, i + 1), x: #cast(i32, i * 2) })
+    }
+    if items.len != 64 { #panic("dynamic array len") }
+    for i in 0..64 {
+      if items[i].id != #cast(u32, i + 1) { #panic("corrupt dynamic item") }
+    }
 
-  // Small allocations across multiple slabs + release + reclaim.
-  ptrs: [64]*Item
-  for i in 0..64 {
-    p := heap.try_alloc<Item>(&h) catch { #panic("heap try_alloc failed") }
-    p.id = #cast(u32, i + 1)
-    ptrs[i] = p
+    // Large allocation (> 64 KiB) backed by the region.
+    big := #alloc([]u64, 16384)
+    if big.len != 16384 || big[0] != 0 || big[16383] != 0 { #panic("bad large array") }
+    big[1234] = 9999
+    grown := #alloc([]u64, 20000)
+    _ = slice.copy(grown[..big.len], big)
+    if grown[1234] != 9999 || grown[19999] != 0 { #panic("bad grown array") }
   }
-  if heap.mapped_bytes(&h) == 0 { #panic("expected mapped_bytes > 0") }
-  for i in 0..64 {
-    if ptrs[i].id != #cast(u32, i + 1) { #panic("corrupt heap item") }
-    heap.free(&h, ptrs[i])
-  }
-  heap.reclaim(&h)
-  if heap.mapped_bytes(&h) != 0 { #panic("expected all small slabs reclaimed") }
-
-  // Large allocation (> 64 KiB) returns to OS immediately on free_array.
-  big := heap.try_alloc_array<u64>(&h, 16384) catch { #panic("large try_alloc_array failed") }
-  if big.len != 16384 || big[0] != 0 || big[16383] != 0 { #panic("bad large array") }
-  big[1234] = 9999
-  grown := heap.try_resize_array(&h, big, 20000) catch { #panic("large try_resize_array failed") }
-  if grown[1234] != 9999 || grown[19999] != 0 { #panic("bad grown array") }
-  heap.free_array(&h, grown)
-  if heap.mapped_bytes(&h) != 0 { #panic("expected large block returned to OS") }
 }
 
 fn test_atomics_extended() {

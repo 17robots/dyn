@@ -20,7 +20,7 @@ REPO = 'https://github.com/17robots/dyn'
 
 LAYERS = [
     ('core', 'Core', 'Zero-allocation, OS-independent modules that build everywhere, including bare metal and WebAssembly.'),
-    ('heap', 'Heap', 'Arena-backed data structures, strings, parsers, codecs, images, text layout and UI primitives built on `heap/mem`.'),
+    ('heap', 'Heap', 'Region-backed data structures, strings, parsers, codecs, images, text layout and UI primitives using `in region`.'),
     ('std', 'Std', 'Operating-system and runtime modules: console, files, processes, threads, fibers, sockets, TLS, HTTP, databases and browser bindings.'),
     ('vendor', 'Vendor', 'Bindings and native adapters for C and system libraries: SQLite, SDL3, Vulkan, OpenGL, Box2D, GGML, Tree-sitter, FreeType, HarfBuzz and more.'),
 ]
@@ -59,15 +59,14 @@ fn main() {
 }''',
     'core/crypto/sha256': '''use "core/crypto/sha256"
 use "heap/encoding/hex"
-use "heap/mem"
 use "std/console"
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  digest: [32]u8
-  sum := sha256.sum(digest[..], "hello dyn")
-  console.println("{}", hex.encode(arena, sum))
+  region {
+    digest: [32]u8
+    sum := sha256.sum(digest[..], "hello dyn")
+    console.println("{}", hex.encode(sum))
+  }
 }''',
     'core/crypto/p384': '''use "core/crypto/p384"
 
@@ -96,88 +95,45 @@ fn main() {
     console.println("string = {}", src[at + 1..at + 1 + plain])
   }
 }''',
-    'heap/mem': '''use "heap/mem"
-use "heap/strings"
-use "std/console"
-
-fn main() {
-  parent := mem.arena_alloc(0)
-  defer mem.arena_release(parent)
-
-  // Carve a recyclable sub-arena inside parent; releasing it returns its
-  // blocks to parent so later sub-arenas reuse them without OS syscalls.
-  for _ in 0..4 {
-    scratch := mem.sub_arena(parent, 0)
-    msg := strings.format(scratch, "used={}", mem.arena_used(parent))
-    console.println("{}", msg)
-    mem.arena_release(scratch)
-  }
-}''',
-    'heap/container/array': '''use "heap/container/array"
-use "heap/mem"
-use "std/console"
-
-fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  list := array.make_in<i32>(arena)
-  array.push(&list, 10)
-  array.push(&list, 20)
-  array.push(&list, 30)
-  console.println("len={} last={}", list.items.len, list.items[2])
-}''',
-    'heap/container/map': '''use "heap/container/map"
-use "heap/mem"
-use "std/console"
-
-fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  scores := map.make_in<[]const u8, i32>(arena)
-  map.insert(&scores, "ada", 42)
-  value := map.get_or(&scores, "ada", 0)
-  console.println("ada={}", value)
-}''',
     'heap/container/pool': '''use "heap/container/pool"
-use "heap/strings"
 use "std/console"
 
 struct Tab {
   title: str,
+  mem: region,
 }
 
 fn main() {
-  tabs := pool.make<Tab>(8)
-  defer pool.release(&tabs)
-  id := pool.add(&tabs, Tab{}) catch { return }
-  slot := pool.get_ref(&tabs, id) catch { return }
-  // A per-slot sub-arena, released when the slot is removed.
-  slot_arena := pool.arena(&tabs, id) catch { return }
-  slot.title = strings.clone(slot_arena, "Welcome")
-  console.println("tab: {}", slot.title)
-  pool.remove(&tabs, id)
+  region {
+    tabs := pool.make<Tab>(8)
+    id := pool.add(&tabs, Tab{}) catch { return }
+    slot := pool.get_ref(&tabs, id) catch { return }
+    in slot.mem {
+      slot.title = #clone("Welcome")
+    }
+    console.println("tab: {}", slot.title)
+    pool.remove(&tabs, id)
+  }
 }''',
-    'heap/strings': '''use "heap/mem"
-use "heap/strings"
+    'heap/strings': '''use "heap/strings"
 use "std/console"
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  parts: [3]str = ["core", "heap", "std"]
-  joined := strings.join(arena, parts[..], " / ")
-  console.println("{}", joined)
+  region {
+    parts: [3]str = ["core", "heap", "std"]
+    joined := strings.join(parts[..], " / ")
+    console.println("{}", joined)
+  }
 }''',
     'heap/encoding/json': '''use "heap/encoding/json"
-use "heap/mem"
 use "std/console"
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  doc := json.parse(arena, "{\\"lang\\":\\"Dyn\\",\\"fast\\":true}") catch { return }
-  lang := json.get<str>(doc, "lang") catch ""
-  console.println("lang={}", lang)
+  region {
+    doc := json.parse("{\\"lang\\":\\"Dyn\\",\\"fast\\":true}") catch { return }
+    lang := json.get<str>(doc, "lang") catch ""
+    console.println("lang={}", lang)
+  }
 }''',
     'std/console': '''use "std/console"
 
@@ -185,20 +141,18 @@ fn main() {
   console.println("Hello, {}! ({} + {} = {})", "Dyn", 2, 3, 5)
   console.eprintln("diagnostic on stderr")
 }''',
-    'std/fs': '''use "heap/mem"
-use "std/console"
+    'std/fs': '''use "std/console"
 use "std/fs"
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  fs.write_all("hello.txt", "hello from Dyn\\n") catch { return }
-  defer fs.remove("hello.txt") catch {}
-  text := fs.read_all(arena, "hello.txt", 1 << 20) catch { return }
-  console.print("{}", text)
+  region {
+    fs.write_all("hello.txt", "hello from Dyn\\n") catch { return }
+    defer fs.remove("hello.txt") catch {}
+    text := fs.read_all("hello.txt", 1 << 20) catch { return }
+    console.print("{}", text)
+  }
 }''',
     'std/net/http': '''use "core/io"
-use "heap/mem"
 use "std/console"
 use "std/net/http"
 
@@ -209,10 +163,10 @@ fn health(response: *http.Response, request: *const http.Request, state: *i32) !
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  raw := http.write_request(arena, "GET", "/health", "example.com", "")
-  console.println("request bytes: {}", raw.len)
+  region {
+    raw := http.write_request("GET", "/health", "example.com", "")
+    console.println("request bytes: {}", raw.len)
+  }
 }''',
     'vendor/sqlite': '''use "std/console"
 use "vendor/sqlite"
@@ -247,61 +201,43 @@ fn seal_aes_gcm(key, nonce, aad, plaintext: []const u8, ciphertext, tag: []u8) u
     nonce,
   ) catch 0
 }''',
-    'vendor/openssl/tls': '''use "heap/mem"
-use "vendor/openssl/tls"
+    'vendor/openssl/tls': '''use "vendor/openssl/tls"
 
-fn start_quic(arena: *mem.Arena, cert_pem, key_pem: []const u8, udp_fd: i32) rawptr {
-  ctx := tls.quic_server_context_create(arena, cert_pem, key_pem) catch { return nil }
+fn start_quic(cert_pem, key_pem: []const u8, udp_fd: i32) rawptr {
+  ctx := tls.quic_server_context_create(cert_pem, key_pem) catch { return nil }
   return tls.quic_listen(ctx, udp_fd)
 }''',
-    'heap/mem/heap': '''use "heap/mem"
-use heap_alloc "heap/mem/heap"
-use "std/console"
-
-fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  h := heap_alloc.make_in(arena)
-  defer heap_alloc.release(&h)
-  nums := heap_alloc.alloc_array<i32>(&h, 4)
-  nums[0] = 42
-  console.println("first={} mapped={}", nums[0], heap_alloc.mapped_bytes(&h))
-  heap_alloc.free_array(&h, nums)
-}''',
-    'std/db/postgres': '''use "heap/mem"
-use "std/console"
+    'std/db/postgres': '''use "std/console"
 use "std/db/postgres"
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  packet := postgres.encode_startup(arena, "postgres", "app")
-  console.println("startup message: {} bytes", packet.len)
+  region {
+    packet := postgres.encode_startup("postgres", "app")
+    console.println("startup message: {} bytes", packet.len)
+  }
 }''',
-    'std/db/redis': '''use "heap/mem"
-use "std/console"
+    'std/db/redis': '''use "std/console"
 use "std/db/redis"
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  args: [3]str = ["SET", "greeting", "hello"]
-  frame := redis.encode_command(arena, args[..])
-  console.println("RESP frame: {} bytes", frame.len)
+  region {
+    args: [3]str = ["SET", "greeting", "hello"]
+    frame := redis.encode_command(args[..])
+    console.println("RESP frame: {} bytes", frame.len)
+  }
 }''',
-    'std/event': '''use "heap/mem"
-use "std/console"
+    'std/event': '''use "std/console"
 use "std/event"
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  q := event.open(arena, 16) catch { return }
-  defer event.close(&q)
-  waker := event.waker_open() catch { return }
-  defer event.waker_close(&waker)
-  event.wake(&waker)
-  console.println("event queue ready (waker active={})", waker.active)
+  region {
+    q := event.open(16) catch { return }
+    defer event.close(&q)
+    waker := event.waker_open() catch { return }
+    defer event.waker_close(&waker)
+    event.wake(&waker)
+    console.println("event queue ready (waker active={})", waker.active)
+  }
 }''',
     'std/net/tls13': '''use "std/console"
 use "std/net/tls13"

@@ -20,7 +20,7 @@ const ThemeIcon: str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle 
 // and collapsed sidebar state never flash.
 const ThemeScript: str = "<script>try{var t=localStorage.getItem(\"dyn-theme\");if(t)document.documentElement.dataset.theme=t;if(localStorage.getItem(\"dyn-side\")===\"1\")document.documentElement.classList.add(\"side-collapsed\")}catch(e){}</script>"
 
-fn section_tab(o: *Out, prefix: str, target: str, label: str, active: bool) {
+fn section_tab(o: *Out, prefix: str, target: str, label: str, active: bool) in region {
   raw(o, "<a href=\"")
   text(o, prefix)
   text(o, target)
@@ -31,7 +31,7 @@ fn section_tab(o: *Out, prefix: str, target: str, label: str, active: bool) {
   raw(o, "</a>")
 }
 
-fn head(o: *Out, prefix: str, title: str, description: str) {
+fn head(o: *Out, prefix: str, title: str, description: str) in region {
   raw(o, "<!doctype html>\n<html lang=\"en\" data-root=\"")
   text(o, prefix)
   raw(o, "\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>")
@@ -49,7 +49,7 @@ fn head(o: *Out, prefix: str, title: str, description: str) {
   raw(o, "site.js\" defer></script>\n</head>\n")
 }
 
-fn top_bar(o: *Out, prefix: str, active_section: str, has_sidebar: bool) {
+fn top_bar(o: *Out, prefix: str, active_section: str, has_sidebar: bool) in region {
   raw(o, "<a class=\"skip\" href=\"#dyn-content\">Skip to content</a>\n<header class=\"top\">\n<div class=\"top-inner\">\n")
   if has_sidebar {
     raw(o, "<button class=\"icon menu\" type=\"button\" title=\"Toggle sidebar\" aria-label=\"Toggle navigation sidebar\" aria-controls=\"dyn-sidebar\" aria-expanded=\"true\">")
@@ -75,7 +75,7 @@ fn top_bar(o: *Out, prefix: str, active_section: str, has_sidebar: bool) {
   raw(o, "\">GitHub</a>\n</div>\n</header>\n")
 }
 
-fn sidebar_link(o: *Out, prefix: str, page: Page, is_current: bool) {
+fn sidebar_link(o: *Out, prefix: str, page: Page, is_current: bool) in region {
   raw(o, "<li><a href=\"")
   text(o, prefix)
   text(o, page.output)
@@ -99,7 +99,7 @@ fn sidebar_link(o: *Out, prefix: str, page: Page, is_current: bool) {
   raw(o, "</a></li>\n")
 }
 
-fn layer_pill(o: *Out, prefix: str, href: str, label: str, active: bool) {
+fn layer_pill(o: *Out, prefix: str, href: str, label: str, active: bool) in region {
   raw(o, "<a href=\"")
   text(o, prefix)
   text(o, href)
@@ -110,10 +110,10 @@ fn layer_pill(o: *Out, prefix: str, href: str, label: str, active: bool) {
   raw(o, "</a>")
 }
 
-fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading) {
+fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading) in region {
   cur := site.pages[current]
   sec := cur.section
-  prefix := root_prefix(o.arena, cur.output)
+  prefix := root_prefix(cur.output)
   is_api := sec == "api"
 
   raw(o, "<nav class=\"sidebar\" id=\"dyn-sidebar\" aria-label=\"Documentation\">\n")
@@ -240,7 +240,7 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
   raw(o, "</nav>\n")
 }
 
-fn contents(o: *Out, headings: []const Heading) {
+fn contents(o: *Out, headings: []const Heading) in region {
   raw(o, "<aside class=\"toc\" aria-label=\"On this page\">\n")
   shown: usize = 0
   for heading in headings {
@@ -263,7 +263,7 @@ fn contents(o: *Out, headings: []const Heading) {
   raw(o, "</aside>\n")
 }
 
-fn pager_link(o: *Out, prefix: str, page: Page, class: str, label: str) {
+fn pager_link(o: *Out, prefix: str, page: Page, class: str, label: str) in region {
   raw(o, "<a class=\"")
   raw(o, class)
   raw(o, "\" href=\"")
@@ -276,13 +276,13 @@ fn pager_link(o: *Out, prefix: str, page: Page, class: str, label: str) {
   raw(o, "</a>")
 }
 
-fn footer(o: *Out) {
+fn footer(o: *Out) in region {
   raw(o, "<footer class=\"foot\"><p>Built from the <a href=\"")
   raw(o, Repository)
   raw(o, "\">Dyn repository</a> by a static generator written in Dyn.</p></footer>\n")
 }
 
-fn api_breadcrumb(o: *Out, prefix: str, page: Page) {
+fn api_breadcrumb(o: *Out, prefix: str, page: Page) in region {
   layer: str = "core"
   if page.group == "Heap" { layer = "heap" }
   if page.group == "Std" { layer = "std" }
@@ -301,14 +301,14 @@ fn api_breadcrumb(o: *Out, prefix: str, page: Page) {
 }
 
 // A whole page around body, the page's rendered contents.
-fn page_frame(r: *Render, o: *Out, body: str) {
+fn page_frame(r: *Render, o: *Out, body: str) in region {
   site := r.site
   page := site.pages[r.page]
-  prefix := root_prefix(r.scratch, page.output)
+  prefix := root_prefix(page.output)
   is_rustdoc := page.section == "api"
   title := page.title
   if page.chapter != 0 { title = chapter_name(page.title) }
-  head(o, prefix, strings.format(r.scratch, "{} - Dyn", title), r.description)
+  head(o, prefix, strings.format("{} - Dyn", title), r.description)
   raw(o, "<body class=\"sec-")
   text(o, page.section)
   if is_rustdoc { raw(o, " mode-rustdoc") } else { raw(o, " mode-book") }
@@ -319,7 +319,7 @@ fn page_frame(r: *Render, o: *Out, body: str) {
     raw(o, "<div class=\"progress\" aria-hidden=\"true\"><div class=\"progress-bar\" id=\"dyn-progress\"></div></div>\n")
   }
   raw(o, "<div class=\"frame\">\n")
-  sidebar(o, site, r.page, r.headings.items)
+  sidebar(o, site, r.page, r.headings[..])
   raw(o, "<main id=\"dyn-content\" class=\"main\">\n<article class=\"doc\">\n")
   if page.api_module {
     api_breadcrumb(o, prefix, page)
@@ -371,12 +371,12 @@ fn page_frame(r: *Render, o: *Out, body: str) {
   footer(o)
   raw(o, "</main>\n")
   if !is_rustdoc {
-    contents(o, r.headings.items)
+    contents(o, r.headings[..])
   }
   raw(o, "</div>\n</body>\n</html>\n")
 }
 
-fn crate_row(o: *Out, href: str, name: str, count: usize, words: str) {
+fn crate_row(o: *Out, href: str, name: str, count: usize, words: str) in region {
   raw(o, "<a class=\"crate-card\" href=\"")
   text(o, href)
   raw(o, "\"><div class=\"crate-head\"><span class=\"crate-name\">")
@@ -388,7 +388,7 @@ fn crate_row(o: *Out, href: str, name: str, count: usize, words: str) {
   raw(o, "</p></a>\n")
 }
 
-fn domain_card(o: *Out, href: str, title: str, words: str, cta: str) {
+fn domain_card(o: *Out, href: str, title: str, words: str, cta: str) in region {
   raw(o, "<div class=\"domain\"><h3>")
   text(o, title)
   raw(o, "</h3><p>")
@@ -400,7 +400,7 @@ fn domain_card(o: *Out, href: str, title: str, words: str, cta: str) {
   raw(o, " &#8594;</a></div>\n")
 }
 
-fn ecosystem_card(o: *Out, href: str, badge: str, name: str, words: str, meta: str) {
+fn ecosystem_card(o: *Out, href: str, badge: str, name: str, words: str, meta: str) in region {
   raw(o, "<a class=\"eco-card\" href=\"")
   text(o, href)
   raw(o, "\"><div class=\"eco-top\"><span class=\"eco-badge\">")
@@ -414,7 +414,7 @@ fn ecosystem_card(o: *Out, href: str, badge: str, name: str, words: str, meta: s
   raw(o, "</span></a>\n")
 }
 
-fn stat_cell(o: *Out, count: usize, label: str) {
+fn stat_cell(o: *Out, count: usize, label: str) in region {
   raw(o, "<div class=\"stat\"><span class=\"stat-n\">")
   number(o, count)
   raw(o, "</span><span class=\"stat-l\">")
@@ -423,7 +423,7 @@ fn stat_cell(o: *Out, count: usize, label: str) {
 }
 
 // The home page: bold, crisp, zero-dependency showcase.
-fn home(o: *Out, site: *const Site, program: str) {
+fn home(o: *Out, site: *const Site, program: str) in region {
   core_n: usize = 0
   heap_n: usize = 0
   std_n: usize = 0
@@ -465,21 +465,21 @@ fn home(o: *Out, site: *const Site, program: str) {
 
   // Band 2: Matte graphite "Why Dyn?" band with surgical emerald rule
   raw(o, "<section class=\"band band-why\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Why Dyn?</h2>\n<div class=\"why-grid\">\n")
-  raw(o, "<div class=\"why-card\"><span class=\"why-num\">01</span><h3>Performance</h3><p>Dyn compiles directly to native machine code through its own backend, assembler, and linker. No garbage collector, no hidden runtime, and arenas that release entire allocations in one step.</p></div>\n")
+  raw(o, "<div class=\"why-card\"><span class=\"why-num\">01</span><h3>Performance</h3><p>Dyn compiles directly to native machine code through its own backend, assembler, and linker. No garbage collector, no hidden runtime, and lexical regions that release entire allocations in one step.</p></div>\n")
   raw(o, "<div class=\"why-card\"><span class=\"why-num\">02</span><h3>Reliability</h3><p>Failure is a value (<code>T!E</code>) handled with <code>try</code> and <code>catch</code>. Explicit lifetimes, bounds-checked slices, and zero hidden allocations make every cost visible right in the source.</p></div>\n")
   raw(o, "<div class=\"why-card\"><span class=\"why-num\">03</span><h3>Productivity</h3><p>One cohesive binary: formatter (<code>dyn fmt</code>), checker, linter (<code>dyn vet</code>), test runner, language server (<code>dyn lsp</code>), and searchable docs (<code>dyn docs</code>) for every standard and vendor module.</p></div>\n")
   raw(o, "</div>\n</div>\n</section>\n")
 
   // Band 3: "Build it in Dyn" use-cases band
   raw(o, "<section class=\"band band-build\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Build it in Dyn</h2>\n<p class=\"band-sub\">From fast CLI tools and network services to WebAssembly, native desktop apps, and bare-metal kernels.</p>\n<div class=\"domain-grid\">\n")
-  domain_card(o, "book/01-start.html", "Command Line", "Fast single-binary CLIs with explicit arena memory, structured errors, and zero startup overhead.", "Read the Book")
+  domain_card(o, "book/01-start.html", "Command Line", "Fast single-binary CLIs with explicit region memory, structured errors, and zero startup overhead.", "Read the Book")
   domain_card(o, "book/13-web.html", "Networking & Web", "Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3, WebSockets, PostgreSQL & Redis clients, plus SQLite in vendor.", "Build a web service")
   domain_card(o, "guide/webassembly.html", "WebAssembly", "Compile directly to compact Wasm with zero-allocation core modules and browser DOM bindings.", "WebAssembly guide")
   domain_card(o, "book/16-kernel.html", "Bare Metal & Native", "Boot an OS kernel under QEMU, or link native Wayland/X11/Win32 windows, Vulkan, OpenGL, SDL3, and GGML.", "Bare metal & Vendor")
   raw(o, "</div>\n</div>\n</section>\n")
 
   // Band 4: Real-world "Built in Dyn" ecosystem showcase
-  raw(o, "<section class=\"band band-ecosystem\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Built in Dyn</h2>\n<p class=\"band-sub\">Real tools written in Dyn and shipped as native cross-platform binaries — proving the compiler, arenas, and FFI under daily use.</p>\n<div class=\"eco-grid\">\n")
+  raw(o, "<section class=\"band band-ecosystem\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Built in Dyn</h2>\n<p class=\"band-sub\">Real tools written in Dyn and shipped as native cross-platform binaries — proving the compiler, regions, and FFI under daily use.</p>\n<div class=\"eco-grid\">\n")
   ecosystem_card(o, "https://github.com/17robots/dna", "Editor", "DNA", "A native Wayland, X11, and TUI modal code editor with Tree-sitter highlighting, LSP, smooth animations, and a Linux Landlock plugin sandbox.", "Wayland · X11 · TUI · Landlock")
   ecosystem_card(o, "https://github.com/17robots/dcf", "Config", "DCF", "A schema-validated configuration language with a formatter, JSON Schema exporter, quick-fix LSP server, and C99/Dyn parity.", "Schemas · Formatter · LSP")
   ecosystem_card(o, "https://github.com/17robots/dyn-editors", "IDE Support", "Dyn Editors", "Official syntax highlighting, Tree-sitter queries, and dyn/dcf LSP integration for VS Code, Zed, Helix, Neovim, and Sublime.", "VS Code · Zed · Helix · Neovim")
@@ -488,7 +488,7 @@ fn home(o: *Out, site: *const Site, program: str) {
   // Band 5: Standard Library & Vendor Packages (rustdoc-style crate directory)
   raw(o, "<section class=\"band band-crates\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Standard Library &amp; Vendor Packages</h2>\n<p class=\"band-sub\">Every module page includes a highlighted Dyn usage example, quick symbol index, and full source links.</p>\n<div class=\"crate-grid\">\n")
   crate_row(o, "api/core.html", "core/", core_n, "Zero-allocation primitives, bytes, formatting, parsing, crypto, codecs, and bare-metal arch support.")
-  crate_row(o, "api/heap.html", "heap/", heap_n, "Arenas, dynamic arrays, hash maps, pools, strings, JSON, images, font shaping, and UI layout.")
+  crate_row(o, "api/heap.html", "heap/", heap_n, "Region-backed strings, pools, priority queues, JSON, images, font shaping, and UI layout.")
   crate_row(o, "api/std.html", "std/", std_n, "Files, processes, threads, work-stealing fibers, sockets, pure-Dyn TLS 1.3, HTTP, Postgres, and Redis.")
   crate_row(o, "api/vendor.html", "vendor/", vendor_n, "Optional native C bindings for SQLite, native windows, SDL3, Vulkan, OpenGL, Tree-sitter, FreeType, and more.")
   raw(o, "</div>\n<p class=\"crates-more\"><a href=\"guide/std.html\">Find a module by task &#8594;</a><a href=\"guide/language.html\">Language reference &#8594;</a><a href=\"guide/vendor.html\">Std vs Vendor &#8594;</a><a href=\"guide/index.html\">All guides &#8594;</a></p>\n</div>\n</section>\n")
@@ -499,7 +499,7 @@ fn home(o: *Out, site: *const Site, program: str) {
   raw(o, "<span>Dyn</span></div><p>Small systems language with explicit memory. Built by a static generator written in Dyn (v")
   text(o, site.release)
   raw(o, ").</p></div>\n")
-  raw(o, "<div class=\"foot-col\"><h4>Learn</h4><ul><li><a href=\"book/01-start.html\">Getting started</a></li><li><a href=\"book/index.html\">The Dyn Book</a></li><li><a href=\"guide/brief.html\">Dyn in brief</a></li><li><a href=\"guide/memory.html\">Memory &amp; arenas</a></li></ul></div>\n")
+  raw(o, "<div class=\"foot-col\"><h4>Learn</h4><ul><li><a href=\"book/01-start.html\">Getting started</a></li><li><a href=\"book/index.html\">The Dyn Book</a></li><li><a href=\"guide/brief.html\">Dyn in brief</a></li><li><a href=\"guide/memory.html\">Memory &amp; regions</a></li></ul></div>\n")
   raw(o, "<div class=\"foot-col\"><h4>Reference</h4><ul><li><a href=\"api/index.html\">API &amp; Vendor docs</a></li><li><a href=\"guide/language.html\">Language reference</a></li><li><a href=\"guide/std.html\">Standard library</a></li><li><a href=\"book/reference.html\">Current release</a></li></ul></div>\n")
   raw(o, "<div class=\"foot-col\"><h4>Ecosystem</h4><ul><li><a href=\"")
   raw(o, Repository)

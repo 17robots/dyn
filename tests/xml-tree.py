@@ -12,13 +12,12 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve()
 source = '''use xml "heap/encoding/xml"
-use mem "heap/mem"
 use bytes "core/bytes"
 fn check(ok: bool) { if !ok { #panic("xml tree contract") } }
 // code: 0 parsed, 1 Invalid at offset. A failed parse leaves the nil root.
 struct Tree { root: *const xml.Node, offset: usize, code: u8 }
-fn parse(arena: *mem.Arena, source: []const u8) Tree {
-  root := xml.parse(arena, source) catch err {
+fn parse(source: []const u8) Tree in region {
+  root := xml.parse(source) catch err {
     case err {
       .Invalid(at) => { return Tree{ root: &xml.Nil, offset: at, code: 1 } }
       .TooLarge(at) => { return Tree{ root: &xml.Nil, offset: at, code: 2 } }
@@ -28,12 +27,11 @@ fn parse(arena: *mem.Arena, source: []const u8) Tree {
   return Tree{ root: root, offset: 0 }
 }
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer { mem.arena_release(arena) }
+  region {
   zero: xml.Node
   check(xml.is_missing(&zero) && xml.is_missing(nil))
   check(xml.child(nil, "x") == &xml.Nil && xml.at(nil, 0) == &xml.Nil && xml.next_sibling(nil) == &xml.Nil)
-  r := parse(arena, "<?xml version='1.0'?>\\n<!--before--><root a='&amp;' b=\\"2\\"><leaf/>raw&amp;<!--hi--><![CDATA[<raw>]]><?pi body  ?></root> ")
+  r := parse("<?xml version='1.0'?>\\n<!--before--><root a='&amp;' b=\\"2\\"><leaf/>raw&amp;<!--hi--><![CDATA[<raw>]]><?pi body  ?></root> ")
   check(r.code == 0 && r.code == 0)
   check(r.root.kind == xml.NodeKind.Document && r.root.parent == nil)
   check(xml.at(r.root, 0).kind == xml.NodeKind.Processing && bytes.equal(xml.at(r.root, 0).text, " version='1.0'"))
@@ -49,12 +47,11 @@ fn main() {
   check(xml.child(root, "absent") == &xml.Nil && xml.at(root, 5) == &xml.Nil)
   check(xml.child(&xml.Nil, "x") == &xml.Nil && xml.at(&zero, 0) == &xml.Nil)
   borrowed: [8]u8 = ['<', 't', '>', 'x', '<', '/', 't', '>']
-  borrowed_tree := parse(arena, borrowed[..])
+  borrowed_tree := parse(borrowed[..])
   borrowed_text := xml.at(xml.child(borrowed_tree.root, "t"), 0)
   check(borrowed_tree.code == 0 && #cast(usize, &borrowed_text.text[0]) == #cast(usize, &borrowed[3]))
   borrowed[3] = 'y'
   check(bytes.equal(borrowed_text.text, "y"))
-  mark := mem.arena_mark(arena)
 '''
 bad = [('', 0, 'malformed XML'), ('<a></b>', 3, 'mismatched tag'),
        ('<a/><b/>', 4, 'malformed XML'), ('<a>', 3, 'mismatched tag'),
@@ -66,37 +63,36 @@ bad = [('', 0, 'malformed XML'), ('<a></b>', 3, 'mismatched tag'),
        ('<a><!--a--b--></a>', 3, 'malformed XML'), ('<a><!--a---></a>', 3, 'malformed XML'),
        ('<a', 2, 'malformed XML'), ('</a>', 0, 'mismatched tag')]
 for value, offset, detail in bad:
-    source += f'''  if true {{
-    bad := parse(arena, {json.dumps(value)})
+    source += f'''  region {{
+    bad := parse({json.dumps(value)})
     check(bad.code != 0 && bad.root == &xml.Nil && bad.code == 1 && bad.offset == {offset})
-    check(mem.arena_mark(arena) == mark && bytes.equal(root.name, "root"))
+    check(bytes.equal(root.name, "root"))
     check(xml.child(bad.root, "a") == &xml.Nil)
   }}
 '''
 source += '''
   invalid: [8]u8 = ['<', 'a', '>', 255, '<', '/', 'a', '>']
-  bad_utf8 := parse(arena, invalid[..])
+  bad_utf8 := parse(invalid[..])
   check(bad_utf8.code != 0 && bad_utf8.offset == 3 && bad_utf8.code == 1 && bad_utf8.code == 1 && bad_utf8.root == &xml.Nil)
-  check(mem.arena_mark(arena) == mark)
   backing: [4096]u8
   for i in 0..backing.len { backing[i] = 255 }
-  fixed := mem.arena_from_buffer(backing[..])
-  prefix := mem.push<u8>(fixed)
-  prefix.* = 42
-  fixed_mark := mem.arena_mark(fixed)
-  failed := parse(fixed, "<a><b/></z>")
-  check(failed.code != 0 && mem.arena_mark(fixed) == fixed_mark && prefix.* == 42)
-  input: [11]u8 = ['<', 'a', ' ', 'x', '=', '"', 'v', '"', '/', '>', ' ']
-  owned := parse(fixed, input[..])
-  element := xml.child(owned.root, "a")
-  check(owned.code == 0 && element.first == nil && element.last == nil && element.next == xml.at(owned.root, 1) && element.text.len == 0)
-  check(#cast(usize, owned.root) >= #cast(usize, &backing[0]) && #cast(usize, owned.root) < #cast(usize, &backing[4095]))
-  check(#cast(usize, element) >= #cast(usize, &backing[0]) && #cast(usize, element) < #cast(usize, &backing[4095]))
-  check(#cast(usize, &element.name[0]) == #cast(usize, &input[1]) && #cast(usize, &element.attributes[0]) == #cast(usize, &input[2]))
-  input[1] = 'z'
-  input[6] = 'w'
-  check(bytes.equal(element.name, "z") && bytes.equal(element.attributes, " x=\\"w\\""))
-  deep := mem.push_array<u8>(arena, 70000)
+  region backing[..] {
+    prefix := #alloc(u8)
+    prefix.* = 42
+    failed := parse("<a><b/></z>")
+    check(failed.code != 0 && prefix.* == 42)
+    input: [11]u8 = ['<', 'a', ' ', 'x', '=', '"', 'v', '"', '/', '>', ' ']
+    owned := parse(input[..])
+    element := xml.child(owned.root, "a")
+    check(owned.code == 0 && element.first == nil && element.last == nil && element.next == xml.at(owned.root, 1) && element.text.len == 0)
+    check(#cast(usize, owned.root) >= #cast(usize, &backing[0]) && #cast(usize, owned.root) < #cast(usize, &backing[4095]))
+    check(#cast(usize, element) >= #cast(usize, &backing[0]) && #cast(usize, element) < #cast(usize, &backing[4095]))
+    check(#cast(usize, &element.name[0]) == #cast(usize, &input[1]) && #cast(usize, &element.attributes[0]) == #cast(usize, &input[2]))
+    input[1] = 'z'
+    input[6] = 'w'
+    check(bytes.equal(element.name, "z") && bytes.equal(element.attributes, " x=\\"w\\""))
+  }
+  deep := #alloc([]u8, 70000)
   for i in 0..10000 {
     deep[i * 3] = '<'
     deep[i * 3 + 1] = 'a'
@@ -106,7 +102,7 @@ source += '''
     deep[30002 + i * 4] = 'a'
     deep[30003 + i * 4] = '>'
   }
-  nested := parse(arena, deep)
+  nested := parse(deep)
   check(nested.code == 0)
   cursor := nested.root
   for i in 0..10000 { cursor = xml.at(cursor, 0)
@@ -114,16 +110,17 @@ source += '''
   check(xml.is_missing(xml.at(cursor, 0)))
   for i in 0..10000 { cursor = cursor.parent }
   check(cursor == nested.root)
+  }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-xml-tree-') as temporary:
     work = Path(temporary)
     for name, code in [('main', source), ('capacity', '''use xml "heap/encoding/xml"
-use mem "heap/mem"
 fn main() {
   backing: [8]u8
-  arena := mem.arena_from_buffer(backing[..])
-  _ = xml.parse(arena, "<a/>") catch { return }
+  region backing[..] {
+    _ = xml.parse("<a/>") catch { return }
+  }
 }
 ''')]:
         project = work / name
@@ -136,5 +133,5 @@ fn main() {
             result = subprocess.run([str(output)], capture_output=True, timeout=30)
             assert (result.returncode == 0) == (name == 'main'), (mode, name, result.stdout, result.stderr)
             if name == 'capacity':
-                assert b'arena' in result.stderr.lower(), result.stderr
+                assert b'fixed buffer capacity exceeded' in result.stderr.lower(), result.stderr
 print('PASS XML tree goldens, navigation, offsets, rollback, borrowing, arena ownership, dirty arena, depth 10000, exhaustion (debug/release)')

@@ -1,19 +1,85 @@
 #target(kernel: none)
 // Bare metal: one hart, output through the board console in the start runtime.
 extern fn console_write "dyn_console_write"(data: *const u8, size: u64)
+extern fn memory_start "dyn_memory_start"() usize
+extern fn memory_end "dyn_memory_end"() usize
 // One hart: one unwind slot, in fixed storage.
 const unwind_chunk_slots: usize = 1
 const unwind_hint_count: usize = 1
 none_unwind: UnwindChunk
 none_unwind_taken: bool
+none_heap_start: usize
+none_heap_end: usize
+none_heap_used: usize
+none_heap_known: bool
+
+struct NoneBootRegion {
+  start: usize,
+  end: usize,
+}
+
+fn none_heap_init() {
+  if none_heap_known { return }
+  none_heap_known = true
+  none_heap_start = memory_start()
+  none_heap_end = memory_end()
+  if none_heap_end <= none_heap_start {
+    found := none_boot_region()
+    if found.end > found.start {
+      none_heap_start = found.start
+      none_heap_end = found.end
+    }
+  }
+}
+
+pub fn dyn_region_set_heap(start: usize, end: usize) {
+  aligned := (start + 15) & ~#cast(usize, 15)
+  if end < aligned { return }
+  none_heap_start = aligned
+  none_heap_end = end
+  none_heap_used = 0
+  none_heap_known = true
+}
+
 fn runtime_pages(bytes: u64) u64 {
   if bytes == #sizeof(UnwindChunk) && !none_unwind_taken {
     none_unwind_taken = true
     return #cast(usize, &none_unwind)
   }
-  return 0
+  none_heap_init()
+  size := #cast(usize, bytes)
+  aligned := (size + 15) & ~#cast(usize, 15)
+  if size == 0 || aligned < size || none_heap_end <= none_heap_start { return 0 }
+  capacity := none_heap_end - none_heap_start
+  if aligned > capacity - none_heap_used { return 0 }
+  addr := none_heap_start + none_heap_used
+  none_heap_used += aligned
+  i: usize = 0
+  for i < size {
+    #cast(*u8, addr + i).* = 0
+    i += 1
+  }
+  return #cast(u64, addr)
 }
 fn runtime_retire_pages(_address: u64, _bytes: u64) {
+}
+fn runtime_free_pages(address: u64, bytes: u64) {
+  if !none_heap_known { return }
+  addr := #cast(usize, address)
+  aligned := (#cast(usize, bytes) + 15) & ~#cast(usize, 15)
+  if addr >= none_heap_start && addr - none_heap_start + aligned == none_heap_used {
+    none_heap_used = addr - none_heap_start
+  }
+}
+fn runtime_discard_pages(_address: u64, _bytes: u64) {
+}
+fn runtime_reserve_va(_bytes: u64) u64 {
+  return 0
+}
+fn runtime_commit_va(_address: u64, _bytes: u64) bool {
+  return false
+}
+fn runtime_release_va(_address: u64, _bytes: u64) {
 }
 fn thread_id() u64 {
   return 1

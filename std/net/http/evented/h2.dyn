@@ -22,7 +22,6 @@
 use bytes "core/bytes"
 use event "std/event"
 use io "core/io"
-use mem "heap/mem"
 use http "std/net/http"
 use hpack "core/net/http/hpack"
 use qpack "core/net/http/qpack"
@@ -174,7 +173,7 @@ struct H2 {
 // A request slot: request bytes and job storage for one stream.
 struct Slot {
   bytes: []u8,
-  jobs: *mem.Arena,
+  job_slot: []u8,
   connection: *Connection,
   stream_id: u32,
   generation: u32,
@@ -215,14 +214,14 @@ struct H2Pool {
 pub struct Http2 {
   storage_size: fn(Config) usize,
   valid: fn(Config) bool,
-  start: fn(*mem.Arena, *Worker),
+  start: fn(*Worker) in region,
   serve: fn(*Worker, usize) bool,
   begin: fn(*Worker, usize) bool,
   close_all: fn(*Worker, *Connection),
   release: fn(*Worker, *Connection),
   job_done: fn(*Worker, usize),
   deliver: fn(*Worker, *Connection, Post, []const u8),
-  job: fn(*Connection) *mem.Arena,
+  job: fn(*Connection) []u8,
   run: fn(*Connection, rawptr, fn(rawptr), fn(*http.Response, *const http.Request, rawptr) !io.IoErr) !io.IoErr,
   receive_body: fn(*Connection, *http.Response, rawptr, fn(rawptr, []const u8) bool,
     fn(*http.Response, *const http.Request, rawptr, BodyEnd) !io.IoErr) !io.IoErr,
@@ -245,7 +244,7 @@ fn has_http2(config: Config) bool {
 fn h2_storage_size(config: Config) usize {
   if !has_http2(config) { return 0 }
   size := config.http2_connections * (#sizeof(H2) + #alignof(H2) + #sizeof(usize))
-  size += config.http2_slots * (#sizeof(Slot) + config.receive_size + config.job_size + mem.ArenaBufferOverhead + 2 * #sizeof(usize))
+  size += config.http2_slots * (#sizeof(Slot) + config.receive_size + config.job_size + 64 + 2 * #sizeof(usize))
   size += 2 * config.receive_size + 2 * (MaxFrame + 1024) + h2_body_size(config) + 256
   return size
 }
@@ -260,31 +259,33 @@ fn h2_valid(config: Config) bool {
       config.http2_slots > 0)
 }
 
-fn h2_start(arena: *mem.Arena, worker: *Worker) {
+fn h2_start(worker: *Worker) in region {
   atomic.store_u64(&h2_writer, #cast(usize, #cast(rawptr, h2_write_stream)), atomic.Release)
   config := worker.config
   pool := &worker.h2
-  pool.states = mem.push_array<H2>(arena, config.http2_connections)
-  pool.free = mem.push_array<usize>(arena, config.http2_connections)
+  pool.states = #alloc([]H2, config.http2_connections)
+  pool.free = #alloc([]usize, config.http2_connections)
   for i in 0..config.http2_connections {
     pool.free[i] = config.http2_connections - 1 - i
   }
   pool.free_count = config.http2_connections
-  pool.slots = mem.push_array<Slot>(arena, config.http2_slots)
-  pool.slot_free = mem.push_array<usize>(arena, config.http2_slots)
-  slot_bytes := mem.push_bytes(arena, config.http2_slots * config.receive_size)
+  pool.slots = #alloc([]Slot, config.http2_slots)
+  pool.slot_free = #alloc([]usize, config.http2_slots)
+  slot_bytes := #alloc([]u8, config.http2_slots * config.receive_size)
+  job_stride := config.job_size + 64
+  slot_jobs := #alloc([]u8, config.http2_slots * job_stride)
   for i in 0..config.http2_slots {
     pool.slots[i].bytes = slot_bytes[i * config.receive_size..(i + 1) * config.receive_size]
-    pool.slots[i].jobs = mem.arena_from_buffer(mem.push_bytes(arena, config.job_size + mem.ArenaBufferOverhead))
+    pool.slots[i].job_slot = slot_jobs[i * job_stride..(i + 1) * job_stride]
     pool.slots[i].index = i
     pool.slot_free[i] = config.http2_slots - 1 - i
   }
   pool.slot_free_count = config.http2_slots
-  pool.block = mem.push_bytes(arena, config.receive_size)
-  pool.fields = mem.push_bytes(arena, config.receive_size)
-  pool.head = mem.push_bytes(arena, MaxFrame + 1024)
-  pool.encoded = mem.push_bytes(arena, MaxFrame + 1024)
-  pool.body = mem.push_bytes(arena, h2_body_size(config))
+  pool.block = #alloc([]u8, config.receive_size)
+  pool.fields = #alloc([]u8, config.receive_size)
+  pool.head = #alloc([]u8, MaxFrame + 1024)
+  pool.encoded = #alloc([]u8, MaxFrame + 1024)
+  pool.body = #alloc([]u8, h2_body_size(config))
 }
 
 // ---------------------------------------------------------------- frames
@@ -1234,9 +1235,6 @@ fn h2_response(worker: *Worker, connection: *Connection, stream_index: usize) ht
   h2 := connection.h2
   h2.current = stream_index
   worker.h2.head_used = 0
-  if worker.request_arena != nil {
-    mem.arena_reset(worker.request_arena)
-  }
   stream := &h2.streams[stream_index]
   stream.output = .Head
   response := http.Response{ output: io.Writer{ data: connection, write: h2_write_stream }, reserve_body: h2_reserve,
@@ -1615,13 +1613,14 @@ fn current_slot(connection: *Connection) *Slot {
   return &connection.worker.h2.slots[stream.slot - 1]
 }
 
-fn h2_job(connection: *Connection) *mem.Arena {
+fn h2_job(connection: *Connection) []u8 {
   stream := current_stream(connection)
   slot := current_slot(connection)
   if slot == nil || slot.job_running || (stream.phase != .Answering && stream.phase != .LargeHead) {
-    return nil
+    empty: []u8
+    return empty
   }
-  return slot.jobs
+  return slot.job_slot
 }
 
 // Not an unanswered stream fails with InvalidInput; a full pool queue with

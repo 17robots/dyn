@@ -7,13 +7,11 @@ DYN=os.environ.get('DYN',str(ROOT/'build/dyn'))
 source=r'''
 use io "core/io"
 use "std/console"
-use mem "heap/mem"
 use wasi "std/os/wasi"
 use terminal "std/terminal"
 fn main() {
-  arena := mem.arena_alloc(65536)
-  defer { mem.arena_release(arena) }
-  arguments := wasi.arguments(arena) catch { #panic("unexpected failure") }
+  region {
+  arguments := wasi.arguments() catch { #panic("unexpected failure") }
   if arguments.len != 3 || arguments[2].len != 5 { #panic("args") }
   if arguments[1].len == 4 {
     _ = wasi.open_read(3, "input.txt") catch {
@@ -35,6 +33,7 @@ fn main() {
   if wasi.random(data[..]) != 0 { #panic("random") }
   now: u64 = 0
   if wasi.clock_time(1, 0, &now) != 0 || now == 0 { #panic("clock") }
+  }
 }
 '''
 js=r'''

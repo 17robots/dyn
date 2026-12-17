@@ -2,10 +2,9 @@
 // The process id and temporary root on Linux.
 use platform "std/os/linux"
 use proc "std/process"
-use mem "heap/mem"
 
-fn temporary_root(arena: *mem.Arena) str {
-  root := proc.environment_or(arena, "TMPDIR", "/tmp")
+fn temporary_root() str in region {
+  root := proc.environment_or("TMPDIR", "/tmp")
   if root.len == 0 { return "/tmp" }
   return root
 }

@@ -14,12 +14,11 @@ DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 source=r'''use wav "heap/audio/wav"
 use io "core/io"
 use "std/console"
-use mem "heap/mem"
 use "core/slice"
 use fs "std/fs"
 fn check(ok: bool) { if !ok { #panic("WAV contract") } }
-fn encode_invalid(arena: *mem.Arena, audio: *const wav.Audio) bool {
-  _ = wav.encode(arena, audio, wav.Encoding.Pcm16) catch err {
+fn encode_invalid(audio: *const wav.Audio) bool in region {
+  _ = wav.encode(audio, wav.Encoding.Pcm16) catch err {
     case err {
       .InvalidInput => { return true }
       _ => { return false }
@@ -27,59 +26,58 @@ fn encode_invalid(arena: *mem.Arena, audio: *const wav.Audio) bool {
   }
   return false
 }
-fn decode_fails(arena: *mem.Arena, data: []const u8) bool {
-  _ = wav.decode(arena, data) catch { return true }
+fn decode_fails(data: []const u8) bool in region {
+  _ = wav.decode(data) catch { return true }
   return false
 }
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer { mem.arena_release(arena) }
+  region {
   samples: [6]f32 = [-1.0,-0.5,0.0,0.25,0.5,1.0]
   audio := wav.Audio{ samples: samples[..], rate: 48000, channels: 2 }
   formats: [5]wav.Encoding = [wav.Encoding.Pcm8,wav.Encoding.Pcm16,wav.Encoding.Pcm24,wav.Encoding.Pcm32,wav.Encoding.Float32]
   paths: [5]str = ["8.wav","16.wav","24.wav","32.wav","float.wav"]
   for i in 0..5 {
-    encoded := wav.encode(arena, &audio, formats[i]) catch { #panic("unexpected failure") }
+    encoded := wav.encode(&audio, formats[i]) catch { #panic("unexpected failure") }
     check(fs_write_file(paths[i],encoded))
-    decoded := wav.decode(arena, encoded) catch { #panic("unexpected failure") }
+    decoded := wav.decode(encoded) catch { #panic("unexpected failure") }
     check(decoded.rate == 48000 && decoded.channels == 2 && decoded.samples.len == 6)
     for j in 0..6 {
       difference := decoded.samples[j] - samples[j]
       check(difference >= -0.008 && difference <= 0.008)
     }
-    before := mem.arena_mark(arena)
     for length in 0..encoded.len {
-      check(decode_fails(arena, encoded[..length]) && mem.arena_mark(arena) == before)
+      region {
+        check(decode_fails(encoded[..length]))
+      }
     }
   }
   audio.channel_mask = 3
-  extended := wav.encode(arena, &audio, wav.Encoding.Pcm24) catch { #panic("unexpected failure") }
-  decoded := wav.decode(arena, extended) catch { #panic("unexpected failure") }
+  extended := wav.encode(&audio, wav.Encoding.Pcm24) catch { #panic("unexpected failure") }
+  decoded := wav.decode(extended) catch { #panic("unexpected failure") }
   check(decoded.channel_mask == 3)
   check(fs_write_file("extended.wav",extended))
-  floating := wav.encode(arena, &audio, wav.Encoding.Float32) catch { #panic("unexpected failure") }
-  _ = wav.decode(arena, floating) catch { #panic("unexpected failure") }
-  before := mem.arena_mark(arena)
+  floating := wav.encode(&audio, wav.Encoding.Float32) catch { #panic("unexpected failure") }
+  _ = wav.decode(floating) catch { #panic("unexpected failure") }
   audio.channel_mask = 1
-  check(encode_invalid(arena, &audio))
-  check(mem.arena_mark(arena) == before)
-  reference := fs.read_all(arena, "reference.wav", 10000) catch { #panic("cannot read a fixture") }
-  decoded = wav.decode(arena, reference) catch { #panic("unexpected failure") }
+  check(encode_invalid(&audio))
+  reference := fs.read_all("reference.wav", 10000) catch { #panic("cannot read a fixture") }
+  decoded = wav.decode(reference) catch { #panic("unexpected failure") }
   check(decoded.samples.len == 5)
   expected: [5]f32 = [-1.0,-0.5,0.0,0.5,0.999969482421875]
   for i in 0..5 { check(decoded.samples[i] == expected[i]) }
   // Every individual header/data mutation must return or decode, never trap.
-  work := mem.push_array<u8>(arena, reference.len)
+  work := #alloc([]u8, reference.len)
   _ = slice.copy(work,reference)
   for at in 0..work.len {
     for bit in 0..8 {
       saved := work[at]
       work[at] ^= #cast(u8,(1 << bit))
-      checkpoint := mem.arena_mark(arena)
-      _ = decode_fails(arena,work)
-      mem.arena_rewind(arena,checkpoint)
+      region {
+        _ = decode_fails(work)
+      }
       work[at] = saved
     }
+  }
   }
 }
 
@@ -118,20 +116,19 @@ with tempfile.TemporaryDirectory(prefix='dyn-wav-') as directory:
     core = r'''use wav "heap/audio/wav"
 use io "core/io"
 use "std/console"
-use mem "heap/mem"
 fn check(ok: bool) { if !ok { #panic("WAV portable") } }
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer { mem.arena_release(arena) }
+  region {
   samples: [6]f32 = [-1.0,-0.5,0.0,0.25,0.5,1.0]
   audio := wav.Audio{ samples: samples[..], rate: 48000, channels: 2, channel_mask: 3 }
   formats: [5]wav.Encoding = [wav.Encoding.Pcm8,wav.Encoding.Pcm16,wav.Encoding.Pcm24,wav.Encoding.Pcm32,wav.Encoding.Float32]
   for encoding in formats {
-    encoded := wav.encode(arena,&audio,encoding) catch { #panic("unexpected failure") }
-    decoded := wav.decode(arena, encoded) catch { #panic("unexpected failure") }
+    encoded := wav.encode(&audio,encoding) catch { #panic("unexpected failure") }
+    decoded := wav.decode(encoded) catch { #panic("unexpected failure") }
     check(decoded.channels == 2 && decoded.rate == 48000 && decoded.channel_mask == 3)
     for i in 0..6 { difference := samples[i] - decoded.samples[i]
       check(difference <= 0.008 && difference >= -0.008) }
+  }
   }
 }
 '''

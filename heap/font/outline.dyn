@@ -16,7 +16,7 @@ fn metric_advance(face: *const Face, index: u16) Point {
   }
   return Point{ x: binary.load_u16_be(face.hmtx[metric * 4..]) }
 }
-fn read_outline(arena: *mem.Arena, face: *const Face, index: u16, depth: usize, budget: *OutlineBudget) Outline {
+fn read_outline(face: *const Face, index: u16, depth: usize, budget: *OutlineBudget) Outline in region {
   if index >= face.glyphs { return Outline{ kind: .Invalid } }
   for i in 0..depth {
     if budget.path[i] == index { return Outline{ kind: .Invalid } }
@@ -39,13 +39,13 @@ fn read_outline(arena: *mem.Arena, face: *const Face, index: u16, depth: usize, 
   if x0 > x1 || y0 > y1 { return Outline{ kind: .Invalid } }
   origin := metric_origin(face, index, x0)
   advance := metric_advance(face, index)
-  if contours < 0 { return composite_outline(arena, face, data, origin, advance, depth, budget) }
+  if contours < 0 { return composite_outline(face, data, origin, advance, depth, budget) }
   if contours == 0 { return Outline{ origin: origin, advance: advance, ok: true } }
   if !fits(data, 10, #cast(usize, contours) * 2 + 2) { return Outline{ kind: .Invalid } }
   count := #cast(usize, binary.load_u16_be(data[10 + (#cast(usize, contours) - 1) * 2..])) + 1
   if count > budget.points { return Outline{ kind: .TooLarge } }
   budget.points -= count
-  ends := mem.push_array<usize>(arena, #cast(usize, contours))
+  ends := #alloc([]usize, #cast(usize, contours))
   for i in 0..ends.len {
     ends[i] = binary.load_u16_be(data[10 + i * 2..])
     if (i != 0 && ends[i] <= ends[i - 1]) || ends[i] >= count { return Outline{ kind: .Invalid } }
@@ -55,8 +55,8 @@ fn read_outline(arena: *mem.Arena, face: *const Face, index: u16, depth: usize, 
   at += 2
   if !fits(data, at, instructions) { return Outline{ kind: .Invalid } }
   at += instructions
-  flags := mem.push_array<u8>(arena, count)
-  points := mem.push_array<Point>(arena, count)
+  flags := #alloc([]u8, count)
+  points := #alloc([]Point, count)
   i: usize = 0
   for i < count {
     if !fits(data, at, 1) { return Outline{ kind: .Invalid } }

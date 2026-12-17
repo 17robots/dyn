@@ -13,7 +13,7 @@ use "std/console"
 use "core/bufio"
 use "std/process"
 use "std/time"
-use "heap/mem"
+use "std/testing"
 use "core/bytes"
 use "core/sync/atomic"
 fn require(value: bool, message: []const u8) { if !value { console.eprintln("{}", message)
@@ -63,83 +63,82 @@ fn main() {
   require(!atomic.compare_exchange_u64(&counter64, 4294967298, 0, atomic.SeqCst), "atomic64 failed CAS")
   require(atomic.compare_exchange_u64(&counter64, 4294967300, 17, atomic.SeqCst), "atomic64 CAS")
   require(atomic.load_u64(&counter64, atomic.SeqCst) == 17, "atomic64 final")
-  backing: [131072+mem.ArenaBufferOverhead]u8
-  arena := mem.arena_from_buffer(backing[..])
-  arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
-  require(arguments.len == 7, "stdlib assertion 49")
-  require(arguments[1] == "space argument", "stdlib assertion 50")
-  require(arguments[2] == "", "stdlib assertion 51")
-  require(arguments[3] == "quote\"inside", "stdlib assertion 52")
-  require(arguments[4] == "trailing\\", "stdlib assertion 53")
-  require(arguments[5] == "café 😀", "stdlib assertion 54")
-  require(arguments[6] == "slashes\\\\\"quote", "stdlib assertion 55")
-  tiny_backing: [1+mem.ArenaBufferOverhead]u8
-  tiny_pad := (16-(#cast(usize,&tiny_backing[0])&15))&15
-  tiny := mem.arena_from_buffer(tiny_backing[tiny_pad..tiny_pad+mem.ArenaHeader+1])
-  unopened := fs.File{}
-  require(!fs.is_open(&unopened), "stdlib assertion 61")
-  fs.close(&unopened)
-  require(fails_with(read_unopened(&unopened, tiny_backing[..]), 4), "stdlib assertion 63")
-  require(fails_with(open_kind("missing-file"), 1), "stdlib assertion 65")
-  created := fs.create_exclusive("café-😀.txt") catch { #panic("stdlib assertion 67") }
-  require(fails_with(create_kind("café-😀.txt"), 3), "stdlib assertion 69")
-  io.write(fs.writer(&created), "abc") catch { #panic("stdlib assertion 72") }
-  fs.sync(&created) catch { #panic("stdlib assertion 73") }
-  moved := created
-  fs.close(&moved)
-  require(!fs.is_open(&moved), "stdlib assertion 75")
-  fs.close(&moved)
-  appended := fs.append("café-😀.txt") catch { #panic("stdlib assertion 79") }
-  fs.write(&appended, "def") catch { #panic("stdlib assertion 79") }
-  fs.close(&appended)
-  opened := fs.open("café-😀.txt") catch { #panic("stdlib assertion 82") }
-  require((fs.seek(&opened, 2, 0) catch 0) == 2, "stdlib assertion 82")
-  contents: [8]u8
-  read := io.read_exact(fs.reader(&opened), contents[..4]) catch 0
-  require(read == 4 && bytes.equal(contents[..4], "cdef"), "stdlib assertion 85")
-  require((io.read(fs.reader(&opened), contents[..]) catch 9) == 0, "stdlib assertion 86")
-  fs.close(&opened)
-  mark := mem.arena_mark(arena)
-  require(fails_with(read_all_kind(arena, "café-😀.txt", 5), 5) && mem.arena_mark(arena) == mark, "stdlib assertion 90")
-  all := fs.read_all(arena, "café-😀.txt", 6) catch { #panic("stdlib assertion 94") }
-  require(bytes.equal(all, "abcdef"), "stdlib assertion 94")
-  require(fs_write_file("café-😀.txt", "z"), "stdlib assertion 95")
-  truncated := fs.read_all(arena, "café-😀.txt", 1) catch { #panic("stdlib assertion 97") }
-  require(bytes.equal(truncated, "z"), "stdlib assertion 97")
-  buffering: usize = 12
-  for buffering <= 16 {
-    lines("abc\r\n\nlonger line\nlast", "abc||longer line|last|", buffering)
-    lines("\r\n\r\r\nx\ry\n\r", "|\r|x\ry|\r|", buffering)
-    lines("12345678\n", "12345678|", buffering)
-    lines("", "", buffering)
-    buffering += 1
+  backing: [131072]u8
+  region backing[..] {
+    arguments := process.arguments() catch { #panic("cannot read arguments") }
+    require(arguments.len == 7, "stdlib assertion 49")
+    require(arguments[1] == "space argument", "stdlib assertion 50")
+    require(arguments[2] == "", "stdlib assertion 51")
+    require(arguments[3] == "quote\"inside", "stdlib assertion 52")
+    require(arguments[4] == "trailing\\", "stdlib assertion 53")
+    require(arguments[5] == "café 😀", "stdlib assertion 54")
+    require(arguments[6] == "slashes\\\\\"quote", "stdlib assertion 55")
+    tiny_backing: [16]u8
+    unopened := fs.File{}
+    require(!fs.is_open(&unopened), "stdlib assertion 61")
+    fs.close(&unopened)
+    require(fails_with(read_unopened(&unopened, tiny_backing[..]), 4), "stdlib assertion 63")
+    require(fails_with(open_kind("missing-file"), 1), "stdlib assertion 65")
+    created := fs.create_exclusive("café-😀.txt") catch { #panic("stdlib assertion 67") }
+    require(fails_with(create_kind("café-😀.txt"), 3), "stdlib assertion 69")
+    io.write(fs.writer(&created), "abc") catch { #panic("stdlib assertion 72") }
+    fs.sync(&created) catch { #panic("stdlib assertion 73") }
+    moved := created
+    fs.close(&moved)
+    require(!fs.is_open(&moved), "stdlib assertion 75")
+    fs.close(&moved)
+    appended := fs.append("café-😀.txt") catch { #panic("stdlib assertion 79") }
+    fs.write(&appended, "def") catch { #panic("stdlib assertion 79") }
+    fs.close(&appended)
+    opened := fs.open("café-😀.txt") catch { #panic("stdlib assertion 82") }
+    require((fs.seek(&opened, 2, 0) catch 0) == 2, "stdlib assertion 82")
+    contents: [8]u8
+    read := io.read_exact(fs.reader(&opened), contents[..4]) catch 0
+    require(read == 4 && bytes.equal(contents[..4], "cdef"), "stdlib assertion 85")
+    require((io.read(fs.reader(&opened), contents[..]) catch 9) == 0, "stdlib assertion 86")
+    fs.close(&opened)
+    mark := testing.alloc_begin()
+    require(fails_with(read_all_kind("café-😀.txt", 5), 5) && testing.alloc_used(mark) == 0, "stdlib assertion 90")
+    all := fs.read_all("café-😀.txt", 6) catch { #panic("stdlib assertion 94") }
+    require(bytes.equal(all, "abcdef"), "stdlib assertion 94")
+    require(fs_write_file("café-😀.txt", "z"), "stdlib assertion 95")
+    truncated := fs.read_all("café-😀.txt", 1) catch { #panic("stdlib assertion 97") }
+    require(bytes.equal(truncated, "z"), "stdlib assertion 97")
+    buffering: usize = 12
+    for buffering <= 16 {
+      lines("abc\r\n\nlonger line\nlast", "abc||longer line|last|", buffering)
+      lines("\r\n\r\r\nx\ry\n\r", "|\r|x\ry|\r|", buffering)
+      lines("12345678\n", "12345678|", buffering)
+      lines("", "", buffering)
+      buffering += 1
+    }
+    // A line longer than the storage fails with Capacity; the next read
+    // continues after it.
+    long_cursor := io.cursor("ab\nlonger\ncd")
+    long_storage: [4]u8
+    long_input := bufio.reader(io.cursor_reader(&long_cursor), long_storage[..])
+    first_line := bufio.read_line(&long_input) catch { #panic("stdlib assertion 111") }
+    require(bytes.equal(first_line, "ab"), "stdlib assertion 111")
+    require(line_kind(&long_input) == 5, "stdlib assertion 112")
+    after_line := bufio.read_line(&long_input) catch { #panic("stdlib assertion 113") }
+    require(!long_input.ended && bytes.equal(after_line, "cd"), "stdlib assertion 113")
+    _ = bufio.read_line(&long_input) catch { #panic("stdlib assertion 113b") }
+    require(long_input.ended, "stdlib assertion 113b")
+    error_storage: [8]u8
+    failing := bufio.reader(io.Reader{ read: error_read }, error_storage[..])
+    require(line_kind(&failing) == 2, "stdlib assertion 115")
+    no_storage := bufio.reader(io.Reader{ read: error_read }, error_storage[..0])
+    require(line_kind(&no_storage) == 4, "stdlib assertion 116")
+    failed_output := bufio.writer(io.Writer{ write: error_write }, error_storage[..])
+    io.write(bufio.writer_adapter(&failed_output), "pending") catch { #panic("stdlib assertion 118") }
+    require(flush_kind(&failed_output) == 2 && failed_output.used == 7, "stdlib assertion 119")
+    require(flush_kind(&failed_output) == 2 && failed_output.used == 7, "stdlib assertion 120")
+    raw_cursor := io.cursor("a\r\nx")
+    raw_input := bufio.reader(io.cursor_reader(&raw_cursor), error_storage[..1])
+    raw_line := bufio.read_until(&raw_input, contents[..], 10) catch { #panic("stdlib assertion 125") }
+    require(!raw_input.ended && bytes.equal(raw_line, "a\r"), "stdlib assertion 125")
+    require(fails_with(environment_kind(""), 4), "stdlib assertion 126")
   }
-  // A line longer than the storage fails with Capacity; the next read
-  // continues after it.
-  long_cursor := io.cursor("ab\nlonger\ncd")
-  long_storage: [4]u8
-  long_input := bufio.reader(io.cursor_reader(&long_cursor), long_storage[..])
-  first_line := bufio.read_line(&long_input) catch { #panic("stdlib assertion 111") }
-  require(bytes.equal(first_line, "ab"), "stdlib assertion 111")
-  require(line_kind(&long_input) == 5, "stdlib assertion 112")
-  after_line := bufio.read_line(&long_input) catch { #panic("stdlib assertion 113") }
-  require(!long_input.ended && bytes.equal(after_line, "cd"), "stdlib assertion 113")
-  _ = bufio.read_line(&long_input) catch { #panic("stdlib assertion 113b") }
-  require(long_input.ended, "stdlib assertion 113b")
-  error_storage: [8]u8
-  failing := bufio.reader(io.Reader{ read: error_read }, error_storage[..])
-  require(line_kind(&failing) == 2, "stdlib assertion 115")
-  no_storage := bufio.reader(io.Reader{ read: error_read }, error_storage[..0])
-  require(line_kind(&no_storage) == 4, "stdlib assertion 116")
-  failed_output := bufio.writer(io.Writer{ write: error_write }, error_storage[..])
-  io.write(bufio.writer_adapter(&failed_output), "pending") catch { #panic("stdlib assertion 118") }
-  require(flush_kind(&failed_output) == 2 && failed_output.used == 7, "stdlib assertion 119")
-  require(flush_kind(&failed_output) == 2 && failed_output.used == 7, "stdlib assertion 120")
-  raw_cursor := io.cursor("a\r\nx")
-  raw_input := bufio.reader(io.cursor_reader(&raw_cursor), error_storage[..1])
-  raw_line := bufio.read_until(&raw_input, contents[..], 10) catch { #panic("stdlib assertion 125") }
-  require(!raw_input.ended && bytes.equal(raw_line, "a\r"), "stdlib assertion 125")
-  require(fails_with(environment_kind(arena, ""), 4), "stdlib assertion 126")
   invalid_child := process.Child{}
   require(fails_with(wait_kind(&invalid_child), 4), "stdlib assertion 128")
   minimum: isize = 0 - #cast(isize, (#max(usize) >> 1)) - 1
@@ -201,12 +200,12 @@ fn create_kind(path: str) u8 {
   fs.close(&file)
   return 0
 }
-fn read_all_kind(arena: *mem.Arena, path: str, maximum: usize) u8 {
-  _ = fs.read_all(arena, path, maximum) catch err { return kind_of(err) }
+fn read_all_kind(path: str, maximum: usize) u8 in region {
+  _ = fs.read_all(path, maximum) catch err { return kind_of(err) }
   return 0
 }
-fn environment_kind(arena: *mem.Arena, name: str) u8 {
-  _ = process.environment(arena, name) catch err { return kind_of(err) }
+fn environment_kind(name: str) u8 in region {
+  _ = process.environment(name) catch err { return kind_of(err) }
   return 0
 }
 fn wait_kind(child: *process.Child) u8 {

@@ -642,7 +642,7 @@ int dyn_link_executable(const DynContext *context, const char *object_path,
 /* Browser modules use a static Wasm link, not a native dynamic library. */
 static int link_wasm(const DynContext *context, const char *object_path, const char *output_path,
                         const char *const *inputs, size_t count, bool verbose) {
-  char executable[4096], support[4096], temporary[4096], imports[8192];
+  char executable[4096], support[4096], region_support[4096], temporary[4096], imports[8192];
   char wasi_support[4096], wasi_start[4096];
   bool wasi = !strcmp(dyn_context_target(context)->kernel, "wasi");
   if (snprintf(imports, sizeof(imports), "--allow-undefined-file=%s.imports", object_path) >= (int)sizeof(imports)) return 2;
@@ -654,22 +654,28 @@ static int link_wasm(const DynContext *context, const char *object_path, const c
   *slash = 0;
   if (snprintf(support, sizeof(support), "%s/dynrt_wasm.o", executable) >= (int)sizeof(support)) return 2;
   if (access(support, R_OK) && snprintf(support, sizeof(support), "%s/../lib/dyn/dynrt_wasm.o", executable) >= (int)sizeof(support)) return 2;
-  if (wasi) {
+  region_support[0] = 0;
+  {
     char *end = strrchr(support, '/');
     if (!end) return 2;
     size_t length = (size_t)(end - support);
-    if (snprintf(wasi_support, sizeof(wasi_support), "%.*s/dynrt_wasi_support.o", (int)length, support) >= (int)sizeof(wasi_support) ||
-        snprintf(wasi_start, sizeof(wasi_start), "%.*s/dynrt_wasi_start.o", (int)length, support) >= (int)sizeof(wasi_start)) return 2;
+    if (snprintf(region_support, sizeof(region_support), "%.*s/dynrt_wasm_region.o", (int)length, support) >= (int)sizeof(region_support)) return 2;
+    if (access(region_support, R_OK)) region_support[0] = 0;
+    if (wasi) {
+      if (snprintf(wasi_support, sizeof(wasi_support), "%.*s/dynrt_wasi_support.o", (int)length, support) >= (int)sizeof(wasi_support) ||
+          snprintf(wasi_start, sizeof(wasi_start), "%.*s/dynrt_wasi_start.o", (int)length, support) >= (int)sizeof(wasi_start)) return 2;
+    }
   }
   const char *selection = getenv("DYN_LINKER");
   if (!selection || strcmp(selection, "external")) {
-    const char **objects = calloc(count + 4, sizeof(*objects));
+    const char **objects = calloc(count + 5, sizeof(*objects));
     char **allowed = NULL;
     size_t object_count = 0, allowed_count = 0;
     uint32_t maximum = 0;
     int result = 2;
     if (!objects) return 2;
     objects[object_count++] = support;
+    if (region_support[0]) objects[object_count++] = region_support;
     objects[object_count++] = object_path;
     if (wasi) { objects[object_count++] = wasi_support; objects[object_count++] = wasi_start; }
     for (size_t i = 0; i < count; ++i) {
@@ -729,7 +735,9 @@ wasm_done:
   args[at++] = "--export-memory";
   args[at++] = "-z"; args[at++] = "stack-size=1048576";
   args[at++] = "-o"; args[at++] = temporary;
-  args[at++] = support; args[at++] = (char *)object_path;
+  args[at++] = support;
+  if (region_support[0]) args[at++] = region_support;
+  args[at++] = (char *)object_path;
   if (wasi) { args[at++] = wasi_support; args[at++] = wasi_start; }
   for (size_t i = 0; i < count; ++i) args[at++] = (char *)inputs[i];
   int status;

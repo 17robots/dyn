@@ -27,6 +27,15 @@ fn thread_number() i64 {
 fn mmap_number() i64 {
   return 222
 }
+fn mprotect_number() i64 {
+  return 226
+}
+fn munmap_number() i64 {
+  return 215
+}
+fn madvise_number() i64 {
+  return 233
+}
 fn write_number() i64 {
   return 64
 }

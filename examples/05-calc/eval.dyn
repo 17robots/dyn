@@ -1,6 +1,5 @@
 // Computing the value of an Expr tree.
 
-use "heap/container/map"
 use "core/math"
 
 // Evaluation fails in its own ways, so it has its own result: a value and a
@@ -59,7 +58,7 @@ fn apply(operator: Operation, left: f64, right: f64) Value {
 
 // A recursive walk. case is exhaustive: add a variant to Expr and every
 // case that does not handle it stops compiling.
-fn evaluate(e: *const Expr, names: *const map.Map<str, f64>) Value {
+fn evaluate(e: *const Expr, names: *const map[str]f64) Value {
   case e.* {
     .Invalid => {
       #panic("a tree with a parse failure is never evaluated")
@@ -68,7 +67,7 @@ fn evaluate(e: *const Expr, names: *const map.Map<str, f64>) Value {
       return Value{ number: n }
     }
     .Variable(v) => {
-      number := map.get(names, v.name) catch {
+      number := names.*[v.name] catch {
         return failure(.UnknownName, v.offset)
       }
       return Value{ number: number }

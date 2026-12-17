@@ -281,21 +281,21 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
     # 9. No processes on iOS.
     programs = {
         'env': 'use "std/console"\nuse process "std/process"\n\nfn main() {\n'
-               '  program := process.start()\n  home := process.environment_or(program.arena, "HOME", "?")\n'
-               '  pipe := process.open_pipe(process.PipeOptions{}) catch { return }\n'
-               '  process.close_pipe(pipe.input)\n  process.close_pipe(pipe.output)\n'
-               '  console.println("{} {}", program.args.len, home)\n}\n',
-        'spawn': 'use process "std/process"\n\nfn main() {\n  program := process.start()\n'
-                 '  argv: [1]str = ["/bin/true"]\n'
-                 '  child := process.spawn(program.arena, "/bin/true", argv[..], process.Options{}) catch { return }\n'
-                 '  _ = process.wait(child, false) catch { return }\n}\n',
-        'pty': 'use pty "std/process/pty"\nuse process "std/process"\n\nfn main() {\n'
-               '  program := process.start()\n  argv: [1]str = ["/bin/sh"]\n'
-               '  t := pty.spawn(program.arena, "/bin/sh", argv[..], pty.Options{}) catch { return }\n'
-               '  pty.close(t)\n}\n',
-        'unix': 'use mem "heap/mem"\nuse unix "std/os/unix"\n\nfn main() {\n  arena := mem.arena_alloc(0)\n'
+               '  program := process.start()\n  region {\n    home := process.environment_or("HOME", "?")\n'
+               '    pipe := process.open_pipe(process.PipeOptions{}) catch { return }\n'
+               '    process.close_pipe(pipe.input)\n    process.close_pipe(pipe.output)\n'
+               '    console.println("{} {}", program.args.len, home)\n  }\n}\n',
+        'spawn': 'use process "std/process"\n\nfn main() {\n  region {\n'
+                 '    argv: [1]str = ["/bin/true"]\n'
+                 '    child := process.spawn("/bin/true", argv[..], process.Options{}) catch { return }\n'
+                 '    _ = process.wait(child, false) catch { return }\n  }\n}\n',
+        'pty': 'use pty "std/process/pty"\n\nfn main() {\n  region {\n'
+               '    argv: [1]str = ["/bin/sh"]\n'
+               '    t := pty.spawn("/bin/sh", argv[..], pty.Options{}) catch { return }\n'
+               '    pty.close(t)\n  }\n}\n',
+        'unix': 'use unix "std/os/unix"\n\nfn main() {\n'
                 '  argv: [1]str = ["/bin/true"]\n'
-                '  _ = unix.spawn(arena, "/bin/true", argv[..], argv[..0], unix.StartOptions{}) catch { return }\n}\n',
+                '  _ = unix.spawn("/bin/true", argv[..], argv[..0], unix.StartOptions{}) catch { return }\n}\n',
     }
     for name, text in programs.items():
         (work / f'proc-{name}').mkdir()

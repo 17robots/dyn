@@ -4,8 +4,6 @@ use interrupt "core/embedded/interrupt"
 // and a clean exit. The board files write to each board's UART.
 use "heap/strings"
 use "std/console"
-use "heap/mem"
-use "heap/container/array"
 
 struct Particle {
   x: f64,
@@ -13,49 +11,51 @@ struct Particle {
 }
 
 fn print_number(label: []const u8, value: u64) {
-  digits: [20 + mem.ArenaBufferOverhead]u8
-  scratch := mem.arena_from_buffer(digits[..])
-  console.print("{}", label)
-  console.print("{}", strings.format_u64(scratch, value))
-  console.print("\n")
+  digits: [256]u8
+  region digits[..] {
+    console.print("{}", label)
+    console.print("{}", strings.format_u64(value))
+    console.print("\n")
+  }
 }
 
 fn main() {
   console.print("hello from bare metal\n")
-  arena := mem.arena_alloc(256 * mem.KiB)
-  defer mem.arena_release(arena)
-  values := array.make_in<u64>(arena)
-  for i in 0..1000 {
-    array.push(&values, #cast(u64, i) * 3)
-  }
-  sum: u64 = 0
-  for value in values.items {
-    sum += value
-  }
-  print_number("sum ", sum)
-  particles := mem.push_array<Particle>(arena, 4)
-  for *particle in particles {
-    particle.velocity = 1.5
-  }
-  for step in 0..100 {
-    for *moving in particles {
-      moving.x += moving.velocity * 0.5
+  region outer {
+    values: [..]u64
+    for i in 0..1000 {
+      #push(&values, #cast(u64, i) * 3)
     }
+    sum: u64 = 0
+    for value in values {
+      sum += value
+    }
+    print_number("sum ", sum)
+    particles := #alloc([]Particle, 4)
+    for *particle in particles {
+      particle.velocity = 1.5
+    }
+    for step in 0..100 {
+      for *moving in particles {
+        moving.x += moving.velocity * 0.5
+      }
+    }
+    print_number("position ", #cast(u64, particles[3].x))
+    region scratch(from: &outer) {
+      bytes := #alloc([]u8, 4096)
+      bytes[4095] = 7
+      print_number("scratch ", #cast(u64, bytes[4095]))
+    }
+    outer_irq := interrupt.disable()
+    inner_irq := interrupt.disable()
+    interrupt.restore(inner_irq)
+    interrupt.restore(outer_irq)
+    uart_write("mmio\n")
+    // 64-bit arithmetic is register pairs on the 32-bit targets.
+    big: u64 = 0xFFFFFFFF
+    big = big * 3 + 7
+    print_number("wide ", big / 5 + big % 1000)
+    pointer_size := #sizeof(usize)
+    print_number("usize ", #cast(u64, pointer_size) * 8)
   }
-  print_number("position ", #cast(u64, particles[3].x))
-  scratch := mem.arena_from_source(mem.within(arena, 4 * mem.KiB + mem.ArenaBufferOverhead))
-  bytes := mem.push_array<u8>(scratch, 4096)
-  bytes[4095] = 7
-  print_number("scratch ", #cast(u64, bytes[4095]))
-  outer := interrupt.disable()
-  inner := interrupt.disable()
-  interrupt.restore(inner)
-  interrupt.restore(outer)
-  uart_write("mmio\n")
-  // 64-bit arithmetic is register pairs on the 32-bit targets.
-  big: u64 = 0xFFFFFFFF
-  big = big * 3 + 7
-  print_number("wide ", big / 5 + big % 1000)
-  pointer_size := #sizeof(usize)
-  print_number("usize ", #cast(u64, pointer_size) * 8)
 }

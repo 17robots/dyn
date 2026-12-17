@@ -8,15 +8,19 @@ ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 SOURCE=r'''use parse "core/parse"
 use sort "core/sort"
-use mem "heap/mem"
+use testing "std/testing"
 use mdesk "heap/encoding/mdesk"
 use json "heap/encoding/json"
-fn mdesk_offset(arena:*mem.Arena, source:[]const u8) usize {
-  _=mdesk.parse(arena,source) catch err { return parse.offset(err) }
+fn mdesk_offset(source:[]const u8) usize {
+  region {
+    _=mdesk.parse(source) catch err { return parse.offset(err) }
+  }
   #panic("mdesk accepted malformed text")
 }
-fn json_offset(arena:*mem.Arena, source:str) usize {
-  _=json.parse(arena,source) catch err { return parse.offset(err) }
+fn json_offset(source:str) usize {
+  region {
+    _=json.parse(source) catch err { return parse.offset(err) }
+  }
   #panic("JSON accepted malformed text")
 }
 fn main() {
@@ -31,20 +35,20 @@ fn main() {
   }
   empty:[0]i32
   if (sort.search(empty[..],0) catch 99)!=99 { #panic("empty search") }
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  prefix:=mem.push<u8>(arena)
-  prefix.*=91
-  mark:=mem.arena_mark(arena)
-  if mdesk_offset(arena,"valid: 1\nbroken: {") != 17 { #panic("mdesk error offset") }
-  if mem.arena_mark(arena)!=mark || prefix.*!=91 { #panic("failed parse rollback") }
-  valid:=mdesk.parse(arena,"valid: 1") catch { #panic("parse after failure") }
-  if mdesk.is_missing(valid) { #panic("parse after failure") }
-  jsonmark:=mem.arena_mark(arena)
-  if json_offset(arena,"{broken") != 1 || mem.arena_mark(arena)!=jsonmark { #panic("JSON syntax offset/rollback") }
-  if json_offset(arena,"null garbage") != 5 || mem.arena_mark(arena)!=jsonmark { #panic("JSON trailing offset") }
-  validjson:=json.parse(arena,"null") catch { #panic("JSON success") }
-  if validjson.kind!=json.Kind.Null { #panic("JSON success fields") }
+  region {
+    prefix:=#alloc(u8)
+    prefix.*=91
+    mark:=testing.alloc_begin()
+    if mdesk_offset("valid: 1\nbroken: {") != 17 { #panic("mdesk error offset") }
+    if testing.alloc_used(mark)!=0 || prefix.*!=91 { #panic("failed parse rollback") }
+    valid:=mdesk.parse("valid: 1") catch { #panic("parse after failure") }
+    if mdesk.is_missing(valid) { #panic("parse after failure") }
+    jsonmark:=testing.alloc_begin()
+    if json_offset("{broken") != 1 || testing.alloc_used(jsonmark)!=0 { #panic("JSON syntax offset/rollback") }
+    if json_offset("null garbage") != 5 || testing.alloc_used(jsonmark)!=0 { #panic("JSON trailing offset") }
+    validjson:=json.parse("null") catch { #panic("JSON success") }
+    if validjson.kind!=json.Kind.Null { #panic("JSON success fields") }
+  }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-std-misses-') as directory:

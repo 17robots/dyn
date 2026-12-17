@@ -1,7 +1,6 @@
 // Port of the bounded lexer in src/parser.c. Token kinds, error messages and
 // work charging match the C parser byte for byte so the dumps can be compared.
 use "core/bytes"
-use "heap/mem"
 use "heap/strings"
 use slices "core/slice"
 
@@ -36,18 +35,18 @@ struct Tree {
   error: str,
   error_offset: u32,
   error_kind: ErrorKind,
+  mem: region,
 }
 
-// Grows a slice with a separate count by doubling into arena, copying when the
-// slice is not the arena's newest allocation, like realloc in the C parser.
+// Grows a slice with a separate count by doubling into the active region.
 // Returns the new element's index.
-fn append_grow<T>(items: *[]T, count: *usize, arena: *mem.Arena, value: T) usize {
+fn append_grow<T>(items: *[]T, count: *usize, value: T) usize in region {
   if count.* == items.*.len {
     capacity := items.*.len * 2
     if capacity == 0 {
       capacity = 8
     }
-    grown := mem.push_array<T>(arena, capacity)
+    grown := #alloc([]T, capacity)
     _ = slices.copy(grown, items.*[..count.*])
     items.* = grown
   }
@@ -68,7 +67,6 @@ struct Parser {
   work_remaining: *u64,
   token: Token,
   tree: *Tree,
-  arena: *mem.Arena,
 }
 
 fn alpha(c: u8) bool {
@@ -103,7 +101,9 @@ fn fail(p: *Parser, offset: u32, message: str) {
 fn propagate_error(p: *Parser, from: *const Tree) {
   if !p.tree.failed && from.failed {
     p.tree.failed = true
-    p.tree.error = from.error
+    in p.tree.mem {
+      p.tree.error = #clone(from.error)
+    }
     p.tree.error_offset = from.error_offset
     p.tree.error_kind = from.error_kind
   }

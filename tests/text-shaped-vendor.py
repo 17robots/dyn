@@ -15,7 +15,7 @@ def lit(text): return '"'+''.join(f'\\x{x:02x}' for x in text.encode())+'"'
 SOURCE=r'''use layout "vendor/text/layout"
 use hb "vendor/harfbuzz"
 use bidi "vendor/fribidi"
-use mem "heap/mem"
+use testing "std/testing"
 use "core/io"
 use fs "std/fs"
 use dynlib "std/dynlib"
@@ -48,8 +48,8 @@ fn failure_of(err: io.IoErr) Failure {
   }
 }
 struct layout_build_Outcome { value: layout.Layout, failure: Failure, kind: Kind }
-fn layout_build(a0: *mem.Arena, p0:[]const u8, p1:layout.Font, p2:*const hb.Api, p3:*const bidi.Api, p4:layout.Options) layout_build_Outcome {
-  value := layout.build(a0, p0, p1, p2, p3, p4) catch err {
+fn layout_build(p0:[]const u8, p1:layout.Font, p2:*const hb.Api, p3:*const bidi.Api, p4:layout.Options) layout_build_Outcome in region {
+  value := layout.build(p0, p1, p2, p3, p4) catch err {
     failure := failure_of(err)
     return layout_build_Outcome{ failure: failure, kind: failure.kind }
   }
@@ -110,8 +110,8 @@ fn context_select(data:rawptr,text:[]const u8) layout.Face {
  return layout.Face{font:data,data:data}
 }
 fn reject(data:rawptr,text:[]const u8) layout.Face {return layout.Face{}}
-fn save(arena:*mem.Arena,result:*const layout.Layout,path:str) {
- out:=mem.push_bytes(arena,4+result.glyphs.len*32)
+fn save(result:*const layout.Layout,path:str) in region {
+ out:=#alloc([]u8, 4+result.glyphs.len*32)
  binary.store_u32_le(out[..4],#cast(u32,result.glyphs.len))
  for i in 0..result.glyphs.len {
   g:=result.glyphs[i]
@@ -130,81 +130,80 @@ fn cluster_invalid(value:*const layout.Layout, offset:usize) bool {
  return false
 }
 fn main() {
- arena:=mem.arena_alloc(0)
- defer mem.arena_release(arena)
- hb_library:=dynlib_open("HB_LIBRARY",dynlib.Now)
- bidi_library:=dynlib_open("BIDI_LIBRARY",dynlib.Now)
- check(!failed(hb_library.failure) && !failed(bidi_library.failure))
- defer {_=dynlib_close(&hb_library.value)
-  _=dynlib_close(&bidi_library.value)}
- h:=hb_load(hb_library.value)
- b:=bidi_load(bidi_library.value)
- check(!failed(h.failure) && !failed(b.failure))
- data := fs.read_all(arena, "font.ttf", 10000000) catch { #panic("cannot read a fixture") }
- created:=hb_font_owned(&h.api,data,0)
- check(!failed(created.failure))
- defer h.api.font_destroy(created.value)
- h.api.font_set_scale(created.value,2048,2048)
- font:=layout.Font{data:created.value,select:select,line_height:40,space_advance:10.171875}
- other:=hb_font_owned(&h.api,data,0)
- check(!failed(other.failure))
- other_font=other.value
- defer h.api.font_destroy(other.value)
- h.api.font_set_scale(other.value,2048,2048)
- fallback:=layout_build(arena,"بجح",layout.Font{data:created.value,select:context_select,line_height:40,space_advance:10.171875},&h.api,&b.api,layout.Options{})
- check(!failed(fallback.failure) && fallback.value.glyphs.len==3)
- save(arena,&fallback.value,"actual-fallback.bin")
- CASES
- empty:=layout_build(arena,"",font,&h.api,&b.api,layout.Options{})
- check(!failed(empty.failure) && empty.value.lines.len==1 && empty.value.glyphs.len==0 && empty.value.height==40.0)
- eof:=layout.cluster_at(&empty.value,0) catch { #panic("cluster_at") }
- check(eof.start==0 && eof.end==0)
- multiline:=layout_build(arena,"a\r\n\nאבג\xe2\x80\xa8z",font,&h.api,&b.api,layout.Options{})
- check(!failed(multiline.failure) && multiline.value.lines.len==4 && multiline.value.lines[1].start==3 && multiline.value.lines[2].start==4)
- rtl:=layout_build(arena,"אבג",font,&h.api,&b.api,layout.Options{})
- check(!failed(rtl.failure) && rtl.value.glyphs[0].start>rtl.value.glyphs[rtl.value.glyphs.len-1].start)
- _=layout.at_point(&rtl.value,-10.0,0.0) catch { #panic("at_point") }
- right:=layout.at_point(&rtl.value,10000.0,0.0) catch { #panic("at_point") }
- check(right.start==0 && right.end==0)
- mark:=mem.arena_mark(arena)
- check(layout_build(arena,"\xff",font,&h.api,&b.api,layout.Options{}).kind==Kind.InvalidInput && mem.arena_mark(arena)==mark)
- check(layout_build(arena,"x",layout.Font{select:reject,line_height:40,space_advance:10.0},&h.api,&b.api,layout.Options{}).kind==Kind.NotFound && mem.arena_mark(arena)==mark)
- wrapped:=layout_build(arena,"office office السلام abc אבג",font,&h.api,&b.api,layout.Options{width:65})
- check(!failed(wrapped.failure) && wrapped.value.lines.len>1)
- for line in wrapped.value.lines {
-  if line.width>65.0 {check(line.glyph_count>0)
-   first:=wrapped.value.glyphs[line.glyph_start]
-   for i in line.glyph_start..line.glyph_start+line.glyph_count {check(wrapped.value.glyphs[i].start==first.start)}
+ region {
+  hb_library:=dynlib_open("HB_LIBRARY",dynlib.Now)
+  bidi_library:=dynlib_open("BIDI_LIBRARY",dynlib.Now)
+  check(!failed(hb_library.failure) && !failed(bidi_library.failure))
+  defer {_=dynlib_close(&hb_library.value)
+   _=dynlib_close(&bidi_library.value)}
+  h:=hb_load(hb_library.value)
+  b:=bidi_load(bidi_library.value)
+  check(!failed(h.failure) && !failed(b.failure))
+  data := fs.read_all("font.ttf", 10000000) catch { #panic("cannot read a fixture") }
+  created:=hb_font_owned(&h.api,data,0)
+  check(!failed(created.failure))
+  defer h.api.font_destroy(created.value)
+  h.api.font_set_scale(created.value,2048,2048)
+  font:=layout.Font{data:created.value,select:select,line_height:40,space_advance:10.171875}
+  other:=hb_font_owned(&h.api,data,0)
+  check(!failed(other.failure))
+  other_font=other.value
+  defer h.api.font_destroy(other.value)
+  h.api.font_set_scale(other.value,2048,2048)
+  fallback:=layout_build("بجح",layout.Font{data:created.value,select:context_select,line_height:40,space_advance:10.171875},&h.api,&b.api,layout.Options{})
+  check(!failed(fallback.failure) && fallback.value.glyphs.len==3)
+  save(&fallback.value,"actual-fallback.bin")
+  CASES
+  empty:=layout_build("",font,&h.api,&b.api,layout.Options{})
+  check(!failed(empty.failure) && empty.value.lines.len==1 && empty.value.glyphs.len==0 && empty.value.height==40.0)
+  eof:=layout.cluster_at(&empty.value,0) catch { #panic("cluster_at") }
+  check(eof.start==0 && eof.end==0)
+  multiline:=layout_build("a\r\n\nאבג\xe2\x80\xa8z",font,&h.api,&b.api,layout.Options{})
+  check(!failed(multiline.failure) && multiline.value.lines.len==4 && multiline.value.lines[1].start==3 && multiline.value.lines[2].start==4)
+  rtl:=layout_build("אבג",font,&h.api,&b.api,layout.Options{})
+  check(!failed(rtl.failure) && rtl.value.glyphs[0].start>rtl.value.glyphs[rtl.value.glyphs.len-1].start)
+  _=layout.at_point(&rtl.value,-10.0,0.0) catch { #panic("at_point") }
+  right:=layout.at_point(&rtl.value,10000.0,0.0) catch { #panic("at_point") }
+  check(right.start==0 && right.end==0)
+  mark:=testing.alloc_begin()
+  check(layout_build("\xff",font,&h.api,&b.api,layout.Options{}).kind==Kind.InvalidInput && testing.alloc_used(mark)==0)
+  check(layout_build("x",layout.Font{select:reject,line_height:40,space_advance:10.0},&h.api,&b.api,layout.Options{}).kind==Kind.NotFound && testing.alloc_used(mark)==0)
+  wrapped:=layout_build("office office السلام abc אבג",font,&h.api,&b.api,layout.Options{width:65})
+  check(!failed(wrapped.failure) && wrapped.value.lines.len>1)
+  for line in wrapped.value.lines {
+   if line.width>65.0 {check(line.glyph_count>0)
+    first:=wrapped.value.glyphs[line.glyph_start]
+    for i in line.glyph_start..line.glyph_start+line.glyph_count {check(wrapped.value.glyphs[i].start==first.start)}
+   }
   }
+  for g in wrapped.value.glyphs {check(g.start<g.end && g.end<=wrapped.value.text.len)
+   hit:=layout.cluster_at(&wrapped.value,g.start) catch { #panic("cluster_at") }
+   check(hit.start==g.start && hit.end==g.end)
+  }
+  check(cluster_invalid(&wrapped.value,wrapped.value.text.len+1))
+  alias:=layout_build(wrapped.value.text,font,&h.api,&b.api,layout.Options{})
+  check(!failed(alias.failure) && bytes.equal(alias.value.text,wrapped.value.text))
+  // A long unwrapped editor line must not perform a source scan per glyph.
+  long_text:=#alloc([]u8, 20000)
+  for i in 0..long_text.len {long_text[i]=120}
+  long_line:=layout_build(long_text,font,&h.api,&b.api,layout.Options{})
+  check(!failed(long_line.failure) && long_line.value.glyphs.len==20000 && long_line.value.lines.len==1)
+  long_hit:=layout.at_point(&long_line.value,long_line.value.width-1.0,0.0) catch { #panic("at_point") }
+  check(long_hit.start==19999)
+  missing:=layout_build("कर्म",font,&h.api,&b.api,layout.Options{width:5})
+  check(!failed(missing.failure))
+  for g in missing.value.glyphs {check(g.start<g.end && g.end<=12)}
+  dash:=layout_build("-",font,&h.api,&b.api,layout.Options{})
+  soft:=layout_build("ab\xc2\xadcd",font,&h.api,&b.api,layout.Options{width:55})
+  check(!failed(dash.failure) && !failed(soft.failure) && soft.value.lines.len==2)
+  soft_line:=soft.value.lines[0]
+  soft_glyph:=soft.value.glyphs[soft_line.glyph_start+soft_line.glyph_count-1]
+  check(soft_glyph.id==dash.value.glyphs[0].id && soft_glyph.start==2 && soft_glyph.end==4)
+  mixed:=layout_build("abc אבג",font,&h.api,&b.api,layout.Options{})
+  check(!failed(mixed.failure))
+  mixed_eof:=layout.cluster_at(&mixed.value,mixed.value.text.len) catch { #panic("cluster_at") }
+  check(mixed_eof.rtl && mixed_eof.x<mixed.value.width)
  }
- for g in wrapped.value.glyphs {check(g.start<g.end && g.end<=wrapped.value.text.len)
-  hit:=layout.cluster_at(&wrapped.value,g.start) catch { #panic("cluster_at") }
-  check(hit.start==g.start && hit.end==g.end)
- }
- check(cluster_invalid(&wrapped.value,wrapped.value.text.len+1))
- alias:=layout_build(arena,wrapped.value.text,font,&h.api,&b.api,layout.Options{})
- check(!failed(alias.failure) && bytes.equal(alias.value.text,wrapped.value.text))
- // A long unwrapped editor line must not perform a source scan per glyph.
- long_text:=mem.push_bytes(arena,20000)
- for i in 0..long_text.len {long_text[i]=120}
- long_line:=layout_build(arena,long_text,font,&h.api,&b.api,layout.Options{})
- check(!failed(long_line.failure) && long_line.value.glyphs.len==20000 && long_line.value.lines.len==1)
- long_hit:=layout.at_point(&long_line.value,long_line.value.width-1.0,0.0) catch { #panic("at_point") }
- check(long_hit.start==19999)
- missing:=layout_build(arena,"कर्म",font,&h.api,&b.api,layout.Options{width:5})
- check(!failed(missing.failure))
- for g in missing.value.glyphs {check(g.start<g.end && g.end<=12)}
- dash:=layout_build(arena,"-",font,&h.api,&b.api,layout.Options{})
- soft:=layout_build(arena,"ab\xc2\xadcd",font,&h.api,&b.api,layout.Options{width:55})
- check(!failed(dash.failure) && !failed(soft.failure) && soft.value.lines.len==2)
- soft_line:=soft.value.lines[0]
- soft_glyph:=soft.value.glyphs[soft_line.glyph_start+soft_line.glyph_count-1]
- check(soft_glyph.id==dash.value.glyphs[0].id && soft_glyph.start==2 && soft_glyph.end==4)
- mixed:=layout_build(arena,"abc אבג",font,&h.api,&b.api,layout.Options{})
- check(!failed(mixed.failure))
- mixed_eof:=layout.cluster_at(&mixed.value,mixed.value.text.len) catch { #panic("cluster_at") }
- check(mixed_eof.rtl && mixed_eof.x<mixed.value.width)
-
 }
 
 // Writes data to path; whether it worked.
@@ -257,7 +256,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-shaped-layout-') as directory:
     for i,text in enumerate(CASES):
         (work/f'case-{i}.txt').write_text(text,encoding='utf-8')
         subprocess.run([str(work/'oracle'),'font.ttf',f'case-{i}.txt',f'expected-{i}.bin'],cwd=work,check=True)
-        cases.append(f'result_{i}:=layout_build(arena,{lit(text)},font,&h.api,&b.api,layout.Options{{}})\ncheck(!failed(result_{i}.failure))\nsave(arena,&result_{i}.value,"actual-{i}.bin")')
+        cases.append(f'result_{i}:=layout_build({lit(text)},font,&h.api,&b.api,layout.Options{{}})\ncheck(!failed(result_{i}.failure))\nsave(&result_{i}.value,"actual-{i}.bin")')
     source=SOURCE.replace('CASES','\n'.join(cases)).replace('HB_LIBRARY',ctypes.util.find_library('harfbuzz') or 'libharfbuzz.so.0').replace('BIDI_LIBRARY',ctypes.util.find_library('fribidi') or 'libfribidi.so.0')
     (work/'main.dyn').write_text(source,encoding='utf-8')
     for flags in (['--debug'],['--release'],['--release','--opt-level','3']):

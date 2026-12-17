@@ -13,6 +13,36 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.77
+
+- **Native regions and built-in dynamic containers:** Replaced `heap/mem`
+  (`Arena`/`Allocator`) and `heap/container/{array,map,set}` with first-class
+  lexical `region` / `in region` / struct-owned `region` fields (`nocopy`),
+  stack-backed regions (`region scratch(buf[..])`), `#clear` / `#take`, and
+  native `[..]T` dynamic slices and `map[K]V` maps across the compiler, runtime,
+  standard library, vendor bindings, Book, guides, and examples.
+  - Compile-time escape and lifetime checking prevents region-allocated values
+    from escaping outer scopes or crossing `thread.spawn`, and plain `fn`
+    signatures (without `in region`) are guaranteed not to heap-allocate.
+  - Per-thread sharded region runtime (`runtime/support/region.dyn`) with
+    512 B small-object pools, 64 KiB block recycling, and jumbo block release.
+- **Region runtime and X11 performance optimizations:**
+  - `runtime/support/linux.dyn`: passes `MADV_NOHUGEPAGE` on `< 2 MiB` region
+    slabs and VA commits to prevent Linux Transparent Huge Pages (`always`)
+    from inflating small regions into 2 MiB pages while keeping `>= 2 MiB`
+    slabs huge-page eligible.
+  - `runtime/support/region.dyn`: tracks per-block `touched` high-water bytes
+    so recycled blocks only zero bytes actually written (avoiding faulting
+    untouched tail pages), and upgrades `region_zero` / `region_copy` to 8-byte
+    `u64` bulk loops.
+  - `vendor/window/x11`: lazy-loads `libGL.so.1` on demand (`window.open()` /
+    `gl_proc()`) instead of eagerly linking `-lGL`, eliminating OpenGL/GPU
+    driver startup overhead (`~8 ms`, `~42 MiB` RSS) in TUI/headless runs while
+    preserving `LD_PRELOAD` interposition for GUI windows.
+- **Race instrumentation fix:** Deep-cloned auto-pinned base expressions and
+  cached `&lhs` once on region-struct overwrites in `sema_regions.inc` so
+  `--race` / `--strict` lowering never mutates shared AST nodes.
+
 ## 0.1.0-preview.74
 
 - **First-class `str` type and stdlib migration:** `str` is now a distinct

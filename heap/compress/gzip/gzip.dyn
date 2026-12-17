@@ -1,4 +1,3 @@
-use mem "heap/mem"
 use deflate "heap/compress/deflate"
 use binary "core/encoding/binary"
 use io "core/io"
@@ -9,35 +8,24 @@ use parse "core/parse"
 // shape is every codec's: compress, compress_to, compress_bound, decompress,
 // decoder and decoder_reader, and resume for incremental input.
 
-// One member, into arena; consumed identifies the next member or trailing
-// data. Malformed input fails with Invalid at the byte where decoding stopped.
-pub fn decompress(arena: *mem.Arena, source: []const u8) deflate.Inflated!parse.ParseErr {
-  room := mem.arena_room(arena)
+// One member, into the active region; consumed identifies the next member or
+// trailing data. Malformed input fails with Invalid at the byte where decoding
+// stopped.
+pub fn decompress(source: []const u8) deflate.Inflated!parse.ParseErr in region out {
   capacity := 4 * source.len + 1024
-  if capacity > room {
-    capacity = room
-  }
   for capacity <= #max(usize) / 4 {
-    mark := mem.arena_mark(arena)
-    space := mem.push_bytes(arena, capacity)
-    member := State{}
-    progress := resume(&member, space, source) catch err {
-      mem.arena_rewind(arena, mark)
-      fail err
-    }
-    if progress.ended {
-      mem.arena_rewind(arena, mark + progress.written)
-      return deflate.Inflated{ value: space[..progress.written], consumed: progress.consumed }
-    }
-    mem.arena_rewind(arena, mark)
-    if !progress.full { fail .Invalid(progress.consumed) }
-    if capacity == room {
-      #panic("arena exhausted: the output does not fit")
+    region scratch {
+      space := #alloc([]u8, capacity)
+      member := State{}
+      progress := try resume(&member, space, source)
+      if progress.ended {
+        in out {
+          return deflate.Inflated{ value: #clone(space[..progress.written]), consumed: progress.consumed }
+        }
+      }
+      if !progress.full { fail .Invalid(progress.consumed) }
     }
     capacity = capacity * 2
-    if capacity > room {
-      capacity = room
-    }
   }
   #panic("output size overflows")
 }
@@ -117,14 +105,14 @@ pub fn compress_to(destination: []u8, source: []const u8, level: i32, encoder: *
   return destination[..at + 8]
 }
 
-// compress_to with the output in arena. The encoder workspace is taken from
-// arena and given back; only the output stays. It cannot fail: the output
-// is sized by compress_bound.
-pub fn compress(arena: *mem.Arena, source: []const u8, level: i32) []u8 {
-  output := mem.push_bytes(arena, compress_bound(source.len))
-  mark := mem.arena_mark(arena)
-  encoder := mem.push<deflate.Encoder>(arena)
-  encoded := compress_to(output, source, level, encoder) catch { #panic("gzip.compress: output sized by compress_bound") }
-  mem.arena_rewind(arena, mark)
-  return encoded
+// compress_to with the output in the active region. The encoder workspace is
+// allocated in a temporary scratch region; only the output stays. It cannot
+// fail: the output is sized by compress_bound.
+pub fn compress(source: []const u8, level: i32) []u8 in region out {
+  region scratch {
+    output := #alloc([]u8, compress_bound(source.len))
+    encoder := #alloc(deflate.Encoder)
+    encoded := compress_to(output, source, level, encoder) catch { #panic("gzip.compress: output sized by compress_bound") }
+    in out { return #clone(encoded) }
+  }
 }

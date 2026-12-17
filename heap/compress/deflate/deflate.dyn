@@ -1,4 +1,3 @@
-use mem "heap/mem"
 use parse "core/parse"
 use "core/io"
 use "core/slice"
@@ -738,36 +737,27 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
   }
   return Progress{ written: state.written, consumed: state.reader.at, ended: state.stage == 3 && !state.failed && !state.full, full: state.full }
 }
-// Output in arena and the input bytes used. Malformed input fails with
-// InvalidInput, nothing pushed.
+// Output in the active region and the input bytes used. Malformed input fails
+// with Invalid at the byte where decoding stopped, allocating nothing in out.
 pub struct Inflated { value: []u8, consumed: usize }
 
-// RFC 1951 stored, fixed-Huffman, and dynamic-Huffman DEFLATE, into arena.
-// Malformed input fails with Invalid at the byte where decoding stopped.
-pub fn decompress(arena: *mem.Arena, input: []const u8) Inflated!parse.ParseErr {
-  room := mem.arena_room(arena)
+// RFC 1951 stored, fixed-Huffman, and dynamic-Huffman DEFLATE, into the active
+// region. Malformed input fails with Invalid at the byte where decoding stopped.
+pub fn decompress(input: []const u8) Inflated!parse.ParseErr in region out {
   capacity := 4 * input.len + 1024
-  if capacity > room {
-    capacity = room
-  }
   for capacity <= #max(usize) / 4 {
-    mark := mem.arena_mark(arena)
-    space := mem.push_bytes(arena, capacity)
-    engine := InflateState{}
-    progress := resume_impl(&engine, space, input, false)
-    if progress.ended {
-      mem.arena_rewind(arena, mark + progress.written)
-      return Inflated{ value: space[..progress.written], consumed: progress.consumed }
-    }
-    mem.arena_rewind(arena, mark)
-    if !engine.full { fail .Invalid(progress.consumed) }
-    if capacity == room {
-      #panic("arena exhausted: the output does not fit")
+    region scratch {
+      space := #alloc([]u8, capacity)
+      engine := InflateState{}
+      progress := resume_impl(&engine, space, input, false)
+      if progress.ended {
+        in out {
+          return Inflated{ value: #clone(space[..progress.written]), consumed: progress.consumed }
+        }
+      }
+      if !engine.full { fail .Invalid(progress.consumed) }
     }
     capacity = capacity * 2
-    if capacity > room {
-      capacity = room
-    }
   }
   #panic("output size overflows")
 }

@@ -72,12 +72,9 @@ cases = {
   output: [16]u8
   if raw.stbir_resize_uint8_linear(&input[0], 2, 2, 0, &output[0], 4, 4, 0, raw.STBIR_1CHANNEL) == nil { #panic("resize") }
   if output[0] != 33 || output[15] != 33 { #panic("pixels") }
-  storage: [131072]u8
-  arena := mem.arena_from_buffer(storage[..])
   scaled: [16]u8
-  image.resize(arena, input[..], 2, 2, scaled[..], 4, 4, 1, false) catch { #panic("arena wrapper coexistence") }
-  if mem.arena_used(arena) != 0 { #panic("arena wrapper coexistence") }
-  if scaled[0] != 33 || scaled[15] != 33 { #panic("arena pixels") }''',
+  image.resize(input[..], 2, 2, scaled[..], 4, 4, 1, false) catch { #panic("wrapper coexistence") }
+  if scaled[0] != 33 || scaled[15] != 33 { #panic("wrapper pixels") }''',
     'vulkan': '''library := dynlib.open("libvulkan.so.1", dynlib.Now) catch { #panic("loader") }
   symbol := dynlib.symbol(library, "vkEnumerateInstanceVersion") catch { #panic("procedure") }
   version: u32 = 0
@@ -233,7 +230,7 @@ try:
             if name == 'opengl':
                 imports += 'recorded_mask: u32 = 0\nfn record_clear(mask: u32) {\nrecorded_mask = mask\n}\n'
             if name == 'stb_image_resize':
-                imports += 'use "heap/mem"\nuse image "vendor/stb/image_resize"\n'
+                imports += 'use image "vendor/stb/image_resize"\n'
             (work / 'main.dyn').write_text(imports + 'fn main() {\nif !raw.verify_layout() { #panic("layout") }\n' + body + '\n}\n')
             for mode in ([], ['--release']):
                 result = subprocess.run([dyn, 'build', str(work), '--no-cache', '--max-work', '100000000', '--output', str(work / 'test'), *mode], env=env, text=True, capture_output=True, timeout=180)

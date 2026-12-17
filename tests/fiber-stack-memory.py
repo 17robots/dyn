@@ -18,7 +18,6 @@ if sys.platform != 'linux' or not setting.exists() or '[always]' not in setting.
 SOURCE = r'''use "std/fiber"
 use "std/fs"
 use "std/console"
-use "heap/mem"
 use "core/parse"
 
 struct Work { count: usize }
@@ -30,41 +29,41 @@ fn work(w: *Work) {
 }
 
 fn resident_kib() u64 {
-  arena := mem.arena_alloc(mem.MiB)
-  defer mem.arena_release(arena)
-  text := fs.read_all(arena, "/proc/self/statm", 4096) catch { return 0 }
-  space: usize = 0
-  for space < text.len && text[space] != ' ' {
-    space += 1
+  region {
+    text := fs.read_all("/proc/self/statm", 4096) catch { return 0 }
+    space: usize = 0
+    for space < text.len && text[space] != ' ' {
+      space += 1
+    }
+    rest := text[space + 1..]
+    end: usize = 0
+    for end < rest.len && rest[end] != ' ' {
+      end += 1
+    }
+    return (parse.value_bytes<u64>(rest[..end]) catch 0) * 4
   }
-  rest := text[space + 1..]
-  end: usize = 0
-  for end < rest.len && rest[end] != ' ' {
-    end += 1
-  }
-  return (parse.value_bytes<u64>(rest[..end]) catch 0) * 4
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  w := Work{}
-  fibers: [16]*fiber.Fiber
-  before := resident_kib()
-  for i in 0..16 {
-    fibers[i] = fiber.alloc(arena, 4 * mem.MiB - 64 * mem.KiB, work, &w) catch { #panic("alloc") }
-    _ = fiber.resume(fibers[i])
-  }
-  grown := resident_kib() - before
-  for i in 0..16 {
-    _ = fiber.resume(fibers[i])
-    fiber.release(fibers[i])
-  }
-  if w.count != 32 { #panic("count") }
-  if grown < 1024 {
-    console.println("sparse")
-  } else {
-    console.println("{} KiB resident for 16 fibers", grown)
+  region {
+    w := Work{}
+    fibers: [16]*fiber.Fiber
+    before := resident_kib()
+    for i in 0..16 {
+      fibers[i] = fiber.alloc(4 * 1024 * 1024 - 64 * 1024, work, &w) catch { #panic("alloc") }
+      _ = fiber.resume(fibers[i])
+    }
+    grown := resident_kib() - before
+    for i in 0..16 {
+      _ = fiber.resume(fibers[i])
+      fiber.release(fibers[i])
+    }
+    if w.count != 32 { #panic("count") }
+    if grown < 1024 {
+      console.println("sparse")
+    } else {
+      console.println("{} KiB resident for 16 fibers", grown)
+    }
   }
 }
 '''

@@ -39,7 +39,7 @@ for name, target in [('windows','x86_64-windows'), ('macos','aarch64-macos'), ('
         suffix = '.exe' if name == 'windows' else ''
         for folder, label in [('readiness/native','abi'), ('aggregate-abi','aggregates')]:
             shutil.copy2(ROOT/'build'/folder/(name+'-'+mode+suffix), destination/(label+suffix))
-        fixtures = [('arenas','owned-arenas'), ('observe','sdk-observe'), ('memory','sdk-mem')]
+        fixtures = [('regions','native-regions'), ('observe','sdk-observe'), ('containers','native-containers')]
         if name != 'aarch64':
             fixtures += [('platform','target-'+name+'-platform'), (name+'-process','process-platform')]
         else:

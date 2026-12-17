@@ -182,9 +182,11 @@ static void expression(Dump *d, const DynIrExpr *e) {
     K(INDIRECT_CALL,"indirect_call"); K(SIZE,"size"); K(ALIGN,"align");
     K(TYPEOF,"typeof"); K(CAST,"cast"); K(BITCAST,"bitcast");
     K(TYPE,"type"); K(OFFSET,"offset"); K(ASM,"asm"); K(ASM_RESULT,"asm_result");
-    /* Error lowering replaces these with new nodes and leaves the originals
-       in the table, unreferenced (generic templates keep theirs too). */
-    K(TRY,"source"); K(CATCH,"source"); K(TAKE,"source");
+    /* Error and region lowering replace these with new nodes and leave the
+       originals in the table, unreferenced (generic templates keep theirs too). */
+    K(TRY,"source"); K(CATCH,"source"); K(TAKE,"source"); K(IF,"source"); K(CASE,"source");
+    K(REGION_CONFIG,"source"); K(ALLOC,"source"); K(CLEAR,"source"); K(ADOPT,"source"); K(CLONE,"source");
+    K(PUSH,"source"); K(POP,"source"); K(DELETE,"source"); K(RESERVE,"source"); K(UPSERT,"source");
 #undef K
     default: d->valid=false; return;
   }
@@ -258,7 +260,9 @@ static void expression(Dump *d, const DynIrExpr *e) {
     case DYN_EXPR_OFFSET:
       /* Source-only nodes that sema must lower before IR. */
       d->valid=false; break;
-    case DYN_EXPR_TRY: case DYN_EXPR_CATCH: case DYN_EXPR_TAKE: case DYN_EXPR_IF: case DYN_EXPR_CASE: break;
+    case DYN_EXPR_TRY: case DYN_EXPR_CATCH: case DYN_EXPR_TAKE: case DYN_EXPR_IF: case DYN_EXPR_CASE:
+    case DYN_EXPR_REGION_CONFIG: case DYN_EXPR_ALLOC: case DYN_EXPR_CLEAR: case DYN_EXPR_ADOPT: case DYN_EXPR_CLONE:
+    case DYN_EXPR_PUSH: case DYN_EXPR_POP: case DYN_EXPR_DELETE: case DYN_EXPR_RESERVE: case DYN_EXPR_UPSERT: break;
     case DYN_EXPR_NIL: case DYN_EXPR_TYPE: break;
   }
 }
@@ -270,6 +274,7 @@ static void statement(Dump *d,const DynIrStmt *s) {
     K(INVALID,"invalid"); K(LOCAL,"local"); K(ASSIGN,"assign"); K(RETURN,"return");
     K(EXPR,"expr"); K(IF,"if"); K(FOR,"for"); K(BREAK,"break");
     K(CONTINUE,"continue"); K(CASE,"case"); K(DEFER,"defer"); K(PANIC,"panic");
+    K(ASSERT,"source"); K(FAIL,"source"); K(ERRDEFER,"source"); K(REGION,"source"); K(IN,"source");
 #undef K
     default: d->valid=false; return;
   }
@@ -302,8 +307,8 @@ static void statement(Dump *d,const DynIrStmt *s) {
       flag(d,"block",s->defer_block);
       BODY("body",s->body_start,s->body_count);
       break;
-    case DYN_STMT_FAIL: case DYN_STMT_ERRDEFER:
-      d->valid=false; break;
+    case DYN_STMT_FAIL: case DYN_STMT_ERRDEFER: case DYN_STMT_REGION: case DYN_STMT_IN:
+      break;
   }
 }
 

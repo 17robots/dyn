@@ -1,6 +1,5 @@
 #target(kernel: linux)
 
-use "heap/mem"
 use "std/os/linux/sys"
 use "core/io"
 use "core/slice"
@@ -17,8 +16,8 @@ fn no_arguments() [][]const u8 {
 }
 
 // Linux exposes argv as NUL-separated bytes through procfs. Returned slices live
-// in the caller arena. Limits are explicit and intentionally modest for tools.
-pub fn process_arguments(arena: *mem.Arena) [][]const u8 {
+// in the active region. Limits are explicit and intentionally modest for tools.
+pub fn process_arguments() [][]const u8 in region {
   temporary: [16385]u8
   path: [19]u8
   source: []const u8 = "/proc/self/cmdline"
@@ -45,9 +44,9 @@ pub fn process_arguments(arena: *mem.Arena) [][]const u8 {
     count += 1
   }
 
-  bytes := mem.push_bytes(arena, used)
+  bytes := #alloc([]u8, used)
   _ = slice.copy(bytes, temporary[..used])
-  arguments := mem.push_array<[]const u8>(arena, count)
+  arguments := #alloc([][]const u8, count)
   start: usize = 0
   at: usize = 0
   i = 0
@@ -100,8 +99,8 @@ pub fn fork_process() isize!io.IoErr {
   return try check(sys.syscall5(sys.Clone, 17, 0, 0, 0, 0))
 }
 
-fn terminate(arena: *mem.Arena, text: []const u8) *u8 {
-  bytes := mem.push_bytes(arena, text.len + 1)
+fn terminate(text: []const u8) *u8 in region {
+  bytes := #alloc([]u8, text.len + 1)
   for i in 0..text.len {
     bytes[i] = text[i]
   }
@@ -109,9 +108,7 @@ fn terminate(arena: *mem.Arena, text: []const u8) *u8 {
   return &bytes[0]
 }
 
-pub fn execute(arena: *mem.Arena, path: []const u8, arguments: [][]const u8) isize {
-  mark := mem.arena_mark(arena)
-  defer mem.arena_rewind(arena, mark)
+pub fn execute(path: []const u8, arguments: [][]const u8) isize {
   if path.len == 0 { return -22 }
   for byte in path {
     if byte == 0 { return -22 }
@@ -121,17 +118,19 @@ pub fn execute(arena: *mem.Arena, path: []const u8, arguments: [][]const u8) isi
       if argument_byte == 0 { return -22 }
     }
   }
-  path_raw := terminate(arena, path)
-  if path_raw == nil { return -28 }
-  length := arguments.len
-  pointers := mem.push_array<CStringPointer>(arena, length + 1)
-  for i in 0..length {
-    pointers[i] = CStringPointer{ value: terminate(arena, arguments[i]) }
-    if pointers[i].value == nil { return -28 }
+  region scratch {
+    path_raw := terminate(path)
+    if path_raw == nil { return -28 }
+    length := arguments.len
+    pointers := #alloc([]CStringPointer, length + 1)
+    for i in 0..length {
+      pointers[i] = CStringPointer{ value: terminate(arguments[i]) }
+      if pointers[i].value == nil { return -28 }
+    }
+    pointers[length] = CStringPointer{ value: nil }
+    value := sys.syscall3(sys.Execve, path_raw, &pointers[0], &pointers[length])
+    return value
   }
-  pointers[length] = CStringPointer{ value: nil }
-  value := sys.syscall3(sys.Execve, path_raw, &pointers[0], &pointers[length])
-  return value
 }
 
 // Ends the whole process: exit_group, so other threads end with it.

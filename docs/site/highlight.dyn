@@ -12,8 +12,6 @@
 
 use "core/bytes"
 use "core/io"
-use "heap/container/array"
-use "heap/mem"
 use "heap/path"
 use "heap/strings"
 use "std/console"
@@ -55,7 +53,7 @@ fn name_end(text: str, start: usize) usize {
 }
 
 // Adds every word that follows a call such as is(p, " in source.
-fn parser_words(words: *array.Array<str>, source: str, call: str) {
+fn parser_words(words: *[..]str, source: str, call: str) in region {
   at: usize = 0
   for {
     found := strings.find(source[at..], call) catch { break }
@@ -65,49 +63,57 @@ fn parser_words(words: *array.Array<str>, source: str, call: str) {
       end += 1
     }
     word := source[start..end]
-    if end < source.len && source[end] == '"' && word.len != 0 && !listed(NotKeywords[..], word) && !listed(words.items, word) {
-      array.push(words, word)
+    if end < source.len && source[end] == '"' && word.len != 0 && !listed(NotKeywords[..], word) && !listed(words.*[..], word) {
+      #push(words, word)
     }
     at = end
   }
 }
 
-fn parser_keywords(words: *array.Array<str>, source: str) {
+fn parser_keywords(words: *[..]str, source: str) in region {
   parser_words(words, source, "is(p, \"")
   parser_words(words, source, "take(p, \"")
   parser_words(words, source, "expect(p, \"")
 }
 
 // The quoted words on one line.
-fn quoted_words(words: *array.Array<str>, line: str) {
+fn quoted_words(words: *[..]str, line: str) in region {
   at: usize = 0
   for at < line.len {
     open := strings.find_byte(line[at..], '"') catch { break }
     start := at + open + 1
     close := strings.find_byte(line[start..], '"') catch { break }
     word := line[start..start + close]
-    array.push(words, word)
+    #push(words, word)
     at = start + close + 1
   }
 }
 
-fn read_source(arena: *mem.Arena, root: str, name: str) str!io.IoErr {
-  return #cast(str, try fs.read_all(arena, path.join(arena, root, name), MaxSourceBytes))
+fn read_source(root: str, name: str) str!io.IoErr in region {
+  return #cast(str, try fs.read_all(path.join(root, name), MaxSourceBytes))
+}
+
+fn to_slice(items: *const [..]str) []str in region {
+  out_slice := #alloc([]str, items.len)
+  for word, i in items.* {
+    out_slice[i] = word
+  }
+  return out_slice
 }
 
 // Reads the three word lists from the compiler sources under root. A list
 // that comes out short means the sources moved: fail rather than publish a
 // site that colors nothing.
-fn load_lexicon(arena: *mem.Arena, root: str) Lexicon!io.IoErr {
-  parser := try read_source(arena, root, "src/parser.c")
-  statements := try read_source(arena, root, "src/parser_source.inc")
-  table := try read_source(arena, root, "src/builtins.inc")
+fn load_lexicon(root: str) Lexicon!io.IoErr in region {
+  parser := try read_source(root, "src/parser.c")
+  statements := try read_source(root, "src/parser_source.inc")
+  table := try read_source(root, "src/builtins.inc")
 
-  keywords := array.make_in<str>(arena)
+  keywords: [..]str
   parser_keywords(&keywords, parser)
   parser_keywords(&keywords, statements)
 
-  types := array.make_in<str>(arena)
+  types: [..]str
   marker: str = "static bool primitive(Parser *p) {"
   at := strings.find(parser, marker) catch parser.len
   if at < parser.len {
@@ -116,25 +122,29 @@ fn load_lexicon(arena: *mem.Arena, root: str) Lexicon!io.IoErr {
     quoted_words(&types, rest[..end])
   }
 
-  builtins := array.make_in<str>(arena)
+  builtins: [..]str
   lines := strings.splitter(table, "\n")
   for strings.next(&lines) {
     line := lines.item
     if strings.starts_with(line, "  {\"#") {
       name := line[4..]
-      array.push(&builtins, name[..(strings.find_byte(name, '"') catch name.len)])
+      #push(&builtins, name[..(strings.find_byte(name, '"') catch name.len)])
     }
   }
 
-  if keywords.items.len < 25 || types.items.len < 12 || builtins.items.len < 20 {
+  if keywords.len < 25 || types.len < 12 || builtins.len < 20 {
     console.eprintln("site: found {} keywords, {} types and {} builtins in {}/src; did the parser tables move?",
-      keywords.items.len, types.items.len, builtins.items.len, root)
+      keywords.len, types.len, builtins.len, root)
     fail .InvalidInput
   }
-  return Lexicon{ keywords: keywords.items, types: types.items, builtins: builtins.items }
+  return Lexicon{
+    keywords: to_slice(&keywords),
+    types: to_slice(&types),
+    builtins: to_slice(&builtins),
+  }
 }
 
-fn span(o: *Out, class: str, value: str) {
+fn span(o: *Out, class: str, value: str) in region {
   raw(o, "<span class=\"")
   raw(o, class)
   raw(o, "\">")
@@ -190,7 +200,7 @@ fn word_class(lexicon: *const Lexicon, code: str, start: usize, end: usize) str 
 }
 
 // Dyn source as highlighted HTML.
-fn highlight_dyn(o: *Out, lexicon: *const Lexicon, code: str) {
+fn highlight_dyn(o: *Out, lexicon: *const Lexicon, code: str) in region {
   plain: usize = 0
   i: usize = 0
   for i < code.len {
@@ -229,7 +239,7 @@ fn highlight_dyn(o: *Out, lexicon: *const Lexicon, code: str) {
 }
 
 // Shell: comments only, so commands read as written.
-fn highlight_shell(o: *Out, code: str) {
+fn highlight_shell(o: *Out, code: str) in region {
   plain: usize = 0
   i: usize = 0
   for i < code.len {
@@ -247,7 +257,7 @@ fn highlight_shell(o: *Out, code: str) {
 }
 
 // A fenced block: dyn and sh are colored, anything else is plain text.
-fn highlight(o: *Out, lexicon: *const Lexicon, language: str, code: str) {
+fn highlight(o: *Out, lexicon: *const Lexicon, language: str, code: str) in region {
   if language == "dyn" {
     highlight_dyn(o, lexicon, code)
   } else if language == "sh" {

@@ -11,7 +11,8 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 with tempfile.TemporaryDirectory(prefix='dyn-array-extents-') as temporary:
     project = Path(temporary)
     (project / 'layout').mkdir()
-    (project / 'layout/main.dyn').write_text('''const Width: usize = 4
+    (project / 'layout/main.dyn').write_text('''pub const KiB: usize = 1024
+const Width: usize = 4
 const Height: usize = Half + 1
 pub struct Grid { data: [Width * Height]u8 }
 pub fn grid() Grid { return Grid{} }
@@ -21,14 +22,13 @@ fn private_callback() {}
 const UnusedCallback: fn() = private_callback
 ''')
     source = project / 'main.dyn'
-    source.write_text('''use "heap/mem"
-use "./layout"
+    source.write_text('''use "./layout"
 const Later: usize = Base + 1
 const Base: usize = 2
 type Row = [Later]u8
 fn main() {
   const Local: usize = 5
-  bytes: [4 * mem.KiB]u8
+  bytes: [4 * layout.KiB]u8
   local: [(Local + 1) * 2]u8
   rows: [2]Row
   grid := layout.grid()

@@ -84,7 +84,7 @@ stack: {
   check: global | off = global
 }
 
-/// The memory heap/mem arenas take, between __dyn_heap_start and
+/// The memory built-in regions take, between __dyn_heap_start and
 /// __dyn_heap_end. Absent: no arena memory (arena creation fails).
 heap?: {
   /// Absent: size bytes reserved in the image's .bss. Present: the region's

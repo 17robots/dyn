@@ -2,7 +2,6 @@
 use io "core/io"
 use ui "heap/ui"
 use software "heap/ui/software"
-use mem "heap/mem"
 use png "heap/image/png"
 use fs "std/fs"
 use fmt "core/fmt"
@@ -11,65 +10,61 @@ use ui_font "heap/ui/font"
 use process "std/process"
 use layout "heap/text/layout"
 fn main() {
-  frame := mem.arena_alloc(0)
-  output := mem.arena_alloc(0)
-  defer {
-    mem.arena_release(output)
-    mem.arena_release(frame)
-  }
-  arguments := process.arguments(output) catch { #panic("cannot read arguments") }
-  if arguments.len != 3 {
-    #panic("usage: font-ui-demo FONT.ttf OUTPUT.png")
-  }
-  bytes := fs.read_all(output, arguments[1], 64000000) catch { #panic("cannot read font") }
-  face := font.open(bytes) catch { #panic("unexpected failure") }
-  codepoints: [100]u32
-  for i in 0..95 {
-    codepoints[i] = 32 + #cast(u32, i)
-  }
-  codepoints[95] = 197
-  codepoints[96] = 199
-  codepoints[97] = 233
-  codepoints[98] = 241
-  codepoints[99] = 252
-  cached := font.atlas(output, &face, codepoints[..], 24, 512, 256) catch { #panic("unexpected failure") }
-  context := ui.Context{ style: ui.DefaultStyle }
-  viewport := ui.Rect{ width: 480, height: 240 }
-  count: i32 = 2
-  grid := true
-  // One press/release pair demonstrates the same input path as a window host.
-  ui.begin(&context, frame, ui.Input{ x: 80, y: 110, pressed: true, released: true }, viewport)
-  ui.rectangle(&context, viewport, ui.Color{ r: 16, g: 20, b: 28, a: 255 })
-  ui.rectangle(&context, ui.Rect{ x: 16, y: 16, width: 448, height: 208 }, ui.Color{ r: 27, g: 33, b: 44, a: 255 })
-  ui.label(&context, ui.Rect{ x: 32, y: 30, width: 416, height: 24 }, "PORTABLE UI", context.style.foreground)
-  added := ui.button(&context, 1, ui.Rect{ x: 32, y: 100, width: 192, height: 32 }, "ADD", true)
-  if added.activated {
-    count += 1
-  }
-  reset := ui.button(&context, 2, ui.Rect{ x: 240, y: 100, width: 192, height: 32 }, "RESET", true)
-  if reset.activated {
-    count = 0
-  }
-  _ = ui.checkbox(&context, 3, ui.Rect{ x: 32, y: 152, width: 180, height: 24 }, "GRID", &grid, true)
-  _ = ui.slider(&context, 4, ui.Rect{ x: 240, y: 160, width: 192, height: 16 }, &count, 0, 10, true)
-  label_bytes: [32]u8
-  label := fmt.buffer(label_bytes[..])
-  fmt.write(&label, "COUNT ")
-  fmt.write_i64(&label, #cast(i64, count))
-  ui.label(&context, ui.Rect{ x: 32, y: 64, width: 416, height: 24 }, fmt.bytes(&label), context.style.accent)
-  metrics := ui_font.LayoutAdapter{ atlas: &cached, face: &face, pixels_per_em: 24 }
-  positioned := layout.build(frame, "AV Café Å ñ ü Ç", ui_font.layout_font(&metrics), layout.Options{ width: 416 }) catch { #panic("unexpected failure") }
-  ui_font.label(&context, ui.Rect{ x: 32, y: 188, width: 416, height: 28 }, &positioned, context.style.foreground)
-  ui.end(&context)
-  pixels := mem.push_array<u8>(output, #cast(usize, 480 * 240 * 4))
-  surface := software.Surface{ pixels: pixels, width: 480, height: 240, stride: 480 * 4 }
-  software.render(&surface, ui.first(&context), ui_font.atlas_renderer(&cached)) catch { #panic("UI demo render") }
-  if count != 3 {
-    #panic("UI demo render")
-  }
-  encoded := png.encode(output, pixels, 480, 240, 4) catch { #panic("unexpected failure") }
-  if !fs_write_file(arguments[2], encoded) {
-    #panic("UI demo output")
+  region {
+    arguments := process.arguments() catch { #panic("cannot read arguments") }
+    if arguments.len != 3 {
+      #panic("usage: font-ui-demo FONT.ttf OUTPUT.png")
+    }
+    bytes := fs.read_all(arguments[1], 64000000) catch { #panic("cannot read font") }
+    face := font.open(bytes) catch { #panic("unexpected failure") }
+    codepoints: [100]u32
+    for i in 0..95 {
+      codepoints[i] = 32 + #cast(u32, i)
+    }
+    codepoints[95] = 197
+    codepoints[96] = 199
+    codepoints[97] = 233
+    codepoints[98] = 241
+    codepoints[99] = 252
+    cached := font.atlas(&face, codepoints[..], 24, 512, 256) catch { #panic("unexpected failure") }
+    context := ui.Context{ style: ui.DefaultStyle }
+    viewport := ui.Rect{ width: 480, height: 240 }
+    count: i32 = 2
+    grid := true
+    // One press/release pair demonstrates the same input path as a window host.
+    ui.begin(&context, ui.Input{ x: 80, y: 110, pressed: true, released: true }, viewport)
+    ui.rectangle(&context, viewport, ui.Color{ r: 16, g: 20, b: 28, a: 255 })
+    ui.rectangle(&context, ui.Rect{ x: 16, y: 16, width: 448, height: 208 }, ui.Color{ r: 27, g: 33, b: 44, a: 255 })
+    ui.label(&context, ui.Rect{ x: 32, y: 30, width: 416, height: 24 }, "PORTABLE UI", context.style.foreground)
+    added := ui.button(&context, 1, ui.Rect{ x: 32, y: 100, width: 192, height: 32 }, "ADD", true)
+    if added.activated {
+      count += 1
+    }
+    reset := ui.button(&context, 2, ui.Rect{ x: 240, y: 100, width: 192, height: 32 }, "RESET", true)
+    if reset.activated {
+      count = 0
+    }
+    _ = ui.checkbox(&context, 3, ui.Rect{ x: 32, y: 152, width: 180, height: 24 }, "GRID", &grid, true)
+    _ = ui.slider(&context, 4, ui.Rect{ x: 240, y: 160, width: 192, height: 16 }, &count, 0, 10, true)
+    label_bytes: [32]u8
+    label := fmt.buffer(label_bytes[..])
+    fmt.write(&label, "COUNT ")
+    fmt.write_i64(&label, #cast(i64, count))
+    ui.label(&context, ui.Rect{ x: 32, y: 64, width: 416, height: 24 }, fmt.bytes(&label), context.style.accent)
+    metrics := ui_font.LayoutAdapter{ atlas: &cached, face: &face, pixels_per_em: 24 }
+    positioned := layout.build("AV Café Å ñ ü Ç", ui_font.layout_font(&metrics), layout.Options{ width: 416 }) catch { #panic("unexpected failure") }
+    ui_font.label(&context, ui.Rect{ x: 32, y: 188, width: 416, height: 28 }, &positioned, context.style.foreground)
+    ui.end(&context)
+    pixels := #alloc([]u8, #cast(usize, 480 * 240 * 4))
+    surface := software.Surface{ pixels: pixels, width: 480, height: 240, stride: 480 * 4 }
+    software.render(&surface, ui.first(&context), ui_font.atlas_renderer(&cached)) catch { #panic("UI demo render") }
+    if count != 3 {
+      #panic("UI demo render")
+    }
+    encoded := png.encode(pixels, 480, 240, 4) catch { #panic("unexpected failure") }
+    if !fs_write_file(arguments[2], encoded) {
+      #panic("UI demo output")
+    }
   }
 }
 

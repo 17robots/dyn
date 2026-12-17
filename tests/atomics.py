@@ -62,7 +62,6 @@ fn main() {
 
 COUNTER = '''use "std/console"
 use "std/thread"
-use mem "heap/mem"
 use atomic "core/sync/atomic"
 
 const Workers: usize = 4
@@ -94,23 +93,23 @@ fn work(shared: *Shared) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer { mem.arena_release(arena) }
-  shared := Shared{ big: atomic.atomic_u32(4000000000) }
-  stacks: [Workers][65536]u8
-  workers: [Workers]*thread.Thread
-  for i in 0..Workers {
-    workers[i] = thread.spawn(arena, work, &shared, thread.SpawnOptions{ stack: stacks[i][..] }) catch { #panic("spawn") }
+  region {
+    shared := Shared{ big: atomic.atomic_u32(4000000000) }
+    stacks: [Workers][65536]u8
+    workers: [Workers]*thread.Thread
+    for i in 0..Workers {
+      workers[i] = thread.spawn(work, &shared, thread.SpawnOptions{ stack: stacks[i][..] }) catch { #panic("spawn") }
+    }
+    for i in 0..Workers {
+      thread.join(workers[i]) catch { #panic("join") }
+    }
+    old := atomic.exchange_u32(&shared.big, 4000000001, atomic.SeqCst)
+    hit := atomic.compare_exchange_u32(&shared.big, 4000000001, 4000000002, atomic.SeqCst)
+    console.println("{} {} {} {} {} {} {}", atomic.load_u64(&shared.seq, atomic.SeqCst),
+               atomic.load_u32(&shared.relaxed, atomic.Acquire),
+               atomic.load_u64(&shared.swapped, atomic.SeqCst), shared.plain, old, hit,
+               atomic.load_u32(&shared.big, atomic.Relaxed))
   }
-  for i in 0..Workers {
-    thread.join(workers[i]) catch { #panic("join") }
-  }
-  old := atomic.exchange_u32(&shared.big, 4000000001, atomic.SeqCst)
-  hit := atomic.compare_exchange_u32(&shared.big, 4000000001, 4000000002, atomic.SeqCst)
-  console.println("{} {} {} {} {} {} {}", atomic.load_u64(&shared.seq, atomic.SeqCst),
-             atomic.load_u32(&shared.relaxed, atomic.Acquire),
-             atomic.load_u64(&shared.swapped, atomic.SeqCst), shared.plain, old, hit,
-             atomic.load_u32(&shared.big, atomic.Relaxed))
 }
 '''
 EXPECTED = '200000 200000 600000 200000 4000000000 true 4000000002\n'

@@ -59,8 +59,8 @@ fn executable_native(path: []const u8) bool {
   return (mode & 0o170000) == 0o100000 && (mode & 0o111) != 0
 }
 
-fn arguments_native(arena: *mem.Arena) []str!io.IoErr {
-  raw := try fs.read_all(arena, "/proc/self/cmdline", #max(usize))
+fn arguments_native() []str!io.IoErr in region {
+  raw := try fs.read_all("/proc/self/cmdline", #max(usize))
   count: usize = 0
   for byte in raw {
     if byte == 0 {
@@ -69,7 +69,7 @@ fn arguments_native(arena: *mem.Arena) []str!io.IoErr {
   }
   // The last argument has no end.
   if raw.len > 0 && raw[raw.len - 1] != 0 { fail .InvalidInput }
-  result := argument_slots(arena, count)
+  result := argument_slots(count)
   at: usize = 0
   start: usize = 0
   index: usize = 0

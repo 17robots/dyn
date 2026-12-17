@@ -1,5 +1,4 @@
 #target(pointer_bits: 64)
-use mem "heap/mem"
 
 // Why a channel call did not move a value: the channel was closed (and, for
 // a receive, is drained). The try_ forms, which never block, report "not
@@ -7,10 +6,10 @@ use mem "heap/mem"
 pub enum ChannelErr { Closed }
 
 // A bounded first-in first-out queue between threads. channel takes all
-// storage from the arena up front; send and receive never allocate. Values
+// storage from the active region up front; send and receive never allocate. Values
 // move in and out: plain data is copied, and a nocopy owner sent with
 // sync.send(c, #take(&owner)) belongs to the receiver. A channel lives in its
-// arena and must not move; keep the arena alive until every thread is done
+// region and must not move; keep the region alive until every thread is done
 // with it.
 pub nocopy struct Channel<T> {
   lock: Mutex,
@@ -26,23 +25,22 @@ pub nocopy struct Channel<T> {
 // is plain data, or nocopy so that sending moves it; a T that holds other
 // pointers is a compile error, since both threads could then reach the same
 // memory: see channel_borrowing.
-pub fn channel<T>(arena: *mem.Arena, capacity: usize) *Channel<T> {
+pub fn channel<T>(capacity: usize) *Channel<T> in region {
   #assert(!#typeof(T).has_pointers || #typeof(T).nocopy,
     "sync.channel: T holds pointers both threads could reach; send plain data or a nocopy owner, or use sync.channel_borrowing")
-  return channel_borrowing<T>(arena, capacity)
+  return channel_borrowing<T>(capacity)
 }
 
 // Like channel, for values that point to memory the threads share, such as
-// text in an arena both can read, or an arena handed from one thread to the
-// next. The sender must not touch what a sent value points to afterwards;
-// a receiving thread that takes over an arena calls mem.arena_transfer.
-pub fn channel_borrowing<T>(arena: *mem.Arena, capacity: usize) *Channel<T> {
+// text in a region both can read. The sender must not touch what a sent value
+// points to afterwards.
+pub fn channel_borrowing<T>(capacity: usize) *Channel<T> in region {
   if capacity == 0 { #panic("sync.channel needs a capacity of at least 1") }
-  c := mem.push<Channel<T>>(arena)
+  c := #alloc(Channel<T>)
   c.lock = mutex()
   c.readable = condition()
   c.writable = condition()
-  c.items = mem.push_array<T>(arena, capacity)
+  c.items = #alloc([]T, capacity)
   return c
 }
 

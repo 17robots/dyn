@@ -12,7 +12,6 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use io "core/io"
 use ui "heap/ui"
 use software "heap/ui/software"
-use mem "heap/mem"
 use errors "core/io"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }
@@ -48,9 +47,8 @@ fn failed(failure: Failure) bool {
 }
 
 fn check(ok: bool) { if !ok { #panic("UI contract") } }
-fn pair(context: *ui.Context, arena: *mem.Arena, input: ui.Input) [2]ui.Response {
-  mem.arena_rewind(arena, 0)
-  ui.begin(context, arena, input, ui.Rect{ width: 100, height: 60 })
+fn pair(context: *ui.Context, input: ui.Input) [2]ui.Response in region {
+  ui.begin(context, input, ui.Rect{ width: 100, height: 60 })
   a := ui.button(context, 1, ui.Rect{ width: 10, height: 10 }, "one", true)
   b := ui.button(context, 2, ui.Rect{ x: 20, width: 10, height: 10 }, "two", true)
   ui.end(context)
@@ -68,73 +66,73 @@ fn ring(context: *const ui.Context, x: i32) {
   }
   check(count == 4)
 }
-fn interactions(arena: *mem.Arena) {
+fn interactions() in region {
   context := ui.Context{ style: ui.DefaultStyle }
   check(context.style.background.a == 255 && context.style.padding == 4)
-  response := pair(&context, arena, ui.Input{ x: 5, y: 5, released: true })
+  response := pair(&context, ui.Input{ x: 5, y: 5, released: true })
   check(!response[0].activated)
-  response = pair(&context, arena, ui.Input{ x: 5, y: 5, down: true })
+  response = pair(&context, ui.Input{ x: 5, y: 5, down: true })
   check(response[0].held && context.active == 1)
-  response = pair(&context, arena, ui.Input{ x: 25, y: 5, down: true })
+  response = pair(&context, ui.Input{ x: 25, y: 5, down: true })
   check(response[0].held && response[1].hovered && !response[1].held)
-  response = pair(&context, arena, ui.Input{ x: 25, y: 5 })
+  response = pair(&context, ui.Input{ x: 25, y: 5 })
   check(!response[0].activated && !response[1].activated && context.active == 0)
-  response = pair(&context, arena, ui.Input{ x: 5, y: 5, down: true })
-  response = pair(&context, arena, ui.Input{ x: 5, y: 5 })
+  response = pair(&context, ui.Input{ x: 5, y: 5, down: true })
+  response = pair(&context, ui.Input{ x: 5, y: 5 })
   check(response[0].activated && !response[1].activated)
-  response = pair(&context, arena, ui.Input{ x: 5, y: 5 })
+  response = pair(&context, ui.Input{ x: 5, y: 5 })
   check(!response[0].activated)
-  response = pair(&context, arena, ui.Input{ x: 5, y: 5, pressed: true, released: true })
+  response = pair(&context, ui.Input{ x: 5, y: 5, pressed: true, released: true })
   check(response[0].activated && context.active == 0)
   context = ui.Context{ style: ui.DefaultStyle }
-  response = pair(&context, arena, ui.Input{ tab: true })
+  response = pair(&context, ui.Input{ tab: true })
   check(context.focused == 1)
-  response = pair(&context, arena, ui.Input{ tab: true })
+  response = pair(&context, ui.Input{ tab: true })
   check(context.focused == 2)
   ring(&context, 20)
-  response = pair(&context, arena, ui.Input{ tab: true })
+  response = pair(&context, ui.Input{ tab: true })
   check(context.focused == 1)
   ring(&context, 0)
-  response = pair(&context, arena, ui.Input{ activate: true })
+  response = pair(&context, ui.Input{ activate: true })
   check(response[0].activated && !response[1].activated)
-  ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 100, height: 60 })
+  ui.begin(&context, ui.Input{}, ui.Rect{ width: 100, height: 60 })
   ui.end(&context)
   check(context.focused == 0)
-  response = pair(&context, arena, ui.Input{ x: 5, y: 5, down: true })
-  ui.begin(&context, arena, ui.Input{ x: 5, y: 5, down: true }, ui.Rect{ width: 100, height: 60 })
+  response = pair(&context, ui.Input{ x: 5, y: 5, down: true })
+  ui.begin(&context, ui.Input{ x: 5, y: 5, down: true }, ui.Rect{ width: 100, height: 60 })
   disabled := ui.button(&context, 1, ui.Rect{ width: 10, height: 10 }, "", false)
   ui.end(&context)
   check(!disabled.held && context.active == 0 && context.focused == 0)
-  ui.begin(&context, arena, ui.Input{ x: 5, y: 5, pressed: true }, ui.Rect{ width: 100, height: 60 })
+  ui.begin(&context, ui.Input{ x: 5, y: 5, pressed: true }, ui.Rect{ width: 100, height: 60 })
   clip := ui.push_clip(&context, ui.Rect{ width: 3, height: 3 })
   hidden := ui.button(&context, 1, ui.Rect{ width: 10, height: 10 }, "", true)
   ui.pop_clip(&context, clip)
   ui.end(&context)
   check(!hidden.hovered && context.active == 0)
 }
-fn widgets(arena: *mem.Arena) {
+fn widgets() in region {
   context := ui.Context{ style: ui.DefaultStyle }
   toggled := false
-  ui.begin(&context, arena, ui.Input{ x: 3, y: 3, pressed: true, released: true }, ui.Rect{ width: 100, height: 60 })
+  ui.begin(&context, ui.Input{ x: 3, y: 3, pressed: true, released: true }, ui.Rect{ width: 100, height: 60 })
   checkbox := ui.checkbox(&context, 1, ui.Rect{ width: 40, height: 12 }, "on", &toggled, true)
   ui.end(&context)
   check(toggled && checkbox.changed)
   value: i32 = 0
   context = ui.Context{ style: ui.DefaultStyle }
-  ui.begin(&context, arena, ui.Input{ x: 20, y: 5, down: true }, ui.Rect{ width: 100, height: 60 })
+  ui.begin(&context, ui.Input{ x: 20, y: 5, down: true }, ui.Rect{ width: 100, height: 60 })
   response := ui.slider(&context, 9, ui.Rect{ width: 21, height: 10 }, &value, -2147483648, 2147483647, true)
   ui.end(&context)
   check(response.changed && value == 2147483647)
-  ui.begin(&context, arena, ui.Input{ x: -100, y: 5, down: true }, ui.Rect{ width: 100, height: 60 })
+  ui.begin(&context, ui.Input{ x: -100, y: 5, down: true }, ui.Rect{ width: 100, height: 60 })
   response = ui.slider(&context, 9, ui.Rect{ width: 21, height: 10 }, &value, -2147483648, 2147483647, true)
   ui.end(&context)
   check(value == -2147483648 && response.changed)
-  ui.begin(&context, arena, ui.Input{ right: true }, ui.Rect{ width: 100, height: 60 })
+  ui.begin(&context, ui.Input{ right: true }, ui.Rect{ width: 100, height: 60 })
   response = ui.slider(&context, 9, ui.Rect{ width: 21, height: 10 }, &value, -2147483648, 2147483647, true)
   ui.end(&context)
   check(value == -2147483647 && response.changed)
   value = 100
-  ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 100, height: 60 })
+  ui.begin(&context, ui.Input{}, ui.Rect{ width: 100, height: 60 })
   response = ui.slider(&context, 9, ui.Rect{ width: 21, height: 10 }, &value, 0, 10, false)
   ui.end(&context)
   check(value == 100 && !response.changed)
@@ -150,7 +148,7 @@ fn glyph(raw: rawptr, codepoint: u32) software.Glyph {
   if trace.invalid { pixels = pixels[..3] }
   return software.Glyph{ pixels: pixels, width: 2, height: 2, stride: 2, advance: 3, x_offset: trace.bearing, y_offset: trace.vertical }
 }
-fn raster(arena: *mem.Arena) {
+fn raster() in region {
   context := ui.Context{ style: ui.DefaultStyle }
   bytes: [80]u8
   for i in 0..80 { bytes[i] = 109 }
@@ -158,7 +156,7 @@ fn raster(arena: *mem.Arena) {
   surface := software.Surface{ pixels: bytes[..], width: 4, height: 4, stride: 20 }
   trace := Trace{}
   font := software.Font{ data: &trace, glyph: glyph, line_height: 3 }
-  ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 4, height: 4 })
+  ui.begin(&context, ui.Input{}, ui.Rect{ width: 4, height: 4 })
   ui.rectangle(&context, ui.Rect{ x: -2147483648, y: -2147483648, width: 1, height: 1 }, ui.Color{ a: 255 })
   ui.rectangle(&context, ui.Rect{ width: 4, height: 4 }, ui.Color{ r: 200, a: 128 })
   ui.rectangle(&context, ui.Rect{ x: 1, width: 2, height: 2 }, ui.Color{ b: 200, a: 255 })
@@ -170,7 +168,7 @@ fn raster(arena: *mem.Arena) {
   for y in 0..4 { for x in 16..20 { check(bytes[y * 20 + x] == 109) } }
   for i in 0..80 { bytes[i] = 0 }
   mutable: [4]u8 = [65, 10, 65, 33]
-  ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 4, height: 4 })
+  ui.begin(&context, ui.Input{}, ui.Rect{ width: 4, height: 4 })
   ui.label(&context, ui.Rect{ width: 2, height: 4 }, mutable[..3], ui.Color{ g: 240, a: 128 })
   mutable[0] = 66
   ui.end(&context)
@@ -180,27 +178,27 @@ fn raster(arena: *mem.Arena) {
   check(bytes[61] == 240 && bytes[63] == 128 && trace.calls == 2)
   for i in 0..80 { bytes[i] = 0 }
   trace = Trace{ bearing: -1 }
-  ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 4, height: 4 })
+  ui.begin(&context, ui.Input{}, ui.Rect{ width: 4, height: 4 })
   ui.label(&context, ui.Rect{ x: 1, y: 1, width: 2, height: 2 }, "A", ui.Color{ a: 255 })
   ui.end(&context)
   check(!failed(software_render(&surface, ui.first(&context), font)))
   check(bytes[27] == 128 && bytes[47] == 255 && bytes[23] == 0)
   for i in 0..80 { bytes[i] = 0 }
   trace = Trace{ bearing: -1 }
-  ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 4, height: 4 })
+  ui.begin(&context, ui.Input{}, ui.Rect{ width: 4, height: 4 })
   ui.label(&context, ui.Rect{ width: 3, height: 3 }, "AA", ui.Color{ a: 255 })
   ui.end(&context)
   check(!failed(software_render(&surface, ui.first(&context), font)))
   check(bytes[11] == 255)
   for i in 0..80 { bytes[i] = 0 }
   trace = Trace{ vertical: -1 }
-  ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 4, height: 4 })
+  ui.begin(&context, ui.Input{}, ui.Rect{ width: 4, height: 4 })
   ui.label(&context, ui.Rect{ width: 2, height: 3 }, "A\nA", ui.Color{ a: 255 })
   ui.end(&context)
   check(!failed(software_render(&surface, ui.first(&context), font)))
   check(bytes[43] == 255)
   trace = Trace{}
-  ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 4, height: 4 })
+  ui.begin(&context, ui.Input{}, ui.Rect{ width: 4, height: 4 })
   ui.label(&context, ui.Rect{ width: 4, height: 4 }, "\xff\xc3\xa9", ui.Color{ a: 255 })
   ui.end(&context)
   check(!failed(software_render(&surface, ui.first(&context), font)))
@@ -213,11 +211,11 @@ fn raster(arena: *mem.Arena) {
   check(software_render(&surface, ui.first(&context), software.Font{}).kind == Kind.InvalidInput)
 }
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer { mem.arena_release(arena) }
-  interactions(arena)
-  widgets(arena)
-  raster(arena)
+  region {
+    interactions()
+    widgets()
+    raster()
+  }
   huge := ui.Rect{ x: 2147483640, y: 2147483640, width: 2147483647, height: 2147483647 }
   check(ui.contains(huge, 2147483647, 2147483647))
   overlap := ui.intersect(huge, ui.Rect{ x: 2147483647, y: 2147483647, width: 10, height: 10 })
@@ -252,12 +250,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-ui-results-') as directory:
         reference = image
     failures = {
         'UI frame not begun': 'ui.end(&context)',
-        'UI frame already begun': 'ui.begin(&context, arena, ui.Input{}, bounds)\n ui.begin(&context, arena, ui.Input{}, bounds)',
-        'UI frame not ended': 'ui.begin(&context, arena, ui.Input{}, bounds)\n _ = ui.first(&context)',
-        'UI widget ID must be nonzero': 'ui.begin(&context, arena, ui.Input{}, bounds)\n _ = ui.button(&context, 0, bounds, "", true)',
+        'UI frame already begun': 'ui.begin(&context, ui.Input{}, bounds)\n ui.begin(&context, ui.Input{}, bounds)',
+        'UI frame not ended': 'ui.begin(&context, ui.Input{}, bounds)\n _ = ui.first(&context)',
+        'UI widget ID must be nonzero': 'ui.begin(&context, ui.Input{}, bounds)\n _ = ui.button(&context, 0, bounds, "", true)',
     }
     for message, body in failures.items():
-        (work / 'main.dyn').write_text('use ui "heap/ui"\nuse mem "heap/mem"\nfn main() {\n arena := mem.arena_alloc(0)\n context := ui.Context{ style: ui.DefaultStyle }\n bounds := ui.Rect{ width: 10, height: 10 }\n '+body+'\n}')
+        (work / 'main.dyn').write_text('use ui "heap/ui"\nfn main() {\n region {\n  context := ui.Context{ style: ui.DefaultStyle }\n  bounds := ui.Rect{ width: 10, height: 10 }\n  '+body+'\n }\n}')
         for mode in ('--debug', '--release'):
             output = work / 'invalid'
             subprocess.run([DYN, 'build', str(work), mode, '--quiet', '--output', str(output)], check=True, timeout=300)

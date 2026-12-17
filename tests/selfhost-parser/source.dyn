@@ -42,6 +42,9 @@ const SrcFail: u16 = 1040
 const SrcErrdefer: u16 = 1041
 const SrcAlign: u16 = 1042
 const SrcBitwidth: u16 = 1043
+const SrcRegion: u16 = 1044
+const SrcIn: u16 = 1045
+const SrcRegionClause: u16 = 1046
 
 fn src_end(p: *const Parser, id: u32, fallback: u32) u32 {
   if id == None { return fallback }
@@ -332,6 +335,13 @@ fn src_for(p: *Parser) u32 {
     bound_type := None
     index := None
     if binding != None && take(p, ",") {
+      if !pointer && take(p, "*") {
+        if token_is(p, "const") {
+          fail(p, p.token.start, "write `for k, *v in`: the pointer is const when the map is")
+          return None
+        }
+        pointer = true
+      }
       if p.token.kind != .Name {
         fail(p, p.token.start, "expected the index name after ','")
         return None
@@ -564,7 +574,7 @@ fn src_expression_start(p: *Parser) bool {
   if token_is(p, "if") || token_is(p, "case") { return true }
   kind := p.token.kind
   if kind == .Name || kind == .Number || kind == .Text || kind == .Character { return true }
-  starts: [34][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#variants", "#max", "#min", "#len", "#init", "#take", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#volatile_load", "#volatile_store"]
+  starts: [43][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#variants", "#max", "#min", "#len", "#init", "#take", "#alloc", "#clear", "#adopt", "#clone", "#push", "#pop", "#delete", "#reserve", "#upsert", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#volatile_load", "#volatile_store"]
   for candidate in starts {
     if token_is(p, candidate) { return true }
   }
@@ -594,7 +604,141 @@ fn src_primary_kind(kind: u16) bool {
 }
 
 fn src_deferrable(kind: u16) bool {
-  return kind == SrcBlock || kind == ExpCall || kind == ExpCatch || kind == SrcAssignment || kind == SrcIf || kind == SrcCase || kind == SrcFor || kind == SrcPanic || kind == ExpAsm
+  return kind == SrcBlock || kind == ExpCall || kind == ExpCatch || kind == SrcAssignment || kind == SrcIf || kind == SrcCase || kind == SrcFor || kind == SrcPanic || kind == ExpAsm || kind == ExpClear || kind == ExpAdopt || kind == ExpPush || kind == ExpDelete || kind == ExpReserve || kind == ExpUpsert
+}
+
+fn region_config_start(p: *Parser) bool {
+  if !token_is(p, "region") || !src_next_is(p, "(") { return false }
+  probe := p.*
+  scratch := Tree{}
+  probe.tree = &scratch
+  lex(&probe)
+  lex(&probe)
+  ok := !scratch.failed && probe.token.kind == .Name
+  if ok {
+    lex(&probe)
+    ok = !scratch.failed && token_is(&probe, ":")
+  }
+  return ok
+}
+
+fn region_parse_options(p: *Parser, first: *u32, last: *u32, allow_buf: bool) {
+  allow_buffer := allow_buf
+  prev_no_struct := p.no_struct_literal
+  p.no_struct_literal = false
+  p.bracket_depth += 1
+  for !token_is(p, ")") && !p.tree.failed {
+    if p.token.kind == .Name && src_next_is(p, ":") {
+      mstart := p.token.start
+      field := parse_name(p)
+      expect(p, ":")
+      value := expression(p, 0)
+      if p.tree.failed || field == None || value == None { break }
+      p.tree.nodes[field].next = value
+      chain(p, first, last, add_node(p, ExpMember, mstart, node_end(p, value), field))
+    } else if allow_buffer && first.* == None {
+      buf := expression(p, 0)
+      if p.tree.failed || buf == None { break }
+      chain(p, first, last, buf)
+      allow_buffer = false
+    } else {
+      fail(p, p.token.start, "expected region option (block:, limit:, label:, from:)")
+      break
+    }
+    if !take(p, ",") { break }
+  }
+  p.bracket_depth -= 1
+  p.no_struct_literal = prev_no_struct
+}
+
+fn src_is_region_stmt(p: *Parser) bool {
+  if !token_is(p, "region") { return false }
+  probe := p.*
+  scratch := Tree{}
+  probe.tree = &scratch
+  lex(&probe)
+  ok := false
+  if token_is(&probe, "{") {
+    ok = true
+  } else if token_is(&probe, "(") {
+    depth: i32 = 1
+    lex(&probe)
+    for probe.token.kind != .End && depth > 0 && !scratch.failed {
+      if token_is(&probe, "(") { depth += 1 } else if token_is(&probe, ")") { depth -= 1 }
+      lex(&probe)
+    }
+    ok = !scratch.failed && depth == 0 && token_is(&probe, "{")
+  } else if probe.token.kind == .Name && !probe.token.newline {
+    lex(&probe)
+    if token_is(&probe, "{") {
+      ok = true
+    } else if token_is(&probe, "(") {
+      depth: i32 = 1
+      lex(&probe)
+      for probe.token.kind != .End && depth > 0 && !scratch.failed {
+        if token_is(&probe, "(") { depth += 1 } else if token_is(&probe, ")") { depth -= 1 }
+        lex(&probe)
+      }
+      ok = !scratch.failed && depth == 0 && token_is(&probe, "{")
+    } else if token_is(&probe, "[") {
+      depth: i32 = 1
+      lex(&probe)
+      for probe.token.kind != .End && depth > 0 && !scratch.failed {
+        if token_is(&probe, "[") { depth += 1 } else if token_is(&probe, "]") { depth -= 1 }
+        lex(&probe)
+      }
+      ok = !scratch.failed && depth == 0 && token_is(&probe, "{")
+    }
+  }
+  return ok
+}
+
+fn src_region(p: *Parser) u32 {
+  start := p.token.start
+  first := None
+  last := None
+  expect(p, "region")
+  if !token_is(p, "{") && !token_is(p, "(") {
+    if p.token.kind == .Name && src_next_is(p, "[") {
+      prev_no_struct := p.no_struct_literal
+      p.no_struct_literal = true
+      chain(p, &first, &last, expression(p, 0))
+      p.no_struct_literal = prev_no_struct
+    } else {
+      rname := parse_name(p)
+      chain(p, &first, &last, rname)
+    }
+  }
+  if take(p, "(") {
+    opt_first := None
+    opt_last := None
+    region_parse_options(p, &opt_first, &opt_last, true)
+    expect(p, ")")
+    if opt_first != None {
+      if first == None {
+        first = opt_first
+        last = opt_last
+      } else {
+        p.tree.nodes[last].next = opt_first
+        last = opt_last
+      }
+    }
+  }
+  chain(p, &first, &last, src_block(p))
+  return add_node(p, SrcRegion, start, src_end(p, last, start), first)
+}
+
+fn src_in(p: *Parser) u32 {
+  start := p.token.start
+  first := None
+  last := None
+  expect(p, "in")
+  prev_no_struct := p.no_struct_literal
+  p.no_struct_literal = true
+  chain(p, &first, &last, expression(p, 0))
+  p.no_struct_literal = prev_no_struct
+  chain(p, &first, &last, src_block(p))
+  return add_node(p, SrcIn, start, src_end(p, last, start), first)
 }
 
 fn src_is_fail_stmt(p: *Parser) bool {
@@ -614,6 +758,8 @@ fn src_statement_body(p: *Parser) u32 {
   if token_is(p, "if") { return src_if(p) }
   if token_is(p, "case") { return src_case(p) }
   if token_is(p, "for") { return src_for(p) }
+  if src_is_region_stmt(p) { return src_region(p) }
+  if token_is(p, "in") { return src_in(p) }
   if token_is(p, "const") { return src_const(p) }
   if token_is(p, "type") || src_distinct(p) { return src_alias(p) }
   if token_is(p, "#panic") { return src_panic(p) }
@@ -710,7 +856,7 @@ fn src_statement_body(p: *Parser) u32 {
     p.tree.nodes[value].next = right
     return add_node(p, SrcAssignment, start, node_end(p, right), value)
   }
-  if p.tree.nodes[value].kind != ExpCall && p.tree.nodes[value].kind != ExpAsm && p.tree.nodes[value].kind != ExpTry && p.tree.nodes[value].kind != ExpCatch && !(p.tree.nodes[value].kind == ExpLen && at(p, start, "#init")) {
+  if p.tree.nodes[value].kind != ExpCall && p.tree.nodes[value].kind != ExpAsm && p.tree.nodes[value].kind != ExpTry && p.tree.nodes[value].kind != ExpCatch && p.tree.nodes[value].kind != ExpClear && p.tree.nodes[value].kind != ExpAdopt && p.tree.nodes[value].kind != ExpPush && p.tree.nodes[value].kind != ExpDelete && p.tree.nodes[value].kind != ExpReserve && p.tree.nodes[value].kind != ExpUpsert && !(p.tree.nodes[value].kind == ExpLen && at(p, start, "#init")) {
     fail(p, start, "expression is not a statement")
     return None
   }
@@ -852,9 +998,31 @@ fn src_function(p: *Parser, external: bool, exported: bool) u32 {
       chain(p, &first, &last, parse_type(p))
       end = src_end(p, last, end)
     }
+    if !p.token.newline && token_is(p, "in") {
+      fail(p, p.token.start, "extern fn cannot use 'in region'")
+      return None
+    }
   } else {
-    if !token_is(p, "{") {
+    if !token_is(p, "{") && !token_is(p, "in") {
       chain(p, &first, &last, parse_return_type(p, true))
+    }
+    if token_is(p, "in") {
+      cstart := p.token.start
+      lex(p)
+      cend := p.token.end
+      expect(p, "region")
+      rname := None
+      if p.token.kind == .Name && !token_is(p, "{") {
+        rname = parse_name(p)
+        if rname != None {
+          cend = node_end(p, rname)
+        }
+      }
+      if exported {
+        fail(p, cstart, "export fn cannot use 'in region'")
+        return None
+      }
+      chain(p, &first, &last, add_node(p, SrcRegionClause, cstart, cend, rname))
     }
     chain(p, &first, &last, src_block(p))
     end = src_end(p, last, end)
@@ -886,6 +1054,12 @@ fn src_type_parameters(p: *Parser, first: *u32, last: *u32) {
     if token_is(p, ":") {
       fail(p, p.token.start, "write `<T>`, not `<T: type>`")
       break
+    }
+    if token_is(p, "=") {
+      eq_start := p.token.start
+      lex(p)
+      def := parse_type(p)
+      chain(p, first, last, add_node(p, ExpTypeDefault, eq_start, src_end(p, def, eq_start), def))
     }
     if !take(p, ",") { break }
   }
@@ -1185,8 +1359,9 @@ fn finish_tree(p: *Parser, root: u32) bool {
 }
 
 // Fail-fast equivalent of exp_parse_source. Returns the root or None.
-fn parse_source(source: []const u8, tree: *Tree, arena: *mem.Arena) u32 {
-  tree.* = Tree{}
+fn parse_source(source: []const u8, tree: *Tree) u32 {
+  empty: Tree
+  tree.* = #take(&empty)
   if source.len >= 0xFFFFFFFF {
     tree.failed = true
     tree.error = "invalid source or source too large"
@@ -1195,7 +1370,7 @@ fn parse_source(source: []const u8, tree: *Tree, arena: *mem.Arena) u32 {
   }
   length := #cast(u32, source.len)
   work_remaining := #cast(u64, length) * 128 + 1024
-  p := Parser{ text: source, length: length, work_remaining: &work_remaining, tree: tree, arena: arena }
+  p := Parser{ text: source, length: length, work_remaining: &work_remaining, tree: tree }
   if !charge(&p, #cast(u64, length), 0) { return None }
   // Sources are text: NUL is never valid, even in comments or literals.
   nul := bytes.find_byte(source, 0) catch source.len

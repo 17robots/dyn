@@ -12,35 +12,32 @@
 
 use "./stack"
 use "core/bufio"
-use "heap/container/array"
 use "std/console"
-use "heap/mem"
 use "core/parse"
 use "heap/strings"
 
-struct Editor {
-  lines: array.Array<str>,
-  undo: stack.Stack<Edit>,       // an instance of the generic type
+nocopy struct Editor {
+  lines: [..]str,
+  undo: stack.Stack<Edit>, // an instance of the generic type
   redo: stack.Stack<Edit>,
-  text: *mem.Arena,              // every line's text, kept for undo
 }
 
 fn print_document(editor: *const Editor) {
-  console.println("--- {} lines, {} to undo, {} to redo", editor.lines.items.len,
+  console.println("--- {} lines, {} to undo, {} to redo", editor.lines.len,
     stack.count(&editor.undo), stack.count(&editor.redo))
-  for line, i in editor.lines.items {
+  for line, i in editor.lines {
     console.println("{} | {}", i + 1, line)
   }
 }
 
 // A new edit: do it, remember it for undo, and forget anything to redo.
-fn perform(editor: *Editor, e: Edit) {
+fn perform(editor: *Editor, e: Edit) in region {
   apply(&editor.lines, e)
   stack.push(&editor.undo, e)
   stack.clear(&editor.redo)
 }
 
-fn step_back(editor: *Editor) {
+fn step_back(editor: *Editor) in region {
   if stack.count(&editor.undo) == 0 {
     console.println("nothing to undo")
     return
@@ -50,7 +47,7 @@ fn step_back(editor: *Editor) {
   stack.push(&editor.redo, popped)
 }
 
-fn step_forward(editor: *Editor) {
+fn step_forward(editor: *Editor) in region {
   if stack.count(&editor.redo) == 0 {
     console.println("nothing to redo")
     return
@@ -83,7 +80,7 @@ fn arguments(rest: str, wants_line: bool, wants_text: bool) Arguments {
   return result
 }
 
-fn run(editor: *Editor, line: str) {
+fn run(editor: *Editor, line: str) in region {
   text := strings.trim(line)
   space := strings.find_byte(text, ' ') catch text.len
   name := text[..space]
@@ -91,7 +88,7 @@ fn run(editor: *Editor, line: str) {
   if space < text.len {
     rest = strings.trim(text[space + 1..])
   }
-  count := editor.lines.items.len
+  count := editor.lines.len
   case name {
     "" => {
       return
@@ -99,14 +96,14 @@ fn run(editor: *Editor, line: str) {
     "add" => {
       a := arguments(rest, false, true)
       if a.valid {
-        perform(editor, .Insert(LineText{ index: count, text: strings.clone(editor.text, a.text) }))
+        perform(editor, .Insert(LineText{ index: count, text: #clone(a.text) }))
         return
       }
     }
     "insert" => {
       a := arguments(rest, true, true)
       if a.valid && a.line <= count + 1 {
-        perform(editor, .Insert(LineText{ index: a.line - 1, text: strings.clone(editor.text, a.text) }))
+        perform(editor, .Insert(LineText{ index: a.line - 1, text: #clone(a.text) }))
         return
       }
     }
@@ -114,7 +111,7 @@ fn run(editor: *Editor, line: str) {
       a := arguments(rest, true, false)
       if a.valid && a.line <= count {
         index := a.line - 1
-        perform(editor, .Delete(LineText{ index: index, text: editor.lines.items[index] }))
+        perform(editor, .Delete(LineText{ index: index, text: editor.lines[index] }))
         return
       }
     }
@@ -122,7 +119,7 @@ fn run(editor: *Editor, line: str) {
       a := arguments(rest, true, true)
       if a.valid && a.line <= count {
         index := a.line - 1
-        change := LineChange{ index: index, before: editor.lines.items[index], after: strings.clone(editor.text, a.text) }
+        change := LineChange{ index: index, before: editor.lines[index], after: #clone(a.text) }
         perform(editor, .Change(change))
         return
       }
@@ -148,22 +145,19 @@ fn run(editor: *Editor, line: str) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  editor := Editor{ text: arena }
-  // The lines are text in arena, shared with the undo and redo stacks.
-  editor.lines = array.make_borrowing<str>(arena)
-  stack.init(&editor.undo, arena)
-  stack.init(&editor.redo, arena)
+  region {
+    // Every line's text and the undo/redo stacks live in this region.
+    editor: Editor
 
-  input_storage: [4096]u8
-  reader := bufio.reader(console.stdin(), input_storage[..])
-  for {
-    line := bufio.read_line(&reader) catch err {
-      console.eprintln("editor: {}", err)
-      return
+    input_storage: [4096]u8
+    reader := bufio.reader(console.stdin(), input_storage[..])
+    for {
+      line := bufio.read_line(&reader) catch err {
+        console.eprintln("editor: {}", err)
+        return
+      }
+      if reader.ended { return }
+      run(&editor, #cast(str, line))
     }
-    if reader.ended { return }
-    run(&editor, #cast(str, line))
   }
 }

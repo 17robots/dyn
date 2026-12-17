@@ -65,7 +65,6 @@ MH_ALLOW_STACK_EXECUTION, MH_NO_HEAP_EXECUTION = 0x20000, 0x1000000
 PROGRAMS = {
     'fiber': ROOT / 'tests/phase5-fiber',
     'std': '''use "std/console"
-use mem "heap/mem"
 use fs "std/fs"
 use thread "std/thread"
 use sync "std/sync"
@@ -83,18 +82,19 @@ fn add(shared: *Shared) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(1 << 20)
-  shared := Shared{}
-  worker := thread.spawn(arena, add, &shared, thread.SpawnOptions{ stack_size: 65536 }) catch { return }
-  thread.join(worker) catch { return }
-  console.println("{} {}", shared.total, time.monotonic_ns() > 0)
-  text := fs.read_all(arena, "missing", 16) catch { return }
-  console.println("{}", text.len)
-  console.println("{}", process.environment_or(arena, "HOME", ""))
-  bytes: [8]u8
-  random.fill(bytes[..]) catch { return }
-  library := dynlib.open("/usr/lib/libSystem.B.dylib", 0) catch { return }
-  dynlib.close(&library)
+  region {
+    shared := Shared{}
+    worker := thread.spawn(add, &shared, thread.SpawnOptions{ stack_size: 65536 }) catch { return }
+    thread.join(worker) catch { return }
+    console.println("{} {}", shared.total, time.monotonic_ns() > 0)
+    text := fs.read_all("missing", 16) catch { return }
+    console.println("{}", text.len)
+    console.println("{}", process.environment_or("HOME", ""))
+    bytes: [8]u8
+    random.fill(bytes[..]) catch { return }
+    library := dynlib.open("/usr/lib/libSystem.B.dylib", 0) catch { return }
+    dynlib.close(&library)
+  }
 }
 ''',
 }

@@ -1,4 +1,3 @@
-use mem "heap/mem"
 use parse "core/parse"
 // MessagePack specification: https://github.com/msgpack/msgpack/blob/master/spec.md
 // Flattened preorder tokens. Array/map values give element/pair counts
@@ -310,13 +309,12 @@ pub fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr {
   return destination[..size]
 }
 
-// Tokens must be a complete preorder sequence. Output is arena-owned. Inputs
-// must not borrow unused output-arena storage. Invalid input allocates nothing.
-// Fails, writing nothing, with Invalid (TooLarge past 64 levels or past
-// usize) at the index of the offending token.
-pub fn encode(arena: *mem.Arena, tokens: []const Token) []u8!parse.ParseErr {
+// Tokens must be a complete preorder sequence. Output is region-owned. Invalid
+// input allocates nothing. Fails, writing nothing, with Invalid (TooLarge past
+// 64 levels or past usize) at the index of the offending token.
+pub fn encode(tokens: []const Token) []u8!parse.ParseErr in region {
   size := try encoded_len(tokens)
-  output := mem.push_array<u8>(arena, size)
+  output := #alloc([]u8, size)
   write_tokens(output, tokens)
   return output
 }

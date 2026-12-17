@@ -1,4 +1,3 @@
-use mem "heap/mem"
 use parse "core/parse"
 // What stopped the compiler.
 // Where a group matched, as a half-open interval. A group that took no part in
@@ -9,9 +8,9 @@ pub struct Span { start: usize, end: usize }
 // operation on the program.
 pub struct Match { start: usize, end: usize, captures: []Span }
 struct Instruction { op: u8, byte: u8, x: usize, y: usize, z: usize }
-// All slices belong to the compile arena, including the retained pattern bytes.
+// All slices belong to the compile region, including the retained pattern bytes.
 // Copies share mutable workspace: serialize find/next calls on a program and its
-// copies. Compile separately for concurrent use. Reset/release invalidates all.
+// copies. Compile separately for concurrent use.
 // A zero Program, which did not come from compile, has no code.
 pub struct Program { pattern: []const u8, code: []Instruction, start: usize, groups: usize, workspace: []usize, captures: []Span }
 
@@ -317,7 +316,7 @@ fn patch_list(code: []Instruction, first: usize, target: usize) {
   }
 }
 
-// Private postfix emission and Thompson patching in arena allocations.
+// Private postfix emission and Thompson patching in region allocations.
 // Fails only when compile sized storage wrong.
 fn compile_into(pattern: []const u8, storage: []Instruction, workspace: []Instruction, scratch: []usize) Program! {
   // Bound recursive compilation independently of caller workspace size.
@@ -411,10 +410,9 @@ fn compile_into(pattern: []const u8, storage: []Instruction, workspace: []Instru
   return Program{ pattern: pattern, code: storage[..used], start: start, groups: state.groups }
 }
 
-// Arena exhaustion/size overflow panics, like other arena producers. A
-// malformed pattern fails with Invalid at the offending byte. Nesting is
+// A malformed pattern fails with Invalid at the offending byte. Nesting is
 // limited to 128.
-pub fn compile(arena: *mem.Arena, pattern: []const u8) Program!parse.ParseErr {
+pub fn compile(pattern: []const u8) Program!parse.ParseErr in region {
   depth: usize = 0
   escaped := false
   in_class := false
@@ -446,23 +444,23 @@ pub fn compile(arena: *mem.Arena, pattern: []const u8) Program!parse.ParseErr {
   if count.used > (NoPatch - 1) / 2 {
     #panic("regex compile size overflow")
   }
-  retained := mem.push_array<u8>(arena, pattern.len)
+  retained := #alloc([]u8, pattern.len)
   for i in 0..pattern.len {
     retained[i] = pattern[i]
   }
-  storage := mem.push_array<Instruction>(arena, count.used + 1)
-  // Temporary compiler allocations are rewound after code generation.
-  mark := mem.arena_mark(arena)
-  tokens := mem.push_array<Instruction>(arena, count.used)
-  scratch := mem.push_array<usize>(arena, count.used * 2)
-  program := compile_into(retained, storage, tokens, scratch) catch { #panic("regex compiler sizing invariant") }
-  mem.arena_rewind(arena, mark)
+  storage := #alloc([]Instruction, count.used + 1)
+  program: Program
+  region scratch {
+    tokens := #alloc([]Instruction, count.used)
+    scratch_buf := #alloc([]usize, count.used * 2)
+    program = compile_into(retained, storage, tokens, scratch_buf) catch { #panic("regex compiler sizing invariant") }
+  }
   required := workspace_size(program, program.groups)
   if required == 0 {
     #panic("regex match size overflow")
   }
-  program.workspace = mem.push_array<usize>(arena, required)
-  program.captures = mem.push_array<Span>(arena, program.groups)
+  program.workspace = #alloc([]usize, required)
+  program.captures = #alloc([]Span, program.groups)
   return program
 }
 
@@ -541,7 +539,7 @@ fn workspace_size(program: Program, capture_count: usize) usize {
   return rows * stride + n
 }
 
-// Ordered Thompson execution in arena-reserved workspace. Captures are cleared
+// Ordered Thompson execution in preallocated workspace. Captures are cleared
 // on failure. Each attempt deduplicates PCs. Unanchored search restarts per byte
 // and therefore retains the existing worst-case quadratic search behavior.
 // Returns whether it matched, with the whole match in whole.
@@ -622,7 +620,7 @@ fn execute(program: Program, text: []const u8, captures: []Span, workspace: []us
 }
 
 // The first match in text; fails when there is none. A program that did not
-// come from compile panics. Reuses arena-reserved workspace: matching itself
+// come from compile panics. Reuses preallocated workspace: matching itself
 // allocates nothing.
 pub fn find(program: Program, text: []const u8) Match! {
   return try find_from(program, text, 0)

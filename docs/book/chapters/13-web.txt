@@ -42,11 +42,11 @@ fn main() i32 {
 ```
 
 # Walking through it
-Only three imports are needed (`http.IoErr` is re-exported from `core/io`, and `evented.listen` parses `"127.0.0.1:8080"` or `":8080"` for you). Route pattern `/hello/:name` captures one path segment and exposes it through `http.param(req, "name")`. If a route pattern is invalid, `evented.listen` fails immediately before binding a socket; otherwise it serves until `SIGINT` or `SIGTERM` and releases its worker arenas cleanly on exit.
+Only three imports are needed (`http.IoErr` is re-exported from `core/io`, and `evented.listen` parses `"127.0.0.1:8080"` or `":8080"` for you). Route pattern `/hello/:name` captures one path segment and exposes it through `http.param(req, "name")`. If a route pattern is invalid, `evented.listen` fails immediately before binding a socket; otherwise it serves until `SIGINT` or `SIGTERM` and releases its worker storage cleanly on exit.
 
 Passing `evented.ListenOptions{}` uses defaults (2 workers and standard buffer sizes). Tune only the fields you need — for example, `evented.ListenOptions{ workers: 4 }`.
 
-# Shared state and per-request arenas
+# Shared state and per-request regions
 Once handlers need shared configuration, a cache, or a database handle, put it in the `App` struct, or pass that value itself as the state. Every handler already receives `*App`:
 
 ```dyn
@@ -62,9 +62,10 @@ struct App {
 
 fn index(res: *http.Response, req: *const http.Request, app: *App) !http.IoErr {
   _ = req
-  scratch := evented.arena(res)
-  page := strings.format(scratch, "{} notes\n", app.count)
-  try http.text(res, 200, page)
+  region {
+    page := strings.format("{} notes\n", app.count)
+    try http.text(res, 200, page)
+  }
 }
 
 fn main() i32 {
@@ -79,7 +80,7 @@ fn main() i32 {
 }
 ```
 
-Notice `scratch := evented.arena(res)`: every worker owns a **per-request arena that resets automatically before the next request**, so formatting HTML or JSON for one response requires zero manual cleanup.
+Notice `region { ... }` inside `index`: opening a lexical region per request recycles backing blocks through a thread-local cache and reclaims everything formatted for that response automatically at `}`.
 
 > Pitfall: Because worker threads run concurrently, read-only fields on `App` are free to share, while mutable shared state must be guarded with atomics, a `sync.Mutex`, or per-worker slots indexed by `evented.worker_index(res)`.
 
@@ -88,7 +89,7 @@ Notice `scratch := evented.arena(res)`: every worker owns a **per-request arena 
 - **Databases:** `std/db/postgres` (PostgreSQL v3.0 wire protocol) and `std/db/redis` (RESP2/RESP3) are pure Dyn with zero C dependencies. For an embedded local SQL database, import `vendor/sqlite` (see the [SQLite guide](../../guide/sqlite.md)).
 
 # Going further
-For production services needing full manual control (custom arena sizing via `evented.storage_size`, TLS, HTTP/2, WebSockets, or custom graceful shutdown), drop down to `http.router` + `evented.serve_router` — your route handlers stay identical. Read the [Web applications guide](../../guide/web-apps.md) for sessions, CSRF, passwords, static files, and offloading slow work to a thread pool.
+For production services needing full manual control (custom worker sizing via `evented.storage_size`, TLS, HTTP/2, WebSockets, or custom graceful shutdown), drop down to `http.router` + `evented.serve_router` — your route handlers stay identical. Read the [Web applications guide](../../guide/web-apps.md) for sessions, CSRF, passwords, static files, and offloading slow work to a thread pool.
 
 # Try it
 - Add a `POST /notes` route that reads a form field with `http.form` and appends it under a `sync.Mutex`.

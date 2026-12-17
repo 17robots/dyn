@@ -2,7 +2,6 @@ use "core/bytes"
 use "core/fmt"
 use "std/fs"
 use "std/console"
-use "heap/mem"
 use "heap/path"
 use "std/process"
 use "heap/strings"
@@ -13,41 +12,45 @@ fn main() i32 {
     console.eprintln("summary: usage: summary SOURCE OUTPUT")
     return 1
   }
-  source := program.args[1]
-  output := program.args[2]
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  entries := fs.list(arena, source) catch err {
-    console.eprintln("summary: {}: {}", source, err)
-    return 1
-  }
-  text := mem.push_bytes(arena, 64 * 1024)
-  lines := fmt.buffer(text)
-  total: usize = 0
-  for entry in entries {
-    if !strings.ends_with(entry.name, ".txt") { continue }
-    file := path.join(arena, source, entry.name)
-    content := fs.read_all(arena, file, 1 << 30) catch err {
-      console.eprintln("summary: {}: {}", file, err)
-      return 1
+  in program.mem {
+    source := program.args[1]
+    output := program.args[2]
+    region {
+      entries := fs.list(source) catch err {
+        console.eprintln("summary: {}: {}", source, err)
+        return 1
+      }
+      text := #alloc([]u8, 64 * 1024)
+      lines := fmt.buffer(text)
+      total: usize = 0
+      for entry in entries {
+        if !strings.ends_with(entry.name, ".txt") { continue }
+        region scratch {
+          file := path.join(source, entry.name)
+          content := fs.read_all(file, 1 << 30) catch err {
+            console.eprintln("summary: {}: {}", file, err)
+            return 1
+          }
+          count := bytes.count_occurrences(content, "\n")
+          fmt.print(&lines, "{} {}\n", entry.name, count)
+          total += count
+        }
+      }
+      fmt.print(&lines, "total {}\n", total)
+      if fmt.overflowed(&lines) {
+        console.eprintln("summary: the summary does not fit 64 KiB")
+        return 1
+      }
+      fs.make_directory(output) catch err {
+        console.eprintln("summary: {}: {}", output, err)
+        return 1
+      }
+      target := path.join(output, "summary.txt")
+      fs.write_all(target, fmt.bytes(&lines)) catch err {
+        console.eprintln("summary: {}: {}", target, err)
+        return 1
+      }
     }
-    count := bytes.count_occurrences(content, "\n")
-    fmt.print(&lines, "{} {}\n", entry.name, count)
-    total += count
-  }
-  fmt.print(&lines, "total {}\n", total)
-  if fmt.overflowed(&lines) {
-    console.eprintln("summary: the summary does not fit 64 KiB")
-    return 1
-  }
-  fs.make_directory(output) catch err {
-    console.eprintln("summary: {}: {}", output, err)
-    return 1
-  }
-  target := path.join(arena, output, "summary.txt")
-  fs.write_all(target, fmt.bytes(&lines)) catch err {
-    console.eprintln("summary: {}: {}", target, err)
-    return 1
   }
   return 0
 }

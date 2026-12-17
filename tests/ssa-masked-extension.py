@@ -3,7 +3,8 @@
 from pathlib import Path
 import os, platform, re, shutil, subprocess, tempfile
 ROOT=Path(__file__).resolve().parents[1]
-DYN=Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve()
+BUILD=Path(os.environ.get('BUILD',ROOT/'build')).resolve()
+DYN=Path(os.environ.get('DYN',BUILD/'dyn-release')).resolve()
 if platform.system()!='Linux' or platform.machine() not in ('x86_64','amd64') or not shutil.which('cc') or not shutil.which('objdump'):
     print('SKIP masked extension: Linux x86-64 C/objdump fixture');raise SystemExit(0)
 def run(args,**kw):
@@ -49,7 +50,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-masked-extension-') as t:
   out=w/('tree' if tree else 'ssa')
   p=run([DYN,'build',project,'--shared','--release','--opt-level','3','--cpu','generic','--no-cache','--quiet','--opt-remarks','--no-link','--emit-object','--output',out],env=env)
   obj=Path(str(out)+'.o')
-  run(['cc','-O2',w/'oracle.c',obj,ROOT/'build/dynrt_shared.o',ROOT/'build/dynrt_support.o','-o',w/'test'])
+  run(['cc','-O2',w/'oracle.c',obj,BUILD/'dynrt_shared.o',BUILD/'dynrt_support.o','-o',w/'test'])
   run([w/'test'])
   if not tree:
    assert all(f'{name}: SSA code generation' in p.stderr for name in positive+negative+full),p.stderr

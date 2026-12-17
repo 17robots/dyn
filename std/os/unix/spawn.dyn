@@ -1,5 +1,4 @@
 #target(family: unix, processes: yes)
-use mem "heap/mem"
 use c "heap/c"
 use io "core/io"
 
@@ -20,15 +19,15 @@ pub struct StartOptions {
   directory: str, group: bool, session: bool,
 }
 
-// value as a NUL-terminated string in arena; text holding NUL fails.
-fn c_string(arena: *mem.Arena, value: str) *const u8!io.IoErr {
-  return try c.string_from_bytes(arena, #cast([]const u8, value))
+// value as a NUL-terminated string in the active region; text holding NUL fails.
+fn c_string(value: str) *const u8!io.IoErr in region {
+  return try c.string_from_bytes(#cast([]const u8, value))
 }
 
-fn c_vector(arena: *mem.Arena, values: []const str) *CString!io.IoErr {
-  slots := mem.push_array<CString>(arena, values.len + 1)
+fn c_vector(values: []const str) *CString!io.IoErr in region {
+  slots := #alloc([]CString, values.len + 1)
   for at in 0..values.len {
-    slots[at].value = try c_string(arena, values[at])
+    slots[at].value = try c_string(values[at])
   }
   return &slots[0]
 }
@@ -43,70 +42,70 @@ fn close_raw(descriptor: isize) {
 // Starts path with arguments (argv[0] first) and environment (NAME=value
 // entries; empty gives the child none) and returns the child's process id.
 // No shell parsing or PATH search is performed.
-// Allocation: scratch in arena, rewound before it returns.
+// Allocation: temporary scratch region released before returning.
 // Failure: an empty path or text holding NUL fails with InvalidInput. A child
 // that cannot start (a missing program or directory) fails here with the
 // reason exec gave, the child reaped.
-pub fn spawn(arena: *mem.Arena, path: str, arguments: []const str, environment: []const str, options: StartOptions) isize!io.IoErr {
+pub fn spawn(path: str, arguments: []const str, environment: []const str, options: StartOptions) isize!io.IoErr {
   if path.len == 0 { fail .InvalidInput }
-  mark := mem.arena_mark(arena)
-  defer mem.arena_rewind(arena, mark)
-  executable := try c_string(arena, path)
-  argv := try c_vector(arena, arguments)
-  envp := try c_vector(arena, environment)
-  directory: *const u8 = nil
-  if options.directory.len > 0 {
-    directory = try c_string(arena, options.directory)
-  }
-  // Close-on-exec copies at 3 or above: redirection must not overwrite a
-  // source the child still needs, nor the reporting pipe.
-  sources: [3]isize = [options.input, options.output, options.error]
-  copies: [3]isize = [-1, -1, -1]
-  defer {
-    for copied in copies {
-      close_raw(copied)
+  region scratch {
+    executable := try c_string(path)
+    argv := try c_vector(arguments)
+    envp := try c_vector(environment)
+    directory: *const u8 = nil
+    if options.directory.len > 0 {
+      directory = try c_string(options.directory)
     }
-  }
-  for index in 0..3 {
-    if sources[index] >= 0 {
-      copied := native_duplicate_above(sources[index], 3)
-      if copied < 0 { fail native_err(copied) }
-      copies[index] = copied
+    // Close-on-exec copies at 3 or above: redirection must not overwrite a
+    // source the child still needs, nor the reporting pipe.
+    sources: [3]isize = [options.input, options.output, options.error]
+    copies: [3]isize = [-1, -1, -1]
+    defer {
+      for copied in copies {
+        close_raw(copied)
+      }
     }
-  }
-  if options.session && copies[0] < 0 { fail .InvalidInput }
-  channel: [2]isize = [-1, -1]
-  piped := native_report_pipe(&channel)
-  if piped < 0 { fail native_err(piped) }
-  child := native_fork()
-  if child < 0 {
-    close_raw(channel[0])
+    for index in 0..3 {
+      if sources[index] >= 0 {
+        copied := native_duplicate_above(sources[index], 3)
+        if copied < 0 { fail native_err(copied) }
+        copies[index] = copied
+      }
+    }
+    if options.session && copies[0] < 0 { fail .InvalidInput }
+    channel: [2]isize = [-1, -1]
+    piped := native_report_pipe(&channel)
+    if piped < 0 { fail native_err(piped) }
+    child := native_fork()
+    if child < 0 {
+      close_raw(channel[0])
+      close_raw(channel[1])
+      fail native_err(child)
+    }
+    if child == 0 {
+      close_raw(channel[0])
+      child_start(&copies, channel[1], options, directory, executable, argv, envp)
+    }
     close_raw(channel[1])
-    fail native_err(child)
-  }
-  if child == 0 {
-    close_raw(channel[0])
-    child_start(&copies, channel[1], options, directory, executable, argv, envp)
-  }
-  close_raw(channel[1])
-  // The pipe closes on exec: no bytes means the child started.
-  reported: isize = 0
-  received := native_read(channel[0], #cast(*u8, &reported), #sizeof(isize))
-  for received == ErrorInterrupted {
-    received = native_read(channel[0], #cast(*u8, &reported), #sizeof(isize))
-  }
-  close_raw(channel[0])
-  if received != 0 {
-    _ = native_kill(child, SignalKill)
-    reap(child)
-    if received < 0 {
-      reported = received
-    } else if received != #cast(isize, #sizeof(isize)) {
-      reported = ErrorInputOutput
+    // The pipe closes on exec: no bytes means the child started.
+    reported: isize = 0
+    received := native_read(channel[0], #cast(*u8, &reported), #sizeof(isize))
+    for received == ErrorInterrupted {
+      received = native_read(channel[0], #cast(*u8, &reported), #sizeof(isize))
     }
-    fail native_err(reported)
+    close_raw(channel[0])
+    if received != 0 {
+      _ = native_kill(child, SignalKill)
+      reap(child)
+      if received < 0 {
+        reported = received
+      } else if received != #cast(isize, #sizeof(isize)) {
+        reported = ErrorInputOutput
+      }
+      fail native_err(reported)
+    }
+    return child
   }
-  return child
 }
 
 // The forked child: only raw system calls, and any failure goes back to

@@ -263,7 +263,6 @@ use window "vendor/window"
 use events "vendor/window/events"
 use utf8 "core/unicode/utf8"
 use process "std/process"
-use mem "heap/mem"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }
 fn kind_of(err: io.IoErr) Kind {
@@ -300,22 +299,21 @@ fn window_poll(p0: *window.Window) Failure {
 extern fn key "dyn_send_key"(display:rawptr,handle:usize,symbol:usize,modifiers:u32,down:i32)
 fn check(ok:bool){if !ok{#panic("XIM commit bounds")}}
 fn main(){
- arena:=mem.arena_alloc(0)
- defer{mem.arena_release(arena)}
- split:=process.environment_or(arena,"DYN_TEST_SPLIT_COMMIT","").len != 0
+ region {
+ split:=process.environment_or("DYN_TEST_SPLIT_COMMIT","").len != 0
  host:=window.Window{}
  check(window_open(&host,"XIM commit bounds",64,64).kind == Kind.Ok)
  defer{window.close(&host)}
  _=window_poll(&host)
  window.listen_events(&host,true)
- original:=host.desktop.context
+ original:=#cast(usize,host.desktop.context)
  // The interposed lookup never dereferences XIC. Force the production lookup
  // branch even when the test display offers no input method.
  host.desktop.context=#cast(rawptr,1)
  key(host.display,host.handle,0x61,0,1)
  if split {key(host.display,host.handle,0x62,0,1)}
  check(window_poll(&host).kind == Kind.Ok)
- host.desktop.context=original
+ host.desktop.context=#cast(rawptr,original)
  event:=window.Event{}
  check(window.next_event(&host,&event)&&event.kind==events.Kind.KeyDown)
  total:usize=0
@@ -331,6 +329,7 @@ fn main(){
  summary:=window.box_input(&host).text
  check(utf8.valid(summary))
  if split{check(summary.len==255)}
+ }
 }
 '''
 WAYLAND_MOCK = r'''#include <assert.h>

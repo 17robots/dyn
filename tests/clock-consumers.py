@@ -16,12 +16,11 @@ use "std/net/socket"
 use event "std/event"
 use dns "std/net/dns"
 use process "std/process"
-use mem "heap/mem"
 struct Filter { code: u16, jt: u8, jf: u8, k: u32 }
 struct Program { length: u16, filter: *Filter }
 fn require(ok: bool) { if !ok { #panic("clock consumer contract") } }
-fn resolve_fails(arena: *mem.Arena, server: *const socket.Ipv4Address) bool {
-  _ = dns.resolve_ipv4(arena, "example.test", server, 10 * time.Millisecond) catch { return true }
+fn resolve_fails(server: *const socket.Ipv4Address) bool in region {
+  _ = dns.resolve_ipv4("example.test", server, 10 * time.Millisecond) catch { return true }
   return false
 }
 fn main() {
@@ -43,19 +42,19 @@ fn main() {
   descriptors: [0]socket.PollDescriptor
   polled := socket.poll(descriptors[..], 10000000) catch { #panic("socket.poll") }
   require(polled == 0)
-  queue_arena := mem.arena_alloc(0)
-  defer mem.arena_release(queue_arena)
-  queue := event.open(queue_arena, 1) catch { #panic("event.open") }
-  defer event.close(&queue)
-  waited := event.wait(queue_arena, &queue, 10000000) catch { #panic("event.wait") }
-  require(waited.len == 0)
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  server := socket.ipv4(127,0,0,1,53)
-  require(resolve_fails(arena, &server) && mem.arena_mark(arena) == mem.ArenaHeader)
-  arguments: [3]str = ["sh", "-c", "exit 0"]
-  captured := process.capture(arena, "/bin/sh", arguments[..], process.Options{}, process.CaptureOptions{timeout:1000 * time.Millisecond}) catch { #panic("capture") }
-  require(captured.exit.finished && captured.exit.code == 0)
+  region {
+    queue := event.open(1) catch { #panic("event.open") }
+    defer event.close(&queue)
+    waited := event.wait(&queue, 10000000) catch { #panic("event.wait") }
+    require(waited.len == 0)
+  }
+  region {
+    server := socket.ipv4(127,0,0,1,53)
+    require(resolve_fails(&server))
+    arguments: [3]str = ["sh", "-c", "exit 0"]
+    captured := process.capture("/bin/sh", arguments[..], process.Options{}, process.CaptureOptions{timeout:1000 * time.Millisecond}) catch { #panic("capture") }
+    require(captured.exit.finished && captured.exit.code == 0)
+  }
   wait_status: i32 = 0
   require(sys.syscall4(61, -1, &wait_status, 1, 0) == -10)
 }

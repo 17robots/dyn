@@ -135,7 +135,6 @@ def main():
 use "core/bytes"
 use "core/io"
 use "core/panic"
-use "heap/mem"
 use "std/console"
 use "std/net"
 use "std/net/dns"
@@ -144,8 +143,7 @@ use "std/net/socket"
 use "std/net/tls13"
 use "std/time"
 
-fn passthrough_tls_dial(arena: *mem.Arena, user: rawptr, conn: *net.Connection, host: str) http.TlsTransport!io.IoErr {{
-  _ = arena
+fn passthrough_tls_dial(user: rawptr, conn: *net.Connection, host: str) http.TlsTransport!io.IoErr in region {{
   _ = host
   called := #cast(*u32, user)
   called.* += 1
@@ -158,88 +156,89 @@ fn passthrough_tls_dial(arena: *mem.Arena, user: rawptr, conn: *net.Connection, 
 }}
 
 fn main() {{
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
+  region {{
+    // 1. Direct literal and localhost lookup (IPv4 + IPv6)
+    ips_lit := dns.lookup_ipv4("127.0.0.1", 2 * time.Second) catch {{ #panic("lit") }}
+    panic.assert(ips_lit.len == 1 && ips_lit[0].a == 127 && ips_lit[0].d == 1, "lit ip")
+    ips_loc := dns.lookup_ipv4("localhost", 2 * time.Second) catch {{ #panic("localhost") }}
+    panic.assert(ips_loc.len >= 1 && ips_loc[0].a == 127 && ips_loc[0].d == 1, "localhost ip")
+    ip6_loop := dns.parse_ipv6_literal("::1") catch {{ #panic("ipv6 ::1") }}
+    panic.assert(ip6_loop.bytes[15] == 1 && ip6_loop.bytes[0] == 0, "ipv6 ::1 bytes")
+    ip6_full := dns.parse_ipv6_literal("[2001:db8::1]") catch {{ #panic("ipv6 bracketed") }}
+    panic.assert(ip6_full.bytes[0] == 0x20 && ip6_full.bytes[1] == 0x01 && ip6_full.bytes[15] == 1, "ipv6 2001:db8::1")
+    ip6_v4 := dns.parse_ipv6_literal("::ffff:127.0.0.1") catch {{ #panic("ipv6 mapped") }}
+    panic.assert(ip6_v4.bytes[10] == 0xff && ip6_v4.bytes[11] == 0xff && ip6_v4.bytes[12] == 127 && ip6_v4.bytes[15] == 1, "ipv6 mapped")
+    ips6_loc := dns.lookup_ipv6("localhost", 2 * time.Second) catch {{ #panic("localhost ipv6") }}
+    panic.assert(ips6_loc.len >= 1 && ips6_loc[0].bytes[15] == 1, "localhost ::1")
 
-  // 1. Direct literal and localhost lookup (IPv4 + IPv6)
-  ips_lit := dns.lookup_ipv4(arena, "127.0.0.1", 2 * time.Second) catch {{ #panic("lit") }}
-  panic.assert(ips_lit.len == 1 && ips_lit[0].a == 127 && ips_lit[0].d == 1, "lit ip")
-  ips_loc := dns.lookup_ipv4(arena, "localhost", 2 * time.Second) catch {{ #panic("localhost") }}
-  panic.assert(ips_loc.len >= 1 && ips_loc[0].a == 127 && ips_loc[0].d == 1, "localhost ip")
-  ip6_loop := dns.parse_ipv6_literal("::1") catch {{ #panic("ipv6 ::1") }}
-  panic.assert(ip6_loop.bytes[15] == 1 && ip6_loop.bytes[0] == 0, "ipv6 ::1 bytes")
-  ip6_full := dns.parse_ipv6_literal("[2001:db8::1]") catch {{ #panic("ipv6 bracketed") }}
-  panic.assert(ip6_full.bytes[0] == 0x20 && ip6_full.bytes[1] == 0x01 && ip6_full.bytes[15] == 1, "ipv6 2001:db8::1")
-  ip6_v4 := dns.parse_ipv6_literal("::ffff:127.0.0.1") catch {{ #panic("ipv6 mapped") }}
-  panic.assert(ip6_v4.bytes[10] == 0xff && ip6_v4.bytes[11] == 0xff && ip6_v4.bytes[12] == 127 && ip6_v4.bytes[15] == 1, "ipv6 mapped")
-  ips6_loc := dns.lookup_ipv6(arena, "localhost", 2 * time.Second) catch {{ #panic("localhost ipv6") }}
-  panic.assert(ips6_loc.len >= 1 && ips6_loc[0].bytes[15] == 1, "localhost ::1")
+    // 2. Pooled client resolving a real hostname through custom DNS server + redirect
+    pool := http.ClientPool{{
+      timeout_ns: 5 * time.Second,
+      dns_server: socket.ipv4(127, 0, 0, 1, {dns_port}),
+      has_dns_server: true,
+    }}
+    defer http.pool_close(&pool)
+    no_hdrs: []const http.Header
+    r1 := http.client_fetch(&pool, "http://app.local.test:{http_port}/redir", "GET", no_hdrs, "", 5) catch {{
+      #panic("dns fetch failed")
+    }}
+    panic.assert(r1.status == 200 && bytes.equal(r1.body, "ok:/final"), "dns redirect body")
 
-  // 2. Pooled client resolving a real hostname through custom DNS server + redirect
-  pool := http.ClientPool{{
-    timeout_ns: 5 * time.Second,
-    dns_server: socket.ipv4(127, 0, 0, 1, {dns_port}),
-    has_dns_server: true,
+    // 3. One-shot client_get and client_post
+    r2 := http.client_get("http://localhost:{http_port}/hello") catch {{ #panic("client_get") }}
+    panic.assert(r2.status == 200 && bytes.equal(r2.body, "ok:/hello"), "client_get body")
+
+    r3 := http.client_post("http://localhost:{http_port}/submit", "text/plain", "ping") catch {{ #panic("client_post") }}
+    panic.assert(r3.status == 201 && bytes.equal(r3.body, "echo:ping"), "client_post body")
+
+    // 4. Connection close on pool followed by next request succeeds cleanly
+    r4 := http.client_fetch(&pool, "http://app.local.test:{http_port}/close-after", "GET", no_hdrs, "", 0) catch {{ #panic("close-after") }}
+    panic.assert(r4.status == 200 && bytes.equal(r4.body, "first-close"), "close-after body")
+    r5 := http.client_fetch(&pool, "http://app.local.test:{http_port}/after", "GET", no_hdrs, "", 0) catch {{ #panic("after-close") }}
+    panic.assert(r5.status == 200 && bytes.equal(r5.body, "ok:/after"), "after-close body")
+
+    // 5. Real io.IoErr preserved (not collapsed to InvalidInput)
+    got_not_invalid := false
+    _ = http.client_get("http://127.0.0.1:{closed_port}/") catch err {{
+      panic.assert(err != .InvalidInput, "should preserve real network error")
+      got_not_invalid = true
+      break http.ClientResponse{{}}
+    }}
+    panic.assert(got_not_invalid, "expected connection error")
+
+    // 6. SSL_CERT_FILE honored by tls13.load_system_roots
+    roots := tls13.load_system_roots() catch {{ #panic("load_system_roots") }}
+    panic.assert(roots.len == 1, "expected 1 root from SSL_CERT_FILE")
+
+    // 7. IPv6 loopback fetch + relative redirect preserving [::1] brackets
+    if {http6_port} > 0 {{
+      r6 := http.client_get("http://[::1]:{http6_port}/redir") catch {{ #panic("ipv6 fetch") }}
+      panic.assert(r6.status == 200 && bytes.equal(r6.body, "ok:/final"), "ipv6 redirect body")
+    }}
+
+    // 8. Custom TLS dialer hook on ClientPool + per-request region reuse
+    dial_calls: u32 = 0
+    tls_pool := http.ClientPool{{
+      timeout_ns: 5 * time.Second,
+      tls_dial: passthrough_tls_dial,
+      tls_dial_user: &dial_calls,
+    }}
+    defer http.pool_close(&tls_pool)
+    region req1 {{
+      r_custom := http.client_fetch(&tls_pool, "https://127.0.0.1:{http_port}/custom-tls", "GET", no_hdrs, "", 0) catch {{
+        #panic("custom tls_dial fetch")
+      }}
+      panic.assert(dial_calls == 1 && r_custom.status == 200 && bytes.equal(r_custom.body, "ok:/custom-tls"), "custom tls_dial")
+    }}
+    region req2 {{
+      r_custom2 := http.client_fetch(&tls_pool, "https://127.0.0.1:{http_port}/custom-tls-2", "GET", no_hdrs, "", 0) catch {{
+        #panic("custom tls_dial reuse after region exit")
+      }}
+      panic.assert(dial_calls == 1 && r_custom2.status == 200 && bytes.equal(r_custom2.body, "ok:/custom-tls-2"), "custom tls_dial reuse")
+    }}
+
+    console.println("http client dns+tls ok")
   }}
-  defer http.pool_close(&pool)
-  no_hdrs: []const http.Header
-  r1 := http.client_fetch(arena, &pool, "http://app.local.test:{http_port}/redir", "GET", no_hdrs, "", 5) catch {{
-    #panic("dns fetch failed")
-  }}
-  panic.assert(r1.status == 200 && bytes.equal(r1.body, "ok:/final"), "dns redirect body")
-
-  // 3. One-shot client_get and client_post
-  r2 := http.client_get(arena, "http://localhost:{http_port}/hello") catch {{ #panic("client_get") }}
-  panic.assert(r2.status == 200 && bytes.equal(r2.body, "ok:/hello"), "client_get body")
-
-  r3 := http.client_post(arena, "http://localhost:{http_port}/submit", "text/plain", "ping") catch {{ #panic("client_post") }}
-  panic.assert(r3.status == 201 && bytes.equal(r3.body, "echo:ping"), "client_post body")
-
-  // 4. Connection close on pool followed by next request succeeds cleanly
-  r4 := http.client_fetch(arena, &pool, "http://app.local.test:{http_port}/close-after", "GET", no_hdrs, "", 0) catch {{ #panic("close-after") }}
-  panic.assert(r4.status == 200 && bytes.equal(r4.body, "first-close"), "close-after body")
-  r5 := http.client_fetch(arena, &pool, "http://app.local.test:{http_port}/after", "GET", no_hdrs, "", 0) catch {{ #panic("after-close") }}
-  panic.assert(r5.status == 200 && bytes.equal(r5.body, "ok:/after"), "after-close body")
-
-  // 5. Real io.IoErr preserved (not collapsed to InvalidInput)
-  got_not_invalid := false
-  _ = http.client_get(arena, "http://127.0.0.1:{closed_port}/") catch err {{
-    panic.assert(err != .InvalidInput, "should preserve real network error")
-    got_not_invalid = true
-    break http.ClientResponse{{}}
-  }}
-  panic.assert(got_not_invalid, "expected connection error")
-
-  // 6. SSL_CERT_FILE honored by tls13.load_system_roots
-  roots := tls13.load_system_roots(arena) catch {{ #panic("load_system_roots") }}
-  panic.assert(roots.len == 1, "expected 1 root from SSL_CERT_FILE")
-
-  // 7. IPv6 loopback fetch + relative redirect preserving [::1] brackets
-  if {http6_port} > 0 {{
-    r6 := http.client_get(arena, "http://[::1]:{http6_port}/redir") catch {{ #panic("ipv6 fetch") }}
-    panic.assert(r6.status == 200 && bytes.equal(r6.body, "ok:/final"), "ipv6 redirect body")
-  }}
-
-  // 8. Custom TLS dialer hook on ClientPool + per-request arena rewind reuse
-  dial_calls: u32 = 0
-  tls_pool := http.ClientPool{{
-    timeout_ns: 5 * time.Second,
-    tls_dial: passthrough_tls_dial,
-    tls_dial_user: &dial_calls,
-  }}
-  defer http.pool_close(&tls_pool)
-  rewind_mark := mem.arena_mark(arena)
-  r_custom := http.client_fetch(arena, &tls_pool, "https://127.0.0.1:{http_port}/custom-tls", "GET", no_hdrs, "", 0) catch {{
-    #panic("custom tls_dial fetch")
-  }}
-  panic.assert(dial_calls == 1 && r_custom.status == 200 && bytes.equal(r_custom.body, "ok:/custom-tls"), "custom tls_dial")
-  mem.arena_rewind(arena, rewind_mark)
-  r_custom2 := http.client_fetch(arena, &tls_pool, "https://127.0.0.1:{http_port}/custom-tls-2", "GET", no_hdrs, "", 0) catch {{
-    #panic("custom tls_dial reuse after arena_rewind")
-  }}
-  panic.assert(dial_calls == 1 && r_custom2.status == 200 && bytes.equal(r_custom2.body, "ok:/custom-tls-2"), "custom tls_dial reuse")
-
-  console.println("http client dns+tls ok")
 }}
 ''')
             for tag, flags in (('debug', ['--debug']), ('memory', ['--debug', '--check-memory']), ('release', ['--release'])):

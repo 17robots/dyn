@@ -184,19 +184,20 @@ fn main() {
   r := depth(10) catch 1
   s := depth(60) catch 2
   console.println("{} {}", r, s)
-  slots := pool.make<Pair>(8)
-  defer pool.release(&slots)
-  handles: [8]pool.Handle
-  for i in 0..8 {
-    handles[i] = pool.add(&slots, Pair{ low: #cast(u64, i) }) catch { return }
+  region {
+    slots := pool.make<Pair>(8)
+    handles: [8]pool.Handle
+    for i in 0..8 {
+      handles[i] = pool.add(&slots, Pair{ low: #cast(u64, i) }) catch { return }
+    }
+    pool.remove(&slots, handles[3])
+    live: u64 = 0
+    for h in handles {
+      item := pool.get(&slots, h) catch { continue }
+      live += item.low
+    }
+    console.println("{}", live)
   }
-  pool.remove(&slots, handles[3])
-  live: u64 = 0
-  for h in handles {
-    item := pool.get(&slots, h) catch { continue }
-    live += item.low
-  }
-  console.println("{}", live)
   trace = 0
   g: u64 = 0
   for x: u64 in 0..20 {

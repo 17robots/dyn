@@ -15,7 +15,6 @@ use hpack "core/net/http/hpack"
 use html "core/html"
 use io "core/io"
 use "std/console"
-use mem "heap/mem"
 use "core/slice"
 use "std/net/socket"
 use parse "core/parse"
@@ -42,8 +41,8 @@ fn decode_failure(destination: []u8, source: str) str {
   return "none"
 }
 
-fn file_failure(arena: *mem.Arena, uri: str) str {
-  _ = url.path_from_file_uri(arena, uri, url.PathStyle.Posix) catch err { return offset_of(err) }
+fn file_failure(uri: str) str in region {
+  _ = url.path_from_file_uri(uri, url.PathStyle.Posix) catch err { return offset_of(err) }
   return "none"
 }
 
@@ -67,70 +66,70 @@ fn string_fails(block: []const u8, prefix: u8, destination: []u8) bool {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  storage: [64]u8
-  // Prefixed integers round-trip for every prefix, with flags kept.
-  values: [6]usize = [0, 1, 30, 31, 127, 1048576]
-  for prefix in 3..9 {
-    for value in values {
-      length := hpack.write_integer(storage[..], 0xe0 & ~#cast(u8, (1 << prefix) - 1) & 0xff, #cast(u8, prefix), value)
-      read := hpack.read_integer(storage[..length], #cast(u8, prefix)) catch { #panic("integer round trip") }
-      check(length > 0 && read.value == value && read.consumed == length, "integer round trip")
+  region {
+    storage: [64]u8
+    // Prefixed integers round-trip for every prefix, with flags kept.
+    values: [6]usize = [0, 1, 30, 31, 127, 1048576]
+    for prefix in 3..9 {
+      for value in values {
+        length := hpack.write_integer(storage[..], 0xe0 & ~#cast(u8, (1 << prefix) - 1) & 0xff, #cast(u8, prefix), value)
+        read := hpack.read_integer(storage[..length], #cast(u8, prefix)) catch { #panic("integer round trip") }
+        check(length > 0 && read.value == value && read.consumed == length, "integer round trip")
+      }
     }
-  }
-  check(hpack.write_integer(storage[..1], 0, 5, 1000) == 0, "integer that does not fit")
-  check(integer_fails(storage[..0], 5), "empty integer")
-  // Strings: Huffman when shorter, names folded, the prefix moving the flag.
-  decoded: [64]u8
-  for prefix in [3, 5, 7] {
-    length := hpack.write_string(storage[..], 0, #cast(u8, prefix), "Content-Type", true)
-    text := hpack.read_string(storage[..length], #cast(u8, prefix), decoded[..]) catch { #panic("string round trip") }
-    check(text.consumed == length && bytes.equal(decoded[..text.length], "content-type"), "string round trip")
-  }
-  check(string_fails(storage[..1], 7, decoded[..]), "truncated string")
-
-  // A frame head is the start of the whole frame, for each length form.
-  lengths: [5]usize = [0, 125, 126, 65535, 65536]
-  payload := mem.push_bytes(arena, 65536)
-  for length in lengths {
-    for masked in [false, true] {
-      head := websocket.write_frame_head(storage[..], 2, length, true, masked, 0x01020304)
-      frame := websocket.write_frame(arena, 2, payload[..length], true, masked, 0x01020304)
-      check(head.len > 0 && bytes.starts_with(frame, head) && frame.len == head.len + length, "frame head")
-      parsed := websocket.parse_frame(frame) catch websocket.WebSocketFrame{}
-      check(parsed.complete && parsed.payload.len == length && parsed.masked == masked, "frame parse")
+    check(hpack.write_integer(storage[..1], 0, 5, 1000) == 0, "integer that does not fit")
+    check(integer_fails(storage[..0], 5), "empty integer")
+    // Strings: Huffman when shorter, names folded, the prefix moving the flag.
+    decoded: [64]u8
+    for prefix in [3, 5, 7] {
+      length := hpack.write_string(storage[..], 0, #cast(u8, prefix), "Content-Type", true)
+      text := hpack.read_string(storage[..length], #cast(u8, prefix), decoded[..]) catch { #panic("string round trip") }
+      check(text.consumed == length && bytes.equal(decoded[..text.length], "content-type"), "string round trip")
     }
+    check(string_fails(storage[..1], 7, decoded[..]), "truncated string")
+
+    // A frame head is the start of the whole frame, for each length form.
+    lengths: [5]usize = [0, 125, 126, 65535, 65536]
+    payload := #alloc([]u8, 65536)
+    for length in lengths {
+      for masked in [false, true] {
+        head := websocket.write_frame_head(storage[..], 2, length, true, masked, 0x01020304)
+        frame := websocket.write_frame(2, payload[..length], true, masked, 0x01020304)
+        check(head.len > 0 && bytes.starts_with(frame, head) && frame.len == head.len + length, "frame head")
+        parsed := websocket.parse_frame(frame) catch websocket.WebSocketFrame{}
+        check(parsed.complete && parsed.payload.len == length && parsed.masked == masked, "frame parse")
+      }
+    }
+    check(websocket.write_frame_head(storage[..], 3, 0, true, false, 0).len == 0, "reserved opcode")
+    check(websocket.write_frame_head(storage[..], 9, 126, true, false, 0).len == 0, "long ping")
+    check(websocket.write_frame_head(storage[..], 8, 2, false, false, 0).len == 0, "fragmented close")
+    check(websocket.write_frame_head(storage[..3], 2, 126, true, false, 0).len == 0, "short destination")
+
+    // One percent decoder: '+' as asked, failures at their offsets.
+    out: [16]u8
+    plain := url.percent_decode_to(out[..], "a%20b+c", false) catch out[..0]
+    check(bytes.equal(plain, "a b+c"), "percent decode")
+    form := url.percent_decode_to(out[..], "a%20b+c", true) catch out[..0]
+    check(bytes.equal(form, "a b c"), "form decode")
+    check(decode_failure(out[..], "ab%2") == "Invalid(2)", "bad escape offset")
+    check(decode_failure(out[..3], "abcd") == "TooLarge(3)", "capacity offset")
+    // A file URI fails at its first bad byte, a NUL escape or a malformed one.
+    check(file_failure("file:///a%zz%00") == "Invalid(9)", "bad escape before NUL")
+    check(file_failure("file:///a%00%zz") == "Invalid(9)", "NUL before bad escape")
+    decoded_path := url.path_from_file_uri("file:///a%20b/c", url.PathStyle.Posix) catch ""
+    check(decoded_path == "/a b/c", "file URI decode")
+
+    // The io.Writer escaper matches the buffer one, and passes failures on.
+    capture := Capture{ fail_after: 256 }
+    text: []const u8 = "Tom & Jerry <b>\"hi\"</b> it's"
+    html.write_escaped_to(io.Writer{ data: &capture, write: capture_write }, text) catch { check(false, "escape write") }
+    check(bytes.equal(capture.data[..capture.used], "Tom &amp; Jerry &lt;b&gt;&quot;hi&quot;&lt;/b&gt; it&#39;s"), "escape to writer")
+    failing := Capture{ fail_after: 4 }
+    failed := false
+    html.write_escaped_to(io.Writer{ data: &failing, write: capture_write }, text) catch { failed = true }
+    check(failed, "escape write failure")
+    console.println("ok")
   }
-  check(websocket.write_frame_head(storage[..], 3, 0, true, false, 0).len == 0, "reserved opcode")
-  check(websocket.write_frame_head(storage[..], 9, 126, true, false, 0).len == 0, "long ping")
-  check(websocket.write_frame_head(storage[..], 8, 2, false, false, 0).len == 0, "fragmented close")
-  check(websocket.write_frame_head(storage[..3], 2, 126, true, false, 0).len == 0, "short destination")
-
-  // One percent decoder: '+' as asked, failures at their offsets.
-  out: [16]u8
-  plain := url.percent_decode_to(out[..], "a%20b+c", false) catch out[..0]
-  check(bytes.equal(plain, "a b+c"), "percent decode")
-  form := url.percent_decode_to(out[..], "a%20b+c", true) catch out[..0]
-  check(bytes.equal(form, "a b c"), "form decode")
-  check(decode_failure(out[..], "ab%2") == "Invalid(2)", "bad escape offset")
-  check(decode_failure(out[..3], "abcd") == "TooLarge(3)", "capacity offset")
-  // A file URI fails at its first bad byte, a NUL escape or a malformed one.
-  check(file_failure(arena, "file:///a%zz%00") == "Invalid(9)", "bad escape before NUL")
-  check(file_failure(arena, "file:///a%00%zz") == "Invalid(9)", "NUL before bad escape")
-  decoded_path := url.path_from_file_uri(arena, "file:///a%20b/c", url.PathStyle.Posix) catch ""
-  check(decoded_path == "/a b/c", "file URI decode")
-
-  // The io.Writer escaper matches the buffer one, and passes failures on.
-  capture := Capture{ fail_after: 256 }
-  text: []const u8 = "Tom & Jerry <b>\"hi\"</b> it's"
-  html.write_escaped_to(io.Writer{ data: &capture, write: capture_write }, text) catch { check(false, "escape write") }
-  check(bytes.equal(capture.data[..capture.used], "Tom &amp; Jerry &lt;b&gt;&quot;hi&quot;&lt;/b&gt; it&#39;s"), "escape to writer")
-  failing := Capture{ fail_after: 4 }
-  failed := false
-  html.write_escaped_to(io.Writer{ data: &failing, write: capture_write }, text) catch { failed = true }
-  check(failed, "escape write failure")
-  console.println("ok")
 }
 '''
 

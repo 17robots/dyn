@@ -1,5 +1,4 @@
 use "core/parse"
-use "heap/mem"
 use bytes "core/bytes"
 use "core/slice"
 // Command-line parser. Option definitions and returned strings are borrowed.
@@ -150,21 +149,22 @@ fn parse_buffers(
   return Parsed{ values: values, positionals: positional_storage[..positional_length] }
 }
 
-// Output arrays belong to arena and live until rewind/reset/release. Text slices
-// borrow arguments or option defaults; those bytes must outlive the result.
-// Allocates checked, aligned arrays for len(options) values and at most
-// len(arguments) positional views, exclusively in arena. Exhaustion/overflow
-// panic under the ordinary mem push policy. Invalid arguments fail with
-// ArgsErr; all pushes are rewound.
-pub fn parse(arena: *mem.Arena, options: []const Option, arguments: []const str) Parsed!ArgsErr {
-  mark := mem.arena_mark(arena)
-  values := mem.push_array<Value>(arena, options.len)
-  positionals := mem.push_array<str>(arena, arguments.len)
-  result := parse_buffers(options, arguments, values, positionals) catch err {
-    mem.arena_rewind(arena, mark)
-    fail err
+// Output arrays belong to the active region. Text slices borrow arguments or
+// option defaults; those bytes must outlive the result. Invalid arguments fail
+// with ArgsErr without allocating in the caller's region.
+pub fn parse(options: []const Option, arguments: []const str) Parsed!ArgsErr in region out {
+  region scratch {
+    values := #alloc([]Value, options.len)
+    positionals := #alloc([]str, arguments.len)
+    result := try parse_buffers(options, arguments, values, positionals)
+    in out {
+      out_values := #alloc([]Value, result.values.len)
+      _ = slice.copy(out_values, result.values)
+      out_positionals := #alloc([]str, result.positionals.len)
+      _ = slice.copy(out_positionals, result.positionals)
+      return Parsed{ values: out_values, positionals: out_positionals }
+    }
   }
-  return result
 }
 
 struct TextResult { value: []u8, required: usize, failed: bool }
@@ -218,9 +218,9 @@ fn render_checked(destination: []u8, program: str, options: []const Option, is_u
   return TextResult{ value: output, required: measured.required }
 }
 // Failure writes nothing. Returned text borrows destination and excludes NUL.
-// Usage text for options, in arena.
-pub fn usage(arena: *mem.Arena, program: str, options: []const Option) str {
-  return render_arena(arena, program, options, true)
+// Usage text for options, in the active region.
+pub fn usage(program: str, options: []const Option) str in region {
+  return render_region(program, options, true)
 }
 
 pub fn required_string_option(name: str, short: u8) Option {
@@ -236,18 +236,18 @@ pub fn choice_option(name: str, short: u8, choices: []const str) Option {
   return Option{ name: name, short: short, kind: .Choice, choices: choices }
 }
 // One long-option candidate per line. Empty option lists succeed with empty text.
-// Shell completion words for options, in arena.
-pub fn completion(arena: *mem.Arena, options: []const Option) str {
-  return render_arena(arena, "", options, false)
+// Shell completion words for options, in the active region.
+pub fn completion(options: []const Option) str in region {
+  return render_region("", options, false)
 }
 
-fn render_arena(arena: *mem.Arena, program: str, options: []const Option, is_usage: bool) str {
+fn render_region(program: str, options: []const Option, is_usage: bool) str in region {
   empty: [0]u8
   measured := render(empty[..], program, options, is_usage, false)
   if measured.failed {
     #panic("flags: usage text size overflows")
   }
-  output := mem.push_bytes(arena, measured.required)
+  output := #alloc([]u8, measured.required)
   _ = render_checked(output, program, options, is_usage)
   return #cast(str, output)
 }
@@ -258,8 +258,8 @@ fn parses<T>(text: str) bool {
   return true
 }
 
-fn flag_name_from_field(arena: *mem.Arena, name: []const u8) str {
-  out := mem.push_bytes(arena, name.len)
+fn flag_name_from_field(name: []const u8) str in region {
+  out := #alloc([]u8, name.len)
   for i in 0..name.len {
     out[i] = if name[i] == '_' { '-' } else { name[i] }
   }
@@ -346,7 +346,7 @@ fn write_parsed_field(at: usize, type_id: u64, val: Value, opt_idx: usize) !Args
 // Struct field names map to --kebab-case long flags (underscores become '-').
 // Omitted flags keep T's field defaults. An optional `positionals: []str` (or
 // `[][]const u8`) field receives any positional arguments.
-pub fn parse_struct<T>(arena: *mem.Arena, arguments: []const str) T!ArgsErr {
+pub fn parse_struct<T>(arguments: []const str) T!ArgsErr in region out {
   #assert(#typeof(T).kind == TypeKind.Struct, "flags.parse_struct: T must be a struct")
   info := #typeof(T)
   result: T
@@ -365,38 +365,50 @@ pub fn parse_struct<T>(arena: *mem.Arena, arguments: []const str) T!ArgsErr {
       opt_count += 1
     }
   }
-  options := mem.push_array<Option>(arena, opt_count)
-  offsets := mem.push_array<usize>(arena, opt_count)
-  type_ids := mem.push_array<u64>(arena, opt_count)
-  idx: usize = 0
-  for member in info.fields {
-    if bytes.equal(member.name, "positionals") && (member.type_id == #typeof([]str).id || member.type_id == #typeof([][]const u8).id) {
-      continue
-    }
-    options[idx] = Option{
-      name: flag_name_from_field(arena, member.name),
-      kind: kind_for_type(member.type_id),
-    }
-    offsets[idx] = #cast(usize, member.value)
-    type_ids[idx] = member.type_id
-    idx += 1
-  }
-  parsed := try parse(arena, options, arguments)
-  base := #cast(usize, &result)
-  for i in 0..opt_count {
-    if parsed.values[i].occurrences > 0 {
-      try write_parsed_field(base + offsets[i], type_ids[i], parsed.values[i], i)
-    }
-  }
-  if has_pos_field {
-    if pos_is_str {
-      #cast(*[]str, base + pos_field_offset).* = parsed.positionals
-    } else {
-      raw_pos := mem.push_array<[]const u8>(arena, parsed.positionals.len)
-      for i in 0..parsed.positionals.len {
-        raw_pos[i] = #cast([]const u8, parsed.positionals[i])
+  region scratch {
+    options := #alloc([]Option, opt_count)
+    offsets := #alloc([]usize, opt_count)
+    type_ids := #alloc([]u64, opt_count)
+    idx: usize = 0
+    for member in info.fields {
+      if bytes.equal(member.name, "positionals") && (member.type_id == #typeof([]str).id || member.type_id == #typeof([][]const u8).id) {
+        continue
       }
-      #cast(*[][]const u8, base + pos_field_offset).* = raw_pos
+      options[idx] = Option{
+        name: flag_name_from_field(member.name),
+        kind: kind_for_type(member.type_id),
+      }
+      offsets[idx] = #cast(usize, member.value)
+      type_ids[idx] = member.type_id
+      idx += 1
+    }
+    parsed := try parse(options, arguments)
+    base := #cast(usize, &result)
+    for i in 0..opt_count {
+      if parsed.values[i].occurrences > 0 {
+        try write_parsed_field(base + offsets[i], type_ids[i], parsed.values[i], i)
+      }
+    }
+    if has_pos_field {
+      in out {
+        if pos_is_str {
+          out_pos := #alloc([]str, parsed.positionals.len)
+          _ = slice.copy(out_pos, parsed.positionals)
+          ptr: usize = 0
+          if out_pos.len > 0 { ptr = #cast(usize, &out_pos[0]) }
+          #cast(*usize, base + pos_field_offset).* = ptr
+          #cast(*usize, base + pos_field_offset + #sizeof(usize)).* = out_pos.len
+        } else {
+          raw_pos := #alloc([][]const u8, parsed.positionals.len)
+          for i in 0..parsed.positionals.len {
+            raw_pos[i] = #cast([]const u8, parsed.positionals[i])
+          }
+          ptr: usize = 0
+          if raw_pos.len > 0 { ptr = #cast(usize, &raw_pos[0]) }
+          #cast(*usize, base + pos_field_offset).* = ptr
+          #cast(*usize, base + pos_field_offset + #sizeof(usize)).* = raw_pos.len
+        }
+      }
     }
   }
   return result

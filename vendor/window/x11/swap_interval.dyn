@@ -3,7 +3,6 @@
 // https://registry.khronos.org/OpenGL/extensions/EXT/EXT_swap_control.txt
 // https://registry.khronos.org/OpenGL/extensions/MESA/GLX_MESA_swap_control.txt
 // https://registry.khronos.org/OpenGL/extensions/SGI/GLX_SGI_swap_control.txt
-extern fn swap_extensions "glXQueryExtensionsString"(display: rawptr, screen: i32) *const u8
 
 fn swap_extension(list: []const u8, wanted: []const u8) bool {
   at: usize = 0

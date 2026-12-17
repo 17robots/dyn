@@ -5,7 +5,6 @@ use "heap/encoding/json"
 use "core/html"
 use "std/console"
 use "core/log"
-use "heap/mem"
 use "std/net/http"
 use sessions "std/net/http/session"
 use "std/process"
@@ -30,8 +29,7 @@ fn cached(cache: *sessions.Cache, shared: *sessions.Shared, token: str, now: i64
 }
 
 fn main() {
-  arena := mem.arena_alloc(mem.MiB)
-  defer mem.arena_release(arena)
+  region {
   storage: [1024]u8
   posts: [2]Post = [
     Post{ id: 1, author: "ann", body: "hi \"there\"", created: 99, ok: true, score: 1.5, small: 7, count: 3 },
@@ -58,7 +56,7 @@ fn main() {
 
   cache: sessions.Cache
   shared := sessions.Shared{}
-  started := sessions.start(arena, 3600 * 1000000000) catch { #panic("session start") }
+  started := sessions.start(3600 * 1000000000) catch { #panic("session start") }
   console.println("start {} {} {} {}", true, started.token.len, started.csrf.len, started.cookie.name)
   console.println("cold {}", cached(&cache, &shared, started.token, 100))
   kept := sessions.remember(&cache, started.token, 7, started.csrf, "ann", 200) catch { #panic("remember") }
@@ -71,13 +69,14 @@ fn main() {
   console.println("forget {}", http.set_cookie(cookie_text[..], cleared) catch "")
   console.println("after forget {}", cached(&cache, &shared, started.token, 100))
 
-  assets := http.assets_of(arena, "app.js", "let x = 1", "app.css", "p { }", "dangling")
+  assets := http.assets_of("app.js", "let x = 1", "app.css", "p { }", "dangling")
   js := http.find_asset(&assets, "app.js")
   css := http.find_asset(&assets, "app.css")
   console.println("assets {} {} {}", assets.count, js.content_type, css.content_type)
 
-  console.println("env {} {}", process.environment_or(arena, "WEB_BATTERIES_SET", "unset"), process.environment_or(arena, "WEB_BATTERIES_NONE", "fallback"))
+  console.println("env {} {}", process.environment_or("WEB_BATTERIES_SET", "unset"), process.environment_or("WEB_BATTERIES_NONE", "fallback"))
   logger := log.logger(console.stdout(), log.Level.Info)
   fields: [2]log.Field = [log.Field{ name: "a", value: "1" }, log.Field{ name: "b", value: "two" }]
   log.write(&logger, log.Level.Info, "hello", fields[..]) catch { #panic("log write") }
+  }
 }

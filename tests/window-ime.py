@@ -16,8 +16,12 @@ fn ime_drain(host: *Window) { value := ordered.Event{}
   for next_event(host, &value) {} }
 fn ime_clipboard_reply(host: *Window, text: []const u8) {
   desktop := &host.desktop
-  desktop.incoming_arena = clipboard_arena(text.len)
-  _ = oracle_slice.copy(mem.push_bytes(desktop.incoming_arena, text.len), text)
+  in desktop.incoming_mem {
+    #reserve(&desktop.incoming_buf, text.len)
+    for byte in text {
+      #push(&desktop.incoming_buf, byte)
+    }
+  }
   desktop.paste_ordered = true
   clipboard_finish(host, true)
 }
@@ -83,8 +87,9 @@ pub fn ime_oracle() {
   ime_drain(&host)
   desktop.owns = true
   desktop.owned_length = 1
-  owned_storage: [1]u8
-  desktop.owned = owned_storage[..]
+  in desktop.owned_mem {
+    desktop.owned = #alloc([]u8, 1)
+  }
   defer desktop_close(&host)
   desktop.owned[0] = 'a'
   ime_clipboard_reply(&host, desktop.owned[..desktop.owned_length])

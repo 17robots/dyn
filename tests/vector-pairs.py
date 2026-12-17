@@ -16,7 +16,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "std/console"
-use "heap/mem"
 
 struct V { x: f32, y: f32 }
 
@@ -74,9 +73,9 @@ fn bits(ps: []V) u64 {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  ps := mem.push_array<V>(arena, 257)
-  vs := mem.push_array<V>(arena, 257)
+  region {
+  ps := #alloc([]V, 257)
+  vs := #alloc([]V, 257)
   for i in 0..257 {
     f := #cast(f32, i)
     ps[i] = V{ x: f * 0.37 - 41.0, y: 1.0 / (f + 0.5) }
@@ -99,6 +98,7 @@ fn main() {
     }
   }
   console.println("{} {} {} {}", #bitcast(u32, e), bits(ps), bits(vs), frames)
+  }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-pairs-') as directory:

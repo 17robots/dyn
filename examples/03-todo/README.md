@@ -21,9 +21,9 @@ Tasks are saved in `./todo.txt`, or the file named by `TODO_FILE`. See
   a zero `Task` is an open task. `case` must name every variant.
 - **`case` on text** compares bytes: `case command { "list" => {...} _ => {...} }`.
   A text case always needs `_`.
-- **A growing array.** `array.Array<Task>` keeps its items in memory of its
-  own; a `Task` holds text, so `make_borrowing` says the text lives elsewhere;
-  `array.push` adds, `array.pop` removes the last one and fails when there is none.
+- **A growing array.** `[..]Task` is Dyn's built-in dynamic array in the
+  active region; `#push` adds, `#pop` removes the last one and fails when there
+  is none.
 - **A parser that fails.** `parse_task` returns `Task!parse.ParseErr`, like
   the std parsers: `fail .Invalid(offset)` gives the byte where the line went
   wrong. `parse.value<u64>` reports bad numbers the same way.
@@ -35,9 +35,9 @@ Tasks are saved in `./todo.txt`, or the file named by `TODO_FILE`. See
   treats `.NotFound` as an empty list; `fail err` passes any other failure on
   to the caller.
 - **Borrowing the file's text.** `fs.read_all` loads the whole file into the
-  arena, and every `Task.text` is a slice of that text. Nothing is copied
-  and nothing is freed one task at a time.
-- **Environment variables.** `process.environment_or(arena, "TODO_FILE", "todo.txt")`
+  active region, and every `Task.text` is a slice of that text. Nothing is
+  copied and nothing is freed one task at a time.
+- **Environment variables.** `process.environment_or("TODO_FILE", "todo.txt")`
   gives the variable's value, or the fallback when it is unset.
 - **Saving safely.** `save` writes a temporary file, then `fs.rename` moves
   it over the old one, so a crash never leaves half a list.

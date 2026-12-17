@@ -514,7 +514,17 @@ def inspect(path, debug):
     assert all(s[1] >> 4 == 0 for s in symbols[:table[7]])
     assert all(s[1] >> 4 == 1 for s in symbols[table[7]:])
     # A panic reports and exits; there is no unwinding, so no unwind runtime.
-    runtime_symbols = {b'dyn_panic', b'fmod', b'fmodf', b'dyn_check_failed'}
+    runtime_symbols = {
+        b'dyn_panic', b'fmod', b'fmodf', b'dyn_check_failed',
+        b'dyn_region_init', b'dyn_region_init_buffer', b'dyn_region_leave',
+        b'dyn_region_new', b'dyn_region_ensure', b'dyn_region_destroy',
+        b'dyn_region_pin', b'dyn_region_unpin', b'dyn_region_alloc',
+        b'dyn_region_alloc_buf', b'dyn_region_realloc_buf', b'dyn_region_free_buf',
+        b'dyn_region_clear', b'dyn_region_adopt', b'dyn_region_clone_bytes',
+        b'dyn_region_memmove', b'dyn_region_map_seed', b'dyn_region_hash_bytes',
+        b'dyn_region_bytes_eq', b'dyn_region_set_stats', b'dyn_region_report_stats',
+        b'dyn_region_used',
+    }
     # Three generic templates; each instance a caller still calls keeps a
     # symbol (`name.T`); small ones inlined at every use keep none. Fixed
     # symbols: null, the .rodata section, literals, initializer and initialized

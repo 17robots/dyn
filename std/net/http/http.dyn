@@ -1,6 +1,5 @@
 use parse "core/parse"
 use io "core/io"
-use mem "heap/mem"
 use net "std/net"
 use bytes "core/bytes"
 use "core/encoding/binary"
@@ -473,7 +472,7 @@ pub fn status_has_body(status: u16) bool {
 }
 
 // value in decimal at the start of destination; empty when it does not fit.
-// Called for every response's Content-Length: no arena, no copies.
+// Called for every response's Content-Length: no allocation, no copies.
 fn decimal(destination: []u8, value: usize) []const u8 {
   return fmt.u64_decimal_to(destination, value)
 }
@@ -610,12 +609,12 @@ fn response_begin(response: *Response, options: ResponseOptions, body_length: us
   }
   // The head (and a small body) is composed in staging: the server's, or
   // 8 KiB on this stack, which is zeroed on every call.
-  if response.staging.len >= 8 * mem.KiB {
+  if response.staging.len >= 8 * 1024 {
     try response_send(response, options, code, reason, content_type, body_length, chunked, date, payload, buffered,
-      response.staging[..8 * mem.KiB])
+      response.staging[..8 * 1024])
     return
   }
-  staging: [8 * mem.KiB]u8
+  staging: [8 * 1024]u8
   try response_send(response, options, code, reason, content_type, body_length, chunked, date, payload, buffered, staging[..])
 }
 
@@ -780,10 +779,10 @@ fn body_write(data: rawptr, source: []const u8) usize!io.IoErr {
   if source.len == 0 { return 0 }
   // A small chunk leaves in one write: four writes per chunk would each be a
   // segment, and stall on Nagle with delayed ACK.
-  if body.staging.len >= 4 * mem.KiB {
-    try chunk_write(body, source, body.staging[..4 * mem.KiB])
+  if body.staging.len >= 4 * 1024 {
+    try chunk_write(body, source, body.staging[..4 * 1024])
   } else {
-    staging: [4 * mem.KiB]u8
+    staging: [4 * 1024]u8
     try chunk_write(body, source, staging[..])
   }
   return source.len

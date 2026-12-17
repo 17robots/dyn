@@ -9,8 +9,8 @@ A directory is one module; its immediate `.dyn` files share one namespace. Files
 sorted canonically for deterministic processing. `dyn build DIR` requires `DIR/main.dyn`
 containing `fn main()`, which is never `pub`. `fn main() i32` returns the process exit code; plain
 `fn main()` exits 0. `main` takes no parameters, so nothing runs before its first line; for the
-arguments and an arena that lives for the whole program, call `process.start()` yourself.
-That arena is released when the program ends, so main needs no `defer` for it.
+arguments, call `process.start()` yourself (the returned `Program` owns its `mem: region` and
+auto-releases when `main` returns).
 `dyn check` also accepts library modules.
 
 ```dyn
@@ -19,11 +19,11 @@ use "std/process"
 
 fn main() i32 {
   program := process.start()
-  name: str = "world"
   if program.args.len > 1 {
-    name = program.args[1]
+    console.println("hello {}", program.args[1])
+  } else {
+    console.println("hello world")
   }
-  console.println("hello {}", name)
   return 0
 }
 ```
@@ -60,7 +60,8 @@ Runtime initializers execute once before `main`, after every initializer they re
 between otherwise independent globals is deterministic canonical module/source order but programs
 must not use that order as synchronization or as an implicit dependency. Cycles are rejected.
 
-Function types are written `fn(ParamTypes) Result`; omitted result means `void`. A function
+Function types are written `fn(ParamTypes) Result` (or `fn(ParamTypes) Result in region` for
+functions that allocate in the caller's active `region`); omitted result means `void`. A function
 value is a code pointer, so there is no `*`; `*fn(...)` is a pointer to a function value.
 Parameters may be named for documentation, as in `fn(target: *Entity, damage: i32) bool`; the
 names do not affect the type. A function's name is its value: write `step: fn(u64) u64 = keeper`;
@@ -126,10 +127,10 @@ different types, it becomes the one the others convert to without loss: `max(x, 
 and `y: i64` is the `i64` instance, and an `i32` beside an `f64` gives `f64`. Types with no lossless
 meeting are an error naming both, as `max(a, b)` with `a: i64` and `b: u64` reports
 ``T is i64 from `a`, but this argument makes it u64``; cast one argument. A type parameter an earlier
-parameter fixes exactly, as `items: *Array<T>` does, or one written explicitly, does not widen. A
+parameter fixes exactly, as `items: *pool.Pool<T>` does, or one written explicitly, does not widen. A
 number literal or `nil` takes the type the other arguments give, so
-`thread.spawn(arena, worker, nil, thread.SpawnOptions{ stack: stack })` infers `C` from `worker`. When a type parameter appears
-only in the result or the body, the call writes the arguments: `mem.push<Node>(arena)`,
+`thread.spawn(worker, nil, thread.SpawnOptions{ stack: stack })` infers `C` from `worker`. When a type parameter appears
+only in the result or the body, the call writes the arguments: `pool.make<Enemy>(64)`,
 `size<u8>()`. Explicit arguments are always allowed, as in `max<i64>(1, 2)`.
 
 Each distinct set of type arguments makes one instance, and the compiler checks each instance's
@@ -196,7 +197,7 @@ s := Slot<i32>.Full(7)
 Type arguments are always written where a generic struct or enum is named, as in `Box<i32>{...}`,
 `Slot<i32>.Full(7)` and `case` arms such as `Slot<i32>.Full(v)`; inside a generic function they are
 the function's parameters, `Box<T>`. A module-level alias gives an instance a short name.
-`mem.push<Box<i32>>(arena)` passes the instance as a type argument.
+`#alloc(Box<i32>)` passes the instance as a type argument.
 
 The older spellings are errors with a fix in the message: `$T` in a parameter type, `T: type`
 parameters, `Box(T)` declarations and `#instance(f, T)`.
@@ -215,7 +216,7 @@ either as `[]const u8` or via its transparent built-in alias `str` (the two are 
 A backtick string, `` `C:\temp\n` ``, is raw: no escape is processed and it may span lines, so
 `` `a\nb` `` is four bytes and a multi-line template keeps its newlines.
 
-`distinct`, `packed`, `union`, `nocopy`, `align`, `thread_local` and `type` are reserved keywords and cannot be names.
+`distinct`, `packed`, `union`, `nocopy`, `align`, `thread_local`, `type`, `region`, and `map` are reserved keywords and cannot be names.
 
 Untagged `union Name { a: T, b: U }` lays all fields at byte offset 0 with size and alignment equal to the maximum across members; reading or writing union fields is flagged by `dyn vet --raw` (for tagged sum types, prefer a payload `enum`; for single-scalar bit reinterpretation, `#bitcast`; the error-enum union `A | B` is written with `|`, see [errors](#errors)).
 
@@ -244,13 +245,12 @@ fields, in that order, and a default written after the shared type, `lo, hi: i32
 each of them.
 
 A struct field may declare a default: `struct Player { health: i32 = 100, armor: i32 }`. Defaults
-are compile-time values. Every fresh value of the struct takes them: a literal's omitted fields
+are compile-time values (or `region(...)` options for a `region` field). Every fresh value of the struct takes them: a literal's omitted fields
 (`Player{}` or `Player{armor: 5}`), a declaration without an initializer (`p: Player`), and
-`mem.push<Player>(arena)`. A declaration without an initializer is the one way to get a fresh
+`#alloc(Player)`. A declaration without an initializer is the one way to get a fresh
 value: `buffer: [64]u8 = []` is an error because the `= []` adds nothing. A field without a default is zero, and an omitted struct-typed field is
 that struct's own fresh value. `#init(pointer)` makes `*pointer` a fresh `T`, zero and then the
-defaults, which is how `mem.push` and custom allocators make fresh values from uninitialized
-memory; for a fixed-size `T` it compiles to stores in place. Zeroed bulk memory (`mem.push_array`, fixed arrays, `[]` initializers) stays zero: write
+defaults; for a fixed-size `T` it compiles to stores in place. Zeroed bulk memory (`#alloc([]T, n)`, fixed arrays, `[]` initializers) stays zero: write
 a loop when its elements need defaults.
 
 Implicit numeric conversion is allowed only when destination represents every source-type
@@ -276,12 +276,12 @@ evaluates its target once, so `a[i()] += f()` calls `i()` once. Struct literal f
 written order, not declaration order.
 
 `if` and condition-form `for` require `bool`. Bare `for {}` is an infinite loop. `break` and
-`continue` require an enclosing loop; `break value` belongs to catch blocks (see [errors](#errors)). Block locals are inaccessible after block exit. `for value in
-collection` accepts arrays and slices, evaluates the collection once, and copies each element into
+`continue` require an enclosing loop; `break value` belongs to catch blocks (see [errors](#errors)). Block locals are inaccessible after block exit. `for value in collection` accepts fixed arrays, slices, and `[..]T` dynamic arrays, evaluates the collection once, and copies each element into
 the loop-local binding. `for *value` binds a pointer to each source element. The pointer is `*const` when the collection is
-a const slice, so writing through it is an error there; arrays must be assignable.
+a const slice or `*const [..]T`, so writing through it is an error there; arrays must be assignable.
 `for value, i in values` (and `for *value, i`) also binds the element's index as a `usize`; with
-`#reverse` the index still names the element's position. A range loop's variable is already its
+`#reverse` the index still names the element's position. Over a `map[K]V`, `for k in m`, `for k, v in m`,
+and `for k, *v in m` visit every entry in unspecified order (`#reverse` is rejected on maps). A range loop's variable is already its
 index, so a range takes no second name.
 `for i in first..last` counts integers from `first` up to but excluding `last`; `..=` includes
 `last`. Both bounds share one integer type, and a literal bound adapts to the other bound, so
@@ -297,13 +297,6 @@ bindings are rejected. Inclusive ranges may end at the type's maximum without ov
 slice elements from last to first. `#reverse` is valid only as a `for` iterable and never wraps an
 unsigned bound. A loop that steps by more than one is a condition loop: `i := first`, then
 `for i < last { ...; i += step }`.
-`for value in it` also walks an iterator: a struct `S` with an `item` field and exactly one
-function in `S`'s module whose name starts with `next`, which takes `*S` and returns `bool`. Each
-pass calls `next`, stops when it returns `false`, and otherwise copies `it.item` into `value`:
-`for line in bytes.lines(text)`, `for entry in map.walk(&ages)`. The iterator is evaluated once.
-When it is a variable (or a `*S`), the loop advances that storage in place, so fields such as
-`ints.failed` are readable after the loop; any other expression is copied into a hidden local. An
-iterator binds by value only: `for *value` and `for value, i` are errors there.
 `break` and `continue` act on the innermost loop. A label before a loop lets them name an outer
 one: `outer: for row in rows { for cell in row { if cell == 0 { continue outer } } }`. Transfers run
 defers for every exited scope.
@@ -326,14 +319,15 @@ An `if`, `for` or `case` header cannot hold a bare struct literal, since its `{`
 body: write `if p == (Point{ x: 1 }) { ... }`.
 
 `nocopy struct Session { ... }` makes a type whose value owns state that must exist exactly once,
-such as an arena header, a channel's queue or a fiber's stack. Copying a value of it is a compile
+such as a region handle, a channel's queue or a fiber's stack. Copying a value of it is a compile
 error: binding it to a new name, passing it by value, assigning it, or reading it through a pointer
 with `p.*`. The rule carries over to every struct, array or enum that contains one. Pass `&session`
 to borrow it. `#take(&session)` moves the value out and leaves `session` fresh, as a declaration
 without an initializer would, so the old name no longer owns it. A function may still return a
-`nocopy` value it made. Containers hold `nocopy` values moved in with `#take`
-(`array.push(&items, #take(&session))`). `mem.Arena`, `heap.Heap` (`heap/mem/heap`), `pool.Pool<T>`
-(`heap/container/pool`), `sync.Channel<T>`, `thread.Scope` and `fiber.Fiber` are `nocopy`.
+`nocopy` value it made. Built-in `[..]T` and `map[K]V` (as well as `ring` and `chunk`) hold `nocopy`
+values moved in with `#take` (`#push(&items, #take(&session))`). Built-in `region`, `[..]T`, and
+`map[K]V` are `nocopy`, as are `pool.Pool<T>` (`heap/container/pool`), `sync.Channel<T>`,
+`thread.Scope` and `fiber.Fiber`.
 Handles to outside resources, such as `fs.File` or `net.Connection`, are plain values instead: a
 copy names the same descriptor, and the program decides which variable closes it (see
 [handles](memory.md#handles)).
@@ -351,7 +345,7 @@ Enums are nominal. Tags default to `u32` or use an explicit integer backing type
 tags to match external numbers: `enum(i32) Errno { Ok = 0, NoEnt = 2, Intr = 4, Io, NoMem = 12 }`,
 where an unset tag is the previous one plus one (`Io` is 5). Set tags are constant integers, must
 increase, and the first must be 0, so zeroed storage (`x: Color`, omitted struct fields,
-`mem.push`) always holds the first variant; make that variant mean empty, `Null` or `Ok`. Enums
+`#alloc`) always holds the first variant; make that variant mean empty, `Null` or `Ok`. Enums
 with payloads keep automatic tags. `enums.from_int<Errno>(n)` turns an external number into the
 variant with that tag and fails when none has it (`enums.from_int<Errno>(n) catch Errno.Ok` picks a
 default); dense enums check a range and enums with set tags search their variants. Variants are written `Enum.Variant`. Where exactly one enum type is expected, in an assignment,
@@ -407,8 +401,9 @@ points at the literal's own storage, which lives until the end of its block, lik
 there. In a loop each iteration fills the same storage again. `return &Point{x: 1}` is an error,
 as `return &local` is. A call result has no storage of its own,
 so `&f()` is an error; bind it first (`p := f()`, then `&p`). The compiler also rejects storing a
-local's address in a global, and `dyn vet` flags storing one through a parameter or into arena
-memory, where it would outlive the function.
+local's address in a global, escaping an inner `region` or `in x.mem` block, and mutating a `[..]T`
+or `map[K]V` while a local borrow is still used; `dyn vet` flags storing a local address through a
+raw parameter pointer.
 
 Pointers are thin. Dereference checks nil and alignment, but not whether the memory was freed
 or allocation bounds. Thin pointers cannot be indexed or sliced with `[..]`. `#slice(pointer, count)` makes a slice
@@ -430,6 +425,29 @@ and rejects a nil pointer with a nonzero count; `#slice` is left for allocators 
 an implicit conversion from mutable typed pointers, and explicit casts to/from compatible typed
 pointers or native-width integers. It has no pointee,
 ownership, arithmetic, indexing, or dereference operation.
+
+## Regions and built-in containers
+
+Dynamic memory lives in lexical `region` blocks or struct-owned `region` fields:
+
+- `region { ... }`, `region name { ... }`, `region scratch(buf[..]) { ... }`, and
+  `region name(from: &parent, limit: N, block: N, label: "...") { ... }` establish an active region
+  reclaimed in bulk on any block exit. `in r { ... }` switches the active region without creating or
+  destroying it.
+- Functions declaring `in region` (or `in region out`, binding `out: *region`) receive the caller's
+  active region implicitly; calling one without an active region is a compile error. `extern fn` and
+  `export fn` cannot be `in region`.
+- `region` is a `nocopy` owned handle (`nil` when empty). Any struct, fixed array, `[..]T`, or
+  `map[K]V` containing a `region` field automatically releases it on scope exit, assignment
+  overwrite, `#delete`, and `#clear`. Reading a pointer, slice, or `str` from a `region`-owning
+  struct auto-pins it; clearing or destroying a pinned region panics deterministically.
+- `[..]T` is the built-in `nocopy` growable dynamic array (`#push`, `#pop` -> `T!`, `#delete`,
+  `#reserve`, `#clear`, `#clone`, `xs[i]`, `xs[..]`, `xs.len`, `xs.cap`).
+- `map[K]V` and `map[K, hash_fn, eq_fn]V` are built-in `nocopy` open-addressed hash maps
+  (`m[k] = v`, `m[k]` -> `V!`, `&m[k]` -> `*V!`, `k in m`, `#upsert(&m, k, init)` -> `*V`,
+  `#delete(&m, k)` -> `bool`, `#reserve`, `#clear`, `#clone`, `m.len`, `m.cap`).
+
+See [memory](memory.md) and [collections](collections.md) for the complete rules and examples.
 
 ## Control flow and cleanup
 
@@ -714,8 +732,8 @@ variant (`NotFound`, `System(-2)`).
 ## Builtins
 
 The `#` prefix identifies a compiler intrinsic or module directive. It does not
-mean that the operation runs at compile time. Allocation, I/O, formatting,
-collections, and ordinary algorithms belong in libraries.
+mean that the operation runs at compile time. I/O, formatting, and ordinary
+algorithms belong in libraries.
 
 - Conversion: `#cast(Type, value)` and `#bitcast(Type, value)`.
 - Arithmetic that wraps on purpose: `#wrapping(expr)`.
@@ -723,6 +741,7 @@ collections, and ordinary algorithms belong in libraries.
 - Integer limits: `#max` and `#min`.
 - Representation and pointers: `#slice` and `#init`.
 - Ownership: `#take(&value)` moves a `nocopy` value out and leaves `value` fresh.
+- Regions and built-in collections: `#alloc` allocates into the active `region`; `#clone` deep-copies values or containers into the active `region`; `#clear` resets a `region`, `[..]T`, or `map[K]V`; `#adopt` splices one region's blocks into another; `#push`, `#pop`, `#delete`, `#reserve`, and `#upsert` operate on built-in `[..]T` dynamic arrays and `map[K]V` hash maps.
 - Validation and termination: compile-time `#assert` and runtime `#panic`.
 - Build input: `#load`.
 - Iteration: `#reverse`, valid only in a `for` iterable.

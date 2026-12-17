@@ -168,7 +168,7 @@ fn emphasis_close(text: str, start: usize) usize {
   return text.len
 }
 
-fn piece(o: *Out, plain: bool, value: str) {
+fn piece(o: *Out, plain: bool, value: str) in region {
   if plain {
     raw(o, value)
   } else {
@@ -177,7 +177,7 @@ fn piece(o: *Out, plain: bool, value: str) {
 }
 
 // Writes text as inline Markdown into o: HTML, or with plain only the words.
-fn inline(r: *Render, o: *Out, source: str, plain: bool) {
+fn inline(r: *Render, o: *Out, source: str, plain: bool) in region {
   start: usize = 0
   i: usize = 0
   for i < source.len {
@@ -257,8 +257,8 @@ fn inline(r: *Render, o: *Out, source: str, plain: bool) {
 }
 
 // The words of inline Markdown, in scratch.
-fn plain_text(r: *Render, text: str) str {
-  o := out(r.scratch)
+fn plain_text(r: *Render, text: str) str in region {
+  o := out()
   inline(r, &o, text, true)
   return written(&o)
 }

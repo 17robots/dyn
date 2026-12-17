@@ -12,7 +12,6 @@ SOURCE=r'''use layout "heap/text/layout"
 use ui "heap/ui"
 use ui_font "heap/ui/font"
 use software "heap/ui/software"
-use mem "heap/mem"
 use bytes "core/bytes"
 use parse "core/parse"
 fn check(ok: bool) { if !ok { #panic("layout contract") } }
@@ -26,8 +25,8 @@ fn failure_of(err: parse.ParseErr) Failure {
  }
 }
 struct Built { value: layout.Layout, offset: usize, failure: Failure }
-fn build(arena: *mem.Arena, source: []const u8, font: layout.Font, options: layout.Options) Built {
-  value := layout.build(arena, source, font, options) catch err {
+fn build(source: []const u8, font: layout.Font, options: layout.Options) Built in region {
+  value := layout.build(source, font, options) catch err {
     failure := failure_of(err)
     return Built{ offset: failure.offset, failure: failure }
   }
@@ -61,68 +60,71 @@ fn big_glyph(raw: rawptr, cp: u32) software.Glyph { _ = raw
   _ = cp
   return software.Glyph{ pixels: coverage[..], width: 1, height: 1, stride: 1, x_offset: -2147483647, advance: 10 } }
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer { mem.arena_release(arena) }
-  font := layout.Font{ advance: advance, kerning: kern, line_height: 12 }
-  result := build(arena, "AV AV", font, layout.Options{ width: 30 })
-  check(result.failure.kind == Kind.Ok && result.value.lines.len == 2 && result.value.glyphs.len == 4)
-  check(result.value.lines[0].width == 18.0 && result.value.lines[1].width == 18.0 && result.value.height == 24.0)
-  check(result.value.glyphs[1].x == 8.0 && result.value.glyphs[2].x == 0.0 && result.value.glyphs[2].y == 12.0)
-  context := ui.Context{ style: ui.DefaultStyle }
-  ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 32, height: 32 })
-  ui_font.label(&context, ui.Rect{ x: 2, y: 3, width: 28, height: 28 }, &result.value, ui.Color{ r: 255, a: 255 })
-  ui.end(&context)
-  pixels: [4096]u8
-  surface := software.Surface{ pixels: pixels[..], width: 32, height: 32, stride: 128 }
-  check(renders(&surface, ui.first(&context), software.Font{ glyph: glyph, line_height: 12 }))
-  check(pixels[(3 * 32 + 2) * 4] == 255 && pixels[(3 * 32 + 10) * 4] == 255 && pixels[(15 * 32 + 2) * 4] == 255)
-  result = build(arena, "AV", font, layout.Options{ width: 30, alignment: layout.Align.Center })
-  check(result.failure.kind == Kind.Ok && result.value.glyphs[0].x == 6.0 && result.value.glyphs[1].x == 14.0)
-  result = build(arena, "AV", font, layout.Options{ width: 30, alignment: layout.Align.Right })
-  check(result.failure.kind == Kind.Ok && result.value.glyphs[0].x == 12.0)
-  result = build(arena, "A\tV", font, layout.Options{})
-  check(result.failure.kind == Kind.Ok && result.value.width == 30.0 && result.value.glyphs[1].x == 20.0)
-  result = build(arena, "A\r\n\nB\n", font, layout.Options{})
-  check(result.failure.kind == Kind.Ok && result.value.lines.len == 4 && result.value.height == 48.0 && result.value.glyphs.len == 2)
-  result = build(arena, "A\xcc\x8a", font, layout.Options{})
-  check(result.failure.kind == Kind.Ok && bytes.equal(result.value.text, "\xc3\x85") && result.value.glyphs.len == 1 && result.value.glyphs[0].end == 2)
-  result = build(arena, "A\xcc\x8aV", font, layout.Options{ width: 12, no_normalize: true })
-  check(result.failure.kind == Kind.Ok && result.value.lines.len == 2 && result.value.glyphs.len == 3)
-  check(result.value.glyphs[0].start == 0 && result.value.glyphs[0].end == 3 && result.value.glyphs[1].start == 0 && result.value.glyphs[1].end == 3)
-  check(result.value.glyphs[1].y == 0.0 && result.value.glyphs[2].y == 12.0)
-  result = build(arena, "abcde", font, layout.Options{ width: 21 })
-  check(result.failure.kind == Kind.Ok && result.value.lines.len == 3 && result.value.lines[2].width == 10.0)
-  result = build(arena, "", font, layout.Options{})
-  check(result.failure.kind == Kind.Ok && result.value.lines.len == 1 && result.value.glyphs.len == 0)
-  result = build(arena, "ab\xc2\xadc", font, layout.Options{})
-  check(result.failure.kind == Kind.Ok && result.value.glyphs.len == 3 && result.value.width == 30.0)
-  result = build(arena, "a\xc2\xadbcd", font, layout.Options{ width: 25 })
-  check(result.failure.kind == Kind.Ok && result.value.glyphs[1].codepoint == 45 && result.value.glyphs[1].y == 0.0 && result.value.glyphs[2].y == 12.0)
-  result = build(arena, "a\xc2\xadbc", font, layout.Options{ width: 15 })
-  check(result.failure.kind == Kind.Ok && result.value.lines[0].width == 10.0 && result.value.glyphs[1].codepoint != 45)
-  state: i32 = 0
-  font.data = &state
-  result = build(arena, "a\xc2\xadbc", font, layout.Options{ width: 20 })
-  check(result.failure.kind == Kind.Ok && result.value.lines[0].width == 20.0 && result.value.glyphs[1].codepoint == 98)
-  font.data = nil
-  result = build(arena, "a\xc2\xad bc", font, layout.Options{ width: 25 })
-  check(result.failure.kind == Kind.Ok && result.value.lines[0].glyph_count == 1 && result.value.glyphs[0].codepoint == 97)
-  result = build(arena, "AAA", layout.Font{ advance: big_advance, line_height: 1 }, layout.Options{})
-  check(result.failure.kind == Kind.Ok && result.value.glyphs[2].x == 4000000000.0)
-  ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 32, height: 32 })
-  ui_font.label(&context, ui.Rect{ width: 32, height: 32 }, &result.value, ui.Color{ r: 255, a: 255 })
-  ui.end(&context)
-  for i in 0..pixels.len { pixels[i] = 0 }
-  check(renders(&surface, ui.first(&context), software.Font{ glyph: big_glyph, line_height: 1 }) && pixels[0] == 0)
-  ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 32, height: 32 })
-  ui.glyph(&context, ui.Rect{ width: 32, height: 32 }, 65, 2147483648, 0, ui.Color{ r: 255, a: 255 })
-  ui.end(&context)
-  check(renders(&surface, ui.first(&context), software.Font{ glyph: big_glyph, line_height: 1 }) && pixels[4] == 255)
-  before := mem.arena_mark(arena)
-  bad := build(arena, "ok\xff", font, layout.Options{})
-  check(bad.failure.kind != Kind.Ok && bad.failure.kind == Kind.InvalidInput && bad.offset == 2 && mem.arena_mark(arena) == before)
-  bad = build(arena, "x", layout.Font{}, layout.Options{})
-  check(bad.failure.kind != Kind.Ok && mem.arena_mark(arena) == before)
+  region {
+    font := layout.Font{ advance: advance, kerning: kern, line_height: 12 }
+    result := build("AV AV", font, layout.Options{ width: 30 })
+    check(result.failure.kind == Kind.Ok && result.value.lines.len == 2 && result.value.glyphs.len == 4)
+    check(result.value.lines[0].width == 18.0 && result.value.lines[1].width == 18.0 && result.value.height == 24.0)
+    check(result.value.glyphs[1].x == 8.0 && result.value.glyphs[2].x == 0.0 && result.value.glyphs[2].y == 12.0)
+    context := ui.Context{ style: ui.DefaultStyle }
+    ui.begin(&context, ui.Input{}, ui.Rect{ width: 32, height: 32 })
+    ui_font.label(&context, ui.Rect{ x: 2, y: 3, width: 28, height: 28 }, &result.value, ui.Color{ r: 255, a: 255 })
+    ui.end(&context)
+    pixels: [4096]u8
+    surface := software.Surface{ pixels: pixels[..], width: 32, height: 32, stride: 128 }
+    check(renders(&surface, ui.first(&context), software.Font{ glyph: glyph, line_height: 12 }))
+    check(pixels[(3 * 32 + 2) * 4] == 255 && pixels[(3 * 32 + 10) * 4] == 255 && pixels[(15 * 32 + 2) * 4] == 255)
+    result = build("AV", font, layout.Options{ width: 30, alignment: layout.Align.Center })
+    check(result.failure.kind == Kind.Ok && result.value.glyphs[0].x == 6.0 && result.value.glyphs[1].x == 14.0)
+    result = build("AV", font, layout.Options{ width: 30, alignment: layout.Align.Right })
+    check(result.failure.kind == Kind.Ok && result.value.glyphs[0].x == 12.0)
+    result = build("A\tV", font, layout.Options{})
+    check(result.failure.kind == Kind.Ok && result.value.width == 30.0 && result.value.glyphs[1].x == 20.0)
+    result = build("A\r\n\nB\n", font, layout.Options{})
+    check(result.failure.kind == Kind.Ok && result.value.lines.len == 4 && result.value.height == 48.0 && result.value.glyphs.len == 2)
+    result = build("A\xcc\x8a", font, layout.Options{})
+    check(result.failure.kind == Kind.Ok && bytes.equal(result.value.text, "\xc3\x85") && result.value.glyphs.len == 1 && result.value.glyphs[0].end == 2)
+    result = build("A\xcc\x8aV", font, layout.Options{ width: 12, no_normalize: true })
+    check(result.failure.kind == Kind.Ok && result.value.lines.len == 2 && result.value.glyphs.len == 3)
+    check(result.value.glyphs[0].start == 0 && result.value.glyphs[0].end == 3 && result.value.glyphs[1].start == 0 && result.value.glyphs[1].end == 3)
+    check(result.value.glyphs[1].y == 0.0 && result.value.glyphs[2].y == 12.0)
+    result = build("abcde", font, layout.Options{ width: 21 })
+    check(result.failure.kind == Kind.Ok && result.value.lines.len == 3 && result.value.lines[2].width == 10.0)
+    result = build("", font, layout.Options{})
+    check(result.failure.kind == Kind.Ok && result.value.lines.len == 1 && result.value.glyphs.len == 0)
+    result = build("ab\xc2\xadc", font, layout.Options{})
+    check(result.failure.kind == Kind.Ok && result.value.glyphs.len == 3 && result.value.width == 30.0)
+    result = build("a\xc2\xadbcd", font, layout.Options{ width: 25 })
+    check(result.failure.kind == Kind.Ok && result.value.glyphs[1].codepoint == 45 && result.value.glyphs[1].y == 0.0 && result.value.glyphs[2].y == 12.0)
+    result = build("a\xc2\xadbc", font, layout.Options{ width: 15 })
+    check(result.failure.kind == Kind.Ok && result.value.lines[0].width == 10.0 && result.value.glyphs[1].codepoint != 45)
+    state: i32 = 0
+    font.data = &state
+    result = build("a\xc2\xadbc", font, layout.Options{ width: 20 })
+    check(result.failure.kind == Kind.Ok && result.value.lines[0].width == 20.0 && result.value.glyphs[1].codepoint == 98)
+    font.data = nil
+    result = build("a\xc2\xad bc", font, layout.Options{ width: 25 })
+    check(result.failure.kind == Kind.Ok && result.value.lines[0].glyph_count == 1 && result.value.glyphs[0].codepoint == 97)
+    result = build("AAA", layout.Font{ advance: big_advance, line_height: 1 }, layout.Options{})
+    check(result.failure.kind == Kind.Ok && result.value.glyphs[2].x == 4000000000.0)
+    ui.begin(&context, ui.Input{}, ui.Rect{ width: 32, height: 32 })
+    ui_font.label(&context, ui.Rect{ width: 32, height: 32 }, &result.value, ui.Color{ r: 255, a: 255 })
+    ui.end(&context)
+    for i in 0..pixels.len { pixels[i] = 0 }
+    check(renders(&surface, ui.first(&context), software.Font{ glyph: big_glyph, line_height: 1 }) && pixels[0] == 0)
+    ui.begin(&context, ui.Input{}, ui.Rect{ width: 32, height: 32 })
+    ui.glyph(&context, ui.Rect{ width: 32, height: 32 }, 65, 2147483648, 0, ui.Color{ r: 255, a: 255 })
+    ui.end(&context)
+    check(renders(&surface, ui.first(&context), software.Font{ glyph: big_glyph, line_height: 1 }) && pixels[4] == 255)
+    tiny: [1]u8
+    region tiny[..] {
+      _ = #alloc(u8)
+      bad := build("ok\xff", font, layout.Options{})
+      check(bad.failure.kind != Kind.Ok && bad.failure.kind == Kind.InvalidInput && bad.offset == 2)
+      bad = build("x", layout.Font{}, layout.Options{})
+      check(bad.failure.kind != Kind.Ok)
+    }
+  }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-layout-') as directory:

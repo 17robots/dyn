@@ -26,9 +26,11 @@ fn removed(state: *watch.Watcher, id: i32) bool {
   return true
 }
 fn open_fails(storage: []u8) bool {
-  failed := watch.open(storage) catch { return true }
-  watch.close(&failed)
-  return false
+  region {
+    failed := watch.open(storage) catch { return true }
+    watch.close(&failed)
+    return false
+  }
 }
 fn main() {
   empty := watch.Watcher{}
@@ -36,57 +38,59 @@ fn main() {
   tiny: [1]u8
   require(open_fails(tiny[..]))
   scratch: [1024]u8
-  opened := watch.open(scratch[..]) catch { #panic("Windows watch contract") }
-  require(rejected(&opened,"missing-directory",watch.Changes))
-  require(rejected(&opened,".",watch.CloseWrite))
-  first := added(&opened,"one",watch.Changes)
-  second := added(&opened,"two",watch.Changes)
-  require(first != second)
-  require(!watch.HasCloseWrite && !watch.HasMoveCookies && !watch.HasDirectoryFlag)
-  capacity_scratch: [272]u8
-  capacity := watch.open(capacity_scratch[..]) catch { #panic("Windows watch contract") }
-  ids: [16]i32
-  for i in 0..16 {
-    ids[i] = added(&capacity,".",watch.Changes)
-  }
-  require(rejected(&capacity,".",watch.Changes))
-  require(removed(&capacity,ids[0]))
-  replacement := added(&capacity,".",watch.Changes)
-  require(replacement != ids[0])
-  require(!removed(&capacity,ids[0]))
-  // Closing all remaining idle watches must cancel pending native requests.
-  watch.close(&capacity)
-  watch.close(&capacity)
-  console.println("READY")
-  seen_first: u32 = 0
-  seen_second: u32 = 0
-  for attempt in 0..1000 {
-    event := watch.next(&opened) catch { #panic("Windows watch contract") }
-    if !opened.ended {
-      require(!event.rescan && event.cookie == 0)
-      if event.watch == first {
-        if bytes.equal(event.name,"café-😀.txt") {
-          seen_first = seen_first | (event.mask & (watch.Create | watch.MoveFrom))
-        }
-        if bytes.equal(event.name,"renamé-😀.txt") {
-          seen_first = seen_first | (event.mask & (watch.MoveTo | watch.Delete))
-        }
-      }
-      if event.watch == second && bytes.equal(event.name,"二.txt") {
-        seen_second = seen_second | (event.mask & (watch.Create | watch.Delete))
-      }
+  region {
+    opened := watch.open(scratch[..]) catch { #panic("Windows watch contract") }
+    require(rejected(&opened,"missing-directory",watch.Changes))
+    require(rejected(&opened,".",watch.CloseWrite))
+    first := added(&opened,"one",watch.Changes)
+    second := added(&opened,"two",watch.Changes)
+    require(first != second)
+    require(!watch.HasCloseWrite && !watch.HasMoveCookies && !watch.HasDirectoryFlag)
+    capacity_scratch: [272]u8
+    capacity := watch.open(capacity_scratch[..]) catch { #panic("Windows watch contract") }
+    ids: [16]i32
+    for i in 0..16 {
+      ids[i] = added(&capacity,".",watch.Changes)
     }
-    if seen_first == (watch.Create | watch.MoveFrom | watch.MoveTo | watch.Delete) && seen_second == (watch.Create | watch.Delete) { break }
-    if opened.ended { time.sleep(10000000) }
+    require(rejected(&capacity,".",watch.Changes))
+    require(removed(&capacity,ids[0]))
+    replacement := added(&capacity,".",watch.Changes)
+    require(replacement != ids[0])
+    require(!removed(&capacity,ids[0]))
+    // Closing all remaining idle watches must cancel pending native requests.
+    watch.close(&capacity)
+    watch.close(&capacity)
+    console.println("READY")
+    seen_first: u32 = 0
+    seen_second: u32 = 0
+    for attempt in 0..1000 {
+      event := watch.next(&opened) catch { #panic("Windows watch contract") }
+      if !opened.ended {
+        require(!event.rescan && event.cookie == 0)
+        if event.watch == first {
+          if bytes.equal(event.name,"café-😀.txt") {
+            seen_first = seen_first | (event.mask & (watch.Create | watch.MoveFrom))
+          }
+          if bytes.equal(event.name,"renamé-😀.txt") {
+            seen_first = seen_first | (event.mask & (watch.MoveTo | watch.Delete))
+          }
+        }
+        if event.watch == second && bytes.equal(event.name,"二.txt") {
+          seen_second = seen_second | (event.mask & (watch.Create | watch.Delete))
+        }
+      }
+      if seen_first == (watch.Create | watch.MoveFrom | watch.MoveTo | watch.Delete) && seen_second == (watch.Create | watch.Delete) { break }
+      if opened.ended { time.sleep(10000000) }
+    }
+    require(seen_first == (watch.Create | watch.MoveFrom | watch.MoveTo | watch.Delete))
+    require(seen_second == (watch.Create | watch.Delete))
+    require(removed(&opened,first))
+    require(removed(&opened,second))
+    watch.close(&opened)
+    reopened := watch.open(scratch[..]) catch { #panic("Windows watch contract") }
+    _ = added(&reopened,"one",watch.Changes)
+    watch.close(&reopened)
   }
-  require(seen_first == (watch.Create | watch.MoveFrom | watch.MoveTo | watch.Delete))
-  require(seen_second == (watch.Create | watch.Delete))
-  require(removed(&opened,first))
-  require(removed(&opened,second))
-  watch.close(&opened)
-  reopened := watch.open(scratch[..]) catch { #panic("Windows watch contract") }
-  _ = added(&reopened,"one",watch.Changes)
-  watch.close(&reopened)
   console.println("DONE")
 }
 '''

@@ -1,8 +1,6 @@
 use parse "core/parse"
-use mem "heap/mem"
 use utf8 "core/unicode/utf8"
 use bytes "core/bytes"
-use "core/slice"
 pub const UnicodeVersion: []const u8 = "17.0.0"
 // error: true for invalid input, false for output that did not fit.
 struct Result { written: usize, error: bool, ok: bool }
@@ -249,88 +247,48 @@ fn normalize_into(destination: []u8, source: []const u8, form: Form, work: []u32
   return Result{ written: written, ok: true }
 }
 
-// Converted text borrows arena storage until rewind/reset/release. Invalid
-// UTF-8 fails with InvalidInput at its offset and leaves the arena mark
-// unchanged. Exhaustion panics. Validation runs before allocation, including
-// for an empty fixed arena.
-
-// Locale-independent full default case folding, without normalization, into arena.
+// Locale-independent full default case folding, without normalization, into the active region.
 // Invalid UTF-8 fails with Invalid at its offset.
-pub fn case_fold(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr {
+pub fn case_fold(source: []const u8) []u8!parse.ParseErr in region out {
   invalid := utf8.valid_prefix(source)
   if invalid != source.len { fail .Invalid(invalid) }
-  room := mem.arena_room(arena)
   capacity := 2 * source.len + 16
-  if capacity > room {
-    capacity = room
-  }
   for capacity <= #max(usize) / 4 {
-    mark := mem.arena_mark(arena)
-    space := mem.push_bytes(arena, capacity)
-    result := case_fold_into(space, source)
-    if result.ok {
-      mem.arena_rewind(arena, mark + result.written)
-      return space[..result.written]
-    }
-    mem.arena_rewind(arena, mark)
-    if result.error { fail .Invalid(result.written) }
-    if capacity == room {
-      #panic("arena exhausted: the output does not fit")
+    region scratch {
+      space := #alloc([]u8, capacity)
+      result := case_fold_into(space, source)
+      if result.ok {
+        in out { return #clone(space[..result.written]) }
+      }
+      if result.error { fail .Invalid(result.written) }
     }
     capacity = capacity * 2
-    if capacity > room {
-      capacity = room
-    }
   }
   #panic("output size overflows")
 }
 
-// source in normalization form, into arena.
+// source in normalization form, into the active region.
 // Invalid UTF-8 fails with Invalid at its offset.
-pub fn normalize(arena: *mem.Arena, source: []const u8, form: Form) []u8!parse.ParseErr {
+pub fn normalize(source: []const u8, form: Form) []u8!parse.ParseErr in region out {
   empty: []u8
   invalid := utf8.valid_prefix(source)
   if invalid != source.len { fail .Invalid(invalid) }
-  // Each output byte needs eight work bytes beside it, plus alignment.
-  room := mem.arena_room(arena)
-  if room != #max(usize) {
-    if room > 3 { room = (room - 3) / 9 } else { room = 0 }
-  }
   capacity := 2 * source.len + 16
-  if capacity > room {
-    capacity = room
-  }
   for capacity <= #max(usize) / 4 {
-    mark := mem.arena_mark(arena)
-    // One live allocation keeps scratch and output together across arena
-    // blocks. Compaction must finish before rewind can release that block.
-    if capacity > #max(usize) / 16 {
-      #panic("output size overflows")
-    }
-    work_count := 2 * capacity
-    work_bytes := work_count * #sizeof(u32)
-    padding := #alignof(u32) - 1
-    allocation := mem.push_bytes(arena, work_bytes + capacity + padding)
-    skip := (#alignof(u32) - (#cast(usize, &allocation[0]) & padding)) & padding
-    work := bytes.view<u32>(allocation[skip..skip + work_bytes])
-    space := allocation[skip + work_bytes..skip + work_bytes + capacity]
-    // Decomposition and reordering initialize their slots before reading them.
-    result := normalize_into(space, source, form, work)
-    if result.ok {
-      _ = slice.move(allocation[..result.written], space[..result.written])
-      mem.arena_rewind(arena, mark + result.written)
-      if result.written == 0 { return empty }
-      return allocation[..result.written]
-    }
-    mem.arena_rewind(arena, mark)
-    if result.error { fail .Invalid(result.written) }
-    if capacity == room {
-      #panic("arena exhausted: the output does not fit")
+    region scratch {
+      if capacity > #max(usize) / 16 {
+        #panic("output size overflows")
+      }
+      work := #alloc([]u32, 2 * capacity)
+      space := #alloc([]u8, capacity)
+      result := normalize_into(space, source, form, work)
+      if result.ok {
+        if result.written == 0 { return empty }
+        in out { return #clone(space[..result.written]) }
+      }
+      if result.error { fail .Invalid(result.written) }
     }
     capacity = capacity * 2
-    if capacity > room {
-      capacity = room
-    }
   }
   #panic("output size overflows")
 }

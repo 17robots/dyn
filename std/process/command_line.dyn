@@ -1,4 +1,3 @@
-use mem "heap/mem"
 use io "core/io"
 use utf8 "core/unicode/utf8"
 use utf16 "core/unicode/utf16"
@@ -7,23 +6,23 @@ use utf16 "core/unicode/utf16"
 // C runtime does. The functions work on every target, so code can prepare a
 // command for another system.
 
-// text as one POSIX shell word, in arena: wrapped in single quotes, each
-// single quote written as '\''. `sh -c` reads it back as exactly text, any
+// text as one POSIX shell word, in the active region: wrapped in single quotes,
+// each single quote written as '\''. `sh -c` reads it back as exactly text, any
 // bytes included; empty text is ''. NUL cannot reach a shell and is the
 // caller's to reject.
-pub fn shell_quote(arena: *mem.Arena, text: str) str {
+pub fn shell_quote(text: str) str in region {
   size: usize = 2
   for byte in text {
     if byte == 39 { size += 4 } else { size += 1 }
   }
-  result := mem.push_bytes(arena, size)
+  result := #alloc([]u8, size)
   used := shell_word(result, 0, #cast([]const u8, text))
   return #cast(str, result[..used])
 }
 
-// arguments as shell words separated by spaces, in arena: the command that
-// `sh -c` runs as exactly these arguments. No arguments give empty text.
-pub fn shell_command(arena: *mem.Arena, arguments: []const str) str {
+// arguments as shell words separated by spaces, in the active region: the
+// command that `sh -c` runs as exactly these arguments. No arguments give empty text.
+pub fn shell_command(arguments: []const str) str in region {
   size: usize = 0
   for argument in arguments {
     if size > 0 {
@@ -34,7 +33,8 @@ pub fn shell_command(arena: *mem.Arena, arguments: []const str) str {
       if byte == 39 { size += 4 } else { size += 1 }
     }
   }
-  result := mem.push_bytes(arena, size)
+  if size == 0 { return "" }
+  result := #alloc([]u8, size)
   used: usize = 0
   for argument_text in arguments {
     if used > 0 {
@@ -66,28 +66,28 @@ fn shell_word(destination: []u8, start: usize, text: []const u8) usize {
   return used + 1
 }
 
-// text as one Windows command-line argument (not the first), in arena: in
-// double quotes, with each run of backslashes before a quote, and before the
-// closing quote, doubled and each quote escaped as \". windows_arguments, and
-// every program using the Microsoft C runtime, reads it back as text. NUL
-// cannot reach a command line and is the caller's to reject.
-pub fn windows_quote(arena: *mem.Arena, text: str) str {
+// text as one Windows command-line argument (not the first), in the active
+// region: in double quotes, with each run of backslashes before a quote, and
+// before the closing quote, doubled and each quote escaped as \".
+// windows_arguments, and every program using the Microsoft C runtime, reads it
+// back as text. NUL cannot reach a command line and is the caller's to reject.
+pub fn windows_quote(text: str) str in region {
   empty: []u8
   raw := #cast([]const u8, text)
   size := windows_word(empty, 0, raw, false, false)
-  result := mem.push_bytes(arena, size)
+  result := #alloc([]u8, size)
   _ = windows_word(result, 0, raw, false, true)
   return #cast(str, result)
 }
 
-// The Windows command line for arguments (argv[0] first), in arena, joined
-// with spaces: what spawn passes to CreateProcessW, and the exact inverse of
-// windows_arguments. argv[0] is quoted without escapes, as the C runtime
+// The Windows command line for arguments (argv[0] first), in the active region,
+// joined with spaces: what spawn passes to CreateProcessW, and the exact inverse
+// of windows_arguments. argv[0] is quoted without escapes, as the C runtime
 // reads it with backslashes literal, so it cannot hold a double quote. Fails
 // with InvalidInput for no arguments, NUL in any argument, or a double quote
 // in argv[0]. Bytes are copied as they are: spawn, not this, rejects text
 // that is not UTF-8.
-pub fn windows_command_line(arena: *mem.Arena, arguments: []const str) str!io.IoErr {
+pub fn windows_command_line(arguments: []const str) str!io.IoErr in region {
   if arguments.len == 0 { fail .InvalidInput }
   for argument in arguments {
     for byte in argument {
@@ -107,7 +107,7 @@ pub fn windows_command_line(arena: *mem.Arena, arguments: []const str) str!io.Io
     size += windows_word(empty, 0, #cast([]const u8, argument_text), index == 0, false)
     index += 1
   }
-  result := mem.push_bytes(arena, size)
+  result := #alloc([]u8, size)
   used: usize = 0
   index = 0
   for quoted_text in arguments {
@@ -158,10 +158,10 @@ fn windows_put(destination: []u8, at: usize, byte: u8, count: usize, writing: bo
 // quotes; in argv[0] backslashes are literal and quotes only group; later,
 // 2n backslashes before a quote are n backslashes and the quote groups, 2n+1
 // are n backslashes and a literal quote, and "" inside quotes is a quote.
-// The arguments and their bytes are in arena. Fails with InvalidInput for
-// text that is not UTF-8 or holds NUL, and Capacity for a line longer than
-// Windows allows (32767 UTF-16 units). On failure the arena is unchanged.
-pub fn windows_arguments(arena: *mem.Arena, command_line: str) []str!io.IoErr {
+// The arguments and their bytes are in the active region. Fails with
+// InvalidInput for text that is not UTF-8 or holds NUL, and Capacity for a
+// line longer than Windows allows (32767 UTF-16 units).
+pub fn windows_arguments(command_line: str) []str!io.IoErr in region {
   // 32767 units and the NUL from_utf8 adds.
   units: [32768]u16
   raw := #cast([]const u8, command_line)
@@ -175,9 +175,7 @@ pub fn windows_arguments(arena: *mem.Arena, command_line: str) []str!io.IoErr {
     fail .Capacity
   }
   used -= 1
-  mark := mem.arena_mark(arena)
-  errdefer mem.arena_rewind(arena, mark)
-  return try split_wide(arena, units[..used])
+  return try split_wide(units[..used])
 }
 
 struct ArgumentToken { next: usize, length: usize, ok: bool }
@@ -245,8 +243,8 @@ fn argument_skip(command: []const u16, at: usize) usize {
   }
   return value
 }
-// The arguments of a UTF-16 command line, in arena.
-fn split_wide(arena: *mem.Arena, command: []const u16) []str!io.IoErr {
+// The arguments of a UTF-16 command line, in the active region.
+fn split_wide(command: []const u16) []str!io.IoErr in region {
   empty: []u8
   count: usize = 0
   size: usize = 0
@@ -258,8 +256,8 @@ fn split_wide(arena: *mem.Arena, command: []const u16) []str!io.IoErr {
     count += 1
     at = argument_skip(command, token.next)
   }
-  result := argument_slots(arena, count)
-  bytes := mem.push_bytes(arena, size)
+  result := argument_slots(count)
+  bytes := #alloc([]u8, size)
   used: usize = 0
   index: usize = 0
   at = argument_skip(command, 0)

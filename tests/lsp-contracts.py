@@ -232,12 +232,12 @@ class Contracts(unittest.TestCase):
             self.assertIn('result', next(r for r in responses if r.get('id') == index))
         result = next(r['result'] for r in responses if r.get('id') == 20)
         items = result.get('items', []) if isinstance(result, dict) else result
-        self.assertTrue({'mem', 'strings', 'path'} <= {item['label'] for item in items}, items)
+        self.assertTrue({'errors', 'strings', 'path'} <= {item['label'] for item in items}, items)
 
     def test_completion_nested_import_paths_after_edits(self):
         path = self.file('main.dyn', 'use ""')
         messages = [opened(path, 'use ""')]
-        cases = [('heap/', {'mem', 'strings', 'path'}),
+        cases = [('heap/', {'errors', 'strings', 'path'}),
                  ('core/', {'bytes', 'parse', 'math', 'io', 'fmt'}),
                  ('std/', {'console', 'fs', 'process'}),
                  ('core/bytes/', {'search'}),
@@ -317,7 +317,7 @@ class Contracts(unittest.TestCase):
         for prefix in ['use\t', 'use  ', 'use /* comment */ ']:
             with self.subTest(prefix=prefix):
                 labels = {i['label'] for i in self.complete(prefix + '"heap/|"\nfn main() {}')}
-                self.assertTrue({'mem', 'strings', 'path'} <= labels, labels)
+                self.assertTrue({'errors', 'strings', 'path'} <= labels, labels)
 
     def test_completion_nested_fields_in_incomplete_statements(self):
         definitions = 'struct Inner { value: i32 }\nstruct Outer { inner: Inner }\n' + 'fn make() Inner { return Inner{ value: 1 } }\n'
@@ -905,13 +905,13 @@ class Contracts(unittest.TestCase):
         # A removed std function (semantic) and let (syntax): each diagnostic
         # carries its fix, and code actions turn it into an edit.
         cases = (
-            ('use "heap/mem"\nfn main() {\n  a := mem.arena_alloc(0)\n  _ = mem.push_bytes_uninit(a, 1)\n}\n',
-             'was removed', 'push_bytes', {'start': {'line': 3, 'character': 10}, 'end': {'line': 3, 'character': 27}},
+            ('use "core/slice"\nfn main() {\n  a: [2]u8\n  _ = slice.eql(a[..], a[..])\n}\n',
+             'was removed', 'equal', {'start': {'line': 3, 'character': 12}, 'end': {'line': 3, 'character': 15}},
              True),
             ('fn main() {\n  let x = 1\n  _ = x\n}\n', 'no let or var', 'x :=',
              {'start': {'line': 1, 'character': 2}, 'end': {'line': 1, 'character': 9}}, True),
-            ('use "heap/mem"\nfn main() {\n  a := mem.arena_alloc(0)\n  _ = mem.push_aray(u8, a, 1)\n}\n',
-             'did you mean', 'push_array', {'start': {'line': 3, 'character': 10}, 'end': {'line': 3, 'character': 19}},
+            ('use "core/slice"\nfn main() {\n  a: [2]u8\n  _ = slice.equel(a[..], a[..])\n}\n',
+             'did you mean', 'equal', {'start': {'line': 3, 'character': 12}, 'end': {'line': 3, 'character': 17}},
              False),
         )
         for index, (text, message, replacement, fix_range, certain) in enumerate(cases):

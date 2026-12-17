@@ -33,8 +33,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-check-line-') as temporary:
     # own fault stack, on every Linux target.
     overflow = Path(temporary) / 'overflow'
     overflow.mkdir()
-    (overflow / 'main.dyn').write_text('''use "heap/mem"
-use "std/thread"
+    (overflow / 'main.dyn').write_text('''use "std/thread"
 
 fn down(n: u64) u64 {
   if n == 0 {
@@ -49,9 +48,10 @@ fn worker(context: *u8) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  spawned := thread.spawn(arena, worker, nil, thread.SpawnOptions{ stack_size: 1048576 }) catch { #panic("spawn") }
-  thread.join(spawned) catch { #panic("join") }
+  region {
+    spawned := thread.spawn(worker, nil, thread.SpawnOptions{ stack_size: 1048576 }) catch { #panic("spawn") }
+    thread.join(spawned) catch { #panic("join") }
+  }
 }
 ''')
     for target, emulator in (('x86_64-linux', []), ('aarch64-linux', ['qemu-aarch64']), ('riscv64-linux', ['qemu-riscv64'])):

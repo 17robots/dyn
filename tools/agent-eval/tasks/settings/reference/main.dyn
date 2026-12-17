@@ -2,7 +2,6 @@ use "heap/encoding/json"
 use "std/fs"
 use "core/io"
 use "std/console"
-use "heap/mem"
 use "core/parse"
 use "std/process"
 
@@ -21,12 +20,12 @@ fn member_problem(err: io.IoErr) str {
 
 // Reads the settings at path into settings. On failure prints one line and
 // returns false.
-fn load(arena: *mem.Arena, path: str, settings: *Settings) bool {
-  text := fs.read_all(arena, path, mem.MiB) catch err {
+fn load(path: str, settings: *Settings) bool in region {
+  text := fs.read_all(path, 1024 * 1024) catch err {
     console.eprintln("settings: {}: {}", path, err)
     return false
   }
-  root := json.parse_bytes(arena, text) catch err {
+  root := json.parse_bytes(text) catch err {
     console.eprintln("settings: {}: invalid JSON at byte {}", path, parse.offset(err))
     return false
   }
@@ -61,15 +60,18 @@ fn main() i32 {
     console.eprintln("settings: usage: settings FIRST SECOND")
     return 1
   }
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  used := program.args[1]
-  // Only a missing FIRST falls back; any other failure of FIRST stands.
-  if missing(used) {
-    used = program.args[2]
+  in program.mem {
+    index: usize = 1
+    // Only a missing FIRST falls back; any other failure of FIRST stands.
+    if missing(program.args[1]) {
+      index = 2
+    }
+    used := program.args[index]
+    region {
+      settings: Settings
+      if !load(used, &settings) { return 1 }
+      console.println("name={} port={} from={}", settings.name, settings.port, used)
+    }
   }
-  settings: Settings
-  if !load(arena, used, &settings) { return 1 }
-  console.println("name={} port={} from={}", settings.name, settings.port, used)
   return 0
 }

@@ -1,4 +1,3 @@
-use mem "heap/mem"
 use io "core/io"
 use process "std/process"
 use time "std/time"
@@ -17,9 +16,9 @@ use time "std/time"
 // the child in a job object, so terminate and close end its descendants too.
 // iOS has no processes to put on a terminal, so this module is not for it.
 //
-// Ownership: the Terminal lives in the arena given to spawn; pass the pointer
+// Ownership: the Terminal lives in the active region; pass the pointer
 // around rather than copying it. It owns its descriptors and child until
-// close, which must run once before the arena is reset or released.
+// close, which must run once before the region exits.
 // Thread safety: one owner at a time; nothing here locks.
 
 // A terminal's window: character cells, and the pixel size where the
@@ -49,24 +48,22 @@ const DefaultRows: u16 = 24
 
 // Opens a terminal of configuration.size and starts path on it with
 // arguments (argv[0] first). No shell parsing or PATH search is performed.
-// Ownership: the Terminal lives in arena; close it once.
-// Allocation: the Terminal, plus scratch that spawn rewinds before it returns.
+// Ownership: the Terminal lives in the active region; close it once.
+// Allocation: the Terminal in the active region, plus a scratch region released
+// before returning.
 // Failure: inputs process.check_spawn rejects (an empty path or argv, NUL in
-// any text, an environment entry without '=' or starting with it, or an
-// input in the arena's free space) fail with InvalidInput. A child that
-// cannot start (a missing program or directory) fails here, with nothing
-// left open and the child reaped.
-pub fn spawn(arena: *mem.Arena, path: str, arguments: []const str, configuration: Options) *Terminal!io.IoErr {
-  try process.check_spawn(arena, path, arguments, configuration.environment, configuration.directory)
+// any text, or an environment entry without '=' or starting with it) fail with
+// InvalidInput. A child that cannot start (a missing program or directory)
+// fails here, with nothing left open and the child reaped.
+pub fn spawn(path: str, arguments: []const str, configuration: Options) *Terminal!io.IoErr in region {
+  try process.check_spawn(path, arguments, configuration.environment, configuration.directory)
   size := configuration.size
   if size.columns == 0 || size.rows == 0 {
     size = Size{ columns: DefaultColumns, rows: DefaultRows }
   }
   try check_size(size)
-  terminal := mem.push<Terminal>(arena)
-  mark := mem.arena_mark(arena)
-  defer mem.arena_rewind(arena, mark)
-  terminal.* = try spawn_native(arena, path, arguments, configuration, size)
+  terminal := #alloc(Terminal)
+  terminal.* = try spawn_native(path, arguments, configuration, size)
   return terminal
 }
 

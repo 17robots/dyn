@@ -1,7 +1,7 @@
 # SQLite
 
 `vendor/sqlite` wraps provider-owned database and statement handles. Dyn scratch/output
-storage may come from stack buffers or std arenas; SQLite's internal allocations are owned
+storage may come from stack buffers or built-in regions; SQLite's internal allocations are owned
 and released by SQLite. A call that can fail returns `T!io.IoErr`. A SQLite code with no
 portable kind is `Library(code)` with SQLite's extended code: `error_text(code)` gives
 SQLite's text for it, and `error_message(database)` the connection's own description of
@@ -27,7 +27,7 @@ error even though the reset completed. `clear_bindings` releases bindings in Rea
 `column_count` reports the result-column count. `column` uses zero-based indices and requires
 Row state. It returns a typed `Column`: Null, Integer, Float, Text or Blob. No implicit type
 conversions occur. Numeric values are copied; byte slices borrow the provider until the next
-step/reset/finalize. Retain bytes with `strings.clone(arena, value.bytes)` when needed. Columns
+step/reset/finalize. Retain bytes with `#clone(value.bytes)` in the active region when needed. Columns
 outside the valid range or accessed outside Row fail without calling undefined provider APIs.
 
 `finalize(&statement)` always destroys and zeros that statement slot, even when returning an
@@ -58,7 +58,7 @@ for its next use, also when it fails.
 | `run(statement, values...)` | binds, steps to Done, resets and clears bindings |
 | `first(statement, values...)` | binds and steps once; true at a row, read it, then `done` |
 | `query(statement, values...)`, `next(statement)` | bind, then step row by row: `for try sqlite.next(statement) { ... }` |
-| `integer`, `bytes`, `text(arena, ...)` | read a column; `bytes` borrows until the next step, `text` copies |
+| `integer`, `bytes`, `text` (`in region`) | read a column; `bytes` borrows until the next step, `text` copies into the active region |
 | `constraint(err)` | the failure is a constraint (duplicate key, foreign key) |
 | `cache(database)`, `cached(&cache, sql)`, `cache_close(&cache)` | prepare each SQL text once per connection, up to `CacheSize` (64) |
 

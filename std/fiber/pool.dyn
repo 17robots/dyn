@@ -72,11 +72,17 @@ align(64) struct WorkerSlot {
   rng: u64,
 }
 
+// Held inside a wrapper struct so reads of WorkPool's concurrent worker/queue
+// fields do not emit unsynchronized auto-pins on the Fiber-header region.
+struct PoolAlloc {
+  mem: region,
+}
+
 pub nocopy struct WorkPool {
   workers: [POOL_MAX_WORKERS]WorkerSlot,
   worker_count: usize,
   stack_size: usize,
-  arena: *mem.Arena,
+  alloc: PoolAlloc,
   alloc_mu: sync.Mutex,
   free_list: *Fiber,
   free_count: usize,
@@ -96,19 +102,28 @@ thread_local active_worker: *WorkerSlot
 
 const MAX_CACHED_STACKS: usize = 64
 
+fn pool_take_or_alloc_fiber(pool: *WorkPool) *Fiber {
+  sync.lock(&pool.alloc_mu)
+  if pool.free_list != nil {
+    f := pool.free_list
+    pool.free_list = f.previous
+    if pool.free_count > 0 { pool.free_count -= 1 }
+    sync.unlock(&pool.alloc_mu)
+    return f
+  }
+  in pool.alloc.mem {
+    pool.free_list = #alloc(Fiber)
+  }
+  f := pool.free_list
+  pool.free_list = f.previous
+  sync.unlock(&pool.alloc_mu)
+  return f
+}
+
 fn pool_alloc_fiber(pool: *WorkPool, work: fn(rawptr), context: rawptr, isolated: bool) *Fiber!FiberErr {
   if work == nil { fail .InvalidInput }
 
-  sync.lock(&pool.alloc_mu)
-  f: *Fiber = nil
-  if pool.free_list != nil {
-    f = pool.free_list
-    pool.free_list = f.previous
-    if pool.free_count > 0 { pool.free_count -= 1 }
-  } else {
-    f = mem.push<Fiber>(pool.arena)
-  }
-  sync.unlock(&pool.alloc_mu)
+  f := pool_take_or_alloc_fiber(pool)
 
   mapping := f.mapping
   if mapping.len < pool.stack_size {
@@ -267,7 +282,7 @@ fn worker_entry(w: *WorkerSlot) {
 }
 
 // Default per-fiber stack size used by pool_open when PoolOptions.stack_size is 0.
-pub const DefaultStackSize: usize = 64 * mem.KiB
+pub const DefaultStackSize: usize = 64 * 1024
 
 // Options for pool_open. Zero fields pick defaults: 4 worker threads and
 // DefaultStackSize per fiber.
@@ -277,26 +292,25 @@ pub struct PoolOptions {
 }
 
 // Starts a multi-threaded work-stealing fiber pool, with defaults for any
-// zero fields. Workers are clamped to 1..POOL_MAX_WORKERS. arena holds the
-// WorkPool and Fiber headers and must stay alive until pool_shutdown returns.
-pub fn pool_open(arena: *mem.Arena, options: PoolOptions) *WorkPool!FiberErr {
+// zero fields. Workers are clamped to 1..POOL_MAX_WORKERS. The active region
+// holds the WorkPool and must stay alive until pool_shutdown returns.
+pub fn pool_open(options: PoolOptions) *WorkPool!FiberErr in region {
   workers := options.workers
   if workers == 0 { workers = 4 }
   stack_size := options.stack_size
   if stack_size == 0 { stack_size = DefaultStackSize }
-  return try pool_start(arena, workers, stack_size)
+  return try pool_start(workers, stack_size)
 }
 
-fn pool_start(arena: *mem.Arena, worker_count: usize, stack_size: usize) *WorkPool!FiberErr {
+fn pool_start(worker_count: usize, stack_size: usize) *WorkPool!FiberErr in region {
   if stack_size < 4096 || stack_size > #max(usize) - StackGuard - 65536 { fail .InvalidInput }
   nw := worker_count
   if nw == 0 { nw = 1 }
   if nw > POOL_MAX_WORKERS { nw = POOL_MAX_WORKERS }
 
-  pool := mem.push<WorkPool>(arena)
+  pool := #alloc(WorkPool)
   pool.worker_count = nw
   pool.stack_size = stack_size
-  pool.arena = arena
   pool.alloc_mu = sync.mutex()
   pool.global_mu = sync.mutex()
   pool.wake_cond = sync.condition()
@@ -307,7 +321,7 @@ fn pool_start(arena: *mem.Arena, worker_count: usize, stack_size: usize) *WorkPo
     w.pool = pool
     w.id = i
     w.rng = #wrapping(#cast(u64, i + 1) * 0x9e3779b97f4a7c15)
-    t := thread.spawn(arena, worker_entry, w, thread.SpawnOptions{ stack_size: 262144 }) catch {
+    t := thread.spawn(worker_entry, w, thread.SpawnOptions{ stack_size: 262144 }) catch {
       atomic.store_u32(&pool.stopping, 1, atomic.Release)
       sync.lock(&pool.global_mu)
       sync.condition_broadcast(&pool.wake_cond)
@@ -389,4 +403,6 @@ pub fn pool_shutdown(pool: *WorkPool) {
     if f.mapping.len > 0 { release(f) }
     f = next
   }
+  released := #take(&pool.alloc.mem)
+  _ = released
 }

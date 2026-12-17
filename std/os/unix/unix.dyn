@@ -1,5 +1,4 @@
 #target(family: unix)
-use mem "heap/mem"
 use c "heap/c"
 use io "core/io"
 

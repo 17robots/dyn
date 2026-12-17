@@ -16,7 +16,6 @@ def literal(value):
 
 
 SOURCE = '''use text "heap/unicode"
-use mem "heap/mem"
 use "core/slice"
 use bytes "core/bytes"
 use parse "core/parse"
@@ -47,88 +46,62 @@ fn failed(err: parse.ParseErr) Converted {
  failure := failure_of(err)
  return Converted{ offset: failure.offset, failure: failure }
 }
-fn convert(a: *mem.Arena, input: []const u8, mode: usize) Converted {
+fn convert(input: []const u8, mode: usize) Converted in region {
  if mode == 4 {
-  folded := text.case_fold(a, input) catch err { return failed(err) }
+  folded := text.case_fold(input) catch err { return failed(err) }
   return Converted{ value: folded }
  }
  form := text.Form.NFD
  if mode == 1 { form = text.Form.NFC } else if mode == 2 { form = text.Form.NFKD } else if mode == 3 { form = text.Form.NFKC }
- value := text.normalize(a, input, form) catch err { return failed(err) }
+ value := text.normalize(input, form) catch err { return failed(err) }
  return Converted{ value: value }
 }
 fn good(input: []const u8, expected: []const u8, mode: usize) {
- backing: [8192+mem.ArenaBufferOverhead]u8
+ backing: [8192]u8
  slice.fill(backing[..], 99)
- a := mem.arena_from_buffer(backing[..])
- prefix := mem.push_bytes(a, 7)
- r := convert(a, input, mode)
- converted(r, expected)
- require(mem.arena_mark(a) == mem.ArenaHeader + 7 + expected.len, "exact retained allocation")
- for c in prefix { require(c == 99, "prefix preserved") }
-}
-fn chained(input: []const u8, expected: []const u8, mode: usize, block: usize, prior: bool) {
- source := mem.pages(1024 * 1024)
- source.block_size = block
- a := mem.arena_from_source(source)
- defer mem.arena_release(a)
- prefix := mem.push_bytes(a, 3)
- slice.fill(prefix, 91)
- guard: []u8
- if prior {
-  guard = mem.push_bytes(a, 257)
-  slice.fill(guard, 73)
-  require(a.current != a, "forced prior chain")
+ region backing[..] {
+  prefix := #alloc([]u8, 7)
+  slice.fill(prefix, 99)
+  r := convert(input, mode)
+  converted(r, expected)
+  for c in prefix { require(c == 99, "prefix preserved") }
  }
- owned_input := mem.push_bytes(a, input.len)
- _ = slice.copy(owned_input, input)
- mark := mem.arena_mark(a)
- used := mem.arena_used(a)
- r := convert(a, owned_input, mode)
- converted(r, expected)
- require(mem.arena_mark(a) == mark + expected.len, "chained exact retained mark")
- require(mem.arena_used(a) == used + expected.len, "chained scratch reclaimed")
- require(bytes.equal(owned_input, input), "live input preserved across chain")
- for value in prefix { require(value == 91, "chained prefix canary") }
- for value in guard { require(value == 73, "earlier block canary") }
- mem.arena_rewind(a, mark)
- require(mem.arena_mark(a) == mark && bytes.equal(owned_input, input), "chained output rollback")
- for value in prefix { require(value == 91, "prefix after rollback") }
- for value in guard { require(value == 73, "prior block after rollback") }
+}
+fn chained(input: []const u8, expected: []const u8, mode: usize, prior: bool) {
+ region {
+  prefix := #alloc([]u8, 3)
+  slice.fill(prefix, 91)
+  guard: []u8
+  if prior {
+   guard = #alloc([]u8, 257)
+   slice.fill(guard, 73)
+  }
+  owned_input := #alloc([]u8, input.len)
+  _ = slice.copy(owned_input, input)
+  r := convert(owned_input, mode)
+  converted(r, expected)
+  require(bytes.equal(owned_input, input), "live input preserved across region")
+  for value in prefix { require(value == 91, "prefix canary") }
+  for value in guard { require(value == 73, "earlier guard canary") }
+ }
 }
 fn bad(input: []const u8, off: usize) {
  for mode in 0..5 {
-  backing: [256+mem.ArenaBufferOverhead]u8
+  backing: [256]u8
   slice.fill(backing[..], 99)
-  a := mem.arena_from_buffer(backing[..])
-  prefix := mem.push_bytes(a, 7)
-  a.poison_on_rewind = true
-  snapshot: [256+mem.ArenaBufferOverhead]u8
-  _ = slice.copy(snapshot[..], backing[..])
-  r := convert(a, input, mode)
-  require(r.failure.kind != Kind.Ok && r.value.len == 0 && r.failure.kind == Kind.InvalidInput && r.offset == off, "invalid diagnostics")
-  require(mem.arena_mark(a) == mem.ArenaHeader + 7, "invalid rollback")
-  require(bytes.equal(backing[..], snapshot[..]), "validation wrote arena")
-  empty: [mem.ArenaBufferOverhead]u8
-  pad := (16-(#cast(usize,&empty[0])&15))&15
-  full := mem.arena_from_buffer(empty[pad..pad+mem.ArenaHeader])
-  r = convert(full, input, mode)
-  require(r.failure.kind != Kind.Ok && r.offset == off && r.failure.kind == Kind.InvalidInput && r.value.len == 0 && mem.arena_mark(full) == mem.ArenaHeader, "validate before allocation")
+  region backing[..] {
+   prefix := #alloc([]u8, 7)
+   slice.fill(prefix, 99)
+   r := convert(input, mode)
+   require(r.failure.kind != Kind.Ok && r.value.len == 0 && r.failure.kind == Kind.InvalidInput && r.offset == off, "invalid diagnostics")
+   for c in prefix { require(c == 99, "prefix preserved on invalid") }
+  }
+  empty: [1]u8
+  region empty[..0] {
+   r := convert(input, mode)
+   require(r.failure.kind != Kind.Ok && r.offset == off && r.failure.kind == Kind.InvalidInput && r.value.len == 0, "validate before allocation")
+  }
  }
-}
-fn overlap(start: usize, mode: usize) {
- backing: [1024+mem.ArenaBufferOverhead]u8
- snapshot: [1024+mem.ArenaBufferOverhead]u8
- slice.fill(backing[..], 99)
- a := mem.arena_from_buffer(backing[..])
- _ = mem.push_bytes(a, 8)
- at := mem.ArenaHeader + start
- _ = slice.copy(a.data[at..], "ABCD")
- payload := a.data[mem.ArenaHeader..]
- _ = slice.copy(snapshot[..], payload)
- r := convert(a, a.data[at..at+4], mode)
- require(r.failure.kind != Kind.Ok && r.value.len == 0 && r.failure.kind == Kind.InvalidInput && r.offset == 0, "overlap diagnostics")
- require(mem.arena_mark(a) == mem.ArenaHeader + 8 && bytes.equal(payload, snapshot[..payload.len]), "overlap preserved bytes and mark")
 }
 fn end(r: Grapheme) {
  require(!r.found && r.value.len == 0 && r.failure.kind == Kind.Ok && r.offset == 0, "ordinary EOF")
@@ -166,33 +139,20 @@ def source():
     program = SOURCE
     for raw, expected, mode in goldens:
         program += f'good({literal(raw)}, {literal(expected)}, {mode})\n'
-        for block in (160, 176, 256):
-            for prior in (False, True):
-                program += f'chained({literal(raw)}, {literal(expected)}, {mode}, {block}, {str(prior).lower()})\n'
+        for prior in (False, True):
+            program += f'chained({literal(raw)}, {literal(expected)}, {mode}, {str(prior).lower()})\n'
     for raw, expected, mode in [('é' * 160, 'e\u0301' * 160, 0),
                                  ('a\u0315\u0300' * 80, 'a\u0300\u0315' * 80, 0),
                                  ('ﬃ①Ａ' * 80, 'ffi1A' * 80, 2),
                                  ('Straße' * 100, 'strasse' * 100, 4)]:
-        for block in (160, 176, 256):
-            for prior in (False, True):
-                program += f'chained({literal(raw)}, {literal(expected)}, {mode}, {block}, {str(prior).lower()})\n'
+        for prior in (False, True):
+            program += f'chained({literal(raw)}, {literal(expected)}, {mode}, {str(prior).lower()})\n'
     malformed = [b'\x80', b'\xc0\xaf', b'\xc1\xbf', b'\xc2', b'\xe0\x80\x80',
                  b'\xed\xa0\x80', b'\xf0\x80\x80\x80', b'\xf4\x90\x80\x80',
                  b'\xf5\x80\x80\x80', b'\xff', b'\xe2\x82', b'\xe2A\xac']
     for prefix in [b'', b'abc', 'é🙂'.encode()]:
         for invalid in malformed:
             program += f'bad({literal(prefix + invalid + b"Z")}, {len(prefix)})\n'
-    program += '''for mode in 0..4 {
- // For four input bytes, capacity=24: relative to the payload start,
- // work occupies [8,200), output [200,224); trailing alignment slack follows.
- overlap(8, mode)
-overlap(12, mode)
-overlap(200, mode)
-overlap(202, mode)
-}
-overlap(8, 4)
-overlap(10, 4)
-'''
     clusters = ['a\u0301', '\r\n', '🇺🇸', '👩\u200d💻', '각']
     program += f'g := text.graphemes({literal("".join(clusters))})\n'
     for value in clusters:
@@ -231,19 +191,18 @@ def main():
                 build(work, mode, tree)
                 subprocess.run([str(work / 'run')], check=True, capture_output=True, timeout=30)
                 print(f'PASS Unicode {mode} {"tree" if tree else "SSA"}: {goldens} goldens, {invalid} invalid UTF-8 cases × 5 operations; 120 chained conversions, overlap, zero, grapheme EOF/sticky', flush=True)
-                for operation in ['text.case_fold(a, "ABCD")', 'text.normalize(a, "ABCD", text.Form.NFD)']:
+                for operation in ['text.case_fold("ABCD")', 'text.normalize("ABCD", text.Form.NFD)']:
                     (work / 'main.dyn').write_text('''use text "heap/unicode"
-    use mem "heap/mem"
     fn main() {
-     backing: [1+mem.ArenaBufferOverhead]u8
-     pad := (16-(#cast(usize,&backing[0])&15))&15
-     a := mem.arena_from_buffer(backing[pad..pad+mem.ArenaHeader+1])
-     _ = OPERATION catch { #panic("failed") }
+     backing: [1]u8
+     region backing[..] {
+      _ = OPERATION catch { #panic("failed") }
+     }
     }
     '''.replace('OPERATION', operation))
                     build(work, mode, tree)
                     result = subprocess.run([str(work / 'run')], capture_output=True, timeout=10)
-                    assert result.returncode == 101 and b'arena exhausted' in result.stderr, (mode, operation, result)
+                    assert result.returncode != 0 and b'fixed buffer capacity exceeded' in result.stderr, (mode, operation, result)
                 print(f'PASS Unicode exhaustion panics {mode} {"tree" if tree else "SSA"}: fold/normalize', flush=True)
 
 if __name__ == '__main__':

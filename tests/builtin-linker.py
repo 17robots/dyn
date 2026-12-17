@@ -50,20 +50,19 @@ fn main() {
 }
 '''
 RELEASE = '''use "std/console"
-use mem "heap/mem"
 fn mix(x: u64) u64 {
   return (x ^ 0x9e3779b9) * 2654435761
 }
 fn main() {
-  arena := mem.arena_alloc(4096)
-  values := mem.push_bytes(arena, 64)
-  state: u64 = 1
-  for i in 0..64 {
-    state = mix(state + #cast(u64, i)) % 1000003
-    values[i] = #cast(u8, state)
+  region {
+    values := #alloc([]u8, 64)
+    state: u64 = 1
+    for i in 0..64 {
+      state = mix(state + #cast(u64, i)) % 1000003
+      values[i] = #cast(u8, state)
+    }
+    console.println("{}", state)
   }
-  console.println("{}", state)
-  mem.arena_release(arena)
 }
 '''
 LIBRARY = r'''

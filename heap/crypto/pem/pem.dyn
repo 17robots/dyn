@@ -1,21 +1,15 @@
 use bytes "core/bytes"
 use parse "core/parse"
 use slice "core/slice"
-use mem "heap/mem"
 use base64 "heap/encoding/base64"
 
-// A decoded block: data is arena-owned, label borrows the source, consumed
+// A decoded block: data is region-owned, label borrows the source, consumed
 // counts the source bytes through the END line.
 pub struct Block { data: []u8, label: []const u8, consumed: usize }
 
-// Restores the entry arena mark and returns the failure at offset.
-fn malformed(arena: *mem.Arena, mark: usize, offset: usize) parse.ParseErr {
-  mem.arena_rewind(arena, mark)
-  return .Invalid(offset)
-}
 // Decodes the first PEM block. Malformed text fails with Invalid at the
-// offending line and restores the entry arena mark.
-pub fn decode(arena: *mem.Arena, source: []const u8) Block!parse.ParseErr {
+// offending line without allocating in the caller's region.
+pub fn decode(source: []const u8) Block!parse.ParseErr in region out {
   begin: []const u8 = "-----BEGIN "
   end_prefix: []const u8 = "-----END "
   start := bytes.find(source, begin) catch { fail .Invalid(source.len) }
@@ -33,7 +27,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Block!parse.ParseErr {
   body_start := at
 
   // First pass: locate the matching END line and measure stripped base64 length
-  // without allocating from arena.
+  // without allocating in the active region.
   encoded_length: usize = 0
   found_end := false
   body_end := at
@@ -61,29 +55,28 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Block!parse.ParseErr {
   }
   if !found_end { fail .Invalid(at) }
 
-  // Allocate final output first, stage stripped base64 right after it, decode
-  // directly into output, then rewind the staging buffer so zero scratch leaks.
-  mark := mem.arena_mark(arena)
-  max_out := (encoded_length / 4) * 3 + 3
-  out := mem.push_bytes(arena, max_out)
-  after_out := mem.arena_mark(arena)
-  staged := mem.push_bytes(arena, encoded_length)
-  pos: usize = 0
-  scan := body_start
-  for scan < body_end {
-    line_start := scan
-    for scan < body_end && source[scan] != '\r' && source[scan] != '\n' {
-      scan += 1
+  // Stage stripped base64 in a scratch region, then decode directly into the
+  // caller's region so zero scratch leaks.
+  region scratch {
+    staged := #alloc([]u8, encoded_length)
+    pos: usize = 0
+    scan := body_start
+    for scan < body_end {
+      line_start := scan
+      for scan < body_end && source[scan] != '\r' && source[scan] != '\n' {
+        scan += 1
+      }
+      line := source[line_start..scan]
+      if line.len > 0 {
+        _ = slice.copy(staged[pos..pos + line.len], line)
+        pos += line.len
+      }
+      if scan < body_end && source[scan] == '\r' { scan += 1 }
+      if scan < body_end && source[scan] == '\n' { scan += 1 }
     }
-    line := source[line_start..scan]
-    if line.len > 0 {
-      _ = slice.copy(staged[pos..pos + line.len], line)
-      pos += line.len
+    in out {
+      decoded := base64.decode(staged[..pos]) catch { fail .Invalid(body_start) }
+      return Block{ data: decoded, label: label, consumed: at }
     }
-    if scan < body_end && source[scan] == '\r' { scan += 1 }
-    if scan < body_end && source[scan] == '\n' { scan += 1 }
   }
-  decoded := base64.decode_to(out, staged[..pos]) catch { fail malformed(arena, mark, body_start) }
-  mem.arena_rewind(arena, after_out - max_out + decoded.len)
-  return Block{ data: decoded, label: label, consumed: at }
 }

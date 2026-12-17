@@ -1,8 +1,7 @@
 use io "core/io"
-use mem "heap/mem"
 use parse "core/parse"
 
-// The arena and stream facade over the libzstd binding in zstd.dyn: the
+// The region and stream facade over the libzstd binding in zstd.dyn: the
 // shape every codec has (compress, compress_to, compress_bound, decompress,
 // decompress_to, decoder and decoder_reader).
 // A failed decoder stays failed: later reads report the same failure.
@@ -19,33 +18,32 @@ pub struct Decoder {
   failed: bool,
   failure: io.IoErr,
 }
-// Compresses source into arena at level.
-pub fn compress(arena: *mem.Arena, source: []const u8, level: i32) []u8!io.IoErr {
-  mark := mem.arena_mark(arena)
-  capacity := compress_bound(source.len)
-  allocation := mem.push_bytes(arena, capacity)
-  written := compress_to(allocation, source, level) catch err {
-    mem.arena_rewind(arena, mark)
-    fail err
+// Compresses source into the active region at level.
+pub fn compress(source: []const u8, level: i32) []u8!io.IoErr in region out {
+  region scratch {
+    capacity := compress_bound(source.len)
+    allocation := #alloc([]u8, capacity)
+    written := try compress_to(allocation, source, level)
+    in out {
+      return #clone(written)
+    }
   }
-  mem.arena_rewind(arena, mark + written.len)
-  return written
 }
-// One frame whose header records its size, into arena. A frame without a
-// recorded size fails with Unsupported: use the streaming decoder. A frame
-// larger than memory fails with TooLarge, malformed data with Invalid.
-pub fn decompress(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr {
-  mark := mem.arena_mark(arena)
+// One frame whose header records its size, into the active region. A frame
+// without a recorded size fails with Unsupported: use the streaming decoder.
+// A frame larger than memory fails with TooLarge, malformed data with Invalid.
+pub fn decompress(source: []const u8) []u8!parse.ParseErr in region out {
   size := frame_size(source) catch { fail .Invalid(0) }
   if !size.known { fail .Unsupported(0) }
   if size.size > #max(usize) { fail .TooLarge(0) }
   capacity := #cast(usize, size.size)
-  allocation := mem.push_bytes(arena, capacity)
-  written := decompress_to(allocation, source) catch err {
-    mem.arena_rewind(arena, mark)
-    fail err
+  region scratch {
+    allocation := #alloc([]u8, capacity)
+    written := try decompress_to(allocation, source)
+    in out {
+      return #clone(written)
+    }
   }
-  return written
 }
 
 // Workspace and input storage must remain alive and disjoint from output.

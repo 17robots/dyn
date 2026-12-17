@@ -1,5 +1,4 @@
 use parse "core/parse"
-use mem "heap/mem"
 use binary "core/encoding/binary"
 use image "core/image"
 // Decodes the first composited GIF87a/89a image, including interlace and
@@ -80,10 +79,9 @@ fn skip(source: []const u8, start: usize) usize {
   }
   return source.len + 1
 }
-// Ownership: pixels borrow arena backing; source is read only during this call.
-// Inputs must not borrow unused backing of the output arena.
-// Invalid/unsupported input restores the arena mark. Allocation exhaustion panics.
-pub fn decode(arena: *mem.Arena, source: []const u8) Decoded!parse.ParseErr {
+// Ownership: pixels are allocated in the active region; source is read only
+// during this call. Invalid/unsupported input allocates nothing in out.
+pub fn decode(source: []const u8) Decoded!parse.ParseErr in region out {
   if source.len < 13 || source[0] != 71 || source[1] != 73 || source[2] != 70 || source[3] != 56 || (source[4] != 55 && source[4] != 57) || source[5] != 97 {
     fail .Invalid(0)
   }
@@ -144,114 +142,108 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Decoded!parse.ParseErr {
     minimum := source[at]
     at += 1
     if minimum < 2 || minimum > 8 { fail .Invalid(at - 1) }
-    mark := mem.arena_mark(arena)
-    success := false
-    defer {
-      if !success {
-        mem.arena_rewind(arena, mark)
-      }
-    }
-    pixels := mem.push_array<u8>(arena, #cast(usize, width) * #cast(usize, height) * 4)
-    if !transparent && background.len > 0 {
-      color_at := #cast(usize, source[11]) * 3
-      for p in 0..pixels.len / 4 {
-        pixels[p * 4] = background[color_at]
-        pixels[p * 4 + 1] = background[color_at + 1]
-        pixels[p * 4 + 2] = background[color_at + 2]
-        pixels[p * 4 + 3] = 255
-      }
-    }
-    scratch := mem.arena_mark(arena)
-    prefixes := mem.push_array<u16>(arena, 4096)
-    suffixes := mem.push_array<u8>(arena, 4096)
-    stack := mem.push_array<u8>(arena, 4097)
-    clear := #cast(u16, 1) << minimum
-    end := clear + 1
-    next := clear + 2
-    size := minimum + 1
-    old: i32 = -1
-    first: u8 = 0
-    bits := Bits{ source: source, at: at }
-    if code(&bits, size) != clear || bits.failed { fail .Invalid(bits.at) }
-    produced: usize = 0
-    count := #cast(usize, image_width) * #cast(usize, image_height)
-    row: usize = 0
-    pass: usize = 0
-    starts: [4]usize = [0, 4, 2, 1]
-    steps: [4]usize = [8, 8, 4, 2]
-    for true {
-      incoming := code(&bits, size)
-      if bits.failed { fail .Invalid(bits.at) }
-      if incoming == clear {
-        next = clear + 2
-        size = minimum + 1
-        old = -1
-        continue
-      }
-      if incoming == end { break }
-      current := incoming
-      used: usize = 0
-      if old < 0 {
-        if current >= clear { fail .Invalid(bits.at) }
-      } else {
-        if current == next {
-          stack[used] = first
-          used += 1
-          current = #cast(u16, old)
-        } else if current > next { fail .Invalid(bits.at) }
-        for current >= clear {
-          if current >= next || used >= 4096 { fail .Invalid(bits.at) }
-          stack[used] = suffixes[current]
-          used += 1
-          current = prefixes[current]
+    region scratch {
+      pixels := #alloc([]u8, #cast(usize, width) * #cast(usize, height) * 4)
+      if !transparent && background.len > 0 {
+        color_at := #cast(usize, source[11]) * 3
+        for p in 0..pixels.len / 4 {
+          pixels[p * 4] = background[color_at]
+          pixels[p * 4 + 1] = background[color_at + 1]
+          pixels[p * 4 + 2] = background[color_at + 2]
+          pixels[p * 4 + 3] = 255
         }
       }
-      first = #cast(u8, current)
-      stack[used] = first
-      used += 1
-      if used > count - produced { fail .Invalid(bits.at) }
-      for used > 0 {
-        used -= 1
-        index := stack[used]
-        x := produced % image_width
-        dst := ((top + row) * width + left + x) * 4
-        if !transparent || index != transparent_index {
-          if #cast(usize, index) >= palette.len / 3 { fail .Invalid(bits.at) }
-          p := #cast(usize, index) * 3
-          pixels[dst] = palette[p]
-          pixels[dst + 1] = palette[p + 1]
-          pixels[dst + 2] = palette[p + 2]
-          pixels[dst + 3] = 255
+      prefixes := #alloc([]u16, 4096)
+      suffixes := #alloc([]u8, 4096)
+      stack := #alloc([]u8, 4097)
+      clear := #cast(u16, 1) << minimum
+      end := clear + 1
+      next := clear + 2
+      size := minimum + 1
+      old: i32 = -1
+      first: u8 = 0
+      bits := Bits{ source: source, at: at }
+      if code(&bits, size) != clear || bits.failed { fail .Invalid(bits.at) }
+      produced: usize = 0
+      count := #cast(usize, image_width) * #cast(usize, image_height)
+      row: usize = 0
+      pass: usize = 0
+      starts: [4]usize = [0, 4, 2, 1]
+      steps: [4]usize = [8, 8, 4, 2]
+      for true {
+        incoming := code(&bits, size)
+        if bits.failed { fail .Invalid(bits.at) }
+        if incoming == clear {
+          next = clear + 2
+          size = minimum + 1
+          old = -1
+          continue
         }
-        produced += 1
-        if produced % image_width == 0 {
-          if (flags & 64) == 0 {
-            row += 1
-          } else {
-            row += steps[pass]
-            for row >= image_height && pass < 3 {
-              pass += 1
-              row = starts[pass]
+        if incoming == end { break }
+        current := incoming
+        used: usize = 0
+        if old < 0 {
+          if current >= clear { fail .Invalid(bits.at) }
+        } else {
+          if current == next {
+            stack[used] = first
+            used += 1
+            current = #cast(u16, old)
+          } else if current > next { fail .Invalid(bits.at) }
+          for current >= clear {
+            if current >= next || used >= 4096 { fail .Invalid(bits.at) }
+            stack[used] = suffixes[current]
+            used += 1
+            current = prefixes[current]
+          }
+        }
+        first = #cast(u8, current)
+        stack[used] = first
+        used += 1
+        if used > count - produced { fail .Invalid(bits.at) }
+        for used > 0 {
+          used -= 1
+          index := stack[used]
+          x := produced % image_width
+          dst := ((top + row) * width + left + x) * 4
+          if !transparent || index != transparent_index {
+            if #cast(usize, index) >= palette.len / 3 { fail .Invalid(bits.at) }
+            p := #cast(usize, index) * 3
+            pixels[dst] = palette[p]
+            pixels[dst + 1] = palette[p + 1]
+            pixels[dst + 2] = palette[p + 2]
+            pixels[dst + 3] = 255
+          }
+          produced += 1
+          if produced % image_width == 0 {
+            if (flags & 64) == 0 {
+              row += 1
+            } else {
+              row += steps[pass]
+              for row >= image_height && pass < 3 {
+                pass += 1
+                row = starts[pass]
+              }
             }
           }
         }
-      }
-      if old >= 0 && next < 4096 {
-        prefixes[next] = #cast(u16, old)
-        suffixes[next] = first
-        next += 1
-        if next == (#cast(u16, 1) << size) && size < 12 {
-          size += 1
+        if old >= 0 && next < 4096 {
+          prefixes[next] = #cast(u16, old)
+          suffixes[next] = first
+          next += 1
+          if next == (#cast(u16, 1) << size) && size < 12 {
+            size += 1
+          }
         }
+        old = incoming
       }
-      old = incoming
+      if produced != count { fail .Invalid(bits.at) }
+      finish(&bits)
+      if bits.failed { fail .Invalid(bits.at) }
+      in out {
+        return Decoded{ image: image.Image{ info: image.Info{ width: width, height: height, channels: 4 }, pixels: #clone(pixels) }, consumed: bits.at }
+      }
     }
-    if produced != count { fail .Invalid(bits.at) }
-    finish(&bits)
-    if bits.failed { fail .Invalid(bits.at) }
-    mem.arena_rewind(arena, scratch)
-    success = true
-    return Decoded{ image: image.Image{ info: image.Info{ width: width, height: height, channels: 4 }, pixels: pixels }, consumed: bits.at }
   }
   fail .Invalid(at)
 }

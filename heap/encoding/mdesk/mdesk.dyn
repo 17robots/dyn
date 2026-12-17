@@ -1,6 +1,5 @@
 use parse "core/parse"
 use "core/bytes"
-use "heap/mem"
 
 // Metadesk-style data: a tree of labeled nodes with tags and children.
 //
@@ -41,7 +40,6 @@ pub struct Node {
 }
 
 struct Parser {
-  arena: *mem.Arena,
   source: []const u8,
   // The first malformed byte stops the parse.
   failed: bool,
@@ -52,19 +50,14 @@ struct Parser {
 // The read-only stub returned for every miss. All fields are zero.
 pub const Nil: Node = Node{}
 
-// Nodes are pushed with mem.push, so a full fixed arena panics. The root is
-// never nil. Malformed text fails with Invalid at the offending byte and
-// rewinds this call's nodes.
-pub fn parse(arena: *mem.Arena, source: []const u8) *Node!parse.ParseErr {
-  mark := mem.arena_mark(arena)
-  parser := Parser{ arena: arena, source: source }
-  root := mem.push<Node>(arena)
+// Nodes are allocated in the active region. The root is never nil. Malformed
+// text fails with Invalid at the offending byte.
+pub fn parse(source: []const u8) *Node!parse.ParseErr in region {
+  parser := Parser{ source: source }
+  root := #alloc(Node)
   root.kind = .Root
   parse_children(&parser, root, 0)
-  if parser.failed {
-    mem.arena_rewind(arena, mark)
-    fail .Invalid(parser.error_offset)
-  }
+  if parser.failed { fail .Invalid(parser.error_offset) }
   return root
 }
 
@@ -267,7 +260,7 @@ fn append_tag(node: *Node, tag_node: *Node) {
 }
 
 // Parses children until close, or the end of the source when close is 0.
-fn parse_children(parser: *Parser, parent: *Node, close: u8) {
+fn parse_children(parser: *Parser, parent: *Node, close: u8) in region {
   start := parser.at
   if start > 0 {
     start -= 1
@@ -294,7 +287,7 @@ fn parse_children(parser: *Parser, parent: *Node, close: u8) {
   }
 }
 
-fn parse_group(parser: *Parser, node: *Node) {
+fn parse_group(parser: *Parser, node: *Node) in region {
   open := parser.source[parser.at]
   close: u8 = '}'
   if open == '(' {
@@ -307,9 +300,9 @@ fn parse_group(parser: *Parser, node: *Node) {
   parse_children(parser, node, close)
 }
 
-fn parse_node(parser: *Parser) *Node {
+fn parse_node(parser: *Parser) *Node in region {
   source := parser.source
-  node := mem.push<Node>(parser.arena)
+  node := #alloc(Node)
   node.kind = .Main
   node.offset = parser.at
   for parser.at < source.len && source[parser.at] == '@' {
@@ -319,7 +312,7 @@ fn parse_node(parser: *Parser) *Node {
       failed_at(parser, "missing tag name", tag_offset)
       return node
     }
-    tag_node := mem.push<Node>(parser.arena)
+    tag_node := #alloc(Node)
     tag_node.kind = .Tag
     tag_node.offset = tag_offset
     read_label(parser, tag_node)

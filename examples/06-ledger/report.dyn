@@ -1,11 +1,8 @@
 // Totals by a key, sorted, as a text table.
 
 use "core/bytes"
-use "heap/container/array"
-use "heap/container/map"
 use "core/fmt"
 use "std/console"
-use "heap/mem"
 use "core/sort"
 
 struct Total {
@@ -20,21 +17,22 @@ struct Row {
 
 // Adds amount under key. key points into a buffer the next CSV field
 // overwrites; that is fine, because a map copies a new text key into its
-// own memory.
-fn add_to(totals: *map.Map<[]const u8, Total>, key: []const u8, amount: Cents) {
-  total := map.upsert_ref(totals, key, Total{})
+// region.
+fn add_to(totals: *map[[]const u8]Total, key: []const u8, amount: Cents) in region {
+  total := #upsert(totals, key, Total{})
   total.amount += amount
   total.count += 1
 }
 
-// A map has no order. Copy its entries into an array to sort them.
-fn rows(totals: *const map.Map<[]const u8, Total>, arena: *mem.Arena) []Row {
-  // A Row's name is the map's copy of the key: the array borrows it.
-  result := array.make_borrowing<Row>(arena)
-  for entry in map.walk(totals) {
-    array.push(&result, Row{ name: entry.key, total: entry.value })
+// A map has no order. Copy its entries into a slice to sort them.
+fn rows(totals: *const map[[]const u8]Total) []Row in region {
+  result := #alloc([]Row, totals.len)
+  index: usize = 0
+  for key, value in totals.* {
+    result[index] = Row{ name: key, total: value }
+    index += 1
   }
-  return result.items
+  return result
 }
 
 // Functions are values: sort.sort_by takes the comparison as an argument.
@@ -93,8 +91,8 @@ fn print_table(title: []const u8, table: []const Row) {
   console.println("{}", fmt.bytes(&line))
 }
 
-fn print_sorted(title: []const u8, totals: *const map.Map<[]const u8, Total>, arena: *mem.Arena, less: fn(Row, Row) bool) {
-  table := rows(totals, arena)
+fn print_sorted(title: []const u8, totals: *const map[[]const u8]Total, less: fn(Row, Row) bool) in region {
+  table := rows(totals)
   sort.sort_by(table, less)
   print_table(title, table)
 }

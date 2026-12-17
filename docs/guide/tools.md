@@ -7,7 +7,7 @@
 | `dyn check DIR` | Parse and type-check a module; libraries need no `main`. `--targets a,b` or `--all-targets` checks once per target; `--strict` adds every `dyn vet --raw` finding |
 | `dyn fix DIR` | Apply every certain fix `check` reports to the module's own files, repeat until none is left, then check; `--targets a,b` or `--all-targets` fixes every target's files |
 | `dyn vet DIR` | Check, then report suspicious but valid code; exits 1 on findings. `--raw` (or `--strict`) also lists raw code |
-| `dyn build DIR` | Build an executable (`--debug` default, or `--release`); `--strict` turns on `--check-memory` and `--race` and keeps overflow checks on even with `--no-check-overflow`, as it does for `run` and `test` |
+| `dyn build DIR` | Build an executable (`--debug` default, or `--release`); `--strict` turns on `--check-memory` and `--race` and keeps overflow checks on even with `--no-check-overflow`, as it does for `run` and `test`. `--region-stats` prints per-region memory telemetry at program exit |
 | `dyn run DIR` | Build and run; `dyn run DIR a b` passes `a b` to the program and returns its exit code. The program is cached: see [scripts](#scripts) |
 | `dyn FILE.dyn ARGS` | Run a script: the same as `dyn run FILE.dyn ARGS`, for a `#!/usr/bin/env dyn` line |
 | `dyn test DIR` | Run every `test_` function, `*_test.dyn` files included; see [tests, benchmarks and fuzzing](#tests-benchmarks-and-fuzzing) |
@@ -73,7 +73,7 @@ empty cache and 34 ms for a build that reuses cached objects, which is what ever
 before. A one-file hello world: 0.3 ms kept, 15 ms on the first run.
 
 `dyn help` lists every option. Useful ones: `--target` to cross-compile,
-`--diagnostics json` for machine-readable errors, `--timings`, `--no-cache`
+`--diagnostics json` for machine-readable errors, `--timings`, `--region-stats`, `--no-cache`
 and `--link PATH` to add a native object or library.
 
 ## The cache
@@ -134,10 +134,10 @@ with its location. A module with no matching function prints
 Some errors come with a fix. In text output it follows the snippet:
 
 ```text
-main.dyn:5:12: error: 'mem.push_bytes_uninit' was removed: use mem.push_bytes(arena, count)
- 5 |   bytes := mem.push_bytes_uninit(arena, 4)
-   |            ^~~~~~~~~~~~~~~~~~~~~
- fix: replace 'push_bytes_uninit' with 'push_bytes'
+main.dyn:5:12: error: 'strings.equal' moved to 'core/bytes' as 'bytes.equal'
+ 5 |   if strings.equal(a, b) {
+   |      ^~~~~~~~~~~~~
+ fix: replace 'strings.equal' with 'bytes.equal', and insert 'use "core/bytes"' at 2:1
 ```
 
 A `fix:` keeps the program's meaning: a renamed std function, `for *const`
@@ -208,8 +208,7 @@ library module is checked for its declarations only. Checking a library module
 itself, as in `dyn check std/fs`, checks all of it.
 
 The compiler reports errors only. `dyn vet` runs extra checks on valid code: it
-flags copying an arena (the copies would hand out overlapping memory) and
-importing one module under two names, locals that are never used, and a
+flags importing one module under two names, locals that are never used, and a
 `#cast` that an argument, return, field, typed local, assignment or index would
 make anyway, such as `take(#cast(u64, count))` when `count` is a `u32`, or
 one an operator would make, as in `#cast(u64, count) * size` for a `u64` size.
@@ -222,7 +221,14 @@ function (one that hands its template to `fmt.template_piece`, or passes its
 template and values on to one, such as `console.println`, `strings.format` or a
 wrapper of your own) with a literal template whose specs, braces or value count
 are wrong; see [format templates](language.md#format-templates).
-It also checks failure handling by shape:
+It also checks region usage and performance patterns:
+- A struct with a `region` field that has no pointer, slice, `str`, or container fields (drop the dead `region` field).
+- A tiny struct owning a `region` stored inside a `[..]T` or `map[K]V` (allocate in the parent region unless individual deletes must reclaim large RAM).
+- A function marked `in region` that never allocates in the caller's region (remove `in region`).
+- A loop-local allocation (`#alloc`, `#clone`, or `in region` call) living in an outer region without an inner `region scratch { ... }` (grows every iteration).
+- An unconditional `#push` in a bounded loop on a fresh local `[..]T` without `#reserve(&xs, count)` before the loop.
+- A redundant map lookup: `if k in m { ... m[k] ... }` hashes twice; use `m[k] catch ...` or `#upsert(&m, k, init)`.
+And it checks failure handling and handle ownership by shape:
 - A struct local declared without a value and only ever passed by pointer is
   never read, so what the calls record in it is lost. An example is a state
   struct with a `failed` field that nothing checks. Write `_ = state` to drop
@@ -239,9 +245,10 @@ It also checks failure handling by shape:
   `fs.close(&copy)`. Whatever it releases is released twice.
 - A local's address, or a slice of a local array, stored through a
   parameter (`node.next = &item` where `node` is a parameter) or into memory
-  a call returned, such as `mem.push<T>(arena)`. That memory outlives the
+  allocated in an outer region (`#alloc(T)`). That memory outlives the
   function, so the address goes stale when it returns. Returning a local's
-  address or storing it in a global is a compile error.
+  address, escaping an inner `region`, or storing a local address in a global
+  is a compile error.
 
 Editors flag unused parameters except those named with a leading `_`, such as
 `_signal` in a callback that ignores it.
@@ -263,19 +270,25 @@ Editor packages for VS Code, Zed, Neovim, Helix and Sublime live in the
 None of the tools below add ownership annotations, garbage collection or an
 effect system.
 
-## Memory checks
+## Memory checks and `--region-stats`
 
-Dyn does not prove memory correct. It makes the common mistakes hard to write
-and catches the direct ones cheaply:
+Dyn makes the common memory mistakes compile-time errors and catches the rest cheaply:
 
 - `dyn check` rejects returning a local's address, storing it in a global,
-  and returning an `any` or error value that holds one.
-- `dyn vet` flags a local's address stored through a parameter or into arena
-  memory, copying an arena, and closing two copies of one handle.
-- `--check-memory` makes rewound and released arena memory fault and never
-  be reused, does the same for a call's address-taken locals when it
-  returns, so a stale pointer stops at its first use, and reports arenas
-  never released. See [debugging](debugging.md#stale-memory).
+  returning an `any` or error value that holds one, escaping an inner `region`
+  or `in x.mem` block, copying a `nocopy` `region`/`[..]T`/`map[K]V`, and
+  mutating a container while a local borrow is still used.
+- `dyn vet` flags region performance traps (dead `mem: region` fields, tiny
+  `region`-owning structs in collections, unused `in region`, loop-local
+  allocations in outer regions, missing `#reserve`, double map lookups), a
+  local's address stored through a parameter, and closing two copies of one handle.
+- `--check-memory` disables container free-list reuse, poisons and faults freed
+  region pages and returned address-taken locals so stale accesses stop at first
+  use. `dyn test --strict` turns it on alongside `--race` and overflow checks.
+- `--region-stats` (with `dyn build` or `dyn run`) prints a tab-separated table
+  at program exit with each region's `label`, `entries`, `peak_bytes`,
+  `total_bytes`, `os_maps`, and `resizes` so you can size `limit:` and `block:`
+  options from real measurements.
 
 Follow the [memory rules](memory.md) for the rest.
 
@@ -313,7 +326,8 @@ File capabilities record denials and opened resources into a log attached
 through `events`. Application code records its own events with `record`. The log
 and labels must outlive recording. There is no implicit synchronization or
 whole-program tracing. Use one log per worker or synchronize externally.
-`mem.arena_used` measures arena use at any point.
+Build with `--region-stats` to measure per-region entries, peak/total bytes,
+OS mappings, and container resizes at exit.
 
 `slot_map.resolve` returns the live slot or the caller's read-only stub, so a
 stale handle reads as empty data instead of failing.

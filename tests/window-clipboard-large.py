@@ -24,7 +24,6 @@ pub fn clipboard_inject(reader: *Window, kind: usize, format: i32, data: *const 
 SOURCE=r'''use io "core/io"
 use window "probe"
 use events "vendor/window/events"
-use mem "heap/mem"
 use bytes "core/bytes"
 use errors "core/io"
 // The kinds of failure these fixtures meet; Ok when a call worked.
@@ -94,9 +93,8 @@ fn main() {
  defer { window.close(&owner) }
  check(window_open(&reader,"clipboard reader",80,80).kind == Kind.Ok,28)
  defer { window.close(&reader) }
- arena := mem.arena_alloc(0)
- defer { mem.arena_release(arena) }
- large := mem.push_bytes(arena, 1200000)
+ region {
+ large := #alloc([]u8, 1200000)
  for i in 0..large.len { large[i] = #cast(u8, 32 + i % 90) }
  check(window_try_set_clipboard(&owner,large).kind == Kind.Ok,34)
  window.request_paste(&owner)
@@ -141,7 +139,7 @@ fn main() {
  check(found_wake,1010)
  check(window_try_set_clipboard(&owner,"new offer").kind == Kind.Ok,57)
  // Rejection leaves current offer unchanged.
- oversized := mem.push_bytes(arena,16777217)
+ oversized := #alloc([]u8, 16777217)
  check(window_try_set_clipboard(&owner,oversized).kind==Kind.Capacity,60)
  window.request_paste(&reader)
  complete(&owner,&reader)
@@ -203,6 +201,7 @@ fn main() {
    window.wait(&reader,1)
  }
  check(!window.paste_pending(&reader) && window_paste_status(&reader).kind==Kind.System,105)
+ }
 }
 '''
 # CLIPBOARD belongs to the whole X server: on a desktop, other copies of this

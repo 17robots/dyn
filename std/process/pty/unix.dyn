@@ -1,5 +1,4 @@
 #target(family: unix, processes: yes)
-use mem "heap/mem"
 use io "core/io"
 use time "std/time"
 use process "std/process"
@@ -28,7 +27,7 @@ fn close_raw(descriptor: isize) {
   }
 }
 
-fn spawn_native(arena: *mem.Arena, path: str, arguments: []const str, configuration: Options, size: Size) Terminal!io.IoErr {
+fn spawn_native(path: str, arguments: []const str, configuration: Options, size: Size) Terminal!io.IoErr {
   master := native_open_master()
   if master < 0 { fail native_err(master) }
   errdefer close_raw(master)
@@ -42,7 +41,7 @@ fn spawn_native(arena: *mem.Arena, path: str, arguments: []const str, configurat
   window := WindowSize{ rows: size.rows, columns: size.columns, width: size.width, height: size.height }
   sized := native_set_size(peer, &window)
   if sized < 0 { fail native_err(sized) }
-  child := try unix.spawn(arena, path, arguments, configuration.environment, unix.StartOptions{
+  child := try unix.spawn(path, arguments, configuration.environment, unix.StartOptions{
     input: peer, output: peer, error: peer, directory: configuration.directory, session: true,
   })
   return Terminal{ terminal: master, input: master, process: child, open: true, running: true }

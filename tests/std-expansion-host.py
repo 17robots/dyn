@@ -57,44 +57,43 @@ use tga "heap/image/tga"
 use gif "heap/image/gif"
 use jpeg "heap/image/jpeg"
 use toml "heap/encoding/toml"
-use mem "heap/mem"
 use bytes "core/bytes"
 fn check(ok: bool) { if !ok { #panic("host formats") } }
-fn rejected(arena: *mem.Arena, kind: u8, source: []const u8) bool {
- if kind == 0 { _ = bmp.decode(arena, source) catch { return true } }
- if kind == 1 { _ = tga.decode(arena, source) catch { return true } }
- if kind == 2 { _ = gif.decode(arena, source) catch { return true } }
- if kind == 3 { _ = jpeg.decode(arena, source) catch { return true } }
- if kind == 4 { _ = toml.parse(arena, source) catch { return true } }
+fn rejected(kind: u8, source: []const u8) bool {
+ region {
+  if kind == 0 { _ = bmp.decode(source) catch { return true } }
+  if kind == 1 { _ = tga.decode(source) catch { return true } }
+  if kind == 2 { _ = gif.decode(source) catch { return true } }
+  if kind == 3 { _ = jpeg.decode(source) catch { return true } }
+  if kind == 4 { _ = toml.parse(source) catch { return true } }
+ }
  return false
 }
 fn main() {
- arena := mem.arena_alloc(0)
- defer { mem.arena_release(arena) }
- pixels: [8]u8 = [255,0,0,255,0,128,255,64]
- bitmap := bmp.encode(arena,pixels[..],2,1,4) catch { #panic("unexpected failure") }
- decoded := bmp.decode(arena,bitmap) catch { #panic("unexpected failure") }
- check(bytes.equal(decoded.pixels,pixels[..]))
- targa := tga.encode(arena,pixels[..],2,1,4) catch { #panic("unexpected failure") }
- uncompressed := tga.decode(arena,targa) catch { #panic("unexpected failure") }
- check(bytes.equal(uncompressed.pixels,pixels[..]))
- animation := gif.decode(arena,GIF_BYTES) catch { #panic("unexpected failure") }
- check(bytes.equal(animation.image.pixels,"\xff\0\0\xff"))
- photo := jpeg.decode(arena,JPEG_BYTES) catch { #panic("unexpected failure") }
- check(bytes.equal(photo.pixels,"\x80\x80\x80\xff"))
- mark := mem.arena_mark(arena)
- check(rejected(arena,0,"BM") && mem.arena_mark(arena)==mark)
- check(rejected(arena,1,"bad") && mem.arena_mark(arena)==mark)
- check(rejected(arena,2,"GIF89a") && mem.arena_mark(arena)==mark)
- check(rejected(arena,3,"\xff\xd8") && mem.arena_mark(arena)==mark)
- root := toml.parse(arena,"[owner]\nname='Dyn'\nports=[8000,8001]\n[[products]]\nx=1979-05-27T07:32:00Z\n") catch { #panic("toml") }
- owner := toml.member(root,"owner")
- check(bytes.equal(toml.member(owner,"name").text,"Dyn"))
- check(bytes.equal(toml.index(toml.member(owner,"ports"),1).text,"8001"))
- encoded := toml.encode(arena,root) catch { #panic("toml encode") }
- _ = toml.parse(arena,encoded) catch { #panic("toml reparse") }
- before := mem.arena_mark(arena)
- check(rejected(arena,4,"a=1\na=2") && mem.arena_mark(arena)==before)
+ region {
+  pixels: [8]u8 = [255,0,0,255,0,128,255,64]
+  bitmap := bmp.encode(pixels[..],2,1,4) catch { #panic("unexpected failure") }
+  decoded := bmp.decode(bitmap) catch { #panic("unexpected failure") }
+  check(bytes.equal(decoded.pixels,pixels[..]))
+  targa := tga.encode(pixels[..],2,1,4) catch { #panic("unexpected failure") }
+  uncompressed := tga.decode(targa) catch { #panic("unexpected failure") }
+  check(bytes.equal(uncompressed.pixels,pixels[..]))
+  animation := gif.decode(GIF_BYTES) catch { #panic("unexpected failure") }
+  check(bytes.equal(animation.image.pixels,"\xff\0\0\xff"))
+  photo := jpeg.decode(JPEG_BYTES) catch { #panic("unexpected failure") }
+  check(bytes.equal(photo.pixels,"\x80\x80\x80\xff"))
+  check(rejected(0,"BM"))
+  check(rejected(1,"bad"))
+  check(rejected(2,"GIF89a"))
+  check(rejected(3,"\xff\xd8"))
+  root := toml.parse("[owner]\nname='Dyn'\nports=[8000,8001]\n[[products]]\nx=1979-05-27T07:32:00Z\n") catch { #panic("toml") }
+  owner := toml.member(root,"owner")
+  check(bytes.equal(toml.member(owner,"name").text,"Dyn"))
+  check(bytes.equal(toml.index(toml.member(owner,"ports"),1).text,"8001"))
+  encoded := toml.encode(root) catch { #panic("toml encode") }
+  _ = toml.parse(encoded) catch { #panic("toml reparse") }
+  check(rejected(4,"a=1\na=2"))
+ }
 }'''.replace('GIF_BYTES', dyn_bytes(gif)).replace('JPEG_BYTES', dyn_bytes(jpeg))
 
 cases = []

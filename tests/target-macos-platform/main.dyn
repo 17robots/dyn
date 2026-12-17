@@ -1,13 +1,12 @@
-use mem "heap/mem"
 use platform "std/os/macos"
 
 #target(arch: aarch64, kernel: darwin, abi: aapcs)
 
 fn main() {
-  arena := mem.arena_alloc(4096)
-  memory := mem.push_bytes(arena, 4096)
-  memory[0] = 42
-  mem.arena_release(arena)
+  region {
+    memory := #alloc([]u8, 4096)
+    memory[0] = 42
+  }
   descriptor := platform.file_open("/dev/null", false, false) catch -1
   if descriptor >= 0 {
     platform.file_close(descriptor) catch {}

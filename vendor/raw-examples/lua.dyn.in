@@ -1,30 +1,28 @@
-use "heap/mem"
 use "heap/c"
-use "heap/strings"
 use "std/console"
 use lua "vendor/lua/raw"
 
 fn main() {
-  // Application-owned storage is an arena. Lua owns its own native state.
-  backing: [1024]u8
-  persistent := mem.arena_from_buffer(backing[..])
-  state := lua.luaL_newstate()
-  if state == nil { #panic("Lua state allocation") }
-  defer lua.lua_close(state)
+  // Application-owned storage lives in a region. Lua owns its own native state.
+  region {
+    state := lua.luaL_newstate()
+    if state == nil { #panic("Lua state allocation") }
+    defer lua.lua_close(state)
 
-  source: []const u8 = "return 'retained result'"
-  name: [5]u8 = ['t', 'o', 'u', 'r', 0]
-  if lua.luaL_loadbuffer(state, #cast(*const c.char, &source[0]), source.len, #cast(*const c.char, &name[0])) != 0 || lua.lua_pcall(state, 0, 1, 0) != 0 {
-    #panic("Lua execution failed")
+    source: []const u8 = "return 'retained result'"
+    name: [5]u8 = ['t', 'o', 'u', 'r', 0]
+    if lua.luaL_loadbuffer(state, #cast(*const c.char, &source[0]), source.len, #cast(*const c.char, &name[0])) != 0 || lua.lua_pcall(state, 0, 1, 0) != 0 {
+      #panic("Lua execution failed")
+    }
+    count: usize = 0
+    pointer := lua.lua_tolstring(state, -1, &count)
+    if pointer == nil { #panic("expected Lua string") }
+    // Lua's pointer borrows the live stack value. Copy before popping it.
+    borrowed := #slice(#cast(*const u8, pointer), count)
+    retained := #cast(str, #clone(borrowed))
+    lua.lua_pop(state, 1)
+    // No use of borrowed/pointer beyond this point.
+    if lua.lua_gettop(state) != 0 || retained != "retained result" { #panic("lifetime contract") }
+    console.println("{}", retained)
   }
-  count: usize = 0
-  pointer := lua.lua_tolstring(state, -1, &count)
-  if pointer == nil { #panic("expected Lua string") }
-  // Lua's pointer borrows the live stack value. Copy before popping it.
-  borrowed := #slice(#cast(*const u8, pointer), count)
-  retained := strings.clone(persistent, #cast(str, borrowed))
-  lua.lua_pop(state, 1)
-  // No use of borrowed/pointer beyond this point.
-  if lua.lua_gettop(state) != 0 || retained != "retained result" { #panic("lifetime contract") }
-  console.println("{}", retained)
 }

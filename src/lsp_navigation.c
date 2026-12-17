@@ -428,7 +428,7 @@ void lsp_document_symbols(long id, const LspDocument *document) {
 static bool lsp_foldable(unsigned kind) {
   return kind == SRC_FN || kind == SRC_EXTERN_FN || kind == SRC_STRUCT ||
          kind == SRC_ENUM || kind == SRC_BLOCK || kind == SRC_CASE ||
-         kind == SRC_DEFER || kind == SRC_ERRDEFER;
+         kind == SRC_DEFER || kind == SRC_ERRDEFER || kind == SRC_REGION || kind == SRC_IN;
 }
 
 static void lsp_folding_nodes(const LspDocument *document, char *body, size_t capacity,

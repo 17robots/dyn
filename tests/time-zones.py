@@ -24,29 +24,29 @@ calendar_days = [rng.randrange(-800000, 800000) for _ in range(300)] + [0, -1, 5
 if not Path('/usr/share/zoneinfo/Europe/Berlin').exists():
     print('SKIP time zones: no zoneinfo database')
     raise SystemExit(0)
-lines = ['use time "std/time"', 'use zone "std/time/zone"', 'use mem "heap/mem"', 'use "std/console"', '',
+lines = ['use time "std/time"', 'use zone "std/time/zone"', 'use "std/console"', '',
          f'const instants: [{len(instants)}]i64 = [{", ".join(map(str, instants))}]',
          f'const days: [{len(calendar_days)}]i64 = [{", ".join(map(str, calendar_days))}]', '',
-         'fn posix_fails(arena: *mem.Arena, text: str) bool {', '  _ = zone.parse_posix(arena, text) catch { return true }', '  return false', '}', '', 'fn main() {', '  arena := mem.arena_alloc(16777216)', '  defer {', '    mem.arena_release(arena)', '  }',
+         'fn posix_fails(text: str) bool in region {', '  _ = zone.parse_posix(text) catch { return true }', '  return false', '}', '', 'fn main() {', '  region {',
          '  for day in days {', '    date := time.civil_from_days(day)',
          '    console.println("day {} {} {} {} {} {}", day, date.year, date.month, date.day, time.days_from_civil(date.year, date.month, date.day), #cast(u8, time.weekday(&date)))',
          '  }']
 for index, name in enumerate(ZONES):
-    lines += [f'  loaded{index} := zone.load(arena, "{name}") catch {{ #panic("load") }}',
+    lines += [f'  loaded{index} := zone.load("{name}") catch {{ #panic("load") }}',
               '  for seconds in instants {',
               f'    shown := zone.local(&loaded{index}, time.Instant{{ seconds: seconds }})',
               f'    back := zone.instant_of_local(&loaded{index}, &shown.value)',
               f'    console.println("{name} {{}} {{}} {{}} {{}} {{}}-{{}}-{{}} {{}}:{{}}:{{}} {{}}", seconds, shown.offset, shown.dst, shown.abbreviation, shown.value.year, shown.value.month, shown.value.day, shown.value.hour, shown.value.minute, shown.value.second, back.seconds)',
               '  }']
-lines += ['  posix := zone.parse_posix(arena, "CET-1CEST,M3.5.0,M10.5.0/3") catch { #panic("posix") }',
+lines += ['  posix := zone.parse_posix("CET-1CEST,M3.5.0,M10.5.0/3") catch { #panic("posix") }',
           '  for seconds in instants {', '    shown := zone.local(&posix, time.Instant{ seconds: seconds })',
           '    console.println("posix {} {} {}", seconds, shown.offset, shown.abbreviation)', '  }',
-          '  if !posix_fails(arena, "CET-1CEST,M13.5.0") {', '    #panic("bad posix")', '  }',
-          '  for seconds in instants {', '    shown := zone.local(&loaded0, time.Instant{ seconds: seconds })',
-          '    console.println("format {} {} {}", seconds, zone.format(arena, "%Y-%m-%d %H:%M:%S %j %a %A %b %B %Z %z %%", &shown), zone.format_rfc3339(arena, &shown))', '  }',
-          '  bad_format := zone.local(&loaded0, time.Instant{})', '  if zone.format(arena, "%Q", &bad_format).len != 0 {', '    #panic("bad format")', '  }',
-          '  system := zone.system(arena) catch { #panic("system") }',
-          '  console.println("system {}", system.name)', '}']
+          '  if !posix_fails("CET-1CEST,M13.5.0") {', '    #panic("bad posix")', '  }',
+          '  for seconds in instants {', '    region {', '      shown := zone.local(&loaded0, time.Instant{ seconds: seconds })',
+          '      console.println("format {} {} {}", seconds, zone.format("%Y-%m-%d %H:%M:%S %j %a %A %b %B %Z %z %%", &shown), zone.format_rfc3339(&shown))', '    }', '  }',
+          '  bad_format := zone.local(&loaded0, time.Instant{})', '  if zone.format("%Q", &bad_format).len != 0 {', '    #panic("bad format")', '  }',
+          '  system := zone.system() catch { #panic("system") }',
+          '  console.println("system {}", system.name)', '  }', '}']
 
 
 def expected():
@@ -101,10 +101,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-time-zones-') as directory:
         windows = project / 'windows'
         windows.mkdir()
         (windows / 'main.dyn').write_text('''use zone "std/time/zone"
-use mem "heap/mem"
 
-fn load_unsupported(arena: *mem.Arena, name: str) bool {
-  _ = zone.load(arena, name) catch err {
+fn load_unsupported(name: str) bool in region {
+  _ = zone.load(name) catch err {
     case err {
       .Unsupported => { return true }
       _ => { return false }
@@ -114,16 +113,14 @@ fn load_unsupported(arena: *mem.Arena, name: str) bool {
 }
 
 fn main() {
-  arena := mem.arena_alloc(1048576)
-  defer {
-    mem.arena_release(arena)
-  }
-  if !load_unsupported(arena, "Europe/Berlin") {
-    #panic("windows load")
-  }
-  system := zone.system(arena) catch { #panic("windows system") }
-  if system.name.len == 0 || system.standard.abbreviation.len == 0 {
-    #panic("windows system")
+  region {
+    if !load_unsupported("Europe/Berlin") {
+      #panic("windows load")
+    }
+    system := zone.system() catch { #panic("windows system") }
+    if system.name.len == 0 || system.standard.abbreviation.len == 0 {
+      #panic("windows system")
+    }
   }
 }
 ''')

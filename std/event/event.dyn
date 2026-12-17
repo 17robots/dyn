@@ -1,5 +1,4 @@
 #target(pointer_bits: 64)
-use mem "heap/mem"
 use io "core/io"
 use "core/bytes"
 use clock "std/time"
@@ -16,8 +15,8 @@ const Interest: u32 = Readable | Writable
 const Reported: u32 = Readable | Writable | Error | Hangup
 pub struct Event { descriptor: isize, token: u64, events: u32 }
 struct Entry { descriptor: isize, token: u64, events: u32, active: bool }
-// One owner, one thread. Storage belongs to the opening arena. Remove each
-// descriptor before closing/reusing it. A queue never owns its descriptors.
+// One owner, one thread. Storage belongs to the active region at open. Remove
+// each descriptor before closing/reusing it. A queue never owns its descriptors.
 // A native control failure poisons the queue: later calls fail with
 // InvalidInput. Close and rebuild it, since a platform may have applied part
 // of a multi-filter update.
@@ -40,7 +39,7 @@ const SlotRemoved: u32 = 4294967295
 const MaxBatch: usize = 512
 
 // A capacity outside 1 to 2147483647 fails with InvalidInput.
-pub fn open(arena: *mem.Arena, capacity: usize) Queue!io.IoErr {
+pub fn open(capacity: usize) Queue!io.IoErr in region {
   if capacity == 0 || capacity > 2147483647 { fail .InvalidInput }
   handle := try native_open()
   table_size: usize = 8
@@ -52,10 +51,10 @@ pub fn open(arena: *mem.Arena, capacity: usize) Queue!io.IoErr {
     batch = MaxBatch
   }
   queue := Queue{
-    handle: handle, active: true, entries: mem.push_array<Entry>(arena, capacity),
-    free: mem.push_array<u32>(arena, capacity), free_count: capacity,
-    table: mem.push_array<u32>(arena, table_size), batch: batch,
-    native: mem.push_array<u64>(arena, (batch * NativeEventSize + 7) / 8),
+    handle: handle, active: true, entries: #alloc([]Entry, capacity),
+    free: #alloc([]u32, capacity), free_count: capacity,
+    table: #alloc([]u32, table_size), batch: batch,
+    native: #alloc([]u64, (batch * NativeEventSize + 7) / 8),
   }
   for i in 0..capacity {
     queue.free[i] = #cast(u32, capacity - 1 - i)
@@ -157,12 +156,11 @@ pub fn remove(queue: *Queue, descriptor: isize) !io.IoErr {
 }
 // Level-triggered readiness. Use nonblocking descriptors; readiness can become
 // stale before I/O. timeout is in nanoseconds: < 0 waits indefinitely, zero
-// polls. Each call's
-// output and temporary arrays belong to arena; use a separate scratch arena
-// from the queue's storage. No callbacks or hidden threads run here. An
+// polls. Each call's output belongs to the active region; wrap calls in a
+// per-tick scratch region. No callbacks or hidden threads run here. An
 // interrupted wait continues with the time left; at the end of it the result
 // is empty.
-pub fn wait(arena: *mem.Arena, queue: *Queue, timeout: i64) []Event!io.IoErr {
+pub fn wait(queue: *Queue, timeout: i64) []Event!io.IoErr in region {
   timeout_milliseconds := socket.poll_milliseconds(timeout)
   empty: []Event
   try usable(queue)
@@ -171,14 +169,12 @@ pub fn wait(arena: *mem.Arena, queue: *Queue, timeout: i64) []Event!io.IoErr {
     deadline = clock.deadline_after(timeout_milliseconds * clock.Millisecond)
   }
   remaining := timeout_milliseconds
-  mark := mem.arena_mark(arena)
   for {
-    events := native_wait(arena, queue, remaining) catch err {
+    events := native_wait(queue, remaining) catch err {
       case err {
         .Interrupted => {}
         _ => { fail err }
       }
-      mem.arena_rewind(arena, mark)
       if timeout_milliseconds > 0 {
         remaining = socket.poll_milliseconds(clock.deadline_remaining(&deadline))
         if remaining == 0 { return empty }

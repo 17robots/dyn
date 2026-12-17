@@ -1,5 +1,4 @@
 use "core/enums"
-use mem "heap/mem"
 use parse "core/parse"
 use utf8 "core/unicode/utf8"
 // RFC 8949: https://www.rfc-editor.org/rfc/rfc8949.html
@@ -299,14 +298,13 @@ pub fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr {
   return destination[..total]
 }
 
-// Arena-owned output. Invalid token structure allocates nothing. Bytes/text
-// input must not borrow unused output-arena storage. Floats emit binary64;
-// maps preserve order, duplicate keys and indefinite structure.
+// Region-owned output. Invalid token structure allocates nothing. Floats emit
+// binary64; maps preserve order, duplicate keys and indefinite structure.
 // Fails, writing nothing, with Invalid (TooLarge past 64 levels or past
 // usize) at the index of the offending token.
-pub fn encode(arena: *mem.Arena, tokens: []const Token) []u8!parse.ParseErr {
+pub fn encode(tokens: []const Token) []u8!parse.ParseErr in region {
   total := try encoded_len(tokens)
-  output := mem.push_array<u8>(arena, total)
+  output := #alloc([]u8, total)
   write_tokens(output, tokens)
   return output
 }

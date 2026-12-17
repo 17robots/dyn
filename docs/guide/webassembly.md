@@ -119,7 +119,7 @@ const { instance } = await WebAssembly.instantiate(bytes, {
 const dyn = instance.exports;
 dyn.dyn_initialize(); // Required before calling application functions; idempotent.
 const pointer = dyn.allocate(4096) >>> 0;
-if (!pointer) throw new Error('Arena exhausted');
+if (!pointer) throw new Error('Region exhausted');
 const pixels = new Uint8Array(dyn.memory.buffer, pointer, 4096);
 ```
 
@@ -135,20 +135,19 @@ are not part of this first interface.
 
 ## Memory and failure
 
-Use `heap/mem.arena_from_buffer` over module-global or caller-provided storage.
-Function-local buffers must not escape their call. Reset/rewind invalidates every
-affected allocation, including JavaScript views. `arena_alloc` now obtains backing
-through Wasm `memory.grow`. Released page ranges are reused, split and coalesced
-inside `heap/mem`; linear memory cannot shrink. Existing allocations never move.
-Growing arenas acquire additional blocks through this same interface. Fixed
-buffer-backed arenas never fall back to growth on exhaustion. `arena_alloc` and `arena_push` trap on allocation failure; `arena_try_push`
-returns a failure result without changing live allocations. This allocator
-is thread-confined; no shared-memory or reentrant allocation contract is promised.
-No ownership packages or standalone malloc interface are added.
+Use fixed-buffer regions (`region scratch(buf[..]) { ... }`) over module-global or
+caller-provided storage for zero-growth scratch, or standard lexical `region { ... }` /
+struct-owned `mem: region` for growing dynamic storage. Exiting or clearing a region
+invalidates every affected allocation, including JavaScript views. Growing regions obtain
+backing through Wasm `memory.grow`; released blocks are reused, split and coalesced inside
+the Wasm runtime support (`wasm_support.c` / `wasi_support.c`), while linear memory itself
+cannot shrink. Existing `#alloc` addresses never move. Fixed-buffer regions never fall back
+to `memory.grow` on exhaustion. Exhausting a region traps. This runtime is thread-confined;
+no shared-memory or reentrant allocation contract is promised.
 
 The module exports its linear memory. Host code must respect allocation bounds
 and lifetime; linear-memory bounds do not validate individual Dyn allocations.
-Any call which grows memory (including `arena_alloc` and growing arena pushes)
+Any call which grows memory (including growing regions, `[..]T`, or `map[K]V`)
 can detach existing JavaScript views. Recreate views from `exports.memory.buffer`
 after such calls. Numeric Dyn pointers remain stable. Use `--link --max-memory=N`
 (bytes, multiple of 65536) to set a linker-enforced memory ceiling.
@@ -173,7 +172,7 @@ make every std package portable.
 
 `python3 tests/wasm-browser.py` executes debug/release modules through Node's
 WebAssembly interface, including imports, exports, target layouts, Clang struct
-ABI calls, arena failure/reset, initialization, and pixel processing. This is
+ABI calls, region failure/clear, initialization, and pixel processing. This is
 engine execution, not a claim of testing every browser UI or mobile browser.
 `tests/wasm-memory.py` covers growth, reuse, exhaustion and checked multiplication;
 `tests/wasi.py` covers WASI Preview 1 arguments and I/O.
@@ -201,7 +200,7 @@ code generation, not the native incremental object cache. `dyn run` is rejected:
 run the `.wasm` using an explicit host. Shared/reactor modules and Preview 2
 components are not implemented.
 
-`std/os/wasi` supplies Preview 1 argument copies into a caller arena, descriptor read/write,
+`std/os/wasi` supplies Preview 1 argument copies into the active region, descriptor read/write,
 close, relative read-only opens, random bytes and clock time; the same module also provides
 a Preview 2-shaped interface (`monotonic_now`, `wall_now`, `get_random_bytes`/`u64`,
 `InputStream`/`OutputStream`, `Pollable`/`poll_list`, `cli_arguments`, `Descriptor`). `console.stdin`,
@@ -217,7 +216,7 @@ see [Node's WASI contract](https://nodejs.org/api/wasi.html).
 
 The workspace's `projects/browser-video` example combines the pinned
 single-thread FFmpeg Wasm core with a separate Dyn module in a worker. JavaScript
-copies decoded frames between the two memories; Dyn storage uses an arena. This
+copies decoded frames between the two memories; Dyn storage uses a `region`. This
 is independent of native `vendor/ffmpeg/raw` bindings. A job can be cancelled by
 terminating its worker. The example caps input size, frame count and processing
 time; it is a short-clip demonstration rather than an editor or a streaming engine.
@@ -225,7 +224,7 @@ time; it is a short-clip demonstration rather than an editor or a streaming engi
 ## Additional validation
 
 `tests/wasm-memory.py` executes growth, stable pointers, split/coalesce, reuse,
-fixed-buffer exhaustion, growing arenas and deterministic memory-limit failure.
+fixed-buffer exhaustion, growing regions and deterministic memory-limit failure.
 `tests/wasi.py` covers command arguments, stdio, preopened files, missing grants,
 EOF/error behavior, clocks and random calls. Installed-SDK tests repeat these.
 `tests/browser-ffmpeg.py` runs real decode/filter/encode in both compiler modes;

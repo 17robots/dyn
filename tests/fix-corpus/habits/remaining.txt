@@ -1,2 +1,2 @@
-Dyn has no string +: use strings.format(arena, "{}{}", a, b), or strings.Builder
-strings.clone takes 2 arguments (arena: *Arena, source: str), got 1
+Dyn has no string +:
+strings.concat takes 2 arguments (left: str, right: str), got 1

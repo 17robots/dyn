@@ -54,8 +54,7 @@ cases = [
 ]
 source = '''use dns "std/net/dns"
 use io "core/io"
-use mem "heap/mem"
-use errors "core/io"
+use testing "std/testing"
 use "std/net/socket"
 fn require(ok: bool) { if !ok { #panic("DNS result contract") } }
 // The kinds of failure these fixtures meet; Ok when a call worked.
@@ -87,49 +86,49 @@ fn record(status: *Status, err: io.IoErr) {
  }
 }
 // Status-shaped wrappers, so each case reads as one call and one check.
-fn parse4(arena: *mem.Arena, status: *Status, data: []const u8, id: u16, name: str) []dns.Ipv4 {
+fn parse4(status: *Status, data: []const u8, id: u16, name: str) []dns.Ipv4 in region {
   empty: []dns.Ipv4
-  result := dns.parse_ipv4(arena, data, id, name) catch err {
+  result := dns.parse_ipv4(data, id, name) catch err {
     record(status, err)
     return empty
   }
   return result
 }
-fn parse6(arena: *mem.Arena, status: *Status, data: []const u8, id: u16, name: str) []dns.Ipv6 {
+fn parse6(status: *Status, data: []const u8, id: u16, name: str) []dns.Ipv6 in region {
   empty: []dns.Ipv6
-  result := dns.parse_ipv6(arena, data, id, name) catch err {
+  result := dns.parse_ipv6(data, id, name) catch err {
     record(status, err)
     return empty
   }
   return result
 }
-fn query4(arena: *mem.Arena, status: *Status, name: str, id: u16) []u8 {
+fn query4(status: *Status, name: str, id: u16) []u8 in region {
   empty: []u8
-  result := dns.query_ipv4(arena, name, id) catch err {
+  result := dns.query_ipv4(name, id) catch err {
     record(status, err)
     return empty
   }
   return result
 }
-fn query6(arena: *mem.Arena, status: *Status, name: str, id: u16) []u8 {
+fn query6(status: *Status, name: str, id: u16) []u8 in region {
   empty: []u8
-  result := dns.query_ipv6(arena, name, id) catch err {
+  result := dns.query_ipv6(name, id) catch err {
     record(status, err)
     return empty
   }
   return result
 }
-fn resolve4(arena: *mem.Arena, status: *Status, name: str, server: *const socket.Ipv4Address, timeout: i64) []dns.Ipv4 {
+fn resolve4(status: *Status, name: str, server: *const socket.Ipv4Address, timeout: i64) []dns.Ipv4 in region {
   empty: []dns.Ipv4
-  result := dns.resolve_ipv4(arena, name, server, timeout) catch err {
+  result := dns.resolve_ipv4(name, server, timeout) catch err {
     record(status, err)
     return empty
   }
   return result
 }
-fn resolve6(arena: *mem.Arena, status: *Status, name: str, server: *const socket.Ipv4Address, timeout: i64) []dns.Ipv6 {
+fn resolve6(status: *Status, name: str, server: *const socket.Ipv4Address, timeout: i64) []dns.Ipv6 in region {
   empty: []dns.Ipv6
-  result := dns.resolve_ipv6(arena, name, server, timeout) catch err {
+  result := dns.resolve_ipv6(name, server, timeout) catch err {
     record(status, err)
     return empty
   }
@@ -139,95 +138,72 @@ fn resolve6(arena: *mem.Arena, status: *Status, name: str, server: *const socket
 for label, family, data, count, offset in cases:
     source += f'''fn case_{label}() {{
   data: [{len(data)}]u8 = {literal(data)}
-  backing: [1024 + mem.ArenaBufferOverhead]u8
-  arena := mem.arena_from_buffer(backing[..])
-  arena.poison_on_rewind = true
-  prefix := mem.push_bytes(arena, 3)
-  prefix[0] = 42
-  mark := mem.arena_mark(arena)
-  status: Status
-  result := parse{family}(arena, &status, data[..], 7, "example.test")
+  backing: [1024]u8
+  region backing[..] {{
+    prefix := #alloc([]u8, 3)
+    prefix[0] = 42
+    mark := testing.alloc_begin()
+    status: Status
+    result := parse{family}(&status, data[..], 7, "example.test")
 '''
     if count is not None:
-        source += f'  require(!status.failed && result.len == {count})\n'
+        source += f'    require(!status.failed && result.len == {count})\n'
         if count:
             if family == 4:
-                source += '  require(result[0].a == 1 && result[0].d == 4)\n'
+                source += '    require(result[0].a == 1 && result[0].d == 4)\n'
                 if count == 2:
-                    source += '  require(result[1].a == 5 && result[1].d == 8)\n'
+                    source += '    require(result[1].a == 5 && result[1].d == 8)\n'
             else:
-                source += '  for i in 0..16 { require(result[0].bytes[i] == #cast(u8,i) && result[1].bytes[i] == #cast(u8,i+16)) }\n'
-            source += '  require(mem.arena_mark(arena) > mark)\n'
+                source += '    for i in 0..16 { require(result[0].bytes[i] == #cast(u8,i) && result[1].bytes[i] == #cast(u8,i+16)) }\n'
+            source += '    require(testing.alloc_used(mark) > 0)\n'
         else:
-            source += '  require(mem.arena_mark(arena) == mark)\n'
+            source += '    require(testing.alloc_used(mark) == 0)\n'
     else:
-        source += '  require(status.failed && result.len == 0 && mem.arena_mark(arena) == mark)\n'
+        source += '    require(status.failed && result.len == 0 && testing.alloc_used(mark) == 0)\n'
         if label == 'nxdomain':
-            source += '  require(status.failure.kind == Kind.NotFound)\n'
+            source += '    require(status.failure.kind == Kind.NotFound)\n'
         else:
-            source += '  require(status.failure.kind == Kind.InvalidInput && status.failure.native == 0)\n'
-    source += '  require(prefix[0] == 42)\n'
-    if count is None:
-        source += '  for i in mark..arena.data.len { require(arena.data[i] == 0) }\n'
-    source += '}\n'
+            source += '    require(status.failure.kind == Kind.InvalidInput && status.failure.native == 0)\n'
+    source += '    require(prefix[0] == 42)\n'
+    source += '  }\n}\n'
 data = packet(1, [a, b])
 source += f'''fn aliases() {{
-  backing: [1024 + mem.ArenaBufferOverhead]u8
+  backing: [1024]u8
   data: [{len(data)}]u8 = {literal(data)}
-  arena := mem.arena_from_buffer(backing[..])
-  payload := arena.data[mem.ArenaHeader..]
-  for i in 0..data.len {{ payload[16+i] = data[i] }}
-  arena.poison_on_rewind = true
-  status: Status
-  result := parse4(arena, &status, payload[16..16+data.len], 7, "example.test")
-  require(status.failed && result.len == 0 && mem.arena_mark(arena) == mem.ArenaHeader)
-  for i in 0..data.len {{ require(payload[16+i] == data[i]) }}
-  text := "example.test"
-  for i in 0..text.len {{ payload[i] = text[i] }}
-  overlapping: Status
-  result = parse4(arena, &overlapping, data[..], 7, #cast(str, payload[..text.len]))
-  require(overlapping.failed && mem.arena_mark(arena) == mem.ArenaHeader)
-  inside: Status
-  query := query4(arena, &inside, #cast(str, payload[..text.len]), 7)
-  require(query.len == 0 && inside.failure.kind == Kind.InvalidInput && mem.arena_mark(arena) == mem.ArenaHeader)
-  for i in 0..text.len {{ require(payload[i] == text[i]) }}
-  server := socket.ipv4(127,0,0,1,53)
-  rejected4: Status
-  rejected6: Status
-  _ = resolve4(arena, &rejected4, #cast(str, payload[..text.len]), &server, 0)
-  _ = resolve6(arena, &rejected6, #cast(str, payload[..text.len]), &server, 0)
-  require(rejected4.failed && rejected6.failed && mem.arena_mark(arena) == mem.ArenaHeader)
-  invalid4: Status
-  invalid6: Status
-  _ = resolve4(arena, &invalid4, "", &server, 0)
-  _ = resolve6(arena, &invalid6, "", &server, 0)
-  require(invalid4.failed && invalid6.failed && mem.arena_mark(arena) == mem.ArenaHeader)
-  // Borrowing a live prefix is safe; output is after it.
-  _ = mem.push_bytes(arena, text.len)
-  borrowed: Status
-  result = parse4(arena, &borrowed, data[..], 7, #cast(str, payload[..text.len]))
-  require(!borrowed.failed && result.len == 2)
-  building: Status
-  built4 := query4(arena, &building, "example.test", 7)
-  built6 := query6(arena, &building, "example.test", 7)
-  require(!building.failed && built4.len == 30 && built6.len == 30)
-  require(built4[27] == 1 && built6[27] == 28)
-  mark := mem.arena_mark(arena)
-  bad: Status
-  invalid := query4(arena, &bad, "bad..name", 7)
-  require(invalid.len == 0 && bad.failure.kind == Kind.InvalidInput && mem.arena_mark(arena) == mark)
+  region backing[..] {{
+    server := socket.ipv4(127,0,0,1,53)
+    mark0 := testing.alloc_begin()
+    invalid4: Status
+    invalid6: Status
+    _ = resolve4(&invalid4, "", &server, 0)
+    _ = resolve6(&invalid6, "", &server, 0)
+    require(invalid4.failed && invalid6.failed && testing.alloc_used(mark0) == 0)
+    // Borrowing a live prefix in the region is safe; output is after it.
+    name_copy := #clone("example.test")
+    borrowed: Status
+    result := parse4(&borrowed, data[..], 7, name_copy)
+    require(!borrowed.failed && result.len == 2)
+    building: Status
+    built4 := query4(&building, "example.test", 7)
+    built6 := query6(&building, "example.test", 7)
+    require(!building.failed && built4.len == 30 && built6.len == 30)
+    require(built4[27] == 1 && built6[27] == 28)
+    mark := testing.alloc_begin()
+    bad: Status
+    invalid := query4(&bad, "bad..name", 7)
+    require(invalid.len == 0 && bad.failure.kind == Kind.InvalidInput && testing.alloc_used(mark) == 0)
+  }}
 }}
 fn main() {{
 '''
 source += ''.join(f'  case_{case[0]}()\n' for case in cases) + '  aliases()\n}\n'
 exhaustion = f'''use dns "std/net/dns"
-use mem "heap/mem"
 fn main() {{
   data: [{len(data)}]u8 = {literal(data)}
-  backing: [1 + mem.ArenaBufferOverhead]u8
-  arena := mem.arena_from_buffer(backing[..])
-  arena = mem.arena_from_buffer(arena.data[..mem.ArenaHeader + 1])
-  _ = dns.parse_ipv4(arena, data[..], 7, "example.test") catch {{ return }}
+  backing: [1]u8
+  region backing[..] {{
+    _ = dns.parse_ipv4(data[..], 7, "example.test") catch {{ return }}
+  }}
 }}
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-dns-results-') as temporary:
@@ -243,6 +219,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-dns-results-') as temporary:
             if label == 'goldens':
                 assert result.returncode == 0, (mode, result.stdout, result.stderr)
             else:
-                assert result.returncode != 0, (mode, 'arena exhaustion did not panic')
-                assert b'arena exhausted' in result.stderr.lower(), (mode, result.stderr)
-    print('PASS DNS arena wire goldens/rollback/aliases/zero/exhaustion (debug/release)')
+                assert result.returncode != 0, (mode, 'region exhaustion did not panic')
+                assert b'fixed buffer capacity exceeded' in result.stderr.lower(), (mode, result.stderr)
+    print('PASS DNS region wire goldens/rollback/aliases/zero/exhaustion (debug/release)')

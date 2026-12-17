@@ -7,8 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use mem "heap/mem"
-use numbers "core/parse"
+SOURCE = r'''use numbers "core/parse"
 use bytes "core/bytes"
 use json "heap/encoding/json"
 use ini "heap/encoding/ini"
@@ -46,8 +45,8 @@ fn date_fails(input: []const u8) bool {
   _ = time.parse_iso8601(input) catch { return true }
   return false
 }
-fn parse(arena: *mem.Arena, source: str) Parsed {
-  root := json.parse(arena, source) catch { return Parsed{ root: &json.Nil, failed: true } }
+fn parse(source: str) Parsed in region {
+  root := json.parse(source) catch { return Parsed{ root: &json.Nil, failed: true } }
   return Parsed{ root: root }
 }
 // The failure of a read that must fail: 1 NotFound, 2 InvalidInput, 3 other.
@@ -70,8 +69,8 @@ fn find_err(source: []const u8, section: []const u8, key: []const u8) u8 {
   _ = ini.find(source, section, key) catch err { return code_of(err) }
   return 0
 }
-fn hex_fails(arena: *mem.Arena, source: []const u8) bool {
-  _ = hex.decode(arena, source) catch { return true }
+fn hex_fails(source: []const u8) bool in region {
+  _ = hex.decode(source) catch { return true }
   return false
 }
 fn f32_of(object: *const json.Value, key: str) f32 {
@@ -81,7 +80,7 @@ fn i32_of(object: *const json.Value, key: str) i32 {
   return json.get<i32>(object, key) catch { #panic("json i32") }
 }
 fn main() {
-  arena := mem.arena_alloc(0)
+  region {
   check((numbers.value<u16>("8080") catch 0) == 8080, "u16")
   check(too_large_at<u8>("256") == 0, "u8 overflow")
   check((numbers.value<i8>("-128") catch 0) == -128 && too_large_at<i8>("-129") == 1, "i8 range")
@@ -114,7 +113,7 @@ fn main() {
   check(lines.ended, "scanner end")
   fields := text.Scanner{ source: "a  bc" }
   check(text.next_field(&fields) == "a" && text.next_field(&fields) == "bc", "fields")
-  doc := parse(arena, "{\"x\": 2.5, \"name\": \"boss\", \"hp\": 40, \"alive\": true, \"tags\": [1, 2]}")
+  doc := parse("{\"x\": 2.5, \"name\": \"boss\", \"hp\": 40, \"alive\": true, \"tags\": [1, 2]}")
   check(!doc.failed, "json parse")
   check(f32_of(doc.root, "x") == 2.5 && i32_of(doc.root, "hp") == 40, "json numbers")
   name_text := json.get<[]const u8>(doc.root, "name") catch { #panic("json text") }
@@ -129,14 +128,14 @@ fn main() {
   // object_get chains through misses without failing.
   nothing := json.object_get(json.object_get(doc.root, "a"), "b")
   check(nothing == &json.Nil && json.is_missing(nothing) && get_i32_err(nothing, "b") == 1, "json chained miss")
-  broken := parse(arena, "{\"x\": ")
+  broken := parse("{\"x\": ")
   check(broken.failed && get_i32_err(broken.root, "x") == 1, "json failed root")
   port := ini.find("[server]\nport = 80\n", "server", "port") catch { #panic("ini find") }
   check(bytes.equal(port, "80"), "ini find")
   check(find_err("[server]\nport = 80\n", "server", "host") == 1, "ini missing")
   check(find_err("[server\nport = 80\n", "server", "port") == 2, "ini malformed")
-  decoded := hex.decode(arena, "abcd") catch { #panic("hex decode") }
-  check(decoded.len == 2 && decoded[0] == 171 && hex_fails(arena, "abc"), "hex decode")
+  decoded := hex.decode("abcd") catch { #panic("hex decode") }
+  check(decoded.len == 2 && decoded[0] == 171 && hex_fails("abc"), "hex decode")
   check(utf8.codepoint_count("h\xc3\xa9") == 2 && utf8.codepoint_count("a\xff") == 2, "codepoints")
   walker := utf8.iterator("\xc3\xa9\xff")
   check(utf8.next(&walker) == 233 && utf8.next(&walker) == 0xfffd && !walker.ended, "utf8 next")
@@ -146,6 +145,7 @@ fn main() {
   check(date.day == 29 && date_fails("2024-02-30"), "iso8601")
   state := rand.State{ value: 1 }
   check(rand.below(&state, 10) < 10, "rand below")
+  }
 }
 '''
 UNSIGNED = 'use "core/bytes"\nfn main() {\n  at := bytes.find("abc", "z") catch 0\n  if at < 0 {\n    #panic("x")\n  }\n}\n'

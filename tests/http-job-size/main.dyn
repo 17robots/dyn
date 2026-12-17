@@ -2,7 +2,6 @@
 // type, the sizes and the fix. Prints "port N" once listening.
 use "core/io"
 use "std/console"
-use "heap/mem"
 use "std/net"
 use "std/net/http"
 use "std/net/http/evented"
@@ -22,16 +21,15 @@ fn handle(response: *http.Response, request: *const http.Request, app: *App) !io
 }
 
 fn main() {
-  arena := mem.arena_alloc(16 * mem.MiB)
-  defer mem.arena_release(arena)
-  app := App{}
-  workers: [1]evented.Worker
-  config := evented.default_config()
-  config.connections_per_worker = 4
-  storage := mem.arena_from_source(mem.within(arena, evented.storage_size(config, 1) + mem.MiB))
-  address := socket.ipv4(127, 0, 0, 1, 0)
-  listener := net.listen_tcp_ipv4(&address, 16) catch { #panic("listen") }
-  evented.start(storage, workers[..], &listener, config, handle, &app) catch { #panic("start server") }
-  console.println("port {}", evented.local_port(workers[..]))
-  evented.join(workers[..]) catch { #panic("join server") }
+  region {
+    app := App{}
+    workers: [1]evented.Worker
+    config := evented.default_config()
+    config.connections_per_worker = 4
+    address := socket.ipv4(127, 0, 0, 1, 0)
+    listener := net.listen_tcp_ipv4(&address, 16) catch { #panic("listen") }
+    evented.start(workers[..], &listener, config, handle, &app) catch { #panic("start server") }
+    console.println("port {}", evented.local_port(workers[..]))
+    evented.join(workers[..]) catch { #panic("join server") }
+  }
 }

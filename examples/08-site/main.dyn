@@ -7,12 +7,10 @@
 //
 // Run: dyn run examples/08-site -- examples/08-site/pages build/site
 
-use "heap/container/array"
 use "std/fs"
 use "core/html"
 use "core/io"
 use "std/console"
-use "heap/mem"
 use "heap/path"
 use "std/process"
 use "core/sort"
@@ -21,19 +19,32 @@ use "heap/strings"
 const MaxPageBytes: usize = 1 << 20
 
 struct Page {
-  name: str,    // "intro" for intro.txt
+  name: str, // "intro" for intro.txt
   title: str,
 }
 
-// The names of SOURCE/*.txt, in arena.
-fn list_pages(arena: *mem.Arena, source: str) []str!io.IoErr {
-  names := array.make_in<str>(arena)
-  for entry in try fs.list(arena, source) {
-    if path.extension(entry.name) == ".txt" {
-      array.push(&names, entry.name)
+// The names of SOURCE/*.txt, in the active region.
+fn list_pages(source: str) []str!io.IoErr in region out {
+  region scratch(from: &out) {
+    entries := try fs.list(source)
+    count: usize = 0
+    for entry in entries {
+      if path.extension(entry.name) == ".txt" {
+        count += 1
+      }
+    }
+    in out {
+      names := #alloc([]str, count)
+      index: usize = 0
+      for entry in entries {
+        if path.extension(entry.name) == ".txt" {
+          names[index] = #clone(entry.name)
+          index += 1
+        }
+      }
+      return names
     }
   }
-  return names.items
 }
 
 fn earlier_title(a: Page, b: Page) bool {
@@ -41,51 +52,51 @@ fn earlier_title(a: Page, b: Page) bool {
 }
 
 // Builds one page. Everything this needs only while it runs goes in
-// scratch: the file's text, the HTML and the paths. The mark and the
-// deferred rewind give all of it back when the function returns, so a site
-// of a thousand pages needs no more scratch than its largest page. What
-// must outlive the call, the page's name and title, goes in keep.
-fn build_page(keep: *mem.Arena, scratch: *mem.Arena, source: str, output: str, file_name: str) Page!io.IoErr {
-  mark := mem.arena_mark(scratch)
-  defer mem.arena_rewind(scratch, mark)
+// `scratch`, which is bulk-reclaimed at `}`, so a site of a thousand pages
+// needs no more scratch than its largest page. What must outlive the call,
+// the page's name and title, is cloned into `out`.
+fn build_page(source: str, output: str, file_name: str) Page!io.IoErr in region out {
+  region scratch(from: &out) {
+    input := path.join(source, file_name)
+    read := #cast(str, try fs.read_all(input, MaxPageBytes))
+    // Escaping turns one byte into at most six ("&quot;"), plus room for tags.
+    // Sized for the worst case of escaping, so the writer cannot run out.
+    writer := html.writer(#alloc([]u8, 6 * read.len + 1024))
+    render_page(&writer, read)
+    if html.overflowed(&writer) { fail .Capacity }
 
-  input := path.join(scratch, source, file_name)
-  read := #cast(str, try fs.read_all(scratch, input, MaxPageBytes))
-  // Escaping turns one byte into at most six ("&quot;"), plus room for tags.
-  // Sized for the worst case of escaping, so the writer cannot run out.
-  writer := html.writer(mem.push_bytes(scratch, 6 * read.len + 1024))
-  render_page(&writer, read)
-  if html.overflowed(&writer) { fail .Capacity }
-
-  stem := file_name[..file_name.len - ".txt".len]
-  page_name := strings.format(scratch, "{}.html", stem)
-  target := path.join(scratch, output, page_name)
-  try fs.write_all(target, html.output(&writer).bytes)
-  return Page{ name: strings.clone(keep, stem), title: strings.clone(keep, page_title(read)) }
+    stem := file_name[..file_name.len - ".txt".len]
+    page_name := strings.format("{}.html", stem)
+    target := path.join(output, page_name)
+    try fs.write_all(target, html.output(&writer).bytes)
+    in out {
+      return Page{ name: #clone(stem), title: #clone(page_title(read)) }
+    }
+  }
 }
 
-fn build_index(scratch: *mem.Arena, output: str, pages: []const Page) !io.IoErr {
-  mark := mem.arena_mark(scratch)
-  defer mem.arena_rewind(scratch, mark)
-  size: usize = 1024
-  for page in pages {
-    size += 6 * (page.name.len + page.title.len) + 64
+fn build_index(output: str, pages: []const Page) !io.IoErr {
+  region scratch {
+    size: usize = 1024
+    for page in pages {
+      size += 6 * (page.name.len + page.title.len) + 64
+    }
+    writer := html.writer(#alloc([]u8, size))
+    header(&writer, "All pages")
+    open_tag(&writer, "<ul>\n")
+    for page in pages {
+      open_tag(&writer, "<li><a href=\"")
+      html.text(&writer, page.name)
+      open_tag(&writer, ".html\">")
+      html.text(&writer, page.title)
+      open_tag(&writer, "</a></li>\n")
+    }
+    open_tag(&writer, "</ul>\n")
+    footer(&writer)
+    if html.overflowed(&writer) { fail .Capacity }
+    target := path.join(output, "index.html")
+    try fs.write_all(target, html.output(&writer).bytes)
   }
-  writer := html.writer(mem.push_bytes(scratch, size))
-  header(&writer, "All pages")
-  open_tag(&writer, "<ul>\n")
-  for page in pages {
-    open_tag(&writer, "<li><a href=\"")
-    html.text(&writer, page.name)
-    open_tag(&writer, ".html\">")
-    html.text(&writer, page.title)
-    open_tag(&writer, "</a></li>\n")
-  }
-  open_tag(&writer, "</ul>\n")
-  footer(&writer)
-  if html.overflowed(&writer) { fail .Capacity }
-  target := path.join(scratch, output, "index.html")
-  try fs.write_all(target, html.output(&writer).bytes)
 }
 
 // Names the path that failed and why; the exit code.
@@ -95,32 +106,28 @@ fn report(where: str, err: io.IoErr) i32 {
 }
 
 fn main() i32 {
-  program := process.start()
-  if program.args.len != 3 {
-    console.eprintln("usage: site SOURCE OUTPUT")
-    return 2
-  }
-  source := program.args[1]
-  output := program.args[2]
-  keep := program.arena
-  scratch := mem.arena_alloc(0)
-  defer mem.arena_release(scratch)
+  region {
+    args := process.arguments() catch { #panic("cannot read arguments") }
+    if args.len != 3 {
+      console.eprintln("usage: site SOURCE OUTPUT")
+      return 2
+    }
+    source := args[1]
+    output := args[2]
 
-  // Each step that can fail says which path it was working on.
-  names := list_pages(keep, source) catch err { return report(source, err) }
-  fs.make_directory(output) catch err { return report(output, err) }
-  // A Page holds text in keep: the list borrows it.
-  pages := array.make_borrowing<Page>(keep)
-  for file_name in names {
-    page := build_page(keep, scratch, source, output, file_name) catch err { return report(file_name, err) }
-    array.push(&pages, page)
+    // Each step that can fail says which path it was working on.
+    names := list_pages(source) catch err { return report(source, err) }
+    fs.make_directory(output) catch err { return report(output, err) }
+    pages := #alloc([]Page, names.len)
+    for file_name, i in names {
+      pages[i] = build_page(source, output, file_name) catch err { return report(file_name, err) }
+    }
+    sort.sort_by(pages, earlier_title)
+    build_index(output, pages) catch err { return report(output, err) }
+    for page in pages {
+      console.println("{}.html  {}", page.name, page.title)
+    }
+    console.println("{} pages", pages.len)
+    return 0
   }
-  sort.sort_by(pages.items, earlier_title)
-  build_index(scratch, output, pages.items) catch err { return report(output, err) }
-  for page in pages.items {
-    console.println("{}.html  {}", page.name, page.title)
-  }
-  // Every function gave its scratch back, so nothing is left in it.
-  console.println("{} pages, {} scratch bytes left", pages.items.len, mem.arena_used(scratch))
-  return 0
 }

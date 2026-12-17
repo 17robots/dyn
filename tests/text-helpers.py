@@ -51,7 +51,6 @@ use protobuf "heap/encoding/protobuf"
 use utf8 "core/unicode/utf8"
 use slice "core/slice"
 use parse "core/parse"
-use mem "heap/mem"
 use io "core/io"
 use "core/bytes"
 fn expect(ok: bool, message: []const u8) { if !ok { #panic(message) } }
@@ -61,8 +60,8 @@ fn count_write(data: rawptr, source: []const u8) usize!io.IoErr {
   return source.len
 }
 fn main() {
-  arena := mem.arena_alloc(0)
-  root := json.parse(arena, "{\\"a\\":[1,2,3],\\"s\\":\\"h\\\\u00e9\\",\\"o\\":{\\"x\\":null}}") catch { #panic("parse") }
+  region {
+  root := json.parse("{\\"a\\":[1,2,3],\\"s\\":\\"h\\\\u00e9\\",\\"o\\":{\\"x\\":null}}") catch { #panic("parse") }
   expect(json.kind(root) == json.Kind.Object && json.count(root) == 3, "object kind/count")
   items := json.object_get(root, "a")
   expect(json.kind(items) == json.Kind.Array && json.count(items) == 3, "array")
@@ -74,7 +73,7 @@ fn main() {
   failed := false
   json.write(io.Writer{ data: &total, write: count_write }, json.object_get(root, "nope")) catch { failed = true }
   expect(failed, "write of a missing value fails")
-  expect(json.write_string(arena, "\\x08\\x0c\\x01") == "\\"\\\\b\\\\f\\\\u0001\\"", "short escapes")
+  expect(json.write_string("\\x08\\x0c\\x01") == "\\"\\\\b\\\\f\\\\u0001\\"", "short escapes")
   // Writer with indent matches encode_pretty.
   storage: [256]u8
   w := json.writer(storage[..])
@@ -95,7 +94,7 @@ fn main() {
   json.object_end(&w)
   json.object_end(&w)
   written := json.finish(&w) catch { #panic("writer") }
-  expect(written == json.encode_pretty(arena, root, 2), "indented writer")
+  expect(written == json.encode_pretty(root, 2), "indented writer")
   // Deep nesting: 256 levels fit the Writer.
   // Closing a container restores the kind of the one around it.
   mixed_storage: [64]u8
@@ -130,16 +129,16 @@ fn main() {
   json.array_begin(&deep)
   expect(deep.invalid, "past MaxDepth")
 ''' + '\n'.join(codec_checks) + '''
-  expect(bytes.equal(hex.encode_upper(arena, "\\xab\\x01"), "AB01") && bytes.equal(hex.encode(arena, "\\xab"), "ab"), "hex upper")
+  expect(bytes.equal(hex.encode_upper("\\xab\\x01"), "AB01") && bytes.equal(hex.encode("\\xab"), "ab"), "hex upper")
   empty: []u8
   tokens: [3]cbor.Token = [cbor.Token{ kind: .Array, value: 2 }, cbor.Token{ kind: .Unsigned, value: 500 }, cbor.Token{ kind: .Text, bytes: "hi" }]
   size := cbor.encoded_len(tokens[..]) catch 0
   out: [32]u8
   encoded := cbor.encode_to(out[..], tokens[..]) catch { #panic("cbor encode_to") }
-  expect(size == 7 && bytes.equal(encoded, cbor.encode(arena, tokens[..]) catch empty), "cbor encode_to")
+  expect(size == 7 && bytes.equal(encoded, cbor.encode(tokens[..]) catch empty), "cbor encode_to")
   packs: [2]msgpack.Token = [msgpack.Token{ kind: .Array, value: 1 }, msgpack.Token{ kind: .Unsigned, value: 300 }]
   packed_bytes := msgpack.encode_to(out[..], packs[..]) catch { #panic("msgpack encode_to") }
-  expect((msgpack.encoded_len(packs[..]) catch 0) == 4 && bytes.equal(packed_bytes, msgpack.encode(arena, packs[..]) catch empty), "msgpack encode_to")
+  expect((msgpack.encoded_len(packs[..]) catch 0) == 4 && bytes.equal(packed_bytes, msgpack.encode(packs[..]) catch empty), "msgpack encode_to")
   fields: [2]protobuf.Field = [protobuf.Field{ number: 1, wire: .Varint, value: 150 }, protobuf.Field{ number: 2, wire: .Bytes, bytes: "ab" }]
   wire := protobuf.encode_to(out[..], fields[..]) catch { #panic("protobuf encode_to") }
   expect(bytes.equal(wire, "\\x08\\x96\\x01\\x12\\x02ab") && (protobuf.encoded_len(fields[..]) catch 0) == 7, "protobuf encode_to")
@@ -164,6 +163,7 @@ fn main() {
   expect(numbers[0] == 0 && numbers[2] == 0 && numbers[3] == 3, "zero")
   expect(parse.digit_value('7') == 7 && parse.digit_value('f') == 15 && parse.digit_value('Z') == 35 && parse.digit_value('-') == 255, "digit_value")
   expect((parse.value<u64>("18446744073709551616") catch err { parse.offset(err) == 19 ? 1 : 0 }) == 1, "u64 offset")
+  }
 }
 '''
 SOURCE = SOURCE.replace('(parse.value<u64>("18446744073709551616") catch err { parse.offset(err) == 19 ? 1 : 0 }) == 1', 'u64_offset() == 19')

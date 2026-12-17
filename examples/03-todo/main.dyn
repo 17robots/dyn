@@ -10,10 +10,8 @@
 //
 // Run: dyn run examples/03-todo -- add learn Dyn
 
-use "heap/container/array"
 use "core/io"
 use "std/console"
-use "heap/mem"
 use "core/parse"
 use "std/process"
 use "heap/strings"
@@ -56,83 +54,84 @@ fn chosen(args: []const str, count: usize) usize {
   return index
 }
 
-fn remove_at(tasks: *array.Array<Task>, index: usize) {
-  for i in index + 1..tasks.items.len {
-    tasks.items[i - 1] = tasks.items[i]
+fn remove_at(tasks: *[..]Task, index: usize) {
+  for i in index + 1..tasks.len {
+    tasks[i - 1] = tasks[i]
   }
-  _ = array.pop(tasks) catch { return }
+  _ = #pop(tasks) catch { return }
 }
 
 fn main() i32 {
-  program := process.start()
-  arena := program.arena
-  args := program.args
-  if args.len < 2 { return usage() }
+  region {
+    args := process.arguments() catch { #panic("cannot read arguments") }
+    if args.len < 2 { return usage() }
 
-  path := process.environment_or(arena, "TODO_FILE", "todo.txt")
+    path := process.environment_or("TODO_FILE", "todo.txt")
 
-  // A Task holds its text, which lives in arena: the list borrows it.
-  tasks := array.make_borrowing<Task>(arena)
-  // Loading can fail. catch handles it before anything acts on the list.
-  load(&tasks, arena, path) catch err {
-    return report(path, err)
-  }
+    // A Task holds its text in the active region; the dynamic array lives there too.
+    tasks: [..]Task
+    // Loading can fail. catch handles it before anything acts on the list.
+    load(&tasks, path) catch err {
+      return report(path, err)
+    }
 
-  changed := false
-  command := args[1]
-  // case on str compares bytes; _ takes every other command.
-  case command {
-    "list" => {
-      show(tasks.items)
-    }
-    "add" => {
-      if args.len < 3 { return usage() }
-      text := strings.join(arena, args[2..], " ")
-      array.push(&tasks, Task{ text: text })
-      console.println("added {}. {}", tasks.items.len, text)
-      changed = true
-    }
-    "done" => {
-      index := chosen(args, tasks.items.len)
-      if index == tasks.items.len { return 1 }
-      task := &tasks.items[index]     // a pointer into the array
-      task.state = .Done
-      console.println("done {}. {}", index + 1, task.text)
-      changed = true
-    }
-    "remove" => {
-      index := chosen(args, tasks.items.len)
-      if index == tasks.items.len { return 1 }
-      console.println("removed {}. {}", index + 1, tasks.items[index].text)
-      remove_at(&tasks, index)
-      changed = true
-    }
-    "clear" => {
-      kept: usize = 0
-      for task in tasks.items {
-        if task.state == .Open {
-          tasks.items[kept] = task
-          kept += 1
+    changed := false
+    command := args[1]
+    // case on str compares bytes; _ takes every other command.
+    case command {
+      "list" => {
+        show(tasks[..])
+      }
+      "add" => {
+        if args.len < 3 { return usage() }
+        text := strings.join(args[2..], " ")
+        #push(&tasks, Task{ text: text })
+        console.println("added {}. {}", tasks.len, text)
+        changed = true
+      }
+      "done" => {
+        index := chosen(args, tasks.len)
+        if index == tasks.len { return 1 }
+        task := &tasks[index] // a pointer into the array
+        task.state = .Done
+        console.println("done {}. {}", index + 1, task.text)
+        changed = true
+      }
+      "remove" => {
+        index := chosen(args, tasks.len)
+        if index == tasks.len { return 1 }
+        console.println("removed {}. {}", index + 1, tasks[index].text)
+        remove_at(&tasks, index)
+        changed = true
+      }
+      "clear" => {
+        kept: usize = 0
+        for i in 0..tasks.len {
+          task := tasks[i]
+          if task.state == .Open {
+            tasks[kept] = task
+            kept += 1
+          }
         }
+        console.println("cleared {} done", tasks.len - kept)
+        for tasks.len > kept {
+          _ = #pop(&tasks) catch { break }
+        }
+        changed = true
       }
-      console.println("cleared {} done", tasks.items.len - kept)
-      for tasks.items.len > kept {
-        _ = array.pop(&tasks) catch { break }
+      _ => {
+        return usage()
       }
-      changed = true
     }
-    _ => {
-      return usage()
-    }
-  }
 
-  if changed {
-    save(tasks.items, arena, path) catch err {
-      console.eprintln("todo: save {}: {}", path, err)
-      return 1
+    if changed {
+      save(tasks[..], path) catch err {
+        console.eprintln("todo: save {}: {}", path, err)
+        return 1
+      }
     }
+    return 0
   }
-  return 0
 }
 
 // Prints what failed, such as "todo: todo.txt: permission denied".

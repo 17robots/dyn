@@ -21,16 +21,18 @@ fn main() i32 {
     console.eprintln("concat: usage: concat OUTPUT INPUT...")
     return 1
   }
-  target := program.args[1]
-  output := fs.create(target) catch err {
-    console.eprintln("concat: {}: {}", target, err)
-    return 1
-  }
-  defer fs.close(&output)
-  for path in program.args[2..] {
-    append(&output, path) catch err {
-      console.eprintln("concat: {}: {}", path, err)
+  in program.mem {
+    target := program.args[1]
+    output := fs.create(target) catch err {
+      console.eprintln("concat: {}: {}", target, err)
       return 1
+    }
+    defer fs.close(&output)
+    for path in program.args[2..] {
+      append(&output, path) catch err {
+        console.eprintln("concat: {}: {}", path, err)
+        return 1
+      }
     }
   }
   return 0

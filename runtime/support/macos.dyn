@@ -16,6 +16,29 @@ fn runtime_retire_pages(address: u64, bytes: u64) {
   // PROT_NONE; MAP_PRIVATE | MAP_FIXED | MAP_ANON.
   _ = syscall_raw(197, #cast(i64, address), #cast(i64, bytes), 0, 4114, -1, 0)
 }
+fn runtime_free_pages(address: u64, bytes: u64) {
+  if address == 0 || bytes == 0 { return }
+  _ = syscall_raw(73, #cast(i64, address), #cast(i64, bytes), 0, 0, 0, 0)
+}
+fn runtime_discard_pages(address: u64, bytes: u64) {
+  if address == 0 || bytes == 0 { return }
+  // MADV_DONTNEED = 4 (macOS: MADV_FREE = 5; MADV_FREE_REUSABLE = 7; use MADV_FREE)
+  _ = syscall_raw(75, #cast(i64, address), #cast(i64, bytes), 5, 0, 0, 0)
+}
+fn runtime_reserve_va(bytes: u64) u64 {
+  // PROT_NONE; MAP_PRIVATE | MAP_ANON (0x1002 = 4098).
+  address := syscall_raw(197, 0, #cast(i64, bytes), 0, 4098, -1, 0)
+  if address <= 0 { return 0 }
+  return #cast(u64, address)
+}
+fn runtime_commit_va(address: u64, bytes: u64) bool {
+  if address == 0 || bytes == 0 { return false }
+  // mprotect = 74; PROT_READ | PROT_WRITE = 3.
+  return syscall_raw(74, #cast(i64, address), #cast(i64, bytes), 3, 0, 0, 0) == 0
+}
+fn runtime_release_va(address: u64, bytes: u64) {
+  runtime_free_pages(address, bytes)
+}
 fn thread_id() u64 {
   return #cast(usize, pthread_self())
 }

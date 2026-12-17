@@ -6,7 +6,6 @@ use "core/fmt"
 use "core/html"
 use "core/io"
 use "std/console"
-use "heap/mem"
 use "std/net"
 use "std/os/linux/sys"
 use "std/net/http"
@@ -18,7 +17,7 @@ use "core/slice"
 use "std/net/socket"
 
 const WorkerCount: usize = 2
-const BigSize: usize = 200 * mem.KiB
+const BigSize: usize = 200 * 1024
 
 struct App {
   quit: atomic.AtomicU32,
@@ -226,53 +225,53 @@ fn too_large(response: *http.Response, request: *const http.Request) !io.IoErr {
 }
 
 fn main() {
-  arena := mem.arena_alloc(64 * mem.MiB)
-  defer mem.arena_release(arena)
-  state := mem.push<App>(arena)
-  state.big = mem.push_bytes(arena, BigSize)
-  for i in 0..BigSize {
-    state.big[i] = #cast(u8, 'a' + i % 26)
-  }
-  state.router = http.router(routes[..], state)
-  state.router.fallback = handle
-  if state.router.failed { #panic("bad route") }
-  config := evented.default_config()
-  config.connections_per_worker = 16
-  config.receive_size = 4 * mem.KiB
-  config.send_size = 4 * mem.KiB
-  config.idle_timeout = 500 * time.Millisecond
-  config.on_too_large = too_large
-  arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
-  shared := arguments.len > 1 && arguments[1] == "shared"
-  pooled := arguments.len > 1 && arguments[1] == "pooled"
-  transport := evented.Transport{ open: limited_open, handshake: limited_handshake, read: limited_read, write: limited_write, close: limited_close }
-  worker_count := WorkerCount
-  if pooled {
-    config.overflow_send_size = 256 * mem.KiB
-    config.overflow_send_count = 1
-    config.idle_timeout = 30 * time.Second
-    config.transport = &transport
-    worker_count = 1
-  }
-  workers := mem.push_array<evented.Worker>(arena, worker_count)
-  listener := net.Listener{}
-  if shared {
-    evented.start_shared(arena, workers, socket.ipv4(127, 0, 0, 1, 0), 128, config, route, state) catch { #panic("start server") }
-  } else {
-    address := socket.ipv4(127, 0, 0, 1, 0)
-    listener = net.listen_tcp_ipv4(&address, 128) catch { #panic("listen") }
-    evented.start(arena, workers, &listener, config, route, state) catch { #panic("start server") }
-  }
-  console.println("port {}", evented.local_port(workers))
-  for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {
-    time.sleep(10 * time.Millisecond)
-  }
-  evented.stop(workers)
-  evented.join(workers) catch { #panic("join server") }
-  if listener.active {
-    net.listener_close(&listener)
-  }
-  for *worker in workers {
-    if worker.send_pool.free_count != config.overflow_send_count { #panic("overflow block leaked") }
+  region {
+    state := #alloc(App)
+    state.big = #alloc([]u8, BigSize)
+    for i in 0..BigSize {
+      state.big[i] = #cast(u8, 'a' + i % 26)
+    }
+    state.router = http.router(routes[..], state)
+    state.router.fallback = handle
+    if state.router.failed { #panic("bad route") }
+    config := evented.default_config()
+    config.connections_per_worker = 16
+    config.receive_size = 4 * 1024
+    config.send_size = 4 * 1024
+    config.idle_timeout = 500 * time.Millisecond
+    config.on_too_large = too_large
+    arguments := process.arguments() catch { #panic("cannot read arguments") }
+    shared := arguments.len > 1 && arguments[1] == "shared"
+    pooled := arguments.len > 1 && arguments[1] == "pooled"
+    transport := evented.Transport{ open: limited_open, handshake: limited_handshake, read: limited_read, write: limited_write, close: limited_close }
+    worker_count := WorkerCount
+    if pooled {
+      config.overflow_send_size = 256 * 1024
+      config.overflow_send_count = 1
+      config.idle_timeout = 30 * time.Second
+      config.transport = &transport
+      worker_count = 1
+    }
+    workers := #alloc([]evented.Worker, worker_count)
+    listener := net.Listener{}
+    if shared {
+      evented.start_shared(workers, socket.ipv4(127, 0, 0, 1, 0), 128, config, route, state) catch { #panic("start server") }
+    } else {
+      address := socket.ipv4(127, 0, 0, 1, 0)
+      listener = net.listen_tcp_ipv4(&address, 128) catch { #panic("listen") }
+      evented.start(workers, &listener, config, route, state) catch { #panic("start server") }
+    }
+    console.println("port {}", evented.local_port(workers))
+    for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {
+      time.sleep(10 * time.Millisecond)
+    }
+    evented.stop(workers)
+    evented.join(workers) catch { #panic("join server") }
+    if listener.active {
+      net.listener_close(&listener)
+    }
+    for *worker in workers {
+      if worker.send_pool.free_count != config.overflow_send_count { #panic("overflow block leaked") }
+    }
   }
 }

@@ -1,6 +1,5 @@
 use io "core/io"
 use "std/console"
-use mem "heap/mem"
 use sync "std/sync"
 use thread "std/thread"
 use pool "std/thread/pool"
@@ -57,8 +56,8 @@ fn try_recv_error(c: *sync.Channel<i32>) i32 {
   return 0
 }
 
-fn try_forms(arena: *mem.Arena) {
-  c := sync.channel<i32>(arena, 2)
+fn try_forms() in region {
+  c := sync.channel<i32>(2)
   check(sync.try_send(c, 1) catch false, "try_send into empty")
   check(sync.try_send(c, 2) catch false, "try_send second")
   check(!(sync.try_send(c, 3) catch true), "try_send reports no room")
@@ -73,22 +72,22 @@ fn try_forms(arena: *mem.Arena) {
   // Values sent before close still arrive, then Closed.
   check((sync.receive(c) catch -1) == 2, "drain after close")
   check(recv_error(c) == 1, "recv on drained closed channel")
-  empty := sync.channel<i32>(arena, 1)
+  empty := sync.channel<i32>(1)
   check(try_recv_error(empty) == 3, "try_recv reports nothing queued")
 }
 
-fn pipeline(arena: *mem.Arena) !io.IoErr {
-  numbers := sync.channel<u64>(arena, 8)
+fn pipeline() !io.IoErr in region {
+  numbers := sync.channel<u64>(8)
   producers: [4]Producer
   consumers: [3]Consumer
-  scope := thread.scope(arena)
+  scope := thread.scope()
   // Joined before the stack frame holding producers and consumers ends.
   defer thread.scope_join(&scope)
   for *c in consumers {
     c.input = numbers
     try thread.scope_spawn(&scope, consume, c, thread.SpawnOptions{ stack_size: 65536 })
   }
-  workers := thread.scope(arena)
+  workers := thread.scope()
   for i in 0..producers.len {
     producers[i] = Producer{ out: numbers, first: #cast(u64, i) * 1000, count: 1000 }
     try thread.scope_spawn(&workers, produce, &producers[i], thread.SpawnOptions{ stack_size: 65536 })
@@ -113,12 +112,12 @@ fn add_value(value: *u64) {
   _ = atomic.fetch_add_u64(&counter, value.*, atomic.SeqCst)
 }
 
-fn typed_pool(arena: *mem.Arena) {
+fn typed_pool() in region {
   values: [100]u64
   for i in 0..values.len {
     values[i] = #cast(u64, i + 1)
   }
-  workers := pool.open(arena, pool.Options{ workers: 3, capacity: 128, stack_size: 65536 }) catch { #panic("pool start") }
+  workers := pool.open(pool.Options{ workers: 3, capacity: 128, stack_size: 65536 }) catch { #panic("pool start") }
   check(workers != nil, "pool starts")
   for *v in values {
     check(pool.submit(workers, add_value, v), "submit")
@@ -128,8 +127,8 @@ fn typed_pool(arena: *mem.Arena) {
   check(atomic.load_u64(&counter, atomic.SeqCst) == 5050, "typed pool sum")
 }
 
-fn bad_spawn(arena: *mem.Arena) {
-  scope := thread.scope(arena)
+fn bad_spawn() in region {
+  scope := thread.scope()
   defer thread.scope_join(&scope)
   unused: Producer
   invalid := false
@@ -143,11 +142,11 @@ fn bad_spawn(arena: *mem.Arena) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(16777216)
-  defer mem.arena_release(arena)
-  try_forms(arena)
-  pipeline(arena) catch { check(false, "pipeline spawn") }
-  typed_pool(arena)
-  bad_spawn(arena)
-  console.println("phase5 ok")
+  region {
+    try_forms()
+    pipeline() catch { check(false, "pipeline spawn") }
+    typed_pool()
+    bad_spawn()
+    console.println("phase5 ok")
+  }
 }

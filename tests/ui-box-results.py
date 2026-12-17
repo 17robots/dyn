@@ -9,7 +9,6 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use ui "heap/ui"
 use box "heap/ui/box"
-use mem "heap/mem"
 use bytes "core/bytes"
 
 fn measure(data: *u8, text: []const u8) f32 {
@@ -36,10 +35,9 @@ struct App {
   list_box: *box.Box,
 }
 
-fn frame(state: *box.State, context: *ui.Context, arena: *mem.Arena, app: *App, input: box.Input) {
-  mem.arena_reset(arena)
-  ui.begin(context, arena, ui.Input{}, ui.Rect{ width: 400, height: 300 })
-  box.begin(state, arena, input, 400.0, 300.0, 1.0 / 60.0)
+fn frame(state: *box.State, context: *ui.Context, app: *App, input: box.Input) in region {
+  ui.begin(context, ui.Input{}, ui.Rect{ width: 400, height: 300 })
+  box.begin(state, input, 400.0, 300.0, 1.0 / 60.0)
   top := box.row(state, "top")
   box.push_parent(state, top)
   pressed := box.button(state, "Press##button")
@@ -67,83 +65,80 @@ fn frame(state: *box.State, context: *ui.Context, arena: *mem.Arena, app: *App, 
 }
 
 fn main() {
-  persistent := mem.arena_alloc(16777216)
-  arena := mem.arena_alloc(16777216)
-  defer {
-    mem.arena_release(persistent)
-    mem.arena_release(arena)
-  }
-  state := box.push_state(persistent, measure, nil, 16.0)
+  region {
+  state := box.push_state(measure, nil, 16.0)
   context := ui.Context{ style: ui.DefaultStyle }
   app := App{}
-  frame(state, &context, arena, &app, box.Input{})
+  frame(state, &context, &app, box.Input{})
   // Rectangles read while building come from the previous frame's layout.
   check(app.button_rect[2] == 0.0, "first frame has no layout yet")
-  frame(state, &context, arena, &app, box.Input{})
+  frame(state, &context, &app, box.Input{})
   // Button: "Press" is 5 * 8 + 2 * 10 wide, 16 + 2 * 5 tall, at the origin.
   check(app.button_rect[0] == 0.0 && app.button_rect[2] == 60.0 && app.button_rect[3] == 26.0, "button layout")
   // Hover, press and release over the button.
-  frame(state, &context, arena, &app, box.Input{ x: 10.0, y: 10.0 })
-  frame(state, &context, arena, &app, box.Input{ x: 10.0, y: 10.0, down: true })
-  frame(state, &context, arena, &app, box.Input{ x: 10.0, y: 10.0 })
+  frame(state, &context, &app, box.Input{ x: 10.0, y: 10.0 })
+  frame(state, &context, &app, box.Input{ x: 10.0, y: 10.0, down: true })
+  frame(state, &context, &app, box.Input{ x: 10.0, y: 10.0 })
   check(app.clicks == 1, "button click")
   // Pressing and releasing outside does not click.
-  frame(state, &context, arena, &app, box.Input{ x: 10.0, y: 10.0, down: true })
-  frame(state, &context, arena, &app, box.Input{ x: 300.0, y: 290.0 })
+  frame(state, &context, &app, box.Input{ x: 10.0, y: 10.0, down: true })
+  frame(state, &context, &app, box.Input{ x: 300.0, y: 290.0 })
   check(app.clicks == 1, "release outside")
   // Checkbox sits after the button: 60 + 7 * 8 + 28 wide.
-  frame(state, &context, arena, &app, box.Input{ x: 70.0, y: 10.0 })
-  frame(state, &context, arena, &app, box.Input{ x: 70.0, y: 10.0, down: true })
-  frame(state, &context, arena, &app, box.Input{ x: 70.0, y: 10.0 })
+  frame(state, &context, &app, box.Input{ x: 70.0, y: 10.0 })
+  frame(state, &context, &app, box.Input{ x: 70.0, y: 10.0, down: true })
+  frame(state, &context, &app, box.Input{ x: 70.0, y: 10.0 })
   check(app.enabled, "checkbox toggles")
   // Slider track starts at 60 + 84 = 144 and is 160 wide.
-  frame(state, &context, arena, &app, box.Input{ x: 224.0, y: 10.0 })
-  frame(state, &context, arena, &app, box.Input{ x: 224.0, y: 10.0, down: true })
+  frame(state, &context, &app, box.Input{ x: 224.0, y: 10.0 })
+  frame(state, &context, &app, box.Input{ x: 224.0, y: 10.0, down: true })
   check(app.volume > 4.9 && app.volume < 5.1, "slider press")
-  frame(state, &context, arena, &app, box.Input{ x: 900.0, y: 10.0, down: true })
+  frame(state, &context, &app, box.Input{ x: 900.0, y: 10.0, down: true })
   check(app.volume == 10.0, "slider drag clamps")
-  frame(state, &context, arena, &app, box.Input{ x: 900.0, y: 10.0 })
+  frame(state, &context, &app, box.Input{ x: 900.0, y: 10.0 })
   // Text field under the row: focus, type, move and delete.
-  frame(state, &context, arena, &app, box.Input{ x: 20.0, y: 30.0 })
-  frame(state, &context, arena, &app, box.Input{ x: 20.0, y: 30.0, down: true })
-  frame(state, &context, arena, &app, box.Input{ x: 20.0, y: 30.0, text: "héllo" })
+  frame(state, &context, &app, box.Input{ x: 20.0, y: 30.0 })
+  frame(state, &context, &app, box.Input{ x: 20.0, y: 30.0, down: true })
+  frame(state, &context, &app, box.Input{ x: 20.0, y: 30.0, text: "héllo" })
   check(bytes.equal(app.name[..app.edit.length], "héllo") && app.edit.cursor == 6, "typing")
-  frame(state, &context, arena, &app, box.Input{ left: true })
-  frame(state, &context, arena, &app, box.Input{ left: true })
-  frame(state, &context, arena, &app, box.Input{ left: true })
-  frame(state, &context, arena, &app, box.Input{ backspace: true })
+  frame(state, &context, &app, box.Input{ left: true })
+  frame(state, &context, &app, box.Input{ left: true })
+  frame(state, &context, &app, box.Input{ left: true })
+  frame(state, &context, &app, box.Input{ backspace: true })
   check(bytes.equal(app.name[..app.edit.length], "hllo") && app.edit.cursor == 1, "utf-8 backspace")
-  frame(state, &context, arena, &app, box.Input{ paste: true, clipboard: "XY" })
+  frame(state, &context, &app, box.Input{ paste: true, clipboard: "XY" })
   check(bytes.equal(app.name[..app.edit.length], "hXYllo"), "paste")
-  frame(state, &context, arena, &app, box.Input{ copy: true })
+  frame(state, &context, &app, box.Input{ copy: true })
   check(bytes.equal(state.copied, "hXYllo"), "copy")
   // Clicking elsewhere drops focus; typing then changes nothing.
-  frame(state, &context, arena, &app, box.Input{ x: 390.0, y: 290.0, down: true })
-  frame(state, &context, arena, &app, box.Input{ x: 390.0, y: 290.0, text: "z" })
+  frame(state, &context, &app, box.Input{ x: 390.0, y: 290.0, down: true })
+  frame(state, &context, &app, box.Input{ x: 390.0, y: 290.0, text: "z" })
   check(app.edit.length == 6, "focus cleared")
   // Virtual list: 1000 rows, only visible ones are built.
   check(app.first == 0 && app.last <= 7, "list visible rows")
   for i in 0..120 {
-    frame(state, &context, arena, &app, box.Input{ x: 50.0, y: 100.0, scroll_y: 2000.0 })
+    frame(state, &context, &app, box.Input{ x: 50.0, y: 100.0, scroll_y: 2000.0 })
   }
   check(app.list_box.view[1] == 19900.0, "scroll clamps to content")
   check(app.first >= 994 && app.last == 1000, "list follows scroll")
   check(!box.animating(state), "animation settles")
   // Pointer motion inside one box needs no frame; onto another box it does.
-  frame(state, &context, arena, &app, box.Input{ x: 10.0, y: 10.0 })
-  frame(state, &context, arena, &app, box.Input{ x: 10.0, y: 10.0 })
+  frame(state, &context, &app, box.Input{ x: 10.0, y: 10.0 })
+  frame(state, &context, &app, box.Input{ x: 10.0, y: 10.0 })
   check(box.hit(state, 10.0, 10.0) == app.button_key, "hit finds the button")
   check(!box.needs_frame(state, box.Input{ x: 20.0, y: 12.0 }), "motion within a box")
   check(box.needs_frame(state, box.Input{ x: 70.0, y: 10.0 }), "motion onto another box")
   check(box.needs_frame(state, box.Input{ x: 20.0, y: 12.0, text: "a" }), "typing")
-  duplicates(persistent, arena)
-  composing(persistent, arena)
+  duplicates()
+  composing()
+  }
 }
 
 // An input method composition draws at the caret, moves it, inserts nothing
 // and asks the window for text input at the caret.
-fn composing(persistent: *mem.Arena, arena: *mem.Arena) {
-  state := box.push_state(persistent, measure, nil, 16.0)
+fn composing() {
+  region {
+  state := box.push_state(measure, nil, 16.0)
   context := ui.Context{ style: ui.DefaultStyle }
   storage: [64]u8
   edit := box.Edit{}
@@ -160,12 +155,13 @@ fn composing(persistent: *mem.Arena, arena: *mem.Arena) {
     if round < 5 {
       input = inputs[round]
     }
-    mem.arena_reset(arena)
-    ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 300, height: 100 })
-    box.begin(state, arena, input, 300.0, 100.0, 1.0 / 60.0)
-    _ = box.text_field(state, "field", storage[..], &edit)
-    box.end(state, &context)
-    ui.end(&context)
+    region {
+      ui.begin(&context, ui.Input{}, ui.Rect{ width: 300, height: 100 })
+      box.begin(state, input, 300.0, 100.0, 1.0 / 60.0)
+      _ = box.text_field(state, "field", storage[..], &edit)
+      box.end(state, &context)
+      ui.end(&context)
+    }
     if round == 3 {
       caret_x = state.text_input_rect[0]
     }
@@ -174,38 +170,43 @@ fn composing(persistent: *mem.Arena, arena: *mem.Arena) {
   check(edit.length == 2, "composition inserts nothing")
   // "か" is three bytes; the caret sits one measured code unit run further.
   check(state.text_input_rect[0] == caret_x + measure(nil, "か"), "caret follows composition cursor")
+  }
 }
 
 // Equal labels in one frame get derived keys; reduced motion snaps; scale
 // multiplies pixel sizes and padding.
-fn duplicates(persistent: *mem.Arena, arena: *mem.Arena) {
-  state := box.push_state(persistent, measure, nil, 16.0)
+fn duplicates() {
+  region {
+  state := box.push_state(measure, nil, 16.0)
   context := ui.Context{ style: ui.DefaultStyle }
   for round in 0..3 {
-    mem.arena_reset(arena)
-    ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 200, height: 200 })
-    box.begin(state, arena, box.Input{ x: 5.0, y: 5.0 }, 200.0, 200.0, 1.0 / 60.0)
-    first := box.button(state, "Same")
-    second := box.button(state, "Same")
-    check(first.box != second.box, "duplicate labels make distinct boxes")
-    box.end(state, &context)
-    ui.end(&context)
+    region {
+      ui.begin(&context, ui.Input{}, ui.Rect{ width: 200, height: 200 })
+      box.begin(state, box.Input{ x: 5.0, y: 5.0 }, 200.0, 200.0, 1.0 / 60.0)
+      first := box.button(state, "Same")
+      second := box.button(state, "Same")
+      check(first.box != second.box, "duplicate labels make distinct boxes")
+      box.end(state, &context)
+      ui.end(&context)
+    }
   }
   state.reduced_motion = true
   state.scale = 2.0
   for round in 0..2 {
-    mem.arena_reset(arena)
-    ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 200, height: 200 })
-    box.begin(state, arena, box.Input{ x: 5.0, y: 5.0 }, 200.0, 200.0, 1.0 / 60.0)
-    hovered := box.button(state, "Same")
-    _ = box.button(state, "Same")
-    box.end(state, &context)
-    ui.end(&context)
-    if round == 1 {
-      check(hovered.box.hot_t == 1.0, "reduced motion snaps")
-      // Text 32 plus padding 2 * 10 * 2.
-      check(hovered.box.size[0] == 72.0, "scale applies to padding")
+    region {
+      ui.begin(&context, ui.Input{}, ui.Rect{ width: 200, height: 200 })
+      box.begin(state, box.Input{ x: 5.0, y: 5.0 }, 200.0, 200.0, 1.0 / 60.0)
+      hovered := box.button(state, "Same")
+      _ = box.button(state, "Same")
+      box.end(state, &context)
+      ui.end(&context)
+      if round == 1 {
+        check(hovered.box.hot_t == 1.0, "reduced motion snaps")
+        // Text 32 plus padding 2 * 10 * 2.
+        check(hovered.box.size[0] == 72.0, "scale applies to padding")
+      }
     }
+  }
   }
 }
 '''

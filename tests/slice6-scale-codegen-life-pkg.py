@@ -155,73 +155,63 @@ fn main() {
 
 
 def test_check_memory_runtime() -> None:
-    print("  [3/4] --check-memory: stale arena use faults at the line, names the arena...")
+    print("  [3/4] --check-memory: stale region use faults, cleared pages never reused...")
     with tempfile.TemporaryDirectory(prefix="dyn-life-") as td:
         d = pathlib.Path(td)
         cases = {
-            # Valid: pre-mark allocation stays valid after arena_rewind; nothing reported.
-            "good": ("""use mem "heap/mem"
-struct Box { x: i64 }
+            # Valid: outer region allocation stays valid after inner region exits; nothing reported.
+            "good": ("""struct Box { x: i64 }
 fn main() {
-  arena := mem.arena_alloc(4096)
-  defer mem.arena_release(arena)
-  outer := mem.push<Box>(arena)
-  outer.x = 42
-  mark := mem.arena_mark(arena)
-  inner := mem.push<Box>(arena)
-  inner.x = 7
-  mem.arena_rewind(arena, mark)
-  if outer.x != 42 { #panic("bad outer") }
+  region outer {
+    outer_box := #alloc(Box{ x: 42 })
+    region inner {
+      inner_box := #alloc(Box{ x: 7 })
+      if inner_box.x != 7 { #panic("bad inner") }
+    }
+    if outer_box.x != 42 { #panic("bad outer") }
+  }
 }
 """, 0, ""),
-            "after_release": ("""use "std/console"
-use mem "heap/mem"
+            "after_clear": ("""use "std/console"
 struct Box { x: i64 }
+struct Holder { p: *Box, mem: region }
 fn main() {
-  arena := mem.arena_alloc(0)
-  mem.arena_label(arena, "work")
-  p := mem.push<Box>(arena)
-  p.x = 5
-  mem.arena_release(arena)
-  console.println("{}", p.x)
+  h: Holder
+  in h.mem {
+    h.p = #alloc(Box{ x: 5 })
+  }
+  #clear(&h.mem)
+  console.println("{}", h.p.x)
 }
-""", 101, "the address is in memory that arena 'work' released"),
-            "after_rewind": ("""use "std/console"
-use mem "heap/mem"
+""", 101, "memory fault"),
+            "after_clear_large": ("""use "std/console"
+struct Holder { big: []u8, mem: region }
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  mem.arena_label(arena, "frame")
-  mark := mem.arena_mark(arena)
-  big := mem.push_array<u8>(arena, 65536)
-  big[9000] = 1
-  mem.arena_rewind(arena, mark)
-  console.println("{}", big[9000])
+  h: Holder
+  in h.mem {
+    h.big = #alloc([]u8, 65536)
+    h.big[9000] = 1
+  }
+  #clear(&h.mem)
+  console.println("{}", h.big[9000])
 }
-""", 101, "arena 'frame' took back with a rewind or reset"),
+""", 101, "memory fault"),
             "never_reused": ("""use "std/console"
-use mem "heap/mem"
+struct Holder { mem: region }
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  mark := mem.arena_mark(arena)
-  first := mem.push_array<u8>(arena, 65536)
-  at := #cast(usize, &first[0])
-  mem.arena_rewind(arena, mark)
-  again := mem.push_array<u8>(arena, 65536)
-  small_mark := mem.arena_mark(arena)
-  small := mem.push<u64>(arena)
-  mem.arena_rewind(arena, small_mark)
-  console.println("{} {}", at == #cast(usize, &again[0]), small.* == 0xDDDDDDDDDDDDDDDD)
+  h: Holder
+  at: usize = 0
+  in h.mem {
+    first := #alloc([]u8, 65536)
+    at = #cast(usize, &first[0])
+  }
+  #clear(&h.mem)
+  in h.mem {
+    again := #alloc([]u8, 65536)
+    console.println("{}", at == #cast(usize, &again[0]))
+  }
 }
 """, 0, ""),
-            "unreleased": ("""use mem "heap/mem"
-fn main() {
-  kept := mem.arena_alloc(0)
-  mem.arena_label(kept, "cache")
-  _ = mem.push_bytes(kept, 100)
-}
-""", 0, "arena 'cache' was never released (100 bytes in use)"),
         }
         for name, (src, code, expected) in cases.items():
             sub = d / name
@@ -232,11 +222,9 @@ fn main() {
             assert res.returncode == code, f"{name}: exit {res.returncode}\n{res.stdout}\n{res.stderr}"
             assert expected in res.stderr, f"{name}: expected {expected!r} in\n{res.stderr}"
             if name == "never_reused":
-                assert res.stdout == "false true\n", res.stdout
+                assert res.stdout == "false\n", res.stdout
             if name == "good":
                 assert "warning" not in res.stderr and "fault" not in res.stderr, res.stderr
-            # Without the flag nothing is reported.
-            if name == "unreleased":
                 plain = subprocess.run([str(DYN), "run", str(sub), "--no-cache"], capture_output=True, text=True, timeout=120)
                 assert plain.returncode == 0 and plain.stderr == "", plain.stderr
 

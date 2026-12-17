@@ -17,7 +17,6 @@ use ui "heap/ui"
 use "core/io"
 use software "heap/ui/software"
 use errors "core/io"
-use mem "heap/mem"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }
 fn kind_of(err: io.IoErr) Kind {
@@ -136,13 +135,13 @@ fn main() {
  }
  check(api.get_error() == 0)
  // A glyph wider than hardware textures succeeds when only one pixel is visible.
- arena := mem.arena_alloc(0)
- defer { mem.arena_release(arena) }
  check(renderer.max_texture > 0 && renderer.max_texture < 1048576)
- wide := Wide{pixels:mem.push_array<u8>(arena, #cast(usize,renderer.max_texture)+1)}
- wide.pixels[0] = 255
- single := ui.Command{kind:ui.Kind.Glyph,bounds:ui.Rect{width:32,height:32},clip:ui.Rect{x:2,y:2,width:1,height:1},glyph_x:2,glyph_y:2,color:ui.Color{r:255,a:255}}
- check(!failed(gpu_render(&renderer,&single,32,32,software.Font{data:&wide,glyph:wide_bitmap,line_height:1})))
+ region {
+  wide := Wide{pixels:#alloc([]u8, #cast(usize,renderer.max_texture)+1)}
+  wide.pixels[0] = 255
+  single := ui.Command{kind:ui.Kind.Glyph,bounds:ui.Rect{width:32,height:32},clip:ui.Rect{x:2,y:2,width:1,height:1},glyph_x:2,glyph_y:2,color:ui.Color{r:255,a:255}}
+  check(!failed(gpu_render(&renderer,&single,32,32,software.Font{data:&wide,glyph:wide_bitmap,line_height:1})))
+ }
  pixel: [4]u8
  api.read_pixels(2,29,1,1,gl.Rgba,gl.UnsignedByte,&pixel[0])
  check(pixel[0] == 255 && pixel[1] == 0 && pixel[2] == 0 && pixel[3] == 255 && api.get_error() == 0)

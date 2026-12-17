@@ -189,33 +189,44 @@ fn find(name: str) usize {
 
 fn main() {
   program := process.start()
-  mode := program.args[1]
-  if mode[0] == 't' && mode.len == 5 {
-    // trace K [NAME]: every primitive, or one.
-    count := number(program.args[2])
-    only := Names.len
-    if program.args.len > 3 {
-      only = find(program.args[3])
+  is_trace := false
+  count: usize = 0
+  only := Names.len
+  name: usize = 0
+  samples: usize = 0
+  repeats: usize = 0
+  in program.mem {
+    mode := program.args[1]
+    if mode[0] == 't' && mode.len == 5 {
+      is_trace = true
+      count = number(program.args[2])
+      if program.args.len > 3 {
+        only = find(program.args[3])
+      }
+    } else {
+      name = find(program.args[2])
+      samples = number(program.args[3])
+      repeats = number(program.args[4])
     }
-    for name in 0..Names.len {
-      if only != Names.len && name != only { continue }
+  }
+  if is_trace {
+    // trace K [NAME]: every primitive, or one.
+    for idx in 0..Names.len {
+      if only != Names.len && idx != only { continue }
       // A first call outside the windows: SHA-256 picks its hardware path
       // with cpuid once, on the first call.
-      prepare(name, 0)
-      run(name)
+      prepare(idx, 0)
+      run(idx)
       for k in 0..count {
-        prepare(name, k)
-        marker(0xC7000000 + #cast(u64, name))
-        run(name)
-        marker(0xC7E00000 + #cast(u64, name))
+        prepare(idx, k)
+        marker(0xC7000000 + #cast(u64, idx))
+        run(idx)
+        marker(0xC7E00000 + #cast(u64, idx))
       }
     }
     return
   }
   // time NAME SAMPLES REPEATS
-  name := find(program.args[2])
-  samples := number(program.args[3])
-  repeats := number(program.args[4])
   classes := mem_classes(samples)
   if samples > times.len { #panic("too many samples") }
   fixed_secret: [64]u8

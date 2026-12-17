@@ -1,37 +1,47 @@
-// Output: a page grown in an arena. raw writes markup the generator wrote
-// itself; text writes bytes from a page or a source file, escaped.
+// Output: a page grown in the active region. raw writes markup the generator
+// wrote itself; text writes bytes from a page or a source file, escaped.
 
-use "heap/mem"
 use "heap/strings"
 
-struct Out {
-  arena: *mem.Arena,
+nocopy struct Out {
   buffer: strings.Builder,
 }
 
-fn out(arena: *mem.Arena) Out {
-  return Out{ arena: arena, buffer: strings.Builder{ arena: arena } }
+fn out() Out {
+  return Out{}
 }
 
-fn raw(o: *Out, markup: str) {
+fn ensure(o: *Out, extra: usize) in region {
+  need := strings.len(&o.buffer) + extra
+  if need <= o.buffer.buf.cap { return }
+  cap := o.buffer.buf.cap
+  if cap < 256 { cap = 256 }
+  for cap < need {
+    cap = cap * 2
+  }
+  strings.reserve(&o.buffer, cap)
+}
+
+fn raw(o: *Out, markup: str) in region {
+  ensure(o, markup.len)
   strings.push(&o.buffer, markup)
 }
 
-fn text(o: *Out, value: str) {
+fn text(o: *Out, value: str) in region {
   start: usize = 0
   for i in 0..value.len {
     replacement := html_escape(value[i])
     if replacement.len != 0 {
-      strings.push(&o.buffer, value[start..i])
-      strings.push(&o.buffer, replacement)
+      raw(o, value[start..i])
+      raw(o, replacement)
       start = i + 1
     }
   }
-  strings.push(&o.buffer, value[start..])
+  raw(o, value[start..])
 }
 
-fn number(o: *Out, value: usize) {
-  raw(o, strings.format(o.arena, "{}", value))
+fn number(o: *Out, value: usize) in region {
+  raw(o, strings.format("{}", value))
 }
 
 fn written(o: *const Out) str {
@@ -50,13 +60,13 @@ fn html_escape(byte: u8) str {
 
 // value as a JSON string, quotes included. Line breaks and tabs become
 // spaces: the index only holds short excerpts.
-fn json_string(o: *Out, value: str) {
+fn json_string(o: *Out, value: str) in region {
   raw(o, "\"")
   start: usize = 0
   for i in 0..value.len {
     byte := value[i]
     if byte == '"' || byte == '\\' || byte < 0x20 {
-      strings.push(&o.buffer, value[start..i])
+      raw(o, value[start..i])
       if byte == '"' {
         raw(o, "\\\"")
       } else if byte == '\\' {
@@ -67,6 +77,6 @@ fn json_string(o: *Out, value: str) {
       start = i + 1
     }
   }
-  strings.push(&o.buffer, value[start..])
+  raw(o, value[start..])
   raw(o, "\"")
 }

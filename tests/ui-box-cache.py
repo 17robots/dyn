@@ -9,26 +9,21 @@ import private_display  # hides the desktop display; see tests/private_display.p
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 SOURCE = r'''use box "heap/ui/box"
-use mem "heap/mem"
 fn check(ok: bool, why: []const u8) { if !ok { #panic(why) } }
 fn measure(data: *u8, text: []const u8) f32 { _ = data
   return #cast(f32, text.len) * 8.0 }
-fn start(state: *box.State, frame: *mem.Arena) {
-  mem.arena_reset(frame)
-  box.begin(state, frame, box.Input{}, 100.0, 100.0, 0.02)
+fn start(state: *box.State) {
+  box.begin(state, box.Input{}, 100.0, 100.0, 0.02)
 }
 fn main() {
-  persistent := mem.arena_alloc(0)
-  frame := mem.arena_alloc(0)
-  defer { mem.arena_release(frame)
-    mem.arena_release(persistent) }
-  state := box.push_state(persistent, measure, nil, 16.0)
+  region {
+  state := box.push_state(measure, nil, 16.0)
   key := box.key_bytes(0, "explicit###identity")
   check(key != box.key(0, "explicit###identity"), "explicit identity does not parse label suffix")
   encoded: [8]u8 = [35,35,35,0,0,0,0,0]
   check(box.key_number(7, 0x232323) == box.key_bytes(7, encoded[..]), "numeric little-endian full bytes")
   check(box.key(7, "shown###identity") == box.key(7, "changed###identity"), "label suffix remains stable")
-  start(state, frame)
+  start(state)
   first := box.build_key(state, 0, key, "first")
   second := box.build_key(state, 0, key, "second")
   check(first != second && first.key != second.key, "duplicate identities derive separate boxes")
@@ -37,21 +32,22 @@ fn main() {
   second_key := second.key
   check(box.find(state, key) == first && box.find(state, second_key) == second, "lookup current frame")
   box.layout(state)
-  start(state, frame)
+  start(state)
   check(box.find(state, key) == nil, "previous frame is not current lookup")
   repeated := box.build_key(state, 0, key, "changed")
   repeated_second := box.build_key(state, 0, key, "changed second")
   check(repeated == first && repeated.user_data == 31 && repeated_second.key == second_key && repeated_second.user_data == 47, "caller identities persist across builds")
   box.layout(state)
   for i in 0..3 {
-    start(state, frame)
+    start(state)
     _ = box.build_key(state, 0, box.key_number(99, #cast(u64, i)), "temporary")
     box.layout(state)
   }
-  start(state, frame)
+  start(state)
   fresh := box.build_key(state, 0, key, "fresh")
   check(fresh.user_data == 0 && box.find(state, second_key) == nil, "expired caller state clears on recycle")
   box.layout(state)
+  }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-box-cache-') as directory:

@@ -17,7 +17,6 @@ use gzip "heap/compress/gzip"
 use io "core/io"
 use "std/console"
 use fs "std/fs"
-use memory "heap/mem"
 fn require(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 struct Source { bytes: []const u8, at: usize, chunk: usize }
 fn source_read(data: rawptr, destination: []u8) usize!io.IoErr {
@@ -56,54 +55,53 @@ fn check(encoded: []const u8, expected: []const u8, wrapped: bool, corrupt: bool
   }
 }
 fn fixture(encoded_path: str, expected_path: str, wrapped: bool, corrupt: bool) {
-  owned := memory.arena_alloc(4000000)
-  encoded := fs.read_all(owned, encoded_path, 1000000) catch { #panic("cannot read a fixture") }
-  expected := fs.read_all(owned, expected_path, 1000000) catch { #panic("cannot read a fixture") }
-  chunks: [5]usize = [1, 257, 258, 33025, 65536]
-  for chunk in chunks {
-    check(encoded, expected, wrapped, corrupt, chunk, 7, 33026)
-    // Bytewise output already exercises every boundary with minimum history.
-    // Larger chunks cover the second storage/input configuration without
-    // repeating millions of debug-mode reader calls on shared CI runners.
-    if chunk != 1 { check(encoded, expected, wrapped, corrupt, chunk, 1024, 65536) }
-  }
-  if !wrapped && !corrupt {
-    inflated := deflate.decompress(owned, encoded) catch { #panic("one-shot inflate") }
-    require(inflated.value.len == expected.len, "one-shot inflate")
-    for i in 0..inflated.value.len { require(inflated.value[i] == expected[i], "one-shot output") }
-    destination := memory.push_bytes(owned, expected.len)
-    result: deflate.Progress
-    progressive := deflate.InflateState{}
-    prefix: usize = 0
-    for prefix < encoded.len {
-      prefix += 1024
-      if prefix > encoded.len { prefix = encoded.len }
-      result = deflate.resume(&progressive, destination, encoded[..prefix]) catch { #panic("linear resume error") }
+  region {
+    encoded := fs.read_all(encoded_path, 1000000) catch { #panic("cannot read a fixture") }
+    expected := fs.read_all(expected_path, 1000000) catch { #panic("cannot read a fixture") }
+    chunks: [5]usize = [1, 257, 258, 33025, 65536]
+    for chunk in chunks {
+      check(encoded, expected, wrapped, corrupt, chunk, 7, 33026)
+      // Bytewise output already exercises every boundary with minimum history.
+      // Larger chunks cover the second storage/input configuration without
+      // repeating millions of debug-mode reader calls on shared CI runners.
+      if chunk != 1 { check(encoded, expected, wrapped, corrupt, chunk, 1024, 65536) }
     }
-    require(result.ended && result.written == expected.len, "linear resume completion")
-    for i in 0..destination.len { require(destination[i] == expected[i], "linear resume output") }
-    tiny: [1]u8
-    capacity := deflate.InflateState{}
-    result = deflate.resume(&capacity, tiny[..], encoded) catch { #panic("linear output capacity") }
-    require(!result.ended && result.full && capacity.full, "linear output capacity")
-  }
-  if wrapped {
-    // One member at a time through the one-shot decoder.
-    at: usize = 0
-    total: usize = 0
-    for at < encoded.len {
-      member := gzip.decompress(owned, encoded[at..]) catch {
-        require(corrupt, "one-shot gunzip")
-        memory.arena_release(owned)
-        return
+    if !wrapped && !corrupt {
+      inflated := deflate.decompress(encoded) catch { #panic("one-shot inflate") }
+      require(inflated.value.len == expected.len, "one-shot inflate")
+      for i in 0..inflated.value.len { require(inflated.value[i] == expected[i], "one-shot output") }
+      destination := #alloc([]u8, expected.len)
+      result: deflate.Progress
+      progressive := deflate.InflateState{}
+      prefix: usize = 0
+      for prefix < encoded.len {
+        prefix += 1024
+        if prefix > encoded.len { prefix = encoded.len }
+        result = deflate.resume(&progressive, destination, encoded[..prefix]) catch { #panic("linear resume error") }
       }
-      for i in 0..member.value.len { require(member.value[i] == expected[total + i], "one-shot gunzip output") }
-      total += member.value.len
-      at += member.consumed
+      require(result.ended && result.written == expected.len, "linear resume completion")
+      for i in 0..destination.len { require(destination[i] == expected[i], "linear resume output") }
+      tiny: [1]u8
+      capacity := deflate.InflateState{}
+      result = deflate.resume(&capacity, tiny[..], encoded) catch { #panic("linear output capacity") }
+      require(!result.ended && result.full && capacity.full, "linear output capacity")
     }
-    require(!corrupt && total == expected.len, "one-shot gunzip end")
+    if wrapped {
+      // One member at a time through the one-shot decoder.
+      at: usize = 0
+      total: usize = 0
+      for at < encoded.len {
+        member := gzip.decompress(encoded[at..]) catch {
+          require(corrupt, "one-shot gunzip")
+          return
+        }
+        for i in 0..member.value.len { require(member.value[i] == expected[total + i], "one-shot gunzip output") }
+        total += member.value.len
+        at += member.consumed
+      }
+      require(!corrupt && total == expected.len, "one-shot gunzip end")
+    }
   }
-  memory.arena_release(owned)
 }
 fn main() {
 CALLS

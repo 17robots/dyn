@@ -91,7 +91,6 @@ EXPECTED = '9 1\n16 32 16\n11 13\n3 1.5\n2 1\n0 5'
 
 STD = '''use "core/io"
 use "std/console"
-use "heap/mem"
 use "core/slice"
 use "core/math"
 use "core/sort"
@@ -101,22 +100,23 @@ struct Node { value: i32, next: *Node }
 fn main() {
   out := console.stdout()
   backing: [4096]u8
-  arena := mem.arena_from_buffer(backing[..])
-  node := mem.push<Node>(arena)
-  nodes := mem.push_array<Node>(arena, 4)
-  nodes[3].value = 7
-  node.value = 9
-  #init(node)
-  one := mem.push<i64>(arena)
-  many := mem.push_array<u16>(arena, 3)
-  bytes := mem.push_bytes(arena, 8)
-  slice.fill(bytes, 5)
-  io.println_to(out, "{} {} {} {} {}", node.value, nodes[3].value, one.*, many[2], bytes[7]) catch {}
-  xs: [4]i32 = [1, 2, 3, 4]
-  _ = slice.move(xs[1..], xs[..3])
-  slice.swap(&xs[0], &xs[3])
-  slice.zero(nodes)
-  io.println_to(out, "{} {} {} {}", xs[0], xs[3], slice.equal(xs[1..3], xs[2..4]), nodes[3].value) catch {}
+  region backing[..] {
+    node := #alloc(Node)
+    nodes := #alloc([]Node, 4)
+    nodes[3].value = 7
+    node.value = 9
+    #init(node)
+    one := #alloc(i64)
+    many := #alloc([]u16, 3)
+    bytes := #alloc([]u8, 8)
+    slice.fill(bytes, 5)
+    io.println_to(out, "{} {} {} {} {}", node.value, nodes[3].value, one.*, many[2], bytes[7]) catch {}
+    xs: [4]i32 = [1, 2, 3, 4]
+    _ = slice.move(xs[1..], xs[..3])
+    slice.swap(&xs[0], &xs[3])
+    slice.zero(nodes)
+    io.println_to(out, "{} {} {} {}", xs[0], xs[3], slice.equal(xs[1..3], xs[2..4]), nodes[3].value) catch {}
+  }
   x: u32 = 7
   io.println_to(out, "{} {} {} {} {}", math.min(x, 3), math.max(2.5, 4.0), math.clamp(15, 0, 10), math.abs(-4), math.narrow<u8>(200)) catch {}
   big: [40]i64
@@ -261,7 +261,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-generics-') as temporary:
         result = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
         assert result.stdout.strip() == STD_EXPECTED, (release, result.stdout, result.stderr)
     for message, body in STD_ERRORS.items():
-        (std/'main.dyn').write_text('use "heap/mem"\nuse "core/math"\nstruct Node { value: i32 }\nfn main() {\n' + body + '\n}\n')
+        (std/'main.dyn').write_text('use "core/math"\nstruct Node { value: i32 }\nfn main() {\n' + body + '\n}\n')
         checked = run('check', str(std))
         assert checked.returncode != 0 and message in checked.stderr, (message, checked.stderr)
     (std/'main.dyn').write_text('use "core/math"\nfn main() {\n  _ = math.narrow<u8>(300)\n}\n')

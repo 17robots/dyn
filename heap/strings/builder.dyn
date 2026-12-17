@@ -1,101 +1,79 @@
-use "heap/mem"
 use io "core/io"
 use "core/fmt"
-use "core/slice"
 
 // Byte and UTF-8 string construction share this byte-oriented builder. No UTF-8
-// validation is implied. A builder grows in the arena it holds: start from
-// strings.make_builder(arena, capacity), strings.Builder{ arena: arena }, or
-// strings.Builder{ storage: bytes, arena: arena } to use caller storage first.
+// validation is implied. A builder grows in the active region: start from
+// `b: strings.Builder` or `strings.make_builder(capacity)`.
 // For fixed storage that must not grow, write into a fmt.Buffer.
-pub nocopy struct Builder { storage: []u8, length: usize, arena: *mem.Arena }
+pub nocopy struct Builder {
+  buf: [..]u8,
+  out: rawptr,
+}
 
-// Returns a builder with at least capacity bytes preallocated in arena.
-pub fn make_builder(arena: *mem.Arena, capacity: usize) Builder {
-  state := Builder{ arena: arena }
+// Returns a builder with at least capacity bytes preallocated in the active region.
+pub fn make_builder(capacity: usize) Builder in region {
+  state: Builder
   if capacity > 0 {
-    reserve(&state, capacity)
+    #reserve(&state.buf, capacity)
   }
   return #take(&state)
 }
 
 // Ownership: returned view borrows builder storage; no copy.
 // Invalidation: reacquire after mutation; backing storage must remain alive.
-// Allocation: none.
 pub fn bytes(state: *const Builder) []const u8 {
-  return state.storage[..state.length]
+  return state.buf[..]
 }
 
 // Ownership: returned str view borrows builder storage; no copy.
 pub fn text(state: *const Builder) str {
-  return #cast(str, state.storage[..state.length])
+  return #cast(str, state.buf[..])
 }
 
 // Number of bytes currently written to state.
 pub fn len(state: *const Builder) usize {
-  return state.length
+  return state.buf.len
 }
 
 // Whether no bytes have been written to state.
 pub fn is_empty(state: *const Builder) bool {
-  return state.length == 0
+  return state.buf.len == 0
 }
 
 // Empties the builder. Keeps capacity.
 pub fn clear(state: *Builder) {
-  state.length = 0
+  #clear(&state.buf)
 }
 
-// Exact capacity reservation in the builder's arena. Panics when the builder
-// has no arena or the arena is exhausted. Storage that is the arena's newest
-// push grows in place when its block has room; otherwise the bytes move and
-// the old buffer stays allocated until the caller rewinds or resets the arena.
-pub fn reserve(state: *Builder, capacity: usize) {
-  if state.length > state.storage.len {
-    #panic("builder length is past its storage")
+// Ensures capacity bytes are reserved in the active region.
+pub fn reserve(state: *Builder, capacity: usize) in region {
+  if capacity > state.buf.cap {
+    #reserve(&state.buf, capacity)
   }
-  if capacity <= state.storage.len { return }
-  arena := state.arena
-  if arena == nil {
-    #panic("strings.Builder has no arena (use strings.make_builder or Builder{ arena: arena })")
-  }
-  if at_cursor(arena, state.storage, capacity - state.storage.len) {
-    _ = mem.push_bytes(arena, capacity - state.storage.len)
-    state.storage = #slice(&state.storage[0], capacity)
-    return
-  }
-  storage := mem.push_bytes(arena, capacity)
-  _ = slice.move(storage, state.storage[..state.length])
-  state.storage = storage
 }
 
-// Whether bytes end at the arena's cursor with extra more bytes free in the
-// same block, so push_bytes(arena, extra) continues them.
-fn at_cursor(arena: *const mem.Arena, data: []const u8, extra: usize) bool {
-  if data.len == 0 { return false }
-  block := arena.current
-  cursor := #cast(usize, &block.data[0]) + block.offset
-  return #cast(usize, &data[0]) + data.len == cursor && block.data.len - block.offset >= extra
-}
-
-// Appends source bytes, growing geometrically in the builder's arena. Panics when
-// the builder has no arena or the arena cannot hold the selected capacity.
-// Existing views must be reacquired after mutation. Source may borrow this
-// builder.
-pub fn push_bytes(state: *Builder, source: []const u8) {
-  if state.length > state.storage.len {
-    #panic("builder length is past its storage")
-  }
+// Appends source bytes, growing geometrically in the active region.
+// Source may borrow this builder.
+pub fn push_bytes(state: *Builder, source: []const u8) in region {
+  if source.len == 0 { return }
   maximum := #cast(usize, -1)
-  if source.len > maximum - state.length {
+  if source.len > maximum - state.buf.len {
     #panic("builder size overflow")
   }
-  required := state.length + source.len
-  if required > state.storage.len {
-    capacity := state.storage.len
-    if capacity < 64 {
-      capacity = 64
+  required := state.buf.len + source.len
+  // If source aliases state.buf and a resize would reallocate, copy source first.
+  src := source
+  if required > state.buf.cap && state.buf.len > 0 {
+    base := #cast(usize, &state.buf[0])
+    end := base + state.buf.len
+    sbase := #cast(usize, &source[0])
+    if sbase >= base && sbase < end {
+      src = #clone(source)
     }
+  }
+  if required > state.buf.cap {
+    capacity := state.buf.cap
+    if capacity < 64 { capacity = 64 }
     for capacity < required {
       if capacity > maximum / 2 {
         capacity = required
@@ -103,35 +81,43 @@ pub fn push_bytes(state: *Builder, source: []const u8) {
       }
       capacity *= 2
     }
-    reserve(state, capacity)
+    #reserve(&state.buf, capacity)
   }
-  _ = slice.move(state.storage[state.length..], source)
-  state.length += source.len
+  for b in src {
+    #push(&state.buf, b)
+  }
 }
 
-// Appends source text, growing geometrically in the builder's arena.
-pub fn push(state: *Builder, source: str) {
+// Appends source text, growing geometrically in the active region.
+pub fn push(state: *Builder, source: str) in region {
   push_bytes(state, #cast([]const u8, source))
 }
 
-// Appends one byte, growing geometrically in the builder's arena.
-pub fn push_byte(state: *Builder, byte: u8) {
-  one: [1]u8 = [byte]
-  push_bytes(state, one[..])
+// Appends one byte, growing geometrically in the active region.
+pub fn push_byte(state: *Builder, byte: u8) in region {
+  #push(&state.buf, byte)
 }
 
 fn builder_write(data: rawptr, source: []const u8) usize!io.IoErr {
-  push_bytes(#cast(*Builder, data), source)
+  b := #cast(*Builder, data)
+  if b.out == nil {
+    #panic("strings.Builder writer has no bound region")
+  }
+  reg := #cast(*region, &b.out)
+  in reg {
+    push_bytes(b, source)
+  }
   return source.len
 }
 
-// An io.Writer that appends written bytes into state, growing in its arena.
-pub fn writer(state: *Builder) io.Writer {
+// An io.Writer that appends written bytes into state, growing in the active region.
+pub fn writer(state: *Builder) io.Writer in region out {
+  state.out = #cast(*const rawptr, &out).*
   return io.Writer{ data: state, write: builder_write }
 }
 
-// Formats template with arguments onto the end of state, growing in its arena.
-pub fn push_format(state: *Builder, template: str, arguments: ...any) {
+// Formats template with arguments onto the end of state, growing in the active region.
+pub fn push_format(state: *Builder, template: str, arguments: ...any) in region {
   stack: [512]u8
   fast := fmt.buffer(stack[..])
   overflowed := false

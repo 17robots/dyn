@@ -1,0 +1,4 @@
+#target(kernel: none, arch: x86_64)
+fn none_boot_region() NoneBootRegion {
+  return NoneBootRegion{}
+}

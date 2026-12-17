@@ -1,6 +1,6 @@
 #target(processes: yes)
-use mem "heap/mem"
 use io "core/io"
+use "core/slice"
 use builder "heap/strings"
 use time "std/time"
 
@@ -37,7 +37,7 @@ fn native_stream(stream: Redirect) isize {
 // the terminal's foreground group: Ctrl-C at the terminal does not reach it,
 // and on Linux and macOS reading the terminal stops it, so redirect its input.
 pub struct Options { input: Redirect, output: Redirect, error: Redirect, environment: []const str, directory: str, group: bool }
-// A running child process, in the arena spawn was given; pass the pointer
+// A running child process, allocated in the active region; pass the pointer
 // around rather than copying the Child. active is true until a wait or close
 // reaps it. group is true from a spawn with Options.group until close; job is
 // the Windows Job Object handle (0 elsewhere).
@@ -58,11 +58,9 @@ pub fn errors_str(captured: *const Captured) str {
 }
 
 // Fails with InvalidInput for inputs spawn rejects: an empty path or
-// argv, NUL in any text, an environment entry without '=' (or starting with
-// it), or any of them in arena's unallocated space, where spawn's own
-// allocations would overwrite it. std/process/pty checks its inputs the
-// same way.
-pub fn check_spawn(arena: *mem.Arena, path: str, arguments: []const str, environment: []const str, directory: str) !io.IoErr {
+// argv, NUL in any text, or an environment entry without '=' (or starting with
+// it). std/process/pty checks its inputs the same way.
+pub fn check_spawn(path: str, arguments: []const str, environment: []const str, directory: str) !io.IoErr {
   if path.len == 0 || arguments.len == 0 { fail .InvalidInput }
   if has_nul(#cast([]const u8, path)) || has_nul(#cast([]const u8, directory)) { fail .InvalidInput }
   for argument in arguments {
@@ -78,39 +76,14 @@ pub fn check_spawn(arena: *mem.Arena, path: str, arguments: []const str, environ
     }
     if !equal { fail .InvalidInput }
   }
-  if inputs_overlap(arena, path, arguments, environment, directory) { fail .InvalidInput }
 }
 
-// Whether any input lies in the arena's unallocated tail. Already allocated
-// arena inputs stay stable.
-fn inputs_overlap(arena: *mem.Arena, path: str, arguments: []const str, environment: []const str, directory: str) bool {
-  if mem.arena_overlaps_unallocated(arena, #cast([]const u8, path)) || mem.arena_overlaps_unallocated(arena, #cast([]const u8, directory)) {
-    return true
-  }
-  if arguments.len > 0 {
-    slots := #slice(#cast(*const u8, &arguments[0]), arguments.len * #sizeof(str))
-    if mem.arena_overlaps_unallocated(arena, slots) { return true }
-  }
-  if environment.len > 0 {
-    slots := #slice(#cast(*const u8, &environment[0]), environment.len * #sizeof(str))
-    if mem.arena_overlaps_unallocated(arena, slots) { return true }
-  }
-  for argument in arguments {
-    if mem.arena_overlaps_unallocated(arena, #cast([]const u8, argument)) { return true }
-  }
-  for entry in environment {
-    if mem.arena_overlaps_unallocated(arena, #cast([]const u8, entry)) { return true }
-  }
-  return false
-}
-
-// Starts path with arguments (argv[0] first). The Child lives in arena.
-// Inputs check_spawn rejects, an input in the arena's free space among them,
-// fail with InvalidInput.
-pub fn spawn(arena: *mem.Arena, path: str, arguments: []const str, configuration: Options) *Child!io.IoErr {
-  try check_spawn(arena, path, arguments, configuration.environment, configuration.directory)
-  child := mem.push<Child>(arena)
-  child.* = try spawn_native(arena, path, arguments, configuration)
+// Starts path with arguments (argv[0] first). The Child lives in the active
+// region. Inputs check_spawn rejects fail with InvalidInput.
+pub fn spawn(path: str, arguments: []const str, configuration: Options) *Child!io.IoErr in region {
+  try check_spawn(path, arguments, configuration.environment, configuration.directory)
+  child := #alloc(Child)
+  child.* = try spawn_native(path, arguments, configuration)
   return child
 }
 // Waits for child to end; nonblocking returns at once with finished false
@@ -173,22 +146,14 @@ pub fn close(child: *Child) {
 // instead.
 pub struct CaptureOptions { timeout: i64, no_wait: bool, output_limit: usize, error_limit: usize }
 
-// Drains both streams fairly into growing arena slices, valid until caller
-// rewind/reset/release. Exhaustion panics and deferred cleanup reaps the child.
+// Drains both streams fairly into slices in the active region.
 // A timeout or limit is not a failure: the capture stops, keeps the output so
 // far, and sets timed_out or limit_reached. Limits terminate and reap the
 // direct child; descendants are not killed unless configuration.group is
 // set, in which case the whole tree is killed when the capture ends, whether
-// it stopped early or not. A nonzero exit code is a
-// successful capture. Other failures keep nothing and rewind the capture's
-// allocations. An input in the arena's free space fails with InvalidInput.
-pub fn capture(arena: *mem.Arena, path: str, arguments: []const str,
-  configuration: Options, policy: CaptureOptions) Captured!io.IoErr {
-  // Inputs in the arena's unallocated tail would be overwritten by the
-  // capture's own allocations before spawn copies them.
-  if inputs_overlap(arena, path, arguments, configuration.environment, configuration.directory) { fail .InvalidInput }
-  mark := mem.arena_mark(arena)
-  errdefer mem.arena_rewind(arena, mark)
+// it stopped early or not. A nonzero exit code is a successful capture.
+pub fn capture(path: str, arguments: []const str,
+  configuration: Options, policy: CaptureOptions) Captured!io.IoErr in region out {
   config := configuration
   borrowed_input: isize = -1
   if config.input.set {
@@ -211,85 +176,100 @@ pub fn capture(arena: *mem.Arena, path: str, arguments: []const str,
   defer close_native(stderr.input)
   config.output = redirect(stdout.output)
   config.error = redirect(stderr.output)
-  child := spawn(arena, path, arguments, config) catch err {
+  region scratch {
+    child := spawn(path, arguments, config) catch err {
+      close_native(stdout.output)
+      close_native(stderr.output)
+      fail err
+    }
     close_native(stdout.output)
     close_native(stderr.output)
-    fail err
-  }
-  close_native(stdout.output)
-  close_native(stderr.output)
-  defer close(child)
-  has_deadline := policy.no_wait || policy.timeout > 0
-  wait_limit: u64 = 0
-  if !policy.no_wait && has_deadline {
-    // Rounded up, so the capture never stops before timeout.
-    wait_limit = #cast(u64, (policy.timeout - 1) / time.Millisecond + 1)
-  }
-  started := milliseconds_native()
-  output := builder.Builder{ arena: arena }
-  errors := builder.Builder{ arena: arena }
-  out_end: bool = false
-  err_end: bool = false
-  result := Captured{}
-  buffer: [65536]u8
-  outer: for {
-    progress: bool = false
-    for stream_index in 0..2 {
-      ended := out_end
-      handle := stdout.input
-      state := &output
-      limit := policy.output_limit
-      if stream_index == 1 {
-        ended = err_end
-        handle = stderr.input
-        state = &errors
-        limit = policy.error_limit
-      }
-      if !ended {
-        destination := buffer[..]
-        probing := limit > 0 && state.length == limit
-        if probing {
-          destination = destination[..1]
-        } else {
-          if limit > 0 && limit - state.length < destination.len {
-            destination = destination[..limit - state.length]
+    defer close(child)
+    has_deadline := policy.no_wait || policy.timeout > 0
+    wait_limit: u64 = 0
+    if !policy.no_wait && has_deadline {
+      // Rounded up, so the capture never stops before timeout.
+      wait_limit = #cast(u64, (policy.timeout - 1) / time.Millisecond + 1)
+    }
+    started := milliseconds_native()
+    output := builder.make_builder(0)
+    errors := builder.make_builder(0)
+    out_end: bool = false
+    err_end: bool = false
+    result := Captured{}
+    buffer: [65536]u8
+    outer: for {
+      progress: bool = false
+      for stream_index in 0..2 {
+        ended := out_end
+        handle := stdout.input
+        state := &output
+        limit := policy.output_limit
+        if stream_index == 1 {
+          ended = err_end
+          handle = stderr.input
+          state = &errors
+          limit = policy.error_limit
+        }
+        if !ended {
+          destination := buffer[..]
+          current_len := builder.len(state)
+          probing := limit > 0 && current_len == limit
+          if probing {
+            destination = destination[..1]
+          } else {
+            if limit > 0 && limit - current_len < destination.len {
+              destination = destination[..limit - current_len]
+            }
           }
+          read := try read_native(handle, destination)
+          if probing && read.count > 0 {
+            result.limit_reached = true
+            break outer
+          } else if read.count > 0 {
+            progress = true
+            builder.push_bytes(state, destination[..read.count])
+          }
+          if stream_index == 0 { out_end = read.ended } else { err_end = read.ended }
         }
-        read := try read_native(handle, destination)
-        if probing && read.count > 0 {
-          result.limit_reached = true
-          break outer
-        } else if read.count > 0 {
-          progress = true
-          builder.push_bytes(state, destination[..read.count])
+      }
+      if child.active {
+        exited := try wait(child, true)
+        if exited.finished {
+          result.exit = exited
         }
-        if stream_index == 0 { out_end = read.ended } else { err_end = read.ended }
+      }
+      if out_end && err_end && !child.active { break }
+      if has_deadline && milliseconds_native() - started >= wait_limit {
+        result.timed_out = true
+        break
+      }
+      if !progress {
+        sleep_native()
       }
     }
-    if child.active {
-      exited := try wait(child, true)
-      if exited.finished {
-        result.exit = exited
+    in out {
+      out_src := builder.bytes(&output)
+      if out_src.len > 0 {
+        out_dst := #alloc([]u8, out_src.len)
+        _ = slice.copy(out_dst, out_src)
+        result.output = out_dst
+      }
+      err_src := builder.bytes(&errors)
+      if err_src.len > 0 {
+        err_dst := #alloc([]u8, err_src.len)
+        _ = slice.copy(err_dst, err_src)
+        result.errors = err_dst
       }
     }
-    if out_end && err_end && !child.active { break }
-    if has_deadline && milliseconds_native() - started >= wait_limit {
-      result.timed_out = true
-      break
-    }
-    if !progress {
-      sleep_native()
-    }
+    return result
   }
-  result.output = output.storage[..output.length]
-  result.errors = errors.storage[..errors.length]
-  return result
 }
 
-// Like capture, returning stdout and stderr as str views over the captured arena bytes.
-pub fn capture_text(arena: *mem.Arena, path: str, arguments: []const str,
-  configuration: Options, policy: CaptureOptions) CapturedText!io.IoErr {
-  raw := try capture(arena, path, arguments, configuration, policy)
+// Like capture, returning stdout and stderr as str views over the captured bytes.
+pub fn capture_text(path: str, arguments: []const str,
+  configuration: Options, policy: CaptureOptions) CapturedText!io.IoErr in region {
+  raw := try capture(path, arguments, configuration, policy)
   return CapturedText{
     output: #cast(str, raw.output),
     errors: #cast(str, raw.errors),
@@ -297,4 +277,46 @@ pub fn capture_text(arena: *mem.Arena, path: str, arguments: []const str,
     timed_out: raw.timed_out,
     limit_reached: raw.limit_reached,
   }
+}
+
+// Options for run_with. Zero fields inherit directory and environment with no
+// timeout or output limit.
+pub struct RunOptions {
+  directory: str,
+  environment: []const str,
+  timeout: i64,
+  output_limit: usize,
+  error_limit: usize,
+  group: bool,
+}
+
+// Runs arguments (resolving arguments[0] on PATH when it contains no separator)
+// and captures stdout and stderr as UTF-8 text views in the active region.
+pub fn run_with(arguments: []const str, options: RunOptions) CapturedText!io.IoErr in region out {
+  if arguments.len == 0 || arguments[0].len == 0 { fail .InvalidInput }
+  region scratch {
+    resolved := try find_executable(arguments[0])
+    in out {
+      return try capture_text(
+        resolved,
+        arguments,
+        Options{
+          directory: options.directory,
+          environment: options.environment,
+          group: options.group,
+        },
+        CaptureOptions{
+          timeout: options.timeout,
+          output_limit: options.output_limit,
+          error_limit: options.error_limit,
+        },
+      )
+    }
+  }
+}
+
+// Runs arguments with default RunOptions (PATH lookup, inherited environment
+// and working directory) and returns captured stdout/stderr text and exit status.
+pub fn run(arguments: []const str) CapturedText!io.IoErr in region {
+  return try run_with(arguments, RunOptions{})
 }

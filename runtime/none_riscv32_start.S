@@ -115,6 +115,32 @@ dyn_memory_start:
 dyn_memory_end:
     la a0, __dyn_heap_end
     ret
+.global dyn_heap_is_boot
+dyn_heap_is_boot:
+#ifndef DYN_RUNTIME_NONE
+    la a0, .Lheap_boot_val
+    lw a0, 0(a0)
+#else
+    li a0, 0
+#endif
+    ret
+.global dyn_image_start
+dyn_image_start:
+#ifndef DYN_RUNTIME_NONE
+    la a0, _start
+#else
+    li a0, 0
+#endif
+    ret
+.global dyn_image_end
+dyn_image_end:
+#ifndef DYN_RUNTIME_NONE
+    la a0, .Limage_end_val
+    lw a0, 0(a0)
+#else
+    li a0, 0
+#endif
+    ret
 // dyn_panic(message, length: u64): the length's high word arrives in a2.
 .global dyn_panic
 dyn_panic:
@@ -517,6 +543,12 @@ dyn_irq_vector:
     csrw mtvec, a0
     ret
 #ifndef DYN_RUNTIME_NONE
+.data
+.p2align 2
+.weak __dyn_heap_boot
+.Lheap_boot_val: .long __dyn_heap_boot
+.weak __dyn_image_end
+.Limage_end_val: .long __dyn_image_end
 .bss
 .p2align 2
 .global dyn_boot_hart

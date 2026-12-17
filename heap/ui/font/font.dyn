@@ -1,6 +1,5 @@
 use font "heap/font"
 use software "heap/ui/software"
-use mem "heap/mem"
 use math "core/math"
 use parse "core/parse"
 use layout "heap/text/layout"
@@ -10,18 +9,22 @@ use layout "heap/text/layout"
 // draws a laid-out text.
 
 // Keep this state at a stable address while rendering. Face and its bytes outlive
-// the adapter; arena stores bitmaps until reset. A failure is sticky until reset
-// by the caller. The software renderer receives an invalid glyph on failure.
-// failure is the first failure, kept until the caller resets the adapter.
-pub struct Adapter { face: *const font.Face, arena: *mem.Arena, pixels_per_em: u16, failed: bool, failure: parse.ParseErr }
+// the adapter; the region bound by renderer stores bitmaps until it exits. A failure
+// is sticky until reset by the caller. The software renderer receives an invalid glyph
+// on failure. failure is the first failure, kept until the caller resets the adapter.
+pub struct Adapter { face: *const font.Face, out: rawptr, pixels_per_em: u16, failed: bool, failure: parse.ParseErr }
 fn glyph(raw: rawptr, codepoint: u32) software.Glyph {
   state := #cast(*Adapter, raw)
-  if state.failed { return software.Glyph{ width: -1 } }
+  if state.failed || state.out == nil { return software.Glyph{ width: -1 } }
   index := font.glyph_index(state.face, codepoint)
-  value := font.raster(state.arena, state.face, index, state.pixels_per_em) catch err {
-    state.failed = true
-    state.failure = err
-    return software.Glyph{ width: -1 }
+  reg := #cast(*region, &state.out)
+  value: font.Bitmap
+  in reg {
+    value = font.raster(state.face, index, state.pixels_per_em) catch err {
+      state.failed = true
+      state.failure = err
+      return software.Glyph{ width: -1 }
+    }
   }
   scale := #cast(f64, state.pixels_per_em) / #cast(f64, state.face.units_per_em)
   ascent := #cast(i32, math.ceil(state.face.ascent * scale))
@@ -29,8 +32,8 @@ fn glyph(raw: rawptr, codepoint: u32) software.Glyph {
   return software.Glyph{ pixels: value.pixels, width: #cast(i32, value.width), height: #cast(i32, value.height), stride: value.width,
     x_offset: value.x_offset, y_offset: value.y_offset + ascent, advance: value.advance }
 }
-pub fn renderer(state: *Adapter) software.Font {
-  if state.face == nil || state.arena == nil || state.face.units_per_em == 0 || state.pixels_per_em == 0 || state.pixels_per_em > 256 {
+pub fn renderer(state: *Adapter) software.Font in region out {
+  if state.face == nil || state.face.units_per_em == 0 || state.pixels_per_em == 0 || state.pixels_per_em > 256 {
     state.failed = true
     state.failure = .Invalid(0)
     return software.Font{}
@@ -41,6 +44,7 @@ pub fn renderer(state: *Adapter) software.Font {
     state.failure = .Invalid(0)
     return software.Font{}
   }
+  state.out = #cast(*const rawptr, &out).*
   scale := #cast(f64, state.pixels_per_em) / #cast(f64, state.face.units_per_em)
   return software.Font{ data: state, glyph: glyph, line_height: #cast(i32, math.ceil(height * scale)) }
 }
@@ -57,7 +61,7 @@ fn atlas_glyph(raw: rawptr, codepoint: u32) software.Glyph {
     x_offset: glyph.x_offset, y_offset: glyph.y_offset, advance: glyph.advance }
 }
 // No allocation or rerasterization. Keep the atlas descriptor at a stable address
-// and its backing arena alive throughout rendering.
+// and its backing region alive throughout rendering.
 pub fn atlas_renderer(atlas: *font.Atlas) software.Font {
   return software.Font{ data: atlas, glyph: atlas_glyph, line_height: atlas.line_height }
 }

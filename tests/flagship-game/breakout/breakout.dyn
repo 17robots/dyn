@@ -1,7 +1,6 @@
 // Breakout core: fixed-step simulation and a software renderer. Platform
 // independent, so it also builds for wasm32-browser. Positions use 1/256 pixel
 // fixed point so every target computes the same frames.
-use "heap/mem"
 
 pub const Width: i32 = 160
 pub const Height: i32 = 120
@@ -150,10 +149,10 @@ fn add(list: *DrawList, rect: Rect) {
   list.count += 1
 }
 
-// Builds this frame's draw list in the frame arena, then rasterizes it.
+// Builds this frame's draw list in the active region, then rasterizes it.
 // pixels holds Width * Height RGBA values.
-pub fn render(game: *const Game, frame: *mem.Arena, pixels: []u32) {
-  list := DrawList{ rects: mem.push_array<Rect>(frame, MaxRects) }
+pub fn render(game: *const Game, pixels: []u32) in region {
+  list := DrawList{ rects: #alloc([]Rect, MaxRects) }
   add(&list, Rect{ width: Width, height: Height, color: 0xFF201810 })
   row: i32 = 0
   for row < Rows {

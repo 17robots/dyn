@@ -5,7 +5,6 @@
 // cleanly today and migrate seamlessly to component hosts.
 
 use io "core/io"
-use mem "heap/mem"
 
 // ---- wasi:clocks/monotonic-clock & wall-clock ----
 
@@ -157,8 +156,8 @@ pub fn poll_list(list: []const Pollable, ready_out: []u32) usize {
 
 // ---- wasi:cli/environment & wasi:filesystem/preopens ----
 
-pub fn cli_arguments(arena: *mem.Arena) [][]const u8!io.IoErr {
-  return try arguments(arena)
+pub fn cli_arguments() [][]const u8!io.IoErr in region {
+  return try arguments()
 }
 
 pub struct Descriptor {

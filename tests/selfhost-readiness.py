@@ -13,7 +13,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 SOURCE = r'''use "std/console"
-use "heap/mem"
 use "std/process"
 struct Symbol { name: str, value: u8 }
 struct Symbols { entries: [8]Symbol, count: usize }
@@ -96,20 +95,21 @@ fn expression(p: *Compiler, symbols: *const Symbols, depth: usize) {
 }
 fn main() {
   storage: [16384]u8
-  arena := mem.arena_from_buffer(storage[..])
-  arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
-  if arguments.len != 2 { #panic("arguments") }
-  symbols := Symbols{}
-  if !insert(&symbols, "alpha", '4') || !insert(&symbols, "beta", '7') { #panic("insert") }
-  if insert(&symbols, "alpha", '8') || lookup(&symbols, "absent").ok { #panic("symbols") }
-  for name in ["c", "d", "e", "f", "g", "h"] { if !insert(&symbols, name, '0') { #panic("capacity") } }
-  if insert(&symbols, "full", '0') { #panic("overflow") }
-  p := Compiler{ source: arguments[1] }
-  expression(&p, &symbols, 0)
-  space(&p)
-  if p.cursor != p.source.len { fail(&p, p.cursor) }
-  if p.failed { console.println("error:{}", p.offset) }
-  else { console.println("{}", p.code[..p.used]) }
+  region storage[..] {
+    arguments := process.arguments() catch { #panic("cannot read arguments") }
+    if arguments.len != 2 { #panic("arguments") }
+    symbols := Symbols{}
+    if !insert(&symbols, "alpha", '4') || !insert(&symbols, "beta", '7') { #panic("insert") }
+    if insert(&symbols, "alpha", '8') || lookup(&symbols, "absent").ok { #panic("symbols") }
+    for name in ["c", "d", "e", "f", "g", "h"] { if !insert(&symbols, name, '0') { #panic("capacity") } }
+    if insert(&symbols, "full", '0') { #panic("overflow") }
+    p := Compiler{ source: arguments[1] }
+    expression(&p, &symbols, 0)
+    space(&p)
+    if p.cursor != p.source.len { fail(&p, p.cursor) }
+    if p.failed { console.println("error:{}", p.offset) }
+    else { console.println("{}", p.code[..p.used]) }
+  }
 }
 '''
 

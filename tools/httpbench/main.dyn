@@ -7,7 +7,6 @@
 // errors. Latency is recorded in a log-linear histogram (about 1.5% error).
 use "core/fmt"
 use "std/console"
-use "heap/mem"
 use "std/net"
 use "std/net/http"
 use "core/parse"
@@ -48,10 +47,10 @@ fn bucket_of(micros: u64) usize {
 }
 
 fn bucket_value(index: usize) u64 {
-  if index < 1024 { return #cast(u64, index) }
+  if index < 1024 { return index }
   bits := #cast(u64, (index - 1024) / 64) + 10
   mantissa := #cast(u64, (index - 1024) % 64)
-  return (#cast(u64, 64) + mantissa) << (bits - 6)
+  return (64 + mantissa) << (bits - 6)
 }
 
 fn now_micros() u64 {
@@ -124,88 +123,88 @@ fn percentile(buckets: []const u64, total: u64, fraction_thousandths: u64) u64 {
 }
 
 fn main() i32 {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  arguments := process.arguments(arena) catch { #panic("httpbench: cannot read the arguments") }
-  if arguments.len < 5 {
-    console.eprintln("usage: httpbench PORT PATH CONNECTIONS SECONDS [A.B.C.D]")
-    return 2
-  }
-  values := arguments
-  port := argument_u64(values, 1)
-  connections := argument_u64(values, 3)
-  seconds := argument_u64(values, 4)
-  if port == 0 || port > 65535 || connections == 0 || connections > 4096 || seconds == 0 {
-    console.eprintln("httpbench: PORT 1..65535, CONNECTIONS 1..4096, SECONDS > 0")
-    return 2
-  }
-  octets: [4]u8 = [127, 0, 0, 1]
-  if values.len > 5 {
-    at: usize = 0
-    for i in 0..4 {
-      end := at
-      for end < values[5].len && values[5][end] != '.' {
-        end += 1
+  region bench(label: "httpbench") {
+    arguments := process.arguments() catch { #panic("httpbench: cannot read the arguments") }
+    if arguments.len < 5 {
+      console.eprintln("usage: httpbench PORT PATH CONNECTIONS SECONDS [A.B.C.D]")
+      return 2
+    }
+    values := arguments
+    port := argument_u64(values, 1)
+    connections := argument_u64(values, 3)
+    seconds := argument_u64(values, 4)
+    if port == 0 || port > 65535 || connections == 0 || connections > 4096 || seconds == 0 {
+      console.eprintln("httpbench: PORT 1..65535, CONNECTIONS 1..4096, SECONDS > 0")
+      return 2
+    }
+    octets: [4]u8 = [127, 0, 0, 1]
+    if values.len > 5 {
+      at: usize = 0
+      for i in 0..4 {
+        end := at
+        for end < values[5].len && values[5][end] != '.' {
+          end += 1
+        }
+        part := parse.value<u64>(values[5][at..end]) catch 256
+        if part > 255 {
+          console.eprintln("httpbench: bad IPv4 address")
+          return 2
+        }
+        octets[i] = #cast(u8, part)
+        at = end + 1
       }
-      part := parse.value<u64>(values[5][at..end]) catch 256
-      if part > 255 {
-        console.eprintln("httpbench: bad IPv4 address")
-        return 2
+    }
+    request_storage: [1024]u8
+    request := fmt.buffer(request_storage[..])
+    fmt.write_str(&request, "GET ")
+    fmt.write_str(&request, values[2])
+    fmt.write_str(&request, " HTTP/1.1\r\nHost: bench\r\n\r\n")
+    if fmt.overflowed(&request) {
+      console.eprintln("httpbench: PATH too long")
+      return 2
+    }
+    shared := #alloc(Shared)
+    shared.address = socket.ipv4(octets[0], octets[1], octets[2], octets[3], #cast(u16, port))
+    shared.request = fmt.bytes(&request)
+    count := #cast(usize, connections)
+    clients := #alloc([]Client, count)
+    started: usize = 0
+    for i in 0..count {
+      clients[i].shared = shared
+      clients[i].thread = thread.spawn(client_main, &clients[i], thread.SpawnOptions{ stack_size: ReceiveSize + 128 * 1024 }) catch {
+        console.eprintln("httpbench: cannot start client threads")
+        atomic.store_u32(&shared.stopping, 1, atomic.SeqCst)
+        break
       }
-      octets[i] = #cast(u8, part)
-      at = end + 1
+      started += 1
     }
-  }
-  request_storage: [1024]u8
-  request := fmt.buffer(request_storage[..])
-  fmt.write_str(&request, "GET ")
-  fmt.write_str(&request, values[2])
-  fmt.write_str(&request, " HTTP/1.1\r\nHost: bench\r\n\r\n")
-  if fmt.overflowed(&request) {
-    console.eprintln("httpbench: PATH too long")
-    return 2
-  }
-  shared := mem.push<Shared>(arena)
-  shared.address = socket.ipv4(octets[0], octets[1], octets[2], octets[3], #cast(u16, port))
-  shared.request = fmt.bytes(&request)
-  count := #cast(usize, connections)
-  clients := mem.push_array<Client>(arena, count)
-  started: usize = 0
-  for i in 0..count {
-    clients[i].shared = shared
-    clients[i].thread = thread.spawn(arena, client_main, &clients[i], thread.SpawnOptions{ stack_size: ReceiveSize + 128 * 1024 }) catch {
-      console.eprintln("httpbench: cannot start client threads")
-      atomic.store_u32(&shared.stopping, 1, atomic.SeqCst)
-      break
+    begin := now_micros()
+    time.sleep(#cast(i64, seconds) * time.Second)
+    atomic.store_u32(&shared.stopping, 1, atomic.SeqCst)
+    elapsed := now_micros() - begin
+    buckets := #alloc([]u64, BucketCount)
+    requests: u64 = 0
+    errors: u64 = 0
+    for i in 0..started {
+      thread.join(clients[i].thread) catch {}
+      requests += clients[i].requests
+      errors += clients[i].errors
+      for b in 0..BucketCount {
+        buckets[b] += clients[i].buckets[b]
+      }
     }
-    started += 1
-  }
-  begin := now_micros()
-  time.sleep(#cast(i64, seconds) * time.Second)
-  atomic.store_u32(&shared.stopping, 1, atomic.SeqCst)
-  elapsed := now_micros() - begin
-  buckets := mem.push_array<u64>(arena, BucketCount)
-  requests: u64 = 0
-  errors: u64 = 0
-  for i in 0..started {
-    thread.join(clients[i].thread) catch {}
-    requests += clients[i].requests
-    errors += clients[i].errors
-    for b in 0..BucketCount {
-      buckets[b] += #cast(u64, clients[i].buckets[b])
+    if started < count {
+      errors += count - started
     }
-  }
-  if started < count {
-    errors += #cast(u64, count - started)
-  }
-  rate := requests * 1000000 / elapsed
-  max: u64 = 0
-  for i in 0..BucketCount {
-    if buckets[i] > 0 {
-      max = bucket_value(i)
+    rate := requests * 1000000 / elapsed
+    max: u64 = 0
+    for i in 0..BucketCount {
+      if buckets[i] > 0 {
+        max = bucket_value(i)
+      }
     }
+    console.println("requests {} rate {} p50_us {} p99_us {} max_us {} errors {}", requests, rate,
+      percentile(buckets, requests, 500), percentile(buckets, requests, 990), max, errors)
   }
-  console.println("requests {} rate {} p50_us {} p99_us {} max_us {} errors {}", requests, rate,
-    percentile(buckets, requests, 500), percentile(buckets, requests, 990), max, errors)
   return 0
 }

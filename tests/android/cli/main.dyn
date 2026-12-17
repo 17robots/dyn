@@ -1,15 +1,14 @@
 // tests/android.py: a command-line program for adb shell or qemu.
 use "std/console"
-use mem "heap/mem"
 use process "std/process"
 
 fn main() {
-  arena := mem.arena_alloc(1 << 16)
-  defer mem.arena_release(arena)
-  arguments := process.arguments(arena) catch { #panic("arguments") }
-  last: str = "none"
-  if arguments.len > 1 {
-    last = arguments[arguments.len - 1]
+  region {
+    arguments := process.arguments() catch { #panic("arguments") }
+    last: str = "none"
+    if arguments.len > 1 {
+      last = arguments[arguments.len - 1]
+    }
+    console.println("hello from Dyn on Android, {} arguments, last {}", arguments.len, last)
   }
-  console.println("hello from Dyn on Android, {} arguments, last {}", arguments.len, last)
 }

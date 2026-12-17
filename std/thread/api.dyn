@@ -1,10 +1,9 @@
-use mem "heap/mem"
 use io "core/io"
 
 pub type IoErr = io.IoErr
 
 // Stack size of a thread whose SpawnOptions leave both stack fields zero.
-pub const DefaultStackSize: usize = 128 * mem.KiB
+pub const DefaultStackSize: usize = 128 * 1024
 
 // How a thread gets its stack. A nonempty stack is used as the thread's
 // stack, borrowed until join; otherwise the thread owns a stack of
@@ -35,7 +34,7 @@ fn resolved_stack_size(options: SpawnOptions) usize {
 // std/thread/posix supplies one for programs whose threads call C libraries.
 pub struct Spawner {
   data: rawptr,
-  spawn: fn(rawptr, *mem.Arena, usize, fn(rawptr) isize, rawptr) rawptr,
+  spawn: fn(rawptr, usize, fn(rawptr) isize, rawptr) rawptr in region,
   join: fn(rawptr, rawptr) bool,
 }
 
@@ -44,39 +43,28 @@ pub struct Spawner {
 // borrowed stack under 256 bytes or a nil entry fails with InvalidInput; a
 // system failure carries the system's code.
 //
-//   t := try thread.spawn(arena, work, &job, thread.SpawnOptions{})
+//   t := try thread.spawn(work, &job, thread.SpawnOptions{})
 //   defer thread.join(t) catch {}
-pub fn spawn<C>(arena: *mem.Arena, entry: fn(*C), context: *C, options: SpawnOptions) *Thread!io.IoErr {
+pub fn spawn<C>(entry: fn(*C), context: *C, options: SpawnOptions) *Thread!io.IoErr in region {
   if entry == nil { fail .InvalidInput }
-  // On failure the arena goes back to where it was, box included.
-  mark := mem.arena_mark(arena)
-  box := mem.push<VoidEntry>(arena)
+  box := #alloc(VoidEntry)
   box.run = #cast(fn(rawptr), entry)
   box.data = context
   start := #cast(fn(rawptr) isize, run_void_entry)
-  if options.stack.len != 0 {
-    return spawn_untyped(arena, options.stack, start, box) catch err {
-      mem.arena_rewind(arena, mark)
-      fail err
-    }
-  }
-  return spawn_with_size_untyped(arena, resolved_stack_size(options), start, box) catch err {
-    mem.arena_rewind(arena, mark)
-    fail err
-  }
+  if options.stack.len != 0 { return try spawn_untyped(options.stack, start, box) }
+  return try spawn_with_size_untyped(resolved_stack_size(options), start, box)
 }
 
 // Threads started through a scope are all joined by scope_join, so their
 // contexts may live on the stack of the function that owns the scope:
 //
-//   scope := thread.scope(arena)
+//   scope := thread.scope()
 //   defer thread.scope_join(&scope)
 //   try thread.scope_spawn(&scope, work, &job, thread.SpawnOptions{})
 //
 // The deferred join also runs when try or fail leaves the function early.
-// Thread nodes come from arena; keep it unrewound until scope_join returns.
+// Thread nodes come from the active region; keep it alive until scope_join returns.
 pub nocopy struct Scope {
-  arena: *mem.Arena,
   first: *ScopeThread,
 }
 
@@ -85,16 +73,15 @@ struct ScopeThread {
   next: *ScopeThread,
 }
 
-pub fn scope(arena: *mem.Arena) Scope {
-  return Scope{ arena: arena }
+pub fn scope() Scope {
+  return Scope{}
 }
 
 // Starts entry(context) inside scope, as spawn does. context must stay
 // alive and unmoved until scope_join.
-pub fn scope_spawn<C>(scope: *Scope, entry: fn(*C), context: *C, options: SpawnOptions) !io.IoErr {
-  if scope.arena == nil { #panic("create a scope with thread.scope before scope_spawn") }
-  started := try spawn(scope.arena, entry, context, options)
-  node := mem.push<ScopeThread>(scope.arena)
+pub fn scope_spawn<C>(scope: *Scope, entry: fn(*C), context: *C, options: SpawnOptions) !io.IoErr in region {
+  started := try spawn(entry, context, options)
+  node := #alloc(ScopeThread)
   node.thread = started
   node.next = scope.first
   scope.first = node
@@ -114,16 +101,16 @@ pub fn scope_join(scope: *Scope) {
 // Runs body over 0..count, split into one contiguous part per core, on
 // threads that are all joined before parallel_for returns:
 //
-//   try thread.parallel_for(arena, pixels.len, &job, shade)
+//   try thread.parallel_for(pixels.len, &job, shade)
 //
 // body(context, start, end) handles start..end. Every part shares context
 // read-only: write results into your own part of an output slice (a slice
 // field of the context stays writable), and keep anything every part
 // updates in a sync.Locked or an atomic. The calling thread runs the last
-// part. A count of 0 does nothing. Thread nodes and stacks come from arena.
+// part. A count of 0 does nothing.
 // When a thread cannot start, the parts already started finish and the
 // failure is returned; the remaining parts do not run.
-pub fn parallel_for<C>(arena: *mem.Arena, count: usize, context: *const C, body: fn(*const C, usize, usize)) !io.IoErr {
+pub fn parallel_for<C>(count: usize, context: *const C, body: fn(*const C, usize, usize)) !io.IoErr {
   if count == 0 { return }
   parts := cpu_count()
   if parts > count {
@@ -133,19 +120,21 @@ pub fn parallel_for<C>(arena: *mem.Arena, count: usize, context: *const C, body:
     parts = 1
   }
   size := (count + parts - 1) / parts
-  group := scope(arena)
-  defer scope_join(&group)
-  start: usize = 0
-  for count - start > size {
-    part := mem.push<Part>(arena)
-    part.context = #cast(rawptr, context)
-    part.body = #cast(fn(rawptr, usize, usize), body)
-    part.start = start
-    part.end = start + size
-    try scope_spawn(&group, run_part, part, SpawnOptions{})
-    start += size
+  region scratch {
+    group := scope()
+    defer scope_join(&group)
+    start: usize = 0
+    for count - start > size {
+      part := #alloc(Part)
+      part.context = #cast(rawptr, context)
+      part.body = #cast(fn(rawptr, usize, usize), body)
+      part.start = start
+      part.end = start + size
+      try scope_spawn(&group, run_part, part, SpawnOptions{})
+      start += size
+    }
+    body(context, start, count)
   }
-  body(context, start, count)
 }
 
 struct Part {

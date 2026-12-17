@@ -8,7 +8,6 @@ use crypto "core/crypto/core"
 use io "core/io"
 use random "std/crypto/random"
 use hex "heap/encoding/hex"
-use mem "heap/mem"
 use http "std/net/http"
 use "core/slice"
 
@@ -76,21 +75,21 @@ pub fn remember(cache: *Cache, token: str, user: i64, csrf: str, data: []const u
   return Session{ user: user, csrf: #cast(str, slot.csrf[..]), data: slot.data[..slot.data_length] }
 }
 
-// A fresh token and CSRF secret in arena, and the cookie that carries the
-// token for a session that lasts duration nanoseconds (Secure, HttpOnly,
-// SameSite=Lax, Path=/; the cookie's Max-Age counts whole seconds): pass it
-// in ResponseOptions.cookies or to http.redirect. Browsers keep Secure
+// A fresh token and CSRF secret in the active region, and the cookie that
+// carries the token for a session that lasts duration nanoseconds (Secure,
+// HttpOnly, SameSite=Lax, Path=/; the cookie's Max-Age counts whole seconds):
+// pass it in ResponseOptions.cookies or to http.redirect. Browsers keep Secure
 // cookies sent over plain HTTP only from localhost; to try a server over
 // plain HTTP from another host, clear cookie.secure. Fails with System when
 // the system has no randomness.
-pub fn start(arena: *mem.Arena, duration: i64) New!io.IoErr {
+pub fn start(duration: i64) New!io.IoErr in region {
   seconds := duration / NanosecondsPerSecond
   // Hex takes two characters a byte.
   raw: [TokenLength / 2]u8
   random.fill(raw[..]) catch { fail .System(0) }
-  token := #cast(str, hex.encode(arena, raw[..]))
+  token := #cast(str, hex.encode(raw[..]))
   random.fill(raw[..CsrfLength / 2]) catch { fail .System(0) }
-  csrf := #cast(str, hex.encode(arena, raw[..CsrfLength / 2]))
+  csrf := #cast(str, hex.encode(raw[..CsrfLength / 2]))
   cookie := http.Cookie{ name: CookieName, value: token, path: "/", max_age: seconds, secure: true, http_only: true, same_site: .Lax }
   return New{ token: token, csrf: csrf, cookie: cookie }
 }

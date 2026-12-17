@@ -990,12 +990,15 @@ static bool write_text_file(const char *path, const char *content) {
 
 int dyn_init_command(int argc, char **argv) {
   bool lib = false;
+  bool web = false;
   const char *dir = ".";
   bool have_dir = false;
   for (int i = 2; i < argc; ++i) {
     const char *a = argv[i];
     if (!strcmp(a, "--lib")) {
       lib = true;
+    } else if (!strcmp(a, "--web")) {
+      web = true;
     } else if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
       dyn_cli_help("init");
       return 0;
@@ -1009,6 +1012,10 @@ int dyn_init_command(int argc, char **argv) {
       fprintf(stderr, "error: unexpected argument '%s' for init\n", a);
       return 2;
     }
+  }
+  if (lib && web) {
+    fprintf(stderr, "error: init accepts either --lib or --web, not both\n");
+    return 2;
   }
   if (!*dir) {
     fprintf(stderr, "error: directory path cannot be empty\n");
@@ -1077,12 +1084,58 @@ int dyn_init_command(int argc, char **argv) {
       "fn test_add() {\n"
       "  testing.expect_equal(add(2, 3), 5, \"2 + 3 == 5\")\n"
       "}\n";
+  static const char web_main_content[] =
+      "use \"core/io\"\n"
+      "use \"heap/strings\"\n"
+      "use \"std/console\"\n"
+      "use \"std/net/http\"\n"
+      "use \"std/net/http/evented\"\n"
+      "\n"
+      "fn format_greeting(name: str) str in region {\n"
+      "  if name.len == 0 { return \"hello, world\" }\n"
+      "  return strings.format(\"hello, {}\", name)\n"
+      "}\n"
+      "\n"
+      "fn handle_index(res: *http.Response, req: *const http.Request, _state: *http.Empty) !io.IoErr {\n"
+      "  _ = req\n"
+      "  try http.text(res, 200, \"hello from dyn\")\n"
+      "}\n"
+      "\n"
+      "fn handle_hello(res: *http.Response, req: *const http.Request, _state: *http.Empty) !io.IoErr {\n"
+      "  name := http.param(req, \"name\") catch \"\"\n"
+      "  region {\n"
+      "    try http.text(res, 200, format_greeting(name))\n"
+      "  }\n"
+      "}\n"
+      "\n"
+      "fn main() {\n"
+      "  routes: [2]http.Route = [\n"
+      "    http.get(\"/\", handle_index),\n"
+      "    http.get(\"/hello/:name\", handle_hello),\n"
+      "  ]\n"
+      "  router := http.router(routes[..], nil)\n"
+      "  console.println(\"listening on http://127.0.0.1:8080\")\n"
+      "  evented.listen_router(\"127.0.0.1:8080\", &router, evented.ListenOptions{}) catch err {\n"
+      "    console.println(\"server error: {}\", err)\n"
+      "  }\n"
+      "}\n";
+  static const char web_test_content[] =
+      "use \"std/testing\"\n"
+      "\n"
+      "fn test_format_greeting() {\n"
+      "  region {\n"
+      "    testing.expect_equal(format_greeting(\"\"), \"hello, world\", \"default greeting\")\n"
+      "    testing.expect_equal(format_greeting(\"dyn\"), \"hello, dyn\", \"named greeting\")\n"
+      "  }\n"
+      "}\n";
   static const char gitignore_content[] =
       "/deps/\n"
       "/build/\n";
+  const char *selected_src = lib ? lib_content : (web ? web_main_content : main_content);
+  const char *selected_test = lib ? lib_test_content : (web ? web_test_content : main_test_content);
   if (!write_text_file(manifest_path, dcf_content) ||
-      !write_text_file(src_path, lib ? lib_content : main_content) ||
-      !write_text_file(test_path, lib ? lib_test_content : main_test_content))
+      !write_text_file(src_path, selected_src) ||
+      !write_text_file(test_path, selected_test))
     goto done;
   bool wrote_ignore = false;
   if (!path_exists(ignore_path)) {

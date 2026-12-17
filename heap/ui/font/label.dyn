@@ -9,9 +9,9 @@ fn coordinate(value: f64) Coordinate {
   return Coordinate{ value: #cast(i64, math.floor(value + 0.5)), ok: true }
 }
 // Layout and text need survive only this call; draw commands copy positions
-// and codepoints into the current frame arena. The font used to render must
+// and codepoints into the active frame region. The font used to render must
 // match the metrics used to build the layout.
-pub fn label(context: *ui.Context, bounds: ui.Rect, value: *const layout.Layout, tint: ui.Color) {
+pub fn label(context: *ui.Context, bounds: ui.Rect, value: *const layout.Layout, tint: ui.Color) in region {
   for glyph in value.glyphs {
     x := coordinate(bounds.x + glyph.x)
     y := coordinate(bounds.y + glyph.y)

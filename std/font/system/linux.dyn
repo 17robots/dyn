@@ -1,15 +1,15 @@
 #target(kernel: linux)
 
-fn font_directories(arena: *mem.Arena, output: []str) usize {
+fn font_directories(output: []str) usize in region {
   output[0] = "/usr/share/fonts"
   output[1] = "/usr/local/share/fonts"
   count: usize = 2
-  user := home(arena)
+  user := home()
   if user.len != 0 {
     parts: [2]str = [user, ".local/share/fonts"]
-    output[2] = strings.join(arena, parts[..], "/")
+    output[2] = strings.join(parts[..], "/")
     legacy: [2]str = [user, ".fonts"]
-    output[3] = strings.join(arena, legacy[..], "/")
+    output[3] = strings.join(legacy[..], "/")
     count = 4
   }
   return count

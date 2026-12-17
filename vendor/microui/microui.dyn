@@ -1,10 +1,9 @@
 use io "core/io"
-use "heap/mem"
 use "heap/c"
 use "core/slice"
 #link("dyn_microui")
-// Fixed-capacity UI state lives entirely in caller arena. No provider heap.
-// Keep arena alive; reset only when finished. Single-threaded. Initial text
+// Fixed-capacity UI state lives entirely in caller region. No provider heap.
+// Keep region alive until finished. Single-threaded. Initial text
 // metrics are 8x16 monospace bytes; renderer must match (not Unicode shaping).
 pub type Context = rawptr
 pub type Command = rawptr
@@ -16,20 +15,19 @@ pub struct Rectangle { x: i32, y: i32, width: i32, height: i32 }
 // Calls out of order (begin twice, a widget outside a window, end inside a
 // window) fail with InvalidState; text over 4096 bytes or a full command list
 // with InvalidInput.
-pub fn create(arena: *mem.Arena) Context!io.IoErr {
-  if arena == nil { fail .InvalidInput }
-  state := native_storage(arena, native_size(), native_align())
+pub fn create() Context!io.IoErr in region {
+  state := native_storage(native_size(), native_align())
   native_init(state)
   return state
 }
 
-// Zeroed storage for a native state from arena, at the alignment the native
-// side reports. Panics when the arena is exhausted.
-fn native_storage(arena: *mem.Arena, size: usize, alignment: usize) rawptr {
+// Zeroed storage for a native state from the active region, at the alignment
+// the native side reports.
+fn native_storage(size: usize, alignment: usize) rawptr in region {
   if alignment == 0 || (alignment & (alignment - 1)) != 0 || alignment > 4096 || size > #max(usize) - alignment {
     #panic("native state has an invalid size or alignment")
   }
-  storage := mem.push_bytes(arena, size + alignment - 1)
+  storage := #alloc([]u8, size + alignment - 1)
   slice.zero(storage)
   skip := (alignment - (#cast(usize, &storage[0]) & (alignment - 1))) & (alignment - 1)
   return &storage[skip]

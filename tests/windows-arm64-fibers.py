@@ -37,7 +37,6 @@ QEMU = shlex.split(os.environ.get('QEMU_USER_AARCH64', '')) or (
 env = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 
 OVERFLOW = '''use "std/console"
-use mem "heap/mem"
 use fiber "std/fiber"
 
 // Recurses until the fiber's stack runs out.
@@ -54,12 +53,13 @@ fn work(job: *Job) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(1 << 20)
-  console.println("fiber start")
-  job := Job{}
-  f := fiber.alloc(arena, 1 << 20, work, &job) catch { return }
-  _ = fiber.resume(f)
-  console.println("fiber returned {}", job.value)
+  region {
+    console.println("fiber start")
+    job := Job{}
+    f := fiber.alloc(1 << 20, work, &job) catch { return }
+    _ = fiber.resume(f)
+    console.println("fiber returned {}", job.value)
+  }
 }
 '''
 

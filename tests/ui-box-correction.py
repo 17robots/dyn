@@ -10,7 +10,6 @@ ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 SOURCE=r'''use box "heap/ui/box"
 use ui "heap/ui"
-use mem "heap/mem"
 use edit "heap/text/edit"
 use bytes "core/bytes"
 use events "vendor/window/events"
@@ -27,11 +26,10 @@ fn kind_of(err: edit.EditErr) Kind {
   }
 }
 struct App { storage: [64]u8, edit: box.Edit, changed: bool, error: Kind }
-fn frame(state: *box.State, arena: *mem.Arena, app: *App, input: box.Input) {
-  mem.arena_reset(arena)
+fn frame(state: *box.State, app: *App, input: box.Input) in region {
   context := ui.Context{ style: ui.DefaultStyle }
-  ui.begin(&context,arena,ui.Input{},ui.Rect{width:400,height:200})
-  box.begin(state,arena,input,400.0,200.0,0.02)
+  ui.begin(&context,ui.Input{},ui.Rect{width:400,height:200})
+  box.begin(state,input,400.0,200.0,0.02)
   result := box.text_field(state,"field",app.storage[..],&app.edit)
   app.changed = result.changed
   app.error = Kind.Ok
@@ -48,50 +46,48 @@ fn correction(collector: *events.EditBuffer, token: u64, start, end: i32, text: 
   return result.value
 }
 fn main() {
-  persistent := mem.arena_alloc(0)
-  arena := mem.arena_alloc(0)
-  defer { mem.arena_release(arena)
-    mem.arena_release(persistent) }
-  state := box.push_state(persistent,measure,nil,16.0)
+  region {
+  state := box.push_state(measure,nil,16.0)
   app := App{}
   collector := events.EditBuffer{}
-  frame(state,arena,&app,box.Input{})
-  frame(state,arena,&app,box.Input{tab:true})
-  frame(state,arena,&app,box.Input{text:"teh cat"})
+  frame(state,&app,box.Input{})
+  frame(state,&app,box.Input{tab:true})
+  frame(state,&app,box.Input{text:"teh cat"})
   published := state.text_context.token
   check(published != 0 && bytes.equal(state.text_context.text,"teh cat"),"focused context publication")
-  frame(state,arena,&app,box.Input{})
+  frame(state,&app,box.Input{})
   check(state.text_context.token == published,"idle redraw keeps context token")
   change := correction(&collector,published,0,3,"the")
-  frame(state,arena,&app,box.Input{correction:&change})
+  frame(state,&app,box.Input{correction:&change})
   check(app.changed && app.error == Kind.Ok && bytes.equal(app.storage[..app.edit.length],"the cat") && app.edit.cursor == 3,"owned edit reaches widget")
   check(state.text_context.token != published && state.text_context.cause == edit.Cause.InputMethod,"correction publishes fresh IME context")
-  frame(state,arena,&app,box.Input{correction:&change})
+  frame(state,&app,box.Input{correction:&change})
   check(!app.changed && app.error == Kind.Stale && bytes.equal(app.storage[..app.edit.length],"the cat"),"replay does not change buffer")
   published = state.text_context.token
   change = correction(&collector,published,0,3,"bad")
-  frame(state,arena,&app,box.Input{left:true})
-  frame(state,arena,&app,box.Input{correction:&change})
+  frame(state,&app,box.Input{left:true})
+  frame(state,&app,box.Input{correction:&change})
   check(app.error == Kind.Stale && bytes.equal(app.storage[..app.edit.length],"the cat"),"selection change invalidates pending edit")
   published = state.text_context.token
   change = correction(&collector,published,0,3,"bad")
   app.storage[0] = 'T'
-  frame(state,arena,&app,box.Input{correction:&change})
+  frame(state,&app,box.Input{correction:&change})
   check(app.error == Kind.Stale && app.storage[0] == 'T',"external document change invalidates edit")
   published = state.text_context.token
-  frame(state,arena,&app,box.Input{tab:true})
+  frame(state,&app,box.Input{tab:true})
   check(state.text_context.token == 0,"leaving text focus removes publication")
-  frame(state,arena,&app,box.Input{tab:true,shift:true})
+  frame(state,&app,box.Input{tab:true,shift:true})
   check(state.text_context.token != published,"returning focus gets fresh publication")
   change = correction(&collector,state.text_context.token,0,0,"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
-  frame(state,arena,&app,box.Input{correction:&change})
+  frame(state,&app,box.Input{correction:&change})
   check(!app.changed && app.error == Kind.Capacity && bytes.equal(app.storage[..app.edit.length],"The cat"),"capacity failure is atomic")
   change = correction(&collector,state.text_context.token,0,1,"A\nB")
-  frame(state,arena,&app,box.Input{correction:&change})
+  frame(state,&app,box.Input{correction:&change})
   check(app.error == Kind.InvalidInput && app.storage[0] == 'T',"single line rejects multiline correction")
   change = correction(&collector,state.text_context.token,0,1,"Z")
-  frame(state,arena,&app,box.Input{correction:&change,text:"extra",tab:true})
+  frame(state,&app,box.Input{correction:&change,text:"extra",tab:true})
   check(app.error == Kind.InvalidInput && bytes.equal(app.storage[..app.edit.length],"The cat") && state.text_context.token != 0,"unordered combined input rejected without moving focus")
+  }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-ui-correction-') as directory:

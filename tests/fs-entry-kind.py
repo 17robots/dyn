@@ -12,7 +12,6 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
 PROGRAM = '''use fs "std/fs"
 use "std/console"
-use "heap/mem"
 fn kind_name(kind: fs.EntryKind) []const u8 {
   case kind {
     .File => { return "file" }
@@ -23,10 +22,11 @@ fn kind_name(kind: fs.EntryKind) []const u8 {
   }
 }
 fn main() {
-  arena := mem.arena_alloc(65536)
-  items := fs.list(arena, "fixture") catch { #panic("list") }
-  for item in items {
-    console.println("{} {}", item.name, kind_name(item.kind))
+  region {
+    items := fs.list("fixture") catch { #panic("list") }
+    for item in items {
+      console.println("{} {}", item.name, kind_name(item.kind))
+    }
   }
 }
 '''

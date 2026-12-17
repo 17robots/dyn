@@ -318,7 +318,6 @@ def test_strings_builder_push(tmp: Path):
     d = tmp / 'builder_push'
     d.mkdir()
     (d / 'main.dyn').write_text(r'''use "core/bytes"
-use "heap/mem"
 use "heap/strings"
 use "std/console"
 
@@ -328,21 +327,21 @@ fn check(cond: bool, msg: []const u8) {
 
 fn main() {
   buf: [4096]u8
-  arena := mem.arena_from_buffer(buf[..])
+  region buf[..] {
+    b := strings.make_builder(8)
+    strings.push(&b, "SELECT ")
+    strings.push_byte(&b, '*')
+    strings.push_format(&b, " FROM {} LIMIT {}", "posts", 20)
+    check(bytes.equal(strings.bytes(&b), "SELECT * FROM posts LIMIT 20"), "push/push_byte/push_format")
 
-  b := strings.make_builder(arena, 8)
-  strings.push(&b, "SELECT ")
-  strings.push_byte(&b, '*')
-  strings.push_format(&b, " FROM {} LIMIT {}", "posts", 20)
-  check(bytes.equal(strings.bytes(&b), "SELECT * FROM posts LIMIT 20"), "push/push_byte/push_format")
+    // A zero-initialized builder grows in the active region
+    b2: strings.Builder
+    strings.push(&b2, "hi")
+    strings.push_byte(&b2, '!')
+    check(bytes.equal(strings.bytes(&b2), "hi!"), "zero builder push")
 
-  // A literal builder names its arena
-  b2 := strings.Builder{ arena: arena }
-  strings.push(&b2, "hi")
-  strings.push_byte(&b2, '!')
-  check(bytes.equal(strings.bytes(&b2), "hi!"), "literal builder push")
-
-  console.println("BUILDER_OK")
+    console.println("BUILDER_OK")
+  }
 }
 ''')
     r = run('run', str(d))
