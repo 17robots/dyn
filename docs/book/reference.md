@@ -4,11 +4,11 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.77
+## Release 0.1.0-preview.78
 
-- **Native regions and built-in dynamic containers:** Replaced `heap/mem` (`Arena`/`Allocator`) and `heap/container/{array,map,set}` with first-class lexical `region` / `in region` / struct-owned `region` fields (`nocopy`), stack-backed regions (`region scratch(buf[..])`), `#clear` / `#take`, and native `[..]T` dynamic slices and `map[K]V` maps across the compiler, runtime, standard library, vendor bindings, Book, guides, and examples.
-- **Region runtime and X11 performance optimizations:** - `runtime/support/linux.dyn`: passes `MADV_NOHUGEPAGE` on `< 2 MiB` region slabs and VA commits to prevent Linux Transparent Huge Pages (`always`) from inflating small regions into 2 MiB pages while keeping `>= 2 MiB` slabs huge-page eligible.
-- **Race instrumentation fix:** Deep-cloned auto-pinned base expressions and cached `&lhs` once on region-struct overwrites in `sema_regions.inc` so `--race` / `--strict` lowering never mutates shared AST nodes.
+- **Unblessing stdlib & region primitives:** Removed hardcoded `/std/*` compiler paths in favor of general-purpose primitives available to all Dyn code: - `#tie(owner, dep)` ties a borrowed dependency's lifetime to a handle across `rawptr`/FFI/syscall boundaries (replacing `/std/thread/` path blessing).
+- **Explicit iterators:** Removed magic `for x in it` custom-iterator lowering; `for x in ...` is now strictly for built-in iterables (slices, arrays, `[..]T`, `map[K]V`, `str`, ranges), and iterators use explicit `for mod.next_foo(&it) { ... }` loops.
+- **Native SSA, inliner, and AVX2 optimizer improvements:** - Upgraded `ssa_vloops` to 256-bit AVX2 (with `vzeroupper` and range-guarded 64-bit integer arithmetic / `% const` vectorization via `vpmuludq`).
 
 ## Language lexicon
 

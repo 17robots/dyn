@@ -7188,20 +7188,54 @@ static uint32_t ssa_region_alloc_sym(Ssa *s) {
   }
   return s->alloc_sym;
 }
-/* Strip constant offsets/copies to find the underlying pointer provenance. */
-static int32_t ssa_ptr_root(Ssa *s, int32_t id) {
+/* Strip constant offsets/copies to find the underlying pointer provenance.
+   When `offset`/`exact` are provided, accumulates the exact byte offset from
+   the returned root (setting `*exact = false` if a non-constant index or
+   out-of-range offset was stripped). */
+static int32_t ssa_ptr_root_off(Ssa *s, int32_t id, int64_t *offset, bool *exact) {
+  int64_t off = 0;
+  bool ex = true;
   for (unsigned d = 0; id >= 0 && d < 8; ++d) {
+    id = ssa_resolve(s, id);
+    if (id < 0) break;
     const SsaValue *v = &s->values[id];
     if (v->op == SO_COPY) { id = v->a; continue; }
-    if (v->op == SO_LEA && v->a >= 0) { id = v->a; continue; }
+    if (v->op == SO_LEA && v->a >= 0) {
+      int64_t step = v->aux;
+      if (v->b >= 0) {
+        uint64_t ic = 0;
+        if (ssa_is_const(s, v->b, &ic) && ic <= (uint64_t)INT32_MAX && v->scale <= 64) {
+          step += (int64_t)ic * v->scale;
+        } else {
+          ex = false;
+        }
+      }
+      if (ex && step >= INT32_MIN && step <= INT32_MAX && off >= INT32_MIN && off <= INT32_MAX) off += step;
+      else ex = false;
+      id = v->a;
+      continue;
+    }
     if (v->op == SO_ADD && v->a >= 0 && v->b >= 0) {
       uint64_t c;
-      if (ssa_is_const(s, v->b, &c)) { id = v->a; continue; }
-      if (ssa_is_const(s, v->a, &c)) { id = v->b; continue; }
+      int32_t next = -1;
+      if (ssa_is_const(s, v->b, &c)) next = v->a;
+      else if (ssa_is_const(s, v->a, &c)) next = v->b;
+      if (next >= 0) {
+        int64_t sc = (int64_t)c;
+        if (ex && sc >= INT32_MIN && sc <= INT32_MAX && off >= INT32_MIN && off <= INT32_MAX) off += sc;
+        else ex = false;
+        id = next;
+        continue;
+      }
     }
     break;
   }
+  if (offset) *offset = off;
+  if (exact) *exact = ex;
   return id;
+}
+static int32_t ssa_ptr_root(Ssa *s, int32_t id) {
+  return ssa_ptr_root_off(s, id, NULL, NULL);
 }
 /* Whether `id` is a freshly allocated pointer from dyn_region_alloc whose
    region parameter came from outside the stack (cannot alias SO_PARAM). */
@@ -7224,7 +7258,10 @@ static bool ssa_places_disjoint(Ssa *s, SsaPlace a, uint64_t a_bytes, uint8_t a_
       (a.displacement + (int64_t)a_bytes <= b.displacement ||
        b.displacement + (int64_t)b_bytes <= a.displacement))
     return true;
-  int32_t ra = ssa_ptr_root(s, a.base), rb = ssa_ptr_root(s, b.base);
+  int64_t off_a = 0, off_b = 0;
+  bool exact_a = true, exact_b = true;
+  int32_t ra = ssa_ptr_root_off(s, a.base, &off_a, &exact_a);
+  int32_t rb = ssa_ptr_root_off(s, b.base, &off_b, &exact_b);
   if (ra < 0 || rb < 0) return false;
   const SsaValue *va = &s->values[ra], *vb = &s->values[rb];
   /* A local stack frame slot cannot alias a caller-passed SO_PARAM or a global. */
@@ -7235,8 +7272,9 @@ static bool ssa_places_disjoint(Ssa *s, SsaPlace a, uint64_t a_bytes, uint8_t a_
       va->aux != vb->aux)
     return true;
   /* Distinct non-overlapping frame slots (when no variable index is involved). */
-  if (va->op == SO_FRAME && vb->op == SO_FRAME && a.index < 0 && b.index < 0) {
-    int64_t a0 = va->aux + a.displacement, b0 = vb->aux + b.displacement;
+  if (va->op == SO_FRAME && vb->op == SO_FRAME && exact_a && exact_b && a.index < 0 && b.index < 0) {
+    int64_t a0 = (int32_t)va->aux + off_a + a.displacement;
+    int64_t b0 = (int32_t)vb->aux + off_b + b.displacement;
     if (a0 + (int64_t)a_bytes <= b0 || b0 + (int64_t)b_bytes <= a0) return true;
   }
   /* A fresh dyn_region_alloc result cannot alias a pre-existing SO_PARAM pointer
