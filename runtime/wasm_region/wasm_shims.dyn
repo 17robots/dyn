@@ -3,6 +3,7 @@ extern fn dyn_panic "dyn_panic"(data: *const u8, size: usize)
 extern fn dyn_wasm_grow_pages "dyn_wasm_grow_pages"(pages: usize) usize
 
 const unwind_hint_count: usize = 1
+const runtime_page_size: usize = 4096
 wasm_page_cur: usize
 wasm_page_end: usize
 

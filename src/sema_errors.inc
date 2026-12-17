@@ -240,8 +240,10 @@ static bool el_skip_race_span(const DynSource *s, DynSpan span) {
 }
 
 /* Scan whether an expression or statement tree needs error lowering or has errdefer. */
-static bool el_expr_scan(const DynAstProgram *a, DynExprId id, bool *has_errdefer, unsigned depth);
-static bool el_block_scan(const DynAstProgram *a, uint32_t start, uint32_t count, bool *has_errdefer, unsigned depth) {
+static bool el_expr_scan(const DynAstProgram *a, DynExprId id, bool *has_errdefer,
+                         bool instrument_race, unsigned depth);
+static bool el_block_scan(const DynAstProgram *a, uint32_t start, uint32_t count,
+                          bool *has_errdefer, bool instrument_race, unsigned depth) {
   if (depth > 512) return false;
   bool needs = false;
   for (uint32_t i = 0; i < count; ++i) {
@@ -251,14 +253,14 @@ static bool el_block_scan(const DynAstProgram *a, uint32_t start, uint32_t count
     if (st->kind == DYN_STMT_CASE && st->expression != DYN_NO_EXPR &&
         type_is_error_union(a, a->expressions[st->expression].type))
       needs = true;
-    if (el_expr_scan(a, st->expression, has_errdefer, depth + 1)) needs = true;
-    if (el_expr_scan(a, st->target, has_errdefer, depth + 1)) needs = true;
-    if (el_block_scan(a, st->body_start, st->body_count, has_errdefer, depth + 1)) needs = true;
-    if (el_block_scan(a, st->else_start, st->else_count, has_errdefer, depth + 1)) needs = true;
+    if (el_expr_scan(a, st->expression, has_errdefer, instrument_race, depth + 1)) needs = true;
+    if (el_expr_scan(a, st->target, has_errdefer, instrument_race, depth + 1)) needs = true;
+    if (el_block_scan(a, st->body_start, st->body_count, has_errdefer, instrument_race, depth + 1)) needs = true;
+    if (el_block_scan(a, st->else_start, st->else_count, has_errdefer, instrument_race, depth + 1)) needs = true;
     if (st->kind == DYN_STMT_CASE) {
       for (uint32_t j = 0; j < st->case_arm_count; ++j) {
         const DynAstCaseArm *arm = &a->case_arms[st->case_arm_start + j];
-        if (el_block_scan(a, arm->body_start, arm->body_count, has_errdefer, depth + 1)) needs = true;
+        if (el_block_scan(a, arm->body_start, arm->body_count, has_errdefer, instrument_race, depth + 1)) needs = true;
       }
     }
   }
@@ -292,7 +294,8 @@ static DynExprId el_hoist_val(ErrLower *el, DynExprId expr, ErrStmtBuf *pre, uin
   el_buf_push(pre, el_stmt_local(el, loc, t, expr, sp, loop_depth), a);
   return el_expr_name(el, loc, t, sp);
 }
-static bool el_expr_scan(const DynAstProgram *a, DynExprId id, bool *has_errdefer, unsigned depth) {
+static bool el_expr_scan(const DynAstProgram *a, DynExprId id, bool *has_errdefer,
+                         bool instrument_race, unsigned depth) {
   if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 512) return false;
   const DynAstExpr *e = &a->expressions[id];
   bool needs = false;
@@ -306,16 +309,25 @@ static bool el_expr_scan(const DynAstProgram *a, DynExprId id, bool *has_errdefe
   if (e->kind == DYN_EXPR_CONVERT && type_is_error_union(a, e->type)) needs = true;
   if (e->kind == DYN_EXPR_BINARY && e->enum_match) needs = true;
   if (el_is_mixed_sign_cmp(a, e)) needs = true;
-  if (el_expr_scan(a, e->left, has_errdefer, depth + 1)) needs = true;
-  if (el_expr_scan(a, e->right, has_errdefer, depth + 1)) needs = true;
+  if (instrument_race) {
+    if (e->kind == DYN_EXPR_GLOBAL && e->integer < a->global_count &&
+        !a->globals[e->integer].is_const && e->type != DYN_TYPE_ERROR) needs = true;
+    if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF && e->left != DYN_NO_EXPR) needs = true;
+    if (e->kind == DYN_EXPR_FIELD && e->left != DYN_NO_EXPR &&
+        dyn_type_is_pointer(a->expressions[e->left].type)) needs = true;
+    if (e->kind == DYN_EXPR_INDEX && e->left != DYN_NO_EXPR && e->right != DYN_NO_EXPR &&
+        dyn_type_is_slice(a->expressions[e->left].type)) needs = true;
+  }
+  if (el_expr_scan(a, e->left, has_errdefer, instrument_race, depth + 1)) needs = true;
+  if (el_expr_scan(a, e->right, has_errdefer, instrument_race, depth + 1)) needs = true;
   if (e->kind == DYN_EXPR_SLICE) {
-    if (el_expr_scan(a, (DynExprId)e->integer, has_errdefer, depth + 1)) needs = true;
+    if (el_expr_scan(a, (DynExprId)e->integer, has_errdefer, instrument_race, depth + 1)) needs = true;
   }
   if (dyn_expr_has_block(e)) {
-    if (el_block_scan(a, e->item_start, e->item_count, has_errdefer, depth + 1)) needs = true;
+    if (el_block_scan(a, e->item_start, e->item_count, has_errdefer, instrument_race, depth + 1)) needs = true;
   } else if (e->kind != DYN_EXPR_OFFSET) {
     for (uint32_t i = 0; i < e->item_count; ++i)
-      if (el_expr_scan(a, a->items[e->item_start + i].expression, has_errdefer, depth + 1)) needs = true;
+      if (el_expr_scan(a, a->items[e->item_start + i].expression, has_errdefer, instrument_race, depth + 1)) needs = true;
   }
   return needs;
 }
@@ -530,7 +542,7 @@ static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint
     DynExprId lhs = el_lower_expr(el, copy.left, pre, loop_depth);
     a->expressions[id].left = lhs;
     bool dummy = false;
-    if (!el_expr_scan(a, copy.right, &dummy, 0)) return id;
+    if (!el_expr_scan(a, copy.right, &dummy, el->instrument_race, 0)) return id;
     /* Preserve short-circuiting when RHS has try/catch/error-widening. */
     uint32_t res = el_new_local(el, DYN_TYPE_BOOL);
     if (res == UINT32_MAX) return id;
@@ -934,13 +946,13 @@ static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint
   bool saved_addr = el->in_addr;
   el->in_addr = false;
   bool dummy_scan = false;
-  bool right_needs = copy.right != DYN_NO_EXPR && el_expr_scan(a, copy.right, &dummy_scan, 0);
+  bool right_needs = copy.right != DYN_NO_EXPR && el_expr_scan(a, copy.right, &dummy_scan, el->instrument_race, 0);
   bool slice_hi_needs = copy.kind == DYN_EXPR_SLICE && (DynExprId)copy.integer != DYN_NO_EXPR &&
-                        el_expr_scan(a, (DynExprId)copy.integer, &dummy_scan, 0);
+                        el_expr_scan(a, (DynExprId)copy.integer, &dummy_scan, el->instrument_race, 0);
   bool any_item_needs = false;
   if (copy.kind != DYN_EXPR_OFFSET && copy.item_count) {
     for (uint32_t i = 0; i < copy.item_count; ++i)
-      if (el_expr_scan(a, a->items[copy.item_start + i].expression, &dummy_scan, 0)) {
+      if (el_expr_scan(a, a->items[copy.item_start + i].expression, &dummy_scan, el->instrument_race, 0)) {
         any_item_needs = true; break;
       }
   }
@@ -965,7 +977,7 @@ static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint
   if (copy.kind != DYN_EXPR_OFFSET && copy.item_count) {
     uint32_t last_need = 0;
     for (uint32_t i = 0; i < copy.item_count; ++i)
-      if (el_expr_scan(a, a->items[copy.item_start + i].expression, &dummy_scan, 0))
+      if (el_expr_scan(a, a->items[copy.item_start + i].expression, &dummy_scan, el->instrument_race, 0))
         last_need = i + 1;
     for (uint32_t i = 0; i < copy.item_count; ++i) {
       DynExprId it = el_lower_expr(el, a->items[copy.item_start + i].expression, pre, loop_depth);
@@ -1571,7 +1583,7 @@ static void el_lower_stmt(ErrLower *el, uint32_t stmt_id, ErrStmtBuf *out, uint3
       return;
     }
     bool cond_needs = !st.for_range && st.target == DYN_NO_EXPR &&
-                      st.expression != DYN_NO_EXPR && el_expr_scan(a, st.expression, &dummy, 0);
+                      st.expression != DYN_NO_EXPR && el_expr_scan(a, st.expression, &dummy, el->instrument_race, 0);
     if (!cond_needs) {
       if (st.target != DYN_NO_EXPR) {
         DynExprId t = el_lower_expr(el, st.target, out, loop_depth);
@@ -1708,7 +1720,7 @@ static void el_lower_stmt(ErrLower *el, uint32_t stmt_id, ErrStmtBuf *out, uint3
       }
     } else {
       bool dummy_rhs = false;
-      bool rhs_needs = st.expression != DYN_NO_EXPR && el_expr_scan(a, st.expression, &dummy_rhs, 0);
+      bool rhs_needs = st.expression != DYN_NO_EXPR && el_expr_scan(a, st.expression, &dummy_rhs, el->instrument_race, 0);
       bool prev_addr = el->in_addr;
       el->in_addr = true;
       DynExprId t = el_lower_expr(el, st.target, out, loop_depth);
@@ -1774,7 +1786,7 @@ static void el_lower_block(ErrLower *el, uint32_t *start, uint32_t *count, uint3
 static bool sema_fn_needs_error_lowering(const DynAstProgram *a, const DynAstFn *fn, bool *has_errdefer) {
   *has_errdefer = false;
   bool needs = type_is_fallible(a, fn->return_type);
-  if (el_block_scan(a, fn->body_start, fn->body_count, has_errdefer, 0)) needs = true;
+  if (el_block_scan(a, fn->body_start, fn->body_count, has_errdefer, false, 0)) needs = true;
   return needs;
 }
 

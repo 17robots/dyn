@@ -308,6 +308,49 @@ fn main() {
 run_dyn(RACE_REG, compiler=DYN_DEBUG, extra_build=['--race'], expect_stdout='race:ok\n', label='race-autopin-overwrite')
 print('PASS race-autopin-overwrite')
 
+# 1c. Regression: --race must not hoist loop-condition reads or short-circuit RHS reads
+RACE_LOOP_SC = r'''
+use "std/console"
+use "heap/strings"
+
+fn main() {
+  region {
+    // Map rehash with collisions (uses `for nts[dst] != 0 { dst = (dst + 1) & mask }` internally).
+    m: map[str]usize
+    for i in 0..256 {
+      k := strings.format("key-{}", i)
+      m[k] = i
+    }
+    sum: usize = 0
+    for i in 0..256 {
+      k := strings.format("key-{}", i)
+      v := m[k] catch { #panic("missing key") }
+      sum += v
+    }
+    // Loop condition reading a slice index updated each iteration.
+    xs := #alloc([]u8, 5)
+    xs[0] = 1
+    xs[1] = 1
+    xs[2] = 1
+    xs[3] = 0
+    idx: usize = 0
+    for xs[idx] != 0 {
+      idx += 1
+    }
+    // Short-circuit && reading slice index guarded by bounds check.
+    end_ok := !(idx < xs.len && xs[idx] == 1) && !(xs.len < xs.len && xs[xs.len] == 1)
+    // Short-circuit && reading pointer deref guarded by nil check.
+    p: *const u8 = nil
+    nil_ok := !(p != nil && p.* == 1)
+    if sum == 32640 && idx == 3 && end_ok && nil_ok {
+      console.println("race-loop-sc:ok")
+    }
+  }
+}
+'''
+run_dyn(RACE_LOOP_SC, compiler=DYN_DEBUG, extra_build=['--race'], expect_stdout='race-loop-sc:ok\n', label='race-loop-and-shortcircuit')
+print('PASS race-loop-and-shortcircuit')
+
 # 2. Runtime panic test: deleting a pinned Document inside a map
 run_dyn(r'''
 struct Doc {

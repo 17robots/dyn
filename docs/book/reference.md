@@ -4,11 +4,10 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.78
+## Release 0.1.0-preview.79
 
-- **Unblessing stdlib & region primitives:** Removed hardcoded `/std/*` compiler paths in favor of general-purpose primitives available to all Dyn code: - `#tie(owner, dep)` ties a borrowed dependency's lifetime to a handle across `rawptr`/FFI/syscall boundaries (replacing `/std/thread/` path blessing).
-- **Explicit iterators:** Removed magic `for x in it` custom-iterator lowering; `for x in ...` is now strictly for built-in iterables (slices, arrays, `[..]T`, `map[K]V`, `str`, ranges), and iterators use explicit `for mod.next_foo(&it) { ... }` loops.
-- **Native SSA, inliner, and AVX2 optimizer improvements:** - Upgraded `ssa_vloops` to 256-bit AVX2 (with `vzeroupper` and range-guarded 64-bit integer arithmetic / `% const` vectorization via `vpmuludq`).
+- **Fix `--race` loop-condition & short-circuit lowering (`sema_errors.inc`):** `el_expr_scan` now accounts for `--race` read hooks (mutable globals, pointer derefs, pointer field accesses, and slice indexing) so `for` loop conditions and `&&`/`||` short-circuit right-hand sides are never hoisted out of the loop or past the guard (fixing intermittent hangs during `map` rehash probing and guarded slice/pointer checks under `--race`).
+- **Fix macOS Apple Silicon 16 KiB virtual-lane alignment (`runtime/support`):** Use platform page size (`16384` on Darwin, `4096` elsewhere) for `region_page` so virtual-lane commits, discards, and block rounding stay 16 KiB-aligned on Apple Silicon, with `MAP_FIXED` anonymous fallback in Darwin `runtime_commit_va` if `mprotect` rejects raising protection on a `PROT_NONE` reservation.
 
 ## Language lexicon
 

@@ -6,6 +6,7 @@ extern fn memory_end "dyn_memory_end"() usize
 // One hart: one unwind slot, in fixed storage.
 const unwind_chunk_slots: usize = 1
 const unwind_hint_count: usize = 1
+const runtime_page_size: usize = 4096
 none_unwind: UnwindChunk
 none_unwind_taken: bool
 none_heap_start: usize

@@ -4,6 +4,7 @@ extern fn syscall_raw "dyn_syscall6"(n: i64, a: i64, b: i64, c: i64, d: i64, e: 
 // Runtime slot chunks: 64 threads per chunk, more chunks on demand.
 const unwind_chunk_slots: usize = 64
 const unwind_hint_count: usize = 64
+const runtime_page_size: usize = 16384
 // Private anonymous read-write pages through the mmap syscall; zero on failure.
 fn runtime_pages(bytes: u64) u64 {
   address := syscall_raw(197, 0, #cast(i64, bytes), 3, 4098, -1, 0)
@@ -36,7 +37,13 @@ fn runtime_reserve_va(bytes: u64) u64 {
 fn runtime_commit_va(address: u64, bytes: u64) bool {
   if address == 0 || bytes == 0 { return false }
   // mprotect = 74; PROT_READ | PROT_WRITE = 3.
-  return syscall_raw(74, #cast(i64, address), #cast(i64, bytes), 3, 0, 0, 0) == 0
+  if syscall_raw(74, #cast(i64, address), #cast(i64, bytes), 3, 0, 0, 0) == 0 {
+    return true
+  }
+  // Fallback on Darwin when mprotect cannot raise protection on a PROT_NONE reservation:
+  // atomically map fresh zeroed RW pages over the already-reserved lane sub-range.
+  // MAP_PRIVATE | MAP_ANON | MAP_FIXED = 0x1012 (4114).
+  return syscall_raw(197, #cast(i64, address), #cast(i64, bytes), 3, 4114, -1, 0) == #cast(i64, address)
 }
 fn runtime_release_va(address: u64, bytes: u64) {
   runtime_free_pages(address, bytes)

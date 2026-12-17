@@ -8,7 +8,7 @@ const region_flag_small_sub: u32 = 8
 const region_flag_user_block: u32 = 16
 const region_flag_small_pages: u32 = 32
 
-const region_page: usize = 4096
+const region_page: usize = runtime_page_size
 const region_small_chunk: usize = 512
 const region_default_block_64: usize = 65536
 const region_default_block_32: usize = 16384

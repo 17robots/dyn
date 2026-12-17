@@ -3,6 +3,7 @@ extern fn syscall_raw "dyn_syscall6"(n: i64, a: i64, b: i64, c: i64, d: i64, e: 
 // Runtime slot chunks: 64 threads per chunk, more chunks on demand.
 const unwind_chunk_slots: usize = 64
 const unwind_hint_count: usize = 64
+const runtime_page_size: usize = 4096
 // Private anonymous read-write pages; zero on failure. The kernel commits
 // them on first touch.
 fn runtime_pages(bytes: u64) u64 {

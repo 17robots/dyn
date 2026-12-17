@@ -57,4 +57,25 @@ fn main() {
   }
   owned = make_holder(8)
   expect(owned.values.len == 8 && owned.values[7] == 22, "owned region overwrite")
+
+  // Virtual address lane growth past 1 MiB (both power-of-two doubling and non-power-of-two initial reserve).
+  region big {
+    buf: [..]u8
+    chunk := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    for _ in 0..16385 {
+      for b in chunk {
+        #push(&buf, b)
+      }
+    }
+    expect(buf.len == 16385 * 64 && buf[0] == '0' && buf[buf.len - 1] == 'f', "va lane 1 MiB growth")
+
+    odd: [..]u8
+    #reserve(&odd, 70000)
+    for _ in 0..2000 {
+      for b in chunk {
+        #push(&odd, b)
+      }
+    }
+    expect(odd.len == 2000 * 64 && odd[0] == '0' && odd[odd.len - 1] == 'f', "va lane non-page-multiple reserve growth")
+  }
 }
