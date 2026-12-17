@@ -1,5 +1,4 @@
 use "std/console"
-use "heap/mem"
 struct Body { x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, m: f64 }
 fn step(b: []Body, dt: f64) {
   n := b.len
@@ -25,14 +24,15 @@ fn step(b: []Body, dt: f64) {
   }
 }
 fn main() {
-  arena := mem.arena_alloc(0)
-  bodies := mem.push_array<Body>(arena, 64)
-  for i in 0..64 {
-    v := #cast(f64, i)
-    bodies[i] = Body{ x: v, y: v * 0.5, z: v * 0.25, m: 1.0 + v }
+  region {
+    bodies := #alloc([]Body, 64)
+    for i in 0..64 {
+      v := #cast(f64, i)
+      bodies[i] = Body{ x: v, y: v * 0.5, z: v * 0.25, m: 1.0 + v }
+    }
+    for s in 0..200000 {
+      step(bodies, 0.001)
+    }
+    console.println("{}", #cast(i64, bodies[3].x * 1000000.0))
   }
-  for s in 0..200000 {
-    step(bodies, 0.001)
-  }
-  console.println("{}", #cast(i64, bodies[3].x * 1000000.0))
 }

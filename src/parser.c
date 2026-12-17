@@ -279,6 +279,7 @@ static uint32_t mark(Parser *p, uint32_t id, unsigned flags) {
 }
 static bool finish_tree(Parser *p, uint32_t root);
 static int precedence(Parser *p) {
+  if (p->token.kind == NAME) return is(p, "in") ? 4 : 0;
   uint32_t n = p->token.end - p->token.start;
   if (!n || n > 2) return 0;
   unsigned char c = p->text[p->token.start];
@@ -316,7 +317,7 @@ static uint32_t expression_tail(Parser *p, uint32_t left, bool primary, int mini
 static bool primitive(Parser *p) {
   static const char *const names[] = {
       "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128",
-      "f16", "f32", "f64", "isize", "usize", "bool", "str", "cstr", "rawptr", "any",
+      "f16", "f32", "f64", "isize", "usize", "bool", "str", "cstr", "rawptr", "any", "region",
       "u8x16", "i8x16", "u16x8", "i16x8", "u32x4", "i32x4", "u64x2", "i64x2",
       "f32x4", "f64x2", "u32x8", "i32x8", "f32x8", "f64x4",
       "u8x4", "i32x2", "i32x3", "u32x2", "u32x3", "f32x2", "f32x3", "f64x3"};
@@ -334,7 +335,7 @@ static bool fn_type_start(Parser *p) {
 static bool optional_type_start(Parser *p) {
   if (p->token.newline) return false;
   if (fn_type_start(p)) return true;
-  static const char *const declarations[] = {"fn", "pub", "use", "const", "type", "struct", "enum", "extern", "export"};
+  static const char *const declarations[] = {"fn", "pub", "use", "const", "type", "struct", "enum", "extern", "export", "in"};
   for (size_t i = 0; i < sizeof(declarations) / sizeof(*declarations); ++i)
     if (is(p, declarations[i])) return false;
   if (src_distinct(p) || src_packed(p)) return false;
@@ -382,7 +383,13 @@ static uint32_t type_body(Parser *p) {
       if (last != NONE) p->tree->nodes[last].field = EXP_ROLE_RETURN;
       if (last != NONE) end = p->tree->nodes[last].end;
     }
-    first = node(p, EXP_FN_TYPE, fn_start, end, first, (Token){0});
+    unsigned fn_flags = 0;
+    if (!p->token.newline && take(p, "in")) {
+      end = p->token.end;
+      expect(p, "region");
+      fn_flags |= EXP_IN_REGION;
+    }
+    first = mark(p, node(p, EXP_FN_TYPE, fn_start, end, first, (Token){0}), fn_flags);
   } else if (take(p, "*")) {
     kind = EXP_POINTER_TYPE;
     if (take(p, "const")) flags |= EXP_CONST;
@@ -393,13 +400,34 @@ static uint32_t type_body(Parser *p) {
     kind = EXP_ARRAY_TYPE;
     ++p->bracket_depth;
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
-    if (!is(p, "]")) append(p, &first, &last, expression(p, 0));
+    if (take(p, "..")) flags |= EXP_DYN_ARRAY;
+    else if (!is(p, "]")) append(p, &first, &last, expression(p, 0));
     p->no_struct_literal = prev_no_struct;
     --p->bracket_depth;
-    expect(p, "]"); if (take(p, "const")) flags |= EXP_CONST;
+    expect(p, "]"); if (!(flags & EXP_DYN_ARRAY) && take(p, "const")) flags |= EXP_CONST;
     uint32_t inner = type_body(p);
     uint32_t elem = inner == NONE ? NONE : node(p, EXP_TYPE, p->tree->nodes[inner].start, p->tree->nodes[inner].end, inner, (Token){0});
     append(p, &first, &last, elem);
+    if (last != NONE) end = p->tree->nodes[last].end;
+  } else if (is(p, "map") && src_next_is(p, "[")) {
+    kind = EXP_MAP_TYPE;
+    lex(p); expect(p, "[");
+    ++p->bracket_depth;
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    append(p, &first, &last, type(p));
+    if (take(p, ",")) {
+      uint32_t hfn = expression(p, 0);
+      expect(p, ",");
+      uint32_t efn = expression(p, 0);
+      append(p, &first, &last, hfn);
+      append(p, &first, &last, efn);
+    }
+    p->no_struct_literal = prev_no_struct;
+    --p->bracket_depth;
+    expect(p, "]");
+    uint32_t inner = type_body(p);
+    uint32_t val = inner == NONE ? NONE : node(p, EXP_TYPE, p->tree->nodes[inner].start, p->tree->nodes[inner].end, inner, (Token){0});
+    append(p, &first, &last, val);
     if (last != NONE) end = p->tree->nodes[last].end;
   } else if (primitive(p)) {
     kind = EXP_PRIMITIVE; lex(p);
@@ -497,6 +525,8 @@ static bool resource_error(Parser *p) {
 static uint32_t type_or_expr(Parser *p) {
   if (p->tree->error) return NONE;
   if (is(p, "true") || is(p, "false") || is(p, "nil")) return expression(p, 0);
+  if (is(p, "[") && src_next_is(p, "..")) return type(p);
+  if (is(p, "map") && src_next_is(p, "[")) return type(p);
   if (is(p, "[")) {
     uint32_t array = aggregate(p);
     if (array == NONE) return NONE;
@@ -609,6 +639,48 @@ static bool struct_start(Parser *p) {
   }
   propagate_error(p, &scratch);
   return !scratch.error && is(&probe, "{") && !line_break_between(p, p->token.start, probe.token.start);
+}
+static bool region_config_start(Parser *p) {
+  if (!is(p, "region") || !src_next_is(p, "(")) return false;
+  Parser probe = *p;
+  ExpTree scratch = {0};
+  probe.tree = &scratch;
+  lex(&probe); /* consume 'region' */
+  lex(&probe); /* consume '(' */
+  bool ok = !scratch.error && probe.token.kind == NAME;
+  if (ok) {
+    lex(&probe);
+    ok = !scratch.error && is(&probe, ":");
+  }
+  free(scratch.nodes);
+  free(scratch.errors);
+  return ok;
+}
+static void region_parse_options(Parser *p, uint32_t *first, uint32_t *last, bool allow_buffer) {
+  bool prev_no_struct = p->no_struct_literal;
+  p->no_struct_literal = false;
+  ++p->bracket_depth;
+  while (!is(p, ")") && !p->tree->error) {
+    if (p->token.kind == NAME && src_next_is(p, ":")) {
+      uint32_t mstart = p->token.start, field = name(p);
+      expect(p, ":");
+      uint32_t value = expression(p, 0);
+      if (p->tree->error || field == NONE || value == NONE) break;
+      p->tree->nodes[field].next = value;
+      append(p, first, last, node(p, EXP_MEMBER, mstart, p->tree->nodes[value].end, field, (Token){0}));
+    } else if (allow_buffer && *first == NONE) {
+      uint32_t buf = expression(p, 0);
+      if (p->tree->error || buf == NONE) break;
+      append(p, first, last, buf);
+      allow_buffer = false;
+    } else {
+      fail(p, p->token.start, "expected region option (block:, limit:, label:, from:)");
+      break;
+    }
+    if (!take(p, ",")) break;
+  }
+  --p->bracket_depth;
+  p->no_struct_literal = prev_no_struct;
 }
 static uint32_t parse(Parser *p, int minimum) {
   Token token = p->token;
@@ -818,6 +890,78 @@ static uint32_t parse(Parser *p, int minimum) {
     p->no_struct_literal = prev_no_struct;
     uint32_t end = p->token.end;
     expect(p, ")"); left = node(p, EXP_TAKE, token.start, end, child, (Token){0});
+    primary = true;
+  } else if (is(p, "#alloc")) {
+    lex(p); expect(p, "(");
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    ++p->bracket_depth;
+    uint32_t first = type_or_expr(p);
+    if (!p->tree->error && take(p, ",")) {
+      uint32_t count = expression(p, 0);
+      if (first != NONE && !p->tree->error) p->tree->nodes[first].next = count;
+    }
+    --p->bracket_depth;
+    p->no_struct_literal = prev_no_struct;
+    uint32_t end = p->token.end;
+    expect(p, ")"); left = node(p, EXP_ALLOC, token.start, end, first, (Token){0});
+    primary = true;
+  } else if (is(p, "#clear") || is(p, "#clone")) {
+    ExpKind kind = is(p, "#clear") ? EXP_CLEAR : EXP_CLONE;
+    lex(p); expect(p, "(");
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    ++p->bracket_depth;
+    uint32_t child = expression(p, 0);
+    --p->bracket_depth;
+    p->no_struct_literal = prev_no_struct;
+    uint32_t end = p->token.end;
+    expect(p, ")"); left = node(p, kind, token.start, end, child, (Token){0});
+    if (kind == EXP_CLONE) primary = true;
+  } else if (is(p, "#adopt") || is(p, "#push") || is(p, "#delete") || is(p, "#reserve")) {
+    ExpKind kind = is(p, "#adopt") ? EXP_ADOPT : is(p, "#push") ? EXP_PUSH : is(p, "#delete") ? EXP_DELETE : EXP_RESERVE;
+    lex(p); expect(p, "(");
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    ++p->bracket_depth;
+    uint32_t a0 = expression(p, 0); expect(p, ",");
+    uint32_t a1 = expression(p, 0);
+    --p->bracket_depth;
+    p->no_struct_literal = prev_no_struct;
+    uint32_t end = p->token.end;
+    expect(p, ")");
+    if (a0 != NONE && !p->tree->error) p->tree->nodes[a0].next = a1;
+    left = node(p, kind, token.start, end, a0, (Token){0});
+    if (kind == EXP_DELETE) primary = true;
+  } else if (is(p, "#pop")) {
+    lex(p); expect(p, "(");
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    ++p->bracket_depth;
+    uint32_t child = expression(p, 0);
+    --p->bracket_depth;
+    p->no_struct_literal = prev_no_struct;
+    uint32_t end = p->token.end;
+    expect(p, ")");
+    left = node(p, EXP_POP, token.start, end, child, (Token){0});
+    primary = true;
+  } else if (is(p, "#upsert")) {
+    lex(p); expect(p, "(");
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    ++p->bracket_depth;
+    uint32_t a0 = expression(p, 0); expect(p, ",");
+    uint32_t a1 = expression(p, 0); expect(p, ",");
+    uint32_t a2 = expression(p, 0);
+    --p->bracket_depth;
+    p->no_struct_literal = prev_no_struct;
+    uint32_t end = p->token.end;
+    expect(p, ")");
+    if (a0 != NONE && !p->tree->error) p->tree->nodes[a0].next = a1;
+    if (a1 != NONE && !p->tree->error) p->tree->nodes[a1].next = a2;
+    left = node(p, EXP_UPSERT, token.start, end, a0, (Token){0});
+    primary = true;
+  } else if (region_config_start(p)) {
+    lex(p); expect(p, "(");
+    uint32_t first = NONE, last = NONE;
+    region_parse_options(p, &first, &last, false);
+    uint32_t end = p->token.end; expect(p, ")");
+    left = node(p, EXP_REGION_CONFIG, token.start, end, first, (Token){0});
     primary = true;
   } else {
     ExpKind kind = EXP_NAME;

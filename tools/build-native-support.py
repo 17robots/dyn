@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -13,13 +14,21 @@ parser.add_argument('--target', required=True)
 parser.add_argument('--output', required=True, type=Path)
 # runtime/support, or runtime/uefi for the UEFI start runtime's object.
 parser.add_argument('--source', default=ROOT/'runtime/support', type=Path)
+parser.add_argument('--extra-file', action='append', default=[], type=Path)
 args = parser.parse_args()
 args.output.parent.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='dyn-support-', dir=args.output.parent) as directory:
+    source = args.source
+    if args.extra_file:
+        staged = Path(directory)/'src'
+        shutil.copytree(args.source, staged)
+        for extra in args.extra_file:
+            shutil.copy2(extra, staged/extra.name)
+        source = staged
     output = Path(directory)/'support'
     # Runtime support is checked like any program: its intentional wrapping is
     # marked #wrapping, so a failed check here is a real bug, reported once.
-    subprocess.run([str(args.compiler.resolve()), 'build', str(args.source),
+    subprocess.run([str(args.compiler.resolve()), 'build', str(source),
                     '--backend', 'native', '--release', '--shared', '--emit-object',
                     '--no-link', '--runtime-support', '--target', args.target,
                     '--output', str(output), '--quiet'], check=True)

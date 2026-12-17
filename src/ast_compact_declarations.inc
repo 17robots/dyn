@@ -58,16 +58,18 @@ static bool compact_add_enum_names(const DynSource *s, DynAstProgram *a,
       compact_report(d, s, errors, "too many type parameters");
       continue;
     }
-    a->enums[a->enum_count++] =
-        (DynAstEnum){.span = compact_span(d),
-                     .name = ns,
-                     .tag_type = DYN_TYPE_U32,
-                     .alignment = 1,
-                     .nocopy = compact_flag(d, EXP_NOCOPY),
-                     .is_public = is_public,
-                     .module_owner = declaration_owner(ns, s),
-                     .is_template = template_parameters != 0,
-                     .type_param_count = template_parameters};
+    DynAstEnum en_decl = (DynAstEnum){.span = compact_span(d),
+                                      .name = ns,
+                                      .tag_type = DYN_TYPE_U32,
+                                      .alignment = 1,
+                                      .nocopy = compact_flag(d, EXP_NOCOPY),
+                                      .is_public = is_public,
+                                      .module_owner = declaration_owner(ns, s),
+                                      .is_template = template_parameters != 0,
+                                      .template_node = compact_reference(d),
+                                      .type_param_count = template_parameters};
+    for (uint32_t k = 0; k < DYN_MAX_TYPE_PARAMS; ++k) en_decl.type_defaults[k] = DYN_TYPE_INFER;
+    a->enums[a->enum_count++] = en_decl;
   }
   return true;
 }
@@ -105,20 +107,87 @@ static bool compact_add_struct_names(const DynSource *s, DynAstProgram *a,
       compact_report(d, s, errors, "too many type parameters");
       continue;
     }
-    a->structs[a->struct_count++] =
-        (DynAstStruct){.span = compact_span(d),
-                       .name = ns,
-                       .packed = packed,
-                       .is_union = is_union,
-                       .nocopy = nocopy,
-                       .is_template = template_parameters != 0,
-                       .type_param_count = template_parameters,
-                       .alignment = 0,
-                       .explicit_align = explicit_align,
-                       .is_public = is_public,
-                       .module_owner = declaration_owner(ns, s)};
+    DynAstStruct st_decl = (DynAstStruct){.span = compact_span(d),
+                                          .name = ns,
+                                          .packed = packed,
+                                          .is_union = is_union,
+                                          .nocopy = nocopy,
+                                          .is_template = template_parameters != 0,
+                                          .template_node = compact_reference(d),
+                                          .type_param_count = template_parameters,
+                                          .alignment = 0,
+                                          .explicit_align = explicit_align,
+                                          .is_public = is_public,
+                                          .module_owner = declaration_owner(ns, s)};
+    for (uint32_t k = 0; k < DYN_MAX_TYPE_PARAMS; ++k) st_decl.type_defaults[k] = DYN_TYPE_INFER;
+    a->structs[a->struct_count++] = st_decl;
   }
   return true;
+}
+static void compact_resolve_template_defaults(DynAstProgram *a, uint32_t id,
+                                              bool enumeration, const DynSource *s,
+                                              unsigned *errors) {
+  bool resolved = enumeration ? a->enums[id].defaults_resolved : a->structs[id].defaults_resolved;
+  bool resolving = enumeration ? a->enums[id].defaults_resolving : a->structs[id].defaults_resolving;
+  if (resolved || resolving) return;
+  if (enumeration) a->enums[id].defaults_resolving = true;
+  else a->structs[id].defaults_resolving = true;
+
+  CompactNode d = compact_node(enumeration ? a->enums[id].template_node : a->structs[id].template_node);
+  uint32_t saved_count = a->scope_count;
+  bool saved_declaring = a->declaring_generic;
+  DynSpan saved_names[DYN_MAX_TYPE_PARAMS];
+  DynType saved_types[DYN_MAX_TYPE_PARAMS];
+  bool saved_explicit[DYN_MAX_TYPE_PARAMS];
+  memcpy(saved_names, a->scope_names, sizeof(saved_names));
+  memcpy(saved_types, a->scope_types, sizeof(saved_types));
+  memcpy(saved_explicit, a->scope_explicit, sizeof(saved_explicit));
+
+  a->scope_count = 0;
+  a->declaring_generic = true;
+  uint32_t param_index = 0;
+  bool saw_default = false;
+  for (CompactNode c = compact_first(d); !compact_null(c); c = compact_next(c)) {
+    if (compact_kind(c) != EXP_TYPE_PARAMETER) continue;
+    DynSpan pname = compact_span(c);
+    DynType declared = scope_type(a, pname, s, true);
+    if (declared == DYN_TYPE_ERROR) continue;
+    a->scope_explicit[declared - DYN_TYPE_PARAM_BASE] = true;
+    CompactNode next = compact_next(c);
+    if (!compact_null(next) && compact_kind(next) == EXP_TYPE_DEFAULT) {
+      saw_default = true;
+      uint32_t cur_scope = a->scope_count;
+      a->scope_count = param_index;
+      a->type_param_error = NULL;
+      DynType def_type = compact_type(compact_first(next), s, a);
+      a->scope_count = cur_scope;
+      if (def_type == DYN_TYPE_ERROR && errors) {
+        if (a->type_param_error)
+          compact_report(compact_first(next), s, errors, a->type_param_error);
+        else
+          compact_report_unknown_type(next, s, errors, "unknown default type argument");
+      }
+      if (enumeration) a->enums[id].type_defaults[param_index] = def_type;
+      else a->structs[id].type_defaults[param_index] = def_type;
+      c = next;
+    } else if (saw_default && errors) {
+      compact_report(c, s, errors, "type parameter without a default cannot follow one with a default");
+    }
+    ++param_index;
+  }
+
+  a->scope_count = saved_count;
+  a->declaring_generic = saved_declaring;
+  memcpy(a->scope_names, saved_names, sizeof(saved_names));
+  memcpy(a->scope_types, saved_types, sizeof(saved_types));
+  memcpy(a->scope_explicit, saved_explicit, sizeof(saved_explicit));
+  if (enumeration) {
+    a->enums[id].defaults_resolving = false;
+    a->enums[id].defaults_resolved = true;
+  } else {
+    a->structs[id].defaults_resolving = false;
+    a->structs[id].defaults_resolved = true;
+  }
 }
 static bool compact_add_alias_names(const DynSource *s, DynAstProgram *a,
                             unsigned *errors) {
@@ -153,6 +222,26 @@ static bool compact_add_alias_names(const DynSource *s, DynAstProgram *a,
                       .is_public = is_public,
                       .module_owner = declaration_owner(ns, s)};
   }
+  uint32_t base_enums = (uint32_t)a->enum_count;
+  uint32_t base_structs = (uint32_t)a->struct_count;
+  for (uint32_t i = 0; i < base_enums; ++i)
+    if (a->enums[i].is_template) compact_resolve_template_defaults(a, i, true, s, errors);
+  for (uint32_t i = 0; i < base_structs; ++i)
+    if (a->structs[i].is_template) compact_resolve_template_defaults(a, i, false, s, errors);
+  /* Pre-create the all-defaults instance of any template whose every parameter
+     has a default, so parallel body workers find it already interned. */
+  for (uint32_t i = 0; i < base_enums; ++i)
+    if (a->enums[i].is_template && a->enums[i].type_defaults[0] != DYN_TYPE_INFER) {
+      DynType args[DYN_MAX_TYPE_PARAMS];
+      for (uint32_t k = 0; k < DYN_MAX_TYPE_PARAMS; ++k) args[k] = DYN_TYPE_INFER;
+      (void)compact_fill_template_defaults(a, i, true, s, args);
+    }
+  for (uint32_t i = 0; i < base_structs; ++i)
+    if (a->structs[i].is_template && a->structs[i].type_defaults[0] != DYN_TYPE_INFER) {
+      DynType args[DYN_MAX_TYPE_PARAMS];
+      for (uint32_t k = 0; k < DYN_MAX_TYPE_PARAMS; ++k) args[k] = DYN_TYPE_INFER;
+      (void)compact_fill_template_defaults(a, i, false, s, args);
+    }
   for (uint32_t i = 0; i < a->alias_count; ++i)
     if (resolve_alias(a, i, s) == DYN_TYPE_ERROR)
       compact_report(a->aliases[i].name, s, errors, "invalid or cyclic type alias");
@@ -583,6 +672,7 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
   DynAstGeneric g = {.compact_node = compact_reference(d), .function = (uint32_t)a->function_count,
                      .param_start = (uint32_t)a->generic_param_count,
                      .return_pattern = DYN_TYPE_VOID};
+  for (uint32_t k = 0; k < DYN_MAX_TYPE_PARAMS; ++k) g.type_defaults[k] = DYN_TYPE_INFER;
   a->scope_count = 0;
   a->declaring_generic = true;
   bool ok = true;
@@ -595,7 +685,26 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
         compact_report(c, s, errors, "duplicate or too many type parameters");
         ok = false;
       } else {
-        a->scope_explicit[param - DYN_TYPE_PARAM_BASE] = true;
+        uint32_t pidx = param - DYN_TYPE_PARAM_BASE;
+        a->scope_explicit[pidx] = true;
+        CompactNode next = compact_next(c);
+        if (!compact_null(next) && compact_kind(next) == EXP_TYPE_DEFAULT) {
+          uint32_t cur_scope = a->scope_count;
+          a->scope_count = pidx;
+          a->type_param_error = NULL;
+          DynType def_type = compact_type(compact_first(next), s, a);
+          a->scope_count = cur_scope;
+          if (def_type == DYN_TYPE_ERROR) {
+            if (a->type_param_error)
+              compact_report(compact_first(next), s, errors, a->type_param_error);
+            else
+              compact_report_unknown_type(next, s, errors, "unknown default type argument");
+            ok = false;
+          } else {
+            g.type_defaults[pidx] = def_type;
+          }
+          c = next;
+        }
       }
     } else if (!(kind != SRC_VARIADIC_PARAM)) {
       CompactNode written_type = compact_field(c, EXP_ROLE_TYPE);
@@ -643,6 +752,17 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
           compact_report_unknown_type(c, s, errors, "unknown type in return signature");
         ok = false;
       }
+    } else if (kind == SRC_REGION_CLAUSE) {
+      /* recorded below on the template DynAstFn */
+    }
+  }
+  bool g_in_region = false;
+  DynSpan g_region_name = {0};
+  for (CompactNode c = compact_child(d, 0); !compact_null(c); c = compact_next(c)) {
+    if (compact_kind(c) == SRC_REGION_CLAUSE) {
+      g_in_region = true;
+      CompactNode rn = compact_first(c);
+      if (!compact_null(rn)) g_region_name = compact_span(rn);
     }
   }
   g.type_param_count = a->scope_count;
@@ -654,6 +774,7 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
   a->generics[a->generic_count] = g;
   a->functions[a->function_count++] = (DynAstFn){
       .span = compact_span(d), .name = ns, .link_name = ns,
+      .in_region = g_in_region, .region_name = g_region_name, .region_local_id = UINT32_MAX,
       .return_type = DYN_TYPE_VOID, .param_start = (uint32_t)a->param_count,
       .is_public = is_public, .interface_only = true, .is_generic = true,
       .generic = (uint32_t)a->generic_count++,
@@ -766,8 +887,13 @@ static bool compact_add_function_signatures(const DynSource *s,
           else
             compact_report_unknown_type(c, s, errors, "unknown type in return signature");
         }
+      } else if (compact_kind(c) == SRC_REGION_CLAUSE) {
+        fn.in_region = true;
+        CompactNode rn = compact_first(c);
+        if (!compact_null(rn)) fn.region_name = compact_span(rn);
       }
     }
+    fn.region_local_id = UINT32_MAX;
     a->functions[a->function_count++] = fn;
   }
   return true;
@@ -851,7 +977,8 @@ static void body_run_close(BodyRun *r, const BodyBase *base) {
    which only the shared program may do. */
 static bool compact_names_instance(CompactNode n, unsigned depth) {
   uint16_t k = compact_kind(n);
-  if (depth > 1024 || k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE) return true;
+  if (depth > 1024 || k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE ||
+      k == EXP_MAP_TYPE || (k == EXP_ARRAY_TYPE && compact_flag(n, EXP_DYN_ARRAY))) return true;
   for (CompactNode c = compact_first(n); !compact_null(c); c = compact_next(c))
     if (compact_names_instance(c, depth + 1)) return true;
   return false;
@@ -947,7 +1074,7 @@ static bool body_merge_types(DynAstProgram *a, BodyTypes *m) {
       for (uint32_t j = 0; ready && j < f->param_count; ++j)
         ready = (params[j] = body_type(m, w->fn_type_params[f->param_start + j])) != UINT32_MAX;
       if (!ready) break;
-      m->fn_types[in++] = intern_fn_type(a, params, f->param_count, result);
+      m->fn_types[in++] = intern_fn_type_ex(a, params, f->param_count, result, f->in_region);
       progress = true;
     }
     if (!progress) return false;
@@ -1026,7 +1153,7 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
     else if (e.kind == DYN_EXPR_INT128) e.integer = (uint32_t)e.integer + di128;
     else if (e.kind == DYN_EXPR_CAST || e.kind == DYN_EXPR_BITCAST || e.kind == DYN_EXPR_OFFSET ||
              ((e.kind == DYN_EXPR_SIZE || e.kind == DYN_EXPR_ALIGN || e.kind == DYN_EXPR_TYPEOF ||
-               e.kind == DYN_EXPR_LIMIT) && e.boolean))
+               e.kind == DYN_EXPR_LIMIT || e.kind == DYN_EXPR_ALLOC) && e.boolean))
       e.integer = body_type(&m, (DynType)e.integer);
     a->expressions[a->expression_count++] = e;
   }
@@ -1225,7 +1352,8 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
 static void compact_create_instances(CompactNode n, const DynSource *s, DynAstProgram *a, unsigned depth) {
   if (compact_null(n) || depth > 2048 || !dyn_work_step(&s->context, 1)) return;
   uint16_t k = compact_kind(n);
-  if (k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE) (void)compact_type(n, s, a);
+  if (k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE ||
+      k == EXP_MAP_TYPE || (k == EXP_ARRAY_TYPE && compact_flag(n, EXP_DYN_ARRAY))) (void)compact_type(n, s, a);
   for (CompactNode c = compact_first(n); !compact_null(c); c = compact_next(c))
     compact_create_instances(c, s, a, depth + 1);
 }
@@ -1245,7 +1373,8 @@ typedef struct {
 static void instance_scan_node(InstanceScan *w, CompactNode n, unsigned depth) {
   if (compact_null(n) || depth > 2048 || w->failed) return;
   uint16_t k = compact_kind(n);
-  if (k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE) {
+  if (k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE ||
+      k == EXP_MAP_TYPE || (k == EXP_ARRAY_TYPE && compact_flag(n, EXP_DYN_ARRAY))) {
     if (w->count == w->capacity) {
       size_t capacity = w->capacity ? w->capacity * 2 : 64;
       CompactNode *found = realloc(w->found, capacity * sizeof(*found));
@@ -1265,7 +1394,8 @@ static void *instance_scan(void *data) {
 }
 static void compact_create_found(CompactNode n, const DynSource *s, DynAstProgram *a) {
   uint16_t k = compact_kind(n);
-  if (k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE) (void)compact_type(n, s, a);
+  if (k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE ||
+      k == EXP_MAP_TYPE || (k == EXP_ARRAY_TYPE && compact_flag(n, EXP_DYN_ARRAY))) (void)compact_type(n, s, a);
 }
 #endif
 /* Global initializers of at least GLOBAL_RUN_BYTES (generated tables)

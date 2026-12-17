@@ -65,7 +65,7 @@ fn malformed(storage: []u8, used: usize) {
   require(state.offset == 0 && !state.rescan_required, "malformed event changed state")
 }
 // ENOSPC for too little event storage.
-fn open_fails_capacity(storage: []u8) bool {
+fn open_fails_capacity(storage: []u8) bool in region {
   _ = watch.open(storage) catch err {
     case err {
       .Capacity => { return true }
@@ -102,37 +102,40 @@ fn records() {
   require(!state.rescan_required, "acknowledge rescan")
 }
 fn exhausted_open() {
-  storage: [272]u8
-  states: [128]watch.Watcher
-  count: usize = 0
-  failed: bool = false
-  for count < 128 {
-    opened := watch.open(storage[..]) catch {
-      require(sys.syscall3(72, 0, 1, 0) >= 0, "syscall failure closed stdin")
-      failed = true
-      break
+  region {
+    storage: [272]u8
+    states: [128]watch.Watcher
+    count: usize = 0
+    failed: bool = false
+    for count < 128 {
+      opened := watch.open(storage[..]) catch {
+        require(sys.syscall3(72, 0, 1, 0) >= 0, "syscall failure closed stdin")
+        failed = true
+        break
+      }
+      states[count] = opened
+      count += 1
     }
-    states[count] = opened
-    count += 1
+    for i in 0..count { watch.close(&states[i]) }
+    require(failed, "descriptor limit did not force open failure")
   }
-  for i in 0..count { watch.close(&states[i]) }
-  require(failed, "descriptor limit did not force open failure")
 }
 fn main() {
-  unopened := watch.Watcher{}
-  require(!unopened.active, "default watcher is open")
-  watch.close(&unopened)
-  watch.close(&unopened)
-  require(sys.syscall3(72, 0, 1, 0) >= 0, "unopened close clobbered stdin")
-  require(add_fails(&unopened,"."), "add unopened")
-  require(remove_fails(&unopened,0), "remove unopened")
-  require(next(&unopened).failed, "read unopened")
-  storage: [272]u8
-  for length in 0..272 {
-    require(open_fails_capacity(storage[..length]), "short backing")
-    require(sys.syscall3(72, 0, 1, 0) >= 0, "failed open closed stdin")
-  }
-  state := watch.open(storage[..]) catch { #panic("open watcher") }
+  region {
+    unopened := watch.Watcher{}
+    require(!unopened.active, "default watcher is open")
+    watch.close(&unopened)
+    watch.close(&unopened)
+    require(sys.syscall3(72, 0, 1, 0) >= 0, "unopened close clobbered stdin")
+    require(add_fails(&unopened,"."), "add unopened")
+    require(remove_fails(&unopened,0), "remove unopened")
+    require(next(&unopened).failed, "read unopened")
+    storage: [272]u8
+    for length in 0..272 {
+      require(open_fails_capacity(storage[..length]), "short backing")
+      require(sys.syscall3(72, 0, 1, 0) >= 0, "failed open closed stdin")
+    }
+    state := watch.open(storage[..]) catch { #panic("open watcher") }
   defer { watch.close(&state) }
   require(empty(&state), "empty nonblocking read")
   require(add_fails(&state,""), "empty path")
@@ -165,6 +168,7 @@ fn main() {
   require(next(&state).failed, "read closed watcher")
   records()
   exhausted_open()
+  }
 }'''
 with tempfile.TemporaryDirectory(prefix='dyn-watch-contracts-') as temporary:
     project = Path(temporary) / 'source'

@@ -2,7 +2,7 @@
 // reachable tree in preorder, one "kind start end flags" line per node, or
 // "error offset message" when parsing fails. tests/selfhost-parser.py compares
 // the output with the C parser through tests/selfhost-parser-oracle.c.
-use "heap/strings"
+use "core/fmt"
 use "std/fs"
 use "core/io"
 use "std/console"
@@ -13,30 +13,29 @@ struct Output {
   count: usize,
 }
 
-fn put(out: *Output, arena: *mem.Arena, text: str) {
+fn put(out: *Output, text: str) in region {
   for byte in text {
-    _ = append_grow(&out.data, &out.count, arena, byte)
+    _ = append_grow(&out.data, &out.count, byte)
   }
 }
 
-fn put_number(out: *Output, arena: *mem.Arena, value: u64) {
-  digits: [20 + mem.ArenaBufferOverhead]u8
-  scratch := mem.arena_from_buffer(digits[..])
-  put(out, arena, strings.format_u64(scratch, value))
+fn put_number(out: *Output, value: u64) in region {
+  digits: [32]u8
+  put(out, #cast(str, fmt.u64_decimal_to(digits[..], value)))
 }
 
-fn dump(out: *Output, arena: *mem.Arena, tree: *const Tree, root: u32) {
+fn dump(out: *Output, tree: *const Tree, root: u32) in region {
   id := root
   for {
     found := tree.nodes[id]
-    put_number(out, arena, #cast(u64, found.kind))
-    put(out, arena, " ")
-    put_number(out, arena, #cast(u64, found.start))
-    put(out, arena, " ")
-    put_number(out, arena, #cast(u64, found.end))
-    put(out, arena, " ")
-    put_number(out, arena, #cast(u64, found.flags))
-    put(out, arena, "\n")
+    put_number(out, #cast(u64, found.kind))
+    put(out, " ")
+    put_number(out, #cast(u64, found.start))
+    put(out, " ")
+    put_number(out, #cast(u64, found.end))
+    put(out, " ")
+    put_number(out, #cast(u64, found.flags))
+    put(out, "\n")
     if found.first != None {
       id = found.first
       continue
@@ -50,28 +49,28 @@ fn dump(out: *Output, arena: *mem.Arena, tree: *const Tree, root: u32) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(4 * mem.GiB)
-  defer mem.arena_release(arena)
-  arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
-  for path in arguments[1..] {
-    mark := mem.arena_mark(arena)
-    out := Output{}
-    put(&out, arena, "== ")
-    put(&out, arena, path)
-    put(&out, arena, "\n")
-    source := fs.read_all(arena, path, 64 * mem.MiB) catch { #panic("cannot read the file") }
-    tree := Tree{}
-    root := parse_source(source, &tree, arena)
-    if root == None {
-      put(&out, arena, "error ")
-      put_number(&out, arena, #cast(u64, tree.error_offset))
-      put(&out, arena, " ")
-      put(&out, arena, tree.error)
-      put(&out, arena, "\n")
-    } else {
-      dump(&out, arena, &tree, root)
+  region {
+    arguments := process.arguments() catch { #panic("cannot read arguments") }
+    for path in arguments[1..] {
+      region file_mem {
+        out := Output{}
+        put(&out, "== ")
+        put(&out, path)
+        put(&out, "\n")
+        source := fs.read_all(path, 64 * 1024 * 1024) catch { #panic("cannot read the file") }
+        tree := Tree{}
+        root := parse_source(source, &tree)
+        if root == None {
+          put(&out, "error ")
+          put_number(&out, #cast(u64, tree.error_offset))
+          put(&out, " ")
+          put(&out, tree.error)
+          put(&out, "\n")
+        } else {
+          dump(&out, &tree, root)
+        }
+        io.write(console.stdout(), out.data[..out.count]) catch { #panic("cannot write output") }
+      }
     }
-    io.write(console.stdout(), out.data[..out.count]) catch { #panic("cannot write output") }
-    mem.arena_rewind(arena, mark)
   }
 }

@@ -2,7 +2,7 @@ $ site pages out
 arenas.html  Arenas
 errors.html  Failure is state
 welcome.html  Welcome to <Dyn>
-3 pages, 0 scratch bytes left
+3 pages
 $ site missing out
 site: missing: not found
 [exit 1]

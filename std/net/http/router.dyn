@@ -1,63 +1,166 @@
-// Route tables: method and path patterns with :name segments, typed handlers.
+// Route tables: method and path patterns with :name and trailing *name
+// segments, zero-allocation middleware chains, mounted sub-routers with
+// independent state, and optional custom error mapping.
+
+use reflect "core/reflect"
 
 // A GET route also answers HEAD; the response then sends its head only.
 fn method_matches(route: str, method: str) bool {
   return route == method || (route == "GET" && method == "HEAD")
 }
 
-// A route table is data: a module-level array of routes, checked once by
-// router and run by dispatch.
-//
-//   routes: [2]http.Route<App> = [http.get("/", index), http.post("/posts", create)]
-//   router := http.router(routes[..], app)
-//
-// Patterns are exact paths with optional :name segments, each matching one
-// nonempty path segment: "/users/:id/posts/:post", at most MaxParams of
-// them. A path that matches with another method gets 405 with an Allow
-// header; no match runs fallback, or 404 when fallback is nil.
-pub struct Route<T> {
-  method: str,
-  pattern: str,
-  handler: fn(*Response, *const Request, *T) !io.IoErr,
+enum ChainKind { Handler, Mount, Fallback, NotFound, MethodNotAllowed }
+
+// Default state type for stateless routes and routers: http.Route and
+// http.Router default T to Empty (and E to io.IoErr), so stateless custom-error
+// routers can be written http.Router<_, ApiErr> and pass nil for state.
+pub struct Empty {}
+
+// Execution cursor for a middleware chain ending at a route handler, mounted
+// sub-router, fallback, 404 or 405. Allocated on the stack by dispatch.
+pub struct Chain<T = Empty, E = io.IoErr> {
+  router_middlewares: []const fn(*Response, *const Request, *T, *Chain<T, E>) !E,
+  route_middlewares: []const fn(*Response, *const Request, *T, *Chain<T, E>) !E,
+  index: usize,
+  kind: ChainKind,
+  handler: fn(*Response, *const Request, *T) !E,
+  mount_dispatch: fn(*Response, *const Request, rawptr) !io.IoErr,
+  mount_target: rawptr,
+  mount_prefix: str,
+  allow: str,
+  io_failed: bool,
+  io_error: io.IoErr,
 }
 
-pub fn get<T>(pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
-  return Route<T>{ method: "GET", pattern: pattern, handler: handler }
+// A route table is data: a module-level or local array of routes, checked once
+// by router and run by dispatch.
+//
+//   routes: [2]http.Route<App> = [http.get("/", index), http.post("/posts", create)]
+//   router := http.router(routes[..], &app)
+//
+// T defaults to Empty and E defaults to io.IoErr; handlers that take a custom
+// state *App or return a custom error enum or union (such as
+// !(ApiErr | http.IoErr)) infer T and E automatically and share the same
+// Route, Router, middleware and mount APIs.
+//
+// Patterns are exact paths with optional :name single-segment captures and an
+// optional trailing *name catch-all segment: "/users/:id/posts/:post",
+// "/static/*filepath", at most MaxParams total. A path that matches with
+// another method gets 405 with an Allow header; no match runs fallback, or
+// 404 when fallback is nil.
+pub struct Route<T = Empty, E = io.IoErr> {
+  method: str,
+  pattern: str,
+  handler: fn(*Response, *const Request, *T) !E,
+  // Per-route middlewares, run after router.middlewares and before handler.
+  middlewares: []const fn(*Response, *const Request, *T, *Chain<T, E>) !E,
+  // Set by mount to dispatch prefix-matched requests to a child router with
+  // its own state and error types.
+  mount_dispatch: fn(*Response, *const Request, rawptr) !io.IoErr,
+  mount_target: rawptr,
+  mount_failed: bool,
 }
-pub fn post<T>(pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
-  return Route<T>{ method: "POST", pattern: pattern, handler: handler }
+
+pub fn get<T, E>(pattern: str, handler: fn(*Response, *const Request, *T) !E) Route<T, E> {
+  return Route<T, E>{ method: "GET", pattern: pattern, handler: handler }
 }
-pub fn put<T>(pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
-  return Route<T>{ method: "PUT", pattern: pattern, handler: handler }
+pub fn post<T, E>(pattern: str, handler: fn(*Response, *const Request, *T) !E) Route<T, E> {
+  return Route<T, E>{ method: "POST", pattern: pattern, handler: handler }
 }
-pub fn patch<T>(pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
-  return Route<T>{ method: "PATCH", pattern: pattern, handler: handler }
+pub fn put<T, E>(pattern: str, handler: fn(*Response, *const Request, *T) !E) Route<T, E> {
+  return Route<T, E>{ method: "PUT", pattern: pattern, handler: handler }
 }
-pub fn delete<T>(pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
-  return Route<T>{ method: "DELETE", pattern: pattern, handler: handler }
+pub fn patch<T, E>(pattern: str, handler: fn(*Response, *const Request, *T) !E) Route<T, E> {
+  return Route<T, E>{ method: "PATCH", pattern: pattern, handler: handler }
+}
+pub fn delete<T, E>(pattern: str, handler: fn(*Response, *const Request, *T) !E) Route<T, E> {
+  return Route<T, E>{ method: "DELETE", pattern: pattern, handler: handler }
 }
 // A route for any other method.
-pub fn route<T>(method: str, pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
-  return Route<T>{ method: method, pattern: pattern, handler: handler }
+pub fn route<T, E>(method: str, pattern: str, handler: fn(*Response, *const Request, *T) !E) Route<T, E> {
+  return Route<T, E>{ method: method, pattern: pattern, handler: handler }
+}
+
+// Attaches per-route middlewares to item (run in order, outermost first,
+// after router.middlewares and before the route's handler or mounted router).
+pub fn wrap<T, E>(item: Route<T, E>, middlewares: []const fn(*Response, *const Request, *T, *Chain<T, E>) !E) Route<T, E> {
+  wrapped := item
+  wrapped.middlewares = middlewares
+  return wrapped
 }
 
 // A route table bound to its state. router records the table's first bad
-// route, a pattern that is not a path or has more than MaxParams :name
-// segments, or a nil handler, in failed, failure (InvalidInput) and
-// failed_route; dispatch then fails with failure, and evented.serve_router
-// refuses to listen. Routes and their strings are borrowed.
-pub struct Router<T> {
-  routes: []const Route<T>,
+// route (an invalid pattern, a nil handler or middleware, or a failed mounted
+// child router) in failed, failure (InvalidInput) and failed_route; dispatch
+// then fails with failure, and evented.serve_router / listen_router refuse to
+// listen. Routes, middlewares and their strings are borrowed.
+pub struct Router<T = Empty, E = io.IoErr> {
+  routes: []const Route<T, E>,
   state: *T,
   // Runs when no route matches the path; nil answers 404.
-  fallback: fn(*Response, *const Request, *T) !io.IoErr,
+  fallback: fn(*Response, *const Request, *T) !E,
+  // Runs around every request dispatched by this router, outermost first.
+  middlewares: []const fn(*Response, *const Request, *T, *Chain<T, E>) !E,
+  // Maps an uncaught handler or middleware error to an HTTP response when
+  // nothing has been written yet. nil propagates the failure to the server.
+  on_error: fn(*Response, *const Request, *T, E) !io.IoErr,
   failed: bool,
   failure: io.IoErr,
   failed_route: usize,
 }
 
 fn valid_route_pattern(pattern: str) bool {
-  return pattern.len > 0 && pattern[0] == '/' && pattern_params(pattern) <= MaxParams
+  if pattern.len == 0 || pattern[0] != '/' { return false }
+  count: usize = 0
+  i: usize = 1
+  for i < pattern.len {
+    if pattern[i] == ':' {
+      end := i + (bytes.find_byte(#cast([]const u8, pattern[i..]), '/') catch pattern.len - i)
+      if end <= i + 1 { return false }
+      count += 1
+      i = end
+      if i < pattern.len { i += 1 }
+      continue
+    }
+    if pattern[i] == '*' {
+      // Catch-all *name must be nonempty and the final segment.
+      if i + 1 >= pattern.len { return false }
+      if bytes.contains(#cast([]const u8, pattern[i + 1..]), "/") { return false }
+      count += 1
+      break
+    }
+    next_slash := i + (bytes.find_byte(#cast([]const u8, pattern[i..]), '/') catch pattern.len - i)
+    i = next_slash
+    if i < pattern.len { i += 1 }
+  }
+  return count <= MaxParams
+}
+
+fn valid_mount_prefix(prefix: str) bool {
+  if prefix.len == 0 || prefix[0] != '/' { return false }
+  if prefix.len > 1 && prefix[prefix.len - 1] == '/' { return false }
+  i: usize = 1
+  for i < prefix.len {
+    if prefix[i] == ':' || prefix[i] == '*' { return false }
+    next_slash := i + (bytes.find_byte(#cast([]const u8, prefix[i..]), '/') catch prefix.len - i)
+    i = next_slash
+    if i < prefix.len { i += 1 }
+  }
+  return true
+}
+
+struct PrefixMatch { matched: bool, rest: str }
+
+fn strip_mount_prefix(prefix: str, path: str) PrefixMatch {
+  if prefix == "/" {
+    if path.len > 0 && path[0] == '/' { return PrefixMatch{ matched: true, rest: path } }
+    return PrefixMatch{}
+  }
+  if path.len < prefix.len { return PrefixMatch{} }
+  if path[..prefix.len] != prefix { return PrefixMatch{} }
+  if path.len == prefix.len { return PrefixMatch{ matched: true, rest: "/" } }
+  if path[prefix.len] == '/' { return PrefixMatch{ matched: true, rest: path[prefix.len..] } }
+  return PrefixMatch{}
 }
 
 fn fill_params(request: *const Request, captures: []const Header, count: usize) Request {
@@ -71,18 +174,66 @@ fn fill_params(request: *const Request, captures: []const Header, count: usize) 
 
 fn respond_method_not_allowed(response: *Response, allow: str) !io.IoErr {
   headers: [1]Header = [Header{ name: "Allow", value: allow }]
-  try respond(response, "method not allowed\n", ResponseOptions{ status: StatusMethodNotAllowed,
-    content_type: "text/plain; charset=utf-8", headers: headers[..] })
+  try respond(response, "method not allowed\n", ResponseOptions{ status: StatusMethodNotAllowed, content_type: "text/plain; charset=utf-8", headers: headers[..] })
 }
 
 fn respond_not_found(response: *Response) !io.IoErr {
   try respond(response, "not found\n", ResponseOptions{ status: StatusNotFound, content_type: "text/plain; charset=utf-8" })
 }
 
-pub fn router<T>(routes: []const Route<T>, state: *T) Router<T> {
-  table := Router<T>{ routes: routes, state: state }
+fn middlewares_valid<T, E>(mws: []const fn(*Response, *const Request, *T, *Chain<T, E>) !E) bool {
+  for mw in mws {
+    if mw == nil { return false }
+  }
+  return true
+}
+
+fn mount_router_dispatch<Child, ChildErr>(response: *Response, request: *const Request, target: rawptr) !io.IoErr {
+  child := #cast(*Router<Child, ChildErr>, target)
+  try dispatch(child, response, request)
+}
+
+// Mounts a child router (with any state and error type) under prefix
+// ("/auth", "/api/v1", or "/"). Matching requests have prefix stripped from
+// request.path ("/auth" -> "/", "/auth/login" -> "/login") after parent
+// middlewares run, then dispatch to child with child's own state, middlewares,
+// fallback and error handler.
+// Specify Parent / ParentErr only when they differ from Empty / io.IoErr;
+// Child and ChildErr are inferred from child:
+//   http.mount("/auth", &auth_router)                  // into Router (Empty, io.IoErr)
+//   http.mount<_, ApiErr>("/auth", &auth_router)       // into Router<_, ApiErr>
+//   http.mount<App>("/auth", &auth_router)             // into Router<App>
+//   http.mount<App, ApiErr>("/auth", &auth_router)     // into Router<App, ApiErr>
+pub fn mount<Parent = Empty, ParentErr = io.IoErr, Child, ChildErr>(prefix: str, child: *Router<Child, ChildErr>) Route<Parent, ParentErr> {
+  if child == nil { return Route<Parent, ParentErr>{ pattern: prefix, mount_failed: true } }
+  return Route<Parent, ParentErr>{
+    pattern: prefix,
+    mount_dispatch: mount_router_dispatch<Child, ChildErr>,
+    mount_target: #cast(rawptr, child),
+    mount_failed: child.failed,
+  }
+}
+
+pub fn router<T, E>(routes: []const Route<T, E>, state: *T) Router<T, E> {
+  table := Router<T, E>{ routes: routes, state: state }
   for i in 0..routes.len {
     candidate := routes[i]
+    if !middlewares_valid(candidate.middlewares) {
+      table.failed = true
+      table.failure = .InvalidInput
+      table.failed_route = i
+      break
+    }
+    if candidate.mount_dispatch != nil || candidate.mount_failed {
+      if candidate.mount_failed || candidate.mount_dispatch == nil || candidate.mount_target == nil ||
+        !valid_mount_prefix(candidate.pattern) {
+        table.failed = true
+        table.failure = .InvalidInput
+        table.failed_route = i
+        break
+      }
+      continue
+    }
     if candidate.handler == nil || !valid_route_pattern(candidate.pattern) {
       table.failed = true
       table.failure = .InvalidInput
@@ -93,57 +244,191 @@ pub fn router<T>(routes: []const Route<T>, state: *T) Router<T> {
   return table
 }
 
+fn dispatch_mount(response: *Response, request: *const Request, prefix: str,
+  target_dispatch: fn(*Response, *const Request, rawptr) !io.IoErr, target: rawptr) !io.IoErr {
+  stripped := strip_mount_prefix(prefix, request.path)
+  sub := request.*
+  sub.path = stripped.rest
+  sub.param_count = 0
+  try target_dispatch(response, &sub, target)
+}
+
+fn error_as_io<E>(err: E) io.IoErr {
+  info := #typeof(E)
+  io_info := #typeof(io.IoErr)
+  if info.id == io_info.id { return (#cast(*const io.IoErr, &err)).* }
+  member: any
+  if fmt.union_member(err, &member) {
+    if #typeof(member).id == io_info.id {
+      return (#cast(*const io.IoErr, reflect.address(member))).*
+    }
+  }
+  return .InvalidInput
+}
+
+// Advances a middleware chain to the next middleware, or invokes the matched
+// handler, mounted sub-router, fallback, 404 or 405 when none remain.
+pub fn next<T, E>(chain: *Chain<T, E>, response: *Response, request: *const Request, state: *T) !E {
+  if chain.index < chain.router_middlewares.len {
+    mw := chain.router_middlewares[chain.index]
+    chain.index += 1
+    try mw(response, request, state, chain)
+    return
+  }
+  route_index := chain.index - chain.router_middlewares.len
+  if route_index < chain.route_middlewares.len {
+    mw := chain.route_middlewares[route_index]
+    chain.index += 1
+    try mw(response, request, state, chain)
+    return
+  }
+  case chain.kind {
+    .Handler => { try chain.handler(response, request, state) }
+    .Mount => {
+      dispatch_mount(response, request, chain.mount_prefix, chain.mount_dispatch, chain.mount_target) catch err {
+        chain.io_failed = true
+        chain.io_error = err
+      }
+    }
+    .Fallback => { try chain.handler(response, request, state) }
+    .NotFound => {
+      respond_not_found(response) catch err {
+        chain.io_failed = true
+        chain.io_error = err
+      }
+    }
+    .MethodNotAllowed => {
+      respond_method_not_allowed(response, chain.allow) catch err {
+        chain.io_failed = true
+        chain.io_error = err
+      }
+    }
+  }
+}
+
+fn run_chain<T, E>(table: *Router<T, E>, chain: *Chain<T, E>, response: *Response, request: *const Request) !io.IoErr {
+  if !middlewares_valid(table.middlewares) { fail .InvalidInput }
+  next(chain, response, request, table.state) catch err {
+    if table.on_error != nil && !response.started && !response.finished {
+      try table.on_error(response, request, table.state, err)
+      return
+    }
+    fail error_as_io(err)
+  }
+  if chain.io_failed { fail chain.io_error }
+}
+
 // Runs the matching route. A handler that wraps routing with work of its
 // own, such as counting requests, calls it.
-pub fn dispatch<T>(table: *Router<T>, response: *Response, request: *const Request) !io.IoErr {
+pub fn dispatch<T, E>(table: *Router<T, E>, response: *Response, request: *const Request) !io.IoErr {
   if table.failed { fail table.failure }
   captures: [MaxParams]Header
   allow_storage: [128]u8
   allow := fmt.buffer(allow_storage[..])
   for i in 0..table.routes.len {
     candidate := &table.routes[i]
+    if candidate.mount_dispatch != nil {
+      prefix := strip_mount_prefix(candidate.pattern, request.path)
+      if !prefix.matched { continue }
+      if table.middlewares.len == 0 && candidate.middlewares.len == 0 && table.on_error == nil {
+        try dispatch_mount(response, request, candidate.pattern, candidate.mount_dispatch, candidate.mount_target)
+        return
+      }
+      chain := Chain<T, E>{
+        router_middlewares: table.middlewares,
+        route_middlewares: candidate.middlewares,
+        kind: .Mount,
+        mount_dispatch: candidate.mount_dispatch,
+        mount_target: candidate.mount_target,
+        mount_prefix: candidate.pattern,
+      }
+      try run_chain(table, &chain, response, request)
+      return
+    }
     count := match_captures(candidate.pattern, request.path, captures[..])
     if count < 0 { continue }
     if method_matches(candidate.method, request.method) {
       if count == 0 {
-        try candidate.handler(response, request, table.state)
+        if table.middlewares.len == 0 && candidate.middlewares.len == 0 && table.on_error == nil {
+          candidate.handler(response, request, table.state) catch err { fail error_as_io(err) }
+          return
+        }
+        chain := Chain<T, E>{
+          router_middlewares: table.middlewares,
+          route_middlewares: candidate.middlewares,
+          kind: .Handler,
+          handler: candidate.handler,
+        }
+        try run_chain(table, &chain, response, request)
         return
       }
-      // Only a pattern with :name segments pays for a Request copy.
+      // Only a pattern with :name or *name segments pays for a Request copy.
       matched := fill_params(request, captures[..], #cast(usize, count))
-      try candidate.handler(response, &matched, table.state)
+      if table.middlewares.len == 0 && candidate.middlewares.len == 0 && table.on_error == nil {
+        candidate.handler(response, &matched, table.state) catch err { fail error_as_io(err) }
+        return
+      }
+      chain := Chain<T, E>{
+        router_middlewares: table.middlewares,
+        route_middlewares: candidate.middlewares,
+        kind: .Handler,
+        handler: candidate.handler,
+      }
+      try run_chain(table, &chain, response, &matched)
       return
     }
     if allow.length > 0 { fmt.write(&allow, ", ") }
     fmt.write_str(&allow, candidate.method)
   }
   if allow.length > 0 && !fmt.overflowed(&allow) {
-    try respond_method_not_allowed(response, fmt.text(&allow))
+    if table.middlewares.len == 0 && table.on_error == nil {
+      try respond_method_not_allowed(response, fmt.text(&allow))
+      return
+    }
+    chain := Chain<T, E>{
+      router_middlewares: table.middlewares,
+      kind: .MethodNotAllowed,
+      allow: fmt.text(&allow),
+    }
+    try run_chain(table, &chain, response, request)
     return
   }
   if table.fallback != nil {
-    try table.fallback(response, request, table.state)
+    if table.middlewares.len == 0 && table.on_error == nil {
+      table.fallback(response, request, table.state) catch err { fail error_as_io(err) }
+      return
+    }
+    chain := Chain<T, E>{
+      router_middlewares: table.middlewares,
+      kind: .Fallback,
+      handler: table.fallback,
+    }
+    try run_chain(table, &chain, response, request)
     return
   }
-  try respond_not_found(response)
-}
-
-fn pattern_params(pattern: str) usize {
-  count: usize = 0
-  for i in 0..pattern.len {
-    if pattern[i] == ':' && i > 0 && pattern[i - 1] == '/' {
-      count += 1
-    }
+  if table.middlewares.len == 0 && table.on_error == nil {
+    try respond_not_found(response)
+    return
   }
-  return count
+  chain := Chain<T, E>{
+    router_middlewares: table.middlewares,
+    kind: .NotFound,
+  }
+  try run_chain(table, &chain, response, request)
 }
 
-// The number of :name captures written to captures, or -1 for no match.
+// The number of :name and *name captures written to captures, or -1 for no match.
 fn match_captures(pattern: str, path: str, captures: []Header) isize {
   count: usize = 0
   p: usize = 0
   q: usize = 0
   for p < pattern.len && q < path.len {
+    if pattern[p] == '*' && p > 0 && pattern[p - 1] == '/' {
+      if count >= captures.len { return -1 }
+      captures[count] = Header{ name: pattern[p + 1..], value: path[q..] }
+      count += 1
+      return #cast(isize, count)
+    }
     if pattern[p] == path[q] && pattern[p] != ':' {
       p += 1
       q += 1
@@ -163,6 +448,13 @@ fn match_captures(pattern: str, path: str, captures: []Header) isize {
     p = name_end
     q = value_end
   }
+  // A trailing *name matches an empty remainder, e.g. "/static/" -> "/static/*path".
+  if p < pattern.len && pattern[p] == '*' && p > 0 && pattern[p - 1] == '/' && q == path.len {
+    if count >= captures.len { return -1 }
+    captures[count] = Header{ name: pattern[p + 1..], value: path[q..] }
+    count += 1
+    return #cast(isize, count)
+  }
   if p != pattern.len || q != path.len { return -1 }
   return #cast(isize, count)
 }
@@ -174,4 +466,12 @@ pub fn param(request: *const Request, name: str) str!io.IoErr {
     if request.params[i].name == name { return request.params[i].value }
   }
   fail .NotFound
+}
+
+// Parses a captured path parameter as V (integer, float or bool via core/parse).
+// Fails with NotFound when absent, or InvalidInput when parsing fails.
+pub fn param_as<V>(request: *const Request, name: str) V!io.IoErr {
+  raw := try param(request, name)
+  value := parse.value<V>(raw) catch { fail .InvalidInput }
+  return value
 }

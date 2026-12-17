@@ -1,5 +1,4 @@
 use io "core/io"
-use "heap/mem"
 use "core/slice"
 
 // C ABI names. Target files select long width and plain-char signedness. No wrappers,
@@ -82,7 +81,7 @@ pub fn succeeded(value: isize) bool {
 // Raw C-ABI scratch conversion. Borrows caller storage; writes source plus NUL.
 // An embedded NUL, or a source too long to terminate, is InvalidInput and too
 // little storage Capacity; either leaves storage unchanged. Allocates nothing;
-// use string_from_bytes for arena-owned strings.
+// use string_from_bytes for region-allocated strings.
 pub fn string_into(destination: []u8, source: []const u8) string!io.IoErr {
   if source.len == #cast(usize, -1) { fail .InvalidInput }
   for byte in source {
@@ -94,17 +93,15 @@ pub fn string_into(destination: []u8, source: []const u8) string!io.IoErr {
   return &destination[0]
 }
 
-// source with a NUL appended, in arena. An embedded NUL is InvalidInput;
-// failure pushes nothing.
-pub fn string_from_bytes(arena: *mem.Arena, source: []const u8) string!io.IoErr {
+// source with a NUL appended, in the active region. An embedded NUL is InvalidInput;
+// failure allocates nothing.
+pub fn string_from_bytes(source: []const u8) string!io.IoErr in region {
   if source.len == #cast(usize, -1) { fail .InvalidInput }
-  mark := mem.arena_mark(arena)
-  allocation := mem.push_bytes(arena, source.len + 1)
-  result := string_into(allocation, source) catch err {
-    mem.arena_rewind(arena, mark)
-    fail err
+  for byte in source {
+    if byte == 0 { fail .InvalidInput }
   }
-  return result
+  allocation := #alloc([]u8, source.len + 1)
+  return try string_into(allocation, source)
 }
 
 pub fn cstr_length(value: cstr, maximum: usize) usize {
@@ -120,8 +117,8 @@ pub fn cstr_to(destination: []u8, source: []const u8) cstr!io.IoErr {
   return #cast(cstr, ptr)
 }
 
-pub fn cstr_from_bytes(arena: *mem.Arena, source: []const u8) cstr!io.IoErr {
-  ptr := try string_from_bytes(arena, source)
+pub fn cstr_from_bytes(source: []const u8) cstr!io.IoErr in region {
+  ptr := try string_from_bytes(source)
   return #cast(cstr, ptr)
 }
 
@@ -130,8 +127,8 @@ pub fn str_from_cstr(value: cstr, maximum: usize) str!io.IoErr {
   return #cast(str, bytes)
 }
 
-pub fn cstr_from_str(arena: *mem.Arena, source: str) cstr!io.IoErr {
-  return try cstr_from_bytes(arena, #cast([]const u8, source))
+pub fn cstr_from_str(source: str) cstr!io.IoErr in region {
+  return try cstr_from_bytes(#cast([]const u8, source))
 }
 
 pub fn cstr_from_str_to(destination: []u8, source: str) cstr!io.IoErr {

@@ -1,4 +1,3 @@
-use "heap/mem"
 use io "core/io"
 use csv "core/encoding/csv"
 use ini "heap/encoding/ini"
@@ -10,23 +9,29 @@ fn read_nothing(data: rawptr, destination: []u8) usize!io.IoErr {
   return 0
 }
 
-// Explicit default arenas initialize zeroed payload; replacement follows release.
-fn zero_arena() {
-  arena := mem.arena_alloc(0)
-  first := mem.push<u64>(arena)
-  first.* = 7
-  many := mem.push_array<u64>(arena, 100000)
-  many[99999] = first.*
-  if many[99999] != 7 || !arena.owns_memory {
-    #panic("zero arena push")
+struct Holder {
+  mem: region,
+}
+
+// Zero-valued struct-owned regions initialize on first use; #clear resets and zeros.
+fn zero_region() {
+  h: Holder
+  in h.mem {
+    first := #alloc(u64)
+    first.* = 7
+    many := #alloc([]u64, 100000)
+    many[99999] = first.*
+    if many[99999] != 7 {
+      #panic("zero region alloc")
+    }
   }
-  mem.arena_release(arena)
-  arena = mem.arena_alloc(0)
-  again := mem.push<u32>(arena)
-  if again.* != 0 {
-    #panic("zero arena after release")
+  #clear(&h.mem)
+  in h.mem {
+    again := #alloc(u32)
+    if again.* != 0 {
+      #panic("zero region after clear")
+    }
   }
-  mem.arena_release(arena)
 }
 
 fn zero_scanners() {
@@ -61,16 +66,16 @@ fn bytes_equal(a: []const u8, b: []const u8) bool {
 
 // Zeroed net handles are closed; closing one must not touch descriptor 0.
 fn zero_net_handles() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  connection := mem.push<net.Connection>(arena)
-  listener := mem.push<net.Listener>(arena)
-  net.connection_close(connection)
-  net.listener_close(listener)
+  region {
+    connection := #alloc(net.Connection)
+    listener := #alloc(net.Listener)
+    net.connection_close(connection)
+    net.listener_close(listener)
+  }
 }
 
 fn main() {
-  zero_arena()
+  zero_region()
   zero_scanners()
   zero_net_handles()
 }

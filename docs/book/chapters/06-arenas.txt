@@ -1,100 +1,99 @@
 Chapter 06: Arenas, sub-arenas and pools
 
-Built on `examples/04-journal`, an interactive note keeper with undo. Memory management is the centerpiece of Dyn's design — once arenas click, every other API in the standard library feels completely natural.
+Built on `examples/04-journal`, an interactive note keeper with undo. Memory management is the centerpiece of Dyn's design — once lexical regions click, every other API in the standard library feels completely natural.
 
-# Why arenas?
-Most systems languages make you choose between freeing every object individually (`malloc`/`free`, smart pointers, borrow checkers) or pausing for a garbage collector. Dyn chooses a third default: **group allocations by when they go away, and release an entire group in one O(1) step.**
+# Why regions?
+Most systems languages make you choose between freeing every object individually (`malloc`/`free`, smart pointers, borrow checkers) or pausing for a garbage collector. Dyn chooses a third default: **group allocations by when they go away, and release an entire group in one O(1) step at `}`.**
 
-An arena (`*mem.Arena`) allocates by bumping a single offset forward. Calling `mem.arena_release` frees every block owned by that arena at once, with zero per-object destructors. Nothing allocates behind your back: any function that needs dynamic memory accepts an `*mem.Arena` parameter, so you can see at a glance which calls allocate and how long their results will live.
+A lexical `region { ... }` allocates by bumping a single offset forward and bulk-reclaims every block it owns when control leaves the block (`}`, `return`, `break`, `continue`, `try`, or `fail`). Nothing allocates behind your back: any function that allocates into its caller's region declares `in region` (or `in region out`), so you can see at a glance which calls allocate and how long their results will live.
 
-> Note: The argument to `mem.arena_alloc(64 * mem.KiB)` sets the backing block size (or pass `0` for the default). An arena grows automatically by chaining additional blocks when needed — it does not crash when you exceed the first block.
+> Note: A `region` grows automatically by chaining additional blocks when needed. You can cap growth with `region(limit: 64 * 1024)`, set an initial block size with `block:`, or pass a fixed stack buffer `region scratch(buf[..])` for zero OS calls.
 
-# Long-lived and scratch arenas
-Most programs need only two arenas: data that stays (`keep`) and temporary work discarded after each step (`scratch`). `mem.arena_mark` saves the scratch arena's current offset, and `mem.arena_rewind` hands back everything allocated since that mark:
+# Long-lived and scratch regions
+Most programs need only two regions: data that stays (`keep`) and temporary work discarded after each step (`scratch`). Opening `region scratch(from: &keep)` carves temporary blocks from `keep`, and `in keep { ... }` switches the active allocator back to `keep` to `#clone` the result that must survive:
 
 ```dyn
-use "heap/mem"
 use "heap/strings"
 use "std/console"
 
 fn main() {
-  keep := mem.arena_alloc(64 * mem.KiB)
-  defer mem.arena_release(keep)
-  scratch := mem.arena_alloc(64 * mem.KiB)
-  defer mem.arena_release(scratch)
-  notes: [3]str
-  for i in 0..3 {
-    mark := mem.arena_mark(scratch)
-    draft := strings.format(scratch, "note {}", i + 1)
-    notes[i] = strings.clone(keep, draft)
-    mem.arena_rewind(scratch, mark)
+  region keep {
+    notes: [3]str
+    for i in 0..3 {
+      region scratch(from: &keep) {
+        draft := strings.format("note {}", i + 1)
+        in keep {
+          notes[i] = #clone(draft)
+        }
+      }
+    }
+    console.println("{}, {}, {}", notes[0], notes[1], notes[2])
   }
-  console.println("{}, {}, {}", notes[0], notes[1], notes[2])
 }
 ```
 
-Each `draft` is formatted in `scratch`, cloned into `keep`, and immediately discarded by `mem.arena_rewind`. Whether the loop runs 3 times or 3 million times, `scratch` reuses the exact same memory without touching the OS allocator.
+Each `draft` is formatted in `scratch`, cloned into `keep`, and immediately discarded at `}`. Whether the loop runs 3 times or 3 million times, `scratch` reuses memory without leaking into `keep`.
 
-> Pitfall: Never keep a slice or pointer into `scratch` after `mem.arena_rewind(scratch, mark)`. If you want the compiler and runtime to catch stale arena pointers immediately during testing, run `dyn test --check-memory` or `dyn run --check-memory` — rewound pages are unmapped/poisoned so any use-after-rewind faults immediately.
+> Pitfall: Never let a pointer or slice from `scratch` escape to `keep` without `#clone` — the compiler rejects scope-escaping references at compile time, and `dyn test --check-memory` or `dyn run --check-memory` poisons released pages so stale accesses fault immediately.
 
-# Sub-arenas and object pools
-Bump arenas handle a phase or a request cleanly, and two companion tools cover the remaining real-world patterns:
+# Sub-regions and object pools
+Lexical regions handle a phase or a request cleanly, and two companion tools cover the remaining real-world patterns:
 
-- **One job at a time (`mem.sub_arena`):** Carve a cleanable child arena out of `parent` for one job, document, or HTTP request. Calling `mem.arena_release(child)` recycles its blocks straight back to `parent` without asking the OS for new pages.
-- **Objects freed out of order (`heap/container/pool`):** `pool.make<T>(capacity)` creates a slot pool with generation-checked handles (`pool.Handle`), and `pool.make_in<T>(root, capacity)` takes its slots from `root`. Removing a slot bumps its generation, so a stale handle fails safely with `.Missing` instead of aliasing a newly added object. Even better, `pool.arena(&conns, h)` lazily attaches a per-slot sub-arena that automatically releases and recycles its blocks when you remove `h`.
+- **One job at a time (`region job(from: &root)`):** Carve a cleanable child region out of `root` for one job, document, or HTTP request. Exiting the block recycles its blocks cleanly without asking the OS for new pages.
+- **Objects freed out of order (`heap/container/pool`):** `pool.make<T>(capacity)` creates a slot pool with generation-checked handles (`pool.Handle`) in the active region. Removing a slot bumps its generation, so a stale handle fails safely with `.Missing` instead of aliasing a newly added object. When a pooled struct owns a `mem: region` field, `pool.remove` automatically releases that slot's region when it clears the slot.
 
 ```dyn
 use "heap/container/pool"
-use "heap/mem"
 use "heap/strings"
 use "std/console"
 
-struct Connection {
+nocopy struct Connection {
   label: str,
+  mem: region,
 }
 
 fn main() {
-  root := mem.arena_alloc(64 * mem.KiB)
-  defer mem.arena_release(root)
+  region root {
+    // 1. Sub-region: one job whose blocks come from root.
+    region job(from: &root) {
+      banner := strings.format("job #{}", 7)
+      console.println("sub-region: {}", banner)
+    }
 
-  // 1. Sub-arena: one job whose blocks recycle back to root.
-  job := mem.sub_arena(root, 16 * mem.KiB)
-  banner := strings.format(job, "job #{}", 7)
-  console.println("sub-arena: {}", banner)
-  mem.arena_release(job)
+    // 2. Object pool: objects freed out of order, with stale-handle protection
+    //    and a per-slot region auto-released on pool.remove.
+    conns := pool.make<Connection>(8)
+    h := pool.add(&conns, Connection{}) catch { #panic("pool full") }
+    conn := pool.get_ref(&conns, h) catch { #panic("missing") }
+    in conn.mem {
+      conn.label = strings.format("client-{}", 1)
+    }
+    console.println("live: {}", conn.label)
 
-  // 2. Object pool: objects freed out of order, with stale-handle protection.
-  conns := pool.make_in<Connection>(root, 8)
-  defer pool.release(&conns)
-  h := pool.add(&conns, Connection{}) catch { #panic("pool full") }
-  slot_arena := pool.arena(&conns, h) catch { #panic("missing") }
-  conn := pool.get_ref(&conns, h) catch { #panic("missing") }
-  conn.label = strings.format(slot_arena, "client-{}", 1)
-  console.println("live: {}", conn.label)
-
-  // Removing the handle frees the slot and recycles its per-slot sub-arena.
-  pool.remove(&conns, h)
-  _ = pool.get(&conns, h) catch err {
-    console.println("after remove: {}", err)
-    return
+    // Removing the handle frees the slot and auto-releases its mem region.
+    pool.remove(&conns, h)
+    _ = pool.get_ref(&conns, h) catch err {
+      console.println("after remove: {}", err)
+      return
+    }
   }
 }
 ```
 
-# Picking the right allocator
+# Picking the right strategy
 
 | When memory goes away | Best tool | How memory is reclaimed |
 | --- | --- | --- |
-| Temporary work inside a loop | `mem.arena_mark` / `mem.arena_rewind` | Instant offset rewind |
-| One phase, request, or command | `mem.arena_alloc` or `mem.sub_arena` | `mem.arena_release` in O(1) |
-| Entities / connections freed out of order | `pool.make<T>` (+ `pool.arena` per slot) | `pool.remove` recycles slot & sub-arena |
-| Independent allocations of arbitrary sizes | `heap/mem/heap` (`heap.alloc` / `heap.free`) | Individual `heap.free` |
+| Temporary work inside a loop | `region scratch(from: &outer) { ... }` | Reclaimed automatically at `}` |
+| One phase, request, or command | `region { ... }` or `region(limit: N)` | Reclaimed in O(1) at `}` |
+| Fixed-budget scratch with zero OS calls | `region scratch(buf[..]) { ... }` | Stack buffer reused at `}` |
+| Entities / connections freed out of order | `pool.make<T>` + `mem: region` field | `pool.remove` auto-releases the slot's region |
 
 For the four memory rules and five more runnable patterns, see [Memory and ownership](../../guide/memory.md) and [Memory patterns](../../guide/memory-patterns.md).
 
 # Read the code
-`examples/04-journal` reads commands with `core/bufio`, keeps notes in a long-lived arena, and formats each command's output in a scratch arena reset after every command.
+`examples/04-journal` reads commands with `core/bufio`, keeps notes in a long-lived `region permanent`, and runs case-insensitive searches in a per-command `region frame` reclaimed at `}`.
 
 # Try it
 - Add a `redo` command next to `undo` in `examples/04-journal`.
-- Print `mem.arena_used(keep)` and `mem.arena_used(scratch)` after every command to watch `scratch` stay flat.
+- Run `dyn run --region-stats examples/04-journal < examples/04-journal/commands.txt` to inspect peak bytes and entry counts for each region.

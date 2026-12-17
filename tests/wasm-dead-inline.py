@@ -12,30 +12,27 @@ NODE = os.environ.get('NODE', 'node')
 if not shutil.which(NODE):
     print('SKIP Wasm dead inline: Node unavailable')
     raise SystemExit(0)
-SOURCE = '''use mem "heap/mem"
-fn main() {
-  arena := mem.arena_alloc(0)
-  value := mem.push<i32>(arena)
-  value.* = 42
-  if value.* != 42 { #panic("live allocation") }
-  mem.arena_release(arena)
+SOURCE = '''fn main() {
+  region {
+    value := #alloc(i32)
+    value.* = 42
+    if value.* != 42 { #panic("live allocation") }
+  }
 }
 '''
 WASI = "const {WASI}=require('node:wasi'),fs=require('node:fs');(async()=>{const wasi=new WASI({version:'preview1',returnOnExit:true});const {instance}=await WebAssembly.instantiate(fs.readFileSync(process.argv[1]),{wasi_snapshot_preview1:wasi.wasiImport});process.exitCode=wasi.start(instance);})().catch(e=>{console.error(e);process.exit(1)});"
-LIBRARY = '''use mem "heap/mem"
-extern fn missing "unused_missing"() i32
+LIBRARY = '''extern fn missing "unused_missing"() i32
 fn dead() i32 { return missing() }
 fn initial() i32 { return 3 }
 state: i32 = initial()
 fn plus(value: i32) i32 { return value + state }
 callback: fn(i32) i32 = plus
 pub fn api(value: i32) i32 {
-  arena := mem.arena_alloc(0)
-  slot := mem.push<i32>(arena)
-  slot.* = callback(value)
-  result := slot.*
-  mem.arena_release(arena)
-  return result
+  region {
+    slot := #alloc(i32)
+    slot.* = callback(value)
+    return slot.*
+  }
 }
 '''
 BROWSER = "const fs=require('node:fs'),assert=require('node:assert/strict');(async()=>{const {instance,module}=await WebAssembly.instantiate(fs.readFileSync(process.argv[1]),{env:{unused_missing:()=>{throw Error('dead function ran')}}});assert.ok(WebAssembly.Module.imports(module).every(x=>x.name==='unused_missing'));instance.exports.dyn_initialize();assert.equal(instance.exports.api(39),42);})().catch(e=>{console.error(e);process.exit(1)});"

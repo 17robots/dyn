@@ -10,11 +10,9 @@
 //
 // Common leading and trailing lines are set aside, then Myers' O(ND)
 // algorithm finds a shortest edit script for the rest, within a caller's
-// bound on edits. Memory comes only from the caller's arenas.
+// bound on edits. Memory comes from the active region and internal scratch.
 use bytes "core/bytes"
 use hash "core/hash"
-use mem "heap/mem"
-use "core/slice"
 
 pub enum HunkKind { Insert, Delete, Change }
 
@@ -60,8 +58,8 @@ pub fn line_count(text: []const u8) usize {
   return count
 }
 
-fn split(scratch: *mem.Arena, text: []const u8) Side {
-  table := mem.push_array<Line>(scratch, line_count(text))
+fn split(text: []const u8) Side in region {
+  table := #alloc([]Line, line_count(text))
   start: usize = 0
   for index in 0..table.len {
     found := bytes.find_byte(text[start..], '\n') catch text.len - start
@@ -94,61 +92,58 @@ fn hunk(old_start: usize, old_end: usize, new_start: usize, new_end: usize) Hunk
   return Hunk{ kind: kind, old_start: old_start, old_count: old_end - old_start, new_start: new_start, new_count: new_end - new_start }
 }
 
-// The line diff from old to new, with hunks in arena. A script of more than
-// max_edits line edits is not searched for: the Diff is then not exact.
-// Temporary work goes in scratch, which is rewound before returning; when
-// scratch is arena, the work stays in it instead.
-// Ownership: hunks borrow arena; old and new are not retained.
-// Allocation: in arena, the hunks; in scratch, 16 bytes per line of each
-// text plus, for a script of D edits (at most max_edits), about 2(D + 1)(D +
-// 2) + 32(D + 1) bytes. scratch_bytes is an upper bound for a fixed buffer.
+// The line diff from old to new, with hunks in the active region. A script of
+// more than max_edits line edits is not searched for: the Diff is then not exact.
+// Ownership: hunks borrow the active region; old and new are not retained.
+// Allocation: in the active region, the hunks; in internal scratch, 16 bytes
+// per line of each text plus, for a script of D edits (at most max_edits),
+// about 2(D + 1)(D + 2) + 32(D + 1) bytes.
 // Time is linear in the texts plus O((lines) * D) for the middle part.
-// Failure: panics only when an arena is exhausted.
-pub fn lines(arena: *mem.Arena, scratch: *mem.Arena, old: []const u8, new: []const u8, max_edits: usize) Diff {
-  mark := mem.arena_mark(scratch)
-  before := split(scratch, old)
-  after := split(scratch, new)
-  n := before.lines.len
-  m := after.lines.len
-  result := Diff{ old_lines: n, new_lines: m, exact: true }
-  prefix: usize = 0
-  for prefix < n && prefix < m && same(&before, prefix, &after, prefix) {
-    prefix += 1
+pub fn lines(old: []const u8, new: []const u8, max_edits: usize) Diff in region out {
+  result: Diff
+  region scratch {
+    before := split(old)
+    after := split(new)
+    n := before.lines.len
+    m := after.lines.len
+    result = Diff{ old_lines: n, new_lines: m, exact: true }
+    prefix: usize = 0
+    for prefix < n && prefix < m && same(&before, prefix, &after, prefix) {
+      prefix += 1
+    }
+    suffix: usize = 0
+    for suffix < n - prefix && suffix < m - prefix && same(&before, n - 1 - suffix, &after, m - 1 - suffix) {
+      suffix += 1
+    }
+    old_end := n - suffix
+    new_end := m - suffix
+    found: []Hunk
+    if prefix == old_end && prefix == new_end {
+      // Equal texts.
+    } else if prefix == old_end || prefix == new_end || old_end - prefix > 0x7fffffff || new_end - prefix > 0x7fffffff {
+      // Only insertions or only deletions: one hunk, and it is the shortest
+      // script. (A middle too long for the trace also lands here.)
+      single := #alloc([]Hunk, 1)
+      single[0] = hunk(prefix, old_end, prefix, new_end)
+      found = single
+      result.edits = old_end - prefix + new_end - prefix
+      result.exact = prefix == old_end || prefix == new_end
+    } else {
+      found = myers(&before, &after, prefix, old_end, new_end, max_edits, &result)
+    }
+    if found.len > 0 {
+      in out {
+        result.hunks = #clone(found)
+      }
+    }
   }
-  suffix: usize = 0
-  for suffix < n - prefix && suffix < m - prefix && same(&before, n - 1 - suffix, &after, m - 1 - suffix) {
-    suffix += 1
-  }
-  old_end := n - suffix
-  new_end := m - suffix
-  found: []Hunk
-  if prefix == old_end && prefix == new_end {
-    // Equal texts.
-  } else if prefix == old_end || prefix == new_end || old_end - prefix > 0x7fffffff || new_end - prefix > 0x7fffffff {
-    // Only insertions or only deletions: one hunk, and it is the shortest
-    // script. (A middle too long for the trace also lands here.)
-    single := mem.push_array<Hunk>(scratch, 1)
-    single[0] = hunk(prefix, old_end, prefix, new_end)
-    found = single
-    result.edits = old_end - prefix + new_end - prefix
-    result.exact = prefix == old_end || prefix == new_end
-  } else {
-    found = myers(scratch, &before, &after, prefix, old_end, new_end, max_edits, &result)
-  }
-  if scratch == arena {
-    result.hunks = found
-    return result
-  }
-  result.hunks = mem.push_array<Hunk>(arena, found.len)
-  _ = slice.copy(result.hunks, found)
-  mem.arena_rewind(scratch, mark)
   return result
 }
 
 // Myers' greedy forward search on old[low..old_end] against
 // new[low..new_end], keeping one trace row per edit count, then a walk back
 // that groups the edits into hunks.
-fn myers(scratch: *mem.Arena, old: *const Side, new: *const Side, low: usize, old_end: usize, new_end: usize, max_edits: usize, result: *Diff) []Hunk {
+fn myers(old: *const Side, new: *const Side, low: usize, old_end: usize, new_end: usize, max_edits: usize, result: *Diff) []Hunk in region {
   width := #cast(isize, old_end - low)
   height := #cast(isize, new_end - low)
   limit := max_edits
@@ -159,9 +154,9 @@ fn myers(scratch: *mem.Arena, old: *const Side, new: *const Side, low: usize, ol
   found := false
   edits: usize = 0
   for d in 0..limit + 1 {
-    next := mem.push<Row>(scratch)
+    next := #alloc(Row)
     next.previous = row
-    next.values = mem.push_array<u32>(scratch, d + 1)
+    next.values = #alloc([]u32, d + 1)
     span := #cast(isize, d)
     k := -span
     for k <= span {
@@ -194,7 +189,7 @@ fn myers(scratch: *mem.Arena, old: *const Side, new: *const Side, low: usize, ol
     }
   }
   if !found {
-    single := mem.push_array<Hunk>(scratch, 1)
+    single := #alloc([]Hunk, 1)
     single[0] = hunk(low, old_end, low, new_end)
     result.edits = old_end - low + new_end - low
     result.exact = false
@@ -204,7 +199,7 @@ fn myers(scratch: *mem.Arena, old: *const Side, new: *const Side, low: usize, ol
   // Walk back from the end. Each step undoes one edit and the run of equal
   // lines after it; edits with no equal line between them share a hunk,
   // filled from the back of the table.
-  table := mem.push_array<Hunk>(scratch, edits)
+  table := #alloc([]Hunk, edits)
   top := edits
   x := width
   y := height
@@ -258,9 +253,7 @@ fn myers(scratch: *mem.Arena, old: *const Side, new: *const Side, low: usize, ol
   return table[top..]
 }
 
-// An upper bound on the scratch bytes lines needs for old, new and
-// max_edits, for a scratch arena over a fixed buffer (add
-// mem.ArenaBufferOverhead for its header). An owned arena grows as needed.
+// An upper bound on the scratch bytes lines needs for old, new and max_edits.
 pub fn scratch_bytes(old: []const u8, new: []const u8, max_edits: usize) usize {
   old_lines := line_count(old)
   new_lines := line_count(new)

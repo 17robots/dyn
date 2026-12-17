@@ -1,5 +1,4 @@
 #target(kernel: linux)
-use mem "heap/mem"
 use io "core/io"
 use fs "std/fs"
 use c "heap/c"
@@ -22,7 +21,7 @@ pub struct Watcher { descriptor: isize, active: bool, storage: []u8, used: usize
 // Watches are non-recursive. Register each directory explicitly. Names borrow
 // storage until next refill. An overflow invalidates all cached workspace state.
 // storage holds event records: at least 272 bytes.
-pub fn open(storage: []u8) Watcher!io.IoErr {
+pub fn open(storage: []u8) Watcher!io.IoErr in region {
   if storage.len < 272 { fail io.linux_err(-28) }
   descriptor := sys.syscall1(sys.InotifyInit1, 526336)
   if descriptor < 0 { fail io.linux_err(descriptor) }
@@ -31,7 +30,7 @@ pub fn open(storage: []u8) Watcher!io.IoErr {
 // Watches path; the watch identifier.
 pub fn add(state: *Watcher, path: []const u8, mask: u32) i32!io.IoErr {
   if path.len == 0 || !state.active { fail io.linux_err(-22) }
-  storage: [4096 + mem.ArenaBufferOverhead]u8
+  storage: [4096]u8
   name := c.string_into(storage[..], path) catch { fail io.linux_err(-36) }
   value := sys.syscall3(sys.InotifyAddWatch, state.descriptor, name, mask)
   if value < 0 { fail io.linux_err(value) }

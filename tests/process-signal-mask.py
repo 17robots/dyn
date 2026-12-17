@@ -12,16 +12,16 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 TARGETS = ('x86_64-linux', 'aarch64-linux', 'x86_64-macos', 'aarch64-macos', 'x86_64-windows', 'aarch64-windows')
 
 PROGRAM = '''use "std/console"
-use mem "heap/mem"
 use process "std/process"
 use signal "std/process/signal"
 fn main() {
-  arena := mem.arena_alloc(1 << 20)
-  watch := signal.watch(signal.Set{ interrupt: true, terminate: true, hangup: true }) catch { #panic("watch") }
-  defer signal.close(&watch)
-  arguments: [3]str = ["sh", "-c", "grep SigBlk /proc/self/status"]
-  captured := process.capture(arena, "/bin/sh", arguments[..], process.Options{}, process.CaptureOptions{}) catch { #panic("capture") }
-  console.println("{}", captured.output)
+  region {
+    watch := signal.watch(signal.Set{ interrupt: true, terminate: true, hangup: true }) catch { #panic("watch") }
+    defer signal.close(&watch)
+    arguments: [3]str = ["sh", "-c", "grep SigBlk /proc/self/status"]
+    captured := process.capture("/bin/sh", arguments[..], process.Options{}, process.CaptureOptions{}) catch { #panic("capture") }
+    console.println("{}", captured.output)
+  }
 }
 '''
 

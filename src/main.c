@@ -18,6 +18,10 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#ifndef _WIN32
+#include <signal.h>
+#include <sys/wait.h>
+#endif
 #if defined(__GLIBC__)
 #include <malloc.h>
 #endif
@@ -706,7 +710,6 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
   bool ok = strbuf_append(&code, &len, &cap,
                           "use __dyn_console \"std/console\"\n"
                           "use __dyn_process \"std/process\"\n"
-                          "use __dyn_mem \"heap/mem\"\n"
                           "use __dyn_fmt \"core/fmt\"\n");
   if (is_bench)
     ok = ok && strbuf_append(&code, &len, &cap, "use __dyn_time \"std/time\"\n");
@@ -714,10 +717,11 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
                            "fn main() i32 {\n"
                            "  __dyn_buf: [1024]u8\n"
                            "  __dyn_index_buf: [1024]u8\n"
-                           "  __dyn_index_arena := __dyn_mem.arena_from_buffer(__dyn_index_buf[..])\n"
                            "  __dyn_index: usize = 0\n"
-                           "  for __dyn_digit in __dyn_process.environment_or(__dyn_index_arena, \"" DYN_HARNESS_INDEX "\", \"0\") {\n"
-                           "    __dyn_index = __dyn_index * 10 + #cast(usize, __dyn_digit) - 48\n"
+                           "  region __dyn_index_buf[..] {\n"
+                           "    for __dyn_digit in __dyn_process.environment_or(\"" DYN_HARNESS_INDEX "\", \"0\") {\n"
+                           "      __dyn_index = __dyn_index * 10 + #cast(usize, __dyn_digit) - 48\n"
+                           "    }\n"
                            "  }\n");
   if (is_bench) {
     unsigned long long iters = options->iterations ? (unsigned long long)options->iterations : 1000ULL;
@@ -1125,6 +1129,9 @@ static int execute_command(DynOptions *options, const char *compiler) {
   bool fuzz_cmd = is_command(options, "fuzz");
   bool harness_cmd = test_cmd || bench_cmd || fuzz_cmd;
   bool run = is_command(options, "run") || harness_cmd;
+  if (options->update_snapshots && is_command(options, "test")) {
+    setenv("DYN_UPDATE_SNAPSHOTS", "1", 1);
+  }
   if (harness_cmd) {
     if (!options->input) options->input = ".";
     if (bench_cmd && !options->release) {
@@ -1356,7 +1363,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
   }
   phase = timer_start();
   if (is_command(options, "query")) {
-    result = dyn_query_sources(&sources, main_path);
+    result = dyn_query_sources(&sources, main_path, options);
     dyn_sources_free(&sources); free(main_path); return result;
   }
   DynCheckResult checked = {0};
@@ -1639,6 +1646,147 @@ static void batch_allocator(void) {
   mallopt(M_MMAP_THRESHOLD, 4 << 20);
 #endif
 }
+static void watch_hash_bytes(uint64_t *h, const void *data, size_t len) {
+  const unsigned char *p = (const unsigned char *)data;
+  for (size_t i = 0; i < len; ++i) {
+    *h ^= (uint64_t)p[i];
+    *h *= UINT64_C(1099511628211);
+  }
+}
+
+static bool watch_interesting_file(const char *name) {
+  size_t len = strlen(name);
+  return (len > 4 && !strcmp(name + len - 4, ".dyn")) ||
+         (len > 4 && !strcmp(name + len - 4, ".dcf"));
+}
+
+static void watch_scan(const char *path, uint64_t *hash, unsigned depth) {
+  if (depth > 16) return;
+  struct stat st;
+  if (stat(path, &st) != 0) return;
+  if (!S_ISDIR(st.st_mode)) {
+#if defined(__APPLE__)
+    uint64_t sec = (uint64_t)st.st_mtimespec.tv_sec;
+    uint64_t nsec = (uint64_t)st.st_mtimespec.tv_nsec;
+#else
+    uint64_t sec = (uint64_t)st.st_mtim.tv_sec;
+    uint64_t nsec = (uint64_t)st.st_mtim.tv_nsec;
+#endif
+    uint64_t sz = (uint64_t)st.st_size;
+    watch_hash_bytes(hash, path, strlen(path));
+    watch_hash_bytes(hash, &sec, sizeof(sec));
+    watch_hash_bytes(hash, &nsec, sizeof(nsec));
+    watch_hash_bytes(hash, &sz, sizeof(sz));
+    return;
+  }
+  DIR *dir = opendir(path);
+  if (!dir) return;
+  struct dirent *entry;
+  while ((entry = readdir(dir))) {
+    const char *name = entry->d_name;
+    if (name[0] == '.' || !strcmp(name, "deps") || !strcmp(name, "build")) continue;
+    char child[4096];
+    if (snprintf(child, sizeof(child), "%s/%s", path, name) >= (int)sizeof(child)) continue;
+    struct stat cst;
+    if (stat(child, &cst) != 0) continue;
+    if (S_ISDIR(cst.st_mode)) watch_scan(child, hash, depth + 1);
+    else if (watch_interesting_file(name)) watch_scan(child, hash, depth + 1);
+  }
+  closedir(dir);
+}
+
+static uint64_t watch_fingerprint(const char *target) {
+  uint64_t h = UINT64_C(14695981039346656037);
+  watch_scan(target && *target ? target : ".", &h, 0);
+  return h;
+}
+
+static void watch_sleep_ms(unsigned ms) {
+#ifdef _WIN32
+  Sleep(ms);
+#else
+  struct timespec ts;
+  ts.tv_sec = (time_t)(ms / 1000);
+  ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+  nanosleep(&ts, NULL);
+#endif
+}
+
+static int watch_command(const DynOptions *o, const char *compiler, int argc, char **argv) {
+  char **child_argv = malloc(((size_t)argc + 1) * sizeof(*child_argv));
+  if (!child_argv) return 2;
+  size_t n = 0;
+  child_argv[n++] = (char *)compiler;
+  for (int i = 1; i < argc; ++i) {
+    if (!strcmp(argv[i], "--watch")) continue;
+    child_argv[n++] = argv[i];
+  }
+  child_argv[n] = NULL;
+  const char *target = o->input ? o->input : ".";
+  bool async_run = is_command(o, "run");
+#ifndef _WIN32
+  pid_t running = -1;
+#endif
+  uint64_t last = watch_fingerprint(target);
+  for (;;) {
+    if (!o->quiet) {
+      fprintf(stderr, "[watch] running %s on %s...\n", o->command, target);
+      fflush(stderr);
+    }
+#ifndef _WIN32
+    if (async_run) {
+      if (running > 0) {
+        kill(running, SIGTERM);
+        int status = 0;
+        for (int tries = 0; tries < 10; ++tries) {
+          if (waitpid(running, &status, WNOHANG) != 0) { running = -1; break; }
+          watch_sleep_ms(50);
+        }
+        if (running > 0) {
+          kill(running, SIGKILL);
+          waitpid(running, &status, 0);
+          running = -1;
+        }
+      }
+      pid_t pid = fork();
+      if (pid == 0) {
+        execv(compiler, child_argv);
+        _exit(127);
+      }
+      running = pid;
+    } else
+#endif
+    {
+      (void)async_run;
+      fflush(stdout);
+      fflush(stderr);
+      (void)dyn_host_spawn(child_argv);
+      fflush(stdout);
+      fflush(stderr);
+    }
+    if (!o->quiet) {
+      fprintf(stderr, "[watch] watching %s (Ctrl-C to stop)\n", target);
+      fflush(stderr);
+    }
+    for (;;) {
+      watch_sleep_ms(150);
+#ifndef _WIN32
+      if (running > 0) {
+        int status = 0;
+        if (waitpid(running, &status, WNOHANG) != 0) running = -1;
+      }
+#endif
+      uint64_t now = watch_fingerprint(target);
+      if (now != last) {
+        last = now;
+        break;
+      }
+    }
+  }
+  free(child_argv);
+  return 0;
+}
+
 int main(int argc, char **argv) {
 #ifdef _WIN32
   _setmode(STDIN_FILENO, _O_BINARY);
@@ -1681,7 +1829,8 @@ int main(int argc, char **argv) {
     executable[executable_length] = 0;
     compiler = executable;
   }
-  int result = is_command(&o, "fix") ? fix_command(&o, compiler) :
+  int result = o.watch ? watch_command(&o, compiler, argc, argv) :
+               is_command(&o, "fix") ? fix_command(&o, compiler) :
                (o.targets || o.all_targets) ? check_targets(&o, compiler) : execute_command(&o, compiler);
   {
     free(o.optimization.cpu);

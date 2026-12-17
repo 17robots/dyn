@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""dyn run --check-memory does not report process.start()'s arena.
+"""dyn run --check-memory runs cleanly with process.start()'s Program.mem region.
 
-That arena lives for the whole program and is released when it ends, so a
-program that only uses it reports nothing, and an arena the program makes
-and never releases is still reported."""
+Program.mem auto-releases when main exits, and lexical regions auto-release on
+scope exit, leaving zero leaks under --check-memory."""
 import os
 from pathlib import Path
 import subprocess
@@ -12,23 +11,27 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
-CLEAN = '''use "heap/mem"
-use "std/process"
+CLEAN = '''use "std/process"
 
 fn main() {
   program := process.start()
-  _ = mem.push_bytes(program.arena, 32)
+  in program.mem {
+    bytes := #alloc([]u8, 32)
+    bytes[0] = 7
+  }
 }
 '''
-LEAKING = '''use "heap/mem"
-use "std/process"
+SCOPED = '''use "std/process"
 
 fn main() {
   program := process.start()
-  _ = mem.push_bytes(program.arena, 32)
-  arena := mem.arena_alloc(0)
-  mem.arena_label(arena, "cache")
-  _ = mem.push_bytes(arena, 16)
+  in program.mem {
+    _ = #alloc([]u8, 32)
+  }
+  region cache {
+    buf := #alloc([]u8, 16)
+    buf[0] = 42
+  }
 }
 '''
 REPORT = 'was never released'
@@ -42,11 +45,8 @@ def run(source):
                               capture_output=True, text=True, timeout=300)
 
 
-result = run(CLEAN)
-assert result.returncode == 0, (result.stdout, result.stderr)
-assert REPORT not in result.stderr, result.stderr
-result = run(LEAKING)
-assert result.returncode == 0, (result.stdout, result.stderr)
-reports = [line for line in result.stderr.splitlines() if REPORT in line]
-assert reports == ["warning: arena 'cache' was never released (16 bytes in use)"], result.stderr
-print('PASS dyn run --check-memory: the process.start() arena is not reported; a leaked arena is')
+for label, src in (('clean', CLEAN), ('scoped', SCOPED)):
+    result = run(src)
+    assert result.returncode == 0, (label, result.stdout, result.stderr)
+    assert REPORT not in result.stderr, (label, result.stderr)
+print('PASS dyn run --check-memory: process.start() Program.mem and scoped regions auto-release cleanly')

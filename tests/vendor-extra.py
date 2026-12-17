@@ -22,27 +22,21 @@ dyn=str(Path(env.get('DYN',BUILD/'dyn-release')).resolve())
 FIXTURES = {
     'stb': r'''use atlas "vendor/stb/rect_pack"
 use image "vendor/stb/image_resize"
-use "heap/mem"
 use "std/console"
-fn resize_fails(scratch: *mem.Arena, source: []const u8, width: usize, destination: []u8, out_width: usize) bool {
-  image.resize(scratch, source, width, 2, destination, out_width, out_width, 4, false) catch { return true }
+fn resize_fails(source: []const u8, width: usize, destination: []u8, out_width: usize) bool {
+  image.resize(source, width, 2, destination, out_width, out_width, 4, false) catch { return true }
   return false
 }
-fn packing_fails(scratch: *mem.Arena, width: usize, height: usize, rectangles: []atlas.Rectangle) bool {
-  _ = atlas.pack(scratch, width, height, rectangles) catch { return true }
+fn packing_fails(width: usize, height: usize, rectangles: []atlas.Rectangle) bool {
+  _ = atlas.pack(width, height, rectangles) catch { return true }
   return false
 }
 fn main() {
-  backing := mem.arena_alloc(2 * 1024 * 1024)
-  defer {
-    mem.arena_release(backing)
-  }
   rectangles: [3]atlas.Rectangle
   rectangles[0] = atlas.Rectangle{ width: 8, height: 8 }
   rectangles[1] = atlas.Rectangle{ width: 4, height: 4 }
   rectangles[2] = atlas.Rectangle{ width: 4, height: 4 }
-  mark := mem.arena_mark(backing)
-  if (atlas.pack(backing, 16, 16, rectangles[..]) catch 0) != 3 || mem.arena_mark(backing) != mark {
+  if (atlas.pack(16, 16, rectangles[..]) catch 0) != 3 {
     #panic("atlas packing")
   }
   i: usize = 0
@@ -61,11 +55,11 @@ fn main() {
     }
     i += 1
   }
-  if (atlas.pack(backing, 4, 4, rectangles[..]) catch 0) != 1 {
+  if (atlas.pack(4, 4, rectangles[..]) catch 0) != 1 {
     #panic("atlas partial fit")
   }
   rectangles[0].width = -1
-  if !packing_fails(backing, 16, 16, rectangles[..]) {
+  if !packing_fails(16, 16, rectangles[..]) {
     #panic("invalid atlas rectangle")
   }
   source: [16]u8
@@ -75,18 +69,15 @@ fn main() {
     source[k] = 128
     k += 1
   }
-  image.resize(backing, source[..], 2, 2, destination[..], 4, 4, 4, false) catch { #panic("unexpected failure") }
+  image.resize(source[..], 2, 2, destination[..], 4, 4, 4, false) catch { #panic("unexpected failure") }
   for value in destination[..] {
     if value != 128 {
       #panic("resize constant color")
     }
   }
-  image.resize(backing, source[..], 2, 2, destination[..], 4, 4, 4, true) catch { #panic("unexpected failure") }
-  if !resize_fails(backing, source[..], 2, destination[..1], 4) || !resize_fails(backing, source[..], 2, source[..], 2) || !resize_fails(backing, source[..], 0, destination[..], 4) {
+  image.resize(source[..], 2, 2, destination[..], 4, 4, 4, true) catch { #panic("unexpected failure") }
+  if !resize_fails(source[..], 2, destination[..1], 4) || !resize_fails(source[..], 2, source[..], 2) || !resize_fails(source[..], 0, destination[..], 4) {
     #panic("resize bounds")
-  }
-  if mem.arena_mark(backing) != mark {
-    #panic("scratch leak")
   }
   console.println("stb atlas and resize passed")
 }
@@ -94,144 +85,139 @@ fn main() {
     'microui-sdl3': r'''use ui "vendor/microui"
 use sdl "vendor/sdl3"
 use backend "vendor/sdl3/microui"
-use "heap/mem"
 use "std/os/linux"
 use "std/console"
 use "heap/strings"
 use "core/bytes"
 use "std/time"
 fn main() {
-  arena := mem.arena_alloc(1024 * 1024)
-  defer {
-    mem.arena_release(arena)
+  region {
+    args := linux.process_arguments()
+    smoke := args.len == 2 && bytes.equal(args[1], "--smoke")
+    sdl.init_video() catch { #panic("unexpected failure") }
+    defer sdl.quit()
+    window := sdl.window_create("Dyn interactive UI", 640, 360, sdl.WindowResizable) catch { #panic("unexpected failure") }
+    defer sdl.window_destroy_owned(window)
+    renderer := sdl.renderer_create_default_owned(window) catch { #panic("unexpected failure") }
+    defer sdl.renderer_destroy_owned(renderer)
+    context := ui.create() catch { #panic("unexpected failure") }
+    running := true
+    clicked := false
+    frame: usize = 0
+    event := sdl.Event{}
+    for running {
+      for sdl.poll_event(&event) {
+        if sdl.event_requests_close(&event) {
+          running = false
+        }
+        _ = backend.event(context, renderer, &event)
+      }
+      if !running {
+        break
+      }
+      if smoke {
+        action: i32 = 0
+        if frame == 2 {
+          action = 1
+        }
+        if frame == 3 {
+          action = 2
+        }
+        ui.mouse(context, 70, 90, action)
+      }
+      ui.begin(context) catch { #panic("unexpected failure") }
+      if (ui.window(context, "Debug panel", ui.Rectangle{ x: 20, y: 20, width: 300, height: 220 }) catch false) {
+        if clicked {
+          ui.label(context, "Button clicked!") catch { #panic("unexpected failure") }
+        }
+        else {
+          ui.label(context, "Click the button below") catch { #panic("unexpected failure") }
+        }
+        if (ui.button(context, "Click me") catch false) {
+          clicked = true
+        }
+        ui.window_end(context) catch { #panic("unexpected failure") }
+      }
+      ui.end(context) catch { #panic("unexpected failure") }
+      sdl.clear(renderer, 20, 28, 48, 255) catch { #panic("unexpected failure") }
+      backend.render(context, renderer) catch { #panic("unexpected failure") }
+      sdl.present(renderer) catch { #panic("unexpected failure") }
+      frame += 1
+      if smoke && frame >= 5 {
+        break
+      }
+      time.sleep(16 * time.Millisecond)
+    }
+    if smoke && !clicked {
+      #panic("UI mouse click not delivered")
+    }
+    console.println("microui SDL rendering passed")
   }
-  args := linux.process_arguments(arena)
-  smoke := args.len == 2 && bytes.equal(args[1], "--smoke")
-  sdl.init_video() catch { #panic("unexpected failure") }
-  defer sdl.quit()
-  window := sdl.window_create("Dyn interactive UI", 640, 360, sdl.WindowResizable) catch { #panic("unexpected failure") }
-  defer sdl.window_destroy_owned(window)
-  renderer := sdl.renderer_create_default_owned(window) catch { #panic("unexpected failure") }
-  defer sdl.renderer_destroy_owned(renderer)
-  context := ui.create(arena) catch { #panic("unexpected failure") }
-  running := true
-  clicked := false
-  frame: usize = 0
-  event := sdl.Event{}
-  for running {
-    for sdl.poll_event(&event) {
-      if sdl.event_requests_close(&event) {
-        running = false
-      }
-      _ = backend.event(context, renderer, &event)
-    }
-    if !running {
-      break
-    }
-    if smoke {
-      action: i32 = 0
-      if frame == 2 {
-        action = 1
-      }
-      if frame == 3 {
-        action = 2
-      }
-      ui.mouse(context, 70, 90, action)
-    }
-    ui.begin(context) catch { #panic("unexpected failure") }
-    if (ui.window(context, "Debug panel", ui.Rectangle{ x: 20, y: 20, width: 300, height: 220 }) catch false) {
-      if clicked {
-        ui.label(context, "Button clicked!") catch { #panic("unexpected failure") }
-      }
-      else {
-        ui.label(context, "Click the button below") catch { #panic("unexpected failure") }
-      }
-      if (ui.button(context, "Click me") catch false) {
-        clicked = true
-      }
-      ui.window_end(context) catch { #panic("unexpected failure") }
-    }
-    ui.end(context) catch { #panic("unexpected failure") }
-    sdl.clear(renderer, 20, 28, 48, 255) catch { #panic("unexpected failure") }
-    backend.render(context, renderer) catch { #panic("unexpected failure") }
-    sdl.present(renderer) catch { #panic("unexpected failure") }
-    frame += 1
-    if smoke && frame >= 5 {
-      break
-    }
-    time.sleep(16 * time.Millisecond)
-  }
-  if smoke && !clicked {
-    #panic("UI mouse click not delivered")
-  }
-  console.println("microui SDL rendering passed")
 }
 ''',
     'audio-playback': r'''use audio "vendor/miniaudio"
-use "heap/mem"
 use "std/os/linux"
 use "std/console"
 use "heap/strings"
 use "core/bytes"
 use "std/time"
-fn sound_fails(arena: *mem.Arena, engine: rawptr, path: []const u8) bool {
-  _ = audio.sound_create(arena, engine, path) catch { return true }
+fn sound_fails(engine: rawptr, path: []const u8) bool {
+  region {
+    _ = audio.sound_create(engine, path) catch { return true }
+  }
   return false
 }
 fn main() {
-  arena := mem.arena_alloc(2 * 1024 * 1024)
-  defer {
-    mem.arena_release(arena)
-  }
-  args := linux.process_arguments(arena)
-  if args.len < 2 {
-    #panic("usage: audio-playback-example FILE.wav [--offline]")
-  }
-  offline := args.len == 3 && bytes.equal(args[2], "--offline")
-  engine := audio.engine_create(arena, !offline) catch { #panic("unexpected failure") }
-  defer audio.engine_close(engine)
-  mark := mem.arena_mark(arena)
-  if !sound_fails(arena, engine, "/nonexistent/dyn-audio-fixture") || mem.arena_mark(arena) != mark {
-    #panic("sound failure rollback")
-  }
-  sound := audio.sound_create(arena, engine, args[1]) catch { #panic("unexpected failure") }
-  defer audio.sound_close(sound)
-  audio.sound_volume(sound, 0.5) catch { #panic("unexpected failure") }
-  negative := false
-  audio.sound_volume(sound, -1.0) catch { negative = true }
-  audio.sound_start(sound) catch { #panic("unexpected failure") }
-  audio.sound_stop(sound) catch { #panic("unexpected failure") }
-  if !negative || audio.sound_playing(sound) {
-    #panic("sound controls")
-  }
-  audio.sound_rewind(sound) catch { #panic("unexpected failure") }
-  audio.sound_start(sound) catch { #panic("unexpected failure") }
-  deadline := time.deadline_after(60 * time.Second)
-  samples: [2048]f32
-  heard := false
-  for !audio.sound_ended(sound) {
-    if time.deadline_expired(&deadline) { break }
-    if offline {
-      count := audio.mix(engine, samples[..]) catch { #panic("unexpected failure") }
-      for sample in samples[..count] {
-        if sample != 0.0 {
-          heard = true
-        }
-      }
-    } else {
-      time.sleep(10 * time.Millisecond)
+  region {
+    args := linux.process_arguments()
+    if args.len < 2 {
+      #panic("usage: audio-playback-example FILE.wav [--offline]")
     }
+    offline := args.len == 3 && bytes.equal(args[2], "--offline")
+    engine := audio.engine_create(!offline) catch { #panic("unexpected failure") }
+    defer audio.engine_close(engine)
+    if !sound_fails(engine, "/nonexistent/dyn-audio-fixture") {
+      #panic("sound failure rollback")
+    }
+    sound := audio.sound_create(engine, args[1]) catch { #panic("unexpected failure") }
+    defer audio.sound_close(sound)
+    audio.sound_volume(sound, 0.5) catch { #panic("unexpected failure") }
+    negative := false
+    audio.sound_volume(sound, -1.0) catch { negative = true }
+    audio.sound_start(sound) catch { #panic("unexpected failure") }
+    audio.sound_stop(sound) catch { #panic("unexpected failure") }
+    if !negative || audio.sound_playing(sound) {
+      #panic("sound controls")
+    }
+    audio.sound_rewind(sound) catch { #panic("unexpected failure") }
+    audio.sound_start(sound) catch { #panic("unexpected failure") }
+    deadline := time.deadline_after(60 * time.Second)
+    samples: [2048]f32
+    heard := false
+    for !audio.sound_ended(sound) {
+      if time.deadline_expired(&deadline) { break }
+      if offline {
+        count := audio.mix(engine, samples[..]) catch { #panic("unexpected failure") }
+        for sample in samples[..count] {
+          if sample != 0.0 {
+            heard = true
+          }
+        }
+      } else {
+        time.sleep(10 * time.Millisecond)
+      }
+    }
+    if !audio.sound_ended(sound) || (offline && !heard) {
+      #panic("audio completion")
+    }
+    audio.sound_close(sound)
+    closed := false
+    audio.sound_start(sound) catch { closed = true }
+    if !closed {
+      #panic("closed sound accepted")
+    }
+    console.println("audio playback completion passed")
   }
-  if !audio.sound_ended(sound) || (offline && !heard) {
-    #panic("audio completion")
-  }
-  audio.sound_close(sound)
-  closed := false
-  audio.sound_start(sound) catch { closed = true }
-  if !closed {
-    #panic("closed sound accepted")
-  }
-  console.println("audio playback completion passed")
 }
 ''',
     'lz4': r'''use "vendor/lz4"
@@ -278,7 +264,6 @@ fn main() {
     'cgltf': r'''use "vendor/cgltf"
 use "std/console"
 use "core/bytes"
-use "heap/mem"
 use "std/fs"
 use "std/os/linux"
 fn parses(text: []const u8) bool {
@@ -370,19 +355,17 @@ fn main() {
   if transform[12] != 1.0 || transform[13] != 2.0 || transform[14] != 3.0 || color[1] != 0.5 || !no_color(mesh, 1) {
     #panic("mesh transform/material")
   }
-  backing := mem.arena_alloc(2 * 1024 * 1024)
-  defer {
-    mem.arena_release(backing)
-  }
-  args := linux.process_arguments(backing)
-  if args.len == 2 {
-    file := fs.read_all(backing, #cast(str, args[1]), 1024 * 1024) catch { #panic("cannot read a fixture") }
-    binary := cgltf.parse_owned(file) catch { #panic("unexpected failure") }
-    defer cgltf.destroy_owned(binary)
-    cgltf.load_embedded(binary) catch { #panic("unexpected failure") }
-    cgltf.read_float(binary, 0, 0, values[..]) catch { #panic("unexpected failure") }
-    if values[2] != 2.0 {
-      #panic("GLB accessor")
+  region {
+    args := linux.process_arguments()
+    if args.len == 2 {
+      file := fs.read_all(#cast(str, args[1]), 1024 * 1024) catch { #panic("cannot read a fixture") }
+      binary := cgltf.parse_owned(file) catch { #panic("unexpected failure") }
+      defer cgltf.destroy_owned(binary)
+      cgltf.load_embedded(binary) catch { #panic("unexpected failure") }
+      cgltf.read_float(binary, 0, 0, values[..]) catch { #panic("unexpected failure") }
+      if values[2] != 2.0 {
+        #panic("GLB accessor")
+      }
     }
   }
   console.println("cgltf embedded accessor passed")
@@ -480,7 +463,6 @@ fn main() {
 }
 ''',
     'microui': r'''use ui "vendor/microui"
-use "heap/mem"
 use io "core/io"
 use "std/console"
 use "core/bytes"
@@ -492,53 +474,51 @@ fn outside_label(context: ui.Context) !io.IoErr {
   try ui.label(context, "outside frame")
 }
 fn main() {
-  storage := mem.arena_alloc(1024 * 1024)
-  defer {
-    mem.arena_release(storage)
-  }
-  context := ui.create(storage) catch { #panic("unexpected failure") }
-  if !rejected(outside_label, context) || !rejected(ui.end, context) {
-    #panic("invalid UI state accepted")
-  }
-  frame: usize = 0
-  for frame < 3 {
-    ui.begin(context) catch { #panic("unexpected failure") }
-    if !rejected(ui.begin, context) {
-      #panic("UI frame")
+  region {
+    context := ui.create() catch { #panic("unexpected failure") }
+    if !rejected(outside_label, context) || !rejected(ui.end, context) {
+      #panic("invalid UI state accepted")
     }
-    if !(ui.window(context, "Debug", ui.Rectangle{ x: 10, y: 10, width: 300, height: 200 }) catch false) {
-      #panic("UI window")
-    }
-    ui.label(context, "arena backed") catch { #panic("unexpected failure") }
-    _ = ui.button(context, "Button") catch { #panic("unexpected failure") }
-    if !rejected(ui.end, context) {
-      #panic("UI balance")
-    }
-    ui.window_end(context) catch { #panic("unexpected failure") }
-    ui.end(context) catch { #panic("unexpected failure") }
-    texts: usize = 0
-    rectangles: usize = 0
-    for {
-      command := ui.next(context)
-      if command == nil {
-        break
+    frame: usize = 0
+    for frame < 3 {
+      ui.begin(context) catch { #panic("unexpected failure") }
+      if !rejected(ui.begin, context) {
+        #panic("UI frame")
       }
-      if ui.kind(command) == ui.Text && bytes.equal(ui.text(command), "arena backed") {
-        texts += 1
+      if !(ui.window(context, "Debug", ui.Rectangle{ x: 10, y: 10, width: 300, height: 200 }) catch false) {
+        #panic("UI window")
       }
-      if ui.kind(command) == ui.Rect {
-        rectangles += 1
+      ui.label(context, "arena backed") catch { #panic("unexpected failure") }
+      _ = ui.button(context, "Button") catch { #panic("unexpected failure") }
+      if !rejected(ui.end, context) {
+        #panic("UI balance")
       }
+      ui.window_end(context) catch { #panic("unexpected failure") }
+      ui.end(context) catch { #panic("unexpected failure") }
+      texts: usize = 0
+      rectangles: usize = 0
+      for {
+        command := ui.next(context)
+        if command == nil {
+          break
+        }
+        if ui.kind(command) == ui.Text && bytes.equal(ui.text(command), "arena backed") {
+          texts += 1
+        }
+        if ui.kind(command) == ui.Rect {
+          rectangles += 1
+        }
+      }
+      if ui.next(context) != nil {
+        #panic("UI exhausted iterator")
+      }
+      if texts == 0 || rectangles == 0 {
+        #panic("UI draw commands")
+      }
+      frame += 1
     }
-    if ui.next(context) != nil {
-      #panic("UI exhausted iterator")
-    }
-    if texts == 0 || rectangles == 0 {
-      #panic("UI draw commands")
-    }
-    frame += 1
+    console.println("microui arena draw commands passed")
   }
-  console.println("microui arena draw commands passed")
 }
 ''',
     'enet': r'''use "vendor/enet"
@@ -633,7 +613,6 @@ fn main() {
 }
 ''',
     'miniaudio': r'''use audio "vendor/miniaudio"
-use "heap/mem"
 use "std/os/linux"
 use "std/fs"
 use "std/console"
@@ -643,70 +622,68 @@ fn read_fails(decoder: rawptr, output: []f32) bool {
   return false
 }
 fn main() {
-  storage := mem.arena_alloc(4 * 1024 * 1024)
-  defer {
-    mem.arena_release(storage)
-  }
-  args := linux.process_arguments(storage)
-  if args.len != 2 {
-    #panic("WAV path required")
-  }
-  bytes := fs.read_all(storage, #cast(str, args[1]), 1024 * 1024) catch { #panic("cannot read a fixture") }
-  mark := mem.arena_mark(storage)
-  if (audio.decoder_create(storage, "invalid") catch nil) != nil || mem.arena_mark(storage) != mark {
-    #panic("invalid decoder rollback")
-  }
-  decoder := audio.decoder_create(storage, bytes) catch { #panic("unexpected failure") }
-  defer audio.decoder_close(decoder)
-  samples: [2048]f32
-  heard := false
-  ended := false
-  iterations: usize = 0
-  for iterations < 200 {
-    result := audio.decoder_read(decoder, samples[..]) catch { #panic("unexpected failure") }
-    for sample in samples[..result.samples] {
-      if sample != 0.0 {
-        heard = true
+  region {
+    args := linux.process_arguments()
+    if args.len != 2 {
+      #panic("WAV path required")
+    }
+    bytes := fs.read_all(#cast(str, args[1]), 1024 * 1024) catch { #panic("cannot read a fixture") }
+    region {
+      if (audio.decoder_create("invalid") catch nil) != nil {
+        #panic("invalid decoder rollback")
       }
     }
-    if result.ended || result.samples == 0 {
-      ended = true
-      break
-    }
-    iterations += 1
-  }
-  if !heard || !ended || !read_fails(decoder, samples[..1]) {
-    #panic("decode frames")
-  }
-  audio.decoder_close(decoder)
-  if !read_fails(decoder, samples[..]) {
-    #panic("closed decoder accepted")
-  }
-  engine := audio.engine_create(storage, false) catch { #panic("unexpected failure") }
-  defer audio.engine_close(engine)
-  audio.play_file(engine, args[1]) catch { #panic("unexpected failure") }
-  heard = false
-  iterations = 0
-  for !heard && iterations < 200 {
-    count := audio.mix(engine, samples[..]) catch { #panic("unexpected failure") }
-    for mixed_sample in samples[..count] {
-      if mixed_sample != 0.0 {
-        heard = true
+    decoder := audio.decoder_create(bytes) catch { #panic("unexpected failure") }
+    defer audio.decoder_close(decoder)
+    samples: [2048]f32
+    heard := false
+    ended := false
+    iterations: usize = 0
+    for iterations < 200 {
+      result := audio.decoder_read(decoder, samples[..]) catch { #panic("unexpected failure") }
+      for sample in samples[..result.samples] {
+        if sample != 0.0 {
+          heard = true
+        }
       }
+      if result.ended || result.samples == 0 {
+        ended = true
+        break
+      }
+      iterations += 1
+    }
+    if !heard || !ended || !read_fails(decoder, samples[..1]) {
+      #panic("decode frames")
+    }
+    audio.decoder_close(decoder)
+    if !read_fails(decoder, samples[..]) {
+      #panic("closed decoder accepted")
+    }
+    engine := audio.engine_create(false) catch { #panic("unexpected failure") }
+    defer audio.engine_close(engine)
+    audio.play_file(engine, args[1]) catch { #panic("unexpected failure") }
+    heard = false
+    iterations = 0
+    for !heard && iterations < 200 {
+      count := audio.mix(engine, samples[..]) catch { #panic("unexpected failure") }
+      for mixed_sample in samples[..count] {
+        if mixed_sample != 0.0 {
+          heard = true
+        }
+      }
+      if !heard {
+        time.sleep(time.Millisecond)
+      }
+      iterations += 1
     }
     if !heard {
-      time.sleep(time.Millisecond)
+      #panic("engine produced no audio")
     }
-    iterations += 1
+    console.println("miniaudio decode and offline mixing passed")
   }
-  if !heard {
-    #panic("engine produced no audio")
-  }
-  console.println("miniaudio decode and offline mixing passed")
 }
 ''',
     'sdl3-mixer': r'''use "vendor/sdl3/mixer"
-use "heap/mem"
 use "std/os/linux"
 use "std/fs"
 use "std/console"
@@ -715,61 +692,59 @@ fn generate_fails(engine: mixer.Mixer, samples: []f32) bool {
   return false
 }
 fn main() {
-  storage := mem.arena_alloc(4 * 1024 * 1024)
-  defer {
-    mem.arena_release(storage)
-  }
-  args := linux.process_arguments(storage)
-  if args.len != 2 {
-    #panic("WAV path required")
-  }
-  bytes := fs.read_all(storage, #cast(str, args[1]), 1024 * 1024) catch { #panic("cannot read a fixture") }
-  mixer.init() catch { #panic("unexpected failure") }
-  defer mixer.quit()
-  engine := mixer.create_owned() catch { #panic("unexpected failure") }
-  defer mixer.destroy_owned(engine)
-  audio := mixer.decode_owned(engine, bytes) catch { #panic("unexpected failure") }
-  defer mixer.audio_destroy_owned(audio)
-  if (mixer.decode_owned(engine, "invalid") catch nil) != nil {
-    #panic("invalid audio accepted")
-  }
-  track := mixer.track_create(engine) catch { #panic("unexpected failure") }
-  defer mixer.track_destroy(track)
-  mixer.play(track, audio) catch { #panic("unexpected failure") }
-  samples: [2048]f32
-  heard := false
-  iterations: usize = 0
-  for iterations < 200 && mixer.playing(track) {
-    written := mixer.generate(engine, samples[..]) catch { #panic("unexpected failure") }
-    for sample in samples[..written] {
-      if sample != 0.0 {
-        heard = true
+  region {
+    args := linux.process_arguments()
+    if args.len != 2 {
+      #panic("WAV path required")
+    }
+    bytes := fs.read_all(#cast(str, args[1]), 1024 * 1024) catch { #panic("cannot read a fixture") }
+    mixer.init() catch { #panic("unexpected failure") }
+    defer mixer.quit()
+    engine := mixer.create_owned() catch { #panic("unexpected failure") }
+    defer mixer.destroy_owned(engine)
+    audio := mixer.decode_owned(engine, bytes) catch { #panic("unexpected failure") }
+    defer mixer.audio_destroy_owned(audio)
+    if (mixer.decode_owned(engine, "invalid") catch nil) != nil {
+      #panic("invalid audio accepted")
+    }
+    track := mixer.track_create(engine) catch { #panic("unexpected failure") }
+    defer mixer.track_destroy(track)
+    mixer.play(track, audio) catch { #panic("unexpected failure") }
+    samples: [2048]f32
+    heard := false
+    iterations: usize = 0
+    for iterations < 200 && mixer.playing(track) {
+      written := mixer.generate(engine, samples[..]) catch { #panic("unexpected failure") }
+      for sample in samples[..written] {
+        if sample != 0.0 {
+          heard = true
+        }
+      }
+      iterations += 1
+    }
+    if !heard || mixer.playing(track) {
+      #panic("mixer did not finish audio")
+    }
+    mixer.play(track, audio) catch { #panic("unexpected failure") }
+    mixer.stop(track) catch { #panic("unexpected failure") }
+    if mixer.playing(track) {
+      #panic("mixer stop")
+    }
+    if (mixer.generate(engine, samples[..]) catch 1) != 0 {
+      #panic("mixer silence status")
+    }
+    for silent_sample in samples {
+      if silent_sample != 0.0 {
+        #panic("mixer silence output")
       }
     }
-    iterations += 1
-  }
-  if !heard || mixer.playing(track) {
-    #panic("mixer did not finish audio")
-  }
-  mixer.play(track, audio) catch { #panic("unexpected failure") }
-  mixer.stop(track) catch { #panic("unexpected failure") }
-  if mixer.playing(track) {
-    #panic("mixer stop")
-  }
-  if (mixer.generate(engine, samples[..]) catch 1) != 0 {
-    #panic("mixer silence status")
-  }
-  for silent_sample in samples {
-    if silent_sample != 0.0 {
-      #panic("mixer silence output")
+    if !generate_fails(engine, samples[..1]) {
+      #panic("odd sample count accepted")
     }
+    device := mixer.create_device_owned() catch { #panic("unexpected failure") }
+    defer mixer.destroy_owned(device)
+    console.println("SDL_mixer offline playback passed")
   }
-  if !generate_fails(engine, samples[..1]) {
-    #panic("odd sample count accepted")
-  }
-  device := mixer.create_device_owned() catch { #panic("unexpected failure") }
-  defer mixer.destroy_owned(device)
-  console.println("SDL_mixer offline playback passed")
 }
 ''',
 }

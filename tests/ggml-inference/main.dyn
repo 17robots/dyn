@@ -1,6 +1,5 @@
 use "core/io"
 use "std/console"
-use mem "heap/mem"
 use process "std/process"
 use ggml "vendor/ggml"
 
@@ -35,47 +34,47 @@ fn report_type(model: *ggml.Model) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(1 << 16)
-  defer mem.arena_release(arena)
-  arguments := process.arguments(arena) catch { #panic("arguments") }
-  if arguments.len < 2 {
-    console.println("usage: ggml-inference model.gguf [--errors]")
-    return
-  }
-  model := ggml.load(#cast([]const u8, arguments[1])) catch err {
-    console.println("load failed: {}", io.text(err))
-    return
-  }
-  defer ggml.close(&model)
-  if arguments.len > 2 {
-    report_tensor(&model)
-    report_key(&model)
-    report_type(&model)
-    return
-  }
-  title := ggml.metadata_text(&model, "general.name") catch { #panic("general.name") }
-  inputs := ggml.metadata_u32(&model, "dyn.inputs") catch { #panic("dyn.inputs") }
-  console.println("model {} with {} tensors, {} inputs", title, ggml.tensor_count(&model), inputs)
-  w1 := ggml.weight(&model, "w1") catch { #panic("w1") }
-  b1 := ggml.weight(&model, "b1") catch { #panic("b1") }
-  w2 := ggml.weight(&model, "w2") catch { #panic("w2") }
-  b2 := ggml.weight(&model, "b2") catch { #panic("b2") }
-  context := ggml.init(16 << 20) catch { #panic("context") }
-  defer ggml.free(context)
-  x := ggml.vector(context, #cast(usize, inputs)) catch { #panic("x") }
-  values := [0.5, -1.0, 2.0, 0.25]
-  for *v, i in ggml.data(x) {
-    v.* = #cast(f32, values[i])
-  }
-  first := ggml.mul_mat(context, w1, x) catch { #panic("mul_mat") }
-  shifted := ggml.add(context, first, b1) catch { #panic("add") }
-  hidden := ggml.relu(context, shifted) catch { #panic("relu") }
-  second := ggml.mul_mat(context, w2, hidden) catch { #panic("mul_mat") }
-  logits := ggml.add(context, second, b2) catch { #panic("add") }
-  output := ggml.soft_max(context, logits) catch { #panic("soft_max") }
-  graph := ggml.graph(context, output) catch { #panic("graph") }
-  ggml.compute(context, graph, 2) catch { #panic("compute") }
-  for p, i in ggml.data(output) {
-    console.println("p{} {}", i, p)
+  region {
+    arguments := process.arguments() catch { #panic("arguments") }
+    if arguments.len < 2 {
+      console.println("usage: ggml-inference model.gguf [--errors]")
+      return
+    }
+    model := ggml.load(#cast([]const u8, arguments[1])) catch err {
+      console.println("load failed: {}", io.text(err))
+      return
+    }
+    defer ggml.close(&model)
+    if arguments.len > 2 {
+      report_tensor(&model)
+      report_key(&model)
+      report_type(&model)
+      return
+    }
+    title := ggml.metadata_text(&model, "general.name") catch { #panic("general.name") }
+    inputs := ggml.metadata_u32(&model, "dyn.inputs") catch { #panic("dyn.inputs") }
+    console.println("model {} with {} tensors, {} inputs", title, ggml.tensor_count(&model), inputs)
+    w1 := ggml.weight(&model, "w1") catch { #panic("w1") }
+    b1 := ggml.weight(&model, "b1") catch { #panic("b1") }
+    w2 := ggml.weight(&model, "w2") catch { #panic("w2") }
+    b2 := ggml.weight(&model, "b2") catch { #panic("b2") }
+    context := ggml.init(16 << 20) catch { #panic("context") }
+    defer ggml.free(context)
+    x := ggml.vector(context, #cast(usize, inputs)) catch { #panic("x") }
+    values := [0.5, -1.0, 2.0, 0.25]
+    for *v, i in ggml.data(x) {
+      v.* = #cast(f32, values[i])
+    }
+    first := ggml.mul_mat(context, w1, x) catch { #panic("mul_mat") }
+    shifted := ggml.add(context, first, b1) catch { #panic("add") }
+    hidden := ggml.relu(context, shifted) catch { #panic("relu") }
+    second := ggml.mul_mat(context, w2, hidden) catch { #panic("mul_mat") }
+    logits := ggml.add(context, second, b2) catch { #panic("add") }
+    output := ggml.soft_max(context, logits) catch { #panic("soft_max") }
+    graph := ggml.graph(context, output) catch { #panic("graph") }
+    ggml.compute(context, graph, 2) catch { #panic("compute") }
+    for p, i in ggml.data(output) {
+      console.println("p{} {}", i, p)
+    }
   }
 }

@@ -105,36 +105,36 @@ fn report(name: str, err: io.IoErr) {
 
 // main may return an i32: the process exit code.
 fn main() i32 {
-  // process.start gives the arguments, argv[0] first, and an arena that
-  // lives for the whole program. Call it on main's first line.
-  program := process.start()
-  files := program.args[1..]
+  region {
+    args := process.arguments() catch { #panic("cannot read arguments") }
+    files := args[1..]
 
-  if files.len == 0 {
-    counts: Counts
-    count_reader(console.stdin(), &counts) catch err {
-      report("standard input", err)
-      return 1
+    if files.len == 0 {
+      counts: Counts
+      count_reader(console.stdin(), &counts) catch err {
+        report("standard input", err)
+        return 1
+      }
+      show(counts, "")
+      return 0
     }
-    show(counts, "")
-    return 0
-  }
 
-  total: Counts
-  exit_code: i32 = 0
-  for name in files {
-    // A file that cannot be read does not stop the others.
-    counts: Counts
-    count_file(name, &counts) catch err {
-      report(name, err)
-      exit_code = 1
-      continue
+    total: Counts
+    exit_code: i32 = 0
+    for name in files {
+      // A file that cannot be read does not stop the others.
+      counts: Counts
+      count_file(name, &counts) catch err {
+        report(name, err)
+        exit_code = 1
+        continue
+      }
+      show(counts, name)
+      add(&total, counts)
     }
-    show(counts, name)
-    add(&total, counts)
+    if files.len > 1 {
+      show(total, "total")
+    }
+    return exit_code
   }
-  if files.len > 1 {
-    show(total, "total")
-  }
-  return exit_code
 }

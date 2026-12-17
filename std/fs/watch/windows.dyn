@@ -1,7 +1,6 @@
 #target(kernel: windows)
 use io "core/io"
 use bytes "core/bytes"
-use mem "heap/mem"
 use utf16 "core/unicode/utf16"
 use win "std/os/windows"
 
@@ -13,13 +12,13 @@ pub const HasDirectoryFlag: bool = false
 struct Overlapped { internal: usize, transferred: usize, offset: u32, offset_high: u32, event: rawptr }
 struct Slot { handle: rawptr, event: rawptr, overlap: Overlapped, buffer: [1024]u32, used: usize, offset: usize, pending: bool, id: i32, mask: u32 }
 struct Native { slots: [16]Slot, next_id: i32, cursor: usize }
-// Noncopyable owner. Native requests borrow stable arena slots until completion.
+// Noncopyable owner. Native requests borrow stable region slots until completion.
 // Names borrow caller storage until the next next() call. Watches are nonrecursive.
 // Windows reports paired rename actions without cookies, and cannot distinguish
 // close-write, directory flags, or deletion/movement of the watched directory.
 // ended is set by a next call that returns no event: none is pending now,
 // and a later call may return one.
-pub struct Watcher { native: *Native, owner: *mem.Arena, storage: []u8, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }
+pub struct Watcher { native: *Native, storage: []u8, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }
 extern fn native_open "dyn_watch_open"(name: *const u16, access: u32, share: u32, security: rawptr, creation: u32, flags: u32, template: rawptr) rawptr
 extern fn create_event "dyn_watch_create_event"(security: rawptr, manual: i32, initial: i32, name: rawptr) rawptr
 extern fn reset_event "dyn_watch_reset_event"(event: rawptr) i32
@@ -49,12 +48,11 @@ fn arm(slot: *Slot, code: *isize) bool {
   slot.pending = true
   return true
 }
-pub fn open(storage: []u8) Watcher!io.IoErr {
+pub fn open(storage: []u8) Watcher!io.IoErr in region {
   if storage.len < 272 { fail .Capacity }
-  owner := mem.arena_alloc(#sizeof(Native))
-  native := mem.push<Native>(owner)
+  native := #alloc(Native)
   native.next_id = 1
-  return Watcher{ native: native, owner: owner, storage: storage }
+  return Watcher{ native: native, storage: storage }
 }
 fn retire(slot: *Slot) isize {
   if slot.pending {
@@ -138,7 +136,6 @@ pub fn close(state: *Watcher) {
     code := retire(&state.native.slots[i])
     if code != 0 { return }
   }
-  mem.arena_release(state.owner)
   state.native = nil
   state.storage = state.storage[..0]
 }

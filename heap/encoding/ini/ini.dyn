@@ -1,7 +1,6 @@
 use io "core/io"
 use parse "core/parse"
 use "core/bytes"
-use "heap/mem"
 // Allocation-free INI scanner. Names and values borrow the input.
 // The first malformed line stops scanning: next fails with Invalid at its
 // offset, the scanner keeps the failure in failure, and line stays the
@@ -119,11 +118,10 @@ pub fn find(source: []const u8, section: []const u8, key: []const u8) []const u8
 // A materialized entry table. Entries still borrow source bytes, including
 // section names. Any malformed line fails the whole parse with Invalid at
 // its offset.
-// Ownership: table borrows the arena; entry text separately borrows source.
-// Invalidation: arena rewind, reset or release; keep source alive and unchanged.
+// Ownership: table lives in the active region; entry text separately borrows source.
 // Allocation: two scans, one exact-size table allocation; no hidden scratch.
-// Failure: stops at the first syntax error before allocating; a full fixed arena panics.
-pub fn parse(arena: *mem.Arena, source: []const u8) []Entry!parse.ParseErr {
+// Failure: stops at the first syntax error before allocating.
+pub fn parse(source: []const u8) []Entry!parse.ParseErr in region {
   empty: []Entry
   state := scanner(source)
   count: usize = 0
@@ -133,7 +131,7 @@ pub fn parse(arena: *mem.Arena, source: []const u8) []Entry!parse.ParseErr {
     count += 1
   }
   if count == 0 { return empty }
-  entries := mem.push_array<Entry>(arena, count)
+  entries := #alloc([]Entry, count)
   state = scanner(source)
   for i in 0..count {
     entries[i] = try next(&state)

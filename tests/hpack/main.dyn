@@ -6,7 +6,6 @@
 use "core/bytes"
 use "heap/encoding/hex"
 use "std/console"
-use "heap/mem"
 use "core/net/http/hpack"
 use "core/net/http/qpack"
 use "core/slice"
@@ -56,72 +55,72 @@ fn qpack_all(section: []const u8, output: []u8) []const u8 {
 }
 
 fn main() {
-  arena := mem.arena_alloc(4 * mem.MiB)
-  defer mem.arena_release(arena)
-  storage: [hpack.DefaultTableSize]u8
-  entries: [hpack.DefaultTableSize / hpack.EntryOverhead]hpack.Entry
-  decoder := hpack.decoder(storage[..], entries[..])
-  decoded: usize = 0
-  encoded: usize = 0
-  lines := bytes.splitter(Vectors, "\n")
-  for bytes.next(&lines) {
-    piece := lines.item
-    if piece.len == 0 { continue }
-    tab := bytes.find_byte(piece, '\t') catch piece.len
-    block := hex.decode(arena, piece[..tab]) catch { #panic("hex vector") }
-    want := hex.decode(arena, piece[tab + 1..]) catch { #panic("hex vector") }
-    output: [4096]u8
-    got := decode_all(&decoder, block, output[..])
-    if !bytes.equal(got, want) {
-      console.println("decode mismatch {}: {} != {}", decoded, got, want)
-      return
-    }
-    decoded += 1
-    // Round trip: encode the same fields, decode with a fresh table.
-    wire: [4096]u8
-    length: usize = 0
-    fields := bytes.splitter(want, "|")
-    for bytes.next(&fields) {
-      item := fields.item
-      equals := bytes.find_byte(item, '=') catch item.len
-      written := hpack.encode_field(wire[length..], item[..equals], item[equals + 1..])
-      if written == 0 {
-        console.println("encode failed {}", encoded)
+  region {
+    storage: [hpack.DefaultTableSize]u8
+    entries: [hpack.DefaultTableSize / hpack.EntryOverhead]hpack.Entry
+    decoder := hpack.decoder(storage[..], entries[..])
+    decoded: usize = 0
+    encoded: usize = 0
+    lines := bytes.splitter(Vectors, "\n")
+    for bytes.next(&lines) {
+      piece := lines.item
+      if piece.len == 0 { continue }
+      tab := bytes.find_byte(piece, '\t') catch piece.len
+      block := hex.decode(piece[..tab]) catch { #panic("hex vector") }
+      want := hex.decode(piece[tab + 1..]) catch { #panic("hex vector") }
+      output: [4096]u8
+      got := decode_all(&decoder, block, output[..])
+      if !bytes.equal(got, want) {
+        console.println("decode mismatch {}: {} != {}", decoded, got, want)
         return
       }
-      length += written
+      decoded += 1
+      // Round trip: encode the same fields, decode with a fresh table.
+      wire: [4096]u8
+      length: usize = 0
+      fields := bytes.splitter(want, "|")
+      for bytes.next(&fields) {
+        item := fields.item
+        equals := bytes.find_byte(item, '=') catch item.len
+        written := hpack.encode_field(wire[length..], item[..equals], item[equals + 1..])
+        if written == 0 {
+          console.println("encode failed {}", encoded)
+          return
+        }
+        length += written
+      }
+      fresh_storage: [hpack.DefaultTableSize]u8
+      fresh_entries: [hpack.DefaultTableSize / hpack.EntryOverhead]hpack.Entry
+      fresh := hpack.decoder(fresh_storage[..], fresh_entries[..])
+      again: [4096]u8
+      round := decode_all(&fresh, wire[..length], again[..])
+      if !bytes.equal(round, want) {
+        console.println("round trip mismatch {}: {}", encoded, round)
+        return
+      }
+      encoded += 1
+      // The same fields through QPACK, which has no dynamic table here.
+      section: [4096]u8
+      section_length := qpack.encode_prefix(section[..])
+      items := bytes.splitter(want, "|")
+      for bytes.next(&items) {
+        item := items.item
+        equals := bytes.find_byte(item, '=') catch item.len
+        section_length += qpack.encode_field(section[section_length..], item[..equals], item[equals + 1..])
+      }
+      qpack_out: [4096]u8
+      if !bytes.equal(qpack_all(section[..section_length], qpack_out[..]), want) {
+        console.println("qpack mismatch {}", encoded)
+        return
+      }
     }
-    fresh_storage: [hpack.DefaultTableSize]u8
-    fresh_entries: [hpack.DefaultTableSize / hpack.EntryOverhead]hpack.Entry
-    fresh := hpack.decoder(fresh_storage[..], fresh_entries[..])
-    again: [4096]u8
-    round := decode_all(&fresh, wire[..length], again[..])
-    if !bytes.equal(round, want) {
-      console.println("round trip mismatch {}: {}", encoded, round)
+    // RFC 9204 B.1, and dynamic references refused.
+    rfc: [64]u8
+    if !bytes.equal(qpack_all("\x00\x00\x51\x0b/index.html", rfc[..]), ":path=/index.html") ||
+      !bytes.equal(qpack_all("\x00\x00\x80", rfc[..]), "error") || !bytes.equal(qpack_all("\x02\x00", rfc[..]), "error") {
+      console.println("qpack examples failed")
       return
     }
-    encoded += 1
-    // The same fields through QPACK, which has no dynamic table here.
-    section: [4096]u8
-    section_length := qpack.encode_prefix(section[..])
-    items := bytes.splitter(want, "|")
-    for bytes.next(&items) {
-      item := items.item
-      equals := bytes.find_byte(item, '=') catch item.len
-      section_length += qpack.encode_field(section[section_length..], item[..equals], item[equals + 1..])
-    }
-    qpack_out: [4096]u8
-    if !bytes.equal(qpack_all(section[..section_length], qpack_out[..]), want) {
-      console.println("qpack mismatch {}", encoded)
-      return
-    }
+    console.println("decoded {} encoded {} size {}", decoded, encoded, decoder.table.size)
   }
-  // RFC 9204 B.1, and dynamic references refused.
-  rfc: [64]u8
-  if !bytes.equal(qpack_all("\x00\x00\x51\x0b/index.html", rfc[..]), ":path=/index.html") ||
-    !bytes.equal(qpack_all("\x00\x00\x80", rfc[..]), "error") || !bytes.equal(qpack_all("\x02\x00", rfc[..]), "error") {
-    console.println("qpack examples failed")
-    return
-  }
-  console.println("decoded {} encoded {} size {}", decoded, encoded, decoder.table.size)
 }

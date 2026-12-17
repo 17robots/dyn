@@ -1,5 +1,4 @@
 use bytes "core/bytes"
-use mem "heap/mem"
 use parse "core/parse"
 use "core/slice"
 
@@ -35,7 +34,7 @@ fn escape(destination: []u8, at: *usize, source: str, style: PathStyle) {
   }
 }
 
-// The file URI (RFC 8089) of an absolute path, in arena: "/tmp/a b" is
+// The file URI (RFC 8089) of an absolute path, in the active region: "/tmp/a b" is
 // "file:///tmp/a%20b"; "C:\a b" is "file:///C:/a%20b"; "\\server\share\a"
 // is "file://server/share/a", and "\\?\C:\a" and "\\?\UNC\server\share\a"
 // drop their prefix. Every byte but letters, digits, '-', '.', '_', '~', the
@@ -43,7 +42,7 @@ fn escape(destination: []u8, at: *usize, source: str, style: PathStyle) {
 // Failure: Invalid at the offset of a NUL byte, or at 0 for a path that is
 // not absolute in style (a relative path, "C:a", or a Windows "\a" with no
 // drive); nothing is pushed.
-pub fn file_uri_from_path(arena: *mem.Arena, path: str, style: PathStyle) str!parse.ParseErr {
+pub fn file_uri_from_path(path: str, style: PathStyle) str!parse.ParseErr in region out {
   for byte, index in path {
     if byte == 0 { fail .Invalid(index) }
   }
@@ -83,24 +82,26 @@ pub fn file_uri_from_path(arena: *mem.Arena, path: str, style: PathStyle) str!pa
       fail .Invalid(0)
     }
   }
-  mark := mem.arena_mark(arena)
-  space := mem.push_bytes(arena, 9 + 3 * (host.len + rest.len))
-  at: usize = 0
-  for byte in "file://" {
-    space[at] = byte
-    at += 1
+  region scratch {
+    space := #alloc([]u8, 9 + 3 * (host.len + rest.len))
+    at: usize = 0
+    for byte in "file://" {
+      space[at] = byte
+      at += 1
+    }
+    escape(space, &at, host, style)
+    if drive {
+      space[at] = '/'
+      space[at + 1] = rest[0]
+      space[at + 2] = ':'
+      at += 3
+      rest = rest[2..]
+    }
+    escape(space, &at, rest, style)
+    in out {
+      return #cast(str, #clone(space[..at]))
+    }
   }
-  escape(space, &at, host, style)
-  if drive {
-    space[at] = '/'
-    space[at + 1] = rest[0]
-    space[at + 2] = ':'
-    at += 3
-    rest = rest[2..]
-  }
-  escape(space, &at, rest, style)
-  mem.arena_rewind(arena, mark + at)
-  return #cast(str, space[..at])
 }
 
 // Decodes the %XX escapes of source into destination at *used, which has
@@ -114,7 +115,7 @@ fn unescape(destination: []u8, used: *usize, source: str, offset: usize) !parse.
   if nul < source.len { fail .Invalid(offset + nul) }
 }
 
-// The path a file URI names, in arena: the inverse of file_uri_from_path.
+// The path a file URI names, in the active region: the inverse of file_uri_from_path.
 // The scheme compares without case; "file:/a", "file:///a" and
 // "file://localhost/a" all name "/a". Under Windows, "file:///C:/a" and
 // "file:///c%3A/a" give "C:\a" and "c:\a", and "file://server/share/a"
@@ -124,7 +125,7 @@ fn unescape(destination: []u8, used: *usize, source: str, offset: usize) !parse.
 // does not start with '/'; Unsupported for a host other than localhost
 // under Posix, or a path with no drive and no host under Windows. Nothing is
 // pushed on failure.
-pub fn path_from_file_uri(arena: *mem.Arena, uri: str, style: PathStyle) str!parse.ParseErr {
+pub fn path_from_file_uri(uri: str, style: PathStyle) str!parse.ParseErr in region out {
   if uri.len < 5 || bytes.ascii_lower(uri[0]) != 'f' || bytes.ascii_lower(uri[1]) != 'i' || bytes.ascii_lower(uri[2]) != 'l' || bytes.ascii_lower(uri[3]) != 'e' || uri[4] != ':' {
     fail .Invalid(0)
   }
@@ -150,44 +151,39 @@ pub fn path_from_file_uri(arena: *mem.Arena, uri: str, style: PathStyle) str!par
     host = host[..0]
   }
   if host.len > 0 && style == .Posix { fail .Unsupported(host_start) }
-  mark := mem.arena_mark(arena)
-  space := mem.push_bytes(arena, 2 + host.len + uri.len - at)
-  used: usize = 0
-  if host.len > 0 {
-    space[0] = '\\'
-    space[1] = '\\'
-    used = 2
-    unescape(space, &used, host, host_start) catch err {
-      mem.arena_rewind(arena, mark)
-      fail err
+  region scratch {
+    space := #alloc([]u8, 2 + host.len + uri.len - at)
+    used: usize = 0
+    if host.len > 0 {
+      space[0] = '\\'
+      space[1] = '\\'
+      used = 2
+      try unescape(space, &used, host, host_start)
     }
-  }
-  path_start := used
-  unescape(space, &used, uri[at..], at) catch err {
-    mem.arena_rewind(arena, mark)
-    fail err
-  }
-  if style == .Windows {
-    if host.len == 0 {
-      // "/C:/a" is "C:\a"; "/C:" is "C:\".
-      decoded := space[..used]
-      if used < 3 || !letter(decoded[1]) || decoded[2] != ':' || (used > 3 && decoded[3] != '/' && decoded[3] != '\\') {
-        mem.arena_rewind(arena, mark)
-        fail .Unsupported(at)
+    path_start := used
+    try unescape(space, &used, uri[at..], at)
+    if style == .Windows {
+      if host.len == 0 {
+        // "/C:/a" is "C:\a"; "/C:" is "C:\".
+        decoded := space[..used]
+        if used < 3 || !letter(decoded[1]) || decoded[2] != ':' || (used > 3 && decoded[3] != '/' && decoded[3] != '\\') {
+          fail .Unsupported(at)
+        }
+        _ = slice.move(space[..used - 1], space[1..used])
+        used -= 1
+        if used == 2 {
+          space[2] = '/'
+          used = 3
+        }
       }
-      _ = slice.move(space[..used - 1], space[1..used])
-      used -= 1
-      if used == 2 {
-        space[2] = '/'
-        used = 3
-      }
-    }
-    for index in path_start..used {
-      if space[index] == '/' {
-        space[index] = '\\'
+      for index in path_start..used {
+        if space[index] == '/' {
+          space[index] = '\\'
+        }
       }
     }
+    in out {
+      return #cast(str, #clone(space[..used]))
+    }
   }
-  mem.arena_rewind(arena, mark + used)
-  return #cast(str, space[..used])
 }

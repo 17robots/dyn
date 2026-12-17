@@ -15,10 +15,8 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn')).resolve())
 if platform.system() != 'Linux' or platform.machine() != 'x86_64':
     print('SKIP check overflow: Linux x86-64 execution')
     raise SystemExit(0)
-SOURCE = '''use "heap/container/map"
-use "std/console"
+SOURCE = '''use "std/console"
 use "core/math"
-use "heap/mem"
 use "std/process"
 
 fn bump(x: i32) i32 {
@@ -27,11 +25,11 @@ fn bump(x: i32) i32 {
 
 fn main() {
   program := process.start()
-  arena := mem.arena_alloc(0)
-  m := map.make_in<u64, u64>(arena)
-  defer map.release(&m)
-  map.insert(&m, 18446744073709551615, 7)
-  console.println("std {}", map.get(&m, 18446744073709551615) catch 0)
+  region {
+    m: map[u64]u64
+    m[18446744073709551615] = 7
+    console.println("std {}", m[18446744073709551615] catch 0)
+  }
   high: u32 = 0x80000000
   console.println("wrapping {} {}", #wrapping(high * 2), #wrapping(high * 2 + 1))
   mode := program.args.len
@@ -61,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-check-overflow-') as directory:
         built = subprocess.run([DYN, 'build', *flags, '--no-cache', str(work), '--output', str(output)],
                                capture_output=True, text=True, timeout=120)
         assert built.returncode == 0, built.stderr
-        for arguments, line in (([], 8), (['a'], 23), (['a', 'b'], 28), (['a', 'b', 'c'], 32)):
+        for arguments, line in (([], 6), (['a'], 21), (['a', 'b'], 26), (['a', 'b', 'c'], 30)):
             result = subprocess.run([str(output), *arguments], capture_output=True, text=True, timeout=30)
             assert result.stdout.startswith('std 7\nwrapping 0 1\n'), result
             if checked:

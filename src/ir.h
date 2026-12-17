@@ -103,6 +103,7 @@ typedef struct {
   DynType return_type;
   uint32_t param_start, param_count;
   bool variadic;
+  bool in_region;
 } DynIrFnType;
 typedef struct {
   unsigned char *data;

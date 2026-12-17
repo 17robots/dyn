@@ -6,7 +6,6 @@
 // formatted while *T and []const u8 stay intact.
 
 use "core/bytes"
-use "heap/container/array"
 use "heap/strings"
 
 enum Block {
@@ -55,7 +54,7 @@ fn find_book_link_end(source: str, from: usize) usize {
   return source.len
 }
 
-fn book_inline(r: *Render, o: *Out, source: str, plain: bool) {
+fn book_inline(r: *Render, o: *Out, source: str, plain: bool) in region {
   start: usize = 0
   i: usize = 0
   for i < source.len {
@@ -123,13 +122,13 @@ fn book_inline(r: *Render, o: *Out, source: str, plain: bool) {
   piece(o, plain, source[start..])
 }
 
-fn book_plain(r: *Render, source: str) str {
-  o := out(r.scratch)
+fn book_plain(r: *Render, source: str) str in region {
+  o := out()
   book_inline(r, &o, source, true)
   return written(&o)
 }
 
-fn close_block(o: *Out, block: Block) {
+fn close_block(o: *Out, block: Block) in region {
   case block {
     .Nothing => {}
     .Paragraph => { raw(o, "</p>\n") }
@@ -154,7 +153,7 @@ fn chapter_name(title: str) str {
   return title[colon + 2..]
 }
 
-fn render_book_callout(r: *Render, o: *Out, joined: str) {
+fn render_book_callout(r: *Render, o: *Out, joined: str) in region {
   kind: str = ""
   label: str = ""
   body := joined
@@ -190,7 +189,7 @@ fn render_book_callout(r: *Render, o: *Out, joined: str) {
   }
 }
 
-fn render_book_table(r: *Render, o: *Out, lines: []const str, start: usize) usize {
+fn render_book_table(r: *Render, o: *Out, lines: []const str, start: usize) usize in region {
   header := table_cells(r, lines[start])
   aligns_raw := table_cells(r, lines[start + 1])
   raw(o, "<div class=\"table\"><table>\n<thead><tr>")
@@ -220,18 +219,18 @@ fn render_book_table(r: *Render, o: *Out, lines: []const str, start: usize) usiz
   return i
 }
 
-fn book_chapter(r: *Render, o: *Out, source: str) {
-  lines := split_lines(r, source)
+fn book_chapter(r: *Render, o: *Out, source: str) in region {
+  lines := split_lines(source)
   title := strings.trim(lines[0])
   number := chapter_number(title)
   if number != 0 {
     raw(o, "<p class=\"eyebrow\">Chapter ")
-    raw(o, strings.format(r.scratch, "{}", number))
+    raw(o, strings.format("{}", number))
     raw(o, "</p>\n")
   }
   heading(r, o, 1, chapter_name(title), true)
   block := Block.Nothing
-  paragraph := array.make_in<str>(r.scratch)
+  paragraph: [..]str
   i: usize = 1
   for i < lines.len {
     raw_line := lines[i]
@@ -240,21 +239,21 @@ fn book_chapter(r: *Render, o: *Out, source: str) {
       strings.starts_with(line, "## ") || strings.starts_with(line, "- ") || strings.starts_with(line, "> ") ||
       starts_table(lines, i)
     if block == .Paragraph && is_special {
-      paragraph_words(r, book_plain(r, strings.join(r.scratch, paragraph.items, " ")))
-      array.clear(&paragraph)
+      paragraph_words(r, book_plain(r, strings.join(paragraph[..], " ")))
+      #clear(&paragraph)
     }
     if strings.starts_with(line, "```") {
       close_block(o, block)
       block = .Nothing
       info := strings.trim(line[3..])
       language := info[..(strings.find_byte(info, ' ') catch info.len)]
-      body := array.make_in<str>(r.scratch)
+      body: [..]str
       i += 1
       for i < lines.len && !strings.starts_with(strings.trim(lines[i]), "```") {
-        array.push(&body, lines[i])
+        #push(&body, lines[i])
         i += 1
       }
-      code_block(r, o, language, strings.join(r.scratch, body.items, "\n"))
+      code_block(r, o, language, strings.join(body[..], "\n"))
     } else if starts_table(lines, i) {
       close_block(o, block)
       block = .Nothing
@@ -263,13 +262,13 @@ fn book_chapter(r: *Render, o: *Out, source: str) {
     } else if strings.starts_with(line, "> ") {
       close_block(o, block)
       block = .Nothing
-      quote_lines := array.make_in<str>(r.scratch)
+      quote_lines: [..]str
       for i < lines.len && strings.starts_with(strings.trim(lines[i]), "> ") {
         q := strings.trim(lines[i])
-        array.push(&quote_lines, q[2..])
+        #push(&quote_lines, q[2..])
         i += 1
       }
-      render_book_callout(r, o, strings.join(r.scratch, quote_lines.items, " "))
+      render_book_callout(r, o, strings.join(quote_lines[..], " "))
       continue
     } else if line.len == 0 {
       close_block(o, block)
@@ -300,12 +299,12 @@ fn book_chapter(r: *Render, o: *Out, source: str) {
         block = .Paragraph
       }
       book_inline(r, o, line, false)
-      array.push(&paragraph, line)
+      #push(&paragraph, line)
     }
     i += 1
   }
   close_block(o, block)
-  if paragraph.items.len != 0 {
-    paragraph_words(r, book_plain(r, strings.join(r.scratch, paragraph.items, " ")))
+  if paragraph.len != 0 {
+    paragraph_words(r, book_plain(r, strings.join(paragraph[..], " ")))
   }
 }

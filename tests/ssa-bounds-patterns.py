@@ -27,7 +27,6 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "std/console"
 use "std/process"
-use "heap/mem"
 
 fn fill_back(line: []u8, used: usize, width: usize) usize {
   at := used + width
@@ -81,21 +80,23 @@ fn main() {
   buffer: [16]u8
   console.println("{} {}", fill_back(buffer[..], 2, 5), buffer[3])
   console.println("{} {} {}", matches("hello world", 6, "world"), matches("hello world", 0, "help"), matches("abc", 3, ""))
-  args := process.arguments(mem.arena_alloc(mem.MiB)) catch {
-    return
-  }
-  if args.len < 2 {
-    return
-  }
-  case args[1][0] {
-    'a' => {
-      console.println("{}", down_to(buffer[..], 0, 3))
+  region {
+    args := process.arguments() catch {
+      return
     }
-    'b' => {
-      console.println("{}", unchecked_start(buffer[..], 10, 9))
+    if args.len < 2 {
+      return
     }
-    _ => {
-      console.println("{}", past("abcdef", 1, 5))
+    case args[1][0] {
+      'a' => {
+        console.println("{}", down_to(buffer[..], 0, 3))
+      }
+      'b' => {
+        console.println("{}", unchecked_start(buffer[..], 10, 9))
+      }
+      _ => {
+        console.println("{}", past("abcdef", 1, 5))
+      }
     }
   }
 }

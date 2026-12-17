@@ -1,7 +1,6 @@
-use "heap/mem"
+use "core/bytes"
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  _ = mem.push_aray(u8, arena, 2)
-  _ = mem.arena_push(arena, 4, 1)
+  _ = bytes.equel("a", "b")
+  _ = bytes.split_next()
 }

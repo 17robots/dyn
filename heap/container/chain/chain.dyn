@@ -10,14 +10,12 @@
 // size. Nothing here allocates except slots. Keys of other types use the same
 // fields with a hand-written comparison loop over the chain.
 
-use mem "heap/mem"
-
-// Returns count empty slots from arena. count must be nonzero.
-pub fn slots<T>(arena: *mem.Arena, count: usize) []*T {
+// Returns count empty slots from the active region. count must be nonzero.
+pub fn slots<T>(count: usize) []*T in region {
   if count == 0 {
     #panic("hash table needs at least one slot")
   }
-  return mem.push_array<*T>(arena, count)
+  return #alloc([]*T, count)
 }
 
 fn slot_of<T>(slots: []*T, hash: u64) usize {

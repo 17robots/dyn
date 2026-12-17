@@ -135,12 +135,13 @@ def measure(dyn, project, work, repetitions, memory_tool):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    default = ROOT / 'build' / ('dyn-release.exe' if os.name == 'nt' else 'dyn-release')
+    build = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
+    default = Path(os.environ.get('DYN', build / ('dyn-release.exe' if os.name == 'nt' else 'dyn-release')))
     parser.add_argument('--dyn', type=Path, default=default)
     parser.add_argument('--lines', type=int, nargs='*', default=[100_000, 500_000],
                         help='multi-module sizes; give none to run only the one-module workload')
     parser.add_argument('--flat', type=int, default=4000, help='functions in the one-module workload; 0 skips it')
-    parser.add_argument('--output', type=Path, default=ROOT / 'build' / 'scale-benchmark.json')
+    parser.add_argument('--output', type=Path, default=build / 'scale-benchmark.json')
     parser.add_argument('--budget', action='store_true', help='fail when a regression floor is missed')
     parser.add_argument('--repetitions', type=int, default=1,
                         help='cold runs per mode; alternate mode order and report median times')

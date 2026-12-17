@@ -33,23 +33,25 @@ MARGIN = 1.25
 
 def project(root):
     root.mkdir(parents=True)
-    lines = ['use "std/console"', 'use "heap/mem"', '',
-             'struct Record { a: u64, b: u32, name: []const u8, weight: f64 }', '']
+    lines = ['use "std/console"', '',
+             'struct Record { a: u64, b: u32, name: []const u8, weight: f64 }', '',
+             'fn alloc_one<T>() *T in region { return #alloc(T) }',
+             'fn alloc_many<T>(n: usize) []T in region { return #alloc([]T, n) }', '']
     for i in range(FUNCTIONS):
-        lines += [f'fn work{i}(arena: *mem.Arena, items: []Record, seed: u64) u64 {{',
+        lines += [f'fn work{i}(items: []Record, seed: u64) u64 in region {{',
                   '  total: u64 = seed',
                   '  for r, k in items {',
                   f'    if r.b % 3 == 0 {{ total += r.a * {i % 7 + 1} }} else {{ total = total * 31 + #cast(u64, k) }}',
                   '  }',
-                  '  extra := mem.push_array<u64>(arena, 8)',
-                  '  one := mem.push<Record>(arena)',
+                  '  extra := alloc_many<u64>(8)',
+                  '  one := alloc_one<Record>()',
                   '  extra[0] = total + #cast(u64, one.b)',
                   '  return extra[0]',
                   '}', '']
-    lines += ['fn main() {', '  arena := mem.arena_alloc(0)', '  defer mem.arena_release(arena)',
-              '  items := mem.push_array<Record>(arena, 4)', '  total: u64 = 0']
-    lines += [f'  total += work{i}(arena, items, total)' for i in range(FUNCTIONS)]
-    lines += ['  console.println("{}", total)', '}', '']
+    lines += ['fn main() {', '  region {',
+              '    items := alloc_many<Record>(4)', '    total: u64 = 0']
+    lines += [f'    total += work{i}(items, total)' for i in range(FUNCTIONS)]
+    lines += ['    console.println("{}", total)', '  }', '}', '']
     (root/'main.dyn').write_text('\n'.join(lines))
 
 

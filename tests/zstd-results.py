@@ -31,7 +31,6 @@ except (OSError, AttributeError) as exc:
 
 SOURCE = '''use z "vendor/zstd"
 use io "core/io"
-use mem "heap/mem"
 use "core/slice"
 use fs "std/fs"
 use bytes "core/bytes"
@@ -106,8 +105,8 @@ fn refuse(data: rawptr, destination: []u8) usize!io.IoErr {
  state.calls += 1
  fail .PermissionDenied
 }
-fn decompress_err(arena: *mem.Arena, source: []const u8) Kind {
- _ = z.decompress(arena, source) catch err {
+fn decompress_err(source: []const u8) Kind in region {
+ _ = z.decompress(source) catch err {
   case err {
    .Invalid => { return Kind.InvalidInput }
    .Unsupported => { return Kind.Unsupported }
@@ -116,17 +115,16 @@ fn decompress_err(arena: *mem.Arena, source: []const u8) Kind {
  }
  return Kind.Ok
 }
-fn results(arena: *mem.Arena, encoded: []const u8, unknown: []const u8, workspace: []u8) {
- squeezed := z.compress(arena, "portable zstd", 3) catch { #panic("compress") }
- unpacked := z.decompress(arena, squeezed) catch { #panic("decompress") }
+fn results(encoded: []const u8, unknown: []const u8, workspace: []u8) in region {
+ squeezed := z.compress("portable zstd", 3) catch { #panic("compress") }
+ unpacked := z.decompress(squeezed) catch { #panic("decompress") }
  if unpacked.len != 13 { #panic("roundtrip") }
- mark := mem.arena_used(arena)
- if decompress_err(arena, "bad") != Kind.InvalidInput || mem.arena_used(arena) != mark { #panic("malformed result") }
+ if decompress_err("bad") != Kind.InvalidInput { #panic("malformed result") }
  size := z.frame_size(unknown) catch { #panic("frame_size") }
  if size.known { #panic("unknown valid frame") }
- if decompress_err(arena, unknown) != Kind.Unsupported || mem.arena_used(arena) != mark { #panic("unknown arena unsupported") }
+ if decompress_err(unknown) != Kind.Unsupported { #panic("unknown arena unsupported") }
  // Header retains a valid known size, while truncation fails after allocation.
- if decompress_err(arena, encoded[..encoded.len-1]) != Kind.InvalidInput || mem.arena_used(arena) != mark { #panic("provider rollback") }
+ if decompress_err(encoded[..encoded.len-1]) != Kind.InvalidInput { #panic("provider rollback") }
  upstream := Upstream{}
  compressed: [17]u8
  output: [11]u8
@@ -153,21 +151,20 @@ fn direct(reader: io.Reader, destination: []u8) Kind {
  return Kind.Ok
 }
 fn main() {
- owner := mem.arena_alloc(16000000)
- defer { mem.arena_release(owner) }
- arena := owner
- raw := fs.read_all(arena, "DIRECTORY/raw", 6000000) catch { #panic("cannot read a fixture") }
- encoded := fs.read_all(arena, "DIRECTORY/encoded", 2000000) catch { #panic("cannot read a fixture") }
- concatenated := fs.read_all(arena, "DIRECTORY/concatenated", 4000000) catch { #panic("cannot read a fixture") }
- unknown := fs.read_all(arena, "DIRECTORY/unknown", 2000000) catch { #panic("cannot read a fixture") }
- workspace := mem.push_bytes(arena, z.decoder_workspace_size(21))
- results(arena, encoded, unknown, workspace)
- verify(raw, unknown, workspace, 13, 21, false, 1)
- verify(raw, encoded, workspace, 1, 21, false, 1)
- verify(raw, encoded, workspace, 113, 21, false, 1)
- verify(raw, concatenated, workspace, 79, 21, false, 2)
- verify(raw, encoded[..encoded.len-1], workspace, 113, 21, true, 1)
- verify(raw, encoded, workspace[..1], 113, 21, true, 1)
+ region {
+  raw := fs.read_all("DIRECTORY/raw", 6000000) catch { #panic("cannot read a fixture") }
+  encoded := fs.read_all("DIRECTORY/encoded", 2000000) catch { #panic("cannot read a fixture") }
+  concatenated := fs.read_all("DIRECTORY/concatenated", 4000000) catch { #panic("cannot read a fixture") }
+  unknown := fs.read_all("DIRECTORY/unknown", 2000000) catch { #panic("cannot read a fixture") }
+  workspace := #alloc([]u8, z.decoder_workspace_size(21))
+  results(encoded, unknown, workspace)
+  verify(raw, unknown, workspace, 13, 21, false, 1)
+  verify(raw, encoded, workspace, 1, 21, false, 1)
+  verify(raw, encoded, workspace, 113, 21, false, 1)
+  verify(raw, concatenated, workspace, 79, 21, false, 2)
+  verify(raw, encoded[..encoded.len-1], workspace, 113, 21, true, 1)
+  verify(raw, encoded, workspace[..1], 113, 21, true, 1)
+ }
 }
 '''
 
@@ -189,13 +186,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-zstd-results-') as temporary:
     project = Path(temporary)
     for name, data in [('raw', raw), ('encoded', encoded), ('unknown', unknown), ('concatenated', encoded * 2)]:
         (project / name).write_bytes(data)
-    panic_source = '''use mem "heap/mem"
-use z "vendor/zstd"
+    panic_source = '''use z "vendor/zstd"
 fn main() {
- storage: [1 + mem.ArenaBufferOverhead]u8
- arena := mem.arena_from_buffer(storage[..])
- arena = mem.arena_from_buffer(arena.data[..mem.ArenaHeader + 1])
- _ = z.compress(arena, "exhaustion", 3) catch { #panic("compress failed") }
+ storage: [1]u8
+ region storage[..] {
+  _ = z.compress("exhaustion", 3) catch { #panic("compress failed") }
+ }
 }
 '''
     for mode in ([], ['--release']):
@@ -204,7 +200,7 @@ fn main() {
             subprocess.run([str(DYN), 'build', str(project), '--quiet', '--no-cache', '--output', str(project / 'run'), *mode], cwd=ROOT, check=True, timeout=120)
             result = subprocess.run([str(project / 'run')], cwd=ROOT, capture_output=True, timeout=30)
             if panic:
-                assert result.returncode != 0 and b'arena exhausted' in result.stderr.lower(), result
+                assert result.returncode != 0 and b'fixed buffer capacity exceeded' in result.stderr.lower(), result
             else:
                 assert result.returncode == 0, result.stderr.decode(errors='replace')
 print('PASS zstd-results: native fixtures, portable kinds, unknown size, rollback, retained codes, sticky callbacks, concatenation, arena panic; debug/release')

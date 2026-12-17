@@ -8,10 +8,8 @@
 // Run: dyn run examples/05-calc < examples/05-calc/input.txt
 
 use "core/bufio"
-use "heap/container/map"
 use "std/console"
 use "core/math"
-use "heap/mem"
 use "core/bytes"
 
 // Prints the line with a caret under offset.
@@ -25,41 +23,42 @@ fn point_at(offset: usize, message: str) {
 }
 
 fn main() {
-  // The tree for each line lives in frame, reset after every line. The
-  // variables outlive their line: the map keeps its own copy of each name.
-  frame := mem.arena_alloc(0)
-  defer mem.arena_release(frame)
+  // Variables outlive any single line in the outer region; the map keeps its
+  // own copy of each name. Each line's parse tree lives in a per-line region.
+  region vars {
+    names: map[str]f64
+    names["pi"] = 3.141592653589793
 
-  names := map.make<str, f64>()
-  defer map.release(&names)
-  map.insert(&names, "pi", 3.141592653589793)
+    input_storage: [4096]u8
+    reader := bufio.reader(console.stdin(), input_storage[..])
+    for {
+      line := bufio.read_line(&reader) catch err {
+        console.eprintln("calc: {}", err)
+        return
+      }
+      if reader.ended { return }
+      if bytes.trim(line).len == 0 { continue }
+      console.println("> {}", line)
 
-  input_storage: [4096]u8
-  reader := bufio.reader(console.stdin(), input_storage[..])
-  for {
-    line := bufio.read_line(&reader) catch err {
-      console.eprintln("calc: {}", err)
-      return
-    }
-    if reader.ended { return }
-    if bytes.trim(line).len == 0 { continue }
-    console.println("> {}", line)
-
-    // Everything a line puts in frame is gone at the end of the iteration.
-    defer mem.arena_reset(frame)
-    statement := parse_line(frame, #cast(str, line)) catch err {
-      point_at(syntax_offset(err), syntax_text(err))
-      continue
-    }
-    value := evaluate(statement.value, &names)
-    if value.problem != .None {
-      point_at(value.offset, problem_text(value.problem))
-    } else if statement.name.len > 0 {
-      // The name points into the reader's storage; insert copies it.
-      map.insert(&names, statement.name, value.number)
-      console.println("{} = {}", statement.name, value.number)
-    } else {
-      console.println("{}", value.number)
+      // Everything a line puts in frame is gone at the end of the iteration.
+      region frame {
+        statement := parse_line(#cast(str, line)) catch err {
+          point_at(syntax_offset(err), syntax_text(err))
+          continue
+        }
+        value := evaluate(statement.value, &names)
+        if value.problem != .None {
+          point_at(value.offset, problem_text(value.problem))
+        } else if statement.name.len > 0 {
+          // The name points into the reader's storage; map insert copies it.
+          in vars {
+            names[statement.name] = value.number
+          }
+          console.println("{} = {}", statement.name, value.number)
+        } else {
+          console.println("{}", value.number)
+        }
+      }
     }
   }
 }

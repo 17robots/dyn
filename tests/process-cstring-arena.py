@@ -11,7 +11,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 unix = (ROOT / 'std/os/unix/unix.dyn').read_text()
 spawn = (ROOT / 'std/os/unix/spawn.dyn').read_text()
 # Compile the production conversion/setup bodies, replacing only OS entry points.
-adapter = ('use mem "heap/mem"\nuse c "heap/c"\nuse bytes "core/bytes"\n'
+adapter = ('use c "heap/c"\nuse bytes "core/bytes"\n'
            'use io "core/io"\nuse "std/console"\n'
            + unix[unix.index('struct CString'):unix.index('// Waits for process to end')]
            + spawn[spawn.index('pub struct StartOptions'):spawn.index('// Waits for a child that is ending anyway')])
@@ -37,52 +37,50 @@ fn native_exit(code: isize) { #panic("unexpected child") }
 fn native_read(descriptor: isize, destination: *u8, count: usize) isize { return 0 }
 fn native_kill(child: isize, signal: isize) isize { return 0 }
 fn reap(child: isize) {}
-fn spawn_native(arena: *mem.Arena, path: str, arguments: []const str, environment: []const str, directory: str) isize!io.IoErr {
-  return try spawn(arena, path, arguments, environment, StartOptions{ input: -1, output: -1, error: -1, directory: directory })
+fn spawn_native(path: str, arguments: []const str, environment: []const str, directory: str) isize!io.IoErr {
+  return try spawn(path, arguments, environment, StartOptions{ input: -1, output: -1, error: -1, directory: directory })
 }
-// Whether spawn_native fails and leaves the arena at before.
-fn rejects(arena: *mem.Arena, path: str, arguments: []const str, before: usize) bool {
+// Whether spawn_native fails.
+fn rejects(path: str, arguments: []const str) bool {
   empty: []const str
-  _ = spawn_native(arena, path, arguments, empty, "") catch { return mem.arena_mark(arena) == before }
+  _ = spawn_native(path, arguments, empty, "") catch { return true }
   return false
 }
-fn c_string_fails(arena: *mem.Arena, text: str) bool {
-  _ = c_string(arena, text) catch { return true }
+fn c_string_fails(text: str) bool in region {
+  _ = c_string(text) catch { return true }
   return false
 }
 fn main() {
   storage: [4096]u8
-  arena := mem.arena_from_buffer(storage[..])
-  mark := mem.arena_mark(arena)
-  empty := c_string(arena, "") catch { #panic("empty CString allocation") }
-  if empty.* != 0 || mem.arena_mark(arena) != mark + 1 {
-    #panic("empty CString allocation")
+  region storage[..] {
+    empty := c_string("") catch { #panic("empty CString allocation") }
+    if empty.* != 0 {
+      #panic("empty CString allocation")
+    }
+    text := c_string("café-😀") catch { #panic("CString allocation") }
+    parsed := c.bytes_from_string(text, 16) catch { #panic("CString bytes") }
+    if !bytes.equal(parsed, "café-😀") { #panic("CString bytes") }
+    invalid: [3]u8 = ['a', 0, 'b']
+    if !c_string_fails(#cast(str, invalid[..])) {
+      #panic("interior NUL rejection")
+    }
+    arguments: [3]str = ["program", "", "café-😀"]
+    vector := c_vector(arguments[..]) catch { #panic("vector allocation") }
+    if #slice(vector, 4)[3].value != nil { #panic("vector sentinel") }
+    for at in 0..3 {
+      item := c.bytes_from_string(#slice(vector, 4)[at].value, 32) catch { #panic("vector bytes") }
+      if !bytes.equal(item, #cast([]const u8, arguments[at])) { #panic("vector bytes") }
+    }
+    environment: [1]str = ["KEY=value"]
+    result := spawn_native("/program", arguments[..], environment[..], "/tmp") catch { #panic("spawn setup") }
+    if result != 42 {
+      #panic("spawn setup")
+    }
+    if !rejects(#cast(str, invalid[..]), arguments[..]) { #panic("failed setup") }
+    live := c.bytes_from_string(text, 16) catch { #panic("live allocation") }
+    if !bytes.equal(live, "café-😀") { #panic("live allocation") }
+    console.println("checked")
   }
-  text := c_string(arena, "café-😀") catch { #panic("CString allocation") }
-  parsed := c.bytes_from_string(text, 16) catch { #panic("CString bytes") }
-  if !bytes.equal(parsed, "café-😀") { #panic("CString bytes") }
-  before_invalid := mem.arena_mark(arena)
-  invalid: [3]u8 = ['a', 0, 'b']
-  if !c_string_fails(arena, #cast(str, invalid[..])) || mem.arena_mark(arena) != before_invalid {
-    #panic("interior NUL rollback")
-  }
-  arguments: [3]str = ["program", "", "café-😀"]
-  vector := c_vector(arena, arguments[..]) catch { #panic("vector allocation") }
-  if #slice(vector, 4)[3].value != nil { #panic("vector sentinel") }
-  for at in 0..3 {
-    item := c.bytes_from_string(#slice(vector, 4)[at].value, 32) catch { #panic("vector bytes") }
-    if !bytes.equal(item, #cast([]const u8, arguments[at])) { #panic("vector bytes") }
-  }
-  before_spawn := mem.arena_mark(arena)
-  environment: [1]str = ["KEY=value"]
-  result := spawn_native(arena, "/program", arguments[..], environment[..], "/tmp") catch { #panic("spawn setup") }
-  if result != 42 || mem.arena_mark(arena) != before_spawn {
-    #panic("spawn setup and rewind")
-  }
-  if !rejects(arena, #cast(str, invalid[..]), arguments[..], before_spawn) { #panic("failed setup rewind") }
-  live := c.bytes_from_string(text, 16) catch { #panic("live allocation") }
-  if !bytes.equal(live, "café-😀") { #panic("live allocation") }
-  console.println("checked")
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-process-cstring-') as temporary:
@@ -98,12 +96,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-process-cstring-') as temporary:
     native = root / 'native'
     native.mkdir()
     (native / 'main.dyn').write_text('''use "std/process"
-use "heap/mem"
 fn main() {
   storage: [4096]u8
-  arena := mem.arena_from_buffer(storage[..])
-  arguments: [1]str = ["/usr/bin/true"]
-  _ = process.spawn(arena, arguments[0], arguments[..], process.Options{}) catch { return }
+  region storage[..] {
+    arguments: [1]str = ["/usr/bin/true"]
+    _ = process.spawn(arguments[0], arguments[..], process.Options{}) catch { return }
+  }
 }
 ''')
     for target in ('x86_64-macos', 'aarch64-macos'):

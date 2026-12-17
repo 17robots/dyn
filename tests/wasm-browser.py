@@ -10,7 +10,6 @@ def run(args, **kw):
     if result.returncode: raise RuntimeError(shlex.join(map(str,args))+"\n"+result.stdout+result.stderr)
     return result
 source = r'''
-use mem "heap/mem"
 use list "core/container/list"
 struct Slot { free_next: *Slot, value: u32 }
 const nil_slot: Slot = Slot{}
@@ -20,19 +19,22 @@ struct Single { x: f32 }
 extern fn pair "c_pair"(p: Pair) Pair
 extern fn single "c_single"(p: Single) Single
 counter: i32 = host_add(20, 22)
-backing: [128 + mem.ArenaBufferOverhead]u8
-fn fixed_arena() *mem.Arena {
-  created := mem.arena_from_buffer(backing[..])
-  return mem.arena_from_buffer(created.data[..mem.ArenaHeader + 128])
-}
-arena: *mem.Arena = fixed_arena()
+backing: [128]u8
+words: [32]u32
+words_used: usize = 0
 pub fn value() i32 { return counter }
 pub fn increment() { counter += 1 }
 pub fn layout() usize { return #sizeof(usize)*100 + #sizeof(rawptr)*10 + #sizeof([]u8) }
 pub fn arithmetic(a: isize, b: isize) isize { return a / b }
 pub fn big(a: i64) i64 { return a + 1 }
-pub fn alloc(n: usize) rawptr { return &mem.push_array<u32>(arena, (n + 3) / 4)[0] }
-pub fn reset() { mem.arena_reset(arena) }
+pub fn alloc(n: usize) rawptr {
+  need := (n + 3) / 4
+  if need > words.len - words_used { #panic("backing exhausted") }
+  at := words_used
+  words_used += need
+  return &words[at]
+}
+pub fn reset() { words_used = 0 }
 pub fn total(data: *u32, n: usize) u32 {
   values := #slice(data, n)
   result: u32 = 0
@@ -46,25 +48,30 @@ pub fn abi() bool {
   return p.x == 8 && p.y == 11 && s.x == 3.5 && input.x == 7 && input.y == 9
 }
 pub fn pool_test() bool {
-  mem.arena_reset(arena)
-  slots := mem.push_array<Slot>(arena, 2)
-  first_free: *Slot
-  list.free_push(&first_free, &slots[1])
-  list.free_push(&first_free, &slots[0])
-  first := list.free_pop(&first_free, &nil_slot)
-  second := list.free_pop(&first_free, &nil_slot)
-  if list.free_pop(&first_free, &nil_slot) != &nil_slot { return false }
-  list.free_push(&first_free, first)
-  same := list.free_pop(&first_free, &nil_slot)
-  return same == first && second == &slots[1] && first_free == nil
+  region {
+    slots := #alloc([]Slot, 2)
+    first_free: *Slot
+    list.free_push(&first_free, &slots[1])
+    list.free_push(&first_free, &slots[0])
+    first := list.free_pop(&first_free, &nil_slot)
+    second := list.free_pop(&first_free, &nil_slot)
+    if list.free_pop(&first_free, &nil_slot) != &nil_slot { return false }
+    list.free_push(&first_free, first)
+    same := list.free_pop(&first_free, &nil_slot)
+    return same == first && second == &slots[1] && first_free == nil
+  }
 }
 pub fn heap_available() bool {
-  created := mem.arena_alloc(32 + mem.ArenaHeader)
-  _ = mem.push_bytes(created, 32)
-  mem.arena_release(created)
-  created = nil
-  mem.arena_release(created)
-  return true
+  region {
+    buf := #alloc([]u8, 32)
+    buf[0] = 7
+    xs: [..]i32
+    #push(&xs, 11)
+    #push(&xs, 22)
+    m: map[str]i32
+    m["ok"] = xs[0] + xs[1]
+    return buf[0] == 7 && (m["ok"] catch 0) == 33
+  }
 }
 pub fn oob_index(index: usize) u8 { return backing[index] }
 pub fn fail() { #panic("test trap") }

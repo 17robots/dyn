@@ -1,5 +1,4 @@
 use parse "core/parse"
-use mem "heap/mem"
 use math "core/math"
 use image "core/image"
 use binary "core/encoding/binary"
@@ -195,7 +194,7 @@ fn huffman(decoder: *Decoder, payload: []const u8) bool {
   }
   return true
 }
-fn frame(_arena: *mem.Arena, decoder: *Decoder, payload: []const u8) bool {
+fn frame(decoder: *Decoder, payload: []const u8) bool {
   if decoder.count != 0 || payload.len < 6 { return invalid(decoder) }
   if payload[0] != 8 {
     decoder.kind = .Unsupported
@@ -240,7 +239,7 @@ fn frame(_arena: *mem.Arena, decoder: *Decoder, payload: []const u8) bool {
   decoder.count = count
   return true
 }
-fn allocate_planes(arena: *mem.Arena, decoder: *Decoder) bool {
+fn allocate_planes(decoder: *Decoder) bool in region {
   columns := (decoder.width + #cast(usize, decoder.hmax) * 8 - 1) / (#cast(usize, decoder.hmax) * 8)
   rows := (decoder.height + #cast(usize, decoder.vmax) * 8 - 1) / (#cast(usize, decoder.vmax) * 8)
   total: u64 = 0
@@ -254,7 +253,7 @@ fn allocate_planes(arena: *mem.Arena, decoder: *Decoder) bool {
       return false
     }
     total += size
-    component.pixels = mem.push_array<u8>(arena, #cast(usize, size))
+    component.pixels = #alloc([]u8, #cast(usize, size))
   }
   return true
 }
@@ -357,10 +356,9 @@ fn channel(decoder: *const Decoder, index: usize, x, y: usize) i32 {
   sy := y * component.v / decoder.vmax
   return component.pixels[sy * component.stride + sx]
 }
-// Ownership: pixels borrow arena backing; source is read only during this call.
-// Inputs must not borrow unused backing of the output arena.
-// Invalid/unsupported input restores the arena mark. Allocation exhaustion panics.
-pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr {
+// Ownership: pixels are allocated in the active region; source is read only
+// during this call. Invalid/unsupported input allocates nothing in out.
+pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
   if source.len < 4 || source[0] != 255 || source[1] != 216 { fail .Invalid(0) }
   decoder := Decoder{ source: source, at: 2 }
   for x in 0..8 {
@@ -372,122 +370,117 @@ pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr 
       decoder.basis[x * 8 + u] = factor * math.cos(#cast(f64, ((2 * x + 1) * u)) * 3.14159265358979323846 / 16.0)
     }
   }
-  mark := mem.arena_mark(arena)
-  scratch := mark
-  success := false
-  defer {
-    if success { mem.arena_rewind(arena, scratch) } else { mem.arena_rewind(arena, mark) }
-  }
-  pixels: []u8
-  for decoder.at < source.len {
-    if source[decoder.at] != 255 { fail .Invalid(decoder.at) }
-    for decoder.at < source.len && source[decoder.at] == 255 {
+  region scratch {
+    for decoder.at < source.len {
+      if source[decoder.at] != 255 { fail .Invalid(decoder.at) }
+      for decoder.at < source.len && source[decoder.at] == 255 {
+        decoder.at += 1
+      }
+      if decoder.at == source.len { fail .Invalid(decoder.at) }
+      marker := source[decoder.at]
       decoder.at += 1
-    }
-    if decoder.at == source.len { fail .Invalid(decoder.at) }
-    marker := source[decoder.at]
-    decoder.at += 1
-    if marker == 217 {
-      if decoder.count == 0 { fail .Invalid(decoder.at) }
-      for i in 0..decoder.count {
-        if !decoder.components[i].decoded { fail .Invalid(decoder.at) }
-      }
-      if decoder.has_adobe && decoder.adobe > 1 { fail .Unsupported(decoder.at) }
-      direct := decoder.has_adobe && decoder.adobe == 0
-      indices: [3]usize = [0, 1, 2]
-      if decoder.count == 3 {
-        rgb: [3]usize = [3, 3, 3]
-        ycc: [3]usize = [3, 3, 3]
-        for i in 0..3 {
-          id := decoder.components[i].id
-          if id == 82 {
-            rgb[0] = i
-          }
-          if id == 71 {
-            rgb[1] = i
-          }
-          if id == 66 {
-            rgb[2] = i
-          }
-          if id >= 1 && id <= 3 {
-            ycc[id - 1] = i
-          }
+      if marker == 217 {
+        if decoder.count == 0 { fail .Invalid(decoder.at) }
+        for i in 0..decoder.count {
+          if !decoder.components[i].decoded { fail .Invalid(decoder.at) }
         }
-        if rgb[0] < 3 && rgb[1] < 3 && rgb[2] < 3 {
-          direct = true
-          indices = rgb
-        } else if !direct && ycc[0] < 3 && ycc[1] < 3 && ycc[2] < 3 {
-          indices = ycc
-        }
-      }
-      for y in 0..decoder.height {
-        for x in 0..decoder.width {
-          dst := (y * decoder.width + x) * 4
-          a := channel(&decoder, indices[0], x, y)
-          r := a
-          g := a
-          b := a
-          if decoder.count == 3 {
-            second := channel(&decoder, indices[1], x, y)
-            third := channel(&decoder, indices[2], x, y)
-            if direct {
-              g = second
-              b = third
-            } else {
-              cb := second - 128
-              cr := third - 128
-              r = a + ((91881 * cr + 32768) >> 16)
-              g = a - ((22554 * cb + 46802 * cr + 32768) >> 16)
-              b = a + ((116130 * cb + 32768) >> 16)
+        if decoder.has_adobe && decoder.adobe > 1 { fail .Unsupported(decoder.at) }
+        direct := decoder.has_adobe && decoder.adobe == 0
+        indices: [3]usize = [0, 1, 2]
+        if decoder.count == 3 {
+          rgb: [3]usize = [3, 3, 3]
+          ycc: [3]usize = [3, 3, 3]
+          for i in 0..3 {
+            id := decoder.components[i].id
+            if id == 82 {
+              rgb[0] = i
+            }
+            if id == 71 {
+              rgb[1] = i
+            }
+            if id == 66 {
+              rgb[2] = i
+            }
+            if id >= 1 && id <= 3 {
+              ycc[id - 1] = i
             }
           }
-          pixels[dst] = clamp(r)
-          pixels[dst + 1] = clamp(g)
-          pixels[dst + 2] = clamp(b)
-          pixels[dst + 3] = 255
+          if rgb[0] < 3 && rgb[1] < 3 && rgb[2] < 3 {
+            direct = true
+            indices = rgb
+          } else if !direct && ycc[0] < 3 && ycc[1] < 3 && ycc[2] < 3 {
+            indices = ycc
+          }
+        }
+        in out {
+          pixels := #alloc([]u8, decoder.width * decoder.height * 4)
+          for y in 0..decoder.height {
+            for x in 0..decoder.width {
+              dst := (y * decoder.width + x) * 4
+              a := channel(&decoder, indices[0], x, y)
+              r := a
+              g := a
+              b := a
+              if decoder.count == 3 {
+                second := channel(&decoder, indices[1], x, y)
+                third := channel(&decoder, indices[2], x, y)
+                if direct {
+                  g = second
+                  b = third
+                } else {
+                  cb := second - 128
+                  cr := third - 128
+                  r = a + ((91881 * cr + 32768) >> 16)
+                  g = a - ((22554 * cb + 46802 * cr + 32768) >> 16)
+                  b = a + ((116130 * cb + 32768) >> 16)
+                }
+              }
+              pixels[dst] = clamp(r)
+              pixels[dst + 1] = clamp(g)
+              pixels[dst + 2] = clamp(b)
+              pixels[dst + 3] = 255
+            }
+          }
+          return image.Image{ info: image.Info{ width: decoder.width, height: decoder.height, channels: 4 }, pixels: pixels }
         }
       }
-      success = true
-      return image.Image{ info: image.Info{ width: decoder.width, height: decoder.height, channels: 4 }, pixels: pixels }
-    }
-    if marker == 0 || marker == 216 || marker == 1 || (marker >= 208 && marker <= 215) {
-      fail .Invalid(decoder.at - 1)
-    }
-    if source.len - decoder.at < 2 { fail .Invalid(decoder.at) }
-    length := #cast(usize, binary.load_u16_be(source[decoder.at..]))
-    if length < 2 || length > source.len - decoder.at { fail .Invalid(decoder.at) }
-    payload := source[decoder.at + 2..decoder.at + length]
-    decoder.at += length
-    ok := true
-    if marker == 192 {
-      ok = frame(arena, &decoder, payload)
-      if ok {
-        pixels = mem.push_array<u8>(arena, decoder.width * decoder.height * 4)
-        scratch = mem.arena_mark(arena)
-        ok = allocate_planes(arena, &decoder)
+      if marker == 0 || marker == 216 || marker == 1 || (marker >= 208 && marker <= 215) {
+        fail .Invalid(decoder.at - 1)
       }
-    } else if marker == 219 {
-      ok = quantization(&decoder, payload)
-    } else if marker == 196 {
-      ok = huffman(&decoder, payload)
-    } else if marker == 218 {
-      ok = scan(&decoder, payload)
-    } else if marker == 221 {
-      if payload.len != 2 { ok = invalid(&decoder) } else { decoder.restart = binary.load_u16_be(payload) }
-    } else if marker == 238 && payload.len >= 12 && payload[0] == 65 && payload[1] == 100 && payload[2] == 111 && payload[3] == 98 && payload[4] == 101 {
-      decoder.has_adobe = true
-      decoder.adobe = payload[11]
-    } else if marker >= 193 && marker <= 207 && marker != 196 && marker != 200 && marker != 204 {
-      decoder.kind = .Unsupported
-      ok = false
-    } else if marker == 204 || marker == 220 {
-      decoder.kind = .Unsupported
-      ok = false
-    }
-    if !ok {
-      if decoder.kind == .Unsupported { fail .Unsupported(decoder.at) }
-      if decoder.kind == .TooLarge { fail .TooLarge(decoder.at) }
-      fail .Invalid(decoder.at)
+      if source.len - decoder.at < 2 { fail .Invalid(decoder.at) }
+      length := #cast(usize, binary.load_u16_be(source[decoder.at..]))
+      if length < 2 || length > source.len - decoder.at { fail .Invalid(decoder.at) }
+      payload := source[decoder.at + 2..decoder.at + length]
+      decoder.at += length
+      ok := true
+      if marker == 192 {
+        ok = frame(&decoder, payload)
+        if ok {
+          ok = allocate_planes(&decoder)
+        }
+      } else if marker == 219 {
+        ok = quantization(&decoder, payload)
+      } else if marker == 196 {
+        ok = huffman(&decoder, payload)
+      } else if marker == 218 {
+        ok = scan(&decoder, payload)
+      } else if marker == 221 {
+        if payload.len != 2 { ok = invalid(&decoder) } else { decoder.restart = binary.load_u16_be(payload) }
+      } else if marker == 238 && payload.len >= 12 && payload[0] == 65 && payload[1] == 100 && payload[2] == 111 && payload[3] == 98 && payload[4] == 101 {
+        decoder.has_adobe = true
+        decoder.adobe = payload[11]
+      } else if marker >= 193 && marker <= 207 && marker != 196 && marker != 200 && marker != 204 {
+        decoder.kind = .Unsupported
+        ok = false
+      } else if marker == 204 || marker == 220 {
+        decoder.kind = .Unsupported
+        ok = false
+      }
+      if !ok {
+        if decoder.kind == .Unsupported { fail .Unsupported(decoder.at) }
+        if decoder.kind == .TooLarge { fail .TooLarge(decoder.at) }
+        fail .Invalid(decoder.at)
+      }
     }
   }
   fail .Invalid(decoder.at)

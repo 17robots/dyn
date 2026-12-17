@@ -134,7 +134,7 @@ const char *dyn_type_name(DynType t) {
       "f16",     "u8x16",   "i8x16",      "u16x8",  "i16x8", "u32x4", "i32x4",
       "u64x2",   "i64x2",   "f32x4",      "f64x2",  "u32x8", "i32x8", "f32x8",
       "f64x4",   "u8x4",    "i32x2",      "i32x3",  "u32x2", "u32x3", "f32x2",
-      "f32x3",   "f64x3",   "cstr"};
+      "f32x3",   "f64x3",   "cstr",  "region"};
   return t < DYN_TYPE_STRUCT_BASE ? names[t]
          : dyn_type_is_enum(t)    ? "enum"
          : dyn_type_is_pointer(t) ? "pointer"
@@ -547,11 +547,11 @@ static DynType intern_slice(DynAstProgram *a, DynType element, bool is_const) {
   a->slices[a->slice_count] = (DynAstSlice){element, is_const};
   return DYN_TYPE_SLICE_BASE + a->slice_count++;
 }
-static DynType intern_fn_type(DynAstProgram *a, const DynType *params,
-                              uint32_t count, DynType result) {
+static DynType intern_fn_type_ex(DynAstProgram *a, const DynType *params,
+                                 uint32_t count, DynType result, bool in_region) {
   for (uint32_t i = 0; i < a->fn_type_count; ++i) {
     DynAstFnType *f = &a->fn_types[i];
-    if (f->return_type != result || f->param_count != count || f->variadic) {
+    if (f->return_type != result || f->param_count != count || f->variadic || f->in_region != in_region) {
       continue;
     }
     bool same = true;
@@ -573,7 +573,7 @@ static DynType intern_fn_type(DynAstProgram *a, const DynType *params,
   uint32_t start = (uint32_t)a->fn_type_param_count;
   for (uint32_t i = 0; i < count; ++i)
     a->fn_type_params[a->fn_type_param_count++] = params[i];
-  a->fn_types[a->fn_type_count] = (DynAstFnType){result, start, count, false};
+  a->fn_types[a->fn_type_count] = (DynAstFnType){result, start, count, false, in_region};
   return DYN_TYPE_FN_BASE + a->fn_type_count++;
 }
 static DynSpan unqualified_span(DynSpan name, const DynSource *s) {
@@ -653,7 +653,8 @@ static DynOperator op_from(const char *s) {
            {"|", DYN_OP_BIT_OR},       {"|=", DYN_OP_BIT_OR},
            {"^", DYN_OP_BIT_XOR},      {"^=", DYN_OP_BIT_XOR},
            {"<<", DYN_OP_SHL},         {"<<=", DYN_OP_SHL},
-           {">>", DYN_OP_SHR},         {">>=", DYN_OP_SHR}};
+           {">>", DYN_OP_SHR},         {">>=", DYN_OP_SHR},
+           {"in", DYN_OP_IN}};
   for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i)
     if (!strcmp(s, m[i].s)) {
       return m[i].op;
@@ -907,6 +908,7 @@ static DynType parse_type_name(DynSpan p, const DynSource *s, DynAstProgram *a) 
            {"usize", DYN_TYPE_USIZE}, {"f16", DYN_TYPE_F16},
            {"f32", DYN_TYPE_F32},     {"f64", DYN_TYPE_F64},
            {"rawptr", DYN_TYPE_RAWPTR}, {"cstr", DYN_TYPE_CSTR}, {"any", DYN_TYPE_ANY},
+           {"region", DYN_TYPE_REGION},
            {"u8x16", DYN_TYPE_U8X16}, {"i8x16", DYN_TYPE_I8X16},
            {"u16x8", DYN_TYPE_U16X8}, {"i16x8", DYN_TYPE_I16X8},
            {"u32x4", DYN_TYPE_U32X4}, {"i32x4", DYN_TYPE_I32X4},
@@ -1038,7 +1040,52 @@ static void fill_instances(DynAstProgram *a) {
   a->enums_filled = (uint32_t)a->enum_count;
   for (uint32_t i = a->instances_filled; i < a->struct_count; ++i) {
     DynAstStruct st = a->structs[i];
-    if (!st.template_of || st.open_instance) continue;
+    if (st.open_instance) continue;
+    if (st.is_dyn_array) {
+      if (st.field_count == 0) {
+        DynType data_ptr = intern_pointer(a, st.elem_type, false);
+        if (data_ptr == DYN_TYPE_ERROR) { a->allocation_failed = true; break; }
+        uint32_t start = (uint32_t)a->field_count;
+        DynType ftypes[4] = {data_ptr, DYN_TYPE_USIZE, DYN_TYPE_USIZE, DYN_TYPE_RAWPTR};
+        for (uint32_t f = 0; f < 4 && !a->allocation_failed; ++f) {
+          if (!reserve_field(a)) { a->allocation_failed = true; break; }
+          a->fields[a->field_count++] = (DynAstField){.type = ftypes[f]};
+        }
+        a->structs[i].field_start = start;
+        a->structs[i].field_count = 4;
+      }
+      continue;
+    }
+    if (st.is_map_entry) {
+      if (st.field_count == 0) {
+        uint32_t start = (uint32_t)a->field_count;
+        DynType ftypes[2] = {st.key_type, st.val_type};
+        for (uint32_t f = 0; f < 2 && !a->allocation_failed; ++f) {
+          if (!reserve_field(a)) { a->allocation_failed = true; break; }
+          a->fields[a->field_count++] = (DynAstField){.type = ftypes[f]};
+        }
+        a->structs[i].field_start = start;
+        a->structs[i].field_count = 2;
+      }
+      continue;
+    }
+    if (st.is_map) {
+      if (st.field_count == 0) {
+        DynType tags_ptr = intern_pointer(a, DYN_TYPE_U8, false);
+        DynType ent_ptr = intern_pointer(a, st.entry_type, false);
+        if (tags_ptr == DYN_TYPE_ERROR || ent_ptr == DYN_TYPE_ERROR) { a->allocation_failed = true; break; }
+        uint32_t start = (uint32_t)a->field_count;
+        DynType ftypes[6] = {tags_ptr, ent_ptr, DYN_TYPE_USIZE, DYN_TYPE_USIZE, DYN_TYPE_U64, DYN_TYPE_RAWPTR};
+        for (uint32_t f = 0; f < 6 && !a->allocation_failed; ++f) {
+          if (!reserve_field(a)) { a->allocation_failed = true; break; }
+          a->fields[a->field_count++] = (DynAstField){.type = ftypes[f]};
+        }
+        a->structs[i].field_start = start;
+        a->structs[i].field_count = 6;
+      }
+      continue;
+    }
+    if (!st.template_of) continue;
     DynAstStruct model = a->structs[st.template_of - 1];
     uint32_t start = (uint32_t)a->field_count;
     for (uint32_t f = 0; f < model.field_count && !a->allocation_failed; ++f) {
@@ -1243,6 +1290,89 @@ DynType dyn_ast_intern_fallible(DynAstProgram *a, DynType ok_type, DynType err_t
   }
   return DYN_TYPE_ENUM_BASE + id;
 }
+DynType dyn_ast_intern_dyn_array(DynAstProgram *a, DynType elem_type) {
+  if (elem_type == DYN_TYPE_ERROR) return DYN_TYPE_ERROR;
+  if (elem_type == DYN_TYPE_VOID) {
+    a->type_param_error = "dynamic array '[..]T' requires a non-void element type";
+    return DYN_TYPE_ERROR;
+  }
+  for (uint32_t i = 0; i < a->struct_count; ++i) {
+    DynAstStruct *st = &a->structs[i];
+    if (st->is_dyn_array && st->elem_type == elem_type)
+      return DYN_TYPE_STRUCT_BASE + i;
+  }
+  if (a->struct_count >= DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE || !reserve_struct(a)) {
+    a->allocation_failed = true;
+    return DYN_TYPE_ERROR;
+  }
+  bool is_open = dyn_ast_type_is_open(a, elem_type);
+  DynAstStruct st = {.nocopy = true, .is_public = true, .field_start = 0, .field_count = 0,
+                     .open_instance = is_open, .is_dyn_array = true, .elem_type = elem_type};
+  uint32_t id = (uint32_t)a->struct_count;
+  a->structs[a->struct_count++] = st;
+  if (!a->structs_open && !a->filling_instances && !is_open) {
+    fill_instances(a);
+    layout_instances(a);
+  }
+  return DYN_TYPE_STRUCT_BASE + id;
+}
+static bool map_span_eq(DynSpan x, DynSpan y, const DynSource *s) {
+  uint32_t lx = x.end_byte - x.start_byte, ly = y.end_byte - y.start_byte;
+  if (lx != ly) return false;
+  if (lx == 0) return true;
+  if (!s || !s->text) return x.start_byte == y.start_byte;
+  return memcmp(s->text + x.start_byte, s->text + y.start_byte, lx) == 0;
+}
+static DynType intern_map_entry(DynAstProgram *a, DynType key_type, DynType val_type) {
+  for (uint32_t i = 0; i < a->struct_count; ++i) {
+    DynAstStruct *st = &a->structs[i];
+    if (st->is_map_entry && st->key_type == key_type && st->val_type == val_type)
+      return DYN_TYPE_STRUCT_BASE + i;
+  }
+  if (a->struct_count >= DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE || !reserve_struct(a)) {
+    a->allocation_failed = true;
+    return DYN_TYPE_ERROR;
+  }
+  bool is_open = dyn_ast_type_is_open(a, key_type) || dyn_ast_type_is_open(a, val_type);
+  DynAstStruct st = {.is_public = true, .open_instance = is_open,
+                     .is_map_entry = true, .key_type = key_type, .val_type = val_type};
+  uint32_t id = (uint32_t)a->struct_count;
+  a->structs[a->struct_count++] = st;
+  return DYN_TYPE_STRUCT_BASE + id;
+}
+DynType dyn_ast_intern_map(DynAstProgram *a, DynType key_type, DynType val_type,
+                           DynSpan hash_span, DynSpan eq_span, const DynSource *s) {
+  if (key_type == DYN_TYPE_ERROR || val_type == DYN_TYPE_ERROR) return DYN_TYPE_ERROR;
+  if (key_type == DYN_TYPE_VOID || val_type == DYN_TYPE_VOID) {
+    a->type_param_error = "map[K]V requires non-void key and value types";
+    return DYN_TYPE_ERROR;
+  }
+  for (uint32_t i = 0; i < a->struct_count; ++i) {
+    DynAstStruct *st = &a->structs[i];
+    if (st->is_map && st->key_type == key_type && st->val_type == val_type &&
+        map_span_eq(st->map_hash_span, hash_span, s) &&
+        map_span_eq(st->map_eq_span, eq_span, s))
+      return DYN_TYPE_STRUCT_BASE + i;
+  }
+  DynType entry_t = intern_map_entry(a, key_type, val_type);
+  if (entry_t == DYN_TYPE_ERROR) return DYN_TYPE_ERROR;
+  if (a->struct_count >= DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE || !reserve_struct(a)) {
+    a->allocation_failed = true;
+    return DYN_TYPE_ERROR;
+  }
+  bool is_open = dyn_ast_type_is_open(a, key_type) || dyn_ast_type_is_open(a, val_type);
+  DynAstStruct st = {.nocopy = true, .is_public = true, .open_instance = is_open,
+                     .is_map = true, .key_type = key_type, .val_type = val_type,
+                     .entry_type = entry_t, .map_hash_span = hash_span, .map_eq_span = eq_span,
+                     .map_hash_fn = UINT32_MAX, .map_eq_fn = UINT32_MAX};
+  uint32_t id = (uint32_t)a->struct_count;
+  a->structs[a->struct_count++] = st;
+  if (!a->structs_open && !a->filling_instances && !is_open) {
+    fill_instances(a);
+    layout_instances(a);
+  }
+  return DYN_TYPE_STRUCT_BASE + id;
+}
 DynType dyn_ast_substitute(DynAstProgram *a, DynType t, const DynType *args) {
   if (dyn_type_is_param(t))
     return args[t - DYN_TYPE_PARAM_BASE];
@@ -1267,6 +1397,20 @@ DynType dyn_ast_substitute(DynAstProgram *a, DynType t, const DynType *args) {
   }
   if (dyn_type_is_struct(t) && a->structs[t - DYN_TYPE_STRUCT_BASE].open_instance) {
     DynAstStruct st = a->structs[t - DYN_TYPE_STRUCT_BASE];
+    if (st.is_dyn_array) {
+      DynType et = dyn_ast_substitute(a, st.elem_type, args);
+      return dyn_ast_intern_dyn_array(a, et);
+    }
+    if (st.is_map) {
+      DynType kt = dyn_ast_substitute(a, st.key_type, args);
+      DynType vt = dyn_ast_substitute(a, st.val_type, args);
+      return dyn_ast_intern_map(a, kt, vt, st.map_hash_span, st.map_eq_span, a->instance_source);
+    }
+    if (st.is_map_entry) {
+      DynType kt = dyn_ast_substitute(a, st.key_type, args);
+      DynType vt = dyn_ast_substitute(a, st.val_type, args);
+      return intern_map_entry(a, kt, vt);
+    }
     DynType concrete[DYN_MAX_TYPE_PARAMS];
     for (uint32_t i = 0; i < st.type_param_count; ++i)
       concrete[i] = dyn_ast_substitute(a, st.type_args[i], args);
@@ -1300,7 +1444,7 @@ DynType dyn_ast_substitute(DynAstProgram *a, DynType t, const DynType *args) {
     DynType result = dyn_ast_substitute(a, f.return_type, args);
     if (!changed && result == f.return_type)
       return t;
-    return intern_fn_type(a, params, f.param_count, result);
+    return intern_fn_type_ex(a, params, f.param_count, result, f.in_region);
   }
   return t;
 }
@@ -1326,6 +1470,7 @@ uint32_t dyn_ast_instantiate(DynAstProgram *a, const DynSource *s, uint32_t gene
   fn.instance = (uint32_t)a->instance_count;
   fn.param_start = (uint32_t)a->param_count;
   fn.param_count = 0;
+  fn.region_local_id = UINT32_MAX;
   fn.return_type = dyn_ast_substitute(a, g.return_pattern, args);
   if (g.variadic) {
     fn.variadic = true;
@@ -1499,7 +1644,7 @@ static uint64_t type_layout(DynType t, bool alignment, DynAstProgram *a,
   if (t == DYN_TYPE_I128 || t == DYN_TYPE_U128) return 16;
   if (dyn_type_is_simd(t)) return alignment ? dyn_simd_align(t) : dyn_simd_bytes(t);
   if (dyn_type_is_pointer(t) || dyn_type_is_function(t) || t == DYN_TYPE_RAWPTR || t == DYN_TYPE_CSTR ||
-      t == DYN_TYPE_USIZE || t == DYN_TYPE_ISIZE) return pointer;
+      t == DYN_TYPE_REGION || t == DYN_TYPE_USIZE || t == DYN_TYPE_ISIZE) return pointer;
   uint64_t size = t == DYN_TYPE_BOOL || t == DYN_TYPE_I8 || t == DYN_TYPE_U8 ? 1
                   : t == DYN_TYPE_I16 || t == DYN_TYPE_U16 || t == DYN_TYPE_F16 ? 2
                   : t == DYN_TYPE_I32 || t == DYN_TYPE_U32 || t == DYN_TYPE_F32

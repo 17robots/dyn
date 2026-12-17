@@ -1,5 +1,4 @@
 use "std/console"
-use "heap/mem"
 use "std/process"
 use "core/slice"
 

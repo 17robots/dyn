@@ -31,7 +31,6 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "std/console"
 use "std/process"
-use "heap/mem"
 
 struct Slot {
   key: u64,
@@ -136,40 +135,40 @@ fn walk(xs: []u64, p: *Box, start: usize) u64 {
 }
 
 fn main() {
-  arena := mem.arena_alloc(mem.MiB)
-  defer mem.arena_release(arena)
-  t := Table{slots: mem.push_array<Slot>(arena, 16), mask: 15}
-  for key in 0..12 {
-    put(&t, #cast(u64, key) * 16 + 3)
-  }
-  hits: u64 = 0
-  for key in 0..40 {
-    probe := #cast(u64, key) * 8 + 3
-    if find_mask(&t, probe) { hits += 1 }
-    if find_len(&t, probe) { hits += 1 }
-    if find_rem(&t, probe) { hits += 1 }
-  }
-  values: [5]u64 = [10, 20, 30, 40, 50]
-  console.println("{} {} {}", hits, rem_get(values[..], 13), rem_get(values[..], 4))
-  console.println("{}", halve_by_call(&t))
-  t.mask = 255
-  console.println("{}", halve_by_store(&t))
-  t.mask = 7
-  console.println("{}", halve_through_alias(&t, &t.mask))
-  args := process.arguments(arena) catch {
-    return
-  }
-  if args.len < 2 { return }
-  case args[1][0] {
-    'a' => {
-      // A mask that does not fit the table: the probe's index check fails.
-      t.mask = 31
-      console.println("{}", find_mask(&t, 23))
+  region {
+    t := Table{slots: #alloc([]Slot, 16), mask: 15}
+    for key in 0..12 {
+      put(&t, #cast(u64, key) * 16 + 3)
     }
-    _ => {
-      // The index check fails before the loop reads through a bad pointer.
-      bad := #cast(*Box, #cast(usize, 4096))
-      console.println("{}", walk(values[..], bad, 5))
+    hits: u64 = 0
+    for key in 0..40 {
+      probe := #cast(u64, key) * 8 + 3
+      if find_mask(&t, probe) { hits += 1 }
+      if find_len(&t, probe) { hits += 1 }
+      if find_rem(&t, probe) { hits += 1 }
+    }
+    values: [5]u64 = [10, 20, 30, 40, 50]
+    console.println("{} {} {}", hits, rem_get(values[..], 13), rem_get(values[..], 4))
+    console.println("{}", halve_by_call(&t))
+    t.mask = 255
+    console.println("{}", halve_by_store(&t))
+    t.mask = 7
+    console.println("{}", halve_through_alias(&t, &t.mask))
+    args := process.arguments() catch {
+      return
+    }
+    if args.len < 2 { return }
+    case args[1][0] {
+      'a' => {
+        // A mask that does not fit the table: the probe's index check fails.
+        t.mask = 31
+        console.println("{}", find_mask(&t, 23))
+      }
+      _ => {
+        // The index check fails before the loop reads through a bad pointer.
+        bad := #cast(*Box, #cast(usize, 4096))
+        console.println("{}", walk(values[..], bad, 5))
+      }
     }
   }
 }

@@ -1,7 +1,7 @@
 use parse "core/parse"
 // Word boundaries (UAX #29) and line break opportunities (UAX #14), Unicode
 // 17 default rules. Both take the whole text and return byte offsets in the
-// caller's arena; working storage is proportional to the code point count and
+// active region; working storage is proportional to the code point count and
 // is released before returning.
 
 fn segment_value(codepoint: u32) u32 {
@@ -141,97 +141,97 @@ fn mid_num_q(class: u8) bool {
 // Word boundaries as byte offsets, excluding 0 and including text.len when
 // text is not empty. Invalid UTF-8 fails with Invalid at its offset and
 // allocates nothing.
-pub fn word_breaks(arena: *mem.Arena, text: []const u8) []usize!parse.ParseErr {
+pub fn word_breaks(text: []const u8) []usize!parse.ParseErr in region out {
   empty: []usize
   invalid := utf8.valid_prefix(text)
   if invalid != text.len { fail .Invalid(invalid) }
   count := utf8.codepoint_count(text)
   n := count
   if n == 0 { return empty }
-  result := mem.push_array<usize>(arena, n)
-  mark := mem.arena_mark(arena)
-  values := mem.push_array<u32>(arena, n)
-  starts := mem.push_array<usize>(arena, n)
-  units := mem.push_array<Unit>(arena, n)
-  decode_values(text, values, starts)
-  // WB4: Extend, Format and ZWJ attach to the preceding unit, except after
-  // CR, LF and Newline. Boundaries inside a unit are decided by WB3 and WB4.
-  unit_count: usize = 0
-  for i in 0..n {
-    class := word_class(values[i])
-    attach := false
-    if unit_count != 0 && (class == WExtend || class == WFormat || class == WZWJ) {
-      base := units[unit_count - 1].class
-      attach = base != WCR && base != WLF && base != WNewline
-    }
-    if attach {
-      units[unit_count - 1].last = i
-    } else {
-      units[unit_count] = Unit{ class: class, flags: values[i], first: i, last: i, start: starts[i] }
-      unit_count += 1
-    }
-  }
-  used: usize = 0
-  for u in 1..unit_count {
-    a := units[u - 1].class
-    b := units[u].class
-    last_raw := word_class(values[units[u - 1].last])
-    joined := false
-    if a == WCR && b == WLF {
-      joined = true
-    } else if a == WCR || a == WLF || a == WNewline || b == WCR || b == WLF || b == WNewline {
-      joined = false
-    } else if last_raw == WZWJ && (values[units[u].first] & FlagPictographic) != 0 {
-      joined = true
-    } else if last_raw == WSpace && units[u - 1].first == units[u - 1].last && b == WSpace {
-      joined = true
-    } else if letter(a) && letter(b) {
-      joined = true
-    } else if letter(a) && mid_letter_q(b) && u + 1 < unit_count && letter(units[u + 1].class) {
-      joined = true
-    } else if mid_letter_q(a) && letter(b) && u >= 2 && letter(units[u - 2].class) {
-      joined = true
-    } else if a == WHebrew && b == WSingleQuote {
-      joined = true
-    } else if a == WHebrew && b == WDoubleQuote && u + 1 < unit_count && units[u + 1].class == WHebrew {
-      joined = true
-    } else if a == WDoubleQuote && b == WHebrew && u >= 2 && units[u - 2].class == WHebrew {
-      joined = true
-    } else if a == WNumeric && b == WNumeric {
-      joined = true
-    } else if letter(a) && b == WNumeric {
-      joined = true
-    } else if a == WNumeric && letter(b) {
-      joined = true
-    } else if mid_num_q(a) && b == WNumeric && u >= 2 && units[u - 2].class == WNumeric {
-      joined = true
-    } else if a == WNumeric && mid_num_q(b) && u + 1 < unit_count && units[u + 1].class == WNumeric {
-      joined = true
-    } else if a == WKatakana && b == WKatakana {
-      joined = true
-    } else if (letter(a) || a == WNumeric || a == WKatakana || a == WExtendNumLet) && b == WExtendNumLet {
-      joined = true
-    } else if a == WExtendNumLet && (letter(b) || b == WNumeric || b == WKatakana) {
-      joined = true
-    } else if a == WRegional && b == WRegional {
-      // WB15 and WB16: pair regional indicators from the start of the run.
-      count_back: usize = 0
-      back := u
-      for back > 0 && units[back - 1].class == WRegional {
-        count_back += 1
-        back -= 1
+  region scratch {
+    result := #alloc([]usize, n)
+    values := #alloc([]u32, n)
+    starts := #alloc([]usize, n)
+    units := #alloc([]Unit, n)
+    decode_values(text, values, starts)
+    // WB4: Extend, Format and ZWJ attach to the preceding unit, except after
+    // CR, LF and Newline. Boundaries inside a unit are decided by WB3 and WB4.
+    unit_count: usize = 0
+    for i in 0..n {
+      class := word_class(values[i])
+      attach := false
+      if unit_count != 0 && (class == WExtend || class == WFormat || class == WZWJ) {
+        base := units[unit_count - 1].class
+        attach = base != WCR && base != WLF && base != WNewline
       }
-      joined = count_back % 2 == 1
+      if attach {
+        units[unit_count - 1].last = i
+      } else {
+        units[unit_count] = Unit{ class: class, flags: values[i], first: i, last: i, start: starts[i] }
+        unit_count += 1
+      }
     }
-    if !joined {
-      result[used] = units[u].start
-      used += 1
+    used: usize = 0
+    for u in 1..unit_count {
+      a := units[u - 1].class
+      b := units[u].class
+      last_raw := word_class(values[units[u - 1].last])
+      joined := false
+      if a == WCR && b == WLF {
+        joined = true
+      } else if a == WCR || a == WLF || a == WNewline || b == WCR || b == WLF || b == WNewline {
+        joined = false
+      } else if last_raw == WZWJ && (values[units[u].first] & FlagPictographic) != 0 {
+        joined = true
+      } else if last_raw == WSpace && units[u - 1].first == units[u - 1].last && b == WSpace {
+        joined = true
+      } else if letter(a) && letter(b) {
+        joined = true
+      } else if letter(a) && mid_letter_q(b) && u + 1 < unit_count && letter(units[u + 1].class) {
+        joined = true
+      } else if mid_letter_q(a) && letter(b) && u >= 2 && letter(units[u - 2].class) {
+        joined = true
+      } else if a == WHebrew && b == WSingleQuote {
+        joined = true
+      } else if a == WHebrew && b == WDoubleQuote && u + 1 < unit_count && units[u + 1].class == WHebrew {
+        joined = true
+      } else if a == WDoubleQuote && b == WHebrew && u >= 2 && units[u - 2].class == WHebrew {
+        joined = true
+      } else if a == WNumeric && b == WNumeric {
+        joined = true
+      } else if letter(a) && b == WNumeric {
+        joined = true
+      } else if a == WNumeric && letter(b) {
+        joined = true
+      } else if mid_num_q(a) && b == WNumeric && u >= 2 && units[u - 2].class == WNumeric {
+        joined = true
+      } else if a == WNumeric && mid_num_q(b) && u + 1 < unit_count && units[u + 1].class == WNumeric {
+        joined = true
+      } else if a == WKatakana && b == WKatakana {
+        joined = true
+      } else if (letter(a) || a == WNumeric || a == WKatakana || a == WExtendNumLet) && b == WExtendNumLet {
+        joined = true
+      } else if a == WExtendNumLet && (letter(b) || b == WNumeric || b == WKatakana) {
+        joined = true
+      } else if a == WRegional && b == WRegional {
+        // WB15 and WB16: pair regional indicators from the start of the run.
+        count_back: usize = 0
+        back := u
+        for back > 0 && units[back - 1].class == WRegional {
+          count_back += 1
+          back -= 1
+        }
+        joined = count_back % 2 == 1
+      }
+      if !joined {
+        result[used] = units[u].start
+        used += 1
+      }
     }
+    result[used] = text.len
+    used += 1
+    in out { return #clone(result[..used]) }
   }
-  result[used] = text.len
-  used += 1
-  mem.arena_rewind(arena, mark - (n - used) * #sizeof(usize))
-  return result[..used]
 }
 
 fn unit_class(units: []Unit, index: usize) u8 {
@@ -393,54 +393,54 @@ fn line_decision(units: []Unit, values: []u32, u: usize) u8 {
 // 0. The last entry is text.len and is always mandatory. Mandatory breaks
 // follow hard line breaks (BK, CR, LF, NL).
 // Invalid UTF-8 fails as for word_breaks.
-pub fn line_breaks(arena: *mem.Arena, text: []const u8) []LineBreak!parse.ParseErr {
+pub fn line_breaks(text: []const u8) []LineBreak!parse.ParseErr in region out {
   empty: []LineBreak
   invalid := utf8.valid_prefix(text)
   if invalid != text.len { fail .Invalid(invalid) }
   count := utf8.codepoint_count(text)
   n := count
   if n == 0 { return empty }
-  result := mem.push_array<LineBreak>(arena, n)
-  mark := mem.arena_mark(arena)
-  values := mem.push_array<u32>(arena, n)
-  starts := mem.push_array<usize>(arena, n)
-  units := mem.push_array<Unit>(arena, n)
-  decode_values(text, values, starts)
-  // LB9 attaches CM and ZWJ to the preceding unit unless it is BK, CR, LF, NL,
-  // SP or ZW; LB10 treats a mark left alone as AL.
-  unit_count: usize = 0
-  for i in 0..n {
-    class := line_class(values[i])
-    if class == LCM || class == LZWJ {
-      if unit_count != 0 {
-        base := units[unit_count - 1].class
-        if !hard(base) && base != LSP && base != LZW {
-          units[unit_count - 1].last = i
-          continue
+  region scratch {
+    result := #alloc([]LineBreak, n)
+    values := #alloc([]u32, n)
+    starts := #alloc([]usize, n)
+    units := #alloc([]Unit, n)
+    decode_values(text, values, starts)
+    // LB9 attaches CM and ZWJ to the preceding unit unless it is BK, CR, LF, NL,
+    // SP or ZW; LB10 treats a mark left alone as AL.
+    unit_count: usize = 0
+    for i in 0..n {
+      class := line_class(values[i])
+      if class == LCM || class == LZWJ {
+        if unit_count != 0 {
+          base := units[unit_count - 1].class
+          if !hard(base) && base != LSP && base != LZW {
+            units[unit_count - 1].last = i
+            continue
+          }
         }
+        values[i] = values[i] & ~(#cast(u32, 63) << 5)
+        units[unit_count] = Unit{ class: LAL, flags: values[i], first: i, last: i, start: starts[i] }
+        if class == LZWJ {
+          // A lone ZWJ still forbids a break after it (LB8a).
+          values[i] |= #cast(u32, LZWJ) << 5
+        }
+        unit_count += 1
+        continue
       }
-      values[i] = values[i] & ~(#cast(u32, 63) << 5)
-      units[unit_count] = Unit{ class: LAL, flags: values[i], first: i, last: i, start: starts[i] }
-      if class == LZWJ {
-        // A lone ZWJ still forbids a break after it (LB8a).
-        values[i] |= #cast(u32, LZWJ) << 5
-      }
+      units[unit_count] = Unit{ class: class, flags: values[i], first: i, last: i, start: starts[i] }
       unit_count += 1
-      continue
     }
-    units[unit_count] = Unit{ class: class, flags: values[i], first: i, last: i, start: starts[i] }
-    unit_count += 1
-  }
-  used: usize = 0
-  for u in 1..unit_count {
-    decision := line_decision(units[..unit_count], values, u)
-    if decision != 0 {
-      result[used] = LineBreak{ offset: units[u].start, mandatory: decision == 2 }
-      used += 1
+    used: usize = 0
+    for u in 1..unit_count {
+      decision := line_decision(units[..unit_count], values, u)
+      if decision != 0 {
+        result[used] = LineBreak{ offset: units[u].start, mandatory: decision == 2 }
+        used += 1
+      }
     }
+    result[used] = LineBreak{ offset: text.len, mandatory: true }
+    used += 1
+    in out { return #clone(result[..used]) }
   }
-  result[used] = LineBreak{ offset: text.len, mandatory: true }
-  used += 1
-  mem.arena_rewind(arena, mark - (n - used) * #sizeof(LineBreak))
-  return result[..used]
 }

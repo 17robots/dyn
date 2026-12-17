@@ -14,27 +14,25 @@ fn main() { defer { console.println("cleanup") }
 _ = checked(2) }''',
     'direct': 'fn main() { #panic("owned panic message") }',
     'local': '''use "std/console"
-use "heap/mem"
 use "core/slice"
 fn main() {
-  owned := mem.arena_alloc(64)
-  defer { mem.arena_release(owned)
-  console.println("cleanup") }
-  text := mem.push_bytes(owned, 32)
-  _ = slice.copy(text, "owned panic message")
-  #panic(text[..19])
+  region {
+    defer { console.println("cleanup") }
+    text := #alloc([]u8, 32)
+    _ = slice.copy(text, "owned panic message")
+    #panic(text[..19])
+  }
 }''',
     'caller': '''use "std/console"
-use "heap/mem"
 use "core/slice"
 fn fail(text: []const u8) { #panic(text) }
 fn main() {
-  owned := mem.arena_alloc(64)
-  defer { mem.arena_release(owned)
-  console.println("cleanup") }
-  text := mem.push_bytes(owned, 32)
-  _ = slice.copy(text, "owned panic message")
-  fail(text[..19])
+  region {
+    defer { console.println("cleanup") }
+    text := #alloc([]u8, 32)
+    _ = slice.copy(text, "owned panic message")
+    fail(text[..19])
+  }
 }''',
 }
 cases['nested-cleanup'] = cases['caller'].replace(

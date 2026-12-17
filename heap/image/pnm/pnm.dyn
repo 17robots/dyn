@@ -1,6 +1,5 @@
 use parse "core/parse"
 use io "core/io"
-use mem "heap/mem"
 use image "core/image"
 // P2/P3/P5/P6 portable graymaps/pixmaps. Samples up to 65535 are rounded
 // to 8 bits, without changing transfer functions. decode reads one image;
@@ -47,7 +46,7 @@ fn decimal(cursor: *Cursor) u32 {
   }
   return value
 }
-pub fn decode(arena: *mem.Arena, source: []const u8) Decoded!parse.ParseErr {
+pub fn decode(source: []const u8) Decoded!parse.ParseErr in region out {
   if source.len < 3 || source[0] != 'P' || (source[1] != '2' && source[1] != '3' && source[1] != '5' && source[1] != '6') || !whitespace(source[2]) {
     fail .Invalid(0)
   }
@@ -85,30 +84,30 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Decoded!parse.ParseErr {
   if (!plain && count > (source.len - cursor.at) / stride) || (plain && count > source.len - cursor.at) {
     fail .Invalid(cursor.at)
   }
-  mark := mem.arena_mark(arena)
-  pixels := mem.push_array<u8>(arena, count)
-  for i in 0..count {
-    value: u32 = 0
-    if plain {
-      value = decimal(&cursor)
-    } else {
-      value = source[cursor.at]
-      cursor.at += 1
-      if stride == 2 {
-        value = value * 256 + source[cursor.at]
+  region scratch {
+    pixels := #alloc([]u8, count)
+    for i in 0..count {
+      value: u32 = 0
+      if plain {
+        value = decimal(&cursor)
+      } else {
+        value = source[cursor.at]
         cursor.at += 1
+        if stride == 2 {
+          value = value * 256 + source[cursor.at]
+          cursor.at += 1
+        }
       }
+      if cursor.failed || value > maxval { fail .Invalid(cursor.at) }
+      pixels[i] = #cast(u8, (value * 255 + maxval / 2) / maxval)
     }
-    if cursor.failed || value > maxval {
-      mem.arena_rewind(arena, mark)
-      fail .Invalid(cursor.at)
+    if plain {
+      skip(&cursor)
     }
-    pixels[i] = #cast(u8, (value * 255 + maxval / 2) / maxval)
+    in out {
+      return Decoded{ image: image.Image{ info: image.Info{ width: width, height: height, channels: #cast(u8, channels) }, pixels: #clone(pixels) }, consumed: cursor.at }
+    }
   }
-  if plain {
-    skip(&cursor)
-  }
-  return Decoded{ image: image.Image{ info: image.Info{ width: width, height: height, channels: #cast(u8, channels) }, pixels: pixels }, consumed: cursor.at }
 }
 fn digits(value: usize) usize {
   count: usize = 1
@@ -127,8 +126,8 @@ fn write_decimal(output: []u8, at: *usize, value: usize) {
   at.* += count
 }
 // Emit binary P5 (one channel) or P6 (three channels) with Maxval 255.
-// Input must not borrow unused output-arena storage. Failure allocates nothing.
-pub fn encode(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr {
+// Failure allocates nothing.
+pub fn encode(pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr in region {
   empty: []u8
   if width == 0 || height == 0 || (channels != 1 && channels != 3) { fail .InvalidInput }
   header := 9 + digits(width) + digits(height)
@@ -137,7 +136,7 @@ pub fn encode(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize
   }
   count := width * height * channels
   if pixels.len != count { fail .InvalidInput }
-  output := mem.push_array<u8>(arena, header + count)
+  output := #alloc([]u8, header + count)
   output[0] = 'P'
   output[1] = '5'
   if channels == 3 {

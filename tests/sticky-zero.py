@@ -8,8 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use mem "heap/mem"
-use "core/slice"
+SOURCE = r'''use "core/slice"
 use fmt "core/fmt"
 use builder "heap/strings"
 use process "std/process"
@@ -45,16 +44,17 @@ fn main() {
   bad.length = 5
   fmt.write(&bad, "")
   check(fmt.overflowed(&bad) && bad.length == 5, "fmt invalid cursor fails before slicing")
-  arena := mem.arena_alloc(0)
-  text := builder.Builder{ arena: arena }
-  builder.push(&text, "abc")
-  builder.clear(&text)
-  builder.push(&text, "grown")
-  check(slice.equal(builder.bytes(&text), "grown"), "builder clear")
-  arguments: [1]str = ["true"]
-  spawned := process.spawn(arena, "/bin/true", arguments[..], process.Options{}) catch { #panic("zero options spawn") }
-  exited := process.wait(spawned, false) catch { #panic("zero options wait") }
-  check(exited.code == 0, "zero options inherit")
+  region {
+    text: builder.Builder
+    builder.push(&text, "abc")
+    builder.clear(&text)
+    builder.push(&text, "grown")
+    check(slice.equal(builder.bytes(&text), "grown"), "builder clear")
+    arguments: [1]str = ["true"]
+    spawned := process.spawn("/bin/true", arguments[..], process.Options{}) catch { #panic("zero options spawn") }
+    exited := process.wait(spawned, false) catch { #panic("zero options wait") }
+    check(exited.code == 0, "zero options inherit")
+  }
   idle: watch.Watcher
   watch.close(&idle)
   check(!idle.active, "zero watcher closes nothing")

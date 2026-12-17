@@ -9,9 +9,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn')).resolve())
-SOURCE = '''use "heap/container/array"
-use "heap/container/map"
-use "heap/mem"
+SOURCE = '''use "core/enums"
+use "core/slice"
 
 struct Point {
   x: f32,
@@ -19,10 +18,9 @@ struct Point {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  points := map.make_in<Point, u32>(arena)
-  names := array.make_in<u32>(arena)
-  array.push(&names, "hello")
+  _ = enums.from_int<Point>(1)
+  names: [2]u32
+  slice.fill(names[..], "hello")
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-generic-errors-') as directory:
@@ -32,11 +30,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-generic-errors-') as directory:
     assert result.returncode != 0, result
     lines = result.stderr.splitlines()
     main = str(work / 'main.dyn')
-    assert any(line.startswith(main + ':14:22: error: string literal requires str, cstr, or []const u8, but this context expects u32')
+    assert any(line.startswith(main + ':12:25: error: string literal requires str, cstr, or []const u8, but this context expects u32')
                for line in lines), result.stderr
-    assert any(line.startswith(main + ':12:13: error: #assert failed: map.make: keys must be') for line in lines), result.stderr
-    assert any('map.dyn' in line and 'note: reported inside the library here' in line for line in lines), result.stderr
-    assert not any('map.dyn' in line and ': error:' in line for line in lines), result.stderr
+    assert any(line.startswith(main + ':10:7: error: #assert failed: enums.from_int: E must be an enum') for line in lines), result.stderr
+    assert any('enums.dyn' in line and 'note: reported inside the library here' in line for line in lines), result.stderr
+    assert not any('enums.dyn' in line and ': error:' in line for line in lines), result.stderr
 
 # Explicit and inferred generic calls, and generic function values.
 EXPLICIT = '''fn first<T>(items: []T) T {

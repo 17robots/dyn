@@ -35,6 +35,7 @@ mock_resets: i32 = 0
 mock_reads: i32 = 0
 fn require(ok: bool) { if !ok { #panic("windows mock") } }
 fn main() {
+ region {
  require(tag(io.windows_err(-5)) == -1001)
  require(tag(io.linux_err(-95)) == -1002)
  closed := Watcher{}
@@ -56,6 +57,7 @@ fn main() {
  require(next_failure(&state) == 0 && mock_reads == reads)
  close(&state)
  require(next_failure(&state) == 0)
+ }
 }
 // The system code for System; -1001 PermissionDenied, -1002 Unsupported,
 // -1003 InvalidInput, -1004 anything else.
@@ -102,15 +104,11 @@ _ = output
 return nil }
 fn require(ok: bool) { if !ok { #panic("macos mock") } }
 fn main() {
- owner := mem.arena_alloc(0)
- live := Watcher{arena: owner, state: mem.push<State>(owner)}
+ region {
+ live := Watcher{state: #alloc(State)}
  close(&live)
- require(live.arena == nil && live.state == nil)
+ require(live.state == nil)
  close(&live)
- partial := Watcher{arena: mem.arena_alloc(0)}
- close(&partial)
- require(partial.arena == nil)
- close(&partial)
  empty := Watcher{}
  close(&empty)
  close(&empty)
@@ -121,6 +119,7 @@ fn main() {
   return
  }
  #panic("open succeeded")
+ }
 }
 fn check_add() {
  state := State{api: API{canonical: canonical_mock}}

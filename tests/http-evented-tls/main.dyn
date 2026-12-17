@@ -4,7 +4,6 @@
 use "core/fmt"
 use "core/io"
 use "std/console"
-use "heap/mem"
 use "std/net/http"
 use "std/net/http/evented"
 use https "std/net/http/evented/tls"
@@ -16,7 +15,7 @@ use atomic "core/sync/atomic"
 use "core/slice"
 use "std/net/socket"
 
-const BigSize: usize = 200 * mem.KiB
+const BigSize: usize = 200 * 1024
 
 struct App {
   quit: atomic.AtomicU32,
@@ -79,85 +78,85 @@ fn handle(response: *http.Response, request: *const http.Request, app: *App) !io
 }
 
 fn main() i32 {
-  arena := mem.arena_alloc(64 * mem.MiB)
-  defer mem.arena_release(arena)
-  arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
-  if arguments.len < 3 || arguments.len > 4 {
-    console.eprintln("usage: main CERT.pem KEY.pem [h2]")
-    return 2
-  }
-  context := tls.server_config_alloc(arena, arguments[1], arguments[2]) catch {
-    console.eprintln("cannot load certificate and key")
-    return 1
-  }
-  app := mem.push<App>(arena)
-  app.big = mem.push_bytes(arena, BigSize)
-  for i in 0..BigSize {
-    app.big[i] = #cast(u8, 'a' + i % 26)
-  }
-  transport := https.transport(context)
-  config := evented.default_config()
-  config.connections_per_worker = 16
-  config.receive_size = 4 * mem.KiB
-  config.send_size = 4 * mem.KiB
-  config.overflow_send_size = 256 * mem.KiB
-  config.overflow_send_count = 1
-  config.idle_timeout = 500 * time.Millisecond
-  config.transport = &transport
-  h3 := arguments.len == 4 && arguments[3] == "h3"
-  quic_stack := evented.Quic{}
-  if h3 {
-    // HTTP/3 needs its own QUIC context with the same certificate.
-    quic_context := https.quic_context(arena, arguments[1], arguments[2]) catch {
-      console.eprintln("cannot create the QUIC context")
+  region {
+    arguments := process.arguments() catch { #panic("cannot read arguments") }
+    if arguments.len < 3 || arguments.len > 4 {
+      console.eprintln("usage: main CERT.pem KEY.pem [h2]")
+      return 2
+    }
+    context := tls.server_config_alloc(arguments[1], arguments[2]) catch {
+      console.eprintln("cannot load certificate and key")
       return 1
     }
-    quic_stack = https.quic(quic_context)
-    config.http3 = evented.http3()
-    config.quic = &quic_stack
-  }
-  if arguments.len == 4 && (arguments[3] == "h2" || h3) {
-    // HTTP/2 through ALPN; frames need 16 KiB of receive buffer.
-    https.offer_http2(context) catch {
-      console.eprintln("cannot offer h2")
+    app := #alloc(App)
+    app.big = #alloc([]u8, BigSize)
+    for i in 0..BigSize {
+      app.big[i] = #cast(u8, 'a' + i % 26)
+    }
+    transport := https.transport(context)
+    config := evented.default_config()
+    config.connections_per_worker = 16
+    config.receive_size = 4 * 1024
+    config.send_size = 4 * 1024
+    config.overflow_send_size = 256 * 1024
+    config.overflow_send_count = 1
+    config.idle_timeout = 500 * time.Millisecond
+    config.transport = &transport
+    h3 := arguments.len == 4 && arguments[3] == "h3"
+    quic_stack := evented.Quic{}
+    if h3 {
+      // HTTP/3 needs its own QUIC context with the same certificate.
+      quic_context := https.quic_context(arguments[1], arguments[2]) catch {
+        console.eprintln("cannot create the QUIC context")
+        return 1
+      }
+      quic_stack = https.quic(quic_context)
+      config.http3 = evented.http3()
+      config.quic = &quic_stack
+    }
+    if arguments.len == 4 && (arguments[3] == "h2" || h3) {
+      // HTTP/2 through ALPN; frames need 16 KiB of receive buffer.
+      https.offer_http2(context) catch {
+        console.eprintln("cannot offer h2")
+        return 1
+      }
+      config.http2 = evented.http2()
+      config.receive_size = 32 * 1024
+      config.http2_connections = 8
+      config.http2_slots = 8
+    }
+    // Without a libc-thread spawner, start refuses the OpenSSL transport.
+    refused := false
+    evented.start_shared(#alloc([]evented.Worker, 1), socket.ipv4(127, 0, 0, 1, 0), 1,
+      config, handle, app) catch err {
+      case err {
+        .InvalidInput => { refused = true }
+        _ => {}
+      }
+    }
+    if !refused {
+      console.eprintln("TLS transport started on raw threads")
       return 1
     }
-    config.http2 = evented.http2()
-    config.receive_size = 32 * mem.KiB
-    config.http2_connections = 8
-    config.http2_slots = 8
-  }
-  // Without a libc-thread spawner, start refuses the OpenSSL transport.
-  refused := false
-  evented.start_shared(arena, mem.push_array<evented.Worker>(arena, 1), socket.ipv4(127, 0, 0, 1, 0), 1,
-    config, handle, app) catch err {
-    case err {
-      .InvalidInput => { refused = true }
-      _ => {}
+    spawner := posix.spawner()
+    config.spawner = &spawner
+    workers := #alloc([]evented.Worker, 2)
+    evented.start_shared(workers, socket.ipv4(127, 0, 0, 1, 0), 128, config, handle, app) catch {
+      console.eprintln("cannot start workers")
+      return 1
     }
+    console.println("port {}", evented.local_port(workers))
+    for atomic.load_u32(&app.quit, atomic.SeqCst) == 0 {
+      time.sleep(10 * time.Millisecond)
+    }
+    evented.stop(workers)
+    joined := true
+    evented.join(workers) catch { joined = false }
+    for *worker in workers {
+      if worker.send_pool.free_count != config.overflow_send_count { #panic("overflow block leaked") }
+    }
+    tls.config_release(&context)
+    if !joined { return 1 }
+    return 0
   }
-  if !refused {
-    console.eprintln("TLS transport started on raw threads")
-    return 1
-  }
-  spawner := posix.spawner()
-  config.spawner = &spawner
-  workers := mem.push_array<evented.Worker>(arena, 2)
-  evented.start_shared(arena, workers, socket.ipv4(127, 0, 0, 1, 0), 128, config, handle, app) catch {
-    console.eprintln("cannot start workers")
-    return 1
-  }
-  console.println("port {}", evented.local_port(workers))
-  for atomic.load_u32(&app.quit, atomic.SeqCst) == 0 {
-    time.sleep(10 * time.Millisecond)
-  }
-  evented.stop(workers)
-  joined := true
-  evented.join(workers) catch { joined = false }
-  for *worker in workers {
-    if worker.send_pool.free_count != config.overflow_send_count { #panic("overflow block leaked") }
-  }
-  tls.config_release(&context)
-  if !joined { return 1 }
-  return 0
 }

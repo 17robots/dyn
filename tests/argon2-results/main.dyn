@@ -6,7 +6,6 @@ use "core/crypto/blake2b"
 use "core/crypto/password"
 use "heap/encoding/hex"
 use "std/console"
-use "heap/mem"
 use "core/parse"
 use "std/process"
 
@@ -15,51 +14,51 @@ fn number(text: str) u32 {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
-  if arguments[1] == "rfc" {
-    secret_password: [32]u8
-    salt: [16]u8
-    secret: [8]u8
-    associated: [12]u8
-    for i in 0..32 { secret_password[i] = 1 }
-    for i in 0..16 { salt[i] = 2 }
-    for i in 0..8 { secret[i] = 3 }
-    for i in 0..12 { associated[i] = 4 }
-    parameters := password.Argon2Parameters{ memory: 32, iterations: 3, parallelism: 4 }
-    workspace := mem.push_array<u64>(arena, password.argon2id_workspace_words(parameters))
-    tag: [32]u8
-    password.argon2id_keyed(tag[..], secret_password[..], salt[..], secret[..], associated[..], parameters, workspace) catch { #panic("unexpected failure") }
-    console.println("{}", hex.encode(arena, tag[..]))
-    return
-  }
-  if arguments[1] == "blake2b" {
-    digest: [64]u8
-    state := blake2b.make(number(arguments[2]), #cast([]const u8, arguments[3]))
-    text := #cast([]const u8, arguments[4])
-    // Fed in uneven pieces to cross block boundaries.
-    at: usize = 0
-    step: usize = 1
-    for at < text.len {
-      take := text.len - at
-      if take > step {
-        take = step
-      }
-      blake2b.update(&state, text[at..at + take])
-      at += take
-      step = step * 3 + 7
+  region {
+    arguments := process.arguments() catch { #panic("cannot read arguments") }
+    if arguments[1] == "rfc" {
+      secret_password: [32]u8
+      salt: [16]u8
+      secret: [8]u8
+      associated: [12]u8
+      for i in 0..32 { secret_password[i] = 1 }
+      for i in 0..16 { salt[i] = 2 }
+      for i in 0..8 { secret[i] = 3 }
+      for i in 0..12 { associated[i] = 4 }
+      parameters := password.Argon2Parameters{ memory: 32, iterations: 3, parallelism: 4 }
+      workspace := #alloc([]u64, password.argon2id_workspace_words(parameters))
+      tag: [32]u8
+      password.argon2id_keyed(tag[..], secret_password[..], salt[..], secret[..], associated[..], parameters, workspace) catch { #panic("unexpected failure") }
+      console.println("{}", hex.encode(tag[..]))
+      return
     }
-    console.println("{}", hex.encode(arena, blake2b.finish(&state, digest[..])))
-    return
+    if arguments[1] == "blake2b" {
+      digest: [64]u8
+      state := blake2b.make(number(arguments[2]), #cast([]const u8, arguments[3]))
+      text := #cast([]const u8, arguments[4])
+      // Fed in uneven pieces to cross block boundaries.
+      at: usize = 0
+      step: usize = 1
+      for at < text.len {
+        take := text.len - at
+        if take > step {
+          take = step
+        }
+        blake2b.update(&state, text[at..at + take])
+        at += take
+        step = step * 3 + 7
+      }
+      console.println("{}", hex.encode(blake2b.finish(&state, digest[..])))
+      return
+    }
+    parameters := password.Argon2Parameters{ memory: number(arguments[3]), iterations: number(arguments[4]), parallelism: number(arguments[5]) }
+    workspace := #alloc([]u64, password.argon2id_workspace_words(parameters))
+    hash := #alloc([]u8, number(arguments[6]))
+    password.argon2id(hash, #cast([]const u8, arguments[1]), #cast([]const u8, arguments[2]), parameters, workspace) catch { #panic("unexpected failure") }
+    text: [512]u8
+    encoded := password.argon2id_encode(text[..], parameters, #cast([]const u8, arguments[2]), hash)
+    console.println("{}", encoded)
+    if !(password.argon2id_verify(encoded, #cast([]const u8, arguments[1]), workspace) catch false) { #panic("verify") }
+    if (password.argon2id_verify(encoded, "wrong password", workspace) catch true) { #panic("verify wrong") }
   }
-  parameters := password.Argon2Parameters{ memory: number(arguments[3]), iterations: number(arguments[4]), parallelism: number(arguments[5]) }
-  workspace := mem.push_array<u64>(arena, password.argon2id_workspace_words(parameters))
-  hash := mem.push_bytes(arena, number(arguments[6]))
-  password.argon2id(hash, #cast([]const u8, arguments[1]), #cast([]const u8, arguments[2]), parameters, workspace) catch { #panic("unexpected failure") }
-  text: [512]u8
-  encoded := password.argon2id_encode(text[..], parameters, #cast([]const u8, arguments[2]), hash)
-  console.println("{}", encoded)
-  if !(password.argon2id_verify(encoded, #cast([]const u8, arguments[1]), workspace) catch false) { #panic("verify") }
-  if (password.argon2id_verify(encoded, "wrong password", workspace) catch true) { #panic("verify wrong") }
 }

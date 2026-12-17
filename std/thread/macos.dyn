@@ -34,13 +34,12 @@ fn trampoline(context: rawptr) rawptr {
 }
 
 // Darwin owns the stack. Slice length requests its size, rounded up to an
-// ARM64 page with a 16 KiB minimum. Arena/thread/context must remain alive and
-// unmoved until successful join. Fixed arena exhaustion panics; native spawn
-// failure restores the arena mark. Do not copy active Threads.
-fn spawn_untyped(arena: *mem.Arena, stack: []u8, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr {
-  return try spawn_with_size_untyped(arena, stack.len, entry, context)
+// ARM64 page with a 16 KiB minimum. Region/thread/context must remain alive and
+// unmoved until successful join. Do not copy active Threads.
+fn spawn_untyped(stack: []u8, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr in region {
+  return try spawn_with_size_untyped(stack.len, entry, context)
 }
-fn spawn_with_size_untyped(arena: *mem.Arena, stack_size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr {
+fn spawn_with_size_untyped(stack_size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr in region {
   if stack_size < 256 || entry == nil || stack_size > #max(usize) - 16383 { fail .InvalidInput }
   attributes := Attributes{}
   error := attr_init(&attributes)
@@ -57,8 +56,7 @@ fn spawn_with_size_untyped(arena: *mem.Arena, stack_size: usize, entry: fn(rawpt
     code := 0 - #cast(isize, error)
     fail io.darwin_err(code)
   }
-  mark := mem.arena_mark(arena)
-  thread := mem.push<Thread>(arena)
+  thread := #alloc(Thread)
   thread.entry = entry
   thread.context = context
   atomic.store_u32(&thread.ready, 0, atomic.SeqCst)
@@ -66,7 +64,6 @@ fn spawn_with_size_untyped(arena: *mem.Arena, stack_size: usize, entry: fn(rawpt
   handle: rawptr = nil
   error = create(&handle, &attributes, trampoline, thread)
   if error != 0 {
-    mem.arena_rewind(arena, mark)
     code := 0 - #cast(isize, error)
     fail io.darwin_err(code)
   }
@@ -77,7 +74,7 @@ fn spawn_with_size_untyped(arena: *mem.Arena, stack_size: usize, entry: fn(rawpt
 }
 
 // Ownership: success ends worker access and clears the native owner.
-// Failure: retains the handle for retry; keep arena/thread/context alive until success.
+// Failure: retains the handle for retry; keep region/thread/context alive until success.
 // Allocation: none. Thread safety: one caller controls this descriptor.
 pub fn join(thread: *Thread) !io.IoErr {
   if thread.handle == nil { return }

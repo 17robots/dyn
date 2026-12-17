@@ -53,16 +53,18 @@ SOURCE = r'''use font "heap/font"
 use ui_font "heap/ui/font"
 use ui "heap/ui"
 use software "heap/ui/software"
-use mem "heap/mem"
 use parse "core/parse"
 fn check(ok: bool) { if !ok { #panic("font contract") } }
+fn region_used() usize in region out {
+  return dyn_region_used(#cast(*const rawptr, &out).*)
+}
 fn opens(bytes: []const u8) bool {
   _ = font.open(bytes) catch { return false }
   return true
 }
 // Whether rastering fails with an Invalid parse error.
-fn raster_invalid(arena: *mem.Arena, face: *const font.Face, glyph: u16, size: u16) bool {
-  _ = font.raster(arena, face, glyph, size) catch err {
+fn raster_invalid(face: *const font.Face, glyph: u16, size: u16) bool in region {
+  _ = font.raster(face, glyph, size) catch err {
     case err {
       .Invalid => { return true }
       _ => { return false }
@@ -70,14 +72,14 @@ fn raster_invalid(arena: *mem.Arena, face: *const font.Face, glyph: u16, size: u
   }
   return false
 }
-// Rasters glyph; a failure must leave the arena where it was.
-fn raster_rewinds(arena: *mem.Arena, face: *const font.Face, glyph: u16) bool {
-  before := mem.arena_mark(arena)
-  _ = font.raster(arena, face, glyph, 16) catch { return mem.arena_mark(arena) == before }
+// Rasters glyph; a failure must allocate nothing in the active region.
+fn raster_rewinds(face: *const font.Face, glyph: u16) bool in region {
+  before := region_used()
+  _ = font.raster(face, glyph, 16) catch { return region_used() == before }
   return true
 }
-fn atlas_too_small(arena: *mem.Arena, face: *const font.Face, codepoints: []const u32) bool {
-  _ = font.atlas(arena, face, codepoints, 16, 1, 1) catch err {
+fn atlas_too_small(face: *const font.Face, codepoints: []const u32) bool in region {
+  _ = font.atlas(face, codepoints, 16, 1, 1) catch err {
     case err {
       .TooLarge => { return true }
       _ => { return false }
@@ -96,86 +98,85 @@ fn renders(surface: *software.Surface, commands: *const ui.Command, glyphs: soft
   return true
 }
 fn main() {
-  arena := mem.arena_alloc(0)
-  frame := mem.arena_alloc(0)
-  defer { mem.arena_release(frame)
-    mem.arena_release(arena) }
-  face := font.open(data[..]) catch { #panic("unexpected failure") }
-  check(font.glyph_index(&face, 65) == 1 && font.glyph_index(&face, 68) == 4 && font.glyph_index(&face, 69) == 0)
-  check(font.glyph_index(&face, 0xd800) == 0 && font.glyph_index(&face, 0x110000) == 0)
-  for length in 0..data.len { check(!opens(data[..length])) }
-  solid := font.raster(arena, &face, 1, 16) catch { #panic("unexpected failure") }
-  check(solid.width == 16 && solid.height == 16 && solid.y_offset == -16 && solid.advance == 11)
-  for pixel in solid.pixels { check(pixel == 255) }
-  hole := font.raster(arena, &face, 2, 16) catch { #panic("unexpected failure") }
-  for y in 0..16 { for x in 0..16 {
-    expected: u8 = 255
-    if x >= 4 && x < 12 && y >= 4 && y < 12 { expected = 0 }
-    check(hole.pixels[y * 16 + x] == expected)
-  } }
-  curve := font.raster(arena, &face, 3, 16) catch { #panic("unexpected failure") }
-  // Analytic quadratic parabola, independent of the edge flattener.
-  partial := false
-  for y in 0..16 { for x in 0..16 {
-    hits: i32 = 0
-    for sy in 0..4 { for sx in 0..4 {
-      t := (#cast(f64, x) + (#cast(f64, sx) + 0.5) / 4.0) / 16.0
-      py := #cast(f64, y) + (#cast(f64, sy) + 0.5) / 4.0
-      if py >= 16.0 - 32.0 * t * (1.0 - t) { hits += 1 }
+  region {
+    face := font.open(data[..]) catch { #panic("unexpected failure") }
+    check(font.glyph_index(&face, 65) == 1 && font.glyph_index(&face, 68) == 4 && font.glyph_index(&face, 69) == 0)
+    check(font.glyph_index(&face, 0xd800) == 0 && font.glyph_index(&face, 0x110000) == 0)
+    for length in 0..data.len { check(!opens(data[..length])) }
+    solid := font.raster(&face, 1, 16) catch { #panic("unexpected failure") }
+    check(solid.width == 16 && solid.height == 16 && solid.y_offset == -16 && solid.advance == 11)
+    for pixel in solid.pixels { check(pixel == 255) }
+    hole := font.raster(&face, 2, 16) catch { #panic("unexpected failure") }
+    for y in 0..16 { for x in 0..16 {
+      expected: u8 = 255
+      if x >= 4 && x < 12 && y >= 4 && y < 12 { expected = 0 }
+      check(hole.pixels[y * 16 + x] == expected)
     } }
-    expected := (hits * 255 + 8) / 16
-    actual := #cast(i32, curve.pixels[y * 16 + x])
-    check(actual - expected <= 32 && expected - actual <= 32)
-    if actual > 0 && actual < 255 { partial = true }
-  } }
-  check(partial)
-  _ = font.raster(arena, &face, 0, 16) catch { #panic("unexpected failure") }
-  mark := mem.arena_mark(arena)
-  check(raster_invalid(arena, &face, 4, 16))
-  check(raster_invalid(arena, &face, 5, 16))
-  check(raster_invalid(arena, &face, 1, 0))
-  check(mem.arena_mark(arena) == mark)
-  // Corrupt every byte through deterministic mutations; valid parses must also
-  // survive bounded rasterization without a language bounds/overflow trap.
-  work := data
-  for iteration in 0..2000 {
-    index := (iteration * 37) % work.len
-    work[index] ^= #cast(u8, (1 << (iteration % 8)))
-    if opens(work[..]) {
-      parsed := font.open(work[..]) catch { #panic("open") }
-      for glyph in 0..5 {
-        check(raster_rewinds(arena, &parsed, #cast(u16, glyph)))
-        mem.arena_rewind(arena, mark)
+    curve := font.raster(&face, 3, 16) catch { #panic("unexpected failure") }
+    // Analytic quadratic parabola, independent of the edge flattener.
+    partial := false
+    for y in 0..16 { for x in 0..16 {
+      hits: i32 = 0
+      for sy in 0..4 { for sx in 0..4 {
+        t := (#cast(f64, x) + (#cast(f64, sx) + 0.5) / 4.0) / 16.0
+        py := #cast(f64, y) + (#cast(f64, sy) + 0.5) / 4.0
+        if py >= 16.0 - 32.0 * t * (1.0 - t) { hits += 1 }
+      } }
+      expected := (hits * 255 + 8) / 16
+      actual := #cast(i32, curve.pixels[y * 16 + x])
+      check(actual - expected <= 32 && expected - actual <= 32)
+      if actual > 0 && actual < 255 { partial = true }
+    } }
+    check(partial)
+    _ = font.raster(&face, 0, 16) catch { #panic("unexpected failure") }
+    mark := region_used()
+    check(raster_invalid(&face, 4, 16))
+    check(raster_invalid(&face, 5, 16))
+    check(raster_invalid(&face, 1, 0))
+    check(region_used() == mark)
+    // Corrupt every byte through deterministic mutations; valid parses must also
+    // survive bounded rasterization without a language bounds/overflow trap.
+    work := data
+    for iteration in 0..2000 {
+      index := (iteration * 37) % work.len
+      work[index] ^= #cast(u8, (1 << (iteration % 8)))
+      if opens(work[..]) {
+        parsed := font.open(work[..]) catch { #panic("open") }
+        for glyph in 0..5 {
+          region {
+            check(raster_rewinds(&parsed, #cast(u16, glyph)))
+          }
+        }
       }
+      work[index] = data[index]
     }
-    work[index] = data[index]
+    codepoints: [3]u32 = [65, 66, 67]
+    cached := font.atlas(&face, codepoints[..], 16, 64, 16) catch { #panic("unexpected failure") }
+    check(cached.line_height == 20)
+    check(font.atlas_glyph(&cached, 65).advance == 11)
+    check(font.atlas_glyph(&cached, 999).advance == 16)
+    before := region_used()
+    check(atlas_too_small(&face, codepoints[..]))
+    check(region_used() == before)
+    context := ui.Context{ style: ui.DefaultStyle }
+    ui.begin(&context, ui.Input{}, ui.Rect{ width: 64, height: 32 })
+    ui.label(&context, ui.Rect{ width: 64, height: 32 }, "ABC", ui.Color{ r: 200, a: 255 })
+    ui.end(&context)
+    pixels: [8192]u8
+    surface := software.Surface{ pixels: pixels[..], width: 64, height: 32, stride: 256 }
+    adapter := ui_font.Adapter{ face: &face, pixels_per_em: 16 }
+    check(renders(&surface, ui.first(&context), ui_font.renderer(&adapter)) && !adapter.failed && pixels[3] == 255)
+    expected := pixels
+    for i in 0..pixels.len { pixels[i] = 0 }
+    before = region_used()
+    check(renders(&surface, ui.first(&context), ui_font.atlas_renderer(&cached)))
+    check(region_used() == before)
+    for i in 0..pixels.len { check(pixels[i] == expected[i]) }
+    ui.begin(&context, ui.Input{}, ui.Rect{ width: 64, height: 32 })
+    ui.label(&context, ui.Rect{ width: 64, height: 32 }, "D", ui.Color{ a: 255 })
+    ui.end(&context)
+    check(!renders(&surface, ui.first(&context), ui_font.renderer(&adapter)) && adapter.failed && adapter_invalid(adapter.failure))
   }
-  codepoints: [3]u32 = [65, 66, 67]
-  cached := font.atlas(arena, &face, codepoints[..], 16, 64, 16) catch { #panic("unexpected failure") }
-  check(cached.line_height == 20)
-  check(font.atlas_glyph(&cached, 65).advance == 11)
-  check(font.atlas_glyph(&cached, 999).advance == 16)
-  before := mem.arena_mark(arena)
-  check(atlas_too_small(arena, &face, codepoints[..]))
-  check(mem.arena_mark(arena) == before)
-  context := ui.Context{ style: ui.DefaultStyle }
-  ui.begin(&context, frame, ui.Input{}, ui.Rect{ width: 64, height: 32 })
-  ui.label(&context, ui.Rect{ width: 64, height: 32 }, "ABC", ui.Color{ r: 200, a: 255 })
-  ui.end(&context)
-  pixels: [8192]u8
-  surface := software.Surface{ pixels: pixels[..], width: 64, height: 32, stride: 256 }
-  adapter := ui_font.Adapter{ face: &face, arena: arena, pixels_per_em: 16 }
-  check(renders(&surface, ui.first(&context), ui_font.renderer(&adapter)) && !adapter.failed && pixels[3] == 255)
-  expected := pixels
-  for i in 0..pixels.len { pixels[i] = 0 }
-  before = mem.arena_mark(arena)
-  check(renders(&surface, ui.first(&context), ui_font.atlas_renderer(&cached)))
-  check(mem.arena_mark(arena) == before)
-  for i in 0..pixels.len { check(pixels[i] == expected[i]) }
-  ui.begin(&context, frame, ui.Input{}, ui.Rect{ width: 64, height: 32 })
-  ui.label(&context, ui.Rect{ width: 64, height: 32 }, "D", ui.Color{ a: 255 })
-  ui.end(&context)
-  check(!renders(&surface, ui.first(&context), ui_font.renderer(&adapter)) && adapter.failed && adapter_invalid(adapter.failure))
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-font-results-') as directory:

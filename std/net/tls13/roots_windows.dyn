@@ -3,8 +3,6 @@
 use cabi "heap/c"
 use io "core/io"
 use slice "core/slice"
-use array "heap/container/array"
-use mem "heap/mem"
 use dynlib "std/dynlib"
 
 // Prefix of Win32 CERT_CONTEXT (wincrypt.h) on 64-bit Windows.
@@ -20,7 +18,7 @@ type CertCloseStoreFn = fn(rawptr, u32) i32
 
 // Loads trusted root CA DER certificates from the Windows ROOT certificate
 // store via crypt32.dll without requiring static crypt32 link flags.
-fn load_platform_roots(arena: *mem.Arena) []const []const u8!io.IoErr {
+fn load_platform_roots() []const []const u8!io.IoErr in region {
   lib := try dynlib.open("crypt32.dll", 0)
   defer dynlib.close(&lib)
   open_sym := try dynlib.symbol(lib, "CertOpenSystemStoreA")
@@ -35,9 +33,8 @@ fn load_platform_roots(arena: *mem.Arena) []const []const u8!io.IoErr {
   if store == nil { fail .NotFound }
   defer { _ = close_fn(store, 0) }
 
-  // The slices point into arena, and the list's blocks stay there too.
-  list := array.make_borrowing<[]const u8>(arena)
-  array.reserve(&list, 32)
+  list: [..][]const u8
+  #reserve(&list, 32)
   cur: *const WinCertContext = nil
   for {
     cur = enum_fn(store, cur)
@@ -45,10 +42,10 @@ fn load_platform_roots(arena: *mem.Arena) []const []const u8!io.IoErr {
     // X509_ASN_ENCODING == 1.
     if (cur.encoding & 1) == 0 || cur.encoded == nil || cur.size == 0 { continue }
     n := #cast(usize, cur.size)
-    dst := mem.push_bytes(arena, n)
+    dst := #alloc([]u8, n)
     _ = slice.copy(dst, cabi.array(cur.encoded, n))
-    array.push(&list, dst)
+    #push(&list, dst)
   }
-  if list.items.len == 0 { fail .NotFound }
-  return list.items
+  if list.len == 0 { fail .NotFound }
+  return list[..]
 }

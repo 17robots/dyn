@@ -185,8 +185,8 @@ def check_site(site, report):
         target = (site / url).resolve()
         if target not in pages or (anchor and anchor not in pages[target].ids):
             problems.append(f'search.json: {url}#{anchor} ({title}) does not exist')
-    for wanted in ('Dyn language reference', 'Chapter 06: Arenas, sub-arenas and pools', 'Current release and compiler surface',
-                   'core/bytes.find', 'heap/container/map.Map', 'API & Vendor Reference', 'vendor/sqlite',
+    for wanted in ('Dyn language reference', 'Current release and compiler surface',
+                   'core/bytes.find', 'heap/container/pool.Pool', 'API & Vendor Reference', 'vendor/sqlite',
                    'vendor/sqlite.open_schema'):
         if wanted not in titles:
             problems.append(f'search.json: no entry {wanted!r}')

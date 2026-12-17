@@ -3,7 +3,6 @@ use ordered "vendor/window/events"
 use pacing "vendor/window/pacing"
 pub type OrderedEvent = ordered.Event
 pub type EventKind = ordered.Kind
-use mem "heap/mem"
 use c "heap/c"
 use utf8 "core/unicode/utf8"
 use io "core/io"

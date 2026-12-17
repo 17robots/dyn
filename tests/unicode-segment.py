@@ -39,7 +39,6 @@ sources = {
 assert any('17.0.0' in line for line in sources['line'][:3]), 'expected Unicode 17 test data'
 SOURCE = '''use text "heap/unicode"
 use "std/console"
-use mem "heap/mem"
 
 const data: []const u8 = #load("cases.bin")
 
@@ -48,31 +47,28 @@ fn read_u32(at: usize) usize {
 }
 
 fn main() {
-  arena := mem.arena_alloc(67108864)
-  defer {
-    mem.arena_release(arena)
-  }
   at: usize = 0
+  buf: [65536]u8
   for at < data.len {
     kind := data[at]
     length := read_u32(at + 1)
     sample := data[at + 5..at + 5 + length]
     at += 5 + length
-    mark := mem.arena_mark(arena)
-    if kind == 0 {
-      found := text.word_breaks(arena, sample) catch { #panic("unexpected failure") }
-      for offset in found {
-        console.print("{} ", offset)
+    region buf[..] {
+      if kind == 0 {
+        found := text.word_breaks(sample) catch { #panic("unexpected failure") }
+        for offset in found {
+          console.print("{} ", offset)
+        }
       }
-    }
-    else {
-      found := text.line_breaks(arena, sample) catch { #panic("unexpected failure") }
-      for entry in found {
-        console.print("{} ", entry.offset)
+      else {
+        found := text.line_breaks(sample) catch { #panic("unexpected failure") }
+        for entry in found {
+          console.print("{} ", entry.offset)
+        }
       }
+      console.println("")
     }
-    console.println("")
-    mem.arena_rewind(arena, mark)
   }
 }
 '''

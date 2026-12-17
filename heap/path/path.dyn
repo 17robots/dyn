@@ -1,4 +1,3 @@
-use mem "heap/mem"
 use "core/bytes"
 use "core/slice"
 
@@ -274,48 +273,52 @@ fn relative_into(destination: []u8, base: str, target: str) Built {
   return Built{ value: destination[..at], valid: true }
 }
 
-// Keeps only the bytes a bounded producer used, or nothing on failure.
-fn finish(arena: *mem.Arena, mark: usize, result: Built) Built {
-  if !result.valid {
-    mem.arena_rewind(arena, mark)
-    return Built{}
+// left and right joined by one slash, in the active region.
+pub fn join(left: str, right: str) str in region out {
+  region scratch {
+    space := #alloc([]u8, left.len + right.len + 1)
+    // The space fits any join, so join_into cannot fail here.
+    result := join_into(space, left, right)
+    in out {
+      return #cast(str, #clone(result.value))
+    }
   }
-  mem.arena_rewind(arena, mark + result.value.len)
-  return result
 }
 
-// left and right joined by one slash, in arena.
-pub fn join(arena: *mem.Arena, left: str, right: str) str {
-  mark := mem.arena_mark(arena)
-  space := mem.push_bytes(arena, left.len + right.len + 1)
-  // The space fits any join, so join_into cannot fail here.
-  return #cast(str, finish(arena, mark, join_into(space, left, right)).value)
+// path with . and .. resolved and repeated slashes removed, in the active region.
+pub fn clean(path: str) str in region out {
+  region scratch {
+    space := #alloc([]u8, path.len + 1)
+    // The space fits any cleaned path, so clean_into cannot fail here.
+    result := clean_into(space, path)
+    in out {
+      return #cast(str, #clone(result.value))
+    }
+  }
 }
 
-// path with . and .. resolved and repeated slashes removed, in arena.
-pub fn clean(arena: *mem.Arena, path: str) str {
-  mark := mem.arena_mark(arena)
-  space := mem.push_bytes(arena, path.len + 1)
-  // The space fits any cleaned path, so clean_into cannot fail here.
-  return #cast(str, finish(arena, mark, clean_into(space, path)).value)
+// root joined with a relative child that cannot climb out of root, in the active region.
+// A child that is absolute or escapes root fails, allocating nothing in the caller's region.
+pub fn safe_join(root: str, child: str) str! in region out {
+  region scratch {
+    space := #alloc([]u8, root.len + child.len + 2)
+    joined := safe_join_into(space, root, child)
+    if !joined.valid { fail }
+    in out {
+      return #cast(str, #clone(joined.value))
+    }
+  }
 }
 
-// root joined with a relative child that cannot climb out of root, in arena.
-// A child that is absolute or escapes root fails, pushing nothing.
-pub fn safe_join(arena: *mem.Arena, root: str, child: str) str! {
-  mark := mem.arena_mark(arena)
-  space := mem.push_bytes(arena, root.len + child.len + 2)
-  joined := finish(arena, mark, safe_join_into(space, root, child))
-  if !joined.valid { fail }
-  return #cast(str, joined.value)
-}
-
-// The path from base to target, in arena. Both must be absolute or both
-// relative, and at most 4096 bytes; anything else fails, pushing nothing.
-pub fn relative(arena: *mem.Arena, base: str, target: str) str! {
-  mark := mem.arena_mark(arena)
-  space := mem.push_bytes(arena, 3 * base.len + target.len + 2)
-  result := finish(arena, mark, relative_into(space, base, target))
-  if !result.valid { fail }
-  return #cast(str, result.value)
+// The path from base to target, in the active region. Both must be absolute or both
+// relative, and at most 4096 bytes; anything else fails, allocating nothing in the caller's region.
+pub fn relative(base: str, target: str) str! in region out {
+  region scratch {
+    space := #alloc([]u8, 3 * base.len + target.len + 2)
+    result := relative_into(space, base, target)
+    if !result.valid { fail }
+    in out {
+      return #cast(str, #clone(result.value))
+    }
+  }
 }

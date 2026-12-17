@@ -42,14 +42,14 @@ fn clamp(value: i32, low: i32, high: i32) i32 {
 - Functions, locals, parameters, fields, and module paths: `snake_case`.
 - Structs, enums, enum variants, and constants: `PascalCase`.
 - Import aliases: short `snake_case` module names.
-- Verbs say what happens to memory: `push_*` allocates from a caller's arena,
-  `alloc`/`release` make and free an owner, `open`/`close` hold an OS resource,
-  and `init(&x)` fills storage that already exists. Conversions are
-  `X_from_Y`: the result first, then the source.
+- Verbs say what happens to memory: functions marked `in region` allocate in
+  the caller's active region, `open`/`close` hold an OS resource, and
+  `init(&x)` fills storage that already exists. Conversions are `X_from_Y`:
+  the result first, then the source.
 - The short name is the safe one. A riskier variant carries a marker: `_ref`
   for an address into storage that can move, `_borrowing` for pointers kept but
   not owned, `_unchecked` for a skipped check. See
-  [names say the risk](memory.md#names-say-the-risk).
+  [memory](memory.md).
 
 ## Number types in public APIs
 

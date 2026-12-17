@@ -13,8 +13,6 @@ ENV = dict(os.environ, DYN_SDK=str(ROOT))
 
 SOURCE = r'''
 use bytes "core/bytes"
-use mem "heap/mem"
-use map "heap/container/map"
 use json "heap/encoding/json"
 use flags "heap/flags"
 use console "std/console"
@@ -51,82 +49,80 @@ struct Opts {
 #assert("abc" == "abc" && "abc" != "abd", "const str equality")
 
 fn main() {
-  arena := mem.arena_alloc(mem.MiB)
-  defer mem.arena_release(arena)
+  region {
+    // Default literal type is str
+    a := "hello"
+    b: str = "hello"
+    c := "world"
+    check(a == b, "str == str")
+    check(a != c, "str != str")
+    check(a == "hello" && "hello" == a, "str == literal both orders")
+    check(a != "hell" && a != "hello!", "length mismatch")
+    empty := ""
+    check(empty == "" && empty != a && empty.len == 0, "empty str")
 
-  // Default literal type is str
-  a := "hello"
-  b: str = "hello"
-  c := "world"
-  check(a == b, "str == str")
-  check(a != c, "str != str")
-  check(a == "hello" && "hello" == a, "str == literal both orders")
-  check(a != "hell" && a != "hello!", "length mismatch")
-  empty := ""
-  check(empty == "" && empty != a && empty.len == 0, "empty str")
+    // Evaluate operands once in ==
+    calls: i32 = 0
+    check(count_calls(&calls) == "hello" && calls == 1, "eq eval once")
 
-  // Evaluate operands once in ==
-  calls: i32 = 0
-  check(count_calls(&calls) == "hello" && calls == 1, "eq eval once")
+    // Length, indexing, slicing, for-in
+    check(a.len == 5 && b.len == 5, "str len")
+    check(a[0] == 'h' && a[4] == 'o', "str index")
+    sub := a[1..4]
+    check(sub == "ell" && sub.len == 3, "str slice returns str")
+    sum: u64 = 0
+    for ch, idx in a {
+      sum += #cast(u64, ch) + #cast(u64, idx)
+    }
+    check(sum == ('h' + 'e' + 'l' + 'l' + 'o') + (0 + 1 + 2 + 3 + 4), "for-in str")
 
-  // Length, indexing, slicing, for-in
-  check(a.len == 5 && b.len == 5, "str len")
-  check(a[0] == 'h' && a[4] == 'o', "str index")
-  sub := a[1..4]
-  check(sub == "ell" && sub.len == 3, "str slice returns str")
-  sum: u64 = 0
-  for ch, idx in a {
-    sum += #cast(u64, ch) + #cast(u64, idx)
+    // case on str
+    check(classify("alpha") == 1 && classify("gamma") == 2 && classify("") == 0 && classify("z") == -1, "case str")
+
+    // One-way implicit str -> []const u8 coercion (and explicit #cast back)
+    raw_implicit: []const u8 = a
+    check(raw_implicit.len == 5 && bytes.equal(raw_implicit, "hello"), "implicit str -> []const u8")
+    check(bytes.equal(a, "hello"), "str arg to []const u8 param")
+    raw: []const u8 = #cast([]const u8, a)
+    check(raw.len == 5 && bytes.equal(raw, "hello"), "#cast([]const u8, s)")
+    back: str = #cast(str, raw)
+    check(back == a, "#cast(str, bytes)")
+    mut_buf: [3]u8 = ['a', 'b', 'c']
+    from_mut := #cast(str, mut_buf[..])
+    check(from_mut == "abc", "#cast(str, []u8)")
+
+    // Contextual #load into str (valid UTF-8) vs default []const u8
+    loaded_str: str = #load("utf8.txt")
+    check(loaded_str == "hello utf8\n", "#load into str")
+    loaded_bytes := #load("utf8.txt")
+    check(bytes.equal(loaded_bytes, loaded_str), "#load default []const u8")
+
+    // String literal still adapts to []const u8 and cstr when expected
+    raw_lit: []const u8 = "bytes"
+    check(bytes.equal(raw_lit, "bytes"), "lit -> []const u8")
+    cs: cstr = "c-string"
+    check(cs != nil, "lit -> cstr")
+
+    // map[str]i32
+    ages: map[str]i32
+    ages["ada"] = 36
+    ages["grace"] = 85
+    check((ages["ada"] catch 0) == 36 && (ages["grace"] catch 0) == 85, "map[str]i32")
+
+    // json.marshal / json.unmarshal with str field
+    p := Person{ name: "ada", age: 36 }
+    enc := json.marshal(p) catch { #panic("marshal") }
+    p2 := json.unmarshal<Person>(enc) catch { #panic("unmarshal") }
+    check(p2.name == "ada" && p2.age == 36, "json str roundtrip")
+
+    // flags.parse_struct with str field
+    argv: [2]str = ["--host", "0.0.0.0"]
+    opts := flags.parse_struct<Opts>(argv[..]) catch { #panic("flags") }
+    check(opts.host == "0.0.0.0" && opts.port == 8080, "flags str")
+
+    // console.println with str
+    console.println("PASS str {} {}", a, p2.name)
   }
-  check(sum == ('h' + 'e' + 'l' + 'l' + 'o') + (0 + 1 + 2 + 3 + 4), "for-in str")
-
-  // case on str
-  check(classify("alpha") == 1 && classify("gamma") == 2 && classify("") == 0 && classify("z") == -1, "case str")
-
-  // One-way implicit str -> []const u8 coercion (and explicit #cast back)
-  raw_implicit: []const u8 = a
-  check(raw_implicit.len == 5 && bytes.equal(raw_implicit, "hello"), "implicit str -> []const u8")
-  check(bytes.equal(a, "hello"), "str arg to []const u8 param")
-  raw: []const u8 = #cast([]const u8, a)
-  check(raw.len == 5 && bytes.equal(raw, "hello"), "#cast([]const u8, s)")
-  back: str = #cast(str, raw)
-  check(back == a, "#cast(str, bytes)")
-  mut_buf: [3]u8 = ['a', 'b', 'c']
-  from_mut := #cast(str, mut_buf[..])
-  check(from_mut == "abc", "#cast(str, []u8)")
-
-  // Contextual #load into str (valid UTF-8) vs default []const u8
-  loaded_str: str = #load("utf8.txt")
-  check(loaded_str == "hello utf8\n", "#load into str")
-  loaded_bytes := #load("utf8.txt")
-  check(bytes.equal(loaded_bytes, loaded_str), "#load default []const u8")
-
-  // String literal still adapts to []const u8 and cstr when expected
-  raw_lit: []const u8 = "bytes"
-  check(bytes.equal(raw_lit, "bytes"), "lit -> []const u8")
-  cs: cstr = "c-string"
-  check(cs != nil, "lit -> cstr")
-
-  // map.Map<str, i32>
-  ages := map.make_in<str, i32>(arena)
-  defer map.release(&ages)
-  map.insert(&ages, "ada", 36)
-  map.insert(&ages, "grace", 85)
-  check((map.get(&ages, "ada") catch 0) == 36 && (map.get(&ages, "grace") catch 0) == 85, "Map<str, i32>")
-
-  // json.marshal / json.unmarshal with str field
-  p := Person{ name: "ada", age: 36 }
-  enc := json.marshal(arena, p) catch { #panic("marshal") }
-  p2 := json.unmarshal<Person>(arena, enc) catch { #panic("unmarshal") }
-  check(p2.name == "ada" && p2.age == 36, "json str roundtrip")
-
-  // flags.parse_struct with str field
-  argv: [2]str = ["--host", "0.0.0.0"]
-  opts := flags.parse_struct<Opts>(arena, argv[..]) catch { #panic("flags") }
-  check(opts.host == "0.0.0.0" && opts.port == 8080, "flags str")
-
-  // console.println with str
-  console.println("PASS str {} {}", a, p2.name)
 }
 '''
 

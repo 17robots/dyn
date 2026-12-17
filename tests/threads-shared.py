@@ -12,8 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn')).resolve())
 
-GOOD = '''use "heap/mem"
-use "std/console"
+GOOD = '''use "std/console"
 use "std/sync"
 use "std/thread"
 
@@ -37,39 +36,39 @@ fn square(job: *const Job, start: usize, end: usize) {
 nocopy struct Owner { id: u64 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  count: usize = 100000
-  input := mem.push_array<u64>(arena, count)
-  for i in 0..count {
-    input[i] = #cast(u64, i)
-  }
-  hits := sync.locked<u64>(0)
-  job := Job{ input: input, output: mem.push_array<u64>(arena, count), hits: &hits }
-  thread.parallel_for(arena, count, &job, square) catch { #panic("parallel_for") }
-  sum: u64 = 0
-  for value in job.output {
-    sum += value
-  }
-  total := sync.acquire(&hits)
-  console.println("{} {}", sum, total.*)
-  sync.release(&hits)
+  region {
+    count: usize = 100000
+    input := #alloc([]u64, count)
+    for i in 0..count {
+      input[i] = #cast(u64, i)
+    }
+    hits := sync.locked<u64>(0)
+    job := Job{ input: input, output: #alloc([]u64, count), hits: &hits }
+    thread.parallel_for(count, &job, square) catch { #panic("parallel_for") }
+    sum: u64 = 0
+    for value in job.output {
+      sum += value
+    }
+    total := sync.acquire(&hits)
+    console.println("{} {}", sum, total.*)
+    sync.release(&hits)
 
-  owners := sync.channel<Owner>(arena, 2)
-  first := Owner{ id: 7 }
-  sync.send(owners, #take(&first)) catch { #panic("send") }
-  received := sync.receive(owners) catch { #panic("receive") }
-  console.println("{} {}", received.id, first.id)
+    owners := sync.channel<Owner>(2)
+    first := Owner{ id: 7 }
+    sync.send(owners, #take(&first)) catch { #panic("send") }
+    received := sync.receive(owners) catch { #panic("receive") }
+    console.println("{} {}", received.id, first.id)
 
-  words := sync.channel_borrowing<[]const u8>(arena, 1)
-  sync.send(words, "shared") catch { #panic("send") }
-  console.println("{}", sync.receive(words) catch "")
-  thread.parallel_for(arena, 0, &job, square) catch { #panic("empty") }
+    words := sync.channel_borrowing<[]const u8>(1)
+    sync.send(words, "shared") catch { #panic("send") }
+    console.println("{}", sync.receive(words) catch "")
+    thread.parallel_for(0, &job, square) catch { #panic("empty") }
+  }
 }
 '''
 
 ERRORS = {
-    'pointer-channel': ('  c := sync.channel<[]const u8>(arena, 1)\n  _ = c\n',
+    'pointer-channel': ('  c := sync.channel<[]const u8>(1)\n  _ = c\n',
                         'sync.channel: T holds pointers both threads could reach'),
     'locked-copy': ('  a := sync.locked<u64>(1)\n  b := a\n  _ = sync.acquire(&b)\n', 'cannot copy nocopy type'),
 }
@@ -86,8 +85,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-threads-shared-') as temporary:
     for name, (body, message) in ERRORS.items():
         directory = work / name
         directory.mkdir()
-        (directory / 'main.dyn').write_text('use "heap/mem"\nuse "std/sync"\n\nfn main() {\n'
-                                            '  arena := mem.arena_alloc(0)\n  _ = arena\n' + body + '}\n')
+        (directory / 'main.dyn').write_text('use "std/sync"\n\nfn main() {\n'
+                                            '  region {\n' + body + '  }\n}\n')
         result = subprocess.run([DYN, 'check', str(directory)], capture_output=True, text=True, timeout=120)
         assert result.returncode != 0 and message in result.stderr, (name, result)
 print('PASS threads shared: sync.Locked, thread.parallel_for, channels move plain data and nocopy owners')

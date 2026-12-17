@@ -13,25 +13,22 @@ ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 CLI='''use toml "heap/encoding/toml"
 use "std/console"
-use mem "heap/mem"
 use parse "core/parse"
 use fs "std/fs"
 use process "std/process"
 fn main() {
- arena := mem.arena_alloc(0)
- defer { mem.arena_release(arena) }
- args := process.arguments(arena) catch { #panic("cannot read arguments") }
- if args.len != 3 { #panic("arguments") }
- source := fs.read_all(arena, args[1], 16777216) catch { #panic("cannot read a fixture") }
- mark := mem.arena_mark(arena)
- root := toml.parse(arena,source) catch err {
-  if mem.arena_mark(arena) != mark { #panic("rollback") }
-  console.println("ERR {}",parse.offset(err))
-  return
+ region {
+  args := process.arguments() catch { #panic("cannot read arguments") }
+  if args.len != 3 { #panic("arguments") }
+  source := fs.read_all(args[1], 16777216) catch { #panic("cannot read a fixture") }
+  root := toml.parse(source) catch err {
+   console.println("ERR {}",parse.offset(err))
+   return
+  }
+  encoded := toml.encode(root) catch { #panic("encode") }
+  fs.write_all(args[2], encoded) catch { #panic("cannot write a file") }
+  console.println("OK")
  }
- encoded := toml.encode(arena,root) catch { #panic("encode") }
- fs.write_all(args[2], encoded) catch { #panic("cannot write a file") }
- console.println("OK")
 }
 '''
 VALID=[b'',b'x=1\n',b'''title = "TOML Example"
@@ -104,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-toml-') as directory:
   for failure in failures:print(failure)
   raise SystemExit(f'{len(failures)} of {len(cases)} TOML cases failed')
  portable=work/'portable';portable.mkdir()
- probe='use toml "heap/encoding/toml"\nuse mem "heap/mem"\nfn encode_fails(arena: *mem.Arena, root: *const toml.Value) bool {\n _ = toml.encode(arena,root) catch { return true }\n return false\n}\nfn main() {\n arena := mem.arena_alloc(0)\n defer { mem.arena_release(arena) }\n source: ['+str(len(VALID[2]))+']u8 = ['+','.join(map(str,VALID[2]))+']\n root := toml.parse(arena,source[..]) catch { #panic("parse") }\n encoded := toml.encode(arena,root) catch { #panic("encode") }\n _ = toml.parse(arena,encoded) catch { #panic("reparse") }\n cycle := toml.Value{kind:toml.Kind.Table}\n child := toml.Value{kind:toml.Kind.String,key:"x"}\n child.next = &child\n cycle.first = &child\n if !encode_fails(arena,&cycle) { #panic("cycle") }\n}\n'
+ probe='use toml "heap/encoding/toml"\nfn encode_fails(root: *const toml.Value) bool in region {\n _ = toml.encode(root) catch { return true }\n return false\n}\nfn main() {\n region {\n  source: ['+str(len(VALID[2]))+']u8 = ['+','.join(map(str,VALID[2]))+']\n  root := toml.parse(source[..]) catch { #panic("parse") }\n  encoded := toml.encode(root) catch { #panic("encode") }\n  _ = toml.parse(encoded) catch { #panic("reparse") }\n  cycle := toml.Value{kind:toml.Kind.Table}\n  child := toml.Value{kind:toml.Kind.String,key:"x"}\n  child.next = &child\n  cycle.first = &child\n  if !encode_fails(&cycle) { #panic("cycle") }\n }\n}\n'
  (portable/'main.dyn').write_text(probe)
  for target in ('aarch64-linux','riscv64-linux','x86_64-macos','aarch64-macos','x86_64-windows','aarch64-windows','wasm32-wasi'):
   output=work/target

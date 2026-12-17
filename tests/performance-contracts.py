@@ -10,8 +10,7 @@ def run(*args, ok=True, **kwargs):
 with tempfile.TemporaryDirectory(prefix='dyn-performance-') as directory:
     root = Path(directory); src=root/'src'; src.mkdir()
     body=['use bytes "core/bytes"', 'use search "core/bytes/search"', 'use t "std/testing"',
-          '''use mem "heap/mem"
-use chain "heap/container/chain"
+          '''use chain "heap/container/chain"
 use hash "core/hash"
 use io "core/io"
 use bufio "core/bufio"
@@ -85,41 +84,38 @@ fn main() {''']
   }
   table: [1]usize = [99]
   t.expect(prepare_fails("ab", table[..]) && table[0] == 99, "prepare failure atomic")
-  backing: [8192]u8
-  arena := mem.arena_from_buffer(backing[..])
-  built := builder.Builder{ storage: backing[..0], arena: arena }
-  for i in 0..1000 { builder.push(&built, "x") }
-  t.expect(built.length == 1000, "builder growth")
-  t.expect(mem.arena_used(arena) == 1024, "last allocation extends without retained old buffers")
-  view := builder.text(&built)
-  builder.push(&built, view)
-  t.expect(built.length == 2000 && mem.arena_used(arena) == 2048, "self append in place")
-  _ = mem.push<u8>(arena)
-  previous := &built.storage[0]
-  builder.reserve(&built, 4096)
-  t.expect(built.storage.len == 4096, "interleaved growth")
-  t.expect(&built.storage[0] != previous && built.storage[1999] == 'x', "interleaved allocation copied")
-  mem.arena_reset(arena)
-  names := chain.slots<Entry>(arena, 32)
-  initial := mem.arena_used(arena)
-  entries: [30]Entry
-  for i in 0..30 {
-    entries[i].bytes[0] = #cast(u8, i)
-    entries[i].key = entries[i].bytes[..]
-    entries[i].hash = hash.siphash13(3, entries[i].key)
-    entries[i].value = i
-    chain.insert(names, &entries[i])
+  region {
+    built := builder.make_builder(0)
+    for i in 0..1000 { builder.push(&built, "x") }
+    t.expect(builder.len(&built) == 1000, "builder growth")
+    view := builder.text(&built)
+    builder.push(&built, view)
+    t.expect(builder.len(&built) == 2000, "self append")
+    _ = #alloc(u8)
+    builder.reserve(&built, 4096)
+    t.expect(built.buf.cap >= 4096, "interleaved growth")
+    t.expect(builder.bytes(&built)[1999] == 'x', "interleaved allocation copied")
   }
-  t.expect(mem.arena_used(arena) == initial, "insertion does not allocate")
-  key: [1]u8
-  for i in 0..30 { key[0] = #cast(u8, i)
-    found := chain.find(names, hash.siphash13(3, key[..]), key[..], &nil_entry)
-    t.expect(found.value == i, "values")
-    if i % 2 == 0 { t.expect(chain.remove(names, found), "deletion") }
-  }
-  for i in 0..30 { key[0] = #cast(u8, i)
-    found := chain.find(names, hash.siphash13(3, key[..]), key[..], &nil_entry)
-    t.expect((found == &nil_entry) == (i % 2 == 0), "removed entries miss")
+  region {
+    names := chain.slots<Entry>(32)
+    entries: [30]Entry
+    for i in 0..30 {
+      entries[i].bytes[0] = #cast(u8, i)
+      entries[i].key = entries[i].bytes[..]
+      entries[i].hash = hash.siphash13(3, entries[i].key)
+      entries[i].value = i
+      chain.insert(names, &entries[i])
+    }
+    key: [1]u8
+    for i in 0..30 { key[0] = #cast(u8, i)
+      found := chain.find(names, hash.siphash13(3, key[..]), key[..], &nil_entry)
+      t.expect(found.value == i, "values")
+      if i % 2 == 0 { t.expect(chain.remove(names, found), "deletion") }
+    }
+    for i in 0..30 { key[0] = #cast(u8, i)
+      found := chain.find(names, hash.siphash13(3, key[..]), key[..], &nil_entry)
+      t.expect((found == &nil_entry) == (i % 2 == 0), "removed entries miss")
+    }
   }
   values: [10]i64 = [10,9,8,7,6,5,4,3,2,1]
   stats := t.summarize(values[..]) catch { #panic("summarize") }
@@ -143,15 +139,15 @@ fn main() {''']
 use fs "std/fs"
 use io "core/io"
 use "std/console"
-use mem "heap/mem"
 fn main() {
-  arena := mem.arena_alloc(0)
-  created := t.temporary_directory(arena, "dyn-performance-contract") catch { #panic("temporary directory") }
-  t.expect(created.active, "temporary directory")
-  frames: [4]fs.RemovalFrame
-  scratch: [4096]u8
-  t.remove_temporary(&created, frames[..], scratch[..]) catch { #panic("remove temporary directory") }
-  t.expect(!created.active, "remove temporary directory")
+  region {
+    created := t.temporary_directory("dyn-performance-contract") catch { #panic("temporary directory") }
+    t.expect(created.active, "temporary directory")
+    frames: [4]fs.RemovalFrame
+    scratch: [4096]u8
+    t.remove_temporary(&created, frames[..], scratch[..]) catch { #panic("remove temporary directory") }
+    t.expect(!created.active, "remove temporary directory")
+  }
 }
 ''')
         for flags in ([], ['--release']):

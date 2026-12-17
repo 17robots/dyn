@@ -127,16 +127,15 @@ fn main() {
 
 WIN_TLS_SRC = '''use "std/console"
 use "std/net/tls13"
-use mem "heap/mem"
 
 fn main() {
-  arena := mem.arena_alloc(4096)
-  defer mem.arena_release(arena)
-  _ = tls13.load_system_roots(arena) catch {
-    console.println("no-roots")
-    return
+  region {
+    _ = tls13.load_system_roots() catch {
+      console.println("no-roots")
+      return
+    }
+    console.println("ok")
   }
-  console.println("ok")
 }
 '''
 

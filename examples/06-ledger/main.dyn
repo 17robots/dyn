@@ -6,13 +6,11 @@
 //
 // Run: dyn run examples/06-ledger -- examples/06-ledger/expenses.csv
 
-use "heap/container/map"
 use "core/encoding/csv"
 use "core/fmt"
 use "std/fs"
 use "std/console"
 use "core/math"
-use "heap/mem"
 use "std/process"
 use "core/slice"
 
@@ -26,94 +24,95 @@ struct Largest {
 }
 
 fn main() i32 {
-  program := process.start()
-  arena := program.arena
-  if program.args.len != 2 {
-    console.eprintln("usage: ledger FILE.csv")
-    return 2
-  }
-  path := program.args[1]
-  file := fs.read_all(arena, path, 16 << 20) catch err {
-    console.eprintln("ledger: cannot read {}: {}", path, err)
-    return 1
-  }
+  region {
+    args := process.arguments() catch { #panic("cannot read arguments") }
+    if args.len != 2 {
+      console.eprintln("usage: ledger FILE.csv")
+      return 2
+    }
+    path := args[1]
+    file := fs.read_all(path, 16 << 20) catch err {
+      console.eprintln("ledger: cannot read {}: {}", path, err)
+      return 1
+    }
 
-  categories := map.make_in<[]const u8, Total>(arena)
-  months := map.make_in<[]const u8, Total>(arena)
-  largest: Largest
-  skipped: u32 = 0
+    categories: map[[]const u8]Total
+    months: map[[]const u8]Total
+    largest: Largest
+    skipped: u32 = 0
 
-  // One buffer per column: csv.next copies each field, unquoted, into the
-  // buffer it is given, and a record's fields must all stay readable.
-  storage: [Columns][128]u8
-  fields: [Columns][]const u8
-  scan := csv.scanner(file)
-  line: u32 = 0
-  ended := false
-  for !ended {
-    line += 1
-    count: usize = 0
-    record_ended := false
-    for !record_ended {
-      column := count
-      if column >= Columns {
-        column = Columns - 1      // extra fields are read and counted, not kept
+    // One buffer per column: csv.next copies each field, unquoted, into the
+    // buffer it is given, and a record's fields must all stay readable.
+    storage: [Columns][128]u8
+    fields: [Columns][]const u8
+    scan := csv.scanner(file)
+    line: u32 = 0
+    ended := false
+    for !ended {
+      line += 1
+      count: usize = 0
+      record_ended := false
+      for !record_ended {
+        column := count
+        if column >= Columns {
+          column = Columns - 1 // extra fields are read and counted, not kept
+        }
+        field := csv.next(&scan, storage[column][..]) catch {
+          console.eprintln("ledger: {}:{}: not valid CSV", path, line)
+          return 1
+        }
+        if scan.ended {
+          ended = true
+          break
+        }
+        fields[column] = field.text
+        count += 1
+        record_ended = field.end_record
+        ended = field.end_input
       }
-      field := csv.next(&scan, storage[column][..]) catch {
-        console.eprintln("ledger: {}:{}: not valid CSV", path, line)
-        return 1
+      if line == 1 || count == 0 || (count == 1 && fields[0].len == 0) {
+        continue // the header, or a blank line
       }
-      if scan.ended {
-        ended = true
-        break
+      if count != Columns {
+        console.eprintln("ledger: {}:{}: expected {} fields, found {}", path, line, Columns, count)
+        skipped += 1
+        continue
       }
-      fields[column] = field.text
-      count += 1
-      record_ended = field.end_record
-      ended = field.end_input
+      amount := parse_cents(fields[3]) catch {
+        console.eprintln("ledger: {}:{}: bad amount {}", path, line, fields[3])
+        skipped += 1
+        continue
+      }
+      date := fields[0]
+      if date.len < 7 {
+        console.eprintln("ledger: {}:{}: bad date {}", path, line, date)
+        skipped += 1
+        continue
+      }
+      add_to(&categories, fields[1], amount)
+      add_to(&months, date[..7], amount)
+      if amount > largest.amount {
+        largest.amount = amount
+        // fields[2] is overwritten by the next row, so keep a copy, cut to fit.
+        length := math.min(fields[2].len, largest.storage.len)
+        kept := slice.copy(largest.storage[..], fields[2][..length])
+        largest.description = largest.storage[..kept]
+        largest.line = line
+      }
     }
-    if line == 1 || count == 0 || (count == 1 && fields[0].len == 0) {
-      continue                    // the header, or a blank line
-    }
-    if count != Columns {
-      console.eprintln("ledger: {}:{}: expected {} fields, found {}", path, line, Columns, count)
-      skipped += 1
-      continue
-    }
-    amount := parse_cents(fields[3]) catch {
-      console.eprintln("ledger: {}:{}: bad amount {}", path, line, fields[3])
-      skipped += 1
-      continue
-    }
-    date := fields[0]
-    if date.len < 7 {
-      console.eprintln("ledger: {}:{}: bad date {}", path, line, date)
-      skipped += 1
-      continue
-    }
-    add_to(&categories, fields[1], amount)
-    add_to(&months, date[..7], amount)
-    if amount > largest.amount {
-      largest.amount = amount
-      // fields[2] is overwritten by the next row, so keep a copy, cut to fit.
-      length := math.min(fields[2].len, largest.storage.len)
-      kept := slice.copy(largest.storage[..], fields[2][..length])
-      largest.description = largest.storage[..kept]
-      largest.line = line
-    }
-  }
 
-  print_sorted("category", &categories, arena, larger_amount)
-  console.println("")
-  print_sorted("month", &months, arena, earlier_name)
-  console.println("")
-  storage_line: [64]u8
-  // Any amount of cents fits 64 bytes, so the buffer cannot overflow.
-  money := fmt.buffer(storage_line[..])
-  write_cents(&money, largest.amount)
-  console.println("largest: {} ({}, line {})", largest.description, fmt.bytes(&money), largest.line)
-  if skipped > 0 {
-    console.println("skipped {} bad rows", skipped)
+    print_sorted("category", &categories, larger_amount)
+    console.println("")
+    print_sorted("month", &months, earlier_name)
+    console.println("")
+    storage_line: [64]u8
+    // Any amount of cents fits 64 bytes, so the buffer cannot overflow.
+    money := fmt.buffer(storage_line[..])
+    write_cents(&money, largest.amount)
+    console.println("largest: {} ({}, line {})", largest.description, fmt.bytes(&money), largest.line)
+    if skipped > 0 {
+      console.println("skipped {} bad rows", skipped)
+    }
+    return 0
   }
-  return 0
 }

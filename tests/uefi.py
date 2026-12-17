@@ -64,9 +64,10 @@ def expect(condition, message):
 
 
 APP = '''use "std/console"
-use "heap/mem"
 use arch "core/arch/x86_64"
 use uefi "core/arch/x86_64/uefi"
+
+extern fn set_heap "dyn_region_set_heap"(start: usize, end: usize)
 
 firmware: uefi.System
 // An address in data, which the firmware's relocation must fix.
@@ -94,11 +95,12 @@ export fn entry "efi_main"(image: usize, table: usize) usize {
   console.println("dyn efi: console status {}", status)
   free := uefi.largest_free(&firmware)
   console.println("free memory {}", free.end - free.start > 16 * 1024 * 1024)
-  mem.set_region(free.start, free.end)
-  arena := mem.arena_alloc(1024 * 1024)
-  bytes := mem.push_bytes(arena, 64)
-  bytes[5] = 7
-  console.println("arena byte {}", bytes[5])
+  set_heap(free.start, free.end)
+  region {
+    bytes := #alloc([]u8, 64)
+    bytes[5] = 7
+    console.println("arena byte {}", bytes[5])
+  }
   console.println("relocated {}", #cast(usize, &firmware) < 0x7f0000000000)
   exit(0x10)
   return 0
@@ -107,15 +109,15 @@ export fn entry "efi_main"(image: usize, table: usize) usize {
 
 
 MAIN = '''use "std/console"
-use mem "heap/mem"
 use uefi "core/arch/x86_64/uefi"
 
 fn main() {
   console.println("hello from the Dyn UEFI runtime")
-  arena := mem.arena_alloc(64 * 1024 * 1024)
-  bytes := mem.push_bytes(arena, 64)
-  bytes[5] = 7
-  console.println("arena byte {}", bytes[5])
+  region {
+    bytes := #alloc([]u8, 64)
+    bytes[5] = 7
+    console.println("arena byte {}", bytes[5])
+  }
   firmware := uefi.firmware()
   console.println("firmware {} {}", firmware.image != 0, firmware.table != 0)
   console.println("relocated {}", #cast(usize, &firmware) < 0x7f0000000000)
@@ -186,7 +188,6 @@ def aarch64_boot(firmware, disk, work, label):
 
 
 AARCH64_MAIN = '''use "std/console"
-use mem "heap/mem"
 use uefi "core/arch/aarch64/uefi"
 
 // An address in data, which the firmware's relocation must fix.
@@ -194,10 +195,11 @@ greeting: []const u8 = "hello from the UEFI console\\r\\n"
 
 fn main() {
   console.println("hello from the Dyn UEFI runtime")
-  arena := mem.arena_alloc(64 * 1024 * 1024)
-  bytes := mem.push_bytes(arena, 64)
-  bytes[5] = 7
-  console.println("arena byte {}", bytes[5])
+  region {
+    bytes := #alloc([]u8, 64)
+    bytes[5] = 7
+    console.println("arena byte {}", bytes[5])
+  }
   firmware := uefi.firmware()
   console.println("firmware {} {}", firmware.image != 0, firmware.table != 0)
   status := uefi.print(&firmware, greeting)
@@ -208,8 +210,9 @@ fn main() {
 '''
 
 AARCH64_APP = '''use "std/console"
-use mem "heap/mem"
 use uefi "core/arch/aarch64/uefi"
+
+extern fn set_heap "dyn_region_set_heap"(start: usize, end: usize)
 
 firmware: uefi.System
 
@@ -221,11 +224,12 @@ export fn entry "efi_main"(image: usize, table: usize) usize {
   firmware = uefi.system(image, table)
   console.println("dyn efi_main on aarch64\\r")
   free := uefi.largest_free(&firmware)
-  mem.set_region(free.start, free.end)
-  arena := mem.arena_alloc(1024 * 1024)
-  bytes := mem.push_bytes(arena, 64)
-  bytes[5] = 9
-  console.println("arena byte {}\\r", bytes[5])
+  set_heap(free.start, free.end)
+  region {
+    bytes := #alloc([]u8, 64)
+    bytes[5] = 9
+    console.println("arena byte {}\\r", bytes[5])
+  }
   return 0
 }
 '''

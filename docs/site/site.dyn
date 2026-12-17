@@ -2,8 +2,6 @@
 // state of the page being rendered.
 
 use "core/bytes"
-use "heap/container/array"
-use "heap/mem"
 use "heap/path"
 use "heap/strings"
 
@@ -17,11 +15,11 @@ struct Page {
   group: str,     // the navigation group it is listed under
   label: str,     // its name in the navigation
   title: str,     // its first line, as plain text
-  chapter: usize,        // a Book chapter's number, or 0
-  book: bool,            // written in the Book's text format, not Markdown
-  generated: bool,       // generated API/vendor page from site_api.py
-  collapsible: bool,     // collapsed by default in sidebar unless active
-  api_module: bool,      // individual core/heap/std/vendor module reference page
+  chapter: usize, // a Book chapter's number, or 0
+  book: bool,     // written in the Book's text format, not Markdown
+  generated: bool, // generated API/vendor page from site_api.py
+  collapsible: bool, // collapsed by default in sidebar unless active
+  api_module: bool, // individual core/heap/std/vendor module reference page
 }
 
 fn page_section(output: str) str {
@@ -38,14 +36,14 @@ struct Entry {
   excerpt: str,
 }
 
-struct Site {
+nocopy struct Site {
   root: str,
   extra: str,
   output: str,
   release: str,
   pages: []Page,
   lexicon: Lexicon,
-  entries: array.Array<Entry>,
+  entries: [..]Entry,
 }
 
 struct Heading {
@@ -54,15 +52,14 @@ struct Heading {
   title: str,
 }
 
-// One page being rendered. Its HTML, headings and ids live in scratch; what
-// the search index keeps goes in keep.
-struct Render {
+// One page being rendered. Its HTML, headings and ids live in the active
+// scratch region; what the search index keeps is cloned into `keep`.
+nocopy struct Render {
   site: *Site,
   page: usize,
-  keep: *mem.Arena,
-  scratch: *mem.Arena,
-  headings: array.Array<Heading>,
-  ids: array.Array<str>,
+  keep: *region,
+  headings: [..]Heading,
+  ids: [..]str,
   awaiting_excerpt: bool,
   excerpt_entry: usize,
   description: str,
@@ -71,20 +68,21 @@ struct Render {
 
 // "../" once for each directory the page is in, so every link is relative
 // and the site works from any base path, file:// included.
-fn root_prefix(arena: *mem.Arena, output: str) str {
+fn root_prefix(output: str) str in region {
   depth := strings.count_occurrences(output, "/")
-  parts := array.make_in<str>(arena)
+  parts: [..]str
+  #reserve(&parts, depth)
   for _ in 0..depth {
-    array.push(&parts, "../")
+    #push(&parts, "../")
   }
-  return strings.join(arena, parts.items, "")
+  return strings.join(parts[..], "")
 }
 
 // Where a page from the repository (or generated API tree) lands on the site.
-fn output_path(arena: *mem.Arena, source: str) str {
+fn output_path(source: str) str in region {
   if strings.starts_with(source, "api/") {
     ext := path.extension(source)
-    return strings.format(arena, "{}.html", source[..source.len - ext.len])
+    return strings.format("{}.html", source[..source.len - ext.len])
   }
   directory := path.dirname(source)
   name := path.basename(source)
@@ -92,14 +90,14 @@ fn output_path(arena: *mem.Arena, source: str) str {
   if stem == "README" { stem = "index" }
   folder := "guide"
   if strings.starts_with(directory, "docs/book") { folder = "book" }
-  return strings.format(arena, "{}/{}.html", folder, stem)
+  return strings.format("{}/{}.html", folder, stem)
 }
 
 // The id for a heading, as GitHub makes it so links written for the
 // repository work on the site: lower case, spaces to dashes, punctuation
 // other than - and _ dropped, and -1, -2... after a repeat.
-fn heading_id(r: *Render, title: str) str {
-  slug := mem.push_bytes(r.scratch, title.len)
+fn heading_id(r: *Render, title: str) str in region {
+  slug := #alloc([]u8, title.len)
   length: usize = 0
   for byte in title {
     if bytes.ascii_is_alpha(byte) || bytes.ascii_is_digit(byte) || byte == '-' || byte == '_' || byte >= 0x80 {
@@ -113,19 +111,19 @@ fn heading_id(r: *Render, title: str) str {
   return unique_id(r, #cast(str, slug[..length]))
 }
 
-fn unique_id(r: *Render, wanted: str) str {
+fn unique_id(r: *Render, wanted: str) str in region {
   id := wanted
   repeat: usize = 0
   for taken(r, id) {
     repeat += 1
-    id = strings.format(r.scratch, "{}-{}", wanted, repeat)
+    id = strings.format("{}-{}", wanted, repeat)
   }
-  array.push(&r.ids, id)
+  #push(&r.ids, id)
   return id
 }
 
 fn taken(r: *const Render, id: str) bool {
-  for used in r.ids.items {
+  for used in r.ids {
     if used == id { return true }
   }
   return false
@@ -133,13 +131,16 @@ fn taken(r: *const Render, id: str) bool {
 
 // Adds a search entry; the next paragraph rendered becomes its excerpt.
 fn add_entry(r: *Render, anchor: str, title: str) {
-  array.push(&r.site.entries, Entry{
-    page: r.page,
-    anchor: strings.clone(r.keep, anchor),
-    title: strings.clone(r.keep, title),
-  })
+  keep := r.keep
+  in keep {
+    #push(&r.site.entries, Entry{
+      page: r.page,
+      anchor: #clone(anchor),
+      title: #clone(title),
+    })
+  }
   r.awaiting_excerpt = true
-  r.excerpt_entry = r.site.entries.items.len - 1
+  r.excerpt_entry = r.site.entries.len - 1
 }
 
 const ExcerptBytes: usize = 160
@@ -154,13 +155,16 @@ fn excerpt(words: str) str {
   return words[..cut]
 }
 
-fn paragraph_words(r: *Render, words: str) {
+fn paragraph_words(r: *Render, words: str) in region {
   if r.description.len == 0 {
-    r.description = strings.clone(r.keep, excerpt(words))
+    r.description = #clone(excerpt(words))
   }
   if r.awaiting_excerpt {
-    entry := &r.site.entries.items[r.excerpt_entry]
-    entry.excerpt = strings.clone(r.keep, excerpt(words))
+    entry := &r.site.entries[r.excerpt_entry]
+    keep := r.keep
+    in keep {
+      entry.excerpt = #clone(excerpt(words))
+    }
     r.awaiting_excerpt = false
   }
 }
@@ -168,22 +172,22 @@ fn paragraph_words(r: *Render, words: str) {
 // A link as written in a page, as a link on the site: a page of the site
 // becomes a relative link to its HTML, any other file of the repository a
 // link to it on GitHub, and anything with a scheme stays as it is.
-fn resolve_link(r: *Render, href: str) str {
+fn resolve_link(r: *Render, href: str) str in region {
   if href.len == 0 || href[0] == '#' || has_scheme(href) { return href }
   hash := strings.find_byte(href, '#') catch href.len
   target := href[..hash]
   fragment := href[hash..]
   page := r.site.pages[r.page]
-  joined := path.clean(r.scratch, path.join(r.scratch, path.dirname(page.source), target))
+  joined := path.clean(path.join(path.dirname(page.source), target))
   if strings.starts_with(joined, "..") { return href }
   for other in r.site.pages {
     if other.source == joined {
-      return strings.format(r.scratch, "{}{}{}", root_prefix(r.scratch, page.output), other.output, fragment)
+      return strings.format("{}{}{}", root_prefix(page.output), other.output, fragment)
     }
   }
   kind := "blob"
   if path.extension(joined).len == 0 { kind = "tree" }
-  return strings.format(r.scratch, "{}/{}/main/{}{}", Repository, kind, joined, fragment)
+  return strings.format("{}/{}/main/{}{}", Repository, kind, joined, fragment)
 }
 
 fn has_scheme(href: str) bool {

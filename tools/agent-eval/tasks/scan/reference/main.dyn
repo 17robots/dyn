@@ -1,7 +1,6 @@
 use "heap/encoding/json"
 use "std/fs"
 use "std/console"
-use "heap/mem"
 use "core/parse"
 use "heap/path"
 use "std/process"
@@ -9,12 +8,12 @@ use "heap/strings"
 
 // Reads the whole-number "port" of the JSON file at path into value. On
 // failure prints one line that says why and returns false.
-fn port(arena: *mem.Arena, name: str, file: str, value: *i64) bool {
-  text := fs.read_all(arena, file, mem.MiB) catch err {
+fn port(name: str, file: str, value: *i64) bool in region {
+  text := fs.read_all(file, 1024 * 1024) catch err {
     console.eprintln("scan: {}: {}", name, err)
     return false
   }
-  root := json.parse_bytes(arena, text) catch err {
+  root := json.parse_bytes(text) catch err {
     console.eprintln("scan: {}: invalid JSON at byte {}", name, parse.offset(err))
     return false
   }
@@ -34,28 +33,30 @@ fn main() i32 {
     console.eprintln("scan: usage: scan DIR")
     return 1
   }
-  directory := program.args[1]
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  entries := fs.list(arena, directory) catch err {
-    console.eprintln("scan: {}: {}", directory, err)
-    return 1
-  }
-  good: usize = 0
-  bad: usize = 0
-  for entry in entries {
-    if !strings.ends_with(entry.name, ".json") { continue }
-    mark := mem.arena_mark(arena)
-    value: i64 = 0
-    if !port(arena, entry.name, path.join(arena, directory, entry.name), &value) {
-      bad += 1
-    } else {
-      console.println("{} port={}", entry.name, value)
-      good += 1
+  in program.mem {
+    directory := program.args[1]
+    region {
+      entries := fs.list(directory) catch err {
+        console.eprintln("scan: {}: {}", directory, err)
+        return 1
+      }
+      good: usize = 0
+      bad: usize = 0
+      for entry in entries {
+        if !strings.ends_with(entry.name, ".json") { continue }
+        region scratch {
+          value: i64 = 0
+          if !port(entry.name, path.join(directory, entry.name), &value) {
+            bad += 1
+          } else {
+            console.println("{} port={}", entry.name, value)
+            good += 1
+          }
+        }
+      }
+      console.println("good {} bad {}", good, bad)
+      if bad == 0 { return 0 }
     }
-    mem.arena_rewind(arena, mark)
   }
-  console.println("good {} bad {}", good, bad)
-  if bad == 0 { return 0 }
   return 1
 }

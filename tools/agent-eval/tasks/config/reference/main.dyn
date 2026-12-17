@@ -2,7 +2,6 @@ use "heap/encoding/json"
 use "std/fs"
 use "core/io"
 use "std/console"
-use "heap/mem"
 use "core/parse"
 use "std/process"
 
@@ -20,25 +19,27 @@ fn main() i32 {
     console.eprintln("config: usage: config PATH")
     return 1
   }
-  path := program.args[1]
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  text := fs.read_all(arena, path, mem.MiB) catch err {
-    console.eprintln("config: {}: {}", path, err)
-    return 1
+  in program.mem {
+    path := program.args[1]
+    region {
+      text := fs.read_all(path, 1024 * 1024) catch err {
+        console.eprintln("config: {}: {}", path, err)
+        return 1
+      }
+      root := json.parse_bytes(text) catch err {
+        console.eprintln("config: {}: invalid JSON at byte {}", path, parse.offset(err))
+        return 1
+      }
+      name := json.get<str>(root, "name") catch err {
+        console.eprintln("config: {}: \"name\" {}", path, member_problem(err))
+        return 1
+      }
+      port := json.get<i64>(root, "port") catch err {
+        console.eprintln("config: {}: \"port\" {}", path, member_problem(err))
+        return 1
+      }
+      console.println("name={} port={}", name, port)
+    }
   }
-  root := json.parse_bytes(arena, text) catch err {
-    console.eprintln("config: {}: invalid JSON at byte {}", path, parse.offset(err))
-    return 1
-  }
-  name := json.get<str>(root, "name") catch err {
-    console.eprintln("config: {}: \"name\" {}", path, member_problem(err))
-    return 1
-  }
-  port := json.get<i64>(root, "port") catch err {
-    console.eprintln("config: {}: \"port\" {}", path, member_problem(err))
-    return 1
-  }
-  console.println("name={} port={}", name, port)
   return 0
 }

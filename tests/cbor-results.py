@@ -10,7 +10,6 @@ ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 SOURCE=r'''use parse "core/parse"
 use cbor "heap/encoding/cbor"
-use mem "heap/mem"
 use bytes "core/bytes"
 // code: 0 none, 1 Invalid, 2 TooLarge.
 fn code_of(err: parse.ParseErr) u8 {
@@ -26,8 +25,8 @@ fn next(state: *cbor.Reader) Got {
  return Got{ value: item, offset: state.start, found: !state.ended }
 }
 struct Encoded { value: []u8, code: u8 }
-fn encode(arena: *mem.Arena, items: []const cbor.Token) Encoded {
- value := cbor.encode(arena, items) catch err { return Encoded{ code: code_of(err) } }
+fn encode(items: []const cbor.Token) Encoded in region {
+ value := cbor.encode(items) catch err { return Encoded{ code: code_of(err) } }
  return Encoded{ value: value }
 }
 fn check(ok: bool) { if !ok { #panic("CBOR contract") } }
@@ -40,8 +39,7 @@ fn bad(source: []const u8) {
  check(again.code == item.code && again.offset == item.offset)
 }
 fn main() {
- arena := mem.arena_alloc(0)
- defer { mem.arena_release(arena) }
+ region {
  // RFC8949 Appendix A: {"a":1,"b":[2,3]}, indefinite [1,[2,3],4,5].
  golden: []const u8 = "\xa2\x61a\x01\x61b\x82\x02\x03"
  state := cbor.reader(golden)
@@ -52,7 +50,7 @@ fn main() {
  count += 1
  item = next(&state) }
  check(item.code == 0 && count == 7)
- encoded := encode(arena,tokens[..count])
+ encoded := encode(tokens[..count])
  check(encoded.code == 0 && bytes.equal(encoded.value,golden))
  golden = "\x9f\x01\x82\x02\x03\x04\x05\xff"
  state = cbor.reader(golden)
@@ -62,7 +60,7 @@ fn main() {
  count += 1
  item = next(&state) }
  check(item.code == 0 && count == 8)
- encoded = encode(arena,tokens[..count])
+ encoded = encode(tokens[..count])
  check(encoded.code == 0 && bytes.equal(encoded.value,golden))
  golden = "\xbf\x61a\x5f\x42ab\x41c\xff\x61b\x7f\x61d\x62ef\xff\xff"
  state = cbor.reader(golden)
@@ -72,7 +70,7 @@ fn main() {
  count += 1
  item = next(&state) }
  check(item.code == 0)
- encoded = encode(arena,tokens[..count])
+ encoded = encode(tokens[..count])
  check(encoded.code == 0 && bytes.equal(encoded.value,golden))
  // Tags wrap one child, including nested containers and other tags.
  golden = "\x81\xd8\x20\xc0\x81\x61x"
@@ -83,7 +81,7 @@ fn main() {
  count += 1
  item = next(&state) }
  check(item.code == 0 && count == 5)
- encoded = encode(arena,tokens[..count])
+ encoded = encode(tokens[..count])
  check(encoded.code == 0 && bytes.equal(encoded.value,golden))
  floats: []const u8 = "\xf9\x3e\x00\xfa\xbf\xc0\x00\x00\xfb\x3f\xf8\x00\x00\x00\x00\x00\x00\xf9\x00\x01\xf9\x80\x00\xf9\x7c\x00\xf9\x7e\x00"
  state = cbor.reader(floats)
@@ -96,7 +94,7 @@ fn main() {
  nan := next(&state).value.real
  check(nan != nan)
  extremes: [8]cbor.Token = [cbor.Token{kind:cbor.Kind.Unsigned,value:0xffffffffffffffff},cbor.Token{kind:cbor.Kind.Negative,value:0xffffffffffffffff},cbor.Token{kind:cbor.Kind.Bool,boolean:true},cbor.Token{kind:cbor.Kind.Null},cbor.Token{kind:cbor.Kind.Undefined},cbor.Token{kind:cbor.Kind.Simple,value:255},cbor.Token{kind:cbor.Kind.Simple,value:19},cbor.Token{kind:cbor.Kind.Float,real:-1.5}]
- encoded = encode(arena,extremes[..])
+ encoded = encode(extremes[..])
  check(encoded.code == 0)
  state = cbor.reader(encoded.value)
  for expected in extremes {
@@ -115,11 +113,10 @@ fn main() {
  bad("\x81")
  bad("\xc0")
  bad("\x9f")
- mark := mem.arena_mark(arena)
  invalid: [1]cbor.Token = [cbor.Token{kind:cbor.Kind.Tag,value:1}]
- check(encode(arena,invalid[..]).code == 1 && mem.arena_mark(arena) == mark)
+ check(encode(invalid[..]).code == 1)
  invalid[0] = cbor.Token{kind:cbor.Kind.Simple,value:24}
- check(encode(arena,invalid[..]).code == 1 && mem.arena_mark(arena) == mark)
+ check(encode(invalid[..]).code == 1)
  deep: [65]u8
  for i in 0..65 { deep[i] = 0x9f }
  state = cbor.reader(deep[..])
@@ -132,6 +129,7 @@ fn main() {
   actual := next(&state)
   for actual.found { actual = next(&state) }
   check(actual.code == 0 || actual.code == 1)
+ }
  }
 }
 '''

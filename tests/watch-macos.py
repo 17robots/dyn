@@ -44,9 +44,11 @@ fn next_fails(state: *watch.Watcher) bool {
   return false
 }
 fn open_fails(storage: []u8) bool {
-  failed := watch.open(storage) catch { return true }
-  watch.close(&failed)
-  return false
+  region {
+    failed := watch.open(storage) catch { return true }
+    watch.close(&failed)
+    return false
+  }
 }
 fn main() {
   watch.audit_callbacks()
@@ -55,45 +57,49 @@ fn main() {
   require(next_fails(&empty),"default next")
   storage: [1024]u8
   require(open_fails(storage[..271]),"short buffer")
-  opened := watch.open(storage[..]) catch { #panic("FSEvents open") }
-  defer { watch.close(&opened) }
-  require(rejected(&opened,"missing-directory"),"missing path")
-  require(rejected(&opened,"existing"),"file path")
-  current := added(&opened,".")
-  other := added(&opened,"other")
-  require(current != other,"multiple watches")
-  require(added(&opened,".") == current,"repeat add identity")
-  stage("create")
-  await_event(&opened,current,"café-😀",watch.Create,false)
-  stage("write")
-  await_event(&opened,current,"existing",watch.Modify,false)
-  stage("rename")
-  await_event(&opened,current,"renamed",watch.MoveTo,true)
-  watch.acknowledge_rescan(&opened)
-  require(!opened.rescan_required,"rescan acknowledgement")
-  stage("delete")
-  await_event(&opened,current,"renamed",watch.Delete,false)
-  stage("other")
-  await_event(&opened,other,"second",watch.Create,false)
-  require(removed(&opened,current),"remove")
-  require(!removed(&opened,current),"stale remove")
-  stage("removed")
-  await_event(&opened,other,"third",watch.Create,false)
-  for attempt in 0..50 {
-    result := watch.next(&opened) catch { #panic("after remove") }
-    require(opened.ended || result.watch != current,"removed watch delivery")
-    time.sleep(time.Millisecond*10)
+  region {
+    opened := watch.open(storage[..]) catch { #panic("FSEvents open") }
+    defer { watch.close(&opened) }
+    require(rejected(&opened,"missing-directory"),"missing path")
+    require(rejected(&opened,"existing"),"file path")
+    current := added(&opened,".")
+    other := added(&opened,"other")
+    require(current != other,"multiple watches")
+    require(added(&opened,".") == current,"repeat add identity")
+    stage("create")
+    await_event(&opened,current,"café-😀",watch.Create,false)
+    stage("write")
+    await_event(&opened,current,"existing",watch.Modify,false)
+    stage("rename")
+    await_event(&opened,current,"renamed",watch.MoveTo,true)
+    watch.acknowledge_rescan(&opened)
+    require(!opened.rescan_required,"rescan acknowledgement")
+    stage("delete")
+    await_event(&opened,current,"renamed",watch.Delete,false)
+    stage("other")
+    await_event(&opened,other,"second",watch.Create,false)
+    require(removed(&opened,current),"remove")
+    require(!removed(&opened,current),"stale remove")
+    stage("removed")
+    await_event(&opened,other,"third",watch.Create,false)
+    for attempt in 0..50 {
+      result := watch.next(&opened) catch { #panic("after remove") }
+      require(opened.ended || result.watch != current,"removed watch delivery")
+      time.sleep(time.Millisecond*10)
+    }
+    stage("close")
+    // Each close invalidates pending callbacks before freeing/reusing contexts.
+    for iteration in 0..16 {
+      region {
+        pending := watch.open(storage[..]) catch { #panic("pending open") }
+        _ = added(&pending,".")
+        time.sleep(time.Millisecond*5)
+        watch.close(&pending)
+        watch.close(&pending)
+      }
+    }
+    watch.close(&opened)
   }
-  stage("close")
-  // Each close invalidates pending callbacks before freeing/reusing contexts.
-  for iteration in 0..16 {
-    pending := watch.open(storage[..]) catch { #panic("pending open") }
-    _ = added(&pending,".")
-    time.sleep(time.Millisecond*5)
-    watch.close(&pending)
-    watch.close(&pending)
-  }
-  watch.close(&opened)
   stage("passed")
 }
 '''
@@ -111,51 +117,51 @@ fn audit_path(storage: []u8, text: []const u8) *const u8 {
   return path
 }
 pub fn audit_callbacks() {
-  allocation := mem.arena_alloc(mem.ArenaHeader + #alignof(State) + #sizeof(State))
-  defer { mem.arena_release(allocation) }
-  state := mem.push<State>(allocation)
-  slot := &state.slots[0]
-  slot.owner = state
-  slot.id = 7
-  slot.mask = Changes
-  slot.stream = #cast(rawptr, #cast(usize, 1))
-  root := "/watched"
-  slot.length = root.len
-  for i in 0..root.len { slot.root[i] = root[i] }
-  output: [1024]u8
-  watcher := Watcher{state:state,storage:output[..]}
-  name_storage: [128]u8
-  pointers: [1]*const u8 = [audit_path(name_storage[..],"/watched/café-😀")]
-  flags: [1]u32 = [256]
-  ids: [1]u64 = [1]
-  callback(nil,#cast(rawptr, slot),1,#cast(rawptr, &pointers[0]),&flags[0],&ids[0])
-  item := audit_next(&watcher)
-  if !item.found || item.event.watch != 7 || item.event.mask != Create || !bytes.equal(item.event.name,"café-😀") { #panic("callback Unicode child") }
-  for i in 0..128 { name_storage[i] = 0 }
-  if !bytes.equal(item.event.name,"café-😀") { #panic("callback retained borrowed native path") }
-  pointers[0] = audit_path(name_storage[..],"/watched/nested/file")
-  callback(nil,#cast(rawptr, slot),1,#cast(rawptr, &pointers[0]),&flags[0],&ids[0])
-  if audit_next(&watcher).found { #panic("recursive event leaked") }
-  pointers[0] = audit_path(name_storage[..],"/watched/file")
-  flags[0] = 2048
-  callback(nil,#cast(rawptr, slot),1,#cast(rawptr, &pointers[0]),&flags[0],&ids[0])
-  item = audit_next(&watcher)
-  if !item.event.rescan || item.event.cookie != 0 || item.event.mask != (MoveFrom|MoveTo) { #panic("callback rename") }
-  flags[0] = 4
-  callback(nil,#cast(rawptr, slot),1,#cast(rawptr, &pointers[0]),&flags[0],&ids[0])
-  if !audit_next(&watcher).event.rescan || !watcher.rescan_required { #panic("kernel dropped events") }
-  for audit_next(&watcher).found {}
-  acknowledge_rescan(&watcher)
-  for i in 0..80 { publish(slot,"overflow",Create,false) }
-  if !audit_next(&watcher).event.rescan || !watcher.rescan_required { #panic("bounded queue overflow") }
-  count: usize = 0
-  for audit_next(&watcher).found { count += 1 }
-  if count != 63 { #panic("queue capacity") }
-  publish(slot,"reused",Create,false)
-  if !bytes.equal(audit_next(&watcher).event.name,"reused") { #panic("queue wrap/reuse") }
-  watcher.storage = output[..1]
-  publish(slot,"long",Create,false)
-  if !audit_next(&watcher).event.rescan { #panic("short caller output") }
+  region {
+    state := #alloc(State)
+    slot := &state.slots[0]
+    slot.owner = state
+    slot.id = 7
+    slot.mask = Changes
+    slot.stream = #cast(rawptr, #cast(usize, 1))
+    root := "/watched"
+    slot.length = root.len
+    for i in 0..root.len { slot.root[i] = root[i] }
+    output: [1024]u8
+    watcher := Watcher{state:state,storage:output[..]}
+    name_storage: [128]u8
+    pointers: [1]*const u8 = [audit_path(name_storage[..],"/watched/café-😀")]
+    flags: [1]u32 = [256]
+    ids: [1]u64 = [1]
+    callback(nil,#cast(rawptr, slot),1,#cast(rawptr, &pointers[0]),&flags[0],&ids[0])
+    item := audit_next(&watcher)
+    if !item.found || item.event.watch != 7 || item.event.mask != Create || !bytes.equal(item.event.name,"café-😀") { #panic("callback Unicode child") }
+    for i in 0..128 { name_storage[i] = 0 }
+    if !bytes.equal(item.event.name,"café-😀") { #panic("callback retained borrowed native path") }
+    pointers[0] = audit_path(name_storage[..],"/watched/nested/file")
+    callback(nil,#cast(rawptr, slot),1,#cast(rawptr, &pointers[0]),&flags[0],&ids[0])
+    if audit_next(&watcher).found { #panic("recursive event leaked") }
+    pointers[0] = audit_path(name_storage[..],"/watched/file")
+    flags[0] = 2048
+    callback(nil,#cast(rawptr, slot),1,#cast(rawptr, &pointers[0]),&flags[0],&ids[0])
+    item = audit_next(&watcher)
+    if !item.event.rescan || item.event.cookie != 0 || item.event.mask != (MoveFrom|MoveTo) { #panic("callback rename") }
+    flags[0] = 4
+    callback(nil,#cast(rawptr, slot),1,#cast(rawptr, &pointers[0]),&flags[0],&ids[0])
+    if !audit_next(&watcher).event.rescan || !watcher.rescan_required { #panic("kernel dropped events") }
+    for audit_next(&watcher).found {}
+    acknowledge_rescan(&watcher)
+    for i in 0..80 { publish(slot,"overflow",Create,false) }
+    if !audit_next(&watcher).event.rescan || !watcher.rescan_required { #panic("bounded queue overflow") }
+    count: usize = 0
+    for audit_next(&watcher).found { count += 1 }
+    if count != 63 { #panic("queue capacity") }
+    publish(slot,"reused",Create,false)
+    if !bytes.equal(audit_next(&watcher).event.name,"reused") { #panic("queue wrap/reuse") }
+    watcher.storage = output[..1]
+    publish(slot,"long",Create,false)
+    if !audit_next(&watcher).event.rescan { #panic("short caller output") }
+  }
 }
 '''
 

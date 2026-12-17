@@ -1,11 +1,10 @@
-use "heap/mem"
 use "std/console"
 use "std/fs"
 use "std/process"
 
 // Counts the lines of each file named on the command line.
-fn count_lines(arena: *mem.Arena, name: str) usize!fs.IoErr {
-  text := try fs.read_all(arena, name, 1 << 20)
+fn count_lines(name: str) usize!fs.IoErr in region {
+  text := try fs.read_all(name, 1 << 20)
   lines: usize = 0
   for byte in text {
     if byte == '\n' { lines += 1 }
@@ -14,13 +13,15 @@ fn count_lines(arena: *mem.Arena, name: str) usize!fs.IoErr {
 }
 
 fn main() i32 {
-  program := process.start()
-  for name in program.args[1..] {
-    lines := count_lines(program.arena, name) catch err {
-      console.eprintln("{}: {}", name, err)
-      return 1
+  region {
+    args := process.arguments() catch { #panic("cannot read arguments") }
+    for name in args[1..] {
+      lines := count_lines(name) catch err {
+        console.eprintln("{}: {}", name, err)
+        return 1
+      }
+      console.println("{} {}", lines, name)
     }
-    console.println("{} {}", lines, name)
+    return 0
   }
-  return 0
 }

@@ -1,5 +1,4 @@
 use "std/console"
-use mem "heap/mem"
 use fiber "std/fiber"
 use "core/slice"
 
@@ -70,65 +69,64 @@ fn fine(c: *Counter) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(1 << 22)
-  defer mem.arena_release(arena)
-
-  c: Counter
-  f := fiber.alloc(arena, 65536, count, &c) catch { #panic("create") }
-  defer fiber.release(f)
-  resumes := 0
-  for fiber.resume(f) == .Suspended {
-    resumes += 1
-    check(c.steps == #cast(u64, resumes), "one step per resume")
-  }
-  check(f.state == .Done && c.steps == 5, "fiber finished")
-  check(c.total == 15.0, "floats survive switches")
-  check(fiber.resume(f) == .Done, "resume after done")
-  check(fiber.current() == nil, "no fiber outside")
-
-  p: Pair
-  inner := fiber.alloc(arena, 65536, left, &p) catch { #panic("create inner") }
-  p.other = inner
-  outer := fiber.alloc(arena, 65536, nested, &p) catch { #panic("create outer") }
-  check(fiber.resume(outer) == .Done, "nested finishes")
-  check(slice.equal(p.log[..p.length], "xa-b-c-y"), "nested order")
-  fiber.release(inner)
-  fiber.release(outer)
-
-  // A deep recursion inside a 1 MiB fiber stack.
-  depth: u64 = 1000
-  d := fiber.alloc(arena, 1 << 20, deep, &depth) catch { #panic("create deep") }
-  check(fiber.resume(d) == .Done && depth == 0, "deep recursion")
-  fiber.release(d)
-
-  // Isolation: the panic stops only the fiber.
-  crashed: Counter
-  failed := false
-  fiber.run_isolated(arena, 65536, bad, &crashed) catch err {
-    case err {
-      .Panicked => { failed = true }
-      .InvalidInput, .System(_) => {}
+  region {
+    c: Counter
+    f := fiber.alloc(65536, count, &c) catch { #panic("create") }
+    defer fiber.release(f)
+    resumes := 0
+    for fiber.resume(f) == .Suspended {
+      resumes += 1
+      check(c.steps == #cast(u64, resumes), "one step per resume")
     }
-  }
-  check(failed, "isolated panic reported")
-  ok: Counter
-  fiber.run_isolated(arena, 65536, fine, &ok) catch { check(false, "isolated success") }
-  check(ok.steps == 2, "isolated work ran")
-  again := fiber.alloc_isolated(arena, 65536, bad, &crashed) catch { #panic("create isolated") }
-  for fiber.resume(again) == .Suspended {}
-  check(again.state == .Panicked, "second isolated panic")
-  check(slice.equal(fiber.panic_message(again), "request handler bug"), "panic message kept")
-  fiber.release(again)
+    check(f.state == .Done && c.steps == 5, "fiber finished")
+    check(c.total == 15.0, "floats survive switches")
+    check(fiber.resume(f) == .Done, "resume after done")
+    check(fiber.current() == nil, "no fiber outside")
 
-  invalid := false
-  _ = fiber.alloc(arena, 16, fine, &ok) catch err {
-    case err {
-      .InvalidInput => { invalid = true }
-      .System(_), .Panicked => {}
+    p: Pair
+    inner := fiber.alloc(65536, left, &p) catch { #panic("create inner") }
+    p.other = inner
+    outer := fiber.alloc(65536, nested, &p) catch { #panic("create outer") }
+    check(fiber.resume(outer) == .Done, "nested finishes")
+    check(slice.equal(p.log[..p.length], "xa-b-c-y"), "nested order")
+    fiber.release(inner)
+    fiber.release(outer)
+
+    // A deep recursion inside a 1 MiB fiber stack.
+    depth: u64 = 1000
+    d := fiber.alloc(1 << 20, deep, &depth) catch { #panic("create deep") }
+    check(fiber.resume(d) == .Done && depth == 0, "deep recursion")
+    fiber.release(d)
+
+    // Isolation: the panic stops only the fiber.
+    crashed: Counter
+    failed := false
+    fiber.run_isolated(65536, bad, &crashed) catch err {
+      case err {
+        .Panicked => { failed = true }
+        .InvalidInput, .System(_) => {}
+      }
     }
-    check(invalid, "tiny stack is InvalidInput")
-    console.println("fiber ok")
-    return
+    check(failed, "isolated panic reported")
+    ok: Counter
+    fiber.run_isolated(65536, fine, &ok) catch { check(false, "isolated success") }
+    check(ok.steps == 2, "isolated work ran")
+    again := fiber.alloc_isolated(65536, bad, &crashed) catch { #panic("create isolated") }
+    for fiber.resume(again) == .Suspended {}
+    check(again.state == .Panicked, "second isolated panic")
+    check(slice.equal(fiber.panic_message(again), "request handler bug"), "panic message kept")
+    fiber.release(again)
+
+    invalid := false
+    _ = fiber.alloc(16, fine, &ok) catch err {
+      case err {
+        .InvalidInput => { invalid = true }
+        .System(_), .Panicked => {}
+      }
+      check(invalid, "tiny stack is InvalidInput")
+      console.println("fiber ok")
+      return
+    }
+    check(false, "tiny stack accepted")
   }
-  check(false, "tiny stack accepted")
 }

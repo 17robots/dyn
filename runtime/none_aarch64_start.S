@@ -222,8 +222,8 @@ dyn_hook_panic:
     bl dyn_exit
 #endif
 #endif
-// Arena backing: [dyn_memory_start(), dyn_memory_end()), the board's heap.
-// Under UEFI with heap.boot, heap/mem asks these for the pages boot
+// Region backing: [dyn_memory_start(), dyn_memory_end()), the board's heap.
+// Under UEFI with heap.boot, the region runtime asks these for the pages boot
 // services gave (runtime/support/uefi.dyn).
 .global dyn_memory_start
 dyn_memory_start:
@@ -250,6 +250,45 @@ dyn_memory_end:
 #endif
     adrp x0, __dyn_heap_end
     add x0, x0, :lo12:__dyn_heap_end
+    ret
+.global dyn_heap_is_boot
+dyn_heap_is_boot:
+#ifdef DYN_UEFI
+    mov x0, #0
+#else
+#ifdef DYN_RUNTIME_NONE
+    mov x0, #0
+#else
+    adrp x0, .Lheap_boot_val
+    ldr x0, [x0, :lo12:.Lheap_boot_val]
+#endif
+#endif
+    ret
+.global dyn_image_start
+dyn_image_start:
+#ifdef DYN_UEFI
+    mov x0, #0
+#else
+#ifdef DYN_RUNTIME_NONE
+    mov x0, #0
+#else
+    adrp x0, _start
+    add x0, x0, :lo12:_start
+#endif
+#endif
+    ret
+.global dyn_image_end
+dyn_image_end:
+#ifdef DYN_UEFI
+    mov x0, #0
+#else
+#ifdef DYN_RUNTIME_NONE
+    mov x0, #0
+#else
+    adrp x0, .Limage_end_val
+    ldr x0, [x0, :lo12:.Limage_end_val]
+#endif
+#endif
     ret
 .global dyn_panic
 dyn_panic:
@@ -624,6 +663,10 @@ dyn_boot_dtb: .quad 0
 // Weak, so an external linker (which defines no such symbol) gives 0.
 .weak __dyn_image_relocations
 .Limage_relocations: .quad __dyn_image_relocations
+.weak __dyn_heap_boot
+.Lheap_boot_val: .quad __dyn_heap_boot
+.weak __dyn_image_end
+.Limage_end_val: .quad __dyn_image_end
 .bss
 .p2align 12
 dyn_aarch64_boot_table: .zero 4096

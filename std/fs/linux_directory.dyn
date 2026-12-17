@@ -1,6 +1,5 @@
 #target(kernel: linux)
 use io "core/io"
-use mem "heap/mem"
 use cstrings "heap/c"
 use platform "std/os/linux"
 use "std/os/linux/sys"
@@ -166,8 +165,8 @@ fn native_rename(old_path: []const u8, new_path: []const u8) isize {
 // renameat2 RENAME_NOREPLACE where the architecture and file system have
 // it; otherwise a hard link and an unlink, which fail for directories.
 fn native_rename_exclusive(old_path: []const u8, new_path: []const u8) isize {
-  old_storage: [4096 + mem.ArenaBufferOverhead]u8
-  new_storage: [4096 + mem.ArenaBufferOverhead]u8
+  old_storage: [4096]u8
+  new_storage: [4096]u8
   old_raw := terminated(old_path, old_storage[..])
   new_raw := terminated(new_path, new_storage[..])
   if old_raw == nil || new_raw == nil { return -36 }
@@ -203,7 +202,7 @@ fn native_set_permissions(file: *const File, mode: usize) isize {
   return change_mode(file.descriptor, mode)
 }
 fn native_executable(path: []const u8, info: Metadata) bool {
-  storage: [4096 + mem.ArenaBufferOverhead]u8
+  storage: [4096]u8
   raw := terminated(path, storage[..])
   if raw == nil { return false }
   return access_execute(raw, info)
@@ -246,15 +245,15 @@ fn native_clone(source: *const File, path: []const u8, mode: usize, cloned: *boo
 }
 
 fn native_symbolic_link(target: []const u8, link: []const u8) isize {
-  target_storage: [4096 + mem.ArenaBufferOverhead]u8
-  link_storage: [4096 + mem.ArenaBufferOverhead]u8
+  target_storage: [4096]u8
+  link_storage: [4096]u8
   target_raw := terminated(target, target_storage[..])
   link_raw := terminated(link, link_storage[..])
   if target_raw == nil || link_raw == nil { return -36 }
   return sys.syscall3(sys.Symlinkat, target_raw, -100, link_raw)
 }
 fn native_read_link(path: []const u8, destination: []u8) isize {
-  storage: [4096 + mem.ArenaBufferOverhead]u8
+  storage: [4096]u8
   raw := terminated(path, storage[..])
   if raw == nil { return -36 }
   return sys.syscall4(sys.Readlinkat, -100, raw, &destination[0], destination.len)
@@ -267,7 +266,7 @@ fn native_sync_directory(path: []const u8) isize {
   return code
 }
 fn native_truncate(path: []const u8, length: u64) isize {
-  storage: [4096 + mem.ArenaBufferOverhead]u8
+  storage: [4096]u8
   name := terminated(path, storage[..])
   if name == nil { return -36 }
   return sys.syscall2(sys.Truncate, name, length)

@@ -10,21 +10,21 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "std/console"
-use "heap/mem"
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  xs := mem.push_array<f32>(arena, 1000)
-  for i in 0..1000 {
-    xs[i] = #cast(f32, i) * 0.5
-  }
-  e: f32 = 0.0
-  for r in 0..1000 {
+  region {
+    xs := #alloc([]f32, 1000)
     for i in 0..1000 {
-      e += xs[i] * 0.001
+      xs[i] = #cast(f32, i) * 0.5
     }
+    e: f32 = 0.0
+    for r in 0..1000 {
+      for i in 0..1000 {
+        e += xs[i] * 0.001
+      }
+    }
+    console.println("{}", #cast(i64, e))
   }
-  console.println("{}", #cast(i64, e))
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-phi-hole-') as directory:

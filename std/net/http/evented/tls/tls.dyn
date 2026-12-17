@@ -1,7 +1,7 @@
 // TLS for std/net/http/evented through std/net/tls (OpenSSL 3, Linux).
 // Importing this module links libssl and libcrypto; evented itself does not.
 //
-//   context := try tls.server_config_create(arena, "cert.pem", "key.pem")
+//   context := try tls.server_config_alloc("cert.pem", "key.pem")
 //   transport := https.transport(context)
 //   spawner := posix.spawner()
 //   config.transport = &transport
@@ -19,7 +19,6 @@
 #target(kernel: linux)
 
 use io "core/io"
-use mem "heap/mem"
 use evented "std/net/http/evented"
 use provider "std/net/tls"
 use openssl "vendor/openssl/tls"
@@ -96,8 +95,8 @@ alpn_h3: []const u8 = "\x02h3"
 
 // A QUIC server context offering "h3" through ALPN, from PEM files. Release
 // it with tls.config_release after evented.join returns.
-pub fn quic_context(arena: *mem.Arena, certificate: str, key: str) provider.Context!io.IoErr {
-  context := try openssl.quic_server_context_create(arena, #cast([]const u8, certificate), #cast([]const u8, key))
+pub fn quic_context(certificate: str, key: str) provider.Context!io.IoErr {
+  context := try openssl.quic_server_context_create(#cast([]const u8, certificate), #cast([]const u8, key))
   openssl.set_server_alpn(context, &alpn_h3) catch err {
     openssl.context_free_owned(context)
     fail err

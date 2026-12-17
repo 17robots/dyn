@@ -1,11 +1,10 @@
-use "heap/mem"
 use raw_bytes "core/bytes"
 use io "core/io"
 use "core/fmt"
 use "core/slice"
 use parse "core/parse"
 
-// UTF-8 text views (str) and arena-backed string builders. Operations work on
+// UTF-8 text views (str) and region-backed string builders. Operations work on
 // bytes unless named otherwise. Raw byte-slice utilities live in core/bytes,
 // number parsing in core/parse, and line/field scanning in core/text/scanner.
 
@@ -141,36 +140,29 @@ pub fn next_field(state: *Fields) bool {
   return true
 }
 
-// Builders put their output in arena, arena first. Sizes too large to
-// address panic, like any exhausted arena.
+// Builders put their output in the active region. Sizes too large to
+// address panic, like any exhausted region.
 
-// Copies source into arena.
-pub fn clone(arena: *mem.Arena, source: str) str {
-  output := mem.push_bytes(arena, source.len)
-  _ = slice.copy(output, #cast([]const u8, source))
-  return #cast(str, output)
-}
-
-// Copies source into arena with ASCII uppercase letters lowered.
-pub fn ascii_lower(arena: *mem.Arena, source: str) str {
-  output := mem.push_bytes(arena, source.len)
+// Copies source into the active region with ASCII uppercase letters lowered.
+pub fn ascii_lower(source: str) str in region {
+  output := #alloc([]u8, source.len)
   _ = slice.copy(output, #cast([]const u8, source))
   raw_bytes.ascii_lower_in_place(output)
   return #cast(str, output)
 }
 
-// Copies source into arena with ASCII lowercase letters raised.
-pub fn ascii_upper(arena: *mem.Arena, source: str) str {
-  output := mem.push_bytes(arena, source.len)
+// Copies source into the active region with ASCII lowercase letters raised.
+pub fn ascii_upper(source: str) str in region {
+  output := #alloc([]u8, source.len)
   _ = slice.copy(output, #cast([]const u8, source))
   raw_bytes.ascii_upper_in_place(output)
   return #cast(str, output)
 }
 
-// Concatenates left and right into a single allocation in arena.
-pub fn concat(arena: *mem.Arena, left: str, right: str) str {
+// Concatenates left and right into a single allocation in the active region.
+pub fn concat(left: str, right: str) str in region {
   total := checked_add(left.len, right.len)
-  output := mem.push_bytes(arena, total)
+  output := #alloc([]u8, total)
   _ = slice.copy(output, #cast([]const u8, left))
   _ = slice.copy(output[left.len..], #cast([]const u8, right))
   return #cast(str, output)
@@ -184,7 +176,7 @@ fn checked_add(total: usize, more: usize) usize {
 }
 
 // Joins parts with separator between them.
-pub fn join(arena: *mem.Arena, parts: []const str, separator: str) str {
+pub fn join(parts: []const str, separator: str) str in region {
   total: usize = 0
   for i in 0..parts.len {
     total = checked_add(total, parts[i].len)
@@ -192,7 +184,7 @@ pub fn join(arena: *mem.Arena, parts: []const str, separator: str) str {
       total = checked_add(total, separator.len)
     }
   }
-  output := mem.push_bytes(arena, total)
+  output := #alloc([]u8, total)
   at: usize = 0
   sep_bytes := #cast([]const u8, separator)
   for i in 0..parts.len {
@@ -204,10 +196,10 @@ pub fn join(arena: *mem.Arena, parts: []const str, separator: str) str {
   return #cast(str, output)
 }
 
-// Splits source on separator. Only the slice table lives in arena; elements
-// borrow source, so keep both alive. Empty fields, including the last, are
-// kept. Panics when separator is empty.
-pub fn split(arena: *mem.Arena, source: str, separator: str) []str {
+// Splits source on separator. Only the slice table lives in the active region;
+// elements borrow source, so keep both alive. Empty fields, including the last,
+// are kept. Panics when separator is empty.
+pub fn split(source: str, separator: str) []str in region {
   if separator.len == 0 {
     #panic("split separator is empty")
   }
@@ -221,7 +213,7 @@ pub fn split(arena: *mem.Arena, source: str, separator: str) []str {
     count += 1
     at += found + sep_bytes.len
   }
-  values := mem.push_array<str>(arena, count)
+  values := #alloc([]str, count)
   at = 0
   for i in 0..count - 1 {
     end := at + (raw_bytes.find(src_bytes[at..], sep_bytes) catch src_bytes.len - at)
@@ -232,21 +224,21 @@ pub fn split(arena: *mem.Arena, source: str, separator: str) []str {
   return values
 }
 
-// Every integer in text, in a slice from arena, as parse.integers finds
+// Every integer in text, in a slice from the active region, as parse.integers finds
 // them: "Button A: X+94, Y-34" gives [94, -34]. Fails with TooLarge at a
 // number that does not fit an i64.
-pub fn integers(arena: *mem.Arena, text: str) []i64!parse.ParseErr {
+pub fn integers(text: str) []i64!parse.ParseErr in region {
   walk := parse.integers(text)
   count: usize = 0
   for parse.next_integer(&walk) {
     count += 1
   }
   if walk.failed { fail walk.failure }
-  return try parse.integers_to(mem.push_array<i64>(arena, count), text)
+  return try parse.integers_to(#alloc([]i64, count), text)
 }
 
 // A copy of source with every needle replaced. Panics when needle is empty.
-pub fn replace(arena: *mem.Arena, source: str, needle: str, replacement: str) str {
+pub fn replace(source: str, needle: str, replacement: str) str in region {
   if needle.len == 0 {
     #panic("replace needle is empty")
   }
@@ -261,7 +253,7 @@ pub fn replace(arena: *mem.Arena, source: str, needle: str, replacement: str) st
     total = checked_add(total - needle_bytes.len, repl_bytes.len)
     at += found + needle_bytes.len
   }
-  output := mem.push_bytes(arena, total)
+  output := #alloc([]u8, total)
   at = 0
   written: usize = 0
   for {
@@ -277,42 +269,42 @@ pub fn replace(arena: *mem.Arena, source: str, needle: str, replacement: str) st
 }
 
 // value in base 2 through 36. Panics on another base.
-pub fn format_u64_base(arena: *mem.Arena, value: u64, base: u8, uppercase: bool) str {
+pub fn format_u64_base(value: u64, base: u8, uppercase: bool) str in region {
   storage: [64]u8
-  return clone(arena, #cast(str, fmt.u64_base_to(storage[..], value, base, uppercase)))
+  return #clone(#cast(str, fmt.u64_base_to(storage[..], value, base, uppercase)))
 }
 
-// Formats an unsigned 64-bit integer in base 10 into arena.
-pub fn format_u64(arena: *mem.Arena, value: u64) str {
+// Formats an unsigned 64-bit integer in base 10 into the active region.
+pub fn format_u64(value: u64) str in region {
   storage: [20]u8
-  return clone(arena, #cast(str, fmt.u64_decimal_to(storage[..], value)))
+  return #clone(#cast(str, fmt.u64_decimal_to(storage[..], value)))
 }
 
-// Formats a signed 64-bit integer in base 10 into arena.
-pub fn format_i64(arena: *mem.Arena, value: i64) str {
+// Formats a signed 64-bit integer in base 10 into the active region.
+pub fn format_i64(value: i64) str in region {
   storage: [20]u8
-  return clone(arena, #cast(str, fmt.i64_decimal_to(storage[..], value)))
+  return #clone(#cast(str, fmt.i64_decimal_to(storage[..], value)))
 }
 
 // Rounded decimal with up to 15 fractional digits; trailing zeroes are
 // removed. Very small or large magnitudes use a decimal exponent. Not a
 // shortest-roundtrip format. Panics when precision is above 15.
-pub fn format_f64(arena: *mem.Arena, value: f64, precision: usize) str {
+pub fn format_f64(value: f64, precision: usize) str in region {
   if precision > 15 {
     #panic("strings.format_f64: precision above 15")
   }
   storage: [64]u8
-  return clone(arena, #cast(str, fmt.f64_decimal_to(storage[..], value, precision)))
+  return #clone(#cast(str, fmt.f64_decimal_to(storage[..], value, precision)))
 }
 
-// The shortest round-trip text of value in arena storage; see
+// The shortest round-trip text of value in the active region; see
 // fmt.write_f64_shortest. At most 24 bytes.
-pub fn format_f64_shortest(arena: *mem.Arena, value: f64) str {
+pub fn format_f64_shortest(value: f64) str in region {
   storage: [32]u8
   // 32 bytes always fit.
   state := fmt.buffer(storage[..])
   fmt.write_f64_shortest(&state, value)
-  return clone(arena, fmt.text(&state))
+  return #clone(fmt.text(&state))
 }
 
 fn count_write(data: rawptr, source: []const u8) usize!io.IoErr {
@@ -321,11 +313,11 @@ fn count_write(data: rawptr, source: []const u8) usize!io.IoErr {
   return source.len
 }
 
-// Formats into arena using the io.print template language: {} inserts a value,
+// Formats into the active region using the io.print template language: {} inserts a value,
 // {x} an integer in hexadecimal, {{ and }} write literal braces. Allocates exactly the formatted length.
 // A template that does not match its arguments formats with io.print's
 // markers, such as {!missing}.
-pub fn format_arguments(arena: *mem.Arena, template: str, arguments: []const any) str {
+pub fn format_arguments(template: str, arguments: []const any) str in region {
   // Fast single-pass path into stack storage (avoids double template parsing,
   // double formatting, and indirect io.Writer dispatch for typical strings).
   stack: [512]u8
@@ -339,7 +331,7 @@ pub fn format_arguments(arena: *mem.Arena, template: str, arguments: []const any
     }
   }
   if !overflowed && !fmt.overflowed(&fast) {
-    output := mem.push_bytes(arena, fast.length)
+    output := #alloc([]u8, fast.length)
     _ = slice.copy(output, stack[..fast.length])
     return #cast(str, output)
   }
@@ -349,7 +341,7 @@ pub fn format_arguments(arena: *mem.Arena, template: str, arguments: []const any
   io.print_arguments(io.Writer{ data: &size, write: count_write }, template, arguments) catch err {
     if err != .InvalidInput { #panic("strings.format: count") }
   }
-  output := mem.push_bytes(arena, size)
+  output := #alloc([]u8, size)
   buffer := fmt.buffer(output)
   io.print_arguments(io.buffer_writer(&buffer), template, arguments) catch err {
     if err != .InvalidInput { #panic("strings.format: write") }
@@ -357,55 +349,7 @@ pub fn format_arguments(arena: *mem.Arena, template: str, arguments: []const any
   return #cast(str, output)
 }
 
-// Formats template (with `{}` placeholders) and arguments into arena.
-pub fn format(arena: *mem.Arena, template: str, arguments: ...any) str {
-  return format_arguments(arena, template, arguments)
-}
-
-// Singly linked list of string views whose nodes live in an arena. Pushing
-// never copies the bytes; use list_push_format or clone for owned text.
-pub struct ListNode {
-  next: *ListNode,
-  value: str,
-}
-pub nocopy struct List {
-  first: *ListNode,
-  last: *ListNode,
-  count: usize,
-  total: usize,
-}
-
-// Pushes one node; value is not copied.
-pub fn list_push(arena: *mem.Arena, list: *List, value: str) {
-  node := mem.push<ListNode>(arena)
-  node.value = value
-  if list.last == nil { list.first = node } else { list.last.next = node }
-  list.last = node
-  list.count += 1
-  list.total += value.len
-}
-
-// Formats into arena, then pushes the result.
-pub fn list_push_format(arena: *mem.Arena, list: *List, template: str, arguments: ...any) {
-  list_push(arena, list, format_arguments(arena, template, arguments))
-}
-
-// Joins every node into one arena allocation.
-pub fn list_join(arena: *mem.Arena, list: *const List, separator: str) str {
-  size := list.total
-  if list.count > 1 {
-    size += (list.count - 1) * separator.len
-  }
-  output := mem.push_bytes(arena, size)
-  at: usize = 0
-  sep_bytes := #cast([]const u8, separator)
-  node := list.first
-  for node != nil {
-    if node != list.first {
-      at += slice.copy(output[at..], sep_bytes)
-    }
-    at += slice.copy(output[at..], #cast([]const u8, node.value))
-    node = node.next
-  }
-  return #cast(str, output)
+// Formats template (with `{}` placeholders) and arguments into the active region.
+pub fn format(template: str, arguments: ...any) str in region {
+  return format_arguments(template, arguments)
 }

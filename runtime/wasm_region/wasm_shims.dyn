@@ -1,0 +1,68 @@
+// Minimal Wasm32 runtime shims for freestanding region.dyn (browser & WASI).
+extern fn dyn_panic "dyn_panic"(data: *const u8, size: usize)
+extern fn dyn_wasm_grow_pages "dyn_wasm_grow_pages"(pages: usize) usize
+
+const unwind_hint_count: usize = 1
+wasm_page_cur: usize
+wasm_page_end: usize
+
+fn panic_raw(data: *const u8, size: u64) {
+  dyn_panic(data, #cast(usize, size))
+}
+
+fn atomic_claim(_slot: *u64, _expected: u64, _desired: u64) bool {
+  return true
+}
+
+fn atomic_store(slot: *u64, value: u64) {
+  slot.* = value
+}
+
+fn dyn_memory_checks_enabled() bool {
+  return false
+}
+
+fn runtime_pages(bytes: u64) u64 {
+  need := #cast(usize, bytes)
+  if need == 0 { return 0 }
+  // Sub-allocate smaller 4 KiB-aligned blocks out of 64 KiB Wasm pages.
+  if need < 65536 && wasm_page_end >= wasm_page_cur && need <= wasm_page_end - wasm_page_cur {
+    addr := wasm_page_cur
+    wasm_page_cur += need
+    return #cast(u64, addr)
+  }
+  pages := (need + 65535) / 65536
+  if pages == 0 { pages = 1 }
+  old_pages := dyn_wasm_grow_pages(pages)
+  if old_pages == #max(usize) { return 0 }
+  base := old_pages * 65536
+  total := pages * 65536
+  if need < total {
+    wasm_page_cur = base + need
+    wasm_page_end = base + total
+  }
+  return #cast(u64, base)
+}
+
+fn runtime_retire_pages(_address: u64, _bytes: u64) {
+}
+
+fn runtime_free_pages(_address: u64, _bytes: u64) {
+}
+
+fn runtime_discard_pages(_address: u64, _bytes: u64) {
+}
+
+fn runtime_reserve_va(_bytes: u64) u64 {
+  return 0
+}
+
+fn runtime_commit_va(_address: u64, _bytes: u64) bool {
+  return false
+}
+
+fn runtime_release_va(_address: u64, _bytes: u64) {
+}
+
+fn trace_write(_data: *const u8, _size: u64) {
+}

@@ -15,7 +15,6 @@ SOURCE = """use "core/bytes"
 use "core/fmt"
 use "core/io"
 use "core/sync/atomic"
-use "heap/mem"
 use "std/fiber"
 use "std/fs"
 use "std/net/http"
@@ -116,42 +115,41 @@ fn test_fs_alias() {
 }
 
 fn test_thread_and_pools() {
-  arena := mem.arena_alloc(256 * mem.KiB)
-  defer mem.arena_release(arena)
+  region {
+    // thread.run + join
+    c := Counter{}
+    t := thread.spawn(bump, &c, thread.SpawnOptions{}) catch { #panic("thread.run") }
+    thread.join(t) catch { #panic("thread.join") }
 
-  // thread.run + join
-  c := Counter{}
-  t := thread.spawn(arena, bump, &c, thread.SpawnOptions{}) catch { #panic("thread.run") }
-  thread.join(t) catch { #panic("thread.join") }
+    // thread.scope_run
+    scope := thread.scope()
+    for i in 0..4 {
+      _ = i
+      thread.scope_spawn(&scope, bump, &c, thread.SpawnOptions{}) catch { #panic("scope_run") }
+    }
+    thread.scope_join(&scope)
 
-  // thread.scope_run
-  scope := thread.scope(arena)
-  for i in 0..4 {
-    _ = i
-    thread.scope_spawn(&scope, bump, &c, thread.SpawnOptions{}) catch { #panic("scope_run") }
+    // std/thread/pool.open
+    p := tpool.open(tpool.Options{ workers: 2 }) catch { #panic("pool.open") }
+    for i in 0..6 {
+      _ = i
+      if !tpool.submit(p, bump, &c) { #panic("pool.submit") }
+    }
+    tpool.wait(p)
+    tpool.stop(p) catch { #panic("pool.stop") }
+
+    // std/fiber.pool_open + inferred pool_submit
+    fp := fiber.pool_open(fiber.PoolOptions{ workers: 2 }) catch { #panic("fiber.pool_open") }
+    defer fiber.pool_shutdown(fp)
+    for i in 0..5 {
+      _ = i
+      fiber.pool_submit(fp, bump_fiber, &c) catch { #panic("fiber.pool_submit") }
+    }
+    fiber.pool_wait_idle(fp)
+
+    got := atomic.load_u64(&c.total, atomic.Acquire)
+    if got != 16 { #panic("wrong total count") }
   }
-  thread.scope_join(&scope)
-
-  // std/thread/pool.open
-  p := tpool.open(arena, tpool.Options{ workers: 2 }) catch { #panic("pool.open") }
-  for i in 0..6 {
-    _ = i
-    if !tpool.submit(p, bump, &c) { #panic("pool.submit") }
-  }
-  tpool.wait(p)
-  tpool.stop(p) catch { #panic("pool.stop") }
-
-  // std/fiber.pool_open + inferred pool_submit
-  fp := fiber.pool_open(arena, fiber.PoolOptions{ workers: 2 }) catch { #panic("fiber.pool_open") }
-  defer fiber.pool_shutdown(fp)
-  for i in 0..5 {
-    _ = i
-    fiber.pool_submit(fp, bump_fiber, &c) catch { #panic("fiber.pool_submit") }
-  }
-  fiber.pool_wait_idle(fp)
-
-  got := atomic.load_u64(&c.total, atomic.Acquire)
-  if got != 16 { #panic("wrong total count") }
 }
 
 fn main() {}

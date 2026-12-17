@@ -93,7 +93,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-http-serve-') as temporary:
 # listener across workers. Both targets build; the Windows one runs under wine.
 PORTABLE = '''use "core/parse"
 use "core/io"
-use "heap/mem"
 use "std/net/socket"
 use "std/net/http"
 use "std/net/http/evented"
@@ -107,16 +106,16 @@ fn hello(response: *http.Response, request: *const http.Request, state: *Site) !
 }
 
 fn main() i32 {
-  config := evented.default_config()
-  config.connections_per_worker = 16
-  arena := mem.arena_alloc(evented.storage_size(config, 2) + mem.MiB)
-  defer mem.arena_release(arena)
-  arguments := process.arguments(arena) catch { return 1 }
-  if arguments.len != 2 { return 2 }
-  port := parse.value<u16>(arguments[1]) catch { return 2 }
-  workers: [2]evented.Worker
-  evented.serve(arena, workers[..], socket.ipv4(127, 0, 0, 1, port), config, hello, &site) catch { return 1 }
-  return 0
+  region {
+    config := evented.default_config()
+    config.connections_per_worker = 16
+    arguments := process.arguments() catch { return 1 }
+    if arguments.len != 2 { return 2 }
+    port := parse.value<u16>(arguments[1]) catch { return 2 }
+    workers: [2]evented.Worker
+    evented.serve(workers[..], socket.ipv4(127, 0, 0, 1, port), config, hello, &site) catch { return 1 }
+    return 0
+  }
 }
 '''
 ran = ''

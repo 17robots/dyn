@@ -15,8 +15,6 @@ SOURCE = '''// A status-shaped type of the fixture's own is defined at the end.
 use "std/fs"
 use "core/io"
 use "std/console"
-use "heap/mem"
-use "std/process"
 
 struct Counts { lines: u64 }
 struct Note { failed: bool, count: u32 }
@@ -30,22 +28,21 @@ fn record(note: *Note) {
 }
 
 fn main() {
-  program := process.start()
-  arena := program.arena
+  region {
   lost: Status
   save(&lost, "out.txt")
   status: Status
-  text := load(arena, &status, "in.txt", 1024)
+  text := load(&status, "in.txt", 1024)
   if status.failed { return }
   console.println("{}", text.len)
   other: Status
-  data := load(arena, &other, "in.txt", 1024)
+  data := load(&other, "in.txt", 1024)
   if data.len == 0 {
     console.println("missing")
   }
   _ = other
   third: Status
-  more := load(arena, &third, "in.txt", 1024)
+  more := load(&third, "in.txt", 1024)
   if third.failed { return }
   if more.len == 0 {
     console.println("empty file")
@@ -81,6 +78,7 @@ fn main() {
   twice: Note
   record(&twice)
   record(&twice)
+  }
 }
 
 // Status-shaped helpers: the lint knows no function by name.
@@ -89,10 +87,10 @@ fn save(status: *Status, path: str) {
   fs.remove(path) catch err { record_err(status, err) }
 }
 
-fn load(arena: *mem.Arena, status: *Status, path: str, maximum: usize) []u8 {
+fn load(status: *Status, path: str, maximum: usize) []u8 in region {
   empty: []u8
   if status.failed { return empty }
-  data := fs.read_all(arena, path, maximum) catch err {
+  data := fs.read_all(path, maximum) catch err {
     record_err(status, err)
     return empty
   }
@@ -135,15 +133,17 @@ with tempfile.TemporaryDirectory(prefix='dyn-vet-unread-') as temporary:
     vetted = subprocess.run([DYN, 'vet', str(project)], capture_output=True, text=True, timeout=60, env=env)
     warnings = [line for line in vetted.stderr.splitlines() if 'warning:' in line]
     assert vetted.returncode == 1 and len(warnings) == 4, vetted.stderr
+    def line_of(text):
+        return next(n for n, line in enumerate(SOURCE.splitlines(), 1) if text in line)
     def found(*parts):
         return any(all(part in line for part in parts) for line in warnings)
-    assert found('main.dyn:22:3:', "'lost' is only ever passed by pointer and never read"), warnings
-    assert found('main.dyn:30:6:', "an empty 'data' does not mean the call failed", "test 'other'"), warnings
+    assert found(f'main.dyn:{line_of("lost: Status")}:3:', "'lost' is only ever passed by pointer and never read"), warnings
+    assert found(f'main.dyn:{line_of("if data.len == 0")}:6:', "an empty 'data' does not mean the call failed", "test 'other'"), warnings
     # A type of the user's own with the same shape is found the same way.
-    assert found('main.dyn:48:3:', "'mine' is only ever passed by pointer"), warnings
+    assert found(f'main.dyn:{line_of("mine: Note")}:3:', "'mine' is only ever passed by pointer"), warnings
     # A status given a new value before what was recorded in it is read; one
     # read in between, or none passed since, is fine.
-    assert found('main.dyn:52:3:', "'reused' gets a new value before what the calls recorded in it is read"), warnings
+    assert found(f'main.dyn:{line_of("reused = Status{}")}:3:', "'reused' gets a new value before what the calls recorded in it is read"), warnings
     checked = subprocess.run([DYN, 'check', str(project)], capture_output=True, text=True, timeout=60, env=env)
     assert checked.returncode == 0, checked.stderr
 print('PASS vet unread state: lost failures, statuses reset before they are read, empty results as failure tests, and state carried between calls, by shape')

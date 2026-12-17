@@ -70,6 +70,7 @@ enum {
   DYN_TYPE_F32X3,
   DYN_TYPE_F64X3,
   DYN_TYPE_CSTR,
+  DYN_TYPE_REGION,
   /* 27-bit index per composite kind (134,217,728 types per kind, all <= INT_MAX). */
   DYN_TYPE_STRUCT_BASE = 0x08000000,
   DYN_TYPE_ENUM_BASE = 0x10000000,
@@ -138,7 +139,18 @@ typedef enum {
   DYN_EXPR_ASM_RESULT,
   /* Expression if / case: lowered to statements in sema_errors.inc before IR. */
   DYN_EXPR_IF,
-  DYN_EXPR_CASE
+  DYN_EXPR_CASE,
+  /* Built-in regions: lowered in sema_errors.inc before IR. */
+  DYN_EXPR_REGION_CONFIG,
+  DYN_EXPR_ALLOC,
+  DYN_EXPR_CLEAR,
+  DYN_EXPR_ADOPT,
+  DYN_EXPR_CLONE,
+  DYN_EXPR_PUSH,
+  DYN_EXPR_POP,
+  DYN_EXPR_DELETE,
+  DYN_EXPR_RESERVE,
+  DYN_EXPR_UPSERT
 } DynExprKind;
 static inline bool dyn_type_is_param(DynType t) {
   return t >= DYN_TYPE_PARAM_BASE && t < DYN_TYPE_PARAM_BASE + DYN_MAX_TYPE_PARAMS;
@@ -240,7 +252,8 @@ typedef enum {
   DYN_OP_BIT_OR,
   DYN_OP_BIT_XOR,
   DYN_OP_SHL,
-  DYN_OP_SHR
+  DYN_OP_SHR,
+  DYN_OP_IN
 } DynOperator;
 
 typedef struct {
@@ -253,6 +266,7 @@ typedef struct {
   bool enum_match : 1; /* x == .Variant / x == .Variant(v) on a payload enum */
   bool pointer_binding : 1; /* x == .Variant(*v) */
   bool catch_break : 1; /* a catch block that some `break value` leaves */
+  bool thread_local_capture : 1; /* thread.spawn call capturing function-local stack storage */
   DynType type;
   DynSpan span;
   DynExprId left, right;
@@ -269,12 +283,12 @@ typedef struct {
   };
 } DynAstExpr;
 _Static_assert(sizeof(DynAstExpr) <= 48, "DynAstExpr grew past 48 bytes");
-_Static_assert(DYN_EXPR_CASE <= UINT8_MAX, "DynExprKind no longer fits uint8_t");
+_Static_assert(DYN_EXPR_UPSERT <= UINT8_MAX, "DynExprKind no longer fits uint8_t");
 static inline bool dyn_expr_has_block(const DynAstExpr *e) {
   return (e->kind == DYN_EXPR_CATCH && e->boolean) ||
          e->kind == DYN_EXPR_IF || e->kind == DYN_EXPR_CASE;
 }
-_Static_assert(DYN_OP_SHR <= UINT8_MAX, "DynOperator no longer fits uint8_t");
+_Static_assert(DYN_OP_IN <= UINT8_MAX, "DynOperator no longer fits uint8_t");
 typedef struct {
   DynSpan name;
   DynExprId expression;
@@ -297,6 +311,7 @@ typedef struct {
   bool packed;
   bool is_union;
   bool nocopy;
+  bool has_region_drop;
   bool is_public;
   uint64_t module_owner;
   uint32_t field_start, field_count;
@@ -306,8 +321,18 @@ typedef struct {
      struct. template_of is the template's id plus one. An instance whose
      arguments still name type parameters only appears in generic signatures. */
   bool is_template, open_instance;
+  bool is_dyn_array;
+  bool is_map, is_map_entry;
+  DynType elem_type;
+  DynType key_type, val_type, entry_type;
+  DynSpan map_hash_span, map_eq_span;
+  uint32_t map_hash_fn, map_eq_fn;
+  bool map_checked;
+  bool defaults_resolved, defaults_resolving;
+  DynAstCompactRef template_node;
   uint32_t template_of, type_param_count;
   DynType type_args[DYN_MAX_TYPE_PARAMS];
+  DynType type_defaults[DYN_MAX_TYPE_PARAMS];
 } DynAstStruct;
 typedef struct {
   DynSpan name;
@@ -326,12 +351,16 @@ typedef struct {
   bool explicit_tags;
   /* nocopy enum: values move with #take, never copy. */
   bool nocopy;
+  bool has_region_drop;
   bool is_public;
   uint64_t module_owner;
   /* Generic enums follow generic structs: see DynAstStruct. */
   bool is_template, open_instance;
+  bool defaults_resolved, defaults_resolving;
+  DynAstCompactRef template_node;
   uint32_t template_of, type_param_count;
   DynType type_args[DYN_MAX_TYPE_PARAMS];
+  DynType type_defaults[DYN_MAX_TYPE_PARAMS];
   /* Synthetic closed enum union `A | B` (variants are sorted constituent enums). */
   bool is_error_union;
   /* Synthetic return-only `T!E` (variant 0 = Ok(T), variant 1 = Err(E)). */
@@ -376,6 +405,7 @@ typedef struct {
   DynType return_type;
   uint32_t param_start, param_count;
   bool variadic;
+  bool in_region;
 } DynAstFnType;
 typedef struct {
   DynSpan name;
@@ -393,11 +423,11 @@ typedef struct {
   size_t length;
 } DynAstString;
 typedef struct {
-  DynSpan span, name, link_name, variadic_name;
+  DynSpan span, name, link_name, variadic_name, region_name;
   DynType return_type;
   uint32_t param_start, param_count, body_start, body_count, local_start,
       local_count;
-  bool is_main, foreign, variadic, is_public, interface_only;
+  bool is_main, foreign, variadic, is_public, interface_only, in_region;
   /* export fn: emitted under link_name, always kept, C-boundary types only. */
   bool exported;
   /* The body is only #asm statements: no prologue, frame or stack check;
@@ -412,6 +442,7 @@ typedef struct {
   uint64_t module_owner;
   DynType variadic_type;
   uint32_t variadic_local_id;
+  uint32_t region_local_id;
   uint32_t explicit_align;
 } DynAstFn;
 typedef struct {
@@ -424,6 +455,7 @@ typedef struct {
   uint32_t function, param_start, param_count, type_param_count;
   DynType return_pattern;
   DynSpan type_names[DYN_MAX_TYPE_PARAMS];
+  DynType type_defaults[DYN_MAX_TYPE_PARAMS];
   bool variadic;
   DynSpan variadic_name;
   DynType variadic_pattern;
@@ -453,7 +485,9 @@ typedef enum {
   DYN_STMT_PANIC,
   DYN_STMT_ASSERT, /* #assert in a body; sema checks it per instance and leaves a no-op */
   DYN_STMT_FAIL,
-  DYN_STMT_ERRDEFER
+  DYN_STMT_ERRDEFER,
+  DYN_STMT_REGION,
+  DYN_STMT_IN
 } DynStmtKind;
 typedef struct {
   uint8_t kind;
@@ -473,7 +507,7 @@ typedef struct {
   uint32_t body_start, body_count, else_start, else_count, loop_depth, loop_id,
       target_loop_id, case_arm_start, case_arm_count;
 } DynAstStmt;
-_Static_assert(DYN_STMT_ERRDEFER <= UINT8_MAX, "DynStmtKind no longer fits uint8_t");
+_Static_assert(DYN_STMT_IN <= UINT8_MAX, "DynStmtKind no longer fits uint8_t");
 /* A text case with more string patterns than this dispatches through integer
    cases on its length and chosen bytes instead of testing each pattern in
    turn. Sema then gives it a second hidden u32 local, local_id + 1, that holds
@@ -483,15 +517,20 @@ typedef struct {
   DynSpan name;
   DynType type;
   bool active, is_const, used, has_untyped, loop_variable, from_literal;
-  /* Declared from a call's pointer or slice, such as mem.push<T>(arena):
+  /* Declared from a call's pointer or slice, such as #alloc(T):
      memory that outlives this function's frame (vet). */
   bool from_call;
+  bool thread_local_capture;
   DynExprId untyped;
   /* x := 0: the integer literal that gave this local its default type, so an
      assignment of a wider value can suggest declaring x wider instead. */
   DynExprId literal;
   /* Block nesting where the name lives; a nested block may shadow it. */
   uint32_t depth;
+  /* Region escape depth (0 = global/static, 1 = stack frame, 2+ = nested region)
+     and owning struct local_id + 1 when scoped to `in x.mem`. */
+  uint32_t region_depth;
+  uint32_t region_owner;
   uint32_t owner_function;
 } DynAstLocal;
 typedef struct {
@@ -615,6 +654,9 @@ DynType dyn_ast_struct_instance(DynAstProgram *, uint32_t template_id, const Dyn
 DynType dyn_ast_enum_instance(DynAstProgram *, uint32_t template_id, const DynType *args);
 DynType dyn_ast_intern_error_union(DynAstProgram *, const DynType *members, uint32_t count);
 DynType dyn_ast_intern_fallible(DynAstProgram *, DynType ok_type, DynType err_type);
+DynType dyn_ast_intern_dyn_array(DynAstProgram *, DynType elem_type);
+DynType dyn_ast_intern_map(DynAstProgram *, DynType key_type, DynType val_type,
+                           DynSpan hash_span, DynSpan eq_span, const DynSource *s);
 /* Whether a type still names a type parameter. */
 bool dyn_ast_type_is_open(DynAstProgram *, DynType);
 /* Add an instance of a generic with concrete type arguments. The body is lowered later by dyn_ast_lower_instance. Returns the function id. */

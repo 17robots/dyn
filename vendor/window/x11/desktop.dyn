@@ -11,11 +11,11 @@ use "core/slice"
 const text_limit: usize = 256
 const clipboard_limit: usize = 16777216
 const clipboard_transfers: usize = 4
-struct ClipboardSend { arena: *mem.Arena, bytes: []u8, requestor: usize, property: usize, offset: usize }
+nocopy struct ClipboardSend { mem: region, bytes: []u8, requestor: usize, property: usize, offset: usize }
 
 pub enum Cursor { Arrow, Text, Hand, ResizeX, ResizeY }
 
-pub struct Desktop {
+pub nocopy struct Desktop {
   method: rawptr, context: rawptr,
   text: [text_limit]u8, text_length: usize,
   backspace: bool, delete: bool, left: bool, right: bool, home: bool, end: bool,
@@ -25,10 +25,10 @@ pub struct Desktop {
   clipboard_atom: usize, utf8_atom: usize, targets_atom: usize, property_atom: usize, incr_atom: usize,
   clipboard_chunk: usize, outgoing: [clipboard_transfers]ClipboardSend,
   // Text this window offers while it owns the clipboard.
-  owned: []u8, owned_arena: *mem.Arena, owned_length: usize, owns: bool,
+  owned: []u8, owned_mem: region, owned_length: usize, owns: bool,
   // The most recent clipboard text received from another client.
-  received: []u8, received_arena: *mem.Arena, received_length: usize, paste_pending: bool,
-  incoming_arena: *mem.Arena, incoming: bool, incoming_failed: bool, paste_kind: Problem, paste_owner: usize, paste_ordered: bool,
+  received: []u8, received_mem: region, received_length: usize, paste_pending: bool,
+  incoming_buf: [..]u8, incoming_mem: region, incoming: bool, incoming_failed: bool, paste_kind: Problem, paste_owner: usize, paste_ordered: bool,
   // Received text waiting for the next poll to report it as a paste.
   paste_ready: bool,
   cursors: [5]usize, cursor: Cursor,
@@ -392,7 +392,8 @@ fn preedit_draw(_context: rawptr, data: rawptr, call: *PreeditDraw) {
 
 // The most recent pasted text, borrowed until the next paste request/reply or close.
 pub fn clipboard(window: *const Window) []const u8 {
-  return window.desktop.received[..window.desktop.received_length]
+  if window.desktop.received_length == 0 { return "" }
+  return #slice(&window.desktop.received[0], window.desktop.received_length)
 }
 
 // The current input method composition, or an inactive one.
@@ -435,15 +436,18 @@ pub fn set_text_input(window: *Window, enabled: bool, x, y, width, height: i32) 
 
 fn desktop_close(window: *Window) {
   desktop := &window.desktop
-  mem.arena_release(desktop.owned_arena)
-  desktop.owned_arena = nil
-  mem.arena_release(desktop.received_arena)
-  desktop.received_arena = nil
-  mem.arena_release(desktop.incoming_arena)
-  desktop.incoming_arena = nil
+  empty: []u8
+  empty_buf: [..]u8
+  desktop.owned = empty
+  desktop.owned_length = 0
+  #clear(&desktop.owned_mem)
+  desktop.received = empty
+  desktop.received_length = 0
+  #clear(&desktop.received_mem)
+  desktop.incoming_buf = #take(&empty_buf)
+  #clear(&desktop.incoming_mem)
   for i in 0..clipboard_transfers {
-    mem.arena_release(desktop.outgoing[i].arena)
-    desktop.outgoing[i].arena = nil
+    clipboard_send_release(&desktop.outgoing[i])
   }
   if desktop.context != nil {
     destroy_input_context(desktop.context)
@@ -704,29 +708,42 @@ fn clipboard_finish(window: *Window, deferred: bool) {
   desktop.paste_pending = false
   desktop.incoming = false
   if !desktop.incoming_failed {
-    incoming := clipboard_bytes(desktop.incoming_arena)
-    if !utf8.valid(incoming) {
-      clipboard_fail(desktop)
-    }
-    for byte in incoming {
-      if byte == 0 {
-        clipboard_fail(desktop)
+    bad := false
+    in desktop.incoming_mem {
+      incoming := desktop.incoming_buf[..]
+      if !utf8.valid(incoming) {
+        bad = true
+      }
+      for byte in incoming {
+        if byte == 0 {
+          bad = true
+        }
       }
     }
+    if bad {
+      clipboard_fail(desktop)
+    }
   }
+  empty_buf: [..]u8
   if !desktop.incoming_failed {
-    mem.arena_release(desktop.received_arena)
-    desktop.received_arena = nil
-    desktop.received_arena = desktop.incoming_arena
-    desktop.incoming_arena = nil
-    desktop.received = clipboard_bytes(desktop.received_arena)
+    #clear(&desktop.received_mem)
+    empty: []u8
+    if desktop.incoming_buf.len != 0 {
+      in desktop.received_mem {
+        desktop.received = #clone(desktop.incoming_buf[..])
+      }
+    } else {
+      desktop.received = empty
+    }
     desktop.received_length = desktop.received.len
+    desktop.incoming_buf = #take(&empty_buf)
+    #clear(&desktop.incoming_mem)
     desktop.paste_kind = .None
     if deferred { desktop.paste_ready = true } else { desktop.paste = true }
     clipboard_deliver(window)
   } else {
-    mem.arena_release(desktop.incoming_arena)
-    desktop.incoming_arena = nil
+    desktop.incoming_buf = #take(&empty_buf)
+    #clear(&desktop.incoming_mem)
   }
 }
 
@@ -759,13 +776,20 @@ fn clipboard_request(window: *Window, emit_ordered: bool) {
   desktop.incoming_failed = false
   desktop.paste_kind = .InvalidInput
   desktop.incoming = false
-  mem.arena_release(desktop.incoming_arena)
-  desktop.incoming_arena = nil
+  empty_buf: [..]u8
+  desktop.incoming_buf = #take(&empty_buf)
+  #clear(&desktop.incoming_mem)
   desktop.paste_owner = get_owner(window.display, desktop.clipboard_atom)
   desktop.owns = desktop.paste_owner == window.handle
   if desktop.owns {
-    desktop.incoming_arena = clipboard_arena(desktop.owned_length)
-    _ = slice.copy(mem.push_bytes(desktop.incoming_arena, desktop.owned_length), desktop.owned[..desktop.owned_length])
+    if desktop.owned_length != 0 {
+      in desktop.incoming_mem {
+        #reserve(&desktop.incoming_buf, desktop.owned_length)
+        for byte in desktop.owned[..desktop.owned_length] {
+          #push(&desktop.incoming_buf, byte)
+        }
+      }
+    }
     clipboard_finish(window, true)
     return
   }
@@ -822,10 +846,16 @@ fn clipboard_read(window: *Window, incremental: bool) {
     }
   }
   if !desktop.incoming_failed && count != 0 {
-    if desktop.incoming_arena == nil {
-      desktop.incoming_arena = mem.arena_from_source(mem.pages(clipboard_limit + mem.ArenaHeader))
+    chunk := #slice(data, count)
+    in desktop.incoming_mem {
+      need := desktop.incoming_buf.len + count
+      if need > desktop.incoming_buf.cap {
+        #reserve(&desktop.incoming_buf, need)
+      }
+      for byte in chunk {
+        #push(&desktop.incoming_buf, byte)
+      }
     }
-    _ = slice.copy(mem.push_bytes(desktop.incoming_arena, count), #slice(data, count))
   }
   if data != nil {
     _ = free(data)
@@ -840,9 +870,12 @@ fn clipboard_read(window: *Window, incremental: bool) {
 }
 
 fn clipboard_send_release(transfer: *ClipboardSend) {
-  mem.arena_release(transfer.arena)
-  transfer.arena = nil
-  transfer.* = ClipboardSend{}
+  #clear(&transfer.mem)
+  empty: []u8
+  transfer.bytes = empty
+  transfer.requestor = 0
+  transfer.property = 0
+  transfer.offset = 0
 }
 
 // ICCCM INCR: each deletion acknowledges one property; the owner then writes
@@ -937,9 +970,12 @@ fn desktop_selection(window: *Window, event: *Event) {
           for i in 0..clipboard_transfers {
             transfer := &desktop.outgoing[i]
             if transfer.requestor == 0 {
-              transfer.arena = clipboard_arena(desktop.owned_length)
-              transfer.bytes = mem.push_bytes(transfer.arena, desktop.owned_length)
-              _ = slice.copy(transfer.bytes, desktop.owned[..desktop.owned_length])
+              #clear(&transfer.mem)
+              in transfer.mem {
+                owned_copy := #alloc([]u8, desktop.owned_length)
+                _ = slice.copy(owned_copy, desktop.owned[..desktop.owned_length])
+                transfer.bytes = owned_copy
+              }
               transfer.requestor = request.requestor
               transfer.property = property
               // Event selection is per connection. This window belongs to the
@@ -987,21 +1023,26 @@ pub fn try_set_clipboard(window: *Window, text: []const u8) !io.IoErr {
   for byte in text {
     if byte == 0 { fail .InvalidInput }
   }
-  arena := clipboard_arena(text.len)
-  owned := mem.push_bytes(arena, text.len)
-  _ = slice.copy(owned, text)
   desktop := &window.desktop
   _ = set_owner(window.display, desktop.clipboard_atom, window.handle, 0)
   if get_owner(window.display, desktop.clipboard_atom) != window.handle {
-    mem.arena_release(arena)
     fail .Library(#cast(isize, 0))
   }
-  mem.arena_release(desktop.owned_arena)
-  desktop.owned_arena = nil
-  desktop.owned_arena = arena
-  arena = nil
-  desktop.owned = owned
-  desktop.owned_length = owned.len
+  region staged {
+    staged_copy := #clone(text)
+    #clear(&desktop.owned_mem)
+    empty: []u8
+    if staged_copy.len != 0 {
+      in desktop.owned_mem {
+        owned := #alloc([]u8, staged_copy.len)
+        _ = slice.copy(owned, staged_copy)
+        desktop.owned = owned
+      }
+    } else {
+      desktop.owned = empty
+    }
+    desktop.owned_length = staged_copy.len
+  }
   desktop.owns = true
   _ = flush(window.display)
 }
@@ -1052,8 +1093,8 @@ pub fn box_input(window: *const Window) box.Input {
     composition_handled: desktop.composition_handled,
     copy: desktop.copy, cut: desktop.cut, paste: desktop.paste,
   }
-  if desktop.paste {
-    value.clipboard = desktop.received[..desktop.received_length]
+  if desktop.paste && desktop.received_length != 0 {
+    value.clipboard = #slice(&desktop.received[0], desktop.received_length)
   }
   value.composition_cursor = -1
   if desktop.composition.active != 0 {
@@ -1085,18 +1126,7 @@ pub fn set_size(window: *Window, width, height: i32) !io.IoErr {
 }
 
 fn clipboard_incoming_used(desktop: *Desktop) usize {
-  if desktop.incoming_arena == nil { return 0 }
-  return mem.arena_used(desktop.incoming_arena)
-}
-
-fn clipboard_arena(size: usize) *mem.Arena {
-  backing := math.max(size, 1) + mem.ArenaHeader
-  return mem.arena_from_source(mem.pages(backing))
-}
-fn clipboard_bytes(arena: *const mem.Arena) []u8 {
-  empty: []u8
-  if arena == nil { return empty }
-  return arena.data[mem.ArenaHeader..mem.ArenaHeader + mem.arena_used(arena)]
+  return desktop.incoming_buf.len
 }
 
 // What stopped a step, inside this module; None when nothing did.

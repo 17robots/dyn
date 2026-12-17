@@ -1,11 +1,10 @@
 // System font discovery without fontconfig. scan walks the platform font
 // directories, maps each TrueType file just long enough to read its family,
-// style, weight, slant and pitch, and returns entries in the caller's arena.
+// style, weight, slant and pitch, and returns entries in the active region.
 // Faces that heap/font cannot open (CFF-flavored OpenType and collections)
 // are skipped.
 
 use io "core/io"
-use mem "heap/mem"
 use fs "std/fs"
 use font "heap/font"
 use process "std/process"
@@ -27,9 +26,9 @@ pub const nil_entry: Entry = Entry{}
 
 const depth_limit: usize = 8
 
-// A name table string as UTF-8 in arena: Windows Unicode records in English
-// preferred, then any Windows Unicode record, then Macintosh Roman ASCII.
-fn name(arena: *mem.Arena, names: []const u8, wanted: u16) str {
+// A name table string as UTF-8 in the active region: Windows Unicode records in
+// English preferred, then any Windows Unicode record, then Macintosh Roman ASCII.
+fn name(names: []const u8, wanted: u16) str in region out {
   if names.len < 6 { return "" }
   count := #cast(usize, binary.load_u16_be(names[2..]))
   storage := #cast(usize, binary.load_u16_be(names[4..]))
@@ -64,45 +63,46 @@ fn name(arena: *mem.Arena, names: []const u8, wanted: u16) str {
   if offset > names.len || length > names.len - offset { return "" }
   raw := names[offset..offset + length]
   if best_rank == 1 {
-    copied := mem.push_bytes(arena, length)
     for i in 0..length {
       if raw[i] >= 128 || raw[i] == 0 { return "" }
-      copied[i] = raw[i]
     }
-    return #cast(str, copied)
+    if length == 0 { return "" }
+    in out {
+      copied := #alloc([]u8, length)
+      for i in 0..length {
+        copied[i] = raw[i]
+      }
+      return #cast(str, copied)
+    }
   }
   if length % 2 != 0 { return "" }
-  output := mem.push_bytes(arena, length / 2 * 3 + 4)
-  used: usize = 0
-  at: usize = 0
-  for at + 1 < length {
-    unit := #cast(u32, binary.load_u16_be(raw[at..]))
-    at += 2
-    if unit >= 0xd800 && unit <= 0xdbff {
-      if at + 1 >= length { return "" }
-      low := #cast(u32, binary.load_u16_be(raw[at..]))
-      if low < 0xdc00 || low > 0xdfff { return "" }
+  region scratch {
+    output := #alloc([]u8, length / 2 * 3 + 4)
+    used: usize = 0
+    at: usize = 0
+    for at + 1 < length {
+      unit := #cast(u32, binary.load_u16_be(raw[at..]))
       at += 2
-      unit = 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00)
-    } else if unit >= 0xdc00 && unit <= 0xdfff { return "" }
-    if unit == 0 { return "" }
-    used += utf8.encode(output[used..], unit)
+      if unit >= 0xd800 && unit <= 0xdbff {
+        if at + 1 >= length { return "" }
+        low := #cast(u32, binary.load_u16_be(raw[at..]))
+        if low < 0xdc00 || low > 0xdfff { return "" }
+        at += 2
+        unit = 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00)
+      } else if unit >= 0xdc00 && unit <= 0xdfff { return "" }
+      if unit == 0 { return "" }
+      used += utf8.encode(output[used..], unit)
+    }
+    if used == 0 { return "" }
+    in out {
+      return #cast(str, #clone(output[..used]))
+    }
   }
-  return #cast(str, output[..used])
 }
 
-// Describes a supported TrueType face. Strings are owned by arena; invalid
-// data returns nil_entry. No input bytes are retained.
-pub fn describe(arena: *mem.Arena, path: str, data: []const u8) Entry {
-  mark := mem.arena_mark(arena)
-  result := describe_data(arena, path, data)
-  if result.family.len == 0 {
-    mem.arena_rewind(arena, mark)
-  }
-  return result
-}
-
-fn describe_data(arena: *mem.Arena, path: str, data: []const u8) Entry {
+// Describes a supported TrueType face. Strings are owned by the active region;
+// invalid data returns nil_entry. No input bytes are retained.
+pub fn describe(path: str, data: []const u8) Entry in region out {
   if data.len < 12 || binary.load_u32_be(data) != 65536 { return nil_entry }
   count := #cast(usize, binary.load_u16_be(data[4..]))
   if count > (data.len - 12) / 16 { return nil_entry }
@@ -115,31 +115,35 @@ fn describe_data(arena: *mem.Arena, path: str, data: []const u8) Entry {
   _ = font.open(data) catch { return nil_entry }
   names := font.table(data, 0x6e616d65) catch { return nil_entry }
   if names.offset == 0 { return nil_entry }
-  // Typographic family and subfamily (16, 17) group weights under one name.
-  family := name(arena, names.value, 16)
-  if family.len == 0 {
-    family = name(arena, names.value, 1)
-  }
-  style := name(arena, names.value, 17)
-  if style.len == 0 {
-    style = name(arena, names.value, 2)
-  }
-  if family.len == 0 { return nil_entry }
-  entry := Entry{ path: strings.clone(arena, path), family: family, style: style, weight: 400 }
-  os2 := font.table(data, 0x4f532f32) catch font.Table{}
-  if os2.value.len >= 64 {
-    value := binary.load_u16_be(os2.value[4..])
-    if value >= 1 && value <= 1000 {
-      entry.weight = value
+  region scratch {
+    // Typographic family and subfamily (16, 17) group weights under one name.
+    family := name(names.value, 16)
+    if family.len == 0 {
+      family = name(names.value, 1)
     }
-    // fsSelection bit 0 is italic.
-    entry.italic = (binary.load_u16_be(os2.value[62..]) & 1) != 0
+    if family.len == 0 { return nil_entry }
+    style := name(names.value, 17)
+    if style.len == 0 {
+      style = name(names.value, 2)
+    }
+    in out {
+      entry := Entry{ path: #clone(path), family: #clone(family), style: #clone(style), weight: 400 }
+      os2 := font.table(data, 0x4f532f32) catch font.Table{}
+      if os2.value.len >= 64 {
+        value := binary.load_u16_be(os2.value[4..])
+        if value >= 1 && value <= 1000 {
+          entry.weight = value
+        }
+        // fsSelection bit 0 is italic.
+        entry.italic = (binary.load_u16_be(os2.value[62..]) & 1) != 0
+      }
+      post := font.table(data, 0x706f7374) catch font.Table{}
+      if post.value.len >= 16 {
+        entry.monospace = binary.load_u32_be(post.value[12..]) != 0
+      }
+      return entry
+    }
   }
-  post := font.table(data, 0x706f7374) catch font.Table{}
-  if post.value.len >= 16 {
-    entry.monospace = binary.load_u32_be(post.value[12..]) != 0
-  }
-  return entry
 }
 
 fn font_file(name: str) bool {
@@ -156,7 +160,7 @@ fn map_file(path: str) []const u8!io.IoErr {
   return try fs.map(&handle)
 }
 
-fn visit(arena: *mem.Arena, scratch: *mem.Arena, walk: *Walk, directory: str, depth: usize) {
+fn visit(walk: *Walk, directory: str, depth: usize) in region out {
   if depth > depth_limit || walk.count == walk.entries.len { return }
   storage: [8192]u8
   listing := fs.open_directory(directory, storage[..]) catch { return }
@@ -164,62 +168,59 @@ fn visit(arena: *mem.Arena, scratch: *mem.Arena, walk: *Walk, directory: str, de
   for walk.count < walk.entries.len {
     item := fs.next_entry(&listing) catch { break }
     if listing.ended { break }
-    mark := mem.arena_mark(scratch)
-    parts: [2]str = [directory, item.name]
-    path := strings.join(scratch, parts[..], "/")
-    if item.kind == .Directory {
-      // Directories recurse with their own scratch path, then release it.
-      visit(arena, scratch, walk, path, depth + 1)
-    } else if font_file(item.name) && walk.count < walk.entries.len {
-      // An unreadable font file is skipped.
-      mapped := map_file(path) catch {
-        mem.arena_rewind(scratch, mark)
-        continue
-      }
-      entry_mark := mem.arena_mark(arena)
-      entry := describe(arena, path, mapped)
-      fs.unmap(&mapped)
-      if entry.family.len != 0 {
-        walk.entries[walk.count] = entry
-        walk.count += 1
-      } else {
-        mem.arena_rewind(arena, entry_mark)
+    region scratch {
+      parts: [2]str = [directory, item.name]
+      path := strings.join(parts[..], "/")
+      if item.kind == .Directory {
+        // Directories recurse with their own scratch path, then release it.
+        in out {
+          visit(walk, path, depth + 1)
+        }
+      } else if font_file(item.name) && walk.count < walk.entries.len {
+        // An unreadable font file is skipped.
+        mapped := map_file(path) catch {
+          continue
+        }
+        in out {
+          entry := describe(path, mapped)
+          if entry.family.len != 0 {
+            walk.entries[walk.count] = entry
+            walk.count += 1
+          }
+        }
+        fs.unmap(&mapped)
       }
     }
-    mem.arena_rewind(scratch, mark)
   }
 }
 
 // Walks explicit directories, at most limit entries and eight levels deep.
 // Unreadable paths and unsupported faces are skipped. No symlink directories
-// are followed. Returned paths and metadata belong to arena. Enumeration order
-// is filesystem order; callers can reorder entries before fallback selection.
-pub fn scan_directories(arena: *mem.Arena, directories: []const str, limit: usize) []Entry {
-  walk := Walk{ entries: mem.push_array<Entry>(arena, limit) }
-  scratch := mem.arena_alloc(16777216)
-  defer {
-    mem.arena_release(scratch)
-  }
+// are followed. Returned paths and metadata belong to the active region.
+// Enumeration order is filesystem order; callers can reorder entries before
+// fallback selection.
+pub fn scan_directories(directories: []const str, limit: usize) []Entry in region {
+  walk := Walk{ entries: #alloc([]Entry, limit) }
   for directory in directories {
-    visit(arena, scratch, &walk, directory, 0)
+    visit(&walk, directory, 0)
   }
   return walk.entries[..walk.count]
 }
 
 // Fonts in platform system and user directories, at most limit entries.
 // This does not read fontconfig configuration or platform font registries.
-pub fn scan(arena: *mem.Arena, limit: usize) []Entry {
-  scratch := mem.arena_alloc(16777216)
-  defer {
-    mem.arena_release(scratch)
+pub fn scan(limit: usize) []Entry in region out {
+  region scratch {
+    directories: [6]str
+    count := font_directories(directories[..])
+    in out {
+      return scan_directories(directories[..count], limit)
+    }
   }
-  directories: [6]str
-  count := font_directories(scratch, directories[..])
-  return scan_directories(arena, directories[..count], limit)
 }
 
-fn home(arena: *mem.Arena) str {
-  return process.environment_or(arena, "HOME", "")
+fn home() str in region {
+  return process.environment_or("HOME", "")
 }
 
 fn closeness(entry: *const Entry, weight: u16, italic: bool) u32 {

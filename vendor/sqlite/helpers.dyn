@@ -1,6 +1,3 @@
-use "heap/mem"
-use "core/slice"
-
 // Shorter forms for the usual statement life: run a write, read a first row,
 // walk rows. Each gives the statement back ready for its next use, also when
 // it fails.
@@ -59,14 +56,13 @@ pub fn bytes(statement: *const Statement, index: usize) []const u8 {
   if pointer == nil || length <= 0 { return "" }
   return #slice(pointer, length)
 }
-pub fn text(arena: *mem.Arena, statement: *const Statement, index: usize) []const u8 {
+pub fn text(statement: *const Statement, index: usize) []const u8 in region {
   value := bytes(statement, index)
-  copy := mem.push_bytes(arena, value.len)
-  _ = slice.copy(copy, value)
-  return copy
+  if value.len == 0 { return "" }
+  return #clone(value)
 }
-pub fn text_str(arena: *mem.Arena, statement: *const Statement, index: usize) str {
-  return #cast(str, text(arena, statement, index))
+pub fn text_str(statement: *const Statement, index: usize) str in region {
+  return #cast(str, text(statement, index))
 }
 pub fn borrowed_str(statement: *const Statement, index: usize) str {
   return #cast(str, bytes(statement, index))

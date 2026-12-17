@@ -29,7 +29,6 @@ def array(values):
 
 SOURCE = f'''use fmt "core/fmt"
 use "std/console"
-use mem "heap/mem"
 use "core/slice"
 const unsigned: [{len(unsigned)}]u64 = [
 {array(unsigned)}

@@ -236,8 +236,7 @@ static bool el_skip_race_span(const DynSource *s, DynSpan span) {
       const char *p = s->maps[i].path;
       if (!p) return false;
       if (strstr(p, "/std/sync/") || strstr(p, "/std/thread/") ||
-          strstr(p, "/heap/mem/") || strstr(p, "/std/os/") ||
-          strstr(p, "/runtime/"))
+          strstr(p, "/std/os/") || strstr(p, "/runtime/"))
         return true;
       return false;
     }
@@ -2026,7 +2025,8 @@ static void el_debug_frame(ErrLower *el, Sema *sema, ElFrame *f, ErrStmtBuf *pre
 static void sema_lower_errors_function(Sema *sema, DynAstProgram *a, uint32_t fn_id, bool has_errdefer,
                                        bool instrument_race, uint32_t race_read_fn,
                                        uint32_t race_write_fn, uint32_t set_memory_checks_fn,
-                                       uint32_t memory_exit_fn, const uint32_t *frame_fns) {
+                                       uint32_t memory_exit_fn, uint32_t set_region_stats_fn,
+                                       uint32_t report_region_stats_fn, const uint32_t *frame_fns) {
   DynAstFn *fn = &a->functions[fn_id];
   bool is_fall = type_is_fallible(a, fn->return_type);
   bool is_fall_main = fn->is_main && is_fall;
@@ -2059,11 +2059,52 @@ static void sema_lower_errors_function(Sema *sema, DynAstProgram *a, uint32_t fn
   if (el.oom) { el_buf_free(&frame_prefix); return; }
   bool prepend_failed = el.failed_local != UINT32_MAX;
   bool prepend_memory_checks = fn->is_main && set_memory_checks_fn != UINT32_MAX;
+  bool prepend_region_stats = fn->is_main && set_region_stats_fn != UINT32_MAX;
   bool append_ok = is_fall && el.fn_ok == DYN_TYPE_VOID;
-  if (prepend_failed || prepend_memory_checks || append_ok || frame_prefix.count) {
+  if (prepend_failed || prepend_memory_checks || prepend_region_stats || append_ok || frame_prefix.count) {
     ErrStmtBuf full;
     el_buf_init(&full);
     DynSpan fspan = a->functions[fn_id].span;
+    if (prepend_region_stats) {
+      DynExprId one = sema_push_expr(a, (DynAstExpr){
+          .kind = DYN_EXPR_INT, .type = DYN_TYPE_U64, .span = fspan,
+          .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .integer = 1});
+      if (one != DYN_NO_EXPR && el_reserve_item(a)) {
+        uint32_t istart = (uint32_t)a->item_count;
+        a->items[a->item_count++] = (DynAstItem){.expression = one, .field_index = UINT32_MAX};
+        DynExprId call = sema_push_expr(a, (DynAstExpr){
+            .kind = DYN_EXPR_CALL, .type = DYN_TYPE_VOID, .span = fspan,
+            .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .integer = set_region_stats_fn,
+            .item_start = istart, .item_count = 1});
+        if (call != DYN_NO_EXPR)
+          el_buf_push(&full, el_push_stmt(&el, (DynAstStmt){
+              .kind = DYN_STMT_EXPR, .span = fspan, .expression = call,
+              .target = DYN_NO_EXPR, .local_id = UINT32_MAX,
+              .loop_depth = 0, .target_loop_id = UINT32_MAX}), a);
+      }
+      if (report_region_stats_fn != UINT32_MAX) {
+        DynExprId report = sema_push_expr(a, (DynAstExpr){
+            .kind = DYN_EXPR_CALL, .type = DYN_TYPE_VOID, .span = fspan,
+            .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .integer = report_region_stats_fn,
+            .item_start = (uint32_t)a->item_count, .item_count = 0});
+        uint32_t report_stmt = report == DYN_NO_EXPR ? UINT32_MAX : el_push_stmt(&el, (DynAstStmt){
+            .kind = DYN_STMT_EXPR, .span = fspan, .expression = report,
+            .target = DYN_NO_EXPR, .local_id = UINT32_MAX,
+            .loop_depth = 0, .target_loop_id = UINT32_MAX});
+        if (report_stmt != UINT32_MAX) {
+          ErrStmtBuf body;
+          el_buf_init(&body);
+          el_buf_push(&body, report_stmt, a);
+          uint32_t body_start = 0, body_count = 0;
+          el_commit_children(&el, &body, &body_start, &body_count);
+          el_buf_free(&body);
+          el_buf_push(&full, el_push_stmt(&el, (DynAstStmt){
+              .kind = DYN_STMT_DEFER, .span = fspan, .expression = DYN_NO_EXPR,
+              .target = DYN_NO_EXPR, .local_id = UINT32_MAX, .body_start = body_start,
+              .body_count = body_count, .loop_depth = 0, .target_loop_id = UINT32_MAX}), a);
+        }
+      }
+    }
     if (prepend_memory_checks) {
       DynExprId one = sema_push_expr(a, (DynAstExpr){
           .kind = DYN_EXPR_INT, .type = DYN_TYPE_U64, .span = fspan,
@@ -2194,6 +2235,9 @@ static bool el_relocate_fn_locals(DynAstProgram *a, uint32_t fn_id) {
     if (fn->variadic && fn->variadic_local_id != UINT32_MAX &&
         fn->variadic_local_id >= old_start && fn->variadic_local_id - old_start < old_count)
       fn->variadic_local_id = fn->variadic_local_id - old_start + new_start;
+    if (fn->in_region && fn->region_local_id != UINT32_MAX &&
+        fn->region_local_id >= old_start && fn->region_local_id - old_start < old_count)
+      fn->region_local_id = fn->region_local_id - old_start + new_start;
     for (size_t i = 0; i < a->expansion_count; ++i) {
       if (!a->expansions[i].global && a->expansions[i].target >= old_start &&
           a->expansions[i].target - old_start < old_count)
@@ -2224,8 +2268,11 @@ static void sema_lower_errors_all(Sema *sema, DynAstProgram *a, const DynSource 
       frames ? prelude_function(a, s, "dyn_debug_zero") : UINT32_MAX};
   frames = frames && frame_fns[0] != UINT32_MAX && frame_fns[1] != UINT32_MAX && frame_fns[2] != UINT32_MAX;
   bool race = opt && opt->race && !s->context.runtime_support;
+  bool region_stats = opt && opt->region_stats && !s->context.runtime_support;
   uint32_t set_memory_checks_fn = check_memory ? prelude_function(a, s, "dyn_set_memory_checks") : UINT32_MAX;
   uint32_t memory_exit_fn = check_memory ? prelude_function(a, s, "dyn_memory_exit") : UINT32_MAX;
+  uint32_t set_region_stats_fn = region_stats ? prelude_function(a, s, "dyn_region_set_stats") : UINT32_MAX;
+  uint32_t report_region_stats_fn = region_stats ? prelude_function(a, s, "dyn_region_report_stats") : UINT32_MAX;
   uint32_t race_read_fn = race ? prelude_function(a, s, "dyn_race_read") : UINT32_MAX;
   uint32_t race_write_fn = race ? prelude_function(a, s, "dyn_race_write") : UINT32_MAX;
   for (uint32_t f = 0; f < a->function_count && !a->allocation_failed; ++f) {
@@ -2235,12 +2282,16 @@ static void sema_lower_errors_all(Sema *sema, DynAstProgram *a, const DynSource 
     bool fn_race = race && race_read_fn != UINT32_MAX && race_write_fn != UINT32_MAX &&
                    !el_skip_race_span(s, fn->span);
     bool fn_memory_checks = fn->is_main && set_memory_checks_fn != UINT32_MAX;
+    bool fn_region_stats = fn->is_main && set_region_stats_fn != UINT32_MAX;
     bool fn_frame = frames && fn->local_count && !fn->asm_only && el_program_function(s, fn->span);
-    if (!sema_fn_needs_error_lowering(a, fn, &has_errdefer) && !fn_race && !fn_memory_checks && !fn_frame) continue;
+    if (!sema_fn_needs_error_lowering(a, fn, &has_errdefer) && !fn_race && !fn_memory_checks && !fn_region_stats && !fn_frame) continue;
     if (!el_relocate_fn_locals(a, f)) return;
     sema_lower_errors_function(sema, a, f, has_errdefer, fn_race, race_read_fn, race_write_fn,
                                fn_memory_checks ? set_memory_checks_fn : UINT32_MAX,
-                               fn_memory_checks ? memory_exit_fn : UINT32_MAX, fn_frame ? frame_fns : NULL);
+                               fn_memory_checks ? memory_exit_fn : UINT32_MAX,
+                               fn_region_stats ? set_region_stats_fn : UINT32_MAX,
+                               fn_region_stats ? report_region_stats_fn : UINT32_MAX,
+                               fn_frame ? frame_fns : NULL);
     fn = &a->functions[f];
     fn->local_count = (uint32_t)a->local_count - fn->local_start;
     if (fn->is_main) {

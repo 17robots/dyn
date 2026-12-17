@@ -198,7 +198,6 @@ for _ in range(250):
 
 DIFF = r'''use diff "heap/text/diff"
 use "std/console"
-use "heap/mem"
 use "core/panic"
 const Olds: [COUNT][]const u8 = [
   OLDS
@@ -207,7 +206,6 @@ const News: [COUNT][]const u8 = [
   NEWS
 ]
 const Bounds: [COUNT]usize = [BOUNDS]
-storage: [1048576]u8
 fn kind_name(kind: diff.HunkKind) []const u8 {
   case kind {
     .Insert => { return "insert" }
@@ -216,29 +214,27 @@ fn kind_name(kind: diff.HunkKind) []const u8 {
   }
 }
 fn main() {
-  arena := mem.arena_alloc(0)
-  panic.assert(diff.line_count("") == 0 && diff.line_count("a") == 1 && diff.line_count("a\n") == 1 && diff.line_count("a\n\n") == 2, "line_count")
-  // One arena for both: the hunks stay valid, with the scratch left in it.
-  shared := diff.lines(arena, arena, "a\nb\nc\n", "a\nc\nd\n", 10)
-  panic.assert(shared.exact && shared.edits == 2 && shared.hunks.len == 2, "shared arena")
-  panic.assert(shared.hunks[0].kind == .Delete && shared.hunks[0].old_start == 1 && shared.hunks[0].new_start == 1, "delete b")
-  panic.assert(shared.hunks[1].kind == .Insert && shared.hunks[1].old_start == 3 && shared.hunks[1].new_start == 2, "insert d")
-  // A separate scratch is rewound; one that is exactly scratch_bytes is enough.
-  for old, index in Olds {
-    new := News[index]
-    need := diff.scratch_bytes(old, new, Bounds[index]) + mem.ArenaBufferOverhead
-    panic.assert(need <= storage.len, "test storage")
-    scratch := mem.arena_from_buffer(storage[..need])
-    before := mem.arena_used(scratch)
-    result := diff.lines(arena, scratch, old, new, Bounds[index])
-    panic.assert(mem.arena_used(scratch) == before, "scratch rewound")
-    exact: i32 = 0
-    if result.exact {
-      exact = 1
-    }
-    console.println("{} {} {} {} {}", exact, result.edits, result.old_lines, result.new_lines, result.hunks.len)
-    for hunk in result.hunks {
-      console.println("{} {} {} {} {}", kind_name(hunk.kind), hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count)
+  region {
+    panic.assert(diff.line_count("") == 0 && diff.line_count("a") == 1 && diff.line_count("a\n") == 1 && diff.line_count("a\n\n") == 2, "line_count")
+    shared := diff.lines("a\nb\nc\n", "a\nc\nd\n", 10)
+    panic.assert(shared.exact && shared.edits == 2 && shared.hunks.len == 2, "shared region")
+    panic.assert(shared.hunks[0].kind == .Delete && shared.hunks[0].old_start == 1 && shared.hunks[0].new_start == 1, "delete b")
+    panic.assert(shared.hunks[1].kind == .Insert && shared.hunks[1].old_start == 3 && shared.hunks[1].new_start == 2, "insert d")
+    for old, index in Olds {
+      new := News[index]
+      need := diff.scratch_bytes(old, new, Bounds[index])
+      panic.assert(need <= 1048576, "test storage")
+      region {
+        result := diff.lines(old, new, Bounds[index])
+        exact: i32 = 0
+        if result.exact {
+          exact = 1
+        }
+        console.println("{} {} {} {} {}", exact, result.edits, result.old_lines, result.new_lines, result.hunks.len)
+        for hunk in result.hunks {
+          console.println("{} {} {} {} {}", kind_name(hunk.kind), hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count)
+        }
+      }
     }
   }
 }
@@ -422,19 +418,18 @@ run('jsonrpc', JSONRPC)
 URL = r'''use url "heap/net/url"
 use parse "core/parse"
 use "core/bytes"
-use "heap/mem"
+use testing "std/testing"
 use "core/panic"
-arena: *mem.Arena
-fn uri(path: str, style: url.PathStyle) str {
-  return url.file_uri_from_path(arena, path, style) catch { return "!" }
+fn uri(path: str, style: url.PathStyle) str in region {
+  return url.file_uri_from_path(path, style) catch { return "!" }
 }
-fn path(text: str, style: url.PathStyle) str {
-  return url.path_from_file_uri(arena, text, style) catch { return "!" }
+fn path(text: str, style: url.PathStyle) str in region {
+  return url.path_from_file_uri(text, style) catch { return "!" }
 }
-fn path_failure(text: str, style: url.PathStyle) parse.ParseErr {
-  mark := mem.arena_used(arena)
-  _ = url.path_from_file_uri(arena, text, style) catch err {
-    panic.assert(mem.arena_used(arena) == mark, "nothing pushed on failure")
+fn path_failure(text: str, style: url.PathStyle) parse.ParseErr in region {
+  mark := testing.alloc_begin()
+  _ = url.path_from_file_uri(text, style) catch err {
+    panic.assert(testing.alloc_used(mark) == 0, "nothing pushed on failure")
     return err
   }
   #panic("path should fail")
@@ -452,41 +447,42 @@ fn unsupported_at(err: parse.ParseErr) usize {
   }
 }
 fn main() {
-  arena = mem.arena_alloc(0)
-  posix := url.PathStyle.Posix
-  windows := url.PathStyle.Windows
-  panic.assert(uri("/tmp/a #\xc3\xa9.dyn", posix) == "file:///tmp/a%20%23%C3%A9.dyn", "posix uri")
-  panic.assert(path("file:///tmp/a%20%23%C3%A9.dyn", posix) == "/tmp/a #\xc3\xa9.dyn", "posix path")
-  panic.assert(uri("/", posix) == "file:///" && path("file:///", posix) == "/", "root")
-  panic.assert(uri("/a~b-c_d.e/%", posix) == "file:///a~b-c_d.e/%25", "unreserved and percent")
-  panic.assert(path("FILE:/a", posix) == "/a" && path("file://LocalHost/a", posix) == "/a", "scheme case, localhost")
-  panic.assert(path("file:///a%2fb%e4%B8%ad", posix) == "/a/b\xe4\xb8\xad", "lower and upper hex")
-  panic.assert(uri("relative", posix) == "!" && uri("", posix) == "!" && uri("/a\x00b", posix) == "!", "posix invalid paths")
-  panic.assert(invalid_at(path_failure("file:///tmp/%00x", posix)) == 12, "NUL escape")
-  panic.assert(invalid_at(path_failure("file:///tmp/%4", posix)) == 12 && invalid_at(path_failure("file:///%zz", posix)) == 8, "malformed escape")
-  panic.assert(invalid_at(path_failure("http:///a", posix)) == 0 && invalid_at(path_failure("file:a", posix)) == 5, "scheme and path")
-  panic.assert(invalid_at(path_failure("file:///a?q", posix)) == 9 && invalid_at(path_failure("file:///a#f", posix)) == 9, "query and fragment")
-  panic.assert(invalid_at(path_failure("file://u@h/a", posix)) == 8 && invalid_at(path_failure("file://h:1/a", posix)) == 8, "userinfo and port")
-  panic.assert(unsupported_at(path_failure("file://host/path", posix)) == 7, "remote host under posix")
-  // Windows: drive letters, separators, UNC and long-path prefixes.
-  panic.assert(uri("C:\\Users\\me\\a b.txt", windows) == "file:///C:/Users/me/a%20b.txt", "drive uri")
-  panic.assert(path("file:///C:/Users/me/a%20b.txt", windows) == "C:\\Users\\me\\a b.txt", "drive path")
-  panic.assert(uri("c:/x/y", windows) == "file:///c:/x/y" && uri("C:\\", windows) == "file:///C:/", "forward slashes, root")
-  panic.assert(path("file:///c%3A/x", windows) == "c:\\x" && path("file:///C:", windows) == "C:\\", "escaped colon, bare drive")
-  panic.assert(path("file://localhost/D:/x", windows) == "D:\\x", "localhost drive")
-  panic.assert(uri("\\\\server\\share\\a b", windows) == "file://server/share/a%20b", "unc uri")
-  panic.assert(path("file://server/share/a%20b", windows) == "\\\\server\\share\\a b", "unc path")
-  panic.assert(uri("\\\\?\\C:\\long\\x", windows) == "file:///C:/long/x", "long drive prefix")
-  panic.assert(uri("\\\\?\\UNC\\srv\\sh\\x", windows) == "file://srv/sh/x", "long unc prefix")
-  panic.assert(uri("C:x", windows) == "!" && uri("\\x", windows) == "!" && uri("x\\y", windows) == "!", "windows relative")
-  panic.assert(uri("\\\\\\x", windows) == "!" && uri("\\\\.\\pipe\\x", windows) == "!", "empty host, device path")
-  panic.assert(unsupported_at(path_failure("file:///home/x", windows)) == 7, "no drive under windows")
-  // Round trips.
-  for original in ["/", "/a/b c/\xf0\x9f\x98\x80", "/100%/?#[]@!$&'()*+,;="] {
-    panic.assert(path(uri(original, posix), posix) == original, "posix round trip")
-  }
-  for original in ["C:\\", "Z:\\a\\b c\\\xc3\xa9", "\\\\h\\s\\x;y", "C:\\100%\\#"] {
-    panic.assert(path(uri(original, windows), windows) == original, "windows round trip")
+  region {
+    posix := url.PathStyle.Posix
+    windows := url.PathStyle.Windows
+    panic.assert(uri("/tmp/a #\xc3\xa9.dyn", posix) == "file:///tmp/a%20%23%C3%A9.dyn", "posix uri")
+    panic.assert(path("file:///tmp/a%20%23%C3%A9.dyn", posix) == "/tmp/a #\xc3\xa9.dyn", "posix path")
+    panic.assert(uri("/", posix) == "file:///" && path("file:///", posix) == "/", "root")
+    panic.assert(uri("/a~b-c_d.e/%", posix) == "file:///a~b-c_d.e/%25", "unreserved and percent")
+    panic.assert(path("FILE:/a", posix) == "/a" && path("file://LocalHost/a", posix) == "/a", "scheme case, localhost")
+    panic.assert(path("file:///a%2fb%e4%B8%ad", posix) == "/a/b\xe4\xb8\xad", "lower and upper hex")
+    panic.assert(uri("relative", posix) == "!" && uri("", posix) == "!" && uri("/a\x00b", posix) == "!", "posix invalid paths")
+    panic.assert(invalid_at(path_failure("file:///tmp/%00x", posix)) == 12, "NUL escape")
+    panic.assert(invalid_at(path_failure("file:///tmp/%4", posix)) == 12 && invalid_at(path_failure("file:///%zz", posix)) == 8, "malformed escape")
+    panic.assert(invalid_at(path_failure("http:///a", posix)) == 0 && invalid_at(path_failure("file:a", posix)) == 5, "scheme and path")
+    panic.assert(invalid_at(path_failure("file:///a?q", posix)) == 9 && invalid_at(path_failure("file:///a#f", posix)) == 9, "query and fragment")
+    panic.assert(invalid_at(path_failure("file://u@h/a", posix)) == 8 && invalid_at(path_failure("file://h:1/a", posix)) == 8, "userinfo and port")
+    panic.assert(unsupported_at(path_failure("file://host/path", posix)) == 7, "remote host under posix")
+    // Windows: drive letters, separators, UNC and long-path prefixes.
+    panic.assert(uri("C:\\Users\\me\\a b.txt", windows) == "file:///C:/Users/me/a%20b.txt", "drive uri")
+    panic.assert(path("file:///C:/Users/me/a%20b.txt", windows) == "C:\\Users\\me\\a b.txt", "drive path")
+    panic.assert(uri("c:/x/y", windows) == "file:///c:/x/y" && uri("C:\\", windows) == "file:///C:/", "forward slashes, root")
+    panic.assert(path("file:///c%3A/x", windows) == "c:\\x" && path("file:///C:", windows) == "C:\\", "escaped colon, bare drive")
+    panic.assert(path("file://localhost/D:/x", windows) == "D:\\x", "localhost drive")
+    panic.assert(uri("\\\\server\\share\\a b", windows) == "file://server/share/a%20b", "unc uri")
+    panic.assert(path("file://server/share/a%20b", windows) == "\\\\server\\share\\a b", "unc path")
+    panic.assert(uri("\\\\?\\C:\\long\\x", windows) == "file:///C:/long/x", "long drive prefix")
+    panic.assert(uri("\\\\?\\UNC\\srv\\sh\\x", windows) == "file://srv/sh/x", "long unc prefix")
+    panic.assert(uri("C:x", windows) == "!" && uri("\\x", windows) == "!" && uri("x\\y", windows) == "!", "windows relative")
+    panic.assert(uri("\\\\\\x", windows) == "!" && uri("\\\\.\\pipe\\x", windows) == "!", "empty host, device path")
+    panic.assert(unsupported_at(path_failure("file:///home/x", windows)) == 7, "no drive under windows")
+    // Round trips.
+    for original in ["/", "/a/b c/\xf0\x9f\x98\x80", "/100%/?#[]@!$&'()*+,;="] {
+      panic.assert(path(uri(original, posix), posix) == original, "posix round trip")
+    }
+    for original in ["C:\\", "Z:\\a\\b c\\\xc3\xa9", "\\\\h\\s\\x;y", "C:\\100%\\#"] {
+      panic.assert(path(uri(original, windows), windows) == original, "windows round trip")
+    }
   }
 }
 '''

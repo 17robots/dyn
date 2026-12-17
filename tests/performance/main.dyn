@@ -3,7 +3,6 @@ use search "core/bytes/search"
 use chain "heap/container/chain"
 use hash "core/hash"
 use builder "heap/strings"
-use memory "heap/mem"
 use testing "std/testing"
 use "std/console"
 use utf8 "core/unicode/utf8"
@@ -34,25 +33,26 @@ fn main() {
     checksum += #cast(i64, utf8.decode(encoded[..], 0).codepoint)
   }
   backing: [65536]u8
-  arena := memory.arena_from_buffer(backing[..])
-  names := chain.slots<Entry>(arena, 128)
-  entries := memory.push_array<Entry>(arena, 128)
-  for i in 0..128 {
-    entry := &entries[i]
-    entry.bytes[0] = #cast(u8, i)
-    entry.key = entry.bytes[..]
-    entry.hash = hash.siphash13(7, entry.key)
-    entry.value = i
-    chain.insert(names, entry)
+  region backing[..] {
+    names := chain.slots<Entry>(128)
+    entries := #alloc([]Entry, 128)
+    for i in 0..128 {
+      entry := &entries[i]
+      entry.bytes[0] = #cast(u8, i)
+      entry.key = entry.bytes[..]
+      entry.hash = hash.siphash13(7, entry.key)
+      entry.value = i
+      chain.insert(names, entry)
+    }
+    key: [1]u8
+    for i in 0..128 {
+      key[0] = #cast(u8, i)
+      found := chain.find(names, hash.siphash13(7, key[..]), key[..], &nil_entry)
+      checksum += #cast(i64, found.value)
+      testing.expect(chain.remove(names, found), "remove")
+    }
+    built := builder.make_builder(0)
+    for i in 0..1024 { builder.push(&built, "x") }
+    console.println("checksum={} builder_len={}", checksum, builder.len(&built))
   }
-  key: [1]u8
-  for i in 0..128 {
-    key[0] = #cast(u8, i)
-    found := chain.find(names, hash.siphash13(7, key[..]), key[..], &nil_entry)
-    checksum += #cast(i64, found.value)
-    testing.expect(chain.remove(names, found), "remove")
-  }
-  built := builder.Builder{ storage: backing[..0], arena: arena }
-  for i in 0..1024 { builder.push(&built, "x") }
-  console.println("checksum={} arena_used={}", checksum, memory.arena_used(arena))
 }

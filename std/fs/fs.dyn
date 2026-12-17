@@ -1,4 +1,3 @@
-use "heap/mem"
 use io "core/io"
 use "core/slice"
 pub type IoErr = io.IoErr
@@ -207,110 +206,81 @@ pub fn unmap(mapping: *[]const u8) {
   mapping.* = empty
 }
 
-// Reads one complete file into arena storage, bounded by maximum.
-pub fn read_all(arena: *mem.Arena, path: str, maximum: usize) []u8!io.IoErr {
+// Reads one complete file into the active region, bounded by maximum.
+pub fn read_all(path: str, maximum: usize) []u8!io.IoErr in region {
   file := try open(path)
   defer close(&file)
-  return try read_contents(arena, &file, maximum)
+  return try read_contents(&file, maximum)
 }
-// Reads one complete file into arena storage as `str`, bounded by maximum.
-pub fn read_text_bounded(arena: *mem.Arena, path: str, maximum: usize) str!io.IoErr {
-  return #cast(str, try read_all(arena, path, maximum))
+// Reads one complete file into the active region as `str`, bounded by maximum.
+pub fn read_text_bounded(path: str, maximum: usize) str!io.IoErr in region {
+  return #cast(str, try read_all(path, maximum))
 }
-// Reads a complete file into arena storage as `str` (default bound: 64 MiB).
+// Reads a complete file into the active region as `str` (default bound: 64 MiB).
 // Use read_text_bounded for an explicit size limit or read_all for raw mutable bytes.
-pub fn read_text(arena: *mem.Arena, path: str) str!io.IoErr {
-  return try read_text_bounded(arena, path, 64 * mem.MiB)
+pub fn read_text(path: str) str!io.IoErr in region {
+  return try read_text_bounded(path, 64 * 1024 * 1024)
 }
-// Reads the rest of file into arena storage, bounded by maximum. On a
-// failure, including a file larger than maximum (Capacity), the arena is as
-// it was. Panics when the arena is exhausted.
-pub fn read_contents(arena: *mem.Arena, file: *File, maximum: usize) []u8!io.IoErr {
+// Reads the rest of file into the active region, bounded by maximum. Fails with
+// Capacity if the file is larger than maximum.
+pub fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out {
   try usable(file)
-  mark := mem.arena_mark(arena)
-  errdefer mem.arena_rewind(arena, mark)
-  output: []u8
-  output_mark := mark
-  total: usize = 0
-  // Size the first allocation from the descriptor when it reports a length.
-  // Geometric growth copies into new arena space and retains each earlier
-  // buffer until the caller rewinds, so a 20 MiB file can pin ~40 MiB.
-  // The size is only a hint: growth and EOF probing still handle files that
-  // change length while being read, and pseudo files that report zero.
-  hint: usize = 0
-  unknown: Metadata
-  info := file_metadata(file) catch unknown
-  if is_file(info) && info.size != 0 && info.size <= maximum {
-    hint = #cast(usize, info.size)
-    wanted := hint
-    room := mem.arena_room(arena)
-    if wanted > room { wanted = room }
-    if wanted > 0 {
-      output = mem.push_bytes(arena, wanted)
-      output_mark = mem.arena_mark(arena) - wanted
+  region scratch {
+    output: []u8
+    total: usize = 0
+    // Size the first allocation from the descriptor when it reports a length.
+    // The size is only a hint: growth and EOF probing still handle files that
+    // change length while being read, and pseudo files that report zero.
+    hint: usize = 0
+    unknown: Metadata
+    info := file_metadata(file) catch unknown
+    if is_file(info) && info.size != 0 && info.size <= maximum {
+      hint = #cast(usize, info.size)
+      output = #alloc([]u8, hint)
     }
-  }
-  for {
-    capacity := output.len - total
-    if capacity > 1048576 {
-      capacity = 1048576
-    }
-    if capacity == 0 {
-      // Probe before growing: empty files need no allocation, and a full
-      // caller buffer still distinguishes EOF from capacity/maximum overflow.
-      probe: [1]u8
-      extra := try read(file, probe[..])
-      if extra == 0 { break }
-      if total == maximum { fail .Capacity }
-      wanted := maximum
-      if total == 0 && hint != 0 {
-        wanted = hint
-      } else if total == 0 {
-        if wanted > 65536 {
-          wanted = 65536
+    for {
+      capacity := output.len - total
+      if capacity > 1048576 {
+        capacity = 1048576
+      }
+      if capacity == 0 {
+        // Probe before growing: empty files need no allocation, and a full
+        // buffer still distinguishes EOF from capacity/maximum overflow.
+        probe: [1]u8
+        extra := try read(file, probe[..])
+        if extra == 0 { break }
+        if total == maximum { fail .Capacity }
+        wanted := maximum
+        if total == 0 && hint != 0 {
+          wanted = hint
+        } else if total == 0 {
+          if wanted > 65536 {
+            wanted = 65536
+          }
+        } else if total <= maximum / 2 {
+          wanted = total * 2
         }
-      } else if total <= maximum / 2 {
-        wanted = total * 2
-      }
-      // A buffer arena or a limit caps the guess, so a file that fits is
-      // read even when the guess would not fit.
-      room := mem.arena_room(arena)
-      if wanted > room {
-        wanted = room
-      }
-      if wanted <= total {
-        #panic("arena exhausted: the file does not fit")
-      }
-      grow_by := wanted - output.len
-      block := arena.current
-      if output.len > 0 &&
-        #cast(usize, &output[0]) + output.len == #cast(usize, &block.data[0]) + block.offset &&
-        block.data.len - block.offset >= grow_by {
-        _ = mem.push_bytes(arena, grow_by)
-        output = #slice(&output[0], wanted)
-      } else {
-        next := mem.push_bytes(arena, wanted)
-        _ = slice.copy(next, output[..total])
+        next := #alloc([]u8, wanted)
+        if total > 0 {
+          _ = slice.copy(next, output[..total])
+        }
         output = next
-        output_mark = mem.arena_mark(arena) - wanted
+        output[total] = probe[0]
+        total += 1
+        continue
       }
-      output[total] = probe[0]
-      total += 1
-      continue
+      part := try read(file, output[total..total + capacity])
+      total += part
+      if part == 0 { break }
     }
-    part := try read(file, output[total..total + capacity])
-    total += part
-    if part == 0 { break }
+    if total == 0 {
+      empty: []u8
+      return empty
+    }
+    in out {
+      return #clone(output[..total])
+    }
   }
-  if total == 0 {
-    mem.arena_rewind(arena, mark)
-    empty: []u8
-    return empty
-  }
-  if output.len != 0 {
-    mem.arena_rewind(arena, output_mark + total)
-  }
-  return output[..total]
 }
 
 // Creates or replaces path with source. A failed close is not reported: use
@@ -444,9 +414,9 @@ pub fn open_directory(path: str, storage: []u8) Directory!io.IoErr {
   directory.path = path
   return directory
 }
-// Opens the directory path using a 4096-byte entry buffer from arena.
-pub fn open_dir(arena: *mem.Arena, path: str) Directory!io.IoErr {
-  storage := mem.push_bytes(arena, 4096)
+// Opens the directory path using a 4096-byte entry buffer from the active region.
+pub fn open_dir(path: str) Directory!io.IoErr in region {
+  storage := #alloc([]u8, 4096)
   return try open_directory(path, storage)
 }
 // The next entry, without "." and "..". At the end it sets
@@ -466,34 +436,35 @@ pub fn next_entry(directory: *Directory) DirectoryEntry!io.IoErr {
 pub fn close_directory(directory: *Directory) {
   native_close_directory(directory)
 }
-// The names in directory path, copied into arena, without "." and "..".
-// Entries are in the system's order. On a failure the arena is as it was.
-pub fn list(arena: *mem.Arena, path: str) []DirectoryEntry!io.IoErr {
+// The names in directory path, copied into the active region, without "." and "..".
+// Entries are in the system's order.
+pub fn list(path: str) []DirectoryEntry!io.IoErr in region out {
   storage: [4096]u8
   directory := try open_directory(path, storage[..])
   defer close_directory(&directory)
-  mark := mem.arena_mark(arena)
-  errdefer mem.arena_rewind(arena, mark)
-  capacity: usize = 16
-  entries := mem.push_array<DirectoryEntry>(arena, capacity)
-  count: usize = 0
-  for {
-    entry := try next_entry(&directory)
-    if directory.ended { break }
-    if count == capacity {
-      grown := mem.push_array<DirectoryEntry>(arena, capacity * 2)
-      for i in 0..count {
-        grown[i] = entries[i]
-      }
-      entries = grown
-      capacity *= 2
+  region scratch {
+    entries: [..]DirectoryEntry
+    for {
+      entry := try next_entry(&directory)
+      if directory.ended { break }
+      name := #alloc([]u8, entry.name.len)
+      _ = slice.copy(name, #cast([]const u8, entry.name))
+      #push(&entries, DirectoryEntry{ name: #cast(str, name), kind: entry.kind })
     }
-    name := mem.push_bytes(arena, entry.name.len)
-    _ = slice.copy(name, #cast([]const u8, entry.name))
-    entries[count] = DirectoryEntry{ name: #cast(str, name), kind: entry.kind }
-    count += 1
+    if entries.len == 0 {
+      empty: []DirectoryEntry
+      return empty
+    }
+    in out {
+      result := #alloc([]DirectoryEntry, entries.len)
+      for i in 0..entries.len {
+        name := #alloc([]u8, entries[i].name.len)
+        _ = slice.copy(name, #cast([]const u8, entries[i].name))
+        result[i] = DirectoryEntry{ name: #cast(str, name), kind: entries[i].kind }
+      }
+      return result
+    }
   }
-  return entries[..count]
 }
 
 // Metadata for path itself: a symbolic link is described as a link (see
@@ -669,23 +640,21 @@ pub fn copy_file(source: str, destination: str, scratch: []u8) usize!io.IoErr {
   return copied
 }
 
-// Copies source to destination using a temporary 16 KiB buffer in arena
-// (rewound before returning) and returns the bytes copied.
-pub fn copy_file_in(arena: *mem.Arena, source: str, destination: str) usize!io.IoErr {
-  mark := mem.arena_mark(arena)
-  defer mem.arena_rewind(arena, mark)
-  scratch := mem.push_bytes(arena, 16384)
-  return try copy_file(source, destination, scratch)
+// Copies source to destination using a 16 KiB stack buffer and returns the
+// bytes copied.
+pub fn copy_file_in(source: str, destination: str) usize!io.IoErr {
+  buf: [16384]u8
+  return try copy_file(source, destination, buf[..])
 }
 
 // Recursively removes path and its contents using temporary traversal storage
-// in arena (rewound before returning). Does not follow symbolic links.
-pub fn remove_tree_in(arena: *mem.Arena, path: str) !io.IoErr {
-  mark := mem.arena_mark(arena)
-  defer mem.arena_rewind(arena, mark)
-  frames := mem.push_array<RemovalFrame>(arena, 64)
-  scratch := mem.push_bytes(arena, 64 * RemovalScratch)
-  try remove_tree(path, frames, scratch)
+// in a scratch region. Does not follow symbolic links.
+pub fn remove_tree_in(path: str) !io.IoErr {
+  region scratch {
+    frames := #alloc([]RemovalFrame, 64)
+    buf := #alloc([]u8, 64 * RemovalScratch)
+    try remove_tree(path, frames, buf)
+  }
 }
 
 // Creates the symbolic link link pointing at target. On Windows a link to
@@ -697,16 +666,16 @@ pub fn symbolic_link(target: str, link: str) !io.IoErr {
   try check(native_symbolic_link(#cast([]const u8, target), #cast([]const u8, link)))
 }
 
-// The target of the symbolic link at path, in arena. On Windows a junction's
-// target reads as a link's does, as an extended path (\\?\C:\...).
-pub fn read_link(arena: *mem.Arena, path: str) str!io.IoErr {
-  mark := mem.arena_mark(arena)
-  errdefer mem.arena_rewind(arena, mark)
-  destination := mem.push_bytes(arena, 4096)
-  count := native_read_link(#cast([]const u8, path), destination)
+// The target of the symbolic link at path, in the active region. On Windows a
+// junction's target reads as a link's does, as an extended path (\\?\C:\...).
+pub fn read_link(path: str) str!io.IoErr in region {
+  buf: [4096]u8
+  count := native_read_link(#cast([]const u8, path), buf[..])
   try check(count)
-  mem.arena_rewind(arena, mark + #cast(usize, count))
-  return #cast(str, destination[..#cast(usize, count)])
+  length := #cast(usize, count)
+  destination := #alloc([]u8, length)
+  _ = slice.copy(destination, buf[..length])
+  return #cast(str, destination)
 }
 
 // Makes a directory's entries durable, such as a rename into it. Windows
@@ -808,14 +777,14 @@ pub fn write_atomic_text(destination: str, temporary: str, text: str) !io.IoErr 
 // %LOCALAPPDATA% for Cache; it has no Runtime directory.
 pub enum AppDirectory { Home, Config, Cache, Data, Runtime }
 
-// The per-user directory of kind, in arena. A directory whose variable is
-// unset or empty, or one the platform does not have, fails with NotFound.
-pub fn app_directory(arena: *mem.Arena, kind: AppDirectory) str!io.IoErr {
-  mark := mem.arena_mark(arena)
-  errdefer mem.arena_rewind(arena, mark)
-  value := try native_app_directory(kind, mem.push_bytes(arena, 4096))
-  mem.arena_rewind(arena, mark + value.len)
-  return #cast(str, value)
+// The per-user directory of kind, in the active region. A directory whose
+// variable is unset or empty, or one the platform does not have, fails with NotFound.
+pub fn app_directory(kind: AppDirectory) str!io.IoErr in region {
+  buf: [4096]u8
+  value := try native_app_directory(kind, buf[..])
+  destination := #alloc([]u8, value.len)
+  _ = slice.copy(destination, value)
+  return #cast(str, destination)
 }
 
 // The environment variable's value in destination; one that is unset or

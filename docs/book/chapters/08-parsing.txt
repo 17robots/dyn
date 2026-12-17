@@ -1,6 +1,6 @@
 Chapter 08: Tagged enums and recursive parsing
 
-Built on `examples/05-calc`, a calculator with variables and expression parsing. Chapter 4 introduced unit enums (`Add`, `Done`, `List`); this chapter adds **tagged enums** (variants carrying payloads) and shows how arena allocation makes recursive data structures effortless.
+Built on `examples/05-calc`, a calculator with variables and expression parsing. Chapter 4 introduced unit enums (`Add`, `Done`, `List`); this chapter adds **tagged enums** (variants carrying payloads) and shows how region allocation makes recursive data structures effortless.
 
 # Payloads and inline unwrapping
 A tagged `enum` attaches a payload value to any variant — for example, `Number(i64)`, `Add(Pair)`, or `Negate(*Expr)`.
@@ -9,11 +9,10 @@ A tagged `enum` attaches a payload value to any variant — for example, `Number
 - Conditions can also match a single variant inline: `if expr == .Number(n) && n > 0`.
 - Diverging guards unwrap flatly without nesting: `if expr != .Number(n) { return }` makes `n` available on the lines that follow.
 
-# Trees in an arena
-In many systems languages, building a recursive abstract syntax tree requires reference counting, `Box<T>`, or hand-written recursive destructors. In Dyn, every node lives in one arena and links to its children with plain `*Expr` pointers. When evaluation finishes, `defer mem.arena_release(arena)` frees the entire tree in one operation.
+# Trees in a region
+In many systems languages, building a recursive abstract syntax tree requires reference counting, `Box<T>`, or hand-written recursive destructors. In Dyn, every node lives in one `region` and links to its children with plain `*Expr` pointers. When evaluation finishes, leaving the `region` block frees the entire tree in one operation.
 
 ```dyn
-use "heap/mem"
 use "std/console"
 
 struct Pair {
@@ -27,8 +26,8 @@ enum Expr {
   Negate(*Expr),
 }
 
-fn number(arena: *mem.Arena, value: i64) *Expr {
-  return mem.push_value(arena, Expr.Number(value))
+fn number(value: i64) *Expr in region {
+  return #alloc(Expr.Number(value))
 }
 
 fn eval(e: *const Expr) i64 {
@@ -40,22 +39,22 @@ fn eval(e: *const Expr) i64 {
 }
 
 fn main() {
-  arena := mem.arena_alloc(4 * mem.KiB)
-  defer mem.arena_release(arena)
-  sum := mem.push_value(arena, Expr.Add(Pair{ left: number(arena, 40), right: number(arena, 2) }))
-  console.println("40 + 2 = {}", eval(sum))
+  region {
+    sum := #alloc(Expr.Add(Pair{ left: number(40), right: number(2) }))
+    console.println("40 + 2 = {}", eval(sum))
+  }
 }
 ```
 
 # Walking through it
-Because an `Expr` can contain another `Expr`, embedding `Expr` by value inside `Add` would have infinite size. Storing pointers (`*Expr`) fixes the size of `Expr`, and `mem.push_value(arena, ...)` copies each node into `arena` and returns its `*Expr`.
+Because an `Expr` can contain another `Expr`, embedding `Expr` by value inside `Add` would have infinite size. Storing pointers (`*Expr`) fixes the size of `Expr`, and `#alloc(...)` copies each node into the active region and returns its `*Expr`.
 
 Inside `eval(e: *const Expr) i64`, `e.*` dereferences the read-only pointer so `case` can inspect the tag and bind `value`, `pair`, or `inner`. Because `Expr` is closed and `case` has no `_` arm, adding a new `Multiply(Pair)` variant automatically tells you every evaluator or printer function that needs updating.
 
 > Tip: Keep recursive-descent parsers simple by writing one small function per precedence level (`parse_expr` calls `parse_term`, which calls `parse_factor`), passing a `*Parser` holding the input slice and current byte offset.
 
 # Read the code
-`examples/05-calc` splits lexing and parsing (`syntax.dyn`) from evaluation (`eval.dyn`), storing user variables in a `map.Map`. Its `SyntaxErr` carries the exact byte offset where parsing failed so error messages point straight at the offending character.
+`examples/05-calc` splits lexing and parsing (`syntax.dyn`) from evaluation (`eval.dyn`), storing user variables in a `map[str]f64`. Its `SyntaxErr` carries the exact byte offset where parsing failed so error messages point straight at the offending character.
 
 # Try it
 - Add a `Multiply(Pair)` variant to `Expr` and evaluate `(20 + 1) * 2`.

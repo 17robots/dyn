@@ -61,3 +61,24 @@ pub fn form_or(request: *const Request, name: str, destination: []u8, fallback: 
   if !found.found { return fallback }
   return try decoded_field(found, destination)
 }
+
+// Decodes and parses a query parameter as V (integer, float or bool via
+// core/parse). Fails with NotFound when absent, InvalidInput when malformed or
+// unparseable, and Capacity when longer than 128 bytes.
+pub fn query_as<V>(request: *const Request, name: str) V!io.IoErr {
+  storage: [128]u8
+  raw := try query(request, name, storage[..])
+  value := parse.value<V>(raw) catch { fail .InvalidInput }
+  return value
+}
+
+// query_as for a parameter that may be missing: returns fallback when absent,
+// and still fails when present but malformed or too long.
+pub fn query_as_or<V>(request: *const Request, name: str, fallback: V) V!io.IoErr {
+  storage: [128]u8
+  found := find_form_field(#cast([]const u8, request.query), #cast([]const u8, name))
+  if !found.found { return fallback }
+  raw := try decoded_field(found, storage[..])
+  value := parse.value<V>(raw) catch { fail .InvalidInput }
+  return value
+}

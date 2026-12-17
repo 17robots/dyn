@@ -49,7 +49,7 @@ int main(int argc, char **argv) {
 
 COMMON = r'''
 use tls "std/net/tls"
-use mem "heap/mem"
+use testing "std/testing"
 use "core/slice"
 use io "core/io"
 fn check(ok: bool) { if !ok { #panic("TLS result contract") } }
@@ -85,12 +85,12 @@ REAL = COMMON + r'''
 extern fn bio_new "BIO_new_mem_buf"(data: *const u8, length: i32) rawptr
 extern fn bio_free "BIO_free"(bio: rawptr) i32
 extern fn read_cert "PEM_read_bio_X509"(bio: rawptr, output: rawptr, password: rawptr, data: rawptr) rawptr
-fn connection_err(arena: *mem.Arena) io.IoErr {
-  _ = tls.client_connection_alloc(arena, nil, -1, "host") catch err { return err }
+fn connection_err() io.IoErr {
+  _ = tls.client_connection_alloc(nil, -1, "host") catch err { return err }
   #panic("connection unexpectedly created")
 }
-fn config_err(arena: *mem.Arena) io.IoErr {
-  _ = tls.server_config_alloc(arena, "/dyn/no-certificate.pem", "/dyn/no-key.pem") catch err { return err }
+fn config_err() io.IoErr {
+  _ = tls.server_config_alloc("/dyn/no-certificate.pem", "/dyn/no-key.pem") catch err { return err }
   #panic("config unexpectedly created")
 }
 fn handshake_err() io.IoErr {
@@ -109,37 +109,37 @@ fn alpn_fails() bool {
   tls.set_alpn_protocols(nil, "\x02h2") catch { return true }
   return false
 }
-fn subject_err(arena: *mem.Arena) io.IoErr {
-  _ = tls.certificate_subject(arena, nil) catch err { return err }
+fn subject_err() io.IoErr in region {
+  _ = tls.certificate_subject(nil) catch err { return err }
   #panic("subject unexpectedly read")
 }
 fn main() {
   backing: [16384]u8
-  slice.fill(backing[..], 165)
-  arena := mem.arena_from_buffer(backing[..])
-  prefix := mem.push_bytes(arena, 7)
-  mark := mem.arena_mark(arena)
-  check(invalid(connection_err(arena)))
-  provider := config_err(arena)
-  check(provider_code(provider) && io.text(provider).len > 0)
-  check(invalid(handshake_err()))
-  check(server_handshake_fails() && shutdown_fails() && alpn_fails())
-  check(invalid(subject_err(arena)) && mem.arena_mark(arena) == mark)
-  for byte in prefix { check(byte == 165) }
-  pem: []const u8 = PEM
-  bio := bio_new(&pem[0], #cast(i32, pem.len))
-  check(bio != nil)
-  cert := read_cert(bio, nil, nil, nil)
-  _ = bio_free(bio)
-  check(cert != nil)
-  subject := tls.certificate_subject(arena, cert) catch { #panic("certificate subject") }
-  check(subject.len > 1023 && subject == ORACLE)
-  check(mem.arena_mark(arena) == mark + subject.len)
-  tls.certificate_release(&cert)
-  tls.certificate_release(&cert)
-  check(cert == nil && subject == ORACLE)
-  for byte in prefix { check(byte == 165) }
-  for byte in arena.data[mem.arena_mark(arena)..] { check(byte == 165) }
+  region backing[..] {
+    prefix := #alloc([]u8, 7)
+    slice.fill(prefix, 165)
+    mark := testing.alloc_begin()
+    check(invalid(connection_err()))
+    provider := config_err()
+    check(provider_code(provider) && io.text(provider).len > 0)
+    check(invalid(handshake_err()))
+    check(server_handshake_fails() && shutdown_fails() && alpn_fails())
+    check(invalid(subject_err()) && testing.alloc_used(mark) == 0)
+    for byte in prefix { check(byte == 165) }
+    pem: []const u8 = PEM
+    bio := bio_new(&pem[0], #cast(i32, pem.len))
+    check(bio != nil)
+    cert := read_cert(bio, nil, nil, nil)
+    _ = bio_free(bio)
+    check(cert != nil)
+    subject := tls.certificate_subject(cert) catch { #panic("certificate subject") }
+    check(subject.len > 1023 && subject == ORACLE)
+    check(testing.alloc_used(mark) >= subject.len)
+    tls.certificate_release(&cert)
+    tls.certificate_release(&cert)
+    check(cert == nil && subject == ORACLE)
+    for byte in prefix { check(byte == 165) }
+  }
 }
 '''
 
@@ -168,28 +168,29 @@ fn expect(mode: usize, outcome: Outcome) {
   if mode == 4 { check(outcome.failed && system(outcome.err, -1)) }
   check(outcome.count == 0)
 }
-fn subject_err(arena: *mem.Arena, conn: tls.Certificate) io.IoErr {
-  _ = tls.certificate_subject(arena, conn) catch err { return err }
+fn subject_err(conn: tls.Certificate) io.IoErr in region {
+  _ = tls.certificate_subject(conn) catch err { return err }
   #panic("subject unexpectedly read")
 }
 fn main() {
-  backing: [mem.ArenaBufferOverhead+32]u8
-  slice.fill(backing[..], 165)
-  arena := mem.arena_from_buffer(backing[..])
-  storage := arena.data[mem.ArenaHeader..mem.ArenaHeader+32]
-  _ = mem.push_bytes(arena, 7)
-  for mode in 1..5 {
-    conn := #cast(rawptr, mode)
-    data: [4]u8
-    expect(#cast(usize, mode), do_handshake(conn))
-    expect(#cast(usize, mode), do_read(conn, data[..]))
-    expect(#cast(usize, mode), do_write(conn, "test"))
+  backing: [64]u8
+  region backing[..] {
+    prefix := #alloc([]u8, 7)
+    slice.fill(prefix, 165)
+    mark := testing.alloc_begin()
+    for mode in 1..5 {
+      conn := #cast(rawptr, mode)
+      data: [4]u8
+      expect(#cast(usize, mode), do_handshake(conn))
+      expect(#cast(usize, mode), do_read(conn, data[..]))
+      expect(#cast(usize, mode), do_write(conn, "test"))
+    }
+    tls.set_alpn_protocols(#cast(rawptr, 1), "\x02h2") catch { #panic("alpn") }
+    pending := tls.shutdown(#cast(rawptr, 1)) catch { #panic("shutdown") }
+    check(pending == tls.Want.Read)
+    check(system(subject_err(#cast(rawptr, 1)), -1) && testing.alloc_used(mark) == 0)
+    for byte in prefix { check(byte == 165) }
   }
-  tls.set_alpn_protocols(#cast(rawptr, 1), "\x02h2") catch { #panic("alpn") }
-  pending := tls.shutdown(#cast(rawptr, 1)) catch { #panic("shutdown") }
-  check(pending == tls.Want.Read)
-  check(system(subject_err(arena, #cast(rawptr, 1)), -1) && mem.arena_used(arena) == 7)
-  for byte in storage { check(byte == 165) }
 }
 '''
 
@@ -216,7 +217,7 @@ def run(path, release, panic=False):
                    env=dict(os.environ, DYN_SDK=str(ROOT)), check=True, timeout=90)
     result = subprocess.run([str(output)], capture_output=True, text=True, timeout=15)
     if panic:
-        assert result.returncode == 101 and 'arena exhausted' in result.stderr, result
+        assert result.returncode == 101 and 'fixed buffer capacity exceeded' in result.stderr, result
     else:
         assert result.returncode == 0, (path.name, result.stdout, result.stderr)
 
@@ -255,18 +256,18 @@ with tempfile.TemporaryDirectory(prefix='dyn-tls-results-') as temporary:
         if sibling.name != 'tls.dyn':
             (mock / 'stub' / sibling.name).write_text(sibling.read_text())
     sdk = project(root, 'sdk', (WORKSPACE_TESTS / 'sdk-tls-native/main.dyn').read_text())
-    # The real certificate also exercises arena exhaustion after provider allocation.
+    # The real certificate also exercises region exhaustion after provider allocation.
     exhausted = project(root, 'exhausted', real_source[:real_source.index('fn main()')] + '''fn main() {
-  backing: [mem.ArenaBufferOverhead]u8
-  skip := (16-(#cast(usize,&backing[0]) & 15)) & 15
-  arena := mem.arena_from_buffer(backing[skip..skip+mem.ArenaHeader])
-  pem: []const u8 = ''' + json.dumps(pem.read_text()) + '''
-  bio := bio_new(&pem[0], #cast(i32, pem.len))
-  check(bio != nil)
-  cert := read_cert(bio, nil, nil, nil)
-  _ = bio_free(bio)
-  check(cert != nil)
-  _ = tls.certificate_subject(arena, cert) catch { return }
+  backing: [1]u8
+  region backing[..] {
+    pem: []const u8 = ''' + json.dumps(pem.read_text()) + '''
+    bio := bio_new(&pem[0], #cast(i32, pem.len))
+    check(bio != nil)
+    cert := read_cert(bio, nil, nil, nil)
+    _ = bio_free(bio)
+    check(cert != nil)
+    _ = tls.certificate_subject(cert) catch { return }
+  }
 }
 ''')
     for release in (False, True):

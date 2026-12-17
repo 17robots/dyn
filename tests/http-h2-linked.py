@@ -10,8 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use "heap/mem"
-use "std/net/socket"
+SOURCE = r'''use "std/net/socket"
 use "core/io"
 use "std/net/http"
 use "std/net/http/evented"
@@ -23,17 +22,16 @@ fn page(response: *http.Response, request: *const http.Request, state: *Site) !i
   _ = request
   _ = state
   _ = evented.worker_index(response)
-  _ = evented.arena(response)
   try http.text(response, 200, "hello\n")
 }
 
 fn main() {
-  workers: [1]evented.Worker
-  config := evented.default_config()
-  PROTO
-  arena := mem.arena_alloc(evented.storage_size(config, workers.len) + mem.MiB)
-  defer mem.arena_release(arena)
-  evented.serve(arena, workers[..], socket.ipv4(127, 0, 0, 1, 0), config, page, &site) catch { #panic("serve") }
+  region {
+    workers: [1]evented.Worker
+    config := evented.default_config()
+    PROTO
+    evented.serve(workers[..], socket.ipv4(127, 0, 0, 1, 0), config, page, &site) catch { #panic("serve") }
+  }
 }
 '''
 H2_SYMBOLS = ('h2_write_stream', 'h2_output', 'h3_write', 'hpack.encode_field', 'qpack.encode_field')

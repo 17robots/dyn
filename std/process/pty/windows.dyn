@@ -1,5 +1,4 @@
 #target(kernel: windows)
-use mem "heap/mem"
 use io "core/io"
 use sync "std/sync"
 use process "std/process"
@@ -82,11 +81,11 @@ fn packed_size(size: Size) u32 {
   return #cast(u32, size.columns) | (#cast(u32, size.rows) << 16)
 }
 
-// source as a NUL-terminated wide string in arena; Capacity when it is too
-// long for Windows, InvalidInput when it is not UTF-8.
-fn wide(arena: *mem.Arena, source: str) *u16!io.IoErr {
+// source as a NUL-terminated wide string in the active region; Capacity when
+// it is too long for Windows, InvalidInput when it is not UTF-8.
+fn wide(source: str) *u16!io.IoErr in region {
   if source.len > 32766 { fail .Capacity }
-  destination := mem.push_array<u16>(arena, source.len + 1)
+  destination := #alloc([]u16, source.len + 1)
   if utf16.from_utf8(destination, #cast([]const u8, source)) == 0 { fail .InvalidInput }
   return &destination[0]
 }
@@ -119,71 +118,73 @@ fn release(terminal: *Terminal) {
   }
 }
 
-fn spawn_native(arena: *mem.Arena, path: str, arguments: []const str, configuration: Options, size: Size) Terminal!io.IoErr {
+fn spawn_native(path: str, arguments: []const str, configuration: Options, size: Size) Terminal!io.IoErr {
   if !console_prepare() { fail .Unsupported }
-  application := try wide(arena, path)
-  directory: rawptr = nil
-  if configuration.directory.len > 0 {
-    directory = try wide(arena, configuration.directory)
-  }
-  line := try process.windows_command_line(arena, arguments)
-  if line.len > 32766 { fail .Capacity }
-  command := try wide(arena, line)
-  environment := try process.windows_environment_block(arena, configuration.environment)
-  attribute_size: usize = 0
-  _ = win.init_attributes_raw(nil, 1, 0, &attribute_size)
-  // The attribute list holds pointers: keep it 8-byte aligned.
-  attributes := mem.push_array<u64>(arena, (attribute_size + 7) / 8 + 1)
-  terminal := Terminal{}
-  errdefer release(&terminal)
-  console_input: rawptr = nil
-  console_output: rawptr = nil
-  // The pseudoconsole duplicates its ends; this process's copies close on
-  // every path.
-  defer {
-    close_handle(console_input)
-    close_handle(console_output)
-  }
-  input: rawptr = nil
-  if win.create_pipe_raw(&console_input, &input, nil, 0) == 0 { fail win_failure() }
-  terminal.input = handle_value(input)
-  output: rawptr = nil
-  if win.create_pipe_raw(&output, &console_output, nil, OutputPipeSize) == 0 { fail win_failure() }
-  terminal.terminal = handle_value(output)
-  // write never waits: a full pipe takes fewer bytes, or none.
-  mode := PipeNoWait
-  if win.pipe_state_raw(input, &mode, nil, nil) == 0 { fail win_failure() }
-  console: rawptr = nil
-  created := console_api.create(packed_size(size), console_input, console_output, 0, &console)
-  if created < 0 { fail result_err(created) }
-  terminal.console = handle_value(console)
-  if win.init_attributes_raw(&attributes[0], 1, 0, &attribute_size) == 0 { fail win_failure() }
-  defer win.delete_attributes_raw(&attributes[0])
-  if win.update_attributes_raw(&attributes[0], 0, PseudoconsoleAttribute, console, #sizeof(rawptr), nil, nil) == 0 { fail win_failure() }
-  job := try win.job_kill_on_close()
-  terminal.job = handle_value(job)
-  // Null standard handles with STARTF_USESTDHANDLES keep this process's own
-  // redirected streams out: the pseudoconsole supplies the child's.
-  startup := win.StartupInformation{ size: #cast(u32, #sizeof(win.StartupInformation)), flags: UseStandardHandles, attributes: &attributes[0] }
-  information := win.ProcessInformation{}
-  if win.create_process_raw(application, command, nil, nil, 0, CreateFlags, &environment[0], directory, &startup, &information) == 0 { fail win_failure() }
-  terminal.process = handle_value(information.process)
-  terminal.running = true
-  if win.job_assign_raw(job, information.process) == 0 {
-    failure := win_failure()
-    // Still suspended and outside the job: end it directly.
-    _ = win.terminate_process_raw(information.process, 1)
+  region scratch {
+    application := try wide(path)
+    directory: rawptr = nil
+    if configuration.directory.len > 0 {
+      directory = try wide(configuration.directory)
+    }
+    line := try process.windows_command_line(arguments)
+    if line.len > 32766 { fail .Capacity }
+    command := try wide(line)
+    environment := try process.windows_environment_block(configuration.environment)
+    attribute_size: usize = 0
+    _ = win.init_attributes_raw(nil, 1, 0, &attribute_size)
+    // The attribute list holds pointers: keep it 8-byte aligned.
+    attributes := #alloc([]u64, (attribute_size + 7) / 8 + 1)
+    terminal := Terminal{}
+    errdefer release(&terminal)
+    console_input: rawptr = nil
+    console_output: rawptr = nil
+    // The pseudoconsole duplicates its ends; this process's copies close on
+    // every path.
+    defer {
+      close_handle(console_input)
+      close_handle(console_output)
+    }
+    input: rawptr = nil
+    if win.create_pipe_raw(&console_input, &input, nil, 0) == 0 { fail win_failure() }
+    terminal.input = handle_value(input)
+    output: rawptr = nil
+    if win.create_pipe_raw(&output, &console_output, nil, OutputPipeSize) == 0 { fail win_failure() }
+    terminal.terminal = handle_value(output)
+    // write never waits: a full pipe takes fewer bytes, or none.
+    mode := PipeNoWait
+    if win.pipe_state_raw(input, &mode, nil, nil) == 0 { fail win_failure() }
+    console: rawptr = nil
+    created := console_api.create(packed_size(size), console_input, console_output, 0, &console)
+    if created < 0 { fail result_err(created) }
+    terminal.console = handle_value(console)
+    if win.init_attributes_raw(&attributes[0], 1, 0, &attribute_size) == 0 { fail win_failure() }
+    defer win.delete_attributes_raw(&attributes[0])
+    if win.update_attributes_raw(&attributes[0], 0, PseudoconsoleAttribute, console, #sizeof(rawptr), nil, nil) == 0 { fail win_failure() }
+    job := try win.job_kill_on_close()
+    terminal.job = handle_value(job)
+    // Null standard handles with STARTF_USESTDHANDLES keep this process's own
+    // redirected streams out: the pseudoconsole supplies the child's.
+    startup := win.StartupInformation{ size: #cast(u32, #sizeof(win.StartupInformation)), flags: UseStandardHandles, attributes: &attributes[0] }
+    information := win.ProcessInformation{}
+    if win.create_process_raw(application, command, nil, nil, 0, CreateFlags, &environment[0], directory, &startup, &information) == 0 { fail win_failure() }
+    terminal.process = handle_value(information.process)
+    terminal.running = true
+    if win.job_assign_raw(job, information.process) == 0 {
+      failure := win_failure()
+      // Still suspended and outside the job: end it directly.
+      _ = win.terminate_process_raw(information.process, 1)
+      close_handle(information.thread)
+      fail failure
+    }
+    if win.resume_thread_raw(information.thread) == WaitForever {
+      failure := win_failure()
+      close_handle(information.thread)
+      fail failure
+    }
     close_handle(information.thread)
-    fail failure
+    terminal.open = true
+    return terminal
   }
-  if win.resume_thread_raw(information.thread) == WaitForever {
-    failure := win_failure()
-    close_handle(information.thread)
-    fail failure
-  }
-  close_handle(information.thread)
-  terminal.open = true
-  return terminal
 }
 
 fn read_native(terminal: *Terminal, destination: []u8) usize!io.IoErr {

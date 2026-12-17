@@ -1,0 +1,4 @@
+#target(kernel: none, arch: thumbv7em)
+fn none_boot_region() NoneBootRegion {
+  return NoneBootRegion{}
+}

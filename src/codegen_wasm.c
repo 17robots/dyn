@@ -2168,6 +2168,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
       !g.loops)
     allocation_failure();
   bool browser = !strcmp(dyn_context_target(&source->context)->kernel, "browser");
+  bool rt = source->context.runtime_support;
   unsigned imported = 0, defined = 0;
   size_t existing_browser_console = nf;
   for (size_t i = 0; i < nf; i++) {
@@ -2212,13 +2213,13 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
         : (f->foreign || f->exported) && f->link_name ? f->link_name
         : f->symbol ? f->symbol
                        : f->name; /* Root functions keep their own names; others heap.io.println. */
-    bool exp = f->exported || (f->is_main && browser) ||
-               (f->is_public && !f->foreign && !dyn_module_prefix_length(f->name, strlen(f->name)));
-    g.fn_symbol[i] = symbol(&g, name, 0,
-                            f->foreign ? 0x10
-                            : exp      ? 0x20
-                                       : 0,
-                            g.fn_index[i], 0, 0);
+    bool exp = !rt && (f->exported || (f->is_main && browser) ||
+               (f->is_public && !f->foreign && !dyn_module_prefix_length(f->name, strlen(f->name))));
+    unsigned sym_flags = f->foreign ? 0x10
+                       : (rt && !f->is_public) ? 2
+                       : exp ? 0x20
+                       : 0;
+    g.fn_symbol[i] = symbol(&g, name, 0, sym_flags, g.fn_index[i], 0, 0);
     if (f->foreign) {
       wstr(&g.imports, "env");
       wstr(&g.imports, name);
@@ -2234,9 +2235,12 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
     if (exp)
       exportfn(&g, name, g.fn_index[i]);
   }
-  unsigned init_type = signature(&g, DYN_TYPE_VOID, NULL, 0);
-  g.init_symbol = symbol(&g, "dyn_initialize", 0, 0x20, g.init_index, 0, 0);
-  exportfn(&g, "dyn_initialize", g.init_index);
+  unsigned init_type = 0;
+  if (!rt) {
+    init_type = signature(&g, DYN_TYPE_VOID, NULL, 0);
+    g.init_symbol = symbol(&g, "dyn_initialize", 0, 0x20, g.init_index, 0, 0);
+    exportfn(&g, "dyn_initialize", g.init_index);
+  }
   wstr(&g.imports, "env");
   wstr(&g.imports, "__linear_memory");
   wb(&g.imports, 2);
@@ -2258,7 +2262,8 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   g.import_count++;
   g.stack_symbol = symbol(&g, "__stack_pointer", 2, 0x10, 0, 0, 0);
   g.stack_low_symbol = symbol(&g, "__stack_low", 1, 0x10, 0, 0, 0);
-  g.guard_symbol = datasym(&g, ".dyn.initialized", 4, 4, NULL, 2);
+  if (!rt)
+    g.guard_symbol = datasym(&g, ".dyn.initialized", 4, 4, NULL, 2);
   for (size_t i = 0; i < ir->global_count; i++) {
     DynIrGlobal *x = &ir->globals[i];
     const char *name = x->foreign ? x->link_name : x->symbol ? x->symbol : x->name;
@@ -2281,7 +2286,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
     free(zbuf);
   }
   static_literals(&g);
-  wu(&g.code, defined + 1);
+  wu(&g.code, rt ? defined : defined + 1);
   for (size_t i = 0; i < nf; i++) {
     const DynIrFunction *f = &ir->functions[i];
     if (f->foreign || !wasm_function_live(ir, i))
@@ -2321,34 +2326,36 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
       op(&g, 0);
     finishbody(&g);
   }
-  startbody(&g, NULL, 0);
-  unsigned guardp = symaddr(&g, g.guard_symbol);
-  unsigned initialized = load(&g, guardp, DYN_TYPE_U32);
-  get(&g, initialized);
-  op(&g, 0x45);
-  begin(&g, 4, 0x40);
-  store(&g, guardp, constant(&g, 1, 0x7f), DYN_TYPE_U32);
-  /* Static literals first: a global's initializer may slice one. */
-  for (size_t i = 0; i < ir->expression_count; i++) {
-    unsigned data = g.static_literal[i];
-    if (data == UINT32_MAX)
-      continue;
-    g.static_literal[i] = UINT32_MAX;
-    unsigned v = expr(&g, (DynExprId)i);
-    store(&g, symaddr(&g, data), v, ir->expressions[i].type);
-    g.static_literal[i] = data;
-  }
-  for (size_t j = 0; j < ir->global_init_count; j++) {
-    unsigned i = ir->global_init_order[j];
-    DynIrGlobal *x = &ir->globals[i];
-    if (!x->foreign && x->initializer != DYN_NO_EXPR) {
-      unsigned v = expr(&g, x->initializer);
-      store(&g, symaddr(&g, g.global_symbol[i]), v, x->type);
+  if (!rt) {
+    startbody(&g, NULL, 0);
+    unsigned guardp = symaddr(&g, g.guard_symbol);
+    unsigned initialized = load(&g, guardp, DYN_TYPE_U32);
+    get(&g, initialized);
+    op(&g, 0x45);
+    begin(&g, 4, 0x40);
+    store(&g, guardp, constant(&g, 1, 0x7f), DYN_TYPE_U32);
+    /* Static literals first: a global's initializer may slice one. */
+    for (size_t i = 0; i < ir->expression_count; i++) {
+      unsigned data = g.static_literal[i];
+      if (data == UINT32_MAX)
+        continue;
+      g.static_literal[i] = UINT32_MAX;
+      unsigned v = expr(&g, (DynExprId)i);
+      store(&g, symaddr(&g, data), v, ir->expressions[i].type);
+      g.static_literal[i] = data;
     }
+    for (size_t j = 0; j < ir->global_init_count; j++) {
+      unsigned i = ir->global_init_order[j];
+      DynIrGlobal *x = &ir->globals[i];
+      if (!x->foreign && x->initializer != DYN_NO_EXPR) {
+        unsigned v = expr(&g, x->initializer);
+        store(&g, symaddr(&g, g.global_symbol[i]), v, x->type);
+      }
+    }
+    end(&g);
+    restore(&g);
+    finishbody(&g);
   }
-  end(&g);
-  restore(&g);
-  finishbody(&g);
   WB out = {0}, s = {0};
   wn(&out, "\0asm\1\0\0\0", 8);
   wu(&s, g.type_count);
@@ -2357,11 +2364,12 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   wu(&s, g.import_count);
   wn(&s, g.imports.p, g.imports.n);
   wsec(&out, 2, &s);
-  wu(&s, defined + 1);
+  wu(&s, rt ? defined : defined + 1);
   for (size_t i = 0; i < nf; i++)
     if (!ir->functions[i].foreign && wasm_function_live(ir, i))
       wu(&s, g.fn_type[i]);
-  wu(&s, init_type);
+  if (!rt)
+    wu(&s, init_type);
   wsec(&out, 3, &s);
   wu(&s, g.export_count);
   wn(&s, g.exports.p, g.exports.n);

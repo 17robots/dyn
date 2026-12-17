@@ -5,8 +5,6 @@ use fmt "core/fmt"
 use io "core/io"
 use parse "core/parse"
 use slice "core/slice"
-use array "heap/container/array"
-use mem "heap/mem"
 use net "std/net"
 use socket "std/net/socket"
 use tls13 "std/net/tls13"
@@ -41,15 +39,14 @@ pub fn client(input: io.Reader, output: io.Writer) Client {
   return Client{ input: input, output: output }
 }
 
-// Encodes a Redis command array into arena using RESP2 bulk-array framing:
+// Encodes a Redis command array into the active region using RESP2 bulk-array framing:
 // *<argc>\r\n$<len>\r\n<arg>\r\n...
-pub fn encode_command(arena: *mem.Arena, args: []const str) []u8 {
+pub fn encode_command(args: []const str) []u8 in region {
   size: usize = 32
   for arg in args {
     size += 24 + arg.len
   }
-  mark := mem.arena_mark(arena)
-  storage := mem.push_bytes(arena, size)
+  storage := #alloc([]u8, size)
   out := fmt.buffer(storage)
   fmt.write(&out, "*")
   fmt.write_u64(&out, args.len)
@@ -61,7 +58,6 @@ pub fn encode_command(arena: *mem.Arena, args: []const str) []u8 {
     fmt.write_str(&out, arg)
     fmt.write(&out, "\r\n")
   }
-  mem.arena_rewind(arena, mark + out.length)
   return storage[..out.length]
 }
 
@@ -130,17 +126,17 @@ fn parse_i64(s: []const u8) i64!io.IoErr {
   return v
 }
 
-pub fn read_value(c: *Client, arena: *mem.Arena) Value!io.IoErr {
-  return try read_value_depth(c, arena, 0)
+pub fn read_value(c: *Client) Value!io.IoErr in region {
+  return try read_value_depth(c, 0)
 }
 
-fn read_value_depth(c: *Client, arena: *mem.Arena, depth: usize) Value!io.IoErr {
+fn read_value_depth(c: *Client, depth: usize) Value!io.IoErr in region {
   if depth > 32 { fail .InvalidInput }
   prefix := try read_byte(c)
   line_buf: [4096]u8
   line := try read_line_into(c, line_buf[..])
   if prefix == '+' || prefix == '-' {
-    out := mem.push_bytes(arena, line.len)
+    out := #alloc([]u8, line.len)
     _ = slice.copy(out, line)
     if prefix == '+' { return Value{ kind: .SimpleString, text: #cast(str, out) } }
     return Value{ kind: .Error, text: #cast(str, out) }
@@ -158,7 +154,7 @@ fn read_value_depth(c: *Client, arena: *mem.Arena, depth: usize) Value!io.IoErr 
     n := try parse_i64(line)
     if n < 0 { return Value{ kind: .Null } }
     blen := #cast(usize, n)
-    data := mem.push_bytes(arena, blen)
+    data := #alloc([]u8, blen)
     try read_exact_into(c, data)
     cr := try read_byte(c)
     lf := try read_byte(c)
@@ -169,51 +165,108 @@ fn read_value_depth(c: *Client, arena: *mem.Arena, depth: usize) Value!io.IoErr 
     n := try parse_i64(line)
     if n < 0 { return Value{ kind: .Null } }
     count := #cast(usize, n)
-    items := mem.push_array<Value>(arena, count)
+    items := #alloc([]Value, count)
     for i in 0..count {
-      items[i] = try read_value_depth(c, arena, depth + 1)
+      items[i] = try read_value_depth(c, depth + 1)
     }
     return Value{ kind: .Array, items: items }
   }
   fail .InvalidInput
 }
 
-pub fn command(c: *Client, arena: *mem.Arena, args: []const str) Value!io.IoErr {
-  mark := mem.arena_mark(arena)
-  wire := encode_command(arena, args)
-  try io.write(c.output, wire)
-  mem.arena_rewind(arena, mark)
-  return try read_value(c, arena)
+pub fn command(c: *Client, args: []const str) Value!io.IoErr in region out {
+  region req_scratch {
+    wire := encode_command(args)
+    try io.write(c.output, wire)
+  }
+  return try read_value(c)
 }
 
-pub fn ping(c: *Client, arena: *mem.Arena) bool!io.IoErr {
-  args: [1]str = ["PING"]
-  v := try command(c, arena, args[..])
-  return v.kind == .SimpleString && v.text == "PONG"
+pub fn ping(c: *Client) bool!io.IoErr {
+  region scratch {
+    args: [1]str = ["PING"]
+    v := try command(c, args[..])
+    return v.kind == .SimpleString && v.text == "PONG"
+  }
 }
 
-pub fn get(c: *Client, arena: *mem.Arena, key: str) Value!io.IoErr {
+pub fn get(c: *Client, key: str) Value!io.IoErr in region {
   args: [2]str = ["GET", key]
-  return try command(c, arena, args[..])
+  return try command(c, args[..])
 }
 
-pub fn set(c: *Client, arena: *mem.Arena, key: str, val: str) Value!io.IoErr {
+// Returns the string value for key, failing with NotFound when the key is
+// absent (Redis Null) or InvalidInput on a server error / non-string reply.
+pub fn get_str(c: *Client, key: str) str!io.IoErr in region {
+  v := try get(c, key)
+  case v.kind {
+    .BulkString => { return v.text }
+    .SimpleString => { return v.text }
+    .Null => { fail .NotFound }
+    _ => { fail .InvalidInput }
+  }
+}
+
+// Returns the i64 value for key, failing with NotFound when absent or
+// InvalidInput if the stored value is not a valid integer.
+pub fn get_i64(c: *Client, key: str) i64!io.IoErr {
+  region scratch {
+    v := try get(c, key)
+    case v.kind {
+      .Integer => { return v.integer }
+      .BulkString => {
+        return parse.value<i64>(v.text) catch { fail .InvalidInput }
+      }
+      .SimpleString => {
+        return parse.value<i64>(v.text) catch { fail .InvalidInput }
+      }
+      .Null => { fail .NotFound }
+      _ => { fail .InvalidInput }
+    }
+  }
+}
+
+pub fn set(c: *Client, key: str, val: str) Value!io.IoErr in region {
   args: [3]str = ["SET", key, val]
-  return try command(c, arena, args[..])
+  return try command(c, args[..])
 }
 
-pub fn del(c: *Client, arena: *mem.Arena, key: str) i64!io.IoErr {
-  args: [2]str = ["DEL", key]
-  v := try command(c, arena, args[..])
-  if v.kind != .Integer { fail .InvalidInput }
-  return v.integer
+// Sets key to val and fails with InvalidInput if the server returns an Error.
+pub fn set_ok(c: *Client, key: str, val: str) !io.IoErr {
+  region scratch {
+    v := try set(c, key, val)
+    if v.kind == .Error { fail .InvalidInput }
+  }
 }
 
-pub fn incr(c: *Client, arena: *mem.Arena, key: str) i64!io.IoErr {
-  args: [2]str = ["INCR", key]
-  v := try command(c, arena, args[..])
-  if v.kind != .Integer { fail .InvalidInput }
-  return v.integer
+// Sets key to val with a TTL in seconds ("SET key val EX seconds").
+pub fn set_ex(c: *Client, key: str, val: str, seconds: u64) !io.IoErr {
+  if seconds == 0 { fail .InvalidInput }
+  region scratch {
+    ttl_buf: [32]u8
+    ttl := #cast(str, fmt.u64_decimal_to(ttl_buf[..], seconds))
+    args: [5]str = ["SET", key, val, "EX", ttl]
+    v := try command(c, args[..])
+    if v.kind == .Error { fail .InvalidInput }
+  }
+}
+
+pub fn del(c: *Client, key: str) i64!io.IoErr {
+  region scratch {
+    args: [2]str = ["DEL", key]
+    v := try command(c, args[..])
+    if v.kind != .Integer { fail .InvalidInput }
+    return v.integer
+  }
+}
+
+pub fn incr(c: *Client, key: str) i64!io.IoErr {
+  region scratch {
+    args: [2]str = ["INCR", key]
+    v := try command(c, args[..])
+    if v.kind != .Integer { fail .InvalidInput }
+    return v.integer
+  }
 }
 
 // Wraps an existing TLS 1.3 session as a Redis client.
@@ -228,12 +281,12 @@ pub struct TlsConn {
 }
 
 // Connects over TCP + pure-Dyn TLS 1.3 to a TLS-enabled Redis server.
-pub fn connect_tls(arena: *mem.Arena, addr: *const socket.Ipv4Address, cfg: tls13.ClientConfig) *TlsConn!io.IoErr {
+pub fn connect_tls(addr: *const socket.Ipv4Address, cfg: tls13.ClientConfig) *TlsConn!io.IoErr in region {
   conn := try net.connect_tcp_ipv4(addr)
   errdefer net.connection_close(&conn)
-  out := mem.push<TlsConn>(arena)
+  out := #alloc(TlsConn)
   out.tcp = conn
-  sess := try tls13.client_handshake(arena, net.connection_reader(&out.tcp), net.connection_writer(&out.tcp), cfg)
+  sess := try tls13.client_handshake(net.connection_reader(&out.tcp), net.connection_writer(&out.tcp), cfg)
   out.tls = sess
   out.redis = client_from_tls(sess)
   return out
@@ -250,37 +303,35 @@ pub fn close_tls(conn: *TlsConn) {
 // ---- Command Pipelining ----
 
 pub nocopy struct Pipeline {
-  wire: array.Array<u8>,
+  wire: [..]u8,
   count: usize,
 }
 
-pub fn pipeline_make_in(arena: *mem.Arena) Pipeline {
+pub fn pipeline_make() Pipeline in region {
   p := Pipeline{}
-  p.wire = array.make_in<u8>(arena)
-  array.reserve(&p.wire, 256)
+  #reserve(&p.wire, 256)
   return #take(&p)
 }
 
-fn pipeline_append(wire: *array.Array<u8>, text: []const u8) {
+fn pipeline_append(wire: *[..]u8, text: []const u8) in region {
   for b in text {
-    array.push(wire, b)
+    #push(wire, b)
   }
 }
 
-fn pipeline_append_u64(wire: *array.Array<u8>, value: u64) {
+fn pipeline_append_u64(wire: *[..]u8, value: u64) in region {
   buf: [32]u8
   out := fmt.buffer(buf[..])
   fmt.write_u64(&out, value)
   pipeline_append(wire, out.data[..out.length])
 }
 
-pub fn pipeline_push(p: *Pipeline, arena: *mem.Arena, args: []const str) {
-  _ = arena
-  array.push(&p.wire, '*')
+pub fn pipeline_push(p: *Pipeline, args: []const str) in region {
+  #push(&p.wire, '*')
   pipeline_append_u64(&p.wire, args.len)
   pipeline_append(&p.wire, "\r\n")
   for arg in args {
-    array.push(&p.wire, '$')
+    #push(&p.wire, '$')
     pipeline_append_u64(&p.wire, arg.len)
     pipeline_append(&p.wire, "\r\n")
     pipeline_append(&p.wire, #cast([]const u8, arg))
@@ -290,14 +341,17 @@ pub fn pipeline_push(p: *Pipeline, arena: *mem.Arena, args: []const str) {
 }
 
 // Flushes all queued pipeline commands in one write and reads every reply in order.
-pub fn pipeline_exec(c: *Client, p: *Pipeline, arena: *mem.Arena) []Value!io.IoErr {
-  if p.count == 0 { return mem.push_array<Value>(arena, 0) }
-  try io.write(c.output, p.wire.items)
-  replies := mem.push_array<Value>(arena, p.count)
-  for i in 0..p.count {
-    replies[i] = try read_value(c, arena)
+pub fn pipeline_exec(c: *Client, p: *Pipeline) []Value!io.IoErr in region {
+  if p.count == 0 {
+    empty: []Value
+    return empty
   }
-  p.wire.items = p.wire.items[..0]
+  try io.write(c.output, p.wire[..])
+  replies := #alloc([]Value, p.count)
+  for i in 0..p.count {
+    replies[i] = try read_value(c)
+  }
+  #clear(&p.wire)
   p.count = 0
   return replies
 }
@@ -337,33 +391,35 @@ fn parse_pubsub_value(v: Value) PubSubMessage!io.IoErr {
   }
 }
 
-pub fn publish(c: *Client, arena: *mem.Arena, channel: str, msg: str) i64!io.IoErr {
-  args: [3]str = ["PUBLISH", channel, msg]
-  v := try command(c, arena, args[..])
-  if v.kind != .Integer { fail .InvalidInput }
-  return v.integer
+pub fn publish(c: *Client, channel: str, msg: str) i64!io.IoErr {
+  region scratch {
+    args: [3]str = ["PUBLISH", channel, msg]
+    v := try command(c, args[..])
+    if v.kind != .Integer { fail .InvalidInput }
+    return v.integer
+  }
 }
 
-pub fn subscribe(c: *Client, arena: *mem.Arena, channel: str) PubSubMessage!io.IoErr {
+pub fn subscribe(c: *Client, channel: str) PubSubMessage!io.IoErr in region {
   args: [2]str = ["SUBSCRIBE", channel]
-  v := try command(c, arena, args[..])
+  v := try command(c, args[..])
   return try parse_pubsub_value(v)
 }
 
-pub fn psubscribe(c: *Client, arena: *mem.Arena, pattern: str) PubSubMessage!io.IoErr {
+pub fn psubscribe(c: *Client, pattern: str) PubSubMessage!io.IoErr in region {
   args: [2]str = ["PSUBSCRIBE", pattern]
-  v := try command(c, arena, args[..])
+  v := try command(c, args[..])
   return try parse_pubsub_value(v)
 }
 
-pub fn unsubscribe(c: *Client, arena: *mem.Arena, channel: str) PubSubMessage!io.IoErr {
+pub fn unsubscribe(c: *Client, channel: str) PubSubMessage!io.IoErr in region {
   args: [2]str = ["UNSUBSCRIBE", channel]
-  v := try command(c, arena, args[..])
+  v := try command(c, args[..])
   return try parse_pubsub_value(v)
 }
 
-pub fn next_message(c: *Client, arena: *mem.Arena) PubSubMessage!io.IoErr {
-  v := try read_value(c, arena)
+pub fn next_message(c: *Client) PubSubMessage!io.IoErr in region {
+  v := try read_value(c)
   return try parse_pubsub_value(v)
 }
 
@@ -372,46 +428,53 @@ pub fn next_message(c: *Client, arena: *mem.Arena) PubSubMessage!io.IoErr {
 // Appends an entry to a Redis stream. `fields` contains alternating field/value pairs.
 pub fn xadd(
   c: *Client,
-  arena: *mem.Arena,
   stream: str,
   id: str,
   fields: []const str,
-) str!io.IoErr {
+) str!io.IoErr in region out {
   if fields.len == 0 || (fields.len & 1) != 0 { fail .InvalidInput }
-  args := mem.push_array<str>(arena, 3 + fields.len)
-  args[0] = "XADD"
-  args[1] = stream
-  args[2] = id
-  for i in 0..fields.len {
-    args[3 + i] = fields[i]
+  region scratch {
+    args := #alloc([]str, 3 + fields.len)
+    args[0] = "XADD"
+    args[1] = stream
+    args[2] = id
+    for i in 0..fields.len {
+      args[3 + i] = fields[i]
+    }
+    in out {
+      v := try command(c, args)
+      if v.kind != .BulkString && v.kind != .SimpleString { fail .InvalidInput }
+      return v.text
+    }
   }
-  v := try command(c, arena, args)
-  if v.kind != .BulkString && v.kind != .SimpleString { fail .InvalidInput }
-  return v.text
 }
 
-pub fn xlen(c: *Client, arena: *mem.Arena, stream: str) i64!io.IoErr {
-  args: [2]str = ["XLEN", stream]
-  v := try command(c, arena, args[..])
-  if v.kind != .Integer { fail .InvalidInput }
-  return v.integer
+pub fn xlen(c: *Client, stream: str) i64!io.IoErr {
+  region scratch {
+    args: [2]str = ["XLEN", stream]
+    v := try command(c, args[..])
+    if v.kind != .Integer { fail .InvalidInput }
+    return v.integer
+  }
 }
 
-pub fn xrange(c: *Client, arena: *mem.Arena, stream: str, start: str, end: str) Value!io.IoErr {
+pub fn xrange(c: *Client, stream: str, start: str, end: str) Value!io.IoErr in region {
   args: [4]str = ["XRANGE", stream, start, end]
-  return try command(c, arena, args[..])
+  return try command(c, args[..])
 }
 
-pub fn xread(c: *Client, arena: *mem.Arena, stream: str, last_id: str) Value!io.IoErr {
+pub fn xread(c: *Client, stream: str, last_id: str) Value!io.IoErr in region {
   args: [4]str = ["XREAD", "STREAMS", stream, last_id]
-  return try command(c, arena, args[..])
+  return try command(c, args[..])
 }
 
-pub fn xack(c: *Client, arena: *mem.Arena, stream: str, group: str, id: str) i64!io.IoErr {
-  args: [4]str = ["XACK", stream, group, id]
-  v := try command(c, arena, args[..])
-  if v.kind != .Integer { fail .InvalidInput }
-  return v.integer
+pub fn xack(c: *Client, stream: str, group: str, id: str) i64!io.IoErr {
+  region scratch {
+    args: [4]str = ["XACK", stream, group, id]
+    v := try command(c, args[..])
+    if v.kind != .Integer { fail .InvalidInput }
+    return v.integer
+  }
 }
 
 // ---- High-level TCP Connection ----
@@ -422,11 +485,11 @@ pub struct Conn {
 }
 
 // Connects over TCP to address ("host:port", e.g. "127.0.0.1:6379") and
-// returns an arena-owned Conn. Call close(conn) when done.
-pub fn connect(arena: *mem.Arena, address: str) *Conn!io.IoErr {
+// returns a region-owned Conn. Call close(conn) when done.
+pub fn connect(address: str) *Conn!io.IoErr in region {
   tcp := try net.connect_tcp(address)
   errdefer net.connection_close(&tcp)
-  out := mem.push<Conn>(arena)
+  out := #alloc(Conn)
   out.tcp = tcp
   out.redis = client(net.connection_reader(&out.tcp), net.connection_writer(&out.tcp))
   return out
@@ -435,4 +498,110 @@ pub fn connect(arena: *mem.Arena, address: str) *Conn!io.IoErr {
 pub fn close(conn: *Conn) {
   if conn == nil { return }
   net.connection_close(&conn.tcp)
+}
+
+pub struct UrlConfig {
+  address: str,
+  username: str,
+  password: str,
+  db: u32,
+  use_tls: bool,
+}
+
+// Parses a Redis connection URL ("redis://[user[:pass]@]host[:port][/db]" or
+// "rediss://...") into UrlConfig in the active region. Port defaults to 6379.
+pub fn parse_url(url_text: str) UrlConfig!io.IoErr in region {
+  use_tls := false
+  rest := url_text
+  if rest.len >= 8 && rest[..8] == "redis://" {
+    rest = rest[8..]
+  } else if rest.len >= 9 && rest[..9] == "rediss://" {
+    use_tls = true
+    rest = rest[9..]
+  } else {
+    fail .InvalidInput
+  }
+  q := bytes.find_byte(#cast([]const u8, rest), '?') catch rest.len
+  rest = rest[..q]
+  h := bytes.find_byte(#cast([]const u8, rest), '#') catch rest.len
+  rest = rest[..h]
+
+  slash := bytes.find_byte(#cast([]const u8, rest), '/') catch rest.len
+  authority := rest[..slash]
+  db: u32 = 0
+  if slash < rest.len && slash + 1 < rest.len {
+    db = parse.value<u32>(rest[slash + 1..]) catch { fail .InvalidInput }
+  }
+  if authority.len == 0 { fail .InvalidInput }
+
+  username := ""
+  password := ""
+  hostport := authority
+  at_pos := bytes.find_byte(#cast([]const u8, authority), '@') catch authority.len
+  if at_pos < authority.len {
+    userinfo := authority[..at_pos]
+    hostport = authority[at_pos + 1..]
+    colon := bytes.find_byte(#cast([]const u8, userinfo), ':') catch userinfo.len
+    if colon < userinfo.len {
+      username = userinfo[..colon]
+      password = userinfo[colon + 1..]
+    } else {
+      password = userinfo
+    }
+  }
+  if hostport.len == 0 { fail .InvalidInput }
+
+  port_colon := bytes.find_byte(#cast([]const u8, hostport), ':') catch hostport.len
+  address := hostport
+  if port_colon == hostport.len {
+    buf := #alloc([]u8, hostport.len + 5)
+    w := fmt.buffer(buf)
+    fmt.write_str(&w, hostport)
+    fmt.write_str(&w, ":6379")
+    address = fmt.text(&w)
+  } else {
+    if port_colon == 0 || port_colon + 1 >= hostport.len { fail .InvalidInput }
+    _ = parse.value<u16>(hostport[port_colon + 1..]) catch { fail .InvalidInput }
+  }
+  return UrlConfig{
+    address: address,
+    username: username,
+    password: password,
+    db: db,
+    use_tls: use_tls,
+  }
+}
+
+// Parses a redis:// URL, connects over TCP, authenticates when credentials are
+// present, and selects the database index when > 0. Fails with Unsupported for
+// rediss:// (use parse_url + connect_tls for TLS connections).
+pub fn connect_url(url_text: str) *Conn!io.IoErr in region out {
+  region scratch {
+    cfg := try parse_url(url_text)
+    if cfg.use_tls { fail .Unsupported }
+    conn: *Conn
+    in out {
+      conn = try connect(cfg.address)
+    }
+    errdefer close(conn)
+    if cfg.password.len > 0 {
+      if cfg.username.len > 0 {
+        auth_args: [3]str = ["AUTH", cfg.username, cfg.password]
+        res := try command(&conn.redis, auth_args[..])
+        if res.kind == .Error { fail .PermissionDenied }
+      } else {
+        auth_args: [2]str = ["AUTH", cfg.password]
+        res := try command(&conn.redis, auth_args[..])
+        if res.kind == .Error { fail .PermissionDenied }
+      }
+    }
+    if cfg.db > 0 {
+      db_buf: [16]u8
+      db_str := #cast(str, fmt.u64_decimal_to(db_buf[..], cfg.db))
+      sel_args: [2]str = ["SELECT", db_str]
+      res := try command(&conn.redis, sel_args[..])
+      if res.kind == .Error { fail .InvalidInput }
+    }
+    return conn
+  }
 }

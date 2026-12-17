@@ -32,7 +32,7 @@ def loaded_bytes(path):
     return total
 
 plain = 'use "std/console"\n\nfn main() {\n  console.println("hi")\n}\n'
-extra = ('use "std/console"\nuse "heap/container/map"\nuse "std/fs"\nuse "std/process"\nuse "heap/text/regex"\nuse "std/time"\n\n'
+extra = ('use "std/console"\nuse "heap/encoding/toml"\nuse "std/fs"\nuse "std/process"\nuse "heap/text/regex"\nuse "std/time"\n\n'
          'fn main() {\n  console.println("hi")\n}\n')
 effects = ('use "std/console"\n\ncounter: i32 = 0\ntouched: i32 = touch()\nconst unused_table: [4]i64 = [1, 2, 3, 4]\n\n'
            'fn touch() i32 {\n  console.println("init")\n  return 1\n}\n\nfn main() {\n  console.println("hi")\n}\n')

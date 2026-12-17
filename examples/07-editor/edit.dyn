@@ -1,8 +1,6 @@
 // The document and the edits that change it. Every edit can be undone
 // because it records what it needs to put things back.
 
-use "heap/container/array"
-
 // An edit to one line. Delete keeps the text it removed so undo can put
 // it back; Change keeps both texts.
 struct LineText {
@@ -35,25 +33,25 @@ fn inverse(e: Edit) Edit {
   }
 }
 
-fn apply(lines: *array.Array<str>, e: Edit) {
+fn apply(lines: *[..]str, e: Edit) in region {
   case e {
     .None => {}
     .Insert(line) => {
-      array.push(lines, "")
+      #push(lines, "")
       // Shift the tail down one, from the end, to open a gap at index.
-      for i in #reverse(line.index + 1..lines.items.len) {
-        lines.items[i] = lines.items[i - 1]
+      for i in #reverse(line.index + 1..lines.len) {
+        lines[i] = lines[i - 1]
       }
-      lines.items[line.index] = line.text
+      lines[line.index] = line.text
     }
     .Delete(line) => {
-      for i in line.index + 1..lines.items.len {
-        lines.items[i - 1] = lines.items[i]
+      for i in line.index + 1..lines.len {
+        lines[i - 1] = lines[i]
       }
-      _ = array.pop(lines) catch ""
+      _ = #pop(lines) catch ""
     }
     .Change(c) => {
-      lines.items[c.index] = c.after
+      lines[c.index] = c.after
     }
   }
 }

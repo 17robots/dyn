@@ -39,10 +39,7 @@ use "core/io"
 use "core/slice"
 use "core/sort"
 use builder "heap/strings"
-use "heap/container/array"
-use "heap/container/map"
 use "heap/container/pool"
-use "heap/mem"
 use "heap/strings"
 use "std/console"
 use "std/fs"
@@ -105,9 +102,7 @@ fn check(cond: bool, msg: []const u8) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-
+  region {
   // 1. Unicode escape \u{...}
   euro := "\u{20AC}"
   check(euro.len == 3 && euro[0] == 0xE2 && euro[1] == 0x82 && euro[2] == 0xAC, "unicode escape")
@@ -164,46 +159,47 @@ fn main() {
   for _ in 0..4 { disc += 1 }
   check(disc == 4, "for _ discard")
   check(classify_any(#cast(i32, 1)) == 1 && classify_any(#cast(i64, 2)) == 1 && classify_any("hi") == 2, "grouped any case")
-  p_pt := mem.push_value(arena, Pt{ x: 7, y: 8 })
+  p_pt := #alloc(Pt{ x: 7, y: 8 })
   rp: rawptr = p_pt
   check(rp == p_pt && p_pt == rp, "rawptr == *T")
 
   // 5. Stdlib conveniences
-  xs := array.make_in<i32>(arena)
-  array.reserve(&xs, 8)
-  array.push(&xs, 10)
-  array.push(&xs, 30)
-  array.insert(&xs, 1, 20)
-  check(xs.items.len == 3 && xs.items[1] == 20, "array insert")
-  check(array.remove(&xs, 1) == 20 && xs.items.len == 2, "array remove")
-  array.push(&xs, 40)
-  check(array.swap_remove(&xs, 0) == 10 && xs.items[0] == 40, "array swap_remove")
-  array.truncate(&xs, 1)
-  check(xs.items.len == 1, "array truncate")
+  xs: [..]i32
+  #reserve(&xs, 8)
+  #push(&xs, 10)
+  #push(&xs, 20)
+  #push(&xs, 30)
+  check(xs.len == 3 && xs[1] == 20, "dynarray push")
+  #delete(&xs, 1)
+  check(xs.len == 2 && xs[1] == 30, "dynarray delete")
+  #push(&xs, 40)
+  check((#pop(&xs) catch 0) == 40 && xs.len == 2, "dynarray pop")
+  #clear(&xs)
+  check(xs.len == 0, "dynarray clear")
 
   // Generic inference with []u8 -> []const u8 via can_convert
-  raw_items := array.make_in<[]const u8>(arena)
+  raw_items: [..][]const u8
   raw_buf: [2]u8 = ['o', 'k']
-  array.push(&raw_items, raw_buf[..])
-  check(bytes.equal(raw_items.items[0], "ok"), "generic infer []u8 -> []const u8")
+  #push(&raw_items, raw_buf[..])
+  check(bytes.equal(raw_items[0], "ok"), "generic infer []u8 -> []const u8")
 
-  emails := array.make_in<str>(arena)
-  array.push(&emails, strings.ascii_lower(arena, "Alice@Example.COM"))
-  check(emails.items[0] == "alice@example.com", "strings.ascii_lower + generic infer")
+  emails: [..]str
+  #push(&emails, strings.ascii_lower("Alice@Example.COM"))
+  check(emails[0] == "alice@example.com", "strings.ascii_lower + generic infer")
 
-  m := map.make_in<str, i32>(arena)
-  map.reserve(&m, 16)
-  map.insert(&m, strings.concat(arena, "foo", "bar"), 42)
-  check(map.contains(&m, "foobar") && map.get_or(&m, "foobar", 0) == 42 && map.get_or(&m, "nope", -1) == -1, "map helpers")
-  map.clear(&m)
-  check(m.count == 0 && !map.contains(&m, "foobar"), "map clear")
+  m: map[str]i32
+  #reserve(&m, 16)
+  m[strings.concat("foo", "bar")] = 42
+  check("foobar" in m && (m["foobar"] catch 0) == 42 && (m["nope"] catch -1) == -1, "map helpers")
+  #clear(&m)
+  check(m.len == 0 && !("foobar" in m), "map clear")
 
   c := bytes.cut("key=val=extra", "=")
   check(c.found && bytes.equal(c.before, "key") && bytes.equal(c.after, "val=extra"), "bytes.cut")
   check(bytes.glob_match("*.dyn", "main.dyn") && !bytes.glob_match("*.dyn", "main.c"), "bytes.glob_match")
   check(bytes.ascii_is_hex_digit('f') && bytes.ascii_is_alnum('9') && bytes.ascii_is_lower('a') && bytes.ascii_is_upper('Z'), "bytes ascii")
 
-  b := builder.Builder{ arena: arena }
+  b: builder.Builder
   builder.push_byte(&b, '[')
   builder.push_format(&b, "{:04} {:08X} {:.2}", 7, #cast(u32, 0xbeef), 1.5)
   io.print_to(builder.writer(&b), " {:8}]", "ok") catch { #panic("bw") }
@@ -217,9 +213,9 @@ fn main() {
   // Zen improvements: str alias, flat != enum guard, unified strings.Builder,
   // uniform container len/capacity/is_empty/pop/walk/next, and bytes.next.
   parts: [2]str = ["hello", "zen"]
-  joined := strings.join(arena, parts[..], " ")
+  joined := strings.join(parts[..], " ")
   check(joined == "hello zen", "str + strings.join const slice")
-  sb := strings.make_builder(arena, 16)
+  sb := strings.make_builder(16)
   strings.push(&sb, "ok")
   check(strings.len(&sb) == 2 && !strings.is_empty(&sb) && bytes.equal(strings.bytes(&sb), "ok"), "strings.make_builder")
   sp := bytes.splitter("a,b,c", ",")
@@ -228,11 +224,11 @@ fn main() {
     sp_count += sp.item.len
   }
   check(sp_count == 3, "bytes.next splitter")
-  check(array.len(&emails) == 1 && !array.is_empty(&emails) && array.capacity(&emails) >= 1 && (array.last(&emails) catch "") == "alice@example.com", "array uniform")
-  popped_email := array.pop(&emails) catch { #panic("array.pop") }
-  check(popped_email == "alice@example.com" && array.is_empty(&emails), "array.pop value")
-  check((array.pop(&emails) catch "empty") == "empty", "array.pop empty fails")
-  check(map.len(&m) == 0 && map.is_empty(&m) && map.capacity(&m) >= 16, "map uniform")
+  check(emails.len == 1 && emails.cap >= 1 && emails[emails.len - 1] == "alice@example.com", "dynarray uniform")
+  popped_email := #pop(&emails) catch { #panic("dynarray pop") }
+  check(popped_email == "alice@example.com" && emails.len == 0, "dynarray pop value")
+  check((#pop(&emails) catch "empty") == "empty", "dynarray pop empty fails")
+  check(m.len == 0 && m.cap >= 16, "map uniform")
 
   ring_buf: [2]i32
   rg := ring.make(ring_buf[..])
@@ -243,7 +239,7 @@ fn main() {
   ring.clear(&rg)
   check(ring.is_empty(&rg) && (ring.peek(&rg) catch -1) == -1, "ring clear")
 
-  pl := pool.make_in<i32>(arena, 4)
+  pl := pool.make<i32>(4)
   check(pool.is_empty(&pl) && pool.len(&pl) == 0 && pool.capacity(&pl) == 4, "pool make")
   h1 := pool.add(&pl, 100) catch { #panic("pool add 1") }
   h2 := pool.add(&pl, 200) catch { #panic("pool add 2") }
@@ -271,6 +267,7 @@ fn main() {
   check(time.since(t0) >= 0, "time.since")
 
   console.println("ALL_OK")
+  }
 }
 '''
 

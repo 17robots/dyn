@@ -1,6 +1,5 @@
 use parse "core/parse"
 use io "core/io"
-use mem "heap/mem"
 use math "core/math"
 use binary "core/encoding/binary"
 pub enum Encoding { Pcm8, Pcm16, Pcm24, Pcm32, Float32 }
@@ -23,7 +22,7 @@ fn mask_valid(mask: u32, channels: u16) bool {
 // RIFF WAVE: PCM 8/16/24/32 and IEEE float 32/64, including extensible
 // subformats. Unknown chunks are skipped with RIFF padding. Compressed formats
 // and RF64/RIFX return Unsupported. No native audio provider is used.
-pub fn decode(arena: *mem.Arena, source: []const u8) Audio!parse.ParseErr {
+pub fn decode(source: []const u8) Audio!parse.ParseErr in region {
   if source.len < 12 { fail .Invalid(0) }
   if tag(source, 0, 82, 73, 70, 88) || tag(source, 0, 82, 70, 54, 52) { fail .Unsupported(0) }
   if !tag(source, 0, 82, 73, 70, 70) || !tag(source, 8, 87, 65, 86, 69) { fail .Invalid(0) }
@@ -84,7 +83,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Audio!parse.ParseErr {
   }
   sample_count := data.len / stride
   if sample_count > #max(usize) / #sizeof(f32) { fail .TooLarge(data_offset) }
-  samples := mem.push_array<f32>(arena, sample_count)
+  samples := #alloc([]f32, sample_count)
   for i in 0..samples.len {
     pos := i * stride
     value: f64 = 0.0
@@ -127,7 +126,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Audio!parse.ParseErr {
 }
 // Integer encoding clamps to [-1,1] and rounds ties toward positive infinity.
 // Float encoding preserves f32 bits. Invalid input allocates nothing.
-pub fn encode(arena: *mem.Arena, audio: *const Audio, encoding: Encoding) []u8!io.IoErr {
+pub fn encode(audio: *const Audio, encoding: Encoding) []u8!io.IoErr in region {
   empty: []u8
   bits: u16 = 0
   if encoding == .Pcm8 {
@@ -174,7 +173,7 @@ pub fn encode(arena: *mem.Arena, audio: *const Audio, encoding: Encoding) []u8!i
       }
     }
   }
-  output := mem.push_array<u8>(arena, header + length + (length & 1))
+  output := #alloc([]u8, header + length + (length & 1))
   output[0] = 82
   output[1] = 73
   output[2] = 70

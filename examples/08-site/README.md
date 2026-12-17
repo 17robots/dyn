@@ -17,9 +17,9 @@ grew from this program.
 
 ## What it teaches
 
-- **Directories.** `fs.list` copies a directory's entries into an arena.
-  The order is up to the file system, so the program sorts before it writes
-  the index.
+- **Directories.** `fs.list` copies a directory's entries into the active
+  region. The order is up to the file system, so the program sorts before it
+  writes the index.
 - **`try` for the steps, `catch` in `main`.** Listing, reading and writing
   return `T!io.IoErr`. `build_page` passes any failure up with `try`; `main`
   catches each step's failure and names the path it was working on
@@ -29,11 +29,10 @@ grew from this program.
 - **Safe HTML.** `html.Writer` escapes everything written with `html.text`.
   Markup goes through `html.markup(w, html.trusted("<p>"))`, so text from a
   page, like `<Dyn>` in a title, can never become a tag.
-- **Scratch per unit of work.** `build_page` marks the scratch arena and
-  defers a rewind. The file's text and the HTML go to scratch and vanish
-  when the page is done, so a site of a thousand pages needs no more memory
-  than its largest page. What must outlive the page goes to the `keep` arena
-  instead: its name and title.
+- **Scratch per unit of work.** `build_page` opens `region scratch(from: &out)`.
+  The file's text and the HTML go to `scratch` and vanish at `}` when the page
+  is done, so a site of a thousand pages needs no more memory than its largest
+  page. What must outlive the page is cloned into `out` with `in out { ... }`.
 - **Sizing for the worst case.** Escaping turns one byte into at most six
   (`&quot;`), so a buffer of six times the input, plus room for tags, always
   fits, and a failed write would be a bug, a `#panic`.

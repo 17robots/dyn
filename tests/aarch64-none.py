@@ -80,25 +80,25 @@ def boot(image, *machine, semihosting=True):
 
 PROGRAMS = {
     'hello': '''use "std/console"
-use mem "heap/mem"
 extern boot_dtb "dyn_boot_dtb": usize
 fn fib(n: u64) u64 {
   if n < 2 { return n }
   return fib(n - 1) + fib(n - 2)
 }
 fn main() {
-  a := mem.arena_alloc(4096)
-  xs := mem.push_array<u64>(a, 10)
-  for i in 0..10 {
-    xs[i] = #cast(u64, i) * 3
+  region {
+    xs := #alloc([]u64, 10)
+    for i in 0..10 {
+      xs[i] = #cast(u64, i) * 3
+    }
+    total: u64 = 0
+    for x in xs {
+      total += x
+    }
+    half: f64 = 1.5
+    magic := #cast(*const u32, boot_dtb).*
+    console.println("hello {} {} {} dtb 0x{x} magic 0x{x}", fib(20), total, half * 3.0, boot_dtb, magic)
   }
-  total: u64 = 0
-  for x in xs {
-    total += x
-  }
-  half: f64 = 1.5
-  magic := #cast(*const u32, boot_dtb).*
-  console.println("hello {} {} {} dtb 0x{x} magic 0x{x}", fib(20), total, half * 3.0, boot_dtb, magic)
 }
 ''',
     'panic': '''use "std/console"
@@ -136,7 +136,6 @@ fn main() {
 }
 ''',
     'boot': '''use "std/console"
-use mem "heap/mem"
 extern boot_dtb "dyn_boot_dtb": usize
 struct Named {
   name: []const u8,
@@ -145,11 +144,12 @@ struct Named {
 // Addresses in data, which a moved Image relocates.
 table: [2]Named = [Named{ name: "first", count: 1 }, Named{ name: "second", count: 2 }]
 fn main() {
-  a := mem.arena_alloc(1 << 20)
-  xs := mem.push_array<u8>(a, 1000)
-  xs[999] = 1
-  console.println("dtb 0x{x} arena 0x{x}", boot_dtb, #cast(usize, &xs[0]))
-  console.println("data 0x{x} {} {} {}", #cast(usize, &table[0]), table[0].name, table[1].name, table[1].count)
+  region {
+    xs := #alloc([]u8, 1000)
+    xs[999] = 1
+    console.println("dtb 0x{x} arena 0x{x}", boot_dtb, #cast(usize, &xs[0]))
+    console.println("data 0x{x} {} {} {}", #cast(usize, &table[0]), table[0].name, table[1].name, table[1].count)
+  }
 }
 ''',
     'hooks': '''use "std/console"

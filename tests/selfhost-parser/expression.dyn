@@ -19,32 +19,45 @@ const ExpType: u16 = 16
 const ExpTypeArgument: u16 = 17
 const ExpPrimitive: u16 = 18
 const ExpTypeParameter: u16 = 19
-const ExpFieldType: u16 = 20
-const ExpPointerType: u16 = 21
-const ExpArrayType: u16 = 22
-const ExpFnType: u16 = 23
-const ExpCast: u16 = 24
-const ExpSize: u16 = 25
-const ExpAlign: u16 = 26
-const ExpOffset: u16 = 27
-const ExpTypeof: u16 = 28
-const ExpLoad: u16 = 29
-const ExpStruct: u16 = 30
-const ExpMember: u16 = 31
-const ExpArray: u16 = 32
-const ExpGenericType: u16 = 33
-const ExpDotName: u16 = 34
-const ExpUnionType: u16 = 35
-const ExpFallibleType: u16 = 36
-const ExpTry: u16 = 37
-const ExpCatch: u16 = 38
-const ExpTake: u16 = 39
-const ExpAsm: u16 = 40
-const ExpIf: u16 = 41
-const ExpCase: u16 = 42
+const ExpTypeDefault: u16 = 20
+const ExpFieldType: u16 = 21
+const ExpPointerType: u16 = 22
+const ExpArrayType: u16 = 23
+const ExpFnType: u16 = 24
+const ExpCast: u16 = 25
+const ExpSize: u16 = 26
+const ExpAlign: u16 = 27
+const ExpOffset: u16 = 28
+const ExpTypeof: u16 = 29
+const ExpLoad: u16 = 30
+const ExpStruct: u16 = 31
+const ExpMember: u16 = 32
+const ExpArray: u16 = 33
+const ExpGenericType: u16 = 34
+const ExpDotName: u16 = 35
+const ExpUnionType: u16 = 36
+const ExpFallibleType: u16 = 37
+const ExpTry: u16 = 38
+const ExpCatch: u16 = 39
+const ExpTake: u16 = 40
+const ExpAsm: u16 = 41
+const ExpIf: u16 = 42
+const ExpCase: u16 = 43
+const ExpRegionConfig: u16 = 44
+const ExpAlloc: u16 = 45
+const ExpClear: u16 = 46
+const ExpAdopt: u16 = 47
+const ExpClone: u16 = 48
+const ExpPush: u16 = 49
+const ExpPop: u16 = 50
+const ExpDelete: u16 = 51
+const ExpReserve: u16 = 52
+const ExpMapType: u16 = 53
+const ExpUpsert: u16 = 54
 
 const FlagConst: u16 = 1
 const FlagPublic: u16 = 2
+const FlagDynArray: u16 = 2
 const FlagPacked: u16 = 4
 const FlagDistinct: u16 = 8
 const FlagUnion: u16 = 8
@@ -59,6 +72,7 @@ const FlagInstance: u16 = 2048
 const FlagIndexed: u16 = 4096
 const FlagWrapping: u16 = 8192
 const FlagNocopy: u16 = 16384
+const FlagInRegion: u16 = 16384
 const FlagExport: u16 = 32768
 const FlagThreadLocal: u16 = 32768
 
@@ -69,7 +83,9 @@ fn add_node(p: *Parser, kind: u16, start: u32, end: u32, first: u32) u32 {
     return None
   }
   value := Node{ start: start, end: end, first: first, next: None, parent: None, kind: kind }
-  return #cast(u32, append_grow(&p.tree.nodes, &p.tree.count, p.arena, value))
+  in p.tree.mem {
+    return #cast(u32, append_grow(&p.tree.nodes, &p.tree.count, value))
+  }
 }
 
 fn mark(p: *Parser, id: u32, flags: u16) u32 {
@@ -84,6 +100,10 @@ fn node_end(p: *const Parser, id: u32) u32 {
 }
 
 fn precedence(p: *const Parser) i32 {
+  if p.token.kind == .Name {
+    if token_is(p, "in") { return 4 }
+    return 0
+  }
   n := p.token.end - p.token.start
   if n == 0 || n > 2 { return 0 }
   c := byte_at(p, p.token.start)
@@ -126,9 +146,9 @@ fn precedence(p: *const Parser) i32 {
 }
 
 fn primitive(p: *const Parser) bool {
-  names: [42][]const u8 = [
+  names: [43][]const u8 = [
     "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128",
-    "f16", "f32", "f64", "isize", "usize", "bool", "str", "cstr", "rawptr", "any",
+    "f16", "f32", "f64", "isize", "usize", "bool", "str", "cstr", "rawptr", "any", "region",
     "u8x16", "i8x16", "u16x8", "i16x8", "u32x4", "i32x4", "u64x2", "i64x2",
     "f32x4", "f64x2", "u32x8", "i32x8", "f32x8", "f64x4",
     "u8x4", "i32x2", "i32x3", "u32x2", "u32x3", "f32x2", "f32x3", "f64x3",
@@ -146,11 +166,11 @@ fn fn_type_start(p: *Parser) bool {
 fn optional_type_start(p: *Parser) bool {
   if p.token.newline { return false }
   if fn_type_start(p) { return true }
-  if src_distinct(p) || src_packed(p) { return false }
-  declarations: [9][]const u8 = ["fn", "pub", "use", "const", "type", "struct", "enum", "extern", "export"]
+  declarations: [10][]const u8 = ["fn", "pub", "use", "const", "type", "struct", "enum", "extern", "export", "in"]
   for candidate in declarations {
     if token_is(p, candidate) { return false }
   }
+  if src_distinct(p) || src_packed(p) { return false }
   return p.token.kind == .Name || token_is(p, "*") || token_is(p, "[") || at(p, p.token.start, "$")
 }
 
@@ -212,7 +232,13 @@ fn type_body(p: *Parser) u32 {
         end = node_end(p, last)
       }
     }
-    first = add_node(p, ExpFnType, fn_start, end, first)
+    fn_flags: u16
+    if !p.token.newline && take(p, "in") {
+      end = p.token.end
+      expect(p, "region")
+      fn_flags |= FlagInRegion
+    }
+    first = mark(p, add_node(p, ExpFnType, fn_start, end, first), fn_flags)
   } else if take(p, "*") {
     kind = ExpPointerType
     if take(p, "const") {
@@ -228,19 +254,47 @@ fn type_body(p: *Parser) u32 {
     p.bracket_depth += 1
     prev_no_struct := p.no_struct_literal
     p.no_struct_literal = false
-    if !token_is(p, "]") {
+    if take(p, "..") {
+      flags |= FlagDynArray
+    } else if !token_is(p, "]") {
       chain(p, &first, &last, expression(p, 0))
     }
     p.no_struct_literal = prev_no_struct
     p.bracket_depth -= 1
     expect(p, "]")
-    if take(p, "const") {
+    if (flags & FlagDynArray) == 0 && take(p, "const") {
       flags |= FlagConst
     }
     inner := type_body(p)
     if inner != None {
       elem := add_node(p, ExpType, p.tree.nodes[inner].start, node_end(p, inner), inner)
       chain(p, &first, &last, elem)
+    }
+    if last != None {
+      end = node_end(p, last)
+    }
+  } else if token_is(p, "map") && src_next_is(p, "[") {
+    kind = ExpMapType
+    lex(p)
+    expect(p, "[")
+    p.bracket_depth += 1
+    prev_no_struct := p.no_struct_literal
+    p.no_struct_literal = false
+    chain(p, &first, &last, parse_type(p))
+    if take(p, ",") {
+      hfn := expression(p, 0)
+      expect(p, ",")
+      efn := expression(p, 0)
+      chain(p, &first, &last, hfn)
+      chain(p, &first, &last, efn)
+    }
+    p.no_struct_literal = prev_no_struct
+    p.bracket_depth -= 1
+    expect(p, "]")
+    inner := type_body(p)
+    if inner != None {
+      val := add_node(p, ExpType, p.tree.nodes[inner].start, node_end(p, inner), inner)
+      chain(p, &first, &last, val)
     }
     if last != None {
       end = node_end(p, last)
@@ -375,6 +429,8 @@ fn restore(p: *Parser, saved: *const Parser, count: usize) {
 fn type_or_expr(p: *Parser) u32 {
   if p.tree.failed { return None }
   if token_is(p, "true") || token_is(p, "false") || token_is(p, "nil") { return expression(p, 0) }
+  if token_is(p, "[") && src_next_is(p, "..") { return parse_type(p) }
+  if token_is(p, "map") && src_next_is(p, "[") { return parse_type(p) }
   if token_is(p, "[") {
     array := aggregate(p)
     if array == None { return None }
@@ -813,6 +869,114 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     end := p.token.end
     expect(p, ")")
     left = add_node(p, ExpTake, token.start, end, child)
+    primary = true
+  } else if token_is(p, "#alloc") {
+    lex(p)
+    expect(p, "(")
+    prev_no_struct := p.no_struct_literal
+    p.no_struct_literal = false
+    p.bracket_depth += 1
+    first := type_or_expr(p)
+    if !p.tree.failed && take(p, ",") {
+      count := expression(p, 0)
+      if first != None && !p.tree.failed {
+        p.tree.nodes[first].next = count
+      }
+    }
+    p.bracket_depth -= 1
+    p.no_struct_literal = prev_no_struct
+    end := p.token.end
+    expect(p, ")")
+    left = add_node(p, ExpAlloc, token.start, end, first)
+    primary = true
+  } else if token_is(p, "#clear") || token_is(p, "#clone") {
+    kind := ExpClone
+    if token_is(p, "#clear") {
+      kind = ExpClear
+    }
+    lex(p)
+    expect(p, "(")
+    prev_no_struct := p.no_struct_literal
+    p.no_struct_literal = false
+    p.bracket_depth += 1
+    child := expression(p, 0)
+    p.bracket_depth -= 1
+    p.no_struct_literal = prev_no_struct
+    end := p.token.end
+    expect(p, ")")
+    left = add_node(p, kind, token.start, end, child)
+    if kind == ExpClone { primary = true }
+  } else if token_is(p, "#adopt") || token_is(p, "#push") || token_is(p, "#delete") || token_is(p, "#reserve") {
+    kind := ExpReserve
+    if token_is(p, "#adopt") {
+      kind = ExpAdopt
+    } else if token_is(p, "#push") {
+      kind = ExpPush
+    } else if token_is(p, "#delete") {
+      kind = ExpDelete
+    }
+    lex(p)
+    expect(p, "(")
+    prev_no_struct := p.no_struct_literal
+    p.no_struct_literal = false
+    p.bracket_depth += 1
+    a0 := expression(p, 0)
+    expect(p, ",")
+    a1 := expression(p, 0)
+    p.bracket_depth -= 1
+    p.no_struct_literal = prev_no_struct
+    end := p.token.end
+    expect(p, ")")
+    if a0 != None && !p.tree.failed {
+      p.tree.nodes[a0].next = a1
+    }
+    left = add_node(p, kind, token.start, end, a0)
+    if kind == ExpDelete { primary = true }
+  } else if token_is(p, "#pop") {
+    lex(p)
+    expect(p, "(")
+    prev_no_struct := p.no_struct_literal
+    p.no_struct_literal = false
+    p.bracket_depth += 1
+    child := expression(p, 0)
+    p.bracket_depth -= 1
+    p.no_struct_literal = prev_no_struct
+    end := p.token.end
+    expect(p, ")")
+    left = add_node(p, ExpPop, token.start, end, child)
+    primary = true
+  } else if token_is(p, "#upsert") {
+    lex(p)
+    expect(p, "(")
+    prev_no_struct := p.no_struct_literal
+    p.no_struct_literal = false
+    p.bracket_depth += 1
+    a0 := expression(p, 0)
+    expect(p, ",")
+    a1 := expression(p, 0)
+    expect(p, ",")
+    a2 := expression(p, 0)
+    p.bracket_depth -= 1
+    p.no_struct_literal = prev_no_struct
+    end := p.token.end
+    expect(p, ")")
+    if a0 != None && !p.tree.failed {
+      p.tree.nodes[a0].next = a1
+    }
+    if a1 != None && !p.tree.failed {
+      p.tree.nodes[a1].next = a2
+    }
+    left = add_node(p, ExpUpsert, token.start, end, a0)
+    primary = true
+  } else if region_config_start(p) {
+    lex(p)
+    expect(p, "(")
+    first := None
+    last := None
+    region_parse_options(p, &first, &last, false)
+    end := p.token.end
+    expect(p, ")")
+    left = add_node(p, ExpRegionConfig, token.start, end, first)
     primary = true
   } else {
     kind := ExpName

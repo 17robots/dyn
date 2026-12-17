@@ -1,6 +1,5 @@
 #target(streams: yes)
 use "core/io"
-use "heap/mem"
 use builder "heap/strings"
 
 // Terminal output for every target with standard streams. These ignore write
@@ -26,13 +25,13 @@ pub fn write_str(text: str) {
   io.write_str(stdout(), text) catch {}
 }
 
-// Reads one line from stdin into arena, stripping trailing '\n' (and '\r').
+// Reads one line from stdin into the active region, stripping trailing '\n' (and '\r').
 // Returns an empty str at EOF without error; fails with Capacity above 16 MiB.
-pub fn read_line(arena: *mem.Arena) str!io.IoErr {
+pub fn read_line() str!io.IoErr in region {
   reader := stdin()
-  line := builder.Builder{ arena: arena }
+  line := builder.make_builder(0)
   one: [1]u8
-  limit: usize = 16 * mem.MiB
+  limit: usize = 16 * 1024 * 1024
   for {
     n := try io.read(reader, one[..])
     if n == 0 { break }
@@ -45,11 +44,11 @@ pub fn read_line(arena: *mem.Arena) str!io.IoErr {
   return #cast(str, text)
 }
 
-// Reads all bytes from stdin into arena, up to maximum bytes. Fails with
+// Reads all bytes from stdin into the active region, up to maximum bytes. Fails with
 // Capacity if the stream produces more than maximum bytes.
-pub fn read_all(arena: *mem.Arena, maximum: usize) []const u8!io.IoErr {
+pub fn read_all(maximum: usize) []const u8!io.IoErr in region {
   reader := stdin()
-  out := builder.Builder{ arena: arena }
+  out := builder.make_builder(0)
   chunk: [4096]u8
   for {
     n := try io.read(reader, chunk[..])

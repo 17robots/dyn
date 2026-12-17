@@ -1,14 +1,12 @@
 use parse "core/parse"
 use io "core/io"
-use mem "heap/mem"
 use binary "core/encoding/binary"
 use image "core/image"
 // True-color and gray TGA, including RLE and all origin directions. Color-map
 // images, 15/16-bit true color, and interleaving return Unsupported.
-// Ownership: pixels borrow arena backing; source is read only during this call.
-// Inputs must not borrow unused backing of the output arena.
-// Invalid/unsupported input restores the arena mark. Allocation exhaustion panics.
-pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr {
+// Ownership: pixels are allocated in the active region; source is read only
+// during this call. Invalid/unsupported input allocates nothing in out.
+pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
   if source.len < 18 { fail .Invalid(0) }
   kind := source[2]
   if source[1] != 0 || (kind != 2 && kind != 3 && kind != 10 && kind != 11) || (source[17] & 192) != 0 {
@@ -31,68 +29,63 @@ pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr 
   stride := #cast(usize, bits / 8)
   at := 18 + #cast(usize, source[0])
   if at > source.len { fail .Invalid(18) }
-  mark := mem.arena_mark(arena)
-  success := false
-  defer {
-    if !success {
-      mem.arena_rewind(arena, mark)
+  region scratch {
+    pixels := #alloc([]u8, count * 4)
+    produced: usize = 0
+    for produced < count {
+      repeat := false
+      length: usize = 1
+      if rle {
+        if at == source.len { fail .Invalid(at) }
+        repeat = (source[at] & 128) != 0
+        length = #cast(usize, source[at] & 127) + 1
+        at += 1
+      }
+      if length > count - produced { fail .Invalid(at) }
+      needed := length * stride
+      if repeat {
+        needed = stride
+      }
+      if needed > source.len - at { fail .Invalid(at) }
+      for j in 0..length {
+        src := at
+        if !repeat {
+          src += j * stride
+        }
+        index := produced + j
+        x := index % width
+        y := index / width
+        if (source[17] & 16) != 0 {
+          x = #cast(usize, width) - 1 - x
+        }
+        if (source[17] & 32) == 0 {
+          y = #cast(usize, height) - 1 - y
+        }
+        dst := (y * width + x) * 4
+        if gray {
+          pixels[dst] = source[src]
+          pixels[dst + 1] = source[src]
+          pixels[dst + 2] = source[src]
+        } else {
+          pixels[dst] = source[src + 2]
+          pixels[dst + 1] = source[src + 1]
+          pixels[dst + 2] = source[src]
+        }
+        pixels[dst + 3] = 255
+        if alpha == 8 {
+          pixels[dst + 3] = source[src + stride - 1]
+        }
+      }
+      at += needed
+      produced += length
+    }
+    in out {
+      return image.Image{ info: image.Info{ width: width, height: height, channels: 4 }, pixels: #clone(pixels) }
     }
   }
-  pixels := mem.push_array<u8>(arena, count * 4)
-  produced: usize = 0
-  for produced < count {
-    repeat := false
-    length: usize = 1
-    if rle {
-      if at == source.len { fail .Invalid(at) }
-      repeat = (source[at] & 128) != 0
-      length = #cast(usize, source[at] & 127) + 1
-      at += 1
-    }
-    if length > count - produced { fail .Invalid(at) }
-    needed := length * stride
-    if repeat {
-      needed = stride
-    }
-    if needed > source.len - at { fail .Invalid(at) }
-    for j in 0..length {
-      src := at
-      if !repeat {
-        src += j * stride
-      }
-      index := produced + j
-      x := index % width
-      y := index / width
-      if (source[17] & 16) != 0 {
-        x = #cast(usize, width) - 1 - x
-      }
-      if (source[17] & 32) == 0 {
-        y = #cast(usize, height) - 1 - y
-      }
-      dst := (y * width + x) * 4
-      if gray {
-        pixels[dst] = source[src]
-        pixels[dst + 1] = source[src]
-        pixels[dst + 2] = source[src]
-      } else {
-        pixels[dst] = source[src + 2]
-        pixels[dst + 1] = source[src + 1]
-        pixels[dst + 2] = source[src]
-      }
-      pixels[dst + 3] = 255
-      if alpha == 8 {
-        pixels[dst + 3] = source[src + stride - 1]
-      }
-    }
-    at += needed
-    produced += length
-  }
-  success = true
-  return image.Image{ info: image.Info{ width: width, height: height, channels: 4 }, pixels: pixels }
 }
-// Ownership: encoded bytes borrow arena backing; pixels are not retained.
-// Inputs must not borrow unused backing of the output arena.
-pub fn encode(arena: *mem.Arena, pixels: []const u8, width, height: usize, channels: u8) []u8!io.IoErr {
+// Ownership: encoded bytes are allocated in the active region; pixels are not retained.
+pub fn encode(pixels: []const u8, width, height: usize, channels: u8) []u8!io.IoErr in region {
   empty: []u8
   if width == 0 || height == 0 || width > 65535 || height > 65535 || (channels != 1 && channels != 2 && channels != 3 && channels != 4) {
     fail .InvalidInput
@@ -101,7 +94,7 @@ pub fn encode(arena: *mem.Arena, pixels: []const u8, width, height: usize, chann
   if count > 16777216 { fail .Capacity }
   size := #cast(usize, count) * #cast(usize, channels)
   if pixels.len != size { fail .InvalidInput }
-  output := mem.push_array<u8>(arena, 18 + size)
+  output := #alloc([]u8, 18 + size)
   output[2] = 2
   if channels < 3 {
     output[2] = 3

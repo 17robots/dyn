@@ -20,7 +20,6 @@ use "core/fmt"
 use "core/html"
 use "core/io"
 use "core/parse"
-use "heap/mem"
 use "heap/strings"
 
 enum Shape { Dot, Circle(f64), Box(Size) }
@@ -62,13 +61,13 @@ fn main() {
   b := fmt.buffer(storage[..])
   fmt.print(&b, "[{:<5}|{:>5}|{:5}] {} {}", "a", "b", 3, io.IoErr.System(-5), StoreErr.BadLine(2))
   console.println("{}", fmt.bytes(&b))
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  console.println("{}", strings.format(arena, "[{:>4}|{:<4}|{:04}]", "z", 7, 7))
-  console.println("{}", strings.format(arena, two, 1))
-  built := strings.make_builder(arena, 16)
-  strings.push_format(&built, two, 1, 2, 3)
-  console.println("{}", strings.bytes(&built))
+  region {
+    console.println("{}", strings.format("[{:>4}|{:<4}|{:04}]", "z", 7, 7))
+    console.println("{}", strings.format(two, 1))
+    built := strings.make_builder(16)
+    strings.push_format(&built, two, 1, 2, 3)
+    console.println("{}", strings.bytes(&built))
+  }
   page_storage: [128]u8
   page := html.writer(page_storage[..])
   html.print(&page, two, "<b>")

@@ -1,18 +1,17 @@
 use "core/fmt"
 use fs "std/fs"
 use io "core/io"
-use mem "heap/mem"
 use atomic "core/sync/atomic"
 use "core/slice"
 pub struct TemporaryDirectory { path: str, active: bool }
-// Reserves a private temporary directory. Its path is in arena. A prefix
-// holding NUL, '/' or '\' fails with InvalidInput.
-pub fn temporary_directory(arena: *mem.Arena, prefix: str) TemporaryDirectory!io.IoErr {
+// Reserves a private temporary directory. Its path is in the active region. A
+// prefix holding NUL, '/' or '\' fails with InvalidInput.
+pub fn temporary_directory(prefix: str) TemporaryDirectory!io.IoErr in region {
   for byte in prefix {
     if byte == 0 || byte == '/' || byte == '\\' { fail .InvalidInput }
   }
   for attempt in 0..128 {
-    path := temporary_path(arena, prefix, "")
+    path := temporary_path(prefix, "")
     // create_exclusive semantics: an existing name is tried again.
     exists := false
     fs.make_directory_exclusive(path, 448) catch err {
@@ -31,28 +30,32 @@ pub fn remove_temporary(directory: *TemporaryDirectory, frames: []fs.RemovalFram
   directory.active = false
 }
 
-// Removes a temporary directory using temporary traversal storage in arena.
-pub fn remove_temporary_in(arena: *mem.Arena, directory: *TemporaryDirectory) !io.IoErr {
+// Removes a temporary directory using temporary traversal storage in a scratch region.
+pub fn remove_temporary_in(directory: *TemporaryDirectory) !io.IoErr {
   if !directory.active { return }
-  try fs.remove_tree_in(arena, directory.path)
+  try fs.remove_tree_in(directory.path)
   directory.active = false
 }
 
 // Generates a process-local unique candidate name; it does not reserve a file.
 // Use fs.create_exclusive to claim it, or a caller-selected private directory.
 temporary_path_sequence: atomic.AtomicU64
-pub fn temporary_path(arena: *mem.Arena, prefix: str, suffix: str) str {
-  root := temporary_root(arena)
-  for root.len > 1 && (root[root.len - 1] == '/' || root[root.len - 1] == '\\') {
-    root = root[..root.len - 1]
+pub fn temporary_path(prefix: str, suffix: str) str in region out {
+  region scratch {
+    root := temporary_root()
+    for root.len > 1 && (root[root.len - 1] == '/' || root[root.len - 1] == '\\') {
+      root = root[..root.len - 1]
+    }
+    storage: [4096]u8
+    state := fmt.buffer(storage[..])
+    fmt.write_values(&state, root, TempSeparator, prefix, "-", platform.process_id(), "-", atomic.fetch_add_u64(&temporary_path_sequence, 1, atomic.SeqCst), suffix)
+    if fmt.overflowed(&state) {
+      #panic("temporary path longer than 4096 bytes")
+    }
+    in out {
+      output := #alloc([]u8, state.length)
+      _ = slice.copy(output, fmt.bytes(&state))
+      return #cast(str, output)
+    }
   }
-  storage: [4096]u8
-  state := fmt.buffer(storage[..])
-  fmt.write_values(&state, root, TempSeparator, prefix, "-", platform.process_id(), "-", atomic.fetch_add_u64(&temporary_path_sequence, 1, atomic.SeqCst), suffix)
-  if fmt.overflowed(&state) {
-    #panic("temporary path longer than 4096 bytes")
-  }
-  output := mem.push_bytes(arena, state.length)
-  _ = slice.copy(output, fmt.bytes(&state))
-  return #cast(str, output)
 }

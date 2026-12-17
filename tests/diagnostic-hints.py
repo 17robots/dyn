@@ -15,8 +15,8 @@ CASES = (
     ('use "core/fmt"\n\nfn main() {\n  _ = fmt.put_f64\n}\n', "'fmt.put_f64' is not pub"),
     ('import io\n\nfn main() {\n}\n', 'Dyn imports a module with use, as in use "std/console"'),
     ('fn main() {\n  sizes := [3]usize{ 1, 2, 3 }\n  _ = sizes\n}\n', 'write an array literal as [a, b, c] and give the type to the name'),
-    ('use "std/fs"\nuse "heap/mem"\n\nfn main() {\n  a := mem.arena_alloc(0)\n'
-     '  _ = fs.list_entries(a, ".")\n}\n', "'fs' has no pub member 'list_entries'; related: fs.list"),
+    ('use "std/fs"\n\nfn main() {\n  region {\n'
+     '    _ = fs.list_entries(".")\n  }\n}\n', "'fs' has no pub member 'list_entries'; related: fs.list"),
     ('use "std/fs"\n\nfn main() {\n  fs.create_dir_all("x") catch {}\n}\n',
      "'fs' has no pub member 'create_dir_all': Dyn calls it fs.make_directory_all(path)"),
     ('use "heap/strings"\n\nfn main() {\n  _ = strings.equal("a", "b")\n}\n',
@@ -25,11 +25,11 @@ CASES = (
      " fix: replace 'strings.equal' with 'bytes.equal', and insert 'use \"core/bytes\"' at 2:1"),
     # Neighboring arguments that each fit the other's place are reported as
     # swapped, with the swap as a suggestion; a plain mismatch is not.
-    ('use "heap/mem"\n\nstruct Status { failed: bool }\nfn load(arena: *mem.Arena, status: *Status, text: []const u8) {\n  _ = arena\n  _ = status\n  _ = text\n}\n\n'
-     'fn main() {\n  a := mem.arena_alloc(0)\n  status: Status\n  load(&status, a, "x")\n}\n',
-     "function arguments 1 and 2 look swapped (expected *Arena, *Status; found *Status, *Arena)\n"
-     " 13 |   load(&status, a, \"x\")\n    |" + " " * 8 + "^~~~~~~~~~\n"
-     " suggestion: replace '&status, a' with 'a, &status'"),
+    ('struct Context { id: i32 }\nstruct Status { failed: bool }\nfn load(ctx: *Context, status: *Status, text: []const u8) {\n  _ = ctx\n  _ = status\n  _ = text\n}\n\n'
+     'fn main() {\n  ctx: Context\n  status: Status\n  load(&status, &ctx, "x")\n}\n',
+     "function arguments 1 and 2 look swapped (expected *Context, *Status; found *Status, *Context)\n"
+     " 12 |   load(&status, &ctx, \"x\")\n    |" + " " * 8 + "^~~~~~~~~~~~~\n"
+     " suggestion: replace '&status, &ctx' with '&ctx, &status'"),
     ('fn pair(n: i32, name: []const u8) {\n  _ = n\n  _ = name\n}\n\nfn main() {\n  name: []const u8 = "x"\n  pair(name, name)\n}\n',
      "function argument type mismatch (expected i32, found []const u8)"),
     # A struct where exactly one of its fields fits names that field, with a

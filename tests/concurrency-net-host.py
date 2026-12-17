@@ -11,7 +11,6 @@ DYN = str(Path(os.environ.get('DYN', ROOT/'build'/('dyn-release.exe' if os.name 
 SOURCE = r'''use "std/net"
 use "std/net/socket"
 use "std/thread"
-use mem "heap/mem"
 use "core/bytes"
 use atomic "core/sync/atomic"
 struct Context { listener: net.Listener, ready: atomic.AtomicU32, count: atomic.AtomicU64 }
@@ -35,8 +34,8 @@ fn receive_would_block(udp: isize, buffer: []u8, address: []u8, length: *u32) bo
   return false
 }
 // Whether a spawn with too small a stack fails with InvalidInput.
-fn short_stack_rejected(arena: *mem.Arena, stack: []u8) bool {
-  _ = thread.spawn(arena, worker, nil, thread.SpawnOptions{ stack: stack }) catch err {
+fn short_stack_rejected(stack: []u8) bool in region {
+  _ = thread.spawn(worker, nil, thread.SpawnOptions{ stack: stack }) catch err {
     case err {
       .InvalidInput => { return true }
       _ => { return false }
@@ -45,14 +44,12 @@ fn short_stack_rejected(arena: *mem.Arena, stack: []u8) bool {
   return false
 }
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer { mem.arena_release(arena) }
+  region {
   idle := thread.Thread{}
   thread.join(&idle) catch { #panic("unexpected failure") }
   if thread.id(&idle) != 0 { #panic("empty join") }
   stack: [131072]u8
-  mark:=mem.arena_mark(arena)
-  if !short_stack_rejected(arena, stack[..1]) || mem.arena_mark(arena)!=mark { #panic("short stack") }
+  if !short_stack_rejected(stack[..1]) { #panic("short stack") }
   address := socket.ipv4(127, 0, 0, 1, 0)
   shared := Context{ listener: net.listen_tcp_ipv4(&address, 4) catch { #panic("listen") } }
   defer { net.listener_close(&shared.listener) }
@@ -61,7 +58,7 @@ fn main() {
   if local.length != 16 { #panic("local address") }
   port := (#cast(u16, local.bytes[2]) << 8) | #cast(u16, local.bytes[3])
   if port == 0 { #panic("ephemeral port") }
-  active:=thread.spawn(arena, worker, &shared, thread.SpawnOptions{ stack: stack[..] }) catch { #panic("unexpected failure") }
+  active:=thread.spawn(worker, &shared, thread.SpawnOptions{ stack: stack[..] }) catch { #panic("unexpected failure") }
   if active==nil || thread.id(active)==0 { #panic("active ownership") }
   atomic.store_u32(&shared.ready, 1, atomic.SeqCst)
   address = socket.ipv4(127, 0, 0, 1, port)
@@ -109,6 +106,7 @@ fn main() {
   socket.bind_ipv6(v6, &ipv6) catch { #panic("socket.bind_ipv6") }
   socket.local_address(v6, &local) catch { #panic("socket.local_address") }
   if local.length != 28 { #panic("ipv6 bind") }
+  }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-native-net-') as temporary:

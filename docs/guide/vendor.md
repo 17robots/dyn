@@ -4,7 +4,7 @@ Packages under `vendor/` bind native C libraries. They are optional: importing a
 package links its library, and programs that import none have no native
 dependency beyond the Dyn runtime. Each binding covers a focused subset of its
 library, and the library keeps its own internal allocations. Dyn-side output,
-paths and work buffers use caller storage or arenas as usual.
+paths and work buffers use caller storage or regions as usual.
 
 Linux x86-64 is the platform these bindings are qualified on. Other platforms
 need their own library naming, deployment and ABI checks.
@@ -51,12 +51,12 @@ qualification; other operating systems need adapter builds and native tests.
 | `vendor/sdl3/mixer` | SDL_mixer 3.2.4 | offline stereo float mixing, default device, memory decode, tracks, play/stop/status | SDL owns mixers/audio/tracks; tracks die with their mixer; audio is separately released |
 | `vendor/cgltf` | cgltf 1.15 | glTF/GLB parsing, explicit external buffer attachment, mesh/material traversal, transforms and accessor/index reads | provider owns model; input bytes stay alive until destruction |
 | `vendor/box2d` | Box2D 3.1.1 | worlds, bodies, boxes/circles, distance joints, contact begin/end events and AABB queries | provider owns allocations; integer generation-checked IDs; world owns bodies/shapes |
-| `vendor/microui` | microui commit in manifest | windows, labels, buttons, mouse input and draw-command iteration | context is arena-backed, no provider heap; commands/text borrow until next frame |
+| `vendor/microui` | microui commit in manifest | windows, labels, buttons, mouse input and draw-command iteration | context is region-backed, no provider heap; commands/text borrow until next frame |
 | `vendor/lz4` | LZ4 1.10.0 | bounded raw-block compression/decompression | input/output caller-owned; no overlapping buffers |
 | `vendor/enet` | ENet 1.3.18 | configurable numeric-IP listener/client, 1–255 reliable channels, received channel and disconnect reasons | hosts/packets provider-owned; peers borrow host lifetime; received packets require release |
-| `vendor/miniaudio` | miniaudio 0.11.23 | memory decoding, offline/default-device engine, sound handles with play/stop/rewind/volume/completion | context arena-backed; provider owns internal storage/workers; close before resetting arena |
-| `vendor/stb/rect_pack` | stb rect_pack 1.01 | bounded atlas packing with partial-fit reporting | caller rectangles; temporary arena storage, rewound on return |
-| `vendor/stb/image_resize` | stb image_resize2 2.18 | packed u8 image resizing, linear/sRGB | caller pixels; temporary arena storage, rewound on return |
+| `vendor/miniaudio` | miniaudio 0.11.23 | memory decoding, offline/default-device engine, sound handles with play/stop/rewind/volume/completion | context region-backed; provider owns internal storage/workers; close before exiting/clearing region |
+| `vendor/stb/rect_pack` | stb rect_pack 1.01 | bounded atlas packing with partial-fit reporting | caller rectangles; temporary scratch region, reclaimed on return |
+| `vendor/stb/image_resize` | stb image_resize2 2.18 | packed u8 image resizing, linear/sRGB | caller pixels; temporary scratch region, reclaimed on return |
 | `vendor/sdl3/microui` | microui + SDL3 | mouse/wheel event translation and rectangle/text/icon/clip rendering | borrows UI context and SDL renderer |
 
 The authoritative manifest (`compiler/vendor/providers.json` in source;
@@ -196,7 +196,7 @@ when distributing an application that uses them.
 `libdyn_microui`, `libdyn_microui_sdl3`, `libdyn_stb`, `libdyn_enet`, and `libdyn_miniaudio`. These compile against the
 actual pinned C headers. Dyn does not duplicate large/private provider structs.
 The Box2D adapter uses upstream integer-ID helpers; the UI/audio adapters report
-context size/alignment and place wrapper state in the caller's arena. LZ4 and
+context size/alignment and place wrapper state in the active region. LZ4 and
 SDL_mixer use their normal shared-library names. Changing a provider version or
 build configuration requires rebuilding the corresponding adapter.
 
@@ -208,8 +208,8 @@ with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ## Ownership and lifetimes
 
-Dyn-owned heap storage goes through `heap/mem`. Passing an arena for conversion or
-output does **not** redirect a native library's internal allocations. No wrapper
+Dyn-owned dynamic storage lives in built-in `region`s. Calling an `in region` wrapper for
+conversion or output does **not** redirect a native library's internal allocations. No wrapper
 silently installs process-global allocator hooks. These policies describe the
 shipped bindings, not a guarantee that an entire native dependency is heap-free.
 
@@ -217,18 +217,18 @@ shipped bindings, not a guarantee that an entire native dependency is heap-free.
 | --- | --- |
 | SQLite | Provider-owned database, prepared statements and copied bound values. Finalize statements, then close database. Failed/busy close retains the handle. |
 | OpenSSL crypto | Provider-owned temporary EVP contexts/keys, released within each operation. Discard unauthenticated/failed output. |
-| OpenSSL TLS | Provider-owned contexts, connections and referenced certificates, with explicit matching releases. Socket ownership stays with caller. Arena parameters hold conversion buffers only. |
-| SDL3 | Provider-owned windows, renderers, audio streams and GPU handles; use matching destroy/release functions and retain callback context until native callbacks stop. GPU/device allocations are not ordinary arena storage. |
+| OpenSSL TLS | Provider-owned contexts, connections and referenced certificates, with explicit matching releases. Socket ownership stays with caller. Active region holds conversion buffers only. |
+| SDL3 | Provider-owned windows, renderers, audio streams and GPU handles; use matching destroy/release functions and retain callback context until native callbacks stop. GPU/device allocations are not ordinary region storage. |
 | Vulkan loader | Procedure lookup returns borrowed native function pointers. Instance/device lifetimes and generated commands remain application-owned. No implicit allocator callback installation. |
-| zstd one-shot | Provider may allocate internal contexts. Caller buffers/arena helpers own only input/output/conversion storage. |
+| zstd one-shot | Provider may allocate internal contexts. Caller buffers/region helpers own only input/output/conversion storage. |
 | zstd streaming decoder | Uses `ZSTD_initStaticDStream` in caller workspace, with explicit window limits. Workspace outlives context; never pass it to native context-free functions. Advanced ABI is version-sensitive. |
 
 SQLite supports process-global memory configuration with initialization/threading
 constraints. OpenSSL also offers global memory hooks; SDL offers memory-function
-replacement. A short-lived per-operation arena cannot satisfy those global
+replacement. A short-lived per-operation region cannot satisfy those global
 lifetimes, reallocations, synchronization, or native subsystem requirements.
 Adding hooks would require a separate, explicit application initialization contract.
-The current bindings do not claim arena-only provider internals.
+The current bindings do not claim region-only provider internals.
 
 Authoritative contracts:
 [SQLite configuration](https://www.sqlite.org/c3ref/config.html),
@@ -292,18 +292,17 @@ pointers is not made safe by the wrapper. Delete GL objects while context is sti
 current, then destroy context/window. Apple OpenGL is deprecated; this addition
 justs no new macOS graphics support promise.
 
-Dyn-owned heap memory still comes only from `heap/mem` arenas. Stack slices work
-for LZ4 and PCM output; buffer-backed arenas work for UI/audio contexts. Native
+Dyn-owned dynamic memory comes only from built-in regions. Stack slices work
+for LZ4 and PCM output; fixed-buffer or lexical regions work for UI/audio contexts. Native
 providers retain their own allocation policies and matching destruction calls.
-Resize uses a private synchronous arena callback; temporary allocations are
-reclaimed together when the call returns. No public general allocator or
-ownership-transfer package is added.
+Resize uses a private synchronous region scratch callback; temporary allocations are
+reclaimed together when the call returns.
 
 - Close explicit miniaudio sound handles before their engine. Stop preserves
   playback position; rewind seeks to the start. Query ended for natural completion.
-- Do not reset the arena containing a miniaudio context until it is closed.
+- Do not exit or clear the region containing a miniaudio context until it is closed.
   Close joins/stops provider work and releases provider storage; it does not
-  reclaim arena space. Rewinding the arena is a separate caller decision.
+  reclaim region space. Reclaiming the region is a separate caller decision.
 - Atlas packing and resizing reclaim scratch allocations before return, including
   failure. Source/destination/rectangle buffers must not overlap scratch storage
   allocated by that call. Existing allocations below its entry mark are valid.
@@ -520,14 +519,14 @@ through caller-provided pointers, avoiding unaligned typed pointers. Record
 arguments and return values cross a C adapter through pointers, while Dyn sees
 ordinary values. Callback declarations retain their native signatures.
 
-Raw APIs keep **upstream C ownership and allocation rules**. Keep arena-backed
+Raw APIs keep **upstream C ownership and allocation rules**. Keep region-backed
 arguments alive as long as the native library retains them; run native teardown
-before rewinding their arena. Release provider-owned objects with that provider's
-matching destructor. Raw foreign allocations do not become Dyn arena allocations.
+before exiting or clearing their region. Release provider-owned objects with that provider's
+matching destructor. Raw foreign allocations do not become Dyn region allocations.
 Where upstream accepts allocator callbacks (for example cgltf/miniaudio), callers
 can supply them. The existing stb resize wrapper continues to allocate all scratch
-through its arena. Raw stb resize uses a separate upstream-allocation implementation;
-the private arena implementation cannot interpose on its symbols.
+in a temporary region. Raw stb resize uses a separate upstream-allocation implementation;
+the private region implementation cannot interpose on its symbols.
 
 C strings and byte counts remain explicit. Opaque handles are `rawptr`; sized
 records use typed pointers. Public C struct layouts are not an ownership system.
@@ -567,7 +566,7 @@ VENDOR_PACKAGES=ffmpeg just vendor-bindings
 
 The example opens a PCM decoder, sends a native packet, reads decoded samples,
 and releases frame, packet and codec context in reverse order. Frame sample data
-is borrowed until unref/free; copy escaping samples into an application arena.
+is borrowed until unref/free; copy escaping samples into an application region.
 The integration test separately opens a generated WAV, checks metadata and packet
 bytes, reaches EOF, and rejects a missing file. Both execute in debug/release.
 

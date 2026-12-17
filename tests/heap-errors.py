@@ -15,60 +15,58 @@ use "core/io"
 use "core/panic"
 use "core/parse"
 use "heap/errors"
-use "heap/mem"
 use "std/console"
 use "std/fs"
 
-fn read_cfg(arena: *mem.Arena, path: str) []const u8!errors.Err {
-  return fs.read_all(arena, path, mem.MiB) catch err {
-    fail errors.wrap(arena, err, "reading {}", path)
+fn read_cfg(path: str) []const u8!errors.Err in region {
+  return fs.read_all(path, 1 << 20) catch err {
+    fail errors.wrap(err, "reading {}", path)
   }
 }
 
-fn load_app(arena: *mem.Arena) []const u8!errors.Err {
-  return read_cfg(arena, "/nonexistent/dyn-heap-errors.dcf") catch err {
-    fail errors.wrap(arena, err, "loading app")
+fn load_app() []const u8!errors.Err in region {
+  return read_cfg("/nonexistent/dyn-heap-errors.dcf") catch err {
+    fail errors.wrap(err, "loading app")
   }
 }
 
-fn parse_port(arena: *mem.Arena, raw: str) u16!errors.Err {
+fn parse_port(raw: str) u16!errors.Err in region {
   return parse.value<u16>(raw) catch err {
-    fail errors.wrap(arena, err, "invalid port '{}'", raw)
+    fail errors.wrap(err, "invalid port '{}'", raw)
   }
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
+  region {
+    e0 := errors.text("empty stack")
+    panic.assert(errors.message(e0) == "empty stack", "text")
 
-  e0 := errors.text("empty stack")
-  panic.assert(errors.message(e0) == "empty stack", "text")
+    e1 := errors.format("node {} over limit {}", "n1", 4)
+    panic.assert(errors.message(e1) == "node n1 over limit 4", "format")
 
-  e1 := errors.format(arena, "node {} over limit {}", "n1", 4)
-  panic.assert(errors.message(e1) == "node n1 over limit 4", "format")
+    got_io := false
+    _ = load_app() catch err {
+      msg := errors.message(err)
+      panic.assert(strings.contains(msg, "loading app: reading /nonexistent/dyn-heap-errors.dcf:"), "io msg")
+      cause := errors.io_cause(err) catch { #panic("missing io cause") }
+      panic.assert(cause == .NotFound, "io cause")
+      got_io = true
+      break ""
+    }
+    panic.assert(got_io, "expected io err")
 
-  got_io := false
-  _ = load_app(arena) catch err {
-    msg := errors.message(err)
-    panic.assert(strings.contains(msg, "loading app: reading /nonexistent/dyn-heap-errors.dcf:"), "io msg")
-    cause := errors.io_cause(err) catch { #panic("missing io cause") }
-    panic.assert(cause == .NotFound, "io cause")
-    got_io = true
-    break ""
+    got_parse := false
+    _ = parse_port("abc") catch err {
+      msg := errors.message(err)
+      panic.assert(strings.contains(msg, "invalid port 'abc':"), "parse msg")
+      _ = errors.parse_cause(err) catch { #panic("missing parse cause") }
+      got_parse = true
+      break 0
+    }
+    panic.assert(got_parse, "expected parse err")
+
+    console.println("heap errors ok")
   }
-  panic.assert(got_io, "expected io err")
-
-  got_parse := false
-  _ = parse_port(arena, "abc") catch err {
-    msg := errors.message(err)
-    panic.assert(strings.contains(msg, "invalid port 'abc':"), "parse msg")
-    _ = errors.parse_cause(err) catch { #panic("missing parse cause") }
-    got_parse = true
-    break 0
-  }
-  panic.assert(got_parse, "expected parse err")
-
-  console.println("heap errors ok")
 }
 '''
 

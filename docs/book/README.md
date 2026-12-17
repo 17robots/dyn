@@ -21,9 +21,9 @@ documentation site, the Book and the guides, is built by
 
 | Chapter | Built on | You learn |
 | --- | --- | --- |
-| [06 Arenas, sub-arenas and pools](chapters/06-arenas.txt) | [04-journal](../../examples/04-journal) | `arena_alloc`/`mark`/`rewind`, `sub_arena`, `pool.make<T>`, per-slot sub-arenas |
-| [07 Strings, collections and sorting](chapters/07-collections.txt) | [06-ledger](../../examples/06-ledger) | `[]const u8` vs `strings.Builder`, `array.make`, `map.make`, `distinct type`, `sort.sort_by` |
-| [08 Tagged enums and recursive parsing](chapters/08-parsing.txt) | [05-calc](../../examples/05-calc) | payload enums, inline guards, arena ASTs (`*Expr`), recursive descent |
+| [06 Arenas, sub-arenas and pools](chapters/06-arenas.txt) | [04-journal](../../examples/04-journal) | `region`, `in`, `from:`, `#alloc`, `#clone`, `pool.make<T>`, per-slot `mem: region` |
+| [07 Strings, collections and sorting](chapters/07-collections.txt) | [06-ledger](../../examples/06-ledger) | `[]const u8` vs `strings.Builder`, `[..]T`, `map[K]V`, `distinct type`, `sort.sort_by` |
+| [08 Tagged enums and recursive parsing](chapters/08-parsing.txt) | [05-calc](../../examples/05-calc) | payload enums, inline guards, region ASTs (`*Expr`), recursive descent |
 | [09 Generic types and functions](chapters/09-generics.txt) | [07-editor](../../examples/07-editor) | `Stack<T>`, generic inference, monomorphization, local modules (`use "./stack"`) |
 | [10 Filesystems, paths and safe HTML](chapters/10-projects.txt) | [08-site](../../examples/08-site) | `fs.list`, `heap/path`, `process.current_directory`, scratch-per-item, `html.Writer` |
 
@@ -33,7 +33,7 @@ documentation site, the Book and the guides, is built by
 | --- | --- | --- |
 | [11 Threads, thread pools and atomics](chapters/11-threads.txt) | [09-primes](../../examples/09-primes) | explicit `*Context`, `thread.scope`, `std/thread/pool`, `core/sync/atomic` orderings |
 | [12 Work-stealing fibers and thread-locals](chapters/12-fibers.txt) | `std/fiber` | OS threads vs fibers, `fiber.WorkPool`, `pool_yield`, `thread_local` |
-| [13 Networking, TLS and web services](chapters/13-web.txt) | `std/net/http` | `evented.listen`, `http.get` routes, request arenas, pure-Dyn `tls13`, `std/db` & `vendor/sqlite` |
+| [13 Networking, TLS and web services](chapters/13-web.txt) | `std/net/http` | `evented.listen`, `http.get` routes, per-request regions, pure-Dyn `tls13`, `std/db` & `vendor/sqlite` |
 
 ## Part IV — Systems & Low-Level
 

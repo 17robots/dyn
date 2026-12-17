@@ -2,51 +2,47 @@
 //
 //   note TEXT    keep TEXT until the program ends
 //   find WORD    show the notes that contain WORD, ignoring case
-//   undo         forget the newest note and give back its memory
+//   undo         forget the newest note
 //   list         show every note
-//   stats        show how much memory each arena holds
+//   stats        show how many notes and bytes are live
 //
-// The point of this program is lifetimes. Every allocation goes to an arena
+// The point of this program is lifetimes. Every allocation goes to a region
 // chosen by how long the data must live:
 //
 //   line buffer  on the stack, overwritten by every line read
-//   frame        an arena reset after every command
-//   permanent    an arena that lives until main returns
+//   frame        a lexical region reclaimed after every command
+//   permanent    an outer region that lives until main returns
 //
 // Run: dyn run examples/04-journal < examples/04-journal/commands.txt
 
 use "core/bufio"
 use "std/console"
-use "heap/mem"
 use "heap/strings"
 
-// Notes form a linked list, newest first. Each note and its text are pushed
-// onto the permanent arena right after mark, so rewinding the arena to mark
-// frees exactly that note: arena memory is released in reverse order.
+// Notes form a linked list, newest first. Each note and its text live in the
+// permanent region.
 struct Note {
   text: str,
   previous: *Note,
-  mark: usize,
   number: u32,
 }
 
 struct Journal {
-  permanent: *mem.Arena,
   newest: *Note,
   count: u32,
-  // The most the frame arena held at the end of any command.
+  text_bytes: usize,
+  // The most temporary bytes any single `find` command allocated in `frame`.
   frame_peak: usize,
 }
 
-fn add_note(journal: *Journal, text: str) {
-  mark := mem.arena_mark(journal.permanent)
-  note := mem.push<Note>(journal.permanent)
+fn add_note(journal: *Journal, text: str) in region {
+  note := #alloc(Note)
   // text points into the line buffer, which the next line overwrites. Keep
-  // a copy in the arena that lives as long as the note.
-  note.text = strings.clone(journal.permanent, text)
+  // a copy in the region that lives as long as the note.
+  note.text = #clone(text)
   note.previous = journal.newest
-  note.mark = mark
   journal.count += 1
+  journal.text_bytes += note.text.len
   note.number = journal.count
   journal.newest = note
   console.println("noted #{}", note.number)
@@ -61,22 +57,29 @@ fn undo(journal: *Journal) {
   console.println("forgot #{}: {}", note.number, note.text)
   journal.newest = note.previous
   journal.count -= 1
-  // After the rewind, note and note.text point at freed memory. Read
-  // everything you need from them first.
-  mem.arena_rewind(journal.permanent, note.mark)
+  journal.text_bytes -= note.text.len
 }
 
-// A lowercase copy in the frame arena: it only has to last for this command.
-fn find(journal: *const Journal, frame: *mem.Arena, word: str) {
-  needle := strings.ascii_lower(frame, word)
+// Lowercase copies go into the active frame region: they only have to last
+// for this command, and vanish when `region frame` ends.
+fn find(journal: *Journal, word: str) in region frame {
+  needle := strings.ascii_lower(word)
+  frame_used := needle.len
   matches: u32 = 0
   note := journal.newest
   for note != nil {
-    if strings.contains(strings.ascii_lower(frame, note.text), needle) {
-      console.println("  #{} {}", note.number, note.text)
-      matches += 1
+    region scratch(from: &frame) {
+      lowered := strings.ascii_lower(note.text)
+      frame_used += lowered.len
+      if strings.contains(lowered, needle) {
+        console.println("  #{} {}", note.number, note.text)
+        matches += 1
+      }
     }
     note = note.previous
+  }
+  if frame_used > journal.frame_peak {
+    journal.frame_peak = frame_used
   }
   console.println("{} found", matches)
 }
@@ -91,10 +94,10 @@ fn list(journal: *const Journal) {
 }
 
 fn stats(journal: *const Journal) {
-  // The permanent arena grows and shrinks with the notes. The frame arena
-  // never holds more than one command's worth, however long the session.
-  console.println("notes: {}, permanent: {} bytes, frame peak: {} bytes", journal.count,
-    mem.arena_used(journal.permanent), journal.frame_peak)
+  // Live note text grows and shrinks with the notes; the frame region never
+  // holds more than one command's worth, however long the session.
+  console.println("notes: {}, text: {} bytes, frame peak: {} bytes", journal.count,
+    journal.text_bytes, journal.frame_peak)
 }
 
 // Splits "find cat" into "find" and "cat".
@@ -109,7 +112,7 @@ fn split_command(line: str) Command {
   return Command{ name: text[..space], rest: strings.trim(text[space + 1..]) }
 }
 
-fn run(journal: *Journal, frame: *mem.Arena, line: str) {
+fn run(journal: *Journal, line: str) in region permanent {
   command := split_command(line)
   case command.name {
     "" => {}
@@ -117,7 +120,10 @@ fn run(journal: *Journal, frame: *mem.Arena, line: str) {
       add_note(journal, command.rest)
     }
     "find" => {
-      find(journal, frame, command.rest)
+      // Temporary lowercase copies live only for this command.
+      region frame(from: &permanent) {
+        find(journal, command.rest)
+      }
     }
     "undo" => {
       undo(journal)
@@ -135,39 +141,32 @@ fn run(journal: *Journal, frame: *mem.Arena, line: str) {
 }
 
 fn main() {
-  // Arenas are created explicitly and released explicitly. defer runs the
-  // release when main returns.
-  permanent := mem.arena_alloc(0)
-  defer mem.arena_release(permanent)
-  frame := mem.arena_alloc(0)
-  defer mem.arena_release(frame)
-  journal := Journal{ permanent: permanent }
+  // The outer region holds notes for the whole session and releases everything
+  // automatically when main returns.
+  region permanent {
+    journal: Journal
 
-  // Fixed storage on the stack for bufio. Each line borrows it until the
-  // next read.
-  input_storage: [512]u8
-  reader := bufio.reader(console.stdin(), input_storage[..])
-  for {
-    // A line too long for the storage is skipped, but input that cannot be
-    // read stops the journal.
-    line := bufio.read_line(&reader) catch err {
-      case err {
-        .Capacity => {
-          console.println("line too long")
-          continue
-        }
-        _ => {
-          console.eprintln("journal: {}", err)
-          return
+    // Fixed storage on the stack for bufio. Each line borrows it until the
+    // next read.
+    input_storage: [512]u8
+    reader := bufio.reader(console.stdin(), input_storage[..])
+    for {
+      // A line too long for the storage is skipped, but input that cannot be
+      // read stops the journal.
+      line := bufio.read_line(&reader) catch err {
+        case err {
+          .Capacity => {
+            console.println("line too long")
+            continue
+          }
+          _ => {
+            console.eprintln("journal: {}", err)
+            return
+          }
         }
       }
+      if reader.ended { return }
+      run(&journal, #cast(str, line))
     }
-    if reader.ended { return }
-    run(&journal, frame, #cast(str, line))
-    if mem.arena_used(frame) > journal.frame_peak {
-      journal.frame_peak = mem.arena_used(frame)
-    }
-    // Everything the command put in frame is gone now, all at once.
-    mem.arena_reset(frame)
   }
 }

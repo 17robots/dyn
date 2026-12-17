@@ -1,7 +1,6 @@
 use io "core/io"
 use "heap/c"
 use "core/slice"
-use "heap/mem"
 #link("SDL3")
 
 // Optional SDL3 adapter; importing this package links SDL3. Handles are

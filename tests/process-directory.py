@@ -15,11 +15,12 @@ with tempfile.TemporaryDirectory(prefix='dyn process directory ') as temporary:
     child = root/'child'; child.mkdir()
     (child/'main.dyn').write_text('''use "std/fs"
 use "std/console"
-use "heap/mem"
-fn main() { storage: [128 + mem.ArenaBufferOverhead]u8
-arena := mem.arena_from_buffer(storage[..])
-  value := fs.read_all(arena, "marker", 16) catch { #panic("child cwd") }
-  console.print("{}", value)
+fn main() {
+  storage: [256]u8
+  region storage[..] {
+    value := fs.read_all("marker", 16) catch { #panic("child cwd") }
+    console.print("{}", value)
+  }
 }''')
     executable = root/('child.exe' if os.name == 'nt' else 'child-bin')
     subprocess.run([str(DYN),'build',str(child),'--output',str(executable),'--jobs','1'], check=True, timeout=30)
@@ -27,7 +28,6 @@ arena := mem.arena_from_buffer(storage[..])
     source = r"""use "std/process"
 use "std/time"
 use "std/fs"
-use "heap/mem"
 use "core/bytes"
 use "core/io"
 // Leaves message where the test runner can read it, then stops.
@@ -41,31 +41,31 @@ fn is_kind(err: io.IoErr, invalid: bool) bool {
     _ => { return !invalid }
   }
 }
-fn capture(arena: *mem.Arena, command: str, arguments: []const str, configuration: process.Options) process.Captured!io.IoErr {
-  return try process.capture(arena, command, arguments, configuration, process.CaptureOptions{timeout: 2000 * time.Millisecond})
+fn capture(command: str, arguments: []const str, configuration: process.Options) process.Captured!io.IoErr in region {
+  return try process.capture(command, arguments, configuration, process.CaptureOptions{timeout: 2000 * time.Millisecond})
 }
 // Whether spawning fails, and with InvalidInput when invalid is true.
-fn spawn_fails(arena: *mem.Arena, command: str, arguments: []const str, configuration: process.Options, invalid: bool) bool {
-  _ = process.spawn(arena, command, arguments, configuration) catch err { return is_kind(err, invalid) }
+fn spawn_fails(command: str, arguments: []const str, configuration: process.Options, invalid: bool) bool in region {
+  _ = process.spawn(command, arguments, configuration) catch err { return is_kind(err, invalid) }
   return false
 }
-fn run(arena: *mem.Arena) !io.IoErr {
+fn run() !io.IoErr in region {
   command: str = EXECUTABLE
   arguments: [1]str = [command]
   configuration := process.Options{}
   configuration.directory = DIRECTORY
-  result := try capture(arena, command, arguments[..], configuration)
+  result := try capture(command, arguments[..], configuration)
   if !bytes.equal(result.output, "child") { stop("child directory capture") }
-  current := try fs.read_all(arena, "marker", 16)
+  current := try fs.read_all("marker", 16)
   if !bytes.equal(current, "parent") { stop("changed parent directory") }
   configuration.directory = "missing directory"
-  if !spawn_fails(arena, command, arguments[..], configuration, false) { stop("missing directory accepted") }
+  if !spawn_fails(command, arguments[..], configuration, false) { stop("missing directory accepted") }
   configuration.directory = "bad\0directory"
-  if !spawn_fails(arena, command, arguments[..], configuration, true) { stop("NUL directory") }
+  if !spawn_fails(command, arguments[..], configuration, true) { stop("NUL directory") }
   configuration.directory = ""
-  inherited := try capture(arena, command, arguments[..], configuration)
+  inherited := try capture(command, arguments[..], configuration)
   if !bytes.equal(inherited.output, "parent") { stop("inherit directory") }
-  owned := try process.spawn(arena, command, arguments[..], configuration)
+  owned := try process.spawn(command, arguments[..], configuration)
   completed := try process.wait(owned, false)
   if !completed.finished || owned.active { stop("child wait") }
   _ = process.wait(owned, false) catch err {
@@ -76,12 +76,13 @@ fn run(arena: *mem.Arena) !io.IoErr {
 }
 fn main() {
   storage: [65536]u8
-  arena := mem.arena_from_buffer(storage[..])
-  run(arena) catch err {
-    report := fs.create("capture-result") catch { #panic("report") }
-    io.println_to(fs.writer(&report), "error={}", err) catch {}
-    fs.close(&report)
-    stop("process directory operations")
+  region storage[..] {
+    run() catch err {
+      report := fs.create("capture-result") catch { #panic("report") }
+      io.println_to(fs.writer(&report), "error={}", err) catch {}
+      fs.close(&report)
+      stop("process directory operations")
+    }
   }
 }""".replace('EXECUTABLE', json.dumps(str(executable),ensure_ascii=False)).replace('DIRECTORY', json.dumps(str(nested),ensure_ascii=False))
     (parent/'main.dyn').write_text(source,encoding='utf-8')

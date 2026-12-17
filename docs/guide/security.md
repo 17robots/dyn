@@ -4,9 +4,9 @@ Dyn keeps allocation, ownership, foreign calls, and unsafe pointer conversion vi
 nil, alignment and division checks remain enabled in release builds unless the compiler proves
 them redundant. Integer overflow panics in every build, std included, unless the arithmetic is
 inside `#wrapping(...)` or the build passes `--no-check-overflow`; shift counts are masked.
-Arenas group memory so it is freed together, but they do not prevent stale
-slices, aliasing mistakes, data races, or incorrect foreign layouts; the
-[four memory rules](memory.md#four-rules) and `--check-memory` cover those.
+Regions group memory so it is freed together and check scope escapes and local container borrows at
+compile time, but they do not prevent raw-pointer aliasing across calls, data races, or incorrect
+foreign layouts; the [four memory rules](memory.md#four-rules), `--check-memory`, and `--race` cover those.
 
 Trust boundaries:
 
@@ -19,7 +19,7 @@ Trust boundaries:
 - Filesystem paths and process arguments are untrusted capabilities. Open files named from
   outside through `fs.Root` (`fs.read_in`, `fs.open_in`), which rejects traversal, device names
   and links under the root; avoid shell interpolation, and use explicit argument arrays.
-- Concurrent code must synchronize shared mutable memory. Arenas are not thread-safe unless an
+- Concurrent code must synchronize shared mutable memory. Regions are not thread-safe unless an
   application supplies synchronization or partitions ownership.
 
 Release checklist: run `just test` and `just release-check`, review

@@ -153,7 +153,7 @@ nocopy_negatives = [
     ("nocopy struct F { fd: i32 }\nfn main() { arr: [1]F = [F{ fd: 1 }]\n for item in arr { _ = item } }", "cannot copy nocopy type"),
     ("nocopy struct F { fd: i32 }\nenum E { A(F), B }\nfn main() { e := E.A(F{ fd: 1 })\n case e { .A(x) => { _ = x }\n .B => {} } }", "cannot copy nocopy type"),
     ("nocopy struct F { fd: i32 }\nfn bad(p: *const F) F { return #take(p) }\nfn main() {}", "#take requires a mutable pointer"),
-    ("use \"heap/mem\"\nfn main() { a := mem.arena_alloc(4096)\n defer mem.arena_release(a)\n b := a.*\n _ = b }", "cannot copy nocopy type"),
+    ("struct Holder { mem: region }\nfn main() { a: Holder\n b := a\n _ = b }", "cannot copy nocopy type"),
 ]
 for src, msg in nocopy_negatives:
     check_dyn(src, expect_ok=False, expect_err=msg)
@@ -173,131 +173,80 @@ cfg_escape_positives = [
 for src in cfg_escape_positives:
     check_dyn(src, expect_ok=True)
 
-# 4. Hardened Arenas: mem.Handle<T>, PROT_NONE trapping, thread-affinity, --check-memory
-ref_valid_src = """
-use "heap/mem"
+# 4. Built-in regions & pool handles under --check-memory
+pool_handle_src = """
+use pool "heap/container/pool"
 
 struct Node { val: i64 }
 
 fn main() {
-  a := mem.arena_alloc(65536)
-  defer mem.arena_release(a)
-  mark := mem.arena_mark(a)
-  r := mem.push_handle<Node>(a)
-  if !mem.is_live(r) { #panic("expected live handle") }
-  node := mem.resolve(r) catch { #panic("resolve") }
-  node.val = 777
-  if (mem.resolve(r) catch { #panic("resolve again") }).val != 777 { #panic("wrong value") }
-  mem.arena_rewind(a, mark)
-  if mem.is_live(r) { #panic("expected stale handle after rewind") }
+  region {
+    p := pool.make<Node>(4)
+    h := pool.add(&p, Node{ val: 777 }) catch { #panic("add") }
+    if !pool.is_live(&p, h) { #panic("expected live handle") }
+    node := pool.get_ref(&p, h) catch { #panic("get_ref") }
+    if node.val != 777 { #panic("wrong value") }
+    pool.remove(&p, h)
+    if pool.is_live(&p, h) { #panic("expected stale handle after remove") }
+    stale := false
+    _ = pool.get(&p, h) catch {
+      stale = true
+      break Node{}
+    }
+    if !stale { #panic("expected Missing after remove") }
+  }
 }
 """
-run_dyn(ref_valid_src, expect_rc=0)
+run_dyn(pool_handle_src, expect_rc=0)
+run_dyn(pool_handle_src, extra_args=("--check-memory",), expect_rc=0)
 
-ref_dangling_src = """
-use "heap/mem"
+# Region #clear + fresh pages under --check-memory
+region_clear_src = """
+struct Buf {
+  mem: region,
+}
 fn main() {
-  a := mem.arena_alloc(65536)
-  defer mem.arena_release(a)
-  mark := mem.arena_mark(a)
-  r := mem.push_handle<i64>(a)
-  mem.arena_rewind(a, mark)
-  _ = mem.resolve(r) catch { #panic("stale mem.Handle") }
+  b: Buf
+  in b.mem {
+    b1 := #alloc([]u8, 16384)
+    b1[8192] = 42
+  }
+  #clear(&b.mem)
+  in b.mem {
+    b2 := #alloc([]u8, 16384)
+    b2[8192] = 99
+    if b2[8192] != 99 { #panic("clear reuse failed") }
+  }
 }
 """
-res = run_dyn(ref_dangling_src, expect_rc=101)
-assert "stale mem.Handle" in res.stderr, res.stderr
+run_dyn(region_clear_src, expect_rc=0)
+run_dyn(region_clear_src, extra_args=("--check-memory",), expect_rc=0)
 
-# PROT_NONE trapping on rewound OS pages + restore on subsequent push
-prot_restore_src = """
-use "heap/mem"
+# Compile-time rejection of #clear on an active lexical region
+check_dyn("fn main() { region r { _ = #alloc([]u8, 16)\n #clear(&r) } }\n",
+          expect_ok=False, expect_err="cannot #clear a region while it is active")
+
+# Active-borrow #clear panics at runtime
+region_active_clear_src = """
+struct Doc {
+  mem: region,
+}
+fn clear_doc(d: *Doc) {
+  #clear(&d.mem)
+}
 fn main() {
-  a := mem.arena_alloc(65536)
-  defer mem.arena_release(a)
-  mem.arena_enable_protect(a)
-  mark := mem.arena_mark(a)
-  b1 := mem.push_bytes(a, 16384)
-  b1[8192] = 42
-  mem.arena_rewind(a, mark)
-  // The next push gets fresh, writable memory (never the rewound addresses)
-  b2 := mem.push_bytes(a, 16384)
-  b2[8192] = 99
-  if b2[8192] != 99 { #panic("restore failed") }
+  d: Doc
+  in d.mem {
+    _ = #alloc([]u8, 64)
+    clear_doc(&d)
+  }
 }
 """
-run_dyn(prot_restore_src, expect_rc=0)
-run_dyn(prot_restore_src, extra_args=("--check-memory",), expect_rc=0)
-
-prot_trap_src = """
-use "heap/mem"
-fn main() {
-  a := mem.arena_alloc(65536)
-  defer mem.arena_release(a)
-  mark := mem.arena_mark(a)
-  b1 := mem.push_bytes(a, 16384)
-  b1[8192] = 42
-  mem.arena_rewind(a, mark)
-  // Accessing rewound page under --check-memory must fault!
-  if b1[8192] == 42 { #panic("should have faulted") }
-}
-"""
-res = run_dyn(prot_trap_src, extra_args=("--check-memory",), expect_rc=None)
-assert res.returncode != 0, "expected PROT_NONE fault under --check-memory"
-assert "should have faulted" not in res.stderr, res.stderr
-
-# Thread-affinity check + arena_transfer
-thread_affinity_bad = """
-use "heap/mem"
-use "std/thread"
-
-struct Ctx { arena: *mem.Arena }
-
-fn worker(ctx: *Ctx) {
-  _ = mem.push<u64>(ctx.arena)
-}
-
-fn main() {
-  a := mem.arena_alloc(65536)
-  defer mem.arena_release(a)
-  ta := mem.arena_alloc(65536)
-  defer mem.arena_release(ta)
-  ctx := Ctx{ arena: a }
-  t := thread.spawn(ta, worker, &ctx, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
-  thread.join(t) catch { #panic("join") }
-}
-"""
-res = run_dyn(thread_affinity_bad, extra_args=("--check-memory",), expect_rc=101)
-assert "other than its owner" in res.stderr, res.stderr
-
-thread_affinity_transfer = """
-use "heap/mem"
-use "std/thread"
-
-struct Ctx { arena: *mem.Arena }
-
-fn worker(ctx: *Ctx) {
-  mem.arena_transfer(ctx.arena)
-  p := mem.push<u64>(ctx.arena)
-  p.* = 123
-}
-
-fn main() {
-  a := mem.arena_alloc(65536)
-  defer mem.arena_release(a)
-  ta := mem.arena_alloc(65536)
-  defer mem.arena_release(ta)
-  ctx := Ctx{ arena: a }
-  t := thread.spawn(ta, worker, &ctx, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
-  thread.join(t) catch { #panic("join") }
-  mem.arena_transfer(a)
-  _ = mem.push<u64>(a)
-}
-"""
-run_dyn(thread_affinity_transfer, extra_args=("--check-memory",), expect_rc=0)
+res = run_dyn(region_active_clear_src, expect_rc=101)
+assert "borrowed by an active scope" in res.stderr, res.stderr
 
 # 5. Dynamic Data-Race Detector (--race)
 race_bad_src = """
-use "heap/mem"
 use "std/thread"
 
 shared_counter: u64 = 0
@@ -312,21 +261,20 @@ fn racer(ctx: *Ctx) {
 }
 
 fn main() {
-  ta := mem.arena_alloc(65536)
-  defer mem.arena_release(ta)
-  ctx := Ctx{ dummy: 0 }
-  t := thread.spawn(ta, racer, &ctx, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
-  for i in 0..20000 {
-    shared_counter = shared_counter + 1
+  region {
+    ctx := Ctx{ dummy: 0 }
+    t := thread.spawn(racer, &ctx, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
+    for i in 0..20000 {
+      shared_counter = shared_counter + 1
+    }
+    thread.join(t) catch { #panic("join") }
   }
-  thread.join(t) catch { #panic("join") }
 }
 """
 res = run_dyn(race_bad_src, extra_args=("--race",), expect_rc=101)
 assert "DATA RACE" in res.stderr, res.stderr
 
 race_good_src = """
-use "heap/mem"
 use "std/thread"
 use "std/sync"
 
@@ -346,23 +294,22 @@ fn safe_worker(ctx: *Ctx) {
 
 fn main() {
   mu = sync.mutex()
-  ta := mem.arena_alloc(65536)
-  defer mem.arena_release(ta)
-  ctx := Ctx{ dummy: 0 }
-  t := thread.spawn(ta, safe_worker, &ctx, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
-  for i in 0..200 {
-    sync.lock(&mu)
-    shared_counter = shared_counter + 1
-    sync.unlock(&mu)
+  region {
+    ctx := Ctx{ dummy: 0 }
+    t := thread.spawn(safe_worker, &ctx, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
+    for i in 0..200 {
+      sync.lock(&mu)
+      shared_counter = shared_counter + 1
+      sync.unlock(&mu)
+    }
+    thread.join(t) catch { #panic("join") }
+    if shared_counter != 400 { #panic("wrong count") }
   }
-  thread.join(t) catch { #panic("join") }
-  if shared_counter != 400 { #panic("wrong count") }
 }
 """
 run_dyn(race_good_src, extra_args=("--race",), expect_rc=0)
 
 posix_race_good_src = """
-use "heap/mem"
 use "std/thread"
 use "std/thread/posix"
 
@@ -373,12 +320,12 @@ fn posix_worker(t: *Task) {
 }
 
 fn main() {
-  ta := mem.arena_alloc(65536)
-  defer mem.arena_release(ta)
-  task := Task{ input: 21, output: 0 }
-  th := posix.spawn(ta, posix_worker, &task, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
-  posix.join(th) catch { #panic("join") }
-  if task.output != 43 { #panic("wrong output") }
+  region {
+    task := Task{ input: 21, output: 0 }
+    th := posix.spawn(posix_worker, &task, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
+    posix.join(th) catch { #panic("join") }
+    if task.output != 43 { #panic("wrong output") }
+  }
 }
 """
 run_dyn(posix_race_good_src, extra_args=("--race",), expect_rc=0)

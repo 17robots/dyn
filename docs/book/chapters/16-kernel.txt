@@ -84,10 +84,10 @@ fn main() {
 - Read the UART's line status register before each write, as a real hardware driver must.
 
 # Where to go next
-You now know the full arc of Dyn — from your first `hello/main.dyn` to arenas, generics, work-stealing fibers, evented HTTP servers, SIMD, and bare-metal kernels. Keep these references close as you build:
+You now know the full arc of Dyn — from your first `hello/main.dyn` to regions, generics, work-stealing fibers, evented HTTP servers, SIMD, and bare-metal kernels. Keep these references close as you build:
 
 - [Current release & surface](../reference.md) — live release notes, CLI commands, targets, boards, lexicon, and verified sample outputs.
 - [Idiomatic Dyn](../../guide/idiomatic-dyn.md) and [Language reference](../../guide/language.md) — everyday style and exact language rules.
-- [Memory & ownership](../../guide/memory.md) and [Arena-backed collections](../../guide/collections.md) — deep dive into arenas, sub-arenas, pools, `array.make`, and `map.make`.
+- [Memory & ownership](../../guide/memory.md) and [Collections](../../guide/collections.md) — deep dive into regions, `[..]T`, `map[K]V`, and pools.
 - [Standard library](../../guide/std.md) and [Vendor packages](../../guide/vendor.md) — task cheatsheets and the pure-Dyn vs C-binding boundary (plus `dyn docs MODULE` from your terminal).
 - [Bare metal guide](../../guide/bare-metal.md) — boards, linker scripts, interrupts, and UEFI.

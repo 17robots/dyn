@@ -927,104 +927,6 @@ static bool pattern_append(char *out, size_t capacity, size_t *used, const char 
   out[*used] = 0;
   return true;
 }
-/* Whether node's text is the bytes in text. */
-static bool node_text_is(const DynSource *s, const ExpNode *node, const char *text, size_t length) {
-  return node->end - node->start == length && !memcmp(s->text + node->start, text, length);
-}
-/* The member of struct literal named field, or UINT32_MAX. */
-static uint32_t literal_member(const DynSource *s, const ExpNode *nodes, uint32_t literal, const char *field) {
-  for (uint32_t child = nodes[literal].first; child != UINT32_MAX; child = nodes[child].next)
-    if (nodes[child].kind == EXP_MEMBER && nodes[child].first != UINT32_MAX &&
-        node_text_is(s, &nodes[nodes[child].first], field, strlen(field)))
-      return child;
-  return UINT32_MAX;
-}
-/* The edit that adds `name: value` to struct literal: before its first
-   member, or as its only one. False when the literal has no braces to
-   write in. */
-static bool literal_add_member(const DynSource *s, const ExpNode *nodes, uint32_t literal, const char *name,
-                               const char *value, uint32_t *start, uint32_t *end, char *out, size_t capacity) {
-  uint32_t first = UINT32_MAX, open = nodes[literal].start;
-  for (uint32_t child = nodes[literal].first; child != UINT32_MAX; child = nodes[child].next) {
-    if (nodes[child].kind == EXP_MEMBER) {
-      first = child;
-      break;
-    }
-    open = nodes[child].end;
-  }
-  if (first != UINT32_MAX) {
-    *start = *end = nodes[first].start;
-    return (size_t)snprintf(out, capacity, "%s: %s, ", name, value) < capacity;
-  }
-  while (open < nodes[literal].end && s->text[open] != '{') ++open;
-  if (open >= nodes[literal].end || s->text[nodes[literal].end - 1] != '}') return false;
-  *start = open;
-  *end = nodes[literal].end;
-  return (size_t)snprintf(out, capacity, "{ %s: %s }", name, value) < capacity;
-}
-/* `strings.append(arena, &b, x)` becomes `strings.push(&b, x)`, so b must
-   hold arena itself. When target is &b or &b.field and b is a local made in
-   the same function by a struct literal that leaves the arena out, the fix's
-   second edit writes it there: `b := strings.Builder{ arena: arena }`, or
-   `cfg := Config{ b: strings.Builder{ arena: arena } }`. A builder reached
-   through a pointer is made elsewhere and left alone. */
-static void builder_arena_fix(const DynSource *s, const ExpNode *nodes, uint32_t call, uint32_t target,
-                              uint32_t arena, uint32_t qualifier) {
-  if (nodes[target].kind != EXP_PREFIX || s->text[nodes[target].start] != '&') return;
-  uint32_t local = nodes[target].first, field = UINT32_MAX;
-  if (local != UINT32_MAX && nodes[local].kind == EXP_FIELD) {
-    field = nodes[nodes[local].first].next;
-    local = nodes[local].first;
-  }
-  if (local == UINT32_MAX || nodes[local].kind != EXP_NAME || (field != UINT32_MAX && nodes[field].kind != EXP_NAME))
-    return;
-  const char *name = s->text + nodes[local].start;
-  size_t name_length = nodes[local].end - nodes[local].start;
-  /* The last declaration of the name before the call, innermost block first. */
-  uint32_t declaration = UINT32_MAX;
-  for (uint32_t statement = call, block = nodes[call].parent; block != UINT32_MAX && declaration == UINT32_MAX;
-       statement = block, block = nodes[block].parent) {
-    if (nodes[block].kind == SRC_FN) return;
-    if (nodes[block].kind != SRC_BLOCK) continue;
-    for (uint32_t child = nodes[block].first; child != UINT32_MAX && child != statement; child = nodes[child].next)
-      if (nodes[child].kind == SRC_VARIABLE && nodes[child].first != UINT32_MAX &&
-          node_text_is(s, &nodes[nodes[child].first], name, name_length))
-        declaration = child;
-  }
-  if (declaration == UINT32_MAX) return;
-  uint32_t value = nodes[nodes[declaration].first].next;
-  if (value != UINT32_MAX && nodes[value].kind != SRC_QUALIFIER && nodes[value].next != UINT32_MAX)
-    value = nodes[value].next;
-  if (value == UINT32_MAX || nodes[value].kind != EXP_STRUCT) return;
-  char arena_text[160], builder[256], out[256];
-  size_t arena_length = nodes[arena].end - nodes[arena].start;
-  size_t qualifier_length = nodes[qualifier].end - nodes[qualifier].start;
-  if (arena_length >= sizeof(arena_text) || qualifier_length > 64) return;
-  memcpy(arena_text, s->text + nodes[arena].start, arena_length);
-  arena_text[arena_length] = 0;
-  uint32_t literal = value, start = 0, end = 0;
-  bool ok;
-  if (field != UINT32_MAX) {
-    char field_name[128];
-    size_t field_length = nodes[field].end - nodes[field].start;
-    if (field_length >= sizeof(field_name)) return;
-    memcpy(field_name, s->text + nodes[field].start, field_length);
-    field_name[field_length] = 0;
-    uint32_t member = literal_member(s, nodes, value, field_name);
-    if (member == UINT32_MAX) {
-      snprintf(builder, sizeof(builder), "%.*s.Builder{ arena: %s }", (int)qualifier_length,
-               s->text + nodes[qualifier].start, arena_text);
-      ok = literal_add_member(s, nodes, value, field_name, builder, &start, &end, out, sizeof(out));
-      if (ok) dyn_diagnostic_fix_also(s, start, end, out);
-      return;
-    }
-    literal = nodes[nodes[member].first].next;
-    if (literal == UINT32_MAX || nodes[literal].kind != EXP_STRUCT) return;
-  }
-  if (literal_member(s, nodes, literal, "arena") != UINT32_MAX) return;
-  if (literal_add_member(s, nodes, literal, "arena", arena_text, &start, &end, out, sizeof(out)))
-    dyn_diagnostic_fix_also(s, start, end, out);
-}
 /* The fix for a call of a pattern_apis member: the whole call replaced by
    the expanded template. Nothing when the reference is not the callee of a
    call with the arguments the template takes. */
@@ -1101,10 +1003,6 @@ static void pattern_fix(Resolver *r, const DynSource *s, const char *directory, 
   }
   dyn_diagnostic_fix(s, at, nodes[parent].start, nodes[parent].end, out, true);
   if (api->to_module && use_needed) fix_add_use(s, api->to_module);
-  for (size_t i = 0; i < sizeof(builder_arena_members) / sizeof(builder_arena_members[0]); ++i)
-    if (count >= 2 && !strcmp(api->module, "heap/strings") && !strcmp(api->member, builder_arena_members[i]) &&
-        nodes[pattern_field].first != UINT32_MAX)
-      builder_arena_fix(s, nodes, parent, arguments[1], arguments[0], nodes[pattern_field].first);
 }
 /* The argument count of the call whose callee is the reference being
    validated, or UINT32_MAX when it is not a callee. */

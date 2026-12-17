@@ -175,13 +175,12 @@ int net_audit_stop(void) {
 WAIT_SOURCE = r'''use "std/net"
 use "std/net/socket"
 use "std/event"
-use "heap/mem"
 use "std/time"
 extern fn start "net_audit_start"(readiness: i32) i32
 extern fn stop "net_audit_stop"() i32
 // The number of events, and the first one's token.
-fn queue_wait(arena: *mem.Arena, queue: *event.Queue, timeout: i32, token: *u64) usize {
-  ready := event.wait(arena, queue, #cast(i64, timeout) * 1000000) catch { #panic("event.wait") }
+fn queue_wait(queue: *event.Queue, timeout: i32, token: *u64) usize in region {
+  ready := event.wait(queue, #cast(i64, timeout) * 1000000) catch { #panic("event.wait") }
   if ready.len > 0 {
     token.* = ready[0].token
   }
@@ -190,29 +189,29 @@ fn queue_wait(arena: *mem.Arena, queue: *event.Queue, timeout: i32, token: *u64)
 fn main() {
   descriptor := start(READY)
   if descriptor < 0 { #panic("signal helper") }
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  queue := event.open(arena, 1) catch { #panic("event.open") }
-  defer event.close(&queue)
-  event.add(&queue, #cast(isize, descriptor), event.Readable, 42) catch { #panic("event.add") }
-  items: [1]socket.PollDescriptor = [socket.PollDescriptor{ descriptor: descriptor, events: socket.PollReadable }]
-  token: u64 = 0
-  before := time.monotonic_now()
-  outcome := OPERATION
-  after := time.monotonic_now()
-  duration := time.elapsed(before, after)
-  signals := stop()
-  if TIMEOUT == 100 {
-    if outcome != 0 || duration < 80000000 || duration > 750000000 || signals < 2 {
-      #panic("interrupted wait restarted its deadline")
+  region {
+    queue := event.open(1) catch { #panic("event.open") }
+    defer event.close(&queue)
+    event.add(&queue, #cast(isize, descriptor), event.Readable, 42) catch { #panic("event.add") }
+    items: [1]socket.PollDescriptor = [socket.PollDescriptor{ descriptor: descriptor, events: socket.PollReadable }]
+    token: u64 = 0
+    before := time.monotonic_now()
+    outcome := OPERATION
+    after := time.monotonic_now()
+    duration := time.elapsed(before, after)
+    signals := stop()
+    if TIMEOUT == 100 {
+      if outcome != 0 || duration < 80000000 || duration > 750000000 || signals < 2 {
+        #panic("interrupted wait restarted its deadline")
+      }
     }
-  }
-  else if TIMEOUT == 0 {
-    if outcome != 0 || duration > 250000000 { #panic("zero timeout blocked") }
-  }
-  else {
-    if outcome != 1 || signals < 2 || duration > 750000000 { #panic("interrupted readiness lost") }
-    VERIFY
+    else if TIMEOUT == 0 {
+      if outcome != 0 || duration > 250000000 { #panic("zero timeout blocked") }
+    }
+    else {
+      if outcome != 1 || signals < 2 || duration > 750000000 { #panic("interrupted readiness lost") }
+      VERIFY
+    }
   }
 }
 '''
@@ -259,7 +258,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-net-contracts-') as temporary, Exit
     for kind, operation, verify in (
         ('poll', 'socket.poll(items[..], #cast(i64, TIMEOUT) * 1000000) catch { #panic("socket.poll") }',
          'if !socket.poll_has(&items[0], socket.PollReadable) { #panic("poll readiness") }'),
-        ('event', 'queue_wait(arena, &queue, TIMEOUT, &token)',
+        ('event', 'queue_wait(&queue, TIMEOUT, &token)',
          'if token != 42 { #panic("event readiness") }'),
     ):
         for timeout in (100, 1000, -1, 0):

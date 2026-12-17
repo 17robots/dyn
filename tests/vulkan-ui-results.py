@@ -10,7 +10,6 @@ DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 SOURCE=r'''use gpu "vendor/ui/vulkan"
 use ui "heap/ui"
 use software "heap/ui/software"
-use mem "heap/mem"
 use errors "core/io"
 use io "core/io"
 // The kinds of failure these fixtures meet; Ok when a call worked.
@@ -40,8 +39,8 @@ fn gpu_open(p0: *gpu.Renderer, p1: gpu.Limits) gpu_open_Outcome {
 }
 
 struct gpu_render_Outcome { failure: Failure, kind: Kind }
-fn gpu_render(p0: *gpu.Renderer, p1: *mem.Arena, p2: *software.Surface, p3: *const ui.Command, p4: software.Font) gpu_render_Outcome {
-  gpu.render(p0, p1, p2, p3, p4) catch err {
+fn gpu_render(p0: *gpu.Renderer, p2: *software.Surface, p3: *const ui.Command, p4: software.Font) gpu_render_Outcome {
+  gpu.render(p0, p2, p3, p4) catch err {
     kind := kind_of(err)
     return gpu_render_Outcome{ failure: Failure{ kind: kind }, kind: kind }
   }
@@ -69,8 +68,6 @@ fn bitmap(data: rawptr, codepoint: u32) software.Glyph {
  return software.Glyph{pixels:font.pixels[..],width:3,height:2,stride:5,advance:4,x_offset:-1,y_offset:1}
 }
 fn main() {
- arena := mem.arena_alloc(0)
- defer { mem.arena_release(arena) }
  renderer := gpu.Renderer{}
  check(!failed(gpu_open(&renderer,gpu.Limits{}).failure))
  defer { gpu.close(&renderer) }
@@ -91,7 +88,7 @@ fn main() {
  surface := software.Surface{pixels:pixels[..],width:32,height:32,stride:132}
  target := software.Surface{pixels:actual[..],width:32,height:32,stride:132}
  check(!failed(software_render(&surface,&commands[0],font).failure))
- check(!failed(gpu_render(&renderer,arena,&target,&commands[0],font).failure))
+ check(!failed(gpu_render(&renderer,&target,&commands[0],font).failure))
  for i in 0..pixels.len { check(pixels[i] == actual[i]) }
  // Reuse persistent GPU buffer on a smaller frame.
  surface.width = 7
@@ -99,23 +96,23 @@ fn main() {
  target.width = 7
  target.height = 5
  check(!failed(software_render(&surface,&commands[0],font).failure))
- check(!failed(gpu_render(&renderer,arena,&target,&commands[0],font).failure))
+ check(!failed(gpu_render(&renderer,&target,&commands[0],font).failure))
  for i in 0..pixels.len { check(pixels[i] == actual[i]) }
  renderer.limits.draws = 0
- check(gpu_render(&renderer,arena,&target,&commands[0],font).kind == Kind.Capacity)
+ check(gpu_render(&renderer,&target,&commands[0],font).kind == Kind.Capacity)
  renderer.limits = gpu.Limits{coverage_bytes:0}
  target.width = 32
  target.height = 32
- check(gpu_render(&renderer,arena,&target,&commands[2],font).kind == Kind.Capacity)
+ check(gpu_render(&renderer,&target,&commands[2],font).kind == Kind.Capacity)
  renderer.limits = gpu.Limits{}
  bad := commands[3]
  bad.codepoint = 0
- check(gpu_render(&renderer,arena,&target,&bad,font).kind == Kind.InvalidInput)
+ check(gpu_render(&renderer,&target,&bad,font).kind == Kind.InvalidInput)
  target.stride = 0
- check(gpu_render(&renderer,arena,&target,&commands[0],font).kind == Kind.InvalidInput)
+ check(gpu_render(&renderer,&target,&commands[0],font).kind == Kind.InvalidInput)
  gpu.close(&renderer)
  gpu.close(&renderer)
- check(gpu_render(&renderer,arena,&target,&commands[0],font).kind == Kind.InvalidInput)
+ check(gpu_render(&renderer,&target,&commands[0],font).kind == Kind.InvalidInput)
 }
 '''
 if not shutil.which('glslangValidator'):

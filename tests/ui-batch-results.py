@@ -16,7 +16,6 @@ use gpu "vendor/ui/opengl"
 use ui "heap/ui"
 use box "heap/ui/box"
 use software "heap/ui/software"
-use mem "heap/mem"
 use errors "core/io"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }
@@ -96,10 +95,9 @@ fn measure(data: *u8, text: []const u8) f32 {
   return 7.0 * #cast(f32, text.len)
 }
 
-fn build(state: *box.State, context: *ui.Context, arena: *mem.Arena) {
-  mem.arena_reset(arena)
-  ui.begin(context, arena, ui.Input{}, ui.Rect{ width: 160, height: 96 })
-  box.begin(state, arena, box.Input{}, 160.0, 96.0, 1.0 / 60.0)
+fn build(state: *box.State, context: *ui.Context) in region {
+  ui.begin(context, ui.Input{}, ui.Rect{ width: 160, height: 96 })
+  box.begin(state, box.Input{}, 160.0, 96.0, 1.0 / 60.0)
   panel := box.build(state, box.DrawBackground, "panel")
   panel.width = box.percent(1.0, 1.0)
   panel.height = box.percent(1.0, 1.0)
@@ -119,8 +117,7 @@ fn build(state: *box.State, context: *ui.Context, arena: *mem.Arena) {
 }
 
 fn main() {
-  persistent_arena = mem.arena_alloc(0)
-  defer mem.arena_release(persistent_arena)
+  region {
   for i in 0..48 {
     coverage[i] = 255
     if i % 6 == 5 {
@@ -133,28 +130,24 @@ fn main() {
     window.close(&host)
   }
   api := gl.load(window.gl_proc) catch { #panic("gl") }
-  batch := mem.push<gpu.Batch>(persistent_arena)
+  batch := #alloc(gpu.Batch)
   check(!failed(gpu_open_batch(batch, api)), "open batch")
   defer {
     gpu.close_batch(batch)
   }
-  arena := mem.arena_alloc(16777216)
-  defer {
-    mem.arena_release(arena)
-  }
-  state := box.push_state(persistent_arena, measure, nil, 12.0)
+  state := box.push_state(measure, nil, 12.0)
   context := ui.Context{ style: ui.DefaultStyle }
-  build(state, &context, arena)
-  build(state, &context, arena)
+  build(state, &context)
+  build(state, &context)
   font := software.Font{ glyph: bitmap, line_height: 12 }
-  pixels := mem.push_array<u8>(persistent_arena, #cast(usize, 61440))
+  pixels := #alloc([]u8, #cast(usize, 61440))
   surface := software.Surface{ pixels: pixels, width: 160, height: 96, stride: 640 }
   check(!failed(software_render(&surface, ui.first(&context), font)), "software")
-  vertices := mem.push_array<f32>(persistent_arena, #cast(usize, 86016))
+  vertices := #alloc([]f32, #cast(usize, 86016))
   api.clear_color(0.0, 0.0, 0.0, 0.0)
   api.clear(gl.ColorBufferBit)
   check(!failed(gpu_render_batch(batch, ui.first(&context), 160, 96, font, vertices)), "batch render")
-  actual := mem.push_array<u8>(persistent_arena, #cast(usize, 61440))
+  actual := #alloc([]u8, #cast(usize, 61440))
   api.read_pixels(0, 0, 160, 96, gl.Rgba, gl.UnsignedByte, &actual[0])
   worst: i32 = 0
   for y in 0..96 {
@@ -184,9 +177,8 @@ fn main() {
   check(batch.draw_calls - calls > 5, "tiny stream flushes often")
   check(gpu_render_batch(batch, ui.first(&context), 160, 96, font, tiny[..10]).kind == Kind.InvalidInput, "stream too small")
   check(window_poll(&host).kind == Kind.Ok && window_swap(&host).kind == Kind.Ok, "present")
+  }
 }
-
-persistent_arena: *mem.Arena
 '''
 CLIPBOARD = r'''use io "core/io"
 use errors "core/io"

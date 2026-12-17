@@ -10,7 +10,7 @@ DYN = Path(os.environ.get('DYN', ROOT / 'build' / ('dyn-release.exe' if os.name 
 SOURCE = r'''use text "heap/text/template"
 use io "core/io"
 use fmt "core/fmt"
-use mem "heap/mem"
+use testing "std/testing"
 use bytes "core/bytes"
 use parse "core/parse"
 fn check(ok: bool) { if !ok { #panic("template results") } }
@@ -25,12 +25,12 @@ fn custom(destination: io.Writer, value: []const u8) !io.IoErr {
 }
 // A parse's template, or ok false and the failure's offset.
 struct Parsed { value: text.Template, ok: bool, offset: usize }
-fn parse(mode: usize, arena: *mem.Arena, source: []const u8) Parsed {
+fn parse(mode: usize, source: []const u8) Parsed in region {
   if mode == 0 {
-    value := text.parse(arena, source) catch err { return Parsed{ offset: parse.offset(err) } }
+    value := text.parse(source) catch err { return Parsed{ offset: parse.offset(err) } }
     return Parsed{ value: value, ok: true }
   }
-  value := text.parse(arena, source) catch err { return Parsed{ offset: parse.offset(err) } }
+  value := text.parse(source) catch err { return Parsed{ offset: parse.offset(err) } }
   return Parsed{ value: value, ok: true }
 }
 fn render_with(mode: usize, writer: io.Writer, template: *const text.Template, fields: []const text.Field) !io.IoErr {
@@ -61,51 +61,51 @@ fn named(err: io.IoErr) []const u8 {
   }
 }
 fn main() {
-  storage: [4096 + mem.ArenaBufferOverhead]u8
-  arena := mem.arena_from_buffer(storage[..])
   empty: text.Template
   writer: io.Writer
   fields: [1]text.Field = [text.Field{ name: "x", value: "<&>\"'" }]
   check(render_ok(0, writer, &empty, fields[..]))
   check(render_ok(1, writer, &empty, fields[..]))
   for mode in 0..2 {
-    // Validation and empty input need no storage, even in a full fixed arena.
-    tiny_storage: [1 + mem.ArenaBufferOverhead]u8
-    tiny := mem.arena_from_buffer(tiny_storage[..])
-    tiny = mem.arena_from_buffer(tiny.data[..mem.ArenaHeader + 1])
-    _ = mem.push<u8>(tiny)
-    tiny_mark := mem.arena_mark(tiny)
-    tiny_result := parse(mode, tiny, "")
-    check(tiny_result.ok && tiny_result.value.source.len == 0 && mem.arena_mark(tiny) == tiny_mark)
-    tiny_result = parse(mode, tiny, "ab{{ }}")
-    check(!tiny_result.ok && tiny_result.offset == 2 && tiny_result.value.source.len == 0 && mem.arena_mark(tiny) == tiny_mark)
-    mark := mem.arena_mark(arena)
-    parsed := parse(mode, arena, "")
-    check(parsed.ok && parsed.value.source.len == 0 && mem.arena_mark(arena) == mark)
-    invalid: [3][]const u8 = ["{{", "ab{{ }}", "a{{x!}}"]
-    offsets: [3]usize = [0, 2, 1]
-    for i in 0..3 {
-      parsed = parse(mode, arena, invalid[i])
-      check(!parsed.ok && parsed.offset == offsets[i] && parsed.value.source.len == 0 && mem.arena_mark(arena) == mark)
+    // Validation and empty input need no storage, even in a full fixed region.
+    tiny_storage: [1]u8
+    region tiny_storage[..] {
+      _ = #alloc(u8)
+      tiny_mark := testing.alloc_begin()
+      tiny_result := parse(mode, "")
+      check(tiny_result.ok && tiny_result.value.source.len == 0 && testing.alloc_used(tiny_mark) == 0)
+      tiny_result = parse(mode, "ab{{ }}")
+      check(!tiny_result.ok && tiny_result.offset == 2 && tiny_result.value.source.len == 0 && testing.alloc_used(tiny_mark) == 0)
     }
-    source: [10]u8 = ['<','b','>','{','{','x','}','}','!','!']
-    parsed = parse(mode, arena, source[..])
-    check(parsed.ok)
-    source[0] = '?'
-    check(parsed.value.source[0] == '<') // parse owns an arena copy.
-    output: [128]u8
-    buffer := fmt.buffer(output[..])
-    check(render_ok(mode, io.buffer_writer(&buffer), &parsed.value, fields[..]))
-    if mode == 0 { check(bytes.equal(fmt.bytes(&buffer), "<b><&>\"'!!")) } else { check(bytes.equal(fmt.bytes(&buffer), "<b>&lt;&amp;&gt;&quot;&#39;!!")) }
-    sink := Sink{}
-    failing := io.Writer{ data: &sink, write: refuse }
-    rendered := render_err(mode, failing, &parsed.value, fields[..])
-    check(bytes.equal(named(rendered), "Capacity") && sink.calls == 1)
-    field_only := text.Template{ source: "{{x}}tail" }
-    sink.calls = 0
-    rendered = render_err(mode, failing, &field_only, fields[..])
-    check(bytes.equal(named(rendered), "Capacity") && sink.calls == 1)
-    mem.arena_rewind(arena, mark)
+    storage: [4096]u8
+    region storage[..] {
+      mark := testing.alloc_begin()
+      parsed := parse(mode, "")
+      check(parsed.ok && parsed.value.source.len == 0 && testing.alloc_used(mark) == 0)
+      invalid: [3][]const u8 = ["{{", "ab{{ }}", "a{{x!}}"]
+      offsets: [3]usize = [0, 2, 1]
+      for i in 0..3 {
+        parsed = parse(mode, invalid[i])
+        check(!parsed.ok && parsed.offset == offsets[i] && parsed.value.source.len == 0 && testing.alloc_used(mark) == 0)
+      }
+      source: [10]u8 = ['<','b','>','{','{','x','}','}','!','!']
+      parsed = parse(mode, source[..])
+      check(parsed.ok)
+      source[0] = '?'
+      check(parsed.value.source[0] == '<') // parse owns a region copy.
+      output: [128]u8
+      buffer := fmt.buffer(output[..])
+      check(render_ok(mode, io.buffer_writer(&buffer), &parsed.value, fields[..]))
+      if mode == 0 { check(bytes.equal(fmt.bytes(&buffer), "<b><&>\"'!!")) } else { check(bytes.equal(fmt.bytes(&buffer), "<b>&lt;&amp;&gt;&quot;&#39;!!")) }
+      sink := Sink{}
+      failing := io.Writer{ data: &sink, write: refuse }
+      rendered := render_err(mode, failing, &parsed.value, fields[..])
+      check(bytes.equal(named(rendered), "Capacity") && sink.calls == 1)
+      field_only := text.Template{ source: "{{x}}tail" }
+      sink.calls = 0
+      rendered = render_err(mode, failing, &field_only, fields[..])
+      check(bytes.equal(named(rendered), "Capacity") && sink.calls == 1)
+    }
   }
   seam := text.Template{ source: "{{x}}tail" }
   check(bytes.equal(named(custom_err(writer, &seam, fields[..], custom)), "Unsupported"))
@@ -114,15 +114,14 @@ fn main() {
 }
 '''
 
-# Nonempty literals retain an arena copy; storage exhaustion must panic rather
+# Nonempty literals retain a region copy; storage exhaustion must panic rather
 # than return a portable parse failure. Keep each wrapper in its own process.
 PANIC_SOURCE = r'''use template "heap/PACKAGE/template"
-use mem "heap/mem"
 fn main() {
-  storage: [1 + mem.ArenaBufferOverhead]u8
-  arena := mem.arena_from_buffer(storage[..])
-  arena = mem.arena_from_buffer(arena.data[..mem.ArenaHeader + 1])
-  _ = template.parse(arena, "ab") catch { #panic("parse failed") }
+  storage: [1]u8
+  region storage[..] {
+    _ = template.parse("ab") catch { #panic("parse failed") }
+  }
 }
 '''
 
@@ -140,5 +139,5 @@ with tempfile.TemporaryDirectory(prefix='dyn-template-results-') as directory:
             output = work / ('exhaust-' + package + '-' + mode + ('.exe' if os.name == 'nt' else ''))
             subprocess.run([str(DYN), 'build', str(work), '--' + mode, '--quiet', '--no-cache', '--output', str(output)], cwd=ROOT, env=dict(os.environ, DYN_SDK=str(ROOT)), check=True, timeout=120)
             result = subprocess.run([str(output)], capture_output=True, timeout=15)
-            assert result.returncode != 0 and b'arena exhausted' in result.stderr, (package, mode, result)
-            print('PASS template arena exhaustion ' + package + ' ' + mode, flush=True)
+            assert result.returncode != 0 and b'fixed buffer capacity exceeded' in result.stderr, (package, mode, result)
+            print('PASS template region exhaustion ' + package + ' ' + mode, flush=True)

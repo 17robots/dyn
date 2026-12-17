@@ -16,8 +16,8 @@ for message in ('raw: #slice', 'raw: pointer cast', 'raw: size multiplication'):
     assert message in full.stderr, (message, full.stderr)
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
-    (root/'main.dyn').write_text('use "heap/mem"\nuse f "core/fmt"\nfn main() {\n  helper()\n}\n')
-    (root/'other.dyn').write_text('fn helper() {\n  arena := mem.arena_alloc(4096)\n  mem.arena_release(arena)\n}\n')
+    (root/'main.dyn').write_text('use "core/bytes"\nuse f "core/fmt"\nfn main() {\n  helper()\n}\n')
+    (root/'other.dyn').write_text('fn helper() {\n  _ = bytes.equal("a", "a")\n}\n')
     imports = subprocess.run([DYN, 'vet', str(root)], capture_output=True, text=True, timeout=60)
     assert imports.returncode == 1 and imports.stderr.count('import is never used') == 1, imports
     assert 'main.dyn:2:' in imports.stderr, imports
@@ -149,36 +149,38 @@ fn main() {
     for name in list(root.iterdir()):
         if name.is_file():
             name.unlink()
-    (root/'main.dyn').write_text('''use mem "heap/mem"
-struct Node { value: *i32, items: []i32 }
+    (root/'main.dyn').write_text('''struct Node { value: *i32, items: []i32 }
 fn keep(n: *Node) {
   x: i32 = 1
   n.value = &x
   storage: [4]i32
   n.items = storage[..]
 }
-fn into_arena(arena: *mem.Arena) *Node {
+fn alloc_node() *Node in region {
+  return #alloc(Node)
+}
+fn into_region() *Node in region {
   y: i32 = 2
-  node := mem.push<Node>(arena)
+  node := alloc_node()
   node.value = &y
   return node
 }
 fn main() {
-  arena := mem.arena_alloc(4096)
-  defer mem.arena_release(arena)
-  n: Node
-  keep(&n)
-  _ = n
-  _ = into_arena(arena)
-  local: Node
-  z: i32 = 3
-  local.value = &z
-  _ = local
+  region {
+    n: Node
+    keep(&n)
+    _ = n
+    _ = into_region()
+    local: Node
+    z: i32 = 3
+    local.value = &z
+    _ = local
+  }
 }
 ''')
     escapes = subprocess.run([DYN, 'vet', str(root)], capture_output=True, text=True, timeout=60)
     found = sorted(int(line.split(':')[1]) for line in escapes.stderr.splitlines() if "local's address" in line)
-    assert found == [5, 7, 12], escapes.stderr
+    assert found == [4, 6, 14], escapes.stderr
     assert 'through a parameter' in escapes.stderr and 'memory a call returned' in escapes.stderr, escapes.stderr
     # check --strict is vet --raw; build --strict turns on the run-time
     # checks; --unsafe names its new spelling. The prelude's own raw code is

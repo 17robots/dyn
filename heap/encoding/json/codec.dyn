@@ -1,9 +1,9 @@
-// Arena-growing reflection-based JSON marshaling and unmarshaling for any
+// Region-backed reflection-based JSON marshaling and unmarshaling for any
 // JSON-representable Dyn value (structs, nested structs, slices, fixed arrays,
 // strings, numbers, bools, plain enums, distinct numeric types, and nullable
 // pointers). Uses #typeof metadata; no fixed caller buffer sizing required.
 
-fn marshal_arena<T>(arena: *mem.Arena, value: T, indent: usize) []u8!io.IoErr {
+fn marshal_region<T>(value: T, indent: usize) []u8!io.IoErr in region {
   scratch: [512]u8
   sink: io.Writer
   counter := draining(scratch[..], sink, indent)
@@ -14,7 +14,7 @@ fn marshal_arena<T>(arena: *mem.Arena, value: T, indent: usize) []u8!io.IoErr {
     empty: []u8
     return empty
   }
-  output := mem.push_bytes(arena, size)
+  output := #alloc([]u8, size)
   target := writer(output)
   target.indent = indent
   value_of(&target, value)
@@ -23,21 +23,21 @@ fn marshal_arena<T>(arena: *mem.Arena, value: T, indent: usize) []u8!io.IoErr {
   return output
 }
 
-// Encodes value as compact JSON in arena, sizing the allocation exactly.
+// Encodes value as compact JSON in the active region, sizing the allocation exactly.
 // Fails with InvalidInput if value contains invalid UTF-8, non-finite floats,
 // nesting past MaxDepth, or a type JSON cannot represent.
-pub fn marshal<T>(arena: *mem.Arena, value: T) str!io.IoErr {
-  return #cast(str, try marshal_arena(arena, value, 0))
+pub fn marshal<T>(value: T) str!io.IoErr in region {
+  return #cast(str, try marshal_region(value, 0))
 }
 
-// Encodes value as pretty-printed JSON in arena, indented by indent spaces per
-// nesting level.
-pub fn marshal_pretty<T>(arena: *mem.Arena, value: T, indent: usize) str!io.IoErr {
-  return #cast(str, try marshal_arena(arena, value, indent))
+// Encodes value as pretty-printed JSON in the active region, indented by indent
+// spaces per nesting level.
+pub fn marshal_pretty<T>(value: T, indent: usize) str!io.IoErr in region {
+  return #cast(str, try marshal_region(value, indent))
 }
 
 // Streams value directly as compact JSON to destination without building an
-// intermediate Value tree or arena copy.
+// intermediate Value tree or region copy.
 pub fn write_value<T>(destination: io.Writer, value: T) !io.IoErr {
   storage: [1024]u8
   target := draining(storage[..], destination, 0)
@@ -45,11 +45,11 @@ pub fn write_value<T>(destination: io.Writer, value: T) !io.IoErr {
   try drain_finish(&target)
 }
 
-fn alloc_aligned_zero(arena: *mem.Arena, size: usize, alignment: usize) usize {
+fn alloc_aligned_zero(size: usize, alignment: usize) usize in region {
   if size == 0 { return 0 }
   align := alignment
   if align < 1 { align = 1 }
-  raw := mem.push_bytes(arena, size + align - 1)
+  raw := #alloc([]u8, size + align - 1)
   base := #cast(usize, &raw[0])
   aligned := (base + align - 1) & ~(align - 1)
   dest := raw[aligned - base..aligned - base + size]
@@ -63,7 +63,7 @@ fn decode_number_into<N>(value: *const Value, at: usize) !parse.ParseErr {
   #cast(*N, at).* = parsed
 }
 
-fn decode_member(arena: *mem.Arena, value: *const Value, at: usize, type_id: u64, depth: usize) !parse.ParseErr {
+fn decode_member(value: *const Value, at: usize, type_id: u64, depth: usize) !parse.ParseErr in region {
   if value == nil || value.kind == .Missing { fail .Invalid(0) }
   if depth > MaxDepth { fail .TooLarge(0) }
   if type_id == #typeof(i64).id {
@@ -76,9 +76,12 @@ fn decode_member(arena: *mem.Arena, value: *const Value, at: usize, type_id: u64
     #cast(*[]const u8, at).* = #cast([]const u8, value.text)
   } else if type_id == #typeof([]u8).id {
     if value.kind != .String { fail .Invalid(0) }
-    copied := mem.push_bytes(arena, value.text.len)
+    copied := #alloc([]u8, value.text.len)
     for i in 0..value.text.len { copied[i] = value.text[i] }
-    #cast(*[]u8, at).* = copied
+    ptr: usize = 0
+    if copied.len > 0 { ptr = #cast(usize, &copied[0]) }
+    #cast(*usize, at).* = ptr
+    #cast(*usize, at + #sizeof(usize)).* = copied.len
   } else if type_id == #typeof(bool).id {
     if value.kind != .Bool { fail .Invalid(0) }
     #cast(*bool, at).* = value.boolean
@@ -105,15 +108,15 @@ fn decode_member(arena: *mem.Arena, value: *const Value, at: usize, type_id: u64
   } else if type_id == #typeof(f32).id {
     try decode_number_into<f32>(value, at)
   } else {
-    try decode_reflected_at(arena, value, at, type_id, depth)
+    try decode_reflected_at(value, at, type_id, depth)
   }
 }
 
-fn decode_reflected_at(arena: *mem.Arena, value: *const Value, at: usize, type_id: u64, depth: usize) !parse.ParseErr {
+fn decode_reflected_at(value: *const Value, at: usize, type_id: u64, depth: usize) !parse.ParseErr in region {
   if depth > MaxDepth { fail .TooLarge(0) }
   info := type_info_for(type_id)
   if info.underlying_id != 0 {
-    try decode_member(arena, value, at, info.underlying_id, depth + 1)
+    try decode_member(value, at, info.underlying_id, depth + 1)
     return
   }
   case info.kind {
@@ -122,7 +125,7 @@ fn decode_reflected_at(arena: *mem.Arena, value: *const Value, at: usize, type_i
       for member in info.fields {
         child := object_get(value, #cast(str, member.name))
         if child.kind == .Missing || child.kind == .Null { continue }
-        try decode_member(arena, child, at + #cast(usize, member.value), member.type_id, depth + 1)
+        try decode_member(child, at + #cast(usize, member.value), member.type_id, depth + 1)
       }
     }
     .Array => {
@@ -134,7 +137,7 @@ fn decode_reflected_at(arena: *mem.Arena, value: *const Value, at: usize, type_i
       child := value.first
       for child != nil {
         if idx >= info.length { fail .TooLarge(0) }
-        try decode_member(arena, child, at + idx * stride, info.element_id, depth + 1)
+        try decode_member(child, at + idx * stride, info.element_id, depth + 1)
         idx += 1
         child = child.next
       }
@@ -156,11 +159,11 @@ fn decode_reflected_at(arena: *mem.Arena, value: *const Value, at: usize, type_i
       }
       stride := elem_info.size
       if stride > 0 && n > #max(usize) / stride { fail .TooLarge(0) }
-      data := alloc_aligned_zero(arena, n * stride, elem_info.alignment)
+      data := alloc_aligned_zero(n * stride, elem_info.alignment)
       idx: usize = 0
       child := value.first
       for child != nil {
-        try decode_member(arena, child, data + idx * stride, info.element_id, depth + 1)
+        try decode_member(child, data + idx * stride, info.element_id, depth + 1)
         idx += 1
         child = child.next
       }
@@ -174,8 +177,8 @@ fn decode_reflected_at(arena: *mem.Arena, value: *const Value, at: usize, type_i
       }
       elem_info := type_info_for(info.element_id)
       if elem_info.kind == .Invalid { fail .Unsupported(0) }
-      ptr := alloc_aligned_zero(arena, elem_info.size, elem_info.alignment)
-      try decode_member(arena, value, ptr, info.element_id, depth + 1)
+      ptr := alloc_aligned_zero(elem_info.size, elem_info.alignment)
+      try decode_member(value, ptr, info.element_id, depth + 1)
       #cast(*usize, at).* = ptr
     }
     .Enum => {
@@ -212,23 +215,23 @@ fn decode_reflected_at(arena: *mem.Arena, value: *const Value, at: usize, type_i
 }
 
 // Decodes a parsed JSON Value into a typed Dyn value T, allocating slices,
-// mutable byte buffers, and pointed-to values in arena. Missing or null struct
-// fields retain T's zero/default values; unknown JSON object keys are ignored.
-pub fn decode<T>(arena: *mem.Arena, value: *const Value) T!parse.ParseErr {
+// mutable byte buffers, and pointed-to values in the active region. Missing or
+// null struct fields retain T's zero/default values; unknown JSON object keys are ignored.
+pub fn decode<T>(value: *const Value) T!parse.ParseErr in region {
   result: T
   anchor_type(&result)
-  try decode_member(arena, value, #cast(usize, &result), #typeof(T).id, 0)
+  try decode_member(value, #cast(usize, &result), #typeof(T).id, 0)
   return result
 }
 
 // Parses JSON source and decodes it directly into a typed Dyn value T.
-pub fn unmarshal<T>(arena: *mem.Arena, source: str) T!parse.ParseErr {
-  root := try parse(arena, source)
-  return try decode<T>(arena, root)
+pub fn unmarshal<T>(source: str) T!parse.ParseErr in region {
+  root := try parse(source)
+  return try decode<T>(root)
 }
 
 // Parses raw UTF-8 JSON bytes and decodes them directly into a typed Dyn value T.
-pub fn unmarshal_bytes<T>(arena: *mem.Arena, source: []const u8) T!parse.ParseErr {
-  root := try parse_bytes(arena, source)
-  return try decode<T>(arena, root)
+pub fn unmarshal_bytes<T>(source: []const u8) T!parse.ParseErr in region {
+  root := try parse_bytes(source)
+  return try decode<T>(root)
 }

@@ -33,12 +33,12 @@ pub nocopy struct Scheduler {
 thread_local current_scheduler: *Scheduler
 
 // Opens a fiber scheduler backed by an OS event queue of `capacity` descriptors.
-pub fn scheduler_open(arena: *mem.Arena, capacity: usize) Scheduler!io.IoErr {
-  q := try open(arena, capacity)
+pub fn scheduler_open(capacity: usize) Scheduler!io.IoErr in region {
+  q := try open(capacity)
   return Scheduler{
     queue: q,
-    tasks: mem.push_array<Task>(arena, capacity),
-    ready: mem.push_array<u32>(arena, capacity),
+    tasks: #alloc([]Task, capacity),
+    ready: #alloc([]u32, capacity),
     running_task: -1,
   }
 }
@@ -88,14 +88,14 @@ fn spawn_task(sched: *Scheduler, f: *fiber.Fiber) !fiber.FiberErr {
 }
 
 // Spawns a fiber onto sched. The fiber runs during scheduler_run.
-pub fn scheduler_spawn<C>(sched: *Scheduler, arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr {
-  f := try fiber.alloc<C>(arena, stack_size, work, context)
+pub fn scheduler_spawn<C>(sched: *Scheduler, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr in region {
+  f := try fiber.alloc<C>(stack_size, work, context)
   try spawn_task(sched, f)
 }
 
 // Spawns an isolated fiber onto sched; panics inside it terminate only that fiber.
-pub fn scheduler_spawn_isolated<C>(sched: *Scheduler, arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr {
-  f := try fiber.alloc_isolated<C>(arena, stack_size, work, context)
+pub fn scheduler_spawn_isolated<C>(sched: *Scheduler, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr in region {
+  f := try fiber.alloc_isolated<C>(stack_size, work, context)
   try spawn_task(sched, f)
 }
 
@@ -149,8 +149,7 @@ pub fn sleep_ns(duration_ns: i64) {
 }
 
 // Drives all spawned fibers on sched until none remain alive.
-// scratch is rewound between event.wait calls.
-pub fn scheduler_run(sched: *Scheduler, scratch: *mem.Arena) !io.IoErr {
+pub fn scheduler_run(sched: *Scheduler) !io.IoErr {
   prev := current_scheduler
   current_scheduler = sched
   defer current_scheduler = prev
@@ -226,20 +225,20 @@ pub fn scheduler_run(sched: *Scheduler, scratch: *mem.Arena) !io.IoErr {
       continue
     }
 
-    mark := mem.arena_mark(scratch)
-    events := try wait(scratch, &sched.queue, timeout_ns)
-    for ev in events {
-      if ev.token == 0 || ev.token > sched.tasks.len { continue }
-      idx := #cast(usize, ev.token - 1)
-      task := &sched.tasks[idx]
-      if task.state != .WaitingIo || task.descriptor != ev.descriptor { continue }
-      _ = remove(&sched.queue, task.descriptor) catch {}
-      task.descriptor = -1
-      task.has_deadline = false
-      task.ready_events = ev.events
-      task.state = .Runnable
-      push_ready(sched, idx)
+    region scratch {
+      events := try wait(&sched.queue, timeout_ns)
+      for ev in events {
+        if ev.token == 0 || ev.token > sched.tasks.len { continue }
+        idx := #cast(usize, ev.token - 1)
+        task := &sched.tasks[idx]
+        if task.state != .WaitingIo || task.descriptor != ev.descriptor { continue }
+        _ = remove(&sched.queue, task.descriptor) catch {}
+        task.descriptor = -1
+        task.has_deadline = false
+        task.ready_events = ev.events
+        task.state = .Runnable
+        push_ready(sched, idx)
+      }
     }
-    mem.arena_rewind(scratch, mark)
   }
 }

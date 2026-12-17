@@ -534,6 +534,38 @@ static const char instrumentation_prelude[] =
     "extern fn dyn_debug_frame \"dyn_debug_frame\"(size: usize) usize\n"
     "extern fn dyn_debug_frame_end \"dyn_debug_frame_end\"(base: usize, size: usize)\n"
     "extern fn dyn_debug_zero \"dyn_debug_zero\"(address: usize, size: usize)\n";
+static const char region_prelude[] =
+    "extern fn dyn_region_init \"dyn_region_init\"(hdr: rawptr, block: usize, limit: usize, label_ptr: *const u8, label_len: usize, from: rawptr)\n"
+    "extern fn dyn_region_init_buffer \"dyn_region_init_buffer\"(hdr: rawptr, buf_ptr: *u8, buf_len: usize, label_ptr: *const u8, label_len: usize)\n"
+    "extern fn dyn_region_leave \"dyn_region_leave\"(hdr: rawptr)\n"
+    "extern fn dyn_region_new \"dyn_region_new\"(block: usize, limit: usize, label_ptr: *const u8, label_len: usize, from: rawptr) rawptr\n"
+    "extern fn dyn_region_ensure \"dyn_region_ensure\"(slot: *rawptr, label_ptr: *const u8, label_len: usize) rawptr\n"
+    "extern fn dyn_region_destroy \"dyn_region_destroy\"(slot: *rawptr)\n"
+    "extern fn dyn_region_pin \"dyn_region_pin\"(hdr: rawptr)\n"
+    "extern fn dyn_region_unpin \"dyn_region_unpin\"(hdr: rawptr)\n"
+    "extern fn dyn_region_alloc \"dyn_region_alloc\"(hdr: rawptr, size: usize, align: usize) rawptr\n"
+    "extern fn dyn_region_alloc_buf \"dyn_region_alloc_buf\"(hdr: rawptr, size: usize, align: usize) rawptr\n"
+    "extern fn dyn_region_realloc_buf \"dyn_region_realloc_buf\"(hdr: rawptr, old_ptr: rawptr, old_size: usize, new_size: usize, align: usize, pinned: u64) rawptr\n"
+    "extern fn dyn_region_free_buf \"dyn_region_free_buf\"(hdr: rawptr, old_ptr: rawptr, old_size: usize)\n"
+    "extern fn dyn_region_clear \"dyn_region_clear\"(hdr: rawptr)\n"
+    "extern fn dyn_region_adopt \"dyn_region_adopt\"(outer: *rawptr, inner: *rawptr)\n"
+    "extern fn dyn_region_clone_bytes \"dyn_region_clone_bytes\"(hdr: rawptr, src: *const u8, len: usize) *u8\n"
+    "extern fn dyn_region_memmove \"dyn_region_memmove\"(dst: rawptr, src: rawptr, len: usize)\n"
+    "extern fn dyn_region_map_seed \"dyn_region_map_seed\"() u64\n"
+    "extern fn dyn_region_hash_bytes \"dyn_region_hash_bytes\"(seed: u64, ptr: rawptr, len: usize) u64\n"
+    "extern fn dyn_region_bytes_eq \"dyn_region_bytes_eq\"(a: rawptr, b: rawptr, len: usize) bool\n"
+    "extern fn dyn_region_set_stats \"dyn_region_set_stats\"(enabled: u64)\n"
+    "extern fn dyn_region_report_stats \"dyn_region_report_stats\"()\n"
+    "extern fn dyn_region_used \"dyn_region_used\"(hdr: rawptr) usize\n";
+static bool source_mentions_region(const char *text, size_t len) {
+  if (!text || len < 4) return false;
+  return strstr(text, "region") != NULL || strstr(text, "[..]") != NULL ||
+         strstr(text, "map[") != NULL || strstr(text, "#upsert") != NULL ||
+         strstr(text, "#alloc") != NULL || strstr(text, "#clear") != NULL ||
+         strstr(text, "#adopt") != NULL || strstr(text, "#clone") != NULL ||
+         strstr(text, "#push") != NULL || strstr(text, "#pop") != NULL ||
+         strstr(text, "#delete") != NULL || strstr(text, "#reserve") != NULL;
+}
 static size_t compiler_prelude_length(void) {
   size_t total = 0;
   for (size_t i = 0; i < sizeof(compiler_prelude) / sizeof(*compiler_prelude); ++i)
@@ -547,6 +579,9 @@ int dyn_sources_merge(const DynSources *sources, const char *module_name,
     out->context = sources->items[0].context;
   size_t total = 0;
   bool reflection = false;
+  bool regions = out->context.optimization &&
+                 out->context.optimization->region_stats &&
+                 !out->context.runtime_support;
   bool instrumentation = out->context.optimization &&
                          (out->context.optimization->check_memory ||
                           out->context.optimization->race) &&
@@ -562,6 +597,9 @@ int dyn_sources_merge(const DynSources *sources, const char *module_name,
       continue;
     reflection |= sources->items[i].needs_reflection;
     if (!reflection && !dyn_source_reflection(&sources->items[i], &reflection)) return 2;
+    if (!regions && !out->context.runtime_support &&
+        source_mentions_region(sources->items[i].text, sources->items[i].length))
+      regions = true;
     if (SIZE_MAX - total < sources->items[i].length + 1)
       return 2;
     total += sources->items[i].length + 1;
@@ -571,7 +609,8 @@ int dyn_sources_merge(const DynSources *sources, const char *module_name,
     }
   }
   size_t prelude = (reflection ? compiler_prelude_length() : 0) +
-                   (instrumentation ? sizeof(instrumentation_prelude) - 1 : 0);
+                   (instrumentation ? sizeof(instrumentation_prelude) - 1 : 0) +
+                   (regions ? sizeof(region_prelude) - 1 : 0);
   if (SIZE_MAX - total < prelude)
     return 2;
   total += prelude;
@@ -594,6 +633,11 @@ int dyn_sources_merge(const DynSources *sources, const char *module_name,
     if (instrumentation) {
       size_t n = sizeof(instrumentation_prelude) - 1;
       memcpy(out->text + at, instrumentation_prelude, n);
+      at += n;
+    }
+    if (regions) {
+      size_t n = sizeof(region_prelude) - 1;
+      memcpy(out->text + at, region_prelude, n);
       at += n;
     }
   }

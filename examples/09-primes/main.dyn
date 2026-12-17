@@ -75,35 +75,37 @@ fn argument(args: []const str, index: usize, fallback: u64) u64 {
 }
 
 fn main() i32 {
-  program := process.start()
-  limit := argument(program.args, 1, 1000000)
-  wanted := argument(program.args, 2, thread.cpu_count())
-  count := MaxWorkers
-  if wanted < MaxWorkers {
-    count = math.max(#cast(usize, wanted), 1)
-  }
-
-  shared := Shared{ limit: limit }
-  // The workers live in main's frame, which outlives every thread: scope_join
-  // joins them all before main reads their results.
-  workers: [MaxWorkers]Worker
-  scope := thread.scope(program.arena)
-  for i in 0..count {
-    workers[i].shared = &shared
-    thread.scope_spawn(&scope, work, &workers[i], thread.SpawnOptions{}) catch {
-      #panic("cannot start a worker thread")
+  region {
+    args := process.arguments() catch { #panic("cannot read arguments") }
+    limit := argument(args, 1, 1000000)
+    wanted := argument(args, 2, thread.cpu_count())
+    count := MaxWorkers
+    if wanted < MaxWorkers {
+      count = math.max(#cast(usize, wanted), 1)
     }
-  }
-  thread.scope_join(&scope)
 
-  total: u64 = 0
-  largest: u64 = 0
-  for i in 0..count {
-    // After scope_join, every worker thread is done: reading its struct is safe.
-    total += workers[i].primes
-    largest = math.max(largest, workers[i].largest)
-    console.eprintln("worker {}: {} blocks, {} primes", i + 1, workers[i].blocks, workers[i].primes)
+    shared := Shared{ limit: limit }
+    // The workers live in main's frame, which outlives every thread: scope_join
+    // joins them all before main reads their results.
+    workers: [MaxWorkers]Worker
+    scope := thread.scope()
+    for i in 0..count {
+      workers[i].shared = &shared
+      thread.scope_spawn(&scope, work, &workers[i], thread.SpawnOptions{}) catch {
+        #panic("cannot start a worker thread")
+      }
+    }
+    thread.scope_join(&scope)
+
+    total: u64 = 0
+    largest: u64 = 0
+    for i in 0..count {
+      // After scope_join, every worker thread is done: reading its struct is safe.
+      total += workers[i].primes
+      largest = math.max(largest, workers[i].largest)
+      console.eprintln("worker {}: {} blocks, {} primes", i + 1, workers[i].blocks, workers[i].primes)
+    }
+    console.println("{} primes below {}; the largest is {}", total, limit, largest)
+    return 0
   }
-  console.println("{} primes below {}; the largest is {}", total, limit, largest)
-  return 0
 }

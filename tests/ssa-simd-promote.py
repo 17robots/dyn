@@ -24,7 +24,6 @@ ENV = {**os.environ, "DYN_SDK": str(ROOT)}
 SOURCE = r'''use "core/simd"
 use "std/console"
 use "std/process"
-use "heap/mem"
 
 fn sink(x: f32) f32 {
   return x + 1.0
@@ -137,54 +136,55 @@ fn check(ok: bool, msg: str) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(mem.MiB)
-  a4 := mem.push_array<f32x4>(arena, 16)
-  b4 := mem.push_array<f32x4>(arena, 16)
-  for i in 0..16 {
-    a4[i] = [1.0, 2.0, 3.0, 4.0]
-    b4[i] = [2.0, 3.0, 4.0, 5.0]
+  region {
+    a4 := #alloc([]f32x4, 16)
+    b4 := #alloc([]f32x4, 16)
+    for i in 0..16 {
+      a4[i] = [1.0, 2.0, 3.0, 4.0]
+      b4[i] = [2.0, 3.0, 4.0, 5.0]
+    }
+    f4: fn([]const f32x4, []const f32x4, usize) f32 = dot_v4
+    check(f4(a4, b4, 16) == 640.0, "dot_v4")
+
+    a8 := #alloc([]f32x8, 8)
+    b8 := #alloc([]f32x8, 8)
+    for i in 0..8 {
+      a8[i] = [1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0]
+      b8[i] = [2.0, 3.0, 4.0, 5.0, 2.0, 3.0, 4.0, 5.0]
+    }
+    f8: fn([]const f32x8, []const f32x8, usize) f32 = dot_v8
+    check(f8(a8, b8, 8) == 640.0, "dot_v8")
+
+    fs4: fn(f32x4, f32x4) f32 = spill_and_call_v4
+    // x=[1,1,1,1], y=[2,2,2,2]: v0=3, v1=4, v2=6, v3=7, v4=9, v5=10, ..., v15=25 -> lane sum = 224 -> 4*224 + 4 = 900
+    check(fs4([1.0, 1.0, 1.0, 1.0], [2.0, 2.0, 2.0, 2.0]) == 900.0, "spill_and_call_v4")
+
+    fs8: fn(f32x8, f32x8) f32 = spill_and_call_v8
+    check(fs8([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0], [2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0]) == 1796.0, "spill_and_call_v8")
+
+    w := #alloc([]f32, 26)
+    x := #alloc([]f32, 13)
+    for i in 0..26 { w[i] = 2.0 }
+    for i in 0..13 { x[i] = 3.0 }
+    sd: fn([]const f32, []const f32, usize, usize) f32 = strided_dot
+    check(sd(w, x, 1, 13) == 78.0, "strided_dot")
+
+    // Unaligned slice SIMD load/store (offset by 1 f32 = 4 bytes, not 16-byte aligned).
+    ua: [9]f32 = [99.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    ub: [9]f32 = [99.0, 2.0, 3.0, 4.0, 5.0, 1.0, 1.0, 1.0, 1.0]
+    fu: fn([]const f32, []const f32) f32 = dot_unaligned_v4
+    check(fu(ua[1..], ub[1..]) == 66.0, "dot_unaligned_v4")
+    dst_u: [5]f32
+    simd.store_f32x4(dst_u[1..], simd.load_f32x4(ua[1..]) + [10.0, 10.0, 10.0, 10.0])
+    check(dst_u[1] == 11.0 && dst_u[2] == 12.0 && dst_u[3] == 13.0 && dst_u[4] == 14.0, "store_f32x4")
+
+    args := process.arguments() catch { return }
+    if args.len >= 2 && args[1].len > 0 && args[1][0] == 'o' {
+      short_x := #alloc([]f32, 6)
+      _ = sd(w, short_x, 0, 12)
+    }
+    console.println("ok")
   }
-  f4: fn([]const f32x4, []const f32x4, usize) f32 = dot_v4
-  check(f4(a4, b4, 16) == 640.0, "dot_v4")
-
-  a8 := mem.push_array<f32x8>(arena, 8)
-  b8 := mem.push_array<f32x8>(arena, 8)
-  for i in 0..8 {
-    a8[i] = [1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0]
-    b8[i] = [2.0, 3.0, 4.0, 5.0, 2.0, 3.0, 4.0, 5.0]
-  }
-  f8: fn([]const f32x8, []const f32x8, usize) f32 = dot_v8
-  check(f8(a8, b8, 8) == 640.0, "dot_v8")
-
-  fs4: fn(f32x4, f32x4) f32 = spill_and_call_v4
-  // x=[1,1,1,1], y=[2,2,2,2]: v0=3, v1=4, v2=6, v3=7, v4=9, v5=10, ..., v15=25 -> lane sum = 224 -> 4*224 + 4 = 900
-  check(fs4([1.0, 1.0, 1.0, 1.0], [2.0, 2.0, 2.0, 2.0]) == 900.0, "spill_and_call_v4")
-
-  fs8: fn(f32x8, f32x8) f32 = spill_and_call_v8
-  check(fs8([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0], [2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0]) == 1796.0, "spill_and_call_v8")
-
-  w := mem.push_array<f32>(arena, 26)
-  x := mem.push_array<f32>(arena, 13)
-  for i in 0..26 { w[i] = 2.0 }
-  for i in 0..13 { x[i] = 3.0 }
-  sd: fn([]const f32, []const f32, usize, usize) f32 = strided_dot
-  check(sd(w, x, 1, 13) == 78.0, "strided_dot")
-
-  // Unaligned slice SIMD load/store (offset by 1 f32 = 4 bytes, not 16-byte aligned).
-  ua: [9]f32 = [99.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
-  ub: [9]f32 = [99.0, 2.0, 3.0, 4.0, 5.0, 1.0, 1.0, 1.0, 1.0]
-  fu: fn([]const f32, []const f32) f32 = dot_unaligned_v4
-  check(fu(ua[1..], ub[1..]) == 66.0, "dot_unaligned_v4")
-  dst_u: [5]f32
-  simd.store_f32x4(dst_u[1..], simd.load_f32x4(ua[1..]) + [10.0, 10.0, 10.0, 10.0])
-  check(dst_u[1] == 11.0 && dst_u[2] == 12.0 && dst_u[3] == 13.0 && dst_u[4] == 14.0, "store_f32x4")
-
-  args := process.arguments(arena) catch { return }
-  if args.len >= 2 && args[1].len > 0 && args[1][0] == 'o' {
-    short_x := mem.push_array<f32>(arena, 6)
-    _ = sd(w, short_x, 0, 12)
-  }
-  console.println("ok")
 }
 '''
 

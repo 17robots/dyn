@@ -133,6 +133,7 @@ static DynType lower_type(const DynAstProgram *a, DynType t) {
       return DYN_TYPE_ERROR;
     t = a->aliases[id].target;
   }
+  if (t == DYN_TYPE_REGION) return DYN_TYPE_RAWPTR;
   return t;
 }
 
@@ -781,7 +782,9 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
   size_t name_bytes = 1;
   for (size_t i = 0; i < a->field_count; ++i) name_bytes += span_bytes(a->fields[i].name);
   for (size_t i = 0; i < a->struct_count; ++i)
-    name_bytes += a->structs[i].template_of ? IR_INSTANCE_NAME : span_bytes(a->structs[i].name);
+    name_bytes += (a->structs[i].template_of || a->structs[i].is_dyn_array ||
+                   a->structs[i].is_map || a->structs[i].is_map_entry)
+                      ? IR_INSTANCE_NAME : span_bytes(a->structs[i].name);
   for (size_t i = 0; i < a->enum_count; ++i)
     name_bytes += (a->enums[i].template_of || a->enums[i].is_fallible || a->enums[i].is_error_union)
                       ? IR_INSTANCE_NAME : span_bytes(a->enums[i].name);
@@ -830,8 +833,10 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
   }
   for (size_t i = 0; i < a->struct_count; ++i) {
     ir->structs[i] =
-        (DynIrStruct){.name = a->structs[i].template_of ? copy_instance_name(a, DYN_TYPE_STRUCT_BASE + (DynType)i, source, &cursor)
-                                                        : copy_span(a->structs[i].name, source, &cursor),
+        (DynIrStruct){.name = (a->structs[i].template_of || a->structs[i].is_dyn_array ||
+                               a->structs[i].is_map || a->structs[i].is_map_entry)
+                                  ? copy_instance_name(a, DYN_TYPE_STRUCT_BASE + (DynType)i, source, &cursor)
+                                  : copy_span(a->structs[i].name, source, &cursor),
                       .span = a->structs[i].span,
                       .packed = a->structs[i].packed,
                       .is_union = a->structs[i].is_union,
@@ -981,7 +986,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
   for (size_t i = 0; i < a->pointer_count; ++i) ir->pointers[i] = (DynIrPointer){lower_type(a, a->pointers[i].pointee), a->pointers[i].is_const};
   for (size_t i = 0; i < a->array_count; ++i) ir->arrays[i] = (DynIrArray){lower_type(a, a->arrays[i].element), a->arrays[i].length};
   for (size_t i = 0; i < a->slice_count; ++i) ir->slices[i] = (DynIrSlice){lower_type(a, a->slices[i].element), a->slices[i].is_const};
-  for (size_t i = 0; i < a->fn_type_count; ++i) ir->fn_types[i] = (DynIrFnType){ lower_type(a, a->fn_types[i].return_type), a->fn_types[i].param_start, a->fn_types[i].param_count, a->fn_types[i].variadic};
+  for (size_t i = 0; i < a->fn_type_count; ++i) ir->fn_types[i] = (DynIrFnType){ lower_type(a, a->fn_types[i].return_type), a->fn_types[i].param_start, a->fn_types[i].param_count, a->fn_types[i].variadic, a->fn_types[i].in_region};
   for (size_t i = 0; i < a->fn_type_param_count; ++i) ir->fn_type_params[i] = lower_type(a, a->fn_type_params[i]);
   for (size_t i = 0; i < a->int128_count; ++i) ir->int128s[i] = a->int128s[i];
   for (size_t i = 0; i < a->string_count; ++i) {

@@ -20,7 +20,6 @@ ENV = dict(os.environ, DYN_SDK=str(ROOT))
 MAIN = '''use "std/console"
 use "core/html"
 use "core/io"
-use "heap/mem"
 use "heap/strings"
 use logs "./logs"
 
@@ -60,8 +59,9 @@ fn main() {
   logs.note("{:<x10}", 2)
   logs.note("ok {}", 3)
   shout("{} {}", 1, 2, 3)
-  arena := mem.arena_alloc(0)
-  _ = strings.format(arena, "{x}", 2.5)
+  region {
+    _ = strings.format("{x}", 2.5)
+  }
   console.println("{:.2}", "text")
   console.println("a { b")
   console.println("x =", 4)

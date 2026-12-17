@@ -1,14 +1,70 @@
 #target(kernel: linux)
-use mem "heap/mem"
 use c "heap/c"
 use io "core/io"
 use ui "heap/ui"
 use pacing "vendor/window/pacing"
 #link("X11")
-#link("GL")
+// Load libGL.so.1 lazily on first GUI window open / gl_proc lookup so
+// terminal-only runs never pay GLX/driver startup time or memory.
+extern fn glx_dlopen "dlopen"(path: *const u8, flags: i32) rawptr
+extern fn glx_dlsym "dlsym"(handle: rawptr, name: *const u8) rawptr
+struct GlxApi {
+  loaded: bool,
+  ok: bool,
+  handle: rawptr,
+  choose_fb_config: fn(rawptr, i32, *const i32, *i32)*rawptr,
+  get_visual: fn(rawptr, rawptr)*Visual,
+  destroy_context: fn(rawptr, rawptr),
+  get_current_context: fn()rawptr,
+  make_current: fn(rawptr, usize, rawptr)i32,
+  swap_buffers: fn(rawptr, usize),
+  get_proc_address: fn(*const u8)rawptr,
+  query_extensions: fn(rawptr, i32)*const u8,
+}
+glx_api: GlxApi
+fn glx_symbol(handle: rawptr, name: *const u8) rawptr {
+  // Check RTLD_DEFAULT (nil) first so LD_PRELOAD interposers still intercept GLX.
+  sym := glx_dlsym(nil, name)
+  if sym != nil { return sym }
+  if handle != nil { return glx_dlsym(handle, name) }
+  return nil
+}
+fn glx_ensure() bool {
+  if glx_api.loaded { return glx_api.ok }
+  glx_api.loaded = true
+  // RTLD_LAZY (0x1) | RTLD_GLOBAL (0x100) so interposers using RTLD_NEXT find libGL.
+  lib1 := "libGL.so.1\x00"
+  handle := glx_dlopen(&lib1[0], 0x101)
+  if handle == nil {
+    lib2 := "libGL.so\x00"
+    handle = glx_dlopen(&lib2[0], 0x101)
+  }
+  glx_api.handle = handle
+  s_choose := "glXChooseFBConfig\x00"
+  s_visual := "glXGetVisualFromFBConfig\x00"
+  s_destroy := "glXDestroyContext\x00"
+  s_current_ctx := "glXGetCurrentContext\x00"
+  s_make_current := "glXMakeCurrent\x00"
+  s_swap := "glXSwapBuffers\x00"
+  s_proc := "glXGetProcAddressARB\x00"
+  s_ext := "glXQueryExtensionsString\x00"
+  glx_api.choose_fb_config = #cast(fn(rawptr, i32, *const i32, *i32)*rawptr, glx_symbol(handle, &s_choose[0]))
+  glx_api.get_visual = #cast(fn(rawptr, rawptr)*Visual, glx_symbol(handle, &s_visual[0]))
+  glx_api.destroy_context = #cast(fn(rawptr, rawptr), glx_symbol(handle, &s_destroy[0]))
+  glx_api.get_current_context = #cast(fn()rawptr, glx_symbol(handle, &s_current_ctx[0]))
+  glx_api.make_current = #cast(fn(rawptr, usize, rawptr)i32, glx_symbol(handle, &s_make_current[0]))
+  glx_api.swap_buffers = #cast(fn(rawptr, usize), glx_symbol(handle, &s_swap[0]))
+  glx_api.get_proc_address = #cast(fn(*const u8)rawptr, glx_symbol(handle, &s_proc[0]))
+  glx_api.query_extensions = #cast(fn(rawptr, i32)*const u8, glx_symbol(handle, &s_ext[0]))
+  glx_api.ok = glx_api.choose_fb_config != nil && glx_api.get_visual != nil &&
+    glx_api.destroy_context != nil && glx_api.get_current_context != nil &&
+    glx_api.make_current != nil && glx_api.swap_buffers != nil &&
+    glx_api.get_proc_address != nil
+  return glx_api.ok
+}
 // Xlib and GLX are thread-affine. Keep this owner alive until close; do not
 // copy live windows. Destroy renderer resources before closing their context.
-pub struct Window {
+pub nocopy struct Window {
   display: rawptr, handle: usize, context: rawptr, colormap: usize, close_atom: usize, protocol_atom: usize,
   width: i32, height: i32, input: ui.Input, close_requested: bool,
   // Desktop input for heap/ui/box, reset by each poll; see desktop.dyn.
@@ -38,8 +94,14 @@ extern fn pending "XPending"(display: rawptr) i32
 extern fn next_xevent "XNextEvent"(display: rawptr, event: *Event) i32
 extern fn keysym "XLookupKeysym"(event: rawptr, index: i32) usize
 extern fn flush "XFlush"(display: rawptr) i32
-extern fn choose "glXChooseFBConfig"(display: rawptr, screen: i32, attributes: *const i32, count: *i32) *rawptr
-extern fn visual "glXGetVisualFromFBConfig"(display: rawptr, config: rawptr) *Visual
+fn choose(display: rawptr, screen_id: i32, attributes: *const i32, count: *i32) *rawptr {
+  if !glx_ensure() { return nil }
+  return glx_api.choose_fb_config(display, screen_id, attributes, count)
+}
+fn visual(display: rawptr, config: rawptr) *Visual {
+  if !glx_ensure() { return nil }
+  return glx_api.get_visual(display, config)
+}
 extern fn sync "XSync"(display: rawptr, discard: i32) i32
 extern fn set_error_handler "XSetErrorHandler"(handler: fn(rawptr, rawptr)i32) fn(rawptr, rawptr)i32
 context_error_display: rawptr
@@ -53,11 +115,28 @@ fn context_error(display: rawptr, event: rawptr) i32 {
   if context_previous_handler != nil { return context_previous_handler(display, event) }
   return 0
 }
-extern fn destroy_context "glXDestroyContext"(display: rawptr, context: rawptr)
-extern fn current_context "glXGetCurrentContext"() rawptr
-extern fn current "glXMakeCurrent"(display: rawptr, drawable: usize, context: rawptr) i32
-extern fn swap_buffers "glXSwapBuffers"(display: rawptr, drawable: usize)
-pub extern fn gl_proc "glXGetProcAddressARB"(name: *const u8) rawptr
+fn destroy_context(display: rawptr, context: rawptr) {
+  if glx_ensure() { glx_api.destroy_context(display, context) }
+}
+fn current_context() rawptr {
+  if !glx_ensure() { return nil }
+  return glx_api.get_current_context()
+}
+fn current(display: rawptr, drawable: usize, context: rawptr) i32 {
+  if !glx_ensure() { return 0 }
+  return glx_api.make_current(display, drawable, context)
+}
+fn swap_buffers(display: rawptr, drawable: usize) {
+  if glx_ensure() { glx_api.swap_buffers(display, drawable) }
+}
+fn swap_extensions(display: rawptr, screen_id: i32) *const u8 {
+  if !glx_ensure() || glx_api.query_extensions == nil { return nil }
+  return glx_api.query_extensions(display, screen_id)
+}
+pub fn gl_proc(name: *const u8) rawptr {
+  if !glx_ensure() { return nil }
+  return glx_api.get_proc_address(name)
+}
 // Creates a double-buffered GL 3.3 core context. All Xlib window creation
 // must be serialized on the GUI thread: the temporary X error handler is global.
 // Asynchronous X/GLX failures return Library rather than terminating the process.
@@ -70,6 +149,10 @@ pub fn open(window: *Window, title: []const u8, width, height: i32) !io.IoErr {
   name := try c.string_into(storage[..], title)
   display := display_open(nil)
   if display == nil { fail .Library(#cast(isize, 0)) }
+  if !glx_ensure() {
+    _ = display_close(display)
+    fail .Library(#cast(isize, 0))
+  }
   window.* = Window{ display: display, width: width, height: height }
   context_error_display = display
   context_error_seen = false

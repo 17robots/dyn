@@ -1,5 +1,3 @@
-use mem "heap/mem"
-
 // DEFLATE encoder (RFC 1951): LZ77 over hash chains with lazy matching, then
 // for each block the smallest of stored, fixed-Huffman and dynamic-Huffman
 // coding, with length-limited Huffman codes built from the block's symbol
@@ -27,7 +25,7 @@ const LengthCodeCodes: usize = 19
 const EndOfBlock: usize = 256
 
 // Workspace for deflate. Reusable, and needs no zeroing: each call starts it
-// afresh. Large, so put it in an arena (mem.push), not on a stack.
+// afresh. Large, so allocate it in a region (#alloc), not on a stack.
 pub struct Encoder {
   head: [HashSize]u32,
   previous: [WindowSize]u32,
@@ -721,14 +719,14 @@ pub fn compress_to(destination: []u8, source: []const u8, level: i32, encoder: *
   return destination[..bits.written]
 }
 
-// compress_to with the output in arena. The encoder workspace is taken from
-// arena and given back; only the output stays. It cannot fail: the output
-// is sized by compress_bound.
-pub fn compress(arena: *mem.Arena, source: []const u8, level: i32) []u8 {
-  output := mem.push_bytes(arena, compress_bound(source.len))
-  mark := mem.arena_mark(arena)
-  encoder := mem.push<Encoder>(arena)
-  encoded := compress_to(output, source, level, encoder) catch { #panic("deflate.compress: output sized by compress_bound") }
-  mem.arena_rewind(arena, mark)
-  return encoded
+// compress_to with the output in the active region. The encoder workspace is
+// allocated in a temporary scratch region; only the output stays. It cannot
+// fail: the output is sized by compress_bound.
+pub fn compress(source: []const u8, level: i32) []u8 in region out {
+  region scratch {
+    output := #alloc([]u8, compress_bound(source.len))
+    encoder := #alloc(Encoder)
+    encoded := compress_to(output, source, level, encoder) catch { #panic("deflate.compress: output sized by compress_bound") }
+    in out { return #clone(encoded) }
+  }
 }

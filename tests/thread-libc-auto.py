@@ -19,7 +19,6 @@ def main():
         stat_dir.mkdir()
         (stat_dir / 'main.dyn').write_text('''
 use "core/panic"
-use "heap/mem"
 use "std/console"
 use "std/thread"
 
@@ -28,14 +27,14 @@ fn worker(out: *i32) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  val: i32 = 0
-  t := thread.spawn(arena, worker, &val, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
-  thread.join(t) catch { #panic("join") }
-  panic.assert(!t.is_pthread, "static binary should use clone")
-  panic.assert(val == 42, "worker value")
-  console.println("static ok")
+  region {
+    val: i32 = 0
+    t := thread.spawn(worker, &val, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
+    thread.join(t) catch { #panic("join") }
+    panic.assert(!t.is_pthread, "static binary should use clone")
+    panic.assert(val == 42, "worker value")
+    console.println("static ok")
+  }
 }
 ''')
 
@@ -45,7 +44,6 @@ fn main() {
         (libc_dir / 'main.dyn').write_text('''
 #link("c")
 use "core/panic"
-use "heap/mem"
 use "std/console"
 use "std/thread"
 
@@ -62,21 +60,21 @@ fn worker(out: *i32) {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  vals: [8]i32
-  threads: [8]*thread.Thread
-  for i in 0..8 {
-    threads[i] = thread.spawn(arena, worker, &vals[i], thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
+  region {
+    vals: [8]i32
+    threads: [8]*thread.Thread
+    for i in 0..8 {
+      threads[i] = thread.spawn(worker, &vals[i], thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
+    }
+    sum: i32 = 0
+    for i in 0..8 {
+      thread.join(threads[i]) catch { #panic("join") }
+      panic.assert(threads[i].is_pthread, "libc binary must auto-use pthread")
+      sum += vals[i]
+    }
+    panic.assert(sum == 88, "sum")
+    console.println("libc ok")
   }
-  sum: i32 = 0
-  for i in 0..8 {
-    thread.join(threads[i]) catch { #panic("join") }
-    panic.assert(threads[i].is_pthread, "libc binary must auto-use pthread")
-    sum += vals[i]
-  }
-  panic.assert(sum == 88, "sum")
-  console.println("libc ok")
 }
 ''')
 

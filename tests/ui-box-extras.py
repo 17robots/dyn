@@ -9,33 +9,28 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use ui "heap/ui"
 use box "heap/ui/box"
-use mem "heap/mem"
 use bytes "core/bytes"
 fn check(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 fn measure(data: *u8, text: []const u8) f32 { _ = data
   return #cast(f32, text.len) * 8.0
 }
-fn start(state: *box.State, frame: *mem.Arena, context: *ui.Context, input: box.Input) {
-  mem.arena_reset(frame)
-  ui.begin(context, frame, ui.Input{}, ui.Rect{ width: 800, height: 400 })
-  box.begin(state, frame, input, 800.0, 400.0, 1.0 / 60.0)
+fn start(state: *box.State, context: *ui.Context, input: box.Input) {
+  ui.begin(context, ui.Input{}, ui.Rect{ width: 800, height: 400 })
+  box.begin(state, input, 800.0, 400.0, 1.0 / 60.0)
 }
-fn finish(state: *box.State, context: *ui.Context) {
+fn finish(state: *box.State, context: *ui.Context) in region {
   box.end(state, context)
   ui.end(context)
 }
 fn main() {
-  persistent := mem.arena_alloc(0)
-  frame := mem.arena_alloc(0)
-  defer { mem.arena_release(frame)
-    mem.arena_release(persistent) }
+  region {
   context := ui.Context{ style: ui.DefaultStyle }
-  state := box.push_state(persistent, measure, nil, 16.0)
+  state := box.push_state(measure, nil, 16.0)
   state.reduced_motion = true
   selected: usize = 0
   // Hover, press and release a tab. Selection changes on activation only.
   for step in 0..4 {
-    start(state, frame, &context, box.Input{ x: 10.0, y: 5.0, down: step == 2 })
+    start(state, &context, box.Input{ x: 10.0, y: 5.0, down: step == 2 })
     result := box.tab(state, "Second", 1, &selected)
     if step < 3 { check(selected == 0, "tab waits for release") }
     if step == 3 {
@@ -50,17 +45,17 @@ fn main() {
     }
     finish(state, &context)
   }
-  start(state, frame, &context, box.Input{ x: 700.0, y: 300.0 })
+  start(state, &context, box.Input{ x: 700.0, y: 300.0 })
   target := box.tab(state, "Second", 1, &selected)
   check(box.tooltip(state, "tip", "Hidden", target.box) == nil, "tooltip leaves target")
   check(box.tooltip(state, "nil-tip", "Hidden", nil) == nil, "nil tooltip target")
   finish(state, &context)
 
-  menu_state := box.push_state(persistent, measure, nil, 16.0)
+  menu_state := box.push_state(measure, nil, 16.0)
   menu := box.Menu{}
   // Open the popup through its trigger.
   for step in 0..4 {
-    start(menu_state, frame, &context, box.Input{ x: 10.0, y: 5.0, down: step == 2 })
+    start(menu_state, &context, box.Input{ x: 10.0, y: 5.0, down: step == 2 })
     _ = box.menu_button(menu_state, "File", &menu)
     if box.menu_begin(menu_state, "file-menu", &menu) {
       _ = box.menu_item(menu_state, "Open", &menu)
@@ -72,7 +67,7 @@ fn main() {
   check(menu.open, "menu trigger opens")
   check(menu.anchor[1] == 26.0, "menu anchors under trigger")
   for step in 0..3 {
-    start(menu_state, frame, &context, box.Input{ x: 10.0, y: 35.0, down: step == 1 })
+    start(menu_state, &context, box.Input{ x: 10.0, y: 35.0, down: step == 1 })
     _ = box.menu_button(menu_state, "File", &menu)
     check(box.menu_begin(menu_state, "file-menu", &menu), "menu remains open")
     item := box.menu_item(menu_state, "Open", &menu)
@@ -81,19 +76,19 @@ fn main() {
     finish(menu_state, &context)
   }
   menu.open = true
-  start(menu_state, frame, &context, box.Input{ escape: true })
+  start(menu_state, &context, box.Input{ escape: true })
   check(!box.menu_begin(menu_state, "file-menu", &menu) && !menu.open, "escape closes menu")
   check(box.parent(menu_state) == menu_state.root, "closed menu balances stack")
   finish(menu_state, &context)
 
-  split_state := box.push_state(persistent, measure, nil, 16.0)
+  split_state := box.push_state(measure, nil, 16.0)
   split_state.scale = 2.0
   split := box.Split{ position: 100.0 }
   for step in 0..5 {
     pointer: f32 = 210.0
     if step >= 3 { pointer = 250.0 }
     if step == 4 { pointer = 270.0 }
-    start(split_state, frame, &context, box.Input{ x: pointer, y: 10.0, down: step == 2 || step == 3 })
+    start(split_state, &context, box.Input{ x: pointer, y: 10.0, down: step == 2 || step == 3 })
     group := box.row(split_state, "panes")
     group.width = box.pixels(306.0, 1.0)
     group.height = box.pixels(80.0, 1.0)
@@ -108,14 +103,15 @@ fn main() {
     finish(split_state, &context)
   }
   split.position = -10.0
-  start(split_state, frame, &context, box.Input{})
+  start(split_state, &context, box.Input{})
   _ = box.splitter(split_state, "clamped", 1, 50.0, 40.0, &split)
   check(split.position == 25.0, "splitter shares undersized extent")
   finish(split_state, &context)
-  start(split_state, frame, &context, box.Input{})
+  start(split_state, &context, box.Input{})
   _ = box.splitter(split_state, "empty", 1, -1.0, 0.0, &split)
   check(split.position == 0.0, "splitter handles empty extent")
   finish(split_state, &context)
+  }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-ui-box-extras-') as directory:

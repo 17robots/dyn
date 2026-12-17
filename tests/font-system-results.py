@@ -45,49 +45,48 @@ def face(family, style='Regular', weight=400, italic=False, mono=False):
     return u32(65536) + u16(len(tables)) + bytes(6) + directory + body
 
 SOURCE = r'''use system "std/font/system"
-use mem "heap/mem"
+use testing "std/testing"
 use bytes "core/bytes"
 fn check(ok: bool, label: []const u8) { if !ok { #panic(label) } }
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer { mem.arena_release(arena) }
-  regular := system.describe(arena, "regular.ttf", regular_data[..])
-  check(regular.family == "Test 😀" && regular.style == "Regular", "check 39")
-  check(regular.weight == 400 && regular.monospace && !regular.italic, "check 40")
-  bold := system.describe(arena, "bold.ttf", bold_data[..])
-  check(bold.weight == 700 && bold.italic, "check 42")
-  entries: [2]system.Entry = [regular, bold]
-  check(system.find(entries[..], "TEST 😀", 700, true) == &entries[1], "check 44")
-  check(system.find(entries[..], "missing", 400, false).path.len == 0, "check 45")
-  check(system.monospace(entries[..]) == &entries[0], "check 46")
-  check(system.sans(entries[..]).path.len == 0, "check 47")
-  preferred: [2]str = ["missing", "Test 😀"]
-  check(system.first_of(entries[..], preferred[..], 400, false) == &entries[0], "check 49")
-  before := mem.arena_mark(arena)
-  for n in 0..regular_data.len {
-    rejected := system.describe(arena, "truncated.ttf", regular_data[..n])
-    check(rejected.family.len == 0 && mem.arena_mark(arena) == before, "check 53")
+  region {
+    regular := system.describe("regular.ttf", regular_data[..])
+    check(regular.family == "Test 😀" && regular.style == "Regular", "check 39")
+    check(regular.weight == 400 && regular.monospace && !regular.italic, "check 40")
+    bold := system.describe("bold.ttf", bold_data[..])
+    check(bold.weight == 700 && bold.italic, "check 42")
+    entries: [2]system.Entry = [regular, bold]
+    check(system.find(entries[..], "TEST 😀", 700, true) == &entries[1], "check 44")
+    check(system.find(entries[..], "missing", 400, false).path.len == 0, "check 45")
+    check(system.monospace(entries[..]) == &entries[0], "check 46")
+    check(system.sans(entries[..]).path.len == 0, "check 47")
+    preferred: [2]str = ["missing", "Test 😀"]
+    check(system.first_of(entries[..], preferred[..], 400, false) == &entries[0], "check 49")
+    before := testing.alloc_begin()
+    for n in 0..regular_data.len {
+      rejected := system.describe("truncated.ttf", regular_data[..n])
+      check(rejected.family.len == 0 && testing.alloc_used(before) == 0, "check 53")
+    }
+    rejected := system.describe("invalid.ttf", invalid_data[..])
+    check(rejected.family.len == 0 && testing.alloc_used(before) == 0, "check 56")
+    // Strings remain valid after the caller mutates the original file bytes.
+    for i in 0..regular_data.len { regular_data[i] = 0 }
+    check(regular.family == "Test 😀", "check 59")
   }
-  rejected := system.describe(arena, "invalid.ttf", invalid_data[..])
-  check(rejected.family.len == 0 && mem.arena_mark(arena) == before, "check 56")
-  // Strings remain valid after the caller mutates the original file bytes.
-  for i in 0..regular_data.len { regular_data[i] = 0 }
-  check(regular.family == "Test 😀", "check 59")
 }'''
 SCAN_SOURCE = r'''use system "std/font/system"
-use mem "heap/mem"
 fn check(ok: bool) { if !ok { #panic("font scan contract") } }
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer { mem.arena_release(arena) }
-  directories: [2]str = ["MISSING_DIRECTORY", "FONT_DIRECTORY"]
-  check(system.scan_directories(arena, directories[..], 0).len == 0)
-  entries := system.scan_directories(arena, directories[..], 20)
-  check(entries.len == 2)
-  check(system.scan_directories(arena, directories[..], 1).len == 1)
-  check(system.covering(entries, 65, true).path.len != 0)
-  check(system.covering(entries, 0x10ffff, false).path.len == 0)
-  _ = system.scan(arena, 4)
+  region {
+    directories: [2]str = ["MISSING_DIRECTORY", "FONT_DIRECTORY"]
+    check(system.scan_directories(directories[..], 0).len == 0)
+    entries := system.scan_directories(directories[..], 20)
+    check(entries.len == 2)
+    check(system.scan_directories(directories[..], 1).len == 1)
+    check(system.covering(entries, 65, true).path.len != 0)
+    check(system.covering(entries, 0x10ffff, false).path.len == 0)
+    _ = system.scan(4)
+  }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-font-system-') as directory:

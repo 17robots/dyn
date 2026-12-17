@@ -6,16 +6,14 @@
 // (pixels, text, percent of parent, sum of children) and shrinks boxes by
 // their strictness when children overflow.
 //
-// Storage: persistent boxes come from the state arena and are recycled through
-// a free list when a frame no longer builds them. Per-frame text and draw
-// commands use the frame arena passed to begin.
+// Storage: persistent boxes come from the region bound by push_state and are
+// recycled through a free list when a frame no longer builds them. Per-frame
+// text and draw commands use the active region.
 
-use mem "heap/mem"
 use hash "core/hash"
 use math "core/math"
 use ui "heap/ui"
 use text_edits "heap/text/edit"
-use "core/slice"
 pub const Clickable: u32 = 1
 pub const DrawBackground: u32 = 2
 pub const DrawBorder: u32 = 4
@@ -143,8 +141,7 @@ const bucket_count: usize = 4096
 const parent_limit: usize = 256
 
 pub nocopy struct State {
-  arena: *mem.Arena,
-  frame: *mem.Arena,
+  persistent: rawptr,
   buckets: []*Box,
   free: *Box,
   frame_index: u64,
@@ -193,12 +190,12 @@ pub nocopy struct State {
   text_tracker: text_edits.Tracker,
 }
 
-// A state in arena. measure(measure_data, text) returns the pixel width of a
-// text run; measure_data is any *C that outlives the state.
-pub fn push_state<C>(arena: *mem.Arena, measure: fn(*C, []const u8) f32, measure_data: *C, line_height: f32) *State {
-  state := mem.push<State>(arena)
-  state.arena = arena
-  state.buckets = mem.push_array<*Box>(arena, bucket_count)
+// A state in the active region. measure(measure_data, text) returns the pixel
+// width of a text run; measure_data is any *C that outlives the state.
+pub fn push_state<C>(measure: fn(*C, []const u8) f32, measure_data: *C, line_height: f32) *State in region persistent {
+  state := #alloc(State)
+  state.persistent = #cast(*const rawptr, &persistent).*
+  state.buckets = #alloc([]*Box, bucket_count)
   state.measure = #cast(fn(rawptr, []const u8) f32, measure)
   state.measure_data = measure_data
   state.line_height = line_height
@@ -248,7 +245,7 @@ pub fn key_number(seed: u64, number: u64) u64 {
 }
 
 // Finds a box built in the current frame; nil on a miss or expired identity.
-// The result belongs to the state's arena. Do not retain it across frames in
+// The result belongs to the state's persistent region. Do not retain it across frames in
 // which that key disappears, because expired storage may serve another key.
 pub fn find(state: *const State, value: u64) *Box {
   found := lookup(state, value)
@@ -332,7 +329,13 @@ pub fn build_key(state: *State, flags: u32, value: u64, text: []const u8) *Box {
       state.free = box.hash_next
       box.* = Box{}
     } else {
-      box = mem.push<Box>(state.arena)
+      if state.persistent == nil {
+        #panic("ui/box: State has no bound region")
+      }
+      reg := #cast(*region, &state.persistent)
+      in reg {
+        box = #alloc(Box)
+      }
     }
     box.key = value
     slot := &state.buckets[#cast(usize, value % bucket_count)]
@@ -372,15 +375,14 @@ pub fn build_key(state: *State, flags: u32, value: u64, text: []const u8) *Box {
 }
 
 // Builds a box keyed by label under the current parent. The text shown is the
-// part before "##"; it is copied into the frame arena.
-pub fn build(state: *State, flags: u32, label: []const u8) *Box {
+// part before "##"; it is copied into the active frame region.
+pub fn build(state: *State, flags: u32, label: []const u8) *Box in region {
   seed: u64 = 0
   if state.depth != 0 {
     seed = top(state).key
   }
   shown := display_text(label)
-  copied := mem.push_bytes(state.frame, shown.len)
-  _ = slice.copy(copied, shown)
+  copied := #clone(shown)
   return build_key(state, flags, key(seed, label), copied)
 }
 
@@ -407,7 +409,7 @@ fn focus_order(box: *const Box, focused: u64, order: *FocusOrder) {
   }
 }
 
-pub fn begin(state: *State, frame: *mem.Arena, input: Input, width: f32, height: f32, dt: f32) {
+pub fn begin(state: *State, input: Input, width: f32, height: f32, dt: f32) {
   if input.tab && input.correction == nil && !input.composition_handled && input.composition.len == 0 {
     order := FocusOrder{}
     focus_order(state.root, state.focused, &order)
@@ -423,7 +425,6 @@ pub fn begin(state: *State, frame: *mem.Arena, input: Input, width: f32, height:
       }
     }
   }
-  state.frame = frame
   state.frame_index += 1
   collect(state)
   state.input = input
@@ -799,7 +800,7 @@ fn area(rect: [4]f32) ui.Rect {
   return ui.Rect{ x: x, y: y, width: whole(rect[2]) - x, height: whole(rect[3]) - y }
 }
 
-fn draw(state: *State, context: *ui.Context, box: *const Box) {
+fn draw(state: *State, context: *ui.Context, box: *const Box) in region {
   bounds := area(box.rect)
   if (box.flags & DrawBackground) != 0 {
     tint := box.background
@@ -847,7 +848,7 @@ fn draw(state: *State, context: *ui.Context, box: *const Box) {
 
 // Lays out the frame, advances animation and emits draw commands into an open
 // ui.Context frame.
-pub fn end(state: *State, context: *ui.Context) {
+pub fn end(state: *State, context: *ui.Context) in region {
   layout(state)
   render(state, context)
 }
@@ -890,7 +891,7 @@ pub fn layout(state: *State) {
 }
 
 // Emits the most recently finalized tree into an open UI frame.
-pub fn render(state: *State, context: *ui.Context) {
+pub fn render(state: *State, context: *ui.Context) in region {
   draw(state, context, state.root)
 }
 

@@ -1,24 +1,25 @@
 use "std/fs"
 use "core/io"
 use "std/console"
-use "heap/mem"
 use "std/process"
 use "heap/strings"
 
 // TO appears only once it is complete: written beside it, then renamed.
-fn move(arena: *mem.Arena, from: str, to: str) !io.IoErr {
-  input := try fs.open(from)
-  defer fs.close(&input)
-  output := try fs.atomic_begin(to, strings.format(arena, "{}.move-partial", to))
-  defer fs.atomic_abort(&output)
-  buffer: [65536]u8
-  for {
-    count := try fs.read(&input, buffer[..])
-    if count == 0 { break }
-    try fs.write(&output.file, buffer[..count])
+fn move(from: str, to: str) !io.IoErr {
+  region {
+    input := try fs.open(from)
+    defer fs.close(&input)
+    output := try fs.atomic_begin(to, strings.format("{}.move-partial", to))
+    defer fs.atomic_abort(&output)
+    buffer: [65536]u8
+    for {
+      count := try fs.read(&input, buffer[..])
+      if count == 0 { break }
+      try fs.write(&output.file, buffer[..count])
+    }
+    try fs.atomic_commit(&output)
+    try fs.remove(from)
   }
-  try fs.atomic_commit(&output)
-  try fs.remove(from)
 }
 
 fn main() i32 {
@@ -27,13 +28,13 @@ fn main() i32 {
     console.eprintln("move: usage: move FROM TO")
     return 1
   }
-  from := program.args[1]
-  to := program.args[2]
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  move(arena, from, to) catch err {
-    console.eprintln("move: {} to {}: {}", from, to, err)
-    return 1
+  in program.mem {
+    from := program.args[1]
+    to := program.args[2]
+    move(from, to) catch err {
+      console.eprintln("move: {} to {}: {}", from, to, err)
+      return 1
+    }
   }
   return 0
 }

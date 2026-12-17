@@ -1690,14 +1690,14 @@ needs an operating system.
 - `fn next_stream(state: *StreamReader) Entry!io.IoErr`: Reads one local-file entry from a stream.
 - `fn open(source: []const u8) ArchiveReader`
 - `fn next(state: *ArchiveReader) Entry!io.IoErr`: Reads the next entry of an archive in memory, with the same failures as next_stream.
-- `fn extract(arena: *mem.Arena, archive_entry: Entry) []u8!io.IoErr`: The entry's bytes, decompressed and checksum-verified, in arena.
+- `fn extract(archive_entry: Entry) []u8!io.IoErr in region out`: The entry's bytes, decompressed and checksum-verified, in the active region.
 
 ## heap/audio/wav
 
 - `enum Encoding { Pcm8, Pcm16, Pcm24, Pcm32, Float32 }`
 - `struct Audio { samples: []f32, rate: u32, channels: u16, channel_mask: u32 }`: Interleaved normalized samples;
-- `fn decode(arena: *mem.Arena, source: []const u8) Audio!parse.ParseErr`: RIFF WAVE: PCM 8/16/24/32 and IEEE float 32/64, including extensible subformats.
-- `fn encode(arena: *mem.Arena, audio: *const Audio, encoding: Encoding) []u8!io.IoErr`: Integer encoding clamps to [-1,1] and rounds ties toward positive infinity.
+- `fn decode(source: []const u8) Audio!parse.ParseErr in region`: RIFF WAVE: PCM 8/16/24/32 and IEEE float 32/64, including extensible subformats.
+- `fn encode(audio: *const Audio, encoding: Encoding) []u8!io.IoErr in region`: Integer encoding clamps to [-1,1] and rounds ties toward positive infinity.
 
 ## heap/c
 
@@ -1730,13 +1730,13 @@ needs an operating system.
 - `fn errno_from_result(value: isize) isize`
 - `fn succeeded(value: isize) bool`
 - `fn string_into(destination: []u8, source: []const u8) string!io.IoErr`: Raw C-ABI scratch conversion.
-- `fn string_from_bytes(arena: *mem.Arena, source: []const u8) string!io.IoErr`: source with a NUL appended, in arena.
+- `fn string_from_bytes(source: []const u8) string!io.IoErr in region`: source with a NUL appended, in the active region.
 - `fn cstr_length(value: cstr, maximum: usize) usize`
 - `fn bytes_from_cstr(value: cstr, maximum: usize) []const u8!io.IoErr`
 - `fn cstr_to(destination: []u8, source: []const u8) cstr!io.IoErr`
-- `fn cstr_from_bytes(arena: *mem.Arena, source: []const u8) cstr!io.IoErr`
+- `fn cstr_from_bytes(source: []const u8) cstr!io.IoErr in region`
 - `fn str_from_cstr(value: cstr, maximum: usize) str!io.IoErr`
-- `fn cstr_from_str(arena: *mem.Arena, source: str) cstr!io.IoErr`
+- `fn cstr_from_str(source: str) cstr!io.IoErr in region`
 - `fn cstr_from_str_to(destination: []u8, source: str) cstr!io.IoErr`
 - `type char = u8`: Default C ABI;
 - `type long = i64`
@@ -1753,57 +1753,30 @@ needs an operating system.
 - `fn deflate_stored_chunk(destination: []u8, input: []const u8, final: bool) Progress`: Emits byte-aligned stored DEFLATE blocks.
 - `struct InflateState { reader: Bits, literal: Huffman, distance: Huffman, stage: u8, final: u32, stored: usize, written: usize, output_full: bool, // failed: the input is malformed. full: a whole-buffer resume ran out of // destination; give it a larger one. failed: bool, full: bool, }`: State retains block trees and bit position.
 - `fn resume(state: *InflateState, destination: []u8, input: []const u8) Progress!parse.ParseErr`: Decodes input, a prefix of one DEFLATE stream that grows from call to call, into destination, which keeps what earlier calls wrote.
-- `struct Inflated { value: []u8, consumed: usize }`: Output in arena and the input bytes used.
-- `fn decompress(arena: *mem.Arena, input: []const u8) Inflated!parse.ParseErr`: RFC 1951 stored, fixed-Huffman, and dynamic-Huffman DEFLATE, into arena.
+- `struct Inflated { value: []u8, consumed: usize }`: Output in the active region and the input bytes used.
+- `fn decompress(input: []const u8) Inflated!parse.ParseErr in region out`: RFC 1951 stored, fixed-Huffman, and dynamic-Huffman DEFLATE, into the active region.
 - `const MinLevel: i32 = 1`
 - `const MaxLevel: i32 = 9`
 - `const DefaultLevel: i32 = 6`
 - `struct Encoder { head: [HashSize]u32, previous: [WindowSize]u32, // Block symbols: length 0 is a literal byte in value, otherwise a match of // length bytes at distance value. lengths: [BlockSymbols]u16, values: [BlockSymbols]u16, symbol_count: usize, // Small inputs use fewer hash bits: less table to clear per call. hash_shift: u32, literal_counts: [LiteralCodes]u32, distance_counts: [DistanceCodes]u32, literal_lengths: [LiteralCodes]u8, distance_lengths: [DistanceCodes]u8, literal_codes: [LiteralCodes]u16, distance_codes: [DistanceCodes]u16, length_symbol: [MaxMatch + 1]u8, distance_symbol: [512]u8, // Huffman construction scratch, for up to LiteralCodes leaves. order: [LiteralCodes]u16, weights: [2 * LiteralCodes]u32, parents: [2 * LiteralCodes]u16, depths: [2 * LiteralCodes]u8, }`: Workspace for deflate.
 - `fn compress_bound(size: usize) usize`: Bytes enough for any input of size bytes at any level: stored blocks of at most 65535 bytes, five bytes of header each, plus one block's ...
 - `fn compress_to(destination: []u8, source: []const u8, level: i32, encoder: *Encoder) []u8!`: Raw DEFLATE stream of source into destination at level (1-9;
-- `fn compress(arena: *mem.Arena, source: []const u8, level: i32) []u8`: compress_to with the output in arena.
+- `fn compress(source: []const u8, level: i32) []u8 in region out`: compress_to with the output in the active region.
 
 ## heap/compress/gzip
 
-- `fn decompress(arena: *mem.Arena, source: []const u8) deflate.Inflated!parse.ParseErr`: One member, into arena;
+- `fn decompress(source: []const u8) deflate.Inflated!parse.ParseErr in region out`: One member, into the active region;
 - `struct State { engine: deflate.InflateState, stage: u8, at: usize, flags: u8 }`: A single member decoded from a growing prefix of input, as for deflate.InflateState.
 - `fn resume(state: *State, destination: []u8, input: []const u8) deflate.Progress!parse.ParseErr`: Decodes the member in input, which grows from call to call, into destination.
 - `fn decoder(input: io.Reader, compressed_bytes: []u8, history: []u8) deflate.Decoder`: Reads concatenated members through EOF, verifying every header/trailer.
 - `fn decoder_reader(state: *deflate.Decoder) io.Reader`
 - `fn compress_bound(size: usize) usize`: Destination bytes that always hold compress_to's output for size bytes.
 - `fn compress_to(destination: []u8, source: []const u8, level: i32, encoder: *deflate.Encoder) []u8!`: One gzip member holding source, compressed at level (1-9, see heap/compress/deflate) into destination;
-- `fn compress(arena: *mem.Arena, source: []const u8, level: i32) []u8`: compress_to with the output in arena.
-
-## heap/container/array
-
-- `nocopy struct Array<T> { items: []T, storage: []T, // The array's own arena, for storage: nil until the first push, and after // release. arena: *mem.Arena, // Copies of text elements, apart from storage so storage stays the // storage arena's newest push and grows in place; nil until the first copy. text: *mem.Arena, // Where the arenas' blocks come from; take is nil for OS pages. source: mem.Source, // Set by the make functions. made: bool, // Text elements are copied into the arena; false for make_borrowing. copies_text: bool, }`: items is the used front of storage.
-- `enum ArrayErr { OutOfRange }`: OutOfRange: the index is past the end, or the array is empty.
-- `fn make<T>() Array<T>`: Returns an empty array on OS pages.
-- `fn make_in<T>(parent: *mem.Arena) Array<T>`: Returns an empty array whose arena takes its blocks from parent, a few KiB at a time, and gives them back to parent at release.
-- `fn make_borrowing<T>(parent: *mem.Arena) Array<T>`: Like make_in, for elements that point to memory the array does not own.
-- `fn release<T>(a: *Array<T>)`: Gives the array's memory back and leaves it empty, ready for reuse.
-- `fn reserve<T>(a: *Array<T>, capacity: usize)`: Ensures room for at least capacity elements without changing a.items.len.
-- `fn push<T>(a: *Array<T>, value: T)`: Adds value at the end.
-- `fn push_ref<T>(a: *Array<T>, value: T) *T`: Adds value at the end and returns its address, which may stop being the array's element at the next push.
-- `fn push_all<T>(a: *Array<T>, values: []const T)`: Adds every value at the end.
-- `fn insert<T>(a: *Array<T>, index: usize, value: T)`: Inserts value at index, shifting later elements right.
-- `fn remove<T>(a: *Array<T>, index: usize) T`: Removes and returns the element at index, preserving order.
-- `fn swap_remove<T>(a: *Array<T>, index: usize) T`: Removes and returns the element at index in O(1) by moving the last element into its slot.
-- `fn truncate<T>(a: *Array<T>, length: usize)`: Shortens the array to at most length elements.
-- `fn len<T>(a: *const Array<T>) usize`: Number of elements currently in the array.
-- `fn capacity<T>(a: *const Array<T>) usize`: Allocated element capacity.
-- `fn is_empty<T>(a: *const Array<T>) bool`: Whether the array has no elements.
-- `fn slice<T>(a: *const Array<T>) []T`: View of the active elements.
-- `fn get<T>(a: *const Array<T>, index: usize) T!ArrayErr`: A copy of the element at index, or OutOfRange past the end.
-- `fn get_ref<T>(a: *const Array<T>, index: usize) *T!ArrayErr`: The address of the element at index, or OutOfRange past the end.
-- `fn last<T>(a: *const Array<T>) T!ArrayErr`: A copy of the last element, or OutOfRange when the array is empty.
-- `fn last_ref<T>(a: *const Array<T>) *T!ArrayErr`: The address of the last element, or OutOfRange when the array is empty.
-- `fn pop<T>(a: *Array<T>) T!ArrayErr`: Removes and returns the last element, or fails when the array is empty.
-- `fn clear<T>(a: *Array<T>)`: Empties the array.
+- `fn compress(source: []const u8, level: i32) []u8 in region out`: compress_to with the output in the active region.
 
 ## heap/container/chain
 
-- `fn slots<T>(arena: *mem.Arena, count: usize) []*T`: Returns count empty slots from arena.
+- `fn slots<T>(count: usize) []*T in region`: Returns count empty slots from the active region.
 - `fn find<T>(slots: []*T, hash: u64, key: []const u8, nil_node: *const T) *T`: Finds the node with this hash and key, or returns nil_node.
 - `fn insert<T>(slots: []*T, node: *T)`: Adds node at the front of its chain.
 - `fn remove<T>(slots: []*T, node: *T) bool`: Unlinks node from its chain.
@@ -1812,112 +1785,53 @@ needs an operating system.
 
 - `struct Chunk<T> { next: *Chunk<T>, count: usize, items: [64]T }`
 - `nocopy struct List<T> { first: *Chunk<T>, last: *Chunk<T>, total: usize }`
-- `fn push<L, E>(arena: *mem.Arena, list: *L, value: E) *E`: Appends value and returns its stable address.
+- `fn push<L, E>(list: *L, value: E) *E in region`: Appends value and returns its stable address.
 - `fn at<L, E>(list: *const L, index: usize, nil_node: *const E) *E`: Element number index, or nil_node when index is past the end.
-- `fn to_slice<T, L>(arena: *mem.Arena, list: *const L) []T`: Copies every element, in order, into one new contiguous slice from arena.
-
-## heap/container/map
-
-- `struct Entry<K, V> { key: K, value: V }`
-- `nocopy struct Map<K, V> { tags: []u8, entries: []Entry<K, V>, count: usize, // The arena holding the tables: nil until the first insert, and after // release. tables: *mem.Arena, // True once an address into the tables in that arena was handed out, so // they must stay until release. It lives in that arena, which lets get_ref // and walks set it through a *const Map. pinned: *bool, // Copies of text keys and values: nil until the first copy. arena: *mem.Arena, // Where the arenas' blocks come from; take is nil for OS pages. source: mem.Source, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool, // Text keys and values are copied into the arena; false for make_borrowing. copies_text: bool, }`: Two parallel arrays in one push, tags after entries.
-- `enum MapErr { NotFound }`: NotFound: the key is absent.
-- `const DefaultSeed: u64 = 0x243f6a8885a308d3`: The seed make uses.
-- `fn make<K, V>() Map<K, V>`: Returns an empty map on OS pages.
-- `fn make_in<K, V>(parent: *mem.Arena) Map<K, V>`: Returns an empty map whose arena takes its blocks from parent, a few KiB at a time, and gives them back to parent at release.
-- `fn make_with<K, V>(parent: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) Map<K, V>`: Like make_in, with a seed, passed to every hash_key call, and the key's hash and equality: fn(seed, key) u64 and fn(a, b) bool.
-- `fn make_borrowing<K, V>(parent: *mem.Arena) Map<K, V>`: Like make_in, for keys or values that point to memory the map does not own.
-- `fn make_borrowing_with<K, V>(parent: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) Map<K, V>`: make_borrowing with the seed, hash and equality of make_with.
-- `fn release<K, V>(m: *Map<K, V>)`: Gives the map's memory back and leaves it empty, ready for reuse.
-- `fn default_hash<K>(seed: u64, key: K) u64`: The default hash of a key: compile-time dispatch on K, zero pointer-punning for text, bools, and integers;
-- `fn default_equal<K>(left: K, right: K) bool`
-- `fn text_hash(seed: u64, key: []const u8) u64`
-- `fn integer_hash(seed: u64, key: u64) u64`: Finalizer from MurmurHash3: sequential integers must not cluster.
-- `fn integer_equal(left: u64, right: u64) bool`
-- `fn reserve<K, V>(m: *Map<K, V>, expected: usize)`: Ensures room for at least expected entries without moving the tables.
-- `fn insert<K, V>(m: *Map<K, V>, key: K, value: V)`: Sets key to value, adding it when absent.
-- `fn upsert_ref<K, V>(m: *Map<K, V>, key: K, initial: V) *V`: The address of key's value, added as initial when absent: one lookup for counting, as in map.upsert_ref(&counts, word, 0).* += 1.
-- `fn get<K, V>(m: *const Map<K, V>, key: K) V!MapErr`: A copy of key's value, or NotFound.
-- `fn get_ref<K, V>(m: *const Map<K, V>, key: K) *V!MapErr`: The address of key's value, or NotFound.
-- `fn contains<K, V>(m: *const Map<K, V>, key: K) bool`: Whether key is present in the map.
-- `fn get_or<K, V>(m: *const Map<K, V>, key: K, fallback: V) V`: The value for key, or fallback when key is absent.
-- `fn len<K, V>(m: *const Map<K, V>) usize`: Number of entries currently stored in the map.
-- `fn capacity<K, V>(m: *const Map<K, V>) usize`: Backing slot capacity of the hash table.
-- `fn is_empty<K, V>(m: *const Map<K, V>) bool`: Whether the map has no entries.
-- `fn clear<K, V>(m: *Map<K, V>)`: Empties the map.
-- `fn remove<K, V>(m: *Map<K, V>, key: K) bool`: Removes key.
-- `struct Walk<K, V> { map: *const Map<K, V>, at: usize, item: *Entry<K, V> }`: A walk over a map's entries.
-- `fn walk<K, V>(m: *const Map<K, V>) Walk<K, V>`
-- `fn next<K, V>(it: *Walk<K, V>) bool`: Moves to the next entry and sets it.item, or returns false at the end.
+- `fn to_slice<T, L>(list: *const L) []T in region`: Copies every element, in order, into one new contiguous slice in the active region.
 
 ## heap/container/pool
 
 - `struct Handle { index: u32, generation: u32 }`: A reference to one slot.
 - `enum PoolErr { Missing, Full }`: Missing: the handle's slot was removed (and maybe reused), or the handle is zero or from another pool.
-- `nocopy struct Pool<T> { // The pool's own arena for make; nil for make_in. own: *mem.Arena, // Where slot arenas come from: own, or make_in's parent. parent: *mem.Arena, items: []T, generations: []u32, // The next free slot after this one while it is free; NoSlot at the end. links: []u32, // Lazily allocated on the first pool.arena() call; empty for flat pools. arenas: []*mem.Arena, free_first: u32, free_last: u32, // Live slots. count: usize, }`
-- `fn make<T>(capacity: usize) Pool<T>`: Returns a pool of capacity free slots on OS pages of its own.
-- `fn make_in<T>(parent: *mem.Arena, capacity: usize) Pool<T>`: Returns a pool whose slots, capacity * (#sizeof(T) + 8) bytes, come from parent and stay with it;
-- `fn release<T>(pool: *Pool<T>)`: Releases every slot arena and, for make, the slots themselves.
+- `nocopy struct Pool<T> { items: []T, generations: []u32, // The next free slot after this one while it is free; NoSlot at the end. links: []u32, free_first: u32, free_last: u32, // Live slots. count: usize, }`
+- `fn make<T>(capacity: usize) Pool<T> in region`: Returns a pool of capacity free slots in the active region.
 - `fn add<T>(pool: *Pool<T>, value: T) Handle!PoolErr`: Stores value in a free slot and returns its handle.
 - `fn get<T>(pool: *const Pool<T>, handle: Handle) T!PoolErr`: A copy of the value handle refers to.
 - `fn get_ref<T>(pool: *Pool<T>, handle: Handle) *T!PoolErr`: The address of the value handle refers to, which stays the value's until its slot is removed.
-- `fn arena<T>(pool: *Pool<T>, handle: Handle) *mem.Arena!PoolErr`: A per-slot sub-arena carved from the pool's arena, created lazily on first request and released when the slot is removed or the pool is ...
 - `fn is_live<T>(pool: *const Pool<T>, handle: Handle) bool`: Whether handle still refers to a live value.
 - `fn remove<T>(pool: *Pool<T>, handle: Handle)`: Frees handle's slot, so every copy of the handle stops resolving.
 - `fn clear<T>(pool: *Pool<T>)`: Removes every live value, keeping the slots and invalidating every handle issued so far.
 - `fn len<T>(pool: *const Pool<T>) usize`: Live values.
 - `fn is_empty<T>(pool: *const Pool<T>) bool`: Whether no slots are live.
 - `fn capacity<T>(pool: *const Pool<T>) usize`: Slots, live or not.
-- `struct Walk<T> { pool: *Pool<T>, index: usize, handle: Handle, value: *T, }`: A walk over a pool's live values, matching map.Walk / map.next.
+- `struct Walk<T> { pool: *Pool<T>, index: usize, handle: Handle, value: *T, }`: A walk over a pool's live values.
 - `fn walk<T>(pool: *Pool<T>) Walk<T>`
 - `fn next<T>(it: *Walk<T>) bool`: Moves to the next live value, setting it.handle and it.value, or returns false at the end.
 
 ## heap/container/pqueue
 
-- `nocopy struct Queue<T> { // The heap: values[0] sorts first, and each parent sorts before its // children at 2i + 1 and 2i + 2. values: array.Array<T>, less: fn(T, T) bool, }`: A priority queue of T;
+- `nocopy struct Queue<T> { // The heap: values[0] sorts first, and each parent sorts before its // children at 2i + 1 and 2i + 2. values: [..]T, less: fn(T, T) bool, }`: A priority queue of T;
 - `enum QueueErr { Empty }`: Empty: the queue has no values.
-- `fn make<T>(less: fn(T, T) bool) Queue<T>`: Returns an empty queue on OS pages, ordered by less: less(a, b) is true when a comes out before b.
-- `fn make_in<T>(parent: *mem.Arena, less: fn(T, T) bool) Queue<T>`: Like make, with blocks a few KiB at a time from parent, given back to parent at release.
-- `fn make_borrowing<T>(parent: *mem.Arena, less: fn(T, T) bool) Queue<T>`: Like make_in, for values that point to memory the queue does not own.
-- `fn release<T>(q: *Queue<T>)`: Gives the queue's memory back and leaves it empty, ready for reuse.
-- `fn reserve<T>(q: *Queue<T>, capacity: usize)`: Ensures room for capacity values without growing.
-- `fn push<T>(q: *Queue<T>, value: T)`: Adds value.
+- `fn make<T>(less: fn(T, T) bool) Queue<T>`: Returns an empty queue ordered by less: less(a, b) is true when a comes out before b.
+- `fn reserve<T>(q: *Queue<T>, capacity: usize) in region`: Ensures room for capacity values without growing.
+- `fn push<T>(q: *Queue<T>, value: T) in region`: Adds value.
 - `fn pop<T>(q: *Queue<T>) T!QueueErr`: Removes and returns the value that sorts first, or Empty.
 - `fn peek<T>(q: *const Queue<T>) T!QueueErr`: A copy of the value that sorts first, without removing it, or Empty.
 - `fn len<T>(q: *const Queue<T>) usize`: Number of values in the queue.
 - `fn is_empty<T>(q: *const Queue<T>) bool`: Whether the queue has no values.
-- `fn clear<T>(q: *Queue<T>)`: Empties the queue.
-
-## heap/container/set
-
-- `struct Present {}`: The map's value: nothing.
-- `nocopy struct Set<K> { keys: map.Map<K, Present>, }`: A set of K;
-- `fn make<K>() Set<K>`: Returns an empty set on OS pages.
-- `fn make_in<K>(parent: *mem.Arena) Set<K>`: Returns an empty set whose blocks come from parent, a few KiB at a time, and go back to parent at release.
-- `fn make_with<K>(parent: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) Set<K>`: Like make_in, with a seed, passed to every hash_key call, and the key's hash and equality, as for map.make_with.
-- `fn make_borrowing<K>(parent: *mem.Arena) Set<K>`: Like make_in, for keys that point to memory the set does not own.
-- `fn release<K>(s: *Set<K>)`: Gives the set's memory back and leaves it empty, ready for reuse.
-- `fn reserve<K>(s: *Set<K>, expected: usize)`: Ensures room for expected keys without growing.
-- `fn insert<K>(s: *Set<K>, key: K) bool`: Adds key.
-- `fn contains<K>(s: *const Set<K>, key: K) bool`: Whether key is in the set.
-- `fn remove<K>(s: *Set<K>, key: K) bool`: Removes key.
-- `fn len<K>(s: *const Set<K>) usize`: Number of keys in the set.
-- `fn is_empty<K>(s: *const Set<K>) bool`: Whether the set has no keys.
-- `fn clear<K>(s: *Set<K>)`: Empties the set.
-- `struct Walk<K> { keys: map.Walk<K, Present>, item: K }`: A walk over a set's keys.
-- `fn walk<K>(s: *const Set<K>) Walk<K>`: Starts a walk over s's keys;
-- `fn next<K>(it: *Walk<K>) bool`: Moves to the next key and sets it.item, or returns false at the end.
+- `fn clear<T>(q: *Queue<T>)`: Empties the queue, keeping capacity.
 
 ## heap/crypto/aead
 
 - `enum Cipher { Aes256Gcm, Chacha20Poly1305 }`
 - `struct Sealed { ciphertext: []u8, tag: []u8 }`
-- `fn seal(arena: *mem.Arena, kind: Cipher, plaintext: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) Sealed!`: Produces arena-owned ciphertext (same length as plaintext) and a 16-byte tag.
-- `fn open(arena: *mem.Arena, kind: Cipher, ciphertext: []const u8, tag: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) []u8!`: Produces arena-owned authenticated plaintext of ciphertext length.
+- `fn seal(kind: Cipher, plaintext: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) Sealed! in region out`: Produces region-owned ciphertext (same length as plaintext) and a 16-byte tag.
+- `fn open(kind: Cipher, ciphertext: []const u8, tag: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) []u8! in region out`: Produces region-owned authenticated plaintext of ciphertext length.
 
 ## heap/crypto/pem
 
-- `struct Block { data: []u8, label: []const u8, consumed: usize }`: A decoded block: data is arena-owned, label borrows the source, consumed counts the source bytes through the END line.
-- `fn decode(arena: *mem.Arena, source: []const u8) Block!parse.ParseErr`: Decodes the first PEM block.
+- `struct Block { data: []u8, label: []const u8, consumed: usize }`: A decoded block: data is region-owned, label borrows the source, consumed counts the source bytes through the END line.
+- `fn decode(source: []const u8) Block!parse.ParseErr in region out`: Decodes the first PEM block.
 
 ## heap/encoding/base32
 
@@ -1925,8 +1839,8 @@ needs an operating system.
 - `fn encode_to(destination: []u8, source: []const u8) []u8`: Writes source in base32 at the start of destination;
 - `fn decoded_len(source: []const u8) usize!parse.ParseErr`: The decoded size of source, after checking all of it.
 - `fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
-- `fn encode(arena: *mem.Arena, source: []const u8) []u8`: Encodes source into arena.
-- `fn decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr`: Decodes validated input into arena.
+- `fn encode(source: []const u8) []u8 in region`: Encodes source into the active region.
+- `fn decode(source: []const u8) []u8!parse.ParseErr in region`: Decodes validated input into the active region.
 
 ## heap/encoding/base64
 
@@ -1934,10 +1848,10 @@ needs an operating system.
 - `fn encode_to(destination: []u8, source: []const u8) []u8`: Writes source in base64 at the start of destination;
 - `fn decoded_len(source: []const u8) usize!parse.ParseErr`: The decoded size of source, after checking all of it.
 - `fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
-- `fn encode(arena: *mem.Arena, source: []const u8) []u8`: Encodes source into arena.
-- `fn encode_str(arena: *mem.Arena, source: []const u8) str`: Encodes source into arena as a UTF-8 ASCII `str`.
-- `fn decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr`: Decodes validated input into arena.
-- `fn decode_str(arena: *mem.Arena, source: str) []u8!parse.ParseErr`: Decodes validated base64 `str` input into arena bytes.
+- `fn encode(source: []const u8) []u8 in region`: Encodes source into the active region.
+- `fn encode_str(source: []const u8) str in region`: Encodes source into the active region as a UTF-8 ASCII `str`.
+- `fn decode(source: []const u8) []u8!parse.ParseErr in region`: Decodes validated input into the active region.
+- `fn decode_str(source: str) []u8!parse.ParseErr in region`: Decodes validated base64 `str` input into active-region bytes.
 
 ## heap/encoding/cbor
 
@@ -1949,7 +1863,7 @@ needs an operating system.
 - `fn next(state: *Reader) Token!parse.ParseErr`: The next token.
 - `fn encoded_len(tokens: []const Token) usize!parse.ParseErr`: The encoded size of tokens, after checking their structure.
 - `fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr`: Encodes tokens at the start of destination;
-- `fn encode(arena: *mem.Arena, tokens: []const Token) []u8!parse.ParseErr`: Arena-owned output.
+- `fn encode(tokens: []const Token) []u8!parse.ParseErr in region`: Region-owned output.
 
 ## heap/encoding/hex
 
@@ -1957,11 +1871,11 @@ needs an operating system.
 - `fn encode_to(destination: []u8, source: []const u8) []u8`: Writes source in lowercase hex at the start of destination;
 - `fn decoded_len(source: []const u8) usize!parse.ParseErr`: The decoded size of source, after checking all of it.
 - `fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
-- `fn encode(arena: *mem.Arena, source: []const u8) []u8`: Encodes source into arena in lowercase hex.
-- `fn encode_str(arena: *mem.Arena, source: []const u8) str`: Encodes source into arena in lowercase hex as str.
-- `fn encode_upper(arena: *mem.Arena, source: []const u8) []u8`: Encodes source into arena in uppercase hex.
-- `fn encode_upper_str(arena: *mem.Arena, source: []const u8) str`: Encodes source into arena in uppercase hex as str.
-- `fn decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr`: Decodes validated input into arena.
+- `fn encode(source: []const u8) []u8 in region`: Encodes source into the active region in lowercase hex.
+- `fn encode_str(source: []const u8) str in region`: Encodes source into the active region in lowercase hex as str.
+- `fn encode_upper(source: []const u8) []u8 in region`: Encodes source into the active region in uppercase hex.
+- `fn encode_upper_str(source: []const u8) str in region`: Encodes source into the active region in uppercase hex as str.
+- `fn decode(source: []const u8) []u8!parse.ParseErr in region`: Decodes validated input into the active region.
 
 ## heap/encoding/ini
 
@@ -1971,16 +1885,16 @@ needs an operating system.
 - `fn scanner(source: []const u8) Scanner`
 - `fn next(state: *Scanner) Entry!parse.ParseErr`
 - `fn find(source: []const u8, section: []const u8, key: []const u8) []const u8!io.IoErr`: The value of key in section, borrowing source.
-- `fn parse(arena: *mem.Arena, source: []const u8) []Entry!parse.ParseErr`: A materialized entry table.
+- `fn parse(source: []const u8) []Entry!parse.ParseErr in region`: A materialized entry table.
 
 ## heap/encoding/json
 
-- `fn marshal<T>(arena: *mem.Arena, value: T) str!io.IoErr`: Encodes value as compact JSON in arena, sizing the allocation exactly.
-- `fn marshal_pretty<T>(arena: *mem.Arena, value: T, indent: usize) str!io.IoErr`: Encodes value as pretty-printed JSON in arena, indented by indent spaces per nesting level.
-- `fn write_value<T>(destination: io.Writer, value: T) !io.IoErr`: Streams value directly as compact JSON to destination without building an intermediate Value tree or arena copy.
-- `fn decode<T>(arena: *mem.Arena, value: *const Value) T!parse.ParseErr`: Decodes a parsed JSON Value into a typed Dyn value T, allocating slices, mutable byte buffers, and pointed-to values in arena.
-- `fn unmarshal<T>(arena: *mem.Arena, source: str) T!parse.ParseErr`: Parses JSON source and decodes it directly into a typed Dyn value T.
-- `fn unmarshal_bytes<T>(arena: *mem.Arena, source: []const u8) T!parse.ParseErr`: Parses raw UTF-8 JSON bytes and decodes them directly into a typed Dyn value T.
+- `fn marshal<T>(value: T) str!io.IoErr in region`: Encodes value as compact JSON in the active region, sizing the allocation exactly.
+- `fn marshal_pretty<T>(value: T, indent: usize) str!io.IoErr in region`: Encodes value as pretty-printed JSON in the active region, indented by indent spaces per nesting level.
+- `fn write_value<T>(destination: io.Writer, value: T) !io.IoErr`: Streams value directly as compact JSON to destination without building an intermediate Value tree or region copy.
+- `fn decode<T>(value: *const Value) T!parse.ParseErr in region`: Decodes a parsed JSON Value into a typed Dyn value T, allocating slices, mutable byte buffers, and pointed-to values in the active region.
+- `fn unmarshal<T>(source: str) T!parse.ParseErr in region`: Parses JSON source and decodes it directly into a typed Dyn value T.
+- `fn unmarshal_bytes<T>(source: []const u8) T!parse.ParseErr in region`: Parses raw UTF-8 JSON bytes and decodes them directly into a typed Dyn value T.
 - `enum Kind { Missing, Null, Bool, Number, String, Array, Object }`: A value's kind.
 - `enum TokenKind { End, Invalid, Null, Bool, Number, String, ArrayBegin, ArrayEnd, ObjectBegin, ObjectEnd, Colon, Comma, }`
 - `struct Tokenizer { source: str, offset: usize }`
@@ -1991,16 +1905,16 @@ needs an operating system.
 - `fn next_token(state: *Tokenizer) Token`
 - `fn valid(source: str) bool`
 - `fn valid_bytes(source: []const u8) bool`
-- `fn parse(arena: *mem.Arena, source: str) *const Value!parse.ParseErr`: Nodes, decoded strings, and object keys live in arena.
-- `fn parse_bytes(arena: *mem.Arena, source: []const u8) *const Value!parse.ParseErr`: Like parse, on a raw UTF-8 byte slice.
-- `fn parse_borrowed(arena: *mem.Arena, source: str) *const Value!parse.ParseErr`: Like parse, but unescaped strings and object keys borrow source directly instead of copying into arena.
-- `fn parse_borrowed_bytes(arena: *mem.Arena, source: []const u8) *const Value!parse.ParseErr`: Like parse_borrowed, on a raw UTF-8 byte slice.
-- `fn push_null(arena: *mem.Arena) *Value`
-- `fn push_bool(arena: *mem.Arena, value: bool) *Value`
-- `fn push_number(arena: *mem.Arena, content: str) *Value`: Retains text as a borrowed view;
-- `fn push_string(arena: *mem.Arena, content: str) *Value`: Retains text as a borrowed view;
-- `fn push_array(arena: *mem.Arena) *Value`
-- `fn push_object(arena: *mem.Arena) *Value`
+- `fn parse(source: str) *const Value!parse.ParseErr in region`: Nodes, decoded strings, and object keys live in the active region.
+- `fn parse_bytes(source: []const u8) *const Value!parse.ParseErr in region`: Like parse, on a raw UTF-8 byte slice.
+- `fn parse_borrowed(source: str) *const Value!parse.ParseErr in region`: Like parse, but unescaped strings and object keys borrow source directly instead of copying into the active region.
+- `fn parse_borrowed_bytes(source: []const u8) *const Value!parse.ParseErr in region`: Like parse_borrowed, on a raw UTF-8 byte slice.
+- `fn push_null() *Value in region`
+- `fn push_bool(value: bool) *Value in region`
+- `fn push_number(content: str) *Value in region`: Retains text as a borrowed view;
+- `fn push_string(content: str) *Value in region`: Retains text as a borrowed view;
+- `fn push_array() *Value in region`
+- `fn push_object() *Value in region`
 - `fn add(parent: *Value, child: *Value)`: Appends child to an array or object.
 - `fn add_member(parent: *Value, key: str, child: *Value)`: Appends child to an object under key, by the rules of add.
 - `fn object_get(object: *const Value, key: str) *const Value`: The member named key, or &Nil.
@@ -2017,9 +1931,9 @@ needs an operating system.
 - `fn is_array(value: *const Value) bool`
 - `fn is_object(value: *const Value) bool`
 - `fn write(destination: io.Writer, value: *const Value) !io.IoErr`: Writes value as compact JSON.
-- `fn write_string(arena: *mem.Arena, source: str) str`: source as a quoted JSON string, in arena.
-- `fn encode(arena: *mem.Arena, value: *const Value) str`: value as compact JSON, in arena.
-- `fn encode_pretty(arena: *mem.Arena, value: *const Value, indent: usize) str`: value as JSON indented by indent spaces per level, in arena.
+- `fn write_string(source: str) str in region`: source as a quoted JSON string, in the active region.
+- `fn encode(value: *const Value) str in region`: value as compact JSON, in the active region.
+- `fn encode_pretty(value: *const Value, indent: usize) str in region`: value as JSON indented by indent spaces per level, in the active region.
 - `const MaxDepth: usize = 256`: JSON output into bounded caller storage, without a Value tree.
 - `nocopy struct Writer { buffer: fmt.Buffer, // The innermost open container: whether it is an object, and whether it // holds a member yet. object: bool, member: bool, // Whether each container around it is an object: bit level % 64 of word // level / 64 for the one at depth level. Those containers all hold a // member already, the one the inner container is. objects: [MaxDepth / 64]u64, depth: usize, // An object member's key was written and its value is due. keyed: bool, // Misuse or a value JSON cannot hold stopped the writer. invalid: bool, // Spaces per nesting level. Zero, the default, writes compact JSON; set it // after writer() to start each member and element on its own line, // indented, with ": " after each key. indent: usize, // For the Value encoders: when drains is set, a full buffer is handed to // sink (when it has a write function) and emptied, so output is not // bounded by storage; flushed counts the bytes handed over, and // sink_failed and sink_error keep the sink's first failure. drains: bool, sink: io.Writer, flushed: usize, sink_failed: bool, sink_error: io.IoErr, }`
 - `fn writer(storage: []u8) Writer`
@@ -2048,7 +1962,7 @@ needs an operating system.
 - `enum Label { None, Identifier, Number, String, Symbol }`
 - `struct Node { kind: Kind, label: Label, // Label text. Strings exclude their quotes and keep escapes as written. string: []const u8, // Byte offset of the node in the source. offset: usize, // '{', '(' or '[' when the children came from a group, otherwise 0. group: u8, parent: *Node, first: *Node, last: *Node, next: *Node, first_tag: *Node, last_tag: *Node, }`
 - `const Nil: Node = Node{}`: The read-only stub returned for every miss.
-- `fn parse(arena: *mem.Arena, source: []const u8) *Node!parse.ParseErr`: Nodes are pushed with mem.push, so a full fixed arena panics.
+- `fn parse(source: []const u8) *Node!parse.ParseErr in region`: Nodes are allocated in the active region.
 - `fn is_missing(node: *const Node) bool`
 - `fn child(node: *const Node, name: []const u8) *Node`: First child labeled name, or the nil node.
 - `fn child_at(node: *const Node, index: usize) *Node`: Child number index, or the nil node.
@@ -2066,7 +1980,7 @@ needs an operating system.
 - `fn next(state: *Reader) Token!parse.ParseErr`: The next token.
 - `fn encoded_len(tokens: []const Token) usize!parse.ParseErr`: The encoded size of tokens, which must be a complete preorder sequence.
 - `fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr`: Encodes tokens at the start of destination;
-- `fn encode(arena: *mem.Arena, tokens: []const Token) []u8!parse.ParseErr`: Tokens must be a complete preorder sequence.
+- `fn encode(tokens: []const Token) []u8!parse.ParseErr in region`: Tokens must be a complete preorder sequence.
 
 ## heap/encoding/protobuf
 
@@ -2079,7 +1993,7 @@ needs an operating system.
 - `fn unzigzag(value: u64) i64`
 - `fn encoded_len(fields: []const Field) usize!parse.ParseErr`: The encoded size of fields.
 - `fn encode_to(destination: []u8, fields: []const Field) []u8!parse.ParseErr`: Encodes fields at the start of destination;
-- `fn encode(arena: *mem.Arena, fields: []const Field) []u8!parse.ParseErr`: A schema-free wire encoder.
+- `fn encode(fields: []const Field) []u8!parse.ParseErr in region`: A schema-free wire encoder.
 
 ## heap/encoding/toml
 
@@ -2088,8 +2002,8 @@ needs an operating system.
 - `const Nil: Value = Value{}`
 - `fn member(parent: *const Value, key: []const u8) *const Value`
 - `fn index(parent: *const Value, at: usize) *const Value`
-- `fn parse(arena: *mem.Arena, source: []const u8) *const Value!parse.ParseErr`: Inputs must not borrow unused backing of the output arena.
-- `fn encode(arena: *mem.Arena, root: *const Value) []u8!io.IoErr`: Normalized writer uses quoted keys and inline tables, preserving scalar lexemes.
+- `fn parse(source: []const u8) *const Value!parse.ParseErr in region`: Successful trees own all input text in the active region.
+- `fn encode(root: *const Value) []u8!io.IoErr in region out`: Normalized writer uses quoted keys and inline tables, preserving scalar lexemes.
 
 ## heap/encoding/xml
 
@@ -2101,14 +2015,14 @@ needs an operating system.
 - `fn namespace_resolve(state: *const Namespaces, name: []const u8, attribute: bool) ExpandedName!io.IoErr`: The expanded name of an element or attribute name in the current scope.
 - `fn namespace_enter(state: *Namespaces, event: Event) ExpandedName!io.IoErr`: Enter every Start, including self-closing tags;
 - `fn namespace_leave(state: *Namespaces, name: []const u8) !io.IoErr`: Leaves element name;
-- `enum NodeKind { Missing, Document, Element, Text, Comment, Processing, Cdata }`: Arena-owned links, borrowed source slices.
+- `enum NodeKind { Missing, Document, Element, Text, Comment, Processing, Cdata }`: Region-owned links, borrowed source slices.
 - `struct Node { kind: NodeKind, name: []const u8, text: []const u8, attributes: []const u8, first: *Node, last: *Node, next: *Node, parent: *Node, }`
 - `const Nil: Node = Node{}`
 - `fn is_missing(node: *const Node) bool`
 - `fn next_sibling(node: *const Node) *const Node`
 - `fn child(node: *const Node, name: []const u8) *const Node`
 - `fn at(node: *const Node, index: usize) *const Node`
-- `fn parse(arena: *mem.Arena, source: []const u8) *const Node!parse.ParseErr`: On validation failure rewind exactly the entry mark and fail with Invalid.
+- `fn parse(source: []const u8) *const Node!parse.ParseErr in region`: Nodes live in the active region.
 - `enum Kind { Start, End, Text, Comment, Processing, Cdata }`
 - `struct Event { kind: Kind, name: []const u8, text: []const u8, attributes: []const u8, self_closing: bool }`: Malformed text fails with Invalid at its offset (a stream scanner: with InvalidInput, or Capacity for an event larger than storage).
 - `struct Scanner { source: []const u8, offset: usize, failed: bool, ended: bool }`
@@ -2136,11 +2050,11 @@ needs an operating system.
 - `struct WrappedParse { message: str, cause: parse.ParseErr, }`
 - `enum Err { Message(str), Io(WrappedIo), Parse(WrappedParse), }`
 - `fn text(message: str) Err`: Wraps an existing message with no allocation.
-- `fn format(arena: *mem.Arena, template: str, arguments: ...any) Err`: Builds a formatted error message in arena.
+- `fn format(template: str, arguments: ...any) Err in region`: Builds a formatted error message in the active region.
 - `fn message(err: Err) str`: Returns the human-readable message carried by err.
 - `fn io_cause(err: Err) io.IoErr!`: Returns the underlying io.IoErr when err wraps one, or fails if it does not.
 - `fn parse_cause(err: Err) parse.ParseErr!`: Returns the underlying parse.ParseErr when err wraps one, or fails if it does not.
-- `fn wrap(arena: *mem.Arena, cause: any, template: str, arguments: ...any) Err`: Wraps any error value (io.IoErr, parse.ParseErr, errors.Err, or a custom error enum) with a formatted context prefix in arena: "<context> ...
+- `fn wrap(cause: any, template: str, arguments: ...any) Err in region`: Wraps any error value (io.IoErr, parse.ParseErr, errors.Err, or a custom error enum) with a formatted context prefix in the active region ...
 
 ## heap/flags
 
@@ -2152,14 +2066,14 @@ needs an operating system.
 - `fn message(err: ArgsErr) str`: What went wrong, such as "unknown option", for a message that names the argument or option too.
 - `fn bool_option(name: str, short: u8) Option`
 - `fn string_option(name: str, short: u8) Option`
-- `fn parse(arena: *mem.Arena, options: []const Option, arguments: []const str) Parsed!ArgsErr`: Output arrays belong to arena and live until rewind/reset/release.
-- `fn usage(arena: *mem.Arena, program: str, options: []const Option) str`: Failure writes nothing.
+- `fn parse(options: []const Option, arguments: []const str) Parsed!ArgsErr in region out`: Output arrays belong to the active region.
+- `fn usage(program: str, options: []const Option) str in region`: Failure writes nothing.
 - `fn required_string_option(name: str, short: u8) Option`
 - `fn integer_option(name: str, short: u8) Option`
 - `fn float_option(name: str, short: u8) Option`
 - `fn choice_option(name: str, short: u8, choices: []const str) Option`
-- `fn completion(arena: *mem.Arena, options: []const Option) str`: One long-option candidate per line.
-- `fn parse_struct<T>(arena: *mem.Arena, arguments: []const str) T!ArgsErr`: Parses command-line arguments directly into a struct T using #typeof(T).
+- `fn completion(options: []const Option) str in region`: One long-option candidate per line.
+- `fn parse_struct<T>(arguments: []const str) T!ArgsErr in region out`: Parses command-line arguments directly into a struct T using #typeof(T).
 
 ## heap/font
 
@@ -2169,159 +2083,90 @@ needs an operating system.
 - `fn table(data: []const u8, tag: u32) Table!parse.ParseErr`: The table of SFNT font data tagged tag, its four ASCII bytes read big-endian: 0x6e616d65 is "name".
 - `fn open(data: []const u8) Face!parse.ParseErr`
 - `fn glyph_index(face: *const Face, codepoint: u32) u16`: Zero is the font's missing-glyph slot.
-- `fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: usize) Bitmap!parse.ParseErr`: Unhinted 4x4 supersampling for simple and composite glyf outlines.
+- `fn raster(face: *const Face, index: u16, pixels_per_em: usize) Bitmap!parse.ParseErr in region out`: Unhinted 4x4 supersampling for simple and composite glyf outlines.
 - `struct AtlasGlyph { codepoint: u32, x: usize, y: usize, width: usize, height: usize, x_offset: i32, y_offset: i32, advance: i32 }`
 - `struct Atlas { pixels: []u8, width: usize, height: usize, line_height: i32, glyphs: []AtlasGlyph }`: Glyphs are sorted by codepoint.
-- `fn atlas(arena: *mem.Arena, face: *const Face, codepoints: []const u32, pixels_per_em: usize, width, height: usize) Atlas!parse.ParseErr`: Shelf packing with one transparent padding pixel.
+- `fn atlas(face: *const Face, codepoints: []const u32, pixels_per_em: usize, width, height: usize) Atlas!parse.ParseErr in region out`: Shelf packing with one transparent padding pixel.
 - `const nil_glyph: AtlasGlyph = AtlasGlyph{}`
 - `fn atlas_glyph(value: *const Atlas, codepoint: u32) *const AtlasGlyph`
 - `fn kerning(face: *const Face, left, right: u16, pixels_per_em: usize) f64`: Pixel adjustment added between left and right glyphs.
 
 ## heap/image/bmp
 
-- `fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr`: Ownership: pixels borrow arena backing;
-- `fn encode(arena: *mem.Arena, pixels: []const u8, width, height: usize, channels: u8) []u8!io.IoErr`: RGB is written as a 24-bit Windows DIB.
+- `fn decode(source: []const u8) image.Image!parse.ParseErr in region out`: Ownership: pixels are allocated in the active region;
+- `fn encode(pixels: []const u8, width, height: usize, channels: u8) []u8!io.IoErr in region`: RGB is written as a 24-bit Windows DIB.
 
 ## heap/image/gif
 
 - `struct Decoded { image: image.Image, consumed: usize }`: Decodes the first composited GIF87a/89a image, including interlace and transparency.
-- `fn decode(arena: *mem.Arena, source: []const u8) Decoded!parse.ParseErr`: Ownership: pixels borrow arena backing;
+- `fn decode(source: []const u8) Decoded!parse.ParseErr in region out`: Ownership: pixels are allocated in the active region;
 
 ## heap/image/jpeg
 
-- `fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr`: Ownership: pixels borrow arena backing;
+- `fn decode(source: []const u8) image.Image!parse.ParseErr in region out`: Ownership: pixels are allocated in the active region;
 
 ## heap/image/png
 
 - `fn inspect(source: []const u8) image.Info!parse.ParseErr`: The header's description of the image, without decoding it.
-- `fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr`: Decodes non-interlaced 8-bit grayscale, grayscale-alpha, RGB, and RGBA PNG.
-- `fn encode(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr`: Encodes tightly packed 8-bit grayscale, grayscale-alpha, RGB, or RGBA pixels into arena, filtered per row and compressed at ...
-- `fn encode_level(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize, channels: u8, level: i32) []u8!io.IoErr`: encode at a deflate level: 1 is fastest, 9 smallest, and 0 stores the rows uncompressed, needing no workspace.
+- `fn decode(source: []const u8) image.Image!parse.ParseErr in region out`: Decodes non-interlaced 8-bit grayscale, grayscale-alpha, RGB, and RGBA PNG.
+- `fn encode(pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr in region`: Encodes tightly packed 8-bit grayscale, grayscale-alpha, RGB, or RGBA pixels into the active region, filtered per row and compressed at ...
+- `fn encode_level(pixels: []const u8, width: usize, height: usize, channels: u8, level: i32) []u8!io.IoErr in region out`: encode at a deflate level: 1 is fastest, 9 smallest, and 0 stores the rows uncompressed, needing no workspace.
 
 ## heap/image/pnm
 
 - `struct Decoded { image: image.Image, consumed: usize }`: P2/P3/P5/P6 portable graymaps/pixmaps.
-- `fn decode(arena: *mem.Arena, source: []const u8) Decoded!parse.ParseErr`
-- `fn encode(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr`: Emit binary P5 (one channel) or P6 (three channels) with Maxval 255.
+- `fn decode(source: []const u8) Decoded!parse.ParseErr in region out`
+- `fn encode(pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr in region`: Emit binary P5 (one channel) or P6 (three channels) with Maxval 255.
 
 ## heap/image/qoi
 
 - `struct Info { width: usize, height: usize, channels: u8, srgb: bool }`: A QOI header: the image's size, the channels the file stores (3 or 4) and whether its color space is sRGB (otherwise every channel is ...
 - `fn inspect(source: []const u8) Info!parse.ParseErr`: The header's description of the image, without decoding it.
-- `fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr`: Decodes QOI into RGBA8 pixels in arena, so info.channels is 4 whatever the file stores;
-- `fn encode(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize, channels: u8, srgb: bool) []u8!io.IoErr`: Encodes tightly packed RGB8 or RGBA8 pixels into arena.
+- `fn decode(source: []const u8) image.Image!parse.ParseErr in region out`: Decodes QOI into RGBA8 pixels in the active region, so info.channels is 4 whatever the file stores;
+- `fn encode(pixels: []const u8, width: usize, height: usize, channels: u8, srgb: bool) []u8!io.IoErr in region out`: Encodes tightly packed RGB8 or RGBA8 pixels into the active region.
 
 ## heap/image/tga
 
-- `fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr`: True-color and gray TGA, including RLE and all origin directions.
-- `fn encode(arena: *mem.Arena, pixels: []const u8, width, height: usize, channels: u8) []u8!io.IoErr`: Ownership: encoded bytes borrow arena backing;
+- `fn decode(source: []const u8) image.Image!parse.ParseErr in region out`: True-color and gray TGA, including RLE and all origin directions.
+- `fn encode(pixels: []const u8, width, height: usize, channels: u8) []u8!io.IoErr in region`: Ownership: encoded bytes are allocated in the active region;
 
 ## heap/math/big
 
 - `struct Int { limbs: []const u32, negative: bool }`
 - `struct Division { quotient: Int, remainder: Int }`
 - `fn zero() Int`
-- `fn from_u64(arena: *mem.Arena, value: u64) Int`
-- `fn from_i64(arena: *mem.Arena, value: i64) Int`
+- `fn from_u64(value: u64) Int in region`
+- `fn from_i64(value: i64) Int in region`
 - `fn is_zero(value: Int) bool`
 - `fn to_u64(value: Int) u64!`: The value as a u64.
 - `fn negate(value: Int) Int`
 - `fn absolute(value: Int) Int`
 - `fn compare(a: Int, b: Int) i32`: -1, 0 or 1 as a is less than, equal to or greater than b.
 - `fn equal(a: Int, b: Int) bool`
-- `fn add(arena: *mem.Arena, a: Int, b: Int) Int`
-- `fn subtract(arena: *mem.Arena, a: Int, b: Int) Int`
-- `fn multiply(arena: *mem.Arena, a: Int, b: Int) Int`
-- `fn divide(arena: *mem.Arena, a: Int, b: Int) Division!`: Truncated division: the quotient rounds toward zero and the remainder has the sign of a.
-- `fn shift_left(arena: *mem.Arena, value: Int, bits: usize) Int`
-- `fn shift_right(arena: *mem.Arena, value: Int, bits: usize) Int`: Shifts the magnitude right;
+- `fn add(a: Int, b: Int) Int in region`
+- `fn subtract(a: Int, b: Int) Int in region`
+- `fn multiply(a: Int, b: Int) Int in region`
+- `fn divide(a: Int, b: Int) Division! in region`: Truncated division: the quotient rounds toward zero and the remainder has the sign of a.
+- `fn shift_left(value: Int, bits: usize) Int in region`
+- `fn shift_right(value: Int, bits: usize) Int in region`: Shifts the magnitude right;
 - `fn bit_length(value: Int) usize`
-- `fn power_mod(arena: *mem.Arena, base: Int, exponent: Int, modulus: Int) Int!`: base^exponent mod modulus by square and multiply.
-- `fn gcd(arena: *mem.Arena, a: Int, b: Int) Int`: Greatest common divisor, never negative.
-- `fn parse(arena: *mem.Arena, text: []const u8, base: u32) Int!parse.ParseErr`: Parses an optional sign and digits in base 2 through 36.
-- `fn format(arena: *mem.Arena, value: Int, base: u32) []u8`: The value's digits in base 2 through 36, lowercase, with a leading '-' when negative.
-- `fn from_bytes(arena: *mem.Arena, data: []const u8) Int`: A non-negative value from big-endian bytes.
-- `fn to_bytes(arena: *mem.Arena, value: Int) []u8`: The magnitude as big-endian bytes without leading zeros;
-
-## heap/mem
-
-- `const SmallArenaBlock: usize = 1 * GiB`: Block reservation for arenas a program may have thousands of, such as a container's own arena: reserved address space only, so 1 GiB is ...
-- `nocopy struct Arena { // First block only: the newest block, where pushes go. current: *Arena, // The block before this one; nil for the first block. previous: *Arena, // This block's bytes, header included. data: []u8, // Position of data[0]. base: usize, // Bytes used in this block, header included. offset: usize, // Bytes of this block ready to use: what the OS has committed of a // mapping (only Windows commits on demand), or a whole caller buffer. committed: usize, // From this offset on, the block was never handed out and still holds the // zeros the OS gave it, so zeroing pushes skip it and its pages stay // untouched. The block's length when its memory may hold old bytes. fresh: usize, // This block is an OS mapping that release returns. owns_memory: bool, // First block only. Never add blocks: set for arena_from_buffer. fixed_buffer: bool, // First block only. Opt-in diagnostic scribble; does not make expired pointers safe. poison_on_rewind: bool, // First block only. Opt-in: rewound and reset whole OS pages, and released // OS blocks, become inaccessible (see quarantine). protect_on_rewind: bool, // First block only. Opt-in thread-affinity check on push/rewind/release. check_thread: bool, // First block only: where new blocks come from. source: Source, // First block only: backing bytes across all blocks. backing: usize, // First block only: bumped on rewind, reset, and release (for mem.Handle<T>). generation: u64, // First block only: thread id owning this arena when check_thread is enabled. owner_thread: u64, // This block only: byte offset from which pages are currently PROT_NONE (0 = none). protected_from: usize, // First block only: blocks returned by released sub-arenas (mem.within / // mem.sub_arena), reused by later sub-arenas before carving fresh bytes. recycled_blocks: *RecycledBlock, }`: An arena is a chain of blocks.
-- `struct Source { context: rawptr, take: fn(rawptr, usize) []u8, give: fn(rawptr, []u8), // Preferred size of each block; zero picks the default for the source. block_size: usize, // Cap on backing bytes across all blocks, headers included; zero means none. limit: usize, }`: Where an arena's blocks come from.
-- `const ArenaHeader: usize = 160`: Bytes the arena header takes at the start of each block, and of every arena_from_buffer buffer.
-- `const ArenaBufferOverhead: usize = ArenaHeader + 15`: Maximum bytes consumed by the header and aligning arbitrary caller storage.
-- `fn arena_label(arena: *Arena, label: []const u8)`: Names an arena for --check-memory reports: a fault in its memory and the list of arenas never released say "arena 'request'".
-- `fn arena_lives_for_program(arena: *Arena)`: Marks an arena that lives for the whole program, like the one process.start() makes: the operating system takes its pages back when the ...
-- `fn arena_enable_protect(arena: *Arena)`: Makes rewound and reset whole OS pages of this arena inaccessible, and keeps its released OS blocks reserved with no access, as ...
-- `fn arena_enable_thread_check(arena: *Arena)`: Enables thread-affinity checks on this arena, binding it to the calling thread.
-- `fn arena_transfer(arena: *Arena)`: Transfers thread-affinity ownership of arena to the calling thread.
-- `fn pages(limit: usize) Source`: OS pages for an arena, at most limit bytes in all (zero: no cap).
-- `fn within(parent: *Arena, limit: usize) Source`: Blocks carved from parent and recycled back to parent when the child arena rewinds or is released, at most limit bytes in all (zero: no ...
-- `fn sub_arena(parent: *Arena, limit: usize) *Arena`: A sub-arena carved inside parent, capped at limit bytes (zero: no cap).
-- `fn arena_from_buffer(backing: []u8) *Arena`: Places an arena in caller storage.
-- `fn arena_from_zeroed(storage: []u8) *Arena`: Like arena_from_buffer, for storage known to be all zero, such as a push_array(u8, ...) from an arena on OS pages: pushes skip zeroing it ...
-- `fn arena_alloc(block_size: usize) *Arena`: An arena on OS pages.
-- `fn arena_from_source(source: Source) *Arena`: An arena whose blocks come from source.
-- `enum AllocErr { OutOfMemory, Overflow, InvalidAlignment, }`: Failure reasons for fallible allocation (try_push*, try_pages_alloc).
-- `fn try_pages_alloc(size: usize) []u8!AllocErr`: Allocates a committed, zeroed OS-page region of at least size bytes.
-- `fn pages_release(bytes: []u8)`: Returns a region obtained from try_pages_alloc to the OS.
-- `fn arena_release(arena: *Arena)`: Returns owned blocks to where they came from.
-- `fn arena_used(arena: *const Arena) usize`: Bytes pushed, padding included, headers excluded.
-- `fn arena_room(arena: *const Arena) usize`: The largest push that cannot run out: what is left of a buffer arena, or of a limit, or #max(usize).
-- `fn arena_overlaps_unallocated(arena: *const Arena, source: []const u8) bool`: Whether source borrows unused backing in any block of arena: bytes that are not live allocations, which the next push may overwrite.
-- `fn arena_mark(arena: *const Arena) usize`: The arena's current position, for arena_rewind.
-- `fn arena_reset(arena: *Arena)`: Takes back everything pushed.
-- `struct Temp { arena: *Arena, mark: usize, }`: Scoped temporary arena state: save at entry, rewind on exit with defer:  scratch := mem.temp_begin(arena) defer mem.temp_end(scratch)
-- `fn temp_begin(arena: *Arena) Temp`
-- `fn temp_end(temp: Temp)`
-- `fn arena_rewind(arena: *Arena, mark: usize)`: Takes back everything pushed after mark, and frees the blocks added since.
-- `fn discard_pages(bytes: []u8)`: Gives the whole pages inside bytes back to the system while keeping their addresses: afterwards they read as zeros, and under ...
-- `fn advise_sparse(bytes: []u8)`: Tells the OS that bytes will be touched sparsely, such as one receive buffer per connection of which few are busy: on Linux the whole pages ...
-- `fn push<T>(arena: *Arena) *T`: Pushes one fresh T: zeroed, then T's field defaults.
-- `fn push_value<T>(arena: *Arena, value: T) *T`: Pushes one T initialized to value and returns its address in the arena.
-- `struct Handle<T> { ptr: *T, arena: *const Arena, generation: u64, }`: A generation-checked handle to one value in an arena, like a pool.Handle: resolve fails once the arena was rewound, reset or released, so a ...
-- `fn push_handle<T>(arena: *Arena) Handle<T>`: Pushes one fresh T and returns its handle, bound to arena's current generation.
-- `fn resolve<T>(handle: Handle<T>) *T!`: The value's address, or a failure when the arena was rewound, reset or released since push_handle, or the handle is zero.
-- `fn is_live<T>(handle: Handle<T>) bool`: Whether handle still points into a live generation of its arena.
-- `fn push_array<T>(arena: *Arena, count: usize) []T`: Pushes count zeroed elements.
-- `fn push_bytes(arena: *Arena, count: usize) []u8`: Pushes count uninitialized bytes, for buffers that are written before they are read.
-- `fn try_push<T>(arena: *Arena) *T!AllocErr`: Fallible push of one fresh T: zeroed, then T's field defaults.
-- `fn try_push_value<T>(arena: *Arena, value: T) *T!AllocErr`: Fallible push of one T initialized to value.
-- `fn try_push_array<T>(arena: *Arena, count: usize) []T!AllocErr`: Fallible push of count zeroed T elements.
-- `fn try_push_bytes(arena: *Arena, count: usize) []u8!AllocErr`: Fallible push of count uninitialized bytes.
-- `const SmallArenaBlock: usize = 64 * KiB`: Block size for arenas a program may have many of, such as a container's own.
-- `fn set_region(start: usize, end: usize)`: Bare metal: arenas take their memory from [start, end) from now on, instead of the board's heap or the memory found at boot.
-- `const KiB: usize = 1024`: Binary byte units.
-- `const MiB: usize = 1024 * KiB`
-- `const GiB: usize = 1024 * MiB`
-
-## heap/mem/heap
-
-- `nocopy struct Heap { arena: *mem.Arena, use_pages: bool, free: [13]*Free, slabs: [13]*Slab, large: *Large, page_blocks: *PageBlock, mapped_bytes: usize, }`
-- `fn make_in(arena: *mem.Arena) Heap`: A heap whose memory comes from arena and goes back with it.
-- `fn make() Heap`: A heap backed directly by OS pages.
-- `fn reclaim(h: *Heap)`: Returns every empty OS slab in a page-backed heap to the OS.
-- `fn release(h: *Heap)`: Gives every block of a page-backed heap back to the OS and leaves h empty.
-- `fn mapped_bytes(h: *const Heap) usize`: Current OS bytes mapped by a page-backed heap (0 for arena-backed heaps).
-- `fn alloc<T>(h: *Heap) *T`: One fresh T: zeroed, then T's field defaults.
-- `fn try_alloc<T>(h: *Heap) *T!mem.AllocErr`: Fallible allocation of one fresh T.
-- `fn free<T>(h: *Heap, value: *T)`: Gives value's block back for reuse (or back to the OS for page-backed heaps).
-- `fn alloc_array<T>(h: *Heap, count: usize) []T`: count fresh elements.
-- `fn try_alloc_array<T>(h: *Heap, count: usize) []T!mem.AllocErr`: Fallible allocation of count fresh elements.
-- `fn free_array<T>(h: *Heap, items: []T)`: Gives a slice from alloc_array or resize_array back, whole.
-- `fn resize_array<T>(h: *Heap, items: []T, count: usize) []T`: A slice of count elements that starts with items' elements;
-- `fn try_resize_array<T>(h: *Heap, items: []T, count: usize) []T!mem.AllocErr`: Fallible resize_array: on failure, items remains live and untouched.
+- `fn power_mod(base: Int, exponent: Int, modulus: Int) Int! in region out`: base^exponent mod modulus by square and multiply.
+- `fn gcd(a: Int, b: Int) Int in region out`: Greatest common divisor, never negative.
+- `fn parse(text: []const u8, base: u32) Int!parse.ParseErr in region`: Parses an optional sign and digits in base 2 through 36.
+- `fn format(value: Int, base: u32) []u8 in region out`: The value's digits in base 2 through 36, lowercase, with a leading '-' when negative.
+- `fn from_bytes(data: []const u8) Int in region`: A non-negative value from big-endian bytes.
+- `fn to_bytes(value: Int) []u8 in region`: The magnitude as big-endian bytes without leading zeros;
 
 ## heap/net/url
 
 - `enum PathStyle { Posix, Windows }`: How a file path is written: Posix ("/home/a.txt") or Windows ("C:\a.txt", "\\server\share\a.txt").
-- `fn file_uri_from_path(arena: *mem.Arena, path: str, style: PathStyle) str!parse.ParseErr`: The file URI (RFC 8089) of an absolute path, in arena: "/tmp/a b" is "file:///tmp/a%20b";
-- `fn path_from_file_uri(arena: *mem.Arena, uri: str, style: PathStyle) str!parse.ParseErr`: The path a file URI names, in arena: the inverse of file_uri_from_path.
+- `fn file_uri_from_path(path: str, style: PathStyle) str!parse.ParseErr in region out`: The file URI (RFC 8089) of an absolute path, in the active region: "/tmp/a b" is "file:///tmp/a%20b";
+- `fn path_from_file_uri(uri: str, style: PathStyle) str!parse.ParseErr in region out`: The path a file URI names, in the active region: the inverse of file_uri_from_path.
 - `struct URL { scheme: str, authority: str, path: str, query: str, fragment: str, }`
 - `fn parse(text: str) URL!parse.ParseErr`: Splits text into its parts (RFC 3986), borrowing text.
 - `fn percent_decode_to(destination: []u8, source: str, plus_as_space: bool) []u8!parse.ParseErr`: Decodes the %XX escapes of source into destination;
-- `fn percent_encode(arena: *mem.Arena, source: str) str`: One component percent-encoded, slashes included, in arena.
-- `fn percent_decode(arena: *mem.Arena, source: str) str!parse.ParseErr`: source with %XX escapes decoded, in arena.
+- `fn percent_encode(source: str) str in region`: One component percent-encoded, slashes included, in the active region.
+- `fn percent_decode(source: str) str!parse.ParseErr in region out`: source with %XX escapes decoded, in the active region.
 
 ## heap/path
 
@@ -2333,26 +2178,26 @@ needs an operating system.
 - `struct Components { text: str, offset: usize, start: usize, ended: bool }`: start is where the last component returned begins.
 - `fn components(text: str) Components`: Creates a lexical path component iterator over text.
 - `fn next_component(state: *Components) str`: Returns the next non-empty path component, or "" once exhausted.
-- `fn join(arena: *mem.Arena, left: str, right: str) str`: left and right joined by one slash, in arena.
-- `fn clean(arena: *mem.Arena, path: str) str`: path with .
-- `fn safe_join(arena: *mem.Arena, root: str, child: str) str!`: root joined with a relative child that cannot climb out of root, in arena.
-- `fn relative(arena: *mem.Arena, base: str, target: str) str!`: The path from base to target, in arena.
+- `fn join(left: str, right: str) str in region out`: left and right joined by one slash, in the active region.
+- `fn clean(path: str) str in region out`: path with .
+- `fn safe_join(root: str, child: str) str! in region out`: root joined with a relative child that cannot climb out of root, in the active region.
+- `fn relative(base: str, target: str) str! in region out`: The path from base to target, in the active region.
 
 ## heap/strings
 
-- `nocopy struct Builder { storage: []u8, length: usize, arena: *mem.Arena }`: Byte and UTF-8 string construction share this byte-oriented builder.
-- `fn make_builder(arena: *mem.Arena, capacity: usize) Builder`: Returns a builder with at least capacity bytes preallocated in arena.
+- `nocopy struct Builder { buf: [..]u8, out: rawptr, }`: Byte and UTF-8 string construction share this byte-oriented builder.
+- `fn make_builder(capacity: usize) Builder in region`: Returns a builder with at least capacity bytes preallocated in the active region.
 - `fn bytes(state: *const Builder) []const u8`: Ownership: returned view borrows builder storage;
 - `fn text(state: *const Builder) str`: Ownership: returned str view borrows builder storage;
 - `fn len(state: *const Builder) usize`: Number of bytes currently written to state.
 - `fn is_empty(state: *const Builder) bool`: Whether no bytes have been written to state.
 - `fn clear(state: *Builder)`: Empties the builder.
-- `fn reserve(state: *Builder, capacity: usize)`: Exact capacity reservation in the builder's arena.
-- `fn push_bytes(state: *Builder, source: []const u8)`: Appends source bytes, growing geometrically in the builder's arena.
-- `fn push(state: *Builder, source: str)`: Appends source text, growing geometrically in the builder's arena.
-- `fn push_byte(state: *Builder, byte: u8)`: Appends one byte, growing geometrically in the builder's arena.
-- `fn writer(state: *Builder) io.Writer`: An io.Writer that appends written bytes into state, growing in its arena.
-- `fn push_format(state: *Builder, template: str, arguments: ...any)`: Formats template with arguments onto the end of state, growing in its arena.
+- `fn reserve(state: *Builder, capacity: usize) in region`: Ensures capacity bytes are reserved in the active region.
+- `fn push_bytes(state: *Builder, source: []const u8) in region`: Appends source bytes, growing geometrically in the active region.
+- `fn push(state: *Builder, source: str) in region`: Appends source text, growing geometrically in the active region.
+- `fn push_byte(state: *Builder, byte: u8) in region`: Appends one byte, growing geometrically in the active region.
+- `fn writer(state: *Builder) io.Writer in region out`: An io.Writer that appends written bytes into state, growing in the active region.
+- `fn push_format(state: *Builder, template: str, arguments: ...any) in region`: Formats template with arguments onto the end of state, growing in the active region.
 - `fn as_bytes(value: str) []const u8`: Zero-copy view of value as raw bytes.
 - `fn from_bytes(value: []const u8) str`: Zero-copy view of raw bytes as str.
 - `fn compare(left: str, right: str) i32`: Lexicographic byte comparison: -1, 0, or 1.
@@ -2382,26 +2227,20 @@ needs an operating system.
 - `struct Fields { inner: raw_bytes.Fields, item: str, }`
 - `fn fields(value: str) Fields`
 - `fn next_field(state: *Fields) bool`
-- `fn clone(arena: *mem.Arena, source: str) str`: Copies source into arena.
-- `fn ascii_lower(arena: *mem.Arena, source: str) str`: Copies source into arena with ASCII uppercase letters lowered.
-- `fn ascii_upper(arena: *mem.Arena, source: str) str`: Copies source into arena with ASCII lowercase letters raised.
-- `fn concat(arena: *mem.Arena, left: str, right: str) str`: Concatenates left and right into a single allocation in arena.
-- `fn join(arena: *mem.Arena, parts: []const str, separator: str) str`: Joins parts with separator between them.
-- `fn split(arena: *mem.Arena, source: str, separator: str) []str`: Splits source on separator.
-- `fn integers(arena: *mem.Arena, text: str) []i64!parse.ParseErr`: Every integer in text, in a slice from arena, as parse.integers finds them: "Button A: X+94, Y-34" gives [94, -34].
-- `fn replace(arena: *mem.Arena, source: str, needle: str, replacement: str) str`: A copy of source with every needle replaced.
-- `fn format_u64_base(arena: *mem.Arena, value: u64, base: u8, uppercase: bool) str`: value in base 2 through 36.
-- `fn format_u64(arena: *mem.Arena, value: u64) str`: Formats an unsigned 64-bit integer in base 10 into arena.
-- `fn format_i64(arena: *mem.Arena, value: i64) str`: Formats a signed 64-bit integer in base 10 into arena.
-- `fn format_f64(arena: *mem.Arena, value: f64, precision: usize) str`: Rounded decimal with up to 15 fractional digits;
-- `fn format_f64_shortest(arena: *mem.Arena, value: f64) str`: The shortest round-trip text of value in arena storage;
-- `fn format_arguments(arena: *mem.Arena, template: str, arguments: []const any) str`: Formats into arena using the io.print template language: {} inserts a value, {x} an integer in hexadecimal, {{ and }} write literal braces.
-- `fn format(arena: *mem.Arena, template: str, arguments: ...any) str`: Formats template (with `{}` placeholders) and arguments into arena.
-- `struct ListNode { next: *ListNode, value: str, }`: Singly linked list of string views whose nodes live in an arena.
-- `nocopy struct List { first: *ListNode, last: *ListNode, count: usize, total: usize, }`
-- `fn list_push(arena: *mem.Arena, list: *List, value: str)`: Pushes one node;
-- `fn list_push_format(arena: *mem.Arena, list: *List, template: str, arguments: ...any)`: Formats into arena, then pushes the result.
-- `fn list_join(arena: *mem.Arena, list: *const List, separator: str) str`: Joins every node into one arena allocation.
+- `fn ascii_lower(source: str) str in region`: Copies source into the active region with ASCII uppercase letters lowered.
+- `fn ascii_upper(source: str) str in region`: Copies source into the active region with ASCII lowercase letters raised.
+- `fn concat(left: str, right: str) str in region`: Concatenates left and right into a single allocation in the active region.
+- `fn join(parts: []const str, separator: str) str in region`: Joins parts with separator between them.
+- `fn split(source: str, separator: str) []str in region`: Splits source on separator.
+- `fn integers(text: str) []i64!parse.ParseErr in region`: Every integer in text, in a slice from the active region, as parse.integers finds them: "Button A: X+94, Y-34" gives [94, -34].
+- `fn replace(source: str, needle: str, replacement: str) str in region`: A copy of source with every needle replaced.
+- `fn format_u64_base(value: u64, base: u8, uppercase: bool) str in region`: value in base 2 through 36.
+- `fn format_u64(value: u64) str in region`: Formats an unsigned 64-bit integer in base 10 into the active region.
+- `fn format_i64(value: i64) str in region`: Formats a signed 64-bit integer in base 10 into the active region.
+- `fn format_f64(value: f64, precision: usize) str in region`: Rounded decimal with up to 15 fractional digits;
+- `fn format_f64_shortest(value: f64) str in region`: The shortest round-trip text of value in the active region;
+- `fn format_arguments(template: str, arguments: []const any) str in region`: Formats into the active region using the io.print template language: {} inserts a value, {x} an integer in hexadecimal, {{ and }} write ...
+- `fn format(template: str, arguments: ...any) str in region`: Formats template (with `{}` placeholders) and arguments into the active region.
 
 ## heap/text/diff
 
@@ -2409,8 +2248,8 @@ needs an operating system.
 - `struct Hunk { kind: HunkKind, old_start: usize, old_count: usize, new_start: usize, new_count: usize, }`: Lines old[old_start..old_start + old_count] become new[new_start..new_start + new_count], counting lines from 0.
 - `struct Diff { hunks: []Hunk, old_lines: usize, new_lines: usize, edits: usize, exact: bool, }`: hunks are in order and never overlap or touch: equal lines separate any two.
 - `fn line_count(text: []const u8) usize`: The number of lines in text.
-- `fn lines(arena: *mem.Arena, scratch: *mem.Arena, old: []const u8, new: []const u8, max_edits: usize) Diff`: The line diff from old to new, with hunks in arena.
-- `fn scratch_bytes(old: []const u8, new: []const u8, max_edits: usize) usize`: An upper bound on the scratch bytes lines needs for old, new and max_edits, for a scratch arena over a fixed buffer (add ...
+- `fn lines(old: []const u8, new: []const u8, max_edits: usize) Diff in region out`: The line diff from old to new, with hunks in the active region.
+- `fn scratch_bytes(old: []const u8, new: []const u8, max_edits: usize) usize`: An upper bound on the scratch bytes lines needs for old, new and max_edits.
 
 ## heap/text/edit
 
@@ -2424,7 +2263,7 @@ needs an operating system.
 - `fn validate(context: *const Context) !EditErr`
 - `fn snapshot(tracker: *Tracker, owner: u64, text: []const u8, cursor, anchor: usize, cause: Cause) Context!EditErr`: The returned view borrows tracker until its next changed snapshot.
 - `fn invalidate(tracker: *Tracker)`: Invalidates a published identity without resetting the monotonic clock.
-- `fn apply(scratch: *mem.Arena, buffer: *Buffer, replacement: *const Replacement) !EditErr`: All validation precedes writes.
+- `fn apply(buffer: *Buffer, replacement: *const Replacement) !EditErr`: All validation precedes writes.
 
 ## heap/text/layout
 
@@ -2434,14 +2273,14 @@ needs an operating system.
 - `struct Glyph { codepoint: u32, start: usize, end: usize, x: f64, y: f64 }`: Offsets refer to Layout.text, an owned NFC copy by default.
 - `struct Line { start: usize, end: usize, glyph_start: usize, glyph_count: usize, width: f64, y: f64 }`
 - `struct Layout { text: []const u8, glyphs: []Glyph, lines: []Line, width: f64, height: f64, line_height: i32 }`
-- `fn build(arena: *mem.Arena, source: []const u8, font: Font, requested: Options) Layout!parse.ParseErr`: Latin shaping consists of optional NFC composition, code-point advances and pair kerning.
+- `fn build(source: []const u8, font: Font, requested: Options) Layout!parse.ParseErr in region out`: Latin shaping consists of optional NFC composition, code-point advances and pair kerning.
 
 ## heap/text/regex
 
 - `struct Span { start: usize, end: usize }`: What stopped the compiler.
 - `struct Match { start: usize, end: usize, captures: []Span }`: A match: where the whole pattern matched, and where each parenthesized group did (captures[0] is the first).
-- `struct Program { pattern: []const u8, code: []Instruction, start: usize, groups: usize, workspace: []usize, captures: []Span }`: All slices belong to the compile arena, including the retained pattern bytes.
-- `fn compile(arena: *mem.Arena, pattern: []const u8) Program!parse.ParseErr`: Arena exhaustion/size overflow panics, like other arena producers.
+- `struct Program { pattern: []const u8, code: []Instruction, start: usize, groups: usize, workspace: []usize, captures: []Span }`: All slices belong to the compile region, including the retained pattern bytes.
+- `fn compile(pattern: []const u8) Program!parse.ParseErr in region`: A malformed pattern fails with Invalid at the offending byte.
 - `fn find(program: Program, text: []const u8) Match!`: The first match in text;
 - `fn matches(program: Program, text: []const u8) bool`: Whether pattern matches anywhere in text.
 - `struct Iterator { program: Program, text: []const u8, offset: usize, ended: bool }`: Iterator shares its program's workspace and capture lifetime contract.
@@ -2452,7 +2291,7 @@ needs an operating system.
 
 - `struct Template { source: []const u8 }`
 - `struct Field { name: []const u8, value: []const u8 }`
-- `fn parse(arena: *mem.Arena, source: []const u8) Template!parse.ParseErr`: Validates before allocating;
+- `fn parse(source: []const u8) Template!parse.ParseErr in region`: Validates before allocating;
 - `fn render(destination: io.Writer, template: *const Template, fields: []const Field) !io.IoErr`
 - `fn render_html(destination: io.Writer, template: *const Template, fields: []const Field) !io.IoErr`: Like render, escaping each field's value for HTML text and quoted attribute values.
 - `fn render_with(destination: io.Writer, template: *const Template, fields: []const Field, render_field: fn(io.Writer, []const u8) !io.IoErr) !io.IoErr`: Field rendering seam shared by plain-text and HTML templates.
@@ -2462,30 +2301,30 @@ needs an operating system.
 - `type Color = image.Rgba`
 - `struct Rect { x: i32, y: i32, width: i32, height: i32 }`
 - `enum Kind { None, Rectangle, Text, Glyph }`
-- `struct Command { kind: Kind, bounds: Rect, clip: Rect, color: Color, text: []const u8, codepoint: u32, glyph_x: i64, glyph_y: i64, next: *Command, radius: i32 }`: Command nodes and text belong to the frame arena.
+- `struct Command { kind: Kind, bounds: Rect, clip: Rect, color: Color, text: []const u8, codepoint: u32, glyph_x: i64, glyph_y: i64, next: *Command, radius: i32 }`: Command nodes and text belong to the active frame region.
 - `const nil_command: Command = Command{}`
 - `struct Input { x: i32, y: i32, down: bool, // Optional edges preserve a press/release pair that arrives in one frame. pressed: bool, released: bool, tab: bool, activate: bool, left: bool, right: bool, }`
 - `struct Style { background: Color, hover: Color, held: Color, foreground: Color, accent: Color, disabled: Color, padding: i32, }`
 - `const DefaultStyle: Style = Style{ background: Color{ r: 48, g: 52, b: 60, a: 255 }, hover: Color{ r: 64, g: 76, b: 92, a: 255 }, held: Color{ r: 38, g: 105, b: 165, a: 255 }, foreground: Color{ r: 235, g: 239, b: 244, a: 255 }, accent: Color{ r: 80, g: 170, b: 240, a: 255 }, disabled: Color{ r: 100, g: 104, b: 112, a: 255 }, padding: 4, }`
 - `struct Response { hovered: bool, held: bool, focused: bool, activated: bool, changed: bool, captured: bool }`
-- `nocopy struct Context { style: Style, active: u64, focused: u64, hot: u64, input: Input, previous_down: bool, arena: *mem.Arena, viewport: Rect, clip: Rect, first: *Command, last: *Command, building: bool, active_seen: bool, focus_seen: bool, consumed: bool, first_focus: u64, focus_from: u64, focus_pending: bool, focus_moved: bool, focus_target: FocusTarget, first_target: FocusTarget, }`
+- `nocopy struct Context { style: Style, active: u64, focused: u64, hot: u64, input: Input, previous_down: bool, viewport: Rect, clip: Rect, first: *Command, last: *Command, building: bool, active_seen: bool, focus_seen: bool, consumed: bool, first_focus: u64, focus_from: u64, focus_pending: bool, focus_moved: bool, focus_target: FocusTarget, first_target: FocusTarget, }`
 - `fn intersect(a, b: Rect) Rect`
 - `fn contains(bounds: Rect, x, y: i32) bool`
 - `fn inset(bounds: Rect, padding: i32) Rect`
-- `fn begin(context: *Context, arena: *mem.Arena, input: Input, viewport: Rect)`: begin invalidates the old command list.
-- `fn end(context: *Context)`
+- `fn begin(context: *Context, input: Input, viewport: Rect)`: begin invalidates the old command list.
+- `fn end(context: *Context) in region`
 - `fn first(context: *const Context) *const Command`
 - `fn next(command: *const Command) *const Command`
 - `fn push_clip(context: *Context, bounds: Rect) Rect`
 - `fn pop_clip(context: *Context, previous: Rect)`
-- `fn rectangle(context: *Context, bounds: Rect, tint: Color)`
-- `fn rounded_rectangle(context: *Context, bounds: Rect, radius: i32, tint: Color)`: A rectangle with corners rounded by radius pixels, clamped to half the shorter side.
-- `fn label(context: *Context, bounds: Rect, text: []const u8, tint: Color)`
-- `fn outline(context: *Context, bounds: Rect, tint: Color)`: A one-pixel frame just inside bounds, in tint;
-- `fn button(context: *Context, id: u64, bounds: Rect, text: []const u8, enabled: bool) Response`
-- `fn checkbox(context: *Context, id: u64, bounds: Rect, text: []const u8, value: *bool, enabled: bool) Response`
-- `fn slider(context: *Context, id: u64, bounds: Rect, value: *i32, low, high: i32, enabled: bool) Response`
-- `fn glyph(context: *Context, bounds: Rect, codepoint: u32, x, y: i64, tint: Color)`: A positioned glyph origin shares the same font top-left convention as Text.
+- `fn rectangle(context: *Context, bounds: Rect, tint: Color) in region`
+- `fn rounded_rectangle(context: *Context, bounds: Rect, radius: i32, tint: Color) in region`: A rectangle with corners rounded by radius pixels, clamped to half the shorter side.
+- `fn label(context: *Context, bounds: Rect, text: []const u8, tint: Color) in region`
+- `fn outline(context: *Context, bounds: Rect, tint: Color) in region`: A one-pixel frame just inside bounds, in tint;
+- `fn button(context: *Context, id: u64, bounds: Rect, text: []const u8, enabled: bool) Response in region`
+- `fn checkbox(context: *Context, id: u64, bounds: Rect, text: []const u8, value: *bool, enabled: bool) Response in region`
+- `fn slider(context: *Context, id: u64, bounds: Rect, value: *i32, low, high: i32, enabled: bool) Response in region`
+- `fn glyph(context: *Context, bounds: Rect, codepoint: u32, x, y: i64, tint: Color) in region`: A positioned glyph origin shares the same font top-left convention as Text.
 
 ## heap/ui/box
 
@@ -2514,8 +2353,8 @@ needs an operating system.
 - `struct Box { key: u64, flags: u32, // Layout axis for children: 0 stacks them left to right, 1 top to bottom. axis: u8, width: Size, height: Size, // Container inset in physical pixels. padding: [2]f32, text: []const u8, background: ui.Color, border: ui.Color, foreground: ui.Color, hot_color: ui.Color, active_color: ui.Color, // Corner radius in pixels for the background. radius: i32, // Pixel offset and selection span for editable text. Reset by build. text_offset: f32, selection: [2]f32, // Floating boxes take this position relative to the parent's content. floating: [2]f32, // Tree links, rebuilt every frame. parent: *Box, first: *Box, last: *Box, next: *Box, // Persistent state. hash_next: *Box, touched: u64, // Caller-owned identity associated with this cached box. Preserved across // builds, cleared when an expired box is recycled for a new key. user_data: usize, size: [2]f32, position: [2]f32, // Absolute screen rectangle of the last layout: x0, y0, x1, y1. rect: [4]f32, // Visible part after ancestor clips, for input. visible: [4]f32, hot_t: f32, active_t: f32, view: [2]f32, view_target: [2]f32, content: [2]f32, }`
 - `struct Input { x: f32, y: f32, down: bool, // Scroll in pixels this frame, positive scrolls content up and left. scroll_x: f32, scroll_y: f32, // UTF-8 text typed this frame, and editing keys pressed this frame. text: []const u8, backspace: bool, delete: bool, left: bool, right: bool, home: bool, end: bool, enter: bool, escape: bool, tab: bool, shift: bool, control: bool, select_all: bool, copy: bool, cut: bool, paste: bool, // The clipboard text offered for paste this frame. clipboard: []const u8, // The input method's in-progress composition (preedit), shown at the focused // text field's caret but not yet inserted. composition_cursor is a byte // offset into it, or -1. composition: []const u8, composition_cursor: i32, // Editing/navigation keys in this poll were consumed by the input method, // including the poll that clears preedit. Committed text still inserts. composition_handled: bool, // One complete correction as its own ordered input step. Do not combine it // with unrelated keyboard/text input. Stale or invalid corrections fail closed. correction: *const text_edits.Replacement, }`
 - `struct Signal { box: *Box, hovered: bool, pressed: bool, released: bool, clicked: bool, dragging: bool, // Pointer movement since the press while dragging. drag_x: f32, drag_y: f32, }`
-- `nocopy struct State { arena: *mem.Arena, frame: *mem.Arena, buckets: []*Box, free: *Box, frame_index: u64, root: *Box, parents: [parent_limit]*Box, depth: usize, input: Input, previous_down: bool, press_x: f32, press_y: f32, hot: u64, next_hot: u64, active: u64, dt: f32, // Text measurement in pixels, and the line height used for Text sizes. measure: fn(rawptr, []const u8) f32, measure_data: rawptr, line_height: f32, // Seconds for animations to close half their remaining distance. half_life: f32, // Keyboard focus, and text that a copy or cut this frame produced. focused: u64, focus_claimed: bool, // Snap animations instead of easing them, for users who ask for reduced // motion. reduced_motion: bool, // Display scale applied to pixel sizes and text padding. Pass a font // rasterized at the same scale. scale: f32, copied: []const u8, // Owned previous preedit for change-driven redraw; native snapshots cap256. composition_text: [256]u8, composition_length: usize, composition_cursor: i32, // Set during building when a focused text field wants text input: pass // text_input and text_input_rect (x, y, width, height in window pixels) to // the window so the input method places its candidates at the caret. text_input: bool, text_input_rect: [4]f32, text_input_anchor: *Box, // Publish this bounded context to a native input method before enabling the // focused field. Tracker lifetime must match one window, not one widget. text_context: text_edits.Context, // Why this frame's context could not be published, when it could not. text_context_failed: bool, text_context_error: text_edits.EditErr, text_tracker: text_edits.Tracker, }`
-- `fn push_state<C>(arena: *mem.Arena, measure: fn(*C, []const u8) f32, measure_data: *C, line_height: f32) *State`: A state in arena.
+- `nocopy struct State { persistent: rawptr, buckets: []*Box, free: *Box, frame_index: u64, root: *Box, parents: [parent_limit]*Box, depth: usize, input: Input, previous_down: bool, press_x: f32, press_y: f32, hot: u64, next_hot: u64, active: u64, dt: f32, // Text measurement in pixels, and the line height used for Text sizes. measure: fn(rawptr, []const u8) f32, measure_data: rawptr, line_height: f32, // Seconds for animations to close half their remaining distance. half_life: f32, // Keyboard focus, and text that a copy or cut this frame produced. focused: u64, focus_claimed: bool, // Snap animations instead of easing them, for users who ask for reduced // motion. reduced_motion: bool, // Display scale applied to pixel sizes and text padding. Pass a font // rasterized at the same scale. scale: f32, copied: []const u8, // Owned previous preedit for change-driven redraw; native snapshots cap256. composition_text: [256]u8, composition_length: usize, composition_cursor: i32, // Set during building when a focused text field wants text input: pass // text_input and text_input_rect (x, y, width, height in window pixels) to // the window so the input method places its candidates at the caret. text_input: bool, text_input_rect: [4]f32, text_input_anchor: *Box, // Publish this bounded context to a native input method before enabling the // focused field. Tracker lifetime must match one window, not one widget. text_context: text_edits.Context, // Why this frame's context could not be published, when it could not. text_context_failed: bool, text_context_error: text_edits.EditErr, text_tracker: text_edits.Tracker, }`
+- `fn push_state<C>(measure: fn(*C, []const u8) f32, measure_data: *C, line_height: f32) *State in region persistent`: A state in the active region.
 - `fn display_text(label: []const u8) []const u8`: The visible part of a label: text before "##" is shown, the whole label is hashed.
 - `fn key(seed: u64, label: []const u8) u64`
 - `fn key_bytes(seed: u64, identity: []const u8) u64`: Hashes an explicit identity without interpreting label suffixes.
@@ -2525,49 +2364,49 @@ needs an operating system.
 - `fn pop_parent(state: *State)`
 - `fn parent(state: *State) *Box`
 - `fn build_key(state: *State, flags: u32, value: u64, text: []const u8) *Box`: Builds a box under the current parent.
-- `fn build(state: *State, flags: u32, label: []const u8) *Box`: Builds a box keyed by label under the current parent.
-- `fn begin(state: *State, frame: *mem.Arena, input: Input, width: f32, height: f32, dt: f32)`
+- `fn build(state: *State, flags: u32, label: []const u8) *Box in region`: Builds a box keyed by label under the current parent.
+- `fn begin(state: *State, input: Input, width: f32, height: f32, dt: f32)`
 - `fn signal(state: *State, box: *Box) Signal`: Interaction with box from the previous frame's layout.
 - `fn animating(state: *const State) bool`: True while scroll or hover animations are still moving;
-- `fn end(state: *State, context: *ui.Context)`: Lays out the frame, advances animation and emits draw commands into an open ui.Context frame.
+- `fn end(state: *State, context: *ui.Context) in region`: Lays out the frame, advances animation and emits draw commands into an open ui.Context frame.
 - `fn layout(state: *State)`: Finalizes layout, animation and input without emitting commands.
-- `fn render(state: *State, context: *ui.Context)`: Emits the most recently finalized tree into an open UI frame.
+- `fn render(state: *State, context: *ui.Context) in region`: Emits the most recently finalized tree into an open UI frame.
 - `fn hit(state: *const State, x, y: f32) u64`: The key of the topmost clickable box under a point in the last layout, or zero.
 - `fn needs_frame(state: *const State, input: Input) bool`: Whether input since the last frame can change what is drawn.
 - `fn scroll_into_view(target: *Box, top, bottom: f32)`: Scrolls a scrolling box so the span top..bottom of its content is visible.
-- `fn tab(state: *State, label: []const u8, index: usize, selected: *usize) Signal`: A tab button.
+- `fn tab(state: *State, label: []const u8, index: usize, selected: *usize) Signal in region`: A tab button.
 - `struct Menu { open: bool, anchor: [2]f32 }`: One open popup, anchored to its trigger's last layout.
-- `fn menu_button(state: *State, label: []const u8, menu: *Menu) Signal`
-- `fn menu_begin(state: *State, label: []const u8, menu: *Menu) bool`: On true, build menu_item calls (or custom content), then call menu_end.
-- `fn menu_item(state: *State, label: []const u8, menu: *Menu) Signal`: Closes the menu after an item activates.
+- `fn menu_button(state: *State, label: []const u8, menu: *Menu) Signal in region`
+- `fn menu_begin(state: *State, label: []const u8, menu: *Menu) bool in region`: On true, build menu_item calls (or custom content), then call menu_end.
+- `fn menu_item(state: *State, label: []const u8, menu: *Menu) Signal in region`: Closes the menu after an item activates.
 - `fn menu_end(state: *State)`
-- `fn tooltip(state: *State, label: []const u8, text: []const u8, target: *const Box) *Box`: An immediate tooltip for a hovered clickable target.
+- `fn tooltip(state: *State, label: []const u8, text: []const u8, target: *const Box) *Box in region`: An immediate tooltip for a hovered clickable target.
 - `struct Split { position: f32, start: f32 }`: position and the extent passed to splitter are logical pixels.
-- `fn splitter(state: *State, label: []const u8, axis: u8, extent: f32, minimum: f32, split: *Split) Signal`: A six-pixel divider.
-- `fn row(state: *State, label: []const u8) *Box`: A box that lays its children left to right.
-- `fn column(state: *State, label: []const u8) *Box`: A box that lays its children top to bottom.
-- `fn spacer(state: *State, label: []const u8, width: Size, height: Size) *Box`
-- `fn label(state: *State, text: []const u8) Signal`
-- `fn button(state: *State, label: []const u8) Signal`
-- `fn checkbox(state: *State, label: []const u8, value: *bool) Signal`
-- `fn slider(state: *State, label: []const u8, value: *f32, low, high: f32) Signal`: A horizontal slider over low..high.
-- `fn scroll_begin(state: *State, label: []const u8, width: Size, height: Size) *Box`: A clipped, vertically scrolling region.
+- `fn splitter(state: *State, label: []const u8, axis: u8, extent: f32, minimum: f32, split: *Split) Signal in region`: A six-pixel divider.
+- `fn row(state: *State, label: []const u8) *Box in region`: A box that lays its children left to right.
+- `fn column(state: *State, label: []const u8) *Box in region`: A box that lays its children top to bottom.
+- `fn spacer(state: *State, label: []const u8, width: Size, height: Size) *Box in region`
+- `fn label(state: *State, text: []const u8) Signal in region`
+- `fn button(state: *State, label: []const u8) Signal in region`
+- `fn checkbox(state: *State, label: []const u8, value: *bool) Signal in region`
+- `fn slider(state: *State, label: []const u8, value: *f32, low, high: f32) Signal in region`: A horizontal slider over low..high.
+- `fn scroll_begin(state: *State, label: []const u8, width: Size, height: Size) *Box in region`: A clipped, vertically scrolling region.
 - `fn scroll_end(state: *State)`
 - `struct Range { first: usize, last: usize }`: The rows of a virtual list visible this frame.
-- `fn list_begin(state: *State, label: []const u8, width: Size, height: Size, count: usize, row_height: f32) Range`
-- `fn list_end(state: *State)`
+- `fn list_begin(state: *State, label: []const u8, width: Size, height: Size, count: usize, row_height: f32) Range in region`
+- `fn list_end(state: *State) in region`
 - `struct Edit { length: usize, cursor: usize, // Active range is anchor..cursor when selecting is true. anchor: usize, selecting: bool, // Horizontal scroll in physical pixels; managed by text_field. scroll_x: f32, }`: An editable single-line field over caller storage.
 - `struct FieldSignal { signal: Signal, focused: bool, changed: bool, submitted: bool, correction_failed: bool, correction_error: text_edits.EditErr }`: correction_failed: a correction was offered and rejected, for correction_error.
-- `fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) FieldSignal`
+- `fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) FieldSignal in region`
 
 ## heap/ui/font
 
-- `struct Adapter { face: *const font.Face, arena: *mem.Arena, pixels_per_em: u16, failed: bool, failure: parse.ParseErr }`: Keep this state at a stable address while rendering.
-- `fn renderer(state: *Adapter) software.Font`
+- `struct Adapter { face: *const font.Face, out: rawptr, pixels_per_em: u16, failed: bool, failure: parse.ParseErr }`: Keep this state at a stable address while rendering.
+- `fn renderer(state: *Adapter) software.Font in region out`
 - `fn atlas_renderer(atlas: *font.Atlas) software.Font`: No allocation or rerasterization.
 - `struct LayoutAdapter { atlas: *const font.Atlas, face: *const font.Face, pixels_per_em: u16 }`
 - `fn layout_font(adapter: *LayoutAdapter) layout.Font`: Keep adapter, atlas and face bytes alive until layout.build returns.
-- `fn label(context: *ui.Context, bounds: ui.Rect, value: *const layout.Layout, tint: ui.Color)`: Layout and text need survive only this call;
+- `fn label(context: *ui.Context, bounds: ui.Rect, value: *const layout.Layout, tint: ui.Color) in region`: Layout and text need survive only this call;
 
 ## heap/ui/software
 
@@ -2583,8 +2422,8 @@ needs an operating system.
 - `fn graphemes(source: []const u8) Graphemes`
 - `fn next_grapheme(state: *Graphemes) []const u8!parse.ParseErr`: Extended grapheme clusters, UAX #29 Unicode 17 default rules.
 - `struct LineBreak { offset: usize, mandatory: bool }`
-- `fn word_breaks(arena: *mem.Arena, text: []const u8) []usize!parse.ParseErr`: Word boundaries as byte offsets, excluding 0 and including text.len when text is not empty.
-- `fn line_breaks(arena: *mem.Arena, text: []const u8) []LineBreak!parse.ParseErr`: Line break opportunities as byte offsets where a line may start, excluding 0.
+- `fn word_breaks(text: []const u8) []usize!parse.ParseErr in region out`: Word boundaries as byte offsets, excluding 0 and including text.len when text is not empty.
+- `fn line_breaks(text: []const u8) []LineBreak!parse.ParseErr in region out`: Line break opportunities as byte offsets where a line may start, excluding 0.
 - `const UnicodeVersion: []const u8 = "17.0.0"`
 - `enum Form { NFD, NFC, NFKD, NFKC }`
 - `enum Category { Cn, Lu, Ll, Lt, Lm, Lo, Mn, Mc, Me, Nd, Nl, No, Pc, Pd, Ps, Pe, Pi, Pf, Po, Sm, Sc, Sk, So, Zs, Zl, Zp, Cc, Cf, Cs, Co }`
@@ -2593,8 +2432,8 @@ needs an operating system.
 - `fn identifier_start(codepoint: u32) bool`
 - `fn identifier_continue(codepoint: u32) bool`
 - `fn whitespace(codepoint: u32) bool`
-- `fn case_fold(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr`: Locale-independent full default case folding, without normalization, into arena.
-- `fn normalize(arena: *mem.Arena, source: []const u8, form: Form) []u8!parse.ParseErr`: source in normalization form, into arena.
+- `fn case_fold(source: []const u8) []u8!parse.ParseErr in region out`: Locale-independent full default case folding, without normalization, into the active region.
+- `fn normalize(source: []const u8, form: Form) []u8!parse.ParseErr in region out`: source in normalization form, into the active region.
 
 ## std/browser
 
@@ -2737,8 +2576,8 @@ needs an operating system.
 - `fn eprint(template: str, arguments: ...any)`
 - `fn eprintln(template: str, arguments: ...any)`
 - `fn write_str(text: str)`
-- `fn read_line(arena: *mem.Arena) str!io.IoErr`: Reads one line from stdin into arena, stripping trailing '\n' (and '\r').
-- `fn read_all(arena: *mem.Arena, maximum: usize) []const u8!io.IoErr`: Reads all bytes from stdin into arena, up to maximum bytes.
+- `fn read_line() str!io.IoErr in region`: Reads one line from stdin into the active region, stripping trailing '\n' (and '\r').
+- `fn read_all(maximum: usize) []const u8!io.IoErr in region`: Reads all bytes from stdin into the active region, up to maximum bytes.
 - `extern fn standard_handle "dyn_stdio_handle"(kind: u32) rawptr`
 
 ## std/crypto/random
@@ -2755,13 +2594,13 @@ needs an operating system.
 - `struct QueryResult { columns: []Column, rows: []Row, command_tag: str, error_message: str, has_error: bool, }`
 - `struct Client { input: io.Reader, output: io.Writer, backend_pid: i32, backend_key: i32, tx_status: u8, rbuf: [4096]u8, rpos: usize, rlen: usize, wbuf: [2048]u8, wlen: usize, }`
 - `fn client(input: io.Reader, output: io.Writer) Client`
-- `fn encode_startup(arena: *mem.Arena, user: str, database: str) []u8`: Encodes a PostgreSQL v3.0 StartupMessage into arena.
-- `fn upgrade_tls(arena: *mem.Arena, raw_in: io.Reader, raw_out: io.Writer, cfg: tls13.ClientConfig) *tls13.Session!io.IoErr`: Sends PostgreSQL SSLRequest (80877103) and upgrades the stream via pure-Dyn TLS 1.3.
-- `fn startup(c: *Client, arena: *mem.Arena, user: str, database: str, password: str) !io.IoErr`: Performs PostgreSQL v3.0 startup & authentication (Trust / Cleartext / full RFC 7677 SCRAM-SHA-256).
+- `fn encode_startup(user: str, database: str) []u8 in region`: Encodes a PostgreSQL v3.0 StartupMessage into the active region.
+- `fn upgrade_tls(raw_in: io.Reader, raw_out: io.Writer, cfg: tls13.ClientConfig) *tls13.Session!io.IoErr in region`: Sends PostgreSQL SSLRequest (80877103) and upgrades the stream via pure-Dyn TLS 1.3.
+- `fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr`: Performs PostgreSQL v3.0 startup & authentication (Trust / Cleartext / full RFC 7677 SCRAM-SHA-256).
 - `fn scram_hi(out: []u8, password: []const u8, salt: []const u8, iterations: u32) !io.IoErr`: PBKDF2-HMAC-SHA256 helper for SCRAM-SHA-256 key derivation.
 - `fn scram_client_proof(out: []u8, salted_password: []const u8, auth_message: []const u8)`: Computes SCRAM-SHA-256 client proof (SaltedPassword -> ClientKey -> StoredKey -> ClientSignature -> XOR).
-- `fn query(c: *Client, arena: *mem.Arena, sql: str) QueryResult!io.IoErr`: Executes a Simple Query ('Q') and collects all columns, rows, and command tag in arena.
-- `fn query_params(c: *Client, arena: *mem.Arena, sql: str, params: []const str) QueryResult!io.IoErr`: Executes a parameterized Extended Query (Parse + Bind + Execute + Sync).
+- `fn query(c: *Client, sql: str) QueryResult!io.IoErr in region out`: Executes a Simple Query ('Q') and collects all columns, rows, and command tag in the active region.
+- `fn query_params(c: *Client, sql: str, params: []const str) QueryResult!io.IoErr in region out`: Executes a parameterized Extended Query (Parse + Bind + Execute + Sync).
 - `fn terminate(c: *Client) !io.IoErr`
 - `fn encode_i32_be(dst: []u8, v: i32)`
 - `fn encode_i64_be(dst: []u8, v: i64)`
@@ -2769,34 +2608,40 @@ needs an operating system.
 - `fn decode_i64_be(src: []const u8) i64!io.IoErr`
 - `fn decode_bool(src: []const u8) bool!io.IoErr`
 - `fn decode_f64_be(src: []const u8) f64!io.IoErr`
-- `fn query_binary(c: *Client, arena: *mem.Arena, sql: str, params: []const []const u8) QueryResult!io.IoErr`: Executes a parameterized Extended Query requesting binary result columns (format code 1).
+- `fn query_binary(c: *Client, sql: str, params: []const []const u8) QueryResult!io.IoErr in region out`: Executes a parameterized Extended Query requesting binary result columns (format code 1).
 - `struct PoolConfig { addr: socket.Ipv4Address, user: str, database: str, password: str, use_tls: bool, tls: tls13.ClientConfig, }`
 - `nocopy struct PooledConn { conn: net.Connection, tls: *tls13.Session, pg: Client, active: bool, in_use: bool, }`
 - `nocopy struct Pool { config: PoolConfig, slots: [8]PooledConn, }`
 - `fn pool_open(config: PoolConfig) Pool`
-- `fn pool_acquire(pool: *Pool, arena: *mem.Arena) *PooledConn!io.IoErr`
+- `fn pool_acquire(pool: *Pool) *PooledConn!io.IoErr in region`
 - `fn pool_release(slot: *PooledConn)`
 - `fn pool_close(pool: *Pool)`
 - `struct PreparedStmt { name: str, sql: str, }`
-- `fn prepare(c: *Client, arena: *mem.Arena, name: str, sql: str) PreparedStmt!io.IoErr`: Sends Parse ('P') + Sync ('S') to prepare a named statement on the server.
-- `fn exec_prepared( c: *Client, arena: *mem.Arena, stmt: *const PreparedStmt, params: []const str, binary_results: bool, ) QueryResult!io.IoErr`: Executes a prepared statement via Bind ('B') + Describe ('D','P') + Execute ('E') + Sync ('S').
-- `fn close_prepared(c: *Client, arena: *mem.Arena, stmt: *const PreparedStmt) !io.IoErr`: Closes a prepared statement via Close ('C','S',name) + Sync ('S').
-- `fn begin(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr`
-- `fn commit(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr`
-- `fn rollback(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr`
-- `fn savepoint(c: *Client, arena: *mem.Arena, name: str) QueryResult!io.IoErr`
-- `fn rollback_to(c: *Client, arena: *mem.Arena, name: str) QueryResult!io.IoErr`
-- `fn release_savepoint(c: *Client, arena: *mem.Arena, name: str) QueryResult!io.IoErr`
-- `fn copy_in_start(c: *Client, arena: *mem.Arena, sql: str) !io.IoErr`: Starts a COPY ...
+- `fn prepare(c: *Client, name: str, sql: str) PreparedStmt!io.IoErr`: Sends Parse ('P') + Sync ('S') to prepare a named statement on the server.
+- `fn exec_prepared( c: *Client, stmt: *const PreparedStmt, params: []const str, binary_results: bool, ) QueryResult!io.IoErr in region out`: Executes a prepared statement via Bind ('B') + Describe ('D','P') + Execute ('E') + Sync ('S').
+- `fn close_prepared(c: *Client, stmt: *const PreparedStmt) !io.IoErr`: Closes a prepared statement via Close ('C','S',name) + Sync ('S').
+- `fn begin(c: *Client) QueryResult!io.IoErr in region`
+- `fn commit(c: *Client) QueryResult!io.IoErr in region`
+- `fn rollback(c: *Client) QueryResult!io.IoErr in region`
+- `fn savepoint(c: *Client, name: str) QueryResult!io.IoErr in region out`
+- `fn rollback_to(c: *Client, name: str) QueryResult!io.IoErr in region out`
+- `fn release_savepoint(c: *Client, name: str) QueryResult!io.IoErr in region out`
+- `fn copy_in_start(c: *Client, sql: str) !io.IoErr`: Starts a COPY ...
 - `fn copy_in_data(c: *Client, data: []const u8) !io.IoErr`: Sends one CopyData ('d') chunk during an active COPY IN operation.
-- `fn copy_in_end(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr`: Finishes a COPY IN operation with CopyDone ('c') and returns the completion result.
-- `fn copy_out(c: *Client, arena: *mem.Arena, sql: str) []const []const u8!io.IoErr`: Executes a COPY ...
+- `fn copy_in_end(c: *Client) QueryResult!io.IoErr in region`: Finishes a COPY IN operation with CopyDone ('c') and returns the completion result.
+- `fn copy_out(c: *Client, sql: str) []const []const u8!io.IoErr in region out`: Executes a COPY ...
 - `struct ConnectConfig { address: str, user: str, database: str, password: str, }`
 - `struct Conn { tcp: net.Connection, pg: Client, }`
-- `fn connect(arena: *mem.Arena, cfg: ConnectConfig) *Conn!io.IoErr`: Connects over TCP to cfg.address ("host:port") and completes PostgreSQL startup authentication.
+- `fn connect(cfg: ConnectConfig) *Conn!io.IoErr in region`: Connects over TCP to cfg.address ("host:port") and completes PostgreSQL startup authentication.
 - `fn close(conn: *Conn)`
-- `fn decode_rows<T>(arena: *mem.Arena, res: *const QueryResult) []T!io.IoErr`: Decodes rows of res into a slice of structs T by matching column names to struct field names.
-- `fn query_rows<T>(arena: *mem.Arena, c: *Client, sql: str) []T!io.IoErr`: Runs a simple SQL query and decodes every returned row into a slice of T.
+- `fn decode_rows<T>(res: *const QueryResult) []T!io.IoErr in region out`: Decodes rows of res into a slice of structs T by matching column names to struct field names.
+- `fn parse_url(url_text: str) ConnectConfig!io.IoErr in region`: Parses a PostgreSQL connection URL such as "postgres://user:pass@127.0.0.1:5432/mydb" or "postgresql://localhost/mydb" into a ConnectConfig ...
+- `fn connect_url(url_text: str) *Conn!io.IoErr in region out`: Parses a PostgreSQL URL ("postgres://user:pass@host:5432/db") and connects.
+- `fn query_rows<T>(c: *Client, sql: str) []T!io.IoErr in region`: Runs a simple SQL query and decodes every returned row into a slice of T.
+- `fn query_rows_params<T>(c: *Client, sql: str, params: []const str) []T!io.IoErr in region`: Runs a parameterized SQL query ($1, $2, ...) and decodes every returned row into a slice of T.
+- `fn query_one<T>(c: *Client, sql: str) T!io.IoErr in region`: Runs a simple SQL query expected to return exactly one row, decoded into T.
+- `fn query_one_params<T>(c: *Client, sql: str, params: []const str) T!io.IoErr in region`: Runs a parameterized SQL query expected to return exactly one row, decoded into T.
+- `fn transaction<C>(c: *Client, context: *C, body: fn(*Client, *C) !io.IoErr) !io.IoErr`: Runs body inside a PostgreSQL transaction: executes BEGIN, calls body(c, context), rolls back on failure, and commits on success.
 
 ## std/db/redis
 
@@ -2804,36 +2649,43 @@ needs an operating system.
 - `struct Value { kind: RespKind, text: str, integer: i64, boolean: bool, items: []Value, }`
 - `nocopy struct Client { input: io.Reader, output: io.Writer, buf: [8192]u8, pos: usize, len: usize, }`
 - `fn client(input: io.Reader, output: io.Writer) Client`
-- `fn encode_command(arena: *mem.Arena, args: []const str) []u8`: Encodes a Redis command array into arena using RESP2 bulk-array framing: *<argc>\r\n$<len>\r\n<arg>\r\n...
-- `fn read_value(c: *Client, arena: *mem.Arena) Value!io.IoErr`
-- `fn command(c: *Client, arena: *mem.Arena, args: []const str) Value!io.IoErr`
-- `fn ping(c: *Client, arena: *mem.Arena) bool!io.IoErr`
-- `fn get(c: *Client, arena: *mem.Arena, key: str) Value!io.IoErr`
-- `fn set(c: *Client, arena: *mem.Arena, key: str, val: str) Value!io.IoErr`
-- `fn del(c: *Client, arena: *mem.Arena, key: str) i64!io.IoErr`
-- `fn incr(c: *Client, arena: *mem.Arena, key: str) i64!io.IoErr`
+- `fn encode_command(args: []const str) []u8 in region`: Encodes a Redis command array into the active region using RESP2 bulk-array framing: *<argc>\r\n$<len>\r\n<arg>\r\n...
+- `fn read_value(c: *Client) Value!io.IoErr in region`
+- `fn command(c: *Client, args: []const str) Value!io.IoErr in region out`
+- `fn ping(c: *Client) bool!io.IoErr`
+- `fn get(c: *Client, key: str) Value!io.IoErr in region`
+- `fn get_str(c: *Client, key: str) str!io.IoErr in region`: Returns the string value for key, failing with NotFound when the key is absent (Redis Null) or InvalidInput on a server error / non-string ...
+- `fn get_i64(c: *Client, key: str) i64!io.IoErr`: Returns the i64 value for key, failing with NotFound when absent or InvalidInput if the stored value is not a valid integer.
+- `fn set(c: *Client, key: str, val: str) Value!io.IoErr in region`
+- `fn set_ok(c: *Client, key: str, val: str) !io.IoErr`: Sets key to val and fails with InvalidInput if the server returns an Error.
+- `fn set_ex(c: *Client, key: str, val: str, seconds: u64) !io.IoErr`: Sets key to val with a TTL in seconds ("SET key val EX seconds").
+- `fn del(c: *Client, key: str) i64!io.IoErr`
+- `fn incr(c: *Client, key: str) i64!io.IoErr`
 - `fn client_from_tls(session: *tls13.Session) Client`: Wraps an existing TLS 1.3 session as a Redis client.
 - `struct TlsConn { tcp: net.Connection, tls: *tls13.Session, redis: Client, }`
-- `fn connect_tls(arena: *mem.Arena, addr: *const socket.Ipv4Address, cfg: tls13.ClientConfig) *TlsConn!io.IoErr`: Connects over TCP + pure-Dyn TLS 1.3 to a TLS-enabled Redis server.
+- `fn connect_tls(addr: *const socket.Ipv4Address, cfg: tls13.ClientConfig) *TlsConn!io.IoErr in region`: Connects over TCP + pure-Dyn TLS 1.3 to a TLS-enabled Redis server.
 - `fn close_tls(conn: *TlsConn)`
-- `nocopy struct Pipeline { wire: array.Array<u8>, count: usize, }`
-- `fn pipeline_make_in(arena: *mem.Arena) Pipeline`
-- `fn pipeline_push(p: *Pipeline, arena: *mem.Arena, args: []const str)`
-- `fn pipeline_exec(c: *Client, p: *Pipeline, arena: *mem.Arena) []Value!io.IoErr`: Flushes all queued pipeline commands in one write and reads every reply in order.
+- `nocopy struct Pipeline { wire: [..]u8, count: usize, }`
+- `fn pipeline_make() Pipeline in region`
+- `fn pipeline_push(p: *Pipeline, args: []const str) in region`
+- `fn pipeline_exec(c: *Client, p: *Pipeline) []Value!io.IoErr in region`: Flushes all queued pipeline commands in one write and reads every reply in order.
 - `struct PubSubMessage { kind: str, channel: str, pattern: str, payload: str, count: i64, }`
-- `fn publish(c: *Client, arena: *mem.Arena, channel: str, msg: str) i64!io.IoErr`
-- `fn subscribe(c: *Client, arena: *mem.Arena, channel: str) PubSubMessage!io.IoErr`
-- `fn psubscribe(c: *Client, arena: *mem.Arena, pattern: str) PubSubMessage!io.IoErr`
-- `fn unsubscribe(c: *Client, arena: *mem.Arena, channel: str) PubSubMessage!io.IoErr`
-- `fn next_message(c: *Client, arena: *mem.Arena) PubSubMessage!io.IoErr`
-- `fn xadd( c: *Client, arena: *mem.Arena, stream: str, id: str, fields: []const str, ) str!io.IoErr`: Appends an entry to a Redis stream.
-- `fn xlen(c: *Client, arena: *mem.Arena, stream: str) i64!io.IoErr`
-- `fn xrange(c: *Client, arena: *mem.Arena, stream: str, start: str, end: str) Value!io.IoErr`
-- `fn xread(c: *Client, arena: *mem.Arena, stream: str, last_id: str) Value!io.IoErr`
-- `fn xack(c: *Client, arena: *mem.Arena, stream: str, group: str, id: str) i64!io.IoErr`
+- `fn publish(c: *Client, channel: str, msg: str) i64!io.IoErr`
+- `fn subscribe(c: *Client, channel: str) PubSubMessage!io.IoErr in region`
+- `fn psubscribe(c: *Client, pattern: str) PubSubMessage!io.IoErr in region`
+- `fn unsubscribe(c: *Client, channel: str) PubSubMessage!io.IoErr in region`
+- `fn next_message(c: *Client) PubSubMessage!io.IoErr in region`
+- `fn xadd( c: *Client, stream: str, id: str, fields: []const str, ) str!io.IoErr in region out`: Appends an entry to a Redis stream.
+- `fn xlen(c: *Client, stream: str) i64!io.IoErr`
+- `fn xrange(c: *Client, stream: str, start: str, end: str) Value!io.IoErr in region`
+- `fn xread(c: *Client, stream: str, last_id: str) Value!io.IoErr in region`
+- `fn xack(c: *Client, stream: str, group: str, id: str) i64!io.IoErr`
 - `struct Conn { tcp: net.Connection, redis: Client, }`
-- `fn connect(arena: *mem.Arena, address: str) *Conn!io.IoErr`: Connects over TCP to address ("host:port", e.g.
+- `fn connect(address: str) *Conn!io.IoErr in region`: Connects over TCP to address ("host:port", e.g.
 - `fn close(conn: *Conn)`
+- `struct UrlConfig { address: str, username: str, password: str, db: u32, use_tls: bool, }`
+- `fn parse_url(url_text: str) UrlConfig!io.IoErr in region`: Parses a Redis connection URL ("redis://[user[:pass]@]host[:port][/db]" or "rediss://...") into UrlConfig in the active region.
+- `fn connect_url(url_text: str) *Conn!io.IoErr in region out`: Parses a redis:// URL, connects over TCP, authenticates when credentials are present, and selects the database index when > 0.
 
 ## std/dynlib
 
@@ -2854,11 +2706,11 @@ needs an operating system.
 - `const Hangup: u32 = #cast(u32, socket.PollHangup)`
 - `struct Event { descriptor: isize, token: u64, events: u32 }`
 - `struct Queue { handle: isize, active: bool, entries: []Entry, failed: bool, free: []u32, free_count: usize, table: []u32, used_slots: usize, batch: usize, // Where the system writes up to batch ready events: made once by open, so // a wait neither allocates nor zeroes it. Empty where the platform builds // its list per wait. native: []u64, }`: One owner, one thread.
-- `fn open(arena: *mem.Arena, capacity: usize) Queue!io.IoErr`: A capacity outside 1 to 2147483647 fails with InvalidInput.
+- `fn open(capacity: usize) Queue!io.IoErr in region`: A capacity outside 1 to 2147483647 fails with InvalidInput.
 - `fn add(queue: *Queue, descriptor: isize, events: u32, token: u64) !io.IoErr`: events must be Readable and/or Writable on a valid descriptor, else InvalidInput.
 - `fn modify(queue: *Queue, descriptor: isize, events: u32, token: u64) !io.IoErr`: A descriptor not in the queue fails with NotFound.
 - `fn remove(queue: *Queue, descriptor: isize) !io.IoErr`: A descriptor not in the queue fails with NotFound.
-- `fn wait(arena: *mem.Arena, queue: *Queue, timeout: i64) []Event!io.IoErr`: Level-triggered readiness.
+- `fn wait(queue: *Queue, timeout: i64) []Event!io.IoErr in region`: Level-triggered readiness.
 - `fn close(queue: *Queue)`
 - `struct Waker { descriptor: isize, active: bool }`: Wakes a queue's owner from another thread.
 - `fn waker_open() Waker!io.IoErr`
@@ -2866,34 +2718,34 @@ needs an operating system.
 - `fn waker_drain(waker: *const Waker)`: Discards pending wakes.
 - `fn waker_close(waker: *Waker)`
 - `nocopy struct Scheduler { queue: Queue, tasks: []Task, ready: []u32, ready_head: usize, ready_count: usize, live_count: usize, running_task: i32, }`
-- `fn scheduler_open(arena: *mem.Arena, capacity: usize) Scheduler!io.IoErr`: Opens a fiber scheduler backed by an OS event queue of `capacity` descriptors.
+- `fn scheduler_open(capacity: usize) Scheduler!io.IoErr in region`: Opens a fiber scheduler backed by an OS event queue of `capacity` descriptors.
 - `fn scheduler_close(sched: *Scheduler)`: Releases any remaining fibers and closes the underlying event queue.
-- `fn scheduler_spawn<C>(sched: *Scheduler, arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr`: Spawns a fiber onto sched.
-- `fn scheduler_spawn_isolated<C>(sched: *Scheduler, arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr`: Spawns an isolated fiber onto sched;
+- `fn scheduler_spawn<C>(sched: *Scheduler, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr in region`: Spawns a fiber onto sched.
+- `fn scheduler_spawn_isolated<C>(sched: *Scheduler, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr in region`: Spawns an isolated fiber onto sched;
 - `fn in_scheduler() bool`: True when called from a fiber currently driven by scheduler_run.
 - `fn wait_io(descriptor: isize, events: u32, timeout_ns: i64) u32!io.IoErr`: Suspends the running scheduled fiber until descriptor reports one of events (Readable and/or Writable), or until timeout_ns nanoseconds ...
 - `fn sleep_ns(duration_ns: i64)`: Suspends the running scheduled fiber for at least duration_ns nanoseconds.
-- `fn scheduler_run(sched: *Scheduler, scratch: *mem.Arena) !io.IoErr`: Drives all spawned fibers on sched until none remain alive.
+- `fn scheduler_run(sched: *Scheduler) !io.IoErr`: Drives all spawned fibers on sched until none remain alive.
 
 ## std/fiber
 
 - `enum State { Suspended, Running, Done, Panicked }`
 - `enum FiberErr { InvalidInput, System(isize), Panicked }`: Why a fiber did not start or did not finish.
 - `nocopy struct Fiber { // The saved stack pointer while the fiber is not running. sp: usize, // The resumer's saved stack pointer while the fiber runs. caller: usize, mapping: []u8, work: fn(rawptr), context: rawptr, state: State, isolated: bool, // The fiber that was running when this one was resumed. previous: *Fiber, message: [256]u8, message_length: usize, }`
-- `fn alloc<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr`: A suspended fiber that runs work(context) when first resumed, on an owned stack of stack_size bytes.
-- `fn alloc_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr`: As alloc, for a fiber whose panics stop only the fiber: resume returns Panicked instead of the process exiting.
+- `fn alloc<C>(stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr in region`: A suspended fiber that runs work(context) when first resumed, on an owned stack of stack_size bytes.
+- `fn alloc_isolated<C>(stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr in region`: As alloc, for a fiber whose panics stop only the fiber: resume returns Panicked instead of the process exiting.
 - `fn resume(f: *Fiber) State`: Runs f until it yields, finishes or (when isolated) panics, and returns its state.
 - `fn yield_now()`: Pauses the running fiber;
 - `fn current() *Fiber`: The running fiber, or nil outside fibers.
 - `fn panic_message(f: *const Fiber) []const u8`: The text of the panic that stopped an isolated fiber, cut to 256 bytes;
 - `fn release(f: *Fiber)`: Unmaps f's stack.
-- `fn run_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !FiberErr`: Runs work(context) on a new isolated fiber until it finishes, resuming it each time it yields.
+- `fn run_isolated<C>(stack_size: usize, work: fn(*C), context: *C) !FiberErr`: Runs work(context) on a new isolated fiber until it finishes, resuming it each time it yields.
 - `const StackGuard: usize = os.StackGuard`: Bytes of no access below every stack: 64 KiB covers 64 KiB pages.
 - `const StackGuard: usize = 65536`: Bytes of no access below every stack: four 16 KiB pages.
-- `nocopy struct WorkPool { workers: [POOL_MAX_WORKERS]WorkerSlot, worker_count: usize, stack_size: usize, arena: *mem.Arena, alloc_mu: sync.Mutex, free_list: *Fiber, free_count: usize, global_mu: sync.Mutex, wake_cond: sync.Condition, idle_cond: sync.Condition, global_q: [GLOBAL_Q_CAP]*Fiber, global_head: usize, global_count: usize, pending: atomic.AtomicUsize, steals: atomic.AtomicUsize, completed: atomic.AtomicUsize, stopping: atomic.AtomicU32, }`
-- `const DefaultStackSize: usize = 64 * mem.KiB`: Default per-fiber stack size used by pool_open when PoolOptions.stack_size is 0.
+- `nocopy struct WorkPool { workers: [POOL_MAX_WORKERS]WorkerSlot, worker_count: usize, stack_size: usize, alloc: PoolAlloc, alloc_mu: sync.Mutex, free_list: *Fiber, free_count: usize, global_mu: sync.Mutex, wake_cond: sync.Condition, idle_cond: sync.Condition, global_q: [GLOBAL_Q_CAP]*Fiber, global_head: usize, global_count: usize, pending: atomic.AtomicUsize, steals: atomic.AtomicUsize, completed: atomic.AtomicUsize, stopping: atomic.AtomicU32, }`
+- `const DefaultStackSize: usize = 64 * 1024`: Default per-fiber stack size used by pool_open when PoolOptions.stack_size is 0.
 - `struct PoolOptions { workers: usize, stack_size: usize, }`: Options for pool_open.
-- `fn pool_open(arena: *mem.Arena, options: PoolOptions) *WorkPool!FiberErr`: Starts a multi-threaded work-stealing fiber pool, with defaults for any zero fields.
+- `fn pool_open(options: PoolOptions) *WorkPool!FiberErr in region`: Starts a multi-threaded work-stealing fiber pool, with defaults for any zero fields.
 - `fn pool_submit<C>(pool: *WorkPool, work: fn(*C), context: *C) !FiberErr`: Submits a fiber task to the work-stealing pool.
 - `fn pool_yield()`: Yields the running pool fiber back to the work-stealing scheduler.
 - `fn pool_wait_idle(pool: *WorkPool)`: Blocks until all submitted fibers have completed.
@@ -2905,9 +2757,9 @@ needs an operating system.
 
 - `struct Entry { path: str, family: str, style: str, // OS/2 usWeightClass: 400 regular, 700 bold. weight: u16, italic: bool, monospace: bool, }`
 - `const nil_entry: Entry = Entry{}`
-- `fn describe(arena: *mem.Arena, path: str, data: []const u8) Entry`: Describes a supported TrueType face.
-- `fn scan_directories(arena: *mem.Arena, directories: []const str, limit: usize) []Entry`: Walks explicit directories, at most limit entries and eight levels deep.
-- `fn scan(arena: *mem.Arena, limit: usize) []Entry`: Fonts in platform system and user directories, at most limit entries.
+- `fn describe(path: str, data: []const u8) Entry in region out`: Describes a supported TrueType face.
+- `fn scan_directories(directories: []const str, limit: usize) []Entry in region`: Walks explicit directories, at most limit entries and eight levels deep.
+- `fn scan(limit: usize) []Entry in region out`: Fonts in platform system and user directories, at most limit entries.
 - `fn find(entries: []const Entry, family: str, weight: u16, italic: bool) *const Entry`: The entry in family closest to weight and slant, or nil_entry.
 - `fn first_of(entries: []const Entry, preferred: []const str, weight: u16, italic: bool) *const Entry`: The first family in preferred that is installed, at weight and slant.
 - `fn monospace(entries: []const Entry) *const Entry`: A regular monospace face: a well-known family when installed, otherwise any face whose post table marks it fixed pitch.
@@ -2939,10 +2791,10 @@ needs an operating system.
 - `fn sync(file: *File) !io.IoErr`: Makes written data durable.
 - `fn map(file: *const File) []const u8!io.IoErr`: A read-only view of the whole file, owned by the caller until unmap.
 - `fn unmap(mapping: *[]const u8)`: Releases a mapping and empties it.
-- `fn read_all(arena: *mem.Arena, path: str, maximum: usize) []u8!io.IoErr`: Reads one complete file into arena storage, bounded by maximum.
-- `fn read_text_bounded(arena: *mem.Arena, path: str, maximum: usize) str!io.IoErr`: Reads one complete file into arena storage as `str`, bounded by maximum.
-- `fn read_text(arena: *mem.Arena, path: str) str!io.IoErr`: Reads a complete file into arena storage as `str` (default bound: 64 MiB).
-- `fn read_contents(arena: *mem.Arena, file: *File, maximum: usize) []u8!io.IoErr`: Reads the rest of file into arena storage, bounded by maximum.
+- `fn read_all(path: str, maximum: usize) []u8!io.IoErr in region`: Reads one complete file into the active region, bounded by maximum.
+- `fn read_text_bounded(path: str, maximum: usize) str!io.IoErr in region`: Reads one complete file into the active region as `str`, bounded by maximum.
+- `fn read_text(path: str) str!io.IoErr in region`: Reads a complete file into the active region as `str` (default bound: 64 MiB).
+- `fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out`: Reads the rest of file into the active region, bounded by maximum.
 - `fn write_all(path: str, source: []const u8) !io.IoErr`: Creates or replaces path with source.
 - `fn write_text(path: str, text: str) !io.IoErr`: Creates or replaces path with text.
 - `fn metadata(path: str) Metadata!io.IoErr`: Metadata for path, following symbolic links.
@@ -2962,10 +2814,10 @@ needs an operating system.
 - `fn remove_directory(path: str) !io.IoErr`: Removes the empty directory path.
 - `struct Directory { path: str, ended: bool, storage: []u8, state: DirectoryState }`: An open directory, from open_directory.
 - `fn open_directory(path: str, storage: []u8) Directory!io.IoErr`: Opens the directory path for listing with next_entry.
-- `fn open_dir(arena: *mem.Arena, path: str) Directory!io.IoErr`: Opens the directory path using a 4096-byte entry buffer from arena.
+- `fn open_dir(path: str) Directory!io.IoErr in region`: Opens the directory path using a 4096-byte entry buffer from the active region.
 - `fn next_entry(directory: *Directory) DirectoryEntry!io.IoErr`: The next entry, without "." and "..".
 - `fn close_directory(directory: *Directory)`: Closes the directory.
-- `fn list(arena: *mem.Arena, path: str) []DirectoryEntry!io.IoErr`: The names in directory path, copied into arena, without "." and "..".
+- `fn list(path: str) []DirectoryEntry!io.IoErr in region out`: The names in directory path, copied into the active region, without "." and "..".
 - `fn link_metadata(path: str) Metadata!io.IoErr`: Metadata for path itself: a symbolic link is described as a link (see is_symbolic_link), not as what it points at.
 - `fn open_no_follow(path: str) File!io.IoErr`: Opens path for reading, like open, but fails with InvalidInput when path itself is a symbolic link (on Windows, a symbolic link or a ...
 - `fn create_private(path: str) File!io.IoErr`: Creates path for writing, readable and writable by its owner only, and fails with AlreadyExists when path exists.
@@ -2977,10 +2829,10 @@ needs an operating system.
 - `fn copy_range(source: *File, offset: u64, destination: *File, length: u64, scratch: []u8) u64!io.IoErr`: Copies length bytes of source, starting at offset, to destination at its position, and advances destination's position past them.
 - `fn clone_file(source: *File, path: str, scratch: []u8) File!io.IoErr`: Creates path holding a copy of source's contents and returns it open for writing, positioned at its start.
 - `fn copy_file(source: str, destination: str, scratch: []u8) usize!io.IoErr`: Copies source to destination, replacing it, and returns the bytes copied.
-- `fn copy_file_in(arena: *mem.Arena, source: str, destination: str) usize!io.IoErr`: Copies source to destination using a temporary 16 KiB buffer in arena (rewound before returning) and returns the bytes copied.
-- `fn remove_tree_in(arena: *mem.Arena, path: str) !io.IoErr`: Recursively removes path and its contents using temporary traversal storage in arena (rewound before returning).
+- `fn copy_file_in(source: str, destination: str) usize!io.IoErr`: Copies source to destination using a 16 KiB stack buffer and returns the bytes copied.
+- `fn remove_tree_in(path: str) !io.IoErr`: Recursively removes path and its contents using temporary traversal storage in a scratch region.
 - `fn symbolic_link(target: str, link: str) !io.IoErr`: Creates the symbolic link link pointing at target.
-- `fn read_link(arena: *mem.Arena, path: str) str!io.IoErr`: The target of the symbolic link at path, in arena.
+- `fn read_link(path: str) str!io.IoErr in region`: The target of the symbolic link at path, in the active region.
 - `fn sync_directory(path: str) !io.IoErr`: Makes a directory's entries durable, such as a rename into it.
 - `const LockShared: usize = 1`: Operation flags for lock;
 - `const LockExclusive: usize = 2`
@@ -2996,14 +2848,14 @@ needs an operating system.
 - `fn write_atomic(destination: str, temporary: str, source: []const u8) !io.IoErr`: Writes source to destination through the sibling temporary file and renames it into place, so destination is either the old file or all of ...
 - `fn write_atomic_text(destination: str, temporary: str, text: str) !io.IoErr`: Writes text to destination atomically through temporary.
 - `enum AppDirectory { Home, Config, Cache, Data, Runtime }`: A per-user directory.
-- `fn app_directory(arena: *mem.Arena, kind: AppDirectory) str!io.IoErr`: The per-user directory of kind, in arena.
+- `fn app_directory(kind: AppDirectory) str!io.IoErr in region`: The per-user directory of kind, in the active region.
 - `const RemovalScratch: usize = 1048`: Scratch bytes per frame that remove_tree accepts on every platform: enough for one directory read of the longest name.
 - `struct RemovalFrame { directory: Directory, name: str, parent: isize }`: One directory remove_tree is inside: name borrows the parent frame's directory storage, and parent is the parent's descriptor (on Windows ...
 - `fn remove_tree(path: str, frames: []RemovalFrame, scratch: []u8) !io.IoErr`: Removes path and everything under it, without following symbolic links.
 - `struct Root { path: str }`: Files inside one directory, opened by names that came from outside the program: a request path, an archive entry, a name a user typed.
 - `fn check_name(name: str) !io.IoErr`: Fails with InvalidInput unless name is a plain relative name (see Root).
 - `fn open_in(root: Root, name: str) File!io.IoErr`: Opens name inside root for reading.
-- `fn read_in(arena: *mem.Arena, root: Root, name: str, maximum: usize) []u8!io.IoErr`: Reads name inside root into arena storage, bounded by maximum, like read_all.
+- `fn read_in(root: Root, name: str, maximum: usize) []u8!io.IoErr in region`: Reads name inside root into the active region, bounded by maximum, like read_all.
 - `fn metadata_in(root: Root, name: str) Metadata!io.IoErr`: Metadata for name inside root.
 
 ## std/fs/capability
@@ -3019,7 +2871,7 @@ needs an operating system.
 - `const HasDirectoryFlag: bool = true`
 - `const FixedWatchCapacity: usize = 0`: Zero means no fixed userspace slot limit;
 - `struct Watcher { descriptor: isize, active: bool, storage: []u8, used: usize, offset: usize, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }`: Zero is a closed watcher: active is false.
-- `fn open(storage: []u8) Watcher!io.IoErr`: Watches are non-recursive.
+- `fn open(storage: []u8) Watcher!io.IoErr in region`: Watches are non-recursive.
 - `fn add(state: *Watcher, path: []const u8, mask: u32) i32!io.IoErr`: Watches path;
 - `fn remove(state: *Watcher, watch: i32) !io.IoErr`
 - `fn close(state: *Watcher)`
@@ -3029,7 +2881,7 @@ needs an operating system.
 - `const HasCloseWrite: bool = false`
 - `const HasMoveCookies: bool = false`
 - `const FixedWatchCapacity: usize = 16`
-- `struct Watcher { state: *State, storage: []u8, arena: *mem.Arena, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }`: Owns one bounded allocation: at most 16 streams and 63 queued names (1023 bytes).
+- `struct Watcher { state: *State, storage: []u8, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }`: Owns one bounded allocation: at most 16 streams and 63 queued names (1023 bytes).
 - `fn add(watcher: *Watcher, path: []const u8, mask: u32) i32!io.IoErr`: Watches path;
 - `fn remove(watcher: *Watcher, id: i32) !io.IoErr`
 - `fn close(watcher: *Watcher)`
@@ -3050,7 +2902,7 @@ needs an operating system.
 - `struct Event { watch: i32, mask: u32, cookie: u32, name: []const u8, rescan: bool }`: One change.
 - `const SupportedEvents: u32 = 966`
 - `const HasDirectoryFlag: bool = false`
-- `struct Watcher { native: *Native, owner: *mem.Arena, storage: []u8, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }`: Noncopyable owner.
+- `struct Watcher { native: *Native, storage: []u8, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }`: Noncopyable owner.
 
 ## std/net
 
@@ -3079,41 +2931,48 @@ needs an operating system.
 
 - `struct Ipv4 { a: u8, b: u8, c: u8, d: u8 }`
 - `struct Ipv6 { bytes: [16]u8 }`
-- `fn query_ipv4(arena: *mem.Arena, name: str, identifier: u16) []u8!io.IoErr`: An A query for name, in arena.
-- `fn query_ipv6(arena: *mem.Arena, name: str, identifier: u16) []u8!io.IoErr`: An AAAA query for name, in arena, by the rules of query_ipv4.
-- `fn parse_ipv4(arena: *mem.Arena, packet: []const u8, identifier: u16, name: str) []Ipv4!io.IoErr`: Complete arena-owned answers, invalidated by rewind/reset/release.
-- `fn parse_ipv6(arena: *mem.Arena, packet: []const u8, identifier: u16, name: str) []Ipv6!io.IoErr`
-- `fn resolve_ipv4(arena: *mem.Arena, name: str, server: *const socket.Ipv4Address, timeout: i64) []Ipv4!io.IoErr`: The server transport address is IPv4;
-- `fn resolve_ipv6(arena: *mem.Arena, name: str, server: *const socket.Ipv4Address, timeout: i64) []Ipv6!io.IoErr`
+- `fn query_ipv4(name: str, identifier: u16) []u8!io.IoErr in region`: An A query for name, allocated in the active region.
+- `fn query_ipv6(name: str, identifier: u16) []u8!io.IoErr in region`: An AAAA query for name, allocated in the active region, by the rules of query_ipv4.
+- `fn parse_ipv4(packet: []const u8, identifier: u16, name: str) []Ipv4!io.IoErr in region`: Complete region-owned answers.
+- `fn parse_ipv6(packet: []const u8, identifier: u16, name: str) []Ipv6!io.IoErr in region`
+- `fn resolve_ipv4(name: str, server: *const socket.Ipv4Address, timeout: i64) []Ipv4!io.IoErr in region`: The server transport address is IPv4;
+- `fn resolve_ipv6(name: str, server: *const socket.Ipv4Address, timeout: i64) []Ipv6!io.IoErr in region`
 - `fn parse_ipv4_literal(text: str) Ipv4!`: Parses a dotted-quad IPv4 literal ("127.0.0.1") into an Ipv4 value.
 - `fn parse_ipv6_literal(text: str) Ipv6!`: Parses an IPv6 literal (with optional surrounding `[...]` and optional `%zone` suffix, including `::` compression and IPv4-mapped ...
-- `fn lookup_hosts_ipv4(arena: *mem.Arena, name: str) []Ipv4!io.IoErr`: Looks up IPv4 entries for name in the OS hosts file (/etc/hosts on Unix).
-- `fn lookup_hosts_ipv6(arena: *mem.Arena, name: str) []Ipv6!io.IoErr`: Looks up IPv6 entries for name in the OS hosts file (/etc/hosts on Unix).
-- `fn system_nameservers(arena: *mem.Arena) []socket.Ipv4Address`: Reads IPv4 nameservers from /etc/resolv.conf, falling back to public resolvers (1.1.1.1, 8.8.8.8) only when no system resolv.conf entries ...
-- `fn lookup_ipv4(arena: *mem.Arena, name: str, timeout: i64) []Ipv4!io.IoErr`: Resolves a hostname or IPv4 literal to one or more IPv4 addresses using: 1.
-- `fn lookup_ipv6(arena: *mem.Arena, name: str, timeout: i64) []Ipv6!io.IoErr`: Resolves a hostname or IPv6 literal to one or more IPv6 (AAAA) addresses using: 1.
+- `fn lookup_hosts_ipv4(name: str) []Ipv4!io.IoErr in region out`: Looks up IPv4 entries for name in the OS hosts file (/etc/hosts on Unix).
+- `fn lookup_hosts_ipv6(name: str) []Ipv6!io.IoErr in region out`: Looks up IPv6 entries for name in the OS hosts file (/etc/hosts on Unix).
+- `fn system_nameservers() []socket.Ipv4Address in region out`: Reads IPv4 nameservers from /etc/resolv.conf, falling back to public resolvers (1.1.1.1, 8.8.8.8) only when no system resolv.conf entries ...
+- `fn lookup_ipv4(name: str, timeout: i64) []Ipv4!io.IoErr in region out`: Resolves a hostname or IPv4 literal to one or more IPv4 addresses using: 1.
+- `fn lookup_ipv6(name: str, timeout: i64) []Ipv6!io.IoErr in region out`: Resolves a hostname or IPv6 literal to one or more IPv6 (AAAA) addresses using: 1.
 
 ## std/net/http
 
 - `struct ClientResponse { raw: []u8, body: []u8, status: u16, }`
 - `fn response_body_str(response: *const ClientResponse) str`: The response body viewed as str (zero-copy view into response.body).
-- `fn client_do(arena: *mem.Arena, input: io.Reader, output: io.Writer, method: str, target: str, host: str, body: []const u8) ClientResponse!io.IoErr`: Complete exchange;
-- `fn client_do_connection(arena: *mem.Arena, connection: *net.Connection, method: str, target: str, host: str, body: []const u8) ClientResponse!io.IoErr`
-- `fn write_request(arena: *mem.Arena, method: str, target: str, host: str, body: []const u8) []u8`: A complete HTTP/1.1 request with Connection: close, in arena.
-- `fn write_response(arena: *mem.Arena, code: u16, reason: str, content_type: str, body: []const u8) []u8`: A complete HTTP/1.1 response with Connection: close, in arena.
+- `fn client_do(input: io.Reader, output: io.Writer, method: str, target: str, host: str, body: []const u8) ClientResponse!io.IoErr in region out`: Complete exchange;
+- `fn client_do_connection(connection: *net.Connection, method: str, target: str, host: str, body: []const u8) ClientResponse!io.IoErr in region`
+- `fn write_request(method: str, target: str, host: str, body: []const u8) []u8 in region`: A complete HTTP/1.1 request with Connection: close, in the active region.
+- `fn write_response(code: u16, reason: str, content_type: str, body: []const u8) []u8 in region`: A complete HTTP/1.1 response with Connection: close, in the active region.
 - `struct ClientRequest { method: str, target: str, host: str, headers: []const Header, body: []const u8, keep_alive: bool, }`
-- `fn write_request_with( arena: *mem.Arena, method: str, target: str, host: str, headers: []const Header, body: []const u8, keep_alive: bool, ) []u8`
+- `fn write_request_with( method: str, target: str, host: str, headers: []const Header, body: []const u8, keep_alive: bool, ) []u8 in region`
 - `fn client_header(response: *const ClientResponse, name: str) str!io.IoErr`: Case-insensitive header lookup on a ClientResponse.
-- `fn client_do_with( arena: *mem.Arena, input: io.Reader, output: io.Writer, request: ClientRequest, ) ClientResponse!io.IoErr`
+- `fn client_do_with( input: io.Reader, output: io.Writer, request: ClientRequest, ) ClientResponse!io.IoErr in region out`
 - `struct TlsTransport { handle: rawptr, reader: io.Reader, writer: io.Writer, close: fn(rawptr), }`: Optional custom TLS transport returned by ClientPool.tls_dial (for example, to plug in std/net/tls for TLS 1.2 / OpenSSL or custom mTLS ...
-- `type TlsDialFn = fn(*mem.Arena, rawptr, *net.Connection, str) TlsTransport!io.IoErr`
+- `type TlsDialFn = fn(rawptr, *net.Connection, str) TlsTransport!io.IoErr in region`
 - `nocopy struct ClientPool { entries: [8]PooledConn, tls_insecure_skip_verify: bool, tls_anchors: []const []const u8, tls_now_unix: i64, // Per-operation socket/DNS timeout in nanoseconds; 0 disables timeouts. timeout_ns: i64, // Optional explicit DNS server for testing or custom resolution. dns_server: socket.Ipv4Address, has_dns_server: bool, // Optional custom TLS dialer (overrides built-in pure-Dyn tls13 when non-nil). tls_dial: TlsDialFn, tls_dial_user: rawptr, }`
-- `fn pool_load_system_roots(arena: *mem.Arena, pool: *ClientPool) !io.IoErr`: Preloads OS system root CAs into pool from a pool-lived arena so repeated HTTPS handshakes do not re-read the OS certificate bundle.
+- `fn pool_load_system_roots(pool: *ClientPool) !io.IoErr in region`: Preloads OS system root CAs into pool from the active region so repeated HTTPS handshakes do not re-read the OS certificate bundle.
 - `fn pool_close(pool: *ClientPool)`
-- `fn client_fetch( arena: *mem.Arena, pool: *ClientPool, url_text: str, method: str, headers: []const Header, body: []const u8, max_redirects: u32, ) ClientResponse!io.IoErr`: Performs an HTTP/HTTPS request with DNS resolution (IPv4 + IPv6), OS system CA roots, connection pooling, custom headers, keep-alive reuse ...
-- `fn client_request( arena: *mem.Arena, url_text: str, method: str, headers: []const Header, body: []const u8, ) ClientResponse!io.IoErr`: One-shot HTTP/HTTPS request with DNS, OS root CAs, redirects (up to 5), and a 30-second default timeout.
-- `fn client_get(arena: *mem.Arena, url_text: str) ClientResponse!io.IoErr`: One-shot HTTP/HTTPS GET request.
-- `fn client_post( arena: *mem.Arena, url_text: str, content_type: str, body: []const u8, ) ClientResponse!io.IoErr`: One-shot HTTP/HTTPS POST request with Content-Type and body.
+- `fn client_fetch( pool: *ClientPool, url_text: str, method: str, headers: []const Header, body: []const u8, max_redirects: u32, ) ClientResponse!io.IoErr in region out`: Performs an HTTP/HTTPS request with DNS resolution (IPv4 + IPv6), OS system CA roots, connection pooling, custom headers, keep-alive reuse ...
+- `struct FetchOptions { method: str, headers: []const Header, body: []const u8, max_redirects: u32, no_redirects: bool, }`: Options for client_fetch_with.
+- `fn client_fetch_with( pool: *ClientPool, url_text: str, options: FetchOptions, ) ClientResponse!io.IoErr in region`: Performs an HTTP/HTTPS request on pool using FetchOptions.
+- `fn client_request( url_text: str, method: str, headers: []const Header, body: []const u8, ) ClientResponse!io.IoErr in region`: One-shot HTTP/HTTPS request with DNS, OS root CAs, redirects (up to 5), and a 30-second default timeout.
+- `fn client_get(url_text: str) ClientResponse!io.IoErr in region`: One-shot HTTP/HTTPS GET request.
+- `fn client_post( url_text: str, content_type: str, body: []const u8, ) ClientResponse!io.IoErr in region`: One-shot HTTP/HTTPS POST request with Content-Type and body.
+- `fn client_put( url_text: str, content_type: str, body: []const u8, ) ClientResponse!io.IoErr in region`: One-shot HTTP/HTTPS PUT request with Content-Type and body.
+- `fn client_patch( url_text: str, content_type: str, body: []const u8, ) ClientResponse!io.IoErr in region`: One-shot HTTP/HTTPS PATCH request with Content-Type and body.
+- `fn client_delete(url_text: str) ClientResponse!io.IoErr in region`: One-shot HTTP/HTTPS DELETE request.
+- `fn client_get_json<T>(url_text: str) T!io.IoErr in region out`: One-shot GET request expecting a 2xx JSON response decoded into T in the active region.
+- `fn client_post_json<Res, Req>(url_text: str, payload: Req) Res!io.IoErr in region out`: One-shot POST request that marshals payload as JSON and decodes a 2xx JSON response into Res in the active region.
 - `const CompressMinimum: usize = 1024`: Bodies shorter than this go out as they are: a gzip member has 18 bytes of framing, and small bodies fit one packet either way.
 - `const CompressHeaders: usize = 30`: Extra headers respond_compressed can carry besides Content-Encoding and Vary.
 - `fn respond_compressed(response: *Response, request: *const Request, body: []const u8, options: ResponseOptions, level: i32, encoder: *deflate.Encoder) !io.IoErr`: Like respond, with body gzipped at level (1-9) when that helps: the content type compresses (text, JSON, XML, SVG, JavaScript ...
@@ -3131,6 +2990,8 @@ needs an operating system.
 - `fn query_or(request: *const Request, name: str, destination: []u8, fallback: str) str!io.IoErr`: query for a parameter that may be missing: fallback when it is absent.
 - `fn form(request: *const Request, name: str, destination: []u8) str!io.IoErr`: Decoded urlencoded body field name into destination, by the rules of query.
 - `fn form_or(request: *const Request, name: str, destination: []u8, fallback: str) str!io.IoErr`: form for a field that may be missing, by the rules of query_or.
+- `fn query_as<V>(request: *const Request, name: str) V!io.IoErr`: Decodes and parses a query parameter as V (integer, float or bool via core/parse).
+- `fn query_as_or<V>(request: *const Request, name: str, fallback: V) V!io.IoErr`: query_as for a parameter that may be missing: returns fallback when absent, and still fails when present but malformed or too long.
 - `enum Framing { None, Length, Chunked, Close }`
 - `struct HttpHead { framing: Framing, code: u16, header_length: usize, content_length: usize, keep_alive: bool, chunked: bool }`: Parser offsets are byte positions in the supplied input;
 - `struct Url { scheme: str, host: str, port: u16, target: str, secure: bool }`
@@ -3208,30 +3069,36 @@ needs an operating system.
 - `fn next_part(reader: *Parts) Part!io.IoErr`
 - `fn text(response: *Response, code: u16, body: str) !io.IoErr`: A plain-text body with status code.
 - `fn json(response: *Response, code: u16, body: str) !io.IoErr`: A JSON body with status code, not cached.
-- `fn json_value<T>(arena: *mem.Arena, response: *Response, code: u16, value: T) !io.IoErr`: Marshals value as JSON using temporary storage in arena and writes the reply.
-- `fn read_json<T>(arena: *mem.Arena, request: *const Request) T!io.IoErr`: Decodes request.body as JSON into T, allocating any decoded slices in arena.
+- `fn json_value<T>(response: *Response, code: u16, value: T) !io.IoErr`: Marshals value as JSON using temporary storage and writes the reply.
+- `fn read_json<T>(request: *const Request) T!io.IoErr in region`: Decodes request.body as JSON into T, allocating any decoded slices in the active region.
 - `fn redirect(response: *Response, location: str, cookies: []const Cookie) !io.IoErr`: 303 See Other to location, setting cookies (none is fine): the answer to a form post.
 - `fn page_writer(response: *Response, fallback: []u8) html.Writer`: A Writer for an HTML page (see page): over the response's send buffer when it is free, so the page goes out without a copy, else over ...
 - `fn page(response: *Response, code: u16, rendered: *const html.Writer) !io.IoErr`: Sends the page from page_writer with code as text/html, not cached, with Content-Security-Policy default-src 'self' and ...
-- `struct Route<T> { method: str, pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr, }`: A route table is data: a module-level array of routes, checked once by router and run by dispatch.
-- `fn get<T>(pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T>`
-- `fn post<T>(pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T>`
-- `fn put<T>(pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T>`
-- `fn patch<T>(pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T>`
-- `fn delete<T>(pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T>`
-- `fn route<T>(method: str, pattern: str, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T>`: A route for any other method.
-- `struct Router<T> { routes: []const Route<T>, state: *T, // Runs when no route matches the path; nil answers 404. fallback: fn(*Response, *const Request, *T) !io.IoErr, failed: bool, failure: io.IoErr, failed_route: usize, }`: A route table bound to its state.
-- `fn router<T>(routes: []const Route<T>, state: *T) Router<T>`
-- `fn dispatch<T>(table: *Router<T>, response: *Response, request: *const Request) !io.IoErr`: Runs the matching route.
+- `struct Empty {}`: Default state type for stateless routes and routers: http.Route and http.Router default T to Empty (and E to io.IoErr), so stateless ...
+- `struct Chain<T = Empty, E = io.IoErr> { router_middlewares: []const fn(*Response, *const Request, *T, *Chain<T, E>) !E, route_middlewares: []const fn(*Response, *const Request, *T, *Chain<T, E>) !E, index: usize, kind: ChainKind, handler: fn(*Response, *const Request, *T) !E, mount_dispatch: fn(*Response, *const Request, rawptr) !io.IoErr, mount_target: rawptr, mount_prefix: str, allow: str, io_failed: bool, io_error: io.IoErr, }`: Execution cursor for a middleware chain ending at a route handler, mounted sub-router, fallback, 404 or 405.
+- `struct Route<T = Empty, E = io.IoErr> { method: str, pattern: str, handler: fn(*Response, *const Request, *T) !E, // Per-route middlewares, run after router.middlewares and before handler. middlewares: []const fn(*Response, *const Request, *T, *Chain<T, E>) !E, // Set by mount to dispatch prefix-matched requests to a child router with // its own state and error types. mount_dispatch: fn(*Response, *const Request, rawptr) !io.IoErr, mount_target: rawptr, mount_failed: bool, }`: A route table is data: a module-level or local array of routes, checked once by router and run by dispatch.
+- `fn get<T, E>(pattern: str, handler: fn(*Response, *const Request, *T) !E) Route<T, E>`
+- `fn post<T, E>(pattern: str, handler: fn(*Response, *const Request, *T) !E) Route<T, E>`
+- `fn put<T, E>(pattern: str, handler: fn(*Response, *const Request, *T) !E) Route<T, E>`
+- `fn patch<T, E>(pattern: str, handler: fn(*Response, *const Request, *T) !E) Route<T, E>`
+- `fn delete<T, E>(pattern: str, handler: fn(*Response, *const Request, *T) !E) Route<T, E>`
+- `fn route<T, E>(method: str, pattern: str, handler: fn(*Response, *const Request, *T) !E) Route<T, E>`: A route for any other method.
+- `fn wrap<T, E>(item: Route<T, E>, middlewares: []const fn(*Response, *const Request, *T, *Chain<T, E>) !E) Route<T, E>`: Attaches per-route middlewares to item (run in order, outermost first, after router.middlewares and before the route's handler or mounted ...
+- `struct Router<T = Empty, E = io.IoErr> { routes: []const Route<T, E>, state: *T, // Runs when no route matches the path; nil answers 404. fallback: fn(*Response, *const Request, *T) !E, // Runs around every request dispatched by this router, outermost first. middlewares: []const fn(*Response, *const Request, *T, *Chain<T, E>) !E, // Maps an uncaught handler or middleware error to an HTTP response when // nothing has been written yet. nil propagates the failure to the server. on_error: fn(*Response, *const Request, *T, E) !io.IoErr, failed: bool, failure: io.IoErr, failed_route: usize, }`: A route table bound to its state.
+- `fn mount<Parent = Empty, ParentErr = io.IoErr, Child, ChildErr>(prefix: str, child: *Router<Child, ChildErr>) Route<Parent, ParentErr>`: Mounts a child router (with any state and error type) under prefix ("/auth", "/api/v1", or "/").
+- `fn router<T, E>(routes: []const Route<T, E>, state: *T) Router<T, E>`
+- `fn next<T, E>(chain: *Chain<T, E>, response: *Response, request: *const Request, state: *T) !E`: Advances a middleware chain to the next middleware, or invokes the matched handler, mounted sub-router, fallback, 404 or 405 when none ...
+- `fn dispatch<T, E>(table: *Router<T, E>, response: *Response, request: *const Request) !io.IoErr`: Runs the matching route.
 - `fn param(request: *const Request, name: str) str!io.IoErr`: Path parameter captured by a route pattern, still percent-encoded.
+- `fn param_as<V>(request: *const Request, name: str) V!io.IoErr`: Parses a captured path parameter as V (integer, float or bool via core/parse).
 - `struct Asset { // URL path below the mount, without a leading slash: "css/app.css". path: str, content_type: str, body: []const u8, // Empty when gzip would not be smaller. gzip: []const u8, // Quoted strong validator: "\"0123456789abcdef\"". etag: str, // Unix seconds for Last-Modified, or 0 to leave it out. modified: i64, }`
 - `struct Assets { items: []Asset, count: usize }`: Assets in caller storage;
 - `fn content_type(name: str) str`: Content type for a file name by its extension, ASCII case-insensitive: "app.CSS" is text/css.
-- `fn push_asset(arena: *mem.Arena, path: str, body: []const u8) Asset`: An Asset for body with path, in arena: content type from the extension, the strong ETag from a 64-bit FNV-1a hash, and a gzip copy at level ...
-- `fn assets_of(arena: *mem.Arena, pairs: ...[]const u8) Assets`: Assets from path, body pairs, such as ("app.js", #load("static/app.js")), sorted for find_asset.
+- `fn push_asset(path: str, body: []const u8) Asset in region out`: An Asset for body with path, in the active region: content type from the extension, the strong ETag from a 64-bit FNV-1a hash, and a gzip ...
+- `fn assets_of(pairs: ...[]const u8) Assets in region`: Assets from path, body pairs, such as ("app.js", #load("static/app.js")), sorted for find_asset.
 - `fn sort_assets(assets: *Assets)`: Orders assets by path so find_asset can search them, in O(n log n) without allocating;
 - `fn find_asset(assets: *const Assets, path: str) *const Asset`: The asset at path, or nil.
-- `fn load_directory(arena: *mem.Arena, root: str, storage: []Asset, maximum: usize) Assets!io.IoErr`: Every regular file below root, recursively, read into arena as assets in storage, sorted.
+- `fn load_directory(root: str, storage: []Asset, maximum: usize) Assets!io.IoErr in region`: Every regular file below root, recursively, read into the active region as assets in storage, sorted.
 - `fn accepts_encoding(request: *const Request, coding: str) bool`: Whether the request's Accept-Encoding allows coding (RFC 9110 12.5.3): it is listed, or "*" is, with a q-value above zero.
 - `fn etag_matches(request: *const Request, etag: str) bool`: If-None-Match against etag: "*" or a listed tag, comparing weakly (W/ prefixes ignored), as RFC 9110 13.1.2 requires for GET and HEAD.
 - `struct ByteRange { start: usize, end: usize }`: A single byte range of a representation, as a half-open interval.
@@ -3244,14 +3111,14 @@ needs an operating system.
 - `struct ChunkStep { consumed: usize, data: []const u8, ended: bool }`: consumed bytes of input were used;
 - `fn chunk_reader() ChunkReader`
 - `fn chunk_step(reader: *ChunkReader, input: []const u8) ChunkStep!parse.ParseErr`: Reads framing from input until it reaches data, the end of the body or the end of input.
-- `fn decode_chunked(arena: *mem.Arena, input: []const u8) Chunked!parse.ParseErr`: Validate the complete wire before allocating or writing decoded payload.
+- `fn decode_chunked(input: []const u8) Chunked!parse.ParseErr in region`: Validate the complete wire before allocating or writing decoded payload.
 - `struct Chunked { value: []u8, consumed: usize }`: A decoded body, and how many input bytes its framing took.
 - `fn parse_url(input: str) Url!parse.ParseErr`: An http or https URL with its host, port and request target.
 
 ## std/net/http/evented
 
 - `fn receive_body<J>(response: *http.Response, data: *J, chunk: fn(*J, []const u8) bool, finish: fn(*http.Response, *const http.Request, *J, BodyEnd) !io.IoErr) !io.IoErr`: In Config.large_body: reads the request body as it arrives instead of buffering it.
-- `struct Config { // Connections each worker can hold open at once. Further accepts wait in // the listen backlog. connections_per_worker: usize, receive_size: usize, send_size: usize, // Optional fixed overflow blocks shared by this worker's connections. Both // zero disables pooling. Blocks must exceed send_size. A drained or closed // connection returns its block; an exhausted pool uses synchronous flushing. overflow_send_size: usize, overflow_send_count: usize, // Optional per-worker pool of large receive blocks for request bodies // bigger than receive_size, up to upload_size bytes with the head. A // request borrows one block until it is handled; with none free it gets // 503. Both zero disables: larger requests get 413. Blocks must exceed // receive_size. upload_size: usize, upload_count: usize, // Closes connections with no complete request activity for this long, in // nanoseconds. Zero disables. idle_timeout: i64, // Longest a worker waits on one client during a synchronous large flush. write_timeout: i64, stack_size: usize, // nil for plain TCP. Must stay alive and unchanged until join returns. transport: *const Transport, // nil starts std/thread threads. Workers that call C libraries need // threads with libc state: pass std/thread/posix spawner(). Must stay alive // until join returns. spawner: *const threading.Spawner, // What a new connection gets when every slot of its worker is busy and no // idle keep-alive connection can be evicted. overflow: Overflow, // A new client may close a keep-alive connection idle at least this long // when every slot is busy, in nanoseconds. Negative never evicts. evict_idle_after: i64, // Thread pool for run. nil: run fails with Unsupported. Work that calls C // libraries needs a pool started on threads with libc state. Must stay alive // until join returns. pool: *tasks.Pool, // Bytes of job storage per connection for run (see job). job_size: usize, // Per worker inbox for send, publish and close_peer: messages and payload // bytes accepted between two loop passes. A full inbox fails the post. inbox_messages: usize, inbox_bytes: usize, // WebSocket messages, on the worker thread. nil ignores them. The payload is // valid only during the call. on_message: fn(*const Message), // Message.context for on_message. Workers share it: synchronize what it // points to. message_context: rawptr, // Requests whose body is larger than any buffer here (upload_size, else // receive_size), set with large_bodies(handler): the handler is called // with the head only, and answers, or reads the body in pieces with // receive_body. Left zero, they get 413 and no streaming code is linked. large_body: LargeBodies, // Requests too large for the server that large_body does not take, // called with what was read of the request (the head when it fit). It // answers like any handler; the connection closes after. nil, or no // answer, sends 413. on_too_large: http.Handler, // Clients turned away for lack of room (Overflow.Reject, or no upload slot), // called with an empty request before anything is read. It answers like any // handler; the connection closes after. nil, or no answer, sends 503 with // Retry-After. on_busy: http.Handler, // HTTP/2: prior-knowledge cleartext clients, and TLS clients whose ALPN // chose "h2" (Transport.protocol). Needs receive_size of at least 17 KiB. // http2_connections state blocks (about 21 KiB each) bound the HTTP/2 // connections per worker; http2_slots request slots (receive_size plus // job_size each) bound the streams in progress per worker. // Set with http2(); left zero, no HTTP/2 code is linked. http2: Http2, http2_connections: usize, http2_slots: usize, // HTTP/3 on a UDP socket at the TCP listener's address, through quic // (std/net/http/evented/tls supplies OpenSSL's). Needs http2: QUIC // connections take its state blocks and request slots. TCP responses then // carry Alt-Svc. quic must stay alive until join returns. // Set with http3(); left zero, no HTTP/3 code is linked. http3: Http3, quic: *const Quic, // Bytes of each worker's request arena (see arena): scratch a handler // allocates from and never frees, reset before the next handler runs. request_arena_size: usize, // When set, one line per answered request: client, method, path, status // and microseconds in the handler (and its finish, for run and later). access_log: *log.Logger, // When nonzero, a warning line for every handler that runs at least this // many microseconds, a sign of blocking work on the event loop (move it to // run). It goes to access_log, or to standard error without one. slow_handler_microseconds: u64, // gzip level (1-9) for respond_gzip; each worker keeps one encoder // workspace (about 300 KiB). Zero sends bodies uncompressed. compress_level: i32, }`
+- `struct Config { // Connections each worker can hold open at once. Further accepts wait in // the listen backlog. connections_per_worker: usize, receive_size: usize, send_size: usize, // Optional fixed overflow blocks shared by this worker's connections. Both // zero disables pooling. Blocks must exceed send_size. A drained or closed // connection returns its block; an exhausted pool uses synchronous flushing. overflow_send_size: usize, overflow_send_count: usize, // Optional per-worker pool of large receive blocks for request bodies // bigger than receive_size, up to upload_size bytes with the head. A // request borrows one block until it is handled; with none free it gets // 503. Both zero disables: larger requests get 413. Blocks must exceed // receive_size. upload_size: usize, upload_count: usize, // Closes connections with no complete request activity for this long, in // nanoseconds. Zero disables. idle_timeout: i64, // Longest a worker waits on one client during a synchronous large flush. write_timeout: i64, stack_size: usize, // nil for plain TCP. Must stay alive and unchanged until join returns. transport: *const Transport, // nil starts std/thread threads. Workers that call C libraries need // threads with libc state: pass std/thread/posix spawner(). Must stay alive // until join returns. spawner: *const threading.Spawner, // What a new connection gets when every slot of its worker is busy and no // idle keep-alive connection can be evicted. overflow: Overflow, // A new client may close a keep-alive connection idle at least this long // when every slot is busy, in nanoseconds. Negative never evicts. evict_idle_after: i64, // Thread pool for run. nil: run fails with Unsupported. Work that calls C // libraries needs a pool started on threads with libc state. Must stay alive // until join returns. pool: *tasks.Pool, // Bytes of job storage per connection for run (see job). job_size: usize, // Per worker inbox for send, publish and close_peer: messages and payload // bytes accepted between two loop passes. A full inbox fails the post. inbox_messages: usize, inbox_bytes: usize, // WebSocket messages, on the worker thread. nil ignores them. The payload is // valid only during the call. on_message: fn(*const Message), // Message.context for on_message. Workers share it: synchronize what it // points to. message_context: rawptr, // Requests whose body is larger than any buffer here (upload_size, else // receive_size), set with large_bodies(handler): the handler is called // with the head only, and answers, or reads the body in pieces with // receive_body. Left zero, they get 413 and no streaming code is linked. large_body: LargeBodies, // Requests too large for the server that large_body does not take, // called with what was read of the request (the head when it fit). It // answers like any handler; the connection closes after. nil, or no // answer, sends 413. on_too_large: http.Handler, // Clients turned away for lack of room (Overflow.Reject, or no upload slot), // called with an empty request before anything is read. It answers like any // handler; the connection closes after. nil, or no answer, sends 503 with // Retry-After. on_busy: http.Handler, // HTTP/2: prior-knowledge cleartext clients, and TLS clients whose ALPN // chose "h2" (Transport.protocol). Needs receive_size of at least 17 KiB. // http2_connections state blocks (about 21 KiB each) bound the HTTP/2 // connections per worker; http2_slots request slots (receive_size plus // job_size each) bound the streams in progress per worker. // Set with http2(); left zero, no HTTP/2 code is linked. http2: Http2, http2_connections: usize, http2_slots: usize, // HTTP/3 on a UDP socket at the TCP listener's address, through quic // (std/net/http/evented/tls supplies OpenSSL's). Needs http2: QUIC // connections take its state blocks and request slots. TCP responses then // carry Alt-Svc. quic must stay alive until join returns. // Set with http3(); left zero, no HTTP/3 code is linked. http3: Http3, quic: *const Quic, // Bytes of each worker's request region: scratch a handler // allocates from and never frees, reset before the next handler runs. request_arena_size: usize, // When set, one line per answered request: client, method, path, status // and microseconds in the handler (and its finish, for run and later). access_log: *log.Logger, // When nonzero, a warning line for every handler that runs at least this // many microseconds, a sign of blocking work on the event loop (move it to // run). It goes to access_log, or to standard error without one. slow_handler_microseconds: u64, // gzip level (1-9) for respond_gzip; each worker keeps one encoder // workspace (about 300 KiB). Zero sends bodies uncompressed. compress_level: i32, }`
 - `enum Overflow { Wait, Reject }`: Wait holds the client in a reserve slot until a regular one frees, then in the kernel backlog once reserve slots run out.
 - `struct Peer { worker: u32, index: u32, generation: u32, // An HTTP/2 stream on that connection; 0 for HTTP/1.1. stream: u32, }`: A stream or WebSocket connection, valid from any thread.
 - `enum MessageKind { Text, Binary, Closed }`
@@ -3264,33 +3131,33 @@ needs an operating system.
 - `struct Transport { data: rawptr, open: fn(rawptr, isize) rawptr, handshake: fn(rawptr) TransportIo!io.IoErr, read: fn(rawptr, []u8) TransportIo!io.IoErr, write: fn(rawptr, []const u8) TransportIo!io.IoErr, close: fn(rawptr), // The application protocol the handshake agreed on (TLS ALPN), such as // "h2"; nil when the transport has none. protocol: fn(rawptr) []const u8, // The transport calls C code that keeps per-thread state; start then // requires Config.spawner. needs_native_threads: bool, }`: A byte-stream layer over each accepted nonblocking socket, such as TLS.
 - `fn default_config() Config`
 - `fn storage_size(config: Config, worker_count: usize) usize`: Bytes of backing storage start needs for this many workers.
-- `nocopy struct Worker { thread: *threading.Thread, // Handle from Config.spawner, instead of thread. native: rawptr, listener: *net.Listener, // Set by start_shared: this worker's own SO_REUSEPORT listener. own_listener: net.Listener, handler: http.Handler, context: rawptr, config: Config, connections: []Connection, free: []usize, free_count: usize, // Connections whose requests finish after this pass's events (later). later: []usize, later_count: usize, later_done: usize, // One past the highest slot ever taken. Free slots are reused last in, // first out, so scans over connections stop here, not at the capacity. slots_used: usize, send_pool: SendPool, upload_pool: SendPool, queue: event.Queue, // False while every slot is busy: the level-triggered listener would // otherwise wake the loop continuously. listening: bool, scratch: *mem.Arena, // Set by run and later on first use, and by open_stream: the loop reaches // job and stream code only through these, so a server that never defers or // streams does not link it. on_deferred: fn(*Worker, usize) bool, on_job_done: fn(*Worker, usize), on_later: fn(*Worker), on_deliver: fn(*Worker, usize, Post, []const u8), // Where response heads are composed: 8 KiB, reused by every response this // worker writes, so none zeroes a buffer of its own. head_staging: []u8, // Shared send buffer lent to a plain TCP connection for the duration of its // handler and immediate flush, so slots whose writes drain at once never // fault pages of slot_output. send_staging: []u8, // Every slot's input and output buffers, receive_size and send_size each. slot_input: []u8, slot_output: []u8, // Job storage, job_stride bytes per slot. A slot's job arena is made on // its first job, so idle slots leave their pages untouched. job_bytes: []u8, job_stride: usize, // Why the loop stopped, reported by join. stop_failed: bool, stop_error: io.IoErr, // Set by invoke when the handler call just made failed; handled clears it. request_failed: bool, request_error: io.IoErr, stopping: atomic.AtomicU32, // Counters are written by the worker only; read them after join. accepted: u64, requests: u64, rejected: u64, // Connections closed to make room, and connections refused with 503. evicted: u64, refused: u64, id: u32, waker: event.Waker, inbox: Inbox, // Jobs submitted and not yet finished; only the worker changes it. jobs_running: usize, // Connections in regular slots, at most connections_per_worker, and // clients parked in reserve slots. serving: usize, parked: usize, // All workers started together, and whether this one has no regular slot // free: on a shared listener, a full worker leaves accepting to the others. group: []Worker, full: atomic.AtomicU32, // Current IMF-fixdate for Date headers, refreshed once per loop pass. date: [http.DateLength]u8, date_second: i64, // Workspace for respond_gzip; nil when Config.compress_level is zero. encoder: *deflate.Encoder, // The request arena; nil when Config.request_arena_size is zero. request_arena: *mem.Arena, h2: H2Pool, // HTTP/3: the UDP socket, QUIC listener, milliseconds to its next timer, // the QUIC connections' slots, and the Alt-Svc value for TCP responses. udp: isize, quic_listener: rawptr, quic_timer: i64, h3_connections: []usize, h3_count: usize, alt_svc: [48]u8, alt_svc_length: usize, }`
+- `nocopy struct Worker { thread: *threading.Thread, // Handle from Config.spawner, instead of thread. native: rawptr, listener: *net.Listener, // Set by start_shared: this worker's own SO_REUSEPORT listener. own_listener: net.Listener, handler: http.Handler, context: rawptr, config: Config, connections: []Connection, free: []usize, free_count: usize, // Connections whose requests finish after this pass's events (later). later: []usize, later_count: usize, later_done: usize, // One past the highest slot ever taken. Free slots are reused last in, // first out, so scans over connections stop here, not at the capacity. slots_used: usize, send_pool: SendPool, upload_pool: SendPool, queue: event.Queue, // False while every slot is busy: the level-triggered listener would // otherwise wake the loop continuously. listening: bool, // Set by run and later on first use, and by open_stream: the loop reaches // job and stream code only through these, so a server that never defers or // streams does not link it. on_deferred: fn(*Worker, usize) bool, on_job_done: fn(*Worker, usize), on_later: fn(*Worker), on_deliver: fn(*Worker, usize, Post, []const u8), // Where response heads are composed: 8 KiB, reused by every response this // worker writes, so none zeroes a buffer of its own. head_staging: []u8, // Shared send buffer lent to a plain TCP connection for the duration of its // handler and immediate flush, so slots whose writes drain at once never // fault pages of slot_output. send_staging: []u8, // Every slot's input and output buffers, receive_size and send_size each. slot_input: []u8, slot_output: []u8, // Job storage, job_stride bytes per slot. A slot's job region is made on // its first job, so idle slots leave their pages untouched. job_bytes: []u8, job_stride: usize, // Why the loop stopped, reported by join. stop_failed: bool, stop_error: io.IoErr, // Set by invoke when the handler call just made failed; handled clears it. request_failed: bool, request_error: io.IoErr, stopping: atomic.AtomicU32, // Counters are written by the worker only; read them after join. accepted: u64, requests: u64, rejected: u64, // Connections closed to make room, and connections refused with 503. evicted: u64, refused: u64, id: u32, waker: event.Waker, inbox: Inbox, // Jobs submitted and not yet finished; only the worker changes it. jobs_running: usize, // Connections in regular slots, at most connections_per_worker, and // clients parked in reserve slots. serving: usize, parked: usize, // All workers started together, and whether this one has no regular slot // free: on a shared listener, a full worker leaves accepting to the others. group: []Worker, full: atomic.AtomicU32, // Current IMF-fixdate for Date headers, refreshed once per loop pass. date: [http.DateLength]u8, date_second: i64, // Workspace for respond_gzip; nil when Config.compress_level is zero. encoder: *deflate.Encoder, h2: H2Pool, // HTTP/3: the UDP socket, QUIC listener, milliseconds to its next timer, // the QUIC connections' slots, and the Alt-Svc value for TCP responses. udp: isize, quic_listener: rawptr, quic_timer: i64, h3_connections: []usize, h3_count: usize, alt_svc: [48]u8, alt_svc_length: usize, }`
 - `fn state<T>(request: *const http.Request) *T`: The state a typed start or serve bound, from a request: for the untyped hooks, such as a large_bodies handler, that receive only the ...
-- `fn start<T>(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr`: Starts one event loop per worker, all accepting from listener (made nonblocking here).
-- `fn start_shared<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, backlog: usize, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr`: Like start, but every worker owns a listener on address with SO_REUSEPORT, so the kernel spreads new connections across workers instead of ...
+- `fn start<T>(workers: []Worker, listener: *net.Listener, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr in region`: Starts one event loop per worker, all accepting from listener (made nonblocking here).
+- `fn start_shared<T>(workers: []Worker, address: socket.Ipv4Address, backlog: usize, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr in region`: Like start, but every worker owns a listener on address with SO_REUSEPORT, so the kernel spreads new connections across workers instead of ...
 - `fn local_port(workers: []Worker) u16`: Local port of the first worker's listener, or 0.
 - `fn stop(workers: []Worker)`: Asks every worker to finish its current loop pass (at most about 100 ms).
 - `fn join(workers: []Worker) !io.IoErr`: Always joins every worker.
 - `fn client_ip(response: *http.Response) socket.Ip`: The client's IP and port for an evented response;
 - `fn respond_gzip(response: *http.Response, request: *const http.Request, body: []const u8, options: http.ResponseOptions) !io.IoErr`: http.respond_compressed with the worker's encoder at Config.compress_level: body is gzipped when the client accepts it and that helps.
-- `fn arena(response: *http.Response) *mem.Arena`: Scratch for the current handler, in the worker's request arena: allocate from it and never free.
 - `fn worker_index(response: *http.Response) usize`: Which of the started workers runs this handler, from 0: an index into per-worker state, such as one database connection each, which then ...
 - `type IoErr = io.IoErr`
 - `struct ListenOptions { workers: usize, connections_per_worker: usize, request_arena_size: usize, extra_arena: usize, }`: High-level options for listen and listen_handler.
 - `fn listen_handler(address: str, handler: http.Handler, options: ListenOptions) !io.IoErr`: Listens on address with a single stateless handler until SIGINT or SIGTERM.
-- `fn listen<T>(address: str, routes: []const http.Route<T>, state: *T, options: ListenOptions) !io.IoErr`: Listens on address ("127.0.0.1:8080", "localhost:8080" or ":8080") with a route table (http.get / post / ...) and the state every handler ...
-- `fn serve<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr`: Runs the server until SIGINT or SIGTERM: watches the signals first (before any thread starts, as std/process/signal requires), starts ...
-- `fn serve_router<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config, table: *http.Router<T>) !io.IoErr`: serve with a route table.
+- `fn listen_router<T, E>(address: str, table: *http.Router<T, E>, options: ListenOptions) !io.IoErr`: Listens on address ("127.0.0.1:8080", "localhost:8080" or ":8080") with a configured http.Router (including middlewares, fallback, on_error ...
+- `fn listen<T, E>(address: str, routes: []const http.Route<T, E>, state: *T, options: ListenOptions) !io.IoErr`: Listens on address ("127.0.0.1:8080", "localhost:8080" or ":8080") with a route table (http.get / post / ...) and the state every handler ...
+- `fn serve<T>(workers: []Worker, address: socket.Ipv4Address, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr in region`: Runs the server until SIGINT or SIGTERM: watches the signals first (before any thread starts, as std/process/signal requires), starts ...
+- `fn serve_router<T, E>(workers: []Worker, address: socket.Ipv4Address, config: Config, table: *http.Router<T, E>) !io.IoErr in region`: serve with a route table.
 - `const Http2Streams: usize = 100`
-- `struct Http2 { storage_size: fn(Config) usize, valid: fn(Config) bool, start: fn(*mem.Arena, *Worker), serve: fn(*Worker, usize) bool, begin: fn(*Worker, usize) bool, close_all: fn(*Worker, *Connection), release: fn(*Worker, *Connection), job_done: fn(*Worker, usize), deliver: fn(*Worker, *Connection, Post, []const u8), job: fn(*Connection) *mem.Arena, run: fn(*Connection, rawptr, fn(rawptr), fn(*http.Response, *const http.Request, rawptr) !io.IoErr) !io.IoErr, receive_body: fn(*Connection, *http.Response, rawptr, fn(rawptr, []const u8) bool, fn(*http.Response, *const http.Request, rawptr, BodyEnd) !io.IoErr) !io.IoErr, open_stream: fn(*Connection, *http.Response, http.ResponseOptions, u64) Peer!io.IoErr, upgrade: fn(*Connection, *http.Response, u64) Peer!io.IoErr, }`: HTTP/2 for Config.http2: the calls the server makes into this file.
+- `struct Http2 { storage_size: fn(Config) usize, valid: fn(Config) bool, start: fn(*Worker) in region, serve: fn(*Worker, usize) bool, begin: fn(*Worker, usize) bool, close_all: fn(*Worker, *Connection), release: fn(*Worker, *Connection), job_done: fn(*Worker, usize), deliver: fn(*Worker, *Connection, Post, []const u8), job: fn(*Connection) []u8, run: fn(*Connection, rawptr, fn(rawptr), fn(*http.Response, *const http.Request, rawptr) !io.IoErr) !io.IoErr, receive_body: fn(*Connection, *http.Response, rawptr, fn(rawptr, []const u8) bool, fn(*http.Response, *const http.Request, rawptr, BodyEnd) !io.IoErr) !io.IoErr, open_stream: fn(*Connection, *http.Response, http.ResponseOptions, u64) Peer!io.IoErr, upgrade: fn(*Connection, *http.Response, u64) Peer!io.IoErr, }`: HTTP/2 for Config.http2: the calls the server makes into this file.
 - `fn http2() Http2`: HTTP/2 for Config.http2: prior-knowledge cleartext clients and TLS clients whose ALPN chose "h2".
 - `enum QuicStatus { Ok, WouldBlock, End }`
 - `struct QuicIo { count: usize, status: QuicStatus }`
 - `struct QuicStream { handle: rawptr, id: u64, unidirectional: bool }`: An accepted stream;
 - `struct Quic { data: rawptr, // A listener over a bound nonblocking UDP socket, or nil. listen: fn(rawptr, isize) rawptr, // Processes network I/O and timers; milliseconds to the next timer or -1. handle_events: fn(rawptr) i64, accept_connection: fn(rawptr) rawptr, accept_stream: fn(rawptr) QuicStream, // A new server unidirectional stream on a connection, or nil. open_stream: fn(rawptr) rawptr, // End: the peer finished the stream; a failure: it was reset or broke. read: fn(rawptr, []u8) QuicIo!io.IoErr, // Writes what fits; true concludes the stream after source. write: fn(rawptr, []const u8, bool) QuicIo!io.IoErr, writable: fn(rawptr) usize, reset: fn(rawptr, u64), closed: fn(rawptr) bool, // Frees a stream handle. free: fn(rawptr), // Closes a connection with an application error code and frees it. close: fn(rawptr, u64), // The peer's sockaddr into the buffer; its length or 0. peer: fn(rawptr, []u8) usize, close_listener: fn(rawptr), }`: Experimental: outside the freeze.
-- `struct Http3 { storage_size: fn(Config) usize, valid: fn(Config) bool, start: fn(*mem.Arena, *Worker) !io.IoErr, close: fn(*Worker, *Connection), poll: fn(*Worker), stop: fn(*Worker), }`: HTTP/3 for Config.http3: the calls the server makes into this file.
+- `struct Http3 { storage_size: fn(Config) usize, valid: fn(Config) bool, start: fn(*Worker) !io.IoErr in region, close: fn(*Worker, *Connection), poll: fn(*Worker), stop: fn(*Worker), }`: HTTP/3 for Config.http3: the calls the server makes into this file.
 - `fn http3() Http3`: Experimental: outside the freeze.
-- `fn job<T>(response: *http.Response) *T`: Job storage for run, zeroed, in the connection's job arena: copy what the work needs into it.
+- `fn job<T>(response: *http.Response) *T`: Job storage for run, zeroed, in the connection's job slot: copy what the work needs into it.
 - `fn run<J>(response: *http.Response, data: *J, work: fn(*J), finish: fn(*http.Response, *const http.Request, *J) !io.IoErr) !io.IoErr`: Hands the request to Config.pool: work(data) runs on a pool thread, then finish answers the request on the worker thread with a fresh ...
 - `fn later<J>(response: *http.Response, data: *J, finish: fn(*http.Response, *const http.Request, *J) !io.IoErr) !io.IoErr`: Finishes the request on this worker once every connection that is ready now has had its turn: finish(response, request, data) runs after ...
 - `fn send(workers: []Worker, peer: Peer, payload: []const u8, binary: bool) !io.IoErr`: Queues payload for peer from any thread: a WebSocket text frame (binary frame when binary), or a chunk of an open stream.
@@ -3303,7 +3170,7 @@ needs an operating system.
 
 - `fn transport(context: provider.Context) evented.Transport`
 - `fn offer_http2(context: provider.Context) !io.IoErr`: Offers HTTP/2 through ALPN on context;
-- `fn quic_context(arena: *mem.Arena, certificate: str, key: str) provider.Context!io.IoErr`: A QUIC server context offering "h3" through ALPN, from PEM files.
+- `fn quic_context(certificate: str, key: str) provider.Context!io.IoErr`: A QUIC server context offering "h3" through ALPN, from PEM files.
 - `fn quic(context: provider.Context) evented.Quic`: The QUIC stack for Config.quic.
 
 ## std/net/http/session
@@ -3320,7 +3187,7 @@ needs an operating system.
 - `fn token(request: *const http.Request) str`: The request's session token, or empty when it has none of the right form.
 - `fn cached(cache: *Cache, shared: *Shared, token: str, now: i64) Session!io.IoErr`: The session for token from the cache: a store answer for it that is unexpired at now and not forgotten since.
 - `fn remember(cache: *Cache, token: str, user: i64, csrf: str, data: []const u8, expires: i64) Session!io.IoErr`: Caches what the store returned for token and returns it as a Session.
-- `fn start(arena: *mem.Arena, duration: i64) New!io.IoErr`: A fresh token and CSRF secret in arena, and the cookie that carries the token for a session that lasts duration nanoseconds (Secure ...
+- `fn start(duration: i64) New!io.IoErr in region`: A fresh token and CSRF secret in the active region, and the cookie that carries the token for a session that lasts duration nanoseconds ...
 - `fn forget(shared: *Shared) http.Cookie`: After the app deleted a session from its store: every worker's cache forgets what it holds.
 - `fn csrf_ok(session: *const Session, presented: str) bool`: Whether presented (a form field or header) is the session's CSRF secret, compared in constant time.
 
@@ -3412,17 +3279,17 @@ needs an operating system.
 - `fn selected_alpn(connection: Connection) []const u8`: Borrows provider connection memory.
 - `fn peer_certificate_alloc(connection: Connection) Certificate`: nil when the peer sent no certificate.
 - `fn certificate_release(certificate: *Certificate)`: Frees the certificate and clears the handle;
-- `fn certificate_subject(arena: *mem.Arena, certificate: Certificate) str!io.IoErr`: Complete provider-formatted subject copied into arena.
+- `fn certificate_subject(certificate: Certificate) str!io.IoErr in region`: Complete provider-formatted subject copied into the active region.
 - `fn handshake(connection: Connection) Want!io.IoErr`: Runs the handshake.
 - `fn server_handshake(connection: Connection) Want!io.IoErr`
 - `fn read(connection: Connection, destination: []u8) Attempt!io.IoErr`: Reads what is available;
 - `fn write(connection: Connection, source: []const u8) Attempt!io.IoErr`
 - `fn shutdown(connection: Connection) Want!io.IoErr`: Sends close_notify.
-- `fn error_string(arena: *mem.Arena, code: u64) str`: The provider's text for an error code, in arena.
+- `fn error_string(code: u64) str in region`: The provider's text for an error code, in the active region.
 - `fn client_config_alloc() Context!io.IoErr`
-- `fn server_config_alloc( arena: *mem.Arena, certificate: str, key: str, ) Context!io.IoErr`
+- `fn server_config_alloc( certificate: str, key: str, ) Context!io.IoErr`
 - `fn config_release(context: *Context)`: Frees the configuration and clears the handle;
-- `fn client_connection_alloc( arena: *mem.Arena, context: Context, descriptor: isize, hostname: str, ) Connection!io.IoErr`
+- `fn client_connection_alloc( context: Context, descriptor: isize, hostname: str, ) Connection!io.IoErr`
 - `fn server_connection_alloc(context: Context, descriptor: isize) Connection!io.IoErr`
 - `fn connection_release(connection: *Connection)`: Frees the connection state and clears the handle.
 - `fn reader(connection: *Connection) io.Reader`: Blocking I/O adapters borrow the Connection slot and its live handle.
@@ -3430,9 +3297,9 @@ needs an operating system.
 
 ## std/net/tls13
 
-- `fn verify_cert_chain( arena: *mem.Arena, chain_ders: []const []const u8, anchors: []const []const u8, hostname: str, ) !io.IoErr`: Verifies a leaf-first X.509 certificate chain against explicit trust anchors and optional hostname (supports Ed25519, ECDSA P-256 ...
-- `fn load_pem_roots(arena: *mem.Arena, pem_text: []const u8) []const []const u8!io.IoErr`: Decodes every `-----BEGIN CERTIFICATE-----` block in pem_text into DER slices.
-- `fn load_system_roots(arena: *mem.Arena) []const []const u8!io.IoErr`: Loads OS system root CA certificates from SSL_CERT_FILE / CURL_CA_BUNDLE (when set), the native Windows ROOT certificate store, or standard ...
+- `fn verify_cert_chain( chain_ders: []const []const u8, anchors: []const []const u8, hostname: str, ) !io.IoErr`: Verifies a leaf-first X.509 certificate chain against explicit trust anchors and optional hostname (supports Ed25519, ECDSA P-256 ...
+- `fn load_pem_roots(pem_text: []const u8) []const []const u8!io.IoErr in region`: Decodes every `-----BEGIN CERTIFICATE-----` block in pem_text into DER slices.
+- `fn load_system_roots() []const []const u8!io.IoErr in region out`: Loads OS system root CA certificates from SSL_CERT_FILE / CURL_CA_BUNDLE (when set), the native Windows ROOT certificate store, or standard ...
 - `const CIPHER_AES_256_GCM_SHA384: u16 = 0x1302`
 - `const CIPHER_CHACHA20_POLY1305_SHA256: u16 = 0x1303`
 - `const SIG_RSA_PKCS1_SHA256: u16 = 0x0401`
@@ -3450,8 +3317,8 @@ needs an operating system.
 - `nocopy struct Session { input: io.Reader, output: io.Writer, cipher_suite: u16, is_server: bool, key_updates: u32, ticket: SessionTicket, read_keys: TrafficKeys, write_keys: TrafficKeys, client_app_secret: [48]u8, server_app_secret: [48]u8, read_buf: [MAX_RECORD + 32]u8, work_buf: [MAX_RECORD + 32]u8, scratch_buf: [MAX_RECORD + 32]u8, raw_in: [4096]u8, raw_pos: usize, raw_len: usize, read_pos: usize, read_len: usize, closed: bool, }`
 - `fn hkdf_expand_label(out: []u8, secret: []const u8, label: []const u8, context: []const u8) !io.IoErr`
 - `fn derive_secret(out: []u8, secret: []const u8, label: []const u8, transcript_hash: []const u8) !io.IoErr`
-- `fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, config: ClientConfig) *Session!io.IoErr`
-- `fn server_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, config: ServerConfig) *Session!io.IoErr`
+- `fn client_handshake(input: io.Reader, output: io.Writer, config: ClientConfig) *Session!io.IoErr in region out`
+- `fn server_handshake(input: io.Reader, output: io.Writer, config: ServerConfig) *Session!io.IoErr in region`
 - `fn write(session: *Session, data: []const u8) usize!io.IoErr`
 - `fn update_keys(session: *Session, request_peer_update: bool) !io.IoErr`: Initiates a TLS 1.3 KeyUpdate (RFC 8446 §4.6.3), ratcheting write traffic keys.
 - `fn last_ticket(session: *const Session) SessionTicket`
@@ -3472,10 +3339,10 @@ needs an operating system.
 - `fn validate_upgrade_response(response: []const u8, key: []const u8) !io.IoErr`: Checks a server's 101 response for key.
 - `fn write_frame_head(destination: []u8, opcode: u8, length: usize, final: bool, masked: bool, mask: u32) []u8`: Writes the head of an RFC 6455 frame carrying length payload bytes at the start of destination: 2 to 14 bytes, the mask key last when ...
 - `fn receive(state: *WebSocketMessageState, message: []u8, control: []u8, frame: WebSocketFrame) WebSocketEvent!io.IoErr`: Adds a complete frame to the message under way.
-- `fn write_upgrade_response(arena: *mem.Arena, key: []const u8) []u8`: The 101 Switching Protocols response for key, in arena;
-- `fn write_frame(arena: *mem.Arena, opcode: u8, payload: []const u8, final: bool, masked: bool, mask: u32) []u8`: One encoded frame, in arena;
+- `fn write_upgrade_response(key: []const u8) []u8 in region`: The 101 Switching Protocols response for key, in the active region;
+- `fn write_frame(opcode: u8, payload: []const u8, final: bool, masked: bool, mask: u32) []u8 in region`: One encoded frame, in the active region;
 - `fn parse_frame(input: []const u8) WebSocketFrame!parse.ParseErr`: One frame at the start of input;
-- `fn decode_frame(arena: *mem.Arena, frame: WebSocketFrame) []u8`: The frame's payload, unmasked, in arena;
+- `fn decode_frame(frame: WebSocketFrame) []u8 in region`: The frame's payload, unmasked, in the active region;
 - `fn message_state(expect_masked: bool) WebSocketMessageState`: Server receivers require masked frames;
 - `fn connection(input: io.Reader, output: io.Writer, frames: []u8, message: []u8, control: []u8, client: bool) WebSocketConnection`: Stateful stream wrapper.
 - `fn connection_send(state: *WebSocketConnection, opcode: u8, payload: []const u8, final: bool, mask: u32) !io.IoErr`
@@ -3483,8 +3350,8 @@ needs an operating system.
 - `fn connection_pong(state: *WebSocketConnection, payload: []const u8, mask: u32) !io.IoErr`
 - `fn connection_close(state: *WebSocketConnection, payload: []const u8, mask: u32) !io.IoErr`
 - `fn connection_receive(state: *WebSocketConnection) WebSocketEvent!io.IoErr`: The next message or control frame.
-- `fn accept_connection(arena: *mem.Arena, conn: *net.Connection) WebSocketConnection!io.IoErr`: Performs the server-side RFC 6455 HTTP upgrade handshake on conn and returns a ready WebSocketConnection with arena-backed ...
-- `fn connect_connection(arena: *mem.Arena, conn: *net.Connection, host: str, path: str) WebSocketConnection!io.IoErr`: Performs the client-side RFC 6455 HTTP upgrade handshake on conn and returns a ready WebSocketConnection with arena-backed ...
+- `fn accept_connection(conn: *net.Connection) WebSocketConnection!io.IoErr in region`: Performs the server-side RFC 6455 HTTP upgrade handshake on conn and returns a ready WebSocketConnection with region-backed ...
+- `fn connect_connection(conn: *net.Connection, host: str, path: str) WebSocketConnection!io.IoErr in region`: Performs the client-side RFC 6455 HTTP upgrade handshake on conn and returns a ready WebSocketConnection with region-backed ...
 - `fn send_text(state: *WebSocketConnection, text: str) !io.IoErr`: Sends a complete UTF-8 text message (opcode 1), masking automatically for clients.
 - `fn send_binary(state: *WebSocketConnection, data: []const u8) !io.IoErr`: Sends a complete binary message (opcode 2), masking automatically for clients.
 
@@ -3548,7 +3415,7 @@ needs an operating system.
 
 ## std/os/linux
 
-- `fn process_arguments(arena: *mem.Arena) [][]const u8`: Linux exposes argv as NUL-separated bytes through procfs.
+- `fn process_arguments() [][]const u8 in region`: Linux exposes argv as NUL-separated bytes through procfs.
 - `fn process_id() isize`
 - `fn parent_process_id() isize`
 - `fn thread_id() isize`
@@ -3557,7 +3424,7 @@ needs an operating system.
 - `fn pipe() Pipe!io.IoErr`
 - `fn duplicate_to(descriptor: isize, target: isize) isize!io.IoErr`
 - `fn fork_process() isize!io.IoErr`: fork: 0 in the child, the child's id in the parent.
-- `fn execute(arena: *mem.Arena, path: []const u8, arguments: [][]const u8) isize`
+- `fn execute(path: []const u8, arguments: [][]const u8) isize`
 - `fn exit_process(status: u8)`: Ends the whole process: exit_group, so other threads end with it.
 - `fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr`: Reads the process's initial environment.
 - `fn current_directory(destination: []u8) []u8!io.IoErr`: The working directory, in destination.
@@ -3980,7 +3847,7 @@ needs an operating system.
 ## std/os/unix
 
 - `struct StartOptions { input: isize, output: isize, error: isize, directory: str, group: bool, session: bool, }`: What the child gets before exec.
-- `fn spawn(arena: *mem.Arena, path: str, arguments: []const str, environment: []const str, options: StartOptions) isize!io.IoErr`: Starts path with arguments (argv[0] first) and environment (NAME=value entries;
+- `fn spawn(path: str, arguments: []const str, environment: []const str, options: StartOptions) isize!io.IoErr`: Starts path with arguments (argv[0] first) and environment (NAME=value entries;
 - `struct Waited { process: isize, wait_status: i32 }`: wait_status is the raw status;
 - `fn wait(process: isize, nonblocking: bool) Waited!io.IoErr`: Waits for process to end, through interruptions.
 - `fn exited(status: i32) bool`
@@ -4017,7 +3884,7 @@ needs an operating system.
 - `fn pollable_ready(p: Pollable) bool`
 - `fn pollable_block(p: Pollable)`
 - `fn poll_list(list: []const Pollable, ready_out: []u32) usize`: Returns indices of ready pollables in `list` into `ready_out`.
-- `fn cli_arguments(arena: *mem.Arena) [][]const u8!io.IoErr`
+- `fn cli_arguments() [][]const u8!io.IoErr in region`
 - `struct Descriptor { fd: u32, }`
 - `fn preopen_directory(fd: u32) Descriptor`
 - `fn descriptor_open_read(dir: Descriptor, path: []const u8) InputStream!io.IoErr`
@@ -4029,7 +3896,7 @@ needs an operating system.
 - `fn read(fd: u32, bytes: []u8) usize!io.IoErr`: The count read;
 - `fn open_read(directory: u32, path: []const u8) u32!io.IoErr`: Relative to a directory descriptor granted by the host.
 - `fn random(bytes: []u8) u32`
-- `fn arguments(arena: *mem.Arena) [][]const u8!io.IoErr`: Both strings and slice descriptors belong to the supplied arena.
+- `fn arguments() [][]const u8!io.IoErr in region out`: Both strings and slice descriptors belong to the active region.
 
 ## std/os/windows
 
@@ -4078,54 +3945,57 @@ needs an operating system.
 
 ## std/process
 
-- `fn shell_quote(arena: *mem.Arena, text: str) str`: text as one POSIX shell word, in arena: wrapped in single quotes, each single quote written as '\''.
-- `fn shell_command(arena: *mem.Arena, arguments: []const str) str`: arguments as shell words separated by spaces, in arena: the command that `sh -c` runs as exactly these arguments.
-- `fn windows_quote(arena: *mem.Arena, text: str) str`: text as one Windows command-line argument (not the first), in arena: in double quotes, with each run of backslashes before a quote, and ...
-- `fn windows_command_line(arena: *mem.Arena, arguments: []const str) str!io.IoErr`: The Windows command line for arguments (argv[0] first), in arena, joined with spaces: what spawn passes to CreateProcessW, and the exact ...
-- `fn windows_arguments(arena: *mem.Arena, command_line: str) []str!io.IoErr`: Splits a Windows command line into arguments the way the Microsoft C runtime builds argv: spaces and tabs separate arguments outside double ...
+- `fn shell_quote(text: str) str in region`: text as one POSIX shell word, in the active region: wrapped in single quotes, each single quote written as '\''.
+- `fn shell_command(arguments: []const str) str in region`: arguments as shell words separated by spaces, in the active region: the command that `sh -c` runs as exactly these arguments.
+- `fn windows_quote(text: str) str in region`: text as one Windows command-line argument (not the first), in the active region: in double quotes, with each run of backslashes before a ...
+- `fn windows_command_line(arguments: []const str) str!io.IoErr in region`: The Windows command line for arguments (argv[0] first), in the active region, joined with spaces: what spawn passes to CreateProcessW, and ...
+- `fn windows_arguments(command_line: str) []str!io.IoErr in region`: Splits a Windows command line into arguments the way the Microsoft C runtime builds argv: spaces and tabs separate arguments outside double ...
 - `struct Pipe { input: isize, output: isize }`
 - `fn close_pipe(handle: isize)`: Closes one end of a pipe from open_pipe.
 - `struct PipeOptions { nonblocking_input: bool, nonblocking_output: bool }`: Which ends of a pipe from open_pipe never block.
 - `fn open_pipe(options: PipeOptions) Pipe!io.IoErr`: A pipe whose chosen ends do not block: write to output, read from input, and close both with close_pipe.
 - `fn read_pipe(handle: isize, destination: []u8) usize!io.IoErr`: Reads what is available from a pipe's input end into destination, waiting for data only on a blocking end.
 - `fn write_pipe(handle: isize, source: []const u8) usize!io.IoErr`: Writes as much of source as the pipe takes and returns that count, which may be less than source.len;
-- `fn environment_or(arena: *mem.Arena, name: str, fallback: str) str`: The variable's value in arena, or fallback when it is unset or unreadable.
-- `fn environment(arena: *mem.Arena, name: str) str!io.IoErr`: The value of environment variable name, in arena.
-- `struct Program { arena: *mem.Arena, args: []str }`: What process.start() returns: an arena that lives for the whole program and the arguments, argv[0] first, stored in it.
+- `fn environment_or(name: str, fallback: str) str in region`: The variable's value in the active region, or fallback when it is unset or unreadable.
+- `fn environment(name: str) str!io.IoErr in region out`: The value of environment variable name, in the active region.
+- `nocopy struct Program { args: []str, mem: region }`: What process.start() returns: the arguments, argv[0] first, backed by mem.
 - `fn start() Program`: Call it on main's first line: `program := process.start()`.
 - `fn process_id() isize`: Returns the current process's operating-system identifier.
 - `fn exit(code: i32)`: Terminates the current process immediately with exit status code.
-- `fn current_directory(arena: *mem.Arena) str!io.IoErr`: Returns the current process working directory as UTF-8 text in arena.
+- `fn current_directory() str!io.IoErr in region out`: Returns the current process working directory as UTF-8 text in the active region.
 - `fn set_current_directory(path: str) !io.IoErr`: Changes the current process working directory to path.
-- `fn arguments(arena: *mem.Arena) []str!io.IoErr`: Includes argv[0].
-- `fn find_executable(arena: *mem.Arena, name: str) str!io.IoErr`: The path of the program name would run as, looked up like `which` on PATH from the environment, in arena.
-- `fn find_executable_in(arena: *mem.Arena, name: str, search: str) str!io.IoErr`: The path of the program name, looked up in search, a list of directories in PATH syntax (':' between entries, ';' on Windows), in arena;
+- `fn arguments() []str!io.IoErr in region`: Includes argv[0].
+- `fn find_executable(name: str) str!io.IoErr in region`: The path of the program name would run as, looked up like `which` on PATH from the environment, in the active region.
+- `fn find_executable_in(name: str, search: str) str!io.IoErr in region`: The path of the program name, looked up in search, a list of directories in PATH syntax (':' between entries, ';' on Windows), in the ...
 - `struct Redirect { handle: isize, set: bool }`: Handles are native descriptors/HANDLE values.
 - `fn redirect(handle: isize) Redirect`: Connects the child's stream to handle.
 - `struct Options { input: Redirect, output: Redirect, error: Redirect, environment: []const str, directory: str, group: bool }`: Zero is valid: inherit all three streams, the parent's environment and directory.
-- `struct Child { handle: isize, active: bool, group: bool, job: isize }`: A running child process, in the arena spawn was given;
+- `struct Child { handle: isize, active: bool, group: bool, job: isize }`: A running child process, allocated in the active region;
 - `struct Exit { code: u32, signal: u32, finished: bool }`: How a child ended.
 - `struct Captured { output: []u8, errors: []u8, exit: Exit, timed_out: bool, limit_reached: bool }`
 - `struct CapturedText { output: str, errors: str, exit: Exit, timed_out: bool, limit_reached: bool }`
 - `fn output_str(captured: *const Captured) str`
 - `fn errors_str(captured: *const Captured) str`
-- `fn check_spawn(arena: *mem.Arena, path: str, arguments: []const str, environment: []const str, directory: str) !io.IoErr`: Fails with InvalidInput for inputs spawn rejects: an empty path or argv, NUL in any text, an environment entry without '=' (or starting ...
-- `fn spawn(arena: *mem.Arena, path: str, arguments: []const str, configuration: Options) *Child!io.IoErr`: Starts path with arguments (argv[0] first).
+- `fn check_spawn(path: str, arguments: []const str, environment: []const str, directory: str) !io.IoErr`: Fails with InvalidInput for inputs spawn rejects: an empty path or argv, NUL in any text, or an environment entry without '=' (or starting ...
+- `fn spawn(path: str, arguments: []const str, configuration: Options) *Child!io.IoErr in region`: Starts path with arguments (argv[0] first).
 - `fn wait(child: *Child, nonblocking: bool) Exit!io.IoErr`: Waits for child to end;
 - `fn terminate(child: *Child) !io.IoErr`: Kills child.
 - `fn terminate_tree(child: *Child) !io.IoErr`: Kills child and every process in its tree: the process group it leads on Linux and macOS, the Job Object on Windows.
 - `fn close(child: *Child)`: Ends everything child owns, and never fails: a child spawned with Options.group has its whole tree killed (on Windows the Job Object is ...
 - `struct CaptureOptions { timeout: i64, no_wait: bool, output_limit: usize, error_limit: usize }`: Zero limits are unlimited.
-- `fn capture(arena: *mem.Arena, path: str, arguments: []const str, configuration: Options, policy: CaptureOptions) Captured!io.IoErr`: Drains both streams fairly into growing arena slices, valid until caller rewind/reset/release.
-- `fn capture_text(arena: *mem.Arena, path: str, arguments: []const str, configuration: Options, policy: CaptureOptions) CapturedText!io.IoErr`: Like capture, returning stdout and stderr as str views over the captured arena bytes.
-- `fn windows_environment_block(arena: *mem.Arena, environment: []const str) []u16!io.IoErr`: environment as the sorted UTF-16 block CreateProcessW takes with CREATE_UNICODE_ENVIRONMENT, in arena: each NAME=value entry followed by a ...
+- `fn capture(path: str, arguments: []const str, configuration: Options, policy: CaptureOptions) Captured!io.IoErr in region out`: Drains both streams fairly into slices in the active region.
+- `fn capture_text(path: str, arguments: []const str, configuration: Options, policy: CaptureOptions) CapturedText!io.IoErr in region`: Like capture, returning stdout and stderr as str views over the captured bytes.
+- `struct RunOptions { directory: str, environment: []const str, timeout: i64, output_limit: usize, error_limit: usize, group: bool, }`: Options for run_with.
+- `fn run_with(arguments: []const str, options: RunOptions) CapturedText!io.IoErr in region out`: Runs arguments (resolving arguments[0] on PATH when it contains no separator) and captures stdout and stderr as UTF-8 text views in the ...
+- `fn run(arguments: []const str) CapturedText!io.IoErr in region`: Runs arguments with default RunOptions (PATH lookup, inherited environment and working directory) and returns captured stdout/stderr text ...
+- `fn windows_environment_block(environment: []const str) []u16!io.IoErr in region out`: environment as the sorted UTF-16 block CreateProcessW takes with CREATE_UNICODE_ENVIRONMENT, in the active region: each NAME=value entry ...
 
 ## std/process/pty
 
 - `struct Size { columns: u16, rows: u16, width: u16, height: u16 }`: A terminal's window: character cells, and the pixel size where the platform keeps one (Windows ignores width and height).
 - `struct Options { environment: []const str, directory: str, size: Size }`: Zero is valid: an empty environment, the parent's directory and an 80 by 24 window.
 - `struct Terminal { terminal: isize, input: isize, process: isize, console: isize, job: isize, open: bool, running: bool, }`: An open terminal and its child.
-- `fn spawn(arena: *mem.Arena, path: str, arguments: []const str, configuration: Options) *Terminal!io.IoErr`: Opens a terminal of configuration.size and starts path on it with arguments (argv[0] first).
+- `fn spawn(path: str, arguments: []const str, configuration: Options) *Terminal!io.IoErr in region`: Opens a terminal of configuration.size and starts path on it with arguments (argv[0] first).
 - `fn read(terminal: *Terminal, destination: []u8) usize!io.IoErr`: Reads what the child wrote so far, up to destination.len bytes, without waiting.
 - `fn write(terminal: *Terminal, source: []const u8) usize!io.IoErr`: Types source into the terminal without waiting: returns how many bytes it took, or fails with WouldBlock when it takes none now.
 - `fn readable(terminal: *Terminal, timeout: i64) bool!io.IoErr`: Waits up to timeout nanoseconds (rounded up to whole milliseconds) until read would not fail with WouldBlock, and says whether it would not.
@@ -4160,8 +4030,8 @@ needs an operating system.
 
 - `enum ChannelErr { Closed }`: Why a channel call did not move a value: the channel was closed (and, for a receive, is drained).
 - `nocopy struct Channel<T> { lock: Mutex, readable: Condition, writable: Condition, items: []T, head: usize, count: usize, closed: bool, }`: A bounded first-in first-out queue between threads.
-- `fn channel<T>(arena: *mem.Arena, capacity: usize) *Channel<T>`: A channel that holds up to capacity values.
-- `fn channel_borrowing<T>(arena: *mem.Arena, capacity: usize) *Channel<T>`: Like channel, for values that point to memory the threads share, such as text in an arena both can read, or an arena handed from one thread ...
+- `fn channel<T>(capacity: usize) *Channel<T> in region`: A channel that holds up to capacity values.
+- `fn channel_borrowing<T>(capacity: usize) *Channel<T> in region`: Like channel, for values that point to memory the threads share, such as text in a region both can read.
 - `fn send<T>(c: *Channel<T>, value: T) !ChannelErr`: Queues value, waiting while the channel is full.
 - `fn try_send<T>(c: *Channel<T>, value: T) bool!ChannelErr`: As send, without waiting: whether value was queued;
 - `fn receive<T>(c: *Channel<T>) T!ChannelErr`: The oldest queued value, waiting while the channel is empty.
@@ -4247,13 +4117,24 @@ needs an operating system.
 - `struct Samples { count: usize, minimum, median, p90, maximum: i64 }`
 - `fn summarize(samples: []i64) Samples!`: Sorts caller-owned nanosecond samples in place;
 - `struct TemporaryDirectory { path: str, active: bool }`
-- `fn temporary_directory(arena: *mem.Arena, prefix: str) TemporaryDirectory!io.IoErr`: Reserves a private temporary directory.
+- `fn temporary_directory(prefix: str) TemporaryDirectory!io.IoErr in region`: Reserves a private temporary directory.
 - `fn remove_temporary(directory: *TemporaryDirectory, frames: []fs.RemovalFrame, scratch: []u8) !io.IoErr`
-- `fn remove_temporary_in(arena: *mem.Arena, directory: *TemporaryDirectory) !io.IoErr`: Removes a temporary directory using temporary traversal storage in arena.
-- `fn temporary_path(arena: *mem.Arena, prefix: str, suffix: str) str`
+- `fn remove_temporary_in(directory: *TemporaryDirectory) !io.IoErr`: Removes a temporary directory using temporary traversal storage in a scratch region.
+- `fn temporary_path(prefix: str, suffix: str) str in region out`
 - `fn expect(condition: bool, message: str)`
 - `fn expect_false(condition: bool, message: str)`
 - `fn expect_equal<T>(actual, expected: T, message: str)`: Panics unless actual equals expected, with message and both values, as console.println prints them (text quoted).
+- `fn expect_not_equal<T>(actual, unexpected: T, message: str)`: Panics if actual equals unexpected.
+- `fn expect_contains(haystack: str, needle: str, message: str)`: Panics unless haystack contains needle.
+- `fn expect_bytes_contains(haystack: []const u8, needle: []const u8, message: str)`: Panics unless raw haystack contains raw needle.
+- `fn expect_empty(text: str, message: str)`: Panics unless text is empty.
+- `struct AllocMark { used: usize, }`: Snapshot of the active region's used bytes taken by alloc_begin for expect_no_alloc and expect_alloc_at_most.
+- `fn alloc_begin() AllocMark in region out`: Captures the active region's current used bytes.
+- `fn alloc_used(mark: AllocMark) usize in region out`: Bytes allocated in the active region since mark.
+- `fn expect_alloc_at_most(mark: AllocMark, max_bytes: usize, message: str) in region out`: Panics if more than max_bytes were allocated in the active region since mark.
+- `fn expect_no_alloc(mark: AllocMark, message: str) in region out`: Panics if any bytes were allocated in the active region since mark.
+- `fn expect_snapshot(path: str, actual: str)`: Compares actual against the snapshot file at path.
+- `fn expect_snapshot_named(name: str, actual: str)`: Like expect_snapshot, storing the snapshot under "snapshots/<name>.snap".
 - `struct Benchmark { started: clock.Instant, iterations: usize }`
 - `fn benchmark_start(iterations: usize) Benchmark`
 - `fn benchmark_elapsed(benchmark: *Benchmark) i64`: Nanoseconds since benchmark_start.
@@ -4262,15 +4143,15 @@ needs an operating system.
 ## std/thread
 
 - `type IoErr = io.IoErr`
-- `const DefaultStackSize: usize = 128 * mem.KiB`: Stack size of a thread whose SpawnOptions leave both stack fields zero.
+- `const DefaultStackSize: usize = 128 * 1024`: Stack size of a thread whose SpawnOptions leave both stack fields zero.
 - `struct SpawnOptions { stack_size: usize, stack: []u8, }`: How a thread gets its stack.
-- `struct Spawner { data: rawptr, spawn: fn(rawptr, *mem.Arena, usize, fn(rawptr) isize, rawptr) rawptr, join: fn(rawptr, rawptr) bool, }`: A thread creator chosen by the caller, for code that starts threads on someone else's behalf (servers, pools).
-- `fn spawn<C>(arena: *mem.Arena, entry: fn(*C), context: *C, options: SpawnOptions) *Thread!io.IoErr`: Starts entry(context) on a new thread.
-- `nocopy struct Scope { arena: *mem.Arena, first: *ScopeThread, }`: Threads started through a scope are all joined by scope_join, so their contexts may live on the stack of the function that owns the scope:  ...
-- `fn scope(arena: *mem.Arena) Scope`
-- `fn scope_spawn<C>(scope: *Scope, entry: fn(*C), context: *C, options: SpawnOptions) !io.IoErr`: Starts entry(context) inside scope, as spawn does.
+- `struct Spawner { data: rawptr, spawn: fn(rawptr, usize, fn(rawptr) isize, rawptr) rawptr in region, join: fn(rawptr, rawptr) bool, }`: A thread creator chosen by the caller, for code that starts threads on someone else's behalf (servers, pools).
+- `fn spawn<C>(entry: fn(*C), context: *C, options: SpawnOptions) *Thread!io.IoErr in region`: Starts entry(context) on a new thread.
+- `nocopy struct Scope { first: *ScopeThread, }`: Threads started through a scope are all joined by scope_join, so their contexts may live on the stack of the function that owns the scope:  ...
+- `fn scope() Scope`
+- `fn scope_spawn<C>(scope: *Scope, entry: fn(*C), context: *C, options: SpawnOptions) !io.IoErr in region`: Starts entry(context) inside scope, as spawn does.
 - `fn scope_join(scope: *Scope)`: Waits for every thread the scope started, newest first.
-- `fn parallel_for<C>(arena: *mem.Arena, count: usize, context: *const C, body: fn(*const C, usize, usize)) !io.IoErr`: Runs body over 0..count, split into one contiguous part per core, on threads that are all joined before parallel_for returns:  try ...
+- `fn parallel_for<C>(count: usize, context: *const C, body: fn(*const C, usize, usize)) !io.IoErr`: Runs body over 0..count, split into one contiguous part per core, on threads that are all joined before parallel_for returns:  try ...
 - `struct Thread { handle: rawptr, identifier: u32, entry: fn(rawptr) isize, context: rawptr, ready: atomic.AtomicU32 }`
 - `fn join(thread: *Thread) !io.IoErr`: Ownership: success ends worker access and clears the native owner.
 - `fn id(thread: *const Thread) u32`: Mach thread identifier while unjoined;
@@ -4282,12 +4163,12 @@ needs an operating system.
 ## std/thread/pool
 
 - `type IoErr = io.IoErr`
-- `struct Options { workers: usize, capacity: usize, stack_size: usize, }`: Options for open.
-- `fn open(arena: *mem.Arena, options: Options) *Pool!io.IoErr`: Opens a thread pool using options with defaults for any zero fields.
-- `nocopy struct Pool { lock: sync.Mutex, ready: sync.Condition, idle: sync.Condition, tasks: []Task, head: usize, count: usize, running: usize, stopping: bool, workers: []*thread.Thread, // Handles from spawner instead of workers, when started by start_spawned. natives: []rawptr, spawner: *const thread.Spawner, started: usize, }`: Pools live in the caller's arena and must not move.
+- `struct Options { workers: usize, capacity: usize, stack_size: usize, spawner: *const thread.Spawner, }`: Options for open.
+- `fn open(options: Options) *Pool!io.IoErr in region`: Opens a thread pool using options with defaults for any zero fields.
+- `nocopy struct Pool { lock: sync.Mutex, ready: sync.Condition, idle: sync.Condition, tasks: []Task, head: usize, count: usize, running: usize, stopping: bool, workers: []*thread.Thread, // Handles from spawner instead of workers, when started by start_spawned. natives: []rawptr, spawner: *const thread.Spawner, started: usize, }`: Pools live in the active region and must not move.
 - `fn submit<C>(pool: *Pool, work: fn(*C), context: *C) bool`: Queues work(context) to run on a worker thread.
 - `fn wait(pool: *Pool)`: Blocks until every queued task has finished, including tasks submitted by running tasks.
-- `fn start_spawned(arena: *mem.Arena, workers: usize, capacity: usize, stack_size: usize, spawner: *const thread.Spawner) *Pool!io.IoErr`: Like start, with threads from spawner, such as std/thread/posix spawner() for tasks that call C libraries.
+- `fn start_spawned(workers: usize, capacity: usize, stack_size: usize, spawner: *const thread.Spawner) *Pool!io.IoErr in region`: Like start, with threads from spawner, such as std/thread/posix spawner() for tasks that call C libraries.
 - `fn stop(pool: *Pool) !io.IoErr`: Finishes queued tasks, then joins every worker.
 - `nocopy struct Group { lock: sync.Mutex, done: sync.Condition, count: usize }`: A counter that waiters block on until it returns to zero, for fan-out work that does not use a pool.
 - `fn group_add(group: *Group, amount: usize)`
@@ -4297,7 +4178,7 @@ needs an operating system.
 ## std/thread/posix
 
 - `struct Thread { handle: rawptr, entry: fn(rawptr) isize, context: rawptr, joined: bool }`: One shape on Linux and macOS.
-- `fn spawn<C>(arena: *mem.Arena, entry: fn(*C), context: *C, options: threading.SpawnOptions) *Thread!io.IoErr`: The system owns the stack;
+- `fn spawn<C>(entry: fn(*C), context: *C, options: threading.SpawnOptions) *Thread!io.IoErr in region`: The system owns the stack;
 - `fn join(thread: *Thread) !io.IoErr`: Waits for the thread.
 - `fn spawner() threading.Spawner`: A std/thread Spawner that starts these threads, for servers and pools.
 
@@ -4326,7 +4207,7 @@ needs an operating system.
 - `fn deadline_remaining(deadline: *const Deadline) i64`: Nanoseconds left before deadline;
 - `fn valid(value: *const DateTime) bool`
 - `fn parse_iso8601(input: []const u8) DateTime!parse.ParseErr`: Parses RFC 3339 / ISO 8601 UTC or offset timestamps: `YYYY-MM-DDTHH:MM:SS[.fff...](Z|+HH:MM|-HH:MM)`.
-- `fn format_iso8601(arena: *mem.Arena, value: *const DateTime) []u8`: value as YYYY-MM-DDTHH:MM:SSZ in arena, or "" when value is not a valid date in years 0 through 9999.
+- `fn format_iso8601(value: *const DateTime) []u8 in region`: value as YYYY-MM-DDTHH:MM:SSZ in the active region, or "" when value is not a valid date in years 0 through 9999.
 - `enum Weekday { Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday }`
 - `fn days_from_civil(year: i32, month: u8, day: u8) i64`: Days since 1970-01-01 for a proleptic Gregorian date (Hinnant's days_from_civil).
 - `fn civil_from_days(days: i64) DateTime`: The calendar date of a day count from 1970-01-01 (Hinnant's civil_from_days).
@@ -4345,9 +4226,9 @@ needs an operating system.
 - `fn type_at(zone: *const Zone, seconds: i64) Type`: The type in effect at a UTC second.
 - `fn local(zone: *const Zone, instant: time.Instant) Local`: The local calendar time of an instant in zone.
 - `fn instant_of_local(zone: *const Zone, value: *const time.DateTime) time.Instant`: The instant of a local wall clock time in zone.
-- `fn parse_tzif(arena: *mem.Arena, name: str, data: []const u8) Zone!parse.ParseErr`: Parses a TZif file (RFC 8536, versions 1 through 4) into arena storage.
-- `fn parse_posix(arena: *mem.Arena, text: str) Zone!parse.ParseErr`: Parses a POSIX TZ rule such as "CET-1CEST,M3.5.0,M10.5.0/3" into a zone with no transition table.
-- `fn load(arena: *mem.Arena, name: str) Zone!io.IoErr`: The zone named by an IANA name such as "Europe/Berlin", read from the system zoneinfo database.
-- `fn system(arena: *mem.Arena) Zone!io.IoErr`: The system's local zone.
-- `fn format(arena: *mem.Arena, pattern: str, value: *const Local) str`: Formats a local time into arena storage.
-- `fn format_rfc3339(arena: *mem.Arena, value: *const Local) str`: RFC 3339 with the zone offset, such as 2026-10-26T14:05:09+01:00, or "".
+- `fn parse_tzif(name: str, data: []const u8) Zone!parse.ParseErr in region`: Parses a TZif file (RFC 8536, versions 1 through 4) into the active region.
+- `fn parse_posix(text: str) Zone!parse.ParseErr in region`: Parses a POSIX TZ rule such as "CET-1CEST,M3.5.0,M10.5.0/3" into a zone with no transition table.
+- `fn load(name: str) Zone!io.IoErr in region`: The zone named by an IANA name such as "Europe/Berlin", read from the system zoneinfo database.
+- `fn system() Zone!io.IoErr in region`: The system's local zone.
+- `fn format(pattern: str, value: *const Local) str in region out`: Formats a local time into the active region.
+- `fn format_rfc3339(value: *const Local) str in region`: RFC 3339 with the zone offset, such as 2026-10-26T14:05:09+01:00, or "".

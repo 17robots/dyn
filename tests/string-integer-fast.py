@@ -11,7 +11,6 @@ def digits(n,b):
 header='''use io "core/io"
 use "core/parse"
 use "std/fs"
-use "heap/mem"
 fn require(ok: bool) { if !ok { #panic("integer parsing oracle") } }
 fn parses<T>(text: str) bool {
  _ = parse.value<T>(text) catch { return false }
@@ -64,7 +63,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-string-integers-') as tmp:
  }}
 }}
 ''')
-  calls.append(f'if true {{ arena := mem.arena_alloc(16*mem.MiB)\n input := fs.read_all(arena, "{fixture}", 16*mem.MiB) catch {{ #panic("fixture") }}\n {fn}(input)\n mem.arena_release(arena) }}');count+=len(rows)
+  calls.append(f'region {{ input := fs.read_all("{fixture}", 16 * 1024 * 1024) catch {{ #panic("fixture") }}\n {fn}(input) }}');count+=len(rows)
  (p/'main.dyn').write_text(header+'\n'.join(functions)+'\nfn main() {\n'+'\n'.join(calls)+'\n}\n')
  for mode in ('debug','release'):
   binary=p/mode;subprocess.run([DYN,'build',str(p),'--'+mode,'--no-cache','--quiet','--output',str(binary)],check=True,timeout=120)

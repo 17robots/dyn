@@ -69,7 +69,7 @@ _Static_assert(RUNTIME_TLV_BOOTSTRAP + 1 == RUNTIME_COUNT, "runtime_names and it
 enum { SHNDX_TDATA = 0xff01, SHNDX_TBSS = 0xff02 };
 _Static_assert(sizeof(runtime_names) / sizeof(runtime_names[0]) == RUNTIME_COUNT, "runtime_names and RUNTIME_COUNT disagree");
 /* Check kinds pass to dyn_check_failed by number; runtime/support/support.dyn
-   and runtime/reference_support.c name them in this order. */
+   names them in this order. */
 enum { GUARD_OVERFLOW, GUARD_DIVIDE, GUARD_DIVISION_OVERFLOW, GUARD_SHIFT, GUARD_FUNCTION, GUARD_NONNULL, GUARD_ALIGNED, GUARD_INDEX, GUARD_SLICE_ORDER, GUARD_SLICE_BOUNDS, GUARD_ENUM, GUARD_ENUM_TAG, GUARD_COUNT };
 typedef struct { DynType type; uint32_t offset; } ArrayPart;
 /* One register- or stack-passed piece of an argument. cls: GP index, 8 + FP

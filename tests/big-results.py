@@ -56,75 +56,78 @@ for a, b in cases:
 SOURCE = '''use big "heap/math/big"
 use parse "core/parse"
 use "std/console"
-use mem "heap/mem"
 use "core/slice"
 use bytes "core/bytes"
 
 const data: []const u8 = #load("cases.txt")
 
-fn show(arena: *mem.Arena, value: big.Int) {
-  console.print("{} ", big.format(arena, value, 10))
+struct Scratch {
+  mem: region,
 }
 
-fn show_division(arena: *mem.Arena, a: big.Int, b: big.Int) {
-  divided := big.divide(arena, a, b) catch {
+fn show(value: big.Int) in region {
+  console.print("{} ", big.format(value, 10))
+}
+
+fn show_division(a: big.Int, b: big.Int) in region {
+  divided := big.divide(a, b) catch {
     console.print("none none ")
     return
   }
-  show(arena, divided.quotient)
-  show(arena, divided.remainder)
+  show(divided.quotient)
+  show(divided.remainder)
 }
-fn remainder(arena: *mem.Arena, a: big.Int, b: big.Int) big.Int {
-  divided := big.divide(arena, a, b) catch { #panic("divide") }
+fn remainder(a: big.Int, b: big.Int) big.Int in region {
+  divided := big.divide(a, b) catch { #panic("divide") }
   return divided.remainder
 }
-fn show_power(arena: *mem.Arena, base: big.Int, exponent: big.Int, modulus: big.Int) {
-  powered := big.power_mod(arena, base, exponent, modulus) catch {
+fn show_power(base: big.Int, exponent: big.Int, modulus: big.Int) in region {
+  powered := big.power_mod(base, exponent, modulus) catch {
     console.println("none")
     return
   }
-  console.println("{}", big.format(arena, powered, 10))
+  console.println("{}", big.format(powered, 10))
 }
-fn parse_offset(arena: *mem.Arena, text: []const u8, base: u32) usize {
-  _ = big.parse(arena, text, base) catch err { return parse.offset(err) }
+fn parse_offset(text: []const u8, base: u32) usize in region {
+  _ = big.parse(text, base) catch err { return parse.offset(err) }
   return 999
 }
 fn main() {
-  arena := mem.arena_alloc(268435456)
-  defer {
-    mem.arena_release(arena)
-  }
+  scratch: Scratch
   at: usize = 0
   for at < data.len {
     end := at + (bytes.find_byte(data[at..], 10) catch data.len - at)
     line := data[at..end]
     at = end + 1
     space := bytes.find_byte(line, 32) catch line.len
-    mark := mem.arena_mark(arena)
-    a := big.parse(arena, line[..space], 10) catch { #panic("parse") }
-    b := big.parse(arena, line[space + 1..], 10) catch { #panic("parse") }
-    show(arena, big.add(arena, a, b))
-    show(arena, big.subtract(arena, a, b))
-    show(arena, big.multiply(arena, a, b))
-    show_division(arena, a, b)
-    shift_bits := remainder(arena, big.absolute(b), big.from_u64(arena, 300))
-    shift := big.to_u64(shift_bits) catch { #panic("to_u64") }
-    show(arena, big.shift_left(arena, a, #cast(usize, shift)))
-    show(arena, big.shift_right(arena, a, #cast(usize, shift)))
-    console.print("{} {} ", big.compare(a, b), big.bit_length(a))
-    console.print("{} {} ", big.format(arena, a, 16), big.format(arena, a, 2))
-    show(arena, big.from_bytes(arena, big.to_bytes(arena, a)))
-    show(arena, big.gcd(arena, a, b))
-    exponent := remainder(arena, big.absolute(a), big.from_u64(arena, 4096))
-    show_power(arena, a, exponent, big.absolute(b))
-    mem.arena_rewind(arena, mark)
+    in scratch.mem {
+      a := big.parse(line[..space], 10) catch { #panic("parse") }
+      b := big.parse(line[space + 1..], 10) catch { #panic("parse") }
+      show(big.add(a, b))
+      show(big.subtract(a, b))
+      show(big.multiply(a, b))
+      show_division(a, b)
+      shift_bits := remainder(big.absolute(b), big.from_u64(300))
+      shift := big.to_u64(shift_bits) catch { #panic("to_u64") }
+      show(big.shift_left(a, #cast(usize, shift)))
+      show(big.shift_right(a, #cast(usize, shift)))
+      console.print("{} {} ", big.compare(a, b), big.bit_length(a))
+      console.print("{} {} ", big.format(a, 16), big.format(a, 2))
+      show(big.from_bytes(big.to_bytes(a)))
+      show(big.gcd(a, b))
+      exponent := remainder(big.absolute(a), big.from_u64(4096))
+      show_power(a, exponent, big.absolute(b))
+    }
+    #clear(&scratch.mem)
   }
-  if parse_offset(arena, "12x4", 10) != 2 {
-    #panic("parse failure")
-  }
-  hex := big.parse(arena, "-FfeE", 16) catch { #panic("bases") }
-  if !slice.equal(big.format(arena, hex, 36), "-1ejy") {
-    #panic("bases")
+  in scratch.mem {
+    if parse_offset("12x4", 10) != 2 {
+      #panic("parse failure")
+    }
+    hex := big.parse("-FfeE", 16) catch { #panic("bases") }
+    if !slice.equal(big.format(hex, 36), "-1ejy") {
+      #panic("bases")
+    }
   }
 }
 '''

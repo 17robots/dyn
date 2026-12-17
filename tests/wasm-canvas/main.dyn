@@ -1,16 +1,17 @@
-use mem "heap/mem"
-
 // Storage belongs to this Wasm instance, not a temporary function stack.
 backing: [65536]u8
-arena: *mem.Arena = mem.arena_from_buffer(backing[..])
+used: usize = 0
 extern fn changed "pixels_changed"(count: usize)
 
 pub fn reset() {
-  mem.arena_reset(arena)
+  used = 0
 }
 pub fn allocate(size: usize) rawptr {
   if size == 0 { return nil }
-  return &mem.push_bytes(arena, size)[0]
+  if size > backing.len - used { #panic("canvas buffer exhausted") }
+  at := used
+  used += size
+  return &backing[at]
 }
 
 // Caller supplies a live allocation of count RGBA pixels.

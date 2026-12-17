@@ -1,6 +1,5 @@
 #target(kernel: windows)
 
-use mem "heap/mem"
 use cstrings "heap/c"
 use utf16 "core/unicode/utf16"
 use "core/io"
@@ -78,7 +77,7 @@ fn terminated(path: []const u8, storage: []u8) *const u8 {
 pub fn file_open(path: []const u8, write_access: bool, create: bool) isize!io.IoErr {
   // Keep this below MSVC's stack-probe threshold; this bootstrap runtime does
   // not depend on compiler-rt. Win32 legacy paths are bounded at 260 bytes.
-  storage: [260 + mem.ArenaBufferOverhead]u8
+  storage: [260]u8
   name := terminated(path, storage[..])
   if name == nil { fail io.windows_err(206) }
   access: u32 = 2147483648

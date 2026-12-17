@@ -1,6 +1,5 @@
 use parse "core/parse"
 use io "core/io"
-use mem "heap/mem"
 use binary "core/encoding/binary"
 use image "core/image"
 
@@ -228,23 +227,25 @@ fn encode_into(destination: []u8, pixels: []const u8, width: usize, height: usiz
   return destination[..output]
 }
 
-// Decodes QOI into RGBA8 pixels in arena, so info.channels is 4 whatever
-// the file stores; qoi.inspect reads the header's channels and color space.
-// Failure pushes nothing.
-pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr {
+// Decodes QOI into RGBA8 pixels in the active region, so info.channels is 4
+// whatever the file stores; qoi.inspect reads the header's channels and color
+// space. Failure allocates nothing in out.
+pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
   info := inspect_info(source)
   if info.width == 0 { fail .Invalid(0) }
   size := image.pixel_bytes(info.width, info.height, 4)
   if size == 0 { fail .TooLarge(0) }
-  mark := mem.arena_mark(arena)
-  errdefer mem.arena_rewind(arena, mark)
-  pixels := mem.push_bytes(arena, size)
-  try decode_into(info, pixels, source)
-  return image.Image{ info: image.Info{ width: info.width, height: info.height, channels: 4 }, pixels: pixels }
+  region scratch {
+    pixels := #alloc([]u8, size)
+    try decode_into(info, pixels, source)
+    in out {
+      return image.Image{ info: image.Info{ width: info.width, height: info.height, channels: 4 }, pixels: #clone(pixels) }
+    }
+  }
 }
 
-// Encodes tightly packed RGB8 or RGBA8 pixels into arena.
-pub fn encode(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize, channels: u8, srgb: bool) []u8!io.IoErr {
+// Encodes tightly packed RGB8 or RGBA8 pixels into the active region.
+pub fn encode(pixels: []const u8, width: usize, height: usize, channels: u8, srgb: bool) []u8!io.IoErr in region out {
   if width == 0 || height == 0 || width > 0xffffffff || height > 0xffffffff || (channels != 3 && channels != 4) {
     fail .InvalidInput
   }
@@ -252,8 +253,8 @@ pub fn encode(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize
   bound_pixels := image.pixel_bytes(width, height, channels + 1)
   if size == 0 || bound_pixels == 0 || bound_pixels > #max(usize) - 22 { fail .Capacity }
   if size != pixels.len { fail .InvalidInput }
-  mark := mem.arena_mark(arena)
-  encoded := encode_into(mem.push_bytes(arena, bound_pixels + 22), pixels, width, height, channels, srgb)
-  mem.arena_rewind(arena, mark + encoded.len)
-  return encoded
+  region scratch {
+    encoded := encode_into(#alloc([]u8, bound_pixels + 22), pixels, width, height, channels, srgb)
+    in out { return #clone(encoded) }
+  }
 }

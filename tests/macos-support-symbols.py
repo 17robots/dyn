@@ -17,7 +17,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD = ROOT / 'build'
+BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
 DYN = str(Path(os.environ.get('DYN', BUILD / ('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve())
 
 N_EXT = 0x01

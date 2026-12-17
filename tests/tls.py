@@ -66,13 +66,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-tls-') as temporary:
     win_ev = tmp / 'win_ev'
     win_ev.mkdir()
     (win_ev / 'main.dyn').write_text(
-        'use mem "heap/mem"\n'
         'use event "std/event"\n'
         'fn main() {\n'
-        '  arena := mem.arena_alloc(65536)\n'
-        '  defer mem.arena_release(arena)\n'
-        '  q := event.open(arena, 8) catch { return }\n'
-        '  defer event.close(&q)\n'
+        '  region {\n'
+        '    q := event.open(8) catch { return }\n'
+        '    defer event.close(&q)\n'
+        '  }\n'
         '}\n'
     )
     for target in ('x86_64-windows', 'aarch64-windows'):

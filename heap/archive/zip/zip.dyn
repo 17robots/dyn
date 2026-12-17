@@ -1,4 +1,3 @@
-use mem "heap/mem"
 use deflate "heap/compress/deflate"
 use hashing "core/hash"
 use "core/io"
@@ -225,23 +224,21 @@ pub fn next(state: *ArchiveReader) Entry!io.IoErr {
   }
 }
 
-// The entry's bytes, decompressed and checksum-verified, in arena. Malformed
-// data or a checksum mismatch fails with InvalidInput, a method other than
-// stored or deflate with Unsupported, an entry too large to hold with
-// Capacity. Failure pushes nothing. Source must remain immutable.
-pub fn extract(arena: *mem.Arena, archive_entry: Entry) []u8!io.IoErr {
+// The entry's bytes, decompressed and checksum-verified, in the active region.
+// Malformed data or a checksum mismatch fails with InvalidInput, a method
+// other than stored or deflate with Unsupported, an entry too large to hold
+// with Capacity. Failure allocates nothing in out. Source must remain immutable.
+pub fn extract(archive_entry: Entry) []u8!io.IoErr in region out {
   if archive_entry.payload.len > (#max(usize) >> 1) || archive_entry.uncompressed_size > (#max(usize) >> 1) { fail .Capacity }
   if archive_entry.payload.len != archive_entry.compressed_size { fail .InvalidInput }
-  mark := mem.arena_mark(arena)
-  output := extract_into(mem.push_bytes(arena, archive_entry.uncompressed_size), archive_entry) catch err {
-    mem.arena_rewind(arena, mark)
-    fail err
+  region scratch {
+    output := try extract_into(#alloc([]u8, archive_entry.uncompressed_size), archive_entry)
+    in out { return #clone(output) }
   }
-  return output
 }
 
 fn extract_into(destination: []u8, archive_entry: Entry) []u8!io.IoErr {
-  // The payload lies in the arena's free space.
+  // The payload lies in the region's free space.
   if bytes.overlaps(destination, archive_entry.payload) { fail .InvalidInput }
   written: usize = 0
   if archive_entry.method == 0 {

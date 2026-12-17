@@ -7,7 +7,6 @@ use "heap/encoding/json"
 use "core/fmt"
 use "core/io"
 use "std/console"
-use "heap/mem"
 use "std/net"
 use "std/net/http"
 use "std/net/http/evented"
@@ -58,22 +57,18 @@ fn health(response: *http.Response, request: *const http.Request, app: *App) !io
   try text(response, 200, "ok\n")
 }
 
-// The request arena: 4 KiB per call, never freed; the server empties it
-// before each handler, so thousands of calls fit a 1 MiB arena.
+// A per-request region: 4 KiB per call, automatically released on return.
 fn scratch(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
-  arena := evented.arena(response)
-  if arena == nil {
-    try text(response, 500, "no arena")
-    return
+  region {
+    block := #alloc([]u8, 4096)
+    out := json.writer(block)
+    json.object_begin(&out)
+    json.field(&out, "worker", evented.worker_index(response))
+    json.field(&out, "path", request.path)
+    json.field(&out, "ok", true)
+    json.object_end(&out)
+    try http.json(response, 200, finished(&out))
   }
-  block := mem.push_bytes(arena, 4096)
-  out := json.writer(block)
-  json.object_begin(&out)
-  json.field(&out, "worker", evented.worker_index(response))
-  json.field(&out, "path", request.path)
-  json.field(&out, "ok", true)
-  json.object_end(&out)
-  try http.json(response, 200, finished(&out))
 }
 
 // Larger than a 64 KiB HTTP/2 window: the handler waits for WINDOW_UPDATE.
@@ -83,7 +78,7 @@ fn big(response: *http.Response, request: *const http.Request, app: *App) !io.Io
 
 // A dynamic JSON body, gzipped when the client accepts it; ?n= sets its rows.
 fn report(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
-  storage: [64 * mem.KiB]u8
+  storage: [64 * 1024]u8
   page := fmt.buffer(storage[..])
   count_storage: [8]u8
   count := http.query(request, "n", count_storage[..]) catch ""
@@ -382,82 +377,81 @@ fn busy(response: *http.Response, request: *const http.Request) !io.IoErr {
 }
 
 fn main() {
-  arena := mem.arena_alloc(64 * mem.MiB)
-  defer mem.arena_release(arena)
-  spawner := posix.spawner()
-  jobs := pool.start_spawned(arena, 2, 64, 256 * mem.KiB, &spawner) catch { #panic("unexpected failure") }
-  workers: [WorkerCount]evented.Worker
-  app := App{ workers: workers[..] }
-  asset_storage: [2]http.Asset
-  style: [4096]u8
-  rule := "body { color: red; } "
-  for i in 0..style.len {
-    style[i] = rule[i % rule.len]
+  region {
+    spawner := posix.spawner()
+    jobs := pool.start_spawned(2, 64, 256 * 1024, &spawner) catch { #panic("unexpected failure") }
+    workers: [WorkerCount]evented.Worker
+    app := App{ workers: workers[..] }
+    asset_storage: [2]http.Asset
+    style: [4096]u8
+    rule := "body { color: red; } "
+    for i in 0..style.len {
+      style[i] = rule[i % rule.len]
+    }
+    asset_storage[0] = http.push_asset("style.css", style[..])
+    asset_storage[0].modified = 784111777
+    asset_storage[1] = http.push_asset("logo.png", "\x89PNG not really")
+    app.assets = http.Assets{ items: asset_storage[..], count: 2 }
+    http.sort_assets(&app.assets)
+    for i in 0..app.big.len {
+      app.big[i] = #cast(u8, 'a' + i % 26)
+    }
+    app.router = http.router(routes[..], &app)
+    if app.router.failed { #panic("bad route") }
+    config := evented.default_config()
+    config.connections_per_worker = 8
+    config.receive_size = 4 * 1024
+    config.send_size = 4 * 1024
+    config.overflow_send_size = 64 * 1024
+    config.overflow_send_count = 8
+    config.upload_size = 1024 * 1024
+    config.upload_count = 2
+    config.spawner = &spawner
+    config.pool = jobs
+    config.on_message = on_message
+    config.message_context = &app
+    config.idle_timeout = 60 * time.Second
+    config.overflow = .Reject
+    config.on_busy = busy
+    arguments := process.arguments() catch { #panic("cannot read arguments") }
+    if arguments.len > 1 && arguments[1] == "wait" {
+      config.overflow = .Wait
+    }
+    quic_stack := evented.Quic{}
+    if arguments.len == 4 && arguments[1] == "h3" {
+      // HTTP/3 over QUIC, which brings its own TLS; TCP stays cleartext.
+      quic_context := https.quic_context(arguments[2], arguments[3]) catch { #panic("QUIC context") }
+      quic_stack = https.quic(quic_context)
+      config.http3 = evented.http3()
+      config.quic = &quic_stack
+    }
+    if arguments.len > 1 && (arguments[1] == "h2" || arguments[1] == "h3") {
+      // HTTP/2 needs room for a whole 16 KiB frame.
+      config.http2 = evented.http2()
+      config.receive_size = 32 * 1024
+      config.http2_connections = 8
+      config.http2_slots = 16
+    }
+    config.evict_idle_after = 200 * time.Millisecond
+    config.compress_level = 6
+    config.large_body = evented.large_bodies(large_body)
+    address := socket.ipv4(127, 0, 0, 1, 0)
+    listener := net.listen_tcp_ipv4(&address, 64) catch { #panic("listen") }
+    evented.start(workers[..], &listener, config, handle, &app) catch { #panic("start server") }
+    console.println("port {}", evented.local_port(workers[..]))
+    for atomic.load_u32(&app.quit, atomic.SeqCst) == 0 {
+      time.sleep(20 * time.Millisecond)
+    }
+    evented.stop(workers[..])
+    evented.join(workers[..]) catch { #panic("join server") }
+    net.listener_close(&listener)
+    pool.stop(jobs) catch { #panic("unexpected failure") }
+    evicted: u64 = 0
+    refused: u64 = 0
+    for *worker in workers {
+      evicted += worker.evicted
+      refused += worker.refused
+    }
+    console.println("evicted {} refused {}", evicted, refused)
   }
-  asset_storage[0] = http.push_asset(arena, "style.css", style[..])
-  asset_storage[0].modified = 784111777
-  asset_storage[1] = http.push_asset(arena, "logo.png", "\x89PNG not really")
-  app.assets = http.Assets{ items: asset_storage[..], count: 2 }
-  http.sort_assets(&app.assets)
-  for i in 0..app.big.len {
-    app.big[i] = #cast(u8, 'a' + i % 26)
-  }
-  app.router = http.router(routes[..], &app)
-  if app.router.failed { #panic("bad route") }
-  config := evented.default_config()
-  config.connections_per_worker = 8
-  config.receive_size = 4 * mem.KiB
-  config.send_size = 4 * mem.KiB
-  config.overflow_send_size = 64 * mem.KiB
-  config.overflow_send_count = 8
-  config.upload_size = mem.MiB
-  config.upload_count = 2
-  config.spawner = &spawner
-  config.pool = jobs
-  config.on_message = on_message
-  config.message_context = &app
-  config.idle_timeout = 60 * time.Second
-  config.overflow = .Reject
-  config.on_busy = busy
-  arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
-  if arguments.len > 1 && arguments[1] == "wait" {
-    config.overflow = .Wait
-  }
-  quic_stack := evented.Quic{}
-  if arguments.len == 4 && arguments[1] == "h3" {
-    // HTTP/3 over QUIC, which brings its own TLS; TCP stays cleartext.
-    quic_context := https.quic_context(arena, arguments[2], arguments[3]) catch { #panic("QUIC context") }
-    quic_stack = https.quic(quic_context)
-    config.http3 = evented.http3()
-    config.quic = &quic_stack
-  }
-  if arguments.len > 1 && (arguments[1] == "h2" || arguments[1] == "h3") {
-    // HTTP/2 needs room for a whole 16 KiB frame.
-    config.http2 = evented.http2()
-    config.receive_size = 32 * mem.KiB
-    config.http2_connections = 8
-    config.http2_slots = 16
-  }
-  config.evict_idle_after = 200 * time.Millisecond
-  config.compress_level = 6
-  config.large_body = evented.large_bodies(large_body)
-  storage := mem.arena_from_source(mem.within(arena, evented.storage_size(config, WorkerCount) + mem.MiB))
-  address := socket.ipv4(127, 0, 0, 1, 0)
-  listener := net.listen_tcp_ipv4(&address, 64) catch { #panic("listen") }
-  evented.start(storage, workers[..], &listener, config, handle, &app) catch { #panic("start server") }
-  console.println("port {}", evented.local_port(workers[..]))
-  for atomic.load_u32(&app.quit, atomic.SeqCst) == 0 {
-    time.sleep(20 * time.Millisecond)
-  }
-  evented.stop(workers[..])
-  evented.join(workers[..]) catch { #panic("join server") }
-  net.listener_close(&listener)
-  pool.stop(jobs) catch { #panic("unexpected failure") }
-  evicted: u64 = 0
-  refused: u64 = 0
-  for *worker in workers {
-    evicted += worker.evicted
-    refused += worker.refused
-  }
-  console.println("evicted {} refused {}", evicted, refused)
 }

@@ -26,30 +26,41 @@ def expect(condition, message):
 
 
 APP = '''use "std/console"
-use "heap/mem"
+use fdt "core/embedded/fdt"
 
+extern boot_dtb "dyn_boot_dtb": usize
+extern image_start "_start": u8
 extern image_end "__dyn_image_end": u8
+extern fn set_heap "dyn_region_set_heap"(start: usize, end: usize)
 
 fn main() {
-  arena := mem.arena_alloc(96 * 1024 * 1024)
-  bytes := mem.push_bytes(arena, 32)
-  bytes[3] = 40
-  console.println("hello {} at {x} after {x}", bytes[3] + 2, #cast(usize, &bytes[0]), #cast(usize, &image_end))
-  mem.arena_release(arena)
+  tree := fdt.open(boot_dtb) catch { #panic("no dtb") }
+  start_addr := #cast(usize, &image_start)
+  end_addr := #cast(usize, &image_end)
+  taken: [1]fdt.Reg = [fdt.Reg{ address: #cast(u64, start_addr), size: #cast(u64, end_addr - start_addr) }]
+  free := fdt.largest_free(&tree, taken[..]) catch { #panic("no ram") }
+  set_heap(#cast(usize, free.address), #cast(usize, free.address + free.size))
+  region {
+    bytes := #alloc([]u8, 96 * 1024 * 1024)
+    bytes[3] = 40
+    console.println("hello {} at {x} after {x}", bytes[3] + 2, #cast(usize, &bytes[0]), end_addr)
+  }
 }
 '''
 
 REGION = '''use "std/console"
-use "heap/mem"
 
-backing: [65536]u8
+extern fn set_heap "dyn_region_set_heap"(start: usize, end: usize)
+
+backing: [131072]u8
 
 fn main() {
   start := #cast(usize, &backing[0])
-  mem.set_region(start, start + backing.len)
-  arena := mem.arena_alloc(4096)
-  bytes := mem.push_bytes(arena, 16)
-  console.println("inside {}", #cast(usize, &bytes[0]) >= start && #cast(usize, &bytes[0]) < start + backing.len)
+  set_heap(start, start + backing.len)
+  region {
+    bytes := #alloc([]u8, 16)
+    console.println("inside {}", #cast(usize, &bytes[0]) >= start && #cast(usize, &bytes[0]) < start + backing.len)
+  }
 }
 '''
 
@@ -98,7 +109,7 @@ with tempfile.TemporaryDirectory() as directory:
                         at, after = (int(x, 16) for x in line[0].split(' at ')[1].split(' after '))
                         expect(after <= at < 0x80000000 + (megabytes << 20), f'{target} {privilege}: {line[0]}')
                 else:
-                    expect(out.returncode == 101 and 'cannot reserve arena memory' in text,
+                    expect(out.returncode == 101 and 'region: out of memory' in text,
                            f'{target} {privilege} {megabytes}M fits: {text[-300:]!r}')
 
     # mem.set_region, here on a machine whose board has no heap at all.
@@ -114,11 +125,13 @@ with tempfile.TemporaryDirectory() as directory:
     # x86_64-none: heap.boot leaves the region to the program.
     kernel = work / 'kernel'
     kernel.mkdir()
-    (kernel / 'main.dyn').write_text('''use "heap/mem"
+    (kernel / 'main.dyn').write_text('''extern fn set_heap "dyn_region_set_heap"(start: usize, end: usize)
 
 export fn entry "kmain"(start: usize, end: usize) {
-  mem.set_region(start, end)
-  _ = mem.arena_alloc(4096)
+  set_heap(start, end)
+  region {
+    _ = #alloc([]u8, 16)
+  }
 }
 ''')
     (work / 'x86.dcf').write_text('''target = "x86_64-none"

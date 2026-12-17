@@ -2,31 +2,30 @@
 use "heap/encoding/json"
 use "core/fmt"
 use "std/console"
-use "heap/mem"
 
 fn main() {
-  arena := mem.arena_alloc(512 * mem.MiB)
-  defer mem.arena_release(arena)
-  storage := mem.push_bytes(arena, 2 * mem.MiB)
-  out := fmt.buffer(storage)
-  fmt.write(&out, "[")
-  for i in 0..12000 {
-    if i > 0 {
-      fmt.write(&out, ",")
+  region outer {
+    storage := #alloc([]u8, 2 * 1024 * 1024)
+    out := fmt.buffer(storage)
+    fmt.write(&out, "[")
+    for i in 0..12000 {
+      if i > 0 {
+        fmt.write(&out, ",")
+      }
+      fmt.print(&out, "{{\"id\":{},\"name\":\"user {}\",\"score\":{}.5,\"tags\":[\"a\",\"b\\u00e9\"],\"ok\":true}}", i, i, i * 3)
     }
-    fmt.print(&out, "{{\"id\":{},\"name\":\"user {}\",\"score\":{}.5,\"tags\":[\"a\",\"b\\u00e9\"],\"ok\":true}}", i, i, i * 3)
-  }
-  fmt.write(&out, "]")
-  document := fmt.bytes(&out)
-  check: usize = 0
-  for round in 0..60 {
-    mark := mem.arena_mark(arena)
-    root := json.parse(arena, document) catch { #panic("json.parse") }
-    if json.is_array(root) {
-      check += 1
+    fmt.write(&out, "]")
+    document := #cast(str, fmt.bytes(&out))
+    check: usize = 0
+    for round in 0..60 {
+      region scratch(from: &outer) {
+        root := json.parse(document) catch { #panic("json.parse") }
+        if json.is_array(root) {
+          check += 1
+        }
+      }
+      _ = round
     }
-    mem.arena_rewind(arena, mark)
-    _ = round
+    console.println("{} {}", check, document.len)
   }
-  console.println("{} {}", check, document.len)
 }

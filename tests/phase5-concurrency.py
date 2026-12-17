@@ -12,7 +12,6 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 PROGRAMS = {
     'phase5-concurrency': 'phase5 ok',
-    'phase5-heap': 'heap ok',
     'phase5-fiber': 'fiber ok',
 }
 EMULATORS = {'aarch64-linux': 'qemu-aarch64', 'riscv64-linux': 'qemu-riscv64'}

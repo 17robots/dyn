@@ -14,7 +14,6 @@ SOURCE = '''use "core/fmt"
 use "core/html"
 use "std/console"
 use "heap/strings"
-use "heap/mem"
 
 struct Vec2 { x: f64, y: f64 }
 enum Op { Add, Sub }
@@ -27,20 +26,20 @@ fn spot() Unit {
 }
 
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  units: [2]Unit = [spot(), Unit{ name: "ada", at: Vec2{ x: 1.5, y: 2.0 }, op: Op.Sub, code: Code.Missing, hp: -7, alive: true, size: 3 }]
-  console.println("{}", units[1])
-  console.println("{} {}", spot(), Op.Sub)
-  console.println("{}", Shape.Circle(1.0))
-  storage: [256]u8
-  buffer := fmt.buffer(storage[..])
-  fmt.print(&buffer, "[{}]", units[1].at)
-  console.println("{} {}", fmt.bytes(&buffer), strings.format(arena, "{}", Code.Ok))
-  page_storage: [256]u8
-  page := html.writer(page_storage[..])
-  html.print(&page, "<p>{}</p>", Unit{ name: "<b>&" })
-  console.println("{}", html.output(&page).bytes)
+  region {
+    units: [2]Unit = [spot(), Unit{ name: "ada", at: Vec2{ x: 1.5, y: 2.0 }, op: Op.Sub, code: Code.Missing, hp: -7, alive: true, size: 3 }]
+    console.println("{}", units[1])
+    console.println("{} {}", spot(), Op.Sub)
+    console.println("{}", Shape.Circle(1.0))
+    storage: [256]u8
+    buffer := fmt.buffer(storage[..])
+    fmt.print(&buffer, "[{}]", units[1].at)
+    console.println("{} {}", fmt.bytes(&buffer), strings.format("{}", Code.Ok))
+    page_storage: [256]u8
+    page := html.writer(page_storage[..])
+    html.print(&page, "<p>{}</p>", Unit{ name: "<b>&" })
+    console.println("{}", html.output(&page).bytes)
+  }
 }
 '''
 EXPECTED = ('Unit{name: ada, at: Vec2{x: 1.5, y: 2}, op: Sub, code: Missing, hp: -7, alive: true, size: 3}\n'

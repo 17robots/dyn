@@ -1,4 +1,3 @@
-use mem "heap/mem"
 use io "core/io"
 use "core/slice"
 // Finding a program on the search path, as `which` does.
@@ -7,20 +6,20 @@ use "core/slice"
 const DefaultExtensions: []const u8 = ".COM;.EXE;.BAT;.CMD"
 
 // The path of the program name would run as, looked up like `which` on PATH
-// from the environment, in arena. See find_executable_in for the rules.
-// Fails with NotFound when PATH is unset or holds no match.
-pub fn find_executable(arena: *mem.Arena, name: str) str!io.IoErr {
+// from the environment, in the active region. See find_executable_in for the
+// rules. Fails with NotFound when PATH is unset or holds no match.
+pub fn find_executable(name: str) str!io.IoErr in region {
   empty: []const u8
-  return #cast(str, try find_program(arena, #cast([]const u8, name), empty, true))
+  return #cast(str, try find_program(#cast([]const u8, name), empty, true))
 }
 
 // The path of the program name, looked up in search, a list of directories
-// in PATH syntax (':' between entries, ';' on Windows), in arena; nothing
-// else stays in arena. Entries are tried in order and empty ones are skipped
-// (they do not mean the current directory). The result is the entry, a
-// separator unless the entry ends with one, and name, so it is relative when
-// the entry is. A name holding a directory separator is not searched for: it
-// is the result itself when it is executable.
+// in PATH syntax (':' between entries, ';' on Windows), in the active region.
+// Entries are tried in order and empty ones are skipped (they do not mean the
+// current directory). The result is the entry, a separator unless the entry
+// ends with one, and name, so it is relative when the entry is. A name holding
+// a directory separator is not searched for: it is the result itself when it is
+// executable.
 //
 // On Linux and macOS a match is a regular file (symlinks followed) with an
 // execute permission bit set; whether this user may execute it is the
@@ -30,64 +29,42 @@ pub fn find_executable(arena: *mem.Arena, name: str) str!io.IoErr {
 // unset), compared ignoring ASCII case, so name is tried as it is when it has
 // such an extension and with each PATHEXT extension appended otherwise.
 //
-// Fails with InvalidInput for an empty name, NUL in name, or name or search
-// in the arena's unallocated space, and NotFound when nothing matches.
-pub fn find_executable_in(arena: *mem.Arena, name: str, search: str) str!io.IoErr {
+// Fails with InvalidInput for an empty name or NUL in name, and NotFound when
+// nothing matches.
+pub fn find_executable_in(name: str, search: str) str!io.IoErr in region {
   search_bytes := #cast([]const u8, search)
-  if mem.arena_overlaps_unallocated(arena, search_bytes) { fail .InvalidInput }
-  return #cast(str, try find_program(arena, #cast([]const u8, name), search_bytes, false))
+  return #cast(str, try find_program(#cast([]const u8, name), search_bytes, false))
 }
 
-fn find_program(arena: *mem.Arena, name: []const u8, given: []const u8, from_environment: bool) []u8!io.IoErr {
-  if name.len == 0 || has_nul(name) || mem.arena_overlaps_unallocated(arena, name) { fail .InvalidInput }
-  mark := mem.arena_mark(arena)
-  errdefer mem.arena_rewind(arena, mark)
-  search_size := given.len
-  if from_environment {
-    search_size = variable_size(arena, "PATH")
-  }
-  extension_size: usize = 0
-  if WindowsPaths {
-    extension_size = variable_size(arena, "PATHEXT")
-    if extension_size < DefaultExtensions.len {
-      extension_size = DefaultExtensions.len
+fn find_program(name: []const u8, given: []const u8, from_environment: bool) []u8!io.IoErr in region out {
+  if name.len == 0 || has_nul(name) { fail .InvalidInput }
+  region scratch {
+    search := given
+    if from_environment {
+      search_str := environment("PATH") catch err {
+        case err {
+          .NotFound => { fail .NotFound }
+          _ => { fail err }
+        }
+      }
+      search = #cast([]const u8, search_str)
     }
-  }
-  // The longest candidate: an entry, a separator, name, an extension, NUL.
-  bound := search_size + name.len + extension_size + 2
-  result := mem.push_bytes(arena, bound)
-  end := mem.arena_mark(arena)
-  search := given
-  if from_environment {
-    search_str := environment(arena, "PATH") catch err {
-      case err {
-        .NotFound => { fail .NotFound }
-        _ => { fail err }
+    extensions: []const u8 = DefaultExtensions
+    if WindowsPaths {
+      extensions = #cast([]const u8, environment_or("PATHEXT", #cast(str, DefaultExtensions)))
+      if extensions.len == 0 {
+        extensions = DefaultExtensions
       }
     }
-    search = #cast([]const u8, search_str)
-  }
-  extensions: []const u8 = DefaultExtensions
-  if WindowsPaths {
-    extensions = #cast([]const u8, environment_or(arena, "PATHEXT", #cast(str, DefaultExtensions)))
-    if extensions.len == 0 {
-      extensions = DefaultExtensions
+    // The longest candidate: an entry, a separator, name, an extension, NUL.
+    bound := search.len + name.len + extensions.len + 2
+    result := #alloc([]u8, bound)
+    found := search_entries(result, name, search, extensions)
+    if found == 0 { fail .NotFound }
+    in out {
+      return #clone(result[..found])
     }
   }
-  found := search_entries(result, name, search, extensions)
-  if found == 0 { fail .NotFound }
-  // Keep only the result: it starts bound bytes before end.
-  mem.arena_rewind(arena, end - (bound - found))
-  return result[..found]
-}
-
-// How long the variable's value is now; 0 when it is unset or unreadable.
-// Nothing stays in arena.
-fn variable_size(arena: *mem.Arena, name: str) usize {
-  mark := mem.arena_mark(arena)
-  defer mem.arena_rewind(arena, mark)
-  value := environment(arena, name) catch { return 0 }
-  return value.len
 }
 
 // The length of the first match, built in result; 0 when there is none.

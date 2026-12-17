@@ -4,7 +4,7 @@
 // thread that resumes it, so fibers on one thread never run at the same
 // time. Programs that do not use this module link none of it.
 //
-//   f := try fiber.alloc(arena, 65536, work, &state)
+//   f := try fiber.alloc(65536, work, &state)
 //   defer fiber.release(f)
 //   for fiber.resume(f) == .Suspended {
 //     // work called fiber.yield_now(); do other things, then resume again.
@@ -23,8 +23,6 @@
 //
 // Each OS thread has its own running fiber and isolated-fiber panic hook, so
 // multiple threads can run and yield independent fibers concurrently.
-
-use mem "heap/mem"
 
 pub enum State { Suspended, Running, Done, Panicked }
 
@@ -54,17 +52,17 @@ extern fn switch_stack "dyn_fiber_switch"(save: *usize, load: usize)
 extern fn swap_panic_hook "dyn_swap_panic_hook"(hook: fn(*const u8, u64)) fn(*const u8, u64)
 
 // A suspended fiber that runs work(context) when first resumed, on an owned
-// stack of stack_size bytes. The Fiber lives in arena; context must stay
-// alive and unmoved until the fiber is done or destroyed.
-pub fn alloc<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr {
-  return try create_untyped(arena, stack_size, #cast(fn(rawptr), work), context, false)
+// stack of stack_size bytes. The Fiber lives in the active region; context must
+// stay alive and unmoved until the fiber is done or destroyed.
+pub fn alloc<C>(stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr in region {
+  return try create_untyped(stack_size, #cast(fn(rawptr), work), context, false)
 }
 
 // As alloc, for a fiber whose panics stop only the fiber: resume returns
 // Panicked instead of the process exiting. The panic does not run the
-// fiber's defers; memory it took from arenas stays taken.
-pub fn alloc_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr {
-  return try create_untyped(arena, stack_size, #cast(fn(rawptr), work), context, true)
+// fiber's defers; memory it took from regions stays taken until the region exits.
+pub fn alloc_isolated<C>(stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr in region {
+  return try create_untyped(stack_size, #cast(fn(rawptr), work), context, true)
 }
 
 // A stack mapping: bytes is the whole mapping, guard included; the stack is
@@ -72,11 +70,11 @@ pub fn alloc_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), con
 // mapping failed, with bytes empty. Each kernel's file maps and unmaps it.
 struct Stack { bytes: []u8, code: isize }
 
-fn create_untyped(arena: *mem.Arena, stack_size: usize, work: fn(rawptr), context: rawptr, isolated: bool) *Fiber!FiberErr {
+fn create_untyped(stack_size: usize, work: fn(rawptr), context: rawptr, isolated: bool) *Fiber!FiberErr in region {
   if stack_size < 4096 || work == nil || stack_size > #max(usize) - StackGuard - 65536 { fail .InvalidInput }
   stack := stack_map(stack_size)
   if stack.code < 0 { fail .System(stack.code) }
-  f := mem.push<Fiber>(arena)
+  f := #alloc(Fiber)
   f.mapping = stack.bytes
   f.work = work
   f.context = context
@@ -155,11 +153,13 @@ pub fn release(f: *Fiber) {
 // Runs work(context) on a new isolated fiber until it finishes, resuming it
 // each time it yields. Fails with Panicked when work panics; the process
 // keeps running. Use it to keep one request's bug from stopping a server.
-pub fn run_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !FiberErr {
-  f := try alloc_isolated(arena, stack_size, work, context)
-  defer release(f)
-  for resume(f) == State.Suspended {}
-  if f.state == State.Panicked { fail .Panicked }
+pub fn run_isolated<C>(stack_size: usize, work: fn(*C), context: *C) !FiberErr {
+  region scratch {
+    f := try alloc_isolated(stack_size, work, context)
+    defer release(f)
+    for resume(f) == State.Suspended {}
+    if f.state == State.Panicked { fail .Panicked }
+  }
 }
 
 // The panic hook while an isolated fiber runs. Fibers that the isolated

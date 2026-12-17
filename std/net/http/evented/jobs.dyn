@@ -1,7 +1,21 @@
 #target(pointer_bits: 64)
 // run and later: slow work on the thread pool, finished on the worker.
 
-// Job storage for run, zeroed, in the connection's job arena: copy what the
+// Zeroed, properly aligned storage for T inside a pre-allocated job slot.
+fn job_alloc<T>(storage: []u8) *T {
+  if storage.len == 0 { return nil }
+  align := #alignof(T)
+  base := #cast(usize, &storage[0])
+  aligned := (base + align - 1) & ~(align - 1)
+  offset := aligned - base
+  if offset + #sizeof(T) > storage.len { return nil }
+  for i in 0..#sizeof(T) {
+    storage[offset + i] = 0
+  }
+  return #cast(*T, aligned)
+}
+
+// Job storage for run, zeroed, in the connection's job slot: copy what the
 // work needs into it. nil when response is not an evented response or a job
 // is already running. Panics when T is larger than Config.job_size, which no
 // request could change.
@@ -11,22 +25,20 @@ pub fn job<T>(response: *http.Response) *T {
     job_too_large(#typeof(T).name, #sizeof(T), connection.worker.config.job_size)
   }
   if connection != nil && connection.h2 != nil {
-    jobs := connection.worker.config.http2.job(connection)
-    if jobs == nil { return nil }
-    mem.arena_reset(jobs)
-    return mem.push<T>(jobs)
+    slot := connection.worker.config.http2.job(connection)
+    if slot.len == 0 { return nil }
+    return job_alloc<T>(slot)
   }
   if connection == nil || connection.job_running || connection.worker.job_stride == 0 { return nil }
   // In Config.large_body, before receive_body: storage for the reader.
   large_head := connection.mode == Mode.Body && !connection.body_started
   if connection.mode != Mode.Http && !large_head { return nil }
-  if connection.jobs == nil {
+  if connection.job_slot.len == 0 {
     worker := connection.worker
     at := connection.index * worker.job_stride
-    connection.jobs = mem.arena_from_buffer(worker.job_bytes[at..at + worker.job_stride])
+    connection.job_slot = worker.job_bytes[at..at + worker.job_stride]
   }
-  mem.arena_reset(connection.jobs)
-  return mem.push<T>(connection.jobs)
+  return job_alloc<T>(connection.job_slot)
 }
 
 fn job_too_large(name: []const u8, size: usize, limit: usize) {

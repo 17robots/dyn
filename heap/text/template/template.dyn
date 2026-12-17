@@ -1,9 +1,7 @@
 use "core/bytes"
 use "core/io"
-use "heap/mem"
 use parse "core/parse"
 use html "core/html"
-use "core/slice"
 
 pub struct Template { source: []const u8 }
 pub struct Field { name: []const u8, value: []const u8 }
@@ -20,10 +18,9 @@ fn valid_name(name: []const u8) bool {
   return true
 }
 
-// Validates before allocating; the retained source borrows the arena's lifetime.
-// Required storage exhaustion panics, including for nonempty literal templates.
+// Validates before allocating; the retained source borrows the active region.
 // A malformed {{field}} fails with Invalid at its offset.
-pub fn parse(arena: *mem.Arena, source: []const u8) Template!parse.ParseErr {
+pub fn parse(source: []const u8) Template!parse.ParseErr in region {
   cursor: usize = 0
   for cursor < source.len {
     if cursor + 1 < source.len && source[cursor] == '{' && source[cursor + 1] == '{' {
@@ -37,9 +34,7 @@ pub fn parse(arena: *mem.Arena, source: []const u8) Template!parse.ParseErr {
       cursor += 1
     }
   }
-  retained := mem.push_bytes(arena, source.len)
-  _ = slice.copy(retained, source)
-  return Template{ source: retained }
+  return Template{ source: #clone(source) }
 }
 
 fn value(fields: []const Field, name: []const u8) []const u8 {

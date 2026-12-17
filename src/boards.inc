@@ -87,7 +87,7 @@ static const char *const board_schema_lines[] =
     "  check: global | off = global\n",
     "}\n",
     "\n",
-    "/// The memory heap/mem arenas take, between __dyn_heap_start and\n",
+    "/// The memory built-in regions take, between __dyn_heap_start and\n",
     "/// __dyn_heap_end. Absent: no arena memory (arena creation fails).\n",
     "heap?: {\n",
     "  /// Absent: size bytes reserved in the image's .bss. Present: the region's\n",

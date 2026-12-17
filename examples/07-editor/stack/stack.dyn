@@ -4,31 +4,24 @@
 // Edit values; each instance is checked as ordinary code for its T, so an
 // operation T does not support is an error at that instance.
 
-use "heap/mem"
 use "core/slice"
 
 pub struct Stack<T> {
-  items: []T,       // the used front of storage
+  items: []T, // the used front of storage
   storage: []T,
-  arena: *mem.Arena,
 }
 
-// $T at a parameter means "infer T from this argument".
-pub fn init<T>(s: *Stack<T>, arena: *mem.Arena) {
-  s.arena = arena
-}
-
-pub fn push<T>(s: *Stack<T>, value: T) {
+pub fn push<T>(s: *Stack<T>, value: T) in region {
   used := s.items.len
   if used == s.storage.len {
-    // Out of room: move to storage twice the size in the same arena. The
-    // old storage stays in the arena until it is reset; arenas never free
-    // one allocation at a time.
+    // Out of room: move to storage twice the size in the active region. The
+    // old storage stays in the region until it ends; regions never free one
+    // allocation at a time.
     capacity := used * 2
     if capacity < 8 {
       capacity = 8
     }
-    grown := mem.push_array<T>(s.arena, capacity)
+    grown := #alloc([]T, capacity)
     _ = slice.copy(grown, s.items)
     s.storage = grown
   }

@@ -19,13 +19,11 @@ fn open_ok(output: []u8, input: []const u8, tag: []const u8, aad: []const u8, ke
  return true
 }
 use bytes "core/bytes"
-use mem "heap/mem"
 use "core/slice"
 fn check(ok: bool) { if !ok { #panic("native AEAD contract") } }
 fn vector(key: []const u8, nonce: []const u8, aad: []const u8, message: []const u8, cipher: []const u8, expected: []const u8) {
- arena := mem.arena_alloc(0)
- defer { mem.arena_release(arena) }
- output := mem.push_array<u8>(arena, message.len)
+ region {
+ output := #alloc([]u8, message.len)
  tag: [16]u8
  check(seal_ok(output,tag[..],message,aad,key,nonce))
  check(bytes.equal(output,cipher) && bytes.equal(tag[..],expected))
@@ -43,14 +41,14 @@ fn vector(key: []const u8, nonce: []const u8, aad: []const u8, message: []const 
  check(!open_ok(output,cipher,tag[..],aad,key,wrong_nonce[..nonce.len]))
  for byte in output { check(byte == 165) }
  if cipher.len != 0 {
-  changed := mem.push_array<u8>(arena, cipher.len)
+  changed := #alloc([]u8, cipher.len)
   for i in 0..cipher.len { changed[i] = cipher[i] }
   changed[0] ^= 1
   check(!open_ok(output,changed,tag[..],aad,key,nonce))
   for byte in output { check(byte == 165) }
  }
  if aad.len != 0 {
-  changed_aad := mem.push_array<u8>(arena, aad.len)
+  changed_aad := #alloc([]u8, aad.len)
   for i in 0..aad.len { changed_aad[i] = aad[i] }
   changed_aad[0] ^= 1
   check(!open_ok(output,cipher,tag[..],changed_aad,key,nonce))
@@ -62,6 +60,7 @@ fn vector(key: []const u8, nonce: []const u8, aad: []const u8, message: []const 
   check(!open_ok(output,cipher,tag[..],aad,key,nonce))
   for byte in output { check(byte == 165) }
   tag[i] ^= 1
+ }
  }
 }
 fn main() {

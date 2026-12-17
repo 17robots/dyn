@@ -103,12 +103,11 @@ dyn_stack_overflow:
     call dyn_console_write
     mov $104, %edi
     call dyn_exit
-// Arena backing: [dyn_memory_start(), dyn_memory_end()), the board's heap.
+// Region backing: [dyn_memory_start(), dyn_memory_end()), the board's heap.
 // The bounds are absolute: a heap in another region may be out of reach of
-// a 32-bit PC-relative displacement. With heap.boot, heap/mem asks these
+// a 32-bit PC-relative displacement. With heap.boot, the region runtime asks these
 // for the memory found at boot: under UEFI the pages boot services gave
-// (runtime/support/uefi.dyn), elsewhere none (the program calls
-// mem.set_region).
+// (runtime/support/uefi.dyn).
 .global dyn_memory_start
 dyn_memory_start:
 #ifdef DYN_UEFI

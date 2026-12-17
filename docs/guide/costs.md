@@ -12,20 +12,19 @@ work only when semantics remain unchanged.
 | pointer dereference | none | nil/alignment checks plus access unless proven safe |
 | integer arithmetic | none | modular operation; division keeps its zero check |
 | float to integer `#cast` | none | two float compares and a branch, then the conversion |
-| `arena_push`, `mem.push` | caller arena | constant-time bookkeeping in the current block plus zeroing proportional to bytes; growth adds a backing block and may require OS reservation/commitment/page faults; panics when exhausted |
-| `arena_push_uninit` | caller arena | constant-time bookkeeping in the current block without zeroing; growth may add a block and require OS reservation/commitment/page faults |
-| `arena_alloc` / `arena_alloc_bounded` | OS backing | reserve and initialize a header in the first block; `arena_alloc(0)` selects the target default; Wasm obtains backed linear memory |
-| `arena_from_buffer` | caller buffer | constant-time header initialization; consumes 160 bytes plus up to 15 bytes of alignment padding |
-| arena rewind/reset | none | proportional to blocks released, plus OS release cost; poisoning touches reclaimed bytes in the retained block when enabled |
-| arena release | none | walks and releases all blocks; invalidates the arena pointer |
-| arena used/capacity/snapshot | none | proportional to the number of backing blocks |
-| arena mark/remaining | none | constant time; remaining describes the newest block only |
+| `#alloc(T)`, `#alloc(val)`, `#alloc([]T, n)` | active region | O(1) bump in the current block plus zeroing/init proportional to bytes; growth adds a backing block (or panics on exhaustion) |
+| `#clone(val)` | active region | allocation + copy proportional to value/slice/container size |
+| `region { ... }` enter / exit | stack header + recycled OS block | ~5 ns via the thread-local block recycle cache; extra blocks released on exit |
+| `region scratch(buf[..])` | caller buffer | constant-time stack header init; zero OS calls |
+| `#clear(&r)` | none | releases extra blocks and resets primary block cursor; panics if pinned |
+| `#adopt(&outer, &inner)` | none | O(1) block-list splice, zero copies |
+| `[..]T` `#push` / `map[K]V` insert | active region | amortized O(1); small tables reuse 8-bucket free list, >16 KiB graduates to a 64 MiB virtual lane on 64-bit OS (0 copies/syscalls) |
 | `...any` call | caller stack | descriptor/value packing proportional to argument count |
 | typed call | none | native call; commonly inlined in release |
 | generic call | none | one compiled instance per distinct type argument set |
 | `fmt` construction | caller buffer | proportional to produced bytes; no writer dispatch |
 | descriptor I/O | none | syscall(s); full writes may retry partial writes/EINTR |
-| file/JSON/CLI retained data | caller arena | proportional to retained data |
+| file/JSON/CLI retained data | active region | proportional to retained data |
 | `#typeof` | static metadata | constant-time value construction; no operand evaluation |
 
 A thread's first protected call (a call in a function with `defer`) takes a slot

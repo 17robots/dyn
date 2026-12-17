@@ -22,9 +22,9 @@ exit code when it is not 0.
 | --- | --- | --- |
 | [01-life](01-life/README.md) | Conway's Game of Life | constants, structs, fixed arrays, functions, loops, `for value, index`, pointers to mutate |
 | [02-wordcount](02-wordcount/README.md) | a `wc` clone | program arguments, files, a failure per file, `io.Reader`, `defer`, exit codes, `fmt.Buffer` |
-| [03-todo](03-todo/README.md) | a task list saved to a file | modules of several files, enums, `case` on text, `array.Array`, a parser that fails, your own error enum, atomic saves |
-| [04-journal](04-journal/README.md) | an interactive note keeper | arenas and lifetimes: permanent, per-command frame, undo by rewinding, `bufio` input |
-| [05-calc](05-calc/README.md) | a calculator with variables | tagged enums, recursive descent parsing, trees in an arena, sticky failures, `map.Map` |
+| [03-todo](03-todo/README.md) | a task list saved to a file | modules of several files, enums, `case` on text, `[..]T`, a parser that fails, your own error enum, atomic saves |
+| [04-journal](04-journal/README.md) | an interactive note keeper | regions and lifetimes: permanent, per-command frame, `in region`, `bufio` input |
+| [05-calc](05-calc/README.md) | a calculator with variables | tagged enums, recursive descent parsing, trees in a region, sticky failures, `map[K]V` |
 | [06-ledger](06-ledger/README.md) | an expense report from CSV | `distinct type`, `core/encoding/csv`, totals in a map, `sort.sort_by`, function values, tables |
 | [07-editor](07-editor/README.md) | a line editor with undo and redo | writing a generic type, `<T>`, a local module, edits as data |
 | [08-site](08-site/README.md) | a static site generator | directories, paths, HTML escaping, scratch memory per page |
@@ -42,10 +42,10 @@ A few rules hold in every project, so it pays to know them up front.
 - **A directory is a module.** Every `.dyn` file in it shares one namespace;
   a program's entry point is `fn main()` (or `fn main() i32`, whose result is
   the exit code) in `main.dyn`. Imported names are
-  always qualified: `console.println`, `mem.push`.
+  always qualified: `console.println`, `parse.value`.
 - **Memory is explicit.** Nothing allocates behind your back. Small things
-  live on the stack; everything else goes into an arena you create, pass and
-  release, chosen by how long the data must live.
+  live on the stack; dynamic memory goes into a `region` scoped to how long
+  the data must live and reclaimed automatically at `}`.
 - **Failure is a value.** A call that can fail returns `T!E`: its value, or
   an error enum such as `io.IoErr`. `try` passes a failure up, and `catch`
   handles it where you can do something about it. A broken invariant is a

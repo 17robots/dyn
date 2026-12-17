@@ -1,163 +1,184 @@
-# Arena-backed collections
+# Collections
+
+Everyday dynamic lists, hash maps, and sets are built into Dyn (`[..]T` and `map[K]V`) and
+allocate in the active `region`. Specialized containers live in `heap/container` (region-backed)
+and `core/container` (allocation-free).
 
 | Need | Use | Moves items | Allocates on add |
 | --- | --- | --- | --- |
-| Bytes or text | `strings.Builder` (`heap/strings`) | Yes, when it grows | Yes |
-| Everyday growing list | `array.Array<T>` (`heap/container/array`), owns its memory | Yes, when it grows | Yes |
-| Long list with stable items | Chunk list | Never | One chunk at a time |
-| Links through your own nodes | Intrusive list or tree | Never | No |
-| Lookup by key | `map.Map<K, V>` (`heap/container/map`), owns its memory | Yes, when it grows | Yes |
-| Membership | `set.Set<K>` (`heap/container/set`), owns its memory | Yes, when it grows | Yes |
-| Smallest (or most urgent) first | `pqueue.Queue<T>` (`heap/container/pqueue`), owns its memory | Yes, when it grows | Yes |
+| Everyday growing list | `[..]T` (built-in) | Yes, when it grows | Yes |
+| Lookup by key | `map[K]V` (built-in) | Yes, when it grows | Yes |
+| Membership (set) | `map[K]bool` (built-in) | Yes, when it grows | Yes |
+| Bytes or text builder | `strings.Builder` (`heap/strings`) | Yes, when it grows | Yes |
+| Long list with stable items | Chunk list (`heap/container/chunk`) | Never | One chunk at a time |
+| Links through your own nodes | Intrusive list or tree (`core/container/list`) | Never | No |
+| Smallest (or most urgent) first | `pqueue.Queue<T>` (`heap/container/pqueue`) | Yes, when it grows | Yes |
 | Lookup through your own nodes | `heap/container/chain` | Never | No, only the slots |
 | Objects deleted one by one, behind stale checks | `pool.Pool<T>` (`heap/container/pool`) | Never | No, slots come at init |
-| Stale checks on your own slot array | Generation handles | Never | No |
+| Stale checks on your own slot array | Generation handles (`core/container/slot_map`) | Never | No |
+| First in, first out over fixed storage | `ring.Ring<T>` (`core/container/ring`) | Never | No |
 
-## Byte/string builder
-
-`strings.Builder` in `heap/strings` is a byte-oriented builder usable for UTF-8 strings
-without imposing text validation. `strings.Builder{ arena: arena }` starts empty;
-`strings.make_builder(arena, cap)` preallocates; `strings.Builder{ storage: bytes, arena: arena }`
-uses borrowed stack or arena storage first. The builder grows only in the arena it holds and
-never obtains heap memory implicitly. For fixed storage that must
-never grow, write into a `fmt.Buffer` instead.
-
-```dyn
-use "heap/mem"
-use "heap/strings"
-
-fn main() {
-  storage: [256]u8
-  arena := mem.arena_from_buffer(storage[..])
-  text := strings.Builder{ arena: arena }
-  strings.push(&text, "hello")
-  _ = strings.bytes(&text)
-}
-```
-
-- `push(&builder, bytes)`, `push_byte` and `push_format` grow geometrically; `reserve`
-  reserves exact capacity. Both use the builder's arena. Both panic when the arena runs out, like any arena push; they cannot
-  fail otherwise.
-- Appending bytes borrowed from the same builder is supported, including during growth.
-- `clear` retains capacity.
-- Reacquire byte views after mutation. Old arena buffers remain allocated; growth cannot
-  reclaim them without invalidating other arena allocations. Reset/release the owning arena
-  only after all builder uses and borrowed views have ended.
-- A builder is `nocopy`: pass it by pointer. No internal locking.
-
-Most collections are slices and plain structs that you declare, and std supplies
-generic functions that work on them. `array.Array<T>`, `chunk.List<T>`,
-`map.Map<K, V>`, `set.Set<K>`, `pqueue.Queue<T>` and `ring.Ring<T>` are the generic types. Each job has one
-shape:
-
-| Job | Shape |
-| --- | --- |
-| Fixed list | a slice from `mem.push_array<T>(arena, n)` |
-| Growing list | `array.Array<T>` with `array.make<T>()` (`heap/container/array`) |
-| Growing list on a shared arena | a chunk list (`heap/container/chunk`) |
-| Trees, free lists, an item in several lists | intrusive links (`core/container/list`) |
-| Lookup by key | `map.Map<K, V>` with `map.make<K, V>()` (`heap/container/map`) |
-| Membership, such as cells already visited | `set.Set<K>` with `set.make<K>()` (`heap/container/set`) |
-| Take the smallest next, as in Dijkstra's search | `pqueue.Queue<T>` with `pqueue.make<T>(less)` (`heap/container/pqueue`) |
-| Lookup through your own nodes | hash slots chained through `hash_next` (`heap/container/chain`) |
-| Objects deleted one by one, referred to by handle | `pool.Pool<T>` with `pool.make<T>(arena, capacity)` (`heap/container/pool`) |
-| References into slots you lay out yourself | generation handles (`core/container/slot_map`) |
-| First in, first out over fixed storage | `ring.Ring<T>` from `ring.make<T>(storage)` (`core/container/ring`) |
-
-Lookups that can miss take a stub and return it instead of nil. A stub is a
-constant, so reading it is safe and writing through it is a compile error:
+Lookups that can miss in intrusive/pool code take a read-only stub and return it instead of nil:
 
 ```dyn
 const nil_entity: Entity = Entity{}
 ```
 
-## Arrays
+## Dynamic arrays: `[..]T`
 
-`heap/container/array` is the everyday growing list. An array owns its memory:
-an arena of its own, made at the first push and given back by `release`.
+`[..]T` is the built-in growable dynamic array. It is `nocopy`, starts empty with zero allocation
+(`xs: [..]T`), and binds to the active `region` on its first `#push` or `#reserve`. Everything it
+allocates is reclaimed automatically when its region ends.
 
 ```dyn
-use "heap/container/array"
+use "std/console"
 
 struct Enemy {
   hp: i32,
 }
 
 fn main() {
-  enemies := array.make<Enemy>()
-  defer array.release(&enemies)
-  array.push(&enemies, Enemy{ hp: 10 })
-  boss := array.push_ref(&enemies, Enemy{ hp: 300 })
-  boss.hp -= 50
-  first := array.get(&enemies, 0) catch (Enemy{})
-  _ = first.hp
-  for *e in enemies.items {
-    e.hp += 1
+  region {
+    enemies: [..]Enemy
+    #reserve(&enemies, 4)
+    #push(&enemies, Enemy{ hp: 10 })
+    #push(&enemies, Enemy{ hp: 300 })
+    enemies[1].hp -= 50
+    for *e in enemies {
+      e.hp += 1
+    }
+    for e, i in enemies {
+      console.println("{}: hp={}", i, e.hp)
+    }
+    last := #pop(&enemies) catch (Enemy{})
+    console.println("popped hp={}, {} left", last.hp, enemies.len)
   }
 }
 ```
 
-- `array.make<T>()` takes OS pages. `array.make_in<T>(arena)` takes its blocks
-  from `arena`, a few KiB at a time, for many small arrays; `release` gives them
-  back to `arena` for the next array.
-- Elements must not hold pointers, apart from text (`[]u8`, `[]const u8`),
-  which `push` copies into the array. An element type that points elsewhere,
-  such as a struct with a text field, is a compile error at `make`; use
-  `array.make_borrowing<T>(arena)`, which copies nothing, and keep what the
-  elements point to alive while the array uses it.
-- An `Array` is `nocopy`: pass `&enemies`. A struct holding one is `nocopy` too.
-  Arrays, maps, rings and chunk lists can hold `nocopy` values: move one in
-  with `array.push(&squads, #take(&squad))`, and `remove`, `swap_remove` and
-  `pop` move it back out. `get` copies, so use `get_ref` for them.
-- `items` is an ordinary slice: index it, walk it, pass it on. An `Array`
-  itself is not iterable, so `for e in enemies` is an error; loop over
-  `enemies.items`.
-- `push` adds to the end; `push_ref` also returns the new element. `push_all`
-  adds a slice, `pop` removes and returns the last element and fails with
-  `OutOfRange` when the array is empty, and `clear` empties the array.
-- `get` and `last` return a copy, or fail with `OutOfRange`. `get_ref` and
-  `last_ref` return the element's address.
-- A full array grows to twice the size. Copies of text elements live in a
-  second arena, so the storage usually grows in place. When it cannot, the
-  elements move to new storage and the old storage stays, untouched, until
-  `release`: an element address or a copy of `items` from before the push
-  reads an old copy, never memory something else now uses.
-  `array.reserve(&a, n)` takes room for `n` elements up front.
+- **Operations:**
+  - `#push(&xs, value)` appends `value` (use `#push(&xs, #take(&item))` for `nocopy` elements).
+  - `#pop(&xs)` removes and returns the last element as `T!`, failing when empty (`#pop(&xs) catch fallback`).
+  - `#delete(&xs, index)` removes the element at `index` (panics out of bounds; auto-releases removed elements owning a `region`).
+  - `#reserve(&xs, count)` ensures capacity for at least `count` elements up front.
+  - `#clear(&xs)` empties the array while keeping capacity (auto-releases elements owning a `region`).
+  - `#clone(&xs)` copies `xs` into the active region.
+- **Indexing, slicing, and iteration:** `xs[i]` indexes with bounds checking, `xs[..]` / `xs[a..b]`
+  produces a `[]T` slice view, and `xs.len` / `xs.cap` are read-only `usize` fields. `for x in xs`,
+  `for *x in xs`, `for x, i in xs`, and `#reverse(xs)` work directly on `[..]T`.
+- **Borrow invalidation:** within a function, mutating `xs` (`#push`, `#pop`, `#delete`, `#clear`,
+  `#reserve`, or passing `&xs` mutably) invalidates local borrows (`p := &xs[i]`, `s := xs[..]`);
+  using an invalidated borrow is a compile error.
+- **Growth:** small tables reuse an 8-bucket power-of-two free list inside the region; on 64-bit OS
+  targets, arrays crossing 16 KiB graduate to a 64 MiB virtual lane inside the region's single
+  virtual mapping so further growth takes zero copies and zero syscalls. Call `#reserve(&xs, count)`
+  before a bounded `#push` loop (`dyn vet` flags loops that forget it).
 
-Walking an array uses the ordinary `for` forms on `items`: a copy of each
-element, a pointer to change it in place, and the index when the body needs it:
+## Hash maps and sets: `map[K]V`
+
+`map[K]V` is the built-in open-addressed hash map with 7-bit hash tags and inlined keyed hashing.
+Like `[..]T`, it is `nocopy`, starts empty with zero allocation (`m: map[K]V`), and allocates in the
+active `region`.
 
 ```dyn
-use "heap/container/array"
-use "heap/mem"
 use "std/console"
 
 fn main() {
-  scores := array.make<i32>()
-  defer array.release(&scores)
-  array.push(&scores, 90)
-  array.push(&scores, 85)
-  for score, i in scores.items {
-    console.println("{}: {}", i, score)
+  region {
+    ages: map[str]i32
+    ages["ada"] = 36
+    age := ages["ada"] catch 0
+    console.println("ada: {}", age)
+
+    visits: map[str]u64
+    #upsert(&visits, "ada", 0).* += 1
+    #upsert(&visits, "ada", 0).* += 1
+    for k, v in visits {
+      console.println("{}: {}", k, v)
+    }
+    _ = #delete(&visits, "ada")
   }
-  for *score in scores.items {
-    score.* += 1
-  }
-  last := array.pop(&scores) catch 0 // pop fails when the array is empty
-  console.println("last {}, {} left", last, array.len(&scores))
 }
 ```
 
+- **Key types:** integers, enums, `bool`, pointers, `str`, and structs or arrays of them with no
+  padding bytes (`#typeof(K).unique_bytes`, such as `struct Point { x: i32, y: i32 }`) work out of
+  the box. `str` keys are cloned into the map's region when inserted so temporary key buffers can
+  be reused safely. For any other key type, supply custom hash and equality functions in the type:
+  `map[K, hash_fn, eq_fn]V` with `fn(K) u64` and `fn(K, K) bool`.
+- **Operations:**
+  - `m[k] = v` inserts or overwrites `v` (auto-releasing an overwritten value owning a `region`).
+  - `m[k]` returns `V!`, failing when `k` is absent (`m[k] catch default` or `try m[k]`).
+  - `&m[k]` returns `*V!` (or `*const V!` on a `*const` map), failing when absent.
+  - `k in m` returns `bool` membership. Avoid `if k in m { x := m[k] catch ... }` (which hashes
+    twice; `dyn vet` warns and suggests `m[k] catch ...` or `#upsert`).
+  - `#upsert(&m, k, initial)` inserts `initial` if `k` is absent and returns `*V` in a single lookup
+    (compound updates like `m[k] += 1` are rejected; write `#upsert(&m, k, 0).* += 1`).
+  - `#delete(&m, k)` removes `k` and returns `bool` (auto-releasing a removed value owning a `region`).
+  - `#reserve(&m, count)` pre-sizes the table; `#clear(&m)` empties it; `#clone(&m)` clones it into
+    the active region. `m.len` and `m.cap` are read-only `usize` fields.
+- **Iteration:** `for k in m`, `for k, v in m`, and `for k, *v in m` visit every entry in
+  unspecified order (`#reverse` is not allowed on maps). For `nocopy` value types (such as structs
+  owning `mem: region`), bind by pointer (`for k, *doc in docs`).
+- **Borrow invalidation:** mutating `m` invalidates local `&m[k]` and `#upsert` pointers within the
+  function at compile time.
+- **Sets:** represent a set as `map[K]bool` (or `map[K]Empty` with `struct Empty {}`):
+
+```dyn
+struct Point { x: i32, y: i32 }
+
+fn main() {
+  region {
+    visited: map[Point]bool
+    p := Point{ x: 1, y: 2 }
+    if !(p in visited) {
+      visited[p] = true
+    }
+    for pt in visited {
+      _ = pt.x
+    }
+  }
+}
+```
+
+## Byte/string builder
+
+`strings.Builder` in `heap/strings` is a byte-oriented builder backed by `[..]u8` in the active
+region, usable for UTF-8 strings without imposing text validation. `text: strings.Builder` starts
+empty; `strings.make_builder(cap)` preallocates. For fixed storage that must never grow, write into
+a `fmt.Buffer` (`core/fmt`) instead.
+
+```dyn
+use "heap/strings"
+
+fn main() {
+  storage: [256]u8
+  region scratch(storage[..]) {
+    text: strings.Builder
+    strings.push(&text, "hello")
+    _ = strings.bytes(&text)
+  }
+}
+```
+
+- `push(&builder, str)`, `push_bytes`, `push_byte`, and `push_format` grow geometrically in the
+  active region; `reserve` preallocates capacity.
+- Appending bytes borrowed from the same builder is supported, including during growth.
+- `clear` retains capacity. Reacquire `strings.bytes(&text)` / `strings.text(&text)` views after
+  mutation.
+- A builder is `nocopy`: pass it by pointer. No internal locking.
+
 ## Chunk lists
 
-A chunk list grows on any arena, including one shared with other data. For a
-different chunk size, declare your own structs with the same field names:
+`heap/container/chunk` grows a list in fixed-size chunks in the active region, so nothing is ever
+copied and element addresses never change. For a different chunk size, declare your own structs with
+the same field names (`first`, `last`, `total` and `next`, `count`, `items`):
 
 ```dyn
 use "heap/container/chunk"
 
-fn spawn(arena: *mem.Arena, enemies: *chunk.List<Enemy>) {
-  enemy := chunk.push(arena, enemies, Enemy{hp: 10})
+fn spawn(enemies: *chunk.List<Enemy>) in region {
+  enemy := chunk.push(enemies, Enemy{ hp: 10 })
   enemy.hp += 1
   it := enemies.first
   for it != nil {
@@ -169,15 +190,15 @@ fn spawn(arena: *mem.Arena, enemies: *chunk.List<Enemy>) {
 }
 ```
 
-- `push` returns the stored element; its address never changes.
-- `at(&list, index, &nil_enemy)` walks to one element; `to_slice(T, &arena, &list)`
-  copies the whole list into one contiguous slice.
+- `chunk.push(&list, value)` returns the stored element's stable `*E`.
+- `chunk.at(&list, index, &nil_enemy)` walks to one element; `chunk.to_slice<Enemy>(&list)` copies
+  the whole list into one contiguous slice in the active region.
 
 ## Intrusive lists and trees
 
-`core/container/list` links nodes through fields on your own struct: `next`,
-`prev`, `first`, `last`, `parent` and `free_next`. A struct missing a field the
-function needs is a compile error at the call (`Node has no field 'prev'`).
+`core/container/list` links nodes through fields on your own struct: `next`, `prev`, `first`,
+`last`, `parent`, and `free_next`. A struct missing a field the function needs is a compile error at
+the call (`Node has no field 'prev'`).
 
 ```dyn
 use "core/container/list"
@@ -193,10 +214,10 @@ struct Node {
 
 const nil_node: Node = Node{}
 
-fn reuse(first_free: **Node, root: *Node, arena: *mem.Arena) *Node {
+fn reuse(first_free: **Node, root: *Node) *Node in region {
   node := list.free_pop(first_free, &nil_node)
   if node == &nil_node {
-    node = mem.push<Node>(arena)
+    node = #alloc(Node)
   } else {
     #init(node)
   }
@@ -206,72 +227,16 @@ fn reuse(first_free: **Node, root: *Node, arena: *mem.Arena) *Node {
 ```
 
 - Stacks and queues use `next`: `sll_stack_push/pop`, `sll_queue_push/pop`.
-- Doubly linked lists use `next` and `prev`: `dll_push_back`, `dll_push_front`,
-  `dll_insert_after`, `dll_remove`.
-- Trees add `parent`, `first` and `last`: `tree_push_child`, `tree_remove`.
-- Free lists use their own link, `free_next`, so freeing a node cannot corrupt
-  another list. Unlink a node before freeing it.
+- Doubly linked lists use `next` and `prev`: `dll_push_back`, `dll_push_front`, `dll_insert_after`,
+  `dll_remove`.
+- Trees add `parent`, `first`, and `last`: `tree_push_child`, `tree_remove`.
+- Free lists use their own link, `free_next`, so freeing a node cannot corrupt another list. Unlink
+  a node before freeing it.
 
-## Hash tables
+## Intrusive chained hash tables
 
-`heap/container/map` is the everyday map. Like an array, it owns its memory and
-needs no node struct:
-
-```dyn
-use "heap/container/map"
-
-fn main() {
-  ages := map.make<[]const u8, i32>()
-  defer map.release(&ages)
-  map.insert(&ages, "ada", 36)
-  age := map.get(&ages, "ada") catch 0
-  _ = age
-  visits := map.make<[]const u8, u64>()
-  defer map.release(&visits)
-  map.upsert_ref(&visits, "ada", 0).* += 1
-  for entry in map.walk(&visits) {
-    _ = entry.value
-  }
-}
-```
-
-`map.make<K, V>()` and `map.make_in<K, V>(arena)` work for keys that are integers, enums,
-bools, pointers or text (`[]u8`, `[]const u8`): they hash and compare by value, text by
-content. Structs and arrays of integers, enums and bools work too when they have no padding
-bytes (`TypeInfo.unique_bytes`), so `struct Point { x: i32, y: i32 }` is a key as it is: they
-hash and compare as their bytes. Give a struct with a gap, such as `{ a: u8, b: u32 }`, an
-explicit `pad: [3]u8` field. Any other key type, such as a struct holding a float or text, is a
-compile error at that `make`; give
-`map.make_with<K, V>(arena, map.DefaultSeed, hash, equal)` a pair instead:
-`fn(seed: u64, key: K) u64` and `fn(a: K, b: K) bool`. A nil arena means OS pages.
-
-Text keys and values are copied into the map, so a key can come from a buffer that
-changes next. Keys or values that hold other pointers are a compile error at `make`; use
-`map.make_borrowing<K, V>(arena)` (or `make_borrowing_with`), which copies nothing. For
-keys an attacker chooses, pass a seed from `std/crypto/random` to
-`map.make_with<K, V>(arena, seed, map.default_hash, map.default_equal)`.
-
-`get` returns a copy of the value, or fails with `NotFound`; `contains` and `get_or`
-answer without a catch. `get_ref` returns the value's address. `insert` sets a value.
-`upsert_ref(&m, key, initial)` returns the value's address, adding `initial` first when it is
-absent, so counting takes one lookup. `for entry in map.walk(&m)` visits every entry, in no useful
-order; `entry` points at it. (`walk` and `next` are the iterator underneath: `it.item` is
-the entry.) A map is `nocopy`: pass `&ages`.
-
-Each entry has a one-byte tag beside its key and value. A lookup reads tags first and
-only reads an entry whose tag matches, so large maps touch less memory.
-
-A full map doubles its tables in place while no address from `get_ref`, `upsert_ref`
-or a walk is out, so a map that only inserts and gets keeps one table's worth of memory.
-After an address is handed out, growth moves the entries to new tables instead. The old
-tables keep their addresses but give their pages back to the OS, so an old address reads
-zeros or an old copy, never another key's value or memory something else now uses, and
-faults under `--check-memory`. A `make_in` map keeps the old tables until `release`.
-`map.reserve(&m, n)` takes tables for `n` entries up front.
-
-The intrusive table below allocates nothing after its slots and never moves nodes.
-A table is a slot slice, `[]*T`, and nodes chain through `key`, `hash` and
-`hash_next`. Nothing is allocated after the slots:
+`heap/container/chain` allocates nothing after its fixed slot slice (`[]*T`) and never moves nodes.
+Nodes chain through `key`, `hash`, and `hash_next`:
 
 ```dyn
 use "core/hash"
@@ -290,24 +255,20 @@ fn lookup(table: []*Symbol, name: []const u8, seed: u64) *Symbol {
 }
 ```
 
-- `slots(T, &arena, count)` makes the table. The slot count is fixed; choose it
-  for the expected size.
-- `hash.siphash13(seed, key)` (core/hash) is SipHash-1-3. With a seed the input cannot predict
-  (from `std/crypto/random`), keys cannot be built to collide.
-- `insert` does not check for an existing key. `remove` returns whether the
-  node was in the table.
-- Keys of other types use the same `hash` and `hash_next` fields and a
-  hand-written loop over the chain.
+- `chain.slots<Symbol>(count)` allocates the slot slice in the active region. The slot count is
+  fixed; choose it for the expected size.
+- `hash.siphash13(seed, key)` (`core/hash`) resists hash-flooding collisions when seeded from
+  `std/crypto/random`.
+- `insert` does not check for an existing key. `remove` returns whether the node was in the table.
 
 ## Pools
 
-`heap/container/pool` keeps up to a fixed number of values of one type and
-hands out a `Handle` for each. Removing a value frees its slot for reuse, and
-every copy of the old handle stops resolving: `get` fails with
-`PoolErr.Missing` instead of returning the next value.
+`heap/container/pool` keeps up to a fixed number of values of one type in the active region and
+hands out a generation-checked `Handle` for each. Removing a value frees its slot for reuse, and
+every copy of the old handle stops resolving (`PoolErr.Missing`).
 
 ```dyn
-use pool "heap/container/pool"
+use "heap/container/pool"
 
 struct Enemy {
   hp: i32,
@@ -319,47 +280,32 @@ fn hit(enemies: *pool.Pool<Enemy>, target: pool.Handle) !pool.PoolErr {
 }
 
 fn main() {
-  enemies := pool.make<Enemy>(1024)
-  defer pool.release(&enemies)
-  boss := pool.add(&enemies, Enemy{ hp: 300 }) catch { #panic("no room") }
-  hit(&enemies, boss) catch {}
-  pool.remove(&enemies, boss)
-  hit(&enemies, boss) catch {}  // Missing: the boss is gone
+  region {
+    enemies := pool.make<Enemy>(1024)
+    boss := pool.add(&enemies, Enemy{ hp: 300 }) catch { #panic("no room") }
+    hit(&enemies, boss) catch {}
+    pool.remove(&enemies, boss)
+    hit(&enemies, boss) catch {} // Missing: the boss is gone
+  }
 }
 ```
 
-- `pool.make<T>(capacity)` takes all the slots at once on OS pages of the
-  pool's own, `capacity * (#sizeof(T) + 8)` bytes, and `release` gives them
-  back. `pool.make_in<T>(arena, capacity)` takes them from `arena` instead,
-  where they stay until the arena goes. `add` fails with `Full` when every
-  slot is live.
-- `get` returns a copy and `get_ref` the value's address. Both fail with
-  `Missing` for a removed, reused, zero or out-of-range handle. `is_live`
-  asks the same question as a `bool`.
-- `arena(&pool, handle)` lazily creates a per-slot `mem.sub_arena` inside the
-  pool's arena for text, arrays or maps owned by that slot. `remove`, `clear`
-  and `release` release the slot's sub-arena and recycle its blocks. Flat
-  pools that never call `arena` pay no sub-arena cost.
-- `remove` zeroes the value, releases any per-slot sub-arena, and puts the
-  slot at the back of the free list, so a stale address reads zeros for as
-  long as possible. Removing a stale handle does nothing.
-- `walk` and `next` visit the live values in slot order, with each one's
-  handle in `it.handle` and its address in `it.value`. Removing the value
-  just visited is fine.
-- Values never move, so the address from `get_ref` is good until its slot
-  is removed. Keep the handle, not the address, across code that may remove.
-- The check is the whole cost: one compare with the capacity and one with
-  the slot's generation.
-- A slot's generation grows by one at each add and remove. A slot that
-  reaches the last generation is retired instead of reused, so an old
-  handle can never match a newer value. Handles are process-local; they
-  are not IDs to save or a security capability.
+- `pool.make<T>(capacity)` allocates all slots at once in the active region (`add` fails with
+  `Full` when every slot is live).
+- `get` returns a copy and `get_ref` the value's address. Both fail with `Missing` for a removed,
+  reused, zero, or out-of-range handle; `is_live` returns `bool`.
+- Pooled structs that need independently reclaimed dynamic storage can own a `mem: region` field,
+  which auto-releases when `pool.remove` or `pool.clear` resets the slot.
+- `remove` zeroes the value and puts the slot at the back of the free list. `walk` and `next` visit
+  live values in slot order (`it.handle`, `it.value`).
+- Values never move, so an address from `get_ref` stays valid until its slot is removed. Keep the
+  handle, not the address, across code that may remove. Handles are process-local, not serializable
+  IDs or security capabilities.
 
 ## Generation handles
 
-`core/container/slot_map` gives references into your slot array that stop
-resolving once the slot is freed, even after it is reused. The slot struct
-carries `generation: u32`; an odd generation means live:
+`core/container/slot_map` gives generation-checked handles into a caller-laid-out slot array with
+zero allocation. The slot struct carries `generation: u32`; an odd generation means live:
 
 ```dyn
 use slots "core/container/slot_map"
@@ -375,51 +321,15 @@ fn damage(enemies: []Enemy, target: slots.Handle) {
 }
 ```
 
-- `reset(node)` prepares a fresh or reused slot: it zeroes the other fields and
-  marks the slot live. `retire(node)` frees it; outstanding handles then
-  resolve to the stub.
-- `handle_of(slots, node)` makes a handle; `resolve` returns the slot or the
-  stub. A zero `Handle{}` never resolves.
-- Handles are process-local; they are not IDs to serialize or a security
-  capability.
-
-## Sets
-
-`heap/container/set` is a map without values. Its keys are the map's keys, struct
-keys without padding included, and it owns its memory the same way:
-
-```dyn
-use "heap/container/set"
-
-struct Point {
-  x: i32,
-  y: i32,
-}
-
-fn main() {
-  visited := set.make<Point>()
-  defer set.release(&visited)
-  if set.insert(&visited, Point{ x: 1, y: 2 }) {
-    // first visit
-  }
-  _ = set.contains(&visited, Point{ x: 1, y: 2 })
-  for key in set.walk(&visited) {
-    _ = key.x
-  }
-}
-```
-
-- `insert` returns true when the key was new, so "visit once" takes one lookup.
-  `contains`, `remove` (false when absent), `len`, `is_empty` and `clear` work as
-  for maps.
-- `make_in`, `make_with` and `make_borrowing` mirror the map's constructors.
-- `for key in set.walk(&s)` visits every key, in no useful order, as a copy (`walk`
-  and `next` underneath, with the key in `it.item`).
+- `reset(node)` zeroes the other fields and marks the slot live. `retire(node)` frees it so
+  outstanding handles resolve to the stub.
+- `handle_of(slots, node)` makes a handle; `resolve` returns the slot or the stub. A zero `Handle{}`
+  never resolves.
 
 ## Priority queues
 
-`heap/container/pqueue` is a binary heap in an array of its own. `pop` returns the
-value that sorts first under the `less` function the queue was made with:
+`heap/container/pqueue` is a binary heap backed by a built-in `[..]T` in the active region. `pop`
+returns the value that sorts first under the `less` function:
 
 ```dyn
 use "heap/container/pqueue"
@@ -434,23 +344,19 @@ fn cheaper(a: Step, b: Step) bool {
 }
 
 fn main() {
-  frontier := pqueue.make<Step>(cheaper)
-  defer pqueue.release(&frontier)
-  pqueue.push(&frontier, Step{ cost: 0, node: 0 })
-  for !pqueue.is_empty(&frontier) {
-    step := pqueue.pop(&frontier) catch { break }
-    _ = step.node
+  region {
+    frontier := pqueue.make<Step>(cheaper)
+    pqueue.push(&frontier, Step{ cost: 0, node: 0 })
+    for !pqueue.is_empty(&frontier) {
+      step := pqueue.pop(&frontier) catch { break }
+      _ = step.node
+    }
   }
 }
 ```
 
-- `less(a, b)` is true when `a` comes out first; flip it (`a.cost > b.cost`) for
-  the largest first. Values that compare equal come out in no particular order.
-- `push` and `pop` cost O(log n). `pop` and `peek` (a copy, without removing)
-  fail with `QueueErr.Empty` on an empty queue.
-- Values follow the array's rules: no pointers apart from text values, which are
-  copied in; `make_borrowing` takes values that point elsewhere. `make_in` takes
-  blocks from an arena.
-- The queue holds no index of its values, so it cannot lower a value's
-  priority in place. Push the value again with its new cost and skip stale ones
-  when they come out, as Dijkstra's search does with a set of settled nodes.
+- `less(a, b)` is true when `a` comes out first; flip it (`a.cost > b.cost`) for largest first.
+- `push` and `pop` cost O(log n); `pop` and `peek` fail with `QueueErr.Empty` on an empty queue.
+- Call `pqueue.reserve(&frontier, n)` to preallocate capacity in the active region.
+- The queue holds no index of its values; to lower priority, push the value again with its new cost
+  and skip stale entries when they come out.

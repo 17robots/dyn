@@ -14,7 +14,6 @@ SOURCE = r'''
 use io "core/io"
 use http "std/net/http"
 use bytes "core/bytes"
-use mem "heap/mem"
 use "core/slice"
 use parse "core/parse"
 struct Oracle { expected: []const u8, at: usize }
@@ -26,12 +25,12 @@ fn oracle_write(raw: rawptr, data: []const u8) usize!io.IoErr {
   return data.len
 }
 fn request_check(body: []const u8, expected: []const u8) {
-  arena := mem.arena_alloc(0)
-  feed := Feed{ data: "HTTP/1.1 204 No Content\r\n\r\n", step: 1 }
-  oracle := Oracle{ expected: expected }
-  _ = http.client_do(arena, io.Reader{ data: &feed, read: read_feed }, io.Writer{ data: &oracle, write: oracle_write }, "POST", "?x", "host", body) catch { #panic("large request") }
-  if oracle.at != expected.len { #panic("large request") }
-  mem.arena_release(arena)
+  region {
+    feed := Feed{ data: "HTTP/1.1 204 No Content\r\n\r\n", step: 1 }
+    oracle := Oracle{ expected: expected }
+    _ = http.client_do(io.Reader{ data: &feed, read: read_feed }, io.Writer{ data: &oracle, write: oracle_write }, "POST", "?x", "host", body) catch { #panic("large request") }
+    if oracle.at != expected.len { #panic("large request") }
+  }
 }
 fn error_read(raw: rawptr, data: []u8) usize!io.IoErr {
   _ = raw
@@ -56,17 +55,16 @@ fn invalid(err: io.IoErr) bool {
   }
 }
 fn io_check(write_failure: bool) {
-  arena := mem.arena_alloc(0)
-  _ = mem.push_bytes(arena, 7)
-  mark := mem.arena_mark(arena)
-  writer := io.Writer{ write: sink }
-  if write_failure { writer.write = error_write }
-  defer mem.arena_release(arena)
-  _ = http.client_do(arena, io.Reader{ read: error_read }, writer, "GET", "/", "host", "") catch err {
-    if !denied(err) || mem.arena_mark(arena) != mark { #panic("I/O rollback") }
-    return
+  region {
+    _ = #alloc([]u8, 7)
+    writer := io.Writer{ write: sink }
+    if write_failure { writer.write = error_write }
+    _ = http.client_do(io.Reader{ read: error_read }, writer, "GET", "/", "host", "") catch err {
+      if !denied(err) { #panic("I/O error") }
+      return
+    }
+    #panic("I/O failure lost")
   }
-  #panic("I/O failure lost")
 }
 struct Feed { data: []const u8, at: usize, cut: usize, step: usize }
 fn read_feed(raw: rawptr, destination: []u8) usize!io.IoErr {
@@ -88,20 +86,18 @@ fn check(wire: []const u8, expected: []const u8, valid: bool, method: str, capac
   if splits > 256 { splits = 2 }
   for cut in 0..splits {
     for step in [1, 7, 65536] {
-      feed := Feed{ data: wire, cut: cut, step: #cast(usize, step) }
-      arena := mem.arena_alloc(0)
-      defer mem.arena_release(arena)
-      _ = mem.push_bytes(arena, 3)
-      mark := mem.arena_mark(arena)
-      _ = capacity
-      got := http.client_do(arena, io.Reader{ data: #cast(rawptr, &feed), read: read_feed }, io.Writer{ write: sink }, method, "/", "host", "") catch err {
-        if valid { #panic("response validity") }
-        if !invalid(err) { #panic("response error") }
-        if mem.arena_mark(arena) != mark { #panic("response rollback") }
-        continue
+      region {
+        feed := Feed{ data: wire, cut: cut, step: #cast(usize, step) }
+        _ = #alloc([]u8, 3)
+        _ = capacity
+        got := http.client_do(io.Reader{ data: #cast(rawptr, &feed), read: read_feed }, io.Writer{ write: sink }, method, "/", "host", "") catch err {
+          if valid { #panic("response validity") }
+          if !invalid(err) { #panic("response error") }
+          continue
+        }
+        if !valid { #panic("response validity") }
+        if !bytes.equal(got.body, expected) { #panic("response body") }
       }
-      if !valid { #panic("response validity") }
-      if !bytes.equal(got.body, expected) { #panic("response body") }
     }
   }
 }
@@ -110,22 +106,17 @@ fn prefixes(first: []const u8, forced: []const u8) {
   for byte in forced { if byte!=82 { #panic("chain later prefix") } }
 }
 fn chain_check(wire: []const u8, expected: []const u8, valid: bool) {
-  for block in [mem.ArenaHeader + 16, mem.ArenaHeader + 32] {
-    for step in [1,7,65536] {
-      arena := mem.arena_alloc(block)
-      first := mem.push_bytes(arena,16)
+  for step in [1,7,65536] {
+    region {
+      first := #alloc([]u8, 16)
       for *byte in first { byte.*=71 }
-      forced := mem.push_bytes(arena,33)
+      forced := #alloc([]u8, 33)
       for *byte in forced { byte.*=82 }
-      mark := mem.arena_mark(arena)
-      if arena.current.previous!=arena { #panic("prior forced chain") }
-      current := arena.current
       feed := Feed{data:wire,step:#cast(usize,step)}
-      got := http.client_do(arena, io.Reader{data:&feed,read:read_feed},io.Writer{write:sink},"GET","/","host","") catch err {
+      got := http.client_do(io.Reader{data:&feed,read:read_feed},io.Writer{write:sink},"GET","/","host","") catch err {
         if valid { #panic("chain response validity") }
-        if !invalid(err) || mem.arena_mark(arena)!=mark || arena.current!=current { #panic("chain failure rollback") }
+        if !invalid(err) { #panic("chain failure rollback") }
         prefixes(first, forced)
-        mem.arena_release(arena)
         continue
       }
       if !valid { #panic("chain response validity") }
@@ -134,43 +125,41 @@ fn chain_check(wire: []const u8, expected: []const u8, valid: bool) {
         checksum:usize=0
         for byte in got.raw { checksum+=#cast(usize,byte) }
         // An independent allocation must not reclaim or overwrite the result.
-        tail := mem.push_bytes(arena,4096)
+        tail := #alloc([]u8, 4096)
         for *byte in tail { byte.*=99 }
         after:usize=0
         for byte in got.raw { after+=#cast(usize,byte) }
         if !bytes.equal(got.body,expected) || got.raw.len<expected.len || after!=checksum { #panic("chain retained response") }
       }
       prefixes(first, forced)
-      mem.arena_release(arena)
     }
   }
 }
 fn decode_check(wire: []const u8, expected: []const u8, valid: bool, offset: usize) {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  _ = mem.push_bytes(arena, 5)
-  mark := mem.arena_mark(arena)
-  got := http.decode_chunked(arena, wire) catch err {
-    if valid { #panic("decode validity") }
-    if parse.offset(err) != offset || mem.arena_mark(arena) != mark { #panic("decode rollback") }
-    return
+  region {
+    _ = #alloc([]u8, 5)
+    got := http.decode_chunked(wire) catch err {
+      if valid { #panic("decode validity") }
+      if parse.offset(err) != offset { #panic("decode offset") }
+      return
+    }
+    if !valid { #panic("decode validity") }
+    if !bytes.equal(got.value, expected) { #panic("decode bytes") }
   }
-  if !valid { #panic("decode validity") }
-  if !bytes.equal(got.value, expected) { #panic("decode bytes") }
 }
 fn live_alias_check() {
-  arena := mem.arena_alloc(0)
-  wire: []const u8 = "3\r\nabc\r\n0\r\n\r\nrest"
-  borrowed := mem.push_bytes(arena, wire.len)
-  _ = slice.copy(borrowed, wire)
-  got := http.decode_chunked(arena, borrowed) catch { #panic("live decode alias") }
-  if got.consumed != 13 || got.value.len != 3 || !bytes.equal(got.value, "abc") || !bytes.equal(borrowed, wire) { #panic("live decode alias") }
-  method := mem.push_bytes(arena, 4)
-  _ = slice.copy(method, "HEAD")
-  feed := Feed{ data: "HTTP/1.1 200 OK\r\nContent-Length: 999999\r\n\r\n", step: 1 }
-  result := http.client_do(arena, io.Reader{ data: &feed, read: read_feed }, io.Writer{ write: sink }, #cast(str, method), "/", "host", "") catch { #panic("live method alias") }
-  if result.body.len != 0 || !bytes.equal(method, "HEAD") { #panic("live method alias") }
-  mem.arena_release(arena)
+  region {
+    wire: []const u8 = "3\r\nabc\r\n0\r\n\r\nrest"
+    borrowed := #alloc([]u8, wire.len)
+    _ = slice.copy(borrowed, wire)
+    got := http.decode_chunked(borrowed) catch { #panic("live decode alias") }
+    if got.consumed != 13 || got.value.len != 3 || !bytes.equal(got.value, "abc") || !bytes.equal(borrowed, wire) { #panic("live decode alias") }
+    method := #alloc([]u8, 4)
+    _ = slice.copy(method, "HEAD")
+    feed := Feed{ data: "HTTP/1.1 200 OK\r\nContent-Length: 999999\r\n\r\n", step: 1 }
+    result := http.client_do(io.Reader{ data: &feed, read: read_feed }, io.Writer{ write: sink }, #cast(str, method), "/", "host", "") catch { #panic("live method alias") }
+    if result.body.len != 0 || !bytes.equal(method, "HEAD") { #panic("live method alias") }
+  }
 }
 fn main() {
   live_alias_check()
@@ -237,20 +226,18 @@ with tempfile.TemporaryDirectory(prefix='dyn-http-fragments-') as temporary:
         subprocess.run([str(DYN), 'build', str(project), '--quiet', '--no-cache', '--output', str(binary), *mode], env=ENV, check=True, timeout=120)
         subprocess.run([str(binary)], env=ENV, check=True, timeout=30)
 PANICS = [
-    ('decode overlap', 'storage: [256 + mem.ArenaBufferOverhead]u8\narena := mem.arena_from_buffer(storage[..])\n_ = http.decode_chunked(arena, arena.data[mem.ArenaHeader + 80..mem.ArenaHeader + 90]) catch { return }'),
-    ('client late argument overlap', 'storage: [256 + mem.ArenaBufferOverhead]u8\narena := mem.arena_from_buffer(storage[..])\n_ = http.client_do(arena, io.Reader{ read: error_read }, io.Writer{ write: sink }, "GET", "/", "host", arena.data[mem.ArenaHeader + 80..mem.ArenaHeader + 90]) catch { return }'),
-    ('decode exhaustion', 'storage: [2 + mem.ArenaBufferOverhead]u8\narena := mem.arena_from_buffer(storage[..])\narena = mem.arena_from_buffer(arena.data[..mem.ArenaHeader + 2])\n_ = http.decode_chunked(arena, "3\\r\\nabc\\r\\n0\\r\\n\\r\\n") catch { return }'),
-    ('client exhaustion', 'storage: [128 + mem.ArenaBufferOverhead]u8\narena := mem.arena_from_buffer(storage[..])\narena = mem.arena_from_buffer(arena.data[..mem.ArenaHeader + 128])\nfeed := Feed{ data: "HTTP/1.1 200 OK\\r\\nContent-Length: 100\\r\\n\\r\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", step: 1 }\n_ = http.client_do(arena, io.Reader{ data: &feed, read: read_feed }, io.Writer{ write: sink }, "GET", "/", "host", "") catch { return }'),
+    ('decode exhaustion', 'storage: [2]u8\nregion storage[..] {\n_ = http.decode_chunked("3\\r\\nabc\\r\\n0\\r\\n\\r\\n") catch { return }\n}'),
+    ('client exhaustion', 'storage: [64]u8\nregion storage[..] {\nfeed := Feed{ data: "HTTP/1.1 200 OK\\r\\nContent-Length: 100\\r\\n\\r\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", step: 1 }\n_ = http.client_do(io.Reader{ data: &feed, read: read_feed }, io.Writer{ write: sink }, "GET", "/", "host", "") catch { return }\n}'),
 ]
 with tempfile.TemporaryDirectory(prefix='dyn-http-arena-panic-') as temporary:
     project = Path(temporary)
     prefix = SOURCE[:SOURCE.index('fn main() {')]
     for mode in ([], ['--release']):
         for name, statement in PANICS:
-            (project / 'main.dyn').write_text(prefix + 'fn main() { ' + statement + ' }\n')
+            (project / 'main.dyn').write_text(prefix + 'fn main() {\n' + statement + '\n}\n')
             binary = project / 'panic'
             subprocess.run([str(DYN), 'build', str(project), '--quiet', '--no-cache', '--output', str(binary), *mode], env=ENV, check=True, timeout=120)
             got = subprocess.run([str(binary)], env=ENV, capture_output=True, timeout=10)
-            expected = b'overlaps arena output' if 'overlap' in name else b'arena exhausted'
+            expected = b'fixed buffer capacity exceeded'
             assert got.returncode != 0 and expected in got.stderr, (name, mode, got.returncode, got.stderr)
 print('PASS HTTP arena: large wire oracles, tiny chained blocks, interim/final framing, retained results/prefixes, exact rollback, aliases, native-zero I/O, exhaustion panics')

@@ -8,7 +8,6 @@ use "core/fmt"
 use "core/io"
 use "std/console"
 use "core/log"
-use "heap/mem"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/process"
@@ -30,23 +29,23 @@ fn hello(response: *http.Response, request: *const http.Request) !io.IoErr {
 }
 
 fn main() i32 {
-  config := evented.default_config()
-  config.connections_per_worker = 16
-  logger := log.logger(console.stderr(), .Info)
-  config.access_log = &logger
-  config.slow_handler_microseconds = 10000
-  arena := mem.arena_alloc(evented.storage_size(config, 2) + 2 * mem.MiB)
-  defer mem.arena_release(arena)
-  arguments := process.arguments(arena) catch { return 1 }
-  if arguments.len != 2 { return 2 }
-  port := parse.value<u16>(arguments[1]) catch { return 2 }
-  raw := pool.open(arena, pool.Options{ workers: 2, capacity: 16, stack_size: 64 * mem.KiB }) catch { return 1 }
-  spawner := posix.spawner()
-  libc := pool.start_spawned(arena, 2, 16, 64 * mem.KiB, &spawner) catch { return 1 }
-  workers: [2]evented.Worker
-  evented.serve(arena, workers[..], socket.ipv4(127, 0, 0, 1, port), config, page, &site) catch { return 1 }
-  pool.stop(raw) catch { return 1 }
-  pool.stop(libc) catch { return 1 }
-  console.println("stopped {}", workers.len)
-  return 0
+  region {
+    config := evented.default_config()
+    config.connections_per_worker = 16
+    logger := log.logger(console.stderr(), .Info)
+    config.access_log = &logger
+    config.slow_handler_microseconds = 10000
+    arguments := process.arguments() catch { return 1 }
+    if arguments.len != 2 { return 2 }
+    port := parse.value<u16>(arguments[1]) catch { return 2 }
+    raw := pool.open(pool.Options{ workers: 2, capacity: 16, stack_size: 64 * 1024 }) catch { return 1 }
+    spawner := posix.spawner()
+    libc := pool.start_spawned(2, 16, 64 * 1024, &spawner) catch { return 1 }
+    workers: [2]evented.Worker
+    evented.serve(workers[..], socket.ipv4(127, 0, 0, 1, port), config, page, &site) catch { return 1 }
+    pool.stop(raw) catch { return 1 }
+    pool.stop(libc) catch { return 1 }
+    console.println("stopped {}", workers.len)
+    return 0
+  }
 }

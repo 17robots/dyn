@@ -1,6 +1,5 @@
 use "core/bytes"
 use "core/parse"
-use "heap/mem"
 use "heap/strings"
 use "std/console"
 
@@ -72,10 +71,10 @@ fn main() {
     break storage[..0]
   }
 
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  numbers := strings.integers(arena, "7: 1 -2 30\n8: -40") catch { #panic("strings.integers") }
-  check(numbers.len == 6 && numbers[0] == 7 && numbers[2] == -2 && numbers[5] == -40, "strings.integers")
-  check((strings.integers(arena, "") catch { #panic("empty") }).len == 0, "empty")
+  region {
+    numbers := strings.integers("7: 1 -2 30\n8: -40") catch { #panic("strings.integers") }
+    check(numbers.len == 6 && numbers[0] == 7 && numbers[2] == -2 && numbers[5] == -40, "strings.integers")
+    check((strings.integers("") catch { #panic("empty") }).len == 0, "empty")
+  }
   console.println("ok")
 }

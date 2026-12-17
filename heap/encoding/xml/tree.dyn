@@ -1,5 +1,4 @@
-use "heap/mem"
-// Arena-owned links, borrowed source slices. This is the scanner's XML stream
+// Region-owned links, borrowed source slices. This is the scanner's XML stream
 // subset: raw text/entities and raw attributes, no decoding, DTD expansion or
 // namespace resolution. Processing instructions retain their raw body in text.
 pub enum NodeKind { Missing, Document, Element, Text, Comment, Processing, Cdata }
@@ -42,92 +41,79 @@ pub fn at(node: *const Node, index: usize) *const Node {
   if is_missing(item) { return &Nil }
   return item
 }
-// Rewinds this parse and returns its failure at offset.
-fn tree_failure(arena: *mem.Arena, mark: usize, offset: usize) parse.ParseErr {
-  mem.arena_rewind(arena, mark)
-  return .Invalid(offset)
-}
-fn tree_append(arena: *mem.Arena, parent: *Node, kind: NodeKind, event: Event) *Node {
-  node := mem.push<Node>(arena)
+fn tree_append(parent: *Node, kind: NodeKind, event: Event) *Node in region {
+  node := #alloc(Node)
   node.* = Node{ kind: kind, name: event.name, text: event.text, attributes: event.attributes, parent: parent }
   if parent.last == nil { parent.first = node } else { parent.last.next = node }
   parent.last = node
   return node
 }
-// On validation failure rewind exactly the entry mark and fail with Invalid. Exhaustion follows mem.push's panic contract. No depth limit or
-// recursive parsing: open elements themselves form the parent stack.
+// Nodes live in the active region. No depth limit or recursive parsing: open
+// elements themselves form the parent stack.
 // Semantic failures point to the token start; scanner failures use its offset;
 // invalid UTF-8/XML characters point to the first invalid source byte; missing
-// root/unclosed elements point to EOF. Success offset is source length.
-pub fn parse(arena: *mem.Arena, source: []const u8) *const Node!parse.ParseErr {
-  mark := mem.arena_mark(arena)
+// root/unclosed elements point to EOF.
+pub fn parse(source: []const u8) *const Node!parse.ParseErr in region {
   position: usize = 0
   for position < source.len {
     decoded := utf8.decode(source, position)
-    if !decoded.valid || !xml_character(decoded.codepoint) {
-      fail tree_failure(arena, mark, position)
-    }
+    if !decoded.valid || !xml_character(decoded.codepoint) { fail .Invalid(position) }
     position += decoded.width
   }
-  document := mem.push<Node>(arena)
+  document := #alloc(Node)
   document.* = Node{ kind: .Document }
   parent := document
   roots: usize = 0
   scan := scanner(source)
   for {
     start := scan.offset
-    event := next(&scan) catch err {
-      mem.arena_rewind(arena, mark)
-      fail err
-    }
+    event := try next(&scan)
     if scan.ended {
-      if parent != document { fail tree_failure(arena, mark, source.len) }
-      if roots != 1 { fail tree_failure(arena, mark, source.len) }
+      if parent != document { fail .Invalid(source.len) }
+      if roots != 1 { fail .Invalid(source.len) }
       return document
     }
     if event.kind == .End {
-      if parent == document || !bytes.equal(parent.name, event.name) {
-        fail tree_failure(arena, mark, start)
-      }
+      if parent == document || !bytes.equal(parent.name, event.name) { fail .Invalid(start) }
       parent = parent.parent
     } else if event.kind == .Start {
-      if !valid_attributes(event) { fail tree_failure(arena, mark, start) }
+      if !valid_attributes(event) { fail .Invalid(start) }
       if parent == document {
-        if roots != 0 { fail tree_failure(arena, mark, start) }
+        if roots != 0 { fail .Invalid(start) }
         roots += 1
       }
-      node := tree_append(arena, parent, .Element, event)
+      node := tree_append(parent, .Element, event)
       if !event.self_closing {
         parent = node
       }
     } else {
       kind := NodeKind.Missing
       if event.kind == .Text {
-        if !valid_text(event.text, false) { fail tree_failure(arena, mark, start) }
+        if !valid_text(event.text, false) { fail .Invalid(start) }
         if parent == document {
           for byte in event.text {
-            if !whitespace(byte) { fail tree_failure(arena, mark, start) }
+            if !whitespace(byte) { fail .Invalid(start) }
           }
         }
         kind = .Text
       } else if event.kind == .Comment {
         for i in 0..event.text.len {
           if event.text[i] == '-' && (i + 1 == event.text.len || event.text[i + 1] == '-') {
-            fail tree_failure(arena, mark, start)
+            fail .Invalid(start)
           }
         }
         kind = .Comment
       } else if event.kind == .Cdata {
-        if parent == document { fail tree_failure(arena, mark, start) }
+        if parent == document { fail .Invalid(start) }
         kind = .Cdata
       } else if event.kind == .Processing {
         kind = .Processing
         event.text = source[start + 2 + event.name.len..scan.offset - 2]
       } else {
-        fail tree_failure(arena, mark, start)
+        fail .Invalid(start)
       }
-      _ = tree_append(arena, parent, kind, event)
+      _ = tree_append(parent, kind, event)
     }
   }
-  fail tree_failure(arena, mark, source.len)
+  fail .Invalid(source.len)
 }

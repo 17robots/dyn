@@ -2,23 +2,22 @@
 use "heap/compress/gzip"
 use "std/fs"
 use "std/console"
-use "heap/mem"
 use "std/process"
 use "std/time"
 
 // gz LEVEL INPUT OUTPUT
 fn main() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
-  level := arguments[1][0] - '0'
-  read := fs_read_file(arena, arguments[2], 1 << 30)
-  started := time.monotonic_now()
-  encoded := gzip.compress(arena, read, level)
-  ended := time.monotonic_now()
-  elapsed := time.elapsed(started, ended)
-  _ = fs_write_file(arguments[3], encoded)
-  console.println("{} -> {} in {} us", read.len, encoded.len, elapsed / 1000)
+  region {
+    arguments := process.arguments() catch { #panic("cannot read arguments") }
+    level := arguments[1][0] - '0'
+    read := fs_read_file(arguments[2], 1 << 30)
+    started := time.monotonic_now()
+    encoded := gzip.compress(read, level)
+    ended := time.monotonic_now()
+    elapsed := time.elapsed(started, ended)
+    _ = fs_write_file(arguments[3], encoded)
+    console.println("{} -> {} in {} us", read.len, encoded.len, elapsed / 1000)
+  }
 }
 
 // Writes data to path; whether it worked.
@@ -28,8 +27,8 @@ fn fs_write_file(path: str, data: []const u8) bool {
 }
 
 // The whole file at path; empty when it cannot be read.
-fn fs_read_file(arena: *mem.Arena, path: str, maximum: usize) []u8 {
+fn fs_read_file(path: str, maximum: usize) []u8 in region {
   empty: []u8
-  data := fs.read_all(arena, path, maximum) catch { return empty }
+  data := fs.read_all(path, maximum) catch { return empty }
   return data
 }

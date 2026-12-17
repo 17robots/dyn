@@ -9,7 +9,8 @@ const char *exp_source_kind(unsigned kind) {
     "block", "return_", "continue_", "break_", "if_", "else_",
     "case_", "case_arm", "case_pattern", "type_pattern", "for_",
     "for_condition", "defer", "assignment", "static_assert", "panic",
-    "range", "type_qualifier", "reverse", "ERROR", "fail", "errdefer", "align", "bitwidth"
+    "range", "type_qualifier", "reverse", "ERROR", "fail", "errdefer", "align", "bitwidth",
+    "region", "in_", "region_clause"
   };
   return kind >= SRC_FILE && kind - SRC_FILE < sizeof(names) / sizeof(*names)
       ? names[kind - SRC_FILE] : "unknown_source_node";
@@ -235,6 +236,13 @@ static uint32_t src_for(Parser *p) {
     uint32_t binding = p->token.kind == NAME ? name(p) : NONE;
     uint32_t bound_type = NONE, index = NONE;
     if (binding != NONE && take(p, ",")) {
+      if (!pointer && take(p, "*")) {
+        if (is(p, "const")) {
+          fail(p, p->token.start, "write `for k, *v in`: the pointer is const when the map is");
+          return NONE;
+        }
+        pointer = true;
+      }
       if (p->token.kind != NAME) { fail(p, p->token.start, "expected the index name after ','"); return NONE; }
       index = name(p);
       if (!is(p, "in")) { fail(p, p->token.start, "expected 'in' after the index name"); return NONE; }
@@ -439,6 +447,91 @@ static bool src_primary_kind(unsigned kind) {
   return kind == EXP_NAME || kind == EXP_GROUP || kind == EXP_DEREF ||
       kind == EXP_CALL || kind == EXP_FIELD || kind == EXP_INDEX || kind == EXP_SLICE;
 }
+static bool src_is_region_stmt(Parser *p) {
+  if (!is(p, "region")) return false;
+  Parser probe = *p;
+  ExpTree scratch = {0};
+  probe.tree = &scratch;
+  lex(&probe);
+  bool ok = false;
+  if (is(&probe, "{")) {
+    ok = true;
+  } else if (is(&probe, "(")) {
+    int depth = 1;
+    lex(&probe);
+    while (probe.token.kind != END && depth > 0 && !scratch.error) {
+      if (is(&probe, "(")) ++depth;
+      else if (is(&probe, ")")) --depth;
+      lex(&probe);
+    }
+    ok = !scratch.error && depth == 0 && is(&probe, "{");
+  } else if (probe.token.kind == NAME && !probe.token.newline) {
+    lex(&probe);
+    if (is(&probe, "{")) {
+      ok = true;
+    } else if (is(&probe, "(")) {
+      int depth = 1;
+      lex(&probe);
+      while (probe.token.kind != END && depth > 0 && !scratch.error) {
+        if (is(&probe, "(")) ++depth;
+        else if (is(&probe, ")")) --depth;
+        lex(&probe);
+      }
+      ok = !scratch.error && depth == 0 && is(&probe, "{");
+    } else if (is(&probe, "[")) {
+      /* `region buf[..] { ... }` shorthand */
+      int depth = 1;
+      lex(&probe);
+      while (probe.token.kind != END && depth > 0 && !scratch.error) {
+        if (is(&probe, "[")) ++depth;
+        else if (is(&probe, "]")) --depth;
+        lex(&probe);
+      }
+      ok = !scratch.error && depth == 0 && is(&probe, "{");
+    }
+  }
+  free(scratch.nodes);
+  free(scratch.errors);
+  return ok;
+}
+static uint32_t src_region(Parser *p) {
+  uint32_t start = p->token.start, first = NONE, last = NONE;
+  expect(p, "region");
+  if (!is(p, "{") && !is(p, "(")) {
+    /* Either `region buf[..] { ... }` (buffer shorthand) or `region name[(opts)] { ... }`. */
+    if (p->token.kind == NAME && src_next_is(p, "[")) {
+      bool prev_no_struct = p->no_struct_literal;
+      p->no_struct_literal = true;
+      append(p, &first, &last, expression(p, 0));
+      p->no_struct_literal = prev_no_struct;
+    } else {
+      uint32_t rname = name(p);
+      if (rname != NONE) p->tree->nodes[rname].field = EXP_ROLE_NAME;
+      append(p, &first, &last, rname);
+    }
+  }
+  if (take(p, "(")) {
+    uint32_t opt_first = NONE, opt_last = NONE;
+    region_parse_options(p, &opt_first, &opt_last, true);
+    expect(p, ")");
+    if (opt_first != NONE) {
+      if (first == NONE) { first = opt_first; last = opt_last; }
+      else { p->tree->nodes[last].next = opt_first; last = opt_last; }
+    }
+  }
+  append(p, &first, &last, src_block(p));
+  return src_node(p, SRC_REGION, start, src_end(p, last, start), first);
+}
+static uint32_t src_in(Parser *p) {
+  uint32_t start = p->token.start, first = NONE, last = NONE;
+  expect(p, "in");
+  bool prev_no_struct = p->no_struct_literal;
+  p->no_struct_literal = true;
+  append(p, &first, &last, expression(p, 0));
+  p->no_struct_literal = prev_no_struct;
+  append(p, &first, &last, src_block(p));
+  return src_node(p, SRC_IN, start, src_end(p, last, start), first);
+}
 static uint32_t src_statement_body(Parser *p) {
   if (p->tree->error) return NONE;
   uint32_t start = p->token.start;
@@ -446,6 +539,8 @@ static uint32_t src_statement_body(Parser *p) {
   if (is(p, "if")) return src_if(p);
   if (is(p, "case")) return src_case(p);
   if (is(p, "for")) return src_for(p);
+  if (src_is_region_stmt(p)) return src_region(p);
+  if (is(p, "in")) return src_in(p);
   if (is(p, "const")) return src_const(p);
   if (is(p, "type") || src_distinct(p)) return src_alias(p);
   if (is(p, "#panic")) return src_panic(p);
@@ -457,7 +552,8 @@ static uint32_t src_statement_body(Parser *p) {
       unsigned kind = p->tree->nodes[child].kind;
       if (kind != SRC_BLOCK && kind != EXP_CALL && kind != EXP_CATCH && kind != SRC_ASSIGNMENT &&
           kind != SRC_IF && kind != SRC_CASE && kind != SRC_FOR &&
-          kind != SRC_PANIC && kind != EXP_ASM)
+          kind != SRC_PANIC && kind != EXP_ASM && kind != EXP_CLEAR && kind != EXP_ADOPT &&
+          kind != EXP_PUSH && kind != EXP_DELETE && kind != EXP_RESERVE && kind != EXP_UPSERT)
         fail(p, start, "invalid deferred statement");
     }
     return src_node(p, is_errdefer ? SRC_ERRDEFER : SRC_DEFER, start, src_end(p, child, start), child);
@@ -528,6 +624,10 @@ static uint32_t src_statement_body(Parser *p) {
   }
   if (p->tree->nodes[value].kind != EXP_CALL && p->tree->nodes[value].kind != EXP_ASM &&
       p->tree->nodes[value].kind != EXP_TRY && p->tree->nodes[value].kind != EXP_CATCH &&
+      p->tree->nodes[value].kind != EXP_CLEAR && p->tree->nodes[value].kind != EXP_ADOPT &&
+      p->tree->nodes[value].kind != EXP_PUSH && p->tree->nodes[value].kind != EXP_DELETE &&
+      p->tree->nodes[value].kind != EXP_RESERVE &&
+      p->tree->nodes[value].kind != EXP_UPSERT &&
       !(p->tree->nodes[value].kind == EXP_LEN && at(p, start, "#init"))) {
     fail(p, start, "expression is not a statement"); return NONE;
   }
@@ -702,8 +802,31 @@ static uint32_t src_function(Parser *p, bool external, bool exported) {
     if (optional_type_start(p)) {
       append(p, &first, &last, type(p)); end = src_end(p, last, end);
     }
+    if (!p->token.newline && is(p, "in")) {
+      fail(p, p->token.start, "extern fn cannot use 'in region'");
+      return NONE;
+    }
   } else {
-    if (!is(p, "{")) append(p, &first, &last, return_type(p, true));
+    if (!is(p, "{") && !is(p, "in")) append(p, &first, &last, return_type(p, true));
+    if (is(p, "in")) {
+      uint32_t cstart = p->token.start;
+      lex(p);
+      uint32_t cend = p->token.end;
+      expect(p, "region");
+      uint32_t rname = NONE;
+      if (p->token.kind == NAME && !is(p, "{")) {
+        rname = name(p);
+        if (rname != NONE) {
+          p->tree->nodes[rname].field = EXP_ROLE_NAME;
+          cend = p->tree->nodes[rname].end;
+        }
+      }
+      if (exported) {
+        fail(p, cstart, "export fn cannot use 'in region'");
+        return NONE;
+      }
+      append(p, &first, &last, src_node(p, SRC_REGION_CLAUSE, cstart, cend, rname));
+    }
     append(p, &first, &last, src_block(p)); end = src_end(p, last, end);
   }
   uint32_t fn = src_node(p, external ? SRC_EXTERN_FN : SRC_FN, start, end, first);
@@ -724,6 +847,12 @@ static void src_type_parameters(Parser *p, uint32_t *first, uint32_t *last) {
     if (is(p, ":")) {
       fail(p, p->token.start, "write `<T>`, not `<T: type>`");
       break;
+    }
+    if (is(p, "=")) {
+      uint32_t eq_start = p->token.start;
+      lex(p);
+      uint32_t def = type(p);
+      append(p, first, last, src_node(p, EXP_TYPE_DEFAULT, eq_start, src_end(p, def, eq_start), def));
     }
     if (!take(p, ",")) break;
   }

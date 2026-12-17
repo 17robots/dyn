@@ -7,7 +7,7 @@ shutdown. Each section names the std pieces and the costs they carry. The
 
 ## The server
 
-For a quick start without manual worker or arena setup, use `evented.listen`
+For a quick start without manual worker or region setup, use `evented.listen`
 with a route table (`http.get`, `http.post`, ...) and a pointer to the state
 every handler shares, or `evented.listen_handler` for a single handler. The
 state is any type you choose: `http.Route<T>` and `evented.listen<T>` are
@@ -19,18 +19,15 @@ workers, default buffer sizes).
 
 When you want explicit control over worker storage, TLS, HTTP/2, HTTP/3 or
 graceful shutdown, `evented` runs one event loop per worker thread over many
-nonblocking keep-alive connections. All memory is fixed at start from one arena:
-`evented.storage_size(config, workers)` says how much. Each worker's share is
-one block marked `mem.advise_sparse`: buffers cost memory only when used,
-even where the kernel would otherwise back them with 2 MiB huge pages. A handler
-takes the response, the request and the application state,
+nonblocking keep-alive connections. All worker memory is allocated at start in
+the caller's active `region`: `evented.storage_size(config, workers.len)` says
+how much. A handler takes the response, the request and the application state,
 `fn(*http.Response, *const http.Request, *App) !io.IoErr`, and runs on the worker that owns
 the connection. The route table is data: a module-level array of `http.Route` values, checked
 once by `http.router`.
 
 ```dyn
 use "core/io"
-use "heap/mem"
 use "std/net/socket"
 use "std/net/http"
 use "std/net/http/evented"
@@ -50,11 +47,11 @@ routes: [1]http.Route<App> = [
 fn run(app: *App, workers: []evented.Worker) !io.IoErr {
   router := http.router(routes[..], app)
   config := evented.default_config()
-  arena := mem.arena_alloc(evented.storage_size(config, workers.len) + mem.MiB)
-  defer mem.arena_release(arena)
-  // Serves until SIGINT or SIGTERM, then stops and joins the workers. A bad
-  // route (a pattern that is not a path) fails here, before anything listens.
-  try evented.serve_router(arena, workers, socket.ipv4(127, 0, 0, 1, 8080), config, &router)
+  region server(block: evented.storage_size(config, workers.len) + 1024 * 1024) {
+    // Serves until SIGINT or SIGTERM, then stops and joins the workers. A bad
+    // route (a pattern that is not a path) fails here, before anything listens.
+    try evented.serve_router(workers, socket.ipv4(127, 0, 0, 1, 8080), config, &router)
+  }
 }
 ```
 
@@ -74,10 +71,10 @@ response to the same request fails with `InvalidInput`.
 `Config.on_too_large` and `Config.on_busy` replace the server's own 413 and
 503 replies with your handlers, such as a JSON error body for an API.
 
-Each worker has a request arena, reset before every request:
-`evented.arena(response)` is scratch for a page, copied column text or a
-parsed body, sized by `Config.request_arena_size` (1 MiB). Exhaustion
-panics, so size it for the largest response you build there.
+For per-request scratch (a rendered page, copied column text, or a parsed body),
+open a lexical `region req(limit: 1024 * 1024) { ... }` inside the handler:
+the thread-local block recycle cache makes entering and exiting it ~5 ns, and
+everything allocated inside `req` is reclaimed automatically at `}`.
 `evented.worker_index(response)` names the worker running a handler; give
 each worker its own state, such as a database connection, and it needs no
 lock, because a worker's handlers run one at a time.
@@ -124,7 +121,7 @@ fn current(cache: *sessions.Cache, shared: *sessions.Shared, request: *const htt
 }
 ```
 
-`sessions.start(arena, duration)` (nanoseconds, such as `time.Hour`) makes a token, a CSRF secret and the
+`sessions.start(duration)` (`in region`, nanoseconds such as `time.Hour`) makes a token, a CSRF secret and the
 cookie (`sid`, Secure, HttpOnly, SameSite=Lax) for a new session to store: pass
 `started.cookie` in `ResponseOptions.cookies` or to `http.redirect`. After
 deleting one from the store, `sessions.forget(&shared)` empties every worker's
@@ -165,7 +162,6 @@ in per-connection storage from `evented.job` (`Config.job_size` bytes):
 use "core/crypto/password"
 use "core/slice"
 use "core/io"
-use "heap/mem"
 use "std/net/http"
 use "std/net/http/evented"
 
@@ -199,7 +195,7 @@ fn login(response: *http.Response, request: *const http.Request) !io.IoErr {
 ```
 
 Work that calls C libraries, such as SQLite, needs a pool on threads with
-libc state: `pool.start_spawned(arena, threads, capacity, stack, &posix.spawner())`.
+libc state: `pool.start_spawned(threads, capacity, stack, &posix.spawner())` (`in region`).
 Pass it as `Config.pool`. `join` waits for running jobs.
 
 ## Grouping work: later
@@ -216,7 +212,7 @@ of the p99 latency.
 
 ## JSON
 
-`heap/encoding/json` parses into an arena (`json.parse`) and writes into
+`heap/encoding/json` parses into the active `region` (`json.parse`) and writes into
 caller storage without a tree (`json.writer`). `json.object_of` writes a
 struct as an object, each field by name, and `json.array_of` a slice of
 them:
@@ -301,7 +297,7 @@ for its storage fails with Capacity, and the server answers 500.
 
 ## Static files
 
-`http.assets_of(arena, "app.js", #load("static/app.js"), ...)` makes sorted
+`http.assets_of("app.js", #load("static/app.js"), ...)` (`in region`) makes sorted
 assets from path and body pairs; `http.find_asset` looks one up.
 `http.push_asset` wraps bytes (from `#load` or a file) as an `Asset`: content
 type from the extension, a strong ETag, and a gzip copy at level 9 when that
@@ -330,13 +326,12 @@ joining the name onto a directory yourself:
 ```dyn
 use fs "std/fs"
 use io "core/io"
-use mem "heap/mem"
 
 const Public: fs.Root = fs.Root{ path: "public" }
 
 // name is the request path after /files/.
-fn file_body(arena: *mem.Arena, name: []const u8) []u8!io.IoErr {
-  return try fs.read_in(arena, Public, name, 16 * mem.MiB)
+fn file_body(name: str) []u8!io.IoErr in region {
+  return try fs.read_in(Public, name, 16 * 1024 * 1024)
 }
 ```
 
@@ -446,19 +441,18 @@ and pick it with `evented.worker_index`; then no handler shares a statement.
 
 ```dyn
 use "core/io"
-use "heap/mem"
 use "std/net/http"
 use "std/net/http/evented"
 use "vendor/sqlite"
 
 struct Database { handle: sqlite.Database, statements: sqlite.Cache }
 
-fn name_of(databases: []Database, response: *http.Response, id: i64) []const u8!io.IoErr {
+fn name_of(databases: []Database, response: *http.Response, id: i64) []const u8!io.IoErr in region {
   statements := &databases[evented.worker_index(response)].statements
   lookup := try sqlite.cached(statements, "SELECT name FROM user WHERE id=?1")
   if !(try sqlite.first(lookup, id)) { return "" }
   defer sqlite.done(lookup)
-  return sqlite.text(evented.arena(response), lookup, 0)
+  return sqlite.text(lookup, 0)
 }
 ```
 
@@ -466,7 +460,7 @@ fn name_of(databases: []Database, response: *http.Response, id: i64) []const u8!
 `sqlite.constraint(err)` on its failure tells a duplicate key from other
 errors. `first` stops at the first row,
 `query` and `next` walk rows, and `integer`, `bytes` (borrowed) and `text`
-(copied into an arena) read columns. Copy borrowed bytes before the next
+(copied into the active region) read columns. Copy borrowed bytes before the next
 step. See [sqlite.md](sqlite.md).
 
 Every connection to the file can read at once, but only one can write. Give
@@ -538,14 +532,13 @@ reaches the handler as an ordinary `GET` with `Upgrade: websocket`, and
 request slot, so they are limited to `receive_size`, as on HTTP/1.1.
 
 ```dyn
-use "heap/mem"
 use "std/net/http/evented"
 
 fn http2_config() evented.Config {
   config := evented.default_config()
   config.http2 = evented.http2()
   // A whole 16 KiB frame must fit the receive buffer.
-  config.receive_size = 32 * mem.KiB
+  config.receive_size = 32 * 1024
   config.http2_connections = 256
   config.http2_slots = 64
   return config
@@ -578,7 +571,7 @@ HTTP/2 over TLS for production; most deployments put a proxy in front for
 HTTP/3 anyway.
 
 Set `Config.http3 = evented.http3()` (with `Config.http2`) and give `Config.quic` a QUIC stack:
-`https.quic(try https.quic_context(arena, "cert.pem", "key.pem"))` from
+`https.quic(try https.quic_context("cert.pem", "key.pem"))` from
 `std/net/http/evented/tls`, which uses OpenSSL's QUIC server (OpenSSL 3.5 or
 later). Each worker then opens a UDP socket at the TCP listener's address
 with SO_REUSEPORT, and every TCP response carries
@@ -586,13 +579,12 @@ with SO_REUSEPORT, and every TCP response carries
 request.
 
 ```dyn
-use "heap/mem"
 use "std/net/http/evented"
 use https "std/net/http/evented/tls"
 
 fn http3_config(quic: *const evented.Quic) evented.Config {
   config := evented.default_config()
-  config.receive_size = 32 * mem.KiB
+  config.receive_size = 32 * 1024
   config.http2 = evented.http2()
   config.http3 = evented.http3()
   config.quic = quic

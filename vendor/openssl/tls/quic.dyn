@@ -119,27 +119,27 @@ pub struct QuicAttempt { count: usize, blocked: bool, ended: bool }
 pub struct QuicStream { handle: rawptr, id: u64, unidirectional: bool }
 
 // A QUIC server context with a PEM certificate chain and key.
-pub fn quic_server_context_create(arena: *mem.Arena, certificate: []const u8, key: []const u8) Context!io.IoErr {
-  mark := mem.arena_mark(arena)
-  defer mem.arena_rewind(arena, mark)
-  certificate_path := try c.string_from_bytes(arena, certificate)
-  key_path := try c.string_from_bytes(arena, key)
-  provider_clear_error()
-  method: rawptr = nil
-  if load_native() {
-    method = native.quic_server_method()
+pub fn quic_server_context_create(certificate: []const u8, key: []const u8) Context!io.IoErr {
+  region scratch {
+    certificate_path := try c.string_from_bytes(certificate)
+    key_path := try c.string_from_bytes(key)
+    provider_clear_error()
+    method: rawptr = nil
+    if load_native() {
+      method = native.quic_server_method()
+    }
+    if method == nil { fail provider_failed() }
+    context := ssl_context_new(method)
+    if context == nil { fail provider_failed() }
+    if context_use_certificate(context, certificate_path) != 1 ||
+      context_use_key(context, key_path, FileTypePem) != 1 || context_check_key(context) != 1 {
+      ssl_context_free(context)
+      fail provider_failed()
+    }
+    // Streams write what fits and report the count.
+    _ = ssl_context_control(context, ControlMode, ModePartialWrite, nil)
+    return context
   }
-  if method == nil { fail provider_failed() }
-  context := ssl_context_new(method)
-  if context == nil { fail provider_failed() }
-  if context_use_certificate(context, certificate_path) != 1 ||
-    context_use_key(context, key_path, FileTypePem) != 1 || context_check_key(context) != 1 {
-    ssl_context_free(context)
-    fail provider_failed()
-  }
-  // Streams write what fits and report the count.
-  _ = ssl_context_control(context, ControlMode, ModePartialWrite, nil)
-  return context
 }
 
 // A nonblocking listener on a bound, nonblocking UDP socket; nil on failure.

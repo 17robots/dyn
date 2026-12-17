@@ -25,7 +25,6 @@ generics 9 1.5 0 2 7
 functions 10 42
 variadics 6 an i32 text a Vec2
 ada appears 2 times
-  grace -> 1
-  ada -> 2
+entries 2 total visits 3
 layout Player 40 8
 grid 1 width 2.5

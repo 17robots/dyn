@@ -16,7 +16,7 @@ def lit(text): return '"'+''.join(f'\\x{x:02x}' for x in text.encode())+'"'
 SOURCE=r'''use layout "vendor/text/layout"
 use hb "vendor/harfbuzz"
 use bidi "vendor/fribidi"
-use mem "heap/mem"
+use testing "std/testing"
 use "core/io"
 use fs "std/fs"
 use dynlib "std/dynlib"
@@ -47,8 +47,8 @@ fn failure_of(err: io.IoErr) Failure {
   }
 }
 struct layout_build_Outcome { value: layout.Layout, failure: Failure, kind: Kind }
-fn layout_build(a0: *mem.Arena, p0:[]const u8, p1:layout.Font, p2:*const hb.Api, p3:*const bidi.Api, p4:layout.Options) layout_build_Outcome {
-  value := layout.build(a0, p0, p1, p2, p3, p4) catch err {
+fn layout_build(p0:[]const u8, p1:layout.Font, p2:*const hb.Api, p3:*const bidi.Api, p4:layout.Options) layout_build_Outcome in region {
+  value := layout.build(p0, p1, p2, p3, p4) catch err {
     failure := failure_of(err)
     return layout_build_Outcome{ failure: failure, kind: failure.kind }
   }
@@ -56,8 +56,8 @@ fn layout_build(a0: *mem.Arena, p0:[]const u8, p1:layout.Font, p2:*const hb.Api,
 }
 
 struct layout_selection_Outcome { value: []layout.SelectionRect, failure: Failure, kind: Kind }
-fn layout_selection(a0: *mem.Arena, p0: *const layout.Layout, p1, p2: usize) layout_selection_Outcome {
-  value := layout.selection(a0, p0, p1, p2) catch err {
+fn layout_selection(p0: *const layout.Layout, p1, p2: usize) layout_selection_Outcome in region {
+  value := layout.selection(p0, p1, p2) catch err {
     failure := failure_of(err)
     return layout_selection_Outcome{ failure: failure, kind: failure.kind }
   }
@@ -113,8 +113,8 @@ fn failed(failure: Failure) bool {
 fn check(ok:bool) {if !ok {#panic("shaped selection")}}
 fn select(data:rawptr,text:[]const u8) layout.Face {return layout.Face{font:data,data:data}}
 struct Range {start:usize,end:usize,path:str}
-fn save(arena:*mem.Arena,rects:[]const layout.SelectionRect,path:str) {
- output:=mem.push_bytes(arena,4+rects.len*28)
+fn save(rects:[]const layout.SelectionRect,path:str) in region {
+ output:=#alloc([]u8, 4+rects.len*28)
  binary.store_u32_le(output[..4],#cast(u32,rects.len))
  for i in 0..rects.len {
   r:=rects[i]
@@ -124,94 +124,101 @@ fn save(arena:*mem.Arena,rects:[]const layout.SelectionRect,path:str) {
  check(fs_write_file(path,output))
 }
 fn main() {
- owner:=mem.arena_alloc(0)
- scratch:=mem.arena_alloc(0)
- defer {mem.arena_release(scratch)
-  mem.arena_release(owner)}
- library:=dynlib_open("HB_LIBRARY",dynlib.Now)
- bidi_library:=dynlib_open("BIDI_LIBRARY",dynlib.Now)
- check(!failed(library.failure) && !failed(bidi_library.failure))
- defer {_=dynlib_close(&library.value)
-  _=dynlib_close(&bidi_library.value)}
- h:=hb_load(library.value)
- b:=bidi_load(bidi_library.value)
- check(!failed(h.failure) && !failed(b.failure))
- bytes := fs.read_all(owner, "font.ttf", 10000000) catch { #panic("cannot read a fixture") }
- font:=hb_font_owned(&h.api,bytes,0)
- check(!failed(font.failure))
- defer h.api.font_destroy(font.value)
- h.api.font_set_scale(font.value,2048,2048)
- descriptor:=layout.Font{data:font.value,select:select,line_height:40,space_advance:10.171875}
- CASES
- // Results own plain geometry even when the destination arena owns the layout.
- owned_layout:=layout_build(owner,"alias",descriptor,&h.api,&b.api,layout.Options{})
- check(!failed(owned_layout.failure))
- aliased:=layout_selection(owner,&owned_layout.value,0,5)
- check(!failed(aliased.failure) && aliased.value.len==1 && aliased.value[0].x==0.0 && aliased.value[0].width==owned_layout.value.width)
- retained:=aliased.value[0]
- owned_layout.value.glyphs[0].x=123.0
- check(aliased.value[0].x==retained.x && aliased.value[0].width==retained.width && aliased.value[0].start==0 && aliased.value[0].end==5)
- // Public records can be forged; reject malformed slices before allocation.
- source:=layout_build(owner,"aéz",descriptor,&h.api,&b.api,layout.Options{})
- check(!failed(source.failure))
- mark:=mem.arena_mark(scratch)
- check(layout_selection(scratch,&source.value,2,3).kind==Kind.InvalidInput)
- check(layout_selection(scratch,&source.value,0,2).kind==Kind.InvalidInput)
- check(layout_selection(scratch,&source.value,4,3).kind==Kind.InvalidInput)
- check(layout_selection(scratch,&source.value,0,5).kind==Kind.InvalidInput)
- check(failed(layout_selection(scratch,nil,0,0).failure))
- check(failed(layout_selection(nil,&source.value,0,1).failure))
- check(mem.arena_mark(scratch)==mark)
- empty:=layout_selection(scratch,&source.value,1,1)
- check(!failed(empty.failure) && empty.value.len==0 && mem.arena_mark(scratch)==mark)
- broken:=source.value
- broken.lines[0].glyph_count+=1
- check(layout_selection(scratch,&broken,0,1).kind==Kind.InvalidInput && mem.arena_mark(scratch)==mark)
- broken.lines[0].glyph_count-=1
- // Newline bytes have no glyph cells; extension belongs to the editor.
- multiline:=layout_build(owner,"ab\n\nאב",descriptor,&h.api,&b.api,layout.Options{})
- check(!failed(multiline.failure))
- newline:=layout_selection(scratch,&multiline.value,2,4)
- check(!failed(newline.failure) && newline.value.len==0 && mem.arena_mark(scratch)==mark)
- whole:=layout_selection(scratch,&multiline.value,0,multiline.value.text.len)
- check(!failed(whole.failure) && whole.value.len==2 && whole.value[0].line==0 && whole.value[1].line==2 && whole.value[1].y==80.0)
- mem.arena_reset(scratch)
- // Source cluster expansion includes ligature bytes and combining marks.
- ligature:=layout_build(owner,"office",descriptor,&h.api,&b.api,layout.Options{})
- check(!failed(ligature.failure))
- inside:=layout_selection(scratch,&ligature.value,2,3)
- check(!failed(inside.failure) && inside.value.len==1 && inside.value[0].start==1 && inside.value[0].end==4)
- mem.arena_reset(scratch)
- marked:=layout_build(owner,"e\xcc\x81",descriptor,&h.api,&b.api,layout.Options{})
- check(!failed(marked.failure))
- accent:=layout_selection(scratch,&marked.value,1,3)
- check(!failed(accent.failure) && accent.value.len==1 && accent.value[0].start==0 && accent.value[0].end==3)
- mem.arena_reset(scratch)
- // Non-contiguous visual cells retain their unselected bidi gap.
- mixed:=layout_build(owner,"abc אבג xyz",descriptor,&h.api,&b.api,layout.Options{})
- check(!failed(mixed.failure))
- split:=layout_selection(scratch,&mixed.value,2,6)
- check(!failed(split.failure) && split.value.len==2 && split.value[0].x+split.value[0].width<split.value[1].x)
- mem.arena_reset(scratch)
- // Equal RTL parity does not imply visual adjacency: digits have level 2,
- // letters level 0, and their source-adjacent LTR cells flank unselected Hebrew.
- parity:=layout_build(owner,"abc אבג123def",descriptor,&h.api,&b.api,layout.Options{})
- check(!failed(parity.failure))
- parity_selection:=layout_selection(scratch,&parity.value,10,16)
- check(!failed(parity_selection.failure) && parity_selection.value.len==2)
- check(parity_selection.value[0].x+parity_selection.value[0].width<parity_selection.value[1].x)
- check(parity_selection.value[0].start==10 && parity_selection.value[0].end==13 && parity_selection.value[1].start==13 && parity_selection.value[1].end==16)
- first_cluster:=layout.cluster_at(&parity.value,10) catch { #panic("cluster_at") }
- second_cluster:=layout.cluster_at(&parity.value,13) catch { #panic("cluster_at") }
- check(!first_cluster.rtl && !second_cluster.rtl)
- mem.arena_reset(scratch)
- // Long lines must remain linear in glyph count, including selection queries.
- long_bytes:=mem.push_bytes(owner,20000)
- for i in 0..long_bytes.len {long_bytes[i]=97}
- long_line:=layout_build(owner,long_bytes,descriptor,&h.api,&b.api,layout.Options{})
- check(!failed(long_line.failure))
- long_selection:=layout_selection(scratch,&long_line.value,1,19999)
- check(!failed(long_selection.failure) && long_selection.value.len==1 && long_selection.value[0].start==1 && long_selection.value[0].end==19999)
+ region owner {
+  library:=dynlib_open("HB_LIBRARY",dynlib.Now)
+  bidi_library:=dynlib_open("BIDI_LIBRARY",dynlib.Now)
+  check(!failed(library.failure) && !failed(bidi_library.failure))
+  defer {_=dynlib_close(&library.value)
+   _=dynlib_close(&bidi_library.value)}
+  h:=hb_load(library.value)
+  b:=bidi_load(bidi_library.value)
+  check(!failed(h.failure) && !failed(b.failure))
+  bytes := fs.read_all("font.ttf", 10000000) catch { #panic("cannot read a fixture") }
+  font:=hb_font_owned(&h.api,bytes,0)
+  check(!failed(font.failure))
+  defer h.api.font_destroy(font.value)
+  h.api.font_set_scale(font.value,2048,2048)
+  descriptor:=layout.Font{data:font.value,select:select,line_height:40,space_advance:10.171875}
+  CASES
+  // Results own plain geometry even when the destination region owns the layout.
+  owned_layout:=layout_build("alias",descriptor,&h.api,&b.api,layout.Options{})
+  check(!failed(owned_layout.failure))
+  aliased:=layout_selection(&owned_layout.value,0,5)
+  check(!failed(aliased.failure) && aliased.value.len==1 && aliased.value[0].x==0.0 && aliased.value[0].width==owned_layout.value.width)
+  retained:=aliased.value[0]
+  owned_layout.value.glyphs[0].x=123.0
+  check(aliased.value[0].x==retained.x && aliased.value[0].width==retained.width && aliased.value[0].start==0 && aliased.value[0].end==5)
+  // Public records can be forged; reject malformed slices before allocation.
+  source:=layout_build("aéz",descriptor,&h.api,&b.api,layout.Options{})
+  check(!failed(source.failure))
+  region scratch {
+   mark:=testing.alloc_begin()
+   check(layout_selection(&source.value,2,3).kind==Kind.InvalidInput)
+   check(layout_selection(&source.value,0,2).kind==Kind.InvalidInput)
+   check(layout_selection(&source.value,4,3).kind==Kind.InvalidInput)
+   check(layout_selection(&source.value,0,5).kind==Kind.InvalidInput)
+   check(failed(layout_selection(nil,0,0).failure))
+   check(testing.alloc_used(mark)==0)
+   empty:=layout_selection(&source.value,1,1)
+   check(!failed(empty.failure) && empty.value.len==0 && testing.alloc_used(mark)==0)
+   broken:=source.value
+   broken.lines[0].glyph_count+=1
+   check(layout_selection(&broken,0,1).kind==Kind.InvalidInput && testing.alloc_used(mark)==0)
+   broken.lines[0].glyph_count-=1
+  }
+  // Newline bytes have no glyph cells; extension belongs to the editor.
+  multiline:=layout_build("ab\n\nאב",descriptor,&h.api,&b.api,layout.Options{})
+  check(!failed(multiline.failure))
+  region scratch {
+   mark:=testing.alloc_begin()
+   newline:=layout_selection(&multiline.value,2,4)
+   check(!failed(newline.failure) && newline.value.len==0 && testing.alloc_used(mark)==0)
+   whole:=layout_selection(&multiline.value,0,multiline.value.text.len)
+   check(!failed(whole.failure) && whole.value.len==2 && whole.value[0].line==0 && whole.value[1].line==2 && whole.value[1].y==80.0)
+  }
+  // Source cluster expansion includes ligature bytes and combining marks.
+  ligature:=layout_build("office",descriptor,&h.api,&b.api,layout.Options{})
+  check(!failed(ligature.failure))
+  region scratch {
+   inside:=layout_selection(&ligature.value,2,3)
+   check(!failed(inside.failure) && inside.value.len==1 && inside.value[0].start==1 && inside.value[0].end==4)
+  }
+  marked:=layout_build("e\xcc\x81",descriptor,&h.api,&b.api,layout.Options{})
+  check(!failed(marked.failure))
+  region scratch {
+   accent:=layout_selection(&marked.value,1,3)
+   check(!failed(accent.failure) && accent.value.len==1 && accent.value[0].start==0 && accent.value[0].end==3)
+  }
+  // Non-contiguous visual cells retain their unselected bidi gap.
+  mixed:=layout_build("abc אבג xyz",descriptor,&h.api,&b.api,layout.Options{})
+  check(!failed(mixed.failure))
+  region scratch {
+   split:=layout_selection(&mixed.value,2,6)
+   check(!failed(split.failure) && split.value.len==2 && split.value[0].x+split.value[0].width<split.value[1].x)
+  }
+  // Equal RTL parity does not imply visual adjacency: digits have level 2,
+  // letters level 0, and their source-adjacent LTR cells flank unselected Hebrew.
+  parity:=layout_build("abc אבג123def",descriptor,&h.api,&b.api,layout.Options{})
+  check(!failed(parity.failure))
+  region scratch {
+   parity_selection:=layout_selection(&parity.value,10,16)
+   check(!failed(parity_selection.failure) && parity_selection.value.len==2)
+   check(parity_selection.value[0].x+parity_selection.value[0].width<parity_selection.value[1].x)
+   check(parity_selection.value[0].start==10 && parity_selection.value[0].end==13 && parity_selection.value[1].start==13 && parity_selection.value[1].end==16)
+   first_cluster:=layout.cluster_at(&parity.value,10) catch { #panic("cluster_at") }
+   second_cluster:=layout.cluster_at(&parity.value,13) catch { #panic("cluster_at") }
+   check(!first_cluster.rtl && !second_cluster.rtl)
+  }
+  // Long lines must remain linear in glyph count, including selection queries.
+  long_bytes:=#alloc([]u8, 20000)
+  for i in 0..long_bytes.len {long_bytes[i]=97}
+  long_line:=layout_build(long_bytes,descriptor,&h.api,&b.api,layout.Options{})
+  check(!failed(long_line.failure))
+  region scratch {
+   long_selection:=layout_selection(&long_line.value,1,19999)
+   check(!failed(long_selection.failure) && long_selection.value.len==1 && long_selection.value[0].start==1 && long_selection.value[0].end==19999)
+  }
+ }
 }
 
 // Writes data to path; whether it worked.
@@ -262,7 +269,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-shaped-selection-') as directory:
                 path=f'case-{index}-{low}-{high}.bin';paths.append(path)
                 (work/('expected-'+path)).write_bytes(expected(records,low,high))
                 ranges.append(f'Range{{start:{low},end:{high},path:"{path}"}}')
-        cases.append('if true {\nresult:=layout_build(owner,'+lit(text)+',descriptor,&h.api,&b.api,layout.Options{})\ncheck(!failed(result.failure))\nranges:['+str(len(ranges))+']Range=['+','.join(ranges)+']\nfor range in ranges {\nchosen:=layout_selection(scratch,&result.value,range.start,range.end)\ncheck(!failed(chosen.failure))\nsave(scratch,chosen.value,range.path)\nmem.arena_reset(scratch)\n}\n}')
+        cases.append('if true {\nresult:=layout_build('+lit(text)+',descriptor,&h.api,&b.api,layout.Options{})\ncheck(!failed(result.failure))\nranges:['+str(len(ranges))+']Range=['+','.join(ranges)+']\nfor range in ranges {\nregion scratch {\nchosen:=layout_selection(&result.value,range.start,range.end)\ncheck(!failed(chosen.failure))\nsave(chosen.value,range.path)\n}\n}\n}')
     source=SOURCE.replace('CASES','\n'.join(cases)).replace('HB_LIBRARY',ctypes.util.find_library('harfbuzz') or 'libharfbuzz.so.0').replace('BIDI_LIBRARY',ctypes.util.find_library('fribidi') or 'libfribidi.so.0')
     (work/'main.dyn').write_text(source,encoding='utf-8')
     for flags in (['--debug'],['--release'],['--release','--opt-level','3']):

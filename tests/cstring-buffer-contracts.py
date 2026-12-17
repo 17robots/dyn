@@ -16,7 +16,6 @@ ENV = dict(os.environ, DYN_SDK=str(ROOT))
 
 SOURCE = r'''use c "heap/c"
 use io "core/io"
-use mem "heap/mem"
 use "core/slice"
 use fs "std/fs"
 fn check(ok:bool) { if !ok { #panic("CString buffer contract") } }
@@ -103,7 +102,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-cstring-buffers-') as temporary:
     assert names and len(set(names)) == len(names)
     gl = '''use gl "vendor/opengl"
 use c "heap/c"
-use mem "heap/mem"
 use "core/slice"
 const names:[COUNT][]const u8=[NAMES]
 visited:usize=0

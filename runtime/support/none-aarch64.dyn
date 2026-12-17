@@ -1,0 +1,18 @@
+#target(kernel: none, arch: aarch64)
+use fdt "core/embedded/fdt"
+
+extern boot_dtb "dyn_boot_dtb": usize
+extern fn heap_is_boot "dyn_heap_is_boot"() usize
+extern fn image_start "dyn_image_start"() usize
+extern fn image_end "dyn_image_end"() usize
+
+fn none_boot_region() NoneBootRegion {
+  if heap_is_boot() != 1 || boot_dtb == 0 { return NoneBootRegion{} }
+  tree := fdt.open(boot_dtb) catch { return NoneBootRegion{} }
+  s := image_start()
+  e := image_end()
+  if e <= s { return NoneBootRegion{} }
+  taken: [1]fdt.Reg = [fdt.Reg{ address: #cast(u64, s), size: #cast(u64, e - s) }]
+  free := fdt.largest_free(&tree, taken[..]) catch { return NoneBootRegion{} }
+  return NoneBootRegion{ start: #cast(usize, free.address), end: #cast(usize, free.address + free.size) }
+}

@@ -1,0 +1,60 @@
+fn expect(condition: bool, message: str) {
+  if !condition { #panic(message) }
+}
+
+struct Holder {
+  mem: region,
+  values: []u64,
+}
+
+fn make_holder(n: usize) Holder {
+  h := Holder{}
+  in h.mem {
+    h.values = #alloc([]u64, n)
+    for i in 0..n {
+      h.values[i] = #cast(u64, i * 3 + 1)
+    }
+  }
+  return #take(&h)
+}
+
+fn main() {
+  // Stack-backed scratch region: zero-initialized, aligned, reusable across scopes.
+  backing: [4096]u8
+  for _ in 0..2 {
+    region scratch(backing[..]) {
+      bytes := #alloc([]u8, 128)
+      expect(bytes[0] == 0 && bytes[127] == 0, "stack region zeroed")
+      bytes[0] = 42
+      wide := #alloc(u64)
+      expect((#cast(usize, wide) & 7) == 0 && wide.* == 0, "stack region aligned")
+      wide.* = 99
+    }
+  }
+
+  // Heap-backed lexical region with multi-block chaining and pointer stability.
+  region work {
+    a := #alloc(u64)
+    a.* = 20
+    for _ in 0..64 {
+      chunk := #alloc([]u64, 512)
+      expect(chunk[0] == 0 && chunk[511] == 0, "chained block zeroed")
+      chunk[511] = 7
+    }
+    b := #alloc(u64)
+    b.* = 22
+    expect(a != b && a.* + b.* == 42, "chained pointer stability")
+  }
+
+  // Struct-owned region: #clear resets and re-zeroes, #take moves cleanly, overwrite releases old storage.
+  owned := make_holder(32)
+  expect(owned.values.len == 32 && owned.values[0] == 1 && owned.values[31] == 94, "owned region contents")
+  #clear(&owned.mem)
+  in owned.mem {
+    fresh := #alloc([]u64, 32)
+    expect(fresh[0] == 0 && fresh[31] == 0, "cleared owned region re-zeroed")
+    owned.values = fresh
+  }
+  owned = make_holder(8)
+  expect(owned.values.len == 8 && owned.values[7] == 22, "owned region overwrite")
+}

@@ -1,15 +1,15 @@
 #target(kernel: windows)
 
-fn font_directories(arena: *mem.Arena, output: []str) usize {
+fn font_directories(output: []str) usize in region {
   count: usize = 0
-  windows := process.environment_or(arena, "WINDIR", "C:\\Windows")
+  windows := process.environment_or("WINDIR", "C:\\Windows")
   parts: [2]str = [windows, "Fonts"]
-  output[count] = strings.join(arena, parts[..], "\\")
+  output[count] = strings.join(parts[..], "\\")
   count += 1
-  local := process.environment_or(arena, "LOCALAPPDATA", "")
+  local := process.environment_or("LOCALAPPDATA", "")
   if local.len != 0 {
     local_parts: [2]str = [local, "Microsoft\\Windows\\Fonts"]
-    output[count] = strings.join(arena, local_parts[..], "\\")
+    output[count] = strings.join(local_parts[..], "\\")
     count += 1
   }
   return count

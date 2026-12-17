@@ -12,7 +12,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
+BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
+DYN = str(Path(os.environ.get('DYN', BUILD / 'dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
 
 
@@ -173,7 +174,8 @@ def main():
     targets = ('x86_64-linux', 'aarch64-linux', 'riscv64-linux',
                'riscv32-none', 'thumbv7em-none', 'x86_64-macos',
                'aarch64-macos', 'x86_64-windows', 'aarch64-windows')
-    with tempfile.TemporaryDirectory(prefix='global-alignment-', dir=ROOT / 'build') as tmp:
+    BUILD.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='global-alignment-', dir=BUILD) as tmp:
         work = Path(tmp)
         src = work / 'source'
         src.mkdir()

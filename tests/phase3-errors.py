@@ -8,8 +8,9 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-DYN_DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
-DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
+BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
+DYN_DEBUG = str(Path(os.environ.get('DYN_DEBUG', BUILD / 'dyn')).resolve())
+DYN = str(Path(os.environ.get('DYN', BUILD / 'dyn-release')).resolve())
 
 PROGRAM = r'''
 // 1. Variant-0 payload enum (zero-init is tag 0 with zero payload)
@@ -585,29 +586,28 @@ fn main() {
 '''
 
 STDLIB_PROGRAM = r'''
-use mem "heap/mem"
 use parse "core/parse"
 use fs "std/fs"
 use io "core/io"
 
-fn read_and_parse(arena: *mem.Arena, path: str) i64!(io.IoErr | parse.ParseErr) {
-  raw := try fs.read_all(arena, path, 4096)
+fn read_and_parse(path: str) i64!(io.IoErr | parse.ParseErr) in region {
+  raw := try fs.read_all(path, 4096)
   return try parse.value_bytes<i64>(raw)
 }
 
 fn main() {
-  arena := mem.arena_alloc(mem.MiB)
-  defer mem.arena_release(arena)
-  if (parse.value<u64>("42") catch 0) != 42 { #panic("parse_u64") }
-  if (parse.value<i64>("-123") catch 0) != -123 { #panic("parse_i64") }
-  _ = read_and_parse(arena, "/nonexistent-dyn-phase3-file") catch err {
-    case err {
-      io.IoErr.NotFound => { return }
-      parse.ParseErr(_) => { #panic("expected IoErr") }
-      _ => { #panic("expected NotFound") }
+  region {
+    if (parse.value<u64>("42") catch 0) != 42 { #panic("parse_u64") }
+    if (parse.value<i64>("-123") catch 0) != -123 { #panic("parse_i64") }
+    _ = read_and_parse("/nonexistent-dyn-phase3-file") catch err {
+      case err {
+        io.IoErr.NotFound => { return }
+        parse.ParseErr(_) => { #panic("expected IoErr") }
+        _ => { #panic("expected NotFound") }
+      }
     }
+    #panic("expected failure")
   }
-  #panic("expected failure")
 }
 '''
 

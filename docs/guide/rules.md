@@ -23,7 +23,9 @@ behavior (std, vendor) is not language and is documented with each module.
    assignment), `.Variant` names an enum variant and `.{ field: value }` builds a struct literal
    (named fields only).
 6. **Generics take `<T>`.** Functions, structs and enums declare type parameters in angle
-   brackets; a call infers them from its arguments or writes them, `mem.push<Node>(arena)`.
+   brackets, with optional default types such as `<T, E = io.IoErr>`; a call infers them from its
+   arguments, fills remaining defaults, or writes them explicitly (`_` leaves a position to be
+   inferred or filled from its default), `pool.make<Enemy>(64)`.
    Arguments that give one parameter different types meet at the type the others widen to.
 
 ## Values and conversions
@@ -67,9 +69,9 @@ behavior (std, vendor) is not language and is documented with each module.
     and `case x { ... }` also work as expressions; multi-statement branches yield a value with
     `break value` or exit via `return`, `fail`, `break`, `continue` or `#panic`.
 18. **`for` has four forms:** condition, infinite, range (`a..b`, `a..=b`, `#reverse(a..b)`), and
-    over an array or slice (`for value in values`, `for *value`, `for value, i`). A range steps by
-    one; any other step is a condition loop. `for value in it` also walks an iterator: a struct
-    with an `item` field and a `next...(*S) bool` function in its module.
+    over an array, slice, `[..]T`, `map[K]V`, or `str` (`for value in values`, `for *value`,
+    `for value, i`; for maps: `for k in m`, `for k, v in m`, `for k, *v in m`). A range steps by
+    one; any other step is a condition loop.
 19. **`break` and `continue` act on the innermost loop, or on the loop their label names**
     (`break outer`). `break value` is the one exception (rule 24). A `for` with no condition and
     no `break` leaves only by `return` or a panic, so no `return` needs to follow it.
@@ -94,13 +96,17 @@ behavior (std, vendor) is not language and is documented with each module.
 
 ## Memory
 
-25. **No hidden allocation.** Memory comes from arenas or storage you declare. Returning a
-    local's address, or storing it in a global, is an error.
+25. **No hidden allocation.** Normal locals live on the stack; dynamic storage (`#alloc`, `[..]T`,
+    `map[K]V`, `in region` helpers) lives in an explicit `region { ... }` block (or a struct-owned
+    `mem: region` that auto-releases on scope exit, overwrite, `#delete`, and `#clear`) and is
+    reclaimed in bulk at `}`. Returning a local's address, escaping an inner region, mutating a
+    container while a local borrow is live, or storing a local address in a global is a compile error.
 26. **Bounds, nil and alignment are always checked.** `#slice(pointer, count)` makes a pointer
     range you vouch for, and indexing it is checked against that count. Prefer `bytes.at`,
     `bytes.view` and `c.array`, which check the range too.
-27. **A `nocopy` type is never copied.** Borrow it with `&value`; `#take(&value)` moves it out
-    and leaves `value` fresh.
+27. **A `nocopy` type is never copied.** Built-in `region`, `[..]T`, and `map[K]V` are `nocopy`,
+    along with any `nocopy struct` or aggregate containing one. Borrow it with `&value`; `#take(&value)`
+    moves it out and leaves `value` fresh.
 
 ## The compiler
 
@@ -108,7 +114,8 @@ behavior (std, vendor) is not language and is documented with each module.
     Std, core and heap are ordinary Dyn code that anyone could write.
 29. **Builtins start with `#`** and exist only for what the compiler must provide: `#cast`,
     `#bitcast`, `#wrapping`, `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#variants`, `#slice`, `#init`,
-    `#take`, `#assert`, `#panic`, `#reverse`, `#max`, `#min`, `#load`,
+    `#take`, `#alloc`, `#clear`, `#adopt`, `#clone`, `#push`, `#pop`, `#delete`, `#reserve`, `#upsert`,
+    `#assert`, `#panic`, `#reverse`, `#max`, `#min`, `#load`,
     `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma` where hardware has the
     instruction, `#volatile_load`, `#volatile_store` for device registers, and `#asm` for
     instructions. File directives: `#target` and `#link`.

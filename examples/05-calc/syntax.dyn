@@ -8,7 +8,6 @@
 //   atom    = number | name | name "(" sum ")" | "(" sum ")"
 
 use "core/bytes"
-use "heap/mem"
 use "core/parse"
 
 // A tagged enum: each variant may carry one value. The first variant
@@ -26,7 +25,7 @@ struct Lexeme {
 }
 
 // Payloads that need several values point at a struct. Nodes live in the
-// arena the parser was given; the tree is dropped by resetting that arena.
+// active region; the tree is dropped when that region exits.
 struct Operation {
   operator: u8,
   left: *Expr,
@@ -93,7 +92,6 @@ struct Parser {
   text: str,
   offset: usize,
   current: Lexeme,
-  arena: *mem.Arena,
   failed: bool,
   failure: SyntaxErr,
 }
@@ -102,16 +100,20 @@ fn is_name_byte(byte: u8) bool {
   return bytes.ascii_is_alpha(byte) || bytes.ascii_is_digit(byte) || byte == '_'
 }
 
-fn reject(p: *Parser, err: SyntaxErr) *Expr {
+fn fail_with(p: *Parser, err: SyntaxErr) {
   if !p.failed {
     p.failed = true
     p.failure = err
   }
-  return node(p, .Invalid)
 }
 
-fn node(p: *Parser, value: Expr) *Expr {
-  return mem.push_value(p.arena, value)
+fn reject(p: *Parser, err: SyntaxErr) *Expr in region {
+  fail_with(p, err)
+  return node(.Invalid)
+}
+
+fn node(expr: Expr) *Expr in region {
+  return #alloc(expr)
 }
 
 // Reads the next token into p.current.
@@ -131,7 +133,7 @@ fn advance(p: *Parser) {
     }
     digits := p.text[start..p.offset]
     number := parse.value<f64>(digits) catch {
-      _ = reject(p, .NotANumber(start))
+      fail_with(p, .NotANumber(start))
       p.current = Lexeme{ token: .Number(0.0), offset: start }
       return
     }
@@ -160,11 +162,11 @@ fn expect_symbol(p: *Parser, wanted: u8, err: SyntaxErr) {
     advance(p)
     return
   }
-  _ = reject(p, err)
+  fail_with(p, err)
 }
 
-fn atom(p: *Parser) *Expr {
-  if p.failed { return node(p, .Invalid) }
+fn atom(p: *Parser) *Expr in region {
+  if p.failed { return node(.Invalid) }
   at := p.current
   case at.token {
     .End => {
@@ -172,17 +174,15 @@ fn atom(p: *Parser) *Expr {
     }
     .Number(value) => {
       advance(p)
-      return node(p, .Number(value))
+      return node(.Number(value))
     }
     .Name(name) => {
       advance(p)
-      if !at_symbol(p, '(') {
-        return node(p, .Variable(Reference{ name: name, offset: at.offset }))
-      }
+      if !at_symbol(p, '(') { return node(.Variable(Reference{ name: name, offset: at.offset })) }
       advance(p)
       argument := sum(p)
       expect_symbol(p, ')', .ExpectedClose(p.current.offset))
-      return node(p, .Call(FunctionCall{ name: name, argument: argument, offset: at.offset }))
+      return node(.Call(FunctionCall{ name: name, argument: argument, offset: at.offset }))
     }
     .Symbol(symbol) => {
       if symbol != '(' { return reject(p, .ExpectedValue(at.offset)) }
@@ -194,45 +194,45 @@ fn atom(p: *Parser) *Expr {
   }
 }
 
-fn binary(p: *Parser, operator: u8, left: *Expr, right: *Expr, offset: usize) *Expr {
-  return node(p, .Binary(Operation{ operator: operator, left: left, right: right, offset: offset }))
+fn binary(operator: u8, left: *Expr, right: *Expr, offset: usize) *Expr in region {
+  return node(.Binary(Operation{ operator: operator, left: left, right: right, offset: offset }))
 }
 
 // Exponents group to the right: 2^3^2 is 2^(3^2).
-fn power(p: *Parser) *Expr {
+fn power(p: *Parser) *Expr in region {
   base := atom(p)
   if !at_symbol(p, '^') { return base }
   offset := p.current.offset
   advance(p)
-  return binary(p, '^', base, unary(p), offset)
+  return binary('^', base, unary(p), offset)
 }
 
-fn unary(p: *Parser) *Expr {
+fn unary(p: *Parser) *Expr in region {
   if at_symbol(p, '-') {
     advance(p)
-    return node(p, .Negate(unary(p)))
+    return node(.Negate(unary(p)))
   }
   return power(p)
 }
 
-fn product(p: *Parser) *Expr {
+fn product(p: *Parser) *Expr in region {
   left := unary(p)
   for at_symbol(p, '*') || at_symbol(p, '/') || at_symbol(p, '%') {
     operator := p.text[p.current.offset]
     offset := p.current.offset
     advance(p)
-    left = binary(p, operator, left, unary(p), offset)
+    left = binary(operator, left, unary(p), offset)
   }
   return left
 }
 
-fn sum(p: *Parser) *Expr {
+fn sum(p: *Parser) *Expr in region {
   left := product(p)
   for at_symbol(p, '+') || at_symbol(p, '-') {
     operator := p.text[p.current.offset]
     offset := p.current.offset
     advance(p)
-    left = binary(p, operator, left, product(p), offset)
+    left = binary(operator, left, product(p), offset)
   }
   return left
 }
@@ -244,8 +244,8 @@ struct Statement {
 }
 
 // A malformed line fails with the first SyntaxErr.
-fn parse_line(arena: *mem.Arena, text: str) Statement!SyntaxErr {
-  p := Parser{ text: text, arena: arena }
+fn parse_line(text: str) Statement!SyntaxErr in region {
+  p := Parser{ text: text }
   advance(&p)
   statement: Statement
   if p.current.token == .Name(name) && name == "let" {
@@ -254,13 +254,13 @@ fn parse_line(arena: *mem.Arena, text: str) Statement!SyntaxErr {
       statement.name = target
       advance(&p)
     } else {
-      _ = reject(&p, .ExpectedName(p.current.offset))
+      fail_with(&p, .ExpectedName(p.current.offset))
     }
     expect_symbol(&p, '=', .ExpectedEquals(p.current.offset))
   }
   statement.value = sum(&p)
   if p.current.token != .End {
-    _ = reject(&p, .UnexpectedText(p.current.offset))
+    fail_with(&p, .UnexpectedText(p.current.offset))
   }
   if p.failed { fail p.failure }
   return statement

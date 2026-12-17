@@ -4,6 +4,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 export COMPILER_DIR := justfile_directory()
 export BUILD := absolute_path(env('BUILD', COMPILER_DIR / 'build'))
 export DYN := env('DYN', BUILD / 'dyn-release')
+export DYN_DEBUG := env('DYN_DEBUG', BUILD / 'dyn')
 export DYN_SDK := env('DYN_SDK', COMPILER_DIR)
 
 all:

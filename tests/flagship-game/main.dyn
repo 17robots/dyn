@@ -4,7 +4,7 @@
 use "heap/strings"
 use "std/console"
 use "core/math"
-use "heap/mem"
+use "std/testing"
 use "breakout"
 
 const MaxFrames: u64 = 60000
@@ -27,43 +27,49 @@ fn hash_pixels(hash: u64, pixels: []const u32) u64 {
 }
 
 fn print_field(name: []const u8, value: u64) {
-  digits: [20 + mem.ArenaBufferOverhead]u8
-  scratch := mem.arena_from_buffer(digits[..])
-  console.print("{}", name)
-  console.print(" ")
-  console.print("{}", strings.format_u64(scratch, value))
-  console.print("\n")
+  digits: [64]u8
+  region digits[..] {
+    console.print("{}", name)
+    console.print(" ")
+    console.print("{}", strings.format_u64(value))
+    console.print("\n")
+  }
 }
 
 fn main() {
-  persistent := mem.arena_alloc(mem.MiB)
-  defer mem.arena_release(persistent)
-  game := mem.push<breakout.Game>(persistent)
-  pixels := mem.push_array<u32>(persistent, #cast(usize, breakout.Width * breakout.Height))
-  frame := mem.arena_from_source(mem.within(persistent, 64 * mem.KiB))
-  retained := mem.arena_used(persistent)
-  breakout.init(game)
-  hash: u64 = 0xCBF29CE484222325
-  frame_peak: usize
-  for !breakout.over(game) && game.frame < MaxFrames {
-    breakout.step(game, autopilot(game))
-    mem.arena_reset(frame)
-    breakout.render(game, frame, pixels)
-    if mem.arena_used(frame) > frame_peak {
-      frame_peak = mem.arena_used(frame)
+  region persistent {
+    start := testing.alloc_begin()
+    game := #alloc(breakout.Game)
+    pixels := #alloc([]u32, #cast(usize, breakout.Width * breakout.Height))
+    retained := testing.alloc_used(start)
+    after_setup := testing.alloc_begin()
+    breakout.init(game)
+    hash: u64 = 0xCBF29CE484222325
+    frame_peak: usize = 0
+    frame_buf: [64 * 1024]u8
+    for !breakout.over(game) && game.frame < MaxFrames {
+      breakout.step(game, autopilot(game))
+      region frame_buf[..] {
+        fmark := testing.alloc_begin()
+        breakout.render(game, pixels)
+        used := testing.alloc_used(fmark)
+        if used > frame_peak {
+          frame_peak = used
+        }
+      }
+      if game.frame % 60 == 0 {
+        hash = hash_pixels(hash, pixels)
+      }
     }
-    if game.frame % 60 == 0 {
-      hash = hash_pixels(hash, pixels)
+    hash = hash_pixels(hash, pixels)
+    if testing.alloc_used(after_setup) != 0 {
+      #panic("frames must not retain memory")
     }
+    print_field("frames", game.frame)
+    print_field("score", #cast(u64, game.score))
+    print_field("lives", #cast(u64, game.lives))
+    print_field("hash", hash)
+    print_field("frame_peak", frame_peak)
+    print_field("retained", retained)
   }
-  hash = hash_pixels(hash, pixels)
-  if mem.arena_used(persistent) != retained {
-    #panic("frames must not retain memory")
-  }
-  print_field("frames", game.frame)
-  print_field("score", #cast(u64, game.score))
-  print_field("lives", #cast(u64, game.lives))
-  print_field("hash", hash)
-  print_field("frame_peak", frame_peak)
-  print_field("retained", retained)
 }
