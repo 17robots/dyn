@@ -37,9 +37,7 @@ fn runtime_reserve_va(bytes: u64) u64 {
 fn runtime_commit_va(address: u64, bytes: u64) bool {
   if address == 0 || bytes == 0 { return false }
   // mprotect = 74; PROT_READ | PROT_WRITE = 3.
-  if syscall_raw(74, #cast(i64, address), #cast(i64, bytes), 3, 0, 0, 0) == 0 {
-    return true
-  }
+  if syscall_raw(74, #cast(i64, address), #cast(i64, bytes), 3, 0, 0, 0) == 0 { return true }
   // Fallback on Darwin when mprotect cannot raise protection on a PROT_NONE reservation:
   // atomically map fresh zeroed RW pages over the already-reserved lane sub-range.
   // MAP_PRIVATE | MAP_ANON | MAP_FIXED = 0x1012 (4114).
