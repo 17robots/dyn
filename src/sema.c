@@ -2455,8 +2455,8 @@ static DynExprId reflection_string(DynAstProgram *a, DynType type,
                                    const char *bytes, size_t length) {
   if (!reserve_reflection_string(a))
     return DYN_NO_EXPR;
-  unsigned char *copy = malloc(length);
-  if (length && !copy)
+  unsigned char *copy = dyn_ast_string_alloc(a, length);
+  if (!copy)
     return DYN_NO_EXPR;
   if (length)
     memcpy(copy, bytes, length);
@@ -3556,8 +3556,8 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
     error_out_of_memory(span, s, errors);
     return DYN_NO_EXPR;
   }
-  unsigned char *bytes = malloc(length);
-  if (length && !bytes) {
+  unsigned char *bytes = dyn_ast_string_alloc(a, length);
+  if (!bytes) {
     error_out_of_memory(span, s, errors);
     return DYN_NO_EXPR;
   }
@@ -3838,7 +3838,8 @@ static bool range_narrows(Sema *sema, DynAstProgram *a, DynExprId id, DynType fr
     /* usize is 32..64 bits; treat it as 64 bits so narrowing is target-independent. */
     unsigned width = underlying_type(a, from) == DYN_TYPE_USIZE ? 64 : bits(sema, from);
     if (signed_int(sema, from) || !shift.valid || shift.overflow || shift.value == 0 || shift.value >= width) return false;
-    largest = (UINT64_C(1) << (width - shift.value)) - 1;
+    if (width - shift.value > 64) return false;
+    largest = (width - shift.value == 64) ? UINT64_MAX : (UINT64_C(1) << (width - shift.value)) - 1;
   } else if (e.op == DYN_OP_REM) {
     /* An unsigned x % M is below M. */
     ConstantUInt divisor = constant_uint_at(a, e.right, 4);
@@ -9907,9 +9908,9 @@ static void sema_check_function(Sema *sema, DynAstProgram *a, const DynSource *s
 #include "sema_parallel.inc"
 static bool sema_program(Sema *sema, DynAstProgram *a, const DynSource *s,
                          unsigned *errors) {
-  /* Reserve common conversion growth up front as an optimization. Reflection
+  /* Reserve modest conversion growth up front as an optimization. Reflection
      may exceed this estimate; recursive checking must remain relocation-safe. */
-  size_t semantic_capacity = a->expression_count * 2 + 32;
+  size_t semantic_capacity = a->expression_count + a->expression_count / 4 + 64;
   if (semantic_capacity > a->expression_capacity) {
     void *expressions =
         realloc(a->expressions, semantic_capacity * sizeof(*a->expressions));
@@ -11589,14 +11590,14 @@ bool dyn_sema_base(DynAstProgram *a, const DynSource *s, unsigned *errors) {
       }
     }
   }
-  if (ok) {
+  if (ok && !a->skip_lowering) {
     sema_lower_regions_all(&sema, a, s);
     if (a->allocation_failed) {
       error_span((DynSpan){0}, s, errors, "out of memory lowering regions");
       ok = false;
     }
   }
-  if (ok) {
+  if (ok && !a->skip_lowering) {
     sema_lower_errors_all(&sema, a, s);
     if (a->allocation_failed) {
       error_span((DynSpan){0}, s, errors, "out of memory lowering error handling");

@@ -53,6 +53,16 @@ memmove:
     mov %rcx, %rax
     add %r8, %rcx
     add %r8, %rdx
+    cmp $8, %r8
+    jb .Lmemory_backward
+.Lmemory_backward8:
+    sub $8, %rcx
+    sub $8, %rdx
+    mov (%rdx), %r9
+    mov %r9, (%rcx)
+    sub $8, %r8
+    cmp $8, %r8
+    jae .Lmemory_backward8
 .Lmemory_backward:
     test %r8, %r8
     jz .Lmemory_return
@@ -67,6 +77,16 @@ memmove:
     mov %rdi, %rax
     add %rdx, %rdi
     add %rdx, %rsi
+    cmp $8, %rdx
+    jb .Lmemory_backward
+.Lmemory_backward8:
+    sub $8, %rdi
+    sub $8, %rsi
+    mov (%rsi), %r9
+    mov %r9, (%rdi)
+    sub $8, %rdx
+    cmp $8, %rdx
+    jae .Lmemory_backward8
 .Lmemory_backward:
     test %rdx, %rdx
     jz .Lmemory_return

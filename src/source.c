@@ -9,6 +9,9 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifndef _WIN32
+#include <fcntl.h>
+#endif
 #include "host.h"
 #ifndef _WIN32
 extern char *realpath(const char *, char *);
@@ -135,6 +138,85 @@ void dyn_sources_single_file(const char *directory, const char *name) {
   single_directory = directory;
   single_name = name;
 }
+static int read_source_file(DynSource *s, const DynContext *context, const char *path,
+                            bool parallel, bool quiet) {
+  memset(s, 0, sizeof(*s));
+  if (context)
+    s->context = *context;
+  s->path = strdup(path);
+  if (!s->path) return 2;
+#if !defined(_WIN32) && !defined(fread) && !defined(fseek)
+  int fd = open(s->path, O_RDONLY);
+  if (fd < 0) {
+    if (!quiet) fprintf(stderr, "error: cannot read '%s'\n", s->path);
+    return 1;
+  }
+  struct stat st;
+  if (fstat(fd, &st) != 0 || st.st_size < 0) {
+    close(fd);
+    if (!quiet) fprintf(stderr, "error: cannot read '%s'\n", s->path);
+    return 1;
+  }
+  uint64_t size = (uint64_t)st.st_size;
+  if (size > DYN_MAX_SOURCE_BYTES) {
+    if (!quiet) fprintf(stderr, "error: source '%s' exceeds 64 MiB limit\n", s->path);
+    close(fd);
+    return 1;
+  }
+  if (!dyn_work_step(&s->context, size + 1)) {
+    if (!quiet) dyn_diagnostic(&s->context, "error", s->path, 1, 1, 1, 1, "analysis work budget exceeded or cancelled");
+    close(fd);
+    return 1;
+  }
+  s->text = malloc((size_t)size + 1);
+  if (!s->text) {
+    close(fd);
+    return 2;
+  }
+  size_t got = 0;
+  bool failed = false;
+  while (got < (size_t)size) {
+    ssize_t n = read(fd, s->text + got, (size_t)size - got);
+    if (n <= 0) { failed = true; break; }
+    got += (size_t)n;
+  }
+  s->length = got;
+  s->text[got] = 0;
+  if (close(fd) != 0) failed = true;
+#else
+  FILE *f = fopen(s->path, "rb");
+  if (!f) {
+    if (!quiet) fprintf(stderr, "error: cannot read '%s'\n", s->path);
+    return 1;
+  }
+  if (fseek(f, 0, SEEK_END)) { fclose(f); return 1; }
+  long size = ftell(f);
+  if (size < 0 || fseek(f, 0, SEEK_SET)) { fclose(f); return 1; }
+  if ((unsigned long)size > DYN_MAX_SOURCE_BYTES) {
+    if (!quiet) fprintf(stderr, "error: source '%s' exceeds 64 MiB limit\n", s->path);
+    fclose(f);
+    return 1;
+  }
+  if (!dyn_work_step(&s->context, (uint64_t)size + 1)) {
+    if (!quiet) dyn_diagnostic(&s->context, "error", s->path, 1, 1, 1, 1, "analysis work budget exceeded or cancelled");
+    fclose(f);
+    return 1;
+  }
+  s->text = malloc((size_t)size + 1);
+  if (!s->text) { fclose(f); return 2; }
+  s->length = fread(s->text, 1, (size_t)size, f);
+  s->text[s->length] = 0;
+  bool failed = s->length != (size_t)size || ferror(f);
+  if (fclose(f)) failed = true;
+#endif
+  if (failed) {
+    if (!quiet) fprintf(stderr, "error: cannot completely read '%s'\n", s->path);
+    return 1;
+  }
+  if (!parallel && !source_prepare(s))
+    return prepare_failure(s, quiet);
+  return 0;
+}
 static int sources_load(const DynContext *context, const char *dir,
                         DynSources *out, bool quiet) {
   /* A path naming one .dyn file loads that file alone, as a module of one:
@@ -156,6 +238,29 @@ static int sources_load(const DynContext *context, const char *dir,
   /* Budgeted and cached editor analysis share mutable context state, so
      only plain command loads parse on several threads. */
   bool parallel = !quiet && context && !context->work && !context->syntax_cache;
+  if (single && single_file) {
+    size_t fn_len = strlen(single_file);
+    if (fn_len >= 5 && strcmp(single_file + fn_len - 4, ".dyn") == 0) {
+      char *joined = dyn_path_join(dir, single_file);
+      if (!joined) return 2;
+      if (access(joined, F_OK) == 0) {
+        DynSource *items = malloc(sizeof(*items));
+        if (!items) { free(joined); return 2; }
+        out->items = items;
+        out->count = 1;
+        int rc = read_source_file(&out->items[0], context, joined, false, quiet);
+        free(joined);
+        return rc;
+      }
+      free(joined);
+      if (!dyn_path_is_directory(dir)) {
+        if (!quiet) fprintf(stderr, "error: cannot open module directory '%s'\n", dir);
+        return 1;
+      }
+      return 0;
+    }
+    return 0;
+  }
   /* An error stops the serial loop after parsing every earlier file; report
      an earlier syntax error first here too. */
 #define EARLIER(skip) do { if (parallel) { size_t all = out->count; out->count -= (skip); \
@@ -165,6 +270,7 @@ static int sources_load(const DynContext *context, const char *dir,
     if (!quiet) fprintf(stderr, "error: cannot open module directory '%s'\n", dir);
     return 1;
   }
+  size_t capacity = 0;
   struct dirent *entry;
   while ((entry = readdir(d))) {
     size_t n = strlen(entry->d_name);
@@ -180,72 +286,28 @@ static int sources_load(const DynContext *context, const char *dir,
       if (!quiet) fprintf(stderr, "error: module exceeds 4096 source-file limit\n");
       return 1;
     }
-    DynSource *items = realloc(out->items, (out->count + 1) * sizeof(*items));
-    if (!items) {
+    if (out->count == capacity) {
+      size_t next = capacity ? capacity * 2 : 16;
+      DynSource *items = realloc(out->items, next * sizeof(*items));
+      if (!items) {
+        closedir(d);
+        return 2;
+      }
+      out->items = items;
+      capacity = next;
+    }
+    char *joined = dyn_path_join(dir, entry->d_name);
+    if (!joined) {
       closedir(d);
       return 2;
     }
-    out->items = items;
     DynSource *s = &out->items[out->count++];
-    memset(s, 0, sizeof(*s));
-    if (context)
-      s->context = *context;
-    s->path = dyn_path_join(dir, entry->d_name);
-    if (!s->path) {
+    int rc = read_source_file(s, context, joined, parallel, quiet);
+    free(joined);
+    if (rc) {
       closedir(d);
-      return 2;
-    }
-    FILE *f = fopen(s->path, "rb");
-    if (!f) {
-      if (!quiet) fprintf(stderr, "error: cannot read '%s'\n", s->path);
-      closedir(d);
-      EARLIER(1);
-      return 1;
-    }
-    if (fseek(f, 0, SEEK_END)) {
-      fclose(f);
-      closedir(d);
-      EARLIER(1);
-      return 1;
-    }
-    long size = ftell(f);
-    if (size < 0 || fseek(f, 0, SEEK_SET)) {
-      fclose(f);
-      closedir(d);
-      EARLIER(1);
-      return 1;
-    }
-    if ((unsigned long)size > DYN_MAX_SOURCE_BYTES) {
-      if (!quiet) fprintf(stderr, "error: source '%s' exceeds 64 MiB limit\n", s->path);
-      fclose(f);
-      closedir(d);
-      EARLIER(1);
-      return 1;
-    }
-    if (!dyn_work_step(&s->context, (uint64_t)size + 1)) {
-      if (!quiet) dyn_diagnostic(&s->context, "error", s->path, 1, 1, 1, 1, "analysis work budget exceeded or cancelled");
-      fclose(f); closedir(d); return 1;
-    }
-    s->text = malloc((size_t)size + 1);
-    if (!s->text) {
-      fclose(f);
-      closedir(d);
-      return 2;
-    }
-    s->length = fread(s->text, 1, (size_t)size, f);
-    s->text[s->length] = 0;
-    bool failed = s->length != (size_t)size || ferror(f);
-    if (fclose(f))
-      failed = true;
-    if (!failed && !parallel && !source_prepare(s)) {
-      closedir(d);
-      return prepare_failure(s, quiet);
-    }
-    if (failed) {
-      if (!quiet) fprintf(stderr, "error: cannot completely read '%s'\n", s->path);
-      closedir(d);
-      EARLIER(1);
-      return 1;
+      if (rc == 1) EARLIER(1);
+      return rc;
     }
   }
   closedir(d);
@@ -579,8 +641,8 @@ static size_t compiler_prelude_length(void) {
     total += strlen(compiler_prelude[i]);
   return total;
 }
-int dyn_sources_merge(const DynSources *sources, const char *module_name,
-                      DynSource *out) {
+static int sources_merge_impl(DynSources *sources, bool move_owned, const char *module_name,
+                              DynSource *out) {
   memset(out, 0, sizeof(*out));
   if (sources->count)
     out->context = sources->items[0].context;
@@ -651,9 +713,14 @@ int dyn_sources_merge(const DynSources *sources, const char *module_name,
   for (size_t i = 0; i < sources->count; ++i) {
     if (!dyn_source_target_enabled(&sources->items[i]))
       continue;
-    const DynSource *input = &sources->items[i];
+    DynSource *input = &sources->items[i];
     DynSourceMap *map = &out->maps[out->map_count++];
-    map->path = strdup(input->path);
+    if (move_owned) {
+      map->path = input->path;
+      input->path = NULL;
+    } else {
+      map->path = strdup(input->path);
+    }
     map->no_race_check = input->no_race_check;
     if (!map->no_race_check && input->text && strstr(input->text, "#no_race_check")) {
       const char *p = input->text;
@@ -674,30 +741,56 @@ int dyn_sources_merge(const DynSources *sources, const char *module_name,
     }
     map->original_length =
         input->original_text ? input->original_length : input->length;
-    map->original_text = malloc(map->original_length + 1);
-    if (map->original_text) {
-      memcpy(map->original_text, input->original_text ? input->original_text : input->text,
-             map->original_length);
-      map->original_text[map->original_length] = 0;
+    if (move_owned && input->original_text) {
+      map->original_text = input->original_text;
+      input->original_text = NULL;
+      input->original_length = 0;
+    } else if (move_owned && !input->original_text && input->text) {
+      map->original_text = input->text;
+    } else {
+      map->original_text = malloc(map->original_length + 1);
+      if (map->original_text) {
+        memcpy(map->original_text, input->original_text ? input->original_text : input->text,
+               map->original_length);
+        map->original_text[map->original_length] = 0;
+      }
     }
     if (!map->path || !map->original_text) {
+      if (move_owned && map->original_text == input->text) map->original_text = NULL;
       dyn_source_free(out);
       return 2;
     }
     map->start = at;
     if (input->span_count) {
-      map->spans = malloc(input->span_count * sizeof(*map->spans));
-      if (!map->spans) {
-        dyn_source_free(out);
-        return 2;
+      if (move_owned) {
+        map->spans = input->spans;
+        map->span_count = input->span_count;
+        input->spans = NULL;
+        input->span_count = 0;
+      } else {
+        map->spans = malloc(input->span_count * sizeof(*map->spans));
+        if (!map->spans) {
+          dyn_source_free(out);
+          return 2;
+        }
+        memcpy(map->spans, input->spans, input->span_count * sizeof(*map->spans));
+        map->span_count = input->span_count;
       }
-      memcpy(map->spans, input->spans, input->span_count * sizeof(*map->spans));
-      map->span_count = input->span_count;
     }
-    memcpy(out->text + at, sources->items[i].text, sources->items[i].length);
-    at += sources->items[i].length;
+    memcpy(out->text + at, input->text, input->length);
+    at += input->length;
     map->end = at;
     out->text[at++] = '\n';
+    if (move_owned) {
+      if (map->original_text == input->text) {
+        input->text = NULL;
+        input->length = 0;
+      } else {
+        free(input->text);
+        input->text = NULL;
+        input->length = 0;
+      }
+    }
   }
   out->text[at] = 0;
   out->length = at;
@@ -722,10 +815,21 @@ int dyn_sources_merge(const DynSources *sources, const char *module_name,
     out->compact_root_end = part.compact_root_end;
   }
   for (size_t i = 0, map = 0; i < sources->count; ++i) {
-    const DynSource *input = &sources->items[i];
+    DynSource *input = &sources->items[i];
     if (!dyn_source_target_enabled(input)) continue;
-    size_t start = out->maps[map++].start;
+    size_t start = out->maps[map].start;
+    size_t end = out->maps[map].end;
+    ++map;
     if (input->compact && input->compact_validated && !input->context.work) {
+      if (move_owned) {
+        if (!out->syntax_part_count) {
+          out->compact_root_start = (uint32_t)start + input->compact_root_start;
+          out->compact_root_end = (uint32_t)start + input->compact_root_end;
+        }
+        out->compact_parts[out->syntax_part_count++] = input->compact;
+        input->compact = NULL;
+        continue;
+      }
       if (!exp_snapshot_retain(input->compact)) {
         dyn_source_free(out); return 2;
       }
@@ -737,11 +841,12 @@ int dyn_sources_merge(const DynSources *sources, const char *module_name,
       continue;
     }
     /* Synthetic inputs (interfaces) arrive as text only. */
-    DynSource part = {.text = input->text, .length = input->length, .context = input->context,
+    DynSource part = {.text = out->text + start, .length = end - start, .context = input->context,
                       .compact = input->compact};
-    if (part.compact ? !exp_snapshot_retain(part.compact) : false) {
+    if (part.compact ? (move_owned ? false : !exp_snapshot_retain(part.compact)) : false) {
       dyn_source_free(out); return 2;
     }
+    if (move_owned) input->compact = NULL;
     if (!dyn_source_prepare(&part)) {
       exp_snapshot_release(part.compact); dyn_source_free(out); return 2;
     }
@@ -754,6 +859,15 @@ int dyn_sources_merge(const DynSources *sources, const char *module_name,
     out->compact_parts[out->syntax_part_count++] = part.compact;
   }
   return 0;
+}
+int dyn_sources_merge(const DynSources *sources, const char *module_name,
+                      DynSource *out) {
+  DynSources view = *sources;
+  return sources_merge_impl(&view, false, module_name, out);
+}
+int dyn_sources_merge_owned(DynSources *sources, const char *module_name,
+                            DynSource *out) {
+  return sources_merge_impl(sources, true, module_name, out);
 }
 /* Original offset of local inside the first span containing it, if any.
    Spans ascend and meet only at their ends. */

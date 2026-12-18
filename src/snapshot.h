@@ -25,6 +25,14 @@ typedef struct {
 ExpSnapshot *exp_snapshot_create(const char *text, size_t length,
                                  const ExpOptions *options,
                                  ExpSnapshotError *error);
+/* Same as exp_snapshot_create, without copying text into snapshot->text
+   (for batch compilations where DynSource already owns the text). */
+ExpSnapshot *exp_snapshot_create_notext(const char *text, size_t length,
+                                        const ExpOptions *options,
+                                        ExpSnapshotError *error);
+bool exp_snapshot_is_unique(const ExpSnapshot *snapshot);
+ExpNode *exp_snapshot_mutable_nodes(ExpSnapshot *snapshot, uint32_t *count, uint32_t *root,
+                                    size_t new_length);
 /* Retaining requires an existing live reference or external synchronization
    protecting one. Independent references may be released on separate threads.
    Overflow refuses the retain without changing the reference count. */
@@ -32,6 +40,9 @@ ExpSnapshot *exp_snapshot_create(const char *text, size_t length,
    ownership of nodes, which must be heap storage, even on failure. */
 ExpSnapshot *exp_snapshot_adopt(const char *text, size_t length, ExpNode *nodes,
                                 uint32_t count, uint32_t root);
+/* Same as exp_snapshot_adopt without duplicating text (batch mode). */
+ExpSnapshot *exp_snapshot_adopt_notext(size_t length, ExpNode *nodes,
+                                       uint32_t count, uint32_t root);
 bool exp_snapshot_retain(ExpSnapshot *snapshot);
 void exp_snapshot_release(ExpSnapshot *snapshot);
 

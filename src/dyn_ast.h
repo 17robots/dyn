@@ -16,9 +16,13 @@ typedef struct {
   uint32_t start_byte, end_byte;
 } DynSpan;
 
-/* Append-only declaration index. Spans borrow the AST's source revision. */
+/* Append-only declaration index (open-addressed, inline 32-bit hash).
+   Spans borrow the AST's source revision. */
 typedef struct {
-  uint32_t *buckets, *next;
+  uint32_t hash, id;
+} DynNameSlot;
+typedef struct {
+  DynNameSlot *slots;
   size_t count, capacity;
 } DynNameIndex;
 uint32_t dyn_name_index_find(DynNameIndex *, const void *, size_t, size_t, DynSpan, const DynSource *, bool, bool *);
@@ -563,12 +567,19 @@ typedef struct {
   bool wildcard, pointer_binding;
 } DynAstCaseArm;
 
+typedef struct DynAstStringChunk {
+  struct DynAstStringChunk *next;
+  size_t used, capacity;
+  unsigned char data[];
+} DynAstStringChunk;
+
 typedef struct {
   DynSpan span, name;
   uint32_t parameter_count;
   bool has_return_type;
   bool allocation_failed;
   bool type_capacity_exceeded;
+  bool skip_lowering;
   DynSpan invalid_array_extent;
   uint32_t body_start, body_count;
   /* Retained concrete body references also cover lazy generic instances. */
@@ -613,6 +624,7 @@ typedef struct {
   size_t alias_count, alias_capacity;
   DynAstString *strings;
   size_t string_count, string_capacity;
+  DynAstStringChunk *string_chunks;
   DynU128 *int128s;
   size_t int128_count, int128_capacity;
   DynAstStmt *statements;
@@ -651,6 +663,11 @@ typedef struct {
   /* Until layouts run, instances only queue; later each is finished at once. */
   bool structs_open, filling_instances;
   uint32_t instances_filled, enums_filled;
+  uint32_t structs_laid_out, enums_laid_out;
+  struct DynAstDynArrayEntry { DynType elem; uint32_t id; } *dyn_array_cache;
+  size_t dyn_array_cache_count, dyn_array_cache_capacity;
+  struct DynAstFallibleEntry { DynType ok, err; uint32_t id; } *fallible_cache;
+  size_t fallible_cache_count, fallible_cache_capacity;
   DynType bind_conflict; /* the actual type a failed generic binding met */
   const DynSource *instance_source;
   unsigned instance_errors;
@@ -665,6 +682,8 @@ bool dyn_ast_lower_compact_lazy(const DynSource *, DynAstProgram *, unsigned *, 
    merged module's files. */
 bool dyn_reflection_prelude_span(DynSpan span, const DynSource *s);
 void dyn_ast_program_free(DynAstProgram *ast);
+unsigned char *dyn_ast_string_alloc(DynAstProgram *a, size_t size);
+void dyn_ast_string_chunks_free(DynAstStringChunk *chunks);
 /* The struct type for a template and arguments, created on first use. */
 DynType dyn_ast_struct_instance(DynAstProgram *, uint32_t template_id, const DynType *args);
 DynType dyn_ast_enum_instance(DynAstProgram *, uint32_t template_id, const DynType *args);

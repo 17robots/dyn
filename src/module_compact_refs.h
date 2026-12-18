@@ -26,6 +26,8 @@ static bool compact_ref_value_type(const ExpSnapshotTree *tree, uint32_t id) {
 /* Names reserved for built-in vector types, so they cannot be shadowed
    by an ordinary identifier. */
 static bool compact_reserved_vector_name(const char *text, size_t length) {
+  if (length < 4 || length > 5 || (text[0] != 'u' && text[0] != 'i' && text[0] != 'f'))
+    return false;
   static const char *const names[] = {"u8x16", "i8x16", "u16x8", "i16x8", "u32x4",
                                       "i32x4", "u64x2", "i64x2", "f32x4", "f64x2",
                                       "u32x8", "i32x8", "f32x8", "f64x4",

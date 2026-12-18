@@ -13,6 +13,49 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.82
+
+- **Incremental module & per-function native code caches (`src/module_cache.inc`, `src/backend/ssa_cache.inc`):**
+  - Add per-project incremental frontend module cache (`ModCache`) using `pread`,
+    cached `target_state`, and inode/`ctime`/racy-mtime/`dyn.dcf` invalidation
+    hardening to skip unchanged parsing and module rewriting.
+  - Add per-function native machine-code cache (`FnCache`) supporting parallel
+    emission and DWARF, with moved-source cache keying and fixed sharded-pipeline
+    throttling (`workers == 1` deadlock fix).
+- **Compiler speed, cache-miss, and allocation reductions (`src/sema_ties.inc`, `src/ast.c`, `src/ir.c`, `src/module.c`, `src/source.c`, `src/link_elf.c`, `src/backend/ssa.inc`):**
+  - Optimize `#tie` inference with compact 24-byte `TieLocal` + pooled field
+    storage, CSR reverse call-graph dirty worklist, `TieTypeCache` memoization,
+    and loop/Pass 2 gating.
+  - Eliminate ~50–74% of compiler heap allocations via chunked bump arenas for
+    AST strings (`DynAstStringChunk`), IR names/symbols/strings (`DynIrChunk`),
+    module interface declaration pools, and ELF linker symbol slabs
+    (`LinkSymbolChunk`), plus pre-sized parser node buffers, lazy global-init
+    bitmaps, reused unsigned-range scratch buffers, and `mallopt(M_MMAP_THRESHOLD)`.
+  - Add a direct single-file loader and zero-import fast path cutting standalone
+    single-file `load` time from ~1.25 ms to ~25–46 µs.
+  - Reduce backend L1/L3 cache misses with packed `SsaValue` cache line 0,
+    pre-indexed `ssa_cache_loops`/`ssa_cache_free`, open-addressed
+    `DynNameIndex` with inline 32-bit hash, incremental `layout_instances`, and
+    inlined `ssa_operands` fast paths.
+- **Output binary & region runtime performance (`runtime/support/region.dyn`, `runtime/native_memory_x86_64.S`, `src/backend/ssa.inc`, `src/backend/ssa_a64.inc`):**
+  - Add `ssa_compact_frame` stack-slot reclamation and coloring for dead and
+    non-overlapping temporaries/`sret` frames.
+  - Emit disjoint `SO_COPYMEM` > 64 B fast paths on x86_64 and AArch64 when
+    `ssa_disjoint_copies` proves non-overlap.
+  - Extend `ssa_early_walk` shrink-wrapping to zero-identity checked arithmetic
+    (`0 +o x`, `x -o 0`), emitting a 4-instruction zero-stack-touch early return
+    before the prologue.
+  - Upgrade `region.dyn` primitives (`dyn_region_memmove`, `dyn_region_hash_bytes`,
+    `dyn_region_bytes_eq`, `region_copy`, `region_zero`) and x86_64 backward
+    `memmove` to word/slice-accelerated paths; eliminate 256 B double-zeroing in
+    `dyn_region_new`, zero only touched bytes on recycled 512 B small chunks, and
+    avoid redundant `madvise(MADV_NOHUGEPAGE)` syscalls on `< 2 MiB` blocks.
+- **Sanitizer & safety hardening (`src/sema.c`, `src/ir.c`, `src/backend/ssa.inc`):**
+  - Fix `u128 >> 64` range-narrowing shift UB in `sema.c` and empty-string
+    `memcmp(NULL, NULL, 0)` UB in literal deduplication; fix `move_sources`
+    lifetime before `dyn_run_stamp_write` and `lazy_library` gating for
+    `--emit-object --no-link`.
+
 ## 0.1.0-preview.81
 
 - **Interprocedural `#tie` inference & dereference lifetime tracking (`src/sema.c`, `src/sema_ties.inc`):**

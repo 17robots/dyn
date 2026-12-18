@@ -8,6 +8,8 @@ typedef struct {
   bool require_main;
   bool recover; /* Retain useful declarations from incomplete editor syntax. */
   bool lazy_library; /* Skip library bodies the program cannot reach. */
+  bool skip_lowering; /* Skip codegen-only region/error AST lowering (check/vet). */
+  DynSource *owned_syntax; /* If set, release source's syntax trees right after AST lowering. */
 } DynAnalysisOptions;
 typedef struct {
   unsigned errors;

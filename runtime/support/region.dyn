@@ -152,12 +152,25 @@ fn region_panic(msg: str) {
 
 fn region_zero(addr: usize, count: usize) {
   if count == 0 { return }
+  if region_use_slice_mem && count >= 64 {
+    dst := #slice(#cast(*u8, addr), count)
+    for i in 0..count { dst[i] = 0 }
+    return
+  }
   cur := addr
   rem := count
   for rem > 0 && (cur & 7) != 0 {
     #cast(*u8, cur).* = 0
     cur += 1
     rem -= 1
+  }
+  for rem >= 32 {
+    #cast(*u64, cur).* = 0
+    #cast(*u64, cur + 8).* = 0
+    #cast(*u64, cur + 16).* = 0
+    #cast(*u64, cur + 24).* = 0
+    cur += 32
+    rem -= 32
   }
   for rem >= 8 {
     #cast(*u64, cur).* = 0
@@ -172,7 +185,13 @@ fn region_zero(addr: usize, count: usize) {
 }
 
 fn region_copy(dst: usize, src: usize, count: usize) {
-  if count == 0 { return }
+  if count == 0 || dst == src { return }
+  if region_use_slice_mem {
+    d_sl := #slice(#cast(*u8, dst), count)
+    s_sl := #slice(#cast(*const u8, src), count)
+    for i in 0..count { d_sl[i] = s_sl[i] }
+    return
+  }
   d := dst
   s := src
   rem := count
@@ -183,8 +202,39 @@ fn region_copy(dst: usize, src: usize, count: usize) {
       s += 1
       rem -= 1
     }
+    for rem >= 32 {
+      #cast(*u64, d).* = #cast(*const u64, s).*
+      #cast(*u64, d + 8).* = #cast(*const u64, s + 8).*
+      #cast(*u64, d + 16).* = #cast(*const u64, s + 16).*
+      #cast(*u64, d + 24).* = #cast(*const u64, s + 24).*
+      d += 32
+      s += 32
+      rem -= 32
+    }
     for rem >= 8 {
       #cast(*u64, d).* = #cast(*const u64, s).*
+      d += 8
+      s += 8
+      rem -= 8
+    }
+  } else if rem >= 24 {
+    // Portable aligned word-shifting copy: 0 unaligned accesses, 8 bytes/iter.
+    for (d & 7) != 0 {
+      #cast(*u8, d).* = #cast(*const u8, s).*
+      d += 1
+      s += 1
+      rem -= 1
+    }
+    off := s & 7
+    sh := #cast(u64, off) * 8
+    rsh := 64 - sh
+    sa := s - off
+    prev := #cast(*const u64, sa).*
+    for rem >= 16 {
+      sa += 8
+      next := #cast(*const u64, sa).*
+      #cast(*u64, d).* = (prev >> sh) | #wrapping(next << rsh)
+      prev = next
       d += 8
       s += 8
       rem -= 8
@@ -385,9 +435,11 @@ fn region_alloc_small_chunk() *RegionBlock {
   shard.small_free = node.next
   if shard.small_count > 0 { shard.small_count -= 1 }
   region_shard_unlock(shard)
-  region_zero(#cast(usize, node), region_small_chunk)
   blk := #cast(*RegionBlock, node)
-  blk.* = RegionBlock{ next: nil, size: region_small_chunk, from_parent: 2 }
+  blk.next = nil
+  blk.size = region_small_chunk
+  blk.from_parent = 2
+  region_zero_touched(blk, region_block_hdr_size())
   return blk
 }
 
@@ -480,7 +532,7 @@ fn region_try_take_block(h: *RegionHeader, min_payload: usize) *RegionBlock {
 
   raw_addr := runtime_pages(#cast(u64, alloc_sz))
   if raw_addr == 0 { return nil }
-  if (h.flags & region_flag_small_pages) != 0 {
+  if (h.flags & region_flag_small_pages) != 0 && alloc_sz >= 2097152 {
     runtime_small_pages(raw_addr, #cast(u64, alloc_sz))
   }
   region_stat_os_map(h)
@@ -572,9 +624,7 @@ fn region_release_blocks(h: *RegionHeader) {
   }
 }
 
-pub fn dyn_region_init(hdr: rawptr, block: usize, limit: usize, label_ptr: *const u8, label_len: usize, from: rawptr) {
-  region_zero(#cast(usize, hdr), #sizeof(RegionHeader))
-  h := #cast(*RegionHeader, hdr)
+fn region_init_fields(h: *RegionHeader, block: usize, limit: usize, label_ptr: *const u8, label_len: usize, from: rawptr) {
   h.block_size = block
   if block != 0 {
     h.flags |= region_flag_user_block
@@ -587,6 +637,11 @@ pub fn dyn_region_init(hdr: rawptr, block: usize, limit: usize, label_ptr: *cons
     h.flags |= region_flag_from_parent
   }
   region_stat_enter(h)
+}
+
+pub fn dyn_region_init(hdr: rawptr, block: usize, limit: usize, label_ptr: *const u8, label_len: usize, from: rawptr) {
+  region_zero(#cast(usize, hdr), #sizeof(RegionHeader))
+  region_init_fields(#cast(*RegionHeader, hdr), block, limit, label_ptr, label_len, from)
 }
 
 pub fn dyn_region_init_buffer(hdr: rawptr, buf_ptr: *u8, buf_len: usize, label_ptr: *const u8, label_len: usize) {
@@ -686,7 +741,7 @@ fn region_free_header(h: *RegionHeader) {
 
 pub fn dyn_region_new(block: usize, limit: usize, label_ptr: *const u8, label_len: usize, from: rawptr) rawptr {
   h := region_alloc_header()
-  dyn_region_init(#cast(rawptr, h), block, limit, label_ptr, label_len, from)
+  region_init_fields(h, block, limit, label_ptr, label_len, from)
   h.flags |= region_flag_heap_hdr
   if block == 0 && from == nil {
     h.flags |= region_flag_small_sub
@@ -905,7 +960,7 @@ fn region_va_try_alloc_lane(h: *RegionHeader, size: usize, align: usize) rawptr 
     }
     return nil
   }
-  if (h.flags & region_flag_small_pages) != 0 {
+  if (h.flags & region_flag_small_pages) != 0 && init_commit >= 2097152 {
     runtime_small_pages(#cast(u64, lane_start), #cast(u64, init_commit))
   }
   if fresh_va {
@@ -1241,18 +1296,63 @@ pub fn dyn_region_memmove(dst: rawptr, src: rawptr, len: usize) {
   if len == 0 || dst == src { return }
   d := #cast(usize, dst)
   s := #cast(usize, src)
-  if d < s {
-    i: usize = 0
-    for i < len {
-      #cast(*u8, d + i).* = #cast(*const u8, s + i).*
-      i += 1
+  if d < s || d - s >= len {
+    region_copy(d, s, len)
+    return
+  }
+  // Overlapping backward copy (d > s && d < s + len).
+  de := d + len
+  se := s + len
+  rem := len
+  if ((de ^ se) & 7) == 0 {
+    for rem > 0 && (de & 7) != 0 {
+      de -= 1
+      se -= 1
+      #cast(*u8, de).* = #cast(*const u8, se).*
+      rem -= 1
     }
-  } else {
-    i := len
-    for i > 0 {
-      i -= 1
-      #cast(*u8, d + i).* = #cast(*const u8, s + i).*
+    for rem >= 32 {
+      de -= 32
+      se -= 32
+      #cast(*u64, de + 24).* = #cast(*const u64, se + 24).*
+      #cast(*u64, de + 16).* = #cast(*const u64, se + 16).*
+      #cast(*u64, de + 8).* = #cast(*const u64, se + 8).*
+      #cast(*u64, de).* = #cast(*const u64, se).*
+      rem -= 32
     }
+    for rem >= 8 {
+      de -= 8
+      se -= 8
+      #cast(*u64, de).* = #cast(*const u64, se).*
+      rem -= 8
+    }
+  } else if rem >= 24 {
+    for (de & 7) != 0 {
+      de -= 1
+      se -= 1
+      #cast(*u8, de).* = #cast(*const u8, se).*
+      rem -= 1
+    }
+    off := se & 7
+    sh := #cast(u64, off) * 8
+    rsh := 64 - sh
+    sa := se - off
+    hi := #cast(*const u64, sa).*
+    for rem >= 16 {
+      sa -= 8
+      lo := #cast(*const u64, sa).*
+      de -= 8
+      se -= 8
+      #cast(*u64, de).* = (lo >> sh) | #wrapping(hi << rsh)
+      hi = lo
+      rem -= 8
+    }
+  }
+  for rem > 0 {
+    de -= 1
+    se -= 1
+    #cast(*u8, de).* = #cast(*const u8, se).*
+    rem -= 1
   }
 }
 
@@ -1271,15 +1371,60 @@ pub fn dyn_region_map_seed() u64 {
   return x
 }
 
+fn region_hash_mix(h: u64, word: u64) u64 {
+  w := #wrapping(word * 0x9e3779b97f4a7c15)
+  w = #wrapping(w << 31) | (w >> 33)
+  w = #wrapping(w * 0xbf58476d1ce4e5b9)
+  x := h ^ w
+  x = #wrapping(x << 27) | (x >> 37)
+  return #wrapping(#wrapping(x * 5) + 0x52dce729)
+}
+
 pub fn dyn_region_hash_bytes(seed: u64, ptr: rawptr, len: usize) u64 {
   h := #wrapping(seed ^ #wrapping(#cast(u64, len) * 0x9e3779b97f4a7c15))
   if ptr != nil && len > 0 {
-    base := #cast(usize, ptr)
-    i: usize = 0
-    for i < len {
-      b := #cast(u64, #cast(*const u8, base + i).*)
-      h = #wrapping((h ^ b) * 0x100000001b3)
-      i += 1
+    cur := #cast(usize, ptr)
+    rem := len
+    off := cur & 7
+    if off == 0 {
+      for rem >= 8 {
+        h = region_hash_mix(h, #cast(*const u64, cur).*)
+        cur += 8
+        rem -= 8
+      }
+    } else if rem >= 16 {
+      sh := #cast(u64, off) * 8
+      rsh := 64 - sh
+      sa := cur - off
+      prev := #cast(*const u64, sa).*
+      for rem >= 16 {
+        sa += 8
+        next := #cast(*const u64, sa).*
+        h = region_hash_mix(h, (prev >> sh) | #wrapping(next << rsh))
+        prev = next
+        cur += 8
+        rem -= 8
+      }
+    }
+    if rem >= 8 {
+      w: u64 = 0
+      j: usize = 0
+      for j < 8 {
+        w |= #wrapping(#cast(u64, #cast(*const u8, cur + j).*) << (#cast(u64, j) * 8))
+        j += 1
+      }
+      h = region_hash_mix(h, w)
+      cur += 8
+      rem -= 8
+    }
+    if rem > 0 {
+      tail: u64 = 0
+      j: usize = 0
+      for j < rem {
+        tail |= #wrapping(#cast(u64, #cast(*const u8, cur + j).*) << (#cast(u64, j) * 8))
+        j += 1
+      }
+      h = region_hash_mix(h, tail)
     }
   }
   h = #wrapping((h ^ (h >> 33)) * 0xff51afd7ed558ccd)
@@ -1292,10 +1437,54 @@ pub fn dyn_region_bytes_eq(a: rawptr, b: rawptr, len: usize) bool {
   if a == nil || b == nil { return false }
   pa := #cast(usize, a)
   pb := #cast(usize, b)
-  i: usize = 0
-  for i < len {
-    if #cast(*const u8, pa + i).* != #cast(*const u8, pb + i).* { return false }
-    i += 1
+  rem := len
+  if ((pa ^ pb) & 7) == 0 {
+    for rem > 0 && (pa & 7) != 0 {
+      if #cast(*const u8, pa).* != #cast(*const u8, pb).* { return false }
+      pa += 1
+      pb += 1
+      rem -= 1
+    }
+    for rem >= 16 {
+      if #cast(*const u64, pa).* != #cast(*const u64, pb).* { return false }
+      if #cast(*const u64, pa + 8).* != #cast(*const u64, pb + 8).* { return false }
+      pa += 16
+      pb += 16
+      rem -= 16
+    }
+    for rem >= 8 {
+      if #cast(*const u64, pa).* != #cast(*const u64, pb).* { return false }
+      pa += 8
+      pb += 8
+      rem -= 8
+    }
+  } else if rem >= 24 {
+    for (pa & 7) != 0 {
+      if #cast(*const u8, pa).* != #cast(*const u8, pb).* { return false }
+      pa += 1
+      pb += 1
+      rem -= 1
+    }
+    off := pb & 7
+    sh := #cast(u64, off) * 8
+    rsh := 64 - sh
+    sb := pb - off
+    prev := #cast(*const u64, sb).*
+    for rem >= 16 {
+      sb += 8
+      next := #cast(*const u64, sb).*
+      if #cast(*const u64, pa).* != ((prev >> sh) | #wrapping(next << rsh)) { return false }
+      prev = next
+      pa += 8
+      pb += 8
+      rem -= 8
+    }
+  }
+  for rem > 0 {
+    if #cast(*const u8, pa).* != #cast(*const u8, pb).* { return false }
+    pa += 1
+    pb += 1
+    rem -= 1
   }
   return true
 }

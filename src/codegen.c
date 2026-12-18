@@ -116,13 +116,17 @@ static int codegen_prepare(const DynSource *source, DynSource *owned,
   DynAstProgram ast = {0};
   if (!source)
     return 1;
+  bool lazy_library = source->context.lazy_library && !shared && !source->context.runtime_support &&
+                      !(source->context.optimization && source->context.optimization->linked_symbol_count);
   DynAnalysisResult analysis = dyn_analyze(
       source, &ast,
       (DynAnalysisOptions){.owner_key = owner_key,
                            .main_path = !owner_key || !strcmp(owner_key, "root")
                                             ? source->path
                                             : NULL,
-                           .require_main = !shared});
+                           .require_main = !shared,
+                           .lazy_library = lazy_library,
+                           .owned_syntax = owned});
   if (!analysis.checked) {
     dyn_ast_program_free(&ast);
     return 1;

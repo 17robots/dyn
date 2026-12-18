@@ -82,3 +82,5 @@ fn tls_get_tp() usize {
 fn tls_set_tp(tp: usize) {
   _ = syscall_raw(158, 0x1002, #cast(i64, tp), 0, 0, 0, 0)
 }
+
+const region_use_slice_mem: bool = true

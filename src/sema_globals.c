@@ -41,7 +41,14 @@ static void cycle_error(InitGraph *g, uint32_t id) {
   ++*g->errors;
 }
 static bool visit_function(InitGraph *g, uint32_t id) {
-  if (id >= g->a->function_count || g->functions[id])
+  if (id >= g->a->function_count)
+    return true;
+  if (!g->functions) {
+    g->functions = calloc(g->a->function_count, sizeof(*g->functions));
+    if (!g->functions)
+      return false;
+  }
+  if (g->functions[id])
     return true;
   g->functions[id] = true;
   DynAstFn *f = &g->a->functions[id];
@@ -104,12 +111,9 @@ static bool visit_global(InitGraph *g, uint32_t id) {
     cycle_error(g, id);
     return false;
   }
-  bool *functions = calloc(g->a->function_count, sizeof(*functions));
-  if (g->a->function_count && !functions)
-    return false;
   g->state[id] = 1;
   bool *saved = g->functions;
-  g->functions = functions;
+  g->functions = NULL;
   bool ok = visit_expr(g, g->a->globals[id].initializer);
   free(g->functions);
   g->functions = saved;

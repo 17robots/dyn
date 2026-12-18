@@ -13,7 +13,8 @@ DynCheckResult dyn_check_sources(const DynSources *sources,
       dyn_analyze(&merged, &ast,
                   (DynAnalysisOptions){.main_path = main_path,
                                        .require_main = require_main,
-                                       .lazy_library = true});
+                                       .lazy_library = true,
+                                       .skip_lowering = true});
   dyn_ast_program_free(&ast);
   dyn_source_free(&merged);
   return (DynCheckResult){result.has_main, result.main_valid, result.errors};
@@ -33,7 +34,7 @@ DynCheckResult dyn_check_sources(const DynSources *sources,
 DynCheckResult dyn_check_sources_owned(DynSources *sources,
                                        const char *main_path, bool require_main) {
   DynSource merged = {0};
-  if (dyn_sources_merge(sources, main_path, &merged))
+  if (dyn_sources_merge_owned(sources, main_path, &merged))
     return (DynCheckResult){.errors = 1};
   dyn_sources_free(sources);
   DynAstProgram ast = {0};
@@ -41,7 +42,9 @@ DynCheckResult dyn_check_sources_owned(DynSources *sources,
       dyn_analyze(&merged, &ast,
                   (DynAnalysisOptions){.main_path = main_path,
                                        .require_main = require_main,
-                                       .lazy_library = true});
+                                       .lazy_library = true,
+                                       .skip_lowering = true,
+                                       .owned_syntax = &merged});
 #if DYN_CHECK_SANITIZED
   dyn_ast_program_free(&ast);
   dyn_source_free(&merged);
@@ -82,7 +85,7 @@ static void vet_confirm(const DynContext *base, const DynTarget *target, const c
   DynSource merged = {0};
   if (!dyn_sources_merge(&project, main_path, &merged)) {
     DynAstProgram ast = {0};
-    dyn_analyze(&merged, &ast, (DynAnalysisOptions){.main_path = main_path, .lazy_library = true});
+    dyn_analyze(&merged, &ast, (DynAnalysisOptions){.main_path = main_path, .lazy_library = true, .skip_lowering = true});
     dyn_ast_program_free(&ast);
   }
   dyn_source_free(&merged);
@@ -110,7 +113,7 @@ DynCheckResult dyn_vet_sources(const DynSources *sources, const char *main_path,
   DynVetCasts *casts = merged.context.vet_casts;
   DynAstProgram ast = {0};
   DynAnalysisResult result =
-      dyn_analyze(&merged, &ast, (DynAnalysisOptions){.main_path = main_path, .lazy_library = true});
+      dyn_analyze(&merged, &ast, (DynAnalysisOptions){.main_path = main_path, .lazy_library = true, .skip_lowering = true});
   dyn_ast_program_free(&ast);
   if (casts && !result.errors) {
     casts->confirm = true;

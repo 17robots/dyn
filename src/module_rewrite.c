@@ -548,6 +548,88 @@ static uint32_t patch_node(TreePatch *p, uint32_t id, uint32_t parent) {
   p->nodes[at].end = patch_offset_at(p, old->end, &p->end_hint);
   return at;
 }
+static void patch_clear_subtree(ExpNode *nodes, uint32_t id) {
+  while (id != UINT32_MAX) {
+    uint32_t next = nodes[id].next, first = nodes[id].first;
+    nodes[id].kind = EXP_NIL;
+    nodes[id].start = nodes[id].end = nodes[id].operator_start = 0;
+    nodes[id].operator_length = nodes[id].flags = nodes[id].field = 0;
+    nodes[id].first = nodes[id].next = nodes[id].parent = UINT32_MAX;
+    if (first != UINT32_MAX) patch_clear_subtree(nodes, first);
+    id = next;
+  }
+}
+static void patch_node_inplace(TreePatch *p, uint32_t id) {
+  ExpNode *node = &p->nodes[id];
+  const Edit *edit = patch_edit(p, node->start, node->end);
+  if (edit && node->kind == EXP_FIELD) {
+    uint32_t start = patch_offset_at(p, edit->start, &p->start_hint);
+    patch_clear_subtree(p->nodes, node->first);
+    node->kind = EXP_NAME;
+    node->start = start;
+    node->end = start + (uint32_t)strlen(edit->text);
+    node->first = UINT32_MAX;
+    ++p->matched;
+    return;
+  }
+  uint32_t old_end = node->end;
+  node->start = patch_offset_at(p, node->start, &p->start_hint);
+  if (node->operator_length) node->operator_start = patch_offset_at(p, node->operator_start, &p->op_hint);
+  uint32_t child = node->first;
+  if (edit && node->kind == EXP_NAME && child == UINT32_MAX) {
+    ++p->matched;
+  } else if (edit && node->kind == EXP_FIELD_TYPE && child != UINT32_MAX && p->nodes[child].kind == EXP_NAME) {
+    uint32_t start = patch_offset_at(p, edit->start, &p->start_hint);
+    patch_clear_subtree(p->nodes, p->nodes[child].first);
+    patch_clear_subtree(p->nodes, p->nodes[child].next);
+    p->nodes[child].kind = EXP_NAME;
+    p->nodes[child].start = start;
+    p->nodes[child].end = start + (uint32_t)strlen(edit->text);
+    p->nodes[child].first = UINT32_MAX;
+    p->nodes[child].next = UINT32_MAX;
+    ++p->matched;
+    node->end = patch_offset_at(p, old_end, &p->end_hint);
+    return;
+  } else if (node->kind == EXP_STRUCT && child != UINT32_MAX && p->nodes[child].kind == EXP_NAME) {
+    uint32_t second = p->nodes[child].next;
+    const Edit *pair = second != UINT32_MAX && p->nodes[second].kind == EXP_NAME
+                           ? patch_edit(p, p->nodes[child].start, p->nodes[second].end) : NULL;
+    if (pair) {
+      uint32_t start = patch_offset_at(p, pair->start, &p->start_hint);
+      uint32_t after = p->nodes[second].next;
+      patch_clear_subtree(p->nodes, p->nodes[child].first);
+      p->nodes[second].next = UINT32_MAX;
+      patch_clear_subtree(p->nodes, second);
+      p->nodes[child].kind = EXP_NAME;
+      p->nodes[child].start = start;
+      p->nodes[child].end = start + (uint32_t)strlen(pair->text);
+      p->nodes[child].first = UINT32_MAX;
+      p->nodes[child].next = after;
+      ++p->matched;
+      child = after;
+    }
+  }
+  for (; child != UINT32_MAX && !p->failed; child = p->nodes[child].next)
+    patch_node_inplace(p, child);
+  node->end = patch_offset_at(p, old_end, &p->end_hint);
+}
+static bool patch_tree_inplace(ExpSnapshot *snapshot, const Edits *e, size_t new_length, bool *oom) {
+  uint32_t count = 0, root = UINT32_MAX;
+  ExpNode *nodes = exp_snapshot_mutable_nodes(snapshot, &count, &root, new_length);
+  if (!nodes) return false;
+  TreePatch p = {.old = nodes, .nodes = nodes, .edits = e->items, .edit_count = e->count};
+  p.shift = malloc(e->count * sizeof(*p.shift));
+  if (!p.shift) { *oom = true; return false; }
+  int64_t growth = 0;
+  for (size_t i = 0; i < e->count && !p.failed; ++i) {
+    if (e->items[i].start >= e->items[i].end) p.failed = true;
+    growth += (int64_t)strlen(e->items[i].text) - (e->items[i].end - e->items[i].start);
+    p.shift[i] = growth;
+  }
+  if (!p.failed) patch_node_inplace(&p, root);
+  free(p.shift);
+  return !p.failed && p.matched == e->count;
+}
 /* NULL when an edit does not fit those shapes, and the caller reparses, or
    when allocation fails, which sets *oom. */
 static ExpSnapshot *patch_tree(const ExpSnapshotTree *tree, const Edits *e, const char *text, size_t length,
@@ -647,13 +729,21 @@ static bool apply_edits(DynSource *s, Edits *e) {
   at += s->length - in;
   out[at] = 0;
   bool oom = false;
-  ExpSnapshot *patched = patch_tree(dyn_compact_tree(s), e, out, at, &oom);
+  bool inplace = false;
+  ExpSnapshot *patched = NULL;
+  if (!s->context.syntax_cache && s->compact && exp_snapshot_is_unique(s->compact)) {
+    inplace = patch_tree_inplace(s->compact, e, at, &oom);
+    if (inplace) patched = s->compact;
+  } else {
+    patched = patch_tree(dyn_compact_tree(s), e, out, at, &oom);
+  }
   /* Budgeted analysis pays for the patched tree about what parsing the text
      would cost: copying and scanning it, plus its nodes. */
   bool charged = !patched ||
       dyn_work_step(&s->context, 2 * (uint64_t)at + exp_snapshot_tree(patched)->count);
   if (oom || !charged) {
-    exp_snapshot_release(patched);
+    if (patched && !inplace) exp_snapshot_release(patched);
+    else if (inplace) dyn_source_discard_syntax(s);
     free(out);
     free(spans);
     return false;
@@ -662,7 +752,7 @@ static bool apply_edits(DynSource *s, Edits *e) {
   bool had_validated = s->compact_validated;
   bool had_target = s->target_text && s->target_text == s->text && s->target_length == s->length &&
                     s->target_for == dyn_context_target(&s->context);
-  dyn_source_discard_syntax(s);
+  if (!inplace) dyn_source_discard_syntax(s);
   if (adopted_original) {
     s->original_text = s->text;
     s->original_length = s->length;
@@ -1047,6 +1137,7 @@ typedef struct {
   size_t scope_first, scope_count;
   /* Per source: a local that takes an import alias's name, as start + 1. */
   size_t *shadowed;
+  const bool *skip; /* Already rewritten from ModCache. */
   atomic_size_t next;
   atomic_bool failed;
 } RewriteJobs;
@@ -1103,6 +1194,7 @@ static void rewrite_worker(void *raw, unsigned id, unsigned total) {
     size_t i = atomic_fetch_add(&jobs->next, 1);
     if (i >= jobs->sources->count || atomic_load(&jobs->failed))
       return;
+    if (jobs->skip && jobs->skip[i]) continue;
     DynSource *s = &jobs->sources->items[i];
     DynScopeIndex *precomputed = NULL;
     if (jobs->scopes && jobs->scope_ready && i >= jobs->scope_first &&
@@ -1135,6 +1227,13 @@ int dyn_module_rewrite_project(const char *project_root, DynSources *sources) {
 int dyn_module_rewrite_project_scopes(const char *project_root, DynSources *sources,
                                       DynScopeIndex *scopes, const bool *scope_ready,
                                       size_t scope_first, size_t scope_count) {
+  return dyn_module_rewrite_project_cached(project_root, sources, scopes, scope_ready,
+                                           scope_first, scope_count, NULL, 0);
+}
+int dyn_module_rewrite_project_cached(const char *project_root, DynSources *sources,
+                                      DynScopeIndex *scopes, const bool *scope_ready,
+                                      size_t scope_first, size_t scope_count,
+                                      const DynCachedModuleInfo *cached, size_t cached_count) {
   char *root = realpath(project_root, NULL);
   if (!root)
     return 1;
@@ -1144,7 +1243,8 @@ int dyn_module_rewrite_project_scopes(const char *project_root, DynSources *sour
   int result = 0;
   /* Each source's module, resolved once: resolving a path is several system calls. */
   size_t *owners = malloc((sources->count ? sources->count : 1) * sizeof(*owners));
-  if (!owners)
+  bool *skip_source = cached && cached_count ? calloc(sources->count ? sources->count : 1, sizeof(bool)) : NULL;
+  if (!owners || (cached && cached_count && !skip_source))
     result = 2;
   for (size_t i = 0; i < sources->count && !result; ++i) {
     char *dir = source_dir(sources->items[i].path);
@@ -1173,7 +1273,25 @@ int dyn_module_rewrite_project_scopes(const char *project_root, DynSources *sour
       owners[i] = module_count++;
     }
   }
+  bool *cached_mod = cached && cached_count ? calloc(module_count ? module_count : 1, sizeof(bool)) : NULL;
+  if (cached && cached_count && !cached_mod) result = 2;
+  for (size_t ci = 0; !result && cached && ci < cached_count; ++ci) {
+    if (!cached[ci].cached_ok || !cached[ci].dir) continue;
+    Module *m = module_index_find(&index, modules, cached[ci].dir);
+    if (!m) continue;
+    size_t midx = (size_t)(m - modules);
+    cached_mod[midx] = true;
+    for (size_t d = 0; d < cached[ci].decl_count; ++d)
+      if (!add_decl(m, cached[ci].decls[d])) { result = 2; break; }
+    for (size_t a = 0; !result && a < cached[ci].alias_count; ++a)
+      if (!add_alias(m, cached[ci].aliases[a], cached[ci].targets[a], cached[ci].import_paths[a])) { result = 2; break; }
+  }
+  if (!result && skip_source && cached_mod) {
+    for (size_t si = 0; si < sources->count; ++si)
+      skip_source[si] = cached_mod[owners[si]];
+  }
   for (size_t si = 0; si < sources->count && !result; ++si) {
+    if (skip_source && skip_source[si]) continue;
     if (dyn_source_target_enabled(&sources->items[si]) == 0)
       continue;
     DynSource *s = &sources->items[si];
@@ -1186,6 +1304,7 @@ int dyn_module_rewrite_project_scopes(const char *project_root, DynSources *sour
   if (!result && !assign_symbol_paths(modules, module_count, root)) result = 2;
   free(index.slots);
   for (size_t si = 0; si < sources->count && !result; ++si) {
+    if (skip_source && skip_source[si]) continue;
     if (dyn_source_target_enabled(&sources->items[si]) == 0)
       continue;
     DynSource *s = &sources->items[si];
@@ -1201,7 +1320,7 @@ int dyn_module_rewrite_project_scopes(const char *project_root, DynSources *sour
                         .module_count = module_count, .owners = owners,
                         .scopes = scopes, .scope_ready = scope_ready,
                         .scope_first = scope_first, .scope_count = scope_count,
-                        .shadowed = shadowed};
+                        .shadowed = shadowed, .skip = skip_source};
     atomic_init(&jobs.next, 0);
     atomic_init(&jobs.failed, false);
     if (!shadowed)
@@ -1227,6 +1346,8 @@ int dyn_module_rewrite_project_scopes(const char *project_root, DynSources *sour
     free(shadowed);
   }
   if (!result && !capture_dependencies(sources, modules, module_count, owners)) result = 2;
+  free(skip_source);
+  free(cached_mod);
   free(owners);
   free_modules(modules, module_count);
   free(root);

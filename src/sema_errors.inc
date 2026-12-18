@@ -1244,7 +1244,7 @@ static void el_lower_union_case(ErrLower *el, uint32_t stmt_id, ErrStmtBuf *out,
           void *mem = realloc(a->strings, cap * sizeof(*a->strings));
           if (mem) { a->strings = mem; a->string_capacity = cap; }
         }
-        unsigned char *empty = malloc(1);
+        unsigned char *empty = dyn_ast_string_alloc(a, 1);
         if (empty && a->string_count < a->string_capacity) {
           empty[0] = 0;
           uint32_t sid = (uint32_t)a->string_count;

@@ -726,12 +726,27 @@ static void compact_scan_ties_walk(CompactNode node, const DynSource *s,
   for (CompactNode c = compact_first(node); !compact_null(c); c = compact_next(c))
     compact_scan_ties_walk(c, s, pnames, pcount, fn, depth + 1);
 }
+static bool span_mentions_tie(const DynSource *s, DynSpan span) {
+  if (!s || !s->text || span.end_byte <= span.start_byte + 3 || span.end_byte > s->length)
+    return false;
+  const char *p = s->text + span.start_byte;
+  size_t rem = (size_t)(span.end_byte - span.start_byte);
+  while (rem >= 4) {
+    const char *hit = memchr(p, '#', rem - 3);
+    if (!hit) return false;
+    if (hit[1] == 't' && hit[2] == 'i' && hit[3] == 'e') return true;
+    rem -= (size_t)(hit - p) + 1;
+    p = hit + 1;
+  }
+  return false;
+}
 static void compact_scan_fn_ties(CompactNode fn_node, const DynSource *s,
                                  const DynSpan *pnames, uint32_t pcount, DynAstFn *fn) {
   if (!pcount) return;
   for (CompactNode c = compact_child(fn_node, 0); !compact_null(c); c = compact_next(c)) {
     if (compact_kind(c) == SRC_BLOCK) {
-      compact_scan_ties_walk(c, s, pnames, pcount, fn, 0);
+      if (span_mentions_tie(s, compact_span(c)))
+        compact_scan_ties_walk(c, s, pnames, pcount, fn, 0);
       break;
     }
   }
@@ -1037,7 +1052,7 @@ static bool body_run_open(BodyRun *r, const DynAstProgram *a, const DynSource *s
   r->source.context.diagnostic_data = NULL;
   DynAstProgram *w = &r->w;
   w->expressions = NULL; w->items = NULL; w->statements = NULL; w->children = NULL;
-  w->patterns = NULL; w->case_arms = NULL; w->strings = NULL; w->int128s = NULL; w->pointers = NULL;
+  w->patterns = NULL; w->case_arms = NULL; w->strings = NULL; w->string_chunks = NULL; w->int128s = NULL; w->pointers = NULL;
   w->arrays = NULL; w->slices = NULL; w->fn_types = NULL; w->fn_type_params = NULL;
   w->expression_count = w->item_count = w->statement_count = w->child_count = 0;
   w->pattern_count = w->case_arm_count = w->string_count = w->int128_count = 0;
@@ -1057,9 +1072,10 @@ static bool body_run_open(BodyRun *r, const DynAstProgram *a, const DynSource *s
                     sizeof(*w->fn_type_params), a->fn_type_params);
 }
 static void body_run_close(BodyRun *r, const BodyBase *base) {
+  (void)base;
   DynAstProgram *w = &r->w;
-  if (w->strings)
-    for (size_t i = base->strings; i < w->string_count; ++i) free(w->strings[i].data);
+  dyn_ast_string_chunks_free(w->string_chunks);
+  w->string_chunks = NULL;
   free(w->expressions); free(w->items); free(w->statements); free(w->children);
   free(w->patterns); free(w->case_arms); free(w->strings); free(w->int128s); free(w->pointers);
   free(w->arrays); free(w->slices); free(w->fn_types); free(w->fn_type_params);
@@ -1282,6 +1298,13 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
   }
   for (size_t k = 0; k < nstr; ++k) a->strings[a->string_count++] = w->strings[b->strings + k];
   w->string_count = b->strings; /* ownership moved */
+  if (w->string_chunks) {
+    DynAstStringChunk *tail = w->string_chunks;
+    while (tail->next) tail = tail->next;
+    tail->next = a->string_chunks;
+    a->string_chunks = w->string_chunks;
+    w->string_chunks = NULL;
+  }
   for (size_t k = 0; k < ni128; ++k) a->int128s[a->int128_count++] = w->int128s[b->int128s + k];
   a->loop_count += w->loop_count - b->loops;
   if (r->expression) r->jobs[0].start = BODY_SHIFT(r->jobs[0].start, be, de);
@@ -1418,7 +1441,6 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
   free(runs);
   free(pool.done);
   if (!merged && !a->allocation_failed) {
-    for (size_t i = before[6]; i < a->string_count; ++i) free(a->strings[i].data);
     a->expression_count = before[0]; a->item_count = before[1]; a->statement_count = before[2];
     a->child_count = before[3]; a->pattern_count = before[4]; a->case_arm_count = before[5];
     a->string_count = before[6]; a->pointer_count = before[7]; a->array_count = before[8];

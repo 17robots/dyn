@@ -63,12 +63,42 @@ static bool allocate(void **out, size_t count, size_t size) {
   return *out != NULL;
 }
 
+static void *ir_arena_alloc(DynIrProgram *ir, size_t bytes) {
+  enum { CHUNK_DEFAULT = 64 * 1024 };
+  size_t need = bytes ? bytes : 1;
+  DynIrChunk *c = ir->chunks;
+  if (c && c->capacity - c->used >= need) {
+    unsigned char *p = c->data + c->used;
+    c->used += need;
+    return p;
+  }
+  size_t cap = need > CHUNK_DEFAULT / 2 ? need : CHUNK_DEFAULT;
+  if (cap > SIZE_MAX - sizeof(DynIrChunk)) return NULL;
+  DynIrChunk *fresh = malloc(sizeof(DynIrChunk) + cap);
+  if (!fresh) return NULL;
+  fresh->used = need;
+  fresh->capacity = cap;
+  if (need > CHUNK_DEFAULT / 2 && c) {
+    fresh->next = c->next;
+    c->next = fresh;
+  } else {
+    fresh->next = c;
+    ir->chunks = fresh;
+  }
+  return fresh->data;
+}
+
 /* The object-file name: the link name of an extern or export, else the
    readable module path form (heap.io.println, math.min.u32). */
-static char *ir_symbol(const char *name, const char *link_name, bool linked) {
-  if (linked) return strdup(link_name);
+static char *ir_symbol(DynIrProgram *ir, const char *name, const char *link_name, bool linked) {
+  const char *src = link_name;
   char readable[4096];
-  return strdup(dyn_symbol_readable(name, readable, sizeof(readable)) ? readable : name);
+  if (!linked)
+    src = dyn_symbol_readable(name, readable, sizeof(readable)) ? readable : name;
+  size_t len = strlen(src);
+  char *out = ir_arena_alloc(ir, len + 1);
+  if (out) memcpy(out, src, len + 1);
+  return out;
 }
 /* One type argument of an instance's name: ".u32" for a name, else its
    Dyn spelling in parentheses, ".([]const u8)", ".(heap.io.Writer)", with
@@ -289,12 +319,28 @@ done:
   free(inside.values);
 }
 static void prove_unsigned_ranges(DynIrProgram *ir, unsigned pointer_bytes) {
+  UIntRange *buf = NULL;
+  size_t buf_cap = 0;
   for (size_t f = 0; f < ir->function_count; ++f) {
     DynIrFunction *fn = &ir->functions[f];
-    if (!fn->local_count)
+    if (!fn->local_count || !fn->body_count)
       continue;
-    RangeLocals locals = {calloc(fn->local_count, sizeof(*locals.values)), fn->local_start, fn->local_count};
-    if (!locals.values) continue;
+    bool has_for = false;
+    for (uint32_t i = 0; i < fn->body_count; ++i) {
+      if (ir->statements[ir->children[fn->body_start + i]].kind == DYN_STMT_FOR) {
+        has_for = true;
+        break;
+      }
+    }
+    if (!has_for) continue;
+    if (fn->local_count > buf_cap) {
+      UIntRange *grown = realloc(buf, fn->local_count * sizeof(*buf));
+      if (!grown) continue;
+      buf = grown;
+      buf_cap = fn->local_count;
+    }
+    memset(buf, 0, fn->local_count * sizeof(*buf));
+    RangeLocals locals = {buf, fn->local_start, fn->local_count};
     for (uint32_t i = 0; i < fn->body_count; ++i) {
       DynIrStmt *st = &ir->statements[ir->children[fn->body_start + i]];
       if ((st->kind == DYN_STMT_LOCAL || st->kind == DYN_STMT_ASSIGN) && st->target == DYN_NO_EXPR && range_has_local(locals, st->local_id) && range_pure(ir, st->expression, 0))
@@ -306,8 +352,8 @@ static void prove_unsigned_ranges(DynIrProgram *ir, unsigned pointer_bytes) {
         memset(locals.values, 0, locals.count * sizeof(*locals.values));
       }
     }
-    free(locals.values);
   }
+  free(buf);
 }
 static bool validate_ir(const DynIrProgram *ir) {
   for (size_t i = 0; i < ir->expression_count; ++i) {
@@ -892,7 +938,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
       }
     }
     size_t suffix_length = strlen(suffix);
-    ir->functions[i].name = malloc(n + suffix_length + 20);
+    ir->functions[i].name = ir_arena_alloc(ir, n + suffix_length + (a->functions[i].is_instance ? 20 : 1));
     if (!ir->functions[i].name) {
       dyn_ir_free(ir);
       return false;
@@ -910,7 +956,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->functions[i].generic = a->functions[i].is_generic;
     ir->functions[i].instance = a->functions[i].is_instance;
     size_t link_length = a->functions[i].link_name.end_byte - a->functions[i].link_name.start_byte;
-    ir->functions[i].link_name = malloc(link_length + 1);
+    ir->functions[i].link_name = ir_arena_alloc(ir, link_length + 1);
     if (!ir->functions[i].link_name) {
       dyn_ir_free(ir);
       return false;
@@ -941,7 +987,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->functions[i].alignment = a->functions[i].explicit_align;
     ir->functions[i].variadic_type = lower_type(a, a->functions[i].variadic_type);
     ir->functions[i].math_intrinsic = proofs ? math_identity(source, ir, &ir->functions[i]) : DYN_MATH_INTRINSIC_NONE;
-    if (!(ir->functions[i].symbol = ir_symbol(ir->functions[i].name, ir->functions[i].link_name,
+    if (!(ir->functions[i].symbol = ir_symbol(ir, ir->functions[i].name, ir->functions[i].link_name,
                                               ir->functions[i].foreign || ir->functions[i].exported))) {
       dyn_ir_free(ir);
       return false;
@@ -952,7 +998,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
   }
   for (size_t i = 0; i < a->global_count; ++i) {
     size_t n = a->globals[i].name.end_byte - a->globals[i].name.start_byte;
-    ir->globals[i].name = malloc(n + 1);
+    ir->globals[i].name = ir_arena_alloc(ir, n + 1);
     if (!ir->globals[i].name) {
       dyn_ir_free(ir);
       return false;
@@ -962,7 +1008,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->globals[i].span = a->globals[i].name;
     DynSpan link = a->globals[i].link_name;
     size_t ln = link.end_byte - link.start_byte;
-    ir->globals[i].link_name = malloc(ln + 1);
+    ir->globals[i].link_name = ir_arena_alloc(ir, ln + 1);
     if (!ir->globals[i].link_name) {
       dyn_ir_free(ir);
       return false;
@@ -977,7 +1023,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->globals[i].is_thread_local = a->globals[i].is_thread_local;
     ir->globals[i].module_owner = a->globals[i].module_owner;
     ir->globals[i].alignment = a->globals[i].explicit_align;
-    if (!(ir->globals[i].symbol = ir_symbol(ir->globals[i].name, ir->globals[i].link_name, ir->globals[i].foreign))) {
+    if (!(ir->globals[i].symbol = ir_symbol(ir, ir->globals[i].name, ir->globals[i].link_name, ir->globals[i].foreign))) {
       dyn_ir_free(ir);
       return false;
     }
@@ -991,8 +1037,8 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
   for (size_t i = 0; i < a->int128_count; ++i) ir->int128s[i] = a->int128s[i];
   for (size_t i = 0; i < a->string_count; ++i) {
     ir->strings[i].length = a->strings[i].length;
-    ir->strings[i].data = malloc(a->strings[i].length);
-    if (a->strings[i].length && !ir->strings[i].data) {
+    ir->strings[i].data = ir_arena_alloc(ir, a->strings[i].length);
+    if (!ir->strings[i].data) {
       dyn_ir_free(ir);
       return false;
     }
@@ -1172,13 +1218,11 @@ void dyn_ir_free(DynIrProgram *ir) {
   free(ir->live.statements);
   free(ir->unstable_locals);
   free(ir->local_statements);
-  for (size_t i = 0; ir->strings && i < ir->string_count; ++i) free(ir->strings[i].data);
-  for (size_t i = 0; ir->functions && i < ir->function_count; ++i) free(ir->functions[i].name);
-  for (size_t i = 0; ir->functions && i < ir->function_count; ++i) free(ir->functions[i].symbol);
-  for (size_t i = 0; ir->globals && i < ir->global_count; ++i) free(ir->globals[i].symbol);
-  for (size_t i = 0; ir->functions && i < ir->function_count; ++i) free(ir->functions[i].link_name);
-  for (size_t i = 0; ir->globals && i < ir->global_count; ++i) free(ir->globals[i].name);
-  for (size_t i = 0; ir->globals && i < ir->global_count; ++i) free(ir->globals[i].link_name);
+  while (ir->chunks) {
+    DynIrChunk *next = ir->chunks->next;
+    free(ir->chunks);
+    ir->chunks = next;
+  }
   free(ir->names);
   free(ir->expressions);
   free(ir->items);

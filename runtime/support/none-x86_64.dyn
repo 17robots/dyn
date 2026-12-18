@@ -2,3 +2,5 @@
 fn none_boot_region() NoneBootRegion {
   return NoneBootRegion{}
 }
+
+const region_use_slice_mem: bool = true

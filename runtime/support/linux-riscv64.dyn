@@ -62,3 +62,5 @@ fn tls_needs_self_pointer() bool {
 }
 extern fn tls_get_tp "dyn_tls_get_tp"() usize
 extern fn tls_set_tp "dyn_tls_set_tp"(tp: usize)
+
+const region_use_slice_mem: bool = false

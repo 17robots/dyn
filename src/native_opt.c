@@ -6,6 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 /* Conservative scalar evaluation: failure means retain the original runtime
    expression, including its checks and cleanup. No host signed overflow. */
@@ -3282,9 +3285,6 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
   b.out.case_arms = NULL;
   b.out.unstable_locals = NULL;
   b.out.local_statements = NULL;
-  b.out.local_count = 0;
-  b.out.child_count = 0;
-  b.out.case_arm_count = 0;
   b.active = calloc(o->ir.function_count ? o->ir.function_count : 1,
                     sizeof(*b.active));
   b.costs = calloc(o->ir.function_count ? o->ir.function_count : 1, sizeof(*b.costs));
@@ -3338,6 +3338,9 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
       memcpy(b.out.field, b.in->field, b.in->count * sizeof(*b.out.field));    \
   } while (0)
   INLINE_COPY(items, item_count, items_cap);
+  INLINE_COPY(children, child_count, children_cap);
+  INLINE_COPY(locals, local_count, locals_cap);
+  INLINE_COPY(case_arms, case_arm_count, arms_cap);
   size_t bytes = (b.in->function_count ? b.in->function_count : 1) *
                  sizeof(*b.out.functions);
   b.out.functions = malloc(bytes);
@@ -3490,9 +3493,11 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
     if (f->foreign || f->generic || (b.in->live.functions && !b.in->live.functions[i]))
       continue;
     InlineScope scope = {.function = f,
-                         .local_base = inline_locals(&b, f),
-                         .loop_base = inline_loop_base(&b, f),
                          .expand = true};
+    if (leaf_only) {
+      scope.local_base = inline_locals(&b, f);
+      scope.loop_base = inline_loop_base(&b, f);
+    }
     b.budget = leaf_only ? 24 : budget;
     /* With counts: no growth in code that never ran in training, eight
        times the growth where some region ran at least a thousandth as
@@ -3512,7 +3517,27 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
     if (!leaf_only) {
       inline_plan(&b, (uint32_t)i);
       scope.plan = 1;
+      bool needs_rebuild = false;
+      for (size_t k = 1; k < b.plan_count; ++k) {
+        if (b.plan[k].chosen) { needs_rebuild = true; break; }
+      }
+      if (!needs_rebuild && b.uniform_params && f->param_count <= 8 &&
+          (uint64_t)f->param_start + f->param_count <= b.in->param_count) {
+        for (uint32_t j = 0; j < f->param_count; ++j) {
+          uint32_t loc = b.in->params[f->param_start + j].local_id;
+          if (loc < b.in->local_count && b.param_literals[loc] > 1) {
+            needs_rebuild = true;
+            break;
+          }
+        }
+      }
+      if (!needs_rebuild) {
+        b.active[i] = false;
+        continue;
+      }
     }
+    scope.local_base = inline_locals(&b, f);
+    scope.loop_base = inline_loop_base(&b, f);
     InlineList body = {0};
     inline_block(&b, &scope, f->body_start, f->body_count, &body, 0);
     b.active[i] = false;
@@ -3562,6 +3587,29 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
     b.out.statements = NULL;
     inline_free(&b.out);
     return !b.failed;
+  }
+  if (!b.failed && b.expansions) {
+    /* Trim geometric doubling slack before SSA workers start. */
+    if (b.expressions_cap > b.out.expression_count + b.out.expression_count / 8 && b.out.expression_count) {
+      void *p = realloc(b.out.expressions, b.out.expression_count * sizeof(*b.out.expressions));
+      if (p) b.out.expressions = p;
+    }
+    if (b.statements_cap > b.out.statement_count + b.out.statement_count / 8 && b.out.statement_count) {
+      void *p = realloc(b.out.statements, b.out.statement_count * sizeof(*b.out.statements));
+      if (p) b.out.statements = p;
+    }
+    if (b.items_cap > b.out.item_count + b.out.item_count / 8 && b.out.item_count) {
+      void *p = realloc(b.out.items, b.out.item_count * sizeof(*b.out.items));
+      if (p) b.out.items = p;
+    }
+    if (b.children_cap > b.out.child_count + b.out.child_count / 8 && b.out.child_count) {
+      void *p = realloc(b.out.children, b.out.child_count * sizeof(*b.out.children));
+      if (p) b.out.children = p;
+    }
+    if (b.locals_cap > b.out.local_count + b.out.local_count / 8 && b.out.local_count) {
+      void *p = realloc(b.out.locals, b.out.local_count * sizeof(*b.out.locals));
+      if (p) b.out.locals = p;
+    }
   }
   o->ir = b.out;
   /* Expansion creates new expression/statement indices; function IDs stay stable. */
@@ -3783,6 +3831,22 @@ static bool optimize(const DynSource *source, const DynIrProgram *input, DynIrPr
     profile_use_free(&profile);
     dyn_native_optimization_free(o);
     return false;
+  }
+  if (owned && o->owns_expansion) {
+    /* Replaced pre-inline arrays are no longer referenced; release before SSA workers start. */
+    free(owned->items); owned->items = NULL; owned->item_count = 0;
+    free(owned->children); owned->children = NULL; owned->child_count = 0;
+    free(owned->locals); owned->locals = NULL; owned->local_count = 0;
+    free(owned->case_arms); owned->case_arms = NULL; owned->case_arm_count = 0;
+    free(owned->functions); owned->functions = NULL; owned->function_count = 0;
+    free(owned->params); owned->params = NULL; owned->param_count = 0;
+    free(owned->unstable_locals); owned->unstable_locals = NULL;
+    free(owned->local_statements); owned->local_statements = NULL;
+    free(owned->live.expressions); owned->live.expressions = NULL;
+    free(owned->live.statements); owned->live.statements = NULL;
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
   }
   profile_use_free(&profile);
   dyn_timing_phase(&source->context, &optimization_time, "inlining");

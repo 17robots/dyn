@@ -87,7 +87,9 @@ static ExpSnapshot *source_parse(DynSource *source, ExpSnapshotError *error) {
   /* Every parse recovers: batch commands report the errors, editors keep the
      partial tree. */
   ExpOptions options = {.work = compact_source_work, .data = &source->context, .recover = true};
-  ExpSnapshot *snapshot = exp_snapshot_create(source->text, source->length, &options, error);
+  ExpSnapshot *snapshot = cache
+      ? exp_snapshot_create(source->text, source->length, &options, error)
+      : exp_snapshot_create_notext(source->text, source->length, &options, error);
   if (snapshot && cache && !readonly) syntax_cache_store(cache, source, snapshot);
   return snapshot;
 }

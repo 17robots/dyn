@@ -8,6 +8,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 /* Entry declarations: original byte spans keep diagnostics in the right file. */
 static void analysis_main(const DynSource *s, const char *main_path, uint32_t name_start, uint32_t name_end, uint32_t start, uint32_t end, bool has_signature, DynAnalysisResult *r) {
@@ -134,6 +137,19 @@ DynAnalysisResult dyn_analyze(const DynSource *source, DynAstProgram *ast, DynAn
   if (dyn_work_step(&source->context, 1) && (!result.errors || options.recover)) {
     bool lazy = options.lazy_library && options.main_path && !dyn_path_in_library(options.main_path);
     dyn_ast_lower_compact_lazy(source, ast, &result.errors, options.owner_key, lazy);
+    ast->skip_lowering = options.skip_lowering;
+    if (options.owned_syntax) {
+      DynSource *owned = options.owned_syntax;
+      for (size_t i = 0; owned->compact_parts && i < owned->syntax_part_count; ++i)
+        exp_snapshot_release(owned->compact_parts[i]);
+      free(owned->compact_parts);
+      owned->compact_parts = NULL;
+      owned->syntax_part_count = 0;
+      dyn_source_discard_syntax(owned);
+#ifdef __GLIBC__
+      malloc_trim(0);
+#endif
+    }
     dyn_timing_phase(&source->context, &phase, "ast");
     if (!ast->allocation_failed && (ast->struct_count || ast->enum_count || ast->function_count || ast->global_count))
       if (!dyn_sema_function(ast, source, &result.errors) && !result.errors) ast->allocation_failed = true;

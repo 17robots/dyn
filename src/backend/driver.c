@@ -2509,7 +2509,23 @@ static bool resolve_jumps(BackendContext *ctx, size_t head, size_t destination) 
   }
   return true;
 }
+static bool tree_scratch_ensure(BackendContext *ctx) {
+  if (ctx->captured_offsets) return true;
+  size_t nodes = ctx->node_capacity;
+  ctx->captured_offsets = calloc(nodes, sizeof(uint32_t));
+  ctx->statement_scratch = calloc(nodes, sizeof(uint32_t));
+  ctx->temporary_offsets = calloc(nodes, sizeof(uint32_t));
+  ctx->visited_expr = calloc(nodes, sizeof(bool));
+  ctx->pack_offsets = calloc(nodes, sizeof(uint32_t));
+  ctx->copy_offsets = calloc(nodes, sizeof(uint32_t));
+  ctx->touched_exprs = calloc(2 * nodes, sizeof(uint32_t));
+  ctx->touched_stmts = calloc(nodes, sizeof(uint32_t));
+  return ctx->captured_offsets && ctx->statement_scratch && ctx->temporary_offsets &&
+         ctx->visited_expr && ctx->pack_offsets && ctx->copy_offsets &&
+         ctx->touched_exprs && ctx->touched_stmts;
+}
 static void reset_scratch(BackendContext *ctx) {
+  if (!ctx->touched_exprs) return;
   for (size_t i=0;i<ctx->touched_expr_count;++i) {
     uint32_t id=ctx->touched_exprs[i];
     ctx->captured_offsets[id]=ctx->temporary_offsets[id]=ctx->pack_offsets[id]=ctx->copy_offsets[id]=0; ctx->visited_expr[id]=false;
@@ -3488,6 +3504,7 @@ static bool function(BackendContext *ctx, const DynSource *source, const DynIrPr
     ctx->local_offsets[i]=0u-8*ctx->local_words;
   }
   if (ir->expression_count>ctx->node_capacity || ir->statement_count>ctx->node_capacity) return false;
+  if (!tree_scratch_ensure(ctx)) return false;
   reset_scratch(ctx);
   if (ctx->active_ir!=ir) ctx->active_ir=ir;
   ctx->sret_offset=ctx->return_offset=ctx->defer_count=ctx->defer_slots=ctx->cleanup_depth=0; ctx->unwinding=false;
@@ -3987,6 +4004,7 @@ static bool global_initializer(BackendContext *ctx,const DynIrProgram *ir) {
   ctx->allocator_used = ctx->allocator_local_count = 0;
   DynIrFunction f={.name="__dyn_init_root",.symbol="__dyn_init_root",.return_type=DYN_TYPE_VOID};
   if (ir->expression_count>ctx->node_capacity) return false;
+  if (!tree_scratch_ensure(ctx)) return false;
   ctx->local_words=ctx->stack_slots=ctx->defer_count=ctx->loop_depth=0; ctx->unwinding=false;
   reset_scratch(ctx);
   unsigned slots=0;
@@ -4429,8 +4447,12 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     return false;
   }
   DynLocationIndex locations = {0};
-  if ((ctx->debug_mode || ctx->dwarf) && !dyn_location_build(&locations, source)) return false;
-  ctx->debug_source=source; ctx->debug_locations=&locations;
+  const DynLocationIndex *active_locations = &locations;
+  if (ctx->debug_mode || ctx->dwarf) {
+    if (ir->locations.files) active_locations = &ir->locations;
+    else if (!dyn_location_build(&locations, source)) return false;
+  }
+  ctx->debug_source=source; ctx->debug_locations=active_locations;
   if (!suffix_functions(ctx, ir)) { dyn_location_free(&locations); return false; }
   if (!board_placement(ctx, source, ir)) { dyn_location_free(&locations); return false; }
   ctx->entry_function = SIZE_MAX;
@@ -4723,13 +4745,14 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     symbols[ctx->profile_symbol]=(Elf64_Sym){.st_name=(Elf64_Word)names,.st_info=ELF64_ST_INFO(STB_LOCAL,STT_OBJECT),.st_shndx=8,.st_value=at,.st_size=size};
     memcpy(strings+names,label,length); names+=length;
   }
-  EmitFunctionsState emit_state = {ctx, source, ir, &locations, symbols, strings, &names, string_limit};
+  EmitFunctionsState emit_state = {ctx, source, ir, active_locations, symbols, strings, &names, string_limit};
   if (!ssa_pipeline_run(ctx, source, ir, emit_live_functions, &emit_state)) goto done;
+  ssa_pipeline_stop(ctx);
   if (!trace_table_write(ctx) || !profile_header_write(ctx, source)) goto done;
   if (ctx->initializer_symbol) {
     const char *name="__dyn_backend_initialize"; size_t length=strlen(name)+1,begin=ctx->text.n;
     if (ctx->dwarf) {
-      const char *file; unsigned line,column; dyn_location_get(&locations,source,0,&file,&line,&column);
+      const char *file; unsigned line,column; dyn_location_get(active_locations,source,0,&file,&line,&column);
       if (!backend_dwarf_begin(ctx->dwarf,begin,name,file,line,column)) goto done;
     }
     if (length>string_limit-names || !global_initializer(ctx,ir)) { backend_report(ctx,"unsupported by native backend global initialization\n"); goto done; }
@@ -5058,14 +5081,8 @@ static bool symbol_arrays(BackendContext *ctx, const DynIrProgram *ir) {
   size_t functions = ir->function_count, globals = ir->global_count;
   size_t nodes = (ir->expression_count > ir->statement_count ? ir->expression_count : ir->statement_count) + 1;
   ctx->node_capacity = nodes;
-  ctx->captured_offsets = calloc(nodes, sizeof(uint32_t)); ctx->statement_scratch = calloc(nodes, sizeof(uint32_t));
-  ctx->temporary_offsets = calloc(nodes, sizeof(uint32_t)); ctx->literal_offsets = calloc(nodes, sizeof(uint32_t));
-  ctx->visited_expr = calloc(nodes, sizeof(bool)); ctx->pack_offsets = calloc(nodes, sizeof(uint32_t));
-  ctx->copy_offsets = calloc(nodes, sizeof(uint32_t)); ctx->touched_exprs = calloc(2 * nodes, sizeof(uint32_t));
-  ctx->touched_stmts = calloc(nodes, sizeof(uint32_t));
-  if (!ctx->captured_offsets || !ctx->statement_scratch || !ctx->temporary_offsets || !ctx->literal_offsets ||
-      !ctx->visited_expr || !ctx->pack_offsets || !ctx->copy_offsets || !ctx->touched_exprs || !ctx->touched_stmts)
-    return false;
+  ctx->literal_offsets = calloc(nodes, sizeof(uint32_t));
+  if (!ctx->literal_offsets) return false;
   size_t locals = 1;
   for (size_t i = 0; i < functions; ++i)
     if (ir->functions[i].local_count > locals) locals = ir->functions[i].local_count;

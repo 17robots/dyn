@@ -172,6 +172,11 @@ typedef struct {
   bool placed, before;
   uint64_t region_start, region_end;
 } LinkOutput;
+typedef struct LinkSymbolChunk {
+  struct LinkSymbolChunk *next;
+  size_t used;
+  LinkSymbol items[512];
+} LinkSymbolChunk;
 typedef struct {
   const char *output_path;
   char error[512];
@@ -183,6 +188,7 @@ typedef struct {
   size_t buffer_count, buffer_capacity;
   LinkSymbol **table;
   size_t table_capacity, table_count;
+  LinkSymbolChunk *symbol_chunks;
   LinkSection **commons;
   size_t common_count, common_capacity;
   LinkSection got, tls_index, tls_info;
@@ -303,8 +309,14 @@ static LinkSymbol *symbol_intern(Linker *linker, const char *name) {
     linker->table = table;
     linker->table_capacity = capacity;
   }
-  LinkSymbol *symbol = calloc(1, sizeof(*symbol));
-  if (!symbol) return NULL;
+  LinkSymbolChunk *chunk = linker->symbol_chunks;
+  if (!chunk || chunk->used >= 512) {
+    chunk = calloc(1, sizeof(*chunk));
+    if (!chunk) return NULL;
+    chunk->next = linker->symbol_chunks;
+    linker->symbol_chunks = chunk;
+  }
+  LinkSymbol *symbol = &chunk->items[chunk->used++];
   symbol->name = name;
   symbol->archive_member = -1;
   size_t at = hash_name(name) & (linker->table_capacity - 1);
@@ -3264,7 +3276,11 @@ static void linker_free(Linker *linker) {
   free(linker->archives);
   for (size_t i = 0; i < linker->buffer_count; ++i) free(linker->buffers[i]);
   free(linker->buffers);
-  for (size_t i = 0; i < linker->table_capacity; ++i) free(linker->table[i]);
+  while (linker->symbol_chunks) {
+    LinkSymbolChunk *next = linker->symbol_chunks->next;
+    free(linker->symbol_chunks);
+    linker->symbol_chunks = next;
+  }
   free(linker->table);
   free(linker->local_scripts);
   for (size_t i = 0; i < linker->common_count; ++i) free(linker->commons[i]);
