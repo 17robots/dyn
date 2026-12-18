@@ -69,6 +69,7 @@ struct RegionHeader {
   va_base: usize,
   va_next_lane: usize,
   va_adopted: usize,
+  allocs: u64,
 }
 
 #assert(#sizeof(RegionHeader) <= 256, "RegionHeader exceeds 256-byte compiler stack reservation")
@@ -98,6 +99,7 @@ struct RegionStat {
   total_bytes: u64,
   os_maps: u64,
   resizes: u64,
+  allocs: u64,
 }
 
 // Per-thread shards; cold global lock only for --region-stats and cross-thread overflow batches.
@@ -107,6 +109,8 @@ region_overflow_small: *RegionFreeNode
 region_overflow_hdr: *RegionFreeNode
 region_stats_lock: u64
 region_stats_enabled: u64
+region_total_allocs: u64
+region_total_bytes: u64
 region_stats: [region_stat_slots]RegionStat
 region_stat_count: usize
 
@@ -288,15 +292,37 @@ fn region_stat_enter(h: *RegionHeader) {
 fn region_stat_leave(h: *RegionHeader) {
   if region_stats_enabled == 0 { return }
   used := #cast(u64, h.used)
+  allocs := h.allocs
   region_stats_acquire()
   idx := region_stat_find_locked(h.label_ptr, h.label_len)
   if idx < region_stat_slots {
     region_stats[idx].total_bytes += used
+    region_stats[idx].allocs += allocs
     if used > region_stats[idx].peak_bytes {
       region_stats[idx].peak_bytes = used
     }
   }
   region_stats_release()
+}
+
+fn region_record_alloc(h: *RegionHeader, size: usize) {
+  h.used += size
+  h.allocs += 1
+  if region_stats_enabled != 0 {
+    region_stats_acquire()
+    region_total_allocs += 1
+    region_total_bytes += #cast(u64, size)
+    region_stats_release()
+  }
+}
+
+fn region_record_growth(h: *RegionHeader, delta: usize) {
+  h.used += delta
+  if region_stats_enabled != 0 {
+    region_stats_acquire()
+    region_total_bytes += #cast(u64, delta)
+    region_stats_release()
+  }
 }
 
 fn region_stat_os_map(h: *RegionHeader) {
@@ -796,7 +822,7 @@ pub fn dyn_region_try_alloc(hdr: rawptr, size: usize, align: usize) rawptr {
     addr = region_try_grow_stream_a(h, size, a)
     if addr == 0 { return nil }
   }
-  h.used += size
+  region_record_alloc(h, size)
   if (h.flags & region_flag_fixed) != 0 {
     region_zero(addr, size)
   }
@@ -821,7 +847,7 @@ pub fn dyn_region_alloc(hdr: rawptr, size: usize, align: usize) rawptr {
   } else {
     addr = region_grow_stream_a(h, size, a)
   }
-  h.used += size
+  region_record_alloc(h, size)
   if (h.flags & region_flag_fixed) != 0 {
     region_zero(addr, size)
   }
@@ -888,7 +914,7 @@ fn region_va_try_alloc_lane(h: *RegionHeader, size: usize, align: usize) rawptr 
   h.va_next_lane += 1
   lh := #cast(*RegionLaneHdr, lane_start)
   lh.* = RegionLaneHdr{ committed: init_commit, capacity: region_va_lane_size, next_va: 0 }
-  h.used += size
+  region_record_alloc(h, size)
   return #cast(rawptr, lane_start + region_va_hdr_size)
 }
 
@@ -935,14 +961,14 @@ pub fn dyn_region_alloc_buf(hdr: rawptr, size: usize, align: usize) rawptr {
     if node != nil {
       h.free_bins[bin] = node.next
       region_zero(#cast(usize, node), size)
-      h.used += size
+      region_record_alloc(h, size)
       return #cast(rawptr, node)
     }
     alloc_sz := region_bin_size(bin)
     aligned := region_align_up(h.b_cur, a)
     if aligned >= h.b_cur && aligned <= h.b_end && alloc_sz <= h.b_end - aligned {
       h.b_cur = aligned + alloc_sz
-      h.used += size
+      region_record_alloc(h, size)
       return #cast(rawptr, aligned)
     }
     blk := region_take_block(h, alloc_sz + a)
@@ -954,7 +980,7 @@ pub fn dyn_region_alloc_buf(hdr: rawptr, size: usize, align: usize) rawptr {
     h.b_end = #cast(usize, blk) + blk.size
     aligned = region_align_up(h.b_cur, a)
     h.b_cur = aligned + alloc_sz
-    h.used += size
+    region_record_alloc(h, size)
     return #cast(rawptr, aligned)
   }
 
@@ -965,7 +991,7 @@ pub fn dyn_region_alloc_buf(hdr: rawptr, size: usize, align: usize) rawptr {
   aligned := region_align_up(h.b_cur, a)
   if aligned >= h.b_cur && aligned <= h.b_end && size <= h.b_end - aligned {
     h.b_cur = aligned + size
-    h.used += size
+    region_record_alloc(h, size)
     return #cast(rawptr, aligned)
   }
   blk := region_take_block(h, size + a)
@@ -977,7 +1003,7 @@ pub fn dyn_region_alloc_buf(hdr: rawptr, size: usize, align: usize) rawptr {
   h.b_end = #cast(usize, blk) + blk.size
   aligned = region_align_up(h.b_cur, a)
   h.b_cur = aligned + size
-  h.used += size
+  region_record_alloc(h, size)
   return #cast(rawptr, aligned)
 }
 
@@ -1010,7 +1036,7 @@ pub fn dyn_region_realloc_buf(hdr: rawptr, old_ptr: rawptr, old_size: usize, new
         lh.committed = next_commit
       }
       if new_size > old_size {
-        h.used += new_size - old_size
+        region_record_growth(h, new_size - old_size)
       }
       return old_ptr
     }
@@ -1024,7 +1050,7 @@ pub fn dyn_region_realloc_buf(hdr: rawptr, old_ptr: rawptr, old_size: usize, new
       if new_size > old_size {
         region_check_limit(h, new_size - old_size)
         region_zero(old_addr + old_size, new_size - old_size)
-        h.used += new_size - old_size
+        region_record_growth(h, new_size - old_size)
       }
       return old_ptr
     }
@@ -1040,7 +1066,7 @@ pub fn dyn_region_realloc_buf(hdr: rawptr, old_ptr: rawptr, old_size: usize, new
     if extra <= h.b_end - h.b_cur {
       region_check_limit(h, extra)
       h.b_cur += extra
-      h.used += extra
+      region_record_growth(h, extra)
       return old_ptr
     }
   }
@@ -1093,10 +1119,13 @@ pub fn dyn_region_clear(hdr: rawptr) {
     region_panic("region: #clear called while region is borrowed by an active scope")
   }
   if (h.flags & region_flag_fixed) != 0 {
+    region_stat_leave(h)
     h.a_cur = h.a_base
     h.used = 0
+    h.allocs = 0
     return
   }
+  region_stat_leave(h)
   // Release any virtual address lanes (re-reserved lazily if needed again).
   region_release_va_ranges(h)
   // Keep primary block warm; return extra blocks.
@@ -1133,6 +1162,7 @@ pub fn dyn_region_clear(hdr: rawptr) {
   h.b_cur = 0
   h.b_end = 0
   h.used = 0
+  h.allocs = 0
   for i in 0..8 {
     h.free_bins[i] = nil
   }
@@ -1185,6 +1215,7 @@ pub fn dyn_region_adopt(outer_slot: *rawptr, inner_slot: *rawptr) {
     inner.va_adopted = 0
   }
   outer.used += inner.used
+  outer.allocs += inner.allocs
   inner.blocks = nil
   inner.a_base = 0
   inner.a_cur = 0
@@ -1193,6 +1224,7 @@ pub fn dyn_region_adopt(outer_slot: *rawptr, inner_slot: *rawptr) {
   inner.b_cur = 0
   inner.b_end = 0
   inner.used = 0
+  inner.allocs = 0
   for i in 0..8 {
     inner.free_bins[i] = nil
   }
@@ -1273,6 +1305,25 @@ pub fn dyn_region_used(hdr: rawptr) usize {
   return #cast(*const RegionHeader, hdr).used
 }
 
+pub fn dyn_region_allocs(hdr: rawptr) u64 {
+  if hdr == nil { return 0 }
+  return #cast(*const RegionHeader, hdr).allocs
+}
+
+pub fn dyn_region_total_allocs() u64 {
+  region_stats_acquire()
+  v := region_total_allocs
+  region_stats_release()
+  return v
+}
+
+pub fn dyn_region_total_bytes() u64 {
+  region_stats_acquire()
+  v := region_total_bytes
+  region_stats_release()
+  return v
+}
+
 pub fn dyn_region_set_stats(enabled: u64) {
   region_stats_enabled = enabled
 }
@@ -1308,7 +1359,7 @@ fn region_write_u64(v: u64) {
 
 pub fn dyn_region_report_stats() {
   if region_stats_enabled == 0 { return }
-  region_write_str("region\tentries\tpeak_bytes\ttotal_bytes\tos_maps\tresizes\n")
+  region_write_str("region\tentries\tpeak_bytes\ttotal_bytes\tos_maps\tresizes\tallocs\n")
   i: usize = 0
   for i < region_stat_count {
     s := &region_stats[i]
@@ -1327,6 +1378,8 @@ pub fn dyn_region_report_stats() {
     region_write_u64(s.os_maps)
     region_write_str("\t")
     region_write_u64(s.resizes)
+    region_write_str("\t")
+    region_write_u64(s.allocs)
     region_write_str("\n")
     i += 1
   }

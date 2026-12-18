@@ -13,6 +13,34 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.80
+
+- **Exact runtime allocation counting (`runtime/support/region.dyn`, `--region-stats`):**
+  - Track per-region allocation counts (`RegionHeader.allocs`, `RegionStat.allocs`)
+    on every region allocation path with zero lock overhead on the hot path, and
+    expose `dyn_region_allocs`, `dyn_region_total_allocs`, and
+    `dyn_region_total_bytes`.
+  - Add an `allocs` column to `--region-stats` output alongside `entries`,
+    `peak_bytes`, `total_bytes`, `os_maps`, and `resizes`.
+- **Allocation metrics in `std/testing` and `dyn bench`:**
+  - Extend `testing.AllocMark` to record allocation counts alongside used bytes,
+    add `testing.alloc_count(mark)` and
+    `testing.expect_alloc_count_at_most(mark, max_allocs, message)`, and tighten
+    `testing.expect_no_alloc` to verify both zero bytes and zero allocations.
+  - `dyn bench` now reports `allocs=<N>/op` and `bytes=<M>/op` on every `BENCH`
+    line via a separate untimed pass (zero overhead on timed `ns/op`).
+- **Expanded `dyn vet` performance & memory diagnostics (`src/sema.c`):**
+  - Flag large static globals (`>= 1 MiB`) that bloat `.bss` / process memory.
+  - Flag `O(N^2)` string growth patterns inside loops (self-referential
+    allocating string reassignment).
+  - Flag blocking I/O or sleep calls (`std/net`, `std/http`, `std/fs`,
+    `std/process`, `std/time.sleep*`) while holding a mutex lock.
+  - Flag unreserved map growth (`m[k] = v`, `#upsert`) and `#push` inside both
+    range and condition loops, loop-local scratch containers in outer regions,
+    allocating loop statements, and allocating `try`/`catch`/nested expressions
+    inside outer-region loops, with transitive escape tracking and test
+    assertion filtering to keep false positives low.
+
 ## 0.1.0-preview.79
 
 - **Fix `--race` loop-condition & short-circuit lowering (`sema_errors.inc`):**

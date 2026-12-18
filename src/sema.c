@@ -10561,19 +10561,46 @@ static bool vet_block_mentions_local(const DynAstProgram *a, uint32_t start, uin
   }
   return false;
 }
-static bool vet_local_escapes_block(const DynAstProgram *a, uint32_t start, uint32_t count,
-                                    uint32_t lid, uint32_t loop_bdepth, unsigned depth) {
+static bool vet_local_escapes_impl(const DynAstProgram *a, uint32_t start, uint32_t count,
+                                   uint32_t loop_start, uint32_t loop_count,
+                                   uint32_t lid, uint32_t loop_bdepth,
+                                   uint32_t *visited, size_t visited_count, unsigned depth) {
   if (depth > 128) return true;
   for (uint32_t i = 0; i < count; ++i) {
     const DynAstStmt *st = &a->statements[a->children[start + i]];
     if (st->kind == DYN_STMT_RETURN && vet_expr_mentions_local(a, st->expression, lid, 0))
       return true;
+    if (st->kind == DYN_STMT_LOCAL && st->local_id != lid && st->local_id < a->local_count &&
+        st->expression != DYN_NO_EXPR &&
+        type_has_pointers((DynAstProgram *)a, a->expressions[st->expression].type, 0) &&
+        vet_expr_mentions_local(a, st->expression, lid, 0)) {
+      bool seen = false;
+      for (size_t v = 0; v < visited_count; ++v)
+        if (visited[v] == st->local_id) { seen = true; break; }
+      if (!seen && visited_count < 16) {
+        visited[visited_count] = st->local_id;
+        if (vet_local_escapes_impl(a, loop_start, loop_count, loop_start, loop_count,
+                                   st->local_id, loop_bdepth, visited, visited_count + 1, depth + 1))
+          return true;
+      }
+    }
     if (st->kind == DYN_STMT_ASSIGN && st->expression != DYN_NO_EXPR &&
         type_has_pointers((DynAstProgram *)a, a->expressions[st->expression].type, 0) &&
         vet_expr_mentions_local(a, st->expression, lid, 0)) {
       uint32_t tloc = st->target != DYN_NO_EXPR ? sema_expr_root_local(a, st->target) : st->local_id;
       if (tloc == UINT32_MAX || (tloc < a->local_count && a->locals[tloc].depth <= loop_bdepth))
         return true;
+      if (tloc != lid && tloc < a->local_count) {
+        bool seen = false;
+        for (size_t v = 0; v < visited_count; ++v)
+          if (visited[v] == tloc) { seen = true; break; }
+        if (!seen && visited_count < 16) {
+          visited[visited_count] = tloc;
+          if (vet_local_escapes_impl(a, loop_start, loop_count, loop_start, loop_count,
+                                     tloc, loop_bdepth, visited, visited_count + 1, depth + 1))
+            return true;
+        }
+      }
     }
     if (st->kind == DYN_STMT_EXPR && st->expression != DYN_NO_EXPR) {
       const DynAstExpr *e = &a->expressions[st->expression];
@@ -10583,11 +10610,22 @@ static bool vet_local_escapes_block(const DynAstProgram *a, uint32_t start, uint
         uint32_t tloc = sema_expr_root_local(a, e->left);
         if (tloc == UINT32_MAX || (tloc < a->local_count && a->locals[tloc].depth <= loop_bdepth))
           return true;
+        if (tloc != lid && tloc < a->local_count) {
+          bool seen = false;
+          for (size_t v = 0; v < visited_count; ++v)
+            if (visited[v] == tloc) { seen = true; break; }
+          if (!seen && visited_count < 16) {
+            visited[visited_count] = tloc;
+            if (vet_local_escapes_impl(a, loop_start, loop_count, loop_start, loop_count,
+                                       tloc, loop_bdepth, visited, visited_count + 1, depth + 1))
+              return true;
+          }
+        }
       }
       if (e->kind == DYN_EXPR_CALL && e->item_count >= 2 &&
           vet_expr_mentions_local(a, st->expression, lid, 0)) {
-        /* Passing `lid` alongside a mutable pointer to an outer local (e.g. `json.add(groups, row)`)
-           may attach `lid` into that outer structure. */
+        /* Passing `lid` alongside a mutable pointer to an outer or escaping local
+           (e.g. `json.add(groups, row)`) may attach `lid` into that structure. */
         for (uint32_t k = 0; k < e->item_count; ++k) {
           DynExprId arg = a->items[e->item_start + k].expression;
           if (arg == DYN_NO_EXPR || arg >= a->expression_count) continue;
@@ -10596,13 +10634,34 @@ static bool vet_local_escapes_block(const DynAstProgram *a, uint32_t start, uint
           uint32_t tloc = sema_expr_root_local(a, arg);
           if (tloc != lid && (tloc == UINT32_MAX || (tloc < a->local_count && a->locals[tloc].depth <= loop_bdepth)))
             return true;
+          if (tloc != lid && tloc < a->local_count) {
+            bool seen = false;
+            for (size_t v = 0; v < visited_count; ++v)
+              if (visited[v] == tloc) { seen = true; break; }
+            if (!seen && visited_count < 16) {
+              visited[visited_count] = tloc;
+              if (vet_local_escapes_impl(a, loop_start, loop_count, loop_start, loop_count,
+                                         tloc, loop_bdepth, visited, visited_count + 1, depth + 1))
+                return true;
+            }
+          }
         }
       }
     }
-    if (vet_local_escapes_block(a, st->body_start, st->body_count, lid, loop_bdepth, depth + 1)) return true;
-    if (vet_local_escapes_block(a, st->else_start, st->else_count, lid, loop_bdepth, depth + 1)) return true;
+    if (vet_local_escapes_impl(a, st->body_start, st->body_count, loop_start, loop_count,
+                               lid, loop_bdepth, visited, visited_count, depth + 1))
+      return true;
+    if (vet_local_escapes_impl(a, st->else_start, st->else_count, loop_start, loop_count,
+                               lid, loop_bdepth, visited, visited_count, depth + 1))
+      return true;
   }
   return false;
+}
+static bool vet_local_escapes_block(const DynAstProgram *a, uint32_t start, uint32_t count,
+                                    uint32_t lid, uint32_t loop_bdepth, unsigned depth) {
+  uint32_t visited[16];
+  visited[0] = lid;
+  return vet_local_escapes_impl(a, start, count, start, count, lid, loop_bdepth, visited, 1, depth);
 }
 static bool vet_same_key(const DynAstProgram *a, DynExprId x, DynExprId y, const DynSource *s) {
   if (x == DYN_NO_EXPR || y == DYN_NO_EXPR || x >= a->expression_count || y >= a->expression_count) return false;
@@ -10661,20 +10720,94 @@ static bool vet_block_has_reserve(const DynAstProgram *a, uint32_t start, uint32
   }
   return false;
 }
+static bool vet_expr_allocates(const DynAstProgram *a, DynExprId id, unsigned depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 128) return false;
+  const DynAstExpr *e = &a->expressions[id];
+  if (e->kind == DYN_EXPR_ALLOC || e->kind == DYN_EXPR_TRY_ALLOC || e->kind == DYN_EXPR_CLONE)
+    return true;
+  if (e->kind == DYN_EXPR_CALL && e->integer < a->function_count && a->functions[e->integer].in_region)
+    return true;
+  if (e->kind == DYN_EXPR_INDIRECT_CALL && e->integer < a->fn_type_count && a->fn_types[e->integer].in_region)
+    return true;
+  if (vet_expr_allocates(a, e->left, depth + 1)) return true;
+  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE &&
+      vet_expr_allocates(a, e->right, depth + 1))
+    return true;
+  if (e->kind == DYN_EXPR_SLICE && vet_expr_allocates(a, (DynExprId)e->integer, depth + 1))
+    return true;
+  if (dyn_expr_has_block(e)) return false;
+  if (e->kind != DYN_EXPR_OFFSET) {
+    for (uint32_t i = 0; i < e->item_count; ++i)
+      if (vet_expr_allocates(a, a->items[e->item_start + i].expression, depth + 1))
+        return true;
+  }
+  return false;
+}
+static bool vet_expr_passes_mut_ptr(const DynAstProgram *a, DynExprId id, unsigned depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 128) return false;
+  const DynAstExpr *e = &a->expressions[id];
+  if (e->kind == DYN_EXPR_CALL || e->kind == DYN_EXPR_INDIRECT_CALL) {
+    for (uint32_t k = 0; k < e->item_count; ++k) {
+      DynExprId arg = a->items[e->item_start + k].expression;
+      if (arg == DYN_NO_EXPR || arg >= a->expression_count) continue;
+      DynType at = underlying_type((DynAstProgram *)a, a->expressions[arg].type);
+      if (dyn_type_is_pointer(at) && !a->pointers[at - DYN_TYPE_POINTER_BASE].is_const)
+        return true;
+      if (vet_expr_passes_mut_ptr(a, arg, depth + 1)) return true;
+    }
+    return false;
+  }
+  if (vet_expr_passes_mut_ptr(a, e->left, depth + 1)) return true;
+  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE &&
+      vet_expr_passes_mut_ptr(a, e->right, depth + 1))
+    return true;
+  if (!dyn_expr_has_block(e) && e->kind != DYN_EXPR_OFFSET) {
+    for (uint32_t i = 0; i < e->item_count; ++i)
+      if (vet_expr_passes_mut_ptr(a, a->items[e->item_start + i].expression, depth + 1))
+        return true;
+  }
+  return false;
+}
 static void vet_check_loop_reserve(DynAstProgram *a, const DynSource *s,
                                    uint32_t outer_start, uint32_t outer_count,
                                    const DynAstStmt *for_st) {
-  if (!for_st->for_range && for_st->target == DYN_NO_EXPR) return;
+  bool bounded_cond = false;
+  if (for_st->expression != DYN_NO_EXPR && for_st->expression < a->expression_count) {
+    const DynAstExpr *ce = &a->expressions[for_st->expression];
+    bounded_cond = (ce->kind == DYN_EXPR_BINARY && (ce->op == DYN_OP_LT || ce->op == DYN_OP_LE));
+  }
+  if (!for_st->for_range && for_st->target == DYN_NO_EXPR && !bounded_cond) return;
+  uint32_t warned[16];
+  size_t warned_count = 0;
   for (uint32_t i = 0; i < for_st->body_count; ++i) {
     const DynAstStmt *st = &a->statements[a->children[for_st->body_start + i]];
-    if (st->kind != DYN_STMT_EXPR || st->expression == DYN_NO_EXPR || st->expression >= a->expression_count)
-      continue;
-    const DynAstExpr *e = &a->expressions[st->expression];
-    if (e->kind != DYN_EXPR_PUSH) continue;
-    uint32_t loc = sema_expr_root_local(a, e->left);
+    uint32_t loc = UINT32_MAX;
+    DynSpan warn_span = st->span;
+    bool is_map = false;
+    if (st->kind == DYN_STMT_EXPR && st->expression != DYN_NO_EXPR && st->expression < a->expression_count) {
+      const DynAstExpr *e = &a->expressions[st->expression];
+      if (e->kind == DYN_EXPR_PUSH) {
+        loc = sema_expr_root_local(a, e->left);
+        warn_span = e->span;
+      } else if (e->kind == DYN_EXPR_UPSERT) {
+        loc = sema_expr_root_local(a, e->left);
+        warn_span = e->span;
+        is_map = true;
+      }
+    } else if (st->kind == DYN_STMT_ASSIGN && st->target != DYN_NO_EXPR &&
+               st->target < a->expression_count &&
+               a->expressions[st->target].boolean && expr_map_index(a, st->target)) {
+      loc = sema_expr_root_local(a, a->expressions[st->target].left);
+      warn_span = a->expressions[st->target].span;
+      is_map = true;
+    }
     if (loc == UINT32_MAX || loc >= a->local_count) continue;
-    if (!dyn_array_info(a, a->locals[loc].type)) continue;
-    /* Only flag when the `[..]T` is a fresh local declared in the enclosing block without `#reserve`. */
+    if (is_map ? !map_info(a, a->locals[loc].type) : !dyn_array_info(a, a->locals[loc].type)) continue;
+    bool already = false;
+    for (size_t w = 0; w < warned_count; ++w)
+      if (warned[w] == loc) { already = true; break; }
+    if (already) continue;
+    /* Only flag when the container is a fresh local declared in the enclosing block without `#reserve`. */
     bool declared_here = false;
     for (uint32_t j = 0; j < outer_count; ++j) {
       const DynAstStmt *ost = &a->statements[a->children[outer_start + j]];
@@ -10685,8 +10818,11 @@ static void vet_check_loop_reserve(DynAstProgram *a, const DynSource *s,
       }
     }
     if (declared_here && !vet_block_has_reserve(a, outer_start, outer_count, loc, 0)) {
-      sema_vet_note(s, e->span, false,
-                    "unconditional '#push' in a bounded loop without '#reserve'; call '#reserve(&xs, count)' before the loop to avoid resize copies");
+      if (warned_count < 16) warned[warned_count++] = loc;
+      sema_vet_note(s, warn_span, false,
+                    is_map
+                        ? "unconditional map insert in a bounded loop without '#reserve'; call '#reserve(&m, count)' before the loop to avoid rehash copies"
+                        : "unconditional '#push' in a bounded loop without '#reserve'; call '#reserve(&xs, count)' before the loop to avoid resize copies");
     }
   }
 }
@@ -10738,6 +10874,90 @@ static int vet_mutex_call_kind(DynAstProgram *a, const DynSource *s, DynExprId i
     return -1;
   return 0;
 }
+static bool vet_path_has_segment(const char *path, const char *seg) {
+  if (!path) return false;
+  size_t slen = strlen(seg);
+  for (const char *p = path; *p; ++p) {
+    if ((p == path || p[-1] == '/' || p[-1] == '\\') &&
+        !strncmp(p, seg, slen) && (p[slen] == '/' || p[slen] == '\\'))
+      return true;
+  }
+  return false;
+}
+static bool vet_name_eq(const char *name, size_t len, const char *lit) {
+  return strlen(lit) == len && !memcmp(name, lit, len);
+}
+static bool vet_name_starts(const char *name, size_t len, const char *prefix) {
+  size_t plen = strlen(prefix);
+  return len >= plen && !memcmp(name, prefix, plen);
+}
+static bool vet_is_testing_assert_call(const DynAstProgram *a, const DynSource *s, DynExprId id) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count) return false;
+  const DynAstExpr *e = &a->expressions[id];
+  if (e->kind != DYN_EXPR_CALL || e->integer >= a->function_count) return false;
+  const DynAstFn *fn = &a->functions[e->integer];
+  const char *path, *text; size_t length, at;
+  dyn_source_position(s, fn->name.start_byte, &path, &text, &length, &at);
+  if (!vet_path_has_segment(path, "std/testing")) return false;
+  const char *name = NULL; size_t len = 0;
+  vet_strip_module_prefix(s, fn->name, &name, &len);
+  return vet_name_starts(name, len, "expect") || vet_name_eq(name, len, "fail");
+}
+static bool vet_fn_is_blocking_io(const DynSource *s, const DynAstFn *fn) {
+  const char *path, *text; size_t length, at;
+  dyn_source_position(s, fn->name.start_byte, &path, &text, &length, &at);
+  if (!path) return false;
+  const char *name = NULL; size_t len = 0;
+  vet_strip_module_prefix(s, fn->name, &name, &len);
+  if (vet_path_has_segment(path, "std/time"))
+    return vet_name_starts(name, len, "sleep");
+  if (vet_path_has_segment(path, "std/net"))
+    return vet_name_eq(name, len, "dial") || vet_name_eq(name, len, "connect") ||
+           vet_name_eq(name, len, "accept") || vet_name_eq(name, len, "read") ||
+           vet_name_eq(name, len, "write") || vet_name_eq(name, len, "send") ||
+           vet_name_eq(name, len, "recv") || vet_name_starts(name, len, "resolve") ||
+           vet_name_starts(name, len, "lookup");
+  if (vet_path_has_segment(path, "std/http"))
+    return vet_name_eq(name, len, "fetch") || vet_name_eq(name, len, "client_fetch") ||
+           vet_name_eq(name, len, "get") || vet_name_eq(name, len, "post") ||
+           vet_name_eq(name, len, "put") || vet_name_eq(name, len, "delete") ||
+           vet_name_eq(name, len, "request") || vet_name_eq(name, len, "send") ||
+           vet_name_eq(name, len, "respond") || vet_name_eq(name, len, "write") ||
+           vet_name_eq(name, len, "json") || vet_name_eq(name, len, "text") ||
+           vet_name_eq(name, len, "html") || vet_name_eq(name, len, "bytes") ||
+           vet_name_eq(name, len, "file") || vet_name_eq(name, len, "serve");
+  if (vet_path_has_segment(path, "std/fs"))
+    return vet_name_starts(name, len, "read") || vet_name_starts(name, len, "write") ||
+           vet_name_eq(name, len, "append") || vet_name_eq(name, len, "open") ||
+           vet_name_eq(name, len, "create") || vet_name_eq(name, len, "remove") ||
+           vet_name_eq(name, len, "rename") || vet_name_eq(name, len, "copy") ||
+           vet_name_eq(name, len, "sync") || vet_name_eq(name, len, "stat") ||
+           vet_name_eq(name, len, "metadata") || vet_name_eq(name, len, "link_metadata") ||
+           vet_name_starts(name, len, "make_directory");
+  if (vet_path_has_segment(path, "std/process"))
+    return vet_name_eq(name, len, "run") || vet_name_eq(name, len, "exec") ||
+           vet_name_eq(name, len, "spawn") || vet_name_eq(name, len, "wait") ||
+           vet_name_eq(name, len, "output");
+  return false;
+}
+static bool vet_expr_has_blocking_io(const DynAstProgram *a, const DynSource *s,
+                                     DynExprId id, unsigned depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 128) return false;
+  const DynAstExpr *e = &a->expressions[id];
+  if (e->kind == DYN_EXPR_CALL && e->integer < a->function_count &&
+      vet_fn_is_blocking_io(s, &a->functions[e->integer]))
+    return true;
+  if (vet_expr_has_blocking_io(a, s, e->left, depth + 1)) return true;
+  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE &&
+      vet_expr_has_blocking_io(a, s, e->right, depth + 1))
+    return true;
+  if (!dyn_expr_has_block(e) && e->kind != DYN_EXPR_OFFSET) {
+    for (uint32_t i = 0; i < e->item_count; ++i)
+      if (vet_expr_has_blocking_io(a, s, a->items[e->item_start + i].expression, depth + 1))
+        return true;
+  }
+  return false;
+}
 static void vet_region_walk_block(DynAstProgram *a, const DynSource *s,
                                   uint32_t start, uint32_t count,
                                   bool in_loop, uint32_t loop_bdepth,
@@ -10763,12 +10983,17 @@ static void vet_region_walk_block(DynAstProgram *a, const DynSource *s,
         sema_vet_note(s, st->span, false,
                       "allocating inside a mutex lock increases contention; create regions or build values outside the lock");
       } else if (st->kind != DYN_STMT_IN) {
-        bool allocs = (st->expression != DYN_NO_EXPR && vet_expr_uses_region(a, st->expression, UINT32_MAX, 0)) ||
-                      (st->kind == DYN_STMT_ASSIGN && st->target != DYN_NO_EXPR &&
-                       a->expressions[st->target].boolean && expr_map_index(a, st->target));
-        if (allocs) {
+        if (st->expression != DYN_NO_EXPR && vet_expr_has_blocking_io(a, s, st->expression, 0)) {
           sema_vet_note(s, st->span, false,
-                        "allocating inside a mutex lock increases contention; build values outside the lock or keep the critical section allocation-free");
+                        "blocking I/O or sleep while holding a mutex lock stalls other threads; release the lock before network, HTTP, file, subprocess, or sleep calls");
+        } else {
+          bool allocs = (st->expression != DYN_NO_EXPR && vet_expr_uses_region(a, st->expression, UINT32_MAX, 0)) ||
+                        (st->kind == DYN_STMT_ASSIGN && st->target != DYN_NO_EXPR &&
+                         a->expressions[st->target].boolean && expr_map_index(a, st->target));
+          if (allocs) {
+            sema_vet_note(s, st->span, false,
+                          "allocating inside a mutex lock increases contention; build values outside the lock or keep the critical section allocation-free");
+          }
         }
       }
     }
@@ -10779,21 +11004,59 @@ static void vet_region_walk_block(DynAstProgram *a, const DynSource *s,
     }
     if (st->kind == DYN_STMT_FOR) {
       vet_check_loop_reserve(a, s, start, count, st);
-      uint32_t bdepth = (st->local_id < a->local_count && a->locals[st->local_id].depth > 0)
-                            ? (a->locals[st->local_id].depth - 1) : loop_bdepth;
+      uint32_t bdepth = loop_bdepth;
+      if (st->local_id < a->local_count && a->locals[st->local_id].depth > 0) {
+        bdepth = a->locals[st->local_id].depth - 1;
+      } else {
+        for (uint32_t k = 0; k < st->body_count; ++k) {
+          const DynAstStmt *bst = &a->statements[a->children[st->body_start + k]];
+          if (bst->kind == DYN_STMT_LOCAL && bst->local_id < a->local_count &&
+              a->locals[bst->local_id].depth > 0) {
+            bdepth = a->locals[bst->local_id].depth - 1;
+            break;
+          }
+        }
+      }
       vet_region_walk_block(a, s, st->body_start, st->body_count, true, bdepth,
                             st->body_start, st->body_count, lock_held, depth + 1);
       continue;
     }
-    if (in_loop && st->kind == DYN_STMT_LOCAL && st->local_id < a->local_count &&
-        st->expression != DYN_NO_EXPR && st->expression < a->expression_count) {
-      const DynAstExpr *init = &a->expressions[st->expression];
-      bool is_reg_alloc = init->kind == DYN_EXPR_ALLOC || init->kind == DYN_EXPR_TRY_ALLOC || init->kind == DYN_EXPR_CLONE ||
-                          (init->kind == DYN_EXPR_CALL && init->integer < a->function_count &&
-                           a->functions[init->integer].in_region);
-      if (is_reg_alloc && !vet_local_escapes_block(a, loop_start, loop_count, st->local_id, loop_bdepth, 0)) {
+    if (in_loop && st->kind == DYN_STMT_LOCAL && st->local_id < a->local_count) {
+      if (st->expression != DYN_NO_EXPR && st->expression < a->expression_count) {
+        if (vet_expr_allocates(a, st->expression, 0) &&
+            !vet_local_escapes_block(a, loop_start, loop_count, st->local_id, loop_bdepth, 0)) {
+          sema_vet_note(s, st->span, false,
+                        "loop-local allocation lives in an outer region and grows every iteration; wrap loop work in 'region scratch { ... }'");
+        }
+      } else if ((dyn_array_info(a, a->locals[st->local_id].type) ||
+                  map_info(a, a->locals[st->local_id].type)) &&
+                 !vet_local_escapes_block(a, loop_start, loop_count, st->local_id, loop_bdepth, 0)) {
         sema_vet_note(s, st->span, false,
-                      "loop-local allocation lives in an outer region and grows every iteration; wrap loop work in 'region scratch { ... }'");
+                      "loop-local container allocates in an outer region every iteration; wrap loop work in 'region scratch { ... }' or hoist outside the loop with '#clear'");
+      }
+    }
+    if (in_loop && st->kind == DYN_STMT_ASSIGN && st->expression != DYN_NO_EXPR &&
+        st->expression < a->expression_count) {
+      uint32_t tloc = st->target != DYN_NO_EXPR ? sema_expr_root_local(a, st->target) : st->local_id;
+      if (tloc != UINT32_MAX && tloc < a->local_count &&
+          a->locals[tloc].depth <= loop_bdepth &&
+          (st->target == DYN_NO_EXPR || a->expressions[st->target].kind == DYN_EXPR_NAME) &&
+          underlying_type(a, a->locals[tloc].type) == DYN_TYPE_STRING &&
+          vet_expr_allocates(a, st->expression, 0) &&
+          vet_expr_mentions_local(a, st->expression, tloc, 0)) {
+        sema_vet_note(s, st->span, false,
+                      "O(N^2) string growth in a loop: reassigning an outer 'str' from an allocating expression copies the whole string every iteration; use 'strings.Builder' (or '[..]u8' with '#reserve')");
+      }
+    }
+    if (in_loop && st->kind == DYN_STMT_EXPR && st->expression != DYN_NO_EXPR &&
+        st->expression < a->expression_count) {
+      const DynAstExpr *e = &a->expressions[st->expression];
+      if (e->kind != DYN_EXPR_PUSH && e->kind != DYN_EXPR_UPSERT && e->kind != DYN_EXPR_RESERVE &&
+          !vet_is_testing_assert_call(a, s, st->expression) &&
+          vet_expr_allocates(a, st->expression, 0) &&
+          !vet_expr_passes_mut_ptr(a, st->expression, 0)) {
+        sema_vet_note(s, st->span, false,
+                      "loop statement allocates in an outer region every iteration; wrap loop work in 'region scratch { ... }'");
       }
     }
     if (st->kind == DYN_STMT_IF && st->expression != DYN_NO_EXPR && st->expression < a->expression_count) {
@@ -10834,7 +11097,21 @@ static bool vet_is_tiny_region_struct(DynAstProgram *a, DynType t) {
   }
   return has_reg && non_reg > 0 && non_reg <= 2;
 }
-static void vet_regions(DynAstProgram *a, const DynSource *s) {
+static void vet_regions(Sema *sema, DynAstProgram *a, const DynSource *s) {
+  /* 0. Large static globals (>= 1 MiB) bloating .bss / process memory. */
+  for (uint32_t i = 0; i < a->global_count; ++i) {
+    const DynAstGlobal *g = &a->globals[i];
+    if (g->is_const || g->foreign || g->name.end_byte <= g->name.start_byte) continue;
+    if (dyn_ast_type_is_open(a, g->type)) continue;
+    uint64_t sz = sema_type_layout(sema, a, g->type, false);
+    if (sz >= 1024ULL * 1024ULL) {
+      char msg[256];
+      snprintf(msg, sizeof(msg),
+               "large static global (%llu KiB) bloats '.bss' and process memory; allocate on demand in a 'region' or store pointers '[N]*T' instead of inline '[N]T'",
+               (unsigned long long)(sz / 1024ULL));
+      sema_vet_note(s, g->name, false, msg);
+    }
+  }
   /* 1. Dead `mem: region` field on a struct that has no pointer, slice, str, or container fields,
         and advisory on tiny `mem: region` structs stored in `[..]T` / `map[K]V`. */
   for (uint32_t i = 0; i < a->struct_count; ++i) {
@@ -10963,7 +11240,7 @@ bool dyn_sema_base(DynAstProgram *a, const DynSource *s, unsigned *errors) {
     vet_unreleased_nocopy(a, s);
     vet_unread_state(a, s);
     vet_format_templates(a, s);
-    vet_regions(a, s);
+    vet_regions(&sema, a, s);
     for (size_t i = 0; i < a->expression_count; ++i) {
       const DynAstExpr *e = &a->expressions[i];
       if (e->kind == DYN_EXPR_BINARY && e->op == DYN_OP_MUL &&

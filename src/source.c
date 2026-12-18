@@ -559,7 +559,10 @@ static const char region_prelude[] =
     "extern fn dyn_region_bytes_eq \"dyn_region_bytes_eq\"(a: rawptr, b: rawptr, len: usize) bool\n"
     "extern fn dyn_region_set_stats \"dyn_region_set_stats\"(enabled: u64)\n"
     "extern fn dyn_region_report_stats \"dyn_region_report_stats\"()\n"
-    "extern fn dyn_region_used \"dyn_region_used\"(hdr: rawptr) usize\n";
+    "extern fn dyn_region_used \"dyn_region_used\"(hdr: rawptr) usize\n"
+    "extern fn dyn_region_allocs \"dyn_region_allocs\"(hdr: rawptr) u64\n"
+    "extern fn dyn_region_total_allocs \"dyn_region_total_allocs\"() u64\n"
+    "extern fn dyn_region_total_bytes \"dyn_region_total_bytes\"() u64\n";
 static bool source_mentions_region(const char *text, size_t len) {
   if (!text || len < 4) return false;
   return strstr(text, "region") != NULL || strstr(text, "[..]") != NULL ||

@@ -4128,11 +4128,13 @@ needs an operating system.
 - `fn expect_contains(haystack: str, needle: str, message: str)`: Panics unless haystack contains needle.
 - `fn expect_bytes_contains(haystack: []const u8, needle: []const u8, message: str)`: Panics unless raw haystack contains raw needle.
 - `fn expect_empty(text: str, message: str)`: Panics unless text is empty.
-- `struct AllocMark { used: usize, }`: Snapshot of the active region's used bytes taken by alloc_begin for expect_no_alloc and expect_alloc_at_most.
-- `fn alloc_begin() AllocMark in region out`: Captures the active region's current used bytes.
+- `struct AllocMark { used: usize, allocs: u64, }`: Snapshot of the active region's used bytes and allocation count taken by alloc_begin for expect_no_alloc, expect_alloc_at_most, and ...
+- `fn alloc_begin() AllocMark in region out`: Captures the active region's current used bytes and allocation count.
 - `fn alloc_used(mark: AllocMark) usize in region out`: Bytes allocated in the active region since mark.
+- `fn alloc_count(mark: AllocMark) u64 in region out`: Number of allocations performed in the active region since mark.
 - `fn expect_alloc_at_most(mark: AllocMark, max_bytes: usize, message: str) in region out`: Panics if more than max_bytes were allocated in the active region since mark.
-- `fn expect_no_alloc(mark: AllocMark, message: str) in region out`: Panics if any bytes were allocated in the active region since mark.
+- `fn expect_alloc_count_at_most(mark: AllocMark, max_allocs: u64, message: str) in region out`: Panics if more than max_allocs allocations occurred in the active region since mark.
+- `fn expect_no_alloc(mark: AllocMark, message: str) in region out`: Panics if any bytes or allocations occurred in the active region since mark.
 - `fn expect_snapshot(path: str, actual: str)`: Compares actual against the snapshot file at path.
 - `fn expect_snapshot_named(name: str, actual: str)`: Like expect_snapshot, storing the snapshot under "snapshots/<name>.snap".
 - `struct Benchmark { started: clock.Instant, iterations: usize }`

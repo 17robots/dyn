@@ -775,6 +775,13 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
                "        }\n"
                "      }\n"
                "    }\n"
+               "    dyn_region_set_stats(1)\n"
+               "    __dyn_a0 := dyn_region_total_allocs()\n"
+               "    __dyn_b0 := dyn_region_total_bytes()\n"
+               "    %s()\n"
+               "    __dyn_allocs := dyn_region_total_allocs() - __dyn_a0\n"
+               "    __dyn_bytes := dyn_region_total_bytes() - __dyn_b0\n"
+               "    dyn_region_set_stats(0)\n"
                "    __dyn_out := __dyn_fmt.buffer(__dyn_buf[..])\n"
                "    __dyn_fmt.write(&__dyn_out, \"BENCH %s: iters=\")\n"
                "    __dyn_fmt.write_u64(&__dyn_out, __dyn_iters)\n"
@@ -782,9 +789,13 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
                "    __dyn_fmt.write_i64(&__dyn_out, __dyn_samples[5])\n"
                "    __dyn_fmt.write(&__dyn_out, \" ns/op max=\")\n"
                "    __dyn_fmt.write_i64(&__dyn_out, __dyn_samples[10])\n"
-               "    __dyn_fmt.write(&__dyn_out, \" ns/op\")\n"
+               "    __dyn_fmt.write(&__dyn_out, \" ns/op allocs=\")\n"
+               "    __dyn_fmt.write_u64(&__dyn_out, __dyn_allocs)\n"
+               "    __dyn_fmt.write(&__dyn_out, \"/op bytes=\")\n"
+               "    __dyn_fmt.write_u64(&__dyn_out, __dyn_bytes)\n"
+               "    __dyn_fmt.write(&__dyn_out, \"/op\")\n"
                "    __dyn_console.println(__dyn_fmt.text(&__dyn_out))\n",
-               targets[i].name, targets[i].name, targets[i].name);
+               targets[i].name, targets[i].name, targets[i].name, targets[i].name);
     } else {
       snprintf(blk, sizeof(blk),
                "    __dyn_k: u64 = 0\n"

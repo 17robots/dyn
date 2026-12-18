@@ -524,7 +524,8 @@ def inspect(path, debug):
         b'dyn_region_clear', b'dyn_region_adopt', b'dyn_region_clone_bytes',
         b'dyn_region_memmove', b'dyn_region_map_seed', b'dyn_region_hash_bytes',
         b'dyn_region_bytes_eq', b'dyn_region_set_stats', b'dyn_region_report_stats',
-        b'dyn_region_used',
+        b'dyn_region_used', b'dyn_region_allocs', b'dyn_region_total_allocs',
+        b'dyn_region_total_bytes',
     }
     # Three generic templates; each instance a caller still calls keeps a
     # symbol (`name.T`); small ones inlined at every use keep none. Fixed

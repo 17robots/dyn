@@ -4,10 +4,11 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.79
+## Release 0.1.0-preview.80
 
-- **Fix `--race` loop-condition & short-circuit lowering (`sema_errors.inc`):** `el_expr_scan` now accounts for `--race` read hooks (mutable globals, pointer derefs, pointer field accesses, and slice indexing) so `for` loop conditions and `&&`/`||` short-circuit right-hand sides are never hoisted out of the loop or past the guard (fixing intermittent hangs during `map` rehash probing and guarded slice/pointer checks under `--race`).
-- **Fix macOS Apple Silicon 16 KiB virtual-lane alignment (`runtime/support`):** Use platform page size (`16384` on Darwin, `4096` elsewhere) for `region_page` so virtual-lane commits, discards, and block rounding stay 16 KiB-aligned on Apple Silicon, with `MAP_FIXED` anonymous fallback in Darwin `runtime_commit_va` if `mprotect` rejects raising protection on a `PROT_NONE` reservation.
+- **Exact runtime allocation counting (`runtime/support/region.dyn`, `--region-stats`):** - Track per-region allocation counts (`RegionHeader.allocs`, `RegionStat.allocs`) on every region allocation path with zero lock overhead on the hot path, and expose `dyn_region_allocs`, `dyn_region_total_allocs`, and `dyn_region_total_bytes`.
+- **Allocation metrics in `std/testing` and `dyn bench`:** - Extend `testing.AllocMark` to record allocation counts alongside used bytes, add `testing.alloc_count(mark)` and `testing.expect_alloc_count_at_most(mark, max_allocs, message)`, and tighten `testing.expect_no_alloc` to verify both zero bytes and zero allocations.
+- **Expanded `dyn vet` performance & memory diagnostics (`src/sema.c`):** - Flag large static globals (`>= 1 MiB`) that bloat `.bss` / process memory.
 
 ## Language lexicon
 
@@ -53,7 +54,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **168 modules** (3,723 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **168 modules** (3,725 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |

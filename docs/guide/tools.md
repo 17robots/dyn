@@ -278,17 +278,25 @@ Dyn makes the common memory mistakes compile-time errors and catches the rest ch
   returning an `any` or error value that holds one, escaping an inner `region`
   or `in x.mem` block, copying a `nocopy` `region`/`[..]T`/`map[K]V`, and
   mutating a container while a local borrow is still used.
-- `dyn vet` flags region performance traps (dead `mem: region` fields, tiny
-  `region`-owning structs in collections, unused `in region`, loop-local
-  allocations in outer regions, missing `#reserve`, double map lookups), a
-  local's address stored through a parameter, and closing two copies of one handle.
+- `dyn vet` flags memory & performance traps: dead `mem: region` fields, tiny
+  `region`-owning structs in collections, unused `in region`, large static
+  globals (`>= 1 MiB` bloating `.bss`), `O(N^2)` string growth in loops,
+  loop-local allocations and scratch containers in outer regions, allocating
+  statements in outer-region loops, missing `#reserve` on loops growing `[..]T`
+  or `map[K]V`, blocking I/O or sleep and allocations inside a mutex lock,
+  double map lookups, a local's address stored through a parameter, and closing
+  two copies of one handle.
 - `--check-memory` disables container free-list reuse, poisons and faults freed
   region pages and returned address-taken locals so stale accesses stop at first
   use. `dyn test --strict` turns it on alongside `--race` and overflow checks.
 - `--region-stats` (with `dyn build` or `dyn run`) prints a tab-separated table
   at program exit with each region's `label`, `entries`, `peak_bytes`,
-  `total_bytes`, `os_maps`, and `resizes` so you can size `limit:` and `block:`
-  options from real measurements.
+  `total_bytes`, `os_maps`, `resizes`, and `allocs` so you can size `limit:`
+  and `block:` options and track allocation counts from real measurements.
+- `std/testing` provides `alloc_begin()`, `alloc_used(mark)`,
+  `alloc_count(mark)`, `expect_no_alloc`, `expect_alloc_at_most`, and
+  `expect_alloc_count_at_most`, and `dyn bench` prints `allocs/op` and
+  `bytes/op` alongside `ns/op`.
 
 Follow the [memory rules](memory.md) for the rest.
 
