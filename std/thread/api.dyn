@@ -47,6 +47,8 @@ pub struct Spawner {
 //   t := try thread.spawn(work, &job, thread.SpawnOptions{})
 //   defer thread.join(t) catch {}
 pub fn spawn<C>(entry: fn(*C), context: *C, options: SpawnOptions) *Thread!io.IoErr in region {
+  #assert(!#typeof(*C).has_region_ptr && !#typeof(C).has_region_ptr,
+    "thread.spawn: cannot share a '*region' across threads; give each thread its own 'region' or move an owned 'mem: region' through a channel")
   #tie(return, context)
   #tie(return, options)
   if entry == nil { fail .InvalidInput }
@@ -83,6 +85,8 @@ pub fn scope() Scope {
 // Starts entry(context) inside scope, as spawn does. context must stay
 // alive and unmoved until scope_join.
 pub fn scope_spawn<C>(scope: *Scope, entry: fn(*C), context: *C, options: SpawnOptions) !io.IoErr in region {
+  #assert(!#typeof(*C).has_region_ptr && !#typeof(C).has_region_ptr,
+    "thread.scope_spawn: cannot share a '*region' across threads; give each thread its own 'region' or move an owned 'mem: region' through a channel")
   #tie(scope, context)
   #tie(scope, options)
   started := try spawn(entry, context, options)
@@ -116,6 +120,8 @@ pub fn scope_join(scope: *Scope) {
 // When a thread cannot start, the parts already started finish and the
 // failure is returned; the remaining parts do not run.
 pub fn parallel_for<C>(count: usize, context: *const C, body: fn(*const C, usize, usize)) !io.IoErr {
+  #assert(!#typeof(*C).has_region_ptr && !#typeof(C).has_region_ptr,
+    "thread.parallel_for: cannot share a '*region' across worker threads; create a 'region' inside each worker instead")
   if count == 0 { return }
   parts := cpu_count()
   if parts > count {

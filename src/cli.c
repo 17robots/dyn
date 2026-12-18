@@ -62,7 +62,7 @@ void dyn_cli_help(const char *command) {
     if (!strcmp(command, "test") || !strcmp(command, "bench") || !strcmp(command, "fuzz")) {
       printf("Usage: dyn %s [options] [directory]\n\n"
              "Discover and run %s_* functions (including *_test.dyn).\n"
-             "Options: --filter <substring>  --iterations <count>  --watch  --update  --release  --check-memory  --race  --strict\n",
+             "Options: --filter <substring>  --iterations <count>  --budget <file>  --watch  --update  --release  --check-memory  --race  --strict\n",
              command, command);
       return;
     }
@@ -98,6 +98,7 @@ void dyn_cli_help(const char *command) {
       "  --no-float  (reject float code; generated code uses no FP or SIMD registers)\n"
       "  --filter <substring>  (filter tests/benchmarks/fuzz targets by name)\n"
       "  --iterations <count>  (iteration count for dyn bench / dyn fuzz)\n"
+      "  --budget <file>  (dyn bench: enforce per-op allocs/bytes regression budget; pair with --update to record)\n"
       "  --sample-profile <text profile>  (release builds only)\n"
       "  --profile-generate <file>  (release: the program writes its branch and call counts to file when main returns)\n"
       "  --profile-use <file>  (release: inline and lay out code by the counts --profile-generate wrote)\n"
@@ -177,7 +178,7 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       o->command = "help";
       return 0;
     }
-    if (strcmp(a, "-o") == 0 || strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--targets") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--profile-generate") == 0 || strcmp(a, "--profile-use") == 0 || strcmp(a, "--backend") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0 || strcmp(a, "--board") == 0 || strcmp(a, "--runtime") == 0 || strcmp(a, "--linker-script") == 0 || strcmp(a, "--search") == 0 || strcmp(a, "--symbol") == 0 || strcmp(a, "--callers") == 0 || strcmp(a, "--file") == 0) {
+    if (strcmp(a, "-o") == 0 || strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--targets") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--profile-generate") == 0 || strcmp(a, "--profile-use") == 0 || strcmp(a, "--backend") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0 || strcmp(a, "--budget") == 0 || strcmp(a, "--board") == 0 || strcmp(a, "--runtime") == 0 || strcmp(a, "--linker-script") == 0 || strcmp(a, "--search") == 0 || strcmp(a, "--symbol") == 0 || strcmp(a, "--callers") == 0 || strcmp(a, "--file") == 0) {
       if (++i >= argc) {
         fprintf(stderr, "error: %s requires a value\n", a);
         return 2;
@@ -199,6 +200,7 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
         o->runtime_mode = argv[i];
       }
       else if (strcmp(a, "--filter") == 0) o->filter = argv[i];
+      else if (strcmp(a, "--budget") == 0) o->budget_path = argv[i];
       else if (strcmp(a, "--iterations") == 0) {
         char *end = NULL;
         errno = 0;
@@ -395,8 +397,16 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
     fprintf(stderr, "error: --symbol, --callers and --file are only supported by query\n");
     return 2;
   }
-  if (o->update_snapshots && strcmp(o->command, "test")) {
-    fprintf(stderr, "error: --update is only supported by test\n");
+  if (o->budget_path && strcmp(o->command, "bench")) {
+    fprintf(stderr, "error: --budget is only supported by bench\n");
+    return 2;
+  }
+  if (o->update_snapshots && strcmp(o->command, "test") && strcmp(o->command, "bench")) {
+    fprintf(stderr, "error: --update is only supported by test and bench\n");
+    return 2;
+  }
+  if (o->update_snapshots && !strcmp(o->command, "bench") && !o->budget_path) {
+    fprintf(stderr, "error: --update on bench requires --budget <file>\n");
     return 2;
   }
   if (o->watch && strcmp(o->command, "check") && strcmp(o->command, "vet") &&

@@ -374,10 +374,353 @@ fn main() {
   }
 }
 ''', 'references function-local storage passed into a caller'),
+    ('deref-escape-outer', '''struct Node { text: str }
+fn main() {
+  region outer {
+    dst := #alloc(Node)
+    region scratch {
+      src := #alloc(Node)
+      src.text = #clone("ephemeral")
+      dst.* = src.*
+    }
+    _ = dst.text
+  }
+}
+''', 'value escapes its enclosing region into an outer target'),
+    ('inferred-tie-shallow-clone-escape', '''struct Ext { dummy: i64 }
+struct Node {
+  kind: i32,
+  text: str,
+  ext: *Ext,
+}
+fn bad_clone(src: *const Node) *Node in region {
+  out := #alloc(Node)
+  out.* = src.*
+  out.text = #clone(src.text)
+  return out
+}
+fn main() {
+  region keep {
+    saved: *Node = nil
+    region scratch {
+      n := #alloc(Node)
+      n.text = #clone("hi")
+      n.ext = #alloc(Ext)
+      in keep { saved = bad_clone(n) }
+    }
+    _ = saved
+  }
+}
+''', 'value escapes its enclosing region into an outer target'),
+    ('inferred-tie-view-escape', '''struct Node { key: str }
+fn borrow_key(n: *const Node) str {
+  return n.key
+}
+fn main() {
+  region keep {
+    out: str = ""
+    region scratch {
+      n := #alloc(Node)
+      n.key = #clone("k")
+      out = borrow_key(n)
+    }
+    _ = out
+  }
+}
+''', 'value escapes its enclosing region into an outer target'),
+    ('inferred-tie-owner-in-region-alloc', '''struct Buf { xs: [..]u8 }
+fn append_byte(b: *Buf, v: u8) in region {
+  #push(&b.xs, v)
+}
+fn main() {
+  region outer {
+    b := Buf{}
+    region scratch {
+      append_byte(&b, 42)
+    }
+    _ = b.xs.len
+  }
+}
+''', 'cannot call retaining function inside a shorter-lived inner region'),
+    ('inferred-tie-thread-wrapper-escape', '''use "std/thread"
+fn worker(p: *i64) { _ = p.* }
+fn spawn_wrap(p: *i64) *thread.Thread!thread.IoErr in region {
+  return try thread.spawn(worker, p, thread.SpawnOptions{})
+}
+fn launch() *thread.Thread!thread.IoErr in region {
+  local: i64 = 7
+  return try spawn_wrap(&local)
+}
+fn main() {
+  region { _ = launch() catch { return } }
+}
+''', 'escapes its enclosing'),
+    ('inferred-tie-per-field-borrowed-escape', '''struct Pair { borrowed: str, fresh: str }
+fn split_pair(src: str) Pair in region {
+  return .{ borrowed: src, fresh: #clone(src) }
+}
+fn main() {
+  region keep {
+    out: str = ""
+    region scratch {
+      s := #clone("hello")
+      in keep {
+        p := split_pair(s)
+        out = p.borrowed
+      }
+    }
+    _ = out
+  }
+}
+''', 'value escapes its enclosing region into an outer target'),
+    ('inferred-tie-global-stash-escape', '''struct Node { x: i64 }
+g_node: *Node = nil
+fn stash(p: *Node) {
+  g_node = p
+}
+fn main() {
+  region scratch {
+    n := #alloc(Node{ x: 42 })
+    stash(n)
+  }
+  _ = g_node
+}
+''', 'retained argument escapes its enclosing region'),
+    ('inferred-tie-owner-field-inner-region-read', '''struct Obj { name: str }
+fn set_name(o: *Obj) in region {
+  o.name = #clone("ephemeral")
+}
+fn main() {
+  obj: Obj
+  region scratch {
+    set_name(&obj)
+  }
+  _ = obj.name
+}
+''', 'inner-region allocation whose region has already ended'),
+    ('inferred-tie-owner-field-global-escape', '''struct Obj { name: str }
+g_obj: Obj
+fn set_name(o: *Obj) in region {
+  o.name = #clone("ephemeral")
+}
+fn main() {
+  region scratch {
+    set_name(&g_obj)
+  }
+}
+''', 'cannot store region-allocated value into a global'),
+    ('inferred-tie-owner-field-param-escape', '''struct Obj { name: str }
+fn set_name(o: *Obj) in region {
+  o.name = #clone("ephemeral")
+}
+fn bad(o: *Obj) {
+  region scratch {
+    set_name(o)
+  }
+}
+fn main() {
+  obj: Obj
+  bad(&obj)
+}
+''', "cannot store inner-region allocation into a caller's parameter"),
+    ('thread-spawn-region-ptr-nosend', '''use "std/thread"
+fn worker(r: *region) { _ = r }
+fn main() {
+  region {
+    r: region
+    t := thread.spawn(worker, &r, thread.SpawnOptions{}) catch { return }
+    thread.join(t) catch {}
+  }
+}
+''', "cannot share a '*region' across threads"),
+    ('thread-spawn-struct-with-region-ptr-nosend', '''use "std/thread"
+struct Job { r: *region }
+fn worker(j: *Job) { _ = j }
+fn main() {
+  region {
+    r: region
+    job := Job{ r: &r }
+    t := thread.spawn(worker, &job, thread.SpawnOptions{}) catch { return }
+    thread.join(t) catch {}
+  }
+}
+''', "cannot share a '*region' across threads"),
+    ('channel-region-ptr-nosend', '''use "std/sync"
+fn main() {
+  region {
+    c := sync.channel_borrowing<*region>(4)
+    _ = c
+  }
+}
+''', "cannot send '*region' pointers across threads"),
 ]
 
 for label, src, expected in NEGATIVES:
     run_dyn(src, expect_compile_fail=expected, label=label)
     print(f'PASS neg:{label}')
+
+# Positive regression cases for inferred #tie precision:
+# 1. Fixed deep clone across regions (all pointer fields overwritten / cloned)
+# 2. View helper consumed via #clone inside `in keep`
+# 3. Struct-returning helper where only the freshly-cloned field escapes
+INFERRED_TIE_OK = '''use "std/console"
+
+struct Ext { dummy: i64 }
+struct Node {
+  kind: i32,
+  text: str,
+  ext: *Ext,
+}
+struct Pair {
+  borrowed: str,
+  fresh: str,
+}
+
+fn good_clone(src: *const Node) *Node in region {
+  out := #alloc(Node)
+  out.* = .{
+    kind: src.kind,
+    text: if src.text.len > 0 { #clone(src.text) } else { "" },
+    ext: nil,
+  }
+  return out
+}
+
+fn borrow_text(n: *const Node) str {
+  return n.text
+}
+
+fn split_pair(src: str) Pair in region {
+  return .{ borrowed: src, fresh: #clone(src) }
+}
+
+fn main() {
+  region keep {
+    saved: *Node = nil
+    cloned_view: str = ""
+    fresh_only: str = ""
+    region scratch {
+      n := #alloc(Node)
+      n.kind = 7
+      n.text = #clone("ok")
+      n.ext = #alloc(Ext)
+      in keep {
+        saved = good_clone(n)
+        cloned_view = #clone(borrow_text(n))
+        p := split_pair(n.text)
+        fresh_only = p.fresh
+      }
+    }
+    console.println("{}:{}:{}:{}", saved.kind, saved.text, cloned_view, fresh_only)
+  }
+}
+'''
+run_dyn(INFERRED_TIE_OK, extra_build=('--check-memory',), expect_stdout='7:ok:ok:ok\n',
+        label='inferred-tie-positive-check-memory')
+print('PASS pos:inferred-tie-positive-check-memory')
+
+# Positive regression cases for inferred #tie precision with region-owning structs,
+# explicit *region parameters, and locals declared inside `in x.mem`:
+INFERRED_TIE_OWNER_PRECISION_OK = '''use "std/console"
+
+struct Doc {
+  text: str,
+}
+
+nocopy struct GlobalCache {
+  mem: region,
+  doc: *const Doc,
+}
+
+g_cache: GlobalCache
+
+fn copy_from_cache(src: *const Doc) *Doc in region {
+  out := #alloc(Doc)
+  out.text = #clone(src.text)
+  return out
+}
+
+fn load_from_global_cache() *Doc in region {
+  return copy_from_cache(g_cache.doc)
+}
+
+struct Server {
+  docs_mem: *region,
+  doc: *Doc,
+}
+
+fn find_doc(s: *Server) *Doc {
+  return s.doc
+}
+
+fn update_doc(d: *Doc, text: str) in region {
+  d.text = #clone(text)
+}
+
+fn write_diag(out_msg: *str, msg: str) in region {
+  out_msg.* = #clone(msg)
+}
+
+fn cache_with_req_mem(s: *Server, out_msg: *str, req_mem: *region) in region {
+  in req_mem {
+    write_diag(out_msg, "ok")
+  }
+  s.doc.text = #clone("cached")
+}
+
+fn fetch_with_out(out_name: *str) str in region {
+  out_name.* = #clone("inner")
+  return #clone("val")
+}
+
+nocopy struct BoxCache {
+  mem: region,
+  name: str,
+  val: str,
+}
+
+fn make_doc(text: str) *Doc in region {
+  d := #alloc(Doc)
+  d.* = .{ text: #clone(text) }
+  return d
+}
+
+fn main() {
+  built := GlobalCache{}
+  in built.mem {
+    built.doc = make_doc("glob")
+  }
+  g_cache = #take(&built)
+  region req {
+    gcopy := load_from_global_cache()
+    docs_mem: region
+    srv := Server{ docs_mem: &docs_mem, doc: nil }
+    in srv.docs_mem {
+      srv.doc = make_doc("init")
+    }
+    existing := find_doc(&srv)
+    in srv.docs_mem {
+      update_doc(existing, "updated")
+    }
+    found: *Doc = nil
+    found = find_doc(&srv)
+    diag: str = ""
+    in srv.docs_mem {
+      cache_with_req_mem(&srv, &diag, &req)
+    }
+    bc := BoxCache{}
+    in bc.mem {
+      cname: str = ""
+      bc.val = fetch_with_out(&cname)
+      bc.name = cname
+    }
+    console.println("{}:{}:{}:{}:{}", gcopy.text, found.text, diag, bc.name, bc.val)
+  }
+}
+'''
+run_dyn(INFERRED_TIE_OWNER_PRECISION_OK, extra_build=('--check-memory',),
+        expect_stdout='glob:cached:ok:inner:val\n',
+        label='inferred-tie-owner-precision-ok')
+print('PASS pos:inferred-tie-owner-precision-ok')
 
 print('ALL STAGE 1 REGION TESTS PASSED!')

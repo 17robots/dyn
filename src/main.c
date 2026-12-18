@@ -711,8 +711,11 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
                           "use __dyn_console \"std/console\"\n"
                           "use __dyn_process \"std/process\"\n"
                           "use __dyn_fmt \"core/fmt\"\n");
-  if (is_bench)
+  if (is_bench) {
     ok = ok && strbuf_append(&code, &len, &cap, "use __dyn_time \"std/time\"\n");
+    if (options->budget_path)
+      ok = ok && strbuf_append(&code, &len, &cap, "use __dyn_fs \"std/fs\"\n");
+  }
   ok = ok && strbuf_append(&code, &len, &cap,
                            "fn main() i32 {\n"
                            "  __dyn_buf: [1024]u8\n"
@@ -796,6 +799,22 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
                "    __dyn_fmt.write(&__dyn_out, \"/op\")\n"
                "    __dyn_console.println(__dyn_fmt.text(&__dyn_out))\n",
                targets[i].name, targets[i].name, targets[i].name, targets[i].name);
+      if (options->budget_path) {
+        ok = ok && strbuf_append(&code, &len, &cap, blk);
+        snprintf(blk, sizeof(blk),
+                 "    region __dyn_index_buf[..] {\n"
+                 "      __dyn_mpath := __dyn_process.environment_or(\"DYN_BENCH_METRICS\", \"\")\n"
+                 "      if __dyn_mpath.len > 0 {\n"
+                 "        __dyn_mbuf: [128]u8\n"
+                 "        __dyn_mout := __dyn_fmt.buffer(__dyn_mbuf[..])\n"
+                 "        __dyn_fmt.write_u64(&__dyn_mout, __dyn_allocs)\n"
+                 "        __dyn_fmt.write(&__dyn_mout, \" \")\n"
+                 "        __dyn_fmt.write_u64(&__dyn_mout, __dyn_bytes)\n"
+                 "        __dyn_fmt.write(&__dyn_mout, \"\\n\")\n"
+                 "        __dyn_fs.write_all(__dyn_mpath, __dyn_fmt.bytes(&__dyn_mout)) catch {}\n"
+                 "      }\n"
+                 "    }\n");
+      }
     } else {
       snprintf(blk, sizeof(blk),
                "    __dyn_k: u64 = 0\n"
@@ -867,26 +886,121 @@ static size_t harness_count;
    output and the run ends with the failures and a "test result:" line; a
    benchmark or fuzz target that fails prints "FUZZ NAME: FAILED". Returns 1
    when any failed. */
-static int run_harness(const char *program, const HarnessTarget *targets, size_t count, const char *command) {
+typedef struct {
+  char name[256];
+  unsigned long long allocs;
+  unsigned long long bytes;
+} BenchBudgetEntry;
+
+static bool bench_budget_load(const char *path, BenchBudgetEntry **out_entries, size_t *out_count, bool allow_missing) {
+  *out_entries = NULL;
+  *out_count = 0;
+  FILE *f = fopen(path, "r");
+  if (!f) {
+    if (allow_missing && errno == ENOENT) return true;
+    fprintf(stderr, "error: cannot open budget file '%s': %s (create it with 'dyn bench --budget %s --update')\n",
+            path, strerror(errno), path);
+    return false;
+  }
+  size_t cap = 0;
+  char line[512];
+  unsigned lineno = 0;
+  while (fgets(line, sizeof(line), f)) {
+    ++lineno;
+    char *p = line;
+    while (*p == ' ' || *p == '\t') ++p;
+    if (*p == '\0' || *p == '\n' || *p == '\r' || *p == '#') continue;
+    char name[256];
+    unsigned long long allocs = 0, bytes = 0;
+    if (sscanf(p, "%255s allocs=%llu bytes=%llu", name, &allocs, &bytes) != 3) {
+      fprintf(stderr, "error: invalid budget entry at %s:%u (expected '<name>\\tallocs=<N>\\tbytes=<M>')\n",
+              path, lineno);
+      fclose(f);
+      free(*out_entries);
+      *out_entries = NULL;
+      *out_count = 0;
+      return false;
+    }
+    if (*out_count == cap) {
+      size_t ncap = cap ? cap * 2 : 16;
+      BenchBudgetEntry *grown = realloc(*out_entries, ncap * sizeof(*grown));
+      if (!grown) {
+        fclose(f);
+        free(*out_entries);
+        *out_entries = NULL;
+        *out_count = 0;
+        return false;
+      }
+      *out_entries = grown;
+      cap = ncap;
+    }
+    BenchBudgetEntry *e = &(*out_entries)[(*out_count)++];
+    snprintf(e->name, sizeof(e->name), "%s", name);
+    e->allocs = allocs;
+    e->bytes = bytes;
+  }
+  fclose(f);
+  return true;
+}
+
+static bool bench_budget_save(const char *path, const BenchBudgetEntry *entries, size_t count) {
+  FILE *f = fopen(path, "w");
+  if (!f) {
+    fprintf(stderr, "error: cannot write budget file '%s': %s\n", path, strerror(errno));
+    return false;
+  }
+  fprintf(f, "# Dyn allocation regression budget (updated by dyn bench --budget %s --update)\n", path);
+  for (size_t i = 0; i < count; ++i)
+    fprintf(f, "%s\tallocs=%llu\tbytes=%llu\n", entries[i].name, entries[i].allocs, entries[i].bytes);
+  if (fclose(f) != 0) {
+    fprintf(stderr, "error: failed writing budget file '%s': %s\n", path, strerror(errno));
+    return false;
+  }
+  return true;
+}
+
+static int run_harness(const char *program, const HarnessTarget *targets, size_t count,
+                       const char *command, const char *budget_path, bool update_budget) {
   bool test = !strcmp(command, "test");
-  const char *kind = !strcmp(command, "bench") ? "BENCH" : "FUZZ";
+  bool bench = !strcmp(command, "bench");
+  const char *kind = bench ? "BENCH" : "FUZZ";
   size_t passed = 0, failed = 0;
   bool *failures = calloc(count ? count : 1, sizeof(bool));
   if (!failures) return 2;
+  BenchBudgetEntry *budget = NULL;
+  size_t budget_count = 0;
+  char metrics_path[4096] = "";
+  if (bench && budget_path) {
+    if (!bench_budget_load(budget_path, &budget, &budget_count, update_budget)) {
+      free(failures);
+      return 2;
+    }
+    snprintf(metrics_path, sizeof(metrics_path), "%s.metrics", program);
+    if (setenv("DYN_BENCH_METRICS", metrics_path, 1)) {
+      free(budget);
+      free(failures);
+      return 2;
+    }
+  }
+  size_t budget_checked = 0, budget_regressions = 0;
   for (size_t i = 0; i < count; ++i) {
     char index[32];
     snprintf(index, sizeof(index), "%zu", i);
     char *arguments[] = {(char *)program, NULL};
     if (setenv(DYN_HARNESS_INDEX, index, 1)) {
+      free(budget);
       free(failures);
       return 2;
     }
+    if (metrics_path[0]) remove(metrics_path);
     fflush(stdout);
     fflush(stderr);
     int status = dyn_host_spawn(arguments);
     /* 127: the program could not start, as for another target's. */
     if (status == 127 && i == 0) {
       fprintf(stderr, "error: cannot run the %s program %s\n", command, program);
+      if (metrics_path[0]) remove(metrics_path);
+      free(budget);
       free(failures);
       return 2;
     }
@@ -899,6 +1013,47 @@ static int run_harness(const char *program, const HarnessTarget *targets, size_t
     } else ++passed;
     if (test) printf("%s %s%s\n", status ? "FAIL" : "PASS", targets[i].name, detail);
     else if (status) printf("%s %s: FAILED%s\n", kind, targets[i].name, detail);
+    if (bench && budget_path && status == 0) {
+      unsigned long long actual_allocs = 0, actual_bytes = 0;
+      bool have_metrics = false;
+      FILE *mf = fopen(metrics_path, "r");
+      if (mf) {
+        have_metrics = fscanf(mf, "%llu %llu", &actual_allocs, &actual_bytes) == 2;
+        fclose(mf);
+      }
+      remove(metrics_path);
+      if (!have_metrics) {
+        fprintf(stderr, "error: missing allocation metrics for %s\n", targets[i].name);
+        ++failed;
+      } else if (update_budget) {
+        size_t found_idx = budget_count;
+        for (size_t bi = 0; bi < budget_count; ++bi)
+          if (!strcmp(budget[bi].name, targets[i].name)) { found_idx = bi; break; }
+        if (found_idx == budget_count) {
+          BenchBudgetEntry *grown = realloc(budget, (budget_count + 1) * sizeof(*grown));
+          if (!grown) { free(budget); free(failures); return 2; }
+          budget = grown;
+          snprintf(budget[budget_count].name, sizeof(budget[budget_count].name), "%s", targets[i].name);
+          ++budget_count;
+        }
+        budget[found_idx].allocs = actual_allocs;
+        budget[found_idx].bytes = actual_bytes;
+      } else {
+        for (size_t bi = 0; bi < budget_count; ++bi) {
+          if (!strcmp(budget[bi].name, targets[i].name)) {
+            ++budget_checked;
+            if (actual_allocs > budget[bi].allocs || actual_bytes > budget[bi].bytes) {
+              printf("BUDGET REGRESSION %s: allocs=%llu/op (budget %llu/op), bytes=%llu/op (budget %llu/op)\n",
+                     targets[i].name, actual_allocs, budget[bi].allocs, actual_bytes, budget[bi].bytes);
+              ++budget_regressions;
+            }
+            break;
+          }
+        }
+      }
+    } else if (metrics_path[0]) {
+      remove(metrics_path);
+    }
   }
   if (test) {
     if (failed) {
@@ -907,8 +1062,20 @@ static int run_harness(const char *program, const HarnessTarget *targets, size_t
         if (failures[i]) printf("  %s\n", targets[i].name);
     }
     printf("test result: %s. %zu passed; %zu failed\n", failed ? "FAILED" : "ok", passed, failed);
+  } else if (bench && budget_path) {
+    if (update_budget) {
+      if (!failed) {
+        if (!bench_budget_save(budget_path, budget, budget_count)) failed = 1;
+        else printf("budget updated: %s (%zu entries)\n", budget_path, budget_count);
+      }
+    } else {
+      printf("budget result: %s. %zu checked; %zu regressions\n",
+             budget_regressions ? "FAILED" : "ok", budget_checked, budget_regressions);
+      if (budget_regressions) failed += budget_regressions;
+    }
   }
   fflush(stdout);
+  free(budget);
   free(failures);
   return failed ? 1 : 0;
 }
@@ -1600,7 +1767,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
     } else run_cached = false;
   }
   if (!result && harness_cmd) {
-    result = run_harness(output, harness_targets, harness_count, options->command);
+    result = run_harness(output, harness_targets, harness_count, options->command,
+                         options->budget_path, options->update_snapshots);
     remove(output);
   } else if (!result && run) {
     char **arguments = calloc(options->run_argument_count + 2, sizeof(char *));

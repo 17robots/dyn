@@ -4,11 +4,11 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.80
+## Release 0.1.0-preview.81
 
-- **Exact runtime allocation counting (`runtime/support/region.dyn`, `--region-stats`):** - Track per-region allocation counts (`RegionHeader.allocs`, `RegionStat.allocs`) on every region allocation path with zero lock overhead on the hot path, and expose `dyn_region_allocs`, `dyn_region_total_allocs`, and `dyn_region_total_bytes`.
-- **Allocation metrics in `std/testing` and `dyn bench`:** - Extend `testing.AllocMark` to record allocation counts alongside used bytes, add `testing.alloc_count(mark)` and `testing.expect_alloc_count_at_most(mark, max_allocs, message)`, and tighten `testing.expect_no_alloc` to verify both zero bytes and zero allocations.
-- **Expanded `dyn vet` performance & memory diagnostics (`src/sema.c`):** - Flag large static globals (`>= 1 MiB`) that bloat `.bss` / process memory.
+- **Interprocedural `#tie` inference & dereference lifetime tracking (`src/sema.c`, `src/sema_ties.inc`):** - Propagate region depth and lifetime through `DYN_OP_DEREF` (`src.*`) in both `expr_region_info` and `thread_arg_lifetime`, closing local shallow-copy escapes (`outer.* = inner.*`) and cross-thread wrapper escapes.
+- **New `dyn vet` safety lints (`src/sema.c`):** - Warn on whole-struct shallow copies (`dst.* = src.*`) of pointer/slice/`str`-bearing structs in `in region` functions to nudge explicit field-by-field `#clone(...)`.
+- **Allocation regression budgets in `dyn bench` (`src/cli.c`, `src/main.c`):** - Add `dyn bench --budget <file>` (and `--update` to record/refresh baselines) to fail CI when per-benchmark `allocs/op` or `bytes/op` regress beyond budget.
 
 ## Language lexicon
 
@@ -43,7 +43,7 @@ See the [language reference](../guide/language.md) for exact rules.
 | `dyn help` | show help (dyn help <command>) |
 | `dyn version` | show version |
 
-**Build and global flags (48):** `--all-targets`, `--backend`, `--board`, `--callers`, `--check`, `--check-memory`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-ir`, `--emit-object`, `--file`, `--filter`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-check-overflow`, `--no-float`, `--no-link`, `--opt-level`, `--opt-remarks`, `--output`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--shared`, `--strict`, `--symbol`, `--target`, `--targets`, `--timings`, `--update`, `--verbose`, `--watch`
+**Build and global flags (49):** `--all-targets`, `--backend`, `--board`, `--budget`, `--callers`, `--check`, `--check-memory`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-ir`, `--emit-object`, `--file`, `--filter`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-check-overflow`, `--no-float`, `--no-link`, `--opt-level`, `--opt-remarks`, `--output`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--shared`, `--strict`, `--symbol`, `--target`, `--targets`, `--timings`, `--update`, `--verbose`, `--watch`
 
 ## Targets and boards
 

@@ -13,6 +13,35 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.81
+
+- **Interprocedural `#tie` inference & dereference lifetime tracking (`src/sema.c`, `src/sema_ties.inc`):**
+  - Propagate region depth and lifetime through `DYN_OP_DEREF` (`src.*`) in both
+    `expr_region_info` and `thread_arg_lifetime`, closing local shallow-copy
+    escapes (`outer.* = inner.*`) and cross-thread wrapper escapes.
+  - Add a post-sema fixed-point `#tie` inference and escape verification pass
+    that automatically infers `#tie(dep)` (helper-to-global writes),
+    `#tie(return, dep)` (with per-field struct summaries and strong field
+    overwrites), `#tie(owner, dep)`, and inner-region writes into outer owners
+    or caller parameters—catching cross-region use-after-free bugs without
+    requiring manual lifetime annotations.
+  - Fix a latent parallel-sema `local->region_owner` relocation bug when worker
+    threads commit locals back to the main AST (`src/sema_parallel.inc`).
+- **Thread-affinity (`*region` `nosend`) compile-time checks (`src/prelude.dyn`, `std/thread`, `std/sync`):**
+  - Add `TypeInfo.has_region_ptr` reflection field so `thread.spawn`,
+    `thread.scope_spawn`, `thread.pool`, and `sync.channel` reject sharing
+    thread-affine `*region` handles (or structs containing them) across threads
+    at compile time.
+- **New `dyn vet` safety lints (`src/sema.c`):**
+  - Warn on whole-struct shallow copies (`dst.* = src.*`) of pointer/slice/`str`-bearing
+    structs in `in region` functions to nudge explicit field-by-field `#clone(...)`.
+  - Warn on unsynchronized reads/writes of mutable non-`thread_local` globals
+    reachable from `thread.spawn`, `thread.scope_spawn`, `thread.parallel_for`,
+    and `posix.spawn`.
+- **Allocation regression budgets in `dyn bench` (`src/cli.c`, `src/main.c`):**
+  - Add `dyn bench --budget <file>` (and `--update` to record/refresh baselines)
+    to fail CI when per-benchmark `allocs/op` or `bytes/op` regress beyond budget.
+
 ## 0.1.0-preview.80
 
 - **Exact runtime allocation counting (`runtime/support/region.dyn`, `--region-stats`):**

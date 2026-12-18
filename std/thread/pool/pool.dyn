@@ -106,6 +106,9 @@ fn start(workers: usize, capacity: usize, stack_size: usize) *Pool!io.IoErr in r
 // Returns false, queuing nothing, when the queue is full or the pool is
 // stopping, so the caller can retry or run it elsewhere.
 pub fn submit<C>(pool: *Pool, work: fn(*C), context: *C) bool {
+  #assert(!#typeof(*C).has_region_ptr && !#typeof(C).has_region_ptr,
+    "pool.submit: cannot share a '*region' across worker threads; create a 'region' inside each task instead")
+  #tie(pool, context)
   if work == nil { return false }
   return submit_task(pool, Task{ run: #cast(fn(rawptr), work), data: context })
 }

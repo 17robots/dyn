@@ -160,7 +160,7 @@ static inline const DynTarget *dyn_context_target(const DynContext *context) {
    and supports the program, otherwise LLVM. Release always uses LLVM. */
 typedef enum { DYN_BACKEND_AUTO, DYN_BACKEND_NATIVE, DYN_BACKEND_LLVM } DynBackend;
 typedef struct {
-  const char *command, *input, *output, *target, *filter;
+  const char *command, *input, *output, *target, *filter, *budget_path;
   uint64_t iterations;
   DynOptimization optimization;
   bool vet_raw, strict, release, debug_info, debug_info_set, overflow_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, no_link, shared, timings, no_cache;

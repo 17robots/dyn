@@ -488,4 +488,139 @@ fn main() {
 assert "without '#reserve'" in out, out
 print('PASS vet:cond-loop-missing-reserve')
 
+# 10m. Shallow-copying a pointer-bearing struct from a param into a region allocation
+out = run_vet(r'''
+struct Node {
+  kind: i32,
+  text: str,
+}
+fn clone_node(src: *const Node) *Node in region {
+  out := #alloc(Node)
+  out.* = src.*
+  out.text = #clone(src.text)
+  return out
+}
+fn main() {
+  region {
+    n := Node{ kind: 1, text: "a" }
+    _ = clone_node(&n)
+  }
+}
+''')
+assert "shallow-copying struct with pointer/slice/str fields" in out, out
+print('PASS vet:shallow-struct-copy-in-region')
+
+# 10n. Explicit struct literal construction in `in region` is clean
+out = run_vet(r'''
+struct Node {
+  kind: i32,
+  text: str,
+}
+fn clone_node(src: *const Node) *Node in region {
+  out := #alloc(Node)
+  out.* = .{ kind: src.kind, text: #clone(src.text) }
+  return out
+}
+fn main() {
+  region {
+    n := Node{ kind: 1, text: "a" }
+    _ = clone_node(&n)
+  }
+}
+''', expect_warn=False)
+assert out.strip() == 'ok', out
+print('PASS vet:explicit-struct-literal-clean')
+
+# 11. `dyn vet` concurrency race lint: unsynchronized mutable global from spawned thread
+out = run_vet(r'''
+use "std/thread"
+g_counter: i64 = 0
+fn worker(x: *i64) {
+  _ = x
+  g_counter += 1
+}
+fn main() {
+  region {
+    arg: i64 = 1
+    t := thread.spawn(worker, &arg, thread.SpawnOptions{}) catch { return }
+    thread.join(t) catch {}
+  }
+}
+''')
+assert "unsynchronized access to mutable global 'g_counter' from a spawned thread" in out, out
+print('PASS vet:unsync-global-from-thread')
+
+# 11b. Mutex-locked, atomic, and thread_local globals in spawned threads are clean
+out = run_vet(r'''
+use "std/thread"
+use "std/sync"
+use "core/sync/atomic"
+g_lock: sync.Mutex
+g_shared: i64 = 0
+g_atomic: atomic.AtomicU64
+thread_local tl_counter: i64 = 0
+fn worker(x: *i64) {
+  _ = x
+  sync.lock(&g_lock)
+  g_shared += 1
+  sync.unlock(&g_lock)
+  _ = atomic.fetch_add_u64(&g_atomic, 1, atomic.SeqCst)
+  tl_counter += 1
+}
+fn main() {
+  region {
+    arg: i64 = 1
+    t := thread.spawn(worker, &arg, thread.SpawnOptions{}) catch { return }
+    thread.join(t) catch {}
+  }
+}
+''', expect_warn=False)
+assert out.strip() == 'ok', out
+print('PASS vet:locked-atomic-tls-global-clean')
+
+# 12. `dyn bench --budget <file>` allocation regression budget
+with tempfile.TemporaryDirectory(prefix='dyn-bench-budget-') as td:
+    d = Path(td)
+    budget_file = d / 'alloc-budget.tsv'
+    src_v1 = r'''
+fn bench_zero() {
+  s: usize = 0
+  for i in 0..10 { s += i }
+  _ = s
+}
+fn bench_two_clones() {
+  region {
+    a := #clone("hello")
+    b := #clone("world")
+    _ = a.len + b.len
+  }
+}
+'''
+    (d / 'main.dyn').write_text(src_v1)
+    env = dict(os.environ, DYN_SDK=str(ROOT))
+    # Missing budget file fails with exit 2
+    r_miss = subprocess.run([DYN, 'bench', '--iterations', '20', '--budget', str(budget_file), str(d)],
+                            capture_output=True, text=True, timeout=30, env=env)
+    assert r_miss.returncode == 2 and 'cannot open budget file' in r_miss.stderr, (r_miss.returncode, r_miss.stderr)
+    # Record baseline with --update
+    r_upd = subprocess.run([DYN, 'bench', '--iterations', '20', '--budget', str(budget_file), '--update', str(d)],
+                           capture_output=True, text=True, timeout=30, env=env)
+    assert r_upd.returncode == 0, f'bench --budget --update failed:\n{r_upd.stdout}\n{r_upd.stderr}'
+    assert 'budget updated:' in r_upd.stdout, r_upd.stdout
+    btxt = budget_file.read_text()
+    assert 'bench_zero\tallocs=0\tbytes=0' in btxt, btxt
+    assert 'bench_two_clones\tallocs=2\tbytes=10' in btxt, btxt
+    # Re-run against budget: passes
+    r_ok = subprocess.run([DYN, 'bench', '--iterations', '20', '--budget', str(budget_file), str(d)],
+                          capture_output=True, text=True, timeout=30, env=env)
+    assert r_ok.returncode == 0 and 'budget result: ok. 2 checked; 0 regressions' in r_ok.stdout, (r_ok.returncode, r_ok.stdout, r_ok.stderr)
+    # Introduce an allocation regression: fails with exit 1
+    src_v2 = src_v1.replace('b := #clone("world")', 'b := #clone("world")\n    c := #clone("extra")\n    _ = c.len')
+    (d / 'main.dyn').write_text(src_v2)
+    r_reg = subprocess.run([DYN, 'bench', '--iterations', '20', '--budget', str(budget_file), str(d)],
+                           capture_output=True, text=True, timeout=30, env=env)
+    assert r_reg.returncode == 1, f'expected regression failure, got {r_reg.returncode}:\n{r_reg.stdout}\n{r_reg.stderr}'
+    assert 'BUDGET REGRESSION bench_two_clones: allocs=3/op (budget 2/op), bytes=15/op (budget 10/op)' in r_reg.stdout, r_reg.stdout
+print('PASS bench:alloc-regression-budget')
+
 print('ALL REGION VET TESTS PASSED!')

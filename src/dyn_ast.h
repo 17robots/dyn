@@ -447,14 +447,18 @@ typedef struct {
   uint32_t variadic_local_id;
   uint32_t region_local_id;
   uint32_t explicit_align;
-  /* Compile-time #tie(...) contracts extracted from this function's body:
+  /* Compile-time #tie(...) contracts extracted from this function's body
+     or inferred interprocedurally:
      kind 0 = global escape (#tie(dep)), 1 = tied to return (#tie(return, dep)),
-     2 = tied to owner_param (#tie(owner, dep)). */
+     2 = tied to owner_param (#tie(owner, dep)),
+     3 = inferred owner_param receives an `in region` allocation.
+     flags: bit 0 = inferred, bit 1 = owner_param receives an `in region` allocation. */
   uint8_t tie_count;
   struct {
     uint8_t kind;
     uint8_t owner_param;
     uint8_t dep_param;
+    uint8_t flags;
   } ties[16];
 } DynAstFn;
 typedef struct {

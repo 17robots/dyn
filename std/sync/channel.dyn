@@ -36,6 +36,8 @@ pub fn channel<T>(capacity: usize) *Channel<T> in region {
 // text in a region both can read. The sender must not touch what a sent value
 // points to afterwards.
 pub fn channel_borrowing<T>(capacity: usize) *Channel<T> in region {
+  #assert(!#typeof(T).has_region_ptr,
+    "sync.channel: cannot send '*region' pointers across threads; regions are single-threaded (move an owned 'mem: region' struct with #take instead)")
   if capacity == 0 { #panic("sync.channel needs a capacity of at least 1") }
   c := #alloc(Channel<T>)
   c.lock = mutex()

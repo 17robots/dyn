@@ -118,7 +118,9 @@ whose names contain `TEXT`.
   ```
 - `fn bench_NAME()` runs in a release build: ten calls to warm up, then
   eleven timed samples of `--iterations` calls (1000 by default). It prints
-  the median and the slowest sample in nanoseconds per call.
+  the median and the slowest sample in nanoseconds per call alongside
+  `allocs=<N>/op` and `bytes=<M>/op`. Pass `--budget FILE` to enforce per-benchmark
+  allocation budgets (add `--update` to create or refresh the baseline file).
 - `fn fuzz_NAME(input: []const u8)` gets `--iterations` inputs (1000 by
   default): empty, `[0]`, `[255]`, then up to 63 pseudo-random bytes from a
   fixed seed, so a run repeats exactly. A panic is the failure, and the
@@ -228,6 +230,8 @@ It also checks region usage and performance patterns:
 - A loop-local allocation (`#alloc`, `#clone`, or `in region` call) living in an outer region without an inner `region scratch { ... }` (grows every iteration).
 - An unconditional `#push` in a bounded loop on a fresh local `[..]T` without `#reserve(&xs, count)` before the loop.
 - A redundant map lookup: `if k in m { ... m[k] ... }` hashes twice; use `m[k] catch ...` or `#upsert(&m, k, init)`.
+- Whole-struct shallow copies (`dst.* = src.*`) of pointer/slice/`str`-bearing structs in `in region` functions (prefer explicit struct literals with `#clone(...)`).
+- Unsynchronized reads or writes of mutable non-`thread_local` globals reachable from spawned threads (`thread.spawn`, `thread.scope_spawn`, `thread.parallel_for`, `posix.spawn`).
 And it checks failure handling and handle ownership by shape:
 - A struct local declared without a value and only ever passed by pointer is
   never read, so what the calls record in it is lost. An example is a state

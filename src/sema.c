@@ -3451,6 +3451,39 @@ static bool type_has_pointers(DynAstProgram *a, DynType t, unsigned depth) {
   }
   return false;
 }
+/* Whether a value of t holds a borrowed '*region' or '[]region' handle at any depth
+   (distinct from an owned 'mem: region' field that moves safely with '#take'). */
+static bool type_has_region_ptr(DynAstProgram *a, DynType t, unsigned depth) {
+  if (depth > 64 || t == DYN_TYPE_ERROR || t == DYN_TYPE_VOID) return false;
+  while (dyn_type_is_distinct(t) && t - DYN_TYPE_DISTINCT_BASE < a->alias_count)
+    t = a->aliases[t - DYN_TYPE_DISTINCT_BASE].target;
+  if (dyn_type_is_pointer(t)) {
+    DynType pt = underlying_type(a, a->pointers[t - DYN_TYPE_POINTER_BASE].pointee);
+    if (pt == DYN_TYPE_REGION) return true;
+    return false;
+  }
+  if (dyn_type_is_slice(t)) {
+    DynType et = underlying_type(a, a->slices[t - DYN_TYPE_SLICE_BASE].element);
+    if (et == DYN_TYPE_REGION) return true;
+    return type_has_region_ptr(a, et, depth + 1);
+  }
+  if (dyn_type_is_struct(t)) {
+    DynAstStruct *st = &a->structs[t - DYN_TYPE_STRUCT_BASE];
+    for (uint32_t i = 0; i < st->field_count; ++i)
+      if (type_has_region_ptr(a, a->fields[st->field_start + i].type, depth + 1)) return true;
+    return false;
+  }
+  if (dyn_type_is_array(t))
+    return type_has_region_ptr(a, a->arrays[t - DYN_TYPE_ARRAY_BASE].element, depth + 1);
+  if (dyn_type_is_enum(t)) {
+    DynAstEnum *en = &a->enums[t - DYN_TYPE_ENUM_BASE];
+    for (uint32_t i = 0; i < en->variant_count; ++i) {
+      DynType pt = a->variants[en->variant_start + i].payload_type;
+      if (pt != DYN_TYPE_VOID && type_has_region_ptr(a, pt, depth + 1)) return true;
+    }
+  }
+  return false;
+}
 static bool type_is_nocopy(DynAstProgram *a, DynType t, unsigned depth);
 /* Two values of t are equal exactly when their bytes are: integers, bools,
    pointers, enums without payloads, and arrays and structs of them with no
@@ -3498,7 +3531,7 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
   DynAstStruct *st = &a->structs[info];
   DynAstEnum *en = &a->enums[kind_enum];
   bool abi =
-      st->field_count == 15 && a->structs[member].field_count == 3 &&
+      st->field_count == 16 && a->structs[member].field_count == 3 &&
       en->variant_count >= 13 &&
       a->fields[st->field_start].type == DYN_TYPE_U64 &&
       a->fields[st->field_start + 1].type == DYN_TYPE_ENUM_BASE + kind_enum &&
@@ -3510,7 +3543,8 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
       a->fields[st->field_start + 8].type == DYN_TYPE_USIZE &&
       a->fields[st->field_start + 12].type == DYN_TYPE_BOOL &&
       a->fields[st->field_start + 13].type == DYN_TYPE_BOOL &&
-      a->fields[st->field_start + 14].type == DYN_TYPE_BOOL;
+      a->fields[st->field_start + 14].type == DYN_TYPE_BOOL &&
+      a->fields[st->field_start + 15].type == DYN_TYPE_BOOL;
   if (!abi) {
     error_span(span, s, errors, "compiler TypeInfo ABI mismatch");
     return DYN_NO_EXPR;
@@ -3518,7 +3552,7 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
   char name[512];
   type_name_into(a, operand, s, name, sizeof(name));
   size_t length = strlen(name);
-  if (!reserve_reflection_string(a) || !reserve_reflection_items(a, 15)) {
+  if (!reserve_reflection_string(a) || !reserve_reflection_items(a, 16)) {
     error_out_of_memory(span, s, errors);
     return DYN_NO_EXPR;
   }
@@ -3532,8 +3566,8 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
   uint32_t string = (uint32_t)a->string_count;
   a->strings[a->string_count++] = (DynAstString){bytes, length};
   uint32_t start = (uint32_t)a->item_count;
-  a->item_count += 15;
-  DynExprId values[15];
+  a->item_count += 16;
+  DynExprId values[16];
   values[0] =
       reflection_expr(a, DYN_EXPR_INT, DYN_TYPE_U64, reflection_type_id(a, operand));
   unsigned k = reflection_kind(a, sema, operand);
@@ -3597,6 +3631,8 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
   if (values[13] != DYN_NO_EXPR) a->expressions[values[13]].boolean = type_is_nocopy(a, operand, 0);
   values[14] = reflection_expr(a, DYN_EXPR_BOOL, DYN_TYPE_BOOL, 0);
   if (values[14] != DYN_NO_EXPR) a->expressions[values[14]].boolean = type_unique_bytes(sema, a, operand, 0);
+  values[15] = reflection_expr(a, DYN_EXPR_BOOL, DYN_TYPE_BOOL, 0);
+  if (values[15] != DYN_NO_EXPR) a->expressions[values[15]].boolean = type_has_region_ptr(a, operand, 0);
   if (dyn_type_is_struct(operand)) {
     DynAstStruct *subject = &a->structs[operand - DYN_TYPE_STRUCT_BASE];
     DynSpan *names = calloc(subject->field_count, sizeof(*names));
@@ -3646,7 +3682,7 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
     free(names);
     free(types);
   }
-  for (uint32_t i = 0; i < 15; ++i) {
+  for (uint32_t i = 0; i < 16; ++i) {
     if (values[i] == DYN_NO_EXPR) {
       error_out_of_memory(span, s, errors);
       return DYN_NO_EXPR;
@@ -3656,7 +3692,7 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
   }
   DynExprId built = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_STRUCT, .boolean_reflection = true,
       .type = DYN_TYPE_STRUCT_BASE + info, .integer = info, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
-      .item_start = start, .item_count = 15, .span = span});
+      .item_start = start, .item_count = 16, .span = span});
   if (built == DYN_NO_EXPR) error_out_of_memory(span, s, errors);
   return built;
 }
@@ -4143,7 +4179,8 @@ static void expr_region_info(const Sema *sema, DynAstProgram *a, DynExprId id,
   }
   if (e->kind == DYN_EXPR_INDEX || e->kind == DYN_EXPR_SLICE ||
       e->kind == DYN_EXPR_CONVERT || e->kind == DYN_EXPR_CAST ||
-      e->kind == DYN_EXPR_BITCAST || e->kind == DYN_EXPR_TRY || e->kind == DYN_EXPR_CATCH) {
+      e->kind == DYN_EXPR_BITCAST || e->kind == DYN_EXPR_TRY || e->kind == DYN_EXPR_CATCH ||
+      (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF)) {
     expr_region_info(sema, a, e->left, out_depth, out_owner, guard + 1);
     return;
   }
@@ -4291,7 +4328,8 @@ static void thread_arg_lifetime(const Sema *sema, DynAstProgram *a, DynExprId id
   }
   if (e->kind == DYN_EXPR_CONVERT || e->kind == DYN_EXPR_CAST ||
       e->kind == DYN_EXPR_BITCAST || e->kind == DYN_EXPR_FIELD ||
-      e->kind == DYN_EXPR_INDEX || e->kind == DYN_EXPR_TRY || e->kind == DYN_EXPR_CATCH) {
+      e->kind == DYN_EXPR_INDEX || e->kind == DYN_EXPR_TRY || e->kind == DYN_EXPR_CATCH ||
+      (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF && type_has_pointers(a, e->type, 0))) {
     uint32_t d = 0, o = UINT32_MAX;
     bool sl = false;
     thread_arg_lifetime(sema, a, e->left, &d, &o, &sl, guard + 1);
@@ -11097,6 +11135,49 @@ static bool vet_is_tiny_region_struct(DynAstProgram *a, DynType t) {
   }
   return has_reg && non_reg > 0 && non_reg <= 2;
 }
+static void vet_shallow_struct_copy_block(DynAstProgram *a, const DynSource *s,
+                                          const DynAstFn *fn, uint32_t start,
+                                          uint32_t count, unsigned depth) {
+  if (depth > 128) return;
+  for (uint32_t i = 0; i < count; ++i) {
+    const DynAstStmt *st = &a->statements[a->children[start + i]];
+    if (st->kind == DYN_STMT_ASSIGN && st->assignment_op == DYN_OP_NONE &&
+        st->target != DYN_NO_EXPR && st->expression != DYN_NO_EXPR &&
+        st->target < a->expression_count && st->expression < a->expression_count) {
+      const DynAstExpr *te = &a->expressions[st->target];
+      const DynAstExpr *re = &a->expressions[st->expression];
+      if (te->kind == DYN_EXPR_UNARY && te->op == DYN_OP_DEREF &&
+          (re->kind == DYN_EXPR_NAME || (re->kind == DYN_EXPR_UNARY && re->op == DYN_OP_DEREF))) {
+        DynType tt = underlying_type(a, te->type);
+        if (dyn_type_is_struct(tt)) {
+          const DynAstStruct *ds = &a->structs[tt - DYN_TYPE_STRUCT_BASE];
+          if (!ds->is_dyn_array && !ds->is_map && !ds->is_map_entry &&
+              type_has_pointers(a, tt, 0)) {
+            uint32_t rloc = sema_expr_root_local(a, st->expression);
+            uint32_t tloc = sema_expr_root_local(a, st->target);
+            bool rhs_is_param = false;
+            for (uint32_t k = 0; k < fn->param_count; ++k)
+              if (a->params[fn->param_start + k].local_id == rloc) rhs_is_param = true;
+            if (rhs_is_param && tloc != UINT32_MAX && tloc != rloc &&
+                tloc < a->local_count && a->locals[tloc].region_depth > 0) {
+              sema_vet_note(s, st->span, false,
+                            "shallow-copying struct with pointer/slice/str fields from a parameter into a region allocation is fragile; construct an explicit struct literal and '#clone(...)' owned fields");
+            }
+          }
+        }
+      }
+    }
+    if (st->body_count)
+      vet_shallow_struct_copy_block(a, s, fn, st->body_start, st->body_count, depth + 1);
+    if (st->else_count)
+      vet_shallow_struct_copy_block(a, s, fn, st->else_start, st->else_count, depth + 1);
+    if (st->kind == DYN_STMT_CASE) {
+      for (uint32_t j = 0; j < st->case_arm_count; ++j)
+        vet_shallow_struct_copy_block(a, s, fn, a->case_arms[st->case_arm_start + j].body_start,
+                                      a->case_arms[st->case_arm_start + j].body_count, depth + 1);
+    }
+  }
+}
 static void vet_regions(Sema *sema, DynAstProgram *a, const DynSource *s) {
   /* 0. Large static globals (>= 1 MiB) bloating .bss / process memory. */
   for (uint32_t i = 0; i < a->global_count; ++i) {
@@ -11147,9 +11228,251 @@ static void vet_regions(Sema *sema, DynAstProgram *a, const DynSource *s) {
       sema_vet_note(s, fn->name, false,
                     "function is marked 'in region' but never allocates in the caller's region; remove 'in region'");
     }
+    if (fn->in_region)
+      vet_shallow_struct_copy_block(a, s, fn, fn->body_start, fn->body_count, 0);
     vet_region_walk_block(a, s, fn->body_start, fn->body_count, false, 0, 0, 0, false, 0);
   }
 }
+static bool vet_span_no_race_check(const DynSource *s, DynSpan span) {
+  if (!s || dyn_reflection_prelude_span(span, s)) return true;
+  for (size_t i = 0; i < s->map_count; ++i) {
+    if (span.start_byte >= s->maps[i].start && span.start_byte < s->maps[i].end)
+      return s->maps[i].no_race_check;
+  }
+  return false;
+}
+static bool vet_type_is_sync_primitive(DynAstProgram *a, const DynSource *s, DynType t) {
+  t = underlying_type(a, t);
+  if (dyn_type_is_pointer(t))
+    t = underlying_type(a, a->pointers[t - DYN_TYPE_POINTER_BASE].pointee);
+  if (!dyn_type_is_struct(t)) return false;
+  const DynAstStruct *st = &a->structs[t - DYN_TYPE_STRUCT_BASE];
+  const char *name = NULL;
+  size_t len = 0;
+  vet_strip_module_prefix(s, st->name, &name, &len);
+  return vet_name_eq(name, len, "Mutex") || vet_name_eq(name, len, "Locked") ||
+         vet_name_eq(name, len, "RwLock") || vet_name_eq(name, len, "Condition") ||
+         vet_name_eq(name, len, "Channel") || vet_name_eq(name, len, "Once") ||
+         vet_name_eq(name, len, "WaitGroup") || vet_name_eq(name, len, "Semaphore") ||
+         vet_name_eq(name, len, "Barrier") || vet_name_eq(name, len, "Pool") ||
+         vet_name_eq(name, len, "Group") || vet_name_starts(name, len, "Atomic");
+}
+static bool vet_fn_is_thread_spawn(const DynSource *s, const DynAstFn *fn, uint32_t *entry_arg) {
+  const char *path, *text; size_t length, at;
+  dyn_source_position(s, fn->name.start_byte, &path, &text, &length, &at);
+  if (!path) return false;
+  const char *name = NULL; size_t len = 0;
+  vet_strip_module_prefix(s, fn->name, &name, &len);
+  if (vet_path_has_segment(path, "std/thread/pool")) {
+    if (vet_name_eq(name, len, "submit")) { *entry_arg = 1; return true; }
+    return false;
+  }
+  if (vet_path_has_segment(path, "std/thread")) {
+    if (vet_name_eq(name, len, "spawn")) { *entry_arg = 0; return true; }
+    if (vet_name_eq(name, len, "scope_spawn")) { *entry_arg = 1; return true; }
+    if (vet_name_eq(name, len, "parallel_for")) { *entry_arg = 2; return true; }
+  }
+  return false;
+}
+static uint32_t vet_expr_fn_target(const DynAstProgram *a, DynExprId id, unsigned depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 16) return UINT32_MAX;
+  const DynAstExpr *e = &a->expressions[id];
+  if (e->kind == DYN_EXPR_FUNCTION && e->integer < a->function_count) return (uint32_t)e->integer;
+  if (e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_BITCAST || e->kind == DYN_EXPR_CONVERT)
+    return vet_expr_fn_target(a, e->left, depth + 1);
+  return UINT32_MAX;
+}
+static void vet_collect_thread_entries_expr(const DynAstProgram *a, const DynSource *s, DynExprId id,
+                                            uint8_t *reach, bool *changed, unsigned depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 64) return;
+  const DynAstExpr *e = &a->expressions[id];
+  if (e->kind == DYN_EXPR_CALL && e->integer < a->function_count) {
+    uint32_t arg_idx = 0;
+    if (vet_fn_is_thread_spawn(s, &a->functions[e->integer], &arg_idx) && arg_idx < e->item_count) {
+      uint32_t target = vet_expr_fn_target(a, a->items[e->item_start + arg_idx].expression, 0);
+      if (target != UINT32_MAX && !(reach[target] & 1u)) {
+        reach[target] |= 1u;
+        *changed = true;
+      }
+    }
+  }
+  vet_collect_thread_entries_expr(a, s, e->left, reach, changed, depth + 1);
+  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
+    vet_collect_thread_entries_expr(a, s, e->right, reach, changed, depth + 1);
+  if (!dyn_expr_has_block(e) && e->kind != DYN_EXPR_OFFSET) {
+    for (uint32_t i = 0; i < e->item_count; ++i)
+      vet_collect_thread_entries_expr(a, s, a->items[e->item_start + i].expression, reach, changed, depth + 1);
+  }
+}
+static void vet_propagate_thread_calls_expr(DynAstProgram *a, const DynSource *s, DynExprId id,
+                                            bool lock_held, uint8_t *reach, bool *changed, unsigned depth);
+static void vet_propagate_thread_calls_block(DynAstProgram *a, const DynSource *s, uint32_t start,
+                                             uint32_t count, bool lock_held, uint8_t *reach,
+                                             bool *changed, unsigned depth) {
+  if (depth > 96) return;
+  for (uint32_t i = 0; i < count; ++i) {
+    const DynAstStmt *st = &a->statements[a->children[start + i]];
+    if (st->kind == DYN_STMT_DEFER || st->kind == DYN_STMT_ERRDEFER) {
+      vet_propagate_thread_calls_block(a, s, st->body_start, st->body_count, lock_held, reach, changed, depth + 1);
+      continue;
+    }
+    int lk = 0;
+    if ((st->kind == DYN_STMT_EXPR || st->kind == DYN_STMT_LOCAL) && st->expression != DYN_NO_EXPR)
+      lk = vet_mutex_call_kind(a, s, st->expression);
+    if (lk == 1) { lock_held = true; continue; }
+    if (lk == -1) { lock_held = false; continue; }
+    vet_propagate_thread_calls_expr(a, s, st->target, lock_held, reach, changed, depth + 1);
+    vet_propagate_thread_calls_expr(a, s, st->expression, lock_held, reach, changed, depth + 1);
+    if (st->body_count)
+      vet_propagate_thread_calls_block(a, s, st->body_start, st->body_count, lock_held, reach, changed, depth + 1);
+    if (st->else_count)
+      vet_propagate_thread_calls_block(a, s, st->else_start, st->else_count, lock_held, reach, changed, depth + 1);
+    if (st->kind == DYN_STMT_CASE) {
+      for (uint32_t j = 0; j < st->case_arm_count; ++j)
+        vet_propagate_thread_calls_block(a, s, a->case_arms[st->case_arm_start + j].body_start,
+                                         a->case_arms[st->case_arm_start + j].body_count,
+                                         lock_held, reach, changed, depth + 1);
+    }
+  }
+}
+static void vet_propagate_thread_calls_expr(DynAstProgram *a, const DynSource *s, DynExprId id,
+                                            bool lock_held, uint8_t *reach, bool *changed, unsigned depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 64) return;
+  const DynAstExpr *e = &a->expressions[id];
+  if (e->kind == DYN_EXPR_CALL && e->integer < a->function_count) {
+    uint8_t bit = lock_held ? 2u : 1u;
+    if (!(reach[e->integer] & bit)) {
+      reach[e->integer] |= bit;
+      *changed = true;
+    }
+  }
+  if (dyn_expr_has_block(e)) {
+    vet_propagate_thread_calls_expr(a, s, e->left, lock_held, reach, changed, depth + 1);
+    vet_propagate_thread_calls_block(a, s, e->item_start, e->item_count, lock_held, reach, changed, depth + 1);
+    return;
+  }
+  vet_propagate_thread_calls_expr(a, s, e->left, lock_held, reach, changed, depth + 1);
+  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
+    vet_propagate_thread_calls_expr(a, s, e->right, lock_held, reach, changed, depth + 1);
+  if (e->kind != DYN_EXPR_OFFSET) {
+    for (uint32_t i = 0; i < e->item_count; ++i)
+      vet_propagate_thread_calls_expr(a, s, a->items[e->item_start + i].expression, lock_held, reach, changed, depth + 1);
+  }
+}
+static bool vet_call_is_sync_or_atomic(const DynAstProgram *a, const DynSource *s, DynExprId id) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count) return false;
+  const DynAstExpr *e = &a->expressions[id];
+  if (e->kind != DYN_EXPR_CALL || e->integer >= a->function_count) return false;
+  const char *path, *text; size_t length, at;
+  dyn_source_position(s, a->functions[e->integer].name.start_byte, &path, &text, &length, &at);
+  return vet_path_has_segment(path, "core/sync/atomic") || vet_path_has_segment(path, "std/sync");
+}
+static void vet_check_thread_globals_expr(DynAstProgram *a, const DynSource *s, DynExprId id,
+                                          DynSpan fallback_span, bool lock_held, uint32_t *warned,
+                                          size_t *warned_count, unsigned depth);
+static void vet_check_thread_globals_block(DynAstProgram *a, const DynSource *s, uint32_t start,
+                                           uint32_t count, bool lock_held, uint32_t *warned,
+                                           size_t *warned_count, unsigned depth) {
+  if (depth > 96) return;
+  for (uint32_t i = 0; i < count; ++i) {
+    const DynAstStmt *st = &a->statements[a->children[start + i]];
+    if (st->kind == DYN_STMT_DEFER || st->kind == DYN_STMT_ERRDEFER) continue;
+    int lk = 0;
+    if ((st->kind == DYN_STMT_EXPR || st->kind == DYN_STMT_LOCAL) && st->expression != DYN_NO_EXPR)
+      lk = vet_mutex_call_kind(a, s, st->expression);
+    if (lk == 1) { lock_held = true; continue; }
+    if (lk == -1) { lock_held = false; continue; }
+    if (!lock_held) {
+      vet_check_thread_globals_expr(a, s, st->target, st->span, false, warned, warned_count, depth + 1);
+      vet_check_thread_globals_expr(a, s, st->expression, st->span, false, warned, warned_count, depth + 1);
+    }
+    if (st->body_count)
+      vet_check_thread_globals_block(a, s, st->body_start, st->body_count, lock_held, warned, warned_count, depth + 1);
+    if (st->else_count)
+      vet_check_thread_globals_block(a, s, st->else_start, st->else_count, lock_held, warned, warned_count, depth + 1);
+    if (st->kind == DYN_STMT_CASE) {
+      for (uint32_t j = 0; j < st->case_arm_count; ++j)
+        vet_check_thread_globals_block(a, s, a->case_arms[st->case_arm_start + j].body_start,
+                                       a->case_arms[st->case_arm_start + j].body_count,
+                                       lock_held, warned, warned_count, depth + 1);
+    }
+  }
+}
+static void vet_check_thread_globals_expr(DynAstProgram *a, const DynSource *s, DynExprId id,
+                                          DynSpan fallback_span, bool lock_held, uint32_t *warned,
+                                          size_t *warned_count, unsigned depth) {
+  if (lock_held || id == DYN_NO_EXPR || id >= a->expression_count || depth > 64) return;
+  const DynAstExpr *e = &a->expressions[id];
+  if (e->kind == DYN_EXPR_GLOBAL && e->integer < a->global_count) {
+    uint32_t gid = (uint32_t)e->integer;
+    const DynAstGlobal *g = &a->globals[gid];
+    if (!g->is_const && !g->is_thread_local && !g->foreign &&
+        !vet_type_is_sync_primitive(a, s, g->type) &&
+        !dyn_reflection_prelude_span(g->name, s)) {
+      bool seen = false;
+      for (size_t w = 0; w < *warned_count; ++w)
+        if (warned[w] == gid) { seen = true; break; }
+      if (!seen) {
+        if (*warned_count < 16) warned[(*warned_count)++] = gid;
+        const char *gname = NULL; size_t glen = 0;
+        vet_strip_module_prefix(s, g->name, &gname, &glen);
+        char msg[256];
+        snprintf(msg, sizeof(msg),
+                 "unsynchronized access to mutable global '%.*s' from a spawned thread; protect with 'sync.Locked<T>' or 'sync.Mutex', use 'core/sync/atomic', or mark 'thread_local'",
+                 (int)(glen > 64 ? 64 : glen), gname);
+        DynSpan sp = e->span.end_byte > e->span.start_byte ? e->span : fallback_span;
+        sema_vet_note(s, sp.end_byte > sp.start_byte ? sp : g->name, false, msg);
+      }
+    }
+    return;
+  }
+  if (e->kind == DYN_EXPR_CALL && (vet_mutex_call_kind(a, s, id) != 0 || vet_call_is_sync_or_atomic(a, s, id)))
+    return;
+  if (dyn_expr_has_block(e)) {
+    vet_check_thread_globals_expr(a, s, e->left, fallback_span, lock_held, warned, warned_count, depth + 1);
+    vet_check_thread_globals_block(a, s, e->item_start, e->item_count, lock_held, warned, warned_count, depth + 1);
+    return;
+  }
+  vet_check_thread_globals_expr(a, s, e->left, fallback_span, lock_held, warned, warned_count, depth + 1);
+  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
+    vet_check_thread_globals_expr(a, s, e->right, fallback_span, lock_held, warned, warned_count, depth + 1);
+  if (e->kind != DYN_EXPR_OFFSET) {
+    for (uint32_t i = 0; i < e->item_count; ++i)
+      vet_check_thread_globals_expr(a, s, a->items[e->item_start + i].expression, fallback_span, lock_held, warned, warned_count, depth + 1);
+  }
+}
+static void vet_concurrency(DynAstProgram *a, const DynSource *s) {
+  if (a->function_count == 0) return;
+  uint8_t *reach = calloc(a->function_count, sizeof(*reach));
+  if (!reach) return;
+  bool any_entry = false;
+  for (uint32_t i = 0; i < a->expression_count; ++i) {
+    if (a->expressions[i].kind == DYN_EXPR_CALL)
+      vet_collect_thread_entries_expr(a, s, i, reach, &any_entry, 0);
+  }
+  if (!any_entry) { free(reach); return; }
+  for (unsigned iter = 0; iter < 8; ++iter) {
+    bool changed = false;
+    for (uint32_t f = 0; f < a->function_count; ++f) {
+      if (!(reach[f] & 1u)) continue;
+      const DynAstFn *fn = &a->functions[f];
+      if (fn->foreign || fn->interface_only || fn->is_generic || fn->body_count == 0) continue;
+      vet_propagate_thread_calls_block(a, s, fn->body_start, fn->body_count, false, reach, &changed, 0);
+    }
+    if (!changed) break;
+  }
+  for (uint32_t f = 0; f < a->function_count; ++f) {
+    if (!(reach[f] & 1u)) continue;
+    const DynAstFn *fn = &a->functions[f];
+    if (fn->foreign || fn->interface_only || fn->is_generic || fn->is_instance || fn->body_count == 0) continue;
+    if (vet_span_no_race_check(s, fn->name)) continue;
+    uint32_t warned[16];
+    size_t warned_count = 0;
+    vet_check_thread_globals_block(a, s, fn->body_start, fn->body_count, false, warned, &warned_count, 0);
+  }
+  free(reach);
+}
+#include "sema_ties.inc"
 /* main takes nothing: a program that wants its arguments calls
    process.start() itself, so nothing runs before main's first line. */
 static void sema_main_init(DynAstProgram *a, const DynSource *s, unsigned *errors) {
@@ -11229,6 +11552,11 @@ bool dyn_sema_base(DynAstProgram *a, const DynSource *s, unsigned *errors) {
     sema_main_init(a, s, errors);
     ok = *errors == before && !a->allocation_failed;
   }
+  if (ok) {
+    unsigned before = *errors;
+    sema_infer_and_check_ties(&sema, a, s, errors);
+    ok = *errors == before && !a->allocation_failed;
+  }
   if (ok && s->context.vet) {
     for (size_t i = 0; i < a->statement_count; ++i) {
       const DynAstStmt *st = &a->statements[i];
@@ -11241,6 +11569,7 @@ bool dyn_sema_base(DynAstProgram *a, const DynSource *s, unsigned *errors) {
     vet_unread_state(a, s);
     vet_format_templates(a, s);
     vet_regions(&sema, a, s);
+    vet_concurrency(a, s);
     for (size_t i = 0; i < a->expression_count; ++i) {
       const DynAstExpr *e = &a->expressions[i];
       if (e->kind == DYN_EXPR_BINARY && e->op == DYN_OP_MUL &&

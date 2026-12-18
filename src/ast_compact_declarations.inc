@@ -698,6 +698,7 @@ static void compact_scan_ties_walk(CompactNode node, const DynSource *s,
         fn->ties[fn->tie_count].kind = 1;
         fn->ties[fn->tie_count].owner_param = 0;
         fn->ties[fn->tie_count].dep_param = (uint8_t)dep;
+        fn->ties[fn->tie_count].flags = 0;
         ++fn->tie_count;
       }
     } else if (!compact_null(c1)) {
@@ -707,6 +708,7 @@ static void compact_scan_ties_walk(CompactNode node, const DynSource *s,
         fn->ties[fn->tie_count].kind = 2;
         fn->ties[fn->tie_count].owner_param = (uint8_t)own;
         fn->ties[fn->tie_count].dep_param = (uint8_t)dep;
+        fn->ties[fn->tie_count].flags = 0;
         ++fn->tie_count;
       }
     } else {
@@ -715,6 +717,7 @@ static void compact_scan_ties_walk(CompactNode node, const DynSource *s,
         fn->ties[fn->tie_count].kind = 0;
         fn->ties[fn->tie_count].owner_param = 0;
         fn->ties[fn->tie_count].dep_param = (uint8_t)dep;
+        fn->ties[fn->tie_count].flags = 0;
         ++fn->tie_count;
       }
     }

@@ -1,5 +1,5 @@
 {
-  "release": "0.1.0-preview.80",
+  "release": "0.1.0-preview.81",
   "keywords": [
     "align",
     "break",
@@ -148,6 +148,7 @@
     "--all-targets",
     "--backend",
     "--board",
+    "--budget",
     "--callers",
     "--check",
     "--check-memory",

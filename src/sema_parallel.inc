@@ -316,7 +316,8 @@ static unsigned sema_fields(DynAstProgram *a, unsigned array, uint32_t index, Se
     DynAstLocal *local = &a->locals[index];
     out[0] = (SemaField){&local->type, SEMA_TYPE, false};
     out[1] = (SemaField){&local->untyped, SEMA_EXPR_ID, false};
-    return 2;
+    out[2] = (SemaField){&local->region_owner, SEMA_LOCAL_ID, false};
+    return 3;
   }
   }
 }
@@ -450,6 +451,7 @@ static bool sema_list_fixes(SemaChunk *c, DynAstProgram *w, const SemaRanges *r,
         DynAstLocal *local = &w->locals[i];
         if (sema_private_type(plan, local->type)) SEMA_FIX(local, type, SEMA_TYPE, false);
         if (SEMA_IN(local->untyped, m->expr_from, m->expr_count)) SEMA_FIX(local, untyped, SEMA_EXPR_ID, false);
+        if (SEMA_IN(local->region_owner, m->local_from, m->local_count)) SEMA_FIX(local, region_owner, SEMA_LOCAL_ID, false);
       }
       continue;
     }
