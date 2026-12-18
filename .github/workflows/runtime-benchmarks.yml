@@ -25,6 +25,7 @@ jobs:
           name: runtime-benchmark-programs
           path: build/runtime-benchmarks
           if-no-files-found: error
+          retention-days: 3
   measure:
     needs: stage
     strategy:
@@ -82,3 +83,4 @@ jobs:
           name: benchmark-${{ matrix.target }}
           path: benchmark-${{ matrix.target }}.json
           if-no-files-found: error
+          retention-days: 7

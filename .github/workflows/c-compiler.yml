@@ -2,7 +2,17 @@ name: C compiler
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/workflows/book*.yml'
+      - '.github/workflows/runtime-benchmarks.yml'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/workflows/book*.yml'
+      - '.github/workflows/runtime-benchmarks.yml'
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -11,10 +21,10 @@ on:
         default: 0.1.0-dev
 permissions:
   contents: read
-# A newer push to a pull request replaces its running checks.
+# A newer push replaces stale checks, while release workflow_call runs finish.
 concurrency:
   group: c-compiler-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
 env:
   DYN_VERSION: ${{ inputs.release_version || '0.1.0-dev' }}
 jobs:
@@ -70,6 +80,7 @@ jobs:
         if: always()
         with:
           name: release-readiness
+          retention-days: 3
           path: |
             build/release-check/
             build/readiness/

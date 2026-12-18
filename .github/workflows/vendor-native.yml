@@ -1,15 +1,25 @@
 name: Native vendor qualification
 on:
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/workflows/book*.yml'
+      - '.github/workflows/runtime-benchmarks.yml'
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/workflows/book*.yml'
+      - '.github/workflows/runtime-benchmarks.yml'
   workflow_dispatch:
   workflow_call:
 permissions:
   contents: read
 concurrency:
   group: vendor-native-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
 jobs:
   providers:
     runs-on: ubuntu-24.04
@@ -38,6 +48,7 @@ jobs:
         if: always()
         with:
           name: vendor-native-evidence
+          retention-days: 3
           path: |
             build/vendor-*.json
             build/raw-sdk/raw-bindings-report.json

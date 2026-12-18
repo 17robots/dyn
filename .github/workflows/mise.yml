@@ -2,20 +2,36 @@ name: Mise installation
 on:
   push:
     branches: [main]
+    paths:
+      - 'mise.example.toml'
+      - 'tools/prepare-release.py'
+      - 'tools/package-*.py'
+      - 'tests/release-bundle.py'
+      - 'tests/mise-package.py'
+      - 'tests/smoke/**'
+      - '.github/workflows/mise.yml'
   pull_request:
+    paths:
+      - 'mise.example.toml'
+      - 'tools/prepare-release.py'
+      - 'tools/package-*.py'
+      - 'tests/release-bundle.py'
+      - 'tests/mise-package.py'
+      - 'tests/smoke/**'
+      - '.github/workflows/mise.yml'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: mise-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 jobs:
   install-preview:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce: pull requests check Linux and Windows.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04","windows-2022"]' || '["ubuntu-24.04","macos-15","windows-2022"]') }}
+        # macOS runners are scarce: push/PR check Linux and Windows; manual dispatch adds macOS.
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-24.04","macos-15","windows-2022"]' || '["ubuntu-24.04","windows-2022"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:

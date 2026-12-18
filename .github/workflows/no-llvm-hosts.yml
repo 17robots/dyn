@@ -2,7 +2,19 @@ name: LLVM-free native hosts
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/workflows/book*.yml'
+      - '.github/workflows/runtime-benchmarks.yml'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/workflows/book*.yml'
+      - '.github/workflows/runtime-benchmarks.yml'
+  schedule:
+    - cron: '17 7 * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,8 +23,9 @@ concurrency:
   cancel-in-progress: true
 jobs:
   macos:
-    # macOS runners are scarce; pull requests rely on "Compiler on macOS ARM64".
-    if: github.event_name != 'pull_request'
+    # macOS runners are scarce; compiler-hosts covers macOS per commit, so keep
+    # LLVM-free macOS qualification on nightly schedule and manual dispatch.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 15
     steps:

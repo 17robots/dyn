@@ -107,6 +107,7 @@ jobs:
           name: release-assets
           path: release/
           if-no-files-found: error
+          retention-days: 1
   publish:
     if: github.event_name == 'push'
     needs: bundle
