@@ -249,7 +249,7 @@ static DynExprId rl_make_string_lit(RegLower *rl, const char *text, size_t len, 
     a->strings = p;
     a->string_capacity = c;
   }
-  unsigned char *copy = malloc(len + 1);
+  unsigned char *copy = dyn_ast_string_alloc(a, len + 1);
   if (!copy) { a->allocation_failed = true; rl->oom = true; return DYN_NO_EXPR; }
   if (len) memcpy(copy, text, len);
   copy[len] = 0;

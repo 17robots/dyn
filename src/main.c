@@ -1466,6 +1466,10 @@ static int execute_command(DynOptions *options, const char *compiler) {
     options->no_cache = true;
     options->jobs = 1; /* Keep optimization diagnostics ordered. */
   }
+  context.no_cache = options->no_cache;
+  if (!options->no_cache && !options->compiler_hash)
+    options->compiler_hash = dyn_cache_file_hash(compiler);
+  context.compiler_hash = options->compiler_hash;
   /* Script mode: a run whose files are unchanged since the last one
      executes the program it built then, without loading a source. */
   char run_directory[4096] = {0};
@@ -1609,7 +1613,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
   // Run reuses native objects, but never persists its temporary executable.
   bool cacheable = strcmp(context.target->arch, "wasm32") && !options->shared && !options->no_link && !options->emit_object && !options->emit_asm;
   if (cacheable && !options->no_cache) {
-    options->compiler_hash = dyn_cache_file_hash(compiler);
+    if (!options->compiler_hash) options->compiler_hash = dyn_cache_file_hash(compiler);
     if (!run) options->build_cache_key = dyn_cache_build_key(&sources, options, compiler);
   }
   if (!run && cacheable && dyn_cache_hit(&sources, options, compiler, output)) {
@@ -1680,20 +1684,30 @@ static int execute_command(DynOptions *options, const char *compiler) {
     dyn_link_elf_names_free(used, used_count);
   }
   /* Native objects depend on source and code-generation options, not link inputs or output names. Reuse them when relinking or running again. */
-  if (cacheable && !options->no_cache)
+  if (cacheable && !options->no_cache) {
+    if (!run && !options->build_cache_key)
+      options->build_cache_key = dyn_cache_build_key(&sources, options, compiler);
     options->codegen_cache_key = dyn_cache_codegen_key(&sources, options, compiler);
+  }
   bool restored = cacheable && dyn_object_cache_restore(&sources, options, compiler, output, object);
   if (restored && options->verbose) fprintf(stderr, "cached native object\n");
   if (!restored) {
     DynSource module_source = {0};
-    result = dyn_sources_merge(&sources, main_path, &module_source);
-    if (!result && (!cacheable || options->no_cache))
+    bool move_sources = !(run && run_cached) &&
+                        (!cacheable || options->no_cache ||
+                         (options->codegen_cache_key != 0 && (run || options->build_cache_key != 0)));
+    result = move_sources ? dyn_sources_merge_owned(&sources, main_path, &module_source)
+                          : dyn_sources_merge(&sources, main_path, &module_source);
+    if (!result && move_sources)
       dyn_sources_free(&sources);
     /* The merged source holds its own references to the syntax trees, and
        the caches read only paths and text: the trees go with the merged
        source's once its IR is lowered. */
     for (size_t i = 0; i < sources.count; ++i) dyn_source_discard_syntax(&sources.items[i]);
     module_source.context = context;
+    module_source.context.lazy_library =
+        native && !options->shared && !options->emit_object && !options->emit_asm &&
+        !options->no_link && !options->explicit_link_input_count && !options->runtime_support;
     DynIrProgram prepared;
     bool have_ir = false;
     if (!result) {
@@ -1717,6 +1731,20 @@ static int execute_command(DynOptions *options, const char *compiler) {
         result = 2;
       }
       if (options->timings) fprintf(stderr, "timing detail reachability %.3f ms\n", elapsed_ms(pruning));
+    }
+    if (!result && options->release && !options->debug_info && !options->optimization.sample_profile &&
+        !options->optimization.profile_use && !options->optimization.profile_generate &&
+        !options->optimization.remarks && strcmp(context.target->arch, "wasm32")) {
+      /* Release builds without debug info or profiles never read source text, maps, or line tables during codegen. */
+      free(module_source.text); module_source.text = NULL; module_source.length = 0;
+      free(module_source.original_text); module_source.original_text = NULL; module_source.original_length = 0;
+      free(module_source.spans); module_source.spans = NULL; module_source.span_count = 0;
+      for (size_t i = 0; i < module_source.map_count; ++i) {
+        free(module_source.maps[i].original_text); module_source.maps[i].original_text = NULL;
+        free(module_source.maps[i].spans); module_source.maps[i].spans = NULL;
+        module_source.maps[i].span_count = 0;
+      }
+      dyn_location_free(&prepared.locations);
     }
     if (!result) result = emit_native(&module_source, &prepared, object, options->emit_asm ? assembly : NULL, options);
     if (have_ir) dyn_codegen_release(&prepared);

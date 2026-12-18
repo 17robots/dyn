@@ -24,8 +24,9 @@ typedef struct {
 } InterfaceDecl;
 typedef struct {
   char *directory;
+  char *name_pool;
   InterfaceDecl *decls;
-  size_t decl_count;
+  size_t decl_count, decl_capacity;
 } ModuleInterface;
 typedef struct {
   char **visited;
@@ -39,9 +40,10 @@ typedef struct {
   size_t dependency_count;
   DynContext context;
   DynSources *out;
+  size_t out_capacity;
   const DynSources *overrides;
   ModuleInterface *interfaces;
-  size_t interface_count;
+  size_t interface_count, interface_capacity;
   size_t *interface_buckets; /* Open addressing; SIZE_MAX marks empty. */
   size_t interface_bucket_count;
   struct Prefetched *prefetched;
@@ -55,7 +57,7 @@ typedef struct {
 } Resolver;
 typedef struct DeferredRefs {
   char *directory;
-  char **aliases, **targets;
+  char **aliases, **targets, **import_paths;
   size_t alias_count, first, count; /* Sources r->out[first..first + count]. */
 } DeferredRefs;
 /* Module directories parsed ahead of the serial visit. A failed load stays
@@ -124,14 +126,17 @@ static bool has(char **v, size_t n, const char *s) {
   return false;
 }
 static bool push(char ***v, size_t *n, const char *s) {
-  char **p = realloc(*v, (*n + 1) * sizeof(*p));
-  if (!p)
+  if (*n == 0 || (*n & (*n - 1)) == 0) {
+    size_t cap = *n ? *n * 2 : 1;
+    char **p = realloc(*v, cap * sizeof(*p));
+    if (!p)
+      return false;
+    *v = p;
+  }
+  char *copy = strdup(s);
+  if (!copy)
     return false;
-  *v = p;
-  p[*n] = strdup(s);
-  if (!p[*n])
-    return false;
-  ++*n;
+  (*v)[(*n)++] = copy;
   return true;
 }
 static void pop(char **v, size_t *n) { free(v[--*n]); }
@@ -153,12 +158,22 @@ static bool share_syntax(DynSource *d, const DynSource *s) {
   /* Facts (reflection, certificate) are derived for the adopted revision. */
   return dyn_source_prepare(d);
 }
-static bool append_source(DynSources *out, const DynSource *s) {
-  DynSource *p = realloc(out->items, (out->count + 1) * sizeof(*p));
-  if (!p)
-    return false;
-  out->items = p;
-  DynSource *d = &p[out->count];
+static bool append_source_cap(DynSources *out, size_t *cap, const DynSource *s) {
+  if (cap) {
+    if (out->count >= *cap) {
+      size_t next = *cap ? *cap * 2 : (out->count ? out->count * 2 : 16);
+      if (next <= out->count) next = out->count + 1;
+      DynSource *p = realloc(out->items, next * sizeof(*p));
+      if (!p) return false;
+      out->items = p;
+      *cap = next;
+    }
+  } else {
+    DynSource *p = realloc(out->items, (out->count + 1) * sizeof(*p));
+    if (!p) return false;
+    out->items = p;
+  }
+  DynSource *d = &out->items[out->count];
   memset(d, 0, sizeof(*d));
   d->context = s->context;
   d->path = strdup(s->path);
@@ -176,6 +191,9 @@ static bool append_source(DynSources *out, const DynSource *s) {
   }
   ++out->count;
   return true;
+}
+static bool append_source(DynSources *out, const DynSource *s) {
+  return append_source_cap(out, NULL, s);
 }
 static bool within(const char *root, const char *path) {
   size_t n = strlen(root);
@@ -442,8 +460,7 @@ static int interface_decl_order(const void *left, const void *right) {
 }
 static void free_interface(ModuleInterface *value) {
   free(value->directory);
-  for (size_t i = 0; i < value->decl_count; ++i)
-    free(value->decls[i].name);
+  free(value->name_pool);
   free(value->decls);
   memset(value, 0, sizeof(*value));
 }
@@ -454,6 +471,7 @@ static int extract_interface(Resolver *r, const char *directory,
   ModuleInterface value = {.directory = strdup(directory)};
   if (!value.directory)
     return 2;
+  size_t total_decls = 0, total_bytes = 1;
   for (size_t si = 0; si < sources->count; ++si) {
     const DynSource *s = &sources->items[si];
     if (!dyn_work_step(&s->context, 1)) { free_interface(&value); return 2; }
@@ -467,24 +485,50 @@ static int extract_interface(Resolver *r, const char *directory,
       uint32_t name = dyn_compact_name(compact, wrapper);
       if (name == UINT32_MAX) continue;
       const ExpNode *n = &compact->nodes[name];
-      char *text = dyn_import_copy(s->text + n->start, n->end - n->start);
-      InterfaceDecl *next = text ? realloc(value.decls,
-          (value.decl_count + 1) * sizeof(*next)) : NULL;
-      if (!text || !next) { free(text); free_interface(&value); return 2; }
-      value.decls = next;
-      value.decls[value.decl_count] = (InterfaceDecl){.name = text,
-        .is_public = (compact->nodes[wrapper].flags & EXP_PUBLIC) != 0,
-        .order = value.decl_count};
-      ++value.decl_count;
+      ++total_decls;
+      total_bytes += (size_t)(n->end - n->start) + 1;
     }
   }
-  ModuleInterface *next =
-      realloc(r->interfaces, (r->interface_count + 1) * sizeof(*next));
-  if (!next) {
-    free_interface(&value);
-    return 2;
+  if (total_decls) {
+    value.decls = malloc(total_decls * sizeof(*value.decls));
+    value.name_pool = malloc(total_bytes);
+    if (!value.decls || !value.name_pool) {
+      free_interface(&value);
+      return 2;
+    }
+    value.decl_capacity = total_decls;
+    char *cursor = value.name_pool;
+    for (size_t si = 0; si < sources->count; ++si) {
+      const DynSource *s = &sources->items[si];
+      if (dyn_source_target_enabled(s) == 0)
+        continue;
+      const ExpSnapshotTree *compact = dyn_compact_tree(s);
+      for (uint32_t wrapper = compact->nodes[compact->root].first;
+           wrapper != UINT32_MAX; wrapper = compact->nodes[wrapper].next) {
+        uint32_t name = dyn_compact_name(compact, wrapper);
+        if (name == UINT32_MAX) continue;
+        const ExpNode *n = &compact->nodes[name];
+        size_t len = (size_t)(n->end - n->start);
+        memcpy(cursor, s->text + n->start, len);
+        cursor[len] = 0;
+        value.decls[value.decl_count] = (InterfaceDecl){.name = cursor,
+          .is_public = (compact->nodes[wrapper].flags & EXP_PUBLIC) != 0,
+          .order = value.decl_count};
+        cursor += len + 1;
+        ++value.decl_count;
+      }
+    }
   }
-  r->interfaces = next;
+  if (r->interface_count == r->interface_capacity) {
+    size_t cap = r->interface_capacity ? r->interface_capacity * 2 : 16;
+    ModuleInterface *next = realloc(r->interfaces, cap * sizeof(*next));
+    if (!next) {
+      free_interface(&value);
+      return 2;
+    }
+    r->interfaces = next;
+    r->interface_capacity = cap;
+  }
   if (value.decl_count > 1)
     qsort(value.decls, value.decl_count, sizeof(*value.decls),
           interface_decl_order);
@@ -1406,8 +1450,8 @@ static int visit(Resolver *r, const char *directory,
   }
   int result = 0;
   result = extract_interface(r, directory, sources);
-  char **aliases = NULL, **targets = NULL;
-  size_t alias_count = 0, target_count = 0;
+  char **aliases = NULL, **targets = NULL, **import_paths = NULL;
+  size_t alias_count = 0, target_count = 0, import_path_count = 0;
   /* Resolved import paths, shared by every file whatever alias they use. */
   char **paths = NULL, **resolved = NULL;
   size_t path_count = 0, resolved_count = 0;
@@ -1464,7 +1508,8 @@ static int visit(Resolver *r, const char *directory,
             }
             if (!pseudo || !push(&file_aliases, &file_alias_count, alias) ||
                 (existing == alias_count &&
-                 (!push(&aliases, &alias_count, alias) || !push(&targets, &target_count, pseudo))))
+                 (!push(&aliases, &alias_count, alias) || !push(&targets, &target_count, pseudo) ||
+                  !push(&import_paths, &import_path_count, path))))
               result = 2;
             free(pseudo);
           } else {
@@ -1532,7 +1577,8 @@ static int visit(Resolver *r, const char *directory,
             result = 2;
           else if (existing == alias_count &&
                    (!push(&aliases, &alias_count, alias) ||
-                    !push(&targets, &target_count, target)))
+                    !push(&targets, &target_count, target) ||
+                    !push(&import_paths, &import_path_count, path)))
             result = 2;
           else if (cached == path_count &&
                    (!push(&paths, &path_count, path) ||
@@ -1580,7 +1626,7 @@ static int visit(Resolver *r, const char *directory,
     }
   } else
     for (size_t i = 0; i < sources->count && !result; ++i)
-      if (r->out && !append_source(r->out, &sources->items[i]))
+      if (r->out && !append_source_cap(r->out, &r->out_capacity, &sources->items[i]))
         result = 2;
   if (!result && r->defer_refs) {
     DeferredRefs *grown = realloc(r->deferred, (r->deferred_count + 1) * sizeof(*grown));
@@ -1593,17 +1639,21 @@ static int visit(Resolver *r, const char *directory,
       r->deferred = grown;
       r->deferred[r->deferred_count++] = (DeferredRefs){
           .directory = owned_directory, .aliases = aliases, .targets = targets,
+          .import_paths = import_paths,
           .alias_count = alias_count, .first = first_out, .count = r->out->count - first_out};
-      aliases = targets = NULL;
-      alias_count = target_count = 0;
+      aliases = targets = import_paths = NULL;
+      alias_count = target_count = import_path_count = 0;
     }
   }
   for (size_t i = 0; i < alias_count; ++i)
     free(aliases[i]);
   for (size_t i = 0; i < target_count; ++i)
     free(targets[i]);
+  for (size_t i = 0; i < import_path_count; ++i)
+    free(import_paths[i]);
   free(aliases);
   free(targets);
+  free(import_paths);
   dyn_sources_free(&owned);
   if (!result && !push(&r->visited, &r->visited_count, directory))
     result = 2;
@@ -1862,17 +1912,58 @@ static void free_deferred_refs(Resolver *r) {
     for (size_t i = 0; i < r->deferred[d].alias_count; ++i) {
       free(r->deferred[d].aliases[i]);
       free(r->deferred[d].targets[i]);
+      if (r->deferred[d].import_paths) free(r->deferred[d].import_paths[i]);
     }
     free(r->deferred[d].aliases);
     free(r->deferred[d].targets);
+    free(r->deferred[d].import_paths);
     free(r->deferred[d].directory);
   }
   free(r->deferred);
+}
+#include "module_cache.inc"
+static bool single_source_has_no_uses(const DynSource *s) {
+  if (dyn_source_target_enabled(s) == 0) return true;
+  const ExpSnapshotTree *tree = dyn_compact_tree(s);
+  if (!tree || tree->root == UINT32_MAX) return false;
+  for (uint32_t d = tree->nodes[tree->root].first; d != UINT32_MAX; d = tree->nodes[d].next) {
+    uint32_t k = tree->nodes[d].kind;
+    if (k == SRC_USE) return false;
+    if (k == SRC_DECLARATION) {
+      uint32_t c = tree->nodes[d].first;
+      if (c != UINT32_MAX && tree->nodes[c].kind == SRC_USE) return false;
+    }
+  }
+  for (uint32_t i = 0; i < tree->count; ++i) {
+    const ExpNode *n = &tree->nodes[i];
+    if (n->kind == EXP_NAME &&
+        compact_reserved_vector_name(s->text + n->start, n->end - n->start))
+      return false;
+  }
+  return true;
 }
 static int load(const char *project_root, const DynSources *root_sources,
                 const DynSources *overrides, DynSources *out) {
   if (out)
     memset(out, 0, sizeof(*out));
+  if (out && !overrides && root_sources->count == 1 &&
+      !root_sources->items[0].context.work && !root_sources->items[0].context.syntax_cache &&
+      single_source_has_no_uses(&root_sources->items[0])) {
+    /* Fast path for standalone single-file programs with zero imports:
+       check only whether a dyn.project manifest exists in project_root
+       (which may carry syntax diagnostics); otherwise skip workspace walk,
+       interface extraction, and module rewriting completely. */
+    char *mp = dyn_path_join(project_root, "dyn.project");
+    bool has_proj = mp && access(mp, F_OK) == 0;
+    free(mp);
+    if (!has_proj) {
+      if (!append_source(out, &root_sources->items[0])) {
+        dyn_sources_free(out);
+        return 2;
+      }
+      return 0;
+    }
+  }
   char *entry = realpath(project_root, NULL);
   if (!entry)
     return 1;
@@ -1888,27 +1979,45 @@ static int load(const char *project_root, const DynSources *root_sources,
     r.context = overrides->items[0].context;
   int result = load_manifest(&r);
 #ifndef _WIN32
-  if (!result && out)
-    result = prefetch(&r, entry, root_sources);
-  r.defer_refs = out && !overrides && !r.context.work && !r.context.syntax_cache;
-#endif
-  if (!result)
-    result = visit(&r, entry, root_sources);
-  prefetch_free(&r);
-  DynScopeIndex *scopes = NULL;
-  bool *scope_ready = NULL;
-  size_t scope_first = 0, scope_count = 0;
-  if (!result)
-    result = check_deferred_refs(&r, &scopes, &scope_ready, &scope_first, &scope_count);
-  free_deferred_refs(&r);
-  if (!result && out)
-    result = dyn_module_rewrite_project_scopes(entry, out, scopes, scope_ready, scope_first, scope_count);
-  if (scopes) {
-    for (size_t i = 0; i < scope_count; ++i)
-      dyn_scope_free(&scopes[i]);
-    free(scopes);
+  char mod_cache_path[4096] = {0};
+  uint64_t mod_cache_key = 0;
+  bool use_mod_cache = !result && mc_enabled(&r, out, overrides) &&
+                       mc_cache_path(&r, root_sources, &mod_cache_key, mod_cache_path, sizeof(mod_cache_path));
+  bool served_from_cache = false;
+  if (use_mod_cache) {
+    int mc_rc = mc_try_load(&r, root_sources, out, mod_cache_path, mod_cache_key);
+    if (mc_rc >= 0) {
+      result = mc_rc;
+      served_from_cache = true;
+    }
   }
-  free(scope_ready);
+  if (!served_from_cache) {
+    if (!result && out)
+      result = prefetch(&r, entry, root_sources);
+    r.defer_refs = out && !overrides && !r.context.work && !r.context.syntax_cache;
+#endif
+    if (!result)
+      result = visit(&r, entry, root_sources);
+    prefetch_free(&r);
+    DynScopeIndex *scopes = NULL;
+    bool *scope_ready = NULL;
+    size_t scope_first = 0, scope_count = 0;
+    if (!result)
+      result = check_deferred_refs(&r, &scopes, &scope_ready, &scope_first, &scope_count);
+    if (!result && out)
+      result = dyn_module_rewrite_project_scopes(entry, out, scopes, scope_ready, scope_first, scope_count);
+    if (scopes) {
+      for (size_t i = 0; i < scope_count; ++i)
+        dyn_scope_free(&scopes[i]);
+      free(scopes);
+    }
+    free(scope_ready);
+#ifndef _WIN32
+    if (!result && use_mod_cache)
+      mc_store(&r, root_sources, out, mod_cache_path, mod_cache_key);
+  }
+#endif
+  free_deferred_refs(&r);
   for (size_t i = 0; i < r.visited_count; ++i)
     free(r.visited[i]);
   free(r.visited);

@@ -70,3 +70,5 @@ fn runtime_release_va(_address: u64, _bytes: u64) {
 
 fn trace_write(_data: *const u8, _size: u64) {
 }
+
+const region_use_slice_mem: bool = false

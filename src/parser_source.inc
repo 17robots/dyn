@@ -1036,6 +1036,14 @@ bool exp_parse_source_with_options(const char *source, size_t length, ExpTree *t
   /* Sources are text: NUL is never valid, even in comments or literals. */
   const char *nul = length ? memchr(source, '\0', length) : NULL;
   if (nul) { fail(&p, (uint32_t)(nul - source), "unexpected character"); return false; }
+  if (!tree->capacity && length >= 512) {
+    size_t est = length / 8;
+    if (est < 64) est = 64;
+    if (est > (1u << 20)) est = 1u << 20;
+    ExpNode *pre = malloc(est * sizeof(ExpNode));
+    if (!pre) { fail(&p, 0, "out of memory"); return false; }
+    tree->nodes = pre; tree->capacity = (uint32_t)est;
+  }
   lex(&p); uint32_t first = NONE, last = NONE;
   if (tree->error && src_record(&p)) {
     uint32_t end = 0;

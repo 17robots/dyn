@@ -7,3 +7,5 @@ fn fault_pc(context: usize) usize {
 fn fault_fp(context: usize) usize {
   return #cast(*const usize, context + 240).*
 }
+
+const region_use_slice_mem: bool = false

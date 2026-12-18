@@ -240,22 +240,25 @@ static void a64s_copy_memory(SsaEmit *e, SsaValue *v) {
     return;
   }
   uint32_t words = size / 8, tail = size % 8;
-  /* Forward when the destination is not above the source. */
-  a64_word(ctx, 0xeb11021fu);
-  size_t forward = a64s_branch(ctx, 9);
-  /* Backward: tail bytes first, then words from the end. */
-  for (uint32_t i = tail; i > 0; --i) {
-    a64s_memory(ctx, 8, false, false, false, A_S4, (SsaMemory){A_S2, -1, 1, (int32_t)(words * 8 + i - 1)});
-    a64s_memory(ctx, 8, false, false, true, A_S4, (SsaMemory){A_S1, -1, 1, (int32_t)(words * 8 + i - 1)});
+  size_t done = 0;
+  if (!v->aux2) {
+    /* Forward when the destination is not above the source. */
+    a64_word(ctx, 0xeb11021fu);
+    size_t forward = a64s_branch(ctx, 9);
+    /* Backward: tail bytes first, then words from the end. */
+    for (uint32_t i = tail; i > 0; --i) {
+      a64s_memory(ctx, 8, false, false, false, A_S4, (SsaMemory){A_S2, -1, 1, (int32_t)(words * 8 + i - 1)});
+      a64s_memory(ctx, 8, false, false, true, A_S4, (SsaMemory){A_S1, -1, 1, (int32_t)(words * 8 + i - 1)});
+    }
+    a64s_immediate(ctx, A_S3, words);
+    size_t back = ctx->text.n;
+    a64_word(ctx, 0xd10005efu);                    /* sub x15, x15, #1 */
+    a64_word(ctx, 0xf86f7a2eu);                    /* ldr x14, [x17, x15, lsl #3] */
+    a64_word(ctx, 0xf82f7a0eu);                    /* str x14, [x16, x15, lsl #3] */
+    a64_word(ctx, 0xb5000000u | (uint32_t)(((int64_t)back - (int64_t)ctx->text.n) / 4 & 0x7ffff) << 5 | A_S3); /* cbnz x15, back */
+    done = isa_branch(ctx, -1);
+    isa_patch(ctx, forward, ctx->text.n);
   }
-  a64s_immediate(ctx, A_S3, words);
-  size_t back = ctx->text.n;
-  a64_word(ctx, 0xd10005efu);                    /* sub x15, x15, #1 */
-  a64_word(ctx, 0xf86f7a2eu);                    /* ldr x14, [x17, x15, lsl #3] */
-  a64_word(ctx, 0xf82f7a0eu);                    /* str x14, [x16, x15, lsl #3] */
-  a64_word(ctx, 0xb5000000u | (uint32_t)(((int64_t)back - (int64_t)ctx->text.n) / 4 & 0x7ffff) << 5 | A_S3); /* cbnz x15, back */
-  size_t done = isa_branch(ctx, -1);
-  isa_patch(ctx, forward, ctx->text.n);
   a64s_immediate(ctx, A_S3, 0);
   size_t loop = ctx->text.n;
   a64_word(ctx, 0xf86f7a2eu);
@@ -268,7 +271,7 @@ static void a64s_copy_memory(SsaEmit *e, SsaValue *v) {
     a64s_memory(ctx, 8, false, false, false, A_S4, (SsaMemory){A_S2, -1, 1, (int32_t)(words * 8 + i)});
     a64s_memory(ctx, 8, false, false, true, A_S4, (SsaMemory){A_S1, -1, 1, (int32_t)(words * 8 + i)});
   }
-  isa_patch(ctx, done, ctx->text.n);
+  if (!v->aux2) isa_patch(ctx, done, ctx->text.n);
 }
 static void a64s_zero_memory(SsaEmit *e, SsaValue *v) {
   BackendContext *ctx = e->ctx;

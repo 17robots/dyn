@@ -16,9 +16,9 @@ static void snapshot_error(ExpSnapshotError *out, ExpError kind,
   if (out) *out = (ExpSnapshotError){kind, message, offset, NULL};
 }
 
-ExpSnapshot *exp_snapshot_create(const char *text, size_t length,
-                                 const ExpOptions *options,
-                                 ExpSnapshotError *error) {
+static ExpSnapshot *snapshot_create_impl(const char *text, size_t length,
+                                         const ExpOptions *options,
+                                         ExpSnapshotError *error, bool copy_text) {
   snapshot_error(error, EXP_OK, NULL, 0);
   if ((!text && length) || length > UINT32_MAX || length == SIZE_MAX) {
     snapshot_error(error, EXP_LIMIT_ERROR, "invalid source or source too large", 0);
@@ -41,30 +41,51 @@ ExpSnapshot *exp_snapshot_create(const char *text, size_t length,
     return NULL;
   }
   atomic_init(&snapshot->references, 1);
-  snapshot->text = malloc(length + 1);
-  if (!snapshot->text) {
-    snapshot_error(error, EXP_ALLOCATION_ERROR, "out of memory", 0);
-    exp_snapshot_release(snapshot);
-    return NULL;
-  }
-  for (size_t offset = 0; offset < length;) {
-    size_t bytes = length - offset;
-    if (bytes > 1024) bytes = 1024;
-    if (bytes > remaining) {
-      snapshot_error(error, EXP_LIMIT_ERROR, "parse work limit exceeded", (uint32_t)offset);
+  const char *parse_text = text;
+  if (copy_text) {
+    snapshot->text = malloc(length + 1);
+    if (!snapshot->text) {
+      snapshot_error(error, EXP_ALLOCATION_ERROR, "out of memory", 0);
       exp_snapshot_release(snapshot);
       return NULL;
     }
-    remaining -= bytes;
-    if (parse_options.work && !parse_options.work(parse_options.data, bytes)) {
-      snapshot_error(error, EXP_CANCELLED, "analysis work budget exceeded or cancelled", (uint32_t)offset);
-      exp_snapshot_release(snapshot);
-      return NULL;
+    for (size_t offset = 0; offset < length;) {
+      size_t bytes = length - offset;
+      if (bytes > 1024) bytes = 1024;
+      if (bytes > remaining) {
+        snapshot_error(error, EXP_LIMIT_ERROR, "parse work limit exceeded", (uint32_t)offset);
+        exp_snapshot_release(snapshot);
+        return NULL;
+      }
+      remaining -= bytes;
+      if (parse_options.work && !parse_options.work(parse_options.data, bytes)) {
+        snapshot_error(error, EXP_CANCELLED, "analysis work budget exceeded or cancelled", (uint32_t)offset);
+        exp_snapshot_release(snapshot);
+        return NULL;
+      }
+      memcpy(snapshot->text + offset, text + offset, bytes);
+      offset += bytes;
     }
-    memcpy(snapshot->text + offset, text + offset, bytes);
-    offset += bytes;
+    snapshot->text[length] = 0;
+    parse_text = snapshot->text;
+  } else {
+    for (size_t offset = 0; offset < length;) {
+      size_t bytes = length - offset;
+      if (bytes > 1024) bytes = 1024;
+      if (bytes > remaining) {
+        snapshot_error(error, EXP_LIMIT_ERROR, "parse work limit exceeded", (uint32_t)offset);
+        exp_snapshot_release(snapshot);
+        return NULL;
+      }
+      remaining -= bytes;
+      if (parse_options.work && !parse_options.work(parse_options.data, bytes)) {
+        snapshot_error(error, EXP_CANCELLED, "analysis work budget exceeded or cancelled", (uint32_t)offset);
+        exp_snapshot_release(snapshot);
+        return NULL;
+      }
+      offset += bytes;
+    }
   }
-  snapshot->text[length] = 0;
   snapshot->length = length;
   /* A zero parser limit selects its default; do not accidentally reset an
      exhausted snapshot budget when handing off to the parser. */
@@ -74,7 +95,7 @@ ExpSnapshot *exp_snapshot_create(const char *text, size_t length,
     return NULL;
   }
   parse_options.max_work = remaining;
-  if (!exp_parse_source_with_options(snapshot->text, length, &snapshot->storage,
+  if (!exp_parse_source_with_options(parse_text, length, &snapshot->storage,
                                      &parse_options)) {
     snapshot_error(error, snapshot->storage.error_kind, snapshot->storage.error,
                     snapshot->storage.error_offset);
@@ -103,6 +124,35 @@ ExpSnapshot *exp_snapshot_create(const char *text, size_t length,
   return snapshot;
 }
 
+ExpSnapshot *exp_snapshot_create(const char *text, size_t length,
+                                 const ExpOptions *options,
+                                 ExpSnapshotError *error) {
+  return snapshot_create_impl(text, length, options, error, true);
+}
+
+ExpSnapshot *exp_snapshot_create_notext(const char *text, size_t length,
+                                        const ExpOptions *options,
+                                        ExpSnapshotError *error) {
+  return snapshot_create_impl(text, length, options, error, false);
+}
+
+bool exp_snapshot_is_unique(const ExpSnapshot *snapshot) {
+  return snapshot && atomic_load_explicit(&snapshot->references, memory_order_acquire) == 1;
+}
+
+ExpNode *exp_snapshot_mutable_nodes(ExpSnapshot *snapshot, uint32_t *count, uint32_t *root,
+                                    size_t new_length) {
+  if (!exp_snapshot_is_unique(snapshot) || snapshot->storage.error_count ||
+      snapshot->storage.root == UINT32_MAX || new_length >= UINT32_MAX)
+    return NULL;
+  free(snapshot->text);
+  snapshot->text = NULL;
+  snapshot->length = new_length;
+  if (count) *count = snapshot->storage.count;
+  if (root) *root = snapshot->storage.root;
+  return snapshot->storage.nodes;
+}
+
 ExpSnapshot *exp_snapshot_adopt(const char *text, size_t length, ExpNode *nodes,
                                 uint32_t count, uint32_t root) {
   ExpSnapshot *snapshot = length < UINT32_MAX ? calloc(1, sizeof(*snapshot)) : NULL;
@@ -121,6 +171,23 @@ ExpSnapshot *exp_snapshot_adopt(const char *text, size_t length, ExpNode *nodes,
   }
   memcpy(snapshot->text, text, length);
   snapshot->text[length] = 0;
+  snapshot->length = length;
+  snapshot->view = (ExpSnapshotTree){nodes, count, root, NULL, 0};
+  return snapshot;
+}
+
+ExpSnapshot *exp_snapshot_adopt_notext(size_t length, ExpNode *nodes,
+                                       uint32_t count, uint32_t root) {
+  ExpSnapshot *snapshot = length < UINT32_MAX ? calloc(1, sizeof(*snapshot)) : NULL;
+  if (!snapshot) {
+    free(nodes);
+    return NULL;
+  }
+  atomic_init(&snapshot->references, 1);
+  snapshot->storage.nodes = nodes;
+  snapshot->storage.count = snapshot->storage.capacity = count;
+  snapshot->storage.root = root;
+  snapshot->text = NULL;
   snapshot->length = length;
   snapshot->view = (ExpSnapshotTree){nodes, count, root, NULL, 0};
   return snapshot;

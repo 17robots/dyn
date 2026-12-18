@@ -27,7 +27,7 @@ static bool fail(AsmBlock *b, uint32_t line, const char *format, ...) {
 }
 static bool emit_byte(AsmOutput *o, unsigned value) {
   if (o->count == o->capacity) {
-    size_t capacity = o->capacity ? o->capacity * 2 : 64;
+    size_t capacity = o->capacity ? o->capacity * 2 : 256;
     unsigned char *bytes = realloc(o->bytes, capacity);
     if (!bytes) return !(o->failed = true);
     o->bytes = bytes;
@@ -297,7 +297,7 @@ AsmArch asm_mnemonic_arch(const char *mnemonic, AsmArch except) {
 
 static bool add_instruction(AsmBlock *b, AsmInstruction *in) {
   if (b->count == b->capacity) {
-    size_t capacity = b->capacity ? b->capacity * 2 : 8;
+    size_t capacity = b->capacity ? b->capacity * 2 : 32;
     AsmInstruction *items = realloc(b->instructions, capacity * sizeof(*items));
     if (!items) return false;
     b->instructions = items;

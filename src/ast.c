@@ -86,34 +86,38 @@ uint32_t dyn_name_index_find(DynNameIndex *index, const void *names, size_t stri
     if (count > index->capacity / 2) {
       size_t capacity = 64;
       while (capacity / 2 < count && capacity <= SIZE_MAX / 2) capacity *= 2;
-      if (capacity / 2 < count || capacity > SIZE_MAX / sizeof(uint32_t)) {
+      if (capacity / 2 < count || capacity > SIZE_MAX / sizeof(DynNameSlot)) {
         *failed = true;
       } else {
-        uint32_t *buckets = calloc(capacity, sizeof(*buckets));
-        uint32_t *next = malloc(capacity / 2 * sizeof(*next));
-        if (!buckets || !next) { free(buckets); free(next); *failed = true; }
+        DynNameSlot *slots = calloc(capacity, sizeof(*slots));
+        if (!slots) { *failed = true; }
         else {
-          free(index->buckets); free(index->next);
-          *index = (DynNameIndex){buckets, next, 0, capacity};
+          free(index->slots);
+          *index = (DynNameIndex){slots, 0, capacity};
         }
       }
     }
     if (!*failed) {
+      size_t mask = index->capacity - 1;
       for (size_t i = index->count; i < count; ++i) {
-        size_t bucket = ast_name_hash(ast_index_span(names, stride, i), s) & (index->capacity - 1);
-        index->next[i] = index->buckets[bucket];
-        index->buckets[bucket] = (uint32_t)i + 1;
+        uint64_t h = ast_name_hash(ast_index_span(names, stride, i), s);
+        uint32_t h32 = (uint32_t)(h ^ (h >> 32));
+        size_t pos = (size_t)h & mask;
+        while (index->slots[pos].id) pos = (pos + 1) & mask;
+        index->slots[pos] = (DynNameSlot){h32, (uint32_t)i + 1};
       }
       index->count = count;
-      uint32_t found = UINT32_MAX;
-      for (uint32_t entry = index->buckets[ast_name_hash(name, s) & (index->capacity - 1)];
-           entry; entry = index->next[entry - 1]) {
-        DynSpan declaration = ast_index_span(names, stride, entry - 1);
-        if ((module ? dyn_module_name_equal(name, declaration, s)
-                    : dyn_span_text_equal(name, declaration, s)) && entry - 1 < found)
-          found = entry - 1;
+      uint64_t h = ast_name_hash(name, s);
+      uint32_t h32 = (uint32_t)(h ^ (h >> 32));
+      for (size_t pos = (size_t)h & mask; index->slots[pos].id; pos = (pos + 1) & mask) {
+        if (index->slots[pos].hash != h32) continue;
+        uint32_t id = index->slots[pos].id - 1;
+        DynSpan declaration = ast_index_span(names, stride, id);
+        if (module ? dyn_module_name_equal(name, declaration, s)
+                   : dyn_span_text_equal(name, declaration, s))
+          return id;
       }
-      return found;
+      return UINT32_MAX;
     }
   }
   for (uint32_t i = 0; i < count; ++i) {
@@ -124,7 +128,7 @@ uint32_t dyn_name_index_find(DynNameIndex *index, const void *names, size_t stri
   return UINT32_MAX;
 }
 static void ast_name_index_free(DynNameIndex *index) {
-  free(index->buckets); free(index->next);
+  free(index->slots);
 }
 const char *dyn_type_name(DynType t) {
   static const char *names[] = {
@@ -800,22 +804,62 @@ static bool parse_char(DynSpan n, const DynSource *s, uint64_t *value) {
   *value = v;
   return true;
 }
+unsigned char *dyn_ast_string_alloc(DynAstProgram *a, size_t size) {
+  enum { CHUNK_DEFAULT = 64 * 1024 };
+  size_t need = size ? size : 1;
+  DynAstStringChunk *c = a->string_chunks;
+  if (c && c->capacity - c->used >= need) {
+    unsigned char *p = c->data + c->used;
+    c->used += need;
+    return p;
+  }
+  size_t cap = need > CHUNK_DEFAULT / 2 ? need : CHUNK_DEFAULT;
+  if (cap > SIZE_MAX - sizeof(DynAstStringChunk)) return NULL;
+  DynAstStringChunk *fresh = malloc(sizeof(DynAstStringChunk) + cap);
+  if (!fresh) return NULL;
+  fresh->used = need;
+  fresh->capacity = cap;
+  if (need > CHUNK_DEFAULT / 2 && c) {
+    /* Large string gets its own chunk behind the active bump chunk so small strings keep bumping. */
+    fresh->next = c->next;
+    c->next = fresh;
+  } else {
+    fresh->next = c;
+    a->string_chunks = fresh;
+  }
+  return fresh->data;
+}
+void dyn_ast_string_chunks_free(DynAstStringChunk *chunks) {
+  while (chunks) {
+    DynAstStringChunk *next = chunks->next;
+    free(chunks);
+    chunks = next;
+  }
+}
 static uint32_t parse_string(DynSpan n, const DynSource *s, DynAstProgram *a,
                              unsigned *errors) {
   uint32_t begin = n.start_byte + 1, end = n.end_byte - 1;
-  unsigned char *out = malloc(end - begin + 1);
-  size_t count = 0;
-  if (!out || !reserve_string(a)) {
-    free(out);
+  size_t raw_len = end - begin;
+  if (!reserve_string(a)) {
     diagnostic(n, s, errors, "out of memory");
     return UINT32_MAX;
   }
-  if (s->text[n.start_byte] == '`') {
-    count = end - begin;
-    if (count) memcpy(out, s->text + begin, count);
+  if (s->text[n.start_byte] == '`' || !raw_len || !memchr(s->text + begin, '\\', raw_len)) {
+    unsigned char *out = dyn_ast_string_alloc(a, raw_len);
+    if (!out) {
+      diagnostic(n, s, errors, "out of memory");
+      return UINT32_MAX;
+    }
+    if (raw_len) memcpy(out, s->text + begin, raw_len);
     uint32_t id = (uint32_t)a->string_count;
-    a->strings[a->string_count++] = (DynAstString){out, count};
+    a->strings[a->string_count++] = (DynAstString){out, raw_len};
     return id;
+  }
+  unsigned char *out = dyn_ast_string_alloc(a, raw_len + 1);
+  size_t count = 0;
+  if (!out) {
+    diagnostic(n, s, errors, "out of memory");
+    return UINT32_MAX;
   }
   for (uint32_t i = begin; i < end; ++i) {
     unsigned char c = (unsigned char)s->text[i];
@@ -824,7 +868,6 @@ static uint32_t parse_string(DynSpan n, const DynSource *s, DynAstProgram *a,
       continue;
     }
     if (++i >= end) {
-      free(out);
       diagnostic(n, s, errors, "invalid string escape");
       return UINT32_MAX;
     }
@@ -863,7 +906,6 @@ static uint32_t parse_string(DynSpan n, const DynSource *s, DynAstProgram *a,
       }
       if (!digits || i >= end || s->text[i] != '}' || value > 0x10ffff ||
           (value >= 0xd800 && value <= 0xdfff)) {
-        free(out);
         diagnostic(n, s, errors, "invalid unicode escape in string");
         return UINT32_MAX;
       }
@@ -883,7 +925,6 @@ static uint32_t parse_string(DynSpan n, const DynSource *s, DynAstProgram *a,
         out[count++] = (unsigned char)(0x80 | (value & 0x3f));
       }
     } else {
-      free(out);
       diagnostic(n, s, errors, "unsupported string escape");
       return UINT32_MAX;
     }
@@ -966,8 +1007,7 @@ void dyn_ast_program_free(DynAstProgram *a) {
   ast_name_index_free(&a->alias_names);
   for (size_t i = 0; i < a->struct_count; ++i) ast_name_index_free(&a->structs[i].field_names);
   for (size_t i = 0; i < a->enum_count; ++i) ast_name_index_free(&a->enums[i].variant_names);
-  for (size_t i = 0; i < a->string_count; ++i)
-    free(a->strings[i].data);
+  dyn_ast_string_chunks_free(a->string_chunks);
   free(a->strings);
   free(a->int128s);
   free(a->expressions);
@@ -996,6 +1036,8 @@ void dyn_ast_program_free(DynAstProgram *a) {
   free(a->generics);
   free(a->generic_params);
   free(a->instances);
+  free(a->dyn_array_cache);
+  free(a->fallible_cache);
   memset(a, 0, sizeof(*a));
 }
 DynType dyn_ast_named_type(DynAstProgram *a, DynSpan name, const DynSource *s) {
@@ -1013,8 +1055,12 @@ bool dyn_ast_type_is_open(DynAstProgram *a, DynType t) {
   if (dyn_type_is_enum(t)) return a->enums[t - DYN_TYPE_ENUM_BASE].open_instance;
   return dyn_type_is_struct(t) && a->structs[t - DYN_TYPE_STRUCT_BASE].open_instance;
 }
-static bool layout_struct(uint32_t, DynAstProgram *, unsigned char *, const DynSource *, unsigned *);
-static bool layout_enum(uint32_t, DynAstProgram *, unsigned char *, const DynSource *, unsigned *);
+typedef struct {
+  unsigned char *s_state, *e_state;
+  uint32_t s_base, e_base;
+} LayoutState;
+static bool layout_struct(uint32_t, DynAstProgram *, LayoutState *, const DynSource *, unsigned *);
+static bool layout_enum(uint32_t, DynAstProgram *, LayoutState *, const DynSource *, unsigned *);
 static void fill_instances(DynAstProgram *a) {
   if (a->filling_instances) return;
   a->filling_instances = true;
@@ -1103,26 +1149,43 @@ static void fill_instances(DynAstProgram *a) {
 }
 /* Layouts of instances created after the declaration pass. */
 static void layout_instances(DynAstProgram *a) {
-  size_t count = a->struct_count + a->enum_count;
-  unsigned char *state = calloc(count, 1);
-  if (!state) { a->allocation_failed = true; return; }
-  for (uint32_t i = 0; i < a->struct_count; ++i)
-    if (a->structs[i].size || a->structs[i].is_template || a->structs[i].open_instance) state[i] = 2;
-  for (uint32_t i = 0; i < a->enum_count; ++i)
-    if (a->enums[i].size || a->enums[i].is_template || a->enums[i].open_instance)
-      state[a->struct_count + i] = 2;
-  for (uint32_t i = 0; i < a->enum_count; ++i)
-    layout_enum(i, a, state, a->instance_source, &a->instance_errors);
-  for (uint32_t i = 0; i < a->struct_count; ++i)
-    layout_struct(i, a, state, a->instance_source, &a->instance_errors);
-  for (uint32_t i = 0; i < a->enum_count; ++i)
+  uint32_t s_base = a->structs_laid_out, e_base = a->enums_laid_out;
+  if (s_base > a->struct_count) s_base = 0;
+  if (e_base > a->enum_count) e_base = 0;
+  size_t s_new = a->struct_count - s_base;
+  size_t e_new = a->enum_count - e_base;
+  size_t count = s_new + e_new;
+  if (!count) return;
+  unsigned char stack_buf[64];
+  unsigned char *heap_buf = NULL;
+  unsigned char *state;
+  if (count <= sizeof(stack_buf)) {
+    memset(stack_buf, 0, count);
+    state = stack_buf;
+  } else {
+    heap_buf = calloc(count, 1);
+    if (!heap_buf) { a->allocation_failed = true; return; }
+    state = heap_buf;
+  }
+  LayoutState ls = {state, state + s_new, s_base, e_base};
+  for (uint32_t i = s_base; i < a->struct_count; ++i)
+    if (a->structs[i].size || a->structs[i].is_template || a->structs[i].open_instance) ls.s_state[i - s_base] = 2;
+  for (uint32_t i = e_base; i < a->enum_count; ++i)
+    if (a->enums[i].size || a->enums[i].is_template || a->enums[i].open_instance) ls.e_state[i - e_base] = 2;
+  for (uint32_t i = e_base; i < a->enum_count; ++i)
+    layout_enum(i, a, &ls, a->instance_source, &a->instance_errors);
+  for (uint32_t i = s_base; i < a->struct_count; ++i)
+    layout_struct(i, a, &ls, a->instance_source, &a->instance_errors);
+  for (uint32_t i = e_base; i < a->enum_count; ++i)
     if (!a->enums[i].size && !a->enums[i].is_template && !a->enums[i].open_instance)
       a->enums[i].size = a->enums[i].alignment = 1;
   /* A failed layout reports once. */
-  for (uint32_t i = 0; i < a->struct_count; ++i)
+  for (uint32_t i = s_base; i < a->struct_count; ++i)
     if (!a->structs[i].size && !a->structs[i].is_template && !a->structs[i].open_instance)
       a->structs[i].size = a->structs[i].alignment = 1;
-  free(state);
+  a->structs_laid_out = (uint32_t)a->struct_count;
+  a->enums_laid_out = (uint32_t)a->enum_count;
+  free(heap_buf);
 }
 DynType dyn_ast_struct_instance(DynAstProgram *a, uint32_t template_id, const DynType *args) {
   uint32_t count = a->structs[template_id].type_param_count;
@@ -1261,10 +1324,9 @@ DynType dyn_ast_intern_fallible(DynAstProgram *a, DynType ok_type, DynType err_t
       return DYN_TYPE_ERROR;
     }
   }
-  for (uint32_t i = 0; i < a->enum_count; ++i) {
-    DynAstEnum *en = &a->enums[i];
-    if (en->is_fallible && en->ok_type == ok_type && en->err_type == err_type)
-      return DYN_TYPE_ENUM_BASE + i;
+  for (size_t i = 0; i < a->fallible_cache_count; ++i) {
+    if (a->fallible_cache[i].ok == ok_type && a->fallible_cache[i].err == err_type)
+      return DYN_TYPE_ENUM_BASE + a->fallible_cache[i].id;
   }
   if (a->enum_count >= DYN_TYPE_POINTER_BASE - DYN_TYPE_ENUM_BASE || !reserve_enum(a)) {
     a->allocation_failed = true;
@@ -1284,6 +1346,14 @@ DynType dyn_ast_intern_fallible(DynAstProgram *a, DynType ok_type, DynType err_t
                    .ok_type = ok_type, .err_type = err_type};
   uint32_t id = (uint32_t)a->enum_count;
   a->enums[a->enum_count++] = en;
+  if (a->fallible_cache_count == a->fallible_cache_capacity) {
+    size_t nc = a->fallible_cache_capacity ? a->fallible_cache_capacity * 2 : 16;
+    struct DynAstFallibleEntry *p = realloc(a->fallible_cache, nc * sizeof(*p));
+    if (!p) { a->allocation_failed = true; return DYN_TYPE_ERROR; }
+    a->fallible_cache = p;
+    a->fallible_cache_capacity = nc;
+  }
+  a->fallible_cache[a->fallible_cache_count++] = (struct DynAstFallibleEntry){ok_type, err_type, id};
   if (!a->structs_open && !a->filling_instances && !is_open) {
     fill_instances(a);
     layout_instances(a);
@@ -1296,10 +1366,9 @@ DynType dyn_ast_intern_dyn_array(DynAstProgram *a, DynType elem_type) {
     a->type_param_error = "dynamic array '[..]T' requires a non-void element type";
     return DYN_TYPE_ERROR;
   }
-  for (uint32_t i = 0; i < a->struct_count; ++i) {
-    DynAstStruct *st = &a->structs[i];
-    if (st->is_dyn_array && st->elem_type == elem_type)
-      return DYN_TYPE_STRUCT_BASE + i;
+  for (size_t i = 0; i < a->dyn_array_cache_count; ++i) {
+    if (a->dyn_array_cache[i].elem == elem_type)
+      return DYN_TYPE_STRUCT_BASE + a->dyn_array_cache[i].id;
   }
   if (a->struct_count >= DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE || !reserve_struct(a)) {
     a->allocation_failed = true;
@@ -1310,6 +1379,14 @@ DynType dyn_ast_intern_dyn_array(DynAstProgram *a, DynType elem_type) {
                      .open_instance = is_open, .is_dyn_array = true, .elem_type = elem_type};
   uint32_t id = (uint32_t)a->struct_count;
   a->structs[a->struct_count++] = st;
+  if (a->dyn_array_cache_count == a->dyn_array_cache_capacity) {
+    size_t nc = a->dyn_array_cache_capacity ? a->dyn_array_cache_capacity * 2 : 16;
+    struct DynAstDynArrayEntry *p = realloc(a->dyn_array_cache, nc * sizeof(*p));
+    if (!p) { a->allocation_failed = true; return DYN_TYPE_ERROR; }
+    a->dyn_array_cache = p;
+    a->dyn_array_cache_capacity = nc;
+  }
+  a->dyn_array_cache[a->dyn_array_cache_count++] = (struct DynAstDynArrayEntry){elem_type, id};
   if (!a->structs_open && !a->filling_instances && !is_open) {
     fill_instances(a);
     layout_instances(a);
@@ -1526,31 +1603,34 @@ static uint64_t declaration_owner(DynSpan name, const DynSource *s) {
   return dyn_module_owner_value(path);
 }
 static uint64_t type_layout(DynType t, bool alignment, DynAstProgram *a,
-                            unsigned char *state, const DynSource *s,
+                            LayoutState *ls, const DynSource *s,
                             unsigned *errors);
-static bool layout_enum(uint32_t id, DynAstProgram *a, unsigned char *state,
+static bool layout_enum(uint32_t id, DynAstProgram *a, LayoutState *ls,
                         const DynSource *s, unsigned *errors);
-static bool layout_struct(uint32_t id, DynAstProgram *a, unsigned char *state,
+static bool layout_struct(uint32_t id, DynAstProgram *a, LayoutState *ls,
                           const DynSource *s, unsigned *errors) {
-  if (state[id] == 2)
+  if (id < ls->s_base)
+    return a->structs[id].size != 0 || a->structs[id].is_template || a->structs[id].open_instance;
+  unsigned char *slot = &ls->s_state[id - ls->s_base];
+  if (*slot == 2)
     return true;
-  if (state[id] == 1) {
+  if (*slot == 1) {
     diagnostic_span(a->structs[id].span, s, errors,
                     "struct contains itself by value");
     return false;
   }
   if (a->structs[id].is_template || a->structs[id].open_instance) {
-    state[id] = 2;
+    *slot = 2;
     return true;
   }
-  state[id] = 1;
+  *slot = 1;
   DynAstStruct *st = &a->structs[id];
   if (!st->field_count) {
     /* Empty values occupy one byte (or explicit_align when aligned). This keeps
        array elements and distinct addresses representable without special
        zero-sized pointer rules. */
     st->size = st->alignment = st->explicit_align ? st->explicit_align : 1;
-    state[id] = 2;
+    *slot = 2;
     return true;
   }
   uint64_t size = 0, max_align = 1, bit_pos = 0;
@@ -1559,8 +1639,8 @@ static bool layout_struct(uint32_t id, DynAstProgram *a, unsigned char *state,
     DynAstField *f = &a->fields[st->field_start + i];
     uint64_t align = st->packed
                          ? 1
-                         : type_layout(f->type, true, a, state, s, errors),
-             field_size = type_layout(f->type, false, a, state, s, errors);
+                         : type_layout(f->type, true, a, ls, s, errors),
+             field_size = type_layout(f->type, false, a, ls, s, errors);
     if (!align || !field_size)
       return false;
     if (align > max_align)
@@ -1600,36 +1680,36 @@ static bool layout_struct(uint32_t id, DynAstProgram *a, unsigned char *state,
   size = (size + max_align - 1) / max_align * max_align;
   st->size = size;
   st->alignment = max_align;
-  state[id] = 2;
+  *slot = 2;
   return true;
 oversized_struct:
   diagnostic_span(st->span, s, errors, "struct layout exceeds target address space");
   return false;
 }
 static uint64_t type_layout(DynType t, bool alignment, DynAstProgram *a,
-                            unsigned char *state, const DynSource *s,
+                            LayoutState *ls, const DynSource *s,
                             unsigned *errors) {
   if (dyn_type_is_distinct(t)) {
     uint32_t id = t - DYN_TYPE_DISTINCT_BASE;
     if (id >= a->alias_count)
       return 0;
-    return type_layout(a->aliases[id].target, alignment, a, state, s, errors);
+    return type_layout(a->aliases[id].target, alignment, a, ls, s, errors);
   }
   if (dyn_type_is_struct(t)) {
     uint32_t id = t - DYN_TYPE_STRUCT_BASE;
-    if (id >= a->struct_count || !layout_struct(id, a, state, s, errors))
+    if (id >= a->struct_count || !layout_struct(id, a, ls, s, errors))
       return 0;
     return alignment ? a->structs[id].alignment : a->structs[id].size;
   }
   if (dyn_type_is_enum(t)) {
     uint32_t id = t - DYN_TYPE_ENUM_BASE;
-    if (id >= a->enum_count || !layout_enum(id, a, state, s, errors)) return 0;
+    if (id >= a->enum_count || !layout_enum(id, a, ls, s, errors)) return 0;
     DynAstEnum *en = &a->enums[id];
     return alignment ? en->alignment : en->size;
   }
   if (dyn_type_is_array(t)) {
     DynAstArray *x = &a->arrays[t - DYN_TYPE_ARRAY_BASE];
-    uint64_t unit = type_layout(x->element, alignment, a, state, s, errors);
+    uint64_t unit = type_layout(x->element, alignment, a, ls, s, errors);
     uint64_t limit = dyn_target_pointer_bytes(dyn_context_target(&s->context)) == 4 ? UINT32_MAX : UINT64_MAX;
     if (!alignment && unit && x->length > limit / unit) {
       diagnostic_span((DynSpan){0}, s, errors, "array layout exceeds target address space");
@@ -1652,28 +1732,30 @@ static uint64_t type_layout(DynType t, bool alignment, DynAstProgram *a,
                       : 8;
   return size;
 }
-static bool layout_enum(uint32_t id, DynAstProgram *a, unsigned char *state,
+static bool layout_enum(uint32_t id, DynAstProgram *a, LayoutState *ls,
                         const DynSource *s, unsigned *errors) {
-  size_t slot = a->struct_count + id;
-  if (a->enums[id].is_template || a->enums[id].open_instance) state[slot] = 2;
-  if (state[slot] == 2) return true;
-  if (state[slot] == 1) {
+  if (id < ls->e_base)
+    return a->enums[id].size != 0 || a->enums[id].is_template || a->enums[id].open_instance;
+  unsigned char *slot = &ls->e_state[id - ls->e_base];
+  if (a->enums[id].is_template || a->enums[id].open_instance) *slot = 2;
+  if (*slot == 2) return true;
+  if (*slot == 1) {
     diagnostic_span(a->enums[id].name, s, errors,
                     "enum contains itself by value");
     return false;
   }
-  state[slot] = 1;
+  *slot = 1;
   DynAstEnum *en = &a->enums[id];
-  uint64_t tag_size = type_layout(en->tag_type, false, a, state, s, errors),
-           tag_align = type_layout(en->tag_type, true, a, state, s, errors);
+  uint64_t tag_size = type_layout(en->tag_type, false, a, ls, s, errors),
+           tag_align = type_layout(en->tag_type, true, a, ls, s, errors);
   en->payload_alignment = 1;
   en->payload_size = 0;
   for (uint32_t j = 0; j < en->variant_count; ++j) {
     DynType p = a->variants[en->variant_start + j].payload_type;
     if (p == DYN_TYPE_VOID)
       continue;
-    uint64_t pa = type_layout(p, true, a, state, s, errors),
-             ps = type_layout(p, false, a, state, s, errors);
+    uint64_t pa = type_layout(p, true, a, ls, s, errors),
+             ps = type_layout(p, false, a, ls, s, errors);
     if (!pa || !ps) {
       diagnostic_span(a->variants[en->variant_start + j].name, s, errors,
                       "recursive or incomplete enum payload layout");
@@ -1696,7 +1778,7 @@ static bool layout_enum(uint32_t id, DynAstProgram *a, unsigned char *state,
   }
   en->size = (offset + en->payload_size + en->alignment - 1) / en->alignment *
              en->alignment;
-  state[slot] = 2;
+  *slot = 2;
   return true;
 }
 static bool compute_layouts_v2(DynAstProgram *a, const DynSource *s,
@@ -1707,10 +1789,13 @@ static bool compute_layouts_v2(DynAstProgram *a, const DynSource *s,
     a->allocation_failed = true;
     return false;
   }
+  LayoutState ls = {state, state + a->struct_count, 0, 0};
   for (uint32_t i = 0; i < a->enum_count; ++i)
-    layout_enum(i, a, state, s, errors);
+    layout_enum(i, a, &ls, s, errors);
   for (uint32_t i = 0; i < a->struct_count; ++i)
-    layout_struct(i, a, state, s, errors);
+    layout_struct(i, a, &ls, s, errors);
+  a->structs_laid_out = (uint32_t)a->struct_count;
+  a->enums_laid_out = (uint32_t)a->enum_count;
   free(state);
   return true;
 }
@@ -1790,6 +1875,50 @@ static bool lower_declarations(DynSpan root, const DynSource *s, DynAstProgram *
     return false;
   }
   compact_lower_function_bodies(s, a, errors, owner_key, &functions, lazy);
+  /* Release syntax snapshots not needed by generic templates or constant extents
+     before sema runs: non-generic files need no syntax tree after body lowering. */
+  if (a->compact_declarations) {
+    size_t retain_cap = a->generic_count;
+    for (size_t i = 0; i < a->struct_count; ++i)
+      if (a->structs[i].is_template && a->structs[i].template_node.snapshot) ++retain_cap;
+    for (size_t i = 0; i < a->enum_count; ++i)
+      if (a->enums[i].is_template && a->enums[i].template_node.snapshot) ++retain_cap;
+    if (retain_cap) {
+      a->compact_bodies = calloc(retain_cap, sizeof(*a->compact_bodies));
+      if (!a->compact_bodies) {
+        a->allocation_failed = true;
+      } else {
+        for (size_t i = 0; i < a->generic_count; ++i) {
+          ExpSnapshot *snap = a->generics[i].compact_node.snapshot;
+          if (snap && exp_snapshot_retain(snap))
+            a->compact_bodies[a->compact_body_count++].snapshot = snap;
+        }
+        for (size_t i = 0; i < a->struct_count; ++i) {
+          ExpSnapshot *snap = a->structs[i].is_template ? a->structs[i].template_node.snapshot : NULL;
+          if (snap && exp_snapshot_retain(snap))
+            a->compact_bodies[a->compact_body_count++].snapshot = snap;
+        }
+        for (size_t i = 0; i < a->enum_count; ++i) {
+          ExpSnapshot *snap = a->enums[i].is_template ? a->enums[i].template_node.snapshot : NULL;
+          if (snap && exp_snapshot_retain(snap))
+            a->compact_bodies[a->compact_body_count++].snapshot = snap;
+        }
+      }
+    }
+    if (!a->allocation_failed) {
+      bool has_templates = a->compact_body_count > 0;
+      size_t kept = 0;
+      for (size_t i = 0; i < a->compact_declaration_count; ++i) {
+        CompactNode d = compact_first(compact_declaration(a, i));
+        if (has_templates && compact_kind(d) == SRC_CONST && compact_integer_constant(d, s, a)) {
+          a->compact_declarations[kept++] = a->compact_declarations[i];
+        } else {
+          exp_snapshot_release(a->compact_declarations[i].ref.snapshot);
+        }
+      }
+      a->compact_declaration_count = kept;
+    }
+  }
   *errors += a->instance_errors;
   a->instance_errors = 0;
   if (a->invalid_array_extent.end_byte)

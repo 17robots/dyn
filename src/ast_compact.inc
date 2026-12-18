@@ -877,16 +877,19 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
     free(path);
     if (!data)
       length = 0;
-    if (!reserve_string(a) || (!data && !(data = malloc(1)))) {
+    unsigned char *stored = NULL;
+    if (!reserve_string(a) || !(stored = dyn_ast_string_alloc(a, length))) {
       free(data);
       compact_diagnostic(node, s, errors, "out of memory");
       return DYN_NO_EXPR;
     }
+    if (length && data) memcpy(stored, data, length);
+    free(data);
     e.kind = DYN_EXPR_STRING;
     e.type = intern_slice(a, DYN_TYPE_U8, true);
     e.boolean = true;
     e.integer = (uint32_t)a->string_count;
-    a->strings[a->string_count++] = (DynAstString){data, length};
+    a->strings[a->string_count++] = (DynAstString){stored, length};
   } else if (!(k != EXP_OFFSET)) {
     CompactNode field = compact_child(node, 1);
     e.kind = DYN_EXPR_OFFSET;
@@ -911,9 +914,8 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
         parse_string(compact_span(line), s, a, errors);
       uint32_t lines = (uint32_t)a->string_count - first_line;
       for (uint32_t i = 0; i < lines; ++i) total += a->strings[first_line + i].length + 1;
-      unsigned char *joined = malloc(total ? total : 1);
-      if (!joined || !reserve_string(a)) {
-        free(joined);
+      unsigned char *joined = reserve_string(a) ? dyn_ast_string_alloc(a, total ? total : 1) : NULL;
+      if (!joined) {
         compact_diagnostic(node, s, errors, "out of memory");
         return DYN_NO_EXPR;
       }
@@ -1640,64 +1642,6 @@ static bool compact_block(CompactNode block, const DynSource *s, DynAstProgram *
   if (ids != local) free(ids);
   return true;
 }
-/* Preserve the old reader's treatment of extras in the few raw-child scans
-   whose behavior is observably different from filtered grammar children. */
-static bool compact_comments(const DynSource *s, DynSpan span) {
-  for (uint32_t i = span.start_byte; i < span.end_byte; ++i) {
-    if (!(i % 1024) && !dyn_work_step(&s->context, 1)) return true;
-    unsigned char c = (unsigned char)s->text[i];
-    if (c == '\'' || c == '"') {
-      unsigned char quote = c;
-      while (++i < span.end_byte) {
-        if (!(i % 1024) && !dyn_work_step(&s->context, 1)) return true;
-        if (s->text[i] == '\\' && i + 1 < span.end_byte) ++i;
-        else if ((unsigned char)s->text[i] == quote) break;
-      }
-    } else if (c == '`') {
-      while (++i < span.end_byte && s->text[i] != '`') {
-        if (!(i % 1024) && !dyn_work_step(&s->context, 1)) return true;
-      }
-    } else if (c == '/' && i + 1 < span.end_byte &&
-               (s->text[i + 1] == '/' || s->text[i + 1] == '*')) return true;
-  }
-  return false;
-}
-static bool compact_compatible_node(CompactNode n, const DynSource *s) {
-  /* Batch commands have no legacy reader to defer to. */
-  if (s->context.strict_syntax) return true;
-  if (compact_kind(n) == SRC_ENUM_MEMBER && compact_comments(s, compact_span(n))) return false;
-  if (compact_kind(n) == EXP_STRUCT) {
-    CompactNode first = compact_first(n), last = first;
-    for (CompactNode name = first; compact_kind(name) == EXP_NAME; name = compact_next(name)) last = name;
-    if (compact_kind(first) == EXP_NAME && last.id != first.id &&
-        compact_comments(s, (DynSpan){compact_span(first).start_byte, compact_span(last).end_byte})) return false;
-  }
-  if (compact_kind(n) == SRC_RANGE && compact_comments(s, compact_span(n))) return false;
-  return true;
-}
-static bool compact_shape_supported(CompactNode n, const DynSource *s) {
-  if (!dyn_work_step(&s->context, 1) || !compact_compatible_node(n, s)) return false;
-  for (CompactNode c = compact_first(n); !compact_null(c); c = compact_next(c))
-    if (!compact_shape_supported(c, s)) return false;
-  return true;
-}
-/* Eligibility is decided before any AST mutation. Named array extents still
-   require the existing declaration-order and local-shadowing resolver. */
-static bool compact_extent_supported(CompactNode n, const DynSource *s) {
-  if (!dyn_work_step(&s->context, 1)) return false;
-  if (compact_kind(n) == EXP_NAME) return compact_is_underscore(n, s);
-  for (CompactNode c = compact_first(n); !compact_null(c); c = compact_next(c))
-    if (!compact_extent_supported(c, s)) return false;
-  return true;
-}
-static bool compact_body_supported(CompactNode n, const DynSource *s) {
-  if (!dyn_work_step(&s->context, 1) || !compact_compatible_node(n, s)) return false;
-  if (compact_kind(n) == EXP_ARRAY_TYPE && compact_count(n) > 1 &&
-      !compact_extent_supported(compact_first(n), s)) return false;
-  for (CompactNode c = compact_first(n); !compact_null(c); c = compact_next(c))
-    if (!compact_body_supported(c, s)) return false;
-  return true;
-}
 static DynAstCompactRef compact_reference(CompactNode n) {
   return (DynAstCompactRef){n.snapshot, n.id, n.offset};
 }
@@ -1735,75 +1679,14 @@ struct DynCompactBody {
   ExpSnapshot *snapshot;
   uint32_t node, offset, function_start;
 };
-/* Shape checks only read the trees, so batch builds run them on workers. */
-typedef struct {
-  CompactNode declaration;
-  bool shape;
-  uint32_t block;  /* first body block of a function, or UINT32_MAX */
-  bool block_supported;
-} CompactShape;
-#ifndef _WIN32
-typedef struct {
-  CompactShape *items;
-  size_t count;
-  const DynSource *source;
-  atomic_size_t next;
-} CompactShapes;
-static void compact_shape_worker(void *raw, unsigned id, unsigned total) {
-  (void)id; (void)total;
-  CompactShapes *shapes = raw;
-  for (size_t i; (i = atomic_fetch_add(&shapes->next, 64)) < shapes->count;)
-    for (size_t j = i; j < i + 64 && j < shapes->count; ++j) {
-      CompactShape *item = &shapes->items[j];
-      item->shape = compact_shape_supported(item->declaration, shapes->source);
-      item->block = UINT32_MAX;
-      CompactNode fn = compact_first(item->declaration);
-      if (compact_kind(fn) != SRC_FN) continue;
-      for (CompactNode body = compact_first(fn); !compact_null(body); body = compact_next(body))
-        if (compact_kind(body) == SRC_BLOCK) {
-          item->block = body.id;
-          item->block_supported = compact_body_supported(body, shapes->source);
-          break;
-        }
-    }
-}
-#endif
-static CompactShape *compact_shapes(DynAstProgram *a, const DynSource *s, size_t partitions) {
-#ifdef _WIN32
-  (void)a; (void)s; (void)partitions;
-  return NULL;
-#else
-  unsigned online = dyn_pool_online();
-  if (s->context.work || online < 2 || a->decl_count < 256) return NULL;
-  CompactShapes shapes = {.items = calloc(a->decl_count, sizeof(CompactShape)), .source = s};
-  if (!shapes.items) return NULL;
-  for (size_t i = 0; i < partitions; ++i) {
-    ExpSnapshot *snapshot = s->syntax_part_count ? s->compact_parts[i] : s->compact;
-    const ExpSnapshotTree *tree = exp_snapshot_tree(snapshot);
-    if (!tree) continue;
-    size_t prelude = s->syntax_part_count ? partitions - s->map_count : 0;
-    uint32_t offset = s->syntax_part_count && i >= prelude ? (uint32_t)s->maps[i - prelude].start : 0;
-    CompactNode root = {tree, tree->root, offset, snapshot};
-    for (CompactNode d = compact_first(root); !compact_null(d) && shapes.count < a->decl_count; d = compact_next(d))
-      shapes.items[shapes.count++].declaration = d;
-  }
-  atomic_init(&shapes.next, 0);
-  unsigned workers = online > 8 ? 8 : online;
-  dyn_pool_run(compact_shape_worker, &shapes, workers);
-  return shapes.items;
-#endif
-}
 static bool compact_prepare_bodies(DynAstProgram *a, const DynSource *s) {
   if (!s->compact && !s->compact_parts) return true;
   size_t partitions = s->syntax_part_count ? s->syntax_part_count : 1;
   if (s->syntax_part_count && (!s->compact_parts || !s->map_count ||
       partitions < s->map_count || partitions > s->map_count + 1)) return true;
-  a->compact_bodies = calloc(a->decl_count ? a->decl_count : 1, sizeof(*a->compact_bodies));
   a->compact_declarations = calloc(a->decl_count ? a->decl_count : 1, sizeof(*a->compact_declarations));
-  if (!a->compact_bodies || !a->compact_declarations) { a->allocation_failed = true; return false; }
+  if (!a->compact_declarations) { a->allocation_failed = true; return false; }
   a->compact_complete = true;
-  CompactShape *shapes = compact_shapes(a, s, partitions);
-  size_t index = 0;
   for (size_t i = 0; i < partitions; ++i) {
     ExpSnapshot *snapshot = s->syntax_part_count ? s->compact_parts[i] : s->compact;
     const ExpSnapshotTree *tree = exp_snapshot_tree(snapshot);
@@ -1812,22 +1695,10 @@ static bool compact_prepare_bodies(DynAstProgram *a, const DynSource *s) {
     uint32_t offset = s->syntax_part_count && i >= prelude ? (uint32_t)s->maps[i - prelude].start : 0;
     CompactNode root = {tree, tree->root, offset, snapshot};
     for (CompactNode declaration = compact_first(root); !compact_null(declaration); declaration = compact_next(declaration)) {
-      if (!dyn_work_step(&s->context, 1)) { free(shapes); return false; }
-      const CompactShape *shape = shapes ? &shapes[index++] : NULL;
-      if (!(shape ? shape->shape : compact_shape_supported(declaration, s))) a->compact_complete = false;
-      if (!exp_snapshot_retain(snapshot)) { a->allocation_failed = true; free(shapes); return false; }
+      if (!dyn_work_step(&s->context, 1)) return false;
+      if (!exp_snapshot_retain(snapshot)) { a->allocation_failed = true; return false; }
       a->compact_declarations[a->compact_declaration_count++].ref = compact_reference(declaration);
-      CompactNode fn = compact_first(declaration);
-      if (compact_kind(fn) != SRC_FN) continue;
-      for (CompactNode body = compact_first(fn); !compact_null(body); body = compact_next(body)) {
-        if (compact_kind(body) != SRC_BLOCK) continue;
-        bool supported = shape && shape->block == body.id ? shape->block_supported : compact_body_supported(body, s);
-        if (!supported) continue;
-        if (!exp_snapshot_retain(snapshot)) { a->allocation_failed = true; free(shapes); return false; }
-        a->compact_bodies[a->compact_body_count++] = (struct DynCompactBody){snapshot, body.id, offset, compact_span(fn).start_byte};
-      }
     }
   }
-  free(shapes);
   return dyn_work_step(&s->context, 0);
 }

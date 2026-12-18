@@ -4,11 +4,12 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.81
+## Release 0.1.0-preview.82
 
-- **Interprocedural `#tie` inference & dereference lifetime tracking (`src/sema.c`, `src/sema_ties.inc`):** - Propagate region depth and lifetime through `DYN_OP_DEREF` (`src.*`) in both `expr_region_info` and `thread_arg_lifetime`, closing local shallow-copy escapes (`outer.* = inner.*`) and cross-thread wrapper escapes.
-- **New `dyn vet` safety lints (`src/sema.c`):** - Warn on whole-struct shallow copies (`dst.* = src.*`) of pointer/slice/`str`-bearing structs in `in region` functions to nudge explicit field-by-field `#clone(...)`.
-- **Allocation regression budgets in `dyn bench` (`src/cli.c`, `src/main.c`):** - Add `dyn bench --budget <file>` (and `--update` to record/refresh baselines) to fail CI when per-benchmark `allocs/op` or `bytes/op` regress beyond budget.
+- **Incremental module & per-function native code caches (`src/module_cache.inc`, `src/backend/ssa_cache.inc`):** - Add per-project incremental frontend module cache (`ModCache`) using `pread`, cached `target_state`, and inode/`ctime`/racy-mtime/`dyn.dcf` invalidation hardening to skip unchanged parsing and module rewriting.
+- **Compiler speed, cache-miss, and allocation reductions (`src/sema_ties.inc`, `src/ast.c`, `src/ir.c`, `src/module.c`, `src/source.c`, `src/link_elf.c`, `src/backend/ssa.inc`):** - Optimize `#tie` inference with compact 24-byte `TieLocal` + pooled field storage, CSR reverse call-graph dirty worklist, `TieTypeCache` memoization, and loop/Pass 2 gating.
+- **Output binary & region runtime performance (`runtime/support/region.dyn`, `runtime/native_memory_x86_64.S`, `src/backend/ssa.inc`, `src/backend/ssa_a64.inc`):** - Add `ssa_compact_frame` stack-slot reclamation and coloring for dead and non-overlapping temporaries/`sret` frames.
+- **Sanitizer & safety hardening (`src/sema.c`, `src/ir.c`, `src/backend/ssa.inc`):** - Fix `u128 >> 64` range-narrowing shift UB in `sema.c` and empty-string `memcmp(NULL, NULL, 0)` UB in literal deduplication; fix `move_sources` lifetime before `dyn_run_stamp_write` and `lazy_library` gating for `--emit-object --no-link`.
 
 ## Language lexicon
 

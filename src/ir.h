@@ -207,6 +207,11 @@ typedef struct {
   /* --profile-use: the arm never ran in training while the case did. */
   bool profile_cold;
 } DynIrCaseArm;
+typedef struct DynIrChunk {
+  struct DynIrChunk *next;
+  size_t used, capacity;
+  unsigned char data[];
+} DynIrChunk;
 typedef struct DynIrProgram {
   DynIrExpr *expressions;
   size_t expression_count, expression_capacity;
@@ -262,6 +267,8 @@ typedef struct DynIrProgram {
   /* When set, holds the names of fields, structs, enums, variants, params and
      locals, which then are not separate allocations. */
   char *names;
+  /* Chunked arena for function/global names, link names, symbols, and string literals. */
+  DynIrChunk *chunks;
 } DynIrProgram;
 bool dyn_ir_lower(const DynAstProgram *ast, const DynSource *source, DynIrProgram *ir);
 /* Checked structural lowering before optional range-proof optimization. */

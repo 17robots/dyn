@@ -140,6 +140,10 @@ typedef struct {
   /* `dyn fix`: also report the rewrites that keep one spelling, such as
      Enum.Variant where .Variant is enough. check never reports them. */
   bool fix_pass;
+  /* Disk cache controls (propagated from DynOptions for per-module / per-fn caches). */
+  bool no_cache;
+  bool lazy_library; /* True only for full executable builds that prune unreachable library fns. */
+  uint64_t compiler_hash;
 } DynContext;
 static inline bool dyn_work_step(const DynContext *context, uint64_t units) {
   DynWork *w = context ? context->work : NULL;
@@ -281,6 +285,7 @@ int dyn_source_target_enabled(const DynSource *source);
 void dyn_source_target_record(DynSource *source);
 void dyn_sources_single_file(const char *directory, const char *name);
 int dyn_sources_merge(const DynSources *sources, const char *module_name, DynSource *merged);
+int dyn_sources_merge_owned(DynSources *sources, const char *module_name, DynSource *merged);
 bool dyn_source_target_gap(const DynSource *source, size_t byte, char *message, size_t capacity);
 /* Whether the module in directory has platform files but none for the target. */
 bool dyn_module_target_gap(const DynContext *context, const char *directory, char *name, size_t capacity);
@@ -361,6 +366,20 @@ int dyn_module_rewrite_project(const char *project_root, DynSources *sources);
 int dyn_module_rewrite_project_scopes(const char *project_root, DynSources *sources,
                                       struct DynScopeIndex *scopes, const bool *scope_ready,
                                       size_t scope_first, size_t scope_count);
+typedef struct {
+  const char *dir;
+  const char *const *decls;
+  size_t decl_count;
+  const char *const *aliases;
+  const char *const *targets;
+  const char *const *import_paths;
+  size_t alias_count;
+  bool cached_ok; /* All sources in this module are already rewritten. */
+} DynCachedModuleInfo;
+int dyn_module_rewrite_project_cached(const char *project_root, DynSources *sources,
+                                      struct DynScopeIndex *scopes, const bool *scope_ready,
+                                      size_t scope_first, size_t scope_count,
+                                      const DynCachedModuleInfo *cached, size_t cached_count);
 char *dyn_module_resolve_import(const DynContext *, const char *project_root, const char *current, const char *path);
 /* Owned canonical SDK path, or NULL. Does not read a project manifest. */
 char *dyn_module_resolve_sdk(const char *path);

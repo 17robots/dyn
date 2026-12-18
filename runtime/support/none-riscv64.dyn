@@ -16,3 +16,5 @@ fn none_boot_region() NoneBootRegion {
   free := fdt.largest_free(&tree, taken[..]) catch { return NoneBootRegion{} }
   return NoneBootRegion{ start: #cast(usize, free.address), end: #cast(usize, free.address + free.size) }
 }
+
+const region_use_slice_mem: bool = false

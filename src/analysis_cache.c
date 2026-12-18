@@ -44,8 +44,7 @@ static size_t retained_add(size_t total, size_t count, size_t width) {
   return width && count > (SIZE_MAX - total) / width ? SIZE_MAX : total + count * width;
 }
 static size_t retained_index(size_t total, const DynNameIndex *index) {
-  total = retained_add(total, index->capacity, sizeof(uint32_t));
-  return retained_add(total, index->capacity / 2, sizeof(uint32_t));
+  return retained_add(total, index->capacity, sizeof(DynNameSlot));
 }
 static size_t snapshot_bytes(const DynSource *s, const DynAstProgram *a) {
   size_t total = sizeof(DynAnalysisSnapshot) + 2; /* Text terminators. */
@@ -82,6 +81,8 @@ static size_t snapshot_bytes(const DynSource *s, const DynAstProgram *a) {
   OWNED(case_arms, case_arm_capacity);
   OWNED(children, child_capacity);
   OWNED(locals, local_capacity);
+  OWNED(dyn_array_cache, dyn_array_cache_capacity);
+  OWNED(fallible_cache, fallible_cache_capacity);
 #undef OWNED
   if (a->global_init_order) total = retained_add(total, a->global_count, sizeof(*a->global_init_order));
   for (size_t i = 0; i < a->string_count; ++i)
