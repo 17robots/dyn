@@ -1,5 +1,7 @@
 #target(kernel: linux)
 #link("crypto")
+use bytes "core/bytes"
+use core "core/crypto/core"
 
 pub const CipherAes256Gcm: u8 = 1
 pub const CipherChacha20Poly1305: u8 = 2
@@ -15,13 +17,13 @@ fn cipher(kind: u8) rawptr {
   if kind == CipherChacha20Poly1305 { return evp_chacha20_poly1305() }
   return nil
 }
-fn pointer(bytes: []const u8) rawptr {
-  if bytes.len == 0 { return nil }
-  return #cast(rawptr, &bytes[0])
+fn pointer(data: []const u8) rawptr {
+  if data.len == 0 { return nil }
+  return #cast(rawptr, &data[0])
 }
-fn mutable_pointer(bytes: []u8) rawptr {
-  if bytes.len == 0 { return nil }
-  return #cast(rawptr, &bytes[0])
+fn mutable_pointer(data: []u8) rawptr {
+  if data.len == 0 { return nil }
+  return #cast(rawptr, &data[0])
 }
 
 // Seals into ciphertext and separate 16-byte tag. All buffers caller-owned.
@@ -30,6 +32,15 @@ pub fn aead_seal(kind: u8, ciphertext: []u8, tag: []u8, plaintext: []const u8, a
   selected := cipher(kind)
   if selected == nil || key.len != 32 || nonce.len == 0 || tag.len < 16 || ciphertext.len < plaintext.len ||
     plaintext.len > 2147483647 || additional.len > 2147483647 || nonce.len > 2147483647 {
+    fail .InvalidInput
+  }
+  if bytes.overlaps(ciphertext, key) || bytes.overlaps(ciphertext, nonce) || bytes.overlaps(ciphertext, additional) || bytes.overlaps(ciphertext, tag) {
+    fail .InvalidInput
+  }
+  if bytes.overlaps(ciphertext, plaintext) && #cast(rawptr, &ciphertext[0]) != #cast(rawptr, &plaintext[0]) {
+    fail .InvalidInput
+  }
+  if bytes.overlaps(tag, plaintext) || bytes.overlaps(tag, additional) || bytes.overlaps(tag, key) || bytes.overlaps(tag, nonce) {
     fail .InvalidInput
   }
   context := evp_context_new()
@@ -49,9 +60,15 @@ pub fn aead_seal(kind: u8, ciphertext: []u8, tag: []u8, plaintext: []const u8, a
   if success && plaintext.len > 0 {
     success = evp_encrypt_update(context, mutable_pointer(ciphertext), &produced, pointer(plaintext), #cast(i32, plaintext.len)) == 1
   }
+  if success && (produced < 0 || #cast(usize, produced) > ciphertext.len) {
+    success = false
+  }
   final_count: i32 = 0
   if success {
-    success = evp_encrypt_final(context, mutable_pointer(ciphertext[produced..]), &final_count) == 1
+    success = evp_encrypt_final(context, mutable_pointer(ciphertext[#cast(usize, produced)..]), &final_count) == 1
+  }
+  if success && (final_count < 0 || #cast(usize, final_count) > ciphertext.len - #cast(usize, produced)) {
+    success = false
   }
   if success {
     success = evp_control(context, AeadGetTag, 16, mutable_pointer(tag[..16])) == 1
@@ -62,7 +79,7 @@ pub fn aead_seal(kind: u8, ciphertext: []u8, tag: []u8, plaintext: []const u8, a
   }
   evp_context_free(context)
   if !success { fail .Library(#cast(isize, code)) }
-  return #cast(usize, (produced + final_count))
+  return #cast(usize, produced) + #cast(usize, final_count)
 }
 
 // Authentication failure fails like any provider failure; discard
@@ -72,6 +89,12 @@ pub fn aead_open(kind: u8, plaintext: []u8, ciphertext: []const u8, tag: []const
   selected := cipher(kind)
   if selected == nil || key.len != 32 || nonce.len == 0 || tag.len != 16 || plaintext.len < ciphertext.len ||
     ciphertext.len > 2147483647 || additional.len > 2147483647 || nonce.len > 2147483647 {
+    fail .InvalidInput
+  }
+  if bytes.overlaps(plaintext, key) || bytes.overlaps(plaintext, nonce) || bytes.overlaps(plaintext, additional) || bytes.overlaps(plaintext, tag) {
+    fail .InvalidInput
+  }
+  if bytes.overlaps(plaintext, ciphertext) && #cast(rawptr, &plaintext[0]) != #cast(rawptr, &ciphertext[0]) {
     fail .InvalidInput
   }
   context := evp_context_new()
@@ -91,20 +114,27 @@ pub fn aead_open(kind: u8, plaintext: []u8, ciphertext: []const u8, tag: []const
   if success && ciphertext.len > 0 {
     success = evp_decrypt_update(context, mutable_pointer(plaintext), &produced, pointer(ciphertext), #cast(i32, ciphertext.len)) == 1
   }
+  if success && (produced < 0 || #cast(usize, produced) > plaintext.len) {
+    success = false
+  }
   if success {
     success = evp_control(context, AeadSetTag, 16, pointer(tag)) == 1
   }
   final_count: i32 = 0
   if success {
-    success = evp_decrypt_final(context, mutable_pointer(plaintext[produced..]), &final_count) == 1
+    success = evp_decrypt_final(context, mutable_pointer(plaintext[#cast(usize, produced)..]), &final_count) == 1
+  }
+  if success && (final_count < 0 || #cast(usize, final_count) > plaintext.len - #cast(usize, produced)) {
+    success = false
   }
   code: u64 = 0
   if !success {
     code = provider_error()
+    core.zeroize(plaintext[..ciphertext.len])
   }
   evp_context_free(context)
   if !success { fail .Library(#cast(isize, code)) }
-  return #cast(usize, (produced + final_count))
+  return #cast(usize, produced) + #cast(usize, final_count)
 }
 
 const KeyX25519: i32 = 1034
@@ -180,7 +210,9 @@ pub fn ed25519_public(destination: []u8, private_key: []const u8) usize!io.IoErr
 }
 pub fn ed25519_sign(destination: []u8, message: []const u8, private_key: []const u8) usize!io.IoErr {
   provider_clear_error()
-  if destination.len < 64 || private_key.len != 32 { fail .InvalidInput }
+  if destination.len < 64 || private_key.len != 32 || bytes.overlaps(destination, message) || bytes.overlaps(destination, private_key) {
+    fail .InvalidInput
+  }
   key := evp_pkey_raw_private(KeyEd25519, nil, pointer(private_key), 32)
   context := evp_digest_context_new()
   if key == nil || context == nil {
@@ -193,10 +225,15 @@ pub fn ed25519_sign(destination: []u8, message: []const u8, private_key: []const
     }
     fail .Library(#cast(isize, failure_code))
   }
+  empty: [1]u8
+  message_pointer: rawptr = #cast(rawptr, &empty[0])
+  if message.len > 0 {
+    message_pointer = #cast(rawptr, &message[0])
+  }
   length: usize = 64
   success := evp_digest_sign_init(context, nil, nil, nil, key) == 1
   if success {
-    success = evp_digest_sign(context, mutable_pointer(destination[..64]), &length, pointer(message), message.len) == 1 && length == 64
+    success = evp_digest_sign(context, mutable_pointer(destination[..64]), &length, message_pointer, message.len) == 1 && length == 64
   }
   code: u64 = 0
   if !success {
@@ -221,9 +258,14 @@ pub fn ed25519_verify(signature: []const u8, message: []const u8, public_key: []
     }
     return false
   }
+  empty: [1]u8
+  message_pointer: rawptr = #cast(rawptr, &empty[0])
+  if message.len > 0 {
+    message_pointer = #cast(rawptr, &message[0])
+  }
   success := evp_digest_verify_init(context, nil, nil, nil, key) == 1
   if success {
-    success = evp_digest_verify(context, pointer(signature), 64, pointer(message), message.len) == 1
+    success = evp_digest_verify(context, pointer(signature), 64, message_pointer, message.len) == 1
   }
   evp_digest_context_free(context)
   evp_pkey_free(key)

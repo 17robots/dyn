@@ -3,7 +3,8 @@
 // trust-store loading for std/net/tls13.
 
 use bytes "core/bytes"
-use atomic "core/sync/atomic"
+use sync "std/sync"
+use time "std/time"
 use der "core/crypto/der"
 use ed "core/crypto/ed25519"
 use p256 "core/crypto/p256"
@@ -31,8 +32,12 @@ const OID_ED25519: []const u8 = "\x2b\x65\x70"
 const OID_SHA256: []const u8 = "\x60\x86\x48\x01\x65\x03\x04\x02\x01"
 const OID_SHA384: []const u8 = "\x60\x86\x48\x01\x65\x03\x04\x02\x02"
 const OID_SHA512: []const u8 = "\x60\x86\x48\x01\x65\x03\x04\x02\x03"
+const OID_EXT_KEY_USAGE: []const u8 = "\x55\x1d\x0f"
 const OID_EXT_BASIC_CONSTRAINTS: []const u8 = "\x55\x1d\x13"
 const OID_EXT_SAN: []const u8 = "\x55\x1d\x11"
+const OID_EXT_EXT_KEY_USAGE: []const u8 = "\x55\x1d\x25"
+const OID_EKU_SERVER_AUTH: []const u8 = "\x2b\x06\x01\x05\x05\x07\x03\x01"
+const OID_EKU_ANY: []const u8 = "\x55\x1d\x25\x00"
 const OID_ATTR_CN: []const u8 = "\x55\x04\x03"
 
 enum CertKeyKind {
@@ -61,26 +66,32 @@ struct ParsedCert {
   tbs: []const u8,
   issuer: []const u8,
   subject: []const u8,
+  not_before: i64,
+  not_after: i64,
   sig_kind: CertSigKind,
   sig_bits: []const u8,
   key_kind: CertKeyKind,
   key_bytes: []const u8,
   rsa_key: rsa.PublicKey,
   is_ca: bool,
+  has_path_len: bool,
+  path_len: usize,
+  has_key_usage: bool,
+  key_cert_sign: bool,
+  digital_signature: bool,
+  has_eku: bool,
+  eku_server_auth: bool,
+  has_unknown_critical_ext: bool,
   has_san: bool,
   san_der: []const u8,
   cn: []const u8,
 }
 
-// Decodes ASN.1 DER ECDSA signature SEQUENCE { INTEGER r, INTEGER s } into
-// raw 2*half-byte big-endian r || s (also accepts raw signatures directly).
+// Decodes strict canonical ASN.1 DER ECDSA signature SEQUENCE { INTEGER r, INTEGER s }
+// into raw 2*half-byte big-endian r || s.
 fn der_ecdsa_to_raw(sig: []const u8, out: []u8, half: usize) bool {
   total := half * 2
-  if out.len < total { return false }
-  if sig.len == total && sig[0] != 0x30 {
-    _ = slice.copy(out[..total], sig)
-    return true
-  }
+  if out.len < total || sig.len < 6 { return false }
   cur := der.cursor(sig)
   seq := der.next(&cur) catch { return false }
   if cur.ended || seq.tag != 48 || !der.finished(&cur) { return false }
@@ -91,11 +102,15 @@ fn der_ecdsa_to_raw(sig: []const u8, out: []u8, half: usize) bool {
   if inner.ended || s_el.tag != 2 || !der.finished(&inner) { return false }
   r := r_el.content
   s := s_el.content
+  // Canonical positive DER INTEGER: non-empty, sign bit clear, no redundant leading 0x00.
   if r.len == 0 || (r[0] & 0x80) != 0 { return false }
+  if r.len > 1 && r[0] == 0 && (r[1] & 0x80) == 0 { return false }
   if s.len == 0 || (s[0] & 0x80) != 0 { return false }
-  for r.len > 0 && r[0] == 0 { r = r[1..] }
-  for s.len > 0 && s[0] == 0 { s = s[1..] }
-  if r.len > half || s.len > half { return false }
+  if s.len > 1 && s[0] == 0 && (s[1] & 0x80) == 0 { return false }
+  if r.len > 1 && r[0] == 0 { r = r[1..] }
+  if s.len > 1 && s[0] == 0 { s = s[1..] }
+  if r.len == 0 || (r.len == 1 && r[0] == 0) || r.len > half { return false }
+  if s.len == 0 || (s.len == 1 && s[0] == 0) || s.len > half { return false }
   for i in 0..total { out[i] = 0 }
   _ = slice.copy(out[half - r.len..half], r)
   _ = slice.copy(out[total - s.len..total], s)
@@ -167,29 +182,31 @@ fn parse_sig_alg(encoded: []const u8) CertSigKind {
   if bytes.equal(oid, OID_RSA_SHA512) { return .RsaPkcs1Sha512 }
   if bytes.equal(oid, OID_RSA_PSS) {
     // Parse RSASSA-PSS-params for hashAlgorithm [0] AlgorithmIdentifier.
+    // Unknown or missing hash OIDs fail closed (.Unknown) rather than defaulting to SHA-256.
     if !der.finished(&inner) {
-      params := der.next(&inner) catch { return .RsaPssSha256 }
+      params := der.next(&inner) catch { return .Unknown }
       if params.tag == 48 {
         pc := der.enter(params)
         for !der.finished(&pc) {
-          item := der.next(&pc) catch { break }
+          item := der.next(&pc) catch { return .Unknown }
           if item.tag == 0xa0 {
             hc := der.enter(item)
-            hseq := der.next(&hc) catch { break }
+            hseq := der.next(&hc) catch { return .Unknown }
             if hseq.tag == 48 {
               hinner := der.enter(hseq)
-              hoid := der.next(&hinner) catch { break }
+              hoid := der.next(&hinner) catch { return .Unknown }
               if hoid.tag == 6 {
                 if bytes.equal(hoid.content, OID_SHA256) { return .RsaPssSha256 }
                 if bytes.equal(hoid.content, OID_SHA384) { return .RsaPssSha384 }
                 if bytes.equal(hoid.content, OID_SHA512) { return .RsaPssSha512 }
+                return .Unknown
               }
             }
           }
         }
       }
     }
-    return .RsaPssSha256
+    return .Unknown
   }
   return .Unknown
 }
@@ -215,41 +232,142 @@ fn extract_subject_cn(name_der: []const u8) []const u8 {
   return ""
 }
 
-fn parse_extensions(ext_wrapper: der.Element, out: *ParsedCert) {
+fn ascii_digit(b: u8) bool {
+  return b >= '0' && b <= '9'
+}
+
+fn parse_two_digits(s: []const u8, at: usize) u8 {
+  return (s[at] - '0') * 10 + (s[at + 1] - '0')
+}
+
+fn parse_x509_time(el: der.Element) i64!io.IoErr {
+  c := el.content
+  year: i32 = 0
+  off: usize = 0
+  if el.tag == 23 {
+    // UTCTime: YYMMDDHHMMSSZ (RFC 5280 §4.1.2.5.1)
+    if c.len != 13 || c[12] != 'Z' { fail .InvalidInput }
+    for i in 0..12 {
+      if !ascii_digit(c[i]) { fail .InvalidInput }
+    }
+    yy := #cast(i32, parse_two_digits(c, 0))
+    if yy >= 50 {
+      year = 1900 + yy
+    } else {
+      year = 2000 + yy
+    }
+    off = 2
+  } else if el.tag == 24 {
+    // GeneralizedTime: YYYYMMDDHHMMSSZ (RFC 5280 §4.1.2.5.2)
+    if c.len != 15 || c[14] != 'Z' { fail .InvalidInput }
+    for i in 0..14 {
+      if !ascii_digit(c[i]) { fail .InvalidInput }
+    }
+    year = #cast(i32, parse_two_digits(c, 0)) * 100 + #cast(i32, parse_two_digits(c, 2))
+    off = 4
+  } else {
+    fail .InvalidInput
+  }
+  dt := time.DateTime{
+    year: year,
+    month: parse_two_digits(c, off),
+    day: parse_two_digits(c, off + 2),
+    hour: parse_two_digits(c, off + 4),
+    minute: parse_two_digits(c, off + 6),
+    second: parse_two_digits(c, off + 8),
+  }
+  if !time.valid(&dt) || dt.second > 59 { fail .InvalidInput }
+  return time.instant_of(&dt, 0).seconds
+}
+
+fn parse_small_nonneg_int(el: der.Element) usize!io.IoErr {
+  if el.tag != 2 || el.content.len == 0 || (el.content[0] & 0x80) != 0 { fail .InvalidInput }
+  if el.content.len > 1 && el.content[0] == 0 && (el.content[1] & 0x80) == 0 { fail .InvalidInput }
+  v: usize = 0
+  for i in 0..el.content.len {
+    if v > 0xffff { fail .InvalidInput }
+    v = (v << 8) | el.content[i]
+  }
+  return v
+}
+
+fn parse_extensions(ext_wrapper: der.Element, out: *ParsedCert) !io.IoErr {
   wc := der.enter(ext_wrapper)
-  seq := der.next(&wc) catch { return }
-  if wc.ended || seq.tag != 48 { return }
+  seq := der.next(&wc) catch { fail .InvalidInput }
+  if wc.ended || seq.tag != 48 || !der.finished(&wc) { fail .InvalidInput }
   exts := der.enter(seq)
   for !der.finished(&exts) {
-    ext := der.next(&exts) catch { break }
-    if ext.tag != 48 { continue }
+    ext := der.next(&exts) catch { fail .InvalidInput }
+    if ext.tag != 48 { fail .InvalidInput }
     ec := der.enter(ext)
-    oid_el := der.next(&ec) catch { continue }
-    if ec.ended || oid_el.tag != 6 { continue }
-    next_el := der.next(&ec) catch { continue }
-    if ec.ended { continue }
+    oid_el := der.next(&ec) catch { fail .InvalidInput }
+    if ec.ended || oid_el.tag != 6 { fail .InvalidInput }
+    next_el := der.next(&ec) catch { fail .InvalidInput }
+    if ec.ended { fail .InvalidInput }
+    is_critical := false
     val_el := next_el
     if val_el.tag == 1 {
       // critical BOOLEAN
-      val_el = der.next(&ec) catch { continue }
-      if ec.ended { continue }
+      if val_el.content.len != 1 { fail .InvalidInput }
+      is_critical = val_el.content[0] != 0
+      val_el = der.next(&ec) catch { fail .InvalidInput }
+      if ec.ended { fail .InvalidInput }
     }
-    if val_el.tag != 4 { continue }
+    if val_el.tag != 4 || !der.finished(&ec) { fail .InvalidInput }
     if bytes.equal(oid_el.content, OID_EXT_BASIC_CONSTRAINTS) {
       bc_cur := der.cursor(val_el.content)
-      bc_seq := der.next(&bc_cur) catch { continue }
-      if !bc_cur.ended && bc_seq.tag == 48 {
-        bc_in := der.enter(bc_seq)
-        if !der.finished(&bc_in) {
-          ca_el := der.next(&bc_in) catch { continue }
-          if !bc_in.ended && ca_el.tag == 1 && ca_el.content.len == 1 && ca_el.content[0] != 0 {
+      bc_seq := der.next(&bc_cur) catch { fail .InvalidInput }
+      if bc_cur.ended || bc_seq.tag != 48 || !der.finished(&bc_cur) { fail .InvalidInput }
+      bc_in := der.enter(bc_seq)
+      if !der.finished(&bc_in) {
+        first_el := der.next(&bc_in) catch { fail .InvalidInput }
+        if !bc_in.ended && first_el.tag == 1 {
+          if first_el.content.len != 1 { fail .InvalidInput }
+          if first_el.content[0] != 0 {
             out.is_ca = true
           }
+          if !der.finished(&bc_in) {
+            pl_el := der.next(&bc_in) catch { fail .InvalidInput }
+            if !out.is_ca { fail .InvalidInput }
+            out.path_len = try parse_small_nonneg_int(pl_el)
+            out.has_path_len = true
+          }
+        } else if !bc_in.ended && first_el.tag == 2 {
+          // pathLenConstraint without cA=TRUE is invalid per RFC 5280 §4.2.1.9.
+          fail .InvalidInput
+        } else {
+          fail .InvalidInput
         }
+        if !der.finished(&bc_in) { fail .InvalidInput }
       }
+    } else if bytes.equal(oid_el.content, OID_EXT_KEY_USAGE) {
+      ku_cur := der.cursor(val_el.content)
+      ku_bs := der.next(&ku_cur) catch { fail .InvalidInput }
+      if ku_cur.ended || ku_bs.tag != 3 || !der.finished(&ku_cur) || ku_bs.content.len < 2 || ku_bs.content[0] > 7 {
+        fail .InvalidInput
+      }
+      bits0 := ku_bs.content[1]
+      out.has_key_usage = true
+      out.digital_signature = (bits0 & 0x80) != 0
+      out.key_cert_sign = (bits0 & 0x04) != 0
     } else if bytes.equal(oid_el.content, OID_EXT_SAN) {
       out.has_san = true
       out.san_der = val_el.content
+    } else if bytes.equal(oid_el.content, OID_EXT_EXT_KEY_USAGE) {
+      eku_cur := der.cursor(val_el.content)
+      eku_seq := der.next(&eku_cur) catch { fail .InvalidInput }
+      if eku_cur.ended || eku_seq.tag != 48 || !der.finished(&eku_cur) { fail .InvalidInput }
+      out.has_eku = true
+      ekus := der.enter(eku_seq)
+      for !der.finished(&ekus) {
+        kp := der.next(&ekus) catch { fail .InvalidInput }
+        if kp.tag != 6 { fail .InvalidInput }
+        if bytes.equal(kp.content, OID_EKU_SERVER_AUTH) || bytes.equal(kp.content, OID_EKU_ANY) {
+          out.eku_server_auth = true
+        }
+      }
+    } else if is_critical {
+      out.has_unknown_critical_ext = true
     }
   }
 }
@@ -278,14 +396,25 @@ fn parse_cert(cert_der: []const u8) ParsedCert!io.IoErr {
   }
   // serialNumber (INTEGER)
   if el.tag != 2 { fail .InvalidInput }
-  // signature AlgorithmIdentifier (SEQUENCE)
-  _ = der.next(&f) catch { fail .InvalidInput }
+  // signature AlgorithmIdentifier (SEQUENCE) — must match outer signatureAlgorithm (RFC 5280 §4.1.1.2).
+  tbs_sig_el := der.next(&f) catch { fail .InvalidInput }
+  if f.ended || tbs_sig_el.tag != 48 { fail .InvalidInput }
+  if !bytes.equal(tbs_sig_el.encoded, env.signature_algorithm) { fail .InvalidInput }
   // issuer Name (SEQUENCE)
   issuer_el := der.next(&f) catch { fail .InvalidInput }
   if f.ended || issuer_el.tag != 48 { fail .InvalidInput }
   out.issuer = issuer_el.encoded
-  // validity (SEQUENCE)
-  _ = der.next(&f) catch { fail .InvalidInput }
+  // validity (SEQUENCE { notBefore Time, notAfter Time })
+  val_el := der.next(&f) catch { fail .InvalidInput }
+  if f.ended || val_el.tag != 48 { fail .InvalidInput }
+  vc := der.enter(val_el)
+  nb_el := der.next(&vc) catch { fail .InvalidInput }
+  if vc.ended { fail .InvalidInput }
+  na_el := der.next(&vc) catch { fail .InvalidInput }
+  if vc.ended || !der.finished(&vc) { fail .InvalidInput }
+  out.not_before = try parse_x509_time(nb_el)
+  out.not_after = try parse_x509_time(na_el)
+  if out.not_before > out.not_after { fail .InvalidInput }
   // subject Name (SEQUENCE)
   subject_el := der.next(&f) catch { fail .InvalidInput }
   if f.ended || subject_el.tag != 48 { fail .InvalidInput }
@@ -326,11 +455,12 @@ fn parse_cert(cert_der: []const u8) ParsedCert!io.IoErr {
 
   // Optional fields: issuerUniqueID [1], subjectUniqueID [2], extensions [3] (0xa3).
   for !der.finished(&f) {
-    opt := der.next(&f) catch { break }
+    opt := der.next(&f) catch { fail .InvalidInput }
     if opt.tag == 0xa3 {
-      parse_extensions(opt, &out)
+      try parse_extensions(opt, &out)
     }
   }
+  if out.has_unknown_critical_ext { fail .PermissionDenied }
   return out
 }
 
@@ -379,17 +509,47 @@ fn dns_pattern_matches(pattern: []const u8, host: []const u8) bool {
   if pattern.len == 0 || host.len == 0 { return false }
   if bytes.equal_ascii_fold(pattern, host) { return true }
   // RFC 6125 single-label leftmost wildcard: *.example.com
+  // Require at least two non-empty labels after "*." to block overly broad wildcards like "*.com".
   if pattern.len > 2 && pattern[0] == '*' && pattern[1] == '.' {
+    after_dot := pattern[2..]
+    if after_dot.len == 0 || after_dot[0] == '.' || after_dot[after_dot.len - 1] == '.' {
+      return false
+    }
+    has_dot := false
+    for i in 0..after_dot.len {
+      if after_dot[i] == '*' { return false }
+      if after_dot[i] == '.' {
+        if i + 1 < after_dot.len && after_dot[i + 1] == '.' { return false }
+        has_dot = true
+      }
+    }
+    if !has_dot { return false }
     rest := pattern[1..] // ".example.com"
     if host.len <= rest.len { return false }
-    // Ensure host has exactly one label before rest (no extra dots in prefix).
+    // Ensure host has exactly one label before rest (no extra dots or wildcards in prefix).
     prefix_len := host.len - rest.len
     for i in 0..prefix_len {
-      if host[i] == '.' { return false }
+      if host[i] == '.' || host[i] == '*' { return false }
     }
     return bytes.equal_ascii_fold(host[prefix_len..], rest)
   }
   return false
+}
+
+fn is_ip_literal(hostname: str) bool {
+  if hostname.len == 0 { return false }
+  ok4 := true
+  _ = dns.parse_ipv4_literal(hostname) catch {
+    ok4 = false
+    break dns.Ipv4{}
+  }
+  if ok4 { return true }
+  ok6 := true
+  _ = dns.parse_ipv6_literal(hostname) catch {
+    ok6 = false
+    break dns.Ipv6{}
+  }
+  return ok6
 }
 
 fn match_hostname(cert: *const ParsedCert, hostname: str) bool {
@@ -442,24 +602,33 @@ fn match_hostname(cert: *const ParsedCert, hostname: str) bool {
   return false
 }
 
-// Verifies a leaf-first X.509 certificate chain against explicit trust anchors
-// and optional hostname (supports Ed25519, ECDSA P-256, RSA-PKCS1, RSA-PSS).
-pub fn verify_cert_chain(
+// Verifies a leaf-first X.509 certificate chain against explicit trust anchors,
+// optional hostname, and unix timestamp (0 defaults to current system wall clock).
+pub fn verify_cert_chain_at(
   chain_ders: []const []const u8,
   anchors: []const []const u8,
   hostname: str,
+  now_unix: i64,
 ) !io.IoErr {
   if chain_ders.len == 0 || anchors.len == 0 { fail .PermissionDenied }
+  now := now_unix
+  if now == 0 {
+    now = time.realtime_now().seconds
+  }
   region scratch {
     parsed_chain := #alloc([]ParsedCert, chain_ders.len)
     for i in 0..chain_ders.len {
       parsed_chain[i] = parse_cert(chain_ders[i]) catch { fail .PermissionDenied }
     }
-    if hostname.len > 0 && !match_hostname(&parsed_chain[0], hostname) { fail .PermissionDenied }
+    leaf := parsed_chain[0]
+    if now > 0 && (now < leaf.not_before || now > leaf.not_after) { fail .PermissionDenied }
+    if leaf.has_eku && !leaf.eku_server_auth { fail .PermissionDenied }
+    if hostname.len > 0 && !match_hostname(&leaf, hostname) { fail .PermissionDenied }
 
     // Walk from leaf upward (max 8 hops), lazily parsing only trust anchors
     // whose DER bytes contain the current certificate's issuer Name sequence.
-    cur := parsed_chain[0]
+    cur := leaf
+    intermediates_below: usize = 0
     for hop in 0..8 {
       // Direct match against a pinned anchor?
       for ai in 0..anchors.len {
@@ -472,6 +641,8 @@ pub fn verify_cert_chain(
           _ = bytes.find(anchors[ai], cur.issuer) catch { continue }
         }
         anchor := parse_cert(anchors[ai]) catch { continue }
+        if now > 0 && (now < anchor.not_before || now > anchor.not_after) { continue }
+        if anchor.has_key_usage && !anchor.key_cert_sign { continue }
         if bytes.equal(cur.issuer, anchor.subject) {
           if verify_cert_sig(&anchor, cur.sig_kind, cur.tbs, cur.sig_bits) { return }
         }
@@ -481,8 +652,14 @@ pub fn verify_cert_chain(
       for ci in 1..chain_ders.len {
         cand := parsed_chain[ci]
         if !cand.is_ca { continue }
+        if cand.has_key_usage && !cand.key_cert_sign { continue }
+        if cand.has_path_len && intermediates_below > cand.path_len { continue }
+        if now > 0 && (now < cand.not_before || now > cand.not_after) { continue }
         if bytes.equal(cur.issuer, cand.subject) && !bytes.equal(cur.raw, cand.raw) {
           if verify_cert_sig(&cand, cur.sig_kind, cur.tbs, cur.sig_bits) {
+            if !bytes.equal(cand.issuer, cand.subject) {
+              intermediates_below += 1
+            }
             cur = cand
             found_next = true
             break
@@ -494,6 +671,16 @@ pub fn verify_cert_chain(
     }
     fail .PermissionDenied
   }
+}
+
+// Verifies a leaf-first X.509 certificate chain against explicit trust anchors
+// and optional hostname (supports Ed25519, ECDSA P-256/P-384, RSA-PKCS1, RSA-PSS).
+pub fn verify_cert_chain(
+  chain_ders: []const []const u8,
+  anchors: []const []const u8,
+  hostname: str,
+) !io.IoErr {
+  try verify_cert_chain_at(chain_ders, anchors, hostname, 0)
 }
 
 // ---- PEM root CA loader (delegating to heap/crypto/pem) ----
@@ -530,31 +717,10 @@ struct RootsCache {
   roots: []const []const u8,
 }
 
-system_roots_lock: atomic.SpinLock
+system_roots_lock: sync.Mutex
 system_roots_cache: RootsCache
 
-fn cache_load_pem(cache: *RootsCache, env_file: str, raw: []const u8, meta: fs.Metadata) {
-  #clear(&cache.mem)
-  cache.ready = false
-  cache.path = ""
-  empty_roots: []const []const u8
-  cache.roots = empty_roots
-  in cache.mem {
-    roots := load_pem_roots(raw) catch empty_roots
-    if roots.len > 0 {
-      saved_path := #alloc([]u8, env_file.len)
-      _ = slice.copy(saved_path, #cast([]const u8, env_file))
-      cache.path = #cast(str, saved_path)
-      cache.size = meta.size
-      cache.mtime_s = meta.modified_seconds
-      cache.mtime_ns = meta.modified_nanoseconds
-      cache.roots = roots
-      cache.ready = true
-    }
-  }
-}
-
-fn cache_load_default(cache: *RootsCache) !io.IoErr {
+fn cache_install_roots(cache: *RootsCache, env_file: str, roots: []const []const u8, meta: fs.Metadata) {
   #clear(&cache.mem)
   cache.ready = false
   cache.path = ""
@@ -563,20 +729,20 @@ fn cache_load_default(cache: *RootsCache) !io.IoErr {
   cache.mtime_ns = 0
   empty_roots: []const []const u8
   cache.roots = empty_roots
-  load_failed := false
-  load_err: io.IoErr = .NotFound
+  if roots.len == 0 { return }
   in cache.mem {
-    loaded := load_default_system_roots() catch err {
-      load_failed = true
-      load_err = err
-      break empty_roots
+    copied := clone_roots(roots)
+    if env_file.len > 0 {
+      saved_path := #alloc([]u8, env_file.len)
+      _ = slice.copy(saved_path, #cast([]const u8, env_file))
+      cache.path = #cast(str, saved_path)
+      cache.size = meta.size
+      cache.mtime_s = meta.modified_seconds
+      cache.mtime_ns = meta.modified_nanoseconds
     }
-    if !load_failed {
-      cache.roots = loaded
-      cache.ready = true
-    }
+    cache.roots = copied
+    cache.ready = true
   }
-  if load_failed { fail load_err }
 }
 
 fn load_default_system_roots() []const []const u8!io.IoErr in region out {
@@ -622,6 +788,7 @@ fn clone_roots(src: []const []const u8) []const []const u8 in region {
 // PEM bundle locations on Linux, macOS, BSD, and Windows.
 pub fn load_system_roots() []const []const u8!io.IoErr in region out {
   empty_bytes: []u8
+  empty_roots: []const []const u8
   env_vars: [2]str = ["SSL_CERT_FILE", "CURL_CA_BUNDLE"]
   for env_name in env_vars {
     region scratch {
@@ -633,53 +800,56 @@ pub fn load_system_roots() []const []const u8!io.IoErr in region out {
           break fs.Metadata{}
         }
         if meta_ok {
-          atomic.lock(&system_roots_lock)
+          sync.lock(&system_roots_lock)
           if system_roots_cache.ready && system_roots_cache.path.len > 0 && system_roots_cache.path == env_file &&
             system_roots_cache.size == meta.size && system_roots_cache.mtime_s == meta.modified_seconds &&
             system_roots_cache.mtime_ns == meta.modified_nanoseconds {
             in out {
               cloned := clone_roots(system_roots_cache.roots)
-              atomic.unlock(&system_roots_lock)
+              sync.unlock(&system_roots_lock)
               return cloned
             }
           }
-          atomic.unlock(&system_roots_lock)
+          sync.unlock(&system_roots_lock)
+          // Perform file I/O and PEM decoding outside the mutex.
           raw := fs.read_all(env_file, 16 * 1024 * 1024) catch empty_bytes
           if raw.len > 0 {
-            atomic.lock(&system_roots_lock)
-            cache_load_pem(&system_roots_cache, env_file, raw, meta)
-            if system_roots_cache.ready {
+            decoded := load_pem_roots(raw) catch empty_roots
+            if decoded.len > 0 {
+              sync.lock(&system_roots_lock)
+              cache_install_roots(&system_roots_cache, env_file, decoded, meta)
+              sync.unlock(&system_roots_lock)
               in out {
-                cloned := clone_roots(system_roots_cache.roots)
-                atomic.unlock(&system_roots_lock)
-                return cloned
+                return clone_roots(decoded)
               }
             }
-            atomic.unlock(&system_roots_lock)
           }
         }
       }
     }
   }
-  atomic.lock(&system_roots_lock)
+  sync.lock(&system_roots_lock)
   if system_roots_cache.ready && system_roots_cache.path.len == 0 {
     if system_roots_cache.roots.len > 0 {
       in out {
         cloned := clone_roots(system_roots_cache.roots)
-        atomic.unlock(&system_roots_lock)
+        sync.unlock(&system_roots_lock)
         return cloned
       }
     }
-    atomic.unlock(&system_roots_lock)
+    sync.unlock(&system_roots_lock)
     fail .NotFound
   }
-  cache_load_default(&system_roots_cache) catch err {
-    atomic.unlock(&system_roots_lock)
-    fail err
-  }
-  in out {
-    cloned := clone_roots(system_roots_cache.roots)
-    atomic.unlock(&system_roots_lock)
-    return cloned
+  sync.unlock(&system_roots_lock)
+  // Perform default OS root file I/O and PEM decoding outside the mutex.
+  region scratch {
+    loaded := try load_default_system_roots()
+    if loaded.len == 0 { fail .NotFound }
+    sync.lock(&system_roots_lock)
+    cache_install_roots(&system_roots_cache, "", loaded, fs.Metadata{})
+    sync.unlock(&system_roots_lock)
+    in out {
+      return clone_roots(loaded)
+    }
   }
 }

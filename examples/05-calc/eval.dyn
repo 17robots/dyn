@@ -9,6 +9,7 @@ enum Problem {
   UnknownName,
   UnknownFunction,
   DivideByZero,
+  TooDeep,
 }
 
 struct Value {
@@ -23,6 +24,7 @@ fn problem_text(problem: Problem) str {
     .UnknownName => { return "unknown name" }
     .UnknownFunction => { return "unknown function" }
     .DivideByZero => { return "division by zero" }
+    .TooDeep => { return "expression too deeply nested" }
   }
 }
 
@@ -56,9 +58,19 @@ fn apply(operator: Operation, left: f64, right: f64) Value {
   }
 }
 
-// A recursive walk. case is exhaustive: add a variant to Expr and every
-// case that does not handle it stops compiling.
-fn evaluate(e: *const Expr, names: *const map[str]f64) Value {
+fn expr_offset(e: *const Expr) usize {
+  case e.* {
+    .Variable(v) => return v.offset
+    .Binary(b) => return b.offset
+    .Call(c) => return c.offset
+    _ => return 0
+  }
+}
+
+// A bounded recursive walk. case is exhaustive: add a variant to Expr and
+// every case that does not handle it stops compiling.
+fn evaluate_depth(e: *const Expr, names: *const map[str]f64, depth: usize) Value {
+  if depth > MaxDepth { return failure(.TooDeep, expr_offset(e)) }
   case e.* {
     .Invalid => {
       #panic("a tree with a parse failure is never evaluated")
@@ -73,21 +85,26 @@ fn evaluate(e: *const Expr, names: *const map[str]f64) Value {
       return Value{ number: number }
     }
     .Negate(inner) => {
-      value := evaluate(inner, names)
+      value := evaluate_depth(inner, names, depth + 1)
+      if value.problem != .None { return value }
       value.number = -value.number
       return value
     }
     .Binary(b) => {
-      left := evaluate(b.left, names)
+      left := evaluate_depth(b.left, names, depth + 1)
       if left.problem != .None { return left }
-      right := evaluate(b.right, names)
+      right := evaluate_depth(b.right, names, depth + 1)
       if right.problem != .None { return right }
       return apply(b, left.number, right.number)
     }
     .Call(c) => {
-      argument := evaluate(c.argument, names)
+      argument := evaluate_depth(c.argument, names, depth + 1)
       if argument.problem != .None { return argument }
       return call(c, argument.number)
     }
   }
+}
+
+fn evaluate(e: *const Expr, names: *const map[str]f64) Value {
+  return evaluate_depth(e, names, 0)
 }

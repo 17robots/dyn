@@ -1,5 +1,8 @@
 use "core/unicode/utf8"
 
+extern fn sqlite_db_handle "sqlite3_db_handle"(statement: rawptr) rawptr
+extern fn sqlite_errcode "sqlite3_errcode"(database: rawptr) i32
+
 // A statement owns its provider handle. Do not copy live statements or access
 // fields directly. Database must remain open until every statement is finalized.
 pub enum State { Ready, Row, Done, Failed }
@@ -35,10 +38,24 @@ pub fn prepare(database: Database, sql: []const u8) Prepared!io.IoErr {
     }
     fail sqlite_err(code)
   }
-  consumed := #cast(usize, tail) - #cast(usize, &sql[0])
+  consumed: usize = sql.len
+  if tail != nil {
+    tail_addr := #cast(usize, tail)
+    base_addr := #cast(usize, &sql[0])
+    if tail_addr < base_addr || tail_addr - base_addr > sql.len {
+      if handle != nil {
+        _ = sqlite_finalize(handle)
+      }
+      fail .InvalidInput
+    }
+    consumed = tail_addr - base_addr
+  }
   columns: usize = 0
   if handle != nil {
-    columns = #cast(usize, sqlite_column_count(handle))
+    col_count := sqlite_column_count(handle)
+    if col_count > 0 {
+      columns = #cast(usize, col_count)
+    }
   }
   return Prepared{ statement: Statement{ handle: handle, columns: columns }, consumed: consumed, empty: handle == nil }
 }
@@ -242,7 +259,16 @@ pub fn column(statement: *const Statement, index: usize) Column!io.IoErr {
     fail .InvalidInput
   }
   length := sqlite_column_bytes(statement.handle, native_index(index))
-  if pointer == nil && (length != 0 || kind == 3) { fail .Capacity }
+  if length < 0 { fail .Capacity }
+  if pointer == nil {
+    db := sqlite_db_handle(statement.handle)
+    if db != nil {
+      err_code := sqlite_errcode(db)
+      if err_code != 0 && err_code != 100 && err_code != 101 { fail sqlite_err(err_code) }
+    }
+    if length != 0 || kind == 3 { fail .Capacity }
+    return Column{ kind: result_kind, bytes: "" }
+  }
   if length == 0 { return Column{ kind: result_kind, bytes: "" } }
-  return Column{ kind: result_kind, bytes: #slice(pointer, length) }
+  return Column{ kind: result_kind, bytes: #slice(pointer, #cast(usize, length)) }
 }

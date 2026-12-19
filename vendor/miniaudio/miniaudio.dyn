@@ -106,16 +106,20 @@ pub fn sound_create(engine: rawptr, path: []const u8) rawptr!io.IoErr in region 
 // stop preserves position; rewind explicitly seeks to the start. Query ended
 // to distinguish EOF from a stop. A closed sound fails with InvalidInput.
 pub fn sound_start(sound: rawptr) !io.IoErr {
+  if sound == nil { fail .InvalidInput }
   try sound_checked("start sound", native_sound_start(sound))
 }
 pub fn sound_stop(sound: rawptr) !io.IoErr {
+  if sound == nil { fail .InvalidInput }
   try sound_checked("stop sound", native_sound_stop(sound))
 }
 pub fn sound_rewind(sound: rawptr) !io.IoErr {
+  if sound == nil { fail .InvalidInput }
   try sound_checked("rewind sound", native_sound_rewind(sound))
 }
 // volume must be finite and not negative.
 pub fn sound_volume(sound: rawptr, volume: f32) !io.IoErr {
+  if sound == nil { fail .InvalidInput }
   if !native_sound_volume(sound, volume) {
     try audio_failed("set volume", -2)
   }
@@ -148,7 +152,7 @@ extern fn native_mix "dyn_ma_mix"(state: rawptr, output: *f32, frames: u64, read
 // Zeroed storage for a native state from the active region, at the alignment
 // the native side reports.
 fn native_storage(size: usize, alignment: usize) rawptr in region {
-  if alignment == 0 || (alignment & (alignment - 1)) != 0 || alignment > 4096 || size > #max(usize) - alignment {
+  if size == 0 || alignment == 0 || (alignment & (alignment - 1)) != 0 || alignment > 4096 || size > #max(usize) - alignment {
     #panic("native state has an invalid size or alignment")
   }
   storage := #alloc([]u8, size + alignment - 1)

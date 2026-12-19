@@ -26,7 +26,7 @@ static inline FnCache *fn_cache_open(BackendContext *ctx, const DynSource *sourc
 #include <unistd.h>
 #include "dyn_cache_dir.h"
 
-#define FN_CACHE_MAGIC UINT64_C(0x44594e464e433032) /* "DYNFNC02" */
+#define FN_CACHE_MAGIC UINT64_C(0x44594e464e433033) /* "DYNFNC03" */
 #define FN_CACHE_DUPLICATE UINT32_MAX
 
 typedef struct {
@@ -400,7 +400,7 @@ static void fn_hash_stmt(const FnBodyHasher *bh, FnHash *h, uint32_t sid, unsign
                   ((uint64_t)st->defer_block << 16) | ((uint64_t)st->for_pointer << 17) |
                   ((uint64_t)st->for_range << 18) | ((uint64_t)st->for_inclusive << 19) |
                   ((uint64_t)st->for_reverse << 20) | ((uint64_t)st->for_index << 21) |
-                  ((uint64_t)st->profile_hint << 24);
+                  ((uint64_t)st->assignment_wrap << 22) | ((uint64_t)st->profile_hint << 24);
   fn_hash_u64(h, meta);
   uint32_t loc = (st->local_id >= bh->f->local_start && st->local_id < bh->f->local_start + bh->f->local_count)
                      ? (st->local_id - bh->f->local_start) : UINT32_MAX;
@@ -611,6 +611,20 @@ static bool fn_cache_disk_lookup(const FnCache *fc, FnHash key, uint64_t *offset
   }
 }
 
+static bool fn_cache_mul(size_t count, size_t elem, size_t *out) {
+  if (elem && count > SIZE_MAX / elem) return false;
+  *out = count * elem;
+  return true;
+}
+
+static bool fn_cache_mul_add(size_t *acc, size_t count, size_t elem, size_t *out) {
+  size_t prod = 0;
+  if (!fn_cache_mul(count, elem, &prod) || prod > SIZE_MAX - *acc) return false;
+  *acc += prod;
+  if (out) *out = prod;
+  return true;
+}
+
 static SsaEmitted *fn_cache_restore_emitted(const FnCache *fc, const BackendContext *ctx,
                                             uint64_t offset, uint32_t size) {
   if (offset > fc->mapped_size || size > fc->mapped_size - offset || size < sizeof(FnCacheDiskPayload))
@@ -624,21 +638,28 @@ static SsaEmitted *fn_cache_restore_emitted(const FnCache *fc, const BackendCont
   bool has_dwarf = (hdr.flags & 2u) != 0;
   if (has_dwarf != (ctx->dwarf != NULL && hdr.result == SSA_EMITTED)) return NULL;
   if (has_dwarf && hdr.local_count > ctx->local_capacity) return NULL;
+  if (hdr.sym_name_count > hdr.sym_names_bytes) return NULL;
+  if (has_dwarf && hdr.dwarf_path_count > hdr.dwarf_paths_bytes) return NULL;
 
-  size_t reloc_bytes = (size_t)hdr.relocation_count * sizeof(FnCacheDiskReloc);
-  size_t piece_bytes = (size_t)hdr.piece_count * sizeof(struct SsaShardPiece);
-  size_t anchor_bytes = (size_t)hdr.anchor_count * sizeof(uint32_t);
-  size_t unwind_bytes = (size_t)hdr.unwind_frame_count * sizeof(uint32_t[4]);
-  size_t arm_ep_bytes = (size_t)hdr.arm_epilogue_count * sizeof(uint32_t[2]);
-  size_t trace_bytes = (size_t)hdr.trace_row_count * sizeof(struct TraceRow);
-  size_t drow_disk_bytes = has_dwarf ? (size_t)hdr.dwarf_row_count * sizeof(FnCacheDiskDwarfRow) : 0;
-  size_t ep_bytes = has_dwarf ? (size_t)hdr.epilogue_count * sizeof(uint32_t) : 0;
-  size_t loc_off_bytes = has_dwarf ? (size_t)hdr.local_count * sizeof(uint32_t) : 0;
-  size_t scope_bytes = has_dwarf ? (size_t)hdr.local_count * sizeof(size_t) : 0;
-  size_t dpath_bytes = has_dwarf ? (size_t)hdr.dwarf_paths_bytes : 0;
-  size_t need = (size_t)hdr.text_length + reloc_bytes + piece_bytes + (size_t)hdr.piece_bytes_length +
-                anchor_bytes + unwind_bytes + arm_ep_bytes + trace_bytes + (size_t)hdr.sym_names_bytes +
-                drow_disk_bytes + ep_bytes + loc_off_bytes + 2 * scope_bytes + dpath_bytes;
+  size_t need = 0;
+  size_t reloc_bytes = 0, piece_bytes = 0, anchor_bytes = 0, unwind_bytes = 0, arm_ep_bytes = 0, trace_bytes = 0;
+  size_t drow_disk_bytes = 0, ep_bytes = 0, loc_off_bytes = 0, scope_bytes = 0, dpath_bytes = 0;
+  if (!fn_cache_mul_add(&need, hdr.text_length, 1, NULL) ||
+      !fn_cache_mul_add(&need, hdr.relocation_count, sizeof(FnCacheDiskReloc), &reloc_bytes) ||
+      !fn_cache_mul_add(&need, hdr.piece_count, sizeof(struct SsaShardPiece), &piece_bytes) ||
+      !fn_cache_mul_add(&need, hdr.piece_bytes_length, 1, NULL) ||
+      !fn_cache_mul_add(&need, hdr.anchor_count, sizeof(uint32_t), &anchor_bytes) ||
+      !fn_cache_mul_add(&need, hdr.unwind_frame_count, sizeof(uint32_t[5]), &unwind_bytes) ||
+      !fn_cache_mul_add(&need, hdr.arm_epilogue_count, sizeof(uint32_t[2]), &arm_ep_bytes) ||
+      !fn_cache_mul_add(&need, hdr.trace_row_count, sizeof(struct TraceRow), &trace_bytes) ||
+      !fn_cache_mul_add(&need, hdr.sym_names_bytes, 1, NULL) ||
+      (has_dwarf && (!fn_cache_mul_add(&need, hdr.dwarf_row_count, sizeof(FnCacheDiskDwarfRow), &drow_disk_bytes) ||
+                     !fn_cache_mul_add(&need, hdr.epilogue_count, sizeof(uint32_t), &ep_bytes) ||
+                     !fn_cache_mul_add(&need, hdr.local_count, sizeof(uint32_t), &loc_off_bytes) ||
+                     !fn_cache_mul_add(&need, hdr.local_count, sizeof(size_t), &scope_bytes) ||
+                     !fn_cache_mul_add(&need, hdr.local_count, sizeof(size_t), NULL) ||
+                     !fn_cache_mul_add(&need, hdr.dwarf_paths_bytes, 1, &dpath_bytes))))
+    return NULL;
   if ((size_t)(end - p) < need) return NULL;
 
   const unsigned char *text_src = p; p += hdr.text_length;
@@ -660,7 +681,9 @@ static SsaEmitted *fn_cache_restore_emitted(const FnCache *fc, const BackendCont
   /* Resolve local symbol table before allocating SsaEmitted. */
   uint32_t *resolved_syms = NULL;
   if (hdr.sym_name_count) {
-    resolved_syms = malloc(hdr.sym_name_count * sizeof(uint32_t));
+    size_t sym_alloc = 0;
+    if (!fn_cache_mul(hdr.sym_name_count, sizeof(uint32_t), &sym_alloc)) return NULL;
+    resolved_syms = malloc(sym_alloc);
     if (!resolved_syms) return NULL;
     size_t off = 0;
     for (uint32_t i = 0; i < hdr.sym_name_count; ++i) {
@@ -680,7 +703,9 @@ static SsaEmitted *fn_cache_restore_emitted(const FnCache *fc, const BackendCont
   /* Resolve DWARF path pointers directly into fc->mapped (stays mapped through ssa_shard_merge). */
   const char **dpaths = NULL;
   if (has_dwarf && hdr.dwarf_path_count) {
-    dpaths = malloc(hdr.dwarf_path_count * sizeof(const char *));
+    size_t dpath_alloc = 0;
+    if (!fn_cache_mul(hdr.dwarf_path_count, sizeof(const char *), &dpath_alloc)) { free(resolved_syms); return NULL; }
+    dpaths = malloc(dpath_alloc);
     if (!dpaths) { free(resolved_syms); return NULL; }
     size_t off = 0;
     for (uint32_t i = 0; i < hdr.dwarf_path_count; ++i) {
@@ -693,13 +718,22 @@ static SsaEmitted *fn_cache_restore_emitted(const FnCache *fc, const BackendCont
     }
   }
 
-  size_t drow_mem_bytes = has_dwarf ? (size_t)hdr.dwarf_row_count * sizeof(struct SsaShardRow) : 0;
-  size_t sizes[] = {hdr.text_length, (size_t)hdr.relocation_count * sizeof(Elf64_Rela),
+  size_t reloc_mem_bytes = 0, drow_mem_bytes = 0;
+  if (!fn_cache_mul(hdr.relocation_count, sizeof(Elf64_Rela), &reloc_mem_bytes) ||
+      (has_dwarf && !fn_cache_mul(hdr.dwarf_row_count, sizeof(struct SsaShardRow), &drow_mem_bytes))) {
+    free(dpaths); free(resolved_syms); return NULL;
+  }
+  size_t sizes[] = {hdr.text_length, reloc_mem_bytes,
                     piece_bytes, hdr.piece_bytes_length, anchor_bytes, unwind_bytes,
                     arm_ep_bytes, trace_bytes,
                     drow_mem_bytes, ep_bytes, loc_off_bytes, scope_bytes, scope_bytes};
   size_t total = (sizeof(SsaEmitted) + 7) & ~(size_t)7;
-  for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) total += (sizes[i] + 7) & ~(size_t)7;
+  for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+    if (sizes[i] > SIZE_MAX - 7) { free(dpaths); free(resolved_syms); return NULL; }
+    size_t aligned = (sizes[i] + 7) & ~(size_t)7;
+    if (aligned > SIZE_MAX - total) { free(dpaths); free(resolved_syms); return NULL; }
+    total += aligned;
+  }
   char *block = malloc(total);
   if (!block) { free(dpaths); free(resolved_syms); return NULL; }
   SsaEmitted *m = (SsaEmitted *)block;
@@ -750,7 +784,7 @@ static SsaEmitted *fn_cache_restore_emitted(const FnCache *fc, const BackendCont
     m->pieces.bytes = ssa_copy_out(block, &at, pbytes_src, m->pieces.byte_count = hdr.piece_bytes_length, 1);
     m->anchors = ssa_copy_out(block, &at, anchors_src, m->anchor_count = hdr.anchor_count, sizeof(uint32_t));
     m->unwind_frames = ssa_copy_out(block, &at, unwind_src, m->unwind_frame_count = hdr.unwind_frame_count,
-                                    sizeof(uint32_t[4]));
+                                    sizeof(uint32_t[5]));
     m->arm_epilogues = ssa_copy_out(block, &at, arm_ep_src, m->arm_epilogue_count = hdr.arm_epilogue_count,
                                     sizeof(uint32_t[2]));
     m->trace_rows = ssa_copy_out(block, &at, trace_src, m->trace_row_count = hdr.trace_row_count,
@@ -892,7 +926,7 @@ static bool fn_cache_record_emitted(FnCache *fc, size_t place, const SsaEmitted 
   size_t reloc_bytes = (size_t)hdr.relocation_count * sizeof(FnCacheDiskReloc);
   size_t piece_bytes = (size_t)hdr.piece_count * sizeof(struct SsaShardPiece);
   size_t anchor_bytes = (size_t)hdr.anchor_count * sizeof(uint32_t);
-  size_t unwind_bytes = (size_t)hdr.unwind_frame_count * sizeof(uint32_t[4]);
+  size_t unwind_bytes = (size_t)hdr.unwind_frame_count * sizeof(uint32_t[5]);
   size_t arm_ep_bytes = (size_t)hdr.arm_epilogue_count * sizeof(uint32_t[2]);
   size_t trace_bytes = (size_t)hdr.trace_row_count * sizeof(struct TraceRow);
   size_t drow_bytes = (size_t)hdr.dwarf_row_count * sizeof(FnCacheDiskDwarfRow);

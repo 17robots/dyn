@@ -182,7 +182,7 @@ typedef struct {
   /* A DynOperator in one byte, and one bit per flag, keep a statement at 64 bytes. No switch reads assignment_op. */
   uint8_t assignment_op;
   /* for_index: the loop also sets local_id + 1 to the element index. */
-  bool defer_block : 1, for_pointer : 1, for_range : 1, for_inclusive : 1, for_reverse : 1, for_index : 1;
+  bool defer_block : 1, for_pointer : 1, for_range : 1, for_inclusive : 1, for_reverse : 1, for_index : 1, assignment_wrap : 1;
   /* --profile-use (src/native_opt.c profile_hints): DYN_PROFILE_BODY_COLD
      when an if's body or a for's body never ran in training while the
      statement did, DYN_PROFILE_ELSE_COLD when an if's else never did. */

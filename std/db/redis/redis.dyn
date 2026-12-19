@@ -39,12 +39,22 @@ pub fn client(input: io.Reader, output: io.Writer) Client {
   return Client{ input: input, output: output }
 }
 
+const MAX_RESP_BULK_LEN: usize = 64 * 1024 * 1024
+const MAX_RESP_ARRAY_LEN: usize = 1024 * 1024
+
 // Encodes a Redis command array into the active region using RESP2 bulk-array framing:
 // *<argc>\r\n$<len>\r\n<arg>\r\n...
 pub fn encode_command(args: []const str) []u8 in region {
   size: usize = 32
   for arg in args {
-    size += 24 + arg.len
+    if arg.len > #max(usize) - 24 {
+      #panic("redis command size overflows")
+    }
+    add := 24 + arg.len
+    if add > #max(usize) - size {
+      #panic("redis command size overflows")
+    }
+    size += add
   }
   storage := #alloc([]u8, size)
   out := fmt.buffer(storage)
@@ -127,14 +137,14 @@ fn parse_i64(s: []const u8) i64!io.IoErr {
 }
 
 pub fn read_value(c: *Client) Value!io.IoErr in region {
-  return try read_value_depth(c, 0)
+  line_buf: [4096]u8
+  return try read_value_depth(c, 0, line_buf[..])
 }
 
-fn read_value_depth(c: *Client, depth: usize) Value!io.IoErr in region {
+fn read_value_depth(c: *Client, depth: usize, line_buf: []u8) Value!io.IoErr in region {
   if depth > 32 { fail .InvalidInput }
   prefix := try read_byte(c)
-  line_buf: [4096]u8
-  line := try read_line_into(c, line_buf[..])
+  line := try read_line_into(c, line_buf)
   if prefix == '+' || prefix == '-' {
     out := #alloc([]u8, line.len)
     _ = slice.copy(out, line)
@@ -152,8 +162,10 @@ fn read_value_depth(c: *Client, depth: usize) Value!io.IoErr in region {
   }
   if prefix == '$' {
     n := try parse_i64(line)
-    if n < 0 { return Value{ kind: .Null } }
+    if n == -1 { return Value{ kind: .Null } }
+    if n < 0 { fail .InvalidInput }
     blen := #cast(usize, n)
+    if blen > MAX_RESP_BULK_LEN { fail .Capacity }
     data := #alloc([]u8, blen)
     try read_exact_into(c, data)
     cr := try read_byte(c)
@@ -163,11 +175,13 @@ fn read_value_depth(c: *Client, depth: usize) Value!io.IoErr in region {
   }
   if prefix == '*' {
     n := try parse_i64(line)
-    if n < 0 { return Value{ kind: .Null } }
+    if n == -1 { return Value{ kind: .Null } }
+    if n < 0 { fail .InvalidInput }
     count := #cast(usize, n)
+    if count > MAX_RESP_ARRAY_LEN || count > #max(usize) / #sizeof(Value) { fail .Capacity }
     items := #alloc([]Value, count)
     for i in 0..count {
-      items[i] = try read_value_depth(c, depth + 1)
+      items[i] = try read_value_depth(c, depth + 1, line_buf)
     }
     return Value{ kind: .Array, items: items }
   }
@@ -303,39 +317,70 @@ pub fn close_tls(conn: *TlsConn) {
 // ---- Command Pipelining ----
 
 pub nocopy struct Pipeline {
-  wire: [..]u8,
+  wire: []u8,
+  wire_len: usize,
   count: usize,
 }
 
 pub fn pipeline_make() Pipeline in region {
-  p := Pipeline{}
-  #reserve(&p.wire, 256)
+  p := Pipeline{ wire: #alloc([]u8, 256), wire_len: 0, count: 0 }
   return #take(&p)
 }
 
-fn pipeline_append(wire: *[..]u8, text: []const u8) in region {
-  for b in text {
-    #push(wire, b)
+fn pipeline_grow(p: *Pipeline, add: usize) in region {
+  if add > #max(usize) - p.wire_len {
+    #panic("redis pipeline size overflows")
   }
+  need := p.wire_len + add
+  if need <= p.wire.len { return }
+  cap: usize = 256
+  if p.wire.len > 0 {
+    if p.wire.len > #max(usize) / 2 {
+      cap = need
+    } else {
+      cap = p.wire.len * 2
+    }
+  }
+  if cap < need { cap = need }
+  next := #alloc([]u8, cap)
+  if p.wire_len > 0 {
+    _ = slice.copy(next[..p.wire_len], p.wire[..p.wire_len])
+  }
+  p.wire = next
 }
 
-fn pipeline_append_u64(wire: *[..]u8, value: u64) in region {
+fn pipeline_append(p: *Pipeline, text: []const u8) in region {
+  if text.len == 0 { return }
+  pipeline_grow(p, text.len)
+  _ = slice.copy(p.wire[p.wire_len..p.wire_len + text.len], text)
+  p.wire_len += text.len
+}
+
+fn pipeline_append_u64(p: *Pipeline, value: u64) in region {
   buf: [32]u8
   out := fmt.buffer(buf[..])
   fmt.write_u64(&out, value)
-  pipeline_append(wire, out.data[..out.length])
+  pipeline_append(p, out.data[..out.length])
 }
 
 pub fn pipeline_push(p: *Pipeline, args: []const str) in region {
-  #push(&p.wire, '*')
-  pipeline_append_u64(&p.wire, args.len)
-  pipeline_append(&p.wire, "\r\n")
+  need: usize = 32
   for arg in args {
-    #push(&p.wire, '$')
-    pipeline_append_u64(&p.wire, arg.len)
-    pipeline_append(&p.wire, "\r\n")
-    pipeline_append(&p.wire, #cast([]const u8, arg))
-    pipeline_append(&p.wire, "\r\n")
+    if arg.len > #max(usize) - 24 { #panic("redis pipeline size overflows") }
+    add := 24 + arg.len
+    if add > #max(usize) - need { #panic("redis pipeline size overflows") }
+    need += add
+  }
+  pipeline_grow(p, need)
+  pipeline_append(p, "*")
+  pipeline_append_u64(p, args.len)
+  pipeline_append(p, "\r\n")
+  for arg in args {
+    pipeline_append(p, "$")
+    pipeline_append_u64(p, arg.len)
+    pipeline_append(p, "\r\n")
+    pipeline_append(p, #cast([]const u8, arg))
+    pipeline_append(p, "\r\n")
   }
   p.count += 1
 }
@@ -346,12 +391,12 @@ pub fn pipeline_exec(c: *Client, p: *Pipeline) []Value!io.IoErr in region {
     empty: []Value
     return empty
   }
-  try io.write(c.output, p.wire[..])
+  try io.write(c.output, p.wire[..p.wire_len])
   replies := #alloc([]Value, p.count)
   for i in 0..p.count {
     replies[i] = try read_value(c)
   }
-  #clear(&p.wire)
+  p.wire_len = 0
   p.count = 0
   return replies
 }
@@ -537,7 +582,7 @@ pub fn parse_url(url_text: str) UrlConfig!io.IoErr in region {
   username := ""
   password := ""
   hostport := authority
-  at_pos := bytes.find_byte(#cast([]const u8, authority), '@') catch authority.len
+  at_pos := bytes.find_last_byte(#cast([]const u8, authority), '@') catch authority.len
   if at_pos < authority.len {
     userinfo := authority[..at_pos]
     hostport = authority[at_pos + 1..]
@@ -551,17 +596,34 @@ pub fn parse_url(url_text: str) UrlConfig!io.IoErr in region {
   }
   if hostport.len == 0 { fail .InvalidInput }
 
-  port_colon := bytes.find_byte(#cast([]const u8, hostport), ':') catch hostport.len
   address := hostport
-  if port_colon == hostport.len {
-    buf := #alloc([]u8, hostport.len + 5)
-    w := fmt.buffer(buf)
-    fmt.write_str(&w, hostport)
-    fmt.write_str(&w, ":6379")
-    address = fmt.text(&w)
+  if hostport[0] == '[' {
+    close_b := bytes.find_byte(#cast([]const u8, hostport), ']') catch hostport.len
+    if close_b <= 1 || close_b >= hostport.len { fail .InvalidInput }
+    if close_b + 1 == hostport.len {
+      buf := #alloc([]u8, hostport.len + 5)
+      w := fmt.buffer(buf)
+      fmt.write_str(&w, hostport)
+      fmt.write_str(&w, ":6379")
+      address = fmt.text(&w)
+    } else {
+      if hostport[close_b + 1] != ':' || close_b + 2 >= hostport.len { fail .InvalidInput }
+      port_num := parse.value<u16>(hostport[close_b + 2..]) catch { fail .InvalidInput }
+      if port_num == 0 { fail .InvalidInput }
+    }
   } else {
-    if port_colon == 0 || port_colon + 1 >= hostport.len { fail .InvalidInput }
-    _ = parse.value<u16>(hostport[port_colon + 1..]) catch { fail .InvalidInput }
+    port_colon := bytes.find_byte(#cast([]const u8, hostport), ':') catch hostport.len
+    if port_colon == hostport.len {
+      buf := #alloc([]u8, hostport.len + 5)
+      w := fmt.buffer(buf)
+      fmt.write_str(&w, hostport)
+      fmt.write_str(&w, ":6379")
+      address = fmt.text(&w)
+    } else {
+      if port_colon == 0 || port_colon + 1 >= hostport.len { fail .InvalidInput }
+      port_num := parse.value<u16>(hostport[port_colon + 1..]) catch { fail .InvalidInput }
+      if port_num == 0 { fail .InvalidInput }
+    }
   }
   return UrlConfig{
     address: address,

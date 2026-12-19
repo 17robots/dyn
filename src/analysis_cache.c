@@ -160,6 +160,12 @@ void dyn_analysis_interface_put(DynAnalysisCache *cache, const DynSources *sourc
   memcpy(data, value->data, value->length + 1);
   *entry = (DynInterfaceCacheEntry){key, data, length, value->length,
       value->source_hash, value->interface_hash, NULL};
+  for (DynInterfaceCacheEntry **at = &cache->interfaces; *at;) {
+    if ((*at)->key_length == length && !memcmp((*at)->key, key, length))
+      analysis_interface_drop(cache, at);
+    else
+      at = &(*at)->next;
+  }
   while (cache->interfaces && (cache->interface_count >= 64 ||
          length + value->length > limit - cache->interface_bytes)) {
     DynInterfaceCacheEntry **last = &cache->interfaces;

@@ -1,12 +1,14 @@
 // Loading and saving the task list. The text of the file is loaded into the
 // active region and the tasks borrow it: nothing is copied or freed one by one.
 
+use "std/crypto/random"
 use "std/fs"
 use "core/io"
 use "heap/strings"
 use "core/text/scanner"
 
 const MaxFileBytes: usize = 1 << 20
+const HexDigits: []const u8 = "0123456789abcdef"
 
 // What load fails with besides a failed read: a line that is not a task,
 // with its line number.
@@ -37,10 +39,9 @@ fn load(tasks: *[..]Task, path: str) !(io.IoErr | StoreErr) in region {
   }
 }
 
-// Writes the whole list to a temporary file, then renames it over the old
-// one, so a crash halfway never leaves a half-written list behind. If the
-// write fails, try returns before the rename. (On Linux, fs.write_atomic
-// does both steps and can also make them durable.)
+// Writes the whole list to a unique exclusive temporary file, syncs it, and
+// renames it over the old one via fs.write_atomic_text, avoiding predictable
+// temp filenames and half-written files.
 fn save(tasks: []const Task, path: str) !io.IoErr in region {
   text := strings.make_builder(0)
   for task in tasks {
@@ -48,7 +49,23 @@ fn save(tasks: []const Task, path: str) !io.IoErr in region {
     strings.push(&text, task.text)
     strings.push_byte(&text, '\n')
   }
-  temporary := strings.format("{}.tmp", path)
-  try fs.write_text(temporary, strings.text(&text))
-  try fs.rename(temporary, path)
+  payload := strings.text(&text)
+  raw: [8]u8
+  hex: [16]u8
+  for _ in 0..16 {
+    region attempt {
+      random.fill(raw[..]) catch { fail .Unsupported }
+      for b, i in raw {
+        hex[i * 2] = HexDigits[(b >> 4) & 0x0f]
+        hex[i * 2 + 1] = HexDigits[b & 0x0f]
+      }
+      temporary := strings.format("{}.tmp.{}", path, #cast(str, hex[..]))
+      fs.write_atomic_text(path, temporary, payload) catch err {
+        if err == .AlreadyExists { continue }
+        fail err
+      }
+      return
+    }
+  }
+  fail .AlreadyExists
 }

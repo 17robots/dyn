@@ -1,6 +1,7 @@
 // BLAKE2b (RFC 7693): digests of 1-64 bytes, optionally keyed (up to 64 key
 // bytes). + is addition mod 2^64, written inside #wrapping.
 use binary "core/encoding/binary"
+use core "core/crypto/core"
 
 const Iv: [8]u64 = [
   0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
@@ -50,10 +51,12 @@ fn mix(v: *[16]u64, a: usize, b: usize, c: usize, d: usize, x: u64, y: u64) {
 
 fn compress(state: *State, last: bool) {
   m: [16]u64
+  defer core.zeroize(#slice(#cast(*u8, &m), #sizeof([16]u64)))
   for i in 0..16 {
     m[i] = binary.load_u64_le(state.block[i * 8..i * 8 + 8])
   }
   v: [16]u64
+  defer core.zeroize(#slice(#cast(*u8, &v), #sizeof([16]u64)))
   for i in 0..8 {
     v[i] = state.hash[i]
     v[i + 8] = Iv[i]
@@ -103,12 +106,15 @@ pub fn make(length: usize, key: []const u8) State {
 fn advance(state: *State, count: u64) {
   state.low = #wrapping(state.low + count)
   if state.low < count {
-    state.high += 1
+    state.high = #wrapping(state.high + 1)
   }
 }
 
 pub fn update(state: *State, input: []const u8) {
-  if state.failed { return }
+  if state.failed || state.length == 0 || state.length > 64 {
+    state.failed = true
+    return
+  }
   at: usize = 0
   for at < input.len {
     // A full block is compressed only once more input follows: the last
@@ -133,20 +139,26 @@ pub fn update(state: *State, input: []const u8) {
 // Writes the digest into the first length bytes of destination; empty when
 // destination is shorter or the state was invalid.
 pub fn finish(state: *State, destination: []u8) []u8 {
-  if state.failed || destination.len < state.length { return destination[..0] }
+  if state.failed || state.length == 0 || state.length > 64 || destination.len < state.length {
+    return destination[..0]
+  }
+  out_len := state.length
   advance(state, state.used)
   for i in state.used..128 {
     state.block[i] = 0
   }
   compress(state, true)
   full: [64]u8
+  defer core.zeroize(full[..])
   for i in 0..8 {
     binary.store_u64_le(full[i * 8..i * 8 + 8], state.hash[i])
   }
-  for i in 0..state.length {
+  for i in 0..out_len {
     destination[i] = full[i]
   }
-  return destination[..state.length]
+  core.zeroize(#slice(#cast(*u8, state), #sizeof(State)))
+  state.failed = true
+  return destination[..out_len]
 }
 
 // One-shot digest of input, destination.len bytes long (1-64), unkeyed.

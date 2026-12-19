@@ -840,11 +840,12 @@ static bool reserve_local(DynAstProgram *a) {
     return true;
   SEMA_SERIAL_ONLY(return false);
   size_t c = a->local_capacity ? a->local_capacity * 2 : 16;
-  void *p = realloc(a->locals, c * sizeof(*a->locals));
+  DynAstLocal *p = realloc(a->locals, c * sizeof(*a->locals));
   if (!p) {
     a->allocation_failed = true;
     return false;
   }
+  memset(p + a->local_capacity, 0, (c - a->local_capacity) * sizeof(*a->locals));
   a->locals = p;
   a->local_capacity = c;
   return true;
@@ -2016,6 +2017,8 @@ static ConstantInt constant_int_at(DynAstProgram *a, DynExprId id, unsigned foll
     if (e->op == DYN_OP_NEG && e->boolean &&
         a->expressions[e->left].kind == DYN_EXPR_INT) {
       uint64_t magnitude = a->expressions[e->left].integer;
+      if (magnitude > (UINT64_C(1) << 63))
+        return (ConstantInt){.overflow = true};
       return (ConstantInt){.valid = true,
                            .value = magnitude == UINT64_C(1) << 63
                                         ? INT64_MIN
@@ -4197,7 +4200,7 @@ static bool expr_captures_thread_local(const DynAstProgram *a, DynExprId id, uns
   if (id == DYN_NO_EXPR || id >= a->expression_count || guard > 48) return false;
   const DynAstExpr *e = &a->expressions[id];
   if (e->thread_local_capture) return true;
-  if (e->kind == DYN_EXPR_NAME && e->integer < a->local_count)
+  if (e->kind == DYN_EXPR_NAME && e->type != DYN_TYPE_ERROR && e->integer < a->local_count)
     return a->locals[e->integer].thread_local_capture;
   if (e->kind == DYN_EXPR_CONVERT || e->kind == DYN_EXPR_CAST ||
       e->kind == DYN_EXPR_BITCAST || e->kind == DYN_EXPR_TRY ||
@@ -9033,13 +9036,14 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
         val_rdepth = 0;
       }
     }
+    bool captures_tl = st->expression != DYN_NO_EXPR &&
+                       expr_captures_thread_local(a, st->expression, 0);
     a->locals[a->local_count++] =
         (DynAstLocal){.name = st->name,
                       .type = type,
                       .active = true,
                       .is_const = st->is_const,
-                      .thread_local_capture = st->expression != DYN_NO_EXPR &&
-                                              expr_captures_thread_local(a, st->expression, 0),
+                      .thread_local_capture = captures_tl,
                       .depth = sema->block_depth,
                       .region_depth = val_rdepth,
                       .region_owner = val_rowner,

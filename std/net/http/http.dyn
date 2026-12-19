@@ -492,15 +492,21 @@ fn header_valid(item: Header) bool {
     if !token_byte(byte) { return false }
   }
   for byte in item.value {
-    if byte == '\r' || byte == '\n' || byte == 0 { return false }
+    if (byte < 0x20 && byte != '\t') || byte == 0x7f { return false }
   }
   return true
 }
 fn text_valid(value: str) bool {
   for byte in value {
-    if byte == '\r' || byte == '\n' || byte == 0 { return false }
+    if (byte < 0x20 && byte != '\t') || byte == 0x7f { return false }
   }
   return true
+}
+fn framing_header_name(name: str) bool {
+  raw := #cast([]const u8, name)
+  return bytes.equal_ascii_fold(raw, "Content-Length") ||
+    bytes.equal_ascii_fold(raw, "Transfer-Encoding") ||
+    bytes.equal_ascii_fold(raw, "Connection")
 }
 
 enum HeadMode { Stage, Direct }
@@ -574,6 +580,7 @@ fn response_begin(response: *Response, options: ResponseOptions, body_length: us
   if code == 0 {
     code = StatusOk
   }
+  if code < 100 || code > 999 { fail .InvalidInput }
   reason := options.reason
   if reason.len == 0 {
     reason = status_reason(code)
@@ -585,10 +592,10 @@ fn response_begin(response: *Response, options: ResponseOptions, body_length: us
   // Rejected before any byte is written; the response stays unstarted.
   // 1xx, 204 and 304 carry no content and are never chunked.
   if !status_has_body(code) && (body_length > 0 || chunked) { fail .InvalidInput }
-  // CR, LF or NUL in the reason or content type, or a bad header.
+  // CR, LF, NUL or control bytes in the reason or content type, or a bad/framing header.
   if !text_valid(reason) || !text_valid(content_type) { fail .InvalidInput }
   for item in options.headers {
-    if !header_valid(item) { fail .InvalidInput }
+    if !header_valid(item) || framing_header_name(item.name) { fail .InvalidInput }
   }
   for item in options.cookies {
     storage: [CookieLength]u8

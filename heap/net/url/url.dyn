@@ -10,6 +10,9 @@ pub struct URL {
 // Splits text into its parts (RFC 3986), borrowing text. Only the scheme is
 // checked; a bad scheme fails with Invalid at its offset.
 pub fn parse(text: str) URL!parse.ParseErr {
+  for byte, idx in text {
+    if byte <= 0x20 || byte == 0x7f { fail .Invalid(idx) }
+  }
   empty := text[0..0]
   result := URL{ scheme: empty, authority: empty, path: empty, query: empty, fragment: empty }
   at: usize = 0
@@ -139,11 +142,14 @@ pub fn percent_decode_to(destination: []u8, source: str, plus_as_space: bool) []
 pub fn percent_encode(source: str) str in region {
   required: usize = 0
   for byte in source {
+    add: usize = 3
     if unreserved(byte) {
-      required += 1
-    } else {
-      required += 3
+      add = 1
     }
+    if add > #max(usize) - required {
+      #panic("percent_encode size overflows")
+    }
+    required += add
   }
   space := #alloc([]u8, required)
   encoded := percent_encode_into(space, source)

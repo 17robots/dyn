@@ -51,6 +51,10 @@ memmove:
     cmp %rdx, %rcx
     jbe memcpy
     mov %rcx, %rax
+    sub %rdx, %rax
+    cmp %r8, %rax
+    jae memcpy
+    mov %rcx, %rax
     add %r8, %rcx
     add %r8, %rdx
     cmp $8, %r8
@@ -74,6 +78,10 @@ memmove:
 #else
     cmp %rsi, %rdi
     jbe memcpy
+    mov %rdi, %rax
+    sub %rsi, %rax
+    cmp %rdx, %rax
+    jae memcpy
     mov %rdi, %rax
     add %rdx, %rdi
     add %rdx, %rsi
@@ -132,4 +140,7 @@ __dyn_tls_memsz:
 __dyn_tls_align:
     .zero 8
 #endif
+#endif
+#ifdef __ELF__
+.section .note.GNU-stack,"",@progbits
 #endif

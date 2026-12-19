@@ -101,6 +101,7 @@ fn http_parse_head(input: []const u8, response: bool) Parsed {
   chunked := false
   has_length := false
   has_transfer := false
+  has_host := false
   for cursor + 1 < input.len {
     if input[cursor] == '\r' && input[cursor + 1] == '\n' {
       if has_transfer && has_length { return parsed_failure(cursor) }
@@ -132,7 +133,10 @@ fn http_parse_head(input: []const u8, response: bool) Parsed {
     invalid := value_invalid_at(value)
     if invalid < value.len { return parsed_failure(value_at + invalid) }
     name := input[cursor..colon]
-    if bytes.equal_ascii_fold(name, "Content-Length") {
+    if !response && bytes.equal_ascii_fold(name, "Host") {
+      if has_host { return parsed_failure(cursor) }
+      has_host = true
+    } else if bytes.equal_ascii_fold(name, "Content-Length") {
       parsed_length := parse_decimal(value, 0, value.len)
       if !parsed_length.ok { return parsed_failure(value_at + parsed_length.offset) }
       if has_length && content_length != parsed_length.value { return parsed_failure(value_at) }
@@ -583,6 +587,9 @@ pub struct Chunked { value: []u8, consumed: usize }
 // An http or https URL with its host, port and request target. A malformed
 // URL fails with Invalid at the offset where it went wrong.
 pub fn parse_url(input: str) Url!parse.ParseErr {
+  for byte, idx in input {
+    if byte <= 0x20 || byte == 0x7f { fail .Invalid(idx) }
+  }
   value := try urls.parse(input)
   secure := bytes.equal_ascii_fold(#cast([]const u8, value.scheme), "https")
   if !secure && !bytes.equal_ascii_fold(#cast([]const u8, value.scheme), "http") { fail .Invalid(0) }

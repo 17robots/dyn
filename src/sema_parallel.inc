@@ -432,8 +432,14 @@ static bool sema_list_fixes(SemaChunk *c, DynAstProgram *w, const SemaRanges *r,
       DynAstExpr *e = &w->expressions[i];
       if (SEMA_IN(e->left, m->expr_from, m->expr_count)) SEMA_FIX(e, left, SEMA_EXPR_ID, false);
       if (SEMA_IN(e->right, m->expr_from, m->expr_count)) SEMA_FIX(e, right, SEMA_EXPR_ID, false);
-      if (e->kind != DYN_EXPR_OFFSET && SEMA_IN(e->item_start, m->item_from, m->item_count))
+      if ((e->kind == DYN_EXPR_CATCH && e->boolean) ||
+          (e->kind == DYN_EXPR_BINARY && e->enum_match)) {
+        if (SEMA_IN(e->catch_local, m->local_from, m->local_count))
+          SEMA_FIX(e, catch_local, SEMA_LOCAL_ID, false);
+      } else if (!dyn_expr_has_block(e) && e->kind != DYN_EXPR_OFFSET &&
+                 SEMA_IN(e->item_start, m->item_from, m->item_count)) {
         SEMA_FIX(e, item_start, SEMA_ITEM_ID, false);
+      }
       unsigned holds = sema_integer_holds(e);
       if (holds != UINT32_MAX && sema_needs_rewrite(m, holds, (uint32_t)e->integer)) SEMA_FIX(e, integer, holds, true);
       if (sema_private_type(plan, e->type)) SEMA_FIX(e, type, SEMA_TYPE, false);
@@ -722,10 +728,6 @@ static bool sema_commit_part(SemaPlan *plan, uint32_t ci, uint32_t f) {
     if (!x.global) x.target = sema_shift(x.target, m.local_from, m.local_count, m.local_to);
     a->expansions[a->expansion_count++] = x;
   }
-  DynAstFn *fn = &a->functions[f];
-  if (fn->foreign || fn->interface_only) return !a->allocation_failed;
-  sema_apply_fixes(plan, c, part);
-  part->fix_end = part->fix_start;
   return !a->allocation_failed;
 }
 /* Rewrites the fields a function's worker listed, once the commit has
@@ -877,7 +879,7 @@ static uint32_t sema_parallel(Sema *sema, DynAstProgram *a, const DynSource *s, 
       for (uint32_t t = 0; t < counts[k]; ++t)
         (void)sema_commit_type(&plan, c, bases[k] + plan.base_types[k] + t);
   }
-  if (ok) {
+  if (ok && !a->allocation_failed) {
     atomic_store(&plan.next, 0);
     dyn_pool_run(sema_fixer_pool_fn, &plan, workers);
   }

@@ -587,12 +587,13 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
   object->data = data;
   object->size = size;
   uint64_t header_offset = read64(data + 40);
-  size_t count = read16(data + 60);
+  uint64_t count64 = read16(data + 60);
   uint32_t strings = read16(data + 62);
-  if (header_offset && !count && in_bounds(size, header_offset, 64)) count = (size_t)read64(data + header_offset + 32);
+  if (header_offset && !count64 && in_bounds(size, header_offset, 64)) count64 = read64(data + header_offset + 32);
   if (strings == SHN_XINDEX && in_bounds(size, header_offset, 64)) strings = read32(data + header_offset + 40);
-  if (!in_bounds(size, header_offset, (uint64_t)count * 64) || strings >= count)
+  if (header_offset > size || count64 > (size - header_offset) / 64 || strings >= count64)
     return fail(linker, "'%s' has malformed section headers%s", path, "");
+  size_t count = (size_t)count64;
   const uint8_t *headers = data + header_offset;
   object->sections = calloc(count, sizeof(LinkSection));
   if (!object->sections) return fail(linker, "out of memory%s%s", "", "");
@@ -647,11 +648,11 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
     const uint8_t *sh = headers + (size_t)symtab * 64;
     uint64_t sym_offset = read64(sh + 24), sym_size = read64(sh + 32);
     uint32_t link = read32(sh + 40);
-    if ((uint64_t)info * 24 + 24 > sym_size || link >= count) continue;
+    if (!object->sections[symtab].data || (uint64_t)info >= sym_size / 24 || link >= count) continue;
     const uint8_t *entry = data + sym_offset + (size_t)info * 24;
     const LinkSection *names = &object->sections[link];
     uint32_t name = read32(entry);
-    if (name >= names->size) continue;
+    if (!names->data || name >= names->size || !memchr(names->data + name, 0, names->size - name)) continue;
     if (!(read32(group->data) & GRP_COMDAT)) continue;
     if (signature_seen(linker, (const char *)names->data + name)) {
       for (uint64_t at = 4; at + 4 <= group->size; at += 4) {
@@ -782,7 +783,7 @@ static bool load_shared(Linker *linker, const char *path, const uint8_t *data, s
   library->path = path;
   library->as_needed = as_needed;
   const uint8_t *dynsym = NULL, *versym = NULL, *verdef = NULL, *dynamic = NULL;
-  uint64_t dynsym_size = 0, verdef_size = 0, dynamic_size = 0, verdef_count = 0;
+  uint64_t dynsym_size = 0, versym_size = 0, verdef_size = 0, dynamic_size = 0, verdef_count = 0;
   const char *strings = NULL;
   uint64_t strings_size = 0;
   for (size_t i = 0; i < count; ++i) {
@@ -803,6 +804,7 @@ static bool load_shared(Linker *linker, const char *path, const uint8_t *data, s
       }
     } else if (type == SHT_VERSYM) {
       versym = data + offset;
+      versym_size = length;
     } else if (type == SHT_VERDEF) {
       verdef = data + offset;
       verdef_size = length;
@@ -839,7 +841,7 @@ static bool load_shared(Linker *linker, const char *path, const uint8_t *data, s
     uint8_t binding = entry[4] >> 4, type = entry[4] & 15;
     uint32_t name = read32(entry);
     if (binding == STB_LOCAL || name >= strings_size || !strings[name]) continue;
-    uint16_t version = versym ? read16(versym + i * 2) : 1;
+    uint16_t version = (versym && i * 2 + 2 <= versym_size) ? read16(versym + i * 2) : 1;
     uint16_t index = version & 0x7fff;
     bool hidden = (version & 0x8000) != 0;
     /* Undefined imports may carry VER_NDX_LOCAL (GNU ld); they still
@@ -2115,14 +2117,14 @@ static bool relocate_aarch64(Linker *linker, LinkSection *section, LinkRela *rel
     if (symbol && symbol->plt) relative = (int64_t)(plt_address + (uint64_t)(symbol->plt - 1) * 16 + rela->addend - place);
     /* A branch to an absent weak function falls through, as with lld. */
     else if (symbol && !symbol->defined) relative = 4;
-    ok = fits_signed(relative, 28);
+    ok = (relative & 3) == 0 && fits_signed(relative, 28);
     set_bits(at, 0x3ffffff, 0, (uint64_t)relative >> 2);
     break;
   case R_AARCH64_CONDBR19: case R_AARCH64_LD_PREL_LO19:
-    ok = fits_signed(relative, 21);
+    ok = (relative & 3) == 0 && fits_signed(relative, 21);
     set_bits(at, 0x7ffff, 5, (uint64_t)relative >> 2);
     break;
-  case R_AARCH64_TSTBR14: ok = fits_signed(relative, 16); set_bits(at, 0x3fff, 5, (uint64_t)relative >> 2); break;
+  case R_AARCH64_TSTBR14: ok = (relative & 3) == 0 && fits_signed(relative, 16); set_bits(at, 0x3fff, 5, (uint64_t)relative >> 2); break;
   case R_AARCH64_ADR_GOT_PAGE: {
     int64_t pages = (int64_t)(page_of(got) - page_of(place));
     ok = fits_signed(pages, 33);
@@ -2998,9 +3000,11 @@ static bool write_output(Linker *linker, const char *entry_name) {
   for (size_t e = 0; linker->script && e < linker->extra_count; ++e)
     script_loads += linker->extra[e].placed && linker->extra[e].count;
   if (script_loads > 64) return fail(linker, "more than 64 output sections%s%s", "", "");
-  const size_t phdr_count = linker->script ? script_loads + 1
-                            : (linker->dynamic ? (linker->shared_output ? 5 : 7) : 4) + (linker->has_tls ? 1 : 0) +
-                                  (relro(linker) ? 1 : 0) + (linker->outputs[OUT_NOTE].count ? 1 : 0) + placed;
+  const size_t phdr_count = (linker->script
+                                 ? script_loads + 1 + (linker->dynamic ? (linker->shared_output ? 1 : 3) : 0)
+                                 : (linker->dynamic ? (linker->shared_output ? 5 : 7) : 4) + placed) +
+                            (linker->has_tls ? 1 : 0) + (relro(linker) ? 1 : 0) +
+                            (linker->outputs[OUT_NOTE].count ? 1 : 0);
   uint64_t header_size = 64 + 56 * phdr_count;
   if (linker->script) {
     size_t segment_count = script_layout(linker, segments, header_size);
@@ -3110,11 +3114,15 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
     return fail(linker, "out of memory%s%s", "", "");
   }
   /* Section contents, relocated in place. */
+  int trap_byte = linker->machine == MACHINE_AARCH64 ? 0xd4
+                : linker->machine == MACHINE_RISCV   ? 0x00
+                : linker->machine == MACHINE_ARM     ? 0xde
+                                                     : 0xcc;
   for (int k = 0; ok && k < OUT_ALLOC_COUNT; ++k) {
     LinkOutput *output = &linker->outputs[k];
     if (output->type == SHT_NOBITS) continue;
     /* Gaps between functions trap, as with lld. */
-    if (k == OUT_TEXT) memset(image + output->file_offset, linker->machine == MACHINE_AARCH64 ? 0xd4 : 0xcc, output->size);
+    if (k == OUT_TEXT) memset(image + output->file_offset, trap_byte, output->size);
     for (size_t i = 0; ok && i < output->count; ++i)
       ok = write_section(linker, image + output->file_offset + output->sections[i]->offset, output->sections[i]);
   }
@@ -3123,7 +3131,7 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
     if (output->type == SHT_NOBITS) continue;
     /* A script's code output: gaps trap, as in .text. */
     if (linker->script && output->placed && (output->flags & SHF_EXEC))
-      memset(image + output->file_offset, linker->machine == MACHINE_AARCH64 ? 0xd4 : 0xcc, output->size);
+      memset(image + output->file_offset, trap_byte, output->size);
     for (size_t i = 0; ok && i < output->count; ++i)
       ok = write_section(linker, image + output->file_offset + output->sections[i]->offset, output->sections[i]);
   }

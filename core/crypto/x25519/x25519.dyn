@@ -1,4 +1,5 @@
 use field "core/crypto/curve25519"
+use core "core/crypto/core"
 // RFC 7748. Caller storage
 // destination must have at least 32 bytes. Inputs are
 // copied before writing, permitting in-place use. All-zero shared secrets fail.
@@ -48,6 +49,7 @@ fn ladder(scalar: *const [32]u8, u: field.Field) field.Field {
 pub fn shared(destination: []u8, private_key: []const u8, peer: []const u8) ! {
   if destination.len < 32 || private_key.len != 32 || peer.len != 32 { fail }
   scalar: [32]u8
+  defer core.zeroize(scalar[..])
   for i in 0..32 {
     scalar[i] = private_key[i]
   }

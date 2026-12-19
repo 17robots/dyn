@@ -36,19 +36,22 @@ const DynTarget *dyn_target_find(const char *name);
 const DynTarget *dyn_target_at(size_t index);
 const char *dyn_target_property(const DynTarget *target, const char *key);
 typedef struct DynSyntaxCacheEntry DynSyntaxCacheEntry;
+typedef struct DynRewriteTable DynRewriteTable;
 /* Zero limits select the defaults, sized so a whole project's sources stay
    cached between edits: least-recently-used eviction of a project larger
    than the cache would miss on every file. */
 enum { DYN_SYNTAX_CACHE_ENTRIES = 4096, DYN_SYNTAX_CACHE_BYTES = 128 * 1024 * 1024 };
 typedef struct {
-  DynSyntaxCacheEntry *entries;
+  DynSyntaxCacheEntry *entries, *tail;
+  DynSyntaxCacheEntry **buckets;
+  size_t bucket_capacity;
   size_t count, bytes; /* bytes includes an estimated syntax-tree charge. */
   uint64_t hits, misses;
   size_t entry_limit, byte_limit;
   /* Editor sessions also keep each file's import-rewritten revision; the
      rewriter owns them and releases them through release_rewrites. */
-  struct DynRewriteEntry *rewrites;
-  void (*release_rewrites)(struct DynRewriteEntry *);
+  DynRewriteTable *rewrites;
+  void (*release_rewrites)(DynRewriteTable *);
 } DynSyntaxCache;
 void dyn_syntax_cache_clear(DynSyntaxCache *);
 

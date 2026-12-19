@@ -35,17 +35,8 @@ const ONE_P: [6]u64 = [
   0xffffffff00000001, 0x00000000ffffffff, 0x0000000000000001,
   0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
 ]
-const ONE_N: [6]u64 = [
-  0x1313e695333ad68d, 0xa7e5f24db74f5885, 0x389cb27e0bc8d220,
-  0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
-]
-const PM2: [6]u64 = [
-  0x00000000fffffffd, 0xffffffff00000000, 0xfffffffffffffffe,
-  0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff,
-]
-const NM2: [6]u64 = [
+const NM2_LOW: [3]u64 = [
   0xecec196accc52971, 0x581a0db248b0a77a, 0xc7634d81f4372ddf,
-  0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff,
 ]
 const P0_INV: u64 = 0x0000000100000001
 const N0_INV: u64 = 0x6ed46089e88fdc45
@@ -118,44 +109,30 @@ fn mont_mul(a, b, m: [6]u64, m0_inv: u64) [6]u64 {
     c: u128 = 0
     ai := #cast(u128, a[i])
     for j in 0..6 {
-      prod := ai * b[j] + t[j] + c
+      prod := #wrapping(#wrapping(ai * b[j]) + t[j] + c)
       t[j] = #cast(u64, prod)
       c = prod >> 64
     }
-    s := t[6] + c
+    s := #wrapping(t[6] + c)
     t[6] = #cast(u64, s)
     t[7] = s >> 64
 
-    q := #cast(u64, #cast(u128, t[0]) * #cast(u128, m0_inv))
+    q := #wrapping(t[0] * m0_inv)
     qv := #cast(u128, q)
-    c2 := (t[0] + qv * m[0]) >> 64
+    c2 := #wrapping(t[0] + #wrapping(qv * m[0])) >> 64
     for j in 1..6 {
-      prod := t[j] + qv * m[j] + c2
+      prod := #wrapping(t[j] + #wrapping(qv * m[j]) + c2)
       t[j - 1] = #cast(u64, prod)
       c2 = prod >> 64
     }
-    s2 := t[6] + c2
+    s2 := #wrapping(t[6] + c2)
     t[5] = #cast(u64, s2)
-    t[6] = #cast(u64, #cast(u128, t[7]) + (s2 >> 64))
+    t[6] = #wrapping(t[7] + #cast(u64, s2 >> 64))
     t[7] = 0
   }
   res: [6]u64 = [t[0], t[1], t[2], t[3], t[4], t[5]]
   if t[6] != 0 || gte(res, m) { return sub_raw(res, m) }
   return res
-}
-
-fn mont_pow(base, exp, m, one_m: [6]u64, m0_inv: u64) [6]u64 {
-  acc := one_m
-  for bit_idx in 0..384 {
-    b := 383 - bit_idx
-    acc = mont_mul(acc, acc, m, m0_inv)
-    limb := b / 64
-    shift := b % 64
-    if ((exp[limb] >> #cast(u64, shift)) & 1) != 0 {
-      acc = mont_mul(acc, base, m, m0_inv)
-    }
-  }
-  return acc
 }
 
 // Field arithmetic in Montgomery form mod P.
@@ -165,13 +142,79 @@ fn fp_add(a, b: [6]u64) [6]u64 { return add_mod(a, b, P) }
 fn fp_sub(a, b: [6]u64) [6]u64 { return sub_mod(a, b, P) }
 fn fp_mul(a, b: [6]u64) [6]u64 { return mont_mul(a, b, P, P0_INV) }
 fn fp_sqr(a: [6]u64) [6]u64 { return mont_mul(a, a, P, P0_INV) }
-fn fp_inv(a: [6]u64) [6]u64 { return mont_pow(a, PM2, P, ONE_P, P0_INV) }
+
+fn fp_sqr_n(a: [6]u64, count: usize) [6]u64 {
+  r := a
+  for _ in 0..count {
+    r = fp_sqr(r)
+  }
+  return r
+}
+
+// Constant-time addition chain for a^(P - 2) mod P (383 squarings, 14 muls).
+// P - 2 = (2^255 - 1)*2^129 + (2^32 - 1)*2^96 + (2^30 - 1)*2^2 + 1.
+fn fp_inv(a: [6]u64) [6]u64 {
+  x2 := fp_mul(fp_sqr(a), a)
+  x3 := fp_mul(fp_sqr(x2), a)
+  x6 := fp_mul(fp_sqr_n(x3, 3), x3)
+  x12 := fp_mul(fp_sqr_n(x6, 6), x6)
+  x15 := fp_mul(fp_sqr_n(x12, 3), x3)
+  x30 := fp_mul(fp_sqr_n(x15, 15), x15)
+  x60 := fp_mul(fp_sqr_n(x30, 30), x30)
+  x120 := fp_mul(fp_sqr_n(x60, 60), x60)
+  x240 := fp_mul(fp_sqr_n(x120, 120), x120)
+  t := fp_mul(fp_sqr_n(x240, 15), x15)
+  t = fp_mul(fp_sqr_n(t, 31), x30)
+  t = fp_mul(fp_sqr_n(t, 2), x2)
+  t = fp_mul(fp_sqr_n(t, 94), x30)
+  return fp_mul(fp_sqr_n(t, 2), a)
+}
 
 // Scalar arithmetic in Montgomery form mod N.
 fn fn_to_mont(a: [6]u64) [6]u64 { return mont_mul(a, R2_N, N, N0_INV) }
 fn fn_from_mont(a: [6]u64) [6]u64 { return mont_mul(a, ONE_RAW, N, N0_INV) }
 fn fn_mul(a, b: [6]u64) [6]u64 { return mont_mul(a, b, N, N0_INV) }
-fn fn_inv(a: [6]u64) [6]u64 { return mont_pow(a, NM2, N, ONE_N, N0_INV) }
+fn fn_sqr(a: [6]u64) [6]u64 { return mont_mul(a, a, N, N0_INV) }
+
+fn fn_sqr_n(a: [6]u64, count: usize) [6]u64 {
+  r := a
+  for _ in 0..count {
+    r = fn_sqr(r)
+  }
+  return r
+}
+
+// Constant-time inversion a^(N - 2) mod N (383 squarings, 68 muls):
+// addition chain for the top 192 all-one bits, then fixed 4-bit windows over
+// the public constant NM2_LOW for the bottom 192 bits.
+fn fn_inv(a: [6]u64) [6]u64 {
+  tbl: [16][6]u64
+  tbl[1] = a
+  for i in 2..16 {
+    tbl[i] = fn_mul(tbl[i - 1], a)
+  }
+  // Top 192 ones: a^(2^192 - 1), starting from tbl[7] = a^(2^3 - 1).
+  n3 := tbl[7]
+  n6 := fn_mul(fn_sqr_n(n3, 3), n3)
+  n12 := fn_mul(fn_sqr_n(n6, 6), n6)
+  n24 := fn_mul(fn_sqr_n(n12, 12), n12)
+  n48 := fn_mul(fn_sqr_n(n24, 24), n24)
+  n96 := fn_mul(fn_sqr_n(n48, 48), n48)
+  acc := fn_mul(fn_sqr_n(n96, 96), n96)
+  // Bottom 192 bits from public constant NM2_LOW (limbs 2, 1, 0, MSB to LSB).
+  for step in 0..3 {
+    limb := NM2_LOW[2 - step]
+    for nib in 0..16 {
+      shift := #cast(u64, (15 - nib) * 4)
+      acc = fn_sqr_n(acc, 4)
+      d := #cast(usize, (limb >> shift) & 15)
+      if d != 0 {
+        acc = fn_mul(acc, tbl[d])
+      }
+    }
+  }
+  return acc
+}
 
 fn from_be48(src: []const u8) [6]u64 {
   out: [6]u64

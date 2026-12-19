@@ -17,74 +17,236 @@ use "std/process"
 use "std/thread"
 
 const MaxWorkers: usize = 64
-const BlockSize: u64 = 10000
+const BlockSize: u64 = 65536
+const HalfBlock: usize = 32768
+const MaxSieveLimit: u64 = 1000000000000
 
 // What every worker shares. Atomic operations make each fetch_add one
 // indivisible step, so no two workers ever get the same block.
 struct Shared {
   next_block: atomic.AtomicU64,
   limit: u64,
+  total_blocks: u64,
+  base_primes: []const u32,
+  use_sieve: bool,
 }
 
-// One worker's own state. Only its thread touches it until join returns.
+// One worker's own state, padded to a 64-byte cache line to avoid false
+// sharing between worker threads.
 struct Worker {
   shared: *Shared,
   primes: u64,
   largest: u64,
   blocks: u64,
+  pad: [32]u8,
 }
 
 fn is_prime(n: u64) bool {
   if n < 4 { return n >= 2 }
   if n % 2 == 0 || n % 3 == 0 { return false }
-  // Every prime above 3 is 6k - 1 or 6k + 1.
+  // Every prime above 3 is 6k - 1 or 6k + 1. Dividing avoids d * d overflow.
   d: u64 = 5
-  for d * d <= n {
+  for d <= n / d {
     if n % d == 0 || n % (d + 2) == 0 { return false }
     d += 6
   }
   return true
 }
 
-// A thread's entry point takes a pointer to its context, typed: thread.scope_run
-// infers C from the function and checks that the context is a *C.
-fn work(w: *Worker) {
-  limit := w.shared.limit
-  for {
-    block := atomic.fetch_add_u64(&w.shared.next_block, 1, atomic.Relaxed)
-    start := block * BlockSize
-    if start >= limit { break }
-    end := math.min(start + BlockSize, limit)
-    for n in start..end {
-      if is_prime(n) {
-        w.primes += 1
-        w.largest = n
-      }
+fn isqrt(n: u64) u64 {
+  if n < 2 { return n }
+  lo: u64 = 1
+  hi: u64 = math.min(n / 2, 4294967295)
+  best: u64 = 1
+  for lo <= hi {
+    mid := lo + (hi - lo) / 2
+    if mid <= n / mid {
+      best = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
     }
-    w.blocks += 1
   }
+  return best
 }
 
-fn argument(args: []const str, index: usize, fallback: u64) u64 {
-  if index >= args.len { return fallback }
-  value := parse.value<u64>(args[index]) catch {
-    console.eprintln("primes: {} is not a number", args[index])
-    return fallback
+// Odd primes >= 3 up to sqrt(limit), used by the segmented sieve.
+fn build_base_primes(limit: u64) []u32 in region {
+  root := #cast(usize, isqrt(limit))
+  if root < 3 { return #alloc([]u32, 0) }
+  sieve := #alloc([]u8, root + 1)
+  p: usize = 3
+  for p <= root / p {
+    if sieve[p] == 0 {
+      m := p * p
+      step := p * 2
+      for m <= root {
+        sieve[m] = 1
+        m += step
+      }
+    }
+    p += 2
   }
-  return value
+  count: usize = 0
+  i: usize = 3
+  for i <= root {
+    if sieve[i] == 0 { count += 1 }
+    i += 2
+  }
+  primes := #alloc([]u32, count)
+  out: usize = 0
+  i = 3
+  for i <= root {
+    if sieve[i] == 0 {
+      primes[out] = #cast(u32, i)
+      out += 1
+    }
+    i += 2
+  }
+  return primes
+}
+
+// A thread's entry point takes a pointer to its context, typed: thread.scope_spawn
+// infers C from the function and checks that the context is a *C.
+fn work(w: *Worker) {
+  shared := w.shared
+  limit := shared.limit
+  total_blocks := shared.total_blocks
+  use_sieve := shared.use_sieve
+  base_primes := shared.base_primes
+
+  local_primes: u64 = 0
+  local_largest: u64 = 0
+  local_blocks: u64 = 0
+  composite: [HalfBlock]u8
+
+  for {
+    block := atomic.fetch_add_u64(&shared.next_block, 1, atomic.Relaxed)
+    if block >= total_blocks { break }
+    start := block * BlockSize
+    remaining := limit - start
+    end := start + math.min(BlockSize, remaining)
+
+    if use_sieve {
+      if start <= 2 && end > 2 {
+        local_primes += 1
+        if 2 > local_largest { local_largest = 2 }
+      }
+      first_odd := start
+      if first_odd < 3 {
+        first_odd = 3
+      } else if first_odd % 2 == 0 {
+        first_odd += 1
+      }
+      if first_odd < end {
+        odd_count := #cast(usize, (end - 1 - first_odd) / 2 + 1)
+        for i in 0..odd_count {
+          composite[i] = 0
+        }
+        for prime in base_primes {
+          p := #cast(u64, prime)
+          p2 := p * p
+          if p2 >= end { break }
+          m := p2
+          if m < first_odd {
+            rem := first_odd % p
+            if rem == 0 {
+              m = first_odd
+            } else {
+              m = first_odd + (p - rem)
+            }
+            if m % 2 == 0 {
+              m += p
+            }
+          }
+          if m >= end { continue }
+          idx := #cast(usize, (m - first_odd) / 2)
+          step := #cast(usize, p)
+          for idx < odd_count {
+            composite[idx] = 1
+            idx += step
+          }
+        }
+        for i in 0..odd_count {
+          if composite[i] == 0 {
+            local_primes += 1
+            value := first_odd + #cast(u64, i) * 2
+            if value > local_largest { local_largest = value }
+          }
+        }
+      }
+    } else {
+      if start <= 2 && end > 2 {
+        local_primes += 1
+        if 2 > local_largest { local_largest = 2 }
+      }
+      n := start
+      if n < 3 {
+        n = 3
+      } else if n % 2 == 0 {
+        n += 1
+      }
+      for n < end {
+        if is_prime(n) {
+          local_primes += 1
+          if n > local_largest { local_largest = n }
+        }
+        if end - n <= 2 { break }
+        n += 2
+      }
+    }
+    local_blocks += 1
+  }
+
+  w.primes = local_primes
+  w.largest = local_largest
+  w.blocks = local_blocks
+}
+
+fn argument(args: []const str, index: usize, fallback: u64) u64!parse.ParseErr {
+  if index >= args.len { return fallback }
+  return try parse.value<u64>(args[index])
 }
 
 fn main() i32 {
   region {
     args := process.arguments() catch { #panic("cannot read arguments") }
-    limit := argument(args, 1, 1000000)
-    wanted := argument(args, 2, thread.cpu_count())
+    if args.len > 3 {
+      console.eprintln("usage: primes [LIMIT] [WORKERS]")
+      return 2
+    }
+    limit := argument(args, 1, 1000000) catch {
+      console.eprintln("primes: {} is not a number", args[1])
+      return 2
+    }
+    wanted := argument(args, 2, thread.cpu_count()) catch {
+      console.eprintln("primes: {} is not a number", args[2])
+      return 2
+    }
+    if args.len >= 3 && wanted == 0 {
+      console.eprintln("primes: WORKERS must be at least 1")
+      return 2
+    }
     count := MaxWorkers
     if wanted < MaxWorkers {
       count = math.max(#cast(usize, wanted), 1)
     }
 
-    shared := Shared{ limit: limit }
+    total_blocks: u64 = 0
+    if limit > 0 {
+      total_blocks = (limit - 1) / BlockSize + 1
+    }
+    use_sieve := limit <= MaxSieveLimit
+    base_primes: []const u32
+    if use_sieve {
+      base_primes = build_base_primes(limit)
+    }
+    shared := Shared{
+      limit: limit,
+      total_blocks: total_blocks,
+      base_primes: base_primes,
+      use_sieve: use_sieve,
+    }
     // The workers live in main's frame, which outlives every thread: scope_join
     // joins them all before main reads their results.
     workers: [MaxWorkers]Worker

@@ -15,8 +15,10 @@ fn valid(sealing: bool, output: []const u8, tag: []const u8, input: []const u8, 
 // Sizes are checked by the callers, so the primitives below cannot fail.
 fn mac(ciphertext: []const u8, aad: []const u8, key: []const u8, nonce: []const u8) [16]u8! {
   first: [64]u8
+  defer core.zeroize(first[..])
   try chacha.block(first[..], key, nonce, 0)
   state := try poly.make(first[..32])
+  defer core.zeroize(#slice(#cast(*u8, &state), #sizeof(poly.State)))
   zero: [16]u8
   poly.update(&state, aad)
   if aad.len % 16 != 0 {
@@ -43,6 +45,7 @@ pub fn seal(output: []u8, tag: []u8, input: []const u8, aad: []const u8, key: []
 pub fn open(output: []u8, input: []const u8, tag: []const u8, aad: []const u8, key: []const u8, nonce: []const u8) ! {
   if !valid(false, output, tag, input, aad, key, nonce) { fail }
   expected := try mac(input, aad, key, nonce)
+  defer core.zeroize(expected[..])
   if !core.equal_constant_time(expected[..], tag) { fail }
   try chacha.xor(output, input, key, nonce, 1)
 }

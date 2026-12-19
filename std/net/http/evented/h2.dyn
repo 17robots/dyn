@@ -93,7 +93,7 @@ enum Phase {
 enum Output { Head, Length, Chunked, Done }
 
 struct Stream {
-  id: u32,
+  id: u64,
   phase: Phase,
   // Peer's window for our DATA, and DATA bytes we have taken but not yet
   // credited back with WINDOW_UPDATE.
@@ -105,6 +105,8 @@ struct Stream {
   upload: usize,
   head_length: usize,
   body_length: usize,
+  // Total body bytes received while streaming a .Large body (body_length stays 0).
+  large_received: usize,
   // Content-Length, or -1.
   declared: i64,
   ended: bool,
@@ -138,7 +140,7 @@ struct H2 {
   streams: [Http2Streams]Stream,
   stream_count: usize,
   // Highest stream id the client opened.
-  last_stream: u32,
+  last_stream: u64,
   send_window: i64,
   credit: i64,
   // Peer settings.
@@ -175,7 +177,7 @@ struct Slot {
   bytes: []u8,
   job_slot: []u8,
   connection: *Connection,
-  stream_id: u32,
+  stream_id: u64,
   generation: u32,
   index: usize,
   job_data: rawptr,
@@ -326,7 +328,7 @@ fn send_frame(connection: *Connection, kind: u8, flags: u8, stream: u32, payload
   return true
 }
 
-fn send_reset(connection: *Connection, stream: u32, code: u32) {
+fn send_reset(connection: *Connection, stream: u64, code: u32) {
   if connection.h2.quic {
     index := find_stream(connection.h2, stream)
     if index != Http2Streams && connection.h2.streams[index].handle != nil {
@@ -336,19 +338,19 @@ fn send_reset(connection: *Connection, stream: u32, code: u32) {
   }
   payload: [4]u8
   put_u32(payload[..], code)
-  _ = send_frame(connection, FrameReset, 0, stream, payload[..], false)
+  _ = send_frame(connection, FrameReset, 0, #cast(u32, stream), payload[..], false)
 }
 
 // False when the send buffer is full: the credit stays owed and goes out
 // with a later frame.
-fn send_window_update(connection: *Connection, stream: u32, increment: i64) bool {
+fn send_window_update(connection: *Connection, stream: u64, increment: i64) bool {
   if connection.h2.quic {
     // QUIC does its own flow control.
     return true
   }
   payload: [4]u8
   put_u32(payload[..], #cast(u32, increment))
-  return send_frame(connection, FrameWindowUpdate, 0, stream, payload[..], false)
+  return send_frame(connection, FrameWindowUpdate, 0, #cast(u32, stream), payload[..], false)
 }
 
 // A connection error (RFC 9113 5.4.1): GOAWAY, then close once it is sent.
@@ -360,7 +362,7 @@ fn h2_fail(connection: *Connection, code: u32) {
   }
   if !h2.goaway {
     payload: [8]u8
-    put_u32(payload[0..4], h2.last_stream)
+    put_u32(payload[0..4], #cast(u32, h2.last_stream))
     put_u32(payload[4..8], code)
     _ = send_frame(connection, FrameGoaway, 0, 0, payload[..], false)
     h2.goaway = true
@@ -442,14 +444,14 @@ fn preface_prefix(input: []const u8) bool {
 
 // ---------------------------------------------------------------- streams
 
-fn find_stream(h2: *H2, id: u32) usize {
+fn find_stream(h2: *H2, id: u64) usize {
   for i in 0..Http2Streams {
     if h2.streams[i].phase != .Free && h2.streams[i].id == id { return i }
   }
   return Http2Streams
 }
 
-fn take_slot(worker: *Worker, connection: *Connection, id: u32) usize {
+fn take_slot(worker: *Worker, connection: *Connection, id: u64) usize {
   pool := &worker.h2
   if pool.slot_free_count == 0 { return 0 }
   pool.slot_free_count -= 1
@@ -641,12 +643,17 @@ fn on_control(worker: *Worker, index: usize, kind: u8, flags: u8, id: u32, paylo
           h2_fail(connection, ErrorFlowControl)
           return false
         }
-        // The change applies to every open stream (RFC 9113 6.9.2).
+        // The change applies to every open stream (RFC 9113 6.9.2); overflow is FLOW_CONTROL_ERROR.
         delta := value - h2.initial_window
         h2.initial_window = value
         for i in 0..Http2Streams {
           if h2.streams[i].phase != .Free {
-            h2.streams[i].send_window += delta
+            next_window := h2.streams[i].send_window + delta
+            if next_window > MaxWindow {
+              h2_fail(connection, ErrorFlowControl)
+              return false
+            }
+            h2.streams[i].send_window = next_window
           }
         }
       }
@@ -749,7 +756,7 @@ fn header_sequence(connection: *Connection, at: usize) usize {
   offset := FrameHead + ((#cast(usize, frame[0]) << 16) | (#cast(usize, frame[1]) << 8) | #cast(usize, frame[2]))
   for (flags & FlagEndHeaders) == 0 {
     if frame.len - offset < FrameHead {
-      if offset + FrameHead + MaxFrame > connection.input.len - at {
+      if offset + FrameHead + MaxFrame > connection.input.len {
         h2_fail(connection, ErrorCalm)
       }
       return 0
@@ -761,7 +768,7 @@ fn header_sequence(connection: *Connection, at: usize) usize {
       return 0
     }
     if next.len < FrameHead + length {
-      if offset + FrameHead + length > connection.input.len - at {
+      if offset + FrameHead + length > connection.input.len {
         h2_fail(connection, ErrorCalm)
       }
       return 0
@@ -772,8 +779,10 @@ fn header_sequence(connection: *Connection, at: usize) usize {
   return offset
 }
 
+struct BlockResult { data: []const u8, err: u32 }
+
 // Joins the header block fragments of a sequence into pool.block.
-fn gather_block(worker: *Worker, connection: *Connection, at: usize, sequence: usize) []const u8 {
+fn gather_block(worker: *Worker, connection: *Connection, at: usize, sequence: usize) BlockResult {
   pool := &worker.h2
   frames := connection.input[at..at + sequence]
   used: usize = 0
@@ -788,21 +797,21 @@ fn gather_block(worker: *Worker, connection: *Connection, at: usize, sequence: u
       start: usize = 0
       pad: usize = 0
       if (flags & FlagPadded) != 0 {
-        if payload.len == 0 { return pool.block[..0] }
+        if payload.len == 0 { return BlockResult{ err: ErrorProtocol } }
         pad = payload[0]
         start = 1
       }
       if (flags & FlagPriority) != 0 {
         start += 5
       }
-      if start + pad > payload.len { return pool.block[..0] }
+      if start + pad > payload.len { return BlockResult{ err: ErrorProtocol } }
       payload = payload[start..payload.len - pad]
     }
-    if payload.len > pool.block.len - used { return pool.block[..0] }
+    if payload.len > pool.block.len - used { return BlockResult{ err: ErrorCalm } }
     used += slice.copy(pool.block[used..], payload)
     offset += FrameHead + length
   }
-  return pool.block[..used]
+  return BlockResult{ data: pool.block[..used], err: 0 }
 }
 
 // One header field, decoded in order into pool.fields as
@@ -885,6 +894,7 @@ fn synthesize(fields: []const u8, destination: []u8) Head {
   path := fields[..0]
   scheme := fields[..0]
   authority := fields[..0]
+  host_value := fields[..0]
   protocol := fields[..0]
   has_protocol := false
   has_method := false
@@ -925,6 +935,8 @@ fn synthesize(fields: []const u8, destination: []u8) Head {
     if !lowercase_token(field.name) || connection_specific(field.name) { return Head{} }
     if bytes.equal(field.name, "te") && !bytes.equal(field.value, "trailers") { return Head{} }
     if bytes.equal(field.name, "host") {
+      if has_host { return Head{} }
+      host_value = field.value
       has_host = true
     }
     if bytes.equal(field.name, "content-length") {
@@ -945,6 +957,7 @@ fn synthesize(fields: []const u8, destination: []u8) Head {
     !method_valid(method) {
     return Head{}
   }
+  if has_authority && has_host && !bytes.equal_ascii_fold(authority, host_value) { return Head{} }
   if websocket_connect {
     // The handler sees the HTTP/1.1 form: GET with Upgrade.
     method = "GET"
@@ -1006,7 +1019,11 @@ fn on_headers(worker: *Worker, index: usize, at: usize, sequence: usize) bool {
     return false
   }
   block := gather_block(worker, connection, at, sequence)
-  fields := decode_block(worker, connection, block)
+  if block.err != 0 {
+    h2_fail(connection, block.err)
+    return false
+  }
+  fields := decode_block(worker, connection, block.data)
   if fields == 0xffffffffffffffff {
     h2_fail(connection, ErrorCompression)
     return false
@@ -1174,6 +1191,17 @@ fn on_data(worker: *Worker, index: usize, flags: u8, id: u32, payload: []const u
     if stream.phase != .Receiving && stream.phase != .Large { return }
   }
   if stream.phase == .Large {
+    if data.len > #max(usize) - stream.large_received {
+      large_end(worker, connection, found, .Invalid)
+      reset_stream(worker, connection, found, ErrorProtocol)
+      return
+    }
+    stream.large_received += data.len
+    if stream.declared >= 0 && stream.large_received > #cast(usize, stream.declared) {
+      large_end(worker, connection, found, .Invalid)
+      reset_stream(worker, connection, found, ErrorProtocol)
+      return
+    }
     slot := &worker.h2.slots[stream.slot - 1]
     if data.len > 0 && !slot.body_chunk(slot.body_data, data) {
       large_end(worker, connection, found, .Stopped)
@@ -1202,6 +1230,11 @@ fn stream_ended(worker: *Worker, index: usize, stream_index: usize) {
   connection := &worker.connections[index]
   stream := &connection.h2.streams[stream_index]
   if stream.phase == .Large {
+    if stream.declared >= 0 && stream.large_received != #cast(usize, stream.declared) {
+      large_end(worker, connection, stream_index, .Invalid)
+      reset_stream(worker, connection, stream_index, ErrorProtocol)
+      return
+    }
     large_end(worker, connection, stream_index, .Complete)
     return
   }
@@ -1475,7 +1508,7 @@ fn send_headers(worker: *Worker, connection: *Connection, stream_index: usize, h
     if last {
       flags |= FlagEndHeaders
     }
-    if !send_frame(connection, kind, flags, stream.id, block[..count], blocking) { return false }
+    if !send_frame(connection, kind, flags, #cast(u32, stream.id), block[..count], blocking) { return false }
     block = block[count..]
     first = false
   }
@@ -1511,7 +1544,7 @@ fn send_data(worker: *Worker, connection: *Connection, stream_index: usize, data
     if end && count == rest.len {
       flags = FlagEndStream
     }
-    if !send_frame(connection, FrameData, flags, stream.id, rest[..count], blocking) {
+    if !send_frame(connection, FrameData, flags, #cast(u32, stream.id), rest[..count], blocking) {
       return false
     }
     stream.send_window -= allowed
@@ -1527,7 +1560,11 @@ fn send_data(worker: *Worker, connection: *Connection, stream_index: usize, data
 // keeping the rest for later. Waits up to write_timeout.
 fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bool {
   h2 := connection.h2
-  started := clock.monotonic_ns()
+  has_timeout := connection.write_timeout > 0
+  deadline := clock.Deadline{}
+  if has_timeout {
+    deadline = clock.deadline_after(connection.write_timeout)
+  }
   // Updates may already be buffered behind the frame being answered.
   if !control_scan(worker, connection) { return false }
   for {
@@ -1535,8 +1572,11 @@ fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bo
     stream := &h2.streams[stream_index]
     if stream.reset || stream.phase == .Free { return true }
     if stream.send_window > 0 && h2.send_window > 0 { return true }
-    if clock.monotonic_ns() - started > connection.write_timeout || connection.used == connection.input.len {
-      return false
+    if connection.used == connection.input.len { return false }
+    wait_budget := connection.write_timeout
+    if has_timeout {
+      wait_budget = clock.deadline_remaining(&deadline)
+      if wait_budget == 0 { return false }
     }
     received := connection_read(connection, connection.input[connection.used..]) catch { return false }
     if received.status == .WouldRead || received.status == .WouldWrite {
@@ -1544,7 +1584,7 @@ fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bo
       if received.status == .WouldWrite {
         wanted = socket.PollWritable
       }
-      ready := socket.wait(connection.descriptor, wanted, connection.write_timeout) catch { return false }
+      ready := socket.wait(connection.descriptor, wanted, wait_budget) catch { return false }
       if ready == 0 { return false }
       continue
     }
@@ -1651,8 +1691,10 @@ fn h2_job_main(slot: *Slot) {
   inbox := &worker.inbox
   sync.lock(&inbox.lock)
   half := inbox.pending
-  inbox.done[half][inbox.done_count[half]] = SlotJob | slot.index
-  inbox.done_count[half] += 1
+  if inbox.done_count[half] < inbox.done[half].len {
+    inbox.done[half][inbox.done_count[half]] = SlotJob | slot.index
+    inbox.done_count[half] += 1
+  }
   sync.unlock(&inbox.lock)
   event.wake(&worker.waker)
 }
@@ -1795,6 +1837,7 @@ fn large_begin(worker: *Worker, index: usize, stream_index: usize) {
       give_upload(connection, stream)
       stream.storage = slot.bytes
     }
+    stream.large_received = pending.len
     stream.body_length = 0
     if !keep {
       large_end(worker, connection, stream_index, .Stopped)
@@ -1864,7 +1907,7 @@ fn h2_upgrade(connection: *Connection, response: *http.Response, topic: u64) Pee
   if stream.phase != .Answering || !stream.websocket_request || response.started || response.finished || stream.slot == 0 { fail .InvalidInput }
   block: [8]u8
   length := hpack.encode_field(block[..], ":status", "200")
-  if length == 0 || !send_frame(connection, FrameHeaders, FlagEndHeaders, stream.id, block[..length], true) { fail .Capacity }
+  if length == 0 || !send_frame(connection, FrameHeaders, FlagEndHeaders, #cast(u32, stream.id), block[..length], true) { fail .Capacity }
   response.started = true
   response.finished = true
   stream = current_stream(connection)

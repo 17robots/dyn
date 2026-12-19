@@ -4,13 +4,11 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.84
+## Release 0.1.0-preview.85
 
-- **Native GPU UI primitives & backend parity (`heap/ui`, `heap/ui/software`, `vendor/ui/opengl`, `vendor/ui/vulkan`):** - Add SDF rounded borders (`ui.bordered_rectangle`), feathered soft drop shadows (`ui.shadow_rectangle`), horizontal/vertical linear gradients (`ui.gradient_rectangle`), antialiased 2D vectors (`ui.line`, `ui.polyline`, `ui.circle`), and SDF-clipped RGBA images (`ui.image`, `ui.image_uv`) — all batched in a single OpenGL 3.3 SDF shader (`vertex_floats == 14`) with exact CPU software oracle parity.
-- **Lazy Unicode typography & shaped text (`heap/ui/font/cache.dyn`, `vendor/text/layout/ui.dyn`):** - Add on-demand Unicode glyph cache (`ui_font.cache_open`, `cache_add_fallback`, `cache_register_rgba`, `cache_measure`, `cache_renderer`) with fallback font chaining and inline RGBA glyph registration.
-- **Box layout ergonomics, theming & core widgets (`heap/ui/box`):** - Add `box.Theme` (`DefaultTheme`, `DarkTheme`, `LightTheme`, `box.set_theme`), automatic pointer cursor hints (`box.Cursor`), `box.push_id` / `box.pop_id` loop key scoping, `gap`, cross-axis `align: Align`, `WrapText`, `DrawShadow`, `DrawImage`, `DrawGradient`, `DrawLines`, `DrawScrollbar`, and `DrawScrollbarX`.
-- **Desktop windowing & OS integration (`vendor/window`, `vendor/window/dialog`):** - Add XDND `FileDrop` events (`window.EventKind.FileDrop`, `window.dropped_file`), `image/png` clipboard (`try_set_clipboard_image`, `set_clipboard_image`, `request_paste_image`, `clipboard_image`) with cross-platform stubs across macOS/Windows/Wayland, and `up`/`down_key`/`undo`/`redo` keys in `box.Input`.
-- **Showcase apps & tests (`examples/ui-showcase`, `examples/box-viewer`, `tests/ui-stdlib-upgrades.py`):** - Add pure-Dyn `examples/ui-showcase` demonstrating all upgraded UI primitives, widgets, themes, live GPU texture streaming, sparklines, and 2D scrollbars; polish `examples/box-viewer`; add GPU-vs-software pixel oracle regression tests in `tests/ui-stdlib-upgrades.py`.
+- **Compiler, runtime & linker security and correctness (`src/`, `runtime/`):** - Harden `dyn get` (`package.c`): reject tar symlink/hardlink escapes, pass `--force-local` to `tar` and `--proto =http,https --proto-redir =http,https --` to `curl`, switch directory copies to `lstat`, and strictly validate `dyn.lock` `sha256:` hashes.
+- **Cryptography, TLS, networking & stdlib security (`core/`, `std/`, `heap/`, `vendor/`):** - Fix fail-open TLS 1.3 certificate verification (`std/net/tls13`), enforce X.509 `notBefore`/`notAfter`, critical extensions, `pathLenConstraint`, `KeyUsage`/`EKU`, and reject `*.com` TLD wildcards (`core/crypto/x509`).
+- **Performance optimizations (`src/`, `runtime/`, `core/`, `std/`, `examples/`):** - **Compiler & runtime:** Add O(1) FNV-1a hash tables + O(1) LRU eviction for `DynSyntaxCache` and `DynRewriteTable`, zero-allocation `<T>` pre-scan in `parser.c` (~20% faster on comparison-heavy code), Win64 `XMM6..XMM15` callee-save allocation (3 -> 13 FP/SIMD registers) with `UWOP_SAVE_XMM128` SEH unwind codes, and 64B/32B-unrolled `memcpy`/`memmove`/`memset` across x86_64, AArch64, RISC-V, and Thumb-2.
 
 ## Language lexicon
 
@@ -56,7 +54,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **168 modules** (3,793 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **168 modules** (3,798 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |

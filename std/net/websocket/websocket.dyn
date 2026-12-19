@@ -130,10 +130,30 @@ fn ws_header(head: []const u8, name: []const u8) []const u8!io.IoErr {
       for val < line.len && (line[val] == ' ' || line[val] == '\t') {
         val += 1
       }
-      return line[val..]
+      val_end := line.len
+      for val_end > val && (line[val_end - 1] == ' ' || line[val_end - 1] == '\t') {
+        val_end -= 1
+      }
+      return line[val..val_end]
     }
   }
   fail .InvalidInput
+}
+
+fn ws_header_has_token(value: []const u8, token: []const u8) bool {
+  rest := value
+  for rest.len > 0 {
+    end := bytes.find_byte(rest, ',') catch rest.len
+    item := rest[..end]
+    lo: usize = 0
+    hi := item.len
+    for lo < hi && (item[lo] == ' ' || item[lo] == '\t') { lo += 1 }
+    for hi > lo && (item[hi - 1] == ' ' || item[hi - 1] == '\t') { hi -= 1 }
+    if bytes.equal_ascii_fold(item[lo..hi], token) { return true }
+    if end >= rest.len { break }
+    rest = rest[end + 1..]
+  }
+  return false
 }
 
 // The RFC 6455 Sec-WebSocket-Accept value for key, in the first 28 bytes of
@@ -171,7 +191,7 @@ pub fn validate_upgrade_request(request: []const u8) []const u8!io.IoErr {
   connection_header := try ws_header(head_bytes, "Connection")
   version := try ws_header(head_bytes, "Sec-WebSocket-Version")
   key := try ws_header(head_bytes, "Sec-WebSocket-Key")
-  if !bytes.equal_ascii_fold(upgrade, "websocket") || !bytes.equal_ascii_fold(connection_header, "Upgrade") || !bytes.equal(version, "13") ||
+  if !ws_header_has_token(upgrade, "websocket") || !ws_header_has_token(connection_header, "Upgrade") || !bytes.equal(version, "13") ||
     !key_decodes(key) { fail .InvalidInput }
   return key
 }
@@ -186,7 +206,7 @@ pub fn validate_upgrade_response(response: []const u8, key: []const u8) !io.IoEr
   accept_header := try ws_header(head_bytes, "Sec-WebSocket-Accept")
   expected: [28]u8
   expected_accept := accept(expected[..], key)
-  if !bytes.equal_ascii_fold(upgrade, "websocket") || !bytes.equal_ascii_fold(connection_header, "Upgrade") || !bytes.equal(accept_header, expected_accept) {
+  if !ws_header_has_token(upgrade, "websocket") || !ws_header_has_token(connection_header, "Upgrade") || !bytes.equal(accept_header, expected_accept) {
     fail .InvalidInput
   }
 }
@@ -564,16 +584,16 @@ struct HeadRead {
 
 fn ws_read_http_head(input: io.Reader, buf: []u8) HeadRead!io.IoErr {
   used: usize = 0
+  scan: usize = 0
   for used < buf.len {
     n := try io.read(input, buf[used..])
     if n == 0 { fail .InvalidInput }
     used += n
-    if used >= 4 {
-      for i in 0..used - 3 {
-        if buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n' {
-          return HeadRead{ end: i + 4, used: used }
-        }
+    for scan + 3 < used {
+      if buf[scan] == '\r' && buf[scan + 1] == '\n' && buf[scan + 2] == '\r' && buf[scan + 3] == '\n' {
+        return HeadRead{ end: scan + 4, used: used }
       }
+      scan += 1
     }
   }
   fail .Capacity
@@ -607,6 +627,13 @@ pub fn accept_connection(conn: *net.Connection) WebSocketConnection!io.IoErr in 
 // Performs the client-side RFC 6455 HTTP upgrade handshake on conn and returns a
 // ready WebSocketConnection with region-backed frame/message/control buffers.
 pub fn connect_connection(conn: *net.Connection, host: str, path: str) WebSocketConnection!io.IoErr in region {
+  if host.len == 0 { fail .InvalidInput }
+  for b in host {
+    if b <= 0x20 || b == 0x7f { fail .InvalidInput }
+  }
+  for b in path {
+    if b <= 0x20 || b == 0x7f { fail .InvalidInput }
+  }
   input := net.connection_reader(conn)
   output := net.connection_writer(conn)
   nonce: [16]u8

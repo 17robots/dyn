@@ -173,14 +173,27 @@ pub fn stop(pool: *Pool) !io.IoErr {
   pool.stopping = true
   sync.condition_broadcast(&pool.ready)
   sync.unlock(&pool.lock)
+  failed := false
+  first_err: io.IoErr = .System(0)
   for i in 0..pool.started {
     if pool.spawner != nil {
-      if !pool.spawner.join(pool.spawner.data, pool.natives[i]) { fail .System(0) }
+      if !pool.spawner.join(pool.spawner.data, pool.natives[i]) {
+        if !failed {
+          failed = true
+          first_err = .System(0)
+        }
+      }
       continue
     }
-    try thread.join(pool.workers[i])
+    thread.join(pool.workers[i]) catch err {
+      if !failed {
+        failed = true
+        first_err = err
+      }
+    }
   }
   pool.started = 0
+  if failed { fail first_err }
 }
 
 // A counter that waiters block on until it returns to zero, for fan-out work

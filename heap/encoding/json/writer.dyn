@@ -81,9 +81,20 @@ fn grow_region_in(raw: rawptr, cap: usize) in region {
 
 fn grow_region(target: *Writer, need: usize) {
   if target.out == nil || failed(target) { return }
+  if need > #max(usize) - target.buffer.length {
+    rejected(target, "buffer size overflow")
+    return
+  }
   want := target.buffer.length + need
   if want <= target.buffer.data.len { return }
-  cap: usize = if target.buffer.data.len == 0 { 64 } else { target.buffer.data.len * 2 }
+  cap: usize = 64
+  if target.buffer.data.len > 0 {
+    if target.buffer.data.len > #max(usize) / 2 {
+      cap = want
+    } else {
+      cap = target.buffer.data.len * 2
+    }
+  }
   if cap < want { cap = want }
   raw := #cast(rawptr, target)
   reg := #cast(*region, &target.out)
@@ -128,6 +139,10 @@ fn drain(target: *Writer) {
       return
     }
   }
+  if pending.len > #max(usize) - target.flushed {
+    rejected(target, "flushed size overflow")
+    return
+  }
   target.flushed += pending.len
   fmt.clear(&target.buffer)
 }
@@ -160,6 +175,10 @@ fn put(target: *Writer, value: []const u8) {
   if target.sink.write == nil {
     // Only counting: nothing needs the bytes.
     if !failed(target) {
+      if value.len > #max(usize) - target.flushed {
+        rejected(target, "flushed size overflow")
+        return
+      }
       target.flushed += value.len
     }
     return
@@ -175,6 +194,10 @@ fn put(target: *Writer, value: []const u8) {
           target.buffer.broken = true
           return
         }
+      }
+      if value.len > #max(usize) - target.flushed {
+        rejected(target, "flushed size overflow")
+        return
       }
       target.flushed += value.len
       return
@@ -197,6 +220,10 @@ fn put_byte(target: *Writer, value: u8) {
   }
   if target.sink.write == nil {
     if !failed(target) {
+      if target.flushed == #max(usize) {
+        rejected(target, "flushed size overflow")
+        return
+      }
       target.flushed += 1
     }
     return
@@ -216,6 +243,10 @@ const Spaces: []const u8 = "                                "
 fn newline(target: *Writer, level: usize) {
   if target.indent == 0 { return }
   put_byte(target, '\n')
+  if level > #max(usize) / target.indent {
+    rejected(target, "indent size overflow")
+    return
+  }
   count := level * target.indent
   for count > 0 {
     step := count
@@ -746,6 +777,10 @@ fn drain_finish(target: *Writer) !io.IoErr {
   pending := fmt.bytes(&target.buffer)
   if target.sink.write != nil && pending.len != 0 {
     try io.write(target.sink, pending)
+  }
+  if pending.len > #max(usize) - target.flushed {
+    rejected(target, "flushed size overflow")
+    return
   }
   target.flushed += pending.len
   fmt.clear(&target.buffer)

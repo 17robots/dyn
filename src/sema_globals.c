@@ -64,9 +64,16 @@ static bool visit_expr_body(InitGraph *g, DynExprId id) {
     return false;
   if (!visit_expr(g, e->left) || !visit_expr(g, e->right))
     return false;
-  for (uint32_t i = 0; i < e->item_count; ++i)
-    if (!visit_expr(g, g->a->items[e->item_start + i].expression))
+  if (e->kind == DYN_EXPR_SLICE && !visit_expr(g, (DynExprId)e->integer))
+    return false;
+  if (dyn_expr_has_block(e)) {
+    if (!visit_block(g, e->item_start, e->item_count))
       return false;
+  } else if (e->kind != DYN_EXPR_OFFSET) {
+    for (uint32_t i = 0; i < e->item_count; ++i)
+      if (!visit_expr(g, g->a->items[e->item_start + i].expression))
+        return false;
+  }
   return true;
 }
 static bool visit_expr(InitGraph *g, DynExprId id) {

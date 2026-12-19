@@ -83,9 +83,10 @@ pub fn parse_pkcs1(pkcs1_der: []const u8) PublicKey!parse.ParseErr {
   if exp_el.content.len == 0 || (exp_el.content[0] & 0x80) != 0 { fail .Invalid(0) }
   modulus := strip_leading_zeros(mod_el.content)
   exponent := strip_leading_zeros(exp_el.content)
-  if modulus.len < 64 || modulus.len > MAX_MOD_BYTES { fail .Invalid(0) }
+  if modulus.len < 128 || modulus.len > MAX_MOD_BYTES { fail .Invalid(0) }
   if (modulus[modulus.len - 1] & 1) == 0 { fail .Invalid(0) }
   if exponent.len == 0 || exponent.len > 8 { fail .Invalid(0) }
+  if exponent.len == 1 && exponent[0] < 3 { fail .Invalid(0) }
   if (exponent[exponent.len - 1] & 1) == 0 { fail .Invalid(0) }
   return PublicKey{ modulus: modulus, exponent: exponent }
 }
@@ -179,22 +180,23 @@ fn mont_mul(out: []u64, a: []const u64, b: []const u64, n: []const u64, k: usize
     c: u128 = 0
     ai := #cast(u128, a[i])
     for j in 0..k {
-      sum := t[j] + ai * b[j] + c
+      sum := #wrapping(t[j] + #wrapping(ai * b[j]) + c)
       t[j] = #cast(u64, sum)
       c = sum >> 64
     }
-    sum_hi := t[k] + c
+    sum_hi := #wrapping(t[k] + c)
     t[k] = #cast(u64, sum_hi)
     t[k + 1] = sum_hi >> 64
 
     m := #wrapping(t[0] * n0_inv)
-    cm: u128 = (#cast(u128, t[0]) + #cast(u128, m) * #cast(u128, n[0])) >> 64
+    mu := #cast(u128, m)
+    cm: u128 = #wrapping(t[0] + #wrapping(mu * n[0])) >> 64
     for j in 1..k {
-      sum2 := #cast(u128, t[j]) + #cast(u128, m) * #cast(u128, n[j]) + cm
+      sum2 := #wrapping(t[j] + #wrapping(mu * n[j]) + cm)
       t[j - 1] = #cast(u64, sum2)
       cm = sum2 >> 64
     }
-    sum_k := t[k] + cm
+    sum_k := #wrapping(t[k] + cm)
     t[k - 1] = #cast(u64, sum_k)
     t[k] = #wrapping(t[k + 1] + #cast(u64, sum_k >> 64))
     t[k + 1] = 0
@@ -207,23 +209,51 @@ fn mont_mul(out: []u64, a: []const u64, b: []const u64, n: []const u64, k: usize
   }
 }
 
-// Computes R^2 mod N where R = 2^(64*k), by repeated modular doubling.
-fn compute_r2(r2: []u64, n: []const u64, k: usize) {
+// Computes R^2 mod N where R = 2^(64*k), using modular doublings to reach
+// R * 2^d mod N followed by Montgomery squarings.
+fn compute_r2(r2: []u64, n: []const u64, k: usize, n0_inv: u64) {
   for i in 0..k {
     r2[i] = 0
   }
-  r2[0] = 1
-  total_bits := k * 128
-  for _ in 0..total_bits {
+  top_limb: usize = k
+  for top_limb > 0 && n[top_limb - 1] == 0 {
+    top_limb -= 1
+  }
+  if top_limb == 0 { return }
+  top_bits: usize = 0
+  v := n[top_limb - 1]
+  for v > 0 {
+    top_bits += 1
+    v >>= 1
+  }
+  mod_bits := (top_limb - 1) * 64 + top_bits
+  if mod_bits <= 1 { return }
+
+  start_bit := mod_bits - 1
+  r2[start_bit / 64] = #cast(u64, 1) << #cast(u64, start_bit % 64)
+
+  d := k * 64
+  squarings: usize = 0
+  for (d & 1) == 0 {
+    d >>= 1
+    squarings += 1
+  }
+  doublings := (k * 64 - start_bit) + d
+  for _ in 0..doublings {
     carry: u64 = 0
     for i in 0..k {
-      v := r2[i]
-      r2[i] = #wrapping(v << 1) | carry
-      carry = v >> 63
+      w := r2[i]
+      r2[i] = #wrapping(w << 1) | carry
+      carry = w >> 63
     }
     if carry != 0 || limbs_ge(r2[..k], n[..k], k) {
       limbs_sub(r2[..k], n[..k], k)
     }
+  }
+  tmp: [MAX_LIMBS]u64
+  for _ in 0..squarings {
+    mont_mul(tmp[..], r2[..], r2[..], n[..], k, n0_inv)
+    for i in 0..k { r2[i] = tmp[i] }
   }
 }
 
@@ -243,7 +273,7 @@ pub fn modexp(out: []u8, base: []const u8, exp: []const u8, mod_bytes: []const u
 
   n0_inv := mont_inv64(n[0])
   r2: [MAX_LIMBS]u64
-  compute_r2(r2[..], n[..], k)
+  compute_r2(r2[..], n[..], k, n0_inv)
 
   one: [MAX_LIMBS]u64
   one[0] = 1
@@ -291,9 +321,21 @@ const PREFIX_SHA512: [19]u8 = [
   0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03, 0x05, 0x00, 0x04, 0x40,
 ]
 
-pub fn verify_pkcs1v15(key: PublicKey, alg: HashAlg, msg: []const u8, sig: []const u8) bool {
+fn valid_public_key(key: PublicKey) bool {
   k := key.modulus.len
-  if sig.len != k || k < 64 || k > MAX_MOD_BYTES { return false }
+  if k < 128 || k > MAX_MOD_BYTES || key.modulus[0] == 0 || (key.modulus[k - 1] & 1) == 0 {
+    return false
+  }
+  exp := strip_leading_zeros(key.exponent)
+  if exp.len == 0 || exp.len > 8 || (exp[exp.len - 1] & 1) == 0 { return false }
+  if exp.len == 1 && exp[0] < 3 { return false }
+  return true
+}
+
+pub fn verify_pkcs1v15(key: PublicKey, alg: HashAlg, msg: []const u8, sig: []const u8) bool {
+  if !valid_public_key(key) { return false }
+  k := key.modulus.len
+  if sig.len != k { return false }
   em: [MAX_MOD_BYTES]u8
   modexp(em[..k], sig, key.exponent, key.modulus) catch { return false }
 
@@ -362,13 +404,44 @@ fn mod_bit_length(mod_bytes: []const u8) usize {
   return (mod_bytes.len - 1) * 8 + bits
 }
 
-pub fn verify_pss(key: PublicKey, alg: HashAlg, msg: []const u8, sig: []const u8) bool {
+fn hash_pss_mprime(alg: HashAlg, out: []u8, mhash: []const u8, salt: []const u8) {
+  zeros: [8]u8
+  case alg {
+    .Sha256 => {
+      st := sha256.make()
+      sha256.update(&st, zeros[..])
+      sha256.update(&st, mhash[..32])
+      sha256.update(&st, salt)
+      _ = sha256.finish(&st, out[..32])
+    }
+    .Sha384 => {
+      st := make_sha384()
+      sha512.update(&st, zeros[..])
+      sha512.update(&st, mhash[..48])
+      sha512.update(&st, salt)
+      sha384_finish(&st, out[..48])
+    }
+    .Sha512 => {
+      st := sha512.make()
+      sha512.update(&st, zeros[..])
+      sha512.update(&st, mhash[..64])
+      sha512.update(&st, salt)
+      _ = sha512.finish(&st, out[..64])
+    }
+  }
+}
+
+fn verify_pss_inner(key: PublicKey, alg: HashAlg, check_salt: bool, expected_salt_len: usize, msg: []const u8, sig: []const u8) bool {
+  if !valid_public_key(key) { return false }
   k := key.modulus.len
-  if sig.len != k || k < 64 || k > MAX_MOD_BYTES { return false }
+  if sig.len != k { return false }
   em_bits := mod_bit_length(key.modulus) - 1
   em_len := (em_bits + 7) / 8
   hlen := hash_len(alg)
   if em_len < hlen + 2 || em_len > k { return false }
+  if check_salt && (expected_salt_len > em_len || em_len - expected_salt_len < hlen + 2) {
+    return false
+  }
 
   raw_em: [MAX_MOD_BYTES]u8
   modexp(raw_em[..k], sig, key.exponent, key.modulus) catch { return false }
@@ -402,18 +475,21 @@ pub fn verify_pss(key: PublicKey, alg: HashAlg, msg: []const u8, sig: []const u8
   }
   if sep >= db_len || db[sep] != 0x01 { return false }
   salt := db[sep + 1..db_len]
+  if check_salt && salt.len != expected_salt_len { return false }
 
   mhash: [64]u8
   _ = hash_sum(alg, mhash[..], msg)
 
-  // M' = 0x00^8 || mHash || salt
-  mprime: [MAX_MOD_BYTES]u8
-  if 8 + hlen + salt.len > MAX_MOD_BYTES { return false }
-  for i in 0..8 { mprime[i] = 0 }
-  _ = slice.copy(mprime[8..8 + hlen], mhash[..hlen])
-  _ = slice.copy(mprime[8 + hlen..8 + hlen + salt.len], salt)
-
+  // H' = Hash(0x00^8 || mHash || salt), streamed so any valid salt length works.
   hprime: [64]u8
-  _ = hash_sum(alg, hprime[..], mprime[..8 + hlen + salt.len])
+  hash_pss_mprime(alg, hprime[..], mhash[..], salt)
   return bytes.equal(h, hprime[..hlen])
+}
+
+pub fn verify_pss(key: PublicKey, alg: HashAlg, msg: []const u8, sig: []const u8) bool {
+  return verify_pss_inner(key, alg, false, 0, msg, sig)
+}
+
+pub fn verify_pss_salt(key: PublicKey, alg: HashAlg, salt_len: usize, msg: []const u8, sig: []const u8) bool {
+  return verify_pss_inner(key, alg, true, salt_len, msg, sig)
 }

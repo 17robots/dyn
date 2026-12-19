@@ -208,7 +208,18 @@ static uint32_t src_if_expr(Parser *p) {
     return NONE;
   }
   uint32_t begin = p->token.start; lex(p);
-  uint32_t child = is(p, "if") ? src_if_expr(p) : src_expr_block(p);
+  uint32_t child = NONE;
+  if (is(p, "if")) {
+    if (++p->depth > depth_limit(p)) {
+      --p->depth;
+      fail(p, p->token.start, "source nesting limit exceeded");
+      return NONE;
+    }
+    child = src_if_expr(p);
+    --p->depth;
+  } else {
+    child = src_expr_block(p);
+  }
   append(p, &first, &last, src_node(p, SRC_ELSE, begin, src_end(p, child, begin), child));
   return node(p, EXP_IF, start, src_end(p, last, start), first, (Token){0});
 }

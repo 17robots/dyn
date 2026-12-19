@@ -17,9 +17,12 @@ use random "std/crypto/random"
 use net "std/net"
 use socket "std/net/socket"
 use tls13 "std/net/tls13"
+use sync "std/sync"
 
 pub const PROTOCOL_V3: u32 = 196608 // (3 << 16) | 0
 pub const SSL_REQUEST_CODE: u32 = 80877103
+const MAX_PG_BODY_LEN: usize = 0x7fffffff - 4
+const MAX_PG_BACKEND_MSG: usize = 64 * 1024 * 1024
 
 pub struct Column {
   name: str,
@@ -145,6 +148,25 @@ struct BackendMsg {
   body: []u8,
 }
 
+fn has_nul(s: str) bool {
+  raw := #cast([]const u8, s)
+  return (bytes.find_byte(raw, 0) catch raw.len) < raw.len
+}
+
+fn valid_pg_ident(name: str) bool {
+  if name.len == 0 || name.len > 63 { return false }
+  for b, i in name {
+    alpha := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+    digit := b >= '0' && b <= '9'
+    if i == 0 {
+      if !alpha { return false }
+    } else {
+      if !alpha && !digit && b != '$' { return false }
+    }
+  }
+  return true
+}
+
 fn read_msg(c: *Client) BackendMsg!io.IoErr in region {
   hdr: [5]u8
   try client_read_exact(c, hdr[..])
@@ -152,6 +174,7 @@ fn read_msg(c: *Client) BackendMsg!io.IoErr in region {
   total_len := get_u32(hdr[..], 1)
   if total_len < 4 { fail .InvalidInput }
   body_len := #cast(usize, total_len - 4)
+  if body_len > MAX_PG_BACKEND_MSG { fail .Capacity }
   body := #alloc([]u8, body_len)
   if body_len > 0 {
     try client_read_exact(c, body)
@@ -160,6 +183,7 @@ fn read_msg(c: *Client) BackendMsg!io.IoErr in region {
 }
 
 fn queue_tagged(c: *Client, tag: u8, body: []const u8) !io.IoErr {
+  if body.len > MAX_PG_BODY_LEN { fail .Capacity }
   hdr: [5]u8
   hdr[0] = tag
   put_u32(hdr[..], 1, #cast(u32, body.len + 4))
@@ -193,7 +217,16 @@ fn parse_error_message(body: []const u8) []const u8 {
 }
 
 // Encodes a PostgreSQL v3.0 StartupMessage into the active region.
+// Returns an empty slice if user or database contains NUL or overflows framing.
 pub fn encode_startup(user: str, database: str) []u8 in region {
+  if has_nul(user) || has_nul(database) || user.len > MAX_PG_BODY_LEN || database.len > MAX_PG_BODY_LEN {
+    empty: []u8
+    return empty
+  }
+  if user.len + database.len > MAX_PG_BODY_LEN - 25 {
+    empty: []u8
+    return empty
+  }
   total := 4 + 4 + 5 + user.len + 1 + 9 + database.len + 1 + 1
   buf := #alloc([]u8, total)
   put_u32(buf, 0, #cast(u32, total))
@@ -259,8 +292,10 @@ pub fn upgrade_tls(raw_in: io.Reader, raw_out: io.Writer, cfg: tls13.ClientConfi
 
 // Performs PostgreSQL v3.0 startup & authentication (Trust / Cleartext / full RFC 7677 SCRAM-SHA-256).
 pub fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr {
+  if has_nul(user) || has_nul(database) || has_nul(password) { fail .InvalidInput }
   region start_scratch {
     msg := encode_startup(user, database)
+    if msg.len == 0 { fail .InvalidInput }
     try write_all(c.output, msg)
   }
 
@@ -269,6 +304,8 @@ pub fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr {
   client_first_bare_len: usize = 0
   expected_server_sig: [32]u8
   has_expected_sig := false
+  scram_started := false
+  scram_verified := false
 
   for {
     region msg_scratch {
@@ -277,11 +314,13 @@ pub fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr {
         if m.body.len < 4 { fail .InvalidInput }
         auth_kind := get_u32(m.body, 0)
         if auth_kind == 0 {
-          // AuthenticationOk
+          // AuthenticationOk: if SCRAM was negotiated, server signature must have been verified.
+          if scram_started && !scram_verified { fail .PermissionDenied }
           continue
         }
         if auth_kind == 3 {
           // AuthenticationCleartextPassword
+          if password.len > MAX_PG_BODY_LEN - 1 { fail .Capacity }
           pw := #alloc([]u8, password.len + 1)
           _ = slice.copy(pw[..password.len], #cast([]const u8, password))
           pw[password.len] = 0
@@ -290,6 +329,8 @@ pub fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr {
         }
         if auth_kind == 10 {
           // AuthenticationSASL (SCRAM-SHA-256 initial client-first-message)
+          scram_started = true
+          scram_verified = false
           nonce_raw: [18]u8
           random.fill(nonce_raw[..]) catch { fail .Unsupported }
           _ = pg_b64_encode(client_nonce[..], nonce_raw[..])
@@ -314,12 +355,13 @@ pub fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr {
         }
         if auth_kind == 11 {
           // AuthenticationSASLContinue: server-first-message ("r=...,s=...,i=...")
-          if client_first_bare_len == 0 { fail .InvalidInput }
+          if !scram_started || client_first_bare_len == 0 { fail .InvalidInput }
           srv_first := m.body[4..]
           full_nonce := scram_find_attr(srv_first, 'r')
           salt_b64 := scram_find_attr(srv_first, 's')
           iter_txt := scram_find_attr(srv_first, 'i')
-          if full_nonce.len < 24 || !bytes.equal(full_nonce[..24], client_nonce[..]) {
+          // Server must append its own non-empty nonce suffix to our 24-byte client nonce.
+          if full_nonce.len <= 24 || !bytes.equal(full_nonce[..24], client_nonce[..]) {
             fail .PermissionDenied
           }
           salt_buf: [128]u8
@@ -378,6 +420,7 @@ pub fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr {
           if got_len != 32 || !crypto.equal_constant_time(got_sig[..32], expected_server_sig[..]) {
             fail .PermissionDenied
           }
+          scram_verified = true
           continue
         }
         fail .Unsupported
@@ -391,6 +434,7 @@ pub fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr {
       }
       if m.tag == 'S' || m.tag == 'N' { continue }
       if m.tag == 'Z' {
+        if scram_started && !scram_verified { fail .PermissionDenied }
         if m.body.len >= 1 {
           c.tx_status = m.body[0]
         }
@@ -424,6 +468,8 @@ pub fn scram_client_proof(out: []u8, salted_password: []const u8, auth_message: 
 
 // Executes a Simple Query ('Q') and collects all columns, rows, and command tag in the active region.
 pub fn query(c: *Client, sql: str) QueryResult!io.IoErr in region out {
+  if has_nul(sql) { fail .InvalidInput }
+  if sql.len > MAX_PG_BODY_LEN - 1 { fail .Capacity }
   region req_scratch {
     qbuf := #alloc([]u8, sql.len + 1)
     _ = slice.copy(qbuf[..sql.len], #cast([]const u8, sql))
@@ -433,8 +479,71 @@ pub fn query(c: *Client, sql: str) QueryResult!io.IoErr in region out {
   return try collect_query_result(c)
 }
 
+// Nullable query parameter for extended queries (is_null sends SQL NULL).
+pub struct Param {
+  value: str,
+  is_null: bool,
+}
+
+// Executes a parameterized Extended Query (Parse + Bind + Execute + Sync) supporting NULL parameters.
+pub fn query_params_nullable(c: *Client, sql: str, params: []const Param) QueryResult!io.IoErr in region out {
+  if has_nul(sql) || params.len > 65535 { fail .InvalidInput }
+  if sql.len > MAX_PG_BODY_LEN - 4 { fail .Capacity }
+  region req_scratch {
+    pbuf := #alloc([]u8, 1 + sql.len + 1 + 2)
+    pbuf[0] = 0
+    _ = slice.copy(pbuf[1..1 + sql.len], #cast([]const u8, sql))
+    pbuf[1 + sql.len] = 0
+    put_u16(pbuf, 2 + sql.len, 0)
+    try queue_tagged(c, 'P', pbuf)
+
+    blen: usize = 1 + 1 + 2 + 2 + 2
+    for p in params {
+      add: usize = 4
+      if !p.is_null {
+        if p.value.len > 0x7fffffff { fail .Capacity }
+        add += p.value.len
+      }
+      if add > MAX_PG_BODY_LEN - blen { fail .Capacity }
+      blen += add
+    }
+    bbuf := #alloc([]u8, blen)
+    bpos: usize = 0
+    bbuf[bpos] = 0
+    bbuf[bpos + 1] = 0
+    bpos += 2
+    put_u16(bbuf, bpos, 0)
+    bpos += 2
+    put_u16(bbuf, bpos, #cast(u16, params.len))
+    bpos += 2
+    for p in params {
+      if p.is_null {
+        put_u32(bbuf, bpos, 0xffffffff)
+        bpos += 4
+      } else {
+        put_u32(bbuf, bpos, #cast(u32, p.value.len))
+        bpos += 4
+        _ = slice.copy(bbuf[bpos..bpos + p.value.len], #cast([]const u8, p.value))
+        bpos += p.value.len
+      }
+    }
+    put_u16(bbuf, bpos, 0)
+    try queue_tagged(c, 'B', bbuf)
+
+    desc: [2]u8 = ['P', 0]
+    try queue_tagged(c, 'D', desc[..])
+    exec: [5]u8 = [0, 0, 0, 0, 0]
+    try queue_tagged(c, 'E', exec[..])
+    empty: [0]u8
+    try send_tagged(c, 'S', empty[..])
+  }
+  return try collect_query_result(c)
+}
+
 // Executes a parameterized Extended Query (Parse + Bind + Execute + Sync).
 pub fn query_params(c: *Client, sql: str, params: []const str) QueryResult!io.IoErr in region out {
+  if has_nul(sql) || params.len > 65535 { fail .InvalidInput }
+  if sql.len > MAX_PG_BODY_LEN - 4 { fail .Capacity }
   region req_scratch {
     // Parse ('P'): unnamed stmt "", query, 0 param OIDs
     pbuf := #alloc([]u8, 1 + sql.len + 1 + 2)
@@ -447,6 +556,7 @@ pub fn query_params(c: *Client, sql: str, params: []const str) QueryResult!io.Io
     // Bind ('B'): portal "", stmt "", 0 format codes, N params, 0 result formats
     blen: usize = 1 + 1 + 2 + 2 + 2
     for p in params {
+      if p.len > 0x7fffffff || 4 + p.len > MAX_PG_BODY_LEN - blen { fail .Capacity }
       blen += 4 + p.len
     }
     bbuf := #alloc([]u8, blen)
@@ -593,6 +703,8 @@ pub fn decode_f64_be(src: []const u8) f64!io.IoErr {
 
 // Executes a parameterized Extended Query requesting binary result columns (format code 1).
 pub fn query_binary(c: *Client, sql: str, params: []const []const u8) QueryResult!io.IoErr in region out {
+  if has_nul(sql) || params.len > 65535 { fail .InvalidInput }
+  if sql.len > MAX_PG_BODY_LEN - 4 { fail .Capacity }
   region req_scratch {
     pbuf := #alloc([]u8, 1 + sql.len + 1 + 2)
     pbuf[0] = 0
@@ -603,6 +715,7 @@ pub fn query_binary(c: *Client, sql: str, params: []const []const u8) QueryResul
 
     blen: usize = 1 + 1 + 2 + 2 + 4 // 1 result format code (binary = 1)
     for p in params {
+      if p.len > 0x7fffffff || 4 + p.len > MAX_PG_BODY_LEN - blen { fail .Capacity }
       blen += 4 + p.len
     }
     bbuf := #alloc([]u8, blen)
@@ -648,65 +761,144 @@ pub struct PoolConfig {
 pub nocopy struct PooledConn {
   conn: net.Connection,
   tls: *tls13.Session,
+  tls_mem: region,
   pg: Client,
+  pool: *Pool,
   active: bool,
   in_use: bool,
 }
 
 pub nocopy struct Pool {
+  lock: sync.Mutex,
   config: PoolConfig,
   slots: [8]PooledConn,
 }
 
 pub fn pool_open(config: PoolConfig) Pool {
-  return Pool{ config: config }
+  return Pool{ lock: sync.mutex(), config: config }
+}
+
+fn pool_close_slot(s: *PooledConn) {
+  if s.active {
+    _ = terminate(&s.pg) catch {}
+  }
+  if s.tls != nil {
+    _ = tls13.close_notify(s.tls) catch {}
+    s.tls = nil
+  }
+  net.connection_close(&s.conn)
+  #clear(&s.tls_mem)
+  s.active = false
+  s.in_use = false
 }
 
 pub fn pool_acquire(pool: *Pool) *PooledConn!io.IoErr in region {
+  sync.lock(&pool.lock)
   for *s in pool.slots[..] {
     if s.active && !s.in_use {
       s.in_use = true
+      s.pool = pool
+      sync.unlock(&pool.lock)
       return s
     }
   }
+  claimed: *PooledConn = nil
   for *s in pool.slots[..] {
-    if !s.active {
-      conn := try net.connect_tcp_ipv4(&pool.config.addr)
-      errdefer net.connection_close(&conn)
-      s.* = PooledConn{ conn: conn }
-      if pool.config.use_tls {
-        sess := try upgrade_tls(net.connection_reader(&s.conn), net.connection_writer(&s.conn), pool.config.tls)
-        s.tls = sess
-        s.pg = client(tls13.reader(sess), tls13.writer(sess))
-      } else {
-        s.pg = client(net.connection_reader(&s.conn), net.connection_writer(&s.conn))
-      }
-      try startup(&s.pg, pool.config.user, pool.config.database, pool.config.password)
-      s.active = true
+    if !s.active && !s.in_use {
       s.in_use = true
-      return s
+      s.pool = pool
+      claimed = s
+      break
     }
   }
-  fail .WouldBlock
+  sync.unlock(&pool.lock)
+  if claimed == nil { fail .WouldBlock }
+
+  conn := net.connect_tcp_ipv4(&pool.config.addr) catch err {
+    sync.lock(&pool.lock)
+    claimed.in_use = false
+    sync.unlock(&pool.lock)
+    fail err
+  }
+  #clear(&claimed.tls_mem)
+  claimed.conn = conn
+  claimed.tls = nil
+  if pool.config.use_tls {
+    tls_ok := true
+    tls_err: io.IoErr = .InvalidInput
+    in claimed.tls_mem {
+      sess := upgrade_tls(net.connection_reader(&claimed.conn), net.connection_writer(&claimed.conn), pool.config.tls) catch err {
+        tls_ok = false
+        tls_err = err
+        break nil
+      }
+      claimed.tls = sess
+    }
+    if !tls_ok || claimed.tls == nil {
+      net.connection_close(&claimed.conn)
+      #clear(&claimed.tls_mem)
+      sync.lock(&pool.lock)
+      claimed.active = false
+      claimed.in_use = false
+      sync.unlock(&pool.lock)
+      fail tls_err
+    }
+    claimed.pg = client(tls13.reader(claimed.tls), tls13.writer(claimed.tls))
+  } else {
+    claimed.pg = client(net.connection_reader(&claimed.conn), net.connection_writer(&claimed.conn))
+  }
+  startup(&claimed.pg, pool.config.user, pool.config.database, pool.config.password) catch err {
+    if claimed.tls != nil {
+      _ = tls13.close_notify(claimed.tls) catch {}
+      claimed.tls = nil
+    }
+    net.connection_close(&claimed.conn)
+    #clear(&claimed.tls_mem)
+    sync.lock(&pool.lock)
+    claimed.active = false
+    claimed.in_use = false
+    sync.unlock(&pool.lock)
+    fail err
+  }
+  sync.lock(&pool.lock)
+  claimed.active = true
+  sync.unlock(&pool.lock)
+  return claimed
 }
 
 pub fn pool_release(slot: *PooledConn) {
-  slot.in_use = false
+  dirty := slot.pg.tx_status != 'I' || slot.pg.wlen != 0 || (slot.tls != nil && slot.tls.closed)
+  if dirty {
+    if slot.tls != nil {
+      _ = tls13.close_notify(slot.tls) catch {}
+      slot.tls = nil
+    }
+    net.connection_close(&slot.conn)
+    #clear(&slot.tls_mem)
+  }
+  if slot.pool != nil {
+    sync.lock(&slot.pool.lock)
+    if dirty {
+      slot.active = false
+    }
+    slot.in_use = false
+    sync.unlock(&slot.pool.lock)
+  } else {
+    if dirty {
+      slot.active = false
+    }
+    slot.in_use = false
+  }
 }
 
 pub fn pool_close(pool: *Pool) {
+  sync.lock(&pool.lock)
   for *s in pool.slots[..] {
-    if s.active {
-      _ = terminate(&s.pg) catch {}
-      if s.tls != nil {
-        _ = tls13.close_notify(s.tls) catch {}
-        s.tls = nil
-      }
-      net.connection_close(&s.conn)
-      s.active = false
-      s.in_use = false
+    if s.active || s.in_use {
+      pool_close_slot(s)
     }
   }
+  sync.unlock(&pool.lock)
 }
 
 // ---- Prepared Statements (Extended Query Protocol) ----
@@ -718,6 +910,10 @@ pub struct PreparedStmt {
 
 // Sends Parse ('P') + Sync ('S') to prepare a named statement on the server.
 pub fn prepare(c: *Client, name: str, sql: str) PreparedStmt!io.IoErr {
+  if has_nul(name) || has_nul(sql) { fail .InvalidInput }
+  if name.len > MAX_PG_BODY_LEN || sql.len > MAX_PG_BODY_LEN || name.len + sql.len > MAX_PG_BODY_LEN - 4 {
+    fail .Capacity
+  }
   region scratch {
     pbuf := #alloc([]u8, name.len + 1 + sql.len + 1 + 2)
     pos: usize = 0
@@ -746,11 +942,14 @@ pub fn exec_prepared(
   params: []const str,
   binary_results: bool,
 ) QueryResult!io.IoErr in region out {
+  if has_nul(stmt.name) || params.len > 65535 { fail .InvalidInput }
+  if stmt.name.len > MAX_PG_BODY_LEN - 16 { fail .Capacity }
   region req_scratch {
     res_fmt_bytes: usize = 2
     if binary_results { res_fmt_bytes = 4 }
     blen: usize = 1 + stmt.name.len + 1 + 2 + 2 + res_fmt_bytes
     for p in params {
+      if p.len > 0x7fffffff || 4 + p.len > MAX_PG_BODY_LEN - blen { fail .Capacity }
       blen += 4 + p.len
     }
     bbuf := #alloc([]u8, blen)
@@ -793,6 +992,8 @@ pub fn exec_prepared(
 
 // Closes a prepared statement via Close ('C','S',name) + Sync ('S').
 pub fn close_prepared(c: *Client, stmt: *const PreparedStmt) !io.IoErr {
+  if has_nul(stmt.name) { fail .InvalidInput }
+  if stmt.name.len > MAX_PG_BODY_LEN - 2 { fail .Capacity }
   region scratch {
     cbuf := #alloc([]u8, 1 + stmt.name.len + 1)
     cbuf[0] = 'S'
@@ -828,6 +1029,7 @@ fn concat_sql(prefix: str, name: str) str in region {
 }
 
 pub fn savepoint(c: *Client, name: str) QueryResult!io.IoErr in region out {
+  if !valid_pg_ident(name) { fail .InvalidInput }
   region scratch {
     sql := concat_sql("SAVEPOINT ", name)
     in out {
@@ -837,6 +1039,7 @@ pub fn savepoint(c: *Client, name: str) QueryResult!io.IoErr in region out {
 }
 
 pub fn rollback_to(c: *Client, name: str) QueryResult!io.IoErr in region out {
+  if !valid_pg_ident(name) { fail .InvalidInput }
   region scratch {
     sql := concat_sql("ROLLBACK TO SAVEPOINT ", name)
     in out {
@@ -846,6 +1049,7 @@ pub fn rollback_to(c: *Client, name: str) QueryResult!io.IoErr in region out {
 }
 
 pub fn release_savepoint(c: *Client, name: str) QueryResult!io.IoErr in region out {
+  if !valid_pg_ident(name) { fail .InvalidInput }
   region scratch {
     sql := concat_sql("RELEASE SAVEPOINT ", name)
     in out {
@@ -858,17 +1062,27 @@ pub fn release_savepoint(c: *Client, name: str) QueryResult!io.IoErr in region o
 
 // Starts a COPY ... FROM STDIN operation; expects CopyInResponse ('G').
 pub fn copy_in_start(c: *Client, sql: str) !io.IoErr {
+  if has_nul(sql) { fail .InvalidInput }
+  if sql.len > MAX_PG_BODY_LEN - 1 { fail .Capacity }
   region scratch {
     qbuf := #alloc([]u8, sql.len + 1)
     _ = slice.copy(qbuf[..sql.len], #cast([]const u8, sql))
     qbuf[sql.len] = 0
     try send_tagged(c, 'Q', qbuf)
+    had_error := false
     for {
       m := try read_msg(c)
       if m.tag == 'G' { return }
-      if m.tag == 'E' { fail .InvalidInput }
-      if m.tag == 'Z' { fail .InvalidInput }
+      if m.tag == 'E' {
+        had_error = true
+        continue
+      }
+      if m.tag == 'Z' {
+        if m.body.len >= 1 { c.tx_status = m.body[0] }
+        fail .InvalidInput
+      }
     }
+    _ = had_error
   }
 }
 
@@ -886,6 +1100,8 @@ pub fn copy_in_end(c: *Client) QueryResult!io.IoErr in region {
 
 // Executes a COPY ... TO STDOUT operation and collects all CopyData ('d') chunks.
 pub fn copy_out(c: *Client, sql: str) []const []const u8!io.IoErr in region out {
+  if has_nul(sql) { fail .InvalidInput }
+  if sql.len > MAX_PG_BODY_LEN - 1 { fail .Capacity }
   region req_scratch {
     qbuf := #alloc([]u8, sql.len + 1)
     _ = slice.copy(qbuf[..sql.len], #cast([]const u8, sql))
@@ -894,6 +1110,7 @@ pub fn copy_out(c: *Client, sql: str) []const []const u8!io.IoErr in region out 
   }
   chunks: [..][]const u8
   #reserve(&chunks, 16)
+  had_error := false
   for {
     m := try read_msg(c)
     if m.tag == 'H' { continue } // CopyOutResponse
@@ -901,10 +1118,14 @@ pub fn copy_out(c: *Client, sql: str) []const []const u8!io.IoErr in region out 
       #push(&chunks, m.body)
       continue
     }
-    if m.tag == 'c' || m.tag == 'C' { continue }
-    if m.tag == 'E' { fail .InvalidInput }
+    if m.tag == 'c' || m.tag == 'C' || m.tag == 'N' { continue }
+    if m.tag == 'E' {
+      had_error = true
+      continue
+    }
     if m.tag == 'Z' {
       if m.body.len >= 1 { c.tx_status = m.body[0] }
+      if had_error { fail .InvalidInput }
       return chunks[..]
     }
   }
@@ -918,6 +1139,7 @@ pub struct ConnectConfig {
   user: str,
   database: str,
   password: str,
+  require_tls: bool,
 }
 
 pub struct Conn {
@@ -928,6 +1150,8 @@ pub struct Conn {
 // Connects over TCP to cfg.address ("host:port") and completes PostgreSQL startup
 // authentication. The returned *Conn lives in the active region; call close(conn) when done.
 pub fn connect(cfg: ConnectConfig) *Conn!io.IoErr in region {
+  // Fail closed when TLS was requested via sslmode=require/verify-ca/verify-full.
+  if cfg.require_tls { fail .Unsupported }
   tcp := try net.connect_tcp(cfg.address)
   errdefer net.connection_close(&tcp)
   out := #alloc(Conn)
@@ -1039,11 +1263,32 @@ pub fn decode_rows<T>(res: *const QueryResult) []T!io.IoErr in region out {
   return decoded
 }
 
+fn query_requires_tls(query_str: str) bool {
+  rest := #cast([]const u8, query_str)
+  for rest.len > 0 {
+    amp := bytes.find_byte(rest, '&') catch rest.len
+    pair := rest[..amp]
+    eq := bytes.find_byte(pair, '=') catch pair.len
+    if eq < pair.len && bytes.equal_ascii_fold(pair[..eq], "sslmode") {
+      mode := pair[eq + 1..]
+      if bytes.equal_ascii_fold(mode, "require") ||
+        bytes.equal_ascii_fold(mode, "verify-ca") ||
+        bytes.equal_ascii_fold(mode, "verify-full") {
+        return true
+      }
+    }
+    if amp >= rest.len { break }
+    rest = rest[amp + 1..]
+  }
+  return false
+}
+
 // Parses a PostgreSQL connection URL such as
-// "postgres://user:pass@127.0.0.1:5432/mydb" or "postgresql://localhost/mydb"
+// "postgres://user:pass@127.0.0.1:5432/mydb" or "postgresql://[::1]:5432/mydb"
 // into a ConnectConfig stored in the active region. Port defaults to 5432 when
-// omitted; query parameters after '?' are ignored.
+// omitted; sslmode=require/verify-ca/verify-full sets require_tls = true (fail-closed).
 pub fn parse_url(url_text: str) ConnectConfig!io.IoErr in region {
+  if has_nul(url_text) { fail .InvalidInput }
   rest := url_text
   if rest.len >= 11 && rest[..11] == "postgres://" {
     rest = rest[11..]
@@ -1052,11 +1297,16 @@ pub fn parse_url(url_text: str) ConnectConfig!io.IoErr in region {
   } else {
     fail .InvalidInput
   }
-  // Drop optional ?query and #fragment.
-  q := bytes.find_byte(#cast([]const u8, rest), '?') catch rest.len
-  rest = rest[..q]
+  // Drop #fragment first, then inspect optional ?query for sslmode.
   h := bytes.find_byte(#cast([]const u8, rest), '#') catch rest.len
   rest = rest[..h]
+  q := bytes.find_byte(#cast([]const u8, rest), '?') catch rest.len
+  query_part := ""
+  if q < rest.len {
+    query_part = rest[q + 1..]
+  }
+  rest = rest[..q]
+  require_tls := query_requires_tls(query_part)
 
   // Split authority and optional /database.
   slash := bytes.find_byte(#cast([]const u8, rest), '/') catch rest.len
@@ -1067,11 +1317,11 @@ pub fn parse_url(url_text: str) ConnectConfig!io.IoErr in region {
   }
   if authority.len == 0 { fail .InvalidInput }
 
-  // Split optional user[:password]@host[:port].
+  // Split optional user[:password]@host[:port] using the LAST '@' so passwords may contain '@'.
   user := ""
   password := ""
   hostport := authority
-  at_pos := bytes.find_byte(#cast([]const u8, authority), '@') catch authority.len
+  at_pos := bytes.find_last_byte(#cast([]const u8, authority), '@') catch authority.len
   if at_pos < authority.len {
     userinfo := authority[..at_pos]
     hostport = authority[at_pos + 1..]
@@ -1083,24 +1333,42 @@ pub fn parse_url(url_text: str) ConnectConfig!io.IoErr in region {
   }
   if hostport.len == 0 { fail .InvalidInput }
 
-  // Default port to 5432 when hostport has no ':'.
-  port_colon := bytes.find_byte(#cast([]const u8, hostport), ':') catch hostport.len
+  // Parse host[:port] including bracketed [ipv6] literals; default port is 5432.
   address := hostport
-  if port_colon == hostport.len {
-    buf := #alloc([]u8, hostport.len + 5)
-    w := fmt.buffer(buf)
-    fmt.write_str(&w, hostport)
-    fmt.write_str(&w, ":5432")
-    address = fmt.text(&w)
+  if hostport[0] == '[' {
+    close_b := bytes.find_byte(#cast([]const u8, hostport), ']') catch hostport.len
+    if close_b <= 1 || close_b >= hostport.len { fail .InvalidInput }
+    if close_b + 1 == hostport.len {
+      buf := #alloc([]u8, hostport.len + 5)
+      w := fmt.buffer(buf)
+      fmt.write_str(&w, hostport)
+      fmt.write_str(&w, ":5432")
+      address = fmt.text(&w)
+    } else {
+      if hostport[close_b + 1] != ':' || close_b + 2 >= hostport.len { fail .InvalidInput }
+      port_num := parse.value<u16>(hostport[close_b + 2..]) catch { fail .InvalidInput }
+      if port_num == 0 { fail .InvalidInput }
+    }
   } else {
-    if port_colon == 0 || port_colon + 1 >= hostport.len { fail .InvalidInput }
-    _ = parse.value<u16>(hostport[port_colon + 1..]) catch { fail .InvalidInput }
+    port_colon := bytes.find_byte(#cast([]const u8, hostport), ':') catch hostport.len
+    if port_colon == hostport.len {
+      buf := #alloc([]u8, hostport.len + 5)
+      w := fmt.buffer(buf)
+      fmt.write_str(&w, hostport)
+      fmt.write_str(&w, ":5432")
+      address = fmt.text(&w)
+    } else {
+      if port_colon == 0 || port_colon + 1 >= hostport.len { fail .InvalidInput }
+      port_num := parse.value<u16>(hostport[port_colon + 1..]) catch { fail .InvalidInput }
+      if port_num == 0 { fail .InvalidInput }
+    }
   }
   return ConnectConfig{
     address: address,
     user: user,
     database: database,
     password: password,
+    require_tls: require_tls,
   }
 }
 

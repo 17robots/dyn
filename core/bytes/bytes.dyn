@@ -128,22 +128,136 @@ pub fn find_last_byte(value: []const u8, byte: u8) usize! {
   return at
 }
 
+struct CriticalFactor { split: usize, period: usize }
+
+// Maximal suffix of needle under normal (!reversed) or reversed byte order
+// (Crochemore-Perrin). Returns (split, period) with split + period <= needle.len.
+fn maximal_suffix(needle: []const u8, reversed: bool) CriticalFactor {
+  m := needle.len
+  left: usize = 0
+  right: usize = 1
+  offset: usize = 0
+  period: usize = 1
+  for right + offset < m {
+    a := needle[right + offset]
+    b := needle[left + offset]
+    smaller := a < b
+    if reversed {
+      smaller = a > b
+    }
+    if smaller {
+      right += offset + 1
+      offset = 0
+      period = right - left
+    } else if a == b {
+      if offset + 1 != period {
+        offset += 1
+      } else {
+        right += period
+        offset = 0
+      }
+    } else {
+      left = right
+      right = left + 1
+      offset = 0
+      period = 1
+    }
+  }
+  return CriticalFactor{ split: left, period: period }
+}
+
 // An empty needle matches at zero. Fails when needle does not appear.
+// Uses Crochemore-Perrin Two-Way matching: O(1) space and guaranteed O(N + M)
+// worst-case time, with SSE2/word-accelerated byte skipping when safe.
 pub fn find(value: []const u8, needle: []const u8) usize! {
-  if needle.len == 0 { return 0 }
-  if needle.len > value.len { fail }
-  if needle.len == 1 { return try find_byte(value, needle[0]) }
-  last := needle.len - 1
-  final_byte := needle[last]
-  candidates := value.len - needle.len + 1
-  i: usize = 0
-  for i < candidates {
-    remaining := value[i + last..]
-    skipped := find_byte_target(remaining, final_byte)
-    if skipped == remaining.len { fail }
-    i += skipped
-    if equal(value[i..i + needle.len], needle) { return i }
-    i += 1
+  m := needle.len
+  if m == 0 { return 0 }
+  if m > value.len { fail }
+  if m == 1 { return try find_byte(value, needle[0]) }
+  if m == 2 {
+    b0 := needle[0]
+    b1 := needle[1]
+    limit := value.len - 1
+    i: usize = 0
+    for i < limit {
+      skipped := find_byte_target(value[i..limit], b0)
+      i += skipped
+      if i >= limit { fail }
+      if value[i + 1] == b1 { return i }
+      i += 1
+    }
+    fail
+  }
+  c1 := maximal_suffix(needle, false)
+  c2 := maximal_suffix(needle, true)
+  split := c1.split
+  period := c1.period
+  if c2.split > split {
+    split = c2.split
+    period = c2.period
+  }
+  limit := value.len - m
+  last := m - 1
+  last_byte := needle[last]
+  if equal(needle[..split], needle[period..period + split]) {
+    pos: usize = 0
+    memory: usize = 0
+    for pos <= limit {
+      if memory == 0 && value[pos + last] != last_byte {
+        remaining := value[pos + last..]
+        skipped := find_byte_target(remaining, last_byte)
+        if skipped == remaining.len { fail }
+        pos += skipped
+      }
+      j := split
+      if memory > j {
+        j = memory
+      }
+      for j < m && needle[j] == value[pos + j] {
+        j += 1
+      }
+      if j < m {
+        pos += j - split + 1
+        memory = 0
+      } else {
+        j = split
+        for j > memory && needle[j - 1] == value[pos + j - 1] {
+          j -= 1
+        }
+        if j <= memory { return pos }
+        pos += period
+        memory = m - period
+      }
+    }
+    fail
+  }
+  period = m - split
+  if split > period {
+    period = split
+  }
+  period += 1
+  pos: usize = 0
+  for pos <= limit {
+    if value[pos + last] != last_byte {
+      remaining := value[pos + last..]
+      skipped := find_byte_target(remaining, last_byte)
+      if skipped == remaining.len { fail }
+      pos += skipped
+    }
+    j := split
+    for j < m && needle[j] == value[pos + j] {
+      j += 1
+    }
+    if j < m {
+      pos += j - split + 1
+    } else {
+      j = split
+      for j > 0 && needle[j - 1] == value[pos + j - 1] {
+        j -= 1
+      }
+      if j == 0 { return pos }
+      pos += period
+    }
   }
   fail
 }

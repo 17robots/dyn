@@ -49,6 +49,9 @@ fn alloc_aligned_zero(size: usize, alignment: usize) usize in region {
   if size == 0 { return 0 }
   align := alignment
   if align < 1 { align = 1 }
+  if align - 1 > #max(usize) - size {
+    #panic("json: allocation size overflows")
+  }
   raw := #alloc([]u8, size + align - 1)
   base := #cast(usize, &raw[0])
   aligned := (base + align - 1) & ~(align - 1)

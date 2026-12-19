@@ -3,6 +3,7 @@
 // gives the same result as parallel lanes. The memory is the caller's: a
 // workspace of argon2id_workspace_words(parameters) u64 words.
 use blake2b "core/crypto/blake2b"
+use core "core/crypto/core"
 use binary "core/encoding/binary"
 
 pub struct Argon2Parameters {
@@ -39,7 +40,10 @@ fn parameters_valid(parameters: Argon2Parameters) bool {
 pub fn argon2id_workspace_words(parameters: Argon2Parameters) usize {
   if !parameters_valid(parameters) { return 0 }
   // The memory, then two blocks of scratch for fill_block.
-  return lane_blocks(parameters) * parameters.parallelism * BlockWords + 2 * BlockWords
+  total_blocks := #cast(u64, lane_blocks(parameters)) * #cast(u64, parameters.parallelism)
+  words := total_blocks * BlockWords + 2 * BlockWords
+  if words > #max(usize) { return 0 }
+  return #cast(usize, words)
 }
 
 fn put32(state: *blake2b.State, value: u32) {
@@ -54,6 +58,7 @@ fn long_hash(destination: []u8, first: []const u8, second: []const u8) {
   length := destination.len
   if length <= 64 {
     state := blake2b.make(length, "")
+    defer core.zeroize(#slice(#cast(*u8, &state), #sizeof(blake2b.State)))
     put32(&state, #cast(u32, length))
     blake2b.update(&state, first)
     blake2b.update(&state, second)
@@ -61,19 +66,22 @@ fn long_hash(destination: []u8, first: []const u8, second: []const u8) {
     return
   }
   previous: [64]u8
+  defer core.zeroize(previous[..])
   state := blake2b.make(64, "")
+  defer core.zeroize(#slice(#cast(*u8, &state), #sizeof(blake2b.State)))
   put32(&state, #cast(u32, length))
   blake2b.update(&state, first)
   blake2b.update(&state, second)
   _ = blake2b.finish(&state, previous[..])
   at: usize = 0
+  next: [64]u8
+  defer core.zeroize(next[..])
   for length - at > 64 {
     for i in 0..32 {
       destination[at + i] = previous[i]
     }
     at += 32
     if length - at <= 64 { break }
-    next: [64]u8
     _ = blake2b.sum(next[..], previous[..])
     previous = next
   }
@@ -491,8 +499,11 @@ fn next_addresses(addresses: *Addresses, scratch: []u64) {
 // when parameters, salt, destination or workspace are invalid or too small.
 pub fn argon2id_keyed(destination: []u8, password: []const u8, salt: []const u8, secret: []const u8, associated: []const u8,
   parameters: Argon2Parameters, workspace: []u64) ! {
-  if !parameters_valid(parameters) || salt.len < 8 || destination.len < 4 ||
-    workspace.len < argon2id_workspace_words(parameters) {
+  needed := argon2id_workspace_words(parameters)
+  if needed == 0 || salt.len < 8 || destination.len < 4 || workspace.len < needed ||
+    #cast(u64, destination.len) > 0xffffffff || #cast(u64, password.len) > 0xffffffff ||
+    #cast(u64, salt.len) > 0xffffffff || #cast(u64, secret.len) > 0xffffffff ||
+    #cast(u64, associated.len) > 0xffffffff {
     fail
   }
   derive(destination, password, salt, secret, associated, parameters, workspace)
@@ -507,7 +518,9 @@ fn derive(destination: []u8, password: []const u8, salt: []const u8, secret: []c
   total := lane_length * lanes
   memory := workspace[..total * BlockWords]
   scratch := workspace[total * BlockWords..total * BlockWords + 2 * BlockWords]
+  defer core.zeroize(bytes.of(scratch))
   initial := blake2b.make(64, "")
+  defer core.zeroize(#slice(#cast(*u8, &initial), #sizeof(blake2b.State)))
   put32(&initial, parameters.parallelism)
   put32(&initial, #cast(u32, destination.len))
   put32(&initial, parameters.memory)
@@ -523,8 +536,10 @@ fn derive(destination: []u8, password: []const u8, salt: []const u8, secret: []c
   put32(&initial, #cast(u32, associated.len))
   blake2b.update(&initial, associated)
   seed: [72]u8
+  defer core.zeroize(seed[..])
   _ = blake2b.finish(&initial, seed[..64])
   block_bytes: [1024]u8
+  defer core.zeroize(block_bytes[..])
   for lane in 0..lanes {
     for column in 0..2 {
       binary.store_u32_le(seed[64..68], #cast(u32, column))
@@ -537,6 +552,7 @@ fn derive(destination: []u8, password: []const u8, salt: []const u8, secret: []c
     }
   }
   addresses := Addresses{}
+  defer core.zeroize(#slice(#cast(*u8, &addresses), #sizeof(Addresses)))
   for pass in 0..#cast(usize, parameters.iterations) {
     for slice in 0..SyncPoints {
       for lane in 0..lanes {
@@ -613,6 +629,7 @@ fn derive(destination: []u8, password: []const u8, salt: []const u8, secret: []c
     }
   }
   final: [BlockWords]u64
+  defer core.zeroize(#slice(#cast(*u8, &final), #sizeof([BlockWords]u64)))
   for lane in 0..lanes {
     last := (lane * lane_length + lane_length - 1) * BlockWords
     for w in 0..BlockWords {
@@ -707,6 +724,7 @@ fn read_base64(destination: []u8, source: []const u8) []u8 {
       at += 1
     }
   }
+  if bits > 0 && (accumulator & ((#cast(u32, 1) << bits) - 1)) != 0 { return destination[..0] }
   return destination[..at]
 }
 
@@ -785,21 +803,22 @@ pub fn argon2id_decode(encoded: []const u8, storage: []u8) Argon2Hash! {
 // u64 words verify needs for encoded.
 pub fn argon2id_verify_words(encoded: []const u8) usize! {
   storage: [256]u8
+  defer core.zeroize(storage[..])
   decoded := try argon2id_decode(encoded, storage[..])
-  return argon2id_workspace_words(decoded.parameters)
+  words := argon2id_workspace_words(decoded.parameters)
+  if words == 0 { fail }
+  return words
 }
 
 // Whether password matches encoded, comparing in constant time. A malformed
 // encoding, or a workspace shorter than argon2id_verify_words, fails.
 pub fn argon2id_verify(encoded: []const u8, password: []const u8, workspace: []u64) bool! {
   storage: [256]u8
+  defer core.zeroize(storage[..])
   decoded := try argon2id_decode(encoded, storage[..])
   if decoded.hash.len > 128 { fail }
   computed: [128]u8
+  defer core.zeroize(computed[..])
   try argon2id(computed[..decoded.hash.len], password, decoded.salt, decoded.parameters, workspace)
-  difference: u8 = 0
-  for i in 0..decoded.hash.len {
-    difference |= computed[i] ^ decoded.hash[i]
-  }
-  return difference == 0
+  return core.equal_constant_time(computed[..decoded.hash.len], decoded.hash)
 }

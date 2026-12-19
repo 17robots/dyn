@@ -24,10 +24,14 @@ pub struct Attempt { count: usize, want: Want }
 
 const VerifyPeer: i32 = 1
 const SetTlsExtensionHostname: i32 = 55
+const SetMinProtoVersion: i32 = 123
+const Tls12Version: i64 = 0x0303
 const HostnameNameType: i64 = 0
 const FileTypePem: i32 = 1
 const ErrorWantRead: i32 = 2
 const ErrorWantWrite: i32 = 3
+
+extern fn parameters_set_ip_asc "X509_VERIFY_PARAM_set1_ip_asc"(parameters: rawptr, ip: *const u8) i32
 
 // OpenSSL's pending error as a Library failure with its code; error_string
 // gives OpenSSL's text for the code.
@@ -51,7 +55,8 @@ pub fn context_create_owned() Context!io.IoErr {
   if method == nil { fail provider_failed() }
   context := ssl_context_new(method)
   if context == nil { fail provider_failed() }
-  if ssl_context_default_roots(context) != 1 {
+  if ssl_context_control(context, SetMinProtoVersion, Tls12Version, nil) != 1 ||
+    ssl_context_default_roots(context) != 1 {
     ssl_context_free(context)
     fail provider_failed()
   }
@@ -80,7 +85,8 @@ fn server_context_from_paths(certificate: *const u8, key: *const u8) Context!io.
   if method == nil { fail provider_failed() }
   context := ssl_context_new(method)
   if context == nil { fail provider_failed() }
-  if context_use_certificate(context, certificate) != 1 ||
+  if ssl_context_control(context, SetMinProtoVersion, Tls12Version, nil) != 1 ||
+    context_use_certificate(context, certificate) != 1 ||
     context_use_key(context, key, FileTypePem) != 1 || context_check_key(context) != 1 {
     ssl_context_free(context)
     fail provider_failed()
@@ -109,20 +115,22 @@ pub fn server_connection_create_owned(context: Context, descriptor: isize) Conne
   return connection
 }
 
+fn valid_alpn_wire(protocols: []const u8) bool {
+  if protocols.len == 0 || protocols.len > 4294967295 { return false }
+  index: usize = 0
+  for index < protocols.len {
+    length := #cast(usize, protocols[index])
+    index += 1
+    if length == 0 || length > protocols.len - index { return false }
+    index += length
+  }
+  return true
+}
+
 // protocols is OpenSSL wire format: one length byte followed by each protocol.
 // OpenSSL copies the bytes; the caller retains ownership.
 pub fn set_alpn_protocols(connection: Connection, protocols: []const u8) !io.IoErr {
-  valid := connection != nil && protocols.len != 0 && protocols.len <= 4294967295
-  index: usize = 0
-  for valid && index < protocols.len {
-    length := #cast(usize, protocols[index])
-    index += 1
-    if length == 0 || length > protocols.len - index {
-      valid = false
-    }
-    index += length
-  }
-  if !valid { fail .InvalidInput }
+  if connection == nil || !valid_alpn_wire(protocols) { fail .InvalidInput }
   provider_clear_error()
   if ssl_set_alpn(connection, &protocols[0], #cast(u32, protocols.len)) != 0 {
     fail provider_failed()
@@ -134,7 +142,7 @@ pub fn set_alpn_protocols(connection: Connection, protocols: []const u8) !io.IoE
 // preference must outlive the context (a string literal does). No common
 // protocol continues without ALPN.
 pub fn set_server_alpn(context: Context, preference: *const []const u8) !io.IoErr {
-  if context == nil || preference == nil || preference.*.len == 0 { fail .InvalidInput }
+  if context == nil || preference == nil || !valid_alpn_wire(preference.*) { fail .InvalidInput }
   ssl_context_alpn_select(context, alpn_select, #cast(rawptr, preference))
 }
 
@@ -154,7 +162,7 @@ fn alpn_select(connection: rawptr, out: *rawptr, out_length: *u8, offered: *cons
     index: usize = 0
     for index < client.len {
       size := #cast(usize, client[index])
-      if size > client.len - index - 1 { break }
+      if size == 0 || size > client.len - index - 1 { break }
       candidate := client[index + 1..index + 1 + size]
       if size == length && bytes_equal(candidate, wanted) {
         out.* = #cast(rawptr, &client[index + 1])
@@ -212,10 +220,13 @@ fn connection_from_name(context: Context, descriptor: i32, name: *const u8, leng
   parameters := ssl_get_parameters(connection)
   configured := ssl_set_fd(connection, descriptor) == 1 && parameters != nil
   if configured {
-    configured = parameters_set_host(parameters, name, length) == 1
-  }
-  if configured {
-    configured = ssl_control(connection, SetTlsExtensionHostname, HostnameNameType, #cast(rawptr, name)) == 1
+    if parameters_set_ip_asc(parameters, name) != 1 {
+      provider_clear_error()
+      configured = parameters_set_host(parameters, name, length) == 1
+      if configured {
+        configured = ssl_control(connection, SetTlsExtensionHostname, HostnameNameType, #cast(rawptr, name)) == 1
+      }
+    }
   }
   if !configured {
     ssl_free(connection)

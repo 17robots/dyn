@@ -363,7 +363,7 @@ int dyn_query_sources(const DynSources *sources, const char *main_path, const Dy
     if (e->kind == DYN_EXPR_CALL) printf("\"function:%llu\"", (unsigned long long)e->integer); else printf("null");
     printf(",\"kind\":\"%s\",\"effects\":\"%s\",",
       e->kind == DYN_EXPR_CALL ? "direct" : "indirect",
-      e->kind == DYN_EXPR_CALL && !a.functions[e->integer].foreign ? "inspect-callee" : "unknown");
+      e->kind == DYN_EXPR_CALL && e->integer < a.function_count && !a.functions[e->integer].foreign ? "inspect-callee" : "unknown");
     query_location(&merged, e->span); putchar('}');
   }
   printf("],\"types\":["); comma = false;

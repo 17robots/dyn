@@ -24,7 +24,14 @@ pub fn make_builder(capacity: usize) Builder in region {
 
 fn grow(state: *Builder, need: usize) in region {
   if need <= state.buf.len { return }
-  cap: usize = if state.buf.len == 0 { 64 } else { state.buf.len * 2 }
+  cap: usize = 64
+  if state.buf.len > 0 {
+    if state.buf.len > #max(usize) / 2 {
+      cap = need
+    } else {
+      cap = state.buf.len * 2
+    }
+  }
   if cap < need { cap = need }
   next := #alloc([]u8, cap)
   if state.length > 0 {
@@ -75,6 +82,9 @@ pub fn reserve(state: *Builder, capacity: usize) in region {
 // Source may borrow this builder.
 pub fn push_bytes(state: *Builder, source: []const u8) in region {
   if source.len == 0 { return }
+  if source.len > #max(usize) - state.length {
+    #panic("strings.Builder size overflows")
+  }
   need := state.length + source.len
   if need > state.buf.len {
     grow(state, need)
@@ -90,6 +100,9 @@ pub fn push(state: *Builder, source: str) in region {
 
 // Appends one byte, growing geometrically in the active region.
 pub fn push_byte(state: *Builder, byte: u8) in region {
+  if state.length == #max(usize) {
+    #panic("strings.Builder size overflows")
+  }
   if state.length >= state.buf.len {
     grow(state, state.length + 1)
   }

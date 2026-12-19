@@ -64,29 +64,52 @@ struct Arguments {
   valid: bool,
 }
 
-fn arguments(rest: str, wants_line: bool, wants_text: bool) Arguments {
+fn find_separator(text: str) usize {
+  for byte, i in text {
+    if byte == ' ' || byte == '\t' { return i }
+  }
+  return text.len
+}
+
+fn trim_leading_space(text: str) str {
+  i: usize = 0
+  for i < text.len && (text[i] == ' ' || text[i] == '\t') {
+    i += 1
+  }
+  return text[i..]
+}
+
+fn arguments(rest: str, has_rest: bool, wants_line: bool, wants_text: bool) Arguments {
   result := Arguments{ text: rest, valid: true }
+  has_text := has_rest
   if wants_line {
-    space := strings.find_byte(rest, ' ') catch rest.len
-    number := parse.value<u64>(rest[..space]) catch 0
+    trimmed := trim_leading_space(rest)
+    sep := find_separator(trimmed)
+    number := parse.value<u64>(trimmed[..sep]) catch 0
     if number == 0 { return Arguments{} }
     result.line = #cast(usize, number)
-    result.text = ""
-    if space < rest.len {
-      result.text = rest[space + 1..]
+    if sep < trimmed.len {
+      result.text = trimmed[sep + 1..]
+      has_text = true
+    } else {
+      result.text = ""
+      has_text = false
     }
   }
-  if wants_text != (result.text.len > 0) { return Arguments{} }
+  if wants_text {
+    if !has_text { return Arguments{} }
+  } else if strings.trim(result.text).len > 0 { return Arguments{} }
   return result
 }
 
 fn run(editor: *Editor, line: str) in region {
-  text := strings.trim(line)
-  space := strings.find_byte(text, ' ') catch text.len
-  name := text[..space]
+  leading := trim_leading_space(line)
+  sep := find_separator(leading)
+  name := leading[..sep]
+  has_rest := sep < leading.len
   rest: str = ""
-  if space < text.len {
-    rest = strings.trim(text[space + 1..])
+  if has_rest {
+    rest = leading[sep + 1..]
   }
   count := editor.lines.len
   case name {
@@ -94,21 +117,21 @@ fn run(editor: *Editor, line: str) in region {
       return
     }
     "add" => {
-      a := arguments(rest, false, true)
+      a := arguments(rest, has_rest, false, true)
       if a.valid {
         perform(editor, .Insert(LineText{ index: count, text: #clone(a.text) }))
         return
       }
     }
     "insert" => {
-      a := arguments(rest, true, true)
+      a := arguments(rest, has_rest, true, true)
       if a.valid && a.line <= count + 1 {
         perform(editor, .Insert(LineText{ index: a.line - 1, text: #clone(a.text) }))
         return
       }
     }
     "delete" => {
-      a := arguments(rest, true, false)
+      a := arguments(rest, has_rest, true, false)
       if a.valid && a.line <= count {
         index := a.line - 1
         perform(editor, .Delete(LineText{ index: index, text: editor.lines[index] }))
@@ -116,7 +139,7 @@ fn run(editor: *Editor, line: str) in region {
       }
     }
     "change" => {
-      a := arguments(rest, true, true)
+      a := arguments(rest, has_rest, true, true)
       if a.valid && a.line <= count {
         index := a.line - 1
         change := LineChange{ index: index, before: editor.lines[index], after: #clone(a.text) }
@@ -125,23 +148,29 @@ fn run(editor: *Editor, line: str) in region {
       }
     }
     "undo" => {
-      step_back(editor)
-      return
+      if strings.trim(rest).len == 0 {
+        step_back(editor)
+        return
+      }
     }
     "redo" => {
-      step_forward(editor)
-      return
+      if strings.trim(rest).len == 0 {
+        step_forward(editor)
+        return
+      }
     }
     "print" => {
-      print_document(editor)
-      return
+      if strings.trim(rest).len == 0 {
+        print_document(editor)
+        return
+      }
     }
     _ => {
       console.println("unknown command: {}", name)
       return
     }
   }
-  console.println("cannot {}", text)
+  console.println("cannot {}", strings.trim(line))
 }
 
 fn main() {

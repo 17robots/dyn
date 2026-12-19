@@ -13,6 +13,26 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.85
+
+- **Compiler, runtime & linker security and correctness (`src/`, `runtime/`):**
+  - Harden `dyn get` (`package.c`): reject tar symlink/hardlink escapes, pass `--force-local` to `tar` and `--proto =http,https --proto-redir =http,https --` to `curl`, switch directory copies to `lstat`, and strictly validate `dyn.lock` `sha256:` hashes.
+  - Fix parallel sema `catch_local`/`item_start` remapping (`sema_parallel.inc`), `sema_globals.c` OOB reads, unsequenced/uninitialized `DynAstLocal` reads (`sema.c`), `dyn_sdk_resolve()` default SDK path containment (`source.c`), parser depth bypasses (`parser.c`), `.dynmod` cache bounds (`module_cache.inc`), LSP `lsp_directory()` heap OOB / cancel-JSON stack overflow / `didClose` dangling pointers, and `0700` cache/temp file creation (`cache.c`, `main.c`).
+  - Enforce `--check-overflow` on non-local compound assignments (`s.f += y`, `arr[i] += y`, `p.* += y`, `global += y`) across all backends and on 128-bit `*` and `<<` (`ssa_wide.inc`, with zero-overhead widening fast path when both high halves are zero).
+  - Fix region allocator free-bin alignment overflow for `align > 16`, integer overflows in `region.dyn`/`wasm_shims.dyn`, `dyn_region_adopt` self-cycle/fixed-region bugs, and stale bytes in `dyn_region_realloc_buf`.
+  - Fix PE/COFF base-relocation overflow, enable `NX_COMPAT` DEP on Windows x64 binaries, fix Win64 callee-save clobbers and `__chkstk` guard-page probing, add `.note.GNU-stack` across ELF runtime `.S` files, mark `SO_THREAD_PTR` impure across fiber migration, and fix AArch64 `SO_ATOMIC_ADD32` / SIMD relocs / `f32`/`f64 -> f16` subnormal rounding.
+- **Cryptography, TLS, networking & stdlib security (`core/`, `std/`, `heap/`, `vendor/`):**
+  - Fix fail-open TLS 1.3 certificate verification (`std/net/tls13`), enforce X.509 `notBefore`/`notAfter`, critical extensions, `pathLenConstraint`, `KeyUsage`/`EKU`, and reject `*.com` TLD wildcards (`core/crypto/x509`).
+  - Reject RSA `e = 1` and `< 1024`-bit moduli, fix PSS `sLen` and 4096-bit salt handling (`core/crypto/rsa`), and zeroize secret key material (`core.zeroize`) across `core/crypto/*`.
+  - Fix HTTP/2 `worker.inbox.done` heap OOB write (`std/net/http/evented`), HTTP/WebSocket/URL CRLF request splitting, cross-origin redirect credential leaks, unbounded HTTP client response OOM, and Slowloris/parked FD leaks.
+  - Fix PostgreSQL savepoint SQLi, wire NUL/length injection, SCRAM-SHA-256 server auth bypass, and add native `query_params_nullable` (`std/db/postgres`).
+  - Harden `std/os/linux` (`O_CLOEXEC`, `mprotect` checks), `std/process` Windows quoting/FD 0-2 spawn clobber, `std/net/dns` public-resolver fallback, `std/fiber/pool` lost wakeup, OpenSSL AEAD tag-failure plaintext clearing & TLS 1.2 min, `zstd` decompression caps, `vendor/archive` handle leaks, `vendor/sqlite` negative length casts, and TAR 64-bit size handling.
+- **Performance optimizations (`src/`, `runtime/`, `core/`, `std/`, `examples/`):**
+  - **Compiler & runtime:** Add O(1) FNV-1a hash tables + O(1) LRU eviction for `DynSyntaxCache` and `DynRewriteTable`, zero-allocation `<T>` pre-scan in `parser.c` (~20% faster on comparison-heavy code), Win64 `XMM6..XMM15` callee-save allocation (3 -> 13 FP/SIMD registers) with `UWOP_SAVE_XMM128` SEH unwind codes, and 64B/32B-unrolled `memcpy`/`memmove`/`memset` across x86_64, AArch64, RISC-V, and Thumb-2.
+  - **Core libraries:** Constant-time Ref10 fixed-base comb for Ed25519 (**3.4x** keygen, **3.1x** sign), Shamir's trick for Ed25519 (**1.9x** verify) & P-256 (**2.1x** verify), constant-time addition-chain inversion for P-384 (**1.35x** verify), faster RSA `compute_r2` + `#wrapping` CIOS (**1.48x** RSA-2048), hoisted HMAC state + word-level PBKDF2 (**1.21x**), Crochemore-Perrin Two-Way `bytes.find` (**86.5x** on adversarial inputs), 4-bit nibble-DFA HPACK/QPACK Huffman decode (**2.29x**, ~522 MB/s), and SIMD `bufio.read_until` (**7.2x**).
+  - **Standard library:** Stat-validated `/etc/hosts` cache in `std/net/dns` (**3.2x**), `poll()` concurrent stdout/stderr draining in `std/process.capture`, single-FD Linux `eventfd2` waker in `std/event`, `FUTEX_*_PRIVATE` in `std/sync`, and SpinLock-free cert loading in `std/net/tls13`.
+  - **Examples & tools:** Harden `02-wordcount`, `03-todo`, `05-calc`, `06-ledger`, `07-editor`, `08-site`, `09-primes`, `box-viewer`, `ui-showcase`, and `tools/httpbench`.
+
 ## 0.1.0-preview.84
 
 - **Native GPU UI primitives & backend parity (`heap/ui`, `heap/ui/software`, `vendor/ui/opengl`, `vendor/ui/vulkan`):**

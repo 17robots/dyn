@@ -268,9 +268,15 @@ fn if_hex(value: u8) u8 {
   return value - 10 + 'a'
 }
 
+const MaxReflectDepth: usize = 64
+
 // One value as print inserts it; false, with nothing written, when it has
 // no text form or does not fit.
 fn put_one(state: *Buffer, value: any) bool {
+  return put_one_depth(state, value, 0)
+}
+
+fn put_one_depth(state: *Buffer, value: any, depth: usize) bool {
   ok := false
   case value {
     f32(item) => {
@@ -322,7 +328,7 @@ fn put_one(state: *Buffer, value: any) bool {
       ok = put(state, item)
     }
     _ => {
-      ok = put_reflected(state, value)
+      ok = put_reflected(state, value, depth)
     }
   }
   return ok
@@ -530,13 +536,16 @@ pub fn write_value(state: *Buffer, value: any) {
   start := state.length
   if !put_one(state, value) {
     state.length = start
+    _ = full(state)
   }
 }
 
 // Each value in turn, as print would insert it; a value with no text form
 // fails the write.
 pub fn write_values(state: *Buffer, values: ...any) {
-  _ = put_arguments(state, values)
+  if !put_arguments(state, values) {
+    _ = full(state)
+  }
 }
 
 // Formats template into the buffer: {} inserts the next argument, {x} the
@@ -781,16 +790,18 @@ pub fn union_member(value: any, member: *any) bool {
 // name, an enum with a payload as Variant(payload), an error union as the
 // member it holds, and an array or a slice as [first, second, ...], read
 // through the value's TypeInfo. Anything else has no text form here.
-fn put_reflected(state: *Buffer, value: any) bool {
+fn put_reflected(state: *Buffer, value: any, depth: usize) bool {
+  if depth >= MaxReflectDepth { return false }
   info := #typeof(value)
   at := reflect.address(value)
   if info.kind == .Integer && info.size == 16 { return put_wide(state, at, info.signed) }
-  if info.kind == .Array { return put_elements(state, info.element_id, at, info.length) }
+  if info.kind == .Array { return put_elements(state, info.element_id, at, info.length, depth + 1) }
   if info.kind == .Slice {
     // A slice is its data pointer and then its length.
     data := #cast(*const usize, at).*
     length := #cast(*const usize, at + #sizeof(usize)).*
-    return put_elements(state, info.element_id, data, length)
+    if data == 0 && length > 0 { return false }
+    return put_elements(state, info.element_id, data, length, depth + 1)
   }
   if info.kind == .Struct {
     if !put(state, info.name) || !put(state, "{") { return false }
@@ -800,7 +811,7 @@ fn put_reflected(state: *Buffer, value: any) bool {
       if !put(state, member.name) || !put(state, ": ") { return false }
       field: any
       reflect.point(&field, member.type_id, at + #cast(usize, member.value))
-      if !put_value(state, field) { return false }
+      if !put_value_depth(state, field, depth + 1) { return false }
     }
     return put(state, "}")
   }
@@ -811,8 +822,8 @@ fn put_reflected(state: *Buffer, value: any) bool {
   if held.variant.type_id == 0 { return put(state, held.variant.name) }
   payload: any
   reflect.point(&payload, held.variant.type_id, held.payload)
-  if held.variant.name.len == 0 { return put_value(state, payload) }
-  return put(state, held.variant.name) && put(state, "(") && put_value(state, payload) && put(state, ")")
+  if held.variant.name.len == 0 { return put_value_depth(state, payload, depth + 1) }
+  return put(state, held.variant.name) && put(state, "(") && put_value_depth(state, payload, depth + 1) && put(state, ")")
 }
 
 // An integer as {c} writes it: the character with that code, in UTF-8. A
@@ -908,8 +919,8 @@ fn put_wide(state: *Buffer, at: usize, signed: bool) bool {
 }
 
 // length elements of type element_id from at, as [a, b, c].
-fn put_elements(state: *Buffer, element_id: u64, at: usize, length: usize) bool {
-  if element_id == 0 { return false }
+fn put_elements(state: *Buffer, element_id: u64, at: usize, length: usize, depth: usize) bool {
+  if element_id == 0 || (at == 0 && length > 0) { return false }
   if !put_byte(state, '[') { return false }
   step: usize = 0
   for i in 0..length {
@@ -919,7 +930,7 @@ fn put_elements(state: *Buffer, element_id: u64, at: usize, length: usize) bool 
       step = #typeof(element).size
       if step == 0 && length > 1 { return false }
     } else if !put(state, ", ") { return false }
-    if !put_value(state, element) { return false }
+    if !put_value_depth(state, element, depth) { return false }
   }
   return put_byte(state, ']')
 }
@@ -1153,8 +1164,12 @@ pub fn write_hex(state: *Buffer, value: any) {
 
 // value as {} writes it; a type with no text form writes its marker.
 fn put_value(state: *Buffer, value: any) bool {
+  return put_value_depth(state, value, 0)
+}
+
+fn put_value_depth(state: *Buffer, value: any, depth: usize) bool {
   start := state.length
-  if put_one(state, value) { return true }
+  if put_one_depth(state, value, depth) { return true }
   state.length = start
   return !stopped(state) && put(state, "{!no text: ") && put_type_name(state, value) && put(state, "}")
 }

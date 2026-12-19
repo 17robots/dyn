@@ -3221,10 +3221,10 @@ static void ssa_assign(Ssa *s, const DynIrStmt *st) {
         int32_t r_lo = (st->assignment_op == DYN_OP_SHL || st->assignment_op == DYN_OP_SHR)
                            ? ssa_expr(s, st->expression, NULL, 0)
                            : ssa_expr(s, st->expression, &r_hi, 0);
-        value = ssa_i128_binary(s, type, (DynOperator)st->assignment_op, dyn_op_wraps(st->assignment_op),
+        value = ssa_i128_binary(s, type, (DynOperator)st->assignment_op, st->assignment_wrap,
                                 l_lo, l_hi, r_lo, r_hi, &second);
       } else {
-        DynIrExpr operation = {.kind = DYN_EXPR_BINARY, .type = type, .op = st->assignment_op, .wrap = dyn_op_wraps(st->assignment_op),
+        DynIrExpr operation = {.kind = DYN_EXPR_BINARY, .type = type, .op = st->assignment_op, .wrap = st->assignment_wrap,
                                .left = st->target, .right = st->expression};
         int32_t left = ssa_expr(s, st->target, NULL, 0);
         int32_t right = ssa_expr(s, st->expression, NULL, 0);
@@ -3277,10 +3277,10 @@ static void ssa_assign(Ssa *s, const DynIrStmt *st) {
         int32_t r_lo = (st->assignment_op == DYN_OP_SHL || st->assignment_op == DYN_OP_SHR)
                            ? ssa_expr(s, st->expression, NULL, 0)
                            : ssa_expr(s, st->expression, &r_hi, 0);
-        value = ssa_i128_binary(s, type, (DynOperator)st->assignment_op, dyn_op_wraps(st->assignment_op),
+        value = ssa_i128_binary(s, type, (DynOperator)st->assignment_op, st->assignment_wrap,
                                 l_lo, l_hi, r_lo, r_hi, &second);
       } else {
-        DynIrExpr operation = {.kind = DYN_EXPR_BINARY, .type = type, .op = st->assignment_op, .wrap = dyn_op_wraps(st->assignment_op),
+        DynIrExpr operation = {.kind = DYN_EXPR_BINARY, .type = type, .op = st->assignment_op, .wrap = st->assignment_wrap,
                                .left = st->target, .right = st->expression};
         int32_t left = ssa_expr(s, st->target, NULL, 0);
         int32_t right = ssa_expr(s, st->expression, NULL, 0);
@@ -3299,7 +3299,7 @@ static void ssa_assign(Ssa *s, const DynIrStmt *st) {
     if (st->assignment_op != DYN_OP_NONE) {
       int32_t old = ssa_load_bitfield(s, base, bf->bit_offset, bf->bit_width, type);
       int32_t right = ssa_expr(s, st->expression, NULL, 0);
-      DynIrExpr operation = {.kind = DYN_EXPR_BINARY, .type = type, .op = st->assignment_op, .wrap = dyn_op_wraps(st->assignment_op),
+      DynIrExpr operation = {.kind = DYN_EXPR_BINARY, .type = type, .op = st->assignment_op, .wrap = st->assignment_wrap,
                              .left = st->target, .right = st->expression};
       value = ssa_binary(s, &operation, old, right);
     } else value = ssa_expr(s, st->expression, NULL, 0);
@@ -3316,12 +3316,12 @@ static void ssa_assign(Ssa *s, const DynIrStmt *st) {
       int32_t r_lo = (st->assignment_op == DYN_OP_SHL || st->assignment_op == DYN_OP_SHR)
                          ? ssa_expr(s, st->expression, NULL, 0)
                          : ssa_expr(s, st->expression, &r_hi, 0);
-      value = ssa_i128_binary(s, type, (DynOperator)st->assignment_op, dyn_op_wraps(st->assignment_op),
+      value = ssa_i128_binary(s, type, (DynOperator)st->assignment_op, st->assignment_wrap,
                               o_lo, o_hi, r_lo, r_hi, &second);
     } else {
       int32_t old = ssa_load_value(s, address, type, NULL);
       int32_t right = ssa_expr(s, st->expression, NULL, 0);
-      DynIrExpr operation = {.kind = DYN_EXPR_BINARY, .type = type, .op = st->assignment_op, .wrap = dyn_op_wraps(st->assignment_op),
+      DynIrExpr operation = {.kind = DYN_EXPR_BINARY, .type = type, .op = st->assignment_op, .wrap = st->assignment_wrap,
                              .left = st->target, .right = st->expression};
       value = ssa_binary(s, &operation, old, right);
     }
@@ -7260,7 +7260,7 @@ static bool ssa_pure(const SsaValue *v) {
   case SO_CONST: case SO_ADD: case SO_SUB: case SO_MUL: case SO_AND: case SO_OR: case SO_XOR:
   case SO_SHL: case SO_SHR: case SO_SAR: case SO_NEG: case SO_NOT: case SO_EXT: case SO_CMP: case SO_FCMP:
   case SO_FADD: case SO_FSUB: case SO_FMUL: case SO_FDIV: case SO_FNEG: case SO_MATH: case SO_ITOF: case SO_FTOI:
-  case SO_FCVT: case SO_BITS: case SO_FRAME: case SO_LEA: case SO_MULH: case SO_SELECT: case SO_THREAD_PTR:
+  case SO_FCVT: case SO_BITS: case SO_FRAME: case SO_LEA: case SO_MULH: case SO_SELECT:
     return true;
   case SO_SYMBOL:
     return v->aux2 != SYM_TLS;
@@ -13091,13 +13091,18 @@ static const unsigned char a64_gp_order[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 1
 static const unsigned char a64_fp_order[] = {0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28};
 #define A64_CALLER_SAVED (UINT64_C(0x7ffff) | UINT64_C(0xff) << X_XMM0 | UINT64_C(0xffff0000) << X_XMM0)
 #define A64_CALLEE_SAVED (UINT64_C(0x1ff80000))
-/* Microsoft x64: four callee-saved registers fit the caller's home area,
-   where the prologue saves them; XMM3-XMM5 are scratch and XMM6-XMM15 stay
-   untouched. */
+/* Microsoft x64: four callee-saved GP registers fit the caller's home area,
+   where the prologue saves them; XMM3-XMM5 are emitter scratch, XMM0-XMM2 are
+   caller-saved, and XMM6-XMM15 are callee-saved in 16-byte-aligned frame slots
+   described by UWOP_SAVE_XMM128 unwind codes. */
 static const unsigned char win64_gp_order[] = {X_RAX, X_RCX, X_RDX, X_R8, X_R9, X_RSI, X_RDI, X_RBX, X_R12};
+static const unsigned char win64_fp_order[] = {0, 1, 2, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
 static const unsigned char win64_home[] = {X_RSI, X_RDI, X_RBX, X_R12};
 #define WIN64_CALLER_SAVED ((UINT64_C(1) << X_RAX) | (UINT64_C(1) << X_RCX) | (UINT64_C(1) << X_RDX) | (UINT64_C(1) << X_R8) | \
                             (UINT64_C(1) << X_R9) | (UINT64_C(1) << X_R10) | (UINT64_C(1) << X_R11) | UINT64_C(0x3f) << X_XMM0)
+#define WIN64_CALLEE_SAVED ((UINT64_C(1) << X_RSI) | (UINT64_C(1) << X_RDI) | (UINT64_C(1) << X_RBX) | \
+                            (UINT64_C(1) << X_R12) | (UINT64_C(1) << X_R13) | (UINT64_C(1) << X_R14) | \
+                            (UINT64_C(1) << X_R15) | (UINT64_C(0x3ff) << (X_XMM0 + 6)))
 /* RISC-V: a0-a7 and s1-s11 are allocated; t0-t6 are emitter scratch and s0
    is the frame pointer. Floating: ft0-ft7, fa0-fa7 and ft8; ft9-ft11 are scratch. */
 static const unsigned char rv_gp_order[] = {10, 11, 12, 13, 14, 15, 16, 17, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
@@ -13284,9 +13289,20 @@ static bool ssa_used_from(SsaAlloc *a, uint32_t block, uint32_t position, uint32
   }
   return false;
 }
+static inline bool ssa_clobber_reg_hit(const SsaAlloc *a, uint32_t i, unsigned reg, uint32_t id) {
+  if (a->clobbers[i].mask >> reg & 1) return true;
+  /* Win64 ABI preserves only the low 128 bits of XMM6-XMM15 across calls;
+     the upper 128 bits of YMM6-YMM15 are volatile and cleared by vzeroupper. */
+  if (a->s->ctx->win64 && reg >= X_XMM0 + 6 && reg <= X_XMM0 + 15 &&
+      id != UINT32_MAX && a->s->values[id].cls == SC_V256) {
+    uint8_t op = a->s->values[a->clobbers[i].value].op;
+    if (op == SO_CALL || op == SO_PANIC) return true;
+  }
+  return false;
+}
 /* Whether clobber i takes reg from value id. */
 static bool ssa_clobber_hits(SsaAlloc *a, uint32_t i, unsigned reg, uint32_t id) {
-  if (!(a->clobbers[i].mask >> reg & 1)) return false;
+  if (!ssa_clobber_reg_hit(a, i, reg, id)) return false;
   SsaBlock *b = &a->s->blocks[a->clobbers[i].block];
   return !(b->kind == SB_EXIT && id != UINT32_MAX && !ssa_used_from(a, a->clobbers[i].block, a->clobbers[i].position, id));
 }
@@ -13315,7 +13331,7 @@ static bool ssa_clobbered(SsaAlloc *a, unsigned reg, uint32_t start, uint32_t en
   uint32_t low = 0, high = a->clobber_count;
   while (low < high) { uint32_t mid = (low + high) / 2; if (a->clobbers[mid].position <= start) low = mid + 1; else high = mid; }
   for (uint32_t i = low; i < a->clobber_count && a->clobbers[i].position < end; ++i) {
-    if (!(a->clobbers[i].mask >> reg & 1)) continue;
+    if (!ssa_clobber_reg_hit(a, i, reg, id)) continue;
     SsaBlock *b = &a->s->blocks[a->clobbers[i].block];
     if ((b->kind == SB_EXIT || b->kind == SB_RETURN) && id != UINT32_MAX &&
         !ssa_used_from(a, a->clobbers[i].block, a->clobbers[i].position, id)) continue;
@@ -13668,7 +13684,8 @@ static bool ssa_allocatable(const BackendContext *ctx, unsigned reg) {
     id = reg - X_XMM0;
     if (ctx->a64) { list = a64_fp_order; count = sizeof(a64_fp_order); }
     else if (ctx->rv64) { list = rv_fp_order; count = sizeof(rv_fp_order); }
-    else return id < (ctx->win64 ? 3u : 13u);
+    else if (ctx->win64) { list = win64_fp_order; count = sizeof(win64_fp_order); }
+    else return id < 13u;
   } else if (ctx->a64) { list = a64_gp_order; count = ctx->winarm64 ? 14 : sizeof(a64_gp_order); }
   else if (ctx->win64) { list = win64_gp_order; count = sizeof(win64_gp_order); }
   else if (ctx->rv64) { list = rv_gp_order; count = sizeof(rv_gp_order); }
@@ -14026,9 +14043,11 @@ static bool ssa_allocate(SsaAlloc *a) {
     }
     if (chosen >= 0) {}
     else if (floating) {
-      unsigned count = s->ctx->a64 ? sizeof(a64_fp_order) : s->ctx->rv64 ? sizeof(rv_fp_order) : s->ctx->win64 ? 3 : 13;
+      unsigned count = s->ctx->a64 ? sizeof(a64_fp_order) : s->ctx->rv64 ? sizeof(rv_fp_order)
+                     : s->ctx->win64 ? sizeof(win64_fp_order) : 13;
       for (unsigned j = 0; j < count && chosen < 0; ++j) {
-        unsigned r = X_XMM0 + (s->ctx->a64 ? a64_fp_order[j] : s->ctx->rv64 ? rv_fp_order[j] : j);
+        unsigned r = X_XMM0 + (s->ctx->a64 ? a64_fp_order[j] : s->ctx->rv64 ? rv_fp_order[j]
+                               : s->ctx->win64 ? win64_fp_order[j] : j);
         if (owner[r] == UINT32_MAX && !ssa_clobbered(a, r, v->start, v->end, id)) chosen = (int)r;
       }
     } else {
@@ -14044,10 +14063,10 @@ static bool ssa_allocate(SsaAlloc *a) {
       /* Generalized dead-hole sharing: reuse any register whose active owner
          is dead across [v->start, v->end] before paying call saves or spills. */
       const unsigned char *regs = floating
-        ? (s->ctx->a64 ? a64_fp_order : s->ctx->rv64 ? rv_fp_order : NULL)
+        ? (s->ctx->a64 ? a64_fp_order : s->ctx->rv64 ? rv_fp_order : s->ctx->win64 ? win64_fp_order : NULL)
         : (s->ctx->a64 ? a64_gp_order : s->ctx->rv64 ? rv_gp_order : s->ctx->win64 ? win64_gp_order : ssa_gp_order);
       unsigned rcount = floating
-        ? (s->ctx->a64 ? sizeof(a64_fp_order) : s->ctx->rv64 ? sizeof(rv_fp_order) : s->ctx->win64 ? 3u : 13u)
+        ? (s->ctx->a64 ? sizeof(a64_fp_order) : s->ctx->rv64 ? sizeof(rv_fp_order) : s->ctx->win64 ? sizeof(win64_fp_order) : 13u)
         : (s->ctx->a64 ? (s->ctx->winarm64 ? 14u : sizeof(a64_gp_order)) : s->ctx->rv64 ? sizeof(rv_gp_order)
            : s->ctx->win64 ? sizeof(win64_gp_order) : sizeof(ssa_gp_order));
       for (unsigned j = 0; j < rcount && chosen < 0; ++j) {
@@ -14134,19 +14153,19 @@ static bool ssa_allocate(SsaAlloc *a) {
       if (reuse_slots) { v->slot = -2; ++spilled_count; }
       else { v->slot = (int32_t)a->spill_slots; a->spill_slots += ssa_class_slots(v->cls); }
     } else if (s->ctx->a64 ? (A64_CALLEE_SAVED >> v->reg & 1) : s->ctx->rv64 ? (RV_CALLEE_SAVED >> v->reg & 1)
-                         : s->ctx->win64 ? (v->reg == X_RSI || v->reg == X_RDI || v->reg == X_RBX || v->reg == X_R12)
+                         : s->ctx->win64 ? (WIN64_CALLEE_SAVED >> v->reg & 1)
                          : (v->reg == X_RBX || (v->reg >= X_R12 && v->reg <= X_R15)))
       a->used_callee |= UINT64_C(1) << v->reg;
   }
-  /* Callee-saved registers an #asm writes are preserved like allocated ones. */
+  /* Callee-saved registers clobbered by #asm or fixed-register ops (e.g. Win64
+     RSI/RDI in rep movsb/stosb) must be preserved like allocated ones. */
+  uint64_t callee_mask = s->ctx->a64 ? A64_CALLEE_SAVED : s->ctx->rv64 ? RV_CALLEE_SAVED : s->ctx->win64
+      ? WIN64_CALLEE_SAVED
+      : (UINT64_C(1) << X_RBX | UINT64_C(1) << X_R12 | UINT64_C(1) << X_R13 | UINT64_C(1) << X_R14 | UINT64_C(1) << X_R15);
   for (uint32_t i = 0; i < s->value_count; ++i) {
     const SsaValue *v = &s->values[i];
-    if (v->op != SO_ASM || v->dead) continue;
-    uint64_t callee = s->ctx->a64 ? A64_CALLEE_SAVED : s->ctx->rv64 ? RV_CALLEE_SAVED : s->ctx->win64
-        ? (UINT64_C(1) << X_RSI | UINT64_C(1) << X_RDI | UINT64_C(1) << X_RBX | UINT64_C(1) << X_R12 |
-           UINT64_C(1) << X_R13 | UINT64_C(1) << X_R14 | UINT64_C(1) << X_R15)
-        : (UINT64_C(1) << X_RBX | UINT64_C(1) << X_R12 | UINT64_C(1) << X_R13 | UINT64_C(1) << X_R14 | UINT64_C(1) << X_R15);
-    a->used_callee |= s->asm_blocks[v->aux].clobbers & callee;
+    if (v->dead) continue;
+    a->used_callee |= ssa_clobbers(s, v) & callee_mask;
   }
   /* Each saved value gets an entry at every call it crosses. */
   uint32_t save_capacity = 0;
@@ -14498,7 +14517,8 @@ static void ssa_local_splits(SsaAlloc *a) {
         if (s->failed) return;
         a->splits[a->split_count++] = (SsaSplit){id, head, from, to, chosen, defined, false};
         if (ctx->a64 ? (A64_CALLEE_SAVED >> chosen & 1) : ctx->rv64 ? (RV_CALLEE_SAVED >> chosen & 1)
-            : chosen == X_RBX || (chosen >= X_R12 && chosen <= X_R15) || (ctx->win64 && (chosen == X_RSI || chosen == X_RDI)))
+            : ctx->win64 ? (WIN64_CALLEE_SAVED >> chosen & 1)
+            : (chosen == X_RBX || (chosen >= X_R12 && chosen <= X_R15)))
           a->used_callee |= UINT64_C(1) << chosen;
       }
     }
@@ -14721,7 +14741,7 @@ static void ssa_cache_loops(SsaAlloc *a) {
           for (uint32_t b = 0; b < s->block_count; ++b) row[b] = member[b] ? 1 : exit_block[b] ? 2 : 0;
           ++a->cache_count;
           if (chosen >= 0 && (s->ctx->a64 ? (A64_CALLEE_SAVED >> chosen & 1) : s->ctx->rv64 ? (RV_CALLEE_SAVED >> chosen & 1)
-                              : s->ctx->win64 ? (chosen == X_RSI || chosen == X_RDI || chosen == X_RBX || chosen == X_R12)
+                              : s->ctx->win64 ? (WIN64_CALLEE_SAVED >> chosen & 1)
                               : (chosen == X_RBX || (chosen >= X_R12 && chosen <= X_R15))))
             a->used_callee |= UINT64_C(1) << chosen;
         }
@@ -14743,7 +14763,7 @@ typedef struct {
   SsaAlloc *alloc;
   Ssa *s;
   BackendContext *ctx;
-  uint32_t frame_bytes, spill_base, save_base;
+  uint32_t frame_bytes, spill_base, save_base, xmm_save_base;
   uint32_t check_origin, check_pos;
   /* Debug index checks: where the index and the limit are, for the
      failure path to report them. */
@@ -17786,14 +17806,24 @@ static void ssa_epilogue(SsaEmit *e) {
     return;
   }
   if (ctx->win64) {
+    if (e->has_avx2) CODE(0xc5, 0xf8, 0x77); /* vzeroupper before SSE XMM6-15 restores */
     for (unsigned h = 0; h < 4; ++h)
       if (e->alloc->used_callee >> win64_home[h] & 1)
         x86_mem_op(ctx, -1, true, OP1(0x8b), win64_home[h], (SsaMemory){X_RBP, -1, 1, 16 + 8 * (int32_t)h}, false);
-  } else for (unsigned r = 0; r < 16; ++r) {
-    if (!(e->alloc->used_callee >> r & 1)) continue;
-    x86_mem_op(ctx, -1, true, OP1(0x8b), r, (SsaMemory){X_RBP, -1, 1, (int32_t)(e->save_base - 8 * k++)}, false);
+    for (unsigned r = X_R13; r <= X_R15; ++r)
+      if (e->alloc->used_callee >> r & 1)
+        x86_mem_op(ctx, -1, true, OP1(0x8b), r, (SsaMemory){X_RBP, -1, 1, (int32_t)(e->save_base - 8 * k++)}, false);
+    unsigned xk = 0;
+    for (unsigned x = 6; x <= 15; ++x)
+      if (e->alloc->used_callee >> (X_XMM0 + x) & 1)
+        x86_mem_op(ctx, -1, false, OP2(0x0f, 0x28), x, (SsaMemory){X_RSP, -1, 1, (int32_t)(e->xmm_save_base + 16u * xk++)}, false);
+  } else {
+    for (unsigned r = 0; r < 16; ++r) {
+      if (!(e->alloc->used_callee >> r & 1)) continue;
+      x86_mem_op(ctx, -1, true, OP1(0x8b), r, (SsaMemory){X_RBP, -1, 1, (int32_t)(e->save_base - 8 * k++)}, false);
+    }
+    if (e->has_avx2) CODE(0xc5, 0xf8, 0x77); /* vzeroupper */
   }
-  if (e->has_avx2) CODE(0xc5, 0xf8, 0x77); /* vzeroupper */
   ssa_debug_epilogue(e);
   if (e->omit_fp) { CODE(0xc3); return; } /* ret */
   CODE(0xc9, 0xc3); /* leave; ret */
@@ -18096,15 +18126,24 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
   /* Unset until emitted, so a jump to a block that never gets an address
      fails the build instead of branching into another function. */
   for (uint32_t b = 0; b < s->block_count; ++b) s->blocks[b].at = SIZE_MAX;
-  unsigned saves = 0;
-  for (unsigned r = 0; r < 32 && !ctx->win64; ++r) saves += a->used_callee >> r & 1;
+  unsigned saves = 0, xmm_saves = 0;
+  if (ctx->win64) {
+    for (unsigned r = X_R13; r <= X_R15; ++r) saves += a->used_callee >> r & 1;
+    for (unsigned x = 6; x <= 15; ++x) xmm_saves += a->used_callee >> (X_XMM0 + x) & 1;
+  } else {
+    for (unsigned r = 0; r < 32; ++r) saves += a->used_callee >> r & 1;
+  }
   uint32_t frame = (s->frame + 7) / 8 * 8;
   e->save_base = 0u - frame - 8;
   e->spill_base = 0u - frame - 8 * saves - 8;
   /* Microsoft x64: every call needs the 32-byte home area, even one
      without stack arguments such as main's initializer call. */
   if (ctx->win64 && s->calls && s->outgoing < 32) s->outgoing = 32;
-  uint64_t total = (uint64_t)frame + 8 * saves + 8 * (uint64_t)a->spill_slots + s->outgoing;
+  uint32_t xmm_off = xmm_saves ? (s->outgoing + 15u) / 16u * 16u : 0u;
+  if (xmm_saves && (xmm_off >> 4) > 0x3fffffu) return false;
+  e->xmm_save_base = xmm_off;
+  uint64_t lower = xmm_saves ? (uint64_t)xmm_off + 16u * xmm_saves : (uint64_t)s->outgoing;
+  uint64_t total = (uint64_t)frame + 8 * saves + 8 * (uint64_t)a->spill_slots + lower;
   total = (total + 15) / 16 * 16;
   if (total > MAX_AGGREGATE + (1u << 20)) return false;
   e->frame_bytes = (uint32_t)total;
@@ -18172,11 +18211,12 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
           a64s_slot_access(ctx, true, r, (SsaMemory){A64_FP, -1, 1, (int32_t)(e->save_base - 8 * k++)});
     }
   } else if (ctx->win64) {
-    /* Callee-saved registers go to the caller's home area, in a fixed order
-       the unwind codes describe (coff_unwind_info). */
+    /* Callee-saved registers go to the caller's home area (RSI, RDI, RBX, R12)
+       and frame save slots (R13-R15 if clobbered), in a fixed order the unwind
+       codes describe (coff_unwind_info). */
     size_t start = ctx->text.n;
     if (ctx->unwind_frame_count >= ctx->symbol_capacity) { ctx->text.failed = true; return false; }
-    uint32_t *frame = ctx->unwind_frames[ctx->unwind_frame_count++];
+    uint32_t *uframe = ctx->unwind_frames[ctx->unwind_frame_count++];
     CODE(0x55, 0x48, 0x89, 0xe5);
     uint32_t mask = 0;
     for (unsigned h = 0; h < 4; ++h)
@@ -18189,8 +18229,28 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
       if (!ctx->runtime_index[RUNTIME_CHKSTK]) ctx->runtime_index[RUNTIME_CHKSTK] = (unsigned)(ctx->runtime_base + ctx->runtime_count++);
       byte(ctx, 0xe8); relocate(ctx, ctx->runtime_index[RUNTIME_CHKSTK], R_X86_64_PLT32, -4); word(ctx, 0);
       CODE(0x48, 0x29, 0xc4);
-    } else { CODE(0x48, 0x81, 0xec); word(ctx, (uint32_t)total); }
-    frame[0] = (uint32_t)start; frame[1] = (uint32_t)(ctx->text.n - start); frame[2] = (uint32_t)total; frame[3] = mask;
+    } else if (total > 0) { CODE(0x48, 0x81, 0xec); word(ctx, (uint32_t)total); }
+    for (unsigned r = X_R13; r <= X_R15; ++r)
+      if (a->used_callee >> r & 1) {
+        mask |= 1u << (4u + (r - X_R13));
+        x86_mem_op(ctx, -1, true, OP1(0x89), r, (SsaMemory){X_RBP, -1, 1, (int32_t)(e->save_base - 8 * k++)}, false);
+      }
+    uint32_t xmm_mask = 0;
+    unsigned xk = 0;
+    for (unsigned x = 6; x <= 15; ++x)
+      if (a->used_callee >> (X_XMM0 + x) & 1) {
+        xmm_mask |= 1u << (x - 6u);
+        x86_mem_op(ctx, -1, false, OP2(0x0f, 0x29), x,
+                   (SsaMemory){X_RSP, -1, 1, (int32_t)(e->xmm_save_base + 16u * xk++)}, false);
+      }
+    if (mask >> 4) {
+      uint32_t extra_base_qwords = (uint32_t)((total - frame - 8) / 8);
+      mask |= extra_base_qwords << 7;
+    }
+    if (ctx->text.n - start > 255) { ctx->text.failed = true; return false; }
+    uframe[0] = (uint32_t)start; uframe[1] = (uint32_t)(ctx->text.n - start);
+    uframe[2] = (uint32_t)total; uframe[3] = mask;
+    uframe[4] = xmm_mask ? (xmm_mask | ((e->xmm_save_base / 16u) << 10)) : 0u;
   } else if (!e->omit_fp) {
     CODE(0x55, 0x48, 0x89, 0xe5); /* push rbp; mov rbp, rsp */
     x86_stack_adjust(ctx, -(int64_t)total);
@@ -19250,7 +19310,7 @@ typedef struct SsaEmitted {
   Elf64_Rela *relocations; size_t relocation_count;
   SsaShard pieces;
   uint32_t *anchors; unsigned anchor_count;
-  uint32_t (*unwind_frames)[4]; unsigned unwind_frame_count;
+  uint32_t (*unwind_frames)[5]; unsigned unwind_frame_count;
   uint32_t (*arm_epilogues)[2]; unsigned arm_epilogue_count;
   struct TraceRow *trace_rows; size_t trace_row_count; /* debug builds: pcs from the function's start */
   /* With DWARF, what ssa_shard_dwarf recorded, and per local its frame

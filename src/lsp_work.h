@@ -61,7 +61,7 @@ static bool lsp_work_poll(void *data) {
   while (state->count < 64 && state->bytes < 16u * 1024u * 1024u) {
     char *body = lsp_input_next(state->input, false);
     if (!body) break;
-    bool cancel = lsp_is_cancel(body);
+    bool cancel = lsp_json_valid(body) && lsp_is_cancel(body);
     if (cancel && lsp_cancel_matches(body, state->id)) { free(body); return true; }
     LspQueued *item = calloc(1, sizeof(*item));
     if (!item) { free(body); state->input->failed = true; return true; }

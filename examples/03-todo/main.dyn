@@ -85,6 +85,12 @@ fn main() i32 {
       "add" => {
         if args.len < 3 { return usage() }
         text := strings.join(args[2..], " ")
+        for byte in text {
+          if byte == '\n' || byte == '\r' {
+            console.eprintln("todo: task text cannot contain newlines")
+            return 1
+          }
+        }
         #push(&tasks, Task{ text: text })
         console.println("added {}. {}", tasks.len, text)
         changed = true
@@ -113,11 +119,14 @@ fn main() i32 {
             kept += 1
           }
         }
-        console.println("cleared {} done", tasks.len - kept)
+        cleared := tasks.len - kept
+        console.println("cleared {} done", cleared)
         for tasks.len > kept {
           _ = #pop(&tasks) catch { break }
         }
-        changed = true
+        if cleared > 0 {
+          changed = true
+        }
       }
       _ => {
         return usage()

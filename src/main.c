@@ -296,6 +296,44 @@ static void silent_diagnostic(const char *severity, const char *path, unsigned l
                               unsigned end_line, unsigned end_column, const char *message, void *data) {
   (void)severity; (void)path; (void)line; (void)column; (void)end_line; (void)end_column; (void)message; (void)data;
 }
+static unsigned multi_iteration_depth;
+static bool create_private_temp_dir(char *buf, size_t cap, const char *root, const char *prefix) {
+#ifdef _WIN32
+  for (unsigned attempt = 0; attempt < 1000; ++attempt) {
+    int n = snprintf(buf, cap, "%s/%s-%ld-%u", root, prefix, (long)GetCurrentProcessId(), attempt);
+    if (n <= 0 || (size_t)n >= cap) return false;
+    if (!mkdir(buf, 0700)) return true;
+  }
+  return false;
+#else
+  int n = snprintf(buf, cap, "%s/%s-XXXXXX", root, prefix);
+  if (n <= 0 || (size_t)n >= cap) return false;
+  if (!mkdtemp(buf)) return false;
+  chmod(buf, 0700);
+  return true;
+#endif
+}
+static void cleanup_temp_dir_file(const char *dir, const char *file) {
+  if (file && file[0]) remove(file);
+  if (dir && dir[0]) rmdir(dir);
+}
+static char asm_temp_dir[4096];
+static char *asm_objects[64];
+static size_t asm_object_count;
+static void cleanup_asm_temp(void) {
+  for (size_t i = 0; i < asm_object_count; ++i) {
+    if (asm_objects[i]) {
+      remove(asm_objects[i]);
+      free(asm_objects[i]);
+      asm_objects[i] = NULL;
+    }
+  }
+  asm_object_count = 0;
+  if (asm_temp_dir[0]) {
+    rmdir(asm_temp_dir);
+    asm_temp_dir[0] = 0;
+  }
+}
 static int execute_command(DynOptions *options, const char *compiler);
 /* The script a single-file run names, for its stamp; NULL for a directory. */
 static char single_file_path[4200];
@@ -497,6 +535,7 @@ static int check_targets(const DynOptions *options, const char *compiler) {
   if (count == SIZE_MAX) return 2;
   size_t failed = 0;
   int status = 0;
+  ++multi_iteration_depth;
   for (size_t i = 0; i < count; ++i) {
     DynOptions one = *options;
     one.command = "check";
@@ -515,6 +554,7 @@ static int check_targets(const DynOptions *options, const char *compiler) {
       if (result > status) status = result;
     }
   }
+  --multi_iteration_depth;
   if (!options->quiet) printf("%zu of %zu targets ok\n", count - failed, count);
   return status;
 }
@@ -537,6 +577,7 @@ static int fix_command(DynOptions *options, const char *compiler) {
   char *manifest = dyn_path_is_directory(root) ? dyn_path_join(root, "dyn.dcf") : NULL;
   bool project = manifest && access(manifest, F_OK) == 0;
   free(manifest);
+  ++multi_iteration_depth;
   for (unsigned pass = 0; pass < 16; ++pass) {
     FixEdits edits = {.root = root, .project = project};
     dyn_diagnostic_fix_sink(fix_collect, &edits);
@@ -577,6 +618,7 @@ static int fix_command(DynOptions *options, const char *compiler) {
     total += applied;
     if (!applied || options->fix_dry_run) break;
   }
+  --multi_iteration_depth;
   free(root);
   if (options->fix_dry_run) {
     if (!options->quiet) printf("%zu fixes would be applied (dry run)\n", total);
@@ -1148,8 +1190,6 @@ static int select_board(DynOptions *options, DynBoard *board) {
    replaces the input. Its name in the temporary directory is the hash of
    its bytes, so caches keyed on link inputs see .incbin'd files too. */
 static int assemble_link_inputs(DynOptions *options, const DynTarget *target) {
-  static char *objects[64];
-  static size_t object_count;
   for (size_t i = 0; i < options->explicit_link_input_count; ++i) {
     const char *input = options->link_inputs[i];
     size_t length = strlen(input);
@@ -1166,48 +1206,82 @@ static int assemble_link_inputs(DynOptions *options, const DynTarget *target) {
     }
     char *text = NULL;
     size_t size = 0, capacity = 0;
+    bool read_oom = false, read_err = false;
     for (;;) {
       if (size == capacity) {
-        capacity = capacity ? capacity * 2 : 65536;
-        char *grown = realloc(text, capacity);
-        if (!grown) break;
+        size_t next_capacity = capacity ? capacity * 2 : 65536;
+        char *grown = next_capacity > capacity ? realloc(text, next_capacity) : NULL;
+        if (!grown) {
+          read_oom = true;
+          break;
+        }
         text = grown;
+        capacity = next_capacity;
       }
       size_t got = fread(text + size, 1, capacity - size, in);
+      if (ferror(in)) {
+        read_err = true;
+        break;
+      }
       if (!got) break;
       size += got;
     }
     fclose(in);
+    if (read_oom || read_err) {
+      free(text);
+      if (read_oom) fprintf(stderr, "error: out of memory\n");
+      else fprintf(stderr, "error: cannot read '%s'\n", input);
+      return 2;
+    }
     /* e_flags the linker checks: RISC-V's float ABI, Arm EABI 5. */
     bool soft = !strcmp(target->abi, "ilp32");
     uint32_t flags = arch == ASM_RISCV64 || arch == ASM_RISCV32 ? (soft && arch == ASM_RISCV32 ? 0u : 4u)
                      : arch == ASM_THUMB ? 0x05000000u : 0u;
     unsigned char *object = NULL;
     size_t object_size = 0;
-    char error[1024];
-    bool ok = text && asm_assemble_file(arch, flags, input, text, size, &object, &object_size, error, sizeof(error));
+    char error[1024] = "";
+    bool ok = asm_assemble_file(arch, flags, input, text, size, &object, &object_size, error, sizeof(error));
     free(text);
     if (!ok) {
-      fprintf(stderr, "%s\n", text ? error : "error: out of memory");
+      fprintf(stderr, "%s\n", error[0] ? error : "error: out of memory");
       return 2;
     }
     uint64_t hash = 1469598103934665603ull;
     for (size_t k = 0; k < object_size; ++k) hash = (hash ^ object[k]) * 1099511628211ull;
-    const char *root = getenv("TMPDIR");
-    if (!root) root = "/tmp";
-    char path[4096];
-    snprintf(path, sizeof(path), "%s/dyn-asm-%016llx.o", root, (unsigned long long)hash);
+    if (!asm_temp_dir[0]) {
+      const char *root = getenv("TMPDIR");
+#ifdef _WIN32
+      if (!root) root = getenv("TEMP");
+#endif
+      if (!root || !*root) root = "/tmp";
+      if (!create_private_temp_dir(asm_temp_dir, sizeof(asm_temp_dir), root, "dyn-asm")) {
+        asm_temp_dir[0] = 0;
+        free(object);
+        fprintf(stderr, "error: cannot create temporary directory for '%s'\n", input);
+        return 2;
+      }
+    }
+    char path[4200];
+    if (snprintf(path, sizeof(path), "%s/dyn-asm-%016llx.o", asm_temp_dir, (unsigned long long)hash) >= (int)sizeof(path)) {
+      free(object);
+      fprintf(stderr, "error: object path too long for '%s'\n", input);
+      return 2;
+    }
     FILE *out = fopen(path, "wb");
     ok = out && fwrite(object, 1, object_size, out) == object_size;
     if (out && fclose(out)) ok = false;
     free(object);
-    if (!ok || object_count == sizeof(objects) / sizeof(*objects)) {
+    if (!ok || asm_object_count == sizeof(asm_objects) / sizeof(*asm_objects)) {
+      remove(path);
       fprintf(stderr, "error: cannot write the object for '%s'\n", input);
       return 2;
     }
-    objects[object_count] = strdup(path);
-    if (!objects[object_count]) return 2;
-    options->link_inputs[i] = objects[object_count++];
+    asm_objects[asm_object_count] = strdup(path);
+    if (!asm_objects[asm_object_count]) {
+      remove(path);
+      return 2;
+    }
+    options->link_inputs[i] = asm_objects[asm_object_count++];
     if (options->verbose) fprintf(stderr, "+ (built-in) assemble %s -o %s\n", input, path);
   }
   return 0;
@@ -1489,6 +1563,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
     if (run_cached && !access(run_program, X_OK) && dyn_run_stamp_valid(run_directory)) {
       if (options->verbose) fprintf(stderr, "cached %s\n", run_program);
       if (options->timings) fprintf(stderr, "timing cached run %.3f ms\n", elapsed_ms(phase));
+      cleanup_asm_temp();
       return run_executable(run_program, options);
     }
   }
@@ -1550,7 +1625,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
   }
   DynCheckResult checked = {0};
   if (vet) checked = dyn_vet_sources(&sources, main_path, options->input);
-  else if (!build) checked = dyn_check_sources_owned(&sources, main_path, false);
+  else if (!build) checked = multi_iteration_depth ? dyn_check_sources(&sources, main_path, false)
+                                                   : dyn_check_sources_owned(&sources, main_path, false);
   if (checked.errors || vet_findings) {
     dyn_sources_free(&sources);
     free(main_path);
@@ -1559,38 +1635,39 @@ static int execute_command(DynOptions *options, const char *compiler) {
   if (options->timings && !build) fprintf(stderr, "timing check %.3f ms\n", elapsed_ms(phase));
   if (!build) {
     if (!options->quiet && !options->fix_pass) puts("ok");
-    /* The process exits next; freeing every syntax tree first costs about a tenth of a large check. Sanitizer builds still free for leak checks. */
-#if DYN_SANITIZED
-    dyn_sources_free(&sources);
-    free(main_path);
+    /* The process exits next on single checks; free on sanitizer builds and multi-iteration loops. */
+#if !DYN_SANITIZED
+    if (multi_iteration_depth)
 #endif
+    {
+      dyn_sources_free(&sources);
+      free(main_path);
+    }
     return 0;
   }
   char *base = dyn_path_basename(options->input);
-  char run_output[4096];
+  char run_temp_dir[4096] = {0};
+  char run_output[4120] = {0};
   const char *temporary_root = getenv("TMPDIR");
 #ifdef _WIN32
   if (!temporary_root) temporary_root = getenv("TEMP");
 #endif
-  if (!temporary_root) temporary_root = "/tmp";
-  if (snprintf(run_output, sizeof(run_output), run_cached ? "%s/program-XXXXXX" : "%s/dyn-run-XXXXXX",
-               run_cached ? run_directory : temporary_root) >= (int)sizeof(run_output)) {
-    dyn_sources_free(&sources);
-    free(main_path);
-    free(base);
-    return 2;
-  }
+  if (!temporary_root || !*temporary_root) temporary_root = "/tmp";
   if (run) {
-    int temporary = mkstemp(run_output);
-    if (temporary < 0) {
-      perror("error: create run executable");
+    if (!create_private_temp_dir(run_temp_dir, sizeof(run_temp_dir),
+                                 run_cached ? run_directory : temporary_root,
+                                 run_cached ? "program" : "dyn-run")) {
+      perror("error: create run directory");
       dyn_sources_free(&sources);
       free(main_path);
       free(base);
       return 2;
     }
-    close(temporary);
-    remove(run_output);
+#ifdef _WIN32
+    snprintf(run_output, sizeof(run_output), "%s/program.exe", run_temp_dir);
+#else
+    snprintf(run_output, sizeof(run_output), "%s/program", run_temp_dir);
+#endif
   }
   const char *output = run ? run_output : options->output ? options->output : base;
   /* `dyn build hello` beside the module directory hello: the default name
@@ -1625,7 +1702,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
 #endif
     return 0;
   }
-  char object[4096], assembly[4096];
+  char object[4120], assembly[4096];
+  char obj_temp_dir[4096] = {0};
   /* A native object is private unless requested: "<output>.o" may name a --link input. On macOS it is kept beside the output when DWARF is emitted, because the executable's debug map refers to the object's DWARF. */
   bool private_object = native && !options->emit_object && !options->no_link;
   bool kept_object = private_object && options->debug_info && !strcmp(context.target->kernel, "darwin");
@@ -1633,27 +1711,18 @@ static int execute_command(DynOptions *options, const char *compiler) {
     private_object = false;
     if (snprintf(object, sizeof(object), "%s.dynnative.o", output) >= (int)sizeof(object)) {
       fprintf(stderr, "error: output path too long\n");
+      cleanup_temp_dir_file(run_temp_dir, run_output);
       dyn_sources_free(&sources); free(main_path); free(base); return 2;
     }
   }
   if (private_object) {
-    char temp_base[4090];
-    if (snprintf(temp_base, sizeof(temp_base), "%s/dyn-object-XXXXXX", temporary_root) >= (int)sizeof(temp_base)) {
+    if (!create_private_temp_dir(obj_temp_dir, sizeof(obj_temp_dir), temporary_root, "dyn-object")) {
+      perror("error: create native object directory");
+      cleanup_temp_dir_file(run_temp_dir, run_output);
       dyn_sources_free(&sources); free(main_path); free(base); return 2;
     }
-    int temporary = mkstemp(temp_base);
-    if (temporary < 0) {
-      perror("error: create native object");
-      dyn_sources_free(&sources); free(main_path); free(base); return 2;
-    }
-    close(temporary);
     /* External linkers such as zig cc require an .o suffix on object inputs. */
-    snprintf(object, sizeof(object), "%s.o", temp_base);
-    if (rename(temp_base, object) != 0) {
-      remove(temp_base);
-      perror("error: rename native object");
-      dyn_sources_free(&sources); free(main_path); free(base); return 2;
-    }
+    snprintf(object, sizeof(object), "%s/object.o", obj_temp_dir);
   }
   /* An object that is itself the output (--emit-object --no-link) keeps a
      name that already ends in .o or .obj; otherwise it is "<output>.o". */
@@ -1663,6 +1732,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
        (output_length > 4 && !strcmp(output + output_length - 4, ".obj")));
   if ((!private_object && !kept_object && snprintf(object, sizeof(object), named_object ? "%s" : "%s.o", output) >= (int)sizeof(object)) || snprintf(assembly, sizeof(assembly), "%s.s", output) >= (int)sizeof(assembly)) {
     fprintf(stderr, "error: output path too long\n");
+    cleanup_temp_dir_file(obj_temp_dir, private_object ? object : NULL);
+    cleanup_temp_dir_file(run_temp_dir, run_output);
     dyn_sources_free(&sources); free(main_path); free(base); return 2;
   }
   phase = timer_start();
@@ -1779,6 +1850,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
       }
     }
   }
+  if (obj_temp_dir[0]) rmdir(obj_temp_dir);
   /* A run prints only what the program prints. */
   if (!result && !options->quiet && (!run || options->verbose))
     fprintf(run ? stderr : stdout, "built %s\n", options->no_link ? object : output);
@@ -1797,7 +1869,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
   if (!result && harness_cmd) {
     result = run_harness(output, harness_targets, harness_count, options->command,
                          options->budget_path, options->update_snapshots);
-    remove(output);
+    cleanup_temp_dir_file(run_temp_dir, output);
   } else if (!result && run) {
     char **arguments = calloc(options->run_argument_count + 2, sizeof(char *));
     if (!arguments) result = 2;
@@ -1808,8 +1880,10 @@ static int execute_command(DynOptions *options, const char *compiler) {
       result = dyn_host_spawn(arguments);
       free(arguments);
     }
-    if (!run_cached) remove(output);
-  } else if (run && run_cached) remove(output);
+    cleanup_temp_dir_file(run_temp_dir, run_cached ? NULL : output);
+  } else if (run) {
+    cleanup_temp_dir_file(run_temp_dir, run_output);
+  }
   dyn_sources_free(&sources);
   free(main_path);
   free(base);
@@ -2045,5 +2119,6 @@ int main(int argc, char **argv) {
     dyn_link_elf_names_free(o.optimization.linked_symbols, o.optimization.linked_symbol_count);
   }
   for (size_t i = borrowed_links; i < o.link_input_count; ++i) free((void *)o.link_inputs[i]);
+  cleanup_asm_temp();
   return result;
 }

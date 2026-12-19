@@ -24,7 +24,7 @@ pub fn create() Context!io.IoErr in region {
 // Zeroed storage for a native state from the active region, at the alignment
 // the native side reports.
 fn native_storage(size: usize, alignment: usize) rawptr in region {
-  if alignment == 0 || (alignment & (alignment - 1)) != 0 || alignment > 4096 || size > #max(usize) - alignment {
+  if size == 0 || alignment == 0 || (alignment & (alignment - 1)) != 0 || alignment > 4096 || size > #max(usize) - alignment {
     #panic("native state has an invalid size or alignment")
   }
   storage := #alloc([]u8, size + alignment - 1)
@@ -33,28 +33,33 @@ fn native_storage(size: usize, alignment: usize) rawptr in region {
   return &storage[skip]
 }
 pub fn begin(context: Context) !io.IoErr {
+  if context == nil { fail .InvalidInput }
   try ui_checked("begin frame", native_begin(context))
 }
 pub fn end(context: Context) !io.IoErr {
+  if context == nil { fail .InvalidInput }
   try ui_checked("end frame", native_end(context))
 }
 // Whether the window is open; widgets go inside an open window.
 pub fn window(context: Context, title: []const u8, bounds: Rectangle) bool!io.IoErr {
+  if context == nil || bounds.width <= 0 || bounds.height <= 0 { fail .InvalidInput }
   storage: [4097]u8
   encoded := try ui_text("window", title, storage[..])
-  if bounds.width <= 0 || bounds.height <= 0 { fail .InvalidInput }
   return native_window(context, encoded, bounds.x, bounds.y, bounds.width, bounds.height)
 }
 pub fn window_end(context: Context) !io.IoErr {
+  if context == nil { fail .InvalidInput }
   try ui_checked("end window", native_window_end(context))
 }
 pub fn label(context: Context, text: []const u8) !io.IoErr {
+  if context == nil { fail .InvalidInput }
   storage: [4097]u8
   encoded := try ui_text("label", text, storage[..])
   try ui_checked("label", native_label(context, encoded))
 }
 // Whether the button was clicked this frame. Inputs must arrive before begin().
 pub fn button(context: Context, text: []const u8) bool!io.IoErr {
+  if context == nil { fail .InvalidInput }
   storage: [4097]u8
   encoded := try ui_text("button", text, storage[..])
   clicked := native_button(context, encoded)
@@ -78,10 +83,12 @@ pub extern fn mouse "dyn_mu_mouse"(context: Context, x: i32, y: i32, action: i32
 pub extern fn next "dyn_mu_next"(context: Context) Command
 pub extern fn kind "dyn_mu_kind"(command: Command) i32
 pub fn text(command: Command) []const u8 {
+  if command == nil { return "" }
   return c.bytes_from_string(native_text(command), 4097) catch ""
 }
 pub fn rectangle(command: Command) Rectangle {
   result := Rectangle{}
+  if command == nil { return result }
   native_rect(command, &result.x, &result.y, &result.width, &result.height)
   return result
 }

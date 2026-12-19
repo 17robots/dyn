@@ -58,9 +58,12 @@ pub fn match(pattern: Pattern, data: MatchData, subject: []const u8, start: usiz
 // Where group index matched (0 is the whole match). NotFound for a group that
 // took no part in the match or an index past the pattern's groups.
 pub fn capture(data: MatchData, index: usize) Span!io.IoErr {
-  if data == nil || index >= #cast(usize, native_count(data)) { fail .NotFound }
+  if data == nil { fail .NotFound }
+  count := #cast(usize, native_count(data))
+  if index >= count { fail .NotFound }
   offsets := native_offsets(data)
-  pair := #slice(offsets, #cast(usize, native_count(data)) * 2)
+  if offsets == nil { fail .NotFound }
+  pair := #slice(offsets, count * 2)
   start := pair[index * 2]
   end := pair[index * 2 + 1]
   if start == #cast(usize, -1) || end == #cast(usize, -1) { fail .NotFound }

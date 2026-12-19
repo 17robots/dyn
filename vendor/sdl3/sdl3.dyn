@@ -35,10 +35,21 @@ recorded_error: [512]u8
 recorded_length: usize = 0
 // SDL's failure of operation: Library(0). SDL keeps no code; record_error
 // saves its message, and last_error returns it.
+fn save_error() {
+  raw := native_error()
+  length: usize = 0
+  if raw != nil {
+    view := #slice(raw, recorded_error.len)
+    for length < recorded_error.len && view[length] != 0 {
+      recorded_error[length] = view[length]
+      length += 1
+    }
+  }
+  recorded_length = length
+}
 pub fn record_error(operation: []const u8) !io.IoErr {
   _ = operation
-  message := c.bytes_from_string(native_error(), recorded_error.len) catch ""
-  recorded_length = slice.copy<u8>(recorded_error[..], message)
+  save_error()
   fail .Library(0)
 }
 // Fails as record_error when the SDL call returned false.
@@ -293,14 +304,25 @@ pub fn gpu_buffer_release_owned(device: GpuDevice, buffer: GpuBuffer) {
   }
 }
 
-// Clears and presents one swapchain frame, consuming commands on success.
+extern fn native_gpu_cancel "SDL_CancelGPUCommandBuffer"(commands: GpuCommandBuffer) bool
+
+// Clears and presents one swapchain frame, consuming commands on success or error.
 // A minimized window may have no texture; submit the empty buffer successfully.
 pub fn gpu_clear_swapchain(commands: GpuCommandBuffer, window: Window, color: FColor) !io.IoErr {
-  acquired := try gpu_wait_swapchain(commands, window)
+  if commands == nil || window == nil { fail .InvalidInput }
+  acquired := gpu_wait_swapchain(commands, window) catch err {
+    _ = native_gpu_cancel(commands)
+    fail err
+  }
   if acquired.texture != nil {
     target := GpuColorTargetInfo{ texture: acquired.texture, clear_color: color, load_op: 1, store_op: 0 }
     render_pass := native_gpu_begin_render(commands, &target, 1, nil)
-    try checked("begin render pass", render_pass != nil)
+    if render_pass == nil {
+      save_error()
+      // SDL forbids canceling a command buffer after acquiring a swapchain texture.
+      _ = native_gpu_submit(commands)
+      fail .Library(0)
+    }
     native_gpu_end_render(render_pass)
   }
   try gpu_submit(commands)

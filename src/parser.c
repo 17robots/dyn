@@ -357,7 +357,8 @@ static uint32_t name(Parser *p) {
   lex(p);
   return node(p, EXP_NAME, token.start, token.end, NONE, (Token){0});
 }
-static uint32_t type_body(Parser *p) {
+static uint32_t type_body(Parser *p);
+static uint32_t type_body_inner(Parser *p) {
   if (p->tree->error) return NONE;
   Token token = p->token;
   uint32_t first = NONE, last = NONE, end = token.end;
@@ -464,9 +465,19 @@ static uint32_t type_body(Parser *p) {
   } else { fail(p, token.start, "expected type"); return NONE; }
   return mark(p, node(p, kind, token.start, end, first, (Token){0}), flags);
 }
+static uint32_t type_body(Parser *p) {
+  if (p->tree->error) return NONE;
+  if (++p->depth > depth_limit(p)) {
+    --p->depth;
+    fail(p, p->token.start, "expression nesting limit exceeded");
+    return NONE;
+  }
+  uint32_t value = type_body_inner(p);
+  --p->depth;
+  return value;
+}
 static uint32_t type_no_bang(Parser *p) {
   if (p->tree->error) return NONE;
-  if (++p->depth > depth_limit(p)) { fail(p, p->token.start, "expression nesting limit exceeded"); --p->depth; return NONE; }
   uint32_t start = p->token.start, child = type_body(p);
   if (child != NONE && !p->tree->error && is(p, "|")) {
     uint32_t first = child, last = child;
@@ -478,7 +489,6 @@ static uint32_t type_no_bang(Parser *p) {
     if (!p->tree->error)
       child = node(p, EXP_UNION_TYPE, start, p->tree->nodes[last].end, first, (Token){0});
   }
-  --p->depth;
   return child == NONE ? NONE : node(p, EXP_TYPE, start, p->tree->nodes[child].end, child, (Token){0});
 }
 static uint32_t type(Parser *p) {
@@ -613,6 +623,118 @@ static bool line_break_between(const Parser *p, uint32_t start, uint32_t end) {
     if (p->text[at] == '\n') return true;
   return false;
 }
+/* Fast zero-allocation, bounded byte-level pre-scan starting right after '<'
+   to reject '<' comparisons (a < b, a < 10, a < b && c > d, f(a < b, c > d),
+   etc.) before entering speculative type parsing or allocating scratch ASTs.
+   Conservative: returns true whenever unsure (e.g. comments, strings inside
+   brackets, or arg lists > 256 bytes), so a valid generic type argument list
+   is never rejected. */
+static bool prescan_generic_args(const Parser *p, const Parser *at_lt, bool for_struct) {
+  if (for_struct && (at_lt->token.newline || line_break_between(p, p->token.start, at_lt->token.start)))
+    return false;
+  const char *text = at_lt->text;
+  uint32_t len = at_lt->length;
+  uint32_t i = at_lt->offset;
+  uint32_t limit = len - i > 256 ? i + 256 : len;
+  uint32_t angle = 1, paren = 0, square = 0, brace = 0;
+  bool any_arg = false;
+  bool prev_name = false, prev_const = false, prev_in = false;
+  while (i < limit) {
+    unsigned char c = (unsigned char)text[i];
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v') { ++i; continue; }
+    if (c == '\n') {
+      if (for_struct) return false;
+      ++i; continue;
+    }
+    if (c == '/' && i + 1 < len && (text[i + 1] == '/' || text[i + 1] == '*'))
+      return true;
+    if (paren || square || brace) {
+      if (c == '"' || c == '\'' || c == '`') return true;
+      if (c == '(') ++paren;
+      else if (c == ')') { if (!paren) return false; --paren; }
+      else if (c == '[') ++square;
+      else if (c == ']') { if (!square) return false; --square; }
+      else if (c == '{') ++brace;
+      else if (c == '}') { if (!brace) return false; --brace; }
+      prev_name = prev_const = prev_in = false;
+      ++i;
+      continue;
+    }
+    if (c == '>') {
+      if (!for_struct && !any_arg) return false;
+      --angle;
+      ++i;
+      if (angle == 0) {
+        uint32_t gt_end = i;
+        bool saw_nl = false;
+        while (i < len) {
+          unsigned char n = (unsigned char)text[i];
+          if (n == ' ' || n == '\t' || n == '\r' || n == '\f' || n == '\v') { ++i; continue; }
+          if (n == '\n') { saw_nl = true; ++i; continue; }
+          if (n == '/' && i + 1 < len && (text[i + 1] == '/' || text[i + 1] == '*'))
+            return true;
+          break;
+        }
+        if (for_struct)
+          return !saw_nl && i < len && text[i] == '{';
+        if (saw_nl || i >= len) return true;
+        unsigned char f = (unsigned char)text[i];
+        if (f == '(') return i == gt_end;
+        if (f == '.' || f == ',' || f == ')' || f == ']' || f == '}') return true;
+        if (f == '=' && i + 1 < len && (text[i + 1] == '>' || text[i + 1] == '=')) return true;
+        if (f == '!' && i + 1 < len && text[i + 1] == '=') return true;
+        return false;
+      }
+      prev_name = prev_const = prev_in = false;
+      continue;
+    }
+    any_arg = true;
+    if (alpha(c)) {
+      uint32_t start = i++;
+      while (i < len && (alpha((unsigned char)text[i]) || digit((unsigned char)text[i]))) ++i;
+      uint32_t n = i - start;
+      if ((n == 8 && !memcmp(text + start, "distinct", 8)) ||
+          (n == 6 && !memcmp(text + start, "packed", 6)) ||
+          (n == 5 && !memcmp(text + start, "union", 5)))
+        return false;
+      bool cur_in = (n == 2 && text[start] == 'i' && text[start + 1] == 'n');
+      if (prev_name && !prev_const && !cur_in &&
+          !(prev_in && n == 6 && !memcmp(text + start, "region", 6)))
+        return false;
+      prev_name = true;
+      prev_const = (n == 5 && !memcmp(text + start, "const", 5));
+      prev_in = cur_in;
+      continue;
+    }
+    prev_name = prev_const = prev_in = false;
+    if (c == '<') {
+      if (i + 1 < len && (text[i + 1] == '<' || text[i + 1] == '=')) return false;
+      ++angle; ++i; continue;
+    }
+    if (c == '(') { ++paren; ++i; continue; }
+    if (c == '[') { ++square; ++i; continue; }
+    if (c == '|') {
+      if (i + 1 < len && (text[i + 1] == '|' || text[i + 1] == '=')) return false;
+      ++i; continue;
+    }
+    if (c == '!') {
+      if (i + 1 < len && text[i + 1] == '=') return false;
+      ++i; continue;
+    }
+    if (c == '*') {
+      if (i + 1 < len && text[i + 1] == '=') return false;
+      ++i; continue;
+    }
+    if (c == '.') {
+      if (i + 1 < len && (text[i + 1] == '.' || text[i + 1] == '*' || digit((unsigned char)text[i + 1])))
+        return false;
+      ++i; continue;
+    }
+    if (c == ',') { ++i; continue; }
+    return false;
+  }
+  return i < len;
+}
 /* A struct literal's '{' is on the line its type ends on, so a bare block
    on the next line (`count := first` then `{`) stays a block. */
 static bool struct_start(Parser *p) {
@@ -630,6 +752,7 @@ static bool struct_start(Parser *p) {
   }
   /* Box<i32>{...}: type arguments in angle brackets, then the brace. */
   if (is(&probe, "<")) {
+    if (!prescan_generic_args(p, &probe, true)) return false;
     Parser typed = *p; ExpTree types = {0}; typed.tree = &types;
     type_body(&typed);
     bool ok = !types.error && is(&typed, "{") && !line_break_between(p, p->token.start, typed.token.start);
@@ -1024,7 +1147,8 @@ static uint32_t expression_tail(Parser *p, uint32_t left, bool primary, int mini
       left = mark(p, node(p, EXP_FIELD, start, field.end, left, (Token){0}), EXP_PRIMARY);
       primary = true;
     } else if (primary && is(p, "<") &&
-               (p->tree->nodes[left].kind == EXP_NAME || p->tree->nodes[left].kind == EXP_FIELD)) {
+               (p->tree->nodes[left].kind == EXP_NAME || p->tree->nodes[left].kind == EXP_FIELD) &&
+               prescan_generic_args(p, p, false)) {
       /* Speculatively parse `<T, U>` type arguments when followed by `(`, `.`,
          or an expression terminator (so `a < b` and `f(a < b, c > d)` stay comparisons). */
       Parser saved = *p;

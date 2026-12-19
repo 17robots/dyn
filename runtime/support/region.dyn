@@ -829,6 +829,9 @@ fn region_grow_stream_a(h: *RegionHeader, size: usize, align: usize) usize {
   if (h.flags & region_flag_fixed) != 0 {
     region_panic("region: fixed buffer capacity exceeded")
   }
+  if size > #max(usize) - align {
+    region_panic("region: allocation size overflow")
+  }
   min_need := size + align
   blk := region_take_block(h, min_need)
   blk.next = h.blocks
@@ -1030,20 +1033,25 @@ pub fn dyn_region_alloc_buf(hdr: rawptr, size: usize, align: usize) rawptr {
   region_check_limit(h, size)
 
   bin := region_bin_index(size)
-  if bin < 8 && !dyn_memory_checks_enabled() && a <= 16 {
-    node := h.free_bins[bin]
-    if node != nil {
-      h.free_bins[bin] = node.next
-      region_zero(#cast(usize, node), size)
-      region_record_alloc(h, size)
-      return #cast(rawptr, node)
-    }
+  if bin < 8 && !dyn_memory_checks_enabled() {
     alloc_sz := region_bin_size(bin)
+    if a <= 16 {
+      node := h.free_bins[bin]
+      if node != nil {
+        h.free_bins[bin] = node.next
+        region_zero(#cast(usize, node), alloc_sz)
+        region_record_alloc(h, size)
+        return #cast(rawptr, node)
+      }
+    }
     aligned := region_align_up(h.b_cur, a)
     if aligned >= h.b_cur && aligned <= h.b_end && alloc_sz <= h.b_end - aligned {
       h.b_cur = aligned + alloc_sz
       region_record_alloc(h, size)
       return #cast(rawptr, aligned)
+    }
+    if alloc_sz > #max(usize) - a {
+      region_panic("region: allocation size overflow")
     }
     blk := region_take_block(h, alloc_sz + a)
     blk.next = h.blocks
@@ -1067,6 +1075,9 @@ pub fn dyn_region_alloc_buf(hdr: rawptr, size: usize, align: usize) rawptr {
     h.b_cur = aligned + size
     region_record_alloc(h, size)
     return #cast(rawptr, aligned)
+  }
+  if size > #max(usize) - a {
+    region_panic("region: allocation size overflow")
   }
   blk := region_take_block(h, size + a)
   blk.next = h.blocks
@@ -1117,7 +1128,7 @@ pub fn dyn_region_realloc_buf(hdr: rawptr, old_ptr: rawptr, old_size: usize, new
   }
   old_bin := region_bin_index(old_size)
   old_alloc := old_size
-  if !fixed && !checked && old_bin < 8 && align <= 16 {
+  if !fixed && !checked && old_bin < 8 {
     old_alloc = region_bin_size(old_bin)
     // Already fits inside the same power-of-two bin: zero copy, zero bump.
     if new_size <= old_alloc {
@@ -1131,7 +1142,7 @@ pub fn dyn_region_realloc_buf(hdr: rawptr, old_ptr: rawptr, old_size: usize, new
   }
   new_bin := region_bin_index(new_size)
   new_alloc := new_size
-  if !fixed && !checked && new_bin < 8 && align <= 16 {
+  if !fixed && !checked && new_bin < 8 {
     new_alloc = region_bin_size(new_bin)
   }
   // Fast path: in-place growth when old buffer sits right at the top of Stream B.
@@ -1139,6 +1150,9 @@ pub fn dyn_region_realloc_buf(hdr: rawptr, old_ptr: rawptr, old_size: usize, new
     extra := new_alloc - old_alloc
     if extra <= h.b_end - h.b_cur {
       region_check_limit(h, extra)
+      if old_alloc > old_size {
+        region_zero(old_addr + old_size, old_alloc - old_size)
+      }
       h.b_cur += extra
       region_record_growth(h, extra)
       return old_ptr
@@ -1255,9 +1269,21 @@ pub fn dyn_region_adopt(outer_slot: *rawptr, inner_slot: *rawptr) {
   if (inner.flags & region_flag_fixed) != 0 {
     region_panic("region: cannot #adopt a fixed-buffer region")
   }
+  if outer_slot == inner_slot || outer_slot.* == inner_ptr {
+    region_panic("region: cannot #adopt a region into itself")
+  }
   if inner.blocks == nil && inner.va_base == 0 && inner.va_adopted == 0 { return }
   outer_ptr := dyn_region_ensure(outer_slot, nil, 0)
+  if outer_ptr == inner_ptr {
+    region_panic("region: cannot #adopt a region into itself")
+  }
   outer := #cast(*RegionHeader, outer_ptr)
+  if (outer.flags & region_flag_fixed) != 0 {
+    region_panic("region: cannot #adopt into a fixed-buffer region")
+  }
+  if inner.parent != outer.parent {
+    region_panic("region: cannot #adopt across regions with different parents")
+  }
   // Splice inner's block chain onto outer in O(1).
   if inner.blocks != nil {
     tail := inner.blocks

@@ -62,26 +62,30 @@ fn now_micros() u64 {
 fn exchange(connection: *net.Connection, request: []const u8, storage: []u8) bool {
   net.connection_write(connection, request) catch { return false }
   used: usize = 0
+  expected: usize = 0
+  have_head := false
   for {
-    // An incomplete head does not parse yet: read more.
-    if used > 3 && complete(storage, used) { return true }
-    if used > 3 && too_large(storage, used) { return false }
+    if !have_head && used > 3 {
+      head := http.parse_response(storage[..used]) catch {
+        if used == storage.len { return false }
+        read := net.connection_read(connection, storage[used..]) catch { return false }
+        if read == 0 { return false }
+        used += read
+        continue
+      }
+      if head.header_length > storage.len || head.content_length > storage.len - head.header_length {
+        return false
+      }
+      expected = head.header_length + head.content_length
+      have_head = true
+    }
+    if have_head && used >= expected { return true }
     if used == storage.len { return false }
     read := net.connection_read(connection, storage[used..]) catch { return false }
     if read == 0 { return false }
     used += read
   }
   return false
-}
-
-fn complete(storage: []u8, used: usize) bool {
-  head := http.parse_response(storage[..used]) catch { return false }
-  return used >= head.header_length + head.content_length
-}
-
-fn too_large(storage: []u8, used: usize) bool {
-  head := http.parse_response(storage[..used]) catch { return false }
-  return head.header_length + head.content_length > storage.len
 }
 
 fn client_main(client: *Client) {
@@ -101,7 +105,10 @@ fn client_main(client: *Client) {
       client.errors += 1
       break
     }
-    client.buckets[bucket_of(now_micros() - started)] += 1
+    now := now_micros()
+    delta: u64 = 0
+    if now > started { delta = now - started }
+    client.buckets[bucket_of(delta)] += 1
     client.requests += 1
   }
   net.connection_close(&connection)
@@ -137,27 +144,55 @@ fn main() i32 {
       console.eprintln("httpbench: PORT 1..65535, CONNECTIONS 1..4096, SECONDS > 0")
       return 2
     }
+    path := values[2]
+    if path.len == 0 {
+      console.eprintln("httpbench: invalid PATH")
+      return 2
+    }
+    for byte in path {
+      if byte <= 0x20 || byte >= 0x7f {
+        console.eprintln("httpbench: PATH cannot contain whitespace or control characters")
+        return 2
+      }
+    }
     octets: [4]u8 = [127, 0, 0, 1]
     if values.len > 5 {
+      ip := values[5]
       at: usize = 0
       for i in 0..4 {
+        if at >= ip.len {
+          console.eprintln("httpbench: bad IPv4 address")
+          return 2
+        }
         end := at
-        for end < values[5].len && values[5][end] != '.' {
+        for end < ip.len && ip[end] != '.' {
           end += 1
         }
-        part := parse.value<u64>(values[5][at..end]) catch 256
+        part := parse.value<u64>(ip[at..end]) catch 256
         if part > 255 {
           console.eprintln("httpbench: bad IPv4 address")
           return 2
         }
         octets[i] = #cast(u8, part)
-        at = end + 1
+        if i < 3 {
+          if end >= ip.len || ip[end] != '.' {
+            console.eprintln("httpbench: bad IPv4 address")
+            return 2
+          }
+          at = end + 1
+        } else {
+          if end != ip.len {
+            console.eprintln("httpbench: bad IPv4 address")
+            return 2
+          }
+          at = end
+        }
       }
     }
     request_storage: [1024]u8
     request := fmt.buffer(request_storage[..])
     fmt.write_str(&request, "GET ")
-    fmt.write_str(&request, values[2])
+    fmt.write_str(&request, path)
     fmt.write_str(&request, " HTTP/1.1\r\nHost: bench\r\n\r\n")
     if fmt.overflowed(&request) {
       console.eprintln("httpbench: PATH too long")
@@ -181,7 +216,9 @@ fn main() i32 {
     begin := now_micros()
     time.sleep(#cast(i64, seconds) * time.Second)
     atomic.store_u32(&shared.stopping, 1, atomic.SeqCst)
-    elapsed := now_micros() - begin
+    end_time := now_micros()
+    elapsed: u64 = 0
+    if end_time > begin { elapsed = end_time - begin }
     buckets := #alloc([]u64, BucketCount)
     requests: u64 = 0
     errors: u64 = 0
@@ -196,7 +233,10 @@ fn main() i32 {
     if started < count {
       errors += count - started
     }
-    rate := requests * 1000000 / elapsed
+    rate: u64 = 0
+    if elapsed > 0 {
+      rate = requests * 1000000 / elapsed
+    }
     max: u64 = 0
     for i in 0..BucketCount {
       if buckets[i] > 0 {

@@ -45,8 +45,13 @@ pub fn clear<T>(state: *Ring<T>) {
 // A full ring fails and keeps its values.
 pub fn push<T>(state: *Ring<T>, value: T) ! {
   if state.length == state.data.len || state.data.len == 0 { fail }
-  idx := state.read + state.length
-  if idx >= state.data.len { idx -= state.data.len }
+  tail := state.data.len - state.read
+  idx: usize = 0
+  if state.length < tail {
+    idx = state.read + state.length
+  } else {
+    idx = state.length - tail
+  }
   state.data[idx] = #take(&value)
   state.length += 1
 }

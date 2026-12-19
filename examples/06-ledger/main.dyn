@@ -6,6 +6,7 @@
 //
 // Run: dyn run examples/06-ledger -- examples/06-ledger/expenses.csv
 
+use "core/bytes"
 use "core/encoding/csv"
 use "core/fmt"
 use "std/fs"
@@ -17,10 +18,26 @@ use "core/slice"
 const Columns := 4
 
 struct Largest {
+  has_value: bool,
   amount: Cents,
   storage: [128]u8,     // its own copy of the description
   description: []const u8,
   line: u32,
+}
+
+fn valid_year_month(date: []const u8) bool {
+  if date.len < 7 { return false }
+  if !bytes.ascii_is_digit(date[0]) || !bytes.ascii_is_digit(date[1]) || !bytes.ascii_is_digit(date[2]) || !bytes.ascii_is_digit(date[3]) {
+    return false
+  }
+  if date[4] != '-' { return false }
+  m0 := date[5]
+  m1 := date[6]
+  if !((m0 == '0' && m1 >= '1' && m1 <= '9') || (m0 == '1' && m1 >= '0' && m1 <= '2')) {
+    return false
+  }
+  if date.len > 7 && date[7] != '-' { return false }
+  return true
 }
 
 fn main() i32 {
@@ -84,14 +101,21 @@ fn main() i32 {
         continue
       }
       date := fields[0]
-      if date.len < 7 {
+      if !valid_year_month(date) {
         console.eprintln("ledger: {}:{}: bad date {}", path, line, date)
         skipped += 1
         continue
       }
-      add_to(&categories, fields[1], amount)
-      add_to(&months, date[..7], amount)
-      if amount > largest.amount {
+      add_to(&categories, fields[1], amount) catch {
+        console.eprintln("ledger: {}:{}: category total overflow", path, line)
+        return 1
+      }
+      add_to(&months, date[..7], amount) catch {
+        console.eprintln("ledger: {}:{}: month total overflow", path, line)
+        return 1
+      }
+      if !largest.has_value || amount > largest.amount {
+        largest.has_value = true
         largest.amount = amount
         // fields[2] is overwritten by the next row, so keep a copy, cut to fit.
         length := math.min(fields[2].len, largest.storage.len)
@@ -101,15 +125,25 @@ fn main() i32 {
       }
     }
 
-    print_sorted("category", &categories, larger_amount)
+    print_sorted("category", &categories, larger_amount) catch {
+      console.eprintln("ledger: {}: total overflow", path)
+      return 1
+    }
     console.println("")
-    print_sorted("month", &months, earlier_name)
+    print_sorted("month", &months, earlier_name) catch {
+      console.eprintln("ledger: {}: total overflow", path)
+      return 1
+    }
     console.println("")
-    storage_line: [64]u8
-    // Any amount of cents fits 64 bytes, so the buffer cannot overflow.
-    money := fmt.buffer(storage_line[..])
-    write_cents(&money, largest.amount)
-    console.println("largest: {} ({}, line {})", largest.description, fmt.bytes(&money), largest.line)
+    if largest.has_value {
+      storage_line: [64]u8
+      // Any amount of cents fits 64 bytes, so the buffer cannot overflow.
+      money := fmt.buffer(storage_line[..])
+      write_cents(&money, largest.amount)
+      console.println("largest: {} ({}, line {})", largest.description, fmt.bytes(&money), largest.line)
+    } else {
+      console.println("largest: none")
+    }
     if skipped > 0 {
       console.println("skipped {} bad rows", skipped)
     }

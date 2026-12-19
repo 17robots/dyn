@@ -105,9 +105,9 @@ dyn_json_text_prefix:
     movdqu (%r10,%rcx), %xmm2
     movdqa %xmm1, %xmm5
     pcmpgtb %xmm2, %xmm5
-    movdqa %xmm2, %xmm6
-    pcmpeqb %xmm3, %xmm6
-    por %xmm6, %xmm5
+    movdqa %xmm2, %xmm0
+    pcmpeqb %xmm3, %xmm0
+    por %xmm0, %xmm5
     pcmpeqb %xmm4, %xmm2
     por %xmm2, %xmm5
     pmovmskb %xmm5, %eax
@@ -140,3 +140,6 @@ dyn_json_text_prefix:
     bsf %eax, %eax
     add %rcx, %rax
     ret
+#ifdef __ELF__
+.section .note.GNU-stack,"",@progbits
+#endif

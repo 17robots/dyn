@@ -414,7 +414,7 @@ needs an operating system.
 - `fn reader(source: []const u8) ArchiveReader`
 - `fn next(state: *ArchiveReader) Entry!parse.ParseErr`: Names and payload borrow source.
 - `struct Entry { name: []const u8, prefix: []const u8, link_name: []const u8, size: u64, kind: u8, data: []const u8, }`
-- `nocopy struct StreamReader { source_reader: io.Reader, metadata: []u8, spare: []u8, metadata_used: usize, defaults: Overrides, header_storage: []u8, remaining: usize, padding: usize, active: bool, // Turns true when next_stream returns no entry, at the end of the archive // or after a failure. ended: bool, offset: usize, failed: bool, failure: io.IoErr, }`
+- `nocopy struct StreamReader { source_reader: io.Reader, metadata: []u8, spare: []u8, metadata_used: usize, defaults: Overrides, header_storage: []u8, remaining: u64, padding: u64, active: bool, // Turns true when next_stream returns no entry, at the end of the archive // or after a failure. ended: bool, offset: usize, failed: bool, failure: io.IoErr, }`
 - `struct StreamEntry { name: []const u8, prefix: []const u8, link_name: []const u8, size: u64, typeflag: u8, offset: usize, }`: typeflag is the TAR protocol byte.
 - `fn stream_reader(input: io.Reader, header_storage: []u8, metadata: []u8) StreamReader`: Header and metadata storage must not overlap;
 - `fn next_stream(state: *StreamReader) StreamEntry!io.IoErr`: Input, header, and metadata storage must be disjoint.
@@ -548,6 +548,7 @@ needs an operating system.
 
 ## core/crypto/core
 
+- `fn zeroize(data: []u8)`: Overwrites data with zeros using volatile stores so dead-store elimination cannot remove the wipe before a secret buffer leaves scope.
 - `fn equal_constant_time(left: []const u8, right: []const u8) bool`: Whether left and right hold the same bytes, in time that depends only on their lengths.
 - `fn aead_valid(sealing: bool, output: []const u8, tag: []const u8, input: []const u8, aad: []const u8, key: []const u8, nonce: []const u8, nonce_min: usize, nonce_max: usize, input_max: u64, aad_max: u64) bool`: The argument checks of a caller-storage AEAD seal or open: a 32-byte key, a nonce of nonce_min to nonce_max bytes, at most input_max ...
 - `struct Wide { low: u64, high: u64 }`: A 128-bit unsigned value as two 64-bit halves, for the wide products of field arithmetic such as core/crypto/curve25519's.
@@ -657,6 +658,7 @@ needs an operating system.
 - `fn modexp(out: []u8, base: []const u8, exp: []const u8, mod_bytes: []const u8) !parse.ParseErr`: Computes out = (base ^ exp) mod mod_bytes, big-endian, out.len == mod_bytes.len.
 - `fn verify_pkcs1v15(key: PublicKey, alg: HashAlg, msg: []const u8, sig: []const u8) bool`
 - `fn verify_pss(key: PublicKey, alg: HashAlg, msg: []const u8, sig: []const u8) bool`
+- `fn verify_pss_salt(key: PublicKey, alg: HashAlg, salt_len: usize, msg: []const u8, sig: []const u8) bool`
 
 ## core/crypto/sha256
 
@@ -2668,6 +2670,8 @@ needs an operating system.
 - `fn scram_hi(out: []u8, password: []const u8, salt: []const u8, iterations: u32) !io.IoErr`: PBKDF2-HMAC-SHA256 helper for SCRAM-SHA-256 key derivation.
 - `fn scram_client_proof(out: []u8, salted_password: []const u8, auth_message: []const u8)`: Computes SCRAM-SHA-256 client proof (SaltedPassword -> ClientKey -> StoredKey -> ClientSignature -> XOR).
 - `fn query(c: *Client, sql: str) QueryResult!io.IoErr in region out`: Executes a Simple Query ('Q') and collects all columns, rows, and command tag in the active region.
+- `struct Param { value: str, is_null: bool, }`: Nullable query parameter for extended queries (is_null sends SQL NULL).
+- `fn query_params_nullable(c: *Client, sql: str, params: []const Param) QueryResult!io.IoErr in region out`: Executes a parameterized Extended Query (Parse + Bind + Execute + Sync) supporting NULL parameters.
 - `fn query_params(c: *Client, sql: str, params: []const str) QueryResult!io.IoErr in region out`: Executes a parameterized Extended Query (Parse + Bind + Execute + Sync).
 - `fn terminate(c: *Client) !io.IoErr`
 - `fn encode_i32_be(dst: []u8, v: i32)`
@@ -2678,8 +2682,8 @@ needs an operating system.
 - `fn decode_f64_be(src: []const u8) f64!io.IoErr`
 - `fn query_binary(c: *Client, sql: str, params: []const []const u8) QueryResult!io.IoErr in region out`: Executes a parameterized Extended Query requesting binary result columns (format code 1).
 - `struct PoolConfig { addr: socket.Ipv4Address, user: str, database: str, password: str, use_tls: bool, tls: tls13.ClientConfig, }`
-- `nocopy struct PooledConn { conn: net.Connection, tls: *tls13.Session, pg: Client, active: bool, in_use: bool, }`
-- `nocopy struct Pool { config: PoolConfig, slots: [8]PooledConn, }`
+- `nocopy struct PooledConn { conn: net.Connection, tls: *tls13.Session, tls_mem: region, pg: Client, pool: *Pool, active: bool, in_use: bool, }`
+- `nocopy struct Pool { lock: sync.Mutex, config: PoolConfig, slots: [8]PooledConn, }`
 - `fn pool_open(config: PoolConfig) Pool`
 - `fn pool_acquire(pool: *Pool) *PooledConn!io.IoErr in region`
 - `fn pool_release(slot: *PooledConn)`
@@ -2698,12 +2702,12 @@ needs an operating system.
 - `fn copy_in_data(c: *Client, data: []const u8) !io.IoErr`: Sends one CopyData ('d') chunk during an active COPY IN operation.
 - `fn copy_in_end(c: *Client) QueryResult!io.IoErr in region`: Finishes a COPY IN operation with CopyDone ('c') and returns the completion result.
 - `fn copy_out(c: *Client, sql: str) []const []const u8!io.IoErr in region out`: Executes a COPY ...
-- `struct ConnectConfig { address: str, user: str, database: str, password: str, }`
+- `struct ConnectConfig { address: str, user: str, database: str, password: str, require_tls: bool, }`
 - `struct Conn { tcp: net.Connection, pg: Client, }`
 - `fn connect(cfg: ConnectConfig) *Conn!io.IoErr in region`: Connects over TCP to cfg.address ("host:port") and completes PostgreSQL startup authentication.
 - `fn close(conn: *Conn)`
 - `fn decode_rows<T>(res: *const QueryResult) []T!io.IoErr in region out`: Decodes rows of res into a slice of structs T by matching column names to struct field names.
-- `fn parse_url(url_text: str) ConnectConfig!io.IoErr in region`: Parses a PostgreSQL connection URL such as "postgres://user:pass@127.0.0.1:5432/mydb" or "postgresql://localhost/mydb" into a ConnectConfig ...
+- `fn parse_url(url_text: str) ConnectConfig!io.IoErr in region`: Parses a PostgreSQL connection URL such as "postgres://user:pass@127.0.0.1:5432/mydb" or "postgresql://[::1]:5432/mydb" into a ...
 - `fn connect_url(url_text: str) *Conn!io.IoErr in region out`: Parses a PostgreSQL URL ("postgres://user:pass@host:5432/db") and connects.
 - `fn query_rows<T>(c: *Client, sql: str) []T!io.IoErr in region`: Runs a simple SQL query and decodes every returned row into a slice of T.
 - `fn query_rows_params<T>(c: *Client, sql: str, params: []const str) []T!io.IoErr in region`: Runs a parameterized SQL query ($1, $2, ...) and decodes every returned row into a slice of T.
@@ -2733,7 +2737,7 @@ needs an operating system.
 - `struct TlsConn { tcp: net.Connection, tls: *tls13.Session, redis: Client, }`
 - `fn connect_tls(addr: *const socket.Ipv4Address, cfg: tls13.ClientConfig) *TlsConn!io.IoErr in region`: Connects over TCP + pure-Dyn TLS 1.3 to a TLS-enabled Redis server.
 - `fn close_tls(conn: *TlsConn)`
-- `nocopy struct Pipeline { wire: [..]u8, count: usize, }`
+- `nocopy struct Pipeline { wire: []u8, wire_len: usize, count: usize, }`
 - `fn pipeline_make() Pipeline in region`
 - `fn pipeline_push(p: *Pipeline, args: []const str) in region`
 - `fn pipeline_exec(c: *Client, p: *Pipeline) []Value!io.IoErr in region`: Flushes all queued pipeline commands in one write and reads every reply in order.
@@ -2810,7 +2814,7 @@ needs an operating system.
 - `fn run_isolated<C>(stack_size: usize, work: fn(*C), context: *C) !FiberErr`: Runs work(context) on a new isolated fiber until it finishes, resuming it each time it yields.
 - `const StackGuard: usize = os.StackGuard`: Bytes of no access below every stack: 64 KiB covers 64 KiB pages.
 - `const StackGuard: usize = 65536`: Bytes of no access below every stack: four 16 KiB pages.
-- `nocopy struct WorkPool { workers: [POOL_MAX_WORKERS]WorkerSlot, worker_count: usize, stack_size: usize, alloc: PoolAlloc, alloc_mu: sync.Mutex, free_list: *Fiber, free_count: usize, global_mu: sync.Mutex, wake_cond: sync.Condition, idle_cond: sync.Condition, global_q: [GLOBAL_Q_CAP]*Fiber, global_head: usize, global_count: usize, pending: atomic.AtomicUsize, steals: atomic.AtomicUsize, completed: atomic.AtomicUsize, stopping: atomic.AtomicU32, }`
+- `nocopy struct WorkPool { workers: [POOL_MAX_WORKERS]WorkerSlot, worker_count: usize, stack_size: usize, alloc: PoolAlloc, alloc_mu: sync.Mutex, free_list: *Fiber, free_count: usize, empty_list: *Fiber, global_mu: sync.Mutex, wake_cond: sync.Condition, idle_cond: sync.Condition, global_q: [GLOBAL_Q_CAP]*Fiber, global_head: usize, global_count: usize, pending: atomic.AtomicUsize, queued: atomic.AtomicUsize, sleeping: atomic.AtomicUsize, steals: atomic.AtomicUsize, completed: atomic.AtomicUsize, stopping: atomic.AtomicU32, }`
 - `const DefaultStackSize: usize = 64 * 1024`: Default per-fiber stack size used by pool_open when PoolOptions.stack_size is 0.
 - `struct PoolOptions { workers: usize, stack_size: usize, }`: Options for pool_open.
 - `fn pool_open(options: PoolOptions) *WorkPool!FiberErr in region`: Starts a multi-threaded work-stealing fiber pool, with defaults for any zero fields.
@@ -2900,7 +2904,7 @@ needs an operating system.
 - `fn copy_file_in(source: str, destination: str) usize!io.IoErr`: Copies source to destination using a 16 KiB stack buffer and returns the bytes copied.
 - `fn remove_tree_in(path: str) !io.IoErr`: Recursively removes path and its contents using temporary traversal storage in a scratch region.
 - `fn symbolic_link(target: str, link: str) !io.IoErr`: Creates the symbolic link link pointing at target.
-- `fn read_link(path: str) str!io.IoErr in region`: The target of the symbolic link at path, in the active region.
+- `fn read_link(path: str) str!io.IoErr in region out`: The target of the symbolic link at path, in the active region.
 - `fn sync_directory(path: str) !io.IoErr`: Makes a directory's entries durable, such as a rename into it.
 - `const LockShared: usize = 1`: Operation flags for lock;
 - `const LockExclusive: usize = 2`
@@ -3003,13 +3007,13 @@ needs an operating system.
 - `fn query_ipv6(name: str, identifier: u16) []u8!io.IoErr in region`: An AAAA query for name, allocated in the active region, by the rules of query_ipv4.
 - `fn parse_ipv4(packet: []const u8, identifier: u16, name: str) []Ipv4!io.IoErr in region`: Complete region-owned answers.
 - `fn parse_ipv6(packet: []const u8, identifier: u16, name: str) []Ipv6!io.IoErr in region`
-- `fn resolve_ipv4(name: str, server: *const socket.Ipv4Address, timeout: i64) []Ipv4!io.IoErr in region`: The server transport address is IPv4;
-- `fn resolve_ipv6(name: str, server: *const socket.Ipv4Address, timeout: i64) []Ipv6!io.IoErr in region`
+- `fn resolve_ipv4(name: str, server: *const socket.Ipv4Address, timeout: i64) []Ipv4!io.IoErr in region out`: The server transport address is IPv4;
+- `fn resolve_ipv6(name: str, server: *const socket.Ipv4Address, timeout: i64) []Ipv6!io.IoErr in region out`
 - `fn parse_ipv4_literal(text: str) Ipv4!`: Parses a dotted-quad IPv4 literal ("127.0.0.1") into an Ipv4 value.
 - `fn parse_ipv6_literal(text: str) Ipv6!`: Parses an IPv6 literal (with optional surrounding `[...]` and optional `%zone` suffix, including `::` compression and IPv4-mapped ...
 - `fn lookup_hosts_ipv4(name: str) []Ipv4!io.IoErr in region out`: Looks up IPv4 entries for name in the OS hosts file (/etc/hosts on Unix).
 - `fn lookup_hosts_ipv6(name: str) []Ipv6!io.IoErr in region out`: Looks up IPv6 entries for name in the OS hosts file (/etc/hosts on Unix).
-- `fn system_nameservers() []socket.Ipv4Address in region out`: Reads IPv4 nameservers from /etc/resolv.conf, falling back to public resolvers (1.1.1.1, 8.8.8.8) only when no system resolv.conf entries ...
+- `fn system_nameservers() []socket.Ipv4Address in region out`: Reads IPv4 nameservers from /etc/resolv.conf.
 - `fn lookup_ipv4(name: str, timeout: i64) []Ipv4!io.IoErr in region out`: Resolves a hostname or IPv4 literal to one or more IPv4 addresses using: 1.
 - `fn lookup_ipv6(name: str, timeout: i64) []Ipv6!io.IoErr in region out`: Resolves a hostname or IPv6 literal to one or more IPv6 (AAAA) addresses using: 1.
 
@@ -3027,7 +3031,7 @@ needs an operating system.
 - `fn client_do_with( input: io.Reader, output: io.Writer, request: ClientRequest, ) ClientResponse!io.IoErr in region out`
 - `struct TlsTransport { handle: rawptr, reader: io.Reader, writer: io.Writer, close: fn(rawptr), }`: Optional custom TLS transport returned by ClientPool.tls_dial (for example, to plug in std/net/tls for TLS 1.2 / OpenSSL or custom mTLS ...
 - `type TlsDialFn = fn(rawptr, *net.Connection, str) TlsTransport!io.IoErr in region`
-- `nocopy struct ClientPool { entries: [8]PooledConn, tls_insecure_skip_verify: bool, tls_anchors: []const []const u8, tls_now_unix: i64, // Per-operation socket/DNS timeout in nanoseconds; 0 disables timeouts. timeout_ns: i64, // Optional explicit DNS server for testing or custom resolution. dns_server: socket.Ipv4Address, has_dns_server: bool, // Optional custom TLS dialer (overrides built-in pure-Dyn tls13 when non-nil). tls_dial: TlsDialFn, tls_dial_user: rawptr, }`
+- `nocopy struct ClientPool { entries: [8]PooledConn, tls_insecure_skip_verify: bool, tls_anchors: []const []const u8, tls_now_unix: i64, // Per-operation socket/DNS timeout in nanoseconds; 0 disables timeouts. timeout_ns: i64, // Maximum buffered response size in bytes; 0 defaults to 64 MiB. max_response_bytes: usize, // Optional explicit DNS server for testing or custom resolution. dns_server: socket.Ipv4Address, has_dns_server: bool, // Optional custom TLS dialer (overrides built-in pure-Dyn tls13 when non-nil). tls_dial: TlsDialFn, tls_dial_user: rawptr, }`
 - `fn pool_load_system_roots(pool: *ClientPool) !io.IoErr in region`: Preloads OS system root CAs into pool from the active region so repeated HTTPS handshakes do not re-read the OS certificate bundle.
 - `fn pool_close(pool: *ClientPool)`
 - `fn client_fetch( pool: *ClientPool, url_text: str, method: str, headers: []const Header, body: []const u8, max_redirects: u32, ) ClientResponse!io.IoErr in region out`: Performs an HTTP/HTTPS request with DNS resolution (IPv4 + IPv6), OS system CA roots, connection pooling, custom headers, keep-alive reuse ...
@@ -3188,7 +3192,7 @@ needs an operating system.
 - `fn receive_body<J>(response: *http.Response, data: *J, chunk: fn(*J, []const u8) bool, finish: fn(*http.Response, *const http.Request, *J, BodyEnd) !io.IoErr) !io.IoErr`: In Config.large_body: reads the request body as it arrives instead of buffering it.
 - `struct Config { // Connections each worker can hold open at once. Further accepts wait in // the listen backlog. connections_per_worker: usize, receive_size: usize, send_size: usize, // Optional fixed overflow blocks shared by this worker's connections. Both // zero disables pooling. Blocks must exceed send_size. A drained or closed // connection returns its block; an exhausted pool uses synchronous flushing. overflow_send_size: usize, overflow_send_count: usize, // Optional per-worker pool of large receive blocks for request bodies // bigger than receive_size, up to upload_size bytes with the head. A // request borrows one block until it is handled; with none free it gets // 503. Both zero disables: larger requests get 413. Blocks must exceed // receive_size. upload_size: usize, upload_count: usize, // Closes connections with no complete request activity for this long, in // nanoseconds. Zero disables. idle_timeout: i64, // Longest a worker waits on one client during a synchronous large flush. write_timeout: i64, stack_size: usize, // nil for plain TCP. Must stay alive and unchanged until join returns. transport: *const Transport, // nil starts std/thread threads. Workers that call C libraries need // threads with libc state: pass std/thread/posix spawner(). Must stay alive // until join returns. spawner: *const threading.Spawner, // What a new connection gets when every slot of its worker is busy and no // idle keep-alive connection can be evicted. overflow: Overflow, // A new client may close a keep-alive connection idle at least this long // when every slot is busy, in nanoseconds. Negative never evicts. evict_idle_after: i64, // Thread pool for run. nil: run fails with Unsupported. Work that calls C // libraries needs a pool started on threads with libc state. Must stay alive // until join returns. pool: *tasks.Pool, // Bytes of job storage per connection for run (see job). job_size: usize, // Per worker inbox for send, publish and close_peer: messages and payload // bytes accepted between two loop passes. A full inbox fails the post. inbox_messages: usize, inbox_bytes: usize, // WebSocket messages, on the worker thread. nil ignores them. The payload is // valid only during the call. on_message: fn(*const Message), // Message.context for on_message. Workers share it: synchronize what it // points to. message_context: rawptr, // Requests whose body is larger than any buffer here (upload_size, else // receive_size), set with large_bodies(handler): the handler is called // with the head only, and answers, or reads the body in pieces with // receive_body. Left zero, they get 413 and no streaming code is linked. large_body: LargeBodies, // Requests too large for the server that large_body does not take, // called with what was read of the request (the head when it fit). It // answers like any handler; the connection closes after. nil, or no // answer, sends 413. on_too_large: http.Handler, // Clients turned away for lack of room (Overflow.Reject, or no upload slot), // called with an empty request before anything is read. It answers like any // handler; the connection closes after. nil, or no answer, sends 503 with // Retry-After. on_busy: http.Handler, // HTTP/2: prior-knowledge cleartext clients, and TLS clients whose ALPN // chose "h2" (Transport.protocol). Needs receive_size of at least 17 KiB. // http2_connections state blocks (about 21 KiB each) bound the HTTP/2 // connections per worker; http2_slots request slots (receive_size plus // job_size each) bound the streams in progress per worker. // Set with http2(); left zero, no HTTP/2 code is linked. http2: Http2, http2_connections: usize, http2_slots: usize, // HTTP/3 on a UDP socket at the TCP listener's address, through quic // (std/net/http/evented/tls supplies OpenSSL's). Needs http2: QUIC // connections take its state blocks and request slots. TCP responses then // carry Alt-Svc. quic must stay alive until join returns. // Set with http3(); left zero, no HTTP/3 code is linked. http3: Http3, quic: *const Quic, // Bytes of each worker's request region: scratch a handler // allocates from and never frees, reset before the next handler runs. request_arena_size: usize, // When set, one line per answered request: client, method, path, status // and microseconds in the handler (and its finish, for run and later). access_log: *log.Logger, // When nonzero, a warning line for every handler that runs at least this // many microseconds, a sign of blocking work on the event loop (move it to // run). It goes to access_log, or to standard error without one. slow_handler_microseconds: u64, // gzip level (1-9) for respond_gzip; each worker keeps one encoder // workspace (about 300 KiB). Zero sends bodies uncompressed. compress_level: i32, }`
 - `enum Overflow { Wait, Reject }`: Wait holds the client in a reserve slot until a regular one frees, then in the kernel backlog once reserve slots run out.
-- `struct Peer { worker: u32, index: u32, generation: u32, // An HTTP/2 stream on that connection; 0 for HTTP/1.1. stream: u32, }`: A stream or WebSocket connection, valid from any thread.
+- `struct Peer { worker: u32, index: u32, generation: u32, // An HTTP/2 or HTTP/3 stream on that connection; 0 for HTTP/1.1. stream: u64, }`: A stream or WebSocket connection, valid from any thread.
 - `enum MessageKind { Text, Binary, Closed }`
 - `struct Message { peer: Peer, kind: MessageKind, payload: []const u8, context: rawptr }`: A WebSocket message from peer.
 - `enum BodyEnd { Complete, Stopped, Invalid, Closed }`: How a body read with receive_body ended, for its finish function.
@@ -3319,7 +3323,7 @@ needs an operating system.
 - `fn reuse_port(descriptor: isize, enabled: bool) !io.IoErr`: SO_REUSEPORT with kernel load balancing.
 - `fn pending_error(descriptor: isize) !io.IoErr`: Completes a nonblocking connect: the connect's failure, read from SO_ERROR.
 - `fn nonblocking(descriptor: isize, enabled: bool) !io.IoErr`
-- `fn receive_timeout(descriptor: isize, timeout: i64) !io.IoErr`: A blocking socket's receive or send waits at most timeout nanoseconds (rounded up to whole milliseconds);
+- `fn receive_timeout(descriptor: isize, timeout: i64) !io.IoErr`
 - `fn send_timeout(descriptor: isize, timeout: i64) !io.IoErr`
 - `fn poll_milliseconds(timeout: i64) i32`: A nanosecond timeout as a poll-style millisecond one: -1 for negative (forever), 0 for 0, otherwise rounded up and at most 2147483647.
 - `fn would_block(err: io.IoErr) bool`: Whether err is a socket timeout or a nonblocking socket that was not ready, rather than a broken connection.
@@ -3365,7 +3369,8 @@ needs an operating system.
 
 ## std/net/tls13
 
-- `fn verify_cert_chain( chain_ders: []const []const u8, anchors: []const []const u8, hostname: str, ) !io.IoErr`: Verifies a leaf-first X.509 certificate chain against explicit trust anchors and optional hostname (supports Ed25519, ECDSA P-256 ...
+- `fn verify_cert_chain_at( chain_ders: []const []const u8, anchors: []const []const u8, hostname: str, now_unix: i64, ) !io.IoErr`: Verifies a leaf-first X.509 certificate chain against explicit trust anchors, optional hostname, and unix timestamp (0 defaults to current ...
+- `fn verify_cert_chain( chain_ders: []const []const u8, anchors: []const []const u8, hostname: str, ) !io.IoErr`: Verifies a leaf-first X.509 certificate chain against explicit trust anchors and optional hostname (supports Ed25519, ECDSA P-256/P-384 ...
 - `fn load_pem_roots(pem_text: []const u8) []const []const u8!io.IoErr in region`: Decodes every `-----BEGIN CERTIFICATE-----` block in pem_text into DER slices.
 - `fn load_system_roots() []const []const u8!io.IoErr in region out`: Loads OS system root CA certificates from SSL_CERT_FILE / CURL_CA_BUNDLE (when set), the native Windows ROOT certificate store, or standard ...
 - `const CIPHER_AES_256_GCM_SHA384: u16 = 0x1302`
@@ -4013,10 +4018,10 @@ needs an operating system.
 
 ## std/process
 
-- `fn shell_quote(text: str) str in region`: text as one POSIX shell word, in the active region: wrapped in single quotes, each single quote written as '\''.
+- `fn shell_quote(text: str) str in region`
 - `fn shell_command(arguments: []const str) str in region`: arguments as shell words separated by spaces, in the active region: the command that `sh -c` runs as exactly these arguments.
 - `fn windows_quote(text: str) str in region`: text as one Windows command-line argument (not the first), in the active region: in double quotes, with each run of backslashes before a ...
-- `fn windows_command_line(arguments: []const str) str!io.IoErr in region`: The Windows command line for arguments (argv[0] first), in the active region, joined with spaces: what spawn passes to CreateProcessW, and ...
+- `fn windows_command_line(arguments: []const str) str!io.IoErr in region`
 - `fn windows_arguments(command_line: str) []str!io.IoErr in region`: Splits a Windows command line into arguments the way the Microsoft C runtime builds argv: spaces and tabs separate arguments outside double ...
 - `struct Pipe { input: isize, output: isize }`
 - `fn close_pipe(handle: isize)`: Closes one end of a pipe from open_pipe.

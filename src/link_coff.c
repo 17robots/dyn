@@ -704,14 +704,29 @@ static bool assign_outputs(CLinker *linker) {
   return true;
 }
 
+static const CSymbol *resolve_weak_const(const CSymbol *symbol) {
+  for (unsigned hops = 0; symbol && !symbol->defined && symbol->weak_default && hops < 64; ++hops)
+    symbol = symbol->weak_default;
+  return symbol;
+}
+static CSymbol *resolve_weak(CSymbol *symbol) {
+  for (unsigned hops = 0; symbol && !symbol->defined && symbol->weak_default && hops < 64; ++hops)
+    symbol = symbol->weak_default;
+  return symbol;
+}
+static int compare_u32(const void *a, const void *b) {
+  uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+  return (x > y) - (x < y);
+}
+
 static uint32_t symbol_rva(CLinker *linker, const CSymbol *symbol) {
-  while (symbol && !symbol->defined && symbol->weak_default) symbol = symbol->weak_default;
+  symbol = resolve_weak_const(symbol);
   if (!symbol || !symbol->defined) return 0;
   if (symbol->absolute || !symbol->section) return (uint32_t)(symbol->value - (symbol->absolute ? 0 : 0));
   return linker->outputs[symbol->section->output].rva + symbol->section->offset + symbol->value;
 }
 static bool symbol_absolute(const CSymbol *symbol) {
-  while (symbol && !symbol->defined && symbol->weak_default) symbol = symbol->weak_default;
+  symbol = resolve_weak_const(symbol);
   return symbol && symbol->defined && (symbol->absolute || !symbol->section);
 }
 typedef struct {
@@ -725,8 +740,10 @@ static bool relocate(CLinker *linker, CSection *section, uint8_t *out, Relocatio
   for (size_t r = 0; r < section->reloc_count; ++r) {
     CReloc *reloc = &section->relocs[r];
     CSymbol *symbol = reloc->symbol;
-    CSymbol *target = symbol;
-    while (target && !target->defined && target->weak_default) target = target->weak_default;
+    CSymbol *target = resolve_weak(symbol);
+    if (!target)
+      return fail(linker, "missing relocation symbol in '%s'%s",
+                  section->object ? section->object->path : "import table", "");
     if (!target->defined && target->external && !debug)
       return fail(linker, "undefined symbol '%s' (referenced from %s)", symbol->name,
                   section->object ? section->object->path : "import table");
@@ -755,7 +772,11 @@ static bool relocate(CLinker *linker, CSection *section, uint8_t *out, Relocatio
         if(pages<-(1<<20)||pages>=(1<<20)) return fail(linker,"ARM64 page of '%s' out of range%s",symbol->name,"");
         write32(at,(insn&~0x60ffffe0u)|((uint32_t)pages&3)<<29|(((uint32_t)pages>>2)&0x7ffff)<<5);
       } else if(type==6 || type==7) {
-        unsigned scale=type==7?insn>>30:0;
+        unsigned scale=0;
+        if (type==7) {
+          scale=insn>>30;
+          if (scale==0 && (insn&0x04800000u)==0x04800000u) scale=4;
+        }
         uint32_t value=(uint32_t)(address&4095)+(((insn>>10)&4095)<<scale);
         if(value&((1u<<scale)-1)) return fail(linker,"unaligned ARM64 reference to '%s'%s",symbol->name,"");
         write32(at,(insn&~0x003ffc00u)|((value>>scale)&4095)<<10);
@@ -1874,14 +1895,11 @@ static bool write_output(CLinker *linker, const char *entry_name, const char *im
   uint8_t *reloc_data = NULL;
   uint32_t reloc_size = 0, reloc_rva = rva, reloc_file = file_offset, reloc_file_size = 0;
   if (ok && relocatable) {
-    for (size_t i = 1; i < base_relocations.count; ++i)
-      for (size_t j = i; j > 0 && base_relocations.rvas[j - 1] > base_relocations.rvas[j]; --j) {
-        uint32_t swap = base_relocations.rvas[j - 1];
-        base_relocations.rvas[j - 1] = base_relocations.rvas[j];
-        base_relocations.rvas[j] = swap;
-      }
-    reloc_data = calloc(1, base_relocations.count * 4 + 16);
-    if (!reloc_data) ok = fail(linker, "out of memory%s%s", "", "");
+    if (base_relocations.count > 1)
+      qsort(base_relocations.rvas, base_relocations.count, sizeof(uint32_t), compare_u32);
+    if (base_relocations.count > (SIZE_MAX - 16) / 12) ok = fail(linker, "out of memory%s%s", "", "");
+    else reloc_data = calloc(1, base_relocations.count * 12 + 16);
+    if (ok && !reloc_data) ok = fail(linker, "out of memory%s%s", "", "");
     for (size_t i = 0; ok && i < base_relocations.count;) {
       uint32_t page = base_relocations.rvas[i] & ~0xfffu;
       size_t start = reloc_size;
@@ -1954,8 +1972,9 @@ static bool write_output(CLinker *linker, const char *entry_name, const char *im
     write32(optional + 60, headers);
     write16(optional + 68, 3); /* Console. */
     /* ARM64 requires ASLR (Microsoft /DYNAMICBASE); match the LLD ARM64
-       OS/subsystem 6.0 and NX-compatible image policy for EXEs and DLLs. */
-    write16(optional + 70, linker->machine == MACHINE_ARM64 ? 0x0160 : shared ? 0x0060 : 0);
+       OS/subsystem 6.0 and NX-compatible image policy for EXEs and DLLs.
+       x64 EXEs omit .reloc so they set NX_COMPAT only. */
+    write16(optional + 70, (linker->machine == MACHINE_ARM64 || shared) ? 0x0160 : 0x0100);
     write64(optional + 72, 0x200000);
     write64(optional + 80, 0x1000);
     write64(optional + 88, 0x100000);

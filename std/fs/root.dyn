@@ -36,6 +36,8 @@ pub fn check_name(name: str) !io.IoErr {
 fn check_part(part: str) !io.IoErr {
   if part.len == 0 { fail .InvalidInput }
   if part[0] == '.' && (part.len == 1 || (part.len == 2 && part[1] == '.')) { fail .InvalidInput }
+  last := part[part.len - 1]
+  if last == '.' || last == ' ' { fail .InvalidInput }
   if device_name(part) { fail .InvalidInput }
 }
 
@@ -54,7 +56,7 @@ fn device_name(part: str) bool {
     return same_letters(stem, "con") || same_letters(stem, "prn") || same_letters(stem, "aux") ||
       same_letters(stem, "nul")
   }
-  if length == 4 && stem[3] >= '1' && stem[3] <= '9' {
+  if length == 4 && stem[3] >= '0' && stem[3] <= '9' {
     return same_letters(stem[..3], "com") || same_letters(stem[..3], "lpt")
   }
   return (length == 6 && same_letters(stem, "conin$")) || (length == 7 && same_letters(stem, "conout$"))

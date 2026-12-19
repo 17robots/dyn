@@ -147,8 +147,9 @@ static int32_t ssa_f32_to_f16(Ssa *s, int32_t f) {
   /* Normal */
   s->current = b_norm;
   ssa_seal(s, b_norm);
+  int32_t c1_norm = ssa_const(s, 1, SC_INT);
   int32_t biased = ssa_emit(s, SO_SUB, SC_INT, abs_b, ssa_const(s, 112u << 23, SC_INT), -1, 0, 0);
-  int32_t rbit = ssa_emit(s, SO_AND, SC_INT, ssa_emit(s, SO_SHR, SC_INT, biased, ssa_const(s, 13, SC_INT), -1, 0, 0), c1, -1, 0, 0);
+  int32_t rbit = ssa_emit(s, SO_AND, SC_INT, ssa_emit(s, SO_SHR, SC_INT, biased, ssa_const(s, 13, SC_INT), -1, 0, 0), c1_norm, -1, 0, 0);
   int32_t rounded = ssa_emit(s, SO_ADD, SC_INT, ssa_emit(s, SO_ADD, SC_INT, biased, ssa_const(s, 0xfffu, SC_INT), -1, 0, 0), rbit, -1, 0, 0);
   ssa_write(s, v_res, ssa_emit(s, SO_OR, SC_INT, sign, ssa_emit(s, SO_SHR, SC_INT, rounded, ssa_const(s, 13, SC_INT), -1, 0, 0), -1, 0, 0));
   ssa_jump(s, join);
@@ -225,13 +226,14 @@ static int32_t ssa_f64_to_f16(Ssa *s, int32_t d) {
 
   s->current = b_norm;
   ssa_seal(s, b_norm);
+  int32_t c1_norm = ssa_const(s, 1, SC_INT);
   int32_t biased = ssa_emit(s, SO_SUB, SC_INT, abs_b, ssa_const(s, UINT64_C(1008) << 52, SC_INT), -1, 0, 0);
   int32_t half42 = ssa_const(s, UINT64_C(1) << 41, SC_INT);
   int32_t rem42 = ssa_emit(s, SO_AND, SC_INT, biased, ssa_const(s, (UINT64_C(1) << 42) - 1, SC_INT), -1, 0, 0);
   int32_t q42 = ssa_emit(s, SO_SHR, SC_INT, biased, ssa_const(s, 42, SC_INT), -1, 0, 0);
   int32_t gt42 = ssa_compare(s, rem42, half42, CC_A);
   int32_t eq42 = ssa_compare(s, rem42, half42, CC_E);
-  int32_t odd42 = ssa_emit(s, SO_AND, SC_INT, q42, c1, -1, 0, 0);
+  int32_t odd42 = ssa_emit(s, SO_AND, SC_INT, q42, c1_norm, -1, 0, 0);
   int32_t ru42 = ssa_emit(s, SO_OR, SC_INT, gt42, ssa_emit(s, SO_AND, SC_INT, eq42, odd42, -1, 0, 0), -1, 0, 0);
   ssa_write(s, v_res, ssa_emit(s, SO_OR, SC_INT, sign, ssa_emit(s, SO_ADD, SC_INT, q42, ru42, -1, 0, 0), -1, 0, 0));
   ssa_jump(s, join);
@@ -340,9 +342,15 @@ static int32_t ssa_i128_binary(Ssa *s, DynType operand_type, DynOperator op, boo
     int32_t c_lo = ssa_compare(s, a_lo, b_lo, lo_cc);
     return ssa_emit(s, SO_OR, SC_INT, c_hi, ssa_emit(s, SO_AND, SC_INT, eq_hi, c_lo, -1, 0, 0), -1, 0, 0);
   }
+  bool a_hi_zero = a_hi >= 0 && s->values[a_hi].op == SO_CONST && s->values[a_hi].aux == 0;
+  bool b_hi_zero = b_hi >= 0 && s->values[b_hi].op == SO_CONST && s->values[b_hi].aux == 0;
   if (op == DYN_OP_ADD) {
     int32_t rlo = ssa_emit(s, SO_ADD, SC_INT, a_lo, b_lo, -1, 0, 0);
     int32_t carry = ssa_compare(s, rlo, a_lo, CC_B);
+    if (a_hi_zero && b_hi_zero) {
+      if (hi_out) *hi_out = carry;
+      return rlo;
+    }
     int32_t hi1 = ssa_emit(s, SO_ADD, SC_INT, a_hi, b_hi, -1, 0, 0);
     int32_t rhi = ssa_emit(s, SO_ADD, SC_INT, hi1, carry, -1, 0, 0);
     if (!wrap) {
@@ -383,9 +391,67 @@ static int32_t ssa_i128_binary(Ssa *s, DynType operand_type, DynOperator op, boo
   if (op == DYN_OP_MUL) {
     int32_t rlo = ssa_emit(s, SO_MUL, SC_INT, a_lo, b_lo, -1, 0, 0);
     int32_t p_hi = ssa_emit(s, SO_MULH, SC_INT, a_lo, b_lo, -1, 0, 0);
+    if (a_hi_zero && b_hi_zero) {
+      if (!wrap && is_signed) ssa_check(s, p_hi, z, CC_GE, GUARD_OVERFLOW);
+      if (hi_out) *hi_out = p_hi;
+      return rlo;
+    }
     int32_t cross1 = ssa_emit(s, SO_MUL, SC_INT, a_lo, b_hi, -1, 0, 0);
     int32_t cross2 = ssa_emit(s, SO_MUL, SC_INT, a_hi, b_lo, -1, 0, 0);
-    int32_t rhi = ssa_emit(s, SO_ADD, SC_INT, p_hi, ssa_emit(s, SO_ADD, SC_INT, cross1, cross2, -1, 0, 0), -1, 0, 0);
+    int32_t s1 = ssa_emit(s, SO_ADD, SC_INT, p_hi, cross1, -1, 0, 0);
+    int32_t rhi = ssa_emit(s, SO_ADD, SC_INT, s1, cross2, -1, 0, 0);
+    if (!wrap) {
+      int32_t c1_hi = ssa_emit(s, SO_MULH, SC_INT, a_lo, b_hi, -1, 0, 0);
+      int32_t c2_hi = ssa_emit(s, SO_MULH, SC_INT, a_hi, b_lo, -1, 0, 0);
+      int32_t k1 = ssa_compare(s, s1, p_hi, CC_B);
+      int32_t k2 = ssa_compare(s, rhi, s1, CC_B);
+      if (!is_signed) {
+        int32_t both_hi = ssa_emit(s, SO_AND, SC_INT,
+                                   ssa_compare(s, a_hi, z, CC_NE),
+                                   ssa_compare(s, b_hi, z, CC_NE), -1, 0, 0);
+        int32_t ov = ssa_emit(s, SO_OR, SC_INT,
+                              ssa_emit(s, SO_OR, SC_INT, c1_hi, c2_hi, -1, 0, 0),
+                              ssa_emit(s, SO_OR, SC_INT,
+                                       ssa_emit(s, SO_OR, SC_INT, k1, k2, -1, 0, 0),
+                                       both_hi, -1, 0, 0), -1, 0, 0);
+        ssa_check(s, ov, z, CC_E, GUARD_OVERFLOW);
+      } else {
+        /* Upper 128 bits of unsigned A_u * B_u, then subtract sign corrections
+           (s_A * B_u + s_B * A_u) * 2^128 to obtain the exact signed 256-bit high half. */
+        int32_t h_lo = ssa_emit(s, SO_MUL, SC_INT, a_hi, b_hi, -1, 0, 0);
+        int32_t h_hi = ssa_emit(s, SO_MULH, SC_INT, a_hi, b_hi, -1, 0, 0);
+        int32_t u2_a = ssa_emit(s, SO_ADD, SC_INT, c1_hi, c2_hi, -1, 0, 0);
+        int32_t ck1 = ssa_compare(s, u2_a, c1_hi, CC_B);
+        int32_t u2_b = ssa_emit(s, SO_ADD, SC_INT, u2_a, h_lo, -1, 0, 0);
+        int32_t ck2 = ssa_compare(s, u2_b, u2_a, CC_B);
+        int32_t u2_c = ssa_emit(s, SO_ADD, SC_INT, u2_b, k1, -1, 0, 0);
+        int32_t ck3 = ssa_compare(s, u2_c, u2_b, CC_B);
+        int32_t u2 = ssa_emit(s, SO_ADD, SC_INT, u2_c, k2, -1, 0, 0);
+        int32_t ck4 = ssa_compare(s, u2, u2_c, CC_B);
+        int32_t carries = ssa_emit(s, SO_ADD, SC_INT,
+                                   ssa_emit(s, SO_ADD, SC_INT, ck1, ck2, -1, 0, 0),
+                                   ssa_emit(s, SO_ADD, SC_INT, ck3, ck4, -1, 0, 0), -1, 0, 0);
+        int32_t u3 = ssa_emit(s, SO_ADD, SC_INT, h_hi, carries, -1, 0, 0);
+        int32_t c63 = ssa_const(s, 63, SC_INT);
+        int32_t sa_mask = ssa_emit(s, SO_SAR, SC_INT, a_hi, c63, -1, 0, 0);
+        int32_t sb_mask = ssa_emit(s, SO_SAR, SC_INT, b_hi, c63, -1, 0, 0);
+        int32_t sub_b_lo = ssa_emit(s, SO_AND, SC_INT, sa_mask, b_lo, -1, 0, 0);
+        int32_t sub_b_hi = ssa_emit(s, SO_AND, SC_INT, sa_mask, b_hi, -1, 0, 0);
+        int32_t bw1 = ssa_compare(s, u2, sub_b_lo, CC_B);
+        int32_t t2 = ssa_emit(s, SO_SUB, SC_INT, u2, sub_b_lo, -1, 0, 0);
+        int32_t t3 = ssa_emit(s, SO_SUB, SC_INT, ssa_emit(s, SO_SUB, SC_INT, u3, sub_b_hi, -1, 0, 0), bw1, -1, 0, 0);
+        int32_t sub_a_lo = ssa_emit(s, SO_AND, SC_INT, sb_mask, a_lo, -1, 0, 0);
+        int32_t sub_a_hi = ssa_emit(s, SO_AND, SC_INT, sb_mask, a_hi, -1, 0, 0);
+        int32_t bw2 = ssa_compare(s, t2, sub_a_lo, CC_B);
+        int32_t hi_lo = ssa_emit(s, SO_SUB, SC_INT, t2, sub_a_lo, -1, 0, 0);
+        int32_t hi_hi = ssa_emit(s, SO_SUB, SC_INT, ssa_emit(s, SO_SUB, SC_INT, t3, sub_a_hi, -1, 0, 0), bw2, -1, 0, 0);
+        int32_t sign_ext = ssa_emit(s, SO_SAR, SC_INT, rhi, c63, -1, 0, 0);
+        int32_t ov = ssa_emit(s, SO_OR, SC_INT,
+                              ssa_emit(s, SO_XOR, SC_INT, hi_lo, sign_ext, -1, 0, 0),
+                              ssa_emit(s, SO_XOR, SC_INT, hi_hi, sign_ext, -1, 0, 0), -1, 0, 0);
+        ssa_check(s, ov, z, CC_E, GUARD_OVERFLOW);
+      }
+    }
     if (hi_out) *hi_out = rhi;
     return rlo;
   }
@@ -403,6 +469,14 @@ static int32_t ssa_i128_binary(Ssa *s, DynType operand_type, DynOperator op, boo
       int32_t big_hi = ssa_emit(s, SO_SHL, SC_INT, a_lo, low, -1, 0, 0);
       int32_t rlo = ssa_sel64(s, is_zero, a_lo, ssa_sel64(s, ge64, z, s_lo));
       int32_t rhi = ssa_sel64(s, is_zero, a_hi, ssa_sel64(s, ge64, big_hi, s_hi));
+      if (!wrap) {
+        int32_t back_hi = -1;
+        int32_t back_lo = ssa_i128_binary(s, operand_type, DYN_OP_SHR, true, rlo, rhi, cnt, z, &back_hi);
+        int32_t diff = ssa_emit(s, SO_OR, SC_INT,
+                                ssa_emit(s, SO_XOR, SC_INT, back_lo, a_lo, -1, 0, 0),
+                                ssa_emit(s, SO_XOR, SC_INT, back_hi, a_hi, -1, 0, 0), -1, 0, 0);
+        ssa_check(s, diff, z, CC_E, GUARD_OVERFLOW);
+      }
       if (hi_out) *hi_out = rhi;
       return rlo;
     } else {

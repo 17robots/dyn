@@ -30,8 +30,9 @@ pub fn open_memory_owned(source: []const u8) Reader!io.IoErr {
     code = native_open(reader.handle, #cast(rawptr, &source[0]), source.len)
   }
   if code != Ok {
-    try provider_failed(&reader, "open archive", code)
     _ = native_free(reader.handle)
+    reader.handle = nil
+    try provider_failed(&reader, "open archive", code)
     return Reader{ ended: true }
   }
   return reader

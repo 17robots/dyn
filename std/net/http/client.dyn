@@ -56,18 +56,73 @@ pub fn response_body_str(response: *const ClientResponse) str {
   return #cast(str, response.body)
 }
 
+const DefaultMaxResponseBytes: usize = 64 * 1024 * 1024
+
+fn client_method_valid(method: str) bool {
+  if method.len == 0 { return false }
+  for b in method {
+    if !token_byte(b) { return false }
+  }
+  return true
+}
+
+fn client_nospace_valid(value: str) bool {
+  for b in value {
+    if b <= 0x20 || b == 0x7f { return false }
+  }
+  return true
+}
+
+fn client_host_valid(host: str) bool {
+  return host.len > 0 && client_nospace_valid(host)
+}
+
+fn client_framing_header(name: str) bool {
+  raw := #cast([]const u8, name)
+  return bytes.equal_ascii_fold(raw, "Host") ||
+    bytes.equal_ascii_fold(raw, "Content-Length") ||
+    bytes.equal_ascii_fold(raw, "Transfer-Encoding") ||
+    bytes.equal_ascii_fold(raw, "Connection")
+}
+
+fn client_sensitive_header(name: str) bool {
+  raw := #cast([]const u8, name)
+  return bytes.equal_ascii_fold(raw, "Authorization") ||
+    bytes.equal_ascii_fold(raw, "Proxy-Authorization") ||
+    bytes.equal_ascii_fold(raw, "Cookie")
+}
+
 // Complete exchange; returned response slices belong to the active region.
 // A malformed or cut-short response fails with InvalidInput.
 pub fn client_do(input: io.Reader, output: io.Writer,
   method: str, target: str, host: str, body: []const u8) ClientResponse!io.IoErr in region out {
+  if !client_method_valid(method) || !client_nospace_valid(target) || !client_host_valid(host) {
+    fail .InvalidInput
+  }
   region req_scratch {
     request_bytes := write_request(method, target, host, body)
+    if request_bytes.len == 0 { fail .InvalidInput }
     try io.write(output, request_bytes)
   }
   return try client_receive(input, method)
 }
 
+struct ClientRecv {
+  response: ClientResponse,
+  keep_alive: bool,
+  framing: Framing,
+}
+
 fn client_receive(input: io.Reader, method: str) ClientResponse!io.IoErr in region out {
+  recv := try client_receive_bounded(input, method, DefaultMaxResponseBytes)
+  return recv.response
+}
+
+fn client_receive_bounded(input: io.Reader, method: str, max_bytes: usize) ClientRecv!io.IoErr in region out {
+  limit := max_bytes
+  if limit == 0 {
+    limit = DefaultMaxResponseBytes
+  }
   region scratch {
     response_storage: []u8
     used: usize = 0
@@ -102,6 +157,9 @@ fn client_receive(input: io.Reader, method: str) ClientResponse!io.IoErr in regi
         body_length: usize = 0
         complete := framing == .None
         if framing == .Length {
+          if head.content_length > limit || head.header_length > limit - head.content_length {
+            fail .Capacity
+          }
           body_length = head.content_length
           complete = used - head.header_length >= body_length
         } else if framing == .Close {
@@ -119,17 +177,35 @@ fn client_receive(input: io.Reader, method: str) ClientResponse!io.IoErr in regi
           } else if decoded.scan != .More { fail .InvalidInput }
         }
         if complete {
+          if body_length > #max(usize) - head.header_length { fail .Capacity }
           total := head.header_length + body_length
+          if total > limit { fail .Capacity }
           in out {
             final_raw := #alloc([]u8, total)
             _ = slice.copy(final_raw, response_storage[..total])
-            return ClientResponse{ raw: final_raw, body: final_raw[head.header_length..total], status: head.code }
+            return ClientRecv{
+              response: ClientResponse{ raw: final_raw, body: final_raw[head.header_length..total], status: head.code },
+              keep_alive: head.keep_alive,
+              framing: framing,
+            }
           }
         }
       }
       if ended { fail .InvalidInput }
+      if used >= limit { fail .Capacity }
       if response_storage.len - used < 4096 {
-        target_len := 2 * response_storage.len + 4096
+        target_len: usize = 4096
+        if response_storage.len > 0 {
+          if response_storage.len > (#max(usize) - 4096) / 2 {
+            target_len = limit
+          } else {
+            target_len = 2 * response_storage.len + 4096
+          }
+        }
+        if target_len > limit {
+          target_len = limit
+        }
+        if target_len <= response_storage.len { fail .Capacity }
         grown := #alloc([]u8, target_len)
         _ = slice.copy(grown, response_storage[..used])
         response_storage = grown
@@ -138,7 +214,7 @@ fn client_receive(input: io.Reader, method: str) ClientResponse!io.IoErr in regi
       used += count
       ended = count == 0
     }
-    return ClientResponse{}
+    return ClientRecv{}
   }
 }
 
@@ -149,7 +225,12 @@ pub fn client_do_connection(connection: *net.Connection,
 }
 
 // A complete HTTP/1.1 request with Connection: close, in the active region.
+// Returns an empty slice if method, target, or host contains invalid characters.
 pub fn write_request(method: str, target: str, host: str, body: []const u8) []u8 in region {
+  if !client_method_valid(method) || !client_nospace_valid(target) || !client_host_valid(host) {
+    empty: []u8
+    return empty
+  }
   digits: usize = 1
   number := body.len
   for number >= 10 {
@@ -171,8 +252,19 @@ pub fn write_request(method: str, target: str, host: str, body: []const u8) []u8
 }
 
 // A complete HTTP/1.1 response with Connection: close, in the active region.
+// Returns an empty slice if status, reason, or content_type is invalid.
 pub fn write_response(code: u16, reason: str, content_type: str, body: []const u8) []u8 in region {
-  size: usize = 96 + reason.len + content_type.len + body.len
+  if code < 100 || code > 999 || !text_valid(reason) || !text_valid(content_type) {
+    empty: []u8
+    return empty
+  }
+  size: usize = 96
+  for length in [reason.len, content_type.len, body.len] {
+    if length > #max(usize) - size {
+      #panic("HTTP response size overflows")
+    }
+    size += length
+  }
   space := #alloc([]u8, size)
   return response_into(space, code, reason, content_type, body)
 }
@@ -196,9 +288,28 @@ pub fn write_request_with(
   body: []const u8,
   keep_alive: bool,
 ) []u8 in region {
-  size: usize = 128 + method.len + target.len + host.len + body.len
+  if !client_method_valid(method) || !client_nospace_valid(target) || !client_host_valid(host) {
+    empty: []u8
+    return empty
+  }
+  size: usize = 128
+  for length in [method.len, target.len, host.len, body.len] {
+    if length > #max(usize) - size {
+      #panic("HTTP request size overflows")
+    }
+    size += length
+  }
   for h in headers {
-    size += h.name.len + h.value.len + 4
+    if !header_valid(h) || client_framing_header(h.name) {
+      empty: []u8
+      return empty
+    }
+    if h.name.len > #max(usize) - size { #panic("HTTP request size overflows") }
+    size += h.name.len
+    if h.value.len > #max(usize) - size { #panic("HTTP request size overflows") }
+    size += h.value.len
+    if 4 > #max(usize) - size { #panic("HTTP request size overflows") }
+    size += 4
   }
   space := #alloc([]u8, size)
   out := fmt.buffer(space)
@@ -247,11 +358,22 @@ pub fn client_do_with(
   output: io.Writer,
   request: ClientRequest,
 ) ClientResponse!io.IoErr in region out {
+  recv := try client_do_with_bounded(input, output, request, DefaultMaxResponseBytes)
+  return recv.response
+}
+
+fn client_do_with_bounded(
+  input: io.Reader,
+  output: io.Writer,
+  request: ClientRequest,
+  max_bytes: usize,
+) ClientRecv!io.IoErr in region out {
   region req_scratch {
     wire := write_request_with(request.method, request.target, request.host, request.headers, request.body, request.keep_alive)
+    if wire.len == 0 { fail .InvalidInput }
     try io.write(output, wire)
   }
-  return try client_receive(input, request.method)
+  return try client_receive_bounded(input, request.method, max_bytes)
 }
 
 // Optional custom TLS transport returned by ClientPool.tls_dial (for example,
@@ -286,6 +408,8 @@ pub nocopy struct ClientPool {
   tls_now_unix: i64,
   // Per-operation socket/DNS timeout in nanoseconds; 0 disables timeouts.
   timeout_ns: i64,
+  // Maximum buffered response size in bytes; 0 defaults to 64 MiB.
+  max_response_bytes: usize,
   // Optional explicit DNS server for testing or custom resolution.
   dns_server: socket.Ipv4Address,
   has_dns_server: bool,
@@ -339,6 +463,28 @@ fn pool_resolve_ipv6(pool: *const ClientPool, host: str) []dns.Ipv6!io.IoErr in 
   return try dns.lookup_ipv6(host, timeout)
 }
 
+fn pool_connect_addr(family: usize, address: []const u8, timeout_ns: i64) net.Connection!io.IoErr {
+  fd := try socket.open(family, socket.SocketStream, 0)
+  errdefer socket.close(fd)
+  if timeout_ns <= 0 {
+    try socket.connect(fd, address)
+    return net.connection_from_descriptor(fd)
+  }
+  try socket.nonblocking(fd, true)
+  in_progress := false
+  socket.connect(fd, address) catch err {
+    if !socket.would_block(err) { fail err }
+    in_progress = true
+  }
+  if in_progress {
+    events := try socket.wait(fd, socket.PollWritable, timeout_ns)
+    if events == 0 { fail .WouldBlock }
+    try socket.pending_error(fd)
+  }
+  try socket.nonblocking(fd, false)
+  return net.connection_from_descriptor(fd)
+}
+
 fn pool_connect_tcp(pool: *const ClientPool, host: str, port: u16) net.Connection!io.IoErr {
   // Direct IPv6 literal (e.g. "::1" from "http://[::1]:8080/").
   has_ip6 := true
@@ -348,7 +494,7 @@ fn pool_connect_tcp(pool: *const ClientPool, host: str, port: u16) net.Connectio
   }
   if has_ip6 {
     addr6 := socket.ipv6(ip6_lit.bytes, port, 0)
-    return try net.connect_tcp_ipv6(&addr6)
+    return try pool_connect_addr(socket.AddressFamilyIpv6, addr6.bytes[..], pool.timeout_ns)
   }
   // Try IPv4 first (literal, hosts, A record), then fall back to IPv6 (hosts, AAAA record).
   region scratch {
@@ -360,7 +506,7 @@ fn pool_connect_tcp(pool: *const ClientPool, host: str, port: u16) net.Connectio
     }
     for ip in ips4 {
       addr := socket.ipv4(ip.a, ip.b, ip.c, ip.d, port)
-      c := net.connect_tcp_ipv4(&addr) catch err {
+      c := pool_connect_addr(socket.AddressFamilyIpv4, addr.bytes[..], pool.timeout_ns) catch err {
         last_err = err
         continue
       }
@@ -380,7 +526,7 @@ fn pool_connect_tcp(pool: *const ClientPool, host: str, port: u16) net.Connectio
       }
       for ip6 in ips6 {
         addr6 := socket.ipv6(ip6.bytes, port, 0)
-        c := net.connect_tcp_ipv6(&addr6) catch err {
+        c := pool_connect_addr(socket.AddressFamilyIpv6, addr6.bytes[..], pool.timeout_ns) catch err {
           last_err = err
           continue
         }
@@ -481,6 +627,111 @@ fn pool_acquire(pool: *ClientPool, host: str, port: u16, secure: bool) AcquiredC
   return AcquiredConn{ index: slot_idx, reused: false }
 }
 
+fn format_host_header(buf: []u8, host: str, port: u16, secure: bool) str {
+  has_colon := (bytes.find_byte(#cast([]const u8, host), ':') catch host.len) < host.len
+  non_default := (secure && port != 443) || (!secure && port != 80)
+  out := fmt.buffer(buf)
+  if has_colon { fmt.write(&out, "[") }
+  fmt.write_str(&out, host)
+  if has_colon { fmt.write(&out, "]") }
+  if non_default {
+    fmt.write(&out, ":")
+    fmt.write_u64(&out, port)
+  }
+  return #cast(str, written(buf, &out))
+}
+
+fn location_has_scheme(loc: str) bool {
+  raw := #cast([]const u8, loc)
+  for i in 0..raw.len {
+    b := raw[i]
+    if b == ':' { return i > 0 }
+    if b == '/' || b == '?' || b == '#' { return false }
+  }
+  return false
+}
+
+fn resolve_redirect_url(base: Url, loc: str) str in region {
+  // Protocol-relative: "//host/path"
+  if loc.len >= 2 && loc[0] == '/' && loc[1] == '/' {
+    buf := #alloc([]u8, base.scheme.len + 1 + loc.len)
+    out := fmt.buffer(buf)
+    fmt.write_str(&out, base.scheme)
+    fmt.write(&out, ":")
+    fmt.write_str(&out, loc)
+    return #cast(str, written(buf, &out))
+  }
+  // Absolute URL with explicit scheme: "https://..."
+  if location_has_scheme(loc) { return loc }
+  // Origin prefix: "scheme://host[:port]"
+  has_colon := (bytes.find_byte(#cast([]const u8, base.host), ':') catch base.host.len) < base.host.len
+  non_default := (base.secure && base.port != 443) || (!base.secure && base.port != 80)
+  // Path-absolute: "/foo"
+  if loc[0] == '/' {
+    buf := #alloc([]u8, base.scheme.len + 5 + base.host.len + 8 + loc.len)
+    out := fmt.buffer(buf)
+    fmt.write_str(&out, base.scheme)
+    fmt.write(&out, "://")
+    if has_colon { fmt.write(&out, "[") }
+    fmt.write_str(&out, base.host)
+    if has_colon { fmt.write(&out, "]") }
+    if non_default {
+      fmt.write(&out, ":")
+      fmt.write_u64(&out, base.port)
+    }
+    fmt.write_str(&out, loc)
+    return #cast(str, written(buf, &out))
+  }
+  // Relative path or query ("?q=1" or "next/page"): resolve against base.target.
+  raw_target := #cast([]const u8, base.target)
+  qpos := bytes.find_byte(raw_target, '?') catch raw_target.len
+  base_path := raw_target[..qpos]
+  prefix := base_path
+  if loc[0] != '?' {
+    slash := bytes.find_last_byte(base_path, '/') catch base_path.len
+    if slash < base_path.len {
+      prefix = base_path[..slash + 1]
+    } else {
+      prefix = "/"
+    }
+  } else if prefix.len == 0 {
+    prefix = "/"
+  }
+  buf := #alloc([]u8, base.scheme.len + 5 + base.host.len + 8 + prefix.len + loc.len)
+  out := fmt.buffer(buf)
+  fmt.write_str(&out, base.scheme)
+  fmt.write(&out, "://")
+  if has_colon { fmt.write(&out, "[") }
+  fmt.write_str(&out, base.host)
+  if has_colon { fmt.write(&out, "]") }
+  if non_default {
+    fmt.write(&out, ":")
+    fmt.write_u64(&out, base.port)
+  }
+  fmt.write(&out, prefix)
+  fmt.write_str(&out, loc)
+  return #cast(str, written(buf, &out))
+}
+
+fn filter_sensitive_headers(src: []const Header) []const Header in region {
+  count: usize = 0
+  for h in src {
+    if !client_sensitive_header(h.name) {
+      count += 1
+    }
+  }
+  if count == src.len { return src }
+  dst := #alloc([]Header, count)
+  at: usize = 0
+  for h in src {
+    if !client_sensitive_header(h.name) {
+      dst[at] = h
+      at += 1
+    }
+  }
+  return dst
+}
+
 // Performs an HTTP/HTTPS request with DNS resolution (IPv4 + IPv6), OS system
 // CA roots, connection pooling, custom headers, keep-alive reuse (retrying once
 // on a closed idle socket), and automatic 301/302/303/307/308 redirects.
@@ -495,10 +746,14 @@ pub fn client_fetch(
   cur_url := url_text
   cur_method := method
   cur_body := body
+  cur_headers := headers
   redirects: u32 = 0
   for {
     parsed := parse_url(cur_url) catch { fail .InvalidInput }
-    resp: ClientResponse
+    host_buf: [280]u8
+    host_hdr := format_host_header(host_buf[..], parsed.host, parsed.port, parsed.secure)
+    if host_hdr.len == 0 { fail .InvalidInput }
+    recv: ClientRecv
     slot_idx: usize = 0
     for attempt in 0..2 {
       acq := try pool_acquire(pool, parsed.host, parsed.port, parsed.secure)
@@ -507,27 +762,27 @@ pub fn client_fetch(
       req := ClientRequest{
         method: cur_method,
         target: parsed.target,
-        host: parsed.host,
-        headers: headers,
+        host: host_hdr,
+        headers: cur_headers,
         body: cur_body,
         keep_alive: true,
       }
       if e.secure {
         if e.custom_tls {
-          resp = client_do_with(e.transport.reader, e.transport.writer, req) catch err {
+          recv = client_do_with_bounded(e.transport.reader, e.transport.writer, req, pool.max_response_bytes) catch err {
             pool_drop_slot(pool, slot_idx)
             if acq.reused && attempt == 0 { continue }
             fail err
           }
         } else {
-          resp = client_do_with(tls13.reader(e.tls), tls13.writer(e.tls), req) catch err {
+          recv = client_do_with_bounded(tls13.reader(e.tls), tls13.writer(e.tls), req, pool.max_response_bytes) catch err {
             pool_drop_slot(pool, slot_idx)
             if acq.reused && attempt == 0 { continue }
             fail err
           }
         }
       } else {
-        resp = client_do_with(net.connection_reader(&e.conn), net.connection_writer(&e.conn), req) catch err {
+        recv = client_do_with_bounded(net.connection_reader(&e.conn), net.connection_writer(&e.conn), req, pool.max_response_bytes) catch err {
           pool_drop_slot(pool, slot_idx)
           if acq.reused && attempt == 0 { continue }
           fail err
@@ -535,36 +790,27 @@ pub fn client_fetch(
       }
       break
     }
-    // Check if peer requested Connection: close.
-    conn_hdr := client_header(&resp, "Connection") catch ""
-    if conn_hdr.len > 0 && starts_ascii_case(#cast([]const u8, conn_hdr), 0, "close") {
+    resp := recv.response
+    // Only retain pooled connection when peer supports keep-alive and body was not close-delimited.
+    if !recv.keep_alive || recv.framing == .Close {
       pool_drop_slot(pool, slot_idx)
     }
     is_redir := resp.status == 301 || resp.status == 302 || resp.status == 303 || resp.status == 307 || resp.status == 308
     if is_redir && redirects < max_redirects {
       loc := client_header(&resp, "Location") catch ""
       if loc.len > 0 {
+        next_url := resolve_redirect_url(parsed, loc)
+        next_parsed := parse_url(next_url) catch { fail .InvalidInput }
+        same_origin := next_parsed.secure == parsed.secure && next_parsed.port == parsed.port &&
+          bytes.equal_ascii_fold(#cast([]const u8, next_parsed.host), #cast([]const u8, parsed.host))
+        if !same_origin || (parsed.secure && !next_parsed.secure) {
+          cur_headers = filter_sensitive_headers(cur_headers)
+        }
         if resp.status == 303 || ((resp.status == 301 || resp.status == 302) && cur_method == "POST") {
           cur_method = "GET"
           cur_body = ""
         }
-        if loc[0] == '/' {
-          // Relative redirect: rebuild full URL against current scheme/host/port.
-          has_colon := (bytes.find_byte(#cast([]const u8, parsed.host), ':') catch parsed.host.len) < parsed.host.len
-          url_buf := #alloc([]u8, parsed.scheme.len + 5 + parsed.host.len + 8 + loc.len)
-          uout := fmt.buffer(url_buf)
-          fmt.write_str(&uout, parsed.scheme)
-          fmt.write(&uout, "://")
-          if has_colon { fmt.write(&uout, "[") }
-          fmt.write_str(&uout, parsed.host)
-          if has_colon { fmt.write(&uout, "]") }
-          fmt.write(&uout, ":")
-          fmt.write_u64(&uout, parsed.port)
-          fmt.write_str(&uout, loc)
-          cur_url = #cast(str, written(url_buf, &uout))
-        } else {
-          cur_url = loc
-        }
+        cur_url = next_url
         redirects += 1
         continue
       }

@@ -13,19 +13,82 @@ static bool compact_source_work(void *data, uint64_t units) {
 struct DynSyntaxCacheEntry {
   char *path, *text;
   size_t length, charge;
+  uint64_t hash;
   ExpSnapshot *snapshot;
-  struct DynSyntaxCacheEntry *next;
+  struct DynSyntaxCacheEntry *prev, *next;
+  struct DynSyntaxCacheEntry *hash_next;
 };
-static void syntax_cache_drop(DynSyntaxCache *cache, DynSyntaxCacheEntry **at) {
-  DynSyntaxCacheEntry *entry = *at;
-  *at = entry->next;
+static uint64_t syntax_cache_hash(const char *path) {
+  uint64_t h = UINT64_C(14695981039346656037);
+  for (; *path; ++path) h = (h ^ (unsigned char)*path) * UINT64_C(1099511628211);
+  return h;
+}
+static bool syntax_cache_rehash(DynSyntaxCache *cache, size_t capacity) {
+  if (capacity < cache->bucket_capacity ||
+      capacity > SIZE_MAX / sizeof(*cache->buckets))
+    return false;
+  DynSyntaxCacheEntry **buckets = calloc(capacity, sizeof(*buckets));
+  if (!buckets) return false;
+  size_t mask = capacity - 1;
+  for (DynSyntaxCacheEntry *e = cache->entries; e; e = e->next) {
+    size_t slot = (size_t)e->hash & mask;
+    e->hash_next = buckets[slot];
+    buckets[slot] = e;
+  }
+  free(cache->buckets);
+  cache->buckets = buckets;
+  cache->bucket_capacity = capacity;
+  return true;
+}
+static DynSyntaxCacheEntry *syntax_cache_find(DynSyntaxCache *cache, const char *path,
+                                              uint64_t hash) {
+  if (!cache->bucket_capacity) return NULL;
+  size_t slot = (size_t)hash & (cache->bucket_capacity - 1);
+  for (DynSyntaxCacheEntry *e = cache->buckets[slot]; e; e = e->hash_next)
+    if (e->hash == hash && !strcmp(e->path, path)) return e;
+  return NULL;
+}
+static void syntax_cache_unlink_hash(DynSyntaxCache *cache, DynSyntaxCacheEntry *entry) {
+  if (!cache->bucket_capacity) return;
+  size_t slot = (size_t)entry->hash & (cache->bucket_capacity - 1);
+  DynSyntaxCacheEntry **at = &cache->buckets[slot];
+  while (*at && *at != entry) at = &(*at)->hash_next;
+  if (*at) *at = entry->hash_next;
+  entry->hash_next = NULL;
+}
+static void syntax_cache_unlink_lru(DynSyntaxCache *cache, DynSyntaxCacheEntry *entry) {
+  if (entry->prev) entry->prev->next = entry->next;
+  else cache->entries = entry->next;
+  if (entry->next) entry->next->prev = entry->prev;
+  else cache->tail = entry->prev;
+  entry->prev = entry->next = NULL;
+}
+static void syntax_cache_push_front(DynSyntaxCache *cache, DynSyntaxCacheEntry *entry) {
+  entry->prev = NULL;
+  entry->next = cache->entries;
+  if (cache->entries) cache->entries->prev = entry;
+  else cache->tail = entry;
+  cache->entries = entry;
+}
+static void syntax_cache_promote(DynSyntaxCache *cache, DynSyntaxCacheEntry *entry) {
+  if (entry == cache->entries) return;
+  syntax_cache_unlink_lru(cache, entry);
+  syntax_cache_push_front(cache, entry);
+}
+static void syntax_cache_drop(DynSyntaxCache *cache, DynSyntaxCacheEntry *entry) {
+  syntax_cache_unlink_hash(cache, entry);
+  syntax_cache_unlink_lru(cache, entry);
   cache->bytes -= entry->charge;
   --cache->count;
   free(entry->path); free(entry->text);
   exp_snapshot_release(entry->snapshot); free(entry);
 }
 void dyn_syntax_cache_clear(DynSyntaxCache *cache) {
-  while (cache->entries) syntax_cache_drop(cache, &cache->entries);
+  while (cache->entries) syntax_cache_drop(cache, cache->entries);
+  free(cache->buckets);
+  cache->buckets = NULL;
+  cache->bucket_capacity = 0;
+  cache->tail = NULL;
   if (cache->rewrites && cache->release_rewrites) cache->release_rewrites(cache->rewrites);
   cache->rewrites = NULL;
 }
@@ -43,6 +106,7 @@ static void syntax_cache_store(DynSyntaxCache *cache, const DynSource *source,
   if (tree->count > (limit - charge) / sizeof(ExpNode)) return;
   charge += (size_t)tree->count * sizeof(ExpNode) + tree->error_count * sizeof(ExpSyntaxError);
   if (charge > limit) return;
+  if (!cache->bucket_capacity && !syntax_cache_rehash(cache, 64)) return;
   DynSyntaxCacheEntry *entry = calloc(1, sizeof(*entry));
   if (!entry) return;
   entry->path = malloc(path_bytes);
@@ -54,33 +118,37 @@ static void syntax_cache_store(DynSyntaxCache *cache, const DynSource *source,
   memcpy(entry->text, source->text, source->length);
   entry->text[source->length] = 0;
   entry->length = source->length; entry->charge = charge;
+  entry->hash = syntax_cache_hash(source->path);
   entry->snapshot = snapshot;
-  while (cache->entries &&
-         (cache->count >= entries || charge > limit - cache->bytes)) {
-    DynSyntaxCacheEntry **last = &cache->entries;
-    while ((*last)->next) last = &(*last)->next;
-    syntax_cache_drop(cache, last);
-  }
-  entry->next = cache->entries; cache->entries = entry;
+  DynSyntaxCacheEntry *existing = syntax_cache_find(cache, source->path, entry->hash);
+  if (existing) syntax_cache_drop(cache, existing);
+  while (cache->tail &&
+         (cache->count >= entries || cache->bytes > limit || charge > limit - cache->bytes))
+    syntax_cache_drop(cache, cache->tail);
+  if ((cache->count + 1) * 2 > cache->bucket_capacity)
+    syntax_cache_rehash(cache, cache->bucket_capacity * 2);
+  size_t slot = (size_t)entry->hash & (cache->bucket_capacity - 1);
+  entry->hash_next = cache->buckets[slot];
+  cache->buckets[slot] = entry;
+  syntax_cache_push_front(cache, entry);
   ++cache->count; cache->bytes += charge;
 }
 static ExpSnapshot *source_parse(DynSource *source, ExpSnapshotError *error) {
   DynSyntaxCache *cache = source->path ? source->context.syntax_cache : NULL;
   bool readonly = source->context.syntax_cache_readonly;
   if (cache) {
-    for (DynSyntaxCacheEntry **at = &cache->entries; *at; at = &(*at)->next) {
-      DynSyntaxCacheEntry *entry = *at;
-      if (strcmp(entry->path, source->path)) continue;
+    uint64_t hash = syntax_cache_hash(source->path);
+    DynSyntaxCacheEntry *entry = syntax_cache_find(cache, source->path, hash);
+    if (entry) {
       if (entry->length == source->length &&
           !memcmp(entry->text, source->text, source->length) &&
           exp_snapshot_retain(entry->snapshot)) {
         ++cache->hits;
-        *at = entry->next; entry->next = cache->entries; cache->entries = entry;
+        syntax_cache_promote(cache, entry);
         *error = (ExpSnapshotError){EXP_OK, NULL, 0, NULL};
         return entry->snapshot;
       }
-      if (!readonly) syntax_cache_drop(cache, at);
-      break;
+      if (!readonly) syntax_cache_drop(cache, entry);
     }
     ++cache->misses;
   }

@@ -125,7 +125,7 @@ fn name(encoded: der.Element) bool {
           }
           if previous[i] > entry.value.encoded[i] { return false }
         }
-        if !decided && previous.len > entry.value.encoded.len { return false }
+        if !decided && previous.len >= entry.value.encoded.len { return false }
       }
       previous = entry.value.encoded
       pair := der.enter(entry.value)
@@ -327,9 +327,11 @@ fn san(source: []const u8) !CertErr {
     if tag == 130 {
       dns := value.value.content
       if dns.len > 2 && dns[0] == '*' && dns[1] == '.' {
-        dns = dns[2..]
+        suffix := dns[2..]
+        if !bytes.contains(suffix, ".") || !dns_name(suffix) { fail .Malformed }
+      } else {
+        if !dns_name(dns) { fail .Malformed }
       }
-      if !dns_name(dns) { fail .Malformed }
     }
     if tag == 135 && value.value.content.len != 4 && value.value.content.len != 16 {
       fail .Malformed
@@ -470,12 +472,13 @@ fn dns_name(source: []const u8) bool {
 fn dns_match(presented: []const u8, reference: []const u8) bool {
   if presented.len > 2 && presented[0] == '*' && presented[1] == '.' {
     suffix := presented[2..]
-    if !dns_name(suffix) { return false }
+    if !bytes.contains(suffix, ".") || !dns_name(suffix) { return false }
     first_dot: usize = 0
     for first_dot < reference.len && reference[first_dot] != '.' {
       first_dot += 1
     }
     if first_dot == 0 || first_dot == reference.len { return false }
+    if first_dot >= 4 && bytes.equal_ascii_fold(reference[..4], "xn--") { return false }
     return bytes.equal_ascii_fold(suffix, reference[first_dot + 1..])
   }
   return dns_name(presented) && bytes.equal_ascii_fold(presented, reference)

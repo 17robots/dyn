@@ -968,6 +968,7 @@ void dyn_source_free(DynSource *s) {
    compiler/, an installed SDK under share/dyn/. */
 static bool sdk_within(const char *root, const char *path) {
   size_t n = strlen(root);
+  if (n == 1 && root[0] == '/') return path[0] == '/';
   return !strncmp(root, path, n) && (path[n] == 0 || path[n] == '/');
 }
 static char *resolve_configured_sdk(const char *path, bool *oom) {
@@ -991,10 +992,24 @@ static char *resolve_configured_sdk(const char *path, bool *oom) {
 }
 bool dyn_sdk_path(const char *path) {
   static const char *const roots[] = {"core/", "heap/", "std/", "vendor/"};
-  for (size_t i = 0; path && i < sizeof(roots) / sizeof(roots[0]); ++i)
-    if (!strncmp(path, roots[i], strlen(roots[i])))
-      return true;
-  return false;
+  if (!path || strchr(path, '\\'))
+    return false;
+  bool matched = false;
+  for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); ++i)
+    if (!strncmp(path, roots[i], strlen(roots[i]))) {
+      matched = true;
+      break;
+    }
+  if (!matched)
+    return false;
+  for (const char *at = path; *at;) {
+    const char *end = strchr(at, '/');
+    size_t len = end ? (size_t)(end - at) : strlen(at);
+    if (len == 2 && at[0] == '.' && at[1] == '.')
+      return false;
+    at += len + (end ? 1 : 0);
+  }
+  return true;
 }
 char *dyn_sdk_resolve(const char *path, bool *oom) {
   if (!dyn_sdk_path(path)) return NULL;
@@ -1010,14 +1025,28 @@ char *dyn_sdk_resolve(const char *path, bool *oom) {
   if (!slash)
     return NULL;
   *slash = 0;
-  static const char *const places[] = {"%s/../compiler/%s", "%s/../sdk/%s", "%s/../%s", "%s/../share/dyn/%s"};
-  for (size_t i = 0; i < sizeof(places) / sizeof(places[0]); ++i) {
-    char relative[4096];
-    if (snprintf(relative, sizeof(relative), places[i], executable, path) < (int)sizeof(relative)) {
-      char *found = realpath(relative, NULL);
-      if (found)
-        return found;
+  static const char *const bases[] = {"%s/../compiler", "%s/../sdk", "%s/..", "%s/../share/dyn"};
+  for (size_t i = 0; i < sizeof(bases) / sizeof(bases[0]); ++i) {
+    char base_rel[4096];
+    if (snprintf(base_rel, sizeof(base_rel), bases[i], executable) >= (int)sizeof(base_rel))
+      continue;
+    char *base_root = realpath(base_rel, NULL);
+    if (!base_root)
+      continue;
+    char *candidate = dyn_path_join(base_root, path);
+    if (!candidate) {
+      *oom = true;
+      free(base_root);
+      return NULL;
     }
+    char *found = realpath(candidate, NULL);
+    free(candidate);
+    if (found && sdk_within(base_root, found)) {
+      free(base_root);
+      return found;
+    }
+    free(found);
+    free(base_root);
   }
   return NULL;
 }

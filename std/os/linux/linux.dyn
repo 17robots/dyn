@@ -27,7 +27,8 @@ pub fn process_arguments() [][]const u8 in region {
     path[i] = source[i]
     i += 1
   }
-  descriptor := sys.syscall4(sys.Openat, -100, &path[0], 0, 0)
+  // O_CLOEXEC (524288) prevents leaking procfs fd across concurrent exec.
+  descriptor := sys.syscall4(sys.Openat, -100, &path[0], 524288, 0)
   if descriptor < 0 { return no_arguments() }
   value := sys.syscall3(sys.Read, descriptor, &temporary[0], temporary.len)
   _ = sys.syscall1(sys.Close, descriptor)
@@ -83,7 +84,7 @@ struct CStringPointer { value: *u8 }
 
 pub fn pipe() Pipe!io.IoErr {
   descriptors: [2]i32
-  _ = try check(sys.syscall2(sys.Pipe2, &descriptors[0], 0))
+  _ = try check(sys.syscall2(sys.Pipe2, &descriptors[0], 524288))
   return Pipe{ input: descriptors[0], output: descriptors[1] }
 }
 pub fn duplicate_to(descriptor: isize, target: isize) isize!io.IoErr {
@@ -150,7 +151,7 @@ pub fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr {
     if name_byte == 0 || name_byte == '=' { fail .InvalidInput }
   }
   path := "/proc/self/environ\0"
-  descriptor := try check(sys.syscall4(sys.Openat, -100, &path[0], 0, 0))
+  descriptor := try check(sys.syscall4(sys.Openat, -100, &path[0], 524288, 0))
   defer _ = sys.syscall1(sys.Close, descriptor)
   scratch: [4096]u8
   position: usize = 0
@@ -258,12 +259,17 @@ pub struct Stack { bytes: []u8, code: isize }
 // access below it so an overflow faults instead of writing into the next
 // mapping. size must leave room for the guard and rounding below #max(usize).
 pub fn stack_map(size: usize) Stack {
+  if size > #max(usize) - StackGuard - 4095 { return Stack{ code: -22 } }
   usable := (size + 4095) / 4096 * 4096
   total := StackGuard + usable
   address := sys.syscall6(sys.Mmap, 0, total, 3, 16418, -1, 0)
   if address < 0 { return Stack{ code: address } }
   base := #cast(*u8, address)
-  _ = sys.syscall3(sys.Mprotect, base, StackGuard, 0)
+  prot := sys.syscall3(sys.Mprotect, base, StackGuard, 0)
+  if prot < 0 {
+    _ = sys.syscall2(sys.Munmap, base, total)
+    return Stack{ code: prot }
+  }
   // With transparent huge pages set to "always", touching the top of a
   // 2 MiB or larger stack faults a whole 2 MiB page instead of one 4 KiB page.
   if usable >= 2 * 1024 * 1024 {

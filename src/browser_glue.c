@@ -87,6 +87,7 @@ static bool wasm_imports(const uint8_t *data, size_t size, ImportNames *out) {
         if (kind == 0) {
           if (!leb(data, end, &at, &index)) return false;
         } else if (kind == 1) {
+          if (at >= end) return false;
           at += 1;
           uint32_t flags, value;
           if (!leb(data, end, &at, &flags) || !leb(data, end, &at, &value)) return false;
@@ -96,6 +97,7 @@ static bool wasm_imports(const uint8_t *data, size_t size, ImportNames *out) {
           if (!leb(data, end, &at, &flags) || !leb(data, end, &at, &value)) return false;
           if ((flags & 1) && !leb(data, end, &at, &value)) return false;
         } else if (kind == 3) {
+          if (end - at < 2) return false;
           at += 2;
         } else return false;
         if (kind || module_length != 3 || memcmp(module, "env", 3)) continue;

@@ -466,6 +466,7 @@ static bool frames_a64(BackendDwarf *d,BackendDwarfOutput *out) {
     PUT(bytes(b,prologue,sizeof(prologue))); size_t pc=f->begin+8;
     for (size_t j=f->first_epilogue;j<f->last_epilogue;++j) {
       size_t after_ldp=d->epilogues[j]+8; /* mov sp, x29; ldp x29, x30, [sp], #16 */
+      if (after_ldp < pc) continue;
       PUT(advance(b,(after_ldp-pc)/4));
       const unsigned char epilogue[]={0x0a,0x0c,31,0,0xc0|29,0xc0|30,0x41,0x0b};
       PUT(bytes(b,epilogue,sizeof(epilogue))); pc=after_ldp+4;
@@ -492,6 +493,7 @@ static bool frames_riscv(BackendDwarf *d,BackendDwarfOutput *out) {
     PUT(bytes(b,prologue,sizeof(prologue))); size_t pc=f->prologue+16;
     for (size_t j=f->first_epilogue;j<f->last_epilogue;++j) {
       size_t after_sp=d->epilogues[j]+4;
+      if (after_sp < pc) continue;
       PUT(advance(b,(after_sp-pc)/4));
       const unsigned char epilogue[]={0x0a,0x0c,2,16,0x41,0xc0|8,0x41,0xc0|1,0x41,0x0e,0,0x41,0x0b};
       PUT(bytes(b,epilogue,sizeof(epilogue))); pc=after_sp+16;
@@ -544,6 +546,7 @@ static bool frames(BackendDwarf *d,BackendDwarfOutput *out) {
     PUT(bytes(b,prologue,sizeof(prologue))); size_t pc=f->begin+4;
     for (size_t j=f->first_epilogue;j<f->last_epilogue;++j) {
       size_t after_leave=d->epilogues[j]+1;
+      if (after_leave < pc) continue;
       PUT(advance(b,after_leave-pc));
       const unsigned char epilogue[]={0x0a,0x0c,7,8,0xc6,0x41,0x0b};
       PUT(bytes(b,epilogue,sizeof(epilogue))); pc=after_leave+1;
