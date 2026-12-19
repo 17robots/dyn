@@ -1,16 +1,20 @@
-// Batched renderer: every rectangle and glyph goes into one vertex stream
-// drawn by a single shader, with a draw call only when the clip changes or the
-// stream fills. Rectangles are signed-distance shapes with rounded corners;
-// glyphs come from a cached atlas texture, uploaded once per code point.
+// Batched renderer: every rectangle, rounded/bordered card, soft shadow, image
+// and multi-font glyph goes into one vertex stream drawn by a single shader,
+// flushing only when the clip, image texture, or stream capacity requires it.
 //
-// Storage: the CPU-side atlas index lives in the Batch value; the vertex
-// stream is caller storage passed to render_batch. One Batch per GL context.
+// Storage: the CPU-side atlas index and texture handle table live in Batch;
+// the vertex stream is caller storage passed to render_batch / render_batch_fonts.
+// One Batch per GL context.
 
-const atlas_size: i32 = 1024
+const atlas_size: i32 = 2048
+const color_atlas_size: i32 = 1024
+const color_atlas_tag: u32 = 0xffffffff
 const index_size: usize = 4096
+const image_limit: usize = 256
 const vertex_floats: usize = 14
 
-struct Entry { codepoint: u32, used: bool, x: i32, y: i32, width: i32, height: i32, x_offset: i32, y_offset: i32, advance: i32 }
+struct Entry { codepoint: u32, font_id: u16, used: bool, rgba: bool, x: i32, y: i32, width: i32, height: i32, x_offset: i32, y_offset: i32, advance: i32 }
+struct ImageSlot { texture: u32, width: i32, height: i32, used: bool }
 
 pub struct Batch {
   api: gl.Api,
@@ -18,22 +22,29 @@ pub struct Batch {
   vao: u32,
   buffer: u32,
   atlas: u32,
+  color_atlas: u32,
   viewport: i32,
   sampler: i32,
+  max_texture: i32,
   entries: [index_size]Entry,
-  // Shelf packer state.
+  images: [image_limit]ImageSlot,
+  // Shelf packer state for R8 glyph atlas and optional RGBA color glyph atlas.
   shelf_x: i32,
   shelf_y: i32,
   shelf_height: i32,
+  color_shelf_x: i32,
+  color_shelf_y: i32,
+  color_shelf_height: i32,
   // Glyph uploads since open; a cache hit uploads nothing.
   uploads: u64,
   draw_calls: u64,
 }
 
-const batch_vertex: []const u8 = "#version 330 core\nlayout(location=0) in vec2 p; layout(location=1) in vec2 t; layout(location=2) in vec4 c;\nlayout(location=3) in vec4 shape; layout(location=4) in vec2 kind;\nuniform vec2 viewport;\nout vec2 uv; out vec4 tint; out vec2 position; out vec4 rect; out vec2 mode;\nvoid main(){uv=t;tint=c;position=p;rect=shape;mode=kind;\ngl_Position=vec4(p.x/viewport.x*2.-1.,1.-p.y/viewport.y*2.,0.,1.);}"
+const batch_vertex: []const u8 = "#version 330 core\nlayout(location=0) in vec2 p; layout(location=1) in vec2 t; layout(location=2) in vec4 c;\nlayout(location=3) in vec4 shape; layout(location=4) in vec2 kind;\nuniform vec2 viewport;\nout vec2 uv; flat out vec4 packed_colors; out vec2 position; flat out vec4 rect; flat out vec2 mode;\nvoid main(){uv=t;packed_colors=c;position=p;rect=shape;mode=kind;\ngl_Position=vec4(p.x/viewport.x*2.-1.,1.-p.y/viewport.y*2.,0.,1.);}"
 
-// The rectangle branch matches software.rounded_coverage.
-const batch_fragment: []const u8 = "#version 330 core\nin vec2 uv; in vec4 tint; in vec2 position; in vec4 rect; in vec2 mode;\nuniform sampler2D image; out vec4 color;\nvoid main(){float a;\nif(mode.y>0.5){a=texture(image,uv).r;}\nelse{float r=mode.x;vec2 q=abs(position-rect.xy)-(rect.zw-vec2(r));\nfloat d=length(max(q,vec2(0.)))+min(max(q.x,q.y),0.)-r;a=clamp(.5-d,0.,1.);}\ncolor=vec4(tint.rgb,tint.a*a);}"
+// Matches software.rounded_coverage, bordered_rect, soft_rect, gradient_rect, draw_line, and draw_image.
+// mode.y: 0=rect/border/shadow, 1=R8 glyph, 2=RGBA image/color glyph, 3=linear gradient rect, 4=antialiased SDF line.
+const batch_fragment: []const u8 = "#version 330 core\nin vec2 uv; flat in vec4 packed_colors; in vec2 position; flat in vec4 rect; flat in vec2 mode;\nuniform sampler2D image; out vec4 color;\nvec4 unpack_rgba(vec2 v){float g=floor(v.x/256.);float r=v.x-g*256.;float a=floor(v.y/256.);float b=v.y-a*256.;return vec4(r,g,b,a)/255.;}\nfloat sdf_box(vec2 p,vec4 sh,float r,float soft){vec2 ih=max(sh.zw-vec2(soft),vec2(0.));float rad=clamp(r,0.,min(ih.x,ih.y));vec2 q=abs(p-sh.xy)-(ih-vec2(rad));return length(max(q,vec2(0.)))+min(max(q.x,q.y),0.)-rad;}\nvoid main(){vec4 fill=unpack_rgba(packed_colors.xy);\nif(mode.y>3.5){vec2 pa=position-rect.xy;vec2 ba=rect.zw-rect.xy;float dn=dot(ba,ba);float h=dn>0.?clamp(dot(pa,ba)/dn,0.,1.):0.;float d=length(pa-ba*h)-mode.x;float a=clamp(.5-d,0.,1.);color=vec4(fill.rgb,fill.a*a);}\nelse if(mode.y>2.5){vec4 cb=unpack_rgba(packed_colors.zw);float t=uv.x>0.5?clamp((position.y-(rect.y-rect.w))/(2.*rect.w),0.,1.):clamp((position.x-(rect.x-rect.z))/(2.*rect.z),0.,1.);vec4 g=mix(fill,cb,t);float a=mode.x>0.?clamp(.5-sdf_box(position,rect,mode.x,0.),0.,1.):1.;color=vec4(g.rgb,g.a*a);}\nelse if(mode.y>1.5){vec4 tex=texture(image,uv);float a=1.;if(mode.x>0.){float d=sdf_box(position,rect,mode.x,0.);a=clamp(.5-d,0.,1.);}color=vec4(tex.rgb*fill.rgb,tex.a*fill.a*a);}\nelse if(mode.y>0.5){float a=texture(image,uv).r;color=vec4(fill.rgb,fill.a*a);}\nelse{float bw=uv.x;float soft=uv.y;float d=sdf_box(position,rect,mode.x,soft);\nif(soft>0.){float t=clamp((soft-d)/(2.*soft),0.,1.);float a=t*t*(3.-2.*t);color=vec4(fill.rgb,fill.a*a);}\nelse if(bw>0.){float outer_a=clamp(.5-d,0.,1.);vec4 brd=unpack_rgba(packed_colors.zw);float bt=clamp(.5+d+bw,0.,1.);float ba=brd.a*bt;float out_a=ba+fill.a*(1.-ba);vec3 out_rgb=out_a>0.?(brd.rgb*ba+fill.rgb*fill.a*(1.-ba))/out_a:vec3(0.);color=vec4(out_rgb,out_a*outer_a);}\nelse{float a=clamp(.5-d,0.,1.);color=vec4(fill.rgb,fill.a*a);}}}"
 
 pub fn open_batch(batch: *Batch, api: gl.Api) !io.IoErr {
   if batch.program != 0 { fail .InvalidInput }
@@ -50,6 +61,7 @@ pub fn open_batch(batch: *Batch, api: gl.Api) !io.IoErr {
     fail .Library(#cast(isize, 0))
   }
   batch.api = api
+  api.get_integer(gl.MaxTextureSize, &batch.max_texture)
   batch.program = api.create_program()
   api.attach_shader(batch.program, vertex)
   api.attach_shader(batch.program, fragment)
@@ -91,11 +103,107 @@ pub fn open_batch(batch: *Batch, api: gl.Api) !io.IoErr {
 
 pub fn close_batch(batch: *Batch) {
   if batch.program == 0 { return }
+  for i in 0..image_limit {
+    if batch.images[i].used && batch.images[i].texture != 0 {
+      batch.api.delete_textures(1, &batch.images[i].texture)
+    }
+  }
   batch.api.delete_program(batch.program)
   batch.api.delete_vertex_arrays(1, &batch.vao)
   batch.api.delete_buffers(1, &batch.buffer)
   batch.api.delete_textures(1, &batch.atlas)
+  if batch.color_atlas != 0 {
+    batch.api.delete_textures(1, &batch.color_atlas)
+  }
   batch.* = Batch{}
+}
+
+// Clears the cached glyph atlas; call after rebuilding fonts (for example on a
+// display scale change).
+pub fn clear_atlas(batch: *Batch) {
+  reset_atlas(batch)
+}
+
+fn upload_rgba_rows(api: *const gl.Api, texture: u32, pixels: []const u8, width, height: i32, stride: usize) !io.IoErr {
+  if width <= 0 || height <= 0 { fail .InvalidInput }
+  w := #cast(usize, width)
+  h := #cast(usize, height)
+  if w > pixels.len / 4 || stride < w * 4 || h > pixels.len / stride { fail .InvalidInput }
+  api.active_texture(gl.Texture0)
+  api.bind_texture(gl.Texture2d, texture)
+  api.bind_buffer(gl.PixelUnpackBuffer, 0)
+  api.pixel_store_i(gl.UnpackAlignment, 1)
+  api.pixel_store_i(gl.UnpackRowLength, 0)
+  api.pixel_store_i(gl.UnpackSkipRows, 0)
+  api.pixel_store_i(gl.UnpackSkipPixels, 0)
+  api.tex_parameter_i(gl.Texture2d, gl.TextureMinFilter, #cast(i32, gl.Linear))
+  api.tex_parameter_i(gl.Texture2d, gl.TextureMagFilter, #cast(i32, gl.Linear))
+  api.tex_parameter_i(gl.Texture2d, gl.TextureWrapS, #cast(i32, gl.ClampToEdge))
+  api.tex_parameter_i(gl.Texture2d, gl.TextureWrapT, #cast(i32, gl.ClampToEdge))
+  if stride == w * 4 {
+    api.tex_image_2d(gl.Texture2d, 0, #cast(i32, gl.Rgba8), width, height, 0, gl.Rgba, gl.UnsignedByte, #cast(rawptr, &pixels[0]))
+  } else {
+    api.tex_image_2d(gl.Texture2d, 0, #cast(i32, gl.Rgba8), width, height, 0, gl.Rgba, gl.UnsignedByte, nil)
+    for row in 0..height {
+      api.tex_sub_image_2d(gl.Texture2d, 0, 0, row, width, 1, gl.Rgba, gl.UnsignedByte, #cast(rawptr, &pixels[#cast(usize, row) * stride]))
+    }
+  }
+}
+
+// Uploads straight-alpha RGBA8 pixel bytes into a GPU texture and returns a
+// nonzero image_id for ui.image / ui.image_uv.
+pub fn upload_image(batch: *Batch, pixels: []const u8, width, height: i32, stride: usize) u32!io.IoErr {
+  if batch.program == 0 { fail .InvalidInput }
+  if width <= 0 || height <= 0 { fail .InvalidInput }
+  if batch.max_texture > 0 && (width > batch.max_texture || height > batch.max_texture) { fail .Capacity }
+  slot_index: usize = image_limit
+  for i in 0..image_limit {
+    if !batch.images[i].used {
+      slot_index = i
+      break
+    }
+  }
+  if slot_index == image_limit { fail .Capacity }
+  api := &batch.api
+  if !healthy(api) { fail .Library(#cast(isize, 0)) }
+  texture: u32 = 0
+  api.gen_textures(1, &texture)
+  if texture == 0 { fail .Library(#cast(isize, 0)) }
+  upload_rgba_rows(api, texture, pixels, width, height, stride) catch err {
+    api.delete_textures(1, &texture)
+    fail err
+  }
+  if !healthy(api) {
+    api.delete_textures(1, &texture)
+    fail .Library(#cast(isize, 0))
+  }
+  batch.images[slot_index] = ImageSlot{ texture: texture, width: width, height: height, used: true }
+  return #cast(u32, slot_index + 1)
+}
+
+// Replaces the RGBA8 pixel contents of a previously uploaded image handle.
+pub fn update_image(batch: *Batch, id: u32, pixels: []const u8, width, height: i32, stride: usize) !io.IoErr {
+  if batch.program == 0 || id == 0 || #cast(usize, id) > image_limit { fail .InvalidInput }
+  slot := &batch.images[#cast(usize, id - 1)]
+  if !slot.used || slot.texture == 0 { fail .InvalidInput }
+  if batch.max_texture > 0 && (width > batch.max_texture || height > batch.max_texture) { fail .Capacity }
+  api := &batch.api
+  if !healthy(api) { fail .Library(#cast(isize, 0)) }
+  try upload_rgba_rows(api, slot.texture, pixels, width, height, stride)
+  if !healthy(api) { fail .Library(#cast(isize, 0)) }
+  slot.width = width
+  slot.height = height
+}
+
+// Releases a previously uploaded GPU image texture.
+pub fn release_image(batch: *Batch, id: u32) {
+  if batch.program == 0 || id == 0 || #cast(usize, id) > image_limit { return }
+  slot := &batch.images[#cast(usize, id - 1)]
+  if !slot.used { return }
+  if slot.texture != 0 {
+    batch.api.delete_textures(1, &slot.texture)
+  }
+  slot.* = ImageSlot{}
 }
 
 fn reset_atlas(batch: *Batch) {
@@ -106,28 +214,54 @@ fn reset_atlas(batch: *Batch) {
   batch.shelf_x = 1
   batch.shelf_y = 0
   batch.shelf_height = 1
+  batch.color_shelf_x = 1
+  batch.color_shelf_y = 0
+  batch.color_shelf_height = 1
+}
+
+fn ensure_color_atlas(batch: *Batch) bool {
+  if batch.color_atlas != 0 { return true }
+  api := &batch.api
+  api.gen_textures(1, &batch.color_atlas)
+  if batch.color_atlas == 0 { return false }
+  api.bind_texture(gl.Texture2d, batch.color_atlas)
+  api.pixel_store_i(gl.UnpackAlignment, 1)
+  api.tex_parameter_i(gl.Texture2d, gl.TextureMinFilter, #cast(i32, gl.Nearest))
+  api.tex_parameter_i(gl.Texture2d, gl.TextureMagFilter, #cast(i32, gl.Nearest))
+  api.tex_parameter_i(gl.Texture2d, gl.TextureWrapS, #cast(i32, gl.ClampToEdge))
+  api.tex_parameter_i(gl.Texture2d, gl.TextureWrapT, #cast(i32, gl.ClampToEdge))
+  api.tex_image_2d(gl.Texture2d, 0, #cast(i32, gl.Rgba8), color_atlas_size, color_atlas_size, 0, gl.Rgba, gl.UnsignedByte, nil)
+  return healthy(api)
 }
 
 struct Stream { data: []f32, count: usize }
 
-fn push_vertex(stream: *Stream, x, y, u, v: f32, tint: ui.Color, shape: [4]f32, radius: f32, glyph: f32) {
+fn pack_rg(color: ui.Color) f32 {
+  return #cast(f32, color.r) + #cast(f32, color.g) * 256.0
+}
+
+fn pack_ba(color: ui.Color) f32 {
+  return #cast(f32, color.b) + #cast(f32, color.a) * 256.0
+}
+
+fn push_vertex(stream: *Stream, x, y, u, v: f32, tint, border: ui.Color, shape: [4]f32, radius: f32, mode: f32) {
   at := stream.count * vertex_floats
   values: [14]f32 = [x, y, u, v,
-    #cast(f32, tint.r) / 255.0, #cast(f32, tint.g) / 255.0, #cast(f32, tint.b) / 255.0, #cast(f32, tint.a) / 255.0,
-    shape[0], shape[1], shape[2], shape[3], radius, glyph]
+    pack_rg(tint), pack_ba(tint), pack_rg(border), pack_ba(border),
+    shape[0], shape[1], shape[2], shape[3], radius, mode]
   for i in 0..vertex_floats {
     stream.data[at + i] = values[i]
   }
   stream.count += 1
 }
 
-fn push_quad(stream: *Stream, x0, y0, x1, y1, u0, v0, u1, v1: f32, tint: ui.Color, shape: [4]f32, radius: f32, glyph: f32) {
-  push_vertex(stream, x0, y0, u0, v0, tint, shape, radius, glyph)
-  push_vertex(stream, x1, y0, u1, v0, tint, shape, radius, glyph)
-  push_vertex(stream, x1, y1, u1, v1, tint, shape, radius, glyph)
-  push_vertex(stream, x0, y0, u0, v0, tint, shape, radius, glyph)
-  push_vertex(stream, x1, y1, u1, v1, tint, shape, radius, glyph)
-  push_vertex(stream, x0, y1, u0, v1, tint, shape, radius, glyph)
+fn push_quad(stream: *Stream, x0, y0, x1, y1, u0, v0, u1, v1: f32, tint, border: ui.Color, shape: [4]f32, radius: f32, mode: f32) {
+  push_vertex(stream, x0, y0, u0, v0, tint, border, shape, radius, mode)
+  push_vertex(stream, x1, y0, u1, v0, tint, border, shape, radius, mode)
+  push_vertex(stream, x1, y1, u1, v1, tint, border, shape, radius, mode)
+  push_vertex(stream, x0, y0, u0, v0, tint, border, shape, radius, mode)
+  push_vertex(stream, x1, y1, u1, v1, tint, border, shape, radius, mode)
+  push_vertex(stream, x0, y1, u0, v1, tint, border, shape, radius, mode)
 }
 
 fn flush(batch: *Batch, stream: *Stream) {
@@ -140,9 +274,10 @@ fn flush(batch: *Batch, stream: *Stream) {
 
 struct Cached { entry: *Entry, full: bool, failed: bool }
 
-// The atlas entry for codepoint, rasterizing and uploading it on a miss.
-fn cached(batch: *Batch, font: software.Font, codepoint: u32) Cached {
-  slot := #cast(usize, #wrapping(codepoint * 2654435761) % #cast(u32, index_size))
+// The atlas entry for (font_id, codepoint), rasterizing and uploading on a miss.
+fn cached(batch: *Batch, stream: *Stream, bound_image: *u32, font: software.Font, font_id: u16, codepoint: u32) Cached {
+  mixed := #wrapping(codepoint * 2654435761 ^ #cast(u32, font_id) * 2246822519)
+  slot := #cast(usize, mixed % #cast(u32, index_size))
   for probe in 0..index_size {
     entry := &batch.entries[(slot + probe) % index_size]
     if !entry.used {
@@ -150,9 +285,40 @@ fn cached(batch: *Batch, font: software.Font, codepoint: u32) Cached {
       if bitmap.width < 0 || bitmap.height < 0 || bitmap.advance < 0 {
         return Cached{ failed: true }
       }
-      if bitmap.width > 0 && (bitmap.stride < #cast(usize, bitmap.width) || #cast(usize, bitmap.width) > bitmap.pixels.len ||
-          bitmap.height > 0 && #cast(usize, bitmap.height - 1) > (bitmap.pixels.len - #cast(usize, bitmap.width)) / bitmap.stride) {
+      row_bytes := #cast(usize, bitmap.width)
+      if bitmap.rgba {
+        row_bytes *= 4
+      }
+      if bitmap.width > 0 && (bitmap.stride < row_bytes || row_bytes > bitmap.pixels.len ||
+          bitmap.height > 0 && #cast(usize, bitmap.height - 1) > (bitmap.pixels.len - row_bytes) / bitmap.stride) {
         return Cached{ failed: true }
+      }
+      if bitmap.rgba {
+        if bitmap.width >= color_atlas_size || bitmap.height >= color_atlas_size { return Cached{ failed: true } }
+        if batch.color_shelf_x + bitmap.width + 1 > color_atlas_size {
+          batch.color_shelf_x = 1
+          batch.color_shelf_y += batch.color_shelf_height + 1
+          batch.color_shelf_height = 1
+        }
+        if batch.color_shelf_y + bitmap.height + 1 > color_atlas_size { return Cached{ full: true } }
+        if bound_image.* != color_atlas_tag {
+          flush(batch, stream)
+          if !ensure_color_atlas(batch) { return Cached{ failed: true } }
+          batch.api.bind_texture(gl.Texture2d, batch.color_atlas)
+          bound_image.* = color_atlas_tag
+        }
+        entry.* = Entry{ codepoint: codepoint, font_id: font_id, used: true, rgba: true, x: batch.color_shelf_x, y: batch.color_shelf_y, width: bitmap.width, height: bitmap.height,
+          x_offset: bitmap.x_offset, y_offset: bitmap.y_offset, advance: bitmap.advance }
+        for row in 0..bitmap.height {
+          batch.api.tex_sub_image_2d(gl.Texture2d, 0, entry.x, entry.y + row, bitmap.width, 1, gl.Rgba, gl.UnsignedByte,
+            #cast(rawptr, &bitmap.pixels[#cast(usize, row) * bitmap.stride]))
+        }
+        batch.uploads += 1
+        batch.color_shelf_x += bitmap.width + 1
+        if bitmap.height > batch.color_shelf_height {
+          batch.color_shelf_height = bitmap.height
+        }
+        return Cached{ entry: entry }
       }
       if bitmap.width >= atlas_size || bitmap.height >= atlas_size { return Cached{ failed: true } }
       if batch.shelf_x + bitmap.width + 1 > atlas_size {
@@ -161,7 +327,12 @@ fn cached(batch: *Batch, font: software.Font, codepoint: u32) Cached {
         batch.shelf_height = 1
       }
       if batch.shelf_y + bitmap.height + 1 > atlas_size { return Cached{ full: true } }
-      entry.* = Entry{ codepoint: codepoint, used: true, x: batch.shelf_x, y: batch.shelf_y, width: bitmap.width, height: bitmap.height,
+      if bound_image.* != 0 {
+        flush(batch, stream)
+        batch.api.bind_texture(gl.Texture2d, batch.atlas)
+        bound_image.* = 0
+      }
+      entry.* = Entry{ codepoint: codepoint, font_id: font_id, used: true, rgba: false, x: batch.shelf_x, y: batch.shelf_y, width: bitmap.width, height: bitmap.height,
         x_offset: bitmap.x_offset, y_offset: bitmap.y_offset, advance: bitmap.advance }
       for row in 0..bitmap.height {
         batch.api.tex_sub_image_2d(gl.Texture2d, 0, entry.x, entry.y + row, bitmap.width, 1, gl.Red, gl.UnsignedByte,
@@ -174,7 +345,7 @@ fn cached(batch: *Batch, font: software.Font, codepoint: u32) Cached {
       }
       return Cached{ entry: entry }
     }
-    if entry.codepoint == codepoint { return Cached{ entry: entry } }
+    if entry.codepoint == codepoint && entry.font_id == font_id { return Cached{ entry: entry } }
   }
   return Cached{ full: true }
 }
@@ -203,21 +374,43 @@ fn glyph_quad(_batch: *Batch, stream: *Stream, entry: *const Entry, x, y: i64, t
     y1 = #cast(i64, clip.y) + #cast(i64, clip.height)
   }
   if x1 <= x0 || y1 <= y0 { return }
-  scale := 1.0 / #cast(f32, atlas_size)
+  size := atlas_size
+  if entry.rgba {
+    size = color_atlas_size
+  }
+  scale := 1.0 / #cast(f32, size)
   u0 := #cast(f32, entry.x + x0 - left) * scale
   v0 := #cast(f32, entry.y + y0 - top) * scale
   u1 := #cast(f32, entry.x + x1 - left) * scale
   v1 := #cast(f32, entry.y + y1 - top) * scale
   none: [4]f32 = [0.0, 0.0, 0.0, 0.0]
-  push_quad(stream, #cast(f32, x0), #cast(f32, y0), #cast(f32, x1), #cast(f32, y1), u0, v0, u1, v1, tint, none, 0.0, 1.0)
+  if entry.rgba {
+    white := ui.Color{ r: 255, g: 255, b: 255, a: tint.a }
+    push_quad(stream, #cast(f32, x0), #cast(f32, y0), #cast(f32, x1), #cast(f32, y1), u0, v0, u1, v1, white, ui.Color{}, none, 0.0, 2.0)
+  } else {
+    push_quad(stream, #cast(f32, x0), #cast(f32, y0), #cast(f32, x1), #cast(f32, y1), u0, v0, u1, v1, tint, ui.Color{}, none, 0.0, 1.0)
+  }
 }
 
 struct Drawn { advance: i64, full: bool, failed: bool }
 
-fn batch_glyph(batch: *Batch, stream: *Stream, font: software.Font, codepoint: u32, x, y: i64, tint: ui.Color, clip: ui.Rect) Drawn {
-  found := cached(batch, font, codepoint)
+fn batch_glyph(batch: *Batch, stream: *Stream, bound_image: *u32, font: software.Font, font_id: u16, codepoint: u32, x, y: i64, tint: ui.Color, clip: ui.Rect) Drawn {
+  found := cached(batch, stream, bound_image, font, font_id, codepoint)
   if found.full { return Drawn{ full: true } }
   if found.failed { return Drawn{ failed: true } }
+  want := #cast(u32, 0)
+  if found.entry.rgba {
+    want = color_atlas_tag
+  }
+  if bound_image.* != want {
+    flush(batch, stream)
+    if found.entry.rgba {
+      batch.api.bind_texture(gl.Texture2d, batch.color_atlas)
+    } else {
+      batch.api.bind_texture(gl.Texture2d, batch.atlas)
+    }
+    bound_image.* = want
+  }
   if stream.count + 6 > stream.data.len / vertex_floats {
     flush(batch, stream)
   }
@@ -225,14 +418,34 @@ fn batch_glyph(batch: *Batch, stream: *Stream, font: software.Font, codepoint: u
   return Drawn{ advance: found.entry.advance }
 }
 
-// Draws commands in order with their clips. vertices holds the stream between
-// draw calls and must fit at least six vertices (84 floats); larger storage
-// means fewer draw calls. A full atlas is cleared between draw calls, so a
-// frame with more distinct glyphs than fit returns Capacity.
+fn select_batch_font(fonts: []const software.Font, font_id: u16) software.Font {
+  index := #cast(usize, font_id)
+  if index < fonts.len { return fonts[index] }
+  return fonts[0]
+}
+
+fn effective_font_id(fonts: []const software.Font, font_id: u16) u16 {
+  if #cast(usize, font_id) < fonts.len { return font_id }
+  return 0
+}
+
+// Draws commands in order with their clips using one font. vertices holds the
+// stream between draw calls and must fit at least six vertices (84 floats).
 pub fn render_batch(batch: *Batch, commands: *const ui.Command, width, height: i32, font: software.Font, vertices: []f32) !io.IoErr {
+  fonts: [1]software.Font = [font]
+  try render_batch_fonts(batch, commands, width, height, fonts[..], vertices)
+}
+
+// Multi-font and image-capable batched renderer. Commands select font slots via
+// command.font_id (falling back to fonts[0]) and GPU textures uploaded via
+// upload_image for Kind.Image.
+pub fn render_batch_fonts(batch: *Batch, commands: *const ui.Command, width, height: i32, fonts: []const software.Font, vertices: []f32) !io.IoErr {
   if batch.program == 0 { fail .InvalidInput }
-  if width < 0 || height < 0 || vertices.len < 6 * vertex_floats || font.glyph == nil || font.line_height <= 0 {
+  if width < 0 || height < 0 || vertices.len < 6 * vertex_floats || fonts.len == 0 {
     fail .InvalidInput
+  }
+  for f in fonts {
+    if f.glyph == nil || f.line_height <= 0 { fail .InvalidInput }
   }
   if width == 0 || height == 0 { return }
   api := &batch.api
@@ -265,13 +478,15 @@ pub fn render_batch(batch: *Batch, commands: *const ui.Command, width, height: i
   api.uniform_1i(batch.sampler, 0)
   stream := Stream{ data: vertices }
   current := ui.Rect{ width: -1 }
+  bound_image: u32 = 0
   command := commands
   for command != nil && command.kind != .None {
     // The scissor is the command's clip; the bounds limit each quad on the
     // CPU, so commands under one clip share a draw call.
     scissor := ui.intersect(command.clip, ui.Rect{ width: width, height: height })
     clip := ui.intersect(scissor, command.bounds)
-    if clip.width > 0 && clip.height > 0 && command.color.a != 0 {
+    visible_color := command.color.a != 0 || (command.kind == .Rectangle && ((command.border_width > 0 && command.border_color.a != 0) || (command.gradient != 0 && command.border_color.a != 0)))
+    if clip.width > 0 && clip.height > 0 && visible_color {
       if scissor.x != current.x || scissor.y != current.y || scissor.width != current.width || scissor.height != current.height {
         flush(batch, &stream)
         api.scissor(scissor.x, height - scissor.y - scissor.height, scissor.width, scissor.height)
@@ -287,17 +502,64 @@ pub fn render_batch(batch: *Batch, commands: *const ui.Command, width, height: i
         x1 := #cast(f32, #cast(i64, b.x) + #cast(i64, b.width))
         y1 := #cast(f32, #cast(i64, b.y) + #cast(i64, b.height))
         shape: [4]f32 = [(x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0) / 2.0, (y1 - y0) / 2.0]
-        push_quad(&stream, x0, y0, x1, y1, 0.0, 0.0, 0.0, 0.0, command.color, shape, #cast(f32, command.radius), 0.0)
+        if command.gradient != 0 {
+          dir: f32 = 0.0
+          if command.gradient == 2 {
+            dir = 1.0
+          }
+          push_quad(&stream, x0, y0, x1, y1, dir, 0.0, dir, 0.0, command.color, command.border_color, shape, #cast(f32, command.radius), 3.0)
+        } else {
+          bw := #cast(f32, command.border_width)
+          if command.border_color.a == 0 {
+            bw = 0.0
+          }
+          soft := #cast(f32, command.softness)
+          push_quad(&stream, x0, y0, x1, y1, bw, soft, bw, soft, command.color, command.border_color, shape, #cast(f32, command.radius), 0.0)
+        }
+      } else if command.kind == .Line {
+        if stream.count + 6 > stream.data.len / vertex_floats {
+          flush(batch, &stream)
+        }
+        b := command.bounds
+        x0 := #cast(f32, b.x)
+        y0 := #cast(f32, b.y)
+        x1 := #cast(f32, #cast(i64, b.x) + #cast(i64, b.width))
+        y1 := #cast(f32, #cast(i64, b.y) + #cast(i64, b.height))
+        seg: [4]f32 = [command.line[0], command.line[1], command.line[2], command.line[3]]
+        push_quad(&stream, x0, y0, x1, y1, 0.0, 0.0, 0.0, 0.0, command.color, ui.Color{}, seg, command.line[4] * 0.5, 4.0)
+      } else if command.kind == .Image {
+        if command.image_id == 0 || #cast(usize, command.image_id) > image_limit { fail .InvalidInput }
+        slot := &batch.images[#cast(usize, command.image_id - 1)]
+        if !slot.used || slot.texture == 0 { fail .InvalidInput }
+        if bound_image != command.image_id {
+          flush(batch, &stream)
+          api.bind_texture(gl.Texture2d, slot.texture)
+          bound_image = command.image_id
+        }
+        if stream.count + 6 > stream.data.len / vertex_floats {
+          flush(batch, &stream)
+        }
+        b := command.bounds
+        x0 := #cast(f32, b.x)
+        y0 := #cast(f32, b.y)
+        x1 := #cast(f32, #cast(i64, b.x) + #cast(i64, b.width))
+        y1 := #cast(f32, #cast(i64, b.y) + #cast(i64, b.height))
+        shape: [4]f32 = [(x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0) / 2.0, (y1 - y0) / 2.0]
+        push_quad(&stream, x0, y0, x1, y1, command.uv[0], command.uv[1], command.uv[2], command.uv[3], command.color, ui.Color{}, shape, #cast(f32, command.radius), 2.0)
       } else if command.kind == .Glyph {
-        drawn := batch_glyph(batch, &stream, font, command.codepoint, command.glyph_x, command.glyph_y, command.color, clip)
+        active_font := select_batch_font(fonts, command.font_id)
+        fid := effective_font_id(fonts, command.font_id)
+        drawn := batch_glyph(batch, &stream, &bound_image, active_font, fid, command.codepoint, command.glyph_x, command.glyph_y, command.color, clip)
         if drawn.full {
           flush(batch, &stream)
           reset_atlas(batch)
-          drawn = batch_glyph(batch, &stream, font, command.codepoint, command.glyph_x, command.glyph_y, command.color, clip)
+          drawn = batch_glyph(batch, &stream, &bound_image, active_font, fid, command.codepoint, command.glyph_x, command.glyph_y, command.color, clip)
         }
         if drawn.full { fail .Capacity }
         if drawn.failed { fail .InvalidInput }
       } else if command.kind == .Text {
+        active_font := select_batch_font(fonts, command.font_id)
+        fid := effective_font_id(fonts, command.font_id)
         x := #cast(i64, command.bounds.x)
         y := #cast(i64, command.bounds.y)
         offset: usize = 0
@@ -310,13 +572,13 @@ pub fn render_batch(batch: *Batch, commands: *const ui.Command, width, height: i
           }
           if codepoint == 10 {
             x = command.bounds.x
-            y += font.line_height
+            y += active_font.line_height
           } else if codepoint != 13 {
-            drawn := batch_glyph(batch, &stream, font, codepoint, x, y, command.color, clip)
+            drawn := batch_glyph(batch, &stream, &bound_image, active_font, fid, codepoint, x, y, command.color, clip)
             if drawn.full {
               flush(batch, &stream)
               reset_atlas(batch)
-              drawn = batch_glyph(batch, &stream, font, codepoint, x, y, command.color, clip)
+              drawn = batch_glyph(batch, &stream, &bound_image, active_font, fid, codepoint, x, y, command.color, clip)
             }
             if drawn.full { fail .Capacity }
             if drawn.failed { fail .InvalidInput }

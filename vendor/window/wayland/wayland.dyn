@@ -86,6 +86,26 @@ pub fn set_swap_interval(window: *Window, interval: i32) !io.IoErr {
 pub fn try_set_clipboard(window: *Window, text: []const u8) !io.IoErr {
   try native.try_set_clipboard(window, text)
 }
+pub fn try_set_clipboard_image(window: *Window, png_bytes: []const u8) !io.IoErr {
+  _ = window
+  _ = png_bytes
+  fail .Unsupported
+}
+pub fn set_clipboard_image(window: *Window, png_bytes: []const u8) {
+  _ = window
+  _ = png_bytes
+}
+pub fn request_paste_image(window: *Window) {
+  _ = window
+}
+pub fn clipboard_image(window: *const Window) []const u8 {
+  _ = window
+  return []
+}
+pub fn dropped_file(window: *const Window) []const u8 {
+  _ = window
+  return []
+}
 pub fn request_paste_snapshot(window: *Window) {
   native.request_paste_snapshot(window)
 }

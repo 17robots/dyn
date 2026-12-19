@@ -39,10 +39,18 @@ pub fn menu_begin(state: *State, label: []const u8, menu: *Menu) bool in region 
   }
   if !menu.open { return false }
   push_parent(state, state.root)
-  panel := build(state, DrawBackground | DrawBorder | FloatingX | FloatingY | Clip, label)
+  panel := build(state, DrawShadow | DrawBackground | DrawBorder | FloatingX | FloatingY | Clip, label)
   panel.axis = 1
   panel.width = children(1.0)
   panel.height = children(1.0)
+  panel.radius = state.theme.radius
+  panel.padding = [4.0 * state.scale, 4.0 * state.scale]
+  panel.gap = 2.0 * state.scale
+  panel.background = state.theme.surface
+  panel.border = state.theme.border
+  panel.shadow_color = state.theme.shadow
+  panel.shadow_softness = 14
+  panel.shadow_offset = [0, 6]
   panel.floating = menu.anchor
   push_parent(state, panel)
   return true
@@ -70,8 +78,15 @@ pub fn tooltip(state: *State, label: []const u8, text: []const u8, target: *cons
     return nil
   }
   push_parent(state, state.root)
-  panel := build(state, DrawBackground | DrawBorder | DrawText | FloatingX | FloatingY, label)
+  panel := build(state, DrawShadow | DrawBackground | DrawBorder | DrawText | FloatingX | FloatingY, label)
   panel.text = #clone(text)
+  panel.radius = state.theme.radius
+  panel.background = state.theme.surface
+  panel.border = state.theme.border
+  panel.foreground = state.theme.text
+  panel.shadow_color = state.theme.shadow
+  panel.shadow_softness = 10
+  panel.shadow_offset = [0, 4]
   panel.width = text_size(6.0, 1.0)
   panel.height = text_size(4.0, 1.0)
   panel.floating[0] = target.rect[0]
@@ -111,6 +126,13 @@ pub fn splitter(state: *State, label: []const u8, axis: u8, extent: f32, minimum
     divider.height = pixels(6.0, 1.0)
   }
   result := signal(state, divider)
+  if result.hovered || result.dragging {
+    if axis == 0 {
+      state.cursor = .ResizeX
+    } else {
+      state.cursor = .ResizeY
+    }
+  }
   if result.pressed {
     split.start = split.position
   }
@@ -140,4 +162,438 @@ pub fn splitter(state: *State, label: []const u8, axis: u8, extent: f32, minimum
     split.position = available - low
   }
   return result
+}
+
+// An elevated rounded container with subtle border, shadow, padding and child
+// gap. Build its children between card_begin and card_end.
+pub fn card_begin(state: *State, label: []const u8) *Box in region {
+  card := build(state, DrawShadow | DrawBackground | DrawBorder, label)
+  card.axis = 1
+  card.width = percent(1.0, 0.0)
+  card.height = children(1.0)
+  card.radius = #cast(i32, 10.0 * state.scale + 0.5)
+  card.padding = [14.0 * state.scale, 12.0 * state.scale]
+  card.gap = 8.0 * state.scale
+  card.background = state.theme.surface
+  card.border = state.theme.border
+  card.shadow_color = state.theme.shadow
+  card.shadow_softness = #cast(i32, 14.0 * state.scale + 0.5)
+  card.shadow_offset = [0, #cast(i32, 5.0 * state.scale + 0.5)]
+  push_parent(state, card)
+  return card
+}
+
+pub fn card_end(state: *State) {
+  pop_parent(state)
+}
+
+// A pill-shaped status badge tinted with accent color.
+pub fn badge(state: *State, text: []const u8, tint: ui.Color) Signal in region {
+  pill := build(state, DrawBackground | DrawBorder | DrawText | CenterText, text)
+  pill.width = text_size(9.0, 1.0)
+  pill.height = text_size(3.0, 1.0)
+  pill.radius = 999
+  pill.background = ui.Color{ r: tint.r, g: tint.g, b: tint.b, a: 46 }
+  pill.border = ui.Color{ r: tint.r, g: tint.g, b: tint.b, a: 130 }
+  pill.foreground = tint
+  return signal(state, pill)
+}
+
+// A rounded horizontal progress bar for fraction in 0..1.
+pub fn progress(state: *State, label: []const u8, fraction: f32) *Box in region {
+  clamped := fraction
+  if clamped < 0.0 {
+    clamped = 0.0
+  }
+  if clamped > 1.0 {
+    clamped = 1.0
+  }
+  track := build(state, DrawBackground | DrawBorder | Clip, label)
+  track.axis = 0
+  track.width = percent(1.0, 0.0)
+  track.height = pixels(8.0, 1.0)
+  track.radius = #cast(i32, 4.0 * state.scale + 0.5)
+  track.background = ui.Color{ r: state.theme.text.r, g: state.theme.text.g, b: state.theme.text.b, a: 20 }
+  track.border = state.theme.border
+  push_parent(state, track)
+  fill := build(state, DrawBackground, "##bar-fill")
+  fill.width = percent(clamped, 1.0)
+  fill.height = percent(1.0, 1.0)
+  fill.radius = track.radius
+  fill.background = state.theme.accent
+  pop_parent(state)
+  return track
+}
+
+// A subtle 1-pixel horizontal divider line.
+pub fn divider(state: *State, label: []const u8) *Box in region {
+  line := build(state, DrawBackground, label)
+  line.width = percent(1.0, 0.0)
+  line.height = pixels(1.0 / state.scale, 1.0)
+  line.background = state.theme.border
+  return line
+}
+
+// A pill-shaped boolean toggle switch with a sliding circular thumb and label.
+pub fn toggle(state: *State, label: []const u8, value: *bool) Signal in region {
+  row_box := build(state, Focusable | Clickable, label)
+  row_box.axis = 0
+  row_box.align = .Center
+  row_box.gap = 10.0 * state.scale
+  row_box.width = children(1.0)
+  row_box.height = children(1.0)
+  result := signal(state, row_box)
+  if result.clicked {
+    value.* = !value.*
+  }
+  push_parent(state, row_box)
+  track := build(state, DrawBackground | DrawBorder, "##track")
+  track.width = pixels(38.0, 1.0)
+  track.height = pixels(20.0, 1.0)
+  track.radius = 999
+  if value.* {
+    track.background = state.theme.accent
+    track.border = state.theme.accent
+  } else {
+    track.background = state.theme.control
+    track.border = state.theme.border
+  }
+  push_parent(state, track)
+  knob := build(state, DrawBackground | FloatingX | FloatingY, "##knob")
+  knob.width = pixels(14.0, 1.0)
+  knob.height = pixels(14.0, 1.0)
+  knob.radius = 999
+  knob.background = ui.Color{ r: 255, g: 255, b: 255, a: 245 }
+  knob_x := 3.0 * state.scale
+  if value.* {
+    knob_x = 21.0 * state.scale
+  }
+  knob.floating = [knob_x, 3.0 * state.scale]
+  pop_parent(state)
+  shown := display_text(label)
+  if shown.len != 0 {
+    txt := build_key(state, DrawText, key(row_box.key, "##lbl"), #clone(shown))
+    txt.width = text_size(2.0, 1.0)
+    txt.height = text_size(2.0, 1.0)
+    txt.foreground = state.theme.text
+  }
+  pop_parent(state)
+  return result
+}
+
+// A circular radio button selecting index into selected.
+pub fn radio(state: *State, label: []const u8, selected: *usize, index: usize) Signal in region {
+  row_box := build(state, Focusable | Clickable, label)
+  row_box.axis = 0
+  row_box.align = .Center
+  row_box.gap = 8.0 * state.scale
+  row_box.width = children(1.0)
+  row_box.height = children(1.0)
+  result := signal(state, row_box)
+  if result.clicked {
+    selected.* = index
+  }
+  on := selected.* == index
+  push_parent(state, row_box)
+  ring := build(state, DrawBackground | DrawBorder, "##ring")
+  ring.width = pixels(16.0, 1.0)
+  ring.height = pixels(16.0, 1.0)
+  ring.radius = 999
+  ring.background = state.theme.control
+  if on {
+    ring.border = state.theme.accent
+    ring.border_width = 2
+  } else {
+    ring.border = state.theme.border
+  }
+  if on {
+    push_parent(state, ring)
+    dot := build(state, DrawBackground | FloatingX | FloatingY, "##dot")
+    dot.width = pixels(8.0, 1.0)
+    dot.height = pixels(8.0, 1.0)
+    dot.radius = 999
+    dot.background = state.theme.accent
+    dot.floating = [4.0 * state.scale, 4.0 * state.scale]
+    pop_parent(state)
+  }
+  shown := display_text(label)
+  if shown.len != 0 {
+    txt := build_key(state, DrawText, key(row_box.key, "##lbl"), #clone(shown))
+    txt.width = text_size(2.0, 1.0)
+    txt.height = text_size(2.0, 1.0)
+    txt.foreground = state.theme.text
+  }
+  pop_parent(state)
+  return result
+}
+
+// A dropdown selector button. When open, call combo_popup(state, label, options, selected, menu)
+// at the end of the frame (after ordinary content) so the dropdown menu draws above everything.
+pub fn combo(state: *State, label: []const u8, options: []const []const u8, selected: *usize, menu: *Menu) Signal in region {
+  if options.len != 0 && selected.* >= options.len {
+    selected.* = 0
+  }
+  btn := build(state, Focusable | Clickable | DrawBackground | DrawBorder | HotAnimation | ActiveAnimation, label)
+  btn.axis = 0
+  btn.align = .Center
+  btn.padding = [10.0 * state.scale, 5.0 * state.scale]
+  btn.gap = 8.0 * state.scale
+  btn.width = pixels(190.0, 0.5)
+  btn.height = children(1.0)
+  btn.radius = state.theme.radius
+  result := signal(state, btn)
+  if result.clicked {
+    menu.open = !menu.open
+  }
+  menu.anchor[0] = btn.rect[0]
+  menu.anchor[1] = btn.rect[3] + 2.0 * state.scale
+  push_parent(state, btn)
+  current: []const u8 = ""
+  if options.len != 0 {
+    current = options[selected.*]
+  }
+  lbl := build_key(state, DrawText, key(btn.key, "##val"), #clone(current))
+  lbl.width = text_size(2.0, 0.0)
+  lbl.height = text_size(2.0, 1.0)
+  lbl.foreground = state.theme.text
+  _ = spacer(state, "##sp", percent(1.0, 0.0), pixels(1.0, 1.0))
+  arrow: []const u8 = "v"
+  if menu.open {
+    arrow = "^"
+  }
+  caret := build_key(state, DrawText, key(btn.key, "##arr"), #clone(arrow))
+  caret.width = text_size(2.0, 1.0)
+  caret.height = text_size(2.0, 1.0)
+  caret.foreground = state.theme.muted
+  pop_parent(state)
+  return result
+}
+
+// Renders the floating option list for a combo. Call after ordinary content so
+// it draws on top. Returns true when the user picked an option this frame.
+pub fn combo_popup(state: *State, label: []const u8, options: []const []const u8, selected: *usize, menu: *Menu) bool in region {
+  if !menu_begin(state, label, menu) { return false }
+  panel := parent(state)
+  panel.width = pixels(190.0, 1.0)
+  picked := false
+  for i in 0..options.len {
+    item := build_key(state, Focusable | Clickable | DrawBackground | DrawText | HotAnimation | ActiveAnimation, key_number(panel.key, i), #clone(options[i]))
+    item.width = percent(1.0, 0.0)
+    item.height = text_size(5.0, 1.0)
+    item.radius = state.theme.radius - 2
+    if item.radius < 2 { item.radius = 2 }
+    if i == selected.* {
+      item.background = state.theme.accent
+      item.foreground = ui.Color{ r: 255, g: 255, b: 255, a: 255 }
+    } else {
+      item.background = ui.Color{ r: 0, g: 0, b: 0, a: 0 }
+      item.foreground = state.theme.text
+    }
+    sig := signal(state, item)
+    if sig.clicked {
+      selected.* = i
+      menu.open = false
+      picked = true
+    }
+  }
+  menu_end(state)
+  return picked
+}
+
+// A collapsible section / tree header. When it returns true, build child items
+// and finish with section_end(state).
+pub fn section_begin(state: *State, label: []const u8, open: *bool) bool in region {
+  wrapper := build(state, 0, label)
+  wrapper.axis = 1
+  wrapper.width = percent(1.0, 0.0)
+  wrapper.height = children(1.0)
+  wrapper.gap = 6.0 * state.scale
+  push_parent(state, wrapper)
+
+  header := build(state, Focusable | Clickable | DrawBackground | DrawBorder | HotAnimation | ActiveAnimation, "##hdr")
+  header.axis = 0
+  header.align = .Center
+  header.width = percent(1.0, 0.0)
+  header.height = children(1.0)
+  header.padding = [10.0 * state.scale, 6.0 * state.scale]
+  header.gap = 8.0 * state.scale
+  header.radius = state.theme.radius
+  sig := signal(state, header)
+  if sig.clicked {
+    open.* = !open.*
+  }
+  push_parent(state, header)
+  glyph: []const u8 = ">"
+  if open.* {
+    glyph = "v"
+  }
+  ind := build_key(state, DrawText, key(header.key, "##ind"), #clone(glyph))
+  ind.width = pixels(12.0, 1.0)
+  ind.height = text_size(2.0, 1.0)
+  ind.foreground = state.theme.accent
+  shown := display_text(label)
+  title := build_key(state, DrawText, key(header.key, "##title"), #clone(shown))
+  title.width = text_size(2.0, 0.0)
+  title.height = text_size(2.0, 1.0)
+  title.foreground = state.theme.text
+  pop_parent(state)
+
+  if !open.* {
+    pop_parent(state)
+    return false
+  }
+  body := build(state, 0, "##body")
+  body.axis = 1
+  body.width = percent(1.0, 0.0)
+  body.height = children(1.0)
+  body.padding = [14.0 * state.scale, 2.0 * state.scale]
+  body.gap = 6.0 * state.scale
+  push_parent(state, body)
+  return true
+}
+
+pub fn section_end(state: *State) {
+  pop_parent(state)
+  pop_parent(state)
+}
+
+// A backdrop-dimmed centered modal dialog. Build after ordinary content so it
+// draws above everything and traps clicks behind it. Closes on Escape or
+// clicking the dimmed backdrop. When it returns true, build content and call
+// modal_end(state).
+pub fn modal_begin(state: *State, label: []const u8, open: *bool, dialog_width: f32) bool in region {
+  if state.input.escape {
+    open.* = false
+  }
+  if !open.* { return false }
+  push_parent(state, state.root)
+  backdrop := build(state, Clickable | DrawBackground | AbsoluteX | AbsoluteY, label)
+  backdrop.floating = [0.0, 0.0]
+  backdrop.width = percent(1.0, 1.0)
+  backdrop.height = percent(1.0, 1.0)
+  backdrop.background = ui.Color{ r: 0, g: 0, b: 0, a: 145 }
+  backdrop_sig := signal(state, backdrop)
+
+  dialog := build(state, Clickable | DrawShadow | DrawBackground | DrawBorder | AbsoluteX | AbsoluteY | Clip, "##dialog")
+  dialog.axis = 1
+  dialog.width = pixels(dialog_width, 1.0)
+  dialog.height = children(1.0)
+  dialog.padding = [18.0 * state.scale, 16.0 * state.scale]
+  dialog.gap = 12.0 * state.scale
+  dialog.radius = #cast(i32, 12.0 * state.scale + 0.5)
+  dialog.background = state.theme.surface
+  dialog.border = state.theme.border
+  dialog.shadow_color = ui.Color{ r: 0, g: 0, b: 0, a: 165 }
+  dialog.shadow_softness = #cast(i32, 24.0 * state.scale + 0.5)
+  dialog.shadow_offset = [0, #cast(i32, 10.0 * state.scale + 0.5)]
+  dw := dialog_width * state.scale
+  dh := dialog.size[1]
+  if dh <= 0.0 {
+    dh = 220.0 * state.scale
+  }
+  dx := (state.root.size[0] - dw) * 0.5
+  dy := (state.root.size[1] - dh) * 0.5
+  if dx < 12.0 * state.scale { dx = 12.0 * state.scale }
+  if dy < 12.0 * state.scale { dy = 12.0 * state.scale }
+  dialog.floating = [dx, dy]
+  _ = signal(state, dialog)
+  if backdrop_sig.clicked {
+    open.* = false
+  }
+  push_parent(state, dialog)
+  return true
+}
+
+pub fn modal_end(state: *State) {
+  pop_parent(state)
+  pop_parent(state)
+}
+
+// An antialiased vector sparkline chart plotting values (normalized automatically
+// between their min and max, or 0..1 when flat).
+pub fn sparkline(state: *State, label: []const u8, values: []const f32, line_color: ui.Color, height: Size) *Box in region {
+  chart := build(state, DrawBackground | DrawBorder | DrawLines | Clip, label)
+  chart.width = percent(1.0, 0.0)
+  chart.height = height
+  chart.radius = state.theme.radius
+  chart.padding = [10.0 * state.scale, 10.0 * state.scale]
+  chart.background = ui.Color{ r: state.theme.control.r, g: state.theme.control.g, b: state.theme.control.b, a: 150 }
+  chart.border = state.theme.border
+  chart.foreground = line_color
+  chart.line_width = 2.2
+  if values.len >= 2 {
+    lo := values[0]
+    hi := values[0]
+    for v in values {
+      if v < lo { lo = v }
+      if v > hi { hi = v }
+    }
+    span := hi - lo
+    if span <= 0.0001 {
+      span = 1.0
+      lo -= 0.5
+    }
+    pts := #alloc([][2]f32, values.len)
+    denom := #cast(f32, values.len - 1)
+    for i in 0..values.len {
+      pts[i] = [#cast(f32, i) / denom, (values[i] - lo) / span]
+    }
+    chart.points = pts
+  }
+  return chart
+}
+
+// One styled inline run for box.rich_text (mixed fonts, colors, inline code
+// backgrounds, and underlines).
+pub struct RichSpan {
+  text: []const u8,
+  color: ui.Color,
+  background: ui.Color,
+  font_id: u16,
+  underline: bool,
+}
+
+// Renders a horizontal flow of attributed inline spans (e.g. prose + inline
+// monospace code pills + colored highlights + underlined links).
+pub fn rich_text(state: *State, label: []const u8, spans: []const RichSpan) *Box in region {
+  container := build(state, 0, label)
+  container.axis = 0
+  container.align = .Center
+  container.width = percent(1.0, 0.0)
+  container.height = children(1.0)
+  container.gap = 4.0 * state.scale
+  push_parent(state, container)
+  for i in 0..spans.len {
+    sp := spans[i]
+    flags := DrawText
+    if sp.background.a != 0 {
+      flags |= DrawBackground
+    }
+    run := build_key(state, flags, key_number(container.key, i), #clone(sp.text))
+    run.font_id = sp.font_id
+    run.foreground = sp.color
+    if sp.color.a == 0 {
+      run.foreground = state.theme.text
+    }
+    if sp.background.a != 0 {
+      run.background = sp.background
+      run.radius = 4
+      run.width = text_size(5.0, 1.0)
+      run.height = text_size(2.0, 1.0)
+    } else {
+      run.width = text_size(0.0, 1.0)
+      run.height = text_size(2.0, 1.0)
+    }
+    if sp.underline {
+      push_parent(state, run)
+      ul := build_key(state, DrawBackground | FloatingX | FloatingY, key_number(run.key, 999), "")
+      ul.width = percent(1.0, 1.0)
+      ul.height = pixels(1.0 / state.scale, 1.0)
+      ul.floating = [0.0, font_line_height(state, sp.font_id)]
+      ul.background = run.foreground
+      pop_parent(state)
+    }
+  }
+  pop_parent(state)
+  return container
 }

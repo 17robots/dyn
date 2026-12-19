@@ -1,0 +1,35 @@
+use ui "heap/ui"
+
+// Emits HarfBuzz/FriBidi shaped glyphs from a vendor/text/layout Layout into a
+// heap/ui.Context. font_for maps each shaped glyph's face handle (glyph.font)
+// to a ui font_id slot (pass nil to use slot 0 for all glyphs). Pair with
+// heap/ui/font.cache_glyph_id_renderer for each face slot.
+pub fn draw(context: *ui.Context, bounds: ui.Rect, value: *const Layout, tint: ui.Color, font_for: fn(rawptr, rawptr) u16, font_data: rawptr) in region {
+  if value == nil { return }
+  for g in value.glyphs {
+    if g.hidden { continue }
+    gx := bounds.x + g.x + g.x_offset
+    gy := bounds.y + g.y - g.y_offset
+    if gx != gx || gy != gy || gx < -8589934592.0 || gx > 8589934592.0 || gy < -8589934592.0 || gy > 8589934592.0 {
+      continue
+    }
+    fid: u16 = 0
+    if font_for != nil {
+      fid = font_for(font_data, g.font)
+    }
+    ui.glyph_font(context, bounds, g.id, #cast(i64, math.floor(gx + 0.5)), #cast(i64, math.floor(gy + 0.5)), tint, fid)
+  }
+}
+
+// Draws visual selection rectangles produced by selection(...) into ui.Context.
+pub fn draw_selection(context: *ui.Context, bounds: ui.Rect, rects: []const SelectionRect, color: ui.Color) in region {
+  for r in rects {
+    rx := #cast(i32, math.floor(bounds.x + r.x + 0.5))
+    ry := #cast(i32, math.floor(bounds.y + r.y + 0.5))
+    rw := #cast(i32, math.floor(r.width + 0.5))
+    rh := #cast(i32, math.floor(r.height + 0.5))
+    if rw > 0 && rh > 0 {
+      ui.rectangle(context, ui.Rect{ x: rx, y: ry, width: rw, height: rh }, color)
+    }
+  }
+}

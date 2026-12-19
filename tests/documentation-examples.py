@@ -20,7 +20,7 @@ programs = [(path, source) for path in documents
             and not re.search(r'^use (?:[A-Za-z_][A-Za-z0-9_]* )?"vendor/[^"]*/raw"', source, re.M)
             # Browser programs run in a browser; documentation-snippets.py checks them.
             and '"std/browser' not in source]
-assert sum(path == ROOT / 'docs/guide/memory-patterns.md' for path, _ in programs) == 5
+assert sum(path == ROOT / 'docs/guide/memory-patterns.md' for path, _ in programs) == 6
 with tempfile.TemporaryDirectory(prefix='dyn-doc-examples-') as temporary:
     for index, (document, source) in enumerate(programs):
         project = Path(temporary) / str(index)

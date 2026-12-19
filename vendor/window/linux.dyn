@@ -87,6 +87,21 @@ pub fn set_size(window: *Window, width, height: i32) !io.IoErr {
 pub fn try_set_clipboard(window: *Window, text: []const u8) !io.IoErr {
   try x11.try_set_clipboard(window, text)
 }
+pub fn try_set_clipboard_image(window: *Window, png_bytes: []const u8) !io.IoErr {
+  try x11.try_set_clipboard_image(window, png_bytes)
+}
+pub fn set_clipboard_image(window: *Window, png_bytes: []const u8) {
+  x11.set_clipboard_image(window, png_bytes)
+}
+pub fn request_paste_image(window: *Window) {
+  x11.request_paste_image(window)
+}
+pub fn clipboard_image(window: *const Window) []const u8 {
+  return x11.clipboard_image(window)
+}
+pub fn dropped_file(window: *const Window) []const u8 {
+  return x11.dropped_file(window)
+}
 pub fn paste_pending(window: *const Window) bool {
   return x11.paste_pending(window)
 }

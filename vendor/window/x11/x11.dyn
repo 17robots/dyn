@@ -309,6 +309,8 @@ pub fn poll(window: *Window) !io.IoErr {
       if message.message == window.protocol_atom && message.format == 32 && #cast(usize, message.data[0]) == window.close_atom {
         window.close_requested = true
         ordered_push(window, ordered.Event{ kind: .Close })
+      } else {
+        _ = desktop_xdnd_message(window, message)
       }
     } else {
       desktop_selection(window, &event)

@@ -429,6 +429,24 @@ empty; `try_send(c, value)` and `try_receive(c, &value)` never wait and return
 and `try_send` fail with `.Closed` at once, and `receive` returns the values
 still queued before it fails with `.Closed`, the one `sync.ChannelErr`. A nil channel panics.
 
+```dyn
+done := sync.channel<Page>(4)
+sync.send(done, #take(&page)) catch {}
+ready := sync.receive(done) catch { return }
+```
+
+Pick the narrowest primitive that fits (`dyn vet` also flags unsynchronized
+mutable globals reachable from spawned threads, and `dyn test --strict` runs
+under `--race`):
+
+| Workload | Reach for |
+| --- | --- |
+| Split a loop across CPU cores | `thread.parallel_for` (disjoint `start..end` chunks) |
+| Move variable-sized results or `mem: region` owners across threads | `sync.channel<T>` + `#take` (sleeps when empty/full) |
+| One independent scalar counter or stop flag | `core/sync/atomic` (not for multi-field invariants) |
+| Shared struct, collection, or multi-field state | `sync.Locked<T>` (`acquire` + `defer release`) |
+| Many short jobs on reusable OS workers | `std/thread/pool` (`pool.open` / `pool.submit`) |
+
 `pool.submit(pool, work, &context)` queues `work(context)` with `work` a
 `fn(*C)`; it returns false when the queue is full or the pool is stopping.
 

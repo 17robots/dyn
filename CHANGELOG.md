@@ -13,6 +13,25 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.84
+
+- **Native GPU UI primitives & backend parity (`heap/ui`, `heap/ui/software`, `vendor/ui/opengl`, `vendor/ui/vulkan`):**
+  - Add SDF rounded borders (`ui.bordered_rectangle`), feathered soft drop shadows (`ui.shadow_rectangle`), horizontal/vertical linear gradients (`ui.gradient_rectangle`), antialiased 2D vectors (`ui.line`, `ui.polyline`, `ui.circle`), and SDF-clipped RGBA images (`ui.image`, `ui.image_uv`) — all batched in a single OpenGL 3.3 SDF shader (`vertex_floats == 14`) with exact CPU software oracle parity.
+  - Add multi-font batched rendering (`font_id` on `ui.Command` and `box.Box`, `2048×2048` glyph atlas keyed by `(font_id, codepoint)`, `gpu.render_batch_fonts`, `software.render_ex`), live GPU texture management (`gpu.upload_image`, `gpu.update_image`, `gpu.release_image`), and a lazy `1024×1024 GL_RGBA8` color glyph atlas for inline color emoji/icons.
+  - Upgrade `vendor/ui/vulkan` compute shader (`ui.comp`) and add `vulkan.render_ex` for parity across SDF borders/shadows, linear gradients, antialiased lines, bilinear RGBA images, multi-font text, and RGBA color glyphs.
+- **Lazy Unicode typography & shaped text (`heap/ui/font/cache.dyn`, `vendor/text/layout/ui.dyn`):**
+  - Add on-demand Unicode glyph cache (`ui_font.cache_open`, `cache_add_fallback`, `cache_register_rgba`, `cache_measure`, `cache_renderer`) with fallback font chaining and inline RGBA glyph registration.
+  - Add `vendor/text/layout/ui.dyn` to emit shaped `layout.Paragraph` runs directly to `ui.Context`.
+- **Box layout ergonomics, theming & core widgets (`heap/ui/box`):**
+  - Add `box.Theme` (`DefaultTheme`, `DarkTheme`, `LightTheme`, `box.set_theme`), automatic pointer cursor hints (`box.Cursor`), `box.push_id` / `box.pop_id` loop key scoping, `gap`, cross-axis `align: Align`, `WrapText`, `DrawShadow`, `DrawImage`, `DrawGradient`, `DrawLines`, `DrawScrollbar`, and `DrawScrollbarX`.
+  - Add `box.text_area` (multi-line editing, Up/Down/Home/End, drag selection, clipboard, bounded `Ctrl+Z`/`Ctrl+Y` undo/redo, vertical scroll), `box.selectable_paragraph`, `box.toggle`, `box.radio`, `box.combo` / `combo_popup`, `box.section_begin` / `section_end`, `box.modal_begin` / `modal_end`, `box.sparkline`, `box.rich_text`, `box.card_begin` / `card_end`, `box.badge`, `box.progress`, `box.divider`, `box.paragraph`, `box.image`, and `box.label_font`.
+  - Harden `box.collect` to unlink directly from the active bucket chain in `O(1)`.
+- **Desktop windowing & OS integration (`vendor/window`, `vendor/window/dialog`):**
+  - Add XDND `FileDrop` events (`window.EventKind.FileDrop`, `window.dropped_file`), `image/png` clipboard (`try_set_clipboard_image`, `set_clipboard_image`, `request_paste_image`, `clipboard_image`) with cross-platform stubs across macOS/Windows/Wayland, and `up`/`down_key`/`undo`/`redo` keys in `box.Input`.
+  - Add `vendor/window/dialog` (`open_file`, `save_file`, `open_folder`) for zero-dependency native file/folder picker dialogs.
+- **Showcase apps & tests (`examples/ui-showcase`, `examples/box-viewer`, `tests/ui-stdlib-upgrades.py`):**
+  - Add pure-Dyn `examples/ui-showcase` demonstrating all upgraded UI primitives, widgets, themes, live GPU texture streaming, sparklines, and 2D scrollbars; polish `examples/box-viewer`; add GPU-vs-software pixel oracle regression tests in `tests/ui-stdlib-upgrades.py`.
+
 ## 0.1.0-preview.82
 
 - **Incremental module & per-function native code caches (`src/module_cache.inc`, `src/backend/ssa_cache.inc`):**

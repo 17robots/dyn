@@ -12,6 +12,7 @@ use box "heap/ui/box"
 use font "heap/font"
 use system_fonts "std/font/system"
 use ui_font "heap/ui/font"
+use software "heap/ui/software"
 use fs "std/fs"
 use process "std/process"
 use bytes "core/bytes"
@@ -25,6 +26,7 @@ const row_count: usize = 100000
 
 struct App {
   atlas: *font.Atlas,
+  mono_font: u16,
   filter: [128]u8,
   edit: box.Edit,
   wrap: bool,
@@ -73,9 +75,13 @@ fn refilter(app: *App) {
 
 fn build(state: *box.State, app: *App) in region {
   toolbar := box.row(state, "toolbar")
-  toolbar.flags |= box.DrawBackground
+  toolbar.flags |= box.DrawBackground | box.DrawBorder
   toolbar.background = ui.Color{ r: 30, g: 33, b: 40, a: 255 }
+  toolbar.border = ui.Color{ r: 255, g: 255, b: 255, a: 24 }
   toolbar.width = box.percent(1.0, 1.0)
+  toolbar.padding = [10.0 * state.scale, 8.0 * state.scale]
+  toolbar.gap = 8.0 * state.scale
+  toolbar.align = .Center
   box.push_parent(state, toolbar)
   if box.button(state, "Quit").clicked {
     app.quit = true
@@ -83,9 +89,12 @@ fn build(state: *box.State, app: *App) in region {
   if box.button(state, "Top").clicked {
     app.selected = 0
   }
-  _ = box.checkbox(state, "Wrap", &app.wrap)
-  _ = box.slider(state, "zoom", &app.zoom, 0.5, 2.0)
+  chk := box.checkbox(state, "Wrap", &app.wrap)
+  chk.box.radius = 5
+  sl := box.slider(state, "zoom", &app.zoom, 0.5, 2.0)
+  sl.box.radius = 5
   field := box.text_field(state, "filter", app.filter[..], &app.edit)
+  field.signal.box.radius = 5
   if field.changed {
     refilter(app)
   }
@@ -93,11 +102,13 @@ fn build(state: *box.State, app: *App) in region {
   count_text := fmt.buffer(storage[..])
   fmt.write_u64(&count_text, app.match_count)
   fmt.write(&count_text, " rows###status")
-  _ = box.label(state, fmt.bytes(&count_text))
+  st := box.label_font(state, fmt.bytes(&count_text), app.mono_font)
+  st.box.foreground = ui.Color{ r: 165, g: 178, b: 200, a: 255 }
   box.pop_parent(state)
-  row_height := 20.0 * app.zoom * state.scale
+  row_height := 22.0 * app.zoom * state.scale
   range := box.list_begin(state, "rows", box.percent(1.0, 0.0), box.percent(1.0, 0.0), app.match_count, row_height)
   list := box.parent(state)
+  list.flags |= box.DrawScrollbar
   list.background = ui.Color{ r: 22, g: 24, b: 29, a: 255 }
   text: [96]u8
   for i in range.first..range.last {
@@ -107,11 +118,14 @@ fn build(state: *box.State, app: *App) in region {
     copied := #alloc([]u8, shown.len)
     _ = slice.copy(copied, shown)
     row.text = copied
+    row.font_id = app.mono_font
     row.width = box.percent(1.0, 0.0)
     row.height = box.pixels(row_height, 1.0)
     row.background = list.background
     if index % 4 == 3 {
       row.foreground = ui.Color{ r: 240, g: 120, b: 110, a: 255 }
+    } else if index % 4 == 1 {
+      row.foreground = ui.Color{ r: 242, g: 196, b: 96, a: 255 }
     }
     if index == app.selected {
       row.background = ui.Color{ r: 40, g: 70, b: 110, a: 255 }
@@ -160,17 +174,24 @@ fn main() {
         i += 1
       }
     }
+    mono_path: str = ""
     if path.len == 0 {
       installed := system_fonts.scan(4096)
       selected := system_fonts.sans(installed)
       path = selected.path
+      mono_path = system_fonts.monospace(installed).path
       if path.len == 0 {
         #panic("no supported system font; pass a TrueType file")
       }
     }
+    if mono_path.len == 0 {
+      mono_path = path
+    }
     // A demo: any failure here ends it.
     data := fs.read_all(path, 67108864) catch { #panic("cannot read the file") }
     face := font.open(data) catch { #panic("cannot open the font") }
+    mono_data := fs.read_all(mono_path, 67108864) catch { #panic("cannot read the mono font") }
+    mono_face := font.open(mono_data) catch { #panic("cannot open the mono font") }
     codepoints: [95]u32
     for c in 0..95 {
       codepoints[c] = #cast(u32, c + 32)
@@ -182,7 +203,9 @@ fn main() {
     }
     scale := window.scale(&host)
     atlas := #alloc(font.Atlas)
-    atlas.* = font.atlas(&face, codepoints[..], #cast(usize, 16.0 * scale + 0.5), 1024, 1024) catch { #panic("cannot build the glyph atlas") }
+    atlas.* = font.atlas(&face, codepoints[..], #cast(usize, 15.0 * scale + 0.5), 1024, 1024) catch { #panic("cannot build the glyph atlas") }
+    mono_atlas := #alloc(font.Atlas)
+    mono_atlas.* = font.atlas(&mono_face, codepoints[..], #cast(usize, 14.0 * scale + 0.5), 1024, 1024) catch { #panic("cannot build the mono atlas") }
     api := gl.load(window.gl_proc) catch { #panic("cannot load OpenGL") }
     batch := #alloc(gpu.Batch)
     gpu.open_batch(batch, api) catch { #panic("cannot start the renderer") }
@@ -198,8 +221,9 @@ fn main() {
     refilter(app)
     state := box.push_state(measure, atlas, #cast(f32, atlas.line_height))
     state.scale = scale
+    app.mono_font = box.register_font(state, measure, mono_atlas, #cast(f32, mono_atlas.line_height))
     context := ui.Context{ style: ui.DefaultStyle }
-    glyphs := ui_font.atlas_renderer(atlas)
+    fonts: [2]software.Font = [ui_font.atlas_renderer(atlas), ui_font.atlas_renderer(mono_atlas)]
     last := time.monotonic_now()
     text_focus: u64 = 0
     drawn: usize = 0
@@ -243,7 +267,7 @@ fn main() {
         }
         api.clear_color(0.08, 0.09, 0.11, 1.0)
         api.clear(gl.ColorBufferBit)
-        gpu.render_batch(batch, ui.first(&context), width, height, glyphs, vertices) catch { #panic("cannot draw the frame") }
+        gpu.render_batch_fonts(batch, ui.first(&context), width, height, fonts[..], vertices) catch { #panic("cannot draw the frame") }
         drawn += 1
         if frames != 0 && drawn >= frames && screenshot.len != 0 {
           save(&api, screenshot, width, height)

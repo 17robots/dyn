@@ -25,7 +25,7 @@ All of this documentation (plus 207 generated API & Vendor reference pages) is p
 ## Memory & collections
 
 - [Memory and ownership](guide/memory.md): arenas, sub-arenas, lifetimes, and failure policy
-- [Memory patterns](guide/memory-patterns.md): five tested runnable arena patterns
+- [Memory patterns](guide/memory-patterns.md): six tested runnable arena patterns
 - [Collections](guide/collections.md): `strings.Builder`, `array.make`, `map.make`, `pool.make`, chunk & intrusive lists
 - [Buffer contracts](guide/buffer-contracts.md): caller-buffer functions and `IoErr.Capacity`
 - [Operation costs](guide/costs.md): performance characteristics of core operations

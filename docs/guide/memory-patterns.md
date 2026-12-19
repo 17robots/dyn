@@ -168,6 +168,138 @@ fn main() {
 Exiting a `region` or calling `#clear` never closes native resources stored in reclaimed memory.
 Close OS handles with `defer` inside the region block.
 
+## Putting it all together: multi-tier lifetimes and background loading
+
+Long-lived interactive apps (browsers, editors, servers) combine all four lifetime tiers in one
+program:
+
+1. **App region (`region app`):** owns the entity registry (`pool.Pool<Tab>` with generation-checked
+   handles) and channels.
+2. **Per-entity `mem: region` (`Tab`):** holds tab-scoped metadata (history) across navigations;
+   auto-releases on `pool.remove`.
+3. **Nested per-document `mem: region` (`Document`):** holds one loaded page with its own `limit:`;
+   overwriting `tab.doc = #take(&next)` frees the entire old page in O(1), and moving `LoadedPage`
+   over a `sync.Channel<LoadedPage>` transfers ownership across threads without copying or locks.
+4. **Per-frame stack scratch (`region frame(buf[..])`):** zero OS calls for transient render text.
+
+```dyn
+use "heap/container/pool"
+use "heap/strings"
+use "std/sync"
+use "std/thread"
+
+struct Document {
+  url: str,
+  lines: [..]str,
+  mem: region = region(limit: 64 * 1024),
+}
+
+struct Tab {
+  history: [..]str,
+  doc: Document,
+  mem: region = region(limit: 16 * 1024),
+}
+
+struct LoadedPage {
+  tab: pool.Handle,
+  doc: Document,
+}
+
+struct FetchJob {
+  live_tab: pool.Handle,
+  closed_tab: pool.Handle,
+  done: *sync.Channel<LoadedPage>,
+}
+
+fn load_page(url: str, count: usize) Document {
+  doc := Document{ mem: region(label: url, limit: 64 * 1024) }
+  in doc.mem {
+    doc.url = #clone(url)
+    #reserve(&doc.lines, count)
+    for i in 0..count {
+      // Throwaway parse/format scratch is reclaimed each iteration.
+      region scratch {
+        draft := strings.format("{}#{}", url, i + 1)
+        in doc.mem {
+          #push(&doc.lines, #clone(draft))
+        }
+      }
+    }
+  }
+  return #take(&doc)
+}
+
+fn fetch_worker(job: *FetchJob) {
+  defer sync.close(job.done)
+
+  // First load targets a still-open tab; second targets a tab closed while loading.
+  live_doc := load_page("https://example.com/next", 3)
+  live_msg := LoadedPage{ tab: job.live_tab, doc: #take(&live_doc) }
+  sync.send(job.done, #take(&live_msg)) catch { return }
+
+  stale_doc := load_page("https://example.com/closed", 2)
+  stale_msg := LoadedPage{ tab: job.closed_tab, doc: #take(&stale_doc) }
+  sync.send(job.done, #take(&stale_msg)) catch { return }
+}
+
+fn main() {
+  region app {
+    tabs := pool.make<Tab>(8)
+    done := sync.channel<LoadedPage>(4)
+
+    // Open two tabs with initial documents.
+    t1 := Tab{ mem: region(label: "tab1"), doc: load_page("https://example.com/start", 1) }
+    in t1.mem { #push(&t1.history, #clone("https://example.com/start")) }
+    h1 := pool.add(&tabs, #take(&t1)) catch { #panic("add t1") }
+
+    t2 := Tab{ mem: region(label: "tab2"), doc: load_page("https://example.com/temp", 1) }
+    in t2.mem { #push(&t2.history, #clone("https://example.com/temp")) }
+    h2 := pool.add(&tabs, #take(&t2)) catch { #panic("add t2") }
+
+    // Close tab 2 right away: auto-releases both t2.doc.mem and t2.mem.
+    // Removing a stale handle a second time is a safe no-op (not a double free).
+    pool.remove(&tabs, h2)
+    pool.remove(&tabs, h2)
+
+    job := FetchJob{ live_tab: h1, closed_tab: h2, done: done }
+    scope := thread.scope()
+    defer thread.scope_join(&scope)
+    thread.scope_spawn(&scope, fetch_worker, &job, thread.SpawnOptions{}) catch {
+      #panic("spawn")
+    }
+
+    applied: usize = 0
+    dropped_stale: usize = 0
+    for {
+      msg := sync.receive(done) catch { break }
+      tab := pool.get_ref(&tabs, msg.tab) catch {
+        // Tab closed while loading: `msg.doc.mem` auto-releases cleanly at `continue`.
+        dropped_stale += 1
+        continue
+      }
+      // Atomic navigation: overwriting `tab.doc` releases the entire old page in O(1).
+      tab.doc = #take(&msg.doc)
+      in tab.mem {
+        #push(&tab.history, #clone(tab.doc.url))
+      }
+      applied += 1
+    }
+    thread.scope_join(&scope)
+
+    if applied != 1 || dropped_stale != 1 { #panic("channel handoff") }
+
+    // Per-frame render in a stack-backed scratch region (zero OS calls).
+    tab := pool.get_ref(&tabs, h1) catch { #panic("live tab") }
+    if tab.history.len != 2 || tab.doc.lines.len != 3 { #panic("tab state") }
+    frame_buf: [512]u8
+    region frame(frame_buf[..]) {
+      summary := strings.format("{} ({} lines)", tab.doc.url, tab.doc.lines.len)
+      if summary != "https://example.com/next (3 lines)" { #panic("frame render") }
+    }
+  }
+}
+```
+
 ## Choosing existing mechanisms
 
 - Use `#clone(val)` to copy `str`, `[]T`, `[..]T`, `map[K]V`, or plain structs into the active
