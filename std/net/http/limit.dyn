@@ -64,10 +64,17 @@ pub fn allow_at(limiter: *Limiter, key: u64, at: i64) bool {
   }
   elapsed := now - bucket.updated
   if elapsed > 0 {
-    refill := elapsed * limiter.rate / limiter.period_milliseconds
-    bucket.tokens += refill
-    if bucket.tokens > limiter.burst {
-      bucket.tokens = limiter.burst
+    if limiter.rate > 0 {
+      if elapsed > #max(i64) / limiter.rate {
+        bucket.tokens = limiter.burst
+      } else {
+        refill := elapsed * limiter.rate / limiter.period_milliseconds
+        if refill >= limiter.burst - bucket.tokens {
+          bucket.tokens = limiter.burst
+        } else {
+          bucket.tokens += refill
+        }
+      }
     }
     bucket.updated = now
   }

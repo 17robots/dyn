@@ -17,7 +17,7 @@ pub fn reset<T>(node: *T) {
   generation := node.generation
   #init(node)
   if generation % 2 == 0 {
-    generation = generation + 1
+    generation = #wrapping(generation + 1)
   }
   node.generation = generation
 }
@@ -25,7 +25,7 @@ pub fn reset<T>(node: *T) {
 // Marks a live slot free. Outstanding handles to it stop resolving.
 pub fn retire<T>(node: *T) {
   if node.generation % 2 == 1 {
-    node.generation = node.generation + 1
+    node.generation = #wrapping(node.generation + 1)
   }
 }
 
@@ -35,12 +35,22 @@ pub fn is_live<T>(node: *const T) bool {
 
 // The handle for node, which must be an element of slots.
 pub fn handle_of<T>(slots: []T, node: *const T) Handle {
-  base := #cast(usize, &slots[0])
-  address := #cast(usize, node)
-  if address < base || (address - base) % #sizeof(T) != 0 || (address - base) / #sizeof(T) >= slots.len {
+  if slots.len == 0 || #sizeof(T) == 0 {
     #panic("handle_of: node is not an element of slots")
   }
-  return Handle{ index: #cast(u32, (address - base) / #sizeof(T)), generation: node.generation }
+  base := #cast(usize, &slots[0])
+  address := #cast(usize, node)
+  if address < base || (address - base) % #sizeof(T) != 0 {
+    #panic("handle_of: node is not an element of slots")
+  }
+  index := (address - base) / #sizeof(T)
+  if index >= slots.len {
+    #panic("handle_of: node is not an element of slots")
+  }
+  if index > #cast(usize, #max(u32)) {
+    #panic("handle_of: slot index exceeds u32 range")
+  }
+  return Handle{ index: #cast(u32, index), generation: node.generation }
 }
 
 // The live slot the handle was made for, or nil_node when the handle is stale,

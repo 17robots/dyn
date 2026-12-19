@@ -333,17 +333,28 @@ static bool mc_restore_source(int fd, const unsigned char *meta, size_t file_siz
   memset(dst, 0, sizeof(*dst));
   const char *path = mc_str_get(meta, hdr->strings_off, hdr->strings_size, mf->path_off);
   if (!path) return false;
-  if (mf->text_off > file_size || mf->text_len > file_size - mf->text_off) return false;
+  if (mf->text_off > file_size || mf->text_len > file_size - mf->text_off ||
+      mf->text_len >= UINT32_MAX) return false;
   if ((mf->flags & MOD_FILE_HAS_ORIG) &&
-      (mf->orig_off > file_size || mf->orig_len > file_size - mf->orig_off)) return false;
+      (mf->orig_off > file_size || mf->orig_len > file_size - mf->orig_off ||
+       mf->orig_len >= UINT32_MAX)) return false;
+  if (mf->span_count &&
+      (mf->spans_off > file_size ||
+       mf->span_count > (file_size - mf->spans_off) / sizeof(DynSourceSpan))) return false;
   size_t spans_bytes = (size_t)mf->span_count * sizeof(DynSourceSpan);
-  if (mf->span_count && (mf->spans_off > file_size || spans_bytes > file_size - mf->spans_off)) return false;
+  if (mf->flags & MOD_FILE_HAS_COMPACT) {
+    if (!mf->node_count || mf->root_node >= mf->node_count ||
+        mf->compact_root_start > mf->compact_root_end ||
+        mf->compact_root_end > mf->text_len ||
+        mf->nodes_off > file_size ||
+        mf->node_count > (file_size - mf->nodes_off) / sizeof(ExpNode)) return false;
+  }
   size_t nodes_bytes = (size_t)mf->node_count * sizeof(ExpNode);
-  if ((mf->flags & MOD_FILE_HAS_COMPACT) &&
-      (mf->nodes_off > file_size || nodes_bytes > file_size - mf->nodes_off)) return false;
-  size_t deps_bytes = (size_t)mf->dep_count * sizeof(size_t);
-  if (restore_deps && mf->dep_count && (mf->dep_off > file_size || deps_bytes > file_size - mf->dep_off))
+  if (restore_deps && mf->dep_count &&
+      (mf->dep_off > file_size ||
+       mf->dep_count > (file_size - mf->dep_off) / sizeof(size_t)))
     return false;
+  size_t deps_bytes = (size_t)mf->dep_count * sizeof(size_t);
 
   dst->path = strdup(path);
   dst->text = malloc((size_t)mf->text_len + 1);
@@ -370,12 +381,31 @@ static bool mc_restore_source(int fd, const unsigned char *meta, size_t file_siz
       dyn_source_free(dst); return false;
     }
     dst->span_count = mf->span_count;
+    size_t orig_lim = (mf->flags & MOD_FILE_HAS_ORIG) ? dst->original_length : dst->length;
+    for (uint32_t i = 0; i < mf->span_count; ++i) {
+      const DynSourceSpan *sp = &dst->spans[i];
+      if (sp->generated_start > sp->generated_end || sp->generated_end > dst->length ||
+          sp->original_start > sp->original_end || sp->original_end > orig_lim) {
+        dyn_source_free(dst); return false;
+      }
+    }
   }
   if (mf->flags & MOD_FILE_HAS_COMPACT) {
-    ExpNode *nodes = malloc(nodes_bytes ? nodes_bytes : sizeof(ExpNode));
+    ExpNode *nodes = malloc(nodes_bytes);
     if (!nodes) { dyn_source_free(dst); return false; }
-    if (nodes_bytes && !mc_pread_all(fd, nodes, nodes_bytes, mf->nodes_off)) {
+    if (!mc_pread_all(fd, nodes, nodes_bytes, mf->nodes_off)) {
       free(nodes); dyn_source_free(dst); return false;
+    }
+    for (uint32_t i = 0; i < mf->node_count; ++i) {
+      const ExpNode *nd = &nodes[i];
+      if (nd->start > nd->end || nd->end > dst->length ||
+          (nd->first != UINT32_MAX && nd->first >= mf->node_count) ||
+          (nd->next != UINT32_MAX && nd->next >= mf->node_count) ||
+          (nd->parent != UINT32_MAX && nd->parent >= mf->node_count) ||
+          (nd->operator_length && (nd->operator_start > dst->length ||
+                                   nd->operator_length > dst->length - nd->operator_start))) {
+        free(nodes); dyn_source_free(dst); return false;
+      }
     }
     dst->compact = exp_snapshot_adopt_notext(dst->length, nodes, mf->node_count, mf->root_node);
     if (!dst->compact) { dyn_source_free(dst); return false; }
@@ -387,6 +417,11 @@ static bool mc_restore_source(int fd, const unsigned char *meta, size_t file_siz
       dyn_source_free(dst); return false;
     }
     dst->dependency_count = mf->dep_count;
+    for (uint32_t i = 0; i < mf->dep_count; ++i) {
+      if (dst->dependency_sources[i] >= hdr->source_count) {
+        dyn_source_free(dst); return false;
+      }
+    }
     dst->dependency_hash = mf->dependency_hash;
   }
   dst->compact_root_start = mf->compact_root_start;
@@ -696,9 +731,14 @@ static void mc_store(const Resolver *r, const DynSources *root_sources, const Dy
       .files_off = files_off, .payload_off = payload_off};
 
   char tmp[4200];
-  int tn = snprintf(tmp, sizeof(tmp), "%s.%ld.tmp", cache_path, (long)getpid());
+  int tn = snprintf(tmp, sizeof(tmp), "%s.XXXXXX", cache_path);
   if (tn > 0 && (size_t)tn < sizeof(tmp)) {
-    FILE *fp = fopen(tmp, "wb");
+    int tfd = mkstemp(tmp);
+    FILE *fp = tfd >= 0 ? fdopen(tfd, "wb") : NULL;
+    if (!fp && tfd >= 0) {
+      close(tfd);
+      remove(tmp);
+    }
     if (fp) {
       static const unsigned char pad[8] = {0};
       bool ok = fwrite(&hdr, sizeof(hdr), 1, fp) == 1 &&
@@ -758,10 +798,17 @@ static int mc_try_load(Resolver *r, const DynSources *root_sources, DynSources *
       !hdr.module_count || !hdr.source_count || hdr.payload_off > file_size ||
       hdr.payload_off < sizeof(hdr) ||
       hdr.strings_off > hdr.payload_off || hdr.strings_size > hdr.payload_off - hdr.strings_off ||
-      hdr.manifests_off > hdr.payload_off || (uint64_t)hdr.manifest_count * sizeof(ModCacheStat) > hdr.payload_off - hdr.manifests_off ||
-      hdr.modules_off > hdr.payload_off || (uint64_t)hdr.module_count * sizeof(ModCacheModule) > hdr.payload_off - hdr.modules_off ||
-      hdr.files_off > hdr.payload_off || (uint64_t)hdr.source_count * sizeof(ModCacheFile) > hdr.payload_off - hdr.files_off ||
-      hdr.decls_off > hdr.payload_off || hdr.aliases_off > hdr.payload_off) {
+      hdr.manifests_off > hdr.payload_off ||
+      (hdr.manifests_off % _Alignof(ModCacheStat)) != 0 ||
+      (uint64_t)hdr.manifest_count > (hdr.payload_off - hdr.manifests_off) / sizeof(ModCacheStat) ||
+      hdr.modules_off > hdr.payload_off ||
+      (hdr.modules_off % _Alignof(ModCacheModule)) != 0 ||
+      (uint64_t)hdr.module_count > (hdr.payload_off - hdr.modules_off) / sizeof(ModCacheModule) ||
+      hdr.files_off > hdr.payload_off ||
+      (hdr.files_off % _Alignof(ModCacheFile)) != 0 ||
+      (uint64_t)hdr.source_count > (hdr.payload_off - hdr.files_off) / sizeof(ModCacheFile) ||
+      hdr.decls_off > hdr.payload_off || (hdr.decls_off % _Alignof(ModCacheDecl)) != 0 ||
+      hdr.aliases_off > hdr.payload_off || (hdr.aliases_off % _Alignof(ModCacheAlias)) != 0) {
     close(fd);
     return -1;
   }
@@ -797,9 +844,11 @@ static int mc_try_load(Resolver *r, const DynSources *root_sources, DynSources *
   const ModCacheDecl *decls = (const ModCacheDecl *)(mapped + hdr.decls_off);
   const ModCacheAlias *aliases = (const ModCacheAlias *)(mapped + hdr.aliases_off);
   for (uint32_t m = 0; m < hdr.module_count; ++m) {
-    if ((uint64_t)mods[m].first_source + mods[m].source_count > hdr.source_count ||
-        hdr.decls_off + (uint64_t)(mods[m].decl_first + mods[m].decl_count) * sizeof(ModCacheDecl) > mapped_size ||
-        hdr.aliases_off + (uint64_t)(mods[m].alias_first + mods[m].alias_count) * sizeof(ModCacheAlias) > mapped_size) {
+    uint64_t decl_end = (uint64_t)mods[m].decl_first + (uint64_t)mods[m].decl_count;
+    uint64_t alias_end = (uint64_t)mods[m].alias_first + (uint64_t)mods[m].alias_count;
+    if ((uint64_t)mods[m].first_source + (uint64_t)mods[m].source_count > hdr.source_count ||
+        decl_end > (mapped_size - hdr.decls_off) / sizeof(ModCacheDecl) ||
+        alias_end > (mapped_size - hdr.aliases_off) / sizeof(ModCacheAlias)) {
       free(mapped);
       close(fd);
       return -1;

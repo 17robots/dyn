@@ -270,6 +270,7 @@ fn race_ensure_table() u64 {
   pages := runtime_pages(race_table_bytes)
   if pages == 0 { return 0 }
   if atomic_claim(&race_table, 0, pages) { return pages }
+  runtime_free_pages(pages, race_table_bytes)
   return atomic_load(&race_table)
 }
 

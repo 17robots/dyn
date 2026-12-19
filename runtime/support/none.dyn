@@ -43,14 +43,16 @@ pub fn dyn_region_set_heap(start: usize, end: usize) {
 }
 
 fn runtime_pages(bytes: u64) u64 {
-  if bytes == #sizeof(UnwindChunk) && !none_unwind_taken {
+  if bytes == 0 || bytes > #cast(u64, #max(usize)) { return 0 }
+  if bytes == #sizeof(UnwindChunk) && !none_unwind_taken && atomic_load(&unwind_first) == 0 {
     none_unwind_taken = true
-    return #cast(usize, &none_unwind)
+    return #cast(u64, #cast(usize, &none_unwind))
   }
   none_heap_init()
   size := #cast(usize, bytes)
+  if size > #max(usize) - 15 { return 0 }
   aligned := (size + 15) & ~#cast(usize, 15)
-  if size == 0 || aligned < size || none_heap_end <= none_heap_start { return 0 }
+  if none_heap_end <= none_heap_start { return 0 }
   capacity := none_heap_end - none_heap_start
   if aligned > capacity - none_heap_used { return 0 }
   addr := none_heap_start + none_heap_used
@@ -65,10 +67,13 @@ fn runtime_pages(bytes: u64) u64 {
 fn runtime_retire_pages(_address: u64, _bytes: u64) {
 }
 fn runtime_free_pages(address: u64, bytes: u64) {
-  if !none_heap_known { return }
+  if !none_heap_known || bytes == 0 || bytes > #cast(u64, #max(usize)) { return }
+  if address == #cast(u64, #cast(usize, &none_unwind)) { return }
   addr := #cast(usize, address)
-  aligned := (#cast(usize, bytes) + 15) & ~#cast(usize, 15)
-  if addr >= none_heap_start && addr - none_heap_start + aligned == none_heap_used {
+  size := #cast(usize, bytes)
+  if size > #max(usize) - 15 { return }
+  aligned := (size + 15) & ~#cast(usize, 15)
+  if addr >= none_heap_start && addr - none_heap_start <= none_heap_used && aligned == none_heap_used - (addr - none_heap_start) {
     none_heap_used = addr - none_heap_start
   }
 }

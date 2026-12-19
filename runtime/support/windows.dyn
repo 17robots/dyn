@@ -98,7 +98,7 @@ fn fault_filter(information: rawptr) i32 {
 // while the stack's guaranteed bytes are still free, on a thread's stack
 // and on std/fiber's) is one.
 extern fn add_vectored_handler "AddVectoredExceptionHandler"(first: u32, handler: rawptr) rawptr
-vectored_installed: bool
+vectored_installed: u64
 fn fault_vectored(information: rawptr) i32 {
   record := #cast(*const rawptr, information).*
   code := #cast(*const u32, record).*
@@ -111,8 +111,7 @@ fn fault_vectored(information: rawptr) i32 {
 }
 fn trace_thread_started() {
   _ = set_exception_filter(#cast(rawptr, fault_filter))
-  if !vectored_installed {
-    vectored_installed = true
+  if atomic_claim(&vectored_installed, 0, 1) {
     _ = add_vectored_handler(1, #cast(rawptr, fault_vectored))
   }
 }

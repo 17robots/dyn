@@ -7,6 +7,8 @@
 //
 // Run: dyn run examples/08-site -- examples/08-site/pages build/site
 
+use "core/bytes"
+use "std/crypto/random"
 use "std/fs"
 use "core/html"
 use "core/io"
@@ -17,30 +19,76 @@ use "core/sort"
 use "heap/strings"
 
 const MaxPageBytes: usize = 1 << 20
+const HexDigits: []const u8 = "0123456789abcdef"
 
 struct Page {
   name: str, // "intro" for intro.txt
   title: str,
 }
 
-// The names of SOURCE/*.txt, in the active region.
+// Allow only safe relative URL stems ([A-Za-z0-9_-]+) and never "index", so
+// untrusted filenames cannot inject URL schemes (like javascript:) or clobber
+// the generated index.html.
+fn valid_stem(stem: str) bool {
+  if stem.len == 0 || stem == "index" { return false }
+  for byte in stem {
+    if !(bytes.ascii_is_alpha(byte) || bytes.ascii_is_digit(byte) || byte == '_' || byte == '-') {
+      return false
+    }
+  }
+  return true
+}
+
+fn is_page_entry(source: str, entry: fs.DirectoryEntry) bool in region {
+  if path.extension(entry.name) != ".txt" { return false }
+  stem := entry.name[..entry.name.len - ".txt".len]
+  if !valid_stem(stem) { return false }
+  case entry.kind {
+    .File => return true
+    .Unknown => {
+      full := path.join(source, entry.name)
+      info := fs.metadata(full) catch { return false }
+      return fs.is_file(info)
+    }
+    _ => return false
+  }
+}
+
+fn write_atomic_unique(target: str, data: []const u8) !io.IoErr {
+  raw: [8]u8
+  hex: [16]u8
+  for _ in 0..16 {
+    region attempt {
+      random.fill(raw[..]) catch { fail .Unsupported }
+      for b, i in raw {
+        hex[i * 2] = HexDigits[(b >> 4) & 0x0f]
+        hex[i * 2 + 1] = HexDigits[b & 0x0f]
+      }
+      temporary := strings.format("{}.tmp.{}", target, #cast(str, hex[..]))
+      fs.write_atomic(target, temporary, data) catch err {
+        if err == .AlreadyExists { continue }
+        fail err
+      }
+      return
+    }
+  }
+  fail .AlreadyExists
+}
+
+// The names of SOURCE/*.txt regular files with safe stems, in the active region.
 fn list_pages(source: str) []str!io.IoErr in region out {
   region scratch(from: &out) {
     entries := try fs.list(source)
-    count: usize = 0
+    selected: [..]str
     for entry in entries {
-      if path.extension(entry.name) == ".txt" {
-        count += 1
+      if is_page_entry(source, entry) {
+        #push(&selected, entry.name)
       }
     }
     in out {
-      names := #alloc([]str, count)
-      index: usize = 0
-      for entry in entries {
-        if path.extension(entry.name) == ".txt" {
-          names[index] = #clone(entry.name)
-          index += 1
-        }
+      names := #alloc([]str, selected.len)
+      for name, i in selected {
+        names[i] = #clone(name)
       }
       return names
     }
@@ -57,20 +105,21 @@ fn earlier_title(a: Page, b: Page) bool {
 // the page's name and title, is cloned into `out`.
 fn build_page(source: str, output: str, file_name: str) Page!io.IoErr in region out {
   region scratch(from: &out) {
+    stem := file_name[..file_name.len - ".txt".len]
+    if !valid_stem(stem) { fail .InvalidInput }
     input := path.join(source, file_name)
     read := #cast(str, try fs.read_all(input, MaxPageBytes))
-    // Escaping turns one byte into at most six ("&quot;"), plus room for tags.
-    // Sized for the worst case of escaping, so the writer cannot run out.
-    writer := html.writer(#alloc([]u8, 6 * read.len + 1024))
-    render_page(&writer, read)
+    // Escaping turns one byte into at most six ("&quot;"), and the title is
+    // written twice (<title> and <h1>), plus room for tags and boilerplate.
+    writer := html.writer(#alloc([]u8, 12 * read.len + 2048))
+    title := render_page(&writer, read)
     if html.overflowed(&writer) { fail .Capacity }
 
-    stem := file_name[..file_name.len - ".txt".len]
     page_name := strings.format("{}.html", stem)
     target := path.join(output, page_name)
-    try fs.write_all(target, html.output(&writer).bytes)
+    try write_atomic_unique(target, html.output(&writer).bytes)
     in out {
-      return Page{ name: #clone(stem), title: #clone(page_title(read)) }
+      return Page{ name: #clone(stem), title: #clone(title) }
     }
   }
 }
@@ -85,6 +134,7 @@ fn build_index(output: str, pages: []const Page) !io.IoErr {
     header(&writer, "All pages")
     open_tag(&writer, "<ul>\n")
     for page in pages {
+      if !valid_stem(page.name) { fail .InvalidInput }
       open_tag(&writer, "<li><a href=\"")
       html.text(&writer, page.name)
       open_tag(&writer, ".html\">")
@@ -95,7 +145,7 @@ fn build_index(output: str, pages: []const Page) !io.IoErr {
     footer(&writer)
     if html.overflowed(&writer) { fail .Capacity }
     target := path.join(output, "index.html")
-    try fs.write_all(target, html.output(&writer).bytes)
+    try write_atomic_unique(target, html.output(&writer).bytes)
   }
 }
 

@@ -1,3 +1,4 @@
+use bytes "core/bytes"
 use io "core/io"
 use parse "core/parse"
 #link("zstd")
@@ -15,6 +16,7 @@ pub fn compress_bound(source_size: usize) usize {
 // source compressed at level into destination; the bytes written. Too small
 // a destination fails with Capacity; compress_bound always suffices.
 pub fn compress_to(destination: []u8, source: []const u8, level: i32) []u8!io.IoErr {
+  if bytes.overlaps(destination, source) { fail .InvalidInput }
   destination_pointer: rawptr = nil
   source_pointer: rawptr = nil
   if destination.len > 0 {
@@ -30,6 +32,7 @@ pub fn compress_to(destination: []u8, source: []const u8, level: i32) []u8!io.Io
 // input fails with Invalid, and a destination too small for the frame with
 // TooLarge.
 pub fn decompress_to(destination: []u8, source: []const u8) []u8!parse.ParseErr {
+  if bytes.overlaps(destination, source) { fail .Invalid(0) }
   destination_pointer: rawptr = nil
   source_pointer: rawptr = nil
   if destination.len > 0 {
@@ -59,13 +62,13 @@ pub fn frame_size(source: []const u8) FrameSize!io.IoErr {
 pub fn error_name(code: usize, maximum: usize) []const u8 {
   pointer := zstd_error_name(code)
   if pointer == nil { return "" }
-  bytes := #slice(pointer, maximum)
+  raw := #slice(pointer, maximum)
   length: usize = 0
-  for length < maximum && bytes[length] != 0 {
+  for length < maximum && raw[length] != 0 {
     length += 1
   }
   if length == maximum { return "" }
-  return bytes[..length]
+  return raw[..length]
 }
 
 extern fn zstd_error_code "ZSTD_getErrorCode"(code: usize) i32
@@ -113,10 +116,12 @@ pub fn stream_context(workspace: []u8, window_log: u32) StreamContext!io.IoErr {
   return StreamContext{ value: value }
 }
 pub fn stream_decode(context: *StreamContext, destination: []u8, source: []const u8) Decoded!io.IoErr {
+  if context == nil || context.value == nil { fail .InvalidInput }
   if context.failed {
     if context.provider_code == 0 { fail .InvalidInput }
     fail provider_failed(context.provider_code)
   }
+  if bytes.overlaps(destination, source) { fail .InvalidInput }
   output_pointer: rawptr = nil
   input_pointer: rawptr = nil
   if destination.len != 0 {

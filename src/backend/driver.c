@@ -261,10 +261,11 @@ typedef struct {
      line and leave these zeroed, so they cost nothing until touched. ---- */
   unsigned *symbol_remap; /* 2 * symbol_capacity + RUNTIME_COUNT */
   /* Windows unwind data per function: text start, prologue bytes, frame
-     bytes, saved home registers; symbol_capacity of them. Here, beside the
-     fields a shard copies, so that setting them touches no page of the
-     arrays below: one written word there can fault in a 2 MiB huge page. */
-  uint32_t (*unwind_frames)[4];
+     bytes, saved GP mask/base, saved XMM6-15 mask/base; symbol_capacity of
+     them. Here, beside the fields a shard copies, so that setting them touches
+     no page of the arrays below: one written word there can fault in a 2 MiB
+     huge page. */
+  uint32_t (*unwind_frames)[5];
   uint32_t (*arm_epilogues)[2]; /* frame index, text offset; 8 * symbol_capacity */
   uint32_t *local_offsets;
   signed char allocator_registers[MAX_LOCALS];
@@ -2901,7 +2902,7 @@ static bool block_statements_value(BackendContext *ctx, const DynIrProgram *ir, 
           load_memory(ctx, type); isa_push(ctx, R_A);
           if (!expression(ctx, ir,f,s->expression,0)) return false;
           isa_move(ctx, R_C, R_A); isa_pop(ctx, R_A);
-          DynIrExpr op={.type=type,.op=s->assignment_op,.wrap=dyn_op_wraps(s->assignment_op),.left=s->target,.right=s->expression};
+          DynIrExpr op={.type=type,.op=s->assignment_op,.wrap=s->assignment_wrap,.left=s->target,.right=s->expression};
           if (!binary_result(ctx, ir,f,&op)) return false;
         } else if (!expression(ctx, ir,f,s->expression,0)) return false;
         isa_pop(ctx, R_11); store_memory(ctx, type); continue;
@@ -2925,7 +2926,7 @@ static bool block_statements_value(BackendContext *ctx, const DynIrProgram *ir, 
       if (s->assignment_op != DYN_OP_NONE) {
         if (s->target == DYN_NO_EXPR) return false;
         DynIrExpr operation = {.kind=DYN_EXPR_BINARY, .type=type,
-          .op=s->assignment_op, .wrap=dyn_op_wraps(s->assignment_op), .left=s->target, .right=s->expression};
+          .op=s->assignment_op, .wrap=s->assignment_wrap, .left=s->target, .right=s->expression};
         if (!expression_value(ctx, ir, f, &operation, 0)) return false;
       } else if (s->expression == DYN_NO_EXPR && s->kind == DYN_STMT_LOCAL) {
         isa_zero(ctx, R_A);

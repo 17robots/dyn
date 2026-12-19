@@ -1003,6 +1003,7 @@ static bool capture_dependencies(DynSources *sources, Module *modules, size_t co
    kept per path and reused while both are unchanged. */
 struct DynRewriteEntry {
   struct DynRewriteEntry *next;
+  uint64_t hash;
   char *path, *source, *text;
   size_t source_length, length;
   uint64_t key;
@@ -1013,6 +1014,11 @@ struct DynRewriteEntry {
   uint32_t root_start, root_end;
   bool reflection;
 };
+struct DynRewriteTable {
+  struct DynRewriteEntry **buckets;
+  size_t bucket_capacity;
+  size_t count;
+};
 static void rewrite_entry_free(struct DynRewriteEntry *entry) {
   free(entry->path);
   free(entry->source);
@@ -1021,12 +1027,40 @@ static void rewrite_entry_free(struct DynRewriteEntry *entry) {
   exp_snapshot_release(entry->snapshot);
   free(entry);
 }
-static void rewrite_entries_release(struct DynRewriteEntry *entry) {
-  while (entry) {
-    struct DynRewriteEntry *next = entry->next;
-    rewrite_entry_free(entry);
-    entry = next;
+static void rewrite_table_release(DynRewriteTable *table) {
+  if (!table) return;
+  for (size_t i = 0; i < table->bucket_capacity; ++i) {
+    struct DynRewriteEntry *entry = table->buckets[i];
+    while (entry) {
+      struct DynRewriteEntry *next = entry->next;
+      rewrite_entry_free(entry);
+      entry = next;
+    }
   }
+  free(table->buckets);
+  free(table);
+}
+static bool rewrite_table_rehash(DynRewriteTable *table, size_t capacity) {
+  if (capacity < table->bucket_capacity ||
+      capacity > SIZE_MAX / sizeof(*table->buckets))
+    return false;
+  struct DynRewriteEntry **buckets = calloc(capacity, sizeof(*buckets));
+  if (!buckets) return false;
+  size_t mask = capacity - 1;
+  for (size_t i = 0; i < table->bucket_capacity; ++i) {
+    struct DynRewriteEntry *entry = table->buckets[i];
+    while (entry) {
+      struct DynRewriteEntry *next = entry->next;
+      size_t slot = (size_t)entry->hash & mask;
+      entry->next = buckets[slot];
+      buckets[slot] = entry;
+      entry = next;
+    }
+  }
+  free(table->buckets);
+  table->buckets = buckets;
+  table->bucket_capacity = capacity;
+  return true;
 }
 static uint64_t rewrite_mix(uint64_t hash, const void *data, size_t length) {
   const unsigned char *bytes = data;
@@ -1053,14 +1087,21 @@ static void rewrite_module_keys(Module *modules, size_t count) {
     m->rewrite_key = rewrite_mix(key, &aliases, sizeof(aliases));
   }
 }
-static struct DynRewriteEntry **rewrite_find(DynSyntaxCache *cache, const char *path) {
-  struct DynRewriteEntry **at = &cache->rewrites;
-  while (*at && strcmp((*at)->path, path)) at = &(*at)->next;
+static struct DynRewriteEntry **rewrite_find(DynSyntaxCache *cache, const char *path, uint64_t hash) {
+  DynRewriteTable *table = cache->rewrites;
+  if (!table || !table->bucket_capacity) return NULL;
+  size_t slot = (size_t)hash & (table->bucket_capacity - 1);
+  struct DynRewriteEntry **at = &table->buckets[slot];
+  while (*at && ((*at)->hash != hash || strcmp((*at)->path, path)))
+    at = &(*at)->next;
   return at;
 }
 /* Gives s the cached rewrite of its exact text; false leaves s unchanged. */
 static bool rewrite_reuse(DynSyntaxCache *cache, DynSource *s, uint64_t key) {
-  struct DynRewriteEntry *entry = *rewrite_find(cache, s->path);
+  if (!s->path) return false;
+  uint64_t hash = hash_path(s->path);
+  struct DynRewriteEntry **at = rewrite_find(cache, s->path, hash);
+  struct DynRewriteEntry *entry = at ? *at : NULL;
   if (!entry || entry->key != key || entry->source_length != s->length || s->original_text ||
       memcmp(entry->source, s->text, s->length)) return false;
   if (!entry->edited) return true;
@@ -1092,7 +1133,15 @@ static bool rewrite_reuse(DynSyntaxCache *cache, DynSource *s, uint64_t key) {
 static void rewrite_remember(DynSyntaxCache *cache, const DynSource *s, const char *source, size_t source_length,
                              uint64_t key) {
   bool edited = s->original_text != NULL;
-  if (!s->compact || !s->compact_validated) return;
+  if (!s->compact || !s->compact_validated || !s->path) return;
+  if (!cache->rewrites) {
+    DynRewriteTable *table = calloc(1, sizeof(*table));
+    if (!table) return;
+    cache->rewrites = table;
+    cache->release_rewrites = rewrite_table_release;
+  }
+  DynRewriteTable *table = cache->rewrites;
+  if (!table->bucket_capacity && !rewrite_table_rehash(table, 64)) return;
   struct DynRewriteEntry *entry = calloc(1, sizeof(*entry));
   if (!entry) return;
   entry->path = strdup(s->path);
@@ -1104,6 +1153,7 @@ static void rewrite_remember(DynSyntaxCache *cache, const DynSource *s, const ch
     rewrite_entry_free(entry);
     return;
   }
+  entry->hash = hash_path(s->path);
   memcpy(entry->source, source, source_length);
   entry->source[source_length] = 0;
   entry->source_length = source_length;
@@ -1119,13 +1169,20 @@ static void rewrite_remember(DynSyntaxCache *cache, const DynSource *s, const ch
     entry->root_end = s->compact_root_end;
     entry->reflection = s->compact_reflection;
   }
-  struct DynRewriteEntry **at = rewrite_find(cache, s->path);
-  if (*at) {
+  struct DynRewriteEntry **at = rewrite_find(cache, s->path, entry->hash);
+  if (at && *at) {
     entry->next = (*at)->next;
     rewrite_entry_free(*at);
+    *at = entry;
+  } else {
+    if ((table->count + 1) * 2 > table->bucket_capacity)
+      rewrite_table_rehash(table, table->bucket_capacity * 2);
+    size_t slot = (size_t)entry->hash & (table->bucket_capacity - 1);
+    entry->next = table->buckets[slot];
+    table->buckets[slot] = entry;
+    ++table->count;
   }
-  *at = entry;
-  cache->release_rewrites = rewrite_entries_release;
+  cache->release_rewrites = rewrite_table_release;
 }
 typedef struct {
   DynSources *sources;

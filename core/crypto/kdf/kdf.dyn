@@ -1,5 +1,6 @@
 use hmac "core/crypto/hmac"
 use "core/crypto/sha256"
+use core "core/crypto/core"
 use bytes "core/bytes"
 
 // HKDF-Extract (RFC 5869) with HMAC-SHA256: the 32-byte pseudorandom key into
@@ -29,12 +30,15 @@ pub fn hkdf_expand(destination: []u8, pseudorandom_key: []const u8, info: []cons
   // (info up to 22 bytes) goes through hmac.sha256_with's one-block path; a longer
   // one continues copies of the keyed hash states.
   key := hmac.sha256_key(pseudorandom_key)
+  defer core.zeroize(#slice(#cast(*u8, &key), #sizeof(hmac.Sha256Key)))
   if key.inner.failed { fail }
   previous: [32]u8
+  defer core.zeroize(previous[..])
   previous_length: usize = 0
   output_at: usize = 0
   counter: [1]u8 = [1]
   short: [55]u8
+  defer core.zeroize(short[..])
   for output_at < destination.len {
     if previous_length + info.len < short.len {
       for i in 0..previous_length {
@@ -47,12 +51,15 @@ pub fn hkdf_expand(destination: []u8, pseudorandom_key: []const u8, info: []cons
       if hmac.sha256_with(previous[..], &key, short[..previous_length + info.len + 1]).len != 32 { fail }
     } else {
       inner := key.inner
+      defer core.zeroize(#slice(#cast(*u8, &inner), #sizeof(sha256.State)))
       sha256.update(&inner, previous[..previous_length])
       sha256.update(&inner, info)
       sha256.update(&inner, counter[..])
       digest: [32]u8
+      defer core.zeroize(digest[..])
       if sha256.finish(&inner, digest[..]).len != 32 { fail }
       outer := key.outer
+      defer core.zeroize(#slice(#cast(*u8, &outer), #sizeof(sha256.State)))
       sha256.update(&outer, digest[..])
       if sha256.finish(&outer, previous[..]).len != 32 { fail }
     }
@@ -75,6 +82,7 @@ pub fn hkdf_expand(destination: []u8, pseudorandom_key: []const u8, info: []cons
 // of destination.
 pub fn hkdf(destination: []u8, salt: []const u8, input_key_material: []const u8, info: []const u8) ! {
   extracted: [32]u8
+  defer core.zeroize(extracted[..])
   if hkdf_extract(extracted[..], salt, input_key_material).len != 32 { fail }
   try hkdf_expand(destination, extracted[..], info)
 }

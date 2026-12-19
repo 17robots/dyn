@@ -68,3 +68,19 @@ fn native_wait(queue: *Queue, milliseconds: i32) []Event!io.IoErr in region {
   }
   return events
 }
+
+fn native_waker_open() Waker!io.IoErr {
+  return try socket_waker_open()
+}
+
+fn native_wake(waker: *const Waker) {
+  socket_wake(waker)
+}
+
+fn native_waker_drain(waker: *const Waker) {
+  socket_waker_drain(waker)
+}
+
+fn native_waker_close(waker: *const Waker) {
+  socket_waker_close(waker)
+}

@@ -90,6 +90,12 @@ fn spawn_native(path: str, arguments: []const str, configuration: Options) Child
       if !converted_directory.ok { fail wide_failure(raw_dir) }
       directory = &converted_directory.data[0]
     }
+    // Reject cmd.exe metacharacters when invoking .bat/.cmd scripts (CVE-2024-24576).
+    if is_batch_command(path) {
+      for arg, idx in arguments {
+        if idx > 0 && has_cmd_metachar(arg) { fail .InvalidInput }
+      }
+    }
     // The command line spawn passes is the one windows_command_line documents.
     line := try windows_command_line(arguments)
     if line.len > 32766 {
@@ -282,6 +288,9 @@ fn milliseconds_native() u64 {
 }
 fn sleep_native() {
   win.sleep_raw(1)
+}
+fn wait_capture_native(_stdout_handle: isize, _stderr_handle: isize, _out_end: bool, _err_end: bool, _has_deadline: bool, _started: u64, _wait_limit: u64) !io.IoErr {
+  sleep_native()
 }
 // A value longer than destination fails with Capacity.
 fn environment_native(name: []const u8, destination: []u8) []u8!io.IoErr {

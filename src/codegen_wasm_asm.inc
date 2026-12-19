@@ -61,6 +61,7 @@ static const char *wa_type(unsigned type) {
          : type == 0x7e ? "i64"
          : type == 0x7d ? "f32"
          : type == 0x7c ? "f64"
+         : type == 0x7b ? "v128"
                         : NULL;
 }
 static void wa_signature(WG *g, WB *out, unsigned index) {
@@ -98,10 +99,11 @@ static void wa_signature(WG *g, WB *out, unsigned index) {
       wa_print(out, ")");
   }
 }
-static const WR *wa_relocation(WG *g, size_t offset) {
-  for (size_t i = 0; i < g->relocs.n; ++i)
-    if (g->relocs.p[i].offset == offset)
-      return &g->relocs.p[i];
+static const WR *wa_relocation(WG *g, size_t *cursor, size_t offset) {
+  while (*cursor < g->relocs.n && g->relocs.p[*cursor].offset < offset)
+    ++(*cursor);
+  if (*cursor < g->relocs.n && g->relocs.p[*cursor].offset == offset)
+    return &g->relocs.p[*cursor];
   return NULL;
 }
 static void wa_symbol(WG *g, WB *out, const WR *relocation) {
@@ -246,8 +248,8 @@ static const char *wa_numeric(unsigned opcode) {
              ? names[opcode - 0x45]
              : NULL;
 }
-static void wa_body(WG *g, WB *out, WARead *r, const WSym *symbol,
-                    unsigned type) {
+static void wa_body(WG *g, WB *out, WARead *r, size_t *reloc_cursor,
+                    const WSym *symbol, unsigned type) {
   uint64_t size = wa_unsigned(r);
   if (size > r->end - r->at) {
     g->failed = true;
@@ -284,7 +286,7 @@ static void wa_body(WG *g, WB *out, WARead *r, const WSym *symbol,
       "i64.store8",   "i64.store16",  "i64.store32"};
   while (r->at < end && !g->failed) {
     unsigned opcode = r->p[r->at++];
-    const WR *reloc = wa_relocation(g, r->at);
+    const WR *reloc = wa_relocation(g, reloc_cursor, r->at);
     const char *numeric = wa_numeric(opcode);
     if (numeric) {
       wa_print(out, "\t%s\n", numeric);
@@ -445,15 +447,17 @@ static bool wasm_assembly_write(WG *g, const char *path, unsigned init_type) {
   }
   wa_print(&out, ".functype dyn_initialize () -> ()\n");
   WARead r = {g->code.p, 0, g->code.n, g};
+  size_t reloc_cursor = 0;
   (void)wa_unsigned(&r);
   for (size_t i = 0; i < g->ir->function_count && !g->failed; ++i) {
     const DynIrFunction *f = &g->ir->functions[i];
     if (f->foreign || (f->generic && !f->instance))
       continue;
-    wa_body(g, &out, &r, &g->symbols[g->fn_symbol[i]], g->fn_type[i]);
+    wa_body(g, &out, &r, &reloc_cursor, &g->symbols[g->fn_symbol[i]],
+            g->fn_type[i]);
   }
   if (!g->failed)
-    wa_body(g, &out, &r, &g->symbols[g->init_symbol], init_type);
+    wa_body(g, &out, &r, &reloc_cursor, &g->symbols[g->init_symbol], init_type);
   wa_print(&out, "\n.section .data.dyn,\"\",@\n.p2align 4\n");
   size_t pos = 0;
   for (size_t i = 0; i <= g->ns; ++i) {

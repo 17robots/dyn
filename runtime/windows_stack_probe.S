@@ -9,12 +9,16 @@ __chkstk:
     leaq 24(%rsp), %r10
     movq %r10, %r11
     subq %rax, %r11
+    jae .Ldyn_probe_next
+    xorq %r11, %r11
 .Ldyn_probe_next:
     cmpq %r11, %r10
     jbe .Ldyn_probe_done
     subq $4096, %r10
+    jb .Ldyn_probe_clamp
     cmpq %r11, %r10
     jae .Ldyn_probe_touch
+.Ldyn_probe_clamp:
     movq %r11, %r10
 .Ldyn_probe_touch:
     testb $0, (%r10)

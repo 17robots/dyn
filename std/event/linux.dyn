@@ -51,3 +51,35 @@ fn native_wait(queue: *Queue, timeout: i32) []Event!io.IoErr in region {
   }
   return events
 }
+
+const EfdCloexec: usize = 524288
+const EfdNonblock: usize = 2048
+
+// Single-FD cross-thread waker backed by eventfd2(0, EFD_NONBLOCK | EFD_CLOEXEC).
+fn native_waker_open() Waker!io.IoErr {
+  descriptor := sys.syscall2(sys.Eventfd2, 0, EfdCloexec | EfdNonblock)
+  if descriptor < 0 { fail io.linux_err(descriptor) }
+  return Waker{ descriptor: descriptor, active: true }
+}
+
+fn native_wake(waker: *const Waker) {
+  value: u64 = 1
+  result := sys.syscall3(sys.Write, waker.descriptor, &value, #sizeof(u64))
+  for result == -4 {
+    result = sys.syscall3(sys.Write, waker.descriptor, &value, #sizeof(u64))
+  }
+  // EAGAIN (-11) means the eventfd counter is saturated (already signaled).
+}
+
+fn native_waker_drain(waker: *const Waker) {
+  value: u64 = 0
+  result := sys.syscall3(sys.Read, waker.descriptor, &value, #sizeof(u64))
+  for result == -4 {
+    result = sys.syscall3(sys.Read, waker.descriptor, &value, #sizeof(u64))
+  }
+  // A single 8-byte read resets the counter; EAGAIN (-11) means already 0.
+}
+
+fn native_waker_close(waker: *const Waker) {
+  _ = sys.syscall1(sys.Close, waker.descriptor)
+}

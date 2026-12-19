@@ -191,14 +191,15 @@ pub fn close(queue: *Queue) {
   queue.* = Queue{}
 }
 
-// Wakes a queue's owner from another thread. The waker is a loopback datagram
-// socket connected to itself, so it works with every queue backend. The owner
+// Wakes a queue's owner from another thread. On Linux the waker is a single
+// nonblocking close-on-exec eventfd; elsewhere it is a loopback datagram
+// socket connected to itself so it works with every queue backend. The owner
 // adds descriptor to its queue for Readable and calls waker_drain when it
 // fires; any thread may call wake. One wake may cover several posts: drain,
 // then look at everything posted.
 pub struct Waker { descriptor: isize, active: bool }
 
-pub fn waker_open() Waker!io.IoErr {
+fn socket_waker_open() Waker!io.IoErr {
   descriptor := try socket.open(socket.AddressFamilyIpv4, socket.SocketDatagram, 0)
   errdefer socket.close(descriptor)
   local := socket.ipv4(127, 0, 0, 1, 0)
@@ -210,16 +211,12 @@ pub fn waker_open() Waker!io.IoErr {
   return Waker{ descriptor: descriptor, active: true }
 }
 
-// Never blocks. A full socket buffer means wakes are already pending.
-pub fn wake(waker: *const Waker) {
-  if !waker.active { return }
+fn socket_wake(waker: *const Waker) {
   signal: [1]u8 = [1]
   _ = socket.try_send(waker.descriptor, signal[..], 0) catch { return }
 }
 
-// Discards pending wakes. Call on the owner's thread before reading posts.
-pub fn waker_drain(waker: *const Waker) {
-  if !waker.active { return }
+fn socket_waker_drain(waker: *const Waker) {
   storage: [64]u8
   for i in 0..1024 {
     received := socket.try_receive(waker.descriptor, storage[..], 0) catch { return }
@@ -227,8 +224,28 @@ pub fn waker_drain(waker: *const Waker) {
   }
 }
 
+fn socket_waker_close(waker: *const Waker) {
+  socket.close(waker.descriptor)
+}
+
+pub fn waker_open() Waker!io.IoErr {
+  return try native_waker_open()
+}
+
+// Never blocks. A saturated counter or full buffer means wakes are already pending.
+pub fn wake(waker: *const Waker) {
+  if !waker.active { return }
+  native_wake(waker)
+}
+
+// Discards pending wakes. Call on the owner's thread before reading posts.
+pub fn waker_drain(waker: *const Waker) {
+  if !waker.active { return }
+  native_waker_drain(waker)
+}
+
 pub fn waker_close(waker: *Waker) {
   if !waker.active { return }
-  socket.close(waker.descriptor)
+  native_waker_close(waker)
   waker.* = Waker{}
 }

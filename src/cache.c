@@ -35,15 +35,30 @@ static bool make_directories(char *path) {
   return !mkdir(path, 0777) || errno == EEXIST;
 }
 
+static bool secure_tmp_cache_base(char *base, size_t capacity) {
+#ifdef _WIN32
+  int n = snprintf(base, capacity, "/tmp/dyn-cache-%ld", (long)GetCurrentProcessId());
+  return n > 0 && (size_t)n < capacity;
+#else
+  uid_t uid = getuid();
+  int n = snprintf(base, capacity, "/tmp/dyn-cache-%ld", (long)uid);
+  if (n <= 0 || (size_t)n >= capacity) return false;
+  if (mkdir(base, 0700) != 0 && errno != EEXIST) return false;
+  struct stat st;
+  if (lstat(base, &st) != 0) return false;
+  if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode) ||
+      st.st_uid != uid || (st.st_mode & 077) != 0)
+    return false;
+  return true;
+#endif
+}
+
 bool dyn_cache_directory(char *path, size_t capacity) {
   const char *configured = getenv("DYN_CACHE_DIR");
   const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
 #ifdef _WIN32
   if (!home) home = getenv("USERPROFILE");
   if (!xdg) xdg = getenv("LOCALAPPDATA");
-  long cache_identity = (long)GetCurrentProcessId();
-#else
-  long cache_identity = (long)getuid();
 #endif
   int n;
   if (configured && *configured)
@@ -52,14 +67,20 @@ bool dyn_cache_directory(char *path, size_t capacity) {
     n = snprintf(path, capacity, "%s/dyn/c-frontend-" DYN_FRONTEND_VERSION, xdg);
   else if (home && *home)
     n = snprintf(path, capacity, "%s/.cache/dyn/c-frontend-" DYN_FRONTEND_VERSION, home);
-  else
-    n = snprintf(path, capacity, "/tmp/dyn-cache-%ld/c-frontend-" DYN_FRONTEND_VERSION,
-                 cache_identity);
+  else {
+    char base[128];
+    if (!secure_tmp_cache_base(base, sizeof(base))) return false;
+    n = snprintf(path, capacity, "%s/c-frontend-" DYN_FRONTEND_VERSION, base);
+    if (n <= 0 || (size_t)n >= capacity) return false;
+    return !mkdir(path, 0700) || errno == EEXIST;
+  }
   return n > 0 && (size_t)n < capacity && make_directories(path);
 }
 
-static int cache_walk(const char *path, bool remove_files, uint64_t *bytes,
-                      uint64_t *files) {
+static int cache_walk_depth(const char *path, bool remove_files, uint64_t *bytes,
+                            uint64_t *files, unsigned depth) {
+  if (depth > 64)
+    return 2;
   DIR *directory = opendir(path);
   if (!directory)
     return errno == ENOENT ? 0 : 2;
@@ -80,7 +101,7 @@ static int cache_walk(const char *path, bool remove_files, uint64_t *bytes,
       break;
     }
     if (S_ISDIR(st.st_mode)) {
-      result = cache_walk(child, remove_files, bytes, files);
+      result = cache_walk_depth(child, remove_files, bytes, files, depth + 1);
       if (remove_files && !result && rmdir(child))
         result = 2;
     } else {
@@ -92,6 +113,11 @@ static int cache_walk(const char *path, bool remove_files, uint64_t *bytes,
   }
   closedir(directory);
   return result;
+}
+
+static int cache_walk(const char *path, bool remove_files, uint64_t *bytes,
+                      uint64_t *files) {
+  return cache_walk_depth(path, remove_files, bytes, files, 0);
 }
 
 int dyn_cache_command(const char *action) {
@@ -315,11 +341,10 @@ static char *suffixed_path(const char *output, const char *suffix) {
   return path;
 }
 
-static bool copy_file_hashed(const char *from, const char *to, uint64_t *out_digest) {
-  FILE *input = fopen(from, "rb"), *output = input ? fopen(to, "wb") : NULL;
-  if (!output) {
-    if (input)
-      fclose(input);
+static bool copy_file_hashed_stream(const char *from, FILE *output, uint64_t *out_digest) {
+  FILE *input = fopen(from, "rb");
+  if (!input) {
+    fclose(output);
     return false;
   }
   unsigned char bytes[65536];
@@ -340,9 +365,7 @@ static bool copy_file_hashed(const char *from, const char *to, uint64_t *out_dig
   if (fclose(output) != 0)
     ok = false;
   fclose(input);
-  if (!ok)
-    remove(to);
-  else if (out_digest)
+  if (ok && out_digest)
     *out_digest = hash;
   return ok;
 }
@@ -361,10 +384,10 @@ static bool copy_file_verified(const char *from, const char *to, uint64_t digest
   char *temporary = suffixed_path(to, ".XXXXXX");
   if (!temporary) return false;
   int descriptor = mkstemp(temporary);
-  bool ok = descriptor >= 0;
-  if (ok) close(descriptor);
+  FILE *output = descriptor < 0 ? NULL : fdopen(descriptor, "wb");
+  if (!output && descriptor >= 0) close(descriptor);
   uint64_t actual = 0;
-  if (ok) ok = copy_file_hashed(from, temporary, digest ? &actual : NULL);
+  bool ok = output != NULL && copy_file_hashed_stream(from, output, digest ? &actual : NULL);
   if (ok && digest) ok = actual == digest;
   if (ok) ok = cache_replace(temporary, to);
   if (!ok) remove(temporary);
@@ -376,10 +399,10 @@ static bool copy_file_store(const char *from, const char *to, uint64_t *out_dige
   char *temporary = suffixed_path(to, ".XXXXXX");
   if (!temporary) return false;
   int descriptor = mkstemp(temporary);
-  bool ok = descriptor >= 0;
-  if (ok) close(descriptor);
+  FILE *output = descriptor < 0 ? NULL : fdopen(descriptor, "wb");
+  if (!output && descriptor >= 0) close(descriptor);
   uint64_t digest = 0;
-  if (ok) ok = copy_file_hashed(from, temporary, &digest) && digest != 0;
+  bool ok = output != NULL && copy_file_hashed_stream(from, output, &digest) && digest != 0;
   if (ok) ok = cache_replace(temporary, to);
   if (!ok) remove(temporary);
   else if (out_digest) *out_digest = digest;
@@ -601,31 +624,27 @@ void dyn_module_cache_store(const DynSources *sources, size_t first,
                             const char *object) {
   if (options->no_cache || !cache_root)
     return;
-  char artifact[4096], temporary[4096], metadata[4096],
-      metadata_temporary[4096];
+  char artifact[4096], metadata[4096];
   uint64_t key =
       module_key(sources, first, count, chunk, chunks, interface_hash, options, compiler_path, object);
   if (!key || !module_artifact(artifact, sizeof(artifact), cache_root, key) ||
-      snprintf(temporary, sizeof(temporary), "%s.%ld.tmp", artifact,
-               (long)getpid()) >= (int)sizeof(temporary) ||
       snprintf(metadata, sizeof(metadata), "%s.sum", artifact) >=
-          (int)sizeof(metadata) ||
-      snprintf(metadata_temporary, sizeof(metadata_temporary), "%s.%ld.tmp",
-               metadata, (long)getpid()) >= (int)sizeof(metadata_temporary))
+          (int)sizeof(metadata))
     return;
   uint64_t digest = 0;
-  if (!copy_file_hashed(object, temporary, &digest) || !digest || !cache_replace(temporary, artifact)) {
-    remove(temporary);
+  if (!copy_file_store(object, artifact, &digest) || !digest)
     return;
-  }
-  FILE *file = fopen(metadata_temporary, "w");
-  if (!file)
+  char *metadata_temporary = suffixed_path(metadata, ".XXXXXX");
+  if (!metadata_temporary)
     return;
-  fprintf(
-      file, "%016llx\n",
-      (unsigned long long)digest);
-  if (fclose(file) || !cache_replace(metadata_temporary, metadata))
-    remove(metadata_temporary);
+  int fd = mkstemp(metadata_temporary);
+  FILE *file = fd < 0 ? NULL : fdopen(fd, "w");
+  if (!file && fd >= 0) close(fd);
+  bool ok = file && fprintf(file, "%016llx\n", (unsigned long long)digest) > 0;
+  if (file && fclose(file)) ok = false;
+  if (ok) ok = cache_replace(metadata_temporary, metadata);
+  if (!ok) remove(metadata_temporary);
+  free(metadata_temporary);
 }
 
 /* Script mode: `dyn run` keeps the program it built in the cache with a

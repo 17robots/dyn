@@ -543,29 +543,43 @@ pub fn write(destination: io.Writer, value: *const Value) !io.IoErr {
 }
 
 struct RegionSink {
-  buf: [..]u8,
+  buf: []u8,
+  len: usize,
   reg: rawptr,
 }
 
 fn region_sink_write(data: rawptr, source: []const u8) usize!io.IoErr {
   s := #cast(*RegionSink, data)
   if source.len == 0 { return 0 }
-  reg := #cast(*region, &s.reg)
-  in reg {
-    need := s.buf.len + source.len
-    if need > s.buf.cap {
-      #reserve(&s.buf, need)
-    }
-    for b in source {
-      #push(&s.buf, b)
+  if source.len > #max(usize) - s.len { fail .Capacity }
+  need := s.len + source.len
+  if need > s.buf.len {
+    reg := #cast(*region, &s.reg)
+    in reg {
+      cap: usize = 4096
+      if s.buf.len > 0 {
+        if s.buf.len > #max(usize) / 2 {
+          cap = need
+        } else {
+          cap = s.buf.len * 2
+        }
+      }
+      if cap < need { cap = need }
+      next := #alloc([]u8, cap)
+      if s.len > 0 {
+        _ = slice.copy(next[..s.len], s.buf[..s.len])
+      }
+      s.buf = next
     }
   }
+  _ = slice.copy(s.buf[s.len..need], source)
+  s.len = need
   return source.len
 }
 
 // Encodes value (or a single quoted string) into the active region in a single
 // pass: small outputs format into stack storage and copy once; larger outputs
-// stream into a scratch [..]u8 buffer and clone the exact length into out.
+// stream into a geometrically grown scratch buffer and clone the exact length into out.
 fn encode_region(value: *const Value, indent: usize, string: str, quote: bool) str in region out {
   empty: str = ""
   // Fast path: single-pass into 1024-byte stack buffer, then exact allocation.
@@ -582,17 +596,16 @@ fn encode_region(value: *const Value, indent: usize, string: str, quote: bool) s
     return #cast(str, output)
   }
   region scratch {
-    sink_state := RegionSink{ reg: #cast(*const rawptr, &scratch).* }
-    #reserve(&sink_state.buf, 4096)
+    sink_state := RegionSink{ buf: #alloc([]u8, 4096), len: 0, reg: #cast(*const rawptr, &scratch).* }
     stream_buf: [1024]u8
     stream := draining(stream_buf[..], io.Writer{ data: &sink_state, write: region_sink_write }, indent)
     if quote { text(&stream, string) } else { write_tree(&stream, value, 0) }
     drain_finish(&stream) catch {
       return empty
     }
-    if sink_state.buf.len == 0 { return empty }
+    if sink_state.len == 0 { return empty }
     in out {
-      return #cast(str, #clone(sink_state.buf[..]))
+      return #cast(str, #clone(sink_state.buf[..sink_state.len]))
     }
   }
 }

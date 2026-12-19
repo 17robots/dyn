@@ -24,7 +24,7 @@ struct Counts {
 
 fn is_space(byte: u8) bool {
   case byte {
-    ' ', '\t', '\n', '\r' => return true
+    ' ', '\t', '\n', '\r', 0x0b, 0x0c => return true
     _ => return false
   }
 }
@@ -78,24 +78,23 @@ fn add(total: *Counts, part: Counts) {
   total.bytes += part.bytes
 }
 
-// One right-aligned row. A fmt.Buffer writes into storage you give it and
-// keeps its overflow: after one write does not fit, the rest do nothing, and
-// fmt.overflowed says so once at the end.
+// One right-aligned row. Format the four fixed-width numeric columns into a
+// stack buffer, then print the file name directly so paths of any length work.
 fn show(counts: Counts, name: str) {
-  storage: [256]u8
+  storage: [128]u8
   row := fmt.buffer(storage[..])
   fmt.write_u64_width(&row, counts.lines, 8, ' ')
   fmt.write_u64_width(&row, counts.words, 8, ' ')
   fmt.write_u64_width(&row, counts.characters, 8, ' ')
   fmt.write_u64_width(&row, counts.bytes, 8, ' ')
-  if name.len > 0 {
-    fmt.write_str(&row, " ")
-    fmt.write_str(&row, name)
-  }
   if fmt.overflowed(&row) {
     #panic("a row is longer than its buffer")
   }
-  console.println("{}", fmt.bytes(&row))
+  if name.len > 0 {
+    console.println("{} {}", fmt.bytes(&row), name)
+  } else {
+    console.println("{}", fmt.bytes(&row))
+  }
 }
 
 // Prints what failed, such as "wordcount: missing.txt: not found".

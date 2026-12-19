@@ -11,9 +11,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct Allocation {
+  void *p;
+  struct Allocation *next;
+} Allocation;
 typedef struct {
   unsigned char *p;
   size_t n, cap;
+  Allocation *alloc;
 } Buf;
 typedef struct {
   unsigned char *p, *end;
@@ -61,15 +66,17 @@ typedef struct {
   unsigned char **bodies;
   uint32_t *sizes;
 } Object;
-typedef struct Allocation {
-  void *p;
-  struct Allocation *next;
-} Allocation;
+typedef struct {
+  const char *name;
+  Symbol *sym;
+} DefEntry;
 typedef struct {
   jmp_buf failed;
   Allocation *allocations;
   Object *objects;
   size_t count;
+  DefEntry *defs;
+  size_t def_cap, def_count;
   Buf *types;
   uint32_t nt;
   Import *imports;
@@ -106,12 +113,32 @@ static void *alloc(Link *l, size_t n) {
 static void put(Link *l, Buf *b, const void *p, size_t n) {
   if (n > SIZE_MAX - b->n)
     fail(l, "output too large");
-  if (b->n + n > b->cap) {
-    size_t cap = b->n + n + 256;
-    unsigned char *q = alloc(l, cap);
-    if (b->n)
-      memcpy(q, b->p, b->n);
-    b->p = q;
+  size_t need = b->n + n;
+  if (need > b->cap) {
+    size_t cap = b->cap ? b->cap : 256;
+    while (cap < need)
+      cap = cap > SIZE_MAX / 2 ? need : cap * 2;
+    if (b->alloc) {
+      unsigned char *q = realloc(b->p, cap);
+      if (!q)
+        fail(l, "out of memory");
+      b->alloc->p = q;
+      b->p = q;
+    } else {
+      unsigned char *q = malloc(cap);
+      Allocation *a = malloc(sizeof(*a));
+      if (!q || !a) {
+        free(q);
+        free(a);
+        fail(l, "out of memory");
+      }
+      if (b->n)
+        memcpy(q, b->p, b->n);
+      *a = (Allocation){q, l->allocations};
+      l->allocations = a;
+      b->alloc = a;
+      b->p = q;
+    }
     b->cap = cap;
   }
   if (n)
@@ -296,7 +323,7 @@ static void parse(Link *l, Object *o, unsigned char *data, size_t length,
           if (l->nt)
             memcpy(a, l->types, l->nt * sizeof(Buf));
           l->types = a;
-          l->types[l->nt++] = (Buf){start, bytes, bytes};
+          l->types[l->nt++] = (Buf){start, bytes, bytes, NULL};
         }
         o->types[i] = at;
       }
@@ -337,7 +364,7 @@ static void parse(Link *l, Object *o, unsigned char *data, size_t length,
         unsigned char *p = r.p;
         take(l, &r, 2);
         expression(l, &r);
-        o->globals[i] = (Buf){p, (size_t)(r.p - p), (size_t)(r.p - p)};
+        o->globals[i] = (Buf){p, (size_t)(r.p - p), (size_t)(r.p - p), NULL};
       }
     } else if (s->id == 7) {
       o->ne = n;
@@ -450,7 +477,7 @@ static void parse(Link *l, Object *o, unsigned char *data, size_t length,
     Symbol *y = &o->symbols[i];
     if (y->kind == 0 || y->kind == 2) {
       uint32_t imports = y->kind == 0 ? o->nfimp : o->ngimp;
-      uint32_t total = imports + (y->kind == 0 ? o->nf : o->ng);
+      uint64_t total = (uint64_t)imports + (y->kind == 0 ? o->nf : o->ng);
       if (y->index >= total || ((y->flags & 16) != 0) != (y->index < imports))
         fail(l, "invalid symbol index: %s", y->name);
       if (y->kind == 0) {
@@ -462,27 +489,76 @@ static void parse(Link *l, Object *o, unsigned char *data, size_t length,
       }
     }
   }
-  o->fmap = alloc(l, (size_t)(o->nfimp + o->nf) * sizeof(uint32_t));
-  o->gmap = alloc(l, (size_t)(o->ngimp + o->ng) * sizeof(uint32_t));
+  size_t ftotal = (size_t)o->nfimp + (size_t)o->nf;
+  size_t gtotal = (size_t)o->ngimp + (size_t)o->ng;
+  if (ftotal > SIZE_MAX / sizeof(uint32_t) || gtotal > SIZE_MAX / sizeof(uint32_t))
+    fail(l, "too many symbols");
+  o->fmap = alloc(l, ftotal * sizeof(uint32_t));
+  o->gmap = alloc(l, gtotal * sizeof(uint32_t));
+}
+static uint64_t def_hash(const char *s) {
+  uint64_t h = 14695981039346656037ull;
+  for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+    h ^= *p;
+    h *= 1099511628211ull;
+  }
+  return h;
+}
+static void def_insert(Link *l, Symbol *v) {
+  if ((v->flags & 16) || (v->flags & 3) == 2 || !v->name)
+    return;
+  if ((l->def_count + 1) * 2 > l->def_cap) {
+    size_t ncap = l->def_cap ? l->def_cap * 2 : 64;
+    if (ncap > SIZE_MAX / sizeof(DefEntry))
+      fail(l, "too many symbols");
+    DefEntry *ntab = alloc(l, ncap * sizeof(DefEntry));
+    size_t nmask = ncap - 1;
+    for (size_t i = 0; i < l->def_cap; ++i) {
+      if (!l->defs[i].name)
+        continue;
+      size_t slot = (size_t)def_hash(l->defs[i].name) & nmask;
+      while (ntab[slot].name)
+        slot = (slot + 1) & nmask;
+      ntab[slot] = l->defs[i];
+    }
+    l->defs = ntab;
+    l->def_cap = ncap;
+  }
+  size_t mask = l->def_cap - 1;
+  size_t slot = (size_t)def_hash(v->name) & mask;
+  while (l->defs[slot].name) {
+    if (!strcmp(l->defs[slot].name, v->name)) {
+      Symbol *best = l->defs[slot].sym;
+      if (v->kind != best->kind)
+        fail(l, "symbol kind mismatch: %s", v->name);
+      if (!(best->flags & 1) && !(v->flags & 1) && best != v)
+        fail(l, "duplicate symbol: %s", v->name);
+      if (!(v->flags & 1))
+        l->defs[slot].sym = v;
+      return;
+    }
+    slot = (slot + 1) & mask;
+  }
+  l->defs[slot] = (DefEntry){v->name, v};
+  l->def_count++;
 }
 static Symbol *definition(Link *l, Symbol *s) {
   if (!s->name || (s->flags & 3) == 2)
     return s;
-  Symbol *best = NULL;
-  for (size_t k = 0; k < l->count; k++)
-    for (uint32_t i = 0; i < l->objects[k].ny; i++) {
-      Symbol *v = &l->objects[k].symbols[i];
-      if ((v->flags & 16) || (v->flags & 3) == 2 || !v->name ||
-          strcmp(s->name, v->name))
-        continue;
-      if (v->kind != s->kind)
+  if (!l->def_cap)
+    return NULL;
+  size_t mask = l->def_cap - 1;
+  size_t slot = (size_t)def_hash(s->name) & mask;
+  while (l->defs[slot].name) {
+    if (!strcmp(l->defs[slot].name, s->name)) {
+      Symbol *best = l->defs[slot].sym;
+      if (best->kind != s->kind)
         fail(l, "symbol kind mismatch: %s", s->name);
-      if (best && !(best->flags & 1) && !(v->flags & 1) && best != v)
-        fail(l, "duplicate symbol: %s", s->name);
-      if (!best || !(v->flags & 1))
-        best = v;
+      return best;
     }
-  return best;
+    slot = (slot + 1) & mask;
+  }
+  return NULL;
 }
 static uint32_t mapped_type(Link *l, Object *o, uint32_t i) {
   if (i >= o->nt)
@@ -581,16 +657,26 @@ static void relocate(Link *l, Object *o) {
       }
       size_t width =
           (kind == 2 || kind == 5 || kind == 13 || kind == 26) ? 4 : 5;
+      uint32_t pcount = dst->id == 10 ? o->nf : o->nd;
+      uint32_t lo = 0, hi = pcount;
+      while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        unsigned char *start = dst->id == 10 ? o->bodies[mid] : o->data[mid].p;
+        size_t begin = (size_t)(start - dst->p);
+        if (begin <= off)
+          lo = mid + 1;
+        else
+          hi = mid;
+      }
       bool contained = false;
-      for (uint32_t j = 0; j < (dst->id == 10 ? o->nf : o->nd); j++) {
+      if (lo > 0) {
+        uint32_t j = lo - 1;
         unsigned char *start = dst->id == 10 ? o->bodies[j] : o->data[j].p;
         size_t size = dst->id == 10 ? o->sizes[j] : o->data[j].n;
         size_t begin = (size_t)(start - dst->p);
         if (off >= begin && off - begin <= size &&
-            width <= size - (off - begin)) {
+            width <= size - (off - begin))
           contained = true;
-          break;
-        }
       }
       if (!contained)
         fail(l, "relocation outside function/data payload");
@@ -633,6 +719,8 @@ static void append_object(Link *l, Object *o) {
     memcpy(objects, l->objects, l->count * sizeof(Object));
   objects[l->count++] = *o;
   l->objects = objects;
+  for (uint32_t i = 0; i < o->ny; i++)
+    def_insert(l, &o->symbols[i]);
 }
 static void inputs(Link *l, const char *const *paths, size_t count) {
   Candidate *first = NULL, **tail = &first;
@@ -783,11 +871,11 @@ int dyn_link_wasm_objects(const char *const *paths, size_t count,
       if (y->flags & 16)
         continue;
       if (y->kind == 0) {
-        if (y->index >= o->nfimp + o->nf)
+        if (y->index >= (uint64_t)o->nfimp + o->nf)
           fail(l, "invalid function symbol");
         y->value = o->fmap[y->index];
       } else if (y->kind == 2) {
-        if (y->index >= o->ngimp + o->ng)
+        if (y->index >= (uint64_t)o->ngimp + o->ng)
           fail(l, "invalid global symbol");
         y->value = o->gmap[y->index];
       }
@@ -887,7 +975,7 @@ int dyn_link_wasm_objects(const char *const *paths, size_t count,
         continue;
       if (e->kind != 0 && e->kind != 3)
         fail(l, "unsupported object export");
-      uint32_t limit = e->kind == 0 ? o->nfimp + o->nf : o->ngimp + o->ng;
+      uint64_t limit = e->kind == 0 ? (uint64_t)o->nfimp + o->nf : (uint64_t)o->ngimp + o->ng;
       if (e->index >= limit)
         fail(l, "invalid export");
       ne += export_one(l, &ex, e->name, e->kind,

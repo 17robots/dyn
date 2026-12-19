@@ -15,7 +15,7 @@ pub fn quit() {
   native_quit()
 }
 pub fn open_owned(path: []const u8, points: f32) Font!io.IoErr {
-  if !(points > 0.0) { fail .InvalidInput }
+  if !(points > 0.0 && points <= 10000.0) { fail .InvalidInput }
   storage: [4096]u8
   encoded := try c.string_into(storage[..], path)
   value := native_open(encoded, points)

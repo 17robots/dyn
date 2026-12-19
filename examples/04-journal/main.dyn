@@ -60,26 +60,38 @@ fn undo(journal: *Journal) {
   journal.text_bytes -= note.text.len
 }
 
-// Lowercase copies go into the active frame region: they only have to last
-// for this command, and vanish when `region frame` ends.
-fn find(journal: *Journal, word: str) in region frame {
-  needle := strings.ascii_lower(word)
-  frame_used := needle.len
+fn ascii_lower_byte(b: u8) u8 {
+  if b >= 'A' && b <= 'Z' { return b + 32 }
+  return b
+}
+
+fn contains_ascii_ci(haystack: str, needle: str) bool {
+  if needle.len == 0 { return true }
+  if needle.len > haystack.len { return false }
+  limit := haystack.len - needle.len + 1
+  for i in 0..limit {
+    matched := true
+    for j in 0..needle.len {
+      if ascii_lower_byte(haystack[i + j]) != ascii_lower_byte(needle[j]) {
+        matched = false
+        break
+      }
+    }
+    if matched { return true }
+  }
+  return false
+}
+
+// Zero-allocation ASCII case-insensitive search across all notes.
+fn find(journal: *const Journal, word: str) {
   matches: u32 = 0
   note := journal.newest
   for note != nil {
-    region scratch(from: &frame) {
-      lowered := strings.ascii_lower(note.text)
-      frame_used += lowered.len
-      if strings.contains(lowered, needle) {
-        console.println("  #{} {}", note.number, note.text)
-        matches += 1
-      }
+    if contains_ascii_ci(note.text, word) {
+      console.println("  #{} {}", note.number, note.text)
+      matches += 1
     }
     note = note.previous
-  }
-  if frame_used > journal.frame_peak {
-    journal.frame_peak = frame_used
   }
   console.println("{} found", matches)
 }
@@ -106,10 +118,18 @@ struct Command {
   rest: str,
 }
 
+fn find_separator(text: str) usize {
+  for byte, i in text {
+    if byte == ' ' || byte == '\t' { return i }
+  }
+  return text.len
+}
+
 fn split_command(line: str) Command {
   text := strings.trim(line)
-  space := strings.find_byte(text, ' ') catch { return Command{ name: text } }
-  return Command{ name: text[..space], rest: strings.trim(text[space + 1..]) }
+  sep := find_separator(text)
+  if sep == text.len { return Command{ name: text } }
+  return Command{ name: text[..sep], rest: strings.trim(text[sep + 1..]) }
 }
 
 fn run(journal: *Journal, line: str) in region permanent {
@@ -117,13 +137,14 @@ fn run(journal: *Journal, line: str) in region permanent {
   case command.name {
     "" => {}
     "note" => {
-      add_note(journal, command.rest)
+      if command.rest.len == 0 {
+        console.println("nothing to note")
+      } else {
+        add_note(journal, command.rest)
+      }
     }
     "find" => {
-      // Temporary lowercase copies live only for this command.
-      region frame(from: &permanent) {
-        find(journal, command.rest)
-      }
+      find(journal, command.rest)
     }
     "undo" => {
       undo(journal)

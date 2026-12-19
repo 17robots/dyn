@@ -29,13 +29,16 @@ pub fn compress(source: []const u8, level: i32) []u8!io.IoErr in region out {
     }
   }
 }
-// One frame whose header records its size, into the active region. A frame
-// without a recorded size fails with Unsupported: use the streaming decoder.
-// A frame larger than memory fails with TooLarge, malformed data with Invalid.
-pub fn decompress(source: []const u8) []u8!parse.ParseErr in region out {
+pub const DefaultMaxDecompress: usize = 268435456
+
+// One frame whose header records its size, up to max_bytes, into the active
+// region. A frame without a recorded size fails with Unsupported: use the
+// streaming decoder. A frame larger than max_bytes fails with TooLarge,
+// malformed data with Invalid.
+pub fn decompress_limit(source: []const u8, max_bytes: usize) []u8!parse.ParseErr in region out {
   size := frame_size(source) catch { fail .Invalid(0) }
   if !size.known { fail .Unsupported(0) }
-  if size.size > #max(usize) { fail .TooLarge(0) }
+  if size.size > #cast(u64, max_bytes) || size.size > #cast(u64, #max(usize)) { fail .TooLarge(0) }
   capacity := #cast(usize, size.size)
   region scratch {
     allocation := #alloc([]u8, capacity)
@@ -44,6 +47,13 @@ pub fn decompress(source: []const u8) []u8!parse.ParseErr in region out {
       return #clone(written)
     }
   }
+}
+
+// One frame whose header records its size (up to DefaultMaxDecompress), into
+// the active region. Use decompress_limit for a different bound or decoder for
+// streaming.
+pub fn decompress(source: []const u8) []u8!parse.ParseErr in region {
+  return try decompress_limit(source, DefaultMaxDecompress)
 }
 
 // Workspace and input storage must remain alive and disjoint from output.
@@ -64,6 +74,9 @@ pub fn decoder(input: io.Reader, compressed_bytes: []u8, workspace: []u8, window
   if compressed_bytes.len == 0 {
     state.failed = true
     state.failure = .Capacity
+  } else if bytes.overlaps(compressed_bytes, workspace) {
+    state.failed = true
+    state.failure = .InvalidInput
   }
   return state
 }

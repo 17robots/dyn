@@ -15,8 +15,8 @@ pub nocopy struct StreamReader {
   metadata_used: usize,
   defaults: Overrides,
   header_storage: []u8,
-  remaining: usize,
-  padding: usize,
+  remaining: u64,
+  padding: u64,
   active: bool,
   // Turns true when next_stream returns no entry, at the end of the archive
   // or after a failure.
@@ -112,14 +112,14 @@ fn read_all(state: *StreamReader, destination: []u8) bool {
   }
   return !state.failed
 }
-fn discard(state: *StreamReader, amount: usize) bool {
+fn discard(state: *StreamReader, amount: u64) bool {
   left := amount
   for left > 0 {
-    take := left
-    if take > state.header_storage.len {
-      take = state.header_storage.len
+    take := #cast(u64, state.header_storage.len)
+    if left < take {
+      take = left
     }
-    if !read_all(state, state.header_storage[..take]) { return false }
+    if !read_all(state, state.header_storage[..#cast(usize, take)]) { return false }
     left -= take
   }
   return true
@@ -188,7 +188,7 @@ pub fn next_stream(state: *StreamReader) StreamEntry!io.IoErr {
       apply_overrides(&entry, combined_overrides(state.defaults, local))
     }
     if entry.size > 18446744073709551104 { fail stream_failed(state, .InvalidInput) }
-    state.remaining = #cast(usize, entry.size)
+    state.remaining = entry.size
     state.padding = (512 - state.remaining % 512) % 512
     if !extension {
       state.active = true
@@ -199,7 +199,8 @@ pub fn next_stream(state: *StreamReader) StreamEntry!io.IoErr {
     if state.remaining > state.metadata.len - state.metadata_used {
       fail stream_failed(state, .Capacity)
     }
-    payload := state.metadata[state.metadata_used..state.metadata_used + state.remaining]
+    payload_len := #cast(usize, state.remaining)
+    payload := state.metadata[state.metadata_used..state.metadata_used + payload_len]
     if !read_all(state, payload) { fail stream_failed(state, .InvalidInput) }
     if !discard(state, state.padding) { fail stream_failed(state, .InvalidInput) }
     if entry.kind == 'x' {
@@ -233,14 +234,15 @@ pub fn next_stream(state: *StreamReader) StreamEntry!io.IoErr {
 pub fn read_stream(state: *StreamReader, destination: []u8) usize!io.IoErr {
   if state.failed { fail state.failure }
   if !state.active { fail .InvalidInput }
-  take := state.remaining
-  if take > destination.len {
-    take = destination.len
+  take := #cast(u64, destination.len)
+  if state.remaining < take {
+    take = state.remaining
   }
   if take == 0 { return 0 }
-  if !read_all(state, destination[..take]) { fail state.failure }
+  count := #cast(usize, take)
+  if !read_all(state, destination[..count]) { fail state.failure }
   state.remaining -= take
-  return take
+  return count
 }
 
 fn string_end(data: []const u8) usize {

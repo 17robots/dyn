@@ -453,6 +453,7 @@ fn transform(key: *const Key, j0: Block, output: []u8, input: []const u8) {
       at += 64
     } else {
       stream: [64]u8
+      defer core.zeroize(stream[..])
       store_block(stream[..16], s.q0, s.q4)
       store_block(stream[16..32], s.q1, s.q5)
       store_block(stream[32..48], s.q2, s.q6)
@@ -548,6 +549,7 @@ fn hash(state: Block, h: *const Hash, source: []const u8) Block {
 struct Setup { key: Key, h: Hash, j0: Block, mask: Block }
 fn setup(source_key: []const u8, nonce: []const u8) Setup {
   words := schedule(source_key)
+  defer core.zeroize(#slice(#cast(*u8, &words), #sizeof(Schedule)))
   result := Setup{ key: slice_key(&words) }
   // H = E(0) and, for a 12-byte nonce, E(J0) in the same pass.
   s: Sliced
@@ -590,14 +592,17 @@ pub fn seal(output: []u8, authentication: []u8, input: []const u8, aad: []const 
   if !valid(true, output, authentication, input, aad, source_key, nonce) { fail }
   if accelerated() {
     state := prepare(source_key, nonce)
+    defer core.zeroize(#slice(#cast(*u8, &state), #sizeof(Accelerated)))
     accelerated_transform(&state, output, input)
     value := accelerated_tag(&state, output, aad)
+    defer core.zeroize(value[..])
     for i in 0..16 {
       authentication[i] = value[i]
     }
     return
   }
   state := setup(source_key, nonce)
+  defer core.zeroize(#slice(#cast(*u8, &state), #sizeof(Setup)))
   transform(&state.key, state.j0, output, input)
   store_tag(authentication, tag(&state, output, aad))
 }
@@ -605,13 +610,17 @@ pub fn open(output: []u8, input: []const u8, authentication: []const u8, aad: []
   if !valid(false, output, authentication, input, aad, source_key, nonce) { fail }
   if accelerated() {
     state := prepare(source_key, nonce)
+    defer core.zeroize(#slice(#cast(*u8, &state), #sizeof(Accelerated)))
     value := accelerated_tag(&state, input, aad)
+    defer core.zeroize(value[..])
     if !core.equal_constant_time(value[..], authentication) { fail }
     accelerated_transform(&state, output, input)
     return
   }
   state := setup(source_key, nonce)
+  defer core.zeroize(#slice(#cast(*u8, &state), #sizeof(Setup)))
   expected: [16]u8
+  defer core.zeroize(expected[..])
   store_tag(expected[..], tag(&state, input, aad))
   if !core.equal_constant_time(expected[..], authentication) { fail }
   transform(&state.key, state.j0, output, input)
@@ -628,6 +637,7 @@ fn prepare(source_key: []const u8, nonce: []const u8) Accelerated {
   accelerated_expand(source_key, &state.keys)
   zero: [16]u8
   h: [16]u8
+  defer core.zeroize(h[..])
   counter: [16]u8
   accelerated_ctr(&state.keys, &counter, h[..], zero[..])
   accelerated_powers(&h, &state.powers)
@@ -670,6 +680,7 @@ fn accelerated_transform(state: *const Accelerated, output: []u8, input: []const
   }
   if whole < input.len {
     buffer: [16]u8
+    defer core.zeroize(buffer[..])
     for i in 0..input.len - whole {
       buffer[i] = input[whole + i]
     }

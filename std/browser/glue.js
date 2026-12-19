@@ -34,11 +34,15 @@ function text(pointer, size) {
   return size >>> 0 ? decoder.decode(bytes(pointer, size)) : '';
 }
 
-// Copies value (a string or bytes) into Dyn's buffer, cut to fit; returns
-// the full size so Dyn can tell it was cut.
+// Copies value (a string or bytes) into Dyn's buffer, cut to fit (never splitting
+// a multi-byte UTF-8 sequence for strings); returns the full size so Dyn can tell it was cut.
 function give(value, pointer, capacity) {
-  const encoded = typeof value === 'string' ? encoder.encode(value) : value;
-  const count = Math.min(encoded.length, capacity >>> 0);
+  const isString = typeof value === 'string';
+  const encoded = isString ? encoder.encode(value) : value;
+  let count = Math.min(encoded.length, capacity >>> 0);
+  if (isString && count < encoded.length) {
+    while (count > 0 && (encoded[count] & 0xc0) === 0x80) count--;
+  }
   if (count) bytes(pointer, count).set(encoded.subarray(0, count));
   return encoded.length;
 }
@@ -165,8 +169,8 @@ const env = {
     const init = { method: text(method, methodSize) || 'GET' };
     if (bodySize >>> 0) init.body = bytes(body, bodySize).slice();
     fetch(text(url, urlSize), init)
-      .then(async (response) => ({ status: response.status, body: new Uint8Array(await response.arrayBuffer()) }),
-        () => ({ status: 0, body: new Uint8Array(0) }))
+      .then(async (response) => ({ status: response.status, body: new Uint8Array(await response.arrayBuffer()) }))
+      .catch(() => ({ status: 0, body: new Uint8Array(0) }))
       .then((reply) => dispatch(slot, keep(reply)));
   },
 //@import browser_fetch_status
@@ -405,6 +409,7 @@ export async function start(options = {}) {
   let result;
   if (typeof source === 'string' || source instanceof URL || source instanceof Response) {
     const response = source instanceof Response ? source : await fetch(source);
+    if (!response.ok) throw new Error(`Failed to load wasm (${response.status})`);
     result = await WebAssembly.instantiate(await response.arrayBuffer(), imports);
   } else {
     result = await WebAssembly.instantiate(source, imports);

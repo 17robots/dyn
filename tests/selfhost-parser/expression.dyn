@@ -201,7 +201,7 @@ fn parse_name(p: *Parser) u32 {
   return add_node(p, ExpName, token.start, token.end, None)
 }
 
-fn type_body(p: *Parser) u32 {
+fn type_body_inner(p: *Parser) u32 {
   if p.tree.failed { return None }
   token := p.token
   first := None
@@ -347,7 +347,7 @@ fn type_body(p: *Parser) u32 {
   return mark(p, add_node(p, kind, token.start, end, first), flags)
 }
 
-fn parse_type_no_bang(p: *Parser) u32 {
+fn type_body(p: *Parser) u32 {
   if p.tree.failed { return None }
   p.depth += 1
   if p.depth > MaxDepth {
@@ -355,6 +355,13 @@ fn parse_type_no_bang(p: *Parser) u32 {
     p.depth -= 1
     return None
   }
+  value := type_body_inner(p)
+  p.depth -= 1
+  return value
+}
+
+fn parse_type_no_bang(p: *Parser) u32 {
+  if p.tree.failed { return None }
   start := p.token.start
   child := type_body(p)
   if child != None && !p.tree.failed && token_is(p, "|") {
@@ -369,7 +376,6 @@ fn parse_type_no_bang(p: *Parser) u32 {
       child = add_node(p, ExpUnionType, start, node_end(p, ul), uf)
     }
   }
-  p.depth -= 1
   if child == None { return None }
   return add_node(p, ExpType, start, node_end(p, child), child)
 }

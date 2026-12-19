@@ -172,7 +172,10 @@ static inline const char *lsp_json_member(const char *p, const char *key) {
 }
 /* Find a field recursively, skipping string contents and respecting containers.
  */
-static inline const char *lsp_json_find(const char *p, const char *key) {
+static inline const char *lsp_json_find_depth(const char *p, const char *key,
+                                              unsigned depth) {
+  if (depth > 128)
+    return NULL;
   p = lsp_json_space(p);
   const char *direct = lsp_json_member(p, key);
   if (direct)
@@ -183,17 +186,17 @@ static inline const char *lsp_json_find(const char *p, const char *key) {
   p = lsp_json_space(p + 1);
   while (*p && *p != '}' && *p != ']') {
     if (object) {
-      p = lsp_json_end(p, 0);
+      p = lsp_json_end(p, depth + 1);
       if (!p)
         return NULL;
       p = lsp_json_space(p);
       if (*p++ != ':')
         return NULL;
     }
-    const char *found = lsp_json_find(p, key);
+    const char *found = lsp_json_find_depth(p, key, depth + 1);
     if (found)
       return found;
-    p = lsp_json_end(p, 0);
+    p = lsp_json_end(p, depth + 1);
     if (!p)
       return NULL;
     p = lsp_json_space(p);
@@ -202,6 +205,9 @@ static inline const char *lsp_json_find(const char *p, const char *key) {
     p = lsp_json_space(p);
   }
   return NULL;
+}
+static inline const char *lsp_json_find(const char *p, const char *key) {
+  return lsp_json_find_depth(p, key, 0);
 }
 static inline bool lsp_json_size(const char *p, size_t *value) {
   if (!p || !isdigit((unsigned char)*p))

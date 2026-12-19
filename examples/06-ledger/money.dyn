@@ -8,6 +8,17 @@ use "core/parse"
 
 distinct type Cents = i64
 
+const MaxCents: i64 = 9223372036854775807
+const MinCents: i64 = -9223372036854775807 - 1
+
+fn checked_add_cents(a: Cents, b: Cents) Cents! {
+  av := #cast(i64, a)
+  bv := #cast(i64, b)
+  if bv > 0 && av > MaxCents - bv { fail }
+  if bv < 0 && av < MinCents - bv { fail }
+  return #cast(Cents, av + bv)
+}
+
 // "12", "12.5", "12.50" or "-3.25" as cents. Bad text fails with Invalid,
 // an amount too large to add up safely with TooLarge.
 fn parse_cents(text: []const u8) Cents!parse.ParseErr {
@@ -38,14 +49,16 @@ fn parse_cents(text: []const u8) Cents!parse.ParseErr {
   return cents
 }
 
-// 1234 as "12.34", into a sticky fmt.Buffer.
+// 1234 as "12.34", into a sticky fmt.Buffer. Handles i64::MIN safely.
 fn write_cents(buffer: *fmt.Buffer, amount: Cents) {
   value := #cast(i64, amount)
+  magnitude: u64 = 0
   if value < 0 {
     fmt.write_byte(buffer, '-')
-    value = -value
+    magnitude = #cast(u64, -(value + 1)) + 1
+  } else {
+    magnitude = #cast(u64, value)
   }
-  magnitude := #cast(u64, value)
   fmt.write_u64(buffer, magnitude / 100)
   fmt.write_byte(buffer, '.')
   fmt.write_u64_width(buffer, magnitude % 100, 2, '0')

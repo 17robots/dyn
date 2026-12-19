@@ -239,12 +239,16 @@ static void lsp_publish_manifest_diagnostics(const LspDocument *document,
   size_t capacity = 65536;
   char *body = malloc(capacity);
   if (body) {
+    char version_field[64] = "";
+    if (document->has_version)
+      snprintf(version_field, sizeof(version_field), ",\"version\":%lld",
+               (long long)document->version);
     ManifestPublish pub = {.body = body, .capacity = capacity, .at = 0, .comma = false};
     pub.at = (size_t)lsp_bounded_printf(
         body, capacity,
         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
-        "\"params\":{\"uri\":\"%s\",\"version\":%ld,\"diagnostics\":[",
-        escaped_uri, document->version);
+        "\"params\":{\"uri\":\"%s\"%s,\"diagnostics\":[",
+        escaped_uri, version_field);
     const char *path = lsp_file_path(document->uri);
     dyn_validate_manifest_text(path && *path ? path : document->uri,
                                document->text, strlen(document->text), is_lock,
@@ -768,6 +772,7 @@ int dyn_lsp(const DynTarget *target) {
                   (document_count - i - 1) * sizeof(*documents));
           --document_count;
           lsp_wire_count = document_count;
+          lsp_declaration_documents(documents, document_count);
           memset(&documents[document_count], 0, sizeof(*documents));
           break;
         }
@@ -798,11 +803,13 @@ int dyn_lsp(const DynTarget *target) {
             documents = next;
             document_capacity = capacity;
             lsp_wire_documents = documents;
+            lsp_declaration_documents(documents, document_count);
           }
         }
         if (document_count < document_capacity)
           document = &documents[document_count++];
         lsp_wire_count = document_count;
+        lsp_declaration_documents(documents, document_count);
       }
       if (document && uri && text) {
         lsp_wire_text = NULL;
@@ -1217,17 +1224,19 @@ int dyn_lsp(const DynTarget *target) {
       }
       if (!import_found && typed && navigation &&
           typed_definition.end_byte > typed_definition.start_byte) {
-        const char *path;
-        unsigned mapped_line, mapped_column;
+        const char *path = NULL;
+        unsigned mapped_line = 0, mapped_column = 0;
         dyn_source_location(&semantic.source, typed_definition.start_byte,
                             &path, &mapped_line, &mapped_column);
-        free(external.uri);
-        external.uri =
-            !strncmp(path, "file://", 7) ? strdup(path) : lsp_path_uri(path);
-        definition = &external;
-        found = external.uri != NULL;
-        found_line = mapped_line ? mapped_line - 1 : 0;
-        found_column = mapped_column ? mapped_column - 1 : 0;
+        if (path && *path) {
+          free(external.uri);
+          external.uri =
+              !strncmp(path, "file://", 7) ? strdup(path) : lsp_path_uri(path);
+          definition = &external;
+          found = external.uri != NULL;
+          found_line = mapped_line ? mapped_line - 1 : 0;
+          found_column = mapped_column ? mapped_column - 1 : 0;
+        }
       }
       if (typed && typed_definition.end_byte > typed_definition.start_byte &&
           ((!strcmp(method, "textDocument/references")) ||

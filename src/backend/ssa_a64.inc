@@ -1120,18 +1120,20 @@ static void a64s_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     unsigned base = a64s_get(e, v->a, A_S1);
     d = a64s_target(v);
     a64s_add_immediate(ctx, A_S4, base, v->aux);
+    size_t loop_pc = ctx->text.n;
     a64_word(ctx, 0x885ffc00u | (A_S4 << 5) | A_S1); /* ldaxr w16, [x14] */
     int32_t delta = (int32_t)v->aux2;
     if (delta >= 0 && delta < 4096) {
       a64_word(ctx, 0x11000000u | ((uint32_t)delta << 10) | (A_S1 << 5) | A_S2); /* add w17, w16, #delta */
-    } else if (delta < 0 && -delta < 4096) {
+    } else if (delta > -4096 && delta < 0) {
       a64_word(ctx, 0x51000000u | ((uint32_t)(-delta) << 10) | (A_S1 << 5) | A_S2); /* sub w17, w16, #-delta */
     } else {
       a64s_immediate(ctx, A_S2, (uint64_t)(uint32_t)delta);
       a64_word(ctx, 0x0b000000u | (A_S2 << 16) | (A_S1 << 5) | A_S2); /* add w17, w16, w17 */
     }
     a64_word(ctx, 0x8800fc00u | (A_S3 << 16) | (A_S4 << 5) | A_S2); /* stlxr w15, w17, [x14] */
-    a64_word(ctx, 0x35ffffa0u | A_S3); /* cbnz w15, #-12 (retry ldaxr) */
+    int32_t disp_words = (int32_t)((int64_t)loop_pc - (int64_t)ctx->text.n) / 4;
+    a64_word(ctx, 0x35000000u | (((uint32_t)disp_words & 0x7ffffu) << 5) | A_S3); /* cbnz w15, loop_pc */
     a64s_mov(ctx, d, A_S1);
     a64s_put(e, v, d);
     return;

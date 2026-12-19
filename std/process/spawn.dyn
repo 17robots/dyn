@@ -245,7 +245,11 @@ pub fn capture(path: str, arguments: []const str,
         break
       }
       if !progress {
-        sleep_native()
+        if out_end && err_end && child.active && !has_deadline {
+          result.exit = try wait(child, false)
+          break
+        }
+        try wait_capture_native(stdout.input, stderr.input, out_end, err_end, has_deadline, started, wait_limit)
       }
     }
     in out {

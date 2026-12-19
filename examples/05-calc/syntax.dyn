@@ -10,6 +10,8 @@
 use "core/bytes"
 use "core/parse"
 
+const MaxDepth: usize = 128
+
 // A tagged enum: each variant may carry one value. The first variant
 // carries nothing, so a zero Token is End.
 enum Token {
@@ -61,6 +63,7 @@ enum SyntaxErr {
   ExpectedName(usize),
   ExpectedEquals(usize),
   UnexpectedText(usize),
+  TooDeep(usize),
 }
 
 fn syntax_offset(err: SyntaxErr) usize {
@@ -71,6 +74,7 @@ fn syntax_offset(err: SyntaxErr) usize {
     .ExpectedName(at) => return at
     .ExpectedEquals(at) => return at
     .UnexpectedText(at) => return at
+    .TooDeep(at) => return at
   }
 }
 
@@ -82,6 +86,7 @@ fn syntax_text(err: SyntaxErr) str {
     .ExpectedName => return "expected a name after let"
     .ExpectedEquals => return "expected ="
     .UnexpectedText => return "unexpected text"
+    .TooDeep => return "expression too deeply nested"
   }
 }
 
@@ -92,6 +97,7 @@ struct Parser {
   text: str,
   offset: usize,
   current: Lexeme,
+  depth: usize,
   failed: bool,
   failure: SyntaxErr,
 }
@@ -112,6 +118,15 @@ fn reject(p: *Parser, err: SyntaxErr) *Expr in region {
   return node(.Invalid)
 }
 
+fn enter(p: *Parser, offset: usize) bool {
+  if p.depth >= MaxDepth {
+    fail_with(p, .TooDeep(offset))
+    return false
+  }
+  p.depth += 1
+  return true
+}
+
 fn node(expr: Expr) *Expr in region {
   return #alloc(expr)
 }
@@ -130,6 +145,15 @@ fn advance(p: *Parser) {
   if bytes.ascii_is_digit(first) || first == '.' {
     for p.offset < p.text.len && (bytes.ascii_is_digit(p.text[p.offset]) || p.text[p.offset] == '.') {
       p.offset += 1
+    }
+    if p.offset < p.text.len && (p.text[p.offset] == 'e' || p.text[p.offset] == 'E') {
+      p.offset += 1
+      if p.offset < p.text.len && (p.text[p.offset] == '+' || p.text[p.offset] == '-') {
+        p.offset += 1
+      }
+      for p.offset < p.text.len && bytes.ascii_is_digit(p.text[p.offset]) {
+        p.offset += 1
+      }
     }
     digits := p.text[start..p.offset]
     number := parse.value<f64>(digits) catch {
@@ -177,8 +201,11 @@ fn atom(p: *Parser) *Expr in region {
       return node(.Number(value))
     }
     .Name(name) => {
+      if name == "let" { return reject(p, .ExpectedValue(at.offset)) }
       advance(p)
       if !at_symbol(p, '(') { return node(.Variable(Reference{ name: name, offset: at.offset })) }
+      if !enter(p, at.offset) { return node(.Invalid) }
+      defer { p.depth -= 1 }
       advance(p)
       argument := sum(p)
       expect_symbol(p, ')', .ExpectedClose(p.current.offset))
@@ -186,6 +213,8 @@ fn atom(p: *Parser) *Expr in region {
     }
     .Symbol(symbol) => {
       if symbol != '(' { return reject(p, .ExpectedValue(at.offset)) }
+      if !enter(p, at.offset) { return node(.Invalid) }
+      defer { p.depth -= 1 }
       advance(p)
       inside := sum(p)
       expect_symbol(p, ')', .ExpectedClose(p.current.offset))
@@ -201,14 +230,20 @@ fn binary(operator: u8, left: *Expr, right: *Expr, offset: usize) *Expr in regio
 // Exponents group to the right: 2^3^2 is 2^(3^2).
 fn power(p: *Parser) *Expr in region {
   base := atom(p)
-  if !at_symbol(p, '^') { return base }
+  if p.failed || !at_symbol(p, '^') { return base }
   offset := p.current.offset
+  if !enter(p, offset) { return node(.Invalid) }
+  defer { p.depth -= 1 }
   advance(p)
   return binary('^', base, unary(p), offset)
 }
 
 fn unary(p: *Parser) *Expr in region {
+  if p.failed { return node(.Invalid) }
   if at_symbol(p, '-') {
+    offset := p.current.offset
+    if !enter(p, offset) { return node(.Invalid) }
+    defer { p.depth -= 1 }
     advance(p)
     return node(.Negate(unary(p)))
   }
@@ -217,7 +252,7 @@ fn unary(p: *Parser) *Expr in region {
 
 fn product(p: *Parser) *Expr in region {
   left := unary(p)
-  for at_symbol(p, '*') || at_symbol(p, '/') || at_symbol(p, '%') {
+  for !p.failed && (at_symbol(p, '*') || at_symbol(p, '/') || at_symbol(p, '%')) {
     operator := p.text[p.current.offset]
     offset := p.current.offset
     advance(p)
@@ -228,7 +263,7 @@ fn product(p: *Parser) *Expr in region {
 
 fn sum(p: *Parser) *Expr in region {
   left := product(p)
-  for at_symbol(p, '+') || at_symbol(p, '-') {
+  for !p.failed && (at_symbol(p, '+') || at_symbol(p, '-')) {
     operator := p.text[p.current.offset]
     offset := p.current.offset
     advance(p)
@@ -250,7 +285,7 @@ fn parse_line(text: str) Statement!SyntaxErr in region {
   statement: Statement
   if p.current.token == .Name(name) && name == "let" {
     advance(&p)
-    if p.current.token == .Name(target) {
+    if p.current.token == .Name(target) && target != "let" {
       statement.name = target
       advance(&p)
     } else {

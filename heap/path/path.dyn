@@ -150,6 +150,12 @@ fn clean_into(destination: []u8, path: str) Built {
 
 fn safe_join_into(destination: []u8, root: str, child: str) Built {
   if is_absolute(child) { return Built{ value: destination[..0], valid: false } }
+  for b in root {
+    if b == 0 || b == '\\' { return Built{ value: destination[..0], valid: false } }
+  }
+  for b in child {
+    if b == 0 || b == '\\' { return Built{ value: destination[..0], valid: false } }
+  }
   temporary: [4096]u8
   root_storage: [4096]u8
   combined := join_into(temporary[..], root, child)
@@ -244,6 +250,7 @@ fn relative_into(destination: []u8, base: str, target: str) Built {
     }
     break
   }
+  if parents > (#max(usize) - remainder.len) / 3 { return Built{ value: destination[..0] } }
   needed := parents * 3 + remainder.len
   if parents > 0 && remainder.len == 0 {
     needed -= 1
@@ -275,6 +282,9 @@ fn relative_into(destination: []u8, base: str, target: str) Built {
 
 // left and right joined by one slash, in the active region.
 pub fn join(left: str, right: str) str in region out {
+  if left.len > #max(usize) - 1 || right.len > #max(usize) - 1 - left.len {
+    #panic("path.join size overflows")
+  }
   region scratch {
     space := #alloc([]u8, left.len + right.len + 1)
     // The space fits any join, so join_into cannot fail here.
@@ -287,6 +297,9 @@ pub fn join(left: str, right: str) str in region out {
 
 // path with . and .. resolved and repeated slashes removed, in the active region.
 pub fn clean(path: str) str in region out {
+  if path.len == #max(usize) {
+    #panic("path.clean size overflows")
+  }
   region scratch {
     space := #alloc([]u8, path.len + 1)
     // The space fits any cleaned path, so clean_into cannot fail here.
@@ -300,6 +313,7 @@ pub fn clean(path: str) str in region out {
 // root joined with a relative child that cannot climb out of root, in the active region.
 // A child that is absolute or escapes root fails, allocating nothing in the caller's region.
 pub fn safe_join(root: str, child: str) str! in region out {
+  if root.len > #max(usize) - 2 || child.len > #max(usize) - 2 - root.len { fail }
   region scratch {
     space := #alloc([]u8, root.len + child.len + 2)
     joined := safe_join_into(space, root, child)
@@ -313,6 +327,7 @@ pub fn safe_join(root: str, child: str) str! in region out {
 // The path from base to target, in the active region. Both must be absolute or both
 // relative, and at most 4096 bytes; anything else fails, allocating nothing in the caller's region.
 pub fn relative(base: str, target: str) str! in region out {
+  if base.len > (#max(usize) - 2) / 3 || target.len > #max(usize) - 2 - 3 * base.len { fail }
   region scratch {
     space := #alloc([]u8, 3 * base.len + target.len + 2)
     result := relative_into(space, base, target)

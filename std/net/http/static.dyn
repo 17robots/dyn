@@ -77,7 +77,10 @@ pub fn content_type(name: str) str {
   raw := #cast([]const u8, name)
   dot := bytes.find_last_byte(raw, '.') catch { return "application/octet-stream" }
   slash := bytes.find_last_byte(raw, '/') catch name.len
-  if slash != name.len && slash > dot { return "application/octet-stream" }
+  bslash := bytes.find_last_byte(raw, '\\') catch name.len
+  if (slash != name.len && slash > dot) || (bslash != name.len && bslash > dot) {
+    return "application/octet-stream"
+  }
   extension := raw[dot + 1..]
   if extension.len == 0 || extension.len > 16 { return "application/octet-stream" }
   lower: [16]u8
@@ -250,15 +253,22 @@ pub fn accepts_encoding(request: *const Request, coding: str) bool {
     name := trim_ows(item[..semicolon])
     allowed := true
     if semicolon < item.len {
-      parameters := trim_ows(item[semicolon + 1..])
-      if parameters.len >= 3 && bytes.ascii_lower(parameters[0]) == 'q' && parameters[1] == '=' {
-        value := parameters[2..]
-        allowed = false
-        for byte in value {
-          if byte >= '1' && byte <= '9' {
-            allowed = true
+      params := item[semicolon + 1..]
+      for params.len > 0 {
+        p_end := bytes.find_byte(params, ';') catch params.len
+        param := trim_ows(params[..p_end])
+        if param.len >= 3 && bytes.ascii_lower(param[0]) == 'q' && param[1] == '=' {
+          value := trim_ows(param[2..])
+          allowed = false
+          for byte in value {
+            if byte >= '1' && byte <= '9' {
+              allowed = true
+            }
           }
+          break
         }
+        if p_end >= params.len { break }
+        params = params[p_end + 1..]
       }
     }
     if bytes.equal_ascii_fold(name, #cast([]const u8, coding)) { return allowed }

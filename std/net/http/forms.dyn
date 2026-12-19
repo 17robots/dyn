@@ -8,8 +8,9 @@ pub fn form_decode(destination: []u8, source: str) str!parse.ParseErr {
 }
 
 fn find_form_field(form: []const u8, name: []const u8) HttpHeader {
+  if form.len == 0 { return HttpHeader{} }
   start: usize = 0
-  for start <= form.len {
+  for start < form.len {
     end := start + (bytes.find_byte(form[start..], '&') catch form.len - start)
     pair := form[start..end]
     equals := bytes.find_byte(pair, '=') catch pair.len
@@ -17,6 +18,7 @@ fn find_form_field(form: []const u8, name: []const u8) HttpHeader {
       if equals == pair.len { return HttpHeader{ name: pair, value: pair[..0], found: true } }
       return HttpHeader{ name: pair[..equals], value: pair[equals + 1..], found: true }
     }
+    if end == form.len { break }
     start = end + 1
   }
   return HttpHeader{}

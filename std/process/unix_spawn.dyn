@@ -3,6 +3,7 @@ use io "core/io"
 use fs "std/fs"
 use time "std/time"
 use unix "std/os/unix"
+use socket "std/net/socket"
 
 // Linux and macOS: std/os/unix does the fork and exec.
 // capture's pipes do not block at the read end.
@@ -80,4 +81,34 @@ fn milliseconds_native() u64 {
 }
 fn sleep_native() {
   time.sleep(time.Millisecond)
+}
+// Waits via poll/ppoll until either open capture pipe is readable/hung up/errored
+// or the remaining capture deadline expires. Handles EINTR inside socket.poll.
+fn wait_capture_native(stdout_handle: isize, stderr_handle: isize, out_end: bool, err_end: bool, has_deadline: bool, started: u64, wait_limit: u64) !io.IoErr {
+  fds: [2]socket.PollDescriptor
+  nfds: usize = 0
+  if !out_end {
+    fds[nfds] = socket.PollDescriptor{ descriptor: #cast(socket.Descriptor, stdout_handle), events: socket.PollReadable, returned: 0 }
+    nfds += 1
+  }
+  if !err_end {
+    fds[nfds] = socket.PollDescriptor{ descriptor: #cast(socket.Descriptor, stderr_handle), events: socket.PollReadable, returned: 0 }
+    nfds += 1
+  }
+  if nfds == 0 {
+    // Both pipes closed while the child is still running under a finite deadline.
+    sleep_native()
+    return
+  }
+  poll_timeout: i64 = -1
+  if has_deadline {
+    elapsed := milliseconds_native() - started
+    if elapsed >= wait_limit { return }
+    remaining_ms := wait_limit - elapsed
+    if remaining_ms > 2147483647 {
+      remaining_ms = 2147483647
+    }
+    poll_timeout = #cast(i64, remaining_ms) * time.Millisecond
+  }
+  _ = try socket.poll(fds[..nfds], poll_timeout)
 }

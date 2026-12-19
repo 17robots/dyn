@@ -167,6 +167,7 @@ pub fn finish(context: *State, destination: []u8) []u8 {
     destination[i * 4 + 3] = #cast(u8, context.state[i])
     i += 1
   }
+  context.* = State{ initialized: true, failed: true }
   return destination[..32]
 }
 

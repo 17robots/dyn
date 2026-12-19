@@ -339,11 +339,14 @@ fn h3_service(worker: *Worker, index: usize) bool {
 }
 
 // Client unidirectional streams: the control stream must stay open; QPACK
-// streams carry nothing we need with capacity 0; others are ignored.
+// streams carry nothing we need with capacity 0; others are ignored and compacted
+// once finished so slots are freed for subsequent streams.
 fn h3_read_uni(worker: *Worker, connection: *Connection) bool {
   h2 := connection.h2
   quic := worker.config.quic
-  for i in 0..h2.uni_count {
+  i: usize = 0
+  for i < h2.uni_count {
+    finished := false
     for {
       chunk: [512]u8
       // A reset or broken stream ends like a finished one.
@@ -352,6 +355,7 @@ fn h3_read_uni(worker: *Worker, connection: *Connection) bool {
           h2.close_code = H3ClosedCriticalStream
           return false
         }
+        finished = true
         break
       }
       if read.status == .WouldBlock { break }
@@ -360,6 +364,7 @@ fn h3_read_uni(worker: *Worker, connection: *Connection) bool {
           h2.close_code = H3ClosedCriticalStream
           return false
         }
+        finished = true
         break
       }
       if h2.uni_type[i] == 0xffffffffffffffff && read.count > 0 {
@@ -369,6 +374,16 @@ fn h3_read_uni(worker: *Worker, connection: *Connection) bool {
         }
       }
     }
+    if finished {
+      quic.free(h2.uni[i])
+      h2.uni_count -= 1
+      h2.uni[i] = h2.uni[h2.uni_count]
+      h2.uni_type[i] = h2.uni_type[h2.uni_count]
+      h2.uni[h2.uni_count] = nil
+      h2.uni_type[h2.uni_count] = 0
+      continue
+    }
+    i += 1
   }
   return true
 }
@@ -386,8 +401,13 @@ fn h3_open_request(worker: *Worker, index: usize, accepted: QuicStream) {
       }
     }
   }
-  // Internal ids are QUIC ids plus one: zero means none.
-  id := #cast(u32, accepted.id + 1)
+  // Internal ids are QUIC ids plus one (u64): zero means none.
+  if accepted.id == 0xffffffffffffffff {
+    quic.reset(accepted.handle, H3StreamCreationError)
+    quic.free(accepted.handle)
+    return
+  }
+  id := accepted.id + 1
   slot: usize = 0
   if free != Http2Streams {
     slot = take_slot(worker, connection, id)
@@ -594,6 +614,17 @@ fn h3_body(worker: *Worker, index: usize, stream_index: usize, data: []const u8)
     if stream.phase != .Receiving && stream.phase != .Large { return }
   }
   if stream.phase == .Large {
+    if data.len > #max(usize) - stream.large_received {
+      large_end(worker, connection, stream_index, .Invalid)
+      reset_stream(worker, connection, stream_index, ErrorProtocol)
+      return
+    }
+    stream.large_received += data.len
+    if stream.declared >= 0 && stream.large_received > #cast(usize, stream.declared) {
+      large_end(worker, connection, stream_index, .Invalid)
+      reset_stream(worker, connection, stream_index, ErrorProtocol)
+      return
+    }
     slot := &worker.h2.slots[stream.slot - 1]
     if data.len > 0 && !slot.body_chunk(slot.body_data, data) {
       large_end(worker, connection, stream_index, .Stopped)
@@ -699,6 +730,12 @@ fn h3_send_headers(worker: *Worker, connection: *Connection, stream_index: usize
   head: [16]u8
   used := write_varint(head[..], FrameH3Headers)
   used += write_varint(head[used..], block.len)
+  if !blocking {
+    stream := &connection.h2.streams[stream_index]
+    if stream.handle != nil && worker.config.quic.writable(stream.handle) < used + block.len {
+      return false
+    }
+  }
   if !h3_write(worker, connection, stream_index, head[..used], false, blocking) { return false }
   return h3_write(worker, connection, stream_index, block, end, blocking)
 }

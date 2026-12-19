@@ -2,6 +2,10 @@
 #include "lsp_internal.h"
 #include "syntax_depth.h"
 
+#ifndef DYN_MAX_SOURCE_BYTES
+#define DYN_MAX_SOURCE_BYTES (64u * 1024u * 1024u)
+#endif
+
 static bool lsp_parse_work(void *data, uint64_t units) {
   return dyn_work_step(data, units);
 }
@@ -128,14 +132,22 @@ const char *lsp_file_path(const char *uri) {
 }
 
 char *lsp_directory(const char *path) {
+  if (!path || !*path)
+    return strdup(".");
   char *r = strdup(path);
   if (!r)
     return NULL;
   char *slash = strrchr(r, '/');
-  if (slash)
+  if (slash) {
+    if (slash == r) {
+      free(r);
+      return strdup("/");
+    }
     *slash = 0;
-  else
-    strcpy(r, ".");
+  } else {
+    free(r);
+    return strdup(".");
+  }
   return r;
 }
 
@@ -573,12 +585,17 @@ static char *lsp_apply_change(LspDocument *document, const char *replacement,
       end < start)
     return NULL;
   size_t old_length = strlen(document->text), new_length = strlen(replacement);
-  char *text = malloc(start + new_length + (old_length - end) + 1);
+  size_t tail_length = old_length - end;
+  if (start > DYN_MAX_SOURCE_BYTES ||
+      new_length > DYN_MAX_SOURCE_BYTES - start ||
+      tail_length > DYN_MAX_SOURCE_BYTES - start - new_length)
+    return NULL;
+  char *text = malloc(start + new_length + tail_length + 1);
   if (!text)
     return NULL;
   memcpy(text, document->text, start);
   memcpy(text + start, replacement, new_length);
-  memcpy(text + start + new_length, document->text + end, old_length - end + 1);
+  memcpy(text + start + new_length, document->text + end, tail_length + 1);
   return text;
 }
 
@@ -637,8 +654,12 @@ char *lsp_apply_changes(LspDocument *document, char *body) {
         if (json_range_positions(changes, &sl, &sc, &el, &ec))
           updated = lsp_apply_change(&next, replacement, sl, sc, el, ec);
         free(replacement);
-      } else
-        updated = replacement;
+      } else {
+        if (strlen(replacement) > DYN_MAX_SOURCE_BYTES)
+          free(replacement);
+        else
+          updated = replacement;
+      }
     }
     *end = saved;
     if (!updated)

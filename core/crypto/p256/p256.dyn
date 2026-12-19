@@ -13,6 +13,7 @@
 // code.
 use "core/crypto/sha256"
 use hmac "core/crypto/hmac"
+use core "core/crypto/core"
 use bytes "core/bytes"
 // Each limb holds 32 bits in a 64-bit word, so products and carries need no
 // widening and whole-word copies never split a limb.
@@ -603,6 +604,202 @@ fn scalar(point: Point, value: Number) Point {
   }
   return result
 }
+// Precomputed odd affine multiples (2i + 1)G for i in 0..16 in Montgomery form,
+// stored as x at 2i and y at 2i + 1, used by public-input ECDSA verification.
+const G_Odd: [32]Number = [
+  Number{ limbs: [0x18a9143c, 0x79e730d4, 0x5fedb601, 0x75ba95fc, 0x77622510, 0x79fb732b, 0xa53755c6, 0x18905f76] },
+  Number{ limbs: [0xce95560a, 0xddf25357, 0xba19e45c, 0x8b4ab8e4, 0xdd21f325, 0xd2e88688, 0x25885d85, 0x8571ff18] },
+  Number{ limbs: [0x4eebc127, 0xffac3f90, 0x87d81fb, 0xb027f84a, 0x87cbbc98, 0x66ad77dd, 0xb6ff747e, 0x26936a3f] },
+  Number{ limbs: [0xc983a7eb, 0xb04c5c1f, 0x861fe1a, 0x583e47ad, 0x1a2ee98e, 0x78820831, 0xe587cc07, 0xd5f06a29] },
+  Number{ limbs: [0xc45c61f5, 0xbe1b8aae, 0x94b9537d, 0x90ec649a, 0xd076c20c, 0x941cb5aa, 0x890523c8, 0xc9079605] },
+  Number{ limbs: [0xe7ba4f10, 0xeb309b4a, 0xe5eb882b, 0x73c568ef, 0x7e7a1f68, 0x3540a987, 0x2dd1e916, 0x73a076bb] },
+  Number{ limbs: [0xa0173b4f, 0x746354e, 0xd23c00f7, 0x2bd20213, 0xc23bb08, 0xf43eaab5, 0xc3123e03, 0x13ba5119] },
+  Number{ limbs: [0x3f5b9d4d, 0x2847d030, 0x5da67bdd, 0x6742f2f2, 0x77c94195, 0xef933bdc, 0x6e240867, 0xeaedd915] },
+  Number{ limbs: [0x264e20e8, 0x75c96e8f, 0x59a7a841, 0xabe6bfed, 0x44c8eb00, 0x2cc09c04, 0xf0c4e16b, 0xe05b3080] },
+  Number{ limbs: [0xa45f3314, 0x1eb7777a, 0xce5d45e3, 0x56af7bed, 0x88b12f1a, 0x2b6e019a, 0xfd835f9b, 0x86659cd] },
+  Number{ limbs: [0x6245e404, 0xea7d260a, 0x6e7fdfe0, 0x9de40795, 0x8dac1ab5, 0x1ff3a415, 0x649c9073, 0x3e7090f1] },
+  Number{ limbs: [0x2b944e88, 0x1a768561, 0xe57f61c8, 0x250f939e, 0x1ead643d, 0xc0daa89, 0xe125b88e, 0x68930023] },
+  Number{ limbs: [0x4b2ed709, 0xccc42563, 0x856fd30d, 0xe356769, 0x559e9811, 0xbcbcd43f, 0x5395b759, 0x738477ac] },
+  Number{ limbs: [0xc00ee17f, 0x35752b90, 0x742ed2e3, 0x68748390, 0xbd1f5bc1, 0x7cd06422, 0xc9e7b797, 0xfbc08769] },
+  Number{ limbs: [0xbc60055b, 0x72bcd8b7, 0x56e27e4b, 0x3cc23ee, 0xe4819370, 0xee337424, 0xad3da09, 0xe2aa0e43] },
+  Number{ limbs: [0x6383c45d, 0x40b8524f, 0x42a41b25, 0xd7663554, 0x778a4797, 0x64efa6de, 0x7079adf4, 0x2042170a] },
+  Number{ limbs: [0xd53c5c9d, 0x97091dcb, 0xac0a177b, 0xf17624b6, 0x2cfe2dff, 0xb0f13975, 0x6c7a574e, 0xc1a35c0a] },
+  Number{ limbs: [0x93e79987, 0x227d3146, 0xe89cb80e, 0x575bf30, 0xd1883bb, 0x2f4e247f, 0x3274c3d0, 0xebd51226] },
+  Number{ limbs: [0xa5659ae8, 0xfea912ba, 0x25e1a16e, 0x68363aba, 0x752c41ac, 0xb8842277, 0x2897c3fc, 0xfe545c28] },
+  Number{ limbs: [0xdc4c696b, 0x2d36e9e7, 0xfba977c5, 0x5806244a, 0xe39508c1, 0x85665e9b, 0x6d12597b, 0xf720ee25] },
+  Number{ limbs: [0xc135b208, 0x562e4cec, 0x4783f47d, 0x74e1b265, 0x5a3f3b30, 0x6d2a506c, 0xc16762fc, 0xecead9f4] },
+  Number{ limbs: [0xe286e5b9, 0xf29dd4b2, 0x83bb3c61, 0x1b0fadc0, 0x7fac29a4, 0x7a75023e, 0xc9477fa3, 0xc086d5f1] },
+  Number{ limbs: [0x2de45068, 0xf4f87653, 0x9e2e1f6e, 0x37c7a7e8, 0xa3584069, 0xd0825fa2, 0x1727bf42, 0xaf2cea7c] },
+  Number{ limbs: [0x9e4785a9, 0x360a4fb, 0x27299f4a, 0xe5fda49c, 0x71ac2f71, 0x48068e13, 0x9077666f, 0x83d0687b] },
+  Number{ limbs: [0xd837879f, 0xa4a319ac, 0xed6b67b0, 0x6fc1b49e, 0x32f1f3af, 0xe3959933, 0x65432a2e, 0x966742eb] },
+  Number{ limbs: [0xb4966228, 0x4b8dc9fe, 0x43f43950, 0x96cc6312, 0xc9b731ee, 0x12068859, 0x56f79968, 0x7b948dc3] },
+  Number{ limbs: [0x97e2feb4, 0x42c2af4, 0xaebf7313, 0xd36a42d7, 0x84ffdd7, 0x49d2c9eb, 0x2ef7c76a, 0x9f8aa54b] },
+  Number{ limbs: [0x9895e70, 0x9200b7ba, 0xddb7fb58, 0x3bd0c66f, 0x78eb4cbb, 0x2d97d108, 0xd84bde31, 0x2d431068] },
+  Number{ limbs: [0xcb66e132, 0x5e5db46a, 0xd925880, 0xf1be963a, 0x317b9e2, 0x944a7027, 0x48603d48, 0xe266f959] },
+  Number{ limbs: [0x5c208899, 0x98db6673, 0xa2fb18a3, 0x90472447, 0x777c619f, 0x8a966939, 0x2a3be21b, 0x3798142a] },
+  Number{ limbs: [0x6755ff89, 0xe2f73c69, 0x473017e6, 0xdd3cf7e7, 0x3cf7600d, 0x8ef5689d, 0xb1fc87b4, 0x948dc4f8] },
+  Number{ limbs: [0x4ea53299, 0xd9e9fe81, 0x98eb6028, 0x2d921ca2, 0xc9803fc, 0xfaecedfd, 0x4d7b4745, 0xf38ae891] },
+]
+
+// Public-input Jacobian point (X/Z^2, Y/Z^3) for fast ECDSA verification.
+struct JacPoint { x: Number, y: Number, z: Number, inf: bool }
+
+fn jac_double(p: JacPoint) JacPoint {
+  if p.inf || zero_bit(p.y) != 0 { return JacPoint{ inf: true } }
+  delta := mul(p.z, p.z)
+  gamma := mul(p.y, p.y)
+  beta := mul(p.x, gamma)
+  p12 := mul(sub(p.x, delta), add(p.x, delta))
+  alpha := add(add(p12, p12), p12)
+  b2 := add(beta, beta)
+  b4 := add(b2, b2)
+  b8 := add(b4, b4)
+  x3 := sub(mul(alpha, alpha), b8)
+  yz := add(p.y, p.z)
+  z3 := sub(sub(mul(yz, yz), gamma), delta)
+  g2 := mul(gamma, gamma)
+  g4 := add(g2, g2)
+  g8 := add(g4, g4)
+  g8 = add(g8, g8)
+  y3 := sub(mul(alpha, sub(b4, x3)), g8)
+  return JacPoint{ x: x3, y: y3, z: z3, inf: false }
+}
+
+fn jac_add(p: JacPoint, q: JacPoint) JacPoint {
+  if p.inf { return q }
+  if q.inf { return p }
+  z1z1 := mul(p.z, p.z)
+  z2z2 := mul(q.z, q.z)
+  u1 := mul(p.x, z2z2)
+  u2 := mul(q.x, z1z1)
+  s1 := mul(p.y, mul(q.z, z2z2))
+  s2 := mul(q.y, mul(p.z, z1z1))
+  h := sub(u2, u1)
+  r := sub(s2, s1)
+  if zero_bit(h) != 0 {
+    if zero_bit(r) != 0 { return jac_double(p) }
+    return JacPoint{ inf: true }
+  }
+  hh := mul(h, h)
+  hhh := mul(h, hh)
+  v := mul(u1, hh)
+  x3 := sub(sub(mul(r, r), hhh), add(v, v))
+  y3 := sub(mul(r, sub(v, x3)), mul(s1, hhh))
+  z3 := mul(mul(p.z, q.z), h)
+  return JacPoint{ x: x3, y: y3, z: z3, inf: false }
+}
+
+fn jac_add_affine(p: JacPoint, qx: Number, qy: Number) JacPoint {
+  if p.inf { return JacPoint{ x: qx, y: qy, z: Field.one, inf: false } }
+  z1z1 := mul(p.z, p.z)
+  u2 := mul(qx, z1z1)
+  s2 := mul(qy, mul(p.z, z1z1))
+  h := sub(u2, p.x)
+  r := sub(s2, p.y)
+  if zero_bit(h) != 0 {
+    if zero_bit(r) != 0 { return jac_double(p) }
+    return JacPoint{ inf: true }
+  }
+  hh := mul(h, h)
+  hhh := mul(h, hh)
+  v := mul(p.x, hh)
+  x3 := sub(sub(mul(r, r), hhh), add(v, v))
+  y3 := sub(mul(r, sub(v, x3)), mul(p.y, hhh))
+  z3 := mul(p.z, h)
+  return JacPoint{ x: x3, y: y3, z: z3, inf: false }
+}
+
+// Width-w NAF for a 256-bit public Number (8 x 32-bit limbs).
+fn wnaf_number(out: *[257]i8, value: Number, width: u64) usize {
+  n: [5]u64
+  n[0] = value.limbs[0] | #wrapping(value.limbs[1] << 32)
+  n[1] = value.limbs[2] | #wrapping(value.limbs[3] << 32)
+  n[2] = value.limbs[4] | #wrapping(value.limbs[5] << 32)
+  n[3] = value.limbs[6] | #wrapping(value.limbs[7] << 32)
+  n[4] = 0
+  mod := #cast(u64, 1) << width
+  mask := mod - 1
+  half := mod >> 1
+  top: usize = 0
+  for i in 0..257 {
+    if (n[0] | n[1] | n[2] | n[3] | n[4]) == 0 { break }
+    if (n[0] & 1) != 0 {
+      d := n[0] & mask
+      if d >= half {
+        out.*[i] = #cast(i8, #cast(i64, d) - #cast(i64, mod))
+        add_val := mod - d
+        prev := n[0]
+        n[0] = #wrapping(n[0] + add_val)
+        if n[0] < prev {
+          for k in 1..5 {
+            n[k] = #wrapping(n[k] + 1)
+            if n[k] != 0 { break }
+          }
+        }
+      } else {
+        out.*[i] = #cast(i8, d)
+        n[0] -= d
+      }
+      top = i + 1
+    } else {
+      out.*[i] = 0
+    }
+    n[0] = (n[0] >> 1) | #wrapping(n[1] << 63)
+    n[1] = (n[1] >> 1) | #wrapping(n[2] << 63)
+    n[2] = (n[2] >> 1) | #wrapping(n[3] << 63)
+    n[3] = (n[3] >> 1) | #wrapping(n[4] << 63)
+    n[4] >>= 1
+  }
+  return top
+}
+
+// Public-input Shamir's trick: [u1]G + [u2]Q in Jacobian coordinates using wNAF.
+fn shamir(u1: Number, qx: Number, qy: Number, u2: Number) JacPoint {
+  naf1: [257]i8
+  naf2: [257]i8
+  len1 := wnaf_number(&naf1, u1, 6)
+  len2 := wnaf_number(&naf2, u2, 5)
+  top := len1
+  if len2 > top {
+    top = len2
+  }
+  if top == 0 { return JacPoint{ inf: true } }
+  q_table: [8]JacPoint
+  q1 := JacPoint{ x: qx, y: qy, z: Field.one, inf: false }
+  q2 := jac_double(q1)
+  q_table[0] = q1
+  for i in 1..8 {
+    q_table[i] = jac_add(q_table[i - 1], q2)
+  }
+  zero: Number
+  acc := JacPoint{ inf: true }
+  idx := top
+  for idx > 0 {
+    idx -= 1
+    acc = jac_double(acc)
+    d1 := naf1[idx]
+    if d1 > 0 {
+      at := #cast(usize, d1 - 1)
+      acc = jac_add_affine(acc, G_Odd[at], G_Odd[at + 1])
+    } else if d1 < 0 {
+      at := #cast(usize, -d1 - 1)
+      acc = jac_add_affine(acc, G_Odd[at], sub(zero, G_Odd[at + 1]))
+    }
+    d2 := naf2[idx]
+    if d2 == 1 {
+      acc = jac_add_affine(acc, qx, qy)
+    } else if d2 == -1 {
+      acc = jac_add_affine(acc, qx, sub(zero, qy))
+    } else if d2 > 1 {
+      acc = jac_add(acc, q_table[(d2 - 1) / 2])
+    } else if d2 < -1 {
+      pt := q_table[(-d2 - 1) / 2]
+      acc = jac_add(acc, JacPoint{ x: pt.x, y: sub(zero, pt.y), z: pt.z, inf: pt.inf })
+    }
+  }
+  return acc
+}
+
 // Plain affine coordinates of a point that is not the identity.
 struct Affine { x: Number, y: Number }
 fn affine(point: Point) Affine {
@@ -635,9 +832,10 @@ pub fn verify_hash(signature: []const u8, digest: []const u8, public_key: []cons
   if !decoded.ok { return false }
   z := reduced(decode(digest), N)
   w := order_inverse(s)
-  sum := point_add(scalar_base(order_multiply(z, w)), scalar(decoded.point, order_multiply(r, w)))
-  if zero_bit(sum.z) != 0 { return false }
-  x := reduced(affine(sum).x, N)
+  sum := shamir(order_multiply(z, w), decoded.point.x, decoded.point.y, order_multiply(r, w))
+  if sum.inf || zero_bit(sum.z) != 0 { return false }
+  z_inv := invert(sum.z)
+  x := reduced(from_field(mul(sum.x, mul(z_inv, z_inv))), N)
   borrow: u64
   return zero_bit(subtract(x, r, &borrow)) != 0
 }
@@ -649,6 +847,7 @@ pub fn verify(signature: []const u8, message: []const u8, public_key: []const u8
 pub fn public_key(output: []u8, private_key: []const u8) ! {
   if output.len < 65 || private_key.len != 32 || bytes.overlaps(output, private_key) { fail }
   value := decode(private_key)
+  defer core.zeroize(#slice(#cast(*u8, &value), #sizeof(Number)))
   if zero_bit(value) != 0 || !canonical(value, N) { fail }
   point := affine(scalar_base(value))
   output[0] = 4
@@ -663,14 +862,18 @@ pub fn sign_hash(output: []u8, digest: []const u8, private_key: []const u8) ! {
     fail
   }
   secret := decode(private_key)
+  defer core.zeroize(#slice(#cast(*u8, &secret), #sizeof(Number)))
   if zero_bit(secret) != 0 || !canonical(secret, N) { fail }
   z := reduced(decode(digest), N)
   key: [32]u8
+  defer core.zeroize(key[..])
   value: [32]u8
+  defer core.zeroize(value[..])
   for i in 0..32 {
     value[i] = 1
   }
   material: [97]u8
+  defer core.zeroize(material[..])
   for i in 0..32 {
     material[i] = value[i]
     material[i + 33] = private_key[i]
@@ -678,6 +881,7 @@ pub fn sign_hash(output: []u8, digest: []const u8, private_key: []const u8) ! {
   encode(material[65..], z)
   // Each new K is prepared once and then computes every V that follows it.
   prepared := hmac.sha256_key(key[..])
+  defer core.zeroize(#slice(#cast(*u8, &prepared), #sizeof(hmac.Sha256Key)))
   _ = hmac.sha256_with(key[..], &prepared, material[..])
   prepared = hmac.sha256_key(key[..])
   _ = hmac.sha256_with(value[..], &prepared, value[..])
@@ -691,6 +895,7 @@ pub fn sign_hash(output: []u8, digest: []const u8, private_key: []const u8) ! {
   for attempt in 0..128 {
     _ = hmac.sha256_with(value[..], &prepared, value[..])
     nonce := decode(value[..])
+    defer core.zeroize(#slice(#cast(*u8, &nonce), #sizeof(Number)))
     if zero_bit(nonce) == 0 && canonical(nonce, N) {
       r := reduced(affine(scalar_base(nonce)).x, N)
       s := order_multiply(order_inverse(nonce), plus(z, order_multiply(r, secret), N))

@@ -136,32 +136,36 @@ pub fn read_string(block: []const u8, prefix: u8, destination: []u8) Text!parse.
 }
 
 // Huffman-decodes source into destination (RFC 7541 5.2): the bytes written.
-// Padding must be at most 7 one bits, and EOS never appears: other input
-// fails with Invalid, a destination too small with TooLarge, at the offset
-// in source.
+// Uses a 4-bit nibble DFA (huffman_dfa.dyn). Padding must be at most 7 one
+// bits, and EOS never appears: other input fails with Invalid, a destination
+// too small with TooLarge, at the offset in source.
 pub fn huffman_decode(source: []const u8, destination: []u8) usize!parse.ParseErr {
-  code: u32 = 0
-  length: usize = 0
+  state: usize = 0
   written: usize = 0
   for at in 0..source.len {
-    byte := source[at]
-    for bit in 0..8 {
-      code = (code << 1) | ((#cast(u32, byte) >> #cast(u32, 7 - bit)) & 1)
-      length += 1
-      count := #cast(u32, LengthCount[length])
-      first := FirstCode[length]
-      if count != 0 && code >= first && code - first < count {
-        symbol := DecodeSymbols[#cast(usize, FirstIndex[length]) + #cast(usize, code - first)]
-        if symbol == 256 { fail .Invalid(at) }
-        if written == destination.len { fail .TooLarge(at) }
-        destination[written] = #cast(u8, symbol)
-        written += 1
-        code = 0
-        length = 0
-      } else if length == 30 { fail .Invalid(at) }
+    byte := #cast(usize, source[at])
+    entry := HuffmanDfa[(state << 4) | (byte >> 4)]
+    if entry >= 0x8000 {
+      if written == destination.len { fail .TooLarge(at) }
+      destination[written] = (entry >> 4) & 0xff
+      written += 1
+      state = entry & 0x0f
+    } else {
+      if entry >= 0x4000 { fail .Invalid(at) }
+      state = entry
+    }
+    entry = HuffmanDfa[(state << 4) | (byte & 0x0f)]
+    if entry >= 0x8000 {
+      if written == destination.len { fail .TooLarge(at) }
+      destination[written] = (entry >> 4) & 0xff
+      written += 1
+      state = entry & 0x0f
+    } else {
+      if entry >= 0x4000 { fail .Invalid(at) }
+      state = entry
     }
   }
-  if length > 7 || code != (#cast(u32, 1) << #cast(u32, length)) - 1 { fail .Invalid(source.len) }
+  if state > 3 && (state < 15 || state > 18) { fail .Invalid(source.len) }
   return written
 }
 

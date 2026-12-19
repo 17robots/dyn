@@ -10,10 +10,18 @@ use utf16 "core/unicode/utf16"
 // each single quote written as '\''. `sh -c` reads it back as exactly text, any
 // bytes included; empty text is ''. NUL cannot reach a shell and is the
 // caller's to reject.
+fn checked_add_size(a, b: usize) usize {
+  if b > #max(usize) - a {
+    #panic("command_line size overflows")
+  }
+  return a + b
+}
+
 pub fn shell_quote(text: str) str in region {
   size: usize = 2
   for byte in text {
-    if byte == 39 { size += 4 } else { size += 1 }
+    add: usize = if byte == 39 { 4 } else { 1 }
+    size = checked_add_size(size, add)
   }
   result := #alloc([]u8, size)
   used := shell_word(result, 0, #cast([]const u8, text))
@@ -26,11 +34,12 @@ pub fn shell_command(arguments: []const str) str in region {
   size: usize = 0
   for argument in arguments {
     if size > 0 {
-      size += 1
+      size = checked_add_size(size, 1)
     }
-    size += 2
+    size = checked_add_size(size, 2)
     for byte in argument {
-      if byte == 39 { size += 4 } else { size += 1 }
+      add: usize = if byte == 39 { 4 } else { 1 }
+      size = checked_add_size(size, add)
     }
   }
   if size == 0 { return "" }
@@ -87,12 +96,33 @@ pub fn windows_quote(text: str) str in region {
 // with InvalidInput for no arguments, NUL in any argument, or a double quote
 // in argv[0]. Bytes are copied as they are: spawn, not this, rejects text
 // that is not UTF-8.
+fn is_batch_command(path: str) bool {
+  end := path.len
+  for end > 0 && (path[end - 1] == ' ' || path[end - 1] == '.') {
+    end -= 1
+  }
+  if end < 4 || path[end - 4] != '.' { return false }
+  c1 := path[end - 3] | 0x20
+  c2 := path[end - 2] | 0x20
+  c3 := path[end - 1] | 0x20
+  return (c1 == 'b' && c2 == 'a' && c3 == 't') || (c1 == 'c' && c2 == 'm' && c3 == 'd')
+}
+
+fn has_cmd_metachar(text: str) bool {
+  for b in text {
+    if b == '&' || b == '|' || b == '%' || b == '\r' || b == '\n' { return true }
+  }
+  return false
+}
+
 pub fn windows_command_line(arguments: []const str) str!io.IoErr in region {
   if arguments.len == 0 { fail .InvalidInput }
-  for argument in arguments {
+  batch := is_batch_command(arguments[0])
+  for argument, arg_idx in arguments {
     for byte in argument {
       if byte == 0 { fail .InvalidInput }
     }
+    if batch && arg_idx > 0 && has_cmd_metachar(argument) { fail .InvalidInput }
   }
   for first_byte in arguments[0] {
     if first_byte == 34 { fail .InvalidInput }
@@ -102,9 +132,12 @@ pub fn windows_command_line(arguments: []const str) str!io.IoErr in region {
   index: usize = 0
   for argument_text in arguments {
     if index > 0 {
+      if size == #max(usize) { fail .Capacity }
       size += 1
     }
-    size += windows_word(empty, 0, #cast([]const u8, argument_text), index == 0, false)
+    w := windows_word(empty, 0, #cast([]const u8, argument_text), index == 0, false)
+    if w > #max(usize) - size { fail .Capacity }
+    size += w
     index += 1
   }
   result := #alloc([]u8, size)
@@ -145,6 +178,9 @@ fn windows_word(destination: []u8, start: usize, text: []const u8, first: bool, 
   return used - start
 }
 fn windows_put(destination: []u8, at: usize, byte: u8, count: usize, writing: bool) usize {
+  if count > #max(usize) - at {
+    #panic("windows_command_line size overflows")
+  }
   if writing {
     for offset in 0..count {
       destination[at + offset] = byte

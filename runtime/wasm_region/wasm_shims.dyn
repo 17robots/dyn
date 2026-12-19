@@ -38,21 +38,21 @@ fn dyn_memory_checks_enabled() bool {
 }
 
 fn runtime_pages(bytes: u64) u64 {
+  if bytes == 0 || bytes > #cast(u64, #max(usize)) { return 0 }
   need := #cast(usize, bytes)
-  if need == 0 { return 0 }
   // Sub-allocate smaller 4 KiB-aligned blocks out of 64 KiB Wasm pages.
   if need < 65536 && wasm_page_end >= wasm_page_cur && need <= wasm_page_end - wasm_page_cur {
     addr := wasm_page_cur
     wasm_page_cur += need
     return #cast(u64, addr)
   }
-  pages := (need + 65535) / 65536
-  if pages == 0 { pages = 1 }
+  pages := (need - 1) / 65536 + 1
+  if pages > 65535 { return 0 }
   old_pages := dyn_wasm_grow_pages(pages)
-  if old_pages == #max(usize) { return 0 }
+  if old_pages == #max(usize) || old_pages > 65536 - pages { return 0 }
   base := old_pages * 65536
   total := pages * 65536
-  if need < total {
+  if need < total && base <= #max(usize) - total {
     wasm_page_cur = base + need
     wasm_page_end = base + total
   }

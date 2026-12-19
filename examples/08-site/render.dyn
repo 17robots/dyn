@@ -45,13 +45,9 @@ fn footer(w: *html.Writer) {
   open_tag(w, "</body></html>\n")
 }
 
-// The first line of a page, trimmed.
-fn page_title(text: str) str {
-  scan := scanner.scanner(text)
-  return strings.trim(scanner.next_line(&scan))
-}
-
-fn render_page(w: *html.Writer, text: str) {
+// The first line is the title, rendered once and returned to the caller so
+// it does not have to rescan the text.
+fn render_page(w: *html.Writer, text: str) str {
   scan := scanner.scanner(text)
   title := strings.trim(scanner.next_line(&scan))
   header(w, title)
@@ -63,7 +59,8 @@ fn render_page(w: *html.Writer, text: str) {
     line := strings.trim(raw)
     if block == .Code {
       // Inside a code block every line is text, indentation included.
-      if strings.starts_with(line, "```") {
+      // Only an unindented fence at the start of the line closes the block.
+      if strings.starts_with(raw, "```") {
         close_block(w, block)
         block = .Nothing
       } else {
@@ -109,4 +106,5 @@ fn render_page(w: *html.Writer, text: str) {
   }
   close_block(w, block)
   footer(w)
+  return title
 }

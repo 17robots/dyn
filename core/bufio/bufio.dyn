@@ -1,5 +1,6 @@
 use "core/bytes"
 use "core/io"
+use "core/slice"
 // Buffered streams. Calls fail with io.IoErr; the buffers keep no failure of
 // their own, so a flush whose bytes are still buffered can be retried.
 // Positions past the storage are a bug and panic.
@@ -155,20 +156,79 @@ fn unread(state: *Reader, byte: u8) {
 // Capacity, and the next call continues that record.
 pub fn read_until(state: *Reader, destination: []u8, delimiter: u8) []u8!io.IoErr {
   state.ended = false
+  check_positions(state)
   total: usize = 0
-  byte: [1]u8
-  for {
-    if try io.read(reader_adapter(state), byte[..]) == 0 {
-      if total == 0 { state.ended = true }
-      return destination[..total]
-    }
-    if byte[0] == delimiter { return destination[..total] }
+  for state.pending_count > 0 {
+    b := state.pending[0]
+    state.pending[0] = state.pending[1]
+    state.pending_count -= 1
+    if b == delimiter { return destination[..total] }
     if total == destination.len {
-      unread(state, byte[0])
+      unread(state, b)
       fail .Capacity
     }
-    destination[total] = byte[0]
+    destination[total] = b
     total += 1
+  }
+  if state.storage.len == 0 {
+    byte: [1]u8
+    for {
+      if state.input_done {
+        if total == 0 { state.ended = true }
+        return destination[..total]
+      }
+      count := try io.read(state.source, byte[..])
+      if count == 0 {
+        state.input_done = true
+        if total == 0 { state.ended = true }
+        return destination[..total]
+      }
+      if byte[0] == delimiter { return destination[..total] }
+      if total == destination.len {
+        unread(state, byte[0])
+        fail .Capacity
+      }
+      destination[total] = byte[0]
+      total += 1
+    }
+  }
+  for {
+    if state.start == state.end {
+      if state.input_done {
+        if total == 0 { state.ended = true }
+        return destination[..total]
+      }
+      count := try io.read(state.source, state.storage)
+      state.start = 0
+      state.end = count
+      if count == 0 {
+        state.input_done = true
+        if total == 0 { state.ended = true }
+        return destination[..total]
+      }
+    }
+    window := state.storage[state.start..state.end]
+    room := destination.len - total
+    rel := bytes.find_byte(window, delimiter) catch {
+      if window.len <= room {
+        _ = slice.copy(destination[total..total + window.len], window)
+        total += window.len
+        state.start = state.end
+        continue
+      }
+      _ = slice.copy(destination[total..total + room], window[..room])
+      state.start += room
+      fail .Capacity
+    }
+    if rel <= room {
+      _ = slice.copy(destination[total..total + rel], window[..rel])
+      total += rel
+      state.start += rel + 1
+      return destination[..total]
+    }
+    _ = slice.copy(destination[total..total + room], window[..room])
+    state.start += room
+    fail .Capacity
   }
   return destination[..total]
 }

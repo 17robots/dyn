@@ -1691,7 +1691,7 @@ static void statement(WG *g, const DynIrStmt *s) {
         v = wload_bf(g, p, bf->bit_offset, bf->bit_width, t);
         unsigned r = expr(g, s->expression);
         v = binary(g, s->assignment_op, t, g->ir->expressions[s->expression].type,
-                   v, r, dyn_op_wraps(s->assignment_op), false);
+                   v, r, s->assignment_wrap, false);
       } else {
         v = expr(g, s->expression);
       }
@@ -1703,7 +1703,7 @@ static void statement(WG *g, const DynIrStmt *s) {
       v = load(g, p, t);
       unsigned r = expr(g, s->expression);
       v = binary(g, s->assignment_op, t, g->ir->expressions[s->expression].type,
-                 v, r, dyn_op_wraps(s->assignment_op), false);
+                 v, r, s->assignment_wrap, false);
     } else {
       v = expr(g, s->expression);
       if (wagg(g, t)) {

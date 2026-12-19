@@ -35,7 +35,7 @@ pub fn connect(host: Host, ip: []const u8, port: u16) Peer!io.IoErr {
 // Service both endpoints. Every received packet must be destroyed, including
 // packets the app ignores. A socket failure fails with Library and ENet's code.
 pub fn service(host: Host, timeout_ms: i64) Event!io.IoErr {
-  if timeout_ms < 0 || timeout_ms > #max(u32) { fail .InvalidInput }
+  if host == nil || timeout_ms < 0 || timeout_ms > #max(u32) { fail .InvalidInput }
   event := Event{}
   code := native_service(host, #cast(u32, timeout_ms), &event.kind, &event.peer, &event.packet, &event.channel, &event.data)
   if code < 0 { fail .Library(#cast(isize, code)) }
@@ -49,6 +49,7 @@ pub fn send(peer: Peer, bytes: []const u8) !io.IoErr {
   try send_channel(peer, 0, bytes)
 }
 pub fn send_channel(peer: Peer, channel: u8, bytes: []const u8) !io.IoErr {
+  if peer == nil { fail .InvalidInput }
   data: rawptr = nil
   if bytes.len != 0 {
     data = #cast(rawptr, &bytes[0])
@@ -58,6 +59,7 @@ pub fn send_channel(peer: Peer, channel: u8, bytes: []const u8) !io.IoErr {
 // Borrow expires at packet_destroy. Received packet can be copied into an arena
 // if it needs to survive event handling.
 pub fn packet_bytes(packet: Packet) []const u8 {
+  if packet == nil { return "" }
   data := native_data(packet)
   size := native_size(packet)
   if data == nil { return "" }
@@ -100,6 +102,7 @@ pub fn client_channels_owned(peers: usize, channels: usize) Host!io.IoErr {
   return host
 }
 pub fn connect_channels(host: Host, ip: []const u8, port: u16, channels: usize) Peer!io.IoErr {
+  if host == nil { fail .InvalidInput }
   buffer: [128]u8
   encoded := try c.string_into(buffer[..], ip)
   peer := native_connect(host, encoded, port, channels)

@@ -42,6 +42,7 @@ pub fn validate(model: Model) !io.IoErr {
 // with an external URI that was not attached fails with InvalidState before
 // any buffer is loaded.
 pub fn load_embedded(model: Model) !io.IoErr {
+  if model == nil { fail .InvalidInput }
   code := native_embedded(model)
   if code == -1 {
     fail .InvalidInput
@@ -56,7 +57,7 @@ pub extern fn accessor_count "dyn_cgltf_accessors"(model: Model) usize
 // Non-sparse accessors only. Output borrows caller storage; model remains owned.
 // A missing accessor, sparse accessor or too little output fails with InvalidInput.
 pub fn read_float(model: Model, accessor: usize, element: usize, output: []f32) !io.IoErr {
-  if output.len == 0 || !native_read(model, accessor, element, &output[0], output.len) {
+  if model == nil || output.len == 0 || !native_read(model, accessor, element, &output[0], output.len) {
     fail .InvalidInput
   }
 }
@@ -73,11 +74,12 @@ pub extern fn buffer_count "dyn_cgltf_buffers"(model: Model) usize
 pub extern fn buffer_size "dyn_cgltf_buffer_size"(model: Model, index: usize) usize
 // The bytes must match the buffer's size, and a buffer is attached once.
 pub fn attach_buffer(model: Model, index: usize, bytes: []const u8) !io.IoErr {
-  if bytes.len == 0 || !native_attach(model, index, #cast(rawptr, &bytes[0]), bytes.len) {
+  if model == nil || bytes.len == 0 || !native_attach(model, index, #cast(rawptr, &bytes[0]), bytes.len) {
     fail .InvalidInput
   }
 }
 pub fn buffer_uri(model: Model, index: usize, maximum: usize) []const u8 {
+  if model == nil { return "" }
   return c.bytes_from_string(native_uri(model, index), maximum) catch ""
 }
 pub const Position: i32 = 1
@@ -99,14 +101,17 @@ fn optional(value: i64, operation: []const u8) usize!io.IoErr {
 // The accessor of an attribute; set is usually 0. NotFound when the primitive
 // has no such attribute.
 pub fn attribute(model: Model, mesh: usize, primitive: usize, kind: i32, set: i32) usize!io.IoErr {
+  if model == nil { fail .NotFound }
   return try optional(native_attribute(model, mesh, primitive, kind, set), "read attribute")
 }
 // The accessor of the primitive's indices. NotFound when it has none.
 pub fn indices(model: Model, mesh: usize, primitive: usize) usize!io.IoErr {
+  if model == nil { fail .NotFound }
   return try optional(native_indices(model, mesh, primitive), "read indices")
 }
 // The primitive's material. NotFound when it has none.
 pub fn material(model: Model, mesh: usize, primitive: usize) usize!io.IoErr {
+  if model == nil { fail .NotFound }
   return try optional(native_material(model, mesh, primitive), "read material")
 }
 extern fn native_attribute "dyn_cgltf_attribute"(model: Model, mesh: usize, primitive: usize, kind: i32, set: i32) i64
@@ -116,11 +121,13 @@ pub extern fn topology "dyn_cgltf_topology"(model: Model, mesh: usize, primitive
 pub extern fn element_count "dyn_cgltf_elements"(model: Model, accessor: usize) usize
 // The node's mesh. NotFound when it has none.
 pub fn node_mesh(model: Model, node: usize) usize!io.IoErr {
+  if model == nil { fail .NotFound }
   return try optional(native_node_mesh(model, node), "read node mesh")
 }
 extern fn native_node_mesh "dyn_cgltf_node_mesh"(model: Model, node: usize) i64
 // An accessor or element out of range fails with InvalidInput.
 pub fn read_index(model: Model, accessor: usize, element: usize) u32!io.IoErr {
+  if model == nil { fail .InvalidInput }
   value: u32 = 0
   if !native_index(model, accessor, element, &value) { fail .InvalidInput }
   return value
@@ -128,11 +135,13 @@ pub fn read_index(model: Model, accessor: usize, element: usize) u32!io.IoErr {
 // Column-major world matrix and RGBA base factor, copied into caller storage.
 // A missing node or material fails with InvalidInput.
 pub fn world_transform(model: Model, node: usize) [16]f32!io.IoErr {
+  if model == nil { fail .InvalidInput }
   matrix: [16]f32
   if !native_transform(model, node, &matrix[0]) { fail .InvalidInput }
   return matrix
 }
 pub fn base_color(model: Model, material: usize) [4]f32!io.IoErr {
+  if model == nil { fail .InvalidInput }
   color: [4]f32
   if !native_color(model, material, &color[0]) { fail .InvalidInput }
   return color

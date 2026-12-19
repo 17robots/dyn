@@ -5,6 +5,7 @@ use time "std/time"
 use bytes "core/bytes"
 use "core/slice"
 use fs "std/fs"
+use sync "std/sync"
 use "std/net/socket"
 
 pub struct Ipv4 { a: u8, b: u8, c: u8, d: u8 }
@@ -281,16 +282,24 @@ fn parse(packet: []const u8, identifier: u16, name: str, addresses: []Ipv4, ipv6
 // covers UDP, TCP connect, framing, and every partial transfer. Running out
 // of time fails with Interrupted.
 pub fn resolve_ipv4(name: str, server: *const socket.Ipv4Address,
-  timeout: i64) []Ipv4!io.IoErr in region {
-  packet: [65535]u8
-  received := try exchange(name, server, packet[..], timeout, 1)
-  return try parse_ipv4(packet[..received.length], received.identifier, name)
+  timeout: i64) []Ipv4!io.IoErr in region out {
+  region scratch {
+    packet := #alloc([]u8, 65535)
+    received := try exchange(name, server, packet, timeout, 1)
+    in out {
+      return try parse_ipv4(packet[..received.length], received.identifier, name)
+    }
+  }
 }
 pub fn resolve_ipv6(name: str, server: *const socket.Ipv4Address,
-  timeout: i64) []Ipv6!io.IoErr in region {
-  packet: [65535]u8
-  received := try exchange(name, server, packet[..], timeout, 28)
-  return try parse_ipv6(packet[..received.length], received.identifier, name)
+  timeout: i64) []Ipv6!io.IoErr in region out {
+  region scratch {
+    packet := #alloc([]u8, 65535)
+    received := try exchange(name, server, packet, timeout, 28)
+    in out {
+      return try parse_ipv6(packet[..received.length], received.identifier, name)
+    }
+  }
 }
 
 struct Packet { length: usize, identifier: u16 }
@@ -394,10 +403,10 @@ fn exchange(name: str, server: *const socket.Ipv4Address, packet: []u8,
     if stored < 12 || load_u16(response, 0) != identifier || (load_u16(response, 2) & 32768) == 0 {
       continue
     }
-    // The response does not answer the question.
-    if (load_u16(response, 2) & 30720) != 0 || load_u16(response, 4) != 1 || !question_matches(response, name) { fail .InvalidInput }
+    // Ignore stray/spoofed UDP packets that do not answer our question.
+    if (load_u16(response, 2) & 30720) != 0 || load_u16(response, 4) != 1 || !question_matches(response, name) { continue }
     question_end := skip_name(response, 12)
-    if question_end == 0 || question_end + 4 > stored || load_u16(response, question_end) != kind || load_u16(response, question_end + 2) != 1 { fail .InvalidInput }
+    if question_end == 0 || question_end + 4 > stored || load_u16(response, question_end) != kind || load_u16(response, question_end + 2) != 1 { continue }
     if length > packet.len || (load_u16(response, 2) & 512) != 0 {
       return try tcp(name, server, packet, identifier, kind, &deadline, finite)
     }
@@ -416,6 +425,7 @@ pub fn parse_ipv4_literal(text: str) Ipv4! {
   for i in 0..text.len {
     c := text[i]
     if c >= '0' && c <= '9' {
+      if digits > 0 && val == 0 { fail }
       val = val * 10 + (c - '0')
       if val > 255 { fail }
       digits += 1
@@ -553,6 +563,320 @@ fn is_space(c: u8) bool {
   return c == ' ' || c == '\t' || c == '\r'
 }
 
+const HostsMaxBytes: usize = 2 * 1024 * 1024
+
+struct HostsAlias {
+  hash: u32,
+  offset: u32,
+  len: u32,
+}
+
+struct HostsV4Record {
+  ip: Ipv4,
+  alias_start: u32,
+  alias_count: u32,
+}
+
+struct HostsV6Record {
+  ip: Ipv6,
+  alias_start: u32,
+  alias_count: u32,
+}
+
+struct ParsedHosts {
+  v4: []HostsV4Record,
+  v6: []HostsV6Record,
+  aliases: []HostsAlias,
+  alias_bytes: []u8,
+}
+
+// Process-wide cache of parsed OS hosts file entries, verified against
+// filesystem metadata (device, inode, size, mtime, ctime) on each lookup so
+// updates to /etc/hosts take effect immediately without reopening or re-parsing
+// the file on cache hits.
+struct HostsCache {
+  mem: region,
+  ready: bool,
+  path_index: usize,
+  meta: fs.Metadata,
+  v4: []HostsV4Record,
+  v6: []HostsV6Record,
+  aliases: []HostsAlias,
+  alias_bytes: []u8,
+}
+
+hosts_cache_lock: sync.Mutex
+hosts_cache: HostsCache
+
+fn hash_ascii_fold(data: []const u8) u32 {
+  h: u32 = 2166136261
+  for b in data {
+    c := b
+    if c >= 'A' && c <= 'Z' {
+      c += 32
+    }
+    h = #wrapping((h ^ c) * 16777619)
+  }
+  return h
+}
+
+fn parse_hosts_bytes(raw: []const u8) ParsedHosts in region {
+  v4: [..]HostsV4Record
+  v6: [..]HostsV6Record
+  aliases: [..]HostsAlias
+  alias_bytes: [..]u8
+  it := bytes.lines(raw)
+  for bytes.next_line(&it) {
+    line := it.item
+    comment := bytes.find_byte(line, '#') catch line.len
+    entry := bytes.trim(line[..comment])
+    if entry.len == 0 { continue }
+    // First whitespace-delimited token is the IP address.
+    pos: usize = 0
+    for pos < entry.len && !is_space(entry[pos]) { pos += 1 }
+    ip_token := #cast(str, entry[..pos])
+    is_v4 := true
+    ip4 := parse_ipv4_literal(ip_token) catch {
+      is_v4 = false
+      break Ipv4{}
+    }
+    ip6 := Ipv6{}
+    if !is_v4 {
+      ip6 = parse_ipv6_literal(ip_token) catch { continue }
+    }
+    // Remaining tokens are hostnames/aliases for this IP.
+    alias_start := aliases.len
+    for pos < entry.len {
+      for pos < entry.len && is_space(entry[pos]) { pos += 1 }
+      start := pos
+      for pos < entry.len && !is_space(entry[pos]) { pos += 1 }
+      if pos > start {
+        token := entry[start..pos]
+        byte_offset := alias_bytes.len
+        for b in token {
+          #push(&alias_bytes, b)
+        }
+        #push(&aliases, HostsAlias{
+          hash: hash_ascii_fold(token),
+          offset: #cast(u32, byte_offset),
+          len: #cast(u32, token.len),
+        })
+      }
+    }
+    alias_count := aliases.len - alias_start
+    if alias_count == 0 { continue }
+    if is_v4 {
+      #push(&v4, HostsV4Record{
+        ip: ip4,
+        alias_start: #cast(u32, alias_start),
+        alias_count: #cast(u32, alias_count),
+      })
+    } else {
+      #push(&v6, HostsV6Record{
+        ip: ip6,
+        alias_start: #cast(u32, alias_start),
+        alias_count: #cast(u32, alias_count),
+      })
+    }
+  }
+  return ParsedHosts{
+    v4: v4[..],
+    v6: v6[..],
+    aliases: aliases[..],
+    alias_bytes: alias_bytes[..],
+  }
+}
+
+fn hosts_install(cache: *HostsCache, path_index: usize, meta: fs.Metadata, parsed: ParsedHosts) {
+  #clear(&cache.mem)
+  cache.ready = false
+  cache.path_index = 0
+  cache.meta = fs.Metadata{}
+  empty_v4: []HostsV4Record
+  empty_v6: []HostsV6Record
+  empty_aliases: []HostsAlias
+  empty_bytes: []u8
+  cache.v4 = empty_v4
+  cache.v6 = empty_v6
+  cache.aliases = empty_aliases
+  cache.alias_bytes = empty_bytes
+  in cache.mem {
+    if parsed.v4.len > 0 {
+      dst_v4 := #alloc([]HostsV4Record, parsed.v4.len)
+      for i in 0..parsed.v4.len { dst_v4[i] = parsed.v4[i] }
+      cache.v4 = dst_v4
+    }
+    if parsed.v6.len > 0 {
+      dst_v6 := #alloc([]HostsV6Record, parsed.v6.len)
+      for i in 0..parsed.v6.len { dst_v6[i] = parsed.v6[i] }
+      cache.v6 = dst_v6
+    }
+    if parsed.aliases.len > 0 {
+      dst_aliases := #alloc([]HostsAlias, parsed.aliases.len)
+      for i in 0..parsed.aliases.len { dst_aliases[i] = parsed.aliases[i] }
+      cache.aliases = dst_aliases
+    }
+    if parsed.alias_bytes.len > 0 {
+      dst_bytes := #alloc([]u8, parsed.alias_bytes.len)
+      _ = slice.copy(dst_bytes, parsed.alias_bytes)
+      cache.alias_bytes = dst_bytes
+    }
+    cache.path_index = path_index
+    cache.meta = meta
+    cache.ready = true
+  }
+}
+
+fn hosts_scan_v4(cache: *const HostsCache, name: str, out_ips: []Ipv4) usize {
+  query_bytes := #cast([]const u8, name)
+  query_hash := hash_ascii_fold(query_bytes)
+  count: usize = 0
+  for rec in cache.v4 {
+    start := #cast(usize, rec.alias_start)
+    end := start + rec.alias_count
+    for j in start..end {
+      alias := cache.aliases[j]
+      if alias.hash == query_hash && #cast(usize, alias.len) == query_bytes.len {
+        off := #cast(usize, alias.offset)
+        if bytes.equal_ascii_fold(cache.alias_bytes[off..off + query_bytes.len], query_bytes) {
+          out_ips[count] = rec.ip
+          count += 1
+          if count == out_ips.len { return count }
+          break
+        }
+      }
+    }
+  }
+  return count
+}
+
+fn hosts_scan_v6(cache: *const HostsCache, name: str, out_ips: []Ipv6) usize {
+  query_bytes := #cast([]const u8, name)
+  query_hash := hash_ascii_fold(query_bytes)
+  count: usize = 0
+  for rec in cache.v6 {
+    start := #cast(usize, rec.alias_start)
+    end := start + rec.alias_count
+    for j in start..end {
+      alias := cache.aliases[j]
+      if alias.hash == query_hash && #cast(usize, alias.len) == query_bytes.len {
+        off := #cast(usize, alias.offset)
+        if bytes.equal_ascii_fold(cache.alias_bytes[off..off + query_bytes.len], query_bytes) {
+          out_ips[count] = rec.ip
+          count += 1
+          if count == out_ips.len { return count }
+          break
+        }
+      }
+    }
+  }
+  return count
+}
+
+struct HostsStat {
+  found: bool,
+  path_index: usize,
+  meta: fs.Metadata,
+}
+
+fn hosts_stat(paths: []const str) HostsStat {
+  for i in 0..paths.len {
+    ok := true
+    meta := fs.metadata(paths[i]) catch {
+      ok = false
+      break fs.Metadata{}
+    }
+    if ok { return HostsStat{ found: true, path_index: i, meta: meta } }
+  }
+  return HostsStat{}
+}
+
+fn hosts_load_and_scan_v4(paths: []const str, start_index: usize, name: str, out_ips: []Ipv4) usize!io.IoErr {
+  region scratch {
+    loaded := false
+    loaded_index: usize = 0
+    loaded_meta := fs.Metadata{}
+    parsed := ParsedHosts{}
+    for i in start_index..paths.len {
+      file_ok := true
+      file := fs.open(paths[i]) catch {
+        file_ok = false
+        break fs.File{}
+      }
+      if !file_ok { continue }
+      meta_ok := true
+      fmeta := fs.file_metadata(&file) catch {
+        meta_ok = false
+        break fs.Metadata{}
+      }
+      read_ok := true
+      raw := fs.read_contents(&file, HostsMaxBytes) catch {
+        read_ok = false
+        empty: []u8
+        break empty
+      }
+      fs.close(&file)
+      if !meta_ok || !read_ok { continue }
+      parsed = parse_hosts_bytes(raw)
+      loaded = true
+      loaded_index = i
+      loaded_meta = fmeta
+      break
+    }
+    if !loaded { fail .NotFound }
+    sync.lock(&hosts_cache_lock)
+    if !hosts_cache.ready || hosts_cache.path_index != loaded_index || !fs.unchanged(hosts_cache.meta, loaded_meta) {
+      hosts_install(&hosts_cache, loaded_index, loaded_meta, parsed)
+    }
+    count := hosts_scan_v4(&hosts_cache, name, out_ips)
+    sync.unlock(&hosts_cache_lock)
+    return count
+  }
+}
+
+fn hosts_load_and_scan_v6(paths: []const str, start_index: usize, name: str, out_ips: []Ipv6) usize!io.IoErr {
+  region scratch {
+    loaded := false
+    loaded_index: usize = 0
+    loaded_meta := fs.Metadata{}
+    parsed := ParsedHosts{}
+    for i in start_index..paths.len {
+      file_ok := true
+      file := fs.open(paths[i]) catch {
+        file_ok = false
+        break fs.File{}
+      }
+      if !file_ok { continue }
+      meta_ok := true
+      fmeta := fs.file_metadata(&file) catch {
+        meta_ok = false
+        break fs.Metadata{}
+      }
+      read_ok := true
+      raw := fs.read_contents(&file, HostsMaxBytes) catch {
+        read_ok = false
+        empty: []u8
+        break empty
+      }
+      fs.close(&file)
+      if !meta_ok || !read_ok { continue }
+      parsed = parse_hosts_bytes(raw)
+      loaded = true
+      loaded_index = i
+      loaded_meta = fmeta
+      break
+    }
+    if !loaded { fail .NotFound }
+    sync.lock(&hosts_cache_lock)
+    if !hosts_cache.ready || hosts_cache.path_index != loaded_index || !fs.unchanged(hosts_cache.meta, loaded_meta) {
+      hosts_install(&hosts_cache, loaded_index, loaded_meta, parsed)
+    }
+    count := hosts_scan_v6(&hosts_cache, name, out_ips)
+    sync.unlock(&hosts_cache_lock)
+    return count
+  }
+}
+
 // Looks up IPv4 entries for name in the OS hosts file (/etc/hosts on Unix).
 pub fn lookup_hosts_ipv4(name: str) []Ipv4!io.IoErr in region out {
   if name.len == 0 { fail .InvalidInput }
@@ -560,43 +884,19 @@ pub fn lookup_hosts_ipv4(name: str) []Ipv4!io.IoErr in region out {
     "/etc/hosts",
     "C:\\Windows\\System32\\drivers\\etc\\hosts",
   ]
+  stat := hosts_stat(paths[..])
+  if !stat.found { fail .NotFound }
   found: [32]Ipv4
   count: usize = 0
-  region scratch {
-    raw: []const u8
-    found_file := false
-    for path in paths {
-      data := fs.read_all(path, 2 * 1024 * 1024) catch { continue }
-      raw = data
-      found_file = true
-      break
-    }
-    if !found_file { fail .NotFound }
-    it := bytes.lines(raw)
-    for bytes.next_line(&it) {
-      line := it.item
-      comment := bytes.find_byte(line, '#') catch line.len
-      entry := bytes.trim(line[..comment])
-      if entry.len == 0 { continue }
-      // First whitespace-delimited token is the IP address.
-      pos: usize = 0
-      for pos < entry.len && !is_space(entry[pos]) { pos += 1 }
-      ip_token := entry[..pos]
-      ip := parse_ipv4_literal(#cast(str, ip_token)) catch { continue }
-      // Remaining tokens are hostnames.
-      for pos < entry.len {
-        for pos < entry.len && is_space(entry[pos]) { pos += 1 }
-        start := pos
-        for pos < entry.len && !is_space(entry[pos]) { pos += 1 }
-        if pos > start && bytes.equal_ascii_fold(entry[start..pos], #cast([]const u8, name)) {
-          if count < 32 {
-            found[count] = ip
-            count += 1
-          }
-          break
-        }
-      }
-    }
+  hit := false
+  sync.lock(&hosts_cache_lock)
+  if hosts_cache.ready && hosts_cache.path_index == stat.path_index && fs.unchanged(hosts_cache.meta, stat.meta) {
+    count = hosts_scan_v4(&hosts_cache, name, found[..])
+    hit = true
+  }
+  sync.unlock(&hosts_cache_lock)
+  if !hit {
+    count = try hosts_load_and_scan_v4(paths[..], stat.path_index, name, found[..])
   }
   if count == 0 { fail .NotFound }
   in out {
@@ -613,40 +913,19 @@ pub fn lookup_hosts_ipv6(name: str) []Ipv6!io.IoErr in region out {
     "/etc/hosts",
     "C:\\Windows\\System32\\drivers\\etc\\hosts",
   ]
+  stat := hosts_stat(paths[..])
+  if !stat.found { fail .NotFound }
   found: [32]Ipv6
   count: usize = 0
-  region scratch {
-    raw: []const u8
-    found_file := false
-    for path in paths {
-      data := fs.read_all(path, 2 * 1024 * 1024) catch { continue }
-      raw = data
-      found_file = true
-      break
-    }
-    if !found_file { fail .NotFound }
-    it := bytes.lines(raw)
-    for bytes.next_line(&it) {
-      line := it.item
-      comment := bytes.find_byte(line, '#') catch line.len
-      entry := bytes.trim(line[..comment])
-      if entry.len == 0 { continue }
-      pos: usize = 0
-      for pos < entry.len && !is_space(entry[pos]) { pos += 1 }
-      ip := parse_ipv6_literal(#cast(str, entry[..pos])) catch { continue }
-      for pos < entry.len {
-        for pos < entry.len && is_space(entry[pos]) { pos += 1 }
-        start := pos
-        for pos < entry.len && !is_space(entry[pos]) { pos += 1 }
-        if pos > start && bytes.equal_ascii_fold(entry[start..pos], #cast([]const u8, name)) {
-          if count < 32 {
-            found[count] = ip
-            count += 1
-          }
-          break
-        }
-      }
-    }
+  hit := false
+  sync.lock(&hosts_cache_lock)
+  if hosts_cache.ready && hosts_cache.path_index == stat.path_index && fs.unchanged(hosts_cache.meta, stat.meta) {
+    count = hosts_scan_v6(&hosts_cache, name, found[..])
+    hit = true
+  }
+  sync.unlock(&hosts_cache_lock)
+  if !hit {
+    count = try hosts_load_and_scan_v6(paths[..], stat.path_index, name, found[..])
   }
   if count == 0 { fail .NotFound }
   in out {
@@ -656,8 +935,8 @@ pub fn lookup_hosts_ipv6(name: str) []Ipv6!io.IoErr in region out {
   }
 }
 
-// Reads IPv4 nameservers from /etc/resolv.conf, falling back to public
-// resolvers (1.1.1.1, 8.8.8.8) only when no system resolv.conf entries exist.
+// Reads IPv4 nameservers from /etc/resolv.conf. Returns an empty slice when no
+// local resolver entries are configured rather than leaking queries to third parties.
 pub fn system_nameservers() []socket.Ipv4Address in region out {
   found: [16]socket.Ipv4Address
   count: usize = 0
@@ -685,9 +964,8 @@ pub fn system_nameservers() []socket.Ipv4Address in region out {
     }
   }
   if count == 0 {
-    found[0] = socket.ipv4(1, 1, 1, 1, 53)
-    found[1] = socket.ipv4(8, 8, 8, 8, 53)
-    count = 2
+    empty: []socket.Ipv4Address
+    return empty
   }
   in out {
     res := #alloc([]socket.Ipv4Address, count)

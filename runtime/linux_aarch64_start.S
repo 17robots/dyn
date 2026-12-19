@@ -234,3 +234,6 @@ __dyn_tls_memsz:
     .quad 0
 __dyn_tls_align:
     .quad 16
+#ifdef __ELF__
+.section .note.GNU-stack,"",@progbits
+#endif

@@ -162,6 +162,17 @@ static bool is_directory(const char *path) {
   return !stat(path, &status) && S_ISDIR(status.st_mode);
 }
 
+static bool is_real_directory(const char *path) {
+  struct stat status;
+  return !lstat(path, &status) && S_ISDIR(status.st_mode);
+}
+
+static bool path_within(const char *base, const char *path) {
+  size_t n = strlen(base);
+  if (n == 1 && base[0] == '/') return path[0] == '/';
+  return !strncmp(base, path, n) && (path[n] == 0 || path[n] == '/');
+}
+
 static bool make_path(const char *path) {
   char copy[4096];
   if (snprintf(copy, sizeof(copy), "%s", path) >= (int)sizeof(copy)) return false;
@@ -178,29 +189,43 @@ static bool make_path(const char *path) {
 static int compare_names(const void *a, const void *b) {
   return strcmp(*(char *const *)a, *(char *const *)b);
 }
+static void free_names(char **names, size_t count) {
+  for (size_t i = 0; i < count; ++i) free(names[i]);
+  free(names);
+}
 static char **list_directory(const char *path, size_t *count) {
   *count = 0;
   DIR *directory = opendir(path);
   if (!directory) return NULL;
   size_t capacity = 16;
   char **names = malloc(capacity * sizeof(char *));
+  if (!names) {
+    closedir(directory);
+    return NULL;
+  }
   struct dirent *entry;
-  while (names && (entry = readdir(directory))) {
+  bool oom = false;
+  while ((entry = readdir(directory))) {
     if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
     if (*count == capacity) {
-      char **more = realloc(names, (capacity *= 2) * sizeof(char *));
-      if (!more) break;
+      size_t next_capacity = capacity * 2;
+      char **more = next_capacity > capacity ? realloc(names, next_capacity * sizeof(char *)) : NULL;
+      if (!more) { oom = true; break; }
       names = more;
+      capacity = next_capacity;
     }
-    names[(*count)++] = strdup(entry->d_name);
+    char *copy = strdup(entry->d_name);
+    if (!copy) { oom = true; break; }
+    names[(*count)++] = copy;
   }
   closedir(directory);
-  if (names) qsort(names, *count, sizeof(char *), compare_names);
+  if (oom) {
+    free_names(names, *count);
+    *count = 0;
+    return NULL;
+  }
+  if (*count > 1) qsort(names, *count, sizeof(char *), compare_names);
   return names;
-}
-static void free_names(char **names, size_t count) {
-  for (size_t i = 0; i < count; ++i) free(names[i]);
-  free(names);
 }
 
 static bool remove_tree(const char *path) {
@@ -368,6 +393,47 @@ static const char *local_path(const char *source) {
   return source;
 }
 
+static bool valid_hex(const char *s, size_t min_len, size_t max_len) {
+  if (!s) return false;
+  size_t n = strlen(s);
+  if (n < min_len || n > max_len) return false;
+  for (size_t i = 0; i < n; ++i) {
+    char c = s[i];
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  return true;
+}
+
+static bool valid_hash(const char *hash) {
+  return hash && !strncmp(hash, "sha256:", 7) && valid_hex(hash + 7, 64, 64);
+}
+
+static bool valid_commit(const char *commit) {
+  return valid_hex(commit, 40, 64);
+}
+
+static bool valid_rev(const char *rev) {
+  if (!rev || !*rev || rev[0] == '-') return false;
+  for (const char *p = rev; *p; ++p)
+    if ((unsigned char)*p <= 0x20 || (unsigned char)*p == 0x7f) return false;
+  return true;
+}
+
+/* Whether a git source URL is remote (safe for transitive dependencies). */
+static bool remote_git_source(const char *git) {
+  if (!git || !*git) return false;
+  if (!strncmp(git, "https://", 8) || !strncmp(git, "http://", 7) ||
+      !strncmp(git, "ssh://", 6) || !strncmp(git, "git://", 6))
+    return true;
+  if (strstr(git, "://") || !strncmp(git, "file:", 5) || !strncmp(git, "ext:", 4))
+    return false;
+  /* SCP-style remote syntax: user@host:path (never local path or leading -/./). */
+  if (git[0] == '/' || git[0] == '.' || git[0] == '-') return false;
+  const char *colon = strchr(git, ':');
+  const char *slash = strchr(git, '/');
+  return colon && colon > git && colon[1] && colon[1] != ':' && (!slash || colon < slash);
+}
+
 /* Reads .git/HEAD of a detached checkout: the commit. */
 static bool head_commit(const char *checkout, char out[80]) {
   char *head = joined(checkout, ".git/HEAD");
@@ -376,7 +442,7 @@ static bool head_commit(const char *checkout, char out[80]) {
   free(head);
   if (!text) return false;
   while (length && (text[length - 1] == '\n' || text[length - 1] == '\r')) text[--length] = 0;
-  bool ok = length >= 40 && length < 80 && strspn(text, "0123456789abcdef") == length;
+  bool ok = valid_commit(text);
   if (ok) memcpy(out, text, length + 1);
   free(text);
   return ok;
@@ -385,6 +451,11 @@ static bool head_commit(const char *checkout, char out[80]) {
 /* Clones git into work/checkout at rev; the checkout, and the commit in
    commit. */
 static char *fetch_git(const char *work, const char *name, const char *git, const char *rev, char commit[80]) {
+  const char *wanted = rev && *rev ? rev : "HEAD";
+  if (!valid_rev(wanted)) {
+    report("%s: invalid git revision '%s'", name, wanted);
+    return NULL;
+  }
   char *checkout = joined(work, "checkout");
   if (!checkout) return NULL;
   const char *clone[] = {"git", "clone", "--quiet", "--no-checkout", "--", git, checkout, NULL};
@@ -393,16 +464,16 @@ static char *fetch_git(const char *work, const char *name, const char *git, cons
     free(checkout);
     return NULL;
   }
-  const char *wanted = rev && *rev ? rev : "HEAD";
   const char *detach[] = {"git", "-C", checkout, "-c", "advice.detachedHead=false", "checkout", "--quiet",
-                          "--detach", wanted, NULL};
+                          "--detach", wanted, "--", NULL};
   bool ok = run(detach, true);
   char remote[512];
   if (!ok && rev && *rev) {
     /* A branch other than the default one is only a remote branch. */
-    snprintf(remote, sizeof(remote), "origin/%s", rev);
-    detach[8] = remote;
-    ok = run(detach, true);
+    if (snprintf(remote, sizeof(remote), "origin/%s", rev) < (int)sizeof(remote)) {
+      detach[8] = remote;
+      ok = run(detach, true);
+    }
   }
   if (!ok || !head_commit(checkout, commit)) {
     report("%s: %s has no revision %s", name, git, wanted);
@@ -413,7 +484,10 @@ static char *fetch_git(const char *work, const char *name, const char *git, cons
 }
 
 static bool safe_member(const char *member) {
-  if (member[0] == '/' || strstr(member, "\\")) return false;
+  if (!member || !*member || member[0] == '/' || strstr(member, "\\") || strchr(member, ':'))
+    return false;
+  for (const char *c = member; *c; ++c)
+    if ((unsigned char)*c < 0x20 || (unsigned char)*c == 0x7f) return false;
   for (const char *at = member; *at;) {
     const char *end = strchr(at, '/');
     size_t length = end ? (size_t)(end - at) : strlen(at);
@@ -423,40 +497,83 @@ static bool safe_member(const char *member) {
   return true;
 }
 
+static bool safe_tar_path(const char *path) {
+  if (!path || !*path || path[0] == '-') return false;
+#ifdef _WIN32
+  const char *colon = strchr(path, ':');
+  if (colon && !(colon == path + 1 &&
+                 ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
+                 !strchr(colon + 1, ':')))
+    return false;
+#else
+  if (strchr(path, ':')) return false;
+#endif
+  return true;
+}
+
 /* Downloads (http, https) or reads the archive, checks its SHA-256 when
-   one is given, lists it to refuse members outside the package, and
-   unpacks it into a scratch directory. */
+   one is given, lists it to refuse members outside the package or non-plain
+   entries (symlinks, hardlinks, special files), and unpacks it into a scratch
+   directory. */
 static char *fetch_archive(const char *work, const char *name, const char *archive, const char *expected) {
   char *file = joined(work, "archive");
   char *tree = joined(work, "tree");
   char *listing = joined(work, "listing");
-  bool ok = file && tree && listing && make_path(tree);
+  char *verbose_listing = joined(work, "vlisting");
+  bool ok = file && tree && listing && verbose_listing && make_path(tree);
   const char *path = local_path(archive);
   if (ok && !path) {
-    const char *curl[] = {"curl", "--fail", "--silent", "--show-error", "--location", "--output", file, archive,
-                          NULL};
+    const char *curl[] = {"curl", "--fail", "--silent", "--show-error", "--location",
+                          "--proto", "=http,https", "--proto-redir", "=http,https",
+                          "--output", file, "--", archive, NULL};
     ok = run(curl, false);
     if (!ok) report("%s: cannot download %s", name, archive);
     path = file;
   }
+  if (ok && !safe_tar_path(path))
+    ok = report("%s: unsafe archive path %s", name, archive);
   char digest[65];
   if (ok && !file_sha256(path, digest)) ok = report("%s: cannot read archive %s", name, archive);
   if (ok && expected && *expected && strcmp(expected, digest))
     ok = report("%s: %s has SHA-256 %s, not the %s that dyn.dcf names", name, archive, digest, expected);
   if (ok) {
-    /* tar -t lists member names one per line; capture through a file. */
+    /* tar -t lists member names one per line; tar -tv lists entry types so
+       symlinks, hardlinks and special entries are rejected before extraction. */
     const char *list[] = {"tar", "-tf", path, NULL};
-    ok = run_redirected(list, 1, listing) == 0;
-    size_t length = 0;
+    const char *vlist[] = {"tar", "-tvf", path, NULL};
+    ok = run_redirected(list, 1, listing) == 0 && run_redirected(vlist, 1, verbose_listing) == 0;
+    size_t length = 0, vlength = 0;
     char *names = ok ? read_text(listing, &length) : NULL;
-    if (!names) ok = report("%s: %s is not a tar archive", name, archive);
+    char *vnames = ok ? read_text(verbose_listing, &vlength) : NULL;
+    if (!names || !vnames) ok = report("%s: %s is not a tar archive", name, archive);
+    size_t tf_count = 0, tvf_count = 0;
     for (char *line = names; ok && line && *line;) {
       char *end = strchr(line, '\n');
       if (end) *end = 0;
-      if (*line && !safe_member(line)) ok = report("%s: archive member %s points outside the package", name, line);
+      size_t line_len = strlen(line);
+      if (line_len && line[line_len - 1] == '\r') line[--line_len] = 0;
+      if (*line) {
+        ++tf_count;
+        if (!safe_member(line))
+          ok = report("%s: archive member %s points outside the package", name, line);
+      }
       line = end ? end + 1 : NULL;
     }
+    for (char *line = vnames; ok && line && *line;) {
+      char *end = strchr(line, '\n');
+      if (end) *end = 0;
+      if (*line) {
+        ++tvf_count;
+        if (line[0] != '-' && line[0] != 'd')
+          ok = report("%s: archive contains non-plain entry (symlinks, hardlinks, and special files are not allowed)",
+                      name);
+      }
+      line = end ? end + 1 : NULL;
+    }
+    if (ok && tf_count != tvf_count)
+      ok = report("%s: archive listing mismatch for %s", name, archive);
     free(names);
+    free(vnames);
   }
   if (ok) {
     const char *extract[] = {"tar", "-xf", path, "-C", tree, NULL};
@@ -468,7 +585,7 @@ static char *fetch_archive(const char *work, const char *name, const char *archi
     size_t count = 0;
     char **entries = list_directory(tree, &count);
     char *inner = entries && count == 1 ? joined(tree, entries[0]) : NULL;
-    if (inner && is_directory(inner)) {
+    if (inner && is_real_directory(inner)) {
       free(tree);
       tree = inner;
       inner = NULL;
@@ -478,6 +595,7 @@ static char *fetch_archive(const char *work, const char *name, const char *archi
   }
   free(file);
   free(listing);
+  free(verbose_listing);
   if (!ok) {
     free(tree);
     tree = NULL;
@@ -491,7 +609,7 @@ typedef struct {
   char *name, *git, *rev, *archive, *sha256, *dir;
   char *commit, *hash; /* from the lock */
   char *requested_by;  /* parent package name for transitive dependencies, or NULL for root */
-  bool locked, update, transitive;
+  bool locked, update, transitive, from_remote;
 } Package;
 
 typedef struct {
@@ -572,8 +690,14 @@ static bool read_packages(const char *path, const char *schema_text, const char 
       ok = report("%s:%u: %s: sha256 is for archives; a git dependency is pinned by the lock", path, m->line, p->name);
     else if (p->archive && p->rev)
       ok = report("%s:%u: %s: rev is for git", path, m->line, p->name);
+    else if (p->rev && !valid_rev(p->rev))
+      ok = report("%s:%u: %s: invalid git rev", path, m->line, p->name);
     else if (p->dir && (!*p->dir || !safe_member(p->dir)))
       ok = report("%s:%u: %s: dir must be a relative path inside the package", path, m->line, p->name);
+    else if (lock && !valid_hash(p->hash))
+      ok = report("%s:%u: %s: hash must be sha256:<64 lowercase hex>", path, m->line, p->name);
+    else if (lock && p->commit && !valid_commit(p->commit))
+      ok = report("%s:%u: %s: commit must be 40-64 lowercase hex characters", path, m->line, p->name);
   }
   dcf_free(document);
   dcf_schema_free(schema);
@@ -582,14 +706,23 @@ static bool read_packages(const char *path, const char *schema_text, const char 
   return ok;
 }
 
-/* DCF quoted string: escapes quote and backslash; others are left alone
-   since paths, URLs and hashes hold none. */
+/* DCF quoted string: escapes quote, backslash, and control whitespace. */
 static void put_string(FILE *out, const char *key, const char *value) {
   if (!value || !*value) return;
   fprintf(out, "    %s = \"", key);
   for (const char *p = value; *p; ++p) {
-    if (*p == '"' || *p == '\\') fputc('\\', out);
-    fputc(*p, out);
+    if (*p == '"' || *p == '\\') {
+      fputc('\\', out);
+      fputc(*p, out);
+    } else if (*p == '\n') {
+      fputs("\\n", out);
+    } else if (*p == '\r') {
+      fputs("\\r", out);
+    } else if (*p == '\t') {
+      fputs("\\t", out);
+    } else {
+      fputc(*p, out);
+    }
   }
   fputs("\"\n", out);
 }
@@ -630,7 +763,7 @@ static bool write_lock(const char *path, const Packages *packages) {
 /* Where the cache keeps the files of hash: packages/sha256-HEX (no colon,
    which Windows paths cannot hold). */
 static char *cache_entry(const char *cache, const char *hash) {
-  if (!hash) return NULL;
+  if (!valid_hash(hash)) return NULL;
   char name[80];
   snprintf(name, sizeof(name), "%s", hash);
   for (char *c = name; *c; ++c)
@@ -651,6 +784,10 @@ typedef struct {
    HASH. With p->hash set (from the lock) the fetched files must hash to it;
    otherwise p->hash and, for git, p->commit are filled in. */
 static bool fetch(const GetOptions *o, Package *p) {
+  if (p->transitive && p->from_remote) {
+    if ((p->git && !remote_git_source(p->git)) || (p->archive && local_path(p->archive) != NULL))
+      return report("%s: transitive dependency cannot use a local path or file:// URL", p->name);
+  }
   char commit[80] = {0};
   char *tree = NULL;
   const char *rev = p->hash && p->commit ? p->commit : p->rev;
@@ -683,8 +820,16 @@ static bool fetch(const GetOptions *o, Package *p) {
     return false;
   }
   char *root = p->dir ? joined(tree, p->dir) : strdup(tree);
-  bool ok = root && is_directory(root);
+  bool ok = root && is_real_directory(root);
   if (!ok) report("%s: no directory %s in the package", p->name, p->dir ? p->dir : ".");
+  if (ok) {
+    char *real_tree = realpath(tree, NULL);
+    char *real_root = realpath(root, NULL);
+    if (!real_tree || !real_root || !path_within(real_tree, real_root))
+      ok = report("%s: directory %s escapes the package", p->name, p->dir ? p->dir : ".");
+    free(real_tree);
+    free(real_root);
+  }
   char hash[72];
   if (ok) ok = tree_hash(root, NULL, hash);
   if (ok && p->hash && strcmp(p->hash, hash))
@@ -697,11 +842,11 @@ static bool fetch(const GetOptions *o, Package *p) {
     if (staging) snprintf(staging, strlen(stored) + 32, "%s.%ld", stored, (long)getpid());
     ok = stored && staging;
   }
-  if (ok && !is_directory(stored)) {
+  if (ok && !is_real_directory(stored)) {
     char copied[72];
     remove_tree(staging);
     ok = tree_hash(root, staging, copied) && !strcmp(copied, hash);
-    if (ok && rename(staging, stored) && !is_directory(stored)) ok = report("cannot store %s in the cache", p->name);
+    if (ok && rename(staging, stored) && !is_real_directory(stored)) ok = report("cannot store %s in the cache", p->name);
     remove_tree(staging);
   }
   if (ok && !p->hash) {
@@ -725,13 +870,13 @@ static bool place(const GetOptions *o, const Package *p, bool *changed) {
   char *stored = cache_entry(o->cache, p->hash);
   bool ok = deps && target && stored;
   char present[72] = {0};
-  if (ok && is_directory(target) && !tree_hash(target, NULL, present)) present[0] = 0;
+  if (ok && is_real_directory(target) && !tree_hash(target, NULL, present)) present[0] = 0;
   if (ok && !strcmp(present, p->hash)) goto done;
   if (ok && o->check) {
     ok = report("deps/%s does not hold the files dyn.lock pins; run dyn get", p->name);
     goto done;
   }
-  if (ok && !is_directory(stored)) {
+  if (ok && !is_real_directory(stored)) {
     ok = report("%s is not in the cache; run dyn get without --check or --offline", p->name);
     goto done;
   }
@@ -841,7 +986,7 @@ static int get(GetOptions *o) {
   for (size_t i = 0; i < manifest.count && ok; ++i) {
     Package *p = &manifest.items[i];
     char *stored = p->hash ? cache_entry(o->cache, p->hash) : NULL;
-    bool cached = stored && is_directory(stored);
+    bool cached = stored && is_real_directory(stored);
     free(stored);
     if (!(p->locked && (cached || o->check))) {
       if (o->offline) {
@@ -861,7 +1006,7 @@ static int get(GetOptions *o) {
     }
     /* Inspect the package's own dyn.dcf for transitive dependencies. */
     char *pkg_dir = p->hash ? cache_entry(o->cache, p->hash) : NULL;
-    if (pkg_dir && !is_directory(pkg_dir)) {
+    if (pkg_dir && !is_real_directory(pkg_dir)) {
       free(pkg_dir);
       char *deps_dir = joined(o->project, "deps");
       pkg_dir = deps_dir ? joined(deps_dir, p->name) : NULL;
@@ -896,6 +1041,14 @@ static int get(GetOptions *o) {
             }
             continue;
           }
+          bool parent_remote = p->from_remote || (p->git && remote_git_source(p->git)) ||
+                               (p->archive && local_path(p->archive) == NULL);
+          if (parent_remote && ((dep->git && !remote_git_source(dep->git)) ||
+                                (dep->archive && local_path(dep->archive) != NULL))) {
+            ok = report("%s: transitive dependency %s cannot use a local path or file:// URL; override it in dyn.dcf",
+                        p->name, dep->name);
+            break;
+          }
           if (!append_package(&manifest, dep, p->name)) {
             ok = false;
             break;
@@ -903,6 +1056,7 @@ static int get(GetOptions *o) {
           /* Re-fetch pointer after possible realloc. */
           p = &manifest.items[i];
           Package *added = &manifest.items[manifest.count - 1];
+          added->from_remote = parent_remote;
           added->update = o->update_all || (o->only && !strcmp(o->only, added->name));
           match_lock_entry(added, &lock, &lock_changed);
         }

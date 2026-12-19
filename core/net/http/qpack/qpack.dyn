@@ -44,6 +44,7 @@ fn copy_into(destination: []u8, source: []const u8) bool {
 pub fn decode_prefix(section: []const u8) usize!parse.ParseErr {
   count := try hpack.read_integer(section, 8)
   if count.value != 0 { fail .Invalid(0) }
+  if count.consumed >= section.len || (section[count.consumed] & 0x80) != 0 { fail .Invalid(count.consumed) }
   base := hpack.read_integer(section[count.consumed..], 7) catch err { fail parse.shifted(err, count.consumed) }
   return count.consumed + base.consumed
 }

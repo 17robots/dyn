@@ -49,7 +49,7 @@ DynCheckResult dyn_check_sources_owned(DynSources *sources,
   dyn_ast_program_free(&ast);
   dyn_source_free(&merged);
 #else
-  if (result.errors) {
+  if (result.errors || merged.context.fix_pass) {
     dyn_ast_program_free(&ast);
     dyn_source_free(&merged);
   }

@@ -140,8 +140,10 @@ fn job_main(connection: *Connection) {
   inbox := &worker.inbox
   sync.lock(&inbox.lock)
   half := inbox.pending
-  inbox.done[half][inbox.done_count[half]] = connection.index
-  inbox.done_count[half] += 1
+  if inbox.done_count[half] < inbox.done[half].len {
+    inbox.done[half][inbox.done_count[half]] = connection.index
+    inbox.done_count[half] += 1
+  }
   sync.unlock(&inbox.lock)
   event.wake(&worker.waker)
 }

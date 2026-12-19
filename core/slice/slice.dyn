@@ -128,7 +128,7 @@ pub fn move<T>(destination: []T, source: []const T) usize {
   if n == 0 { return 0 }
   destination_address := #cast(usize, &destination[0])
   source_address := #cast(usize, &source[0])
-  if destination_address > source_address && destination_address < source_address + n * #sizeof(T) {
+  if #sizeof(T) != 0 && destination_address > source_address && destination_address - source_address < n * #sizeof(T) {
     // destination starts inside source: copy from the end so no element is
     // overwritten before it is read.
     i := n

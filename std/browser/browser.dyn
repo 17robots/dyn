@@ -55,6 +55,7 @@ pub struct Timer {
 struct Slot {
   callback: fn(Event, usize),
   context: usize,
+  generation: u16,
   used: bool,
 }
 
@@ -122,39 +123,61 @@ pub fn error(text: []const u8) {
   console_write(2, address(text), text.len)
 }
 
+fn pack_listener_slot(index: usize, gen: u16) u32 {
+  return (#cast(u32, gen) << 16) | (#cast(u32, index) & 0xffff)
+}
+
+fn next_generation(gen: u16) u16 {
+  next := #wrapping(gen + 1)
+  if next == 0 { next = 1 }
+  return next
+}
+
 // Registers callback with context in a free slot. callback(event, context)
 // runs for every event the listener is given to, until forget.
 // Grows automatically past 256 listeners using WebAssembly memory pages.
 pub fn listen(callback: fn(Event, usize), context: usize) Listener!BrowserErr {
+  if callback == nil { fail .Failed }
   total := slot_count()
   for i in 0..total {
     slot := slot_ptr(i)
     if !slot.used {
-      slot.* = Slot{ callback: callback, context: context, used: true }
-      return Listener{ slot: #cast(u32, i) }
+      gen := slot.generation
+      if gen == 0 { gen = 1 }
+      slot.* = Slot{ callback: callback, context: context, generation: gen, used: true }
+      return Listener{ slot: pack_listener_slot(i, gen) }
     }
   }
+  if total >= 65536 { fail .Full }
   if !grow_slots() { fail .Full }
   slot := slot_ptr(total)
-  slot.* = Slot{ callback: callback, context: context, used: true }
-  return Listener{ slot: #cast(u32, total) }
+  slot.* = Slot{ callback: callback, context: context, generation: 1, used: true }
+  return Listener{ slot: pack_listener_slot(total, 1) }
 }
 
 // Frees the listener's slot; events that still name it are dropped.
 pub fn forget(listener: Listener) {
-  idx := #cast(usize, listener.slot)
+  gen := #cast(u16, listener.slot >> 16)
+  idx := #cast(usize, listener.slot & 0xffff)
   if idx < slot_count() {
-    slot_ptr(idx).used = false
+    entry := slot_ptr(idx)
+    if entry.used && entry.generation == gen {
+      entry.used = false
+      entry.callback = nil
+      entry.context = 0
+      entry.generation = next_generation(entry.generation)
+    }
   }
 }
 
-// The glue calls this for every event. An unknown or forgotten slot drops
+// The glue calls this for every event. An unknown, stale, or forgotten slot drops
 // the event.
 export fn dispatch "browser_dispatch"(slot: u32, event: u32) {
-  idx := #cast(usize, slot)
+  gen := #cast(u16, slot >> 16)
+  idx := #cast(usize, slot & 0xffff)
   if idx >= slot_count() { return }
   entry := slot_ptr(idx)
-  if !entry.used { return }
+  if !entry.used || entry.generation != gen || entry.callback == nil { return }
   callback := entry.callback
   callback(Event{ handle: event }, entry.context)
 }

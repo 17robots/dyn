@@ -381,9 +381,11 @@ static bool load_object(MLinker *linker, const char *path, const uint8_t *data, 
     uint32_t command = read32(data + at), command_size = read32(data + at + 4);
     if (command_size < 8 || !in_bounds(size, at, command_size)) return fail(linker, "'%s' has malformed load commands%s", path, "");
     if (command == LC_SEGMENT_64) {
+      if (command_size < 72) return fail(linker, "'%s' has a malformed segment%s", path, "");
+      if (object->sections) return fail(linker, "'%s' has multiple segments%s", path, "");
       uint32_t count = read32(data + at + 64);
-      if ((uint64_t)count * 80 + 72 > command_size) return fail(linker, "'%s' has a malformed segment%s", path, "");
-      object->sections = calloc(count + 1, sizeof(MSection));
+      if (count > (command_size - 72) / 80 || count == UINT32_MAX) return fail(linker, "'%s' has a malformed segment%s", path, "");
+      object->sections = calloc((size_t)count + 1, sizeof(MSection));
       if (!object->sections) return fail(linker, "out of memory%s%s", "", "");
       object->section_count = count;
       for (uint32_t s = 0; s < count; ++s) {
@@ -441,6 +443,7 @@ static bool load_object(MLinker *linker, const char *path, const uint8_t *data, 
         }
       }
     } else if (command == LC_SYMTAB) {
+      if (command_size < 24) return fail(linker, "'%s' has a malformed symbol table%s", path, "");
       symtab = data + at;
     }
     at += command_size;
@@ -1111,15 +1114,30 @@ static bool relocate(MLinker *linker, MSection *section, uint8_t *out, uint64_t 
     }
     case ARM64_RELOC_BRANCH26: {
       int64_t delta = (int64_t)(target - place);
-      if (!fits(delta, 28)) return fail(linker, "branch to '%s' out of range in '%s'", symbol->name, object->path);
+      if ((delta & 3) || !fits(delta, 28)) return fail(linker, "branch to '%s' out of range in '%s'", symbol->name, object->path);
       write32(at, (read32(at) & 0xfc000000u) | (uint32_t)((delta >> 2) & 0x3ffffff));
       break;
     }
-    case ARM64_RELOC_PAGE21: set_adrp(at, (int64_t)((target & ~0xfffull) - (place & ~0xfffull)) >> 12); break;
+    case ARM64_RELOC_PAGE21: {
+      int64_t pages = (int64_t)((target & ~0xfffull) - (place & ~0xfffull)) >> 12;
+      if (!fits(pages, 21)) return fail(linker, "page relocation to '%s' out of range in '%s'", symbol->name, object->path);
+      set_adrp(at, pages);
+      break;
+    }
     case ARM64_RELOC_PAGEOFF12: set_lo12(at, target); break;
-    case ARM64_RELOC_GOT_LOAD_PAGE21: set_adrp(at, (int64_t)((slot & ~0xfffull) - (place & ~0xfffull)) >> 12); break;
+    case ARM64_RELOC_GOT_LOAD_PAGE21: {
+      int64_t pages = (int64_t)((slot & ~0xfffull) - (place & ~0xfffull)) >> 12;
+      if (!fits(pages, 21)) return fail(linker, "GOT page relocation to '%s' out of range in '%s'", symbol->name, object->path);
+      set_adrp(at, pages);
+      break;
+    }
     case ARM64_RELOC_GOT_LOAD_PAGEOFF12: set_lo12(at, slot); break;
-    case ARM64_RELOC_POINTER_TO_GOT: write32(at, (uint32_t)(slot - place)); break;
+    case ARM64_RELOC_POINTER_TO_GOT: {
+      int64_t delta = (int64_t)(slot - place);
+      if (!fits(delta, 32)) return fail(linker, "GOT pointer relocation to '%s' out of range in '%s'", symbol->name, object->path);
+      write32(at, (uint32_t)delta);
+      break;
+    }
     default: {
       char type[16];
       snprintf(type, sizeof(type), "%u", reloc->type);

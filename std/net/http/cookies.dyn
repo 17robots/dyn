@@ -8,6 +8,7 @@ pub fn cookie(request: *const Request, name: str) str!io.IoErr {
 }
 
 fn find_cookie(request: *const Request, name: []const u8) HttpHeader {
+  if request.header_length > request.raw.len { return HttpHeader{} }
   head := request.raw[..request.header_length]
   at: usize = 0
   for at < head.len {

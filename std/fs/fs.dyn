@@ -183,14 +183,11 @@ pub fn sync(file: *File) !io.IoErr {
 pub fn map(file: *const File) []const u8!io.IoErr {
   try usable(file)
   empty: []const u8
-  current := native_seek(file.descriptor, 0, 1)
-  if current < 0 { fail native_err(current) }
-  end := native_seek(file.descriptor, 0, 2)
-  restored := native_seek(file.descriptor, current, 0)
-  if end < 0 { fail native_err(end) }
-  if restored < 0 { fail native_err(restored) }
-  size := #cast(usize, end)
-  if size == 0 { return empty }
+  info := try file_metadata(file)
+  if !is_file(info) { fail .InvalidInput }
+  if info.size == 0 { return empty }
+  if info.size > #max(usize) { fail .Capacity }
+  size := #cast(usize, info.size)
   address := native_map(file.descriptor, size)
   if address < 0 { fail native_err(address) }
   start := #cast(*const u8, #cast(usize, address))
@@ -668,14 +665,25 @@ pub fn symbolic_link(target: str, link: str) !io.IoErr {
 
 // The target of the symbolic link at path, in the active region. On Windows a
 // junction's target reads as a link's does, as an extended path (\\?\C:\...).
-pub fn read_link(path: str) str!io.IoErr in region {
-  buf: [4096]u8
-  count := native_read_link(#cast([]const u8, path), buf[..])
-  try check(count)
-  length := #cast(usize, count)
-  destination := #alloc([]u8, length)
-  _ = slice.copy(destination, buf[..length])
-  return #cast(str, destination)
+pub fn read_link(path: str) str!io.IoErr in region out {
+  buf_size: usize = 4096
+  for buf_size <= 65536 {
+    region scratch {
+      buf := #alloc([]u8, buf_size)
+      count := native_read_link(#cast([]const u8, path), buf)
+      try check(count)
+      length := #cast(usize, count)
+      if length < buf.len {
+        in out {
+          destination := #alloc([]u8, length)
+          _ = slice.copy(destination, buf[..length])
+          return #cast(str, destination)
+        }
+      }
+    }
+    buf_size *= 2
+  }
+  fail .Capacity
 }
 
 // Makes a directory's entries durable, such as a rename into it. Windows

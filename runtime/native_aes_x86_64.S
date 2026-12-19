@@ -660,3 +660,6 @@ dyn_ghash_clmul:
     .quad 0x08090a0b0c0d0e0f, 0x0001020304050607
 .Ldyn_aes_one:
     .quad 1, 0
+#ifdef __ELF__
+.section .note.GNU-stack,"",@progbits
+#endif

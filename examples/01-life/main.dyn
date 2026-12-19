@@ -35,6 +35,9 @@ struct Board {
 
 // A *Board parameter lets the function change the caller's board.
 fn load(board: *Board, rows: []const []const u8) {
+  if rows.len != Height {
+    #panic("pattern must have Height rows")
+  }
   for text, y in rows {
     // A broken invariant is a bug, not an error to recover from: panic.
     if text.len != Width {
@@ -52,8 +55,8 @@ fn load(board: *Board, rows: []const []const u8) {
   }
 }
 
-// Board by value: the function reads its own copy.
-fn neighbours(board: Board, x: usize, y: usize) u32 {
+// Read-only pointer: avoids copying the whole board on every cell check.
+fn neighbours(board: *const Board, x: usize, y: usize) u32 {
   count: u32 = 0
   for dy in 0..3 {
     for dx in 0..3 {
@@ -71,7 +74,7 @@ fn neighbours(board: Board, x: usize, y: usize) u32 {
 }
 
 // Returns the next generation as a new Board value.
-fn step(board: Board) Board {
+fn step(board: *const Board) Board {
   next: Board            // a declaration without a value starts at zero
   next.generation = board.generation + 1
   for row, y in board.cells {
@@ -83,7 +86,7 @@ fn step(board: Board) Board {
   return next
 }
 
-fn population(board: Board) u32 {
+fn population(board: *const Board) u32 {
   total: u32 = 0
   for row in board.cells {
     for alive in row {
@@ -95,7 +98,7 @@ fn population(board: Board) u32 {
   return total
 }
 
-fn show(board: Board) {
+fn show(board: *const Board) {
   console.println("generation {}, {} alive", board.generation, population(board))
   // Build each row in a fixed buffer on the stack, then print it as a slice.
   line: [Width]u8
@@ -114,9 +117,9 @@ fn show(board: Board) {
 fn main() {
   board: Board
   load(&board, pattern[..])
-  show(board)
+  show(&board)
   for _ in 0..Generations {
-    board = step(board)
-    show(board)
+    board = step(&board)
+    show(&board)
   }
 }

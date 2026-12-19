@@ -1152,7 +1152,7 @@ static void isa_enter(BackendContext *ctx) {
     if (ctx->winarm64) {
       if (ctx->unwind_frame_count >= ctx->symbol_capacity) { ctx->text.failed=true; return; }
       uint32_t *f=ctx->unwind_frames[ctx->unwind_frame_count++];
-      f[0]=(uint32_t)ctx->text.n; f[2]=ctx->frame_bytes;
+      f[0]=(uint32_t)ctx->text.n; f[2]=ctx->frame_bytes; f[3]=0; f[4]=0;
     }
     a64_word(ctx, 0xa9bf7bfd); /* stp x29, x30, [sp, #-16]! */
     a64_word(ctx, 0x910003fd); /* mov x29, sp */
@@ -1176,7 +1176,7 @@ static void isa_enter(BackendContext *ctx) {
     else ctx->unwind_frame_count++;
     CODE(0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0x75, 16, 0x48, 0x89, 0x7d, 24);
     uint32_t *frame = ctx->unwind_frames[ctx->unwind_frame_count ? ctx->unwind_frame_count - 1 : 0];
-    frame[0] = (uint32_t)start; frame[2] = ctx->frame_bytes; frame[3] = 3; /* RSI, RDI */
+    frame[0] = (uint32_t)start; frame[2] = ctx->frame_bytes; frame[3] = 3; frame[4] = 0; /* RSI, RDI */
     /* Windows commits stack one guard page at a time: probe large frames. */
     if (ctx->frame_bytes >= 4096) {
       byte(ctx, 0xb8); word(ctx, ctx->frame_bytes); /* mov eax, frame */

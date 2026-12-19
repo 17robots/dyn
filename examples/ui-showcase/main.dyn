@@ -736,6 +736,7 @@ fn build_ui(state: *box.State, app: *App, width: i32) in region {
 }
 
 fn save_screenshot(api: *const gl.Api, path: str, width, height: i32) in region {
+  if width <= 0 || height <= 0 { return }
   size := #cast(usize, width) * #cast(usize, height) * 4
   raw := #alloc([]u8, size)
   api.read_pixels(0, 0, width, height, gl.Rgba, gl.UnsignedByte, &raw[0])
@@ -789,9 +790,12 @@ fn main() {
     mono_path := mono_entry.path
     if mono_path.len == 0 { mono_path = sans_entry.path }
     sans_bytes := fs.read_all(sans_entry.path, 67108864) catch { #panic("cannot read sans font") }
-    mono_bytes := fs.read_all(mono_path, 67108864) catch { #panic("cannot read mono font") }
     sans_face := font.open(sans_bytes) catch { #panic("cannot open sans font") }
-    mono_face := font.open(mono_bytes) catch { #panic("cannot open mono font") }
+    mono_face := sans_face
+    if !bytes.equal(mono_path, sans_entry.path) {
+      mono_bytes := fs.read_all(mono_path, 67108864) catch { #panic("cannot read mono font") }
+      mono_face = font.open(mono_bytes) catch { #panic("cannot open mono font") }
+    }
 
     host := window.Window{}
     window.open(&host, "Dyn UI Showcase", 1200, 780) catch { #panic("cannot open window") }
@@ -873,6 +877,7 @@ fn main() {
     vertices := #alloc([]f32, 14 * 6 * 16384)
     context := ui.Context{ style: ui.DefaultStyle }
     last := time.monotonic_now()
+    text_focus: u64 = 0
     drawn: usize = 0
     shown_w: i32 = 0
     shown_h: i32 = 0
@@ -888,13 +893,20 @@ fn main() {
         }
       }
       for frames == 0 && drawn >= 2 && !needs_event_redraw && !app.wave_dirty && !app.copy_png_requested && !app.pick_file_requested && !box.animating(state) && !box.needs_frame(state, window.box_input(&host)) && !host.close_requested && host.width == shown_w && host.height == shown_h {
-        window.wait(&host, -1)
+        timeout: i32 = -1
+        if app.tab == 0 {
+          timeout = 500
+        }
+        window.wait(&host, timeout)
         window.poll(&host) catch { #panic("cannot poll window") }
         for window.next_event(&host, &ev) {
           if ev.kind == .FileDrop {
             set_action(app, window.dropped_file(&host))
             needs_event_redraw = true
           }
+        }
+        if app.tab == 0 && time.elapsed(last, time.monotonic_now()) >= 500 * time.Millisecond {
+          break
         }
       }
       if app.wave_dirty {
@@ -924,9 +936,12 @@ fn main() {
         }
       }
       now := time.monotonic_now()
-      dt := #cast(f32, time.elapsed(last, now)) / 1000000000.0
+      elapsed := #cast(f32, time.elapsed(last, now)) / 1000000000.0
       last = now
-      app.mem_elapsed += dt
+      if elapsed < 0.0 { elapsed = 0.0 }
+      dt := elapsed
+      if dt > 0.1 { dt = 0.1 }
+      app.mem_elapsed += elapsed
       if app.mem_elapsed >= 0.5 || drawn < 2 {
         app.mem = read_process_mem()
         if app.mem.pss_kb > 0 {
@@ -943,6 +958,16 @@ fn main() {
         box.begin(state, window.box_input(&host), #cast(f32, width), #cast(f32, height), dt)
         build_ui(state, app, width)
         box.end(state, &context)
+        next_text_focus: u64 = 0
+        if state.text_input {
+          next_text_focus = state.focused
+        }
+        if next_text_focus != text_focus {
+          window.set_text_input(&host, false, 0, 0, 0, 0)
+          text_focus = next_text_focus
+        }
+        rect := state.text_input_rect
+        window.set_text_input(&host, state.text_input, #cast(i32, rect[0]), #cast(i32, rect[1]), #cast(i32, rect[2]), #cast(i32, rect[3]))
         ui.end(&context)
         window.set_cursor(&host, map_cursor(state.cursor))
         if state.copied.len != 0 {

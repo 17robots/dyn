@@ -1078,13 +1078,13 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     }
   for (size_t i = 0; i < ir->statement_count; ++i) {
     DynIrStmt *st = &ir->statements[i];
-    if (st->assignment_op == DYN_OP_NONE || st->target != DYN_NO_EXPR) continue;
-    DynExprId left;
-    if (st->target != DYN_NO_EXPR) left = st->target;
-    else {
-      left = (DynExprId)ir->expression_count;
-      ir->expressions[ir->expression_count++] = (DynIrExpr){.kind = DYN_EXPR_NAME, .type = ir->locals[st->local_id].type, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .integer = st->local_id, .span = st->span};
+    if (st->assignment_op == DYN_OP_NONE) continue;
+    if (st->target != DYN_NO_EXPR) {
+      st->assignment_wrap = dyn_op_wraps(st->assignment_op) && ir_wraps(source, st->span);
+      continue;
     }
+    DynExprId left = (DynExprId)ir->expression_count;
+    ir->expressions[ir->expression_count++] = (DynIrExpr){.kind = DYN_EXPR_NAME, .type = ir->locals[st->local_id].type, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .integer = st->local_id, .span = st->span};
     DynType type = ir->expressions[left].type;
     DynExprId binary = (DynExprId)ir->expression_count;
     ir->expressions[ir->expression_count++] = (DynIrExpr){.kind = DYN_EXPR_BINARY, .type = type, .op = st->assignment_op, .wrap = dyn_op_wraps(st->assignment_op) && ir_wraps(source, st->span), .left = left, .right = st->expression, .span = st->span};

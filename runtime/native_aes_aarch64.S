@@ -614,3 +614,6 @@ dyn_ghash_clmul:
     .long 0
 #endif
 #endif
+#ifdef __ELF__
+.section .note.GNU-stack,"",@progbits
+#endif

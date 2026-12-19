@@ -102,100 +102,202 @@ static void lsp_wire_append(LspWireBuffer *out, const char *text,
   out->length += length;
   out->text[out->length] = 0;
 }
-static char *lsp_wire_source(const char *object) {
-  char *uri = json_string_after(object, "\"uri\"", 64u * 1024u);
+typedef struct {
+  char *path;
+  char *text;
+} LspWireCacheEntry;
+typedef struct {
+  LspWireCacheEntry *entries;
+  size_t count, capacity;
+} LspWireCache;
+static void lsp_wire_cache_free(LspWireCache *cache) {
+  for (size_t i = 0; i < cache->count; ++i) {
+    free(cache->entries[i].path);
+    free(cache->entries[i].text);
+  }
+  free(cache->entries);
+  cache->entries = NULL;
+  cache->count = cache->capacity = 0;
+}
+static const char *lsp_wire_source_for_uri(LspWireCache *cache, const char *uri) {
   if (!uri)
     return NULL;
-  char *text = NULL;
+  const char *path = lsp_file_path(uri);
+  if (!path || !*path)
+    return NULL;
   for (size_t i = 0; i < lsp_wire_count; ++i)
-    if (!strcmp(lsp_file_path(uri), lsp_file_path(lsp_wire_documents[i].uri))) {
-      text = strdup(lsp_wire_documents[i].text);
-      break;
-    }
-  if (!text) {
-    FILE *file = fopen(lsp_file_path(uri), "rb");
-    if (file) {
-      if (!fseek(file, 0, SEEK_END)) {
-        long length = ftell(file);
-        if (length >= 0 && length <= 16 * 1024 * 1024 &&
-            !fseek(file, 0, SEEK_SET)) {
-          text = malloc((size_t)length + 1);
-          if (text && fread(text, 1, (size_t)length, file) == (size_t)length)
-            text[length] = 0;
-          else {
-            free(text);
-            text = NULL;
-          }
+    if (!strcmp(path, lsp_file_path(lsp_wire_documents[i].uri)))
+      return lsp_wire_documents[i].text;
+  if (cache) {
+    for (size_t i = 0; i < cache->count; ++i)
+      if (!strcmp(path, cache->entries[i].path))
+        return cache->entries[i].text;
+  }
+  char *text = NULL;
+  FILE *file = fopen(path, "rb");
+  if (file) {
+    if (!fseek(file, 0, SEEK_END)) {
+      long length = ftell(file);
+      if (length >= 0 && length <= 16 * 1024 * 1024 &&
+          !fseek(file, 0, SEEK_SET)) {
+        text = malloc((size_t)length + 1);
+        if (text && fread(text, 1, (size_t)length, file) == (size_t)length)
+          text[length] = 0;
+        else {
+          free(text);
+          text = NULL;
         }
       }
-      fclose(file);
+    }
+    fclose(file);
+  }
+  if (!cache) {
+    free(text);
+    return NULL;
+  }
+  if (cache->count == cache->capacity) {
+    size_t ncap = cache->capacity ? cache->capacity * 2 : 16;
+    LspWireCacheEntry *grown = realloc(cache->entries, ncap * sizeof(*grown));
+    if (!grown) {
+      free(text);
+      return NULL;
+    }
+    cache->entries = grown;
+    cache->capacity = ncap;
+  }
+  char *path_copy = strdup(path);
+  if (!path_copy) {
+    free(text);
+    return NULL;
+  }
+  cache->entries[cache->count++] = (LspWireCacheEntry){path_copy, text};
+  return text;
+}
+static const char *lsp_wire_source_from_json(LspWireCache *cache,
+                                             const char *json_str,
+                                             size_t json_len) {
+  if (!json_str || json_len < 2 || json_len > 64u * 1024u * 6u)
+    return NULL;
+  LspWireBuffer wrapper = {0};
+  lsp_wire_append(&wrapper, "{\"uri\":", 7);
+  lsp_wire_append(&wrapper, json_str, json_len);
+  lsp_wire_append(&wrapper, "}", 1);
+  const char *text = NULL;
+  if (!wrapper.failed && wrapper.text) {
+    char *uri = json_string_after(wrapper.text, "\"uri\"", 64u * 1024u);
+    if (uri) {
+      text = lsp_wire_source_for_uri(cache, uri);
+      free(uri);
     }
   }
-  free(uri);
+  free(wrapper.text);
   return text;
 }
 static const char *lsp_wire_transform(LspWireBuffer *out, const char *input,
-                                      const char *text, LspWireCursor *cursor) {
-  input = lsp_json_space(input);
-  const char *end = lsp_json_end(input, 0);
-  if (!end) {
+                                      const char *text, LspWireCursor *cursor,
+                                      LspWireCache *cache, unsigned depth) {
+  if (depth > 128) {
     out->failed = true;
     return input;
   }
+  input = lsp_json_space(input);
   bool object = *input == '{';
   if (!object && *input != '[') {
+    const char *end = lsp_json_end(input, 0);
+    if (!end) {
+      out->failed = true;
+      return input;
+    }
     lsp_wire_append(out, input, (size_t)(end - input));
     return end;
   }
-  char *owned = NULL;
-  LspWireCursor owned_cursor = {0};
-  if (object && lsp_json_member(input, "\"uri\"")) {
-    owned = lsp_wire_source(input);
-    if (owned) {
-      text = owned;
-      cursor = &owned_cursor;
+  const char *p = lsp_json_space(input + 1);
+  if (object && text &&
+      (!strncmp(p, "\"line\"", 6) || !strncmp(p, "\"character\"", 11))) {
+    size_t line, column;
+    if (json_point(input, &line, &column)) {
+      const char *end = lsp_json_end(input, 0);
+      if (!end) {
+        out->failed = true;
+        return input;
+      }
+      char point[128];
+      int n = snprintf(point, sizeof(point), "{\"line\":%zu,\"character\":%zu}",
+                       line, lsp_wire_column_at(cursor, text, line, column, false));
+      lsp_wire_append(out, point, (size_t)n);
+      return end;
     }
   }
-  size_t line, column;
-  if (object && text && json_point(input, &line, &column)) {
-    char point[128];
-    int n = snprintf(point, sizeof(point), "{\"line\":%zu,\"character\":%zu}",
-                     line, lsp_wire_column_at(cursor, text, line, column, false));
-    lsp_wire_append(out, point, (size_t)n);
-    free(owned);
-    return end;
-  }
+  LspWireCursor owned_cursor = {0};
   lsp_wire_append(out, input, 1);
-  const char *p = lsp_json_space(input + 1);
   bool comma = false;
-  while (*p != '}' && *p != ']') {
+  bool has_start_line = false, has_end_line = false;
+  size_t start_line = 0, end_line = 0;
+  char close_char = object ? '}' : ']';
+  while (*p && *p != close_char && !out->failed) {
     if (comma)
       lsp_wire_append(out, ",", 1);
     const char *key = NULL, *key_end = NULL;
     if (object) {
       key = p;
       key_end = lsp_json_end(p, 0);
+      if (!key_end) {
+        out->failed = true;
+        return p;
+      }
       lsp_wire_append(out, p, (size_t)(key_end - p));
       lsp_wire_append(out, ":", 1);
-      p = lsp_json_space(lsp_json_space(key_end) + 1);
+      p = lsp_json_space(key_end);
+      if (*p++ != ':') {
+        out->failed = true;
+        return p;
+      }
+      p = lsp_json_space(p);
     }
-    if (key && text &&
-        ((key_end - key == 16 && !memcmp(key, "\"startCharacter\"", 16)) ||
-         (key_end - key == 14 && !memcmp(key, "\"endCharacter\"", 14)))) {
-      const char *line_key =
-          key_end - key == 16 ? "\"startLine\"" : "\"endLine\"";
-      size_t fold_line, fold_column;
-      if (lsp_json_size(lsp_json_member(input, line_key), &fold_line) &&
-          lsp_json_size(p, &fold_column)) {
+    if (key && key_end - key == 5 && !memcmp(key, "\"uri\"", 5) && *p == '"') {
+      const char *val_end = lsp_json_end(p, 0);
+      if (!val_end) {
+        out->failed = true;
+        return p;
+      }
+      lsp_wire_append(out, p, (size_t)(val_end - p));
+      const char *uri_text =
+          lsp_wire_source_from_json(cache, p, (size_t)(val_end - p));
+      if (uri_text) {
+        text = uri_text;
+        owned_cursor = (LspWireCursor){0};
+        cursor = &owned_cursor;
+      }
+      p = val_end;
+    } else if (key && key_end - key == 11 && !memcmp(key, "\"startLine\"", 11) &&
+               lsp_json_size(p, &start_line)) {
+      has_start_line = true;
+      p = lsp_wire_transform(out, p, text, cursor, cache, depth + 1);
+    } else if (key && key_end - key == 9 && !memcmp(key, "\"endLine\"", 9) &&
+               lsp_json_size(p, &end_line)) {
+      has_end_line = true;
+      p = lsp_wire_transform(out, p, text, cursor, cache, depth + 1);
+    } else if (key && text &&
+               ((key_end - key == 16 && !memcmp(key, "\"startCharacter\"", 16)) ||
+                (key_end - key == 14 && !memcmp(key, "\"endCharacter\"", 14)))) {
+      bool is_start = key_end - key == 16;
+      size_t fold_line = is_start ? start_line : end_line;
+      bool have_line = is_start ? has_start_line : has_end_line;
+      if (!have_line) {
+        const char *line_key = is_start ? "\"startLine\"" : "\"endLine\"";
+        have_line = lsp_json_size(lsp_json_member(input, line_key), &fold_line);
+      }
+      size_t fold_column;
+      if (have_line && lsp_json_size(p, &fold_column)) {
         char number[32];
         int n = snprintf(number, sizeof(number), "%zu",
                          lsp_wire_column_at(cursor, text, fold_line, fold_column, false));
         lsp_wire_append(out, number, (size_t)n);
         p = lsp_json_end(p, 0);
       } else
-        p = lsp_wire_transform(out, p, text, cursor);
-    } else if (key && key_end - key == 4 && !memcmp(key, "\"id\"", 4) &&
-               lsp_wire_id) {
+        p = lsp_wire_transform(out, p, text, cursor, cache, depth + 1);
+    } else if (depth == 0 && key && key_end - key == 4 &&
+               !memcmp(key, "\"id\"", 4) && lsp_wire_id) {
       lsp_wire_append(out, lsp_wire_id, strlen(lsp_wire_id));
       p = lsp_json_end(p, 0);
     } else if (key && key_end - key == 6 && !memcmp(key, "\"data\"", 6) &&
@@ -206,14 +308,19 @@ static const char *lsp_wire_transform(LspWireBuffer *out, const char *input,
       size_t row = 0, byte = 0, previous_row = 0, previous_column = 0;
       bool first = true;
       lsp_wire_append(out, "[", 1);
-      while (*q != ']') {
+      while (*q && *q != ']') {
         size_t values[5];
         for (unsigned i = 0; i < 5; ++i) {
           if (!lsp_json_size(q, &values[i])) {
             out->failed = true;
             break;
           }
-          q = lsp_json_space(lsp_json_end(q, 0));
+          q = lsp_json_end(q, 0);
+          if (!q) {
+            out->failed = true;
+            break;
+          }
+          q = lsp_json_space(q);
           if (i != 4) {
             if (*q != ',') {
               out->failed = true;
@@ -245,22 +352,25 @@ static const char *lsp_wire_transform(LspWireBuffer *out, const char *input,
         }
         q = lsp_json_space(q + 1);
       }
+      if (*q != ']') {
+        out->failed = true;
+        return q;
+      }
       lsp_wire_append(out, "]", 1);
-      p = lsp_json_end(p, 0);
+      p = q + 1;
     } else if (key && key_end - key > 9 && !memcmp(key + 1, "file://", 7)) {
-      LspWireBuffer location = {0};
-      lsp_wire_append(&location, "{\"uri\":", 7);
-      lsp_wire_append(&location, key, (size_t)(key_end - key));
-      lsp_wire_append(&location, "}", 1);
-      char *document_text =
-          location.failed ? NULL : lsp_wire_source(location.text);
+      const char *document_text =
+          lsp_wire_source_from_json(cache, key, (size_t)(key_end - key));
       LspWireCursor document_cursor = {0};
       p = lsp_wire_transform(out, p, document_text ? document_text : text,
-                             document_text ? &document_cursor : cursor);
-      free(document_text);
-      free(location.text);
+                             document_text ? &document_cursor : cursor,
+                             cache, depth + 1);
     } else
-      p = lsp_wire_transform(out, p, text, cursor);
+      p = lsp_wire_transform(out, p, text, cursor, cache, depth + 1);
+    if (!p || out->failed) {
+      out->failed = true;
+      return p ? p : input;
+    }
     p = lsp_json_space(p);
     comma = true;
     if (*p == ',')
@@ -268,9 +378,12 @@ static const char *lsp_wire_transform(LspWireBuffer *out, const char *input,
     else
       break;
   }
-  lsp_wire_append(out, end - 1, 1);
-  free(owned);
-  return end;
+  if (*p != close_char) {
+    out->failed = true;
+    return p;
+  }
+  lsp_wire_append(out, p, 1);
+  return p + 1;
 }
 void lsp_send(const char *body) {
   DynWork *work = lsp_work_current();
@@ -288,10 +401,11 @@ void lsp_send(const char *body) {
   }
   LspWireBuffer out = {0};
   LspWireCursor cursor = {0};
+  LspWireCache cache = {0};
   const char *failure = lsp_response_overflow ? "response exceeds server capacity" :
       !lsp_json_valid(body) ? "invalid server response JSON" : "invalid response transformation";
   if (!lsp_response_overflow && lsp_json_valid(body))
-    lsp_wire_transform(&out, body, lsp_wire_text, &cursor);
+    lsp_wire_transform(&out, body, lsp_wire_text, &cursor, &cache, 0);
   else
     out.failed = true;
   if (out.failed) {
@@ -299,6 +413,7 @@ void lsp_send(const char *body) {
     free(out.text);
     out = (LspWireBuffer){0};
     if (lsp_wire_number < 0) {
+      lsp_wire_cache_free(&cache);
       lsp_response_overflow = false;
       return;
     }
@@ -308,12 +423,13 @@ void lsp_send(const char *body) {
              "\"message\":\"%s\"}}",
              lsp_wire_number, failure);
     lsp_response_overflow = false;
-    lsp_wire_transform(&out, error, NULL, &cursor);
+    lsp_wire_transform(&out, error, NULL, &cursor, &cache, 0);
   }
   if (out.text && !out.failed) {
     printf("Content-Length: %zu\r\n\r\n%s", out.length, out.text);
     fflush(stdout);
   }
+  lsp_wire_cache_free(&cache);
   free(out.text);
   lsp_response_overflow = false;
 }

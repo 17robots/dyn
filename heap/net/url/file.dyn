@@ -82,8 +82,11 @@ pub fn file_uri_from_path(path: str, style: PathStyle) str!parse.ParseErr in reg
       fail .Invalid(0)
     }
   }
+  if host.len > #max(usize) - rest.len { fail .TooLarge(0) }
+  combined := host.len + rest.len
+  if combined > (#max(usize) - 9) / 3 { fail .TooLarge(0) }
   region scratch {
-    space := #alloc([]u8, 9 + 3 * (host.len + rest.len))
+    space := #alloc([]u8, 9 + 3 * combined)
     at: usize = 0
     for byte in "file://" {
       space[at] = byte
@@ -151,8 +154,10 @@ pub fn path_from_file_uri(uri: str, style: PathStyle) str!parse.ParseErr in regi
     host = host[..0]
   }
   if host.len > 0 && style == .Posix { fail .Unsupported(host_start) }
+  rem_len := uri.len - at
+  if host.len > #max(usize) - 2 || rem_len > #max(usize) - (2 + host.len) { fail .TooLarge(at) }
   region scratch {
-    space := #alloc([]u8, 2 + host.len + uri.len - at)
+    space := #alloc([]u8, 2 + host.len + rem_len)
     used: usize = 0
     if host.len > 0 {
       space[0] = '\\'

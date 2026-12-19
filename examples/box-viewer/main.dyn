@@ -17,6 +17,7 @@ use fs "std/fs"
 use process "std/process"
 use bytes "core/bytes"
 use fmt "core/fmt"
+use utf8 "core/unicode/utf8"
 use time "std/time"
 use png "heap/image/png"
 use "core/parse"
@@ -28,6 +29,9 @@ struct App {
   atlas: *font.Atlas,
   mono_font: u16,
   filter: [128]u8,
+  prev_filter: [128]u8,
+  prev_filter_len: usize,
+  filter_ready: bool,
   edit: box.Edit,
   wrap: bool,
   zoom: f32,
@@ -39,8 +43,12 @@ struct App {
 
 fn measure(atlas: *font.Atlas, text: []const u8) f32 {
   width: i32 = 0
-  for byte in text {
-    width += font.atlas_glyph(atlas, byte).advance
+  offset: usize = 0
+  for offset < text.len {
+    decoded := utf8.decode(text, offset)
+    if decoded.width == 0 { break }
+    width += font.atlas_glyph(atlas, decoded.codepoint).advance
+    offset += decoded.width
   }
   return #cast(f32, width)
 }
@@ -59,18 +67,41 @@ fn row_text(storage: []u8, index: usize) []const u8 {
   return fmt.bytes(&state)
 }
 
-// Indexes of rows containing the filter text.
+// Indexes of rows containing the filter text. Fast-paths empty filter and
+// narrows incrementally when the new needle contains the previous needle.
 fn refilter(app: *App) {
   needle := app.filter[..app.edit.length]
+  if needle.len == 0 {
+    for i in 0..row_count {
+      app.matches[i] = #cast(u32, i)
+    }
+    app.match_count = row_count
+    app.prev_filter_len = 0
+    app.filter_ready = true
+    return
+  }
   storage: [96]u8
   count: usize = 0
-  for i in 0..row_count {
-    if bytes.contains(row_text(storage[..], i), needle) {
-      app.matches[count] = #cast(u32, i)
-      count += 1
+  if app.filter_ready && app.prev_filter_len > 0 && bytes.contains(needle, app.prev_filter[..app.prev_filter_len]) {
+    for j in 0..app.match_count {
+      index := #cast(usize, app.matches[j])
+      if bytes.contains(row_text(storage[..], index), needle) {
+        app.matches[count] = #cast(u32, index)
+        count += 1
+      }
+    }
+  } else {
+    for i in 0..row_count {
+      if bytes.contains(row_text(storage[..], i), needle) {
+        app.matches[count] = #cast(u32, i)
+        count += 1
+      }
     }
   }
   app.match_count = count
+  _ = slice.copy(app.prev_filter[..needle.len], needle)
+  app.prev_filter_len = needle.len
+  app.filter_ready = true
 }
 
 fn build(state: *box.State, app: *App) in region {
@@ -139,6 +170,7 @@ fn build(state: *box.State, app: *App) in region {
 
 // Writes the back buffer as a PNG, flipped to top-down rows.
 fn save(api: *const gl.Api, path: str, width, height: i32) in region {
+  if width <= 0 || height <= 0 { return }
   size := #cast(usize, width) * #cast(usize, height) * 4
   raw := #alloc([]u8, size)
   api.read_pixels(0, 0, width, height, gl.Rgba, gl.UnsignedByte, &raw[0])
@@ -163,10 +195,16 @@ fn main() {
     screenshot: str = ""
     i: usize = 1
     for i < arguments.len {
-      if bytes.equal(arguments[i], "--frames") && i + 1 < arguments.len {
+      if bytes.equal(arguments[i], "--frames") {
+        if i + 1 >= arguments.len {
+          #panic("--frames requires a number")
+        }
         frames = (parse.value<usize>(arguments[i + 1]) catch 0)
         i += 2
-      } else if bytes.equal(arguments[i], "--screenshot") && i + 1 < arguments.len {
+      } else if bytes.equal(arguments[i], "--screenshot") {
+        if i + 1 >= arguments.len {
+          #panic("--screenshot requires a path")
+        }
         screenshot = arguments[i + 1]
         i += 2
       } else {
@@ -190,8 +228,11 @@ fn main() {
     // A demo: any failure here ends it.
     data := fs.read_all(path, 67108864) catch { #panic("cannot read the file") }
     face := font.open(data) catch { #panic("cannot open the font") }
-    mono_data := fs.read_all(mono_path, 67108864) catch { #panic("cannot read the mono font") }
-    mono_face := font.open(mono_data) catch { #panic("cannot open the mono font") }
+    mono_face := face
+    if !bytes.equal(mono_path, path) {
+      mono_data := fs.read_all(mono_path, 67108864) catch { #panic("cannot read the mono font") }
+      mono_face = font.open(mono_data) catch { #panic("cannot open the mono font") }
+    }
     codepoints: [95]u32
     for c in 0..95 {
       codepoints[c] = #cast(u32, c + 32)
@@ -202,6 +243,7 @@ fn main() {
       window.close(&host)
     }
     scale := window.scale(&host)
+    if scale <= 0.0 { scale = 1.0 }
     atlas := #alloc(font.Atlas)
     atlas.* = font.atlas(&face, codepoints[..], #cast(usize, 15.0 * scale + 0.5), 1024, 1024) catch { #panic("cannot build the glyph atlas") }
     mono_atlas := #alloc(font.Atlas)
@@ -239,6 +281,8 @@ fn main() {
       now := time.monotonic_now()
       dt := #cast(f32, time.elapsed(last, now)) / 1000000000.0
       last = now
+      if dt < 0.0 { dt = 0.0 }
+      if dt > 0.1 { dt = 0.1 }
       region frame {
         width := host.width
         height := host.height

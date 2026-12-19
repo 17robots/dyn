@@ -164,8 +164,8 @@ pub enum Overflow { Wait, Reject }
 // closed makes send and close_peer no-ops; its slot's next connection has a
 // different generation.
 pub struct Peer { worker: u32, index: u32, generation: u32,
-  // An HTTP/2 stream on that connection; 0 for HTTP/1.1.
-  stream: u32,
+  // An HTTP/2 or HTTP/3 stream on that connection; 0 for HTTP/1.1.
+  stream: u64,
 }
 
 pub enum MessageKind { Text, Binary, Closed }
@@ -198,7 +198,7 @@ pub fn large_bodies(handler: http.Handler) LargeBodies {
 }
 
 enum PostKind { Send, Publish, Close }
-struct Post { kind: PostKind, binary: bool, index: u32, generation: u32, stream: u32, topic: u64, offset: usize, length: usize }
+struct Post { kind: PostKind, binary: bool, index: u32, generation: u32, stream: u64, topic: u64, offset: usize, length: usize }
 
 // Double-buffered inbox: other threads append to the pending half under lock;
 // the worker swaps halves and reads the other one without the lock.
@@ -270,6 +270,7 @@ fn worker_storage(config: Config) usize {
   per_worker += config.overflow_send_count * (config.overflow_send_size + #sizeof(usize))
   per_worker += config.upload_count * (config.upload_size + #sizeof(usize))
   per_worker += slots * (config.job_size + 64 + 2 * #sizeof(usize))
+  per_worker += 2 * config.http2_slots * #sizeof(usize)
   per_worker += 2 * (config.inbox_messages * #sizeof(Post) + config.inbox_bytes) + 64
   if config.compress_level > 0 {
     per_worker += #sizeof(deflate.Encoder) + #alignof(deflate.Encoder)
@@ -340,14 +341,17 @@ struct Connection {
   rejected: bool,
   failed: bool,
   last_active: i64,
+  // Monotonic timestamp when the current incomplete request head or handshake started (Slowloris protection).
+  head_started: i64,
   write_timeout: i64,
   transport: *const Transport,
   session: rawptr,
   handshaking: bool,
   // The last flush stopped for readable, not writable (TLS renegotiation).
   flush_wants_read: bool,
-  // Events registered with the queue.
+  // Events registered with the queue, and whether the descriptor is currently in the queue.
   interest: u32,
+  registered: bool,
   worker: *Worker,
   index: usize,
   // Changes each time the slot closes, so stale Peers miss.
@@ -591,18 +595,31 @@ fn connection_write(connection: *Connection, source: []const u8) TransportIo!io.
   return TransportIo{ count: sent.count }
 }
 
+fn connection_token(connection: *const Connection) u64 {
+  return (#cast(u64, connection.generation) << 32) | (#cast(u64, connection.index) + 1)
+}
+
 // Zero events takes the descriptor out of the queue, as while a job runs.
 fn set_interest(worker: *Worker, index: usize, events: u32) bool {
   connection := &worker.connections[index]
-  if connection.interest == events { return true }
-  previous := connection.interest
-  connection.interest = events
+  if connection.registered && connection.interest == events { return true }
+  if !connection.registered && events == 0 { return true }
+  token := connection_token(connection)
   if events == 0 {
+    connection.interest = 0
+    connection.registered = false
     event.remove(&worker.queue, connection.descriptor) catch { return false }
-  } else if previous == 0 {
-    event.add(&worker.queue, connection.descriptor, events, #cast(u64, index) + 1) catch { return false }
+  } else if !connection.registered {
+    connection.interest = events
+    connection.registered = true
+    event.add(&worker.queue, connection.descriptor, events, token) catch {
+      connection.interest = 0
+      connection.registered = false
+      return false
+    }
   } else {
-    event.modify(&worker.queue, connection.descriptor, events, #cast(u64, index) + 1) catch { return false }
+    connection.interest = events
+    event.modify(&worker.queue, connection.descriptor, events, token) catch { return false }
   }
   return true
 }
@@ -704,8 +721,13 @@ fn flush(connection: *Connection) bool {
 }
 
 // Drains queued output, waiting for the socket while the peer is slow. Used
-// only when one response outgrows the send buffer.
+// only when one response outgrows the send buffer. Enforces a single total deadline.
 fn flush_blocking(connection: *Connection) bool {
+  has_timeout := connection.write_timeout > 0
+  deadline := clock.Deadline{}
+  if has_timeout {
+    deadline = clock.deadline_after(connection.write_timeout)
+  }
   for connection.queued > 0 {
     if !flush(connection) { return false }
     if connection.queued == 0 { return true }
@@ -713,7 +735,12 @@ fn flush_blocking(connection: *Connection) bool {
     if connection.flush_wants_read {
       wanted = socket.PollReadable
     }
-    ready := socket.wait(connection.descriptor, wanted, connection.write_timeout) catch { return false }
+    wait_budget := connection.write_timeout
+    if has_timeout {
+      wait_budget = clock.deadline_remaining(&deadline)
+      if wait_budget == 0 { return false }
+    }
+    ready := socket.wait(connection.descriptor, wanted, wait_budget) catch { return false }
     if ready == 0 { return false }
   }
   return true
@@ -825,8 +852,10 @@ fn reject(connection: *Connection, status: u16, body: []const u8, input: []const
 fn close_connection(worker: *Worker, index: usize) {
   connection := &worker.connections[index]
   if !connection.active { return }
-  if connection.interest != 0 {
+  if connection.registered {
     event.remove(&worker.queue, connection.descriptor) catch {}
+    connection.registered = false
+    connection.interest = 0
   }
   if connection.session != nil {
     connection.transport.close(connection.session)
@@ -872,7 +901,7 @@ fn recycle(worker: *Worker, index: usize) {
   pool := connection.pool
   job_slot := connection.job_slot
   generation := connection.generation + 1
-  if generation == 0 {
+  if generation == 0 || generation == 0xffffffff {
     generation = 1
   }
   regular := !connection.refusal && !connection.parked
@@ -934,6 +963,13 @@ fn serve_buffered(worker: *Worker, index: usize) bool {
             head := http.frame_request_head(connection.input[consumed..connection.used], capacity) catch http.FrameResult{}
             if head.status == .Ready {
               shift_input(connection, consumed)
+              if consumed > 0 {
+                if connection.used > 0 {
+                  connection.head_started = clock.monotonic_ns()
+                } else {
+                  connection.head_started = 0
+                }
+              }
               return worker.config.large_body.begin(worker, index, head)
             }
           }
@@ -982,6 +1018,13 @@ fn serve_buffered(worker: *Worker, index: usize) bool {
     }
   }
   shift_input(connection, consumed)
+  if consumed > 0 {
+    if connection.used > 0 {
+      connection.head_started = clock.monotonic_ns()
+    } else {
+      connection.head_started = 0
+    }
+  }
   // A request larger than the receive buffer moves to an upload block.
   if connection.mode == .Http && !connection.close_after && wanted > connection.input.len &&
     !grow_input(connection, wanted) {
@@ -1128,8 +1171,13 @@ fn on_readable(worker: *Worker, index: usize) {
       close_connection(worker, index)
       return
     }
+    prev_used := connection.used
     connection.used += received.count
-    connection.last_active = clock.monotonic_ns()
+    now := clock.monotonic_ns()
+    connection.last_active = now
+    if connection.mode == .Http && prev_used == 0 && connection.head_started == 0 {
+      connection.head_started = now
+    }
     if !serve_buffered(worker, index) {
       close_connection(worker, index)
       return
@@ -1192,6 +1240,7 @@ fn on_handshake(worker: *Worker, index: usize) {
     return
   }
   connection.handshaking = false
+  connection.head_started = 0
   connection.last_active = clock.monotonic_ns()
   if has_http2(worker.config) && connection.transport.protocol != nil &&
     bytes.equal(connection.transport.protocol(connection.session), "h2") {
@@ -1246,7 +1295,9 @@ fn other_has_room(worker: *const Worker) bool {
 // Starts serving a placed connection: reads, or a TLS handshake first.
 fn begin(worker: *Worker, index: usize) {
   connection := &worker.connections[index]
-  connection.last_active = clock.monotonic_ns()
+  now := clock.monotonic_ns()
+  connection.last_active = now
+  connection.head_started = 0
   connection.fresh = true
   if !set_interest(worker, index, event.Readable) {
     close_connection(worker, index)
@@ -1261,6 +1312,7 @@ fn begin(worker: *Worker, index: usize) {
       return
     }
     connection.handshaking = true
+    connection.head_started = now
     on_handshake(worker, index)
   }
 }
@@ -1347,12 +1399,25 @@ fn sweep_idle(worker: *Worker, now: i64) {
   limit := worker.config.idle_timeout
   for i in 0..worker.slots_used {
     connection := &worker.connections[i]
-    // Streams and WebSockets stay open until a side closes them; parked
-    // clients wait for a slot.
+    if !connection.active { continue }
+    if connection.parked {
+      revents := socket.wait(connection.descriptor, 0, 0) catch socket.PollError
+      if (revents & (socket.PollError | socket.PollHangup)) != 0 || now - connection.last_active > limit {
+        close_connection(worker, i)
+      }
+      continue
+    }
+    // Slowloris / slow-handshake deadline independent of last_active.
+    if connection.head_started > 0 && (connection.handshaking || (connection.mode == .Http && connection.used > 0)) &&
+      now - connection.head_started > limit {
+      close_connection(worker, i)
+      continue
+    }
+    // Streams and WebSockets stay open until a side closes them.
     // QUIC keeps its own idle timeout.
     quiet_h2 := connection.mode == .Http2 && (connection.h2 == nil ||
         (!connection.h2.quic && connection.h2.stream_count == 0 && connection.h2.jobs == 0))
-    if connection.active && (connection.mode == .Http || connection.mode == .Body || quiet_h2) && !connection.parked &&
+    if (connection.mode == .Http || connection.mode == .Body || quiet_h2) &&
       now - connection.last_active > limit {
       close_connection(worker, i)
     }
@@ -1397,10 +1462,16 @@ fn worker_main(worker: *Worker) {
             continue
           }
           if item.token == QuicToken { continue }
-          index := #cast(usize, item.token - 1)
-          if !worker.connections[index].active { continue }
+          raw_index := item.token & 0xffffffff
+          if raw_index == 0 { continue }
+          index := #cast(usize, raw_index - 1)
+          token_gen := #cast(u32, item.token >> 32)
+          if index >= worker.connections.len { continue }
+          if !worker.connections[index].active || worker.connections[index].generation != token_gen { continue }
           if (item.events & (event.Error | event.Hangup)) != 0 && (item.events & event.Readable) == 0 {
             close_connection(worker, index)
+          } else if worker.connections[index].parked {
+            continue
           } else if worker.connections[index].handshaking {
             on_handshake(worker, index)
           } else if worker.connections[index].writing {
@@ -1539,10 +1610,11 @@ fn start_worker(worker: *Worker) !io.IoErr in region {
     worker.free[c] = count - 1 - c
   }
   worker.free_count = count
+  done_cap := count + config.http2_slots
   for half in 0..2 {
     worker.inbox.posts[half] = #alloc([]Post, config.inbox_messages)
     worker.inbox.bytes[half] = #alloc([]u8, config.inbox_bytes)
-    worker.inbox.done[half] = #alloc([]usize, count)
+    worker.inbox.done[half] = #alloc([]usize, done_cap)
   }
   worker.head_staging = #alloc([]u8, 8 * 1024)
   worker.send_staging = #alloc([]u8, config.send_size)
@@ -1573,11 +1645,11 @@ fn start_worker(worker: *Worker) !io.IoErr in region {
   }
 }
 
-// After a failed start: stops the workers already running.
+// After a failed start: stops the workers already running and closes all owned listeners.
 fn abandon(workers: []Worker, started: usize) usize {
   stop(workers[..started])
   join(workers[..started]) catch {}
-  for *worker in workers[started..] {
+  for *worker in workers {
     if worker.own_listener.active {
       net.listener_close(&worker.own_listener)
     }

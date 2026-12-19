@@ -38,7 +38,8 @@ static bool coff_relocations(bool a64, const Elf64_Rela *items, size_t count, un
     if ((symbol_map && symbol >= symbol_count) || r->r_offset > UINT32_MAX) return false;
     unsigned coff;
     if (a64 && symbol_map) {
-      uint32_t insn = r->r_offset+4<=size ? (uint32_t)bytes[r->r_offset] | (uint32_t)bytes[r->r_offset+1]<<8 | (uint32_t)bytes[r->r_offset+2]<<16 | (uint32_t)bytes[r->r_offset+3]<<24 : 0;
+      if (type != R_AARCH64_ABS64 && r->r_offset + 4 > size) return false;
+      uint32_t insn = type != R_AARCH64_ABS64 ? (uint32_t)bytes[r->r_offset] | (uint32_t)bytes[r->r_offset+1]<<8 | (uint32_t)bytes[r->r_offset+2]<<16 | (uint32_t)bytes[r->r_offset+3]<<24 : 0;
       switch (type) {
       case R_AARCH64_ABS64:
         if (r->r_offset+8>size) return false;
@@ -86,23 +87,87 @@ static bool coff_relocations(bool a64, const Elf64_Rela *items, size_t count, un
   return true;
 }
 
-/* UNWIND_INFO for the isa_enter prologue: push rbp; mov rbp, rsp; save RSI/RDI
-   in the home area; allocate the frame. Codes are listed last-instruction first. */
-static void coff_unwind_info(Bytes *out, const uint32_t frame[4]) {
+/* UNWIND_INFO for the isa_enter/SSA prologue: push rbp; mov rbp, rsp; save
+   RSI/RDI/RBX/R12 in the home area; allocate the frame; optionally save
+   R13-R15 below RBP; optionally save XMM6-XMM15 at [rsp + off]. Codes are
+   listed last-instruction first. */
+static void coff_unwind_info(Bytes *out, const uint32_t frame[5]) {
   uint32_t size = frame[2];
-  unsigned char codes[32];
+  unsigned char codes[128];
   unsigned n = 0;
-  if (size <= 128) { codes[n++] = (unsigned char)frame[1]; codes[n++] = (unsigned char)(2 | (size - 8) / 8 << 4); }
-  else if (size <= 524280) {
-    codes[n++] = (unsigned char)frame[1]; codes[n++] = 1;
-    put16(codes + n, (uint16_t)(size / 8)); n += 2;
-  } else {
-    codes[n++] = (unsigned char)frame[1]; codes[n++] = 1 | 1 << 4;
-    put32(codes + n, size); n += 4;
+  static const unsigned char extra_regs[] = {13, 14, 15};
+  unsigned extra_saved = 0, extra_order[3];
+  for (unsigned e = 0; e < 3; ++e) if (frame[3] >> (4 + e) & 1) extra_order[extra_saved++] = e;
+  uint32_t extra_base_qwords = frame[3] >> 7;
+  uint32_t xmm_mask = frame[4] & 0x3ffu;
+  uint32_t xmm_base_owords = frame[4] >> 10;
+  unsigned xmm_saved = 0, xmm_order[10];
+  for (unsigned x = 0; x < 10; ++x) if (xmm_mask >> x & 1) xmm_order[xmm_saved++] = 6u + x;
+  uint32_t extra_bytes = 0, xmm_bytes = 0;
+  for (unsigned k = 0; k < extra_saved; ++k) {
+    int32_t disp = -(int32_t)(size - 8u * extra_base_qwords) - 8 * (int32_t)k;
+    extra_bytes += (disp >= -128 && disp <= 127) ? 4u : 7u;
   }
-  /* Home-area saves of RSI, RDI, RBX and R12 (frame[3] bits), each a
+  for (unsigned k = 0; k < xmm_saved; ++k) {
+    unsigned reg = xmm_order[k];
+    uint32_t off = (xmm_base_owords + k) * 16u;
+    xmm_bytes += (reg >= 8 ? 1u : 0u) + 4u + (off == 0 ? 0u : off <= 127u ? 1u : 4u);
+  }
+  uint32_t post_bytes = extra_bytes + xmm_bytes;
+  uint32_t alloc_end = frame[1] >= post_bytes ? frame[1] - post_bytes : 0;
+  uint32_t extra_end_off[3], xmm_end_off[10];
+  uint32_t cur = alloc_end;
+  for (unsigned k = 0; k < extra_saved; ++k) {
+    int32_t disp = -(int32_t)(size - 8u * extra_base_qwords) - 8 * (int32_t)k;
+    cur += (disp >= -128 && disp <= 127) ? 4u : 7u;
+    extra_end_off[k] = cur;
+  }
+  for (unsigned k = 0; k < xmm_saved; ++k) {
+    unsigned reg = xmm_order[k];
+    uint32_t off = (xmm_base_owords + k) * 16u;
+    cur += (reg >= 8 ? 1u : 0u) + 4u + (off == 0 ? 0u : off <= 127u ? 1u : 4u);
+    xmm_end_off[k] = cur;
+  }
+  for (unsigned k = xmm_saved; k > 0; --k) {
+    unsigned reg = xmm_order[k - 1];
+    uint32_t slot_o = xmm_base_owords + (k - 1);
+    if (slot_o <= 0xffffu) {
+      codes[n++] = (unsigned char)xmm_end_off[k - 1];
+      codes[n++] = (unsigned char)(8u | reg << 4); /* UWOP_SAVE_XMM128 */
+      put16(codes + n, (uint16_t)slot_o); n += 2;
+    } else {
+      codes[n++] = (unsigned char)xmm_end_off[k - 1];
+      codes[n++] = (unsigned char)(9u | reg << 4); /* UWOP_SAVE_XMM128_FAR */
+      put32(codes + n, slot_o * 16u); n += 4;
+    }
+  }
+  for (unsigned k = extra_saved; k > 0; --k) {
+    unsigned reg = extra_regs[extra_order[k - 1]];
+    uint32_t slot_q = extra_base_qwords - (k - 1);
+    if (slot_q <= 0xffffu) {
+      codes[n++] = (unsigned char)extra_end_off[k - 1];
+      codes[n++] = (unsigned char)(4 | reg << 4);
+      put16(codes + n, (uint16_t)slot_q); n += 2;
+    } else {
+      codes[n++] = (unsigned char)extra_end_off[k - 1];
+      codes[n++] = (unsigned char)(5 | reg << 4);
+      put32(codes + n, slot_q * 8u); n += 4;
+    }
+  }
+  if (size > 0) {
+    if (size <= 128) { codes[n++] = (unsigned char)alloc_end; codes[n++] = (unsigned char)(2 | (size - 8) / 8 << 4); }
+    else if (size <= 524280) {
+      codes[n++] = (unsigned char)alloc_end; codes[n++] = 1;
+      put16(codes + n, (uint16_t)(size / 8)); n += 2;
+    } else {
+      codes[n++] = (unsigned char)alloc_end; codes[n++] = 1 | 1 << 4;
+      put32(codes + n, size); n += 4;
+    }
+  }
+  /* Home-area saves of RSI, RDI, RBX and R12 (frame[3] bits 0..3), each a
      four-byte mov after push rbp; mov rbp, rsp, newest first.
-     UWOP_SAVE_NONVOL offsets are eight-byte units above the frame pointer. */
+     UWOP_SAVE_NONVOL offsets are eight-byte units above RBP (or RSP after
+     UWOP_ALLOC unwinds back to RBP when post_alloc_saves != 0). */
   static const unsigned char registers[] = {6, 7, 3, 12};
   unsigned saved = 0, order[4];
   for (unsigned h = 0; h < 4; ++h) if (frame[3] >> h & 1) order[saved++] = h;
@@ -111,10 +176,15 @@ static void coff_unwind_info(Bytes *out, const uint32_t frame[4]) {
     codes[n++] = (unsigned char)(4 + 4 * k); codes[n++] = (unsigned char)(4 | registers[h] << 4);
     codes[n++] = (unsigned char)(2 + h); codes[n++] = 0;
   }
-  const unsigned char fixed[] = {4, 3, 1, 0 | 5 << 4};
-  memcpy(codes + n, fixed, sizeof(fixed)); n += sizeof(fixed);
+  bool post_alloc_saves = extra_saved != 0 || xmm_saved != 0;
+  if (post_alloc_saves) {
+    codes[n++] = 1; codes[n++] = 0 | 5 << 4;
+  } else {
+    const unsigned char fixed[] = {4, 3, 1, 0 | 5 << 4};
+    memcpy(codes + n, fixed, sizeof(fixed)); n += sizeof(fixed);
+  }
   unsigned slots = n / 2;
-  unsigned char header[4] = {1, (unsigned char)frame[1], (unsigned char)slots, 5};
+  unsigned char header[4] = {1, (unsigned char)frame[1], (unsigned char)slots, post_alloc_saves ? 0 : 5};
   coff_append(out, header, 4); coff_append(out, codes, n);
   if (slots & 1) { unsigned char pad[2] = {0}; coff_append(out, pad, 2); }
 }
@@ -333,7 +403,7 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
   Bytes xdata = {0}, pdata = {0};
   unsigned frames = ctx->unwind_frame_count;
   Elf64_Rela *table_relocations = calloc((ctx->a64?2:3) * (size_t)frames + 1, sizeof(*table_relocations));
-  if (!table_relocations) { free(symbol_map); return false; }
+  if (!table_relocations) { free(tls_buf); free(symbol_map); return false; }
   for (unsigned i = 0; i < frames; ++i) {
     const uint32_t *frame = ctx->unwind_frames[i];
     uint32_t entry[3] = {frame[0], i + 1 < frames ? ctx->unwind_frames[i + 1][0] : (uint32_t)ctx->text.n, (uint32_t)xdata.n};
@@ -344,7 +414,7 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
         .r_info=ELF64_R_INFO(unwind?COFF_XDATA-1u:COFF_TEXT-1u,0u), .r_addend=unwind?entry[2]:entry[j]};
     }
     unsigned char zero[12]={0}; coff_append(&pdata,zero,4*fields);
-    if (ctx->a64) { if (!coff_arm_unwind(ctx,&xdata,i,entry[1])) { free(table_relocations); free(symbol_map); free(xdata.data); free(pdata.data); return false; } }
+    if (ctx->a64) { if (!coff_arm_unwind(ctx,&xdata,i,entry[1])) { free(tls_buf); free(table_relocations); free(symbol_map); free(xdata.data); free(pdata.data); return false; } }
     else coff_unwind_info(&xdata, frame);
   }
 

@@ -77,6 +77,16 @@ pub fn spawn(path: str, arguments: []const str, environment: []const str, option
     channel: [2]isize = [-1, -1]
     piped := native_report_pipe(&channel)
     if piped < 0 { fail native_err(piped) }
+    // Ensure report write end is >= 3 so stdio redirection (dup2 to 0/1/2) never overwrites it.
+    if channel[1] < 3 {
+      moved := native_duplicate_above(channel[1], 3)
+      close_raw(channel[1])
+      if moved < 0 {
+        close_raw(channel[0])
+        fail native_err(moved)
+      }
+      channel[1] = moved
+    }
     child := native_fork()
     if child < 0 {
       close_raw(channel[0])

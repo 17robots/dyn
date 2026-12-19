@@ -64,6 +64,7 @@ pub fn ipv4(a: u8, b: u8, c: u8, d: u8, port: u16) Ipv4Address {
 
 fn parse_u32_decimal(text: str, limit: u32) u32!io.IoErr {
   if text.len == 0 { fail .InvalidInput }
+  if text.len > 1 && text[0] == '0' { fail .InvalidInput }
   value: u32 = 0
   for b in text {
     if b < '0' || b > '9' { fail .InvalidInput }
@@ -335,6 +336,7 @@ pub fn receive_from(descriptor: isize, bytes: []u8, flags: usize, address: []u8,
   if bytes.len == 0 { return 0 }
   address_raw: *u8 = nil
   if address.len > 0 {
+    if address_length == nil { fail .InvalidInput }
     address_raw = &address[0]
     address_length.* = #cast(u32, address.len)
   }
@@ -384,13 +386,21 @@ pub fn nonblocking(descriptor: isize, enabled: bool) !io.IoErr {
 // A blocking socket's receive or send waits at most timeout nanoseconds
 // (rounded up to whole milliseconds); zero waits forever. A negative timeout
 // fails with InvalidInput.
+fn timeout_ms(timeout: i64) usize {
+  ms := timeout / clock.Millisecond
+  if timeout % clock.Millisecond != 0 {
+    ms += 1
+  }
+  return #cast(usize, ms)
+}
+
 pub fn receive_timeout(descriptor: isize, timeout: i64) !io.IoErr {
   if timeout < 0 { fail .InvalidInput }
-  _ = try check(native_timeout(descriptor, #cast(usize, (timeout + clock.Millisecond - 1) / clock.Millisecond), false))
+  _ = try check(native_timeout(descriptor, timeout_ms(timeout), false))
 }
 pub fn send_timeout(descriptor: isize, timeout: i64) !io.IoErr {
   if timeout < 0 { fail .InvalidInput }
-  _ = try check(native_timeout(descriptor, #cast(usize, (timeout + clock.Millisecond - 1) / clock.Millisecond), true))
+  _ = try check(native_timeout(descriptor, timeout_ms(timeout), true))
 }
 
 // A nanosecond timeout as a poll-style millisecond one: -1 for negative

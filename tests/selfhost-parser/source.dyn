@@ -294,7 +294,14 @@ fn src_if_expr(p: *Parser) u32 {
   lex(p)
   child := None
   if token_is(p, "if") {
+    p.depth += 1
+    if p.depth > MaxDepth {
+      p.depth -= 1
+      fail(p, p.token.start, "source nesting limit exceeded")
+      return None
+    }
     child = src_if_expr(p)
+    p.depth -= 1
   } else {
     child = src_expr_block(p)
   }
