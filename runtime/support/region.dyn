@@ -70,10 +70,14 @@ struct RegionHeader {
   va_next_lane: usize,
   va_adopted: usize,
   allocs: u64,
+  owner_tid: usize,
+  remote_count: u32,
 }
 
 #assert(#sizeof(RegionHeader) <= 256, "RegionHeader exceeds 256-byte compiler stack reservation")
 #assert(#offsetof(RegionHeader, active_count) == 14 * #sizeof(usize), "RegionHeader.active_count offset must stay 14*sizeof(usize) for SSA inline pin/unpin")
+#assert(#sizeof(usize) < 8 || #offsetof(RegionHeader, owner_tid) == 27 * 8, "RegionHeader.owner_tid offset must stay 216 for SSA inline pin/unpin")
+#assert(#sizeof(usize) < 8 || #offsetof(RegionHeader, remote_count) == 28 * 8, "RegionHeader.remote_count offset must stay 224 for SSA inline pin/unpin")
 
 // Cache-line-padded per-thread shard (128 bytes on 64-bit) eliminating global
 // lock contention across worker threads on region enter/exit and entity churn.
@@ -636,6 +640,7 @@ fn region_init_fields(h: *RegionHeader, block: usize, limit: usize, label_ptr: *
     h.parent = #cast(*RegionHeader, from)
     h.flags |= region_flag_from_parent
   }
+  h.owner_tid = dyn_region_thread_token_internal()
   region_stat_enter(h)
 }
 
@@ -655,13 +660,14 @@ pub fn dyn_region_init_buffer(hdr: rawptr, buf_ptr: *u8, buf_len: usize, label_p
   h.label_ptr = label_ptr
   h.label_len = label_len
   h.flags = region_flag_fixed
+  h.owner_tid = dyn_region_thread_token_internal()
   region_stat_enter(h)
 }
 
 pub fn dyn_region_leave(hdr: rawptr) {
   if hdr == nil { return }
   h := #cast(*RegionHeader, hdr)
-  if h.active_count != 0 {
+  if atomic_load_u32(&h.active_count) != 0 || atomic_load_u32(&h.remote_count) != 0 {
     region_panic("region: released while still borrowed by an active 'in' or read scope")
   }
   region_stat_leave(h)
@@ -765,7 +771,7 @@ pub fn dyn_region_destroy(slot: *rawptr) {
   cur := slot.*
   if cur == nil { return }
   h := #cast(*RegionHeader, cur)
-  if h.active_count != 0 {
+  if atomic_load_u32(&h.active_count) != 0 || atomic_load_u32(&h.remote_count) != 0 {
     region_panic("region: destroyed while still borrowed by an active 'in' or read scope")
   }
   region_stat_leave(h)
@@ -785,16 +791,29 @@ pub fn dyn_region_set_small_pages(hdr: rawptr) {
 pub fn dyn_region_pin(hdr: rawptr) {
   if hdr == nil { return }
   h := #cast(*RegionHeader, hdr)
-  h.active_count += 1
+  tok := dyn_region_thread_token_internal()
+  if tok != 0 && h.owner_tid == tok {
+    h.active_count += 1
+  } else {
+    _ = atomic_fetch_add_u32(&h.remote_count, 1)
+  }
 }
 
 pub fn dyn_region_unpin(hdr: rawptr) {
   if hdr == nil { return }
   h := #cast(*RegionHeader, hdr)
-  if h.active_count == 0 {
-    region_panic("region: unpin underflow")
+  tok := dyn_region_thread_token_internal()
+  if tok != 0 && h.owner_tid == tok {
+    if h.active_count == 0 {
+      region_panic("region: unpin underflow")
+    }
+    h.active_count -= 1
+  } else {
+    prev := atomic_fetch_add_u32(&h.remote_count, #wrapping(0 - 1))
+    if prev == 0 || prev > 0x7fffffff {
+      region_panic("region: unpin underflow")
+    }
   }
-  h.active_count -= 1
 }
 
 fn region_check_limit(h: *RegionHeader, size: usize) {
@@ -1170,7 +1189,7 @@ pub fn dyn_region_free_buf(hdr: rawptr, old_ptr: rawptr, old_size: usize) {
 pub fn dyn_region_clear(hdr: rawptr) {
   if hdr == nil { return }
   h := #cast(*RegionHeader, hdr)
-  if h.active_count != 0 {
+  if atomic_load_u32(&h.active_count) != 0 || atomic_load_u32(&h.remote_count) != 0 {
     region_panic("region: #clear called while region is borrowed by an active scope")
   }
   if (h.flags & region_flag_fixed) != 0 {
@@ -1230,7 +1249,7 @@ pub fn dyn_region_adopt(outer_slot: *rawptr, inner_slot: *rawptr) {
   inner_ptr := inner_slot.*
   if inner_ptr == nil { return }
   inner := #cast(*RegionHeader, inner_ptr)
-  if inner.active_count != 0 {
+  if atomic_load_u32(&inner.active_count) != 0 || atomic_load_u32(&inner.remote_count) != 0 {
     region_panic("region: #adopt called while inner region is borrowed")
   }
   if (inner.flags & region_flag_fixed) != 0 {

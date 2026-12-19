@@ -122,12 +122,21 @@ fn tls_init_block(base: usize, memsz: usize, align: usize) usize {
   return tp
 }
 
+// Minimal 16-byte self-pointer TCB used by freestanding binaries with no TLS
+// globals so %fs:0 / tpidr_el0 / tp is always non-zero and unique per thread.
+main_tp_slot: [2]usize
+
 // Initializes main-thread TLS on freestanding Linux binaries (when ld.so has
 // not already configured a thread pointer).
 pub fn dyn_tls_init_main() {
-  memsz := __dyn_tls_memsz
-  if memsz == 0 { return }
   if tls_get_tp() != 0 { return }
+  memsz := __dyn_tls_memsz
+  if memsz == 0 {
+    tp := #cast(usize, &main_tp_slot[0])
+    main_tp_slot[0] = tp
+    tls_set_tp(tp)
+    return
+  }
   align := __dyn_tls_align
   if align < 16 { align = 16 }
   total := tls_block_size(memsz, align)
@@ -140,14 +149,23 @@ pub fn dyn_tls_init_main() {
 
 // Carves and initializes a per-thread TLS block at the top of a spawned
 // thread's stack, shrinking *stack_size_ptr accordingly, and returns the TP
-// value to pass to clone(CLONE_SETTLS), or 0 when the binary has no TLS.
+// value to pass to clone(CLONE_SETTLS), or 0 when the stack cannot fit one.
 pub fn dyn_tls_prepare_thread(stack_base: usize, stack_size: *usize) usize {
   memsz := __dyn_tls_memsz
-  if memsz == 0 { return 0 }
+  size := stack_size.*
+  if memsz == 0 {
+    if size <= 256 + 32 { return 0 }
+    top := stack_base + size
+    block := (top - 16) & ~#cast(usize, 15)
+    if block <= stack_base + 256 { return 0 }
+    #cast(*usize, block).* = block
+    #cast(*usize, block + #sizeof(usize)).* = 0
+    stack_size.* = block - stack_base
+    return block
+  }
   align := __dyn_tls_align
   if align < 16 { align = 16 }
   total := tls_block_size(memsz, align)
-  size := stack_size.*
   if size <= total + align + 256 { return 0 }
   top := stack_base + size
   block := (top - total) & ~(align - 1)

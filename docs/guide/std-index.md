@@ -885,6 +885,7 @@ needs an operating system.
 - `fn write_value(state: *Buffer, value: any)`: One value, as print would insert it;
 - `fn write_values(state: *Buffer, values: ...any)`: Each value in turn, as print would insert it;
 - `fn print(state: *Buffer, template: str, arguments: ...any)`: Formats template into the buffer: {} inserts the next argument, {x} the next integer in lowercase hexadecimal, {:N} pads to N columns, and ...
+- `fn format_to(storage: []u8, template: str, arguments: ...any) str!`: Formats template with arguments into caller storage and returns the written text view, failing if the formatted output does not fit.
 - `fn print_arguments(state: *Buffer, template: str, arguments: []const any)`
 - `enum PieceKind { Text, Hole, Stray, Hex, Bad, Char }`: What a template piece is: Text to write as is, a Hole ({} or {:spec}), a Hex hole ({x}, {X}, {:08x}) or a Char hole ({c}, {:3c}) for the ...
 - `enum Align { Auto, Left, Right }`: Where a hole puts its value in its width: Auto puts numbers on the right and everything else (text, bools, structs, enums) on the left.
@@ -1935,8 +1936,11 @@ needs an operating system.
 - `fn encode(value: *const Value) str in region`: value as compact JSON, in the active region.
 - `fn encode_pretty(value: *const Value, indent: usize) str in region`: value as JSON indented by indent spaces per level, in the active region.
 - `const MaxDepth: usize = 256`: JSON output into bounded caller storage, without a Value tree.
-- `nocopy struct Writer { buffer: fmt.Buffer, // The innermost open container: whether it is an object, and whether it // holds a member yet. object: bool, member: bool, // Whether each container around it is an object: bit level % 64 of word // level / 64 for the one at depth level. Those containers all hold a // member already, the one the inner container is. objects: [MaxDepth / 64]u64, depth: usize, // An object member's key was written and its value is due. keyed: bool, // Misuse or a value JSON cannot hold stopped the writer. invalid: bool, // Spaces per nesting level. Zero, the default, writes compact JSON; set it // after writer() to start each member and element on its own line, // indented, with ": " after each key. indent: usize, // For the Value encoders: when drains is set, a full buffer is handed to // sink (when it has a write function) and emptied, so output is not // bounded by storage; flushed counts the bytes handed over, and // sink_failed and sink_error keep the sink's first failure. drains: bool, sink: io.Writer, flushed: usize, sink_failed: bool, sink_error: io.IoErr, }`
+- `nocopy struct Writer { buffer: fmt.Buffer, // The innermost open container: whether it is an object, and whether it // holds a member yet. object: bool, member: bool, // Whether each container around it is an object: bit level % 64 of word // level / 64 for the one at depth level. Those containers all hold a // member already, the one the inner container is. objects: [MaxDepth / 64]u64, depth: usize, // An object member's key was written and its value is due. keyed: bool, // Misuse or a value JSON cannot hold stopped the writer. invalid: bool, // Spaces per nesting level. Zero, the default, writes compact JSON; set it // after writer() to start each member and element on its own line, // indented, with ": " after each key. indent: usize, // For the Value encoders: when drains is set, a full buffer is handed to // sink (when it has a write function) and emptied, so output is not // bounded by storage; flushed counts the bytes handed over, and // sink_failed and sink_error keep the sink's first failure. drains: bool, sink: io.Writer, flushed: usize, sink_failed: bool, sink_error: io.IoErr, // When non-nil, grows buffer.data geometrically in this bound region // (Stream-A bump storage, zero os_maps) instead of failing on capacity. out: rawptr, }`
 - `fn writer(storage: []u8) Writer`
+- `fn region_writer(capacity: usize) Writer in region out`: Growable JSON writer backed by the active region (Stream-A slice, zero os_maps).
+- `fn sink_writer(storage: []u8, sink: io.Writer) Writer`: Streaming JSON writer over caller storage that flushes to sink as needed.
+- `fn finish_sink(target: *Writer) !io.IoErr`: Flushes any buffered bytes to the sink and reports sink or JSON errors.
 - `fn finish(target: *const Writer) str!`: The JSON written.
 - `fn finish_bytes(target: *const Writer) []const u8!`: Like finish, returning raw bytes.
 - `fn object_begin(target: *Writer)`
@@ -2185,11 +2189,12 @@ needs an operating system.
 
 ## heap/strings
 
-- `nocopy struct Builder { buf: [..]u8, out: rawptr, }`: Byte and UTF-8 string construction share this byte-oriented builder.
+- `nocopy struct Builder { buf: []u8, length: usize, out: rawptr, }`: Byte and UTF-8 string construction share this byte-oriented builder.
 - `fn make_builder(capacity: usize) Builder in region`: Returns a builder with at least capacity bytes preallocated in the active region.
 - `fn bytes(state: *const Builder) []const u8`: Ownership: returned view borrows builder storage;
 - `fn text(state: *const Builder) str`: Ownership: returned str view borrows builder storage;
 - `fn len(state: *const Builder) usize`: Number of bytes currently written to state.
+- `fn capacity(state: *const Builder) usize`: Allocated capacity of state in bytes.
 - `fn is_empty(state: *const Builder) bool`: Whether no bytes have been written to state.
 - `fn clear(state: *Builder)`: Empties the builder.
 - `fn reserve(state: *Builder, capacity: usize) in region`: Ensures capacity bytes are reserved in the active region.

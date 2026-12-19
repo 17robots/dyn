@@ -1104,6 +1104,38 @@ static void a64s_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     a64s_symbol(e, d, v);
     a64s_put(e, v, d);
     return;
+  case SO_THREAD_PTR:
+    d = a64s_target(v);
+    if (ctx->darwin) {
+      a64_word(ctx, 0xd53bd060u | d); /* mrs xD, tpidrro_el0 */
+      a64_word(ctx, 0xd343fc00u | d << 5 | d); /* lsr xD, xD, #3 (drop CPU id bits) */
+    } else if (ctx->winarm64) {
+      a64s_mov(ctx, d, 18); /* x18 = TEB */
+    } else {
+      a64_word(ctx, 0xd53bd040u | d); /* mrs xD, tpidr_el0 */
+    }
+    a64s_put(e, v, d);
+    return;
+  case SO_ATOMIC_ADD32: {
+    unsigned base = a64s_get(e, v->a, A_S1);
+    d = a64s_target(v);
+    a64s_add_immediate(ctx, A_S4, base, v->aux);
+    a64_word(ctx, 0x885ffc00u | (A_S4 << 5) | A_S1); /* ldaxr w16, [x14] */
+    int32_t delta = (int32_t)v->aux2;
+    if (delta >= 0 && delta < 4096) {
+      a64_word(ctx, 0x11000000u | ((uint32_t)delta << 10) | (A_S1 << 5) | A_S2); /* add w17, w16, #delta */
+    } else if (delta < 0 && -delta < 4096) {
+      a64_word(ctx, 0x51000000u | ((uint32_t)(-delta) << 10) | (A_S1 << 5) | A_S2); /* sub w17, w16, #-delta */
+    } else {
+      a64s_immediate(ctx, A_S2, (uint64_t)(uint32_t)delta);
+      a64_word(ctx, 0x0b000000u | (A_S2 << 16) | (A_S1 << 5) | A_S2); /* add w17, w16, w17 */
+    }
+    a64_word(ctx, 0x8800fc00u | (A_S3 << 16) | (A_S4 << 5) | A_S2); /* stlxr w15, w17, [x14] */
+    a64_word(ctx, 0x35ffffa0u | A_S3); /* cbnz w15, #-12 (retry ldaxr) */
+    a64s_mov(ctx, d, A_S1);
+    a64s_put(e, v, d);
+    return;
+  }
   case SO_CHECK: {
     Cond cond = a64s_compare(e, v->a, v->b, (Cond)v->cond);
     ssa_check_values(e, v);
