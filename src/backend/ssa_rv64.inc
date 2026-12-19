@@ -433,6 +433,23 @@ static void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     else rv_symbol(ctx, d, (unsigned)v->aux, v->aux2 == SYM_LOCAL ? v->c : 0, v->aux2 != SYM_LOCAL);
     rvs_put(e, v, d);
     return;
+  case SO_THREAD_PTR:
+    d = rvs_target(v);
+    rvs_mov(ctx, d, 4); /* x4 = tp */
+    rvs_put(e, v, d);
+    return;
+  case SO_ATOMIC_ADD32: {
+    unsigned base = rvs_get(e, v->a, R_S1);
+    d = rvs_target(v);
+    rvs_add_immediate(ctx, R_S1, base, v->aux);
+    rv_imm(ctx, R_S2, (uint64_t)(int64_t)(int32_t)v->aux2);
+    rv_r(ctx, 0x2f, d, R_S1, R_S2, 2, 0x03); /* amoadd.w.aqrl d, R_S2, (R_S1) */
+    /* Zero-extend old 32-bit value to 64-bit for unsigned comparisons (e.g. == 0). */
+    rv_i(ctx, 0x13, d, d, 32, 1); /* slli d, d, 32 */
+    rv_i(ctx, 0x13, d, d, 32, 5); /* srli d, d, 32 */
+    rvs_put(e, v, d);
+    return;
+  }
   case SO_CHECK: {
     Cond cond = rvs_compare(e, v->a, v->b, (Cond)v->cond);
     ssa_check_values(e, v);

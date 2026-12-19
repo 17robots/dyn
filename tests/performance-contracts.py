@@ -93,7 +93,7 @@ fn main() {''']
     t.expect(builder.len(&built) == 2000, "self append")
     _ = #alloc(u8)
     builder.reserve(&built, 4096)
-    t.expect(built.buf.cap >= 4096, "interleaved growth")
+    t.expect(builder.capacity(&built) >= 4096, "interleaved growth")
     t.expect(builder.bytes(&built)[1999] == 'x', "interleaved allocation copied")
   }
   region {

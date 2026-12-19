@@ -31,6 +31,15 @@ fn atomic_store(p: *u64, value: u64) {
 fn atomic_claim(p: *u64, expected: u64, desired: u64) bool {
   return atomic.compare_exchange_u64(#cast(*atomic.AtomicU64, p), expected, desired, atomic.SeqCst)
 }
+fn atomic_load_u32(p: *const u32) u32 {
+  return atomic.load_u32(#cast(*const atomic.AtomicU32, p), atomic.Acquire)
+}
+fn atomic_fetch_add_u32(p: *u32, delta: u32) u32 {
+  return atomic.fetch_add_u32(#cast(*atomic.AtomicU32, p), delta, atomic.AcqRel)
+}
+fn dyn_region_thread_token_internal() usize {
+  return 0
+}
 extern fn panic_raw "dyn_panic"(message: *const u8, length: u64)
 
 fn chunk_at(address: u64) *UnwindChunk {

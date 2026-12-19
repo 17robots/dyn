@@ -10,6 +10,11 @@
 #include <malloc.h>
 #endif
 
+static bool is_backend_intrinsic(const DynIrFunction *f) {
+  return f->math_intrinsic != DYN_MATH_INTRINSIC_NONE ||
+         (f->name && !strcmp(f->name, "dyn_region_thread_token_internal"));
+}
+
 /* Conservative scalar evaluation: failure means retain the original runtime
    expression, including its checks and cleanup. No host signed overflow. */
 typedef struct {
@@ -97,7 +102,7 @@ static bool value(Eval *c, DynExprId id, uint64_t *out, unsigned depth) {
     const DynIrFunction *f = &c->ir->functions[e->integer];
     if (f->foreign || f->variadic || f->body_count != 1 ||
         f->param_count > 32 || f->param_count != e->item_count ||
-        f->body_start >= c->ir->child_count)
+        f->body_start >= c->ir->child_count || is_backend_intrinsic(f))
       return false;
     const DynIrStmt *s = &c->ir->statements[c->ir->children[f->body_start]];
     if (s->kind != DYN_STMT_RETURN)
@@ -874,6 +879,7 @@ static void inline_uniform_call(Inline *b, const DynIrExpr *call) {
   const DynIrFunction *f = &b->in->functions[call->integer];
   if (f->is_public || f->exported || f->linked || f->is_main || f->foreign || f->generic || f->variadic ||
       f->asm_kept || f->param_count > 8 || f->param_count != call->item_count ||
+      (f->name && !strcmp(f->name, "dyn_region_thread_token_internal")) ||
       (uint64_t)f->param_start + f->param_count > b->in->param_count ||
       (uint64_t)call->item_start + call->item_count > b->in->item_count)
     return;
@@ -1447,7 +1453,7 @@ static void inline_partial_shape(Inline *b, uint32_t function) {
   const DynIrProgram *ir = b->in;
   const DynIrFunction *f = &ir->functions[function];
   if (!f->body_count || (uint64_t)f->body_start + f->body_count > ir->child_count || f->variadic ||
-      f->math_intrinsic != DYN_MATH_INTRINSIC_NONE || f->asm_kept || b->costs[function] <= 24)
+      is_backend_intrinsic(f) || f->asm_kept || b->costs[function] <= 24)
     return;
   uint32_t first = ir->children[f->body_start];
   if (first >= ir->statement_count) return;
@@ -1699,7 +1705,7 @@ static bool inline_admits(const Inline *b, const InlineScope *scope, uint64_t id
     return false;
   /* Math the backend lowers to one instruction (sqrt, fma, rounding)
      stays a call: its body is the software fallback. */
-  if (f->math_intrinsic != DYN_MATH_INTRINSIC_NONE)
+  if (is_backend_intrinsic(f))
     return false;
   if (b->leaf_only && (!scope->in_loop || !inline_leaf(b->in, f)))
     return false;
@@ -2714,7 +2720,7 @@ static bool inline_plan_fits(const Inline *b, uint32_t node, double caller_entri
   const DynIrExpr *call = &b->in->expressions[x->site];
   if (f->foreign || f->generic || f->variadic || f->is_main || f->local_count > 128 ||
       call->item_count != f->param_count || (uint64_t)f->param_start + f->param_count > b->in->param_count ||
-      f->math_intrinsic != DYN_MATH_INTRINSIC_NONE ||
+      is_backend_intrinsic(f) ||
       f->asm_kept)
     return false;
   /* A repeating site may be twice the size, like LLVM's bonus for loops,
@@ -2873,7 +2879,7 @@ static bool inline_pure_expr(const DynIrProgram *ir, DynExprId id, unsigned *rem
 static bool inline_pure_leaf(const DynIrProgram *ir, uint64_t function) {
   if (function >= ir->function_count) return false;
   const DynIrFunction *f = &ir->functions[function];
-  if (f->foreign || f->generic || f->variadic || f->math_intrinsic != DYN_MATH_INTRINSIC_NONE ||
+  if (f->foreign || f->generic || f->variadic || is_backend_intrinsic(f) ||
       !inline_leaf(ir, f)) return false;
   unsigned remaining = 24;
   return inline_pure_expr(ir, ir->statements[ir->children[f->body_start]].expression, &remaining);

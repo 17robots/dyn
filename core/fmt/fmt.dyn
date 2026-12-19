@@ -556,6 +556,15 @@ pub fn print(state: *Buffer, template: str, arguments: ...any) {
   print_arguments(state, template, arguments)
 }
 
+// Formats template with arguments into caller storage and returns the written
+// text view, failing if the formatted output does not fit.
+pub fn format_to(storage: []u8, template: str, arguments: ...any) str! {
+  buf := buffer(storage)
+  print_arguments(&buf, template, arguments)
+  if buf.broken { fail }
+  return text(&buf)
+}
+
 pub fn print_arguments(state: *Buffer, template: str, arguments: []const any) {
   if stopped(state) { return }
   start := state.length

@@ -13,8 +13,8 @@ fn out() Out {
 
 fn ensure(o: *Out, extra: usize) in region {
   need := strings.len(&o.buffer) + extra
-  if need <= o.buffer.buf.cap { return }
-  cap := o.buffer.buf.cap
+  cap := strings.capacity(&o.buffer)
+  if need <= cap { return }
   if cap < 256 { cap = 256 }
   for cap < need {
     cap = cap * 2

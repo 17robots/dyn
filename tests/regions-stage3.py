@@ -377,6 +377,66 @@ fn main() {
 ''', expect_runtime_fail='borrowed by an active', label='panic-delete-pinned-map-doc')
 print('PASS panic-delete-pinned-map-doc')
 
+# Concurrent read-borrows of a shared struct owning `mem: region` across 8 worker
+# threads must pin/unpin `active_count` atomically without racing or underflowing.
+CONCURRENT_PIN = r'''
+use "std/thread"
+use "std/console"
+
+struct SharedSlot {
+  name: str,
+  mem: region,
+}
+
+struct WorkerCtx {
+  slot: *const SharedSlot,
+  total: usize,
+}
+
+fn measure(s: str) usize in region {
+  copy := #clone(s)
+  return copy.len
+}
+
+fn worker(ctx: *WorkerCtx) {
+  sum: usize = 0
+  for _ in 0..20000 {
+    region scratch {
+      sum += measure(ctx.slot.name)
+    }
+  }
+  ctx.total = sum
+}
+
+fn main() {
+  slot: SharedSlot
+  in slot.mem {
+    slot.name = #clone("vault-primary")
+  }
+  ctxs: [8]WorkerCtx
+  region {
+    sc := thread.scope()
+    for i in 0..8 {
+      ctxs[i] = WorkerCtx{ slot: &slot, total: 0 }
+      thread.scope_spawn(&sc, worker, &ctxs[i], thread.SpawnOptions{}) catch { #panic("spawn") }
+    }
+    thread.scope_join(&sc)
+  }
+  grand: usize = 0
+  for i in 0..8 {
+    grand += ctxs[i].total
+  }
+  console.println("ok:{}", grand)
+}
+'''
+for mode_label, flags in (
+    ('concurrent-pin-debug', ['--debug']),
+    ('concurrent-pin-release', ['--release']),
+    ('concurrent-pin-race', ['--debug', '--race']),
+):
+    run_dyn(CONCURRENT_PIN, extra_build=flags, expect_stdout='ok:2080000\n', label=mode_label)
+    print(f'PASS {mode_label}')
+
 # 3. Compile-time negative tests
 NEGATIVES = [
     ('insert-no-region',

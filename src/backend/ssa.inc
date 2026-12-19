@@ -87,6 +87,11 @@ typedef enum {
      the output's register), all written by SO_ASM's emission. Ordered like a
      call; a memory barrier unless no instruction touches memory. */
   SO_ASM, SO_ASM_OUT,
+  /* Hardware thread-identity pointer (1-instruction read on 64-bit OS targets,
+     pure within a function so GVN/CSE hoists it once). */
+  SO_THREAD_PTR,
+  /* Atomic 32-bit fetch-add at [a + aux] by signed immediate aux2; returns old u32. */
+  SO_ATOMIC_ADD32,
   SO_COUNT
 } SsaOp;
 enum { SC_NONE, SC_INT, SC_F64, SC_F32, SC_V128, SC_V256 };
@@ -481,7 +486,7 @@ static int32_t ssa_value(Ssa *s, uint32_t block, SsaOp op, uint8_t cls, int32_t 
   v->effect = op == SO_CHECK || op == SO_CHECK_SHL || op == SO_ADDO || op == SO_SUBO || op == SO_MULO ||
               op == SO_LOAD || op == SO_STORE || op == SO_CALL || op == SO_COPYMEM || op == SO_ZEROMEM || op == SO_FILLMEM || op == SO_BYTE_COUNT || op == SO_SUM || op == SO_AXPY || op == SO_SVECTOR || op == SO_COPYN || op == SO_VLOOP ||
               op == SO_PANIC || op == SO_DIV || op == SO_REM || op == SO_RESULT || op == SO_PARAM || op == SO_VECTOR || op == SO_SIMD || op == SO_SIMD_CMP || op == SO_VLOAD_VEC || op == SO_VSTORE_VEC || op == SO_TRAP ||
-              op == SO_VLOAD || op == SO_VSTORE || op == SO_ASM || op == SO_ASM_OUT;
+              op == SO_VLOAD || op == SO_VSTORE || op == SO_ASM || op == SO_ASM_OUT || op == SO_ATOMIC_ADD32;
   return (int32_t)s->value_count++;
 }
 /* Appends a value to the current block. */
@@ -2517,38 +2522,84 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
     uint32_t lines = ssa_asm_callee(s, callee, e);
     if (lines != UINT32_MAX) return ssa_asm_call(s, e, callee, lines, depth);
   }
-  /* Inline dyn_region_pin / dyn_region_unpin directly in SSA on 64-bit targets:
-     active_count is u32 at offset 14*8 = 112 in RegionHeader (verified by
-     #assert in runtime/support/region.dyn). Keeps caller-saved regs & TBAA
-     intact and preserves the exact cold underflow panic path. */
-  if (callee && !ctx->debug_mode && !ilp32 && callee->foreign && callee->param_count == 1 &&
+  /* Fast per-thread identity token shared between runtime/support/region.dyn
+     and the SSA inline pin/unpin fast path below. */
+  bool is_bare = ctx->asm_kernel == ASM_KERNEL_NONE;
+  bool has_fast_tp = !is_bare && !ilp32 && !(ctx->darwin && !ctx->a64);
+  if (callee && !callee->foreign && callee->param_count == 0 && e->item_count == 0 &&
+      callee->name && !strcmp(callee->name, "dyn_region_thread_token_internal")) {
+    if (has_fast_tp) return ssa_emit(s, SO_THREAD_PTR, SC_INT, -1, -1, -1, 0, 0);
+    if (is_bare || ilp32) return ssa_const(s, 1, SC_INT);
+    return ssa_const(s, 0, SC_INT);
+  }
+  /* Inline dyn_region_pin / dyn_region_unpin directly in SSA on 64-bit OS targets
+     using split owner/remote counters in RegionHeader:
+       active_count (u32, offset 14*8 = 112): owner-thread-only non-atomic count
+       owner_tid    (u64, offset 27*8 = 216): creating thread's hardware TP
+       remote_count (u32, offset 28*8 = 224): atomic count for non-owner threads
+     Keeps owner borrows lock-free, caller-saved regs & TBAA intact, and uses an
+     inline atomic RMW on the remote branch with zero SO_CALL on normal paths. */
+  if (callee && !ctx->debug_mode && has_fast_tp && callee->foreign && callee->param_count == 1 &&
       e->item_count == 1 && result == DYN_TYPE_VOID &&
       (!strcmp(callee->name, "dyn_region_pin") || !strcmp(callee->name, "dyn_region_unpin"))) {
     bool is_pin = callee->name[11] == 'p';
     int32_t hdr = ssa_expr(s, ir->items[e->item_start].expression, NULL, depth + 1);
     if (s->failed || s->unsupported) return 0;
-    uint32_t nonzero = ssa_block(s), done = ssa_block(s);
+    uint32_t nonzero = ssa_block(s), owner_b = ssa_block(s), remote_b = ssa_block(s), done = ssa_block(s);
     if (s->failed) return 0;
+    s->blocks[remote_b].profile_cold = true;
     int32_t is_nz = ssa_emit(s, SO_CMP, SC_INT, hdr, ssa_const(s, 0, SC_INT), -1, 0, 0);
     if (!s->failed) s->values[is_nz].cond = CC_NE;
     ssa_branch(s, is_nz, nonzero, done);
     ssa_seal(s, nonzero);
     s->current = nonzero;
     const int64_t active_off = 14 * 8;
-    int32_t cur = ssa_load(s, hdr, -1, 1, active_off, SSA_MEM(32, 0, 0));
-    if (!s->failed) s->values[cur].tbaa = TBAA_REGION_PIN;
+    const int64_t owner_off = 27 * 8;
+    const int64_t remote_off = 28 * 8;
+    int32_t tid = ssa_emit(s, SO_THREAD_PTR, SC_INT, -1, -1, -1, 0, 0);
+    int32_t owner = ssa_load(s, hdr, -1, 1, owner_off, SSA_MEM(64, 0, 0));
+    if (!s->failed) s->values[owner].tbaa = TBAA_REGION_PIN;
+    int32_t is_owner = ssa_emit(s, SO_CMP, SC_INT, owner, tid, -1, 0, 0);
+    if (!s->failed) s->values[is_owner].cond = CC_E;
+    ssa_branch(s, is_owner, owner_b, remote_b);
     if (is_pin) {
+      ssa_seal(s, owner_b);
+      s->current = owner_b;
+      int32_t cur = ssa_load(s, hdr, -1, 1, active_off, SSA_MEM(32, 0, 0));
+      if (!s->failed) s->values[cur].tbaa = TBAA_REGION_PIN;
       int32_t inc = ssa_emit(s, SO_ADD, SC_INT, cur, ssa_const(s, 1, SC_INT), -1, 0, 0);
       int32_t st = ssa_store(s, hdr, -1, 1, active_off, SSA_MEM(32, 0, 0), inc);
       if (!s->failed) s->values[st].tbaa = TBAA_REGION_PIN;
       ssa_jump(s, done);
+      ssa_seal(s, remote_b);
+      s->current = remote_b;
+      int32_t at = ssa_emit(s, SO_ATOMIC_ADD32, SC_INT, hdr, -1, -1, remote_off, 1);
+      if (!s->failed) s->values[at].tbaa = TBAA_REGION_PIN;
+      ssa_jump(s, done);
     } else {
       uint32_t ok_b = ssa_block(s), underflow_b = ssa_block(s);
       if (s->failed) return 0;
-      s->blocks[underflow_b].cold = true;
+      s->blocks[underflow_b].profile_cold = true;
+      ssa_seal(s, owner_b);
+      s->current = owner_b;
+      int32_t cur = ssa_load(s, hdr, -1, 1, active_off, SSA_MEM(32, 0, 0));
+      if (!s->failed) s->values[cur].tbaa = TBAA_REGION_PIN;
       int32_t nz = ssa_emit(s, SO_CMP, SC_INT, cur, ssa_const(s, 0, SC_INT), -1, 0, 0);
       if (!s->failed) s->values[nz].cond = CC_NE;
       ssa_branch(s, nz, ok_b, underflow_b);
+      ssa_seal(s, ok_b);
+      s->current = ok_b;
+      int32_t dec = ssa_emit(s, SO_SUB, SC_INT, cur, ssa_const(s, 1, SC_INT), -1, 0, 0);
+      int32_t st = ssa_store(s, hdr, -1, 1, active_off, SSA_MEM(32, 0, 0), dec);
+      if (!s->failed) s->values[st].tbaa = TBAA_REGION_PIN;
+      ssa_jump(s, done);
+      ssa_seal(s, remote_b);
+      s->current = remote_b;
+      int32_t prev = ssa_emit(s, SO_ATOMIC_ADD32, SC_INT, hdr, -1, -1, remote_off, -1);
+      if (!s->failed) s->values[prev].tbaa = TBAA_REGION_PIN;
+      int32_t rnz = ssa_emit(s, SO_CMP, SC_INT, prev, ssa_const(s, 0, SC_INT), -1, 0, 0);
+      if (!s->failed) s->values[rnz].cond = CC_NE;
+      ssa_branch(s, rnz, done, underflow_b);
       ssa_seal(s, underflow_b);
       s->current = underflow_b;
       int32_t cargs[3] = {hdr, 0, 0};
@@ -2558,13 +2609,8 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
         s->values[call].count = 1;
       }
       s->calls = true;
-      ssa_jump(s, done);
-      ssa_seal(s, ok_b);
-      s->current = ok_b;
-      int32_t dec = ssa_emit(s, SO_SUB, SC_INT, cur, ssa_const(s, 1, SC_INT), -1, 0, 0);
-      int32_t st = ssa_store(s, hdr, -1, 1, active_off, SSA_MEM(32, 0, 0), dec);
-      if (!s->failed) s->values[st].tbaa = TBAA_REGION_PIN;
-      ssa_jump(s, done);
+      ssa_emit(s, SO_TRAP, SC_NONE, -1, -1, -1, 0, 0);
+      s->blocks[underflow_b].kind = SB_EXIT;
     }
     ssa_seal(s, done);
     s->current = done;
@@ -5103,7 +5149,7 @@ static inline uint32_t ssa_operands(Ssa *s, uint32_t id, int32_t **slots, uint32
   SsaValue *v = &s->values[id];
   uint8_t op = v->op;
   uint32_t n = 0;
-  if (op == SO_CONST || op == SO_PARAM || op == SO_FRAME || op == SO_SYMBOL) return 0;
+  if (op == SO_CONST || op == SO_PARAM || op == SO_FRAME || op == SO_SYMBOL || op == SO_THREAD_PTR) return 0;
   if (op == SO_PHI || op == SO_ASM) {
     uint32_t cnt = v->count < capacity ? v->count : capacity;
     uint32_t *list = &s->lists[v->list];
@@ -5149,7 +5195,7 @@ static void ssa_resolve_all(Ssa *s) {
       } else if (op == SO_CALL) {
         uint32_t *list = lists + v->list;
         for (uint32_t k = 0; k < v->count; ++k) list[3 * k] = (uint32_t)ssa_resolve_fast(values, (int32_t)list[3 * k]);
-      } else if (op != SO_CONST && op != SO_PARAM && op != SO_FRAME && op != SO_SYMBOL) {
+      } else if (op != SO_CONST && op != SO_PARAM && op != SO_FRAME && op != SO_SYMBOL && op != SO_THREAD_PTR) {
         v->a = ssa_resolve_fast(values, v->a);
         v->b = ssa_resolve_fast(values, v->b);
         v->c = ssa_resolve_fast(values, v->c);
@@ -7214,7 +7260,7 @@ static bool ssa_pure(const SsaValue *v) {
   case SO_CONST: case SO_ADD: case SO_SUB: case SO_MUL: case SO_AND: case SO_OR: case SO_XOR:
   case SO_SHL: case SO_SHR: case SO_SAR: case SO_NEG: case SO_NOT: case SO_EXT: case SO_CMP: case SO_FCMP:
   case SO_FADD: case SO_FSUB: case SO_FMUL: case SO_FDIV: case SO_FNEG: case SO_MATH: case SO_ITOF: case SO_FTOI:
-  case SO_FCVT: case SO_BITS: case SO_FRAME: case SO_LEA: case SO_MULH: case SO_SELECT:
+  case SO_FCVT: case SO_BITS: case SO_FRAME: case SO_LEA: case SO_MULH: case SO_SELECT: case SO_THREAD_PTR:
     return true;
   case SO_SYMBOL:
     return v->aux2 != SYM_TLS;
@@ -12611,7 +12657,7 @@ static void ssa_dce(Ssa *s, const uint32_t *order, uint32_t n) {
     uint32_t id = work[--top];
     const SsaValue *v = &s->values[id];
     uint8_t vop = v->op;
-    if (vop == SO_CONST || vop == SO_PARAM || vop == SO_FRAME || vop == SO_SYMBOL) continue;
+    if (vop == SO_CONST || vop == SO_PARAM || vop == SO_FRAME || vop == SO_SYMBOL || vop == SO_THREAD_PTR) continue;
     if (vop == SO_PHI || vop == SO_ASM) {
       const uint32_t *list = &s->lists[v->list];
       for (uint32_t k = 0; k < v->count; ++k) {
@@ -13333,7 +13379,7 @@ static bool ssa_intervals(SsaAlloc *a) {
           const uint32_t *list = &s->lists[v->list];
           for (uint32_t j = 0; j < cnt; ++j) operands[j] = (int32_t)list[3 * j];
           count = cnt;
-        } else if (vop != SO_CONST && vop != SO_PARAM && vop != SO_FRAME && vop != SO_SYMBOL) {
+        } else if (vop != SO_CONST && vop != SO_PARAM && vop != SO_FRAME && vop != SO_SYMBOL && vop != SO_THREAD_PTR) {
           if (v->a >= 0) operands[count++] = v->a;
           if (v->b >= 0) operands[count++] = v->b;
           if (v->c >= 0) operands[count++] = v->c;
@@ -13906,7 +13952,7 @@ static bool ssa_allocate(SsaAlloc *a) {
       const SsaValue *v = &s->values[id];
       if (v->dead) continue;
       uint8_t vop = v->op;
-      if (vop == SO_CONST || vop == SO_PARAM || vop == SO_FRAME || vop == SO_SYMBOL) continue;
+      if (vop == SO_CONST || vop == SO_PARAM || vop == SO_FRAME || vop == SO_SYMBOL || vop == SO_THREAD_PTR) continue;
       if (vop == SO_PHI || vop == SO_ASM) {
         const uint32_t *list = &s->lists[v->list];
         for (uint32_t j = 0; j < v->count; ++j)
@@ -16856,6 +16902,36 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
       return;
     }
     x86_emit_symbol(ctx, d, v);
+    ssa_put(e, v, d);
+    return;
+  }
+  case SO_THREAD_PTR: {
+    d = ssa_target(e, v);
+    if (ctx->win64) {
+      byte(ctx, 0x65); /* gs:[0x30] = NT_TIB.Self */
+      byte(ctx, (uint8_t)(0x48 | (d >= 8 ? 4 : 0)));
+      byte(ctx, 0x8b);
+      byte(ctx, (uint8_t)(0x04 | ((d & 7) << 3)));
+      byte(ctx, 0x25);
+      word(ctx, 0x30);
+    } else {
+      byte(ctx, 0x64); /* fs:[0] = ELF TCB self pointer */
+      byte(ctx, (uint8_t)(0x48 | (d >= 8 ? 4 : 0)));
+      byte(ctx, 0x8b);
+      byte(ctx, (uint8_t)(0x04 | ((d & 7) << 3)));
+      byte(ctx, 0x25);
+      word(ctx, 0);
+    }
+    ssa_put(e, v, d);
+    return;
+  }
+  case SO_ATOMIC_ADD32: {
+    unsigned base = ssa_get(e, v->a, X_R10);
+    d = ssa_target(e, v);
+    unsigned xr = (d == base) ? X_R11 : d;
+    x86_move_immediate(ctx, xr, (uint64_t)(uint32_t)(int32_t)v->aux2);
+    x86_mem_op(ctx, 0xf0, false, OP2(0x0f, 0xc1), xr, (SsaMemory){(int)base, -1, 1, (int32_t)v->aux}, false);
+    if (xr != d) x86_mov(ctx, d, xr);
     ssa_put(e, v, d);
     return;
   }

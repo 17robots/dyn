@@ -1,0 +1,23 @@
+use sync "std/sync"
+
+// Exclusive checkout gate for a single-connection SQLite handle and its
+// prepared statement cache. Unlike a general-purpose sync.Mutex (meant for
+// short in-memory critical sections), Gate explicitly marks SQLite I/O
+// serialization so callers may allocate scanned rows in their own region
+// while holding the checked-out connection with full OS futex/unfair_lock
+// speed and zero extra condition-variable handoffs.
+pub nocopy struct Gate {
+  mu: sync.Mutex,
+}
+
+pub fn gate() Gate {
+  return Gate{ mu: sync.mutex() }
+}
+
+pub fn checkout(g: *Gate) {
+  sync.lock(&g.mu)
+}
+
+pub fn checkin(g: *Gate) {
+  sync.unlock(&g.mu)
+}

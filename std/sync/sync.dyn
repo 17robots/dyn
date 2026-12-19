@@ -134,7 +134,10 @@ pub fn semaphore(count: u32) Semaphore {
 pub fn semaphore_try_wait(value: *Semaphore) bool {
   current := atomic.load_u32(&value.count, atomic.SeqCst)
   for current > 0 {
-    if atomic.compare_exchange_u32(&value.count, current, current - 1, atomic.SeqCst) { return true }
+    if atomic.compare_exchange_u32(&value.count, current, current - 1, atomic.SeqCst) {
+      #race_sync()
+      return true
+    }
     current = atomic.load_u32(&value.count, atomic.SeqCst)
   }
   return false
@@ -145,6 +148,7 @@ pub fn semaphore_wait(value: *Semaphore) {
   }
 }
 pub fn semaphore_post(value: *Semaphore) {
+  #race_sync()
   _ = atomic.fetch_add_u32(&value.count, 1, atomic.SeqCst)
   native_wake(&value.count, false)
 }

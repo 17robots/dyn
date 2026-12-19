@@ -40,10 +40,56 @@ pub nocopy struct Writer {
   flushed: usize,
   sink_failed: bool,
   sink_error: io.IoErr,
+  // When non-nil, grows buffer.data geometrically in this bound region
+  // (Stream-A bump storage, zero os_maps) instead of failing on capacity.
+  out: rawptr,
 }
 
 pub fn writer(storage: []u8) Writer {
   return Writer{ buffer: fmt.buffer(storage) }
+}
+
+// Growable JSON writer backed by the active region (Stream-A slice, zero
+// os_maps). Finish with finish() / finish_bytes() just like writer().
+pub fn region_writer(capacity: usize) Writer in region out {
+  cap: usize = if capacity < 64 { 64 } else { capacity }
+  return Writer{
+    buffer: fmt.buffer(#alloc([]u8, cap)),
+    out: #cast(*const rawptr, &out).*,
+  }
+}
+
+// Streaming JSON writer over caller storage that flushes to sink as needed.
+// Finish with finish_sink().
+pub fn sink_writer(storage: []u8, sink: io.Writer) Writer {
+  return draining(storage, sink, 0)
+}
+
+// Flushes any buffered bytes to the sink and reports sink or JSON errors.
+pub fn finish_sink(target: *Writer) !io.IoErr {
+  try drain_finish(target)
+}
+
+fn grow_region_in(raw: rawptr, cap: usize) in region {
+  target := #cast(*Writer, raw)
+  next := #alloc([]u8, cap)
+  if target.buffer.length > 0 {
+    _ = slice.copy(next[..target.buffer.length], target.buffer.data[..target.buffer.length])
+  }
+  target.buffer.data = next
+}
+
+fn grow_region(target: *Writer, need: usize) {
+  if target.out == nil || failed(target) { return }
+  want := target.buffer.length + need
+  if want <= target.buffer.data.len { return }
+  cap: usize = if target.buffer.data.len == 0 { 64 } else { target.buffer.data.len * 2 }
+  if cap < want { cap = want }
+  raw := #cast(rawptr, target)
+  reg := #cast(*region, &target.out)
+  in reg {
+    grow_region_in(raw, cap)
+  }
 }
 
 fn failed(target: *const Writer) bool {
@@ -86,14 +132,27 @@ fn drain(target: *Writer) {
   fmt.clear(&target.buffer)
 }
 
-// Makes room for count bytes when the writer drains.
+// Makes room for count bytes when the writer grows or drains.
 fn reserve(target: *Writer, count: usize) {
+  if target.out != nil {
+    if fmt.remaining(&target.buffer) < count {
+      grow_region(target, count)
+    }
+    return
+  }
   if target.drains && fmt.remaining(&target.buffer) < count {
     drain(target)
   }
 }
 
 fn put(target: *Writer, value: []const u8) {
+  if target.out != nil {
+    if fmt.remaining(&target.buffer) < value.len {
+      grow_region(target, value.len)
+    }
+    fmt.write(&target.buffer, value)
+    return
+  }
   if !target.drains {
     fmt.write(&target.buffer, value)
     return
@@ -125,6 +184,13 @@ fn put(target: *Writer, value: []const u8) {
 }
 
 fn put_byte(target: *Writer, value: u8) {
+  if target.out != nil {
+    if fmt.remaining(&target.buffer) == 0 {
+      grow_region(target, 1)
+    }
+    fmt.write_byte(&target.buffer, value)
+    return
+  }
   if !target.drains {
     fmt.write_byte(&target.buffer, value)
     return
@@ -268,16 +334,21 @@ fn quoted(target: *Writer, value: []const u8) {
     }
     i += decoded.width
   }
-  if i == value.len && !target.drains && !failed(target) && value.len + 2 <= fmt.remaining(&target.buffer) {
-    destination := target.buffer.data[target.buffer.length..target.buffer.length + value.len + 2]
-    destination[0] = '"'
-    text := destination[1..value.len + 1]
-    for k in 0..value.len {
-      text[k] = value[k]
+  if i == value.len && !target.drains && !failed(target) {
+    if target.out != nil && value.len + 2 > fmt.remaining(&target.buffer) {
+      grow_region(target, value.len + 2)
     }
-    destination[value.len + 1] = '"'
-    target.buffer.length += value.len + 2
-    return
+    if value.len + 2 <= fmt.remaining(&target.buffer) {
+      destination := target.buffer.data[target.buffer.length..target.buffer.length + value.len + 2]
+      destination[0] = '"'
+      text := destination[1..value.len + 1]
+      for k in 0..value.len {
+        text[k] = value[k]
+      }
+      destination[value.len + 1] = '"'
+      target.buffer.length += value.len + 2
+      return
+    }
   }
   mark := target.buffer.length
   flushed := target.flushed
