@@ -24,7 +24,7 @@ permissions:
 # A newer push replaces stale checks, while release workflow_call runs finish.
 concurrency:
   group: c-compiler-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release_version == '' }}
 env:
   DYN_VERSION: ${{ inputs.release_version || '0.1.0-dev' }}
 jobs:
