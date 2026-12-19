@@ -33,6 +33,98 @@ pub const AbsoluteX: u32 = 8192
 pub const AbsoluteY: u32 = 16384
 // Consume zero-strictness children in build order before proportional shrink.
 pub const GreedyShrink: u32 = 32768
+// Draw a feathered drop shadow behind the box using shadow_color/shadow_softness/shadow_offset.
+pub const DrawShadow: u32 = 65536
+// Draw an uploaded RGBA image (image_id / image_uv), clipped by radius and tinted by foreground.
+pub const DrawImage: u32 = 131072
+// Word-wrap DrawText across multiple lines within the box's resolved width.
+pub const WrapText: u32 = 262144
+// Draw an interactive vertical scrollbar thumb when ScrollY content overflows.
+pub const DrawScrollbar: u32 = 524288
+// Draw an interactive horizontal scrollbar thumb when ScrollX content overflows.
+pub const DrawScrollbarX: u32 = 1048576
+// Draw a linear gradient background from background to gradient_color.
+pub const DrawGradient: u32 = 2097152
+// When DrawGradient is set, run top-to-bottom instead of left-to-right.
+pub const GradientVertical: u32 = 4194304
+// Draw a polyline chart scaled into the box's content area using box.points.
+pub const DrawLines: u32 = 8388608
+
+pub enum Align { Start, Center, End }
+pub enum Cursor { Arrow, Text, Hand, ResizeX, ResizeY }
+
+pub struct Theme {
+  background: ui.Color,
+  surface: ui.Color,
+  control: ui.Color,
+  hover: ui.Color,
+  active: ui.Color,
+  border: ui.Color,
+  text: ui.Color,
+  muted: ui.Color,
+  accent: ui.Color,
+  shadow: ui.Color,
+  success: ui.Color,
+  warning: ui.Color,
+  danger: ui.Color,
+  radius: i32,
+  border_width: i32,
+}
+
+// Matches historical box defaults exactly for full backwards compatibility.
+pub const DefaultTheme: Theme = Theme{
+  background: ui.Color{ r: 24, g: 26, b: 32, a: 255 },
+  surface: ui.Color{ r: 34, g: 38, b: 48, a: 255 },
+  control: ui.Color{ r: 48, g: 52, b: 60, a: 255 },
+  hover: ui.Color{ r: 64, g: 76, b: 92, a: 255 },
+  active: ui.Color{ r: 38, g: 105, b: 165, a: 255 },
+  border: ui.Color{ r: 72, g: 78, b: 90, a: 255 },
+  text: ui.Color{ r: 235, g: 239, b: 244, a: 255 },
+  muted: ui.Color{ r: 150, g: 160, b: 178, a: 255 },
+  accent: ui.Color{ r: 76, g: 148, b: 255, a: 255 },
+  shadow: ui.Color{ r: 0, g: 0, b: 0, a: 96 },
+  success: ui.Color{ r: 74, g: 214, b: 146, a: 255 },
+  warning: ui.Color{ r: 245, g: 184, b: 78, a: 255 },
+  danger: ui.Color{ r: 244, g: 108, b: 112, a: 255 },
+  radius: 6,
+  border_width: 1,
+}
+
+pub const DarkTheme: Theme = Theme{
+  background: ui.Color{ r: 15, g: 18, b: 25, a: 255 },
+  surface: ui.Color{ r: 28, g: 33, b: 46, a: 255 },
+  control: ui.Color{ r: 40, g: 47, b: 64, a: 255 },
+  hover: ui.Color{ r: 54, g: 64, b: 86, a: 255 },
+  active: ui.Color{ r: 76, g: 148, b: 255, a: 255 },
+  border: ui.Color{ r: 255, g: 255, b: 255, a: 28 },
+  text: ui.Color{ r: 236, g: 241, b: 248, a: 255 },
+  muted: ui.Color{ r: 148, g: 160, b: 182, a: 255 },
+  accent: ui.Color{ r: 76, g: 148, b: 255, a: 255 },
+  shadow: ui.Color{ r: 0, g: 0, b: 0, a: 105 },
+  success: ui.Color{ r: 74, g: 214, b: 146, a: 255 },
+  warning: ui.Color{ r: 245, g: 184, b: 78, a: 255 },
+  danger: ui.Color{ r: 244, g: 108, b: 112, a: 255 },
+  radius: 7,
+  border_width: 1,
+}
+
+pub const LightTheme: Theme = Theme{
+  background: ui.Color{ r: 240, g: 243, b: 249, a: 255 },
+  surface: ui.Color{ r: 255, g: 255, b: 255, a: 255 },
+  control: ui.Color{ r: 235, g: 240, b: 248, a: 255 },
+  hover: ui.Color{ r: 218, g: 226, b: 240, a: 255 },
+  active: ui.Color{ r: 38, g: 108, b: 232, a: 255 },
+  border: ui.Color{ r: 22, g: 34, b: 56, a: 32 },
+  text: ui.Color{ r: 22, g: 28, b: 40, a: 255 },
+  muted: ui.Color{ r: 96, g: 108, b: 130, a: 255 },
+  accent: ui.Color{ r: 38, g: 108, b: 232, a: 255 },
+  shadow: ui.Color{ r: 18, g: 30, b: 55, a: 42 },
+  success: ui.Color{ r: 24, g: 148, b: 86, a: 255 },
+  warning: ui.Color{ r: 196, g: 124, b: 18, a: 255 },
+  danger: ui.Color{ r: 208, g: 56, b: 64, a: 255 },
+  radius: 7,
+  border_width: 1,
+}
 
 pub enum SizeKind { None, Pixels, Text, Parent, Children }
 
@@ -65,17 +157,38 @@ pub struct Box {
   height: Size,
   // Container inset in physical pixels.
   padding: [2]f32,
+  // Spacing between non-floating children along axis, in physical pixels.
+  gap: f32,
+  // Cross-axis alignment of non-floating children.
+  align: Align,
   text: []const u8,
   background: ui.Color,
+  gradient_color: ui.Color,
   border: ui.Color,
+  border_width: i32,
   foreground: ui.Color,
   hot_color: ui.Color,
   active_color: ui.Color,
-  // Corner radius in pixels for the background.
+  // Drop shadow settings when DrawShadow is set.
+  shadow_color: ui.Color,
+  shadow_softness: i32,
+  shadow_offset: [2]i32,
+  // Corner radius in pixels for the background, border, shadow, and image.
   radius: i32,
+  // Font slot registered with register_font (0 is the default font).
+  font_id: u16,
+  // Image handle and normalized UVs when DrawImage is set.
+  image_id: u32,
+  image_uv: [4]f32,
   // Pixel offset and selection span for editable text. Reset by build.
   text_offset: f32,
   selection: [2]f32,
+  // Byte selection range and optional caret byte offset (-1 hidden) for WrapText.
+  wrap_sel: [2]usize,
+  wrap_caret: i32,
+  // Normalized [0..1] polyline points and stroke width when DrawLines is set.
+  points: []const [2]f32,
+  line_width: f32,
   // Floating boxes take this position relative to the parent's content.
   floating: [2]f32,
   // Tree links, rebuilt every frame.
@@ -108,9 +221,9 @@ pub struct Input {
   scroll_x: f32, scroll_y: f32,
   // UTF-8 text typed this frame, and editing keys pressed this frame.
   text: []const u8,
-  backspace: bool, delete: bool, left: bool, right: bool, home: bool, end: bool,
+  backspace: bool, delete: bool, left: bool, right: bool, up: bool, down_key: bool, home: bool, end: bool,
   enter: bool, escape: bool, tab: bool, shift: bool, control: bool, select_all: bool,
-  copy: bool, cut: bool, paste: bool,
+  copy: bool, cut: bool, paste: bool, undo: bool, redo: bool,
   // The clipboard text offered for paste this frame.
   clipboard: []const u8,
   // The input method's in-progress composition (preedit), shown at the focused
@@ -139,6 +252,14 @@ pub struct Signal {
 
 const bucket_count: usize = 4096
 const parent_limit: usize = 256
+const id_limit: usize = 64
+const font_limit: usize = 16
+
+struct FontMetric {
+  measure: fn(rawptr, []const u8) f32,
+  data: rawptr,
+  line_height: f32,
+}
 
 pub nocopy struct State {
   persistent: rawptr,
@@ -148,6 +269,8 @@ pub nocopy struct State {
   root: *Box,
   parents: [parent_limit]*Box,
   depth: usize,
+  id_stack: [id_limit]u64,
+  id_depth: usize,
   input: Input,
   previous_down: bool,
   press_x: f32, press_y: f32,
@@ -159,6 +282,13 @@ pub nocopy struct State {
   measure: fn(rawptr, []const u8) f32,
   measure_data: rawptr,
   line_height: f32,
+  // Optional extra font slots registered via register_font (slot 0 uses measure/line_height).
+  fonts: [font_limit]FontMetric,
+  font_count: usize,
+  // Active color/radius theme applied to new boxes.
+  theme: Theme,
+  // Desired mouse cursor shape for the current frame; pass to window.set_cursor.
+  cursor: Cursor,
   // Seconds for animations to close half their remaining distance.
   half_life: f32,
   // Keyboard focus, and text that a copy or cut this frame produced.
@@ -199,9 +329,51 @@ pub fn push_state<C>(measure: fn(*C, []const u8) f32, measure_data: *C, line_hei
   state.measure = #cast(fn(rawptr, []const u8) f32, measure)
   state.measure_data = measure_data
   state.line_height = line_height
+  state.fonts[0] = FontMetric{ measure: state.measure, data: measure_data, line_height: line_height }
+  state.font_count = 1
+  state.theme = DefaultTheme
+  state.cursor = .Arrow
   state.half_life = 0.04
   state.scale = 1.0
   return state
+}
+
+pub fn set_theme(state: *State, theme: Theme) {
+  state.theme = theme
+}
+
+pub fn set_cursor(state: *State, cursor: Cursor) {
+  state.cursor = cursor
+}
+
+// Registers an additional font metric slot (1..15) for multi-font UIs.
+// Returns the assigned font_id, or 0 if the table is full.
+pub fn register_font<C>(state: *State, measure: fn(*C, []const u8) f32, measure_data: *C, line_height: f32) u16 {
+  if state.font_count >= font_limit { return 0 }
+  id := state.font_count
+  state.fonts[id] = FontMetric{
+    measure: #cast(fn(rawptr, []const u8) f32, measure),
+    data: measure_data,
+    line_height: line_height,
+  }
+  state.font_count += 1
+  return #cast(u16, id)
+}
+
+fn measure_text(state: *const State, font_id: u16, text: []const u8) f32 {
+  if font_id != 0 && font_id < state.font_count {
+    metric := state.fonts[font_id]
+    if metric.measure != nil { return metric.measure(metric.data, text) }
+  }
+  return state.measure(state.measure_data, text)
+}
+
+fn font_line_height(state: *const State, font_id: u16) f32 {
+  if font_id != 0 && font_id < state.font_count {
+    metric := state.fonts[font_id]
+    if metric.line_height > 0.0 { return metric.line_height }
+  }
+  return state.line_height
 }
 
 // The visible part of a label: text before "##" is shown, the whole label is
@@ -268,29 +440,19 @@ fn lookup(state: *const State, value: u64) *Box {
   return nil
 }
 
-fn unlink(state: *State, target: *Box) {
-  slot := &state.buckets[#cast(usize, target.key % bucket_count)]
-  for slot.* != nil {
-    if slot.* == target {
-      slot.* = target.hash_next
-      return
-    }
-    slot = &slot.*.hash_next
-  }
-}
-
 // Boxes not built in the previous frame return to the free list.
 fn collect(state: *State) {
   for i in 0..bucket_count {
-    at := state.buckets[i]
-    for at != nil {
-      following := at.hash_next
+    slot := &state.buckets[i]
+    for slot.* != nil {
+      at := slot.*
       if at.touched + 1 < state.frame_index {
-        unlink(state, at)
+        slot.* = at.hash_next
         at.hash_next = state.free
         state.free = at
+      } else {
+        slot = &at.hash_next
       }
-      at = following
     }
   }
 }
@@ -316,6 +478,27 @@ pub fn pop_parent(state: *State) {
 
 pub fn parent(state: *State) *Box {
   return top(state)
+}
+
+// Pushes a numeric scope ID onto the state's key stack so widgets built in a
+// loop automatically get distinct, stable keys without mutating Box.key.
+pub fn push_id(state: *State, id: u64) {
+  if state.id_depth == id_limit {
+    #panic("UI box ID nesting exceeds 64")
+  }
+  prev: u64 = 0
+  if state.id_depth != 0 {
+    prev = state.id_stack[state.id_depth - 1]
+  }
+  state.id_stack[state.id_depth] = key_number(prev, id)
+  state.id_depth += 1
+}
+
+pub fn pop_id(state: *State) {
+  if state.id_depth == 0 {
+    #panic("UI box ID stack underflow")
+  }
+  state.id_depth -= 1
 }
 
 // Builds a box under the current parent. A key built twice in one frame gets
@@ -352,15 +535,29 @@ pub fn build_key(state: *State, flags: u32, value: u64, text: []const u8) *Box {
   box.width = children(1.0)
   box.height = children(1.0)
   box.text = text
-  box.background = ui.Color{ r: 48, g: 52, b: 60, a: 255 }
-  box.border = ui.Color{ r: 72, g: 78, b: 90, a: 255 }
-  box.foreground = ui.Color{ r: 235, g: 239, b: 244, a: 255 }
-  box.hot_color = ui.Color{ r: 64, g: 76, b: 92, a: 255 }
-  box.active_color = ui.Color{ r: 38, g: 105, b: 165, a: 255 }
+  box.background = state.theme.control
+  box.gradient_color = state.theme.accent
+  box.border = state.theme.border
+  box.border_width = state.theme.border_width
+  box.foreground = state.theme.text
+  box.hot_color = state.theme.hover
+  box.active_color = state.theme.active
+  box.shadow_color = state.theme.shadow
+  box.shadow_softness = 12
+  box.shadow_offset = [0, 4]
   box.padding = [0.0, 0.0]
+  box.gap = 0.0
+  box.align = .Start
   box.text_offset = 0.0
   box.selection = [0.0, 0.0]
+  box.wrap_sel = [0, 0]
+  box.wrap_caret = -1
+  box.points = []
+  box.line_width = 2.0
   box.radius = 0
+  box.font_id = 0
+  box.image_id = 0
+  box.image_uv = [0.0, 0.0, 1.0, 1.0]
   box.first = nil
   box.last = nil
   box.next = nil
@@ -380,6 +577,9 @@ pub fn build(state: *State, flags: u32, label: []const u8) *Box in region {
   seed: u64 = 0
   if state.depth != 0 {
     seed = top(state).key
+  }
+  if state.id_depth != 0 {
+    seed = key_number(seed, state.id_stack[state.id_depth - 1])
   }
   shown := display_text(label)
   copied := #clone(shown)
@@ -440,6 +640,7 @@ pub fn begin(state: *State, input: Input, width: f32, height: f32, dt: f32) {
   state.dt = dt
   state.hot = state.next_hot
   state.next_hot = 0
+  state.cursor = .Arrow
   state.copied = ""
   state.text_input = false
   state.text_input_anchor = nil
@@ -454,6 +655,7 @@ pub fn begin(state: *State, input: Input, width: f32, height: f32, dt: f32) {
     state.press_y = input.y
   }
   state.depth = 0
+  state.id_depth = 0
   root := build_key(state, Clip, 1, "")
   root.width = pixels(width, 1.0)
   root.height = pixels(height, 1.0)
@@ -497,6 +699,11 @@ pub fn signal(state: *State, box: *Box) Signal {
         result.dragging = true
       }
     }
+    if result.hovered || result.dragging {
+      if state.cursor == .Arrow {
+        state.cursor = .Hand
+      }
+    }
   }
   if (box.flags & Focusable) != 0 && state.focused == box.key && input.enter && !input.tab && input.correction == nil && !input.composition_handled && input.composition.len == 0 {
     result.clicked = true
@@ -527,15 +734,83 @@ fn scrolls(box: *const Box, axis: usize) bool {
   return (box.flags & ScrollY) != 0
 }
 
+struct WrappedLine { start: usize, end: usize, next: usize }
+
+fn wrap_next_line(state: *const State, font_id: u16, text: []const u8, start: usize, max_width: f32) WrappedLine {
+  if start >= text.len { return WrappedLine{ start: start, end: start, next: start } }
+  pos := start
+  last_break_end: usize = start
+  last_break_next: usize = start
+  has_break := false
+  for pos < text.len {
+    if text[pos] == 10 {
+      end := pos
+      if end > start && text[end - 1] == 13 {
+        end -= 1
+      }
+      return WrappedLine{ start: start, end: end, next: pos + 1 }
+    }
+    step := next_boundary(text, pos)
+    if step <= pos {
+      step = pos + 1
+    }
+    if text[pos] == 32 || text[pos] == 9 {
+      if measure_text(state, font_id, text[start..pos]) <= max_width || !has_break {
+        last_break_end = pos
+        last_break_next = step
+        has_break = true
+      }
+    }
+    if max_width > 0.0 && measure_text(state, font_id, text[start..step]) > max_width {
+      if has_break && last_break_end > start {
+        return WrappedLine{ start: start, end: last_break_end, next: last_break_next }
+      }
+      if pos > start { return WrappedLine{ start: start, end: pos, next: pos } }
+      return WrappedLine{ start: start, end: step, next: step }
+    }
+    pos = step
+  }
+  return WrappedLine{ start: start, end: text.len, next: text.len }
+}
+
+fn wrapped_line_count(state: *const State, font_id: u16, text: []const u8, max_width: f32) usize {
+  if text.len == 0 { return 1 }
+  count: usize = 0
+  pos: usize = 0
+  for pos < text.len {
+    line := wrap_next_line(state, font_id, text, pos, max_width)
+    count += 1
+    if line.next <= pos { break }
+    pos = line.next
+  }
+  if text[text.len - 1] == 10 {
+    count += 1
+  }
+  if count == 0 { return 1 }
+  return count
+}
+
 fn standalone(state: *State, box: *Box, axis: usize) {
   semantic := size_of(box, axis)
   if semantic.kind == .Pixels {
     box.size[axis] = semantic.value * state.scale
   } else if semantic.kind == .Text {
     if axis == 0 {
-      box.size[0] = state.measure(state.measure_data, box.text) + 2.0 * semantic.value * state.scale + 2.0 * box.padding[axis]
+      box.size[0] = measure_text(state, box.font_id, box.text) + 2.0 * semantic.value * state.scale + 2.0 * box.padding[axis]
     } else {
-      box.size[1] = state.line_height + 2.0 * semantic.value * state.scale + 2.0 * box.padding[axis]
+      lh := font_line_height(state, box.font_id)
+      lines: usize = 1
+      if (box.flags & WrapText) != 0 && box.text.len != 0 {
+        inset_x := box.padding[0]
+        if inset_x <= 0.0 {
+          inset_x = 4.0
+        }
+        wrap_width := box.size[0] - 2.0 * inset_x
+        if wrap_width > 0.0 {
+          lines = wrapped_line_count(state, box.font_id, box.text, wrap_width)
+        }
+      }
+      box.size[1] = #cast(f32, lines) * lh + 2.0 * semantic.value * state.scale + 2.0 * box.padding[axis]
     }
   }
   child := box.first
@@ -574,11 +849,16 @@ fn downward(box: *Box, axis: usize) {
   }
   if size_of(box, axis).kind == .Children {
     total: f32 = 0.0
+    count: usize = 0
     child = box.first
     for child != nil {
       if !floating(child, axis) {
         if box.axis == axis {
+          if count > 0 && box.gap > 0.0 {
+            total += box.gap
+          }
           total += child.size[axis]
+          count += 1
         } else if child.size[axis] > total {
           total = child.size[axis]
         }
@@ -599,11 +879,16 @@ fn violations(box: *Box, axis: usize) {
     if box.axis == axis {
       total: f32 = 0.0
       slack: f32 = 0.0
+      count: usize = 0
       child := box.first
       for child != nil {
         if !floating(child, axis) {
+          if count > 0 && box.gap > 0.0 {
+            total += box.gap
+          }
           total += child.size[axis]
           slack += child.size[axis] * (1.0 - size_of(child, axis).strictness)
+          count += 1
         }
         child = child.next
       }
@@ -661,16 +946,28 @@ fn violations(box: *Box, axis: usize) {
 fn positions(box: *Box, axis: usize) {
   cursor: f32 = box.padding[axis]
   extent: f32 = 0.0
+  placed: usize = 0
+  available := box.size[axis] - 2.0 * box.padding[axis]
   child := box.first
   for child != nil {
     if floating(child, axis) {
       child.position[axis] = child.floating[axis]
     } else {
       if box.axis == axis {
+        if placed > 0 && box.gap > 0.0 {
+          cursor += box.gap
+        }
         child.position[axis] = cursor
         cursor += child.size[axis]
+        placed += 1
       } else {
-        child.position[axis] = box.padding[axis]
+        if box.align == .Center {
+          child.position[axis] = box.padding[axis] + (available - child.size[axis]) * 0.5
+        } else if box.align == .End {
+          child.position[axis] = box.padding[axis] + (available - child.size[axis])
+        } else {
+          child.position[axis] = box.padding[axis]
+        }
       }
       if child.position[axis] + child.size[axis] > extent {
         extent = child.position[axis] + child.size[axis]
@@ -802,39 +1099,146 @@ fn area(rect: [4]f32) ui.Rect {
 
 fn draw(state: *State, context: *ui.Context, box: *const Box) in region {
   bounds := area(box.rect)
-  if (box.flags & DrawBackground) != 0 {
-    tint := box.background
-    if (box.flags & Focusable) != 0 && state.focused == box.key {
-      tint = box.hot_color
+  if (box.flags & DrawShadow) != 0 && box.shadow_color.a != 0 {
+    shadow_bounds := ui.Rect{
+      x: bounds.x + box.shadow_offset[0],
+      y: bounds.y + box.shadow_offset[1],
+      width: bounds.width,
+      height: bounds.height,
     }
-    if (box.flags & HotAnimation) != 0 {
-      tint = mix(tint, box.hot_color, box.hot_t)
-    }
-    if (box.flags & ActiveAnimation) != 0 {
-      tint = mix(tint, box.active_color, box.active_t)
-    }
-    ui.rounded_rectangle(context, bounds, box.radius, tint)
+    ui.shadow_rectangle(context, shadow_bounds, box.radius, box.shadow_softness, box.shadow_color)
   }
-  if (box.flags & DrawBorder) != 0 && box.radius == 0 {
-    ui.outline(context, bounds, box.border)
+  has_grad := (box.flags & DrawGradient) != 0
+  has_bg := (box.flags & DrawBackground) != 0
+  has_border := (box.flags & DrawBorder) != 0 && box.border_width > 0 && box.border.a != 0
+  if has_grad {
+    ui.gradient_rectangle(context, bounds, box.radius, box.background, box.gradient_color, (box.flags & GradientVertical) != 0)
+    if has_border {
+      ui.bordered_rectangle(context, bounds, box.radius, ui.Color{}, box.border_width, box.border)
+    }
+  } else if has_bg || has_border {
+    tint := ui.Color{}
+    if has_bg {
+      tint = box.background
+      if (box.flags & Focusable) != 0 && state.focused == box.key {
+        tint = box.hot_color
+      }
+      if (box.flags & HotAnimation) != 0 {
+        tint = mix(tint, box.hot_color, box.hot_t)
+      }
+      if (box.flags & ActiveAnimation) != 0 {
+        tint = mix(tint, box.active_color, box.active_t)
+      }
+    }
+    if has_border {
+      ui.bordered_rectangle(context, bounds, box.radius, tint, box.border_width, box.border)
+    } else {
+      ui.rounded_rectangle(context, bounds, box.radius, tint)
+    }
+  }
+  if (box.flags & DrawImage) != 0 && box.image_id != 0 {
+    ui.image_uv(context, bounds, box.image_id, box.image_uv, box.radius, box.foreground)
   }
   saved := context.clip
   if (box.flags & Clip) != 0 {
     _ = ui.push_clip(context, bounds)
   }
+  if (box.flags & DrawLines) != 0 && box.points.len >= 2 && box.size[0] > 4.0 && box.size[1] > 4.0 {
+    px0 := box.rect[0] + box.padding[0]
+    py0 := box.rect[1] + box.padding[1]
+    pw := box.size[0] - 2.0 * box.padding[0]
+    ph := box.size[1] - 2.0 * box.padding[1]
+    if pw > 1.0 && ph > 1.0 {
+      prev_x := px0 + box.points[0][0] * pw
+      prev_y := py0 + (1.0 - box.points[0][1]) * ph
+      for i in 1..box.points.len {
+        nx := px0 + box.points[i][0] * pw
+        ny := py0 + (1.0 - box.points[i][1]) * ph
+        ui.line(context, prev_x, prev_y, nx, ny, box.line_width * state.scale, box.foreground)
+        prev_x = nx
+        prev_y = ny
+      }
+    }
+  }
+  lh := font_line_height(state, box.font_id)
   if box.selection[1] > box.selection[0] {
     ui.rectangle(context, ui.Rect{ x: whole(box.rect[0] + 4.0 + box.selection[0] - box.text_offset),
-      y: whole(box.rect[1] + (box.size[1] - state.line_height) / 2.0),
-      width: whole(box.selection[1] - box.selection[0]), height: whole(state.line_height) }, box.active_color)
+      y: whole(box.rect[1] + (box.size[1] - lh) / 2.0),
+      width: whole(box.selection[1] - box.selection[0]), height: whole(lh) }, box.active_color)
   }
-  if (box.flags & DrawText) != 0 && box.text.len != 0 {
-    width := state.measure(state.measure_data, box.text)
-    x := box.rect[0] + 4.0 - box.text_offset
-    if (box.flags & CenterText) != 0 {
-      x = box.rect[0] + (box.size[0] - width) / 2.0
+  if (box.flags & DrawText) != 0 && (box.text.len != 0 || box.wrap_caret >= 0) {
+    if (box.flags & WrapText) != 0 {
+      inset_x := box.padding[0]
+      if inset_x <= 0.0 {
+        inset_x = 4.0
+      }
+      inset_y := box.padding[1]
+      wrap_width := box.size[0] - 2.0 * inset_x
+      pos: usize = 0
+      y := box.rect[1] + inset_y - box.view[1]
+      sel_lo := box.wrap_sel[0]
+      sel_hi := box.wrap_sel[1]
+      if sel_lo > sel_hi {
+        tmp := sel_lo
+        sel_lo = sel_hi
+        sel_hi = tmp
+      }
+      caret_drawn := false
+      if box.text.len == 0 && box.wrap_caret >= 0 {
+        ui.rectangle(context, ui.Rect{ x: whole(box.rect[0] + inset_x), y: whole(y), width: 2, height: whole(lh) }, box.foreground)
+        caret_drawn = true
+      }
+      for pos < box.text.len {
+        line := wrap_next_line(state, box.font_id, box.text, pos, wrap_width)
+        segment := box.text[line.start..line.end]
+        seg_w := measure_text(state, box.font_id, segment)
+        x := box.rect[0] + inset_x
+        if (box.flags & CenterText) != 0 {
+          x = box.rect[0] + (box.size[0] - seg_w) / 2.0
+        }
+        // Highlight intersecting selection range on this wrapped line.
+        if sel_hi > sel_lo && sel_hi > line.start && sel_lo < line.next {
+          hl_start := sel_lo
+          if hl_start < line.start { hl_start = line.start }
+          hl_end := sel_hi
+          if hl_end > line.end { hl_end = line.end }
+          x0 := x + measure_text(state, box.font_id, box.text[line.start..hl_start])
+          x1 := x + measure_text(state, box.font_id, box.text[line.start..hl_end])
+          if sel_hi > line.end && x1 <= x0 + 2.0 {
+            x1 = x0 + 6.0
+          }
+          if x1 > x0 {
+            ui.rectangle(context, ui.Rect{ x: whole(x0), y: whole(y), width: whole(x1 - x0), height: whole(lh) }, box.active_color)
+          }
+        }
+        if segment.len != 0 {
+          ui.label_font(context, ui.Rect{ x: whole(x), y: whole(y), width: whole(seg_w) + 1, height: whole(lh) }, segment, box.foreground, box.font_id)
+        }
+        if box.wrap_caret >= 0 && !caret_drawn {
+          c := #cast(usize, box.wrap_caret)
+          on_this_line := (c >= line.start && c <= line.end) && (c < line.end || line.next >= box.text.len || (line.end < box.text.len && box.text[line.end] == 10))
+          if on_this_line {
+            cx := x + measure_text(state, box.font_id, box.text[line.start..c])
+            ui.rectangle(context, ui.Rect{ x: whole(cx), y: whole(y), width: 2, height: whole(lh) }, box.foreground)
+            caret_drawn = true
+          }
+        }
+        y += lh
+        if line.next <= pos { break }
+        pos = line.next
+      }
+      if box.wrap_caret >= 0 && !caret_drawn {
+        ui.rectangle(context, ui.Rect{ x: whole(box.rect[0] + inset_x), y: whole(y), width: 2, height: whole(lh) }, box.foreground)
+      }
+    } else {
+      width := measure_text(state, box.font_id, box.text)
+      x := box.rect[0] + 4.0 - box.text_offset
+      if (box.flags & CenterText) != 0 {
+        x = box.rect[0] + (box.size[0] - width) / 2.0
+      }
+      y := box.rect[1] + (box.size[1] - lh) / 2.0
+      ui.label_font(context, ui.Rect{ x: whole(x), y: whole(y), width: whole(width) + 1, height: whole(lh) }, box.text, box.foreground, box.font_id)
     }
-    y := box.rect[1] + (box.size[1] - state.line_height) / 2.0
-    ui.label(context, ui.Rect{ x: whole(x), y: whole(y), width: whole(width) + 1, height: whole(state.line_height) }, box.text, box.foreground)
   }
   child := box.first
   for child != nil {
@@ -858,6 +1262,9 @@ pub fn end(state: *State, context: *ui.Context) in region {
 pub fn layout(state: *State) {
   if state.depth != 1 {
     #panic("UI box parents not popped before end")
+  }
+  if state.id_depth != 0 {
+    #panic("UI box IDs not popped before end")
   }
   for axis in 0..2 {
     standalone(state, state.root, axis)
@@ -937,8 +1344,8 @@ pub fn needs_frame(state: *const State, input: Input) bool {
   if input.down != state.previous_down || input.down || input.scroll_x != 0.0 || input.scroll_y != 0.0 || input.text.len != 0 {
     return true
   }
-  if input.backspace || input.delete || input.left || input.right || input.home || input.end || input.enter || input.escape ||
-    input.tab || input.select_all || input.copy || input.cut || input.paste {
+  if input.backspace || input.delete || input.left || input.right || input.up || input.down_key || input.home || input.end || input.enter || input.escape ||
+    input.tab || input.select_all || input.copy || input.cut || input.paste || input.undo || input.redo {
     return true
   }
   return hit(state, input.x, input.y) != state.hot

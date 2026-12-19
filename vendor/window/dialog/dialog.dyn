@@ -1,0 +1,106 @@
+use io "core/io"
+use process "std/process"
+
+// Native OS file and folder picker dialogs without extra link dependencies.
+// Uses zenity / kdialog on Linux (which integrate with XDG Desktop Portal /
+// GTK / KDE file choosers) and osascript on macOS. Returns the chosen path
+// trimmed of trailing newlines, or empty string when the user cancels; fails
+// with .Unsupported when no native dialog helper is available.
+
+fn trim_trailing_newlines(text: str) str {
+  end := text.len
+  for end > 0 && (text[end - 1] == '\n' || text[end - 1] == '\r') {
+    end -= 1
+  }
+  return text[..end]
+}
+
+fn run_dialog(args: []const str) str!io.IoErr in region out {
+  region scratch {
+    captured := try process.run(args)
+    if captured.exit.code != 0 { return "" }
+    trimmed := trim_trailing_newlines(captured.output)
+    in out {
+      return #clone(trimmed)
+    }
+  }
+}
+
+// Opens a native single-file selection dialog. title may be empty for the
+// platform default. Returns "" if cancelled.
+pub fn open_file(title: str) str!io.IoErr in region out {
+  label := title
+  if label.len == 0 {
+    label = "Open File"
+  }
+  region scratch {
+    zenity := process.find_executable("zenity") catch ""
+    if zenity.len != 0 {
+      args: [4]str = [zenity, "--file-selection", "--title", label]
+      in out { return try run_dialog(args[..]) }
+    }
+    kdialog := process.find_executable("kdialog") catch ""
+    if kdialog.len != 0 {
+      kargs: [5]str = [kdialog, "--title", label, "--getopenfilename", "."]
+      in out { return try run_dialog(kargs[..]) }
+    }
+    osascript := process.find_executable("osascript") catch ""
+    if osascript.len != 0 {
+      args: [3]str = [osascript, "-e", "POSIX path of (choose file)"]
+      in out { return try run_dialog(args[..]) }
+    }
+  }
+  fail .Unsupported
+}
+
+// Opens a native save-file dialog. Returns "" if cancelled.
+pub fn save_file(title: str) str!io.IoErr in region out {
+  label := title
+  if label.len == 0 {
+    label = "Save File"
+  }
+  region scratch {
+    zenity := process.find_executable("zenity") catch ""
+    if zenity.len != 0 {
+      args: [6]str = [zenity, "--file-selection", "--save", "--confirm-overwrite", "--title", label]
+      in out { return try run_dialog(args[..]) }
+    }
+    kdialog := process.find_executable("kdialog") catch ""
+    if kdialog.len != 0 {
+      kargs: [5]str = [kdialog, "--title", label, "--getsavefilename", "."]
+      in out { return try run_dialog(kargs[..]) }
+    }
+    osascript := process.find_executable("osascript") catch ""
+    if osascript.len != 0 {
+      args: [3]str = [osascript, "-e", "POSIX path of (choose file name)"]
+      in out { return try run_dialog(args[..]) }
+    }
+  }
+  fail .Unsupported
+}
+
+// Opens a native directory selection dialog. Returns "" if cancelled.
+pub fn open_folder(title: str) str!io.IoErr in region out {
+  label := title
+  if label.len == 0 {
+    label = "Select Folder"
+  }
+  region scratch {
+    zenity := process.find_executable("zenity") catch ""
+    if zenity.len != 0 {
+      args: [5]str = [zenity, "--file-selection", "--directory", "--title", label]
+      in out { return try run_dialog(args[..]) }
+    }
+    kdialog := process.find_executable("kdialog") catch ""
+    if kdialog.len != 0 {
+      kargs: [5]str = [kdialog, "--title", label, "--getexistingdirectory", "."]
+      in out { return try run_dialog(kargs[..]) }
+    }
+    osascript := process.find_executable("osascript") catch ""
+    if osascript.len != 0 {
+      args: [3]str = [osascript, "-e", "POSIX path of (choose folder)"]
+      in out { return try run_dialog(args[..]) }
+    }
+  }
+  fail .Unsupported
+}

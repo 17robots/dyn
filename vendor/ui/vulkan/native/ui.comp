@@ -1,28 +1,156 @@
 #version 450
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0,std430) buffer Storage { uint words[]; } s;
+
+uvec4 unpack_rgba(uint p){
+ return uvec4(p&255u,(p>>8)&255u,(p>>16)&255u,p>>24);
+}
+
+uvec4 blend_over(uvec4 old,uvec3 rgb,uint alpha){
+ if(alpha==0u)return old;
+ if(alpha==255u)return uvec4(rgb,255u);
+ uint denominator=alpha*255u+old.a*(255u-alpha);
+ uvec3 out_rgb=(rgb*alpha*255u+old.rgb*old.a*(255u-alpha)+denominator/2u)/denominator;
+ uint out_a=(denominator+127u)/255u;
+ return uvec4(out_rgb,out_a);
+}
+
+float sdf_box(vec2 p,vec2 pos,vec2 size,float radius,float soft){
+ vec2 half_sz=size*0.5;
+ vec2 inner=max(half_sz-vec2(soft),vec2(0.0));
+ float r=clamp(radius,0.0,min(inner.x,inner.y));
+ vec2 q=abs(p-(pos+half_sz))-(inner-vec2(r));
+ return length(max(q,vec2(0.0)))+min(max(q.x,q.y),0.0)-r;
+}
+
+uint clamp_u(int v,int limit){
+ if(v<0)return 0u;
+ if(v>=limit)return uint(limit-1);
+ return uint(v);
+}
+
 void main() {
  uint x=gl_GlobalInvocationID.x,y=gl_GlobalInvocationID.y;
  uint width=s.words[0],height=s.words[1];
  if(x>=width||y>=height)return;
  uint destination=s.words[4]+y*width+x;
  uint packed=s.words[destination];
- uvec4 old=uvec4(packed&255u,(packed>>8)&255u,(packed>>16)&255u,packed>>24);
+ uvec4 old=unpack_rgba(packed);
+ uint payload_base=s.words[3];
+ vec2 p=vec2(float(x)+0.5,float(y)+0.5);
  for(uint i=0u;i<s.words[2];++i){
   uint at=8u+i*8u;
   uint left=s.words[at],top=s.words[at+1u],right=s.words[at+2u],bottom=s.words[at+3u];
   if(x<left||x>=right||y<top||y>=bottom)continue;
-  uint tint=s.words[at+4u],coverage=255u;
-  if(s.words[at+5u]!=0u){
-   uint index=s.words[at+6u]+(y-top)*(right-left)+(x-left);
-   coverage=(s.words[s.words[3]+index/4u]>>((index%4u)*8u))&255u;
+  uint tint_u=s.words[at+4u];
+  uint kind=s.words[at+5u];
+  uint offset=s.words[at+6u];
+  if(kind==0u||kind==1u){
+   uint coverage=255u;
+   if(kind==1u){
+    uint index=offset+(y-top)*(right-left)+(x-left);
+    coverage=(s.words[payload_base+index/4u]>>((index%4u)*8u))&255u;
+   }
+   uint alpha=((tint_u>>24)*coverage+127u)/255u;
+   uvec3 rgb=uvec3(tint_u&255u,(tint_u>>8)&255u,(tint_u>>16)&255u);
+   old=blend_over(old,rgb,alpha);
+  }else if(kind==2u){
+   uint idx=(offset/4u)+(y-top)*(right-left)+(x-left);
+   uvec4 px=unpack_rgba(s.words[payload_base+idx]);
+   uint alpha=(px.a*(tint_u>>24)+127u)/255u;
+   old=blend_over(old,px.rgb,alpha);
+  }else if(kind==3u){
+   uint w=payload_base+offset/4u;
+   vec2 spos=vec2(float(int(s.words[w])),float(int(s.words[w+1u])));
+   vec2 ssz=vec2(float(int(s.words[w+2u])),float(int(s.words[w+3u])));
+   float rad=float(s.words[w+4u]);
+   float bw=float(s.words[w+5u]);
+   uint flags=s.words[w+6u];
+   float soft=float(flags&65535u);
+   uint grad=(flags>>16)&255u;
+   uvec4 fill=unpack_rgba(tint_u);
+   uvec4 brd=unpack_rgba(s.words[w+7u]);
+   if(grad!=0u){
+    float cov=rad>0.0?clamp(0.5-sdf_box(p,spos,ssz,rad,0.0),0.0,1.0):1.0;
+    uint cov_u=uint(cov*255.0+0.5);
+    if(cov_u!=0u){
+     float t=grad==2u?clamp((p.y-spos.y)/ssz.y,0.0,1.0):clamp((p.x-spos.x)/ssz.x,0.0,1.0);
+     vec4 c=mix(vec4(fill),vec4(brd),t);
+     uvec4 cu=uvec4(clamp(c,0.0,255.0)+0.5);
+     uint alpha=(cu.a*cov_u+127u)/255u;
+     old=blend_over(old,cu.rgb,alpha);
+    }
+   }else if(soft>0.0){
+    float d=sdf_box(p,spos,ssz,rad,soft);
+    float t=clamp((soft-d)/(2.0*soft),0.0,1.0);
+    uint cov_u=uint(t*t*(3.0-2.0*t)*255.0+0.5);
+    uint alpha=(fill.a*cov_u+127u)/255u;
+    old=blend_over(old,fill.rgb,alpha);
+   }else if(bw>0.0&&brd.a!=0u){
+    float d=sdf_box(p,spos,ssz,rad,0.0);
+    float outer_a=clamp(0.5-d,0.0,1.0);
+    if(outer_a>0.0){
+     float bt=clamp(0.5+d+bw,0.0,1.0);
+     float ba=(float(brd.a)/255.0)*bt;
+     float fa=float(fill.a)/255.0;
+     float oa=ba+fa*(1.0-ba);
+     if(oa>0.0){
+      vec3 orgb=(vec3(brd.rgb)*ba+vec3(fill.rgb)*fa*(1.0-ba))/oa;
+      uvec3 rgb_u=uvec3(clamp(orgb,0.0,255.0)+0.5);
+      uint alpha=uint(clamp(oa*outer_a,0.0,1.0)*255.0+0.5);
+      old=blend_over(old,rgb_u,alpha);
+     }
+    }
+   }else{
+    float d=sdf_box(p,spos,ssz,rad,0.0);
+    uint cov_u=uint(clamp(0.5-d,0.0,1.0)*255.0+0.5);
+    uint alpha=(fill.a*cov_u+127u)/255u;
+    old=blend_over(old,fill.rgb,alpha);
+   }
+  }else if(kind==4u){
+   uint w=payload_base+offset/4u;
+   vec2 a=vec2(uintBitsToFloat(s.words[w]),uintBitsToFloat(s.words[w+1u]));
+   vec2 b=vec2(uintBitsToFloat(s.words[w+2u]),uintBitsToFloat(s.words[w+3u]));
+   float half_t=uintBitsToFloat(s.words[w+4u]);
+   vec2 pa=p-a,ba=b-a;
+   float dn=dot(ba,ba);
+   float h=dn>0.0?clamp(dot(pa,ba)/dn,0.0,1.0):0.0;
+   float d=length(pa-ba*h)-half_t;
+   uint cov_u=uint(clamp(0.5-d,0.0,1.0)*255.0+0.5);
+   uvec4 fill=unpack_rgba(tint_u);
+   uint alpha=(fill.a*cov_u+127u)/255u;
+   old=blend_over(old,fill.rgb,alpha);
+  }else if(kind==5u){
+   uint w=payload_base+offset/4u;
+   vec2 spos=vec2(float(int(s.words[w])),float(int(s.words[w+1u])));
+   vec2 ssz=vec2(float(int(s.words[w+2u])),float(int(s.words[w+3u])));
+   float rad=float(s.words[w+4u]);
+   int iw=int(s.words[w+5u]),ih=int(s.words[w+6u]);
+   float u0=uintBitsToFloat(s.words[w+7u]),v0=uintBitsToFloat(s.words[w+8u]);
+   float u1=uintBitsToFloat(s.words[w+9u]),v1=uintBitsToFloat(s.words[w+10u]);
+   uint px_base=payload_base+s.words[w+11u];
+   uint cov_u=rad>0.0?uint(clamp(0.5-sdf_box(p,spos,ssz,rad,0.0),0.0,1.0)*255.0+0.5):255u;
+   if(cov_u!=0u){
+    float tx=(p.x-spos.x)/ssz.x;
+    float ty=(p.y-spos.y)/ssz.y;
+    float u=clamp(u0+(u1-u0)*tx,0.0,1.0);
+    float v=clamp(v0+(v1-v0)*ty,0.0,1.0);
+    float fx=u*float(iw)-0.5,fy=v*float(ih)-0.5;
+    int ix0=int(floor(fx)),iy0=int(floor(fy));
+    float wx=clamp(fx-float(ix0),0.0,1.0),wy=clamp(fy-float(iy0),0.0,1.0);
+    uint x0=clamp_u(ix0,iw),x1=clamp_u(ix0+1,iw);
+    uint y0=clamp_u(iy0,ih),y1=clamp_u(iy0+1,ih);
+    vec4 c00=vec4(unpack_rgba(s.words[px_base+y0*uint(iw)+x0]));
+    vec4 c10=vec4(unpack_rgba(s.words[px_base+y0*uint(iw)+x1]));
+    vec4 c01=vec4(unpack_rgba(s.words[px_base+y1*uint(iw)+x0]));
+    vec4 c11=vec4(unpack_rgba(s.words[px_base+y1*uint(iw)+x1]));
+    vec4 smp=(c00*(1.0-wx)+c10*wx)*(1.0-wy)+(c01*(1.0-wx)+c11*wx)*wy;
+    vec4 tn=vec4(unpack_rgba(tint_u))/255.0;
+    uvec4 cu=uvec4(clamp(smp*tn,0.0,255.0)+0.5);
+    uint alpha=(cu.a*cov_u+127u)/255u;
+    old=blend_over(old,cu.rgb,alpha);
+   }
   }
-  uint alpha=((tint>>24)*coverage+127u)/255u;
-  if(alpha==0u)continue;
-  uint denominator=alpha*255u+old.a*(255u-alpha);
-  uvec3 rgb=uvec3(tint&255u,(tint>>8)&255u,(tint>>16)&255u);
-  old.rgb=(rgb*alpha*255u+old.rgb*old.a*(255u-alpha)+denominator/2u)/denominator;
-  old.a=(denominator+127u)/255u;
  }
  s.words[destination]=old.r|(old.g<<8)|(old.b<<16)|(old.a<<24);
 }

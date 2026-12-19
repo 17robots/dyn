@@ -1,6 +1,6 @@
-Chapter 11: Threads, thread pools and atomics
+Chapter 11: Threads, channels, pools and atomics
 
-Built on `examples/09-primes`, a prime counter that splits work across CPU cores without a mutex. This chapter introduces Dyn's explicit concurrency model: splitting work, guarding what is left with `sync.Locked`, scoped OS threads, bounded thread pools, and atomic memory orderings.
+Built on `examples/09-primes`, a prime counter that splits work across CPU cores without a mutex. This chapter introduces Dyn's explicit concurrency model: splitting work, moving `mem: region` owners across `sync.Channel<T>`, guarding what is left with `sync.Locked<T>`, scoped OS threads, bounded thread pools, and atomic memory orderings.
 
 # How Dyn threads work (and why)
 Dyn intentionally has no closures. Starting a thread takes a plain function pointer `fn(*C)` and a pointer `*C` to a context struct holding everything the worker needs. Defining that small struct takes a few lines, and in return **every single byte shared across threads is visible right in the type definition** — nothing is captured implicitly behind your back.
@@ -10,6 +10,7 @@ Choose the level of control that matches your workload:
 | Tool | Best for |
 | --- | --- |
 | `thread.parallel_for` | One loop split across every core, joined before it returns |
+| `sync.channel<T>` + `#take` | Moving whole `mem: region` owners or messages between threads without sharing |
 | `thread.scope` + `thread.scope_spawn` | Fan-out/fan-in work borrowing data from the current stack frame |
 | `std/thread/pool` (`pool.open` / `pool.submit`) | Many small jobs sharing a fixed set of reusable worker threads |
 | `std/fiber` (Chapter 12) | Hundreds or thousands of cooperative tasks that yield or spawn children |
@@ -124,7 +125,95 @@ fn main() {
 | `atomic.Release` / `atomic.Acquire` | Synchronizes writes before `Release` with reads after `Acquire` | Publishing data structures, producer/consumer flags |
 | `atomic.SeqCst` | Single global total order across all threads | Default whenever you are unsure |
 
-> Pitfall: Regions are **thread-confined** — never allocate from the same `region` concurrently on two threads. Give each worker thread its own `region`; `--check-memory` checks region safety, and `dyn test --race` catches shared-memory data races. If you build custom thread pools, locks, or DMA wrappers outside `std`, `#tie(owner, dep)` / `#tie(return, dep)` / `#tie(dep)` enforces the same compile-time lifetime contracts as `std/thread`, `#race_sync()` publishes a synchronization edge to `--race` (no-op when `--race` is off), and a file-level `#no_race_check` directive exempts low-level sync/syscall implementation files from race instrumentation.
+> Pitfall: Regions are **thread-confined** — never allocate from the same `region` concurrently on two threads. Give each worker thread its own `region`; `dyn vet` flags unsynchronized mutable globals reachable from spawned threads, `--check-memory` checks region safety, and `dyn test --race` catches shared-memory data races. If you build custom thread pools, locks, or DMA wrappers outside `std`, `#tie(owner, dep)` / `#tie(return, dep)` / `#tie(dep)` enforces the same compile-time lifetime contracts as `std/thread`, `#race_sync()` publishes a synchronization edge to `--race` (no-op when `--race` is off), and a file-level `#no_race_check` directive exempts low-level sync/syscall implementation files from race instrumentation.
+
+# Moving owned regions across channels
+When a background thread produces variable-sized data (a parsed page, a decoded asset, a database result), avoid sharing a region or locking a shared container on every allocation. Instead, build the result in a `nocopy` struct owning a `mem: region` and move the entire owner across a `sync.Channel<T>` with `#take`:
+
+```dyn
+use "heap/strings"
+use "std/console"
+use "std/sync"
+use "std/thread"
+
+struct Page {
+  title: str,
+  lines: [..]str,
+  mem: region = region(limit: 64 * 1024),
+}
+
+struct LoaderJob {
+  done: *sync.Channel<Page>,
+}
+
+fn build_page(name: str, count: usize) Page {
+  page := Page{ mem: region(label: name, limit: 64 * 1024) }
+  in page.mem {
+    page.title = #clone(name)
+    #reserve(&page.lines, count)
+    // Parse/format temporaries stay in a nested scratch region so only the
+    // final Page contents remain inside page.mem.
+    for i in 0..count {
+      region scratch {
+        draft := strings.format("{}: line {}", name, i + 1)
+        in page.mem {
+          #push(&page.lines, #clone(draft))
+        }
+      }
+    }
+  }
+  return #take(&page)
+}
+
+fn loader(job: *LoaderJob) {
+  defer sync.close(job.done)
+
+  home := build_page("home", 2)
+  sync.send(job.done, #take(&home)) catch { return }
+
+  docs := build_page("docs", 3)
+  sync.send(job.done, #take(&docs)) catch { return }
+}
+
+fn main() {
+  region {
+    // Bounded channel allocated once up front; send and receive never allocate.
+    done := sync.channel<Page>(4)
+    job := LoaderJob{ done: done }
+
+    // Register scope_join inside `region` so LIFO joins the worker before
+    // `region` frees `done`.
+    scope := thread.scope()
+    defer thread.scope_join(&scope)
+    thread.scope_spawn(&scope, loader, &job, thread.SpawnOptions{}) catch {
+      #panic("cannot start loader")
+    }
+
+    pages: [..]Page
+    total_lines: usize = 0
+    for {
+      page := sync.receive(done) catch { break }
+      total_lines += page.lines.len
+      console.println("loaded {} ({} lines)", page.title, page.lines.len)
+      #push(&pages, #take(&page))
+    }
+    console.println("{} pages, {} lines", pages.len, total_lines)
+    // Exiting `region` frees `pages` and auto-releases every `page.mem`.
+  }
+}
+```
+
+`sync.channel<T>` bundles **signaling** (`Mutex` + `Condition`, so `sync.receive` sleeps at 0% CPU until data arrives or the channel closes) with **ownership transfer** (`#take` moves `Page` and zeroes the sender's copy so double-frees are impossible). At compile time, `sync.channel<T>` rejects any non-`nocopy` type containing pointers and any `*region` pointer; only plain values or self-contained `nocopy` owners pass.
+
+## Choosing the right concurrency primitive
+
+| Need | Best tool | Why |
+| :--- | :--- | :--- |
+| Split a loop across CPU cores | `thread.parallel_for` | Disjoint `start..end` chunks; zero locking inside the loop |
+| Hand off variable-sized results or messages between threads | `sync.channel<T>` + `mem: region` + `#take` | Zero lock contention while building; sleeps when empty/full |
+| One independent scalar counter or stop flag | `core/sync/atomic` | One CPU instruction; avoid for multi-field invariants or tight contended loops |
+| Shared struct, collection, or multi-field invariant | `sync.Locked<T>` | Couples the mutex with the data so fields are only reached via `sync.acquire` |
+| Many short jobs on a fixed worker count | `std/thread/pool` | Reuses OS threads with bounded backpressure |
 
 # Reusing workers with a thread pool
 When you have hundreds of jobs, spawning a fresh OS thread per job is wasteful. `std/thread/pool` keeps a fixed worker pool alive and drains a bounded job queue:
@@ -169,5 +258,5 @@ fn main() {
 `examples/09-primes` divides an integer range into dynamic chunks claimed via `atomic.fetch_add_u64` across CPU cores so faster threads automatically pick up extra work without locking.
 
 # Try it
-- Run the scoped-threads sample with `dyn run --race` to verify it is data-race free.
-- Pass `std/sync` channels (`sync.channel<T>`) between a producer and consumer thread. Try a `sync.channel<[]const u8>` and read the error: text points at memory both threads could reach, so it takes `sync.channel_borrowing`.
+- Run the scoped-threads and channel samples with `dyn run --race` to verify they are data-race free.
+- Try changing `sync.channel<Page>(4)` to `sync.channel<[]const u8>(4)` and read the compile error: a slice points at memory both threads could reach, so it requires either a `nocopy` owner with `mem: region` or `sync.channel_borrowing`.

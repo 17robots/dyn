@@ -27,7 +27,7 @@ use edit_utf8 "core/unicode/utf8"
 // Clipboard owns reply chunks: x is byte offset, width is total reply bytes,
 // button is 1 on the final chunk (including an empty reply). No event borrows
 // mutable window storage; clipboard() remains a latest-snapshot convenience.
-pub enum Kind { None, KeyDown, KeyUp, Text, PointerMove, PointerDown, PointerUp, Wheel, FocusGained, FocusLost, Resize, Close, Wake, Overflow, Clipboard, Composition, Edit }
+pub enum Kind { None, KeyDown, KeyUp, Text, PointerMove, PointerDown, PointerUp, Wheel, FocusGained, FocusLost, Resize, Close, Wake, Overflow, Clipboard, Composition, Edit, FileDrop }
 pub const Shift: u32 = 1
 pub const Control: u32 = 2
 pub const Alt: u32 = 4

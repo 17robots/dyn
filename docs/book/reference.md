@@ -4,12 +4,13 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.82
+## Release 0.1.0-preview.84
 
-- **Incremental module & per-function native code caches (`src/module_cache.inc`, `src/backend/ssa_cache.inc`):** - Add per-project incremental frontend module cache (`ModCache`) using `pread`, cached `target_state`, and inode/`ctime`/racy-mtime/`dyn.dcf` invalidation hardening to skip unchanged parsing and module rewriting.
-- **Compiler speed, cache-miss, and allocation reductions (`src/sema_ties.inc`, `src/ast.c`, `src/ir.c`, `src/module.c`, `src/source.c`, `src/link_elf.c`, `src/backend/ssa.inc`):** - Optimize `#tie` inference with compact 24-byte `TieLocal` + pooled field storage, CSR reverse call-graph dirty worklist, `TieTypeCache` memoization, and loop/Pass 2 gating.
-- **Output binary & region runtime performance (`runtime/support/region.dyn`, `runtime/native_memory_x86_64.S`, `src/backend/ssa.inc`, `src/backend/ssa_a64.inc`):** - Add `ssa_compact_frame` stack-slot reclamation and coloring for dead and non-overlapping temporaries/`sret` frames.
-- **Sanitizer & safety hardening (`src/sema.c`, `src/ir.c`, `src/backend/ssa.inc`):** - Fix `u128 >> 64` range-narrowing shift UB in `sema.c` and empty-string `memcmp(NULL, NULL, 0)` UB in literal deduplication; fix `move_sources` lifetime before `dyn_run_stamp_write` and `lazy_library` gating for `--emit-object --no-link`.
+- **Native GPU UI primitives & backend parity (`heap/ui`, `heap/ui/software`, `vendor/ui/opengl`, `vendor/ui/vulkan`):** - Add SDF rounded borders (`ui.bordered_rectangle`), feathered soft drop shadows (`ui.shadow_rectangle`), horizontal/vertical linear gradients (`ui.gradient_rectangle`), antialiased 2D vectors (`ui.line`, `ui.polyline`, `ui.circle`), and SDF-clipped RGBA images (`ui.image`, `ui.image_uv`) — all batched in a single OpenGL 3.3 SDF shader (`vertex_floats == 14`) with exact CPU software oracle parity.
+- **Lazy Unicode typography & shaped text (`heap/ui/font/cache.dyn`, `vendor/text/layout/ui.dyn`):** - Add on-demand Unicode glyph cache (`ui_font.cache_open`, `cache_add_fallback`, `cache_register_rgba`, `cache_measure`, `cache_renderer`) with fallback font chaining and inline RGBA glyph registration.
+- **Box layout ergonomics, theming & core widgets (`heap/ui/box`):** - Add `box.Theme` (`DefaultTheme`, `DarkTheme`, `LightTheme`, `box.set_theme`), automatic pointer cursor hints (`box.Cursor`), `box.push_id` / `box.pop_id` loop key scoping, `gap`, cross-axis `align: Align`, `WrapText`, `DrawShadow`, `DrawImage`, `DrawGradient`, `DrawLines`, `DrawScrollbar`, and `DrawScrollbarX`.
+- **Desktop windowing & OS integration (`vendor/window`, `vendor/window/dialog`):** - Add XDND `FileDrop` events (`window.EventKind.FileDrop`, `window.dropped_file`), `image/png` clipboard (`try_set_clipboard_image`, `set_clipboard_image`, `request_paste_image`, `clipboard_image`) with cross-platform stubs across macOS/Windows/Wayland, and `up`/`down_key`/`undo`/`redo` keys in `box.Input`.
+- **Showcase apps & tests (`examples/ui-showcase`, `examples/box-viewer`, `tests/ui-stdlib-upgrades.py`):** - Add pure-Dyn `examples/ui-showcase` demonstrating all upgraded UI primitives, widgets, themes, live GPU texture streaming, sparklines, and 2D scrollbars; polish `examples/box-viewer`; add GPU-vs-software pixel oracle regression tests in `tests/ui-stdlib-upgrades.py`.
 
 ## Language lexicon
 
@@ -55,7 +56,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **168 modules** (3,730 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **168 modules** (3,793 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |
@@ -85,7 +86,8 @@ Every runnable host sample in the Book is compiled in debug and release mode and
 | [10-projects.txt#1](chapters/10-projects.txt) | `<h1>Fish &amp; &lt;Chips&gt;</h1> / out/fish.html` |
 | [11-threads.txt#1](chapters/11-threads.txt) | `largest square 998001` |
 | [11-threads.txt#2](chapters/11-threads.txt) | `1000 tickets` |
-| [11-threads.txt#3](chapters/11-threads.txt) | `sum of squares = 30` |
+| [11-threads.txt#3](chapters/11-threads.txt) | `loaded home (2 lines) / loaded docs (3 lines) / 2 pages, 5 lines` |
+| [11-threads.txt#4](chapters/11-threads.txt) | `sum of squares = 30` |
 | [12-fibers.txt#1](chapters/12-fibers.txt) | `sum=36 completed=8` |
 | [14-layout.txt#1](chapters/14-layout.txt) | `header=3B version=2 flags=5 / 1.5 as hex bits = 0x3fc00000 / counter align=64B size=64B` |
 | [15-simd.txt#1](chapters/15-simd.txt) | `lanes: 12 24 36 48` |

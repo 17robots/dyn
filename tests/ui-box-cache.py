@@ -46,7 +46,35 @@ fn main() {
   start(state)
   fresh := box.build_key(state, 0, key, "fresh")
   check(fresh.user_data == 0 && box.find(state, second_key) == nil, "expired caller state clears on recycle")
+  // push_id / pop_id give loop items distinct, persistent keys across frames.
+  box.push_id(state, 10)
+  id_a := box.build(state, 0, "item")
+  id_a.user_data = 101
+  box.pop_id(state)
+  box.push_id(state, 20)
+  id_b := box.build(state, 0, "item")
+  id_b.user_data = 202
+  box.pop_id(state)
+  check(id_a != id_b && id_a.key != id_b.key, "push_id separates identical labels")
   box.layout(state)
+
+  start(state)
+  box.push_id(state, 10)
+  id_a2 := box.build(state, 0, "item")
+  box.pop_id(state)
+  box.push_id(state, 20)
+  id_b2 := box.build(state, 0, "item")
+  box.pop_id(state)
+  check(id_a2 == id_a && id_a2.user_data == 101 && id_b2 == id_b && id_b2.user_data == 202, "push_id keys persist across frames")
+  // Mutating a box key must never corrupt bucket chains or hang collect().
+  mut := box.build(state, 0, "mut-key")
+  mut.key = box.key_number(mut.key, 999)
+  box.layout(state)
+  for _ in 0..4 {
+    start(state)
+    _ = box.build(state, 0, "mut-key")
+    box.layout(state)
+  }
   }
 }
 '''

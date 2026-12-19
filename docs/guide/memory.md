@@ -139,8 +139,16 @@ fn load(path: str) Document!io.IoErr {
 ```
 
 - Because `region` is `nocopy`, any struct containing a `region` field is `nocopy` too. Borrow it
-  with `&doc`; move it with `#take(&doc)` (which zeroes `doc.mem` to `nil` so the old binding
-  releases nothing).
+  with `&doc`; move it with `#take(&doc)` (a zeroing move that clears `doc` and sets `doc.mem` to
+  `nil`, so double-frees are impossible and the old binding releases nothing).
+- Overwriting a struct owning a `mem: region` (such as `tab.doc = #take(&next)` during a page
+  reload), removing it with `#delete(&xs, i)` / `#delete(&m, k)` / `pool.remove(&p, h)`, or
+  calling `#clear` automatically releases that struct's region (and any nested `mem: region`
+  fields) in bulk. For entities deleted out of order, prefer `pool.Pool<T>` or `map[u64]T` over
+  raw `[..]T` indices so stale handles fail cleanly instead of addressing shifted elements. See
+  [Putting it all together](memory-patterns.md#putting-it-all-together-multi-tier-lifetimes-and-background-loading)
+  for a complete multi-tier example combining pools, nested `mem: region` structs, background
+  `sync.Channel<T>` handoff, and per-frame stack scratch.
 - Plain scalar fields (`doc.lines.len`) are readable anywhere. Reading a pointer, slice, or `str`
   from a `region`-owning struct auto-pins `doc.mem` for that statement, `for` loop, or `if` binding
   without switching the active allocator.

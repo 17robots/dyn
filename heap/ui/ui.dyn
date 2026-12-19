@@ -2,11 +2,36 @@ use image "core/image"
 
 pub type Color = image.Rgba
 pub struct Rect { x: i32, y: i32, width: i32, height: i32 }
-pub enum Kind { None, Rectangle, Text, Glyph }
+pub enum Kind { None, Rectangle, Text, Glyph, Image, Line }
 // Command nodes and text belong to the active frame region. Read them after end
 // and before that region exits. Render in list order, applying each command's clip.
-// radius rounds Rectangle corners, in pixels; renderers antialias the curve.
-pub struct Command { kind: Kind, bounds: Rect, clip: Rect, color: Color, text: []const u8, codepoint: u32, glyph_x: i64, glyph_y: i64, next: *Command, radius: i32 }
+// radius rounds Rectangle and Image corners, in pixels; renderers antialias the curve.
+// border_width/border_color draw an antialiased inner border on Rectangle commands;
+// softness feathers Rectangle edges for drop shadows/glows. gradient (1=horiz, 2=vert)
+// blends color -> border_color across Rectangle bounds. font_id selects a font
+// slot for Text/Glyph commands (0 is the default font). image_id and uv select an
+// RGBA texture and normalized UV sub-rectangle for Image commands. line holds
+// [x0, y0, x1, y1, thickness] for Line commands.
+pub struct Command {
+  kind: Kind,
+  bounds: Rect,
+  clip: Rect,
+  color: Color,
+  text: []const u8,
+  codepoint: u32,
+  glyph_x: i64,
+  glyph_y: i64,
+  next: *Command,
+  radius: i32,
+  border_width: i32,
+  border_color: Color,
+  softness: i32,
+  gradient: u8,
+  font_id: u16,
+  image_id: u32,
+  uv: [4]f32,
+  line: [5]f32,
+}
 pub const nil_command: Command = Command{}
 pub struct Input {
   x: i32, y: i32, down: bool,
@@ -164,10 +189,25 @@ pub fn pop_clip(context: *Context, previous: Rect) {
   frame(context)
   context.clip = intersect(context.viewport, previous)
 }
-fn emit(context: *Context, kind: Kind, bounds: Rect, tint: Color, text: []const u8) *Command in region {
+fn clamp_radius(bounds: Rect, radius: i32) i32 {
+  shortest := bounds.width
+  if bounds.height < shortest {
+    shortest = bounds.height
+  }
+  value := radius
+  if value > shortest / 2 {
+    value = shortest / 2
+  }
+  if value < 0 {
+    value = 0
+  }
+  return value
+}
+
+fn emit_raw(context: *Context, kind: Kind, bounds: Rect, tint: Color, text: []const u8, allow_transparent: bool) *Command in region {
   frame(context)
   visible := intersect(bounds, context.clip)
-  if visible.width == 0 || visible.height == 0 || tint.a == 0 || (kind == .Text && text.len == 0) {
+  if visible.width == 0 || visible.height == 0 || (!allow_transparent && tint.a == 0) || (kind == .Text && text.len == 0) {
     return nil
   }
   command := #alloc(Command)
@@ -182,6 +222,9 @@ fn emit(context: *Context, kind: Kind, bounds: Rect, tint: Color, text: []const 
   context.last = command
   return command
 }
+fn emit(context: *Context, kind: Kind, bounds: Rect, tint: Color, text: []const u8) *Command in region {
+  return emit_raw(context, kind, bounds, tint, text, false)
+}
 pub fn rectangle(context: *Context, bounds: Rect, tint: Color) in region {
   _ = emit(context, .Rectangle, bounds, tint, "")
 }
@@ -191,22 +234,138 @@ pub fn rectangle(context: *Context, bounds: Rect, tint: Color) in region {
 pub fn rounded_rectangle(context: *Context, bounds: Rect, radius: i32, tint: Color) in region {
   command := emit(context, .Rectangle, bounds, tint, "")
   if command != nil {
-    shortest := bounds.width
-    if bounds.height < shortest {
-      shortest = bounds.height
-    }
-    value := radius
-    if value > shortest / 2 {
-      value = shortest / 2
-    }
-    if value < 0 {
-      value = 0
-    }
-    command.radius = value
+    command.radius = clamp_radius(bounds, radius)
   }
 }
+
+// A rounded or square rectangle with an antialiased inner border. fill may be
+// transparent (a == 0) to draw a rounded outline only.
+pub fn bordered_rectangle(context: *Context, bounds: Rect, radius: i32, fill: Color, border_width: i32, border_color: Color) in region {
+  bw := border_width
+  if bw < 0 {
+    bw = 0
+  }
+  has_border := bw > 0 && border_color.a != 0
+  if fill.a == 0 && !has_border { return }
+  command := emit_raw(context, .Rectangle, bounds, fill, "", true)
+  if command != nil {
+    command.radius = clamp_radius(bounds, radius)
+    if has_border {
+      command.border_width = bw
+      command.border_color = border_color
+    }
+  }
+}
+
+// A feathered rounded-rectangle drop shadow or glow around bounds. softness is
+// the blur spread in pixels; the emitted quad expands outward by softness.
+pub fn shadow_rectangle(context: *Context, bounds: Rect, radius: i32, softness: i32, tint: Color) in region {
+  if tint.a == 0 || bounds.width <= 0 || bounds.height <= 0 { return }
+  soft := softness
+  if soft <= 0 {
+    rounded_rectangle(context, bounds, radius, tint)
+    return
+  }
+  expanded := Rect{
+    x: coordinate(#cast(i64, bounds.x) - #cast(i64, soft)),
+    y: coordinate(#cast(i64, bounds.y) - #cast(i64, soft)),
+    width: coordinate(#cast(i64, bounds.width) + 2 * #cast(i64, soft)),
+    height: coordinate(#cast(i64, bounds.height) + 2 * #cast(i64, soft)),
+  }
+  command := emit(context, .Rectangle, expanded, tint, "")
+  if command != nil {
+    command.radius = clamp_radius(bounds, radius)
+    command.softness = soft
+  }
+}
+
+// A rounded or square rectangle filled with a linear gradient from color_a to color_b.
+pub fn gradient_rectangle(context: *Context, bounds: Rect, radius: i32, color_a, color_b: Color, vertical: bool) in region {
+  if color_a.a == 0 && color_b.a == 0 { return }
+  command := emit_raw(context, .Rectangle, bounds, color_a, "", true)
+  if command != nil {
+    command.radius = clamp_radius(bounds, radius)
+    command.border_color = color_b
+    if vertical {
+      command.gradient = 2
+    } else {
+      command.gradient = 1
+    }
+  }
+}
+
+// A circle (or outlined ring when fill.a == 0) centered at (cx, cy) with given radius.
+pub fn circle(context: *Context, cx, cy, radius: i32, fill: Color, border_width: i32, border_color: Color) in region {
+  if radius <= 0 { return }
+  bounds := Rect{ x: cx - radius, y: cy - radius, width: radius * 2, height: radius * 2 }
+  if border_width > 0 && border_color.a != 0 {
+    bordered_rectangle(context, bounds, radius, fill, border_width, border_color)
+  } else {
+    rounded_rectangle(context, bounds, radius, fill)
+  }
+}
+
+// An antialiased line segment (rounded-cap capsule) from (x0, y0) to (x1, y1).
+pub fn line(context: *Context, x0, y0, x1, y1, thickness: f32, tint: Color) in region {
+  if tint.a == 0 || thickness <= 0.0 { return }
+  pad := thickness * 0.5 + 2.0
+  min_x := x0
+  max_x := x1
+  if x1 < x0 {
+    min_x = x1
+    max_x = x0
+  }
+  min_y := y0
+  max_y := y1
+  if y1 < y0 {
+    min_y = y1
+    max_y = y0
+  }
+  bx := #cast(i32, min_x - pad)
+  by := #cast(i32, min_y - pad)
+  rx := #cast(i32, max_x + pad + 1.0)
+  ry := #cast(i32, max_y + pad + 1.0)
+  bounds := Rect{ x: bx, y: by, width: rx - bx, height: ry - by }
+  command := emit(context, .Line, bounds, tint, "")
+  if command != nil {
+    command.line = [x0, y0, x1, y1, thickness]
+  }
+}
+
+// A connected chain of antialiased line segments through points.
+pub fn polyline(context: *Context, points: []const [2]f32, thickness: f32, tint: Color) in region {
+  if points.len < 2 || tint.a == 0 || thickness <= 0.0 { return }
+  for i in 1..points.len {
+    line(context, points[i - 1][0], points[i - 1][1], points[i][0], points[i][1], thickness, tint)
+  }
+}
+
+// An RGBA image quad with optional rounded-corner clipping and tint.
+pub fn image(context: *Context, bounds: Rect, image_id: u32, radius: i32, tint: Color) in region {
+  image_uv(context, bounds, image_id, [0.0, 0.0, 1.0, 1.0], radius, tint)
+}
+
+// An RGBA image sub-rectangle (normalized UVs [u0, v0, u1, v1]) with optional
+// rounded-corner clipping and tint.
+pub fn image_uv(context: *Context, bounds: Rect, image_id: u32, uv: [4]f32, radius: i32, tint: Color) in region {
+  if image_id == 0 { return }
+  command := emit(context, .Image, bounds, tint, "")
+  if command != nil {
+    command.image_id = image_id
+    command.uv = uv
+    command.radius = clamp_radius(bounds, radius)
+  }
+}
+
 pub fn label(context: *Context, bounds: Rect, text: []const u8, tint: Color) in region {
   _ = emit(context, .Text, bounds, tint, text)
+}
+
+pub fn label_font(context: *Context, bounds: Rect, text: []const u8, tint: Color, font_id: u16) in region {
+  command := emit(context, .Text, bounds, tint, text)
+  if command != nil {
+    command.font_id = font_id
+  }
 }
 fn interact(context: *Context, id: u64, bounds: Rect, enabled: bool) Response {
   frame(context)
@@ -357,11 +516,16 @@ pub fn slider(context: *Context, id: u64, bounds: Rect, value: *i32, low, high: 
 // A positioned glyph origin shares the same font top-left convention as Text.
 // Bounds provide a text-region clip and may differ from the glyph's ink bounds.
 pub fn glyph(context: *Context, bounds: Rect, codepoint: u32, x, y: i64, tint: Color) in region {
+  glyph_font(context, bounds, codepoint, x, y, tint, 0)
+}
+
+pub fn glyph_font(context: *Context, bounds: Rect, codepoint: u32, x, y: i64, tint: Color, font_id: u16) in region {
   previous := context.last
   _ = emit(context, .Glyph, bounds, tint, "")
   if context.last != previous {
     context.last.codepoint = codepoint
     context.last.glyph_x = x
     context.last.glyph_y = y
+    context.last.font_id = font_id
   }
 }

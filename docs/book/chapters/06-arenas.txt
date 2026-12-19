@@ -7,7 +7,7 @@ Most systems languages make you choose between freeing every object individually
 
 A lexical `region { ... }` allocates by bumping a single offset forward and bulk-reclaims every block it owns when control leaves the block (`}`, `return`, `break`, `continue`, `try`, or `fail`). Nothing allocates behind your back: any function that allocates into its caller's region declares `in region` (or `in region out`), so you can see at a glance which calls allocate and how long their results will live.
 
-> Note: A `region` grows automatically by chaining additional blocks when needed. You can cap growth with `region(limit: 64 * 1024)`, set an initial block size with `block:`, disable transparent huge pages with `small_pages: true`, or pass a fixed stack buffer `region scratch(buf[..])` for zero OS calls. Use `#try_alloc(T)` / `#try_alloc([]T, n)` when an allocation should fail with `!` instead of panicking on `limit:` or OOM.
+> Note: A `region` grows automatically by chaining additional blocks when needed. The name in `region scratch { ... }` is purely a convention, not a special keyword — an anonymous `region { ... }` behaves the same, while naming a region lets you reference it with `in name { ... }`, `from: &name`, `#clear(&name)`, or `#adopt`, and gives it a readable label in `--region-stats`. You can also cap growth with `region(limit: 64 * 1024)`, set an initial block size with `block:`, disable transparent huge pages with `small_pages: true`, or pass a fixed stack buffer `region scratch(buf[..])` for zero OS calls. Use `#try_alloc(T)` / `#try_alloc([]T, n)` when an allocation should fail with `!` instead of panicking on `limit:` or OOM.
 
 # Long-lived and scratch regions
 Most programs need only two regions: data that stays (`keep`) and temporary work discarded after each step (`scratch`). Opening `region scratch(from: &keep)` carves temporary blocks from `keep`, and `in keep { ... }` switches the active allocator back to `keep` to `#clone` the result that must survive:
@@ -40,7 +40,7 @@ Each `draft` is formatted in `scratch`, cloned into `keep`, and immediately disc
 Lexical regions handle a phase or a request cleanly, and two companion tools cover the remaining real-world patterns:
 
 - **One job at a time (`region job(from: &root)`):** Carve a cleanable child region out of `root` for one job, document, or HTTP request. Exiting the block recycles its blocks cleanly without asking the OS for new pages.
-- **Objects freed out of order (`heap/container/pool`):** `pool.make<T>(capacity)` creates a slot pool with generation-checked handles (`pool.Handle`) in the active region. Removing a slot bumps its generation, so a stale handle fails safely with `.Missing` instead of aliasing a newly added object. When a pooled struct owns a `mem: region` field, `pool.remove` automatically releases that slot's region when it clears the slot.
+- **Objects freed out of order (`heap/container/pool` or `map[Id]T`):** `#delete(&xs, idx)` on a `[..]T` auto-releases the removed element's `mem: region` without double-frees, but removing by raw array index shifts later elements and can leave callers holding stale indices. For entities closed in arbitrary order (browser tabs, editor buffers, client connections), use `pool.make<T>(capacity)` (generation-checked `pool.Handle`) or `map[u64]T` with monotonic IDs. Removing a slot bumps its generation, so a stale handle or duplicate `pool.remove` is a safe no-op and `pool.get_ref` fails cleanly with `.Missing` instead of aliasing a newly added object. When a pooled struct owns a `mem: region` field (or nested `mem: region` structs), `pool.remove` automatically releases every owned region when it clears the slot.
 
 ```dyn
 use "heap/container/pool"
@@ -89,7 +89,7 @@ fn main() {
 | Fixed-budget scratch with zero OS calls | `region scratch(buf[..]) { ... }` | Stack buffer reused at `}` |
 | Entities / connections freed out of order | `pool.make<T>` + `mem: region` field | `pool.remove` auto-releases the slot's region |
 
-For the four memory rules and five more runnable patterns, see [Memory and ownership](../../guide/memory.md) and [Memory patterns](../../guide/memory-patterns.md).
+For the four memory rules and six more runnable patterns (including an end-to-end multi-tier app combining pools, nested `mem: region` structs, background `sync.Channel<T>` handoff, and stack-backed frame scratch), see [Memory and ownership](../../guide/memory.md) and [Memory patterns](../../guide/memory-patterns.md).
 
 # Read the code
 `examples/04-journal` reads commands with `core/bufio`, keeps notes in a long-lived `region permanent`, and runs case-insensitive searches in a per-command `region frame` reclaimed at `}`.

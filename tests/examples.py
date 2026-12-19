@@ -95,7 +95,7 @@ def transcript(binary, project, directory):
 
 def main():
     update = '--update' in sys.argv[1:]
-    projects = sorted(p.name for p in EXAMPLES.iterdir() if (p / 'main.dyn').is_file() and p.name != 'box-viewer')
+    projects = sorted(p.name for p in EXAMPLES.iterdir() if (p / 'main.dyn').is_file() and p.name not in ('box-viewer', 'ui-showcase'))
     missing = sorted(set(projects) ^ set(SESSIONS))
     if missing:
         raise SystemExit(f'FAIL examples: sessions and directories differ: {missing}')

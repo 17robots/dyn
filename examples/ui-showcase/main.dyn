@@ -1,0 +1,967 @@
+// Native GUI showcase built on heap/ui, heap/ui/box, heap/ui/font (lazy Unicode
+// cache + RGBA color glyph), vendor/ui/opengl, vendor/window (cursors, XDND
+// FileDrop, image/png clipboard), and vendor/window/dialog.
+//
+// Usage: ui-showcase [--frames N] [--screenshot OUT.png] [--tab 0|1|2] [--theme 0|1|2]
+
+use window "vendor/window"
+use dialog "vendor/window/dialog"
+use gl "vendor/opengl"
+use gpu "vendor/ui/opengl"
+use ui "heap/ui"
+use box "heap/ui/box"
+use font "heap/font"
+use system_fonts "std/font/system"
+use ui_font "heap/ui/font"
+use software "heap/ui/software"
+use fs "std/fs"
+use process "std/process"
+use bytes "core/bytes"
+use fmt "core/fmt"
+use math "core/math"
+use time "std/time"
+use png "heap/image/png"
+use "core/parse"
+use "core/slice"
+
+const forest_theme: box.Theme = box.Theme{
+  background: ui.Color{ r: 14, g: 22, b: 20, a: 255 },
+  surface: ui.Color{ r: 26, g: 40, b: 36, a: 255 },
+  control: ui.Color{ r: 36, g: 55, b: 49, a: 255 },
+  hover: ui.Color{ r: 49, g: 74, b: 66, a: 255 },
+  active: ui.Color{ r: 64, g: 206, b: 158, a: 255 },
+  border: ui.Color{ r: 210, g: 255, b: 235, a: 28 },
+  text: ui.Color{ r: 234, g: 246, b: 241, a: 255 },
+  muted: ui.Color{ r: 142, g: 176, b: 164, a: 255 },
+  accent: ui.Color{ r: 64, g: 206, b: 158, a: 255 },
+  shadow: ui.Color{ r: 0, g: 0, b: 0, a: 110 },
+  success: ui.Color{ r: 88, g: 226, b: 156, a: 255 },
+  warning: ui.Color{ r: 245, g: 196, b: 92, a: 255 },
+  danger: ui.Color{ r: 242, g: 118, b: 114, a: 255 },
+  radius: 7,
+  border_width: 1,
+}
+
+const themes: [3]box.Theme = [box.DarkTheme, forest_theme, box.LightTheme]
+const theme_names: [3][]const u8 = ["Midnight", "Forest", "Daylight"]
+const renderer_modes: [3][]const u8 = ["OpenGL 3.3 Batched", "Vulkan Compute", "Software Oracle"]
+const icon_codepoint: u32 = 0xe001
+
+struct MemStats {
+  pss_kb: u64,
+  uss_kb: u64,
+  rss_kb: u64,
+}
+
+struct App {
+  tab: usize,
+  theme_index: usize,
+  split: box.Split,
+  menu: box.Menu,
+  combo_menu: box.Menu,
+  combo_selected: usize,
+  radio_mode: usize,
+  modal_open: bool,
+  section_widgets: bool,
+  section_os: bool,
+  font_display: u16,
+  font_heading: u16,
+  font_mono: u16,
+  font_small: u16,
+  avatar_image: u32,
+  wave_image: u32,
+  wave_pixels: []u8,
+  wave_freq: f32,
+  wave_dirty: bool,
+  preview_radius: f32,
+  preview_border: f32,
+  preview_shadow: f32,
+  gradient_vertical: bool,
+  enable_shadows: bool,
+  enable_borders: bool,
+  note: [128]u8,
+  note_edit: box.Edit,
+  editor_buf: [1024]u8,
+  editor: box.TextArea,
+  para_sel: box.TextSelection,
+  last_action: [128]u8,
+  last_action_len: usize,
+  last_draw_calls: u64,
+  last_uploads: u64,
+  mem: MemStats,
+  mem_elapsed: f32,
+  spark_data: [32]f32,
+  spark_count: usize,
+  copy_png_requested: bool,
+  pick_file_requested: bool,
+  quit: bool,
+}
+
+fn clamp01(v: f32) f32 {
+  if v < 0.0 { return 0.0 }
+  if v > 1.0 { return 1.0 }
+  return v
+}
+
+fn clamp_u8(v: f32) u8 {
+  if v <= 0.0 { return 0 }
+  if v >= 255.0 { return 255 }
+  return #cast(u8, v + 0.5)
+}
+
+fn map_cursor(c: box.Cursor) window.Cursor {
+  case c {
+    .Arrow => { return .Arrow }
+    .Text => { return .Text }
+    .Hand => { return .Hand }
+    .ResizeX => { return .ResizeX }
+    .ResizeY => { return .ResizeY }
+  }
+}
+
+fn parse_kb_line(line: []const u8, prefix: []const u8, out: *u64) bool {
+  if line.len < prefix.len || !bytes.equal(line[..prefix.len], prefix) { return false }
+  j := prefix.len
+  for j < line.len && (line[j] == ' ' || line[j] == '\t') {
+    j += 1
+  }
+  val: u64 = 0
+  digits: usize = 0
+  for j < line.len && line[j] >= '0' && line[j] <= '9' {
+    val = val * 10 + (line[j] - '0')
+    digits += 1
+    j += 1
+  }
+  if digits == 0 { return false }
+  out.* = val
+  return true
+}
+
+fn format_mb(out: *fmt.Buffer, kb: u64) {
+  mb := kb / 1024
+  tenths := (kb % 1024) * 10 / 1024
+  fmt.write_u64(out, mb)
+  fmt.write(out, ".")
+  fmt.write_u64(out, tenths)
+  fmt.write(out, " MB")
+}
+
+fn read_process_mem() MemStats {
+  stats := MemStats{}
+  rollup := fs.open("/proc/self/smaps_rollup") catch {
+    status := fs.open("/proc/self/status") catch { return stats }
+    defer { fs.close(&status) }
+    sbuf: [4096]u8
+    stotal: usize = 0
+    for stotal < sbuf.len {
+      n := fs.read(&status, sbuf[stotal..]) catch { break }
+      if n == 0 { break }
+      stotal += n
+    }
+    sdata := sbuf[..stotal]
+    si: usize = 0
+    for si < sdata.len {
+      start := si
+      for si < sdata.len && sdata[si] != '\n' { si += 1 }
+      line := sdata[start..si]
+      if si < sdata.len && sdata[si] == '\n' { si += 1 }
+      if parse_kb_line(line, "VmRSS:", &stats.rss_kb) { break }
+    }
+    return stats
+  }
+  defer { fs.close(&rollup) }
+  buf: [2048]u8
+  total: usize = 0
+  for total < buf.len {
+    n := fs.read(&rollup, buf[total..]) catch { break }
+    if n == 0 { break }
+    total += n
+  }
+  data := buf[..total]
+  priv_clean: u64 = 0
+  priv_dirty: u64 = 0
+  i: usize = 0
+  for i < data.len {
+    start := i
+    for i < data.len && data[i] != '\n' { i += 1 }
+    line := data[start..i]
+    if i < data.len && data[i] == '\n' { i += 1 }
+    _ = parse_kb_line(line, "Rss:", &stats.rss_kb)
+    _ = parse_kb_line(line, "Pss:", &stats.pss_kb)
+    _ = parse_kb_line(line, "Private_Clean:", &priv_clean)
+    _ = parse_kb_line(line, "Private_Dirty:", &priv_dirty)
+  }
+  stats.uss_kb = priv_clean + priv_dirty
+  return stats
+}
+
+fn push_spark(app: *App, value: f32) {
+  if app.spark_count < app.spark_data.len {
+    app.spark_data[app.spark_count] = value
+    app.spark_count += 1
+    return
+  }
+  for i in 1..app.spark_data.len {
+    app.spark_data[i - 1] = app.spark_data[i]
+  }
+  app.spark_data[app.spark_data.len - 1] = value
+}
+
+fn set_action(app: *App, msg: []const u8) {
+  n := msg.len
+  if n > app.last_action.len { n = app.last_action.len }
+  _ = slice.copy(app.last_action[..n], msg[..n])
+  app.last_action_len = n
+}
+
+// Generates a stylized circular Dyn emblem (reused for avatar and inline RGBA color glyph).
+fn generate_avatar(size: i32) []u8 in region {
+  s := #cast(usize, size)
+  pixels := #alloc([]u8, s * s * 4)
+  fsize := #cast(f32, size)
+  for y in 0..s {
+    fy := (#cast(f32, y) + 0.5) / fsize * 2.0 - 1.0
+    for x in 0..s {
+      fx := (#cast(f32, x) + 0.5) / fsize * 2.0 - 1.0
+      dist := math.sqrt(fx * fx + fy * fy)
+      alpha := clamp01((0.96 - dist) * fsize * 0.5)
+      ring := math.exp(-math.abs(dist - 0.62) * 14.0)
+      core := math.exp(-dist * dist * 4.2)
+      r := 30.0 + 55.0 * (fx * 0.5 + 0.5) + 170.0 * ring + 95.0 * core
+      g := 64.0 + 115.0 * (1.0 - fy * 0.5) + 125.0 * ring + 140.0 * core
+      b := 135.0 + 95.0 * (1.0 - fx * 0.5) + 95.0 * ring + 110.0 * core
+      at := (y * s + x) * 4
+      pixels[at] = clamp_u8(r)
+      pixels[at + 1] = clamp_u8(g)
+      pixels[at + 2] = clamp_u8(b)
+      pixels[at + 3] = clamp_u8(alpha * 255.0)
+    }
+  }
+  return pixels
+}
+
+fn fill_wave(pixels: []u8, width, height: i32, freq: f32) {
+  w := #cast(usize, width)
+  h := #cast(usize, height)
+  fw := #cast(f32, width)
+  fh := #cast(f32, height)
+  for y in 0..h {
+    fy := #cast(f32, y) / fh
+    for x in 0..w {
+      fx := #cast(f32, x) / fw
+      v1 := math.sin(fx * freq * 6.28318 + fy * 3.0)
+      v2 := math.cos(fy * freq * 4.5 - fx * 4.0)
+      v3 := math.sin((fx + fy) * freq * 3.8)
+      v := (v1 + v2 + v3) / 3.0
+      at := (y * w + x) * 4
+      pixels[at] = clamp_u8(46.0 + 110.0 * (0.5 + 0.5 * v1))
+      pixels[at + 1] = clamp_u8(72.0 + 135.0 * (0.5 + 0.5 * v))
+      pixels[at + 2] = clamp_u8(128.0 + 118.0 * (0.5 + 0.5 * v2))
+      pixels[at + 3] = 255
+    }
+  }
+}
+
+fn apply_card_toggles(card: *box.Box, app: *const App) {
+  if !app.enable_shadows { card.flags &= ~box.DrawShadow }
+  if !app.enable_borders { card.flags &= ~box.DrawBorder }
+}
+
+fn styled_tab(state: *box.State, label: []const u8, index: usize, selected: *usize) box.Signal in region {
+  sig := box.tab(state, label, index, selected)
+  sig.box.width = box.percent(1.0, 0.0)
+  sig.box.radius = state.theme.radius + 1
+  if selected.* == index {
+    sig.box.background = state.theme.accent
+    sig.box.foreground = ui.Color{ r: 255, g: 255, b: 255, a: 255 }
+  } else {
+    sig.box.background = ui.Color{ r: 0, g: 0, b: 0, a: 0 }
+    sig.box.flags &= ~box.DrawBorder
+  }
+  return sig
+}
+
+fn kpi_card(state: *box.State, key_label, title, metric, subtitle, tag_text: []const u8, progress_val: f32, tag_color: ui.Color, app: *const App) in region {
+  card := box.card_begin(state, key_label)
+  apply_card_toggles(card, app)
+  card.width = box.percent(0.34, 0.0)
+  top_row := box.row(state, "##kpi-top")
+  top_row.width = box.percent(1.0, 0.0)
+  top_row.align = .Center
+  top_row.gap = 8.0 * state.scale
+  box.push_parent(state, top_row)
+  t := box.label_font(state, title, app.font_small)
+  t.box.foreground = state.theme.muted
+  _ = box.spacer(state, "##sp", box.percent(1.0, 0.0), box.pixels(1.0, 1.0))
+  b := box.badge(state, tag_text, tag_color)
+  b.box.font_id = app.font_mono
+  box.pop_parent(state)
+
+  _ = box.label_font(state, metric, app.font_display)
+  sub := box.label_font(state, subtitle, app.font_small)
+  sub.box.foreground = state.theme.muted
+
+  bar := box.progress(state, "##bar", progress_val)
+  if bar.first != nil { bar.first.background = tag_color }
+  box.card_end(state)
+}
+
+fn build_overview(state: *box.State, app: *App) in region {
+  theme := state.theme
+  // Hero card with GPU linear gradient banner (zero CPU bitmap allocation!)
+  hero_card := box.card_begin(state, "hero-card")
+  apply_card_toggles(hero_card, app)
+  hero_card.gap = 10.0 * state.scale
+
+  banner := box.build(state, box.DrawGradient | box.DrawBorder, "hero-grad")
+  banner.width = box.percent(1.0, 0.0)
+  banner.height = box.pixels(96.0, 1.0)
+  banner.radius = #cast(i32, 10.0 * state.scale + 0.5)
+  banner.background = ui.Color{ r: 34, g: 82, b: 224, a: 255 }
+  banner.gradient_color = ui.Color{ r: 196, g: 76, b: 138, a: 255 }
+  banner.padding = [18.0 * state.scale, 16.0 * state.scale]
+  banner.align = .Start
+  banner.gap = 4.0 * state.scale
+  box.push_parent(state, banner)
+  // Uses UTF-8 Unicode + registered RGBA color glyph (\uE001 = EE 80 81)
+  btitle := box.label_font(state, "\xee\x80\x81  Dyn Native GPU UI Stack — Pure Dyn", app.font_display)
+  btitle.box.foreground = ui.Color{ r: 255, g: 255, b: 255, a: 255 }
+  bsub := box.label_font(state, "Single-pass SDF • GPU Gradients • Lazy Unicode • 2D Vectors • OpenGL & Vulkan", app.font_small)
+  bsub.box.foreground = ui.Color{ r: 235, g: 242, b: 255, a: 220 }
+  box.pop_parent(state)
+
+  // Attributed inline rich text row
+  spans: [5]box.RichSpan = [
+    box.RichSpan{ text: "Rendered via", color: theme.muted },
+    box.RichSpan{ text: "heap/ui/box", color: theme.accent, background: ui.Color{ r: theme.accent.r, g: theme.accent.g, b: theme.accent.b, a: 36 }, font_id: app.font_mono },
+    box.RichSpan{ text: "→", color: theme.muted },
+    box.RichSpan{ text: "vendor/ui/opengl", color: theme.success, background: ui.Color{ r: theme.success.r, g: theme.success.g, b: theme.success.b, a: 36 }, font_id: app.font_mono },
+    box.RichSpan{ text: "zero WebView overhead", color: theme.warning, underline: true },
+  ]
+  _ = box.rich_text(state, "hero-rich", spans[..])
+  box.card_end(state)
+
+  // Three live KPI cards
+  kpis := box.row(state, "kpi-row")
+  kpis.width = box.percent(1.0, 0.0)
+  kpis.gap = 14.0 * state.scale
+  box.push_parent(state, kpis)
+
+  dc_buf: [32]u8
+  dc_fmt := fmt.buffer(dc_buf[..])
+  fmt.write_u64(&dc_fmt, app.last_draw_calls)
+  kpi_card(state, "kpi-draws", "GPU DRAW CALLS", fmt.bytes(&dc_fmt), "Single SDF + atlas shader", "BATCHED", clamp01(#cast(f32, app.last_draw_calls) / 32.0), theme.success, app)
+
+  up_buf: [32]u8
+  up_fmt := fmt.buffer(up_buf[..])
+  fmt.write_u64(&up_fmt, app.last_uploads)
+  kpi_card(state, "kpi-glyphs", "CACHED GLYPHS", fmt.bytes(&up_fmt), "Lazy Unicode + RGBA emoji", "5 FONTS", clamp01(#cast(f32, app.last_uploads) / 475.0), theme.accent, app)
+
+  ram_buf: [32]u8
+  ram_fmt := fmt.buffer(ram_buf[..])
+  ram_sub_buf: [64]u8
+  ram_sub_fmt := fmt.buffer(ram_sub_buf[..])
+  ram_progress: f32 = 0.0
+  if app.mem.pss_kb > 0 {
+    format_mb(&ram_fmt, app.mem.pss_kb)
+    fmt.write(&ram_sub_fmt, "USS ")
+    format_mb(&ram_sub_fmt, app.mem.uss_kb)
+    fmt.write(&ram_sub_fmt, "  |  RSS ")
+    format_mb(&ram_sub_fmt, app.mem.rss_kb)
+    ram_progress = clamp01(#cast(f32, app.mem.pss_kb) / (256.0 * 1024.0))
+  } else if app.mem.rss_kb > 0 {
+    format_mb(&ram_fmt, app.mem.rss_kb)
+    fmt.write(&ram_sub_fmt, "RSS only")
+    ram_progress = clamp01(#cast(f32, app.mem.rss_kb) / (256.0 * 1024.0))
+  } else {
+    fmt.write(&ram_fmt, "N/A")
+    fmt.write(&ram_sub_fmt, "Procfs unavailable")
+  }
+  kpi_card(state, "kpi-ram", "MEMORY (PSS)", fmt.bytes(&ram_fmt), fmt.bytes(&ram_sub_fmt), "NATIVE GL", ram_progress, theme.warning, app)
+  box.pop_parent(state)
+
+  // Two-column feature cards
+  cols := box.row(state, "feature-cols")
+  cols.width = box.percent(1.0, 0.0)
+  cols.gap = 14.0 * state.scale
+  box.push_parent(state, cols)
+
+  // Left: live RGBA texture + image clipboard button
+  left := box.card_begin(state, "wave-card")
+  apply_card_toggles(left, app)
+  left.width = box.percent(0.5, 0.0)
+  _ = box.label_font(state, "Live RGBA Texture (gpu.update_image)", app.font_heading)
+  _ = box.image(state, "wave-img", app.wave_image, box.percent(1.0, 0.0), box.pixels(126.0, 1.0), #cast(i32, 9.0 * state.scale + 0.5))
+
+  ctrl := box.row(state, "wave-ctrl")
+  ctrl.width = box.percent(1.0, 0.0)
+  ctrl.align = .Center
+  ctrl.gap = 10.0 * state.scale
+  box.push_parent(state, ctrl)
+  fl := box.label_font(state, "Frequency", app.font_small)
+  fl.box.foreground = theme.muted
+  old_freq := app.wave_freq
+  sl := box.slider(state, "wave-freq", &app.wave_freq, 0.6, 5.0)
+  sl.box.flags |= box.Clip
+  sl.box.radius = 5
+  if sl.box.first != nil { sl.box.first.radius = 5 }
+  if app.wave_freq != old_freq { app.wave_dirty = true }
+  if box.button(state, "Copy PNG").clicked {
+    app.copy_png_requested = true
+  }
+  box.pop_parent(state)
+  box.card_end(state)
+
+  // Right: live antialiased 2D vector sparkline + quick controls
+  right := box.card_begin(state, "spark-card")
+  apply_card_toggles(right, app)
+  right.width = box.percent(0.5, 0.0)
+  _ = box.label_font(state, "2D Vector Sparkline (ui.line)", app.font_heading)
+  _ = box.sparkline(state, "mem-spark", app.spark_data[..app.spark_count], theme.success, box.pixels(96.0, 1.0))
+
+  actions := box.row(state, "action-row")
+  actions.width = box.percent(1.0, 0.0)
+  actions.align = .Center
+  actions.gap = 8.0 * state.scale
+  box.push_parent(state, actions)
+  mbtn := box.menu_button(state, "Actions...", &app.menu)
+  _ = box.tooltip(state, "menu-tip", "Shadowed popup menu (Esc closes)", mbtn.box)
+  if box.button(state, "Open Modal").clicked {
+    app.modal_open = true
+  }
+  if box.button(state, "Pick File...").clicked {
+    app.pick_file_requested = true
+  }
+  box.pop_parent(state)
+
+  if app.last_action_len > 0 {
+    act := box.label_font(state, app.last_action[..app.last_action_len], app.font_mono)
+    act.box.foreground = theme.muted
+  }
+  box.card_end(state)
+
+  box.pop_parent(state)
+}
+
+fn build_widgets(state: *box.State, app: *App) in region {
+  theme := state.theme
+  cols := box.row(state, "widgets-cols")
+  cols.width = box.percent(1.0, 0.0)
+  cols.gap = 14.0 * state.scale
+  box.push_parent(state, cols)
+
+  // Left: toggles, radios, dropdown combo, collapsible sections
+  left := box.card_begin(state, "controls-card")
+  apply_card_toggles(left, app)
+  left.width = box.percent(0.46, 0.0)
+  _ = box.label_font(state, "Theme-Aware Native Widgets", app.font_heading)
+
+  if box.section_begin(state, "Display & Controls", &app.section_widgets) {
+    _ = box.toggle(state, "Card Drop Shadows", &app.enable_shadows)
+    _ = box.toggle(state, "Rounded Borders", &app.enable_borders)
+    _ = box.divider(state, "w-div-1")
+    rl := box.label_font(state, "Backend Selection (Radio Group):", app.font_small)
+    rl.box.foreground = theme.muted
+    for i in 0..3 {
+      _ = box.radio(state, renderer_modes[i], &app.radio_mode, i)
+    }
+    _ = box.divider(state, "w-div-2")
+    cl := box.label_font(state, "Preset Dropdown (Combo):", app.font_small)
+    cl.box.foreground = theme.muted
+    _ = box.combo(state, "backend-combo", renderer_modes[..], &app.combo_selected, &app.combo_menu)
+    box.section_end(state)
+  }
+
+  if box.section_begin(state, "OS Integration (FileDrop & Dialogs)", &app.section_os) {
+    if box.button(state, "Open Native File Picker").clicked {
+      app.pick_file_requested = true
+    }
+    if box.button(state, "Show Modal Dialog").clicked {
+      app.modal_open = true
+    }
+    hint := box.paragraph(state, "dnd-hint", "Drag & drop any file onto this window to trigger an XDND FileDrop event.", app.font_small)
+    hint.foreground = theme.muted
+    box.section_end(state)
+  }
+  box.card_end(state)
+
+  // Right: selectable paragraph + multi-line undoable text_area
+  right := box.card_begin(state, "editor-card")
+  apply_card_toggles(right, app)
+  right.width = box.percent(0.54, 0.0)
+  _ = box.label_font(state, "Selectable Text & Multi-line Editor", app.font_heading)
+
+  sp_lbl := box.label_font(state, "Selectable paragraph (drag to highlight, Ctrl+C copies):", app.font_small)
+  sp_lbl.box.foreground = theme.muted
+  _ = box.selectable_paragraph(state, "sel-para",
+    "Drag across this wrapped paragraph to select text across multiple lines — press Ctrl+C to copy directly to the OS clipboard.",
+    0, &app.para_sel)
+
+  _ = box.divider(state, "ed-div")
+
+  ta_lbl := box.label_font(state, "Multi-line TextArea (Enter, arrows, Ctrl+Z/Y undo/redo):", app.font_small)
+  ta_lbl.box.foreground = theme.muted
+  ta := box.text_area(state, "multi-ed", app.editor_buf[..], &app.editor, box.pixels(180.0, 1.0))
+  ta.signal.box.font_id = app.font_mono
+  if ta.changed {
+    set_action(app, "Edited multi-line buffer (Ctrl+Z to undo)")
+  }
+
+  field_lbl := box.label_font(state, "Single-line IME field:", app.font_small)
+  field_lbl.box.foreground = theme.muted
+  field := box.text_field(state, "note-input", app.note[..], &app.note_edit)
+  field.signal.box.width = box.percent(1.0, 0.0)
+  field.signal.box.radius = theme.radius
+  if field.submitted { set_action(app, "Submitted single-line field") }
+  box.card_end(state)
+
+  box.pop_parent(state)
+}
+
+fn build_sdf_and_scroll(state: *box.State, app: *App) in region {
+  theme := state.theme
+  card := box.card_begin(state, "sdf-lab")
+  apply_card_toggles(card, app)
+  _ = box.label_font(state, "SDF Shapes, Gradients & 2D Scrollbars", app.font_heading)
+
+  stage := box.build(state, box.DrawBackground | box.DrawBorder, "sdf-stage")
+  stage.axis = 1
+  stage.width = box.percent(1.0, 0.0)
+  stage.height = box.pixels(146.0, 1.0)
+  stage.align = .Center
+  stage.padding = [16.0 * state.scale, 22.0 * state.scale]
+  stage.radius = 10
+  stage.background = theme.background
+  box.push_parent(state, stage)
+
+  grad_flags := box.DrawShadow | box.DrawGradient | box.DrawBorder | box.DrawText | box.CenterText
+  if app.gradient_vertical {
+    grad_flags |= box.GradientVertical
+  }
+  sample := box.build(state, grad_flags, "Live SDF Gradient Card")
+  sample.width = box.pixels(340.0, 1.0)
+  sample.height = box.pixels(94.0, 1.0)
+  sample.font_id = app.font_heading
+  sample.radius = #cast(i32, app.preview_radius + 0.5)
+  sample.border_width = #cast(i32, app.preview_border + 0.5)
+  sample.border = ui.Color{ r: 255, g: 255, b: 255, a: 160 }
+  sample.background = theme.accent
+  sample.gradient_color = theme.success
+  sample.foreground = ui.Color{ r: 255, g: 255, b: 255, a: 255 }
+  sample.shadow_color = ui.Color{ r: theme.accent.r, g: theme.accent.g, b: theme.accent.b, a: 120 }
+  sample.shadow_softness = #cast(i32, app.preview_shadow + 0.5)
+  sample.shadow_offset = [0, 8]
+  box.pop_parent(state)
+
+  controls := box.row(state, "sdf-ctrls")
+  controls.width = box.percent(1.0, 0.0)
+  controls.align = .Center
+  controls.gap = 12.0 * state.scale
+  box.push_parent(state, controls)
+  _ = box.label_font(state, "Radius", app.font_small)
+  _ = box.slider(state, "s-rad", &app.preview_radius, 0.0, 44.0)
+  _ = box.label_font(state, "Border", app.font_small)
+  _ = box.slider(state, "s-brd", &app.preview_border, 0.0, 8.0)
+  _ = box.label_font(state, "Shadow", app.font_small)
+  _ = box.slider(state, "s-shd", &app.preview_shadow, 0.0, 36.0)
+  _ = box.toggle(state, "Vertical", &app.gradient_vertical)
+  box.pop_parent(state)
+  box.card_end(state)
+
+  // 2D Scroll container with both DrawScrollbar (Y) and DrawScrollbarX (X)
+  sc_card := box.card_begin(state, "scroll-card")
+  apply_card_toggles(sc_card, app)
+  _ = box.label_font(state, "Vertical + Horizontal Draggable Scrollbars", app.font_heading)
+  sc := box.scroll_begin(state, "scroll-2d", box.percent(1.0, 0.0), box.pixels(220.0, 1.0))
+  sc.flags |= box.ScrollX | box.DrawScrollbar | box.DrawScrollbarX | box.DrawBorder
+  sc.radius = 8
+  sc.padding = [10.0 * state.scale, 10.0 * state.scale]
+  sc.gap = 6.0 * state.scale
+  sc.background = theme.background
+  for idx in 0..24 {
+    box.push_id(state, idx + 1)
+    row := box.row(state, "##r")
+    row.flags |= box.DrawBackground | box.DrawBorder
+    row.width = box.children(1.0)
+    row.padding = [10.0 * state.scale, 6.0 * state.scale]
+    row.align = .Center
+    row.gap = 12.0 * state.scale
+    row.radius = 6
+    row.background = theme.surface
+    box.push_parent(state, row)
+    nbuf: [24]u8
+    nf := fmt.buffer(nbuf[..])
+    fmt.write(&nf, "Row #")
+    fmt.write_u64(&nf, idx + 1)
+    _ = box.badge(state, fmt.bytes(&nf), theme.accent)
+    l := box.label_font(state, "Wide horizontal content row demonstrating simultaneous vertical (DrawScrollbar) and horizontal (DrawScrollbarX) thumb dragging in heap/ui/box — scroll right to inspect overflow columns & badges.", app.font_mono)
+    l.box.foreground = theme.text
+    _ = box.badge(state, "2D SCROLL", theme.success)
+    l2 := box.label_font(state, "Extra wide telemetry column: SDF radius/border/shadow • Batched OpenGL 3.3 • Lazy Unicode glyph cache • Native X11/Wayland/Win32/Cocoa • Zero WebView overhead", app.font_mono)
+    l2.box.foreground = theme.muted
+    _ = box.badge(state, "END", theme.warning)
+    box.pop_parent(state)
+    box.pop_id(state)
+  }
+  box.scroll_end(state)
+  box.card_end(state)
+}
+
+fn build_ui(state: *box.State, app: *App, width: i32) in region {
+  theme := themes[app.theme_index]
+  box.set_theme(state, theme)
+
+  root := box.row(state, "app-root")
+  root.flags |= box.DrawBackground
+  root.width = box.percent(1.0, 1.0)
+  root.height = box.percent(1.0, 1.0)
+  root.background = theme.background
+  box.push_parent(state, root)
+
+  // Left sidebar
+  side := box.column(state, "sidebar")
+  side.flags |= box.DrawBackground | box.Clip
+  side.width = box.pixels(app.split.position, 1.0)
+  side.height = box.percent(1.0, 1.0)
+  side.padding = [14.0 * state.scale, 16.0 * state.scale]
+  side.gap = 8.0 * state.scale
+  side.background = theme.surface
+  box.push_parent(state, side)
+
+  brand := box.row(state, "brand")
+  brand.width = box.percent(1.0, 0.0)
+  brand.align = .Center
+  brand.gap = 10.0 * state.scale
+  box.push_parent(state, brand)
+  _ = box.image(state, "avatar", app.avatar_image, box.pixels(34.0, 1.0), box.pixels(34.0, 1.0), 999)
+  bcol := box.column(state, "brand-txt")
+  bcol.gap = 2.0 * state.scale
+  box.push_parent(state, bcol)
+  _ = box.label_font(state, "Dyn UI", app.font_heading)
+  sub := box.label_font(state, "Stdlib Showcase", app.font_small)
+  sub.box.foreground = theme.muted
+  box.pop_parent(state)
+  box.pop_parent(state)
+
+  _ = box.divider(state, "sb-d1")
+  s1 := box.label_font(state, "SECTIONS", app.font_small)
+  s1.box.foreground = theme.muted
+  _ = styled_tab(state, "Overview", 0, &app.tab)
+  _ = styled_tab(state, "Widgets & Editor", 1, &app.tab)
+  _ = styled_tab(state, "SDF & Scroll", 2, &app.tab)
+
+  _ = box.divider(state, "sb-d2")
+  s2 := box.label_font(state, "THEME", app.font_small)
+  s2.box.foreground = theme.muted
+  for i in 0..3 {
+    _ = styled_tab(state, theme_names[i], i, &app.theme_index)
+  }
+
+  _ = box.spacer(state, "sb-grow", box.pixels(1.0, 1.0), box.percent(1.0, 0.0))
+
+  foot := box.card_begin(state, "sb-foot")
+  foot.flags &= ~box.DrawShadow
+  foot.padding = [10.0 * state.scale, 8.0 * state.scale]
+  foot.gap = 4.0 * state.scale
+  foot.background = theme.background
+  st_buf: [48]u8
+  st_fmt := fmt.buffer(st_buf[..])
+  fmt.write(&st_fmt, "GL 3.3 | ")
+  fmt.write_u64(&st_fmt, app.last_draw_calls)
+  fmt.write(&st_fmt, " draws")
+  slbl := box.label_font(state, fmt.bytes(&st_fmt), app.font_mono)
+  slbl.box.foreground = theme.success
+  if box.button(state, "Quit").clicked { app.quit = true }
+  box.card_end(state)
+  box.pop_parent(state)
+
+  // Draggable vertical splitter (auto ResizeX cursor!)
+  extent := #cast(f32, width) / state.scale - 6.0
+  sp := box.splitter(state, "main-split", 0, extent, 180.0, &app.split)
+  sp.box.background = theme.border
+
+  // Main scrollable content pane
+  main_scroll := box.scroll_begin(state, "main-pane", box.percent(1.0, 0.0), box.percent(1.0, 1.0))
+  main_scroll.flags |= box.DrawScrollbar
+  main_scroll.background = theme.background
+  main_scroll.padding = [20.0 * state.scale, 18.0 * state.scale]
+  main_scroll.gap = 14.0 * state.scale
+  if app.tab == 0 {
+    build_overview(state, app)
+  } else if app.tab == 1 {
+    build_widgets(state, app)
+  } else {
+    build_sdf_and_scroll(state, app)
+  }
+  box.scroll_end(state)
+  box.pop_parent(state)
+
+  // Floating overlays (drawn on top of all content)
+  if box.menu_begin(state, "actions-menu", &app.menu) {
+    if box.menu_item(state, "Cycle Theme", &app.menu).clicked {
+      app.theme_index = (app.theme_index + 1) % 3
+      set_action(app, "Cycled theme via popup menu")
+    }
+    if box.menu_item(state, "Toggle Shadows", &app.menu).clicked {
+      app.enable_shadows = !app.enable_shadows
+      set_action(app, "Toggled shadows")
+    }
+    if box.menu_item(state, "Open Modal Dialog", &app.menu).clicked {
+      app.modal_open = true
+    }
+    box.menu_end(state)
+  }
+
+  if box.combo_popup(state, "backend-combo-pop", renderer_modes[..], &app.combo_selected, &app.combo_menu) {
+    set_action(app, renderer_modes[app.combo_selected])
+  }
+
+  if box.modal_begin(state, "demo-modal", &app.modal_open, 420.0) {
+    _ = box.label_font(state, "Native Dyn Modal Dialog", app.font_heading)
+    mp := box.paragraph(state, "modal-body",
+      "This backdrop-dimmed dialog traps pointer clicks behind it and closes on Escape, clicking the dimmed backdrop, or clicking Close below.",
+      0)
+    mp.foreground = theme.muted
+    mrow := box.row(state, "modal-btns")
+    mrow.width = box.percent(1.0, 0.0)
+    mrow.gap = 8.0 * state.scale
+    box.push_parent(state, mrow)
+    _ = box.spacer(state, "##msp", box.percent(1.0, 0.0), box.pixels(1.0, 1.0))
+    if box.button(state, "Close").clicked {
+      app.modal_open = false
+    }
+    box.pop_parent(state)
+    box.modal_end(state)
+  }
+}
+
+fn save_screenshot(api: *const gl.Api, path: str, width, height: i32) in region {
+  size := #cast(usize, width) * #cast(usize, height) * 4
+  raw := #alloc([]u8, size)
+  api.read_pixels(0, 0, width, height, gl.Rgba, gl.UnsignedByte, &raw[0])
+  rows := #alloc([]u8, size)
+  stride := #cast(usize, width) * 4
+  for y in 0..#cast(usize, height) {
+    _ = slice.copy(rows[y * stride..(y + 1) * stride], raw[(#cast(usize, height) - 1 - y) * stride..(#cast(usize, height) - y) * stride])
+  }
+  encoded := png.encode(rows, #cast(usize, width), #cast(usize, height), 4) catch { #panic("cannot encode screenshot") }
+  fs.write_all(path, encoded) catch { #panic("cannot write screenshot") }
+}
+
+fn open_font_cache(face: *const font.Face, fallback: *const font.Face, px: f32) *ui_font.Cache in region {
+  size := #cast(u16, px + 0.5)
+  if size < 8 { size = 8 }
+  c := ui_font.cache_open(face, size)
+  if fallback != nil { ui_font.cache_add_fallback(c, fallback) }
+  return c
+}
+
+fn main() {
+  region persistent {
+    arguments := process.arguments() catch { #panic("cannot read arguments") }
+    frames: usize = 0
+    screenshot: str = ""
+    start_tab: usize = 0
+    start_theme: usize = 0
+    i: usize = 1
+    for i < arguments.len {
+      if bytes.equal(arguments[i], "--frames") && i + 1 < arguments.len {
+        frames = (parse.value<usize>(arguments[i + 1]) catch 0)
+        i += 2
+      } else if bytes.equal(arguments[i], "--screenshot") && i + 1 < arguments.len {
+        screenshot = arguments[i + 1]
+        i += 2
+      } else if bytes.equal(arguments[i], "--tab") && i + 1 < arguments.len {
+        start_tab = (parse.value<usize>(arguments[i + 1]) catch 0) % 3
+        i += 2
+      } else if bytes.equal(arguments[i], "--theme") && i + 1 < arguments.len {
+        start_theme = (parse.value<usize>(arguments[i + 1]) catch 0) % 3
+        i += 2
+      } else {
+        i += 1
+      }
+    }
+
+    installed := system_fonts.scan(4096)
+    sans_entry := system_fonts.sans(installed)
+    if sans_entry.path.len == 0 { #panic("no supported system sans font found") }
+    mono_entry := system_fonts.monospace(installed)
+    mono_path := mono_entry.path
+    if mono_path.len == 0 { mono_path = sans_entry.path }
+    sans_bytes := fs.read_all(sans_entry.path, 67108864) catch { #panic("cannot read sans font") }
+    mono_bytes := fs.read_all(mono_path, 67108864) catch { #panic("cannot read mono font") }
+    sans_face := font.open(sans_bytes) catch { #panic("cannot open sans font") }
+    mono_face := font.open(mono_bytes) catch { #panic("cannot open mono font") }
+
+    host := window.Window{}
+    window.open(&host, "Dyn UI Showcase", 1200, 780) catch { #panic("cannot open window") }
+    defer { window.close(&host) }
+    window.listen_events(&host, true)
+    scale := window.scale(&host)
+    if scale <= 0.0 { scale = 1.0 }
+
+    // Lazy Unicode glyph caches (zero 5MB pre-baked CPU atlases!)
+    cache_body := open_font_cache(&sans_face, &mono_face, 15.0 * scale)
+    cache_display := open_font_cache(&sans_face, &mono_face, 24.0 * scale)
+    cache_heading := open_font_cache(&sans_face, &mono_face, 17.5 * scale)
+    cache_mono := open_font_cache(&mono_face, &sans_face, 13.5 * scale)
+    cache_small := open_font_cache(&sans_face, &mono_face, 12.0 * scale)
+
+    // Register a crisp inline RGBA color emblem glyph in the display font cache
+    icon_sz := #cast(i32, 24.0 * scale + 0.5)
+    icon_px := generate_avatar(icon_sz)
+    ui_font.cache_register_rgba(cache_display, icon_codepoint, icon_px, icon_sz, icon_sz, #cast(usize, icon_sz) * 4, 0, 2, icon_sz + 4)
+
+    api := gl.load(window.gl_proc) catch { #panic("cannot load OpenGL") }
+    batch := #alloc(gpu.Batch)
+    gpu.open_batch(batch, api) catch { #panic("cannot start batch renderer") }
+    defer { gpu.close_batch(batch) }
+
+    avatar_px := generate_avatar(128)
+    wave_px := #alloc([]u8, 256 * 140 * 4)
+    fill_wave(wave_px, 256, 140, 2.2)
+
+    avatar_id := gpu.upload_image(batch, avatar_px, 128, 128, 128 * 4) catch { #panic("upload avatar") }
+    wave_id := gpu.upload_image(batch, wave_px, 256, 140, 256 * 4) catch { #panic("upload wave") }
+
+    app := #alloc(App)
+    app.tab = start_tab
+    app.theme_index = start_theme
+    app.split = box.Split{ position: 224.0 }
+    app.section_widgets = true
+    app.section_os = true
+    app.avatar_image = avatar_id
+    app.wave_image = wave_id
+    app.wave_pixels = wave_px
+    app.wave_freq = 2.2
+    app.preview_radius = 14.0
+    app.preview_border = 2.0
+    app.preview_shadow = 18.0
+    app.enable_shadows = true
+    app.enable_borders = true
+    app.mem_elapsed = 1.0
+
+    initial_note := "Hello from native Dyn UI!"
+    _ = slice.copy(app.note[..initial_note.len], initial_note)
+    app.note_edit = box.Edit{ length: initial_note.len, cursor: initial_note.len }
+
+    initial_ed := "Multi-line native Dyn editor:\n- Supports Enter, arrows, Home/End\n- Selection, clipboard, Ctrl+Z / Ctrl+Y\n- Rendered directly in OpenGL 3.3"
+    _ = slice.copy(app.editor_buf[..initial_ed.len], initial_ed)
+    app.editor.edit = box.Edit{ length: initial_ed.len, cursor: initial_ed.len }
+
+    // Seed sparkline with a smooth baseline curve; live PSS appends every 0.5s
+    for s in 0..12 {
+      push_spark(app, 26.0 + math.sin(#cast(f32, s) * 0.6) * 2.5)
+    }
+    set_action(app, "Ready — hover controls to test auto cursors")
+
+    state := box.push_state(ui_font.cache_measure, cache_body, #cast(f32, cache_body.line_height))
+    state.scale = scale
+    app.font_display = box.register_font(state, ui_font.cache_measure, cache_display, #cast(f32, cache_display.line_height))
+    app.font_heading = box.register_font(state, ui_font.cache_measure, cache_heading, #cast(f32, cache_heading.line_height))
+    app.font_mono = box.register_font(state, ui_font.cache_measure, cache_mono, #cast(f32, cache_mono.line_height))
+    app.font_small = box.register_font(state, ui_font.cache_measure, cache_small, #cast(f32, cache_small.line_height))
+
+    fonts: [5]software.Font = [
+      ui_font.cache_renderer(cache_body),
+      ui_font.cache_renderer(cache_display),
+      ui_font.cache_renderer(cache_heading),
+      ui_font.cache_renderer(cache_mono),
+      ui_font.cache_renderer(cache_small),
+    ]
+
+    vertices := #alloc([]f32, 14 * 6 * 16384)
+    context := ui.Context{ style: ui.DefaultStyle }
+    last := time.monotonic_now()
+    drawn: usize = 0
+    shown_w: i32 = 0
+    shown_h: i32 = 0
+
+    for !host.close_requested && !app.quit {
+      window.poll(&host) catch { #panic("cannot poll window") }
+      ev := window.Event{}
+      needs_event_redraw := false
+      for window.next_event(&host, &ev) {
+        if ev.kind == .FileDrop {
+          set_action(app, window.dropped_file(&host))
+          needs_event_redraw = true
+        }
+      }
+      for frames == 0 && drawn >= 2 && !needs_event_redraw && !app.wave_dirty && !app.copy_png_requested && !app.pick_file_requested && !box.animating(state) && !box.needs_frame(state, window.box_input(&host)) && !host.close_requested && host.width == shown_w && host.height == shown_h {
+        window.wait(&host, -1)
+        window.poll(&host) catch { #panic("cannot poll window") }
+        for window.next_event(&host, &ev) {
+          if ev.kind == .FileDrop {
+            set_action(app, window.dropped_file(&host))
+            needs_event_redraw = true
+          }
+        }
+      }
+      if app.wave_dirty {
+        fill_wave(app.wave_pixels, 256, 140, app.wave_freq)
+        gpu.update_image(batch, app.wave_image, app.wave_pixels, 256, 140, 256 * 4) catch { #panic("update wave") }
+        app.wave_dirty = false
+      }
+      if app.copy_png_requested {
+        app.copy_png_requested = false
+        region scratch {
+          encoded := png.encode(app.wave_pixels, 256, 140, 4) catch []
+          if encoded.len != 0 {
+            window.set_clipboard_image(&host, encoded)
+            set_action(app, "Copied live wave PNG to image/png clipboard!")
+          }
+        }
+      }
+      if app.pick_file_requested {
+        app.pick_file_requested = false
+        region scratch {
+          picked := dialog.open_file("Select a file") catch ""
+          if picked.len != 0 {
+            set_action(app, picked)
+          } else {
+            set_action(app, "File picker cancelled or unavailable")
+          }
+        }
+      }
+      now := time.monotonic_now()
+      dt := #cast(f32, time.elapsed(last, now)) / 1000000000.0
+      last = now
+      app.mem_elapsed += dt
+      if app.mem_elapsed >= 0.5 || drawn < 2 {
+        app.mem = read_process_mem()
+        if app.mem.pss_kb > 0 {
+          push_spark(app, #cast(f32, app.mem.pss_kb) / 1024.0)
+        }
+        app.mem_elapsed = 0.0
+      }
+      region frame {
+        width := host.width
+        height := host.height
+        shown_w = width
+        shown_h = height
+        ui.begin(&context, ui.Input{}, ui.Rect{ width: width, height: height })
+        box.begin(state, window.box_input(&host), #cast(f32, width), #cast(f32, height), dt)
+        build_ui(state, app, width)
+        box.end(state, &context)
+        ui.end(&context)
+        window.set_cursor(&host, map_cursor(state.cursor))
+        if state.copied.len != 0 {
+          window.set_clipboard(&host, state.copied)
+        }
+        theme := themes[app.theme_index]
+        api.clear_color(#cast(f32, theme.background.r) / 255.0, #cast(f32, theme.background.g) / 255.0, #cast(f32, theme.background.b) / 255.0, 1.0)
+        api.clear(gl.ColorBufferBit)
+        calls_before := batch.draw_calls
+        gpu.render_batch_fonts(batch, ui.first(&context), width, height, fonts[..], vertices) catch { #panic("cannot draw frame") }
+        app.last_draw_calls = batch.draw_calls - calls_before
+        app.last_uploads = batch.uploads
+        drawn += 1
+        if frames != 0 && drawn >= frames && screenshot.len != 0 {
+          save_screenshot(&api, screenshot, width, height)
+        }
+        window.swap(&host) catch { #panic("cannot swap frame") }
+        if frames != 0 && drawn >= frames { break }
+      }
+    }
+  }
+}

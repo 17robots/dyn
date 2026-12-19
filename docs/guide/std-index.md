@@ -2305,8 +2305,8 @@ needs an operating system.
 
 - `type Color = image.Rgba`
 - `struct Rect { x: i32, y: i32, width: i32, height: i32 }`
-- `enum Kind { None, Rectangle, Text, Glyph }`
-- `struct Command { kind: Kind, bounds: Rect, clip: Rect, color: Color, text: []const u8, codepoint: u32, glyph_x: i64, glyph_y: i64, next: *Command, radius: i32 }`: Command nodes and text belong to the active frame region.
+- `enum Kind { None, Rectangle, Text, Glyph, Image, Line }`
+- `struct Command { kind: Kind, bounds: Rect, clip: Rect, color: Color, text: []const u8, codepoint: u32, glyph_x: i64, glyph_y: i64, next: *Command, radius: i32, border_width: i32, border_color: Color, softness: i32, gradient: u8, font_id: u16, image_id: u32, uv: [4]f32, line: [5]f32, }`: Command nodes and text belong to the active frame region.
 - `const nil_command: Command = Command{}`
 - `struct Input { x: i32, y: i32, down: bool, // Optional edges preserve a press/release pair that arrives in one frame. pressed: bool, released: bool, tab: bool, activate: bool, left: bool, right: bool, }`
 - `struct Style { background: Color, hover: Color, held: Color, foreground: Color, accent: Color, disabled: Color, padding: i32, }`
@@ -2324,12 +2324,22 @@ needs an operating system.
 - `fn pop_clip(context: *Context, previous: Rect)`
 - `fn rectangle(context: *Context, bounds: Rect, tint: Color) in region`
 - `fn rounded_rectangle(context: *Context, bounds: Rect, radius: i32, tint: Color) in region`: A rectangle with corners rounded by radius pixels, clamped to half the shorter side.
+- `fn bordered_rectangle(context: *Context, bounds: Rect, radius: i32, fill: Color, border_width: i32, border_color: Color) in region`: A rounded or square rectangle with an antialiased inner border.
+- `fn shadow_rectangle(context: *Context, bounds: Rect, radius: i32, softness: i32, tint: Color) in region`: A feathered rounded-rectangle drop shadow or glow around bounds.
+- `fn gradient_rectangle(context: *Context, bounds: Rect, radius: i32, color_a, color_b: Color, vertical: bool) in region`: A rounded or square rectangle filled with a linear gradient from color_a to color_b.
+- `fn circle(context: *Context, cx, cy, radius: i32, fill: Color, border_width: i32, border_color: Color) in region`: A circle (or outlined ring when fill.a == 0) centered at (cx, cy) with given radius.
+- `fn line(context: *Context, x0, y0, x1, y1, thickness: f32, tint: Color) in region`: An antialiased line segment (rounded-cap capsule) from (x0, y0) to (x1, y1).
+- `fn polyline(context: *Context, points: []const [2]f32, thickness: f32, tint: Color) in region`: A connected chain of antialiased line segments through points.
+- `fn image(context: *Context, bounds: Rect, image_id: u32, radius: i32, tint: Color) in region`: An RGBA image quad with optional rounded-corner clipping and tint.
+- `fn image_uv(context: *Context, bounds: Rect, image_id: u32, uv: [4]f32, radius: i32, tint: Color) in region`: An RGBA image sub-rectangle (normalized UVs [u0, v0, u1, v1]) with optional rounded-corner clipping and tint.
 - `fn label(context: *Context, bounds: Rect, text: []const u8, tint: Color) in region`
+- `fn label_font(context: *Context, bounds: Rect, text: []const u8, tint: Color, font_id: u16) in region`
 - `fn outline(context: *Context, bounds: Rect, tint: Color) in region`: A one-pixel frame just inside bounds, in tint;
 - `fn button(context: *Context, id: u64, bounds: Rect, text: []const u8, enabled: bool) Response in region`
 - `fn checkbox(context: *Context, id: u64, bounds: Rect, text: []const u8, value: *bool, enabled: bool) Response in region`
 - `fn slider(context: *Context, id: u64, bounds: Rect, value: *i32, low, high: i32, enabled: bool) Response in region`
 - `fn glyph(context: *Context, bounds: Rect, codepoint: u32, x, y: i64, tint: Color) in region`: A positioned glyph origin shares the same font top-left convention as Text.
+- `fn glyph_font(context: *Context, bounds: Rect, codepoint: u32, x, y: i64, tint: Color, font_id: u16) in region`
 
 ## heap/ui/box
 
@@ -2349,17 +2359,34 @@ needs an operating system.
 - `const AbsoluteX: u32 = 8192`: Floating positions in screen coordinates, independent of parent scrolling.
 - `const AbsoluteY: u32 = 16384`
 - `const GreedyShrink: u32 = 32768`: Consume zero-strictness children in build order before proportional shrink.
+- `const DrawShadow: u32 = 65536`: Draw a feathered drop shadow behind the box using shadow_color/shadow_softness/shadow_offset.
+- `const DrawImage: u32 = 131072`: Draw an uploaded RGBA image (image_id / image_uv), clipped by radius and tinted by foreground.
+- `const WrapText: u32 = 262144`: Word-wrap DrawText across multiple lines within the box's resolved width.
+- `const DrawScrollbar: u32 = 524288`: Draw an interactive vertical scrollbar thumb when ScrollY content overflows.
+- `const DrawScrollbarX: u32 = 1048576`: Draw an interactive horizontal scrollbar thumb when ScrollX content overflows.
+- `const DrawGradient: u32 = 2097152`: Draw a linear gradient background from background to gradient_color.
+- `const GradientVertical: u32 = 4194304`: When DrawGradient is set, run top-to-bottom instead of left-to-right.
+- `const DrawLines: u32 = 8388608`: Draw a polyline chart scaled into the box's content area using box.points.
+- `enum Align { Start, Center, End }`
+- `enum Cursor { Arrow, Text, Hand, ResizeX, ResizeY }`
+- `struct Theme { background: ui.Color, surface: ui.Color, control: ui.Color, hover: ui.Color, active: ui.Color, border: ui.Color, text: ui.Color, muted: ui.Color, accent: ui.Color, shadow: ui.Color, success: ui.Color, warning: ui.Color, danger: ui.Color, radius: i32, border_width: i32, }`
+- `const DefaultTheme: Theme = Theme{ background: ui.Color{ r: 24, g: 26, b: 32, a: 255 }, surface: ui.Color{ r: 34, g: 38, b: 48, a: 255 }, control: ui.Color{ r: 48, g: 52, b: 60, a: 255 }, hover: ui.Color{ r: 64, g: 76, b: 92, a: 255 }, active: ui.Color{ r: 38, g: 105, b: 165, a: 255 }, border: ui.Color{ r: 72, g: 78, b: 90, a: 255 }, text: ui.Color{ r: 235, g: 239, b: 244, a: 255 }, muted: ui.Color{ r: 150, g: 160, b: 178, a: 255 }, accent: ui.Color{ r: 76, g: 148, b: 255, a: 255 }, shadow: ui.Color{ r: 0, g: 0, b: 0, a: 96 }, success: ui.Color{ r: 74, g: 214, b: 146, a: 255 }, warning: ui.Color{ r: 245, g: 184, b: 78, a: 255 }, danger: ui.Color{ r: 244, g: 108, b: 112, a: 255 }, radius: 6, border_width: 1, }`: Matches historical box defaults exactly for full backwards compatibility.
+- `const DarkTheme: Theme = Theme{ background: ui.Color{ r: 15, g: 18, b: 25, a: 255 }, surface: ui.Color{ r: 28, g: 33, b: 46, a: 255 }, control: ui.Color{ r: 40, g: 47, b: 64, a: 255 }, hover: ui.Color{ r: 54, g: 64, b: 86, a: 255 }, active: ui.Color{ r: 76, g: 148, b: 255, a: 255 }, border: ui.Color{ r: 255, g: 255, b: 255, a: 28 }, text: ui.Color{ r: 236, g: 241, b: 248, a: 255 }, muted: ui.Color{ r: 148, g: 160, b: 182, a: 255 }, accent: ui.Color{ r: 76, g: 148, b: 255, a: 255 }, shadow: ui.Color{ r: 0, g: 0, b: 0, a: 105 }, success: ui.Color{ r: 74, g: 214, b: 146, a: 255 }, warning: ui.Color{ r: 245, g: 184, b: 78, a: 255 }, danger: ui.Color{ r: 244, g: 108, b: 112, a: 255 }, radius: 7, border_width: 1, }`
+- `const LightTheme: Theme = Theme{ background: ui.Color{ r: 240, g: 243, b: 249, a: 255 }, surface: ui.Color{ r: 255, g: 255, b: 255, a: 255 }, control: ui.Color{ r: 235, g: 240, b: 248, a: 255 }, hover: ui.Color{ r: 218, g: 226, b: 240, a: 255 }, active: ui.Color{ r: 38, g: 108, b: 232, a: 255 }, border: ui.Color{ r: 22, g: 34, b: 56, a: 32 }, text: ui.Color{ r: 22, g: 28, b: 40, a: 255 }, muted: ui.Color{ r: 96, g: 108, b: 130, a: 255 }, accent: ui.Color{ r: 38, g: 108, b: 232, a: 255 }, shadow: ui.Color{ r: 18, g: 30, b: 55, a: 42 }, success: ui.Color{ r: 24, g: 148, b: 86, a: 255 }, warning: ui.Color{ r: 196, g: 124, b: 18, a: 255 }, danger: ui.Color{ r: 208, g: 56, b: 64, a: 255 }, radius: 7, border_width: 1, }`
 - `enum SizeKind { None, Pixels, Text, Parent, Children }`
 - `struct Size { kind: SizeKind, value: f32, strictness: f32 }`: strictness is the fraction of the size a box keeps when its parent must shrink children to fit: 1 never shrinks, 0 may shrink to nothing.
 - `fn pixels(value: f32, strictness: f32) Size`
 - `fn text_size(padding: f32, strictness: f32) Size`
 - `fn percent(fraction: f32, strictness: f32) Size`
 - `fn children(strictness: f32) Size`
-- `struct Box { key: u64, flags: u32, // Layout axis for children: 0 stacks them left to right, 1 top to bottom. axis: u8, width: Size, height: Size, // Container inset in physical pixels. padding: [2]f32, text: []const u8, background: ui.Color, border: ui.Color, foreground: ui.Color, hot_color: ui.Color, active_color: ui.Color, // Corner radius in pixels for the background. radius: i32, // Pixel offset and selection span for editable text. Reset by build. text_offset: f32, selection: [2]f32, // Floating boxes take this position relative to the parent's content. floating: [2]f32, // Tree links, rebuilt every frame. parent: *Box, first: *Box, last: *Box, next: *Box, // Persistent state. hash_next: *Box, touched: u64, // Caller-owned identity associated with this cached box. Preserved across // builds, cleared when an expired box is recycled for a new key. user_data: usize, size: [2]f32, position: [2]f32, // Absolute screen rectangle of the last layout: x0, y0, x1, y1. rect: [4]f32, // Visible part after ancestor clips, for input. visible: [4]f32, hot_t: f32, active_t: f32, view: [2]f32, view_target: [2]f32, content: [2]f32, }`
-- `struct Input { x: f32, y: f32, down: bool, // Scroll in pixels this frame, positive scrolls content up and left. scroll_x: f32, scroll_y: f32, // UTF-8 text typed this frame, and editing keys pressed this frame. text: []const u8, backspace: bool, delete: bool, left: bool, right: bool, home: bool, end: bool, enter: bool, escape: bool, tab: bool, shift: bool, control: bool, select_all: bool, copy: bool, cut: bool, paste: bool, // The clipboard text offered for paste this frame. clipboard: []const u8, // The input method's in-progress composition (preedit), shown at the focused // text field's caret but not yet inserted. composition_cursor is a byte // offset into it, or -1. composition: []const u8, composition_cursor: i32, // Editing/navigation keys in this poll were consumed by the input method, // including the poll that clears preedit. Committed text still inserts. composition_handled: bool, // One complete correction as its own ordered input step. Do not combine it // with unrelated keyboard/text input. Stale or invalid corrections fail closed. correction: *const text_edits.Replacement, }`
+- `struct Box { key: u64, flags: u32, // Layout axis for children: 0 stacks them left to right, 1 top to bottom. axis: u8, width: Size, height: Size, // Container inset in physical pixels. padding: [2]f32, // Spacing between non-floating children along axis, in physical pixels. gap: f32, // Cross-axis alignment of non-floating children. align: Align, text: []const u8, background: ui.Color, gradient_color: ui.Color, border: ui.Color, border_width: i32, foreground: ui.Color, hot_color: ui.Color, active_color: ui.Color, // Drop shadow settings when DrawShadow is set. shadow_color: ui.Color, shadow_softness: i32, shadow_offset: [2]i32, // Corner radius in pixels for the background, border, shadow, and image. radius: i32, // Font slot registered with register_font (0 is the default font). font_id: u16, // Image handle and normalized UVs when DrawImage is set. image_id: u32, image_uv: [4]f32, // Pixel offset and selection span for editable text. Reset by build. text_offset: f32, selection: [2]f32, // Byte selection range and optional caret byte offset (-1 hidden) for WrapText. wrap_sel: [2]usize, wrap_caret: i32, // Normalized [0..1] polyline points and stroke width when DrawLines is set. points: []const [2]f32, line_width: f32, // Floating boxes take this position relative to the parent's content. floating: [2]f32, // Tree links, rebuilt every frame. parent: *Box, first: *Box, last: *Box, next: *Box, // Persistent state. hash_next: *Box, touched: u64, // Caller-owned identity associated with this cached box. Preserved across // builds, cleared when an expired box is recycled for a new key. user_data: usize, size: [2]f32, position: [2]f32, // Absolute screen rectangle of the last layout: x0, y0, x1, y1. rect: [4]f32, // Visible part after ancestor clips, for input. visible: [4]f32, hot_t: f32, active_t: f32, view: [2]f32, view_target: [2]f32, content: [2]f32, }`
+- `struct Input { x: f32, y: f32, down: bool, // Scroll in pixels this frame, positive scrolls content up and left. scroll_x: f32, scroll_y: f32, // UTF-8 text typed this frame, and editing keys pressed this frame. text: []const u8, backspace: bool, delete: bool, left: bool, right: bool, up: bool, down_key: bool, home: bool, end: bool, enter: bool, escape: bool, tab: bool, shift: bool, control: bool, select_all: bool, copy: bool, cut: bool, paste: bool, undo: bool, redo: bool, // The clipboard text offered for paste this frame. clipboard: []const u8, // The input method's in-progress composition (preedit), shown at the focused // text field's caret but not yet inserted. composition_cursor is a byte // offset into it, or -1. composition: []const u8, composition_cursor: i32, // Editing/navigation keys in this poll were consumed by the input method, // including the poll that clears preedit. Committed text still inserts. composition_handled: bool, // One complete correction as its own ordered input step. Do not combine it // with unrelated keyboard/text input. Stale or invalid corrections fail closed. correction: *const text_edits.Replacement, }`
 - `struct Signal { box: *Box, hovered: bool, pressed: bool, released: bool, clicked: bool, dragging: bool, // Pointer movement since the press while dragging. drag_x: f32, drag_y: f32, }`
-- `nocopy struct State { persistent: rawptr, buckets: []*Box, free: *Box, frame_index: u64, root: *Box, parents: [parent_limit]*Box, depth: usize, input: Input, previous_down: bool, press_x: f32, press_y: f32, hot: u64, next_hot: u64, active: u64, dt: f32, // Text measurement in pixels, and the line height used for Text sizes. measure: fn(rawptr, []const u8) f32, measure_data: rawptr, line_height: f32, // Seconds for animations to close half their remaining distance. half_life: f32, // Keyboard focus, and text that a copy or cut this frame produced. focused: u64, focus_claimed: bool, // Snap animations instead of easing them, for users who ask for reduced // motion. reduced_motion: bool, // Display scale applied to pixel sizes and text padding. Pass a font // rasterized at the same scale. scale: f32, copied: []const u8, // Owned previous preedit for change-driven redraw; native snapshots cap256. composition_text: [256]u8, composition_length: usize, composition_cursor: i32, // Set during building when a focused text field wants text input: pass // text_input and text_input_rect (x, y, width, height in window pixels) to // the window so the input method places its candidates at the caret. text_input: bool, text_input_rect: [4]f32, text_input_anchor: *Box, // Publish this bounded context to a native input method before enabling the // focused field. Tracker lifetime must match one window, not one widget. text_context: text_edits.Context, // Why this frame's context could not be published, when it could not. text_context_failed: bool, text_context_error: text_edits.EditErr, text_tracker: text_edits.Tracker, }`
+- `nocopy struct State { persistent: rawptr, buckets: []*Box, free: *Box, frame_index: u64, root: *Box, parents: [parent_limit]*Box, depth: usize, id_stack: [id_limit]u64, id_depth: usize, input: Input, previous_down: bool, press_x: f32, press_y: f32, hot: u64, next_hot: u64, active: u64, dt: f32, // Text measurement in pixels, and the line height used for Text sizes. measure: fn(rawptr, []const u8) f32, measure_data: rawptr, line_height: f32, // Optional extra font slots registered via register_font (slot 0 uses measure/line_height). fonts: [font_limit]FontMetric, font_count: usize, // Active color/radius theme applied to new boxes. theme: Theme, // Desired mouse cursor shape for the current frame; pass to window.set_cursor. cursor: Cursor, // Seconds for animations to close half their remaining distance. half_life: f32, // Keyboard focus, and text that a copy or cut this frame produced. focused: u64, focus_claimed: bool, // Snap animations instead of easing them, for users who ask for reduced // motion. reduced_motion: bool, // Display scale applied to pixel sizes and text padding. Pass a font // rasterized at the same scale. scale: f32, copied: []const u8, // Owned previous preedit for change-driven redraw; native snapshots cap256. composition_text: [256]u8, composition_length: usize, composition_cursor: i32, // Set during building when a focused text field wants text input: pass // text_input and text_input_rect (x, y, width, height in window pixels) to // the window so the input method places its candidates at the caret. text_input: bool, text_input_rect: [4]f32, text_input_anchor: *Box, // Publish this bounded context to a native input method before enabling the // focused field. Tracker lifetime must match one window, not one widget. text_context: text_edits.Context, // Why this frame's context could not be published, when it could not. text_context_failed: bool, text_context_error: text_edits.EditErr, text_tracker: text_edits.Tracker, }`
 - `fn push_state<C>(measure: fn(*C, []const u8) f32, measure_data: *C, line_height: f32) *State in region persistent`: A state in the active region.
+- `fn set_theme(state: *State, theme: Theme)`
+- `fn set_cursor(state: *State, cursor: Cursor)`
+- `fn register_font<C>(state: *State, measure: fn(*C, []const u8) f32, measure_data: *C, line_height: f32) u16`: Registers an additional font metric slot (1..15) for multi-font UIs.
 - `fn display_text(label: []const u8) []const u8`: The visible part of a label: text before "##" is shown, the whole label is hashed.
 - `fn key(seed: u64, label: []const u8) u64`
 - `fn key_bytes(seed: u64, identity: []const u8) u64`: Hashes an explicit identity without interpreting label suffixes.
@@ -2368,6 +2395,8 @@ needs an operating system.
 - `fn push_parent(state: *State, parent: *Box)`
 - `fn pop_parent(state: *State)`
 - `fn parent(state: *State) *Box`
+- `fn push_id(state: *State, id: u64)`: Pushes a numeric scope ID onto the state's key stack so widgets built in a loop automatically get distinct, stable keys without mutating ...
+- `fn pop_id(state: *State)`
 - `fn build_key(state: *State, flags: u32, value: u64, text: []const u8) *Box`: Builds a box under the current parent.
 - `fn build(state: *State, flags: u32, label: []const u8) *Box in region`: Builds a box keyed by label under the current parent.
 - `fn begin(state: *State, input: Input, width: f32, height: f32, dt: f32)`
@@ -2388,10 +2417,29 @@ needs an operating system.
 - `fn tooltip(state: *State, label: []const u8, text: []const u8, target: *const Box) *Box in region`: An immediate tooltip for a hovered clickable target.
 - `struct Split { position: f32, start: f32 }`: position and the extent passed to splitter are logical pixels.
 - `fn splitter(state: *State, label: []const u8, axis: u8, extent: f32, minimum: f32, split: *Split) Signal in region`: A six-pixel divider.
+- `fn card_begin(state: *State, label: []const u8) *Box in region`: An elevated rounded container with subtle border, shadow, padding and child gap.
+- `fn card_end(state: *State)`
+- `fn badge(state: *State, text: []const u8, tint: ui.Color) Signal in region`: A pill-shaped status badge tinted with accent color.
+- `fn progress(state: *State, label: []const u8, fraction: f32) *Box in region`: A rounded horizontal progress bar for fraction in 0..1.
+- `fn divider(state: *State, label: []const u8) *Box in region`: A subtle 1-pixel horizontal divider line.
+- `fn toggle(state: *State, label: []const u8, value: *bool) Signal in region`: A pill-shaped boolean toggle switch with a sliding circular thumb and label.
+- `fn radio(state: *State, label: []const u8, selected: *usize, index: usize) Signal in region`: A circular radio button selecting index into selected.
+- `fn combo(state: *State, label: []const u8, options: []const []const u8, selected: *usize, menu: *Menu) Signal in region`: A dropdown selector button.
+- `fn combo_popup(state: *State, label: []const u8, options: []const []const u8, selected: *usize, menu: *Menu) bool in region`: Renders the floating option list for a combo.
+- `fn section_begin(state: *State, label: []const u8, open: *bool) bool in region`: A collapsible section / tree header.
+- `fn section_end(state: *State)`
+- `fn modal_begin(state: *State, label: []const u8, open: *bool, dialog_width: f32) bool in region`: A backdrop-dimmed centered modal dialog.
+- `fn modal_end(state: *State)`
+- `fn sparkline(state: *State, label: []const u8, values: []const f32, line_color: ui.Color, height: Size) *Box in region`: An antialiased vector sparkline chart plotting values (normalized automatically between their min and max, or 0..1 when flat).
+- `struct RichSpan { text: []const u8, color: ui.Color, background: ui.Color, font_id: u16, underline: bool, }`: One styled inline run for box.rich_text (mixed fonts, colors, inline code backgrounds, and underlines).
+- `fn rich_text(state: *State, label: []const u8, spans: []const RichSpan) *Box in region`: Renders a horizontal flow of attributed inline spans (e.g.
 - `fn row(state: *State, label: []const u8) *Box in region`: A box that lays its children left to right.
 - `fn column(state: *State, label: []const u8) *Box in region`: A box that lays its children top to bottom.
 - `fn spacer(state: *State, label: []const u8, width: Size, height: Size) *Box in region`
 - `fn label(state: *State, text: []const u8) Signal in region`
+- `fn label_font(state: *State, text: []const u8, font_id: u16) Signal in region`
+- `fn paragraph(state: *State, label: []const u8, text: []const u8, font_id: u16) *Box in region`: A responsive multi-line word-wrapped text block.
+- `fn image(state: *State, label: []const u8, image_id: u32, width: Size, height: Size, radius: i32) Signal in region`: An uploaded RGBA image box with optional rounded-corner clipping.
 - `fn button(state: *State, label: []const u8) Signal in region`
 - `fn checkbox(state: *State, label: []const u8, value: *bool) Signal in region`
 - `fn slider(state: *State, label: []const u8, value: *f32, low, high: f32) Signal in region`: A horizontal slider over low..high.
@@ -2403,23 +2451,38 @@ needs an operating system.
 - `struct Edit { length: usize, cursor: usize, // Active range is anchor..cursor when selecting is true. anchor: usize, selecting: bool, // Horizontal scroll in physical pixels; managed by text_field. scroll_x: f32, }`: An editable single-line field over caller storage.
 - `struct FieldSignal { signal: Signal, focused: bool, changed: bool, submitted: bool, correction_failed: bool, correction_error: text_edits.EditErr }`: correction_failed: a correction was offered and rejected, for correction_error.
 - `fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) FieldSignal in region`
+- `struct TextSelection { anchor: usize, cursor: usize }`: Persistent selection state for selectable_paragraph.
+- `fn selectable_paragraph(state: *State, label: []const u8, text: []const u8, font_id: u16, sel: *TextSelection) Signal in region`: Read-only wrapped multi-line paragraph supporting mouse drag selection and Ctrl+C copy.
+- `struct TextArea { edit: Edit, undo_buf: [undo_slots][undo_cap]u8, undo_len: [undo_slots]usize, undo_cursor: [undo_slots]usize, undo_count: usize, undo_index: usize, undo_seeded: bool, }`: Caller-owned state for a multi-line editable text_area, including bounded undo/redo history.
+- `fn text_area(state: *State, label: []const u8, storage: []u8, area: *TextArea, height: Size) FieldSignal in region`: Multi-line wrapped editable text area with vertical scrolling, selection, clipboard, and undo/redo.
 
 ## heap/ui/font
 
+- `struct Cache { faces: [cache_max_faces]*const font.Face, face_count: usize, pixels_per_em: u16, line_height: i32, ascent: i32, out: rawptr, entries: [cache_slots]CacheEntry, rasterized: u64, }`
+- `fn cache_open(face: *const font.Face, pixels_per_em: u16) *Cache in region out`: Opens a lazy glyph cache bound to region out for tight glyph bitmap storage.
+- `fn cache_add_fallback(cache: *Cache, face: *const font.Face)`: Adds a fallback TrueType face consulted when earlier faces lack a codepoint.
+- `fn cache_register_rgba(cache: *Cache, codepoint: u32, pixels: []const u8, width, height: i32, stride: usize, x_offset, y_offset, advance: i32)`: Registers a caller-owned straight-alpha RGBA8 bitmap for a codepoint (for color emoji or inline vector/bitmap icons).
+- `fn cache_renderer(cache: *Cache) software.Font`: Returns a software.Font backed by the lazy Unicode cache (works with software.render_ex, vendor/ui/opengl, and vendor/ui/vulkan).
+- `fn cache_glyph_id_renderer(cache: *Cache) software.Font`: Returns a software.Font that interprets command codepoints as TrueType glyph indices (for rendering HarfBuzz-shaped layouts from ...
+- `fn cache_measure(cache: *Cache, text: []const u8) f32`: Full UTF-8 codepoint-aware measurement for heap/ui/box using the lazy cache.
 - `struct Adapter { face: *const font.Face, out: rawptr, pixels_per_em: u16, failed: bool, failure: parse.ParseErr }`: Keep this state at a stable address while rendering.
 - `fn renderer(state: *Adapter) software.Font in region out`
 - `fn atlas_renderer(atlas: *font.Atlas) software.Font`: No allocation or rerasterization.
 - `struct LayoutAdapter { atlas: *const font.Atlas, face: *const font.Face, pixels_per_em: u16 }`
 - `fn layout_font(adapter: *LayoutAdapter) layout.Font`: Keep adapter, atlas and face bytes alive until layout.build returns.
 - `fn label(context: *ui.Context, bounds: ui.Rect, value: *const layout.Layout, tint: ui.Color) in region`: Layout and text need survive only this call;
+- `fn label_font(context: *ui.Context, bounds: ui.Rect, value: *const layout.Layout, tint: ui.Color, font_id: u16) in region`
 
 ## heap/ui/software
 
 - `struct Surface { pixels: []u8, width: i32, height: i32, stride: usize }`: Straight-alpha RGBA bytes.
-- `struct Glyph { pixels: []const u8, width: i32, height: i32, stride: usize, x_offset: i32, y_offset: i32, advance: i32 }`: Coverage is one alpha byte per pixel, top-to-bottom.
+- `struct Glyph { pixels: []const u8, width: i32, height: i32, stride: usize, x_offset: i32, y_offset: i32, advance: i32, rgba: bool }`: Coverage is one alpha byte per pixel, top-to-bottom (or 4 straight-alpha RGBA bytes per pixel when rgba is true, for color emoji/icons).
 - `struct Font { data: rawptr, glyph: fn(rawptr, u32) Glyph, line_height: i32 }`: A caller supplies bitmap glyphs at the desired size.
+- `struct Image { pixels: []const u8, width: i32, height: i32, stride: usize }`: Straight-alpha RGBA8 image data supplied by the caller for ui.Kind.Image.
+- `struct ImageTable { data: rawptr, lookup: fn(rawptr, u32) Image }`: Resolves nonzero ui.Command.image_id handles into caller-owned RGBA pixels.
 - `fn rounded_coverage(shape: ui.Rect, radius: i32, x, y: i32) u8`: Coverage of a rounded rectangle at a pixel center, from its signed distance.
 - `fn render(surface: *Surface, commands: *const ui.Command, font: Font) !`: Render in order after ui.end.
+- `fn render_ex(surface: *Surface, commands: *const ui.Command, fonts: []const Font, images: ImageTable) !`: Multi-font and image-capable software renderer.
 
 ## heap/unicode
 

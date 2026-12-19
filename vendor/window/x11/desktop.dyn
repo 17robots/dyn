@@ -18,14 +18,24 @@ pub enum Cursor { Arrow, Text, Hand, ResizeX, ResizeY }
 pub nocopy struct Desktop {
   method: rawptr, context: rawptr,
   text: [text_limit]u8, text_length: usize,
-  backspace: bool, delete: bool, left: bool, right: bool, home: bool, end: bool,
+  backspace: bool, delete: bool, left: bool, right: bool, up: bool, down_key: bool, home: bool, end: bool,
   enter: bool, escape: bool, tab: bool, shift: bool, control: bool, select_all: bool,
-  copy: bool, cut: bool, paste: bool,
+  copy: bool, cut: bool, paste: bool, undo: bool, redo: bool,
   scroll_x: f32, scroll_y: f32,
   clipboard_atom: usize, utf8_atom: usize, targets_atom: usize, property_atom: usize, incr_atom: usize,
+  png_atom: usize, image_property_atom: usize,
+  xdnd_aware_atom: usize, xdnd_enter_atom: usize, xdnd_position_atom: usize, xdnd_status_atom: usize,
+  xdnd_drop_atom: usize, xdnd_selection_atom: usize, xdnd_finished_atom: usize, xdnd_copy_atom: usize,
+  uri_list_atom: usize, xdnd_property_atom: usize,
+  xdnd_source: usize, xdnd_x: i32, xdnd_y: i32,
+  dropped_path: [256]u8, dropped_length: usize,
   clipboard_chunk: usize, outgoing: [clipboard_transfers]ClipboardSend,
   // Text this window offers while it owns the clipboard.
   owned: []u8, owned_mem: region, owned_length: usize, owns: bool,
+  // Optional PNG bytes this window offers while it owns the clipboard.
+  owned_image: []u8, owned_image_mem: region, owns_image: bool,
+  // Most recent PNG image bytes received from another client via request_paste_image.
+  received_image: []u8, received_image_mem: region, image_paste_pending: bool,
   // The most recent clipboard text received from another client.
   received: []u8, received_mem: region, received_length: usize, paste_pending: bool,
   incoming_buf: [..]u8, incoming_mem: region, incoming: bool, incoming_failed: bool, paste_kind: Problem, paste_owner: usize, paste_ordered: bool,
@@ -111,6 +121,20 @@ fn desktop_open(window: *Window) {
   desktop.targets_atom = atom(display, "TARGETS\x00")
   desktop.property_atom = atom(display, "DYN_CLIPBOARD\x00")
   desktop.incr_atom = atom(display, "INCR\x00")
+  desktop.png_atom = atom(display, "image/png\x00")
+  desktop.image_property_atom = atom(display, "DYN_CLIPBOARD_IMG\x00")
+  desktop.xdnd_aware_atom = atom(display, "XdndAware\x00")
+  desktop.xdnd_enter_atom = atom(display, "XdndEnter\x00")
+  desktop.xdnd_position_atom = atom(display, "XdndPosition\x00")
+  desktop.xdnd_status_atom = atom(display, "XdndStatus\x00")
+  desktop.xdnd_drop_atom = atom(display, "XdndDrop\x00")
+  desktop.xdnd_selection_atom = atom(display, "XdndSelection\x00")
+  desktop.xdnd_finished_atom = atom(display, "XdndFinished\x00")
+  desktop.xdnd_copy_atom = atom(display, "XdndActionCopy\x00")
+  desktop.uri_list_atom = atom(display, "text/uri-list\x00")
+  desktop.xdnd_property_atom = atom(display, "DYN_XDND\x00")
+  xdnd_version: usize = 5
+  _ = change_property(display, window.handle, desktop.xdnd_aware_atom, 4, 32, 0, #cast(*const u8, &xdnd_version), 1)
   maximum := clipboard_request_size(display)
   desktop.clipboard_chunk = 4096
   if maximum > 64 {
@@ -441,6 +465,12 @@ fn desktop_close(window: *Window) {
   desktop.owned = empty
   desktop.owned_length = 0
   #clear(&desktop.owned_mem)
+  desktop.owned_image = empty
+  desktop.owns_image = false
+  #clear(&desktop.owned_image_mem)
+  desktop.received_image = empty
+  desktop.image_paste_pending = false
+  #clear(&desktop.received_image_mem)
   desktop.received = empty
   desktop.received_length = 0
   #clear(&desktop.received_mem)
@@ -503,6 +533,8 @@ fn desktop_begin(window: *Window) {
   desktop.delete = false
   desktop.left = false
   desktop.right = false
+  desktop.up = false
+  desktop.down_key = false
   desktop.home = false
   desktop.end = false
   desktop.enter = false
@@ -513,6 +545,8 @@ fn desktop_begin(window: *Window) {
   desktop.cut = false
   desktop.paste = desktop.paste_ready
   desktop.paste_ready = false
+  desktop.undo = false
+  desktop.redo = false
   desktop.scroll_x = 0.0
   desktop.scroll_y = 0.0
 }
@@ -597,6 +631,10 @@ fn desktop_key(window: *Window, event: *Event) {
     desktop.left = true
   } else if key == 0xff53 {
     desktop.right = true
+  } else if key == 0xff52 {
+    desktop.up = true
+  } else if key == 0xff54 {
+    desktop.down_key = true
   } else if key == 0xff50 {
     desktop.home = true
   } else if key == 0xff57 {
@@ -615,6 +653,14 @@ fn desktop_key(window: *Window, event: *Event) {
     desktop.cut = true
   } else if control && (key == 'v' || key == 'V') {
     request_paste(window)
+  } else if control && (key == 'z' || key == 'Z') {
+    if (key_event.state & 1) != 0 {
+      desktop.redo = true
+    } else {
+      desktop.undo = true
+    }
+  } else if control && (key == 'y' || key == 'Y') {
+    desktop.redo = true
   } else if !control {
     shown := buffer[..count]
     if shown.len != 0 && shown[0] >= 32 && shown[0] != 127 {
@@ -988,9 +1034,20 @@ fn desktop_selection(window: *Window, event: *Event) {
             }
           }
         }
+      } else if request.target == desktop.png_atom && desktop.owns_image {
+        data: *const u8 = nil
+        if desktop.owned_image.len != 0 {
+          data = &desktop.owned_image[0]
+        }
+        _ = change_property(window.display, request.requestor, property, desktop.png_atom, 8, 0, data, #cast(i32, desktop.owned_image.len))
+        reply.property = property
       } else if request.target == desktop.targets_atom {
-        offered: [2]usize = [desktop.targets_atom, desktop.utf8_atom]
-        _ = change_property(window.display, request.requestor, property, 4, 32, 0, #cast(*const u8, &offered[0]), 2)
+        offered: [3]usize = [desktop.targets_atom, desktop.utf8_atom, desktop.png_atom]
+        count: i32 = 2
+        if desktop.owns_image {
+          count = 3
+        }
+        _ = change_property(window.display, request.requestor, property, 4, 32, 0, #cast(*const u8, &offered[0]), count)
         reply.property = property
       }
     }
@@ -998,20 +1055,224 @@ fn desktop_selection(window: *Window, event: *Event) {
     _ = flush(window.display)
   } else if event.kind == 29 {
     desktop.owns = false
-  } else if event.kind == 31 && desktop.paste_pending && !desktop.incoming {
+    desktop.owns_image = false
+  } else if event.kind == 31 {
     notify := #cast(*SelectionNotify, event)
-    if notify.selection != desktop.clipboard_atom || notify.target != desktop.utf8_atom || notify.requestor != window.handle {
+    if notify.requestor != window.handle { return }
+    if notify.selection == desktop.xdnd_selection_atom {
+      desktop_xdnd_receive(window, notify)
       return
     }
-    if notify.property == 0 {
-      clipboard_fail(desktop)
-      desktop.paste_kind = .Unsupported
-      clipboard_finish(window, false)
+    if notify.selection == desktop.clipboard_atom && notify.target == desktop.png_atom && desktop.image_paste_pending {
+      desktop.image_paste_pending = false
+      if notify.property == desktop.image_property_atom {
+        actual_kind: usize = 0
+        actual_format: i32 = 0
+        count: usize = 0
+        after: usize = 0
+        data: *u8 = nil
+        if get_property(window.display, window.handle, desktop.image_property_atom, 0, #cast(isize, clipboard_limit / 4 + 1), 1, 0, &actual_kind, &actual_format, &count, &after, &data) == 0 {
+          if data != nil {
+            if actual_format == 8 && count > 0 && count <= clipboard_limit && after == 0 {
+              #clear(&desktop.received_image_mem)
+              in desktop.received_image_mem {
+                buf := #alloc([]u8, count)
+                _ = slice.copy(buf, #slice(data, count))
+                desktop.received_image = buf
+              }
+            }
+            _ = free(data)
+          }
+        }
+      }
       return
     }
-    if notify.property != desktop.property_atom { return }
-    clipboard_read(window, false)
+    if desktop.paste_pending && !desktop.incoming {
+      if notify.selection != desktop.clipboard_atom || notify.target != desktop.utf8_atom { return }
+      if notify.property == 0 {
+        clipboard_fail(desktop)
+        desktop.paste_kind = .Unsupported
+        clipboard_finish(window, false)
+        return
+      }
+      if notify.property != desktop.property_atom { return }
+      clipboard_read(window, false)
+    }
   }
+}
+
+fn hex_nibble(ch: u8) i32 {
+  if ch >= '0' && ch <= '9' { return #cast(i32, ch - '0') }
+  if ch >= 'a' && ch <= 'f' { return #cast(i32, ch - 'a') + 10 }
+  if ch >= 'A' && ch <= 'F' { return #cast(i32, ch - 'A') + 10 }
+  return -1
+}
+
+// Handles XdndEnter / XdndPosition / XdndDrop client messages.
+fn desktop_xdnd_message(window: *Window, message: *const Client) bool {
+  desktop := &window.desktop
+  if message.message == desktop.xdnd_enter_atom {
+    desktop.xdnd_source = #cast(usize, message.data[0])
+    return true
+  }
+  if message.message == desktop.xdnd_position_atom {
+    desktop.xdnd_source = #cast(usize, message.data[0])
+    coords := #cast(usize, message.data[2])
+    desktop.xdnd_x = #cast(i32, (coords >> 16) & 65535)
+    desktop.xdnd_y = #cast(i32, coords & 65535)
+    reply := Client{ kind: 33, display: window.display, window: desktop.xdnd_source, message: desktop.xdnd_status_atom, format: 32 }
+    reply.data[0] = #cast(isize, window.handle)
+    reply.data[1] = 1
+    reply.data[4] = #cast(isize, desktop.xdnd_copy_atom)
+    _ = send_event(window.display, desktop.xdnd_source, 0, 0, &reply)
+    _ = flush(window.display)
+    return true
+  }
+  if message.message == desktop.xdnd_drop_atom {
+    desktop.xdnd_source = #cast(usize, message.data[0])
+    ts := #cast(usize, message.data[2])
+    _ = clipboard_delete(window.display, window.handle, desktop.xdnd_property_atom)
+    _ = convert(window.display, desktop.xdnd_selection_atom, desktop.uri_list_atom, desktop.xdnd_property_atom, window.handle, ts)
+    _ = flush(window.display)
+    return true
+  }
+  return false
+}
+
+fn desktop_xdnd_receive(window: *Window, notify: *const SelectionNotify) {
+  desktop := &window.desktop
+  if notify.property != 0 {
+    actual_kind: usize = 0
+    actual_format: i32 = 0
+    count: usize = 0
+    after: usize = 0
+    data: *u8 = nil
+    if get_property(window.display, window.handle, notify.property, 0, 65536, 1, 0, &actual_kind, &actual_format, &count, &after, &data) == 0 && data != nil {
+      raw := #slice(data, count)
+      i: usize = 0
+      for i < raw.len {
+        start := i
+        for i < raw.len && raw[i] != '\n' { i += 1 }
+        end := i
+        if i < raw.len && raw[i] == '\n' { i += 1 }
+        if end > start && raw[end - 1] == '\r' { end -= 1 }
+        if end <= start || raw[start] == '#' { continue }
+        uri := raw[start..end]
+        // Strip file://[localhost] prefix if present.
+        prefix := "file://"
+        if uri.len >= prefix.len {
+          matched := true
+          for k in 0..prefix.len {
+            if uri[k] != prefix[k] {
+              matched = false
+              break
+            }
+          }
+          if matched {
+            uri = uri[prefix.len..]
+            if uri.len > 0 && uri[0] != '/' {
+              slash: usize = 0
+              for slash < uri.len && uri[slash] != '/' { slash += 1 }
+              uri = uri[slash..]
+            }
+          }
+        }
+        ev := ordered.Event{ kind: .FileDrop, x: desktop.xdnd_x, y: desktop.xdnd_y }
+        out_len: usize = 0
+        j: usize = 0
+        for j < uri.len && out_len < ev.text.len {
+          if uri[j] == '%' && j + 2 < uri.len {
+            hi := hex_nibble(uri[j + 1])
+            lo := hex_nibble(uri[j + 2])
+            if hi >= 0 && lo >= 0 {
+              ev.text[out_len] = #cast(u8, (hi << 4) | lo)
+              out_len += 1
+              j += 3
+              continue
+            }
+          }
+          ev.text[out_len] = uri[j]
+          out_len += 1
+          j += 1
+        }
+        ev.text_length = #cast(u32, out_len)
+        if out_len > 0 {
+          for k in 0..out_len {
+            desktop.dropped_path[k] = ev.text[k]
+          }
+          desktop.dropped_length = out_len
+          ordered_push(window, ev)
+        }
+      }
+      _ = free(data)
+    }
+  }
+  if desktop.xdnd_source != 0 {
+    fin := Client{ kind: 33, display: window.display, window: desktop.xdnd_source, message: desktop.xdnd_finished_atom, format: 32 }
+    fin.data[0] = #cast(isize, window.handle)
+    fin.data[1] = 1
+    fin.data[2] = #cast(isize, desktop.xdnd_copy_atom)
+    _ = send_event(window.display, desktop.xdnd_source, 0, 0, &fin)
+    _ = flush(window.display)
+    desktop.xdnd_source = 0
+  }
+}
+
+// Returns the most recently dropped file path (valid until the next FileDrop).
+pub fn dropped_file(window: *const Window) []const u8 {
+  return window.desktop.dropped_path[..window.desktop.dropped_length]
+}
+
+// Offers PNG image bytes on the X11 clipboard (target image/png).
+pub fn try_set_clipboard_image(window: *Window, png_bytes: []const u8) !io.IoErr {
+  if window.display == nil || png_bytes.len == 0 { fail .InvalidInput }
+  if png_bytes.len > clipboard_limit { fail .Capacity }
+  desktop := &window.desktop
+  _ = set_owner(window.display, desktop.clipboard_atom, window.handle, 0)
+  if get_owner(window.display, desktop.clipboard_atom) != window.handle {
+    fail .Library(#cast(isize, 0))
+  }
+  #clear(&desktop.owned_image_mem)
+  in desktop.owned_image_mem {
+    copy_buf := #alloc([]u8, png_bytes.len)
+    _ = slice.copy(copy_buf, png_bytes)
+    desktop.owned_image = copy_buf
+  }
+  desktop.owns = true
+  desktop.owns_image = true
+  _ = flush(window.display)
+}
+
+pub fn set_clipboard_image(window: *Window, png_bytes: []const u8) {
+  try_set_clipboard_image(window, png_bytes) catch {}
+}
+
+// Requests image/png bytes asynchronously from the clipboard owner. Poll and
+// read via clipboard_image(window).
+pub fn request_paste_image(window: *Window) {
+  if window.display == nil { return }
+  desktop := &window.desktop
+  owner := get_owner(window.display, desktop.clipboard_atom)
+  if owner == window.handle && desktop.owns_image {
+    #clear(&desktop.received_image_mem)
+    in desktop.received_image_mem {
+      copy_buf := #alloc([]u8, desktop.owned_image.len)
+      _ = slice.copy(copy_buf, desktop.owned_image)
+      desktop.received_image = copy_buf
+    }
+    desktop.image_paste_pending = false
+    return
+  }
+  if owner == 0 { return }
+  _ = clipboard_delete(window.display, window.handle, desktop.image_property_atom)
+  _ = convert(window.display, desktop.clipboard_atom, desktop.png_atom, desktop.image_property_atom, window.handle, 0)
+  desktop.image_paste_pending = true
+  _ = flush(window.display)
+}
+
+pub fn clipboard_image(window: *const Window) []const u8 {
+  if window.desktop.received_image.len == 0 { return "" }
+  return #slice(&window.desktop.received_image[0], window.desktop.received_image.len)
 }
 
 // Offers an owned snapshot up to 16 MiB. Rejects before changing ownership or
@@ -1088,10 +1349,12 @@ pub fn box_input(window: *const Window) box.Input {
     scroll_x: desktop.scroll_x, scroll_y: desktop.scroll_y,
     text: desktop.text[..desktop.text_length],
     backspace: desktop.backspace, delete: desktop.delete, left: desktop.left, right: desktop.right,
+    up: desktop.up, down_key: desktop.down_key,
     home: desktop.home, end: desktop.end, enter: desktop.enter, escape: desktop.escape,
     tab: desktop.tab, shift: desktop.shift, control: desktop.control, select_all: desktop.select_all,
     composition_handled: desktop.composition_handled,
     copy: desktop.copy, cut: desktop.cut, paste: desktop.paste,
+    undo: desktop.undo, redo: desktop.redo,
   }
   if desktop.paste && desktop.received_length != 0 {
     value.clipboard = #slice(&desktop.received[0], desktop.received_length)
