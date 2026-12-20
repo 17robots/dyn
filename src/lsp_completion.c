@@ -8,6 +8,7 @@ typedef struct {
   char *body;
   size_t capacity, *at;
   bool *comma;
+  size_t emitted, max_results;
 } LspAutoImport;
 static void lsp_completion_packages(const char *directory, char *body,
                                     size_t capacity, size_t *at, bool *comma);
@@ -20,12 +21,6 @@ static bool lsp_completion_has_label(const char *body, size_t length,
                                      const char *label, size_t label_length);
 static bool lsp_auto_import_declaration(const char *name, size_t length,
                                         DynDeclarationKind kind, void *context);
-static void lsp_completion_auto_import_directory(const LspDocument *document,
-                                                 const char *directory,
-                                                 const char *import_path,
-                                                 const char *prefix, char *body,
-                                                 size_t capacity, size_t *at,
-                                                 bool *comma, unsigned depth);
 static void lsp_completion_auto_imports(const LspDocument *document,
                                         const char *prefix, char *body,
                                         size_t capacity, size_t *at,
@@ -290,10 +285,42 @@ static bool lsp_completion_has_label(const char *body, size_t length,
   return false;
 }
 
+static const char *lsp_document_row(const LspDocument *document, size_t line,
+                                    const char **row_end) {
+  if (!document || !document->text)
+    return NULL;
+  const char *row = NULL;
+  if (document->line_starts) {
+    if (line >= document->line_count)
+      return NULL;
+    row = document->text + document->line_starts[line];
+    if (row_end) {
+      if (line + 1 < document->line_count)
+        *row_end = document->text + document->line_starts[line + 1] - 1;
+      else
+        *row_end = row + strlen(row);
+    }
+    return row;
+  }
+  row = document->text;
+  for (size_t i = 0; i < line && row; ++i) {
+    row = strchr(row, '\n');
+    if (row)
+      ++row;
+  }
+  if (row && row_end) {
+    const char *end = strchr(row, '\n');
+    *row_end = end ? end : row + strlen(row);
+  }
+  return row;
+}
+
 static bool lsp_auto_import_declaration(const char *name, size_t length,
                                         DynDeclarationKind kind,
                                         void *context) {
   LspAutoImport *out = context;
+  if (out->emitted >= out->max_results)
+    return true;
   size_t prefix_length = strlen(out->prefix);
   if (!length || prefix_length > length ||
       strncasecmp(name, out->prefix, prefix_length))
@@ -315,22 +342,117 @@ static bool lsp_auto_import_declaration(const char *name, size_t length,
       *out->comma ? "," : "", (int)length, name, lsp_completion_kinds[kind],
       out->import_path, alias, (int)length, name, out->import_path);
   *out->comma = true;
-  return *out->at + 4096 >= out->capacity;
+  ++out->emitted;
+  return out->emitted >= out->max_results || *out->at + 4096 >= out->capacity;
 }
 
-static void lsp_completion_auto_import_directory(const LspDocument *document,
-                                                 const char *directory,
-                                                 const char *import_path,
-                                                 const char *prefix, char *body,
-                                                 size_t capacity, size_t *at,
-                                                 bool *comma, unsigned depth) {
-  if (depth > 8 || *at + 4096 >= capacity)
+enum {
+  LSP_AUTO_IMPORT_MAX_DEPTH = 6,
+  LSP_AUTO_IMPORT_MAX_DIRS = 512,
+  LSP_AUTO_IMPORT_MAX_FILES = 1024,
+  LSP_AUTO_IMPORT_MAX_RESULTS = 64,
+  LSP_AUTO_IMPORT_CACHE_LIMIT = 8
+};
+typedef struct {
+  char *path;
+  char *import_path;
+} LspAutoImportFile;
+typedef struct {
+  char *path;
+  struct stat stamp;
+} LspAutoImportDir;
+typedef struct LspAutoImportTree {
+  char *root;
+  char *prefix_path;
+  bool check_dirs;
+  LspAutoImportFile *files;
+  size_t file_count, file_cap;
+  LspAutoImportDir *dirs;
+  size_t dir_count, dir_cap;
+  size_t scanned_dirs;
+  struct LspAutoImportTree *next;
+} LspAutoImportTree;
+static LspAutoImportTree *lsp_auto_import_trees;
+
+static void lsp_auto_import_tree_free(LspAutoImportTree *tree) {
+  if (!tree)
     return;
+  for (size_t i = 0; i < tree->file_count; ++i) {
+    free(tree->files[i].path);
+    free(tree->files[i].import_path);
+  }
+  free(tree->files);
+  for (size_t i = 0; i < tree->dir_count; ++i)
+    free(tree->dirs[i].path);
+  free(tree->dirs);
+  free(tree->root);
+  free(tree->prefix_path);
+  free(tree);
+}
+
+void lsp_completion_cache_clear(void) {
+  while (lsp_auto_import_trees) {
+    LspAutoImportTree *next = lsp_auto_import_trees->next;
+    lsp_auto_import_tree_free(lsp_auto_import_trees);
+    lsp_auto_import_trees = next;
+  }
+}
+
+static bool lsp_dir_stamp_equal(const struct stat *a, const struct stat *b) {
+  return a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
+         a->st_mtim.tv_sec == b->st_mtim.tv_sec &&
+         a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+         a->st_ctim.tv_sec == b->st_ctim.tv_sec &&
+         a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+}
+
+static bool lsp_auto_import_tree_valid(const LspAutoImportTree *tree) {
+  if (!tree->check_dirs)
+    return true;
+  for (size_t i = 0; i < tree->dir_count; ++i) {
+    struct stat st;
+    if (stat(tree->dirs[i].path, &st) != 0 ||
+        !lsp_dir_stamp_equal(&tree->dirs[i].stamp, &st))
+      return false;
+  }
+  return true;
+}
+
+static bool lsp_auto_import_tree_scan(LspAutoImportTree *tree,
+                                      const char *directory,
+                                      const char *import_path,
+                                      unsigned depth) {
+  if (depth > LSP_AUTO_IMPORT_MAX_DEPTH ||
+      tree->scanned_dirs >= LSP_AUTO_IMPORT_MAX_DIRS ||
+      tree->file_count >= LSP_AUTO_IMPORT_MAX_FILES)
+    return true;
+  if (!lsp_work_step(1))
+    return false;
+  ++tree->scanned_dirs;
+  if (tree->check_dirs) {
+    struct stat st;
+    if (stat(directory, &st) != 0)
+      return true;
+    if (tree->dir_count == tree->dir_cap) {
+      size_t ncap = tree->dir_cap ? tree->dir_cap * 2 : 32;
+      LspAutoImportDir *grown = realloc(tree->dirs, ncap * sizeof(*grown));
+      if (!grown)
+        return false;
+      tree->dirs = grown;
+      tree->dir_cap = ncap;
+    }
+    char *copy = strdup(directory);
+    if (!copy)
+      return false;
+    tree->dirs[tree->dir_count++] = (LspAutoImportDir){copy, st};
+  }
   DIR *dir = opendir(directory);
   if (!dir)
-    return;
+    return true;
   struct dirent *entry;
-  while (lsp_work_step(1) && (entry = readdir(dir))) {
+  bool ok = true;
+  while (ok && tree->file_count < LSP_AUTO_IMPORT_MAX_FILES &&
+         lsp_work_step(1) && (entry = readdir(dir))) {
     if (entry->d_name[0] == '.' || !strcmp(entry->d_name, "build") ||
         !strcmp(entry->d_name, "target") ||
         !strcmp(entry->d_name, "node_modules") ||
@@ -344,25 +466,109 @@ static void lsp_completion_auto_import_directory(const LspDocument *document,
       int n = snprintf(child_import, sizeof(child_import), "%s%s%s",
                        import_path, *import_path ? "/" : "", entry->d_name);
       if (n > 0 && (size_t)n < sizeof(child_import))
-        lsp_completion_auto_import_directory(document, path, child_import,
-                                             prefix, body, capacity, at, comma,
-                                             depth + 1);
+        ok = lsp_auto_import_tree_scan(tree, path, child_import, depth + 1);
       free(path);
       continue;
     }
     size_t path_length = strlen(path);
     if (path_length < 4 || strcmp(path + path_length - 4, ".dyn") ||
-        !*import_path || lsp_has_import(document, import_path)) {
+        !*import_path) {
       free(path);
       continue;
     }
-    LspAutoImport out = {import_path, prefix, body, capacity, at, comma};
-    lsp_public_declarations(path, lsp_auto_import_declaration, &out);
-    free(path);
-    if (*at + 4096 >= capacity)
+    if (tree->file_count == tree->file_cap) {
+      size_t ncap = tree->file_cap ? tree->file_cap * 2 : 64;
+      LspAutoImportFile *grown = realloc(tree->files, ncap * sizeof(*grown));
+      if (!grown) {
+        free(path);
+        ok = false;
+        break;
+      }
+      tree->files = grown;
+      tree->file_cap = ncap;
+    }
+    char *imp_copy = strdup(import_path);
+    if (!imp_copy) {
+      free(path);
+      ok = false;
       break;
+    }
+    tree->files[tree->file_count++] = (LspAutoImportFile){path, imp_copy};
   }
   closedir(dir);
+  return ok && lsp_work_step(0);
+}
+
+static const LspAutoImportTree *lsp_auto_import_tree_get(
+    const char *root, const char *prefix_path, bool check_dirs) {
+  size_t count = 0;
+  for (LspAutoImportTree **link = &lsp_auto_import_trees; *link;) {
+    LspAutoImportTree *entry = *link;
+    if (entry->check_dirs == check_dirs && !strcmp(entry->root, root) &&
+        !strcmp(entry->prefix_path, prefix_path)) {
+      if (lsp_auto_import_tree_valid(entry))
+        return entry;
+      *link = entry->next;
+      lsp_auto_import_tree_free(entry);
+      continue;
+    }
+    ++count;
+    link = &entry->next;
+  }
+  LspAutoImportTree *tree = calloc(1, sizeof(*tree));
+  if (!tree)
+    return NULL;
+  tree->root = strdup(root);
+  tree->prefix_path = strdup(prefix_path);
+  tree->check_dirs = check_dirs;
+  if (!tree->root || !tree->prefix_path ||
+      !lsp_auto_import_tree_scan(tree, root, prefix_path, 0)) {
+    lsp_auto_import_tree_free(tree);
+    return NULL;
+  }
+  while (count >= LSP_AUTO_IMPORT_CACHE_LIMIT && lsp_auto_import_trees) {
+    LspAutoImportTree **last = &lsp_auto_import_trees;
+    while ((*last)->next)
+      last = &(*last)->next;
+    LspAutoImportTree *evicted = *last;
+    *last = NULL;
+    lsp_auto_import_tree_free(evicted);
+    --count;
+  }
+  tree->next = lsp_auto_import_trees;
+  lsp_auto_import_trees = tree;
+  return tree;
+}
+
+static bool lsp_imports_contain(const LspImport *imports, size_t import_count,
+                                const char *path) {
+  for (size_t i = 0; i < import_count; ++i)
+    if (!strcmp(imports[i].path, path))
+      return true;
+  return false;
+}
+
+static void lsp_completion_auto_import_tree(const LspAutoImportTree *tree,
+                                            const LspImport *imports,
+                                            size_t import_count,
+                                            const char *prefix, char *body,
+                                            size_t capacity, size_t *at,
+                                            bool *comma, size_t *emitted,
+                                            size_t max_results) {
+  if (!tree)
+    return;
+  for (size_t i = 0; i < tree->file_count && *emitted < max_results &&
+                     *at + 4096 < capacity && lsp_work_step(1);
+       ++i) {
+    const char *import_path = tree->files[i].import_path;
+    if (lsp_imports_contain(imports, import_count, import_path))
+      continue;
+    LspAutoImport out = {import_path, prefix, body, capacity, at, comma,
+                         *emitted, max_results};
+    lsp_public_declarations(tree->files[i].path, lsp_auto_import_declaration,
+                            &out);
+    *emitted = out.emitted;
+  }
 }
 
 static void lsp_completion_auto_imports(const LspDocument *document,
@@ -371,18 +577,33 @@ static void lsp_completion_auto_imports(const LspDocument *document,
                                         bool *comma) {
   if (strlen(prefix) < 2)
     return;
-  for (size_t i = 0; i < LSP_LIBRARY_COUNT; ++i) {
+  LspImport imports[LSP_MAX_IMPORTS];
+  size_t import_count = lsp_imports(document, imports, LSP_MAX_IMPORTS);
+  char *project = lsp_project_root(document->uri);
+  if (project) {
+    size_t project_emitted = 0;
+    const LspAutoImportTree *tree =
+        lsp_auto_import_tree_get(project, "", true);
+    lsp_completion_auto_import_tree(tree, imports, import_count, prefix, body,
+                                    capacity, at, comma, &project_emitted,
+                                    LSP_AUTO_IMPORT_MAX_RESULTS);
+  }
+  free(project);
+  size_t sdk_emitted = 0;
+  for (size_t i = 0;
+       i < LSP_LIBRARY_COUNT && sdk_emitted < LSP_AUTO_IMPORT_MAX_RESULTS &&
+       *at + 4096 < capacity;
+       ++i) {
     char *root = lsp_library_root(i);
-    if (root)
-      lsp_completion_auto_import_directory(document, root, lsp_library_names[i], prefix,
-                                           body, capacity, at, comma, 0);
+    if (root) {
+      const LspAutoImportTree *tree =
+          lsp_auto_import_tree_get(root, lsp_library_names[i], false);
+      lsp_completion_auto_import_tree(tree, imports, import_count, prefix, body,
+                                      capacity, at, comma, &sdk_emitted,
+                                      LSP_AUTO_IMPORT_MAX_RESULTS);
+    }
     free(root);
   }
-  char *project = lsp_project_root(document->uri);
-  if (project)
-    lsp_completion_auto_import_directory(document, project, "", prefix, body,
-                                         capacity, at, comma, 0);
-  free(project);
 }
 
 void lsp_completion_signature(const char *start, char *out, size_t capacity) {
@@ -545,9 +766,12 @@ static void lsp_completion_module(LspDocument *documents, size_t count,
   dyn_sources_free(&sources);
   for (size_t i = 0; i < count; ++i) {
     char *parent = lsp_directory(lsp_file_path(documents[i].uri));
-    if (parent && !strcmp(parent, directory))
+    if (parent && !strcmp(parent, directory)) {
+      if (documents[i].parsed_revision != documents[i].revision)
+        (void)lsp_document_parse(&documents[i]);
       lsp_completion_decls_tree(documents[i].text, lsp_tree(&documents[i]),
                                 public_only, body, capacity, at, comma);
+    }
     free(parent);
   }
 }
@@ -640,11 +864,14 @@ static bool lsp_completion_import_prefix(const char *row, const char *cursor,
 
 void lsp_completion(long id, LspDocument *documents, size_t count,
                     LspDocument *requested, size_t line, size_t character) {
+  if (requested && requested->parsed_revision != requested->revision)
+    (void)lsp_document_parse(requested);
   size_t capacity = 1024u * 1024u, at = 0;
   char *body = malloc(capacity);
   LspLabelSet *labels = calloc(1, sizeof(*labels));
   if (!body) {
     free(labels);
+    lsp_send_oom(id);
     return;
   }
   LspLabelSet *prev_labels = lsp_active_labels;
@@ -657,79 +884,33 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
   bool import_path = false;
   LspStringState string_state = LSP_STR_NONE;
   char import_typed[1024] = {0};
-  if (requested && requested->text) {
-    const char *p = requested->text;
-    for (size_t row = 0; row < line && p; ++row) {
-      p = strchr(p, '\n');
-      if (p)
-        ++p;
-    }
-    if (p) {
-      const char *end = strchr(p, '\n');
-      if (!end)
-        end = p + strlen(p);
-      const char *cursor =
-                     p + ((size_t)(end - p) < character ? (size_t)(end - p)
-                                                        : character),
-                 *dot = cursor;
-      while (dot > p && (isalnum((unsigned char)dot[-1]) || dot[-1] == '_'))
-        --dot;
-      if (dot > p && dot[-1] == '.') {
-        qualified = true;
-        const char *q = dot - 1, *start = q;
-        while (start > p &&
-               (isalnum((unsigned char)start[-1]) || start[-1] == '_'))
-          --start;
-        size_t n = (size_t)(q - start);
-        if (n && n < sizeof(qualifier)) {
-          memcpy(qualifier, start, n);
-          qualifier[n] = 0;
-          qualified = true;
-        }
-      }
-    }
-  }
-  if (requested && requested->text) {
-    const char *p = requested->text;
-    for (size_t row = 0; row < line && p; ++row) {
-      p = strchr(p, '\n');
-      if (p)
-        ++p;
-    }
-    if (p) {
-      const char *end = strchr(p, '\n');
-      if (!end)
-        end = p + strlen(p);
-      const char *cursor =
-          p + (character > (size_t)(end - p) ? (size_t)(end - p) : character);
-      import_path = lsp_completion_import_prefix(p, cursor, import_typed,
-                                                 sizeof(import_typed));
-      string_state = lsp_completion_string_state(p, cursor);
-    }
-  }
-  if (requested && requested->text) {
-    const char *p = requested->text;
-    for (size_t row = 0; row < line && p; ++row) {
-      p = strchr(p, '\n');
-      if (p)
-        ++p;
-    }
-    if (p) {
-      const char *end = strchr(p, '\n');
-      if (!end)
-        end = p + strlen(p);
-      const char *cursor =
-                     p + (character > (size_t)(end - p) ? (size_t)(end - p)
-                                                        : character),
-                 *start = cursor;
+  const char *end = NULL;
+  const char *p = lsp_document_row(requested, line, &end);
+  if (p) {
+    const char *cursor =
+        p + ((size_t)(end - p) < character ? (size_t)(end - p) : character);
+    const char *dot = cursor;
+    while (dot > p && (isalnum((unsigned char)dot[-1]) || dot[-1] == '_'))
+      --dot;
+    if (dot > p && dot[-1] == '.') {
+      qualified = true;
+      const char *q = dot - 1, *start = q;
       while (start > p &&
              (isalnum((unsigned char)start[-1]) || start[-1] == '_'))
         --start;
-      size_t n = (size_t)(cursor - start);
-      if (n < sizeof(word_prefix)) {
-        memcpy(word_prefix, start, n);
-        word_prefix[n] = 0;
+      size_t n = (size_t)(q - start);
+      if (n && n < sizeof(qualifier)) {
+        memcpy(qualifier, start, n);
+        qualifier[n] = 0;
       }
+    }
+    import_path = lsp_completion_import_prefix(p, cursor, import_typed,
+                                               sizeof(import_typed));
+    string_state = lsp_completion_string_state(p, cursor);
+    size_t n = (size_t)(cursor - dot);
+    if (n < sizeof(word_prefix)) {
+      memcpy(word_prefix, dot, n);
+      word_prefix[n] = 0;
     }
   }
   if (import_path)
@@ -740,8 +921,8 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
     /* Never spam keywords/snippets inside ordinary string literals or
        immediately after typing a closing quote (e.g. `use "std/console"`). */
   } else if (qualified) {
-    LspImport imports[32];
-    size_t n = lsp_imports(requested, imports, 32);
+    LspImport imports[LSP_MAX_IMPORTS];
+    size_t n = lsp_imports(requested, imports, LSP_MAX_IMPORTS);
     bool imported = false;
     for (size_t i = 0; i < n; ++i)
       if (!strcmp(imports[i].alias, qualifier)) {
@@ -783,8 +964,8 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
                           capacity, &at, &comma);
     free(directory);
     if (requested) {
-      LspImport imports[32];
-      size_t n = lsp_imports(requested, imports, 32);
+      LspImport imports[LSP_MAX_IMPORTS];
+      size_t n = lsp_imports(requested, imports, LSP_MAX_IMPORTS);
       for (size_t i = 0; i < n; ++i) {
         size_t length = strlen(imports[i].alias);
         if (!lsp_completion_has_label(body, at, imports[i].alias, length)) {
@@ -1035,17 +1216,10 @@ static bool lsp_completion_probe_fields(
 static void lsp_completion_expression_fields(
     LspDocument *documents, size_t count, LspDocument *requested, size_t line,
     size_t character, char *body, size_t capacity, size_t *at, bool *comma) {
-  const char *row = requested->text;
-  for (size_t i = 0; i < line && row; ++i) {
-    row = strchr(row, '\n');
-    if (row)
-      ++row;
-  }
+  const char *row_end = NULL;
+  const char *row = lsp_document_row(requested, line, &row_end);
   if (!row)
     return;
-  const char *row_end = strchr(row, '\n');
-  if (!row_end)
-    row_end = row + strlen(row);
   const char *cursor = row + (character > (size_t)(row_end - row)
                                   ? (size_t)(row_end - row)
                                   : character),
@@ -1129,17 +1303,10 @@ static void lsp_completion_locals(LspDocument *documents, size_t count,
                                   LspDocument *requested, size_t line,
                                   size_t character, char *body, size_t capacity,
                                   size_t *at, bool *comma) {
-  const char *row = requested->text;
-  for (size_t i = 0; i < line && row; ++i) {
-    row = strchr(row, '\n');
-    if (row)
-      ++row;
-  }
+  const char *row_end = NULL;
+  const char *row = lsp_document_row(requested, line, &row_end);
   if (!row)
     return;
-  const char *row_end = strchr(row, '\n');
-  if (!row_end)
-    row_end = row + strlen(row);
   const char *cursor = row + (character > (size_t)(row_end - row)
                                   ? (size_t)(row_end - row)
                                   : character),
@@ -1320,17 +1487,10 @@ static void lsp_completion_struct_fields(LspDocument *documents, size_t count,
                                          size_t character, char *body,
                                          size_t capacity, size_t *at,
                                          bool *comma) {
-  const char *row = requested->text;
-  for (size_t i = 0; i < line && row; ++i) {
-    row = strchr(row, '\n');
-    if (row)
-      ++row;
-  }
+  const char *row_end = NULL;
+  const char *row = lsp_document_row(requested, line, &row_end);
   if (!row)
     return;
-  const char *row_end = strchr(row, '\n');
-  if (!row_end)
-    row_end = row + strlen(row);
   const char *cursor = row + (character > (size_t)(row_end - row)
                                   ? (size_t)(row_end - row)
                                   : character),
@@ -1487,17 +1647,10 @@ static bool lsp_completion_shorthand_enum(LspDocument *documents, size_t count,
                                           size_t character, char *body,
                                           size_t capacity, size_t *at,
                                           bool *comma) {
-  const char *row = requested->text;
-  for (size_t i = 0; i < line && row; ++i) {
-    row = strchr(row, '\n');
-    if (row)
-      ++row;
-  }
+  const char *row_end = NULL;
+  const char *row = lsp_document_row(requested, line, &row_end);
   if (!row)
     return false;
-  const char *row_end = strchr(row, '\n');
-  if (!row_end)
-    row_end = row + strlen(row);
   const char *cursor = row + (character > (size_t)(row_end - row)
                                   ? (size_t)(row_end - row)
                                   : character),
@@ -1632,7 +1785,11 @@ static bool lsp_expected_enum_name(LspDocument *documents, size_t count,
       char *other = lsp_project_root(documents[d].uri);
       bool same = root && other && !strcmp(root, other);
       free(other);
-      if (!same || !lsp_tree(&documents[d]))
+      if (!same)
+        continue;
+      if (documents[d].parsed_revision != documents[d].revision)
+        (void)lsp_document_parse(&documents[d]);
+      if (!lsp_tree(&documents[d]))
         continue;
       for (DynNode wrapper = dyn_node_first(dyn_node_root(lsp_tree(&documents[d])));
            !dyn_node_null(wrapper) && !found; wrapper = dyn_node_next(wrapper)) {

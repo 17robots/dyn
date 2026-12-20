@@ -167,6 +167,7 @@ pub fn next_stream(state: *StreamReader) StreamEntry!io.IoErr {
   }
   local := Overrides{}
   pending: bool = false
+  ext_count: u32 = 0
   if !compact_metadata(state, &local) { fail stream_failed(state, .InvalidInput) }
   for {
     header_count := read_exact(state, state.header_storage[..512])
@@ -195,6 +196,8 @@ pub fn next_stream(state: *StreamReader) StreamEntry!io.IoErr {
       return StreamEntry{ name: entry.name, prefix: entry.prefix, link_name: entry.link_name,
         size: entry.size, typeflag: entry.kind, offset: state.offset }
     }
+    ext_count += 1
+    if ext_count > 64 { fail stream_failed(state, .InvalidInput) }
     pending = true
     if state.remaining > state.metadata.len - state.metadata_used {
       fail stream_failed(state, .Capacity)

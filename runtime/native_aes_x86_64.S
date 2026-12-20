@@ -423,6 +423,9 @@ dyn_aes256_ctr32:
     pxor %xmm6, %xmm6
     pxor %xmm7, %xmm7
     pxor %xmm8, %xmm8
+    pxor %xmm9, %xmm9
+    pxor %xmm10, %xmm10
+    pxor %xmm11, %xmm11
 #ifdef DYN_WINDOWS
     movdqu 0(%rsp), %xmm6
     movdqu 16(%rsp), %xmm7
@@ -565,6 +568,11 @@ dyn_ghash_powers:
     pxor %xmm1, %xmm1
     pxor %xmm2, %xmm2
     DYN_GHASH_CLEAR
+    pxor %xmm5, %xmm5
+    pxor %xmm7, %xmm7
+    pxor %xmm8, %xmm8
+    pxor %xmm9, %xmm9
+    pxor %xmm10, %xmm10
     DYN_GHASH_RESTORE
     ret
 
@@ -639,7 +647,15 @@ dyn_ghash_clmul:
 .Ldyn_ghash_done:
     pshufb %xmm10, %xmm0
     movdqu %xmm0, 0(%r10)
+    pxor %xmm0, %xmm0
     pxor %xmm1, %xmm1
+    pxor %xmm2, %xmm2
+    DYN_GHASH_CLEAR
+    pxor %xmm5, %xmm5
+    pxor %xmm7, %xmm7
+    pxor %xmm8, %xmm8
+    pxor %xmm9, %xmm9
+    pxor %xmm10, %xmm10
     pxor %xmm11, %xmm11
     pxor %xmm12, %xmm12
     pxor %xmm13, %xmm13
@@ -654,7 +670,11 @@ dyn_ghash_clmul:
 .p2align 2
 .Ldyn_aesgcm_cpu:
     .long 0
+#ifdef DYN_MACOS
+.section __TEXT,__const
+#else
 .section .rodata
+#endif
 .p2align 4
 .Ldyn_aes_reverse:
     .quad 0x08090a0b0c0d0e0f, 0x0001020304050607

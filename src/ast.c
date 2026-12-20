@@ -503,13 +503,95 @@ static bool reserve_alias(DynAstProgram *a) {
   a->alias_capacity = c;
   return true;
 }
+/* Lightweight thread-local hash indexes for hot type-interning tables.
+   Activated once a table reaches 32 entries; falls back cleanly to linear scan
+   on OOM so fault-injection tests never observe extra failures. */
+typedef struct {
+  const DynAstProgram *owner;
+  uint32_t *slots; /* index + 1; 0 = empty */
+  size_t capacity;
+  size_t indexed;
+} AstTypeHash;
+
+static _Thread_local AstTypeHash ast_ptr_hash, ast_arr_hash, ast_slice_hash,
+    ast_fn_hash, ast_fallible_hash, ast_dyn_array_hash, ast_map_entry_hash, ast_map_hash;
+
+static void ast_type_hash_clear(AstTypeHash *h) {
+  free(h->slots);
+  *h = (AstTypeHash){0};
+}
+static void ast_type_hashes_reset(void) {
+  ast_type_hash_clear(&ast_ptr_hash);
+  ast_type_hash_clear(&ast_arr_hash);
+  ast_type_hash_clear(&ast_slice_hash);
+  ast_type_hash_clear(&ast_fn_hash);
+  ast_type_hash_clear(&ast_fallible_hash);
+  ast_type_hash_clear(&ast_dyn_array_hash);
+  ast_type_hash_clear(&ast_map_entry_hash);
+  ast_type_hash_clear(&ast_map_hash);
+}
+static inline uint64_t ast_mix_u64(uint64_t x) {
+  x ^= x >> 30;
+  x *= UINT64_C(0xbf58476d1ce4e5b9);
+  x ^= x >> 27;
+  x *= UINT64_C(0x94d049bb133111eb);
+  return x ^ (x >> 31);
+}
+static bool ast_type_hash_prepare(AstTypeHash *h, const DynAstProgram *a, size_t count) {
+  if (count < 32) return false;
+  if (h->owner != a || h->indexed > count) {
+    h->owner = a;
+    h->indexed = 0;
+    if (h->slots) memset(h->slots, 0, h->capacity * sizeof(*h->slots));
+  }
+  if (count * 2 >= h->capacity) {
+    size_t ncap = h->capacity ? h->capacity : 64;
+    while (ncap <= count * 2 && ncap <= SIZE_MAX / 2) ncap *= 2;
+    if (ncap <= count * 2 || ncap > SIZE_MAX / sizeof(*h->slots)) return false;
+    uint32_t *slots = calloc(ncap, sizeof(*slots));
+    if (!slots) return false;
+    free(h->slots);
+    h->slots = slots;
+    h->capacity = ncap;
+    h->indexed = 0;
+  }
+  return h->slots != NULL;
+}
+static inline void ast_type_hash_insert(AstTypeHash *h, uint64_t key_hash, uint32_t idx) {
+  size_t mask = h->capacity - 1;
+  size_t pos = (size_t)key_hash & mask;
+  while (h->slots[pos]) pos = (pos + 1) & mask;
+  h->slots[pos] = idx + 1;
+}
+static inline uint64_t ast_hash_pair(uint64_t a, uint64_t b) {
+  return ast_mix_u64(a ^ ast_mix_u64(b + UINT64_C(0x9e3779b97f4a7c15)));
+}
+static uint64_t ast_hash_fn_type(const DynType *params, uint32_t count, DynType result,
+                                 bool variadic, bool in_region) {
+  uint64_t h = ast_hash_pair(result, ((uint64_t)count << 2) | ((uint64_t)variadic << 1) | (uint64_t)in_region);
+  for (uint32_t i = 0; i < count; ++i)
+    h = ast_hash_pair(h, params[i]);
+  return h;
+}
 static DynType intern_pointer(DynAstProgram *a, DynType pointee,
                               bool is_const) {
-  for (uint32_t i = 0; i < a->pointer_count; ++i)
-    if (a->pointers[i].pointee == pointee &&
-        a->pointers[i].is_const == is_const) {
-      return DYN_TYPE_POINTER_BASE + i;
+  if (ast_type_hash_prepare(&ast_ptr_hash, a, a->pointer_count)) {
+    for (size_t i = ast_ptr_hash.indexed; i < a->pointer_count; ++i)
+      ast_type_hash_insert(&ast_ptr_hash, ast_hash_pair(a->pointers[i].pointee, a->pointers[i].is_const), (uint32_t)i);
+    ast_ptr_hash.indexed = a->pointer_count;
+    size_t mask = ast_ptr_hash.capacity - 1;
+    for (size_t pos = (size_t)ast_hash_pair(pointee, is_const) & mask; ast_ptr_hash.slots[pos]; pos = (pos + 1) & mask) {
+      uint32_t i = ast_ptr_hash.slots[pos] - 1;
+      if (a->pointers[i].pointee == pointee && a->pointers[i].is_const == is_const)
+        return DYN_TYPE_POINTER_BASE + i;
     }
+  } else {
+    for (uint32_t i = 0; i < a->pointer_count; ++i)
+      if (a->pointers[i].pointee == pointee &&
+          a->pointers[i].is_const == is_const) {
+        return DYN_TYPE_POINTER_BASE + i;
+      }
+  }
   if (a->pointer_count >= DYN_TYPE_ARRAY_BASE - DYN_TYPE_POINTER_BASE) {
     a->type_capacity_exceeded = true;
     return DYN_TYPE_ERROR;
@@ -522,10 +604,22 @@ static DynType intern_pointer(DynAstProgram *a, DynType pointee,
 }
 static DynType intern_array(DynAstProgram *a, DynType element,
                             uint64_t length) {
-  for (uint32_t i = 0; i < a->array_count; ++i)
-    if (a->arrays[i].element == element && a->arrays[i].length == length) {
-      return DYN_TYPE_ARRAY_BASE + i;
+  if (ast_type_hash_prepare(&ast_arr_hash, a, a->array_count)) {
+    for (size_t i = ast_arr_hash.indexed; i < a->array_count; ++i)
+      ast_type_hash_insert(&ast_arr_hash, ast_hash_pair(a->arrays[i].element, a->arrays[i].length), (uint32_t)i);
+    ast_arr_hash.indexed = a->array_count;
+    size_t mask = ast_arr_hash.capacity - 1;
+    for (size_t pos = (size_t)ast_hash_pair(element, length) & mask; ast_arr_hash.slots[pos]; pos = (pos + 1) & mask) {
+      uint32_t i = ast_arr_hash.slots[pos] - 1;
+      if (a->arrays[i].element == element && a->arrays[i].length == length)
+        return DYN_TYPE_ARRAY_BASE + i;
     }
+  } else {
+    for (uint32_t i = 0; i < a->array_count; ++i)
+      if (a->arrays[i].element == element && a->arrays[i].length == length) {
+        return DYN_TYPE_ARRAY_BASE + i;
+      }
+  }
   if (a->array_count >= DYN_TYPE_SLICE_BASE - DYN_TYPE_ARRAY_BASE) {
     a->type_capacity_exceeded = true;
     return DYN_TYPE_ERROR;
@@ -537,10 +631,22 @@ static DynType intern_array(DynAstProgram *a, DynType element,
   return DYN_TYPE_ARRAY_BASE + a->array_count++;
 }
 static DynType intern_slice(DynAstProgram *a, DynType element, bool is_const) {
-  for (uint32_t i = 0; i < a->slice_count; ++i)
-    if (a->slices[i].element == element && a->slices[i].is_const == is_const) {
-      return DYN_TYPE_SLICE_BASE + i;
+  if (ast_type_hash_prepare(&ast_slice_hash, a, a->slice_count)) {
+    for (size_t i = ast_slice_hash.indexed; i < a->slice_count; ++i)
+      ast_type_hash_insert(&ast_slice_hash, ast_hash_pair(a->slices[i].element, a->slices[i].is_const), (uint32_t)i);
+    ast_slice_hash.indexed = a->slice_count;
+    size_t mask = ast_slice_hash.capacity - 1;
+    for (size_t pos = (size_t)ast_hash_pair(element, is_const) & mask; ast_slice_hash.slots[pos]; pos = (pos + 1) & mask) {
+      uint32_t i = ast_slice_hash.slots[pos] - 1;
+      if (a->slices[i].element == element && a->slices[i].is_const == is_const)
+        return DYN_TYPE_SLICE_BASE + i;
     }
+  } else {
+    for (uint32_t i = 0; i < a->slice_count; ++i)
+      if (a->slices[i].element == element && a->slices[i].is_const == is_const) {
+        return DYN_TYPE_SLICE_BASE + i;
+      }
+  }
   if (a->slice_count >= DYN_TYPE_FN_BASE - DYN_TYPE_SLICE_BASE) {
     a->type_capacity_exceeded = true;
     return DYN_TYPE_ERROR;
@@ -553,18 +659,40 @@ static DynType intern_slice(DynAstProgram *a, DynType element, bool is_const) {
 }
 static DynType intern_fn_type_ex(DynAstProgram *a, const DynType *params,
                                  uint32_t count, DynType result, bool in_region) {
-  for (uint32_t i = 0; i < a->fn_type_count; ++i) {
-    DynAstFnType *f = &a->fn_types[i];
-    if (f->return_type != result || f->param_count != count || f->variadic || f->in_region != in_region) {
-      continue;
+  if (ast_type_hash_prepare(&ast_fn_hash, a, a->fn_type_count)) {
+    for (size_t i = ast_fn_hash.indexed; i < a->fn_type_count; ++i) {
+      DynAstFnType *f = &a->fn_types[i];
+      uint64_t fh = ast_hash_fn_type(f->param_count ? &a->fn_type_params[f->param_start] : NULL,
+                                     f->param_count, f->return_type, f->variadic, f->in_region);
+      ast_type_hash_insert(&ast_fn_hash, fh, (uint32_t)i);
     }
-    bool same = true;
-    for (uint32_t j = 0; j < count; ++j)
-      if (a->fn_type_params[f->param_start + j] != params[j]) {
-        same = false;
+    ast_fn_hash.indexed = a->fn_type_count;
+    size_t mask = ast_fn_hash.capacity - 1;
+    uint64_t kh = ast_hash_fn_type(params, count, result, false, in_region);
+    for (size_t pos = (size_t)kh & mask; ast_fn_hash.slots[pos]; pos = (pos + 1) & mask) {
+      uint32_t i = ast_fn_hash.slots[pos] - 1;
+      DynAstFnType *f = &a->fn_types[i];
+      if (f->return_type != result || f->param_count != count || f->variadic || f->in_region != in_region)
+        continue;
+      bool same = true;
+      for (uint32_t j = 0; j < count; ++j)
+        if (a->fn_type_params[f->param_start + j] != params[j]) { same = false; break; }
+      if (same) return DYN_TYPE_FN_BASE + i;
+    }
+  } else {
+    for (uint32_t i = 0; i < a->fn_type_count; ++i) {
+      DynAstFnType *f = &a->fn_types[i];
+      if (f->return_type != result || f->param_count != count || f->variadic || f->in_region != in_region) {
+        continue;
       }
-    if (same) {
-      return DYN_TYPE_FN_BASE + i;
+      bool same = true;
+      for (uint32_t j = 0; j < count; ++j)
+        if (a->fn_type_params[f->param_start + j] != params[j]) {
+          same = false;
+        }
+      if (same) {
+        return DYN_TYPE_FN_BASE + i;
+      }
     }
   }
   if (a->fn_type_count >= DYN_TYPE_DISTINCT_BASE - DYN_TYPE_FN_BASE) {
@@ -996,6 +1124,7 @@ static DynType scope_type(DynAstProgram *a, DynSpan name, const DynSource *s,
 #include "ast_compact.inc"
 
 void dyn_ast_program_free(DynAstProgram *a) {
+  ast_type_hashes_reset();
   for (size_t i = 0; i < a->compact_body_count; ++i)
     exp_snapshot_release(a->compact_bodies[i].snapshot);
   free(a->compact_bodies);
@@ -1324,9 +1453,21 @@ DynType dyn_ast_intern_fallible(DynAstProgram *a, DynType ok_type, DynType err_t
       return DYN_TYPE_ERROR;
     }
   }
-  for (size_t i = 0; i < a->fallible_cache_count; ++i) {
-    if (a->fallible_cache[i].ok == ok_type && a->fallible_cache[i].err == err_type)
-      return DYN_TYPE_ENUM_BASE + a->fallible_cache[i].id;
+  if (ast_type_hash_prepare(&ast_fallible_hash, a, a->fallible_cache_count)) {
+    for (size_t i = ast_fallible_hash.indexed; i < a->fallible_cache_count; ++i)
+      ast_type_hash_insert(&ast_fallible_hash, ast_hash_pair(a->fallible_cache[i].ok, a->fallible_cache[i].err), (uint32_t)i);
+    ast_fallible_hash.indexed = a->fallible_cache_count;
+    size_t mask = ast_fallible_hash.capacity - 1;
+    for (size_t pos = (size_t)ast_hash_pair(ok_type, err_type) & mask; ast_fallible_hash.slots[pos]; pos = (pos + 1) & mask) {
+      uint32_t i = ast_fallible_hash.slots[pos] - 1;
+      if (a->fallible_cache[i].ok == ok_type && a->fallible_cache[i].err == err_type)
+        return DYN_TYPE_ENUM_BASE + a->fallible_cache[i].id;
+    }
+  } else {
+    for (size_t i = 0; i < a->fallible_cache_count; ++i) {
+      if (a->fallible_cache[i].ok == ok_type && a->fallible_cache[i].err == err_type)
+        return DYN_TYPE_ENUM_BASE + a->fallible_cache[i].id;
+    }
   }
   if (a->enum_count >= DYN_TYPE_POINTER_BASE - DYN_TYPE_ENUM_BASE || !reserve_enum(a)) {
     a->allocation_failed = true;
@@ -1366,9 +1507,21 @@ DynType dyn_ast_intern_dyn_array(DynAstProgram *a, DynType elem_type) {
     a->type_param_error = "dynamic array '[..]T' requires a non-void element type";
     return DYN_TYPE_ERROR;
   }
-  for (size_t i = 0; i < a->dyn_array_cache_count; ++i) {
-    if (a->dyn_array_cache[i].elem == elem_type)
-      return DYN_TYPE_STRUCT_BASE + a->dyn_array_cache[i].id;
+  if (ast_type_hash_prepare(&ast_dyn_array_hash, a, a->dyn_array_cache_count)) {
+    for (size_t i = ast_dyn_array_hash.indexed; i < a->dyn_array_cache_count; ++i)
+      ast_type_hash_insert(&ast_dyn_array_hash, ast_mix_u64(a->dyn_array_cache[i].elem), (uint32_t)i);
+    ast_dyn_array_hash.indexed = a->dyn_array_cache_count;
+    size_t mask = ast_dyn_array_hash.capacity - 1;
+    for (size_t pos = (size_t)ast_mix_u64(elem_type) & mask; ast_dyn_array_hash.slots[pos]; pos = (pos + 1) & mask) {
+      uint32_t i = ast_dyn_array_hash.slots[pos] - 1;
+      if (a->dyn_array_cache[i].elem == elem_type)
+        return DYN_TYPE_STRUCT_BASE + a->dyn_array_cache[i].id;
+    }
+  } else {
+    for (size_t i = 0; i < a->dyn_array_cache_count; ++i) {
+      if (a->dyn_array_cache[i].elem == elem_type)
+        return DYN_TYPE_STRUCT_BASE + a->dyn_array_cache[i].id;
+    }
   }
   if (a->struct_count >= DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE || !reserve_struct(a)) {
     a->allocation_failed = true;
@@ -1401,10 +1554,24 @@ static bool map_span_eq(DynSpan x, DynSpan y, const DynSource *s) {
   return memcmp(s->text + x.start_byte, s->text + y.start_byte, lx) == 0;
 }
 static DynType intern_map_entry(DynAstProgram *a, DynType key_type, DynType val_type) {
-  for (uint32_t i = 0; i < a->struct_count; ++i) {
-    DynAstStruct *st = &a->structs[i];
-    if (st->is_map_entry && st->key_type == key_type && st->val_type == val_type)
-      return DYN_TYPE_STRUCT_BASE + i;
+  if (ast_type_hash_prepare(&ast_map_entry_hash, a, a->struct_count)) {
+    for (size_t i = ast_map_entry_hash.indexed; i < a->struct_count; ++i)
+      if (a->structs[i].is_map_entry)
+        ast_type_hash_insert(&ast_map_entry_hash, ast_hash_pair(a->structs[i].key_type, a->structs[i].val_type), (uint32_t)i);
+    ast_map_entry_hash.indexed = a->struct_count;
+    size_t mask = ast_map_entry_hash.capacity - 1;
+    for (size_t pos = (size_t)ast_hash_pair(key_type, val_type) & mask; ast_map_entry_hash.slots[pos]; pos = (pos + 1) & mask) {
+      uint32_t i = ast_map_entry_hash.slots[pos] - 1;
+      DynAstStruct *st = &a->structs[i];
+      if (st->is_map_entry && st->key_type == key_type && st->val_type == val_type)
+        return DYN_TYPE_STRUCT_BASE + i;
+    }
+  } else {
+    for (uint32_t i = 0; i < a->struct_count; ++i) {
+      DynAstStruct *st = &a->structs[i];
+      if (st->is_map_entry && st->key_type == key_type && st->val_type == val_type)
+        return DYN_TYPE_STRUCT_BASE + i;
+    }
   }
   if (a->struct_count >= DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE || !reserve_struct(a)) {
     a->allocation_failed = true;
@@ -1424,12 +1591,28 @@ DynType dyn_ast_intern_map(DynAstProgram *a, DynType key_type, DynType val_type,
     a->type_param_error = "map[K]V requires non-void key and value types";
     return DYN_TYPE_ERROR;
   }
-  for (uint32_t i = 0; i < a->struct_count; ++i) {
-    DynAstStruct *st = &a->structs[i];
-    if (st->is_map && st->key_type == key_type && st->val_type == val_type &&
-        map_span_eq(st->map_hash_span, hash_span, s) &&
-        map_span_eq(st->map_eq_span, eq_span, s))
-      return DYN_TYPE_STRUCT_BASE + i;
+  if (ast_type_hash_prepare(&ast_map_hash, a, a->struct_count)) {
+    for (size_t i = ast_map_hash.indexed; i < a->struct_count; ++i)
+      if (a->structs[i].is_map)
+        ast_type_hash_insert(&ast_map_hash, ast_hash_pair(a->structs[i].key_type, a->structs[i].val_type), (uint32_t)i);
+    ast_map_hash.indexed = a->struct_count;
+    size_t mask = ast_map_hash.capacity - 1;
+    for (size_t pos = (size_t)ast_hash_pair(key_type, val_type) & mask; ast_map_hash.slots[pos]; pos = (pos + 1) & mask) {
+      uint32_t i = ast_map_hash.slots[pos] - 1;
+      DynAstStruct *st = &a->structs[i];
+      if (st->is_map && st->key_type == key_type && st->val_type == val_type &&
+          map_span_eq(st->map_hash_span, hash_span, s) &&
+          map_span_eq(st->map_eq_span, eq_span, s))
+        return DYN_TYPE_STRUCT_BASE + i;
+    }
+  } else {
+    for (uint32_t i = 0; i < a->struct_count; ++i) {
+      DynAstStruct *st = &a->structs[i];
+      if (st->is_map && st->key_type == key_type && st->val_type == val_type &&
+          map_span_eq(st->map_hash_span, hash_span, s) &&
+          map_span_eq(st->map_eq_span, eq_span, s))
+        return DYN_TYPE_STRUCT_BASE + i;
+    }
   }
   DynType entry_t = intern_map_entry(a, key_type, val_type);
   if (entry_t == DYN_TYPE_ERROR) return DYN_TYPE_ERROR;
@@ -1941,6 +2124,7 @@ bool dyn_ast_lower_compact(const DynSource *s, DynAstProgram *a,
 bool dyn_ast_lower_compact_lazy(const DynSource *s, DynAstProgram *a,
                                 unsigned *errors, const char *owner_key, bool lazy) {
   memset(a,0,sizeof(*a));
+  ast_type_hashes_reset();
   lowering_gap_module[0] = 0;
   DynSpan root={s->compact_root_start,s->compact_root_end};
   size_t count=s->syntax_part_count ? s->syntax_part_count : 1;

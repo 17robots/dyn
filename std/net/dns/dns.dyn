@@ -459,7 +459,14 @@ pub fn parse_ipv6_literal(text: str) Ipv6! {
     s = s[1..s.len - 1]
   }
   zone := bytes.find_byte(#cast([]const u8, s), '%') catch s.len
-  s = s[..zone]
+  if zone < s.len {
+    zone_id := s[zone + 1..]
+    if zone_id.len == 0 { fail }
+    for b in zone_id {
+      if b <= 0x20 || b >= 0x7f || b == '%' { fail }
+    }
+    s = s[..zone]
+  }
   if s.len < 2 { fail }
 
   head: [8]u16

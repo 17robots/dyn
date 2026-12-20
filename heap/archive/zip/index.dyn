@@ -20,6 +20,7 @@ fn central_entry(source: []const u8, at: usize, limit: usize, data_limit: usize)
   tail := name_length + binary.load_u16_le(source[at + 30..]) + binary.load_u16_le(source[at + 32..])
   if tail > limit - at - 46 { return Central{ error: .InvalidInput } }
   name := source[at + 46..at + 46 + name_length]
+  if name_has_nul(name) { return Central{ error: .InvalidInput } }
   if local > data_limit || data_limit - local < 30 || binary.load_u32_le(source[local..]) != 67324752 {
     return Central{ error: .InvalidInput }
   }

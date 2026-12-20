@@ -414,32 +414,81 @@ pub fn next_attribute(state: *AttributeScanner) Attribute!parse.ParseErr {
   state.offset = at + 1
   return Attribute{ name: name, value: value }
 }
+fn attr_name_hash(name: []const u8) u32 {
+  h: u32 = 2166136261
+  for b in name {
+    h = #wrapping((h ^ b) * 16777619)
+  }
+  return h
+}
+
+fn attr_table_insert(names: [][]const u8, hashes: []u32, name: []const u8, h: u32) bool {
+  mask := names.len - 1
+  slot := h & mask
+  for {
+    existing := names[slot]
+    if existing.len == 0 {
+      names[slot] = name
+      hashes[slot] = h
+      return true
+    }
+    if hashes[slot] == h && bytes.equal(existing, name) { return false }
+    slot = (slot + 1) & mask
+  }
+  return false
+}
+
 fn valid_attributes(event: Event) bool {
-  seen: [32][]const u8
+  seen: [64][]const u8
+  seen_hashes: [64]u32
   seen_count: usize = 0
   scan := attributes(event)
   for {
-    before := scan.offset
     item := next_attribute(&scan) catch { return false }
     if scan.ended { return true }
-    if seen_count < 32 {
-      for i in 0..seen_count {
-        if bytes.equal(seen[i], item.name) { return false }
-      }
+    h := attr_name_hash(item.name)
+    for i in 0..seen_count {
+      if seen_hashes[i] == h && bytes.equal(seen[i], item.name) { return false }
+    }
+    if seen_count < 64 {
       seen[seen_count] = item.name
+      seen_hashes[seen_count] = h
       seen_count += 1
-    } else {
-      for i in 0..32 {
-        if bytes.equal(seen[i], item.name) { return false }
+      continue
+    }
+    // >64 attributes on one element: switch to an open-addressing hash table in scratch
+    // so duplicate checking stays O(A) without re-parsing attribute values.
+    region scratch {
+      cap: usize = 256
+      t_names := #alloc([][]const u8, cap)
+      t_hashes := #alloc([]u32, cap)
+      used: usize = 0
+      for i in 0..seen_count {
+        _ = attr_table_insert(t_names, t_hashes, seen[i], seen_hashes[i])
+        used += 1
       }
-      // Rare >32 attributes on one element: scan remaining prior names.
-      previous := attributes(event)
-      skipped: usize = 0
-      for previous.offset < before {
-        other := next_attribute(&previous) catch { return false }
-        if previous.ended { break }
-        if skipped >= 32 && bytes.equal(other.name, item.name) { return false }
-        skipped += 1
+      if !attr_table_insert(t_names, t_hashes, item.name, h) { return false }
+      used += 1
+      for {
+        next_item := next_attribute(&scan) catch { return false }
+        if scan.ended { return true }
+        if used * 2 >= cap {
+          if cap > #max(usize) / 2 { return false }
+          new_cap := cap * 2
+          new_names := #alloc([][]const u8, new_cap)
+          new_hashes := #alloc([]u32, new_cap)
+          for j in 0..cap {
+            if t_names[j].len > 0 {
+              _ = attr_table_insert(new_names, new_hashes, t_names[j], t_hashes[j])
+            }
+          }
+          t_names = new_names
+          t_hashes = new_hashes
+          cap = new_cap
+        }
+        nh := attr_name_hash(next_item.name)
+        if !attr_table_insert(t_names, t_hashes, next_item.name, nh) { return false }
+        used += 1
       }
     }
   }

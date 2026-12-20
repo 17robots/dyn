@@ -169,8 +169,8 @@ fn simple_escape(escaped: u8) u8 {
   return 0
 }
 
-// Whether every escape in body is one JSON's grammar allows: a \u escape
-// needs four hex digits, but may name a lone surrogate.
+// Whether every escape in body is valid UTF-8 JSON: \u escapes need four hex
+// digits and UTF-16 surrogates must be properly paired (matching unescape).
 pub fn escapes_valid(body: []const u8) bool {
   at: usize = 0
   for at < body.len {
@@ -182,8 +182,16 @@ pub fn escapes_valid(body: []const u8) bool {
     escaped := body[at + 1]
     at += 2
     if escaped == 'u' {
-      if body.len - at < 4 || hex4(body, at) == 0x10000 { return false }
+      if body.len - at < 4 { return false }
+      code := hex4(body, at)
+      if code == 0x10000 { return false }
       at += 4
+      if code >= 0xd800 && code <= 0xdbff {
+        if body.len - at < 6 || body[at] != '\\' || body[at + 1] != 'u' { return false }
+        low := hex4(body, at + 2)
+        if low < 0xdc00 || low > 0xdfff { return false }
+        at += 6
+      } else if code >= 0xdc00 && code <= 0xdfff { return false }
     } else if simple_escape(escaped) == 0 { return false }
   }
   return true

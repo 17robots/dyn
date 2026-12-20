@@ -204,7 +204,7 @@ static void lsp_binding_index(LspUsage *usage) {
     }
     dyn_source_location(&usage->semantic.source, span.start_byte,
                         &binding->path, &binding->line, &binding->column);
-    binding->path = binding->path ? lsp_file_path(binding->path) : "";
+    binding->path = lsp_source_path(binding->path);
   }
   for (size_t i = 0; i < ast->expression_count; ++i) {
     DynAstExpr *expression = &ast->expressions[i];
@@ -255,10 +255,14 @@ static LspUsage lsp_usage_build(LspDocument *documents, size_t count,
     char *other = lsp_directory(lsp_file_path(documents[i].uri));
     if (!other)
       usage.complete = false;
-    else if (!strcmp(directory, other) && documents[i].syntax &&
-             !lsp_usage_collect(&usage, lsp_tree(&documents[i]),
-                                documents[i].text))
-      usage.complete = false;
+    else if (!strcmp(directory, other)) {
+      if (documents[i].parsed_revision != documents[i].revision)
+        (void)lsp_document_parse(&documents[i]);
+      if (documents[i].syntax &&
+          !lsp_usage_collect(&usage, lsp_tree(&documents[i]),
+                             documents[i].text))
+        usage.complete = false;
+    }
     free(other);
   }
   if (dyn_path_is_directory(directory)) {
@@ -344,6 +348,7 @@ static bool lsp_binding_used(const LspUsage *usage, LspDocument *document,
 static void lsp_unused_nodes(const ExpSnapshotTree *tree, LspDocument *document,
                              const LspUsage *usage, char *body, size_t capacity,
                              size_t *at, bool *comma) {
+  size_t text_len = strlen(document->text);
   for (uint32_t id = 0; id < tree->count && *at + 1024 < capacity; ++id) {
     DynNode node = dyn_node(tree, id);
     /* Recovering parses can leave detached nodes behind; skip them. */
@@ -360,7 +365,7 @@ static void lsp_unused_nodes(const ExpSnapshotTree *tree, LspDocument *document,
         foreign = true;
       if (dyn_node_is(ancestor, SRC_DECLARATION)) {
         uint32_t start = dyn_node_start(ancestor);
-        exported = start + 4 <= strlen(document->text) &&
+        exported = start + 4 <= text_len &&
                    !memcmp(document->text + start, "pub ", 4);
       }
       ancestor = dyn_node_parent(ancestor);
@@ -491,6 +496,7 @@ typedef struct {
   DynInterface *interfaces;
   LspSemantic *modules;
   size_t *firsts, *counts, count;
+  LspDiagnostics diagnostics;
 } LspModuleAnalyses;
 static bool lsp_same_module(const char *a, const char *b) {
   const char *x = strrchr(a, '/'), *y = strrchr(b, '/');
@@ -503,15 +509,23 @@ static void lsp_module_analyses_free(LspModuleAnalyses *all) {
     if (all->modules) lsp_semantic_free(&all->modules[i]);
   }
   free(all->interfaces); free(all->modules); free(all->firsts); free(all->counts);
+  free(all->diagnostics.items);
   dyn_sources_free(&all->project); memset(all, 0, sizeof(*all));
 }
 static bool lsp_module_analyses(LspModuleAnalyses *all, LspDocument *documents,
     size_t count, LspDocument *requested, const char *root) {
   DynAnalysisCache *cache = requested->analysis_cache;
   if (!cache || access(root, F_OK)) return false;
-  DynContext context = {.target = lsp_target_current(), .work = lsp_work_current(), .diagnostic = lsp_ignore_diagnostic, .syntax_cache = &cache->syntax};
+  static DynVetCasts no_casts = {.confirm = true};
+  DynContext load_context = {.target = lsp_target_current(),
+                             .work = lsp_work_current(),
+                             .diagnostic = lsp_collect_diagnostic,
+                             .diagnostic_data = &all->diagnostics,
+                             .vet = true,
+                             .vet_casts = &no_casts,
+                             .syntax_cache = &cache->syntax};
   if (lsp_load_semantic_project(documents, count, requested, requested->text,
-                                 root, context, &all->project)) return false;
+                                 root, load_context, &all->project)) return false;
   size_t capacity = all->project.count;
   all->interfaces = calloc(capacity, sizeof(*all->interfaces));
   all->modules = calloc(capacity, sizeof(*all->modules));
@@ -570,36 +584,91 @@ static bool lsp_module_analyses(LspModuleAnalyses *all, LspDocument *documents,
     char *entry = root_length > 4 && !strcmp(root + root_length - 4, ".dyn") ? strdup(root)
                                                                               : dyn_path_join(root, "main.dyn");
     if (!entry) return false;
-    semantic->source.context = context;
+    LspDiagnostics module_diags = {0};
+    semantic->source.context = (DynContext){
+        .target = lsp_target_current(),
+        .work = lsp_work_current(),
+        .diagnostic = lsp_collect_diagnostic,
+        .diagnostic_data = &module_diags,
+        .vet = true,
+        .vet_casts = &no_casts,
+        .syntax_cache = &cache->syntax};
     DynAnalysisResult result = dyn_analyze(&semantic->source, &semantic->ast,
         (DynAnalysisOptions){.recover = true, .owner_key = owner, .main_path = entry});
     free(entry);
-    if (!result.checked) return false;
+    semantic->source.context.diagnostic = NULL;
+    semantic->source.context.diagnostic_data = NULL;
+    if (!result.checked) {
+      free(module_diags.items);
+      return false;
+    }
     semantic->ok = result.parsed; semantic->checked = result.checked;
     hit = dyn_analysis_module_put(cache, &semantic->source, &semantic->ast, result);
-    if (hit) *semantic = lsp_snapshot_view(hit);
+    if (hit) {
+      hit->diagnostics = module_diags;
+      *semantic = lsp_snapshot_view(hit);
+    } else {
+      semantic->diagnostics = module_diags;
+    }
   }
   return true;
 }
 
-void lsp_publish_semantic(LspDocument *documents, size_t count) {
-  for (size_t group = 0; group < count; ++group) {
-    bool is_lock = false;
-    if (lsp_is_manifest_uri(documents[group].uri, &is_lock))
+static void lsp_emit_diagnostics(const LspDiagnostics *diagnostics,
+                                 const LspDocument *document, char *body,
+                                 size_t capacity, size_t *at, bool *comma) {
+  const char *doc_path = lsp_file_path(document->uri);
+  for (size_t i = 0; i < diagnostics->count && *at + 4096 < capacity; ++i) {
+    const LspDiagnostic *item = &diagnostics->items[i];
+    if (strcmp(item->path, document->uri) && strcmp(item->path, doc_path))
       continue;
-    char *root = lsp_project_root(documents[group].uri);
+    char *message = json_escape(item->message, strlen(item->message));
+    if (!message)
+      continue;
+    unsigned line = item->line ? item->line - 1 : 0,
+             column = item->column ? item->column - 1 : 0;
+    unsigned end_line = item->end_line ? item->end_line - 1 : line,
+             end_column =
+                 item->end_column ? item->end_column - 1 : column + 1;
+    char data[1024];
+    LspFixAlso also = {item->also_line, item->also_column, item->also_end_line,
+                       item->also_end_column, item->also};
+    lsp_fix_data(data, sizeof(data), item->has_fix, item->fix_certain,
+                 item->fix_line, item->fix_column, item->fix_end_line,
+                 item->fix_end_column, item->replacement,
+                 item->has_also ? &also : NULL);
+    *at += (size_t)lsp_bounded_printf(
+        body + *at, capacity - *at,
+        "%s{\"range\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{"
+        "\"line\":%u,\"character\":%u}},\"severity\":%u,\"source\":\"dyn\","
+        "\"message\":\"%s\"%s}",
+        *comma ? "," : "", line, column, end_line, end_column,
+        !strcmp(item->severity, "error") ? 1u : 2u, message, data);
+    *comma = true;
+    free(message);
+  }
+}
+
+void lsp_publish_semantic(LspDocument *documents, size_t count) {
+  if (!count)
+    return;
+  char **roots = calloc(count, sizeof(*roots));
+  if (!roots)
+    return;
+  for (size_t i = 0; i < count; ++i) {
+    bool is_lock = false;
+    if (!lsp_is_manifest_uri(documents[i].uri, &is_lock))
+      roots[i] = lsp_project_root(documents[i].uri);
+  }
+  for (size_t group = 0; group < count; ++group) {
+    const char *root = roots[group];
     if (!root)
       continue;
     bool seen = false;
-    for (size_t before = 0; before < group && !seen; ++before) {
-      char *other = lsp_project_root(documents[before].uri);
-      seen = other && !strcmp(root, other);
-      free(other);
-    }
-    if (seen) {
-      free(root);
+    for (size_t before = 0; before < group && !seen; ++before)
+      seen = roots[before] && !strcmp(root, roots[before]);
+    if (seen)
       continue;
-    }
     LspModuleAnalyses modules = {0};
     bool modular = lsp_module_analyses(&modules, documents, count, &documents[group], root);
     LspSemantic semantic = modular ? (LspSemantic){.ok = true, .checked = true} :
@@ -609,25 +678,25 @@ void lsp_publish_semantic(LspDocument *documents, size_t count) {
       semantic =
           lsp_semantic_build_related(documents, count, &documents[group]);
     }
-    LspDiagnostics *diagnostics = &semantic.diagnostics;
     DynWork *work = lsp_work_current();
     if (work && work->status != DYN_WORK_RUNNING) {
       lsp_semantic_free(&semantic);
       lsp_module_analyses_free(&modules);
-      free(root);
-      return;
+      break;
     }
-    if (diagnostics->allocation_failed)
+    bool diag_oom = modular ? modules.diagnostics.allocation_failed
+                            : semantic.diagnostics.allocation_failed;
+    if (modular)
+      for (size_t i = 0; i < modules.count; ++i)
+        if (modules.modules[i].diagnostics.allocation_failed)
+          diag_oom = true;
+    if (diag_oom)
       lsp_send("{\"jsonrpc\":\"2.0\",\"method\":\"window/logMessage\",\"params\":{\"type\":1,\"message\":\"Diagnostic allocation failed; results are incomplete\"}}");
     for (size_t d = 0; d < count; ++d) {
-      bool doc_lock = false;
-      if (lsp_is_manifest_uri(documents[d].uri, &doc_lock))
+      if (!roots[d] || strcmp(root, roots[d]))
         continue;
-      char *document_root = lsp_project_root(documents[d].uri);
-      bool same = document_root && !strcmp(root, document_root);
-      free(document_root);
-      if (!same)
-        continue;
+      if (documents[d].parsed_revision != documents[d].revision)
+        (void)lsp_document_parse(&documents[d]);
       if (documents[d].syntax_too_deep || (lsp_tree(&documents[d]) &&
           lsp_tree(&documents[d])->error_count)) {
         (void)lsp_publish_syntax(&documents[d]);
@@ -649,33 +718,6 @@ void lsp_publish_semantic(LspDocument *documents, size_t count) {
           "publishDiagnostics\",\"params\":{\"uri\":\"%s\"%s,\"diagnostics\":[",
           uri, version_field);
       bool comma = false;
-      for (size_t i = 0; i < diagnostics->count && at + 4096 < capacity; ++i) {
-        LspDiagnostic *item = &diagnostics->items[i];
-        if ((strcmp(item->path, documents[d].uri) &&
-             strcmp(item->path, lsp_file_path(documents[d].uri))))
-          continue;
-        char *message = json_escape(item->message, strlen(item->message));
-        if (!message)
-          continue;
-        unsigned line = item->line ? item->line - 1 : 0,
-                 column = item->column ? item->column - 1 : 0;
-        unsigned end_line = item->end_line ? item->end_line - 1 : line,
-                 end_column =
-                     item->end_column ? item->end_column - 1 : column + 1;
-        char data[1024];
-        LspFixAlso also = {item->also_line, item->also_column, item->also_end_line, item->also_end_column, item->also};
-        lsp_fix_data(data, sizeof(data), item->has_fix, item->fix_certain, item->fix_line, item->fix_column,
-                     item->fix_end_line, item->fix_end_column, item->replacement, item->has_also ? &also : NULL);
-        at += (size_t)lsp_bounded_printf(
-            body + at, capacity - at,
-            "%s{\"range\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{"
-            "\"line\":%u,\"character\":%u}},\"severity\":%u,\"source\":\"dyn\","
-            "\"message\":\"%s\"%s}",
-            comma ? "," : "", line, column, end_line, end_column,
-            !strcmp(item->severity, "error") ? 1u : 2u, message, data);
-        comma = true;
-        free(message);
-      }
       const LspSemantic *view = &semantic;
       if (modular)
         for (size_t i = 0; i < modules.count; ++i)
@@ -683,12 +725,22 @@ void lsp_publish_semantic(LspDocument *documents, size_t count) {
                               modules.project.items[modules.firsts[i]].path)) {
             view = &modules.modules[i]; break;
           }
+      if (modular) {
+        lsp_emit_diagnostics(&modules.diagnostics, &documents[d], body,
+                             capacity, &at, &comma);
+        if (view != &semantic)
+          lsp_emit_diagnostics(&view->diagnostics, &documents[d], body,
+                               capacity, &at, &comma);
+      } else {
+        lsp_emit_diagnostics(&semantic.diagnostics, &documents[d], body,
+                             capacity, &at, &comma);
+      }
       LspUsage usage = lsp_usage_build(documents, count, &documents[d], view);
-      LspImport imports[128];
-      size_t import_count = lsp_imports(&documents[d], imports, 128);
-      const ExpSnapshotTree *root = lsp_tree(&documents[d]);
+      LspImport imports[LSP_MAX_IMPORTS];
+      size_t import_count = lsp_imports(&documents[d], imports, LSP_MAX_IMPORTS);
+      const ExpSnapshotTree *tree = lsp_tree(&documents[d]);
       for (size_t i = 0; i < import_count && at + 4096 < capacity; ++i)
-        if (root && !lsp_usage_count(&usage, imports[i].alias)) {
+        if (tree && !lsp_usage_count(&usage, imports[i].alias)) {
           DynPoint a = lsp_point(&documents[d], imports[i].has_alias ? imports[i].alias_start : imports[i].start),
                    b = lsp_point(&documents[d], imports[i].has_alias ? imports[i].alias_end : imports[i].end);
           char *escaped_path = json_escape(imports[i].path, strlen(imports[i].path));
@@ -705,8 +757,8 @@ void lsp_publish_semantic(LspDocument *documents, size_t count) {
           free(escaped_path); free(escaped_alias);
           comma = true;
         }
-      if (root)
-        lsp_unused_nodes(root, &documents[d], &usage, body, capacity, &at,
+      if (tree)
+        lsp_unused_nodes(tree, &documents[d], &usage, body, capacity, &at,
                          &comma);
       lsp_usage_free(&usage);
       lsp_bounded_printf(body + at, capacity - at, "]}}");
@@ -716,8 +768,10 @@ void lsp_publish_semantic(LspDocument *documents, size_t count) {
     }
     lsp_semantic_free(&semantic);
     lsp_module_analyses_free(&modules);
-    free(root);
   }
+  for (size_t i = 0; i < count; ++i)
+    free(roots[i]);
+  free(roots);
 }
 
 void lsp_ignore_diagnostic(const char *a, const char *b, unsigned c, unsigned d,

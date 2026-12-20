@@ -5151,20 +5151,20 @@ static inline uint32_t ssa_operands(Ssa *s, uint32_t id, int32_t **slots, uint32
   uint32_t n = 0;
   if (op == SO_CONST || op == SO_PARAM || op == SO_FRAME || op == SO_SYMBOL || op == SO_THREAD_PTR) return 0;
   if (op == SO_PHI || op == SO_ASM) {
-    uint32_t cnt = v->count < capacity ? v->count : capacity;
+    if (v->count > capacity) { SSA_GIVE_UP(s); return 0; }
     uint32_t *list = &s->lists[v->list];
-    for (uint32_t i = 0; i < cnt; ++i) slots[i] = (int32_t *)&list[i];
-    return cnt;
+    for (uint32_t i = 0; i < v->count; ++i) slots[i] = (int32_t *)&list[i];
+    return v->count;
   }
   if (op == SO_CALL) {
-    uint32_t cnt = v->count < capacity ? v->count : capacity;
+    if (v->count > capacity) { SSA_GIVE_UP(s); return 0; }
     uint32_t *list = &s->lists[v->list];
-    for (uint32_t i = 0; i < cnt; ++i) slots[i] = (int32_t *)&list[3 * i];
-    return cnt;
+    for (uint32_t i = 0; i < v->count; ++i) slots[i] = (int32_t *)&list[3 * i];
+    return v->count;
   }
-  if (v->a >= 0) slots[n++] = &v->a;
-  if (v->b >= 0) slots[n++] = &v->b;
-  if (v->c >= 0) slots[n++] = &v->c;
+  if (v->a >= 0) { if (n >= capacity) { SSA_GIVE_UP(s); return 0; } slots[n++] = &v->a; }
+  if (v->b >= 0) { if (n >= capacity) { SSA_GIVE_UP(s); return 0; } slots[n++] = &v->b; }
+  if (v->c >= 0) { if (n >= capacity) { SSA_GIVE_UP(s); return 0; } slots[n++] = &v->c; }
   return n;
 }
 #define SSA_MAX_OPERANDS 1600
@@ -9875,15 +9875,25 @@ static int32_t ssa_insert(Ssa *s, uint32_t b, uint32_t *k, SsaOp op, int32_t a, 
   list->items[(*k)++] = (uint32_t)v;
   return v;
 }
-static int32_t ssa_index_root_offset(Ssa *s, int32_t id, uint64_t *offset) {
+static int32_t ssa_index_root_offset(Ssa *s, uint32_t b, int32_t id, uint64_t *offset) {
   *offset = 0;
   for (unsigned depth = 0; id >= 0 && depth < 8; ++depth) {
     SsaValue *v = &s->values[id];
     uint64_t c;
     if (v->op == SO_COPY && v->a >= 0) id = v->a;
     else if ((v->op == SO_ADD || (v->op == SO_ADDO && !v->aux2)) && v->a >= 0 && ssa_is_const(s, v->b, &c) && c <= UINT64_MAX - *offset) {
+      if (v->op == SO_ADD) {
+        uint64_t rlo = 0, rhi = UINT64_MAX;
+        ssa_range(s, v->a, b, &rlo, &rhi, 0);
+        if (rhi > UINT64_MAX - c) break;
+      }
       *offset += c; id = v->a;
     } else if ((v->op == SO_ADD || (v->op == SO_ADDO && !v->aux2)) && v->b >= 0 && ssa_is_const(s, v->a, &c) && c <= UINT64_MAX - *offset) {
+      if (v->op == SO_ADD) {
+        uint64_t rlo = 0, rhi = UINT64_MAX;
+        ssa_range(s, v->b, b, &rlo, &rhi, 0);
+        if (rhi > UINT64_MAX - c) break;
+      }
       *offset += c; id = v->b;
     } else break;
   }
@@ -9906,7 +9916,7 @@ static bool ssa_coalesce_checks(Ssa *s, const uint32_t *order, uint32_t n) {
       if (first->dead || first->op != SO_CHECK || first->cond != CC_B || first->aux != GUARD_INDEX) continue;
       if (first->a < 0 || first->b < 0) continue;
       uint64_t off0 = 0;
-      int32_t root = ssa_index_root_offset(s, first->a, &off0);
+      int32_t root = ssa_index_root_offset(s, b, first->a, &off0);
       int32_t len = first->b;
       uint32_t origin = first->check_origin;
       if (root < 0) continue;
@@ -9919,13 +9929,19 @@ static bool ssa_coalesce_checks(Ssa *s, const uint32_t *order, uint32_t n) {
       for (uint32_t q = k + 1; q < block->values.count; ++q) {
         SsaValue *u = &s->values[block->values.items[q]];
         if (u->dead) continue;
-        if (u->op == SO_STORE || u->op == SO_CALL || u->op == SO_PANIC || u->op == SO_TRAP || u->op == SO_VLOOP ||
-            u->op == SO_VLOAD || u->op == SO_VSTORE ||
-            (u->op == SO_ASM && s->asm_blocks[u->aux].memory)) break;
+        if (u->op != SO_CHECK && u->op != SO_LOAD &&
+            (u->effect || u->op == SO_STORE || u->op == SO_CALL || u->op == SO_COPYMEM ||
+             u->op == SO_ZEROMEM || u->op == SO_FILLMEM || u->op == SO_COPYN || u->op == SO_AXPY ||
+             u->op == SO_SVECTOR || u->op == SO_VECTOR || u->op == SO_SIMD || u->op == SO_SIMD_CMP ||
+             u->op == SO_VLOAD_VEC || u->op == SO_VSTORE_VEC || u->op == SO_VLOOP ||
+             u->op == SO_VLOAD || u->op == SO_VSTORE || u->op == SO_ATOMIC_ADD32 ||
+             u->op == SO_PANIC || u->op == SO_TRAP || u->op == SO_ASM || u->op == SO_ASM_OUT ||
+             u->op == SO_ADDO || u->op == SO_SUBO || u->op == SO_MULO ||
+             u->op == SO_CHECK_SHL || u->op == SO_DIV || u->op == SO_REM)) break;
         if (u->op == SO_CHECK) {
           if (u->cond != CC_B || u->aux != GUARD_INDEX || u->b != len || u->check_origin != origin || u->a < 0) break;
           uint64_t offq = 0;
-          int32_t rq = ssa_index_root_offset(s, u->a, &offq);
+          int32_t rq = ssa_index_root_offset(s, b, u->a, &offq);
           if (rq != root) break;
           if (root_const && const_root > UINT64_MAX - offq) break;
           if (offq > max_off) max_off = offq;
@@ -9947,7 +9963,7 @@ static bool ssa_coalesce_checks(Ssa *s, const uint32_t *order, uint32_t n) {
                          ssa_below_via_phi_le(s, b, root, len);
         if (!le_proven) {
           uint64_t step_off = 0;
-          int32_t prev = ssa_index_root_offset(s, root, &step_off);
+          int32_t prev = ssa_index_root_offset(s, b, root, &step_off);
           if (step_off == 1 && prev >= 0 &&
               (ssa_established(s, b, k, prev, len, CC_B) || ssa_below_via_phi_le(s, b, prev, len))) le_proven = true;
         }
@@ -13386,15 +13402,15 @@ static bool ssa_intervals(SsaAlloc *a) {
         const SsaValue *v = &s->values[id];
         uint8_t vop = v->op;
         if (vop == SO_PHI || vop == SO_ASM) {
-          uint32_t cnt = v->count < SSA_MAX_OPERANDS ? v->count : SSA_MAX_OPERANDS;
+          if (v->count > SSA_MAX_OPERANDS) { SSA_GIVE_UP(s); return false; }
           const uint32_t *list = &s->lists[v->list];
-          for (uint32_t j = 0; j < cnt; ++j) operands[j] = (int32_t)list[j];
-          count = cnt;
+          for (uint32_t j = 0; j < v->count; ++j) operands[j] = (int32_t)list[j];
+          count = v->count;
         } else if (vop == SO_CALL) {
-          uint32_t cnt = v->count < SSA_MAX_OPERANDS ? v->count : SSA_MAX_OPERANDS;
+          if (v->count > SSA_MAX_OPERANDS) { SSA_GIVE_UP(s); return false; }
           const uint32_t *list = &s->lists[v->list];
-          for (uint32_t j = 0; j < cnt; ++j) operands[j] = (int32_t)list[3 * j];
-          count = cnt;
+          for (uint32_t j = 0; j < v->count; ++j) operands[j] = (int32_t)list[3 * j];
+          count = v->count;
         } else if (vop != SO_CONST && vop != SO_PARAM && vop != SO_FRAME && vop != SO_SYMBOL && vop != SO_THREAD_PTR) {
           if (v->a >= 0) operands[count++] = v->a;
           if (v->b >= 0) operands[count++] = v->b;
@@ -14965,9 +14981,13 @@ static SsaMemory ssa_address_of(SsaEmit *e, int32_t base, int32_t index, unsigne
   if (base >= 0 && s->values[base].op == SO_FRAME) { total += s->values[base].aux; m.base = X_RBP; }
   else if (base >= 0) m.base = (int)ssa_get(e, base, base_scratch);
   uint64_t c;
-  if (index >= 0 && ssa_is_const(s, index, &c) && (int64_t)(total + (int64_t)c * scale) == (int32_t)(total + (int64_t)c * scale)) {
-    total += (int64_t)c * scale;
-    index = -1;
+  if (index >= 0 && ssa_is_const(s, index, &c)) {
+    uint64_t scaled = (uint64_t)c * (uint64_t)scale;
+    int64_t sum = (int64_t)((uint64_t)total + scaled);
+    if (sum == (int32_t)sum) {
+      total = sum;
+      index = -1;
+    }
   }
   if (index >= 0) { m.index = (int)ssa_get(e, index, index_scratch); m.scale = scale; }
   if (total != (int32_t)total) { e->ctx->text.failed = true; total = 0; }
@@ -18262,10 +18282,11 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
   /* Parameters leave the argument registers together. */
   SsaBlock *entry = &s->blocks[order[0]];
   SsaMove moves[600]; uint32_t count = 0;
-  for (uint32_t i = 0; i < entry->values.count && count < 600; ++i) {
+  for (uint32_t i = 0; i < entry->values.count; ++i) {
     SsaValue *v = &s->values[entry->values.items[i]];
     if (v->op != SO_PARAM) continue;
     if (v->dead || (v->reg < 0 && v->slot < 0)) continue;
+    if (count >= 600) { SSA_GIVE_UP(s); return false; }
     SsaMove m = {.src_kind = L_REG, .cls = v->cls};
     m.src = ssa_location_register(ctx, (int)v->aux);
     ssa_destination(e, &m, (int32_t)entry->values.items[i]);

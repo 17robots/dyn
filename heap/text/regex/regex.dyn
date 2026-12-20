@@ -29,11 +29,13 @@ const StarToken: u8 = 22
 const PlusToken: u8 = 23
 const OptionalToken: u8 = 24
 
+const MaxCompiledTokens: usize = 65536
+
 struct CompileState { pattern: []const u8, tokens: []Instruction, used: usize, groups: usize, capacity: bool, ok: bool, counting: bool, offset: usize }
 
 fn token(state: *CompileState, op: u8, byte: u8, x: usize, y: usize) bool {
   if state.counting {
-    if state.used == NoPatch {
+    if state.used >= MaxCompiledTokens {
       state.capacity = true
       state.ok = false
       return false
@@ -209,7 +211,7 @@ fn sequence(state: *CompileState, lo: usize, hi: usize) bool {
       if copies == 0 {
         copies = 1
       }
-      if atom_count > NoPatch - 2 || copies > (NoPatch - begin) / (atom_count + 2) {
+      if copies > MaxCompiledTokens || atom_count > MaxCompiledTokens - 2 || copies > (MaxCompiledTokens - begin) / (atom_count + 2) {
         state.capacity = true
         state.ok = false
         return false
@@ -436,14 +438,10 @@ pub fn compile(pattern: []const u8) Program!parse.ParseErr in region {
   }
   count := CompileState{ pattern: pattern, counting: true, ok: true }
   if pattern.len == 0 || !expression(&count, 0, pattern.len) || !count.ok {
-    if count.capacity {
-      #panic("regex compile size overflow")
-    }
+    if count.capacity { fail .TooLarge(count.offset) }
     fail .Invalid(count.offset)
   }
-  if count.used > (NoPatch - 1) / 2 {
-    #panic("regex compile size overflow")
-  }
+  if count.used > MaxCompiledTokens { fail .TooLarge(count.offset) }
   retained := #alloc([]u8, pattern.len)
   for i in 0..pattern.len {
     retained[i] = pattern[i]
@@ -456,9 +454,7 @@ pub fn compile(pattern: []const u8) Program!parse.ParseErr in region {
     program = compile_into(retained, storage, tokens, scratch_buf) catch { #panic("regex compiler sizing invariant") }
   }
   required := workspace_size(program, program.groups)
-  if required == 0 {
-    #panic("regex match size overflow")
-  }
+  if required == 0 { fail .TooLarge(0) }
   program.workspace = #alloc([]usize, required)
   program.captures = #alloc([]Span, program.groups)
   return program
@@ -499,7 +495,7 @@ fn expand(program: Program, text: []const u8, at: usize, seed: []usize,
       if instruction.op == Jump {
         row[0] = instruction.x
       } else if instruction.op == Save {
-        slot := instruction.x + 1
+        slot := instruction.x + 2
         if slot < stride {
           row[slot] = at
           if instruction.x % 2 == 0 {
@@ -530,8 +526,8 @@ fn workspace_size(program: Program, capture_count: usize) usize {
   if groups > program.groups {
     groups = program.groups
   }
-  if groups > (NoPatch - 1) / 2 { return 0 }
-  stride := groups * 2 + 1
+  if groups > (NoPatch - 2) / 2 { return 0 }
+  stride := groups * 2 + 2
   n := program.code.len
   if n > (NoPatch - 1) / 3 { return 0 }
   rows := n * 3 + 1
@@ -539,10 +535,9 @@ fn workspace_size(program: Program, capture_count: usize) usize {
   return rows * stride + n
 }
 
-// Ordered Thompson execution in preallocated workspace. Captures are cleared
-// on failure. Each attempt deduplicates PCs. Unanchored search restarts per byte
-// and therefore retains the existing worst-case quadratic search behavior.
-// Returns whether it matched, with the whole match in whole.
+// Ordered single-pass Thompson/PikeVM execution in preallocated workspace:
+// O(N * M) worst-case even for unanchored patterns. Captures are cleared on
+// failure. Returns whether it matched, with the whole match in whole.
 fn execute(program: Program, text: []const u8, captures: []Span, workspace: []usize, from: usize, whole: *Span) bool {
   for i in 0..captures.len {
     captures[i] = Span{}
@@ -556,67 +551,73 @@ fn execute(program: Program, text: []const u8, captures: []Span, workspace: []us
   if groups > program.groups {
     groups = program.groups
   }
-  stride := groups * 2 + 1
+  stride := groups * 2 + 2
   n := program.code.len
   current := workspace[..n * stride]
   following := workspace[n * stride..2 * n * stride]
   pending := workspace[2 * n * stride..(3 * n + 1) * stride]
   seen := workspace[(3 * n + 1) * stride..required]
-  start := from
-  for start <= text.len {
+  anchored := program.code[program.start].op == Begin
+  if anchored && from > 0 { return false }
+  for i in 0..n {
+    seen[i] = 0
+  }
+  count: usize = 0
+  matched := false
+  at := from
+  for at <= text.len {
+    if !matched && (!anchored || at == 0) {
+      pending[0] = program.start
+      pending[1] = at
+      for i in 2..stride {
+        pending[i] = NoPatch
+      }
+      expand(program, text, at, pending[..stride], current, &count, pending, seen, stride)
+    }
     for i in 0..n {
       seen[i] = 0
     }
-    for i in 0..stride {
-      pending[i] = NoPatch
-    }
-    pending[0] = program.start
-    count: usize = 0
-    expand(program, text, start, pending[..stride], current, &count, pending, seen, stride)
-    at := start
-    matched := false
-    for count > 0 {
-      for i in 0..n {
-        seen[i] = 0
-      }
-      next_count: usize = 0
-      for i in 0..count {
-        row := current[i * stride..(i + 1) * stride]
-        instruction := program.code[row[0]]
-        if instruction.op == Accept {
-          matched = true
-          whole.* = Span{ start: start, end: at }
-          for group in 0..groups {
-            captures[group] = Span{}
-            if row[group * 2 + 2] != NoPatch {
-              captures[group] = Span{ start: row[group * 2 + 1], end: row[group * 2 + 2] }
-            }
-          }
-          break
-        }
-        if at < text.len {
-          consumes := instruction.op == Any ||
-            (instruction.op == Char && instruction.byte == text[at]) ||
-            (instruction.op == Class && class_matches(program, instruction, text[at]))
-          if consumes {
-            row[0] = instruction.x
-            if instruction.op == Class {
-              row[0] = instruction.z
-            }
-            expand(program, text, at + 1, row, following, &next_count, pending, seen, stride)
-          }
-        }
-      }
-      swap := current
-      current = following
-      following = swap
-      count = next_count
+    if count == 0 {
+      if matched || anchored { break }
       at += 1
+      continue
     }
-    if matched { return true }
-    start += 1
+    next_count: usize = 0
+    for i in 0..count {
+      row := current[i * stride..(i + 1) * stride]
+      instruction := program.code[row[0]]
+      if instruction.op == Accept {
+        matched = true
+        whole.* = Span{ start: row[1], end: at }
+        for group in 0..groups {
+          captures[group] = Span{}
+          if row[group * 2 + 3] != NoPatch {
+            captures[group] = Span{ start: row[group * 2 + 2], end: row[group * 2 + 3] }
+          }
+        }
+        break
+      }
+      if at < text.len {
+        consumes := instruction.op == Any ||
+          (instruction.op == Char && instruction.byte == text[at]) ||
+          (instruction.op == Class && class_matches(program, instruction, text[at]))
+        if consumes {
+          row[0] = instruction.x
+          if instruction.op == Class {
+            row[0] = instruction.z
+          }
+          expand(program, text, at + 1, row, following, &next_count, pending, seen, stride)
+        }
+      }
+    }
+    swap := current
+    current = following
+    following = swap
+    count = next_count
+    if matched && count == 0 { return true }
+    at += 1
   }
-  return false
+  return matched
 }
 
 // The first match in text; fails when there is none. A program that did not

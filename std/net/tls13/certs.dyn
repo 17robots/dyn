@@ -23,6 +23,7 @@ const OID_RSA_SHA256: []const u8 = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0b"
 const OID_RSA_SHA384: []const u8 = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0c"
 const OID_RSA_SHA512: []const u8 = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0d"
 const OID_RSA_PSS: []const u8 = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a"
+const OID_MGF1: []const u8 = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x08"
 const OID_EC_PUB: []const u8 = "\x2a\x86\x48\xce\x3d\x02\x01"
 const OID_P256: []const u8 = "\x2a\x86\x48\xce\x3d\x03\x01\x07"
 const OID_P384: []const u8 = "\x2b\x81\x04\x00\x22"
@@ -36,6 +37,9 @@ const OID_EXT_KEY_USAGE: []const u8 = "\x55\x1d\x0f"
 const OID_EXT_BASIC_CONSTRAINTS: []const u8 = "\x55\x1d\x13"
 const OID_EXT_SAN: []const u8 = "\x55\x1d\x11"
 const OID_EXT_EXT_KEY_USAGE: []const u8 = "\x55\x1d\x25"
+const OID_EXT_NAME_CONSTRAINTS: []const u8 = "\x55\x1d\x1e"
+const OID_EXT_POLICY_CONSTRAINTS: []const u8 = "\x55\x1d\x24"
+const OID_EXT_INHIBIT_ANY_POLICY: []const u8 = "\x55\x1d\x36"
 const OID_EKU_SERVER_AUTH: []const u8 = "\x2b\x06\x01\x05\x05\x07\x03\x01"
 const OID_EKU_ANY: []const u8 = "\x55\x1d\x25\x00"
 const OID_ATTR_CN: []const u8 = "\x55\x04\x03"
@@ -181,32 +185,92 @@ fn parse_sig_alg(encoded: []const u8) CertSigKind {
   if bytes.equal(oid, OID_RSA_SHA384) { return .RsaPkcs1Sha384 }
   if bytes.equal(oid, OID_RSA_SHA512) { return .RsaPkcs1Sha512 }
   if bytes.equal(oid, OID_RSA_PSS) {
-    // Parse RSASSA-PSS-params for hashAlgorithm [0] AlgorithmIdentifier.
-    // Unknown or missing hash OIDs fail closed (.Unknown) rather than defaulting to SHA-256.
-    if !der.finished(&inner) {
-      params := der.next(&inner) catch { return .Unknown }
-      if params.tag == 48 {
-        pc := der.enter(params)
-        for !der.finished(&pc) {
-          item := der.next(&pc) catch { return .Unknown }
-          if item.tag == 0xa0 {
-            hc := der.enter(item)
-            hseq := der.next(&hc) catch { return .Unknown }
-            if hseq.tag == 48 {
-              hinner := der.enter(hseq)
-              hoid := der.next(&hinner) catch { return .Unknown }
-              if hoid.tag == 6 {
-                if bytes.equal(hoid.content, OID_SHA256) { return .RsaPssSha256 }
-                if bytes.equal(hoid.content, OID_SHA384) { return .RsaPssSha384 }
-                if bytes.equal(hoid.content, OID_SHA512) { return .RsaPssSha512 }
-                return .Unknown
-              }
-            }
-          }
+    // Parse RSASSA-PSS-params (RFC 4055 / RFC 8017):
+    //   [0] hashAlgorithm (SHA-256/384/512)
+    //   [1] maskGenAlgorithm (MGF1 with matching hash)
+    //   [2] saltLength (must match digest length: 32/48/64)
+    //   [3] trailerField (optional, default 1; if present must be 1)
+    if der.finished(&inner) { return .Unknown }
+    params := der.next(&inner) catch { return .Unknown }
+    if params.tag != 48 || !der.finished(&inner) { return .Unknown }
+    pc := der.enter(params)
+    hash_oid: []const u8
+    kind := CertSigKind.Unknown
+    expected_salt: usize = 0
+    got_hash := false
+    got_mgf := false
+    got_salt := false
+    got_trailer := false
+    for !der.finished(&pc) {
+      item := der.next(&pc) catch { return .Unknown }
+      if item.tag == 0xa0 {
+        if got_hash || got_mgf || got_salt || got_trailer { return .Unknown }
+        hc := der.enter(item)
+        hseq := der.next(&hc) catch { return .Unknown }
+        if hc.ended || hseq.tag != 48 || !der.finished(&hc) { return .Unknown }
+        hinner := der.enter(hseq)
+        hoid := der.next(&hinner) catch { return .Unknown }
+        if hinner.ended || hoid.tag != 6 { return .Unknown }
+        if !der.finished(&hinner) {
+          hparam := der.next(&hinner) catch { return .Unknown }
+          if hparam.tag != 5 || hparam.content.len != 0 || !der.finished(&hinner) { return .Unknown }
         }
+        if bytes.equal(hoid.content, OID_SHA256) {
+          kind = .RsaPssSha256
+          expected_salt = 32
+          hash_oid = OID_SHA256
+        } else if bytes.equal(hoid.content, OID_SHA384) {
+          kind = .RsaPssSha384
+          expected_salt = 48
+          hash_oid = OID_SHA384
+        } else if bytes.equal(hoid.content, OID_SHA512) {
+          kind = .RsaPssSha512
+          expected_salt = 64
+          hash_oid = OID_SHA512
+        } else {
+          return .Unknown
+        }
+        got_hash = true
+      } else if item.tag == 0xa1 {
+        if !got_hash || got_mgf || got_salt || got_trailer { return .Unknown }
+        mc := der.enter(item)
+        mseq := der.next(&mc) catch { return .Unknown }
+        if mc.ended || mseq.tag != 48 || !der.finished(&mc) { return .Unknown }
+        minner := der.enter(mseq)
+        moid := der.next(&minner) catch { return .Unknown }
+        if minner.ended || moid.tag != 6 || !bytes.equal(moid.content, OID_MGF1) { return .Unknown }
+        mhash_seq := der.next(&minner) catch { return .Unknown }
+        if minner.ended || mhash_seq.tag != 48 || !der.finished(&minner) { return .Unknown }
+        mhinner := der.enter(mhash_seq)
+        mhoid := der.next(&mhinner) catch { return .Unknown }
+        if mhinner.ended || mhoid.tag != 6 || !bytes.equal(mhoid.content, hash_oid) { return .Unknown }
+        if !der.finished(&mhinner) {
+          mhparam := der.next(&mhinner) catch { return .Unknown }
+          if mhparam.tag != 5 || mhparam.content.len != 0 || !der.finished(&mhinner) { return .Unknown }
+        }
+        got_mgf = true
+      } else if item.tag == 0xa2 {
+        if !got_hash || got_salt || got_trailer { return .Unknown }
+        sc := der.enter(item)
+        s_el := der.next(&sc) catch { return .Unknown }
+        if sc.ended || !der.finished(&sc) { return .Unknown }
+        salt_len := parse_small_nonneg_int(s_el) catch { return .Unknown }
+        if salt_len != expected_salt { return .Unknown }
+        got_salt = true
+      } else if item.tag == 0xa3 {
+        if got_trailer { return .Unknown }
+        tc := der.enter(item)
+        t_el := der.next(&tc) catch { return .Unknown }
+        if tc.ended || !der.finished(&tc) { return .Unknown }
+        trailer := parse_small_nonneg_int(t_el) catch { return .Unknown }
+        if trailer != 1 { return .Unknown }
+        got_trailer = true
+      } else {
+        return .Unknown
       }
     }
-    return .Unknown
+    if !got_hash || !got_mgf || !got_salt { return .Unknown }
+    return kind
   }
   return .Unknown
 }
@@ -294,14 +358,22 @@ fn parse_small_nonneg_int(el: der.Element) usize!io.IoErr {
 fn parse_extensions(ext_wrapper: der.Element, out: *ParsedCert) !io.IoErr {
   wc := der.enter(ext_wrapper)
   seq := der.next(&wc) catch { fail .InvalidInput }
-  if wc.ended || seq.tag != 48 || !der.finished(&wc) { fail .InvalidInput }
+  if wc.ended || seq.tag != 48 || seq.content.len == 0 || !der.finished(&wc) { fail .InvalidInput }
   exts := der.enter(seq)
+  seen_oids: [64][]const u8
+  seen_count: usize = 0
   for !der.finished(&exts) {
     ext := der.next(&exts) catch { fail .InvalidInput }
     if ext.tag != 48 { fail .InvalidInput }
     ec := der.enter(ext)
     oid_el := der.next(&ec) catch { fail .InvalidInput }
     if ec.ended || oid_el.tag != 6 { fail .InvalidInput }
+    if seen_count >= seen_oids.len { fail .InvalidInput }
+    for si in 0..seen_count {
+      if bytes.equal(seen_oids[si], oid_el.content) { fail .InvalidInput }
+    }
+    seen_oids[seen_count] = oid_el.content
+    seen_count += 1
     next_el := der.next(&ec) catch { fail .InvalidInput }
     if ec.ended { fail .InvalidInput }
     is_critical := false
@@ -366,7 +438,7 @@ fn parse_extensions(ext_wrapper: der.Element, out: *ParsedCert) !io.IoErr {
           out.eku_server_auth = true
         }
       }
-    } else if is_critical {
+    } else if bytes.equal(oid_el.content, OID_EXT_NAME_CONSTRAINTS) || bytes.equal(oid_el.content, OID_EXT_POLICY_CONSTRAINTS) || bytes.equal(oid_el.content, OID_EXT_INHIBIT_ANY_POLICY) || is_critical {
       out.has_unknown_critical_ext = true
     }
   }
@@ -389,8 +461,14 @@ fn parse_cert(cert_der: []const u8) ParsedCert!io.IoErr {
 
   el := der.next(&f) catch { fail .InvalidInput }
   if f.ended { fail .InvalidInput }
-  // Optional [0] EXPLICIT version (tag 0xa0)
+  // Optional [0] EXPLICIT version (tag 0xa0): v1=0 (default), v2=1, v3=2.
+  version: usize = 0
   if el.tag == 0xa0 {
+    vc := der.enter(el)
+    v_el := der.next(&vc) catch { fail .InvalidInput }
+    if vc.ended || !der.finished(&vc) { fail .InvalidInput }
+    version = try parse_small_nonneg_int(v_el)
+    if version > 2 { fail .InvalidInput }
     el = der.next(&f) catch { fail .InvalidInput }
     if f.ended { fail .InvalidInput }
   }
@@ -454,9 +532,12 @@ fn parse_cert(cert_der: []const u8) ParsedCert!io.IoErr {
   }
 
   // Optional fields: issuerUniqueID [1], subjectUniqueID [2], extensions [3] (0xa3).
+  seen_extensions := false
   for !der.finished(&f) {
     opt := der.next(&f) catch { fail .InvalidInput }
     if opt.tag == 0xa3 {
+      if version != 2 || seen_extensions { fail .InvalidInput }
+      seen_extensions = true
       try parse_extensions(opt, &out)
     }
   }
@@ -493,13 +574,13 @@ fn verify_cert_sig(issuer: *const ParsedCert, sig_kind: CertSigKind, msg: []cons
       return issuer.key_kind == .Rsa && rsa.verify_pkcs1v15(issuer.rsa_key, .Sha512, msg, sig_bits)
     }
     .RsaPssSha256 => {
-      return issuer.key_kind == .Rsa && rsa.verify_pss(issuer.rsa_key, .Sha256, msg, sig_bits)
+      return issuer.key_kind == .Rsa && rsa.verify_pss_salt(issuer.rsa_key, .Sha256, 32, msg, sig_bits)
     }
     .RsaPssSha384 => {
-      return issuer.key_kind == .Rsa && rsa.verify_pss(issuer.rsa_key, .Sha384, msg, sig_bits)
+      return issuer.key_kind == .Rsa && rsa.verify_pss_salt(issuer.rsa_key, .Sha384, 48, msg, sig_bits)
     }
     .RsaPssSha512 => {
-      return issuer.key_kind == .Rsa && rsa.verify_pss(issuer.rsa_key, .Sha512, msg, sig_bits)
+      return issuer.key_kind == .Rsa && rsa.verify_pss_salt(issuer.rsa_key, .Sha512, 64, msg, sig_bits)
     }
     .Unknown => { return false }
   }
@@ -526,8 +607,9 @@ fn dns_pattern_matches(pattern: []const u8, host: []const u8) bool {
     if !has_dot { return false }
     rest := pattern[1..] // ".example.com"
     if host.len <= rest.len { return false }
-    // Ensure host has exactly one label before rest (no extra dots or wildcards in prefix).
+    // Ensure host has exactly one label before rest (no extra dots, wildcards, or punycode A-label).
     prefix_len := host.len - rest.len
+    if prefix_len >= 4 && bytes.equal_ascii_fold(host[..4], "xn--") { return false }
     for i in 0..prefix_len {
       if host[i] == '.' || host[i] == '*' { return false }
     }
@@ -553,7 +635,7 @@ fn is_ip_literal(hostname: str) bool {
 }
 
 fn match_hostname(cert: *const ParsedCert, hostname: str) bool {
-  if hostname.len == 0 { return true }
+  if hostname.len == 0 { return false }
   ip4: [4]u8
   is_ip4 := true
   parsed4 := dns.parse_ipv4_literal(hostname) catch {
@@ -610,20 +692,23 @@ pub fn verify_cert_chain_at(
   hostname: str,
   now_unix: i64,
 ) !io.IoErr {
-  if chain_ders.len == 0 || anchors.len == 0 { fail .PermissionDenied }
+  if chain_ders.len == 0 || anchors.len == 0 || hostname.len == 0 || now_unix < 0 {
+    fail .PermissionDenied
+  }
   now := now_unix
   if now == 0 {
     now = time.realtime_now().seconds
   }
+  if now <= 0 { fail .PermissionDenied }
   region scratch {
     parsed_chain := #alloc([]ParsedCert, chain_ders.len)
     for i in 0..chain_ders.len {
       parsed_chain[i] = parse_cert(chain_ders[i]) catch { fail .PermissionDenied }
     }
     leaf := parsed_chain[0]
-    if now > 0 && (now < leaf.not_before || now > leaf.not_after) { fail .PermissionDenied }
+    if now < leaf.not_before || now > leaf.not_after { fail .PermissionDenied }
     if leaf.has_eku && !leaf.eku_server_auth { fail .PermissionDenied }
-    if hostname.len > 0 && !match_hostname(&leaf, hostname) { fail .PermissionDenied }
+    if !match_hostname(&leaf, hostname) { fail .PermissionDenied }
 
     // Walk from leaf upward (max 8 hops), lazily parsing only trust anchors
     // whose DER bytes contain the current certificate's issuer Name sequence.
@@ -641,8 +726,11 @@ pub fn verify_cert_chain_at(
           _ = bytes.find(anchors[ai], cur.issuer) catch { continue }
         }
         anchor := parse_cert(anchors[ai]) catch { continue }
-        if now > 0 && (now < anchor.not_before || now > anchor.not_after) { continue }
+        if !anchor.is_ca { continue }
+        if anchor.has_path_len && intermediates_below > anchor.path_len { continue }
+        if now < anchor.not_before || now > anchor.not_after { continue }
         if anchor.has_key_usage && !anchor.key_cert_sign { continue }
+        if anchor.has_eku && !anchor.eku_server_auth { continue }
         if bytes.equal(cur.issuer, anchor.subject) {
           if verify_cert_sig(&anchor, cur.sig_kind, cur.tbs, cur.sig_bits) { return }
         }
@@ -653,8 +741,9 @@ pub fn verify_cert_chain_at(
         cand := parsed_chain[ci]
         if !cand.is_ca { continue }
         if cand.has_key_usage && !cand.key_cert_sign { continue }
+        if cand.has_eku && !cand.eku_server_auth { continue }
         if cand.has_path_len && intermediates_below > cand.path_len { continue }
-        if now > 0 && (now < cand.not_before || now > cand.not_after) { continue }
+        if now < cand.not_before || now > cand.not_after { continue }
         if bytes.equal(cur.issuer, cand.subject) && !bytes.equal(cur.raw, cand.raw) {
           if verify_cert_sig(&cand, cur.sig_kind, cur.tbs, cur.sig_bits) {
             if !bytes.equal(cand.issuer, cand.subject) {

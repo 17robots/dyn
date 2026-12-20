@@ -96,6 +96,7 @@ pub fn next(state: *ArchiveReader) Entry!parse.ParseErr {
   global := state.defaults
   local := Overrides{}
   pending: bool = false
+  ext_count: u32 = 0
   for {
     record_start := cursor
     if cursor > state.source.len { fail malformed(state, cursor) }
@@ -127,6 +128,8 @@ pub fn next(state: *ArchiveReader) Entry!parse.ParseErr {
       state.defaults = global
       return entry
     }
+    ext_count += 1
+    if ext_count > 64 { fail malformed(state, record_start) }
     pending = true
     if entry.kind == 'x' {
       if !pax(entry.data, &local, false) { fail malformed(state, record_start) }

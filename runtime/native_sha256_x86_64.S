@@ -244,6 +244,17 @@ dyn_sha256_blocks:
     palignr $8, %xmm7, %xmm2
     movdqu %xmm1, 0(%r9)
     movdqu %xmm2, 16(%r9)
+    pxor %xmm0, %xmm0
+    pxor %xmm1, %xmm1
+    pxor %xmm2, %xmm2
+    pxor %xmm3, %xmm3
+    pxor %xmm4, %xmm4
+    pxor %xmm5, %xmm5
+    pxor %xmm6, %xmm6
+    pxor %xmm7, %xmm7
+    pxor %xmm8, %xmm8
+    pxor %xmm9, %xmm9
+    pxor %xmm10, %xmm10
 #ifdef DYN_WINDOWS
     movdqu 0(%rsp), %xmm6
     movdqu 16(%rsp), %xmm7
@@ -261,7 +272,11 @@ dyn_sha256_blocks:
 .p2align 2
 .Ldyn_sha256_cpu:
     .long 0
+#ifdef DYN_MACOS
+.section __TEXT,__const
+#else
 .section .rodata
+#endif
 .p2align 4
 .Ldyn_sha256_flip:
     .quad 0x0405060700010203, 0x0c0d0e0f08090a0b

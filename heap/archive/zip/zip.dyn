@@ -1,7 +1,14 @@
 use deflate "heap/compress/deflate"
 use hashing "core/hash"
 use "core/io"
+use "core/slice"
 use binary "core/encoding/binary"
+
+const MaxExtractSize: usize = 256 * 1024 * 1024
+
+fn name_has_nul(name: []const u8) bool {
+  return (bytes.find_byte(name, 0) catch name.len) < name.len
+}
 pub struct Entry {
   name: []const u8,
   payload: []const u8,
@@ -158,6 +165,7 @@ pub fn next_stream(state: *StreamReader) Entry!io.IoErr {
     fail stream_failed(state, .InvalidInput)
   }
   name := state.name_storage[..name_length]
+  if name_has_nul(name) { fail stream_failed(state, .InvalidInput) }
   return Entry{ name: name, payload: state.payload_storage[..compressed_size], method: method,
     flags: flags, checksum: checksum, compressed_size: compressed_size,
     uncompressed_size: uncompressed_size, directory: name_length > 0 && name[name_length - 1] == '/' }
@@ -215,6 +223,7 @@ pub fn next(state: *ArchiveReader) Entry!io.IoErr {
   }
   payload_end := payload_start + compressed_size
   name := state.source[data_start..data_start + name_length]
+  if name_has_nul(name) { fail archive_failed(state, .InvalidInput) }
   directory := name.len > 0 && name[name.len - 1] == '/'
   state.offset = payload_end
   return Entry{
@@ -229,40 +238,53 @@ pub fn next(state: *ArchiveReader) Entry!io.IoErr {
 // other than stored or deflate with Unsupported, an entry too large to hold
 // with Capacity. Failure allocates nothing in out. Source must remain immutable.
 pub fn extract(archive_entry: Entry) []u8!io.IoErr in region out {
-  if archive_entry.payload.len > (#max(usize) >> 1) || archive_entry.uncompressed_size > (#max(usize) >> 1) { fail .Capacity }
+  if archive_entry.payload.len > MaxExtractSize || archive_entry.uncompressed_size > MaxExtractSize { fail .Capacity }
   if archive_entry.payload.len != archive_entry.compressed_size { fail .InvalidInput }
+  if archive_entry.method == 0 {
+    // Stored entry: verify size and CRC before allocating once directly into out.
+    if archive_entry.compressed_size != archive_entry.uncompressed_size { fail .InvalidInput }
+    if hashing.crc32(archive_entry.payload) != archive_entry.checksum { fail .InvalidInput }
+    output := #alloc([]u8, archive_entry.uncompressed_size)
+    if archive_entry.uncompressed_size > 0 {
+      _ = slice.copy(output, archive_entry.payload)
+    }
+    return output
+  }
+  if archive_entry.method != 8 { fail .Unsupported }
+  // Deflate entry: grow output buffer incrementally rather than blindly pre-allocating
+  // an untrusted header uncompressed_size before decoding bytes.
   region scratch {
-    output := try extract_into(#alloc([]u8, archive_entry.uncompressed_size), archive_entry)
+    target := archive_entry.uncompressed_size
+    cap := target
+    if cap > 64 * 1024 {
+      cap = 64 * 1024
+      if archive_entry.compressed_size <= (target - 1024) / 4 {
+        est := 4 * archive_entry.compressed_size + 1024
+        if est > cap { cap = est }
+      }
+      if cap > target { cap = target }
+    }
+    buf := #alloc([]u8, cap)
+    inflater := deflate.InflateState{}
+    result := deflate.Progress{}
+    for {
+      inflater.full = false
+      result = deflate.resume(&inflater, buf, archive_entry.payload) catch { fail .InvalidInput }
+      if result.ended { break }
+      if !result.full || cap >= target { fail .InvalidInput }
+      next_cap := cap * 2
+      if next_cap > target { next_cap = target }
+      grown := #alloc([]u8, next_cap)
+      _ = slice.copy(grown[..result.written], buf[..result.written])
+      buf = grown
+      cap = next_cap
+    }
+    if result.written != target || result.consumed != archive_entry.compressed_size {
+      fail .InvalidInput
+    }
+    output := buf[..result.written]
+    if hashing.crc32(output) != archive_entry.checksum { fail .InvalidInput }
     in out { return #clone(output) }
   }
 }
 
-fn extract_into(destination: []u8, archive_entry: Entry) []u8!io.IoErr {
-  // The payload lies in the region's free space.
-  if bytes.overlaps(destination, archive_entry.payload) { fail .InvalidInput }
-  written: usize = 0
-  if archive_entry.method == 0 {
-    // A stored entry cannot change size.
-    if archive_entry.compressed_size != archive_entry.uncompressed_size { fail .InvalidInput }
-    i: usize = 0
-    for i < archive_entry.uncompressed_size {
-      destination[i] = archive_entry.payload[i]
-      i += 1
-    }
-    written = archive_entry.uncompressed_size
-  } else if archive_entry.method == 8 {
-    inflater := deflate.InflateState{}
-    result := deflate.resume(&inflater, destination[..archive_entry.uncompressed_size], archive_entry.payload) catch {
-      fail .InvalidInput
-    }
-    if !result.ended || result.written != archive_entry.uncompressed_size || result.consumed != archive_entry.compressed_size {
-      fail .InvalidInput
-    }
-    written = result.written
-  } else {
-    fail .Unsupported
-  }
-  output := destination[..written]
-  if hashing.crc32(output) != archive_entry.checksum { fail .InvalidInput }
-  return output
-}

@@ -92,7 +92,7 @@ typedef struct {
 typedef enum {
   OUT_INTERP, OUT_NOTE, OUT_HASH, OUT_DYNSYM, OUT_DYNSTR, OUT_VERSYM, OUT_VERNEED, OUT_RELA_DYN, OUT_RELA_PLT,
   OUT_RODATA, OUT_EH_FRAME, OUT_TEXT, OUT_PLT, OUT_DYNAMIC, OUT_INIT_ARRAY, OUT_FINI_ARRAY,
-  OUT_DATA_REL_RO, OUT_DATA, OUT_GOT, OUT_TDATA, OUT_TBSS, OUT_BSS, OUT_ALLOC_COUNT
+  OUT_DATA_REL_RO, OUT_GOT, OUT_DATA, OUT_TDATA, OUT_TBSS, OUT_BSS, OUT_ALLOC_COUNT
 } OutputKind;
 typedef struct {
   const char *path; /* As given; also the DT_NEEDED name without a soname. */
@@ -132,7 +132,7 @@ struct LinkSymbol {
   uint64_t shared_value, shared_size;
   uint8_t shared_type;
   bool shared_hidden;
-  int archive_member; /* Lazy archive member, or -1. */
+  int64_t archive_member; /* Lazy archive member, or -1. */
   size_t archive;
 };
 typedef struct {
@@ -158,7 +158,8 @@ typedef struct {
   const char *path;
   const uint8_t *data;
   size_t size;
-  bool *loaded;
+  uint64_t *loaded;
+  size_t loaded_count, loaded_capacity;
 } LinkArchive;
 typedef struct {
   char *name;
@@ -184,6 +185,8 @@ typedef struct {
   size_t object_count, object_capacity;
   LinkArchive *archives;
   size_t archive_count;
+  LinkSymbol **archive_queue;
+  size_t archive_queue_count, archive_queue_capacity;
   uint8_t **buffers;
   size_t buffer_count, buffer_capacity;
   LinkSymbol **table;
@@ -334,6 +337,7 @@ static uint8_t *read_file(Linker *linker, const char *path, size_t *size) {
   if (!stat(path, &info) && info.st_size >= 0 &&
       (data = malloc((size_t)info.st_size + 1)) &&
       fread(data, 1, (size_t)info.st_size, file) == (size_t)info.st_size) {
+    data[info.st_size] = 0;
     *size = (size_t)info.st_size;
   } else {
     free(data);
@@ -359,13 +363,44 @@ static const char *section_name(const LinkObject *object, const uint8_t *headers
   const char *text = (const char *)object->data + offset;
   return memchr(text + name, 0, size - name) ? text + name : "";
 }
-static bool signature_seen(Linker *linker, const char *signature) {
-  for (size_t i = 0; i < linker->signature_count; ++i)
-    if (!strcmp(linker->signatures[i], signature)) return true;
-  if (!grow((void **)&linker->signatures, &linker->signature_capacity, linker->signature_count, sizeof(char *)))
-    return false;
-  linker->signatures[linker->signature_count++] = (char *)signature;
-  return false;
+static int signature_seen(Linker *linker, const char *signature) {
+  if (linker->signature_capacity) {
+    size_t mask = linker->signature_capacity - 1;
+    for (size_t i = hash_name(signature) & mask;; i = (i + 1) & mask) {
+      if (!linker->signatures[i]) break;
+      if (!strcmp(linker->signatures[i], signature)) return 1;
+    }
+  }
+  if ((linker->signature_count + 1) * 2 > linker->signature_capacity) {
+    size_t capacity = linker->signature_capacity ? linker->signature_capacity * 2 : 64;
+    char **table = calloc(capacity, sizeof(*table));
+    if (!table) return -1;
+    size_t mask = capacity - 1;
+    for (size_t i = 0; i < linker->signature_capacity; ++i) {
+      if (!linker->signatures[i]) continue;
+      size_t at = hash_name(linker->signatures[i]) & mask;
+      while (table[at]) at = (at + 1) & mask;
+      table[at] = linker->signatures[i];
+    }
+    free(linker->signatures);
+    linker->signatures = table;
+    linker->signature_capacity = capacity;
+  }
+  size_t mask = linker->signature_capacity - 1;
+  size_t at = hash_name(signature) & mask;
+  while (linker->signatures[at]) at = (at + 1) & mask;
+  linker->signatures[at] = (char *)signature;
+  ++linker->signature_count;
+  return 0;
+}
+static bool enqueue_archive_symbol(Linker *linker, LinkSymbol *symbol) {
+  if (!symbol || symbol->defined || symbol->shared || !symbol->strong_reference || symbol->archive_member < 0)
+    return true;
+  if (!grow((void **)&linker->archive_queue, &linker->archive_queue_capacity, linker->archive_queue_count,
+            sizeof(*linker->archive_queue)))
+    return fail(linker, "out of memory%s%s", "", "");
+  linker->archive_queue[linker->archive_queue_count++] = symbol;
+  return true;
 }
 
 static void merge_visibility(LinkSymbol *symbol, uint8_t visibility) {
@@ -654,7 +689,9 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
     uint32_t name = read32(entry);
     if (!names->data || name >= names->size || !memchr(names->data + name, 0, names->size - name)) continue;
     if (!(read32(group->data) & GRP_COMDAT)) continue;
-    if (signature_seen(linker, (const char *)names->data + name)) {
+    int seen = signature_seen(linker, (const char *)names->data + name);
+    if (seen < 0) return fail(linker, "out of memory%s%s", "", "");
+    if (seen) {
       for (uint64_t at = 4; at + 4 <= group->size; at += 4) {
         uint32_t member = read32(group->data + at);
         if (member < count) object->sections[member].discarded = true;
@@ -705,7 +742,10 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
     merge_visibility(symbol, entry[5] & 3);
     if (index == SHN_UNDEF || discarded) {
       symbol->referenced = true;
-      if (binding != STB_WEAK) symbol->strong_reference = true;
+      if (binding != STB_WEAK) {
+        symbol->strong_reference = true;
+        if (!enqueue_archive_symbol(linker, symbol)) return false;
+      }
       continue;
     }
     if (index >= count && index != SHN_ABS && index != SHN_COMMON)
@@ -739,14 +779,19 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
       return fail(linker, "'%s' uses REL relocations%s", path, "");
     LinkSection *section = &object->sections[target];
     size_t n = (size_t)(relocation->size / 24);
-    section->relas = malloc((n ? n : 1) * sizeof(LinkRela));
-    if (!section->relas) return fail(linker, "out of memory%s%s", "", "");
-    section->rela_count = n;
+    if (n > SIZE_MAX - section->rela_count || (section->rela_count + n) > SIZE_MAX / sizeof(LinkRela))
+      return fail(linker, "out of memory%s%s", "", "");
+    size_t old_count = section->rela_count;
+    size_t total = old_count + n;
+    LinkRela *grown = realloc(section->relas, (total ? total : 1) * sizeof(LinkRela));
+    if (!grown) return fail(linker, "out of memory%s%s", "", "");
+    section->relas = grown;
+    section->rela_count = total;
     for (size_t k = 0; k < n; ++k) {
       const uint8_t *r = relocation->data + k * 24;
       uint64_t info = read64(r + 8);
-      section->relas[k] = (LinkRela){read64(r), read64(r + 16), (uint32_t)info, (uint32_t)(info >> 32)};
-      if (section->relas[k].symbol >= object->symbol_count || section->relas[k].offset > section->size)
+      section->relas[old_count + k] = (LinkRela){read64(r), read64(r + 16), (uint32_t)info, (uint32_t)(info >> 32)};
+      if (section->relas[old_count + k].symbol >= object->symbol_count || section->relas[old_count + k].offset > section->size)
         return fail(linker, "'%s' has a malformed relocation%s", path, "");
     }
   }
@@ -1028,19 +1073,71 @@ static bool load_input(Linker *linker, const char *path, bool as_needed, int dep
 }
 
 /* GNU and BSD ar archives. Members load on demand from the symbol index. */
+static bool parse_ar_decimal(const uint8_t *p, size_t max_len, size_t *out) {
+  size_t val = 0, i = 0;
+  while (i < max_len && p[i] == ' ') ++i;
+  bool any = false;
+  for (; i < max_len && p[i] >= '0' && p[i] <= '9'; ++i) {
+    size_t d = (size_t)(p[i] - '0');
+    if (val > (SIZE_MAX - d) / 10) return false;
+    val = val * 10 + d;
+    any = true;
+  }
+  if (!any) return false;
+  *out = val;
+  return true;
+}
+static bool archive_member_seen(LinkArchive *archive, uint64_t at) {
+  uint64_t key = at + 1;
+  if (!archive->loaded_capacity) return false;
+  size_t mask = archive->loaded_capacity - 1;
+  for (size_t i = (size_t)((key * UINT64_C(11400714819323198485)) >> 32) & mask;; i = (i + 1) & mask) {
+    if (!archive->loaded[i]) return false;
+    if (archive->loaded[i] == key) return true;
+  }
+}
+static bool archive_member_mark(Linker *linker, LinkArchive *archive, uint64_t at) {
+  uint64_t key = at + 1;
+  if ((archive->loaded_count + 1) * 2 > archive->loaded_capacity) {
+    size_t cap = archive->loaded_capacity ? archive->loaded_capacity * 2 : 32;
+    uint64_t *tab = calloc(cap, sizeof(*tab));
+    if (!tab) return fail(linker, "out of memory%s%s", "", "");
+    size_t mask = cap - 1;
+    for (size_t i = 0; i < archive->loaded_capacity; ++i) {
+      uint64_t k = archive->loaded[i];
+      if (!k) continue;
+      size_t slot = (size_t)((k * UINT64_C(11400714819323198485)) >> 32) & mask;
+      while (tab[slot]) slot = (slot + 1) & mask;
+      tab[slot] = k;
+    }
+    free(archive->loaded);
+    archive->loaded = tab;
+    archive->loaded_capacity = cap;
+  }
+  size_t mask = archive->loaded_capacity - 1;
+  size_t slot = (size_t)((key * UINT64_C(11400714819323198485)) >> 32) & mask;
+  while (archive->loaded[slot]) {
+    if (archive->loaded[slot] == key) return true;
+    slot = (slot + 1) & mask;
+  }
+  archive->loaded[slot] = key;
+  ++archive->loaded_count;
+  return true;
+}
 static bool load_archive(Linker *linker, const char *path, const uint8_t *data, size_t size) {
   LinkArchive *archive = realloc(linker->archives, (linker->archive_count + 1) * sizeof(*archive));
   if (!archive) return fail(linker, "out of memory%s%s", "", "");
   linker->archives = archive;
   size_t archive_index = linker->archive_count++;
   archive = &linker->archives[archive_index];
-  *archive = (LinkArchive){path, data, size, NULL};
+  *archive = (LinkArchive){path, data, size, NULL, 0, 0};
   size_t at = 8;
-  while (at + 60 <= size) {
+  while (at <= size && size - at >= 60) {
     const uint8_t *header = data + at;
-    size_t member_size = (size_t)strtoull((const char *)header + 48, NULL, 10);
+    size_t member_size = 0;
     size_t body = at + 60;
-    if (member_size > size - body) return fail(linker, "'%s' is a malformed archive%s", path, "");
+    if (!parse_ar_decimal(header + 48, 10, &member_size) || member_size > size - body)
+      return fail(linker, "'%s' is a malformed archive%s", path, "");
     if (!memcmp(header, "/               ", 16) && member_size >= 4) {
       const uint8_t *index = data + body;
       uint32_t n = (uint32_t)index[0] << 24 | (uint32_t)index[1] << 16 | (uint32_t)index[2] << 8 | index[3];
@@ -1054,8 +1151,9 @@ static bool load_archive(Linker *linker, const char *path, const uint8_t *data, 
         LinkSymbol *symbol = symbol_intern(linker, names);
         if (!symbol) return fail(linker, "out of memory%s%s", "", "");
         if (!symbol->defined && symbol->archive_member < 0) {
-          symbol->archive_member = (int)offset;
+          symbol->archive_member = (int64_t)offset;
           symbol->archive = archive_index;
+          if (!enqueue_archive_symbol(linker, symbol)) return false;
         }
         names = name_end + 1;
       }
@@ -1069,32 +1167,32 @@ static bool load_member(Linker *linker, LinkSymbol *symbol) {
   LinkArchive *archive = &linker->archives[symbol->archive];
   size_t at = (size_t)symbol->archive_member;
   symbol->archive_member = -1;
-  if (at + 60 > archive->size) return fail(linker, "'%s' has a malformed member offset%s", archive->path, "");
-  size_t member_size = (size_t)strtoull((const char *)archive->data + at + 48, NULL, 10);
+  if (at > archive->size || archive->size - at < 60)
+    return fail(linker, "'%s' has a malformed member offset%s", archive->path, "");
+  size_t member_size = 0;
   size_t body = at + 60;
-  if (member_size > archive->size - body) return fail(linker, "'%s' is a malformed archive%s", archive->path, "");
+  if (!parse_ar_decimal(archive->data + at + 48, 10, &member_size) || member_size > archive->size - body)
+    return fail(linker, "'%s' is a malformed archive%s", archive->path, "");
   const uint8_t *member = archive->data + body;
   /* BSD long names prefix the member body with the name. */
   if (!memcmp(archive->data + at, "#1/", 3)) {
-    size_t skip = (size_t)strtoull((const char *)archive->data + at + 3, NULL, 10);
-    if (skip > member_size) return fail(linker, "'%s' is a malformed archive%s", archive->path, "");
+    size_t skip = 0;
+    if (!parse_ar_decimal(archive->data + at + 3, 13, &skip) || skip > member_size)
+      return fail(linker, "'%s' is a malformed archive%s", archive->path, "");
     member += skip;
     member_size -= skip;
   }
-  for (size_t i = 0; i < linker->object_count; ++i)
-    if (linker->objects[i]->data == member) return true;
+  if (archive_member_seen(archive, at)) return true;
+  if (!archive_member_mark(linker, archive, at)) return false;
   return load_object(linker, archive->path, member, member_size);
 }
 static bool resolve_archives(Linker *linker) {
-  for (bool changed = true; changed;) {
-    changed = false;
-    for (size_t i = 0; i < linker->table_capacity; ++i) {
-      LinkSymbol *symbol = linker->table[i];
-      if (!symbol || symbol->defined || symbol->shared || !symbol->strong_reference || symbol->archive_member < 0)
-        continue;
-      if (!load_member(linker, symbol)) return false;
-      changed = true;
-    }
+  size_t head = 0;
+  while (head < linker->archive_queue_count) {
+    LinkSymbol *symbol = linker->archive_queue[head++];
+    if (!symbol || symbol->defined || symbol->shared || !symbol->strong_reference || symbol->archive_member < 0)
+      continue;
+    if (!load_member(linker, symbol)) return false;
   }
   return true;
 }
@@ -1170,16 +1268,54 @@ static bool frame_records(Linker *linker, LinkSection *section, FrameRecord **ou
   *out_count = count;
   return true;
 }
+static int compare_rela_offset(const void *a, const void *b) {
+  uint64_t x = ((const LinkRela *)a)->offset, y = ((const LinkRela *)b)->offset;
+  return (x > y) - (x < y);
+}
+static void sort_relas_by_offset(LinkSection *section) {
+  bool sorted = true;
+  for (size_t i = 1; i < section->rela_count; ++i)
+    if (section->relas[i].offset < section->relas[i - 1].offset) { sorted = false; break; }
+  if (!sorted && section->rela_count > 1)
+    qsort(section->relas, section->rela_count, sizeof(LinkRela), compare_rela_offset);
+}
+static size_t rela_lower_bound(const LinkSection *section, uint64_t offset) {
+  size_t lo = 0, hi = section->rela_count;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (section->relas[mid].offset < offset) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+static bool mark_relocations_sorted(Linker *linker, LinkSection ***stack, size_t *count, size_t *capacity,
+                                    LinkSection *section, uint64_t start, uint64_t end) {
+  for (size_t i = rela_lower_bound(section, start); i < section->rela_count && section->relas[i].offset < end; ++i) {
+    LinkSymbol *symbol = section->object->symbols[section->relas[i].symbol];
+    if (!symbol) continue;
+    if (!mark(linker, stack, count, capacity, symbol_section(symbol))) return false;
+  }
+  return true;
+}
+static size_t find_cie(const FrameRecord *records, size_t count, uint64_t cie_start) {
+  size_t lo = 0, hi = count;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (records[mid].start < cie_start) lo = mid + 1;
+    else hi = mid;
+  }
+  return (lo < count && !records[lo].fde && records[lo].start == cie_start) ? lo : SIZE_MAX;
+}
 static LinkSection *fde_target(LinkSection *section, const FrameRecord *record) {
-  for (size_t i = 0; i < section->rela_count; ++i) {
-    LinkRela *rela = &section->relas[i];
-    if (rela->offset != record->start + 8) continue;
-    LinkSymbol *symbol = section->object->symbols[rela->symbol];
+  size_t idx = rela_lower_bound(section, record->start + 8);
+  if (idx < section->rela_count && section->relas[idx].offset == record->start + 8) {
+    LinkSymbol *symbol = section->object->symbols[section->relas[idx].symbol];
     return symbol_section(symbol);
   }
   return NULL;
 }
 static bool rewrite_frames(Linker *linker, LinkSection *section) {
+  sort_relas_by_offset(section);
   FrameRecord *records;
   size_t count;
   if (!frame_records(linker, section, &records, &count)) return false;
@@ -1187,11 +1323,10 @@ static bool rewrite_frames(Linker *linker, LinkSection *section) {
     if (!records[i].fde) continue;
     LinkSection *target = fde_target(section, &records[i]);
     records[i].keep = target && target->live;
-  }
-  for (size_t i = 0; i < count; ++i) {
-    if (records[i].fde) continue;
-    for (size_t k = 0; k < count && !records[i].keep; ++k)
-      records[i].keep = records[k].fde && records[k].keep && records[k].cie == records[i].start;
+    if (records[i].keep) {
+      size_t cie = find_cie(records, count, records[i].cie);
+      if (cie != SIZE_MAX) records[cie].keep = true;
+    }
   }
   uint64_t size = 0;
   for (size_t i = 0; i < count; ++i) {
@@ -1201,22 +1336,19 @@ static bool rewrite_frames(Linker *linker, LinkSection *section) {
   uint8_t *data = malloc(size ? size : 1);
   LinkRela *relas = malloc((section->rela_count ? section->rela_count : 1) * sizeof(*relas));
   if (!data || !relas) { free(data); free(relas); free(records); return fail(linker, "out of memory%s%s", "", ""); }
-  size_t rela_count = 0;
+  size_t rela_count = 0, ri = 0;
   for (size_t i = 0; i < count; ++i) {
     FrameRecord *record = &records[i];
     if (!record->keep) continue;
     memcpy(data + record->new_start, section->data + record->start, record->size);
     if (record->fde) {
-      uint64_t cie = 0;
-      bool found = false;
-      for (size_t k = 0; k < count; ++k)
-        if (!records[k].fde && records[k].start == record->cie) { cie = records[k].new_start; found = true; }
-      if (!found) { free(data); free(relas); free(records); return fail(linker, "'%s' has an FDE without a CIE%s", section->object->path, ""); }
-      write32(data + record->new_start + 4, (uint32_t)(record->new_start + 4 - cie));
+      size_t cie_idx = find_cie(records, count, record->cie);
+      if (cie_idx == SIZE_MAX) { free(data); free(relas); free(records); return fail(linker, "'%s' has an FDE without a CIE%s", section->object->path, ""); }
+      write32(data + record->new_start + 4, (uint32_t)(record->new_start + 4 - records[cie_idx].new_start));
     }
-    for (size_t k = 0; k < section->rela_count; ++k) {
-      LinkRela rela = section->relas[k];
-      if (rela.offset < record->start || rela.offset >= record->start + record->size) continue;
+    while (ri < section->rela_count && section->relas[ri].offset < record->start) ++ri;
+    while (ri < section->rela_count && section->relas[ri].offset < record->start + record->size) {
+      LinkRela rela = section->relas[ri++];
       rela.offset = rela.offset - record->start + record->new_start;
       relas[rela_count++] = rela;
     }
@@ -1269,6 +1401,14 @@ static bool collect_garbage(Linker *linker, const char *entry) {
     }
   }
   /* Personality routines and LSDAs of kept frames are live too. */
+  for (size_t o = 0; ok && o < linker->object_count; ++o) {
+    LinkObject *object = linker->objects[o];
+    for (size_t i = 1; i < object->section_count; ++i) {
+      LinkSection *section = &object->sections[i];
+      if (section->eh_frame && !section->discarded && (section->flags & SHF_ALLOC))
+        sort_relas_by_offset(section);
+    }
+  }
   for (bool again = true; ok && again;) {
     while (ok && count) {
       LinkSection *section = stack[--count];
@@ -1286,12 +1426,14 @@ static bool collect_garbage(Linker *linker, const char *entry) {
           if (!records[r].fde) continue;
           LinkSection *target = fde_target(section, &records[r]);
           if (!target || !target->live) continue;
-          ok = mark_relocations(linker, &stack, &count, &capacity, section, records[r].start + 12,
-                                records[r].start + records[r].size);
-          for (size_t c = 0; ok && c < record_count; ++c)
-            if (!records[c].fde && records[c].start == records[r].cie)
-              ok = mark_relocations(linker, &stack, &count, &capacity, section, records[c].start,
-                                    records[c].start + records[c].size);
+          ok = mark_relocations_sorted(linker, &stack, &count, &capacity, section, records[r].start + 12,
+                                       records[r].start + records[r].size);
+          size_t cie_idx = find_cie(records, record_count, records[r].cie);
+          if (ok && cie_idx != SIZE_MAX && !records[cie_idx].keep) {
+            records[cie_idx].keep = true;
+            ok = mark_relocations_sorted(linker, &stack, &count, &capacity, section, records[cie_idx].start,
+                                         records[cie_idx].start + records[cie_idx].size);
+          }
         }
         free(records);
       }
@@ -1360,8 +1502,8 @@ static bool assign_outputs(Linker *linker) {
     [OUT_INIT_ARRAY] = {".init_array", SHT_INIT_ARRAY, 8, -1},
     [OUT_FINI_ARRAY] = {".fini_array", SHT_FINI_ARRAY, 8, -1},
     [OUT_DATA_REL_RO] = {".data.rel.ro", SHT_PROGBITS, 0, -1},
-    [OUT_DATA] = {".data", SHT_PROGBITS, 0, -1},
     [OUT_GOT] = {".got", SHT_PROGBITS, 8, -1},
+    [OUT_DATA] = {".data", SHT_PROGBITS, 0, -1},
     [OUT_TDATA] = {".tdata", SHT_PROGBITS, 0, -1},
     [OUT_TBSS] = {".tbss", SHT_NOBITS, 0, -1},
     [OUT_BSS] = {".bss", SHT_NOBITS, 0, -1},
@@ -1770,7 +1912,7 @@ static void place(LinkOutput *output, uint64_t *offset, uint64_t delta, bool all
 /* As lld does, segments are contiguous in the file; each starts on a fresh
    page in memory at an address congruent to its file offset. */
 static bool relro(const Linker *linker) {
-  return linker->dynamic && linker->outputs[OUT_DATA_REL_RO].count;
+  return linker->dynamic;
 }
 static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
   static const int groups[3][2] = {{OUT_INTERP, OUT_EH_FRAME}, {OUT_TEXT, OUT_PLT}, {OUT_DYNAMIC, OUT_TDATA}};
@@ -1803,7 +1945,7 @@ static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
     int g = orders[linker->bare][i];
     bool any = g == 0 && !linker->bare;
     for (int k = groups[g][0]; k <= groups[g][1]; ++k) any |= linker->outputs[k].count != 0;
-    if (g == 0) any |= linker->outputs[OUT_DATA_REL_RO].count != 0;
+    if (g == 0 && !linker->dynamic) any |= linker->outputs[OUT_DATA_REL_RO].count != 0;
     if (g == 2) any |= linker->outputs[OUT_BSS].count != 0 || linker->outputs[OUT_TBSS].count != 0;
     if (!any) continue;
     uint64_t start = g ? offset : 0;
@@ -1826,10 +1968,11 @@ static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
       address = linker->data_base;
     }
     uint64_t delta = address - start;
+    int relro_end = linker->lazy_plt ? OUT_DATA_REL_RO : OUT_GOT;
     for (int k = groups[g][0]; k <= groups[g][1]; ++k) {
       if (k == OUT_DATA_REL_RO && !linker->dynamic) continue;
       place(&linker->outputs[k], &offset, delta, true);
-      if (k == OUT_DATA_REL_RO && relro(linker)) {
+      if (k == relro_end && relro(linker)) {
         linker->relro_offset = start;
         linker->relro_address = address;
         offset = align_up(offset, page);
@@ -1907,7 +2050,8 @@ static void define_linker_symbols(Linker *linker, Segment *segments, size_t segm
   const LinkOutput *tdata = &linker->outputs[OUT_TDATA];
   uint64_t tls_start = 0, tls_memsz = 0, tls_align = 0;
   if (linker->has_tls) tls_layout(linker, &tls_start, &tls_memsz, &tls_align);
-  const Segment *last = &segments[segment_count - 1];
+  static const Segment empty_segment = {0};
+  const Segment *last = segment_count ? &segments[segment_count - 1] : &empty_segment;
   struct { const char *name; uint64_t value; bool override_weak; } defined[] = {
     {"__ehdr_start", linker->base, false}, {"__executable_start", linker->base, false},
     {"_DYNAMIC", linker->outputs[OUT_DYNAMIC].address, false},
@@ -2039,6 +2183,7 @@ static bool relax_aarch64(Linker *linker, LinkSection *section, size_t i, uint8_
   LinkRela *first = &section->relas[i], *second = &section->relas[i + 1];
   LinkSymbol *symbol = section->object->symbols[first->symbol];
   if (!symbol || first->symbol != second->symbol || second->offset != first->offset + 4 ||
+      section->size < 8 || first->offset > section->size - 8 ||
       first->addend || second->addend || !symbol->defined || symbol->absolute || preemptible(linker, symbol) ||
       symbol->type == STT_GNU_IFUNC)
     return false;
@@ -2076,7 +2221,7 @@ static bool relocate_aarch64(Linker *linker, LinkSection *section, LinkRela *rel
   bool ok = true;
   int width = rela->type == R_AARCH64_ABS64 || rela->type == R_AARCH64_PREL64 ? 8
               : rela->type == R_AARCH64_ABS16 || rela->type == R_AARCH64_PREL16 ? 2 : 4;
-  if (rela->offset + (uint64_t)width > section->size)
+  if ((uint64_t)width > section->size || rela->offset > section->size - (uint64_t)width)
     return fail(linker, "relocation outside its section in '%s'%s", section->object->path, "");
   switch (rela->type) {
   case 0: case R_AARCH64_NONE: return true;
@@ -2336,8 +2481,15 @@ static bool relocate(Linker *linker, LinkSection *section, uint8_t *out) {
     if (dead && debug) {
       /* Point descriptions of discarded code at nothing, as lld does. */
       bool ranges = !strcmp(section->name, ".debug_ranges") || !strcmp(section->name, ".debug_loc");
-      if (rela->type == linker->word_type) write64(at, ranges ? 1 : 0);
-      else if (rela->type == (linker->machine == MACHINE_RISCV ? R_RISCV_32 : linker->machine == MACHINE_ARM ? R_ARM_ABS32 : arm ? R_AARCH64_ABS32 : R_X86_64_32)) write32(at, 0);
+      if (rela->type == linker->word_type) {
+        if (8 > section->size || rela->offset > section->size - 8)
+          return fail(linker, "relocation outside its section in '%s'%s", object->path, "");
+        write64(at, ranges ? 1 : 0);
+      } else if (rela->type == (linker->machine == MACHINE_RISCV ? R_RISCV_32 : linker->machine == MACHINE_ARM ? R_ARM_ABS32 : arm ? R_AARCH64_ABS32 : R_X86_64_32)) {
+        if (4 > section->size || rela->offset > section->size - 4)
+          return fail(linker, "relocation outside its section in '%s'%s", object->path, "");
+        write32(at, 0);
+      }
       continue;
     }
     if (linker->machine == MACHINE_ARM) {
@@ -2398,6 +2550,7 @@ static bool relocate(Linker *linker, LinkSection *section, uint8_t *out) {
     case R_X86_64_SIZE32: result = (symbol ? symbol->size : 0) + addend; width = 32; is_signed = false; break;
     case R_X86_64_SIZE64: result = (symbol ? symbol->size : 0) + addend; width = 64; break;
     case R_X86_64_GOTPCREL: case R_X86_64_GOTPCRELX: case R_X86_64_REX_GOTPCRELX:
+      if (!symbol) return fail(linker, "missing GOT relocation symbol in '%s'%s", object->path, "");
       /* A load of a defined symbol's address becomes lea, as lld does. */
       if (rela->type != R_X86_64_GOTPCREL && symbol->defined && !symbol->absolute && !preemptible(linker, symbol) &&
           rela->offset >= 2 && at[-2] == 0x8b) {
@@ -2406,6 +2559,7 @@ static bool relocate(Linker *linker, LinkSection *section, uint8_t *out) {
         width = 32;
         break;
       }
+      if (!symbol->got) return fail(linker, "missing GOT slot for '%s' in '%s'", symbol->name, object->path);
       result = linker->got.address + (uint64_t)(symbol->got - 1) * 8 + addend - place;
       width = 32;
       break;
@@ -2415,7 +2569,7 @@ static bool relocate(Linker *linker, LinkSection *section, uint8_t *out) {
       return fail(linker, "unsupported relocation type %s in '%s'", type, object->path);
     }
     }
-    if (rela->offset + width / 8 > section->size)
+    if ((uint64_t)(width / 8) > section->size || rela->offset > section->size - (uint64_t)(width / 8))
       return fail(linker, "relocation outside its section in '%s'%s", object->path, "");
     if (width == 64) { write64(at, result); continue; }
     bool fits = is_signed ? (int64_t)result == (int64_t)(int32_t)(uint32_t)result : result <= UINT32_MAX;
@@ -3000,9 +3154,20 @@ static bool write_output(Linker *linker, const char *entry_name) {
   for (size_t e = 0; linker->script && e < linker->extra_count; ++e)
     script_loads += linker->extra[e].placed && linker->extra[e].count;
   if (script_loads > 64) return fail(linker, "more than 64 output sections%s%s", "", "");
-  const size_t phdr_count = (linker->script
-                                 ? script_loads + 1 + (linker->dynamic ? (linker->shared_output ? 1 : 3) : 0)
-                                 : (linker->dynamic ? (linker->shared_output ? 5 : 7) : 4) + placed) +
+  size_t image_loads = 0;
+  if (!linker->script) {
+    static const int groups[3][2] = {{OUT_INTERP, OUT_EH_FRAME}, {OUT_TEXT, OUT_PLT}, {OUT_DYNAMIC, OUT_TDATA}};
+    for (int g = 0; g < 3; ++g) {
+      bool any = g == 0 && !linker->bare;
+      for (int k = groups[g][0]; k <= groups[g][1]; ++k) any |= linker->outputs[k].count != 0;
+      if (g == 0 && !linker->dynamic) any |= linker->outputs[OUT_DATA_REL_RO].count != 0;
+      if (g == 2) any |= linker->outputs[OUT_BSS].count != 0 || linker->outputs[OUT_TBSS].count != 0;
+      image_loads += any;
+    }
+  }
+  const size_t load_count = linker->script ? script_loads : image_loads + placed;
+  const size_t phdr_count = load_count + 1 +
+                            (linker->dynamic ? (linker->shared_output ? 1 : 3) : 0) +
                             (linker->has_tls ? 1 : 0) + (relro(linker) ? 1 : 0) +
                             (linker->outputs[OUT_NOTE].count ? 1 : 0);
   uint64_t header_size = 64 + 56 * phdr_count;
@@ -3102,6 +3267,9 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
   for (size_t e = 0; e < linker->extra_count; ++e)
     if (linker->extra[e].type != SHT_NOBITS && linker->extra[e].file_offset + linker->extra[e].size > end)
       end = linker->extra[e].file_offset + linker->extra[e].size;
+  for (size_t s = 0; s < segment_count; ++s)
+    if (segments[s].offset + segments[s].file_size > end)
+      end = segments[s].offset + segments[s].file_size;
   uint64_t symtab_offset = align_up(end, 8);
   uint64_t strtab_offset = symtab_offset + symtab.size;
   uint64_t shstrtab_offset = strtab_offset + strtab.size;
@@ -3281,7 +3449,9 @@ static void linker_free(Linker *linker) {
   free(linker->needs);
   free(linker->dynstr);
   free(linker->objects);
+  for (size_t i = 0; i < linker->archive_count; ++i) free(linker->archives[i].loaded);
   free(linker->archives);
+  free(linker->archive_queue);
   for (size_t i = 0; i < linker->buffer_count; ++i) free(linker->buffers[i]);
   free(linker->buffers);
   while (linker->symbol_chunks) {
@@ -3465,16 +3635,16 @@ static bool scan_symbols(const uint8_t *data, size_t size, bool member, NameList
   return true;
 }
 static bool scan_archive(const uint8_t *data, size_t size, NameList *defined, NameList *used) {
-  for (size_t at = 8; at + 60 <= size;) {
+  for (size_t at = 8; at <= size && size - at >= 60;) {
     const uint8_t *header = data + at;
-    size_t member_size = (size_t)strtoull((const char *)header + 48, NULL, 10);
+    size_t member_size = 0;
     size_t body = at + 60;
-    if (member_size > size - body) return true;
+    if (!parse_ar_decimal(header + 48, 10, &member_size) || member_size > size - body) return true;
     const uint8_t *member = data + body;
     size_t length = member_size;
     if (!memcmp(header, "#1/", 3)) {
-      size_t skip = (size_t)strtoull((const char *)header + 3, NULL, 10);
-      if (skip > length) return true;
+      size_t skip = 0;
+      if (!parse_ar_decimal(header + 3, 13, &skip) || skip > length) return true;
       member += skip;
       length -= skip;
     }

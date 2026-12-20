@@ -171,11 +171,13 @@ pub fn stop(pool: *Pool) !io.IoErr {
   if pool == nil { return }
   sync.lock(&pool.lock)
   pool.stopping = true
+  count := pool.started
+  pool.started = 0
   sync.condition_broadcast(&pool.ready)
   sync.unlock(&pool.lock)
   failed := false
   first_err: io.IoErr = .System(0)
-  for i in 0..pool.started {
+  for i in 0..count {
     if pool.spawner != nil {
       if !pool.spawner.join(pool.spawner.data, pool.natives[i]) {
         if !failed {
@@ -192,7 +194,6 @@ pub fn stop(pool: *Pool) !io.IoErr {
       }
     }
   }
-  pool.started = 0
   if failed { fail first_err }
 }
 

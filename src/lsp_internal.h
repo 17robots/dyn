@@ -12,6 +12,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +20,11 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#ifndef DYN_MAX_SOURCE_BYTES
+#define DYN_MAX_SOURCE_BYTES (64u * 1024u * 1024u)
+#endif
+#define LSP_MAX_IMPORTS 128
 
 typedef struct {
   char *uri;
@@ -99,6 +105,7 @@ bool lsp_semantic_offset(LspSemantic *semantic, LspDocument *document,
 
 /* completion */
 void lsp_completion_signature(const char *start, char *out, size_t capacity);
+void lsp_completion_cache_clear(void);
 void lsp_completion(long id, LspDocument *documents, size_t count,
                     LspDocument *requested, size_t line, size_t character);
 DynNode lsp_type_node(DynNode node);
@@ -110,6 +117,11 @@ void lsp_uri_paths_clear(void);
 void lsp_declarations_clear(void);
 void lsp_declaration_documents(LspDocument *documents, size_t count);
 const char *lsp_file_path(const char *uri);
+static inline const char *lsp_source_path(const char *path) {
+  if (!path) return "";
+  return !strncmp(path, "file://", 7) ? lsp_file_path(path) : path;
+}
+FILE *lsp_open_regular(const char *path);
 char *lsp_directory(const char *path);
 char *lsp_project_root(const char *uri);
 char *lsp_root_directory(const char *root);
@@ -135,6 +147,10 @@ bool identifier_at(const char *text, size_t line, size_t character,
 bool find_declaration(const char *text, const char *word, size_t word_length,
                       size_t *line, size_t *column, const char **display,
                       size_t *display_length);
+bool lsp_document_find_declaration(LspDocument *document, const char *word,
+                                   size_t word_length, size_t *line,
+                                   size_t *column, const char **display,
+                                   size_t *display_length);
 DynPoint lsp_text_end(const char *text);
 /* Parses text unless syntax already describes this revision. False only when
    the work budget was exhausted. */
@@ -204,13 +220,18 @@ void lsp_import_hover_text(const char *path, size_t line, char *out,
                            size_t capacity);
 
 /* server */
+char *json_string_value(const char *p, size_t maximum);
+char *json_member_string(const char *object, const char *key, size_t maximum);
 char *json_string_after(const char *body, const char *key, size_t maximum);
 bool json_point(const char *point, size_t *line, size_t *character);
+bool json_member_range(const char *object, size_t *sl, size_t *sc, size_t *el,
+                       size_t *ec);
 bool json_range_positions(const char *body, size_t *sl, size_t *sc, size_t *el,
                           size_t *ec);
 char *json_escape(const char *text, size_t length);
 
 void lsp_send(const char *body);
+void lsp_send_oom(long id);
 int lsp_bounded_printf(char *, size_t, const char *, ...);
 size_t lsp_wire_column(const char *, size_t, size_t, bool);
 bool lsp_import_path_representable(const char *path);

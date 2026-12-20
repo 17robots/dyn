@@ -35,6 +35,11 @@ pub fn check_name(name: str) !io.IoErr {
 
 fn check_part(part: str) !io.IoErr {
   if part.len == 0 { fail .InvalidInput }
+  for b in part {
+    if b < 0x20 || b == 0x7f || b == '<' || b == '>' || b == '|' || b == '?' || b == '*' || b == '"' {
+      fail .InvalidInput
+    }
+  }
   if part[0] == '.' && (part.len == 1 || (part.len == 2 && part[1] == '.')) { fail .InvalidInput }
   last := part[part.len - 1]
   if last == '.' || last == ' ' { fail .InvalidInput }

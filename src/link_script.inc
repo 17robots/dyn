@@ -449,6 +449,7 @@ static bool eval_primary(ScriptEval *e, uint64_t *value) {
     e->at = stop;
     if (e->at < e->end && (*e->at == 'K' || *e->at == 'k')) { n <<= 10; ++e->at; }
     else if (e->at < e->end && (*e->at == 'M' || *e->at == 'm')) { n <<= 20; ++e->at; }
+    else if (e->at < e->end && (*e->at == 'G' || *e->at == 'g')) { n <<= 30; ++e->at; }
     *value = n;
     return true;
   }
@@ -489,7 +490,9 @@ static bool eval_primary(ScriptEval *e, uint64_t *value) {
     const char *save = e->at;
     uint64_t args[2];
     if (eval_arguments(e, args, 2)) {
-      *value = align_up(args[0], args[1] ? args[1] : 1);
+      if (!args[1] || (args[1] & (args[1] - 1)))
+        return eval_fail(e, "ALIGN alignment must be a power of two", "");
+      *value = align_up(args[0], args[1]);
       return true;
     }
     e->failed = false;
@@ -497,7 +500,9 @@ static bool eval_primary(ScriptEval *e, uint64_t *value) {
     e->at = save;
     if (!eval_arguments(e, args, 1)) return false;
     if (!e->dot_known) return eval_fail(e, "ALIGN(n) needs '.', which has no value here", "");
-    *value = align_up(e->dot, args[0] ? args[0] : 1);
+    if (!args[0] || (args[0] & (args[0] - 1)))
+      return eval_fail(e, "ALIGN alignment must be a power of two", "");
+    *value = align_up(e->dot, args[0]);
     return true;
   }
   if (!strcmp(name, "MIN") || !strcmp(name, "MAX")) {
@@ -957,6 +962,12 @@ static size_t script_layout(Linker *linker, Segment *segments, uint64_t header_s
     if (s->align) {
       uint64_t value;
       if (!script_evaluate(linker, script, s->align, dot, dot_known, &value, s->line)) return 0;
+      if (!value || (value & (value - 1))) {
+        char text[400];
+        snprintf(text, sizeof(text), "%s:%u: ALIGN alignment must be a power of two", script->path, s->line);
+        fail(linker, "%s%s", text, "");
+        return 0;
+      }
       if (value > align) align = value;
     }
     if (!s->address) start = align_up(start, align);

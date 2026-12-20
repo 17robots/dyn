@@ -119,6 +119,7 @@ pub nocopy struct Session {
   raw_len: usize,
   read_pos: usize,
   read_len: usize,
+  handshake_done: bool,
   closed: bool,
 }
 
@@ -495,8 +496,8 @@ fn recv_record(session: *Session, dst: []u8) ReceivedRecord!io.IoErr {
       fail .InvalidInput
     }
     if rec_type == RECORD_CHANGE_CIPHER {
-      // Middlebox compatibility CCS ignored in TLS 1.3 (RFC 8446 §5: single 0x01 byte, bounded count).
-      if rec_len != 1 {
+      // RFC 8446 §5: middlebox compatibility CCS is only allowed during the handshake, never after app keys are active.
+      if session.handshake_done || rec_len != 1 {
         session.closed = true
         zeroize_session_secrets(session)
         fail .InvalidInput
@@ -663,6 +664,13 @@ pub fn client_handshake(input: io.Reader, output: io.Writer, config: ClientConfi
   session.input = input
   session.output = output
   session.is_server = false
+  hs_ok := false
+  defer {
+    if !hs_ok {
+      session.closed = true
+      zeroize_session_secrets(session)
+    }
+  }
   transcript: Transcript
   transcript_init(&transcript)
 
@@ -838,6 +846,8 @@ pub fn client_handshake(input: io.Reader, output: io.Writer, config: ClientConfi
     defer zeroize(server_hs[..])
     defer zeroize(derived_hs[..])
     try derive_handshake_and_master(cipher, shared[..], ch_sh_hash[..hlen], client_hs[..hlen], server_hs[..hlen], derived_hs[..hlen])
+    // Reject plaintext handshake bytes buffered past ServerHello before enabling handshake encryption.
+    if hr.pos != hr.len { fail .InvalidInput }
     try set_traffic_keys(&session.read_keys, server_hs[..hlen], cipher)
     try set_traffic_keys(&session.write_keys, client_hs[..hlen], cipher)
 
@@ -893,9 +903,18 @@ pub fn client_handshake(input: io.Reader, output: io.Writer, config: ClientConfi
     sig_scheme := get_u16(cv_msg, 4)
     sig_len := #cast(usize, get_u16(cv_msg, 6))
     if 8 + sig_len != cv_len { fail .InvalidInput }
-    if !config.insecure_skip_verify {
-      leaf_cert := try parse_cert(leaf_der)
-      if leaf_cert.has_key_usage && !leaf_cert.digital_signature { fail .PermissionDenied }
+    // Always verify CertificateVerify proof-of-possession when the server presents a parseable X.509 cert
+    // (insecure_skip_verify skips CA chain/hostname checks, not key ownership).
+    leaf_ok := true
+    leaf_cert := parse_cert(leaf_der) catch {
+      if !config.insecure_skip_verify { fail .PermissionDenied }
+      leaf_ok = false
+      break ParsedCert{}
+    }
+    if leaf_ok {
+      if !config.insecure_skip_verify && leaf_cert.has_key_usage && !leaf_cert.digital_signature {
+        fail .PermissionDenied
+      }
       cv_input: [146]u8
       cv_input_len := build_cert_verify_input(cv_input[..], cv_transcript[..hlen])
       sig_bytes := cv_msg[8..8 + sig_len]
@@ -944,10 +963,15 @@ pub fn client_handshake(input: io.Reader, output: io.Writer, config: ClientConfi
     try compute_finished_verify(cipher, cf_msg[4..4 + hlen], client_hs[..hlen], app_transcript[..hlen])
     try send_record(session, RECORD_HANDSHAKE, cf_msg[..4 + hlen])
 
+    // Reject trailing handshake-encrypted bytes buffered past Server Finished before key switch.
+    if hr.pos != hr.len { fail .InvalidInput }
+
     // Switch both directions to application traffic keys.
     try set_traffic_keys(&session.read_keys, session.server_app_secret[..hlen], cipher)
     try set_traffic_keys(&session.write_keys, session.client_app_secret[..hlen], cipher)
   }
+  session.handshake_done = true
+  hs_ok = true
   return session
 }
 
@@ -958,6 +982,13 @@ pub fn server_handshake(input: io.Reader, output: io.Writer, config: ServerConfi
   session.input = input
   session.output = output
   session.is_server = true
+  hs_ok := false
+  defer {
+    if !hs_ok {
+      session.closed = true
+      zeroize_session_secrets(session)
+    }
+  }
   transcript: Transcript
   transcript_init(&transcript)
 
@@ -965,8 +996,13 @@ pub fn server_handshake(input: io.Reader, output: io.Writer, config: ServerConfi
   ch_len := try recv_handshake_msg(session, buf, HS_CLIENT_HELLO)
   transcript_update(&transcript, buf[..ch_len])
   if ch_len < 44 { fail .InvalidInput }
-  // Parse ClientHello cipher suites and X25519 key_share.
+  // Parse ClientHello cipher suites, supported_versions, and X25519 key_share.
   sid_len := #cast(usize, buf[38])
+  if sid_len > 32 || 39 + sid_len > ch_len { fail .InvalidInput }
+  sid_copy: [32]u8
+  if sid_len > 0 {
+    _ = slice.copy(sid_copy[..sid_len], buf[39..39 + sid_len])
+  }
   off := 39 + sid_len
   if off + 2 > ch_len { fail .InvalidInput }
   cs_len := #cast(usize, get_u16(buf[..], off))
@@ -1003,12 +1039,24 @@ pub fn server_handshake(input: io.Reader, output: io.Writer, config: ServerConfi
   ext_end := off + ext_len
   client_pub: [32]u8
   got_key := false
+  got_tls13 := false
   for off + 4 <= ext_end {
     etype := get_u16(buf[..], off)
     elen := #cast(usize, get_u16(buf[..], off + 2))
     off += 4
     if off + elen > ext_end { fail .InvalidInput }
-    if etype == 0x0033 && elen >= 2 {
+    if etype == 0x002b {
+      if elen < 3 { fail .InvalidInput }
+      vlen := #cast(usize, buf[off])
+      if vlen < 2 || (vlen & 1) != 0 || 1 + vlen != elen { fail .InvalidInput }
+      vi: usize = 0
+      for vi + 2 <= vlen {
+        if get_u16(buf[..], off + 1 + vi) == VERSION_TLS13 {
+          got_tls13 = true
+        }
+        vi += 2
+      }
+    } else if etype == 0x0033 && elen >= 2 {
       kpos := off + 2
       kend := off + elen
       for kpos + 4 <= kend {
@@ -1025,7 +1073,7 @@ pub fn server_handshake(input: io.Reader, output: io.Writer, config: ServerConfi
     }
     off += elen
   }
-  if !got_key { fail .InvalidInput }
+  if !got_key || !got_tls13 { fail .InvalidInput }
 
   // Generate server ephemeral X25519 keypair + random.
   priv: [32]u8
@@ -1036,16 +1084,20 @@ pub fn server_handshake(input: io.Reader, output: io.Writer, config: ServerConfi
   random.fill(srv_random[..]) catch { fail .Unsupported }
   x25519.public_key(pub_key[..], priv[..]) catch { fail .InvalidInput }
 
-  // Build and send ServerHello.
-  sh: [128]u8
+  // Build and send ServerHello (echoing client's legacy_session_id per RFC 8446 §4.1.3).
+  sh: [160]u8
   sh[0] = HS_SERVER_HELLO
   pos: usize = 4
   put_u16(sh[..], pos, 0x0303)
   pos += 2
   _ = slice.copy(sh[pos..pos + 32], srv_random[..])
   pos += 32
-  sh[pos] = 0
+  sh[pos] = #cast(u8, sid_len)
   pos += 1
+  if sid_len > 0 {
+    _ = slice.copy(sh[pos..pos + sid_len], sid_copy[..sid_len])
+    pos += sid_len
+  }
   put_u16(sh[..], pos, chosen_cipher)
   pos += 2
   sh[pos] = 0
@@ -1168,6 +1220,8 @@ pub fn server_handshake(input: io.Reader, output: io.Writer, config: ServerConfi
   // Switch both directions to application traffic keys.
   try set_traffic_keys(&session.read_keys, session.client_app_secret[..hlen], chosen_cipher)
   try set_traffic_keys(&session.write_keys, session.server_app_secret[..hlen], chosen_cipher)
+  session.handshake_done = true
+  hs_ok = true
   return session
 }
 
@@ -1220,21 +1274,44 @@ pub fn last_ticket(session: *const Session) SessionTicket {
 }
 
 fn handle_post_handshake(session: *Session, payload: []const u8) !io.IoErr {
+  if payload.len == 0 {
+    session.closed = true
+    zeroize_session_secrets(session)
+    fail .InvalidInput
+  }
   pos: usize = 0
-  for pos + 4 <= payload.len {
+  for pos < payload.len {
+    if pos + 4 > payload.len {
+      session.closed = true
+      zeroize_session_secrets(session)
+      fail .InvalidInput
+    }
     htype := payload[pos]
     mlen := get_u24(payload, pos + 1)
-    if pos + 4 + mlen > payload.len { break }
+    if pos + 4 + mlen > payload.len {
+      session.closed = true
+      zeroize_session_secrets(session)
+      fail .InvalidInput
+    }
     body := payload[pos + 4..pos + 4 + mlen]
     pos += 4 + mlen
-    if htype == HS_KEY_UPDATE && mlen == 1 {
+    if htype == HS_KEY_UPDATE {
+      if mlen != 1 {
+        session.closed = true
+        zeroize_session_secrets(session)
+        fail .InvalidInput
+      }
       if session.key_updates >= MAX_KEY_UPDATES {
         session.closed = true
         zeroize_session_secrets(session)
         fail .PermissionDenied
       }
       req := body[0]
-      if req > 1 { fail .InvalidInput }
+      if req > 1 {
+        session.closed = true
+        zeroize_session_secrets(session)
+        fail .InvalidInput
+      }
       hlen := cipher_hash_len(session.cipher_suite)
       if session.is_server {
         try ratchet_secret(session.cipher_suite, session.client_app_secret[..])
@@ -1247,23 +1324,46 @@ fn handle_post_handshake(session: *Session, payload: []const u8) !io.IoErr {
       if req == 1 {
         try update_keys(session, false)
       }
-    } else if htype == HS_NEW_SESSION_TICKET && mlen >= 13 {
-      // ticket_lifetime(4) + ticket_age_add(4) + nonce_len(1) + nonce + ticket_len(2) + ticket
+    } else if htype == HS_NEW_SESSION_TICKET {
+      // ticket_lifetime(4) + ticket_age_add(4) + nonce_len(1) + nonce + ticket_len(2) + ticket + ext_len(2) + exts
+      if mlen < 14 {
+        session.closed = true
+        zeroize_session_secrets(session)
+        fail .InvalidInput
+      }
       lt := (#cast(u32, body[0]) << 24) | (#cast(u32, body[1]) << 16) | (#cast(u32, body[2]) << 8) | #cast(u32, body[3])
       aa := (#cast(u32, body[4]) << 24) | (#cast(u32, body[5]) << 16) | (#cast(u32, body[6]) << 8) | #cast(u32, body[7])
       nlen := #cast(usize, body[8])
-      if 9 + nlen + 2 <= body.len {
-        tlen := #cast(usize, get_u16(body, 9 + nlen))
-        if 11 + nlen + tlen <= body.len && nlen <= 64 && tlen <= 1024 {
-          session.ticket.lifetime = lt
-          session.ticket.age_add = aa
-          session.ticket.nonce_len = nlen
-          _ = slice.copy(session.ticket.nonce[..nlen], body[9..9 + nlen])
-          session.ticket.ticket_len = tlen
-          _ = slice.copy(session.ticket.ticket[..tlen], body[11 + nlen..11 + nlen + tlen])
-          session.ticket.valid = true
-        }
+      if 9 + nlen + 2 > body.len {
+        session.closed = true
+        zeroize_session_secrets(session)
+        fail .InvalidInput
       }
+      tlen := #cast(usize, get_u16(body, 9 + nlen))
+      if tlen == 0 || 11 + nlen + tlen + 2 > body.len {
+        session.closed = true
+        zeroize_session_secrets(session)
+        fail .InvalidInput
+      }
+      ext_len := #cast(usize, get_u16(body, 11 + nlen + tlen))
+      if 11 + nlen + tlen + 2 + ext_len != body.len {
+        session.closed = true
+        zeroize_session_secrets(session)
+        fail .InvalidInput
+      }
+      if nlen <= 64 && tlen <= 1024 {
+        session.ticket.lifetime = lt
+        session.ticket.age_add = aa
+        session.ticket.nonce_len = nlen
+        _ = slice.copy(session.ticket.nonce[..nlen], body[9..9 + nlen])
+        session.ticket.ticket_len = tlen
+        _ = slice.copy(session.ticket.ticket[..tlen], body[11 + nlen..11 + nlen + tlen])
+        session.ticket.valid = true
+      }
+    } else {
+      session.closed = true
+      zeroize_session_secrets(session)
+      fail .InvalidInput
     }
   }
 }

@@ -1,19 +1,42 @@
 #ifndef DYN_LOAD_H
 #define DYN_LOAD_H
+#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "dyn_hash.h"
+#ifndef _WIN32
+extern char *realpath(const char *, char *);
+#endif
 
 /* #load reads a file next to the source that names it. The path must be relative without `..` so a module cannot read outside its directory. */
 #define DYN_MAX_LOAD_BYTES (64u * 1024u * 1024u)
+
+static inline bool dyn_load_within(const char *root, const char *path) {
+  size_t n = strlen(root);
+  if (!n) return false;
+#ifdef _WIN32
+  if (n > 1 && (root[n - 1] == '/' || root[n - 1] == '\\')) {
+    return !_strnicmp(root, path, n);
+  }
+  return !_strnicmp(root, path, n) &&
+         (path[n] == 0 || path[n] == '/' || path[n] == '\\');
+#else
+  if (n == 1 && root[0] == '/') return path[0] == '/';
+  return !strncmp(root, path, n) && (path[n] == 0 || path[n] == '/');
+#endif
+}
 
 static inline char *dyn_load_path(const char *source_path, const char *relative, size_t length) {
   if (!length || relative[0] == '/' || memchr(relative, '\\', length) ||
       memchr(relative, 0, length))
     return NULL;
+#ifdef _WIN32
+  if (memchr(relative, ':', length)) return NULL;
+#endif
   for (size_t i = 0; i < length;) {
     size_t end = i;
     while (end < length && relative[end] != '/')
@@ -23,14 +46,100 @@ static inline char *dyn_load_path(const char *source_path, const char *relative,
     i = end + 1;
   }
   const char *slash = strrchr(source_path, '/');
-  size_t directory = slash ? (size_t)(slash - source_path) : 1;
-  char *out = (char*)malloc(directory + 1 + length + 1);
-  if (!out) return NULL;
-  memcpy(out, slash ? source_path : ".", directory);
-  out[directory] = '/';
-  memcpy(out + directory + 1, relative, length);
-  out[directory + 1 + length] = 0;
-  return out;
+#ifdef _WIN32
+  const char *bslash = strrchr(source_path, '\\');
+  if (bslash && (!slash || bslash > slash)) slash = bslash;
+#endif
+  size_t dir_len;
+  const char *dir_src;
+  if (!slash) {
+    dir_src = ".";
+    dir_len = 1;
+  } else if (slash == source_path) {
+    dir_src = "/";
+    dir_len = 1;
+  } else {
+    dir_src = source_path;
+    dir_len = (size_t)(slash - source_path);
+#ifdef _WIN32
+    if (dir_len == 2 && dir_src[1] == ':') dir_len = 3;
+#endif
+  }
+  char *dir_buf = (char *)malloc(dir_len + 1);
+  if (!dir_buf) return NULL;
+  memcpy(dir_buf, dir_src, dir_len);
+  dir_buf[dir_len] = 0;
+  bool trailing_sep = dir_buf[dir_len - 1] == '/'
+#ifdef _WIN32
+                      || dir_buf[dir_len - 1] == '\\'
+#endif
+      ;
+  size_t sep = trailing_sep ? 0 : 1;
+  char *out = (char *)malloc(dir_len + sep + length + 1);
+  if (!out) {
+    free(dir_buf);
+    return NULL;
+  }
+  memcpy(out, dir_buf, dir_len);
+  if (sep) out[dir_len] = '/';
+  memcpy(out + dir_len + sep, relative, length);
+  out[dir_len + sep + length] = 0;
+#ifdef _WIN32
+  char *real_dir = _fullpath(NULL, dir_buf, 0);
+  char *real_out = _fullpath(NULL, out, 0);
+  free(dir_buf);
+  free(out);
+  if (!real_dir || !real_out || !dyn_load_within(real_dir, real_out)) {
+    free(real_dir);
+    free(real_out);
+    return NULL;
+  }
+  free(real_dir);
+  return real_out;
+#else
+  char *real_dir = realpath(dir_buf, NULL);
+  free(dir_buf);
+  if (!real_dir) {
+    free(out);
+    return NULL;
+  }
+  char *real_out = realpath(out, NULL);
+  if (real_out) {
+    bool ok = dyn_load_within(real_dir, real_out);
+    free(real_dir);
+    free(out);
+    if (!ok) {
+      free(real_out);
+      return NULL;
+    }
+    return real_out;
+  }
+  if (errno == ENOENT) {
+    bool escaped = false;
+    for (size_t i = dir_len + sep; out[i]; ++i) {
+      if (out[i] == '/') {
+        out[i] = 0;
+        char *anc = realpath(out, NULL);
+        out[i] = '/';
+        if (anc) {
+          if (!dyn_load_within(real_dir, anc)) escaped = true;
+          free(anc);
+        } else if (errno != ENOENT) {
+          escaped = true;
+        }
+        if (escaped) break;
+      }
+    }
+    struct stat st;
+    if (!escaped && lstat(out, &st) != 0 && errno == ENOENT) {
+      free(real_dir);
+      return out;
+    }
+  }
+  free(real_dir);
+  free(out);
+  return NULL;
+#endif
 }
 static inline unsigned char *dyn_load_read(const char *path, size_t *length) {
   FILE *f = fopen(path, "rb");

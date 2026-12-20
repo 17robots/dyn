@@ -40,6 +40,12 @@ pub const Http2Streams: usize = 100
 const StreamWindow: i64 = 1048576
 const ConnectionWindow: i64 = 16777216
 const MaxWindow: i64 = 2147483647
+// Per-connection caps against control-frame floods and Rapid Reset (CVE-2023-44487).
+const MaxResets: u32 = 200
+const MaxPings: u32 = 256
+const MaxSettings: u32 = 256
+const MaxWindowUpdates: u32 = 10000
+const MaxZeroContinuations: u32 = 8
 
 const FrameData: u8 = 0
 const FrameHeaders: u8 = 1
@@ -150,6 +156,11 @@ struct H2 {
   settings_seen: bool,
   // GOAWAY sent: no new streams.
   goaway: bool,
+  // Control-frame flood counters.
+  reset_count: u32,
+  ping_count: u32,
+  settings_count: u32,
+  window_update_count: u32,
   // The stream handlers, jobs and pushes are answering.
   current: usize,
   // Input offset of the first frame not yet processed, for the window wait.
@@ -629,6 +640,11 @@ fn on_control(worker: *Worker, index: usize, kind: u8, flags: u8, id: u32, paylo
       h2_fail(connection, ErrorFrameSize)
       return false
     }
+    h2.settings_count += 1
+    if h2.settings_count > MaxSettings {
+      h2_fail(connection, ErrorCalm)
+      return false
+    }
     if (flags & FlagAck) != 0 { return true }
     for at in 0..payload.len / 6 {
       item := payload[at * 6..at * 6 + 6]
@@ -678,6 +694,11 @@ fn on_control(worker: *Worker, index: usize, kind: u8, flags: u8, id: u32, paylo
       h2_fail(connection, ErrorFrameSize)
       return false
     }
+    h2.ping_count += 1
+    if h2.ping_count > MaxPings {
+      h2_fail(connection, ErrorCalm)
+      return false
+    }
     if (flags & FlagAck) == 0 {
       _ = send_frame(connection, FramePing, FlagAck, 0, payload, false)
     }
@@ -686,6 +707,11 @@ fn on_control(worker: *Worker, index: usize, kind: u8, flags: u8, id: u32, paylo
   if kind == FrameWindowUpdate {
     if payload.len != 4 {
       h2_fail(connection, ErrorFrameSize)
+      return false
+    }
+    h2.window_update_count += 1
+    if h2.window_update_count > MaxWindowUpdates {
+      h2_fail(connection, ErrorCalm)
       return false
     }
     increment := #cast(i64, get_u32(payload) & 0x7fffffff)
@@ -711,6 +737,11 @@ fn on_control(worker: *Worker, index: usize, kind: u8, flags: u8, id: u32, paylo
   if kind == FrameReset {
     if id == 0 || payload.len != 4 {
       h2_fail(connection, ErrorProtocol)
+      return false
+    }
+    h2.reset_count += 1
+    if h2.reset_count > MaxResets {
+      h2_fail(connection, ErrorCalm)
       return false
     }
     stream := find_stream(h2, id)
@@ -754,6 +785,7 @@ fn header_sequence(connection: *Connection, at: usize) usize {
   id := get_u32(frame[5..9]) & 0x7fffffff
   flags := frame[4]
   offset := FrameHead + ((#cast(usize, frame[0]) << 16) | (#cast(usize, frame[1]) << 8) | #cast(usize, frame[2]))
+  zero_continuations: u32 = 0
   for (flags & FlagEndHeaders) == 0 {
     if frame.len - offset < FrameHead {
       if offset + FrameHead + MaxFrame > connection.input.len {
@@ -766,6 +798,15 @@ fn header_sequence(connection: *Connection, at: usize) usize {
     if next[3] != FrameContinuation || (get_u32(next[5..9]) & 0x7fffffff) != id || length > MaxFrame {
       h2_fail(connection, ErrorProtocol)
       return 0
+    }
+    if length == 0 {
+      zero_continuations += 1
+      if zero_continuations > MaxZeroContinuations {
+        h2_fail(connection, ErrorCalm)
+        return 0
+      }
+    } else {
+      zero_continuations = 0
     }
     if next.len < FrameHead + length {
       if offset + FrameHead + length > connection.input.len {
@@ -869,7 +910,7 @@ fn lowercase_token(name: []const u8) bool {
 
 fn value_valid(value: []const u8) bool {
   for byte in value {
-    if byte == 0 || byte == '\r' || byte == '\n' { return false }
+    if (byte < 0x20 && byte != '\t') || byte == 0x7f { return false }
   }
   if value.len > 0 {
     first := value[0]
@@ -995,11 +1036,29 @@ fn synthesize(fields: []const u8, destination: []u8) Head {
   return Head{ length: out.length, declared: declared, ok: true, websocket: websocket_connect }
 }
 
-// A method is a token; HTTP/2 keeps its case.
+// A method is an RFC 9110 token; HTTP/2 keeps its case.
 fn method_valid(method: []const u8) bool {
   if method.len == 0 { return false }
   for byte in method {
-    if byte <= 32 || byte >= 127 || byte == ':' || byte == '/' { return false }
+    if byte <= 32 || byte >= 127 || byte == ':' || byte == '(' || byte == ')' || byte == ',' || byte == ';' ||
+      byte == '<' || byte == '>' || byte == '=' || byte == '@' || byte == '[' || byte == ']' || byte == '{' ||
+      byte == '}' || byte == '"' || byte == '/' || byte == '?' || byte == '\\' {
+      return false
+    }
+  }
+  return true
+}
+
+fn trailers_valid(fields: []const u8) bool {
+  at: usize = 0
+  for at < fields.len {
+    field := field_at(fields, at)
+    at = field.next
+    if field.name.len == 0 || field.name[0] == ':' { return false }
+    if !lowercase_token(field.name) || connection_specific(field.name) { return false }
+    if bytes.equal(field.name, "host") || bytes.equal(field.name, "content-length") { return false }
+    if bytes.equal(field.name, "te") && !bytes.equal(field.value, "trailers") { return false }
+    if !value_valid(field.value) { return false }
   }
   return true
 }
@@ -1030,9 +1089,17 @@ fn on_headers(worker: *Worker, index: usize, at: usize, sequence: usize) bool {
   }
   existing := find_stream(h2, id)
   if existing != Http2Streams {
-    // Trailers: must end the stream; their fields are dropped.
+    // Trailers: must end the stream, respect max header list size, and carry valid regular fields.
     stream := &h2.streams[existing]
-    if !ended || stream.phase != .Receiving && stream.phase != .Large {
+    if !ended || (stream.phase != .Receiving && stream.phase != .Large) {
+      reset_stream(worker, connection, existing, ErrorProtocol)
+      return true
+    }
+    if fields == 0xfffffffffffffffe {
+      reset_stream(worker, connection, existing, ErrorCalm)
+      return true
+    }
+    if !trailers_valid(worker.h2.fields[..fields]) {
       reset_stream(worker, connection, existing, ErrorProtocol)
       return true
     }

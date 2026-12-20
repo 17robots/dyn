@@ -230,7 +230,7 @@ fn field_in(head: []const u8, name: []const u8) HttpHeader {
       for value < line.len && (line[value] == ' ' || line[value] == '\t') {
         value += 1
       }
-      return HttpHeader{ name: line[..colon], value: line[value..], found: true }
+      return HttpHeader{ name: line[..colon], value: trim_ows(line[value..]), found: true }
     }
     cursor = end + 2
   }

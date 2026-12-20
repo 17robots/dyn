@@ -149,7 +149,14 @@ pub fn semaphore_wait(value: *Semaphore) {
 }
 pub fn semaphore_post(value: *Semaphore) {
   #race_sync()
-  _ = atomic.fetch_add_u32(&value.count, 1, atomic.SeqCst)
+  current := atomic.load_u32(&value.count, atomic.SeqCst)
+  for {
+    if current == 0xffffffff {
+      #panic("semaphore count overflow")
+    }
+    if atomic.compare_exchange_u32(&value.count, current, current + 1, atomic.SeqCst) { break }
+    current = atomic.load_u32(&value.count, atomic.SeqCst)
+  }
   native_wake(&value.count, false)
 }
 
@@ -162,9 +169,11 @@ pub fn once_begin(value: *Once) bool {
   for atomic.load_u32(&value.state, atomic.SeqCst) != 2 {
     _ = native_wait(&value.state, 1)
   }
+  #race_sync()
   return false
 }
 pub fn once_complete(value: *Once) {
+  #race_sync()
   if atomic.exchange_u32(&value.state, 2, atomic.SeqCst) != 1 {
     #panic("once_complete without once_begin")
   }

@@ -41,6 +41,9 @@ pub fn client(input: io.Reader, output: io.Writer) Client {
 
 const MAX_RESP_BULK_LEN: usize = 64 * 1024 * 1024
 const MAX_RESP_ARRAY_LEN: usize = 1024 * 1024
+const MAX_RESP_TOTAL_ELEMENTS: usize = 1024 * 1024
+const RESP_BULK_CHUNK: usize = 65536
+const RESP_ARRAY_INIT_CAP: usize = 1024
 
 // Encodes a Redis command array into the active region using RESP2 bulk-array framing:
 // *<argc>\r\n$<len>\r\n<arg>\r\n...
@@ -138,18 +141,24 @@ fn parse_i64(s: []const u8) i64!io.IoErr {
 
 pub fn read_value(c: *Client) Value!io.IoErr in region {
   line_buf: [4096]u8
-  return try read_value_depth(c, 0, line_buf[..])
+  elem_budget := MAX_RESP_TOTAL_ELEMENTS
+  byte_budget := MAX_RESP_BULK_LEN
+  return try read_value_depth(c, 0, line_buf[..], &elem_budget, &byte_budget)
 }
 
-fn read_value_depth(c: *Client, depth: usize, line_buf: []u8) Value!io.IoErr in region {
+fn read_value_depth(c: *Client, depth: usize, line_buf: []u8, elem_budget: *usize, byte_budget: *usize) Value!io.IoErr in region out {
   if depth > 32 { fail .InvalidInput }
+  if elem_budget.* == 0 { fail .Capacity }
+  elem_budget.* -= 1
   prefix := try read_byte(c)
   line := try read_line_into(c, line_buf)
   if prefix == '+' || prefix == '-' {
-    out := #alloc([]u8, line.len)
-    _ = slice.copy(out, line)
-    if prefix == '+' { return Value{ kind: .SimpleString, text: #cast(str, out) } }
-    return Value{ kind: .Error, text: #cast(str, out) }
+    if line.len > byte_budget.* { fail .Capacity }
+    byte_budget.* -= line.len
+    out_buf := #alloc([]u8, line.len)
+    _ = slice.copy(out_buf, line)
+    if prefix == '+' { return Value{ kind: .SimpleString, text: #cast(str, out_buf) } }
+    return Value{ kind: .Error, text: #cast(str, out_buf) }
   }
   if prefix == ':' {
     n := try parse_i64(line)
@@ -157,7 +166,7 @@ fn read_value_depth(c: *Client, depth: usize, line_buf: []u8) Value!io.IoErr in 
   }
   if prefix == '_' { return Value{ kind: .Null } }
   if prefix == '#' {
-    if line.len != 1 { fail .InvalidInput }
+    if line.len != 1 || (line[0] != 't' && line[0] != 'f') { fail .InvalidInput }
     return Value{ kind: .Boolean, boolean: line[0] == 't' }
   }
   if prefix == '$' {
@@ -165,25 +174,65 @@ fn read_value_depth(c: *Client, depth: usize, line_buf: []u8) Value!io.IoErr in 
     if n == -1 { return Value{ kind: .Null } }
     if n < 0 { fail .InvalidInput }
     blen := #cast(usize, n)
-    if blen > MAX_RESP_BULK_LEN { fail .Capacity }
-    data := #alloc([]u8, blen)
-    try read_exact_into(c, data)
-    cr := try read_byte(c)
-    lf := try read_byte(c)
-    if cr != '\r' || lf != '\n' { fail .InvalidInput }
-    return Value{ kind: .BulkString, text: #cast(str, data) }
+    if blen > MAX_RESP_BULK_LEN || blen > byte_budget.* { fail .Capacity }
+    if blen <= RESP_BULK_CHUNK {
+      data := #alloc([]u8, blen)
+      try read_exact_into(c, data)
+      cr := try read_byte(c)
+      lf := try read_byte(c)
+      if cr != '\r' || lf != '\n' { fail .InvalidInput }
+      byte_budget.* -= blen
+      return Value{ kind: .BulkString, text: #cast(str, data) }
+    }
+    region bulk_scratch {
+      cap := RESP_BULK_CHUNK
+      tmp := #alloc([]u8, cap)
+      got: usize = 0
+      for got < blen {
+        if got == cap {
+          next_cap := cap * 2
+          if next_cap > blen { next_cap = blen }
+          grown := #alloc([]u8, next_cap)
+          _ = slice.copy(grown[..got], tmp[..got])
+          tmp = grown
+          cap = next_cap
+        }
+        step := cap - got
+        if step > blen - got { step = blen - got }
+        try read_exact_into(c, tmp[got..got + step])
+        got += step
+      }
+      cr := try read_byte(c)
+      lf := try read_byte(c)
+      if cr != '\r' || lf != '\n' { fail .InvalidInput }
+      byte_budget.* -= blen
+      in out {
+        data := #alloc([]u8, blen)
+        _ = slice.copy(data, tmp[..blen])
+        return Value{ kind: .BulkString, text: #cast(str, data) }
+      }
+    }
   }
   if prefix == '*' {
     n := try parse_i64(line)
     if n == -1 { return Value{ kind: .Null } }
     if n < 0 { fail .InvalidInput }
     count := #cast(usize, n)
-    if count > MAX_RESP_ARRAY_LEN || count > #max(usize) / #sizeof(Value) { fail .Capacity }
-    items := #alloc([]Value, count)
-    for i in 0..count {
-      items[i] = try read_value_depth(c, depth + 1, line_buf)
+    if count > MAX_RESP_ARRAY_LEN || count > elem_budget.* || count > #max(usize) / #sizeof(Value) { fail .Capacity }
+    if count <= RESP_ARRAY_INIT_CAP {
+      items := #alloc([]Value, count)
+      for i in 0..count {
+        items[i] = try read_value_depth(c, depth + 1, line_buf, elem_budget, byte_budget)
+      }
+      return Value{ kind: .Array, items: items }
     }
-    return Value{ kind: .Array, items: items }
+    list: [..]Value
+    #reserve(&list, RESP_ARRAY_INIT_CAP)
+    for i in 0..count {
+      _ = i
+      #push(&list, try read_value_depth(c, depth + 1, line_buf, elem_budget, byte_budget))
+    }
+    return Value{ kind: .Array, items: list[..] }
   }
   fail .InvalidInput
 }
@@ -391,13 +440,17 @@ pub fn pipeline_exec(c: *Client, p: *Pipeline) []Value!io.IoErr in region {
     empty: []Value
     return empty
   }
-  try io.write(c.output, p.wire[..p.wire_len])
-  replies := #alloc([]Value, p.count)
-  for i in 0..p.count {
+  wire_len := p.wire_len
+  count := p.count
+  defer {
+    p.wire_len = 0
+    p.count = 0
+  }
+  try io.write(c.output, p.wire[..wire_len])
+  replies := #alloc([]Value, count)
+  for i in 0..count {
     replies[i] = try read_value(c)
   }
-  p.wire_len = 0
-  p.count = 0
   return replies
 }
 

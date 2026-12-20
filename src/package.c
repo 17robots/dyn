@@ -228,7 +228,8 @@ static char **list_directory(const char *path, size_t *count) {
   return names;
 }
 
-static bool remove_tree(const char *path) {
+static bool remove_tree_depth(const char *path, unsigned depth) {
+  if (depth > 128) return false;
   struct stat status;
   if (lstat(path, &status)) return errno == ENOENT;
   if (!S_ISDIR(status.st_mode)) return !remove(path);
@@ -237,11 +238,15 @@ static bool remove_tree(const char *path) {
   bool ok = names != NULL;
   for (size_t i = 0; ok && i < count; ++i) {
     char *child = joined(path, names[i]);
-    ok = child && remove_tree(child);
+    ok = child && remove_tree_depth(child, depth + 1);
     free(child);
   }
   free_names(names, count);
   return ok && !rmdir(path);
+}
+
+static bool remove_tree(const char *path) {
+  return remove_tree_depth(path, 0);
 }
 
 /* The hash of a package's files: SHA-256 over every directory and regular
@@ -378,12 +383,24 @@ static bool run(const char *const *arguments, bool quiet) {
 
 /* A fresh directory under the cache for one fetch. */
 static char *scratch_directory(const char *cache, const char *name) {
+  char tmp_root[4096];
+  int rn = snprintf(tmp_root, sizeof(tmp_root), "%s/tmp", cache);
+  if (rn <= 0 || (size_t)rn >= sizeof(tmp_root) || !make_path(tmp_root)) return NULL;
   char path[4300];
+#ifdef _WIN32
   for (unsigned attempt = 0; attempt < 1000; ++attempt) {
-    snprintf(path, sizeof(path), "%s/tmp/%s-%ld-%u", cache, name, (long)getpid(), attempt);
-    if (!is_directory(path) && make_path(path)) return strdup(path);
+    int n = snprintf(path, sizeof(path), "%s/%s-%ld-%u", tmp_root, name, (long)getpid(), attempt);
+    if (n <= 0 || (size_t)n >= sizeof(path)) return NULL;
+    if (!mkdir(path, 0700)) return strdup(path);
   }
   return NULL;
+#else
+  int n = snprintf(path, sizeof(path), "%s/%s-XXXXXX", tmp_root, name);
+  if (n <= 0 || (size_t)n >= sizeof(path)) return NULL;
+  if (!mkdtemp(path)) return NULL;
+  chmod(path, 0700);
+  return strdup(path);
+#endif
 }
 
 /* A local path for a file: URL or path; NULL for http and https. */
@@ -448,6 +465,46 @@ static bool head_commit(const char *checkout, char out[80]) {
   return ok;
 }
 
+static bool normalize_sha256(const char *raw, char out[65]) {
+  if (!raw) return false;
+  if (strlen(raw) > 7 &&
+      (raw[0] == 's' || raw[0] == 'S') && (raw[1] == 'h' || raw[1] == 'H') &&
+      (raw[2] == 'a' || raw[2] == 'A') && raw[3] == '2' && raw[4] == '5' &&
+      raw[5] == '6' && raw[6] == ':')
+    raw += 7;
+  if (strlen(raw) != 64) return false;
+  for (size_t i = 0; i < 64; ++i) {
+    char c = raw[i];
+    if (c >= '0' && c <= '9') out[i] = c;
+    else if (c >= 'a' && c <= 'f') out[i] = c;
+    else if (c >= 'A' && c <= 'F') out[i] = (char)(c - 'A' + 'a');
+    else return false;
+  }
+  out[64] = 0;
+  return true;
+}
+
+static bool copy_file_to(const char *from, const char *to) {
+  FILE *in = fopen(from, "rb");
+  if (!in) return false;
+  FILE *out = fopen(to, "wb");
+  if (!out) {
+    fclose(in);
+    return false;
+  }
+  unsigned char buffer[65536];
+  size_t got;
+  bool ok = true;
+  while (ok && (got = fread(buffer, 1, sizeof(buffer), in)) > 0) {
+    if (fwrite(buffer, 1, got, out) != got) ok = false;
+  }
+  if (ferror(in)) ok = false;
+  fclose(in);
+  if (fclose(out) != 0) ok = false;
+  if (!ok) remove(to);
+  return ok;
+}
+
 /* Clones git into work/checkout at rev; the checkout, and the commit in
    commit. */
 static char *fetch_git(const char *work, const char *name, const char *git, const char *rev, char commit[80]) {
@@ -458,21 +515,25 @@ static char *fetch_git(const char *work, const char *name, const char *git, cons
   }
   char *checkout = joined(work, "checkout");
   if (!checkout) return NULL;
-  const char *clone[] = {"git", "clone", "--quiet", "--no-checkout", "--", git, checkout, NULL};
+  const char *clone[] = {"git", "-c", "protocol.ext.allow=never", "-c", "core.fsmonitor=false",
+                         "clone", "--quiet", "--no-checkout", "--", git, checkout, NULL};
   if (!run(clone, false)) {
     report("%s: git clone %s failed", name, git);
     free(checkout);
     return NULL;
   }
-  const char *detach[] = {"git", "-C", checkout, "-c", "advice.detachedHead=false", "checkout", "--quiet",
-                          "--detach", wanted, "--", NULL};
+  const char *detach[] = {"git", "-C", checkout, "-c", "protocol.ext.allow=never",
+                          "-c", "core.fsmonitor=false", "-c", "advice.detachedHead=false",
+                          "checkout", "--quiet", "--detach", wanted, "--", NULL};
   bool ok = run(detach, true);
   char remote[512];
   if (!ok && rev && *rev) {
     /* A branch other than the default one is only a remote branch. */
     if (snprintf(remote, sizeof(remote), "origin/%s", rev) < (int)sizeof(remote)) {
-      detach[8] = remote;
-      ok = run(detach, true);
+      const char *detach_remote[] = {"git", "-C", checkout, "-c", "protocol.ext.allow=never",
+                                     "-c", "core.fsmonitor=false", "-c", "advice.detachedHead=false",
+                                     "checkout", "--quiet", "--detach", remote, "--", NULL};
+      ok = run(detach_remote, true);
     }
   }
   if (!ok || !head_commit(checkout, commit)) {
@@ -529,13 +590,22 @@ static char *fetch_archive(const char *work, const char *name, const char *archi
     ok = run(curl, false);
     if (!ok) report("%s: cannot download %s", name, archive);
     path = file;
+  } else if (ok) {
+    /* Snapshot local archives into the private scratch file before hashing,
+       inspecting and extracting so concurrent modifications cannot race. */
+    if (!copy_file_to(path, file))
+      ok = report("%s: cannot read archive %s", name, archive);
+    path = file;
   }
   if (ok && !safe_tar_path(path))
     ok = report("%s: unsafe archive path %s", name, archive);
   char digest[65];
   if (ok && !file_sha256(path, digest)) ok = report("%s: cannot read archive %s", name, archive);
-  if (ok && expected && *expected && strcmp(expected, digest))
-    ok = report("%s: %s has SHA-256 %s, not the %s that dyn.dcf names", name, archive, digest, expected);
+  if (ok && expected && *expected) {
+    char expected_norm[65];
+    if (!normalize_sha256(expected, expected_norm) || strcmp(expected_norm, digest))
+      ok = report("%s: %s has SHA-256 %s, not the %s that dyn.dcf names", name, archive, digest, expected);
+  }
   if (ok) {
     /* tar -t lists member names one per line; tar -tv lists entry types so
        symlinks, hardlinks and special entries are rejected before extraction. */
@@ -576,7 +646,7 @@ static char *fetch_archive(const char *work, const char *name, const char *archi
     free(vnames);
   }
   if (ok) {
-    const char *extract[] = {"tar", "-xf", path, "-C", tree, NULL};
+    const char *extract[] = {"tar", "-xf", path, "--no-same-owner", "--no-same-permissions", "-C", tree, NULL};
     ok = run(extract, true);
     if (!ok) report("%s: cannot unpack %s", name, archive);
   }
@@ -706,22 +776,25 @@ static bool read_packages(const char *path, const char *schema_text, const char 
   return ok;
 }
 
-/* DCF quoted string: escapes quote, backslash, and control whitespace. */
+/* DCF quoted string: escapes quote, backslash, and control characters. */
 static void put_string(FILE *out, const char *key, const char *value) {
   if (!value || !*value) return;
   fprintf(out, "    %s = \"", key);
   for (const char *p = value; *p; ++p) {
-    if (*p == '"' || *p == '\\') {
+    unsigned char c = (unsigned char)*p;
+    if (c == '"' || c == '\\') {
       fputc('\\', out);
-      fputc(*p, out);
-    } else if (*p == '\n') {
+      fputc(c, out);
+    } else if (c == '\n') {
       fputs("\\n", out);
-    } else if (*p == '\r') {
+    } else if (c == '\r') {
       fputs("\\r", out);
-    } else if (*p == '\t') {
+    } else if (c == '\t') {
       fputs("\\t", out);
+    } else if (c < 0x20 || c == 0x7f) {
+      fprintf(out, "\\u{%02x}", (unsigned)c);
     } else {
-      fputc(*p, out);
+      fputc(c, out);
     }
   }
   fputs("\"\n", out);
@@ -729,9 +802,21 @@ static void put_string(FILE *out, const char *key, const char *value) {
 
 static bool write_lock(const char *path, const Packages *packages) {
   char temporary[4200];
-  snprintf(temporary, sizeof(temporary), "%s.tmp", path);
-  FILE *out = fopen(temporary, "w");
-  if (!out) return report("cannot write %s", temporary);
+  int tn = snprintf(temporary, sizeof(temporary), "%s.tmp.XXXXXX", path);
+  if (tn <= 0 || (size_t)tn >= sizeof(temporary)) return report("lock path too long: %s", path);
+  int fd = mkstemp(temporary);
+  if (fd < 0) return report("cannot write %s", temporary);
+#ifndef _WIN32
+  struct stat existing;
+  mode_t mode = stat(path, &existing) == 0 ? (existing.st_mode & 0777) : 0644;
+  (void)fchmod(fd, mode);
+#endif
+  FILE *out = fdopen(fd, "w");
+  if (!out) {
+    close(fd);
+    remove(temporary);
+    return report("cannot write %s", temporary);
+  }
   fputs("// Written by dyn get from dyn.dcf: the exact files of every dependency.\n"
         "// Commit it, and do not edit it; dyn get -u moves the pins.\n"
         "version = 1\n", out);
@@ -749,7 +834,8 @@ static bool write_lock(const char *path, const Packages *packages) {
     fputs("  }\n", out);
   }
   if (packages->count) fputs("}\n", out);
-  bool ok = !fclose(out);
+  bool ok = !ferror(out);
+  if (fclose(out)) ok = false;
   if (ok) ok = !rename(temporary, path);
   if (!ok) {
     remove(temporary);
@@ -794,25 +880,29 @@ static bool fetch(const GetOptions *o, Package *p) {
   char *work = scratch_directory(o->cache, p->name);
   if (!work) return report("cannot make a directory in the cache");
   if (p->git) {
-    char resolved[4096];
+    char *resolved = NULL;
     const char *git = p->git;
     /* A relative local path is relative to the project. */
     if (!strstr(git, "://") && git[0] != '/' && !strchr(git, ':')) {
       char *candidate = joined(o->project, git);
-      if (candidate && realpath(candidate, resolved)) git = resolved;
+      if (candidate) resolved = realpath(candidate, NULL);
+      if (resolved) git = resolved;
       free(candidate);
     }
     tree = fetch_git(work, p->name, git, rev, commit);
+    free(resolved);
   } else {
-    char resolved[4096];
+    char *resolved = NULL;
     const char *archive = p->archive;
     const char *path = local_path(archive);
     if (path && path[0] != '/') {
       char *candidate = joined(o->project, path);
-      if (candidate && realpath(candidate, resolved)) archive = resolved;
+      if (candidate) resolved = realpath(candidate, NULL);
+      if (resolved) archive = resolved;
       free(candidate);
     }
     tree = fetch_archive(work, p->name, archive, p->sha256);
+    free(resolved);
   }
   if (!tree) {
     remove_tree(work);
@@ -881,17 +971,37 @@ static bool place(const GetOptions *o, const Package *p, bool *changed) {
     goto done;
   }
   if (ok) {
-    char staging[4300], copied[72];
-    snprintf(staging, sizeof(staging), "%s.new", target);
-    remove_tree(staging);
-    ok = make_path(deps) && tree_hash(stored, staging, copied);
-    if (ok && strcmp(copied, p->hash)) ok = report("the cached files of %s are damaged; run dyn cache clean", p->name);
-    if (ok) ok = remove_tree(target) && !rename(staging, target);
-    if (!ok) {
+    char staging[4300], backup[4300], copied[72];
+    int sn = snprintf(staging, sizeof(staging), "%s.new.%ld", target, (long)getpid());
+    int bn = snprintf(backup, sizeof(backup), "%s.bak.%ld", target, (long)getpid());
+    if (sn <= 0 || (size_t)sn >= sizeof(staging) || bn <= 0 || (size_t)bn >= sizeof(backup)) {
+      ok = report("path too long for deps/%s", p->name);
+    } else {
       remove_tree(staging);
-      report("cannot place %s in deps/%s", p->name, p->name);
+      ok = make_path(deps) && tree_hash(stored, staging, copied);
+      if (ok && strcmp(copied, p->hash)) ok = report("the cached files of %s are damaged; run dyn cache clean", p->name);
+      if (ok) {
+        struct stat existing;
+        bool had_target = lstat(target, &existing) == 0;
+        bool backed_up = false;
+        if (had_target) {
+          remove_tree(backup);
+          if (rename(target, backup) != 0) ok = false;
+          else backed_up = true;
+        }
+        if (ok && rename(staging, target) != 0) {
+          ok = false;
+          if (backed_up) (void)rename(backup, target);
+        } else if (ok && backed_up) {
+          remove_tree(backup);
+        }
+      }
+      if (!ok) {
+        remove_tree(staging);
+        report("cannot place %s in deps/%s", p->name, p->name);
+      }
+      *changed = ok;
     }
-    *changed = ok;
   }
 done:
   free(deps);
@@ -952,7 +1062,11 @@ static bool append_package(Packages *manifest, const Package *src, const char *r
   dst->dir = src->dir ? strdup(src->dir) : NULL;
   dst->requested_by = requester ? strdup(requester) : NULL;
   dst->transitive = requester != NULL;
-  return dst->name != NULL;
+  if (!dst->name || (src->git && !dst->git) || (src->rev && !dst->rev) ||
+      (src->archive && !dst->archive) || (src->sha256 && !dst->sha256) ||
+      (src->dir && !dst->dir) || (requester && !dst->requested_by))
+    return report("out of memory");
+  return true;
 }
 
 /* The packages of the lock that the manifest (and transitive dyn.dcf files)
@@ -1091,7 +1205,10 @@ int dyn_get_command(int argc, char **argv) {
   const char *project = ".";
   for (int i = 2; i < argc; ++i) {
     const char *a = argv[i];
-    if (!strcmp(a, "-u") || !strcmp(a, "--update")) {
+    if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
+      dyn_cli_help("get");
+      return 0;
+    } else if (!strcmp(a, "-u") || !strcmp(a, "--update")) {
       if (i + 1 < argc && argv[i + 1][0] != '-' && !is_directory(argv[i + 1])) o.only = argv[++i];
       else o.update_all = true;
     } else if (!strcmp(a, "--offline")) o.offline = true;
@@ -1117,14 +1234,17 @@ int dyn_get_command(int argc, char **argv) {
     fprintf(stderr, "error: no cache directory\n");
     return 2;
   }
-  char resolved[4096];
-  if (!realpath(project, resolved) || !is_directory(resolved)) {
+  char *resolved = realpath(project, NULL);
+  if (!resolved || !is_directory(resolved)) {
+    free(resolved);
     fprintf(stderr, "error: %s is not a project directory\n", project);
     return 2;
   }
   o.project = resolved;
   o.cache = cache;
-  return get(&o);
+  int status = get(&o);
+  free(resolved);
+  return status;
 }
 
 static bool path_exists(const char *path) {

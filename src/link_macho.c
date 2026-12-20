@@ -73,7 +73,7 @@ struct MSymbol {
   MDylib *dylib; /* Import source when no object defines it. */
   uint32_t got, stub; /* One-based slots. */
   uint32_t symtab; /* Index in the output symbol table plus one. */
-  int archive_member;
+  int64_t archive_member;
   size_t archive;
 };
 struct MObject {
@@ -579,7 +579,7 @@ static bool load_archive(MLinker *linker, const char *path, const uint8_t *data,
       if (!name_end) break;
       MSymbol *symbol = symbol_intern(linker, names);
       if (!symbol) return fail(linker, "out of memory%s%s", "", "");
-      if (!symbol->defined && symbol->archive_member < 0) { symbol->archive_member = (int)offset; symbol->archive = index; }
+      if (!symbol->defined && symbol->archive_member < 0) { symbol->archive_member = (int64_t)offset; symbol->archive = index; }
       names = name_end + 1;
     }
     return true;
@@ -598,7 +598,7 @@ static bool load_archive(MLinker *linker, const char *path, const uint8_t *data,
       if (name >= string_size || !memchr(strings + name, 0, string_size - name)) continue;
       MSymbol *symbol = symbol_intern(linker, strings + name);
       if (!symbol) return fail(linker, "out of memory%s%s", "", "");
-      if (!symbol->defined && symbol->archive_member < 0) { symbol->archive_member = (int)offset; symbol->archive = index; }
+      if (!symbol->defined && symbol->archive_member < 0) { symbol->archive_member = (int64_t)offset; symbol->archive = index; }
     }
     return true;
   }
@@ -630,21 +630,40 @@ static bool walk_trie(MLinker *linker, MDylib *dylib, const uint8_t *trie, size_
   if (node >= size || depth > 128) return true;
   const uint8_t *p = trie + node, *end = trie + size;
   uint64_t terminal = 0;
-  int shift = 0;
-  while (p < end) { terminal |= (uint64_t)(*p & 0x7f) << shift; shift += 7; if (!(*p++ & 0x80)) break; }
-  if (terminal && !export_symbol(linker, dylib, keep_string(linker, prefix, prefix_length))) return false;
-  p += terminal;
+  unsigned shift = 0;
+  while (p < end) {
+    uint8_t b = *p++;
+    if (shift >= 64 || (shift == 63 && (b & 0x7e))) return true;
+    terminal |= (uint64_t)(b & 0x7f) << shift;
+    shift += 7;
+    if (!(b & 0x80)) break;
+  }
+  if (terminal) {
+    char *kept = keep_string(linker, prefix, prefix_length);
+    if (!kept) return fail(linker, "out of memory%s%s", "", "");
+    if (!export_symbol(linker, dylib, kept)) return false;
+  }
+  if (terminal > (uint64_t)(end - p)) return true;
+  p += (size_t)terminal;
   if (p >= end) return true;
   uint8_t children = *p++;
   for (uint8_t c = 0; c < children && p < end; ++c) {
     const uint8_t *label = p;
     while (p < end && *p) ++p;
+    if (p >= end) break;
     size_t label_length = (size_t)(p - label);
     ++p;
     uint64_t child = 0;
     shift = 0;
-    while (p < end) { child |= (uint64_t)(*p & 0x7f) << shift; shift += 7; if (!(*p++ & 0x80)) break; }
-    if (prefix_length + label_length >= 4096) continue;
+    bool overflow = false;
+    while (p < end) {
+      uint8_t b = *p++;
+      if (shift >= 64 || (shift == 63 && (b & 0x7e))) { overflow = true; break; }
+      child |= (uint64_t)(b & 0x7f) << shift;
+      shift += 7;
+      if (!(b & 0x80)) break;
+    }
+    if (overflow || child >= size || prefix_length + label_length >= 4096) continue;
     memcpy(prefix + prefix_length, label, label_length);
     if (!walk_trie(linker, dylib, trie, size, (size_t)child, prefix, prefix_length + label_length, depth + 1)) return false;
   }
@@ -1501,7 +1520,10 @@ static bool write_output(MLinker *linker, const char *entry_name, const char *in
       uint64_t slot = got + (uint64_t)(linker->stub_symbols[i]->got - 1) * 8;
       if (linker->cpu == CPU_X86_64) {
         at[0]=0xff; at[1]=0x25;
-        if (!fits((int64_t)(slot-place-6),32)) { ok=false; break; }
+        if (!fits((int64_t)(slot-place-6),32)) {
+          ok = fail(linker, "x86-64 stub target out of 32-bit range for '%s'%s", linker->stub_symbols[i]->name, "");
+          break;
+        }
         write32(at+2,(uint32_t)(slot-place-6));
         memset(at+6,0x90,STUB_SIZE-6);
         continue;
@@ -1558,13 +1580,15 @@ static bool write_output(MLinker *linker, const char *entry_name, const char *in
       uint64_t start = page * 4096, end = start + 4096 > signature_offset ? signature_offset : start + 4096;
       sha256(image + start, (size_t)(end - start), hashes + page * 32);
     }
-    FILE *file = fopen(linker->output_path, "wb");
-    ok = file && fwrite(image, 1, file_size, file) == file_size;
-    if (file && fclose(file)) ok = false;
-    if (!ok) fail(linker, "cannot write '%s'%s", linker->output_path, "");
+    if (ok) {
+      FILE *file = fopen(linker->output_path, "wb");
+      ok = file && fwrite(image, 1, file_size, file) == file_size;
+      if (file && fclose(file)) ok = false;
+      if (!ok) fail(linker, "cannot write '%s'%s", linker->output_path, "");
 #ifndef _WIN32
-    if (ok && chmod(linker->output_path, 0755)) ok = fail(linker, "cannot mark '%s' executable%s", linker->output_path, "");
+      if (ok && chmod(linker->output_path, 0755)) ok = fail(linker, "cannot mark '%s' executable%s", linker->output_path, "");
 #endif
+    }
   }
   free(image);
   free(locals); free(exports); free(imports);

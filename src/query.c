@@ -22,8 +22,12 @@ static void query_location(const DynSource *s, DynSpan span) {
   printf(",\"line\":%u,\"column\":%u", line, column);
 }
 static size_t query_name_slice(const DynSource *s, DynSpan span, const char **out_text) {
-  const char *path, *text; size_t length, offset;
+  const char *path = NULL, *text = NULL; size_t length = 0, offset = 0;
   dyn_source_position(s, span.start_byte, &path, &text, &length, &offset);
+  if (!text || offset > length) {
+    *out_text = "";
+    return 0;
+  }
   size_t end = offset;
   while (end < length && ((text[end] >= 'a' && text[end] <= 'z') ||
         (text[end] >= 'A' && text[end] <= 'Z') || (text[end] >= '0' && text[end] <= '9') || text[end] == '_')) ++end;
@@ -41,8 +45,10 @@ static bool query_name_equals(const DynSource *s, DynSpan span, const char *need
   const char *short_text = NULL;
   size_t short_len = query_name_slice(s, span, &short_text);
   if (short_len == nlen && !memcmp(short_text, needle, nlen)) return true;
-  size_t rlen = span.end_byte > span.start_byte ? span.end_byte - span.start_byte : 0;
-  if (rlen == nlen && !memcmp(s->text + span.start_byte, needle, nlen)) return true;
+  if (s->text && span.start_byte <= span.end_byte && span.end_byte <= s->length) {
+    size_t rlen = span.end_byte - span.start_byte;
+    if (rlen == nlen && !memcmp(s->text + span.start_byte, needle, nlen)) return true;
+  }
   return false;
 }
 static bool query_path_matches(const char *path, const char *filter) {
@@ -51,8 +57,8 @@ static bool query_path_matches(const char *path, const char *filter) {
 }
 static bool query_span_file_matches(const DynSource *s, DynSpan span, const char *filter) {
   if (!filter || !*filter) return true;
-  const char *path = NULL; unsigned line = 0, column = 0;
-  dyn_source_location(s, span.start_byte, &path, &line, &column);
+  const char *path = NULL, *text = NULL; size_t length = 0, offset = 0;
+  dyn_source_position(s, span.start_byte, &path, &text, &length, &offset);
   return query_path_matches(path, filter);
 }
 static void query_comments(const DynSource *s, DynSpan span) {
@@ -77,7 +83,11 @@ static void query_symbol(const DynSource *s, DynAstProgram *a, const char *kind,
   char formatted[1024]; dyn_type_format(a, type, s, formatted, sizeof(formatted));
   printf("{\"id\":\"%s:%zu\",\"kind\":", kind, id); query_text(kind);
   printf(",\"name\":"); query_name(s, name);
-  printf(",\"resolved_name\":"); query_string(s->text + name.start_byte, name.end_byte - name.start_byte);
+  printf(",\"resolved_name\":");
+  if (s->text && name.start_byte <= name.end_byte && name.end_byte <= s->length)
+    query_string(s->text + name.start_byte, name.end_byte - name.start_byte);
+  else
+    query_string("", 0);
   printf(",\"type_id\":%u,\"type\":", type); query_text(formatted);
   printf(",\"public\":%s,", public ? "true" : "false"); query_location(s, name);
   printf(",\"source_comments\":"); query_comments(s, span); putchar('}');
@@ -209,16 +219,19 @@ int dyn_query_sources(const DynSources *sources, const char *main_path, const Dy
   bool *caller_keep_fn = NULL;
   if (callers_filter && *callers_filter && a.function_count) {
     caller_keep_fn = calloc(a.function_count, sizeof(bool));
-    if (caller_keep_fn) {
-      for (size_t i = 0; i < a.function_count; ++i)
-        if (query_name_equals(&merged, a.functions[i].name, callers_filter)) caller_keep_fn[i] = true;
-      for (size_t i = 0; i < a.expression_count; ++i) {
-        DynAstExpr *e = &a.expressions[i];
-        if (e->kind == DYN_EXPR_CALL && e->integer < a.function_count &&
-            query_name_equals(&merged, a.functions[e->integer].name, callers_filter)) {
-          int owner = query_owner(&a, e->span);
-          if (owner >= 0 && (size_t)owner < a.function_count) caller_keep_fn[owner] = true;
-        }
+    if (!caller_keep_fn) {
+      dyn_ast_program_free(&a);
+      dyn_source_free(&merged);
+      return 2;
+    }
+    for (size_t i = 0; i < a.function_count; ++i)
+      if (query_name_equals(&merged, a.functions[i].name, callers_filter)) caller_keep_fn[i] = true;
+    for (size_t i = 0; i < a.expression_count; ++i) {
+      DynAstExpr *e = &a.expressions[i];
+      if (e->kind == DYN_EXPR_CALL && e->integer < a.function_count &&
+          query_name_equals(&merged, a.functions[e->integer].name, callers_filter)) {
+        int owner = query_owner(&a, e->span);
+        if (owner >= 0 && (size_t)owner < a.function_count) caller_keep_fn[owner] = true;
       }
     }
   }

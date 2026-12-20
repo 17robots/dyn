@@ -209,6 +209,7 @@ static uint8_t *read_file(CLinker *linker, const char *path, size_t *size) {
   uint8_t *data = NULL;
   if (!stat(path, &info) && info.st_size >= 0 && (data = malloc((size_t)info.st_size + 1)) &&
       fread(data, 1, (size_t)info.st_size, file) == (size_t)info.st_size) {
+    data[info.st_size] = 0;
     *size = (size_t)info.st_size;
   } else {
     free(data);
@@ -245,12 +246,30 @@ static bool add_reloc(CSection *section, uint32_t offset, uint16_t type, CSymbol
   return true;
 }
 
+static bool parse_bounded_u64(const uint8_t *p, size_t max_len, uint64_t *out) {
+  uint64_t val = 0;
+  size_t i = 0;
+  while (i < max_len && p[i] == ' ') ++i;
+  bool any = false;
+  for (; i < max_len && p[i] >= '0' && p[i] <= '9'; ++i) {
+    uint64_t d = (uint64_t)(p[i] - '0');
+    if (val > (UINT64_MAX - d) / 10) return false;
+    val = val * 10 + d;
+    any = true;
+  }
+  if (!any) return false;
+  *out = val;
+  return true;
+}
+
 /* COFF objects. */
 static const char *coff_name(CLinker *linker, const uint8_t *field, const char *strings, uint32_t string_size,
                              bool section) {
   if (section && field[0] == '/') {
-    uint32_t offset = (uint32_t)strtoul((const char *)field + 1, NULL, 10);
-    return offset < string_size && memchr(strings + offset, 0, string_size - offset) ? strings + offset : "";
+    uint64_t off64 = 0;
+    if (!parse_bounded_u64(field + 1, 7, &off64) || off64 >= string_size) return "";
+    uint32_t offset = (uint32_t)off64;
+    return memchr(strings + offset, 0, string_size - offset) ? strings + offset : "";
   }
   if (!section && !read32(field)) {
     uint32_t offset = read32(field + 4);
@@ -260,12 +279,35 @@ static const char *coff_name(CLinker *linker, const uint8_t *field, const char *
   while (length < 8 && field[length]) ++length;
   return keep_string(linker, (const char *)field, length);
 }
-static bool comdat_seen(CLinker *linker, const char *key) {
-  for (size_t i = 0; i < linker->comdat_count; ++i)
-    if (!strcmp(linker->comdats[i], key)) return true;
-  if (grow((void **)&linker->comdats, &linker->comdat_capacity, linker->comdat_count, sizeof(char *)))
-    linker->comdats[linker->comdat_count++] = (char *)key;
-  return false;
+static int comdat_seen(CLinker *linker, const char *key) {
+  if (linker->comdat_capacity) {
+    size_t mask = linker->comdat_capacity - 1;
+    for (size_t i = hash_name(key) & mask;; i = (i + 1) & mask) {
+      if (!linker->comdats[i]) break;
+      if (!strcmp(linker->comdats[i], key)) return 1;
+    }
+  }
+  if ((linker->comdat_count + 1) * 2 > linker->comdat_capacity) {
+    size_t capacity = linker->comdat_capacity ? linker->comdat_capacity * 2 : 64;
+    char **table = calloc(capacity, sizeof(*table));
+    if (!table) return -1;
+    size_t mask = capacity - 1;
+    for (size_t i = 0; i < linker->comdat_capacity; ++i) {
+      if (!linker->comdats[i]) continue;
+      size_t at = hash_name(linker->comdats[i]) & mask;
+      while (table[at]) at = (at + 1) & mask;
+      table[at] = linker->comdats[i];
+    }
+    free(linker->comdats);
+    linker->comdats = table;
+    linker->comdat_capacity = capacity;
+  }
+  size_t mask = linker->comdat_capacity - 1;
+  size_t at = hash_name(key) & mask;
+  while (linker->comdats[at]) at = (at + 1) & mask;
+  linker->comdats[at] = (char *)key;
+  ++linker->comdat_count;
+  return 0;
 }
 static bool load_object(CLinker *linker, const char *path, const uint8_t *data, size_t size) {
   if (size < 20 || (read16(data) != MACHINE_AMD64 && read16(data) != MACHINE_ARM64) ||
@@ -301,7 +343,9 @@ static bool load_object(CLinker *linker, const char *path, const uint8_t *data, 
     const uint8_t *h = data + headers + (size_t)s * 40;
     CSection *section = &object->sections[s];
     section->object = object;
-    snprintf(section->name, sizeof(section->name), "%s", coff_name(linker, h, strings, string_size, true));
+    const char *sec_name = coff_name(linker, h, strings, string_size, true);
+    if (!sec_name) { free(symbols); return fail(linker, "out of memory%s%s", "", ""); }
+    snprintf(section->name, sizeof(section->name), "%s", sec_name);
     section->size = read32(h + 16);
     section->flags = read32(h + 36);
     uint32_t align = (section->flags & SCN_ALIGN_MASK) >> 20;
@@ -344,7 +388,9 @@ static bool load_object(CLinker *linker, const char *path, const uint8_t *data, 
       /* The first external in a COMDAT section names its group. */
       if (section && (section->flags & SCN_LNK_COMDAT) && !keyed[number] && selection[number] != COMDAT_ASSOCIATIVE) {
         keyed[number] = true;
-        if (comdat_seen(linker, name)) section->discarded = true;
+        int seen = comdat_seen(linker, name);
+        if (seen < 0) { ok = fail(linker, "out of memory%s%s", "", ""); break; }
+        if (seen) section->discarded = true;
       }
       if (storage == CLASS_WEAK_EXTERNAL) {
         symbol->referenced = true;
@@ -399,8 +445,9 @@ static bool load_object(CLinker *linker, const char *path, const uint8_t *data, 
       object->sections[s - 1].associate = &object->sections[associated[s] - 1];
   for (uint16_t s = 0; ok && s < section_count; ++s) {
     CSection *section = &object->sections[s];
-    for (CSection *leader = section->associate; leader; leader = leader->associate)
-      if (leader->discarded) section->discarded = true;
+    size_t hops = 0;
+    for (CSection *leader = section->associate; leader && hops < section_count; leader = leader->associate, ++hops)
+      if (leader->discarded) { section->discarded = true; break; }
     const uint8_t *h = data + headers + (size_t)s * 40;
     uint32_t relocation_offset = read32(h + 24), count = read16(h + 32);
     if ((section->flags & SCN_LNK_NRELOC_OVFL) && count == 0xffff && in_bounds(size, relocation_offset, 10)) {
@@ -470,9 +517,10 @@ static bool load_import(CLinker *linker, const char *path, const uint8_t *data, 
 
 /* ar archives (GNU .a and MSVC .lib share the first linker member). */
 static size_t member(const uint8_t *data, size_t size, size_t at, const uint8_t **body, size_t *length) {
-  if (at + 60 > size) return 0;
-  size_t member_size = (size_t)strtoull((const char *)data + at + 48, NULL, 10);
-  if (member_size > size - at - 60) return 0;
+  if (at > size || size - at < 60) return 0;
+  uint64_t ms = 0;
+  if (!parse_bounded_u64(data + at + 48, 10, &ms) || ms > size - at - 60) return 0;
+  size_t member_size = (size_t)ms;
   *body = data + at + 60;
   *length = member_size;
   return at + 60 + member_size + (member_size & 1);
@@ -749,7 +797,7 @@ static bool relocate(CLinker *linker, CSection *section, uint8_t *out, Relocatio
                   section->object ? section->object->path : "import table");
     uint32_t width = reloc->type == REL_ADDR64 ? 8 : reloc->type == REL_SECTION ? 2 : 4;
     if (reloc->type == REL_ABSOLUTE) continue;
-    if (reloc->offset + width > section->size)
+    if (width > section->size || reloc->offset > section->size - width)
       return fail(linker, "relocation outside its section in '%s'%s", section->object ? section->object->path : "", "");
     uint8_t *at = out + reloc->offset;
     bool absolute = symbol_absolute(target);
@@ -790,7 +838,7 @@ static bool relocate(CLinker *linker, CSection *section, uint8_t *out, Relocatio
     switch (reloc->type) {
     case REL_ADDR64:
       write64(at, address + read64(at));
-      if ((linker->shared || linker->machine == MACHINE_ARM64) && !absolute && !debug && base_relocations) {
+      if (!absolute && !debug && base_relocations) {
         if (!grow((void **)&base_relocations->rvas, &base_relocations->capacity, base_relocations->count, sizeof(uint32_t)))
           return fail(linker, "out of memory%s%s", "", "");
         base_relocations->rvas[base_relocations->count++] = section_rva + reloc->offset;
@@ -923,12 +971,11 @@ static bool write_import_library(CLinker *linker, const char *path, const char *
   snprintf(descriptor_name, sizeof(descriptor_name), "__IMPORT_DESCRIPTOR_%s", stem);
   snprintf(thunk_name, sizeof(thunk_name), "\x7f%s_NULL_THUNK_DATA", stem);
   uint8_t zero[20] = {0};
-  uint8_t name_data[300] = {0};
+  if (dll_length > UINT32_MAX - 1) return fail(linker, "DLL name too long%s%s", "", "");
   uint32_t name_size = (uint32_t)dll_length + 1;
-  memcpy(name_data, dll, dll_length);
   TinySection descriptor_sections[2] = {
     {".idata$2", zero, 20, {{12, 2}, {0, 3}, {16, 4}}, 3},
-    {".idata$6", name_data, name_size, {{0, 0}}, 0},
+    {".idata$6", (const uint8_t *)dll, name_size, {{0, 0}}, 0},
   };
   TinySymbol descriptor_symbols[7] = {
     {descriptor_name, 1, CLASS_EXTERNAL}, {".idata$2", 1, CLASS_SECTION}, {".idata$6", 2, CLASS_STATIC},
@@ -1286,12 +1333,14 @@ static bool write_pdb_file(CLinker *linker, const char *pdb_path, const uint8_t 
     /* Pass 1: find object-local DEBUG_S_STRINGTABLE (0xF3) */
     const uint8_t *local_strs = NULL;
     uint32_t local_strs_len = 0;
-    for (uint32_t pos = 4; pos + 8 <= cvs;) {
+    for (uint32_t pos = 4; pos <= cvs && cvs - pos >= 8;) {
       uint32_t kind = read32(cvd + pos);
       uint32_t len = read32(cvd + pos + 4);
-      if (pos + 8 + len > cvs) break;
+      if (len > cvs - pos - 8) break;
       if (kind == 0xf3u) { local_strs = cvd + pos + 8; local_strs_len = len; }
-      pos += 8 + align_up(len, 4);
+      uint32_t aligned = align_up(len, 4);
+      if (aligned < len || aligned > cvs - pos - 8) break;
+      pos += 8 + aligned;
     }
 
     /* Module Symbol Substream: CV_SIGNATURE_C13 + S_OBJNAME + S_COMPILE3 + S_GPROC32/S_END */
@@ -1320,16 +1369,16 @@ static bool write_pdb_file(CLinker *linker, const char *pdb_path, const uint8_t 
       pdb_buf_zero(&m->stream, pad);
     }
     /* Convert S_GPROC32_ID (0x1147) records from DEBUG_S_SYMBOLS -> S_GPROC32 (0x1110) + S_END (0x0006) */
-    for (uint32_t pos = 4; pos + 8 <= cvs;) {
+    for (uint32_t pos = 4; pos <= cvs && cvs - pos >= 8;) {
       uint32_t kind = read32(cvd + pos);
       uint32_t len = read32(cvd + pos + 4);
-      if (pos + 8 + len > cvs) break;
+      if (len > cvs - pos - 8) break;
       if (kind == 0xf1u) {
         const uint8_t *sd = cvd + pos + 8;
-        for (uint32_t sp = 0; sp + 4 <= len;) {
+        for (uint32_t sp = 0; sp <= len && len - sp >= 4;) {
           uint16_t rlen = read16(sd + sp);
           uint16_t rkind = read16(sd + sp + 2);
-          if (rlen < 2 || sp + 2u + rlen > len) break;
+          if (rlen < 2 || (uint32_t)rlen > len - sp - 2u) break;
           if (rkind == 0x1147u && rlen >= 38u) {
             uint32_t code_len = read32(sd + sp + 16);
             uint32_t dbg_start = read32(sd + sp + 20);
@@ -1364,25 +1413,29 @@ static bool write_pdb_file(CLinker *linker, const char *pdb_path, const uint8_t 
           sp += 2u + rlen;
         }
       }
-      pos += 8 + align_up(len, 4);
+      uint32_t aligned = align_up(len, 4);
+      if (aligned < len || aligned > cvs - pos - 8) break;
+      pos += 8 + aligned;
     }
     m->sym_bytes = (uint32_t)m->stream.len;
 
     /* Module C13 Line Info: DEBUG_S_FILECHKSMS (remapped to /names) + DEBUG_S_LINES (relocated) */
     size_t c13_start = m->stream.len;
-    for (uint32_t pos = 4; pos + 8 <= cvs;) {
+    for (uint32_t pos = 4; pos <= cvs && cvs - pos >= 8;) {
       uint32_t kind = read32(cvd + pos);
       uint32_t len = read32(cvd + pos + 4);
-      if (pos + 8 + len > cvs) break;
+      if (len > cvs - pos - 8) break;
       if (kind == 0xf4u && local_strs) {
         PdbBuf chks = {0};
-        for (uint32_t fp = 0; fp + 8 <= len;) {
+        for (uint32_t fp = 0; fp <= len && len - fp >= 8;) {
           uint32_t soff = read32(cvd + pos + 8 + fp);
           uint8_t hlen = cvd[pos + 8 + fp + 4];
           uint8_t hkind = cvd[pos + 8 + fp + 5];
           uint32_t rec_sz = align_up(6u + hlen, 4u);
-          if (fp + rec_sz > len) break;
-          const char *fname = (soff < local_strs_len) ? (const char *)(local_strs + soff) : "main.dyn";
+          if (rec_sz > len - fp) break;
+          const char *fname = (soff < local_strs_len && memchr(local_strs + soff, 0, local_strs_len - soff))
+                                  ? (const char *)(local_strs + soff)
+                                  : "main.dyn";
           uint32_t global_off = pdb_intern_name(&names_buf, fname, &name_offs, &name_count, &name_cap);
           char **nf = realloc(m->files, (m->file_count + 1) * sizeof(char *));
           if (nf) {
@@ -1416,7 +1469,9 @@ static bool write_pdb_file(CLinker *linker, const char *pdb_path, const uint8_t 
         }
         pdb_buf_align4(&m->stream);
       }
-      pos += 8 + align_up(len, 4);
+      uint32_t aligned = align_up(len, 4);
+      if (aligned < len || aligned > cvs - pos - 8) break;
+      pos += 8 + aligned;
     }
     m->c13_bytes = (uint32_t)(m->stream.len - c13_start);
     /* Trailing GlobalRefsSize = 0 (4 bytes) required at end of every module stream */
@@ -1775,7 +1830,7 @@ static bool write_output(CLinker *linker, const char *entry_name, const char *im
   }
   size_t section_count = 0;
   for (size_t i = 0; i < linker->output_count; ++i) section_count += linker->outputs[i].count != 0;
-  bool relocatable = shared || linker->machine == MACHINE_ARM64;
+  bool relocatable = true;
   size_t reloc_section = relocatable ? 1 : 0;
   uint32_t headers = align_up((uint32_t)(0x80 + 4 + 20 + 240 + 40 * (section_count + reloc_section)), FILE_ALIGN);
   uint32_t rva = align_up(headers, SECTION_ALIGN), file_offset = headers;
@@ -1807,8 +1862,15 @@ static bool write_output(CLinker *linker, const char *entry_name, const char *im
     if (!output->count || !output->file_size) continue;
     contents[i] = calloc(1, output->file_size);
     if (!contents[i]) { ok = fail(linker, "out of memory%s%s", "", ""); break; }
-    /* Gaps in code trap. */
-    if (output->characteristics & SCN_CNT_CODE) memset(contents[i], 0xcc, output->size);
+    /* Gaps in code trap (x86 int3) or NOP (ARM64 4-byte aligned). */
+    if (output->characteristics & SCN_CNT_CODE) {
+      if (linker->machine == MACHINE_ARM64) {
+        for (uint32_t off = 0; off + 4 <= output->size; off += 4)
+          write32(contents[i] + off, 0xd503201fu);
+      } else {
+        memset(contents[i], 0xcc, output->size);
+      }
+    }
     for (size_t s = 0; ok && s < output->count; ++s) {
       CSection *section = output->sections[s];
       uint8_t *at = contents[i] + section->offset;
@@ -1971,10 +2033,9 @@ static bool write_output(CLinker *linker, const char *entry_name, const char *im
     write32(optional + 56, rva);
     write32(optional + 60, headers);
     write16(optional + 68, 3); /* Console. */
-    /* ARM64 requires ASLR (Microsoft /DYNAMICBASE); match the LLD ARM64
-       OS/subsystem 6.0 and NX-compatible image policy for EXEs and DLLs.
-       x64 EXEs omit .reloc so they set NX_COMPAT only. */
-    write16(optional + 70, (linker->machine == MACHINE_ARM64 || shared) ? 0x0160 : 0x0100);
+    /* Enable ASLR (/DYNAMICBASE), high-entropy VA, and NX compatibility on all
+       PE64 EXEs and DLLs (both x64 and ARM64 emit .reloc). */
+    write16(optional + 70, 0x0160);
     write64(optional + 72, 0x200000);
     write64(optional + 80, 0x1000);
     write64(optional + 88, 0x100000);

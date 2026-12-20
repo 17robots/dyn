@@ -91,6 +91,8 @@ const char *lsp_builtin_hover(const char *text, size_t line, size_t character) {
 }
 
 size_t lsp_active_parameter(const char *text, size_t line, size_t character) {
+  if (!text)
+    return 0;
   const char *cursor = text;
   for (size_t i = 0; i < line; ++i) {
     cursor = strchr(cursor, '\n');
@@ -98,7 +100,11 @@ size_t lsp_active_parameter(const char *text, size_t line, size_t character) {
       return 0;
     ++cursor;
   }
-  cursor += character;
+  const char *line_end = strchr(cursor, '\n');
+  if (!line_end)
+    line_end = cursor + strlen(cursor);
+  size_t line_len = (size_t)(line_end - cursor);
+  cursor += character < line_len ? character : line_len;
   const char *open = NULL;
   int depth = 0;
   for (const char *p = cursor; p > text;) {
@@ -130,6 +136,8 @@ size_t lsp_active_parameter(const char *text, size_t line, size_t character) {
 
 bool lsp_call_identifier(const char *text, size_t line, size_t character,
                          const char **start, size_t *length) {
+  if (!text)
+    return false;
   const char *cursor = text;
   for (size_t i = 0; i < line; ++i) {
     cursor = strchr(cursor, '\n');
@@ -137,7 +145,11 @@ bool lsp_call_identifier(const char *text, size_t line, size_t character,
       return false;
     ++cursor;
   }
-  cursor += character;
+  const char *line_end = strchr(cursor, '\n');
+  if (!line_end)
+    line_end = cursor + strlen(cursor);
+  size_t line_len = (size_t)(line_end - cursor);
+  cursor += character < line_len ? character : line_len;
   const char *open = NULL;
   int depth = 0;
   for (const char *p = cursor; p > text;) {
@@ -197,12 +209,16 @@ void lsp_references(long id, LspDocument *documents, size_t count,
                     const char *replacement, const char *project_root) {
   size_t capacity = 1024u * 1024u, at = 0;
   char *body = malloc(capacity);
-  if (!body)
+  if (!body) {
+    lsp_send_oom(id);
     return;
+  }
   at = (size_t)lsp_bounded_printf(
       body, capacity, "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
   bool comma = false;
-  for (size_t i = 0; i < count; ++i)
+  for (size_t i = 0; i < count; ++i) {
+    if (documents[i].parsed_revision != documents[i].revision)
+      (void)lsp_document_parse(&documents[i]);
     if (lsp_tree(&documents[i])) {
       char *uri = json_escape(documents[i].uri, strlen(documents[i].uri));
       if (uri)
@@ -211,6 +227,7 @@ void lsp_references(long id, LspDocument *documents, size_t count,
                              body, capacity, &at, &comma);
       free(uri);
     }
+  }
   DIR *dir = project_root ? opendir(project_root) : NULL;
   struct dirent *entry;
   while (dir && lsp_work_step(1) && (entry = readdir(dir))) {
@@ -284,13 +301,17 @@ void lsp_rename(long id, LspDocument *documents, size_t count, const char *word,
                 const char *project_root) {
   size_t capacity = 1024u * 1024u;
   char *body = malloc(capacity);
-  if (!body)
+  if (!body) {
+    lsp_send_oom(id);
     return;
+  }
   size_t at = (size_t)lsp_bounded_printf(
       body, capacity,
       "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":{\"changes\":{", id);
   bool document_comma = false;
-  for (size_t i = 0; i < count; ++i)
+  for (size_t i = 0; i < count; ++i) {
+    if (documents[i].parsed_revision != documents[i].revision)
+      (void)lsp_document_parse(&documents[i]);
     if (lsp_tree(&documents[i])) {
       char *uri = json_escape(documents[i].uri, strlen(documents[i].uri));
       if (!uri)
@@ -305,6 +326,7 @@ void lsp_rename(long id, LspDocument *documents, size_t count, const char *word,
       document_comma = true;
       free(uri);
     }
+  }
   DIR *dir = project_root ? opendir(project_root) : NULL;
   struct dirent *entry;
   while (dir && lsp_work_step(1) && (entry = readdir(dir))) {
@@ -414,8 +436,10 @@ static void lsp_symbols(const LspDocument *document, const char *uri,
 void lsp_document_symbols(long id, const LspDocument *document) {
   size_t capacity = 1024u * 1024u;
   char *body = malloc(capacity);
-  if (!body)
+  if (!body) {
+    lsp_send_oom(id);
     return;
+  }
   size_t at = (size_t)lsp_bounded_printf(
       body, capacity, "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
   bool comma = false;
@@ -535,8 +559,8 @@ static bool lsp_name_is_import_alias(const LspDocument *document, DynNode node,
 static void lsp_semantic_token_nodes(const LspDocument *document, char *body,
                                      size_t capacity, size_t *at, bool *comma,
                                      const uint32_t *constants, size_t constant_count) {
-  LspImport imports[128];
-  size_t import_count = lsp_imports(document, imports, 128);
+  LspImport imports[LSP_MAX_IMPORTS];
+  size_t import_count = lsp_imports(document, imports, LSP_MAX_IMPORTS);
   unsigned previous_line = 0, previous_column = 0;
   bool first = true;
   DynNode root = dyn_node_root(lsp_tree(document));
@@ -619,12 +643,18 @@ static void lsp_semantic_token_nodes(const LspDocument *document, char *body,
     }
     if (low < constant_count && constants[low] == byte) modifiers = 1;
     DynPoint p = lsp_point(document, byte);
+    uint32_t end_byte = dyn_node_end(node);
+    if (end_byte <= byte)
+      continue;
+    if (!first && (p.row < previous_line ||
+                   (p.row == previous_line && p.column < previous_column)))
+      continue;
     unsigned delta_line = first ? p.row : p.row - previous_line;
     unsigned delta_column =
         (first || delta_line) ? p.column : p.column - previous_column;
     *at += (size_t)lsp_bounded_printf(
         body + *at, capacity - *at, "%s%u,%u,%u,%u,%u", *comma ? "," : "",
-        delta_line, delta_column, dyn_node_end(node) - byte, type, modifiers);
+        delta_line, delta_column, end_byte - byte, type, modifiers);
     *comma = true;
     first = false;
     previous_line = p.row;
@@ -693,7 +723,7 @@ static uint32_t *lsp_const_offsets(LspSemantic *semantic, LspDocument *document,
     } else {
       byte = lsp_original_offset(source->spans, source->span_count, byte);
     }
-    if (!path || strcmp(lsp_file_path(path), lsp_file_path(document->uri)) ||
+    if (!path || strcmp(lsp_source_path(path), lsp_file_path(document->uri)) ||
         !text || byte > length) continue;
     size_t end = byte;
     while (byte && (isalnum((unsigned char)text[byte - 1]) || text[byte - 1] == '_')) --byte;
@@ -725,6 +755,7 @@ void lsp_semantic_tokens(long id, LspDocument *documents, size_t count,
   char *body = malloc(capacity);
   if (!body) {
     lsp_semantic_free(&semantic);
+    lsp_send_oom(id);
     return;
   }
   at = (size_t)lsp_bounded_printf(
@@ -826,8 +857,10 @@ void lsp_workspace_symbols(long id, LspDocument *documents, size_t count,
                            const char *workspace_root, const char *query) {
   size_t capacity = 1024u * 1024u, at = 0;
   char *body = malloc(capacity);
-  if (!body)
+  if (!body) {
+    lsp_send_oom(id);
     return;
+  }
   at = (size_t)lsp_bounded_printf(
       body, capacity, "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
   bool comma = false;
@@ -905,6 +938,8 @@ void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
           document != requested || line < range_start || line > range_end)
         continue;
     }
+    if (local->name.end_byte < local->name.start_byte)
+      continue;
     size_t length = local->name.end_byte - local->name.start_byte;
     const char *row = requested->text;
     for (size_t r = 0; r < line && row; ++r) {
@@ -914,10 +949,16 @@ void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
     }
     if (!row)
       continue;
+    const char *row_end = strchr(row, '\n');
+    if (!row_end)
+      row_end = row + strlen(row);
+    size_t row_len = (size_t)(row_end - row);
+    if (column > row_len || length > row_len - column)
+      continue;
     const char *after = row + column + length;
-    while (*after == ' ' || *after == '\t')
+    while (after < row_end && (*after == ' ' || *after == '\t'))
       ++after;
-    if (after[0] != ':' || after[1] != '=')
+    if (after + 2 > row_end || after[0] != ':' || after[1] != '=')
       continue;
     char type[128];
     lsp_type_format(&semantic, local->type, type,
@@ -1038,6 +1079,8 @@ bool lsp_origin_identifier(const DynSource *source, DynSpan span,
       text = source->maps[i].original_text;
       break;
     }
+  if (!text)
+    return false;
   const char *row = text;
   for (unsigned i = 1; row && i < line; ++i) {
     row = strchr(row, '\n');
@@ -1046,7 +1089,12 @@ bool lsp_origin_identifier(const DynSource *source, DynSpan span,
   }
   if (!row)
     return false;
-  const char *end = row + column - 1, *start = end;
+  const char *row_end = strchr(row, '\n');
+  if (!row_end)
+    row_end = row + strlen(row);
+  if ((size_t)(column - 1) > (size_t)(row_end - row))
+    return false;
+  const char *end = row + (column - 1), *start = end;
   while (start > row && (isalnum((unsigned char)start[-1]) || start[-1] == '_'))
     --start;
   if (start == end)
@@ -1155,8 +1203,10 @@ void lsp_semantic_references(long id, LspSemantic *semantic,
   (void)count;
   size_t capacity = 1024u * 1024u, at = 0;
   char *body = malloc(capacity);
-  if (!body)
+  if (!body) {
+    lsp_send_oom(id);
     return;
+  }
   at = (size_t)lsp_bounded_printf(
       body, capacity, "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
   bool comma = false;
@@ -1193,8 +1243,10 @@ void lsp_semantic_rename(long id, LspSemantic *semantic, LspDocument *documents,
   (void)count;
   size_t capacity = 1024u * 1024u, at = 0;
   char *body = malloc(capacity);
-  if (!body)
+  if (!body) {
+    lsp_send_oom(id);
     return;
+  }
   at = (size_t)lsp_bounded_printf(
       body, capacity,
       "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":{\"changes\":{", id);
@@ -1303,19 +1355,31 @@ void lsp_prepare_call_hierarchy(long id, LspDocument *documents, size_t count,
       lsp_semantic_offset(&semantic, requested, line, character, &offset) &&
       lsp_typed_symbol(&semantic, offset, hover, sizeof(hover), &definition) &&
       (function = lsp_function_for_span(&semantic, definition)) != UINT32_MAX;
-  char body[4096];
+  size_t uri_len = strlen(requested->uri);
+  size_t data_cap = uri_len + 32;
+  size_t body_cap = uri_len * 6 + 4096;
+  char *body = malloc(body_cap);
+  char *data = found ? malloc(data_cap) : NULL;
+  if (!body || (found && !data)) {
+    free(data);
+    free(body);
+    lsp_semantic_free(&semantic);
+    lsp_send_oom(id);
+    return;
+  }
   size_t at = (size_t)lsp_bounded_printf(
-      body, sizeof(body), "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":", id);
+      body, body_cap, "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":", id);
   if (found) {
-    char data[1200];
-    snprintf(data, sizeof(data), "%u|%s", function, requested->uri);
-    at += (size_t)lsp_bounded_printf(body + at, sizeof(body) - at, "[");
-    at = lsp_call_item(&semantic, function, data, body, sizeof(body), at);
-    at += (size_t)lsp_bounded_printf(body + at, sizeof(body) - at, "]");
+    snprintf(data, data_cap, "%u|%s", function, requested->uri);
+    at += (size_t)lsp_bounded_printf(body + at, body_cap - at, "[");
+    at = lsp_call_item(&semantic, function, data, body, body_cap, at);
+    at += (size_t)lsp_bounded_printf(body + at, body_cap - at, "]");
   } else
-    at += (size_t)lsp_bounded_printf(body + at, sizeof(body) - at, "null");
-  lsp_bounded_printf(body + at, sizeof(body) - at, "}");
+    at += (size_t)lsp_bounded_printf(body + at, body_cap - at, "null");
+  lsp_bounded_printf(body + at, body_cap - at, "}");
   lsp_send(body);
+  free(data);
+  free(body);
   lsp_semantic_free(&semantic);
 }
 
@@ -1353,9 +1417,14 @@ void lsp_call_hierarchy(long id, LspDocument *documents, size_t count,
   }
   size_t capacity = 1024u * 1024u, at = 0;
   char *body = malloc(capacity);
-  if (!body) {
+  size_t data_cap = source_uri ? strlen(source_uri) + 32 : 32;
+  char *data = malloc(data_cap);
+  if (!body || !data) {
+    free(data);
+    free(body);
     free(source_uri);
     lsp_semantic_free(&semantic);
+    lsp_send_oom(id);
     return;
   }
   at = (size_t)lsp_bounded_printf(
@@ -1391,24 +1460,38 @@ void lsp_call_hierarchy(long id, LspDocument *documents, size_t count,
                           &column);
       if (!path)
         continue;
-      char data[1200];
-      snprintf(data, sizeof(data), "%u|%s", item_function, source_uri);
+      const char *end_path = NULL;
+      unsigned end_line = 0, end_column = 0;
+      dyn_source_location(&semantic.source, call->span.end_byte, &end_path,
+                          &end_line, &end_column);
+      unsigned start_l = line ? line - 1 : 0;
+      unsigned start_c = column ? column - 1 : 0;
+      unsigned end_l = start_l, end_c = start_c;
+      if (end_path && !strcmp(end_path, path) && end_line) {
+        end_l = end_line - 1;
+        end_c = end_column ? end_column - 1 : 0;
+        if (end_l < start_l || (end_l == start_l && end_c < start_c)) {
+          end_l = start_l;
+          end_c = start_c;
+        }
+      } else if (call->span.end_byte >= call->span.start_byte) {
+        end_c = start_c + (call->span.end_byte - call->span.start_byte);
+      }
+      snprintf(data, data_cap, "%u|%s", item_function, source_uri);
       at += (size_t)lsp_bounded_printf(body + at, capacity - at,
                                        "%s{\"%s\":", comma ? "," : "",
                                        incoming ? "from" : "to");
       at = lsp_call_item(&semantic, item_function, data, body, capacity, at);
       at += (size_t)lsp_bounded_printf(
           body + at, capacity - at,
-          ",\"%sRanges\":[{\"start\":{\"line\":%u,\"character\":%u},\"end\":{"
+          ",\"fromRanges\":[{\"start\":{\"line\":%u,\"character\":%u},\"end\":{"
           "\"line\":%u,\"character\":%u}}]}",
-          incoming ? "from" : "from", line ? line - 1 : 0,
-          column ? column - 1 : 0, line ? line - 1 : 0,
-          (column ? column - 1 : 0) +
-              (call->span.end_byte - call->span.start_byte));
+          start_l, start_c, end_l, end_c);
       comma = true;
     }
   lsp_bounded_printf(body + at, capacity - at, "]}");
   lsp_send(body);
+  free(data);
   free(body);
   free(source_uri);
   lsp_semantic_free(&semantic);
@@ -1577,10 +1660,12 @@ static void lsp_struct_hover(LspSemantic *semantic, uint32_t index, char *out,
     }                                                                          \
   } while (0)
   const char *sname = semantic->source.text + s->name.start_byte;
-  size_t sname_len = s->is_template
-                         ? (size_t)(strchr(semantic->source.text + s->name.end_byte, '>') + 1 -
-                                    (semantic->source.text + s->name.start_byte))
-                         : s->name.end_byte - s->name.start_byte;
+  size_t sname_len = s->name.end_byte - s->name.start_byte;
+  if (s->is_template) {
+    const char *gt = strchr(semantic->source.text + s->name.end_byte, '>');
+    if (gt)
+      sname_len = (size_t)(gt + 1 - sname);
+  }
   lsp_unmangle_name(sname, sname_len, &sname, &sname_len);
   char align_buf[32] = {0};
   if (s->explicit_align)
@@ -1969,8 +2054,8 @@ bool lsp_import_definition(LspDocument *document, size_t line, size_t character,
       (uint32_t)(row - document->text +
                  (character > (size_t)(row_end - row) ? (size_t)(row_end - row)
                                                       : character));
-  LspImport imports[32];
-  size_t count = lsp_imports(document, imports, 32);
+  LspImport imports[LSP_MAX_IMPORTS];
+  size_t count = lsp_imports(document, imports, LSP_MAX_IMPORTS);
   LspImport *import = NULL;
   char member[128] = {0};
   for (size_t i = 0; i < count; ++i)

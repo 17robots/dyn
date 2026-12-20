@@ -2,10 +2,6 @@
 #include "lsp_internal.h"
 #include "syntax_depth.h"
 
-#ifndef DYN_MAX_SOURCE_BYTES
-#define DYN_MAX_SOURCE_BYTES (64u * 1024u * 1024u)
-#endif
-
 static bool lsp_parse_work(void *data, uint64_t units) {
   return dyn_work_step(data, units);
 }
@@ -83,8 +79,8 @@ static unsigned lsp_hex(unsigned char c) {
 }
 
 const char *lsp_file_path(const char *uri) {
-  if (strlen(uri) < 7 || strncmp(uri, "file://", 7))
-    return uri;
+  if (!uri || strlen(uri) < 7 || strncmp(uri, "file://", 7))
+    return "";
   for (LspUriPath *entry = lsp_uri_paths; entry; entry = entry->next)
     if (!strcmp(entry->uri, uri))
       return entry->path;
@@ -93,9 +89,6 @@ const char *lsp_file_path(const char *uri) {
     input += 9;
   if (*input != '/')
     return ""; /* Remote authorities are not local paths. */
-#ifdef _WIN32
-  if (input[0] == '/' && isalpha((unsigned char)input[1]) && input[2] == ':') ++input;
-#endif
   LspUriPath *entry = calloc(1, sizeof(*entry));
   if (!entry)
     return "";
@@ -126,6 +119,11 @@ const char *lsp_file_path(const char *uri) {
     entry->path[at++] = (char)value;
   }
   entry->path[at] = 0;
+#ifdef _WIN32
+  if (at >= 3 && entry->path[0] == '/' &&
+      isalpha((unsigned char)entry->path[1]) && entry->path[2] == ':')
+    memmove(entry->path, entry->path + 1, at);
+#endif
   entry->next = lsp_uri_paths;
   lsp_uri_paths = entry;
   return entry->path;
@@ -151,13 +149,47 @@ char *lsp_directory(const char *path) {
   return r;
 }
 
+FILE *lsp_open_regular(const char *path) {
+  if (!path || !*path)
+    return NULL;
+#ifndef _WIN32
+  int fd = open(path, O_RDONLY | O_NONBLOCK);
+  if (fd < 0)
+    return NULL;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    return NULL;
+  }
+  FILE *file = fdopen(fd, "rb");
+  if (!file) {
+    close(fd);
+    return NULL;
+  }
+  return file;
+#else
+  struct stat st;
+  if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
+    return NULL;
+  FILE *file = fopen(path, "rb");
+  if (!file)
+    return NULL;
+  HANDLE handle = (HANDLE)_get_osfhandle(_fileno(file));
+  if (handle == INVALID_HANDLE_VALUE || GetFileType(handle) != FILE_TYPE_DISK) {
+    fclose(file);
+    return NULL;
+  }
+  return file;
+#endif
+}
+
 /* Whether a file on disk other than main.dyn declares `fn main`. */
 static bool lsp_declares_main(const char *path) {
   const char *slash = strrchr(path, '/');
   const char *name = slash ? slash + 1 : path;
   size_t n = strlen(name);
   if (n < 5 || strcmp(name + n - 4, ".dyn") || !strcmp(name, "main.dyn")) return false;
-  FILE *f = fopen(path, "rb");
+  FILE *f = lsp_open_regular(path);
   if (!f) return false;
   char line[512];
   bool found = false;
@@ -178,7 +210,10 @@ char *lsp_root_directory(const char *root) {
 }
 
 char *lsp_project_root(const char *uri) {
-  char *at = lsp_directory(lsp_file_path(uri)), *candidate = NULL;
+  const char *path = lsp_file_path(uri);
+  if (!*path)
+    return NULL;
+  char *at = lsp_directory(path), *candidate = NULL;
   if (!at)
     return NULL;
   for (;;) {
@@ -209,7 +244,6 @@ char *lsp_project_root(const char *uri) {
   /* No project and no main.dyn: a file that declares main is a program of
      its own, as `dyn run hello.dyn` treats it, and its neighbours are other
      programs. The file path itself is then the root. */
-  const char *path = lsp_file_path(uri);
   if (lsp_declares_main(path)) return strdup(path);
   return lsp_directory(path);
 }
@@ -386,8 +420,8 @@ bool lsp_directory_contains_dyn(const char *directory, unsigned depth) {
 }
 
 bool lsp_has_import(const LspDocument *document, const char *path) {
-  LspImport imports[32];
-  size_t count = lsp_imports(document, imports, 32);
+  LspImport imports[LSP_MAX_IMPORTS];
+  size_t count = lsp_imports(document, imports, LSP_MAX_IMPORTS);
   for (size_t i = 0; i < count; ++i)
     if (!strcmp(imports[i].path, path))
       return true;
@@ -395,7 +429,7 @@ bool lsp_has_import(const LspDocument *document, const char *path) {
 }
 
 char *lsp_read_source(const char *path) {
-  FILE *file = fopen(path, "rb");
+  FILE *file = lsp_open_regular(path);
   if (!file)
     return NULL;
   char *text = NULL;
@@ -497,7 +531,9 @@ bool lsp_public_declarations(const char *path, LspPublicVisitor visit,
   for (size_t i = 0; i < lsp_export_document_count; ++i) {
     LspDocument *document = &lsp_export_documents[i];
     if (!strcmp(path, lsp_file_path(document->uri))) {
-      ExpSnapshot *tree = document->syntax && exp_snapshot_retain(document->syntax)
+      ExpSnapshot *tree = document->syntax &&
+                          document->parsed_revision == document->revision &&
+                          exp_snapshot_retain(document->syntax)
           ? document->syntax : lsp_parse(document->text, strlen(document->text));
       bool stop = lsp_visit_exports(tree, document->text, visit, context);
       exp_snapshot_release(tree);
@@ -558,16 +594,22 @@ static bool lsp_text_offset(const char *text, size_t line, size_t character,
                             size_t *offset) {
   const char *p = text;
   for (size_t i = 0; i < line; ++i) {
-    p = strchr(p, '\n');
-    if (!p)
+    const char *nl = strchr(p, '\n');
+    if (!nl) {
+      if (i + 1 == line && character == 0) {
+        *offset = (size_t)(p - text) + strlen(p);
+        return true;
+      }
       return false;
-    ++p;
+    }
+    p = nl + 1;
   }
   const char *end = strchr(p, '\n');
   if (!end)
     end = p + strlen(p);
-  if (character > (size_t)(end - p))
-    return false;
+  size_t line_len = (size_t)(end - p);
+  if (character > line_len)
+    character = line_len;
   *offset = (size_t)(p - text) + character;
   return true;
 }
@@ -646,12 +688,13 @@ char *lsp_apply_changes(LspDocument *document, char *body) {
       break;
     char saved = *end;
     *end = 0;
-    char *replacement = json_string_after(changes, "\"text\"", 1024u * 1024u);
+    char *replacement =
+        json_member_string(changes, "\"text\"", DYN_MAX_SOURCE_BYTES);
     char *updated = NULL;
     if (replacement) {
       size_t sl = 0, sc = 0, el = 0, ec = 0;
       if (lsp_json_member(changes, "\"range\"")) {
-        if (json_range_positions(changes, &sl, &sc, &el, &ec))
+        if (json_member_range(changes, &sl, &sc, &el, &ec))
           updated = lsp_apply_change(&next, replacement, sl, sc, el, ec);
         free(replacement);
       } else {
@@ -707,14 +750,15 @@ bool identifier_at(const char *text, size_t line, size_t character,
   return true;
 }
 
-bool find_declaration(const char *text, const char *word, size_t word_length,
-                      size_t *line, size_t *column, const char **display,
-                      size_t *display_length) {
-  ExpSnapshot *tree = lsp_parse(text, strlen(text));
+static bool find_declaration_in_tree(const ExpSnapshotTree *tree,
+                                     const LspDocument *document,
+                                     const char *text, const char *word,
+                                     size_t word_length, size_t *line,
+                                     size_t *column, const char **display,
+                                     size_t *display_length) {
   if (!tree)
     return false;
-  bool found = false;
-  for (DynNode wrapper = dyn_node_first(dyn_node_root(exp_snapshot_tree(tree)));
+  for (DynNode wrapper = dyn_node_first(dyn_node_root(tree));
        !dyn_node_null(wrapper); wrapper = dyn_node_next(wrapper)) {
     DynDeclaration decl;
     if (!dyn_node_declaration(wrapper, &decl))
@@ -723,15 +767,48 @@ bool find_declaration(const char *text, const char *word, size_t word_length,
     if (dyn_node_end(decl.name) - start != word_length ||
         memcmp(text + start, word, word_length))
       continue;
-    DynPoint point = dyn_text_point(text, (uint32_t)start);
+    DynPoint point = document ? lsp_point(document, (uint32_t)start)
+                              : dyn_text_point(text, (uint32_t)start);
     *line = point.row;
     *column = point.column;
     *display = text + dyn_node_start(decl.node);
     const char *end = strchr(*display, '\n');
     *display_length = end ? (size_t)(end - *display) : strlen(*display);
-    found = true;
-    break;
+    return true;
   }
+  return false;
+}
+
+bool lsp_document_find_declaration(LspDocument *document, const char *word,
+                                   size_t word_length, size_t *line,
+                                   size_t *column, const char **display,
+                                   size_t *display_length) {
+  if (!document || !document->text)
+    return false;
+  if (document->parsed_revision != document->revision)
+    (void)lsp_document_parse(document);
+  return find_declaration_in_tree(lsp_tree(document), document, document->text,
+                                  word, word_length, line, column, display,
+                                  display_length);
+}
+
+bool find_declaration(const char *text, const char *word, size_t word_length,
+                      size_t *line, size_t *column, const char **display,
+                      size_t *display_length) {
+  if (!text)
+    return false;
+  for (size_t i = 0; i < lsp_export_document_count; ++i) {
+    LspDocument *document = &lsp_export_documents[i];
+    if (document->text == text)
+      return lsp_document_find_declaration(document, word, word_length, line,
+                                           column, display, display_length);
+  }
+  ExpSnapshot *tree = lsp_parse(text, strlen(text));
+  if (!tree)
+    return false;
+  bool found = find_declaration_in_tree(exp_snapshot_tree(tree), NULL, text,
+                                        word, word_length, line, column,
+                                        display, display_length);
   exp_snapshot_release(tree);
   return found;
 }
@@ -763,7 +840,8 @@ void lsp_document_lines(LspDocument *document) {
 }
 
 bool lsp_document_parse(LspDocument *document) {
-  if (document->syntax && document->parsed_revision == document->revision)
+  if (document->parsed_revision == document->revision &&
+      (document->syntax || document->syntax_too_deep))
     return true;
   DynContext parse_context = {.target = lsp_target_current(), .work = lsp_work_current()};
   ExpSnapshot *tree = lsp_parse(document->text, strlen(document->text));

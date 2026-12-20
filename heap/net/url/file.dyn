@@ -181,7 +181,7 @@ pub fn path_from_file_uri(uri: str, style: PathStyle) str!parse.ParseErr in regi
           used = 3
         }
       }
-      for index in path_start..used {
+      for index in 0..used {
         if space[index] == '/' {
           space[index] = '\\'
         }

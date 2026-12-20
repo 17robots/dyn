@@ -1172,10 +1172,10 @@ static void isa_enter(BackendContext *ctx) {
   }
   if (ctx->win64) {
     size_t start = ctx->text.n;
-    if (ctx->unwind_frame_count >= ctx->symbol_capacity) ctx->text.failed = true;
-    else ctx->unwind_frame_count++;
+    if (ctx->unwind_frame_count >= ctx->symbol_capacity) { ctx->text.failed = true; return; }
+    ctx->unwind_frame_count++;
     CODE(0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0x75, 16, 0x48, 0x89, 0x7d, 24);
-    uint32_t *frame = ctx->unwind_frames[ctx->unwind_frame_count ? ctx->unwind_frame_count - 1 : 0];
+    uint32_t *frame = ctx->unwind_frames[ctx->unwind_frame_count - 1];
     frame[0] = (uint32_t)start; frame[2] = ctx->frame_bytes; frame[3] = 3; frame[4] = 0; /* RSI, RDI */
     /* Windows commits stack one guard page at a time: probe large frames. */
     if (ctx->frame_bytes >= 4096) {

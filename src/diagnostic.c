@@ -173,7 +173,43 @@ static void diagnostic_snippet(const char *text, size_t length, size_t at, size_
   if (end_at == at) end_at = at + 1;
   char number[16];
   int width = snprintf(number, sizeof(number), "%u", line);
-  fprintf(stderr, " %s | %.*s\n %*s | ", number, (int)(last - first), text + first, width, "");
+  fprintf(stderr, " %s | ", number);
+  for (size_t i = first; i < last;) {
+    unsigned char c = (unsigned char)text[i];
+    if (c == '\t') {
+      fputc('\t', stderr);
+      ++i;
+    } else if (c < 0x20 || c == 0x7f) {
+      fputc('?', stderr);
+      ++i;
+    } else if (c < 0x80) {
+      fputc(c, stderr);
+      ++i;
+    } else if (c == 0xc2 && i + 1 < last &&
+               (unsigned char)text[i + 1] >= 0x80 && (unsigned char)text[i + 1] <= 0x9f) {
+      fputc('?', stderr);
+      i += 2;
+    } else if ((c & 0xe0) == 0xc0 && c >= 0xc2 && i + 1 < last &&
+               ((unsigned char)text[i + 1] & 0xc0) == 0x80) {
+      fwrite(text + i, 1, 2, stderr);
+      i += 2;
+    } else if ((c & 0xf0) == 0xe0 && i + 2 < last &&
+               ((unsigned char)text[i + 1] & 0xc0) == 0x80 &&
+               ((unsigned char)text[i + 2] & 0xc0) == 0x80) {
+      fwrite(text + i, 1, 3, stderr);
+      i += 3;
+    } else if ((c & 0xf8) == 0xf0 && c <= 0xf4 && i + 3 < last &&
+               ((unsigned char)text[i + 1] & 0xc0) == 0x80 &&
+               ((unsigned char)text[i + 2] & 0xc0) == 0x80 &&
+               ((unsigned char)text[i + 3] & 0xc0) == 0x80) {
+      fwrite(text + i, 1, 4, stderr);
+      i += 4;
+    } else {
+      fputc('?', stderr);
+      ++i;
+    }
+  }
+  fprintf(stderr, "\n %*s | ", width, "");
   for (size_t i = first; i < at; ++i) {
     unsigned char c = (unsigned char)text[i];
     if ((c & 0xc0) == 0x80) continue;
@@ -1061,15 +1097,29 @@ void dyn_syntax_hint(const char *text, size_t length, size_t start, const char *
    does not report it again. */
 static _Thread_local struct {
   const DynSource *source;
+  const char *text;
+  size_t length;
+  DynDiagnosticSink diagnostic;
   size_t at;
+  bool valid;
 } unclosed_reported;
 void dyn_report_syntax_error(const DynSource *source, uint32_t offset,
                              const char *error, const char *expected) {
   size_t open_at;
   if (dyn_syntax_unclosed(source->text, source->length, offset, expected, &open_at)) {
-    if (unclosed_reported.source == source && unclosed_reported.at == open_at) return;
+    if (unclosed_reported.valid &&
+        unclosed_reported.source == source &&
+        unclosed_reported.text == source->text &&
+        unclosed_reported.length == source->length &&
+        unclosed_reported.diagnostic == source->context.diagnostic &&
+        unclosed_reported.at == open_at)
+      return;
     unclosed_reported.source = source;
+    unclosed_reported.text = source->text;
+    unclosed_reported.length = source->length;
+    unclosed_reported.diagnostic = source->context.diagnostic;
     unclosed_reported.at = open_at;
+    unclosed_reported.valid = true;
     bool at_end = offset >= source->length;
     dyn_diagnostic_source("error", source, open_at, open_at + 1, "unclosed '{': no '}' closes this block");
     dyn_diagnostic_source("note", source, offset, offset, at_end ? "the file ends inside that block"
@@ -1088,15 +1138,18 @@ void dyn_report_syntax_error(const DynSource *source, uint32_t offset,
 }
 bool dyn_source_report_syntax(const DynSource *source) {
   if (!source->syntax_error) return false;
+  unclosed_reported.valid = false;
   const ExpSnapshotTree *tree = dyn_compact_tree(source);
   if (!tree || !tree->error_count) {
     dyn_report_syntax_error(source, source->syntax_error_offset, source->syntax_error,
                         source->syntax_expected);
+    unclosed_reported.valid = false;
     return true;
   }
   /* Later errors can follow from recovery; report a bounded prefix. */
   for (uint32_t i = 0; i < tree->error_count && i < DYN_SYNTAX_ERROR_LIMIT; ++i)
     dyn_report_syntax_error(source, tree->errors[i].offset, tree->errors[i].message,
                         tree->errors[i].expected);
+  unclosed_reported.valid = false;
   return true;
 }

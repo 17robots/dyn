@@ -47,13 +47,13 @@ typedef struct {
   size_t *interface_buckets; /* Open addressing; SIZE_MAX marks empty. */
   size_t interface_bucket_count;
   struct Prefetched *prefetched;
-  size_t prefetched_count;
+  size_t prefetched_count, prefetched_capacity;
   /* When set, visit records each module's reference checks here instead of
      running them, and load runs them all in parallel once every interface is
      known. */
   bool defer_refs;
   struct DeferredRefs *deferred;
-  size_t deferred_count;
+  size_t deferred_count, deferred_capacity;
 } Resolver;
 typedef struct DeferredRefs {
   char *directory;
@@ -197,6 +197,7 @@ static bool append_source(DynSources *out, const DynSource *s) {
 }
 static bool within(const char *root, const char *path) {
   size_t n = strlen(root);
+  if (n == 1 && root[0] == '/') return path[0] == '/';
   return !strncmp(root, path, n) && (path[n] == 0 || path[n] == '/');
 }
 /* Sets *oom when an allocation fails, as opposed to an unresolved path. */
@@ -1615,12 +1616,20 @@ static int visit(Resolver *r, const char *directory,
   if (!result && gone_imports) result = 1;
   if (r->out && sources == &owned && !result && owned.count) {
     /* Hand loaded sources over instead of copying their text and trees. */
-    DynSource *grown = realloc(r->out->items, (r->out->count + owned.count) * sizeof(*grown));
-    if (!grown)
-      result = 2;
-    else {
-      r->out->items = grown;
-      memcpy(grown + r->out->count, owned.items, owned.count * sizeof(*grown));
+    size_t need = r->out->count + owned.count;
+    if (need > r->out_capacity) {
+      size_t ncap = r->out_capacity ? r->out_capacity * 2 : 16;
+      while (ncap < need) ncap *= 2;
+      DynSource *grown = realloc(r->out->items, ncap * sizeof(*grown));
+      if (!grown)
+        result = 2;
+      else {
+        r->out->items = grown;
+        r->out_capacity = ncap;
+      }
+    }
+    if (!result) {
+      memcpy(r->out->items + r->out->count, owned.items, owned.count * sizeof(*r->out->items));
       r->out->count += owned.count;
       owned.count = 0;
     }
@@ -1629,14 +1638,18 @@ static int visit(Resolver *r, const char *directory,
       if (r->out && !append_source_cap(r->out, &r->out_capacity, &sources->items[i]))
         result = 2;
   if (!result && r->defer_refs) {
-    DeferredRefs *grown = realloc(r->deferred, (r->deferred_count + 1) * sizeof(*grown));
-    char *owned_directory = strdup(directory);
-    if (!grown || !owned_directory) {
-      if (grown) r->deferred = grown;
-      free(owned_directory);
-      result = 2;
-    } else {
-      r->deferred = grown;
+    if (r->deferred_count == r->deferred_capacity) {
+      size_t ncap = r->deferred_capacity ? r->deferred_capacity * 2 : 32;
+      DeferredRefs *grown = realloc(r->deferred, ncap * sizeof(*grown));
+      if (!grown) result = 2;
+      else {
+        r->deferred = grown;
+        r->deferred_capacity = ncap;
+      }
+    }
+    char *owned_directory = !result ? strdup(directory) : NULL;
+    if (!result && !owned_directory) result = 2;
+    if (!result) {
       r->deferred[r->deferred_count++] = (DeferredRefs){
           .directory = owned_directory, .aliases = aliases, .targets = targets,
           .import_paths = import_paths,
@@ -1683,7 +1696,7 @@ static bool prefetch_seen(const Resolver *r, const char *directory) {
 static bool prefetch_targets(Resolver *r, const char *directory, const DynSources *sources,
                              char ***targets, size_t *target_count) {
   char **paths = NULL;
-  size_t path_count = 0;
+  size_t path_count = 0, target_cap = 0;
   bool success = true;
   for (size_t si = 0; si < sources->count && success; ++si) {
     const DynSource *s = &sources->items[si];
@@ -1703,9 +1716,13 @@ static bool prefetch_targets(Resolver *r, const char *directory, const DynSource
       free(path);
       if (oom) { free(target); ok = false; break; }
       if (target && dyn_path_is_directory(target) && !has(*targets, *target_count, target)) {
-        char **grown = realloc(*targets, (*target_count + 1) * sizeof(*grown));
-        if (!grown) { free(target); ok = false; break; }
-        *targets = grown;
+        if (*target_count == target_cap) {
+          size_t ncap = target_cap ? target_cap * 2 : 16;
+          char **grown = realloc(*targets, ncap * sizeof(*grown));
+          if (!grown) { free(target); ok = false; break; }
+          *targets = grown;
+          target_cap = ncap;
+        }
         (*targets)[(*target_count)++] = target;
       } else
         free(target);
@@ -1723,9 +1740,13 @@ static bool prefetch_queue(Resolver *r, char **targets, size_t count) {
   bool ok = true;
   for (size_t i = 0; i < count; ++i) {
     if (!ok || prefetch_seen(r, targets[i])) { free(targets[i]); continue; }
-    Prefetched *grown = realloc(r->prefetched, (r->prefetched_count + 1) * sizeof(*grown));
-    if (!grown) { free(targets[i]); ok = false; continue; }
-    r->prefetched = grown;
+    if (r->prefetched_count == r->prefetched_capacity) {
+      size_t ncap = r->prefetched_capacity ? r->prefetched_capacity * 2 : 32;
+      Prefetched *grown = realloc(r->prefetched, ncap * sizeof(*grown));
+      if (!grown) { free(targets[i]); ok = false; continue; }
+      r->prefetched = grown;
+      r->prefetched_capacity = ncap;
+    }
     r->prefetched[r->prefetched_count++] = (Prefetched){.directory = targets[i]};
   }
   free(targets);

@@ -164,10 +164,21 @@ def parse_c_char(tok: str) -> int:
         raise ValueError("empty char literal")
     if inner[0] != "\\":
         return ord(inner[0])
-    esc = {"n": 10, "r": 13, "t": 9, "\\": 92, "'": 39, '"': 34, "0": 0}
-    if len(inner) >= 2 and inner[1] in esc:
-        return esc[inner[1]]
-    if len(inner) >= 3 and inner[1] == "x":
+    if len(inner) < 2:
+        raise ValueError(f"incomplete escape in char literal: {tok!r}")
+    c = inner[1]
+    if c in "01234567":
+        j = 1
+        while j < len(inner) and j < 4 and inner[j] in "01234567":
+            j += 1
+        return int(inner[1:j], 8)
+    esc = {
+        "a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11,
+        "\\": 92, "'": 39, '"': 34, "?": 63,
+    }
+    if c in esc:
+        return esc[c]
+    if c == "x" and len(inner) >= 3:
         return int(inner[2:], 16)
     return ord(inner[-1])
 
@@ -320,7 +331,10 @@ class _ConstExprEval:
             else:
                 if r == 0:
                     raise ValueError("division by zero")
-                v = int(v / r) if op == "/" else (v - int(v / r) * r)
+                q = abs(v) // abs(r)
+                if (v < 0) != (r < 0):
+                    q = -q
+                v = q if op == "/" else (v - q * r)
         return v
 
     def parse_unary(self) -> int:
@@ -437,7 +451,12 @@ class CPreprocessor:
             i += 1
         return None
 
-    def expand(self, text: str, seen: frozenset[str] = frozenset()) -> str:
+    MAX_EXPAND_STEPS = 50000
+    MAX_EXPAND_CHARS = 2 * 1024 * 1024
+
+    def expand(self, text: str, seen: frozenset[str] = frozenset(),
+               _budget: list[int] | None = None) -> str:
+        budget = _budget if _budget is not None else [self.MAX_EXPAND_STEPS, self.MAX_EXPAND_CHARS]
         out: list[str] = []
         i = 0
         n = len(text)
@@ -454,7 +473,11 @@ class CPreprocessor:
                         j += 1
                         break
                     j += 1
-                out.append(text[i:j])
+                chunk = text[i:j]
+                budget[1] -= len(chunk)
+                if budget[1] < 0:
+                    raise ValueError("macro expansion output exceeds limit")
+                out.append(chunk)
                 i = j
                 continue
             if ch.isalpha() or ch == "_":
@@ -465,7 +488,10 @@ class CPreprocessor:
                 macro = self.macros.get(ident)
                 if macro is not None and ident not in seen:
                     if macro.params is None:
-                        out.append(self.expand(macro.body, seen | {ident}))
+                        budget[0] -= 1
+                        if budget[0] < 0:
+                            raise ValueError("macro expansion step limit exceeded")
+                        out.append(self.expand(macro.body, seen | {ident}, budget))
                         i = j
                         continue
                     k = j
@@ -475,6 +501,9 @@ class CPreprocessor:
                     if parsed is not None:
                         args, end_pos = parsed
                         if len(args) == len(macro.params) or (len(macro.params) == 0 and len(args) == 0):
+                            budget[0] -= 1
+                            if budget[0] < 0:
+                                raise ValueError("macro expansion step limit exceeded")
                             body = macro.body
                             arg_map = dict(zip(macro.params, args))
                             # Stringification: single #param (never ## token paste)
@@ -489,12 +518,20 @@ class CPreprocessor:
                                 return arg_map.get(name, name)
                             body = re.sub(r"\b[A-Za-z_]\w*\b", _subst_ident, body)
                             body = re.sub(r"\s*##\s*", "", body)
-                            out.append(self.expand(body, seen | {ident}))
+                            if len(body) > budget[1]:
+                                raise ValueError("macro expansion output exceeds limit")
+                            out.append(self.expand(body, seen | {ident}, budget))
                             i = end_pos
                             continue
+                budget[1] -= len(ident)
+                if budget[1] < 0:
+                    raise ValueError("macro expansion output exceeds limit")
                 out.append(ident)
                 i = j
                 continue
+            budget[1] -= 1
+            if budget[1] < 0:
+                raise ValueError("macro expansion output exceeds limit")
             out.append(ch)
             i += 1
         return "".join(out)
@@ -606,7 +643,7 @@ class CPreprocessor:
                         system = m.group(1) == "<"
                         inc_path = self._resolve_include(m.group(2), current_dir, system)
                         if inc_path is not None and inc_path not in self.pragma_once:
-                            inc_text = inc_path.read_text(encoding="utf-8")
+                            inc_text = inc_path.read_text(encoding="utf-8", errors="replace")
                             out_lines.append(self.preprocess(inc_text, inc_path, depth + 1))
                     continue
                 if cmd == "pragma":
@@ -1416,7 +1453,7 @@ def generate(
 
 def report(header: pathlib.Path, source: str, generated: str) -> dict:
     omissions = []
-    for kind, name, reason in re.findall(r"^// (function|macro|enum|struct|union) ([^:]+): (.+)$", generated, re.M):
+    for kind, name, reason in re.findall(r"^// (function|macro|enum|struct|union|typedef|record) ([^:]+): (.+)$", generated, re.M):
         occurrence = re.search(r"\b" + re.escape(name) + r"\b", source)
         omissions.append(
             dict(
@@ -1532,7 +1569,7 @@ def main() -> int:
         else:
             defines[d.strip()] = "1"
     try:
-        source = arguments.header.read_text(encoding="utf-8")
+        source = arguments.header.read_text(encoding="utf-8", errors="replace")
         generated = generate(
             source,
             header_path=arguments.header,

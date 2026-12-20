@@ -364,6 +364,85 @@ static void sema_rewrite_all(DynAstProgram *a, const SemaRanges *r, uint32_t f, 
   sema_rewrite_function(a, f, m);
 }
 
+/* Rewrites a non-dense function's body tree directly without requiring
+   contiguous node ranges, skipping already-handled appended blocks. */
+static void sema_rewrite_node(DynAstProgram *a, unsigned array, uint32_t index, const SemaShift *m) {
+  SemaField fields[5];
+  unsigned n = sema_fields(a, array, index, fields);
+  for (unsigned j = 0; j < n; ++j)
+    if (fields[j].value) sema_field_set(&fields[j], sema_rewrite(m, fields[j].holds, sema_field_get(&fields[j])));
+}
+static void sema_rewrite_tree_block(DynAstProgram *a, uint32_t start, uint32_t count,
+                                    const uint32_t appended[3], const SemaShift *m, unsigned depth);
+static void sema_rewrite_tree_expr(DynAstProgram *a, DynExprId id, const uint32_t appended[3],
+                                   const SemaShift *m, unsigned depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 4096) return;
+  if (id >= m->expr_to && id - m->expr_to < m->expr_count) return;
+  if (id >= m->expr_from && id - m->expr_from < m->expr_count) return;
+  DynAstExpr *e = &a->expressions[id];
+  sema_rewrite_tree_expr(a, e->left, appended, m, depth + 1);
+  sema_rewrite_tree_expr(a, e->right, appended, m, depth + 1);
+  if (e->kind == DYN_EXPR_SLICE) sema_rewrite_tree_expr(a, (DynExprId)e->integer, appended, m, depth + 1);
+  if (dyn_expr_has_block(e)) {
+    sema_rewrite_tree_block(a, e->item_start, e->item_count, appended, m, depth + 1);
+  } else if (e->kind != DYN_EXPR_OFFSET && e->item_count &&
+             !(e->item_start >= m->item_from && e->item_start - m->item_from < m->item_count) &&
+             !(e->item_start >= m->item_to && e->item_start - m->item_to < m->item_count) &&
+             (uint64_t)e->item_start + e->item_count <= a->item_count) {
+    for (uint32_t i = 0; i < e->item_count; ++i) {
+      uint32_t ii = e->item_start + i;
+      sema_rewrite_tree_expr(a, a->items[ii].expression, appended, m, depth + 1);
+      sema_rewrite_node(a, SEMA_ITEMS, ii, m);
+    }
+  }
+  sema_rewrite_node(a, SEMA_EXPRS, id, m);
+}
+static void sema_rewrite_tree_block(DynAstProgram *a, uint32_t start, uint32_t count,
+                                    const uint32_t appended[3], const SemaShift *m, unsigned depth) {
+  if (depth > 4096 || (uint64_t)start + count > a->child_count) return;
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t id = a->children[start + i];
+    if (id >= a->statement_count) continue;
+    DynAstStmt *st = &a->statements[id];
+    if (id < appended[0]) {
+      sema_rewrite_tree_expr(a, st->expression, appended, m, depth + 1);
+      sema_rewrite_tree_expr(a, st->target, appended, m, depth + 1);
+      sema_rewrite_node(a, SEMA_STMTS, id, m);
+    }
+    sema_rewrite_tree_block(a, st->body_start, st->body_count, appended, m, depth + 1);
+    sema_rewrite_tree_block(a, st->else_start, st->else_count, appended, m, depth + 1);
+    if ((uint64_t)st->case_arm_start + st->case_arm_count <= a->case_arm_count) {
+      for (uint32_t k = 0; k < st->case_arm_count; ++k) {
+        uint32_t ai = st->case_arm_start + k;
+        DynAstCaseArm *arm = &a->case_arms[ai];
+        if (ai < appended[1]) sema_rewrite_node(a, SEMA_ARMS, ai, m);
+        if ((uint64_t)arm->pattern_start + arm->pattern_count <= a->pattern_count) {
+          for (uint32_t p = 0; p < arm->pattern_count; ++p) {
+            uint32_t pi = arm->pattern_start + p;
+            if (pi < appended[2]) {
+              sema_rewrite_tree_expr(a, a->patterns[pi].first, appended, m, depth + 1);
+              sema_rewrite_tree_expr(a, a->patterns[pi].last, appended, m, depth + 1);
+              sema_rewrite_node(a, SEMA_PATTERNS, pi, m);
+            }
+          }
+        }
+        sema_rewrite_tree_block(a, arm->body_start, arm->body_count, appended, m, depth + 1);
+      }
+    }
+  }
+}
+static void sema_rewrite_tree_all(DynAstProgram *a, uint32_t f, const uint32_t appended[3], const SemaShift *m) {
+  const DynAstFn *fn = &a->functions[f];
+  if (!fn->foreign && !fn->interface_only)
+    sema_rewrite_tree_block(a, fn->body_start, fn->body_count, appended, m, 0);
+  uint32_t blocks[3][2] = {{SEMA_EXPRS, m->expr_to}, {SEMA_ITEMS, m->item_to}, {SEMA_KINDS, m->local_to}};
+  uint32_t lengths[3] = {m->expr_count, m->item_count, m->local_count};
+  for (unsigned b = 0; b < 3; ++b)
+    for (uint32_t i = 0; i < lengths[b]; ++i)
+      sema_rewrite_node(a, blocks[b][0], blocks[b][1] + i, m);
+  sema_rewrite_function(a, f, m);
+}
+
 /* ---- Worker side ---- */
 
 /* The worker's view: the shared program with the chunk's regions as its
@@ -496,8 +575,15 @@ static void sema_check_part(SemaWork *k, uint32_t f) {
   if (fn->body_pending || !sema_ranges(&r, w, fn) || !sema_save(k, &r, false) ||
       !sema_grow((void **)&k->saved_params, &k->saved_param_capacity, fn->param_count + 1, sizeof(*k->saved_params)))
     return;
-  DynAstFn saved_fn = *fn;
-  memcpy(k->saved_params, w->params + fn->param_start, fn->param_count * sizeof(*k->saved_params));
+  uint32_t saved_local_start = fn->local_start;
+  uint32_t saved_local_count = fn->local_count;
+  uint32_t saved_variadic_local_id = fn->variadic_local_id;
+  uint32_t saved_region_local_id = fn->region_local_id;
+  bool saved_asm_only = fn->asm_only;
+  bool saved_asm_ends = fn->asm_ends;
+  bool saved_asm_kept = fn->asm_kept;
+  for (uint32_t i = 0; i < fn->param_count; ++i)
+    k->saved_params[i].local_id = w->params[fn->param_start + i].local_id;
   uint32_t expressions = (uint32_t)w->expression_count, items = (uint32_t)w->item_count, locals = (uint32_t)w->local_count;
   uint32_t types[5] = {(uint32_t)w->pointer_count, (uint32_t)w->array_count, (uint32_t)w->slice_count,
                        (uint32_t)w->fn_type_count, (uint32_t)w->fn_type_param_count};
@@ -521,8 +607,17 @@ static void sema_check_part(SemaWork *k, uint32_t f) {
     return;
   }
   (void)sema_save(k, &r, true);
-  w->functions[f] = saved_fn;
-  memcpy(w->params + saved_fn.param_start, k->saved_params, saved_fn.param_count * sizeof(*k->saved_params));
+  /* Restore only worker-private fields to avoid racing with sibling workers
+     reading shared function/parameter signatures. */
+  fn->local_start = saved_local_start;
+  fn->local_count = saved_local_count;
+  fn->variadic_local_id = saved_variadic_local_id;
+  fn->region_local_id = saved_region_local_id;
+  fn->asm_only = saved_asm_only;
+  fn->asm_ends = saved_asm_ends;
+  fn->asm_kept = saved_asm_kept;
+  for (uint32_t i = 0; i < fn->param_count; ++i)
+    w->params[fn->param_start + i].local_id = k->saved_params[i].local_id;
   w->expression_count = expressions; w->item_count = items; w->local_count = locals;
   w->pointer_count = types[0]; w->array_count = types[1]; w->slice_count = types[2];
   w->fn_type_count = types[3]; w->fn_type_param_count = types[4];
@@ -591,6 +686,7 @@ static void *sema_worker(void *argument) {
     if (!sema_chunk_close(&k, c)) c->failed = true;
   }
   sema_work = NULL;
+  sema_type_hashes_reset();
   free(k.w.pointers); free(k.w.arrays); free(k.w.slices); free(k.w.fn_types); free(k.w.fn_type_params);
   free(k.w.expansions); free(k.saved_exprs); free(k.saved_items); free(k.saved_stmts); free(k.saved_arms);
   free(k.saved_patterns); free(k.saved_params); free(k.sema.active_loops);
@@ -660,13 +756,13 @@ static bool sema_commit_serial(SemaPlan *plan, uint32_t ci, unsigned *errors, ui
     at[k] = *sema_count(a, k);
     base[k] = plan->free_at[k];
   }
-  if (!dense ||
-      !sema_grow((void **)&a->expressions, &a->expression_capacity, base[0] + 1024, sizeof(*a->expressions)) ||
+  if (!sema_grow((void **)&a->expressions, &a->expression_capacity, base[0] + 1024, sizeof(*a->expressions)) ||
       !sema_grow((void **)&a->items, &a->item_capacity, base[1] + 256, sizeof(*a->items)) ||
       !sema_grow((void **)&a->locals, &a->local_capacity, base[2] + 256, sizeof(*a->locals)))
     return false;
   for (unsigned k = 0; k < 3; ++k) *sema_count(a, k) = base[k];
   size_t expansions = a->expansion_count;
+  size_t fields_before = a->field_count;
   /* Statements, arms and patterns the check appends (a hoisted local's
      declaration) stay where they are, past the function's ranges. */
   uint32_t appended[3] = {(uint32_t)a->statement_count, (uint32_t)a->case_arm_count, (uint32_t)a->pattern_count};
@@ -683,7 +779,10 @@ static bool sema_commit_serial(SemaPlan *plan, uint32_t ci, unsigned *errors, ui
   }
   SemaShift m = {(uint32_t)base[0], (uint32_t)length[0], (uint32_t)at[0], (uint32_t)base[1], (uint32_t)length[1],
                  (uint32_t)at[1], (uint32_t)base[2], (uint32_t)length[2], (uint32_t)at[2], plan, NULL};
-  if (ok) sema_rewrite_all(a, &r, f, &m);
+  if (ok) {
+    if (dense) sema_rewrite_all(a, &r, f, &m);
+    else sema_rewrite_tree_all(a, f, appended, &m);
+  }
   size_t now[3] = {a->statement_count, a->case_arm_count, a->pattern_count};
   for (unsigned k = 0; ok && k < 3; ++k)
     for (uint32_t i = appended[k]; i < now[k]; ++i) {
@@ -692,6 +791,10 @@ static bool sema_commit_serial(SemaPlan *plan, uint32_t ci, unsigned *errors, ui
       for (unsigned j = 0; j < n; ++j)
         if (fields[j].value) sema_field_set(&fields[j], sema_rewrite(&m, fields[j].holds, sema_field_get(&fields[j])));
     }
+  for (size_t i = fields_before; ok && i < a->field_count; ++i) {
+    if (a->fields[i].has_default && a->fields[i].default_value != DYN_NO_EXPR)
+      a->fields[i].default_value = sema_shift(a->fields[i].default_value, m.expr_from, m.expr_count, m.expr_to);
+  }
   for (size_t i = expansions; ok && i < a->expansion_count; ++i) {
     struct DynAstExpansion *x = &a->expansions[i];
     x->expression = sema_shift(x->expression, m.expr_from, m.expr_count, m.expr_to);

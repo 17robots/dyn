@@ -189,7 +189,7 @@ pub fn map(file: *const File) []const u8!io.IoErr {
   if info.size > #max(usize) { fail .Capacity }
   size := #cast(usize, info.size)
   address := native_map(file.descriptor, size)
-  if address < 0 { fail native_err(address) }
+  if address >= -4095 && address < 0 { fail native_err(address) }
   start := #cast(*const u8, #cast(usize, address))
   return #slice(start, size)
 }

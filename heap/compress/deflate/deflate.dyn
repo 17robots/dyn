@@ -741,14 +741,24 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
 // with Invalid at the byte where decoding stopped, allocating nothing in out.
 pub struct Inflated { value: []u8, consumed: usize }
 
+const MaxDecompressSize: usize = 256 * 1024 * 1024
+
 // RFC 1951 stored, fixed-Huffman, and dynamic-Huffman DEFLATE, into the active
-// region. Malformed input fails with Invalid at the byte where decoding stopped.
+// region. Malformed input fails with Invalid at the byte where decoding stopped;
+// output exceeding MaxDecompressSize fails with TooLarge.
 pub fn decompress(input: []const u8) Inflated!parse.ParseErr in region out {
-  capacity := 4 * input.len + 1024
-  for capacity <= #max(usize) / 4 {
-    region scratch {
-      space := #alloc([]u8, capacity)
-      engine := InflateState{}
+  capacity: usize = MaxDecompressSize
+  if input.len <= (MaxDecompressSize - 1024) / 4 {
+    capacity = 4 * input.len + 1024
+  }
+  if capacity > 4 * 1024 * 1024 && input.len < 1024 * 1024 {
+    capacity = 4 * 1024 * 1024
+  }
+  region scratch {
+    space := #alloc([]u8, capacity)
+    engine := InflateState{}
+    for {
+      engine.full = false
       progress := resume_impl(&engine, space, input, false)
       if progress.ended {
         in out {
@@ -756,8 +766,13 @@ pub fn decompress(input: []const u8) Inflated!parse.ParseErr in region out {
         }
       }
       if !engine.full { fail .Invalid(progress.consumed) }
+      if capacity >= MaxDecompressSize { fail .TooLarge(progress.consumed) }
+      next_cap := capacity * 2
+      if next_cap > MaxDecompressSize { next_cap = MaxDecompressSize }
+      next_space := #alloc([]u8, next_cap)
+      _ = slice.copy(next_space[..progress.written], space[..progress.written])
+      space = next_space
+      capacity = next_cap
     }
-    capacity = capacity * 2
   }
-  #panic("output size overflows")
 }

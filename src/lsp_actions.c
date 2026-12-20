@@ -142,24 +142,27 @@ static bool lsp_struct_spelling(LspSemantic *semantic,
                       &line, &column);
   if (!path)
     return false;
-  char *owner = lsp_directory(lsp_file_path(path)),
+  char *owner = lsp_directory(lsp_source_path(path)),
        *here = lsp_directory(lsp_file_path(document->uri));
   bool found = owner && here && lsp_same_directory(owner, here);
   if (found) {
     int written = snprintf(out, capacity, "%s", name);
     found = written > 0 && (size_t)written < capacity;
   }
-  LspImport imports[32];
-  size_t n = owner && !found ? lsp_imports(document, imports, 32) : 0;
-  for (size_t i = 0; i < n && !found; ++i) {
-    char *target = lsp_resolve_import(document, imports[i].path);
-    if (target && lsp_same_directory(target, owner)) {
-      int written = snprintf(out, capacity, "%s.%s", imports[i].alias, name);
-      found = written > 0 && (size_t)written < capacity;
+  if (owner && !found) {
+    LspImport *imports = malloc(LSP_MAX_IMPORTS * sizeof(*imports));
+    size_t n = imports ? lsp_imports(document, imports, LSP_MAX_IMPORTS) : 0;
+    for (size_t i = 0; i < n && !found; ++i) {
+      char *target = lsp_resolve_import(document, imports[i].path);
+      if (target && lsp_same_directory(target, owner)) {
+        int written = snprintf(out, capacity, "%s.%s", imports[i].alias, name);
+        found = written > 0 && (size_t)written < capacity;
+        free(target);
+        break;
+      }
       free(target);
-      break;
     }
-    free(target);
+    free(imports);
   }
   free(owner);
   free(here);
@@ -352,7 +355,7 @@ static bool lsp_action_diagnostic(const char *body, const char *key,
   if (!items || *items != '[')
     return false;
   for (const char *item = lsp_json_space(items + 1); *item && *item != ']';) {
-    char *field = json_string_after(item, key, 4096);
+    char *field = json_member_string(item, key, 4096);
     bool match = field && strstr(field, value);
     free(field);
     if (match)
@@ -387,8 +390,9 @@ static bool lsp_fix_actions(long id, const LspDocument *document, const char *ur
     const char *fix = data ? lsp_json_member(data, "\"fix\"") : NULL;
     const char *fix_end = fix ? lsp_json_end(fix, 0) : NULL;
     size_t line = 0, character = 0, end_line = 0, end_character = 0;
-    char *text = fix ? json_string_after(fix, "\"newText\"", 4096) : NULL;
-    if (fix_end && text && json_range_positions(fix, &line, &character, &end_line, &end_character)) {
+    char *text = fix ? json_member_string(fix, "\"newText\"", 4096) : NULL;
+    if (fix_end && text &&
+        json_member_range(fix, &line, &character, &end_line, &end_character)) {
       const char *certain_value = lsp_json_member(fix, "\"certain\"");
       bool certain = certain_value && certain_value < fix_end && !strncmp(certain_value, "true", 4);
       /* Clients send UTF-16 columns; lsp_send converts byte columns back. */
@@ -407,10 +411,12 @@ static bool lsp_fix_actions(long id, const LspDocument *document, const char *ur
       const char *also = lsp_json_member(fix, "\"also\"");
       if (also && also >= fix_end) also = NULL;
       size_t also_line = 0, also_character = 0, also_end_line = 0, also_end_character = 0;
-      char *also_text = also ? json_string_after(also, "\"newText\"", 4096) : NULL;
+      char *also_text =
+          also ? json_member_string(also, "\"newText\"", 4096) : NULL;
       char *escaped_also = NULL;
       char second[1024] = "";
-      if (also_text && json_range_positions(also, &also_line, &also_character, &also_end_line, &also_end_character)) {
+      if (also_text && json_member_range(also, &also_line, &also_character,
+                                         &also_end_line, &also_end_character)) {
         also_character = lsp_wire_column(document->text, also_line, also_character, true);
         also_end_character = lsp_wire_column(document->text, also_end_line, also_end_character, true);
         escaped_also = json_escape(also_text, strlen(also_text));
@@ -458,8 +464,8 @@ void lsp_code_actions(long id, LspDocument *documents, size_t count,
       lsp_action_diagnostic(body_text, "\"message\"", "unknown name") ||
       lsp_action_diagnostic(body_text, "\"message\"", "unknown function");
   const LspImport *use = NULL;
-  LspImport imports[128];
-  size_t import_count = lsp_imports(document, imports, 128);
+  LspImport imports[LSP_MAX_IMPORTS];
+  size_t import_count = lsp_imports(document, imports, LSP_MAX_IMPORTS);
   uint32_t cursor = lsp_offset(document, line, character);
   for (size_t i = 0; i < import_count; ++i)
     if (cursor >= imports[i].start && cursor <= imports[i].end) {
@@ -589,9 +595,7 @@ void lsp_format(long id, const LspDocument *document) {
                        id, start.row, start.column, end.row, end.column, escaped);
     lsp_send(body);
   } else {
-    lsp_bounded_printf(empty, sizeof(empty),
-                       "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":null}", id);
-    lsp_send(empty);
+    lsp_send_oom(id);
   }
   free(body);
   free(escaped);

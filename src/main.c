@@ -319,13 +319,15 @@ static void cleanup_temp_dir_file(const char *dir, const char *file) {
 }
 static char asm_temp_dir[4096];
 static char *asm_objects[64];
+static bool asm_object_cached[64];
 static size_t asm_object_count;
 static void cleanup_asm_temp(void) {
   for (size_t i = 0; i < asm_object_count; ++i) {
     if (asm_objects[i]) {
-      remove(asm_objects[i]);
+      if (!asm_object_cached[i]) remove(asm_objects[i]);
       free(asm_objects[i]);
       asm_objects[i] = NULL;
+      asm_object_cached[i] = false;
     }
   }
   asm_object_count = 0;
@@ -439,6 +441,10 @@ static int fix_order(const void *left, const void *right) {
 static size_t fix_file(const FixEdit *edits, size_t count) {
   FILE *in = fopen(edits[0].path, "rb");
   if (!in) return 0;
+#ifndef _WIN32
+  struct stat orig_st;
+  bool have_stat = fstat(fileno(in), &orig_st) == 0;
+#endif
   char *text = NULL;
   size_t length = 0, capacity = 0;
   for (;;) {
@@ -452,7 +458,13 @@ static size_t fix_file(const FixEdit *edits, size_t count) {
     length += got;
     if (!got) break;
   }
+  bool read_failed = ferror(in) != 0;
   fclose(in);
+  if (read_failed) {
+    free(text);
+    fprintf(stderr, "error: cannot read %s\n", edits[0].path);
+    return 0;
+  }
   size_t applied = 0, limit = length;
   for (size_t i = 0; i < count; ++i) {
     const FixEdit *e = &edits[i];
@@ -478,6 +490,7 @@ static size_t fix_file(const FixEdit *edits, size_t count) {
       snprintf(temporary, path_length + 24, "%s.dyn-fix-XXXXXX", edits[0].path);
       int fd = mkstemp(temporary);
       if (fd >= 0) {
+        if (have_stat) (void)fchmod(fd, orig_st.st_mode & 07777);
         out = fdopen(fd, "wb");
         if (!out) { close(fd); unlink(temporary); }
       }
@@ -897,12 +910,11 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
   }
   ok = ok && strbuf_append(&code, &len, &cap, "  return 2\n");
   ok = ok && strbuf_append(&code, &len, &cap, "}\n");
-  if (!ok) { free(targets); free(code); return false; }
-  *found = targets;
+  if (!ok) { free(targets); free(code); *found_count = 0; return false; }
   char *hpath = dyn_path_join(input_dir, DYN_HARNESS_FILE);
-  if (!hpath) { free(code); return false; }
+  if (!hpath) { free(targets); free(code); *found_count = 0; return false; }
   DynSource *grown = realloc(sources->items, (sources->count + 1) * sizeof(*grown));
-  if (!grown) { free(hpath); free(code); return false; }
+  if (!grown) { free(targets); free(hpath); free(code); *found_count = 0; return false; }
   sources->items = grown;
   DynSource hs = {0};
   hs.path = hpath;
@@ -912,8 +924,11 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
   dyn_source_target_record(&hs);
   if (!dyn_source_prepare(&hs)) {
     dyn_source_free(&hs);
+    free(targets);
+    *found_count = 0;
     return false;
   }
+  *found = targets;
   sources->items[sources->count++] = hs;
   return true;
 }
@@ -1248,39 +1263,67 @@ static int assemble_link_inputs(DynOptions *options, const DynTarget *target) {
     }
     uint64_t hash = 1469598103934665603ull;
     for (size_t k = 0; k < object_size; ++k) hash = (hash ^ object[k]) * 1099511628211ull;
-    if (!asm_temp_dir[0]) {
-      const char *root = getenv("TMPDIR");
+    char path[4200];
+    bool cached_path = false;
+    if (!options->no_cache) {
+      char cache_root[4096], cache_dir[4120];
+      if (dyn_cache_directory(cache_root, sizeof(cache_root)) &&
+          snprintf(cache_dir, sizeof(cache_dir), "%s/asm", cache_root) < (int)sizeof(cache_dir) &&
+          (!mkdir(cache_dir, 0777) || errno == EEXIST) &&
+          snprintf(path, sizeof(path), "%s/dyn-asm-%016llx.o", cache_dir, (unsigned long long)hash) < (int)sizeof(path)) {
+        cached_path = true;
+      }
+    }
+    if (!cached_path) {
+      if (!asm_temp_dir[0]) {
+        const char *root = getenv("TMPDIR");
 #ifdef _WIN32
-      if (!root) root = getenv("TEMP");
+        if (!root) root = getenv("TEMP");
 #endif
-      if (!root || !*root) root = "/tmp";
-      if (!create_private_temp_dir(asm_temp_dir, sizeof(asm_temp_dir), root, "dyn-asm")) {
-        asm_temp_dir[0] = 0;
+        if (!root || !*root) root = "/tmp";
+        if (!create_private_temp_dir(asm_temp_dir, sizeof(asm_temp_dir), root, "dyn-asm")) {
+          asm_temp_dir[0] = 0;
+          free(object);
+          fprintf(stderr, "error: cannot create temporary directory for '%s'\n", input);
+          return 2;
+        }
+      }
+      if (snprintf(path, sizeof(path), "%s/dyn-asm-%016llx.o", asm_temp_dir, (unsigned long long)hash) >= (int)sizeof(path)) {
         free(object);
-        fprintf(stderr, "error: cannot create temporary directory for '%s'\n", input);
+        fprintf(stderr, "error: object path too long for '%s'\n", input);
         return 2;
       }
     }
-    char path[4200];
-    if (snprintf(path, sizeof(path), "%s/dyn-asm-%016llx.o", asm_temp_dir, (unsigned long long)hash) >= (int)sizeof(path)) {
-      free(object);
-      fprintf(stderr, "error: object path too long for '%s'\n", input);
-      return 2;
+    if (cached_path && !access(path, R_OK)) {
+      ok = true;
+    } else if (cached_path) {
+      char tmp[4224];
+      int tn = snprintf(tmp, sizeof(tmp), "%s.XXXXXX", path);
+      int fd = (tn > 0 && (size_t)tn < sizeof(tmp)) ? mkstemp(tmp) : -1;
+      FILE *out = fd >= 0 ? fdopen(fd, "wb") : NULL;
+      if (!out && fd >= 0) close(fd);
+      ok = out && fwrite(object, 1, object_size, out) == object_size;
+      if (out && fclose(out)) ok = false;
+      if (ok && rename(tmp, path) != 0) ok = !access(path, R_OK);
+      if (!ok && fd >= 0) remove(tmp);
+    } else {
+      FILE *out = fopen(path, "wb");
+      ok = out && fwrite(object, 1, object_size, out) == object_size;
+      if (out && fclose(out)) ok = false;
+      if (!ok) remove(path);
     }
-    FILE *out = fopen(path, "wb");
-    ok = out && fwrite(object, 1, object_size, out) == object_size;
-    if (out && fclose(out)) ok = false;
     free(object);
     if (!ok || asm_object_count == sizeof(asm_objects) / sizeof(*asm_objects)) {
-      remove(path);
+      if (!cached_path) remove(path);
       fprintf(stderr, "error: cannot write the object for '%s'\n", input);
       return 2;
     }
     asm_objects[asm_object_count] = strdup(path);
     if (!asm_objects[asm_object_count]) {
-      remove(path);
+      if (!cached_path) remove(path);
       return 2;
     }
+    asm_object_cached[asm_object_count] = cached_path;
     options->link_inputs[i] = asm_objects[asm_object_count++];
     if (options->verbose) fprintf(stderr, "+ (built-in) assemble %s -o %s\n", input, path);
   }
@@ -1400,7 +1443,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
   if (!is_command(options, "check") && !vet && !is_command(options, "build") && !is_command(options, "query") && !run) {
     /* A misspelled command names the closest one. */
     static const char *const commands[] = {"check", "fix", "vet", "build", "run", "test", "bench", "fuzz", "fmt",
-                                           "docs", "guide", "query", "lsp", "cache", "get", "help", "version"};
+                                           "docs", "guide", "query", "lsp", "cache", "init", "get", "help", "version"};
     const char *closest = NULL;
     unsigned best = 3;
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
@@ -1996,15 +2039,21 @@ static void watch_sleep_ms(unsigned ms) {
 static int watch_command(const DynOptions *o, const char *compiler, int argc, char **argv) {
   char **child_argv = malloc(((size_t)argc + 1) * sizeof(*child_argv));
   if (!child_argv) return 2;
+  bool async_run = is_command(o, "run");
+  bool stop_stripping = false;
   size_t n = 0;
   child_argv[n++] = (char *)compiler;
   for (int i = 1; i < argc; ++i) {
-    if (!strcmp(argv[i], "--watch")) continue;
+    if (async_run && !stop_stripping &&
+        ((o->run_arguments && &argv[i] >= o->run_arguments) ||
+         (o->input && argv[i] == o->input) ||
+         !strcmp(argv[i], "--")))
+      stop_stripping = true;
+    if (!stop_stripping && !strcmp(argv[i], "--watch")) continue;
     child_argv[n++] = argv[i];
   }
   child_argv[n] = NULL;
   const char *target = o->input ? o->input : ".";
-  bool async_run = is_command(o, "run");
 #ifndef _WIN32
   pid_t running = -1;
 #endif
@@ -2017,23 +2066,25 @@ static int watch_command(const DynOptions *o, const char *compiler, int argc, ch
 #ifndef _WIN32
     if (async_run) {
       if (running > 0) {
-        kill(running, SIGTERM);
+        kill(-running, SIGTERM);
         int status = 0;
         for (int tries = 0; tries < 10; ++tries) {
           if (waitpid(running, &status, WNOHANG) != 0) { running = -1; break; }
           watch_sleep_ms(50);
         }
         if (running > 0) {
-          kill(running, SIGKILL);
+          kill(-running, SIGKILL);
           waitpid(running, &status, 0);
           running = -1;
         }
       }
       pid_t pid = fork();
       if (pid == 0) {
+        setpgid(0, 0);
         execv(compiler, child_argv);
         _exit(127);
       }
+      if (pid > 0) setpgid(pid, pid);
       running = pid;
     } else
 #endif
@@ -2101,6 +2152,7 @@ int main(int argc, char **argv) {
   if (!is_command(&o, "lsp")) batch_allocator();
   /* CLI link inputs borrow argv; discovered libraries are owned suffix entries. Keep cleanup outside execution so every early return follows this path. */
   size_t borrowed_links = o.link_input_count;
+  const char *borrowed_profile_generate = o.optimization.profile_generate;
   o.explicit_link_input_count = o.link_input_count;
   /* argv[0] is commonly just "dyn" when launched through PATH. Hash the running executable, not a nonexistent file in the project directory. */
   char executable[4096];
@@ -2116,7 +2168,12 @@ int main(int argc, char **argv) {
   {
     free(o.optimization.cpu);
     free(o.optimization.features);
+    if (o.optimization.profile_generate != borrowed_profile_generate)
+      free((void *)o.optimization.profile_generate);
     dyn_link_elf_names_free(o.optimization.linked_symbols, o.optimization.linked_symbol_count);
+    free(harness_targets);
+    harness_targets = NULL;
+    harness_count = 0;
   }
   for (size_t i = borrowed_links; i < o.link_input_count; ++i) free((void *)o.link_inputs[i]);
   cleanup_asm_temp();

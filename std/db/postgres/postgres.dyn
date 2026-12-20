@@ -58,6 +58,8 @@ pub struct Client {
   rlen: usize,
   wbuf: [2048]u8,
   wlen: usize,
+  broken: bool,
+  in_copy: bool,
 }
 
 pub fn client(input: io.Reader, output: io.Writer) Client {
@@ -104,13 +106,25 @@ fn client_read_exact(c: *Client, dst: []u8) !io.IoErr {
     }
     need := dst.len - got
     if need >= c.rbuf.len {
-      n := try io.read(c.input, dst[got..])
-      if n == 0 { fail .InvalidInput }
+      n := io.read(c.input, dst[got..]) catch err {
+        c.broken = true
+        fail err
+      }
+      if n == 0 {
+        c.broken = true
+        fail .InvalidInput
+      }
       got += n
       continue
     }
-    n := try io.read(c.input, c.rbuf[..])
-    if n == 0 { fail .InvalidInput }
+    n := io.read(c.input, c.rbuf[..]) catch err {
+      c.broken = true
+      fail err
+    }
+    if n == 0 {
+      c.broken = true
+      fail .InvalidInput
+    }
     c.rpos = 0
     c.rlen = n
   }
@@ -124,7 +138,10 @@ fn client_flush(c: *Client) !io.IoErr {
   if c.wlen == 0 { return }
   pending := c.wlen
   c.wlen = 0
-  try io.write(c.output, c.wbuf[..pending])
+  io.write(c.output, c.wbuf[..pending]) catch err {
+    c.broken = true
+    fail err
+  }
 }
 
 fn client_write_buffered(c: *Client, src: []const u8) !io.IoErr {
@@ -140,7 +157,10 @@ fn client_write_buffered(c: *Client, src: []const u8) !io.IoErr {
     c.wlen = src.len
     return
   }
-  try io.write(c.output, src)
+  io.write(c.output, src) catch err {
+    c.broken = true
+    fail err
+  }
 }
 
 struct BackendMsg {
@@ -172,9 +192,15 @@ fn read_msg(c: *Client) BackendMsg!io.IoErr in region {
   try client_read_exact(c, hdr[..])
   tag := hdr[0]
   total_len := get_u32(hdr[..], 1)
-  if total_len < 4 { fail .InvalidInput }
+  if total_len < 4 {
+    c.broken = true
+    fail .InvalidInput
+  }
   body_len := #cast(usize, total_len - 4)
-  if body_len > MAX_PG_BACKEND_MSG { fail .Capacity }
+  if body_len > MAX_PG_BACKEND_MSG {
+    c.broken = true
+    fail .Capacity
+  }
   body := #alloc([]u8, body_len)
   if body_len > 0 {
     try client_read_exact(c, body)
@@ -303,6 +329,7 @@ pub fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr {
   client_first_bare: [64]u8
   client_first_bare_len: usize = 0
   expected_server_sig: [32]u8
+  defer crypto.zeroize(expected_server_sig[..])
   has_expected_sig := false
   scram_started := false
   scram_verified := false
@@ -322,6 +349,7 @@ pub fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr {
           // AuthenticationCleartextPassword
           if password.len > MAX_PG_BODY_LEN - 1 { fail .Capacity }
           pw := #alloc([]u8, password.len + 1)
+          defer crypto.zeroize(pw)
           _ = slice.copy(pw[..password.len], #cast([]const u8, password))
           pw[password.len] = 0
           try send_tagged(c, 'p', pw)
@@ -367,9 +395,10 @@ pub fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr {
           salt_buf: [128]u8
           salt_len := try pg_b64_decode(salt_buf[..], salt_b64)
           iters := parse.value_bytes<u32>(iter_txt) catch { fail .InvalidInput }
-          if iters == 0 || iters > 1000000 { fail .InvalidInput }
+          if iters < 4096 || iters > 1000000 { fail .InvalidInput }
 
           salted: [32]u8
+          defer crypto.zeroize(salted[..])
           try scram_hi(salted[..], #cast([]const u8, password), salt_buf[..salt_len], iters)
 
           // client-final-message-without-proof = "c=biws,r=" + full_nonce
@@ -393,13 +422,16 @@ pub fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr {
           _ = slice.copy(auth_msg[apos..apos + cf_wo_len], cf_wo)
 
           proof: [32]u8
+          defer crypto.zeroize(proof[..])
           scram_client_proof(proof[..], salted[..], auth_msg)
           server_key: [32]u8
+          defer crypto.zeroize(server_key[..])
           _ = hmac.sha256(server_key[..], salted[..], "Server Key")
           _ = hmac.sha256(expected_server_sig[..], server_key[..], auth_msg)
           has_expected_sig = true
 
           proof_b64: [44]u8
+          defer crypto.zeroize(proof_b64[..])
           _ = pg_b64_encode(proof_b64[..], proof[..])
 
           final_msg := #alloc([]u8, cf_wo_len + 3 + 44)
@@ -458,6 +490,9 @@ pub fn scram_client_proof(out: []u8, salted_password: []const u8, auth_message: 
   client_key: [32]u8
   stored_key: [32]u8
   client_sig: [32]u8
+  defer crypto.zeroize(client_key[..])
+  defer crypto.zeroize(stored_key[..])
+  defer crypto.zeroize(client_sig[..])
   _ = hmac.sha256(client_key[..], salted_password, "Client Key")
   _ = sha.sum(stored_key[..], client_key[..])
   _ = hmac.sha256(client_sig[..], stored_key[..], auth_message)
@@ -489,6 +524,17 @@ pub struct Param {
 pub fn query_params_nullable(c: *Client, sql: str, params: []const Param) QueryResult!io.IoErr in region out {
   if has_nul(sql) || params.len > 65535 { fail .InvalidInput }
   if sql.len > MAX_PG_BODY_LEN - 4 { fail .Capacity }
+  // Validate all parameter lengths before queueing any wire messages.
+  blen: usize = 1 + 1 + 2 + 2 + 2
+  for p in params {
+    add: usize = 4
+    if !p.is_null {
+      if p.value.len > 0x7fffffff { fail .Capacity }
+      add += p.value.len
+    }
+    if add > MAX_PG_BODY_LEN - blen { fail .Capacity }
+    blen += add
+  }
   region req_scratch {
     pbuf := #alloc([]u8, 1 + sql.len + 1 + 2)
     pbuf[0] = 0
@@ -497,16 +543,6 @@ pub fn query_params_nullable(c: *Client, sql: str, params: []const Param) QueryR
     put_u16(pbuf, 2 + sql.len, 0)
     try queue_tagged(c, 'P', pbuf)
 
-    blen: usize = 1 + 1 + 2 + 2 + 2
-    for p in params {
-      add: usize = 4
-      if !p.is_null {
-        if p.value.len > 0x7fffffff { fail .Capacity }
-        add += p.value.len
-      }
-      if add > MAX_PG_BODY_LEN - blen { fail .Capacity }
-      blen += add
-    }
     bbuf := #alloc([]u8, blen)
     bpos: usize = 0
     bbuf[bpos] = 0
@@ -544,6 +580,12 @@ pub fn query_params_nullable(c: *Client, sql: str, params: []const Param) QueryR
 pub fn query_params(c: *Client, sql: str, params: []const str) QueryResult!io.IoErr in region out {
   if has_nul(sql) || params.len > 65535 { fail .InvalidInput }
   if sql.len > MAX_PG_BODY_LEN - 4 { fail .Capacity }
+  // Validate all parameter lengths before queueing any wire messages.
+  blen: usize = 1 + 1 + 2 + 2 + 2
+  for p in params {
+    if p.len > 0x7fffffff || 4 + p.len > MAX_PG_BODY_LEN - blen { fail .Capacity }
+    blen += 4 + p.len
+  }
   region req_scratch {
     // Parse ('P'): unnamed stmt "", query, 0 param OIDs
     pbuf := #alloc([]u8, 1 + sql.len + 1 + 2)
@@ -554,11 +596,6 @@ pub fn query_params(c: *Client, sql: str, params: []const str) QueryResult!io.Io
     try queue_tagged(c, 'P', pbuf)
 
     // Bind ('B'): portal "", stmt "", 0 format codes, N params, 0 result formats
-    blen: usize = 1 + 1 + 2 + 2 + 2
-    for p in params {
-      if p.len > 0x7fffffff || 4 + p.len > MAX_PG_BODY_LEN - blen { fail .Capacity }
-      blen += 4 + p.len
-    }
     bbuf := #alloc([]u8, blen)
     bpos: usize = 0
     bbuf[bpos] = 0
@@ -602,13 +639,19 @@ fn collect_query_result(c: *Client) QueryResult!io.IoErr in region {
     m := try read_msg(c)
     if m.tag == '1' || m.tag == '2' || m.tag == 'n' || m.tag == 'N' || m.tag == 'I' { continue }
     if m.tag == 'T' {
-      if m.body.len < 2 { fail .InvalidInput }
+      if m.body.len < 2 {
+        c.broken = true
+        fail .InvalidInput
+      }
       ncols := #cast(usize, get_u16(m.body, 0))
       cols := #alloc([]Column, ncols)
       pos: usize = 2
       for i in 0..ncols {
         end := cstr_end(m.body, pos)
-        if end + 19 > m.body.len { fail .InvalidInput }
+        if end + 19 > m.body.len {
+          c.broken = true
+          fail .InvalidInput
+        }
         cname := #cast(str, m.body[pos..end])
         pos = end + 1
         // table_oid(4) + col_attr(2) + type_oid(4) + type_size(2) + type_mod(4) + fmt(2) = 18
@@ -621,19 +664,28 @@ fn collect_query_result(c: *Client) QueryResult!io.IoErr in region {
       continue
     }
     if m.tag == 'D' {
-      if m.body.len < 2 { fail .InvalidInput }
+      if m.body.len < 2 {
+        c.broken = true
+        fail .InvalidInput
+      }
       nf := #cast(usize, get_u16(m.body, 0))
       fields := #alloc([]Field, nf)
       pos: usize = 2
       for i in 0..nf {
-        if pos + 4 > m.body.len { fail .InvalidInput }
+        if pos + 4 > m.body.len {
+          c.broken = true
+          fail .InvalidInput
+        }
         flen := #cast(i32, get_u32(m.body, pos))
         pos += 4
         if flen < 0 {
           fields[i] = Field{ is_null: true }
         } else {
           ulen := #cast(usize, flen)
-          if pos + ulen > m.body.len { fail .InvalidInput }
+          if pos + ulen > m.body.len {
+            c.broken = true
+            fail .InvalidInput
+          }
           fields[i] = Field{ value: #cast(str, m.body[pos..pos + ulen]), is_null: false }
           pos += ulen
         }
@@ -705,6 +757,12 @@ pub fn decode_f64_be(src: []const u8) f64!io.IoErr {
 pub fn query_binary(c: *Client, sql: str, params: []const []const u8) QueryResult!io.IoErr in region out {
   if has_nul(sql) || params.len > 65535 { fail .InvalidInput }
   if sql.len > MAX_PG_BODY_LEN - 4 { fail .Capacity }
+  // Validate all parameter lengths before queueing any wire messages.
+  blen: usize = 1 + 1 + 2 + 2 + 4 // 1 result format code (binary = 1)
+  for p in params {
+    if p.len > 0x7fffffff || 4 + p.len > MAX_PG_BODY_LEN - blen { fail .Capacity }
+    blen += 4 + p.len
+  }
   region req_scratch {
     pbuf := #alloc([]u8, 1 + sql.len + 1 + 2)
     pbuf[0] = 0
@@ -713,11 +771,6 @@ pub fn query_binary(c: *Client, sql: str, params: []const []const u8) QueryResul
     put_u16(pbuf, 2 + sql.len, 0)
     try queue_tagged(c, 'P', pbuf)
 
-    blen: usize = 1 + 1 + 2 + 2 + 4 // 1 result format code (binary = 1)
-    for p in params {
-      if p.len > 0x7fffffff || 4 + p.len > MAX_PG_BODY_LEN - blen { fail .Capacity }
-      blen += 4 + p.len
-    }
     bbuf := #alloc([]u8, blen)
     bpos: usize = 0
     bbuf[bpos] = 0
@@ -772,6 +825,7 @@ pub nocopy struct Pool {
   lock: sync.Mutex,
   config: PoolConfig,
   slots: [8]PooledConn,
+  closed: bool,
 }
 
 pub fn pool_open(config: PoolConfig) Pool {
@@ -794,6 +848,10 @@ fn pool_close_slot(s: *PooledConn) {
 
 pub fn pool_acquire(pool: *Pool) *PooledConn!io.IoErr in region {
   sync.lock(&pool.lock)
+  if pool.closed {
+    sync.unlock(&pool.lock)
+    fail .InvalidInput
+  }
   for *s in pool.slots[..] {
     if s.active && !s.in_use {
       s.in_use = true
@@ -861,40 +919,70 @@ pub fn pool_acquire(pool: *Pool) *PooledConn!io.IoErr in region {
     fail err
   }
   sync.lock(&pool.lock)
+  if pool.closed {
+    sync.unlock(&pool.lock)
+    _ = terminate(&claimed.pg) catch {}
+    if claimed.tls != nil {
+      _ = tls13.close_notify(claimed.tls) catch {}
+      claimed.tls = nil
+    }
+    net.connection_close(&claimed.conn)
+    #clear(&claimed.tls_mem)
+    sync.lock(&pool.lock)
+    claimed.active = false
+    claimed.in_use = false
+    sync.unlock(&pool.lock)
+    fail .InvalidInput
+  }
   claimed.active = true
   sync.unlock(&pool.lock)
   return claimed
 }
 
 pub fn pool_release(slot: *PooledConn) {
-  dirty := slot.pg.tx_status != 'I' || slot.pg.wlen != 0 || (slot.tls != nil && slot.tls.closed)
-  if dirty {
-    if slot.tls != nil {
-      _ = tls13.close_notify(slot.tls) catch {}
-      slot.tls = nil
-    }
-    net.connection_close(&slot.conn)
-    #clear(&slot.tls_mem)
-  }
+  dirty := slot.pg.broken || slot.pg.in_copy || slot.pg.tx_status != 'I' || slot.pg.wlen != 0 || (slot.tls != nil && slot.tls.closed)
+  pool_closed := false
   if slot.pool != nil {
     sync.lock(&slot.pool.lock)
-    if dirty {
-      slot.active = false
+    pool_closed = slot.pool.closed
+    if !dirty && !pool_closed {
+      slot.in_use = false
+      sync.unlock(&slot.pool.lock)
+      return
     }
+    slot.active = false
+    sync.unlock(&slot.pool.lock)
+  } else if !dirty {
+    slot.in_use = false
+    return
+  }
+  // Teardown runs while slot.in_use is still true so pool_acquire/pool_close cannot race.
+  if !dirty && pool_closed {
+    _ = terminate(&slot.pg) catch {}
+  }
+  if slot.tls != nil {
+    _ = tls13.close_notify(slot.tls) catch {}
+    slot.tls = nil
+  }
+  net.connection_close(&slot.conn)
+  #clear(&slot.tls_mem)
+  if slot.pool != nil {
+    sync.lock(&slot.pool.lock)
+    slot.active = false
     slot.in_use = false
     sync.unlock(&slot.pool.lock)
   } else {
-    if dirty {
-      slot.active = false
-    }
+    slot.active = false
     slot.in_use = false
   }
 }
 
 pub fn pool_close(pool: *Pool) {
   sync.lock(&pool.lock)
+  pool.closed = true
   for *s in pool.slots[..] {
-    if s.active || s.in_use {
+    // Never close/free in-use slots; pool_release tears them down once returned.
+    if s.active && !s.in_use {
       pool_close_slot(s)
     }
   }
@@ -1072,7 +1160,10 @@ pub fn copy_in_start(c: *Client, sql: str) !io.IoErr {
     had_error := false
     for {
       m := try read_msg(c)
-      if m.tag == 'G' { return }
+      if m.tag == 'G' {
+        c.in_copy = true
+        return
+      }
       if m.tag == 'E' {
         had_error = true
         continue
@@ -1095,7 +1186,9 @@ pub fn copy_in_data(c: *Client, data: []const u8) !io.IoErr {
 pub fn copy_in_end(c: *Client) QueryResult!io.IoErr in region {
   empty: [0]u8
   try send_tagged(c, 'c', empty[..])
-  return try collect_query_result(c)
+  res := try collect_query_result(c)
+  c.in_copy = false
+  return res
 }
 
 // Executes a COPY ... TO STDOUT operation and collects all CopyData ('d') chunks.
@@ -1419,7 +1512,8 @@ pub fn transaction<C>(c: *Client, context: *C,
   body: fn(*Client, *C) !io.IoErr) !io.IoErr {
   if body == nil { fail .InvalidInput }
   region tx_begin {
-    _ = try begin(c)
+    bres := try begin(c)
+    if bres.has_error { fail .InvalidInput }
   }
   body(c, context) catch err {
     region tx_rb {
@@ -1428,6 +1522,7 @@ pub fn transaction<C>(c: *Client, context: *C,
     fail err
   }
   region tx_commit {
-    _ = try commit(c)
+    cres := try commit(c)
+    if cres.has_error { fail .InvalidInput }
   }
 }

@@ -154,7 +154,7 @@ fn safe_join_into(destination: []u8, root: str, child: str) Built {
     if b == 0 || b == '\\' { return Built{ value: destination[..0], valid: false } }
   }
   for b in child {
-    if b == 0 || b == '\\' { return Built{ value: destination[..0], valid: false } }
+    if b == 0 || b == '\\' || b == ':' { return Built{ value: destination[..0], valid: false } }
   }
   temporary: [4096]u8
   root_storage: [4096]u8

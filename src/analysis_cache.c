@@ -16,10 +16,10 @@ enum {
 struct DynAnalysisCacheEntry {
   char *root;
   char **directories;
-  size_t directory_count;
+  size_t directory_count, directory_capacity;
   uint64_t *directory_stamps;
   char **files;
-  size_t file_count;
+  size_t file_count, file_capacity;
   uint64_t fingerprint, used;
   size_t bytes;
   DynAnalysisSnapshot *snapshot;
@@ -35,7 +35,7 @@ struct DynModuleSnapshotEntry {
 struct DynInterfaceCacheEntry {
   char *key, *data;
   size_t key_length, length;
-  uint64_t source_hash, interface_hash;
+  uint64_t key_hash, source_hash, interface_hash;
   struct DynInterfaceCacheEntry *next;
 };
 /* Account owned capacities, not just source bytes. Cached AST snapshots do not
@@ -101,21 +101,55 @@ static void analysis_interface_drop(DynAnalysisCache *cache, DynInterfaceCacheEn
   cache->interface_bytes -= entry->key_length + entry->length;
   free(entry->key); free(entry->data); free(entry);
 }
-static char *analysis_interface_key(const DynSources *sources, size_t *length) {
-  if (sources->count && !dyn_work_step(&sources->items[0].context, 0)) return NULL;
+static bool analysis_interface_hash(const DynSources *sources, size_t *length, uint64_t *hash_out) {
+  if (sources->count && !dyn_work_step(&sources->items[0].context, 0)) return false;
   const size_t limit = 8u * 1024u * 1024u;
   const char *target = sources->count ? dyn_context_target(&sources->items[0].context)->triple : "";
-  size_t total = strlen(target) + 1;
+  size_t target_len = strlen(target) + 1;
+  size_t total = target_len;
+  uint64_t hash = dyn_hash_bytes(UINT64_C(14695981039346656037), target, target_len);
   for (size_t i = 0; i < sources->count; ++i) {
     const DynSource *source = &sources->items[i];
     size_t path = strlen(source->path) + 1;
-    if (path > limit - total) return NULL;
+    if (path > limit - total) return false;
     total += path;
-    if (sizeof(size_t) > limit - total) return NULL;
+    if (sizeof(size_t) > limit - total) return false;
     total += sizeof(size_t);
-    if (source->length > limit - total) return NULL;
+    if (source->length > limit - total) return false;
     total += source->length;
+    hash = dyn_hash_bytes(hash, source->path, path);
+    hash = dyn_hash_bytes(hash, &source->length, sizeof(source->length));
+    hash = dyn_hash_bytes(hash, source->text, source->length);
   }
+  *length = total;
+  *hash_out = hash;
+  return true;
+}
+static bool analysis_interface_matches(const DynInterfaceCacheEntry *entry, const DynSources *sources) {
+  const char *target = sources->count ? dyn_context_target(&sources->items[0].context)->triple : "";
+  size_t at = strlen(target) + 1;
+  if (at > entry->key_length || memcmp(entry->key, target, at)) return false;
+  for (size_t i = 0; i < sources->count; ++i) {
+    const DynSource *source = &sources->items[i];
+    size_t path = strlen(source->path) + 1;
+    if (path > entry->key_length - at || memcmp(entry->key + at, source->path, path)) return false;
+    at += path;
+    if (sizeof(source->length) > entry->key_length - at ||
+        memcmp(entry->key + at, &source->length, sizeof(source->length)))
+      return false;
+    at += sizeof(source->length);
+    if (source->length > entry->key_length - at ||
+        memcmp(entry->key + at, source->text, source->length))
+      return false;
+    at += source->length;
+  }
+  return at == entry->key_length;
+}
+static char *analysis_interface_key(const DynSources *sources, size_t *length, uint64_t *hash_out) {
+  size_t total = 0;
+  uint64_t hash = 0;
+  if (!analysis_interface_hash(sources, &total, &hash)) return NULL;
+  const char *target = sources->count ? dyn_context_target(&sources->items[0].context)->triple : "";
   char *key = malloc(total);
   if (!key) return NULL;
   size_t at = strlen(target) + 1;
@@ -128,30 +162,36 @@ static char *analysis_interface_key(const DynSources *sources, size_t *length) {
     memcpy(key + at, source->text, source->length); at += source->length;
   }
   *length = total;
+  *hash_out = hash;
   return key;
 }
 bool dyn_analysis_interface_get(DynAnalysisCache *cache, const DynSources *sources,
                                 DynInterface *out) {
   size_t length = 0;
-  char *key = analysis_interface_key(sources, &length);
-  if (key) for (DynInterfaceCacheEntry **at = &cache->interfaces; *at; at = &(*at)->next) {
-    DynInterfaceCacheEntry *entry = *at;
-    if (entry->key_length != length || memcmp(entry->key, key, length)) continue;
-    char *data = malloc(entry->length + 1);
-    if (!data) break;
-    memcpy(data, entry->data, entry->length + 1);
-    *out = (DynInterface){data, entry->length, entry->source_hash, entry->interface_hash};
-    *at = entry->next; entry->next = cache->interfaces; cache->interfaces = entry;
-    ++cache->interface_hits; free(key); return true;
+  uint64_t key_hash = 0;
+  if (analysis_interface_hash(sources, &length, &key_hash)) {
+    for (DynInterfaceCacheEntry **at = &cache->interfaces; *at; at = &(*at)->next) {
+      DynInterfaceCacheEntry *entry = *at;
+      if (entry->key_length != length || entry->key_hash != key_hash ||
+          !analysis_interface_matches(entry, sources))
+        continue;
+      char *data = malloc(entry->length + 1);
+      if (!data) break;
+      memcpy(data, entry->data, entry->length + 1);
+      *out = (DynInterface){data, entry->length, entry->source_hash, entry->interface_hash};
+      *at = entry->next; entry->next = cache->interfaces; cache->interfaces = entry;
+      ++cache->interface_hits; return true;
+    }
   }
-  free(key); ++cache->interface_misses; return false;
+  ++cache->interface_misses; return false;
 }
 void dyn_analysis_interface_put(DynAnalysisCache *cache, const DynSources *sources,
                                 const DynInterface *value) {
   if (sources->count && !dyn_work_step(&sources->items[0].context, 0)) return;
   const size_t limit = 8u * 1024u * 1024u;
   size_t length = 0;
-  char *key = analysis_interface_key(sources, &length);
+  uint64_t key_hash = 0;
+  char *key = analysis_interface_key(sources, &length, &key_hash);
   if (!key) return;
   if (value->length > limit - length) { free(key); return; }
   DynInterfaceCacheEntry *entry = calloc(1, sizeof(*entry));
@@ -159,9 +199,10 @@ void dyn_analysis_interface_put(DynAnalysisCache *cache, const DynSources *sourc
   if (!entry || !data) { free(entry); free(data); free(key); return; }
   memcpy(data, value->data, value->length + 1);
   *entry = (DynInterfaceCacheEntry){key, data, length, value->length,
-      value->source_hash, value->interface_hash, NULL};
+      key_hash, value->source_hash, value->interface_hash, NULL};
   for (DynInterfaceCacheEntry **at = &cache->interfaces; *at;) {
-    if ((*at)->key_length == length && !memcmp((*at)->key, key, length))
+    if ((*at)->key_length == length && (*at)->key_hash == key_hash &&
+        !memcmp((*at)->key, key, length))
       analysis_interface_drop(cache, at);
     else
       at = &(*at)->next;
@@ -276,23 +317,99 @@ static bool analysis_directory_add(DynAnalysisCacheEntry *entry,
     if (strlen(entry->directories[i]) == length &&
         !memcmp(path, entry->directories[i], length))
       return true;
+  if (entry->directory_count == entry->directory_capacity) {
+    size_t ncap = entry->directory_capacity ? entry->directory_capacity * 2 : 8;
+    if (ncap < entry->directory_capacity || ncap > SIZE_MAX / sizeof(*entry->directories))
+      return false;
+    char **next = realloc(entry->directories, ncap * sizeof(*next));
+    if (!next) return false;
+    entry->directories = next;
+    entry->directory_capacity = ncap;
+  }
   char *copy = strndup(path, length);
   if (!copy)
     return false;
-  char **next =
-      realloc(entry->directories, (entry->directory_count + 1) * sizeof(*next));
-  if (!next) {
-    free(copy);
-    return false;
-  }
-  entry->directories = next;
   entry->directories[entry->directory_count++] = copy;
   return true;
 }
 static bool analysis_in_directory(const char *path, const char *directory) {
   size_t length = strlen(directory);
+  if (length == 1 && directory[0] == '/')
+    return path[0] == '/' && !strchr(path + 1, '/');
   return !strncmp(path, directory, length) && path[length] == '/' &&
          !strchr(path + length + 1, '/');
+}
+typedef struct {
+  char **items;
+  size_t count, capacity;
+} AnalysisPathList;
+static bool analysis_path_seen(char *const *items, size_t count, const char *path) {
+  for (size_t i = 0; i < count; ++i)
+    if (!strcmp(items[i], path)) return true;
+  return false;
+}
+static bool analysis_path_push(char ***items, size_t *count, size_t *capacity, const char *path) {
+  if (*count == *capacity) {
+    size_t ncap = *capacity ? *capacity * 2 : 16;
+    if (ncap < *capacity || ncap > SIZE_MAX / sizeof(**items)) return false;
+    char **grown = realloc(*items, ncap * sizeof(*grown));
+    if (!grown) return false;
+    *items = grown;
+    *capacity = ncap;
+  }
+  char *copy = strdup(path);
+  if (!copy) return false;
+  (*items)[(*count)++] = copy;
+  return true;
+}
+typedef struct {
+  DynAnalysisCacheEntry *entry;
+  AnalysisPathList *seen;
+  uint64_t *hash;
+  bool capture;
+  bool oom;
+} AnalysisLoadCtx;
+static bool analysis_load_visit(const char *load_path, void *raw) {
+  AnalysisLoadCtx *ctx = raw;
+  char *const *list = ctx->capture ? ctx->entry->files : ctx->seen->items;
+  size_t count = ctx->capture ? ctx->entry->file_count : ctx->seen->count;
+  if (analysis_path_seen(list, count, load_path)) return true;
+  if (ctx->capture) {
+    if (!analysis_path_push(&ctx->entry->files, &ctx->entry->file_count, &ctx->entry->file_capacity, load_path)) {
+      ctx->oom = true;
+      return false;
+    }
+  } else {
+    if (!analysis_path_push(&ctx->seen->items, &ctx->seen->count, &ctx->seen->capacity, load_path)) {
+      ctx->oom = true;
+      return false;
+    }
+  }
+  *ctx->hash ^= analysis_stat(load_path);
+  return true;
+}
+static bool analysis_scan_disk_loads(const char *path, AnalysisLoadCtx *ctx) {
+  FILE *f = fopen(path, "rb");
+  if (!f) return true;
+  if (fseek(f, 0, SEEK_END)) { fclose(f); return true; }
+  long size = ftell(f);
+  if (size <= 0 || (unsigned long)size > DYN_MAX_LOAD_BYTES || fseek(f, 0, SEEK_SET)) {
+    fclose(f);
+    return true;
+  }
+  char stack_buf[4096];
+  char *buf = (size_t)size <= sizeof(stack_buf) ? stack_buf : malloc((size_t)size);
+  if (!buf) {
+    fclose(f);
+    return false;
+  }
+  size_t got = fread(buf, 1, (size_t)size, f);
+  bool read_ok = got == (size_t)size && !ferror(f);
+  fclose(f);
+  if (read_ok)
+    (void)dyn_load_scan(path, buf, got, analysis_load_visit, ctx);
+  if (buf != stack_buf) free(buf);
+  return !ctx->oom;
 }
 /* Keep a file inventory while directory membership is unchanged. File stats
    still run on every hit, so missed watcher events cannot preserve stale text.
@@ -308,43 +425,58 @@ static bool analysis_fingerprint(DynAnalysisCacheEntry *entry,
     for (size_t i = 0; i < entry->file_count; ++i)
       hash ^= analysis_stat(entry->files[i]);
   } else {
-    for (size_t i = 0; i < entry->directory_count; ++i) {
+    AnalysisPathList seen = {0};
+    AnalysisLoadCtx load_ctx = {.entry = entry, .seen = &seen, .hash = &hash, .capture = capture};
+    bool ok = true;
+    for (size_t i = 0; ok && i < entry->directory_count; ++i) {
       const char *directory = entry->directories[i];
       /* Stamp before scanning: a concurrent membership change forces another
          scan. A mismatched fingerprint evicts this entry, including its
          inventory. */
       entry->directory_stamps[i] = analysis_stat(directory);
       DIR *dir = opendir(directory);
-      if (!dir)
-        return false;
+      if (!dir) {
+        ok = false;
+        break;
+      }
       struct dirent *item;
       while ((item = readdir(dir))) {
         size_t length = strlen(item->d_name);
-        if (strcmp(item->d_name, "dyn.project") &&
-            strcmp(item->d_name, "dyn.dcf") &&
-            (length < 4 || strcmp(item->d_name + length - 4, ".dyn")))
+        bool is_dyn = length >= 4 && !strcmp(item->d_name + length - 4, ".dyn");
+        if (!is_dyn &&
+            strcmp(item->d_name, "dyn.project") &&
+            strcmp(item->d_name, "dyn.dcf"))
           continue;
         char *path = dyn_path_join(directory, item->d_name);
         if (!path) {
-          closedir(dir);
-          return false;
+          ok = false;
+          break;
         }
-        hash ^= analysis_stat(path);
-        if (capture) {
-          char **files =
-              realloc(entry->files, (entry->file_count + 1) * sizeof(*files));
-          if (!files) {
+        char *const *list = capture ? entry->files : seen.items;
+        size_t lcount = capture ? entry->file_count : seen.count;
+        if (!analysis_path_seen(list, lcount, path)) {
+          bool pushed = capture
+                            ? analysis_path_push(&entry->files, &entry->file_count, &entry->file_capacity, path)
+                            : analysis_path_push(&seen.items, &seen.count, &seen.capacity, path);
+          if (!pushed) {
             free(path);
-            closedir(dir);
-            return false;
+            ok = false;
+            break;
           }
-          entry->files = files;
-          entry->files[entry->file_count++] = path;
-        } else
+          hash ^= analysis_stat(path);
+        }
+        if (is_dyn && !analysis_scan_disk_loads(path, &load_ctx)) {
           free(path);
+          ok = false;
+          break;
+        }
+        free(path);
       }
       closedir(dir);
     }
+    for (size_t i = 0; i < seen.count; ++i) free(seen.items[i]);
+    free(seen.items);
+    if (!ok) return false;
   }
   for (size_t i = 0; i < entry->directory_count; ++i)
     for (size_t j = 0; j < count; ++j) {
@@ -448,8 +580,6 @@ DynAnalysisSnapshot *dyn_analysis_cache_put(
       calloc(entry->directory_count, sizeof(*entry->directory_stamps));
   if (!entry->directory_stamps)
     goto fail;
-  for (size_t i = 0; i < entry->directory_count; ++i)
-    entry->directory_stamps[i] = analysis_stat(entry->directories[i]);
   if (!analysis_fingerprint(entry, inputs, count, &entry->fingerprint, true))
     goto fail;
   if (diagnostics) {

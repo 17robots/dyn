@@ -4,6 +4,7 @@
 #include "dyn_compact.h"
 #include "syntax_depth.h"
 #include <ctype.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -414,25 +415,43 @@ static bool format_continues(const char *code, size_t length) {
   return false;
 }
 
-static char *format_reindent(const char *text, size_t length, size_t *result_length) {
-  size_t lines = 1, capacity = 0;
-  for (size_t i = 0; i < length; ++i) {
-    lines += text[i] == '\n';
-    capacity += text[i] == '(' || text[i] == '[' || text[i] == '{';
+typedef struct {
+  char *data;
+  size_t len, cap;
+} FormatBuf;
+
+static bool format_buf_reserve(FormatBuf *buf, size_t add) {
+  if (add > SIZE_MAX - buf->len - 1) return false;
+  size_t need = buf->len + add + 1;
+  if (need <= buf->cap) return true;
+  size_t ncap = buf->cap ? buf->cap : 64;
+  while (ncap < need) {
+    if (ncap > SIZE_MAX / 2) { ncap = need; break; }
+    ncap *= 2;
   }
+  char *grown = realloc(buf->data, ncap);
+  if (!grown) return false;
+  buf->data = grown;
+  buf->cap = ncap;
+  return true;
+}
+
+static char *format_reindent(const char *text, size_t length, size_t *result_length) {
+  size_t capacity = 0;
+  for (size_t i = 0; i < length; ++i)
+    capacity += text[i] == '(' || text[i] == '[' || text[i] == '{';
   FormatBracket *stack = malloc((capacity + 1) * sizeof(*stack));
   char *code = malloc(length + 1);
-  /* Each line gains at most two spaces per open bracket plus one level. */
-  size_t limit = length + 1 + lines * 2 * (capacity + 2);
-  char *out = stack && code ? malloc(limit) : NULL;
-  if (!out) {
+  FormatBuf out = {0};
+  if (!stack || !code || !format_buf_reserve(&out, length)) {
     free(stack);
     free(code);
+    free(out.data);
     return NULL;
   }
-  size_t depth = 0, at = 0;
+  size_t depth = 0;
   unsigned previous_statement = 0;
-  bool in_block = false, in_raw = false, continued = false, balanced = true;
+  bool in_block = false, in_raw = false, continued = false, balanced = true, oom = false;
   for (size_t start = 0; start < length;) {
     size_t end = start;
     while (end < length && text[end] != '\n')
@@ -441,8 +460,9 @@ static char *format_reindent(const char *text, size_t length, size_t *result_len
     while (first < end && (text[first] == ' ' || text[first] == '\t'))
       ++first;
     if (in_raw) {
-      memcpy(out + at, text + start, end - start);
-      at += end - start;
+      if (!format_buf_reserve(&out, end - start)) { oom = true; break; }
+      memcpy(out.data + out.len, text + start, end - start);
+      out.len += end - start;
       size_t resume = start;
       while (resume < end && text[resume] != '`') ++resume;
       if (resume < end) {
@@ -478,8 +498,9 @@ static char *format_reindent(const char *text, size_t length, size_t *result_len
       }
     } else if (in_block || first == end) {
       size_t from = in_block ? start : end;
-      memcpy(out + at, text + from, end - from);
-      at += end - from;
+      if (!format_buf_reserve(&out, end - from)) { oom = true; break; }
+      memcpy(out.data + out.len, text + from, end - from);
+      out.len += end - from;
       for (size_t i = start; in_block && i + 1 < end; ++i)
         if (text[i] == '*' && text[i + 1] == '/')
           in_block = false;
@@ -498,10 +519,13 @@ static char *format_reindent(const char *text, size_t length, size_t *result_len
          open when the line began returns to that bracket's statement, so
          `right: i64) i64 {` opens its body at the signature's level. */
       size_t floor = depth;
-      memset(out + at, ' ', 2 * (size_t)indent);
-      at += 2 * (size_t)indent;
-      memcpy(out + at, text + first, end - first);
-      at += end - first;
+      size_t spaces = 2 * (size_t)indent;
+      size_t slice = end - first;
+      if (spaces > SIZE_MAX - slice || !format_buf_reserve(&out, spaces + slice)) { oom = true; break; }
+      memset(out.data + out.len, ' ', spaces);
+      out.len += spaces;
+      memcpy(out.data + out.len, text + first, slice);
+      out.len += slice;
       size_t code_length = 0;
       for (size_t i = first; i < end; ++i) {
         char c = text[i];
@@ -570,21 +594,23 @@ static char *format_reindent(const char *text, size_t length, size_t *result_len
       continued = format_continues(code, code_length);
       previous_statement = statement;
     }
-    if (end < length)
-      out[at++] = '\n';
+    if (end < length) {
+      if (!format_buf_reserve(&out, 1)) { oom = true; break; }
+      out.data[out.len++] = '\n';
+    }
     start = end + 1;
     if (!balanced)
       break;
   }
   free(stack);
   free(code);
-  if (!balanced || depth || in_block || in_raw) {
-    free(out);
+  if (oom || !balanced || depth || in_block || in_raw) {
+    free(out.data);
     return NULL;
   }
-  out[at] = 0;
-  *result_length = at;
-  return out;
+  out.data[out.len] = 0;
+  *result_length = out.len;
+  return out.data;
 }
 
 /* Canonical layout: one statement per line, a space after each comma, two-space
@@ -716,7 +742,14 @@ static int replace_file(const DynSource *s, const char *text, size_t length) {
   size_t done = 0;
   while (done < length) {
     ssize_t wrote = write(fd, text + done, length - done);
-    if (wrote <= 0) {
+    if (wrote < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      unlink(temporary);
+      free(temporary);
+      return 2;
+    }
+    if (wrote == 0) {
       close(fd);
       unlink(temporary);
       free(temporary);
@@ -1141,6 +1174,8 @@ int dyn_docs_directory(const char *directory, bool json) {
     }
     if (json) fputs("],\"declarations\":[", out);
     bool declaration_comma = false;
+    uint32_t cursor = 0;
+    unsigned row = 0, column = 0;
     for (uint32_t wrapper = nodes[tree->root].first; wrapper != UINT32_MAX; wrapper = nodes[wrapper].next) {
       uint32_t name = dyn_compact_name(tree, wrapper);
       if (name == UINT32_MAX || !(nodes[wrapper].flags & EXP_PUBLIC)) continue;
@@ -1159,9 +1194,9 @@ int dyn_docs_directory(const char *directory, bool json) {
         for (uint32_t child = value->first; child != UINT32_MAX; child = nodes[child].next)
           if (nodes[child].kind == SRC_BLOCK) { end = nodes[child].start; break; }
       uint32_t ns = nodes[name].start, ne = nodes[name].end;
-      unsigned row = 0, column = 0;
-      for (uint32_t at = 0; at < start; ++at) {
-        if (source->text[at] == '\n') { ++row; column = 0; }
+      if (start < cursor) { cursor = 0; row = 0; column = 0; }
+      for (; cursor < start; ++cursor) {
+        if (source->text[cursor] == '\n') { ++row; column = 0; }
         else ++column;
       }
       while (end > start && isspace((unsigned char)source->text[end - 1])) --end;
@@ -1246,7 +1281,8 @@ typedef struct {
   size_t count, capacity;
 } DocsModules;
 
-static void docs_collect_modules(const char *fs_dir, const char *mod_path, DocsModules *out) {
+static void docs_collect_modules(const char *fs_dir, const char *mod_path, DocsModules *out, unsigned depth) {
+  if (depth >= 64) return;
   DIR *d = opendir(fs_dir);
   if (!d) return;
   bool has_dyn = false;
@@ -1262,9 +1298,9 @@ static void docs_collect_modules(const char *fs_dir, const char *mod_path, DocsM
     char sub_fs[4096], sub_mod[512];
     if (snprintf(sub_fs, sizeof(sub_fs), "%s/%s", fs_dir, ent->d_name) >= (int)sizeof(sub_fs)) continue;
     struct stat st;
-    if (stat(sub_fs, &st) == 0 && S_ISDIR(st.st_mode)) {
+    if (lstat(sub_fs, &st) == 0 && S_ISDIR(st.st_mode)) {
       if (snprintf(sub_mod, sizeof(sub_mod), "%s/%s", mod_path, ent->d_name) < (int)sizeof(sub_mod))
-        docs_collect_modules(sub_fs, sub_mod, out);
+        docs_collect_modules(sub_fs, sub_mod, out, depth + 1);
     }
   }
   closedir(d);
@@ -1292,26 +1328,38 @@ int dyn_docs_list(const char *search) {
   fprintf(stderr, "error: docs requires a module name, directory, or .dyn file\n");
   return 2;
 #else
-  char *probe = dyn_module_resolve_sdk("core/bytes");
+  static const struct { const char *query; const char *suffix; } probes[] = {
+    {"core/bytes", "/core/bytes"},
+    {"std/io", "/std/io"},
+    {"core/", "/core"},
+    {"std/", "/std"},
+    {"core", "/core"},
+    {"std", "/std"},
+  };
+  char *probe = NULL;
+  for (size_t i = 0; i < sizeof(probes) / sizeof(*probes); ++i) {
+    char *candidate = dyn_module_resolve_sdk(probes[i].query);
+    if (!candidate) continue;
+    size_t plen = strlen(candidate);
+    while (plen > 1 && candidate[plen - 1] == '/') candidate[--plen] = '\0';
+    size_t slen = strlen(probes[i].suffix);
+    if (plen > slen && !strcmp(candidate + plen - slen, probes[i].suffix)) {
+      candidate[plen - slen] = '\0';
+      probe = candidate;
+      break;
+    }
+    free(candidate);
+  }
   if (!probe) {
     fprintf(stderr, "error: cannot locate Dyn SDK\n");
     return 2;
   }
-  size_t plen = strlen(probe);
-  const char *suffix = "/core/bytes";
-  size_t slen = strlen(suffix);
-  if (plen <= slen || strcmp(probe + plen - slen, suffix)) {
-    free(probe);
-    fprintf(stderr, "error: cannot locate Dyn SDK root\n");
-    return 2;
-  }
-  probe[plen - slen] = '\0';
   static const char *const layers[] = {"core", "heap", "std", "vendor"};
   DocsModules mods = {0};
   for (size_t i = 0; i < sizeof(layers) / sizeof(*layers); ++i) {
     char layer_dir[4096];
     if (snprintf(layer_dir, sizeof(layer_dir), "%s/%s", probe, layers[i]) < (int)sizeof(layer_dir))
-      docs_collect_modules(layer_dir, layers[i], &mods);
+      docs_collect_modules(layer_dir, layers[i], &mods, 0);
   }
   qsort(mods.items, mods.count, sizeof(*mods.items), docs_cmp_str);
   if (!search || !*search) {

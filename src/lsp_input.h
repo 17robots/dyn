@@ -16,25 +16,48 @@ static char *lsp_input_next(LspInput *input, bool wait) {
   for (;;) {
     size_t header_end = 0, body_length = 0;
     if (input->length) {
-      char *end = strstr(input->data, "\r\n\r\n");
-      if (end) header_end = (size_t)(end - input->data) + 4;
-      else if ((end = strstr(input->data, "\n\n")))
-        header_end = (size_t)(end - input->data) + 2;
+      size_t scan = input->length < header_limit ? input->length : header_limit;
+      for (size_t i = 0; i < scan; ++i) {
+        if (i + 3 < scan && input->data[i] == '\r' &&
+            input->data[i + 1] == '\n' && input->data[i + 2] == '\r' &&
+            input->data[i + 3] == '\n') {
+          header_end = i + 4;
+          break;
+        }
+        if (i + 1 < scan && input->data[i] == '\n' &&
+            input->data[i + 1] == '\n') {
+          header_end = i + 2;
+          break;
+        }
+      }
       if (header_end) {
+        if (memchr(input->data, 0, header_end)) {
+          input->failed = true;
+          return NULL;
+        }
         const char *line = input->data, *stop = input->data + header_end;
         bool found = false;
         while (line < stop) {
-          if (!strncasecmp(line, "Content-Length:", 15)) {
+          if ((size_t)(stop - line) >= 15 &&
+              !strncasecmp(line, "Content-Length:", 15)) {
             const char *number = line + 15;
-            while (*number == ' ' || *number == '\t') ++number;
+            while (number < stop && (*number == ' ' || *number == '\t'))
+              ++number;
             char *tail;
             errno = 0;
             unsigned long long value = strtoull(number, &tail, 10);
-            if (found || !isdigit((unsigned char)*number) || tail == number ||
-                errno || !value || value > limit || (*tail != '\r' && *tail != '\n')) {
-              input->failed = true; return NULL;
+            const char *after = tail;
+            while (after < stop && (*after == ' ' || *after == '\t'))
+              ++after;
+            if (found || number >= stop || !isdigit((unsigned char)*number) ||
+                tail == number || errno || !value || value > limit ||
+                after >= stop || (*after != '\r' && *after != '\n') ||
+                (*after == '\r' && (after + 1 >= stop || after[1] != '\n'))) {
+              input->failed = true;
+              return NULL;
             }
-            body_length = (size_t)value; found = true;
+            body_length = (size_t)value;
+            found = true;
           }
           const char *next = memchr(line, '\n', (size_t)(stop - line));
           if (!next) break;
@@ -65,12 +88,14 @@ static char *lsp_input_next(LspInput *input, bool wait) {
     if (!wait) {
       DWORD available = 0;
       HANDLE handle = (HANDLE)_get_osfhandle(STDIN_FILENO);
-      if (GetFileType(handle) == FILE_TYPE_PIPE) {
-        if (!PeekNamedPipe(handle, NULL, 0, NULL, &available, NULL)) {
-          input->eof = true; continue;
-        }
-        if (!available) return NULL;
+      if (handle == INVALID_HANDLE_VALUE ||
+          GetFileType(handle) != FILE_TYPE_PIPE)
+        return NULL;
+      if (!PeekNamedPipe(handle, NULL, 0, NULL, &available, NULL)) {
+        input->eof = true;
+        continue;
       }
+      if (!available) return NULL;
     }
 #else
     struct pollfd fd = {.fd = STDIN_FILENO, .events = POLLIN};

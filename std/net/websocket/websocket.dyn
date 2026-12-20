@@ -206,7 +206,7 @@ pub fn validate_upgrade_response(response: []const u8, key: []const u8) !io.IoEr
   accept_header := try ws_header(head_bytes, "Sec-WebSocket-Accept")
   expected: [28]u8
   expected_accept := accept(expected[..], key)
-  if !ws_header_has_token(upgrade, "websocket") || !ws_header_has_token(connection_header, "Upgrade") || !bytes.equal(accept_header, expected_accept) {
+  if expected_accept.len == 0 || !ws_header_has_token(upgrade, "websocket") || !ws_header_has_token(connection_header, "Upgrade") || !bytes.equal(accept_header, expected_accept) {
     fail .InvalidInput
   }
 }

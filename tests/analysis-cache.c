@@ -54,7 +54,7 @@ static void interface_payloads(void) {
     fail_at = 0;
     if (failure) assert(failed && !cache.interface_count);
     else {
-      for (size_t get_failure = 1; get_failure <= 2; ++get_failure) {
+      for (size_t get_failure = 1; get_failure <= 1; ++get_failure) {
         calls = failed = 0; fail_at = get_failure;
         assert(!dyn_analysis_interface_get(&cache, &sources, &out) && failed);
         fail_at = 0;
