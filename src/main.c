@@ -1868,7 +1868,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
   if (options->timings) fprintf(stderr, "timing codegen %.3f ms\n", elapsed_ms(phase));
   phase = timer_start();
   if (!result && !options->no_link)
-    result = options->shared ? dyn_link_shared(&context, object, output, options->link_inputs, options->link_input_count, options->verbose) : dyn_link_executable(&context, object, output, options->link_inputs, options->link_input_count, options->release, options->verbose);
+    result = options->shared ? dyn_link_shared(&context, object, output, options->link_inputs, options->link_input_count, options->verbose) : dyn_link_executable(&context, object, output, options->link_inputs, options->link_input_count, options->release, options->no_pie, options->verbose);
   /* A browser app (no --shared): its JavaScript glue and page beside it. */
   if (!result && !options->no_link && !options->shared && !strcmp(context.target->kernel, "browser")) {
     char directory[4096];

@@ -55,7 +55,7 @@ void dyn_cli_help(const char *command) {
     if (!strcmp(command, "build") || !strcmp(command, "run")) {
       printf("Usage: dyn %s [options] <directory|file.dyn>%s\n\n"
              "Options: --debug  --release  -o, --output <path>  --watch  --target <t>  --no-cache\n"
-             "         --no-check-overflow  --check-memory  --race  --strict  --no-float  --link <file>\n",
+             "         --no-check-overflow  --check-memory  --race  --strict  --no-float  --pie  --no-pie  --link <file>\n",
              command, !strcmp(command, "run") ? " [program-args...]" : "");
       return;
     }
@@ -107,7 +107,7 @@ void dyn_cli_help(const char *command) {
       "  get      fetch dyn.dcf's dependencies into deps/, pinned in dyn.lock (-u updates, --offline, --check)\n"
       "  help     show help (dyn help <command>)\n  version  show version\n\n"
       "Build options:\n  -o, --output <path>  --debug  --release  --debug-info  --watch\n"
-      "  --emit-object  --emit-asm  --emit-ir  --no-link  --shared\n"
+      "  --emit-object  --emit-asm  --emit-ir  --no-link  --shared  --pie  --no-pie\n"
       "  --target <name>  (e.g. x86_64-linux, aarch64-macos, x86_64-windows, wasm32-wasi, riscv64-none)\n"
       "  --targets <a,b,...>  --all-targets  (check and fix: once per target, so every target's #target files are seen)\n"
       "  --jobs <1..256>  --max-work <positive frontend work units>\n"
@@ -155,7 +155,7 @@ static bool is_run_compiler_option(const char *a) {
     "--target", "--link", "--diagnostics", "--jobs", "--max-work",
     "--cpu", "--opt-level", "--sample-profile", "--profile-generate", "--profile-use",
     "--backend", "--board", "--runtime", "--linker-script", "--opt-remarks",
-    "--emit-ir", "--emit-object", "--emit-asm", "--no-link", "--shared",
+    "--emit-ir", "--emit-object", "--emit-asm", "--no-link", "--shared", "--pie", "--no-pie",
     "--check-overflow", "--no-check-overflow", "--no-float", "--check-memory",
     "--race", "--strict", "--debug", "--no-lto", "--release", "--debug-info", "--quiet",
     "--verbose", "--timings", "--no-cache", "--"
@@ -365,6 +365,10 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       o->no_link = true;
     else if (strcmp(a, "--shared") == 0)
       o->shared = true;
+    else if (strcmp(a, "--pie") == 0)
+      o->no_pie = false;
+    else if (strcmp(a, "--no-pie") == 0)
+      o->no_pie = true;
     else if (strcmp(a, "--") == 0 && !strcmp(o->command, "run")) {
       /* `dyn run --release -- script.dyn ARGS`: the word after -- is the
          input when none came before. */

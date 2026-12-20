@@ -26,7 +26,7 @@ static inline FnCache *fn_cache_open(BackendContext *ctx, const DynSource *sourc
 #include <unistd.h>
 #include "dyn_cache_dir.h"
 
-#define FN_CACHE_MAGIC UINT64_C(0x44594e464e433033) /* "DYNFNC03" */
+#define FN_CACHE_MAGIC UINT64_C(0x44594e464e433034) /* "DYNFNC04" */
 #define FN_CACHE_DUPLICATE UINT32_MAX
 
 typedef struct {
@@ -556,6 +556,7 @@ static uint64_t fn_cache_config_key(const BackendContext *ctx, const DynSource *
                    ((uint64_t)(ctx->stack_limit_global != 0) << 25) |
                    ((uint64_t)ctx->bmi2 << 26) | ((uint64_t)ctx->sse41 << 27) |
                    ((uint64_t)ctx->fma << 28) | ((uint64_t)(ctx->dwarf != NULL) << 29) |
+                   ((uint64_t)ctx->runtime_support << 30) |
                    ((uint64_t)ctx->asm_kernel << 32);
   fn_hash_u64(&h, flags);
   fn_hash_u64(&h, ctx->bare_stack_limit);

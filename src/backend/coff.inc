@@ -376,7 +376,7 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
   /* Null, the .rodata section symbol and, with debug info, the .text and DWARF
      section symbols; COFF section symbols replace them all. */
   bool has_tls = ctx->tdata_image.n > 0 || ctx->tbss_size > 0;
-  unsigned section_symbols = ctx->dwarf ? 7 : 2;
+  unsigned section_symbols = ctx->dwarf ? 3 + BACKEND_DWARF_SECTION_COUNT : 2;
   unsigned base_sections = ctx->dwarf ? COFF_SECTION_LIMIT : COFF_PDATA;
   unsigned sec_tls = has_tls ? base_sections + 1 : 0; /* 1-based COFF section number */
   unsigned section_count = base_sections + (has_tls ? 1 : 0);
@@ -424,7 +424,7 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
   size_t sizes[COFF_MAX_SECTIONS] = {ctx->text.n, ctx->rodata.n, ctx->globals_data.n, ctx->constants_data.n, ctx->data_image.n,
     xdata.n, pdata.n};
   const char *names[COFF_MAX_SECTIONS] = {".text", ".rdata", ".bss", ".rdata", ".data", ".xdata", ".pdata",
-    ".debug_info", ".debug_abbrev", ".debug_line", ".debug_frame", ".debug$S"};
+    ".debug_info", ".debug_abbrev", ".debug_line", ".debug_frame", ".debug_loc", ".debug$S"};
   uint32_t coff_aligns[5] = {
     ctx->text_align > 16 ? ctx->text_align : 16,
     ctx->rodata_align > 16 ? ctx->rodata_align : 16,

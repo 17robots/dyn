@@ -1,12 +1,16 @@
-/* Built-in Mach-O linker for arm64 macOS, so building for macOS needs no
-   external linker. Inputs are relocatable objects, ar archives, dylibs and
-   text-based stubs (.tbd); the output is a position-independent executable
+/* Built-in Mach-O linker for arm64 and x86-64 macOS, so building for macOS
+   needs no external linker. Inputs are relocatable objects, ar archives, dylibs
+   and text-based stubs (.tbd); the output is a position-independent executable
    or a dylib. Imports bind at load time through LC_DYLD_INFO_ONLY opcodes
    (no lazy binding), and the output carries the ad-hoc code signature that
    Apple silicon requires. Sections are kept whole, as the compiler's links
-   never asked for -dead_strip. Debug sections stay in the objects, and no
-   __unwind_info is written: Dyn unwinds itself and debuggers walk frame
-   pointers. Structures are read field by field so any host can link. */
+   never asked for -dead_strip. Debug sections stay in the objects while STABS
+   debug map entries point dsymutil and debuggers at them, and no __unwind_info
+   is written: Dyn unwinds itself and debuggers walk frame pointers. Structures
+   are read field by field so any host can link. */
+#if !defined(_WIN32) && !defined(_XOPEN_SOURCE) && !defined(_DARWIN_C_SOURCE) && !defined(_GNU_SOURCE)
+#define _XOPEN_SOURCE 700
+#endif
 #include "link_macho.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -21,6 +25,7 @@ enum {
   LC_SYMTAB = 0x2, LC_DYSYMTAB = 0xb, LC_LOAD_DYLIB = 0xc, LC_ID_DYLIB = 0xd, LC_LOAD_DYLINKER = 0xe,
   LC_SEGMENT_64 = 0x19, LC_UUID = 0x1b, LC_CODE_SIGNATURE = 0x1d, LC_DYLD_INFO = 0x22, LC_BUILD_VERSION = 0x32,
   N_STAB = 0xe0, N_PEXT = 0x10, N_TYPE = 0x0e, N_EXT = 0x01, N_UNDF = 0, N_ABS = 2, N_SECT = 0xe,
+  N_GSYM = 0x20, N_FUN = 0x24, N_STSYM = 0x26, N_BNSYM = 0x2e, N_ENSYM = 0x4e, N_SO = 0x64, N_OSO = 0x66,
   N_WEAK_REF = 0x40, N_WEAK_DEF = 0x80, REFERENCED_DYNAMICALLY = 0x10,
   S_ZEROFILL = 1, S_NON_LAZY_SYMBOL_POINTERS = 6, S_SYMBOL_STUBS = 8, S_GB_ZEROFILL = 12,
   S_ATTR_DEBUG = 0x02000000, S_ATTR_SOME_INSTRUCTIONS = 0x400,
@@ -67,6 +72,7 @@ struct MDylib {
 struct MSymbol {
   const char *name;
   MSection *section; /* NULL when absolute or undefined. */
+  MObject *common_owner; /* Defining object for tentative common symbols. */
   uint64_t value; /* Offset in the section, or the absolute value. */
   uint64_t common_size, common_align;
   bool defined, absolute, weak_definition, private_extern, common, referenced, strong_reference, local;
@@ -78,6 +84,11 @@ struct MSymbol {
 };
 struct MObject {
   const char *path;
+  char *oso_path;
+  uint64_t mtime;
+  bool has_dwarf;
+  const char *source_dir;
+  const char *source_name;
   MSection *sections;
   size_t section_count;
   MSymbol **symbols;
@@ -88,6 +99,8 @@ typedef struct {
   const char *path;
   const uint8_t *data;
   size_t size;
+  const uint8_t *gnu_names;
+  size_t gnu_names_size;
 } MArchive;
 typedef struct {
   char segment[17], name[17];
@@ -297,7 +310,29 @@ static char *keep_string(MLinker *linker, const char *text, size_t length) {
   copy[length] = 0;
   return (char *)keep(linker, (uint8_t *)copy);
 }
-static uint8_t *read_file(MLinker *linker, const char *path, size_t *size) {
+static char *canonical_path(MLinker *linker, const char *path) {
+#ifdef _WIN32
+  char *resolved = _fullpath(NULL, path, 0);
+#else
+  char *resolved = realpath(path, NULL);
+#endif
+  if (resolved) return (char *)keep(linker, (uint8_t *)resolved);
+  return keep_string(linker, path, strlen(path));
+}
+static char *archive_oso_path(MLinker *linker, const char *archive_path, const char *member, size_t member_len) {
+  char *base = canonical_path(linker, archive_path);
+  if (!base) return NULL;
+  size_t base_len = strlen(base);
+  char *out = malloc(base_len + member_len + 3);
+  if (!out) return NULL;
+  memcpy(out, base, base_len);
+  out[base_len] = '(';
+  memcpy(out + base_len + 1, member, member_len);
+  out[base_len + 1 + member_len] = ')';
+  out[base_len + 2 + member_len] = 0;
+  return (char *)keep(linker, (uint8_t *)out);
+}
+static uint8_t *read_file(MLinker *linker, const char *path, size_t *size, uint64_t *mtime) {
   FILE *file = fopen(path, "rb");
   if (!file) { fail(linker, "cannot open '%s'%s", path, ""); return NULL; }
   struct stat info;
@@ -305,6 +340,7 @@ static uint8_t *read_file(MLinker *linker, const char *path, size_t *size) {
   if (!stat(path, &info) && info.st_size >= 0 && (data = malloc((size_t)info.st_size + 1)) &&
       fread(data, 1, (size_t)info.st_size, file) == (size_t)info.st_size) {
     *size = (size_t)info.st_size;
+    if (mtime) *mtime = (uint64_t)info.st_mtime;
     data[*size] = 0;
   } else {
     free(data);
@@ -350,6 +386,7 @@ static bool define(MLinker *linker, MObject *object, MSymbol *symbol, MSection *
   }
   symbol->defined = true;
   symbol->common = false;
+  symbol->common_owner = NULL;
   symbol->section = section;
   symbol->value = value;
   symbol->absolute = absolute;
@@ -358,7 +395,231 @@ static bool define(MLinker *linker, MObject *object, MSymbol *symbol, MSection *
   symbol->archive_member = -1;
   return true;
 }
-static bool load_object(MLinker *linker, const char *path, const uint8_t *data, size_t size) {
+/* Peek the first DWARF compile unit DIE for DW_AT_comp_dir and DW_AT_name. */
+static bool read_uleb(const uint8_t *data, size_t size, size_t *at, uint64_t *out) {
+  uint64_t value = 0;
+  unsigned shift = 0;
+  while (*at < size) {
+    uint8_t b = data[(*at)++];
+    if (shift >= 64 || (shift == 63 && (b & 0x7e))) return false;
+    value |= (uint64_t)(b & 0x7f) << shift;
+    if (!(b & 0x80)) { *out = value; return true; }
+    shift += 7;
+  }
+  return false;
+}
+static bool skip_sleb(const uint8_t *data, size_t size, size_t *at) {
+  for (unsigned n = 0; n < 10 && *at < size; ++n)
+    if (!(data[(*at)++] & 0x80)) return true;
+  return false;
+}
+static const MSection *find_dwarf_section(const MObject *object, const char *name) {
+  for (size_t i = 0; i < object->section_count; ++i)
+    if (!strcmp(object->sections[i].segment, "__DWARF") && !strcmp(object->sections[i].name, name) &&
+        object->sections[i].data && object->sections[i].size)
+      return &object->sections[i];
+  return NULL;
+}
+static const char *dwarf_cstr(const MSection *section, uint64_t offset) {
+  if (!section || offset >= section->size) return NULL;
+  const char *s = (const char *)section->data + offset;
+  if (!memchr(s, 0, (size_t)(section->size - offset)) || !s[0]) return NULL;
+  return s;
+}
+static void extract_dwarf_source(MObject *object) {
+  const MSection *info = find_dwarf_section(object, "__debug_info");
+  const MSection *abbrev = find_dwarf_section(object, "__debug_abbrev");
+  const MSection *str = find_dwarf_section(object, "__debug_str");
+  const MSection *str_offs = find_dwarf_section(object, "__debug_str_offs");
+  const MSection *line_str = find_dwarf_section(object, "__debug_line_str");
+  if (!info || !abbrev || info->size < 12) return;
+  uint32_t unit_len = read32(info->data);
+  if (unit_len >= 0xfffffff0u || unit_len < 7) return;
+  size_t info_end = 4 + (size_t)unit_len;
+  if (info_end > info->size) info_end = info->size;
+  uint16_t version = read16(info->data + 4);
+  uint32_t abbrev_off = 0;
+  uint8_t addr_size = 8;
+  size_t p = 0;
+  if (version >= 2 && version <= 4) {
+    if (info_end < 11) return;
+    abbrev_off = read32(info->data + 6);
+    addr_size = info->data[10];
+    p = 11;
+  } else if (version == 5) {
+    if (info_end < 12) return;
+    if (info->data[6] != 1) return; /* DW_UT_compile */
+    addr_size = info->data[7];
+    abbrev_off = read32(info->data + 8);
+    p = 12;
+  } else {
+    return;
+  }
+  uint64_t die_code = 0;
+  if (!read_uleb(info->data, info_end, &p, &die_code) || !die_code) return;
+  if (abbrev_off >= abbrev->size) return;
+  size_t a = abbrev_off;
+  while (a < abbrev->size) {
+    uint64_t code = 0, tag = 0;
+    if (!read_uleb(abbrev->data, abbrev->size, &a, &code) || !code) return;
+    if (!read_uleb(abbrev->data, abbrev->size, &a, &tag) || a >= abbrev->size) return;
+    ++a; /* has_children */
+    if (code != die_code) {
+      while (a < abbrev->size) {
+        uint64_t attr = 0, form = 0;
+        if (!read_uleb(abbrev->data, abbrev->size, &a, &attr) || !read_uleb(abbrev->data, abbrev->size, &a, &form)) return;
+        if (!attr && !form) break;
+        if (form == 0x21 && !skip_sleb(abbrev->data, abbrev->size, &a)) return; /* DW_FORM_implicit_const */
+      }
+      continue;
+    }
+    if (tag != 0x11) return; /* DW_TAG_compile_unit */
+    uint64_t name_strx = 0, dir_strx = 0, str_offs_base = (version == 5 ? 8 : 0);
+    bool has_name_strx = false, has_dir_strx = false;
+    while (a < abbrev->size) {
+      uint64_t attr = 0, form = 0;
+      if (!read_uleb(abbrev->data, abbrev->size, &a, &attr) || !read_uleb(abbrev->data, abbrev->size, &a, &form)) break;
+      if (!attr && !form) break;
+      if (form == 0x21) { /* DW_FORM_implicit_const */
+        if (!skip_sleb(abbrev->data, abbrev->size, &a)) break;
+        continue;
+      }
+      for (int depth = 0; form == 0x16 && depth < 4; ++depth) { /* DW_FORM_indirect */
+        if (!read_uleb(info->data, info_end, &p, &form)) { form = 0; break; }
+      }
+      const char *str_val = NULL;
+      uint64_t uval = 0;
+      bool is_strx = false, is_uval = false;
+      switch (form) {
+      case 0x08: { /* DW_FORM_string */
+        const uint8_t *nul = memchr(info->data + p, 0, info_end - p);
+        if (!nul) goto done_attrs;
+        if (nul > info->data + p) str_val = (const char *)info->data + p;
+        p = (size_t)(nul - info->data) + 1;
+        break;
+      }
+      case 0x0e: /* DW_FORM_strp */
+        if (p + 4 > info_end) goto done_attrs;
+        str_val = dwarf_cstr(str, read32(info->data + p));
+        p += 4;
+        break;
+      case 0x1f: /* DW_FORM_line_strp */
+        if (p + 4 > info_end) goto done_attrs;
+        str_val = dwarf_cstr(line_str, read32(info->data + p));
+        p += 4;
+        break;
+      case 0x1a: /* DW_FORM_strx */
+        if (!read_uleb(info->data, info_end, &p, &uval)) goto done_attrs;
+        is_strx = true;
+        break;
+      case 0x25: /* DW_FORM_strx1 */
+        if (p + 1 > info_end) goto done_attrs;
+        uval = info->data[p++]; is_strx = true;
+        break;
+      case 0x26: /* DW_FORM_strx2 */
+        if (p + 2 > info_end) goto done_attrs;
+        uval = read16(info->data + p); p += 2; is_strx = true;
+        break;
+      case 0x27: /* DW_FORM_strx3 */
+        if (p + 3 > info_end) goto done_attrs;
+        uval = (uint64_t)info->data[p] | (uint64_t)info->data[p + 1] << 8 | (uint64_t)info->data[p + 2] << 16;
+        p += 3; is_strx = true;
+        break;
+      case 0x28: /* DW_FORM_strx4 */
+        if (p + 4 > info_end) goto done_attrs;
+        uval = read32(info->data + p); p += 4; is_strx = true;
+        break;
+      case 0x01: /* DW_FORM_addr */
+        if (p + addr_size > info_end) goto done_attrs;
+        p += addr_size;
+        break;
+      case 0x03: { /* DW_FORM_block2 */
+        if (p + 2 > info_end) goto done_attrs;
+        uint16_t n = read16(info->data + p); p += 2;
+        if (p + n > info_end) goto done_attrs;
+        p += n;
+        break;
+      }
+      case 0x04: { /* DW_FORM_block4 */
+        if (p + 4 > info_end) goto done_attrs;
+        uint32_t n = read32(info->data + p); p += 4;
+        if (n > info_end - p) goto done_attrs;
+        p += n;
+        break;
+      }
+      case 0x09: case 0x18: { /* DW_FORM_block / DW_FORM_exprloc */
+        uint64_t n = 0;
+        if (!read_uleb(info->data, info_end, &p, &n) || n > info_end - p) goto done_attrs;
+        p += (size_t)n;
+        break;
+      }
+      case 0x0a: { /* DW_FORM_block1 */
+        if (p + 1 > info_end) goto done_attrs;
+        uint8_t n = info->data[p++];
+        if (n > info_end - p) goto done_attrs;
+        p += n;
+        break;
+      }
+      case 0x0b: case 0x0c: case 0x11: case 0x29: /* data1, flag, ref1, addrx1 */
+        if (p + 1 > info_end) goto done_attrs;
+        p += 1;
+        break;
+      case 0x05: case 0x12: case 0x2a: /* data2, ref2, addrx2 */
+        if (p + 2 > info_end) goto done_attrs;
+        p += 2;
+        break;
+      case 0x2b: /* addrx3 */
+        if (p + 3 > info_end) goto done_attrs;
+        p += 3;
+        break;
+      case 0x06: case 0x13: case 0x17: case 0x2c: /* data4, ref4, sec_offset, addrx4 */
+        if (p + 4 > info_end) goto done_attrs;
+        uval = read32(info->data + p); is_uval = true;
+        p += 4;
+        break;
+      case 0x07: case 0x14: case 0x20: /* data8, ref8, ref_sig8 */
+        if (p + 8 > info_end) goto done_attrs;
+        p += 8;
+        break;
+      case 0x1e: /* data16 */
+        if (p + 16 > info_end) goto done_attrs;
+        p += 16;
+        break;
+      case 0x0d: /* sdata */
+        if (!skip_sleb(info->data, info_end, &p)) goto done_attrs;
+        break;
+      case 0x0f: case 0x15: case 0x1b: case 0x22: case 0x23: /* udata, ref_udata, addrx, loclistx, rnglistx */
+        if (!read_uleb(info->data, info_end, &p, &uval)) goto done_attrs;
+        break;
+      case 0x19: /* DW_FORM_flag_present */
+        break;
+      default:
+        goto done_attrs;
+      }
+      if (attr == 0x03) { /* DW_AT_name */
+        if (str_val) object->source_name = str_val;
+        else if (is_strx) { name_strx = uval; has_name_strx = true; }
+      } else if (attr == 0x1b) { /* DW_AT_comp_dir */
+        if (str_val) object->source_dir = str_val;
+        else if (is_strx) { dir_strx = uval; has_dir_strx = true; }
+      } else if (attr == 0x72 && is_uval) { /* DW_AT_str_offsets_base */
+        str_offs_base = uval;
+      }
+    }
+  done_attrs:
+    if (str_offs && str) {
+      if (has_name_strx && !object->source_name && name_strx <= (UINT64_MAX - str_offs_base) / 4 &&
+          in_bounds(str_offs->size, str_offs_base + name_strx * 4, 4))
+        object->source_name = dwarf_cstr(str, read32(str_offs->data + str_offs_base + name_strx * 4));
+      if (has_dir_strx && !object->source_dir && dir_strx <= (UINT64_MAX - str_offs_base) / 4 &&
+          in_bounds(str_offs->size, str_offs_base + dir_strx * 4, 4))
+        object->source_dir = dwarf_cstr(str, read32(str_offs->data + str_offs_base + dir_strx * 4));
+    }
+    return;
+  }
+}
+static bool load_object(MLinker *linker, const char *path, char *oso_path, uint64_t mtime,
+                        const uint8_t *data, size_t size) {
   if (size < 32 || read32(data) != MH_MAGIC_64 || read32(data + 12) != MH_OBJECT)
     return fail(linker, "'%s' is not a 64-bit Mach-O object%s", path, "");
   uint32_t cpu = read32(data + 4);
@@ -372,6 +633,9 @@ static bool load_object(MLinker *linker, const char *path, const uint8_t *data, 
   }
   linker->objects[linker->object_count++] = object;
   object->path = path;
+  object->oso_path = oso_path ? oso_path : canonical_path(linker, path);
+  if (!object->oso_path) return fail(linker, "out of memory%s%s", "", "");
+  object->mtime = mtime;
   uint32_t commands = read32(data + 16), commands_size = read32(data + 20);
   if (!in_bounds(size, 32, commands_size)) return fail(linker, "'%s' has malformed load commands%s", path, "");
   const uint8_t *symtab = NULL;
@@ -404,6 +668,8 @@ static bool load_object(MLinker *linker, const char *path, const uint8_t *data, 
           if (!in_bounds(size, read32(h + 48), section->size)) return fail(linker, "'%s' has a section outside the file%s", path, "");
           section->data = data + read32(h + 48);
         }
+        if (!strcmp(section->segment, "__DWARF") && !strcmp(section->name, "__debug_info") && section->size > 0 && section->data)
+          object->has_dwarf = true;
         uint32_t relocation_offset = read32(h + 56), relocation_count = read32(h + 60);
         if (!in_bounds(size, relocation_offset, (uint64_t)relocation_count * 8))
           return fail(linker, "'%s' has malformed relocations%s", path, "");
@@ -448,6 +714,7 @@ static bool load_object(MLinker *linker, const char *path, const uint8_t *data, 
     }
     at += command_size;
   }
+  if (object->has_dwarf) extract_dwarf_source(object);
   if (!symtab) return true;
   uint32_t symbol_offset = read32(symtab + 8), count = read32(symtab + 12);
   uint32_t string_offset = read32(symtab + 16), string_size = read32(symtab + 20);
@@ -492,8 +759,11 @@ static bool load_object(MLinker *linker, const char *path, const uint8_t *data, 
     if (kind == N_UNDF && value) {
       /* A common definition: size in n_value, alignment in n_desc. */
       if (symbol->defined && !symbol->common) continue;
+      if (!symbol->common || value > symbol->common_size) {
+        symbol->common_size = value;
+        symbol->common_owner = object;
+      }
       symbol->common = symbol->defined = true;
-      if (value > symbol->common_size) symbol->common_size = value;
       uint64_t align = (uint64_t)1 << ((desc >> 8) & 0xf);
       if (align > symbol->common_align) symbol->common_align = align;
       continue;
@@ -542,18 +812,53 @@ static bool load_object(MLinker *linker, const char *path, const uint8_t *data, 
 }
 
 /* ar archives in GNU or BSD (__.SYMDEF) form. */
-static size_t member_header(const uint8_t *data, size_t size, size_t at, const uint8_t **body, size_t *length) {
+static uint64_t parse_ar_decimal(const uint8_t *field, size_t width) {
+  char buf[32];
+  size_t n = width < sizeof(buf) - 1 ? width : sizeof(buf) - 1;
+  memcpy(buf, field, n);
+  buf[n] = 0;
+  return (uint64_t)strtoull(buf, NULL, 10);
+}
+static size_t member_header(const uint8_t *data, size_t size, size_t at,
+                            const uint8_t *gnu_names, size_t gnu_names_size,
+                            const uint8_t **body, size_t *length,
+                            const char **name, size_t *name_len, uint64_t *mtime) {
   if (at + 60 > size) return 0;
-  size_t member_size = (size_t)strtoull((const char *)data + at + 48, NULL, 10);
+  const uint8_t *hdr = data + at;
+  size_t member_size = (size_t)parse_ar_decimal(hdr + 48, 10);
   if (member_size > size - at - 60) return 0;
-  *body = data + at + 60;
+  if (mtime) *mtime = parse_ar_decimal(hdr + 16, 12);
+  *body = hdr + 60;
   *length = member_size;
-  if (!memcmp(data + at, "#1/", 3)) {
-    size_t skip = (size_t)strtoull((const char *)data + at + 3, NULL, 10);
+  const char *mname = (const char *)hdr;
+  size_t mlen = 16;
+  if (!memcmp(hdr, "#1/", 3)) {
+    size_t skip = (size_t)parse_ar_decimal(hdr + 3, 13);
     if (skip > member_size) return 0;
+    mname = (const char *)(hdr + 60);
+    const uint8_t *nul = memchr(hdr + 60, 0, skip);
+    mlen = nul ? (size_t)(nul - (hdr + 60)) : skip;
     *body += skip;
     *length -= skip;
+  } else if (hdr[0] == '/' && hdr[1] >= '0' && hdr[1] <= '9' && gnu_names) {
+    uint64_t off = parse_ar_decimal(hdr + 1, 15);
+    if (off < gnu_names_size) {
+      const char *start = (const char *)gnu_names + off;
+      size_t rem = gnu_names_size - (size_t)off;
+      size_t k = 0;
+      while (k < rem && start[k] != '\n' && start[k] != '\0') ++k;
+      if (k && start[k - 1] == '/') --k;
+      mname = start;
+      mlen = k;
+    } else {
+      mlen = 0;
+    }
+  } else {
+    while (mlen && mname[mlen - 1] == ' ') --mlen;
+    if (mlen && mname[mlen - 1] == '/') --mlen;
   }
+  if (name) *name = mname;
+  if (name_len) *name_len = mlen;
   return at + 60 + member_size + (member_size & 1);
 }
 static bool load_archive(MLinker *linker, const char *path, const uint8_t *data, size_t size) {
@@ -561,14 +866,22 @@ static bool load_archive(MLinker *linker, const char *path, const uint8_t *data,
   if (!archives) return fail(linker, "out of memory%s%s", "", "");
   linker->archives = archives;
   size_t index = linker->archive_count++;
-  archives[index] = (MArchive){path, data, size};
+  archives[index] = (MArchive){path, data, size, NULL, 0};
   const uint8_t *body;
   size_t length;
-  size_t next = member_header(data, size, 8, &body, &length);
+  size_t next = member_header(data, size, 8, NULL, 0, &body, &length, NULL, NULL, NULL);
   if (!next) return fail(linker, "'%s' is a malformed archive%s", path, "");
   bool gnu = !memcmp(data + 8, "/               ", 16);
   bool bsd = !memcmp(data + 8, "__.SYMDEF", 9) || (!memcmp(data + 8, "#1/", 3) && size >= 77 && !memcmp(data + 68, "__.SYMDEF", 9));
   if (gnu && length >= 4) {
+    if (next + 60 <= size && !memcmp(data + next, "//              ", 16)) {
+      const uint8_t *names_body = NULL;
+      size_t names_len = 0;
+      if (member_header(data, size, next, NULL, 0, &names_body, &names_len, NULL, NULL, NULL)) {
+        archives[index].gnu_names = names_body;
+        archives[index].gnu_names_size = names_len;
+      }
+    }
     uint32_t n = (uint32_t)body[0] << 24 | (uint32_t)body[1] << 16 | (uint32_t)body[2] << 8 | body[3];
     if ((uint64_t)n * 4 + 4 > length) return fail(linker, "'%s' has a malformed symbol index%s", path, "");
     const char *names = (const char *)body + 4 + (size_t)n * 4, *end = (const char *)body + length;
@@ -612,12 +925,17 @@ static bool resolve_archives(MLinker *linker) {
       if (!symbol || symbol->defined || symbol->dylib || !symbol->strong_reference || symbol->archive_member < 0) continue;
       MArchive *archive = &linker->archives[symbol->archive];
       const uint8_t *body;
-      size_t length;
+      size_t length, member_len = 0;
+      const char *member_name = NULL;
+      uint64_t member_mtime = 0;
       size_t at = (size_t)symbol->archive_member;
       symbol->archive_member = -1;
-      if (!member_header(archive->data, archive->size, at, &body, &length))
+      if (!member_header(archive->data, archive->size, at, archive->gnu_names, archive->gnu_names_size,
+                         &body, &length, &member_name, &member_len, &member_mtime))
         return fail(linker, "'%s' has a malformed member offset%s", archive->path, "");
-      if (!load_object(linker, archive->path, body, length)) return false;
+      char *oso = archive_oso_path(linker, archive->path, member_name ? member_name : "", member_len);
+      if (!oso) return fail(linker, "out of memory%s%s", "", "");
+      if (!load_object(linker, archive->path, oso, member_mtime, body, length)) return false;
       changed = true;
     }
   }
@@ -754,12 +1072,13 @@ static bool load_input(MLinker *linker, const char *path) {
     return copy && add_dylib(linker, copy, true) ? true : fail(linker, "out of memory%s%s", "", "");
   }
   size_t size = 0;
-  uint8_t *data = read_file(linker, path, &size);
+  uint64_t mtime = 0;
+  uint8_t *data = read_file(linker, path, &size, &mtime);
   if (!data) return false;
   if (size >= 8 && !memcmp(data, "!<arch>\n", 8)) return load_archive(linker, path, data, size);
   if (size >= 32 && read32(data) == MH_MAGIC_64) {
     uint32_t type = read32(data + 12);
-    if (type == MH_OBJECT) return load_object(linker, path, data, size);
+    if (type == MH_OBJECT) return load_object(linker, path, NULL, mtime, data, size);
     if (type == MH_DYLIB) return load_dylib(linker, path, data, size);
   }
   if (size >= 4 && (!memcmp(data, "---", 3) || strstr((const char *)data, "tbd-version"))) return load_tbd(linker, path, (const char *)data, size);
@@ -1076,6 +1395,127 @@ static bool trie_write(const TrieNode *node, MBytes *out) {
 static int compare_names(const void *a, const void *b) {
   return strcmp((*(const MSymbol *const *)a)->name, (*(const MSymbol *const *)b)->name);
 }
+static bool is_code_section(const MSection *sec) {
+  return (sec->flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)) != 0 ||
+         (!strcmp(sec->segment, "__TEXT") && !strcmp(sec->name, "__text"));
+}
+static int compare_debug_symbols(const void *pa, const void *pb) {
+  const MSymbol *a = *(const MSymbol *const *)pa;
+  const MSymbol *b = *(const MSymbol *const *)pb;
+  if (a->section != b->section) {
+    if (a->section->address != b->section->address)
+      return a->section->address < b->section->address ? -1 : 1;
+    if (a->section->output != b->section->output)
+      return a->section->output < b->section->output ? -1 : 1;
+    if (a->section->offset != b->section->offset)
+      return a->section->offset < b->section->offset ? -1 : 1;
+  }
+  if (a->value != b->value) return a->value < b->value ? -1 : 1;
+  return strcmp(a->name, b->name);
+}
+static bool emit_stab(MBytes *symtab, uint32_t strx, uint8_t type, uint8_t sect, uint16_t desc, uint64_t value, size_t *count) {
+  uint8_t entry[16] = {0};
+  write32(entry, strx);
+  write32(entry + 4, (uint32_t)type | (uint32_t)sect << 8 | (uint32_t)desc << 16);
+  write64(entry + 8, value);
+  if (!bytes_append(symtab, entry, 16)) return false;
+  ++(*count);
+  return true;
+}
+static bool strtab_add(MBytes *strtab, const char *text, uint32_t *offset) {
+  if (!text || !text[0]) { *offset = 1; return true; }
+  *offset = (uint32_t)strtab->size;
+  return bytes_append(strtab, text, strlen(text) + 1);
+}
+static bool strtab_add_dir(MBytes *strtab, const char *dir, uint32_t *offset) {
+  size_t len = strlen(dir);
+  *offset = (uint32_t)strtab->size;
+  if (!bytes_append(strtab, dir, len)) return false;
+  if (len && dir[len - 1] != '/' && !bytes_byte(strtab, '/')) return false;
+  return bytes_byte(strtab, 0);
+}
+static bool emit_object_stabs(MLinker *linker, MObject *object, MBytes *symtab, MBytes *strtab, size_t *stab_count) {
+  if (!object->has_dwarf) return true;
+  MSymbol **code = NULL, **data = NULL;
+  size_t code_count = 0, code_cap = 0, data_count = 0, data_cap = 0;
+  bool ok = true;
+  for (size_t i = 0; ok && i < object->symbol_count; ++i) {
+    MSymbol *sym = object->symbols[i];
+    if (!sym || !sym->defined || sym->absolute || !sym->section || sym->section->output < 0) continue;
+    if (!sym->name || !sym->name[0] || sym->name[0] == 'l' || sym->name[0] == 'L') continue;
+    if (sym->section->object != object && sym->common_owner != object) continue;
+    if (is_code_section(sym->section)) {
+      ok = grow((void **)&code, &code_cap, code_count, sizeof(*code));
+      if (ok) code[code_count++] = sym;
+    } else {
+      ok = grow((void **)&data, &data_cap, data_count, sizeof(*data));
+      if (ok) data[data_count++] = sym;
+    }
+  }
+  if (!ok || (!code_count && !data_count)) {
+    free(code);
+    free(data);
+    return ok;
+  }
+  if (code_count > 1) qsort(code, code_count, sizeof(*code), compare_debug_symbols);
+  if (data_count > 1) qsort(data, data_count, sizeof(*data), compare_debug_symbols);
+  /* Deduplicate identical symbol entries. */
+  size_t unique_code = 0;
+  for (size_t i = 0; i < code_count; ++i)
+    if (!unique_code || code[i] != code[unique_code - 1]) code[unique_code++] = code[i];
+  size_t unique_data = 0;
+  for (size_t i = 0; i < data_count; ++i)
+    if (!unique_data || data[i] != data[unique_data - 1]) data[unique_data++] = data[i];
+  /* Opening N_SO (non-empty) and N_OSO. */
+  const char *oso = object->oso_path ? object->oso_path : object->path;
+  uint32_t off = 1;
+  if (object->source_dir && object->source_dir[0] && object->source_name && object->source_name[0] &&
+      object->source_name[0] != '/') {
+    ok = ok && strtab_add_dir(strtab, object->source_dir, &off) && emit_stab(symtab, off, N_SO, 0, 0, 0, stab_count);
+    ok = ok && strtab_add(strtab, object->source_name, &off) && emit_stab(symtab, off, N_SO, 0, 0, 0, stab_count);
+  } else {
+    const char *so_name = (object->source_name && object->source_name[0]) ? object->source_name : oso;
+    ok = ok && strtab_add(strtab, so_name, &off) && emit_stab(symtab, off, N_SO, 0, 0, 0, stab_count);
+  }
+  uint8_t oso_sect = linker->cpu == CPU_X86_64 ? 3 : 0;
+  ok = ok && strtab_add(strtab, oso, &off) && emit_stab(symtab, off, N_OSO, oso_sect, 1, object->mtime, stab_count);
+  /* Code symbols: N_BNSYM, N_FUN(addr), N_FUN(size), N_ENSYM. */
+  for (size_t i = 0; ok && i < unique_code; ) {
+    MSection *sec = code[i]->section;
+    size_t end = i + 1;
+    while (end < unique_code && code[end]->section == sec) ++end;
+    uint8_t ordinal = (uint8_t)linker->outputs[sec->output].ordinal;
+    for (size_t k = i; ok && k < end; ++k) {
+      size_t next = k + 1;
+      while (next < end && code[next]->value == code[k]->value) ++next;
+      uint64_t next_off = next < end ? code[next]->value : sec->size;
+      uint64_t size = next_off >= code[k]->value ? next_off - code[k]->value : 0;
+      uint64_t addr = sec->address + code[k]->value;
+      ok = ok && emit_stab(symtab, 1, N_BNSYM, ordinal, 0, addr, stab_count) &&
+                 strtab_add(strtab, code[k]->name, &off) &&
+                 emit_stab(symtab, off, N_FUN, ordinal, 0, addr, stab_count) &&
+                 emit_stab(symtab, 1, N_FUN, 0, 0, size, stab_count) &&
+                 emit_stab(symtab, 1, N_ENSYM, ordinal, 0, size, stab_count);
+    }
+    i = end;
+  }
+  /* Data symbols: N_GSYM for exported globals, N_STSYM for local/private_extern. */
+  for (size_t i = 0; ok && i < unique_data; ++i) {
+    MSymbol *sym = data[i];
+    uint8_t ordinal = (uint8_t)linker->outputs[sym->section->output].ordinal;
+    uint64_t addr = sym->section->address + sym->value;
+    ok = ok && strtab_add(strtab, sym->name, &off);
+    if (!sym->local && !sym->private_extern)
+      ok = ok && emit_stab(symtab, off, N_GSYM, 0, 0, 0, stab_count);
+    else
+      ok = ok && emit_stab(symtab, off, N_STSYM, ordinal, 0, addr, stab_count);
+  }
+  /* Closing N_SO. */
+  ok = ok && emit_stab(symtab, 1, N_SO, 1, 0, 0, stab_count);
+  free(code);
+  free(data);
+  return ok;
+}
 
 /* Instruction fields. */
 static bool fits(int64_t value, int bits) { return value >= -((int64_t)1 << (bits - 1)) && value < ((int64_t)1 << (bits - 1)); }
@@ -1323,6 +1763,7 @@ static bool write_output(MLinker *linker, const char *entry_name, const char *in
   if (import_count) qsort(imports, import_count, sizeof(*imports), compare_names);
   MBytes symtab = {0}, strtab = {0}, indirect = {0}, rebase = {0}, bind = {0}, trie = {0};
   ok = ok && bytes_append(&strtab, " ", 2);
+  size_t stab_count = 0;
   MSymbol **groups[3] = {locals, exports, imports};
   size_t counts[3] = {local_count, export_count, import_count};
   for (int g = 0; ok && g < 3; ++g) {
@@ -1345,7 +1786,12 @@ static bool write_output(MLinker *linker, const char *entry_name, const char *in
       symbol->symtab = (uint32_t)(symtab.size / 16) + 1;
       ok = bytes_append(&symtab, entry, 16) && bytes_append(&strtab, symbol->name, strlen(symbol->name) + 1);
     }
+    if (g == 0) {
+      for (size_t o = 0; ok && o < linker->object_count; ++o)
+        ok = emit_object_stabs(linker, linker->objects[o], &symtab, &strtab, &stab_count);
+    }
   }
+  size_t total_locals = local_count + stab_count;
   for (size_t i = 0; ok && i < linker->stub_count; ++i) {
     uint8_t entry[4];
     write32(entry, linker->stub_symbols[i]->symtab - 1);
@@ -1442,9 +1888,9 @@ static bool write_output(MLinker *linker, const char *entry_name, const char *in
   ok = ok && bytes_append(&commands, symtab_command, 24);
   uint8_t dysymtab[80] = {0};
   write32(dysymtab, LC_DYSYMTAB); write32(dysymtab + 4, 80);
-  write32(dysymtab + 8, 0); write32(dysymtab + 12, (uint32_t)local_count);
-  write32(dysymtab + 16, (uint32_t)local_count); write32(dysymtab + 20, (uint32_t)export_count);
-  write32(dysymtab + 24, (uint32_t)(local_count + export_count)); write32(dysymtab + 28, (uint32_t)import_count);
+  write32(dysymtab + 8, 0); write32(dysymtab + 12, (uint32_t)total_locals);
+  write32(dysymtab + 16, (uint32_t)total_locals); write32(dysymtab + 20, (uint32_t)export_count);
+  write32(dysymtab + 24, (uint32_t)(total_locals + export_count)); write32(dysymtab + 28, (uint32_t)import_count);
   write32(dysymtab + 56, (uint32_t)indirect_offset); write32(dysymtab + 60, (uint32_t)(indirect.size / 4));
   ok = ok && bytes_append(&commands, dysymtab, 80);
   if (executable) {

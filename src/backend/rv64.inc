@@ -127,9 +127,46 @@ static void rv_multiply(BackendContext *c,bool checked,bool sign) {
   rv_r(c,0x33,10,10,5,0,1);
   if(checked) {if(sign)rv_i(c,0x13,7,10,0x43f,5);else rv_imm(c,7,0);rv_compare(c,6,7);}
 }
+static void rv_unix_stack_alloc(BackendContext *c, uint64_t total) {
+  if (!total) return;
+  if (!unix_stack_hardening(c) || total < 4096) {
+    rv_address(c, 2, 2, -(int64_t)total);
+    return;
+  }
+  uint64_t pages = total & ~(uint64_t)4095, rem = total & 4095u;
+  word(c, (1u << 12) | (5u << 7) | 0x37u); /* lui t0, 1 (4096) */
+  rv_imm(c, 6, pages);
+  rv_r(c, 0x33, 6, 2, 6, 0, 32);           /* sub t1, sp, t1 */
+  rv_r(c, 0x33, 2, 2, 5, 0, 32);           /* sub sp, sp, t0 */
+  rv_memory(c, true, 0, 2, 0, 3, false);   /* sd zero, 0(sp) */
+  rv_b(c, 2, 6, 1, -8);                    /* bne sp, t1, -8 */
+  if (rem) {
+    rv_address(c, 2, 2, -(int64_t)rem);
+    rv_memory(c, true, 0, 2, 0, 3, false); /* sd zero, 0(sp) */
+  }
+}
+static void rv_canary_prologue(BackendContext *c) {
+  rv_symbol(c, 5, runtime_symbol(c, RUNTIME_STACK_CHK_GUARD), 0, true);
+  rv_memory(c, false, 5, 5, 0, 3, false);  /* ld t0, 0(t0) */
+  rv_memory(c, true, 5, 8, -8, 3, false);  /* sd t0, -8(s0) */
+  rv_move(c, 5, 0);                        /* mv t0, zero */
+}
+static size_t rv_canary_check(BackendContext *c) {
+  rv_memory(c, false, 5, 8, -8, 3, false); /* ld t0, -8(s0) */
+  rv_symbol(c, 6, runtime_symbol(c, RUNTIME_STACK_CHK_GUARD), 0, true);
+  rv_memory(c, false, 6, 6, 0, 3, false);  /* ld t1, 0(t1) */
+  rv_r(c, 0x33, 5, 5, 6, 4, 0);            /* xor t0, t0, t1 */
+  rv_move(c, 6, 0);                        /* mv t1, zero */
+  rv_b(c, 5, 0, 0, 12);                    /* beq t0, zero, +12 */
+  size_t at = c->text.n;
+  word(c, 0x00000317);                     /* auipc t1, 0 */
+  rv_i(c, 0x67, 0, 6, 0, 0);               /* jalr zero, 0(t1) */
+  return at;
+}
 static void rv_enter(BackendContext *c) {
   rv_i(c,0x13,2,2,-16,0);rv_memory(c,true,8,2,0,3,false);rv_memory(c,true,1,2,8,3,false);
-  rv_move(c,8,2);rv_address(c,2,2,-(int64_t)c->frame_bytes);
+  rv_move(c,8,2);rv_unix_stack_alloc(c,c->frame_bytes);
+  if(c->has_canary) rv_canary_prologue(c);
   /* Preserve incoming banks before aggregate copies use caller-saved scratch.
      --no-float code has no float parameter and never touches fa0-fa7. */
   rv_i(c,0x13,2,2,-128,0);
@@ -139,6 +176,7 @@ static void rv_enter(BackendContext *c) {
   }
 }
 static void rv_return(BackendContext *c) {
+  if(c->has_canary) tree_record_canary_fail(c, rv_canary_check(c));
   if(c->dwarf&&!backend_dwarf_epilogue(c->dwarf,c->text.n))c->text.failed=true;
   rv_move(c,2,8);rv_memory(c,false,8,2,0,3,false);rv_memory(c,false,1,2,8,3,false);
   rv_i(c,0x13,2,2,16,0);rv_i(c,0x67,0,1,0,0);

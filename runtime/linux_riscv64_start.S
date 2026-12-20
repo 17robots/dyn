@@ -4,6 +4,86 @@
 .global _start
 _start:
     mv s0, zero
+    // Static PIE self-relocation and PT_GNU_RELRO protection.
+    la s1, __ehdr_start
+    lhu t0, 16(s1)
+    li t4, 3
+    bne t0, t4, .Lpie_done
+    ld t1, 32(s1)
+    add t1, s1, t1
+    lhu t2, 56(s1)
+    mv s2, zero
+    mv s3, zero
+    mv s4, zero
+    li t3, 0x6474e552
+.Lpie_phdr:
+    beq t2, zero, .Lpie_phdr_done
+    lwu t0, 0(t1)
+    li t4, 3
+    beq t0, t4, .Lpie_done
+    li t4, 2
+    bne t0, t4, .Lpie_check_relro
+    ld s2, 16(t1)
+    add s2, s1, s2
+    beq zero, zero, .Lpie_phdr_next
+.Lpie_check_relro:
+    bne t0, t3, .Lpie_phdr_next
+    ld s3, 16(t1)
+    add s3, s1, s3
+    ld s4, 40(t1)
+.Lpie_phdr_next:
+    addi t1, t1, 56
+    addi t2, t2, -1
+    beq zero, zero, .Lpie_phdr
+.Lpie_phdr_done:
+    beq s2, zero, .Lpie_relro
+    mv t1, zero
+    mv t2, zero
+.Lpie_dyn:
+    ld t0, 0(s2)
+    beq t0, zero, .Lpie_dyn_done
+    li t4, 7
+    bne t0, t4, .Lpie_check_relasz
+    ld t1, 8(s2)
+    add t1, s1, t1
+    beq zero, zero, .Lpie_dyn_next
+.Lpie_check_relasz:
+    li t4, 8
+    bne t0, t4, .Lpie_dyn_next
+    ld t2, 8(s2)
+.Lpie_dyn_next:
+    addi s2, s2, 16
+    beq zero, zero, .Lpie_dyn
+.Lpie_dyn_done:
+    beq t1, zero, .Lpie_relro
+    beq t2, zero, .Lpie_relro
+    li t3, 3
+    li t4, 24
+.Lpie_rela:
+    bltu t2, t4, .Lpie_relro
+    lwu t0, 8(t1)
+    bne t0, t3, .Lpie_rela_next
+    ld t5, 0(t1)
+    add t5, s1, t5
+    ld t6, 16(t1)
+    add t6, s1, t6
+    sd t6, 0(t5)
+.Lpie_rela_next:
+    addi t1, t1, 24
+    addi t2, t2, -24
+    beq zero, zero, .Lpie_rela
+.Lpie_relro:
+    beq s4, zero, .Lpie_done
+    li t4, -4096
+    and a0, s3, t4
+    add a1, s3, s4
+    and a1, a1, t4
+    bgeu a0, a1, .Lpie_done
+    sub a1, a1, a0
+    li a2, 1
+    li a7, 226
+    ecall
+.Lpie_done:
     call dyn_tls_init_main
     call main
     lga t0, exit
@@ -209,6 +289,28 @@ dyn_weak_pthread_attr_destroy:
 .weak pthread_attr_destroy
 .section .rodata
 .Lnewline: .byte 10
+.section .text.__stack_chk_fail,"ax",@progbits
+.weak __stack_chk_fail
+.type __stack_chk_fail,@function
+__stack_chk_fail:
+    la a1, .Lstack_chk_msg
+    li a2, 24
+    li a0, 2
+    li a7, 64
+    ecall
+    li a0, 134
+    li a7, 94
+    ecall
+    ebreak
+.section .rodata.__stack_chk_fail,"a",@progbits
+.Lstack_chk_msg:
+    .ascii "stack smashing detected\n"
+.section .data.__stack_chk_guard,"aw",@progbits
+.p2align 3
+.weak __stack_chk_guard
+.type __stack_chk_guard,@object
+__stack_chk_guard:
+    .quad 0x000aff0d5a3c9e00
 .section .data
 .p2align 3
 .weak __dso_handle

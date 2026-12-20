@@ -119,21 +119,57 @@ fn tls_init_block(base: usize, memsz: usize, align: usize) usize {
   if tls_needs_self_pointer() {
     #cast(*usize, tp).* = tp
   }
+  if tls_tcb_has_canary() {
+    #cast(*u64, tp + 40).* = current_stack_guard()
+  }
   return tp
 }
 
-// Minimal 16-byte self-pointer TCB used by freestanding binaries with no TLS
-// globals so %fs:0 / tpidr_el0 / tp is always non-zero and unique per thread.
-main_tp_slot: [2]usize
+// Minimal 48-byte self-pointer TCB used by freestanding binaries with no TLS
+// globals so %fs:0 / tpidr_el0 / tp is always non-zero and unique per thread,
+// with %fs:0x28 available for the x86-64 stack canary guard word.
+main_tp_slot: [6]usize
+main_stack_guard: u64
+
+fn init_stack_guard() u64 {
+  guard: u64 = 0
+  got := syscall_raw(getrandom_number(), #cast(i64, #cast(usize, &guard)), 8, 0, 0, 0, 0)
+  if got != 8 || guard == 0 {
+    guard = #cast(u64, #cast(usize, &guard)) ^ (thread_id() << 17) ^ 0x5a3c9e71b24d0f00
+  }
+  // Clear low byte (terminator canary, matching glibc) to halt C-string overreads.
+  guard = guard & ~#cast(u64, 0xff)
+  if guard == 0 { guard = 0x000aff0d5a3c9e00 }
+  return guard
+}
+
+fn current_stack_guard() u64 {
+  guard := main_stack_guard
+  if guard == 0 && tls_tcb_has_canary() {
+    cur := tls_get_tp()
+    if cur != 0 {
+      guard = #cast(*const u64, cur + 40).*
+    }
+  }
+  return guard
+}
 
 // Initializes main-thread TLS on freestanding Linux binaries (when ld.so has
 // not already configured a thread pointer).
 pub fn dyn_tls_init_main() {
   if tls_get_tp() != 0 { return }
+  guard := init_stack_guard()
+  main_stack_guard = guard
+  if !tls_tcb_has_canary() {
+    tls_set_global_canary(guard)
+  }
   memsz := __dyn_tls_memsz
   if memsz == 0 {
     tp := #cast(usize, &main_tp_slot[0])
     main_tp_slot[0] = tp
+    if tls_tcb_has_canary() {
+      #cast(*u64, tp + 40).* = guard
+    }
     tls_set_tp(tp)
     return
   }
@@ -154,12 +190,15 @@ pub fn dyn_tls_prepare_thread(stack_base: usize, stack_size: *usize) usize {
   memsz := __dyn_tls_memsz
   size := stack_size.*
   if memsz == 0 {
-    if size <= 256 + 32 { return 0 }
+    if size <= 256 + 64 { return 0 }
     top := stack_base + size
-    block := (top - 16) & ~#cast(usize, 15)
+    block := (top - 48) & ~#cast(usize, 15)
     if block <= stack_base + 256 { return 0 }
     #cast(*usize, block).* = block
     #cast(*usize, block + #sizeof(usize)).* = 0
+    if tls_tcb_has_canary() {
+      #cast(*u64, block + 40).* = current_stack_guard()
+    }
     stack_size.* = block - stack_base
     return block
   }

@@ -31,6 +31,7 @@ typedef struct {
 } DynLinkPlacement;
 typedef struct {
   bool shared; /* A shared library instead of an executable. */
+  bool pie; /* Position-independent executable (ET_DYN, base 0, RELRO). */
   const char *entry; /* Executable entry symbol. */
   const char *interpreter; /* Dynamic loader, for executables using shared libraries. */
   const char *soname; /* A shared library's DT_SONAME (Android needs one); none when NULL. */

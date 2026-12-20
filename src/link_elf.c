@@ -1,7 +1,7 @@
 /* Built-in ELF linker, so a build needs no external linker. Inputs are
    relocatable objects, ar archives, shared libraries and GNU linker scripts
-   (GROUP/INPUT/AS_NEEDED); the output is a non-PIE executable, dynamic when
-   it uses shared libraries, or a shared library. Unused sections are
+   (GROUP/INPUT/AS_NEEDED); the output is an executable (PIE or fixed-base,
+   dynamic when it uses shared libraries) or a shared library. Unused sections are
    removed, matching what the compiler previously asked ld.lld for. The host
    may be any OS, so ELF structures are read field by field instead of
    through <elf.h>. */
@@ -34,8 +34,8 @@ enum {
   DT_NULL = 0, DT_NEEDED = 1, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8,
   DT_RELAENT = 9, DT_STRSZ = 10, DT_SYMENT = 11, DT_SONAME = 14, DT_RUNPATH = 29, DT_DEBUG = 21, DT_INIT_ARRAY = 25,
   DT_FINI_ARRAY = 26, DT_INIT_ARRAYSZ = 27, DT_FINI_ARRAYSZ = 28, DT_FLAGS = 30, DF_BIND_NOW = 8,
-  DT_VERSYM = 0x6ffffff0, DT_FLAGS_1 = 0x6ffffffb, DF_1_NOW = 1, DT_VERNEED = 0x6ffffffe,
-  DT_VERNEEDNUM = 0x6fffffff,
+  DT_VERSYM = 0x6ffffff0, DT_RELACOUNT = 0x6ffffff9, DT_FLAGS_1 = 0x6ffffffb, DF_1_NOW = 1, DF_1_PIE = 0x08000000,
+  DT_VERNEED = 0x6ffffffe, DT_VERNEEDNUM = 0x6fffffff,
   GRP_COMDAT = 1,
 };
 enum {
@@ -204,7 +204,7 @@ typedef struct {
   size_t extra_count, extra_capacity;
   char **signatures;
   size_t signature_count, signature_capacity;
-  bool shared_output, dynamic, lazy_plt, bare;
+  bool shared_output, pie, has_interp, dynamic, lazy_plt, bare;
   bool class32; /* Inputs are ELF32: they were widened on load, the output is narrowed. */
   uint64_t relro_offset, relro_address, relro_size;
   uint16_t machine; /* Of the first input; all must match. */
@@ -224,7 +224,7 @@ typedef struct {
   LinkSymbol **plt_symbols, **dynsyms;
   size_t plt_count, plt_capacity, dynsym_count, dynsym_capacity;
   DynamicRelocation *relocations;
-  size_t relocation_count, relocation_capacity;
+  size_t relocation_count, relocation_capacity, relative_count;
   LinkSection synthetic[OUT_ALLOC_COUNT];
   LinkSection **copies;
   size_t copy_count, copy_capacity;
@@ -1368,7 +1368,7 @@ static bool rewrite_frames(Linker *linker, LinkSection *section) {
 static bool exported(const Linker *linker, const LinkSymbol *symbol) {
   if (!symbol->defined || (symbol->absolute && !linker->shared_output)) return false;
   if (symbol->visibility != STV_DEFAULT && symbol->visibility != STV_PROTECTED) return false;
-  return linker->shared_output || (linker->dynamic && symbol->library_reference);
+  return linker->shared_output || (linker->has_interp && symbol->library_reference);
 }
 /* The board placement an input section of this name goes to, or -1. */
 static int placement_of(const Linker *linker, const char *name) {
@@ -1636,7 +1636,7 @@ static bool preemptible(const Linker *linker, const LinkSymbol *symbol) {
      them when libc is loaded directly or transitively, while static binaries
      leave the GOT slot at zero. */
   return symbol->visibility == STV_DEFAULT &&
-         (symbol->shared || (linker->dynamic && !linker->shared_output && symbol->got && !symbol->strong_reference) ||
+         (symbol->shared || (linker->has_interp && symbol->got && !symbol->strong_reference) ||
           (linker->shared_output && symbol->referenced));
 }
 static bool function_like(const LinkSymbol *symbol) {
@@ -1734,6 +1734,17 @@ static bool plan_dynamic(Linker *linker) {
             if (use != USE_WORD)
               return fail(linker, "'%s' cannot refer to '%s' this way in a shared library; recompile with -fPIC",
                           object->path, symbol->name);
+            if (!(section->flags & SHF_WRITE))
+              return fail(linker, "'%s' has a text relocation for '%s' in a shared library; recompile with -fPIC",
+                          object->path, symbol->name);
+            if (!add_relocation(linker, section, rela->offset, linker->word_type, symbol, rela->addend)) return false;
+          } else if (linker->pie && use == USE_ABSOLUTE) {
+            return fail(linker, "'%s' uses absolute addressing for '%s' in a position-independent executable; recompile with -fPIE or link with --no-pie",
+                        object->path, symbol->name);
+          } else if (linker->pie && use == USE_WORD) {
+            if (!(section->flags & SHF_WRITE))
+              return fail(linker, "'%s' has a text relocation for '%s' in a position-independent executable; recompile with -fPIE or link with --no-pie",
+                          object->path, symbol->name);
             if (!add_relocation(linker, section, rela->offset, linker->word_type, symbol, rela->addend)) return false;
           } else if (direct && function_like(symbol)) {
             /* The PLT entry stands in as the function's address. */
@@ -1767,9 +1778,16 @@ static bool plan_dynamic(Linker *linker) {
           }
           continue;
         }
-        if (linker->shared_output && (use == USE_WORD || use == USE_ABSOLUTE) && symbol->defined && !symbol->absolute) {
+        if ((linker->shared_output || linker->pie) && (use == USE_WORD || use == USE_ABSOLUTE) && symbol->defined && !symbol->absolute) {
           if (use != USE_WORD)
-            return fail(linker, "'%s' uses absolute addressing for '%s' in a shared library; recompile with -fPIC",
+            return fail(linker, linker->shared_output
+                                    ? "'%s' uses absolute addressing for '%s' in a shared library; recompile with -fPIC"
+                                    : "'%s' uses absolute addressing for '%s' in a position-independent executable; recompile with -fPIE or link with --no-pie",
+                        object->path, symbol->name);
+          if (!(section->flags & SHF_WRITE))
+            return fail(linker, linker->shared_output
+                                    ? "'%s' has a text relocation for '%s' in a shared library; recompile with -fPIC"
+                                    : "'%s' has a text relocation for '%s' in a position-independent executable; recompile with -fPIE or link with --no-pie",
                         object->path, symbol->name);
           if (!add_relocation(linker, section, rela->offset, linker->relative_type, symbol, rela->addend)) return false;
         }
@@ -1793,7 +1811,7 @@ static bool plan_dynamic(Linker *linker) {
     bool ok = true;
     if (preemptible(linker, symbol)) {
       ok = add_relocation(linker, &linker->got, i * 8, linker->glob_dat_type, symbol, 0) && add_dynsym(linker, symbol);
-    } else if (linker->shared_output && symbol->defined && !symbol->absolute) {
+    } else if ((linker->shared_output || linker->pie) && symbol->defined && !symbol->absolute) {
       ok = add_relocation(linker, &linker->got, i * 8, linker->relative_type, symbol, 0);
     }
     if (!ok) return false;
@@ -1863,11 +1881,27 @@ static bool plan_dynamic(Linker *linker) {
     for (size_t n = 0; n < linker->need_count; ++n) any |= linker->needs[n].library == linker->shareds[i];
     libraries += any;
   }
+  /* Place RELATIVE relocations first so DT_RELACOUNT describes a contiguous prefix. */
+  linker->relative_count = 0;
+  for (size_t i = 0; i < linker->relocation_count; ++i) {
+    if (linker->relocations[i].type == linker->relative_type) {
+      if (i != linker->relative_count) {
+        DynamicRelocation tmp = linker->relocations[i];
+        linker->relocations[i] = linker->relocations[linker->relative_count];
+        linker->relocations[linker->relative_count] = tmp;
+      }
+      ++linker->relative_count;
+    }
+  }
   size_t symbols = linker->dynsym_count + 1;
-  linker->dynamic_entries = (linker->lazy_plt ? 2 : 0) + (linker->runpath ? 1 : 0) + (linker->soname ? 1 : 0) + needed + 5 + 3 + 1 + (linker->shared_output ? 0 : 1) + 2 +
+  linker->dynamic_entries = needed + (linker->has_interp ? 1 : 0) + (linker->soname ? 1 : 0) +
+                            (linker->runpath ? 1 : 0) +
                             (linker->outputs[OUT_INIT_ARRAY].count ? 2 : 0) +
-                            (linker->outputs[OUT_FINI_ARRAY].count ? 2 : 0) + (linker->need_count ? 3 : 0);
-  bool ok = (linker->shared_output || synthetic(linker, OUT_INTERP, strlen(linker->interpreter) + 1, 1)) &&
+                            (linker->outputs[OUT_FINI_ARRAY].count ? 2 : 0) +
+                            5 + 3 + (linker->relative_count ? 1 : 0) +
+                            (linker->need_count ? 3 : 0) +
+                            (linker->lazy_plt ? 4 : 2) + 1;
+  bool ok = (!linker->has_interp || synthetic(linker, OUT_INTERP, strlen(linker->interpreter) + 1, 1)) &&
             synthetic(linker, OUT_HASH, 4 * (2 + 2 * (uint64_t)symbols), 4) &&
             synthetic(linker, OUT_DYNSYM, 24 * (uint64_t)symbols, 8) &&
             synthetic(linker, OUT_DYNSTR, linker->dynstr_size, 1) &&
@@ -2852,7 +2886,7 @@ static void fill_dynamic(Linker *linker) {
 #define DYNAMIC_ENTRY(tag, value) (write64(dynamic + n * 16, (tag)), write64(dynamic + n * 16 + 8, (value)), ++n)
   for (size_t l = 0; l < linker->shared_count; ++l)
     if (linker->shareds[l]->used) DYNAMIC_ENTRY(DT_NEEDED, linker->shareds[l]->name_string);
-  if (!linker->shared_output) DYNAMIC_ENTRY(DT_DEBUG, 0);
+  if (linker->has_interp) DYNAMIC_ENTRY(DT_DEBUG, 0);
   if (linker->soname) DYNAMIC_ENTRY(DT_SONAME, linker->soname_string);
   if (linker->runpath) DYNAMIC_ENTRY(DT_RUNPATH, linker->runpath_string);
   if (linker->outputs[OUT_INIT_ARRAY].count) {
@@ -2871,6 +2905,7 @@ static void fill_dynamic(Linker *linker) {
   DYNAMIC_ENTRY(DT_RELA, linker->synthetic[OUT_RELA_DYN].address);
   DYNAMIC_ENTRY(DT_RELASZ, linker->relocation_count * 24);
   DYNAMIC_ENTRY(DT_RELAENT, 24);
+  if (linker->relative_count) DYNAMIC_ENTRY(DT_RELACOUNT, linker->relative_count);
   if (linker->need_count) {
     DYNAMIC_ENTRY(DT_VERSYM, linker->synthetic[OUT_VERSYM].address);
     DYNAMIC_ENTRY(DT_VERNEED, linker->synthetic[OUT_VERNEED].address);
@@ -2883,7 +2918,7 @@ static void fill_dynamic(Linker *linker) {
     DYNAMIC_ENTRY(DT_PLTREL, DT_RELA);
   } else {
     DYNAMIC_ENTRY(DT_FLAGS, DF_BIND_NOW);
-    DYNAMIC_ENTRY(DT_FLAGS_1, DF_1_NOW);
+    DYNAMIC_ENTRY(DT_FLAGS_1, DF_1_NOW | (linker->pie ? DF_1_PIE : 0));
   }
   DYNAMIC_ENTRY(DT_NULL, 0);
 #undef DYNAMIC_ENTRY
@@ -3167,7 +3202,9 @@ static bool write_output(Linker *linker, const char *entry_name) {
   }
   const size_t load_count = linker->script ? script_loads : image_loads + placed;
   const size_t phdr_count = load_count + 1 +
-                            (linker->dynamic ? (linker->shared_output ? 1 : 3) : 0) +
+                            (linker->dynamic && !linker->shared_output ? 1 : 0) +
+                            (linker->has_interp ? 1 : 0) +
+                            (linker->dynamic ? 1 : 0) +
                             (linker->has_tls ? 1 : 0) + (relro(linker) ? 1 : 0) +
                             (linker->outputs[OUT_NOTE].count ? 1 : 0);
   uint64_t header_size = 64 + 56 * phdr_count;
@@ -3306,7 +3343,7 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
   LinkSymbol *entry = entry_name ? symbol_find(linker, entry_name) : NULL;
   if (ok) {
     memcpy(image, "\x7f" "ELF\x02\x01\x01", 7);
-    write16(image + 16, linker->shared_output ? ELF_DYN : ELF_EXEC);
+    write16(image + 16, linker->shared_output || linker->pie ? ELF_DYN : ELF_EXEC);
     write16(image + 18, linker->machine);
     write32(image + 20, 1);
     write64(image + 24, entry ? symbol_address(entry) | (linker->machine == MACHINE_ARM) : 0);
@@ -3325,9 +3362,10 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
   (write32(p, (type)), write32(p + 4, (flags)), write64(p + 8, (offset)), write64(p + 16, (address)),                 \
    write64(p + 24, (address)), write64(p + 32, (file_size)), write64(p + 40, (memory_size)), write64(p + 48, (align)), \
    p += 56)
-    if (linker->dynamic && !linker->shared_output) {
-      const LinkOutput *interp = &linker->outputs[OUT_INTERP];
+    if (linker->dynamic && !linker->shared_output)
       PROGRAM_HEADER(PT_PHDR, 4, 64, linker->base + 64, 56 * phdr_count, 56 * phdr_count, 8);
+    if (linker->has_interp) {
+      const LinkOutput *interp = &linker->outputs[OUT_INTERP];
       PROGRAM_HEADER(PT_INTERP, 4, interp->file_offset, interp->address, interp->size, interp->size, 1);
     }
     for (size_t s = 0; s < segment_count; ++s) {
@@ -3563,7 +3601,11 @@ int dyn_link_elf(const char *const *inputs, size_t input_count, const char *outp
     if (!strncmp(inputs[i], "--version-script=", 17)) ok = local_version_script(&linker, inputs[i] + 17);
   for (size_t i = 0; ok && i < linker.local_script_count; ++i)
     ok = local_version_text(&linker, "embedded VERSION", linker.local_scripts[i], strlen(linker.local_scripts[i]));
-  linker.dynamic = linker.shared_output || linker.shared_count;
+  linker.pie = options->pie && !linker.shared_output && !linker.bare && !linker.class32 &&
+               !options->base && !options->script && !options->efi && !options->image_path;
+  if (linker.pie) linker.base = 0;
+  linker.has_interp = !linker.shared_output && linker.shared_count > 0;
+  linker.dynamic = linker.shared_output || linker.shared_count > 0 || linker.pie;
   listing_linker = &linker;
   if (ok && options->script) {
     ok = script_load(&linker, options->script);

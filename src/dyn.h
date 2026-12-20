@@ -170,7 +170,7 @@ typedef struct {
   const char *command, *input, *output, *target, *filter, *budget_path;
   uint64_t iterations;
   DynOptimization optimization;
-  bool vet_raw, strict, release, debug_info, debug_info_set, overflow_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, no_link, shared, timings, no_cache;
+  bool vet_raw, strict, release, debug_info, debug_info_set, overflow_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, no_link, shared, no_pie, timings, no_cache;
   DynBackend backend;
   bool native_backend; /* Resolved for this command; part of the build cache key. */
   bool format_check, format_diff, fix_dry_run, docs_json, json_diagnostics;
@@ -353,8 +353,8 @@ void dyn_codegen_release(struct DynIrProgram *ir);
 /* Hash of the generic instances a chunk defines. Instances are emitted with
    their generic, so a new instance rebuilds only that chunk. */
 uint64_t dyn_codegen_chunk_instances(const DynSource *source, const struct DynIrProgram *ir, const char *owner_key, unsigned chunk, unsigned chunks);
-int dyn_link_executable(const DynContext *context, const char *object_path, const char *output_path, const char *const *link_inputs, size_t link_input_count, bool release, bool verbose);
-int dyn_link_executable_objects(const DynContext *context, const char *const *object_paths, size_t object_count, const char *output_path, const char *const *link_inputs, size_t link_input_count, bool release, bool verbose);
+int dyn_link_executable(const DynContext *context, const char *object_path, const char *output_path, const char *const *link_inputs, size_t link_input_count, bool release, bool no_pie, bool verbose);
+int dyn_link_executable_objects(const DynContext *context, const char *const *object_paths, size_t object_count, const char *output_path, const char *const *link_inputs, size_t link_input_count, bool release, bool no_pie, bool verbose);
 int dyn_link_shared(const DynContext *context, const char *object_path, const char *output_path, const char *const *link_inputs, size_t link_input_count, bool verbose);
 /* Edits (insert, delete, change, swap two neighbors) from a to b; 99 past 63 bytes. */
 unsigned dyn_edit_distance(const char *a, const char *b);

@@ -66,6 +66,110 @@ static void x86_stack_adjust(BackendContext *ctx, int64_t value) {
   if (amount < 128) { CODE(0x48, 0x83, add ? 0xc4 : 0xec); byte(ctx, (uint8_t)amount); return; }
   CODE(0x48, 0x81, add ? 0xc4 : 0xec); word(ctx, (uint32_t)amount);
 }
+/* Allocate total bytes below RSP on Unix x86-64, probing every 4096-byte page
+   after decrementing RSP (no red-zone access) when total >= 4096. */
+static void x86_unix_stack_alloc(BackendContext *ctx, uint64_t total) {
+  if (!total) return;
+  if (!unix_stack_hardening(ctx) || total < 4096) {
+    x86_stack_adjust(ctx, -(int64_t)total);
+    return;
+  }
+  uint64_t pages = total & ~(uint64_t)4095, rem = total & 4095u;
+  if (total <= 16384) {
+    for (uint64_t p = 0; p < pages; p += 4096) {
+      CODE(0x48, 0x81, 0xec); word(ctx, 4096);      /* subq $4096, %rsp */
+      CODE(0x48, 0x83, 0x0c, 0x24, 0x00);           /* orq $0, (%rsp) */
+    }
+  } else {
+    CODE(0x49, 0x89, 0xe3);                         /* movq %rsp, %r11 */
+    CODE(0x49, 0x81, 0xeb); word(ctx, (uint32_t)pages); /* subq $pages, %r11 */
+    CODE(0x48, 0x81, 0xec); word(ctx, 4096);        /* subq $4096, %rsp (7B) */
+    CODE(0x48, 0x83, 0x0c, 0x24, 0x00);             /* orq $0, (%rsp) (5B) */
+    CODE(0x4c, 0x39, 0xdc);                         /* cmpq %r11, %rsp (3B) */
+    CODE(0x75, 0xef);                               /* jne -17 (2B) */
+  }
+  if (rem) {
+    x86_stack_adjust(ctx, -(int64_t)rem);
+    CODE(0x48, 0x83, 0x0c, 0x24, 0x00);             /* orq $0, (%rsp) */
+  }
+}
+/* Allocate total bytes below SP on Unix AArch64, probing every 4096-byte page
+   after decrementing SP when total >= 4096. */
+static void a64_unix_stack_alloc(BackendContext *ctx, uint64_t total) {
+  if (!total) return;
+  if (!unix_stack_hardening(ctx) || total < 4096) {
+    a64_sp_adjust(ctx, -(int64_t)total);
+    return;
+  }
+  uint64_t pages = total & ~(uint64_t)4095, rem = total & 4095u;
+  if (total <= 16384) {
+    for (uint64_t p = 0; p < pages; p += 4096) {
+      a64_word(ctx, 0xd14007ffu);                   /* sub sp, sp, #4096 */
+      a64_word(ctx, 0xf90003ffu);                   /* str xzr, [sp] */
+    }
+  } else {
+    a64_immediate(ctx, A64_SCRATCH, pages);
+    a64_word(ctx, 0x910003f1u);                     /* mov x17, sp */
+    a64_word(ctx, 0xcb100231u);                     /* sub x17, x17, x16 */
+    a64_word(ctx, 0xd14007ffu);                     /* sub sp, sp, #4096 */
+    a64_word(ctx, 0xf90003ffu);                     /* str xzr, [sp] */
+    a64_word(ctx, 0xeb3163ffu);                     /* cmp sp, x17 */
+    a64_word(ctx, 0x54ffffa1u);                     /* b.ne -12 */
+  }
+  if (rem) {
+    a64_sp_adjust(ctx, -(int64_t)rem);
+    a64_word(ctx, 0xf90003ffu);                     /* str xzr, [sp] */
+  }
+}
+/* Store the ABI stack guard at [FP - 8] and scrub the scratch register. */
+static void canary_emit_prologue(BackendContext *ctx) {
+  if (ctx->rv64) { rv_canary_prologue(ctx); return; }
+  if (ctx->a64) {
+    unsigned sym = runtime_symbol(ctx, RUNTIME_STACK_CHK_GUARD);
+    relocate(ctx, sym, R_AARCH64_ADR_GOT_PAGE, 0); a64_word(ctx, 0x90000000u | A64_SCRATCH);
+    relocate(ctx, sym, R_AARCH64_LD64_GOT_LO12_NC, 0); a64_word(ctx, 0xf9400000u | A64_SCRATCH << 5 | A64_SCRATCH);
+    a64_word(ctx, 0xf9400000u | A64_SCRATCH << 5 | A64_SCRATCH); /* ldr x16, [x16] */
+    a64_frame_raw(ctx, A64_STR, A64_SCRATCH, 0u - 8);            /* stur x16, [x29, #-8] */
+    a64_word(ctx, 0xd2800000u | A64_SCRATCH);                    /* mov x16, #0 */
+    return;
+  }
+  if (ctx->darwin) {
+    unsigned sym = runtime_symbol(ctx, RUNTIME_STACK_CHK_GUARD);
+    CODE(0x4c, 0x8b, 0x1d); relocate(ctx, sym, R_X86_64_GOTPCREL, -4); word(ctx, 0); /* mov __stack_chk_guard@GOTPCREL(%rip), %r11 */
+    CODE(0x4d, 0x8b, 0x1b);                                       /* mov (%r11), %r11 */
+  } else {
+    CODE(0x64, 0x4c, 0x8b, 0x1c, 0x25, 0x28, 0x00, 0x00, 0x00);   /* mov %fs:0x28, %r11 */
+  }
+  CODE(0x4c, 0x89, 0x5d, 0xf8);                                   /* mov %r11, -8(%rbp) */
+  CODE(0x45, 0x31, 0xdb);                                         /* xor %r11d, %r11d */
+}
+/* Verify [FP - 8] against the ABI stack guard without clobbering return regs;
+   returns a forward branch patch offset for isa_patch to the cold fail stub. */
+static size_t canary_emit_check(BackendContext *ctx) {
+  if (ctx->rv64) return rv_canary_check(ctx);
+  if (ctx->a64) {
+    a64_frame_raw(ctx, A64_LDR, A64_SCRATCH, 0u - 8);            /* ldur x16, [x29, #-8] */
+    unsigned sym = runtime_symbol(ctx, RUNTIME_STACK_CHK_GUARD);
+    relocate(ctx, sym, R_AARCH64_ADR_GOT_PAGE, 0); a64_word(ctx, 0x90000000u | A64_SCRATCH2);
+    relocate(ctx, sym, R_AARCH64_LD64_GOT_LO12_NC, 0); a64_word(ctx, 0xf9400000u | A64_SCRATCH2 << 5 | A64_SCRATCH2);
+    a64_word(ctx, 0xf9400000u | A64_SCRATCH2 << 5 | A64_SCRATCH2); /* ldr x17, [x17] */
+    a64_word(ctx, 0xeb110210u);                                    /* subs x16, x16, x17 */
+    a64_word(ctx, 0xd2800011u);                                    /* mov x17, #0 (flags intact) */
+    return a64_branch(ctx, CC_NE);
+  }
+  if (ctx->darwin) {
+    unsigned sym = runtime_symbol(ctx, RUNTIME_STACK_CHK_GUARD);
+    CODE(0x4c, 0x8b, 0x1d); relocate(ctx, sym, R_X86_64_GOTPCREL, -4); word(ctx, 0); /* mov __stack_chk_guard@GOTPCREL(%rip), %r11 */
+    CODE(0x4d, 0x8b, 0x1b);                                       /* mov (%r11), %r11 */
+    CODE(0x4c, 0x33, 0x5d, 0xf8);                                 /* xor -8(%rbp), %r11 */
+  } else {
+    CODE(0x4c, 0x8b, 0x5d, 0xf8);                                 /* mov -8(%rbp), %r11 */
+    CODE(0x64, 0x4c, 0x33, 0x1c, 0x25, 0x28, 0x00, 0x00, 0x00);   /* xor %fs:0x28, %r11 */
+  }
+  CODE(0x0f, 0x85);                                               /* jne rel32 */
+  size_t at = ctx->text.n; word(ctx, 0);
+  return at;
+}
 
 
 /* reg <- [FP + offset], 64-bit. */
@@ -1124,6 +1228,7 @@ static void isa_return(BackendContext *ctx) {
   if (ctx->rv32) { r32_return(ctx); return; }
   if (ctx->rv64) { rv_return(ctx); return; }
   allocation_preserve(ctx, true);
+  if (ctx->has_canary) tree_record_canary_fail(ctx, canary_emit_check(ctx));
   if (ctx->dwarf && !backend_dwarf_epilogue(ctx->dwarf,ctx->text.n)) ctx->text.failed=true;
   if (ctx->a64) {
     if (ctx->winarm64) {
@@ -1166,7 +1271,10 @@ static void isa_enter(BackendContext *ctx) {
         left-=chunk;
       }
       ctx->unwind_frames[ctx->unwind_frame_count-1][1]=(uint32_t)ctx->text.n-ctx->unwind_frames[ctx->unwind_frame_count-1][0];
-    } else a64_sp_adjust(ctx, -(int64_t)ctx->frame_bytes);
+    } else {
+      a64_unix_stack_alloc(ctx, ctx->frame_bytes);
+      if (ctx->has_canary) canary_emit_prologue(ctx);
+    }
     allocation_preserve(ctx, false);
     return;
   }
@@ -1188,7 +1296,8 @@ static void isa_enter(BackendContext *ctx) {
     return;
   }
   CODE(0x55, 0x48, 0x89, 0xe5);
-  x86_stack_adjust(ctx, -(int64_t)ctx->frame_bytes);
+  x86_unix_stack_alloc(ctx, ctx->frame_bytes);
+  if (ctx->has_canary) canary_emit_prologue(ctx);
   allocation_preserve(ctx, false);
 }
 /* [A, A + size) <- 0. */

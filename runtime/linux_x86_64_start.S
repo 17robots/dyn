@@ -4,6 +4,94 @@
 .type _start,@function
 _start:
     xor %ebp, %ebp
+    # Static PIE self-relocation and PT_GNU_RELRO protection.
+    # Dynamic executables (PT_INTERP) are already relocated by ld.so;
+    # non-PIE executables (ET_EXEC) need neither.
+    lea __ehdr_start(%rip), %r12
+    movzwl 16(%r12), %ecx
+    cmp $3, %ecx
+    jne .Lpie_done
+    mov 32(%r12), %rbx
+    add %r12, %rbx
+    movzwl 56(%r12), %edx
+    xor %r13d, %r13d
+    xor %r14d, %r14d
+    xor %r15d, %r15d
+.Lpie_phdr:
+    test %rdx, %rdx
+    jz .Lpie_phdr_done
+    movl 0(%rbx), %ecx
+    cmp $3, %ecx
+    je .Lpie_done
+    cmp $2, %ecx
+    jne .Lpie_check_relro
+    mov 16(%rbx), %r13
+    add %r12, %r13
+    jmp .Lpie_phdr_next
+.Lpie_check_relro:
+    cmp $0x6474e552, %ecx
+    jne .Lpie_phdr_next
+    mov 16(%rbx), %r14
+    add %r12, %r14
+    mov 40(%rbx), %r15
+.Lpie_phdr_next:
+    add $56, %rbx
+    dec %rdx
+    jmp .Lpie_phdr
+.Lpie_phdr_done:
+    test %r13, %r13
+    jz .Lpie_relro
+    xor %esi, %esi
+    xor %edx, %edx
+.Lpie_dyn:
+    mov 0(%r13), %rcx
+    test %rcx, %rcx
+    jz .Lpie_dyn_done
+    cmp $7, %rcx
+    jne .Lpie_check_relasz
+    mov 8(%r13), %rsi
+    add %r12, %rsi
+    jmp .Lpie_dyn_next
+.Lpie_check_relasz:
+    cmp $8, %rcx
+    jne .Lpie_dyn_next
+    mov 8(%r13), %rdx
+.Lpie_dyn_next:
+    add $16, %r13
+    jmp .Lpie_dyn
+.Lpie_dyn_done:
+    test %rsi, %rsi
+    jz .Lpie_relro
+    test %rdx, %rdx
+    jz .Lpie_relro
+.Lpie_rela:
+    cmp $24, %rdx
+    jb .Lpie_relro
+    movl 8(%rsi), %ecx
+    cmp $8, %ecx
+    jne .Lpie_rela_next
+    mov 0(%rsi), %rdi
+    add %r12, %rdi
+    mov 16(%rsi), %rcx
+    add %r12, %rcx
+    mov %rcx, 0(%rdi)
+.Lpie_rela_next:
+    add $24, %rsi
+    sub $24, %rdx
+    jmp .Lpie_rela
+.Lpie_relro:
+    test %r15, %r15
+    jz .Lpie_done
+    mov %r14, %rdi
+    and $-4096, %rdi
+    lea (%r14,%r15), %rsi
+    and $-4096, %rsi
+    sub %rdi, %rsi
+    jbe .Lpie_done
+    mov $1, %edx
+    mov $10, %eax
+    syscall
+.Lpie_done:
     call dyn_tls_init_main
     call main
     mov %eax, %edi
@@ -95,6 +183,22 @@ dyn_panic:
 .section .rodata
 .Ldyn_panic_newline:
     .byte 10
+.section .text.__stack_chk_fail,"ax",@progbits
+.weak __stack_chk_fail
+.type __stack_chk_fail,@function
+__stack_chk_fail:
+    lea .Lstack_chk_msg(%rip), %rsi
+    mov $24, %edx
+    mov $2, %edi
+    mov $1, %eax
+    syscall
+    mov $134, %edi
+    mov $231, %eax
+    syscall
+    ud2
+.section .rodata.__stack_chk_fail,"a",@progbits
+.Lstack_chk_msg:
+    .ascii "stack smashing detected\n"
 .section .text.dyn_syscall6,"ax",@progbits
 .global dyn_syscall6
 .type dyn_syscall6,@function

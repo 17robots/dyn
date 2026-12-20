@@ -378,7 +378,7 @@ int dyn_link_executable_objects(const DynContext *context,
                                 size_t object_count, const char *output_path,
                                 const char *const *link_inputs,
                                 size_t link_input_count, bool release,
-                                bool verbose) {
+                                bool no_pie, bool verbose) {
   char temporary[4096], runtime[4096], support[4096], executable[4096];
   bool dynamic = false;
   for (size_t i = 0; i < link_input_count; ++i) {
@@ -456,6 +456,7 @@ int dyn_link_executable_objects(const DynContext *context,
   }
   /* Linux executables link in-process. */
   bool bare = !strcmp(dyn_context_target(context)->kernel, "none");
+  bool pie = !bare && !script && !no_pie && !strcmp(dyn_context_target(context)->kernel, "linux");
   bool builtin = !forced && (bare || !strcmp(dyn_context_target(context)->kernel, "linux"));
   for (size_t i = 0; builtin && i < link_input_count; ++i)
     builtin = dyn_link_elf_supported(link_inputs[i]);
@@ -487,7 +488,8 @@ int dyn_link_executable_objects(const DynContext *context,
     /* Bare-metal images load where the board's RAM starts; Cortex-M reads its
        vector table from address zero. */
     bool cortex_m = !strcmp(dyn_context_target(context)->arch, "thumbv7em");
-    DynLinkOptions options = {.entry = "_start",
+    DynLinkOptions options = {.pie = pie,
+                              .entry = "_start",
                               .interpreter = dyn_context_target(context)->dynamic_linker,
                               .base = nucleo ? 0x08000000u : bare && !cortex_m ? 0x80000000u : 0, .bare = bare,
                               .data_base = nucleo ? 0x24000000u : 0,
@@ -544,6 +546,8 @@ int dyn_link_executable_objects(const DynContext *context,
 #endif
         : windows
             ? "-mi386pep --gc-sections --entry=dyn_start --subsystem console"
+            : pie && !dynamic ? "--gc-sections -pie --no-dynamic-linker"
+            : pie ? "--gc-sections -pie"
             : "--gc-sections",
         temporary, runtime, support);
     for (size_t i = 0; i < object_count; ++i)
@@ -582,6 +586,10 @@ int dyn_link_executable_objects(const DynContext *context,
     arguments[argument_count++] = "console";
   } else {
     arguments[argument_count++] = "--gc-sections";
+    if (pie) {
+      arguments[argument_count++] = "-pie";
+      if (!dynamic) arguments[argument_count++] = "--no-dynamic-linker";
+    }
     if (script) {
       arguments[argument_count++] = "-T";
       arguments[argument_count++] = (char *)script;
@@ -635,13 +643,14 @@ int dyn_link_executable_objects(const DynContext *context,
 }
 int dyn_link_executable(const DynContext *context, const char *object_path,
                         const char *output_path, const char *const *link_inputs,
-                        size_t link_input_count, bool release, bool verbose) {
+                        size_t link_input_count, bool release, bool no_pie,
+                        bool verbose) {
   if (!strcmp(dyn_context_target(context)->arch, "wasm32"))
     return link_wasm(context, object_path, output_path, link_inputs, link_input_count, verbose);
 
   return dyn_link_executable_objects(context, &object_path, 1, output_path,
                                      link_inputs, link_input_count, release,
-                                     verbose);
+                                     no_pie, verbose);
 }
 /* Browser modules use a static Wasm link, not a native dynamic library. */
 static int link_wasm(const DynContext *context, const char *object_path, const char *output_path,

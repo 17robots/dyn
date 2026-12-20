@@ -128,7 +128,7 @@ static bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *
     contents[sec_tvars] = tvars_buf; sizes[sec_tvars] = tvars_size;
     section_names[sec_tvars][0] = "__thread_vars"; section_names[sec_tvars][1] = "__DATA";
   }
-  static const char *const dwarf_sec_names[BACKEND_DWARF_SECTION_COUNT] = {"__debug_info", "__debug_abbrev", "__debug_line", "__debug_frame"};
+  static const char *const dwarf_sec_names[BACKEND_DWARF_SECTION_COUNT] = {"__debug_info", "__debug_abbrev", "__debug_line", "__debug_frame", "__debug_loc"};
   for (unsigned i = 0; dwarf && i < BACKEND_DWARF_SECTION_COUNT; ++i) {
     contents[debug_base + i] = debug->sections[i].data; sizes[debug_base + i] = debug->sections[i].size;
     section_names[debug_base + i][0] = dwarf_sec_names[i]; section_names[debug_base + i][1] = "__DWARF";
@@ -139,7 +139,7 @@ static bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *
   unsigned *symbol_map = calloc(symbol_count, sizeof(*symbol_map));
   unsigned *order = calloc(symbol_count, sizeof(*order));
   if (!symbol_map || !order) { free(symbol_map); free(order); free(tvar_offset); free(tvars_buf); free(tvars_relocs); return false; }
-  unsigned first = ctx->dwarf ? 7 : 2, nsyms = 0, locals, defined;
+  unsigned first = ctx->dwarf ? 3 + BACKEND_DWARF_SECTION_COUNT : 2, nsyms = 0, locals, defined;
   order[nsyms++] = 1;
   for (unsigned i = first; i < symbol_count; ++i) if (ELF64_ST_BIND(symbols[i].st_info) == STB_LOCAL) order[nsyms++] = i;
   locals = nsyms;

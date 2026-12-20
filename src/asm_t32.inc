@@ -621,7 +621,7 @@ static bool t32_encode_into(const AsmInstruction *in, const AsmHoleValue *v, int
   case T_LDST: case T_LDSTPOST: {
     unsigned rt = t32_r(&o[0], v), rn = t32_base(&o[1], v);
     int64_t disp = e->format == T_LDSTPOST ? t32_imm(&o[2], v) : t32_disp(&o[1], v);
-    unsigned op16 = e->extra & 0xffff, scale = e->extra >> 16;
+    unsigned op16 = e->extra & 0xffffu, scale = (e->extra >> 16) & 0x3u;
     bool load = (e->extra & TL) != 0;
     bool word = e->width == 32 && e->opcode != 0xf990 && e->opcode != 0xf9b0;
     if (e->format == T_LDST && !o[1].writeback) {

@@ -187,6 +187,11 @@ typedef struct { uint32_t block, variable, phi; } SsaPending;
 typedef struct { uint32_t id, exit, next; unsigned depth, defer_base; } SsaLoop;
 typedef struct { uint32_t offset, size, align; uint8_t sret_temp; } SsaRegion; /* one ssa_reserve, offset below FP */
 typedef struct { DynExprId expression; uint32_t variable; } SsaCapture;
+typedef struct {
+  uint32_t block, anchor, local;
+  uint8_t part, is_phi;
+  int32_t value;
+} SsaDebugBind;
 
 typedef struct {
   BackendContext *ctx;
@@ -250,12 +255,18 @@ typedef struct {
   /* Debug information: where each local is visible, as 1 + source bytes
      [scope_low, scope_high]; 0 when it is visible in the whole function. */
   uint32_t *scope_low, *scope_high;
+  /* Non-debug-mode DWARF: side-table of SSA value-to-local bindings recorded
+     during ssa_build; never read by optimization or register allocation. */
+  SsaDebugBind *debug_binds;
+  uint32_t debug_bind_count, debug_bind_capacity, build_value_count;
   /* Pending defers, innermost last; while they run, `unwinding` is set and
      simple deferred calls read the arguments captured at the defer. */
   uint32_t defers[MAX_DEFERS]; unsigned defer_count;
   bool unwinding;
   SsaCapture *captures; uint32_t capture_count, capture_capacity;
   uint32_t x87_offset; /* two eight-byte slots for x87 results, or 0 */
+  bool has_canary;     /* Unix stack canary reserved at [FP - 8] */
+  uint32_t canary_offset;
   /* Self tail calls jump back here instead of calling: the block after the
      parameters, plus one, or 0. tail_last: a void function's final call
      statement, plus one, which is in tail position too. */
@@ -554,6 +565,33 @@ static void ssa_define(Ssa *s, uint32_t variable, uint32_t block, int32_t value)
   if (s->defs[j].key == UINT64_MAX) { s->defs[j].key = key; ++s->def_count; }
   s->defs[j].value = value;
 }
+static void ssa_debug_bind(Ssa *s, uint32_t variable, uint32_t block, int32_t value, bool is_phi) {
+  if (!s->ctx->dwarf || s->ctx->debug_mode || value < 0) return;
+  if (variable >= 2 * s->f->local_count) return;
+  uint32_t local = variable >> 1;
+  if (s->memory_local[local] && s->alias[local] < 0) return;
+  uint32_t anchor = UINT32_MAX;
+  if (!is_phi) {
+    if ((uint32_t)value < s->value_count && s->values[value].op == SO_PARAM) {
+      anchor = UINT32_MAX;
+      is_phi = true;
+    } else if ((uint32_t)value < s->value_count && s->values[value].block == block &&
+               s->values[value].op != SO_CONST && s->values[value].op != SO_FRAME &&
+               s->values[value].op != SO_PHI) {
+      anchor = (uint32_t)value;
+    } else {
+      SsaList *vals = &s->blocks[block].values;
+      if (vals->count) anchor = vals->items[vals->count - 1];
+    }
+  }
+  s->debug_binds = ssa_grow(s, s->debug_binds, &s->debug_bind_capacity,
+                            s->debug_bind_count + 1, sizeof(*s->debug_binds));
+  if (s->failed) return;
+  s->debug_binds[s->debug_bind_count++] = (SsaDebugBind){
+    .block = block, .anchor = anchor, .local = local,
+    .part = (uint8_t)(variable & 1u), .is_phi = (uint8_t)is_phi, .value = value
+  };
+}
 static bool ssa_defined(Ssa *s, uint32_t variable, uint32_t block, int32_t *value) {
   if (!s->def_capacity) return false;
   uint64_t key = (uint64_t)variable << 32 | block;
@@ -610,6 +648,7 @@ static int32_t ssa_read(Ssa *s, uint32_t variable, uint32_t block, uint8_t cls) 
   SsaBlock *b = &s->blocks[block];
   if (!b->sealed) {
     value = ssa_new_phi(s, block, cls);
+    ssa_debug_bind(s, variable, block, value, true);
     s->pending = ssa_grow_temp(s, s->pending, &s->pending_capacity, s->pending_count + 1, sizeof(SsaPending));
     if (s->failed) return 0;
     s->pending[s->pending_count++] = (SsaPending){block, variable, (uint32_t)value};
@@ -621,6 +660,7 @@ static int32_t ssa_read(Ssa *s, uint32_t variable, uint32_t block, uint8_t cls) 
     value = ssa_new_phi(s, block, cls);
     ssa_define(s, variable, block, value);
     value = ssa_phi_operands(s, variable, value);
+    ssa_debug_bind(s, variable, block, value, true);
   }
   ssa_define(s, variable, block, value);
   return value;
@@ -637,7 +677,10 @@ static void ssa_seal(Ssa *s, uint32_t block) {
   }
 }
 static void ssa_write(Ssa *s, uint32_t variable, int32_t value) {
-  if (s->current != UINT32_MAX) ssa_define(s, variable, s->current, value);
+  if (s->current != UINT32_MAX) {
+    ssa_define(s, variable, s->current, value);
+    ssa_debug_bind(s, variable, s->current, value, false);
+  }
 }
 static void ssa_free(Ssa *s) {
   SsaPool *pool = s->pool;
@@ -4975,6 +5018,15 @@ static void ssa_build(Ssa *s) {
   }
   ssa_scan(s, f->body_start, f->body_count, 0);
   if (s->unsupported) return;
+  if (unix_stack_hardening(s->ctx) && !s->ctx->runtime_support && !f->asm_only) {
+    for (uint32_t i = 0; i < f->local_count; ++i) {
+      if (s->address_exposed[i] || type_has_array(ir, ir->locals[f->local_start + i].type, 0)) {
+        s->has_canary = true;
+        break;
+      }
+    }
+  }
+  if (s->has_canary) s->canary_offset = ssa_reserve(s, 8, 8);
   /* Debug builds keep every local in its frame slot, where the debugger's
      variable records find it at each statement. */
   if (s->ctx->debug_mode)
@@ -5140,6 +5192,7 @@ static void ssa_build(Ssa *s) {
     ssa_return_value(s, -1, -1);
   }
   if (s->tail_entry) ssa_seal(s, s->tail_entry - 1);
+  s->build_value_count = s->value_count;
 }
 
 /* ---- Passes ---- */
@@ -12973,6 +13026,12 @@ static void ssa_compact_frame(Ssa *s, const uint32_t *order, uint32_t n) {
     used[x87_r] = 1;
     escaped[x87_r] = 1;
   }
+  if (s->has_canary) {
+    int32_t canary_r = ssa_region(s, (int32_t)s->canary_offset);
+    if (canary_r != 0) { ssa_rewind(s, mark); return; }
+    used[0] = 1;
+    escaped[0] = 1;
+  }
   /* Conservatively extend intervals across any loop back-edge. */
   bool changed = true;
   for (unsigned iter = 0; iter < 8 && changed; ++iter) {
@@ -14787,6 +14846,8 @@ typedef struct {
   SsaMove check_index, check_limit;
   struct { size_t at, target; unsigned kind, origin; uint32_t pos; bool values; SsaMove index, limit; } *stub_uses;
   uint32_t stub_use_count, stub_use_capacity;
+  size_t *canary_fails;
+  uint32_t canary_fail_count, canary_fail_capacity;
   /* Debug information for this emission, applied once the final emission
      succeeds: line rows by statement position, epilogue starts, and where
      the frame is set up. last_pos tracks the statement the code being
@@ -14794,6 +14855,10 @@ typedef struct {
   struct { size_t pc; const char *path; unsigned line, column; uint32_t pos; bool prologue_end; } *rows; uint32_t row_count, row_capacity;
   size_t *epilogues; uint32_t epilogue_count, epilogue_capacity;
   size_t prologue_pc;
+  const uint32_t *rpo; /* RPO block order for DWARF location dataflow */
+  size_t call_save_end, call_insn_pc;
+  struct { uint32_t local; BackendDwarfLoc loc; } *dwarf_locs;
+  uint32_t dwarf_loc_count, dwarf_loc_capacity;
   uint32_t last_pos; unsigned last_line;
   struct { size_t at; uint32_t block; bool short_branch; } *jumps; uint32_t jump_count, jump_capacity;
   /* From a first emission: block and jump offsets from the function start,
@@ -16375,6 +16440,7 @@ static void ssa_call_emit(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     uint32_t extra = ssa_class_slots(w->cls) - 1;
     ssa_transfer(e, L_SLOT, (int32_t)(e->spill_base - 8 * ((uint32_t)alloc->saves[i].slot + extra)), L_REG, w->reg, w->cls, X_R11);
   }
+  e->call_save_end = ctx->text.n;
   /* Memory-class arguments copy into the outgoing area first; registers
      still hold every other argument. */
   for (uint32_t i = 0; i < v->count; ++i) {
@@ -16431,6 +16497,7 @@ static void ssa_call_emit(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   }
   ssa_parallel(e, moves, count);
   if (e->has_avx2 && !ctx->a64 && !ctx->rv64) CODE(0xc5, 0xf8, 0x77); /* vzeroupper */
+  e->call_insn_pc = ctx->text.n;
   if (v->aux2 == 2 && ctx->a64) a64_word(ctx, 0xd63f0120u); /* blr x9 */
   else if (v->aux2 == 2 && ctx->rv64) rv_i(ctx, 0x67, 1, 28, 0, 0); /* jalr ra, x28 */
   else if (v->aux2 == 2 && v->al_count) {
@@ -17800,6 +17867,11 @@ static void ssa_epilogue(SsaEmit *e) {
     for (unsigned r = 0; r < 32; ++r)
       if (e->alloc->used_callee >> r & 1)
         rvs_slot_access(ctx, false, r, (SsaMemory){8, -1, 1, (int32_t)(e->save_base - 8 * k++)});
+    if (e->s->has_canary) {
+      size_t at = canary_emit_check(ctx);
+      e->canary_fails = ssa_grow(e->s, e->canary_fails, &e->canary_fail_capacity, e->canary_fail_count + 1, sizeof(*e->canary_fails));
+      if (!e->s->failed) e->canary_fails[e->canary_fail_count++] = at;
+    }
     ssa_debug_epilogue(e);
     rv_move(ctx, 2, 8);
     rv_memory(ctx, false, 8, 2, 0, 3, false); rv_memory(ctx, false, 1, 2, 8, 3, false);
@@ -17818,6 +17890,11 @@ static void ssa_epilogue(SsaEmit *e) {
     for (unsigned r = 0; r < 32; ++r)
       if (e->alloc->used_callee >> r & 1)
         a64s_slot_access(ctx, false, r, (SsaMemory){A64_FP, -1, 1, (int32_t)(e->save_base - 8 * k++)});
+    if (e->s->has_canary) {
+      size_t at = canary_emit_check(ctx);
+      e->canary_fails = ssa_grow(e->s, e->canary_fails, &e->canary_fail_capacity, e->canary_fail_count + 1, sizeof(*e->canary_fails));
+      if (!e->s->failed) e->canary_fails[e->canary_fail_count++] = at;
+    }
     ssa_debug_epilogue(e);
     if (e->omit_fp) { a64_word(ctx, 0xd65f03c0u); return; } /* ret */
     a64_word(ctx, 0x910003bfu); /* mov sp, x29 */
@@ -17843,6 +17920,11 @@ static void ssa_epilogue(SsaEmit *e) {
       x86_mem_op(ctx, -1, true, OP1(0x8b), r, (SsaMemory){X_RBP, -1, 1, (int32_t)(e->save_base - 8 * k++)}, false);
     }
     if (e->has_avx2) CODE(0xc5, 0xf8, 0x77); /* vzeroupper */
+    if (e->s->has_canary) {
+      size_t at = canary_emit_check(ctx);
+      e->canary_fails = ssa_grow(e->s, e->canary_fails, &e->canary_fail_capacity, e->canary_fail_count + 1, sizeof(*e->canary_fails));
+      if (!e->s->failed) e->canary_fails[e->canary_fail_count++] = at;
+    }
   }
   ssa_debug_epilogue(e);
   if (e->omit_fp) { CODE(0xc3); return; } /* ret */
@@ -18137,6 +18219,364 @@ static uint32_t *ssa_cold_layout(Ssa *s, const uint32_t *order, uint32_t n) {
   for (uint32_t i = 1; i < n; ++i) if (s->blocks[order[i]].cold) layout[at++] = order[i];
   return layout;
 }
+typedef struct {
+  uint32_t target_block, tslot;
+  int32_t target_k, value;
+  uint8_t part;
+} SsaResolvedBind;
+typedef struct { uint32_t id, start, end; } SsaRegIv;
+typedef struct {
+  size_t open_pc;
+  uint8_t expr[24];
+  uint8_t expr_len;
+} SsaLocOpen;
+typedef struct {
+  bool active;
+  SsaMark mark;
+  uint32_t tracked_count, nvars;
+  uint32_t *slot_to_local;
+  bool *slot_is_pair, *slot_is_alias, *slot_is_signed;
+  uint32_t *block_to_idx;
+  int32_t *block_in, *cur_vals;
+  SsaLocOpen *open;
+  SsaResolvedBind *binds;
+  uint32_t *block_bind_first, *block_bind_end;
+  SsaRegIv *reg_iv;
+  uint32_t reg_iv_first[65];
+} SsaLocTracker;
+
+static bool ssa_loc_init(SsaEmit *e, SsaLocTracker *t, uint32_t n) {
+  Ssa *s = e->s; BackendContext *ctx = e->ctx;
+  const DynIrProgram *ir = s->ir; const DynIrFunction *f = s->f;
+  t->active = false;
+  if (!ctx->dwarf || ctx->debug_mode || !e->rpo || !n || !f->local_count) return false;
+  uint32_t tracked = 0;
+  for (uint32_t i = 0; i < f->local_count; ++i)
+    if (!s->memory_local[i] || s->alias[i] >= 0) ++tracked;
+  if (!tracked) return false;
+  uint32_t nvars = 2 * tracked;
+  if ((uint64_t)n * (uint64_t)nvars > (1u << 22)) return false;
+  t->mark = ssa_mark(s);
+  t->tracked_count = tracked;
+  t->nvars = nvars;
+  uint32_t *local_to_slot = ssa_temp(s, f->local_count * sizeof(uint32_t));
+  t->slot_to_local = ssa_temp(s, tracked * sizeof(uint32_t));
+  t->slot_is_pair = ssa_temp_zero(s, tracked * sizeof(bool));
+  t->slot_is_alias = ssa_temp_zero(s, tracked * sizeof(bool));
+  t->slot_is_signed = ssa_temp_zero(s, tracked * sizeof(bool));
+  t->block_to_idx = ssa_temp(s, s->block_count * sizeof(uint32_t));
+  t->block_in = ssa_temp(s, (size_t)n * nvars * sizeof(int32_t));
+  int32_t *block_out = ssa_temp(s, (size_t)n * nvars * sizeof(int32_t));
+  t->cur_vals = ssa_temp(s, nvars * sizeof(int32_t));
+  t->open = ssa_temp_zero(s, tracked * sizeof(SsaLocOpen));
+  t->block_bind_first = ssa_temp_zero(s, s->block_count * sizeof(uint32_t));
+  t->block_bind_end = ssa_temp_zero(s, s->block_count * sizeof(uint32_t));
+  int32_t *val_pos = ssa_temp(s, (s->value_count ? s->value_count : 1) * sizeof(int32_t));
+  if (!local_to_slot || !t->slot_to_local || !t->slot_is_pair || !t->slot_is_alias ||
+      !t->slot_is_signed || !t->block_to_idx || !t->block_in || !block_out || !t->cur_vals ||
+      !t->open || !t->block_bind_first || !t->block_bind_end || !val_pos) {
+    ssa_rewind(s, t->mark);
+    return false;
+  }
+  for (uint32_t i = 0, ts = 0; i < f->local_count; ++i) {
+    if (s->memory_local[i] && s->alias[i] < 0) { local_to_slot[i] = UINT32_MAX; continue; }
+    local_to_slot[i] = ts;
+    t->slot_to_local[ts] = i;
+    DynType lt = ir->locals[f->local_start + i].type;
+    t->slot_is_pair[ts] = pair_value(lt);
+    t->slot_is_alias[ts] = s->alias[i] >= 0;
+    t->slot_is_signed[ts] = signed_scalar(storage_type(ir, lt));
+    ++ts;
+  }
+  for (uint32_t b = 0; b < s->block_count; ++b) t->block_to_idx[b] = UINT32_MAX;
+  for (uint32_t v = 0; v < s->value_count; ++v) val_pos[v] = -1;
+  for (uint32_t i = 0; i < n; ++i) {
+    uint32_t b = e->rpo[i];
+    t->block_to_idx[b] = i;
+    SsaBlock *blk = &s->blocks[b];
+    for (uint32_t k = 0; k < blk->values.count; ++k) val_pos[blk->values.items[k]] = (int32_t)k;
+  }
+  /* Resolve debug bindings to final surviving (block, instruction index). */
+  uint32_t raw_cap = s->debug_bind_count ? s->debug_bind_count : 1;
+  SsaResolvedBind *raw = ssa_temp(s, raw_cap * sizeof(SsaResolvedBind));
+  uint32_t raw_count = 0;
+  if (!raw) { ssa_rewind(s, t->mark); return false; }
+  for (uint32_t i = 0; i < s->debug_bind_count; ++i) {
+    const SsaDebugBind *db = &s->debug_binds[i];
+    if (db->local >= f->local_count) continue;
+    uint32_t ts = local_to_slot[db->local];
+    if (ts == UINT32_MAX || t->slot_is_alias[ts]) continue;
+    int32_t val = ssa_resolve_fast(s->values, db->value);
+    if (val < 0 || (uint32_t)val >= s->value_count) continue;
+    uint32_t tb = UINT32_MAX;
+    int32_t tk = -1;
+    if (db->block < s->block_count && t->block_to_idx[db->block] != UINT32_MAX) {
+      tb = db->block;
+      if (db->is_phi || db->anchor == UINT32_MAX) {
+        tk = -1;
+      } else if (db->anchor < s->value_count && val_pos[db->anchor] >= 0 &&
+                 s->values[db->anchor].block == db->block) {
+        tk = val_pos[db->anchor];
+      } else {
+        SsaBlock *blk = &s->blocks[db->block];
+        for (uint32_t k = 0; k < blk->values.count; ++k) {
+          uint32_t vid = blk->values.items[k];
+          if (s->values[vid].op == SO_PHI) continue;
+          if (vid < s->build_value_count && vid < db->anchor) tk = (int32_t)k;
+        }
+        const SsaValue *vv = &s->values[val];
+        if (vv->block == db->block && vv->op != SO_PHI && vv->op != SO_CONST &&
+            vv->op != SO_FRAME && val_pos[val] > tk)
+          tk = val_pos[val];
+      }
+    } else if (db->anchor != UINT32_MAX && db->anchor < s->value_count && val_pos[db->anchor] >= 0) {
+      tb = s->values[db->anchor].block;
+      tk = val_pos[db->anchor];
+    } else if (val_pos[val] >= 0 && s->values[val].op != SO_CONST &&
+               s->values[val].op != SO_PARAM && s->values[val].op != SO_FRAME) {
+      tb = s->values[val].block;
+      tk = val_pos[val];
+    }
+    if (tb >= s->block_count || t->block_to_idx[tb] == UINT32_MAX) continue;
+    raw[raw_count++] = (SsaResolvedBind){.target_block = tb, .tslot = ts, .target_k = tk,
+                                         .value = val, .part = db->part};
+  }
+  /* Group resolved bindings by target_block, preserving instruction and recording order. */
+  t->binds = ssa_temp(s, (raw_count ? raw_count : 1) * sizeof(SsaResolvedBind));
+  uint32_t *counts = ssa_temp_zero(s, s->block_count * sizeof(uint32_t));
+  if (!t->binds || !counts) { ssa_rewind(s, t->mark); return false; }
+  for (uint32_t i = 0; i < raw_count; ++i) ++counts[raw[i].target_block];
+  uint32_t acc = 0;
+  for (uint32_t b = 0; b < s->block_count; ++b) {
+    t->block_bind_first[b] = acc;
+    acc += counts[b];
+    t->block_bind_end[b] = acc;
+    counts[b] = t->block_bind_first[b];
+  }
+  for (uint32_t i = 0; i < raw_count; ++i) t->binds[counts[raw[i].target_block]++] = raw[i];
+  for (uint32_t b = 0; b < s->block_count; ++b) {
+    uint32_t lo = t->block_bind_first[b], hi = t->block_bind_end[b];
+    for (uint32_t i = lo + 1; i < hi; ++i) {
+      SsaResolvedBind cur = t->binds[i];
+      uint32_t j = i;
+      while (j > lo && t->binds[j - 1].target_k > cur.target_k) { t->binds[j] = t->binds[j - 1]; --j; }
+      t->binds[j] = cur;
+    }
+  }
+  /* Predecessor-meet dataflow over RPO to compute exact block_in[b] for each variable. */
+  size_t total_cells = (size_t)n * nvars;
+  for (size_t i = 0; i < total_cells; ++i) t->block_in[i] = block_out[i] = -2;
+  for (unsigned iter = 0; iter < 4; ++iter) {
+    bool changed = false;
+    for (uint32_t i = 0; i < n; ++i) {
+      uint32_t b = e->rpo[i];
+      int32_t *in = &t->block_in[(size_t)i * nvars];
+      int32_t *out = &block_out[(size_t)i * nvars];
+      if (i == 0) {
+        for (uint32_t v = 0; v < nvars; ++v) in[v] = -1;
+        for (uint32_t ts = 0; ts < tracked; ++ts)
+          if (t->slot_is_alias[ts])
+            in[2 * ts] = ssa_resolve_fast(s->values, s->alias[t->slot_to_local[ts]]);
+      } else {
+        SsaBlock *blk = &s->blocks[b];
+        for (uint32_t v = 0; v < nvars; ++v) {
+          int32_t merged = -2;
+          for (uint32_t p = 0; p < blk->preds.count; ++p) {
+            uint32_t pi = t->block_to_idx[blk->preds.items[p]];
+            if (pi == UINT32_MAX) continue;
+            int32_t pv = block_out[(size_t)pi * nvars + v];
+            if (pv == -2) continue;
+            if (merged == -2) merged = pv;
+            else if (merged != pv) merged = -1;
+          }
+          in[v] = merged == -2 ? -1 : merged;
+        }
+      }
+      uint32_t bi = t->block_bind_first[b], be = t->block_bind_end[b];
+      while (bi < be && t->binds[bi].target_k < 0) {
+        in[2 * t->binds[bi].tslot + t->binds[bi].part] = t->binds[bi].value;
+        ++bi;
+      }
+      memcpy(t->cur_vals, in, nvars * sizeof(int32_t));
+      while (bi < be) {
+        t->cur_vals[2 * t->binds[bi].tslot + t->binds[bi].part] = t->binds[bi].value;
+        ++bi;
+      }
+      for (uint32_t v = 0; v < nvars; ++v) {
+        if (out[v] != t->cur_vals[v]) { out[v] = t->cur_vals[v]; changed = true; }
+      }
+    }
+    if (!changed) break;
+  }
+  /* Index permanent register intervals for dead-hole sharing shadow detection. */
+  uint32_t rcount[64] = {0}, rtotal = 0;
+  for (uint32_t id = 0; id < s->value_count; ++id) {
+    const SsaValue *v = &s->values[id];
+    if (!v->dead && v->op != SO_PHI && v->reg >= 0 && v->reg < 64 && v->slot < 0) {
+      ++rcount[v->reg]; ++rtotal;
+    }
+  }
+  t->reg_iv = ssa_temp(s, (rtotal ? rtotal : 1) * sizeof(SsaRegIv));
+  if (!t->reg_iv) { ssa_rewind(s, t->mark); return false; }
+  uint32_t rcur[64];
+  for (unsigned r = 0, off = 0; r < 64; ++r) {
+    t->reg_iv_first[r] = off;
+    rcur[r] = off;
+    off += rcount[r];
+  }
+  t->reg_iv_first[64] = rtotal;
+  for (uint32_t id = 0; id < s->value_count; ++id) {
+    const SsaValue *v = &s->values[id];
+    if (!v->dead && v->op != SO_PHI && v->reg >= 0 && v->reg < 64 && v->slot < 0)
+      t->reg_iv[rcur[v->reg]++] = (SsaRegIv){id, v->start, v->end};
+  }
+  t->active = true;
+  return true;
+}
+
+static bool ssa_loc_reg_shadowed(const SsaLocTracker *t, const SsaValue *w, uint32_t val_id,
+                                 unsigned reg, uint32_t pos) {
+  if (reg >= 64) return false;
+  uint32_t w_start = w->op == SO_PARAM ? 0 : w->start;
+  for (uint32_t i = t->reg_iv_first[reg], end = t->reg_iv_first[reg + 1]; i < end; ++i) {
+    const SsaRegIv *iv = &t->reg_iv[i];
+    if (iv->id != val_id && iv->start > w_start && iv->start < pos && pos <= iv->end)
+      return true;
+  }
+  return false;
+}
+
+static int32_t ssa_loc_call_save_slot(const SsaAlloc *a, uint32_t call_id, uint32_t val_id) {
+  uint32_t lo = 0, hi = a->save_count;
+  while (lo < hi) {
+    uint32_t mid = (lo + hi) / 2;
+    if (a->saves[mid].call < call_id) lo = mid + 1; else hi = mid;
+  }
+  for (uint32_t i = lo; i < a->save_count && a->saves[i].call == call_id; ++i)
+    if (a->saves[i].value == val_id) return a->saves[i].slot;
+  return -1;
+}
+
+static uint8_t ssa_loc_expr_val(SsaEmit *e, const SsaLocTracker *t, int32_t val, uint32_t pos,
+                                bool is_alias, bool is_signed, uint32_t save_call_id,
+                                uint8_t *out, size_t cap) {
+  Ssa *s = e->s; BackendContext *ctx = e->ctx;
+  if (val < 0 || (uint32_t)val >= s->value_count) return 0;
+  const SsaValue *v = &s->values[val];
+  if (is_alias) {
+    if (v->op == SO_FRAME) return backend_dwarf_expr_fbreg(out, cap, v->aux, false);
+    if (v->dead) return 0;
+    bool live = v->op == SO_PARAM ? (pos <= v->end) : (v->start <= pos && pos <= v->end);
+    if (!live) return 0;
+    if (save_call_id != UINT32_MAX) {
+      int32_t sl = ssa_loc_call_save_slot(e->alloc, save_call_id, (uint32_t)val);
+      if (sl >= 0) {
+        int32_t fb = (int32_t)(e->spill_base - 8 * ((uint32_t)sl + ssa_class_slots(v->cls) - 1));
+        return backend_dwarf_expr_fbreg(out, cap, fb, true);
+      }
+    }
+    if (v->reg >= 0 && !ssa_loc_reg_shadowed(t, v, (uint32_t)val, (unsigned)v->reg, pos))
+      return backend_dwarf_expr_reg(ctx->dwarf, out, cap, (unsigned)v->reg, true);
+    if (v->slot >= 0) {
+      int32_t fb = (int32_t)(e->spill_base - 8 * ((uint32_t)v->slot + ssa_class_slots(v->cls) - 1));
+      return backend_dwarf_expr_fbreg(out, cap, fb, true);
+    }
+    return 0;
+  }
+  if (v->op == SO_CONST) {
+    if (v->cls == SC_INT) return backend_dwarf_expr_const(out, cap, (uint64_t)v->aux, is_signed);
+    if (v->cls == SC_F64 || v->cls == SC_F32) {
+      if (!v->dead && v->start <= pos && pos <= v->end) {
+        if (save_call_id != UINT32_MAX) {
+          int32_t sl = ssa_loc_call_save_slot(e->alloc, save_call_id, (uint32_t)val);
+          if (sl >= 0) {
+            int32_t fb = (int32_t)(e->spill_base - 8 * ((uint32_t)sl + ssa_class_slots(v->cls) - 1));
+            return backend_dwarf_expr_fbreg(out, cap, fb, false);
+          }
+        }
+        if (v->reg >= 0 && !ssa_loc_reg_shadowed(t, v, (uint32_t)val, (unsigned)v->reg, pos))
+          return backend_dwarf_expr_reg(ctx->dwarf, out, cap, (unsigned)v->reg, false);
+        if (v->slot >= 0) {
+          int32_t fb = (int32_t)(e->spill_base - 8 * ((uint32_t)v->slot + ssa_class_slots(v->cls) - 1));
+          return backend_dwarf_expr_fbreg(out, cap, fb, false);
+        }
+      }
+      uint64_t bits = v->cls == SC_F32 ? (uint32_t)v->aux : (uint64_t)v->aux;
+      return backend_dwarf_expr_const(out, cap, bits, false);
+    }
+    return 0;
+  }
+  if (v->op == SO_FRAME) {
+    uint8_t n = backend_dwarf_expr_fbreg(out, cap ? cap - 1 : 0, v->aux, false);
+    if (!n) return 0;
+    out[n] = 0x9f; /* DW_OP_stack_value: the pointer value itself is FP + aux */
+    return (uint8_t)(n + 1);
+  }
+  if (v->dead) return 0;
+  bool live = v->op == SO_PARAM ? (pos <= v->end) : (v->start <= pos && pos <= v->end);
+  if (!live) return 0;
+  if (save_call_id != UINT32_MAX) {
+    int32_t sl = ssa_loc_call_save_slot(e->alloc, save_call_id, (uint32_t)val);
+    if (sl >= 0) {
+      int32_t fb = (int32_t)(e->spill_base - 8 * ((uint32_t)sl + ssa_class_slots(v->cls) - 1));
+      return backend_dwarf_expr_fbreg(out, cap, fb, false);
+    }
+  }
+  if (v->reg >= 0 && !ssa_loc_reg_shadowed(t, v, (uint32_t)val, (unsigned)v->reg, pos))
+    return backend_dwarf_expr_reg(ctx->dwarf, out, cap, (unsigned)v->reg, false);
+  if (v->slot >= 0) {
+    int32_t fb = (int32_t)(e->spill_base - 8 * ((uint32_t)v->slot + ssa_class_slots(v->cls) - 1));
+    return backend_dwarf_expr_fbreg(out, cap, fb, false);
+  }
+  return 0;
+}
+
+static void ssa_loc_push(SsaEmit *e, uint32_t local, size_t begin, size_t end,
+                         const uint8_t *expr, uint8_t expr_len) {
+  if (end <= begin || !expr_len) return;
+  e->dwarf_locs = ssa_grow(e->s, e->dwarf_locs, &e->dwarf_loc_capacity,
+                           e->dwarf_loc_count + 1, sizeof(*e->dwarf_locs));
+  if (e->s->failed) return;
+  BackendDwarfLoc loc = {.begin = begin, .end = end, .expr_len = expr_len};
+  memcpy(loc.expr, expr, expr_len);
+  e->dwarf_locs[e->dwarf_loc_count].local = local;
+  e->dwarf_locs[e->dwarf_loc_count++].loc = loc;
+}
+
+static void ssa_loc_sync(SsaEmit *e, SsaLocTracker *t, size_t cur_pc, uint32_t pos, uint32_t save_call_id) {
+  if (!t->active) return;
+  for (uint32_t ts = 0; ts < t->tracked_count; ++ts) {
+    uint8_t expr[24];
+    uint8_t len = 0;
+    if (t->slot_is_pair[ts]) {
+      uint8_t lo[12], hi[12];
+      uint8_t lo_len = ssa_loc_expr_val(e, t, t->cur_vals[2 * ts], pos, false, false, save_call_id, lo, sizeof(lo));
+      uint8_t hi_len = ssa_loc_expr_val(e, t, t->cur_vals[2 * ts + 1], pos, false, false, save_call_id, hi, sizeof(hi));
+      if (lo_len && hi_len) len = backend_dwarf_expr_pair(expr, sizeof(expr), lo, lo_len, hi, hi_len, 8);
+    } else {
+      len = ssa_loc_expr_val(e, t, t->cur_vals[2 * ts], pos, t->slot_is_alias[ts],
+                             t->slot_is_signed[ts], save_call_id, expr, sizeof(expr));
+    }
+    SsaLocOpen *op = &t->open[ts];
+    if (op->expr_len == len && (!len || !memcmp(op->expr, expr, len))) continue;
+    if (op->expr_len && cur_pc > op->open_pc)
+      ssa_loc_push(e, t->slot_to_local[ts], op->open_pc, cur_pc, op->expr, op->expr_len);
+    op->open_pc = cur_pc;
+    op->expr_len = len;
+    if (len) memcpy(op->expr, expr, len);
+  }
+}
+
+static void ssa_loc_flush(SsaEmit *e, SsaLocTracker *t, size_t cur_pc) {
+  if (!t->active) return;
+  for (uint32_t ts = 0; ts < t->tracked_count; ++ts) {
+    SsaLocOpen *op = &t->open[ts];
+    if (op->expr_len && cur_pc > op->open_pc)
+      ssa_loc_push(e, t->slot_to_local[ts], op->open_pc, cur_pc, op->expr, op->expr_len);
+    op->expr_len = 0;
+  }
+}
+
 static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
   Ssa *s = e->s; BackendContext *ctx = e->ctx;
   SsaAlloc *a = e->alloc;
@@ -18203,7 +18643,8 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
   }
   bare_stack_check(ctx,e->frame_bytes + 16);
   unsigned k = 0;
-  e->row_count = e->epilogue_count = 0;
+  e->row_count = e->epilogue_count = e->dwarf_loc_count = 0;
+  e->canary_fail_count = 0;
   e->last_pos = 0; e->last_line = 0;
   ssa_early_return(e, order);
   e->prologue_pc = ctx->text.n;
@@ -18211,7 +18652,8 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
     rv_i(ctx, 0x13, 2, 2, -16, 0);
     rv_memory(ctx, true, 8, 2, 0, 3, false); rv_memory(ctx, true, 1, 2, 8, 3, false);
     rv_move(ctx, 8, 2);
-    if (total) rv_address(ctx, 2, 2, -(int64_t)total);
+    rv_unix_stack_alloc(ctx, total);
+    if (s->has_canary) canary_emit_prologue(ctx);
     for (unsigned r = 0; r < 32; ++r)
       if (a->used_callee >> r & 1)
         rvs_slot_access(ctx, true, r, (SsaMemory){8, -1, 1, (int32_t)(e->save_base - 8 * k++)});
@@ -18225,7 +18667,8 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
     if (!e->omit_fp) {
       a64_word(ctx, 0xa9bf7bfdu); /* stp x29, x30, [sp, #-16]! */
       a64_word(ctx, 0x910003fdu); /* mov x29, sp */
-      if (total) a64_sp_adjust(ctx, -(int64_t)total);
+      a64_unix_stack_alloc(ctx, total);
+      if (s->has_canary) canary_emit_prologue(ctx);
       for (unsigned r = 0; r < 32; ++r)
         if (a->used_callee >> r & 1)
           a64s_slot_access(ctx, true, r, (SsaMemory){A64_FP, -1, 1, (int32_t)(e->save_base - 8 * k++)});
@@ -18273,7 +18716,8 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
     uframe[4] = xmm_mask ? (xmm_mask | ((e->xmm_save_base / 16u) << 10)) : 0u;
   } else if (!e->omit_fp) {
     CODE(0x55, 0x48, 0x89, 0xe5); /* push rbp; mov rbp, rsp */
-    x86_stack_adjust(ctx, -(int64_t)total);
+    x86_unix_stack_alloc(ctx, total);
+    if (s->has_canary) canary_emit_prologue(ctx);
     for (unsigned r = 0; r < 16; ++r) {
       if (!(a->used_callee >> r & 1)) continue;
       x86_mem_op(ctx, -1, true, OP1(0x89), r, (SsaMemory){X_RBP, -1, 1, (int32_t)(e->save_base - 8 * k++)}, false);
@@ -18303,6 +18747,8 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
     e->rows[e->row_count].line = line; e->rows[e->row_count].column = column;
     e->rows[e->row_count].pos = 0; e->rows[e->row_count++].prologue_end = true;
   }
+  SsaLocTracker loc_tracker = {0};
+  ssa_loc_init(e, &loc_tracker, n);
   for (uint32_t i = 0; i < n && !ctx->text.failed && !s->failed; ++i) {
     uint32_t b = order[i];
     SsaBlock *block = &s->blocks[b];
@@ -18354,7 +18800,22 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
       if (split->last < a->block_start[b]) { s->values[split->value].reg = -1; split_active[q] = split_active[--split_actives]; }
       else ++q;
     }
+    uint32_t bind_cursor = 0, bind_end = 0;
+    if (loc_tracker.active) {
+      uint32_t bidx = loc_tracker.block_to_idx[b];
+      if (bidx != UINT32_MAX) {
+        memcpy(loc_tracker.cur_vals, &loc_tracker.block_in[(size_t)bidx * loc_tracker.nvars],
+               loc_tracker.nvars * sizeof(int32_t));
+      } else {
+        for (uint32_t v = 0; v < loc_tracker.nvars; ++v) loc_tracker.cur_vals[v] = -1;
+      }
+      bind_cursor = loc_tracker.block_bind_first[b];
+      bind_end = loc_tracker.block_bind_end[b];
+      while (bind_cursor < bind_end && loc_tracker.binds[bind_cursor].target_k < 0) ++bind_cursor;
+      ssa_loc_sync(e, &loc_tracker, ctx->text.n, a->block_start[b], UINT32_MAX);
+    }
     for (uint32_t k = 0; k < block->values.count; ++k) {
+      uint32_t k_start = k;
       uint32_t position = s->values[block->values.items[k]].start;
       for (uint32_t q = 0; q < split_actives;) {
         SsaSplit *split = &a->splits[split_active[q]];
@@ -18374,11 +18835,28 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
         split_active[split_actives++] = (uint32_t)(split - a->splits);
       }
       SsaValue *ev = &s->values[block->values.items[k]];
+      uint32_t pre_pos = ev->start;
+      bool is_call = ev->op == SO_CALL;
+      if (loc_tracker.active) {
+        e->call_save_end = e->call_insn_pc = ctx->text.n;
+        ssa_loc_sync(e, &loc_tracker, ctx->text.n, pre_pos, UINT32_MAX);
+      }
       if (ev->op != SO_SELECT && !ev->dead && !(ev->op == SO_CMP && ev->fused)) e->flags_cmp = -1;
       ssa_debug_position(e, ev->pos);
       if (ctx->a64) a64s_emit_value(e, block, &k);
       else if (ctx->rv64) rvs_emit_value(e, block, &k);
       else ssa_emit_value(e, block, &k);
+      if (loc_tracker.active) {
+        if (is_call) {
+          ssa_loc_sync(e, &loc_tracker, e->call_save_end, pre_pos, emitted);
+          ssa_loc_sync(e, &loc_tracker, e->call_insn_pc, pre_pos + 1, emitted);
+        }
+        (void)k_start;
+        while (bind_cursor < bind_end && loc_tracker.binds[bind_cursor].target_k <= (int32_t)k) {
+          const SsaResolvedBind *rb = &loc_tracker.binds[bind_cursor++];
+          loc_tracker.cur_vals[2 * rb->tslot + rb->part] = rb->value;
+        }
+      }
       position = s->values[block->values.items[k]].start;
       /* A split definition (or a call's result) wrote its register; the
          slot keeps the value for the rest of the function. */
@@ -18397,6 +18875,8 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
         if (split->last <= position) { s->values[split->value].reg = -1; split_active[q] = split_active[--split_actives]; }
         else ++q;
       }
+      if (loc_tracker.active)
+        ssa_loc_sync(e, &loc_tracker, ctx->text.n, position + 1, UINT32_MAX);
     }
     /* A split whose last use is this terminator keeps its register through
        it; the next block's first value releases it. */
@@ -18406,6 +18886,7 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
       if (ssa_landing(e, order[j]) == order[j]) next = order[j];
 #define SSA_NEXT(b) (ssa_landing(e, (b)) == next)
     if (block->kind == SB_PLAIN) {
+      if (loc_tracker.active) ssa_loc_flush(e, &loc_tracker, ctx->text.n);
       ssa_phi_moves(e, b, block->succ[0]);
       for (uint32_t c = 0; c < a->cache_count; ++c) {
         if (a->caches[c].preheader != b) continue;
@@ -18523,6 +19004,7 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
       if (SSA_NEXT(block->succ[1])) ssa_jump_to(e, cond, block->succ[0]);
       else if (SSA_NEXT(block->succ[0])) ssa_jump_to(e, cond ^ 1, block->succ[1]);
       else { ssa_jump_to(e, cond, block->succ[0]); ssa_jump_to(e, -1, block->succ[1]); }
+      if (loc_tracker.active) ssa_loc_flush(e, &loc_tracker, ctx->text.n);
     } else if (block->kind == SB_SWITCH) {
       /* index = control - minimum; out of range goes to the default target. */
       uint32_t entries = s->lists[block->table + 1], fallback = s->lists[block->table + 2];
@@ -18569,7 +19051,9 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
       }
       e->tables = ssa_grow(s, e->tables, &e->table_capacity, e->table_count + 1, sizeof(*e->tables));
       if (!s->failed) { e->tables[e->table_count].at = at; e->tables[e->table_count].anchor = e->anchor; e->tables[e->table_count++].block = b; }
+      if (loc_tracker.active) ssa_loc_flush(e, &loc_tracker, ctx->text.n);
     } else if (block->kind == SB_RETURN) {
+      size_t term_start = ctx->text.n;
       SsaMove results[4]; uint32_t parts = 0;
       unsigned integers = 0, floats = 0;
       int32_t values[4] = {block->control, block->control2, block->control3, block->control4};
@@ -18598,9 +19082,17 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
         byte(ctx, x87_cls[x87] == SC_F32 ? 0xd9 : 0xdd); byte(ctx, 0x85);
         word(ctx, (uint32_t)((int32_t)s->x87_offset + 8 * (int32_t)x87));
       }
+      if (loc_tracker.active) {
+        size_t ep_start = ctx->text.n;
+        size_t flush_pc = ep_start == term_start ? ep_start + (ctx->a64 || ctx->rv64 ? 4 : 1) : ep_start;
+        ssa_loc_flush(e, &loc_tracker, flush_pc);
+      }
       ssa_epilogue(e);
+    } else if (loc_tracker.active) {
+      ssa_loc_flush(e, &loc_tracker, ctx->text.n);
     }
   }
+  if (loc_tracker.active) ssa_rewind(s, loc_tracker.mark);
   /* Share failure paths only when both kind and original callee match. */
   for (uint32_t i = 0; i < e->stub_use_count; ++i) {
     unsigned kind = e->stub_uses[i].kind, origin = e->stub_uses[i].origin;
@@ -18631,6 +19123,13 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
     }
     e->stub_uses[i].target = target;
     isa_patch(ctx, e->stub_uses[i].at, target);
+  }
+  if (e->canary_fail_count) {
+    size_t fail_pc = ctx->text.n;
+    runtime_call(ctx, RUNTIME_STACK_CHK_FAIL);
+    isa_trap(ctx);
+    for (uint32_t i = 0; i < e->canary_fail_count; ++i)
+      isa_patch(ctx, e->canary_fails[i], fail_pc);
   }
   for (uint32_t i = 1; i < n; ++i) {
     uint32_t landing = ssa_landing(e, order[i]);
@@ -19220,6 +19719,7 @@ static int ssa_emit_prepared(BackendContext *ctx, const DynSource *source, const
   }
   /* Emit blocks that can only end in a failure exit after all others, so
      each passing check falls through instead of jumping over cold code. */
+  emit.rpo = order;
   uint32_t *layout = ssa_cold_layout(s, order, n);
   if (!layout) goto done;
   order = layout;
@@ -19287,6 +19787,35 @@ static int ssa_emit_prepared(BackendContext *ctx, const DynSource *source, const
       }
       ctx->local_scope_begin[i] = begin;
       ctx->local_scope_end[i] = end;
+    }
+    if (measured && !ctx->debug_mode && !ctx->shard && f->local_count <= ctx->local_capacity) {
+      for (uint32_t i = 0; i < f->local_count; ++i)
+        ctx->local_loc_first[i] = ctx->local_loc_count[i] = 0;
+      for (uint32_t j = 0; j < emit.dwarf_loc_count; ++j)
+        if (emit.dwarf_locs[j].local < f->local_count)
+          ++ctx->local_loc_count[emit.dwarf_locs[j].local];
+      size_t total_locs = 0;
+      for (uint32_t i = 0; i < f->local_count; ++i) {
+        ctx->local_loc_first[i] = (uint32_t)total_locs;
+        total_locs += ctx->local_loc_count[i];
+      }
+      if (total_locs > ctx->local_loc_cap) {
+        size_t ncap = ctx->local_loc_cap ? ctx->local_loc_cap * 2 : 64;
+        while (ncap < total_locs) ncap *= 2;
+        BackendDwarfLoc *grown = realloc(ctx->local_locs, ncap * sizeof(*grown));
+        if (!grown) { measured = false; }
+        else { ctx->local_locs = grown; ctx->local_loc_cap = ncap; }
+      }
+      if (measured) {
+        for (uint32_t i = 0; i < f->local_count; ++i) ctx->local_loc_count[i] = 0;
+        for (uint32_t j = 0; j < emit.dwarf_loc_count; ++j) {
+          uint32_t li = emit.dwarf_locs[j].local;
+          if (li >= f->local_count) continue;
+          ctx->local_locs[ctx->local_loc_first[li] + ctx->local_loc_count[li]++] = emit.dwarf_locs[j].loc;
+        }
+        ctx->local_loc_used = total_locs;
+        ctx->local_locs_active = true;
+      }
     }
     if (!measured) ctx->text.failed = true;
   }

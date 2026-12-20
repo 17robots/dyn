@@ -389,6 +389,8 @@ class Assembler:
             self.modrm(b'\x0f\x94', 0, args[0], 8); return
         if op == 'movzbl':
             r, _ = self.reg(args[1]); self.modrm(b'\x0f\xb6', r, args[0], 32); return
+        if op == 'movzwl':
+            r, _ = self.reg(args[1]); self.modrm(b'\x0f\xb7', r, args[0], 32); return
         if op in ('movdqu', 'movdqa'):
             source_reg = args[0].startswith('%xmm')
             r, _ = self.reg(args[0] if source_reg else args[1])
@@ -670,6 +672,8 @@ class Assembler:
         if op == 'orr':
             shift = number(a[3].split()[1]) if len(a) == 4 else 0
             self.word(sf | 0x2a000000 | (r(a[2]) << 16) | (shift << 10) | (r(a[1]) << 5) | r(a[0])); return
+        if op == 'and' and not a[2].startswith('#'):
+            self.word(sf | 0x0a000000 | (r(a[2]) << 16) | (r(a[1]) << 5) | r(a[0])); return
         if op == 'and' and a[2] == '#255':
             self.word((0x92401c00 if wide else 0x12001c00) | (r(a[1]) << 5) | r(a[0])); return
         if op == 'and' and a[2] == '#-16':
@@ -686,7 +690,7 @@ class Assembler:
             if pre: base |= 0x800000
             if post: base -= 0x800000
             self.word(base | (((disp // 8) & 127) << 15) | (r(a[1]) << 10) | (base_reg << 5) | r(a[0])); return
-        if op in ('ldr', 'ldrb', 'str', 'strb', 'ldar', 'stlr', 'ldaxr', 'stlxr'):
+        if op in ('ldr', 'ldrb', 'ldrh', 'str', 'strb', 'ldar', 'stlr', 'ldaxr', 'stlxr'):
             mem = a[-1].strip('[]').split(',')
             base_reg = r(mem[0].strip())
             if op in ('ldar', 'stlr', 'ldaxr', 'stlxr'):
@@ -697,6 +701,7 @@ class Assembler:
                 self.word(word); return
             disp = mem[1].strip() if len(mem) > 1 else '#0'
             byte = op in ('strb', 'ldrb')
+            half = op == 'ldrh'
             if disp.startswith(':got_lo12:'):
                 self.relocation(disp[10:], 'gotlo12'); value = 0
             elif disp.startswith(':lo12:'):
@@ -705,9 +710,9 @@ class Assembler:
                 self.relocation(disp[6:], kind); value = 0
             else:
                 value = number(disp)
-            size = 1 if byte else 8 if wide else 4
-            base = 0x39000000 if byte else 0xf9000000 if wide else 0xb9000000
-            if op in ('ldr', 'ldrb'): base |= 0x400000
+            size = 1 if byte else 2 if half else 8 if wide else 4
+            base = 0x39000000 if byte else 0x79000000 if half else 0xf9000000 if wide else 0xb9000000
+            if op in ('ldr', 'ldrb', 'ldrh'): base |= 0x400000
             self.word(base | ((value // size) << 10) | (base_reg << 5) | r(a[0])); return
         raise ValueError('unsupported AArch64 instruction ' + line)
 
@@ -806,9 +811,9 @@ class Assembler:
             f7,rs2=fp2[op]
             f3=rounding[a[2]] if len(a)>2 else (0 if op.startswith('fmv') else 7)
             rr(r(a[0]),r(a[1]),rs2,f3,f7,0x53);return
-        if op in ('ld','lw','lwu','lbu','sd','sw','sb','fld','fsd','flw','fsw'):
+        if op in ('ld','lw','lwu','lhu','lbu','sd','sw','sb','fld','fsd','flw','fsw'):
             m=re.fullmatch(r'(-?\d+)\((\w+)\)',a[1]);n=int(m[1]);base=r(m[2]);reg=r(a[0]);store=op in ('sd','sw','sb','fsd','fsw')
-            f3={'ld':3,'lw':2,'lwu':6,'lbu':4,'sd':3,'sw':2,'sb':0,'fld':3,'fsd':3,'flw':2,'fsw':2}[op]
+            f3={'ld':3,'lw':2,'lwu':6,'lhu':5,'lbu':4,'sd':3,'sw':2,'sb':0,'fld':3,'fsd':3,'flw':2,'fsw':2}[op]
             if store:
                 n = signed12(n)
                 self.word((0x27 if op in ('fsd','fsw') else 0x23)|(n&31)<<7|f3<<12|base<<15|reg<<20|((n&4095)>>5)<<25)
