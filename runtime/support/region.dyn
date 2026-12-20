@@ -230,18 +230,30 @@ fn region_copy(dst: usize, src: usize, count: usize) {
       rem -= 1
     }
     off := s & 7
-    sh := #cast(u64, off) * 8
-    rsh := 64 - sh
-    sa := s - off
-    prev := #cast(*const u64, sa).*
-    for rem >= 16 {
-      sa += 8
-      next := #cast(*const u64, sa).*
-      #cast(*u64, d).* = (prev >> sh) | #wrapping(next << rsh)
-      prev = next
-      d += 8
-      s += 8
-      rem -= 8
+    if s - src < off {
+      k: usize = 0
+      for k < 8 {
+        #cast(*u8, d).* = #cast(*const u8, s).*
+        d += 1
+        s += 1
+        rem -= 1
+        k += 1
+      }
+    }
+    if rem >= 16 {
+      sh := #cast(u64, off) * 8
+      rsh := 64 - sh
+      sa := s - off
+      prev := #cast(*const u64, sa).*
+      for rem >= 16 {
+        sa += 8
+        next := #cast(*const u64, sa).*
+        #cast(*u64, d).* = (prev >> sh) | #wrapping(next << rsh)
+        prev = next
+        d += 8
+        s += 8
+        rem -= 8
+      }
     }
   }
   for rem > 0 {

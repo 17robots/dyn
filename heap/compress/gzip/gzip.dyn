@@ -3,6 +3,9 @@ use binary "core/encoding/binary"
 use io "core/io"
 use hash "core/hash"
 use parse "core/parse"
+use "core/slice"
+
+const MaxDecompressSize: usize = 256 * 1024 * 1024
 
 // gzip (RFC 1952): DEFLATE with a member header and a CRC-32 trailer. The
 // shape is every codec's: compress, compress_to, compress_bound, decompress,
@@ -10,13 +13,20 @@ use parse "core/parse"
 
 // One member, into the active region; consumed identifies the next member or
 // trailing data. Malformed input fails with Invalid at the byte where decoding
-// stopped.
+// stopped; output exceeding MaxDecompressSize fails with TooLarge.
 pub fn decompress(source: []const u8) deflate.Inflated!parse.ParseErr in region out {
-  capacity := 4 * source.len + 1024
-  for capacity <= #max(usize) / 4 {
-    region scratch {
-      space := #alloc([]u8, capacity)
-      member := State{}
+  capacity: usize = MaxDecompressSize
+  if source.len <= (MaxDecompressSize - 1024) / 4 {
+    capacity = 4 * source.len + 1024
+  }
+  if capacity > 4 * 1024 * 1024 && source.len < 1024 * 1024 {
+    capacity = 4 * 1024 * 1024
+  }
+  region scratch {
+    space := #alloc([]u8, capacity)
+    member := State{}
+    for {
+      member.engine.full = false
       progress := try resume(&member, space, source)
       if progress.ended {
         in out {
@@ -24,10 +34,15 @@ pub fn decompress(source: []const u8) deflate.Inflated!parse.ParseErr in region 
         }
       }
       if !progress.full { fail .Invalid(progress.consumed) }
+      if capacity >= MaxDecompressSize { fail .TooLarge(progress.consumed) }
+      next_cap := capacity * 2
+      if next_cap > MaxDecompressSize { next_cap = MaxDecompressSize }
+      next_space := #alloc([]u8, next_cap)
+      _ = slice.copy(next_space[..progress.written], space[..progress.written])
+      space = next_space
+      capacity = next_cap
     }
-    capacity = capacity * 2
   }
-  #panic("output size overflows")
 }
 
 // A single member decoded from a growing prefix of input, as for

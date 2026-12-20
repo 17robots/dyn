@@ -134,7 +134,7 @@ static const char *lsp_wire_source_for_uri(LspWireCache *cache, const char *uri)
         return cache->entries[i].text;
   }
   char *text = NULL;
-  FILE *file = fopen(path, "rb");
+  FILE *file = lsp_open_regular(path);
   if (file) {
     if (!fseek(file, 0, SEEK_END)) {
       long length = ftell(file);
@@ -269,6 +269,18 @@ static const char *lsp_wire_transform(LspWireBuffer *out, const char *input,
         cursor = &owned_cursor;
       }
       p = val_end;
+    } else if (key && key_end - key == 6 && !memcmp(key, "\"from\"", 6) &&
+               *p == '{') {
+      const char *from_uri = lsp_json_member(p, "\"uri\"");
+      const char *from_uri_end =
+          from_uri && *from_uri == '"' ? lsp_json_end(from_uri, 0) : NULL;
+      if (from_uri_end) {
+        text = lsp_wire_source_from_json(
+            cache, from_uri, (size_t)(from_uri_end - from_uri));
+        owned_cursor = (LspWireCursor){0};
+        cursor = &owned_cursor;
+      }
+      p = lsp_wire_transform(out, p, text, cursor, cache, depth + 1);
     } else if (key && key_end - key == 11 && !memcmp(key, "\"startLine\"", 11) &&
                lsp_json_size(p, &start_line)) {
       has_start_line = true;
@@ -335,11 +347,16 @@ static const char *lsp_wire_transform(LspWireBuffer *out, const char *input,
         byte = values[0] ? values[1] : byte + values[1];
         size_t col = lsp_wire_column_at(cursor, text, row, byte, false),
                limit = lsp_wire_column_at(cursor, text, row, byte + values[2], false);
+        size_t delta_row = row >= previous_row ? row - previous_row : 0;
+        size_t delta_col =
+            row != previous_row
+                ? col
+                : (col >= previous_column ? col - previous_column : 0);
+        size_t tok_len = limit >= col ? limit - col : 0;
         char token[160];
         int n = snprintf(token, sizeof(token), "%s%zu,%zu,%zu,%zu,%zu",
-                         first ? "" : ",", row - previous_row,
-                         row != previous_row ? col : col - previous_column,
-                         limit - col, values[3], values[4]);
+                         first ? "" : ",", delta_row, delta_col, tok_len,
+                         values[3], values[4]);
         lsp_wire_append(out, token, (size_t)n);
         first = false;
         previous_row = row;

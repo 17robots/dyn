@@ -4,11 +4,11 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.85
+## Release 0.1.0-preview.86
 
-- **Compiler, runtime & linker security and correctness (`src/`, `runtime/`):** - Harden `dyn get` (`package.c`): reject tar symlink/hardlink escapes, pass `--force-local` to `tar` and `--proto =http,https --proto-redir =http,https --` to `curl`, switch directory copies to `lstat`, and strictly validate `dyn.lock` `sha256:` hashes.
-- **Cryptography, TLS, networking & stdlib security (`core/`, `std/`, `heap/`, `vendor/`):** - Fix fail-open TLS 1.3 certificate verification (`std/net/tls13`), enforce X.509 `notBefore`/`notAfter`, critical extensions, `pathLenConstraint`, `KeyUsage`/`EKU`, and reject `*.com` TLD wildcards (`core/crypto/x509`).
-- **Performance optimizations (`src/`, `runtime/`, `core/`, `std/`, `examples/`):** - **Compiler & runtime:** Add O(1) FNV-1a hash tables + O(1) LRU eviction for `DynSyntaxCache` and `DynRewriteTable`, zero-allocation `<T>` pre-scan in `parser.c` (~20% faster on comparison-heavy code), Win64 `XMM6..XMM15` callee-save allocation (3 -> 13 FP/SIMD registers) with `UWOP_SAVE_XMM128` SEH unwind codes, and 64B/32B-unrolled `memcpy`/`memmove`/`memset` across x86_64, AArch64, RISC-V, and Thumb-2.
+- **Compiler, runtime & linker security and correctness (`src/`, `runtime/`, `tools/`):** - Harden `#load(...)` (`dyn_load.h`) with canonical `realpath`/`_fullpath` directory containment and Windows drive-prefix checks; certify `ExpNode` depth/kinds and disjoint module ranges on `.dynmod` cache restore (`module_cache.inc`); replace quadratic upfront sizing in `dyn fmt` (`tooling.c`) with overflow-checked growth; eliminate local-archive TOCTOU, predictable staging/lock paths, and unchecked `snprintf` truncation in `dyn get` (`package.c`), adding `--no-same-owner --no-same-permissions` to `tar` and `protocol.ext.allow=never` / `core.fsmonitor=false` to `git`.
+- **Cryptography, TLS, networking & stdlib security (`core/`, `heap/`, `std/`):** - Fail closed on buffered plaintext bytes across TLS 1.3 key-change boundaries (`std/net/tls13`), reject post-handshake plaintext `ChangeCipherSpec`, validate RSA-PSS MGF1/salt length via `verify_pss_salt`, reject duplicate/v1-v2 X.509 extensions, non-critical `NameConstraints`, empty hostnames, punycode wildcards, and negative timestamps, and retain `CertificateVerify` proof-of-possession.
+- **Performance optimizations (`src/`, `core/`, `heap/`, `std/`):** - Add open-addressed hash indexes for compiler type interning (`ast.c`, `sema.c`), IR generic/linked symbols (`ir.c`), and ELF/COFF/WASM linker COMDAT/archive/`.eh_frame` tables; eliminate `dyn_analysis_interface_get` 8 MiB key copy (`analysis_cache.c`), redundant module-cache hash read (`cache.c`), and `query`/`docs` O(N²) line scans; bound `DynRewriteTable` LRU eviction; scope `codegen_wasm.c` local/expr clears and omit empty stack prologues; hoist `strlen` and cache project roots/auto-import inventories in LSP.
 
 ## Language lexicon
 

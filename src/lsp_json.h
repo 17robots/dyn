@@ -127,8 +127,22 @@ static inline bool lsp_json_key_equal(const char *start, const char *end,
   while (start < end - 1 && *key != '"') {
     unsigned value = (unsigned char)*start++;
     if (value == '\\') {
+      if (start >= end - 1)
+        return false;
       value = (unsigned char)*start++;
-      if (value == 'u') {
+      if (value == 'n')
+        value = '\n';
+      else if (value == 'r')
+        value = '\r';
+      else if (value == 't')
+        value = '\t';
+      else if (value == 'b')
+        value = '\b';
+      else if (value == 'f')
+        value = '\f';
+      else if (value == 'u') {
+        if (end - 1 - start < 4)
+          return false;
         value = 0;
         for (unsigned i = 0; i < 4; ++i) {
           unsigned char c = (unsigned char)*start++;

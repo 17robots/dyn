@@ -182,13 +182,20 @@ static bool initializer_effects(const DynIrProgram *ir, DynExprId id, unsigned d
   case DYN_EXPR_NIL: case DYN_EXPR_ENUM: case DYN_EXPR_GLOBAL: case DYN_EXPR_FUNCTION:
   case DYN_EXPR_SIZE: case DYN_EXPR_ALIGN: case DYN_EXPR_LIMIT:
     return false;
-  case DYN_EXPR_CONVERT: case DYN_EXPR_CAST: case DYN_EXPR_BITCAST: case DYN_EXPR_FIELD:
+  case DYN_EXPR_CONVERT: case DYN_EXPR_CAST: case DYN_EXPR_BITCAST:
+    return initializer_effects(ir, e->left, depth + 1);
+  case DYN_EXPR_FIELD:
+    if (e->left >= ir->expression_count || dyn_type_is_pointer(ir->expressions[e->left].type)) return true;
     return initializer_effects(ir, e->left, depth + 1);
   case DYN_EXPR_UNARY:
     if (e->op == DYN_OP_DEREF) return true;
-    return e->op == DYN_OP_ADDRESS ? false : initializer_effects(ir, e->left, depth + 1);
+    if (e->op == DYN_OP_NEG && !e->wrap &&
+        e->type != DYN_TYPE_F16 && e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64) return true;
+    return initializer_effects(ir, e->left, depth + 1);
   case DYN_EXPR_BINARY:
     if (e->op == DYN_OP_DIV || e->op == DYN_OP_REM || e->op == DYN_OP_SHL || e->op == DYN_OP_SHR) return true;
+    if (dyn_op_wraps(e->op) && !e->wrap &&
+        e->type != DYN_TYPE_F16 && e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64) return true;
     return initializer_effects(ir, e->left, depth + 1) || initializer_effects(ir, e->right, depth + 1);
   case DYN_EXPR_STRUCT: case DYN_EXPR_ARRAY:
     if ((uint64_t)e->item_start + e->item_count > ir->item_count) return true;
@@ -315,7 +322,7 @@ static bool reachable_collect(Reachability *p, bool public_roots, bool all_roots
       p->in_type_table = false;
     }
     else if (all_roots || (public_roots && g->is_public) || g->foreign || (p->kept_globals && p->kept_globals[i]) ||
-             initializer_effects(ir, g->initializer, 0))
+             (!g->is_const && initializer_effects(ir, g->initializer, 0)))
       ok = reachable_global(p, i, 0);
   }
   size_t at = 0;

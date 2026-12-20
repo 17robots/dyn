@@ -92,6 +92,19 @@ fn client_sensitive_header(name: str) bool {
     bytes.equal_ascii_fold(raw, "Cookie")
 }
 
+fn client_body_header(name: str) bool {
+  raw := #cast([]const u8, name)
+  return bytes.equal_ascii_fold(raw, "Content-Type") ||
+    bytes.equal_ascii_fold(raw, "Content-Encoding") ||
+    bytes.equal_ascii_fold(raw, "Content-Language") ||
+    bytes.equal_ascii_fold(raw, "Content-Location")
+}
+
+fn client_method_idempotent(method: str) bool {
+  return method == "GET" || method == "HEAD" || method == "OPTIONS" ||
+    method == "TRACE" || method == "PUT" || method == "DELETE"
+}
+
 // Complete exchange; returned response slices belong to the active region.
 // A malformed or cut-short response fails with InvalidInput.
 pub fn client_do(input: io.Reader, output: io.Writer,
@@ -131,6 +144,7 @@ fn client_receive_bounded(input: io.Reader, method: str, max_bytes: usize) Clien
     head_scan: usize = 0
     head_checked := false
     chunks := ChunkProgress{}
+    informational_count: u32 = 0
     for {
       if !head_checked && head_complete(response_storage[..used], &head_scan) {
         parsed := http_parse_head(response_storage[..used], true)
@@ -140,6 +154,8 @@ fn client_receive_bounded(input: io.Reader, method: str, max_bytes: usize) Clien
       }
       if head_checked {
         if head.code >= 100 && head.code < 200 && head.code != 101 {
+          informational_count += 1
+          if informational_count > 8 { fail .InvalidInput }
           remaining := used - head.header_length
           for i in 0..remaining {
             response_storage[i] = response_storage[head.header_length + i]
@@ -155,20 +171,24 @@ fn client_receive_bounded(input: io.Reader, method: str, max_bytes: usize) Clien
           framing = .None
         }
         body_length: usize = 0
+        wire_consumed: usize = head.header_length
         complete := framing == .None
         if framing == .Length {
           if head.content_length > limit || head.header_length > limit - head.content_length {
             fail .Capacity
           }
           body_length = head.content_length
+          wire_consumed = head.header_length + body_length
           complete = used - head.header_length >= body_length
         } else if framing == .Close {
           body_length = used - head.header_length
+          wire_consumed = used
           complete = ended
         } else if framing == .Chunked {
           scanned := chunk_progress(&chunks, response_storage[head.header_length..used])
           decoded := scanned
           if scanned.scan == .Done {
+            wire_consumed = head.header_length + scanned.consumed
             decoded = scan_chunked(response_storage[head.header_length..used], response_storage[head.header_length..], true)
           }
           if decoded.scan == .Done {
@@ -180,12 +200,13 @@ fn client_receive_bounded(input: io.Reader, method: str, max_bytes: usize) Clien
           if body_length > #max(usize) - head.header_length { fail .Capacity }
           total := head.header_length + body_length
           if total > limit { fail .Capacity }
+          can_keep_alive := head.keep_alive && used == wire_consumed
           in out {
             final_raw := #alloc([]u8, total)
             _ = slice.copy(final_raw, response_storage[..total])
             return ClientRecv{
               response: ClientResponse{ raw: final_raw, body: final_raw[head.header_length..total], status: head.code },
-              keep_alive: head.keep_alive,
+              keep_alive: can_keep_alive,
               framing: framing,
             }
           }
@@ -399,10 +420,12 @@ struct PooledConn {
   tls_mem: region,
   custom_tls: bool,
   transport: TlsTransport,
+  last_used: u64,
 }
 
 pub nocopy struct ClientPool {
   entries: [8]PooledConn,
+  use_seq: u64,
   tls_insecure_skip_verify: bool,
   tls_anchors: []const []const u8,
   tls_now_unix: i64,
@@ -561,6 +584,8 @@ fn pool_acquire(pool: *ClientPool, host: str, port: u16, secure: bool) AcquiredC
   if host.len == 0 || host.len > 256 { fail .InvalidInput }
   for *e, idx in pool.entries[..] {
     if e.active && e.port == port && e.secure == secure && e.host_len == host.len && bytes.equal(e.host[..e.host_len], #cast([]const u8, host)) {
+      pool.use_seq += 1
+      e.last_used = pool.use_seq
       return AcquiredConn{ index: idx, reused: true }
     }
   }
@@ -574,8 +599,16 @@ fn pool_acquire(pool: *ClientPool, host: str, port: u16, secure: bool) AcquiredC
     }
   }
   if !found {
-    pool_drop_slot(pool, 0)
-    slot_idx = 0
+    victim: usize = 0
+    oldest := pool.entries[0].last_used
+    for idx in 1..pool.entries.len {
+      if pool.entries[idx].last_used < oldest {
+        oldest = pool.entries[idx].last_used
+        victim = idx
+      }
+    }
+    pool_drop_slot(pool, victim)
+    slot_idx = victim
   }
   conn := try pool_connect_tcp(pool, host, port)
   errdefer net.connection_close(&conn)
@@ -623,6 +656,8 @@ fn pool_acquire(pool: *ClientPool, host: str, port: u16, secure: bool) AcquiredC
       }
     }
   }
+  pool.use_seq += 1
+  e.last_used = pool.use_seq
   e.active = true
   return AcquiredConn{ index: slot_idx, reused: false }
 }
@@ -662,7 +697,11 @@ fn resolve_redirect_url(base: Url, loc: str) str in region {
     return #cast(str, written(buf, &out))
   }
   // Absolute URL with explicit scheme: "https://..."
-  if location_has_scheme(loc) { return loc }
+  if location_has_scheme(loc) {
+    buf := #alloc([]u8, loc.len)
+    _ = slice.copy(buf, #cast([]const u8, loc))
+    return #cast(str, buf)
+  }
   // Origin prefix: "scheme://host[:port]"
   has_colon := (bytes.find_byte(#cast([]const u8, base.host), ':') catch base.host.len) < base.host.len
   non_default := (base.secure && base.port != 443) || (!base.secure && base.port != 80)
@@ -732,9 +771,28 @@ fn filter_sensitive_headers(src: []const Header) []const Header in region {
   return dst
 }
 
+fn filter_body_headers(src: []const Header) []const Header in region {
+  count: usize = 0
+  for h in src {
+    if !client_body_header(h.name) {
+      count += 1
+    }
+  }
+  if count == src.len { return src }
+  dst := #alloc([]Header, count)
+  at: usize = 0
+  for h in src {
+    if !client_body_header(h.name) {
+      dst[at] = h
+      at += 1
+    }
+  }
+  return dst
+}
+
 // Performs an HTTP/HTTPS request with DNS resolution (IPv4 + IPv6), OS system
 // CA roots, connection pooling, custom headers, keep-alive reuse (retrying once
-// on a closed idle socket), and automatic 301/302/303/307/308 redirects.
+// on a closed idle socket for idempotent methods), and automatic 301/302/303/307/308 redirects.
 pub fn client_fetch(
   pool: *ClientPool,
   url_text: str,
@@ -743,81 +801,98 @@ pub fn client_fetch(
   body: []const u8,
   max_redirects: u32,
 ) ClientResponse!io.IoErr in region out {
-  cur_url := url_text
-  cur_method := method
-  cur_body := body
-  cur_headers := headers
-  redirects: u32 = 0
-  for {
-    parsed := parse_url(cur_url) catch { fail .InvalidInput }
-    host_buf: [280]u8
-    host_hdr := format_host_header(host_buf[..], parsed.host, parsed.port, parsed.secure)
-    if host_hdr.len == 0 { fail .InvalidInput }
-    recv: ClientRecv
-    slot_idx: usize = 0
-    for attempt in 0..2 {
-      acq := try pool_acquire(pool, parsed.host, parsed.port, parsed.secure)
-      slot_idx = acq.index
-      e := &pool.entries[slot_idx]
-      req := ClientRequest{
-        method: cur_method,
-        target: parsed.target,
-        host: host_hdr,
-        headers: cur_headers,
-        body: cur_body,
-        keep_alive: true,
-      }
-      if e.secure {
-        if e.custom_tls {
-          recv = client_do_with_bounded(e.transport.reader, e.transport.writer, req, pool.max_response_bytes) catch err {
-            pool_drop_slot(pool, slot_idx)
-            if acq.reused && attempt == 0 { continue }
-            fail err
+  region loop_mem {
+    cur_url := url_text
+    cur_method := method
+    cur_body := body
+    cur_headers := headers
+    redirects: u32 = 0
+    for {
+      parsed := parse_url(cur_url) catch { fail .InvalidInput }
+      host_buf: [280]u8
+      host_hdr := format_host_header(host_buf[..], parsed.host, parsed.port, parsed.secure)
+      if host_hdr.len == 0 { fail .InvalidInput }
+      region resp_scratch {
+        recv: ClientRecv
+        slot_idx: usize = 0
+        for attempt in 0..2 {
+          acq := try pool_acquire(pool, parsed.host, parsed.port, parsed.secure)
+          slot_idx = acq.index
+          e := &pool.entries[slot_idx]
+          req := ClientRequest{
+            method: cur_method,
+            target: parsed.target,
+            host: host_hdr,
+            headers: cur_headers,
+            body: cur_body,
+            keep_alive: true,
           }
-        } else {
-          recv = client_do_with_bounded(tls13.reader(e.tls), tls13.writer(e.tls), req, pool.max_response_bytes) catch err {
-            pool_drop_slot(pool, slot_idx)
-            if acq.reused && attempt == 0 { continue }
-            fail err
+          if e.secure {
+            if e.custom_tls {
+              recv = client_do_with_bounded(e.transport.reader, e.transport.writer, req, pool.max_response_bytes) catch err {
+                pool_drop_slot(pool, slot_idx)
+                if acq.reused && attempt == 0 && client_method_idempotent(cur_method) { continue }
+                fail err
+              }
+            } else {
+              recv = client_do_with_bounded(tls13.reader(e.tls), tls13.writer(e.tls), req, pool.max_response_bytes) catch err {
+                pool_drop_slot(pool, slot_idx)
+                if acq.reused && attempt == 0 && client_method_idempotent(cur_method) { continue }
+                fail err
+              }
+            }
+          } else {
+            recv = client_do_with_bounded(net.connection_reader(&e.conn), net.connection_writer(&e.conn), req, pool.max_response_bytes) catch err {
+              pool_drop_slot(pool, slot_idx)
+              if acq.reused && attempt == 0 && client_method_idempotent(cur_method) { continue }
+              fail err
+            }
           }
+          break
         }
-      } else {
-        recv = client_do_with_bounded(net.connection_reader(&e.conn), net.connection_writer(&e.conn), req, pool.max_response_bytes) catch err {
+        resp := recv.response
+        // Only retain pooled connection when peer supports keep-alive and body was not close-delimited.
+        if !recv.keep_alive || recv.framing == .Close {
           pool_drop_slot(pool, slot_idx)
-          if acq.reused && attempt == 0 { continue }
-          fail err
+        }
+        is_redir := resp.status == 301 || resp.status == 302 || resp.status == 303 || resp.status == 307 || resp.status == 308
+        if is_redir && redirects < max_redirects {
+          loc := client_header(&resp, "Location") catch ""
+          if loc.len > 0 {
+            next_url: str
+            in loop_mem {
+              next_url = resolve_redirect_url(parsed, loc)
+            }
+            next_parsed := parse_url(next_url) catch { fail .InvalidInput }
+            same_origin := next_parsed.secure == parsed.secure && next_parsed.port == parsed.port &&
+              bytes.equal_ascii_fold(#cast([]const u8, next_parsed.host), #cast([]const u8, parsed.host))
+            if !same_origin || (parsed.secure && !next_parsed.secure) {
+              in loop_mem {
+                cur_headers = filter_sensitive_headers(cur_headers)
+              }
+            }
+            if resp.status == 303 || ((resp.status == 301 || resp.status == 302) && cur_method == "POST") {
+              cur_method = "GET"
+              cur_body = ""
+              in loop_mem {
+                cur_headers = filter_body_headers(cur_headers)
+              }
+            }
+            cur_url = next_url
+            redirects += 1
+            continue
+          }
+        }
+        head_len := resp.raw.len - resp.body.len
+        in out {
+          final_raw := #alloc([]u8, resp.raw.len)
+          _ = slice.copy(final_raw, resp.raw)
+          return ClientResponse{ raw: final_raw, body: final_raw[head_len..], status: resp.status }
         }
       }
-      break
     }
-    resp := recv.response
-    // Only retain pooled connection when peer supports keep-alive and body was not close-delimited.
-    if !recv.keep_alive || recv.framing == .Close {
-      pool_drop_slot(pool, slot_idx)
-    }
-    is_redir := resp.status == 301 || resp.status == 302 || resp.status == 303 || resp.status == 307 || resp.status == 308
-    if is_redir && redirects < max_redirects {
-      loc := client_header(&resp, "Location") catch ""
-      if loc.len > 0 {
-        next_url := resolve_redirect_url(parsed, loc)
-        next_parsed := parse_url(next_url) catch { fail .InvalidInput }
-        same_origin := next_parsed.secure == parsed.secure && next_parsed.port == parsed.port &&
-          bytes.equal_ascii_fold(#cast([]const u8, next_parsed.host), #cast([]const u8, parsed.host))
-        if !same_origin || (parsed.secure && !next_parsed.secure) {
-          cur_headers = filter_sensitive_headers(cur_headers)
-        }
-        if resp.status == 303 || ((resp.status == 301 || resp.status == 302) && cur_method == "POST") {
-          cur_method = "GET"
-          cur_body = ""
-        }
-        cur_url = next_url
-        redirects += 1
-        continue
-      }
-    }
-    return resp
+    fail .InvalidInput
   }
-  fail .InvalidInput
 }
 
 // Options for client_fetch_with. Zero fields pick sensible defaults:

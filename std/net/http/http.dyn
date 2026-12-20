@@ -592,8 +592,9 @@ fn response_begin(response: *Response, options: ResponseOptions, body_length: us
   // Rejected before any byte is written; the response stays unstarted.
   // 1xx, 204 and 304 carry no content and are never chunked.
   if !status_has_body(code) && (body_length > 0 || chunked) { fail .InvalidInput }
-  // CR, LF, NUL or control bytes in the reason or content type, or a bad/framing header.
-  if !text_valid(reason) || !text_valid(content_type) { fail .InvalidInput }
+  // CR, LF, NUL or control bytes in the reason, content type, Date, Alt-Svc, or a bad/framing header.
+  if !text_valid(reason) || !text_valid(content_type) || !text_valid(response.alt_svc) { fail .InvalidInput }
+  if !options.omit_date && !text_valid(response.date) { fail .InvalidInput }
   for item in options.headers {
     if !header_valid(item) || framing_header_name(item.name) { fail .InvalidInput }
   }

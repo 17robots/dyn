@@ -3,6 +3,7 @@
 #ifndef DYN_SHARED
 .global _start
 _start:
+    mv s0, zero
     call dyn_tls_init_main
     call main
     lga t0, exit
@@ -78,6 +79,7 @@ dyn_thread_spawn:
     beq a0, zero, .Lchild
     ret
 .Lchild:
+    mv s0, zero
 #ifndef DYN_RELEASE
     // Debug programs give each thread a stack for fault reports.
     call dyn_trace_thread

@@ -4,6 +4,7 @@
 #include "dyn_pool.h"
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -152,7 +153,7 @@ static int read_source_file(DynSource *s, const DynContext *context, const char 
     return 1;
   }
   struct stat st;
-  if (fstat(fd, &st) != 0 || st.st_size < 0) {
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
     close(fd);
     if (!quiet) fprintf(stderr, "error: cannot read '%s'\n", s->path);
     return 1;
@@ -177,7 +178,12 @@ static int read_source_file(DynSource *s, const DynContext *context, const char 
   bool failed = false;
   while (got < (size_t)size) {
     ssize_t n = read(fd, s->text + got, (size_t)size - got);
-    if (n <= 0) { failed = true; break; }
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      failed = true;
+      break;
+    }
+    if (n == 0) { failed = true; break; }
     got += (size_t)n;
   }
   s->length = got;

@@ -1,4 +1,5 @@
 use parse "core/parse"
+use utf8 "core/unicode/utf8"
 pub struct URL {
   scheme: str,
   authority: str,
@@ -42,6 +43,7 @@ pub fn parse(text: str) URL!parse.ParseErr {
     at += 2
     end := at
     for end < text.len && text[end] != '/' && text[end] != '?' && text[end] != '#' {
+      if text[end] == '\\' { fail .Invalid(end) }
       end += 1
     }
     result.authority = text[at..end]
@@ -163,6 +165,7 @@ pub fn percent_decode(source: str) str!parse.ParseErr in region out {
   region scratch {
     // Decoding never grows text, so a TooLarge failure cannot happen.
     decoded := try percent_decode_to(#alloc([]u8, source.len), source, false)
+    if !utf8.valid(decoded) { fail .Invalid(0) }
     in out {
       return #cast(str, #clone(decoded))
     }

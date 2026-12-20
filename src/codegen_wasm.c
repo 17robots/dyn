@@ -175,9 +175,12 @@ typedef struct {
   size_t defer_count;
 } WLoop;
 typedef struct {
+  size_t start, end, reloc_start, reloc_end;
+} WSpan;
+typedef struct {
   const DynIrProgram *ir;
   const DynSource *source;
-  bool failed, unwinding;
+  bool failed, unwinding, base_used;
   WB code, data, types, imports, exports;
   unsigned type_count, import_count, export_count;
   WSym *symbols;
@@ -192,6 +195,7 @@ typedef struct {
   WRs relocs, bodyrelocs;
   unsigned param_count, base, frame, depth;
   unsigned *localoffset, *localalias, *captured;
+  uint32_t *captured_gen, body_gen;
   /* By expression: the data symbol of an array literal that a read-only
      slice takes (see static_literals), or UINT32_MAX. */
   unsigned *static_literal;
@@ -200,7 +204,9 @@ typedef struct {
   WLoop *loops;
   const DynIrFunction *function;
   unsigned return_ptr;
-  size_t frame_patch;
+  size_t frame_patch, prologue_end, prologue_relocs;
+  WSpan *restores;
+  size_t restore_count, restore_cap;
 } WG;
 static unsigned wal(unsigned n, unsigned a) { return (n + a - 1) & ~(a - 1); }
 static bool wen(DynType t) {
@@ -402,6 +408,7 @@ static unsigned offset(WG *g, unsigned p, unsigned n) {
   return save(g, 0x7f);
 }
 static unsigned frame_reserve(WG *g, unsigned n, unsigned a) {
+  g->base_used = true;
   uint64_t off = ((uint64_t)g->frame + a - 1) & ~((uint64_t)a - 1);
   if (off + n > INT32_MAX - 16) {
     if (!g->failed)
@@ -1315,7 +1322,7 @@ static unsigned call(WG *g, const DynIrExpr *e) {
 static unsigned expr(WG *g, DynExprId id) {
   if (id == DYN_NO_EXPR)
     return constant(g, 0, 0x7f);
-  if (g->captured && g->captured[id] != UINT32_MAX)
+  if (g->captured && g->captured_gen[id] == g->body_gen && g->captured[id] != UINT32_MAX)
     return g->captured[id];
   const DynIrExpr *e = &g->ir->expressions[id];
   unsigned vt = wvt(g, e->type), p, v;
@@ -1650,6 +1657,8 @@ static void defers(WG *g, size_t to) {
   g->ndefer = n;
 }
 static void restore(WG *g) {
+  size_t start = g->body.n;
+  size_t reloc_start = g->bodyrelocs.n;
   get(g, g->base);
   icon(g, 0, 0x7f); /* patched at function completion */
   size_t at = g->body.n - 1;
@@ -1659,6 +1668,14 @@ static void restore(WG *g) {
   op(g, 0x6a);
   op(g, 0x24);
   reloc(g, 7, g->stack_symbol, 0);
+  if (g->restore_count == g->restore_cap) {
+    size_t cap = g->restore_cap ? g->restore_cap * 2 : 8;
+    WSpan *p = realloc(g->restores, cap * sizeof(*p));
+    if (!p) allocation_failure();
+    g->restores = p;
+    g->restore_cap = cap;
+  }
+  g->restores[g->restore_count++] = (WSpan){start, g->body.n, reloc_start, g->bodyrelocs.n};
 }
 static void statement(WG *g, const DynIrStmt *s) {
   unsigned p, v;
@@ -1791,8 +1808,10 @@ static void statement(WG *g, const DynIrStmt *s) {
       const DynIrStmt *a = &g->ir->statements[g->ir->children[s->body_start]];
       if (a->kind == DYN_STMT_EXPR) {
         const DynIrExpr *e = &g->ir->expressions[a->expression];
-        if (e->kind == DYN_EXPR_INDIRECT_CALL)
+        if (e->kind == DYN_EXPR_INDIRECT_CALL) {
           g->captured[e->left] = expr(g, e->left);
+          g->captured_gen[e->left] = g->body_gen;
+        }
         for (unsigned i = 0; i < e->item_count; i++) {
           unsigned id = g->ir->items[e->item_start + i].expression;
           unsigned val = expr(g, id);
@@ -1803,6 +1822,7 @@ static void statement(WG *g, const DynIrStmt *s) {
             val = copy;
           }
           g->captured[id] = val;
+          g->captured_gen[id] = g->body_gen;
         }
       }
     }
@@ -2073,13 +2093,19 @@ static void startbody(WG *g, const DynIrFunction *f, unsigned params) {
   g->param_count = params;
   g->temp_cursor = 0;
   g->frame = 0;
+  g->base_used = false;
   g->depth = 0;
   g->ndefer = 0;
-  for (size_t i = 0; i < g->ir->local_count; i++)
-    g->localalias[i] = UINT32_MAX;
+  g->restore_count = 0;
+  if (f) {
+    for (unsigned i = 0; i < f->local_count; i++)
+      g->localalias[f->local_start + i] = UINT32_MAX;
+  }
   g->base = tmp(g, 0x7f);
-  for (size_t i = 0; i < g->ir->expression_count; i++)
-    g->captured[i] = UINT32_MAX;
+  if (++g->body_gen == 0) {
+    memset(g->captured_gen, 0, g->ir->expression_count * sizeof(*g->captured_gen));
+    g->body_gen = 1;
+  }
   op(g, 0x23);
   reloc(g, 7, g->stack_symbol, 0);
   unsigned old = save(g, 0x7f);
@@ -2103,6 +2129,8 @@ static void startbody(WG *g, const DynIrFunction *f, unsigned params) {
   get(g, g->base);
   op(g, 0x24);
   reloc(g, 7, g->stack_symbol, 0);
+  g->prologue_end = g->body.n;
+  g->prologue_relocs = g->bodyrelocs.n;
 }
 static void patch5(WB *b, size_t at, unsigned v) {
   for (int j = 0; j < 4; j++) {
@@ -2113,7 +2141,9 @@ static void patch5(WB *b, size_t at, unsigned v) {
 }
 static void finishbody(WG *g) {
   unsigned frame = wal(g->frame, 16);
-  patch5(&g->body, g->frame_patch, frame);
+  bool omit_frame = (frame == 0 && !g->base_used);
+  if (!omit_frame)
+    patch5(&g->body, g->frame_patch, frame);
   WB body = {0};
   wu(&body, g->localtypes.n);
   for (size_t i = 0; i < g->localtypes.n; i++) {
@@ -2121,18 +2151,51 @@ static void finishbody(WG *g) {
     wb(&body, g->localtypes.p[i]);
   }
   unsigned prefix = (unsigned)body.n;
-  wn(&body, g->body.p, g->body.n);
-  wb(&body, 0x0b);
-  wu(&g->code, body.n);
-  unsigned base = (unsigned)g->code.n + prefix;
-  for (size_t i = 0; i < g->bodyrelocs.n; i++) {
-    WR r = g->bodyrelocs.p[i];
-    if (r.type == UINT32_MAX) {
-      patch5(&body, prefix + r.offset, frame);
-      continue;
+  if (!omit_frame) {
+    wn(&body, g->body.p, g->body.n);
+    wb(&body, 0x0b);
+    wu(&g->code, body.n);
+    unsigned base = (unsigned)g->code.n + prefix;
+    for (size_t i = 0; i < g->bodyrelocs.n; i++) {
+      WR r = g->bodyrelocs.p[i];
+      if (r.type == UINT32_MAX) {
+        patch5(&body, prefix + r.offset, frame);
+        continue;
+      }
+      r.offset += base;
+      wradd(&g->relocs, r);
     }
-    r.offset += base;
-    wradd(&g->relocs, r);
+  } else {
+    /* Strip prologue and all restore epilogues, shifting remaining relocs. */
+    size_t src_pos = g->prologue_end;
+    size_t removed = g->prologue_end;
+    for (size_t s = 0; s < g->restore_count; s++) {
+      WSpan sp = g->restores[s];
+      if (sp.start > src_pos)
+        wn(&body, g->body.p + src_pos, sp.start - src_pos);
+      src_pos = sp.end;
+    }
+    if (g->body.n > src_pos)
+      wn(&body, g->body.p + src_pos, g->body.n - src_pos);
+    wb(&body, 0x0b);
+    wu(&g->code, body.n);
+    unsigned base = (unsigned)g->code.n + prefix;
+    size_t r_idx = g->prologue_relocs;
+    for (size_t s = 0; s < g->restore_count; s++) {
+      WSpan sp = g->restores[s];
+      for (; r_idx < sp.reloc_start; r_idx++) {
+        WR r = g->bodyrelocs.p[r_idx];
+        r.offset = base + (unsigned)(r.offset - removed);
+        wradd(&g->relocs, r);
+      }
+      removed += sp.end - sp.start;
+      r_idx = sp.reloc_end;
+    }
+    for (; r_idx < g->bodyrelocs.n; r_idx++) {
+      WR r = g->bodyrelocs.p[r_idx];
+      r.offset = base + (unsigned)(r.offset - removed);
+      wradd(&g->relocs, r);
+    }
   }
   wn(&g->code, body.p, body.n);
   free(body.p);
@@ -2162,11 +2225,14 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   g.localoffset = calloc(ir->local_count, sizeof(unsigned));
   g.localalias = calloc(ir->local_count, sizeof(unsigned));
   g.captured = calloc(ir->expression_count, sizeof(unsigned));
+  g.captured_gen = calloc(ir->expression_count, sizeof(uint32_t));
   g.defers = calloc(ir->statement_count + 1, sizeof(uint32_t));
   g.loops = calloc(ir->statement_count + 1, sizeof(WLoop));
-  if (!g.fn_symbol || !g.fn_index || !g.fn_type || !g.captured || !g.defers ||
+  if (!g.fn_symbol || !g.fn_index || !g.fn_type || !g.captured || !g.captured_gen || !g.defers ||
       !g.loops)
     allocation_failure();
+  for (size_t i = 0; i < ir->local_count; i++)
+    g.localalias[i] = UINT32_MAX;
   bool browser = !strcmp(dyn_context_target(&source->context)->kernel, "browser");
   bool rt = source->context.runtime_support;
   unsigned imported = 0, defined = 0;
@@ -2468,6 +2534,8 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   free(g.localoffset);
   free(g.localalias);
   free(g.captured);
+  free(g.captured_gen);
+  free(g.restores);
   free(g.static_literal);
   free(g.defers);
   free(g.loops);

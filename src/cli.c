@@ -66,6 +66,27 @@ void dyn_cli_help(const char *command) {
              command, command);
       return;
     }
+    if (!strcmp(command, "get")) {
+      puts("Usage: dyn get [options] [directory]\n\n"
+           "Fetch dyn.dcf's dependencies into deps/, pinned by content hash in dyn.lock.\n"
+           "Options: -u, --update [name]  --offline  --check  --schema  --lock-schema");
+      return;
+    }
+    if (!strcmp(command, "lsp")) {
+      puts("Usage: dyn lsp [--target <t>]\n\n"
+           "Run the Dyn Language Server Protocol (LSP) server over stdio.");
+      return;
+    }
+    if (!strcmp(command, "cache")) {
+      puts("Usage: dyn cache [stats | clean]\n\n"
+           "Inspect or clean the shared compilation cache (default: stats).");
+      return;
+    }
+    if (!strcmp(command, "guide")) {
+      puts("Usage: dyn guide [--brief] [topic]\n\n"
+           "Print the built-in Dyn language guide, a one-page --brief overview, or a specific topic.");
+      return;
+    }
   }
   printf(
       "Dyn compiler\n\nUsage: dyn <command> [options] <directory>\n\n"
@@ -131,13 +152,13 @@ static bool dyn_cli_script(const char *word) {
 
 static bool is_run_compiler_option(const char *a) {
   static const char *const opts[] = {
-    "-o", "--output", "--target", "--link", "--diagnostics", "--jobs", "--max-work",
+    "--target", "--link", "--diagnostics", "--jobs", "--max-work",
     "--cpu", "--opt-level", "--sample-profile", "--profile-generate", "--profile-use",
     "--backend", "--board", "--runtime", "--linker-script", "--opt-remarks",
     "--emit-ir", "--emit-object", "--emit-asm", "--no-link", "--shared",
     "--check-overflow", "--no-check-overflow", "--no-float", "--check-memory",
     "--race", "--strict", "--debug", "--no-lto", "--release", "--debug-info", "--quiet",
-    "--verbose", "--timings", "--no-cache", "--watch", "--"
+    "--verbose", "--timings", "--no-cache", "--"
   };
   for (size_t i = 0; i < sizeof(opts) / sizeof(*opts); ++i)
     if (!strcmp(a, opts[i])) return true;

@@ -778,6 +778,51 @@ static bool lower_text_cases(const DynAstProgram *a, DynIrProgram *ir) {
   }
   return true;
 }
+typedef struct {
+  const char **slots;
+  size_t cap;
+} IrStrSet;
+
+static uint64_t ir_str_hash(const char *s) {
+  uint64_t h = UINT64_C(14695981039346656037);
+  for (; *s; ++s) {
+    h ^= (unsigned char)*s;
+    h *= UINT64_C(1099511628211);
+  }
+  return h;
+}
+
+static bool ir_strset_init(IrStrSet *set, size_t expected) {
+  size_t cap = 16;
+  while (cap < expected * 2 + 1) cap <<= 1;
+  set->slots = calloc(cap, sizeof(*set->slots));
+  if (!set->slots) { set->cap = 0; return false; }
+  set->cap = cap;
+  return true;
+}
+
+static bool ir_strset_has(const IrStrSet *set, const char *s) {
+  if (!set->cap) return false;
+  size_t mask = set->cap - 1;
+  size_t idx = (size_t)ir_str_hash(s) & mask;
+  while (set->slots[idx]) {
+    if (!strcmp(set->slots[idx], s)) return true;
+    idx = (idx + 1) & mask;
+  }
+  return false;
+}
+
+static void ir_strset_insert(IrStrSet *set, const char *s) {
+  if (!set->cap) return;
+  size_t mask = set->cap - 1;
+  size_t idx = (size_t)ir_str_hash(s) & mask;
+  while (set->slots[idx]) {
+    if (!strcmp(set->slots[idx], s)) return;
+    idx = (idx + 1) & mask;
+  }
+  set->slots[idx] = s;
+}
+
 static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgram *ir, bool proofs) {
   memset(ir, 0, sizeof(*ir));
   size_t extra = 0;
@@ -922,6 +967,23 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
      of memory, lookup retains its unindexed fallback. */
   (void)dyn_location_build(&ir->locations, source);
   DynLocationIndex locations = ir->locations;
+  size_t instance_count = 0;
+  for (size_t i = 0; i < a->function_count; ++i)
+    if (a->functions[i].is_instance) ++instance_count;
+  IrStrSet instance_names = {0}, linked_set = {0};
+  const DynOptimization *optimization = source->context.optimization;
+  if ((instance_count && !ir_strset_init(&instance_names, instance_count)) ||
+      (optimization && optimization->linked_symbol_count &&
+       !ir_strset_init(&linked_set, optimization->linked_symbol_count))) {
+    free(instance_names.slots);
+    free(linked_set.slots);
+    dyn_ir_free(ir);
+    return false;
+  }
+  if (linked_set.cap) {
+    for (size_t k = 0; k < optimization->linked_symbol_count; ++k)
+      ir_strset_insert(&linked_set, optimization->linked_symbols[k]);
+  }
   for (size_t i = 0; i < a->function_count; ++i) {
     size_t n = a->functions[i].name.end_byte - a->functions[i].name.start_byte;
     /* An instance is the generic's name plus its type arguments, so it reads
@@ -940,6 +1002,8 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     size_t suffix_length = strlen(suffix);
     ir->functions[i].name = ir_arena_alloc(ir, n + suffix_length + (a->functions[i].is_instance ? 20 : 1));
     if (!ir->functions[i].name) {
+      free(instance_names.slots);
+      free(linked_set.slots);
       dyn_ir_free(ir);
       return false;
     }
@@ -947,17 +1011,20 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     memcpy(ir->functions[i].name + n, suffix, suffix_length + 1);
     /* Two instances whose arguments spell alike (it should not happen) keep
        distinct names through their argument hash. */
-    for (size_t k = 0; a->functions[i].is_instance && k < i; ++k)
-      if (ir->functions[k].instance && !strcmp(ir->functions[k].name, ir->functions[i].name)) {
+    if (a->functions[i].is_instance) {
+      if (ir_strset_has(&instance_names, ir->functions[i].name)) {
         snprintf(ir->functions[i].name + n + suffix_length, 20, "#%016llx",
                  (unsigned long long)a->instances[a->functions[i].instance].hash);
-        break;
       }
+      ir_strset_insert(&instance_names, ir->functions[i].name);
+    }
     ir->functions[i].generic = a->functions[i].is_generic;
     ir->functions[i].instance = a->functions[i].is_instance;
     size_t link_length = a->functions[i].link_name.end_byte - a->functions[i].link_name.start_byte;
     ir->functions[i].link_name = ir_arena_alloc(ir, link_length + 1);
     if (!ir->functions[i].link_name) {
+      free(instance_names.slots);
+      free(linked_set.slots);
       dyn_ir_free(ir);
       return false;
     }
@@ -989,13 +1056,16 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->functions[i].math_intrinsic = proofs ? math_identity(source, ir, &ir->functions[i]) : DYN_MATH_INTRINSIC_NONE;
     if (!(ir->functions[i].symbol = ir_symbol(ir, ir->functions[i].name, ir->functions[i].link_name,
                                               ir->functions[i].foreign || ir->functions[i].exported))) {
+      free(instance_names.slots);
+      free(linked_set.slots);
       dyn_ir_free(ir);
       return false;
     }
-    const DynOptimization *optimization = source->context.optimization;
-    for (size_t k = 0; optimization && !ir->functions[i].foreign && k < optimization->linked_symbol_count; ++k)
-      if (!strcmp(optimization->linked_symbols[k], ir->functions[i].symbol)) ir->functions[i].linked = true;
+    if (linked_set.cap && !ir->functions[i].foreign && ir_strset_has(&linked_set, ir->functions[i].symbol))
+      ir->functions[i].linked = true;
   }
+  free(instance_names.slots);
+  free(linked_set.slots);
   for (size_t i = 0; i < a->global_count; ++i) {
     size_t n = a->globals[i].name.end_byte - a->globals[i].name.start_byte;
     ir->globals[i].name = ir_arena_alloc(ir, n + 1);

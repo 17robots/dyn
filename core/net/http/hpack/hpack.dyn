@@ -178,6 +178,14 @@ pub fn huffman_len(source: []const u8) usize {
   return (bits + 7) / 8
 }
 
+fn huffman_len_lower(source: []const u8) usize {
+  bits: usize = 0
+  for byte in source {
+    bits += HuffmanLengths[bytes.ascii_lower(byte)]
+  }
+  return (bits + 7) / 8
+}
+
 // Huffman-codes source into destination, which must hold huffman_len bytes.
 pub fn huffman_encode(source: []const u8, destination: []u8) usize {
   pending: u64 = 0
@@ -195,6 +203,28 @@ pub fn huffman_encode(source: []const u8, destination: []u8) usize {
   }
   if bits > 0 {
     // Pad with the most significant bits of EOS: ones.
+    destination[written] = #cast(u8, #wrapping(pending << #cast(u64, 8 - bits)) | ((#cast(u64, 1) << #cast(u64, 8 - bits)) - 1))
+    written += 1
+  }
+  return written
+}
+
+fn huffman_encode_lower(source: []const u8, destination: []u8) usize {
+  pending: u64 = 0
+  bits: usize = 0
+  written: usize = 0
+  for raw in source {
+    byte := bytes.ascii_lower(raw)
+    length := #cast(usize, HuffmanLengths[byte])
+    pending = #wrapping(pending << #cast(u64, length)) | HuffmanCodes[byte]
+    bits += length
+    for bits >= 8 {
+      bits -= 8
+      destination[written] = #cast(u8, pending >> #cast(u64, bits))
+      written += 1
+    }
+  }
+  if bits > 0 {
     destination[written] = #cast(u8, #wrapping(pending << #cast(u64, 8 - bits)) | ((#cast(u64, 1) << #cast(u64, 8 - bits)) - 1))
     written += 1
   }
@@ -373,32 +403,35 @@ pub fn write_integer(destination: []u8, flags: u8, prefix: u8, value: usize) usi
 
 // Writes a string literal (RFC 7541 5.2) whose length has an N-bit prefix
 // under flags, the Huffman flag just above the prefix; Huffman-coded when
-// that is shorter. lowercase folds ASCII letters (header names) of text up
-// to 256 bytes. Its length, or 0 when it does not fit.
+// that is shorter. lowercase folds ASCII letters (header names) for text of
+// any length. Its length, or 0 when it does not fit.
 pub fn write_string(destination: []u8, flags: u8, prefix: u8, text: []const u8, lowercase: bool) usize {
-  folded: [256]u8
-  source := text
-  if lowercase && text.len <= folded.len {
-    for i in 0..text.len {
-      folded[i] = bytes.ascii_lower(text[i])
-    }
-    source = folded[..text.len]
+  coded: usize = 0
+  if lowercase {
+    coded = huffman_len_lower(text)
+  } else {
+    coded = huffman_len(text)
   }
-  coded := huffman_len(source)
-  if coded < source.len {
+  if coded < text.len {
     head := write_integer(destination, flags | (#cast(u8, 1) << prefix), prefix, coded)
     if head == 0 || coded > destination.len - head { return 0 }
-    return head + huffman_encode(source, destination[head..])
+    if lowercase { return head + huffman_encode_lower(text, destination[head..]) }
+    return head + huffman_encode(text, destination[head..])
   }
-  head := write_integer(destination, flags, prefix, source.len)
-  if head == 0 || source.len > destination.len - head { return 0 }
-  _ = slice.copy(destination[head..head + source.len], source)
-  return head + source.len
+  head := write_integer(destination, flags, prefix, text.len)
+  if head == 0 || text.len > destination.len - head { return 0 }
+  if lowercase {
+    for i in 0..text.len {
+      destination[head + i] = bytes.ascii_lower(text[i])
+    }
+  } else {
+    _ = slice.copy(destination[head..head + text.len], text)
+  }
+  return head + text.len
 }
 
 // Writes one field to destination and returns its length, or 0 when it does
-// not fit. Names are lowercased, as HTTP/2 requires; names longer than 256
-// bytes must already be lowercase.
+// not fit. Names are lowercased, as HTTP/2 requires.
 pub fn encode_field(destination: []u8, name: []const u8, value: []const u8) usize {
   name_index: usize = 0
   for index in 1..StaticCount + 1 {

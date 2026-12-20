@@ -1124,6 +1124,7 @@ static void *body_worker(void *raw) {
     pool->done[i] = true;
 #endif
   }
+  ast_type_hashes_reset();
   return NULL;
 }
 typedef struct {
@@ -1504,6 +1505,7 @@ static void instance_scan_node(InstanceScan *w, CompactNode n, unsigned depth) {
 static void *instance_scan(void *data) {
   InstanceScan *w = data;
   for (size_t i = w->begin; i < w->end && !w->failed; ++i) instance_scan_node(w, w->jobs[i].block, 0);
+  ast_type_hashes_reset();
   return NULL;
 }
 static void compact_create_found(CompactNode n, const DynSource *s, DynAstProgram *a) {
@@ -1776,6 +1778,7 @@ static void *lazy_worker(void *raw) {
       w->count[k] = w->found_count - w->first[k];
     }
   }
+  ast_type_hashes_reset();
   return NULL;
 }
 static void lazy_pool_fn(void *raw, unsigned id, unsigned total) {

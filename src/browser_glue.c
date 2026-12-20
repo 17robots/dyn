@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 typedef struct {
   char **names;
@@ -53,6 +54,7 @@ static bool leb(const uint8_t *data, size_t size, size_t *at, uint32_t *value) {
   for (unsigned shift = 0; shift < 35; shift += 7) {
     if (*at >= size) return false;
     uint8_t byte = data[(*at)++];
+    if (shift == 28 && (byte & 0xf0) != 0) return false;
     result |= (uint32_t)(byte & 0x7f) << shift;
     if (!(byte & 0x80)) {
       *value = result;
@@ -150,17 +152,77 @@ static bool append(Text *t, const char *data, size_t size) {
   return true;
 }
 
-/* Appends a line of the template, with @WASM@ replaced by the module's file name. */
-static bool append_line(Text *t, const char *line, size_t length, const char *wasm) {
-  const char *mark = NULL;
-  for (size_t i = 0; i + 6 <= length; ++i)
-    if (!memcmp(line + i, "@WASM@", 6)) {
-      mark = line + i;
-      break;
+static bool append_html_escaped(Text *t, const char *s, size_t n) {
+  for (size_t i = 0; i < n; ++i) {
+    const char *esc = NULL;
+    switch (s[i]) {
+    case '&': esc = "&amp;"; break;
+    case '<': esc = "&lt;"; break;
+    case '>': esc = "&gt;"; break;
+    case '"': esc = "&quot;"; break;
+    case '\'': esc = "&#39;"; break;
+    default: break;
     }
-  if (!mark) return append(t, line, length);
-  size_t before = (size_t)(mark - line);
-  return append(t, line, before) && append(t, wasm, strlen(wasm)) && append(t, mark + 6, length - before - 6);
+    if (esc) {
+      if (!append(t, esc, strlen(esc))) return false;
+    } else if (!append(t, &s[i], 1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool append_url_js_escaped(Text *t, const char *s, size_t n) {
+  static const char hex[] = "0123456789ABCDEF";
+  for (size_t i = 0; i < n; ++i) {
+    unsigned char c = (unsigned char)s[i];
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+        c == '-' || c == '_' || c == '.' || c == '~') {
+      char ch = (char)c;
+      if (!append(t, &ch, 1)) return false;
+    } else {
+      char esc[3] = {'%', hex[c >> 4], hex[c & 15]};
+      if (!append(t, esc, 3)) return false;
+    }
+  }
+  return true;
+}
+
+static bool same_file(const char *a, const char *b) {
+  if (!a || !b) return false;
+  if (!strcmp(a, b)) return true;
+#ifdef _WIN32
+  char *ra = _fullpath(NULL, a, 0);
+  char *rb = _fullpath(NULL, b, 0);
+  bool same = ra && rb && !_stricmp(ra, rb);
+  free(ra);
+  free(rb);
+  return same;
+#else
+  struct stat sa, sb;
+  return stat(a, &sa) == 0 && stat(b, &sb) == 0 &&
+         sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
+}
+
+/* Appends a line of the template, with @WASM@ replaced by the module's escaped file name. */
+static bool append_line(Text *t, const char *line, size_t length, const char *wasm) {
+  size_t wasm_len = strlen(wasm);
+  size_t pos = 0;
+  while (pos < length) {
+    size_t found = SIZE_MAX;
+    for (size_t i = pos; i + 6 <= length; ++i) {
+      if (!memcmp(line + i, "@WASM@", 6)) {
+        found = i;
+        break;
+      }
+    }
+    if (found == SIZE_MAX) return append(t, line + pos, length - pos);
+    if (!append(t, line + pos, found - pos) || !append_url_js_escaped(t, wasm, wasm_len))
+      return false;
+    pos = found + 6;
+  }
+  return true;
 }
 
 int dyn_browser_glue(const char *module_directory, const char *wasm_path, bool verbose) {
@@ -186,6 +248,8 @@ int dyn_browser_glue(const char *module_directory, const char *wasm_path, bool v
     goto done;
   }
   const char *slash = strrchr(wasm_path, '/');
+  const char *bslash = strrchr(wasm_path, '\\');
+  if (bslash && (!slash || bslash > slash)) slash = bslash;
   const char *file = slash ? slash + 1 : wasm_path;
   size_t file_length = strlen(file), stem = file_length;
   if (stem > 5 && !strcmp(file + stem - 5, ".wasm")) stem -= 5;
@@ -243,20 +307,27 @@ int dyn_browser_glue(const char *module_directory, const char *wasm_path, bool v
   /* The page: the module's own index.html, else one that starts the glue. */
   char own_path[4096];
   size_t own_size = 0;
-  if (module_directory && snprintf(own_path, sizeof(own_path), "%s/index.html", module_directory) < (int)sizeof(own_path))
-    own_page = read_file(own_path, &own_size);
+  int own_n = module_directory ? snprintf(own_path, sizeof(own_path), "%s/index.html", module_directory) : -1;
+  bool have_own_path = own_n > 0 && (size_t)own_n < sizeof(own_path);
+  if (have_own_path) own_page = read_file(own_path, &own_size);
   if (own_page) {
-    if (!write_file(page_path, own_page, own_size)) goto done;
+    if (!same_file(own_path, page_path) && !write_file(page_path, own_page, own_size)) goto done;
   } else {
-    char page[8192];
-    int n = snprintf(page, sizeof(page),
-                     "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
-                     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
-                     "<title>%.*s</title>\n</head>\n<body>\n<script type=\"module\">\n"
-                     "import { start } from './%.*s.js';\n"
-                     "start().catch((error) => console.error(error));\n</script>\n</body>\n</html>\n",
-                     (int)stem, file, (int)stem, file);
-    if (n < 0 || (size_t)n >= sizeof(page) || !write_file(page_path, page, (size_t)n)) goto done;
+    Text page_out = {0};
+    static const char head[] =
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>";
+    static const char mid[] = "</title>\n</head>\n<body>\n<script type=\"module\">\nimport { start } from './";
+    static const char tail[] =
+        ".js';\nstart().catch((error) => console.error(error));\n</script>\n</body>\n</html>\n";
+    bool page_ok = append(&page_out, head, sizeof(head) - 1) &&
+                   append_html_escaped(&page_out, file, stem) &&
+                   append(&page_out, mid, sizeof(mid) - 1) &&
+                   append_url_js_escaped(&page_out, file, stem) &&
+                   append(&page_out, tail, sizeof(tail) - 1) &&
+                   write_file(page_path, page_out.data, page_out.size);
+    free(page_out.data);
+    if (!page_ok) goto done;
   }
   if (verbose)
     fprintf(stderr, "+ browser glue %s (%zu of the module's %zu imports), %s%s\n", js_path, used, names.count,

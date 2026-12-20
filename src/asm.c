@@ -105,13 +105,17 @@ static bool parse_integer(const char *text, size_t length, int64_t *value) {
   if (length > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) { base = 16; text += 2; length -= 2; }
   else if (length > 2 && text[0] == '0' && (text[1] == 'b' || text[1] == 'B')) { base = 2; text += 2; length -= 2; }
   uint64_t n = 0;
+  bool any = false;
   for (size_t i = 0; i < length; ++i) {
     char c = (char)tolower((unsigned char)text[i]);
+    if (c == '_') continue;
     unsigned digit = c >= '0' && c <= '9' ? (unsigned)(c - '0') : c >= 'a' && c <= 'f' ? (unsigned)(c - 'a' + 10) : 99;
-    if (c == '_' ) continue;
     if (digit >= base) return false;
+    if (n > (UINT64_MAX - digit) / base) return false;
     n = n * base + digit;
+    any = true;
   }
+  if (!any) return false;
   *value = negative ? (int64_t)(0 - n) : (int64_t)n;
   return true;
 }
@@ -624,8 +628,12 @@ bool asm_parse(AsmArch arch, const char *const *lines, const size_t *lengths, si
     uint32_t line = (uint32_t)li + 1;
     /* Several instructions on one line: a;b. */
     size_t start = 0;
+    bool quoted = false;
     for (size_t semi = 0; semi <= length; ++semi) {
-      if (semi < length && text[semi] != ';') continue;
+      if (semi < length) {
+        if (text[semi] == '"' && (semi == 0 || text[semi - 1] != '\\')) quoted = !quoted;
+        if (quoted || text[semi] != ';') continue;
+      }
       if (!parse_piece(b, o, text + start, semi - start, line, infos, hole_count, &next_hole, NULL)) return false;
       start = semi + 1;
     }
@@ -758,6 +766,7 @@ static bool encode_layout(const AsmBlock *b, const AsmHoleValue *values, AsmOutp
   /* Start with every branch at its smallest form; grow until stable. */
   for (size_t i = 0; i < n; ++i)
     sizes[i] = b->instructions[i].entry ? o->size(&b->instructions[i], values, 0, true) : 0;
+  bool changed = false;
   for (int round = 0; round < 16; ++round) {
     int64_t at = 0;
     for (size_t i = 0; i < n; ++i) {
@@ -766,7 +775,7 @@ static bool encode_layout(const AsmBlock *b, const AsmHoleValue *values, AsmOutp
       at += (int64_t)sizes[i];
     }
     offsets[n] = at;
-    bool changed = false;
+    changed = false;
     for (size_t i = 0; i < n; ++i) {
       if (targets[i] < 0) continue;
       int64_t distance = offsets[targets[i]] - offsets[i];
@@ -774,6 +783,15 @@ static bool encode_layout(const AsmBlock *b, const AsmHoleValue *values, AsmOutp
       if (size > sizes[i]) { sizes[i] = size; changed = true; }
     }
     if (!changed) break;
+  }
+  if (changed) {
+    int64_t at = 0;
+    for (size_t i = 0; i < n; ++i) {
+      offsets[i] = at;
+      if (!b->instructions[i].entry) sizes[i] = pseudo_size(&b->instructions[i], at);
+      at += (int64_t)sizes[i];
+    }
+    offsets[n] = at;
   }
   bool ok = true;
   size_t base = out->count;

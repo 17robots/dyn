@@ -35,7 +35,7 @@ typedef struct {
   size_t *decl_buckets;
   size_t decl_bucket_capacity;
   Alias *aliases;
-  size_t alias_count;
+  size_t alias_count, alias_capacity;
   bool root;
   uint64_t abi;
   /* The module's import path (see dyn_module_symbol_path), in its symbols. */
@@ -228,16 +228,23 @@ static bool add_alias(Module *m, const char *name, const char *target, const cha
   for (size_t i = 0; i < m->alias_count; ++i)
     if (!strcmp(m->aliases[i].name, name))
       return !strcmp(m->aliases[i].target, target);
-  Alias *p = realloc(m->aliases, (m->alias_count + 1) * sizeof(*p));
-  if (!p)
-    return false;
-  m->aliases = p;
-  p[m->alias_count] = (Alias){strdup(name), strdup(target), strdup(path), ALIAS_UNRESOLVED};
-  if (!p[m->alias_count].name || !p[m->alias_count].target || !p[m->alias_count].path) {
-    free(p[m->alias_count].name);
-    free(p[m->alias_count].target);
-    free(p[m->alias_count].path);
-    p[m->alias_count] = (Alias){0};
+  if (m->alias_count == m->alias_capacity) {
+    size_t ncap = m->alias_capacity ? m->alias_capacity * 2 : 8;
+    if (ncap < m->alias_capacity || ncap > SIZE_MAX / sizeof(*m->aliases))
+      return false;
+    Alias *p = realloc(m->aliases, ncap * sizeof(*p));
+    if (!p)
+      return false;
+    m->aliases = p;
+    m->alias_capacity = ncap;
+  }
+  Alias *slot = &m->aliases[m->alias_count];
+  *slot = (Alias){strdup(name), strdup(target), strdup(path), ALIAS_UNRESOLVED};
+  if (!slot->name || !slot->target || !slot->path) {
+    free(slot->name);
+    free(slot->target);
+    free(slot->path);
+    *slot = (Alias){0};
     return false;
   }
   ++m->alias_count;
@@ -1001,11 +1008,16 @@ static bool capture_dependencies(DynSources *sources, Module *modules, size_t co
 /* An editor session rewrites every file again on each edit. A file's rewrite
    depends only on its text and its module's rewrite_key, so the result is
    kept per path and reused while both are unchanged. */
+enum {
+  REWRITE_CACHE_MAX_ENTRIES = 1024,
+  REWRITE_CACHE_MAX_BYTES = 32u * 1024u * 1024u
+};
 struct DynRewriteEntry {
   struct DynRewriteEntry *next;
+  struct DynRewriteEntry *lru_prev, *lru_next;
   uint64_t hash;
   char *path, *source, *text;
-  size_t source_length, length;
+  size_t source_length, length, bytes;
   uint64_t key;
   bool edited;
   DynSourceSpan *spans;
@@ -1018,7 +1030,23 @@ struct DynRewriteTable {
   struct DynRewriteEntry **buckets;
   size_t bucket_capacity;
   size_t count;
+  size_t bytes;
+  struct DynRewriteEntry *lru_head, *lru_tail;
 };
+static void rewrite_lru_unlink(DynRewriteTable *table, struct DynRewriteEntry *entry) {
+  if (entry->lru_prev) entry->lru_prev->lru_next = entry->lru_next;
+  else table->lru_head = entry->lru_next;
+  if (entry->lru_next) entry->lru_next->lru_prev = entry->lru_prev;
+  else table->lru_tail = entry->lru_prev;
+  entry->lru_prev = entry->lru_next = NULL;
+}
+static void rewrite_lru_push_front(DynRewriteTable *table, struct DynRewriteEntry *entry) {
+  entry->lru_prev = NULL;
+  entry->lru_next = table->lru_head;
+  if (table->lru_head) table->lru_head->lru_prev = entry;
+  else table->lru_tail = entry;
+  table->lru_head = entry;
+}
 static void rewrite_entry_free(struct DynRewriteEntry *entry) {
   free(entry->path);
   free(entry->source);
@@ -1104,6 +1132,8 @@ static bool rewrite_reuse(DynSyntaxCache *cache, DynSource *s, uint64_t key) {
   struct DynRewriteEntry *entry = at ? *at : NULL;
   if (!entry || entry->key != key || entry->source_length != s->length || s->original_text ||
       memcmp(entry->source, s->text, s->length)) return false;
+  rewrite_lru_unlink(cache->rewrites, entry);
+  rewrite_lru_push_front(cache->rewrites, entry);
   if (!entry->edited) return true;
   char *text = malloc(entry->length + 1);
   DynSourceSpan *spans = malloc((entry->span_count ? entry->span_count : 1) * sizeof(*spans));
@@ -1129,11 +1159,29 @@ static bool rewrite_reuse(DynSyntaxCache *cache, DynSource *s, uint64_t key) {
   s->compact_reflection = entry->reflection;
   return true;
 }
+static void rewrite_table_evict_tail(DynRewriteTable *table) {
+  struct DynRewriteEntry *victim = table->lru_tail;
+  if (!victim) return;
+  rewrite_lru_unlink(table, victim);
+  if (table->bucket_capacity) {
+    size_t slot = (size_t)victim->hash & (table->bucket_capacity - 1);
+    struct DynRewriteEntry **at = &table->buckets[slot];
+    while (*at && *at != victim) at = &(*at)->next;
+    if (*at == victim) *at = victim->next;
+  }
+  if (table->count) --table->count;
+  table->bytes = table->bytes >= victim->bytes ? table->bytes - victim->bytes : 0;
+  rewrite_entry_free(victim);
+}
 /* Keeps the error-free rewrite of source (the text before rewriting). */
 static void rewrite_remember(DynSyntaxCache *cache, const DynSource *s, const char *source, size_t source_length,
                              uint64_t key) {
   bool edited = s->original_text != NULL;
   if (!s->compact || !s->compact_validated || !s->path) return;
+  size_t path_len = strlen(s->path);
+  size_t entry_bytes = sizeof(struct DynRewriteEntry) + path_len + 1 + source_length + 1 +
+                       (edited ? s->length + 1 + s->span_count * sizeof(DynSourceSpan) : 0);
+  if (entry_bytes > REWRITE_CACHE_MAX_BYTES) return;
   if (!cache->rewrites) {
     DynRewriteTable *table = calloc(1, sizeof(*table));
     if (!table) return;
@@ -1154,6 +1202,7 @@ static void rewrite_remember(DynSyntaxCache *cache, const DynSource *s, const ch
     return;
   }
   entry->hash = hash_path(s->path);
+  entry->bytes = entry_bytes;
   memcpy(entry->source, source, source_length);
   entry->source[source_length] = 0;
   entry->source_length = source_length;
@@ -1171,16 +1220,27 @@ static void rewrite_remember(DynSyntaxCache *cache, const DynSource *s, const ch
   }
   struct DynRewriteEntry **at = rewrite_find(cache, s->path, entry->hash);
   if (at && *at) {
-    entry->next = (*at)->next;
-    rewrite_entry_free(*at);
+    struct DynRewriteEntry *old = *at;
+    entry->next = old->next;
+    rewrite_lru_unlink(table, old);
+    table->bytes = table->bytes >= old->bytes ? table->bytes - old->bytes : 0;
+    rewrite_entry_free(old);
     *at = entry;
+    table->bytes += entry->bytes;
+    rewrite_lru_push_front(table, entry);
   } else {
+    while (table->lru_tail &&
+           (table->count >= REWRITE_CACHE_MAX_ENTRIES ||
+            entry->bytes > REWRITE_CACHE_MAX_BYTES - table->bytes))
+      rewrite_table_evict_tail(table);
     if ((table->count + 1) * 2 > table->bucket_capacity)
       rewrite_table_rehash(table, table->bucket_capacity * 2);
     size_t slot = (size_t)entry->hash & (table->bucket_capacity - 1);
     entry->next = table->buckets[slot];
     table->buckets[slot] = entry;
     ++table->count;
+    table->bytes += entry->bytes;
+    rewrite_lru_push_front(table, entry);
   }
   cache->release_rewrites = rewrite_table_release;
 }
@@ -1239,7 +1299,7 @@ static bool rewrite_source(DynSource *s, Module *m, Module *modules, size_t modu
   edits_free(&edits);
   if (precomputed) dyn_scope_free(precomputed);
   else dyn_scope_free(&owned_locals);
-  if (ok && cache && fresh)
+  if (ok && cache && fresh && !*shadowed)
     rewrite_remember(cache, s, s->original_text ? s->original_text : s->text,
                      s->original_text ? s->original_length : s->length, m->rewrite_key);
   return ok;
@@ -1295,7 +1355,7 @@ int dyn_module_rewrite_project_cached(const char *project_root, DynSources *sour
   if (!root)
     return 1;
   Module *modules = NULL;
-  size_t module_count = 0;
+  size_t module_count = 0, module_capacity = 0;
   ModuleIndex index = {0};
   int result = 0;
   /* Each source's module, resolved once: resolving a path is several system calls. */
@@ -1314,13 +1374,22 @@ int dyn_module_rewrite_project_cached(const char *project_root, DynSources *sour
       owners[i] = (size_t)(found - modules);
       free(dir);
     } else {
-      Module *p = realloc(modules, (module_count + 1) * sizeof(*p));
-      if (!p) {
-        free(dir);
-        result = 2;
-        break;
+      if (module_count == module_capacity) {
+        size_t ncap = module_capacity ? module_capacity * 2 : 16;
+        if (ncap < module_capacity || ncap > SIZE_MAX / sizeof(*modules)) {
+          free(dir);
+          result = 2;
+          break;
+        }
+        Module *p = realloc(modules, ncap * sizeof(*p));
+        if (!p) {
+          free(dir);
+          result = 2;
+          break;
+        }
+        modules = p;
+        module_capacity = ncap;
       }
-      modules = p;
       modules[module_count] = (Module){.dir = dir, .root = !strcmp(dir, root)};
       if (!module_index_add(&index, modules, module_count)) {
         free(dir);

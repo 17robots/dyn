@@ -110,7 +110,10 @@ fn is_batch_command(path: str) bool {
 
 fn has_cmd_metachar(text: str) bool {
   for b in text {
-    if b == '&' || b == '|' || b == '%' || b == '\r' || b == '\n' { return true }
+    if b == '&' || b == '|' || b == '%' || b == '\r' || b == '\n' ||
+      b == '"' || b == '<' || b == '>' || b == '^' || b == '(' || b == ')' || b == '!' {
+      return true
+    }
   }
   return false
 }

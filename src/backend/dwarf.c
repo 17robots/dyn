@@ -164,7 +164,7 @@ bool backend_dwarf_end(BackendDwarf *d, size_t end) {
   if (!d || d->failed) return false;
   if (!d->active) return !(d->failed = true);
   Function *f = &d->functions[d->function_count - 1];
-  if (end > UINT32_MAX || end < f->begin + 4 || d->rows[d->row_count - 1].pc >= end ||
+  if (end > UINT32_MAX || end <= f->begin || d->rows[d->row_count - 1].pc >= end ||
       (d->epilogue_count > f->first_epilogue && d->epilogues[d->epilogue_count - 1] + 2 > end))
     return !(d->failed = true);
   f->end = end; f->last_row = d->row_count; f->last_epilogue = d->epilogue_count;
@@ -461,15 +461,18 @@ static bool frames_a64(BackendDwarf *d,BackendDwarfOutput *out) {
     PUT(number(b,0,4)); PUT(relocation(out,BACKEND_DWARF_FRAME,BACKEND_DWARF_FRAME,R_X86_64_32,0));
     PUT(relocation(out,BACKEND_DWARF_FRAME,BACKEND_DWARF_TEXT,address_relocation(d),f->begin));
     PUT(number(b,f->end-f->begin,address_size(d)));
-    /* After stp: CFA = sp + 16, x29 at CFA-16, x30 at CFA-8; after mov: CFA = x29 + 16. */
-    const unsigned char prologue[]={0x41,0x0e,16,0x80|29,2,0x80|30,1,0x41,0x0d,29};
-    PUT(bytes(b,prologue,sizeof(prologue))); size_t pc=f->begin+8;
-    for (size_t j=f->first_epilogue;j<f->last_epilogue;++j) {
-      size_t after_ldp=d->epilogues[j]+8; /* mov sp, x29; ldp x29, x30, [sp], #16 */
-      if (after_ldp < pc) continue;
-      PUT(advance(b,(after_ldp-pc)/4));
-      const unsigned char epilogue[]={0x0a,0x0c,31,0,0xc0|29,0xc0|30,0x41,0x0b};
-      PUT(bytes(b,epilogue,sizeof(epilogue))); pc=after_ldp+4;
+    if (f->prologue >= f->begin && f->end >= f->prologue && f->end - f->prologue >= 8) {
+      if (f->prologue != f->begin) PUT(advance(b,(f->prologue-f->begin)/4));
+      /* After stp: CFA = sp + 16, x29 at CFA-16, x30 at CFA-8; after mov: CFA = x29 + 16. */
+      const unsigned char prologue[]={0x41,0x0e,16,0x80|29,2,0x80|30,1,0x41,0x0d,29};
+      PUT(bytes(b,prologue,sizeof(prologue))); size_t pc=f->prologue+8;
+      for (size_t j=f->first_epilogue;j<f->last_epilogue;++j) {
+        size_t after_ldp=d->epilogues[j]+8; /* mov sp, x29; ldp x29, x30, [sp], #16 */
+        if (after_ldp < pc) continue;
+        PUT(advance(b,(after_ldp-pc)/4));
+        const unsigned char epilogue[]={0x0a,0x0c,31,0,0xc0|29,0xc0|30,0x41,0x0b};
+        PUT(bytes(b,epilogue,sizeof(epilogue))); pc=after_ldp+4;
+      }
     }
     while (b->size%8) PUT(number(b,0,1));
     patch32(b,start,b->size-start-4);
@@ -488,15 +491,17 @@ static bool frames_riscv(BackendDwarf *d,BackendDwarfOutput *out) {
     PUT(number(b,0,4)); PUT(relocation(out,BACKEND_DWARF_FRAME,BACKEND_DWARF_FRAME,R_X86_64_32,0));
     PUT(relocation(out,BACKEND_DWARF_FRAME,BACKEND_DWARF_TEXT,address_relocation(d),f->begin));
     PUT(number(b,f->end-f->begin,address_size(d)));
-    if (f->prologue != f->begin) PUT(advance(b,(f->prologue-f->begin)/4));
-    const unsigned char prologue[]={0x41,0x0e,16,0x41,0x80|8,16/address_size(d),0x41,0x80|1,8/address_size(d),0x41,0x0d,8};
-    PUT(bytes(b,prologue,sizeof(prologue))); size_t pc=f->prologue+16;
-    for (size_t j=f->first_epilogue;j<f->last_epilogue;++j) {
-      size_t after_sp=d->epilogues[j]+4;
-      if (after_sp < pc) continue;
-      PUT(advance(b,(after_sp-pc)/4));
-      const unsigned char epilogue[]={0x0a,0x0c,2,16,0x41,0xc0|8,0x41,0xc0|1,0x41,0x0e,0,0x41,0x0b};
-      PUT(bytes(b,epilogue,sizeof(epilogue))); pc=after_sp+16;
+    if (f->prologue >= f->begin && f->end >= f->prologue && f->end - f->prologue >= 16) {
+      if (f->prologue != f->begin) PUT(advance(b,(f->prologue-f->begin)/4));
+      const unsigned char prologue[]={0x41,0x0e,16,0x41,0x80|8,16/address_size(d),0x41,0x80|1,8/address_size(d),0x41,0x0d,8};
+      PUT(bytes(b,prologue,sizeof(prologue))); size_t pc=f->prologue+16;
+      for (size_t j=f->first_epilogue;j<f->last_epilogue;++j) {
+        size_t after_sp=d->epilogues[j]+4;
+        if (after_sp < pc) continue;
+        PUT(advance(b,(after_sp-pc)/4));
+        const unsigned char epilogue[]={0x0a,0x0c,2,16,0x41,0xc0|8,0x41,0xc0|1,0x41,0x0e,0,0x41,0x0b};
+        PUT(bytes(b,epilogue,sizeof(epilogue))); pc=after_sp+16;
+      }
     }
     while (b->size%address_size(d)) PUT(number(b,0,1));
     patch32(b,start,b->size-start-4);
@@ -519,9 +524,11 @@ static bool frames_t32(BackendDwarf *d,BackendDwarfOutput *out) {
     /* push {r3-r11,lr}: CFA = sp+40, r11 at CFA-8, lr at CFA-4.
        subw r11,sp,#4092: CFA = r11+4132. Final pop restores r11 and pc
        atomically, so no epilogue row is needed within the function range. */
-    if (f->prologue != f->begin) PUT(advance(b,(f->prologue-f->begin)/2));
-    const unsigned char prologue[]={0x42,0x0e,40,0x80|11,2,0x80|14,1,0x42,0x0c,11};
-    PUT(bytes(b,prologue,sizeof(prologue))); PUT(uleb(b,4132));
+    if (f->prologue >= f->begin && f->end >= f->prologue && f->end - f->prologue >= 8) {
+      if (f->prologue != f->begin) PUT(advance(b,(f->prologue-f->begin)/2));
+      const unsigned char prologue[]={0x42,0x0e,40,0x80|11,2,0x80|14,1,0x42,0x0c,11};
+      PUT(bytes(b,prologue,sizeof(prologue))); PUT(uleb(b,4132));
+    }
     while (b->size%4) PUT(number(b,0,1));
     patch32(b,start,b->size-start-4);
   }
@@ -542,14 +549,17 @@ static bool frames(BackendDwarf *d,BackendDwarfOutput *out) {
     PUT(number(b,0,4)); PUT(relocation(out,BACKEND_DWARF_FRAME,BACKEND_DWARF_FRAME,R_X86_64_32,0));
     PUT(relocation(out,BACKEND_DWARF_FRAME,BACKEND_DWARF_TEXT,address_relocation(d),f->begin));
     PUT(number(b,f->end-f->begin,address_size(d)));
-    const unsigned char prologue[]={0x41,0x0e,16,0x86,2,0x43,0x0d,6};
-    PUT(bytes(b,prologue,sizeof(prologue))); size_t pc=f->begin+4;
-    for (size_t j=f->first_epilogue;j<f->last_epilogue;++j) {
-      size_t after_leave=d->epilogues[j]+1;
-      if (after_leave < pc) continue;
-      PUT(advance(b,after_leave-pc));
-      const unsigned char epilogue[]={0x0a,0x0c,7,8,0xc6,0x41,0x0b};
-      PUT(bytes(b,epilogue,sizeof(epilogue))); pc=after_leave+1;
+    if (f->prologue >= f->begin && f->end >= f->prologue && f->end - f->prologue >= 4) {
+      if (f->prologue != f->begin) PUT(advance(b,f->prologue-f->begin));
+      const unsigned char prologue[]={0x41,0x0e,16,0x86,2,0x43,0x0d,6};
+      PUT(bytes(b,prologue,sizeof(prologue))); size_t pc=f->prologue+4;
+      for (size_t j=f->first_epilogue;j<f->last_epilogue;++j) {
+        size_t after_leave=d->epilogues[j]+1;
+        if (after_leave < pc) continue;
+        PUT(advance(b,after_leave-pc));
+        const unsigned char epilogue[]={0x0a,0x0c,7,8,0xc6,0x41,0x0b};
+        PUT(bytes(b,epilogue,sizeof(epilogue))); pc=after_leave+1;
+      }
     }
     while (b->size%8) PUT(number(b,0,1));
     patch32(b,start,b->size-start-4);

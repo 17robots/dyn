@@ -436,10 +436,14 @@ extern char *realpath(const char *, char *);
    a stale one only costs a build. Each output path has one 34-byte stamp;
    `dyn cache clean` removes them. */
 static char *cache_path(const char *output) {
-  char root[4096], absolute[4096];
-  if (!realpath(output, absolute) || !dyn_cache_directory(root, sizeof(root)))
+  char root[4096];
+  char *absolute = realpath(output, NULL);
+  if (!absolute || !dyn_cache_directory(root, sizeof(root))) {
+    free(absolute);
     return NULL;
+  }
   uint64_t hash = hash_bytes(UINT64_C(1469598103934665603), absolute, strlen(absolute) + 1);
+  free(absolute);
   size_t capacity = strlen(root) + sizeof("/builds/") + 16;
   char *path = malloc(capacity);
   if (!path)
@@ -610,9 +614,7 @@ bool dyn_module_cache_restore(const DynSources *sources, size_t first,
     return false;
   FILE *file = fopen(metadata, "r");
   unsigned long long digest = 0;
-  bool valid =
-      file && fscanf(file, "%llx", &digest) == 1 && digest &&
-      (uint64_t)digest == hash_file(UINT64_C(1469598103934665603), artifact);
+  bool valid = file && fscanf(file, "%llx", &digest) == 1 && digest;
   if (file)
     fclose(file);
   return valid && copy_file_verified(artifact, object, (uint64_t)digest);
@@ -665,12 +667,17 @@ static uint64_t run_stat_key(uint64_t hash, const char *path) {
 }
 bool dyn_run_cache_directory(const DynOptions *options, const char *compiler_path, const char *input,
                              char *directory, size_t capacity) {
-  char root[4096], absolute[4096];
-  if (!dyn_cache_directory(root, sizeof(root)) || !realpath(input, absolute)) return false;
+  char root[4096];
+  char *absolute = realpath(input, NULL);
+  if (!dyn_cache_directory(root, sizeof(root)) || !absolute) {
+    free(absolute);
+    return false;
+  }
   uint64_t hash = hash_bytes(UINT64_C(1469598103934665603), "dyn-run " DYN_VERSION, sizeof("dyn-run " DYN_VERSION));
   hash = run_stat_key(hash, compiler_path);
   hash = hash_bytes(hash, absolute, strlen(absolute) + 1);
-  const char *names[] = {"DYN_SDK", "DYN_LINKER", "DYN_TEST_MOVES"};
+  free(absolute);
+  const char *names[] = {"DYN_SDK", "DYN_LINKER", "DYN_LIBRARY_PATH", "DYN_TEST_MOVES"};
   for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
     const char *value = getenv(names[i]);
     hash = hash_bytes(hash, value ? value : "", value ? strlen(value) + 1 : 1);
@@ -678,6 +685,7 @@ bool dyn_run_cache_directory(const DynOptions *options, const char *compiler_pat
   hash = hash_bytes(hash, options->target, strlen(options->target) + 1);
   hash = hash_bytes(hash, &options->release, sizeof(options->release));
   hash = hash_bytes(hash, &options->debug_info, sizeof(options->debug_info));
+  hash = hash_bytes(hash, &options->native_backend, sizeof(options->native_backend));
   hash = optimization_key(hash, options);
   hash = hash_link_inputs(hash, options);
   if (!hash) return false;
@@ -691,17 +699,25 @@ bool dyn_run_cache_directory(const DynOptions *options, const char *compiler_pat
    keep its time on a coarse clock, so its contents are compared instead. */
 static bool run_stamp_line(FILE *file, const char *relative, bool directory, int64_t written) {
   /* Absolute, so a run from another directory checks the same files. */
-  char path[4096];
+  char *path = realpath(relative, NULL);
   struct stat status;
-  if (!realpath(relative, path) || stat(path, &status)) return false;
+  if (!path || stat(path, &status)) {
+    free(path);
+    return false;
+  }
   int64_t seconds = (int64_t)status.st_mtim.tv_sec;
   long nanoseconds = (long)status.st_mtim.tv_nsec;
-  if (directory)
-    return fprintf(file, "D %lld %ld %s\n", (long long)seconds, nanoseconds, path) > 0;
-  uint64_t content = hash_file(UINT64_C(1469598103934665603), path);
-  (void)written;
-  return content && fprintf(file, "F %llu %lld %ld %016llx %s\n", (unsigned long long)status.st_size,
+  bool ok;
+  if (directory) {
+    ok = fprintf(file, "D %lld %ld %s\n", (long long)seconds, nanoseconds, path) > 0;
+  } else {
+    uint64_t content = hash_file(UINT64_C(1469598103934665603), path);
+    (void)written;
+    ok = content && fprintf(file, "F %llu %lld %ld %016llx %s\n", (unsigned long long)status.st_size,
                             (long long)seconds, nanoseconds, (unsigned long long)content, path) > 0;
+  }
+  free(path);
+  return ok;
 }
 struct RunLoads { FILE *file; int64_t written; };
 static bool run_stamp_line(FILE *file, const char *relative, bool directory, int64_t written);
@@ -736,7 +752,12 @@ bool dyn_run_stamp_write(const char *directory, const DynSources *sources, const
                            "dynrt_windows_arm64_support.o"};
   for (size_t i = 0; ok && slash && i < sizeof(runtime) / sizeof(*runtime); ++i) {
     char object[4200];
-    snprintf(object, sizeof(object), "%.*s/%s", (int)(slash - compiler_path), compiler_path, runtime[i]);
+    int n = snprintf(object, sizeof(object), "%.*s/%s", (int)(slash - compiler_path), compiler_path, runtime[i]);
+    if (n <= 0 || (size_t)n >= sizeof(object)) { ok = false; break; }
+    if (access(object, R_OK)) {
+      n = snprintf(object, sizeof(object), "%.*s/../lib/dyn/%s", (int)(slash - compiler_path), compiler_path, runtime[i]);
+      if (n <= 0 || (size_t)n >= sizeof(object)) { ok = false; break; }
+    }
     if (!access(object, R_OK)) ok = run_stamp_line(file, object, false, written);
   }
   char **seen = calloc(sources->count + 1, sizeof(char *));
@@ -787,6 +808,7 @@ bool dyn_run_stamp_valid(const char *directory) {
   char line[4400];
   long long written = 0;
   bool ok = fgets(line, sizeof(line), file) && sscanf(line, "dyn-run 1 %lld", &written) == 1;
+  size_t entries = 0;
   while (ok && fgets(line, sizeof(line), file)) {
     size_t length = strlen(line);
     if (!length || line[length - 1] != '\n') { ok = false; break; }
@@ -800,6 +822,7 @@ bool dyn_run_stamp_valid(const char *directory) {
       ok = sscanf(line, "D %lld %ld %n", &seconds, &nanoseconds, &consumed) == 2 && consumed > 0 &&
            !stat(line + consumed, &status) && (long long)status.st_mtim.tv_sec == seconds &&
            (long)status.st_mtim.tv_nsec == nanoseconds;
+      if (ok) ++entries;
       continue;
     }
     ok = line[0] == 'F' && sscanf(line, "F %llu %lld %ld %llx %n", &size, &seconds, &nanoseconds, &content, &consumed) == 4 &&
@@ -808,7 +831,8 @@ bool dyn_run_stamp_valid(const char *directory) {
     bool same_time = (long long)status.st_mtim.tv_sec == seconds && (long)status.st_mtim.tv_nsec == nanoseconds;
     if (!same_time || seconds + 2 >= written)
       ok = hash_file(UINT64_C(1469598103934665603), line + consumed) == content;
+    if (ok) ++entries;
   }
   fclose(file);
-  return ok;
+  return ok && entries > 0;
 }

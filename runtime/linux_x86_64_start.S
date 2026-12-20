@@ -3,6 +3,7 @@
 .global _start
 .type _start,@function
 _start:
+    xor %ebp, %ebp
     call dyn_tls_init_main
     call main
     mov %eax, %edi
@@ -134,6 +135,7 @@ dyn_thread_spawn:
     jz .Ldyn_thread_child
     ret
 .Ldyn_thread_child:
+    xor %ebp, %ebp
 #ifndef DYN_RELEASE
     # Debug programs give each thread a stack for fault reports.
     call dyn_trace_thread
@@ -209,7 +211,7 @@ dyn_sort_directory_entries:
     cmp %r10, %rax
     jae .Lsort_left_end
     cmp %r11, %rax
-    jae .Lsort_no_swap
+    jae .Lsort_swap
     movzbl (%rdx,%rax), %edi
     movzbl (%rcx,%rax), %esi
     cmp %edi, %esi

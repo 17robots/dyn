@@ -18,7 +18,7 @@ static DynWork *lsp_active_work;
 DynWork *lsp_work_current(void) { return lsp_active_work; }
 static bool lsp_cancel_matches(const char *body, const char *id) {
   if (!id || !lsp_json_valid(body)) return false;
-  char *method = json_string_after(body, "\"method\"", 256);
+  char *method = json_member_string(body, "\"method\"", 256);
   bool cancel = method && !strcmp(method, "$/cancelRequest");
   free(method);
   if (!cancel) return false;
@@ -28,19 +28,15 @@ static bool lsp_cancel_matches(const char *body, const char *id) {
   if (!end) return false;
   if ((size_t)(end - value) == strlen(id) && !memcmp(value, id, strlen(id))) return true;
   if (*id == '"' && *value == '"') {
-    size_t size = strlen(id) + 16;
-    char *wrapper = malloc(size);
-    if (!wrapper) return false;
-    snprintf(wrapper, size, "{\"id\":%s}", id);
-    char *left = json_string_after(wrapper, "\"id\"", 64u * 1024u);
-    char *right = json_string_after(params, "\"id\"", 64u * 1024u);
+    char *left = json_string_value(id, 64u * 1024u);
+    char *right = json_string_value(value, 64u * 1024u);
     bool same = left && right && !strcmp(left, right);
-    free(wrapper); free(left); free(right); return same;
+    free(left); free(right); return same;
   }
   return false;
 }
 static bool lsp_is_cancel(const char *body) {
-  char *method = json_string_after(body, "\"method\"", 256);
+  char *method = json_member_string(body, "\"method\"", 256);
   bool result = method && !strcmp(method, "$/cancelRequest");
   free(method); return result;
 }

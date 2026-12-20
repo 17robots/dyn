@@ -18,6 +18,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include "dyn_cache_dir.h"
+#include "syntax_depth.h"
 
 #define MOD_CACHE_MAGIC UINT64_C(0x44594e4d4f443032) /* "DYNMOD02" */
 
@@ -326,6 +327,10 @@ static bool mc_pread_all(int fd, void *buf, size_t len, uint64_t off) {
   return true;
 }
 
+static bool mc_kind_valid(uint16_t kind) {
+  return kind <= EXP_RACE_SYNC || (kind >= SRC_FILE && kind <= SRC_REGION_CLAUSE);
+}
+
 static bool mc_restore_source(int fd, const unsigned char *meta, size_t file_size,
                               const ModCacheHeader *hdr, const ModCacheFile *mf,
                               const DynContext *context, bool restore_deps,
@@ -398,7 +403,8 @@ static bool mc_restore_source(int fd, const unsigned char *meta, size_t file_siz
     }
     for (uint32_t i = 0; i < mf->node_count; ++i) {
       const ExpNode *nd = &nodes[i];
-      if (nd->start > nd->end || nd->end > dst->length ||
+      if (!mc_kind_valid(nd->kind) ||
+          nd->start > nd->end || nd->end > dst->length ||
           (nd->first != UINT32_MAX && nd->first >= mf->node_count) ||
           (nd->next != UINT32_MAX && nd->next >= mf->node_count) ||
           (nd->parent != UINT32_MAX && nd->parent >= mf->node_count) ||
@@ -408,7 +414,9 @@ static bool mc_restore_source(int fd, const unsigned char *meta, size_t file_siz
       }
     }
     dst->compact = exp_snapshot_adopt_notext(dst->length, nodes, mf->node_count, mf->root_node);
-    if (!dst->compact) { dyn_source_free(dst); return false; }
+    if (!dst->compact || !exp_depth_certified(exp_snapshot_tree(dst->compact), DYN_SYNTAX_DEPTH_LIMIT)) {
+      dyn_source_free(dst); return false;
+    }
   }
   if (restore_deps && mf->dep_count) {
     dst->dependency_sources = malloc(deps_bytes);
@@ -843,17 +851,30 @@ static int mc_try_load(Resolver *r, const DynSources *root_sources, DynSources *
   const ModCacheFile *files = (const ModCacheFile *)(mapped + hdr.files_off);
   const ModCacheDecl *decls = (const ModCacheDecl *)(mapped + hdr.decls_off);
   const ModCacheAlias *aliases = (const ModCacheAlias *)(mapped + hdr.aliases_off);
+  bool *src_claimed = calloc(hdr.source_count, sizeof(bool));
+  if (!src_claimed) { free(mapped); close(fd); return -1; }
   for (uint32_t m = 0; m < hdr.module_count; ++m) {
     uint64_t decl_end = (uint64_t)mods[m].decl_first + (uint64_t)mods[m].decl_count;
     uint64_t alias_end = (uint64_t)mods[m].alias_first + (uint64_t)mods[m].alias_count;
     if ((uint64_t)mods[m].first_source + (uint64_t)mods[m].source_count > hdr.source_count ||
         decl_end > (mapped_size - hdr.decls_off) / sizeof(ModCacheDecl) ||
         alias_end > (mapped_size - hdr.aliases_off) / sizeof(ModCacheAlias)) {
+      free(src_claimed);
       free(mapped);
       close(fd);
       return -1;
     }
+    for (uint32_t k = 0; k < mods[m].source_count; ++k) {
+      if (src_claimed[mods[m].first_source + k]) {
+        free(src_claimed);
+        free(mapped);
+        close(fd);
+        return -1;
+      }
+      src_claimed[mods[m].first_source + k] = true;
+    }
   }
+  free(src_claimed);
 
   bool *mod_dirty = calloc(hdr.module_count, sizeof(bool));
   if (!mod_dirty) { free(mapped); close(fd); return -1; }
@@ -1059,12 +1080,16 @@ static int mc_try_load(Resolver *r, const DynSources *root_sources, DynSources *
         dr.alias_count = k + 1;
       }
     }
-    DeferredRefs *grown = realloc(r->deferred, (r->deferred_count + 1) * sizeof(*grown));
-    if (!grown) {
-      for (size_t k = 0; k < dr.alias_count; ++k) { free(dr.aliases[k]); free(dr.targets[k]); free(dr.import_paths[k]); }
-      free(dr.directory); free(dr.aliases); free(dr.targets); free(dr.import_paths); goto bail;
+    if (r->deferred_count == r->deferred_capacity) {
+      size_t ncap = r->deferred_capacity ? r->deferred_capacity * 2 : 32;
+      DeferredRefs *grown = realloc(r->deferred, ncap * sizeof(*grown));
+      if (!grown) {
+        for (size_t k = 0; k < dr.alias_count; ++k) { free(dr.aliases[k]); free(dr.targets[k]); free(dr.import_paths[k]); }
+        free(dr.directory); free(dr.aliases); free(dr.targets); free(dr.import_paths); goto bail;
+      }
+      r->deferred = grown;
+      r->deferred_capacity = ncap;
     }
-    r->deferred = grown;
     r->deferred[r->deferred_count++] = dr;
 
     cmods[m] = (DynCachedModuleInfo){
@@ -1131,7 +1156,7 @@ done:
     free(scopes);
   }
   free(scope_ready);
-  for (size_t d = 0; d < dnum; ++d) dyn_sources_free(&dirty_loaded[d]);
+  for (size_t d = 0; d < 4; ++d) dyn_sources_free(&dirty_loaded[d]);
   if (c_decls_arr) { for (uint32_t m = 0; m < hdr.module_count; ++m) free(c_decls_arr[m]); free(c_decls_arr); }
   if (c_alias_arr) { for (uint32_t m = 0; m < hdr.module_count; ++m) free(c_alias_arr[m]); free(c_alias_arr); }
   if (c_target_arr) { for (uint32_t m = 0; m < hdr.module_count; ++m) free(c_target_arr[m]); free(c_target_arr); }
@@ -1144,7 +1169,7 @@ done:
   if (rc != 0) {
     dyn_sources_free(out);
     free_deferred_refs(r);
-    r->deferred = NULL; r->deferred_count = 0;
+    r->deferred = NULL; r->deferred_count = 0; r->deferred_capacity = 0;
     for (size_t i = 0; i < r->interface_count; ++i) free_interface(&r->interfaces[i]);
     free(r->interfaces); r->interfaces = NULL; r->interface_count = r->interface_capacity = 0;
     free(r->interface_buckets); r->interface_buckets = NULL; r->interface_bucket_count = 0;

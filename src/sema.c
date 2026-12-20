@@ -1685,12 +1685,88 @@ static bool sema_c_abi_function(DynAstProgram *a, const DynAstFn *fn) {
     if (dyn_type_is_array(underlying_type(a, a->params[fn->param_start + i].type)) || !sema_c_abi_type(a, a->params[fn->param_start + i].type, 0)) return false;
   return true;
 }
+/* Lightweight thread-local hash indexes for sema type interning.
+   Activated at >= 32 entries; falls back cleanly to linear scan on OOM. */
+typedef struct {
+  const DynAstProgram *owner;
+  uint32_t *slots; /* index + 1; 0 = empty */
+  size_t capacity;
+  size_t indexed;
+} SemaTypeHash;
+
+static _Thread_local SemaTypeHash sema_ptr_hash, sema_arr_hash, sema_slice_hash, sema_fn_hash;
+
+static void sema_type_hash_clear(SemaTypeHash *h) {
+  free(h->slots);
+  *h = (SemaTypeHash){0};
+}
+static void sema_type_hashes_reset(void) {
+  sema_type_hash_clear(&sema_ptr_hash);
+  sema_type_hash_clear(&sema_arr_hash);
+  sema_type_hash_clear(&sema_slice_hash);
+  sema_type_hash_clear(&sema_fn_hash);
+}
+static inline uint64_t sema_mix_u64(uint64_t x) {
+  x ^= x >> 30;
+  x *= UINT64_C(0xbf58476d1ce4e5b9);
+  x ^= x >> 27;
+  x *= UINT64_C(0x94d049bb133111eb);
+  return x ^ (x >> 31);
+}
+static inline uint64_t sema_hash_pair(uint64_t a, uint64_t b) {
+  return sema_mix_u64(a ^ sema_mix_u64(b + UINT64_C(0x9e3779b97f4a7c15)));
+}
+static uint64_t sema_hash_fn_type(const DynType *params, uint32_t count, DynType result,
+                                  bool variadic, bool in_region) {
+  uint64_t h = sema_hash_pair(result, ((uint64_t)count << 2) | ((uint64_t)variadic << 1) | (uint64_t)in_region);
+  for (uint32_t i = 0; i < count; ++i)
+    h = sema_hash_pair(h, params[i]);
+  return h;
+}
+static bool sema_type_hash_prepare(SemaTypeHash *h, const DynAstProgram *a, size_t count) {
+  if (count < 32) return false;
+  if (h->owner != a || h->indexed > count) {
+    h->owner = a;
+    h->indexed = 0;
+    if (h->slots) memset(h->slots, 0, h->capacity * sizeof(*h->slots));
+  }
+  if (count * 2 >= h->capacity) {
+    size_t ncap = h->capacity ? h->capacity : 64;
+    while (ncap <= count * 2 && ncap <= SIZE_MAX / 2) ncap *= 2;
+    if (ncap <= count * 2 || ncap > SIZE_MAX / sizeof(*h->slots)) return false;
+    uint32_t *slots = calloc(ncap, sizeof(*slots));
+    if (!slots) return false;
+    free(h->slots);
+    h->slots = slots;
+    h->capacity = ncap;
+    h->indexed = 0;
+  }
+  return h->slots != NULL;
+}
+static inline void sema_type_hash_insert(SemaTypeHash *h, uint64_t key_hash, uint32_t idx) {
+  size_t mask = h->capacity - 1;
+  size_t pos = (size_t)key_hash & mask;
+  while (h->slots[pos]) pos = (pos + 1) & mask;
+  h->slots[pos] = idx + 1;
+}
 static DynType sema_intern_pointer(DynAstProgram *a, DynType pointee,
                                    bool is_const) {
-  for (uint32_t i = 0; i < a->pointer_count; ++i)
-    if (a->pointers[i].pointee == pointee &&
-        a->pointers[i].is_const == is_const)
-      return DYN_TYPE_POINTER_BASE + i;
+  if (sema_type_hash_prepare(&sema_ptr_hash, a, a->pointer_count)) {
+    for (size_t i = sema_ptr_hash.indexed; i < a->pointer_count; ++i)
+      sema_type_hash_insert(&sema_ptr_hash, sema_hash_pair(a->pointers[i].pointee, a->pointers[i].is_const), (uint32_t)i);
+    sema_ptr_hash.indexed = a->pointer_count;
+    size_t mask = sema_ptr_hash.capacity - 1;
+    for (size_t pos = (size_t)sema_hash_pair(pointee, is_const) & mask; sema_ptr_hash.slots[pos]; pos = (pos + 1) & mask) {
+      uint32_t i = sema_ptr_hash.slots[pos] - 1;
+      if (a->pointers[i].pointee == pointee && a->pointers[i].is_const == is_const)
+        return DYN_TYPE_POINTER_BASE + i;
+    }
+  } else {
+    for (uint32_t i = 0; i < a->pointer_count; ++i)
+      if (a->pointers[i].pointee == pointee &&
+          a->pointers[i].is_const == is_const)
+        return DYN_TYPE_POINTER_BASE + i;
+  }
   if (a->pointer_count >= DYN_TYPE_ARRAY_BASE - DYN_TYPE_POINTER_BASE) {
     a->type_capacity_exceeded = true;
     return DYN_TYPE_ERROR;
@@ -1711,9 +1787,21 @@ static DynType sema_intern_pointer(DynAstProgram *a, DynType pointee,
 }
 static DynType sema_intern_array(DynAstProgram *a, DynType element,
                                  uint64_t length) {
-  for (uint32_t i = 0; i < a->array_count; ++i)
-    if (a->arrays[i].element == element && a->arrays[i].length == length)
-      return DYN_TYPE_ARRAY_BASE + i;
+  if (sema_type_hash_prepare(&sema_arr_hash, a, a->array_count)) {
+    for (size_t i = sema_arr_hash.indexed; i < a->array_count; ++i)
+      sema_type_hash_insert(&sema_arr_hash, sema_hash_pair(a->arrays[i].element, a->arrays[i].length), (uint32_t)i);
+    sema_arr_hash.indexed = a->array_count;
+    size_t mask = sema_arr_hash.capacity - 1;
+    for (size_t pos = (size_t)sema_hash_pair(element, length) & mask; sema_arr_hash.slots[pos]; pos = (pos + 1) & mask) {
+      uint32_t i = sema_arr_hash.slots[pos] - 1;
+      if (a->arrays[i].element == element && a->arrays[i].length == length)
+        return DYN_TYPE_ARRAY_BASE + i;
+    }
+  } else {
+    for (uint32_t i = 0; i < a->array_count; ++i)
+      if (a->arrays[i].element == element && a->arrays[i].length == length)
+        return DYN_TYPE_ARRAY_BASE + i;
+  }
   if (a->array_count >= DYN_TYPE_SLICE_BASE - DYN_TYPE_ARRAY_BASE) {
     a->type_capacity_exceeded = true;
     return DYN_TYPE_ERROR;
@@ -1734,9 +1822,21 @@ static DynType sema_intern_array(DynAstProgram *a, DynType element,
 }
 static DynType sema_intern_slice(DynAstProgram *a, DynType element,
                                  bool is_const) {
-  for (uint32_t i = 0; i < a->slice_count; ++i)
-    if (a->slices[i].element == element && a->slices[i].is_const == is_const)
-      return DYN_TYPE_SLICE_BASE + i;
+  if (sema_type_hash_prepare(&sema_slice_hash, a, a->slice_count)) {
+    for (size_t i = sema_slice_hash.indexed; i < a->slice_count; ++i)
+      sema_type_hash_insert(&sema_slice_hash, sema_hash_pair(a->slices[i].element, a->slices[i].is_const), (uint32_t)i);
+    sema_slice_hash.indexed = a->slice_count;
+    size_t mask = sema_slice_hash.capacity - 1;
+    for (size_t pos = (size_t)sema_hash_pair(element, is_const) & mask; sema_slice_hash.slots[pos]; pos = (pos + 1) & mask) {
+      uint32_t i = sema_slice_hash.slots[pos] - 1;
+      if (a->slices[i].element == element && a->slices[i].is_const == is_const)
+        return DYN_TYPE_SLICE_BASE + i;
+    }
+  } else {
+    for (uint32_t i = 0; i < a->slice_count; ++i)
+      if (a->slices[i].element == element && a->slices[i].is_const == is_const)
+        return DYN_TYPE_SLICE_BASE + i;
+  }
   if (a->slice_count >= DYN_TYPE_FN_BASE - DYN_TYPE_SLICE_BASE) {
     a->type_capacity_exceeded = true;
     return DYN_TYPE_ERROR;
@@ -1758,17 +1858,40 @@ static DynType sema_intern_slice(DynAstProgram *a, DynType element,
 static DynType sema_intern_fn_type_full(DynAstProgram *a, const DynType *params,
                                         uint32_t count, DynType result,
                                         bool variadic, bool in_region) {
-  for (uint32_t i = 0; i < a->fn_type_count; ++i) {
-    DynAstFnType *f = &a->fn_types[i];
-    if (f->return_type != result || f->param_count != count ||
-        f->variadic != variadic || f->in_region != in_region)
-      continue;
-    bool same = true;
-    for (uint32_t j = 0; j < count; ++j)
-      if (a->fn_type_params[f->param_start + j] != params[j])
-        same = false;
-    if (same)
-      return DYN_TYPE_FN_BASE + i;
+  if (sema_type_hash_prepare(&sema_fn_hash, a, a->fn_type_count)) {
+    for (size_t i = sema_fn_hash.indexed; i < a->fn_type_count; ++i) {
+      DynAstFnType *f = &a->fn_types[i];
+      uint64_t fh = sema_hash_fn_type(f->param_count ? &a->fn_type_params[f->param_start] : NULL,
+                                      f->param_count, f->return_type, f->variadic, f->in_region);
+      sema_type_hash_insert(&sema_fn_hash, fh, (uint32_t)i);
+    }
+    sema_fn_hash.indexed = a->fn_type_count;
+    size_t mask = sema_fn_hash.capacity - 1;
+    uint64_t kh = sema_hash_fn_type(params, count, result, variadic, in_region);
+    for (size_t pos = (size_t)kh & mask; sema_fn_hash.slots[pos]; pos = (pos + 1) & mask) {
+      uint32_t i = sema_fn_hash.slots[pos] - 1;
+      DynAstFnType *f = &a->fn_types[i];
+      if (f->return_type != result || f->param_count != count ||
+          f->variadic != variadic || f->in_region != in_region)
+        continue;
+      bool same = true;
+      for (uint32_t j = 0; j < count; ++j)
+        if (a->fn_type_params[f->param_start + j] != params[j]) { same = false; break; }
+      if (same) return DYN_TYPE_FN_BASE + i;
+    }
+  } else {
+    for (uint32_t i = 0; i < a->fn_type_count; ++i) {
+      DynAstFnType *f = &a->fn_types[i];
+      if (f->return_type != result || f->param_count != count ||
+          f->variadic != variadic || f->in_region != in_region)
+        continue;
+      bool same = true;
+      for (uint32_t j = 0; j < count; ++j)
+        if (a->fn_type_params[f->param_start + j] != params[j])
+          same = false;
+      if (same)
+        return DYN_TYPE_FN_BASE + i;
+    }
   }
   if (a->fn_type_count >= DYN_TYPE_DISTINCT_BASE - DYN_TYPE_FN_BASE) {
     a->type_capacity_exceeded = true;
@@ -11493,6 +11616,7 @@ static void sema_main_init(DynAstProgram *a, const DynSource *s, unsigned *error
   }
 }
 bool dyn_sema_base(DynAstProgram *a, const DynSource *s, unsigned *errors) {
+  sema_type_hashes_reset();
   sema_report.assert_failed = sema_report.has_origin = false;
   sema_report.gap_module[0] = 0;
   Sema sema = {.program = a,
@@ -11620,5 +11744,6 @@ bool dyn_sema_base(DynAstProgram *a, const DynSource *s, unsigned *errors) {
   free(sema.locals.next);
   free(sema.active_loops);
   free(sema.hoists);
+  sema_type_hashes_reset();
   return ok;
 }

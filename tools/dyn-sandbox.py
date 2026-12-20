@@ -47,7 +47,9 @@ def seccomp_filter(compiling):
                   'keyctl', 'add_key', 'request_key', 'perf_event_open', 'userfaultfd',
                   'io_uring_setup', 'io_uring_enter', 'io_uring_register', 'reboot',
                   'kexec_load', 'kexec_file_load', 'init_module', 'finit_module',
-                  'delete_module', 'open_by_handle_at')
+                  'delete_module', 'open_by_handle_at', 'personality', 'memfd_create',
+                  'kcmp', 'open_tree', 'move_mount', 'fsopen', 'fsconfig', 'fsmount',
+                  'fspick', 'mount_setattr')
         if not compiling:
             denied += ('clone', 'fork', 'vfork')
         for name in (*denied, 'clone3'):
@@ -110,14 +112,33 @@ def bounded(command, *, compiling=False, timeout=3, output_limit=65536):
                     **{key: value.decode('utf-8', errors='replace') for key, value in captured.items()})
 
 
-def base_sandbox(work, reads=(), writes=()):
+_COMPILER_SHA256_CACHE = {}
+
+
+def _compiler_sha256(dyn):
+    resolved = Path(dyn).resolve()
+    st = resolved.stat()
+    key = (str(resolved), st.st_mtime_ns, st.st_size)
+    digest = _COMPILER_SHA256_CACHE.get(key)
+    if digest is None:
+        digest = hashlib.sha256(resolved.read_bytes()).hexdigest()
+        _COMPILER_SHA256_CACHE[key] = digest
+    return digest
+
+
+def base_sandbox(work, reads=(), writes=(), *, mount_work=True):
     bwrap = shutil.which('bwrap')
     if not bwrap:
         raise RuntimeError('bubblewrap required; refusing unsandboxed execution')
     command = [bwrap, '--unshare-all', '--die-with-parent', '--new-session', '--cap-drop', 'ALL',
                '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'HOME', '/tmp',
                '--ro-bind', '/usr', '/usr', '--proc', '/proc', '--dev', '/dev',
-               '--size', '67108864', '--tmpfs', '/tmp', '--bind', str(work), '/work', '--chdir', '/work']
+               '--size', '67108864', '--tmpfs', '/tmp']
+    if mount_work:
+        command += ['--bind', str(work), '/work']
+    else:
+        command += ['--size', '67108864', '--tmpfs', '/work']
+    command += ['--chdir', '/work']
     for directory in ('/bin','/lib','/lib64'):
         path=Path(directory)
         if path.is_symlink(): command += ['--symlink', os.readlink(path), directory]
@@ -138,12 +159,15 @@ def run_source(source, dyn, sdk, runtimes, *, reads=(), writes=(), compile_timeo
         work=Path(directory)
         (work/'input').mkdir()
         (work/'input/main.dyn').write_text(source)
-        common=base_sandbox(work)
+        common=base_sandbox(work, mount_work=True)
         for runtime in sorted(Path(runtimes).resolve().glob('dynrt_*.o')):
             common += ['--ro-bind',str(runtime),'/tool/'+runtime.name]
         sdk_path=Path(sdk).resolve()
         if (sdk_path/'std').is_dir():
-            common += ['--ro-bind',str(sdk_path),'/sdk']
+            for layer in ('core', 'heap', 'std', 'vendor'):
+                layer_dir = sdk_path / layer
+                if layer_dir.is_dir():
+                    common += ['--ro-bind', str(layer_dir), f'/sdk/{layer}']
         else:
             common += ['--ro-bind',str(sdk_path),'/sdk/std']
             if (sdk_path/'vendor').is_dir():
@@ -154,10 +178,12 @@ def run_source(source, dyn, sdk, runtimes, *, reads=(), writes=(), compile_timeo
             '--diagnostics','json','--output','/work/program']
         compiled=bounded(compile_command,compiling=True,timeout=compile_timeout)
         report={'schema':1,'source_sha256':hashlib.sha256(source.encode()).hexdigest(),
-                'compiler_sha256':hashlib.sha256(Path(dyn).read_bytes()).hexdigest(),
+                'compiler_sha256':_compiler_sha256(dyn),
                 'compile':compiled,'run':None}
         if compiled['exit_code']==0 and not compiled['limit']:
-            report['run']=bounded(base_sandbox(work,reads,writes)+['--','/work/program'],timeout=run_timeout)
+            run_command = (base_sandbox(work, reads, writes, mount_work=False) +
+                           ['--ro-bind', str(work / 'program'), '/work/program', '--', '/work/program'])
+            report['run']=bounded(run_command,timeout=run_timeout)
         return report
 
 

@@ -31,18 +31,59 @@ Options:
 EOF
 }
 
+require_arg() {
+  if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
+    printf 'error: %s requires a value\n' "$1" >&2
+    usage >&2
+    exit 1
+  fi
+}
+
+strip_slashes() {
+  val="$1"
+  while [ "${#val}" -gt 1 ] && [ "${val%/}" != "$val" ]; do
+    val="${val%/}"
+  done
+  printf '%s' "$val"
+}
+
+validate_repo() {
+  case "$1" in
+    *..*)
+      printf 'error: invalid repository: %s\n' "$1" >&2
+      exit 1
+      ;;
+  esac
+  if ! printf '%s\n' "$1" | awk '/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/ { ok=1 } END { exit !ok }'; then
+    printf 'error: invalid repository: %s\n' "$1" >&2
+    exit 1
+  fi
+}
+
+validate_version() {
+  if ! printf '%s\n' "$1" | awk '/^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$/ { ok=1 } END { exit !ok }'; then
+    printf 'error: invalid version: %s\n' "$1" >&2
+    exit 1
+  fi
+}
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --version) VERSION="${2:-}"; shift 2 ;;
-    --dir) INSTALL_DIR="${2:-}"; shift 2 ;;
-    --bin-dir) BIN_LINK_DIR="${2:-}"; shift 2 ;;
+    --version) require_arg "$@"; VERSION="$2"; shift 2 ;;
+    --dir) require_arg "$@"; INSTALL_DIR="$2"; shift 2 ;;
+    --bin-dir) require_arg "$@"; BIN_LINK_DIR="$2"; shift 2 ;;
     --no-link) NO_LINK=1; shift ;;
-    --archive) LOCAL_ARCHIVE="${2:-}"; shift 2 ;;
-    --checksums) LOCAL_CHECKSUMS="${2:-}"; shift 2 ;;
+    --archive) require_arg "$@"; LOCAL_ARCHIVE="$2"; shift 2 ;;
+    --checksums) require_arg "$@"; LOCAL_CHECKSUMS="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) printf 'error: unknown option: %s\n' "$1" >&2; usage >&2; exit 1 ;;
   esac
 done
+
+INSTALL_DIR="$(strip_slashes "$INSTALL_DIR")"
+if [ -n "$BIN_LINK_DIR" ]; then
+  BIN_LINK_DIR="$(strip_slashes "$BIN_LINK_DIR")"
+fi
 
 need_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -53,9 +94,9 @@ need_cmd() {
 
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
+    sha256sum "$1" | awk '{print tolower($1)}'
   elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{print $1}'
+    shasum -a 256 "$1" | awk '{print tolower($1)}'
   else
     printf 'error: need sha256sum or shasum to verify downloads\n' >&2
     exit 1
@@ -64,9 +105,9 @@ sha256_file() {
 
 fetch() {
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$1" -o "$2"
+    curl -fsSL --proto '=https' --tlsv1.2 "$1" -o "$2"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$2" "$1"
+    wget --https-only --secure-protocol=TLSv1_2 -qO "$2" "$1"
   else
     printf 'error: need curl or wget to download Dyn\n' >&2
     exit 1
@@ -113,17 +154,27 @@ if [ -n "$LOCAL_ARCHIVE" ]; then
     CHECKSUMS_PATH="$LOCAL_CHECKSUMS"
   fi
 else
+  validate_repo "$REPO"
   if [ -z "$VERSION" ]; then
     API_URL="https://api.github.com/repos/$REPO/releases?per_page=1"
     API_JSON="$TMPDIR_WORK/release.json"
     fetch "$API_URL" "$API_JSON"
-    VERSION="$(awk -F'"' '/"tag_name"/ { print $4; exit }' "$API_JSON")"
+    VERSION="$(awk '{
+      if (match($0, /"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"/)) {
+        s = substr($0, RSTART, RLENGTH)
+        sub(/.*"tag_name"[[:space:]]*:[[:space:]]*"/, "", s)
+        sub(/"$/, "", s)
+        print s
+        exit
+      }
+    }' "$API_JSON")"
     if [ -z "$VERSION" ]; then
       printf 'error: could not determine latest Dyn release from %s\n' "$API_URL" >&2
       exit 1
     fi
   fi
   VERSION="${VERSION#v}"
+  validate_version "$VERSION"
   TAG="v$VERSION"
   ARCHIVE_NAME="dyn-${VERSION}-${ASSET_SUFFIX}"
   BASE_URL="https://github.com/$REPO/releases/download/$TAG"
@@ -139,7 +190,11 @@ else
 fi
 
 if [ -n "$CHECKSUMS_PATH" ]; then
-  EXPECTED="$(awk -v target="$ARCHIVE_NAME" '$2 == target || $2 == ("public/" target) { print $1; exit }' "$CHECKSUMS_PATH")"
+  EXPECTED="$(awk -v target="$ARCHIVE_NAME" '{
+    f = $2
+    sub(/^\*/, "", f)
+    if (f == target || f == ("public/" target)) { print tolower($1); exit }
+  }' "$CHECKSUMS_PATH")"
   if [ -z "$EXPECTED" ]; then
     printf 'error: %s not listed in %s\n' "$ARCHIVE_NAME" "$CHECKSUMS_PATH" >&2
     exit 1
@@ -154,7 +209,11 @@ fi
 
 STAGE="$TMPDIR_WORK/stage"
 mkdir -p "$STAGE"
-tar -xzf "$ARCHIVE_PATH" -C "$STAGE"
+if tar --version 2>&1 | grep -Eq 'GNU tar|bsdtar|libarchive'; then
+  tar -xzf "$ARCHIVE_PATH" --no-same-owner --no-same-permissions -C "$STAGE"
+else
+  tar -xzf "$ARCHIVE_PATH" -C "$STAGE"
+fi
 
 SDK_ROOT="$STAGE/dyn-sdk"
 if [ ! -x "$SDK_ROOT/bin/dyn" ]; then
@@ -166,12 +225,13 @@ PARENT_DIR="$(dirname "$INSTALL_DIR")"
 mkdir -p "$PARENT_DIR"
 BACKUP_DIR=""
 if [ -e "$INSTALL_DIR" ]; then
-  BACKUP_DIR="${INSTALL_DIR}.old.$$"
-  mv "$INSTALL_DIR" "$BACKUP_DIR"
+  BACKUP_DIR="$(mktemp -d "$PARENT_DIR/.dyn-install-backup.XXXXXX")"
+  mv "$INSTALL_DIR" "$BACKUP_DIR/prev"
 fi
 if ! mv "$SDK_ROOT" "$INSTALL_DIR"; then
-  if [ -n "$BACKUP_DIR" ] && [ -e "$BACKUP_DIR" ]; then
-    mv "$BACKUP_DIR" "$INSTALL_DIR"
+  if [ -n "$BACKUP_DIR" ] && [ -e "$BACKUP_DIR/prev" ]; then
+    mv "$BACKUP_DIR/prev" "$INSTALL_DIR"
+    rm -rf "$BACKUP_DIR"
   fi
   exit 1
 fi
@@ -182,17 +242,30 @@ fi
 INSTALLED_VERSION="$("$INSTALL_DIR/bin/dyn" version)"
 printf 'Installed %s to %s\n' "$INSTALLED_VERSION" "$INSTALL_DIR"
 
+LINKED=0
 if [ "$NO_LINK" -eq 0 ] && [ -n "$BIN_LINK_DIR" ]; then
   mkdir -p "$BIN_LINK_DIR"
   ln -sf "$INSTALL_DIR/bin/dyn" "$BIN_LINK_DIR/dyn"
   printf 'Linked %s/dyn -> %s/bin/dyn\n' "$BIN_LINK_DIR" "$INSTALL_DIR"
+  LINKED=1
 fi
 
-case ":${PATH:-}:" in
-  *":$INSTALL_DIR/bin:"*|*":$BIN_LINK_DIR:"*)
-    printf 'Run: dyn version\n'
-    ;;
-  *)
-    printf '\nAdd Dyn to your PATH:\n  export PATH="%s/bin:$PATH"\n' "$INSTALL_DIR"
-    ;;
-esac
+if [ "$LINKED" -eq 1 ]; then
+  case ":${PATH:-}:" in
+    *":$BIN_LINK_DIR:"*|*":$INSTALL_DIR/bin:"*)
+      printf 'Run: dyn version\n'
+      ;;
+    *)
+      printf '\nAdd Dyn to your PATH:\n  export PATH="%s:$PATH"\n' "$BIN_LINK_DIR"
+      ;;
+  esac
+else
+  case ":${PATH:-}:" in
+    *":$INSTALL_DIR/bin:"*)
+      printf 'Run: dyn version\n'
+      ;;
+    *)
+      printf '\nAdd Dyn to your PATH:\n  export PATH="%s/bin:$PATH"\n' "$INSTALL_DIR"
+      ;;
+  esac
+fi

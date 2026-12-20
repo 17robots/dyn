@@ -74,18 +74,25 @@ typedef struct {
   jmp_buf failed;
   Allocation *allocations;
   Object *objects;
-  size_t count;
+  size_t count, object_cap;
+  Allocation *objects_alloc;
   DefEntry *defs;
   size_t def_cap, def_count;
   Buf *types;
   uint32_t nt;
+  size_t type_cap;
+  Allocation *types_alloc;
   Import *imports;
   uint32_t ni;
+  size_t import_cap;
+  Allocation *imports_alloc;
   const char *const *allowed;
   size_t na;
   bool wasi;
   Export *exports;
   uint32_t ne;
+  size_t export_cap;
+  Allocation *exports_alloc;
 } Link;
 static void fail(Link *l, const char *fmt, ...) {
   va_list ap;
@@ -109,6 +116,38 @@ static void *alloc(Link *l, size_t n) {
   *a = (Allocation){p, l->allocations};
   l->allocations = a;
   return p;
+}
+static void grow_array(Link *l, void **ptr, size_t *cap, Allocation **node,
+                       size_t count, size_t elem) {
+  if (count < *cap)
+    return;
+  if (count >= SIZE_MAX / elem)
+    fail(l, "too many entries");
+  size_t ncap = *cap ? *cap : 16;
+  while (ncap <= count)
+    ncap = ncap > SIZE_MAX / 2 / elem ? count + 1 : ncap * 2;
+  if (ncap > SIZE_MAX / elem)
+    fail(l, "out of memory");
+  if (*node) {
+    void *q = realloc(*ptr, ncap * elem);
+    if (!q)
+      fail(l, "out of memory");
+    (*node)->p = q;
+    *ptr = q;
+  } else {
+    void *q = malloc(ncap * elem);
+    Allocation *a = malloc(sizeof(*a));
+    if (!q || !a) {
+      free(q);
+      free(a);
+      fail(l, "out of memory");
+    }
+    *a = (Allocation){q, l->allocations};
+    l->allocations = a;
+    *node = a;
+    *ptr = q;
+  }
+  *cap = ncap;
 }
 static void put(Link *l, Buf *b, const void *p, size_t n) {
   if (n > SIZE_MAX - b->n)
@@ -319,10 +358,8 @@ static void parse(Link *l, Object *o, unsigned char *data, size_t length,
           if (l->types[at].n == bytes && !memcmp(l->types[at].p, start, bytes))
             break;
         if (at == l->nt) {
-          Buf *a = alloc(l, (size_t)(l->nt + 1) * sizeof(Buf));
-          if (l->nt)
-            memcpy(a, l->types, l->nt * sizeof(Buf));
-          l->types = a;
+          grow_array(l, (void **)&l->types, &l->type_cap, &l->types_alloc,
+                     l->nt, sizeof(Buf));
           l->types[l->nt++] = (Buf){start, bytes, bytes, NULL};
         }
         o->types[i] = at;
@@ -353,6 +390,8 @@ static void parse(Link *l, Object *o, unsigned char *data, size_t length,
           fail(l, "unsupported import kind");
       }
     } else if (s->id == 3) {
+      if (o->functions)
+        fail(l, "duplicate function section");
       o->nf = n;
       o->functions = alloc(l, (size_t)n * sizeof(uint32_t));
       for (uint32_t i = 0; i < n; i++)
@@ -375,6 +414,8 @@ static void parse(Link *l, Object *o, unsigned char *data, size_t length,
         o->exports[i].index = number(l, &r);
       }
     } else if (s->id == 10) {
+      if (o->bodies)
+        fail(l, "duplicate code section");
       if (n != o->nf)
         fail(l, "function/code count mismatch");
       o->bodies = alloc(l, (size_t)n * sizeof(void *));
@@ -581,12 +622,10 @@ static uint32_t imported(Link *l, Object *o, Symbol *y) {
         fail(l, "import type mismatch: %s", y->name);
       return i;
     }
-  Import *a = alloc(l, (size_t)(l->ni + 1) * sizeof(Import));
-  if (l->ni)
-    memcpy(a, l->imports, l->ni * sizeof(Import));
-  l->imports = a;
-  a[l->ni] = *im;
-  a[l->ni].type = type;
+  grow_array(l, (void **)&l->imports, &l->import_cap, &l->imports_alloc,
+             l->ni, sizeof(Import));
+  l->imports[l->ni] = *im;
+  l->imports[l->ni].type = type;
   return l->ni++;
 }
 static void patch(Link *l, Section *s, uint32_t off, unsigned kind,
@@ -712,13 +751,9 @@ static size_t decimal(Link *l, const unsigned char *p, size_t n) {
   return value;
 }
 static void append_object(Link *l, Object *o) {
-  if (l->count == SIZE_MAX / sizeof(Object))
-    fail(l, "too many input objects");
-  Object *objects = alloc(l, (l->count + 1) * sizeof(Object));
-  if (l->count)
-    memcpy(objects, l->objects, l->count * sizeof(Object));
-  objects[l->count++] = *o;
-  l->objects = objects;
+  grow_array(l, (void **)&l->objects, &l->object_cap, &l->objects_alloc,
+             l->count, sizeof(Object));
+  l->objects[l->count++] = *o;
   for (uint32_t i = 0; i < o->ny; i++)
     def_insert(l, &o->symbols[i]);
 }
@@ -770,34 +805,57 @@ static void inputs(Link *l, const char *const *paths, size_t count) {
       }
     }
   }
-  bool changed;
-  do {
-    changed = false;
+  if (first) {
+    size_t sym_total = 0;
+    for (Candidate *c = first; c; c = c->next)
+      sym_total += c->object.ny;
+    size_t cap = 64;
+    while (cap < sym_total * 2 + 1) {
+      if (cap > SIZE_MAX / 2)
+        fail(l, "too many archive symbols");
+      cap <<= 1;
+    }
+    typedef struct {
+      const char *name;
+      Candidate *cand;
+    } ArchEntry;
+    ArchEntry *tab = alloc(l, cap * sizeof(ArchEntry));
+    size_t mask = cap - 1;
     for (Candidate *c = first; c; c = c->next) {
-      if (c->selected)
-        continue;
-      bool needed = false;
-      for (size_t k = 0; k < l->count && !needed; k++)
-        for (uint32_t i = 0; i < l->objects[k].ny && !needed; i++) {
-          Symbol *y = &l->objects[k].symbols[i];
-          if (!(y->flags & 16) || !y->name || definition(l, y))
-            continue;
-          for (uint32_t j = 0; j < c->object.ny; j++) {
-            Symbol *d = &c->object.symbols[j];
-            if (!(d->flags & 16) && (d->flags & 3) != 2 && d->name &&
-                !strcmp(y->name, d->name)) {
-              needed = true;
-              break;
-            }
-          }
+      for (uint32_t j = 0; j < c->object.ny; j++) {
+        Symbol *d = &c->object.symbols[j];
+        if ((d->flags & 16) || (d->flags & 3) == 2 || !d->name)
+          continue;
+        size_t slot = (size_t)def_hash(d->name) & mask;
+        while (tab[slot].name) {
+          if (!strcmp(tab[slot].name, d->name))
+            break;
+          slot = (slot + 1) & mask;
         }
-      if (needed) {
-        append_object(l, &c->object);
-        c->selected = true;
-        changed = true;
+        if (!tab[slot].name)
+          tab[slot] = (ArchEntry){d->name, c};
       }
     }
-  } while (changed);
+    for (size_t k = 0; k < l->count; k++) {
+      for (uint32_t i = 0; i < l->objects[k].ny; i++) {
+        Symbol *y = &l->objects[k].symbols[i];
+        if (!(y->flags & 16) || !y->name || definition(l, y))
+          continue;
+        size_t slot = (size_t)def_hash(y->name) & mask;
+        while (tab[slot].name) {
+          if (!strcmp(tab[slot].name, y->name)) {
+            Candidate *c = tab[slot].cand;
+            if (!c->selected) {
+              c->selected = true;
+              append_object(l, &c->object);
+            }
+            break;
+          }
+          slot = (slot + 1) & mask;
+        }
+      }
+    }
+  }
 }
 static bool export_one(Link *l, Buf *b, const char *name_, unsigned kind,
                        uint32_t index) {
@@ -807,11 +865,9 @@ static bool export_one(Link *l, Buf *b, const char *name_, unsigned kind,
         fail(l, "duplicate export: %s", name_);
       return false;
     }
-  Export *entries = alloc(l, (size_t)(l->ne + 1) * sizeof(Export));
-  if (l->ne)
-    memcpy(entries, l->exports, l->ne * sizeof(Export));
-  l->exports = entries;
-  entries[l->ne++] = (Export){(char *)name_, kind, index};
+  grow_array(l, (void **)&l->exports, &l->export_cap, &l->exports_alloc,
+             l->ne, sizeof(Export));
+  l->exports[l->ne++] = (Export){(char *)name_, kind, index};
   string(l, b, name_);
   byte(l, b, kind);
   uleb(l, b, index);

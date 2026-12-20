@@ -518,6 +518,7 @@ fn derive(destination: []u8, password: []const u8, salt: []const u8, secret: []c
   total := lane_length * lanes
   memory := workspace[..total * BlockWords]
   scratch := workspace[total * BlockWords..total * BlockWords + 2 * BlockWords]
+  defer core.zeroize(bytes.of(memory))
   defer core.zeroize(bytes.of(scratch))
   initial := blake2b.make(64, "")
   defer core.zeroize(#slice(#cast(*u8, &initial), #sizeof(blake2b.State)))

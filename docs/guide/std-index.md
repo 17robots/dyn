@@ -838,7 +838,7 @@ needs an operating system.
 - `fn number(source: []const u8, at: usize) Number`: The JSON number that starts at at: an optional '-', an integer without leading zeros, an optional fraction and an optional exponent.
 - `struct Body { end: usize, escape: usize }`: A string body scanned by string_body: end is the offset of its closing quote, or source.len when the string is malformed (no closing quote ...
 - `fn string_body(source: []const u8, start: usize) Body`: The body of the string whose opening quote ends just before start.
-- `fn escapes_valid(body: []const u8) bool`: Whether every escape in body is one JSON's grammar allows: a \u escape needs four hex digits, but may name a lone surrogate.
+- `fn escapes_valid(body: []const u8) bool`: Whether every escape in body is valid UTF-8 JSON: \u escapes need four hex digits and UTF-16 surrogates must be properly paired (matching ...
 - `fn unescape(output: []u8, body: []const u8) usize!`: Decodes the escapes in body, a string body without its quotes, into output and returns the decoded length.
 
 ## core/encoding/jsonrpc
@@ -1902,7 +1902,7 @@ needs an operating system.
 - `enum TokenKind { End, Invalid, Null, Bool, Number, String, ArrayBegin, ArrayEnd, ObjectBegin, ObjectEnd, Colon, Comma, }`
 - `struct Tokenizer { source: str, offset: usize }`
 - `struct Token { kind: TokenKind, text: str, offset: usize }`
-- `struct Value { kind: Kind, boolean: bool, text: str, key: str, first: *Value, last: *Value, next: *Value, // Intrusive membership; mutate tree links only through add/add_member. parent: *Value, }`
+- `struct Value { kind: Kind, boolean: bool, text: str, key: str, first: *Value, last: *Value, next: *Value, // Intrusive membership; mutate tree links only through add/add_member. parent: *Value, child_count: usize, }`
 - `const Nil: Value = Value{}`: Returned for every miss: a missing key, an index past the end, a lookup on the wrong kind, and the root of a failed parse.
 - `fn tokenizer(source: str) Tokenizer`
 - `fn next_token(state: *Tokenizer) Token`
@@ -2662,7 +2662,7 @@ needs an operating system.
 - `struct Field { value: str, is_null: bool, }`
 - `struct Row { fields: []Field, }`
 - `struct QueryResult { columns: []Column, rows: []Row, command_tag: str, error_message: str, has_error: bool, }`
-- `struct Client { input: io.Reader, output: io.Writer, backend_pid: i32, backend_key: i32, tx_status: u8, rbuf: [4096]u8, rpos: usize, rlen: usize, wbuf: [2048]u8, wlen: usize, }`
+- `struct Client { input: io.Reader, output: io.Writer, backend_pid: i32, backend_key: i32, tx_status: u8, rbuf: [4096]u8, rpos: usize, rlen: usize, wbuf: [2048]u8, wlen: usize, broken: bool, in_copy: bool, }`
 - `fn client(input: io.Reader, output: io.Writer) Client`
 - `fn encode_startup(user: str, database: str) []u8 in region`: Encodes a PostgreSQL v3.0 StartupMessage into the active region.
 - `fn upgrade_tls(raw_in: io.Reader, raw_out: io.Writer, cfg: tls13.ClientConfig) *tls13.Session!io.IoErr in region`: Sends PostgreSQL SSLRequest (80877103) and upgrades the stream via pure-Dyn TLS 1.3.
@@ -2683,7 +2683,7 @@ needs an operating system.
 - `fn query_binary(c: *Client, sql: str, params: []const []const u8) QueryResult!io.IoErr in region out`: Executes a parameterized Extended Query requesting binary result columns (format code 1).
 - `struct PoolConfig { addr: socket.Ipv4Address, user: str, database: str, password: str, use_tls: bool, tls: tls13.ClientConfig, }`
 - `nocopy struct PooledConn { conn: net.Connection, tls: *tls13.Session, tls_mem: region, pg: Client, pool: *Pool, active: bool, in_use: bool, }`
-- `nocopy struct Pool { lock: sync.Mutex, config: PoolConfig, slots: [8]PooledConn, }`
+- `nocopy struct Pool { lock: sync.Mutex, config: PoolConfig, slots: [8]PooledConn, closed: bool, }`
 - `fn pool_open(config: PoolConfig) Pool`
 - `fn pool_acquire(pool: *Pool) *PooledConn!io.IoErr in region`
 - `fn pool_release(slot: *PooledConn)`
@@ -3031,7 +3031,7 @@ needs an operating system.
 - `fn client_do_with( input: io.Reader, output: io.Writer, request: ClientRequest, ) ClientResponse!io.IoErr in region out`
 - `struct TlsTransport { handle: rawptr, reader: io.Reader, writer: io.Writer, close: fn(rawptr), }`: Optional custom TLS transport returned by ClientPool.tls_dial (for example, to plug in std/net/tls for TLS 1.2 / OpenSSL or custom mTLS ...
 - `type TlsDialFn = fn(rawptr, *net.Connection, str) TlsTransport!io.IoErr in region`
-- `nocopy struct ClientPool { entries: [8]PooledConn, tls_insecure_skip_verify: bool, tls_anchors: []const []const u8, tls_now_unix: i64, // Per-operation socket/DNS timeout in nanoseconds; 0 disables timeouts. timeout_ns: i64, // Maximum buffered response size in bytes; 0 defaults to 64 MiB. max_response_bytes: usize, // Optional explicit DNS server for testing or custom resolution. dns_server: socket.Ipv4Address, has_dns_server: bool, // Optional custom TLS dialer (overrides built-in pure-Dyn tls13 when non-nil). tls_dial: TlsDialFn, tls_dial_user: rawptr, }`
+- `nocopy struct ClientPool { entries: [8]PooledConn, use_seq: u64, tls_insecure_skip_verify: bool, tls_anchors: []const []const u8, tls_now_unix: i64, // Per-operation socket/DNS timeout in nanoseconds; 0 disables timeouts. timeout_ns: i64, // Maximum buffered response size in bytes; 0 defaults to 64 MiB. max_response_bytes: usize, // Optional explicit DNS server for testing or custom resolution. dns_server: socket.Ipv4Address, has_dns_server: bool, // Optional custom TLS dialer (overrides built-in pure-Dyn tls13 when non-nil). tls_dial: TlsDialFn, tls_dial_user: rawptr, }`
 - `fn pool_load_system_roots(pool: *ClientPool) !io.IoErr in region`: Preloads OS system root CAs into pool from the active region so repeated HTTPS handshakes do not re-read the OS certificate bundle.
 - `fn pool_close(pool: *ClientPool)`
 - `fn client_fetch( pool: *ClientPool, url_text: str, method: str, headers: []const Header, body: []const u8, max_redirects: u32, ) ClientResponse!io.IoErr in region out`: Performs an HTTP/HTTPS request with DNS resolution (IPv4 + IPv6), OS system CA roots, connection pooling, custom headers, keep-alive reuse ...
@@ -3387,7 +3387,7 @@ needs an operating system.
 - `struct ClientConfig { hostname: str, alpn: []const u8, cipher_suite: u16, anchors: []const []const u8, now_unix: i64, insecure_skip_verify: bool, }`
 - `struct ServerConfig { certificate_der: []const u8, signature_scheme: u16, private_key: []const u8, public_key: []const u8, cipher_suite: u16, alpn: []const u8, }`
 - `struct SessionTicket { lifetime: u32, age_add: u32, nonce: [64]u8, nonce_len: usize, ticket: [1024]u8, ticket_len: usize, valid: bool, }`
-- `nocopy struct Session { input: io.Reader, output: io.Writer, cipher_suite: u16, is_server: bool, key_updates: u32, ticket: SessionTicket, read_keys: TrafficKeys, write_keys: TrafficKeys, client_app_secret: [48]u8, server_app_secret: [48]u8, read_buf: [MAX_RECORD + 32]u8, work_buf: [MAX_RECORD + 32]u8, scratch_buf: [MAX_RECORD + 32]u8, raw_in: [4096]u8, raw_pos: usize, raw_len: usize, read_pos: usize, read_len: usize, closed: bool, }`
+- `nocopy struct Session { input: io.Reader, output: io.Writer, cipher_suite: u16, is_server: bool, key_updates: u32, ticket: SessionTicket, read_keys: TrafficKeys, write_keys: TrafficKeys, client_app_secret: [48]u8, server_app_secret: [48]u8, read_buf: [MAX_RECORD + 32]u8, work_buf: [MAX_RECORD + 32]u8, scratch_buf: [MAX_RECORD + 32]u8, raw_in: [4096]u8, raw_pos: usize, raw_len: usize, read_pos: usize, read_len: usize, handshake_done: bool, closed: bool, }`
 - `fn hkdf_expand_label(out: []u8, secret: []const u8, label: []const u8, context: []const u8) !io.IoErr`
 - `fn derive_secret(out: []u8, secret: []const u8, label: []const u8, transcript_hash: []const u8) !io.IoErr`
 - `fn client_handshake(input: io.Reader, output: io.Writer, config: ClientConfig) *Session!io.IoErr in region out`

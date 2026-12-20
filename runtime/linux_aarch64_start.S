@@ -3,6 +3,7 @@
 .global _start
 .type _start,%function
 _start:
+    mov x29, #0
     bl dyn_tls_init_main
     bl main
     // Returning from main ends the process: through the C library's exit()
@@ -135,6 +136,7 @@ dyn_thread_spawn:
     cbz x0, .Ldyn_thread_child
     ret
 .Ldyn_thread_child:
+    mov x29, #0
 #ifndef DYN_RELEASE
     // Debug programs give each thread a stack for fault reports.
     bl dyn_trace_thread
