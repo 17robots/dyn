@@ -3,7 +3,114 @@
 .global _start
 .type _start,%function
 _start:
+    // Static PIE self-relocation and PT_GNU_RELRO protection.
+    // Separate adrp and add so neither link_elf nor ld.lld relaxes __ehdr_start.
+    adrp x9, __ehdr_start
     mov x29, #0
+    add x9, x9, :lo12:__ehdr_start
+    ldrh w10, [x9, #16]
+    cmp w10, #3
+    b.ne .Lpie_done
+    ldr x11, [x9, #32]
+    add x11, x9, x11
+    ldrh w12, [x9, #56]
+    mov x13, #0
+    mov x14, #0
+    mov x15, #0
+    mov w16, #0xe552
+    movk w16, #0x6474, lsl #16
+.Lpie_phdr:
+    cbz w12, .Lpie_phdr_done
+    ldr w10, [x11, #0]
+    cmp w10, #3
+    b.eq .Lpie_done
+    cmp w10, #2
+    b.ne .Lpie_check_relro
+    ldr x15, [x11, #16]
+    add x15, x9, x15
+    b .Lpie_phdr_next
+.Lpie_check_relro:
+    cmp w10, w16
+    b.ne .Lpie_phdr_next
+    ldr x13, [x11, #16]
+    add x13, x9, x13
+    ldr x14, [x11, #40]
+.Lpie_phdr_next:
+    add x11, x11, #56
+    sub w12, w12, #1
+    b .Lpie_phdr
+.Lpie_phdr_done:
+    cbz x15, .Lpie_relro
+    mov x11, #0
+    mov x12, #0
+.Lpie_dyn:
+    ldr x10, [x15, #0]
+    cbz x10, .Lpie_dyn_done
+    cmp x10, #7
+    b.ne .Lpie_check_relasz
+    ldr x11, [x15, #8]
+    add x11, x9, x11
+    b .Lpie_dyn_next
+.Lpie_check_relasz:
+    cmp x10, #8
+    b.ne .Lpie_dyn_next
+    ldr x12, [x15, #8]
+.Lpie_dyn_next:
+    add x15, x15, #16
+    b .Lpie_dyn
+.Lpie_dyn_done:
+    cbz x11, .Lpie_relro
+    cbz x12, .Lpie_relro
+.Lpie_rela:
+    cmp x12, #24
+    b.lo .Lpie_relro
+    ldr w10, [x11, #8]
+    cmp w10, #1027
+    b.ne .Lpie_rela_next
+    ldr x10, [x11, #0]
+    add x10, x9, x10
+    ldr x15, [x11, #16]
+    add x15, x9, x15
+    str x15, [x10, #0]
+.Lpie_rela_next:
+    add x11, x11, #24
+    sub x12, x12, #24
+    b .Lpie_rela
+.Lpie_relro:
+    cbz x14, .Lpie_done
+    // Discover AT_PAGESZ from the initial stack auxv (supports 4K/16K/64K kernels).
+    mov x17, #4096
+    ldr x10, [sp, #0]
+    add x10, x10, #2
+    lsl x10, x10, #3
+    mov x11, sp
+    add x11, x11, x10
+.Lpie_envp:
+    ldr x10, [x11, #0]
+    add x11, x11, #8
+    cbnz x10, .Lpie_envp
+.Lpie_auxv:
+    ldr x10, [x11, #0]
+    cbz x10, .Lpie_auxv_done
+    cmp x10, #6
+    b.ne .Lpie_auxv_next
+    ldr x17, [x11, #8]
+    b .Lpie_auxv_done
+.Lpie_auxv_next:
+    add x11, x11, #16
+    b .Lpie_auxv
+.Lpie_auxv_done:
+    neg x17, x17
+    and x0, x13, x17
+    add x1, x13, x14
+    and x1, x1, x17
+    cmp x1, x0
+    b.ls .Lpie_done
+    sub x1, x1, x0
+    mov x2, #1
+    mov x8, #226
+    svc #0
+.Lpie_done:
     bl dyn_tls_init_main
     bl main
     // Returning from main ends the process: through the C library's exit()
@@ -57,6 +164,30 @@ dyn_panic:
 
 .section .rodata
 .Lnewline: .byte 10
+
+.section .text.__stack_chk_fail,"ax",%progbits
+.weak __stack_chk_fail
+.type __stack_chk_fail,%function
+__stack_chk_fail:
+    adrp x1, .Lstack_chk_msg
+    add x1, x1, :lo12:.Lstack_chk_msg
+    mov x2, #24
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    mov x0, #134
+    mov x8, #94
+    svc #0
+    brk #0
+.section .rodata.__stack_chk_fail,"a",%progbits
+.Lstack_chk_msg:
+    .ascii "stack smashing detected\n"
+.section .data.__stack_chk_guard,"aw",%progbits
+.p2align 3
+.weak __stack_chk_guard
+.type __stack_chk_guard,%object
+__stack_chk_guard:
+    .quad 0x000aff0d5a3c9e00
 
 .section .text.dyn_syscall6,"ax",%progbits
 .global dyn_syscall6

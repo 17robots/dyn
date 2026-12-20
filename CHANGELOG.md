@@ -13,6 +13,20 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.87
+
+- **Linux & Android PIE executables (`src/link_elf.c`, `runtime/linux_*_start.S`, `src/cli.c`):**
+  - Emit Position-Independent Executables (`ET_DYN` with `DF_1_PIE`, `R_*_RELATIVE` relocations, and `PT_GNU_RELRO` read-only `.got`/`.data.rel.ro`) by default for Linux and Android across x86-64, AArch64, and RISC-V 64, with `--pie` / `--no-pie` CLI flags.
+  - Add static-PIE self-relocation and `mprotect` RELRO locking in freestanding `_start` (`linux_x86_64_start.S`, `linux_aarch64_start.S`, `linux_riscv64_start.S`), enabling full ASLR and Android 5+ PIE compatibility without requiring `libc` or a dynamic linker.
+- **Unix stack-clash probing & stack canaries (`src/backend/`, `runtime/support/linux*.dyn`):**
+  - Emit 4 KiB page-by-page stack-clash probes on Unix targets (Linux/macOS, x86-64/AArch64/RISC-V 64) for functions with stack frames `>= 4096` bytes so large frames cannot jump past OS stack guard pages (`0` extra instructions on `< 4 KiB` frames).
+  - Emit per-process random 64-bit stack canaries (`__stack_chk_guard` / `__stack_chk_fail`) on functions with local stack arrays or address-taken locals, leaving pure scalar/compute hot paths untouched; initialize entropy from `AT_RANDOM` / `getrandom` on Linux and link `___stack_chk_guard` / `___stack_chk_fail` in `runtime/libSystem.tbd` on macOS.
+- **DWARF register location lists & macOS STABS debug maps (`src/backend/dwarf.c`, `src/backend/driver.c`, `src/backend/ssa.inc`, `src/link_macho.c`):**
+  - Emit DWARF 4 `.debug_loc` live-interval location lists (tracking register, stack spill, split register-pair `str`/slice, and compile-time constant locations across optimized machine code) and function return types (`DW_AT_type`) so `--release --debug-info` binaries are inspectable in `gdb`/`lldb`.
+  - Emit Mach-O STABS `N_OSO`/`N_SO`/`N_BNSYM`/`N_FUN`/`N_ENSYM` debug-map symbol entries in the built-in Mach-O linker (`link_macho.c`) for `aarch64-macos` and `x86_64-macos` so `dsymutil` and `lldb` resolve source/DWARF info cleanly from object files and archives.
+- **Assembler UB fixes (`src/asm_a64.inc`, `src/asm_t32.inc`):**
+  - Fix unsigned-bitmask / shift-exponent undefined behavior in AArch64 `LDP` disassembly and Thumb-2 `T_LDST` 16-bit encoding (emitting tighter 16-bit loads on Cortex-M).
+
 ## 0.1.0-preview.86
 
 - **Compiler, runtime & linker security and correctness (`src/`, `runtime/`, `tools/`):**

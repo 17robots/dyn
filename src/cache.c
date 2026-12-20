@@ -308,6 +308,7 @@ static uint64_t build_key(const DynSources *sources, const DynOptions *options,
   hash = hash_bytes(hash, &options->release, sizeof(options->release));
   hash = optimization_key(hash, options);
   hash = hash_bytes(hash, &options->debug_info, sizeof(options->debug_info));
+  hash = hash_bytes(hash, &options->no_pie, sizeof(options->no_pie));
   hash = hash_bytes(hash, &options->native_backend, sizeof(options->native_backend));
   hash = hash_project_sources(hash, sources);
   hash = hash_link_inputs(hash, options);
@@ -685,6 +686,7 @@ bool dyn_run_cache_directory(const DynOptions *options, const char *compiler_pat
   hash = hash_bytes(hash, options->target, strlen(options->target) + 1);
   hash = hash_bytes(hash, &options->release, sizeof(options->release));
   hash = hash_bytes(hash, &options->debug_info, sizeof(options->debug_info));
+  hash = hash_bytes(hash, &options->no_pie, sizeof(options->no_pie));
   hash = hash_bytes(hash, &options->native_backend, sizeof(options->native_backend));
   hash = optimization_key(hash, options);
   hash = hash_link_inputs(hash, options);

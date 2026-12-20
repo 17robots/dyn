@@ -39,6 +39,9 @@ fn madvise_number() i64 {
 fn write_number() i64 {
   return 1
 }
+fn getrandom_number() i64 {
+  return 318
+}
 
 // Registers dyn_panic captures from its caller; the trace starts there.
 struct UnwindState {
@@ -63,7 +66,12 @@ fn tls_aligned(memsz: usize, align: usize) usize {
   return (memsz + align - 1) & ~(align - 1)
 }
 fn tls_block_size(memsz: usize, align: usize) usize {
-  return tls_aligned(memsz, align) + 16
+  return tls_aligned(memsz, align) + 48
+}
+fn tls_tcb_has_canary() bool {
+  return true
+}
+fn tls_set_global_canary(_guard: u64) {
 }
 fn tls_block_tp(base: usize, memsz: usize, align: usize) usize {
   return base + tls_aligned(memsz, align)

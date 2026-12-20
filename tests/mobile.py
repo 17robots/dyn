@@ -3,7 +3,7 @@
 installed here, so what can run runs and the rest is checked in the files.
 
 Android (aarch64-android, x86_64-android):
-1. A command-line program is a static ELF executable with no interpreter
+1. A command-line program is a static PIE ELF executable with no interpreter
    (it runs from adb shell like any static binary): x86_64 runs here,
    aarch64 under qemu-aarch64 when installed. aarch64 segments are 64 KiB
    aligned, which 16 KiB-page devices need.
@@ -149,8 +149,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
             cli = work / f'cli-{arch}{len(mode)}'
             run(DYN, 'build', android / 'cli', '--target', target, '--output', cli, *mode)
             image = elf(cli)
-            expect(image['kind'] == 2 and image['machine'] == machine, f'{label}: ELF type/machine')
+            expect(image['kind'] == 3 and image['machine'] == machine, f'{label}: ELF PIE type/machine')
             expect(not any(s[0] == 3 for s in image['segments']), f'{label}: no PT_INTERP')
+            expect(any(s[0] == 0x6474e552 for s in image['segments']), f'{label}: PT_GNU_RELRO')
             if arch == 'aarch64':
                 expect(all(s[7] >= 0x4000 for s in image['segments'] if s[0] == 1), f'{label}: 16 KiB alignment')
             android_note(image, label)

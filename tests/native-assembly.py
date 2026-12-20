@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-native-asm-') as directory:
         run(CLANG,'--target='+triple,*(['-march=rv64g'] if target=='riscv64-linux' else []),'-c',assembly,'-o',rebuilt)
         before,after=sections(original),sections(rebuilt)
         # Debug/unwind payloads and constructor entries survive assembly output.
-        for name in ('.debug_abbrev','.debug_line','.xdata','__debug_abbrev','__debug_line'):
+        for name in ('.debug_abbrev','.debug_line','.debug_loc','.xdata','__debug_abbrev','__debug_line','__debug_loc'):
             if name in before: assert before[name]==after[name], (target,name)
         for name in ('.debug_info','.debug_frame','.pdata','.init_array','__mod_init_func','__debug_info','__debug_frame'):
             if name in before: assert name in after and len(before[name])==len(after[name]), (target,name)

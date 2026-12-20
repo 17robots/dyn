@@ -4,11 +4,10 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.86
+## Release 0.1.0-preview.87
 
-- **Compiler, runtime & linker security and correctness (`src/`, `runtime/`, `tools/`):** - Harden `#load(...)` (`dyn_load.h`) with canonical `realpath`/`_fullpath` directory containment and Windows drive-prefix checks; certify `ExpNode` depth/kinds and disjoint module ranges on `.dynmod` cache restore (`module_cache.inc`); replace quadratic upfront sizing in `dyn fmt` (`tooling.c`) with overflow-checked growth; eliminate local-archive TOCTOU, predictable staging/lock paths, and unchecked `snprintf` truncation in `dyn get` (`package.c`), adding `--no-same-owner --no-same-permissions` to `tar` and `protocol.ext.allow=never` / `core.fsmonitor=false` to `git`.
-- **Cryptography, TLS, networking & stdlib security (`core/`, `heap/`, `std/`):** - Fail closed on buffered plaintext bytes across TLS 1.3 key-change boundaries (`std/net/tls13`), reject post-handshake plaintext `ChangeCipherSpec`, validate RSA-PSS MGF1/salt length via `verify_pss_salt`, reject duplicate/v1-v2 X.509 extensions, non-critical `NameConstraints`, empty hostnames, punycode wildcards, and negative timestamps, and retain `CertificateVerify` proof-of-possession.
-- **Performance optimizations (`src/`, `core/`, `heap/`, `std/`):** - Add open-addressed hash indexes for compiler type interning (`ast.c`, `sema.c`), IR generic/linked symbols (`ir.c`), and ELF/COFF/WASM linker COMDAT/archive/`.eh_frame` tables; eliminate `dyn_analysis_interface_get` 8 MiB key copy (`analysis_cache.c`), redundant module-cache hash read (`cache.c`), and `query`/`docs` O(N²) line scans; bound `DynRewriteTable` LRU eviction; scope `codegen_wasm.c` local/expr clears and omit empty stack prologues; hoist `strlen` and cache project roots/auto-import inventories in LSP.
+- **DWARF register location lists & macOS STABS debug maps (`src/backend/dwarf.c`, `src/backend/driver.c`, `src/backend/ssa.inc`, `src/link_macho.c`):** - Emit DWARF 4 `.debug_loc` live-interval location lists (tracking register, stack spill, split register-pair `str`/slice, and compile-time constant locations across optimized machine code) and function return types (`DW_AT_type`) so `--release --debug-info` binaries are inspectable in `gdb`/`lldb`.
+- **Assembler UB fixes (`src/asm_a64.inc`, `src/asm_t32.inc`):** - Fix unsigned-bitmask / shift-exponent undefined behavior in AArch64 `LDP` disassembly and Thumb-2 `T_LDST` 16-bit encoding (emitting tighter 16-bit loads on Cortex-M).
 
 ## Language lexicon
 
@@ -43,7 +42,7 @@ See the [language reference](../guide/language.md) for exact rules.
 | `dyn help` | show help (dyn help <command>) |
 | `dyn version` | show version |
 
-**Build and global flags (49):** `--all-targets`, `--backend`, `--board`, `--budget`, `--callers`, `--check`, `--check-memory`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-ir`, `--emit-object`, `--file`, `--filter`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-check-overflow`, `--no-float`, `--no-link`, `--opt-level`, `--opt-remarks`, `--output`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--shared`, `--strict`, `--symbol`, `--target`, `--targets`, `--timings`, `--update`, `--verbose`, `--watch`
+**Build and global flags (51):** `--all-targets`, `--backend`, `--board`, `--budget`, `--callers`, `--check`, `--check-memory`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-ir`, `--emit-object`, `--file`, `--filter`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-check-overflow`, `--no-float`, `--no-link`, `--no-pie`, `--opt-level`, `--opt-remarks`, `--output`, `--pie`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--shared`, `--strict`, `--symbol`, `--target`, `--targets`, `--timings`, `--update`, `--verbose`, `--watch`
 
 ## Targets and boards
 

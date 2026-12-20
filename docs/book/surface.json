@@ -1,5 +1,5 @@
 {
-  "release": "0.1.0-preview.86",
+  "release": "0.1.0-preview.87",
   "keywords": [
     "align",
     "break",
@@ -173,9 +173,11 @@
     "--no-check-overflow",
     "--no-float",
     "--no-link",
+    "--no-pie",
     "--opt-level",
     "--opt-remarks",
     "--output",
+    "--pie",
     "--profile-generate",
     "--profile-use",
     "--quiet",

@@ -35,7 +35,7 @@ static const char *nd_byte_reg(unsigned n, unsigned bits, unsigned rex) {
 }
 static size_t nd_x64(const unsigned char *p, size_t n, char *out, size_t cap) {
   size_t i = 0;
-  unsigned rex = 0, prefix = 0;
+  unsigned rex = 0, prefix = 0, seg = 0;
   bool word16 = false;
   while (i < n) {
     unsigned c = p[i];
@@ -43,6 +43,11 @@ static size_t nd_x64(const unsigned char *p, size_t n, char *out, size_t cap) {
       if (rex)
         return 0;
       word16 = true;
+      ++i;
+    } else if (c == 0x64 || c == 0x65) {
+      if (rex || seg)
+        return 0;
+      seg = c;
       ++i;
     } else if (c == 0xf2 || c == 0xf3 || c == 0xf0) {
       if (rex)
@@ -397,7 +402,8 @@ static size_t nd_x64(const unsigned char *p, size_t n, char *out, size_t cap) {
                        : source_bits == 32  ? "dword ptr "
                        : source_bits == 64  ? "qword ptr "
                                             : "xmmword ptr ";
-    snprintf(operand, sizeof operand, "%s[%s%+lld]", size, address,
+    const char *seg_prefix = seg == 0x64 ? "fs:" : seg == 0x65 ? "gs:" : "";
+    snprintf(operand, sizeof operand, "%s%s[%s%+lld]", size, seg_prefix, address,
              (long long)disp);
   }
   if (xmm && mod == 3 && op != 0x6e && op != 0x2a &&

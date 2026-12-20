@@ -39,6 +39,9 @@ fn madvise_number() i64 {
 fn write_number() i64 {
   return 64
 }
+fn getrandom_number() i64 {
+  return 278
+}
 fn openat_number() i64 {
   return 56
 }
@@ -62,6 +65,13 @@ fn tls_block_tp(base: usize, _memsz: usize, _align: usize) usize {
 }
 fn tls_needs_self_pointer() bool {
   return false
+}
+fn tls_tcb_has_canary() bool {
+  return false
+}
+extern __stack_chk_guard: u64
+fn tls_set_global_canary(guard: u64) {
+  __stack_chk_guard = guard
 }
 extern fn tls_get_tp "dyn_tls_get_tp"() usize
 extern fn tls_set_tp "dyn_tls_set_tp"(tp: usize)

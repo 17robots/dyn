@@ -18,7 +18,7 @@ typedef struct {
   size_t begin, prologue, end, first_row, last_row, first_epilogue, last_epilogue,
       first_variable, last_variable;
   char *name;
-  unsigned file, line, column;
+  unsigned file, line, column, return_type;
 } Function;
 enum { TYPE_BASE, TYPE_POINTER, TYPE_STRUCT, TYPE_ARRAY, TYPE_ENUM, TYPE_UNION };
 typedef struct {
@@ -29,7 +29,13 @@ typedef struct {
 } Type;
 /* Struct members carry offsets; enumerators carry values. */
 typedef struct { char *name; unsigned type; uint64_t value; } Member;
-typedef struct { char *name; unsigned type; int64_t offset; bool parameter; size_t begin, end; } Variable;
+typedef struct {
+  char *name;
+  unsigned type;
+  int64_t offset;
+  bool parameter, has_locs;
+  size_t begin, end, loc_first, loc_count;
+} Variable;
 struct BackendDwarf {
   Function *functions;
   size_t function_count, function_capacity;
@@ -45,6 +51,8 @@ struct BackendDwarf {
   size_t member_count, member_capacity;
   Variable *variables;
   size_t variable_count, variable_capacity;
+  BackendDwarfLoc *locs;
+  size_t loc_count, loc_capacity;
   const char *last_path; /* callers pass stable location-index paths */
   unsigned last_file;
   bool active, failed, a64, rv64, rv32, t32;
@@ -116,7 +124,7 @@ void backend_dwarf_free(BackendDwarf *d) {
   for (size_t i = 0; i < d->member_count; ++i) free(d->members[i].name);
   for (size_t i = 0; i < d->variable_count; ++i) free(d->variables[i].name);
   free(d->functions); free(d->files); free(d->rows); free(d->epilogues);
-  free(d->types); free(d->members); free(d->variables); free(d);
+  free(d->types); free(d->members); free(d->variables); free(d->locs); free(d);
 }
 bool backend_dwarf_begin(BackendDwarf *d, size_t pc, const char *name,
                          const char *path, unsigned line, unsigned column) {
@@ -133,6 +141,10 @@ bool backend_dwarf_begin(BackendDwarf *d, size_t pc, const char *name,
     .name=copy, .file=file, .line=line, .column=column};
   d->active = true;
   return backend_dwarf_line(d, pc, path, line, column, false);
+}
+void backend_dwarf_return_type(BackendDwarf *d, unsigned type) {
+  if (!d || d->failed || !d->active || !d->function_count) return;
+  if (type <= d->type_count) d->functions[d->function_count - 1].return_type = type;
 }
 bool backend_dwarf_line(BackendDwarf *d, size_t pc, const char *path,
                         unsigned line, unsigned column, bool prologue_end) {
@@ -237,7 +249,164 @@ bool backend_dwarf_variable(BackendDwarf *d, const char *name, unsigned type,
   if (!copy) return !(d->failed = true);
   Function *f = &d->functions[d->function_count - 1];
   if (end <= begin || begin < f->begin) begin = end = 0;
-  d->variables[d->variable_count++] = (Variable){copy, type, offset, parameter, begin, end};
+  d->variables[d->variable_count++] = (Variable){.name=copy, .type=type, .offset=offset,
+    .parameter=parameter, .has_locs=false, .begin=begin, .end=end};
+  return true;
+}
+static size_t buf_uleb(uint8_t *out, size_t cap, uint64_t v) {
+  size_t n = 0;
+  do {
+    if (n >= cap) return 0;
+    uint8_t x = (uint8_t)(v & 127);
+    v >>= 7;
+    if (v) x |= 128;
+    out[n++] = x;
+  } while (v);
+  return n;
+}
+static size_t buf_sleb(uint8_t *out, size_t cap, int64_t v) {
+  size_t n = 0;
+  for (;;) {
+    if (n >= cap) return 0;
+    uint8_t x = (uint8_t)(v & 127);
+    v >>= 7;
+    bool last = (v == 0 && !(x & 64)) || (v == -1 && (x & 64));
+    if (!last) x |= 128;
+    out[n++] = x;
+    if (last) return n;
+  }
+}
+int backend_dwarf_reg_number(const BackendDwarf *d, unsigned r) {
+  if (!d || d->t32) return -1;
+  if (d->a64) {
+    if (r <= 30) return (int)r;
+    if (r >= 32 && r < 64) return 64 + (int)(r - 32);
+    return -1;
+  }
+  if (d->rv64) {
+    if (r < 32) return (int)r;
+    if (r >= 32 && r < 64) return 32 + (int)(r - 32);
+    return -1;
+  }
+  static const uint8_t x64_gp[16] = {0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15};
+  if (r < 16) return (int)x64_gp[r];
+  if (r >= 32 && r < 48) return 17 + (int)(r - 32);
+  return -1;
+}
+uint8_t backend_dwarf_expr_reg(const BackendDwarf *d, uint8_t *out, size_t cap,
+                               unsigned internal_reg, bool indirect) {
+  int dreg = backend_dwarf_reg_number(d, internal_reg);
+  if (dreg < 0 || !out) return 0;
+  if (!indirect) {
+    if (dreg < 32) {
+      if (cap < 1) return 0;
+      out[0] = (uint8_t)(0x50 + dreg); /* DW_OP_reg0..31 */
+      return 1;
+    }
+    if (cap < 2) return 0;
+    out[0] = 0x90; /* DW_OP_regx */
+    size_t n = buf_uleb(out + 1, cap - 1, (uint64_t)dreg);
+    return n ? (uint8_t)(1 + n) : 0;
+  }
+  if (dreg < 32) {
+    if (cap < 2) return 0;
+    out[0] = (uint8_t)(0x70 + dreg); /* DW_OP_breg0..31 */
+    out[1] = 0x00;
+    return 2;
+  }
+  if (cap < 3) return 0;
+  out[0] = 0x92; /* DW_OP_bregx */
+  size_t n = buf_uleb(out + 1, cap - 2, (uint64_t)dreg);
+  if (!n) return 0;
+  out[1 + n] = 0x00;
+  return (uint8_t)(2 + n);
+}
+uint8_t backend_dwarf_expr_fbreg(uint8_t *out, size_t cap, int64_t offset, bool deref) {
+  if (!out || cap < 2) return 0;
+  out[0] = 0x91; /* DW_OP_fbreg */
+  size_t n = buf_sleb(out + 1, cap - 1 - (deref ? 1 : 0), offset);
+  if (!n) return 0;
+  if (deref) { out[1 + n] = 0x06; /* DW_OP_deref */ return (uint8_t)(2 + n); }
+  return (uint8_t)(1 + n);
+}
+uint8_t backend_dwarf_expr_const(uint8_t *out, size_t cap, uint64_t val, bool is_signed) {
+  if (!out) return 0;
+  if (val <= 31) {
+    if (cap < 2) return 0;
+    out[0] = (uint8_t)(0x30 + val); /* DW_OP_lit0..31 */
+    out[1] = 0x9f;                  /* DW_OP_stack_value */
+    return 2;
+  }
+  if (is_signed && (int64_t)val >= -8192 && (int64_t)val < 0) {
+    if (cap < 3) return 0;
+    out[0] = 0x11; /* DW_OP_consts */
+    size_t n = buf_sleb(out + 1, cap - 2, (int64_t)val);
+    if (!n) return 0;
+    out[1 + n] = 0x9f;
+    return (uint8_t)(2 + n);
+  }
+  if (val < (UINT64_C(1) << 56)) {
+    if (cap < 3) return 0;
+    out[0] = 0x10; /* DW_OP_constu */
+    size_t n = buf_uleb(out + 1, cap - 2, val);
+    if (!n) return 0;
+    out[1 + n] = 0x9f;
+    return (uint8_t)(2 + n);
+  }
+  if (cap < 10) return 0;
+  out[0] = 0x0e; /* DW_OP_const8u */
+  for (unsigned i = 0; i < 8; ++i) out[1 + i] = (uint8_t)(val >> (8 * i));
+  out[9] = 0x9f;
+  return 10;
+}
+uint8_t backend_dwarf_expr_pair(uint8_t *out, size_t cap,
+                                const uint8_t *lo, uint8_t lo_len,
+                                const uint8_t *hi, uint8_t hi_len,
+                                uint8_t piece_bytes) {
+  if (!out || !lo || !hi || !lo_len || !hi_len || piece_bytes == 0 || piece_bytes >= 128) return 0;
+  size_t total = (size_t)lo_len + (size_t)hi_len + 4;
+  if (total > cap) return 0;
+  size_t at = 0;
+  memcpy(out + at, lo, lo_len); at += lo_len;
+  out[at++] = 0x93; out[at++] = piece_bytes; /* DW_OP_piece */
+  memcpy(out + at, hi, hi_len); at += hi_len;
+  out[at++] = 0x93; out[at++] = piece_bytes; /* DW_OP_piece */
+  return (uint8_t)at;
+}
+bool backend_dwarf_variable_locs(BackendDwarf *d, const char *name, unsigned type,
+                                 bool parameter, size_t begin, size_t end,
+                                 const BackendDwarfLoc *locs, size_t loc_count) {
+  if (!d || d->failed) return false;
+  if (!d->active || !type || type > d->type_count || !name || !*name) return true;
+  Function *f = &d->functions[d->function_count - 1];
+  size_t first_loc = d->loc_count, kept = 0;
+  for (size_t i = 0; i < loc_count; ++i) {
+    const BackendDwarfLoc *c = &locs[i];
+    if (c->end <= c->begin || !c->expr_len || c->expr_len > sizeof(c->expr)) continue;
+    if (c->begin < f->begin) continue;
+    if (kept) {
+      BackendDwarfLoc *prev = &d->locs[first_loc + kept - 1];
+      if (c->begin < prev->end) continue;
+      if (prev->end == c->begin && prev->expr_len == c->expr_len &&
+          !memcmp(prev->expr, c->expr, c->expr_len)) {
+        prev->end = c->end;
+        continue;
+      }
+    }
+    if (!grow((void **)&d->locs, &d->loc_capacity, d->loc_count + 1,
+              sizeof(*d->locs), RECORD_LIMIT)) return !(d->failed = true);
+    d->locs[d->loc_count++] = *c;
+    ++kept;
+  }
+  if (!kept && !parameter) return true;
+  if (!grow((void **)&d->variables, &d->variable_capacity, d->variable_count + 1,
+            sizeof(*d->variables), RECORD_LIMIT)) return !(d->failed = true);
+  char *copy = copy_string(d, name);
+  if (!copy) return !(d->failed = true);
+  if (end <= begin || begin < f->begin) begin = end = 0;
+  d->variables[d->variable_count++] = (Variable){.name=copy, .type=type, .offset=0,
+    .parameter=parameter, .has_locs=true, .begin=begin, .end=end,
+    .loc_first=first_loc, .loc_count=kept};
   return true;
 }
 static bool bytes(BackendDwarfBytes *b, const void *data, size_t n) {
@@ -297,6 +466,11 @@ static bool abbreviations(BackendDwarfBytes *b) {
     13,0x28,0, 0x03,0x08, 0x1c,0x0d, 0,0,
     14,0x0b,1, 0x11,0x01, 0x12,0x07, 0,0,
     15,0x17,1, 0x03,0x08, 0x0b,0x0f, 0,0,
+    16,0x2e,1, 0x03,0x08, 0x6e,0x08, 0x3a,0x0f, 0x3b,0x0f,
+    0x39,0x0f, 0x11,0x01, 0x12,0x07, 0x40,0x18, 0x49,0x13, 0,0,
+    17,0x34,0, 0x03,0x08, 0x49,0x13, 0x02,0x17, 0,0,
+    18,0x05,0, 0x03,0x08, 0x49,0x13, 0x02,0x17, 0,0,
+    19,0x05,0, 0x03,0x08, 0x49,0x13, 0,0,
     0};
   return bytes(b,data,sizeof(data));
 }
@@ -304,17 +478,64 @@ typedef struct { size_t at; unsigned type; } TypeRef;
 static bool scope_before(const Variable *a, const Variable *b) {
   return a->begin < b->begin || (a->begin == b->begin && a->end > b->end);
 }
-static bool emit_variable(BackendDwarfOutput *out, BackendDwarfBytes *b, const Variable *variable,
+static bool emit_variable(BackendDwarf *d, BackendDwarfOutput *out, BackendDwarfBytes *b,
+                          const Function *f, const Variable *variable,
                           TypeRef **refs, size_t *count, size_t *capacity) {
-  (void)out;
-  if (!uleb(b,variable->parameter?4:3) || !string(b,variable->name)) return false;
+  if (!variable->has_locs) {
+    if (!uleb(b,variable->parameter?4:3) || !string(b,variable->name)) return false;
+    if (!grow((void **)refs,capacity,*count+1,sizeof(**refs),SIZE_MAX/sizeof(**refs)) || !number(b,0,4)) return false;
+    (*refs)[*count].at=b->size-4; (*refs)[(*count)++].type=variable->type;
+    BackendDwarfBytes location={0};
+    bool ok=number(&location,0x91,1) && sleb(&location,variable->offset) && /* DW_OP_fbreg */
+            uleb(b,location.size) && bytes(b,location.data,location.size);
+    free(location.data);
+    return ok;
+  }
+  if (!variable->loc_count) {
+    if (!variable->parameter) return true;
+    if (!uleb(b,19) || !string(b,variable->name)) return false;
+    if (!grow((void **)refs,capacity,*count+1,sizeof(**refs),SIZE_MAX/sizeof(**refs)) || !number(b,0,4)) return false;
+    (*refs)[*count].at=b->size-4; (*refs)[(*count)++].type=variable->type;
+    return true;
+  }
+  if (variable->loc_count == 1) {
+    const BackendDwarfLoc *loc = &d->locs[variable->loc_first];
+    if (loc->begin <= f->prologue && loc->end >= f->end) {
+      if (!uleb(b,variable->parameter?4:3) || !string(b,variable->name)) return false;
+      if (!grow((void **)refs,capacity,*count+1,sizeof(**refs),SIZE_MAX/sizeof(**refs)) || !number(b,0,4)) return false;
+      (*refs)[*count].at=b->size-4; (*refs)[(*count)++].type=variable->type;
+      return uleb(b,loc->expr_len) && bytes(b,loc->expr,loc->expr_len);
+    }
+  }
+  size_t cu_base = d->functions[0].begin;
+  BackendDwarfBytes *loc_sec = &out->sections[BACKEND_DWARF_LOC];
+  size_t loc_offset = loc_sec->size;
+  unsigned asz = address_size(d);
+  size_t emitted = 0;
+  for (size_t j = 0; j < variable->loc_count; ++j) {
+    const BackendDwarfLoc *e = &d->locs[variable->loc_first + j];
+    if (e->end <= e->begin || e->begin < cu_base || !e->expr_len) continue;
+    size_t lo = e->begin - cu_base, hi = e->end - cu_base;
+    if (e->end > f->end) hi = f->end > cu_base ? f->end - cu_base : 0;
+    if (hi <= lo) continue;
+    if (!number(loc_sec, lo, asz) || !number(loc_sec, hi, asz) ||
+        !number(loc_sec, e->expr_len, 2) || !bytes(loc_sec, e->expr, e->expr_len))
+      return false;
+    ++emitted;
+  }
+  if (!emitted) {
+    loc_sec->size = loc_offset;
+    if (!variable->parameter) return true;
+    if (!uleb(b,19) || !string(b,variable->name)) return false;
+    if (!grow((void **)refs,capacity,*count+1,sizeof(**refs),SIZE_MAX/sizeof(**refs)) || !number(b,0,4)) return false;
+    (*refs)[*count].at=b->size-4; (*refs)[(*count)++].type=variable->type;
+    return true;
+  }
+  if (!number(loc_sec, 0, asz) || !number(loc_sec, 0, asz)) return false;
+  if (!uleb(b,variable->parameter?18:17) || !string(b,variable->name)) return false;
   if (!grow((void **)refs,capacity,*count+1,sizeof(**refs),SIZE_MAX/sizeof(**refs)) || !number(b,0,4)) return false;
   (*refs)[*count].at=b->size-4; (*refs)[(*count)++].type=variable->type;
-  BackendDwarfBytes location={0};
-  bool ok=number(&location,0x91,1) && sleb(&location,variable->offset) && /* DW_OP_fbreg */
-          uleb(b,location.size) && bytes(b,location.data,location.size);
-  free(location.data);
-  return ok;
+  return relocation(out,BACKEND_DWARF_INFO,BACKEND_DWARF_LOC,R_X86_64_32,(int64_t)loc_offset);
 }
 static bool information(BackendDwarf *d,BackendDwarfOutput *out) {
   BackendDwarfBytes *b=&out->sections[BACKEND_DWARF_INFO];
@@ -361,11 +582,12 @@ static bool information(BackendDwarf *d,BackendDwarfOutput *out) {
     Function *f=&d->functions[i];
     const unsigned char frame_base[]={1,d->rv64?0x58:d->a64?0x6d:0x56}; /* DW_OP_reg8 / reg29 / reg6 */
     const unsigned char thumb_frame_base[]={3,0x7b,0xfc,0x1f}; /* DW_OP_breg11 +4092 */
-    ok=uleb(b,2) && string(b,f->name) && string(b,f->name) && uleb(b,f->file) &&
+    ok=uleb(b,f->return_type?16:2) && string(b,f->name) && string(b,f->name) && uleb(b,f->file) &&
        uleb(b,f->line) && uleb(b,f->column) &&
        relocation(out,BACKEND_DWARF_INFO,BACKEND_DWARF_TEXT,address_relocation(d),f->begin) &&
        number(b,f->end-f->begin,8) && bytes(b,d->t32?thumb_frame_base:frame_base,
                                           d->t32?sizeof(thumb_frame_base):sizeof(frame_base));
+    if (ok && f->return_type) REF(f->return_type);
     /* Function-wide variables first; scoped ones nest as lexical blocks ordered
        by start, outer ranges before the ranges they contain. */
     size_t first=f->first_variable,count=f->last_variable-first,scoped=0;
@@ -376,7 +598,7 @@ static bool information(BackendDwarf *d,BackendDwarfOutput *out) {
     for (size_t v=0;ok && v<count;++v) {
       Variable *variable=&d->variables[first+v];
       if (variable->end>variable->begin) { order[scoped++]=first+v; continue; }
-      ok=emit_variable(out,b,variable,&refs,&ref_count,&ref_capacity);
+      ok=emit_variable(d,out,b,f,variable,&refs,&ref_count,&ref_capacity);
     }
     for (size_t x=1;ok && x<scoped;++x) {
       size_t value=order[x],y=x;
@@ -404,7 +626,7 @@ static bool information(BackendDwarf *d,BackendDwarfOutput *out) {
            number(b,end-begin,8);
         stack_begin[open]=begin; stack_end[open++]=end; sibling_end[open]=0;
       }
-      ok=ok && emit_variable(out,b,variable,&refs,&ref_count,&ref_capacity);
+      ok=ok && emit_variable(d,out,b,f,variable,&refs,&ref_count,&ref_capacity);
     }
     while (ok && open) { ok=uleb(b,0); --open; }
     free(order);

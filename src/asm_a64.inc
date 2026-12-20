@@ -1108,7 +1108,7 @@ static size_t a64_disassemble(const unsigned char *bytes, size_t size, uint64_t 
       return 0;
     }
     case A_LDP: case A_LDPPRE: case A_LDPPOST: {
-      int64_t disp = (int64_t)((int32_t)(((w >> 15) & 127) << 25) >> 25) << e->extra;
+      int64_t disp = (int64_t)((uint64_t)(int64_t)((int32_t)(((w >> 15) & 127u) << 25) >> 25) << e->extra);
       unsigned bits = e->width;
       unsigned rt2 = (w >> 10) & 31;
       if (e->format == A_LDP)

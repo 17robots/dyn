@@ -515,7 +515,7 @@ def inspect(path, debug):
     assert all(s[1] >> 4 == 1 for s in symbols[table[7]:])
     # A panic reports and exits; there is no unwinding, so no unwind runtime.
     runtime_symbols = {
-        b'dyn_panic', b'fmod', b'fmodf', b'dyn_check_failed',
+        b'dyn_panic', b'fmod', b'fmodf', b'dyn_check_failed', b'__stack_chk_fail',
         b'dyn_region_init', b'dyn_region_init_buffer', b'dyn_region_leave',
         b'dyn_region_new', b'dyn_region_ensure', b'dyn_region_destroy',
         b'dyn_region_pin', b'dyn_region_unpin', b'dyn_region_alloc',

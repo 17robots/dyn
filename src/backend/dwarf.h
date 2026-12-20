@@ -7,8 +7,13 @@
 /* Debugger DWARF: source lines, functions, RBP frame unwinding, and frame-slot
    parameters/locals with base, pointer, struct, array and enum types. */
 enum { BACKEND_DWARF_INFO, BACKEND_DWARF_ABBREV, BACKEND_DWARF_LINE,
-       BACKEND_DWARF_FRAME, BACKEND_DWARF_SECTION_COUNT,
+       BACKEND_DWARF_FRAME, BACKEND_DWARF_LOC, BACKEND_DWARF_SECTION_COUNT,
        BACKEND_DWARF_TEXT = BACKEND_DWARF_SECTION_COUNT };
+typedef struct {
+  size_t begin, end;
+  uint8_t expr[24];
+  uint8_t expr_len;
+} BackendDwarfLoc;
 typedef struct { unsigned char *data; size_t size, capacity; } BackendDwarfBytes;
 typedef struct {
   unsigned section, target, type;
@@ -37,6 +42,7 @@ void backend_dwarf_free(BackendDwarf *);
    are x86-64 R_X86_64_32/64; target writers map them to native ELF types. */
 bool backend_dwarf_begin(BackendDwarf *, size_t begin, const char *name,
                          const char *path, unsigned line, unsigned column);
+void backend_dwarf_return_type(BackendDwarf *, unsigned type);
 bool backend_dwarf_line(BackendDwarf *, size_t pc, const char *path,
                         unsigned line, unsigned column, bool prologue_end);
 /* Marks the first frame-establishing instruction after an optional entry guard. */
@@ -66,6 +72,22 @@ bool backend_dwarf_enumerator(BackendDwarf *, unsigned type, unsigned index,
 bool backend_dwarf_variable(BackendDwarf *, const char *name, unsigned type,
                             int64_t frame_offset, bool parameter,
                             size_t scope_begin, size_t scope_end);
+/* A variable or parameter described by PC-indexed DWARF location expressions.
+   When locs is empty and parameter is true, emits an optimized-out parameter DIE
+   so debuggers retain the full function signature. */
+bool backend_dwarf_variable_locs(BackendDwarf *, const char *name, unsigned type,
+                                 bool parameter, size_t scope_begin, size_t scope_end,
+                                 const BackendDwarfLoc *locs, size_t loc_count);
+/* Target-accurate DWARF register numbers and location expression builders. */
+int backend_dwarf_reg_number(const BackendDwarf *, unsigned internal_reg);
+uint8_t backend_dwarf_expr_reg(const BackendDwarf *, uint8_t *out, size_t cap,
+                               unsigned internal_reg, bool indirect);
+uint8_t backend_dwarf_expr_fbreg(uint8_t *out, size_t cap, int64_t offset, bool deref);
+uint8_t backend_dwarf_expr_const(uint8_t *out, size_t cap, uint64_t val, bool is_signed);
+uint8_t backend_dwarf_expr_pair(uint8_t *out, size_t cap,
+                                const uint8_t *lo, uint8_t lo_len,
+                                const uint8_t *hi, uint8_t hi_len,
+                                uint8_t piece_bytes);
 /* Output must initially be zeroed. Failure frees and zeros every output field.
    Relocation target indexes identify sections above, not ELF symbol indexes;
    callers map these to their final local section symbols. */
