@@ -1024,9 +1024,7 @@ pub fn system_nameservers() []socket.Ipv4Address in region out {
       }
     }
   }
-  if count == 0 {
-    return empty
-  }
+  if count == 0 { return empty }
   in out {
     res := #alloc([]socket.Ipv4Address, count)
     for i in 0..count { res[i] = found[i] }

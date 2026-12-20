@@ -213,9 +213,7 @@ fn scalar_index(paragraph: *const bidi.Paragraph, offset: usize) usize {
 }
 fn levels_unchanged(clusters: []Cluster, first, last: usize, adjusted: []i8, first_scalar: usize) bool {
   for c in first..last {
-    if adjusted[clusters[c].scalar - first_scalar] != clusters[c].level {
-      return false
-    }
+    if adjusted[clusters[c].scalar - first_scalar] != clusters[c].level { return false }
   }
   return true
 }

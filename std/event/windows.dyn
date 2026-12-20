@@ -328,9 +328,7 @@ fn drain_completions(queue: *Queue, state: *WinState, api: *const IocpApi, iocp:
 fn wait_iocp_afd(queue: *Queue, timeout: i32) []Event!io.IoErr in region out {
   api := load_iocp_api()
   state := win_state(queue)
-  if !api.ready || state == nil || state.afd == 0 {
-    return try wait_wsapoll(queue, timeout)
-  }
+  if !api.ready || state == nil || state.afd == 0 { return try wait_wsapoll(queue, timeout) }
   if state.active_count == 0 {
     if timeout > 0 { win.sleep_raw(#cast(u32, timeout)) }
     empty: []Event

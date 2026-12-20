@@ -90,40 +90,40 @@ fn pop_ready(sched: *Scheduler) usize {
 fn timer_sift_up(sched: *Scheduler, start: usize) {
   pos := start
   idx := sched.timers[pos]
-  deadline := sched.tasks[#cast(usize, idx)].deadline_ns
+  deadline := sched.tasks[idx].deadline_ns
   for pos > 0 {
     parent := (pos - 1) / 2
     pidx := sched.timers[parent]
-    if sched.tasks[#cast(usize, pidx)].deadline_ns <= deadline { break }
+    if sched.tasks[pidx].deadline_ns <= deadline { break }
     sched.timers[pos] = pidx
-    sched.tasks[#cast(usize, pidx)].timer_pos = #cast(i32, pos)
+    sched.tasks[pidx].timer_pos = #cast(i32, pos)
     pos = parent
   }
   sched.timers[pos] = idx
-  sched.tasks[#cast(usize, idx)].timer_pos = #cast(i32, pos)
+  sched.tasks[idx].timer_pos = #cast(i32, pos)
 }
 
 fn timer_sift_down(sched: *Scheduler, start: usize) {
   pos := start
   idx := sched.timers[pos]
-  deadline := sched.tasks[#cast(usize, idx)].deadline_ns
+  deadline := sched.tasks[idx].deadline_ns
   n := sched.timer_count
   for {
     left := pos * 2 + 1
     if left >= n { break }
     smallest := left
     right := left + 1
-    if right < n && sched.tasks[#cast(usize, sched.timers[right])].deadline_ns < sched.tasks[#cast(usize, sched.timers[left])].deadline_ns {
+    if right < n && sched.tasks[sched.timers[right]].deadline_ns < sched.tasks[sched.timers[left]].deadline_ns {
       smallest = right
     }
     sidx := sched.timers[smallest]
-    if sched.tasks[#cast(usize, sidx)].deadline_ns >= deadline { break }
+    if sched.tasks[sidx].deadline_ns >= deadline { break }
     sched.timers[pos] = sidx
-    sched.tasks[#cast(usize, sidx)].timer_pos = #cast(i32, pos)
+    sched.tasks[sidx].timer_pos = #cast(i32, pos)
     pos = smallest
   }
   sched.timers[pos] = idx
-  sched.tasks[#cast(usize, idx)].timer_pos = #cast(i32, pos)
+  sched.tasks[idx].timer_pos = #cast(i32, pos)
 }
 
 fn timer_push(sched: *Scheduler, task_idx: usize) {
@@ -146,9 +146,9 @@ fn timer_remove(sched: *Scheduler, task_idx: usize) {
   if pos < sched.timer_count {
     moved := sched.timers[sched.timer_count]
     sched.timers[pos] = moved
-    sched.tasks[#cast(usize, moved)].timer_pos = #cast(i32, pos)
+    sched.tasks[moved].timer_pos = #cast(i32, pos)
     timer_sift_up(sched, pos)
-    cur := #cast(usize, sched.tasks[#cast(usize, moved)].timer_pos)
+    cur := #cast(usize, sched.tasks[moved].timer_pos)
     timer_sift_down(sched, cur)
   }
 }
@@ -309,7 +309,7 @@ pub fn scheduler_run(sched: *Scheduler) !io.IoErr {
       }
       if sched.timer_count > 0 {
         has_next = true
-        next_deadline = sched.tasks[#cast(usize, sched.timers[0])].deadline_ns
+        next_deadline = sched.tasks[sched.timers[0]].deadline_ns
       }
     }
     if sched.ready_count > 0 { continue }

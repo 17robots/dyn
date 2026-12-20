@@ -350,9 +350,7 @@ pub fn covering(entries: []const Entry, codepoint: u32, regular_only: bool) *con
       }
       if codepoint < entry.min_cp || codepoint > entry.max_cp { continue }
       cached_face := font.Face{ cmap: entry.cmap, glyphs: entry.glyphs }
-      if font.glyph_index(&cached_face, codepoint) != 0 {
-        return entry
-      }
+      if font.glyph_index(&cached_face, codepoint) != 0 { return entry }
       continue
     }
     // Fallback for caller-constructed entries without cached coverage.
