@@ -44,7 +44,7 @@ typedef struct CSection {
   uint8_t *owned;
   uint32_t size, align, flags;
   CReloc *relocs;
-  size_t reloc_count;
+  size_t reloc_count, reloc_capacity;
   struct CSection *associate; /* Kept only with this COMDAT leader. */
   int output;
   uint32_t offset; /* Within the output section. */
@@ -94,7 +94,7 @@ typedef struct {
   CObject **objects;
   size_t object_count, object_capacity;
   CArchive *archives;
-  size_t archive_count;
+  size_t archive_count, archive_capacity;
   uint8_t **buffers;
   size_t buffer_count, buffer_capacity;
   CSymbol **table;
@@ -239,10 +239,9 @@ static CSection *synthetic(CLinker *linker, const char *name, uint32_t size, uin
   return section;
 }
 static bool add_reloc(CSection *section, uint32_t offset, uint16_t type, CSymbol *symbol) {
-  CReloc *relocs = realloc(section->relocs, (section->reloc_count + 1) * sizeof(*relocs));
-  if (!relocs) return false;
-  section->relocs = relocs;
-  relocs[section->reloc_count++] = (CReloc){offset, type, symbol};
+  if (!grow((void **)&section->relocs, &section->reloc_capacity, section->reloc_count, sizeof(*section->relocs)))
+    return false;
+  section->relocs[section->reloc_count++] = (CReloc){offset, type, symbol};
   return true;
 }
 
@@ -457,6 +456,7 @@ static bool load_object(CLinker *linker, const char *path, const uint8_t *data, 
     if (!in_bounds(size, relocation_offset, (uint64_t)count * 10)) { ok = fail(linker, "'%s' has malformed relocations%s", path, ""); break; }
     section->relocs = calloc(count + 1u, sizeof(CReloc));
     if (!section->relocs) { ok = fail(linker, "out of memory%s%s", "", ""); break; }
+    section->reloc_capacity = count + 1u;
     for (uint32_t r = 0; r < count; ++r) {
       const uint8_t *entry = data + relocation_offset + (size_t)r * 10;
       uint32_t index = read32(entry + 4);
@@ -526,11 +526,10 @@ static size_t member(const uint8_t *data, size_t size, size_t at, const uint8_t 
   return at + 60 + member_size + (member_size & 1);
 }
 static bool load_archive(CLinker *linker, const char *path, const uint8_t *data, size_t size) {
-  CArchive *archives = realloc(linker->archives, (linker->archive_count + 1) * sizeof(*archives));
-  if (!archives) return fail(linker, "out of memory%s%s", "", "");
-  linker->archives = archives;
+  if (!grow((void **)&linker->archives, &linker->archive_capacity, linker->archive_count, sizeof(*linker->archives)))
+    return fail(linker, "out of memory%s%s", "", "");
   size_t index = linker->archive_count++;
-  archives[index] = (CArchive){path, data, size};
+  linker->archives[index] = (CArchive){path, data, size};
   const uint8_t *body;
   size_t length;
   if (!member(data, size, 8, &body, &length) || memcmp(data + 8, "/               ", 16) || length < 4)

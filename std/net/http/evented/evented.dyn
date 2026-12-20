@@ -438,12 +438,8 @@ pub nocopy struct Worker {
   // handler and immediate flush, so slots whose writes drain at once never
   // fault pages of slot_output.
   send_staging: []u8,
-  // Every slot's input and output buffers, receive_size and send_size each.
-  slot_input: []u8,
-  slot_output: []u8,
-  // Job storage, job_stride bytes per slot. A slot's job region is made on
-  // its first job, so idle slots leave their pages untouched.
-  job_bytes: []u8,
+  // Pointer to worker_main's slot_mem region for lazily allocated per-slot buffers.
+  slot_reg: rawptr,
   job_stride: usize,
   // Why the loop stopped, reported by join.
   stop_failed: bool,
@@ -1432,18 +1428,40 @@ fn refresh_date(worker: *Worker) {
 }
 
 fn worker_main(worker: *Worker) {
+  region slot_mem {
+    worker.slot_reg = #cast(rawptr, &slot_mem)
+    defer { worker.slot_reg = nil }
+    worker_loop(worker)
+  }
+}
+
+fn worker_loop(worker: *Worker) {
   last_sweep := clock.monotonic_ns()
   refresh_date(worker)
   for atomic.load_u32(&worker.stopping, atomic.SeqCst) == 0 {
     loop_failed := false
     region scratch {
-      timeout: i32 = 100
-      if worker.quic_listener != nil && worker.quic_timer >= 0 && worker.quic_timer < 100 {
+      timeout_ns: i64 = -1
+      has_active := worker.free_count < worker.connections.len
+      if worker.parked > 0 {
+        timeout_ns = 100 * clock.Millisecond
+      } else if has_active && worker.config.idle_timeout > 0 {
+        elapsed := clock.monotonic_ns() - last_sweep
+        if elapsed >= clock.Second {
+          timeout_ns = 0
+        } else {
+          timeout_ns = clock.Second - elapsed
+        }
+      }
+      if worker.quic_listener != nil && worker.quic_timer >= 0 {
         // QUIC timers (acknowledgements, loss recovery) run in this loop.
-        timeout = #cast(i32, worker.quic_timer)
+        quic_ns := worker.quic_timer * clock.Millisecond
+        if timeout_ns < 0 || quic_ns < timeout_ns {
+          timeout_ns = quic_ns
+        }
       }
       empty_events: []event.Event
-      waited := event.wait(&worker.queue, timeout * clock.Millisecond) catch err {
+      waited := event.wait(&worker.queue, timeout_ns) catch err {
         worker.stop_failed = true
         worker.stop_error = err
         loop_failed = true
@@ -1525,7 +1543,6 @@ fn worker_main(worker: *Worker) {
   }
   event.remove(&worker.queue, worker.waker.descriptor) catch {}
   event.close(&worker.queue)
-  event.waker_close(&worker.waker)
 }
 
 // An invalid Config, or a worker still running, fails with InvalidInput.
@@ -1562,12 +1579,15 @@ fn take_connection(worker: *Worker) usize {
   connection := &worker.connections[index]
   if connection.worker == nil {
     config := worker.config
-    connection.input = worker.slot_input[index * config.receive_size..(index + 1) * config.receive_size]
+    reg := #cast(*region, worker.slot_reg)
+    in reg {
+      connection.input = #alloc([]u8, config.receive_size)
+      connection.output = #alloc([]u8, config.send_size)
+    }
     connection.base_input = connection.input
     if config.upload_count > 0 {
       connection.uploads = &worker.upload_pool
     }
-    connection.output = worker.slot_output[index * config.send_size..(index + 1) * config.send_size]
     connection.base_output = connection.output
     connection.pool = &worker.send_pool
     connection.worker = worker
@@ -1585,8 +1605,6 @@ fn start_worker(worker: *Worker) !io.IoErr in region {
   worker.connections = #alloc([]Connection, count)
   worker.free = #alloc([]usize, count)
   worker.later = #alloc([]usize, count)
-  worker.slot_input = #alloc([]u8, count * config.receive_size)
-  worker.slot_output = #alloc([]u8, count * config.send_size)
   worker.send_pool.backing = #alloc([]u8, config.overflow_send_count * config.overflow_send_size)
   worker.send_pool.free = #alloc([]usize, config.overflow_send_count)
   worker.send_pool.free_count = config.overflow_send_count
@@ -1603,7 +1621,6 @@ fn start_worker(worker: *Worker) !io.IoErr in region {
   }
   if config.job_size > 0 {
     worker.job_stride = config.job_size + 64
-    worker.job_bytes = #alloc([]u8, count * worker.job_stride)
   }
   // Slots are set up when first taken (take_connection).
   for c in 0..count {
@@ -1765,11 +1782,12 @@ pub fn local_port(workers: []Worker) u16 {
   return #cast(u16, bound.bytes[2]) * 256 + #cast(u16, bound.bytes[3])
 }
 
-// Asks every worker to finish its current loop pass (at most about 100 ms).
+// Asks every worker to finish its current loop pass and wakes its queue.
 // Call stop, then join, then close the listener.
 pub fn stop(workers: []Worker) {
   for *worker in workers {
     atomic.store_u32(&worker.stopping, 1, atomic.SeqCst)
+    event.wake(&worker.waker)
   }
 }
 
@@ -1803,6 +1821,7 @@ pub fn join(workers: []Worker) !io.IoErr {
       if !joined { continue }
     }
     worker.thread = nil
+    event.waker_close(&worker.waker)
     if worker.own_listener.active {
       net.listener_close(&worker.own_listener)
     }

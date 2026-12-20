@@ -289,8 +289,38 @@ fn milliseconds_native() u64 {
 fn sleep_native() {
   win.sleep_raw(1)
 }
-fn wait_capture_native(_stdout_handle: isize, _stderr_handle: isize, _out_end: bool, _err_end: bool, _has_deadline: bool, _started: u64, _wait_limit: u64) !io.IoErr {
-  sleep_native()
+fn wait_capture_native(_stdout_handle: isize, _stderr_handle: isize, out_end: bool, err_end: bool,
+  child_handle: isize, child_active: bool, idle_polls: u32,
+  has_deadline: bool, started: u64, wait_limit: u64) !io.IoErr {
+  remaining_ms: u32 = 4294967295
+  if has_deadline {
+    elapsed := milliseconds_native() - started
+    if elapsed >= wait_limit { return }
+    rem := wait_limit - elapsed
+    if rem < #cast(u64, remaining_ms) {
+      remaining_ms = #cast(u32, rem)
+    }
+  }
+  // When both pipes have reached EOF, wait directly on the child process handle
+  // up to the full remaining deadline instead of polling.
+  if out_end && err_end && child_active {
+    _ = win.wait_raw(handle(child_handle), remaining_ms)
+    return
+  }
+  // Exponential backoff (1, 2, 4, 8, 16 ms) while waiting on anonymous pipes,
+  // waiting on the child handle so process exit wakes immediately.
+  shift := idle_polls
+  if shift > 4 { shift = 4 }
+  wait_ms: u32 = #cast(u32, 1) << shift
+  if has_deadline && wait_ms > remaining_ms {
+    wait_ms = remaining_ms
+  }
+  if wait_ms == 0 { return }
+  if child_active {
+    _ = win.wait_raw(handle(child_handle), wait_ms)
+  } else {
+    win.sleep_raw(wait_ms)
+  }
 }
 // A value longer than destination fails with Capacity.
 fn environment_native(name: []const u8, destination: []u8) []u8!io.IoErr {

@@ -17,7 +17,8 @@ static DynSource source_copy(void) {
 static void module_snapshots(void) {
   DynAnalysisResult checked = {.parsed = true, .checked = true};
   for (size_t failure = 0; failure <= 2; ++failure) {
-    DynAnalysisCache cache = {0}; DynSource source = source_copy(); DynAstProgram ast = {0};
+    DynAnalysisCache cache = {.module_entry_limit = 64, .module_byte_limit = 16u * 1024u * 1024u};
+    DynSource source = source_copy(); DynAstProgram ast = {0};
     fail_at = failure; calls = failed = 0;
     DynAnalysisSnapshot *snapshot = dyn_analysis_module_put(&cache, &source, &ast, checked);
     fail_at = 0;
@@ -48,7 +49,8 @@ static void interface_payloads(void) {
   DynSources sources = {&source, 1};
   DynInterface value = {.data = "payload", .length = 7, .source_hash = 123, .interface_hash = 456};
   for (size_t failure = 0; failure <= 3; ++failure) {
-    DynAnalysisCache cache = {0}; DynInterface out = {0};
+    DynAnalysisCache cache = {.interface_entry_limit = 64, .interface_byte_limit = 8u * 1024u * 1024u};
+    DynInterface out = {0};
     calls = failed = 0; fail_at = failure;
     dyn_analysis_interface_put(&cache, &sources, &value);
     fail_at = 0;
@@ -83,7 +85,7 @@ static void interface_payloads(void) {
   }
 }
 static void retained_ast_budget(void) {
-  DynAnalysisCache cache = {0};
+  DynAnalysisCache cache = {.module_entry_limit = 64, .module_byte_limit = 16u * 1024u * 1024u};
   DynAnalysisResult result = {.parsed = true, .checked = true};
   DynSource source = source_copy();
   DynAstProgram ast = {0};
@@ -125,7 +127,8 @@ int main(void) {
   size_t total = 0;
   for (size_t iteration = 0; !iteration || iteration <= total; ++iteration) {
     fail_at = 0;
-    DynAnalysisCache cache = {0}; DynSource source = source_copy(); DynAstProgram ast = {0};
+    DynAnalysisCache cache = {.module_entry_limit = 64, .module_byte_limit = 16u * 1024u * 1024u};
+    DynSource source = source_copy(); DynAstProgram ast = {0};
     calls = failed = 0; fail_at = iteration;
     DynAnalysisSnapshot *snapshot = dyn_analysis_cache_put(&cache, root, &dependencies, &input, 1, &source, &ast, result, &collected);
     if (!iteration) { assert(snapshot); total = calls; }
@@ -136,7 +139,8 @@ int main(void) {
   }
   /* Hits reuse both diagnostics and prehashed buffers without allocating. */
   {
-    DynAnalysisCache cache = {0}; DynSource source = source_copy(); DynAstProgram ast = {0};
+    DynAnalysisCache cache = {.module_entry_limit = 64, .module_byte_limit = 16u * 1024u * 1024u};
+    DynSource source = source_copy(); DynAstProgram ast = {0};
     DynAnalysisDiagnostic item = {0};
     DynAnalysisDiagnostics diagnostics = {.items = &item, .count = 1, .capacity = 1};
     strcpy(diagnostics.items[0].message, "unknown name");
@@ -158,7 +162,8 @@ int main(void) {
   }
   /* Unrelated buffers and non-source files do not invalidate this graph. */
   {
-    DynAnalysisCache cache = {0}; DynSource source = source_copy(); DynAstProgram ast = {0};
+    DynAnalysisCache cache = {.module_entry_limit = 64, .module_byte_limit = 16u * 1024u * 1024u};
+    DynSource source = source_copy(); DynAstProgram ast = {0};
     DynAnalysisSnapshot *held = dyn_analysis_cache_put(&cache, root, &dependencies, &input, 1, &source, &ast, result, NULL);
     assert(held);
     DynAnalysisInput others[] = {input, {"/unrelated/main.dyn", "fn other() {}", 13, 91, 0}};
@@ -172,7 +177,8 @@ int main(void) {
   total = 0;
   for (size_t iteration = 0; !iteration || iteration <= total; ++iteration) {
     fail_at = 0;
-    DynAnalysisCache cache = {0}; DynSource source = source_copy(); DynAstProgram ast = {0};
+    DynAnalysisCache cache = {.module_entry_limit = 64, .module_byte_limit = 16u * 1024u * 1024u};
+    DynSource source = source_copy(); DynAstProgram ast = {0};
     DynAnalysisSnapshot *held = dyn_analysis_cache_put(&cache, root, &dependencies, &input, 1, &source, &ast, result, NULL);
     assert(held);
     char output[256]; snprintf(output, sizeof(output), "%s/output", root);
@@ -187,7 +193,8 @@ int main(void) {
     dyn_analysis_snapshot_release(hit); dyn_analysis_cache_clear(&cache); dyn_analysis_snapshot_release(held);
   }
   for (unsigned change = 1; change < 6; ++change) {
-    DynAnalysisCache cache = {0}; DynSource source = source_copy(); DynAstProgram ast = {0};
+    DynAnalysisCache cache = {.module_entry_limit = 64, .module_byte_limit = 16u * 1024u * 1024u};
+    DynSource source = source_copy(); DynAstProgram ast = {0};
     DynAnalysisSnapshot *held = dyn_analysis_cache_put(&cache, root, &dependencies, &input, 1, &source, &ast, result, NULL);
     assert(held && !source.text);
     DynAnalysisSnapshot *hit = dyn_analysis_cache_get(&cache, root, &input, 1);

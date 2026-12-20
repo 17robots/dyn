@@ -120,6 +120,7 @@ pub struct Api {
   gen_buffers: fn(i32, *u32),
   bind_buffer: fn(u32, u32),
   buffer_data: fn(u32, isize, rawptr, u32),
+  buffer_sub_data: fn(u32, isize, isize, rawptr),
   delete_buffers: fn(i32, *const u32),
   enable_vertex_attribute: fn(u32),
   vertex_attribute: fn(u32, i32, u32, u8, i32, rawptr),
@@ -187,6 +188,8 @@ pub fn load(loader: Loader) Api!io.IoErr {
   if api.bind_buffer == nil { return try missing("glBindBuffer") }
   api.buffer_data = #cast(fn(u32, isize, rawptr, u32), symbol(loader, "glBufferData"))
   if api.buffer_data == nil { return try missing("glBufferData") }
+  api.buffer_sub_data = #cast(fn(u32, isize, isize, rawptr), symbol(loader, "glBufferSubData"))
+  if api.buffer_sub_data == nil { return try missing("glBufferSubData") }
   api.delete_buffers = #cast(fn(i32, *const u32), symbol(loader, "glDeleteBuffers"))
   if api.delete_buffers == nil { return try missing("glDeleteBuffers") }
   api.enable_vertex_attribute = #cast(fn(u32), symbol(loader, "glEnableVertexAttribArray"))

@@ -13,17 +13,28 @@ enum {
   ANALYSIS_CACHE_SOURCE_LIMIT = 16 * 1024 * 1024,
   ANALYSIS_CACHE_BYTE_LIMIT = 128 * 1024 * 1024
 };
-struct DynAnalysisCacheEntry {
-  char *root;
+typedef struct {
   char **directories;
   size_t directory_count, directory_capacity;
   uint64_t *directory_stamps;
   char **files;
   size_t file_count, file_capacity;
+} AnalysisInventory;
+struct DynAnalysisCacheEntry {
+  char *root;
+  AnalysisInventory inv;
   uint64_t fingerprint, used;
   size_t bytes;
   DynAnalysisSnapshot *snapshot;
   struct DynAnalysisCacheEntry *next;
+};
+struct DynModuleBinding {
+  char *root;
+  char *module_dir;
+  AnalysisInventory inv;
+  uint64_t fingerprint, used;
+  DynAnalysisSnapshot *snapshot;
+  struct DynModuleBinding *next;
 };
 struct DynModuleSnapshotEntry {
   DynAnalysisSnapshot *snapshot;
@@ -188,7 +199,8 @@ bool dyn_analysis_interface_get(DynAnalysisCache *cache, const DynSources *sourc
 void dyn_analysis_interface_put(DynAnalysisCache *cache, const DynSources *sources,
                                 const DynInterface *value) {
   if (sources->count && !dyn_work_step(&sources->items[0].context, 0)) return;
-  const size_t limit = 8u * 1024u * 1024u;
+  const size_t limit = cache->interface_byte_limit ? cache->interface_byte_limit : DYN_ANALYSIS_INTERFACE_BYTES;
+  const size_t entries = cache->interface_entry_limit ? cache->interface_entry_limit : DYN_ANALYSIS_INTERFACE_ENTRIES;
   size_t length = 0;
   uint64_t key_hash = 0;
   char *key = analysis_interface_key(sources, &length, &key_hash);
@@ -207,7 +219,7 @@ void dyn_analysis_interface_put(DynAnalysisCache *cache, const DynSources *sourc
     else
       at = &(*at)->next;
   }
-  while (cache->interfaces && (cache->interface_count >= 64 ||
+  while (cache->interfaces && (cache->interface_count >= entries ||
          length + value->length > limit - cache->interface_bytes)) {
     DynInterfaceCacheEntry **last = &cache->interfaces;
     while ((*last)->next) last = &(*last)->next;
@@ -252,7 +264,8 @@ DynAnalysisSnapshot *dyn_analysis_module_get(DynAnalysisCache *cache, const DynS
 }
 DynAnalysisSnapshot *dyn_analysis_module_put(DynAnalysisCache *cache, DynSource *source,
                                              DynAstProgram *ast, DynAnalysisResult result) {
-  const size_t limit = 16u * 1024u * 1024u;
+  const size_t limit = cache->module_byte_limit ? cache->module_byte_limit : DYN_ANALYSIS_MODULE_BYTES;
+  const size_t entries = cache->module_entry_limit ? cache->module_entry_limit : DYN_ANALYSIS_MODULE_ENTRIES;
   if (!dyn_work_step(&source->context, 0)) return NULL;
   if (!result.checked || ast->allocation_failed || source->length > limit) return NULL;
   size_t bytes = retained_add(snapshot_bytes(source, ast), 1, sizeof(DynModuleSnapshotEntry));
@@ -264,7 +277,7 @@ DynAnalysisSnapshot *dyn_analysis_module_put(DynAnalysisCache *cache, DynSource 
     if (!strcmp((*at)->snapshot->source.path, source->path)) analysis_module_drop(cache, at);
     else at = &(*at)->next;
   }
-  while (cache->modules && (cache->module_count >= 64 || bytes > limit - cache->module_bytes)) {
+  while (cache->modules && (cache->module_count >= entries || bytes > limit - cache->module_bytes)) {
     DynModuleSnapshotEntry **last = &cache->modules;
     while ((*last)->next) last = &(*last)->next;
     analysis_module_drop(cache, last);
@@ -304,7 +317,16 @@ static uint64_t analysis_stat(const char *path) {
              UINT64_C(1099511628211);
   return hash;
 }
-static bool analysis_directory_add(DynAnalysisCacheEntry *entry,
+static void analysis_inventory_free(AnalysisInventory *inv) {
+  for (size_t i = 0; i < inv->directory_count; ++i)
+    free(inv->directories[i]);
+  free(inv->directories);
+  free(inv->directory_stamps);
+  for (size_t i = 0; i < inv->file_count; ++i)
+    free(inv->files[i]);
+  free(inv->files);
+}
+static bool analysis_directory_add(AnalysisInventory *inv,
                                    const char *path, bool file) {
   size_t length = strlen(path);
   if (file) {
@@ -313,23 +335,23 @@ static bool analysis_directory_add(DynAnalysisCacheEntry *entry,
       return false;
     length = slash == path ? 1 : (size_t)(slash - path);
   }
-  for (size_t i = 0; i < entry->directory_count; ++i)
-    if (strlen(entry->directories[i]) == length &&
-        !memcmp(path, entry->directories[i], length))
+  for (size_t i = 0; i < inv->directory_count; ++i)
+    if (strlen(inv->directories[i]) == length &&
+        !memcmp(path, inv->directories[i], length))
       return true;
-  if (entry->directory_count == entry->directory_capacity) {
-    size_t ncap = entry->directory_capacity ? entry->directory_capacity * 2 : 8;
-    if (ncap < entry->directory_capacity || ncap > SIZE_MAX / sizeof(*entry->directories))
+  if (inv->directory_count == inv->directory_capacity) {
+    size_t ncap = inv->directory_capacity ? inv->directory_capacity * 2 : 8;
+    if (ncap < inv->directory_capacity || ncap > SIZE_MAX / sizeof(*inv->directories))
       return false;
-    char **next = realloc(entry->directories, ncap * sizeof(*next));
+    char **next = realloc(inv->directories, ncap * sizeof(*next));
     if (!next) return false;
-    entry->directories = next;
-    entry->directory_capacity = ncap;
+    inv->directories = next;
+    inv->directory_capacity = ncap;
   }
   char *copy = strndup(path, length);
   if (!copy)
     return false;
-  entry->directories[entry->directory_count++] = copy;
+  inv->directories[inv->directory_count++] = copy;
   return true;
 }
 static bool analysis_in_directory(const char *path, const char *directory) {
@@ -363,7 +385,7 @@ static bool analysis_path_push(char ***items, size_t *count, size_t *capacity, c
   return true;
 }
 typedef struct {
-  DynAnalysisCacheEntry *entry;
+  AnalysisInventory *inv;
   AnalysisPathList *seen;
   uint64_t *hash;
   bool capture;
@@ -371,11 +393,11 @@ typedef struct {
 } AnalysisLoadCtx;
 static bool analysis_load_visit(const char *load_path, void *raw) {
   AnalysisLoadCtx *ctx = raw;
-  char *const *list = ctx->capture ? ctx->entry->files : ctx->seen->items;
-  size_t count = ctx->capture ? ctx->entry->file_count : ctx->seen->count;
+  char *const *list = ctx->capture ? ctx->inv->files : ctx->seen->items;
+  size_t count = ctx->capture ? ctx->inv->file_count : ctx->seen->count;
   if (analysis_path_seen(list, count, load_path)) return true;
   if (ctx->capture) {
-    if (!analysis_path_push(&ctx->entry->files, &ctx->entry->file_count, &ctx->entry->file_capacity, load_path)) {
+    if (!analysis_path_push(&ctx->inv->files, &ctx->inv->file_count, &ctx->inv->file_capacity, load_path)) {
       ctx->oom = true;
       return false;
     }
@@ -414,26 +436,26 @@ static bool analysis_scan_disk_loads(const char *path, AnalysisLoadCtx *ctx) {
 /* Keep a file inventory while directory membership is unchanged. File stats
    still run on every hit, so missed watcher events cannot preserve stale text.
  */
-static bool analysis_fingerprint(DynAnalysisCacheEntry *entry,
+static bool analysis_fingerprint(AnalysisInventory *inv,
                                  const DynAnalysisInput *inputs, size_t count,
                                  uint64_t *out, bool capture) {
   bool scan = capture;
-  for (size_t i = 0; !scan && i < entry->directory_count; ++i)
-    scan = analysis_stat(entry->directories[i]) != entry->directory_stamps[i];
+  for (size_t i = 0; !scan && i < inv->directory_count; ++i)
+    scan = analysis_stat(inv->directories[i]) != inv->directory_stamps[i];
   uint64_t hash = 0;
   if (!scan) {
-    for (size_t i = 0; i < entry->file_count; ++i)
-      hash ^= analysis_stat(entry->files[i]);
+    for (size_t i = 0; i < inv->file_count; ++i)
+      hash ^= analysis_stat(inv->files[i]);
   } else {
     AnalysisPathList seen = {0};
-    AnalysisLoadCtx load_ctx = {.entry = entry, .seen = &seen, .hash = &hash, .capture = capture};
+    AnalysisLoadCtx load_ctx = {.inv = inv, .seen = &seen, .hash = &hash, .capture = capture};
     bool ok = true;
-    for (size_t i = 0; ok && i < entry->directory_count; ++i) {
-      const char *directory = entry->directories[i];
+    for (size_t i = 0; ok && i < inv->directory_count; ++i) {
+      const char *directory = inv->directories[i];
       /* Stamp before scanning: a concurrent membership change forces another
          scan. A mismatched fingerprint evicts this entry, including its
          inventory. */
-      entry->directory_stamps[i] = analysis_stat(directory);
+      inv->directory_stamps[i] = analysis_stat(directory);
       DIR *dir = opendir(directory);
       if (!dir) {
         ok = false;
@@ -452,11 +474,11 @@ static bool analysis_fingerprint(DynAnalysisCacheEntry *entry,
           ok = false;
           break;
         }
-        char *const *list = capture ? entry->files : seen.items;
-        size_t lcount = capture ? entry->file_count : seen.count;
+        char *const *list = capture ? inv->files : seen.items;
+        size_t lcount = capture ? inv->file_count : seen.count;
         if (!analysis_path_seen(list, lcount, path)) {
           bool pushed = capture
-                            ? analysis_path_push(&entry->files, &entry->file_count, &entry->file_capacity, path)
+                            ? analysis_path_push(&inv->files, &inv->file_count, &inv->file_capacity, path)
                             : analysis_path_push(&seen.items, &seen.count, &seen.capacity, path);
           if (!pushed) {
             free(path);
@@ -478,9 +500,9 @@ static bool analysis_fingerprint(DynAnalysisCacheEntry *entry,
     free(seen.items);
     if (!ok) return false;
   }
-  for (size_t i = 0; i < entry->directory_count; ++i)
+  for (size_t i = 0; i < inv->directory_count; ++i)
     for (size_t j = 0; j < count; ++j) {
-      if (!analysis_in_directory(inputs[j].path, entry->directories[i]))
+      if (!analysis_in_directory(inputs[j].path, inv->directories[i]))
         continue;
       uint64_t h = analysis_hash(UINT64_C(14695981039346656037), inputs[j].path,
                                  strlen(inputs[j].path));
@@ -503,20 +525,116 @@ void dyn_analysis_snapshot_release(DynAnalysisSnapshot *snapshot) {
   free(snapshot);
 }
 static void analysis_entry_free(DynAnalysisCacheEntry *entry) {
-  for (size_t i = 0; i < entry->directory_count; ++i)
-    free(entry->directories[i]);
-  free(entry->directories);
-  free(entry->directory_stamps);
-  for (size_t i = 0; i < entry->file_count; ++i)
-    free(entry->files[i]);
-  free(entry->files);
+  analysis_inventory_free(&entry->inv);
   free(entry->root);
   dyn_analysis_snapshot_release(entry->snapshot);
   free(entry);
 }
+static void analysis_binding_free(DynModuleBinding *binding) {
+  analysis_inventory_free(&binding->inv);
+  free(binding->root);
+  free(binding->module_dir);
+  dyn_analysis_snapshot_release(binding->snapshot);
+  free(binding);
+}
+static size_t analysis_module_dir_length(const char *path) {
+  const char *slash = strrchr(path, '/');
+  return slash ? (slash == path ? 1 : (size_t)(slash - path)) : 0;
+}
+bool dyn_analysis_cache_has_root(const DynAnalysisCache *cache, const char *root) {
+  for (const DynAnalysisCacheEntry *entry = cache->entries; entry; entry = entry->next)
+    if (!strcmp(root, entry->root))
+      return true;
+  return false;
+}
+DynAnalysisSnapshot *dyn_analysis_module_fast_get(DynAnalysisCache *cache,
+                                                  const char *root,
+                                                  const char *module_path,
+                                                  const DynAnalysisInput *inputs,
+                                                  size_t count) {
+  size_t mlen = analysis_module_dir_length(module_path);
+  for (DynModuleBinding **at = &cache->bindings; *at; at = &(*at)->next) {
+    DynModuleBinding *b = *at;
+    if (strcmp(root, b->root) || strlen(b->module_dir) != mlen ||
+        memcmp(b->module_dir, module_path, mlen))
+      continue;
+    uint64_t fingerprint;
+    if (analysis_fingerprint(&b->inv, inputs, count, &fingerprint, false) &&
+        fingerprint == b->fingerprint) {
+      b->used = ++cache->clock;
+      ++cache->module_hits;
+      ++b->snapshot->references;
+      return b->snapshot;
+    }
+    *at = b->next;
+    analysis_binding_free(b);
+    --cache->binding_count;
+    break;
+  }
+  return NULL;
+}
+void dyn_analysis_module_bind(DynAnalysisCache *cache, const char *root,
+                              const char *module_path,
+                              const DynSources *dependencies,
+                              const DynAnalysisInput *inputs, size_t count,
+                              DynAnalysisSnapshot *snapshot) {
+  if (!cache || !root || !module_path || !dependencies || !snapshot) return;
+  size_t mlen = analysis_module_dir_length(module_path);
+  DynModuleBinding *binding = calloc(1, sizeof(*binding));
+  if (!binding) return;
+  binding->root = strdup(root);
+  binding->module_dir = strndup(module_path, mlen);
+  struct stat root_stat;
+  bool root_is_file = stat(root, &root_stat) == 0 && !S_ISDIR(root_stat.st_mode);
+  if (!binding->root || !binding->module_dir ||
+      !analysis_directory_add(&binding->inv, root, root_is_file))
+    goto fail;
+  for (size_t i = 0; i < dependencies->count; ++i)
+    if (!analysis_directory_add(&binding->inv, dependencies->items[i].path, true))
+      goto fail;
+  binding->inv.directory_stamps =
+      calloc(binding->inv.directory_count, sizeof(*binding->inv.directory_stamps));
+  if (!binding->inv.directory_stamps ||
+      !analysis_fingerprint(&binding->inv, inputs, count, &binding->fingerprint, true))
+    goto fail;
+  for (DynModuleBinding **at = &cache->bindings; *at; at = &(*at)->next) {
+    DynModuleBinding *existing = *at;
+    if (!strcmp(root, existing->root) && !strcmp(binding->module_dir, existing->module_dir)) {
+      *at = existing->next;
+      analysis_binding_free(existing);
+      --cache->binding_count;
+      break;
+    }
+  }
+  while (cache->bindings && cache->binding_count >= 32) {
+    DynModuleBinding **oldest = &cache->bindings;
+    for (DynModuleBinding **at = &cache->bindings; *at; at = &(*at)->next)
+      if ((*at)->used < (*oldest)->used)
+        oldest = at;
+    DynModuleBinding *old = *oldest;
+    *oldest = old->next;
+    analysis_binding_free(old);
+    --cache->binding_count;
+  }
+  ++snapshot->references;
+  binding->snapshot = snapshot;
+  binding->used = ++cache->clock;
+  binding->next = cache->bindings;
+  cache->bindings = binding;
+  ++cache->binding_count;
+  return;
+fail:
+  analysis_binding_free(binding);
+}
 void dyn_analysis_cache_clear(DynAnalysisCache *cache) {
   while (cache->interfaces) analysis_interface_drop(cache, &cache->interfaces);
   while (cache->modules) analysis_module_drop(cache, &cache->modules);
+  while (cache->bindings) {
+    DynModuleBinding *binding = cache->bindings;
+    cache->bindings = binding->next;
+    analysis_binding_free(binding);
+  }
+  cache->binding_count = 0;
   while (cache->entries) {
     DynAnalysisCacheEntry *entry = cache->entries;
     cache->entries = entry->next;
@@ -534,7 +652,7 @@ DynAnalysisSnapshot *dyn_analysis_cache_get(DynAnalysisCache *cache,
     if (strcmp(root, entry->root))
       continue;
     uint64_t fingerprint;
-    if (analysis_fingerprint(entry, inputs, count, &fingerprint, false) &&
+    if (analysis_fingerprint(&entry->inv, inputs, count, &fingerprint, false) &&
         fingerprint == entry->fingerprint) {
       entry->used = ++cache->clock;
       ++cache->hits;
@@ -571,16 +689,16 @@ DynAnalysisSnapshot *dyn_analysis_cache_put(
   if (entry->snapshot)
     entry->snapshot->references = 1;
   if (!entry->root || !entry->snapshot ||
-      !analysis_directory_add(entry, root, false))
+      !analysis_directory_add(&entry->inv, root, false))
     goto fail;
   for (size_t i = 0; i < dependencies->count; ++i)
-    if (!analysis_directory_add(entry, dependencies->items[i].path, true))
+    if (!analysis_directory_add(&entry->inv, dependencies->items[i].path, true))
       goto fail;
-  entry->directory_stamps =
-      calloc(entry->directory_count, sizeof(*entry->directory_stamps));
-  if (!entry->directory_stamps)
+  entry->inv.directory_stamps =
+      calloc(entry->inv.directory_count, sizeof(*entry->inv.directory_stamps));
+  if (!entry->inv.directory_stamps)
     goto fail;
-  if (!analysis_fingerprint(entry, inputs, count, &entry->fingerprint, true))
+  if (!analysis_fingerprint(&entry->inv, inputs, count, &entry->fingerprint, true))
     goto fail;
   if (diagnostics) {
     DynAnalysisDiagnostics *copy = &entry->snapshot->diagnostics;
@@ -594,13 +712,13 @@ DynAnalysisSnapshot *dyn_analysis_cache_put(
   }
   bytes = retained_add(bytes, 1, sizeof(*entry));
   bytes = retained_add(bytes, strlen(entry->root) + 1, 1);
-  bytes = retained_add(bytes, entry->directory_count,
-                        sizeof(*entry->directories) + sizeof(*entry->directory_stamps));
-  bytes = retained_add(bytes, entry->file_count, sizeof(*entry->files));
-  for (size_t i = 0; i < entry->directory_count; ++i)
-    bytes = retained_add(bytes, strlen(entry->directories[i]) + 1, 1);
-  for (size_t i = 0; i < entry->file_count; ++i)
-    bytes = retained_add(bytes, strlen(entry->files[i]) + 1, 1);
+  bytes = retained_add(bytes, entry->inv.directory_count,
+                        sizeof(*entry->inv.directories) + sizeof(*entry->inv.directory_stamps));
+  bytes = retained_add(bytes, entry->inv.file_count, sizeof(*entry->inv.files));
+  for (size_t i = 0; i < entry->inv.directory_count; ++i)
+    bytes = retained_add(bytes, strlen(entry->inv.directories[i]) + 1, 1);
+  for (size_t i = 0; i < entry->inv.file_count; ++i)
+    bytes = retained_add(bytes, strlen(entry->inv.files[i]) + 1, 1);
   if (bytes > ANALYSIS_CACHE_BYTE_LIMIT) goto fail;
   entry->bytes = bytes;
   /* Build the entire replacement before modifying the cache or taking

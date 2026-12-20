@@ -21,22 +21,14 @@ static void lsp_selection_node(const LspDocument *document, DynNode node, char *
                                size_t capacity, size_t *at);
 static bool lsp_symbol_matches(const char *name, size_t length,
                                const char *query);
-static void lsp_workspace_symbol_text(const char *text, const char *uri,
-                                      const char *query, char *body,
-                                      size_t capacity, size_t *at, bool *comma);
-static void lsp_workspace_symbol_directory(const char *directory,
-                                           const char *query,
-                                           LspDocument *documents, size_t count,
-                                           char *body, size_t capacity,
-                                           size_t *at, bool *comma,
-                                           unsigned depth);
 static bool lsp_span_location(LspDocument *documents, size_t count,
                               DynSpan span, LspDocument **document,
                               size_t *line, size_t *column);
 static DynSpan lsp_expr_definition(DynAstProgram *a, DynAstExpr *e);
 static bool lsp_same_span(DynSpan a, DynSpan b);
 static size_t lsp_semantic_origins(LspSemantic *semantic, DynSpan target,
-                                   LspOrigin *origins, size_t capacity);
+                                   LspOrigin **origins_out, size_t max_count,
+                                   bool *oom);
 static bool lsp_function_origin(LspSemantic *semantic, uint32_t index,
                                 LspOrigin *origin);
 static size_t lsp_call_item(LspSemantic *semantic, uint32_t function,
@@ -736,7 +728,7 @@ static uint32_t *lsp_const_offsets(LspSemantic *semantic, LspDocument *document,
 void lsp_semantic_tokens(long id, LspDocument *documents, size_t count,
                          LspDocument *document) {
   LspSemantic semantic =
-      lsp_semantic_project(documents, count, document, document->text);
+      lsp_semantic_module(documents, count, document);
   DynWork *work = lsp_work_current();
   if (work && work->status == DYN_WORK_CANCELLED) {
     lsp_semantic_free(&semantic);
@@ -787,70 +779,150 @@ static bool lsp_symbol_matches(const char *name, size_t length,
   return false;
 }
 
-static void lsp_workspace_symbol_text(const char *text, const char *uri,
-                                      const char *query, char *body,
-                                      size_t capacity, size_t *at,
-                                      bool *comma) {
-  LspDocument disk = {.text = (char *)text, .syntax = lsp_parse(text, strlen(text))};
-  lsp_document_lines(&disk);
-  lsp_symbols(&disk, uri, query, body, capacity, at, comma);
-  free(disk.line_starts);
-  exp_snapshot_release(disk.syntax);
+typedef struct {
+  char *name;
+  size_t name_length;
+  unsigned kind;
+  unsigned start_row, start_col, end_row, end_col;
+} LspCachedSymbol;
+
+typedef struct {
+  char *path;
+  char *escaped_uri;
+  LspCachedSymbol *symbols;
+  size_t count, capacity;
+} LspWorkspaceFileSymbols;
+
+static struct {
+  char *root;
+  LspWorkspaceFileSymbols *files;
+  size_t file_count, file_capacity;
+  bool valid;
+} lsp_ws_symbol_cache;
+
+void lsp_workspace_symbols_clear(void) {
+  for (size_t i = 0; i < lsp_ws_symbol_cache.file_count; ++i) {
+    LspWorkspaceFileSymbols *f = &lsp_ws_symbol_cache.files[i];
+    for (size_t j = 0; j < f->count; ++j)
+      free(f->symbols[j].name);
+    free(f->symbols);
+    free(f->path);
+    free(f->escaped_uri);
+  }
+  free(lsp_ws_symbol_cache.files);
+  free(lsp_ws_symbol_cache.root);
+  memset(&lsp_ws_symbol_cache, 0, sizeof(lsp_ws_symbol_cache));
 }
 
-static void lsp_workspace_symbol_directory(const char *directory,
-                                           const char *query,
-                                           LspDocument *documents, size_t count,
-                                           char *body, size_t capacity,
-                                           size_t *at, bool *comma,
+static bool lsp_workspace_symbol_index_file(const char *path) {
+  char *text = lsp_read_source(path);
+  if (!text)
+    return true;
+  char *uri = lsp_path_uri(path);
+  char *escaped_uri = uri ? json_escape(uri, strlen(uri)) : NULL;
+  free(uri);
+  if (!escaped_uri) {
+    free(text);
+    return false;
+  }
+  if (lsp_ws_symbol_cache.file_count == lsp_ws_symbol_cache.file_capacity) {
+    size_t next_cap = lsp_ws_symbol_cache.file_capacity
+                          ? lsp_ws_symbol_cache.file_capacity * 2
+                          : 32;
+    LspWorkspaceFileSymbols *grown =
+        realloc(lsp_ws_symbol_cache.files, next_cap * sizeof(*grown));
+    if (!grown) {
+      free(escaped_uri);
+      free(text);
+      return false;
+    }
+    lsp_ws_symbol_cache.files = grown;
+    lsp_ws_symbol_cache.file_capacity = next_cap;
+  }
+  char *path_copy = strdup(path);
+  if (!path_copy) {
+    free(escaped_uri);
+    free(text);
+    return false;
+  }
+  LspWorkspaceFileSymbols *f =
+      &lsp_ws_symbol_cache.files[lsp_ws_symbol_cache.file_count++];
+  *f = (LspWorkspaceFileSymbols){.path = path_copy, .escaped_uri = escaped_uri};
+  LspDocument disk = {.text = text, .syntax = lsp_parse(text, strlen(text))};
+  lsp_document_lines(&disk);
+  const ExpSnapshotTree *tree = lsp_tree(&disk);
+  static const unsigned kinds[] = {12, 23, 10, 5, 14, 13};
+  bool ok = true;
+  if (tree) {
+    for (DynNode wrapper = dyn_node_first(dyn_node_root(tree));
+         !dyn_node_null(wrapper); wrapper = dyn_node_next(wrapper)) {
+      DynDeclaration decl;
+      if (!dyn_node_declaration(wrapper, &decl))
+        continue;
+      uint32_t start = dyn_node_start(decl.name), end = dyn_node_end(decl.name);
+      if (end <= start)
+        continue;
+      size_t len = end - start;
+      if (f->count == f->capacity) {
+        size_t next_cap = f->capacity ? f->capacity * 2 : 16;
+        LspCachedSymbol *grown =
+            realloc(f->symbols, next_cap * sizeof(*grown));
+        if (!grown) {
+          ok = false;
+          break;
+        }
+        f->symbols = grown;
+        f->capacity = next_cap;
+      }
+      char *name = strndup(text + start, len);
+      if (!name) {
+        ok = false;
+        break;
+      }
+      DynPoint a = lsp_point(&disk, start), b = lsp_point(&disk, end);
+      f->symbols[f->count++] = (LspCachedSymbol){
+          .name = name,
+          .name_length = len,
+          .kind = kinds[decl.kind],
+          .start_row = a.row,
+          .start_col = a.column,
+          .end_row = b.row,
+          .end_col = b.column};
+    }
+  }
+  free(disk.line_starts);
+  exp_snapshot_release(disk.syntax);
+  free(text);
+  return ok;
+}
+
+static bool lsp_workspace_symbol_index_dir(const char *directory,
                                            unsigned depth) {
-  if (depth > 16 || *at + 4096 >= capacity)
-    return;
+  if (depth > 16)
+    return true;
   DIR *dir = opendir(directory);
   if (!dir)
-    return;
+    return true;
   struct dirent *entry;
-  while (lsp_work_step(1) && (entry = readdir(dir))) {
+  bool ok = true;
+  while (ok && lsp_work_step(1) && (entry = readdir(dir))) {
     if (entry->d_name[0] == '.' || !strcmp(entry->d_name, "build"))
       continue;
     char *path = dyn_path_join(directory, entry->d_name);
     if (!path)
       continue;
     if (dyn_path_is_directory(path)) {
-      lsp_workspace_symbol_directory(path, query, documents, count, body,
-                                     capacity, at, comma, depth + 1);
+      ok = lsp_workspace_symbol_index_dir(path, depth + 1);
       free(path);
       continue;
     }
     size_t n = strlen(path);
-    if (n < 4 || strcmp(path + n - 4, ".dyn")) {
-      free(path);
-      continue;
-    }
-    const char *text = NULL;
-    for (size_t i = 0; i < count; ++i)
-      if (!strcmp(lsp_file_path(documents[i].uri), path)) {
-        text = documents[i].text;
-        break;
-      }
-    char *owned = NULL;
-    if (!text) {
-      owned = lsp_read_source(path);
-      text = owned;
-    }
-    if (text) {
-      char *uri = lsp_path_uri(path);
-      if (uri) {
-        lsp_workspace_symbol_text(text, uri, query, body, capacity, at, comma);
-        free(uri);
-      }
-    }
-    free(owned);
+    if (n >= 4 && !strcmp(path + n - 4, ".dyn"))
+      ok = lsp_workspace_symbol_index_file(path);
     free(path);
-    if (*at + 4096 >= capacity)
-      break;
   }
   closedir(dir);
+  return ok;
 }
 
 void lsp_workspace_symbols(long id, LspDocument *documents, size_t count,
@@ -864,13 +936,59 @@ void lsp_workspace_symbols(long id, LspDocument *documents, size_t count,
   at = (size_t)lsp_bounded_printf(
       body, capacity, "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
   bool comma = false;
-  if (workspace_root)
-    lsp_workspace_symbol_directory(workspace_root, query, documents, count,
-                                   body, capacity, &at, &comma, 0);
-  else
-    for (size_t d = 0; d < count; ++d)
-      lsp_workspace_symbol_text(documents[d].text, documents[d].uri, query,
-                                body, capacity, &at, &comma);
+  if (workspace_root) {
+    if (!lsp_ws_symbol_cache.valid || !lsp_ws_symbol_cache.root ||
+        strcmp(lsp_ws_symbol_cache.root, workspace_root)) {
+      lsp_workspace_symbols_clear();
+      lsp_ws_symbol_cache.root = strdup(workspace_root);
+      if (lsp_ws_symbol_cache.root) {
+        bool ok = lsp_workspace_symbol_index_dir(workspace_root, 0);
+        DynWork *work = lsp_work_current();
+        if (ok && (!work || work->status == DYN_WORK_RUNNING))
+          lsp_ws_symbol_cache.valid = true;
+      }
+    }
+    for (size_t fi = 0;
+         fi < lsp_ws_symbol_cache.file_count && at + 4096 < capacity; ++fi) {
+      const LspWorkspaceFileSymbols *f = &lsp_ws_symbol_cache.files[fi];
+      LspDocument *open_doc = NULL;
+      for (size_t i = 0; i < count; ++i)
+        if (!strcmp(lsp_file_path(documents[i].uri), f->path)) {
+          open_doc = &documents[i];
+          break;
+        }
+      if (open_doc) {
+        if (open_doc->parsed_revision != open_doc->revision)
+          (void)lsp_document_parse(open_doc);
+        lsp_symbols(open_doc, open_doc->uri, query, body, capacity, &at,
+                    &comma);
+      } else {
+        for (size_t si = 0; si < f->count && at + 4096 < capacity; ++si) {
+          const LspCachedSymbol *sym = &f->symbols[si];
+          if (!lsp_symbol_matches(sym->name, sym->name_length, query))
+            continue;
+          at += (size_t)lsp_bounded_printf(
+              body + at, capacity - at,
+              "%s{\"name\":\"%.*s\",\"kind\":%u,\"location\":{\"uri\":\"%s\","
+              "\"range\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{"
+              "\"line\":%u,\"character\":%u}}}}",
+              comma ? "," : "", (int)sym->name_length, sym->name, sym->kind,
+              f->escaped_uri, sym->start_row, sym->start_col, sym->end_row,
+              sym->end_col);
+          comma = true;
+        }
+      }
+    }
+    if (!lsp_ws_symbol_cache.valid)
+      lsp_workspace_symbols_clear();
+  } else {
+    for (size_t d = 0; d < count && at + 4096 < capacity; ++d) {
+      if (documents[d].parsed_revision != documents[d].revision)
+        (void)lsp_document_parse(&documents[d]);
+      lsp_symbols(&documents[d], documents[d].uri, query, body, capacity, &at,
+                  &comma);
+    }
+  }
   lsp_bounded_printf(body + at, capacity - at, "]}");
   lsp_send(body);
   free(body);
@@ -905,7 +1023,7 @@ void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
                      LspDocument *requested, size_t range_start,
                      size_t range_end) {
   LspSemantic semantic =
-      lsp_semantic_project(documents, count, requested, requested->text);
+      lsp_semantic_module(documents, count, requested);
   bool from_project = semantic.ok;
   if (!semantic.ok) {
     lsp_semantic_free(&semantic);
@@ -1113,9 +1231,13 @@ bool lsp_origin_identifier(const DynSource *source, DynSpan span,
 }
 
 static size_t lsp_semantic_origins(LspSemantic *semantic, DynSpan target,
-                                   LspOrigin *origins, size_t capacity) {
+                                   LspOrigin **origins_out, size_t max_count,
+                                   bool *oom) {
+  *origins_out = NULL;
+  if (oom) *oom = false;
   DynSpan spans[4096];
-  size_t span_count = 0, count = 0;
+  size_t span_count = 0, count = 0, capacity = 0;
+  LspOrigin *origins = NULL;
   spans[span_count++] = target;
   for (size_t i = 0; i < semantic->ast.expression_count && span_count < 4096;
        ++i) {
@@ -1124,7 +1246,7 @@ static size_t lsp_semantic_origins(LspSemantic *semantic, DynSpan target,
         !lsp_same_span(e->span, target))
       spans[span_count++] = e->span;
   }
-  for (size_t i = 0; i < span_count && count < capacity; ++i) {
+  for (size_t i = 0; i < span_count && count < max_count; ++i) {
     LspOrigin candidate;
     if (!lsp_origin_identifier(&semantic->source, spans[i], &candidate))
       continue;
@@ -1136,9 +1258,23 @@ static size_t lsp_semantic_origins(LspSemantic *semantic, DynSpan target,
         duplicate = true;
         break;
       }
-    if (!duplicate)
+    if (!duplicate) {
+      if (count == capacity) {
+        size_t next_cap = capacity ? capacity * 2 : 16;
+        if (next_cap > max_count) next_cap = max_count;
+        LspOrigin *grown = realloc(origins, next_cap * sizeof(*grown));
+        if (!grown) {
+          free(origins);
+          if (oom) *oom = true;
+          return 0;
+        }
+        origins = grown;
+        capacity = next_cap;
+      }
       origins[count++] = candidate;
+    }
   }
+  *origins_out = origins;
   return count;
 }
 
@@ -1154,7 +1290,7 @@ void lsp_document_highlight(long id, LspDocument *documents, size_t count,
                             LspDocument *document, size_t line,
                             size_t character) {
   LspSemantic semantic =
-      lsp_semantic_project(documents, count, document, document->text);
+      lsp_semantic_module(documents, count, document);
   if (!semantic.ok) {
     lsp_semantic_free(&semantic);
     semantic = lsp_semantic_build_related(documents, count, document);
@@ -1170,13 +1306,14 @@ void lsp_document_highlight(long id, LspDocument *documents, size_t count,
       lsp_semantic_offset(&semantic, document, line, character, &offset) &&
       lsp_typed_symbol(&semantic, offset, hover, sizeof(hover), &target) &&
       target.end_byte > target.start_byte) {
-    LspOrigin *origins = malloc(4096 * sizeof(*origins));
-    if (!origins) {
+    LspOrigin *origins = NULL;
+    bool oom = false;
+    size_t found = lsp_semantic_origins(&semantic, target, &origins, 4096, &oom);
+    if (oom) {
       lsp_navigation_allocation_error(id);
       lsp_semantic_free(&semantic);
       return;
     }
-    size_t found = lsp_semantic_origins(&semantic, target, origins, 4096);
     for (size_t i = 0; i < found; ++i) {
       LspOrigin *origin = &origins[i];
       if (strcmp(lsp_file_path(origin->uri), lsp_file_path(document->uri)))
@@ -1210,13 +1347,15 @@ void lsp_semantic_references(long id, LspSemantic *semantic,
   at = (size_t)lsp_bounded_printf(
       body, capacity, "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
   bool comma = false;
-  LspOrigin *origins = malloc(4096 * sizeof(*origins));
-  if (!origins) {
+  LspOrigin *origins = NULL;
+  bool oom = false;
+  size_t origin_count =
+      lsp_semantic_origins(semantic, target, &origins, 4096, &oom);
+  if (oom) {
     lsp_navigation_allocation_error(id);
     free(body);
     return;
   }
-  size_t origin_count = lsp_semantic_origins(semantic, target, origins, 4096);
   for (size_t i = 0; i < origin_count; ++i) {
     char *uri = json_escape(origins[i].uri, strlen(origins[i].uri));
     if (uri) {
@@ -1250,13 +1389,15 @@ void lsp_semantic_rename(long id, LspSemantic *semantic, LspDocument *documents,
   at = (size_t)lsp_bounded_printf(
       body, capacity,
       "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":{\"changes\":{", id);
-  LspOrigin *origins = malloc(4096 * sizeof(*origins));
-  if (!origins) {
+  LspOrigin *origins = NULL;
+  bool oom = false;
+  size_t origin_count =
+      lsp_semantic_origins(semantic, target, &origins, 4096, &oom);
+  if (oom) {
     lsp_navigation_allocation_error(id);
     free(body);
     return;
   }
-  size_t origin_count = lsp_semantic_origins(semantic, target, origins, 4096);
   bool document_comma = false;
   for (size_t d = 0; d < origin_count; ++d) {
     bool seen = false;

@@ -988,6 +988,7 @@ int dyn_lsp(const DynTarget *target) {
         dyn_analysis_cache_clear(&analysis_cache);
       lsp_declarations_clear();
       lsp_completion_cache_clear();
+      lsp_workspace_symbols_clear();
       lsp_publish_semantic(documents, document_count);
     } else if ((!strcmp(method, "workspace/didChangeWorkspaceFolders"))) {
       const char *added = lsp_json_find(body, "\"added\"");
@@ -1001,6 +1002,7 @@ int dyn_lsp(const DynTarget *target) {
         }
         free(uri);
       }
+      lsp_workspace_symbols_clear();
       lsp_publish_semantic(documents, document_count);
     } else if ((!strcmp(method, "textDocument/codeAction"))) {
       char *uri = json_string_after(body, "\"uri\"", 64u * 1024u);
@@ -1265,12 +1267,17 @@ int dyn_lsp(const DynTarget *target) {
         display = signature;
         display_length = strlen(signature);
       }
+      bool is_hover = !strcmp(method, "textDocument/hover");
+      bool is_signature_help = !strcmp(method, "textDocument/signatureHelp");
       bool skip_semantic =
-          builtin_found && (!strcmp(method, "textDocument/hover"));
+          is_signature_help || import_found || (builtin_found && is_hover);
+      bool use_modular = is_hover || navigation;
       LspSemantic semantic =
           (requested && !skip_semantic)
-              ? lsp_semantic_project(documents, document_count, requested,
-                                     requested->text)
+              ? (use_modular
+                     ? lsp_semantic_module(documents, document_count, requested)
+                     : lsp_semantic_project(documents, document_count,
+                                            requested, requested->text))
               : (LspSemantic){0};
       char typed_hover[1024];
       DynSpan typed_definition = {0};
@@ -1286,7 +1293,7 @@ int dyn_lsp(const DynTarget *target) {
                    lsp_typed_symbol(&semantic, typed_offset, typed_hover,
                                     sizeof(typed_hover), &typed_definition);
       if (!builtin_found && !import_found && typed &&
-          (!strcmp(method, "textDocument/hover")) &&
+          is_hover &&
           (!found || typed_definition.end_byte > typed_definition.start_byte)) {
         lsp_append_doc_comment(&semantic.source, typed_definition, typed_hover,
                                sizeof(typed_hover));
@@ -1300,6 +1307,33 @@ int dyn_lsp(const DynTarget *target) {
         unsigned mapped_line = 0, mapped_column = 0;
         dyn_source_location(&semantic.source, typed_definition.start_byte,
                             &path, &mapped_line, &mapped_column);
+        if (use_modular && path && *path &&
+            !lsp_same_module_path(path, lsp_file_path(requested->uri))) {
+          /* Foreign-module target in a modular snapshot comes from a
+             synthesized DynInterface; resolve against the full project for
+             exact coordinates in the dependency file. */
+          LspSemantic full = lsp_semantic_project(documents, document_count,
+                                                  requested, requested->text);
+          uint32_t full_offset = 0;
+          DynSpan full_def = {0};
+          char full_hover[8];
+          if (full.ok &&
+              lsp_semantic_offset(&full, requested, line, character,
+                                  &full_offset) &&
+              lsp_typed_symbol(&full, full_offset, full_hover,
+                               sizeof(full_hover), &full_def) &&
+              full_def.end_byte > full_def.start_byte) {
+            lsp_semantic_free(&semantic);
+            semantic = full;
+            typed_definition = full_def;
+            path = NULL;
+            mapped_line = mapped_column = 0;
+            dyn_source_location(&semantic.source, typed_definition.start_byte,
+                                &path, &mapped_line, &mapped_column);
+          } else {
+            lsp_semantic_free(&full);
+          }
+        }
         if (path && *path) {
           free(external.uri);
           external.uri =
@@ -1536,6 +1570,7 @@ int dyn_lsp(const DynTarget *target) {
   lsp_declaration_documents(NULL, 0);
   lsp_declarations_clear();
   lsp_completion_cache_clear();
+  lsp_workspace_symbols_clear();
   dyn_analysis_cache_clear(&analysis_cache);
   free(workspace_root);
   lsp_uri_paths_clear();

@@ -96,6 +96,9 @@ LspSemantic lsp_semantic_build_related(LspDocument *documents, size_t count,
 LspSemantic lsp_semantic_project(LspDocument *documents, size_t count,
                                  LspDocument *requested,
                                  const char *replacement);
+LspSemantic lsp_semantic_module(LspDocument *documents, size_t count,
+                                LspDocument *requested);
+bool lsp_same_module_path(const char *a, const char *b);
 void lsp_semantic_free(LspSemantic *semantic);
 /* A type as Dyn source spells it: module prefixes dropped, []const u8 as str. */
 void lsp_type_format(LspSemantic *semantic, DynType type, char *out,
@@ -190,6 +193,7 @@ void lsp_semantic_tokens(long id, LspDocument *documents, size_t count,
                          LspDocument *document);
 void lsp_workspace_symbols(long id, LspDocument *documents, size_t count,
                            const char *workspace_root, const char *query);
+void lsp_workspace_symbols_clear(void);
 void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
                      LspDocument *requested, size_t range_start,
                      size_t range_end);

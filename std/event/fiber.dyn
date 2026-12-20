@@ -18,6 +18,8 @@ struct Task {
   ready_events: u32,
   has_deadline: bool,
   deadline_ns: i64,
+  next_free: i32,
+  timer_pos: i32,
 }
 
 pub nocopy struct Scheduler {
@@ -26,6 +28,11 @@ pub nocopy struct Scheduler {
   ready: []u32,
   ready_head: usize,
   ready_count: usize,
+  timers: []u32,
+  timer_count: usize,
+  free_head: i32,
+  high_water: usize,
+  io_wait_count: usize,
   live_count: usize,
   running_task: i32,
 }
@@ -39,21 +46,27 @@ pub fn scheduler_open(capacity: usize) Scheduler!io.IoErr in region {
     queue: q,
     tasks: #alloc([]Task, capacity),
     ready: #alloc([]u32, capacity),
+    timers: #alloc([]u32, capacity),
+    free_head: -1,
     running_task: -1,
   }
 }
 
 // Releases any remaining fibers and closes the underlying event queue.
 pub fn scheduler_close(sched: *Scheduler) {
-  for i in 0..sched.tasks.len {
+  for i in 0..sched.high_water {
     if sched.tasks[i].f != nil {
       fiber.release(sched.tasks[i].f)
-      sched.tasks[i] = Task{}
+      sched.tasks[i] = Task{ next_free: -1, timer_pos: -1 }
     }
   }
   close(&sched.queue)
   sched.ready_head = 0
   sched.ready_count = 0
+  sched.timer_count = 0
+  sched.free_head = -1
+  sched.high_water = 0
+  sched.io_wait_count = 0
   sched.live_count = 0
   sched.running_task = -1
 }
@@ -74,17 +87,93 @@ fn pop_ready(sched: *Scheduler) usize {
   return idx
 }
 
-fn spawn_task(sched: *Scheduler, f: *fiber.Fiber) !fiber.FiberErr {
-  for i in 0..sched.tasks.len {
-    if sched.tasks[i].state == .Free {
-      sched.tasks[i] = Task{ f: f, state: .Runnable, descriptor: -1 }
-      sched.live_count += 1
-      push_ready(sched, i)
-      return
-    }
+fn timer_sift_up(sched: *Scheduler, start: usize) {
+  pos := start
+  idx := sched.timers[pos]
+  deadline := sched.tasks[#cast(usize, idx)].deadline_ns
+  for pos > 0 {
+    parent := (pos - 1) / 2
+    pidx := sched.timers[parent]
+    if sched.tasks[#cast(usize, pidx)].deadline_ns <= deadline { break }
+    sched.timers[pos] = pidx
+    sched.tasks[#cast(usize, pidx)].timer_pos = #cast(i32, pos)
+    pos = parent
   }
-  fiber.release(f)
-  fail .InvalidInput
+  sched.timers[pos] = idx
+  sched.tasks[#cast(usize, idx)].timer_pos = #cast(i32, pos)
+}
+
+fn timer_sift_down(sched: *Scheduler, start: usize) {
+  pos := start
+  idx := sched.timers[pos]
+  deadline := sched.tasks[#cast(usize, idx)].deadline_ns
+  n := sched.timer_count
+  for {
+    left := pos * 2 + 1
+    if left >= n { break }
+    smallest := left
+    right := left + 1
+    if right < n && sched.tasks[#cast(usize, sched.timers[right])].deadline_ns < sched.tasks[#cast(usize, sched.timers[left])].deadline_ns {
+      smallest = right
+    }
+    sidx := sched.timers[smallest]
+    if sched.tasks[#cast(usize, sidx)].deadline_ns >= deadline { break }
+    sched.timers[pos] = sidx
+    sched.tasks[#cast(usize, sidx)].timer_pos = #cast(i32, pos)
+    pos = smallest
+  }
+  sched.timers[pos] = idx
+  sched.tasks[#cast(usize, idx)].timer_pos = #cast(i32, pos)
+}
+
+fn timer_push(sched: *Scheduler, task_idx: usize) {
+  if sched.tasks[task_idx].timer_pos >= 0 {
+    timer_remove(sched, task_idx)
+  }
+  pos := sched.timer_count
+  sched.timers[pos] = #cast(u32, task_idx)
+  sched.tasks[task_idx].timer_pos = #cast(i32, pos)
+  sched.timer_count += 1
+  timer_sift_up(sched, pos)
+}
+
+fn timer_remove(sched: *Scheduler, task_idx: usize) {
+  pos_i := sched.tasks[task_idx].timer_pos
+  if pos_i < 0 { return }
+  pos := #cast(usize, pos_i)
+  sched.tasks[task_idx].timer_pos = -1
+  sched.timer_count -= 1
+  if pos < sched.timer_count {
+    moved := sched.timers[sched.timer_count]
+    sched.timers[pos] = moved
+    sched.tasks[#cast(usize, moved)].timer_pos = #cast(i32, pos)
+    timer_sift_up(sched, pos)
+    cur := #cast(usize, sched.tasks[#cast(usize, moved)].timer_pos)
+    timer_sift_down(sched, cur)
+  }
+}
+
+fn timer_pop(sched: *Scheduler) usize {
+  idx := #cast(usize, sched.timers[0])
+  timer_remove(sched, idx)
+  return idx
+}
+
+fn spawn_task(sched: *Scheduler, f: *fiber.Fiber) !fiber.FiberErr {
+  idx: usize = 0
+  if sched.free_head >= 0 {
+    idx = #cast(usize, sched.free_head)
+    sched.free_head = sched.tasks[idx].next_free
+  } else if sched.high_water < sched.tasks.len {
+    idx = sched.high_water
+    sched.high_water += 1
+  } else {
+    fiber.release(f)
+    fail .InvalidInput
+  }
+  sched.tasks[idx] = Task{ f: f, state: .Runnable, descriptor: -1, next_free: -1, timer_pos: -1 }
+  sched.live_count += 1
+  push_ready(sched, idx)
 }
 
 // Spawns a fiber onto sched. The fiber runs during scheduler_run.
@@ -117,9 +206,11 @@ pub fn wait_io(descriptor: isize, events: u32, timeout_ns: i64) u32!io.IoErr {
   task.descriptor = descriptor
   task.wait_events = events
   task.ready_events = 0
+  sched.io_wait_count += 1
   if timeout_ns >= 0 {
     task.has_deadline = true
     task.deadline_ns = clock.monotonic_ns() + timeout_ns
+    timer_push(sched, idx)
   } else {
     task.has_deadline = false
     task.deadline_ns = 0
@@ -145,6 +236,7 @@ pub fn sleep_ns(duration_ns: i64) {
   task.descriptor = -1
   task.has_deadline = true
   task.deadline_ns = clock.monotonic_ns() + duration_ns
+  timer_push(sched, idx)
   fiber.yield_now()
 }
 
@@ -165,11 +257,15 @@ pub fn scheduler_run(sched: *Scheduler) !io.IoErr {
       sched.running_task = -1
       case st {
         .Done, .Panicked => {
+          if task.timer_pos >= 0 {
+            timer_remove(sched, idx)
+          }
           if task.descriptor >= 0 {
             _ = remove(&sched.queue, task.descriptor) catch {}
           }
           fiber.release(task.f)
-          sched.tasks[idx] = Task{}
+          sched.tasks[idx] = Task{ next_free: sched.free_head, timer_pos: -1 }
+          sched.free_head = #cast(i32, idx)
           sched.live_count -= 1
         }
         .Suspended => {
@@ -187,29 +283,33 @@ pub fn scheduler_run(sched: *Scheduler) !io.IoErr {
     if sched.live_count == 0 { break }
 
     // 2. Wake any expired timers/IO deadlines and find the earliest remaining deadline.
-    now := clock.monotonic_ns()
+    now: i64 = 0
     has_next := false
     next_deadline: i64 = 0
-    has_io := false
-    for i in 0..sched.tasks.len {
-      task := &sched.tasks[i]
-      if task.state == .Sleeping || task.state == .WaitingIo {
-        if task.state == .WaitingIo { has_io = true }
-        if task.has_deadline {
-          if task.deadline_ns <= now {
-            if task.state == .WaitingIo && task.descriptor >= 0 {
-              _ = remove(&sched.queue, task.descriptor) catch {}
-              task.descriptor = -1
-            }
-            task.ready_events = 0
-            task.has_deadline = false
-            task.state = .Runnable
-            push_ready(sched, i)
-          } else if !has_next || task.deadline_ns < next_deadline {
-            has_next = true
-            next_deadline = task.deadline_ns
+    if sched.timer_count > 0 {
+      now = clock.monotonic_ns()
+      for sched.timer_count > 0 {
+        top_idx := #cast(usize, sched.timers[0])
+        if sched.tasks[top_idx].deadline_ns > now { break }
+        idx := timer_pop(sched)
+        task := &sched.tasks[idx]
+        if task.state == .WaitingIo {
+          if task.descriptor >= 0 {
+            _ = remove(&sched.queue, task.descriptor) catch {}
+            task.descriptor = -1
+          }
+          if sched.io_wait_count > 0 {
+            sched.io_wait_count -= 1
           }
         }
+        task.ready_events = 0
+        task.has_deadline = false
+        task.state = .Runnable
+        push_ready(sched, idx)
+      }
+      if sched.timer_count > 0 {
+        has_next = true
+        next_deadline = sched.tasks[#cast(usize, sched.timers[0])].deadline_ns
       }
     }
     if sched.ready_count > 0 { continue }
@@ -220,7 +320,7 @@ pub fn scheduler_run(sched: *Scheduler) !io.IoErr {
       timeout_ns = next_deadline - now
       if timeout_ns < 0 { timeout_ns = 0 }
     }
-    if !has_io {
+    if sched.io_wait_count == 0 {
       if timeout_ns > 0 { clock.sleep(timeout_ns) }
       continue
     }
@@ -232,9 +332,15 @@ pub fn scheduler_run(sched: *Scheduler) !io.IoErr {
         idx := #cast(usize, ev.token - 1)
         task := &sched.tasks[idx]
         if task.state != .WaitingIo || task.descriptor != ev.descriptor { continue }
+        if task.has_deadline {
+          timer_remove(sched, idx)
+          task.has_deadline = false
+        }
         _ = remove(&sched.queue, task.descriptor) catch {}
         task.descriptor = -1
-        task.has_deadline = false
+        if sched.io_wait_count > 0 {
+          sched.io_wait_count -= 1
+        }
         task.ready_events = ev.events
         task.state = .Runnable
         push_ready(sched, idx)

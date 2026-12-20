@@ -84,7 +84,9 @@ fn sleep_native() {
 }
 // Waits via poll/ppoll until either open capture pipe is readable/hung up/errored
 // or the remaining capture deadline expires. Handles EINTR inside socket.poll.
-fn wait_capture_native(stdout_handle: isize, stderr_handle: isize, out_end: bool, err_end: bool, has_deadline: bool, started: u64, wait_limit: u64) !io.IoErr {
+fn wait_capture_native(stdout_handle: isize, stderr_handle: isize, out_end: bool, err_end: bool,
+  _child_handle: isize, _child_active: bool, idle_polls: u32,
+  has_deadline: bool, started: u64, wait_limit: u64) !io.IoErr {
   fds: [2]socket.PollDescriptor
   nfds: usize = 0
   if !out_end {
@@ -97,7 +99,18 @@ fn wait_capture_native(stdout_handle: isize, stderr_handle: isize, out_end: bool
   }
   if nfds == 0 {
     // Both pipes closed while the child is still running under a finite deadline.
-    sleep_native()
+    shift := idle_polls
+    if shift > 4 { shift = 4 }
+    wait_ms: u64 = #cast(u64, 1) << shift
+    if has_deadline {
+      elapsed := milliseconds_native() - started
+      if elapsed >= wait_limit { return }
+      rem := wait_limit - elapsed
+      if wait_ms > rem { wait_ms = rem }
+    }
+    if wait_ms > 0 {
+      time.sleep(#cast(i64, wait_ms) * time.Millisecond)
+    }
     return
   }
   poll_timeout: i64 = -1

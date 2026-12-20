@@ -289,7 +289,7 @@ static bool lsp_fill_struct_fields(LspDocument *documents, size_t count,
     }
   }
   LspSemantic semantic =
-      lsp_semantic_project(documents, count, document, document->text);
+      lsp_semantic_module(documents, count, document);
   uint32_t offset;
   DynPoint start = lsp_point(document, dyn_node_start(literal));
   bool ok = semantic.ok && lsp_semantic_offset(&semantic, document, start.row,

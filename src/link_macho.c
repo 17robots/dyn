@@ -123,7 +123,7 @@ typedef struct {
   MObject **objects;
   size_t object_count, object_capacity;
   MArchive *archives;
-  size_t archive_count;
+  size_t archive_count, archive_capacity;
   MDylib **dylibs;
   size_t dylib_count, dylib_capacity;
   uint8_t **buffers;
@@ -862,9 +862,9 @@ static size_t member_header(const uint8_t *data, size_t size, size_t at,
   return at + 60 + member_size + (member_size & 1);
 }
 static bool load_archive(MLinker *linker, const char *path, const uint8_t *data, size_t size) {
-  MArchive *archives = realloc(linker->archives, (linker->archive_count + 1) * sizeof(*archives));
-  if (!archives) return fail(linker, "out of memory%s%s", "", "");
-  linker->archives = archives;
+  if (!grow((void **)&linker->archives, &linker->archive_capacity, linker->archive_count, sizeof(*linker->archives)))
+    return fail(linker, "out of memory%s%s", "", "");
+  MArchive *archives = linker->archives;
   size_t index = linker->archive_count++;
   archives[index] = (MArchive){path, data, size, NULL, 0};
   const uint8_t *body;
@@ -1327,7 +1327,7 @@ typedef struct TrieNode {
   uint64_t address;
   struct TrieNode **children;
   char **labels;
-  size_t child_count;
+  size_t child_count, child_capacity;
   uint64_t offset;
 } TrieNode;
 static void trie_free(TrieNode *node) {
@@ -1352,12 +1352,17 @@ static TrieNode *trie_build(const Exports *exports, size_t first, size_t last, s
       while (n < common && exports->names[k][n] == exports->names[i][n]) ++n;
       common = n;
     }
-    TrieNode **children = realloc(node->children, (node->child_count + 1) * sizeof(*children));
-    char **labels = realloc(node->labels, (node->child_count + 1) * sizeof(*labels));
-    if (children) node->children = children;
-    if (labels) node->labels = labels;
+    if (node->child_count == node->child_capacity) {
+      size_t next_cap = node->child_capacity ? node->child_capacity * 2 : 8;
+      TrieNode **children = realloc(node->children, next_cap * sizeof(*children));
+      if (children) node->children = children;
+      char **labels = realloc(node->labels, next_cap * sizeof(*labels));
+      if (labels) node->labels = labels;
+      if (!children || !labels) { trie_free(node); return NULL; }
+      node->child_capacity = next_cap;
+    }
     char *label = malloc(common - depth + 1);
-    TrieNode *child = children && labels && label ? trie_build(exports, i, j, common) : NULL;
+    TrieNode *child = label ? trie_build(exports, i, j, common) : NULL;
     if (!child) { free(label); trie_free(node); return NULL; }
     memcpy(label, exports->names[i] + depth, common - depth);
     label[common - depth] = 0;

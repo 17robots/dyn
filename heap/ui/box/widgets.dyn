@@ -774,7 +774,7 @@ fn wrap_pointer_offset(state: *const State, box: *const Box, text: []const u8, p
   for prev < chosen.end {
     nxt := next_boundary(text, prev)
     if nxt > chosen.end { nxt = chosen.end }
-    w := measure_text(state, box.font_id, text[chosen.start..nxt])
+    w := prev_w + measure_text(state, box.font_id, text[prev..nxt])
     if local_x < (prev_w + w) * 0.5 { return prev }
     prev = nxt
     prev_w = w

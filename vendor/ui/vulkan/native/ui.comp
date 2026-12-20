@@ -29,19 +29,44 @@ uint clamp_u(int v,int limit){
  return uint(v);
 }
 
+shared uint tile_mask[2];
+
 void main() {
  uint x=gl_GlobalInvocationID.x,y=gl_GlobalInvocationID.y;
  uint width=s.words[0],height=s.words[1];
- if(x>=width||y>=height)return;
- uint destination=s.words[4]+y*width+x;
- uint packed=s.words[destination];
- uvec4 old=unpack_rgba(packed);
+ bool active_px=(x<width&&y<height);
+ uint destination=active_px?(s.words[4]+y*width+x):0u;
+ uvec4 old=active_px?unpack_rgba(s.words[destination]):uvec4(0u);
  uint payload_base=s.words[3];
+ uint draw_count=s.words[2];
  vec2 p=vec2(float(x)+0.5,float(y)+0.5);
- for(uint i=0u;i<s.words[2];++i){
-  uint at=8u+i*8u;
-  uint left=s.words[at],top=s.words[at+1u],right=s.words[at+2u],bottom=s.words[at+3u];
-  if(x<left||x>=right||y<top||y>=bottom)continue;
+ uint tile_x0=gl_WorkGroupID.x*8u;
+ uint tile_y0=gl_WorkGroupID.y*8u;
+ uint tile_x1=min(tile_x0+8u,width);
+ uint tile_y1=min(tile_y0+8u,height);
+ uint lid=gl_LocalInvocationIndex;
+ for(uint base=0u;base<draw_count;base+=64u){
+  if(lid<2u)tile_mask[lid]=0u;
+  barrier();
+  uint cand=base+lid;
+  if(cand<draw_count){
+   uint cat=8u+cand*8u;
+   uint cl=s.words[cat],ct=s.words[cat+1u],cr=s.words[cat+2u],cb=s.words[cat+3u];
+   if(cr>tile_x0&&cl<tile_x1&&cb>tile_y0&&ct<tile_y1){
+    atomicOr(tile_mask[lid>>5u],1u<<(lid&31u));
+   }
+  }
+  barrier();
+  if(!active_px)continue;
+  for(uint widx=0u;widx<2u;++widx){
+   uint m=tile_mask[widx];
+   while(m!=0u){
+    int bit=findLSB(m);
+    m&=m-1u;
+    uint i=base+(widx<<5u)+uint(bit);
+    uint at=8u+i*8u;
+    uint left=s.words[at],top=s.words[at+1u],right=s.words[at+2u],bottom=s.words[at+3u];
+    if(x<left||x>=right||y<top||y>=bottom)continue;
   uint tint_u=s.words[at+4u];
   uint kind=s.words[at+5u];
   uint offset=s.words[at+6u];
@@ -150,7 +175,9 @@ void main() {
     uint alpha=(cu.a*cov_u+127u)/255u;
     old=blend_over(old,cu.rgb,alpha);
    }
+    }
+   }
   }
  }
- s.words[destination]=old.r|(old.g<<8)|(old.b<<16)|(old.a<<24);
+ if(active_px)s.words[destination]=old.r|(old.g<<8)|(old.b<<16)|(old.a<<24);
 }

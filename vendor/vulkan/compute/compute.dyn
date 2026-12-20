@@ -20,9 +20,11 @@ const QueueCompute: u32 = 0x2
 const BufferUsageStorage: u32 = 0x20
 const MemoryHostVisible: u32 = 0x2
 const MemoryHostCoherent: u32 = 0x4
+const MemoryHostCached: u32 = 0x8
 const DescriptorStorageBuffer: u32 = 7
 const StageCompute: u32 = 0x20
 const BindPointCompute: u32 = 1
+const CommandPoolResetBuffer: u32 = 0x2
 const OneTimeSubmit: u32 = 0x1
 const WholeSize: u64 = 0xffffffffffffffff
 const Api10: u32 = 0x400000
@@ -247,6 +249,12 @@ struct SubmitInfo {
   signals: rawptr,
 }
 
+struct FenceInfo {
+  kind: u32,
+  next: rawptr,
+  flags: u32,
+}
+
 #assert(#sizeof(ApplicationInfo) == 48)
 #assert(#sizeof(InstanceInfo) == 64)
 #assert(#sizeof(QueueFamily) == 24)
@@ -270,6 +278,7 @@ struct SubmitInfo {
 #assert(#sizeof(CommandAllocateInfo) == 32)
 #assert(#sizeof(BeginInfo) == 32)
 #assert(#sizeof(SubmitInfo) == 72)
+#assert(#sizeof(FenceInfo) == 24)
 
 extern fn create_instance "vkCreateInstance"(info: *const InstanceInfo, allocator: rawptr, instance: *rawptr) i32
 extern fn destroy_instance "vkDestroyInstance"(instance: rawptr, allocator: rawptr)
@@ -312,6 +321,11 @@ extern fn allocate_commands "vkAllocateCommandBuffers"(device: rawptr, info: *co
 extern fn free_commands "vkFreeCommandBuffers"(device: rawptr, pool: u64, count: u32, commands: *const rawptr)
 extern fn begin_commands "vkBeginCommandBuffer"(commands: rawptr, info: *const BeginInfo) i32
 extern fn end_commands "vkEndCommandBuffer"(commands: rawptr) i32
+extern fn reset_commands "vkResetCommandBuffer"(commands: rawptr, flags: u32) i32
+extern fn create_fence "vkCreateFence"(device: rawptr, info: *const FenceInfo, allocator: rawptr, fence: *u64) i32
+extern fn destroy_fence "vkDestroyFence"(device: rawptr, fence: u64, allocator: rawptr)
+extern fn reset_fences "vkResetFences"(device: rawptr, count: u32, fences: *const u64) i32
+extern fn wait_fences "vkWaitForFences"(device: rawptr, count: u32, fences: *const u64, wait_all: u32, timeout: u64) i32
 extern fn bind_pipeline "vkCmdBindPipeline"(commands: rawptr, point: u32, pipeline: u64)
 extern fn bind_sets "vkCmdBindDescriptorSets"(commands: rawptr, point: u32, layout: u64, first: u32, count: u32,
   sets: *const u64, dynamic_count: u32, dynamic: rawptr)
@@ -328,6 +342,8 @@ pub struct Gpu {
   queue: rawptr,
   family: u32,
   commands: u64,
+  command: rawptr,
+  fence: u64,
   memory: MemoryProperties,
   // VkPhysicalDeviceProperties: deviceType at 16, deviceName at 20.
   properties: [824]u8,
@@ -404,8 +420,20 @@ pub fn open(gpu: *Gpu) !io.IoErr {
     fail .Library(#cast(isize, code))
   }
   device_queue(gpu.device, gpu.family, 0, &gpu.queue)
-  pool := CommandPoolInfo{ kind: 39, family: gpu.family }
+  pool := CommandPoolInfo{ kind: 39, flags: CommandPoolResetBuffer, family: gpu.family }
   code = create_command_pool(gpu.device, &pool, nil, &gpu.commands)
+  if code != Success {
+    close(gpu)
+    fail .Library(#cast(isize, code))
+  }
+  allocate := CommandAllocateInfo{ kind: 40, pool: gpu.commands, count: 1 }
+  code = allocate_commands(gpu.device, &allocate, &gpu.command)
+  if code != Success {
+    close(gpu)
+    fail .Library(#cast(isize, code))
+  }
+  fence_info := FenceInfo{ kind: 8 }
+  code = create_fence(gpu.device, &fence_info, nil, &gpu.fence)
   if code != Success {
     close(gpu)
     fail .Library(#cast(isize, code))
@@ -429,6 +457,9 @@ pub fn device_type(gpu: *const Gpu) u32 {
 
 pub fn close(gpu: *Gpu) {
   if gpu.device != nil {
+    if gpu.fence != 0 {
+      destroy_fence(gpu.device, gpu.fence, nil)
+    }
     if gpu.commands != 0 {
       destroy_command_pool(gpu.device, gpu.commands, nil)
     }
@@ -449,11 +480,18 @@ pub fn buffer(gpu: *Gpu, size: u64) Buffer!io.IoErr {
   needs := MemoryRequirements{}
   buffer_requirements(gpu.device, result.buffer, &needs)
   wanted := MemoryHostVisible | MemoryHostCoherent
+  preferred := wanted | MemoryHostCached
   index: u32 = 0xffffffff
   for k in 0..gpu.memory.type_count {
-    if (needs.type_bits & (#cast(u32, 1) << #cast(u32, k))) != 0 && (gpu.memory.types[k].flags & wanted) == wanted {
-      index = #cast(u32, k)
-      break
+    if (needs.type_bits & (#cast(u32, 1) << #cast(u32, k))) != 0 {
+      flags := gpu.memory.types[k].flags
+      if (flags & preferred) == preferred {
+        index = #cast(u32, k)
+        break
+      }
+      if index == 0xffffffff && (flags & wanted) == wanted {
+        index = #cast(u32, k)
+      }
     }
   }
   if index == 0xffffffff {
@@ -551,14 +589,18 @@ pub fn kernel(gpu: *Gpu, spirv: []const u32, buffers: []const Buffer) Kernel!io.
   return result
 }
 
-// Records x * y * z workgroups of the kernel into a one-time command
-// buffer, submits it and waits for the queue to finish.
+// Records x * y * z workgroups of the kernel into the reusable command
+// buffer, submits it with a fence, and waits for completion.
 pub fn dispatch(gpu: *Gpu, kernel: *const Kernel, x: u32, y: u32, z: u32) !io.IoErr {
-  commands: rawptr = nil
-  allocate := CommandAllocateInfo{ kind: 40, pool: gpu.commands, count: 1 }
-  try check(allocate_commands(gpu.device, &allocate, &commands))
+  commands := gpu.command
+  code := reset_commands(commands, 0)
+  if code == Success {
+    code = reset_fences(gpu.device, 1, &gpu.fence)
+  }
   begin := BeginInfo{ kind: 42, flags: OneTimeSubmit }
-  code := begin_commands(commands, &begin)
+  if code == Success {
+    code = begin_commands(commands, &begin)
+  }
   if code == Success {
     bind_pipeline(commands, BindPointCompute, kernel.pipeline)
     bind_sets(commands, BindPointCompute, kernel.layout, 0, 1, &kernel.set, 0, nil)
@@ -567,12 +609,11 @@ pub fn dispatch(gpu: *Gpu, kernel: *const Kernel, x: u32, y: u32, z: u32) !io.Io
   }
   if code == Success {
     submit := SubmitInfo{ kind: 4, command_count: 1, commands: &commands }
-    code = queue_submit(gpu.queue, 1, &submit, 0)
+    code = queue_submit(gpu.queue, 1, &submit, gpu.fence)
   }
   if code == Success {
-    code = queue_wait(gpu.queue)
+    code = wait_fences(gpu.device, 1, &gpu.fence, 1, WholeSize)
   }
-  free_commands(gpu.device, gpu.commands, 1, &commands)
   try check(code)
 }
 

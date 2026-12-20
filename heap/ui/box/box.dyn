@@ -213,6 +213,9 @@ pub struct Box {
   view: [2]f32,
   view_target: [2]f32,
   content: [2]f32,
+  // Vertical extent covering this box (and unclipped descendants) for scroll culling.
+  subtree_min_y: f32,
+  subtree_max_y: f32,
 }
 
 pub struct Input {
@@ -734,43 +737,50 @@ fn scrolls(box: *const Box, axis: usize) bool {
   return (box.flags & ScrollY) != 0
 }
 
-struct WrappedLine { start: usize, end: usize, next: usize }
+struct WrappedLine { start: usize, end: usize, next: usize, width: f32 }
 
 fn wrap_next_line(state: *const State, font_id: u16, text: []const u8, start: usize, max_width: f32) WrappedLine {
-  if start >= text.len { return WrappedLine{ start: start, end: start, next: start } }
+  if start >= text.len { return WrappedLine{ start: start, end: start, next: start, width: 0.0 } }
   pos := start
+  acc_width: f32 = 0.0
   last_break_end: usize = start
   last_break_next: usize = start
+  last_break_width: f32 = 0.0
   has_break := false
   for pos < text.len {
     if text[pos] == 10 {
       end := pos
+      end_w := acc_width
       if end > start && text[end - 1] == 13 {
         end -= 1
+        end_w = measure_text(state, font_id, text[start..end])
       }
-      return WrappedLine{ start: start, end: end, next: pos + 1 }
+      return WrappedLine{ start: start, end: end, next: pos + 1, width: end_w }
     }
     step := next_boundary(text, pos)
     if step <= pos {
       step = pos + 1
     }
     if text[pos] == 32 || text[pos] == 9 {
-      if measure_text(state, font_id, text[start..pos]) <= max_width || !has_break {
+      if acc_width <= max_width || !has_break {
         last_break_end = pos
         last_break_next = step
+        last_break_width = acc_width
         has_break = true
       }
     }
-    if max_width > 0.0 && measure_text(state, font_id, text[start..step]) > max_width {
+    next_width := acc_width + measure_text(state, font_id, text[pos..step])
+    if max_width > 0.0 && next_width > max_width {
       if has_break && last_break_end > start {
-        return WrappedLine{ start: start, end: last_break_end, next: last_break_next }
+        return WrappedLine{ start: start, end: last_break_end, next: last_break_next, width: last_break_width }
       }
-      if pos > start { return WrappedLine{ start: start, end: pos, next: pos } }
-      return WrappedLine{ start: start, end: step, next: step }
+      if pos > start { return WrappedLine{ start: start, end: pos, next: pos, width: acc_width } }
+      return WrappedLine{ start: start, end: step, next: step, width: next_width }
     }
+    acc_width = next_width
     pos = step
   }
-  return WrappedLine{ start: start, end: text.len, next: text.len }
+  return WrappedLine{ start: start, end: text.len, next: text.len, width: acc_width }
 }
 
 fn wrapped_line_count(state: *const State, font_id: u16, text: []const u8, max_width: f32) usize {
@@ -986,6 +996,26 @@ fn positions(box: *Box, axis: usize) {
     positions(child, axis)
     child = child.next
   }
+  if axis == 1 {
+    min_y := box.rect[1]
+    max_y := box.rect[3]
+    if (box.flags & DrawShadow) != 0 && box.shadow_color.a != 0 {
+      s_top := box.rect[1] + #cast(f32, box.shadow_offset[1]) - #cast(f32, box.shadow_softness)
+      s_bot := box.rect[3] + #cast(f32, box.shadow_offset[1]) + #cast(f32, box.shadow_softness)
+      if s_top < min_y { min_y = s_top }
+      if s_bot > max_y { max_y = s_bot }
+    }
+    if (box.flags & Clip) == 0 {
+      c := box.first
+      for c != nil {
+        if c.subtree_min_y < min_y { min_y = c.subtree_min_y }
+        if c.subtree_max_y > max_y { max_y = c.subtree_max_y }
+        c = c.next
+      }
+    }
+    box.subtree_min_y = min_y
+    box.subtree_max_y = max_y
+  }
 }
 
 fn intersect(a, b: [4]f32) [4]f32 {
@@ -1142,6 +1172,10 @@ fn draw(state: *State, context: *ui.Context, box: *const Box) in region {
   saved := context.clip
   if (box.flags & Clip) != 0 {
     _ = ui.push_clip(context, bounds)
+    if context.clip.width <= 0 || context.clip.height <= 0 {
+      ui.pop_clip(context, saved)
+      return
+    }
   }
   if (box.flags & DrawLines) != 0 && box.points.len >= 2 && box.size[0] > 4.0 && box.size[1] > 4.0 {
     px0 := box.rect[0] + box.padding[0]
@@ -1188,38 +1222,53 @@ fn draw(state: *State, context: *ui.Context, box: *const Box) in region {
         ui.rectangle(context, ui.Rect{ x: whole(box.rect[0] + inset_x), y: whole(y), width: 2, height: whole(lh) }, box.foreground)
         caret_drawn = true
       }
+      clip_y0 := #cast(f32, context.clip.y)
+      clip_y1 := #cast(f32, context.clip.y + context.clip.height)
+      has_clip_y := context.clip.height > 0
       for pos < box.text.len {
+        if has_clip_y && y > clip_y1 {
+          caret_drawn = true
+          break
+        }
         line := wrap_next_line(state, box.font_id, box.text, pos, wrap_width)
-        segment := box.text[line.start..line.end]
-        seg_w := measure_text(state, box.font_id, segment)
-        x := box.rect[0] + inset_x
-        if (box.flags & CenterText) != 0 {
-          x = box.rect[0] + (box.size[0] - seg_w) / 2.0
-        }
-        // Highlight intersecting selection range on this wrapped line.
-        if sel_hi > sel_lo && sel_hi > line.start && sel_lo < line.next {
-          hl_start := sel_lo
-          if hl_start < line.start { hl_start = line.start }
-          hl_end := sel_hi
-          if hl_end > line.end { hl_end = line.end }
-          x0 := x + measure_text(state, box.font_id, box.text[line.start..hl_start])
-          x1 := x + measure_text(state, box.font_id, box.text[line.start..hl_end])
-          if sel_hi > line.end && x1 <= x0 + 2.0 {
-            x1 = x0 + 6.0
+        line_visible := !has_clip_y || y + lh >= clip_y0
+        if line_visible {
+          segment := box.text[line.start..line.end]
+          seg_w := line.width
+          x := box.rect[0] + inset_x
+          if (box.flags & CenterText) != 0 {
+            x = box.rect[0] + (box.size[0] - seg_w) / 2.0
           }
-          if x1 > x0 {
-            ui.rectangle(context, ui.Rect{ x: whole(x0), y: whole(y), width: whole(x1 - x0), height: whole(lh) }, box.active_color)
+          // Highlight intersecting selection range on this wrapped line.
+          if sel_hi > sel_lo && sel_hi > line.start && sel_lo < line.next {
+            hl_start := sel_lo
+            if hl_start < line.start { hl_start = line.start }
+            hl_end := sel_hi
+            if hl_end > line.end { hl_end = line.end }
+            x0 := x + measure_text(state, box.font_id, box.text[line.start..hl_start])
+            x1 := x + measure_text(state, box.font_id, box.text[line.start..hl_end])
+            if sel_hi > line.end && x1 <= x0 + 2.0 {
+              x1 = x0 + 6.0
+            }
+            if x1 > x0 {
+              ui.rectangle(context, ui.Rect{ x: whole(x0), y: whole(y), width: whole(x1 - x0), height: whole(lh) }, box.active_color)
+            }
           }
-        }
-        if segment.len != 0 {
-          ui.label_font(context, ui.Rect{ x: whole(x), y: whole(y), width: whole(seg_w) + 1, height: whole(lh) }, segment, box.foreground, box.font_id)
-        }
-        if box.wrap_caret >= 0 && !caret_drawn {
+          if segment.len != 0 {
+            ui.label_font(context, ui.Rect{ x: whole(x), y: whole(y), width: whole(seg_w) + 1, height: whole(lh) }, segment, box.foreground, box.font_id)
+          }
+          if box.wrap_caret >= 0 && !caret_drawn {
+            c := #cast(usize, box.wrap_caret)
+            on_this_line := (c >= line.start && c <= line.end) && (c < line.end || line.next >= box.text.len || (line.end < box.text.len && box.text[line.end] == 10))
+            if on_this_line {
+              cx := x + measure_text(state, box.font_id, box.text[line.start..c])
+              ui.rectangle(context, ui.Rect{ x: whole(cx), y: whole(y), width: 2, height: whole(lh) }, box.foreground)
+              caret_drawn = true
+            }
+          }
+        } else if box.wrap_caret >= 0 && !caret_drawn {
           c := #cast(usize, box.wrap_caret)
-          on_this_line := (c >= line.start && c <= line.end) && (c < line.end || line.next >= box.text.len || (line.end < box.text.len && box.text[line.end] == 10))
-          if on_this_line {
-            cx := x + measure_text(state, box.font_id, box.text[line.start..c])
-            ui.rectangle(context, ui.Rect{ x: whole(cx), y: whole(y), width: 2, height: whole(lh) }, box.foreground)
+          if (c >= line.start && c <= line.end) && (c < line.end || line.next >= box.text.len || (line.end < box.text.len && box.text[line.end] == 10)) {
             caret_drawn = true
           }
         }
@@ -1240,9 +1289,14 @@ fn draw(state: *State, context: *ui.Context, box: *const Box) in region {
       ui.label_font(context, ui.Rect{ x: whole(x), y: whole(y), width: whole(width) + 1, height: whole(lh) }, box.text, box.foreground, box.font_id)
     }
   }
+  clip_top := #cast(f32, context.clip.y)
+  clip_bottom := #cast(f32, context.clip.y + context.clip.height)
+  cull_y := context.clip.height > 0
   child := box.first
   for child != nil {
-    draw(state, context, child)
+    if !cull_y || (child.subtree_max_y >= clip_top && child.subtree_min_y <= clip_bottom) {
+      draw(state, context, child)
+    }
     child = child.next
   }
   if (box.flags & Clip) != 0 {
@@ -1317,9 +1371,11 @@ fn hit_box(box: *const Box, x, y: f32) u64 {
   }
   child := box.first
   for child != nil {
-    inner := hit_box(child, x, y)
-    if inner != 0 {
-      found = inner
+    if y >= child.subtree_min_y && y <= child.subtree_max_y {
+      inner := hit_box(child, x, y)
+      if inner != 0 {
+        found = inner
+      }
     }
     child = child.next
   }

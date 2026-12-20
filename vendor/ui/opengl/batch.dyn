@@ -38,6 +38,10 @@ pub struct Batch {
   // Glyph uploads since open; a cache hit uploads nothing.
   uploads: u64,
   draw_calls: u64,
+  // Allocated GPU capacity of batch.buffer in bytes for VBO reuse across flushes.
+  vbo_capacity: usize,
+  // When true, render_batch_fonts checks glGetError() around each frame.
+  check_errors: bool,
 }
 
 const batch_vertex: []const u8 = "#version 330 core\nlayout(location=0) in vec2 p; layout(location=1) in vec2 t; layout(location=2) in vec4 c;\nlayout(location=3) in vec4 shape; layout(location=4) in vec2 kind;\nuniform vec2 viewport;\nout vec2 uv; flat out vec4 packed_colors; out vec2 position; flat out vec4 rect; flat out vec2 mode;\nvoid main(){uv=t;packed_colors=c;position=p;rect=shape;mode=kind;\ngl_Position=vec4(p.x/viewport.x*2.-1.,1.-p.y/viewport.y*2.,0.,1.);}"
@@ -142,10 +146,22 @@ fn upload_rgba_rows(api: *const gl.Api, texture: u32, pixels: []const u8, width,
   api.tex_parameter_i(gl.Texture2d, gl.TextureWrapT, #cast(i32, gl.ClampToEdge))
   if stride == w * 4 {
     api.tex_image_2d(gl.Texture2d, 0, #cast(i32, gl.Rgba8), width, height, 0, gl.Rgba, gl.UnsignedByte, #cast(rawptr, &pixels[0]))
+  } else if stride % 4 == 0 {
+    api.pixel_store_i(gl.UnpackRowLength, #cast(i32, stride / 4))
+    api.tex_image_2d(gl.Texture2d, 0, #cast(i32, gl.Rgba8), width, height, 0, gl.Rgba, gl.UnsignedByte, #cast(rawptr, &pixels[0]))
+    api.pixel_store_i(gl.UnpackRowLength, 0)
   } else {
-    api.tex_image_2d(gl.Texture2d, 0, #cast(i32, gl.Rgba8), width, height, 0, gl.Rgba, gl.UnsignedByte, nil)
-    for row in 0..height {
-      api.tex_sub_image_2d(gl.Texture2d, 0, 0, row, width, 1, gl.Rgba, gl.UnsignedByte, #cast(rawptr, &pixels[#cast(usize, row) * stride]))
+    region scratch {
+      row_bytes := w * 4
+      tight := #alloc([]u8, row_bytes * h)
+      for row in 0..h {
+        src_at := row * stride
+        dst_at := row * row_bytes
+        for b in 0..row_bytes {
+          tight[dst_at + b] = pixels[src_at + b]
+        }
+      }
+      api.tex_image_2d(gl.Texture2d, 0, #cast(i32, gl.Rgba8), width, height, 0, gl.Rgba, gl.UnsignedByte, #cast(rawptr, &tight[0]))
     }
   }
 }
@@ -266,7 +282,19 @@ fn push_quad(stream: *Stream, x0, y0, x1, y1, u0, v0, u1, v1: f32, tint, border:
 
 fn flush(batch: *Batch, stream: *Stream) {
   if stream.count == 0 { return }
-  batch.api.buffer_data(gl.ArrayBuffer, #cast(isize, stream.count * vertex_floats * 4), &stream.data[0], gl.DynamicDraw)
+  bytes := stream.count * vertex_floats * 4
+  if batch.api.buffer_sub_data != nil {
+    if bytes > batch.vbo_capacity {
+      next_cap := batch.vbo_capacity * 2
+      if next_cap < bytes { next_cap = bytes }
+      if next_cap < 65536 { next_cap = 65536 }
+      batch.api.buffer_data(gl.ArrayBuffer, #cast(isize, next_cap), nil, gl.DynamicDraw)
+      batch.vbo_capacity = next_cap
+    }
+    batch.api.buffer_sub_data(gl.ArrayBuffer, 0, #cast(isize, bytes), &stream.data[0])
+  } else {
+    batch.api.buffer_data(gl.ArrayBuffer, #cast(isize, bytes), &stream.data[0], gl.DynamicDraw)
+  }
   batch.api.draw_arrays(gl.Triangles, 0, #cast(i32, stream.count))
   batch.draw_calls += 1
   stream.count = 0
@@ -309,9 +337,27 @@ fn cached(batch: *Batch, stream: *Stream, bound_image: *u32, font: software.Font
         }
         entry.* = Entry{ codepoint: codepoint, font_id: font_id, used: true, rgba: true, x: batch.color_shelf_x, y: batch.color_shelf_y, width: bitmap.width, height: bitmap.height,
           x_offset: bitmap.x_offset, y_offset: bitmap.y_offset, advance: bitmap.advance }
-        for row in 0..bitmap.height {
-          batch.api.tex_sub_image_2d(gl.Texture2d, 0, entry.x, entry.y + row, bitmap.width, 1, gl.Rgba, gl.UnsignedByte,
-            #cast(rawptr, &bitmap.pixels[#cast(usize, row) * bitmap.stride]))
+        if bitmap.width > 0 && bitmap.height > 0 {
+          if bitmap.stride == row_bytes {
+            batch.api.tex_sub_image_2d(gl.Texture2d, 0, entry.x, entry.y, bitmap.width, bitmap.height, gl.Rgba, gl.UnsignedByte, #cast(rawptr, &bitmap.pixels[0]))
+          } else if bitmap.stride % 4 == 0 {
+            batch.api.pixel_store_i(gl.UnpackRowLength, #cast(i32, bitmap.stride / 4))
+            batch.api.tex_sub_image_2d(gl.Texture2d, 0, entry.x, entry.y, bitmap.width, bitmap.height, gl.Rgba, gl.UnsignedByte, #cast(rawptr, &bitmap.pixels[0]))
+            batch.api.pixel_store_i(gl.UnpackRowLength, 0)
+          } else {
+            region scratch {
+              h := #cast(usize, bitmap.height)
+              tight := #alloc([]u8, row_bytes * h)
+              for row in 0..h {
+                src_at := row * bitmap.stride
+                dst_at := row * row_bytes
+                for b in 0..row_bytes {
+                  tight[dst_at + b] = bitmap.pixels[src_at + b]
+                }
+              }
+              batch.api.tex_sub_image_2d(gl.Texture2d, 0, entry.x, entry.y, bitmap.width, bitmap.height, gl.Rgba, gl.UnsignedByte, #cast(rawptr, &tight[0]))
+            }
+          }
         }
         batch.uploads += 1
         batch.color_shelf_x += bitmap.width + 1
@@ -334,9 +380,14 @@ fn cached(batch: *Batch, stream: *Stream, bound_image: *u32, font: software.Font
       }
       entry.* = Entry{ codepoint: codepoint, font_id: font_id, used: true, rgba: false, x: batch.shelf_x, y: batch.shelf_y, width: bitmap.width, height: bitmap.height,
         x_offset: bitmap.x_offset, y_offset: bitmap.y_offset, advance: bitmap.advance }
-      for row in 0..bitmap.height {
-        batch.api.tex_sub_image_2d(gl.Texture2d, 0, entry.x, entry.y + row, bitmap.width, 1, gl.Red, gl.UnsignedByte,
-          #cast(rawptr, &bitmap.pixels[#cast(usize, row) * bitmap.stride]))
+      if bitmap.width > 0 && bitmap.height > 0 {
+        if bitmap.stride == row_bytes {
+          batch.api.tex_sub_image_2d(gl.Texture2d, 0, entry.x, entry.y, bitmap.width, bitmap.height, gl.Red, gl.UnsignedByte, #cast(rawptr, &bitmap.pixels[0]))
+        } else {
+          batch.api.pixel_store_i(gl.UnpackRowLength, #cast(i32, bitmap.stride))
+          batch.api.tex_sub_image_2d(gl.Texture2d, 0, entry.x, entry.y, bitmap.width, bitmap.height, gl.Red, gl.UnsignedByte, #cast(rawptr, &bitmap.pixels[0]))
+          batch.api.pixel_store_i(gl.UnpackRowLength, 0)
+        }
       }
       batch.uploads += 1
       batch.shelf_x += bitmap.width + 1
@@ -449,7 +500,7 @@ pub fn render_batch_fonts(batch: *Batch, commands: *const ui.Command, width, hei
   }
   if width == 0 || height == 0 { return }
   api := &batch.api
-  if !healthy(api) { fail .Library(#cast(isize, 0)) }
+  if batch.check_errors && !healthy(api) { fail .Library(#cast(isize, 0)) }
   api.viewport(0, 0, width, height)
   api.use_program(batch.program)
   api.bind_vertex_array(batch.vao)
@@ -592,5 +643,5 @@ pub fn render_batch_fonts(batch: *Batch, commands: *const ui.Command, width, hei
     command = command.next
   }
   flush(batch, &stream)
-  if !healthy(api) { fail .Library(#cast(isize, 0)) }
+  if batch.check_errors && !healthy(api) { fail .Library(#cast(isize, 0)) }
 }

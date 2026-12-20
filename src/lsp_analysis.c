@@ -8,8 +8,8 @@ typedef struct {
   size_t length;
 } LspIdentifier;
 typedef struct {
-  const char *path;
-  unsigned line, column;
+  size_t offset;
+  bool in_doc;
   bool used;
 } LspBinding;
 typedef struct {
@@ -28,7 +28,7 @@ static void lsp_collect_diagnostic(const char *severity, const char *path,
 static int lsp_identifier_compare(const void *left, const void *right);
 static bool lsp_usage_collect(LspUsage *usage, const ExpSnapshotTree *tree, const char *text);
 static int lsp_binding_compare(const void *left, const void *right);
-static void lsp_binding_index(LspUsage *usage);
+static void lsp_binding_index(LspUsage *usage, const LspDocument *document);
 static LspUsage lsp_usage_build(LspDocument *documents, size_t count,
                                 LspDocument *document, const LspSemantic *semantic);
 static size_t lsp_usage_count(const LspUsage *usage, const char *name);
@@ -172,15 +172,10 @@ static bool lsp_usage_collect(LspUsage *usage, const ExpSnapshotTree *tree, cons
 
 static int lsp_binding_compare(const void *left, const void *right) {
   const LspBinding *a = left, *b = right;
-  int path = strcmp(a->path, b->path);
-  if (path)
-    return path;
-  if (a->line != b->line)
-    return (a->line > b->line) - (a->line < b->line);
-  return (a->column > b->column) - (a->column < b->column);
+  return (a->offset > b->offset) - (a->offset < b->offset);
 }
 
-static void lsp_binding_index(LspUsage *usage) {
+static void lsp_binding_index(LspUsage *usage, const LspDocument *document) {
   DynAstProgram *ast = &usage->semantic.ast;
   size_t count = ast->local_count + ast->global_count + ast->function_count;
   if (!count || !usage->semantic.checked)
@@ -190,6 +185,7 @@ static void lsp_binding_index(LspUsage *usage) {
     usage->semantic.checked = false;
     return;
   }
+  const char *doc_path = lsp_file_path(document->uri);
   usage->binding_count = count;
   for (size_t i = 0; i < count; ++i) {
     DynSpan span =
@@ -198,13 +194,19 @@ static void lsp_binding_index(LspUsage *usage) {
             ? ast->globals[i - ast->local_count].name
             : ast->functions[i - ast->local_count - ast->global_count].name;
     LspBinding *binding = &usage->bindings[i];
-    if (span.end_byte <= span.start_byte) {
-      binding->path = "";
+    if (span.end_byte <= span.start_byte)
       continue;
-    }
-    dyn_source_location(&usage->semantic.source, span.start_byte,
-                        &binding->path, &binding->line, &binding->column);
-    binding->path = lsp_source_path(binding->path);
+    const char *path = NULL, *original = NULL;
+    size_t original_length = 0, original_offset = 0;
+    dyn_source_position(&usage->semantic.source, span.start_byte,
+                        &path, &original, &original_length, &original_offset);
+    path = lsp_source_path(path);
+    if (!path[0] || strcmp(path, doc_path))
+      continue;
+    if (original_offset > original_length)
+      original_offset = original_length;
+    binding->offset = original_offset;
+    binding->in_doc = true;
   }
   for (size_t i = 0; i < ast->expression_count; ++i) {
     DynAstExpr *expression = &ast->expressions[i];
@@ -230,7 +232,7 @@ static void lsp_binding_index(LspUsage *usage) {
   }
   size_t live = 0;
   for (size_t i = 0; i < count; ++i)
-    if (usage->bindings[i].path[0])
+    if (usage->bindings[i].in_doc)
       usage->bindings[live++] = usage->bindings[i];
   usage->binding_count = live;
   qsort(usage->bindings, live, sizeof(*usage->bindings), lsp_binding_compare);
@@ -245,7 +247,7 @@ static LspUsage lsp_usage_build(LspDocument *documents, size_t count,
     lsp_semantic_free(&usage.semantic);
     usage.semantic = lsp_semantic_build_related(documents, count, document);
   }
-  lsp_binding_index(&usage);
+  lsp_binding_index(&usage, document);
   char *directory = lsp_directory(lsp_file_path(document->uri));
   if (!directory) {
     usage.complete = false;
@@ -266,7 +268,13 @@ static LspUsage lsp_usage_build(LspDocument *documents, size_t count,
     free(other);
   }
   if (dyn_path_is_directory(directory)) {
-    if (dyn_sources_load(NULL, directory, &usage.sources))
+    DynContext usage_context = {
+        .target = lsp_target_current(),
+        .work = lsp_work_current(),
+        .syntax_cache = document->analysis_cache
+                            ? &document->analysis_cache->syntax
+                            : NULL};
+    if (dyn_sources_load(&usage_context, directory, &usage.sources))
       usage.complete = false;
     else {
       for (size_t i = 0; i < usage.sources.count && usage.complete; ++i) {
@@ -319,26 +327,25 @@ static void lsp_usage_free(LspUsage *usage) {
 
 static bool lsp_binding_used(const LspUsage *usage, LspDocument *document,
                              DynNode name) {
+  (void)document;
   if (!usage->semantic.checked)
     return true;
-  DynPoint point = lsp_point(document, dyn_node_start(name));
-  LspBinding key = {lsp_file_path(document->uri), point.row + 1,
-                    point.column + 1, false};
+  LspBinding key = {.offset = dyn_node_start(name)};
   size_t first = 0, end = usage->binding_count;
   while (first < end) {
     size_t middle = first + (end - first) / 2;
-    if (lsp_binding_compare(&usage->bindings[middle], &key) < 0)
+    if (usage->bindings[middle].offset < key.offset)
       first = middle + 1;
     else
       end = middle;
   }
   if (first == usage->binding_count ||
-      lsp_binding_compare(&usage->bindings[first], &key) != 0)
+      usage->bindings[first].offset != key.offset)
     return true; /* No resolved declaration is evidence against an unused warning.
                   */
   for (size_t i = first;
        i < usage->binding_count &&
-       lsp_binding_compare(&usage->bindings[i], &key) == 0;
+       usage->bindings[i].offset == key.offset;
        ++i)
     if (usage->bindings[i].used)
       return true;
@@ -503,6 +510,49 @@ static bool lsp_same_module(const char *a, const char *b) {
   size_t an = x ? (size_t)(x - a) : 0, bn = y ? (size_t)(y - b) : 0;
   return an == bn && !memcmp(a, b, an);
 }
+bool lsp_same_module_path(const char *a, const char *b) {
+  return a && b && lsp_same_module(lsp_source_path(a), lsp_source_path(b));
+}
+static bool lsp_module_needs(const DynSources *project, size_t owner_first,
+                             size_t dep_first) {
+  const DynSource *owner = &project->items[owner_first];
+  if (!owner->dependency_hash)
+    return true;
+  for (size_t i = 0; i < owner->dependency_count; ++i)
+    if (owner->dependency_sources[i] == dep_first)
+      return true;
+  return false;
+}
+static bool lsp_module_owner_key(const char *path, const char *root,
+                                 char owner[8200]) {
+  char *dir = lsp_directory(path);
+  if (!dir) return false;
+  char module_path[4096] = "";
+  char *root_dir = lsp_root_directory(root);
+  /* As the rewrite computes it, from canonical paths. */
+  char *canonical_dir = realpath(dir, NULL),
+       *canonical_root = root_dir ? realpath(root_dir, NULL) : NULL;
+  bool named = dyn_module_symbol_path(canonical_dir ? canonical_dir : dir,
+                                      canonical_root ? canonical_root : root_dir,
+                                      module_path, sizeof(module_path));
+  free(canonical_dir);
+  free(canonical_root);
+  bool at_root = root_dir && !strcmp(dir, root_dir);
+  free(root_dir);
+  if (at_root || !named) strcpy(owner, "root");
+  else {
+    static const char digits[] = "0123456789abcdef";
+    size_t used = 5;
+    memcpy(owner, "dyn_m", 5);
+    for (const char *c = module_path; *c && used + 2 < 8200; ++c) {
+      owner[used++] = digits[(unsigned char)*c >> 4];
+      owner[used++] = digits[(unsigned char)*c & 15];
+    }
+    owner[used] = 0;
+  }
+  free(dir);
+  return true;
+}
 static void lsp_module_analyses_free(LspModuleAnalyses *all) {
   for (size_t i = 0; i < all->count; ++i) {
     if (all->interfaces) dyn_interface_free(&all->interfaces[i]);
@@ -555,31 +605,8 @@ static bool lsp_module_analyses(LspModuleAnalyses *all, LspDocument *documents,
     if (hit) {
       dyn_source_free(&semantic->source); *semantic = lsp_snapshot_view(hit); continue;
     }
-    char *dir = lsp_directory(path);
-    if (!dir) return false;
-    char owner[8200], module_path[4096] = "";
-    char *root_dir = lsp_root_directory(root);
-    /* As the rewrite computes it, from canonical paths. */
-    char *canonical_dir = realpath(dir, NULL), *canonical_root = root_dir ? realpath(root_dir, NULL) : NULL;
-    bool named = dyn_module_symbol_path(canonical_dir ? canonical_dir : dir,
-                                        canonical_root ? canonical_root : root_dir, module_path, sizeof(module_path));
-    free(canonical_dir);
-    free(canonical_root);
-    bool at_root = root_dir && !strcmp(dir, root_dir);
-    free(root_dir);
-    if (at_root || !named) strcpy(owner, "root");
-    else {
-      static const char digits[] = "0123456789abcdef";
-      size_t used = 0;
-      memcpy(owner, "dyn_m", 5);
-      used = 5;
-      for (const char *c = module_path; *c && used + 2 < sizeof(owner); ++c) {
-        owner[used++] = digits[(unsigned char)*c >> 4];
-        owner[used++] = digits[(unsigned char)*c & 15];
-      }
-      owner[used] = 0;
-    }
-    free(dir);
+    char owner[8200];
+    if (!lsp_module_owner_key(path, root, owner)) return false;
     size_t root_length = strlen(root);
     char *entry = root_length > 4 && !strcmp(root + root_length - 4, ".dyn") ? strdup(root)
                                                                               : dyn_path_join(root, "main.dyn");
@@ -692,9 +719,32 @@ void lsp_publish_semantic(LspDocument *documents, size_t count) {
           diag_oom = true;
     if (diag_oom)
       lsp_send("{\"jsonrpc\":\"2.0\",\"method\":\"window/logMessage\",\"params\":{\"type\":1,\"message\":\"Diagnostic allocation failed; results are incomplete\"}}");
+    DynAnalysisInput *group_inputs = NULL;
+    if (modular && documents[group].analysis_cache) {
+      group_inputs = calloc(count ? count : 1, sizeof(*group_inputs));
+      if (group_inputs) {
+        for (size_t i = 0; i < count; ++i)
+          group_inputs[i] = (DynAnalysisInput){
+              lsp_file_path(documents[i].uri), documents[i].text,
+              strlen(documents[i].text), documents[i].revision,
+              documents[i].content_hash};
+      }
+    }
     for (size_t d = 0; d < count; ++d) {
       if (!roots[d] || strcmp(root, roots[d]))
         continue;
+      if (modular && group_inputs && documents[d].analysis_cache) {
+        const char *doc_path = lsp_file_path(documents[d].uri);
+        for (size_t i = 0; i < modules.count; ++i)
+          if (modules.modules[i].snapshot &&
+              lsp_same_module(doc_path,
+                              modules.project.items[modules.firsts[i]].path)) {
+            dyn_analysis_module_bind(documents[d].analysis_cache, root,
+                                     doc_path, &modules.project, group_inputs,
+                                     count, modules.modules[i].snapshot);
+            break;
+          }
+      }
       if (documents[d].parsed_revision != documents[d].revision)
         (void)lsp_document_parse(&documents[d]);
       if (documents[d].syntax_too_deep || (lsp_tree(&documents[d]) &&
@@ -766,6 +816,7 @@ void lsp_publish_semantic(LspDocument *documents, size_t count) {
       free(body);
       free(uri);
     }
+    free(group_inputs);
     lsp_semantic_free(&semantic);
     lsp_module_analyses_free(&modules);
   }
@@ -881,11 +932,11 @@ static bool lsp_semantic_module_probe(DynSources *project,
     return false;
   }
   for (size_t i = 0; i < mod_count && ok; ++i) {
+    if (i == target_mod ||
+        !lsp_module_needs(project, firsts[target_mod], firsts[i]))
+      continue;
     DynSources slice = {project->items + firsts[i], counts[i]};
-    if (i == target_mod) {
-      if (dyn_interface_build(&slice, &interfaces[i]))
-        ok = false;
-    } else if (!dyn_analysis_interface_get(cache, &slice, &interfaces[i])) {
+    if (!dyn_analysis_interface_get(cache, &slice, &interfaces[i])) {
       if (dyn_interface_build(&slice, &interfaces[i]))
         ok = false;
       else
@@ -898,32 +949,8 @@ static bool lsp_semantic_module_probe(DynSources *project,
     if (dyn_interface_compose(project, firsts[target_mod], counts[target_mod],
                               interfaces, mod_count, path,
                               &semantic->source) == 0) {
-      char *dir = lsp_directory(path);
-      char owner[8200] = "root", module_path[4096] = "";
-      char *root_dir = lsp_root_directory(root);
-      if (dir) {
-        char *canonical_dir = realpath(dir, NULL);
-        char *canonical_root = root_dir ? realpath(root_dir, NULL) : NULL;
-        bool named = dyn_module_symbol_path(
-            canonical_dir ? canonical_dir : dir,
-            canonical_root ? canonical_root : root_dir, module_path,
-            sizeof(module_path));
-        free(canonical_dir);
-        free(canonical_root);
-        bool at_root = root_dir && !strcmp(dir, root_dir);
-        if (!at_root && named) {
-          static const char digits[] = "0123456789abcdef";
-          size_t used = 5;
-          memcpy(owner, "dyn_m", 5);
-          for (const char *c = module_path; *c && used + 2 < sizeof(owner); ++c) {
-            owner[used++] = digits[(unsigned char)*c >> 4];
-            owner[used++] = digits[(unsigned char)*c & 15];
-          }
-          owner[used] = 0;
-        }
-      }
-      free(root_dir);
-      free(dir);
+      char owner[8200] = "root";
+      (void)lsp_module_owner_key(path, root, owner);
       size_t root_length = strlen(root);
       char *entry = root_length > 4 && !strcmp(root + root_length - 4, ".dyn")
                         ? strdup(root)
@@ -950,6 +977,177 @@ static bool lsp_semantic_module_probe(DynSources *project,
     dyn_interface_free(&interfaces[i]);
   free(interfaces); free(firsts); free(counts);
   return analyzed;
+}
+
+/* Interactive single-module semantic view: reuses retained modular snapshots
+   from cache->modules (via fingerprint binding or direct composed lookup) so
+   edits do not trigger a second whole-project monolithic analysis. Falls back
+   to lsp_semantic_project when modular analysis is unavailable. */
+LspSemantic lsp_semantic_module(LspDocument *documents, size_t count,
+                                LspDocument *requested) {
+  LspSemantic semantic = {0};
+  DynAnalysisCache *cache = requested ? requested->analysis_cache : NULL;
+  if (!cache)
+    return requested ? lsp_semantic_project(documents, count, requested,
+                                            requested->text)
+                     : semantic;
+  char *root = lsp_project_root(requested->uri);
+  if (!root)
+    return semantic;
+  const char *req_path = lsp_file_path(requested->uri);
+  DynAnalysisInput *inputs = calloc(count ? count : 1, sizeof(*inputs));
+  if (!inputs) {
+    free(root);
+    return semantic;
+  }
+  for (size_t i = 0; i < count; ++i)
+    inputs[i] =
+        (DynAnalysisInput){lsp_file_path(documents[i].uri), documents[i].text,
+                           strlen(documents[i].text), documents[i].revision,
+                           documents[i].content_hash};
+  if (dyn_analysis_cache_has_root(cache, root)) {
+    DynAnalysisSnapshot *snapshot =
+        dyn_analysis_cache_get(cache, root, inputs, count);
+    if (snapshot) {
+      free(inputs);
+      free(root);
+      return lsp_snapshot_view(snapshot);
+    }
+  }
+  if (req_path && req_path[0]) {
+    DynAnalysisSnapshot *snapshot =
+        dyn_analysis_module_fast_get(cache, root, req_path, inputs, count);
+    if (snapshot) {
+      free(inputs);
+      free(root);
+      return lsp_snapshot_view(snapshot);
+    }
+  }
+  if (access(root, F_OK) || !req_path || !req_path[0]) {
+    free(inputs);
+    free(root);
+    return semantic;
+  }
+  DynSources project = {0};
+  static DynVetCasts no_casts = {.confirm = true};
+  DynContext context = {.target = lsp_target_current(),
+                        .work = lsp_work_current(),
+                        .diagnostic = lsp_ignore_diagnostic,
+                        .vet = true,
+                        .vet_casts = &no_casts,
+                        .syntax_cache = &cache->syntax};
+  if (lsp_load_semantic_project(documents, count, requested, requested->text,
+                                root, context, &project) == 0 &&
+      project.count > 0) {
+    size_t capacity = project.count;
+    DynInterface *interfaces = calloc(capacity, sizeof(*interfaces));
+    size_t *firsts = calloc(capacity, sizeof(*firsts));
+    size_t *counts = calloc(capacity, sizeof(*counts));
+    if (interfaces && firsts && counts) {
+      size_t mod_count = 0, target_mod = SIZE_MAX;
+      for (size_t first = 0; first < capacity;) {
+        size_t end = first + 1;
+        while (end < capacity && lsp_same_module(project.items[first].path,
+                                                 project.items[end].path))
+          ++end;
+        size_t idx = mod_count++;
+        firsts[idx] = first;
+        counts[idx] = end - first;
+        if (lsp_same_module(project.items[first].path, req_path))
+          target_mod = idx;
+        first = end;
+      }
+      bool ok = target_mod != SIZE_MAX;
+      for (size_t i = 0; i < mod_count && ok; ++i) {
+        if (i == target_mod ||
+            !lsp_module_needs(&project, firsts[target_mod], firsts[i]))
+          continue;
+        DynSources slice = {project.items + firsts[i], counts[i]};
+        if (!dyn_analysis_interface_get(cache, &slice, &interfaces[i])) {
+          if (dyn_interface_build(&slice, &interfaces[i]))
+            ok = false;
+          else
+            dyn_analysis_interface_put(cache, &slice, &interfaces[i]);
+        }
+      }
+      if (ok) {
+        const char *path = project.items[firsts[target_mod]].path;
+        if (dyn_interface_compose(&project, firsts[target_mod],
+                                  counts[target_mod], interfaces, mod_count,
+                                  path, &semantic.source) == 0) {
+          DynAnalysisSnapshot *hit =
+              dyn_analysis_module_get(cache, &semantic.source);
+          if (hit) {
+            dyn_source_free(&semantic.source);
+            dyn_analysis_module_bind(cache, root, req_path, &project, inputs,
+                                     count, hit);
+            semantic = lsp_snapshot_view(hit);
+          } else {
+            char owner[8200] = "root";
+            (void)lsp_module_owner_key(path, root, owner);
+            size_t root_length = strlen(root);
+            char *entry =
+                root_length > 4 && !strcmp(root + root_length - 4, ".dyn")
+                    ? strdup(root)
+                    : dyn_path_join(root, "main.dyn");
+            LspDiagnostics module_diags = {0};
+            semantic.source.context = (DynContext){
+                .target = lsp_target_current(),
+                .work = lsp_work_current(),
+                .diagnostic = lsp_collect_diagnostic,
+                .diagnostic_data = &module_diags,
+                .vet = true,
+                .vet_casts = &no_casts,
+                .syntax_cache = &cache->syntax};
+            DynAnalysisResult analysis = dyn_analyze(
+                &semantic.source, &semantic.ast,
+                (DynAnalysisOptions){.recover = true,
+                                     .owner_key = owner,
+                                     .main_path = entry ? entry : ""});
+            free(entry);
+            semantic.source.context.diagnostic = NULL;
+            semantic.source.context.diagnostic_data = NULL;
+            if (analysis.checked) {
+              semantic.ok = analysis.parsed;
+              semantic.checked = analysis.checked;
+              hit = dyn_analysis_module_put(cache, &semantic.source,
+                                            &semantic.ast, analysis);
+              if (hit) {
+                hit->diagnostics = module_diags;
+                dyn_analysis_module_bind(cache, root, req_path, &project,
+                                         inputs, count, hit);
+                semantic = lsp_snapshot_view(hit);
+              } else {
+                semantic.diagnostics = module_diags;
+              }
+            } else if (analysis.parsed) {
+              free(module_diags.items);
+              semantic.ok = true;
+              semantic.checked = false;
+            } else {
+              free(module_diags.items);
+              lsp_semantic_free(&semantic);
+            }
+          }
+        }
+      }
+      for (size_t i = 0; i < mod_count; ++i)
+        dyn_interface_free(&interfaces[i]);
+    }
+    free(interfaces);
+    free(firsts);
+    free(counts);
+  }
+  free(inputs);
+  dyn_sources_free(&project);
+  free(root);
+  if (semantic.ok)
+    return semantic;
+  lsp_semantic_free(&semantic);
+  DynWork *work = lsp_work_current();
+  if (work && work->status != DYN_WORK_RUNNING)
+    return (LspSemantic){0};
+  return lsp_semantic_project(documents, count, requested, requested->text);
 }
 
 LspSemantic lsp_semantic_project(LspDocument *documents, size_t count,

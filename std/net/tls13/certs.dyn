@@ -793,9 +793,11 @@ pub fn load_pem_roots(pem_text: []const u8) []const []const u8!io.IoErr in regio
   return list[..]
 }
 
-// Process-wide cache of decoded OS system CA roots (both default OS bundle and
-// SSL_CERT_FILE / CURL_CA_BUNDLE, verified by path + size + mtime). Avoids
-// re-reading and PEM-decoding 100+ roots on every one-shot HTTPS request.
+// Process-wide cache of decoded OS system CA roots:
+// 1. Default OS bundle is loaded once into an immutable process-lifetime region
+//    so repeated lookups return a zero-copy, lock-free view without cloning ~200 KiB.
+// 2. SSL_CERT_FILE / CURL_CA_BUNDLE overrides are cached by path + size + mtime
+//    and cloned in a single contiguous allocation when reused.
 struct RootsCache {
   mem: region,
   ready: bool,
@@ -806,8 +808,23 @@ struct RootsCache {
   roots: []const []const u8,
 }
 
+struct DefaultRoots {
+  mem: region,
+  ready: bool,
+  roots: []const []const u8,
+}
+
 system_roots_lock: sync.Mutex
 system_roots_cache: RootsCache
+default_roots_cache: DefaultRoots
+
+fn install_default_roots(cache: *DefaultRoots, roots: []const []const u8) {
+  if cache.ready || roots.len == 0 { return }
+  in cache.mem {
+    cache.roots = clone_roots(roots)
+    cache.ready = true
+  }
+}
 
 fn cache_install_roots(cache: *RootsCache, env_file: str, roots: []const []const u8, meta: fs.Metadata) {
   #clear(&cache.mem)
@@ -864,10 +881,20 @@ fn load_default_system_roots() []const []const u8!io.IoErr in region out {
 
 fn clone_roots(src: []const []const u8) []const []const u8 in region {
   dst := #alloc([][]const u8, src.len)
+  total: usize = 0
   for i in 0..src.len {
-    buf := #alloc([]u8, src[i].len)
-    _ = slice.copy(buf, src[i])
-    dst[i] = buf
+    total += src[i].len
+  }
+  if total == 0 { return dst }
+  blob := #alloc([]u8, total)
+  at: usize = 0
+  for i in 0..src.len {
+    n := src[i].len
+    if n > 0 {
+      _ = slice.copy(blob[at..at + n], src[i])
+      dst[i] = blob[at..at + n]
+      at += n
+    }
   }
   return dst
 }
@@ -918,13 +945,12 @@ pub fn load_system_roots() []const []const u8!io.IoErr in region out {
     }
   }
   sync.lock(&system_roots_lock)
-  if system_roots_cache.ready && system_roots_cache.path.len == 0 {
-    if system_roots_cache.roots.len > 0 {
-      in out {
-        cloned := clone_roots(system_roots_cache.roots)
-        sync.unlock(&system_roots_lock)
-        return cloned
-      }
+  if default_roots_cache.ready {
+    n := default_roots_cache.roots.len
+    if n > 0 {
+      ptr := &default_roots_cache.roots[0]
+      sync.unlock(&system_roots_lock)
+      return #slice(ptr, n)
     }
     sync.unlock(&system_roots_lock)
     fail .NotFound
@@ -935,10 +961,10 @@ pub fn load_system_roots() []const []const u8!io.IoErr in region out {
     loaded := try load_default_system_roots()
     if loaded.len == 0 { fail .NotFound }
     sync.lock(&system_roots_lock)
-    cache_install_roots(&system_roots_cache, "", loaded, fs.Metadata{})
+    install_default_roots(&default_roots_cache, loaded)
+    n := default_roots_cache.roots.len
+    ptr := &default_roots_cache.roots[0]
     sync.unlock(&system_roots_lock)
-    in out {
-      return clone_roots(loaded)
-    }
+    return #slice(ptr, n)
   }
 }

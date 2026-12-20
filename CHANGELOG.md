@@ -13,6 +13,16 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.88
+
+- **Compiler & LSP performance (`src/sema.c`, `src/lsp_*.c`, `src/analysis_cache.c`, `src/source.c`):**
+  - Replace linear alias scans in `sema_find_struct`/`sema_find_enum` with `alias_names` hash lookups, and index `vet_copied_handles` with CSR buckets for O(E + L + P + S) checking.
+  - Give prelude and dependency interface parts stable virtual `syntax_cache` keys, raise modular analysis cache budgets, unify interactive LSP requests (`hover`, `definition`, `inlayHint`, `semanticTokens`, `documentHighlight`, `completion`, `codeAction`) onto the modular cache, skip redundant semantic analysis in `signatureHelp`, hash-index `lsp_completion_locals`, cache `workspace/symbol`, and grow `LspOrigin`/linker relocation arrays dynamically.
+- **Standard library, UI & vendor performance (`std/`, `heap/`, `vendor/`):**
+  - Allocate `std/net/http/evented` per-connection buffers lazily and wake idle workers via `event.wake` on `stop()`, eliminating ~37.5 MiB/worker upfront allocation and permanent 10 Hz idle wakeups.
+  - Add persistent Windows IOCP AFD polling (`std/event/windows.dyn`), O(1) fiber free-list and timer min-heap (`std/event/fiber.dyn`), and non-spinning Windows `process.capture` waits; cache `std/font/system` cmap coverage, `/etc/resolv.conf`, and immutable `std/net/tls13` default OS roots.
+  - Bound `heap/ui/font/cache.dyn` glyph storage to a resettable 256 KiB slab with metric-only `cache_measure` (adding `font.advance`), fix O(L²) text wrapping and add vertical subtree culling in `heap/ui/box`, batch 2D OpenGL uploads with geometric VBO reuse, add tile culling and reusable cached buffers/fences in Vulkan, reuse `hb_buffer_t` with single-pass shaping in `vendor/text/layout`, and eliminate redundant Cocoa GL updates, X11 `XSync()` stalls, and Wayland `wl_output` proxy leaks.
+
 ## 0.1.0-preview.87
 
 - **Linux & Android PIE executables (`src/link_elf.c`, `runtime/linux_*_start.S`, `src/cli.c`):**

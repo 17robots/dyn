@@ -27,6 +27,8 @@ struct Host {
   int cursor;
   NSInteger window_number;
   uint8_t modifier_down[128];
+  double backing_scale;
+  int gl_updated;
 };
 static void clear_mark(Host *h) {
   h->marked_range = NSMakeRange(NSNotFound, 0);
@@ -343,11 +345,18 @@ static void modifier_event(Host *h, NSEvent *event) {
 static void dimensions(Host *h) {
   NSRect r = [view(h) convertRectToBacking:[view(h) bounds]];
   int32_t width = (int32_t)r.size.width, height = (int32_t)r.size.height;
-  if (h->frame.width != width || h->frame.height != height)
+  double scale = h->window ? (double)[window(h) backingScaleFactor] : 1.0;
+  int resized = h->frame.width != width || h->frame.height != height;
+  int changed = resized || h->backing_scale != scale || !h->gl_updated;
+  if (resized)
     desktop_resize(&h->desktop, width, height);
   h->frame.width = width;
   h->frame.height = height;
-  [[view(h) openGLContext] update];
+  h->backing_scale = scale;
+  if (changed) {
+    [[view(h) openGLContext] update];
+    h->gl_updated = 1;
+  }
 }
 void dyn_window_close(void *p) {
   Host *h = p;

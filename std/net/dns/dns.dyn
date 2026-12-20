@@ -284,25 +284,24 @@ fn parse(packet: []const u8, identifier: u16, name: str, addresses: []Ipv4, ipv6
 pub fn resolve_ipv4(name: str, server: *const socket.Ipv4Address,
   timeout: i64) []Ipv4!io.IoErr in region out {
   region scratch {
-    packet := #alloc([]u8, 65535)
-    received := try exchange(name, server, packet, timeout, 1)
+    received := try exchange(name, server, timeout, 1)
     in out {
-      return try parse_ipv4(packet[..received.length], received.identifier, name)
+      return try parse_ipv4(received.data, received.identifier, name)
     }
   }
 }
 pub fn resolve_ipv6(name: str, server: *const socket.Ipv4Address,
   timeout: i64) []Ipv6!io.IoErr in region out {
   region scratch {
-    packet := #alloc([]u8, 65535)
-    received := try exchange(name, server, packet, timeout, 28)
+    received := try exchange(name, server, timeout, 28)
     in out {
-      return try parse_ipv6(packet[..received.length], received.identifier, name)
+      return try parse_ipv6(received.data, received.identifier, name)
     }
   }
 }
 
 struct Packet { length: usize, identifier: u16 }
+struct ExchangeResult { data: []u8, identifier: u16 }
 
 // Waits until descriptor is ready for events, within the deadline.
 fn ready(descriptor: isize, events: i16, deadline: *const time.Deadline, finite: bool) !io.IoErr {
@@ -362,8 +361,8 @@ fn tcp(name: str, server: *const socket.Ipv4Address, packet: []u8,
   try transfer(descriptor, packet[..length], false, deadline, finite)
   return Packet{ length: length, identifier: identifier }
 }
-fn exchange(name: str, server: *const socket.Ipv4Address, packet: []u8,
-  timeout: i64, kind: u16) Packet!io.IoErr {
+fn exchange(name: str, server: *const socket.Ipv4Address,
+  timeout: i64, kind: u16) ExchangeResult!io.IoErr in region {
   finite := timeout >= 0
   deadline := time.Deadline{}
   if finite {
@@ -373,7 +372,8 @@ fn exchange(name: str, server: *const socket.Ipv4Address, packet: []u8,
   // No system randomness: System(0).
   random.fill(entropy[..]) catch { fail .System(0) }
   identifier := load_u16(entropy[..], 0)
-  request := query(packet, name, identifier, kind)
+  udp_buf: [512]u8
+  request := query(udp_buf[..], name, identifier, kind)
   if request.len == 0 { fail .InvalidInput }
   descriptor := try socket.open(socket.AddressFamilyIpv4, socket.SocketDatagram, 0)
   defer {
@@ -386,7 +386,7 @@ fn exchange(name: str, server: *const socket.Ipv4Address, packet: []u8,
   if sent != request.len { fail .System(-5) }
   for {
     try ready(descriptor, socket.PollReadable, &deadline, finite)
-    length := socket.receive_packet(descriptor, packet) catch err {
+    length := socket.receive_packet(descriptor, udp_buf[..]) catch err {
       case err {
         .Interrupted => { continue }
         _ => {
@@ -396,10 +396,10 @@ fn exchange(name: str, server: *const socket.Ipv4Address, packet: []u8,
       }
     }
     stored := length
-    if stored > packet.len {
-      stored = packet.len
+    if stored > udp_buf.len {
+      stored = udp_buf.len
     }
-    response := packet[..stored]
+    response := udp_buf[..stored]
     if stored < 12 || load_u16(response, 0) != identifier || (load_u16(response, 2) & 32768) == 0 {
       continue
     }
@@ -407,13 +407,16 @@ fn exchange(name: str, server: *const socket.Ipv4Address, packet: []u8,
     if (load_u16(response, 2) & 30720) != 0 || load_u16(response, 4) != 1 || !question_matches(response, name) { continue }
     question_end := skip_name(response, 12)
     if question_end == 0 || question_end + 4 > stored || load_u16(response, question_end) != kind || load_u16(response, question_end + 2) != 1 { continue }
-    if length > packet.len || (load_u16(response, 2) & 512) != 0 {
-      return try tcp(name, server, packet, identifier, kind, &deadline, finite)
+    if length > udp_buf.len || (load_u16(response, 2) & 512) != 0 {
+      tcp_buf := #alloc([]u8, 65535)
+      pkt := try tcp(name, server, tcp_buf, identifier, kind, &deadline, finite)
+      return ExchangeResult{ data: tcp_buf[..pkt.length], identifier: pkt.identifier }
     }
-    return Packet{ length: length, identifier: identifier }
+    copy := #alloc([]u8, length)
+    for i in 0..length { copy[i] = udp_buf[i] }
+    return ExchangeResult{ data: copy, identifier: identifier }
   }
-  empty: Packet
-  return empty
+  return ExchangeResult{}
 }
 
 // Parses a dotted-quad IPv4 literal ("127.0.0.1") into an Ipv4 value.
@@ -942,36 +945,86 @@ pub fn lookup_hosts_ipv6(name: str) []Ipv6!io.IoErr in region out {
   }
 }
 
+// Process-wide cache of /etc/resolv.conf nameservers, validated by filesystem
+// metadata (device, inode, size, mtime, ctime) so updates take effect without
+// reopening/re-reading /etc/resolv.conf on every DNS lookup.
+struct ResolvCache {
+  ready: bool,
+  meta: fs.Metadata,
+  servers: [16]socket.Ipv4Address,
+  count: usize,
+}
+
+resolv_cache_lock: sync.Mutex
+resolv_cache: ResolvCache
+
 // Reads IPv4 nameservers from /etc/resolv.conf. Returns an empty slice when no
 // local resolver entries are configured rather than leaking queries to third parties.
 pub fn system_nameservers() []socket.Ipv4Address in region out {
   found: [16]socket.Ipv4Address
   count: usize = 0
-  region scratch {
-    empty_bytes: []u8
-    raw := fs.read_all("/etc/resolv.conf", 256 * 1024) catch empty_bytes
-    if raw.len > 0 {
-      it := bytes.lines(raw)
-      for bytes.next_line(&it) {
-        line := it.item
-        comment := bytes.find_byte(line, '#') catch line.len
-        trimmed := bytes.trim(line[..comment])
-        if trimmed.len == 0 { continue }
-        rest := bytes.strip_prefix(trimmed, "nameserver")
-        if rest.len == trimmed.len || rest.len == 0 || !is_space(rest[0]) { continue }
-        addr_text := bytes.trim(rest)
-        end: usize = 0
-        for end < addr_text.len && !is_space(addr_text[end]) { end += 1 }
-        ip := parse_ipv4_literal(#cast(str, addr_text[..end])) catch { continue }
-        if count < 16 {
-          found[count] = socket.ipv4(ip.a, ip.b, ip.c, ip.d, 53)
-          count += 1
+  empty: []socket.Ipv4Address
+  stat_ok := true
+  stat_meta := fs.metadata("/etc/resolv.conf") catch {
+    stat_ok = false
+    break fs.Metadata{}
+  }
+  if !stat_ok { return empty }
+  hit := false
+  sync.lock(&resolv_cache_lock)
+  if resolv_cache.ready && fs.unchanged(resolv_cache.meta, stat_meta) {
+    count = resolv_cache.count
+    for i in 0..count { found[i] = resolv_cache.servers[i] }
+    hit = true
+  }
+  sync.unlock(&resolv_cache_lock)
+  if !hit {
+    region scratch {
+      file_ok := true
+      file := fs.open("/etc/resolv.conf") catch {
+        file_ok = false
+        break fs.File{}
+      }
+      if file_ok {
+        fmeta_ok := true
+        fmeta := fs.file_metadata(&file) catch {
+          fmeta_ok = false
+          break fs.Metadata{}
+        }
+        empty_bytes: []u8
+        raw := fs.read_contents(&file, 256 * 1024) catch empty_bytes
+        fs.close(&file)
+        if raw.len > 0 {
+          it := bytes.lines(raw)
+          for bytes.next_line(&it) {
+            line := it.item
+            comment := bytes.find_byte(line, '#') catch line.len
+            trimmed := bytes.trim(line[..comment])
+            if trimmed.len == 0 { continue }
+            rest := bytes.strip_prefix(trimmed, "nameserver")
+            if rest.len == trimmed.len || rest.len == 0 || !is_space(rest[0]) { continue }
+            addr_text := bytes.trim(rest)
+            end: usize = 0
+            for end < addr_text.len && !is_space(addr_text[end]) { end += 1 }
+            ip := parse_ipv4_literal(#cast(str, addr_text[..end])) catch { continue }
+            if count < 16 {
+              found[count] = socket.ipv4(ip.a, ip.b, ip.c, ip.d, 53)
+              count += 1
+            }
+          }
+        }
+        if fmeta_ok {
+          sync.lock(&resolv_cache_lock)
+          resolv_cache.meta = fmeta
+          for i in 0..count { resolv_cache.servers[i] = found[i] }
+          resolv_cache.count = count
+          resolv_cache.ready = true
+          sync.unlock(&resolv_cache_lock)
         }
       }
     }
   }
   if count == 0 {
-    empty: []socket.Ipv4Address
     return empty
   }
   in out {

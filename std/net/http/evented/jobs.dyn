@@ -35,8 +35,10 @@ pub fn job<T>(response: *http.Response) *T {
   if connection.mode != Mode.Http && !large_head { return nil }
   if connection.job_slot.len == 0 {
     worker := connection.worker
-    at := connection.index * worker.job_stride
-    connection.job_slot = worker.job_bytes[at..at + worker.job_stride]
+    reg := #cast(*region, worker.slot_reg)
+    in reg {
+      connection.job_slot = #alloc([]u8, worker.job_stride)
+    }
   }
   return job_alloc<T>(connection.job_slot)
 }

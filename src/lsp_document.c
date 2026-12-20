@@ -468,7 +468,7 @@ typedef struct LspExportEntry {
   char *path;
   struct stat stamp;
   LspExportName *names;
-  size_t count, bytes;
+  size_t count, capacity, bytes;
   uint64_t used;
   struct LspExportEntry *next;
 } LspExportEntry;
@@ -517,12 +517,20 @@ static bool lsp_visit_exports(const ExpSnapshot *snapshot, const char *text,
 static bool lsp_export_collect(const char *name, size_t length,
                                 DynDeclarationKind kind, void *context) {
   LspExportEntry *entry = context;
+  if (entry->count == entry->capacity) {
+    size_t next_cap = entry->capacity ? entry->capacity * 2 : 16;
+    if (next_cap < entry->capacity || next_cap > SIZE_MAX / sizeof(*entry->names))
+      return true;
+    LspExportName *names = realloc(entry->names, next_cap * sizeof(*names));
+    if (!names) return true;
+    entry->names = names;
+    entry->bytes += (next_cap - entry->capacity) * sizeof(*names);
+    entry->capacity = next_cap;
+  }
   char *copy = strndup(name, length);
-  LspExportName *names = copy ? realloc(entry->names, (entry->count + 1) * sizeof(*names)) : NULL;
-  if (!names) { free(copy); return true; }
-  entry->names = names;
+  if (!copy) return true;
   entry->names[entry->count++] = (LspExportName){copy, length, kind};
-  entry->bytes += length + 1 + sizeof(*names);
+  entry->bytes += length + 1;
   return false;
 }
 bool lsp_public_declarations(const char *path, LspPublicVisitor visit,

@@ -1112,10 +1112,12 @@ static uint32_t sema_find_struct(DynAstProgram *a, DynSpan name,
       a->struct_count ? &a->structs[0].name : NULL, sizeof(*a->structs), a->struct_count,
       name, s, true, &a->allocation_failed);
   if (found != UINT32_MAX) return found;
-  for (uint32_t i = 0; i < a->alias_count; ++i) {
-    const DynAstAlias *alias = &a->aliases[i];
-    if (!alias->distinct && dyn_type_is_struct(alias->target) &&
-        dyn_module_name_equal(name, alias->name, s))
+  uint32_t alias_id = dyn_name_index_find(&a->alias_names,
+      a->alias_count ? &a->aliases[0].name : NULL, sizeof(*a->aliases), a->alias_count,
+      name, s, true, &a->allocation_failed);
+  if (alias_id != UINT32_MAX) {
+    const DynAstAlias *alias = &a->aliases[alias_id];
+    if (!alias->distinct && dyn_type_is_struct(alias->target))
       return alias->target - DYN_TYPE_STRUCT_BASE;
   }
   return UINT32_MAX;
@@ -1127,10 +1129,12 @@ static uint32_t sema_find_enum(DynAstProgram *a, DynSpan name,
       a->enum_count ? &a->enums[0].name : NULL, sizeof(*a->enums), a->enum_count,
       name, s, true, &a->allocation_failed);
   if (found != UINT32_MAX) return found;
-  for (uint32_t i = 0; i < a->alias_count; ++i) {
-    const DynAstAlias *alias = &a->aliases[i];
-    if (!alias->distinct && dyn_type_is_enum(alias->target) &&
-        dyn_module_name_equal(name, alias->name, s))
+  uint32_t alias_id = dyn_name_index_find(&a->alias_names,
+      a->alias_count ? &a->aliases[0].name : NULL, sizeof(*a->aliases), a->alias_count,
+      name, s, true, &a->allocation_failed);
+  if (alias_id != UINT32_MAX) {
+    const DynAstAlias *alias = &a->aliases[alias_id];
+    if (!alias->distinct && dyn_type_is_enum(alias->target))
       return alias->target - DYN_TYPE_ENUM_BASE;
   }
   return UINT32_MAX;
@@ -10285,18 +10289,36 @@ static void vet_copied_handles(const DynAstProgram *a, const DynSource *s) {
       passed[passed_count++] = (struct VetPassed){(uint32_t)e->integer, (uint32_t)name->integer, e->span};
     }
   }
-  for (size_t i = 0; i < a->statement_count && passed_count; ++i) {
+  if (!passed_count || !a->local_count) { free(passed); return; }
+  uint32_t *offsets = calloc(a->local_count + 1, sizeof(*offsets));
+  struct VetPassed *by_local = malloc(passed_count * sizeof(*by_local));
+  uint32_t *cursor = malloc(a->local_count * sizeof(*cursor));
+  if (!offsets || !by_local || !cursor) {
+    free(offsets); free(by_local); free(cursor); free(passed); return;
+  }
+  for (size_t i = 0; i < passed_count; ++i)
+    ++offsets[passed[i].local + 1];
+  for (size_t i = 0; i < a->local_count; ++i)
+    offsets[i + 1] += offsets[i];
+  memcpy(cursor, offsets, a->local_count * sizeof(*cursor));
+  for (size_t i = 0; i < passed_count; ++i)
+    by_local[cursor[passed[i].local]++] = passed[i];
+  free(cursor);
+  free(passed);
+  for (size_t i = 0; i < a->statement_count; ++i) {
     const DynAstStmt *st = &a->statements[i];
     if (st->kind != DYN_STMT_LOCAL || st->local_id >= a->local_count || st->expression >= a->expression_count) continue;
     const DynAstExpr *source = &a->expressions[st->expression];
     if (source->kind != DYN_EXPR_NAME || source->integer >= a->local_count) continue;
     uint32_t copy = st->local_id, original = (uint32_t)source->integer;
     if (a->locals[copy].type != a->locals[original].type || !dyn_type_is_struct(a->locals[copy].type)) continue;
-    for (size_t x = 0; x < passed_count; ++x) {
-      if (passed[x].local != copy) continue;
-      for (size_t y = 0; y < passed_count; ++y) {
-        if (passed[y].local != original || passed[y].function != passed[x].function) continue;
-        const DynAstFn *callee = &a->functions[passed[x].function];
+    uint32_t copy_start = offsets[copy], copy_end = offsets[copy + 1];
+    uint32_t orig_start = offsets[original], orig_end = offsets[original + 1];
+    if (copy_start == copy_end || orig_start == orig_end) continue;
+    for (uint32_t x = copy_start; x < copy_end; ++x) {
+      for (uint32_t y = orig_start; y < orig_end; ++y) {
+        if (by_local[y].function != by_local[x].function) continue;
+        const DynAstFn *callee = &a->functions[by_local[x].function];
         const char *callee_name = s->text + callee->name.start_byte;
         size_t callee_length = callee->name.end_byte - callee->name.start_byte;
         size_t callee_prefix = dyn_module_prefix_length(callee_name, callee_length);
@@ -10308,14 +10330,15 @@ static void vet_copied_handles(const DynAstProgram *a, const DynSource *s) {
                  (int)(a->locals[copy].name.end_byte - a->locals[copy].name.start_byte), s->text + a->locals[copy].name.start_byte,
                  (int)(a->locals[original].name.end_byte - a->locals[original].name.start_byte),
                  s->text + a->locals[original].name.start_byte, (int)callee_length, callee_name);
-        DynSpan later = passed[x].span.start_byte > passed[y].span.start_byte ? passed[x].span : passed[y].span;
+        DynSpan later = by_local[x].span.start_byte > by_local[y].span.start_byte ? by_local[x].span : by_local[y].span;
         sema_vet_note(s, later, false, message);
         goto next_copy;
       }
     }
   next_copy:;
   }
-  free(passed);
+  free(offsets);
+  free(by_local);
 }
 /* dyn vet, by shape: a struct local declared without a value that is only
    ever passed by pointer, as in a `state: State` with a `failed` field given

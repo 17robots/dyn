@@ -33,6 +33,8 @@ pub struct Queue {
   // a wait neither allocates nor zeroes it. Empty where the platform builds
   // its list per wait.
   native: []u64,
+  // Optional platform-owned per-queue state allocated in the open region.
+  native_state: rawptr,
 }
 const SlotEmpty: u32 = 0
 const SlotRemoved: u32 = 4294967295
@@ -58,6 +60,10 @@ pub fn open(capacity: usize) Queue!io.IoErr in region {
   }
   for i in 0..capacity {
     queue.free[i] = #cast(u32, capacity - 1 - i)
+  }
+  native_init(&queue) catch err {
+    native_close(&queue)
+    fail err
   }
   return queue
 }
@@ -187,7 +193,7 @@ pub fn wait(queue: *Queue, timeout: i64) []Event!io.IoErr in region {
 }
 pub fn close(queue: *Queue) {
   if !queue.active { return }
-  native_close(queue.handle)
+  native_close(queue)
   queue.* = Queue{}
 }
 

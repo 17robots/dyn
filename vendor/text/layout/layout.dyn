@@ -52,7 +52,7 @@ fn level(cluster: Cluster, adjusted: []i8, first_scalar: usize) i8 {
   if adjusted.len != 0 { return adjusted[cluster.scalar - first_scalar] }
   return cluster.level
 }
-fn shape(api: *const hb.Api, text: []const u8, clusters: []Cluster, first, last: usize, adjusted: []i8, first_scalar: usize, show_soft: bool) Span in region {
+fn shape(api: *const hb.Api, hb_buf: rawptr, text: []const u8, clusters: []Cluster, first, last: usize, adjusted: []i8, first_scalar: usize, show_soft: bool) Span in region {
   runs := #alloc([]Run, last - first)
   capacity: usize = 0
   if last > first {
@@ -106,7 +106,7 @@ fn shape(api: *const hb.Api, text: []const u8, clusters: []Cluster, first, last:
       if soft && run.last == last {
         item_length -= 1
       }
-      shaped := hb.shape_run(api, run.face.font, context_text, hb.Options{ direction: direction, script: run.script, cluster_level: hb.MonotoneGraphemes, flags: flags, item_offset: #cast(u32, item_offset), has_item_length: true, item_length: #cast(i32, item_length) }, features[..]) catch err { return Span{ kind: problem_of(err) } }
+      shaped := hb.shape_run_with_buffer(api, hb_buf, run.face.font, context_text, hb.Options{ direction: direction, script: run.script, cluster_level: hb.MonotoneGraphemes, flags: flags, item_offset: #cast(u32, item_offset), has_item_length: true, item_length: #cast(i32, item_length) }, features[..]) catch err { return Span{ kind: problem_of(err) } }
       run.glyphs = shaped
       for g in shaped {
         if g.cluster < item_offset { return Span{ kind: .InvalidInput } }
@@ -211,15 +211,16 @@ fn scalar_index(paragraph: *const bidi.Paragraph, offset: usize) usize {
   }
   return low
 }
-fn emit(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, text: []const u8, paragraph: *const bidi.Paragraph, clusters: []Cluster, start, end, base: usize, font: Font, tab: f64) Problem in region out {
+fn levels_unchanged(clusters: []Cluster, first, last: usize, adjusted: []i8, first_scalar: usize) bool {
+  for c in first..last {
+    if adjusted[clusters[c].scalar - first_scalar] != clusters[c].level {
+      return false
+    }
+  }
+  return true
+}
+fn emit_span(output: *Output, paragraph: *const bidi.Paragraph, reordered: *const bidi.Line, span: *const Span, start, end, base: usize, font: Font, tab: f64) Problem in region out {
   region work {
-    first := cluster_index(clusters, start)
-    last := cluster_index(clusters, end)
-    first_scalar := scalar_index(paragraph, start)
-    last_scalar := scalar_index(paragraph, end)
-    reordered := bidi.reorder(bidi_api, paragraph, first_scalar, last_scalar) catch err { return problem_of(err) }
-    span := shape(api, text, clusters, first, last, reordered.levels, first_scalar, end < text.len)
-    if span.kind != .None { return span.kind }
     order := #alloc([]usize, span.runs.len)
     seen := #alloc([]u8, span.runs.len)
     count: usize = 0
@@ -293,7 +294,26 @@ fn emit(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, text: []
     return .None
   }
 }
-fn paragraph(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, text: []const u8, base: usize, font: Font, options: Options) Problem in region out {
+fn emit(output: *Output, api: *const hb.Api, hb_buf: rawptr, bidi_api: *const bidi.Api, text: []const u8, paragraph: *const bidi.Paragraph, clusters: []Cluster, start, end, base: usize, font: Font, tab: f64, reuse: *const Span) Problem in region out {
+  region work {
+    first := cluster_index(clusters, start)
+    last := cluster_index(clusters, end)
+    first_scalar := scalar_index(paragraph, start)
+    last_scalar := scalar_index(paragraph, end)
+    reordered := bidi.reorder(bidi_api, paragraph, first_scalar, last_scalar) catch err { return problem_of(err) }
+    if reuse != nil && first == 0 && last == clusters.len && end == text.len && levels_unchanged(clusters, first, last, reordered.levels, first_scalar) {
+      in out {
+        return emit_span(output, paragraph, &reordered, reuse, start, end, base, font, tab)
+      }
+    }
+    span := shape(api, hb_buf, text, clusters, first, last, reordered.levels, first_scalar, end < text.len)
+    if span.kind != .None { return span.kind }
+    in out {
+      return emit_span(output, paragraph, &reordered, &span, start, end, base, font, tab)
+    }
+  }
+}
+fn paragraph(output: *Output, api: *const hb.Api, hb_buf: rawptr, bidi_api: *const bidi.Api, text: []const u8, base: usize, font: Font, options: Options) Problem in region out {
   region work {
     resolved := bidi.resolve(bidi_api, text, options.base) catch err { return problem_of(err) }
     count := utf8.codepoint_count(text)
@@ -346,13 +366,13 @@ fn paragraph(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, tex
     tab := font.space_advance * #cast(f64, options.tab_columns)
     if options.no_wrap || options.width == 0 || text.len == 0 {
       in out {
-        return emit(output, api, bidi_api, text, &resolved, clusters, 0, text.len, base, font, tab)
+        return emit(output, api, hb_buf, bidi_api, text, &resolved, clusters, 0, text.len, base, font, tab, nil)
       }
     }
     breaks := unicode.line_breaks(text) catch { return .InvalidInput }
     region spans {
       adjusted: [0]i8
-      measured := shape(api, text, clusters, 0, used, adjusted[..], 0, false)
+      measured := shape(api, hb_buf, text, clusters, 0, used, adjusted[..], 0, false)
       if measured.kind != .None { return measured.kind }
       breaks_index: usize = 0
       for u in 0..measured.units.len {
@@ -363,7 +383,7 @@ fn paragraph(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, tex
       }
       if measured.units.len == 0 {
         in out {
-          return emit(output, api, bidi_api, text, &resolved, clusters, 0, 0, base, font, tab)
+          return emit(output, api, hb_buf, bidi_api, text, &resolved, clusters, 0, 0, base, font, tab, nil)
         }
       }
       u: usize = 0
@@ -390,28 +410,81 @@ fn paragraph(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, tex
             end = u + 1
           }
         }
+        // Try the initial break; if reshaping overflows, check end-1 then
+        // binary search [u+1, end-1) in O(log K) instead of linear O(K).
         accepted := false
+        tried_one_back := false
+        search_lo: usize = u + 1
+        search_hi: usize = end
+        searching := false
         for !accepted {
           region candidate {
             temporary := Output{ line_count: output.line_count }
-            kind := emit(&temporary, api, bidi_api, text, &resolved, clusters, measured.units[u].start, measured.units[end - 1].end, base, font, tab)
+            reuse: *const Span = nil
+            if u == 0 && end == measured.units.len {
+              reuse = &measured
+            }
+            kind := emit(&temporary, api, hb_buf, bidi_api, text, &resolved, clusters, measured.units[u].start, measured.units[end - 1].end, base, font, tab, reuse)
             if kind != .None { return kind }
             line := temporary.tail.value
-            if !options.no_wrap && options.width > 0 && line.width > options.width && end > u + 1 {
-              end -= 1
-              continue
-            }
-            in out {
-              first_glyph := output.glyph_count
-              node := temporary.first
-              for node != nil {
-                append(output, node.value)
-                node = node.next
+            overflow := !options.no_wrap && options.width > 0 && line.width > options.width && end > u + 1
+            if !searching {
+              if !overflow {
+                in out {
+                  first_glyph := output.glyph_count
+                  node := temporary.first
+                  for node != nil {
+                    append(output, node.value)
+                    node = node.next
+                  }
+                  line.glyph_start = first_glyph
+                  line_append(output, line)
+                }
+                accepted = true
+              } else if !tried_one_back {
+                tried_one_back = true
+                search_hi = end
+                end -= 1
+              } else {
+                // Both initial end and end-1 overflowed; binary search [u+1, end).
+                searching = true
+                search_hi = end
+                search_lo = u + 1
+                if search_lo + 1 >= search_hi {
+                  end = search_lo
+                } else {
+                  end = search_lo + (search_hi - search_lo) / 2
+                }
               }
-              line.glyph_start = first_glyph
-              line_append(output, line)
+            } else {
+              if overflow {
+                search_hi = end
+              } else {
+                search_lo = end
+              }
+              if search_lo + 1 >= search_hi {
+                // search_lo is the largest fitting endpoint; emit it if not already in temporary.
+                if end == search_lo && !overflow {
+                  in out {
+                    first_glyph := output.glyph_count
+                    node := temporary.first
+                    for node != nil {
+                      append(output, node.value)
+                      node = node.next
+                    }
+                    line.glyph_start = first_glyph
+                    line_append(output, line)
+                  }
+                  accepted = true
+                } else {
+                  end = search_lo
+                  searching = false
+                  tried_one_back = true
+                }
+              } else {
+                end = search_lo + (search_hi - search_lo) / 2
+              }
             }
-            accepted = true
           }
         }
         u = end
@@ -442,6 +515,15 @@ pub fn build(source: []const u8, font: Font, api: *const hb.Api, bidi_api: *cons
   }
   // The HarfBuzz API is incomplete.
   if api.unicode_get_default == nil || api.unicode_script == nil || api.shape == nil { fail .InvalidInput }
+  hb_buf: rawptr = nil
+  if api.buffer_create != nil && api.buffer_reset != nil && api.buffer_destroy != nil {
+    hb_buf = api.buffer_create()
+  }
+  defer {
+    if hb_buf != nil {
+      api.buffer_destroy(hb_buf)
+    }
+  }
   region work {
     output := Output{}
     begin: usize = 0
@@ -449,7 +531,7 @@ pub fn build(source: []const u8, font: Font, api: *const hb.Api, bidi_api: *cons
     for at < source.len {
       decoded := utf8.decode(source, at)
       if separator(decoded.codepoint) {
-        kind := paragraph(&output, api, bidi_api, source[begin..at], begin, font, options)
+        kind := paragraph(&output, api, hb_buf, bidi_api, source[begin..at], begin, font, options)
         if kind != .None { fail problem_err(kind) }
         at += decoded.width
         if decoded.codepoint == 13 && at < source.len && source[at] == 10 {
@@ -460,7 +542,7 @@ pub fn build(source: []const u8, font: Font, api: *const hb.Api, bidi_api: *cons
         at += decoded.width
       }
     }
-    kind := paragraph(&output, api, bidi_api, source[begin..], begin, font, options)
+    kind := paragraph(&output, api, hb_buf, bidi_api, source[begin..], begin, font, options)
     if kind != .None { fail problem_err(kind) }
     in out {
       text := #alloc([]u8, source.len)

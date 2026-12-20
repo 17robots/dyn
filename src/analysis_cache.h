@@ -35,18 +35,29 @@ typedef struct {
 } DynAnalysisSnapshot;
 typedef struct DynAnalysisCacheEntry DynAnalysisCacheEntry;
 typedef struct DynModuleSnapshotEntry DynModuleSnapshotEntry;
+typedef struct DynModuleBinding DynModuleBinding;
 typedef struct DynInterfaceCacheEntry DynInterfaceCacheEntry;
+enum {
+  DYN_ANALYSIS_MODULE_ENTRIES = 512,
+  DYN_ANALYSIS_MODULE_BYTES = 128u * 1024u * 1024u,
+  DYN_ANALYSIS_INTERFACE_ENTRIES = 512,
+  DYN_ANALYSIS_INTERFACE_BYTES = 32u * 1024u * 1024u
+};
 typedef struct {
   DynAnalysisCacheEntry *entries;
   DynModuleSnapshotEntry *modules;
+  DynModuleBinding *bindings;
   DynSyntaxCache syntax;
   DynInterfaceCacheEntry *interfaces;
   size_t interface_count, interface_bytes;
+  size_t interface_entry_limit, interface_byte_limit;
   uint64_t interface_hits, interface_misses;
   size_t count, retained_bytes;
   uint64_t clock, hits, misses;
   size_t module_count, module_bytes;
+  size_t module_entry_limit, module_byte_limit;
   uint64_t module_hits, module_misses;
+  size_t binding_count;
 } DynAnalysisCache;
 /* Canonical interface payloads keyed by exact rewritten source bytes, ordered
    paths, and target. Returned payloads are owned by the caller. */
@@ -57,6 +68,19 @@ void dyn_analysis_interface_put(DynAnalysisCache *, const DynSources *, const Dy
 DynAnalysisSnapshot *dyn_analysis_module_get(DynAnalysisCache *, const DynSource *);
 DynAnalysisSnapshot *dyn_analysis_module_put(DynAnalysisCache *, DynSource *,
                                              DynAstProgram *, DynAnalysisResult);
+/* Fingerprint-validated lookup of a retained modular snapshot by (root, module),
+   avoiding repeated project walks on consecutive interactive LSP requests. */
+DynAnalysisSnapshot *dyn_analysis_module_fast_get(DynAnalysisCache *,
+                                                  const char *root,
+                                                  const char *module_path,
+                                                  const DynAnalysisInput *,
+                                                  size_t);
+void dyn_analysis_module_bind(DynAnalysisCache *, const char *root,
+                              const char *module_path,
+                              const DynSources *dependencies,
+                              const DynAnalysisInput *, size_t,
+                              DynAnalysisSnapshot *);
+bool dyn_analysis_cache_has_root(const DynAnalysisCache *, const char *root);
 /* Retained immutable snapshots survive eviction and cache destruction. */
 DynAnalysisSnapshot *dyn_analysis_cache_get(DynAnalysisCache *,
                                             const char *root,

@@ -20,6 +20,14 @@ pub struct Entry {
   weight: u16,
   italic: bool,
   monospace: bool,
+  // Cached cmap metadata populated by describe() so covering() avoids
+  // reopening/mmapping font files per fallback codepoint.
+  has_coverage: bool,
+  glyphs: u16,
+  min_cp: u32,
+  max_cp: u32,
+  ascii_mask: [2]u64,
+  cmap: []const u8,
 }
 
 pub const nil_entry: Entry = Entry{}
@@ -112,7 +120,7 @@ pub fn describe(path: str, data: []const u8) Entry in region out {
     length := #cast(usize, binary.load_u32_be(data[at + 12..]))
     if offset > data.len || length > data.len - offset { return nil_entry }
   }
-  _ = font.open(data) catch { return nil_entry }
+  face := font.open(data) catch { return nil_entry }
   names := font.table(data, 0x6e616d65) catch { return nil_entry }
   if names.offset == 0 { return nil_entry }
   region scratch {
@@ -140,6 +148,28 @@ pub fn describe(path: str, data: []const u8) Entry in region out {
       post := font.table(data, 0x706f7374) catch font.Table{}
       if post.value.len >= 16 {
         entry.monospace = binary.load_u32_be(post.value[12..]) != 0
+      }
+      if face.cmap.len >= 16 {
+        entry.cmap = #clone(face.cmap)
+        entry.glyphs = face.glyphs
+        entry.has_coverage = true
+        entry.min_cp = 0
+        entry.max_cp = 65535
+        if binary.load_u16_be(face.cmap) == 12 {
+          groups := #cast(usize, binary.load_u32_be(face.cmap[12..]))
+          if groups > 0 {
+            entry.min_cp = binary.load_u32_be(face.cmap[16..])
+            entry.max_cp = binary.load_u32_be(face.cmap[16 + (groups - 1) * 12 + 4..])
+          } else {
+            entry.min_cp = 1
+            entry.max_cp = 0
+          }
+        }
+        for cp in 0..128 {
+          if font.glyph_index(&face, #cast(u32, cp)) != 0 {
+            entry.ascii_mask[cp >> 6] |= #cast(u64, 1) << #cast(u64, cp & 63)
+          }
+        }
       }
       return entry
     }
@@ -304,13 +334,28 @@ pub fn sans(entries: []const Entry) *const Entry {
 }
 
 // The first entry in caller-provided order whose cmap maps codepoint;
-// use it for glyphs the primary font lacks. Opens files as it searches, so
-// call it once per missing code point and cache the answer.
+// use it for glyphs the primary font lacks. Uses cached cmap metadata from
+// describe/scan without reopening font files, falling back to mapping the
+// file only for manually constructed entries without cached coverage.
 pub fn covering(entries: []const Entry, codepoint: u32, regular_only: bool) *const Entry {
   for i in 0..entries.len {
     entry := &entries[i]
     if regular_only && (entry.italic || entry.weight != 400) { continue }
-    // An unreadable file is skipped.
+    if entry.has_coverage {
+      if codepoint < 128 {
+        if (entry.ascii_mask[codepoint >> 6] & (#cast(u64, 1) << #cast(u64, codepoint & 63))) != 0 {
+          return entry
+        }
+        continue
+      }
+      if codepoint < entry.min_cp || codepoint > entry.max_cp { continue }
+      cached_face := font.Face{ cmap: entry.cmap, glyphs: entry.glyphs }
+      if font.glyph_index(&cached_face, codepoint) != 0 {
+        return entry
+      }
+      continue
+    }
+    // Fallback for caller-constructed entries without cached coverage.
     mapped := map_file(entry.path) catch { continue }
     none: font.Face
     face := font.open(mapped) catch none

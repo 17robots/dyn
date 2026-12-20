@@ -14,10 +14,12 @@ typedef struct Desktop {
   dyn_window_event events[DYN_EVENT_CAPACITY];
   uint32_t event_head, event_count, event_dropped;
   int event_enabled;
+#ifndef DYN_DESKTOP_DYNAMIC_CLIPBOARD
   uint8_t owned[DYN_CLIPBOARD_LIMIT];
   uint32_t owned_length;
   uint8_t received[DYN_CLIPBOARD_LIMIT];
   uint32_t received_length;
+#endif
   int receiving;
   Surrounding surrounding;
   uint64_t consumed_token;
@@ -118,6 +120,7 @@ static inline void desktop_codepoint(Desktop *d, uint32_t c) {
   }
   desktop_text(d, b, n);
 }
+#ifndef DYN_DESKTOP_DYNAMIC_CLIPBOARD
 static inline void desktop_own(Desktop *d, const uint8_t *text, uint32_t length) {
   if (length > DYN_CLIPBOARD_LIMIT)
     length = DYN_CLIPBOARD_LIMIT;
@@ -153,6 +156,7 @@ static inline void desktop_deliver_mode(Desktop *d, int emit) {
   } while (at < d->received_length);
 }
 static inline void desktop_deliver(Desktop *d) { desktop_deliver_mode(d, 1); }
+#endif
 /* UTF-8 validation is independent of process locale and rejects embedded NUL,
  * since the Wayland surrounding-text wire value is a NUL-terminated string. */
 static inline int surrounding_utf8(const uint8_t *text, uint32_t length) {

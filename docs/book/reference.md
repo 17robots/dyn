@@ -4,10 +4,9 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.87
+## Release 0.1.0-preview.88
 
-- **DWARF register location lists & macOS STABS debug maps (`src/backend/dwarf.c`, `src/backend/driver.c`, `src/backend/ssa.inc`, `src/link_macho.c`):** - Emit DWARF 4 `.debug_loc` live-interval location lists (tracking register, stack spill, split register-pair `str`/slice, and compile-time constant locations across optimized machine code) and function return types (`DW_AT_type`) so `--release --debug-info` binaries are inspectable in `gdb`/`lldb`.
-- **Assembler UB fixes (`src/asm_a64.inc`, `src/asm_t32.inc`):** - Fix unsigned-bitmask / shift-exponent undefined behavior in AArch64 `LDP` disassembly and Thumb-2 `T_LDST` 16-bit encoding (emitting tighter 16-bit loads on Cortex-M).
+- **Standard library, UI & vendor performance (`std/`, `heap/`, `vendor/`):** - Allocate `std/net/http/evented` per-connection buffers lazily and wake idle workers via `event.wake` on `stop()`, eliminating ~37.5 MiB/worker upfront allocation and permanent 10 Hz idle wakeups.
 
 ## Language lexicon
 
@@ -53,7 +52,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **168 modules** (3,798 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **168 modules** (3,799 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |

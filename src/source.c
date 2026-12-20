@@ -812,7 +812,10 @@ static int sources_merge_impl(DynSources *sources, bool move_owned, const char *
   if (!out->compact_parts) { dyn_source_free(out); return 2; }
   out->compact_only = out->compact_validated = true;
   if (prelude) {
-    DynSource part = {.text = out->text, .length = prelude, .context = out->context};
+    char prelude_key[32];
+    snprintf(prelude_key, sizeof(prelude_key), "<dyn:prelude:%d%d%d>",
+             reflection ? 1 : 0, instrumentation ? 1 : 0, regions ? 1 : 0);
+    DynSource part = {.path = prelude_key, .text = out->text, .length = prelude, .context = out->context};
     if (!dyn_source_prepare(&part) || !part.compact_validated) {
       exp_snapshot_release(part.compact); dyn_source_free(out); return 2;
     }
@@ -846,16 +849,44 @@ static int sources_merge_impl(DynSources *sources, bool move_owned, const char *
       out->compact_parts[out->syntax_part_count++] = input->compact;
       continue;
     }
-    /* Synthetic inputs (interfaces) arrive as text only. */
-    DynSource part = {.text = out->text + start, .length = end - start, .context = input->context,
-                      .compact = input->compact};
+    /* Synthetic inputs (interfaces) arrive as text only. Give them a distinct
+       virtual cache key so they hit syntax_cache without colliding with the
+       raw source file at map->path. */
+    const char *map_path = out->maps[map - 1].path;
+    char part_key_buf[512];
+    char *part_key_heap = NULL;
+    char *part_path = NULL;
+    if (!input->compact && map_path && input->context.syntax_cache) {
+      size_t mlen = strlen(map_path);
+      if (mlen + 12 <= sizeof(part_key_buf)) {
+        memcpy(part_key_buf, "<dyn:part:", 10);
+        memcpy(part_key_buf + 10, map_path, mlen);
+        part_key_buf[10 + mlen] = '>';
+        part_key_buf[11 + mlen] = 0;
+        part_path = part_key_buf;
+      } else {
+        part_key_heap = malloc(mlen + 12);
+        if (part_key_heap) {
+          memcpy(part_key_heap, "<dyn:part:", 10);
+          memcpy(part_key_heap + 10, map_path, mlen);
+          part_key_heap[10 + mlen] = '>';
+          part_key_heap[11 + mlen] = 0;
+          part_path = part_key_heap;
+        }
+      }
+    }
+    DynSource part = {.path = part_path, .text = out->text + start, .length = end - start,
+                      .context = input->context, .compact = input->compact};
     if (part.compact ? (move_owned ? false : !exp_snapshot_retain(part.compact)) : false) {
+      free(part_key_heap);
       dyn_source_free(out); return 2;
     }
     if (move_owned) input->compact = NULL;
     if (!dyn_source_prepare(&part)) {
+      free(part_key_heap);
       exp_snapshot_release(part.compact); dyn_source_free(out); return 2;
     }
+    free(part_key_heap);
     if (!out->syntax_part_count) {
       out->compact_root_start = (uint32_t)start + part.compact_root_start;
       out->compact_root_end = (uint32_t)start + part.compact_root_end;

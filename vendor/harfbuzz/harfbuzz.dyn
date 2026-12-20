@@ -17,7 +17,7 @@ pub struct Api {
   blob_destroy: fn(rawptr), blob_length: fn(rawptr)u32,
   face_create: fn(rawptr, u32)rawptr, face_get_empty: fn()rawptr, face_destroy: fn(rawptr), face_glyph_count: fn(rawptr)u32,
   font_create: fn(rawptr)rawptr, font_get_empty: fn()rawptr, font_destroy: fn(rawptr), font_set_scale: fn(rawptr, i32, i32), font_set_ppem: fn(rawptr, u32, u32), ot_font_set_funcs: fn(rawptr),
-  buffer_create: fn()rawptr, buffer_destroy: fn(rawptr), buffer_allocation_successful: fn(rawptr)i32,
+  buffer_create: fn()rawptr, buffer_destroy: fn(rawptr), buffer_reset: fn(rawptr), buffer_allocation_successful: fn(rawptr)i32,
   buffer_add_utf8: fn(rawptr, *const u8, i32, u32, i32), buffer_guess_properties: fn(rawptr),
   unicode_get_default: fn()rawptr, unicode_script: fn(rawptr, u32)u32, script_horizontal_direction: fn(u32)u32,
   buffer_set_cluster_level: fn(rawptr, u32), buffer_set_flags: fn(rawptr, u32),
@@ -78,6 +78,11 @@ pub fn shape(api: *const Api, font: rawptr, text: []const u8, direction: u32, fe
 // Shapes a single run. Text recovery follows HarfBuzz as in shape; layout
 // clients that preserve editor offsets must validate UTF-8 before calling.
 pub fn shape_run(api: *const Api, font: rawptr, text: []const u8, options: Options, features: []const Feature) []Glyph!io.IoErr in region {
+  return try shape_run_with_buffer(api, nil, font, text, options, features)
+}
+// Like shape_run, reusing a caller-owned hb_buffer_t via hb_buffer_reset when
+// reusable_buffer is non-nil (avoiding per-run hb_buffer_create/destroy).
+pub fn shape_run_with_buffer(api: *const Api, reusable_buffer: rawptr, font: rawptr, text: []const u8, options: Options, features: []const Feature) []Glyph!io.IoErr in region {
   empty: []Glyph
   direction := options.direction
   if options.cluster_level > 2 || (options.flags & ~#cast(u32, 255)) != 0 || options.language.len > 2147483647 {
@@ -97,10 +102,18 @@ pub fn shape_run(api: *const Api, font: rawptr, text: []const u8, options: Optio
     item_length = #cast(i32, text.len - #cast(usize, options.item_offset))
   }
   if #cast(usize, item_length) > text.len - #cast(usize, options.item_offset) { fail .InvalidInput }
-  buffer := api.buffer_create()
-  if buffer == nil { fail .Library(0) }
+  owned_buffer := reusable_buffer == nil || api.buffer_reset == nil
+  buffer := reusable_buffer
+  if owned_buffer {
+    buffer = api.buffer_create()
+    if buffer == nil { fail .Library(0) }
+  } else {
+    api.buffer_reset(buffer)
+  }
   defer {
-    api.buffer_destroy(buffer)
+    if owned_buffer {
+      api.buffer_destroy(buffer)
+    }
   }
   if text.len != 0 {
     api.buffer_add_utf8(buffer, &text[0], #cast(i32, text.len), options.item_offset, item_length)
@@ -183,6 +196,8 @@ pub fn load(handle: dynlib.Handle) Api!io.IoErr {
   if api.buffer_create == nil { return try missing("hb_buffer_create") }
   api.buffer_destroy = #cast(fn(rawptr), symbol(handle, "hb_buffer_destroy"))
   if api.buffer_destroy == nil { return try missing("hb_buffer_destroy") }
+  api.buffer_reset = #cast(fn(rawptr), symbol(handle, "hb_buffer_reset"))
+  if api.buffer_reset == nil { return try missing("hb_buffer_reset") }
   api.buffer_allocation_successful = #cast(fn(rawptr)i32, symbol(handle, "hb_buffer_allocation_successful"))
   if api.buffer_allocation_successful == nil {
     return try missing("hb_buffer_allocation_successful")

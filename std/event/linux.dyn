@@ -15,8 +15,10 @@ fn native_open() isize!io.IoErr {
   if value < 0 { fail io.linux_err(value) }
   return value
 }
-fn native_close(handle: isize) {
-  socket.close(handle)
+fn native_init(_queue: *Queue) !io.IoErr in region {
+}
+fn native_close(queue: *Queue) {
+  socket.close(queue.handle)
 }
 fn native_control(queue: *Queue, index: usize, entry: Entry) !io.IoErr {
   old := queue.entries[index]

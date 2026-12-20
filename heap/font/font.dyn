@@ -216,6 +216,15 @@ fn edge(edges: []Edge, used: *usize, a, b: Point) {
   edges[used.*] = Edge{ a: a, b: b }
   used.* += 1
 }
+// Horizontal pixel advance for glyph index at pixels_per_em without
+// rasterizing or allocating a bitmap. Returns 0 for invalid inputs.
+pub fn advance(face: *const Face, index: u16, pixels_per_em: usize) i32 {
+  if face == nil || index >= face.glyphs || face.units_per_em == 0 || pixels_per_em == 0 || pixels_per_em > 256 {
+    return 0
+  }
+  scale := #cast(f64, pixels_per_em) / #cast(f64, face.units_per_em)
+  return #cast(i32, math.floor(metric_advance(face, index).x * scale + 0.5))
+}
 // Unhinted 4x4 supersampling for simple and composite glyf outlines.
 // Collections, CFF, variation and hint programs remain unsupported.
 // pixels_per_em is 1..256. Limits: 1,048,576 output pixels, 8,192 points,

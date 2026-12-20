@@ -241,9 +241,17 @@ static int storage(Host *h, VkDeviceSize bytes) {
     vkFreeMemory(h->device, h->memory, NULL);
     h->memory = VK_NULL_HANDLE;
   }
+  VkDeviceSize alloc_bytes = h->capacity ? h->capacity * 2 : 65536;
+  if (alloc_bytes < bytes)
+    alloc_bytes = bytes;
+  VkDeviceSize max_range = h->properties.limits.maxStorageBufferRange;
+  if (alloc_bytes > max_range)
+    alloc_bytes = max_range;
   h->capacity = 0;
+  if (alloc_bytes < bytes)
+    return 0;
   VkBufferCreateInfo buffer = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-                               .size = bytes,
+                               .size = alloc_bytes,
                                .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
   if (vkCreateBuffer(h->device, &buffer, NULL, &h->buffer) != VK_SUCCESS)
@@ -251,15 +259,25 @@ static int storage(Host *h, VkDeviceSize bytes) {
   VkMemoryRequirements requirements;
   vkGetBufferMemoryRequirements(h->device, h->buffer, &requirements);
   uint32_t index = UINT32_MAX;
-  for (uint32_t i = 0; i < h->memories.memoryTypeCount; ++i)
-    if ((requirements.memoryTypeBits & (1u << i)) &&
-        (h->memories.memoryTypes[i].propertyFlags &
-         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
+  int best_score = -1;
+  for (uint32_t i = 0; i < h->memories.memoryTypeCount; ++i) {
+    if (!(requirements.memoryTypeBits & (1u << i)))
+      continue;
+    VkMemoryPropertyFlags flags = h->memories.memoryTypes[i].propertyFlags;
+    if (!(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+      continue;
+    int score = 0;
+    if (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
+      score += 2;
+    if (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+      score += 1;
+    if (score > best_score) {
+      best_score = score;
       index = i;
-      if (h->memories.memoryTypes[i].propertyFlags &
-          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+      if (score == 3)
         break;
     }
+  }
   if (index == UINT32_MAX)
     return 0;
   h->coherent = (h->memories.memoryTypes[index].propertyFlags &
@@ -274,7 +292,7 @@ static int storage(Host *h, VkDeviceSize bytes) {
           VK_SUCCESS)
     return 0;
   VkDescriptorBufferInfo info = {
-      .buffer = h->buffer, .offset = 0, .range = bytes};
+      .buffer = h->buffer, .offset = 0, .range = VK_WHOLE_SIZE};
   VkWriteDescriptorSet write = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                                 .dstSet = h->set,
                                 .dstBinding = 0,
@@ -283,7 +301,7 @@ static int storage(Host *h, VkDeviceSize bytes) {
                                     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                 .pBufferInfo = &info};
   vkUpdateDescriptorSets(h->device, 1, &write, 0, NULL);
-  h->capacity = bytes;
+  h->capacity = alloc_bytes;
   return 1;
 }
 // 0 system/device error; 1 success; 2 device capacity/range; 3 invalid input.

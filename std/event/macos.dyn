@@ -8,8 +8,10 @@ fn native_open() isize!io.IoErr {
   if value < 0 { fail io.darwin_err(value) }
   return value
 }
-fn native_close(handle: isize) {
-  _ = sys.syscall1(sys.Close, handle)
+fn native_init(_queue: *Queue) !io.IoErr in region {
+}
+fn native_close(queue: *Queue) {
+  _ = sys.syscall1(sys.Close, queue.handle)
 }
 fn native_control(queue: *Queue, index: usize, entry: Entry) !io.IoErr {
   old := queue.entries[index]

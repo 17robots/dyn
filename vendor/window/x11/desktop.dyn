@@ -924,43 +924,47 @@ fn clipboard_send_release(transfer: *ClipboardSend) {
   transfer.offset = 0
 }
 
-// ICCCM INCR: each deletion acknowledges one property; the owner then writes
-// the next bounded chunk, and a final empty property terminates the transfer.
-fn clipboard_property(window: *Window, event: *Event) {
-  desktop := &window.desktop
-  property := #cast(*ClipboardProperty, event)
-  if property.window == window.handle && property.atom == desktop.property_atom && property.state == 0 && desktop.paste_pending && desktop.incoming {
-    clipboard_read(window, true)
-  }
-  if property.state != 1 { return }
-  for i in 0..clipboard_transfers {
-    transfer := &desktop.outgoing[i]
-    if transfer.requestor != 0 && transfer.requestor == property.window && transfer.property == property.atom {
-      count := transfer.bytes.len - transfer.offset
-      if count > desktop.clipboard_chunk {
-        count = desktop.clipboard_chunk
-      }
-      data: *const u8 = nil
-      if count != 0 {
-        data = &transfer.bytes[transfer.offset]
-      }
-      _ = change_property(window.display, transfer.requestor, transfer.property, desktop.utf8_atom, 8, 0, data, #cast(i32, count))
-      transfer.offset += count
-      if count == 0 {
-        clipboard_send_release(transfer)
-      }
-      _ = flush(window.display)
-    }
-  }
-}
-
 fn desktop_selection(window: *Window, event: *Event) {
   desktop := &window.desktop
   if event.kind == 28 {
+    property := #cast(*ClipboardProperty, event)
+    is_paste := property.window == window.handle && property.atom == desktop.property_atom && property.state == 0 && desktop.paste_pending && desktop.incoming
+    is_send := false
+    if property.state == 1 {
+      for i in 0..clipboard_transfers {
+        transfer := &desktop.outgoing[i]
+        if transfer.requestor != 0 && transfer.requestor == property.window && transfer.property == property.atom {
+          is_send = true
+          break
+        }
+      }
+    }
+    if !is_paste && !is_send { return }
+    if is_paste {
+      clipboard_read(window, true)
+    }
+    if !is_send { return }
     clipboard_guard_begin(window.display)
-    clipboard_property(window, event)
+    for i in 0..clipboard_transfers {
+      transfer := &desktop.outgoing[i]
+      if transfer.requestor != 0 && transfer.requestor == property.window && transfer.property == property.atom {
+        count := transfer.bytes.len - transfer.offset
+        if count > desktop.clipboard_chunk {
+          count = desktop.clipboard_chunk
+        }
+        data: *const u8 = nil
+        if count != 0 {
+          data = &transfer.bytes[transfer.offset]
+        }
+        _ = change_property(window.display, transfer.requestor, transfer.property, desktop.utf8_atom, 8, 0, data, #cast(i32, count))
+        transfer.offset += count
+        if count == 0 {
+          clipboard_send_release(transfer)
+        }
+        _ = flush(window.display)
+      }
+    }
     if !clipboard_guard_end(window.display) {
-      property := #cast(*ClipboardProperty, event)
       for i in 0..clipboard_transfers {
         if desktop.outgoing[i].requestor == property.window {
           clipboard_send_release(&desktop.outgoing[i])

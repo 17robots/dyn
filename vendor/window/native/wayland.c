@@ -1,4 +1,5 @@
 #include "window.h"
+#define DYN_DESKTOP_DYNAMIC_CLIPBOARD 1
 #include "desktop_common.h"
 #include "xdg-shell-client-protocol.h"
 #include "text-input-unstable-v3-client-protocol.h"
@@ -33,6 +34,12 @@ typedef struct ClipboardOffer {
   struct wl_data_offer *offer;
   int text;
 } ClipboardOffer;
+typedef struct OutputNode {
+  struct OutputNode *next;
+  struct wl_output *output;
+  uint32_t name;
+  int32_t scale;
+} OutputNode;
 struct Host;
 /* Presentation feedback for one swap; frame is that swap's id. */
 typedef struct FrameFeedback {
@@ -108,6 +115,7 @@ typedef struct Host {
   uint32_t pointer_serial;
   int cursor;
   int32_t scale;
+  OutputNode *outputs;
   /* Frame pacing: one frame callback for the latest requested swap, and
    * presentation feedback for recent swaps. */
   struct wp_presentation *presentation;
@@ -690,11 +698,21 @@ static void output_done(void *p, struct wl_output *o) {
   (void)p;
   (void)o;
 }
+static void refresh_output_scale(Host *h) {
+  int32_t best = 1;
+  for (OutputNode *node = h->outputs; node; node = node->next)
+    if (node->scale > best)
+      best = node->scale;
+  h->scale = best;
+}
 static void output_scale(void *p, struct wl_output *o, int32_t factor) {
-  (void)o;
   Host *h = p;
-  if (factor > h->scale)
-    h->scale = factor;
+  for (OutputNode *node = h->outputs; node; node = node->next)
+    if (node->output == o) {
+      node->scale = factor > 0 ? factor : 1;
+      break;
+    }
+  refresh_output_scale(h);
 }
 static const struct wl_output_listener output_listener = {
     .geometry = output_geometry, .mode = output_mode, .done = output_done, .scale = output_scale};
@@ -855,13 +873,37 @@ static void global(void *p, struct wl_registry *r, uint32_t name,
     wp_presentation_add_listener(h->presentation, &presentation_listener, h);
   } else if (!strcmp(interface, "wl_output") && version >= 2) {
     struct wl_output *output = wl_registry_bind(r, name, &wl_output_interface, 2);
-    wl_output_add_listener(output, &output_listener, h);
+    if (output) {
+      OutputNode *node = calloc(1, sizeof(*node));
+      if (node) {
+        node->output = output;
+        node->name = name;
+        node->scale = 1;
+        node->next = h->outputs;
+        h->outputs = node;
+        wl_output_add_listener(output, &output_listener, h);
+      } else {
+        wl_output_destroy(output);
+      }
+    }
   }
 }
 static void removed(void *p, struct wl_registry *r, uint32_t name) {
-  (void)p;
   (void)r;
-  (void)name;
+  Host *h = p;
+  OutputNode **link = &h->outputs;
+  while (*link) {
+    OutputNode *node = *link;
+    if (node->name == name) {
+      *link = node->next;
+      if (node->output)
+        wl_output_destroy(node->output);
+      free(node);
+      refresh_output_scale(h);
+      return;
+    }
+    link = &node->next;
+  }
 }
 static const struct wl_registry_listener registry_listener = {
     .global = global, .global_remove = removed};
@@ -937,6 +979,13 @@ void dyn_window_close(void *p) {
     xdg_wm_base_destroy(h->wm);
   if (h->compositor)
     wl_compositor_destroy(h->compositor);
+  while (h->outputs) {
+    OutputNode *node = h->outputs;
+    h->outputs = node->next;
+    if (node->output)
+      wl_output_destroy(node->output);
+    free(node);
+  }
   if (h->registry)
     wl_registry_destroy(h->registry);
   if (h->display)
