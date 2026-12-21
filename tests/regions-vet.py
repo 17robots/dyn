@@ -623,4 +623,193 @@ fn bench_two_clones() {
     assert 'BUDGET REGRESSION bench_two_clones: allocs=3/op (budget 2/op), bytes=15/op (budget 10/op)' in r_reg.stdout, r_reg.stdout
 print('PASS bench:alloc-regression-budget')
 
+# 13. New region configuration & lifecycle guards (9 guards + clean cases)
+# 13a. Guard 1: zero_on_exit: true on a large region (>= 1 MiB) — lexical & struct default
+out = run_vet(r'''
+struct BigVault {
+  buf: []u8,
+  mem: region = region(limit: 2 * 1024 * 1024, zero_on_exit: true),
+}
+fn main() {
+  region big(limit: 4 * 1024 * 1024, zero_on_exit: true) {
+    v: BigVault
+    _ = v.buf.len
+  }
+}
+''')
+assert "'zero_on_exit: true' on a large region (>= 1 MiB)" in out, out
+assert out.count("'zero_on_exit: true' on a large region (>= 1 MiB)") == 2, out
+print('PASS vet:zero-on-exit-large-region')
+
+# 13b. Guard 2: zero_on_exit: true combined with huge_pages: true
+out = run_vet(r'''
+fn main() {
+  region hp(huge_pages: true, zero_on_exit: true) {
+    s := #clone("x")
+    _ = s.len
+  }
+}
+''')
+assert "'zero_on_exit: true' combined with 'huge_pages: true'" in out, out
+print('PASS vet:zero-on-exit-huge-pages')
+
+# 13c. Guard 3: large #reserve (> 16 KiB) inside a zero_on_exit: true region
+out = run_vet(r'''
+fn main() {
+  region sec(limit: 512 * 1024, zero_on_exit: true) {
+    xs: [..]u64
+    #reserve(&xs, 4096)
+    _ = xs.len
+  }
+}
+''')
+assert "large '#reserve' (> 16 KiB) inside a 'zero_on_exit: true' region" in out, out
+print('PASS vet:large-reserve-in-zero-on-exit')
+
+# 13d. Guard 4: redundant small_pages: true
+out = run_vet(r'''
+fn main() {
+  region r(small_pages: true) {
+    s := #clone("x")
+    _ = s.len
+  }
+}
+''')
+assert "redundant 'small_pages: true'" in out, out
+print('PASS vet:redundant-small-pages')
+
+# 13e. Guard 5: no-op huge_pages: true (limit < 2 MiB and from: sub-region)
+out = run_vet(r'''
+fn main() {
+  region outer {
+    region r1(limit: 512 * 1024, huge_pages: true) {
+      s := #clone("x")
+      _ = s.len
+    }
+    region r2(from: &outer, huge_pages: true) {
+      s := #clone("y")
+      _ = s.len
+    }
+  }
+}
+''')
+assert "'huge_pages: true' has no effect when 'limit:' is below 2 MiB" in out, out
+assert "'huge_pages: true' has no effect on a fixed-buffer or 'from:' sub-region" in out, out
+print('PASS vet:noop-huge-pages')
+
+# 13f. Guard 6: contradictory block > limit
+out = run_vet(r'''
+fn main() {
+  region r(block: 128 * 1024, limit: 64 * 1024) {
+    s := #clone("x")
+    _ = s.len
+  }
+}
+''')
+assert "'block:' exceeds 'limit:'" in out, out
+print('PASS vet:block-exceeds-limit')
+
+# 13g. Guard 7: oversized stack buffer (>= 64 KiB) backing a fixed region
+out = run_vet(r'''
+fn main() {
+  buf: [65536]u8
+  region scratch(buf[..]) {
+    s := #clone("x")
+    _ = s.len
+  }
+}
+''')
+assert "oversized stack buffer (64 KiB) backing a fixed region" in out, out
+print('PASS vet:oversized-stack-fixed-region')
+
+# 13h. Guard 8: defer registered before a region referencing a local initialized inside it
+out = run_vet(r'''
+struct Handle {
+  fd: i32,
+}
+fn close_h(h: *Handle) {
+  h.fd = -1
+}
+fn open_h() Handle {
+  return Handle{ fd: 3 }
+}
+fn main() {
+  h: Handle
+  defer close_h(&h)
+  region r {
+    h = open_h()
+    s := #clone("ok")
+    _ = s.len
+  }
+}
+''')
+assert "'defer' registered before this 'region' references a local initialized inside the region" in out, out
+print('PASS vet:defer-before-region-uaf')
+
+# 13i. Guard 8 clean: resource opened before defer and merely used inside a scratch region
+out = run_vet(r'''
+struct Handle {
+  fd: i32,
+}
+fn close_h(h: *Handle) {
+  h.fd = -1
+}
+fn open_h() Handle {
+  return Handle{ fd: 3 }
+}
+fn read_h(h: *Handle) i32 {
+  return h.fd
+}
+fn main() {
+  h := open_h()
+  defer close_h(&h)
+  region scratch {
+    _ = read_h(&h)
+    s := #clone("ok")
+    _ = s.len
+  }
+}
+''', expect_warn=False)
+assert out.strip() == 'ok', out
+print('PASS vet:defer-before-scratch-clean')
+
+# 13j. Guard 9: zero_on_exit: true on a process-lifetime region in main()
+out = run_vet(r'''
+fn serve() {}
+fn main() {
+  region app(zero_on_exit: true) {
+    serve()
+  }
+}
+''')
+assert "'zero_on_exit: true' on a process-lifetime region in 'main'" in out, out
+print('PASS vet:main-process-lifetime-zero-on-exit')
+
+# 13k. Guard 9 + Guards 1-7 clean: tight secret stack region, T0 boot + T1 app split, valid huge_pages
+out = run_vet(r'''
+fn serve() {}
+fn main() {
+  buf: [4096]u8
+  region sec(buf[..], label: "app.sec", zero_on_exit: true) {
+    xs: [..]u64
+    #reserve(&xs, 32)
+    s := #clone("secret")
+    _ = xs.len + s.len
+  }
+  region boot(label: "app.boot", limit: 256 * 1024, zero_on_exit: true) {
+    tok := #clone("boot-token")
+    _ = tok.len
+  }
+  region app(label: "app.root") {
+    region table(label: "app.table", limit: 8 * 1024 * 1024, huge_pages: true) {
+      data := #alloc([]u8, 1024)
+      _ = data.len
+    }
+    serve()
+  }
+}
+''', expect_warn=False)
+assert out.strip() == 'ok', out
+print('PASS vet:all-new-region-guards-clean')
+
 print('ALL REGION VET TESTS PASSED!')

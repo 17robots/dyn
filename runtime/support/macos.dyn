@@ -28,6 +28,8 @@ fn runtime_discard_pages(address: u64, bytes: u64) {
 }
 fn runtime_small_pages(_address: u64, _bytes: u64) {
 }
+fn runtime_huge_pages(_address: u64, _bytes: u64) {
+}
 fn runtime_reserve_va(bytes: u64) u64 {
   // PROT_NONE; MAP_PRIVATE | MAP_ANON (0x1002 = 4098).
   address := syscall_raw(197, 0, #cast(i64, bytes), 0, 4098, -1, 0)

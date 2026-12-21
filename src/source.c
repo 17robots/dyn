@@ -615,6 +615,8 @@ static const char region_prelude[] =
     "extern fn dyn_region_alloc \"dyn_region_alloc\"(hdr: rawptr, size: usize, align: usize) rawptr\n"
     "extern fn dyn_region_try_alloc \"dyn_region_try_alloc\"(hdr: rawptr, size: usize, align: usize) rawptr\n"
     "extern fn dyn_region_set_small_pages \"dyn_region_set_small_pages\"(hdr: rawptr)\n"
+    "extern fn dyn_region_set_huge_pages \"dyn_region_set_huge_pages\"(hdr: rawptr)\n"
+    "extern fn dyn_region_set_zero_on_exit \"dyn_region_set_zero_on_exit\"(hdr: rawptr)\n"
     "extern fn dyn_region_alloc_buf \"dyn_region_alloc_buf\"(hdr: rawptr, size: usize, align: usize) rawptr\n"
     "extern fn dyn_region_realloc_buf \"dyn_region_realloc_buf\"(hdr: rawptr, old_ptr: rawptr, old_size: usize, new_size: usize, align: usize, pinned: u64) rawptr\n"
     "extern fn dyn_region_free_buf \"dyn_region_free_buf\"(hdr: rawptr, old_ptr: rawptr, old_size: usize)\n"

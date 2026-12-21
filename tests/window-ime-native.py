@@ -187,10 +187,11 @@ int main(void){
  composition_store(&h.composition,(const uint8_t*)"live",4,4,4);composition_changed(&h.desktop,&h.composition);
  dyn_window_set_text_input(&h,0,0,0,0,0);assert(h.desktop.pending.keys & DYN_KEY_IME);
  drain(&h);h.receive_fd=123;h.source=(struct wl_data_source*)(uintptr_t)1;
- memcpy(h.desktop.received,"partial",7);h.desktop.received_length=7;
- memcpy(h.desktop.owned,"new",3);h.desktop.owned_length=3;
+ uint8_t partial_buf[8]="partial",owned_buf[4]="new";
+ h.clipboard_received=partial_buf;h.clipboard_received_length=7;
+ h.clipboard_owned=owned_buf;h.clipboard_owned_length=3;
  dyn_window_request_paste(&h);
- assert(h.receive_fd==123 && h.desktop.received_length==7 && !memcmp(h.desktop.received,"partial",7));
+ assert(h.receive_fd==123 && h.clipboard_received_length==7 && !memcmp(h.clipboard_received,"partial",7));
  assert(desktop_next(&h.desktop,&event) && event.kind==DYN_EVENT_OVERFLOW && event.dropped==1);
  assert(!desktop_next(&h.desktop,&event));
  puts("PASS production Wayland IME transaction order, enable transitions, candidate scale, UTF8 bounds, disable and local-text suppression");

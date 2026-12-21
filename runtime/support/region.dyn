@@ -7,6 +7,10 @@ const region_flag_from_parent: u32 = 4
 const region_flag_small_sub: u32 = 8
 const region_flag_user_block: u32 = 16
 const region_flag_small_pages: u32 = 32
+const region_flag_zero_on_exit: u32 = 64
+const region_flag_huge_pages: u32 = 128
+
+const region_overflow_block_cap: usize = 32
 
 const region_page: usize = runtime_page_size
 const region_small_chunk: usize = 512
@@ -111,6 +115,8 @@ region_shards: [region_shard_count]RegionShard
 region_overflow_lock: u64
 region_overflow_small: *RegionFreeNode
 region_overflow_hdr: *RegionFreeNode
+region_overflow_blocks: *RegionBlock
+region_overflow_block_count: usize
 region_stats_lock: u64
 region_stats_enabled: u64
 region_total_allocs: u64
@@ -152,6 +158,59 @@ fn region_stats_release() {
 
 fn region_panic(msg: str) {
   panic_raw(&msg[0], #cast(u64, msg.len))
+}
+
+fn region_panic_labeled(h: *const RegionHeader, prefix: str) {
+  if h == nil || h.label_ptr == nil || h.label_len == 0 {
+    region_panic(prefix)
+  }
+  buf: [256]u8
+  pos: usize = 0
+  n := prefix.len
+  if n > 200 { n = 200 }
+  for i in 0..n {
+    buf[pos] = prefix[i]
+    pos += 1
+  }
+  buf[pos] = ' '
+  pos += 1
+  buf[pos] = '['
+  pos += 1
+  lbl := #slice(h.label_ptr, h.label_len)
+  ln := h.label_len
+  if pos + ln + 1 > 256 {
+    ln = 256 - pos - 1
+  }
+  for i in 0..ln {
+    buf[pos] = lbl[i]
+    pos += 1
+  }
+  buf[pos] = ']'
+  pos += 1
+  panic_raw(&buf[0], #cast(u64, pos))
+}
+
+fn region_zero_volatile(addr: usize, count: usize) {
+  if count == 0 { return }
+  cur := addr
+  rem := count
+  if #sizeof(usize) >= 8 {
+    for rem > 0 && (cur & 7) != 0 {
+      #volatile_store(u8, cur, 0)
+      cur += 1
+      rem -= 1
+    }
+    for rem >= 8 {
+      #volatile_store(u64, cur, 0)
+      cur += 8
+      rem -= 8
+    }
+  }
+  for rem > 0 {
+    #volatile_store(u8, cur, 0)
+    cur += 1
+    rem -= 1
+  }
 }
 
 fn region_zero(addr: usize, count: usize) {
@@ -528,12 +587,25 @@ fn region_try_take_block(h: *RegionHeader, min_payload: usize) *RegionBlock {
     return blk
   }
 
-  // 2. OS-backed block: check per-thread shard recycle cache (unless --check-memory).
+  // 2. OS-backed block: check per-thread shard recycle cache (and bounded central
+  // transfer list on cross-thread miss) unless --check-memory is enabled.
   alloc_sz := region_round_page(want)
   if alloc_sz < want { return nil }
   if !dyn_memory_checks_enabled() && alloc_sz == region_default_block() {
     shard := region_pick_shard()
     region_shard_lock(shard)
+    if shard.block_count == 0 {
+      region_overflow_acquire()
+      for shard.block_count < 4 && region_overflow_blocks != nil {
+        ob := region_overflow_blocks
+        region_overflow_blocks = ob.next
+        ob.next = nil
+        if region_overflow_block_count > 0 { region_overflow_block_count -= 1 }
+        shard.blocks[shard.block_count] = ob
+        shard.block_count += 1
+      }
+      region_overflow_release()
+    }
     if shard.block_count > 0 {
       shard.block_count -= 1
       cached := shard.blocks[shard.block_count]
@@ -548,8 +620,8 @@ fn region_try_take_block(h: *RegionHeader, min_payload: usize) *RegionBlock {
 
   raw_addr := runtime_pages(#cast(u64, alloc_sz))
   if raw_addr == 0 { return nil }
-  if (h.flags & region_flag_small_pages) != 0 && alloc_sz >= 2097152 {
-    runtime_small_pages(raw_addr, #cast(u64, alloc_sz))
+  if (h.flags & region_flag_huge_pages) != 0 && alloc_sz >= 2097152 {
+    runtime_huge_pages(raw_addr, #cast(u64, alloc_sz))
   }
   region_stat_os_map(h)
   blk := #cast(*RegionBlock, #cast(usize, raw_addr))
@@ -592,6 +664,15 @@ fn region_return_block(h: *RegionHeader, blk: *RegionBlock) {
       return
     }
     region_shard_unlock(shard)
+    region_overflow_acquire()
+    if region_overflow_block_count < region_overflow_block_cap {
+      blk.next = region_overflow_blocks
+      region_overflow_blocks = blk
+      region_overflow_block_count += 1
+      region_overflow_release()
+      return
+    }
+    region_overflow_release()
   }
   runtime_free_pages(#cast(u64, #cast(usize, blk)), #cast(u64, blk.size))
 }
@@ -613,10 +694,28 @@ fn region_release_va_ranges(h: *RegionHeader) {
 }
 
 fn region_release_blocks(h: *RegionHeader) {
+  zero_exit := (h.flags & region_flag_zero_on_exit) != 0
+  if (h.flags & region_flag_fixed) != 0 {
+    if zero_exit && h.a_cur > h.a_base {
+      region_zero_volatile(h.a_base, h.a_cur - h.a_base)
+    }
+    h.a_cur = h.a_base
+    h.used = 0
+    return
+  }
+  hdr_sz := region_block_hdr_size()
   blk := h.blocks
   mark := blk
   for mark != nil {
-    region_record_touched(mark, region_block_used(h, mark))
+    used := region_block_used(h, mark)
+    if zero_exit {
+      if used > 0 {
+        region_zero_volatile(#cast(usize, mark) + hdr_sz, used)
+      }
+      mark.touched = 0
+    } else {
+      region_record_touched(mark, used)
+    }
     mark = mark.next
   }
   h.blocks = nil
@@ -631,7 +730,6 @@ fn region_release_blocks(h: *RegionHeader) {
   for i in 0..8 {
     h.free_bins[i] = nil
   }
-  if (h.flags & region_flag_fixed) != 0 { return }
   region_release_va_ranges(h)
   for blk != nil {
     next := blk.next
@@ -680,7 +778,7 @@ pub fn dyn_region_leave(hdr: rawptr) {
   if hdr == nil { return }
   h := #cast(*RegionHeader, hdr)
   if atomic_load_u32(&h.active_count) != 0 || atomic_load_u32(&h.remote_count) != 0 {
-    region_panic("region: released while still borrowed by an active 'in' or read scope")
+    region_panic_labeled(h, "region: released while still borrowed by an active 'in' or read scope")
   }
   region_stat_leave(h)
   region_release_blocks(h)
@@ -784,7 +882,7 @@ pub fn dyn_region_destroy(slot: *rawptr) {
   if cur == nil { return }
   h := #cast(*RegionHeader, cur)
   if atomic_load_u32(&h.active_count) != 0 || atomic_load_u32(&h.remote_count) != 0 {
-    region_panic("region: destroyed while still borrowed by an active 'in' or read scope")
+    region_panic_labeled(h, "region: destroyed while still borrowed by an active 'in' or read scope")
   }
   region_stat_leave(h)
   region_release_blocks(h)
@@ -797,7 +895,19 @@ pub fn dyn_region_destroy(slot: *rawptr) {
 pub fn dyn_region_set_small_pages(hdr: rawptr) {
   if hdr == nil { return }
   h := #cast(*RegionHeader, hdr)
-  h.flags |= region_flag_small_pages
+  h.flags = (h.flags | region_flag_small_pages) & ~region_flag_huge_pages
+}
+
+pub fn dyn_region_set_huge_pages(hdr: rawptr) {
+  if hdr == nil { return }
+  h := #cast(*RegionHeader, hdr)
+  h.flags |= region_flag_huge_pages
+}
+
+pub fn dyn_region_set_zero_on_exit(hdr: rawptr) {
+  if hdr == nil { return }
+  h := #cast(*RegionHeader, hdr)
+  h.flags |= region_flag_zero_on_exit
 }
 
 pub fn dyn_region_pin(hdr: rawptr) {
@@ -961,7 +1071,7 @@ fn region_bin_size(bin: usize) usize {
 
 fn region_va_enabled(h: *RegionHeader) bool {
   if #sizeof(usize) < 8 { return false }
-  if (h.flags & region_flag_fixed) != 0 || h.parent != nil { return false }
+  if (h.flags & (region_flag_fixed | region_flag_zero_on_exit)) != 0 || h.parent != nil { return false }
   if dyn_memory_checks_enabled() { return false }
   return true
 }
@@ -994,8 +1104,8 @@ fn region_va_try_alloc_lane(h: *RegionHeader, size: usize, align: usize) rawptr 
     }
     return nil
   }
-  if (h.flags & region_flag_small_pages) != 0 && init_commit >= 2097152 {
-    runtime_small_pages(#cast(u64, lane_start), #cast(u64, init_commit))
+  if (h.flags & region_flag_huge_pages) != 0 && init_commit >= 2097152 {
+    runtime_huge_pages(#cast(u64, lane_start), #cast(u64, init_commit))
   }
   if fresh_va {
     region_stat_os_map(h)
@@ -1194,6 +1304,9 @@ pub fn dyn_region_free_buf(hdr: rawptr, old_ptr: rawptr, old_size: usize) {
     }
     return
   }
+  if (h.flags & region_flag_zero_on_exit) != 0 {
+    region_zero_volatile(old_addr, old_size)
+  }
   bin := region_bin_index(old_size)
   if bin < 8 && !dyn_memory_checks_enabled() {
     node := #cast(*RegionFreeNode, old_addr)
@@ -1216,9 +1329,13 @@ pub fn dyn_region_clear(hdr: rawptr) {
   if hdr == nil { return }
   h := #cast(*RegionHeader, hdr)
   if atomic_load_u32(&h.active_count) != 0 || atomic_load_u32(&h.remote_count) != 0 {
-    region_panic("region: #clear called while region is borrowed by an active scope")
+    region_panic_labeled(h, "region: #clear called while region is borrowed by an active scope")
   }
+  zero_exit := (h.flags & region_flag_zero_on_exit) != 0
   if (h.flags & region_flag_fixed) != 0 {
+    if zero_exit && h.a_cur > h.a_base {
+      region_zero_volatile(h.a_base, h.a_cur - h.a_base)
+    }
     region_stat_leave(h)
     h.a_cur = h.a_base
     h.used = 0
@@ -1231,18 +1348,33 @@ pub fn dyn_region_clear(hdr: rawptr) {
   // Keep primary block warm; return extra blocks.
   keep := h.blocks
   if keep != nil {
+    hdr_sz := region_block_hdr_size()
     keep_used := region_block_used(h, keep)
     extra := keep.next
     keep.next = nil
     for extra != nil {
       next := extra.next
-      region_record_touched(extra, region_block_used(h, extra))
+      extra_used := region_block_used(h, extra)
+      if zero_exit {
+        if extra_used > 0 {
+          region_zero_volatile(#cast(usize, extra) + hdr_sz, extra_used)
+        }
+        extra.touched = 0
+      } else {
+        region_record_touched(extra, extra_used)
+      }
       region_return_block(h, extra)
       extra = next
     }
-    hdr_sz := region_block_hdr_size()
     if dyn_memory_checks_enabled() {
-      region_record_touched(keep, keep_used)
+      if zero_exit {
+        if keep_used > 0 {
+          region_zero_volatile(#cast(usize, keep) + hdr_sz, keep_used)
+        }
+        keep.touched = 0
+      } else {
+        region_record_touched(keep, keep_used)
+      }
       h.blocks = nil
       region_return_block(h, keep)
       h.a_base = 0
@@ -1250,7 +1382,11 @@ pub fn dyn_region_clear(hdr: rawptr) {
       h.a_end = 0
     } else {
       if keep_used > 0 {
-        region_zero(#cast(usize, keep) + hdr_sz, keep_used)
+        if zero_exit {
+          region_zero_volatile(#cast(usize, keep) + hdr_sz, keep_used)
+        } else {
+          region_zero(#cast(usize, keep) + hdr_sz, keep_used)
+        }
       }
       keep.touched = 0
       h.a_base = #cast(usize, keep) + hdr_sz
@@ -1276,7 +1412,7 @@ pub fn dyn_region_adopt(outer_slot: *rawptr, inner_slot: *rawptr) {
   if inner_ptr == nil { return }
   inner := #cast(*RegionHeader, inner_ptr)
   if atomic_load_u32(&inner.active_count) != 0 || atomic_load_u32(&inner.remote_count) != 0 {
-    region_panic("region: #adopt called while inner region is borrowed")
+    region_panic_labeled(inner, "region: #adopt called while inner region is borrowed")
   }
   if (inner.flags & region_flag_fixed) != 0 {
     region_panic("region: cannot #adopt a fixed-buffer region")
@@ -1325,6 +1461,9 @@ pub fn dyn_region_adopt(outer_slot: *rawptr, inner_slot: *rawptr) {
     #cast(*RegionLaneHdr, tail_va).next_va = outer.va_adopted
     outer.va_adopted = inner.va_adopted
     inner.va_adopted = 0
+  }
+  if (inner.flags & region_flag_zero_on_exit) != 0 {
+    outer.flags |= region_flag_zero_on_exit
   }
   outer.used += inner.used
   outer.allocs += inner.allocs

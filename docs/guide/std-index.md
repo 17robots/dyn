@@ -1908,9 +1908,9 @@ needs an operating system.
 - `fn next_token(state: *Tokenizer) Token`
 - `fn valid(source: str) bool`
 - `fn valid_bytes(source: []const u8) bool`
-- `fn parse(source: str) *const Value!parse.ParseErr in region`: Nodes, decoded strings, and object keys live in the active region.
+- `fn parse(source: str) *const Value!parse.ParseErr in region`: Nodes, decoded strings, object keys, and number text all live in the active region;
 - `fn parse_bytes(source: []const u8) *const Value!parse.ParseErr in region`: Like parse, on a raw UTF-8 byte slice.
-- `fn parse_borrowed(source: str) *const Value!parse.ParseErr in region`: Like parse, but unescaped strings and object keys borrow source directly instead of copying into the active region.
+- `fn parse_borrowed(source: str) *const Value!parse.ParseErr in region`: Like parse, but unescaped strings, object keys, and number text borrow source directly instead of copying into the active region.
 - `fn parse_borrowed_bytes(source: []const u8) *const Value!parse.ParseErr in region`: Like parse_borrowed, on a raw UTF-8 byte slice.
 - `fn push_null() *Value in region`
 - `fn push_bool(value: bool) *Value in region`
@@ -2240,6 +2240,7 @@ needs an operating system.
 - `fn concat(left: str, right: str) str in region`: Concatenates left and right into a single allocation in the active region.
 - `fn join(parts: []const str, separator: str) str in region`: Joins parts with separator between them.
 - `fn split(source: str, separator: str) []str in region`: Splits source on separator.
+- `fn split_owned(source: str, separator: str) []str in region`: Splits source on separator and clones every element into the active region so the returned slice is completely independent of source's ...
 - `fn integers(text: str) []i64!parse.ParseErr in region`: Every integer in text, in a slice from the active region, as parse.integers finds them: "Button A: X+94, Y-34" gives [94, -34].
 - `fn replace(source: str, needle: str, replacement: str) str in region`: A copy of source with every needle replaced.
 - `fn format_u64_base(value: u64, base: u8, uppercase: bool) str in region`: value in base 2 through 36.

@@ -224,6 +224,34 @@ pub fn split(source: str, separator: str) []str in region {
   return values
 }
 
+// Splits source on separator and clones every element into the active region
+// so the returned slice is completely independent of source's lifetime.
+// Empty fields, including the last, are kept. Panics when separator is empty.
+pub fn split_owned(source: str, separator: str) []str in region {
+  if separator.len == 0 {
+    #panic("split separator is empty")
+  }
+  src_bytes := #cast([]const u8, source)
+  sep_bytes := #cast([]const u8, separator)
+  count: usize = 1
+  at: usize = 0
+  for {
+    rest := src_bytes[at..]
+    found := raw_bytes.find(rest, sep_bytes) catch { break }
+    count += 1
+    at += found + sep_bytes.len
+  }
+  values := #alloc([]str, count)
+  at = 0
+  for i in 0..count - 1 {
+    end := at + (raw_bytes.find(src_bytes[at..], sep_bytes) catch src_bytes.len - at)
+    values[i] = #clone(source[at..end])
+    at = end + sep_bytes.len
+  }
+  values[count - 1] = #clone(source[at..])
+  return values
+}
+
 // Every integer in text, in a slice from the active region, as parse.integers finds
 // them: "Button A: X+94, Y-34" gives [94, -34]. Fails with TooLarge at a
 // number that does not fit an i64.

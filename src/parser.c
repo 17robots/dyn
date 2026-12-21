@@ -797,7 +797,7 @@ static void region_parse_options(Parser *p, uint32_t *first, uint32_t *last, boo
       append(p, first, last, buf);
       allow_buffer = false;
     } else {
-      fail(p, p->token.start, "expected region option (block:, limit:, label:, from:, small_pages:)");
+      fail(p, p->token.start, "expected region option (block:, limit:, label:, from:, huge_pages:, zero_on_exit:)");
       break;
     }
     if (!take(p, ",")) break;

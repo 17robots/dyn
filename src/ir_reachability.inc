@@ -6,6 +6,7 @@ typedef struct {
   unsigned char *expressions, *statements;
   unsigned char *case_arms; /* optional: when set, dead `case any` arms stay 0 */
   bool called_foreign; /* foreign functions are live only when called (Wasm imports) */
+  size_t prelude_end;  /* functions below prelude_end are only live when called, never automatic all_roots */
   uint32_t *queue;
   size_t count;
   DynType any_types[1024];
@@ -308,7 +309,7 @@ static bool reachable_collect(Reachability *p, bool public_roots, bool all_roots
   for (size_t i = 0; ok && i < ir->function_count; ++i) {
     const DynIrFunction *f = &ir->functions[i];
     if (f->is_main || f->exported || f->linked || (public_roots && f->is_public) || (f->foreign && !p->called_foreign) ||
-        all_roots)
+        (all_roots && f->source_offset >= p->prelude_end))
       ok = reachable_function(p, i);
   }
   /* Without a globals map every initializer is a root. With one, roots are

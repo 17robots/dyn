@@ -2,7 +2,8 @@
 
 static bool reachable_functions(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir) {
   memset(ctx->global_live, 0, ctx->symbol_capacity * sizeof(*ctx->global_live));
-  Reachability p = {.ir = ir, .live = ctx->function_live, .globals = ctx->global_live, .kept_globals = ctx->global_placed};
+  Reachability p = {.ir = ir, .live = ctx->function_live, .globals = ctx->global_live, .kept_globals = ctx->global_placed,
+                    .prelude_end = source && source->map_count ? source->maps[0].start : 0};
   p.expressions = calloc(ir->expression_count ? ir->expression_count : 1, 1);
   p.statements = calloc(ir->statement_count ? ir->statement_count : 1, 1);
   p.case_arms = calloc(ir->case_arm_count ? ir->case_arm_count : 1, 1);

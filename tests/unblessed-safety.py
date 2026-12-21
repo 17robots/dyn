@@ -258,4 +258,221 @@ for name, comp, flags in [
                 expect_stdout=EXPECTED_TRY_ALLOC, label=name)
     print(f'PASS {name}')
 
-print('ALL UNBLESSED SAFETY & TRY_ALLOC TESTS PASSED!')
+# 4. zero_on_exit: true (fixed buffer, lexical OS, struct-owned, #clear, #adopt, >16 KiB container),
+#    huge_pages: true, labeled pin-panic, cross-thread block transfer, and owned json.parse / split_owned
+REGION_POLISH_MAIN = r'''use "std/console"
+use "std/sync"
+use "std/thread"
+use "heap/strings"
+use "heap/encoding/json"
+
+nocopy struct SecretBox {
+  mem: region = region(label: "test.secret_box", limit: 128 * 1024, zero_on_exit: true),
+}
+
+nocopy struct HugeBox {
+  mem: region = region(label: "test.huge_box", huge_pages: true),
+}
+
+nocopy struct HandoffMsg {
+  size: usize,
+  mem: region = region(label: "test.handoff"),
+}
+
+struct ProducerCtx {
+  ch: *sync.Channel<HandoffMsg>,
+  count: usize,
+}
+
+fn producer_worker(ctx: *ProducerCtx) {
+  for i in 0..ctx.count {
+    msg := HandoffMsg{ size: 4096 + (i % 16) }
+    in msg.mem {
+      b := #alloc([]u8, 8192)
+      b[0] = #cast(u8, i & 0xff)
+    }
+    sync.send(ctx.ch, #take(&msg)) catch { return }
+  }
+  sync.close(ctx.ch)
+}
+
+fn main() {
+  // 1. Fixed stack buffer with zero_on_exit: true + label:
+  sec_buf: [256]u8
+  region sec(sec_buf[..], label: "test.fixed_sec", zero_on_exit: true) {
+    s := #alloc([]u8, 128)
+    for i in 0..s.len {
+      s[i] = 0xA5
+    }
+  }
+  all_zero := true
+  for i in 0..sec_buf.len {
+    if sec_buf[i] != 0 { all_zero = false }
+  }
+  console.println("fixed_zeroed={}", all_zero)
+
+  // 2. OS-backed & struct-owned zero_on_exit: true with >16 KiB container + #clear + #adopt
+  region outer_sec(label: "test.outer_sec", limit: 256 * 1024, zero_on_exit: true) {
+    buf: [..]u8
+    #reserve(&buf, 24576)
+    for i in 0..24576 {
+      #push(&buf, #cast(u8, (i & 0x7f) + 1))
+    }
+    console.println("os_sec_len={}", buf.len)
+  }
+
+  sb: SecretBox
+  in sb.mem {
+    k := #alloc([]u8, 32)
+    k[0] = 0xFF
+  }
+  #clear(&sb.mem)
+  in sb.mem {
+    k2 := #alloc([]u8, 32)
+    console.println("sb_after_clear={}", k2[0])
+  }
+
+  staging: SecretBox
+  in staging.mem {
+    _ = #alloc([]u8, 64)
+  }
+  target_mem: region
+  #adopt(&target_mem, &staging.mem)
+
+  // 3. huge_pages: true on lexical and struct-owned regions
+  region hp(label: "test.huge", huge_pages: true) {
+    p := #alloc([]u8, 64)
+    console.println("huge_ok={}", p.len)
+  }
+  hb: HugeBox
+  in hb.mem {
+    p2 := #alloc([]u8, 64)
+    console.println("huge_struct_ok={}", p2.len)
+  }
+
+  // 4. Cross-thread block transfer exceeding per-thread shard cap (region_shard_blocks = 8)
+  region mt(label: "test.mt") {
+    ch := sync.channel<HandoffMsg>(8)
+    ctx := ProducerCtx{ ch: ch, count: 24 }
+    scope := thread.scope()
+    defer thread.scope_join(&scope)
+    thread.scope_spawn(&scope, producer_worker, &ctx, thread.SpawnOptions{}) catch { #panic("spawn") }
+    got: usize = 0
+    for {
+      m := sync.receive(ch) catch { break }
+      got += 1
+      _ = m.size
+    }
+    thread.scope_join(&scope)
+    console.println("mt_handoff={}", got)
+  }
+
+  // 5. Owned json.parse (including numbers) & strings.split_owned survive scratch exit
+  region out(label: "test.owned_parse") {
+    doc: *const json.Value = nil
+    parts: []str
+    region scratch(from: &out) {
+      raw := strings.format("{\"n\":{},\"s\":\"ok\"}", 98765)
+      csv := strings.format("x,y,{}", 3)
+      in out {
+        doc = json.parse(raw) catch { #panic("json") }
+        parts = strings.split_owned(csv, ",")
+      }
+    }
+    console.println("owned_json={}:{}", doc.first.text, doc.first.next.text)
+    console.println("owned_split={}:{}:{}", parts[0], parts[1], parts[2])
+  }
+}
+'''
+
+EXPECTED_REGION_POLISH = (
+    'fixed_zeroed=true\n'
+    'os_sec_len=24576\n'
+    'sb_after_clear=0\n'
+    'huge_ok=64\n'
+    'huge_struct_ok=64\n'
+    'mt_handoff=24\n'
+    'owned_json=98765:ok\n'
+    'owned_split=x:y:3\n'
+)
+
+for name, comp, flags in [
+    ('region-polish-debug', DYN_DEBUG, ()),
+    ('region-polish-release', DYN_RELEASE, ('--release',)),
+    ('region-polish-check-memory', DYN_DEBUG, ('--check-memory',)),
+    ('region-polish-race', DYN_DEBUG, ('--race',)),
+]:
+    run_project({'main.dyn': REGION_POLISH_MAIN}, compiler=comp, extra_build=flags,
+                expect_stdout=EXPECTED_REGION_POLISH, label=name)
+    print(f'PASS {name}')
+
+# 5. Labeled pin-panic diagnostic includes [label]
+LABELED_PIN_PANIC = '''
+nocopy struct Doc {
+  lines: [..]str,
+  mem: region = region(label: "my_pinned_doc"),
+}
+
+fn main() {
+  d: Doc
+  in d.mem {
+    #push(&d.lines, #clone("hello"))
+  }
+  for _ in d.lines {
+    #clear(&d.mem)
+  }
+}
+'''
+with tempfile.TemporaryDirectory(prefix='dyn-pin-label-') as td:
+    td_path = Path(td)
+    (td_path / 'main.dyn').write_text(LABELED_PIN_PANIC)
+    out_bin = td_path / 'prog'
+    env = dict(os.environ, DYN_SDK=str(ROOT))
+    b = subprocess.run([DYN_DEBUG, 'build', str(td_path), '--no-cache', '--quiet', '--output', str(out_bin)],
+                       capture_output=True, text=True, timeout=60, env=env)
+    assert b.returncode == 0, f'labeled-pin compile failed:\n{b.stdout}\n{b.stderr}'
+    r = subprocess.run([str(out_bin)], capture_output=True, text=True, timeout=30)
+    combined = r.stdout + r.stderr
+    assert r.returncode != 0 and '[my_pinned_doc]' in combined, f'expected [my_pinned_doc] in panic:\n{combined}'
+    print('PASS labeled-pin-panic')
+
+# 6. Negative compile tests for region options and borrowed json.parse_borrowed
+run_project({'main.dyn': '''
+fn main() {
+  buf: [64]u8
+  region r(buf[..], limit: 32) {
+    _ = #alloc([]u8, 8)
+  }
+}
+'''}, expect_compile_fail="region option 'limit' cannot be used with a fixed buffer", label='neg-fixed-limit')
+print('PASS neg-fixed-limit')
+
+run_project({'main.dyn': '''
+fn main() {
+  region r(zero_on_exit: 1) {
+    _ = #alloc([]u8, 8)
+  }
+}
+'''}, expect_compile_fail="region option 'zero_on_exit' requires bool", label='neg-zero-on-exit-type')
+print('PASS neg-zero-on-exit-type')
+
+run_project({'main.dyn': '''
+use "heap/strings"
+use "heap/encoding/json"
+
+fn main() {
+  region out {
+    doc: *const json.Value = nil
+    region scratch(from: &out) {
+      raw := strings.format("{\\"n\\":1}")
+      in out {
+        doc = json.parse_borrowed(raw) catch { #panic("json") }
+      }
+    }
+    _ = doc.first.text
+  }
+}
+'''}, expect_compile_fail='escapes its enclosing region', label='neg-json-parse-borrowed-escape')
+print('PASS neg-json-parse-borrowed-escape')
+
+print('ALL UNBLESSED SAFETY & REGION POLISH TESTS PASSED!')

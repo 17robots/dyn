@@ -24,6 +24,8 @@ typedef struct {
   uint32_t fn_alloc;
   uint32_t fn_try_alloc;
   uint32_t fn_set_small_pages;
+  uint32_t fn_set_huge_pages;
+  uint32_t fn_set_zero_on_exit;
   uint32_t fn_alloc_buf;
   uint32_t fn_realloc_buf;
   uint32_t fn_free_buf;
@@ -418,17 +420,20 @@ static void rl_emit_destroy_place(RegLower *rl, ErrStmtBuf *out, DynExprId ptr_e
   }
 }
 
-/* Extracts named options (`block:`, `limit:`, `label:`, `from:`, `small_pages:`) from a
-   `DYN_EXPR_REGION_CONFIG` node into scalar expressions. */
+/* Extracts named options (`block:`, `limit:`, `label:`, `from:`, `small_pages:`,
+   `huge_pages:`, `zero_on_exit:`) from a `DYN_EXPR_REGION_CONFIG` node. */
 static void rl_extract_options(RegLower *rl, ErrStmtBuf *pre, DynExprId cfg_id,
                                const char *default_label, DynSpan span,
                                DynExprId *out_block, DynExprId *out_limit,
                                DynExprId *out_lptr, DynExprId *out_llen,
-                               DynExprId *out_from, DynExprId *out_small_pages) {
-  *out_block = rl_int(rl, DYN_TYPE_USIZE, 0, span);
-  *out_limit = rl_int(rl, DYN_TYPE_USIZE, 0, span);
-  *out_from = rl_nil(rl, DYN_TYPE_RAWPTR, span);
+                               DynExprId *out_from, DynExprId *out_small_pages,
+                               DynExprId *out_huge_pages, DynExprId *out_zero_on_exit) {
+  if (out_block) *out_block = rl_int(rl, DYN_TYPE_USIZE, 0, span);
+  if (out_limit) *out_limit = rl_int(rl, DYN_TYPE_USIZE, 0, span);
+  if (out_from) *out_from = rl_nil(rl, DYN_TYPE_RAWPTR, span);
   if (out_small_pages) *out_small_pages = DYN_NO_EXPR;
+  if (out_huge_pages) *out_huge_pages = DYN_NO_EXPR;
+  if (out_zero_on_exit) *out_zero_on_exit = DYN_NO_EXPR;
   DynExprId label_expr = DYN_NO_EXPR;
 
   if (cfg_id != DYN_NO_EXPR && rl->a->expressions[cfg_id].kind == DYN_EXPR_REGION_CONFIG) {
@@ -438,13 +443,17 @@ static void rl_extract_options(RegLower *rl, ErrStmtBuf *pre, DynExprId cfg_id,
       DynAstItem item = rl->a->items[start + i];
       DynExprId val = rl_lower_expr(rl, pre, item.expression);
       if (span_is(item.name, rl->s, "block")) {
-        *out_block = val;
+        if (out_block) *out_block = val;
       } else if (span_is(item.name, rl->s, "limit")) {
-        *out_limit = val;
+        if (out_limit) *out_limit = val;
       } else if (span_is(item.name, rl->s, "label")) {
         label_expr = val;
       } else if (span_is(item.name, rl->s, "small_pages")) {
         if (out_small_pages) *out_small_pages = val;
+      } else if (span_is(item.name, rl->s, "huge_pages")) {
+        if (out_huge_pages) *out_huge_pages = val;
+      } else if (span_is(item.name, rl->s, "zero_on_exit")) {
+        if (out_zero_on_exit) *out_zero_on_exit = val;
       } else if (span_is(item.name, rl->s, "from")) {
         /* val is `*region`: ensure parent header is initialized via dyn_region_ensure */
         DynType rptr = sema_intern_pointer(rl->a, DYN_TYPE_RAWPTR, false);
@@ -453,7 +462,7 @@ static void rl_extract_options(RegLower *rl, ErrStmtBuf *pre, DynExprId cfg_id,
             rl_nil(rl, sema_intern_pointer(rl->a, DYN_TYPE_U8, true), span),
             rl_int(rl, DYN_TYPE_USIZE, 0, span),
         };
-        *out_from = rl_call(rl, rl->fn_ensure, args, 3, DYN_TYPE_RAWPTR, span);
+        if (out_from) *out_from = rl_call(rl, rl->fn_ensure, args, 3, DYN_TYPE_RAWPTR, span);
       }
     }
   }
@@ -769,18 +778,18 @@ static DynExprId rl_dyn_array_slice(RegLower *rl, ErrStmtBuf *pre, DynExprId arr
 
 #include "sema_maps.inc"
 
-static void rl_emit_small_pages(RegLower *rl, ErrStmtBuf *pre, DynExprId hdr_raw,
-                                DynExprId sp_expr, DynSpan span) {
-  if (sp_expr == DYN_NO_EXPR || rl->fn_set_small_pages == UINT32_MAX) return;
-  DynAstExpr se = rl->a->expressions[sp_expr];
+static void rl_emit_region_flag(RegLower *rl, ErrStmtBuf *pre, uint32_t fn_id,
+                                DynExprId hdr_raw, DynExprId flag_expr, DynSpan span) {
+  if (flag_expr == DYN_NO_EXPR || fn_id == UINT32_MAX) return;
+  DynAstExpr se = rl->a->expressions[flag_expr];
   if (se.kind == DYN_EXPR_BOOL) {
     if (!se.boolean) return;
-    el_buf_push(pre, rl_stmt_expr(rl, rl_call(rl, rl->fn_set_small_pages, &hdr_raw, 1, DYN_TYPE_VOID, span), span), rl->a);
+    el_buf_push(pre, rl_stmt_expr(rl, rl_call(rl, fn_id, &hdr_raw, 1, DYN_TYPE_VOID, span), span), rl->a);
     return;
   }
   ErrStmtBuf tb; el_buf_init(&tb);
-  el_buf_push(&tb, rl_stmt_expr(rl, rl_call(rl, rl->fn_set_small_pages, &hdr_raw, 1, DYN_TYPE_VOID, span), span), rl->a);
-  el_buf_push(pre, rl_if_stmt(rl, sp_expr, &tb, NULL, span), rl->a);
+  el_buf_push(&tb, rl_stmt_expr(rl, rl_call(rl, fn_id, &hdr_raw, 1, DYN_TYPE_VOID, span), span), rl->a);
+  el_buf_push(pre, rl_if_stmt(rl, flag_expr, &tb, NULL, span), rl->a);
   el_buf_free(&tb);
 }
 
@@ -790,14 +799,16 @@ static DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
   DynSpan span = e.span;
 
   if (e.kind == DYN_EXPR_REGION_CONFIG) {
-    DynExprId blk, lim, lptr, llen, from, sp;
-    rl_extract_options(rl, pre, id, "region", span, &blk, &lim, &lptr, &llen, &from, &sp);
+    DynExprId blk, lim, lptr, llen, from, sp, hp, zoe;
+    rl_extract_options(rl, pre, id, "region", span, &blk, &lim, &lptr, &llen, &from, &sp, &hp, &zoe);
     DynExprId args[5] = {blk, lim, lptr, llen, from};
     DynExprId raw = rl_call(rl, rl->fn_new, args, 5, DYN_TYPE_RAWPTR, span);
-    if (sp != DYN_NO_EXPR) {
+    if (sp != DYN_NO_EXPR || hp != DYN_NO_EXPR || zoe != DYN_NO_EXPR) {
       uint32_t hloc = rl_new_local(rl, DYN_TYPE_RAWPTR);
       el_buf_push(pre, rl_stmt_local(rl, hloc, DYN_TYPE_RAWPTR, raw, span), rl->a);
-      rl_emit_small_pages(rl, pre, rl_name(rl, hloc, DYN_TYPE_RAWPTR, span), sp, span);
+      rl_emit_region_flag(rl, pre, rl->fn_set_small_pages, rl_name(rl, hloc, DYN_TYPE_RAWPTR, span), sp, span);
+      rl_emit_region_flag(rl, pre, rl->fn_set_huge_pages, rl_name(rl, hloc, DYN_TYPE_RAWPTR, span), hp, span);
+      rl_emit_region_flag(rl, pre, rl->fn_set_zero_on_exit, rl_name(rl, hloc, DYN_TYPE_RAWPTR, span), zoe, span);
       return rl_cast(rl, rl_name(rl, hloc, DYN_TYPE_RAWPTR, span), DYN_TYPE_REGION, span);
     }
     return rl_cast(rl, raw, DYN_TYPE_REGION, span);
@@ -1958,22 +1969,45 @@ static void rl_lower_stmt(RegLower *rl, uint32_t stmt_id, ErrStmtBuf *out) {
     }
 
     DynExprId reg_raw = rl_cast(rl, rl_name(rl, st.local_id, DYN_TYPE_REGION, span), DYN_TYPE_RAWPTR, span);
-    if (st.expression != DYN_NO_EXPR && rl->a->expressions[st.expression].kind != DYN_EXPR_REGION_CONFIG) {
-      /* Fixed caller/stack buffer: region buf[..] { ... } */
-      DynExprId buf_expr = rl_lower_expr(rl, &block, st.expression);
-      DynExprId bptr, blen, lptr, llen;
+    bool is_fixed_expr = st.expression != DYN_NO_EXPR &&
+        (rl->a->expressions[st.expression].kind != DYN_EXPR_REGION_CONFIG ||
+         rl->a->expressions[st.expression].left != DYN_NO_EXPR);
+    if (is_fixed_expr) {
+      /* Fixed caller/stack buffer: region buf[..] { ... } or region buf[..], zero_on_exit: true, label: "..." { ... } */
+      DynExprId raw_buf = rl->a->expressions[st.expression].kind == DYN_EXPR_REGION_CONFIG
+                              ? rl->a->expressions[st.expression].left
+                              : st.expression;
+      DynExprId buf_expr = rl_lower_expr(rl, &block, raw_buf);
+      DynExprId bptr, blen, lptr, llen, zoe = DYN_NO_EXPR;
       rl_emit_slice_parts(rl, &block, buf_expr, DYN_TYPE_U8, false, span, &bptr, &blen);
-      rl_emit_default_label(rl, &block, default_lbl, span, &lptr, &llen);
+      if (rl->a->expressions[st.expression].kind == DYN_EXPR_REGION_CONFIG) {
+        rl_extract_options(rl, &block, st.expression, default_lbl, span,
+                           NULL, NULL, &lptr, &llen, NULL, NULL, NULL, &zoe);
+      } else {
+        rl_emit_default_label(rl, &block, default_lbl, span, &lptr, &llen);
+      }
       DynExprId args[5] = {reg_raw, bptr, blen, lptr, llen};
       el_buf_push(&block, rl_stmt_expr(rl, rl_call(rl, rl->fn_init_buffer, args, 5, DYN_TYPE_VOID, span), span), rl->a);
+      if (zoe != DYN_NO_EXPR) {
+        DynExprId z_hdr = rl_cast(rl, rl_name(rl, st.local_id, DYN_TYPE_REGION, span), DYN_TYPE_RAWPTR, span);
+        rl_emit_region_flag(rl, &block, rl->fn_set_zero_on_exit, z_hdr, zoe, span);
+      }
     } else {
-      DynExprId blk, lim, lptr, llen, from, sp;
-      rl_extract_options(rl, &block, st.expression, default_lbl, span, &blk, &lim, &lptr, &llen, &from, &sp);
+      DynExprId blk, lim, lptr, llen, from, sp, hp, zoe;
+      rl_extract_options(rl, &block, st.expression, default_lbl, span, &blk, &lim, &lptr, &llen, &from, &sp, &hp, &zoe);
       DynExprId args[6] = {reg_raw, blk, lim, lptr, llen, from};
       el_buf_push(&block, rl_stmt_expr(rl, rl_call(rl, rl->fn_init, args, 6, DYN_TYPE_VOID, span), span), rl->a);
       if (sp != DYN_NO_EXPR) {
         DynExprId sp_hdr = rl_cast(rl, rl_name(rl, st.local_id, DYN_TYPE_REGION, span), DYN_TYPE_RAWPTR, span);
-        rl_emit_small_pages(rl, &block, sp_hdr, sp, span);
+        rl_emit_region_flag(rl, &block, rl->fn_set_small_pages, sp_hdr, sp, span);
+      }
+      if (hp != DYN_NO_EXPR) {
+        DynExprId hp_hdr = rl_cast(rl, rl_name(rl, st.local_id, DYN_TYPE_REGION, span), DYN_TYPE_RAWPTR, span);
+        rl_emit_region_flag(rl, &block, rl->fn_set_huge_pages, hp_hdr, hp, span);
+      }
+      if (zoe != DYN_NO_EXPR) {
+        DynExprId z_hdr = rl_cast(rl, rl_name(rl, st.local_id, DYN_TYPE_REGION, span), DYN_TYPE_RAWPTR, span);
+        rl_emit_region_flag(rl, &block, rl->fn_set_zero_on_exit, z_hdr, zoe, span);
       }
     }
 
@@ -2403,6 +2437,8 @@ static void sema_lower_regions_all(Sema *sema, DynAstProgram *a, const DynSource
       .fn_alloc = prelude_function(a, s, "dyn_region_alloc"),
       .fn_try_alloc = prelude_function(a, s, "dyn_region_try_alloc"),
       .fn_set_small_pages = prelude_function(a, s, "dyn_region_set_small_pages"),
+      .fn_set_huge_pages = prelude_function(a, s, "dyn_region_set_huge_pages"),
+      .fn_set_zero_on_exit = prelude_function(a, s, "dyn_region_set_zero_on_exit"),
       .fn_alloc_buf = prelude_function(a, s, "dyn_region_alloc_buf"),
       .fn_realloc_buf = prelude_function(a, s, "dyn_region_realloc_buf"),
       .fn_free_buf = prelude_function(a, s, "dyn_region_free_buf"),

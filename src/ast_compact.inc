@@ -1476,27 +1476,23 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
       else st.expression = compact_expr(c, s, a, errors); /* positional buffer expr */
     }
     if (opt_count > 0) {
-      if (st.expression != DYN_NO_EXPR) {
-        compact_diagnostic(n, s, errors, "cannot mix a fixed buffer with named region options");
-      } else {
-        DynAstItem *tmp = calloc(opt_count, sizeof(*tmp));
-        if (!tmp) { a->allocation_failed = true; return 0; }
-        uint32_t got = 0;
-        for (CompactNode c = compact_first(n); !compact_null(c) && compact_kind(c) != SRC_BLOCK; c = compact_next(c)) {
-          if (compact_kind(c) != EXP_MEMBER) continue;
-          CompactNode fn = compact_child(c, 0), fv = compact_child(c, 1);
-          tmp[got++] = (DynAstItem){.name = compact_span(fn), .expression = compact_expr(fv, s, a, errors)};
-        }
-        DynAstExpr cfg = {.kind = DYN_EXPR_REGION_CONFIG, .type = DYN_TYPE_REGION, .span = st.span,
-                          .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
-                          .item_start = (uint32_t)a->item_count, .item_count = got};
-        for (uint32_t i = 0; i < got; ++i)
-          if (reserve_item(a)) a->items[a->item_count++] = tmp[i];
-        free(tmp);
-        if (reserve_expr(a)) {
-          st.expression = (uint32_t)a->expression_count;
-          a->expressions[a->expression_count++] = cfg;
-        }
+      DynAstItem *tmp = calloc(opt_count, sizeof(*tmp));
+      if (!tmp) { a->allocation_failed = true; return 0; }
+      uint32_t got = 0;
+      for (CompactNode c = compact_first(n); !compact_null(c) && compact_kind(c) != SRC_BLOCK; c = compact_next(c)) {
+        if (compact_kind(c) != EXP_MEMBER) continue;
+        CompactNode fn = compact_child(c, 0), fv = compact_child(c, 1);
+        tmp[got++] = (DynAstItem){.name = compact_span(fn), .expression = compact_expr(fv, s, a, errors)};
+      }
+      DynAstExpr cfg = {.kind = DYN_EXPR_REGION_CONFIG, .type = DYN_TYPE_REGION, .span = st.span,
+                        .left = st.expression, .right = DYN_NO_EXPR,
+                        .item_start = (uint32_t)a->item_count, .item_count = got};
+      for (uint32_t i = 0; i < got; ++i)
+        if (reserve_item(a)) a->items[a->item_count++] = tmp[i];
+      free(tmp);
+      if (reserve_expr(a)) {
+        st.expression = (uint32_t)a->expression_count;
+        a->expressions[a->expression_count++] = cfg;
       }
     }
     compact_block(block, s, a, errors, loop_depth, &st.body_start, &st.body_count);

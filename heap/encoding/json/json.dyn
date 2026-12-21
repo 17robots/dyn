@@ -202,7 +202,7 @@ pub fn valid_bytes(source: []const u8) bool {
 // Decodes the string at the cursor into the active region (or borrows source when
 // cursor.borrow is set and the string contains no escapes). A malformed string
 // leaves the cursor at the start of its text and sets failed.
-fn decoded_string(cursor: *Cursor) []const u8 in region out {
+fn decoded_string_owned(cursor: *Cursor) []const u8 in region out {
   source := cursor.source
   if cursor.at >= source.len || source[cursor.at] != '"' { return failed_string(cursor) }
   cursor.at += 1
@@ -212,11 +212,10 @@ fn decoded_string(cursor: *Cursor) []const u8 in region out {
   if end == source.len { return failed_string(cursor) }
   if end == start {
     cursor.at = end + 1
-    return source[start..end]
+    return #cast([]const u8, "")
   }
   if body.escape == end {
     cursor.at = end + 1
-    if cursor.borrow { return source[start..end] }
     output := #alloc([]u8, end - start)
     _ = slice.copy(output, source[start..end])
     return output
@@ -233,12 +232,40 @@ fn decoded_string(cursor: *Cursor) []const u8 in region out {
   }
 }
 
-fn failed_string(cursor: *Cursor) []const u8 {
-  cursor.failed = true
-  return cursor.source[..0]
+fn decoded_string_borrowed(cursor: *Cursor) []const u8 in region out {
+  source := cursor.source
+  if cursor.at >= source.len || source[cursor.at] != '"' { return failed_string(cursor) }
+  cursor.at += 1
+  start := cursor.at
+  body := scan.string_body(source, start)
+  end := body.end
+  if end == source.len { return failed_string(cursor) }
+  if end == start {
+    cursor.at = end + 1
+    return #cast([]const u8, "")
+  }
+  if body.escape == end {
+    cursor.at = end + 1
+    return source[start..end]
+  }
+  region scratch {
+    output := #alloc([]u8, end - start)
+    decoded := scan.unescape(output, source[start..end]) catch {
+      return failed_string(cursor)
+    }
+    cursor.at = end + 1
+    in out {
+      return #clone(output[..decoded])
+    }
+  }
 }
 
-fn parse_node(cursor: *Cursor, depth: usize) *Value in region {
+fn failed_string(cursor: *Cursor) []const u8 {
+  cursor.failed = true
+  return #cast([]const u8, "")
+}
+
+fn parse_node_owned(cursor: *Cursor, depth: usize) *Value in region {
   skip(cursor)
   if cursor.at >= cursor.source.len { return nil }
   byte := cursor.source[cursor.at]
@@ -258,7 +285,7 @@ fn parse_node(cursor: *Cursor, depth: usize) *Value in region {
     return bool_node
   }
   if byte == '"' {
-    content := decoded_string(cursor)
+    content := decoded_string_owned(cursor)
     if cursor.failed { return nil }
     string_node := node(.String)
     string_node.text = #cast(str, content)
@@ -282,15 +309,92 @@ fn parse_node(cursor: *Cursor, depth: usize) *Value in region {
       return container
     }
     for {
-      key: []const u8 = cursor.source[..0]
+      key: []const u8
       if object {
-        key = decoded_string(cursor)
+        key = decoded_string_owned(cursor)
         if cursor.failed { return nil }
         skip(cursor)
         if cursor.at >= cursor.source.len || cursor.source[cursor.at] != ':' { return nil }
         cursor.at += 1
       }
-      child := parse_node(cursor, depth + 1)
+      child := parse_node_owned(cursor, depth + 1)
+      if child == nil { return nil }
+      child.key = #cast(str, key)
+      append(container, child)
+      skip(cursor)
+      if cursor.at >= cursor.source.len { return nil }
+      if cursor.source[cursor.at] == closing {
+        cursor.at += 1
+        return container
+      }
+      if cursor.source[cursor.at] != ',' { return nil }
+      cursor.at += 1
+      skip(cursor)
+    }
+  }
+  start := cursor.at
+  if !number(cursor) { return nil }
+  number_node := node(.Number)
+  raw_num := cursor.source[start..cursor.at]
+  num_copy := #alloc([]u8, raw_num.len)
+  _ = slice.copy(num_copy, raw_num)
+  number_node.text = #cast(str, num_copy)
+  return number_node
+}
+
+fn parse_node_borrowed(cursor: *Cursor, depth: usize) *Value in region {
+  skip(cursor)
+  if cursor.at >= cursor.source.len { return nil }
+  byte := cursor.source[cursor.at]
+  if byte == 'n' {
+    if !literal(cursor, "null") { return nil }
+    return node(.Null)
+  }
+  if byte == 't' || byte == 'f' {
+    truth := byte == 't'
+    if truth {
+      if !literal(cursor, "true") { return nil }
+    } else {
+      if !literal(cursor, "false") { return nil }
+    }
+    bool_node := node(.Bool)
+    bool_node.boolean = truth
+    return bool_node
+  }
+  if byte == '"' {
+    content := decoded_string_borrowed(cursor)
+    if cursor.failed { return nil }
+    string_node := node(.String)
+    string_node.text = #cast(str, content)
+    return string_node
+  }
+  if byte == '[' || byte == '{' {
+    if depth >= MaximumDepth { return nil }
+    object := byte == '{'
+    cursor.at += 1
+    container := node(.Array)
+    if object {
+      container.kind = .Object
+    }
+    skip(cursor)
+    closing: u8 = ']'
+    if object {
+      closing = '}'
+    }
+    if cursor.at < cursor.source.len && cursor.source[cursor.at] == closing {
+      cursor.at += 1
+      return container
+    }
+    for {
+      key: []const u8
+      if object {
+        key = decoded_string_borrowed(cursor)
+        if cursor.failed { return nil }
+        skip(cursor)
+        if cursor.at >= cursor.source.len || cursor.source[cursor.at] != ':' { return nil }
+        cursor.at += 1
+      }
+      child := parse_node_borrowed(cursor, depth + 1)
       if child == nil { return nil }
       child.key = #cast(str, key)
       append(container, child)
@@ -312,9 +416,9 @@ fn parse_node(cursor: *Cursor, depth: usize) *Value in region {
   return number_node
 }
 
-// Nodes, decoded strings, and object keys live in the active region. Number text
-// borrows source. Source must outlive uses of number text. Malformed input fails
-// with Invalid at the offending byte.
+// Nodes, decoded strings, object keys, and number text all live in the active
+// region; the returned tree does not borrow source. Malformed input fails with
+// Invalid at the offending byte.
 pub fn parse(source: str) *const Value!parse.ParseErr in region {
   return try parse_bytes(#cast([]const u8, source))
 }
@@ -322,15 +426,15 @@ pub fn parse(source: str) *const Value!parse.ParseErr in region {
 // Like parse, on a raw UTF-8 byte slice.
 pub fn parse_bytes(source: []const u8) *const Value!parse.ParseErr in region {
   cursor := Cursor{ source: source, at: 0 }
-  root := parse_node(&cursor, 0)
+  root := parse_node_owned(&cursor, 0)
   skip(&cursor)
   if root == nil || cursor.at != source.len { fail .Invalid(cursor.at) }
   return root
 }
 
-// Like parse, but unescaped strings and object keys borrow source directly
-// instead of copying into the active region. Escaped strings are still decoded
-// into the active region. Keep source alive for as long as the parsed Value tree is read.
+// Like parse, but unescaped strings, object keys, and number text borrow source
+// directly instead of copying into the active region. Escaped strings are still
+// decoded into the active region. Keep source alive while the parsed Value tree is read.
 pub fn parse_borrowed(source: str) *const Value!parse.ParseErr in region {
   return try parse_borrowed_bytes(#cast([]const u8, source))
 }
@@ -338,7 +442,7 @@ pub fn parse_borrowed(source: str) *const Value!parse.ParseErr in region {
 // Like parse_borrowed, on a raw UTF-8 byte slice.
 pub fn parse_borrowed_bytes(source: []const u8) *const Value!parse.ParseErr in region {
   cursor := Cursor{ source: source, at: 0, borrow: true }
-  root := parse_node(&cursor, 0)
+  root := parse_node_borrowed(&cursor, 0)
   skip(&cursor)
   if root == nil || cursor.at != source.len { fail .Invalid(cursor.at) }
   return root

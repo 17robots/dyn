@@ -4,9 +4,11 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.88
+## Release 0.1.0-preview.89
 
-- **Standard library, UI & vendor performance (`std/`, `heap/`, `vendor/`):** - Allocate `std/net/http/evented` per-connection buffers lazily and wake idle workers via `event.wake` on `stop()`, eliminating ~37.5 MiB/worker upfront allocation and permanent 10 Hz idle wakeups.
+- **Region runtime & memory defaults (`runtime/support/`, `src/sema.c`, `src/parser.c`, `src/sema_regions.inc`):** - Add `zero_on_exit: true` for lexical, struct-owned, and fixed stack-buffer regions: volatile-scrubs touched bytes (`0..high_water_mark`) on scope exit, `#clear`, and container free, propagates across `#adopt`, and skips redundant zeroing on recycle (`blk.touched = 0`).
+- **Owned vs. borrowed parsing (`heap/encoding/json`, `heap/strings`):** - Keep `json.parse` / `json.parse_bytes` and `strings.split_owned` 100% self-contained in the caller's region; statically reject escaping results from `json.parse_borrowed` and `strings.split` via `#tie(return, dep)`.
+- **New `dyn vet` region guards & unified guide (`src/sema.c`, `docs/guide/memory.md`, `src/guide.inc`):** - Add 9 static `dyn vet` region guards catching `zero_on_exit: true` on large (`>= 1 MiB`), `huge_pages: true`, large-`#reserve` (`> 16 KiB`), or process-lifetime `main()` regions; redundant `small_pages: true`; no-op `huge_pages: true`; `block > limit`; oversized (`>= 64 KiB`) fixed stack-buffer regions; and LIFO `defer`-before-`region` use-after-free bugs.
 
 ## Language lexicon
 
@@ -52,7 +54,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **168 modules** (3,799 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **168 modules** (3,800 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |

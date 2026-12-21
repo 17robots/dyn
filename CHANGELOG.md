@@ -13,6 +13,18 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.89
+
+- **Region runtime & memory defaults (`runtime/support/`, `src/sema.c`, `src/parser.c`, `src/sema_regions.inc`):**
+  - Add `zero_on_exit: true` for lexical, struct-owned, and fixed stack-buffer regions: volatile-scrubs touched bytes (`0..high_water_mark`) on scope exit, `#clear`, and container free, propagates across `#adopt`, and skips redundant zeroing on recycle (`blk.touched = 0`).
+  - Default Linux region mappings to 4 KiB pages (`MADV_NOHUGEPAGE`), making `huge_pages: true` opt-in for dense `>= 2 MiB` compute arenas instead of requiring `small_pages: true`.
+  - Add cross-thread block recycling via a bounded central `region_overflow_blocks` transfer list, and include `[<label>]` in runtime region pin panic diagnostics.
+- **Owned vs. borrowed parsing (`heap/encoding/json`, `heap/strings`):**
+  - Keep `json.parse` / `json.parse_bytes` and `strings.split_owned` 100% self-contained in the caller's region; statically reject escaping results from `json.parse_borrowed` and `strings.split` via `#tie(return, dep)`.
+- **New `dyn vet` region guards & unified guide (`src/sema.c`, `docs/guide/memory.md`, `src/guide.inc`):**
+  - Add 9 static `dyn vet` region guards catching `zero_on_exit: true` on large (`>= 1 MiB`), `huge_pages: true`, large-`#reserve` (`> 16 KiB`), or process-lifetime `main()` regions; redundant `small_pages: true`; no-op `huge_pages: true`; `block > limit`; oversized (`>= 64 KiB`) fixed stack-buffer regions; and LIFO `defer`-before-`region` use-after-free bugs.
+  - Consolidate the canonical Region & Memory Guide (`dyn guide memory`) around the 4 compiler-enforced rules, 6 lifetime tiers (T0–T5), and 12 architecture rules.
+
 ## 0.1.0-preview.88
 
 - **Compiler & LSP performance (`src/sema.c`, `src/lsp_*.c`, `src/analysis_cache.c`, `src/source.c`):**
