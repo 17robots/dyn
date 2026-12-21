@@ -520,6 +520,7 @@ def inspect(path, debug):
         b'dyn_region_new', b'dyn_region_ensure', b'dyn_region_destroy',
         b'dyn_region_pin', b'dyn_region_unpin', b'dyn_region_alloc',
         b'dyn_region_try_alloc', b'dyn_region_set_small_pages',
+        b'dyn_region_set_huge_pages', b'dyn_region_set_zero_on_exit',
         b'dyn_region_alloc_buf', b'dyn_region_realloc_buf', b'dyn_region_free_buf',
         b'dyn_region_clear', b'dyn_region_adopt', b'dyn_region_clone_bytes',
         b'dyn_region_memmove', b'dyn_region_map_seed', b'dyn_region_hash_bytes',
