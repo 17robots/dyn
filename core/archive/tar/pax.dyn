@@ -2,9 +2,8 @@ use parse "core/parse"
 use bytes "core/bytes"
 
 struct Overrides { path: []const u8, link: []const u8, size: u64, has_path: bool, has_link: bool, has_size: bool, delete_size: bool }
-// offset is the position after the last entry. ended turns true when next
-// returns no entry, at the end of the archive or after a failure.
-pub struct ArchiveReader { source: []const u8, offset: usize, defaults: Overrides, ended: bool }
+// offset is the position after the last entry; item holds the current entry when next returns true.
+pub struct ArchiveReader { source: []const u8, offset: usize, defaults: Overrides, item: Entry }
 pub fn reader(source: []const u8) ArchiveReader {
   return ArchiveReader{ source: source }
 }
@@ -91,7 +90,7 @@ fn apply_overrides(entry: *Entry, values: Overrides) {
 // A failed call leaves both offset and persistent PAX defaults unchanged, so
 // it fails again the same way. Malformed or truncated input fails with
 // Invalid at the offending header (or the end, for truncation).
-pub fn next(state: *ArchiveReader) Entry!parse.ParseErr {
+pub fn next(state: *ArchiveReader) bool!parse.ParseErr {
   cursor := state.offset
   global := state.defaults
   local := Overrides{}
@@ -126,7 +125,8 @@ pub fn next(state: *ArchiveReader) Entry!parse.ParseErr {
     if !extension {
       state.offset = cursor
       state.defaults = global
-      return entry
+      state.item = entry
+      return true
     }
     ext_count += 1
     if ext_count > 64 { fail malformed(state, record_start) }
@@ -156,7 +156,7 @@ fn malformed(state: *ArchiveReader, offset: usize) parse.ParseErr {
   _ = archive_ended(state)
   return .Invalid(offset)
 }
-fn archive_ended(state: *ArchiveReader) Entry {
-  state.ended = true
-  return Entry{}
+fn archive_ended(state: *ArchiveReader) bool {
+  state.item = Entry{}
+  return false
 }

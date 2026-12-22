@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Constant-time checks for the secret-handling code in core/crypto and
-heap/encoding/base64, in release and debug builds.
+core/encoding/base64, in release and debug builds.
 
 Instruction level: tests/ct-trace.c, a QEMU plugin, hashes every
 instruction address and every memory access address of one call, and each

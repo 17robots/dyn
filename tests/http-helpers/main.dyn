@@ -1,6 +1,6 @@
-// Prints the results of std/net/http and heap/encoding/json helpers, one per
+// Prints the results of std/net/http and core/encoding/json helpers, one per
 // line, for tests/http-helpers.py to compare.
-use "heap/encoding/json"
+use "core/encoding/json"
 use "core/io"
 use "std/console"
 use "std/net/http"
@@ -125,14 +125,15 @@ fn main() {
   form := request("POST /up HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary=B\r\nContent-Length: 163\r\n\r\n--B\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhi\r\n--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nx\r\ny\r\n--B--\r\n")
   parts := http.multipart(&form) catch { #panic("multipart") }
   for true {
-    part := http.next_part(&parts) catch err {
+    more := http.next_part(&parts) catch err {
       console.println("parts end {}", kind(err))
       break
     }
-    if parts.ended {
+    if !more {
       console.println("parts end Ok")
       break
     }
+    part := parts.item
     console.println("part {} {} {} {}", part.name, part.filename, part.content_type, part.body.len)
   }
   out := json.writer(storage[..])

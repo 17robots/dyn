@@ -101,7 +101,7 @@ fn describe(p: *const Player) {
 fn structs() {
   hero := Player{ name: "ada", health: 10 }   // omitted fields take defaults or zero
   fresh: Player                               // health 100: declarations use defaults too
-  hero.position = Vec2{ x: 3.0, y: 4.0 }      // a literal always names its type
+  hero.position = .{ x: 3.0, y: 4.0 }      // a literal always names its type
   heal(&hero, 5)
   describe(&hero)
   console.println("distance^2 {}", length_squared(hero.position))
@@ -184,7 +184,7 @@ fn enums() {
   console.println("color tag {} op is Sub {} errno {}", #cast(u32, c), op == .Sub, #cast(i32, Errno.Io))
   circle := Shape.Circle(2.0)
   grow(&circle)
-  console.println("areas {} {}", area(circle), area(.Rect(Vec2{ x: 2.0, y: 3.0 })))
+  console.println("areas {} {}", area(circle), area(.Rect(.{ x: 2.0, y: 3.0 })))
   console.println("{}", circle)               // a variant prints with its payload
   number: f64 = 1.0
   console.println("1.0 as bits {}", #bitcast(u64, number)) // same-size numbers only
@@ -322,13 +322,16 @@ fn memory() {
 // No exceptions. A function that can fail returns T!E: a value or an error
 // enum. try passes the failure up, catch handles it there, and case picks
 // out the kinds that matter.
-fn read_config() in region {
-  // break value ends a catch block with the catch's value: report the
-  // failure, then go on with a default.
-  port := parse.value<u16>("80x") catch {
+fn parse_port(text: str) u16 {
+  return parse.value<u16>(text) catch {
     console.println("bad port, using 8080")
-    break 8080
+    return 8080
   }
+}
+
+fn read_config() in region {
+  // catch handles the failure: report it and return a default from a helper.
+  port := parse_port("80x")
   console.println("port {}", port)
   text := files.read_all("does-not-exist.conf", 1 << 20) catch err {
     case err {

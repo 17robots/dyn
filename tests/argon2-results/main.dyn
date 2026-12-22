@@ -4,7 +4,7 @@
 use "core/bytes"
 use "core/crypto/blake2b"
 use "core/crypto/password"
-use "heap/encoding/hex"
+use "core/encoding/hex"
 use "std/console"
 use "core/parse"
 use "std/process"

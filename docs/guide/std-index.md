@@ -410,15 +410,34 @@ needs an operating system.
 
 ## core/archive/tar
 
-- `struct ArchiveReader { source: []const u8, offset: usize, defaults: Overrides, ended: bool }`: offset is the position after the last entry.
+- `struct ArchiveReader { source: []const u8, offset: usize, defaults: Overrides, item: Entry }`: offset is the position after the last entry;
 - `fn reader(source: []const u8) ArchiveReader`
-- `fn next(state: *ArchiveReader) Entry!parse.ParseErr`: Names and payload borrow source.
+- `fn next(state: *ArchiveReader) bool!parse.ParseErr`: Names and payload borrow source.
 - `struct Entry { name: []const u8, prefix: []const u8, link_name: []const u8, size: u64, kind: u8, data: []const u8, }`
-- `nocopy struct StreamReader { source_reader: io.Reader, metadata: []u8, spare: []u8, metadata_used: usize, defaults: Overrides, header_storage: []u8, remaining: u64, padding: u64, active: bool, // Turns true when next_stream returns no entry, at the end of the archive // or after a failure. ended: bool, offset: usize, failed: bool, failure: io.IoErr, }`
+- `nocopy struct StreamReader { source_reader: io.Reader, metadata: []u8, spare: []u8, metadata_used: usize, defaults: Overrides, header_storage: []u8, remaining: u64, padding: u64, active: bool, // Set after the archive ends so subsequent next_stream calls return false. done: bool, offset: usize, failed: bool, failure: io.IoErr, item: StreamEntry, }`
 - `struct StreamEntry { name: []const u8, prefix: []const u8, link_name: []const u8, size: u64, typeflag: u8, offset: usize, }`: typeflag is the TAR protocol byte.
 - `fn stream_reader(input: io.Reader, header_storage: []u8, metadata: []u8) StreamReader`: Header and metadata storage must not overlap;
-- `fn next_stream(state: *StreamReader) StreamEntry!io.IoErr`: Input, header, and metadata storage must be disjoint.
+- `fn next_stream(state: *StreamReader) bool!io.IoErr`: Input, header, and metadata storage must be disjoint.
 - `fn read_stream(state: *StreamReader, destination: []u8) usize!io.IoErr`: Reads the current entry's payload incrementally;
+
+## core/archive/zip
+
+- `fn open_checked(source: []const u8) ArchiveReader!io.IoErr`: Checks directory framing and every local-header/descriptor relationship up front.
+- `struct Entry { name: []const u8, payload: []const u8, method: u16, flags: u16, checksum: u32, compressed_size: usize, uncompressed_size: usize, directory: bool, }`
+- `struct ArchiveReader { source: []const u8, offset: usize, indexed: bool, directory_start: usize, directory_end: usize, remaining: usize, failed: bool, failure: io.IoErr, item: Entry }`: After a failure a reader stays failed: next fails the same way again.
+- `nocopy struct StreamReader { source_reader: io.Reader, header_storage: []u8, name_storage: []u8, payload_storage: []u8, done: bool, offset: usize, failed: bool, failure: io.IoErr, item: Entry, }`
+- `fn stream_reader(input: io.Reader, header_storage: []u8, name_storage: []u8, payload_storage: []u8) StreamReader`: The three storages must not overlap;
+- `fn next_stream(state: *StreamReader) bool!io.IoErr`: Reads one local-file entry from a stream.
+- `fn open(source: []const u8) ArchiveReader`
+- `fn next(state: *ArchiveReader) bool!io.IoErr`: Reads the next entry of an archive in memory, with the same failures as next_stream.
+- `fn extract(archive_entry: Entry) []u8!io.IoErr in region out`: The entry's bytes, decompressed and checksum-verified, in the active region.
+
+## core/audio/wav
+
+- `enum Encoding { Pcm8, Pcm16, Pcm24, Pcm32, Float32 }`
+- `struct Audio { samples: []f32, rate: u32, channels: u16, channel_mask: u32 }`: Interleaved normalized samples;
+- `fn decode(source: []const u8) Audio!parse.ParseErr in region`: RIFF WAVE: PCM 8/16/24/32 and IEEE float 32/64, including extensible subformats.
+- `fn encode(audio: *const Audio, encoding: Encoding) []u8!io.IoErr in region`: Integer encoding clamps to [-1,1] and rounds ties toward positive infinity.
 
 ## core/bufio
 
@@ -485,13 +504,103 @@ needs an operating system.
 - `fn prepare(needle: []const u8, table: []usize) Pattern!`: A table shorter than needle fails and is left untouched.
 - `fn find(pattern: Pattern, text: []const u8) usize!`: First byte offset, or fails on a miss.
 
+## core/c
+
+- `type long = i32`: wasm32 Basic C ABI.
+- `type unsigned_long = u32`
+- `type char = i8`
+- `type signed_char = i8`: C ABI names.
+- `type unsigned_char = u8`
+- `type short = i16`
+- `type unsigned_short = u16`
+- `type int = i32`
+- `type unsigned_int = u32`
+- `type long_long = i64`
+- `type unsigned_long_long = u64`
+- `type float = f32`
+- `type double = f64`
+- `type size = usize`
+- `type ptrdiff = isize`
+- `type intptr = isize`
+- `type uintptr = usize`
+- `type intmax = i64`
+- `type uintmax = u64`
+- `type string = *const u8`
+- `type mutable_string = *u8`
+- `type pointer = rawptr`
+- `fn string_length(value: string, maximum: usize) usize`: Bounded scan: never reads beyond `maximum`;
+- `fn bytes_from_string(value: string, maximum: usize) []const u8!io.IoErr`: The bytes of a NUL-terminated string, borrowed.
+- `fn array<T>(pointer: *const T, count: usize) []const T`: count elements from a C pointer, borrowed and read-only: the view is good for as long as the C side keeps the memory.
+- `fn array_mut<T>(pointer: *T, count: usize) []T`: array, writable, for buffers the C side lends to be filled.
+- `fn errno_from_result(value: isize) isize`
+- `fn succeeded(value: isize) bool`
+- `fn string_into(destination: []u8, source: []const u8) string!io.IoErr`: Raw C-ABI scratch conversion.
+- `fn string_from_bytes(source: []const u8) string!io.IoErr in region`: source with a NUL appended, in the active region.
+- `fn cstr_length(value: cstr, maximum: usize) usize`
+- `fn bytes_from_cstr(value: cstr, maximum: usize) []const u8!io.IoErr`
+- `fn cstr_to(destination: []u8, source: []const u8) cstr!io.IoErr`
+- `fn cstr_from_bytes(source: []const u8) cstr!io.IoErr in region`
+- `fn str_from_cstr(value: cstr, maximum: usize) str!io.IoErr`
+- `fn cstr_from_str(source: str) cstr!io.IoErr in region`
+- `fn cstr_from_str_to(destination: []u8, source: str) cstr!io.IoErr`
+- `type char = u8`: Default C ABI;
+- `type long = i64`
+- `type unsigned_long = u64`
+
+## core/compress/deflate
+
+- `struct Progress { written: usize, consumed: usize, ended: bool, full: bool }`: One step of an incremental codec.
+- `nocopy struct Decoder { engine: InflateState, source_reader: io.Reader, compressed_storage: []u8, output_storage: []u8, compressed_used: usize, offset: usize, source_ended: bool, finished: bool, // The first failure; every later read fails with it. failed: bool, failure: io.IoErr, gzip: bool, phase: u8, flags: u8, extra: usize, header_crc: u32, checksum: u32, member_size: u32, members: usize, }`: Both buffers and this state must remain alive and disjoint while reading.
+- `fn decoder(input: io.Reader, compressed_bytes: []u8, history: []u8) Decoder`
+- `struct GzipHeader { phase: u8, flags: u8, extra: usize, crc: u32, invalid: bool }`: A gzip member header (RFC 1952) read in pieces: each step takes what it can of the bytes it is given and keeps its place, so a name or ...
+- `fn gzip_header_step(header: *GzipHeader, input: []const u8) usize`: Reads header bytes from input;
+- `fn decoder_reader(state: *Decoder) io.Reader`
+- `fn deflate_stored_chunk(destination: []u8, input: []const u8, final: bool) Progress`: Emits byte-aligned stored DEFLATE blocks.
+- `struct InflateState { reader: Bits, literal: Huffman, distance: Huffman, stage: u8, final: u32, stored: usize, written: usize, output_full: bool, // failed: the input is malformed. full: a whole-buffer resume ran out of // destination; give it a larger one. failed: bool, full: bool, }`: State retains block trees and bit position.
+- `fn resume(state: *InflateState, destination: []u8, input: []const u8) Progress!parse.ParseErr`: Decodes input, a prefix of one DEFLATE stream that grows from call to call, into destination, which keeps what earlier calls wrote.
+- `struct Inflated { value: []u8, consumed: usize }`: Output in the active region and the input bytes used.
+- `fn decompress(input: []const u8) Inflated!parse.ParseErr in region out`: RFC 1951 stored, fixed-Huffman, and dynamic-Huffman DEFLATE, into the active region.
+- `const MinLevel: i32 = 1`
+- `const MaxLevel: i32 = 9`
+- `const DefaultLevel: i32 = 6`
+- `struct Encoder { head: [HashSize]u32, previous: [WindowSize]u32, // Block symbols: length 0 is a literal byte in value, otherwise a match of // length bytes at distance value. lengths: [BlockSymbols]u16, values: [BlockSymbols]u16, symbol_count: usize, // Small inputs use fewer hash bits: less table to clear per call. hash_shift: u32, literal_counts: [LiteralCodes]u32, distance_counts: [DistanceCodes]u32, literal_lengths: [LiteralCodes]u8, distance_lengths: [DistanceCodes]u8, literal_codes: [LiteralCodes]u16, distance_codes: [DistanceCodes]u16, length_symbol: [MaxMatch + 1]u8, distance_symbol: [512]u8, // Huffman construction scratch, for up to LiteralCodes leaves. order: [LiteralCodes]u16, weights: [2 * LiteralCodes]u32, parents: [2 * LiteralCodes]u16, depths: [2 * LiteralCodes]u8, }`: Workspace for deflate.
+- `fn compress_bound(size: usize) usize`: Bytes enough for any input of size bytes at any level: stored blocks of at most 65535 bytes, five bytes of header each, plus one block's ...
+- `fn compress_to(destination: []u8, source: []const u8, level: i32, encoder: *Encoder) []u8!`: Raw DEFLATE stream of source into destination at level (1-9;
+- `fn compress(source: []const u8, level: i32) []u8 in region out`: compress_to with the output in the active region.
+
+## core/compress/gzip
+
+- `fn decompress(source: []const u8) deflate.Inflated!parse.ParseErr in region out`: One member, into the active region;
+- `struct State { engine: deflate.InflateState, stage: u8, at: usize, flags: u8 }`: A single member decoded from a growing prefix of input, as for deflate.InflateState.
+- `fn resume(state: *State, destination: []u8, input: []const u8) deflate.Progress!parse.ParseErr`: Decodes the member in input, which grows from call to call, into destination.
+- `fn decoder(input: io.Reader, compressed_bytes: []u8, history: []u8) deflate.Decoder`: Reads concatenated members through EOF, verifying every header/trailer.
+- `fn decoder_reader(state: *deflate.Decoder) io.Reader`
+- `fn compress_bound(size: usize) usize`: Destination bytes that always hold compress_to's output for size bytes.
+- `fn compress_to(destination: []u8, source: []const u8, level: i32, encoder: *deflate.Encoder) []u8!`: One gzip member holding source, compressed at level (1-9, see core/compress/deflate) into destination;
+- `fn compress(source: []const u8, level: i32) []u8 in region out`: compress_to with the output in the active region.
+
+## core/container/chain
+
+- `fn slots<T>(count: usize) []*T in region`: Returns count empty slots from the active region.
+- `fn find<T>(slots: []*T, hash: u64, key: []const u8) *T!`: Finds the node with this hash and key, or fails when absent.
+- `fn insert<T>(slots: []*T, node: *T)`: Adds node at the front of its chain.
+- `fn remove<T>(slots: []*T, node: *T) bool`: Unlinks node from its chain.
+
+## core/container/chunk
+
+- `struct Chunk<T> { next: *Chunk<T>, count: usize, items: [64]T }`
+- `nocopy struct List<T> { first: *Chunk<T>, last: *Chunk<T>, total: usize }`
+- `fn push<L, E>(list: *L, value: E) *E in region`: Appends value and returns its stable address.
+- `fn at<T, L>(list: *const L, index: usize) *T!`: Element number index, or fails when index is past the end.
+- `fn to_slice<T, L>(list: *const L) []T in region`: Copies every element, in order, into one new contiguous slice in the active region.
+
 ## core/container/list
 
 - `fn sll_stack_push<T>(first: **T, node: *T)`: Singly linked stack through next.
-- `fn sll_stack_pop<T>(first: **T, nil_node: *const T) *T`: Pops the top node, or returns nil_node when the stack is empty.
+- `fn sll_stack_pop<T>(first: **T) *T!`: Pops the top node, or fails when the stack is empty.
 - `fn sll_queue_push<T>(first, last: **T, node: *T)`: Singly linked queue through next: push at the back, pop from the front.
 - `fn sll_queue_push_front<T>(first, last: **T, node: *T)`
-- `fn sll_queue_pop<T>(first, last: **T, nil_node: *const T) *T`: Pops the front node, or returns nil_node when the queue is empty.
+- `fn sll_queue_pop<T>(first, last: **T) *T!`: Pops the front node, or fails when the queue is empty.
 - `fn dll_push_back<T>(first, last: **T, node: *T)`: Doubly linked list through next and prev.
 - `fn dll_push_front<T>(first, last: **T, node: *T)`
 - `fn dll_insert_after<T>(first, last: **T, after: *T, node: *T)`: Inserts node directly after after, which must already be in the list.
@@ -499,7 +608,39 @@ needs an operating system.
 - `fn tree_push_child<T>(parent: *T, node: *T)`: Trees: each node has parent, first, last, next and prev.
 - `fn tree_remove<T>(node: *T)`: Detaches node from its parent.
 - `fn free_push<T>(first_free: **T, node: *T)`: Free lists through free_next, a link separate from next so that freeing a node cannot corrupt another list it is still in.
-- `fn free_pop<T>(first_free: **T, nil_node: *const T) *T`: Takes a node back from the free list, or returns nil_node when it is empty.
+- `fn free_pop<T>(first_free: **T) *T!`: Takes a node back from the free list, or fails when it is empty.
+
+## core/container/pool
+
+- `struct Handle { index: u32, generation: u32 }`: A reference to one slot.
+- `enum PoolErr { Missing, Full }`: Missing: the handle's slot was removed (and maybe reused), or the handle is zero or from another pool.
+- `nocopy struct Pool<T> { items: []T, generations: []u32, // The next free slot after this one while it is free; NoSlot at the end. links: []u32, free_first: u32, free_last: u32, // Live slots. count: usize, }`
+- `fn make<T>(capacity: usize) Pool<T> in region`: Returns a pool of capacity free slots in the active region.
+- `fn add<T>(pool: *Pool<T>, value: T) Handle!PoolErr`: Stores value in a free slot and returns its handle.
+- `fn get<T>(pool: *const Pool<T>, handle: Handle) T!PoolErr`: A copy of the value handle refers to.
+- `fn get_ref<T>(pool: *Pool<T>, handle: Handle) *T!PoolErr`: The address of the value handle refers to, which stays the value's until its slot is removed.
+- `fn is_live<T>(pool: *const Pool<T>, handle: Handle) bool`: Whether handle still refers to a live value.
+- `fn remove<T>(pool: *Pool<T>, handle: Handle)`: Frees handle's slot, so every copy of the handle stops resolving.
+- `fn clear<T>(pool: *Pool<T>)`: Removes every live value, keeping the slots and invalidating every handle issued so far.
+- `fn len<T>(pool: *const Pool<T>) usize`: Live values.
+- `fn is_empty<T>(pool: *const Pool<T>) bool`: Whether no slots are live.
+- `fn capacity<T>(pool: *const Pool<T>) usize`: Slots, live or not.
+- `struct Walk<T> { pool: *Pool<T>, index: usize, handle: Handle, value: *T, }`: A walk over a pool's live values.
+- `fn walk<T>(pool: *Pool<T>) Walk<T>`
+- `fn next<T>(it: *Walk<T>) bool`: Moves to the next live value, setting it.handle and it.value, or returns false at the end.
+
+## core/container/pqueue
+
+- `nocopy struct Queue<T> { // The heap: values[0] sorts first, and each parent sorts before its // children at 2i + 1 and 2i + 2. values: [..]T, less: fn(T, T) bool, }`: A priority queue of T;
+- `enum QueueErr { Empty }`: Empty: the queue has no values.
+- `fn make<T>(less: fn(T, T) bool) Queue<T>`: Returns an empty queue ordered by less: less(a, b) is true when a comes out before b.
+- `fn reserve<T>(q: *Queue<T>, capacity: usize) in region`: Ensures room for capacity values without growing.
+- `fn push<T>(q: *Queue<T>, value: T) in region`: Adds value.
+- `fn pop<T>(q: *Queue<T>) T!QueueErr`: Removes and returns the value that sorts first, or Empty.
+- `fn peek<T>(q: *const Queue<T>) T!QueueErr`: A copy of the value that sorts first, without removing it, or Empty.
+- `fn len<T>(q: *const Queue<T>) usize`: Number of values in the queue.
+- `fn is_empty<T>(q: *const Queue<T>) bool`: Whether the queue has no values.
+- `fn clear<T>(q: *Queue<T>)`: Empties the queue, keeping capacity.
 
 ## core/container/ring
 
@@ -521,7 +662,14 @@ needs an operating system.
 - `fn retire<T>(node: *T)`: Marks a live slot free.
 - `fn is_live<T>(node: *const T) bool`
 - `fn handle_of<T>(slots: []T, node: *const T) Handle`: The handle for node, which must be an element of slots.
-- `fn resolve<T>(slots: []T, handle: Handle, nil_node: *const T) *T`: The live slot the handle was made for, or nil_node when the handle is stale, zero, or out of range.
+- `fn resolve<T>(slots: []T, handle: Handle) *T!`: The live slot the handle was made for, or fails when the handle is stale, zero, or out of range.
+
+## core/crypto/aead
+
+- `enum Cipher { Aes256Gcm, Chacha20Poly1305 }`
+- `struct Sealed { ciphertext: []u8, tag: []u8 }`
+- `fn seal(kind: Cipher, plaintext: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) Sealed! in region out`: Produces region-owned ciphertext (same length as plaintext) and a 16-byte tag.
+- `fn open(kind: Cipher, ciphertext: []const u8, tag: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) []u8! in region out`: Produces region-owned authenticated plaintext of ciphertext length.
 
 ## core/crypto/aesgcm
 
@@ -637,6 +785,11 @@ needs an operating system.
 - `fn argon2id_verify(encoded: []const u8, password: []const u8, workspace: []u64) bool!`: Whether password matches encoded, comparing in constant time.
 - `fn pbkdf2_sha256(destination: []u8, password: []const u8, salt: []const u8, iterations: u32, scratch: []u8) !`: PBKDF2-HMAC-SHA256.
 
+## core/crypto/pem
+
+- `struct Block { data: []u8, label: []const u8, consumed: usize }`: A decoded block: data is region-owned, label borrows the source, consumed counts the source bytes through the END line.
+- `fn decode(source: []const u8) Block!parse.ParseErr in region out`: Decodes the first PEM block.
+
 ## core/crypto/poly1305
 
 - `struct State { r: [5]u64, h: [5]u64, pad: [4]u32, buffer: [16]u8, used: usize, keyed: bool }`: RFC 8439 section 2.5.
@@ -709,9 +862,9 @@ needs an operating system.
 - `fn open(address: usize) Tree!FdtErr`: The blob at address, sized by its own header (dyn_boot_dtb).
 - `fn size(tree: *const Tree) usize`: The blob's bytes, for keeping it out of free memory.
 - `fn root(tree: *const Tree) Node`: The root node.
-- `struct Walk { tree: *const Tree, offset: usize, depth: u32, address_cells: [32]u32, size_cells: [32]u32, ended: bool, failed: bool, }`: Every node in document order: the root, then each node before its children.
+- `struct Walk { tree: *const Tree, offset: usize, depth: u32, address_cells: [32]u32, size_cells: [32]u32, item: Node, done: bool, failed: bool, }`: Every node in document order: the root, then each node before its children.
 - `fn walk(tree: *const Tree) Walk`
-- `fn next(state: *Walk) Node`
+- `fn next(state: *Walk) bool`
 - `fn find(tree: *const Tree, path: []const u8) Node!FdtErr`: The node at path: "/" is the root, "/soc/serial@10000000" a child of a child.
 - `fn find_compatible(tree: *const Tree, value: []const u8) Node!FdtErr`: The first node in document order whose compatible list has value.
 - `fn property(tree: *const Tree, node: Node, name: []const u8) []const u8!FdtErr`: The value of node's property name, without padding.
@@ -793,6 +946,26 @@ needs an operating system.
 - `fn write_byte(uart: *const Uart, byte: u8)`: Polls indefinitely, matching the board console's blocking transmit contract.
 - `fn write(uart: *const Uart, text: []const u8)`
 
+## core/encoding/base32
+
+- `fn encoded_len(source_len: usize) usize`: The encoded size of source_len bytes.
+- `fn encode_to(destination: []u8, source: []const u8) []u8`: Writes source in base32 at the start of destination;
+- `fn decoded_len(source: []const u8) usize!parse.ParseErr`: The decoded size of source, after checking all of it.
+- `fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
+- `fn encode(source: []const u8) []u8 in region`: Encodes source into the active region.
+- `fn decode(source: []const u8) []u8!parse.ParseErr in region`: Decodes validated input into the active region.
+
+## core/encoding/base64
+
+- `fn encoded_len(source_len: usize) usize`: The encoded size of source_len bytes.
+- `fn encode_to(destination: []u8, source: []const u8) []u8`: Writes source in base64 at the start of destination;
+- `fn decoded_len(source: []const u8) usize!parse.ParseErr`: The decoded size of source, after checking all of it.
+- `fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
+- `fn encode(source: []const u8) []u8 in region`: Encodes source into the active region.
+- `fn encode_str(source: []const u8) str in region`: Encodes source into the active region as a UTF-8 ASCII `str`.
+- `fn decode(source: []const u8) []u8!parse.ParseErr in region`: Decodes validated input into the active region.
+- `fn decode_str(source: str) []u8!parse.ParseErr in region`: Decodes validated base64 `str` input into active-region bytes.
+
 ## core/encoding/binary
 
 - `struct Decode { value: u64, consumed: usize }`: A decoded LEB128 value and the bytes it took.
@@ -812,21 +985,127 @@ needs an operating system.
 - `fn uleb128_encode(destination: []u8, value: u64) []u8`
 - `fn uleb128_decode(source: []const u8) Decode!`: Decodes the unsigned LEB128 value at the start of source.
 
+## core/encoding/cbor
+
+- `enum Kind { Unsigned, Negative, Bytes, Text, Array, Map, Tag, Bool, Null, Undefined, Simple, Float, End }`: RFC 8949: https://www.rfc-editor.org/rfc/rfc8949.html Borrowed preorder tokens, with End only for indefinite containers/strings.
+- `struct Token { kind: Kind, value: u64, bytes: []const u8, real: f64, boolean: bool, indefinite: bool }`
+- `struct Frame { kind: Kind, remaining: u64, indefinite: bool, odd: bool }`
+- `struct Reader { source: []const u8, offset: usize, frames: [64]Frame, depth: usize, failed: bool, failure: parse.ParseErr, start: usize, item: Token }`: After a failure the reader stays failed, with the failure in error: next fails the same way again.
+- `fn reader(source: []const u8) Reader`
+- `fn next(state: *Reader) bool!parse.ParseErr`: The next token.
+- `fn encoded_len(tokens: []const Token) usize!parse.ParseErr`: The encoded size of tokens, after checking their structure.
+- `fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr`: Encodes tokens at the start of destination;
+- `fn encode(tokens: []const Token) []u8!parse.ParseErr in region`: Region-owned output.
+
 ## core/encoding/csv
 
-- `struct Scanner { source: []const u8, offset: usize, final_returned: bool, ended: bool }`: final_returned is set once the input's last field has been returned;
-- `nocopy struct StreamScanner { input: io.Reader, lookahead: u8, has_lookahead: bool, record_ended: bool, input_done: bool, final_returned: bool, ended: bool, pending: [512]u8, pending_at: usize, pending_used: usize, }`: pending holds bytes read ahead from input and not scanned yet, so the stream is read a block at a time.
-- `nocopy struct BufferedScanner { input: io.Reader, storage: []u8, // storage[consumed..used] is read and not returned yet; scanned bytes of it // were searched for the end of the record, with quoted inside a quote. used: usize, consumed: usize, scanned: usize, quoted: bool, // The current record and where it starts in storage; in_record while it // has fields left. record: Scanner, record_start: usize, in_record: bool, input_done: bool, records: usize, failed: bool, ended: bool, }`: Reads a stream a record at a time into caller storage and scans its fields there, like the byte scanner;
+- `struct Scanner { source: []const u8, offset: usize, final_returned: bool, item: Field }`: final_returned is set once the input's last field has been returned;
+- `nocopy struct StreamScanner { input: io.Reader, lookahead: u8, has_lookahead: bool, record_ended: bool, input_done: bool, final_returned: bool, pending: [512]u8, pending_at: usize, pending_used: usize, item: Field, }`: pending holds bytes read ahead from input and not scanned yet, so the stream is read a block at a time.
+- `nocopy struct BufferedScanner { input: io.Reader, storage: []u8, // storage[consumed..used] is read and not returned yet; scanned bytes of it // were searched for the end of the record, with quoted inside a quote. used: usize, consumed: usize, scanned: usize, quoted: bool, // The current record and where it starts in storage; in_record while it // has fields left. record: Scanner, record_start: usize, in_record: bool, input_done: bool, records: usize, failed: bool, done: bool, item: Field, }`: Reads a stream a record at a time into caller storage and scans its fields there, like the byte scanner;
 - `struct Field { text: []u8, end_record: bool, end_input: bool }`
 - `struct Writer { sink: io.Writer, fields: usize }`
 - `fn scanner(source: []const u8) Scanner`
 - `fn stream_scanner(input: io.Reader) StreamScanner`
-- `fn next_stream(state: *StreamScanner, destination: []u8) Field!io.IoErr`: Reads one field from an arbitrarily chunked input stream, copying it into destination.
+- `fn next_stream(state: *StreamScanner, destination: []u8) bool!io.IoErr`: Reads one field from an arbitrarily chunked input stream, copying it into destination and storing it in state.item.
 - `fn writer(destination_writer: io.Writer) Writer`
 - `fn write_field(state: *Writer, value: []const u8, end_record: bool) !io.IoErr`: Writes one field.
-- `fn next(state: *Scanner, destination: []u8) Field!parse.ParseErr`
+- `fn next(state: *Scanner, destination: []u8) bool!parse.ParseErr`
 - `fn buffered_scanner(input: io.Reader, storage: []u8) BufferedScanner`: A scanner that reads input a whole record at a time into storage and returns fields that borrow storage until the next call: no destination ...
-- `fn next_buffered(state: *BufferedScanner) Field!io.IoErr`: The next field.
+- `fn next_buffered(state: *BufferedScanner) bool!io.IoErr`: The next field.
+
+## core/encoding/hex
+
+- `fn encoded_len(source_len: usize) usize`: The encoded size of source_len bytes.
+- `fn encode_to(destination: []u8, source: []const u8) []u8`: Writes source in lowercase hex at the start of destination;
+- `fn decoded_len(source: []const u8) usize!parse.ParseErr`: The decoded size of source, after checking all of it.
+- `fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
+- `fn encode(source: []const u8) []u8 in region`: Encodes source into the active region in lowercase hex.
+- `fn encode_str(source: []const u8) str in region`: Encodes source into the active region in lowercase hex as str.
+- `fn encode_upper(source: []const u8) []u8 in region`: Encodes source into the active region in uppercase hex.
+- `fn encode_upper_str(source: []const u8) str in region`: Encodes source into the active region in uppercase hex as str.
+- `fn decode(source: []const u8) []u8!parse.ParseErr in region`: Decodes validated input into the active region.
+
+## core/encoding/ini
+
+- `enum Kind { Section, Pair }`: Allocation-free INI scanner.
+- `struct Entry { section: []const u8, key: []const u8, value: []const u8, kind: Kind, line: usize }`
+- `struct Scanner { source: []const u8, offset: usize, line: usize, section: []const u8, failed: bool, failure: parse.ParseErr, item: Entry }`: line counts the lines read so far, so a zero Scanner{ source: text } is ready to use.
+- `fn scanner(source: []const u8) Scanner`
+- `fn next(state: *Scanner) bool!parse.ParseErr`
+- `fn find(source: []const u8, section: []const u8, key: []const u8) []const u8!io.IoErr`: The value of key in section, borrowing source.
+- `fn parse(source: []const u8) []Entry!parse.ParseErr in region`: A materialized entry table.
+
+## core/encoding/json
+
+- `fn marshal<T>(value: T) str!io.IoErr in region`: Encodes value as compact JSON in the active region, sizing the allocation exactly.
+- `fn marshal_pretty<T>(value: T, indent: usize) str!io.IoErr in region`: Encodes value as pretty-printed JSON in the active region, indented by indent spaces per nesting level.
+- `fn write_value<T>(destination: io.Writer, value: T) !io.IoErr`: Streams value directly as compact JSON to destination without building an intermediate Value tree or region copy.
+- `fn decode<T>(value: *const Value) T!parse.ParseErr in region`: Decodes a parsed JSON Value into a typed Dyn value T, allocating slices, mutable byte buffers, and pointed-to values in the active region.
+- `fn unmarshal<T>(source: str) T!parse.ParseErr in region`: Parses JSON source and decodes it directly into a typed Dyn value T.
+- `fn unmarshal_bytes<T>(source: []const u8) T!parse.ParseErr in region`: Parses raw UTF-8 JSON bytes and decodes them directly into a typed Dyn value T.
+- `enum Kind { Missing, Null, Bool, Number, String, Array, Object }`: A value's kind.
+- `enum TokenKind { End, Invalid, Null, Bool, Number, String, ArrayBegin, ArrayEnd, ObjectBegin, ObjectEnd, Colon, Comma, }`
+- `struct Tokenizer { source: str, offset: usize }`
+- `struct Token { kind: TokenKind, text: str, offset: usize }`
+- `struct Value { kind: Kind, boolean: bool, text: str, key: str, first: *Value, last: *Value, next: *Value, // Intrusive membership; mutate tree links only through add/add_member. parent: *Value, child_count: usize, }`
+- `const Nil: Value = Value{}`: Returned for every miss: a missing key, an index past the end, a lookup on the wrong kind, and the root of a failed parse.
+- `fn tokenizer(source: str) Tokenizer`
+- `fn next_token(state: *Tokenizer) Token`
+- `fn valid(source: str) bool`
+- `fn valid_bytes(source: []const u8) bool`
+- `fn parse(source: str) *const Value!parse.ParseErr in region`: Nodes, decoded strings, object keys, and number text all live in the active region;
+- `fn parse_bytes(source: []const u8) *const Value!parse.ParseErr in region`: Like parse, on a raw UTF-8 byte slice.
+- `fn parse_borrowed(source: str) *const Value!parse.ParseErr in region`: Like parse, but unescaped strings, object keys, and number text borrow source directly instead of copying into the active region.
+- `fn parse_borrowed_bytes(source: []const u8) *const Value!parse.ParseErr in region`: Like parse_borrowed, on a raw UTF-8 byte slice.
+- `fn push_null() *Value in region`
+- `fn push_bool(value: bool) *Value in region`
+- `fn push_number(content: str) *Value in region`: Retains text as a borrowed view;
+- `fn push_string(content: str) *Value in region`: Retains text as a borrowed view;
+- `fn push_array() *Value in region`
+- `fn push_object() *Value in region`
+- `fn add(parent: *Value, child: *Value)`: Appends child to an array or object.
+- `fn add_member(parent: *Value, key: str, child: *Value)`: Appends child to an object under key, by the rules of add.
+- `fn object_get(object: *const Value, key: str) *const Value`: The member named key, or &Nil.
+- `fn get<T>(object: *const Value, key: str) T!io.IoErr`: Reads member key of object as T: an integer type, f32, f64, bool, str, []const u8 (string text), or *const Value (the member itself).
+- `fn as<T>(value: *const Value) T!io.IoErr`: Reads value itself as T, by the same rules as get.
+- `fn kind(value: *const Value) Kind`: value's kind;
+- `fn count(value: *const Value) usize`: The element count of an array or the member count of an object, and 0 for any other value (a string's byte length is value.text.len).
+- `fn at(array: *const Value, index: usize) *const Value`: Element number index of an array, or &Nil.
+- `fn is_missing(value: *const Value) bool`
+- `fn is_null(value: *const Value) bool`
+- `fn is_bool(value: *const Value) bool`
+- `fn is_number(value: *const Value) bool`
+- `fn is_string(value: *const Value) bool`
+- `fn is_array(value: *const Value) bool`
+- `fn is_object(value: *const Value) bool`
+- `fn write(destination: io.Writer, value: *const Value) !io.IoErr`: Writes value as compact JSON.
+- `fn write_string(source: str) str in region`: source as a quoted JSON string, in the active region.
+- `fn encode(value: *const Value) str in region`: value as compact JSON, in the active region.
+- `fn encode_pretty(value: *const Value, indent: usize) str in region`: value as JSON indented by indent spaces per level, in the active region.
+- `const MaxDepth: usize = 256`: JSON output into bounded caller storage, without a Value tree.
+- `nocopy struct Writer { buffer: fmt.Buffer, // The innermost open container: whether it is an object, and whether it // holds a member yet. object: bool, member: bool, // Whether each container around it is an object: bit level % 64 of word // level / 64 for the one at depth level. Those containers all hold a // member already, the one the inner container is. objects: [MaxDepth / 64]u64, depth: usize, // An object member's key was written and its value is due. keyed: bool, // Misuse or a value JSON cannot hold stopped the writer. invalid: bool, // Spaces per nesting level. Zero, the default, writes compact JSON; set it // after writer() to start each member and element on its own line, // indented, with ": " after each key. indent: usize, // For the Value encoders: when drains is set, a full buffer is handed to // sink (when it has a write function) and emptied, so output is not // bounded by storage; flushed counts the bytes handed over, and // sink_failed and sink_error keep the sink's first failure. drains: bool, sink: io.Writer, flushed: usize, sink_failed: bool, sink_error: io.IoErr, // When non-nil, grows buffer.data geometrically in this bound region // (Stream-A bump storage, zero os_maps) instead of failing on capacity. out: rawptr, }`
+- `fn writer(storage: []u8) Writer`
+- `fn region_writer(capacity: usize) Writer in region out`: Growable JSON writer backed by the active region (Stream-A slice, zero os_maps).
+- `fn sink_writer(storage: []u8, sink: io.Writer) Writer`: Streaming JSON writer over caller storage that flushes to sink as needed.
+- `fn finish_sink(target: *Writer) !io.IoErr`: Flushes any buffered bytes to the sink and reports sink or JSON errors.
+- `fn finish(target: *const Writer) str!`: The JSON written.
+- `fn finish_bytes(target: *const Writer) []const u8!`: Like finish, returning raw bytes.
+- `fn object_begin(target: *Writer)`
+- `fn object_end(target: *Writer)`
+- `fn array_begin(target: *Writer)`
+- `fn array_end(target: *Writer)`
+- `fn key(target: *Writer, name: str)`: The next object member's name.
+- `fn text(target: *Writer, value: str)`
+- `fn integer(target: *Writer, value: i64)`
+- `fn unsigned(target: *Writer, value: u64)`
+- `fn float(target: *Writer, value: f64)`: Shortest round-trip form.
+- `fn boolean(target: *Writer, value: bool)`
+- `fn null(target: *Writer)`
+- `fn raw(target: *Writer, encoded: str)`: Already-encoded JSON, written as is: output of another Writer or encode.
+- `fn field(target: *Writer, name: str, value: any)`: An object member in one call: key, then value written as text (str, []const u8 or []u8), integer (any width), unsigned, float or bool.
+- `fn object_of<T>(target: *Writer, value: T)`: Writes the struct value as a JSON object: each field by name, in declaration order.
+- `fn value_of<T>(target: *Writer, value: T)`: Writes any JSON-representable value (struct, slice, array, primitive, plain enum, distinct number, or pointer) through reflection.
+- `fn array_of<T>(target: *Writer, values: []const T)`: Writes the structs in values as a JSON array of objects (see object_of).
 
 ## core/encoding/json/scan
 
@@ -850,12 +1129,119 @@ needs an operating system.
 - `struct Frame { ready: bool, body: []const u8, length: usize, needed: usize }`: The result of decode.
 - `fn decode(decoder: *Decoder, buffered: []const u8) Frame!parse.ParseErr`: The frame at the start of buffered, the bytes received and not yet consumed.
 
+## core/encoding/mdesk
+
+- `enum Kind { Missing, Root, Main, Tag }`
+- `enum Label { None, Identifier, Number, String, Symbol }`
+- `struct Node { kind: Kind, label: Label, // Label text. Strings exclude their quotes and keep escapes as written. string: []const u8, // Byte offset of the node in the source. offset: usize, // '{', '(' or '[' when the children came from a group, otherwise 0. group: u8, parent: *Node, first: *Node, last: *Node, next: *Node, first_tag: *Node, last_tag: *Node, }`
+- `const Nil: Node = Node{}`: The read-only stub returned for every miss.
+- `fn parse(source: []const u8) *Node!parse.ParseErr in region`: Nodes are allocated in the active region.
+- `fn is_missing(node: *const Node) bool`
+- `fn child(node: *const Node, name: []const u8) *Node`: First child labeled name, or the nil node.
+- `fn child_at(node: *const Node, index: usize) *Node`: Child number index, or the nil node.
+- `fn child_count(node: *const Node) usize`
+- `fn tag(node: *const Node, name: []const u8) *Node`: Tag named name, or the nil node.
+- `fn has_tag(node: *const Node, name: []const u8) bool`
+- `fn line_of(source: []const u8, offset: usize) usize`: 1-based line of a byte offset, for error messages.
+
+## core/encoding/msgpack
+
+- `enum Kind { Nil, Bool, Unsigned, Signed, Float, Text, Bytes, Array, Map, Extension }`: MessagePack specification: https://github.com/msgpack/msgpack/blob/master/spec.md Flattened preorder tokens.
+- `struct Token { kind: Kind, value: u64, integer: i64, real: f64, boolean: bool, bytes: []const u8, extension: i8 }`
+- `struct Reader { source: []const u8, offset: usize, remaining: [64]u64, depth: usize, failed: bool, failure: parse.ParseErr, start: usize, item: Token }`: After a failure the reader stays failed, with the failure in error: next fails the same way again.
+- `fn reader(source: []const u8) Reader`
+- `fn next(state: *Reader) bool!parse.ParseErr`: The next token.
+- `fn encoded_len(tokens: []const Token) usize!parse.ParseErr`: The encoded size of tokens, which must be a complete preorder sequence.
+- `fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr`: Encodes tokens at the start of destination;
+- `fn encode(tokens: []const Token) []u8!parse.ParseErr in region`: Tokens must be a complete preorder sequence.
+
+## core/encoding/protobuf
+
+- `enum Wire { Varint, Fixed64, Bytes, StartGroup, EndGroup, Fixed32 }`
+- `struct Field { number: u32, wire: Wire, value: u64, bytes: []const u8 }`
+- `struct Reader { source: []const u8, offset: usize, failed: bool, failure: parse.ParseErr, groups: [64]u32, depth: usize, start: usize, item: Field }`: Input and field bytes are borrowed.
+- `fn reader(source: []const u8) Reader`
+- `fn next(state: *Reader) bool!parse.ParseErr`: The next field.
+- `fn zigzag(value: i64) u64`
+- `fn unzigzag(value: u64) i64`
+- `fn encoded_len(fields: []const Field) usize!parse.ParseErr`: The encoded size of fields.
+- `fn encode_to(destination: []u8, fields: []const Field) []u8!parse.ParseErr`: Encodes fields at the start of destination;
+- `fn encode(fields: []const Field) []u8!parse.ParseErr in region`: A schema-free wire encoder.
+
+## core/encoding/toml
+
+- `enum Kind { Missing, String, Integer, Float, Bool, DateTime, Array, Table }`: TOML 1.0 tree.
+- `struct Value { kind: Kind, text: []const u8, boolean: bool, key: []const u8, first: *Value, last: *Value, next: *Value, defined: bool, header_defined: bool, sealed: bool, table_array: bool }`
+- `const Nil: Value = Value{}`
+- `fn member(parent: *const Value, key: []const u8) *const Value`
+- `fn index(parent: *const Value, at: usize) *const Value`
+- `fn parse(source: []const u8) *const Value!parse.ParseErr in region`: Successful trees own all input text in the active region.
+- `fn encode(root: *const Value) []u8!io.IoErr in region out`: Normalized writer uses quoted keys and inline tables, preserving scalar lexemes.
+
+## core/encoding/xml
+
+- `struct NamespaceBinding { prefix: []const u8, uri: []const u8 }`: Namespace context works with buffered or streaming events.
+- `struct NamespaceFrame { name: []const u8, bindings: usize, used: usize }`
+- `nocopy struct Namespaces { bindings: []NamespaceBinding, frames: []NamespaceFrame, storage: []u8, count: usize, depth: usize, used: usize, }`
+- `struct ExpandedName { prefix: []const u8, local: []const u8, uri: []const u8 }`
+- `fn namespaces(bindings: []NamespaceBinding, frames: []NamespaceFrame, storage: []u8) Namespaces`
+- `fn namespace_resolve(state: *const Namespaces, name: []const u8, attribute: bool) ExpandedName!io.IoErr`: The expanded name of an element or attribute name in the current scope.
+- `fn namespace_enter(state: *Namespaces, event: Event) ExpandedName!io.IoErr`: Enter every Start, including self-closing tags;
+- `fn namespace_leave(state: *Namespaces, name: []const u8) !io.IoErr`: Leaves element name;
+- `enum NodeKind { Missing, Document, Element, Text, Comment, Processing, Cdata }`: Region-owned links, borrowed source slices.
+- `struct Node { kind: NodeKind, name: []const u8, text: []const u8, attributes: []const u8, first: *Node, last: *Node, next: *Node, parent: *Node, }`
+- `const Nil: Node = Node{}`
+- `fn is_missing(node: *const Node) bool`
+- `fn next_sibling(node: *const Node) *const Node`
+- `fn child(node: *const Node, name: []const u8) *const Node`
+- `fn at(node: *const Node, index: usize) *const Node`
+- `fn parse(source: []const u8) *const Node!parse.ParseErr in region`: Nodes live in the active region.
+- `enum Kind { Start, End, Text, Comment, Processing, Cdata }`
+- `struct Event { kind: Kind, name: []const u8, text: []const u8, attributes: []const u8, self_closing: bool }`: Malformed text fails with Invalid at its offset (a stream scanner: with InvalidInput, or Capacity for an event larger than storage).
+- `struct Scanner { source: []const u8, offset: usize, failed: bool, item: Event }`
+- `nocopy struct StreamScanner { input: io.Reader, storage: []u8, used: usize, consumed: usize, scanned: usize, quote: u8, input_done: bool, failed: bool, item: Event }`
+- `struct AttributeScanner { source: []const u8, offset: usize, failed: bool, item: Attribute }`
+- `struct Attribute { name: []const u8, value: []const u8 }`
+- `struct Writer { sink: io.Writer }`
+- `fn scanner(source: []const u8) Scanner`
+- `fn stream_scanner(input: io.Reader, storage: []u8) StreamScanner`
+- `fn next_stream(state: *StreamScanner) bool!io.IoErr`
+- `fn writer(destination_writer: io.Writer) Writer`
+- `fn write_text(state: *Writer, value: []const u8) !io.IoErr`: Names and text that XML cannot hold fail with InvalidInput before any byte is written.
+- `fn write_start(state: *Writer, name: []const u8) !io.IoErr`
+- `fn write_attribute(state: *Writer, name: []const u8, value: []const u8) !io.IoErr`
+- `fn write_start_end(state: *Writer, self_closing: bool) !io.IoErr`
+- `fn write_end(state: *Writer, name: []const u8) !io.IoErr`
+- `fn next(state: *Scanner) bool!parse.ParseErr`
+- `fn attributes(event: Event) AttributeScanner`
+- `fn next_attribute(state: *AttributeScanner) bool!parse.ParseErr`
+- `fn valid(source: []const u8, stack: [][]const u8) bool`
+
 ## core/enums
 
 - `fn count<E>() usize`
 - `fn from_int<E>(value: u64) E!`: The variant with this tag, or a failure when no variant has it.
 - `fn name<E>(value: E) str`: The variant's source name, or "" for a tag that is not a variant.
 - `fn all<E>() []const E`: Every variant of E in declaration order, in read-only memory, for a loop over them: for dir in enums.all<Dir>() { ...
+
+## core/flags
+
+- `enum Kind { Bool, String, Integer, Float, Choice }`: Command-line parser.
+- `struct Option { name: str, short: u8, kind: Kind, required: bool, default_value: str, choices: []const str }`
+- `struct Value { text: str, occurrences: usize }`: occurrences counts the times the option was given;
+- `struct Parsed { values: []Value, positionals: []str }`
+- `enum ArgsErr { UnknownOption(usize), UnexpectedValue(usize), MissingValue(usize), TooManyValues(usize), MissingRequired(usize), InvalidValue(usize), }`: Why arguments did not parse.
+- `fn message(err: ArgsErr) str`: What went wrong, such as "unknown option", for a message that names the argument or option too.
+- `fn bool_option(name: str, short: u8) Option`
+- `fn string_option(name: str, short: u8) Option`
+- `fn parse(options: []const Option, arguments: []const str) Parsed!ArgsErr in region out`: Output arrays belong to the active region.
+- `fn usage(program: str, options: []const Option) str in region`: Failure writes nothing.
+- `fn required_string_option(name: str, short: u8) Option`
+- `fn integer_option(name: str, short: u8) Option`
+- `fn float_option(name: str, short: u8) Option`
+- `fn choice_option(name: str, short: u8, choices: []const str) Option`
+- `fn completion(options: []const Option) str in region`: One long-option candidate per line.
+- `fn parse_struct<T>(arguments: []const str) T!ArgsErr in region out`: Parses command-line arguments directly into a struct T using #typeof(T).
 
 ## core/fmt
 
@@ -898,6 +1284,23 @@ needs an operating system.
 - `fn write_missing(state: *Buffer, piece: Piece)`: Writes what print writes for a hole with no value left: {!missing}, or {!bad spec ':<x10'} for a bad spec.
 - `fn write_formatted(state: *Buffer, piece: Piece, value: any)`: Writes value according to piece (handling {}, {x}, {X}, width, alignment, zero-padding, and float precision).
 - `fn write_hex(state: *Buffer, value: any)`: value, an integer, as {x} writes it: lowercase hexadecimal at its width.
+
+## core/font
+
+- `struct Face { data: []const u8, cmap: []const u8, glyf: []const u8, loca: []const u8, hmtx: []const u8, units_per_em: u16, glyphs: u16, metrics: u16, long_loca: bool, ascent: i16, descent: i16, line_gap: i16, kern: []const u8, }`: A face borrows immutable font bytes.
+- `struct Bitmap { pixels: []u8, width: usize, height: usize, x_offset: i32, y_offset: i32, advance: i32 }`
+- `struct Table { value: []const u8, offset: usize }`: An SFNT table: its bytes and where they start in the font.
+- `fn table(data: []const u8, tag: u32) Table!parse.ParseErr`: The table of SFNT font data tagged tag, its four ASCII bytes read big-endian: 0x6e616d65 is "name".
+- `fn open(data: []const u8) Face!parse.ParseErr`
+- `fn glyph_index(face: *const Face, codepoint: u32) u16`: Zero is the font's missing-glyph slot.
+- `fn advance(face: *const Face, index: u16, pixels_per_em: usize) i32`: Horizontal pixel advance for glyph index at pixels_per_em without rasterizing or allocating a bitmap.
+- `fn raster(face: *const Face, index: u16, pixels_per_em: usize) Bitmap!parse.ParseErr in region out`: Unhinted 4x4 supersampling for simple and composite glyf outlines.
+- `struct AtlasGlyph { codepoint: u32, x: usize, y: usize, width: usize, height: usize, x_offset: i32, y_offset: i32, advance: i32 }`
+- `struct Atlas { pixels: []u8, width: usize, height: usize, line_height: i32, glyphs: []AtlasGlyph }`: Glyphs are sorted by codepoint.
+- `fn atlas(face: *const Face, codepoints: []const u32, pixels_per_em: usize, width, height: usize) Atlas!parse.ParseErr in region out`: Shelf packing with one transparent padding pixel.
+- `const nil_glyph: AtlasGlyph = AtlasGlyph{}`
+- `fn atlas_glyph(value: *const Atlas, codepoint: u32) *const AtlasGlyph`
+- `fn kerning(face: *const Face, left, right: u16, pixels_per_em: usize) f64`: Pixel adjustment added between left and right glyphs.
 
 ## core/grid
 
@@ -963,6 +1366,45 @@ needs an operating system.
 - `struct Info { width: usize, height: usize, channels: u8 }`: A decoded image's size, and the 8-bit samples per pixel in its pixels.
 - `struct Image { info: Info, pixels: []u8 }`: Tightly packed pixels, row after row, info.channels samples each.
 - `fn pixel_bytes(width: usize, height: usize, channels: usize) usize`: Bytes of tightly packed width by height pixels of channels samples, or 0 when that overflows usize: checked before a codec allocates.
+
+## core/image/bmp
+
+- `fn decode(source: []const u8) image.Image!parse.ParseErr in region out`: Ownership: pixels are allocated in the active region;
+- `fn encode(pixels: []const u8, width, height: usize, channels: u8) []u8!io.IoErr in region`: RGB is written as a 24-bit Windows DIB.
+
+## core/image/gif
+
+- `struct Decoded { image: image.Image, consumed: usize }`: Decodes the first composited GIF87a/89a image, including interlace and transparency.
+- `fn decode(source: []const u8) Decoded!parse.ParseErr in region out`: Ownership: pixels are allocated in the active region;
+
+## core/image/jpeg
+
+- `fn decode(source: []const u8) image.Image!parse.ParseErr in region out`: Ownership: pixels are allocated in the active region;
+
+## core/image/png
+
+- `fn inspect(source: []const u8) image.Info!parse.ParseErr`: The header's description of the image, without decoding it.
+- `fn decode(source: []const u8) image.Image!parse.ParseErr in region out`: Decodes non-interlaced 8-bit grayscale, grayscale-alpha, RGB, and RGBA PNG.
+- `fn encode(pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr in region`: Encodes tightly packed 8-bit grayscale, grayscale-alpha, RGB, or RGBA pixels into the active region, filtered per row and compressed at ...
+- `fn encode_level(pixels: []const u8, width: usize, height: usize, channels: u8, level: i32) []u8!io.IoErr in region out`: encode at a deflate level: 1 is fastest, 9 smallest, and 0 stores the rows uncompressed, needing no workspace.
+
+## core/image/pnm
+
+- `struct Decoded { image: image.Image, consumed: usize }`: P2/P3/P5/P6 portable graymaps/pixmaps.
+- `fn decode(source: []const u8) Decoded!parse.ParseErr in region out`
+- `fn encode(pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr in region`: Emit binary P5 (one channel) or P6 (three channels) with Maxval 255.
+
+## core/image/qoi
+
+- `struct Info { width: usize, height: usize, channels: u8, srgb: bool }`: A QOI header: the image's size, the channels the file stores (3 or 4) and whether its color space is sRGB (otherwise every channel is ...
+- `fn inspect(source: []const u8) Info!parse.ParseErr`: The header's description of the image, without decoding it.
+- `fn decode(source: []const u8) image.Image!parse.ParseErr in region out`: Decodes QOI into RGBA8 pixels in the active region, so info.channels is 4 whatever the file stores;
+- `fn encode(pixels: []const u8, width: usize, height: usize, channels: u8, srgb: bool) []u8!io.IoErr in region out`: Encodes tightly packed RGB8 or RGBA8 pixels into the active region.
+
+## core/image/tga
+
+- `fn decode(source: []const u8) image.Image!parse.ParseErr in region out`: True-color and gray TGA, including RLE and all origin directions.
+- `fn encode(pixels: []const u8, width, height: usize, channels: u8) []u8!io.IoErr in region`: Ownership: encoded bytes are allocated in the active region;
 
 ## core/io
 
@@ -1194,6 +1636,33 @@ needs an operating system.
 - `fn vec2i_min(a, b: Vec2i) Vec2i`
 - `fn vec2i_max(a, b: Vec2i) Vec2i`
 
+## core/math/big
+
+- `struct Int { limbs: []const u32, negative: bool }`
+- `struct Division { quotient: Int, remainder: Int }`
+- `fn zero() Int`
+- `fn from_u64(value: u64) Int in region`
+- `fn from_i64(value: i64) Int in region`
+- `fn is_zero(value: Int) bool`
+- `fn to_u64(value: Int) u64!`: The value as a u64.
+- `fn negate(value: Int) Int`
+- `fn absolute(value: Int) Int`
+- `fn compare(a: Int, b: Int) i32`: -1, 0 or 1 as a is less than, equal to or greater than b.
+- `fn equal(a: Int, b: Int) bool`
+- `fn add(a: Int, b: Int) Int in region`
+- `fn subtract(a: Int, b: Int) Int in region`
+- `fn multiply(a: Int, b: Int) Int in region`
+- `fn divide(a: Int, b: Int) Division! in region`: Truncated division: the quotient rounds toward zero and the remainder has the sign of a.
+- `fn shift_left(value: Int, bits: usize) Int in region`
+- `fn shift_right(value: Int, bits: usize) Int in region`: Shifts the magnitude right;
+- `fn bit_length(value: Int) usize`
+- `fn power_mod(base: Int, exponent: Int, modulus: Int) Int! in region out`: base^exponent mod modulus by square and multiply.
+- `fn gcd(a: Int, b: Int) Int in region out`: Greatest common divisor, never negative.
+- `fn parse(text: []const u8, base: u32) Int!parse.ParseErr in region`: Parses an optional sign and digits in base 2 through 36.
+- `fn format(value: Int, base: u32) []u8 in region out`: The value's digits in base 2 through 36, lowercase, with a leading '-' when negative.
+- `fn from_bytes(data: []const u8) Int in region`: A non-negative value from big-endian bytes.
+- `fn to_bytes(value: Int) []u8 in region`: The magnitude as big-endian bytes without leading zeros;
+
 ## core/net/http/hpack
 
 - `const DefaultTableSize: usize = 4096`: The table size both sides start with (SETTINGS_HEADER_TABLE_SIZE).
@@ -1227,6 +1696,17 @@ needs an operating system.
 - `fn encode_prefix(destination: []u8) usize`: The prefix of a section that uses no dynamic table: two zero bytes.
 - `fn encode_field(destination: []u8, name: []const u8, value: []const u8) usize`: Writes one field line and returns its length, or 0 when it does not fit.
 
+## core/net/url
+
+- `enum PathStyle { Posix, Windows }`: How a file path is written: Posix ("/home/a.txt") or Windows ("C:\a.txt", "\\server\share\a.txt").
+- `fn file_uri_from_path(path: str, style: PathStyle) str!parse.ParseErr in region out`: The file URI (RFC 8089) of an absolute path, in the active region: "/tmp/a b" is "file:///tmp/a%20b";
+- `fn path_from_file_uri(uri: str, style: PathStyle) str!parse.ParseErr in region out`: The path a file URI names, in the active region: the inverse of file_uri_from_path.
+- `struct URL { scheme: str, authority: str, path: str, query: str, fragment: str, }`
+- `fn parse(text: str) URL!parse.ParseErr`: Splits text into its parts (RFC 3986), borrowing text.
+- `fn percent_decode_to(destination: []u8, source: str, plus_as_space: bool) []u8!parse.ParseErr`: Decodes the %XX escapes of source into destination;
+- `fn percent_encode(source: str) str in region`: One component percent-encoded, slashes included, in the active region.
+- `fn percent_decode(source: str) str!parse.ParseErr in region out`: source with %XX escapes decoded, in the active region.
+
 ## core/observe
 
 - `enum Kind { Allocated, AllocationFailed, Reclaimed, Released, ResourceOpened, ResourceClosed, Denied, Checkpoint }`: Optional, allocation-free runtime events: what happened to which resource.
@@ -1256,6 +1736,21 @@ needs an operating system.
 - `enum ParseErr { Invalid(usize), TooLarge(usize), Unsupported(usize), }`: Why input could not be parsed, with the byte offset from the start of the input where it went wrong: Invalid for malformed input, TooLarge ...
 - `fn offset(err: ParseErr) usize`: The offset where err happened.
 - `fn shifted(err: ParseErr, start: usize) ParseErr`: err moved by start bytes, for a parser that worked on a part of its input.
+
+## core/path
+
+- `fn basename(path: str) str`: Returns the final path component (excluding trailing slashes), or "/" for root.
+- `fn dirname(path: str) str`: Returns the parent directory of path, or "." if path has no directory separator.
+- `fn extension(path: str) str`: Returns the final dot extension of basename(path) (for example ".dyn"), or "" if none.
+- `fn stem(path: str) str`: The filename without its final extension (dotfiles like ".env" keep their name).
+- `fn is_absolute(path: str) bool`: Returns true when path starts with '/'.
+- `struct Components { text: str, offset: usize, start: usize, item: str }`: start is where the last component begins;
+- `fn components(text: str) Components`: Creates a lexical path component iterator over text.
+- `fn next_component(state: *Components) bool`: Advances to the next non-empty path component, storing it in state.item and returning true.
+- `fn join(left: str, right: str) str in region out`: left and right joined by one slash, in the active region.
+- `fn clean(path: str) str in region out`: path with .
+- `fn safe_join(root: str, child: str) str! in region out`: root joined with a relative child that cannot climb out of root, in the active region.
+- `fn relative(base: str, target: str) str! in region out`: The path from base to target, in the active region.
 
 ## core/rand
 
@@ -1548,6 +2043,67 @@ needs an operating system.
 - `fn is_sorted_by_ctx<T, C>(values: []const T, less: fn(T, T, *const C) bool, context: *const C) bool`: Whether values is ordered according to less(a, b, context).
 - `fn partition_point_ctx<T, C>(values: []const T, predicate: fn(T, *const C) bool, context: *const C) usize`: First index in values where predicate(values[i], context) is true, or values.len.
 
+## core/strings
+
+- `nocopy struct Builder { buf: []u8, length: usize, out: rawptr, }`: Byte and UTF-8 string construction share this byte-oriented builder.
+- `fn make_builder(capacity: usize) Builder in region`: Returns a builder with at least capacity bytes preallocated in the active region.
+- `fn bytes(state: *const Builder) []const u8`: Ownership: returned view borrows builder storage;
+- `fn text(state: *const Builder) str`: Ownership: returned str view borrows builder storage;
+- `fn len(state: *const Builder) usize`: Number of bytes currently written to state.
+- `fn capacity(state: *const Builder) usize`: Allocated capacity of state in bytes.
+- `fn is_empty(state: *const Builder) bool`: Whether no bytes have been written to state.
+- `fn clear(state: *Builder)`: Empties the builder.
+- `fn reserve(state: *Builder, capacity: usize) in region`: Ensures capacity bytes are reserved in the active region.
+- `fn push_bytes(state: *Builder, source: []const u8) in region`: Appends source bytes, growing geometrically in the active region.
+- `fn push(state: *Builder, source: str) in region`: Appends source text, growing geometrically in the active region.
+- `fn push_byte(state: *Builder, byte: u8) in region`: Appends one byte, growing geometrically in the active region.
+- `fn writer(state: *Builder) io.Writer in region out`: An io.Writer that appends written bytes into state, growing in the active region.
+- `fn push_format(state: *Builder, template: str, arguments: ...any) in region`: Formats template with arguments onto the end of state, growing in the active region.
+- `fn as_bytes(value: str) []const u8`: Zero-copy view of value as raw bytes.
+- `fn from_bytes(value: []const u8) str`: Zero-copy view of raw bytes as str.
+- `fn compare(left: str, right: str) i32`: Lexicographic byte comparison: -1, 0, or 1.
+- `fn equal_ascii_fold(left: str, right: str) bool`: Whether left and right match ignoring ASCII letter case.
+- `fn starts_with(value: str, prefix: str) bool`
+- `fn ends_with(value: str, suffix: str) bool`
+- `fn contains(value: str, needle: str) bool`
+- `fn count_occurrences(value: str, needle: str) usize`
+- `fn find_byte(value: str, byte: u8) usize!`
+- `fn find_last_byte(value: str, byte: u8) usize!`
+- `fn find(value: str, needle: str) usize!`
+- `fn find_last(value: str, needle: str) usize!`
+- `fn trim(text: str) str`
+- `fn trim_left(text: str) str`
+- `fn trim_right(text: str) str`
+- `fn strip_prefix(text: str, prefix: str) str`
+- `fn strip_suffix(text: str, suffix: str) str`
+- `struct Cut { before: str, after: str, found: bool, }`
+- `fn cut(text: str, separator: str) Cut`
+- `fn glob_match(pattern: str, text: str) bool`
+- `struct Splitter { inner: raw_bytes.Splitter, item: str, }`
+- `fn splitter(value: str, separator: str) Splitter`
+- `fn next(state: *Splitter) bool`
+- `struct Lines { inner: raw_bytes.Lines, item: str, }`
+- `fn lines(value: str) Lines`
+- `fn next_line(state: *Lines) bool`
+- `struct Fields { inner: raw_bytes.Fields, item: str, }`
+- `fn fields(value: str) Fields`
+- `fn next_field(state: *Fields) bool`
+- `fn ascii_lower(source: str) str in region`: Copies source into the active region with ASCII uppercase letters lowered.
+- `fn ascii_upper(source: str) str in region`: Copies source into the active region with ASCII lowercase letters raised.
+- `fn concat(left: str, right: str) str in region`: Concatenates left and right into a single allocation in the active region.
+- `fn join(parts: []const str, separator: str) str in region`: Joins parts with separator between them.
+- `fn split(source: str, separator: str) []str in region`: Splits source on separator.
+- `fn split_owned(source: str, separator: str) []str in region`: Splits source on separator and clones every element into the active region so the returned slice is completely independent of source's ...
+- `fn integers(text: str) []i64!parse.ParseErr in region`: Every integer in text, in a slice from the active region, as parse.integers finds them: "Button A: X+94, Y-34" gives [94, -34].
+- `fn replace(source: str, needle: str, replacement: str) str in region`: A copy of source with every needle replaced.
+- `fn format_u64_base(value: u64, base: u8, uppercase: bool) str in region`: value in base 2 through 36.
+- `fn format_u64(value: u64) str in region`: Formats an unsigned 64-bit integer in base 10 into the active region.
+- `fn format_i64(value: i64) str in region`: Formats a signed 64-bit integer in base 10 into the active region.
+- `fn format_f64(value: f64, precision: usize) str in region`: Rounded decimal with up to 15 fractional digits;
+- `fn format_f64_shortest(value: f64) str in region`: The shortest round-trip text of value in the active region;
+- `fn format_arguments(template: str, arguments: []const any) str in region`: Formats into the active region using the io.print template language: {} inserts a value, {x} an integer in hexadecimal, {{ and }} write ...
+- `fn format(template: str, arguments: ...any) str in region`: Formats template (with `{}` placeholders) and arguments into the active region.
+
 ## core/sync/atomic
 
 - `fn load_u32(cell: *const AtomicU32, order: Ordering) u32`
@@ -1622,6 +2178,29 @@ needs an operating system.
 - `fn lock(lock: *SpinLock)`
 - `fn unlock(lock: *SpinLock)`
 
+## core/text/diff
+
+- `enum HunkKind { Insert, Delete, Change }`
+- `struct Hunk { kind: HunkKind, old_start: usize, old_count: usize, new_start: usize, new_count: usize, }`: Lines old[old_start..old_start + old_count] become new[new_start..new_start + new_count], counting lines from 0.
+- `struct Diff { hunks: []Hunk, old_lines: usize, new_lines: usize, edits: usize, exact: bool, }`: hunks are in order and never overlap or touch: equal lines separate any two.
+- `fn line_count(text: []const u8) usize`: The number of lines in text.
+- `fn lines(old: []const u8, new: []const u8, max_edits: usize) Diff in region out`: The line diff from old to new, with hunks in the active region.
+- `fn scratch_bytes(old: []const u8, new: []const u8, max_edits: usize) usize`: An upper bound on the scratch bytes lines needs for old, new and max_edits.
+
+## core/text/edit
+
+- `const ContextLimit: usize = 4096`
+- `enum Cause { Other, InputMethod }`
+- `struct Context { text: []const u8, cursor: usize, anchor: usize, token: u64, cause: Cause }`
+- `struct Replacement { text: []const u8, start: usize, end: usize, token: u64 }`
+- `nocopy struct Buffer { storage: []u8, length: usize, cursor: usize, anchor: usize, token: u64 }`: token zero means unpublished.
+- `struct Tracker { serial: u64, token: u64, owner: u64, length: usize, cursor: usize, anchor: usize, cause: Cause, bytes: [4096]u8, }`
+- `enum EditErr { InvalidInput, Capacity, Stale }`: Validates the shared bounded context.
+- `fn validate(context: *const Context) !EditErr`
+- `fn snapshot(tracker: *Tracker, owner: u64, text: []const u8, cursor, anchor: usize, cause: Cause) Context!EditErr`: The returned view borrows tracker until its next changed snapshot.
+- `fn invalidate(tracker: *Tracker)`: Invalidates a published identity without resetting the monotonic clock.
+- `fn apply(buffer: *Buffer, replacement: *const Replacement) !EditErr`: All validation precedes writes.
+
 ## core/text/fuzzy
 
 - `const NoMatch: i32 = -1`: What score returns when query is not a subsequence of text.
@@ -1636,6 +2215,16 @@ needs an operating system.
 - `fn word_prefix_match(text: str, query: str) bool`: Whether every space-separated word of query is a prefix of some word of text (see word_start), ignoring ASCII case: "sw th" and "theme" ...
 - `fn substring_match(text: str, query: str) bool`: Whether query occurs in text as a substring, ignoring ASCII case.
 
+## core/text/layout
+
+- `enum Align { Left, Center, Right }`
+- `struct Font { data: rawptr, advance: fn(rawptr, u32) f64, kerning: fn(rawptr, u32, u32) f64, line_height: i32 }`
+- `struct Options { width: i32, no_wrap: bool, no_normalize: bool, alignment: Align, tab_columns: usize }`
+- `struct Glyph { codepoint: u32, start: usize, end: usize, x: f64, y: f64 }`: Offsets refer to Layout.text, an owned NFC copy by default.
+- `struct Line { start: usize, end: usize, glyph_start: usize, glyph_count: usize, width: f64, y: f64 }`
+- `struct Layout { text: []const u8, glyphs: []Glyph, lines: []Line, width: f64, height: f64, line_height: i32 }`
+- `fn build(source: []const u8, font: Font, requested: Options) Layout!parse.ParseErr in region out`: Latin shaping consists of optional NFC composition, code-point advances and pair kerning.
+
 ## core/text/position
 
 - `enum Unit { Byte, Utf16, Codepoint }`: What a column counts: LSP's position encodings "utf-8", "utf-16" and "utf-32".
@@ -1645,6 +2234,18 @@ needs an operating system.
 - `fn cursor(text: str) Cursor`
 - `fn offset_from_position(text: str, position: Position, unit: Unit) usize!`: The byte offset of position in text, or failure when text has no such line, or the column falls inside a code point (between the two UTF-16 ...
 - `fn cursor_offset(state: *Cursor, position: Position, unit: Unit) usize!`: offset_from_position through state, which keeps the start of the last line it found.
+
+## core/text/regex
+
+- `struct Span { start: usize, end: usize }`: What stopped the compiler.
+- `struct Match { start: usize, end: usize, captures: []Span }`: A match: where the whole pattern matched, and where each parenthesized group did (captures[0] is the first).
+- `struct Program { pattern: []const u8, code: []Instruction, start: usize, groups: usize, workspace: []usize, captures: []Span }`: All slices belong to the compile region, including the retained pattern bytes.
+- `fn compile(pattern: []const u8) Program!parse.ParseErr in region`: A malformed pattern fails with Invalid at the offending byte.
+- `fn find(program: Program, text: []const u8) Match!`: The first match in text;
+- `fn matches(program: Program, text: []const u8) bool`: Whether pattern matches anywhere in text.
+- `struct Iterator { program: Program, text: []const u8, offset: usize, item: Match, done: bool }`: Iterator shares its program's workspace and capture lifetime contract.
+- `fn iterator(program: Program, text: []const u8) Iterator`
+- `fn next(state: *Iterator) bool`: Advances to the next match, storing it in state.item and returning true.
 
 ## core/text/scanner
 
@@ -1657,646 +2258,7 @@ needs an operating system.
 - `fn next_until(state: *Scanner, delimiter: u8) str`: The text up to the next delimiter, which is consumed, or the rest of the text.
 - `fn next_field(state: *Scanner) str`: The next run of bytes without spaces, tabs or line breaks.
 
-## core/unicode/utf16
-
-- `const Replacement: u32 = 65533`
-- `struct Decode { codepoint: u32, width: usize, valid: bool }`
-- `fn decode(source: []const u16, offset: usize) Decode`
-- `fn encode(destination: []u16, codepoint: u32) usize`
-- `fn valid(source: []const u16) bool`
-- `fn codepoint_count(source: []const u16) usize`: Code points in source, counting each unit of invalid UTF-16 (an unpaired surrogate) as one.
-- `fn from_utf8(destination: []u16, source: []const u8) usize`: source as UTF-16 in destination, followed by one NUL unit, as Windows wide-string arguments take it.
-- `fn to_utf8(destination: []u8, source: []const u16) usize`: source as UTF-8 in destination: the bytes written.
-
-## core/unicode/utf8
-
-- `struct Decode { codepoint: u32, width: usize, valid: bool, }`: valid is false for a byte of invalid UTF-8, which decodes to U+FFFD with width 1, and at or past the end of text, where codepoint and width ...
-- `fn decode(text: []const u8, offset: usize) Decode`
-- `fn valid(text: []const u8) bool`
-- `fn valid_prefix(text: []const u8) usize`: How many bytes start text before its first invalid sequence: text.len when all of text is valid, else the offset where decoding first fails.
-- `fn boundary(text: []const u8, offset: usize) bool`: Whether offset is a place text may be cut: its end, or a byte that is not a continuation byte (10xxxxxx).
-- `fn codepoint_count(text: []const u8) usize`: Code points in text, counting each byte of invalid UTF-8 as one (the U+FFFD it would decode to).
-- `fn encoded_width(codepoint: u32) usize`
-- `fn encode(destination: []u8, codepoint: u32) usize`
-- `struct Iterator { text: []const u8, offset: usize, // Set by the next call that finds no code point left; it returns 0. ended: bool, }`
-- `fn iterator(text: []const u8) Iterator`
-- `fn next(state: *Iterator) u32`: The next code point;
-- `fn truncate(text: []const u8, limit: usize) []const u8`: The longest prefix of text that is at most limit bytes long and does not end inside a code point: a valid multi-byte sequence that would ...
-
-## heap/archive/zip
-
-- `fn open_checked(source: []const u8) ArchiveReader!io.IoErr`: Checks directory framing and every local-header/descriptor relationship up front.
-- `struct Entry { name: []const u8, payload: []const u8, method: u16, flags: u16, checksum: u32, compressed_size: usize, uncompressed_size: usize, directory: bool, }`
-- `struct ArchiveReader { source: []const u8, offset: usize, indexed: bool, directory_start: usize, directory_end: usize, remaining: usize, failed: bool, failure: io.IoErr, ended: bool }`: After a failure a reader stays failed: next fails the same way again.
-- `nocopy struct StreamReader { source_reader: io.Reader, header_storage: []u8, name_storage: []u8, payload_storage: []u8, ended: bool, offset: usize, failed: bool, failure: io.IoErr, }`
-- `fn stream_reader(input: io.Reader, header_storage: []u8, name_storage: []u8, payload_storage: []u8) StreamReader`: The three storages must not overlap;
-- `fn next_stream(state: *StreamReader) Entry!io.IoErr`: Reads one local-file entry from a stream.
-- `fn open(source: []const u8) ArchiveReader`
-- `fn next(state: *ArchiveReader) Entry!io.IoErr`: Reads the next entry of an archive in memory, with the same failures as next_stream.
-- `fn extract(archive_entry: Entry) []u8!io.IoErr in region out`: The entry's bytes, decompressed and checksum-verified, in the active region.
-
-## heap/audio/wav
-
-- `enum Encoding { Pcm8, Pcm16, Pcm24, Pcm32, Float32 }`
-- `struct Audio { samples: []f32, rate: u32, channels: u16, channel_mask: u32 }`: Interleaved normalized samples;
-- `fn decode(source: []const u8) Audio!parse.ParseErr in region`: RIFF WAVE: PCM 8/16/24/32 and IEEE float 32/64, including extensible subformats.
-- `fn encode(audio: *const Audio, encoding: Encoding) []u8!io.IoErr in region`: Integer encoding clamps to [-1,1] and rounds ties toward positive infinity.
-
-## heap/c
-
-- `type long = i32`: wasm32 Basic C ABI.
-- `type unsigned_long = u32`
-- `type char = i8`
-- `type signed_char = i8`: C ABI names.
-- `type unsigned_char = u8`
-- `type short = i16`
-- `type unsigned_short = u16`
-- `type int = i32`
-- `type unsigned_int = u32`
-- `type long_long = i64`
-- `type unsigned_long_long = u64`
-- `type float = f32`
-- `type double = f64`
-- `type size = usize`
-- `type ptrdiff = isize`
-- `type intptr = isize`
-- `type uintptr = usize`
-- `type intmax = i64`
-- `type uintmax = u64`
-- `type string = *const u8`
-- `type mutable_string = *u8`
-- `type pointer = rawptr`
-- `fn string_length(value: string, maximum: usize) usize`: Bounded scan: never reads beyond `maximum`;
-- `fn bytes_from_string(value: string, maximum: usize) []const u8!io.IoErr`: The bytes of a NUL-terminated string, borrowed.
-- `fn array<T>(pointer: *const T, count: usize) []const T`: count elements from a C pointer, borrowed and read-only: the view is good for as long as the C side keeps the memory.
-- `fn array_mut<T>(pointer: *T, count: usize) []T`: array, writable, for buffers the C side lends to be filled.
-- `fn errno_from_result(value: isize) isize`
-- `fn succeeded(value: isize) bool`
-- `fn string_into(destination: []u8, source: []const u8) string!io.IoErr`: Raw C-ABI scratch conversion.
-- `fn string_from_bytes(source: []const u8) string!io.IoErr in region`: source with a NUL appended, in the active region.
-- `fn cstr_length(value: cstr, maximum: usize) usize`
-- `fn bytes_from_cstr(value: cstr, maximum: usize) []const u8!io.IoErr`
-- `fn cstr_to(destination: []u8, source: []const u8) cstr!io.IoErr`
-- `fn cstr_from_bytes(source: []const u8) cstr!io.IoErr in region`
-- `fn str_from_cstr(value: cstr, maximum: usize) str!io.IoErr`
-- `fn cstr_from_str(source: str) cstr!io.IoErr in region`
-- `fn cstr_from_str_to(destination: []u8, source: str) cstr!io.IoErr`
-- `type char = u8`: Default C ABI;
-- `type long = i64`
-- `type unsigned_long = u64`
-
-## heap/compress/deflate
-
-- `struct Progress { written: usize, consumed: usize, ended: bool, full: bool }`: One step of an incremental codec.
-- `nocopy struct Decoder { engine: InflateState, source_reader: io.Reader, compressed_storage: []u8, output_storage: []u8, compressed_used: usize, offset: usize, source_ended: bool, finished: bool, // The first failure; every later read fails with it. failed: bool, failure: io.IoErr, gzip: bool, phase: u8, flags: u8, extra: usize, header_crc: u32, checksum: u32, member_size: u32, members: usize, }`: Both buffers and this state must remain alive and disjoint while reading.
-- `fn decoder(input: io.Reader, compressed_bytes: []u8, history: []u8) Decoder`
-- `struct GzipHeader { phase: u8, flags: u8, extra: usize, crc: u32, invalid: bool }`: A gzip member header (RFC 1952) read in pieces: each step takes what it can of the bytes it is given and keeps its place, so a name or ...
-- `fn gzip_header_step(header: *GzipHeader, input: []const u8) usize`: Reads header bytes from input;
-- `fn decoder_reader(state: *Decoder) io.Reader`
-- `fn deflate_stored_chunk(destination: []u8, input: []const u8, final: bool) Progress`: Emits byte-aligned stored DEFLATE blocks.
-- `struct InflateState { reader: Bits, literal: Huffman, distance: Huffman, stage: u8, final: u32, stored: usize, written: usize, output_full: bool, // failed: the input is malformed. full: a whole-buffer resume ran out of // destination; give it a larger one. failed: bool, full: bool, }`: State retains block trees and bit position.
-- `fn resume(state: *InflateState, destination: []u8, input: []const u8) Progress!parse.ParseErr`: Decodes input, a prefix of one DEFLATE stream that grows from call to call, into destination, which keeps what earlier calls wrote.
-- `struct Inflated { value: []u8, consumed: usize }`: Output in the active region and the input bytes used.
-- `fn decompress(input: []const u8) Inflated!parse.ParseErr in region out`: RFC 1951 stored, fixed-Huffman, and dynamic-Huffman DEFLATE, into the active region.
-- `const MinLevel: i32 = 1`
-- `const MaxLevel: i32 = 9`
-- `const DefaultLevel: i32 = 6`
-- `struct Encoder { head: [HashSize]u32, previous: [WindowSize]u32, // Block symbols: length 0 is a literal byte in value, otherwise a match of // length bytes at distance value. lengths: [BlockSymbols]u16, values: [BlockSymbols]u16, symbol_count: usize, // Small inputs use fewer hash bits: less table to clear per call. hash_shift: u32, literal_counts: [LiteralCodes]u32, distance_counts: [DistanceCodes]u32, literal_lengths: [LiteralCodes]u8, distance_lengths: [DistanceCodes]u8, literal_codes: [LiteralCodes]u16, distance_codes: [DistanceCodes]u16, length_symbol: [MaxMatch + 1]u8, distance_symbol: [512]u8, // Huffman construction scratch, for up to LiteralCodes leaves. order: [LiteralCodes]u16, weights: [2 * LiteralCodes]u32, parents: [2 * LiteralCodes]u16, depths: [2 * LiteralCodes]u8, }`: Workspace for deflate.
-- `fn compress_bound(size: usize) usize`: Bytes enough for any input of size bytes at any level: stored blocks of at most 65535 bytes, five bytes of header each, plus one block's ...
-- `fn compress_to(destination: []u8, source: []const u8, level: i32, encoder: *Encoder) []u8!`: Raw DEFLATE stream of source into destination at level (1-9;
-- `fn compress(source: []const u8, level: i32) []u8 in region out`: compress_to with the output in the active region.
-
-## heap/compress/gzip
-
-- `fn decompress(source: []const u8) deflate.Inflated!parse.ParseErr in region out`: One member, into the active region;
-- `struct State { engine: deflate.InflateState, stage: u8, at: usize, flags: u8 }`: A single member decoded from a growing prefix of input, as for deflate.InflateState.
-- `fn resume(state: *State, destination: []u8, input: []const u8) deflate.Progress!parse.ParseErr`: Decodes the member in input, which grows from call to call, into destination.
-- `fn decoder(input: io.Reader, compressed_bytes: []u8, history: []u8) deflate.Decoder`: Reads concatenated members through EOF, verifying every header/trailer.
-- `fn decoder_reader(state: *deflate.Decoder) io.Reader`
-- `fn compress_bound(size: usize) usize`: Destination bytes that always hold compress_to's output for size bytes.
-- `fn compress_to(destination: []u8, source: []const u8, level: i32, encoder: *deflate.Encoder) []u8!`: One gzip member holding source, compressed at level (1-9, see heap/compress/deflate) into destination;
-- `fn compress(source: []const u8, level: i32) []u8 in region out`: compress_to with the output in the active region.
-
-## heap/container/chain
-
-- `fn slots<T>(count: usize) []*T in region`: Returns count empty slots from the active region.
-- `fn find<T>(slots: []*T, hash: u64, key: []const u8, nil_node: *const T) *T`: Finds the node with this hash and key, or returns nil_node.
-- `fn insert<T>(slots: []*T, node: *T)`: Adds node at the front of its chain.
-- `fn remove<T>(slots: []*T, node: *T) bool`: Unlinks node from its chain.
-
-## heap/container/chunk
-
-- `struct Chunk<T> { next: *Chunk<T>, count: usize, items: [64]T }`
-- `nocopy struct List<T> { first: *Chunk<T>, last: *Chunk<T>, total: usize }`
-- `fn push<L, E>(list: *L, value: E) *E in region`: Appends value and returns its stable address.
-- `fn at<L, E>(list: *const L, index: usize, nil_node: *const E) *E`: Element number index, or nil_node when index is past the end.
-- `fn to_slice<T, L>(list: *const L) []T in region`: Copies every element, in order, into one new contiguous slice in the active region.
-
-## heap/container/pool
-
-- `struct Handle { index: u32, generation: u32 }`: A reference to one slot.
-- `enum PoolErr { Missing, Full }`: Missing: the handle's slot was removed (and maybe reused), or the handle is zero or from another pool.
-- `nocopy struct Pool<T> { items: []T, generations: []u32, // The next free slot after this one while it is free; NoSlot at the end. links: []u32, free_first: u32, free_last: u32, // Live slots. count: usize, }`
-- `fn make<T>(capacity: usize) Pool<T> in region`: Returns a pool of capacity free slots in the active region.
-- `fn add<T>(pool: *Pool<T>, value: T) Handle!PoolErr`: Stores value in a free slot and returns its handle.
-- `fn get<T>(pool: *const Pool<T>, handle: Handle) T!PoolErr`: A copy of the value handle refers to.
-- `fn get_ref<T>(pool: *Pool<T>, handle: Handle) *T!PoolErr`: The address of the value handle refers to, which stays the value's until its slot is removed.
-- `fn is_live<T>(pool: *const Pool<T>, handle: Handle) bool`: Whether handle still refers to a live value.
-- `fn remove<T>(pool: *Pool<T>, handle: Handle)`: Frees handle's slot, so every copy of the handle stops resolving.
-- `fn clear<T>(pool: *Pool<T>)`: Removes every live value, keeping the slots and invalidating every handle issued so far.
-- `fn len<T>(pool: *const Pool<T>) usize`: Live values.
-- `fn is_empty<T>(pool: *const Pool<T>) bool`: Whether no slots are live.
-- `fn capacity<T>(pool: *const Pool<T>) usize`: Slots, live or not.
-- `struct Walk<T> { pool: *Pool<T>, index: usize, handle: Handle, value: *T, }`: A walk over a pool's live values.
-- `fn walk<T>(pool: *Pool<T>) Walk<T>`
-- `fn next<T>(it: *Walk<T>) bool`: Moves to the next live value, setting it.handle and it.value, or returns false at the end.
-
-## heap/container/pqueue
-
-- `nocopy struct Queue<T> { // The heap: values[0] sorts first, and each parent sorts before its // children at 2i + 1 and 2i + 2. values: [..]T, less: fn(T, T) bool, }`: A priority queue of T;
-- `enum QueueErr { Empty }`: Empty: the queue has no values.
-- `fn make<T>(less: fn(T, T) bool) Queue<T>`: Returns an empty queue ordered by less: less(a, b) is true when a comes out before b.
-- `fn reserve<T>(q: *Queue<T>, capacity: usize) in region`: Ensures room for capacity values without growing.
-- `fn push<T>(q: *Queue<T>, value: T) in region`: Adds value.
-- `fn pop<T>(q: *Queue<T>) T!QueueErr`: Removes and returns the value that sorts first, or Empty.
-- `fn peek<T>(q: *const Queue<T>) T!QueueErr`: A copy of the value that sorts first, without removing it, or Empty.
-- `fn len<T>(q: *const Queue<T>) usize`: Number of values in the queue.
-- `fn is_empty<T>(q: *const Queue<T>) bool`: Whether the queue has no values.
-- `fn clear<T>(q: *Queue<T>)`: Empties the queue, keeping capacity.
-
-## heap/crypto/aead
-
-- `enum Cipher { Aes256Gcm, Chacha20Poly1305 }`
-- `struct Sealed { ciphertext: []u8, tag: []u8 }`
-- `fn seal(kind: Cipher, plaintext: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) Sealed! in region out`: Produces region-owned ciphertext (same length as plaintext) and a 16-byte tag.
-- `fn open(kind: Cipher, ciphertext: []const u8, tag: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) []u8! in region out`: Produces region-owned authenticated plaintext of ciphertext length.
-
-## heap/crypto/pem
-
-- `struct Block { data: []u8, label: []const u8, consumed: usize }`: A decoded block: data is region-owned, label borrows the source, consumed counts the source bytes through the END line.
-- `fn decode(source: []const u8) Block!parse.ParseErr in region out`: Decodes the first PEM block.
-
-## heap/encoding/base32
-
-- `fn encoded_len(source_len: usize) usize`: The encoded size of source_len bytes.
-- `fn encode_to(destination: []u8, source: []const u8) []u8`: Writes source in base32 at the start of destination;
-- `fn decoded_len(source: []const u8) usize!parse.ParseErr`: The decoded size of source, after checking all of it.
-- `fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
-- `fn encode(source: []const u8) []u8 in region`: Encodes source into the active region.
-- `fn decode(source: []const u8) []u8!parse.ParseErr in region`: Decodes validated input into the active region.
-
-## heap/encoding/base64
-
-- `fn encoded_len(source_len: usize) usize`: The encoded size of source_len bytes.
-- `fn encode_to(destination: []u8, source: []const u8) []u8`: Writes source in base64 at the start of destination;
-- `fn decoded_len(source: []const u8) usize!parse.ParseErr`: The decoded size of source, after checking all of it.
-- `fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
-- `fn encode(source: []const u8) []u8 in region`: Encodes source into the active region.
-- `fn encode_str(source: []const u8) str in region`: Encodes source into the active region as a UTF-8 ASCII `str`.
-- `fn decode(source: []const u8) []u8!parse.ParseErr in region`: Decodes validated input into the active region.
-- `fn decode_str(source: str) []u8!parse.ParseErr in region`: Decodes validated base64 `str` input into active-region bytes.
-
-## heap/encoding/cbor
-
-- `enum Kind { Unsigned, Negative, Bytes, Text, Array, Map, Tag, Bool, Null, Undefined, Simple, Float, End }`: RFC 8949: https://www.rfc-editor.org/rfc/rfc8949.html Borrowed preorder tokens, with End only for indefinite containers/strings.
-- `struct Token { kind: Kind, value: u64, bytes: []const u8, real: f64, boolean: bool, indefinite: bool }`
-- `struct Frame { kind: Kind, remaining: u64, indefinite: bool, odd: bool }`
-- `struct Reader { source: []const u8, offset: usize, frames: [64]Frame, depth: usize, failed: bool, failure: parse.ParseErr, start: usize, ended: bool }`: After a failure the reader stays failed, with the failure in error: next fails the same way again.
-- `fn reader(source: []const u8) Reader`
-- `fn next(state: *Reader) Token!parse.ParseErr`: The next token.
-- `fn encoded_len(tokens: []const Token) usize!parse.ParseErr`: The encoded size of tokens, after checking their structure.
-- `fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr`: Encodes tokens at the start of destination;
-- `fn encode(tokens: []const Token) []u8!parse.ParseErr in region`: Region-owned output.
-
-## heap/encoding/hex
-
-- `fn encoded_len(source_len: usize) usize`: The encoded size of source_len bytes.
-- `fn encode_to(destination: []u8, source: []const u8) []u8`: Writes source in lowercase hex at the start of destination;
-- `fn decoded_len(source: []const u8) usize!parse.ParseErr`: The decoded size of source, after checking all of it.
-- `fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
-- `fn encode(source: []const u8) []u8 in region`: Encodes source into the active region in lowercase hex.
-- `fn encode_str(source: []const u8) str in region`: Encodes source into the active region in lowercase hex as str.
-- `fn encode_upper(source: []const u8) []u8 in region`: Encodes source into the active region in uppercase hex.
-- `fn encode_upper_str(source: []const u8) str in region`: Encodes source into the active region in uppercase hex as str.
-- `fn decode(source: []const u8) []u8!parse.ParseErr in region`: Decodes validated input into the active region.
-
-## heap/encoding/ini
-
-- `enum Kind { Section, Pair }`: Allocation-free INI scanner.
-- `struct Entry { section: []const u8, key: []const u8, value: []const u8, kind: Kind, line: usize }`
-- `struct Scanner { source: []const u8, offset: usize, line: usize, section: []const u8, failed: bool, failure: parse.ParseErr, ended: bool }`: line counts the lines read so far, so a zero Scanner{ source: text } is ready to use.
-- `fn scanner(source: []const u8) Scanner`
-- `fn next(state: *Scanner) Entry!parse.ParseErr`
-- `fn find(source: []const u8, section: []const u8, key: []const u8) []const u8!io.IoErr`: The value of key in section, borrowing source.
-- `fn parse(source: []const u8) []Entry!parse.ParseErr in region`: A materialized entry table.
-
-## heap/encoding/json
-
-- `fn marshal<T>(value: T) str!io.IoErr in region`: Encodes value as compact JSON in the active region, sizing the allocation exactly.
-- `fn marshal_pretty<T>(value: T, indent: usize) str!io.IoErr in region`: Encodes value as pretty-printed JSON in the active region, indented by indent spaces per nesting level.
-- `fn write_value<T>(destination: io.Writer, value: T) !io.IoErr`: Streams value directly as compact JSON to destination without building an intermediate Value tree or region copy.
-- `fn decode<T>(value: *const Value) T!parse.ParseErr in region`: Decodes a parsed JSON Value into a typed Dyn value T, allocating slices, mutable byte buffers, and pointed-to values in the active region.
-- `fn unmarshal<T>(source: str) T!parse.ParseErr in region`: Parses JSON source and decodes it directly into a typed Dyn value T.
-- `fn unmarshal_bytes<T>(source: []const u8) T!parse.ParseErr in region`: Parses raw UTF-8 JSON bytes and decodes them directly into a typed Dyn value T.
-- `enum Kind { Missing, Null, Bool, Number, String, Array, Object }`: A value's kind.
-- `enum TokenKind { End, Invalid, Null, Bool, Number, String, ArrayBegin, ArrayEnd, ObjectBegin, ObjectEnd, Colon, Comma, }`
-- `struct Tokenizer { source: str, offset: usize }`
-- `struct Token { kind: TokenKind, text: str, offset: usize }`
-- `struct Value { kind: Kind, boolean: bool, text: str, key: str, first: *Value, last: *Value, next: *Value, // Intrusive membership; mutate tree links only through add/add_member. parent: *Value, child_count: usize, }`
-- `const Nil: Value = Value{}`: Returned for every miss: a missing key, an index past the end, a lookup on the wrong kind, and the root of a failed parse.
-- `fn tokenizer(source: str) Tokenizer`
-- `fn next_token(state: *Tokenizer) Token`
-- `fn valid(source: str) bool`
-- `fn valid_bytes(source: []const u8) bool`
-- `fn parse(source: str) *const Value!parse.ParseErr in region`: Nodes, decoded strings, object keys, and number text all live in the active region;
-- `fn parse_bytes(source: []const u8) *const Value!parse.ParseErr in region`: Like parse, on a raw UTF-8 byte slice.
-- `fn parse_borrowed(source: str) *const Value!parse.ParseErr in region`: Like parse, but unescaped strings, object keys, and number text borrow source directly instead of copying into the active region.
-- `fn parse_borrowed_bytes(source: []const u8) *const Value!parse.ParseErr in region`: Like parse_borrowed, on a raw UTF-8 byte slice.
-- `fn push_null() *Value in region`
-- `fn push_bool(value: bool) *Value in region`
-- `fn push_number(content: str) *Value in region`: Retains text as a borrowed view;
-- `fn push_string(content: str) *Value in region`: Retains text as a borrowed view;
-- `fn push_array() *Value in region`
-- `fn push_object() *Value in region`
-- `fn add(parent: *Value, child: *Value)`: Appends child to an array or object.
-- `fn add_member(parent: *Value, key: str, child: *Value)`: Appends child to an object under key, by the rules of add.
-- `fn object_get(object: *const Value, key: str) *const Value`: The member named key, or &Nil.
-- `fn get<T>(object: *const Value, key: str) T!io.IoErr`: Reads member key of object as T: an integer type, f32, f64, bool, str, []const u8 (string text), or *const Value (the member itself).
-- `fn as<T>(value: *const Value) T!io.IoErr`: Reads value itself as T, by the same rules as get.
-- `fn kind(value: *const Value) Kind`: value's kind;
-- `fn count(value: *const Value) usize`: The element count of an array or the member count of an object, and 0 for any other value (a string's byte length is value.text.len).
-- `fn at(array: *const Value, index: usize) *const Value`: Element number index of an array, or &Nil.
-- `fn is_missing(value: *const Value) bool`
-- `fn is_null(value: *const Value) bool`
-- `fn is_bool(value: *const Value) bool`
-- `fn is_number(value: *const Value) bool`
-- `fn is_string(value: *const Value) bool`
-- `fn is_array(value: *const Value) bool`
-- `fn is_object(value: *const Value) bool`
-- `fn write(destination: io.Writer, value: *const Value) !io.IoErr`: Writes value as compact JSON.
-- `fn write_string(source: str) str in region`: source as a quoted JSON string, in the active region.
-- `fn encode(value: *const Value) str in region`: value as compact JSON, in the active region.
-- `fn encode_pretty(value: *const Value, indent: usize) str in region`: value as JSON indented by indent spaces per level, in the active region.
-- `const MaxDepth: usize = 256`: JSON output into bounded caller storage, without a Value tree.
-- `nocopy struct Writer { buffer: fmt.Buffer, // The innermost open container: whether it is an object, and whether it // holds a member yet. object: bool, member: bool, // Whether each container around it is an object: bit level % 64 of word // level / 64 for the one at depth level. Those containers all hold a // member already, the one the inner container is. objects: [MaxDepth / 64]u64, depth: usize, // An object member's key was written and its value is due. keyed: bool, // Misuse or a value JSON cannot hold stopped the writer. invalid: bool, // Spaces per nesting level. Zero, the default, writes compact JSON; set it // after writer() to start each member and element on its own line, // indented, with ": " after each key. indent: usize, // For the Value encoders: when drains is set, a full buffer is handed to // sink (when it has a write function) and emptied, so output is not // bounded by storage; flushed counts the bytes handed over, and // sink_failed and sink_error keep the sink's first failure. drains: bool, sink: io.Writer, flushed: usize, sink_failed: bool, sink_error: io.IoErr, // When non-nil, grows buffer.data geometrically in this bound region // (Stream-A bump storage, zero os_maps) instead of failing on capacity. out: rawptr, }`
-- `fn writer(storage: []u8) Writer`
-- `fn region_writer(capacity: usize) Writer in region out`: Growable JSON writer backed by the active region (Stream-A slice, zero os_maps).
-- `fn sink_writer(storage: []u8, sink: io.Writer) Writer`: Streaming JSON writer over caller storage that flushes to sink as needed.
-- `fn finish_sink(target: *Writer) !io.IoErr`: Flushes any buffered bytes to the sink and reports sink or JSON errors.
-- `fn finish(target: *const Writer) str!`: The JSON written.
-- `fn finish_bytes(target: *const Writer) []const u8!`: Like finish, returning raw bytes.
-- `fn object_begin(target: *Writer)`
-- `fn object_end(target: *Writer)`
-- `fn array_begin(target: *Writer)`
-- `fn array_end(target: *Writer)`
-- `fn key(target: *Writer, name: str)`: The next object member's name.
-- `fn text(target: *Writer, value: str)`
-- `fn integer(target: *Writer, value: i64)`
-- `fn unsigned(target: *Writer, value: u64)`
-- `fn float(target: *Writer, value: f64)`: Shortest round-trip form.
-- `fn boolean(target: *Writer, value: bool)`
-- `fn null(target: *Writer)`
-- `fn raw(target: *Writer, encoded: str)`: Already-encoded JSON, written as is: output of another Writer or encode.
-- `fn field(target: *Writer, name: str, value: any)`: An object member in one call: key, then value written as text (str, []const u8 or []u8), integer (any width), unsigned, float or bool.
-- `fn object_of<T>(target: *Writer, value: T)`: Writes the struct value as a JSON object: each field by name, in declaration order.
-- `fn value_of<T>(target: *Writer, value: T)`: Writes any JSON-representable value (struct, slice, array, primitive, plain enum, distinct number, or pointer) through reflection.
-- `fn array_of<T>(target: *Writer, values: []const T)`: Writes the structs in values as a JSON array of objects (see object_of).
-
-## heap/encoding/mdesk
-
-- `enum Kind { Missing, Root, Main, Tag }`
-- `enum Label { None, Identifier, Number, String, Symbol }`
-- `struct Node { kind: Kind, label: Label, // Label text. Strings exclude their quotes and keep escapes as written. string: []const u8, // Byte offset of the node in the source. offset: usize, // '{', '(' or '[' when the children came from a group, otherwise 0. group: u8, parent: *Node, first: *Node, last: *Node, next: *Node, first_tag: *Node, last_tag: *Node, }`
-- `const Nil: Node = Node{}`: The read-only stub returned for every miss.
-- `fn parse(source: []const u8) *Node!parse.ParseErr in region`: Nodes are allocated in the active region.
-- `fn is_missing(node: *const Node) bool`
-- `fn child(node: *const Node, name: []const u8) *Node`: First child labeled name, or the nil node.
-- `fn child_at(node: *const Node, index: usize) *Node`: Child number index, or the nil node.
-- `fn child_count(node: *const Node) usize`
-- `fn tag(node: *const Node, name: []const u8) *Node`: Tag named name, or the nil node.
-- `fn has_tag(node: *const Node, name: []const u8) bool`
-- `fn line_of(source: []const u8, offset: usize) usize`: 1-based line of a byte offset, for error messages.
-
-## heap/encoding/msgpack
-
-- `enum Kind { Nil, Bool, Unsigned, Signed, Float, Text, Bytes, Array, Map, Extension }`: MessagePack specification: https://github.com/msgpack/msgpack/blob/master/spec.md Flattened preorder tokens.
-- `struct Token { kind: Kind, value: u64, integer: i64, real: f64, boolean: bool, bytes: []const u8, extension: i8 }`
-- `struct Reader { source: []const u8, offset: usize, remaining: [64]u64, depth: usize, failed: bool, failure: parse.ParseErr, start: usize, ended: bool }`: After a failure the reader stays failed, with the failure in error: next fails the same way again.
-- `fn reader(source: []const u8) Reader`
-- `fn next(state: *Reader) Token!parse.ParseErr`: The next token.
-- `fn encoded_len(tokens: []const Token) usize!parse.ParseErr`: The encoded size of tokens, which must be a complete preorder sequence.
-- `fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr`: Encodes tokens at the start of destination;
-- `fn encode(tokens: []const Token) []u8!parse.ParseErr in region`: Tokens must be a complete preorder sequence.
-
-## heap/encoding/protobuf
-
-- `enum Wire { Varint, Fixed64, Bytes, StartGroup, EndGroup, Fixed32 }`
-- `struct Field { number: u32, wire: Wire, value: u64, bytes: []const u8 }`
-- `struct Reader { source: []const u8, offset: usize, failed: bool, failure: parse.ParseErr, groups: [64]u32, depth: usize, start: usize, ended: bool }`: Input and field bytes are borrowed.
-- `fn reader(source: []const u8) Reader`
-- `fn next(state: *Reader) Field!parse.ParseErr`: The next field.
-- `fn zigzag(value: i64) u64`
-- `fn unzigzag(value: u64) i64`
-- `fn encoded_len(fields: []const Field) usize!parse.ParseErr`: The encoded size of fields.
-- `fn encode_to(destination: []u8, fields: []const Field) []u8!parse.ParseErr`: Encodes fields at the start of destination;
-- `fn encode(fields: []const Field) []u8!parse.ParseErr in region`: A schema-free wire encoder.
-
-## heap/encoding/toml
-
-- `enum Kind { Missing, String, Integer, Float, Bool, DateTime, Array, Table }`: TOML 1.0 tree.
-- `struct Value { kind: Kind, text: []const u8, boolean: bool, key: []const u8, first: *Value, last: *Value, next: *Value, defined: bool, header_defined: bool, sealed: bool, table_array: bool }`
-- `const Nil: Value = Value{}`
-- `fn member(parent: *const Value, key: []const u8) *const Value`
-- `fn index(parent: *const Value, at: usize) *const Value`
-- `fn parse(source: []const u8) *const Value!parse.ParseErr in region`: Successful trees own all input text in the active region.
-- `fn encode(root: *const Value) []u8!io.IoErr in region out`: Normalized writer uses quoted keys and inline tables, preserving scalar lexemes.
-
-## heap/encoding/xml
-
-- `struct NamespaceBinding { prefix: []const u8, uri: []const u8 }`: Namespace context works with buffered or streaming events.
-- `struct NamespaceFrame { name: []const u8, bindings: usize, used: usize }`
-- `nocopy struct Namespaces { bindings: []NamespaceBinding, frames: []NamespaceFrame, storage: []u8, count: usize, depth: usize, used: usize, }`
-- `struct ExpandedName { prefix: []const u8, local: []const u8, uri: []const u8 }`
-- `fn namespaces(bindings: []NamespaceBinding, frames: []NamespaceFrame, storage: []u8) Namespaces`
-- `fn namespace_resolve(state: *const Namespaces, name: []const u8, attribute: bool) ExpandedName!io.IoErr`: The expanded name of an element or attribute name in the current scope.
-- `fn namespace_enter(state: *Namespaces, event: Event) ExpandedName!io.IoErr`: Enter every Start, including self-closing tags;
-- `fn namespace_leave(state: *Namespaces, name: []const u8) !io.IoErr`: Leaves element name;
-- `enum NodeKind { Missing, Document, Element, Text, Comment, Processing, Cdata }`: Region-owned links, borrowed source slices.
-- `struct Node { kind: NodeKind, name: []const u8, text: []const u8, attributes: []const u8, first: *Node, last: *Node, next: *Node, parent: *Node, }`
-- `const Nil: Node = Node{}`
-- `fn is_missing(node: *const Node) bool`
-- `fn next_sibling(node: *const Node) *const Node`
-- `fn child(node: *const Node, name: []const u8) *const Node`
-- `fn at(node: *const Node, index: usize) *const Node`
-- `fn parse(source: []const u8) *const Node!parse.ParseErr in region`: Nodes live in the active region.
-- `enum Kind { Start, End, Text, Comment, Processing, Cdata }`
-- `struct Event { kind: Kind, name: []const u8, text: []const u8, attributes: []const u8, self_closing: bool }`: Malformed text fails with Invalid at its offset (a stream scanner: with InvalidInput, or Capacity for an event larger than storage).
-- `struct Scanner { source: []const u8, offset: usize, failed: bool, ended: bool }`
-- `nocopy struct StreamScanner { input: io.Reader, storage: []u8, used: usize, consumed: usize, scanned: usize, quote: u8, input_done: bool, failed: bool, ended: bool }`
-- `struct AttributeScanner { source: []const u8, offset: usize, failed: bool, ended: bool }`
-- `struct Attribute { name: []const u8, value: []const u8 }`
-- `struct Writer { sink: io.Writer }`
-- `fn scanner(source: []const u8) Scanner`
-- `fn stream_scanner(input: io.Reader, storage: []u8) StreamScanner`
-- `fn next_stream(state: *StreamScanner) Event!io.IoErr`
-- `fn writer(destination_writer: io.Writer) Writer`
-- `fn write_text(state: *Writer, value: []const u8) !io.IoErr`: Names and text that XML cannot hold fail with InvalidInput before any byte is written.
-- `fn write_start(state: *Writer, name: []const u8) !io.IoErr`
-- `fn write_attribute(state: *Writer, name: []const u8, value: []const u8) !io.IoErr`
-- `fn write_start_end(state: *Writer, self_closing: bool) !io.IoErr`
-- `fn write_end(state: *Writer, name: []const u8) !io.IoErr`
-- `fn next(state: *Scanner) Event!parse.ParseErr`
-- `fn attributes(event: Event) AttributeScanner`
-- `fn next_attribute(state: *AttributeScanner) Attribute!parse.ParseErr`
-- `fn valid(source: []const u8, stack: [][]const u8) bool`
-
-## heap/errors
-
-- `struct WrappedIo { message: str, cause: io.IoErr, }`
-- `struct WrappedParse { message: str, cause: parse.ParseErr, }`
-- `enum Err { Message(str), Io(WrappedIo), Parse(WrappedParse), }`
-- `fn text(message: str) Err`: Wraps an existing message with no allocation.
-- `fn format(template: str, arguments: ...any) Err in region`: Builds a formatted error message in the active region.
-- `fn message(err: Err) str`: Returns the human-readable message carried by err.
-- `fn io_cause(err: Err) io.IoErr!`: Returns the underlying io.IoErr when err wraps one, or fails if it does not.
-- `fn parse_cause(err: Err) parse.ParseErr!`: Returns the underlying parse.ParseErr when err wraps one, or fails if it does not.
-- `fn wrap(cause: any, template: str, arguments: ...any) Err in region`: Wraps any error value (io.IoErr, parse.ParseErr, errors.Err, or a custom error enum) with a formatted context prefix in the active region ...
-
-## heap/flags
-
-- `enum Kind { Bool, String, Integer, Float, Choice }`: Command-line parser.
-- `struct Option { name: str, short: u8, kind: Kind, required: bool, default_value: str, choices: []const str }`
-- `struct Value { text: str, occurrences: usize }`: occurrences counts the times the option was given;
-- `struct Parsed { values: []Value, positionals: []str }`
-- `enum ArgsErr { UnknownOption(usize), UnexpectedValue(usize), MissingValue(usize), TooManyValues(usize), MissingRequired(usize), InvalidValue(usize), }`: Why arguments did not parse.
-- `fn message(err: ArgsErr) str`: What went wrong, such as "unknown option", for a message that names the argument or option too.
-- `fn bool_option(name: str, short: u8) Option`
-- `fn string_option(name: str, short: u8) Option`
-- `fn parse(options: []const Option, arguments: []const str) Parsed!ArgsErr in region out`: Output arrays belong to the active region.
-- `fn usage(program: str, options: []const Option) str in region`: Failure writes nothing.
-- `fn required_string_option(name: str, short: u8) Option`
-- `fn integer_option(name: str, short: u8) Option`
-- `fn float_option(name: str, short: u8) Option`
-- `fn choice_option(name: str, short: u8, choices: []const str) Option`
-- `fn completion(options: []const Option) str in region`: One long-option candidate per line.
-- `fn parse_struct<T>(arguments: []const str) T!ArgsErr in region out`: Parses command-line arguments directly into a struct T using #typeof(T).
-
-## heap/font
-
-- `struct Face { data: []const u8, cmap: []const u8, glyf: []const u8, loca: []const u8, hmtx: []const u8, units_per_em: u16, glyphs: u16, metrics: u16, long_loca: bool, ascent: i16, descent: i16, line_gap: i16, kern: []const u8, }`: A face borrows immutable font bytes.
-- `struct Bitmap { pixels: []u8, width: usize, height: usize, x_offset: i32, y_offset: i32, advance: i32 }`
-- `struct Table { value: []const u8, offset: usize }`: An SFNT table: its bytes and where they start in the font.
-- `fn table(data: []const u8, tag: u32) Table!parse.ParseErr`: The table of SFNT font data tagged tag, its four ASCII bytes read big-endian: 0x6e616d65 is "name".
-- `fn open(data: []const u8) Face!parse.ParseErr`
-- `fn glyph_index(face: *const Face, codepoint: u32) u16`: Zero is the font's missing-glyph slot.
-- `fn advance(face: *const Face, index: u16, pixels_per_em: usize) i32`: Horizontal pixel advance for glyph index at pixels_per_em without rasterizing or allocating a bitmap.
-- `fn raster(face: *const Face, index: u16, pixels_per_em: usize) Bitmap!parse.ParseErr in region out`: Unhinted 4x4 supersampling for simple and composite glyf outlines.
-- `struct AtlasGlyph { codepoint: u32, x: usize, y: usize, width: usize, height: usize, x_offset: i32, y_offset: i32, advance: i32 }`
-- `struct Atlas { pixels: []u8, width: usize, height: usize, line_height: i32, glyphs: []AtlasGlyph }`: Glyphs are sorted by codepoint.
-- `fn atlas(face: *const Face, codepoints: []const u32, pixels_per_em: usize, width, height: usize) Atlas!parse.ParseErr in region out`: Shelf packing with one transparent padding pixel.
-- `const nil_glyph: AtlasGlyph = AtlasGlyph{}`
-- `fn atlas_glyph(value: *const Atlas, codepoint: u32) *const AtlasGlyph`
-- `fn kerning(face: *const Face, left, right: u16, pixels_per_em: usize) f64`: Pixel adjustment added between left and right glyphs.
-
-## heap/image/bmp
-
-- `fn decode(source: []const u8) image.Image!parse.ParseErr in region out`: Ownership: pixels are allocated in the active region;
-- `fn encode(pixels: []const u8, width, height: usize, channels: u8) []u8!io.IoErr in region`: RGB is written as a 24-bit Windows DIB.
-
-## heap/image/gif
-
-- `struct Decoded { image: image.Image, consumed: usize }`: Decodes the first composited GIF87a/89a image, including interlace and transparency.
-- `fn decode(source: []const u8) Decoded!parse.ParseErr in region out`: Ownership: pixels are allocated in the active region;
-
-## heap/image/jpeg
-
-- `fn decode(source: []const u8) image.Image!parse.ParseErr in region out`: Ownership: pixels are allocated in the active region;
-
-## heap/image/png
-
-- `fn inspect(source: []const u8) image.Info!parse.ParseErr`: The header's description of the image, without decoding it.
-- `fn decode(source: []const u8) image.Image!parse.ParseErr in region out`: Decodes non-interlaced 8-bit grayscale, grayscale-alpha, RGB, and RGBA PNG.
-- `fn encode(pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr in region`: Encodes tightly packed 8-bit grayscale, grayscale-alpha, RGB, or RGBA pixels into the active region, filtered per row and compressed at ...
-- `fn encode_level(pixels: []const u8, width: usize, height: usize, channels: u8, level: i32) []u8!io.IoErr in region out`: encode at a deflate level: 1 is fastest, 9 smallest, and 0 stores the rows uncompressed, needing no workspace.
-
-## heap/image/pnm
-
-- `struct Decoded { image: image.Image, consumed: usize }`: P2/P3/P5/P6 portable graymaps/pixmaps.
-- `fn decode(source: []const u8) Decoded!parse.ParseErr in region out`
-- `fn encode(pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr in region`: Emit binary P5 (one channel) or P6 (three channels) with Maxval 255.
-
-## heap/image/qoi
-
-- `struct Info { width: usize, height: usize, channels: u8, srgb: bool }`: A QOI header: the image's size, the channels the file stores (3 or 4) and whether its color space is sRGB (otherwise every channel is ...
-- `fn inspect(source: []const u8) Info!parse.ParseErr`: The header's description of the image, without decoding it.
-- `fn decode(source: []const u8) image.Image!parse.ParseErr in region out`: Decodes QOI into RGBA8 pixels in the active region, so info.channels is 4 whatever the file stores;
-- `fn encode(pixels: []const u8, width: usize, height: usize, channels: u8, srgb: bool) []u8!io.IoErr in region out`: Encodes tightly packed RGB8 or RGBA8 pixels into the active region.
-
-## heap/image/tga
-
-- `fn decode(source: []const u8) image.Image!parse.ParseErr in region out`: True-color and gray TGA, including RLE and all origin directions.
-- `fn encode(pixels: []const u8, width, height: usize, channels: u8) []u8!io.IoErr in region`: Ownership: encoded bytes are allocated in the active region;
-
-## heap/math/big
-
-- `struct Int { limbs: []const u32, negative: bool }`
-- `struct Division { quotient: Int, remainder: Int }`
-- `fn zero() Int`
-- `fn from_u64(value: u64) Int in region`
-- `fn from_i64(value: i64) Int in region`
-- `fn is_zero(value: Int) bool`
-- `fn to_u64(value: Int) u64!`: The value as a u64.
-- `fn negate(value: Int) Int`
-- `fn absolute(value: Int) Int`
-- `fn compare(a: Int, b: Int) i32`: -1, 0 or 1 as a is less than, equal to or greater than b.
-- `fn equal(a: Int, b: Int) bool`
-- `fn add(a: Int, b: Int) Int in region`
-- `fn subtract(a: Int, b: Int) Int in region`
-- `fn multiply(a: Int, b: Int) Int in region`
-- `fn divide(a: Int, b: Int) Division! in region`: Truncated division: the quotient rounds toward zero and the remainder has the sign of a.
-- `fn shift_left(value: Int, bits: usize) Int in region`
-- `fn shift_right(value: Int, bits: usize) Int in region`: Shifts the magnitude right;
-- `fn bit_length(value: Int) usize`
-- `fn power_mod(base: Int, exponent: Int, modulus: Int) Int! in region out`: base^exponent mod modulus by square and multiply.
-- `fn gcd(a: Int, b: Int) Int in region out`: Greatest common divisor, never negative.
-- `fn parse(text: []const u8, base: u32) Int!parse.ParseErr in region`: Parses an optional sign and digits in base 2 through 36.
-- `fn format(value: Int, base: u32) []u8 in region out`: The value's digits in base 2 through 36, lowercase, with a leading '-' when negative.
-- `fn from_bytes(data: []const u8) Int in region`: A non-negative value from big-endian bytes.
-- `fn to_bytes(value: Int) []u8 in region`: The magnitude as big-endian bytes without leading zeros;
-
-## heap/net/url
-
-- `enum PathStyle { Posix, Windows }`: How a file path is written: Posix ("/home/a.txt") or Windows ("C:\a.txt", "\\server\share\a.txt").
-- `fn file_uri_from_path(path: str, style: PathStyle) str!parse.ParseErr in region out`: The file URI (RFC 8089) of an absolute path, in the active region: "/tmp/a b" is "file:///tmp/a%20b";
-- `fn path_from_file_uri(uri: str, style: PathStyle) str!parse.ParseErr in region out`: The path a file URI names, in the active region: the inverse of file_uri_from_path.
-- `struct URL { scheme: str, authority: str, path: str, query: str, fragment: str, }`
-- `fn parse(text: str) URL!parse.ParseErr`: Splits text into its parts (RFC 3986), borrowing text.
-- `fn percent_decode_to(destination: []u8, source: str, plus_as_space: bool) []u8!parse.ParseErr`: Decodes the %XX escapes of source into destination;
-- `fn percent_encode(source: str) str in region`: One component percent-encoded, slashes included, in the active region.
-- `fn percent_decode(source: str) str!parse.ParseErr in region out`: source with %XX escapes decoded, in the active region.
-
-## heap/path
-
-- `fn basename(path: str) str`: Returns the final path component (excluding trailing slashes), or "/" for root.
-- `fn dirname(path: str) str`: Returns the parent directory of path, or "." if path has no directory separator.
-- `fn extension(path: str) str`: Returns the final dot extension of basename(path) (for example ".dyn"), or "" if none.
-- `fn stem(path: str) str`: The filename without its final extension (dotfiles like ".env" keep their name).
-- `fn is_absolute(path: str) bool`: Returns true when path starts with '/'.
-- `struct Components { text: str, offset: usize, start: usize, ended: bool }`: start is where the last component returned begins.
-- `fn components(text: str) Components`: Creates a lexical path component iterator over text.
-- `fn next_component(state: *Components) str`: Returns the next non-empty path component, or "" once exhausted.
-- `fn join(left: str, right: str) str in region out`: left and right joined by one slash, in the active region.
-- `fn clean(path: str) str in region out`: path with .
-- `fn safe_join(root: str, child: str) str! in region out`: root joined with a relative child that cannot climb out of root, in the active region.
-- `fn relative(base: str, target: str) str! in region out`: The path from base to target, in the active region.
-
-## heap/strings
-
-- `nocopy struct Builder { buf: []u8, length: usize, out: rawptr, }`: Byte and UTF-8 string construction share this byte-oriented builder.
-- `fn make_builder(capacity: usize) Builder in region`: Returns a builder with at least capacity bytes preallocated in the active region.
-- `fn bytes(state: *const Builder) []const u8`: Ownership: returned view borrows builder storage;
-- `fn text(state: *const Builder) str`: Ownership: returned str view borrows builder storage;
-- `fn len(state: *const Builder) usize`: Number of bytes currently written to state.
-- `fn capacity(state: *const Builder) usize`: Allocated capacity of state in bytes.
-- `fn is_empty(state: *const Builder) bool`: Whether no bytes have been written to state.
-- `fn clear(state: *Builder)`: Empties the builder.
-- `fn reserve(state: *Builder, capacity: usize) in region`: Ensures capacity bytes are reserved in the active region.
-- `fn push_bytes(state: *Builder, source: []const u8) in region`: Appends source bytes, growing geometrically in the active region.
-- `fn push(state: *Builder, source: str) in region`: Appends source text, growing geometrically in the active region.
-- `fn push_byte(state: *Builder, byte: u8) in region`: Appends one byte, growing geometrically in the active region.
-- `fn writer(state: *Builder) io.Writer in region out`: An io.Writer that appends written bytes into state, growing in the active region.
-- `fn push_format(state: *Builder, template: str, arguments: ...any) in region`: Formats template with arguments onto the end of state, growing in the active region.
-- `fn as_bytes(value: str) []const u8`: Zero-copy view of value as raw bytes.
-- `fn from_bytes(value: []const u8) str`: Zero-copy view of raw bytes as str.
-- `fn compare(left: str, right: str) i32`: Lexicographic byte comparison: -1, 0, or 1.
-- `fn equal_ascii_fold(left: str, right: str) bool`: Whether left and right match ignoring ASCII letter case.
-- `fn starts_with(value: str, prefix: str) bool`
-- `fn ends_with(value: str, suffix: str) bool`
-- `fn contains(value: str, needle: str) bool`
-- `fn count_occurrences(value: str, needle: str) usize`
-- `fn find_byte(value: str, byte: u8) usize!`
-- `fn find_last_byte(value: str, byte: u8) usize!`
-- `fn find(value: str, needle: str) usize!`
-- `fn find_last(value: str, needle: str) usize!`
-- `fn trim(text: str) str`
-- `fn trim_left(text: str) str`
-- `fn trim_right(text: str) str`
-- `fn strip_prefix(text: str, prefix: str) str`
-- `fn strip_suffix(text: str, suffix: str) str`
-- `struct Cut { before: str, after: str, found: bool, }`
-- `fn cut(text: str, separator: str) Cut`
-- `fn glob_match(pattern: str, text: str) bool`
-- `struct Splitter { inner: raw_bytes.Splitter, item: str, }`
-- `fn splitter(value: str, separator: str) Splitter`
-- `fn next(state: *Splitter) bool`
-- `struct Lines { inner: raw_bytes.Lines, item: str, }`
-- `fn lines(value: str) Lines`
-- `fn next_line(state: *Lines) bool`
-- `struct Fields { inner: raw_bytes.Fields, item: str, }`
-- `fn fields(value: str) Fields`
-- `fn next_field(state: *Fields) bool`
-- `fn ascii_lower(source: str) str in region`: Copies source into the active region with ASCII uppercase letters lowered.
-- `fn ascii_upper(source: str) str in region`: Copies source into the active region with ASCII lowercase letters raised.
-- `fn concat(left: str, right: str) str in region`: Concatenates left and right into a single allocation in the active region.
-- `fn join(parts: []const str, separator: str) str in region`: Joins parts with separator between them.
-- `fn split(source: str, separator: str) []str in region`: Splits source on separator.
-- `fn split_owned(source: str, separator: str) []str in region`: Splits source on separator and clones every element into the active region so the returned slice is completely independent of source's ...
-- `fn integers(text: str) []i64!parse.ParseErr in region`: Every integer in text, in a slice from the active region, as parse.integers finds them: "Button A: X+94, Y-34" gives [94, -34].
-- `fn replace(source: str, needle: str, replacement: str) str in region`: A copy of source with every needle replaced.
-- `fn format_u64_base(value: u64, base: u8, uppercase: bool) str in region`: value in base 2 through 36.
-- `fn format_u64(value: u64) str in region`: Formats an unsigned 64-bit integer in base 10 into the active region.
-- `fn format_i64(value: i64) str in region`: Formats a signed 64-bit integer in base 10 into the active region.
-- `fn format_f64(value: f64, precision: usize) str in region`: Rounded decimal with up to 15 fractional digits;
-- `fn format_f64_shortest(value: f64) str in region`: The shortest round-trip text of value in the active region;
-- `fn format_arguments(template: str, arguments: []const any) str in region`: Formats into the active region using the io.print template language: {} inserts a value, {x} an integer in hexadecimal, {{ and }} write ...
-- `fn format(template: str, arguments: ...any) str in region`: Formats template (with `{}` placeholders) and arguments into the active region.
-
-## heap/text/diff
-
-- `enum HunkKind { Insert, Delete, Change }`
-- `struct Hunk { kind: HunkKind, old_start: usize, old_count: usize, new_start: usize, new_count: usize, }`: Lines old[old_start..old_start + old_count] become new[new_start..new_start + new_count], counting lines from 0.
-- `struct Diff { hunks: []Hunk, old_lines: usize, new_lines: usize, edits: usize, exact: bool, }`: hunks are in order and never overlap or touch: equal lines separate any two.
-- `fn line_count(text: []const u8) usize`: The number of lines in text.
-- `fn lines(old: []const u8, new: []const u8, max_edits: usize) Diff in region out`: The line diff from old to new, with hunks in the active region.
-- `fn scratch_bytes(old: []const u8, new: []const u8, max_edits: usize) usize`: An upper bound on the scratch bytes lines needs for old, new and max_edits.
-
-## heap/text/edit
-
-- `const ContextLimit: usize = 4096`
-- `enum Cause { Other, InputMethod }`
-- `struct Context { text: []const u8, cursor: usize, anchor: usize, token: u64, cause: Cause }`
-- `struct Replacement { text: []const u8, start: usize, end: usize, token: u64 }`
-- `nocopy struct Buffer { storage: []u8, length: usize, cursor: usize, anchor: usize, token: u64 }`: token zero means unpublished.
-- `struct Tracker { serial: u64, token: u64, owner: u64, length: usize, cursor: usize, anchor: usize, cause: Cause, bytes: [4096]u8, }`
-- `enum EditErr { InvalidInput, Capacity, Stale }`: Validates the shared bounded context.
-- `fn validate(context: *const Context) !EditErr`
-- `fn snapshot(tracker: *Tracker, owner: u64, text: []const u8, cursor, anchor: usize, cause: Cause) Context!EditErr`: The returned view borrows tracker until its next changed snapshot.
-- `fn invalidate(tracker: *Tracker)`: Invalidates a published identity without resetting the monotonic clock.
-- `fn apply(buffer: *Buffer, replacement: *const Replacement) !EditErr`: All validation precedes writes.
-
-## heap/text/layout
-
-- `enum Align { Left, Center, Right }`
-- `struct Font { data: rawptr, advance: fn(rawptr, u32) f64, kerning: fn(rawptr, u32, u32) f64, line_height: i32 }`
-- `struct Options { width: i32, no_wrap: bool, no_normalize: bool, alignment: Align, tab_columns: usize }`
-- `struct Glyph { codepoint: u32, start: usize, end: usize, x: f64, y: f64 }`: Offsets refer to Layout.text, an owned NFC copy by default.
-- `struct Line { start: usize, end: usize, glyph_start: usize, glyph_count: usize, width: f64, y: f64 }`
-- `struct Layout { text: []const u8, glyphs: []Glyph, lines: []Line, width: f64, height: f64, line_height: i32 }`
-- `fn build(source: []const u8, font: Font, requested: Options) Layout!parse.ParseErr in region out`: Latin shaping consists of optional NFC composition, code-point advances and pair kerning.
-
-## heap/text/regex
-
-- `struct Span { start: usize, end: usize }`: What stopped the compiler.
-- `struct Match { start: usize, end: usize, captures: []Span }`: A match: where the whole pattern matched, and where each parenthesized group did (captures[0] is the first).
-- `struct Program { pattern: []const u8, code: []Instruction, start: usize, groups: usize, workspace: []usize, captures: []Span }`: All slices belong to the compile region, including the retained pattern bytes.
-- `fn compile(pattern: []const u8) Program!parse.ParseErr in region`: A malformed pattern fails with Invalid at the offending byte.
-- `fn find(program: Program, text: []const u8) Match!`: The first match in text;
-- `fn matches(program: Program, text: []const u8) bool`: Whether pattern matches anywhere in text.
-- `struct Iterator { program: Program, text: []const u8, offset: usize, ended: bool }`: Iterator shares its program's workspace and capture lifetime contract.
-- `fn iterator(program: Program, text: []const u8) Iterator`
-- `fn next(state: *Iterator) Match`: The next match, or Match{} once there are no more (then state.ended is set).
-
-## heap/text/template
+## core/text/template
 
 - `struct Template { source: []const u8 }`
 - `struct Field { name: []const u8, value: []const u8 }`
@@ -2305,7 +2267,7 @@ needs an operating system.
 - `fn render_html(destination: io.Writer, template: *const Template, fields: []const Field) !io.IoErr`: Like render, escaping each field's value for HTML text and quoted attribute values.
 - `fn render_with(destination: io.Writer, template: *const Template, fields: []const Field, render_field: fn(io.Writer, []const u8) !io.IoErr) !io.IoErr`: Field rendering seam shared by plain-text and HTML templates.
 
-## heap/ui
+## core/ui
 
 - `type Color = image.Rgba`
 - `struct Rect { x: i32, y: i32, width: i32, height: i32 }`
@@ -2345,7 +2307,7 @@ needs an operating system.
 - `fn glyph(context: *Context, bounds: Rect, codepoint: u32, x, y: i64, tint: Color) in region`: A positioned glyph origin shares the same font top-left convention as Text.
 - `fn glyph_font(context: *Context, bounds: Rect, codepoint: u32, x, y: i64, tint: Color, font_id: u16) in region`
 
-## heap/ui/box
+## core/ui/box
 
 - `const Clickable: u32 = 1`
 - `const DrawBackground: u32 = 2`
@@ -2460,7 +2422,7 @@ needs an operating system.
 - `struct TextArea { edit: Edit, undo_buf: [undo_slots][undo_cap]u8, undo_len: [undo_slots]usize, undo_cursor: [undo_slots]usize, undo_count: usize, undo_index: usize, undo_seeded: bool, }`: Caller-owned state for a multi-line editable text_area, including bounded undo/redo history.
 - `fn text_area(state: *State, label: []const u8, storage: []u8, area: *TextArea, height: Size) FieldSignal in region`: Multi-line wrapped editable text area with vertical scrolling, selection, clipboard, and undo/redo.
 
-## heap/ui/font
+## core/ui/font
 
 - `struct Cache { faces: [cache_max_faces]*const font.Face, face_count: usize, pixels_per_em: u16, line_height: i32, ascent: i32, out: rawptr, slab: []u8, slab_used: usize, used_count: usize, entries: [cache_slots]CacheEntry, rasterized: u64, }`
 - `fn cache_open(face: *const font.Face, pixels_per_em: u16) *Cache in region out`: Opens a lazy glyph cache bound to region out for bounded glyph bitmap storage.
@@ -2468,7 +2430,7 @@ needs an operating system.
 - `fn cache_register_rgba(cache: *Cache, codepoint: u32, pixels: []const u8, width, height: i32, stride: usize, x_offset, y_offset, advance: i32)`: Registers a caller-owned straight-alpha RGBA8 bitmap for a codepoint (for color emoji or inline vector/bitmap icons).
 - `fn cache_renderer(cache: *Cache) software.Font`: Returns a software.Font backed by the lazy Unicode cache (works with software.render_ex, vendor/ui/opengl, and vendor/ui/vulkan).
 - `fn cache_glyph_id_renderer(cache: *Cache) software.Font`: Returns a software.Font that interprets command codepoints as TrueType glyph indices (for rendering HarfBuzz-shaped layouts from ...
-- `fn cache_measure(cache: *Cache, text: []const u8) f32`: Full UTF-8 codepoint-aware measurement for heap/ui/box using cached advances or direct hmtx metrics without rasterizing or allocating glyph ...
+- `fn cache_measure(cache: *Cache, text: []const u8) f32`: Full UTF-8 codepoint-aware measurement for core/ui/box using cached advances or direct hmtx metrics without rasterizing or allocating glyph ...
 - `struct Adapter { face: *const font.Face, out: rawptr, pixels_per_em: u16, failed: bool, failure: parse.ParseErr }`: Keep this state at a stable address while rendering.
 - `fn renderer(state: *Adapter) software.Font in region out`
 - `fn atlas_renderer(atlas: *font.Atlas) software.Font`: No allocation or rerasterization.
@@ -2477,7 +2439,7 @@ needs an operating system.
 - `fn label(context: *ui.Context, bounds: ui.Rect, value: *const layout.Layout, tint: ui.Color) in region`: Layout and text need survive only this call;
 - `fn label_font(context: *ui.Context, bounds: ui.Rect, value: *const layout.Layout, tint: ui.Color, font_id: u16) in region`
 
-## heap/ui/software
+## core/ui/software
 
 - `struct Surface { pixels: []u8, width: i32, height: i32, stride: usize }`: Straight-alpha RGBA bytes.
 - `struct Glyph { pixels: []const u8, width: i32, height: i32, stride: usize, x_offset: i32, y_offset: i32, advance: i32, rgba: bool }`: Coverage is one alpha byte per pixel, top-to-bottom (or 4 straight-alpha RGBA bytes per pixel when rgba is true, for color emoji/icons).
@@ -2488,11 +2450,11 @@ needs an operating system.
 - `fn render(surface: *Surface, commands: *const ui.Command, font: Font) !`: Render in order after ui.end.
 - `fn render_ex(surface: *Surface, commands: *const ui.Command, fonts: []const Font, images: ImageTable) !`: Multi-font and image-capable software renderer.
 
-## heap/unicode
+## core/unicode
 
-- `struct Graphemes { source: []const u8, offset: usize, failed: bool, failure: parse.ParseErr, ended: bool }`: source and returned values borrow caller storage;
+- `struct Graphemes { source: []const u8, offset: usize, failed: bool, failure: parse.ParseErr, item: []const u8 }`: source and item borrow caller storage;
 - `fn graphemes(source: []const u8) Graphemes`
-- `fn next_grapheme(state: *Graphemes) []const u8!parse.ParseErr`: Extended grapheme clusters, UAX #29 Unicode 17 default rules.
+- `fn next_grapheme(state: *Graphemes) bool!parse.ParseErr`: Extended grapheme clusters, UAX #29 Unicode 17 default rules.
 - `struct LineBreak { offset: usize, mandatory: bool }`
 - `fn word_breaks(text: []const u8) []usize!parse.ParseErr in region out`: Word boundaries as byte offsets, excluding 0 and including text.len when text is not empty.
 - `fn line_breaks(text: []const u8) []LineBreak!parse.ParseErr in region out`: Line break opportunities as byte offsets where a line may start, excluding 0.
@@ -2506,6 +2468,32 @@ needs an operating system.
 - `fn whitespace(codepoint: u32) bool`
 - `fn case_fold(source: []const u8) []u8!parse.ParseErr in region out`: Locale-independent full default case folding, without normalization, into the active region.
 - `fn normalize(source: []const u8, form: Form) []u8!parse.ParseErr in region out`: source in normalization form, into the active region.
+
+## core/unicode/utf16
+
+- `const Replacement: u32 = 65533`
+- `struct Decode { codepoint: u32, width: usize, valid: bool }`
+- `fn decode(source: []const u16, offset: usize) Decode`
+- `fn encode(destination: []u16, codepoint: u32) usize`
+- `fn valid(source: []const u16) bool`
+- `fn codepoint_count(source: []const u16) usize`: Code points in source, counting each unit of invalid UTF-16 (an unpaired surrogate) as one.
+- `fn from_utf8(destination: []u16, source: []const u8) usize`: source as UTF-16 in destination, followed by one NUL unit, as Windows wide-string arguments take it.
+- `fn to_utf8(destination: []u8, source: []const u16) usize`: source as UTF-8 in destination: the bytes written.
+
+## core/unicode/utf8
+
+- `struct Decode { codepoint: u32, width: usize, valid: bool, }`: valid is false for a byte of invalid UTF-8, which decodes to U+FFFD with width 1, and at or past the end of text, where codepoint and width ...
+- `fn decode(text: []const u8, offset: usize) Decode`
+- `fn valid(text: []const u8) bool`
+- `fn valid_prefix(text: []const u8) usize`: How many bytes start text before its first invalid sequence: text.len when all of text is valid, else the offset where decoding first fails.
+- `fn boundary(text: []const u8, offset: usize) bool`: Whether offset is a place text may be cut: its end, or a byte that is not a continuation byte (10xxxxxx).
+- `fn codepoint_count(text: []const u8) usize`: Code points in text, counting each byte of invalid UTF-8 as one (the U+FFFD it would decode to).
+- `fn encoded_width(codepoint: u32) usize`
+- `fn encode(destination: []u8, codepoint: u32) usize`
+- `struct Iterator { text: []const u8, offset: usize, // Current code point set when next returns true. item: u32, }`
+- `fn iterator(text: []const u8) Iterator`
+- `fn next(state: *Iterator) bool`: Advances to the next code point, storing it in state.item and returning true.
+- `fn truncate(text: []const u8, limit: usize) []const u8`: The longest prefix of text that is at most limit bytes long and does not end inside a code point: a valid multi-byte sequence that would ...
 
 ## std/browser
 
@@ -2667,7 +2655,7 @@ needs an operating system.
 - `struct Client { input: io.Reader, output: io.Writer, backend_pid: i32, backend_key: i32, tx_status: u8, rbuf: [4096]u8, rpos: usize, rlen: usize, wbuf: [2048]u8, wlen: usize, broken: bool, in_copy: bool, }`
 - `fn client(input: io.Reader, output: io.Writer) Client`
 - `fn encode_startup(user: str, database: str) []u8 in region`: Encodes a PostgreSQL v3.0 StartupMessage into the active region.
-- `fn upgrade_tls(raw_in: io.Reader, raw_out: io.Writer, cfg: tls13.ClientConfig) *tls13.Session!io.IoErr in region`: Sends PostgreSQL SSLRequest (80877103) and upgrades the stream via pure-Dyn TLS 1.3.
+- `fn upgrade_tls(raw_in: io.Reader, raw_out: io.Writer, cfg: tls13.ClientConfig) *tls13.Session!io.IoErr in region`
 - `fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr`: Performs PostgreSQL v3.0 startup & authentication (Trust / Cleartext / full RFC 7677 SCRAM-SHA-256).
 - `fn scram_hi(out: []u8, password: []const u8, salt: []const u8, iterations: u32) !io.IoErr`: PBKDF2-HMAC-SHA256 helper for SCRAM-SHA-256 key derivation.
 - `fn scram_client_proof(out: []u8, salted_password: []const u8, auth_message: []const u8)`: Computes SCRAM-SHA-256 client proof (SaltedPassword -> ClientKey -> StoredKey -> ClientSignature -> XOR).
@@ -2779,14 +2767,14 @@ needs an operating system.
 - `const Error: u32 = #cast(u32, socket.PollError)`
 - `const Hangup: u32 = #cast(u32, socket.PollHangup)`
 - `struct Event { descriptor: isize, token: u64, events: u32 }`
-- `struct Queue { handle: isize, active: bool, entries: []Entry, failed: bool, free: []u32, free_count: usize, table: []u32, used_slots: usize, batch: usize, // Where the system writes up to batch ready events: made once by open, so // a wait neither allocates nor zeroes it. Empty where the platform builds // its list per wait. native: []u64, // Optional platform-owned per-queue state allocated in the open region. native_state: rawptr, }`: One owner, one thread.
+- `nocopy struct Queue { handle: isize, active: bool, entries: []Entry, failed: bool, free: []u32, free_count: usize, table: []u32, used_slots: usize, batch: usize, // Where the system writes up to batch ready events: made once by open, so // a wait neither allocates nor zeroes it. Empty where the platform builds // its list per wait. native: []u64, // Optional platform-owned per-queue state allocated in the open region. native_state: rawptr, }`: One owner, one thread.
 - `fn open(capacity: usize) Queue!io.IoErr in region`: A capacity outside 1 to 2147483647 fails with InvalidInput.
 - `fn add(queue: *Queue, descriptor: isize, events: u32, token: u64) !io.IoErr`: events must be Readable and/or Writable on a valid descriptor, else InvalidInput.
 - `fn modify(queue: *Queue, descriptor: isize, events: u32, token: u64) !io.IoErr`: A descriptor not in the queue fails with NotFound.
 - `fn remove(queue: *Queue, descriptor: isize) !io.IoErr`: A descriptor not in the queue fails with NotFound.
 - `fn wait(queue: *Queue, timeout: i64) []Event!io.IoErr in region`: Level-triggered readiness.
 - `fn close(queue: *Queue)`
-- `struct Waker { descriptor: isize, active: bool }`: Wakes a queue's owner from another thread.
+- `nocopy struct Waker { descriptor: isize, active: bool }`: Wakes a queue's owner from another thread.
 - `fn waker_open() Waker!io.IoErr`
 - `fn wake(waker: *const Waker)`: Never blocks.
 - `fn waker_drain(waker: *const Waker)`: Discards pending wakes.
@@ -2843,7 +2831,7 @@ needs an operating system.
 ## std/fs
 
 - `type IoErr = io.IoErr`
-- `struct File { descriptor: isize, active: bool, ended: bool, path: str }`: Files and directories.
+- `nocopy struct File { descriptor: isize, active: bool, ended: bool, path: str }`: Files and directories.
 - `struct Metadata { size: u64, inode: u64, device: u64, mode: u16, modified_seconds: i64, modified_nanoseconds: u32, changed_seconds: i64, changed_nanoseconds: u32, }`: Size, inode, device and the POSIX mode (type and permission bits), then when the contents were last modified and when the file last changed ...
 - `enum EntryKind { Unknown, File, Directory, Symlink, Other }`: What a directory entry names.
 - `struct DirectoryEntry { name: str, kind: EntryKind }`: One directory entry.
@@ -2886,10 +2874,10 @@ needs an operating system.
 - `fn make_directory_mode(path: str, mode: usize) !io.IoErr`: Like make_directory, with the permission bits mode (ignored on Windows), such as 0o700 for a directory only its owner may enter.
 - `fn make_directory_exclusive(path: str, mode: usize) !io.IoErr`: Creates the directory path with mode;
 - `fn remove_directory(path: str) !io.IoErr`: Removes the empty directory path.
-- `struct Directory { path: str, ended: bool, storage: []u8, state: DirectoryState }`: An open directory, from open_directory.
+- `nocopy struct Directory { path: str, item: DirectoryEntry, storage: []u8, state: DirectoryState }`: An open directory, from open_directory.
 - `fn open_directory(path: str, storage: []u8) Directory!io.IoErr`: Opens the directory path for listing with next_entry.
 - `fn open_dir(path: str) Directory!io.IoErr in region`: Opens the directory path using a 4096-byte entry buffer from the active region.
-- `fn next_entry(directory: *Directory) DirectoryEntry!io.IoErr`: The next entry, without "." and "..".
+- `fn next_entry(directory: *Directory) bool!io.IoErr`: Advances to the next entry, without "." and "..", storing it in directory.item and returning true.
 - `fn close_directory(directory: *Directory)`: Closes the directory.
 - `fn list(path: str) []DirectoryEntry!io.IoErr in region out`: The names in directory path, copied into the active region, without "." and "..".
 - `fn link_metadata(path: str) Metadata!io.IoErr`: Metadata for path itself: a symbolic link is described as a link (see is_symbolic_link), not as what it points at.
@@ -2934,7 +2922,7 @@ needs an operating system.
 
 ## std/fs/capability
 
-- `struct Directory { descriptor: isize, active: bool, events: *observe.Log, resource: u64 }`: A borrowed directory descriptor limits file lookup through this interface.
+- `nocopy struct Directory { descriptor: isize, active: bool, events: *observe.Log, resource: u64 }`: A borrowed directory descriptor limits file lookup through this interface.
 - `fn read(directory: *const Directory, path: []const u8, destination: []u8) usize!io.IoErr`: Kernel-enforced relative lookup: no absolute paths, parent escapes, symlinks or magic links.
 
 ## std/fs/watch
@@ -2944,22 +2932,22 @@ needs an operating system.
 - `const HasMoveCookies: bool = true`
 - `const HasDirectoryFlag: bool = true`
 - `const FixedWatchCapacity: usize = 0`: Zero means no fixed userspace slot limit;
-- `struct Watcher { descriptor: isize, active: bool, storage: []u8, used: usize, offset: usize, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }`: Zero is a closed watcher: active is false.
+- `nocopy struct Watcher { descriptor: isize, active: bool, storage: []u8, used: usize, offset: usize, rescan_required: bool, failed: bool, failure: io.IoErr, item: Event }`: Zero is a closed watcher: active is false.
 - `fn open(storage: []u8) Watcher!io.IoErr in region`: Watches are non-recursive.
 - `fn add(state: *Watcher, path: []const u8, mask: u32) i32!io.IoErr`: Watches path;
 - `fn remove(state: *Watcher, watch: i32) !io.IoErr`
 - `fn close(state: *Watcher)`
-- `fn next(state: *Watcher) Event!io.IoErr`
+- `fn next(state: *Watcher) bool!io.IoErr`
 - `fn acknowledge_rescan(state: *Watcher)`: Call only after rebuilding the snapshot;
 - `const SupportedEvents: u32 = Changes & ~CloseWrite`
 - `const HasCloseWrite: bool = false`
 - `const HasMoveCookies: bool = false`
 - `const FixedWatchCapacity: usize = 16`
-- `struct Watcher { state: *State, storage: []u8, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }`: Owns one bounded allocation: at most 16 streams and 63 queued names (1023 bytes).
+- `nocopy struct Watcher { state: *State, storage: []u8, rescan_required: bool, failed: bool, failure: io.IoErr, item: Event }`: Owns one bounded allocation: at most 16 streams and 63 queued names (1023 bytes).
 - `fn add(watcher: *Watcher, path: []const u8, mask: u32) i32!io.IoErr`: Watches path;
 - `fn remove(watcher: *Watcher, id: i32) !io.IoErr`
 - `fn close(watcher: *Watcher)`
-- `fn next(watcher: *Watcher) Event!io.IoErr`
+- `fn next(watcher: *Watcher) bool!io.IoErr`
 - `fn acknowledge_rescan(watcher: *Watcher)`
 - `const Modify: u32 = 2`
 - `const Attributes: u32 = 4`
@@ -2976,12 +2964,12 @@ needs an operating system.
 - `struct Event { watch: i32, mask: u32, cookie: u32, name: []const u8, rescan: bool }`: One change.
 - `const SupportedEvents: u32 = 966`
 - `const HasDirectoryFlag: bool = false`
-- `struct Watcher { native: *Native, storage: []u8, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }`: Noncopyable owner.
+- `nocopy struct Watcher { native: *Native, storage: []u8, rescan_required: bool, failed: bool, failure: io.IoErr, item: Event }`: Noncopyable owner.
 
 ## std/net
 
-- `struct Connection { descriptor: isize, active: bool }`: `active` makes zeroed storage a closed handle;
-- `struct Listener { descriptor: isize, active: bool }`
+- `nocopy struct Connection { descriptor: isize, active: bool }`: `active` makes zeroed storage a closed handle;
+- `nocopy struct Listener { descriptor: isize, active: bool }`
 - `fn connection_from_descriptor(descriptor: isize) Connection`: Wraps an open socket descriptor;
 - `fn listener_from_descriptor(descriptor: isize) Listener`
 - `fn listen_tcp_ipv4(address: *const socket.Ipv4Address, backlog: usize) Listener!io.IoErr`
@@ -3138,9 +3126,9 @@ needs an operating system.
 - `fn allow_at(limiter: *Limiter, key: u64, at: i64) bool`: allow with an explicit monotonic time in nanoseconds, for tests.
 - `fn ip_key(ip: []const u8, purpose: u64) u64`: A key for ip bytes (IPv4 or IPv6) and a purpose: FNV-1a over both, so one limiter table can hold several limits.
 - `struct Part { // From Content-Disposition: the field name, and the file name when the // part is a file. Quotes are removed; backslash escapes are kept as sent. name: []const u8, filename: []const u8, has_filename: bool, // Empty means text/plain. content_type: []const u8, body: []const u8, }`
-- `struct Parts { delimiter: [74]u8, delimiter_length: usize, rest: []const u8, // The closing delimiter was read; the next call sets ended. closing_seen: bool, failed: bool, // Set by a next_part call that returns no part: after the closing // delimiter, or after a failure. ended: bool, }`
+- `struct Parts { delimiter: [74]u8, delimiter_length: usize, rest: []const u8, // The closing delimiter was read; the next call returns false. closing_seen: bool, failed: bool, // Current part set when next_part returns true. item: Part, }`
 - `fn multipart(request: *const Request) Parts!io.IoErr`: Starts reading a multipart/form-data body.
-- `fn next_part(reader: *Parts) Part!io.IoErr`
+- `fn next_part(reader: *Parts) bool!io.IoErr`
 - `fn text(response: *Response, code: u16, body: str) !io.IoErr`: A plain-text body with status code.
 - `fn json(response: *Response, code: u16, body: str) !io.IoErr`: A JSON body with status code, not cached.
 - `fn json_value<T>(response: *Response, code: u16, value: T) !io.IoErr`: Marshals value as JSON using temporary storage and writes the reply.
@@ -4025,7 +4013,7 @@ needs an operating system.
 - `fn windows_quote(text: str) str in region`: text as one Windows command-line argument (not the first), in the active region: in double quotes, with each run of backslashes before a ...
 - `fn windows_command_line(arguments: []const str) str!io.IoErr in region`
 - `fn windows_arguments(command_line: str) []str!io.IoErr in region`: Splits a Windows command line into arguments the way the Microsoft C runtime builds argv: spaces and tabs separate arguments outside double ...
-- `struct Pipe { input: isize, output: isize }`
+- `nocopy struct Pipe { input: isize, output: isize }`
 - `fn close_pipe(handle: isize)`: Closes one end of a pipe from open_pipe.
 - `struct PipeOptions { nonblocking_input: bool, nonblocking_output: bool }`: Which ends of a pipe from open_pipe never block.
 - `fn open_pipe(options: PipeOptions) Pipe!io.IoErr`: A pipe whose chosen ends do not block: write to output, read from input, and close both with close_pipe.
@@ -4045,7 +4033,7 @@ needs an operating system.
 - `struct Redirect { handle: isize, set: bool }`: Handles are native descriptors/HANDLE values.
 - `fn redirect(handle: isize) Redirect`: Connects the child's stream to handle.
 - `struct Options { input: Redirect, output: Redirect, error: Redirect, environment: []const str, directory: str, group: bool }`: Zero is valid: inherit all three streams, the parent's environment and directory.
-- `struct Child { handle: isize, active: bool, group: bool, job: isize }`: A running child process, allocated in the active region;
+- `nocopy struct Child { handle: isize, active: bool, group: bool, job: isize }`: A running child process, allocated in the active region;
 - `struct Exit { code: u32, signal: u32, finished: bool }`: How a child ended.
 - `struct Captured { output: []u8, errors: []u8, exit: Exit, timed_out: bool, limit_reached: bool }`
 - `struct CapturedText { output: str, errors: str, exit: Exit, timed_out: bool, limit_reached: bool }`
@@ -4069,7 +4057,7 @@ needs an operating system.
 
 - `struct Size { columns: u16, rows: u16, width: u16, height: u16 }`: A terminal's window: character cells, and the pixel size where the platform keeps one (Windows ignores width and height).
 - `struct Options { environment: []const str, directory: str, size: Size }`: Zero is valid: an empty environment, the parent's directory and an 80 by 24 window.
-- `struct Terminal { terminal: isize, input: isize, process: isize, console: isize, job: isize, open: bool, running: bool, }`: An open terminal and its child.
+- `nocopy struct Terminal { terminal: isize, input: isize, process: isize, console: isize, job: isize, open: bool, running: bool, }`: An open terminal and its child.
 - `fn spawn(path: str, arguments: []const str, configuration: Options) *Terminal!io.IoErr in region`: Opens a terminal of configuration.size and starts path on it with arguments (argv[0] first).
 - `fn read(terminal: *Terminal, destination: []u8) usize!io.IoErr`: Reads what the child wrote so far, up to destination.len bytes, without waiting.
 - `fn write(terminal: *Terminal, source: []const u8) usize!io.IoErr`: Types source into the terminal without waiting: returns how many bytes it took, or fails with WouldBlock when it takes none now.
@@ -4083,7 +4071,7 @@ needs an operating system.
 
 - `enum Kind { None, Interrupt, Terminate, Hangup, WindowChange, Suspend, Continue }`: Process signals as events, not handlers.
 - `struct Set { interrupt: bool, terminate: bool, hangup: bool, window_change: bool, suspend: bool, continue: bool, }`: Kinds to watch.
-- `struct Watch { handle: isize, set: Set, active: bool }`: An open watch.
+- `nocopy struct Watch { handle: isize, set: Set, active: bool }`: An open watch.
 - `fn watch(set: Set) Watch!io.IoErr`: Fails with InvalidInput when set chooses no signal.
 - `fn poll(state: *Watch) Kind!io.IoErr`: The next pending signal without blocking;
 - `fn wait(state: *Watch) Kind!io.IoErr`: Blocks until a watched signal arrives.

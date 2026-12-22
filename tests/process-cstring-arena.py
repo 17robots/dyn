@@ -11,7 +11,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 unix = (ROOT / 'std/os/unix/unix.dyn').read_text()
 spawn = (ROOT / 'std/os/unix/spawn.dyn').read_text()
 # Compile the production conversion/setup bodies, replacing only OS entry points.
-adapter = ('use c "heap/c"\nuse bytes "core/bytes"\n'
+adapter = ('use c "core/c"\nuse bytes "core/bytes"\n'
            'use io "core/io"\nuse "std/console"\n'
            + unix[unix.index('struct CString'):unix.index('// Waits for process to end')]
            + spawn[spawn.index('pub struct StartOptions'):spawn.index('// Waits for a child that is ending anyway')])

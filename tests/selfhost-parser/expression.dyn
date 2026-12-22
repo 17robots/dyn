@@ -648,9 +648,11 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
       primary = true
     }
   } else if token_is(p, "if") {
-    left = src_if_expr(p)
+    fail(p, token.start, "`if` is a statement, not an expression")
+    return None
   } else if token_is(p, "case") {
-    left = src_case_expr(p)
+    fail(p, token.start, "`case` is a statement, not an expression")
+    return None
   } else if token_is(p, "-") || token_is(p, "&") || token_is(p, "!") || token_is(p, "~") {
     lex(p)
     child := expression(p, 12)

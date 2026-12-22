@@ -260,22 +260,18 @@ pub fn read_line(state: *Reader) []const u8!io.IoErr {
   scanned := state.start
   for {
     if state.skipping && state.start < state.end {
-      rel := bytes.find_byte(state.storage[state.start..state.end], 10) catch {
-        state.start = state.end
-        scanned = state.start
-        break state.end
-      }
+      rel := bytes.find_byte(state.storage[state.start..state.end], 10) catch state.end
       if rel < state.end {
         state.skipping = false
         state.start += rel + 1
         scanned = state.start
+      } else {
+        state.start = state.end
+        scanned = state.start
       }
     }
     if !state.skipping && scanned < state.end {
-      rel := bytes.find_byte(state.storage[scanned..state.end], 10) catch {
-        scanned = state.end
-        break state.end
-      }
+      rel := bytes.find_byte(state.storage[scanned..state.end], 10) catch state.end
       if rel < state.end {
         nl := scanned + rel
         line_end := nl
@@ -285,6 +281,8 @@ pub fn read_line(state: *Reader) []const u8!io.IoErr {
         line := state.storage[state.start..line_end]
         state.start = nl + 1
         return line
+      } else {
+        scanned = state.end
       }
     }
     if state.input_done {

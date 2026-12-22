@@ -3,7 +3,7 @@ Chapter 16: Bare metal and operating system kernels
 Built on `projects/kernel-eval-v4`, two small kernels written completely in Dyn: one for `riscv64` under OpenSBI, and one for `x86_64` under Limine. This capstone chapter shows how the exact same Dyn language and `core/` layer scale all the way down to bare metal.
 
 # Why bare metal works without changing languages
-Because `core/` never depends on an operating system or heap allocator, the same Dyn compiler, syntax, slices, tagged enums, and `core/` packages that build a CLI tool also target bare-metal machines like `riscv64-none`, `aarch64-none`, `x86_64-none`, and `thumbv7em-none`. Instead of an OS, you pass a board spec (`--board NAME` or `.dcf` file) describing RAM, image sections, and the boot stack.
+Because `core/` never depends on an operating system (and its allocating functions declare `in region`, working on bare metal with a board heap or stack buffer), the same Dyn compiler, syntax, slices, tagged enums, and `core/` packages that build a CLI tool also target bare-metal machines like `riscv64-none`, `aarch64-none`, `x86_64-none`, and `thumbv7em-none`. Instead of an OS, you pass a board spec (`--board NAME` or `.dcf` file) describing RAM, image sections, and the boot stack.
 
 ## Bare-metal primitives
 

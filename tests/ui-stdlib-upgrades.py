@@ -13,9 +13,9 @@ import private_display  # hides the desktop display; see tests/private_display.p
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
-HEADLESS_SOURCE = r'''use ui "heap/ui"
-use box "heap/ui/box"
-use software "heap/ui/software"
+HEADLESS_SOURCE = r'''use ui "core/ui"
+use box "core/ui/box"
+use software "core/ui/software"
 
 fn check(cond: bool, msg: []const u8) {
   if !cond {
@@ -221,8 +221,8 @@ fn main() {
 GPU_ORACLE_SOURCE = r'''use window "vendor/window"
 use gl "vendor/opengl"
 use gpu "vendor/ui/opengl"
-use ui "heap/ui"
-use software "heap/ui/software"
+use ui "core/ui"
+use software "core/ui/software"
 
 fn check(cond: bool, msg: []const u8) {
   if !cond {

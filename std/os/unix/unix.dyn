@@ -1,6 +1,6 @@
 #target(family: unix)
 #no_race_check
-use c "heap/c"
+use c "core/c"
 use io "core/io"
 
 // POSIX process start, wait and signals, shared by Linux and macOS: the one

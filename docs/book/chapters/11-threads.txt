@@ -131,7 +131,7 @@ fn main() {
 When a background thread produces variable-sized data (a parsed page, a decoded asset, a database result), avoid sharing a region or locking a shared container on every allocation. Instead, build the result in a `nocopy` struct owning a `mem: region` and move the entire owner across a `sync.Channel<T>` with `#take`:
 
 ```dyn
-use "heap/strings"
+use "core/strings"
 use "std/console"
 use "std/sync"
 use "std/thread"
@@ -234,13 +234,13 @@ fn add_square(job: *Job) {
 
 fn main() {
   region {
-    workers := pool.open(pool.Options{ workers: 2 }) catch {
+    workers := pool.open(.{ workers: 2 }) catch {
       #panic("cannot start pool")
     }
     total := atomic.AtomicU64{}
     jobs: [4]Job
     for i in 0..4 {
-      jobs[i] = Job{ value: #cast(u64, i + 1), sum: &total }
+      jobs[i] = .{ value: #cast(u64, i + 1), sum: &total }
       if !pool.submit(workers, add_square, &jobs[i]) {
         #panic("queue full")
       }

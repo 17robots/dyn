@@ -47,11 +47,12 @@ void dyn_diagnostic_fix(const DynSource *source, size_t at, size_t start, size_t
                         bool certain) {
   size_t length = replacement ? strlen(replacement) : 0;
   if (!source || end < start || length >= sizeof(pending_fix.replacement)) return;
+  if (dyn_source_in_prelude(source, at) || dyn_source_in_prelude(source, start)) return;
   pending_fix = (PendingFix){.source = source, .at = at, .start = start, .end = end, .set = true, .certain = certain};
   memcpy(pending_fix.replacement, replacement ? replacement : "", length + 1);
 }
 void dyn_diagnostic_fix_insert_use(const DynSource *source, size_t at, const char *module, bool certain) {
-  if (!source || !module || !module[0]) return;
+  if (!source || !module || !module[0] || dyn_source_in_prelude(source, at)) return;
   char line[256];
   int written = snprintf(line, sizeof(line), "use \"%s\"\n", module);
   if (written <= 0 || (size_t)written >= sizeof(line)) return;

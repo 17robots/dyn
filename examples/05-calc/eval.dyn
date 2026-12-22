@@ -29,28 +29,28 @@ fn problem_text(problem: Problem) str {
 }
 
 fn failure(problem: Problem, offset: usize) Value {
-  return Value{ problem: problem, offset: offset }
+  return .{ problem: problem, offset: offset }
 }
 
 fn call(function: FunctionCall, argument: f64) Value {
   case function.name {
-    "sqrt" => { return Value{ number: math.sqrt(argument) } }
-    "abs" => { return Value{ number: math.abs(argument) } }
-    "floor" => { return Value{ number: math.floor(argument) } }
+    "sqrt" => { return .{ number: math.sqrt(argument) } }
+    "abs" => { return .{ number: math.abs(argument) } }
+    "floor" => { return .{ number: math.floor(argument) } }
     _ => { return failure(.UnknownFunction, function.offset) }
   }
 }
 
 fn apply(operator: Operation, left: f64, right: f64) Value {
   case operator.operator {
-    '+' => { return Value{ number: left + right } }
-    '-' => { return Value{ number: left - right } }
-    '*' => { return Value{ number: left * right } }
-    '^' => { return Value{ number: math.pow(left, right) } }
+    '+' => { return .{ number: left + right } }
+    '-' => { return .{ number: left - right } }
+    '*' => { return .{ number: left * right } }
+    '^' => { return .{ number: math.pow(left, right) } }
     '/', '%' => {
       if right == 0.0 { return failure(.DivideByZero, operator.offset) }
-      if operator.operator == '/' { return Value{ number: left / right } }
-      return Value{ number: left % right }
+      if operator.operator == '/' { return .{ number: left / right } }
+      return .{ number: left % right }
     }
     _ => {
       #panic("the parser only makes known operators")
@@ -76,13 +76,13 @@ fn evaluate_depth(e: *const Expr, names: *const map[str]f64, depth: usize) Value
       #panic("a tree with a parse failure is never evaluated")
     }
     .Number(n) => {
-      return Value{ number: n }
+      return .{ number: n }
     }
     .Variable(v) => {
       number := names.*[v.name] catch {
         return failure(.UnknownName, v.offset)
       }
-      return Value{ number: number }
+      return .{ number: number }
     }
     .Negate(inner) => {
       value := evaluate_depth(inner, names, depth + 1)

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn')).resolve())
 
 GOOD = '''use "core/bytes"
-use "heap/c"
+use "core/c"
 use "std/console"
 
 struct Header { magic: u32, count: u16, flags: u16 }
@@ -49,7 +49,7 @@ ERRORS = {
 
 def program(directory, body):
     directory.mkdir()
-    (directory / 'main.dyn').write_text('use "core/bytes"\nuse "heap/c"\n\nfn main() {\n  storage: [4]u64\n'
+    (directory / 'main.dyn').write_text('use "core/bytes"\nuse "core/c"\n\nfn main() {\n  storage: [4]u64\n'
                                         '  raw := bytes.of(storage[..])\n  _ = raw\n  _ = ' + body + '\n}\n')
     return directory
 

@@ -1,7 +1,7 @@
 #target(kernel: linux)
-use c "heap/c"
+use c "core/c"
 use io "core/io"
-use ui "heap/ui"
+use ui "core/ui"
 use pacing "vendor/window/pacing"
 #link("X11")
 // Load libGL.so.1 lazily on first GUI window open / gl_proc lookup so
@@ -67,7 +67,7 @@ fn glx_ensure() bool {
 pub nocopy struct Window {
   display: rawptr, handle: usize, context: rawptr, colormap: usize, close_atom: usize, protocol_atom: usize,
   width: i32, height: i32, input: ui.Input, close_requested: bool,
-  // Desktop input for heap/ui/box, reset by each poll; see desktop.dyn.
+  // Desktop input for core/ui/box, reset by each poll; see desktop.dyn.
   desktop: Desktop,
   events: ordered.Queue, events_enabled: bool, wake_active: bool, wake_descriptor: i32, ordered_pressed: [256]u8,
 }

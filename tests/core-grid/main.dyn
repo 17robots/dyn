@@ -84,14 +84,25 @@ fn main() {
   check(empty.width == 0 && empty.height == 0 && grid.cells(empty) == 0, "empty")
   one := grid.view("abc") catch { #panic("one line") }
   check(one.width == 3 && one.height == 1 && (grid.get(one, grid.Point{ x: 2, y: 0 }) catch 0) == 'c', "one line")
-  ragged := grid.view("abc\nab\nabc\n") catch err {
-    check(parse.offset(err) == 4, "ragged offset")
-    break grid.Grid{}
+  failed_ragged := false
+  for {
+    _ = grid.view("abc\nab\nabc\n") catch err {
+      check(parse.offset(err) == 4, "ragged offset")
+      failed_ragged = true
+      break
+    }
+    break
   }
-  check(ragged.height == 0, "ragged fails")
-  _ = grid.view("ab\r\ncd\nef") catch err {
-    check(parse.offset(err) == 4, "mixed breaks")
-    break grid.Grid{}
+  check(failed_ragged, "ragged fails")
+  failed_mixed := false
+  for {
+    _ = grid.view("ab\r\ncd\nef") catch err {
+      check(parse.offset(err) == 4, "mixed breaks")
+      failed_mixed = true
+      break
+    }
+    break
   }
+  check(failed_mixed, "mixed breaks fails")
   console.println("ok")
 }

@@ -4,7 +4,7 @@
 // directly with explicit typed ABI wrappers so arm64 and x86_64 calling conventions stay exact.
 
 #no_race_check
-use cstrings "heap/c"
+use cstrings "core/c"
 
 pub type Id = rawptr
 pub type Class = rawptr

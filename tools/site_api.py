@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generate API reference Markdown pages for every SDK and vendor module
-(core/, heap/, std/, vendor/), each with a real highlighted Dyn example and
+(core/, std/, vendor/), each with a real highlighted Dyn example and
 deduplicated public API documentation from `dyn docs --json`.
 
 Called automatically by docs/site/build.py into a staging directory passed to
@@ -20,7 +20,6 @@ REPO = 'https://github.com/17robots/dyn'
 
 LAYERS = [
     ('core', 'Core', 'Zero-allocation, OS-independent modules that build everywhere, including bare metal and WebAssembly.'),
-    ('heap', 'Heap', 'Region-backed data structures, strings, parsers, codecs, images, text layout and UI primitives using `in region`.'),
     ('std', 'Std', 'Operating-system and runtime modules: console, files, processes, threads, fibers, sockets, TLS, HTTP, databases and browser bindings.'),
     ('vendor', 'Vendor', 'Bindings and native adapters for C and system libraries: SQLite, SDL3, Vulkan, OpenGL, Box2D, GGML, Tree-sitter, FreeType, HarfBuzz and more.'),
 ]
@@ -58,7 +57,7 @@ fn main() {
   console.println("port={} hex={}", port, hex)
 }''',
     'core/crypto/sha256': '''use "core/crypto/sha256"
-use "heap/encoding/hex"
+use "core/encoding/hex"
 use "std/console"
 
 fn main() {
@@ -95,7 +94,7 @@ fn main() {
     console.println("string = {}", src[at + 1..at + 1 + plain])
   }
 }''',
-    'heap/container/pool': '''use "heap/container/pool"
+    'core/container/pool': '''use "core/container/pool"
 use "std/console"
 
 struct Tab {
@@ -115,17 +114,17 @@ fn main() {
     pool.remove(&tabs, id)
   }
 }''',
-    'heap/strings': '''use "heap/strings"
+    'core/strings': '''use "core/strings"
 use "std/console"
 
 fn main() {
   region {
-    parts: [3]str = ["core", "heap", "std"]
+    parts: [2]str = ["core", "std"]
     joined := strings.join(parts[..], " / ")
     console.println("{}", joined)
   }
 }''',
-    'heap/encoding/json': '''use "heap/encoding/json"
+    'core/encoding/json': '''use "core/encoding/json"
 use "std/console"
 
 fn main() {
@@ -257,7 +256,7 @@ fn main() {
 }''',
 }
 
-USE_RE = re.compile(r'use\s+(?:([A-Za-z_][A-Za-z0-9_]*)\s+)?"((?:core|heap|std|vendor)/[^"]+)"')
+USE_RE = re.compile(r'use\s+(?:([A-Za-z_][A-Za-z0-9_]*)\s+)?"((?:core|std|vendor)/[^"]+)"')
 
 # Crisp one-line summaries for modules whose source files start directly with
 # imports or declarations rather than a top-of-file module header comment.
@@ -277,38 +276,38 @@ MODULE_SUMMARIES = {
     'core/semver': 'Semantic Versioning 2.0.0 parser, comparator, and range matcher.',
     'core/sort': 'In-place, zero-allocation generic sorting and binary search.',
     'core/unicode/utf16': 'UTF-16 to/from UTF-8 encoding and surrogate-pair decoding.',
-    'heap/audio/wav': 'RIFF WAVE PCM audio decoder and encoder.',
-    'heap/compress/deflate': 'RFC 1951 Deflate and zlib decompression and compression.',
-    'heap/compress/gzip': 'RFC 1952 Gzip compression and decompression.',
-    'heap/crypto/aead': 'Arena-backed AEAD sealing and opening helpers over core crypto primitives.',
-    'heap/crypto/pem': 'PEM ASCII-armored block parser and encoder for certificates and keys.',
-    'heap/encoding/base32': 'RFC 4648 Base32 encoding and decoding.',
-    'heap/encoding/base64': 'RFC 4648 standard and URL-safe Base64 encoding and decoding.',
-    'heap/encoding/cbor': 'RFC 8949 Concise Binary Object Representation (CBOR) encoder and decoder.',
-    'heap/encoding/hex': 'Hexadecimal byte-slice encoding and decoding.',
-    'heap/encoding/ini': 'INI configuration file parser with sections and key-value lookup.',
-    'heap/encoding/json': 'Arena-backed JSON parser, DOM accessors, and streaming JSON writer.',
-    'heap/encoding/mdesk': 'Metadesk structured data format parser and tree walker.',
-    'heap/encoding/msgpack': 'MessagePack binary serialization encoder and decoder.',
-    'heap/encoding/protobuf': 'Protocol Buffers wire-format encoder and decoder.',
-    'heap/encoding/toml': 'TOML configuration parser with typed table and array accessors.',
-    'heap/flags': 'Typed command-line flag and option parser.',
-    'heap/image/bmp': 'Windows BMP image decoder and encoder.',
-    'heap/image/gif': 'GIF87a/GIF89a animated image decoder and frame compositor.',
-    'heap/image/jpeg': 'Baseline JPEG image decoder.',
-    'heap/image/png': 'PNG image decoder and encoder with full filter and alpha support.',
-    'heap/image/pnm': 'Netpbm (PBM/PGM/PPM) image decoder and encoder.',
-    'heap/image/qoi': 'Quite OK Image (QOI) lossless image decoder and encoder.',
-    'heap/image/tga': 'Truevision TGA image decoder and encoder.',
-    'heap/net/url': 'RFC 3986 URL parser, query builder, and percent-encoding utilities.',
-    'heap/path': 'OS-independent lexical path joining, cleaning, splitting, and extensions.',
-    'heap/strings': 'Arena-backed string formatting, cloning, splitting, joining, and Builder.',
-    'heap/text/layout': 'Word wrapping, line breaking, and multiline text layout.',
-    'heap/text/regex': 'Linear-time NFA regular expression compiler and matcher.',
-    'heap/text/template': 'Text and HTML template engine with variables, loops, and conditionals.',
-    'heap/ui': 'Retained-layout UI widget tree, flexbox-like sizing, and hit testing.',
-    'heap/ui/font': 'Bitmap and vector font atlas management and UI label measurement.',
-    'heap/ui/software': 'Pure-Dyn CPU software rasterizer for heap/ui draw lists.',
+    'core/audio/wav': 'RIFF WAVE PCM audio decoder and encoder.',
+    'core/compress/deflate': 'RFC 1951 Deflate and zlib decompression and compression.',
+    'core/compress/gzip': 'RFC 1952 Gzip compression and decompression.',
+    'core/crypto/aead': 'Arena-backed AEAD sealing and opening helpers over core crypto primitives.',
+    'core/crypto/pem': 'PEM ASCII-armored block parser and encoder for certificates and keys.',
+    'core/encoding/base32': 'RFC 4648 Base32 encoding and decoding.',
+    'core/encoding/base64': 'RFC 4648 standard and URL-safe Base64 encoding and decoding.',
+    'core/encoding/cbor': 'RFC 8949 Concise Binary Object Representation (CBOR) encoder and decoder.',
+    'core/encoding/hex': 'Hexadecimal byte-slice encoding and decoding.',
+    'core/encoding/ini': 'INI configuration file parser with sections and key-value lookup.',
+    'core/encoding/json': 'Arena-backed JSON parser, DOM accessors, and streaming JSON writer.',
+    'core/encoding/mdesk': 'Metadesk structured data format parser and tree walker.',
+    'core/encoding/msgpack': 'MessagePack binary serialization encoder and decoder.',
+    'core/encoding/protobuf': 'Protocol Buffers wire-format encoder and decoder.',
+    'core/encoding/toml': 'TOML configuration parser with typed table and array accessors.',
+    'core/flags': 'Typed command-line flag and option parser.',
+    'core/image/bmp': 'Windows BMP image decoder and encoder.',
+    'core/image/gif': 'GIF87a/GIF89a animated image decoder and frame compositor.',
+    'core/image/jpeg': 'Baseline JPEG image decoder.',
+    'core/image/png': 'PNG image decoder and encoder with full filter and alpha support.',
+    'core/image/pnm': 'Netpbm (PBM/PGM/PPM) image decoder and encoder.',
+    'core/image/qoi': 'Quite OK Image (QOI) lossless image decoder and encoder.',
+    'core/image/tga': 'Truevision TGA image decoder and encoder.',
+    'core/net/url': 'RFC 3986 URL parser, query builder, and percent-encoding utilities.',
+    'core/path': 'OS-independent lexical path joining, cleaning, splitting, and extensions.',
+    'core/strings': 'Arena-backed string formatting, cloning, splitting, joining, and Builder.',
+    'core/text/layout': 'Word wrapping, line breaking, and multiline text layout.',
+    'core/text/regex': 'Linear-time NFA regular expression compiler and matcher.',
+    'core/text/template': 'Text and HTML template engine with variables, loops, and conditionals.',
+    'core/ui': 'Retained-layout UI widget tree, flexbox-like sizing, and hit testing.',
+    'core/ui/font': 'Bitmap and vector font atlas management and UI label measurement.',
+    'core/ui/software': 'Pure-Dyn CPU software rasterizer for core/ui draw lists.',
     'std/console': 'Formatted output to stdout/stderr (print, println, eprintln) and stdin reading.',
     'std/net/dns': 'DNS resolver and A/AAAA/SRV/TXT wire-format query client.',
     'std/net/tls': 'TLS client and server connections using system or pure-Dyn TLS 1.3.',
@@ -351,7 +350,7 @@ MODULE_SUMMARIES = {
     'vendor/stb/rect_pack': 'stb_rect_pack 2D skyline rectangle packing for font and texture atlases.',
     'vendor/text/layout': 'HarfBuzz + FreeType + FriBidi text shaping and bidirectional layout pipeline.',
     'vendor/tree_sitter': 'Tree-sitter incremental syntax parser and syntax-tree cursor bindings.',
-    'vendor/ui/vulkan': 'Headless Vulkan compute renderer backend for heap/ui draw lists.',
+    'vendor/ui/vulkan': 'Headless Vulkan compute renderer backend for core/ui draw lists.',
     'vendor/vulkan': 'Vulkan 1.3 loader seam, instance/device lifecycle, and handle types.',
     'vendor/vulkan/compute': 'Headless Vulkan compute pipeline, storage buffer, and dispatch helper.',
     'vendor/window': 'Cross-platform native windowing and GPU surface abstraction (X11, Wayland, Win32, Cocoa).',
@@ -653,7 +652,7 @@ def collect_repo_examples(all_mods):
         pools.append((3, sorted((ROOT / 'vendor/raw-examples').rglob('*.dyn'))))
     # Module's own *_test.dyn files
     mod_tests = []
-    for layer in ('core', 'heap', 'std', 'vendor'):
+    for layer in ('core', 'std', 'vendor'):
         mod_tests += sorted((ROOT / layer).rglob('*_test.dyn'))
     pools.append((4, mod_tests))
     pools.append((5, sorted((ROOT / 'tests').rglob('*.dyn'))))
@@ -841,7 +840,7 @@ def render_api_index(by_layer, decl_counts):
     out = [
         '# API & Vendor Reference',
         '',
-        f'Complete reference for all **{total} modules** ({total_decls} public declarations) across Dyn\'s four package layers: `core/`, `heap/`, `std/`, and `vendor/`. Every module page includes a real Dyn usage example and links straight to the source.',
+        f'Complete reference for all **{total} modules** ({total_decls} public declarations) across Dyn\'s three package layers: `core/`, `std/`, and `vendor/`. Every module page includes a real Dyn usage example and links straight to the source.',
         '',
         '## Package layers',
         '',
@@ -854,9 +853,9 @@ def render_api_index(by_layer, decl_counts):
         '',
         '## Tip: finding imports fast',
         '',
-        '- Use the **sidebar filter** (top left) or press **`/`** to search any module or function across `core/`, `heap/`, `std/`, and `vendor/`.',
-        '- From the terminal, `dyn docs <name>` accepts short names (`dyn docs json`, `dyn docs array`, `dyn docs sqlite`).',
-        '- If you guess the wrong layer (`use "std/json"`) or omit a `use` line (`console.println(...)`, `*mem.Arena`), `dyn check` points to the right module and `dyn fix` / `dyn lsp` fixes it in one step.',
+        '- Use the **sidebar filter** (top left) or press **`/`** to search any module or function across `core/`, `std/`, and `vendor/`.',
+        '- From the terminal, `dyn docs <name>` accepts short names (`dyn docs json`, `dyn docs strings`, `dyn docs sqlite`).',
+        '- If you guess the wrong layer (`use "std/json"`) or omit a `use` line (`console.println(...)`), `dyn check` points to the right module and `dyn fix` / `dyn lsp` fixes it in one step.',
         '',
     ]
     return '\n'.join(out)
@@ -926,7 +925,6 @@ def generate(staging_dir, dyn_bin=None):
         'API Reference',
         '  api/index.md  Overview',
         '  api/core.md  Core packages',
-        '  api/heap.md  Heap packages',
         '  api/std.md  Std packages',
         '  api/vendor.md  Vendor packages',
     ]

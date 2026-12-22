@@ -33,7 +33,7 @@ pub struct Set {
 
 // An open watch. handle is the readable descriptor (signalfd or kqueue) or the
 // Windows event handle, for use with an event loop.
-pub struct Watch { handle: isize, set: Set, active: bool }
+pub nocopy struct Watch { handle: isize, set: Set, active: bool }
 
 // Fails with InvalidInput when set chooses no signal.
 pub fn watch(set: Set) Watch!io.IoErr {

@@ -60,7 +60,7 @@ pub fn remove_tree(path: str, frames: []RemovalFrame, scratch: []u8) !io.IoErr {
   try check(delete_path(#cast([]const u8, path), false, &descend))
   if !descend { return }
   root := try open_directory(path, scratch[..stride])
-  frames[0] = RemovalFrame{ directory: root, name: path, parent: #cast(isize, path.len) }
+  frames[0] = RemovalFrame{ directory: #take(&root), name: path, parent: #cast(isize, path.len) }
   depth: usize = 1
   defer {
     for depth > 0 {
@@ -95,7 +95,7 @@ pub fn remove_tree(path: str, frames: []RemovalFrame, scratch: []u8) !io.IoErr {
     if !is_directory { continue }
     if depth == frames.len { fail .Capacity }
     opened := try open_directory(#cast(str, current[..child]), scratch[depth * stride..(depth + 1) * stride])
-    frames[depth] = RemovalFrame{ directory: opened, name: item.name, parent: #cast(isize, child) }
+    frames[depth] = RemovalFrame{ directory: #take(&opened), name: item.name, parent: #cast(isize, child) }
     depth += 1
   }
 }

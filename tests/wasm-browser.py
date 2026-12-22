@@ -53,11 +53,11 @@ pub fn pool_test() bool {
     first_free: *Slot
     list.free_push(&first_free, &slots[1])
     list.free_push(&first_free, &slots[0])
-    first := list.free_pop(&first_free, &nil_slot)
-    second := list.free_pop(&first_free, &nil_slot)
-    if list.free_pop(&first_free, &nil_slot) != &nil_slot { return false }
+    first := list.free_pop(&first_free) catch { return false }
+    second := list.free_pop(&first_free) catch { return false }
+    if (list.free_pop(&first_free) catch nil) != nil { return false }
     list.free_push(&first_free, first)
-    same := list.free_pop(&first_free, &nil_slot)
+    same := list.free_pop(&first_free) catch { return false }
     return same == first && second == &slots[1] && first_free == nil
   }
 }

@@ -164,7 +164,7 @@ def run_source(source, dyn, sdk, runtimes, *, reads=(), writes=(), compile_timeo
             common += ['--ro-bind',str(runtime),'/tool/'+runtime.name]
         sdk_path=Path(sdk).resolve()
         if (sdk_path/'std').is_dir():
-            for layer in ('core', 'heap', 'std', 'vendor'):
+            for layer in ('core', 'std', 'vendor'):
                 layer_dir = sdk_path / layer
                 if layer_dir.is_dir():
                     common += ['--ro-bind', str(layer_dir), f'/sdk/{layer}']

@@ -311,7 +311,7 @@ print('PASS race-autopin-overwrite')
 # 1c. Regression: --race must not hoist loop-condition reads or short-circuit RHS reads
 RACE_LOOP_SC = r'''
 use "std/console"
-use "heap/strings"
+use "core/strings"
 
 fn main() {
   region {

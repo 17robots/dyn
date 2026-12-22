@@ -9,8 +9,8 @@ DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 SOURCE=r'''use parse "core/parse"
 use sort "core/sort"
 use testing "std/testing"
-use mdesk "heap/encoding/mdesk"
-use json "heap/encoding/json"
+use mdesk "core/encoding/mdesk"
+use json "core/encoding/json"
 fn mdesk_offset(source:[]const u8) usize {
   region {
     _=mdesk.parse(source) catch err { return parse.offset(err) }

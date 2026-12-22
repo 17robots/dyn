@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 CASES = (
-    ('use "heap/strings"\n\nfn main() {\n  _ = strings.formatt\n}\n', "'strings' has no pub member 'formatt'; did you mean 'strings.format'?"),
+    ('use "core/strings"\n\nfn main() {\n  _ = strings.formatt\n}\n', "'strings' has no pub member 'formatt'; did you mean 'strings.format'?"),
     ('use "core/fmt"\n\nfn main() {\n  _ = fmt.Bufer{}\n}\n', "did you mean 'fmt.Buffer'?"),
     ('use "core/fmt"\n\nfn main() {\n  _ = fmt.zzzzzzzz\n}\n', "'fmt' has no pub member 'zzzzzzzz'\n"),
     ('use "core/fmt"\n\nfn main() {\n  _ = fmt.put_f64\n}\n', "'fmt.put_f64' is not pub"),
@@ -19,7 +19,7 @@ CASES = (
      '    _ = fs.list_entries(".")\n  }\n}\n', "'fs' has no pub member 'list_entries'; related: fs.list"),
     ('use "std/fs"\n\nfn main() {\n  fs.create_dir_all("x") catch {}\n}\n',
      "'fs' has no pub member 'create_dir_all': Dyn calls it fs.make_directory_all(path)"),
-    ('use "heap/strings"\n\nfn main() {\n  _ = strings.equal("a", "b")\n}\n',
+    ('use "core/strings"\n\nfn main() {\n  _ = strings.equal("a", "b")\n}\n',
      "'strings.equal' moved to core/bytes: write bytes.equal\n"
      " 4 |   _ = strings.equal(\"a\", \"b\")\n   |       ^~~~~~~~~~~~~\n"
      " fix: replace 'strings.equal' with 'bytes.equal', and insert 'use \"core/bytes\"' at 2:1"),

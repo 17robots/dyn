@@ -77,7 +77,7 @@ def main():
         env[key] = value + (os.pathsep + env[key] if env.get(key) else '')
     env['DYN_SDK'] = str(output)
     # These subtrees are generated snapshots. Remove obsolete target adapters.
-    for library in ('core', 'heap', 'std'):
+    for library in ('core', 'std'):
         snapshot = output / library
         if snapshot.is_symlink(): snapshot.unlink()
         elif snapshot.exists(): shutil.rmtree(snapshot)

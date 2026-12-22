@@ -1,9 +1,9 @@
-use ui "heap/ui"
+use ui "core/ui"
 
 // Emits HarfBuzz/FriBidi shaped glyphs from a vendor/text/layout Layout into a
-// heap/ui.Context. font_for maps each shaped glyph's face handle (glyph.font)
+// core/ui.Context. font_for maps each shaped glyph's face handle (glyph.font)
 // to a ui font_id slot (pass nil to use slot 0 for all glyphs). Pair with
-// heap/ui/font.cache_glyph_id_renderer for each face slot.
+// core/ui/font.cache_glyph_id_renderer for each face slot.
 pub fn draw(context: *ui.Context, bounds: ui.Rect, value: *const Layout, tint: ui.Color, font_for: fn(rawptr, rawptr) u16, font_data: rawptr) in region {
   if value == nil { return }
   for g in value.glyphs {

@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get("DYN", ROOT / "build/dyn-release")).resolve())
 
 AEAD = r'''use "core/slice"
-use aead "heap/crypto/aead"
+use aead "core/crypto/aead"
 fn check(ok: bool) { if !ok { #panic("fixture failed") } }
 fn seal_fails(kind: aead.Cipher, plaintext: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) bool in region {
  _ = aead.seal(kind, plaintext, additional, key, nonce) catch { return true }
@@ -290,13 +290,13 @@ with tempfile.TemporaryDirectory(prefix="dyn-crypto-results-") as temporary:
     for cipher in ("Aes256Gcm", "Chacha20Poly1305"):
         for operation in ("seal", "open"):
             if operation == "seal":
-                source = ('use aead "heap/crypto/aead"\n'
+                source = ('use aead "core/crypto/aead"\n'
                           'fn main() {\n backing: [4]u8\n'
                           ' region backing[..] {\n'
                           '  key: [32]u8\n  nonce: [12]u8\n'
                           f'  _ = aead.seal(aead.Cipher.{cipher}, "hello", "", key[..], nonce[..]) catch {{ #panic("failed") }}\n }}\n}}\n')
             else:
-                source = ('use aead "heap/crypto/aead"\n'
+                source = ('use aead "core/crypto/aead"\n'
                           'fn main() {\n'
                           ' region {\n'
                           '  key: [32]u8\n  nonce: [12]u8\n'

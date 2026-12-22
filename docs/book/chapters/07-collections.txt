@@ -8,10 +8,10 @@ In Dyn, text is a plain byte slice (`[]const u8` or `str`): there is no hidden h
 | Need | Where | Typical usage |
 | --- | --- | --- |
 | Search, split, trim, line iteration (zero alloc) | `core/bytes` | `bytes.trim`, `bytes.find_byte`, `bytes.lines` |
-| Build or format owned text in a region | `heap/strings` | `strings.format(...)`, `strings.Builder`, `#clone(s)` |
+| Build or format owned text in a region | `core/strings` | `strings.format(...)`, `strings.Builder`, `#clone(s)` |
 | Growing dynamic list | Built-in `[..]T` | `xs: [..]T`, `#push(&xs, v)`, `#pop(&xs)`, `#reserve(&xs, n)` |
 | Hash map or set (`map[K]bool`) | Built-in `map[K]V` | `m: map[K]V`, `m[k]`, `m[k] = v`, `#upsert(&m, k, init)`, `k in m` |
-| Fixed-capacity object slots with stale checks | `heap/container/pool` | `p := pool.make<T>(n)` |
+| Fixed-capacity object slots with stale checks | `core/container/pool` | `p := pool.make<T>(n)` |
 
 > Tip: `[..]T` and `map[K]V` are `nocopy`, start empty with zero allocation, bind to the active `region` on first insert, and are reclaimed automatically at `}`. Call `#reserve(&xs, n)` or `#reserve(&m, n)` up front when you know the count.
 
@@ -42,10 +42,10 @@ fn main() {
   region {
     totals: map[[]const u8]Cents
     spent: [4]Row = [
-      Row{ name: "food", total: cents(1250) },
-      Row{ name: "rent", total: cents(90000) },
-      Row{ name: "food", total: cents(800) },
-      Row{ name: "books", total: cents(2400) },
+      .{ name: "food", total: cents(1250) },
+      .{ name: "rent", total: cents(90000) },
+      .{ name: "food", total: cents(800) },
+      .{ name: "books", total: cents(2400) },
     ]
     for row in spent {
       #upsert(&totals, row.name, 0).* += row.total
@@ -54,7 +54,7 @@ fn main() {
     rows: [..]Row
     #reserve(&rows, totals.len)
     for key, value in totals {
-      #push(&rows, Row{ name: key, total: value })
+      #push(&rows, .{ name: key, total: value })
     }
     sort.sort_by(rows[..], larger)
     for row in rows {

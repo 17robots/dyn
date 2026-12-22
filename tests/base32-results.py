@@ -10,7 +10,7 @@ ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 def literal(data): return '"'+''.join('\\x%02x'%b for b in data)+'"'
 source='''use parse "core/parse"
-use codec "heap/encoding/base32"
+use codec "core/encoding/base32"
 use "core/slice"
 use bytes "core/bytes"
 fn good(raw,encoded:[]const u8) {
@@ -60,7 +60,7 @@ for at in range(8):
     source+=f'bad({literal(raw)},{at})\n'
 source+='}\n'
 # Overlapping source and destination in decode_to is a caller bug: panics.
-OVERLAP='''use codec "heap/encoding/base32"
+OVERLAP='''use codec "core/encoding/base32"
 use "core/slice"
 fn main() {
   backing:[16]u8

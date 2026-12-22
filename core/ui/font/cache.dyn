@@ -1,0 +1,284 @@
+use utf8 "core/unicode/utf8"
+use slice "core/slice"
+
+// Lazy, on-demand Unicode glyph cache with fallback faces and optional RGBA
+// color glyph overrides (for color emoji / inline icons). Unlike pre-baked
+// 1024x1024 atlases, only the tight bitmaps of actually drawn glyphs are
+// allocated inside a bounded resettable slab, keeping CPU font RAM strictly
+// capped while maintaining high hit rates even past the table capacity.
+
+const cache_slots: usize = 1024
+const cache_max_load: usize = 768
+const cache_slab_bytes: usize = 256 * 1024
+const cache_max_faces: usize = 4
+
+struct CacheEntry {
+  key: u32,
+  used: bool,
+  glyph: software.Glyph,
+}
+
+pub struct Cache {
+  faces: [cache_max_faces]*const font.Face,
+  face_count: usize,
+  pixels_per_em: u16,
+  line_height: i32,
+  ascent: i32,
+  out: rawptr,
+  slab: []u8,
+  slab_used: usize,
+  used_count: usize,
+  entries: [cache_slots]CacheEntry,
+  rasterized: u64,
+}
+
+// Opens a lazy glyph cache bound to region out for bounded glyph bitmap storage.
+// Keep face (and its font bytes) alive while the cache is in use.
+pub fn cache_open(face: *const font.Face, pixels_per_em: u16) *Cache in region out {
+  c := #alloc(Cache)
+  c.faces[0] = face
+  c.face_count = 1
+  c.pixels_per_em = pixels_per_em
+  if c.pixels_per_em == 0 {
+    c.pixels_per_em = 16
+  }
+  if c.pixels_per_em > 256 {
+    c.pixels_per_em = 256
+  }
+  c.out = #cast(*const rawptr, &out).*
+  if face != nil && face.units_per_em != 0 {
+    scale := #cast(f64, c.pixels_per_em) / #cast(f64, face.units_per_em)
+    h := #cast(i32, face.ascent) - #cast(i32, face.descent) + #cast(i32, face.line_gap)
+    if h <= 0 { h = face.units_per_em }
+    c.line_height = #cast(i32, math.ceil(h * scale))
+    c.ascent = #cast(i32, math.ceil(face.ascent * scale))
+  }
+  if c.line_height <= 0 {
+    c.line_height = c.pixels_per_em
+  }
+  return c
+}
+
+// Adds a fallback TrueType face consulted when earlier faces lack a codepoint.
+pub fn cache_add_fallback(cache: *Cache, face: *const font.Face) {
+  if cache == nil || face == nil || cache.face_count >= cache_max_faces { return }
+  cache.faces[cache.face_count] = face
+  cache.face_count += 1
+}
+
+fn cache_insert(cache: *Cache, key: u32, glyph: software.Glyph) {
+  slot := #cast(usize, #wrapping(key * 2654435761) % #cast(u32, cache_slots))
+  for probe in 0..cache_slots {
+    entry := &cache.entries[(slot + probe) % cache_slots]
+    if !entry.used {
+      entry.key = key
+      entry.used = true
+      entry.glyph = glyph
+      cache.used_count += 1
+      return
+    }
+    if entry.key == key {
+      entry.glyph = glyph
+      return
+    }
+  }
+}
+
+// Resets rasterized entries and rewinds the bounded bitmap slab while
+// preserving caller-owned RGBA entries registered via cache_register_rgba.
+fn cache_reset(cache: *Cache) {
+  rgba_count: usize = 0
+  for i in 0..cache_slots {
+    if cache.entries[i].used && cache.entries[i].glyph.rgba {
+      rgba_count += 1
+    }
+  }
+  region scratch {
+    saved := #alloc([]CacheEntry, rgba_count)
+    at: usize = 0
+    for i in 0..cache_slots {
+      if cache.entries[i].used && cache.entries[i].glyph.rgba {
+        saved[at] = cache.entries[i]
+        at += 1
+      }
+      cache.entries[i] = CacheEntry{}
+    }
+    cache.slab_used = 0
+    cache.used_count = 0
+    for i in 0..at {
+      cache_insert(cache, saved[i].key, saved[i].glyph)
+    }
+  }
+}
+
+// Registers a caller-owned straight-alpha RGBA8 bitmap for a codepoint (for
+// color emoji or inline vector/bitmap icons). Keep pixels alive with the cache.
+pub fn cache_register_rgba(cache: *Cache, codepoint: u32, pixels: []const u8, width, height: i32, stride: usize, x_offset, y_offset, advance: i32) {
+  if cache == nil { return }
+  if cache.used_count >= cache_max_load {
+    cache_reset(cache)
+  }
+  cache_insert(cache, codepoint, software.Glyph{
+    pixels: pixels,
+    width: width,
+    height: height,
+    stride: stride,
+    x_offset: x_offset,
+    y_offset: y_offset,
+    advance: advance,
+    rgba: true,
+  })
+}
+
+fn cache_ensure_slab(cache: *Cache, need: usize) {
+  if cache.slab.len >= need { return }
+  slab_cap := cache_slab_bytes
+  if need > slab_cap { slab_cap = need }
+  reg := #cast(*region, &cache.out)
+  new_slab: []u8
+  in reg {
+    new_slab = #alloc([]u8, slab_cap)
+  }
+  cache_reset(cache)
+  cache.slab = new_slab
+}
+
+fn cache_raster_face(cache: *Cache, face: *const font.Face, glyph_index: u16) software.Glyph {
+  if face == nil || face.units_per_em == 0 || cache.out == nil { return software.Glyph{} }
+  width: usize = 0
+  height: usize = 0
+  x_offset: i32 = 0
+  y_offset: i32 = 0
+  advance: i32 = 0
+  copied: []const u8
+  region scratch {
+    bmp := font.raster(face, glyph_index, cache.pixels_per_em) catch {
+      return software.Glyph{}
+    }
+    width = bmp.width
+    height = bmp.height
+    x_offset = bmp.x_offset
+    y_offset = bmp.y_offset
+    advance = bmp.advance
+    need := bmp.pixels.len
+    if need != 0 {
+      if cache.slab.len < need {
+        cache_ensure_slab(cache, need)
+      }
+      if cache.slab_used + need > cache.slab.len {
+        cache_reset(cache)
+      }
+      dst := cache.slab[cache.slab_used..cache.slab_used + need]
+      _ = slice.copy(dst, bmp.pixels)
+      cache.slab_used += need
+      copied = dst
+    }
+  }
+  scale := #cast(f64, cache.pixels_per_em) / #cast(f64, face.units_per_em)
+  ascent := #cast(i32, math.ceil(face.ascent * scale))
+  cache.rasterized += 1
+  return software.Glyph{
+    pixels: copied,
+    width: #cast(i32, width),
+    height: #cast(i32, height),
+    stride: width,
+    x_offset: x_offset,
+    y_offset: y_offset + ascent,
+    advance: advance,
+    rgba: false,
+  }
+}
+
+fn cache_find(cache: *const Cache, key: u32) *const CacheEntry {
+  slot := #cast(usize, #wrapping(key * 2654435761) % #cast(u32, cache_slots))
+  for probe in 0..cache_slots {
+    entry := &cache.entries[(slot + probe) % cache_slots]
+    if !entry.used { return nil }
+    if entry.key == key { return entry }
+  }
+  return nil
+}
+
+fn cache_lookup(cache: *Cache, codepoint: u32) software.Glyph {
+  if cache == nil || cache.face_count == 0 { return software.Glyph{} }
+  hit := cache_find(cache, codepoint)
+  if hit != nil { return hit.glyph }
+  if cache.used_count >= cache_max_load {
+    cache_reset(cache)
+  }
+  chosen_face := cache.faces[0]
+  chosen_index: u16 = 0
+  for f in 0..cache.face_count {
+    idx := font.glyph_index(cache.faces[f], codepoint)
+    if idx != 0 {
+      chosen_face = cache.faces[f]
+      chosen_index = idx
+      break
+    }
+  }
+  g := cache_raster_face(cache, chosen_face, chosen_index)
+  cache_insert(cache, codepoint, g)
+  return g
+}
+
+fn cache_glyph_cb(raw: rawptr, codepoint: u32) software.Glyph {
+  return cache_lookup(#cast(*Cache, raw), codepoint)
+}
+
+fn cache_glyph_id_cb(raw: rawptr, glyph_id: u32) software.Glyph {
+  cache := #cast(*Cache, raw)
+  if cache == nil || cache.face_count == 0 || glyph_id > 65535 { return software.Glyph{} }
+  // Tag glyph-index keys in high bit so they never collide with Unicode scalars.
+  tagged := glyph_id | 0x80000000
+  hit := cache_find(cache, tagged)
+  if hit != nil { return hit.glyph }
+  if cache.used_count >= cache_max_load {
+    cache_reset(cache)
+  }
+  g := cache_raster_face(cache, cache.faces[0], #cast(u16, glyph_id))
+  cache_insert(cache, tagged, g)
+  return g
+}
+
+// Returns a software.Font backed by the lazy Unicode cache (works with
+// software.render_ex, vendor/ui/opengl, and vendor/ui/vulkan).
+pub fn cache_renderer(cache: *Cache) software.Font {
+  return software.Font{ data: cache, glyph: cache_glyph_cb, line_height: cache.line_height }
+}
+
+// Returns a software.Font that interprets command codepoints as TrueType glyph
+// indices (for rendering HarfBuzz-shaped layouts from vendor/text/layout).
+pub fn cache_glyph_id_renderer(cache: *Cache) software.Font {
+  return software.Font{ data: cache, glyph: cache_glyph_id_cb, line_height: cache.line_height }
+}
+
+// Full UTF-8 codepoint-aware measurement for core/ui/box using cached advances
+// or direct hmtx metrics without rasterizing or allocating glyph bitmaps.
+pub fn cache_measure(cache: *Cache, text: []const u8) f32 {
+  if cache == nil || cache.face_count == 0 { return 0.0 }
+  width: i32 = 0
+  offset: usize = 0
+  for offset < text.len {
+    decoded := utf8.decode(text, offset)
+    offset += decoded.width
+    cp := decoded.codepoint
+    if !decoded.valid { cp = 65533 }
+    hit := cache_find(cache, cp)
+    if hit != nil {
+      width += hit.glyph.advance
+      continue
+    }
+    chosen_face := cache.faces[0]
+    chosen_index: u16 = 0
+    for f in 0..cache.face_count {
+      idx := font.glyph_index(cache.faces[f], cp)
+      if idx != 0 {
+        chosen_face = cache.faces[f]
+        chosen_index = idx
+        break
+      }
+    }
+    width += font.advance(chosen_face, chosen_index, cache.pixels_per_em)
+  }
+  return #cast(f32, width)
+}

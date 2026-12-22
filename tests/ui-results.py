@@ -10,8 +10,8 @@ import private_display  # hides the desktop display; see tests/private_display.p
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use io "core/io"
-use ui "heap/ui"
-use software "heap/ui/software"
+use ui "core/ui"
+use software "core/ui/software"
 use errors "core/io"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }
@@ -255,7 +255,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-ui-results-') as directory:
         'UI widget ID must be nonzero': 'ui.begin(&context, ui.Input{}, bounds)\n _ = ui.button(&context, 0, bounds, "", true)',
     }
     for message, body in failures.items():
-        (work / 'main.dyn').write_text('use ui "heap/ui"\nfn main() {\n region {\n  context := ui.Context{ style: ui.DefaultStyle }\n  bounds := ui.Rect{ width: 10, height: 10 }\n  '+body+'\n }\n}')
+        (work / 'main.dyn').write_text('use ui "core/ui"\nfn main() {\n region {\n  context := ui.Context{ style: ui.DefaultStyle }\n  bounds := ui.Rect{ width: 10, height: 10 }\n  '+body+'\n }\n}')
         for mode in ('--debug', '--release'):
             output = work / 'invalid'
             subprocess.run([DYN, 'build', str(work), mode, '--quiet', '--output', str(output)], check=True, timeout=300)

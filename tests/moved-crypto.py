@@ -21,7 +21,7 @@ def run(*arguments):
 SOURCE = '''use "core/crypto/core"
 use sha "std/crypto/sha512"
 use "std/crypto/certificate"
-use "heap/encoding/hex"
+use "core/encoding/hex"
 use "std/console"
 
 fn main() {
@@ -46,7 +46,7 @@ fn main() {
 FIXED = '''use "core/crypto/core"
 use sha "std/crypto/sha512"
 use certificate "core/crypto/x509"
-use "heap/encoding/hex"
+use "core/encoding/hex"
 use "std/console"
 use "core/crypto/sha256"
 use "core/crypto/sha512"
@@ -118,7 +118,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-crypto-') as temporary:
             "error: module 'std/crypto/signature' was removed: use core/crypto/ed25519 or core/crypto/p256\n",
             "error: 'sig.ed25519_sign' moved to core/crypto/ed25519 as ed25519.sign: it returns no slice; "
             "on success the signature is destination[..64]\n",
-            "error: 'aes.gcm_seal' moved to heap/crypto/aead as aead.seal: pass the cipher first: "
+            "error: 'aes.gcm_seal' moved to core/crypto/aead as aead.seal: pass the cipher first: "
             "aead.seal(aead.Cipher.Aes256Gcm, plaintext, additional, key, nonce)\n",
             "error: 'sha.init' moved to core/crypto/sha512 as sha512.make: state := sha512.make() (a zero "
             "sha512.State is an empty stream too)\n"):

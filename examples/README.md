@@ -32,7 +32,7 @@ exit code when it is not 0.
 
 [The tour](tour/main.dyn) is different: one file that touches every part of
 the language, as a reference to skim before or after the projects.
-`box-viewer` is a larger demo of the `heap/ui` toolkit and needs a window
+`box-viewer` is a larger demo of the `core/ui` toolkit and needs a window
 system.
 
 ## How Dyn programs are shaped

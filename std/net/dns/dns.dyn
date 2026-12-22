@@ -645,11 +645,8 @@ fn parse_hosts_bytes(raw: []const u8) ParsedHosts in region {
     pos: usize = 0
     for pos < entry.len && !is_space(entry[pos]) { pos += 1 }
     ip_token := #cast(str, entry[..pos])
-    is_v4 := true
-    ip4 := parse_ipv4_literal(ip_token) catch {
-      is_v4 = false
-      break Ipv4{}
-    }
+    ip4: Ipv4
+    is_v4 := try_parse_ipv4_literal(ip_token, &ip4)
     ip6 := Ipv6{}
     if !is_v4 {
       ip6 = parse_ipv6_literal(ip_token) catch { continue }
@@ -789,14 +786,20 @@ struct HostsStat {
   meta: fs.Metadata,
 }
 
+fn try_parse_ipv4_literal(text: str, out: *Ipv4) bool {
+  out.* = parse_ipv4_literal(text) catch { return false }
+  return true
+}
+
+fn try_file_metadata(file: *const fs.File, out: *fs.Metadata) bool {
+  out.* = fs.file_metadata(file) catch { return false }
+  return true
+}
+
 fn hosts_stat(paths: []const str) HostsStat {
   for i in 0..paths.len {
-    ok := true
-    meta := fs.metadata(paths[i]) catch {
-      ok = false
-      break fs.Metadata{}
-    }
-    if ok { return HostsStat{ found: true, path_index: i, meta: meta } }
+    meta := fs.metadata(paths[i]) catch { continue }
+    return HostsStat{ found: true, path_index: i, meta: meta }
   }
   return HostsStat{}
 }
@@ -808,25 +811,10 @@ fn hosts_load_and_scan_v4(paths: []const str, start_index: usize, name: str, out
     loaded_meta := fs.Metadata{}
     parsed := ParsedHosts{}
     for i in start_index..paths.len {
-      file_ok := true
-      file := fs.open(paths[i]) catch {
-        file_ok = false
-        break fs.File{}
-      }
-      if !file_ok { continue }
-      meta_ok := true
-      fmeta := fs.file_metadata(&file) catch {
-        meta_ok = false
-        break fs.Metadata{}
-      }
-      read_ok := true
-      raw := fs.read_contents(&file, HostsMaxBytes) catch {
-        read_ok = false
-        empty: []u8
-        break empty
-      }
-      fs.close(&file)
-      if !meta_ok || !read_ok { continue }
+      file := fs.open(paths[i]) catch { continue }
+      defer fs.close(&file)
+      fmeta := fs.file_metadata(&file) catch { continue }
+      raw := fs.read_contents(&file, HostsMaxBytes) catch { continue }
       parsed = parse_hosts_bytes(raw)
       loaded = true
       loaded_index = i
@@ -851,25 +839,10 @@ fn hosts_load_and_scan_v6(paths: []const str, start_index: usize, name: str, out
     loaded_meta := fs.Metadata{}
     parsed := ParsedHosts{}
     for i in start_index..paths.len {
-      file_ok := true
-      file := fs.open(paths[i]) catch {
-        file_ok = false
-        break fs.File{}
-      }
-      if !file_ok { continue }
-      meta_ok := true
-      fmeta := fs.file_metadata(&file) catch {
-        meta_ok = false
-        break fs.Metadata{}
-      }
-      read_ok := true
-      raw := fs.read_contents(&file, HostsMaxBytes) catch {
-        read_ok = false
-        empty: []u8
-        break empty
-      }
-      fs.close(&file)
-      if !meta_ok || !read_ok { continue }
+      file := fs.open(paths[i]) catch { continue }
+      defer fs.close(&file)
+      fmeta := fs.file_metadata(&file) catch { continue }
+      raw := fs.read_contents(&file, HostsMaxBytes) catch { continue }
       parsed = parse_hosts_bytes(raw)
       loaded = true
       loaded_index = i
@@ -964,12 +937,7 @@ pub fn system_nameservers() []socket.Ipv4Address in region out {
   found: [16]socket.Ipv4Address
   count: usize = 0
   empty: []socket.Ipv4Address
-  stat_ok := true
-  stat_meta := fs.metadata("/etc/resolv.conf") catch {
-    stat_ok = false
-    break fs.Metadata{}
-  }
-  if !stat_ok { return empty }
+  stat_meta := fs.metadata("/etc/resolv.conf") catch { return empty }
   hit := false
   sync.lock(&resolv_cache_lock)
   if resolv_cache.ready && fs.unchanged(resolv_cache.meta, stat_meta) {
@@ -980,47 +948,38 @@ pub fn system_nameservers() []socket.Ipv4Address in region out {
   sync.unlock(&resolv_cache_lock)
   if !hit {
     region scratch {
-      file_ok := true
-      file := fs.open("/etc/resolv.conf") catch {
-        file_ok = false
-        break fs.File{}
-      }
-      if file_ok {
-        fmeta_ok := true
-        fmeta := fs.file_metadata(&file) catch {
-          fmeta_ok = false
-          break fs.Metadata{}
-        }
-        empty_bytes: []u8
-        raw := fs.read_contents(&file, 256 * 1024) catch empty_bytes
-        fs.close(&file)
-        if raw.len > 0 {
-          it := bytes.lines(raw)
-          for bytes.next_line(&it) {
-            line := it.item
-            comment := bytes.find_byte(line, '#') catch line.len
-            trimmed := bytes.trim(line[..comment])
-            if trimmed.len == 0 { continue }
-            rest := bytes.strip_prefix(trimmed, "nameserver")
-            if rest.len == trimmed.len || rest.len == 0 || !is_space(rest[0]) { continue }
-            addr_text := bytes.trim(rest)
-            end: usize = 0
-            for end < addr_text.len && !is_space(addr_text[end]) { end += 1 }
-            ip := parse_ipv4_literal(#cast(str, addr_text[..end])) catch { continue }
-            if count < 16 {
-              found[count] = socket.ipv4(ip.a, ip.b, ip.c, ip.d, 53)
-              count += 1
-            }
+      file := fs.open("/etc/resolv.conf") catch { return empty }
+      fmeta: fs.Metadata
+      fmeta_ok := try_file_metadata(&file, &fmeta)
+      empty_bytes: []u8
+      raw := fs.read_contents(&file, 256 * 1024) catch empty_bytes
+      fs.close(&file)
+      if raw.len > 0 {
+        it := bytes.lines(raw)
+        for bytes.next_line(&it) {
+          line := it.item
+          comment := bytes.find_byte(line, '#') catch line.len
+          trimmed := bytes.trim(line[..comment])
+          if trimmed.len == 0 { continue }
+          rest := bytes.strip_prefix(trimmed, "nameserver")
+          if rest.len == trimmed.len || rest.len == 0 || !is_space(rest[0]) { continue }
+          addr_text := bytes.trim(rest)
+          end: usize = 0
+          for end < addr_text.len && !is_space(addr_text[end]) { end += 1 }
+          ip := parse_ipv4_literal(#cast(str, addr_text[..end])) catch { continue }
+          if count < 16 {
+            found[count] = socket.ipv4(ip.a, ip.b, ip.c, ip.d, 53)
+            count += 1
           }
         }
-        if fmeta_ok {
-          sync.lock(&resolv_cache_lock)
-          resolv_cache.meta = fmeta
-          for i in 0..count { resolv_cache.servers[i] = found[i] }
-          resolv_cache.count = count
-          resolv_cache.ready = true
-          sync.unlock(&resolv_cache_lock)
-        }
+      }
+      if fmeta_ok {
+        sync.lock(&resolv_cache_lock)
+        resolv_cache.meta = fmeta
+        for i in 0..count { resolv_cache.servers[i] = found[i] }
+        resolv_cache.count = count
+        resolv_cache.ready = true
+        sync.unlock(&resolv_cache_lock)
       }
     }
   }

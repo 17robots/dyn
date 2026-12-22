@@ -5,7 +5,7 @@ Built on `examples/08-site`, a static site generator — and the exact foundatio
 # Filesystems and paths
 Dyn keeps pure path math separate from disk I/O:
 
-- **`heap/path`** (`path.join`, `path.dirname`, `path.basename`, `path.stem`, `path.extension`, `path.clean`) operates purely on byte slices and never touches the filesystem.
+- **`core/path`** (`path.join`, `path.dirname`, `path.basename`, `path.stem`, `path.extension`, `path.clean`) operates purely on byte slices and never touches the filesystem.
 - **`std/fs`** handles disk I/O: `fs.list` reads directory entries into the active region (filesystem order is unspecified, so sort the slice before rendering), `fs.copy_file_in(src, dst)` copies files with bounded scratch, and `fs.remove_tree_in(dir)` recursively removes a directory tree.
 - **`std/process`** gives you `process.current_directory()` and `process.set_current_directory(path)` portably across Linux, macOS, and Windows.
 
@@ -18,7 +18,7 @@ Dyn keeps pure path math separate from disk I/O:
 
 ```dyn
 use "core/html"
-use "heap/path"
+use "core/path"
 use "std/console"
 
 fn main() {

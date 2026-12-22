@@ -65,15 +65,14 @@ behavior (std, vendor) is not language and is documented with each module.
 
 ## Control flow
 
-17. **`if` and `for` conditions are `bool`.** There is no truthiness. `if cond { a } else { b }`
-    and `case x { ... }` also work as expressions; multi-statement branches yield a value with
-    `break value` or exit via `return`, `fail`, `break`, `continue` or `#panic`.
+17. **`if` and `for` conditions are `bool`.** There is no truthiness. `if` and `case` are
+    statements, never expressions.
 18. **`for` has four forms:** condition, infinite, range (`a..b`, `a..=b`, `#reverse(a..b)`), and
     over an array, slice, `[..]T`, `map[K]V`, or `str` (`for value in values`, `for *value`,
     `for value, i`; for maps: `for k in m`, `for k, v in m`, `for k, *v in m`). A range steps by
     one; any other step is a condition loop.
-19. **`break` and `continue` act on the innermost loop, or on the loop their label names**
-    (`break outer`). `break value` is the one exception (rule 24). A `for` with no condition and
+19. **`break` and `continue` act only on the innermost loop, or on the loop their label names**
+    (`break outer`). There is no `break value`. A `for` with no condition and
     no `break` leaves only by `return` or a panic, so no `return` needs to follow it.
 20. **`case` on an enum lists every variant or has `_`; `case` on an integer or `str` always has `_`.**
     `str` also supports `==` and `!=` by byte content; byte slices (`[]const u8`) compare with `bytes.equal`.
@@ -84,15 +83,14 @@ behavior (std, vendor) is not language and is documented with each module.
 
 ## Errors
 
-23. **A function that can fail returns `T!E`.** `E` is an enum or a union of enums (`A | B`);
-    `T!` and `!` fail with no value. `fn main()` may also return `!E`, `!` or `i32!E` (printing
-    the error and exiting non-zero on failure). Failure is a return value: no exceptions, no unwinding.
+23. **A function that can fail returns `T!E`.** `E` is an enum or a union of enums (`T!A | B`;
+    parentheses `T!(A | B)` are optional). `T!` and `!` fail with no value. `fn main()` may also
+    return `!E`, `!` or `i32!E` (printing the error and exiting non-zero on failure). Failure is a
+    return value: no exceptions, no unwinding.
 24. **Every failure is handled.** `try` passes it on, `catch fallback` replaces it with a value,
-    and `catch err { ... }` handles it; a block on a call with a value must leave with
-    `break value`, `return`, `fail`, `break`, `continue` or `#panic`. `break value` ends the
-    innermost such block, even from a loop inside it, and the value, typed like a fallback,
-    becomes the catch's result. `break name` names a value only when no enclosing loop has that
-    label. `errdefer` runs only when the function fails.
+    and `catch err { ... }` handles it in a block; a block on a value-returning call must exit
+    with `return`, `fail`, `break`, `continue`, or `#panic`. `errdefer` runs only when the
+    function fails.
 
 ## Memory
 
@@ -105,13 +103,14 @@ behavior (std, vendor) is not language and is documented with each module.
     range you vouch for, and indexing it is checked against that count. Prefer `bytes.at`,
     `bytes.view` and `c.array`, which check the range too.
 27. **A `nocopy` type is never copied.** Built-in `region`, `[..]T`, and `map[K]V` are `nocopy`,
-    along with any `nocopy struct` or aggregate containing one. Borrow it with `&value`; `#take(&value)`
-    moves it out and leaves `value` fresh.
+    along with any `nocopy struct` (including OS resource handles like `fs.File` and `net.Connection`)
+    or aggregate containing one. Borrow it with `&value`; `#take(&value)` moves it out and leaves
+    `value` fresh.
 
 ## The compiler
 
 28. **No code is special.** The compiler treats every module the same, whatever its name or path.
-    Std, core and heap are ordinary Dyn code that anyone could write.
+    `core/` and `std/` are ordinary Dyn code that anyone could write.
 29. **Builtins start with `#`** and exist only for what the compiler must provide: `#cast`,
     `#bitcast`, `#wrapping`, `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#variants`, `#slice`, `#init`,
     `#take`, `#alloc`, `#try_alloc`, `#clear`, `#adopt`, `#clone`, `#push`, `#pop`, `#delete`, `#reserve`, `#upsert`,

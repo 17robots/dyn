@@ -1,5 +1,5 @@
 // Prints thread.cpu_count().
-use "heap/strings"
+use "core/strings"
 use "std/console"
 use "std/thread"
 

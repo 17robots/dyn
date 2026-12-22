@@ -9,7 +9,7 @@ ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 SOURCE = r'''use "core/io"
 use "core/bufio"
-use "heap/encoding/ini"
+use "core/encoding/ini"
 struct Sink { calls: usize }
 // A destination that fails every write.
 fn fail_write(data: rawptr, source: []const u8) usize!io.IoErr {
@@ -72,11 +72,11 @@ fn main() {
   if !denied(line_err(&line_reader)) || lines.calls != 1 { #panic("read_line failure") }
   scan := ini.scanner("bad\nx=1")
   first := ini_failed(&scan)
-  first_ended := scan.ended
+  first_failed := scan.failed
   offset := scan.offset
   // The scanner stays failed: the next call fails the same way and reads nothing.
   again := ini_failed(&scan)
-  if !first || !again || !first_ended || !scan.ended || scan.line != 1 || scan.offset != offset { #panic("ini sticky failure") }
+  if !first || !again || !first_failed || !scan.failed || scan.line != 1 || scan.offset != offset { #panic("ini sticky failure") }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-std-sticky-') as directory:

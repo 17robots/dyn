@@ -6,7 +6,7 @@
 // formatted while *T and []const u8 stay intact.
 
 use "core/bytes"
-use "heap/strings"
+use "core/strings"
 
 enum Block {
   Nothing,

@@ -20,7 +20,8 @@ fn checked_add_size(a, b: usize) usize {
 pub fn shell_quote(text: str) str in region {
   size: usize = 2
   for byte in text {
-    add: usize = if byte == 39 { 4 } else { 1 }
+    add: usize = 1
+    if byte == 39 { add = 4 }
     size = checked_add_size(size, add)
   }
   result := #alloc([]u8, size)
@@ -38,7 +39,8 @@ pub fn shell_command(arguments: []const str) str in region {
     }
     size = checked_add_size(size, 2)
     for byte in argument {
-      add: usize = if byte == 39 { 4 } else { 1 }
+      add: usize = 1
+      if byte == 39 { add = 4 }
       size = checked_add_size(size, add)
     }
   }

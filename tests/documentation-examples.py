@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-doc-examples-') as temporary:
             subprocess.run([DYN, 'build', str(project), '--no-cache', '--quiet',
                             '--output', str(output), *(['--release'] if release else [])], check=True, timeout=120)
             subprocess.run([str(output)], check=True, timeout=10)
-report = json.loads(subprocess.check_output([DYN, 'docs', str(ROOT / 'heap/strings'), '--json'], text=True))
+report = json.loads(subprocess.check_output([DYN, 'docs', str(ROOT / 'core/strings'), '--json'], text=True))
 declarations = {d['name']: d for f in report['files'] for d in f['declarations']}
 assert 'ownership' in declarations['bytes']['contracts']
 assert 'invalidation' in declarations['bytes']['contracts']

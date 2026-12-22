@@ -41,13 +41,13 @@ for name, encoded in (('hex', raw.hex().encode()), ('base64', base64.b64encode(r
     for b in bad {{ expect(b == 7, "{name} untouched") }}
   }}''')
 
-SOURCE = '''use json "heap/encoding/json"
-use hex "heap/encoding/hex"
-use base64 "heap/encoding/base64"
-use base32 "heap/encoding/base32"
-use cbor "heap/encoding/cbor"
-use msgpack "heap/encoding/msgpack"
-use protobuf "heap/encoding/protobuf"
+SOURCE = '''use json "core/encoding/json"
+use hex "core/encoding/hex"
+use base64 "core/encoding/base64"
+use base32 "core/encoding/base32"
+use cbor "core/encoding/cbor"
+use msgpack "core/encoding/msgpack"
+use protobuf "core/encoding/protobuf"
 use utf8 "core/unicode/utf8"
 use slice "core/slice"
 use parse "core/parse"
@@ -146,13 +146,16 @@ fn main() {
   deep_cbor: [70]u8
   for i in 0..deep_cbor.len { deep_cbor[i] = 0x82 }
   cbor_reader := cbor.reader(deep_cbor[..])
-  for !cbor_reader.ended { _ = cbor.next(&cbor_reader) catch cbor.Token{} }
+  for {
+    more := cbor.next(&cbor_reader) catch false
+    if !more { break }
+  }
   expect(cbor_reader.failed && too_large(cbor_reader.failure) == 64 && too_large(cbor_failure(&cbor_reader)) == 64, "cbor reader error")
   pack_reader := msgpack.reader("\\xc1")
-  _ = msgpack.next(&pack_reader) catch msgpack.Token{}
+  _ = msgpack.next(&pack_reader) catch false
   expect(pack_reader.failed && invalid(pack_reader.failure) == 0, "msgpack reader error")
   wire_reader := protobuf.reader("\\x08")
-  _ = protobuf.next(&wire_reader) catch protobuf.Field{}
+  _ = protobuf.next(&wire_reader) catch false
   expect(wire_reader.failed && invalid(wire_reader.failure) == 1, "protobuf reader error")
   expect(utf8.valid_prefix("abc\\xc3\\xa9d") == 6 && utf8.valid_prefix("ab\\xffc") == 2 && utf8.valid_prefix("x\\xe2\\x82") == 1, "valid_prefix")
   expect(utf8.boundary("a\\xc3\\xa9", 1) && !utf8.boundary("a\\xc3\\xa9", 2) && utf8.boundary("a\\xc3\\xa9", 3) && !utf8.boundary("a", 2), "boundary")

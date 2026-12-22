@@ -64,8 +64,9 @@ fn main() {
     seen_first: u32 = 0
     seen_second: u32 = 0
     for attempt in 0..1000 {
-      event := watch.next(&opened) catch { #panic("Windows watch contract") }
-      if !opened.ended {
+      more := watch.next(&opened) catch { #panic("Windows watch contract") }
+      if more {
+        event := opened.item
         require(!event.rescan && event.cookie == 0)
         if event.watch == first {
           if bytes.equal(event.name,"café-😀.txt") {

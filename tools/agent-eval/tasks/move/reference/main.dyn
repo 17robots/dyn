@@ -2,7 +2,7 @@ use "std/fs"
 use "core/io"
 use "std/console"
 use "std/process"
-use "heap/strings"
+use "core/strings"
 
 // TO appears only once it is complete: written beside it, then renamed.
 fn move(from: str, to: str) !io.IoErr {

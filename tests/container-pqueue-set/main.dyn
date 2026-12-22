@@ -1,5 +1,5 @@
 use "core/bytes"
-use "heap/container/pqueue"
+use "core/container/pqueue"
 use "core/slice"
 
 struct Empty {}

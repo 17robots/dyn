@@ -7,9 +7,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 SOURCE = r'''use semver "core/semver"
-use url "heap/net/url"
+use url "core/net/url"
 use parse "core/parse"
-use strings "heap/strings"
+use strings "core/strings"
 use "core/bytes"
 fn semver_failure(input: str) parse.ParseErr {
   _ = semver.parse(input) catch err { return err }

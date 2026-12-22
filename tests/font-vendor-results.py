@@ -16,8 +16,8 @@ use dynlib "std/dynlib"
 use fs "std/fs"
 use testing "std/testing"
 use binary "core/encoding/binary"
-use ui "heap/ui"
-use software "heap/ui/software"
+use ui "core/ui"
+use software "core/ui/software"
 use errors "core/io"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }

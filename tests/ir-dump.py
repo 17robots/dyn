@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-ir-dump-') as temporary:
     other=execute(relocated,'--target','x86_64-linux',env=env)
     assert other.returncode==0 and other.stdout==first.stdout,other.stderr
     relocated_sdk=work/'sdk';relocated_sdk.mkdir()
-    for library in ('core','heap','std'):
+    for library in ('core','std'):
         shutil.copytree(ROOT/library,relocated_sdk/library)
     stdproject=work/'stdapp';stdproject.mkdir()
     (stdproject/'main.dyn').write_text('use m "core/math"\nfn main(){ _=m.max(#cast(i32,1),#cast(i32,2)) }')

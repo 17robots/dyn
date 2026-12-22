@@ -7,7 +7,7 @@ use versions "std/sync/cache"
 use crypto "core/crypto/core"
 use io "core/io"
 use random "std/crypto/random"
-use hex "heap/encoding/hex"
+use hex "core/encoding/hex"
 use http "std/net/http"
 use "core/slice"
 

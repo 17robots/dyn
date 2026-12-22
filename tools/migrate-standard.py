@@ -6,7 +6,7 @@ Mechanical rewrites only:
     without an initializer is already zero.
   - Renamed std functions: mem.arena_create* is mem.arena_alloc*, json.make_*
     is json.push_*, ui/box's create is push_state, and the byte searches that
-    heap/strings forwarded (equal, find*, contains, starts_with, ends_with) and
+    core/strings forwarded (equal, find*, contains, starts_with, ends_with) and
     testing.equal_bytes are called through core/bytes. Import aliases are
     followed per module directory, and `use "core/bytes"` is added where needed.
   - fmt.write* and html.write_escaped return nothing now (check the buffer's
@@ -48,10 +48,10 @@ RENAMES = {
     'heap/mem': [('arena_try_create_bounded', 'arena_try_alloc_bounded'), ('arena_try_create', 'arena_try_alloc'),
                 ('arena_create_bounded', 'arena_alloc_bounded'), ('arena_create', 'arena_alloc'),
                 ('ArenaCreation', 'ArenaAllocation')],
-    'heap/encoding/json': [('make_' + kind, 'push_' + kind) for kind in ('null', 'bool', 'number', 'string', 'array', 'object')],
-    'heap/ui/box': [('create', 'push_state')],
+    'core/encoding/json': [('make_' + kind, 'push_' + kind) for kind in ('null', 'bool', 'number', 'string', 'array', 'object')],
+    'core/ui/box': [('create', 'push_state')],
 }
-TO_BYTES = {'heap/strings': ['equal', 'find', 'find_byte', 'find_last', 'find_last_byte', 'contains', 'starts_with', 'ends_with'],
+TO_BYTES = {'core/strings': ['equal', 'find', 'find_byte', 'find_last', 'find_last_byte', 'contains', 'starts_with', 'ends_with'],
             'std/testing': [('equal_bytes', 'equal')]}
 
 

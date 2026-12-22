@@ -4,7 +4,7 @@
 // removed, and rendered as blocks of their own.
 
 use "core/bytes"
-use "heap/strings"
+use "core/strings"
 
 struct Marker {
   found: bool,
@@ -27,7 +27,7 @@ fn is_blank(line: str) bool {
 
 fn list_marker(line: str) Marker {
   if line.len >= 2 && (line[0] == '-' || line[0] == '*' || line[0] == '+') && line[1] == ' ' {
-    return Marker{ found: true, width: 2 }
+    return .{ found: true, width: 2 }
   }
   digits: usize = 0
   value: usize = 0
@@ -36,9 +36,9 @@ fn list_marker(line: str) Marker {
     digits += 1
   }
   if digits > 0 && digits + 1 < line.len && (line[digits] == '.' || line[digits] == ')') && line[digits + 1] == ' ' {
-    return Marker{ found: true, ordered: true, number: value, width: digits + 2 }
+    return .{ found: true, ordered: true, number: value, width: digits + 2 }
   }
-  return Marker{}
+  return .{}
 }
 
 fn heading_level(line: str) usize {
@@ -219,7 +219,7 @@ fn heading(r: *Render, o: *Out, level: usize, source: str, literal: bool) in reg
   raw(o, "\" aria-label=\"Link to this section\"></a></")
   raw(o, tag)
   raw(o, ">\n")
-  #push(&r.headings, Heading{ level: level, id: id, title: title })
+  #push(&r.headings, .{ level: level, id: id, title: title })
   if level <= 3 {
     add_entry(r, id, title)
   } else if level == 4 && r.site.pages[r.page].api_module {

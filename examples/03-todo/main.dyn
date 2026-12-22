@@ -14,7 +14,7 @@ use "core/io"
 use "std/console"
 use "core/parse"
 use "std/process"
-use "heap/strings"
+use "core/strings"
 
 fn usage() i32 {
   console.eprintln("usage: todo list | add TEXT... | done N | remove N | clear")
@@ -91,7 +91,7 @@ fn main() i32 {
             return 1
           }
         }
-        #push(&tasks, Task{ text: text })
+        #push(&tasks, .{ text: text })
         console.println("added {}. {}", tasks.len, text)
         changed = true
       }

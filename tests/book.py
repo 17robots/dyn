@@ -130,8 +130,8 @@ def check_site(site, report):
             problems.append(f'docs/site/nav.txt does not list {path.relative_to(ROOT)}')
     for name in ('index.html', 'search.json', 'site.css', 'site.js', 'favicon.svg', 'book/01-start.html',
                  'book/index.html', 'book/reference.html', 'guide/index.html', 'guide/language.html',
-                 'guide/std-index.html', 'api/index.html', 'api/core.html', 'api/heap.html',
-                 'api/std.html', 'api/vendor.html', 'api/vendor/sqlite.html', 'api/heap/encoding/json.html'):
+                 'guide/std-index.html', 'api/index.html', 'api/core.html',
+                 'api/std.html', 'api/vendor.html', 'api/vendor/sqlite.html', 'api/core/encoding/json.html'):
         if not (site / name).is_file():
             problems.append(f'site: no {name}')
     site_api = load_tool('site_api')
@@ -186,7 +186,7 @@ def check_site(site, report):
         if target not in pages or (anchor and anchor not in pages[target].ids):
             problems.append(f'search.json: {url}#{anchor} ({title}) does not exist')
     for wanted in ('Dyn language reference', 'Current release and compiler surface',
-                   'core/bytes.find', 'heap/container/pool.Pool', 'API & Vendor Reference', 'vendor/sqlite',
+                   'core/bytes.find', 'core/container/pool.Pool', 'API & Vendor Reference', 'vendor/sqlite',
                    'vendor/sqlite.open_schema'):
         if wanted not in titles:
             problems.append(f'search.json: no entry {wanted!r}')
@@ -295,7 +295,7 @@ assert set(re.findall(r'^  (\w+):', trigger, re.M)) == {'push', 'release', 'work
 assert re.search(r'^    branches: \[main\]$', trigger, re.M) and 'pull_request' not in trigger, trigger
 assert not (ROOT / 'docs/book/build.py').exists(), 'docs/site/build.py builds the site'
 for path in ('docs/book/**', 'docs/guide/**', 'docs/site/**', 'docs/README.md', 'src/builtins.inc', 'src/parser.c',
-             'src/parser_source.inc', 'src/target.c', 'core/**', 'heap/**', 'std/**', 'vendor/**',
+             'src/parser_source.inc', 'src/target.c', 'core/**', 'std/**', 'vendor/**',
              'tools/site_api.py'):
     assert f"      - '{path}'" in trigger, f'.github/workflows/book.yml: no trigger on {path}'
 for step in ('python3 tools/build.py all dyn-release', 'python3 tests/book.py', 'python3 docs/site/build.py build/site',

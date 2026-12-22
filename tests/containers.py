@@ -31,7 +31,97 @@ def hash_bytes(seed, key):
 
 # Published SipHash-1-3 vector: key 00..0f, empty message.
 assert sip13(0x0706050403020100, 0x0f0e0d0c0b0a0908, b'') == 0xabac0158050fc4dc
-CONTAINERS = 'use list "core/container/list"\nuse chain "heap/container/chain"\nuse hash "core/hash"\nuse chunk "heap/container/chunk"\nuse slots "core/container/slot_map"\n\nstruct Entity {\n  generation: u32,\n  key: []const u8,\n  hash: u64,\n  hash_next: *Entity,\n  parent: *Entity,\n  first: *Entity,\n  last: *Entity,\n  next: *Entity,\n  prev: *Entity,\n  free_next: *Entity,\n  hp: i32,\n}\nstruct EntityChunk { next: *EntityChunk, count: usize, items: [3]Entity }\nstruct EntityList { first: *EntityChunk, last: *EntityChunk, total: usize }\n\nconst nil_entity: Entity = Entity{}\n\nfn main() {\n  region {\n    entities := #alloc([]Entity, 8)\n    first_free: *Entity\n    for i in 0..8 {\n      list.free_push(&first_free, &entities[7 - i])\n    }\n    table := chain.slots<Entity>(4)\n    root := list.free_pop(&first_free, &nil_entity)\n    slots.reset(root)\n    names: [3][]const u8 = ["a", "boss", "c"]\n    for name in names {\n      e := list.free_pop(&first_free, &nil_entity)\n      slots.reset(e)\n      e.key = name\n      e.hash = hash.siphash13(7, name)\n      chain.insert(table, e)\n      list.tree_push_child(root, e)\n    }\n    boss := chain.find(table, hash.siphash13(7, "boss"), "boss", &nil_entity)\n    if boss == &nil_entity || boss.key[0] != \'b\' || boss.parent != root || root.first.next != boss {\n      #panic("find")\n    }\n    missing := chain.find(table, hash.siphash13(7, "zed"), "zed", &nil_entity)\n    if missing != &nil_entity || missing.hp != 0 {\n      #panic("miss")\n    }\n    handle := slots.handle_of(entities, boss)\n    if slots.resolve(entities, handle, &nil_entity) != boss {\n      #panic("resolve")\n    }\n    list.tree_remove(boss)\n    _ = chain.remove(table, boss)\n    slots.retire(boss)\n    list.free_push(&first_free, boss)\n    if slots.resolve(entities, handle, &nil_entity) != &nil_entity || root.first.next.key[0] != \'c\' {\n      #panic("stale")\n    }\n    again := list.free_pop(&first_free, &nil_entity)\n    slots.reset(again)\n    if again != boss || slots.resolve(entities, handle, &nil_entity) != &nil_entity || !slots.is_live(again) {\n      #panic("reuse")\n    }\n    if slots.resolve(entities, slots.Handle{}, &nil_entity) != &nil_entity {\n      #panic("zero handle")\n    }\n    region shared {\n      chunks: EntityList\n      for i in 0..10 {\n        e := chunk.push(&chunks, Entity{hp: #cast(i32, i)})\n        _ = #alloc(u8)\n        e.hp += 1\n      }\n      flat := chunk.to_slice<Entity>(&chunks)\n      if chunks.total != 10 || flat.len != 10 || flat[9].hp != 10 || chunk.at(&chunks, 4, &nil_entity).hp != 5 || chunk.at(&chunks, 10, &nil_entity) != &nil_entity {\n        #panic("chunk")\n      }\n    }\n    queue_first: *Entity\n    queue_last: *Entity\n    for i in 0..5 {\n      list.sll_queue_push(&queue_first, &queue_last, &entities[i])\n    }\n    if list.sll_queue_pop(&queue_first, &queue_last, &nil_entity) != &entities[0] {\n      #panic("queue")\n    }\n  }\n}\n'
+CONTAINERS = '''use list "core/container/list"
+use chain "core/container/chain"
+use hash "core/hash"
+use chunk "core/container/chunk"
+use slots "core/container/slot_map"
+
+struct Entity {
+  generation: u32,
+  key: []const u8,
+  hash: u64,
+  hash_next: *Entity,
+  parent: *Entity,
+  first: *Entity,
+  last: *Entity,
+  next: *Entity,
+  prev: *Entity,
+  free_next: *Entity,
+  hp: i32,
+}
+struct EntityChunk { next: *EntityChunk, count: usize, items: [3]Entity }
+struct EntityList { first: *EntityChunk, last: *EntityChunk, total: usize }
+
+fn main() {
+  region {
+    entities := #alloc([]Entity, 8)
+    first_free: *Entity
+    for i in 0..8 {
+      list.free_push(&first_free, &entities[7 - i])
+    }
+    table := chain.slots<Entity>(4)
+    root := list.free_pop(&first_free) catch { #panic("root") }
+    slots.reset(root)
+    names: [3][]const u8 = ["a", "boss", "c"]
+    for name in names {
+      e := list.free_pop(&first_free) catch { #panic("pop") }
+      slots.reset(e)
+      e.key = name
+      e.hash = hash.siphash13(7, name)
+      chain.insert(table, e)
+      list.tree_push_child(root, e)
+    }
+    boss := chain.find(table, hash.siphash13(7, "boss"), "boss") catch { #panic("find") }
+    if boss.key[0] != 'b' || boss.parent != root || root.first.next != boss {
+      #panic("find")
+    }
+    if (chain.find(table, hash.siphash13(7, "zed"), "zed") catch nil) != nil {
+      #panic("miss")
+    }
+    handle := slots.handle_of(entities, boss)
+    if (slots.resolve(entities, handle) catch nil) != boss {
+      #panic("resolve")
+    }
+    list.tree_remove(boss)
+    _ = chain.remove(table, boss)
+    slots.retire(boss)
+    list.free_push(&first_free, boss)
+    if (slots.resolve(entities, handle) catch nil) != nil || root.first.next.key[0] != 'c' {
+      #panic("stale")
+    }
+    again := list.free_pop(&first_free) catch { #panic("again") }
+    slots.reset(again)
+    if again != boss || (slots.resolve(entities, handle) catch nil) != nil || !slots.is_live(again) {
+      #panic("reuse")
+    }
+    if (slots.resolve(entities, slots.Handle{}) catch nil) != nil {
+      #panic("zero handle")
+    }
+    region shared {
+      chunks: EntityList
+      for i in 0..10 {
+        e := chunk.push(&chunks, Entity{hp: #cast(i32, i)})
+        _ = #alloc(u8)
+        e.hp += 1
+      }
+      flat := chunk.to_slice<Entity>(&chunks)
+      at4 := chunk.at<Entity>(&chunks, 4) catch { #panic("chunk at4") }
+      if chunks.total != 10 || flat.len != 10 || flat[9].hp != 10 || at4.hp != 5 || (chunk.at<Entity>(&chunks, 10) catch nil) != nil {
+        #panic("chunk")
+      }
+    }
+    queue_first: *Entity
+    queue_last: *Entity
+    for i in 0..5 {
+      list.sll_queue_push(&queue_first, &queue_last, &entities[i])
+    }
+    if (list.sll_queue_pop(&queue_first, &queue_last) catch nil) != &entities[0] {
+      #panic("queue")
+    }
+  }
+}
+'''
 KEYS = [b'', b'a', b'boss', b'1234567', b'12345678', b'123456789', bytes(range(40))]
 SEEDS = [0, 7, 0xffffffffffffffff]
 def escaped_bytes(key):

@@ -7,7 +7,7 @@
 
 use "core/html"
 use "core/text/scanner"
-use "heap/strings"
+use "core/strings"
 
 enum Block {
   Nothing,

@@ -1,5 +1,5 @@
-use ui "heap/ui"
-use software "heap/ui/software"
+use ui "core/ui"
+use software "core/ui/software"
 use utf8 "core/unicode/utf8"
 use io "core/io"
 use "core/slice"

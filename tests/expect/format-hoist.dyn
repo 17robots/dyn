@@ -1,7 +1,7 @@
 // A struct argument prints at run time like any other value, from any
 // expression and in any position.
 use "std/console"
-use "heap/strings"
+use "core/strings"
 
 struct Vec2 { x: i32, y: i32 }
 

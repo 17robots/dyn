@@ -137,3 +137,28 @@ ordinary Dyn code: the compiler never treats code differently by its name or pat
   `{!extra: 42}`, `{!bad spec ':<x10': 3.5}`, `{!spec ':.2' on text: hi}`,
   `{!no text: *Node}`. `strings.format` returns the marked text instead of
   panicking.
+- 2026-12-22: two-root SDK, statement-only control flow, iterator/handle
+  unification, and small `T!E` register returns:
+  - Collapsed `heap/` into `core/`, leaving two SDK roots: `core/` (OS-free;
+    functions that allocate declare `in region`, working on hosted and
+    bare-metal targets alike) and `std/` (requires an OS or browser). Removed
+    `heap/errors` in favor of plain `T!E` error enums and unions.
+  - Removed expression `if`/`case` and `break value`: `if` and `case` are
+    statements only. `catch fallback` supplies a default value and
+    `catch err { ... }` handles failure in a block (requiring control-flow exit
+    `return`, `fail`, `break`, `continue`, or `#panic` on value-returning
+    calls).
+  - Kept paren-free error unions (`T!A | B`, with `T!(A | B)` optional) and
+    contextual `.Variant` / `.{ field: value }` shorthands.
+  - Unified iterators onto Design 2: `next(&it)` returns `bool` (or `bool!E`
+    when advancing can fail) and stores the current element in `it.item`.
+  - Migrated `core/container/{list,chain,slot_map,chunk}` stub/sentinel lookups
+    to `*T!`.
+  - Made OS resource handles (`fs.File`, `fs.Directory`, `net.Connection`,
+    `net.Listener`, `process.Child`, `process.Pipe`, etc.) `nocopy struct`
+    values closed with explicit `defer` (moved explicitly via `#take(&h)`),
+    turning accidental double-close copies into compile errors (superseding the
+    2026-11-16 plain-value handle note).
+  - Small `T!E` results (`<= 24 B`) return in 1–3 general-purpose registers on
+    64-bit targets (`x86-64`, `AArch64`, `RV64`) instead of using an indirect
+    hidden return slot.

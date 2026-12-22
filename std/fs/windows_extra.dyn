@@ -1,7 +1,7 @@
 #target(kernel: windows)
 use io "core/io"
 use utf16 "core/unicode/utf16"
-use c "heap/c"
+use c "core/c"
 use bytes "core/bytes"
 use win "std/os/windows"
 

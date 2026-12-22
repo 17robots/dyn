@@ -8,10 +8,10 @@ import tempfile
 import private_display  # hides the desktop display; see tests/private_display.py
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE=r'''use layout "heap/text/layout"
-use ui "heap/ui"
-use ui_font "heap/ui/font"
-use software "heap/ui/software"
+SOURCE=r'''use layout "core/text/layout"
+use ui "core/ui"
+use ui_font "core/ui/font"
+use software "core/ui/software"
 use bytes "core/bytes"
 use parse "core/parse"
 fn check(ok: bool) { if !ok { #panic("layout contract") } }

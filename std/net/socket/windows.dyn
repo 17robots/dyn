@@ -1,5 +1,5 @@
 #target(kernel: windows)
-use cabi "heap/c"
+use cabi "core/c"
 use raw_bytes "core/bytes"
 use win "std/os/windows"
 pub const AddressFamilyIpv6: usize = 23

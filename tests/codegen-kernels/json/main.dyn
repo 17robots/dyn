@@ -1,5 +1,5 @@
 // JSON: build a 1 MiB document, then parse it 60 times.
-use "heap/encoding/json"
+use "core/encoding/json"
 use "core/fmt"
 use "std/console"
 

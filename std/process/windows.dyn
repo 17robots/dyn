@@ -1,5 +1,5 @@
 #target(kernel: windows)
-use c "heap/c"
+use c "core/c"
 use io "core/io"
 use "std/console"
 use utf16 "core/unicode/utf16"
@@ -243,7 +243,7 @@ fn pipe_open_native(options: PipeOptions) Pipe!io.IoErr {
       }
     }
   }
-  return made
+  return #take(&made)
 }
 // A write that takes nothing has no room: WouldBlock. ERROR_NO_DATA and
 // ERROR_BROKEN_PIPE on a write mean the reader is gone.

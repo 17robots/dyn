@@ -22,7 +22,7 @@ those. A `suggestion:` line is a guess to check by hand.
 use "std/console"
 use "std/fs"
 use "std/process"
-use "heap/strings"
+use "core/strings"
 
 struct Tally {
   lines: usize,
@@ -89,9 +89,8 @@ fn main() i32 {
   `for value in values`, `for *value in values`, and `for value, i in values`
   (over arrays, slices, `[..]T`, `map[K]V`, and `str`).
   A label names a loop for `break` and `continue`: `outer: for { break outer }`.
-- `if cond { a } else { b }` and `case x { ... }` also work as expressions
-  (multi-statement branches yield a value with `break value`).
-- `case` arms are `pattern => { ... }` or a single statement/expression `pattern => value`.
+- `if` and `case` are statements, not expressions. `case` arms are `pattern => { ... }`
+  or a single statement `pattern => stmt`.
   Enum cases list every variant or have `_`; integer and `str` cases always have
   `_`. Unit variants compare directly with `==` / `!=` (`if err == .NotFound`),
   and `if`/`for` conditions can bind a payload (`if tok == .Name(n) && ...`).
@@ -112,15 +111,15 @@ fn main() i32 {
 
 ## Failure: `T!E`, `try` and `catch`
 
-1. A function that can fail returns `T!E`: a `T`, or an error `E`, an enum
-   (or a union of enums, `FsErr | ParseErr`). `!E` returns nothing on
-   success. `fail .NotFound` fails; `return value` succeeds.
+1. A function that can fail returns `T!E` (or `T!A | B` for a union of error
+   enums; parentheses `T!(A | B)` are optional). `!E` returns nothing on
+   success; `T!` and `!` fail without an error payload. `fail .NotFound` fails;
+   `return value` succeeds.
 2. `try f()` passes a failure up to the caller (running `defer` and
-   `errdefer`); the caller's error type must include it. `f() catch err { ... }`
-   handles it: on a call with a value the block ends with `break value`
-   (the catch's result, such as a default after logging) or leaves with
-   `return`, `fail`, `break`, `continue` or `#panic`. `f() catch fallback`
-   gives a value instead, and a void call can `catch {}`.
+   `errdefer`); the caller's error type must include it. `f() catch fallback`
+   substitutes a value on failure. `f() catch err { ... }` handles it in a
+   block: on a value-returning call the block must exit with `return`, `fail`,
+   `break`, `continue`, or `#panic` (a void call can fall through, e.g. `catch {}`).
 3. `if err == .NotFound { ... }` or `case err { .NotFound => ... _ => ... }`
    reacts to one kind. `io.IoErr` is the error of `core/io`, `std/fs` and
    `std/process`; `console.println("{}", err)` prints its meaning, such as
@@ -130,9 +129,12 @@ fn main() i32 {
    Other error enums print their variant, such as `Invalid(4)`, and a union
    prints the error it holds.
 
-Iterators return their value and set `ended` on their state at the end:
-`entry := try fs.next_entry(&directory)`, then
-`if directory.ended { break }`. Cleanup cannot fail (`fs.close(&file)`).
+Iterators advance with `next(&it)` returning `bool` (or `bool!E` when advancing
+can fail) and store the current element in `it.item`:
+`for try fs.next_entry(&directory) { entry := directory.item ... }`, or
+`for bytes.next(&lines) { line := lines.item ... }`. OS resource handles
+(`fs.File`, `net.Connection`, `process.Child`, etc.) are `nocopy struct` values
+closed with explicit `defer` (`defer fs.close(&file)`); cleanup cannot fail.
 
 Decoders fail with `parse.ParseErr` and the byte offset where the input went
 wrong. A builder into fixed storage, such as `fmt.Buffer`, keeps its first
@@ -154,11 +156,12 @@ overflow: check `fmt.overflowed(&buffer)` once, or let `finish` fail.
 
 ## Where things are
 
-Qualify with the module's last path element: `use "heap/encoding/json"` gives
+Qualify with the module's last path element: `use "core/encoding/json"` gives
 `json.parse`. `dyn docs MODULE` lists everything in one (`dyn docs` lists all
 modules, `dyn docs --search QUERY` searches them). The first path element is
-the layer: `core/` needs no operating system and no region, `heap/` allocates in
-the active `region`, and `std/` needs an operating system.
+the layer: `core/` is OS-free and works on bare metal and embedded (functions
+that allocate declare `in region`), and `std/` needs an operating system or
+browser.
 
 | Module | Use it for |
 | --- | --- |
@@ -168,13 +171,13 @@ the active `region`, and `std/` needs an operating system.
 | `core/bufio` | `reader(console.stdin(), storage)`, `read_line`, buffered `writer` |
 | `std/fs` | `open`, `create`, `read`, `write`, `close`, `read_all`, `write_all`, `copy_file_in`, `remove_tree_in`, `exists`, `list`, `remove`, `rename`, `metadata`, `make_directory`, `make_directory_all`, `atomic_begin`/`atomic_commit` |
 | `std/process` | `start().args`, `current_directory`, `set_current_directory`, `process_id`, `exit`, `environment`, `spawn`, `wait` |
-| `heap/encoding/json` | `parse`, `get<T>(value, key)`, `is_string`, `is_number`, `writer` |
-| `heap/strings` | `format`, `format_u64`, `Builder`, `split`, `join`, `concat`, `ascii_lower`, `integers` |
+| `core/encoding/json` | `parse`, `get<T>(value, key)`, `is_string`, `is_number`, `writer` |
+| `core/strings` | `format`, `format_u64`, `Builder`, `split`, `join`, `concat`, `ascii_lower`, `integers` |
 | `core/bytes` | `equal`, `find`, `cut`, `trim`, `lines`, `fields`, `contains`, `starts_with`, `ends_with`, `glob_match` |
 | `core/parse` | `value<T>(text)`, every integer in a line: `integers`/`next_integer`, `integers_to(storage, text)` |
-| `heap/path` | `join`, `basename`, `dirname`, `stem`, `extension` |
+| `core/path` | `join`, `basename`, `dirname`, `stem`, `extension` |
 | `core/grid` | `view(text)` lines as a grid, `Point`, `add`, `Steps4`, `Steps8`, `in_bounds`, `get`, `get_or`, `find`, `index` |
-| `heap/container/{pqueue,pool,chunk,chain}`, `core/container/ring` | `pqueue.make<T>(less)`, `pool.make<T>(n)`, `chunk.List<T>`, `chain.slots<T>(n)`, `ring.make<T>(storage)` (everyday lists/maps/sets are built-in `[..]T` and `map[K]V`) |
+| `core/container/{pqueue,pool,chunk,chain,ring}` | `pqueue.make<T>(less)`, `pool.make<T>(n)`, `chunk.List<T>`, `chain.slots<T>(n)`, `ring.make<T>(storage)` (everyday lists/maps/sets are built-in `[..]T` and `map[K]V`) |
 | `std/net/http`, `tls13`, `std/db/{postgres,redis}` | Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3, WebSockets, Postgres & Redis clients |
 | `std/thread`, `std/fiber`, `std/sync` | `parallel_for`, `scope`/`scope_spawn`/`scope_join`, `sync.Locked<T>` (`acquire`/`release`), `channel<T>`, `fiber.WorkPool` |
 
@@ -196,7 +199,7 @@ From Go, Rust, Zig and C:
 | `if x { }` on a number or pointer | `if x != 0 { }`, `if p != nil { }` |
 | `a + b` on strings | `strings.format("{}{}", a, b)` (inside a `region`) |
 | `values` where a slice goes | `values[..]` |
-| `.{ .x = 1 }` | `Point{ x: 1 }` |
+| `.{ .x = 1 }` | `Point{ x: 1 }` (or `.{ x: 1 }` when `Point` is expected) |
 | `x as u32`, `@intCast(x)`, `(u32)x` | `#cast(u32, x)` |
 | `file.close()`, methods | `fs.close(&file)` |
 | `f()?`, `err != nil` | `try f()`, `f() catch err { ... }` |

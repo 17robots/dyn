@@ -8,8 +8,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use testing "std/testing"
-use flags "heap/flags"
-use strings "heap/strings"
+use flags "core/flags"
+use strings "core/strings"
 use "core/bytes"
 fn check(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 // A parse's value, or failed and its error.
@@ -94,7 +94,7 @@ fn main() {
   }
 }
 '''
-PANIC = '''use flags "heap/flags"
+PANIC = '''use flags "core/flags"
 fn main() {
   storage: [1]u8
   region storage[..] {

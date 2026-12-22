@@ -12,7 +12,7 @@ use fmt "core/fmt"
 use io "core/io"
 use parse "core/parse"
 use slice "core/slice"
-use base64 "heap/encoding/base64"
+use base64 "core/encoding/base64"
 use random "std/crypto/random"
 use net "std/net"
 use socket "std/net/socket"
@@ -305,6 +305,13 @@ fn scram_find_attr(msg: []const u8, key: u8) []const u8 {
 }
 
 // Sends PostgreSQL SSLRequest (80877103) and upgrades the stream via pure-Dyn TLS 1.3.
+fn upgrade_tls_or_nil(raw_in: io.Reader, raw_out: io.Writer, cfg: tls13.ClientConfig, err_out: *io.IoErr) *tls13.Session in region {
+  return upgrade_tls(raw_in, raw_out, cfg) catch err {
+    err_out.* = err
+    return nil
+  }
+}
+
 pub fn upgrade_tls(raw_in: io.Reader, raw_out: io.Writer, cfg: tls13.ClientConfig) *tls13.Session!io.IoErr in region {
   req: [8]u8
   put_u32(req[..], 0, 8)
@@ -879,20 +886,14 @@ pub fn pool_acquire(pool: *Pool) *PooledConn!io.IoErr in region {
     fail err
   }
   #clear(&claimed.tls_mem)
-  claimed.conn = conn
+  claimed.conn = #take(&conn)
   claimed.tls = nil
   if pool.config.use_tls {
-    tls_ok := true
     tls_err: io.IoErr = .InvalidInput
     in claimed.tls_mem {
-      sess := upgrade_tls(net.connection_reader(&claimed.conn), net.connection_writer(&claimed.conn), pool.config.tls) catch err {
-        tls_ok = false
-        tls_err = err
-        break nil
-      }
-      claimed.tls = sess
+      claimed.tls = upgrade_tls_or_nil(net.connection_reader(&claimed.conn), net.connection_writer(&claimed.conn), pool.config.tls, &tls_err)
     }
-    if !tls_ok || claimed.tls == nil {
+    if claimed.tls == nil {
       net.connection_close(&claimed.conn)
       #clear(&claimed.tls_mem)
       sync.lock(&pool.lock)
@@ -1248,7 +1249,8 @@ pub fn connect(cfg: ConnectConfig) *Conn!io.IoErr in region {
   tcp := try net.connect_tcp(cfg.address)
   errdefer net.connection_close(&tcp)
   out := #alloc(Conn)
-  out.tcp = tcp
+  out.tcp = #take(&tcp)
+  errdefer net.connection_close(&out.tcp)
   out.pg = client(net.connection_reader(&out.tcp), net.connection_writer(&out.tcp))
   try startup(&out.pg, cfg.user, cfg.database, cfg.password)
   return out

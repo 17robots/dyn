@@ -21,7 +21,8 @@ fn main() {
   slots.reset(live)
   live.name="live"
   handle:=slots.handle_of(records[..],live)
-  expect(slots.resolve(records[..],handle,&nil_record).name[0]=='l')
+  resolved := slots.resolve(records[..], handle) catch { #panic("resolve") }
+  expect(resolved.name[0]=='l')
   slots.retire(live)
-  expect(slots.resolve(records[..],handle,&nil_record)==&nil_record)
+  expect((slots.resolve(records[..], handle) catch nil) == nil)
 }

@@ -17,7 +17,7 @@ An `enum` defines a closed set of variants. When you branch on an enum with `cas
 - `case` also works on integers and `str` text values, where `_` catches all remaining inputs.
 
 # Domain error enums
-Good Dyn code translates low-level errors (`parse.ParseErr`, `fs.IoErr`) into an application error enum at module boundaries so callers handle meaningful failures instead of internal details. When a function genuinely has two distinct error categories, `T!(A | B)` lets it fail with either.
+Good Dyn code translates low-level errors (`parse.ParseErr`, `fs.IoErr`) into an application error enum at module boundaries so callers handle meaningful failures instead of internal details. When a function genuinely has two distinct error categories, `T!A | B` (parentheses optional) lets it fail with either.
 
 ```dyn
 use "core/parse"
@@ -67,7 +67,7 @@ fn main() {
 - A **block** (`command("done") catch { ... }`) when failure should log and return early.
 - A **default value** (`task_number("2") catch 0`) when a fallback makes sense.
 
-> Tip: Need to log an error *and* fall back to a default value? End a `catch err { ... }` block with `break 0` — the value passed to `break` becomes the result of the `catch` expression.
+> Tip: Need to log an error *and* fall back to a default value? Extract a small helper function that logs and returns the default inside `catch err { ... return 0 }` — `catch` blocks on value-returning calls always exit via control flow (`return`, `fail`, `break`, `continue`, or `#panic`), and `if`/`case` are statements, never expressions.
 
 In the final `case which`, there is intentionally no `_` arm. If you later add `.Remove` to `Command`, the compiler immediately points to every `case` in the codebase that needs to handle `.Remove`.
 

@@ -28,7 +28,7 @@ fn inverse(e: Edit) Edit {
     .Insert(line) => { return .Delete(line) }
     .Delete(line) => { return .Insert(line) }
     .Change(c) => {
-      return .Change(LineChange{ index: c.index, before: c.after, after: c.before })
+      return .Change(.{ index: c.index, before: c.after, after: c.before })
     }
   }
 }

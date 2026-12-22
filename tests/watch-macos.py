@@ -19,8 +19,9 @@ fn require(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 fn stage(name: []const u8) { console.println("{}",name) }
 fn await_event(state: *watch.Watcher, id: i32, name: []const u8, mask: u32, renamed: bool) {
   for attempt in 0..1500 {
-    result := watch.next(state) catch { #panic("event error") }
-    if !state.ended && result.watch == id && (result.mask & mask) != 0 && bytes.equal(result.name,name) {
+    more := watch.next(state) catch { #panic("event error") }
+    result := state.item
+    if more && result.watch == id && (result.mask & mask) != 0 && bytes.equal(result.name,name) {
       if renamed { require(result.cookie == 0 && result.rescan && state.rescan_required,"rename rescan") }
       return
     }
@@ -83,8 +84,8 @@ fn main() {
     stage("removed")
     await_event(&opened,other,"third",watch.Create,false)
     for attempt in 0..50 {
-      result := watch.next(&opened) catch { #panic("after remove") }
-      require(opened.ended || result.watch != current,"removed watch delivery")
+      more := watch.next(&opened) catch { #panic("after remove") }
+      require(!more || opened.item.watch != current,"removed watch delivery")
       time.sleep(time.Millisecond*10)
     }
     stage("close")

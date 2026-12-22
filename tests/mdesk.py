@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use "core/parse"
 use "core/bytes"
-use "heap/encoding/mdesk"
+use "core/encoding/mdesk"
 
 fn expect(condition: bool, message: []const u8) {
   if !condition {

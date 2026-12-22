@@ -1,13 +1,13 @@
-use surrounding_edit "heap/text/edit"
+use surrounding_edit "core/text/edit"
 use ordered "vendor/window/events"
 use pacing "vendor/window/pacing"
 pub type OrderedEvent = ordered.Event
 pub type EventKind = ordered.Kind
-use c "heap/c"
+use c "core/c"
 use utf8 "core/unicode/utf8"
 use io "core/io"
-use ui "heap/ui"
-use box "heap/ui/box"
+use ui "core/ui"
+use box "core/ui/box"
 #link("dyn_window")
 // Native bridge owns its OS allocations. Keep the owning Window on its GUI
 // thread, close renderer resources before close, and never copy a live owner.

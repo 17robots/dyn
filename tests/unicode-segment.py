@@ -37,7 +37,7 @@ sources = {
     'line': gzip.decompress((DATA / 'LineBreakTest.txt.gz').read_bytes()).decode().splitlines(),
 }
 assert any('17.0.0' in line for line in sources['line'][:3]), 'expected Unicode 17 test data'
-SOURCE = '''use text "heap/unicode"
+SOURCE = '''use text "core/unicode"
 use "std/console"
 
 const data: []const u8 = #load("cases.bin")

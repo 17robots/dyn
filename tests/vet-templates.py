@@ -20,7 +20,7 @@ ENV = dict(os.environ, DYN_SDK=str(ROOT))
 MAIN = '''use "std/console"
 use "core/html"
 use "core/io"
-use "heap/strings"
+use "core/strings"
 use logs "./logs"
 
 struct Db { rows: i32 }

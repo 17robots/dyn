@@ -1,6 +1,6 @@
 #target(kernel: linux)
 use io "core/io"
-use cstrings "heap/c"
+use cstrings "core/c"
 use platform "std/os/linux"
 use "std/os/linux/sys"
 

@@ -19,7 +19,7 @@ struct Row {
 // overwrites; that is fine, because a map copies a new text key into its
 // region. Fails if the running total would overflow Cents.
 fn add_to(totals: *map[[]const u8]Total, key: []const u8, amount: Cents) ! in region {
-  total := #upsert(totals, key, Total{})
+  total := #upsert(totals, key, .{})
   sum := try checked_add_cents(total.amount, amount)
   total.amount = sum
   total.count += 1
@@ -30,7 +30,7 @@ fn rows(totals: *const map[[]const u8]Total) []Row in region {
   result := #alloc([]Row, totals.len)
   index: usize = 0
   for key, value in totals.* {
-    result[index] = Row{ name: key, total: value }
+    result[index] = .{ name: key, total: value }
     index += 1
   }
   return result

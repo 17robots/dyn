@@ -4,7 +4,7 @@
 // Decodes every block in order with one decoder, then round-trips each field
 // list through encode_field. Prints the counts and the first mismatch.
 use "core/bytes"
-use "heap/encoding/hex"
+use "core/encoding/hex"
 use "std/console"
 use "core/net/http/hpack"
 use "core/net/http/qpack"

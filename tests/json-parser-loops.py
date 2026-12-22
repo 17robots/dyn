@@ -55,7 +55,7 @@ for raw in [b'-', b'1.', b'1e', b'1e+', b'1e-', b'1.e2', b'1e.2']:
       token := json.next_token(&state)
       require(token.kind == json.TokenKind.Invalid && token.offset == 0 && state.offset == 1 && token.text.len == 1, "invalid tokenizer progress")
     }''' % quote(raw))
-source = '''use json "heap/encoding/json"
+source = '''use json "core/encoding/json"
 fn require(ok: bool, message: str) { if !ok { #panic(message) } }
 // code: 0 parsed, 1 Invalid, 2 TooLarge; a failed parse leaves the missing root.
 struct Parsed { root: *const json.Value, offset: usize, code: u8 }

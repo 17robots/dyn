@@ -50,7 +50,7 @@ Passing `evented.ListenOptions{}` uses defaults (2 workers and standard buffer s
 Once handlers need shared configuration, a cache, or a database handle, put it in the `App` struct, or pass that value itself as the state. Every handler already receives `*App`:
 
 ```dyn
-use "heap/strings"
+use "core/strings"
 use "std/console"
 use "std/net/http"
 use "std/net/http/evented"

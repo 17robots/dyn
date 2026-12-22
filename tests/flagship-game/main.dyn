@@ -1,7 +1,7 @@
 // Flagship game check: plays Breakout headless with an autopilot, rendering
 // every frame through a per-frame arena. Prints the outcome, a hash of sampled
 // frames and memory use so debug and release builds can be compared.
-use "heap/strings"
+use "core/strings"
 use "std/console"
 use "core/math"
 use "std/testing"

@@ -4,7 +4,7 @@ use net "std/net"
 use bytes "core/bytes"
 use "core/encoding/binary"
 use fmt "core/fmt"
-use urls "heap/net/url"
+use urls "core/net/url"
 use clock "std/time"
 
 pub enum Framing { None, Length, Chunked, Close }

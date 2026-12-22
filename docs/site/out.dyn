@@ -1,14 +1,14 @@
 // Output: a page grown in the active region. raw writes markup the generator
 // wrote itself; text writes bytes from a page or a source file, escaped.
 
-use "heap/strings"
+use "core/strings"
 
 nocopy struct Out {
   buffer: strings.Builder,
 }
 
 fn out() Out {
-  return Out{}
+  return .{}
 }
 
 fn ensure(o: *Out, extra: usize) in region {

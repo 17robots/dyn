@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""heap/math/big against Python integers: arithmetic, truncated division, shifts, bases, bytes, power_mod, gcd."""
+"""core/math/big against Python integers: arithmetic, truncated division, shifts, bases, bytes, power_mod, gcd."""
 import os
 from pathlib import Path
 import random
@@ -53,7 +53,7 @@ for a, b in cases:
     exponent = abs(a) % 4096
     out += [pow(a, exponent, modulus) if modulus > 0 else 'none']
     expected.append(' '.join(str(x) for x in out))
-SOURCE = '''use big "heap/math/big"
+SOURCE = '''use big "core/math/big"
 use parse "core/parse"
 use "std/console"
 use "core/slice"

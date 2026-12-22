@@ -2240,6 +2240,14 @@ static bool ssa_struct_parts(Ssa *s, DynType type, SsaPart *parts, unsigned *cou
   const DynIrProgram *ir = s->ir;
   uint32_t size, alignment;
   if (!layout(ir, type, &size, &alignment, 0) || abi_memory(s->ctx, ir, type)) return false;
+  uint32_t fsize = 0;
+  if (fallible_reg_return(s->ctx, ir, type, &fsize)) {
+    unsigned words = (fsize + 7) / 8;
+    for (unsigned i = 0; i < words; ++i)
+      parts[i] = (SsaPart){i * 8, fsize - i * 8 > 8 ? 8 : fsize - i * 8, (int)i, false, DYN_TYPE_U64};
+    *count = words;
+    return true;
+  }
   if (s->ctx->win64) {
     /* Microsoft x64 returns 1, 2, 4 and 8-byte structs in RAX. */
     *count = 1;

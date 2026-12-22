@@ -48,8 +48,7 @@ export fn greet "Java_com_example_Native_greet"(env: jni.Env, class: jni.Object,
   line_storage: [256]u8
   line := fmt.buffer(line_storage[..])
   fmt.print(&line, "hello {}", text)
-  buffer: [260]u8
-  return jni.new_string(env, fmt.bytes(&line), buffer[..]) catch { return jni.Object{} }
+  return jni.new_string(env, fmt.bytes(&line)) catch { return jni.Object{} }
 }
 ```
 
@@ -74,7 +73,7 @@ NativeActivity calls (windows, input queues, the looper, logcat):
 
 ```dyn
 use activity "std/os/android/activity"
-use c "heap/c"
+use c "core/c"
 
 export fn create "ANativeActivity_onCreate"(a: *activity.Activity, saved: rawptr, size: usize) {
   a.callbacks.on_native_window_created = draw

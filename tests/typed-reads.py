@@ -9,10 +9,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use numbers "core/parse"
 use bytes "core/bytes"
-use json "heap/encoding/json"
-use ini "heap/encoding/ini"
+use json "core/encoding/json"
+use ini "core/encoding/ini"
 use io "core/io"
-use hex "heap/encoding/hex"
+use hex "core/encoding/hex"
 use utf8 "core/unicode/utf8"
 use time "std/time"
 use rand "core/rand"
@@ -138,9 +138,8 @@ fn main() {
   check(decoded.len == 2 && decoded[0] == 171 && hex_fails("abc"), "hex decode")
   check(utf8.codepoint_count("h\xc3\xa9") == 2 && utf8.codepoint_count("a\xff") == 2, "codepoints")
   walker := utf8.iterator("\xc3\xa9\xff")
-  check(utf8.next(&walker) == 233 && utf8.next(&walker) == 0xfffd && !walker.ended, "utf8 next")
-  _ = utf8.next(&walker)
-  check(walker.ended, "utf8 end")
+  check(utf8.next(&walker) && walker.item == 233 && utf8.next(&walker) && walker.item == 0xfffd, "utf8 next")
+  check(!utf8.next(&walker), "utf8 end")
   date := time.parse_iso8601("2024-02-29T12:34:56Z") catch { #panic("iso8601") }
   check(date.day == 29 && date_fails("2024-02-30"), "iso8601")
   state := rand.State{ value: 1 }

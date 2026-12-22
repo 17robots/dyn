@@ -41,17 +41,16 @@ Run it with `dyn run hello`, or run a standalone file directly as a script with 
 | `dyn fmt DIR` | Format source to Dyn's one canonical layout (`dyn fmt -` reads stdin) |
 | `dyn docs MODULE` | Print any SDK or vendor module's public API (`dyn docs json`, `dyn docs std/fs`) |
 
-# How core, heap, std and vendor fit together
-Every import path starts with one of four prefixes that tell you immediately what a module depends on:
+# How core, std and vendor fit together
+Every import path starts with one of three prefixes that tell you immediately what a module depends on:
 
-| Layer | Needs OS? | Needs Region? | Examples |
-| --- | --- | --- | --- |
-| `core/` | No | No | `core/bytes`, `core/fmt`, `core/parse`, `core/simd`, `core/sync/atomic`, `core/io` |
-| `heap/` | No | Yes (`in region`) | `heap/strings`, `heap/path`, `heap/container/pool`, `heap/encoding/json` |
-| `std/` | Yes | Sometimes | `std/console`, `std/fs`, `std/process`, `std/thread`, `std/fiber`, `std/net/{http,tls13}`, `std/db/{postgres,redis}` |
-| `vendor/` | Optional C lib | Sometimes | `vendor/sqlite`, `vendor/window`, `vendor/opengl`, `vendor/vulkan`, `vendor/tree_sitter`, `vendor/sdl3` |
+| Layer | Needs OS? | Examples |
+| --- | --- | --- |
+| `core/` | No | `core/bytes`, `core/fmt`, `core/strings`, `core/path`, `core/container/pool`, `core/encoding/json`, `core/parse`, `core/simd`, `core/sync/atomic`, `core/io` |
+| `std/` | Yes | `std/console`, `std/fs`, `std/process`, `std/thread`, `std/fiber`, `std/net/{http,tls13}`, `std/db/{postgres,redis}` |
+| `vendor/` | Optional C lib | `vendor/sqlite`, `vendor/window`, `vendor/opengl`, `vendor/vulkan`, `vendor/tree_sitter`, `vendor/sdl3` |
 
-Pure-Dyn code using `core/`, `heap/`, and `std/` builds with **zero external C libraries**. Importing a `vendor/` package links only the C library you asked for.
+`core/` is OS-free and works on bare metal and embedded (functions that allocate declare `in region`), while `std/` needs an operating system or browser. Pure-Dyn code using `core/` and `std/` builds with **zero external C libraries**. Importing a `vendor/` package links only the C library you asked for.
 
 > Tip: You never need to memorize which layer holds a module. `dyn lsp` autocompletes SDK paths inside `use "..."`, `dyn docs --search NAME` searches every module, and `dyn fix` automatically corrects a wrong layer or missing SDK import.
 

@@ -171,9 +171,9 @@ fn test_event_fiber_scheduler() {
     waker := event.waker_open() catch {
       #panic("waker_open failed")
     }
-    defer event.waker_close(&waker)
 
-    ctx := SchedCtx{ waker: waker }
+    ctx := SchedCtx{ waker: #take(&waker) }
+    defer event.waker_close(&ctx.waker)
     event.scheduler_spawn<SchedCtx>(&sched, 65536, waiter_fiber, &ctx) catch {
       #panic("spawn waiter failed")
     }

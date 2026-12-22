@@ -1,5 +1,5 @@
 use io "core/io"
-use edits "heap/text/edit"
+use edits "core/text/edit"
 use edit_utf8 "core/unicode/utf8"
 
 // Ordered GUI events. listen_events(window,true) opts in before polling.

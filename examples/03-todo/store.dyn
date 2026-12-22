@@ -4,7 +4,7 @@
 use "std/crypto/random"
 use "std/fs"
 use "core/io"
-use "heap/strings"
+use "core/strings"
 use "core/text/scanner"
 
 const MaxFileBytes: usize = 1 << 20

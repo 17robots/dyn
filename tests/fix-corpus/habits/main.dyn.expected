@@ -1,5 +1,5 @@
 use "std/console"
-use "heap/strings"
+use "core/strings"
 
 fn total(values: []const u32) u32 {
   sum: u32 = 0

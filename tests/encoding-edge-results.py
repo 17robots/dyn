@@ -21,8 +21,8 @@ def literal(data):
 
 
 SOURCE = '''use parse "core/parse"
-use b "heap/encoding/base64"
-use h "heap/encoding/hex"
+use b "core/encoding/base64"
+use h "core/encoding/hex"
 use testing "std/testing"
 use "core/slice"
 use bytes "core/bytes"
@@ -157,7 +157,7 @@ def main():
             subprocess.run([str(work / 'program')], check=True, capture_output=True, timeout=15)
             print(f'PASS encoding edges {mode}: {count} oracle cases, invalid bytes/positions, tails, rollback, overlap', flush=True)
             for module, encoded in [('base64', 'AAAA'), ('hex', '6162'), ('base32', 'MZXQ====')]:
-                (work / 'main.dyn').write_text(f'''use codec "heap/encoding/{module}"
+                (work / 'main.dyn').write_text(f'''use codec "core/encoding/{module}"
 fn main() {{
   backing: [0]u8
   region backing[..] {{
@@ -172,7 +172,7 @@ fn main() {{
                 print(f'PASS {module} exhaustion panic {mode}', flush=True)
                 # Overlapping source and destination in decode_to/encode_to panics.
                 (work / 'main.dyn').write_text(f'''use "core/slice"
-use codec "heap/encoding/{module}"
+use codec "core/encoding/{module}"
 fn main() {{
   buf: [32]u8
   _ = slice.copy(buf[..], "{encoded}")
@@ -182,7 +182,7 @@ fn main() {{
                 build(work, mode)
                 result = subprocess.run([str(work / 'program')], capture_output=True, timeout=10)
                 assert result.returncode != 0 and b'overlap' in result.stderr, (module, mode, result.stderr)
-                (work / 'main.dyn').write_text(f'''use codec "heap/encoding/{module}"
+                (work / 'main.dyn').write_text(f'''use codec "core/encoding/{module}"
 fn main() {{
   buf: [32]u8
   buf[0] = 'a'

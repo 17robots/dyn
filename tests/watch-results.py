@@ -20,7 +20,7 @@ fn code(err: io.IoErr) isize {
 }
 fn next_failure(state: *watch.Watcher) isize {
  _ = watch.next(state) catch err {
-  require(state.ended)
+  require(state.failed)
   return code(err)
  }
  #panic("watch.next succeeded")
@@ -52,7 +52,7 @@ fn code(err: io.IoErr) isize {
 }
 fn next_failure(state: *watch.Watcher) isize {
  _ = watch.next(state) catch err {
-  require(state.ended)
+  require(state.failed)
   return code(err)
  }
  #panic("watch.next succeeded")

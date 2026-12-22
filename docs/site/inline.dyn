@@ -3,7 +3,7 @@
 // walk writes only the words, for heading ids and the search index.
 
 use "core/bytes"
-use "heap/strings"
+use "core/strings"
 
 struct Link {
   found: bool,
@@ -93,7 +93,7 @@ fn parse_link(text: str, start: usize) Link {
     }
     j += 1
   }
-  if j + 1 >= text.len || text[j + 1] != '(' { return Link{} }
+  if j + 1 >= text.len || text[j + 1] != '(' { return .{} }
   k := j + 2
   parens: usize = 1
   for k < text.len {
@@ -110,7 +110,7 @@ fn parse_link(text: str, start: usize) Link {
     }
     k += 1
   }
-  if k >= text.len { return Link{} }
+  if k >= text.len { return .{} }
   destination := strings.trim(text[j + 2..k])
   // A title after the target is not shown.
   space := strings.find_byte(destination, ' ') catch destination.len
@@ -118,7 +118,7 @@ fn parse_link(text: str, start: usize) Link {
   if destination.len >= 2 && destination[0] == '<' && destination[destination.len - 1] == '>' {
     destination = destination[1..destination.len - 1]
   }
-  return Link{ found: true, label: text[start + 1..j], destination: destination, end: k + 1 }
+  return .{ found: true, label: text[start + 1..j], destination: destination, end: k + 1 }
 }
 
 // The closing ** of a strong span opened before start, or text.len.

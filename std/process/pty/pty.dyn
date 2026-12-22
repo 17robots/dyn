@@ -38,7 +38,7 @@ pub struct Options { environment: []const str, directory: str, size: Size }
 // handles of the pseudoconsole: std/event accepts only sockets there, so use
 // readable to wait. process is the child's pid or process handle, console the
 // Windows pseudoconsole and job its job object (0 elsewhere).
-pub struct Terminal {
+pub nocopy struct Terminal {
   terminal: isize, input: isize, process: isize, console: isize, job: isize,
   open: bool, running: bool,
 }

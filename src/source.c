@@ -1030,7 +1030,7 @@ static char *resolve_configured_sdk(const char *path, bool *oom) {
   return result;
 }
 bool dyn_sdk_path(const char *path) {
-  static const char *const roots[] = {"core/", "heap/", "std/", "vendor/"};
+  static const char *const roots[] = {"core/", "std/", "vendor/"};
   if (!path || strchr(path, '\\'))
     return false;
   bool matched = false;
@@ -1093,16 +1093,15 @@ char *dyn_module_resolve_sdk(const char *path) {
   bool oom = false;
   return dyn_sdk_resolve(path, &oom);
 }
-/* The SDK's core, heap, std and vendor directories, found the way `use`
+/* The SDK's core, std and vendor directories, found the way `use`
    finds them. Each thread resolves them once. */
-static _Thread_local char *library_roots[4];
+static _Thread_local char *library_roots[3];
 static _Thread_local bool library_ready;
 static void library_roots_ready(void) {
   if (!library_ready) {
     library_roots[0] = dyn_module_resolve_sdk("core/");
-    library_roots[1] = dyn_module_resolve_sdk("heap/");
-    library_roots[2] = dyn_module_resolve_sdk("std/");
-    library_roots[3] = dyn_module_resolve_sdk("vendor/");
+    library_roots[1] = dyn_module_resolve_sdk("std/");
+    library_roots[2] = dyn_module_resolve_sdk("vendor/");
     library_ready = true;
   }
 }
@@ -1111,7 +1110,7 @@ bool dyn_path_in_library(const char *path) {
   library_roots_ready();
   /* The SDK's files are always opened by the canonical path the resolver
      returns, so the path compares as it is. */
-  for (size_t i = 0; i < 4; ++i) {
+  for (size_t i = 0; i < sizeof(library_roots) / sizeof(library_roots[0]); ++i) {
     const char *root = library_roots[i];
     if (!root) continue;
     size_t n = strlen(root);
@@ -1122,7 +1121,7 @@ bool dyn_path_in_library(const char *path) {
 const char *dyn_library_import_path(const char *path) {
   if (!path) return NULL;
   library_roots_ready();
-  for (size_t i = 0; i < 4; ++i) {
+  for (size_t i = 0; i < sizeof(library_roots) / sizeof(library_roots[0]); ++i) {
     const char *root = library_roots[i];
     if (!root) continue;
     size_t n = strlen(root);
@@ -1304,10 +1303,10 @@ size_t dyn_sdk_suggest_modules(const char *query, const char *member, DynModuleS
   *out = (DynModuleSuggestions){0};
   if (!query || !query[0] || query[0] == '.' || query[0] == '/' || strstr(query, ".."))
     return 0;
-  static const char *const roots[] = {"core", "heap", "std", "vendor"};
+  static const char *const roots[] = {"core", "std", "vendor"};
   const char *tail = query;
   bool had_sdk_root = false;
-  for (size_t i = 0; i < 4; ++i) {
+  for (size_t i = 0; i < 3; ++i) {
     size_t rlen = strlen(roots[i]);
     if (!strncmp(query, roots[i], rlen) && query[rlen] == '/') {
       tail = query + rlen + 1;
@@ -1325,7 +1324,7 @@ size_t dyn_sdk_suggest_modules(const char *query, const char *member, DynModuleS
   SdkSuggestWalk walk = {.tail = clean_tail, .tail_len = tail_len, .member = member,
                          .allow_fuzzy = (member == NULL && had_sdk_root),
                          .best_tier = 99, .best_dist = 99, .out = out};
-  for (size_t i = 0; i < 4; ++i) {
+  for (size_t i = 0; i < 3; ++i) {
     char root_query[16];
     snprintf(root_query, sizeof(root_query), "%s/", roots[i]);
     char *root_dir = dyn_module_resolve_sdk(root_query);

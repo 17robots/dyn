@@ -1,5 +1,5 @@
 use io "core/io"
-use "heap/c"
+use "core/c"
 use "core/slice"
 #link("dyn_microui")
 // Fixed-capacity UI state lives entirely in caller region. No provider heap.

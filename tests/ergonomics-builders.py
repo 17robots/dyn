@@ -11,8 +11,8 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
 SOURCE = r'''
 use "core/fmt"
-use "heap/strings"
-use json "heap/encoding/json"
+use "core/strings"
+use json "core/encoding/json"
 use "std/console"
 use "std/thread"
 use sq "vendor/sqlite"

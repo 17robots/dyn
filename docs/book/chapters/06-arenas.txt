@@ -13,7 +13,7 @@ A lexical `region { ... }` allocates by bumping a single offset forward and bulk
 Most programs need only two regions: data that stays (`keep`) and temporary work discarded after each step (`scratch`). Opening `region scratch(from: &keep)` carves temporary blocks from `keep`, and `in keep { ... }` switches the active allocator back to `keep` to `#clone` the result that must survive:
 
 ```dyn
-use "heap/strings"
+use "core/strings"
 use "std/console"
 
 fn main() {
@@ -40,11 +40,11 @@ Each `draft` is formatted in `scratch`, cloned into `keep`, and immediately disc
 Lexical regions handle a phase or a request cleanly, and two companion tools cover the remaining real-world patterns:
 
 - **One job at a time (`region job(from: &root)`):** Carve a cleanable child region out of `root` for one job, document, or HTTP request. Exiting the block recycles its blocks cleanly without asking the OS for new pages.
-- **Objects freed out of order (`heap/container/pool` or `map[Id]T`):** `#delete(&xs, idx)` on a `[..]T` auto-releases the removed element's `mem: region` without double-frees, but removing by raw array index shifts later elements and can leave callers holding stale indices. For entities closed in arbitrary order (browser tabs, editor buffers, client connections), use `pool.make<T>(capacity)` (generation-checked `pool.Handle`) or `map[u64]T` with monotonic IDs. Removing a slot bumps its generation, so a stale handle or duplicate `pool.remove` is a safe no-op and `pool.get_ref` fails cleanly with `.Missing` instead of aliasing a newly added object. When a pooled struct owns a `mem: region` field (or nested `mem: region` structs), `pool.remove` automatically releases every owned region when it clears the slot.
+- **Objects freed out of order (`core/container/pool` or `map[Id]T`):** `#delete(&xs, idx)` on a `[..]T` auto-releases the removed element's `mem: region` without double-frees, but removing by raw array index shifts later elements and can leave callers holding stale indices. For entities closed in arbitrary order (browser tabs, editor buffers, client connections), use `pool.make<T>(capacity)` (generation-checked `pool.Handle`) or `map[u64]T` with monotonic IDs. Removing a slot bumps its generation, so a stale handle or duplicate `pool.remove` is a safe no-op and `pool.get_ref` fails cleanly with `.Missing` instead of aliasing a newly added object. When a pooled struct owns a `mem: region` field (or nested `mem: region` structs), `pool.remove` automatically releases every owned region when it clears the slot.
 
 ```dyn
-use "heap/container/pool"
-use "heap/strings"
+use "core/container/pool"
+use "core/strings"
 use "std/console"
 
 nocopy struct Connection {

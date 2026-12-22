@@ -18,7 +18,7 @@ struct Native { slots: [16]Slot, next_id: i32, cursor: usize }
 // close-write, directory flags, or deletion/movement of the watched directory.
 // ended is set by a next call that returns no event: none is pending now,
 // and a later call may return one.
-pub struct Watcher { native: *Native, storage: []u8, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }
+pub nocopy struct Watcher { native: *Native, storage: []u8, rescan_required: bool, failed: bool, failure: io.IoErr, item: Event }
 extern fn native_open "dyn_watch_open"(name: *const u16, access: u32, share: u32, security: rawptr, creation: u32, flags: u32, template: rawptr) rawptr
 extern fn create_event "dyn_watch_create_event"(security: rawptr, manual: i32, initial: i32, name: rawptr) rawptr
 extern fn reset_event "dyn_watch_reset_event"(event: rawptr) i32
@@ -139,32 +139,32 @@ pub fn close(state: *Watcher) {
   state.native = nil
   state.storage = state.storage[..0]
 }
-fn rescan(state: *Watcher, id: i32) Event {
+fn rescan(state: *Watcher, id: i32) bool {
   state.rescan_required = true
-  return Event{ watch: id, rescan: true }
+  state.item = Event{ watch: id, rescan: true }
+  return true
 }
 // Empty and rescan events remain protocol states.
-fn next_failed(state: *Watcher, code: isize) Event!io.IoErr {
+fn next_failed(state: *Watcher, code: isize) bool!io.IoErr {
   state.failed = true
   state.failure = io.windows_err(code)
-  state.ended = true
+  state.item = Event{}
   fail state.failure
 }
-fn idle(state: *Watcher) Event {
-  state.ended = true
-  return Event{}
+fn idle(state: *Watcher) bool {
+  state.item = Event{}
+  return false
 }
-pub fn next(state: *Watcher) Event!io.IoErr {
-  state.ended = false
+pub fn next(state: *Watcher) bool!io.IoErr {
   if state.failed {
-    state.ended = true
+    state.item = Event{}
     fail state.failure
   }
   if state.native == nil {
     // The watcher is closed.
     state.failed = true
     state.failure = io.IoErr.InvalidInput
-    state.ended = true
+    state.item = Event{}
     fail state.failure
   }
   for checked in 0..16 {
@@ -233,7 +233,8 @@ pub fn next(state: *Watcher) Event!io.IoErr {
       // A name that is not UTF-16, or does not fit storage, is lost.
       used := utf16.to_utf8(state.storage, names)
       if used == 0 { return rescan(state, slot.id) }
-      return Event{ watch: slot.id, mask: mask, name: state.storage[..used] }
+      state.item = Event{ watch: slot.id, mask: mask, name: state.storage[..used] }
+      return true
     }
   }
   return idle(state)

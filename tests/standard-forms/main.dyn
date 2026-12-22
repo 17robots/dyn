@@ -1,7 +1,7 @@
 // for x, i and text cases: the forms added by the 2026-11-13 standardization.
 use "core/enums"
 use "std/console"
-use "heap/strings"
+use "core/strings"
 
 struct Pair { a: i32, b: i32 }
 struct Player { health: i32 = 100, armor: i32 }

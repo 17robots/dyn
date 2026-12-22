@@ -1,0 +1,58 @@
+// Chunk lists: growing lists in the active region. Elements live in fixed-size
+// chunks that are linked together, so nothing is ever copied and element
+// addresses never change. Use List(Enemy), or declare structs with the same
+// field names to pick another chunk size. A zero list is empty.
+
+pub struct Chunk<T> { next: *Chunk<T>, count: usize, items: [64]T }
+pub nocopy struct List<T> { first: *Chunk<T>, last: *Chunk<T>, total: usize }
+
+// Pushes a zeroed value typed like the like argument. Lets push allocate a
+// chunk without naming the chunk type.
+fn push_like<C>(_like: *C) *C in region {
+  return #alloc(C)
+}
+
+// Appends value and returns its stable address. Pushes a new chunk in the
+// active region when the last one is full.
+pub fn push<L, E>(list: *L, value: E) *E in region {
+  chunk := list.last
+  if chunk == nil || chunk.count == chunk.items.len {
+    chunk = push_like(list.last)
+    if list.last == nil { list.first = chunk } else { list.last.next = chunk }
+    list.last = chunk
+  }
+  slot := &chunk.items[chunk.count]
+  slot.* = #take(&value)
+  chunk.count += 1
+  list.total += 1
+  return slot
+}
+
+// Element number index, or fails when index is past the end. Walks the
+// chunks, so prefer iterating chunk by chunk for whole-list passes.
+pub fn at<T, L>(list: *const L, index: usize) *T! {
+  if index >= list.total { fail }
+  remaining := index
+  chunk := list.first
+  for chunk != nil {
+    if remaining < chunk.count { return &chunk.items[remaining] }
+    remaining -= chunk.count
+    chunk = chunk.next
+  }
+  fail
+}
+
+// Copies every element, in order, into one new contiguous slice in the active region.
+pub fn to_slice<T, L>(list: *const L) []T in region {
+  result := #alloc([]T, list.total)
+  at: usize = 0
+  chunk := list.first
+  for chunk != nil {
+    for i in 0..chunk.count {
+      result[at] = chunk.items[i]
+      at += 1
+    }
+    chunk = chunk.next
+  }
+  return result
+}

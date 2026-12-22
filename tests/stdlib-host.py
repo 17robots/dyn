@@ -83,7 +83,7 @@ fn main() {
     require(fails_with(create_kind("café-😀.txt"), 3), "stdlib assertion 69")
     io.write(fs.writer(&created), "abc") catch { #panic("stdlib assertion 72") }
     fs.sync(&created) catch { #panic("stdlib assertion 73") }
-    moved := created
+    moved := #take(&created)
     fs.close(&moved)
     require(!fs.is_open(&moved), "stdlib assertion 75")
     fs.close(&moved)

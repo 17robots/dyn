@@ -17,7 +17,7 @@
 
 use "core/bufio"
 use "std/console"
-use "heap/strings"
+use "core/strings"
 
 // Notes form a linked list, newest first. Each note and its text live in the
 // permanent region.
@@ -128,8 +128,8 @@ fn find_separator(text: str) usize {
 fn split_command(line: str) Command {
   text := strings.trim(line)
   sep := find_separator(text)
-  if sep == text.len { return Command{ name: text } }
-  return Command{ name: text[..sep], rest: strings.trim(text[sep + 1..]) }
+  if sep == text.len { return .{ name: text } }
+  return .{ name: text[..sep], rest: strings.trim(text[sep + 1..]) }
 }
 
 fn run(journal: *Journal, line: str) in region permanent {

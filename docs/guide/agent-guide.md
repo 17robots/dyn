@@ -9,7 +9,7 @@ from C, Go, Rust or Zig.
 
 ```sh
 dyn guide --brief
-dyn docs heap/strings --json > build/strings-declarations.json
+dyn docs core/strings --json > build/strings-declarations.json
 dyn check app --diagnostics json
 dyn fix app
 dyn build app --output build/app
@@ -18,16 +18,20 @@ dyn build app --output build/app
 
 `dyn guide --brief` is one page of what to write and what not to bring from
 Go, Rust, Zig or C. In JSON diagnostics, a `fix` with `"certain": true` is
-safe to apply as given (`dyn fix` applies all of them); one with `false` is a
-suggestion to judge. A fix with an `also` member has a second edit in the same
-file, such as the `use` line a member moved to another module needs; apply
-both or neither.
+safe to apply as given (`dyn fix` applies all of them, including normalizing
+known-type enum `.Variant` and struct `.{ field: value }` shorthands); one
+with `false` is a suggestion to judge. A fix with an `also` member has a
+second edit in the same file, such as the `use` line a member moved to another
+module needs; apply both or neither.
 
-`dyn docs` takes a module directory. `std/...` and `vendor/...` resolve inside
+`dyn docs` takes a module directory. The SDK has two roots—`core/` (OS-free,
+works on embedded/bare-metal; allocating functions declare `in region`) and
+`std/` (needs an OS or browser)—plus `vendor/` for native library wrappers;
+there is no `heap/` root. `core/...`, `std/...` and `vendor/...` resolve inside
 the SDK, so the same command works from any directory. It needs no language
 server and no entry point.
 
-When a `std/...` or `vendor/...` path is absent in the current directory,
+When a `core/...`, `std/...` or `vendor/...` path is absent in the current directory,
 `dyn docs` resolves it through the compiler's SDK lookup, including `DYN_SDK`.
 Existing local directories and files keep their normal meaning. SDK declaration
 queries do not load the current project's manifest or link native providers.
@@ -90,10 +94,31 @@ which is `nocopy`, moves with `#take`, and auto-releases on scope exit, overwrit
 
 An `in region` signature does not imply deep copying: `strings.split` allocates its slice table in
 the active region but borrows input bytes for every element. `json.parse` allocates nodes and
-decoded strings but number text borrows input. Inspect the exact source contract. Register native
-resource cleanup (`defer fs.close(&file)`) inside the `region` block so LIFO `defer` closes the
+decoded strings in the active region (`json.parse_borrowed` borrows unescaped text from input).
+Inspect the exact source contract. OS handles (`fs.File`, `fs.Directory`, `fs/watch.Watcher`,
+`net.Connection`, `net.Listener`, `process.Child`, `process.Pipe`, `event.Queue`, `event.Waker`)
+are `nocopy struct` values: borrow them with `&h`, move them with `#take(&h)`, and register
+explicit cleanup (`defer fs.close(&file)`) inside the `region` block so LIFO `defer` closes the
 native handle before its backing region ends. Exiting or clearing a region does not close files or
 join threads.
+
+## Current language idioms to follow
+
+- **One error model (`T!E`):** Return plain error enums or paren-free enum unions (`T!A | B`,
+  `!A | B`; parentheses are optional). Small `T!E` values (<= 24 bytes on 64-bit targets) return
+  in registers.
+- **Statement-only `if` and `case`; no `break value`:** `if` and `case` are statements only, and
+  `break` only exits loops. Use `call() catch fallback` for a fallback value, or
+  `call() catch err { ... }` to handle an error in a block (for a value-returning call, exit the
+  block with `return`, `fail`, `break`, `continue`, or `#panic`).
+- **Shorthands:** Write `.Variant` for an enum variant and `.{ field: value }` for a struct
+  literal whenever the target type is known (`dyn fix` normalizes both).
+- **Iterators:** Advance with `next(&it)` returning `bool` (infallible) or `bool!E` (fallible)
+  and read `it.item`, e.g. `for try fs.next_entry(&dir) { entry := dir.item ... }` and
+  `for bytes.next_line(&lines) { line := lines.item ... }` (or `bytes.next(&parts)` for
+  `bytes.splitter`), stopping when `next` returns `false` (`io.Reader` / `fs.File` EOF is 0 bytes read).
+- **Container pops and lookups:** `core/container/{list,chain,slot_map,chunk}` return `*T!` on
+  pops and lookups rather than sentinel stubs.
 
 ## Choose the guarantee you need
 

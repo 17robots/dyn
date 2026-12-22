@@ -62,7 +62,7 @@ for n, raw in enumerate(invalid):
     result := parse(data[..])
     require(result.code != 0 && result.offset == 1 && result.code == 1 && json.is_missing(result.root), "invalid {n}")
   }}''')
-source = '''use json "heap/encoding/json"
+source = '''use json "core/encoding/json"
 fn require(ok: bool, message: str) { if !ok { #panic(message) } }
 // code: 0 parsed, 1 Invalid, 2 TooLarge; a failed parse leaves the missing root.
 struct Parsed { root: *const json.Value, offset: usize, code: u8 }
@@ -91,7 +91,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-json-string-') as directory:
     (project / 'main.dyn').write_text(source)
     capacity = work / 'capacity'
     capacity.mkdir()
-    (capacity / 'main.dyn').write_text('use json "heap/encoding/json"\nfn main() {\n  backing: [16]u8\n  region backing[..] {\n    _ = json.parse("\\"plain\\"") catch { return }\n  }\n}\n')
+    (capacity / 'main.dyn').write_text('use json "core/encoding/json"\nfn main() {\n  backing: [16]u8\n  region backing[..] {\n    _ = json.parse("\\"plain\\"") catch { return }\n  }\n}\n')
     for mode in ('--debug', '--release'):
         output = work / 'out'
         subprocess.run([str(DYN), 'build', str(project), '--no-cache', '--quiet', '--output', str(output), mode], cwd=ROOT, check=True, timeout=120)

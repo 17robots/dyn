@@ -1,8 +1,8 @@
 use bytes "core/bytes"
 use search "core/bytes/search"
-use chain "heap/container/chain"
+use chain "core/container/chain"
 use hash "core/hash"
-use builder "heap/strings"
+use builder "core/strings"
 use testing "std/testing"
 use "std/console"
 use utf8 "core/unicode/utf8"
@@ -47,7 +47,7 @@ fn main() {
     key: [1]u8
     for i in 0..128 {
       key[0] = #cast(u8, i)
-      found := chain.find(names, hash.siphash13(7, key[..]), key[..], &nil_entry)
+      found := chain.find(names, hash.siphash13(7, key[..]), key[..]) catch { #panic("find") }
       checksum += #cast(i64, found.value)
       testing.expect(chain.remove(names, found), "remove")
     }

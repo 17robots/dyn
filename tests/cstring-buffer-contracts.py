@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
 
-SOURCE = r'''use c "heap/c"
+SOURCE = r'''use c "core/c"
 use io "core/io"
 use "core/slice"
 use fs "std/fs"
@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-cstring-buffers-') as temporary:
                        (ROOT / 'vendor/opengl/opengl.dyn').read_text())
     assert names and len(set(names)) == len(names)
     gl = '''use gl "vendor/opengl"
-use c "heap/c"
+use c "core/c"
 use "core/slice"
 const names:[COUNT][]const u8=[NAMES]
 visited:usize=0

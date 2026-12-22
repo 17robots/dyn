@@ -19,7 +19,7 @@ with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
 data = buffer.getvalue()
 literal = '"' + "".join(f"\\x{byte:02x}" for byte in data) + '"'
 
-SOURCE = r'''use zip "heap/archive/zip"
+SOURCE = r'''use zip "core/archive/zip"
 use io "core/io"
 use bytes "core/bytes"
 fn check(ok: bool) { if !ok { #panic("zip fixture") } }
@@ -55,26 +55,26 @@ fn kind_of(err: io.IoErr) Kind {
 // returned one (the reader's ended, inverted).
 struct Next { value: zip.Entry, offset: usize, found: bool }
 fn archive_next(state: *zip.ArchiveReader) Next {
- entry := zip.next(state) catch { #panic("zip next") }
- return Next{ value: entry, offset: state.offset, found: !state.ended }
+ found := zip.next(state) catch { #panic("zip next") }
+ return Next{ value: state.item, offset: state.offset, found: found }
 }
 fn stream_entry(state: *zip.StreamReader) Next {
- entry := zip.next_stream(state) catch { #panic("zip next_stream") }
- return Next{ value: entry, offset: state.offset, found: !state.ended }
+ found := zip.next_stream(state) catch { #panic("zip next_stream") }
+ return Next{ value: state.item, offset: state.offset, found: found }
 }
 fn next_failure(state: *zip.ArchiveReader) Kind {
  _ = zip.next(state) catch err {
-  check(!state.ended || state.failed)
+  check(state.failed)
   return kind_of(err)
  }
  #panic("zip next should fail")
 }
 struct Streamed { next: Next, failure: Kind }
 fn stream_next(state: *zip.StreamReader) Streamed {
- entry := zip.next_stream(state) catch err {
-  return Streamed{ next: Next{ offset: state.offset, found: !state.ended }, failure: kind_of(err) }
+ found := zip.next_stream(state) catch err {
+  return Streamed{ next: Next{ offset: state.offset, found: false }, failure: kind_of(err) }
  }
- return Streamed{ next: Next{ value: entry, offset: state.offset, found: !state.ended } }
+ return Streamed{ next: Next{ value: state.item, offset: state.offset, found: found } }
 }
 fn extract_failure(entry: zip.Entry) Kind in region {
  _ = zip.extract(entry) catch err { return kind_of(err) }
@@ -187,7 +187,7 @@ fn main() {
 }
 '''
 
-ARENA_SOURCE = r'''use zip "heap/archive/zip"
+ARENA_SOURCE = r'''use zip "core/archive/zip"
 fn main() {
  storage: [1]u8
  region storage[..] {

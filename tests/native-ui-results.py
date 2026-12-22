@@ -13,9 +13,9 @@ DYN = str(Path(os.environ.get('DYN', ROOT/('build/dyn-release.exe' if sys.platfo
 SOURCE = r'''use window "vendor/window"
 use gl "vendor/opengl"
 use gpu "vendor/ui/opengl"
-use ui "heap/ui"
+use ui "core/ui"
 use "core/io"
-use software "heap/ui/software"
+use software "core/ui/software"
 use errors "core/io"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }

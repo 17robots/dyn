@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""str helpers across std/fs (read_text_bounded), heap/encoding/base64 (encode_str/decode_str),
+"""str helpers across std/fs (read_text_bounded), core/encoding/base64 (encode_str/decode_str),
 and vendor/sqlite (*_str wrappers)."""
 import os
 from pathlib import Path
@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
 PROGRAM = r'''use "core/bytes"
-use "heap/encoding/base64"
-use "heap/encoding/hex"
+use "core/encoding/base64"
+use "core/encoding/hex"
 use "std/fs"
 use "std/console"
 use "std/net/http"
@@ -34,9 +34,12 @@ fn main() {
     got := fs.read_text_bounded("sample.txt", 32) catch { #panic("read_text_bounded ok") }
     if got != "hello bounded" { #panic("read_text_bounded mismatch") }
     too_big := false
-    _ = fs.read_text_bounded("sample.txt", 4) catch {
-      too_big = true
-      break ""
+    for {
+      _ = fs.read_text_bounded("sample.txt", 4) catch {
+        too_big = true
+        break
+      }
+      break
     }
     if !too_big { #panic("read_text_bounded should reject oversized file") }
 

@@ -2,7 +2,7 @@
 // and without the CPU's SHA instructions.
 use "core/crypto/hmac"
 use "core/crypto/password"
-use "heap/encoding/hex"
+use "core/encoding/hex"
 use "std/console"
 use "core/crypto/sha256"
 

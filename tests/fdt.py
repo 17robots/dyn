@@ -159,9 +159,7 @@ fn main() {
   }
   state := fdt.walk(&tree)
   names := 0
-  for {
-    node := fdt.next(&state)
-    if state.ended { break }
+  for fdt.next(&state) {
     names += 1
   }
   console.println("{} nodes failed {}", names, state.failed)

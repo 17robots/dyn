@@ -1,5 +1,5 @@
-use gzip "heap/compress/gzip"
-use "heap/compress/deflate"
+use gzip "core/compress/gzip"
+use "core/compress/deflate"
 
 // Gzip for dynamic responses. Static assets carry a precompressed copy
 // instead (see push_asset).

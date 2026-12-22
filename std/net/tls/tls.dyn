@@ -1,7 +1,7 @@
 // OpenSSL 3 TLS adapter (delegating to vendor/openssl/tls) for evented servers
 // and systems requiring OpenSSL interop. For pure-Dyn TLS 1.3 with zero C
 // dependencies, prefer std/net/tls13.
-use c "heap/c"
+use c "core/c"
 use bytes "core/bytes"
 use provider "vendor/openssl/tls"
 use io "core/io"

@@ -199,10 +199,13 @@ fn main() {{
 
     // 5. Real io.IoErr preserved (not collapsed to InvalidInput)
     got_not_invalid := false
-    _ = http.client_get("http://127.0.0.1:{closed_port}/") catch err {{
-      panic.assert(err != .InvalidInput, "should preserve real network error")
-      got_not_invalid = true
-      break http.ClientResponse{{}}
+    for {{
+      _ = http.client_get("http://127.0.0.1:{closed_port}/") catch err {{
+        panic.assert(err != .InvalidInput, "should preserve real network error")
+        got_not_invalid = true
+        break
+      }}
+      break
     }}
     panic.assert(got_not_invalid, "expected connection error")
 

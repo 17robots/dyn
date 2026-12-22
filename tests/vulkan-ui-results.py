@@ -8,8 +8,8 @@ import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 SOURCE=r'''use gpu "vendor/ui/vulkan"
-use ui "heap/ui"
-use software "heap/ui/software"
+use ui "core/ui"
+use software "core/ui/software"
 use errors "core/io"
 use io "core/io"
 // The kinds of failure these fixtures meet; Ok when a call worked.

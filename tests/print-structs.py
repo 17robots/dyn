@@ -13,7 +13,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "core/fmt"
 use "core/html"
 use "std/console"
-use "heap/strings"
+use "core/strings"
 
 struct Vec2 { x: f64, y: f64 }
 enum Op { Add, Sub }

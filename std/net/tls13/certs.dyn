@@ -13,7 +13,7 @@ use rsa "core/crypto/rsa"
 use x509 "core/crypto/x509"
 use io "core/io"
 use slice "core/slice"
-use pem "heap/crypto/pem"
+use pem "core/crypto/pem"
 use fs "std/fs"
 use dns "std/net/dns"
 use process "std/process"
@@ -444,6 +444,11 @@ fn parse_extensions(ext_wrapper: der.Element, out: *ParsedCert) !io.IoErr {
   }
 }
 
+fn try_parse_cert(cert_der: []const u8, out: *ParsedCert) bool {
+  out.* = parse_cert(cert_der) catch { return false }
+  return true
+}
+
 fn parse_cert(cert_der: []const u8) ParsedCert!io.IoErr {
   env := x509.parse(cert_der) catch { fail .InvalidInput }
   out := ParsedCert{
@@ -618,41 +623,37 @@ fn dns_pattern_matches(pattern: []const u8, host: []const u8) bool {
   return false
 }
 
+fn try_parse_ipv4(hostname: str, out: *dns.Ipv4) bool {
+  out.* = dns.parse_ipv4_literal(hostname) catch { return false }
+  return true
+}
+
+fn try_parse_ipv6(hostname: str, out: *dns.Ipv6) bool {
+  out.* = dns.parse_ipv6_literal(hostname) catch { return false }
+  return true
+}
+
 fn is_ip_literal(hostname: str) bool {
   if hostname.len == 0 { return false }
-  ok4 := true
-  _ = dns.parse_ipv4_literal(hostname) catch {
-    ok4 = false
-    break dns.Ipv4{}
-  }
-  if ok4 { return true }
-  ok6 := true
-  _ = dns.parse_ipv6_literal(hostname) catch {
-    ok6 = false
-    break dns.Ipv6{}
-  }
-  return ok6
+  p4: dns.Ipv4
+  if try_parse_ipv4(hostname, &p4) { return true }
+  p6: dns.Ipv6
+  return try_parse_ipv6(hostname, &p6)
 }
 
 fn match_hostname(cert: *const ParsedCert, hostname: str) bool {
   if hostname.len == 0 { return false }
   ip4: [4]u8
-  is_ip4 := true
-  parsed4 := dns.parse_ipv4_literal(hostname) catch {
-    is_ip4 = false
-    break dns.Ipv4{}
-  }
+  parsed4: dns.Ipv4
+  is_ip4 := try_parse_ipv4(hostname, &parsed4)
   if is_ip4 {
     ip4 = [parsed4.a, parsed4.b, parsed4.c, parsed4.d]
   }
   ip6: [16]u8
   is_ip6 := false
   if !is_ip4 {
-    is_ip6 = true
-    parsed6 := dns.parse_ipv6_literal(hostname) catch {
-      is_ip6 = false
-      break dns.Ipv6{}
-    }
+    parsed6: dns.Ipv6
+    is_ip6 = try_parse_ipv6(hostname, &parsed6)
     if is_ip6 {
       ip6 = parsed6.bytes
     }
@@ -772,7 +773,7 @@ pub fn verify_cert_chain(
   try verify_cert_chain_at(chain_ders, anchors, hostname, 0)
 }
 
-// ---- PEM root CA loader (delegating to heap/crypto/pem) ----
+// ---- PEM root CA loader (delegating to core/crypto/pem) ----
 
 // Decodes every `-----BEGIN CERTIFICATE-----` block in pem_text into DER slices.
 pub fn load_pem_roots(pem_text: []const u8) []const []const u8!io.IoErr in region {
@@ -910,34 +911,28 @@ pub fn load_system_roots() []const []const u8!io.IoErr in region out {
     region scratch {
       env_file := process.environment(env_name) catch ""
       if env_file.len > 0 {
-        meta_ok := true
-        meta := fs.metadata(env_file) catch {
-          meta_ok = false
-          break fs.Metadata{}
-        }
-        if meta_ok {
-          sync.lock(&system_roots_lock)
-          if system_roots_cache.ready && system_roots_cache.path.len > 0 && system_roots_cache.path == env_file &&
-            system_roots_cache.size == meta.size && system_roots_cache.mtime_s == meta.modified_seconds &&
-            system_roots_cache.mtime_ns == meta.modified_nanoseconds {
-            in out {
-              cloned := clone_roots(system_roots_cache.roots)
-              sync.unlock(&system_roots_lock)
-              return cloned
-            }
+        meta := fs.metadata(env_file) catch { continue }
+        sync.lock(&system_roots_lock)
+        if system_roots_cache.ready && system_roots_cache.path.len > 0 && system_roots_cache.path == env_file &&
+          system_roots_cache.size == meta.size && system_roots_cache.mtime_s == meta.modified_seconds &&
+          system_roots_cache.mtime_ns == meta.modified_nanoseconds {
+          in out {
+            cloned := clone_roots(system_roots_cache.roots)
+            sync.unlock(&system_roots_lock)
+            return cloned
           }
-          sync.unlock(&system_roots_lock)
-          // Perform file I/O and PEM decoding outside the mutex.
-          raw := fs.read_all(env_file, 16 * 1024 * 1024) catch empty_bytes
-          if raw.len > 0 {
-            decoded := load_pem_roots(raw) catch empty_roots
-            if decoded.len > 0 {
-              sync.lock(&system_roots_lock)
-              cache_install_roots(&system_roots_cache, env_file, decoded, meta)
-              sync.unlock(&system_roots_lock)
-              in out {
-                return clone_roots(decoded)
-              }
+        }
+        sync.unlock(&system_roots_lock)
+        // Perform file I/O and PEM decoding outside the mutex.
+        raw := fs.read_all(env_file, 16 * 1024 * 1024) catch empty_bytes
+        if raw.len > 0 {
+          decoded := load_pem_roots(raw) catch empty_roots
+          if decoded.len > 0 {
+            sync.lock(&system_roots_lock)
+            cache_install_roots(&system_roots_cache, env_file, decoded, meta)
+            sync.unlock(&system_roots_lock)
+            in out {
+              return clone_roots(decoded)
             }
           }
         }

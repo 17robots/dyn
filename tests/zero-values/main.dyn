@@ -1,6 +1,6 @@
 use io "core/io"
 use csv "core/encoding/csv"
-use ini "heap/encoding/ini"
+use ini "core/encoding/ini"
 use text "core/text/scanner"
 use "std/net"
 
@@ -42,16 +42,19 @@ fn zero_scanners() {
     #panic("text scanner positions are zero-based")
   }
   entries := ini.Scanner{ source: "\n[s]\nk=v\n" }
-  section := ini.next(&entries) catch { #panic("ini.next") }
-  pair := ini.next(&entries) catch { #panic("ini.next") }
+  if !(ini.next(&entries) catch { #panic("ini.next") }) { #panic("ini section") }
+  section := entries.item
+  if !(ini.next(&entries) catch { #panic("ini.next") }) { #panic("ini pair") }
+  pair := entries.item
   if section.line != 2 || pair.line != 3 || !bytes_equal(pair.section, "s") {
     #panic("zero INI scanner lines")
   }
   // An empty stream holds one empty field, from the constructor or from zero.
   empty := csv.StreamScanner{ input: io.Reader{ read: read_nothing } }
   storage: [4]u8
-  field := csv.next_stream(&empty, storage[..]) catch { #panic("csv.next_stream") }
-  if empty.ended || field.text.len != 0 || !field.end_input {
+  more := csv.next_stream(&empty, storage[..]) catch { #panic("csv.next_stream") }
+  field := empty.item
+  if !more || field.text.len != 0 || !field.end_input {
     #panic("zero CSV stream scanner")
   }
 }

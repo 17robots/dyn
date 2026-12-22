@@ -1,11 +1,11 @@
 use parse "core/parse"
 use csv "core/encoding/csv"
-use xml "heap/encoding/xml"
-use ini "heap/encoding/ini"
+use xml "core/encoding/xml"
+use ini "core/encoding/ini"
 use io "core/io"
 use fmt "core/fmt"
 use bytes "core/bytes"
-use json "heap/encoding/json"
+use json "core/encoding/json"
 use utf8 "core/unicode/utf8"
 struct Chunk { source: []const u8, at: usize, split: usize, limit: usize }
 fn read_chunk(data: rawptr, destination: []u8) usize!io.IoErr {
@@ -44,23 +44,23 @@ fn io_code(err: io.IoErr) u8 {
     _ => { return 3 }
   }
 }
-struct CsvOutcome { field: csv.Field, code: u8 }
+struct CsvOutcome { field: csv.Field, found: bool, code: u8 }
 fn csv_direct(state: *csv.Scanner, destination: []u8) CsvOutcome {
-  field := csv.next(state, destination) catch err { return CsvOutcome{ code: parse_code(err) } }
-  return CsvOutcome{ field: field }
+  found := csv.next(state, destination) catch err { return CsvOutcome{ code: parse_code(err) } }
+  return CsvOutcome{ field: state.item, found: found }
 }
 fn csv_stream(state: *csv.StreamScanner, destination: []u8) CsvOutcome {
-  field := csv.next_stream(state, destination) catch err { return CsvOutcome{ code: io_code(err) } }
-  return CsvOutcome{ field: field }
+  found := csv.next_stream(state, destination) catch err { return CsvOutcome{ code: io_code(err) } }
+  return CsvOutcome{ field: state.item, found: found }
 }
-struct XmlOutcome { event: xml.Event, code: u8 }
+struct XmlOutcome { event: xml.Event, found: bool, code: u8 }
 fn xml_direct(state: *xml.Scanner) XmlOutcome {
-  event := xml.next(state) catch err { return XmlOutcome{ code: parse_code(err) } }
-  return XmlOutcome{ event: event }
+  found := xml.next(state) catch err { return XmlOutcome{ code: parse_code(err) } }
+  return XmlOutcome{ event: state.item, found: found }
 }
 fn xml_stream(state: *xml.StreamScanner) XmlOutcome {
-  event := xml.next_stream(state) catch err { return XmlOutcome{ code: io_code(err) } }
-  return XmlOutcome{ event: event }
+  found := xml.next_stream(state) catch err { return XmlOutcome{ code: io_code(err) } }
+  return XmlOutcome{ event: state.item, found: found }
 }
 fn csv_check(source: []const u8, expected: bool) {
   for limit in 1..4 {
@@ -74,10 +74,10 @@ fn csv_check(source: []const u8, expected: bool) {
       second_outcome := csv_stream(&streamed, b[..capacity])
       first := first_outcome.field
       second := second_outcome.field
-      if direct.ended != streamed.ended || (capacity == 4 && direct.ended == expected) || first_outcome.code != second_outcome.code {
+      if first_outcome.found != second_outcome.found || (capacity == 4 && first_outcome.found != expected) || first_outcome.code != second_outcome.code {
         #panic("CSV scanner acceptance mismatch")
       }
-      if !direct.ended && (!bytes.equal(first.text, second.text) || first.end_record != second.end_record) {
+      if first_outcome.found && (!bytes.equal(first.text, second.text) || first.end_record != second.end_record) {
         #panic("CSV field mismatch")
       }
     }
@@ -87,7 +87,7 @@ fn xml_check(source: []const u8, expected: bool) {
   direct := xml.scanner(source)
   direct_outcome := xml_direct(&direct)
   original := direct_outcome.event
-  if direct.ended == expected {
+  if direct_outcome.found != expected {
     #panic("XML fixture invalid")
   }
   if expected {
@@ -95,10 +95,8 @@ fn xml_check(source: []const u8, expected: bool) {
       chunk := Chunk{source: source, limit: 1}
       storage: [128]u8
       streamed := xml.stream_scanner(input(&chunk), storage[..capacity])
-      if !streamed.ended && xml_stream(&streamed).code != 2 {
-        #panic("XML short storage")
-      }
-      if !streamed.ended {
+      short := xml_stream(&streamed)
+      if short.found || short.code != 2 {
         #panic("XML short storage")
       }
     }
@@ -114,10 +112,10 @@ fn xml_check(source: []const u8, expected: bool) {
       streamed := xml.stream_scanner(input(&chunk), storage[..capacity])
       outcome := xml_stream(&streamed)
       event := outcome.event
-      if streamed.ended != direct.ended || outcome.code != direct_outcome.code {
+      if outcome.found != direct_outcome.found || outcome.code != direct_outcome.code {
         #panic("XML chunk acceptance mismatch")
       }
-      if !streamed.ended && (event.kind != original.kind || !bytes.equal(event.name, original.name) || !bytes.equal(event.text, original.text) || !bytes.equal(event.attributes, original.attributes)) {
+      if outcome.found && (event.kind != original.kind || !bytes.equal(event.name, original.name) || !bytes.equal(event.text, original.text) || !bytes.equal(event.attributes, original.attributes)) {
         #panic("XML chunk contents mismatch")
       }
     }
@@ -245,12 +243,12 @@ fn recorded_errors() {
   keys: usize = 0
   ini_failed := false
   for {
-    item := ini.next(&scan) catch {
+    more := ini.next(&scan) catch {
       ini_failed = true
       break
     }
-    if scan.ended { break }
-    if item.kind == .Pair {
+    if !more { break }
+    if scan.item.kind == .Pair {
       keys += 1
     }
   }
@@ -262,30 +260,30 @@ fn recorded_errors() {
   count: usize = 0
   at: usize = 0
   for {
-    _ = csv.next(&fields, buffer[..]) catch err {
+    more := csv.next(&fields, buffer[..]) catch err {
       at = parse.offset(err) + 100
       break
     }
-    if fields.ended { break }
+    if !more { break }
     count += 1
   }
   again := csv_direct(&fields, buffer[..])
-  if count != 1 || at != 102 || again.code != 0 || !fields.ended {
+  if count != 1 || at != 102 || again.code != 0 || again.found {
     #panic("CSV error is sticky")
   }
   events := xml.scanner("<a></b <c/>")
   seen: usize = 0
   xml_failed := false
   for {
-    _ = xml.next(&events) catch {
+    more_xml := xml.next(&events) catch {
       xml_failed = true
       break
     }
-    if events.ended { break }
+    if !more_xml { break }
     seen += 1
   }
   after := xml_direct(&events)
-  if seen != 1 || !xml_failed || after.code != 0 || !events.ended {
+  if seen != 1 || !xml_failed || after.code != 0 || after.found {
     #panic("XML error is sticky")
   }
 }

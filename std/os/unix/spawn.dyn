@@ -1,6 +1,6 @@
 #target(family: unix, processes: yes)
 #no_race_check
-use c "heap/c"
+use c "core/c"
 use io "core/io"
 
 // fork and exec, on Linux and macOS: an iOS app starts no processes, so

@@ -1,9 +1,9 @@
 use bytes "core/bytes"
-use gzip "heap/compress/gzip"
+use gzip "core/compress/gzip"
 use files "std/fs"
 use hash "core/hash"
 use io "core/io"
-use paths "heap/path"
+use paths "core/path"
 use sorting "core/sort"
 
 // Static files served from memory: each Asset carries its bytes, a gzip
@@ -208,9 +208,8 @@ fn load_tree(root: str, relative: str, assets: *Assets, maximum: usize, depth: u
     listing: [4096]u8
     directory := try files.open_directory(directory_path, listing[..])
     defer files.close_directory(&directory)
-    for {
-      entry := try files.next_entry(&directory)
-      if directory.ended { return }
+    for try files.next_entry(&directory) {
+      entry := directory.item
       if entry.name.len == 0 || entry.name[0] == '.' { continue }
       if entry.kind == .Directory {
         region sub_scratch {

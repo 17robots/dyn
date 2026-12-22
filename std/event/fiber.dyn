@@ -43,7 +43,7 @@ thread_local current_scheduler: *Scheduler
 pub fn scheduler_open(capacity: usize) Scheduler!io.IoErr in region {
   q := try open(capacity)
   return Scheduler{
-    queue: q,
+    queue: #take(&q),
     tasks: #alloc([]Task, capacity),
     ready: #alloc([]u32, capacity),
     timers: #alloc([]u32, capacity),

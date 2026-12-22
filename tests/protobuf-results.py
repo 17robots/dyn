@@ -9,7 +9,7 @@ import private_display  # hides the desktop display; see tests/private_display.p
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 SOURCE=r'''use parse "core/parse"
-use pb "heap/encoding/protobuf"
+use pb "core/encoding/protobuf"
 use bytes "core/bytes"
 // code: 0 none, 1 Invalid, 2 TooLarge.
 fn code_of(err: parse.ParseErr) u8 {
@@ -21,8 +21,8 @@ fn code_of(err: parse.ParseErr) u8 {
 }
 struct Got { value: pb.Field, offset: usize, found: bool, code: u8 }
 fn next(state: *pb.Reader) Got {
- item := pb.next(state) catch err { return Got{ offset: state.start, code: code_of(err) } }
- return Got{ value: item, offset: state.start, found: !state.ended }
+ found := pb.next(state) catch err { return Got{ offset: state.start, code: code_of(err) } }
+ return Got{ value: state.item, offset: state.start, found: found }
 }
 struct Encoded { value: []u8, code: u8 }
 fn encode(items: []const pb.Field) Encoded in region {

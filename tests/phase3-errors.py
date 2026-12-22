@@ -662,7 +662,7 @@ REJECTED = {
     ),
     'catch non-exiting block': (
         'enum E { A }\nfn f() i32!E { return 1 }\nfn main() {\n  x := f() catch { }\n  _ = x\n}\n',
-        'must end with `break value`',
+        'must exit with return, fail, break, continue or #panic',
     ),
     'non-exhaustive union case': (
         'enum A { X, Y }\nenum B { Z }\nfn g(e: A | B) {\n  case e {\n    A.X => {}\n    B.Z => {}\n  }\n}\nfn main() { g(A.X) }\n',

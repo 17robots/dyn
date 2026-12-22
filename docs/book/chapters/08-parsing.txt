@@ -40,7 +40,7 @@ fn eval(e: *const Expr) i64 {
 
 fn main() {
   region {
-    sum := #alloc(Expr.Add(Pair{ left: number(40), right: number(2) }))
+    sum := #alloc(Expr.Add(.{ left: number(40), right: number(2) }))
     console.println("40 + 2 = {}", eval(sum))
   }
 }

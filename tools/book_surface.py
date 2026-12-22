@@ -62,7 +62,7 @@ def extract_boards(root=ROOT):
 def extract_std_modules(root=ROOT):
     modules = sorted({
         path.parent.relative_to(root).as_posix()
-        for layer in ('core', 'heap', 'std')
+        for layer in ('core', 'std')
         if (root / layer).is_dir()
         for path in (root / layer).rglob('*.dyn')
     })

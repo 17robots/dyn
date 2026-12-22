@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""heap/encoding/base64's eight-at-a-time decoder against Python's codec:
+"""core/encoding/base64's eight-at-a-time decoder against Python's codec:
 random lengths, every byte value at every position of an eight-character
 block and of the group after it, and invalid input, whose failure offset
 must be the one the group-at-a-time rules give (as before the word-at-a-time
@@ -75,7 +75,7 @@ for text in cases:
 
 SOURCE = '''use "std/console"
 use parse "core/parse"
-use base64 "heap/encoding/base64"
+use base64 "core/encoding/base64"
 
 const Data: [DATA]u8 = [DATA_LIST]
 const Ends: [ENDS]usize = [ENDS_LIST]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""heap/container/pqueue and heap/container/set: ordering, text copies,
+"""core/container/pqueue and heap/container/set: ordering, text copies,
 borrowing, walks and a Dijkstra search, in debug, release and on AArch64,
 and the compile errors that name the fix."""
 import os
@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-container-pqueue-set-') as temporar
         case = Path(temporary) / label
         case.mkdir()
         (case / 'main.dyn').write_text(
-            'use "heap/container/pqueue"\n'
+            'use "core/container/pqueue"\n'
             'struct Empty {}\n'
             'struct Gap { a: u8, b: u32 }\n'
             'fn smaller(a: u64, b: u64) bool {\n  return a < b\n}\n'

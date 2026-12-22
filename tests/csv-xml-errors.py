@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get("DYN", ROOT / "build/dyn-release")).resolve()
 
 SOURCE = r'''use csv "core/encoding/csv"
-use xml "heap/encoding/xml"
+use xml "core/encoding/xml"
 use parse "core/parse"
 use io "core/io"
 use bytes "core/bytes"
@@ -86,27 +86,27 @@ fn attribute_failure(state: *xml.AttributeScanner) Failure {
   _ = xml.next_attribute(state) catch err { return of_parse(err) }
   return Failure{}
 }
-// A field or event with whether the call returned one (the scanner's ended,
-// inverted) and the call's failure.
 struct Got { text: []u8, end_record: bool, end_input: bool, found: bool }
 struct CsvField { value: Got, failure: Failure }
 fn csv_next(state: *csv.Scanner, destination: []u8) CsvField {
-  value := csv.next(state, destination) catch err { return CsvField{ failure: of_parse(err) } }
-  return CsvField{ value: Got{ text: value.text, end_record: value.end_record, end_input: value.end_input, found: !state.ended } }
+  found := csv.next(state, destination) catch err { return CsvField{ failure: of_parse(err) } }
+  value := state.item
+  return CsvField{ value: Got{ text: value.text, end_record: value.end_record, end_input: value.end_input, found: found } }
 }
 fn csv_stream(state: *csv.StreamScanner, destination: []u8) CsvField {
-  value := csv.next_stream(state, destination) catch err { return CsvField{ failure: of_io(err) } }
-  return CsvField{ value: Got{ text: value.text, end_record: value.end_record, end_input: value.end_input, found: !state.ended } }
+  found := csv.next_stream(state, destination) catch err { return CsvField{ failure: of_io(err) } }
+  value := state.item
+  return CsvField{ value: Got{ text: value.text, end_record: value.end_record, end_input: value.end_input, found: found } }
 }
 struct EventGot { value: xml.Event, found: bool }
 struct XmlEvent { value: EventGot, failure: Failure }
 fn xml_next(state: *xml.Scanner) XmlEvent {
-  value := xml.next(state) catch err { return XmlEvent{ failure: of_parse(err) } }
-  return XmlEvent{ value: EventGot{ value: value, found: !state.ended } }
+  found := xml.next(state) catch err { return XmlEvent{ failure: of_parse(err) } }
+  return XmlEvent{ value: EventGot{ value: state.item, found: found } }
 }
 fn xml_stream(state: *xml.StreamScanner) XmlEvent {
-  value := xml.next_stream(state) catch err { return XmlEvent{ failure: of_io(err) } }
-  return XmlEvent{ value: EventGot{ value: value, found: !state.ended } }
+  found := xml.next_stream(state) catch err { return XmlEvent{ failure: of_io(err) } }
+  return XmlEvent{ value: EventGot{ value: state.item, found: found } }
 }
 fn callback_contracts() {
   scratch: [32]u8
@@ -159,7 +159,7 @@ fn callback_contracts() {
   check(!xr.value.found && xr.failure.kind == 1 && xr.failure.offset == 2)
   check(!xml_next(&xb).value.found)
   attr := xml.attributes(xml.Event{ attributes: " a=bad" })
-  check(attribute_failure(&attr).kind == 1 && attr.ended)
+  check(attribute_failure(&attr).kind == 1 && attr.failed)
   p := Probe{}
   w := xml.writer(io.Writer{ data: #cast(rawptr, &p), write: write })
   check(xml_start(&w, "").kind == 1 && p.calls == 0)
@@ -189,7 +189,7 @@ fn additional_contracts() {
   end := xml_next(&empty)
   check(!end.value.found && end.failure.kind == 0)
   attrs := xml.attributes(xml.Event{})
-  check(attribute_failure(&attrs).kind == 0 && attrs.ended)
+  check(attribute_failure(&attrs).kind == 0 && !(xml.next_attribute(&attrs) catch true))
   zero_field: csv.Field
   zero_event: xml.Event
   zero_attribute: xml.Attribute

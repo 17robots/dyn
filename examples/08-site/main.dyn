@@ -13,10 +13,10 @@ use "std/fs"
 use "core/html"
 use "core/io"
 use "std/console"
-use "heap/path"
+use "core/path"
 use "std/process"
 use "core/sort"
-use "heap/strings"
+use "core/strings"
 
 const MaxPageBytes: usize = 1 << 20
 const HexDigits: []const u8 = "0123456789abcdef"
@@ -119,7 +119,7 @@ fn build_page(source: str, output: str, file_name: str) Page!io.IoErr in region 
     target := path.join(output, page_name)
     try write_atomic_unique(target, html.output(&writer).bytes)
     in out {
-      return Page{ name: #clone(stem), title: #clone(title) }
+      return .{ name: #clone(stem), title: #clone(title) }
     }
   }
 }

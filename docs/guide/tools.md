@@ -67,7 +67,7 @@ show the edit. The key is the script's absolute path, the compiler, `DYN_SDK`, t
 the build options, so `--release` and debug programs are kept side by side. `--no-cache`
 builds into a temporary file and keeps nothing; `dyn cache clean` removes kept programs.
 
-On x86_64 Linux, a script that imports `heap/encoding/json`, `std/fs`, `std/net/http` and
+On x86_64 Linux, a script that imports `core/encoding/json`, `std/fs`, `std/net/http` and
 `std/process` (157 files) starts in 0.4 ms once kept, against 57 ms for the first run with an
 empty cache and 34 ms for a build that reuses cached objects, which is what every run did
 before. A one-file hello world: 0.3 ms kept, 15 ms on the first run.
@@ -164,13 +164,13 @@ names its replacement in the message even when no fix is possible.
 after upgrading, then work through what `check` still reports. When a std
 module moves, `use` of the old path names the new one and `dyn fix` rewrites
 it, keeping the old name with an alias when the new path ends differently.
-`std/unicode/text` moved into `heap/unicode` in 0.1.0-preview.48:
+`std/unicode/text` moved into `core/unicode`:
 
 ```text
-main.dyn:1:5: error: module 'std/unicode/text' moved to 'heap/unicode'; write use text "heap/unicode" to keep the name 'text'
+main.dyn:1:5: error: module 'std/unicode/text' moved to 'core/unicode'; write use text "core/unicode" to keep the name 'text'
  1 | use "std/unicode/text"
    |     ^~~~~~~~~~~~~~~~~~
- fix: replace '"std/unicode/text"' with 'text "heap/unicode"'
+ fix: replace '"std/unicode/text"' with 'text "core/unicode"'
 ```
 
 A member that moved to another module is rewritten with the `use` it needs
@@ -244,9 +244,10 @@ And it checks failure handling and handle ownership by shape:
 - A result tested for being empty (`text.len == 0`) before the state its
   call filled in is read. An empty result can be a success, such as an empty
   file; test the state's own flag.
-- A struct copied with `copy := original`, with both copies then passed by
-  mutable pointer to the same function, such as `fs.close(&file)` and
-  `fs.close(&copy)`. Whatever it releases is released twice.
+- A plain struct copied with `copy := original`, with both copies then passed by
+  mutable pointer to the same cleanup function (such as `close_handle(&h)` and
+  `close_handle(&copy)`). Built-in OS handles (`fs.File`, `net.Connection`, etc.)
+  are `nocopy struct`s, so copying them is already a compile error in `dyn check`.
 - A local's address, or a slice of a local array, stored through a
   parameter (`node.next = &item` where `node` is a parameter) or into memory
   allocated in an outer region (`#alloc(T)`). That memory outlives the
@@ -280,7 +281,8 @@ Dyn makes the common memory mistakes compile-time errors and catches the rest ch
 
 - `dyn check` rejects returning a local's address, storing it in a global,
   returning an `any` or error value that holds one, escaping an inner `region`
-  or `in x.mem` block, copying a `nocopy` `region`/`[..]T`/`map[K]V`, and
+  or `in x.mem` block, copying a `nocopy` `region`/`[..]T`/`map[K]V` or
+  `nocopy struct` (including OS handles like `fs.File` and `net.Connection`), and
   mutating a container while a local borrow is still used.
 - `dyn vet` flags memory & performance traps: dead `mem: region` fields, tiny
   `region`-owning structs in collections, unused `in region`, large static
@@ -341,16 +343,16 @@ whole-program tracing. Use one log per worker or synchronize externally.
 Build with `--region-stats` to measure per-region entries, peak/total bytes,
 OS mappings, and container resizes at exit.
 
-`slot_map.resolve` returns the live slot or the caller's read-only stub, so a
-stale handle reads as empty data instead of failing.
+`slot_map.resolve` returns `*T!`, failing cleanly on a stale handle instead of
+exposing stale storage.
 
 ## Capabilities and execution isolation
 
-`std/fs/capability` is Linux-only. `Directory` borrows a live directory descriptor;
+`std/fs/capability` is Linux-only. `Directory` is a `nocopy struct` borrowing a live directory descriptor;
 its default descriptor is invalid. The owner closes it after consumers finish.
 `read` permits one bounded read of a relative path beneath that directory, rejecting
 absolute paths, parent escapes and symlinks with Linux `openat2`. Unsupported kernels
-fail closed. It returns `Read(count)` or `Failed(errno)` and can record resource events.
+fail closed. It returns `usize!io.IoErr` and can record resource events.
 
 This interface does not restrict arbitrary native code: raw syscalls remain possible.
 For untrusted preview programs, use the separate runner:

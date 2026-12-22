@@ -7,7 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build' / ('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve()
-SOURCE = r'''use text "heap/text/template"
+SOURCE = r'''use text "core/text/template"
 use io "core/io"
 use fmt "core/fmt"
 use testing "std/testing"
@@ -116,7 +116,7 @@ fn main() {
 
 # Nonempty literals retain a region copy; storage exhaustion must panic rather
 # than return a portable parse failure. Keep each wrapper in its own process.
-PANIC_SOURCE = r'''use template "heap/PACKAGE/template"
+PANIC_SOURCE = r'''use template "core/PACKAGE/template"
 fn main() {
   storage: [1]u8
   region storage[..] {

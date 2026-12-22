@@ -28,7 +28,7 @@ def project(root, name, text):
 
 with tempfile.TemporaryDirectory(prefix='dyn-moves-media-') as temporary:
     # Merged modules: the use is rewritten, keeping the old name as an alias.
-    source = ('use "std/image/color"\nuse font_ui "std/font/ui"\nuse "std/ui/text"\nuse "heap/font"\n\n'
+    source = ('use "std/image/color"\nuse font_ui "std/font/ui"\nuse "std/ui/text"\nuse "core/font"\n\n'
               'fn main() {\n  _ = color.luminance(color.rgba(1, 2, 3, 4))\n'
               '  atlas: font.Atlas\n  _ = font_ui.atlas_renderer(&atlas)\n  _ = text.label\n}\n')
     merged = project(temporary, 'merged', source)
@@ -36,18 +36,18 @@ with tempfile.TemporaryDirectory(prefix='dyn-moves-media-') as temporary:
     assert checked.returncode == 1, checked.stderr
     assert ("module 'std/image/color' moved to 'core/image'; write use color \"core/image\" to keep the name "
             "'color'; its members keep their names") in checked.stderr, checked.stderr
-    assert "module 'std/font/ui' moved to 'heap/ui/font'; its members keep their names" in checked.stderr
-    assert "module 'std/ui/text' moved to 'heap/ui/font'" in checked.stderr, checked.stderr
+    assert "module 'std/font/ui' moved to 'core/ui/font'; its members keep their names" in checked.stderr
+    assert "module 'std/ui/text' moved to 'core/ui/font'" in checked.stderr, checked.stderr
     fixed = run('fix', str(merged))
     assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
     assert (merged / 'main.dyn').read_text() == source.replace(
         'use "std/image/color"', 'use color "core/image"').replace(
-        'use font_ui "std/font/ui"', 'use font_ui "heap/ui/font"').replace(
-        'use "std/ui/text"', 'use text "heap/ui/font"'), (merged / 'main.dyn').read_text()
+        'use font_ui "std/font/ui"', 'use font_ui "core/ui/font"').replace(
+        'use "std/ui/text"', 'use text "core/ui/font"'), (merged / 'main.dyn').read_text()
     assert run('check', str(merged)).returncode == 0
 
     # The codecs' Image is core/image's: the reference and the use are fixed.
-    source = ('use png "heap/image/png"\nuse qoi "heap/image/qoi"\n\n'
+    source = ('use png "core/image/png"\nuse qoi "core/image/qoi"\n\n'
               'fn main() {\n  a: png.Image\n  b: qoi.Image\n  _ = a\n  _ = b\n}\n')
     codecs = project(temporary, 'codecs', source)
     checked = run('check', str(codecs))
@@ -57,12 +57,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-moves-media-') as temporary:
     fixed = run('fix', str(codecs))
     assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
     assert (codecs / 'main.dyn').read_text() == source.replace(
-        'use qoi "heap/image/qoi"\n', 'use qoi "heap/image/qoi"\nuse "core/image"\n').replace(
+        'use qoi "core/image/qoi"\n', 'use qoi "core/image/qoi"\nuse "core/image"\n').replace(
         'png.Image', 'image.Image').replace('qoi.Image', 'image.Image'), (codecs / 'main.dyn').read_text()
     assert run('check', str(codecs)).returncode == 0
 
     # Removed members name their replacement and are left for a hand edit.
-    source = ('use "heap/compress/deflate"\nuse "core/hash"\n\nfn main() {\n  out: [64]u8\n  table: [16]usize\n'
+    source = ('use "core/compress/deflate"\nuse "core/hash"\n\nfn main() {\n  out: [64]u8\n  table: [16]usize\n'
               '  _ = deflate.deflate_fixed_chunk(out[..], "x", true, table[..])\n  _ = hash.checksum32("x")\n}\n')
     removed = project(temporary, 'removed', source)
     fixed = run('fix', str(removed))

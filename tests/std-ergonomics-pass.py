@@ -109,9 +109,12 @@ fn test_postgres_urls_and_tx_types() in region {
   check(c2.address == "localhost:5432" && c2.user == "" && c2.database == "mydb", "pg url 2 default port")
 
   bad := false
-  _ = pg.parse_url("mysql://localhost/db") catch {
-    bad = true
-    break pg.ConnectConfig{}
+  for {
+    _ = pg.parse_url("mysql://localhost/db") catch {
+      bad = true
+      break
+    }
+    break
   }
   check(bad, "pg url rejects bad scheme")
 }
@@ -134,12 +137,15 @@ fn test_redis_helpers_and_urls() in region {
   check(s == "hello", "get_str value")
 
   missing := false
-  _ = rd.get_str(&c, "k2") catch err {
-    case err {
-      .NotFound => { missing = true }
-      _ => {}
+  for {
+    _ = rd.get_str(&c, "k2") catch err {
+      case err {
+        .NotFound => { missing = true }
+        _ => {}
+      }
+      break
     }
-    break ""
+    break
   }
   check(missing, "get_str null -> NotFound")
 
@@ -157,12 +163,15 @@ fn test_http_client() in region {
   check(item.id == 42 && item.name == "widget", "client_get_json decoded")
 
   got_404 := false
-  _ = http.client_get_json<Item>("http://127.0.0.1:__PORT__/missing") catch err {
-    case err {
-      .NotFound => { got_404 = true }
-      _ => {}
+  for {
+    _ = http.client_get_json<Item>("http://127.0.0.1:__PORT__/missing") catch err {
+      case err {
+        .NotFound => { got_404 = true }
+        _ => {}
+      }
+      break
     }
-    break Item{}
+    break
   }
   check(got_404, "client_get_json 404 -> NotFound")
 

@@ -7,8 +7,7 @@
 //   free_next      free lists
 //
 // Nothing here allocates. A missing field is a compile error at the call.
-// Functions that can miss take a stub, usually a constant (`&nil_node`), and
-// return it instead of nil.
+// Pop functions return *T! and fail when the list is empty.
 
 // Singly linked stack through next.
 pub fn sll_stack_push<T>(first: **T, node: *T) {
@@ -16,10 +15,10 @@ pub fn sll_stack_push<T>(first: **T, node: *T) {
   first.* = node
 }
 
-// Pops the top node, or returns nil_node when the stack is empty.
-pub fn sll_stack_pop<T>(first: **T, nil_node: *const T) *T {
+// Pops the top node, or fails when the stack is empty.
+pub fn sll_stack_pop<T>(first: **T) *T! {
   node := first.*
-  if node == nil { return #cast(*T, nil_node) }
+  if node == nil { fail }
   first.* = node.next
   node.next = nil
   return node
@@ -40,10 +39,10 @@ pub fn sll_queue_push_front<T>(first, last: **T, node: *T) {
   }
 }
 
-// Pops the front node, or returns nil_node when the queue is empty.
-pub fn sll_queue_pop<T>(first, last: **T, nil_node: *const T) *T {
+// Pops the front node, or fails when the queue is empty.
+pub fn sll_queue_pop<T>(first, last: **T) *T! {
   node := first.*
-  if node == nil { return #cast(*T, nil_node) }
+  if node == nil { fail }
   first.* = node.next
   if first.* == nil {
     last.* = nil
@@ -109,11 +108,11 @@ pub fn free_push<T>(first_free: **T, node: *T) {
   first_free.* = node
 }
 
-// Takes a node back from the free list, or returns nil_node when it is empty.
-// The node keeps its old contents; clear it (mem.clear or slot_map.reset).
-pub fn free_pop<T>(first_free: **T, nil_node: *const T) *T {
+// Takes a node back from the free list, or fails when it is empty.
+// The node keeps its old contents; clear it (#init or slot_map.reset).
+pub fn free_pop<T>(first_free: **T) *T! {
   node := first_free.*
-  if node == nil { return #cast(*T, nil_node) }
+  if node == nil { fail }
   first_free.* = node.free_next
   node.free_next = nil
   return node

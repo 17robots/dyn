@@ -79,12 +79,12 @@ decoding at 10,791 and 338 ns.
 
 ## Findings
 
-- **Leak, fixed: base64.** `heap/encoding/base64` decoded each character with
+- **Leak, fixed: base64.** `core/encoding/base64` decoded each character with
   a chain of range comparisons and encoded through a 64-byte alphabet table.
   The traces showed both: decoding ran 5,367 to 5,975 instructions depending
   on the bytes, and encoding touched different table addresses. dudect did
   not see either (|t| about 1), since the branches predict well and the table
-  stays in cache. PEM keys pass through base64 (`heap/crypto/pem`), so
+  stays in cache. PEM keys pass through base64 (`core/crypto/pem`), so
   loading or writing a private key leaked its bytes to a cache or branch
   side channel. Both directions now compute each digit with masks; decoding
   takes eight characters at a time as one 64-bit word, with per-byte range

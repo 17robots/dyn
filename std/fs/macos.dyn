@@ -1,6 +1,6 @@
 #target(kernel: darwin)
 use io "core/io"
-use cstrings "heap/c"
+use cstrings "core/c"
 use "std/os/macos/sys"
 
 // A descriptor, or a negative code: -22 for a path that cannot be passed.

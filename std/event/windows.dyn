@@ -1,5 +1,5 @@
 #target(kernel: windows)
-use c "heap/c"
+use c "core/c"
 use "std/net/socket"
 use win "std/os/windows"
 use "std/dynlib"

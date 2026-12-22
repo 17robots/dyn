@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-cli-ergo-') as tmp:
         '  return u\n'
         '}\n'
         'fn caller_a() i64 {\n'
-        '  u := helper(User{ id: 1 }) catch { break User{ id: 0 } }\n'
+        '  u := helper(User{ id: 1 }) catch { return 0 }\n'
         '  return u.id\n'
         '}\n'
         'fn main() {\n'

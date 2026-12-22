@@ -8,9 +8,9 @@ import tempfile
 import private_display  # hides the desktop display; see tests/private_display.py
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE=r'''use box "heap/ui/box"
-use ui "heap/ui"
-use edit "heap/text/edit"
+SOURCE=r'''use box "core/ui/box"
+use ui "core/ui"
+use edit "core/text/edit"
 use bytes "core/bytes"
 use events "vendor/window/events"
 fn check(ok: bool, why: []const u8) { if !ok { #panic(why) } }

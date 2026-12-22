@@ -10,7 +10,7 @@ ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 MOCK=r'''use errors "core/io"
 use io "core/io"
-use c "heap/c"
+use c "core/c"
 use bytes "core/bytes"
 pub struct Window {display:rawptr,context:rawptr,handle:usize}
 context_error_display:rawptr

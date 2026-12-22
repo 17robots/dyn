@@ -10,7 +10,7 @@ checks:
 - a module path (`heap/mem`, `"std/fs"`, `heap/container/{array,map}`) names
   an SDK module or a directory of modules;
 - in a table row that starts with module paths, a short name after one
-  (`heap/compress/deflate`, `gzip`) names a sibling module;
+  (`core/compress/deflate`, `gzip`) names a sibling module;
 - `alias.member` and `path.member`, where alias is an SDK module's last path
   segment (or a `use` alias in the same block), name a pub declaration of
   that module (`member*` matches a prefix).
@@ -43,7 +43,7 @@ EXPECTED = {
     'docs/guide/brief.md': {'fmt.Printf'},
     # Placeholders and removed names in the table of how removals are diagnosed.
     'docs/guide/stability.md': {'std/old', 'std/new', 'std/a', 'std/b', 'math.wrapping_add', 'heap/text/mdesk',
-                                'heap/encoding/json/read'},
+                                'core/encoding/json/read'},
     # A removed API that `dyn fix` rewrites, and the old module path it moves.
     'docs/guide/tools.md': {'math.wrapping_add', 'mem.push_bytes_uninit', 'std/unicode/text'},
     # The wrong-layer guess the compiler corrects.
@@ -162,7 +162,7 @@ for document in documents():
                        for path in candidates):
                 failures.append(f'{relative}:{line(match.start())}: {alias}.{member} is not in '
                                 f'{" or ".join(candidates)}')
-    # Table rows: `heap/compress/deflate`, `gzip` names heap/compress/gzip.
+    # Table rows: `core/compress/deflate`, `gzip` names core/compress/gzip.
     for number, row in enumerate(text.splitlines(), 1):
         cell = row.split('|')[1] if row.startswith('| `') else ''
         names = re.findall(r'`([^`]+)`', cell)

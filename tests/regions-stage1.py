@@ -578,9 +578,13 @@ struct Pair {
 
 fn good_clone(src: *const Node) *Node in region {
   out := #alloc(Node)
+  text: str = ""
+  if src.text.len > 0 {
+    text = #clone(src.text)
+  }
   out.* = .{
     kind: src.kind,
-    text: if src.text.len > 0 { #clone(src.text) } else { "" },
+    text: text,
     ext: nil,
   }
   return out

@@ -9,8 +9,8 @@ use socket "std/net/socket"
 // `active` makes zeroed storage a closed handle; descriptor 0 is a valid descriptor.
 // Connections and listeners are plain values, like files: copy them freely
 // and close them once.
-pub struct Connection { descriptor: isize, active: bool }
-pub struct Listener { descriptor: isize, active: bool }
+pub nocopy struct Connection { descriptor: isize, active: bool }
+pub nocopy struct Listener { descriptor: isize, active: bool }
 
 // Every call that can fail returns T!io.IoErr. A closed Connection or
 // Listener fails with InvalidInput.

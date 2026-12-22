@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Platform-neutral text algorithms: core/text/fuzzy scoring and positions,
-heap/text/diff line diffs (checked against a reference: every diff applies,
+core/text/diff line diffs (checked against a reference: every diff applies,
 exact diffs are shortest, the edit bound holds and scratch_bytes is enough),
 core/text/position line/column offsets in bytes, UTF-16 units and code
-points, core/encoding/jsonrpc Content-Length framing, heap/net/url file URIs
+points, core/encoding/jsonrpc Content-Length framing, core/net/url file URIs
 for Posix and Windows paths, and utf8.truncate. Each program checks for
 Linux, macOS and Windows on x86_64 and aarch64, then runs on this host."""
 import os
@@ -196,7 +196,7 @@ for _ in range(250):
     new = b''.join(rng.choice([b'a\n', b'b\n', b'c\n', b'\n', b'd\n']) for _ in range(rng.randint(0, 12)))
     cases.append((old, new, rng.choice([0, 1, 2, 3, 5, 8, 100, 100, 100])))
 
-DIFF = r'''use diff "heap/text/diff"
+DIFF = r'''use diff "core/text/diff"
 use "std/console"
 use "core/panic"
 const Olds: [COUNT][]const u8 = [
@@ -415,7 +415,7 @@ fn main() {
 '''
 run('jsonrpc', JSONRPC)
 
-URL = r'''use url "heap/net/url"
+URL = r'''use url "core/net/url"
 use parse "core/parse"
 use "core/bytes"
 use testing "std/testing"

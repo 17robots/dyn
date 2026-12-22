@@ -49,10 +49,10 @@ def fixture(long_loca=False, cmap12=False):
         body += data; offset += len(data)
     return u32(0x10000)+u16(len(tables))+b'\0'*6+directory+body,positions
 
-SOURCE = r'''use font "heap/font"
-use ui_font "heap/ui/font"
-use ui "heap/ui"
-use software "heap/ui/software"
+SOURCE = r'''use font "core/font"
+use ui_font "core/ui/font"
+use ui "core/ui"
+use software "core/ui/software"
 use parse "core/parse"
 fn check(ok: bool) { if !ok { #panic("font contract") } }
 fn region_used() usize in region out {

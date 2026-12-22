@@ -53,12 +53,12 @@ pub fn handle_of<T>(slots: []T, node: *const T) Handle {
   return Handle{ index: #cast(u32, index), generation: node.generation }
 }
 
-// The live slot the handle was made for, or nil_node when the handle is stale,
+// The live slot the handle was made for, or fails when the handle is stale,
 // zero, or out of range.
-pub fn resolve<T>(slots: []T, handle: Handle, nil_node: *const T) *T {
+pub fn resolve<T>(slots: []T, handle: Handle) *T! {
   index := #cast(usize, handle.index)
   if index >= slots.len || handle.generation % 2 == 0 || slots[index].generation != handle.generation {
-    return #cast(*T, nil_node)
+    fail
   }
   return &slots[index]
 }

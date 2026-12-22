@@ -14,7 +14,7 @@ use "./stack"
 use "core/bufio"
 use "std/console"
 use "core/parse"
-use "heap/strings"
+use "core/strings"
 
 nocopy struct Editor {
   lines: [..]str,
@@ -86,7 +86,7 @@ fn arguments(rest: str, has_rest: bool, wants_line: bool, wants_text: bool) Argu
     trimmed := trim_leading_space(rest)
     sep := find_separator(trimmed)
     number := parse.value<u64>(trimmed[..sep]) catch 0
-    if number == 0 { return Arguments{} }
+    if number == 0 { return .{} }
     result.line = #cast(usize, number)
     if sep < trimmed.len {
       result.text = trimmed[sep + 1..]
@@ -97,8 +97,8 @@ fn arguments(rest: str, has_rest: bool, wants_line: bool, wants_text: bool) Argu
     }
   }
   if wants_text {
-    if !has_text { return Arguments{} }
-  } else if strings.trim(result.text).len > 0 { return Arguments{} }
+    if !has_text { return .{} }
+  } else if strings.trim(result.text).len > 0 { return .{} }
   return result
 }
 
@@ -119,14 +119,14 @@ fn run(editor: *Editor, line: str) in region {
     "add" => {
       a := arguments(rest, has_rest, false, true)
       if a.valid {
-        perform(editor, .Insert(LineText{ index: count, text: #clone(a.text) }))
+        perform(editor, .Insert(.{ index: count, text: #clone(a.text) }))
         return
       }
     }
     "insert" => {
       a := arguments(rest, has_rest, true, true)
       if a.valid && a.line <= count + 1 {
-        perform(editor, .Insert(LineText{ index: a.line - 1, text: #clone(a.text) }))
+        perform(editor, .Insert(.{ index: a.line - 1, text: #clone(a.text) }))
         return
       }
     }
@@ -134,7 +134,7 @@ fn run(editor: *Editor, line: str) in region {
       a := arguments(rest, has_rest, true, false)
       if a.valid && a.line <= count {
         index := a.line - 1
-        perform(editor, .Delete(LineText{ index: index, text: editor.lines[index] }))
+        perform(editor, .Delete(.{ index: index, text: editor.lines[index] }))
         return
       }
     }

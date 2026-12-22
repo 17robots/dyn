@@ -58,7 +58,7 @@ use "std/console"
 use "core/slice"
 use time "std/time"
 use bytes "core/bytes"
-use strings "heap/strings"
+use strings "core/strings"
 use event "std/event"
 const Helper: str = HELPER_PATH
 const Fixture: str = FIXTURE_PATH

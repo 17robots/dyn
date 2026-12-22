@@ -16,7 +16,7 @@
 
 #no_race_check
 use io "core/io"
-use c "heap/c"
+use c "core/c"
 
 pub struct Env {
   pointer: rawptr,

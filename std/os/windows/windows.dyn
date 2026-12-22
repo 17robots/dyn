@@ -1,7 +1,7 @@
 #target(kernel: windows)
 
 #no_race_check
-use cstrings "heap/c"
+use cstrings "core/c"
 use utf16 "core/unicode/utf16"
 use "core/io"
 use atomic "core/sync/atomic"

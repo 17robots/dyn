@@ -10,11 +10,11 @@ def run(*args, ok=True, **kwargs):
 with tempfile.TemporaryDirectory(prefix='dyn-performance-') as directory:
     root = Path(directory); src=root/'src'; src.mkdir()
     body=['use bytes "core/bytes"', 'use search "core/bytes/search"', 'use t "std/testing"',
-          '''use chain "heap/container/chain"
+          '''use chain "core/container/chain"
 use hash "core/hash"
 use io "core/io"
 use bufio "core/bufio"
-use builder "heap/strings"
+use builder "core/strings"
 struct Sink { calls: usize, used: usize, fail_after: usize, fail: bool, bytes: [64]u8 }
 struct Entry { key: []const u8, hash: u64, hash_next: *Entry, bytes: [1]u8, value: usize }
 const nil_entry: Entry = Entry{}
@@ -108,13 +108,13 @@ fn main() {''']
     }
     key: [1]u8
     for i in 0..30 { key[0] = #cast(u8, i)
-      found := chain.find(names, hash.siphash13(3, key[..]), key[..], &nil_entry)
+      found := chain.find(names, hash.siphash13(3, key[..]), key[..]) catch { #panic("find") }
       t.expect(found.value == i, "values")
       if i % 2 == 0 { t.expect(chain.remove(names, found), "deletion") }
     }
     for i in 0..30 { key[0] = #cast(u8, i)
-      found := chain.find(names, hash.siphash13(3, key[..]), key[..], &nil_entry)
-      t.expect((found == &nil_entry) == (i % 2 == 0), "removed entries miss")
+      found := chain.find(names, hash.siphash13(3, key[..]), key[..]) catch nil
+      t.expect((found == nil) == (i % 2 == 0), "removed entries miss")
     }
   }
   values: [10]i64 = [10,9,8,7,6,5,4,3,2,1]

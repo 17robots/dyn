@@ -74,14 +74,15 @@ fn main() i32 {
         if column >= Columns {
           column = Columns - 1 // extra fields are read and counted, not kept
         }
-        field := csv.next(&scan, storage[column][..]) catch {
+        more := csv.next(&scan, storage[column][..]) catch {
           console.eprintln("ledger: {}:{}: not valid CSV", path, line)
           return 1
         }
-        if scan.ended {
+        if !more {
           ended = true
           break
         }
+        field := scan.item
         fields[column] = field.text
         count += 1
         record_ended = field.end_record

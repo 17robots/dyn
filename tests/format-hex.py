@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """{x} in print templates: lowercase hexadecimal of an integer's bits at its
-width, through heap/io, heap/fmt and heap/strings, debug and release, on the
+width, through heap/io, heap/fmt and core/strings, debug and release, on the
 host and riscv64 bare metal (QEMU, when installed); a non-integer prints
 {!spec 'x' on bool: true} from a template made at run time; dyn vet counts {x} as
 a hole and names the non-integer."""
@@ -15,7 +15,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 SOURCE = '''use "std/console"
 use "core/fmt"
-use "heap/strings"
+use "core/strings"
 
 fn main() {
   console.println("0x{x} {x} {x} {x} {x} {} {{x}}", #cast(u64, 0x1f40), #cast(u8, 255), #cast(i8, -1), #cast(i32, -2),

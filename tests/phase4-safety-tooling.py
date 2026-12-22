@@ -175,7 +175,7 @@ for src in cfg_escape_positives:
 
 # 4. Built-in regions & pool handles under --check-memory
 pool_handle_src = """
-use pool "heap/container/pool"
+use pool "core/container/pool"
 
 struct Node { val: i64 }
 
@@ -189,9 +189,12 @@ fn main() {
     pool.remove(&p, h)
     if pool.is_live(&p, h) { #panic("expected stale handle after remove") }
     stale := false
-    _ = pool.get(&p, h) catch {
-      stale = true
-      break Node{}
+    for {
+      _ = pool.get(&p, h) catch {
+        stale = true
+        break
+      }
+      break
     }
     if !stale { #panic("expected Missing after remove") }
   }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""heap/container/pool: generation-checked handles find stale use (debug and release)."""
+"""core/container/pool: generation-checked handles find stale use (debug and release)."""
 import os
 from pathlib import Path
 import subprocess
@@ -9,8 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
 PROGRAM = '''use bytes "core/bytes"
-use pool "heap/container/pool"
-use strings "heap/strings"
+use pool "core/container/pool"
+use strings "core/strings"
 
 struct Enemy {
   hp: i32,
@@ -190,7 +190,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-pool-') as temporary:
                         *(['--release'] if release else [])], check=True, timeout=90)
         subprocess.run([str(output)], check=True, timeout=10)
     # A get through a stale handle that is not handled is a compile error.
-    (project / 'main.dyn').write_text('use pool "heap/container/pool"\n\nfn main() {\n  region {\n    p := pool.make<i32>(1)\n    x := pool.get(&p, pool.Handle{})\n    _ = x\n  }\n}\n')
+    (project / 'main.dyn').write_text('use pool "core/container/pool"\n\nfn main() {\n  region {\n    p := pool.make<i32>(1)\n    x := pool.get(&p, pool.Handle{})\n    _ = x\n  }\n}\n')
     result = subprocess.run([DYN, 'check', str(project), '--no-cache'], capture_output=True, text=True, timeout=30)
     assert result.returncode != 0, result.stderr
 print('PASS pool: add/get/get_ref/remove/clear, stale and reused handles Missing, Full, walk, retired generations (debug/release)')

@@ -87,7 +87,7 @@ use sdl "vendor/sdl3"
 use backend "vendor/sdl3/microui"
 use "std/os/linux"
 use "std/console"
-use "heap/strings"
+use "core/strings"
 use "core/bytes"
 use "std/time"
 fn main() {
@@ -158,7 +158,7 @@ fn main() {
     'audio-playback': r'''use audio "vendor/miniaudio"
 use "std/os/linux"
 use "std/console"
-use "heap/strings"
+use "core/strings"
 use "core/bytes"
 use "std/time"
 fn sound_fails(engine: rawptr, path: []const u8) bool {

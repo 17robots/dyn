@@ -1,10 +1,10 @@
-use "heap/encoding/json"
+use "core/encoding/json"
 use "std/fs"
 use "std/console"
 use "core/parse"
-use "heap/path"
+use "core/path"
 use "std/process"
-use "heap/strings"
+use "core/strings"
 
 // Reads the whole-number "port" of the JSON file at path into value. On
 // failure prints one line that says why and returns false.

@@ -325,22 +325,28 @@ fn test_query_as_and_param_as() {
   check(page == 3, "query_as value")
 
   missing_ok := false
-  _ = http.query_as<u32>(&req, "missing") catch err {
-    case err {
-      .NotFound => { missing_ok = true }
-      _ => {}
+  for {
+    _ = http.query_as<u32>(&req, "missing") catch err {
+      case err {
+        .NotFound => { missing_ok = true }
+        _ => {}
+      }
+      break
     }
-    break 0
+    break
   }
   check(missing_ok, "query_as missing -> NotFound")
 
   bad_ok := false
-  _ = http.query_as<u32>(&req, "bad") catch err {
-    case err {
-      .InvalidInput => { bad_ok = true }
-      _ => {}
+  for {
+    _ = http.query_as<u32>(&req, "bad") catch err {
+      case err {
+        .InvalidInput => { bad_ok = true }
+        _ => {}
+      }
+      break
     }
-    break 0
+    break
   }
   check(bad_ok, "query_as bad -> InvalidInput")
 
@@ -348,12 +354,15 @@ fn test_query_as_and_param_as() {
   check(def == 99, "query_as_or fallback")
 
   bad_or_ok := false
-  _ = http.query_as_or<u32>(&req, "bad", 99) catch err {
-    case err {
-      .InvalidInput => { bad_or_ok = true }
-      _ => {}
+  for {
+    _ = http.query_as_or<u32>(&req, "bad", 99) catch err {
+      case err {
+        .InvalidInput => { bad_or_ok = true }
+        _ => {}
+      }
+      break
     }
-    break 0
+    break
   }
   check(bad_or_ok, "query_as_or malformed still fails")
 }

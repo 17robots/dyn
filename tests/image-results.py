@@ -9,8 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get("DYN", ROOT / "build/dyn-release")).resolve()
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
 SOURCE = r'''
-use png "heap/image/png"
-use qoi "heap/image/qoi"
+use png "core/image/png"
+use qoi "core/image/qoi"
 use image "core/image"
 use io "core/io"
 use parse "core/parse"
@@ -134,8 +134,8 @@ with tempfile.TemporaryDirectory(prefix="dyn-image-results-") as directory:
         print("PASS image result contracts " + mode, flush=True)
 
 # Fixed region exhaustion is a programming error, not an external-input result.
-PANIC_SOURCE = '''use png "heap/image/png"
-use qoi "heap/image/qoi"
+PANIC_SOURCE = '''use png "core/image/png"
+use qoi "core/image/qoi"
 fn main() {
   backing: [1]u8
   region backing[..] {

@@ -508,52 +508,61 @@ fn pool_connect_addr(family: usize, address: []const u8, timeout_ns: i64) net.Co
   return net.connection_from_descriptor(fd)
 }
 
+fn try_parse_ipv6_literal(host: str, out: *dns.Ipv6) bool {
+  out.* = dns.parse_ipv6_literal(host) catch { return false }
+  return true
+}
+
+fn is_ipv4_literal_host(host: str) bool {
+  _ = dns.parse_ipv4_literal(host) catch { return false }
+  return true
+}
+
+fn pool_resolve_ipv4_or_empty(pool: *const ClientPool, host: str, last_err: *io.IoErr) []dns.Ipv4 in region {
+  empty4: []dns.Ipv4
+  return pool_resolve_ipv4(pool, host) catch err {
+    last_err.* = err
+    return empty4
+  }
+}
+
+fn pool_resolve_ipv6_or_empty(pool: *const ClientPool, host: str, last_err: *io.IoErr) []dns.Ipv6 in region {
+  empty6: []dns.Ipv6
+  return pool_resolve_ipv6(pool, host) catch err {
+    if last_err.* == .NotFound { last_err.* = err }
+    return empty6
+  }
+}
+
 fn pool_connect_tcp(pool: *const ClientPool, host: str, port: u16) net.Connection!io.IoErr {
   // Direct IPv6 literal (e.g. "::1" from "http://[::1]:8080/").
-  has_ip6 := true
-  ip6_lit := dns.parse_ipv6_literal(host) catch {
-    has_ip6 = false
-    break dns.Ipv6{}
-  }
-  if has_ip6 {
+  ip6_lit: dns.Ipv6
+  if try_parse_ipv6_literal(host, &ip6_lit) {
     addr6 := socket.ipv6(ip6_lit.bytes, port, 0)
     return try pool_connect_addr(socket.AddressFamilyIpv6, addr6.bytes[..], pool.timeout_ns)
   }
   // Try IPv4 first (literal, hosts, A record), then fall back to IPv6 (hosts, AAAA record).
   region scratch {
     last_err: io.IoErr = .NotFound
-    empty4: []dns.Ipv4
-    ips4 := pool_resolve_ipv4(pool, host) catch err {
-      last_err = err
-      break empty4
-    }
+    ips4 := pool_resolve_ipv4_or_empty(pool, host, &last_err)
     for ip in ips4 {
       addr := socket.ipv4(ip.a, ip.b, ip.c, ip.d, port)
       c := pool_connect_addr(socket.AddressFamilyIpv4, addr.bytes[..], pool.timeout_ns) catch err {
         last_err = err
         continue
       }
-      return c
+      return #take(&c)
     }
     // Don't attempt IPv6 DNS lookup on an IPv4 literal.
-    is_ip4 := true
-    _ = dns.parse_ipv4_literal(host) catch {
-      is_ip4 = false
-      break dns.Ipv4{}
-    }
-    if !is_ip4 {
-      empty6: []dns.Ipv6
-      ips6 := pool_resolve_ipv6(pool, host) catch err {
-        if last_err == .NotFound { last_err = err }
-        break empty6
-      }
+    if !is_ipv4_literal_host(host) {
+      ips6 := pool_resolve_ipv6_or_empty(pool, host, &last_err)
       for ip6 in ips6 {
         addr6 := socket.ipv6(ip6.bytes, port, 0)
         c := pool_connect_addr(socket.AddressFamilyIpv6, addr6.bytes[..], pool.timeout_ns) catch err {
           last_err = err
           continue
         }
-        return c
+        return #take(&c)
       }
     }
     fail last_err
@@ -623,7 +632,8 @@ fn pool_acquire(pool: *ClientPool, host: str, port: u16, secure: bool) AcquiredC
   e.port = port
   e.secure = secure
   e.active = false
-  e.conn = conn
+  e.conn = #take(&conn)
+  errdefer net.connection_close(&e.conn)
   e.tls = nil
   e.custom_tls = false
   e.transport = TlsTransport{}

@@ -10,11 +10,11 @@ DYN = os.environ.get('DYN', str(ROOT / 'build/dyn-release'))
 ENV = {**os.environ, 'DYN_SDK': str(ROOT)}
 
 SRC = r'''
-use "heap/strings"
+use "core/strings"
 use "core/fmt"
 use "core/io"
 use "core/panic"
-use "heap/encoding/json"
+use "core/encoding/json"
 use "std/console"
 
 distinct type Port = u16
@@ -84,9 +84,12 @@ fn main() {
 
     // Type mismatch fails cleanly
     bad_ok := false
-    _ = json.unmarshal<User>(`{"id": "not-a-number"}`) catch {
-      bad_ok = true
-      break User{}
+    for {
+      _ = json.unmarshal<User>(`{"id": "not-a-number"}`) catch {
+        bad_ok = true
+        break
+      }
+      break
     }
     panic.assert(bad_ok, "expected error on wrong field type")
 

@@ -1209,7 +1209,19 @@ static bool win64_scalar_size(const DynIrProgram *ir,DynType type) {
   uint32_t size,alignment;
   return layout(ir,type,&size,&alignment,0) && (size==1 || size==2 || size==4 || size==8);
 }
+/* Small fallible payload enums (T!E up to 24 bytes on 64-bit targets) are
+   internal to Dyn (never C ABI) and return packed into 1-3 GP registers:
+   RAX/RDX/RCX on x86-64 (SysV & Win64), x0/x1/x2 on AArch64, a0/a1/a2 on RV64. */
+static bool fallible_reg_return(const BackendContext *ctx, const DynIrProgram *ir, DynType type, uint32_t *size_out) {
+  if (ctx->rv32 || ctx->t32 || !payload_enum(ir, type)) return false;
+  if (!ir->enums[type - DYN_TYPE_ENUM_BASE].fallible) return false;
+  uint32_t size, alignment;
+  if (!layout(ir, type, &size, &alignment, 0) || !size || size > 24) return false;
+  if (size_out) *size_out = size;
+  return true;
+}
 static bool abi_memory(const BackendContext *ctx,const DynIrProgram *ir,DynType type) {
+  if (fallible_reg_return(ctx, ir, type, NULL)) return false;
   if (dyn_type_is_simd(type)) return true;
   if (ctx->t32) {
     DynType element; unsigned count; uint32_t size,alignment;
@@ -2057,22 +2069,50 @@ static bool call_with(BackendContext *ctx, const DynIrProgram *ir, const DynIrFu
   if (raw_aggregate(ir,e->type)) {
     DynExprId id=(DynExprId)(e-ir->expressions); if (!ctx->temporary_offsets[id]) return false;
     if (!sret) {
-      if (ctx->a64 || ctx->rv64 || ctx->rv32 || ctx->t32) return false; /* These targets return raw aggregates through memory. */
-      ArrayPart *leaves=ctx->call_leaves; unsigned count=0,gp=0,fp=0;
-      if (!array_parts(ir,e->type,0,leaves,&count,0)) return false;
-      /* Preserve the three GP/two SSE return registers before scratch loads. */
-      CODE(0x50,0x52,0x51,0x66,0x49,0x0f,0x7e,0xc2,0x41,0x52,0x66,0x49,0x0f,0x7e,0xca,0x41,0x52); ctx->stack_slots+=5;
-      for (unsigned part=0;part<count;++part) {
-        DynType type=leaves[part].type; uint32_t at=ctx->temporary_offsets[id]+leaves[part].offset;
-        if (float_type(type) && fp>=2) {
-          byte(ctx, type==DYN_TYPE_F32?0xd9:0xdd); byte(ctx, 0x9d); word(ctx, at); ++fp;
+      uint32_t fsize = 0;
+      if (fallible_reg_return(ctx, ir, e->type, &fsize)) {
+        unsigned words = (fsize + 7) / 8;
+        if (ctx->rv64) {
+          rv_address(ctx, 13, 8, (int32_t)ctx->temporary_offsets[id]);
+          for (unsigned i = 0; i < words; ++i) {
+            unsigned bytes = fsize - i * 8 > 8 ? 8 : fsize - i * 8;
+            rv_move(ctx, 15, 10 + i);
+            rv_store_chunk(ctx, i * 8, bytes);
+          }
+        } else if (ctx->a64) {
+          isa_lea(ctx, R_DI, ctx->temporary_offsets[id]);
+          for (unsigned i = 0; i < words; ++i) {
+            unsigned bytes = fsize - i * 8 > 8 ? 8 : fsize - i * 8;
+            a64_word(ctx, 0xaa0003e0u | i << 16 | (uint32_t)a64_reg[R_10]); /* mov x11, x<i> */
+            isa_store_chunk(ctx, i * 8, bytes);
+          }
         } else {
-          unsigned from=float_type(type)?3+fp++:gp++;
-          isa_peek(ctx, R_A, 4-from); normalize(ctx, type);
-          isa_lea(ctx, R_11, at); store_memory(ctx, type);
+          static const Reg regs[3] = {R_A, R_D, R_C};
+          isa_lea(ctx, R_DI, ctx->temporary_offsets[id]);
+          for (unsigned i = 0; i < words; ++i) {
+            unsigned bytes = fsize - i * 8 > 8 ? 8 : fsize - i * 8;
+            isa_move(ctx, R_10, regs[i]);
+            isa_store_chunk(ctx, i * 8, bytes);
+          }
         }
+      } else {
+        if (ctx->a64 || ctx->rv64 || ctx->rv32 || ctx->t32) return false; /* These targets return raw aggregates through memory. */
+        ArrayPart *leaves=ctx->call_leaves; unsigned count=0,gp=0,fp=0;
+        if (!array_parts(ir,e->type,0,leaves,&count,0)) return false;
+        /* Preserve the three GP/two SSE return registers before scratch loads. */
+        CODE(0x50,0x52,0x51,0x66,0x49,0x0f,0x7e,0xc2,0x41,0x52,0x66,0x49,0x0f,0x7e,0xca,0x41,0x52); ctx->stack_slots+=5;
+        for (unsigned part=0;part<count;++part) {
+          DynType type=leaves[part].type; uint32_t at=ctx->temporary_offsets[id]+leaves[part].offset;
+          if (float_type(type) && fp>=2) {
+            byte(ctx, type==DYN_TYPE_F32?0xd9:0xdd); byte(ctx, 0x9d); word(ctx, at); ++fp;
+          } else {
+            unsigned from=float_type(type)?3+fp++:gp++;
+            isa_peek(ctx, R_A, 4-from); normalize(ctx, type);
+            isa_lea(ctx, R_11, at); store_memory(ctx, type);
+          }
+        }
+        CODE(0x48,0x83,0xc4,40); ctx->stack_slots-=5;
       }
-      CODE(0x48,0x83,0xc4,40); ctx->stack_slots-=5;
     }
     isa_lea(ctx, R_A, ctx->temporary_offsets[id]);
   } else if (dyn_type_is_struct(e->type)) {
@@ -2491,6 +2531,34 @@ static void return_value(BackendContext *ctx, DynType type) {
       isa_store_chunk(ctx, part*8, bytes);
     }
     isa_move(ctx, R_A, R_DI);
+  }
+  uint32_t fsize = 0;
+  if (!sret && fallible_reg_return(ctx, ir, type, &fsize)) {
+    unsigned words = (fsize + 7) / 8;
+    if (ctx->rv64) {
+      rv_move(ctx, 16, 10);
+      for (unsigned i = 0; i < words; ++i) {
+        unsigned bytes = fsize - i * 8 > 8 ? 8 : fsize - i * 8;
+        rv_load_chunk(ctx, i * 8, bytes);
+        rv_move(ctx, 10 + i, 15);
+      }
+    } else if (ctx->a64) {
+      isa_move(ctx, R_11, R_A);
+      for (unsigned i = 0; i < words; ++i) {
+        unsigned bytes = fsize - i * 8 > 8 ? 8 : fsize - i * 8;
+        load_chunk(ctx, i * 8, bytes);
+        a64_word(ctx, 0xaa0003e0u | (uint32_t)a64_reg[R_10] << 16 | i); /* mov x<i>, x11 */
+      }
+    } else {
+      static const Reg regs[3] = {R_A, R_D, R_C};
+      isa_move(ctx, R_11, R_A);
+      for (unsigned i = 0; i < words; ++i) {
+        unsigned bytes = fsize - i * 8 > 8 ? 8 : fsize - i * 8;
+        load_chunk(ctx, i * 8, bytes);
+        isa_move(ctx, regs[i], R_10);
+      }
+    }
+    isa_return(ctx); return;
   }
   if (ctx->rv64 && aggregate(ir,type) && !sret) {if(!rv_struct_registers(ctx,ir,type,0,true))ctx->text.failed=true;isa_return(ctx);return;}
   if (ctx->rv32 && aggregate(ir,type) && !sret) {

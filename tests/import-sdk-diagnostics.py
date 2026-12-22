@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-sdk-diagnostic-') as temporary:
         else:
             assert 'does not resolve inside project root' in result.stderr, result.stderr
             assert 'selected Dyn SDK' not in result.stderr, result.stderr
-    check('heap/ui/box', True)
+    check('core/ui/box', True)
     check('vendor/window/native', True)
     check('./missing', False)
     check('missing', False)

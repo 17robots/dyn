@@ -13,8 +13,8 @@ ENV = dict(os.environ, DYN_SDK=str(ROOT))
 
 SOURCE = r'''
 use bytes "core/bytes"
-use json "heap/encoding/json"
-use flags "heap/flags"
+use json "core/encoding/json"
+use flags "core/flags"
 use console "std/console"
 
 fn check(ok: bool, msg: str) {
@@ -22,11 +22,11 @@ fn check(ok: bool, msg: str) {
 }
 
 fn classify(word: str) i32 {
-  return case word {
-    "alpha" => 1
-    "beta", "gamma" => 2
-    "" => 0
-    _ => -1
+  case word {
+    "alpha" => return 1
+    "beta", "gamma" => return 2
+    "" => return 0
+    _ => return -1
   }
 }
 

@@ -11,7 +11,7 @@ import tempfile
 import tomllib
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-CLI='''use toml "heap/encoding/toml"
+CLI='''use toml "core/encoding/toml"
 use "std/console"
 use parse "core/parse"
 use fs "std/fs"
@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-toml-') as directory:
   for failure in failures:print(failure)
   raise SystemExit(f'{len(failures)} of {len(cases)} TOML cases failed')
  portable=work/'portable';portable.mkdir()
- probe='use toml "heap/encoding/toml"\nfn encode_fails(root: *const toml.Value) bool in region {\n _ = toml.encode(root) catch { return true }\n return false\n}\nfn main() {\n region {\n  source: ['+str(len(VALID[2]))+']u8 = ['+','.join(map(str,VALID[2]))+']\n  root := toml.parse(source[..]) catch { #panic("parse") }\n  encoded := toml.encode(root) catch { #panic("encode") }\n  _ = toml.parse(encoded) catch { #panic("reparse") }\n  cycle := toml.Value{kind:toml.Kind.Table}\n  child := toml.Value{kind:toml.Kind.String,key:"x"}\n  child.next = &child\n  cycle.first = &child\n  if !encode_fails(&cycle) { #panic("cycle") }\n }\n}\n'
+ probe='use toml "core/encoding/toml"\nfn encode_fails(root: *const toml.Value) bool in region {\n _ = toml.encode(root) catch { return true }\n return false\n}\nfn main() {\n region {\n  source: ['+str(len(VALID[2]))+']u8 = ['+','.join(map(str,VALID[2]))+']\n  root := toml.parse(source[..]) catch { #panic("parse") }\n  encoded := toml.encode(root) catch { #panic("encode") }\n  _ = toml.parse(encoded) catch { #panic("reparse") }\n  cycle := toml.Value{kind:toml.Kind.Table}\n  child := toml.Value{kind:toml.Kind.String,key:"x"}\n  child.next = &child\n  cycle.first = &child\n  if !encode_fails(&cycle) { #panic("cycle") }\n }\n}\n'
  (portable/'main.dyn').write_text(probe)
  for target in ('aarch64-linux','riscv64-linux','x86_64-macos','aarch64-macos','x86_64-windows','aarch64-windows','wasm32-wasi'):
   output=work/target

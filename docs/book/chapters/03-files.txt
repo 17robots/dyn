@@ -15,11 +15,11 @@ Every fallible call must be handled explicitly at the call site:
 | --- | --- |
 | `x := try f()` | Unwrap `x`, or immediately return the error from the current function |
 | `x := f() catch fallback` | Unwrap `x`, or use `fallback` if `f()` failed |
-| `x := f() catch err { ... }` | Inspect `err` in a block; `return`, `continue`, `break`, or `break value` |
+| `x := f() catch err { ... }` | Inspect `err` in a block; must exit with `return`, `fail`, `break`, `continue`, or `#panic` |
 | `fail .NotFound` | Return an error from the current fallible function |
 
 # Streaming a file with defer
-`process.start()` gives a program its command-line arguments (`program.args`, each a `str`, backed by `program.mem`). `defer` schedules a cleanup statement to run whenever the enclosing function exits — whether by normal `return`, `try`, or `fail`.
+`process.start()` gives a program its command-line arguments (`program.args`, each a `str`, backed by `program.mem`). `defer` schedules a cleanup statement to run whenever the enclosing block exits — whether by fall-through, `return`, `break`, `continue`, `try`, or `fail`.
 
 ```dyn
 use "std/console"
@@ -60,17 +60,17 @@ fn main() i32 {
 
 # Walking through it
 ## Slices and explicit borrowing
-Strings in Dyn are plain byte slices: `[]const u8` (immutable) or `[]u8` (mutable). In `count_lines`, `chunk: [4096]u8` lives on the stack and is reused on every iteration of `for`. Writing `chunk[..]` explicitly borrows the fixed array as a slice `[]u8`; slicing `chunk[..count]` narrows the view to just the bytes `fs.read` actually read.
+Text in Dyn is immutable `str` (which coerces to read-only `[]const u8`), and mutable byte buffers are `[]u8`. In `count_lines`, `chunk: [4096]u8` lives on the stack and is reused on every iteration of `for`. Writing `chunk[..]` explicitly borrows the fixed array as a slice `[]u8`; slicing `chunk[..count]` narrows the view to just the bytes `fs.read` actually read.
 
 ## Propagating vs handling errors
 Notice how clean the happy path stays:
 - If `fs.open(name)` fails (for example, the file does not exist), `try` exits `count_lines` immediately with that `fs.IoErr`.
-- Because `defer fs.close(&file)` sits right after `fs.open`, the descriptor is always closed even if a later `fs.read` fails.
+- Because `defer fs.close(&file)` sits right after `fs.open`, the descriptor is always closed even if a later `fs.read` fails. `fs.File` (like `net.Connection` and other OS resource handles) is a `nocopy struct`, so the compiler prevents accidentally copying and double-closing it; borrow it with `&file` or transfer ownership explicitly with `#take(&file)`.
 - In `main`, `catch err { ... }` logs a human-readable message (`lines: missing.txt: not found`), records exit code `1`, and continues to the remaining files. Returning an `i32` from `main` sets the process exit code.
 
-> Tip: For small files that fit comfortably in memory, `fs.read_all(path, max_bytes)` reads the whole file into the active region in one call, and `bytes.lines(text)` splits it line by line without extra allocations.
+> Tip: For small files that fit comfortably in memory, `fs.read_all(path, max_bytes)` reads the whole file into the active region in one call, and `lines := bytes.lines(text)` iterates lines without extra allocations via `for bytes.next(&lines) { line := lines.item ... }`.
 
-> Pitfall: Multiple `defer` statements in the same function run in **last-in, first-out (LIFO)** order when the function returns — not at the end of an inner `if` or `for` block. Inside loops, close resources explicitly or extract a small helper function.
+> Note: Multiple `defer` statements in a block run in **last-in, first-out (LIFO)** order when that enclosing block exits — including each iteration of a `for` loop. Put `defer fs.close(&file)` right after `fs.open` in the same block.
 
 # Generic I/O with core/io
 `fs.read` works directly on an `fs.File`. When you want one function to accept a file, `console.stdin()`, a TCP socket, or an in-memory `io.Cursor`, accept an `io.Reader` from `core/io` and pass `fs.reader(&file)` at the call site.

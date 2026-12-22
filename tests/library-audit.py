@@ -8,9 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get("DYN", ROOT / "build/dyn-release")).resolve())
 CASES = {
     'json-format': r'''
-use json "heap/encoding/json"
+use json "core/encoding/json"
 use "core/slice"
-use strings "heap/strings"
+use strings "core/strings"
 fn expect_decimal(value:f64, precision:usize, expected:str) {
   output:[256]u8
   region output[..] {
@@ -56,11 +56,11 @@ fn main() {
 }
 ''',
     'containers': r'''
-use chain "heap/container/chain"
+use chain "core/container/chain"
 use hash "core/hash"
 use list "core/container/list"
 use slots "core/container/slot_map"
-use strings "heap/strings"
+use strings "core/strings"
 struct Entry {
   generation: u32,
   key: []const u8,
@@ -89,8 +89,7 @@ fn main() {
         _ = text
         if (seed / 128) % 2 == 0 {
           if live[index] == nil {
-            entry := list.free_pop(&first_free, &nil_entry)
-            if entry == &nil_entry { #panic("free list exhausted") }
+            entry := list.free_pop(&first_free) catch { #panic("free list exhausted") }
             slots.reset(entry)
             in owned {
               entry.key = strings.as_bytes(strings.format_u64(#cast(u64, index)))
@@ -106,16 +105,16 @@ fn main() {
           if !chain.remove(table, entry) { #panic("remove") }
           slots.retire(entry)
           list.free_push(&first_free, entry)
-          if slots.resolve(entries, handles[index], &nil_entry) != &nil_entry { #panic("stale handle") }
+          if (slots.resolve(entries, handles[index]) catch nil) != nil { #panic("stale handle") }
           live[index] = nil
         }
         if step % 13 == 0 {
           for i in 0..128 {
             name := strings.as_bytes(strings.format_u64(#cast(u64, i)))
-            found := chain.find(table, hash.siphash13(1, name), name, &nil_entry)
-            if (found != &nil_entry) != (live[i] != nil) { #panic("collision chain") }
+            found := chain.find(table, hash.siphash13(1, name), name) catch nil
+            if (found != nil) != (live[i] != nil) { #panic("collision chain") }
             if live[i] != nil {
-              if found.value != i || slots.resolve(entries, handles[i], &nil_entry) != found { #panic("value") }
+              if found.value != i || (slots.resolve(entries, handles[i]) catch nil) != found { #panic("value") }
             }
           }
         }

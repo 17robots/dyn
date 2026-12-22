@@ -13,9 +13,9 @@ SOURCE = r'''use io "core/io"
 use window "vendor/window"
 use gl "vendor/opengl"
 use gpu "vendor/ui/opengl"
-use ui "heap/ui"
-use box "heap/ui/box"
-use software "heap/ui/software"
+use ui "core/ui"
+use box "core/ui/box"
+use software "core/ui/software"
 use errors "core/io"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }

@@ -201,7 +201,7 @@ def render_reference(dyn_bin, env, outputs):
     scalars = [t for t in surface['primitive_types'] if not re.search(r'x\d+$', t)]
     vectors = [t for t in surface['primitive_types'] if re.search(r'x\d+$', t)]
 
-    by_layer = {'core': [], 'heap': [], 'std': []}
+    by_layer = {'core': [], 'std': []}
     for mod in surface['std_modules']:
         layer = mod.split('/', 1)[0]
         by_layer[layer].append(mod)
@@ -268,11 +268,10 @@ def render_reference(dyn_bin, env, outputs):
         '| Layer | Contract | Modules |',
         '| --- | --- | ---: |',
         f'| `core/` | OS-free, allocation-free (works on bare metal and Wasm) | {len(by_layer["core"])} |',
-        f'| `heap/` | Arena-backed, OS-free | {len(by_layer["heap"])} |',
         f'| `std/` | OS-backed (files, console, threads, fibers, sockets, TLS, DBs) | {len(by_layer["std"])} |',
         '',
     ]
-    for layer in ('core', 'heap', 'std'):
+    for layer in ('core', 'std'):
         top_groups = sorted({
             '/'.join(m.split('/')[:2]) for m in by_layer[layer]
         })

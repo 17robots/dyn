@@ -154,24 +154,25 @@ pub fn encode(destination: []u8, codepoint: u32) usize {
 pub struct Iterator {
   text: []const u8,
   offset: usize,
-  // Set by the next call that finds no code point left; it returns 0.
-  ended: bool,
+  // Current code point set when next returns true.
+  item: u32,
 }
 
 pub fn iterator(text: []const u8) Iterator {
-  return Iterator{ text: text, offset: 0, ended: false }
+  return Iterator{ text: text, offset: 0 }
 }
 
-// The next code point; sets state.ended at the end. A byte of invalid UTF-8
-// gives U+FFFD and is skipped. Use valid to reject invalid text.
-pub fn next(state: *Iterator) u32 {
+// Advances to the next code point, storing it in state.item and returning true.
+// A byte of invalid UTF-8 gives U+FFFD and is skipped. Use valid to reject invalid text.
+pub fn next(state: *Iterator) bool {
   if state.offset >= state.text.len {
-    state.ended = true
-    return 0
+    state.item = 0
+    return false
   }
   decoded := decode(state.text, state.offset)
   state.offset += decoded.width
-  return decoded.codepoint
+  state.item = decoded.codepoint
+  return true
 }
 
 // The longest prefix of text that is at most limit bytes long and does not

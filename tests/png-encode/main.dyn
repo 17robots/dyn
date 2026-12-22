@@ -1,10 +1,10 @@
 // Writes PNGs for tests/png-encode.py: png-encode DIRECTORY.
-use "heap/image/png"
+use "core/image/png"
 use "std/fs"
 use "std/console"
 use "std/process"
 use "core/rand"
-use "heap/strings"
+use "core/strings"
 use "core/slice"
 
 fn write(path: str, data: []const u8) {

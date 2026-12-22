@@ -2,8 +2,8 @@
 // state of the page being rendered.
 
 use "core/bytes"
-use "heap/path"
-use "heap/strings"
+use "core/path"
+use "core/strings"
 
 const Repository: str = "https://github.com/17robots/dyn"
 
@@ -19,7 +19,7 @@ struct Page {
   book: bool,     // written in the Book's text format, not Markdown
   generated: bool, // generated API/vendor page from site_api.py
   collapsible: bool, // collapsed by default in sidebar unless active
-  api_module: bool, // individual core/heap/std/vendor module reference page
+  api_module: bool, // individual core/std/vendor module reference page
 }
 
 fn page_section(output: str) str {
@@ -133,7 +133,7 @@ fn taken(r: *const Render, id: str) bool {
 fn add_entry(r: *Render, anchor: str, title: str) {
   keep := r.keep
   in keep {
-    #push(&r.site.entries, Entry{
+    #push(&r.site.entries, .{
       page: r.page,
       anchor: #clone(anchor),
       title: #clone(title),

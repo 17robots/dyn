@@ -1,9 +1,9 @@
 use "core/bytes"
-use "heap/encoding/json"
+use "core/encoding/json"
 use "std/fs"
-use "heap/path"
+use "core/path"
 use "std/process"
-use "heap/strings"
+use "core/strings"
 use "core/io"
 use "std/console"
 use "std/net/http"
@@ -128,9 +128,8 @@ fn search_walk(directory: str, result: *Search) !io.IoErr {
   state := try fs.open_directory(directory, buffer[..])
   defer fs.close_directory(&state)
   path_buf: [1024]u8
-  for {
-    entry := try fs.next_entry(&state)
-    if state.ended { break }
+  for try fs.next_entry(&state) {
+    entry := state.item
     // Directories and regular files only.
     // Symlinks are skipped.
     if entry.kind == .Unknown {

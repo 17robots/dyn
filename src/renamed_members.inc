@@ -14,14 +14,14 @@ typedef struct RenamedMember {
 } RenamedMember;
 static const RenamedMember renamed_members[] = {
   {NULL, NULL, NULL, NULL, false},
-  {"heap/encoding/mdesk", "Kind", "Nil", "Missing", true},
-  {"heap/compress/deflate", "Progress", "done", "ended", false},
+  {"core/encoding/mdesk", "Kind", "Nil", "Missing", true},
+  {"core/compress/deflate", "Progress", "done", "ended", false},
   /* Sticky failures are failed plus failure */
-  {"heap/encoding/cbor", "Reader", "error", "failure", false},
-  {"heap/encoding/msgpack", "Reader", "error", "failure", false},
-  {"heap/encoding/protobuf", "Reader", "error", "failure", false},
+  {"core/encoding/cbor", "Reader", "error", "failure", false},
+  {"core/encoding/msgpack", "Reader", "error", "failure", false},
+  {"core/encoding/protobuf", "Reader", "error", "failure", false},
   {"std/fs/watch", "Watcher", "error", "failure", false},
-  {"heap/encoding/ini", "Scanner", "error_line", "line", false},
+  {"core/encoding/ini", "Scanner", "error_line", "line", false},
   /* ended is the one end-of-input flag */
   {"std/net/http", "ChunkStep", "done", "ended", false},
   {"std/net/http", "Parts", "done", "closing_seen", false},

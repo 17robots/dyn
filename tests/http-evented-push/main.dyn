@@ -3,7 +3,7 @@
 // Prints "port N" once listening; POST /quit stops it.
 use "core/bytes"
 use "core/crypto/password"
-use "heap/encoding/json"
+use "core/encoding/json"
 use "core/fmt"
 use "core/io"
 use "std/console"

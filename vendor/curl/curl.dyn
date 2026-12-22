@@ -1,5 +1,5 @@
 use io "core/io"
-use "heap/c"
+use "core/c"
 use "core/slice"
 #link("curl")
 

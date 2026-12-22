@@ -318,7 +318,7 @@ def test_strings_builder_push(tmp: Path):
     d = tmp / 'builder_push'
     d.mkdir()
     (d / 'main.dyn').write_text(r'''use "core/bytes"
-use "heap/strings"
+use "core/strings"
 use "std/console"
 
 fn check(cond: bool, msg: []const u8) {

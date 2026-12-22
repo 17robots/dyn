@@ -19,8 +19,8 @@ Constants declared with `const Size := 4` are untyped until used, so they adapt 
 | Signed integers | `i8`, `i16`, `i32`, `i64`, `isize` | Two's complement; explicit `#cast` between widths |
 | Unsigned integers | `u8`, `u16`, `u32`, `u64`, `usize` | `usize` indexes slices and arrays |
 | Floating point | `f32`, `f64` | IEEE-754; no implicit int-to-float conversion |
-| Boolean & byte | `bool`, `u8` | Character literals like `'a'` are byte constants |
-| Slices | `[]T`, `[]const T` | Pointer + `len` pair; `"hello"` has type `[]const u8` |
+| Boolean & byte | `bool`, `u8` | Character literals like `'a'` adapt to `u8` or `u32` |
+| Text & slices | `str`, `[]T`, `[]const T` | `"hello"` has type `str` (coerces to `[]const u8`); slices are pointer + `len` |
 
 # Structs, fixed arrays and pointers
 Structs and fixed-size arrays (`[N]T`) are **plain values**. Passing a struct by value copies it; passing a pointer (`*T` for mutable access, `*const T` for read-only access) lets a function operate on the caller's value without copying.

@@ -22,7 +22,7 @@ bits = [int.from_bytes(struct.pack('<d', value), 'little') for value in values]
 rows = ',\n'.join('  ' + ', '.join(str(b) for b in bits[i:i + 6]) for i in range(0, len(bits), 6))
 SOURCE = f'''use fmt "core/fmt"
 use "std/console"
-use "heap/strings"
+use "core/strings"
 use "core/slice"
 
 const values: [{len(bits)}]u64 = [

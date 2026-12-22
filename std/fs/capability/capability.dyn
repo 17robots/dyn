@@ -9,7 +9,7 @@ use "std/os/linux/sys"
 // Set active: true with the descriptor; a zero Directory fails with EBADF.
 // Descriptor owner keeps it open; do not close/reuse it while a capability exists.
 // This is not a sandbox for native code with unrestricted syscall access.
-pub struct Directory { descriptor: isize, active: bool, events: *observe.Log, resource: u64 }
+pub nocopy struct Directory { descriptor: isize, active: bool, events: *observe.Log, resource: u64 }
 struct OpenHow { flags: u64, mode: u64, resolve: u64 }
 
 // Kernel-enforced relative lookup: no absolute paths, parent escapes, symlinks or

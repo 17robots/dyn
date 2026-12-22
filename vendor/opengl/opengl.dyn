@@ -1,4 +1,4 @@
-use "heap/c"
+use "core/c"
 use "core/io"
 // OpenGL 3.3 core subset. No link dependency: caller supplies context loader.
 // Table belongs to that context and thread; reload for a different context.

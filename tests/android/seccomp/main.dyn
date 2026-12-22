@@ -56,9 +56,9 @@ fn main() {
     directory := fs.open_directory("work", storage) catch { #panic("open_directory") }
     entries: usize = 0
     for {
-      entry := fs.next_entry(&directory) catch { #panic("next_entry") }
-      if directory.ended { break }
-      if entry.name == "b.txt" { entries += 1 }
+      more := fs.next_entry(&directory) catch { #panic("next_entry") }
+      if !more { break }
+      if directory.item.name == "b.txt" { entries += 1 }
     }
     fs.close_directory(&directory)
     fs.remove("work/b.txt") catch { #panic("remove") }

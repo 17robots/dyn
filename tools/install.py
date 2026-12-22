@@ -40,7 +40,7 @@ else:
         shutil.copy2(stub, prefix/'lib/dyn/android'/stub.name)
     for license_file in ('LICENSE', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD_PARTY_NOTICES.md'):
         shutil.copy2(COMPILER/license_file, prefix/'share/dyn'/license_file)
-    for library in ('core', 'heap', 'std', 'vendor', 'boards'):
+    for library in ('core', 'std', 'vendor', 'boards'):
         shutil.copytree(COMPILER/library, prefix/'share/dyn'/library, dirs_exist_ok=True)
     (prefix/'share/gdb').mkdir(parents=True, exist_ok=True)
     shutil.copy2(COMPILER/'tools/debugger/dyn_gdb.py', prefix/'share/gdb/dyn.py')

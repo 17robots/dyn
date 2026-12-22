@@ -6,7 +6,7 @@ error union as the member it holds, io.IoErr as its text also with a width
 and inside a union; and the markers a run-time template that does not match
 its values prints, each in its place: {!missing}, {!extra: v},
 {!bad spec 's': v}, {!spec 's' on T: v} and {!no text: T}; through
-std/console, core/fmt, heap/strings, heap/strings builders and core/html,
+std/console, core/fmt, core/strings, core/strings builders and core/html,
 debug and release, with and without the SSA backend."""
 import os
 from pathlib import Path
@@ -20,7 +20,7 @@ use "core/fmt"
 use "core/html"
 use "core/io"
 use "core/parse"
-use "heap/strings"
+use "core/strings"
 
 enum Shape { Dot, Circle(f64), Box(Size) }
 enum(u8) Small { Zero, One }

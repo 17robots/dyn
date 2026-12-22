@@ -1,6 +1,6 @@
 use binary "core/encoding/binary"
 use io "core/io"
-use base64 "heap/encoding/base64"
+use base64 "core/encoding/base64"
 use bytes "core/bytes"
 use fmt "core/fmt"
 use http "std/net/http"
@@ -640,7 +640,8 @@ pub fn connect_connection(conn: *net.Connection, host: str, path: str) WebSocket
   random.fill(nonce[..]) catch { fail .System(0) }
   key_buf: [32]u8
   key := base64.encode_to(key_buf[..], nonce[..])
-  req_target := if path.len > 0 { path } else { "/" }
+  req_target := path
+  if req_target.len == 0 { req_target = "/" }
   req_buf: [2048]u8
   req := fmt.buffer(req_buf[..])
   fmt.print(&req, "GET {} HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {}\r\nSec-WebSocket-Version: 13\r\n\r\n", req_target, host, key)

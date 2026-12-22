@@ -125,7 +125,7 @@ fn main() {
 }
 '''), "'u32x4' is reserved for a vector type")
     check(project(root, 'use-list-duplicate', '''use a "heap/mem"
-use a "heap/strings"
+use a "core/strings"
 fn main() {}
 '''), "duplicate import alias 'a'")
     run(project(root, 'assert-pass', '''#assert(#sizeof(Header) == 12 && #alignof(Header) == 1, "packed header")

@@ -33,8 +33,8 @@ fn code(err: io.IoErr) isize {
   }
 }
 fn next(state: *watch.Watcher) Got {
-  value := watch.next(state) catch err { return Got{ failed: true, code: code(err) } }
-  return Got{ value: value, found: !state.ended }
+  found := watch.next(state) catch err { return Got{ failed: true, code: code(err) } }
+  return Got{ value: state.item, found: found }
 }
 fn event(state: *watch.Watcher) watch.Event {
   got := next(state)
@@ -113,7 +113,7 @@ fn exhausted_open() {
         failed = true
         break
       }
-      states[count] = opened
+      states[count] = #take(&opened)
       count += 1
     }
     for i in 0..count { watch.close(&states[i]) }

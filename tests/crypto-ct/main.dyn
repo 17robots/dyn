@@ -1,4 +1,4 @@
-// Constant-time harness for core/crypto and heap/encoding/base64. `trace K`
+// Constant-time harness for core/crypto and core/encoding/base64. `trace K`
 // runs every primitive on K
 // secrets, each between two getpid system calls that carry a marker, so a
 // tracer (tests/ct-trace.c under qemu) can compare the instructions run and
@@ -19,7 +19,7 @@ use x25519 "core/crypto/x25519"
 use ed "core/crypto/ed25519"
 use p256 "core/crypto/p256"
 use hmac "core/crypto/hmac"
-use base64 "heap/encoding/base64"
+use base64 "core/encoding/base64"
 
 // Every buffer is a global, so each call sees the same addresses.
 secret: [64]u8

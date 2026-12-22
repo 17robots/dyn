@@ -263,8 +263,8 @@ for name, comp, flags in [
 REGION_POLISH_MAIN = r'''use "std/console"
 use "std/sync"
 use "std/thread"
-use "heap/strings"
-use "heap/encoding/json"
+use "core/strings"
+use "core/encoding/json"
 
 nocopy struct SecretBox {
   mem: region = region(label: "test.secret_box", limit: 128 * 1024, zero_on_exit: true),
@@ -457,8 +457,8 @@ fn main() {
 print('PASS neg-zero-on-exit-type')
 
 run_project({'main.dyn': '''
-use "heap/strings"
-use "heap/encoding/json"
+use "core/strings"
+use "core/encoding/json"
 
 fn main() {
   region out {

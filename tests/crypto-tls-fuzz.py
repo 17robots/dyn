@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fuzz core/crypto (DER, X.509, RSA, P-256, Ed25519, AEAD), heap/crypto/pem,
+"""Fuzz core/crypto (DER, X.509, RSA, P-256, Ed25519, AEAD), core/crypto/pem,
 and std/net/tls13 (client/server handshake & PEM roots) via `dyn fuzz`."""
 import os
 from pathlib import Path
@@ -20,7 +20,7 @@ use "core/crypto/p256"
 use "core/crypto/ed25519"
 use "core/crypto/aesgcm"
 use "core/crypto/chacha20poly1305"
-use "heap/crypto/pem"
+use "core/crypto/pem"
 use "std/net/tls13"
 
 struct SliceReader {

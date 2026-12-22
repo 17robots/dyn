@@ -1354,7 +1354,7 @@ int dyn_docs_list(const char *search) {
     fprintf(stderr, "error: cannot locate Dyn SDK\n");
     return 2;
   }
-  static const char *const layers[] = {"core", "heap", "std", "vendor"};
+  static const char *const layers[] = {"core", "std", "vendor"};
   DocsModules mods = {0};
   for (size_t i = 0; i < sizeof(layers) / sizeof(*layers); ++i) {
     char layer_dir[4096];

@@ -1278,7 +1278,7 @@ def generate(
     parser = C11Parser(preprocessed, const_env)
     parser.parse_all()
 
-    output = ['use "heap/c"', ""]
+    output = ['use "core/c"', ""]
     defined_names: set[str] = set()
     known_types: set[str] = {
         "void", "bool", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128",

@@ -212,13 +212,13 @@ of the p99 latency.
 
 ## JSON
 
-`heap/encoding/json` parses into the active `region` (`json.parse`) and writes into
+`core/encoding/json` parses into the active `region` (`json.parse`) and writes into
 caller storage without a tree (`json.writer`). `json.object_of` writes a
 struct as an object, each field by name, and `json.array_of` a slice of
 them:
 
 ```dyn
-use "heap/encoding/json"
+use "core/encoding/json"
 
 struct Post { id: i64, author: []const u8, body: []const u8 }
 

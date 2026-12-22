@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expression `if`, expression `case`, and fallible `fn main() !E` / `i32!E` / `!`."""
+"""Statement `if`/`case`, `.{...}` / `.Variant` shorthands, and fallible `fn main() !E` / `i32!E` / `!`."""
 import os
 from pathlib import Path
 import subprocess
@@ -22,70 +22,35 @@ fn bump(delta: i32) {
 }
 
 fn classify(n: i32) []const u8 {
-  return if n < 0 {
-    "neg"
-  } else if n == 0 {
-    "zero"
-  } else {
-    "pos"
-  }
+  if n < 0 { return "neg" }
+  if n == 0 { return "zero" }
+  return "pos"
 }
 
 fn rarity_color(r: Rarity) Color {
-  return case r {
-    .Common => .{ r: 200, g: 200, b: 200 }
-    .Rare => .{ r: 50, g: 120, b: 255 }
-    .Epic => .{ r: 180, g: 50, b: 220 }
+  case r {
+    .Common => return .{ r: 200, g: 200, b: 200 }
+    .Rare => return .{ r: 50, g: 120, b: 255 }
+    .Epic => return .{ r: 180, g: 50, b: 220 }
   }
 }
 
 fn calc_damage(h: Hit, bonus: i32) i32 {
-  return case h {
-    .Miss => 0
-    .Normal(base) => base + bonus
+  case h {
+    .Miss => return 0
+    .Normal(base) => return base + bonus
     .Crit(base) => {
       defer bump(10)
-      total := (base + bonus) * 2
-      break total
+      return (base + bonus) * 2
     }
   }
-}
-
-fn early_exit_in_case(action: str) i32 {
-  code := case action {
-    "inc" => 1
-    "dec" => -1
-    _ => {
-      return 99
-    }
-  }
-  return code * 10
-}
-
-fn nested_exprs(flag: bool, n: i32) i32 {
-  return if flag {
-    case n {
-      0 => 100
-      1 => if n == 1 { 200 } else { 300 }
-      _ => {
-        x := n * 2
-        break x + 1
-      }
-    }
-  } else {
-    if n > 0 { 7 } else { -7 }
-  }
-}
-
-fn widen_branches(flag: bool, small: i32, big: i64) i64 {
-  return if flag { small } else { big }
 }
 
 fn generic_width<T>() usize {
-  return case T {
-    u8 => 1
-    u16 => 2
-    _ => #sizeof(T)
+  case T {
+    u8 => return 1
+    u16 => return 2
+    _ => return #sizeof(T)
   }
 }
 
@@ -95,48 +60,24 @@ fn ok_step(v: i32) i32!io.IoErr {
 }
 
 fn main() !io.IoErr {
-  // Basic expression if & else-if
   if !bytes.equal(classify(-3), "neg") { #panic("neg") }
   if !bytes.equal(classify(0), "zero") { #panic("zero") }
   if !bytes.equal(classify(5), "pos") { #panic("pos") }
 
-  // Target-typed enum and struct literal in if expression
-  r: Rarity = if true { .Epic } else { .Common }
+  r: Rarity = .Epic
   c := rarity_color(r)
   if c.r != 180 || c.g != 50 || c.b != 220 { #panic("rarity color") }
 
-  // Multi-statement arm with defer + break value
   defer_log = 0
   dmg := calc_damage(.Crit(15), 5)
   if dmg != 40 || defer_log != 10 { #panic("crit damage or defer") }
   if calc_damage(.Miss, 5) != 0 { #panic("miss") }
   if calc_damage(.Normal(12), 3) != 15 { #panic("normal") }
 
-  // Diverging arm in case expression
-  if early_exit_in_case("inc") != 10 { #panic("inc") }
-  if early_exit_in_case("dec") != -10 { #panic("dec") }
-  if early_exit_in_case("other") != 99 { #panic("other") }
-
-  // Nested if/case expressions
-  if nested_exprs(true, 0) != 100 { #panic("nested 0") }
-  if nested_exprs(true, 1) != 200 { #panic("nested 1") }
-  if nested_exprs(true, 4) != 9 { #panic("nested 4") }
-  if nested_exprs(false, 2) != 7 { #panic("nested false+") }
-  if nested_exprs(false, -1) != -7 { #panic("nested false-") }
-
-  // Widening across branches + inferred u64 from first branch
-  if widen_branches(true, 5, 10000000000) != 5 { #panic("widen true") }
-  if widen_branches(false, 5, 10000000000) != 10000000000 { #panic("widen false") }
-  u: u64 = 42
-  picked := if u > 0 { u } else { 0 }
-  if picked != 42 { #panic("picked u64") }
-
-  // Generic compile-time case expression
   if generic_width<u8>() != 1 || generic_width<u16>() != 2 || generic_width<u64>() != 8 {
-    #panic("generic case expr")
+    #panic("generic case")
   }
 
-  // try inside fallible main
   res := try ok_step(41)
   if res != 42 { #panic("fallible main try") }
 }
@@ -163,6 +104,20 @@ fn main() i32!io.IoErr {
 }
 '''
 
+FIX_PROGRAM = '''struct Color { r: u8, g: u8, b: u8 }
+enum Rarity { Common, Epic }
+
+fn make(r: Rarity) Color {
+  if r == Rarity.Epic { return Color{ r: 1, g: 2, b: 3 } }
+  return Color{ r: 0, g: 0, b: 0 }
+}
+
+fn main() {
+  c: Color = make(Rarity.Common)
+  _ = c
+}
+'''
+
 
 def run(cmd, cwd):
   return subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -172,7 +127,6 @@ def main():
   with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
 
-    # 1. Full positive suite in debug and release
     proj = root / 'app'
     proj.mkdir()
     (proj / 'main.dyn').write_text(MAIN_PROGRAM)
@@ -183,7 +137,6 @@ def main():
       r = run([str(exe)], ROOT)
       assert r.returncode == 0, f'run {mode} failed:\n{r.stderr}\n{r.stdout}'
 
-    # 2. Fallible main failing: exits 1 and runs errdefer + defer
     fproj = root / 'fail_app'
     fproj.mkdir()
     (fproj / 'main.dyn').write_text(FAIL_MAIN)
@@ -194,7 +147,6 @@ def main():
     assert r.returncode == 1, f'expected exit 1, got {r.returncode}'
     assert 'errdefer-ran' in r.stdout and 'defer-ran' in r.stdout, f'defers missed:\n{r.stdout}'
 
-    # 3. i32!E main returning custom exit code
     cproj = root / 'code_app'
     cproj.mkdir()
     (cproj / 'main.dyn').write_text(CODE_MAIN)
@@ -204,10 +156,18 @@ def main():
     r = run([str(cexe)], ROOT)
     assert r.returncode == 7, f'expected exit 7, got {r.returncode}'
 
-    # 4. Negative cases
+    # dyn fix normalizes both Enum.Variant -> .Variant and Struct{...} -> .{...}
+    fixproj = root / 'fix_app'
+    fixproj.mkdir()
+    (fixproj / 'main.dyn').write_text(FIX_PROGRAM)
+    r = run([DYN, 'fix', str(fixproj)], ROOT)
+    assert r.returncode == 0, f'dyn fix failed:\n{r.stderr}\n{r.stdout}'
+    fixed = (fixproj / 'main.dyn').read_text()
+    assert 'return .{ r: 1, g: 2, b: 3 }' in fixed and 'make(.Common)' in fixed, fixed
+
     neg_cases = [
-        ('missing_else', 'fn main() {\n  x := if true { 1 }\n  _ = x\n}\n', "requires an 'else'"),
-        ('fallthrough', 'fn main() {\n  x := if true {\n    a := 1\n    _ = a\n  } else { 2 }\n  _ = x\n}\n', 'must produce a value'),
+        ('if_expr', 'fn main() {\n  x := if true { 1 } else { 2 }\n  _ = x\n}\n', 'not an expression'),
+        ('case_expr', 'fn main() {\n  x := case 1 { 1 => 2 _ => 3 }\n  _ = x\n}\n', 'not an expression'),
         ('bad_main_ret', 'use "core/io"\nfn main() []const u8!io.IoErr {\n  return "no"\n}\n', 'fallible main must return'),
     ]
     for name, code, needle in neg_cases:
@@ -219,7 +179,7 @@ def main():
           f'{name}: expected "{needle}", got rc={r.returncode}:\n{r.stderr}\n{r.stdout}'
       )
 
-  print('PASS expression if/case and fallible main (debug/release/errors)')
+  print('PASS statement if/case, shorthands, and fallible main (debug/release/errors)')
 
 
 if __name__ == '__main__':

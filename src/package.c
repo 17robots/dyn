@@ -1360,7 +1360,7 @@ int dyn_init_command(int argc, char **argv) {
       "}\n";
   static const char web_main_content[] =
       "use \"core/io\"\n"
-      "use \"heap/strings\"\n"
+      "use \"core/strings\"\n"
       "use \"std/console\"\n"
       "use \"std/net/http\"\n"
       "use \"std/net/http/evented\"\n"

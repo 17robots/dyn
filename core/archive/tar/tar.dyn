@@ -18,12 +18,12 @@ pub nocopy struct StreamReader {
   remaining: u64,
   padding: u64,
   active: bool,
-  // Turns true when next_stream returns no entry, at the end of the archive
-  // or after a failure.
-  ended: bool,
+  // Set after the archive ends so subsequent next_stream calls return false.
+  done: bool,
   offset: usize,
   failed: bool,
   failure: io.IoErr,
+  item: StreamEntry,
 }
 
 // typeflag is the TAR protocol byte. offset counts source bytes consumed.
@@ -83,7 +83,8 @@ fn mark_failed(state: *StreamReader, err: io.IoErr) {
 // Ends the reader and returns its first failure for the caller to fail with.
 fn stream_failed(state: *StreamReader, err: io.IoErr) io.IoErr {
   mark_failed(state, err)
-  state.ended = true
+  state.done = true
+  state.item = StreamEntry{ offset: state.offset }
   return state.failure
 }
 // Fills destination; the count read, short only at the end of the stream.
@@ -157,9 +158,12 @@ fn compact_metadata(state: *StreamReader, local: *Overrides) bool {
 // names plus the next extension payload. Empty metadata accepts plain TAR only.
 // Malformed or truncated input fails with InvalidInput, metadata larger than
 // its storage with Capacity. A failed reader stays failed.
-pub fn next_stream(state: *StreamReader) StreamEntry!io.IoErr {
+pub fn next_stream(state: *StreamReader) bool!io.IoErr {
   if state.failed { fail stream_failed(state, .InvalidInput) }
-  if state.ended { return StreamEntry{ offset: state.offset } }
+  if state.done {
+    state.item = StreamEntry{ offset: state.offset }
+    return false
+  }
   if state.header_storage.len < 512 { fail stream_failed(state, .Capacity) }
   if state.active {
     if !discard(state, state.remaining + state.padding) { fail stream_failed(state, .InvalidInput) }
@@ -172,16 +176,18 @@ pub fn next_stream(state: *StreamReader) StreamEntry!io.IoErr {
   for {
     header_count := read_exact(state, state.header_storage[..512])
     if !state.failed && header_count == 0 && !pending {
-      state.ended = true
-      return StreamEntry{ offset: state.offset }
+      state.done = true
+      state.item = StreamEntry{ offset: state.offset }
+      return false
     }
     if state.failed || header_count != 512 { fail stream_failed(state, .InvalidInput) }
     parsed := parse_header(state.header_storage[..512])
     if !parsed.ok { fail stream_failed(state, .InvalidInput) }
     if parsed.ended {
       if pending { fail stream_failed(state, .InvalidInput) }
-      state.ended = true
-      return StreamEntry{ offset: state.offset }
+      state.done = true
+      state.item = StreamEntry{ offset: state.offset }
+      return false
     }
     entry := parsed.entry
     extension := entry.kind == 'x' || entry.kind == 'g' || entry.kind == 'L' || entry.kind == 'K'
@@ -193,8 +199,9 @@ pub fn next_stream(state: *StreamReader) StreamEntry!io.IoErr {
     state.padding = (512 - state.remaining % 512) % 512
     if !extension {
       state.active = true
-      return StreamEntry{ name: entry.name, prefix: entry.prefix, link_name: entry.link_name,
+      state.item = StreamEntry{ name: entry.name, prefix: entry.prefix, link_name: entry.link_name,
         size: entry.size, typeflag: entry.kind, offset: state.offset }
+      return true
     }
     ext_count += 1
     if ext_count > 64 { fail stream_failed(state, .InvalidInput) }

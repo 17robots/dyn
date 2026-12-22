@@ -38,9 +38,9 @@ use "core/fmt"
 use "core/io"
 use "core/slice"
 use "core/sort"
-use builder "heap/strings"
-use "heap/container/pool"
-use "heap/strings"
+use builder "core/strings"
+use "core/container/pool"
+use "core/strings"
 use "std/console"
 use "std/fs"
 use "std/time"
@@ -333,7 +333,7 @@ fn main() {{
     assert fd.returncode == 1 and 'foo_test.dyn' in fd.stdout and '---' in fd.stdout, (fd.returncode, fd.stdout, fd.stderr)
 
     fix_file = work / 'one.dyn'
-    fix_file.write_text('use "heap/strings"\nfn main() {\n  _ = strings.equal("a", "b")\n}\n')
+    fix_file.write_text('use "core/strings"\nfn main() {\n  _ = strings.equal("a", "b")\n}\n')
     dr = run('fix', '--dry-run', fix_file, check=False)
     assert dr.returncode == 1 and 'dry run' in dr.stdout, (dr.returncode, dr.stdout, dr.stderr)
     assert 'strings.equal' in fix_file.read_text()

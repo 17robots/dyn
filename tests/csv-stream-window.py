@@ -22,18 +22,18 @@ fn chunk_read(data: rawptr, destination: []u8) usize!io.IoErr {
   state.at += take
   return take
 }
-struct Got { field: csv.Field, bad: bool }
+struct Got { field: csv.Field, found: bool, bad: bool }
 fn plain_next(state: *csv.Scanner, destination: []u8) Got {
-  field := csv.next(state, destination) catch { return Got{ bad: true } }
-  return Got{ field: field }
+  found := csv.next(state, destination) catch { return Got{ bad: true } }
+  return Got{ field: state.item, found: found }
 }
 fn stream_next(state: *csv.StreamScanner, destination: []u8) Got {
-  field := csv.next_stream(state, destination) catch { return Got{ bad: true } }
-  return Got{ field: field }
+  found := csv.next_stream(state, destination) catch { return Got{ bad: true } }
+  return Got{ field: state.item, found: found }
 }
 fn buffered_next(state: *csv.BufferedScanner) Got {
-  field := csv.next_buffered(state) catch { return Got{ bad: true } }
-  return Got{ field: field }
+  found := csv.next_buffered(state) catch { return Got{ bad: true } }
+  return Got{ field: state.item, found: found }
 }
 fn main() {
   seed: u32 = 11
@@ -69,8 +69,8 @@ fn main() {
       buffered := got_buffered.field
       expect(bad == streamed_bad && bad == buffered_bad, "failure agrees")
       if bad { break }
-      expect(plain.ended == stream.ended && plain.ended == window.ended, "end agrees")
-      if plain.ended { break }
+      expect(got.found == got_stream.found && got.found == got_buffered.found, "end agrees")
+      if !got.found { break }
       expect(bytes.equal(want.text, streamed.text) && bytes.equal(want.text, buffered.text), "text agrees")
       expect(want.end_record == streamed.end_record && want.end_record == buffered.end_record, "record agrees")
       // The byte scanner knows the input ends when the record does; the

@@ -34,7 +34,7 @@ for index, (pattern, text) in enumerate(cases):
       require(found == {expected}{span}, "case {index}")
     }}
   }}''')
-source = '''use regex "heap/text/regex"
+source = '''use regex "core/text/regex"
 use parse "core/parse"
 fn require(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 enum Kind { Ok, InvalidInput, Capacity, Unsupported }
@@ -93,18 +93,13 @@ fn main() {
     require(long_result.end == 100000 && long_result.captures[0].start == 99999, "long Thompson repetition")
     iter_program := compile("(a+)")
     iter := regex.iterator(iter_program.value, "aa baa")
-    x := regex.next(&iter)
-    require(x.start == 0 && x.end == 2 && !iter.ended, "iterator first")
-    y := regex.next(&iter)
-    require(y.start == 4 && y.captures[0].start == 4 && !iter.ended, "iterator capture offset")
-    _ = regex.next(&iter)
-    require(iter.ended, "iterator ended")
+    require(regex.next(&iter) && iter.item.start == 0 && iter.item.end == 2, "iterator first")
+    require(regex.next(&iter) && iter.item.start == 4 && iter.item.captures[0].start == 4, "iterator capture offset")
+    require(!regex.next(&iter), "iterator ended")
     anchored := compile("^a")
     anchored_iter := regex.iterator(anchored.value, "aa")
-    first_anchored := regex.next(&anchored_iter)
-    require(first_anchored.end == 1 && !anchored_iter.ended, "iterator anchor first")
-    _ = regex.next(&anchored_iter)
-    require(anchored_iter.ended, "iterator absolute anchors")
+    require(regex.next(&anchored_iter) && anchored_iter.item.end == 1, "iterator anchor first")
+    require(!regex.next(&anchored_iter), "iterator absolute anchors")
 ''' + '\n'.join(checks) + '\n  }\n}\n'
 with tempfile.TemporaryDirectory(prefix='dyn-regex-arena-') as temporary:
     work = Path(temporary)
@@ -113,7 +108,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-regex-arena-') as temporary:
     (main / 'main.dyn').write_text(source)
     small = work / 'capacity'
     small.mkdir()
-    (small / 'main.dyn').write_text('''use regex "heap/text/regex"
+    (small / 'main.dyn').write_text('''use regex "core/text/regex"
 fn main() {
   backing: [16]u8
   region backing[..] {

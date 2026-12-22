@@ -1,6 +1,6 @@
 #target(kernel: darwin)
 use io "core/io"
-use c "heap/c"
+use c "core/c"
 use bytes "core/bytes"
 use utf8 "core/unicode/utf8"
 use "std/os/macos/sys"
@@ -19,7 +19,7 @@ pub const FixedWatchCapacity: usize = 16
 // CloseWrite is unavailable. Rescan must rebuild/reconcile the watched snapshot.
 // ended is set by a next call that returns no event: none is pending now,
 // and a later call may return one.
-pub struct Watcher { state: *State, storage: []u8, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }
+pub nocopy struct Watcher { state: *State, storage: []u8, rescan_required: bool, failed: bool, failure: io.IoErr, item: Event }
 struct Context { version: isize, info: rawptr, retain: rawptr, release: rawptr, describe: rawptr }
 type Callback = fn(rawptr, rawptr, usize, rawptr, *const u32, *const u64)
 struct API {
@@ -308,26 +308,26 @@ pub fn close(watcher: *Watcher) {
   watcher.rescan_required = false
 }
 // Empty and rescan events remain protocol states.
-fn idle(state: *Watcher) Event {
-  state.ended = true
-  return Event{}
+fn idle(state: *Watcher) bool {
+  state.item = Event{}
+  return false
 }
-pub fn next(watcher: *Watcher) Event!io.IoErr {
-  watcher.ended = false
+pub fn next(watcher: *Watcher) bool!io.IoErr {
   if watcher.failed {
-    watcher.ended = true
+    watcher.item = Event{}
     fail watcher.failure
   }
   state := watcher.state
   if state == nil {
     watcher.failed = true
     watcher.failure = io.darwin_err(-9)
-    watcher.ended = true
+    watcher.item = Event{}
     fail watcher.failure
   }
   if atomic.exchange_u32(&state.lost, 0, atomic.SeqCst) != 0 {
     watcher.rescan_required = true
-    return Event{ watch: -1, name: watcher.storage[..0], rescan: true }
+    watcher.item = Event{ watch: -1, name: watcher.storage[..0], rescan: true }
+    return true
   }
   for attempts in 0..64 {
     read := atomic.load_u32(&state.read, atomic.SeqCst)
@@ -343,7 +343,8 @@ pub fn next(watcher: *Watcher) Event!io.IoErr {
     if !live { continue }
     if record.length > watcher.storage.len {
       watcher.rescan_required = true
-      return Event{ watch: record.watch, name: watcher.storage[..0], rescan: true }
+      watcher.item = Event{ watch: record.watch, name: watcher.storage[..0], rescan: true }
+      return true
     }
     for i in 0..record.length {
       watcher.storage[i] = record.name[i]
@@ -351,7 +352,8 @@ pub fn next(watcher: *Watcher) Event!io.IoErr {
     if record.rescan {
       watcher.rescan_required = true
     }
-    return Event{ watch: record.watch, mask: record.mask, name: watcher.storage[..record.length], rescan: record.rescan }
+    watcher.item = Event{ watch: record.watch, mask: record.mask, name: watcher.storage[..record.length], rescan: record.rescan }
+    return true
   }
   return idle(watcher)
 }

@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
 SOURCE = '''use "std/console"
-use "heap/container/pool"
+use "core/container/pool"
 
 enum Err { Bad, Worse, Odd }
 

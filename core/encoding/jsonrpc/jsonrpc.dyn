@@ -8,7 +8,7 @@
 //   {"jsonrpc":"2.0"}
 //
 // This module frames bytes; it neither reads the stream nor parses the JSON
-// (see heap/encoding/json). Nothing allocates.
+// (see core/encoding/json). Nothing allocates.
 use parse "core/parse"
 use bytes "core/bytes"
 

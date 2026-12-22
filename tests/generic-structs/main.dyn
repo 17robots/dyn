@@ -1,4 +1,4 @@
-use "heap/container/chunk"
+use "core/container/chunk"
 struct Pair<A, B> { first: A, second: B }
 struct Box<T> { value: T, failed: bool }
 struct Node<T> { next: *Node<T>, value: T }

@@ -32,8 +32,8 @@ MOVES = '\n'.join([
     'pattern|core/math|old_wrap|2|#wrapping($1 + $2)|use #wrapping(a + b)|',
     'pattern|core/math|old_max|0|#max($T)|use #max(T)|',
     'pattern|core/text/scanner|old_done|1|$&1.ended|read scanner.ended|',
-    'field|heap/encoding/json|Value|oldkind|kind',
-    'variant|heap/encoding/json|Kind|Gone|Missing',
+    'field|core/encoding/json|Value|oldkind|kind',
+    'variant|core/encoding/json|Kind|Gone|Missing',
 ])
 ENV = dict(os.environ, DYN_SDK=str(ROOT), DYN_TEST_MOVES=MOVES)
 
@@ -44,7 +44,7 @@ def run(*arguments, env=ENV):
 
 SOURCE = '''use "core/math"
 use "core/text/scanner"
-use "heap/encoding/json"
+use "core/encoding/json"
 use "core/io"
 use "std/console"
 
@@ -94,7 +94,7 @@ fn main() {
 '''
 FIXED = '''use "core/math"
 use "core/text/scanner"
-use "heap/encoding/json"
+use "core/encoding/json"
 use "core/io"
 use "std/console"
 

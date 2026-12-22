@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""heap/ui/box: keyed boxes, semantic-size layout, previous-frame input, widgets, text editing, virtual lists and animation."""
+"""core/ui/box: keyed boxes, semantic-size layout, previous-frame input, widgets, text editing, virtual lists and animation."""
 import os
 from pathlib import Path
 import subprocess
@@ -7,8 +7,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use ui "heap/ui"
-use box "heap/ui/box"
+SOURCE = r'''use ui "core/ui"
+use box "core/ui/box"
 use bytes "core/bytes"
 
 fn measure(data: *u8, text: []const u8) f32 {

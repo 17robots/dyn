@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
 PROGRAM = '''use "core/bytes"
-use "heap/c"
+use "core/c"
 
 const ConstGreeting: cstr = "const hello"
 global_name: cstr = "global dyn"
@@ -37,7 +37,8 @@ fn accept_cstr(s: cstr) usize {
 }
 
 fn return_cstr(flag: bool) cstr {
-  return if flag { "yes" } else { "no" }
+  if flag { return "yes" }
+  return "no"
 }
 
 fn main() {
@@ -71,7 +72,7 @@ fn main() {
   e: Entry = .{ label: "item" }
   if cstr_len(e.label) != 4 || cstr_len(e.empty) != 0 { #panic("struct field") }
 
-  // Explicit cast roundtrip with heap/c
+  // Explicit cast roundtrip with core/c
   buf: [32]u8
   converted := c.string_into(buf[..], "runtime") catch { #panic("string_into") }
   cs := #cast(cstr, converted)

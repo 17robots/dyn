@@ -58,20 +58,22 @@ fn kind_of(err: io.IoErr) Kind {
 // inverted), and for archives the reader's offset after the call.
 struct Item { name: []const u8, prefix: []const u8, link_name: []const u8, size: u64, typeflag: u8, offset: usize, found: bool }
 fn item_next(state: *tar.StreamReader) Item {
- entry := tar.next_stream(state) catch { #panic("tar next_stream") }
- return Item{ name: entry.name, prefix: entry.prefix, link_name: entry.link_name, size: entry.size, typeflag: entry.typeflag, offset: entry.offset, found: !state.ended }
+ found := tar.next_stream(state) catch { #panic("tar next_stream") }
+ entry := state.item
+ return Item{ name: entry.name, prefix: entry.prefix, link_name: entry.link_name, size: entry.size, typeflag: entry.typeflag, offset: entry.offset, found: found }
 }
 struct Next { entry: tar.Entry, offset: usize, found: bool }
 fn entry_next(state: *tar.ArchiveReader) Next {
- entry := tar.next(state) catch { #panic("tar next") }
- return Next{ entry: entry, offset: state.offset, found: !state.ended }
+ found := tar.next(state) catch { #panic("tar next") }
+ return Next{ entry: state.item, offset: state.offset, found: found }
 }
 struct Streamed { entry: Item, failure: Kind }
 fn stream_next(state: *tar.StreamReader) Streamed {
- entry := tar.next_stream(state) catch err {
+ found := tar.next_stream(state) catch err {
   return Streamed{ entry: Item{ offset: state.offset }, failure: kind_of(err) }
  }
- return Streamed{ entry: Item{ name: entry.name, prefix: entry.prefix, link_name: entry.link_name, size: entry.size, typeflag: entry.typeflag, offset: entry.offset, found: !state.ended } }
+ entry := state.item
+ return Streamed{ entry: Item{ name: entry.name, prefix: entry.prefix, link_name: entry.link_name, size: entry.size, typeflag: entry.typeflag, offset: entry.offset, found: found } }
 }
 fn read_failure(state: *tar.StreamReader, destination: []u8) Kind {
  _ = tar.read_stream(state, destination) catch err { return kind_of(err) }
@@ -80,10 +82,10 @@ fn read_failure(state: *tar.StreamReader, destination: []u8) Kind {
 // What next found, or the failure and its offset.
 struct Found { next: Next, failure: Kind, offset: usize }
 fn next(state: *tar.ArchiveReader) Found {
- entry := tar.next(state) catch err {
+ found := tar.next(state) catch err {
   return Found{ failure: Kind.InvalidInput, offset: parse.offset(err) }
  }
- return Found{ next: Next{ entry: entry, offset: state.offset, found: !state.ended } }
+ return Found{ next: Next{ entry: state.item, offset: state.offset, found: found } }
 }
 fn replay(state: *tar.StreamReader, input: *Input, native: isize, offset: usize) {
  calls := input.calls
@@ -127,7 +129,7 @@ fn main() {
    check((tar.read_stream(&stream,payload[..]) catch 99) == 0)
    check(item_next(&stream).found)
    check((tar.read_stream(&stream,payload[..]) catch 99) == 0)
-   check(!item_next(&stream).found && stream.ended && !stream.failed)
+   check(!item_next(&stream).found && !stream.failed)
  }
  // Physical EOF exactly at a record boundary remains normal exhaustion.
  for source in ["", data[..1536]] {

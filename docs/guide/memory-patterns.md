@@ -44,7 +44,7 @@ or build the returned result. Everything in `scratch` is bulk-reclaimed at `}`, 
 value lives in `out`.
 
 ```dyn
-use "heap/strings"
+use "core/strings"
 
 fn make_label(name: str) str in region out {
   region scratch(from: &out) {
@@ -73,7 +73,7 @@ The compiler enforces that values allocated in `scratch` cannot escape to `outpu
 leaves the text as it was and stops the buffer, so callers write freely and check once:
 `fmt.finish` fails when anything did not fit. `io.buffer_writer(&buffer)` passes it where an
 `io.Writer` is expected. To grow in the active region instead, use `strings.Builder`
-(`heap/strings`). Bytes are bytes; UTF-8 validity is a separate concern.
+(`core/strings`). Bytes are bytes; UTF-8 validity is a separate concern.
 
 ```dyn
 use "core/fmt"
@@ -100,7 +100,7 @@ fn main() {
 stay readable for one more frame, keep two `region` handles and swap and `#clear` them each frame:
 
 ```dyn
-use "heap/strings"
+use "core/strings"
 
 struct FrameState {
   current: region,
@@ -133,7 +133,7 @@ fn main() {
 deleted from a container.
 
 ```dyn
-use "heap/strings"
+use "core/strings"
 
 struct Document {
   title: str,
@@ -166,7 +166,9 @@ fn main() {
 ```
 
 Exiting a `region` or calling `#clear` never closes native resources stored in reclaimed memory.
-Close OS handles with `defer` inside the region block.
+OS handles (`fs.File`, `fs.Directory`, `net.Connection`, `net.Listener`, `process.Child`,
+`process.Pipe`, `event.Queue`, `event.Waker`, etc.) are `nocopy struct` values: pass `&h`, move
+them with `#take(&h)`, and close them with `defer` inside the region block.
 
 ## Putting it all together: multi-tier lifetimes and background loading
 
@@ -183,8 +185,8 @@ program:
 4. **Per-frame stack scratch (`region frame(buf[..])`):** zero OS calls for transient render text.
 
 ```dyn
-use "heap/container/pool"
-use "heap/strings"
+use "core/container/pool"
+use "core/strings"
 use "std/sync"
 use "std/thread"
 
@@ -306,20 +308,22 @@ fn main() {
   region, and views only while their backing remains valid. `strings.split` allocates the slice
   table in the active region but borrows the input bytes for each element.
 - Use built-in `[..]T` and `map[K]V` for everyday dynamic lists, maps, and sets (`map[K]bool`).
-- Use a pool (`heap/container/pool`), or intrusive free lists and generation handles
-  (`core/container/list`, `slot_map`), for independent deletion with stable slots. Pooled structs
-  owning a `mem: region` field release their region automatically on `pool.remove`.
+- Use a pool (`core/container/pool`), or intrusive free lists and generation handles
+  (`core/container/list`, `core/container/slot_map`, whose pops and lookups return `*T!`), for
+  independent deletion with stable slots. Pooled structs owning a `mem: region` field release
+  their region automatically on `pool.remove`.
 - Keep thread context, stack, and the Thread descriptor alive and unmoved through successful join.
   Cancellation is an application protocol, not proof of completion. A failed join does not authorize
   reclamation.
-- Prefer existing enum outcomes where alternatives matter. Retain useful partial I/O counts and
-  native errors. A universal result type is not required.
+- Use plain `T!E` error enums and paren-free unions (`T!A | B`) everywhere; small `T!E` results
+  (<= 24 bytes on 64-bit targets) return in registers. Retain useful partial I/O counts and native
+  errors rather than wrapping them in an extra error layer.
 
 ## Diagnostics and contracts
 
 The compiler enforces scope-depth escape checking, container-invalidation checking within a
-function, `nocopy` move rules on `region`, `[..]T`, and `map[K]V`, and runtime `active_count`
-pinning against clearing or destroying a borrowed `mem: region`.
+function, `nocopy` move rules on `region`, `[..]T`, `map[K]V`, and `nocopy struct` OS handles, and
+runtime `active_count` pinning against clearing or destroying a borrowed `mem: region`.
 
 Run `dyn vet` to catch region performance traps (dead `mem: region` fields, unused `in region`
 annotations, loop-local allocations in outer regions, `#push` loops missing `#reserve`, and double

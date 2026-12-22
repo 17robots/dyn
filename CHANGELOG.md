@@ -13,6 +13,17 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.91
+
+- **Language & parser cleanups (`src/parser.c`, `src/parser_source.inc`, `src/sema.c`, `src/sema_errors.inc`, `src/diagnostic.c`):**
+  - Make `if` and `case` statement-only and remove `break value` (`break` only exits loops), keeping `call() catch fallback` for value substitution and `call() catch err { ... }` for error handling and control-flow exit.
+  - Allow paren-free error unions (`T!A | B` and `!A | B`) alongside optional parentheses, and extend `dyn fix` with `.{ ... }` struct-literal shorthand normalization (`struct_shorthand_fix`).
+- **Two-root SDK (`core/` + `std/`), safe containers, `nocopy` handles, and unified iterators (`core/`, `std/`):**
+  - Merge `heap/` into `core/` and delete `heap/errors`, leaving `core/` for pure portable Dyn (with allocation tracked per function via `in region` and unused functions DCE'd) and `std/` for OS/browser APIs; all 116 `core/` modules type-check on bare-metal targets (`riscv64-none`, `riscv32-none`, `thumbv7em-none`).
+  - Migrate container `nil_node` stubs (`core/container/{list,chain,slot_map,chunk}`) to `*T!`, convert OS handles across Linux/macOS/Windows to `nocopy struct`, and unify iterators across `core/` and `std/` onto `bool` / `bool!E` + `it.item` (removing `.ended`).
+- **Packed multi-register `T!E` return ABI (`src/backend/driver.c`, `src/backend/ssa.inc`, `src/backend/ssa_cache.inc`):**
+  - Return small fallible payload enums (`T!E <= 24 B`) packed into 1–3 general-purpose registers (`RAX/RDX/RCX` on x86-64/Win64, `x0/x1/x2` on AArch64, `a0/a1/a2` on RV64) in both debug and release backends without changing memory layout or reflection.
+
 ## 0.1.0-preview.90
 
 - **Region runtime & `--race` detector (`runtime/support/support.dyn`, `runtime/support/region.dyn`, `runtime/wasm_region/wasm_shims.dyn`):**

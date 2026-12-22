@@ -1,6 +1,6 @@
 #target(streams: yes)
 use "core/io"
-use builder "heap/strings"
+use builder "core/strings"
 
 // Terminal output for every target with standard streams. These ignore write
 // failures such as a closed pipe; io.print_to and io.println_to report them.

@@ -1,7 +1,7 @@
 # Standard library
 
 Every std package is ordinary Dyn source shipped with the SDK. The source is the
-API reference: `dyn docs heap/strings` (or short names like `dyn docs strings`,
+API reference: `dyn docs core/strings` (or short names like `dyn docs strings`,
 `dyn docs json`, `dyn docs pool`) prints a module's public declarations and
 their contracts, and `--json` gives the same as JSON. If you guess the wrong
 layer (`use "std/json"`) or omit a `use` line (`console.println(...)`),
@@ -18,21 +18,21 @@ search for a word finds the function that does it.
 | Format into a buffer / writer | `core/fmt` | Allocation-free formatting |
 | Byte search, trim, lines, ASCII case | `core/bytes` | Allocation-free slice ops (`lines`, `fields`, `find_byte`, `trim`) |
 | Parse numbers from text | `core/parse` | `parse.value<T>`; every integer in a line with `parse.integers` |
-| Allocate/split/join/build strings | `heap/strings` | Region-backed `Builder`, `format`, `split`, `join` |
+| Allocate/split/join/build strings | `core/strings` | Region-backed `Builder`, `format`, `split`, `join` |
 | Regions, dynamic arrays, maps & sets | Built-in (`region`, `[..]T`, `map[K]V`) | Lexical `region`, `mem: region`, `#alloc`, `#clone`, `#push`, `#upsert` |
-| Priority queues, pools, chunk lists, chains | `heap/container/{pqueue,pool,chunk,chain}` | `pqueue.make(less)`, `pool.make`, `chunk.List`, `chain.slots` |
-| Intrusive lists, rings, slot maps | `core/container/{list,ring,slot_map}` | Zero-allocation containers |
+| Priority queues, pools, chunk lists, chains | `core/container/{pqueue,pool,chunk,chain}` | `pqueue.make(less)`, `pool.make`, `chunk.List`, `chain.slots` |
+| Intrusive lists, rings, slot maps | `core/container/{list,ring,slot_map}` | Zero-allocation containers (`*T!` pops and lookups) |
 | Character grids from text | `core/grid` | `grid.view(text)`, `Point`, `Steps4`/`Steps8`, `get_or`, `find` |
-| JSON, TOML, CSV, XML | `heap/encoding/{json,toml,xml}`, `core/encoding/csv` | Streaming JSON scanner in `core/encoding/json/scan` |
-| Regular expressions & diffs | `heap/text/regex`, `heap/text/diff` | Region-backed (`in region`) |
-| CLI flags | `heap/flags` | Typed flag parsing |
-| Files, paths, watching | `std/fs`, `heap/path`, `std/fs/watch` | `read_all`, `write_all`, `copy_file_in`, `remove_tree_in`, `path.stem` |
+| JSON, TOML, CSV, XML | `core/encoding/{json,toml,xml,csv}` | Streaming JSON scanner in `core/encoding/json/scan` |
+| Regular expressions & diffs | `core/text/regex`, `core/text/diff` | Region-backed (`in region`) |
+| CLI flags | `core/flags` | Typed flag parsing |
+| Files, paths, watching | `std/fs`, `core/path`, `std/fs/watch` | `read_all`, `write_all`, `copy_file_in`, `remove_tree_in`, `path.stem` |
 | Processes, cwd, PTYs, terminal | `std/process`, `std/process/pty`, `std/terminal` | `start`, `current_directory`, `set_current_directory`, `spawn`, `exit` |
-| HTTP, TLS 1.3, WebSockets, URLs | `std/net/http`, `std/net/tls13`, `std/net/websocket`, `heap/net/url` | Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3 (`std/net/tls` adapts OpenSSL) |
+| HTTP, TLS 1.3, WebSockets, URLs | `std/net/http`, `std/net/tls13`, `std/net/websocket`, `core/net/url` | Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3 (`std/net/tls` adapts OpenSSL) |
 | Databases (Postgres, Redis, SQLite) | `std/db/{postgres,redis}`, `vendor/sqlite` | Pure-Dyn Postgres & Redis clients in `std/`; SQLite C binding in `vendor/` |
-| Hashing & crypto | `core/crypto/{sha256,ed25519,aesgcm}`, `heap/crypto/pem`, `std/crypto/random` | Primitives in `core/`, OS entropy in `std/` |
+| Hashing & crypto | `core/crypto/{sha256,ed25519,aesgcm,pem}`, `std/crypto/random` | Primitives in `core/`, OS entropy in `std/` |
 | Threads, fibers, atomics, sync, time | `std/thread`, `std/fiber`, `core/sync/atomic`, `std/sync`, `std/time` | Scoped threads, work-stealing fibers, locks, channels, clocks |
-| Compression & archives | `heap/compress/{gzip,deflate}`, `core/archive/tar`, `heap/archive/zip` | `tar` is zero-alloc; `zip`/`gzip` use the active `region` |
+| Compression & archives | `core/compress/{gzip,deflate}`, `core/archive/{tar,zip}` | `tar` is zero-alloc; `zip`/`gzip` use the active `region` |
 | Tests & temporary dirs | `std/testing` | Used with `dyn test` (`temporary_directory`, `remove_temporary_in`) |
 
 ## Conventions
@@ -48,21 +48,29 @@ search for a word finds the function that does it.
 - **Zero is initialization.** A zeroed data struct is a valid empty value:
   `process.Options{}` (inherit every stream), scanners given only their
   `source`, and empty `region`, `[..]T`, and `map[K]V` fields.
-- **Failure is a return value.** A function the world can make fail returns
-  `T!E`: `io.IoErr` for the filesystem, processes and the network (one shared
+- **Failure is a return value.** Dyn has one error model: plain `T!E` enums
+  and paren-free enum unions (`T!A | B`, `!A | B`; parentheses are optional).
+  Small `T!E` values (<= 24 bytes on 64-bit targets) return in registers.
+  `io.IoErr` covers the filesystem, processes and the network (one shared
   set of kinds, with `System(code)` keeping the system's code and
   `Library(code)` a native library's own code), and
   `parse.ParseErr` (`Invalid(offset)`, `TooLarge(offset)` or
-  `Unsupported(offset)`) for parsers and decoders.
-  Callers use `try` to pass a failure on, `catch` to handle it, and
-  `catch value` for a fallback. See [idiomatic Dyn](idiomatic-dyn.md#errors-and-cleanup)
+  `Unsupported(offset)`) covers parsers and decoders.
+  Callers use `try` to pass a failure on, `catch fallback` for a fallback value,
+  and `catch err { ... }` to handle a failure in a block (for a value-returning
+  call, the block exits with `return`, `fail`, `break`, `continue`, or `#panic`;
+  there is no `break value`). See [idiomatic Dyn](idiomatic-dyn.md#errors-and-cleanup)
   for the rules. A module with failures of its own names them in an enum
   (`flags.ArgsErr`, `text_edits.EditErr`); a core-layer primitive such as a
   cipher fails with a bare `!`. Builders into fixed storage keep their first
   overflow and fail once at `finish`. Scanners and readers that fail stay
   failed.
-  Predicates return `bool`, and end of input is an ordinary result
-  (`state.ended`). A lookup fails with `NotFound` when the value is missing;
+  Predicates return `bool`. Iterators advance with `next(&it)` (or `next_entry`,
+  `next_line`, etc.) returning `bool` (infallible) or `bool!E` (fallible),
+  storing the current element in `it.item` and returning `false` at the end
+  (`io.Reader` / `fs.File` EOF is still 0 bytes read). Pops and lookups in
+  `core/container/{list,chain,slot_map,chunk}` return `*T!`. A lookup fails
+  with `NotFound` when the value is missing;
   where a missing value is normal, an `X_or(..., fallback)` form returns the
   fallback and still fails on malformed input (`http.form_or`,
   `process.environment_or`).
@@ -71,8 +79,8 @@ search for a word finds the function that does it.
   `ends_with`, and the allocation-free text helpers: `trim`, `strip_prefix`,
   ASCII classes and case, `equal_ascii_fold`. `core/parse` owns number parsing
   (`parse.value<T>(text)` and `parse.value_base<T>(text, base)`, both
-  `T!parse.ParseErr`). `heap/strings` holds text work that
-  allocates (split, join, format, replace, `Builder`), and `core/text/scanner` reads
+  `T!parse.ParseErr`). `core/strings` holds text work that
+  allocates (`in region`: split, join, format, replace, `Builder`), and `core/text/scanner` reads
   lines and fields. Every `find*` (and `sort.search`) returns `usize!`—a miss
   fails instead of returning a sentinel length: handle it with `try`,
   `bytes.find(text, ",") catch text.len`, or `catch { ... }`.
@@ -88,37 +96,46 @@ search for a word finds the function that does it.
   C ABI boundaries keep `rawptr`.
 - **Panics are for bugs.** Broken invariants, out-of-bounds access and
   exhausted regions panic. There is no recovery.
-- **Native resources are explicit.** Files, sockets, threads, loaded libraries
-  and provider handles have their own close or join. Exiting or clearing a
-  region closes nothing.
+- **Native resources are explicit `nocopy` handles.** OS resource handles
+  (`fs.File`, `fs.Directory`, `fs/watch.Watcher`, `net.Connection`,
+  `net.Listener`, `process.Child`, `process.Pipe`, `event.Queue`,
+  `event.Waker`, etc.) are `nocopy struct` values: borrow them with `&h`,
+  move ownership with `#take(&h)`, and close them explicitly with `defer`.
+  Exiting or clearing a region closes nothing.
 
 ## Layers
 
-The standard library has three layers, and the first part of a module's
-import path names its layer: `use "core/bytes"`, `use "heap/strings"`,
-`use "std/console"`, `use "std/fs"`.
+The SDK has two roots—`core/` and `std/`—plus `vendor/` for optional native
+library bindings, and the first part of a module's import path names its root:
+`use "core/bytes"`, `use "core/strings"`, `use "std/console"`, `use "std/fs"`.
+There is no `heap/` layer.
 
-- **core**: no operating system and no dynamic memory. Bytes, UTF-8, hashing,
-  crypto primitives, intrusive containers, `core/io` streams and `IoErr`,
-  `core/fmt` buffer formatting, `core/bufio`, `core/log`, `core/html`,
-  `core/encoding/csv`, `core/archive/tar`, `core/parse`, `core/math`.
-- **heap**: region-backed (`in region`) libraries built on Dyn's built-in
-  regions, `[..]T`, and `map[K]V`: strings (`heap/strings`), specialized
-  containers (`pqueue`, `pool`, `chunk`, `chain`), parsers and codecs,
-  images, builders.
-- **std**: needs an operating system: `std/console` (`print`, `println`,
-  `stdin`, `stdout`, `stderr`), files (`std/fs`), sockets, processes, threads,
-  clocks, and the raw system bindings in `std/os/linux`, `std/os/macos`,
-  `std/os/windows` and `std/os/wasi`. std depends on one vendor
-  package, `vendor/openssl` for `std/net/tls`; every other native binding
-  lives in `vendor/` with its Dyn facade (`vendor/zstd`).
+- **`core/`**: OS-free and works on every target, including bare metal and
+  embedded. Functions that allocate declare `in region` and use Dyn's built-in
+  regions, `[..]T`, and `map[K]V`; functions without `in region` allocate
+  nothing. Includes bytes, strings (`core/strings`), UTF-8/Unicode, hashing,
+  crypto primitives, containers (`list`, `ring`, `slot_map`, `pqueue`, `pool`,
+  `chunk`, `chain`), `core/io` streams and `IoErr`, `core/fmt` buffer
+  formatting, `core/bufio`, `core/log`, `core/html`, `core/parse`, `core/path`,
+  `core/flags`, `core/c`, `core/math`, encoders/decoders (`json`, `toml`, `xml`,
+  `csv`, `cbor`, `msgpack`, `protobuf`, `hex`, `base32`, `base64`), compression
+  and archives, images, fonts, and the portable UI core.
+- **`std/`**: needs an operating system or browser: `std/console` (`print`,
+  `println`, `stdin`, `stdout`, `stderr`), files (`std/fs`), sockets and HTTP
+  (`std/net`), processes, threads, fibers, event queues, clocks, databases,
+  browser bindings, and raw system bindings in `std/os/linux`, `std/os/macos`,
+  `std/os/windows`, `std/os/wasi`, and `std/os/android`. `std` depends on one
+  vendor package, `vendor/openssl` for `std/net/tls`; every other native binding
+  lives in `vendor/` with its Dyn facade (such as `vendor/zstd` and
+  `vendor/sqlite`).
 
-Core and heap build for every target, bare metal included, and import only
-their own layer or lower. A group such as bytes/text or image can span layers:
-`core/bytes` searches and compares without allocating, and `heap/strings` builds,
-formats and grows text in the active region. `tests/std-layers.py` checks the layers on riscv64-none,
-riscv32-none and thumbv7em-none. On bare metal, regions come from the memory
-between the program image and the stack (see [bare metal](bare-metal.md)).
+`core/` builds for every target, bare metal included, and never imports `std/`.
+A family such as bytes/text can pair zero-allocation and `in region` modules:
+`core/bytes` searches and compares without allocating, while `core/strings`
+builds, formats and grows text in the active region. `tests/std-layers.py`
+checks the layer boundary on `riscv64-none`, `riscv32-none`, and
+`thumbv7em-none`. On bare metal, regions come from the memory between the
+program image and the stack (see [bare metal](bare-metal.md)).
 
 ## Packages
 
@@ -128,56 +145,55 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | --- | --- |
 | `core/bytes` | Byte-slice operations, search, trimming, ASCII classes and case folding, and splitter, line and whitespace-field iterators |
 | `core/bytes/search` | Prepared KMP search |
-| `heap/strings` | Split, join, format, replace, ASCII case, every integer in text (`integers`), `Builder`, and string lists in the active region; byte search, trimming and glob matching are in `core/bytes`, number parsing in `core/parse`, line scanning in `core/text/scanner` |
+| `core/strings` | Split, join, format, replace, ASCII case, every integer in text (`integers`), `Builder`, and string lists in the active region; byte search, trimming and glob matching are in `core/bytes`, number parsing in `core/parse`, line scanning in `core/text/scanner` |
 | `core/fmt` | Formatting into a bounded caller buffer: the template specs `{}` `{x}` `{X}` `{:N}` `{:<N}` `{:>N}` `{:0N}` `{:.P}` `{:N.P}` `{:08x}` (see [Format templates](language.md#format-templates)), structs and enums through `TypeInfo`, and shortest round-trip floats |
-| `heap/unicode`, `core/unicode/utf8`, `utf16` | Case folding, normalization, and grapheme, word and line segmentation; strict UTF-8 and UTF-16 |
+| `core/unicode`, `core/unicode/utf8`, `utf16` | Case folding, normalization, and grapheme, word and line segmentation; strict UTF-8 and UTF-16 |
 | `core/text/scanner` | Line, field and delimiter scanner with line and column positions |
 | `core/grid` | Equal-length lines of text as a grid of cells: `i32` points, side and corner steps, bounds-checked reads, `find` and per-cell indexes |
 | `core/text/position` | Line/column positions in bytes, UTF-16 units or code points and the byte offsets they name, with LSP line breaks |
 | `core/text/fuzzy` | Allocation-free fuzzy scoring with match positions, word-prefix and case-insensitive substring matching, for pickers and palettes |
-| `heap/text/diff` | Exact line diffs as insert, delete and change hunks: Myers within a caller's edit bound, memory from the active region |
-| `heap/text/regex` | Thompson-NFA regular expressions compiled into the active region; reusable workspace |
-| `core/html`, `heap/text/template` | HTML text escaping into bounded buffers; text templates, rendered as text or (`render_html`) escaping text and quoted attributes |
-| `core/container/list` | Intrusive stacks, queues, doubly linked lists, trees and free lists |
-| `heap/container/chain` | Intrusive chained hash tables (use `core/hash` for SipHash-1-3) |
-| `heap/container/chunk` | Chunk lists that grow in the active region without copying or moving elements |
-| `heap/container/pool` | Fixed-capacity pools of values behind generation-checked handles |
-| `core/container/slot_map` | Generation handles into caller slot arrays |
-| `heap/container/pqueue` | Binary-heap priority queues backed by `[..]T` ordered by a `less` function |
+| `core/text/diff` | Exact line diffs as insert, delete and change hunks: Myers within a caller's edit bound, memory from the active region |
+| `core/text/regex` | Thompson-NFA regular expressions compiled into the active region; reusable workspace |
+| `core/html`, `core/text/template` | HTML text escaping into bounded buffers; text templates, rendered as text or (`render_html`) escaping text and quoted attributes |
+| `core/container/list` | Intrusive stacks, queues, doubly linked lists, trees and free lists (`*T!` pops) |
+| `core/container/chain` | Intrusive chained hash tables (`*T!` lookups; use `core/hash` for SipHash-1-3) |
+| `core/container/chunk` | Chunk lists that grow in the active region without copying or moving elements (`*T!` `at`) |
+| `core/container/pool` | Fixed-capacity pools of values behind generation-checked handles |
+| `core/container/slot_map` | Generation handles into caller slot arrays (`*T!` `resolve`) |
+| `core/container/pqueue` | Binary-heap priority queues backed by `[..]T` ordered by a `less` function |
 | `core/container/ring` | Ring buffer of any element type over caller storage |
 | `core/sort` | In-place sort and binary search for any ordered element type |
 | `core/simd` | Portable 128-bit integer and floating-point lanes; supported O3 operations use SSE2/NEON |
 | `core/math` | Scalar arithmetic, bit helpers, concrete vectors, matrices, quaternions and ranges |
-| `heap/math/big` | Region-backed arbitrary-precision integers: arithmetic, division, shifts, bases, bytes, `power_mod` and `gcd` |
-| `core/hash` | Stable non-cryptographic hashes (FNV-1a, wyhash), CRC-32 and checksums |
+| `core/math/big` | Region-backed arbitrary-precision integers: arithmetic, division, shifts, bases, bytes, `power_mod` and `gcd` |
+| `core/hash` | Stable non-cryptographic hashes (FNV-1a, wyhash, SipHash-1-3), CRC-32 and checksums |
 | `core/rand` | Deterministic caller-owned PRNG; not for cryptography |
 
 ### Encoding and formats
 
 | Package | Purpose |
 | --- | --- |
-| `heap/encoding/json` | Validation, region-backed mutable DOM parsing, queries, streaming writer, and `#typeof` reflection `marshal`/`unmarshal`/`write_value` |
-| `heap/errors` | Contextual application errors (`errors.Err`, `text`, `format`, `wrap`, `message`, `io_cause`, `parse_cause`) |
+| `core/encoding/json` | Validation, region-backed mutable DOM parsing, queries, streaming writer, and `#typeof` reflection `marshal`/`unmarshal`/`write_value` |
 | `core/encoding/jsonrpc` | Content-Length message framing (LSP and DAP base protocol): headers, and an incremental decoder with header and body limits |
 | `core/encoding/csv` | RFC 4180 field scanner, stream scanners (read-ahead, or a record at a time in caller storage) and writer |
-| `heap/encoding/ini` | INI scanner and one-pass `parse` into the active region |
-| `heap/encoding/toml` | TOML 1.0 region-owned tree, queries and normalized writing |
-| `heap/encoding/xml` | XML document trees, event scanner, attributes, namespaces and writer |
-| `heap/encoding/mdesk` | Metadesk-style labeled trees with tags |
-| `heap/encoding/hex`, `base32`, `base64` | Codecs into caller buffers that validate before writing |
+| `core/encoding/ini` | INI scanner and one-pass `parse` into the active region |
+| `core/encoding/toml` | TOML 1.0 region-owned tree, queries and normalized writing |
+| `core/encoding/xml` | XML document trees, event scanner, attributes, namespaces and writer |
+| `core/encoding/mdesk` | Metadesk-style labeled trees with tags |
+| `core/encoding/hex`, `base32`, `base64` | Codecs into caller buffers or active region that validate before writing |
 | `core/encoding/binary` | Fixed-width endian and unsigned LEB128 encoding |
 | `core/semver` | Semantic Versioning 2.0 values |
-| `heap/compress/deflate`, `gzip` | DEFLATE encode (zlib-level sizes) and decode, gzip members; zstd compress and decompress is the `vendor/zstd` facade over libzstd |
-| `core/archive/tar`, `heap/archive/zip` | TAR (ustar, PAX, GNU) and ZIP reading |
+| `core/compress/deflate`, `gzip` | DEFLATE encode (zlib-level sizes) and decode, gzip members; zstd compress and decompress is the `vendor/zstd` facade over libzstd |
+| `core/archive/tar`, `core/archive/zip` | TAR (ustar, PAX, GNU) and ZIP reading |
 | `core/image` | The decoded `Image` every codec returns, strided pixel views and RGBA color |
-| `heap/image/png`, `qoi` | PNG and QOI encode and decode, with caller RGBA storage |
-| `heap/image/bmp`, `tga`, `gif`, `jpeg` | BMP/TGA read-write, first-frame GIF and baseline JPEG decode |
+| `core/image/png`, `qoi` | PNG and QOI encode and decode, with caller RGBA storage |
+| `core/image/bmp`, `tga`, `gif`, `jpeg` | BMP/TGA read-write, first-frame GIF and baseline JPEG decode |
 
 #### Reading JSON
 
 `json.parse(text)` (`in region`) returns the root `*const json.Value` or fails with
 `parse.ParseErr`. `json.get<T>(object, key)` reads one member as an integer type, `f32`,
-`f64`, `bool`, `[]const u8` or `*const json.Value`, and fails with `NotFound`
+`f64`, `bool`, `str`, `[]const u8` or `*const json.Value`, and fails with `NotFound`
 when it is missing or null, so `catch` gives an optional member its default.
 `json.as<T>(value)` reads a value itself by the same rules, and `json.kind`
 says what a value is.
@@ -188,7 +204,7 @@ array element has an empty key. `json.at(array, i)` and `json.count(value)`
 also exist, but each walks the list, so loop with `first`/`next`:
 
 ```dyn
-use "heap/encoding/json"
+use "core/encoding/json"
 use "std/console"
 
 fn main() {
@@ -230,7 +246,8 @@ loop simply does not run.
 | `std/fs` | Files, directories, metadata, `exists`, links, permissions, private files, atomic writes, clones, locks, read-only mappings, and `Root` for files named from outside the program |
 | `std/fs/capability` | File access limited to a directory descriptor (Linux, not Android) |
 | `std/fs/watch` | File watching: inotify, kqueue or ReadDirectoryChangesW |
-| `heap/path` | Lexical slash-separated paths |
+| `core/path` | Lexical slash-separated paths |
+| `core/flags` | Typed command-line flag parsing |
 | `std/process` | Spawn, capture, process trees, nonblocking pipes, PATH lookup, shell and Windows quoting, environment and arguments (no spawning on iOS) |
 | `std/process/pty` | Pseudo-terminals: a child on a terminal this program reads, types into and resizes; POSIX ptys and Windows ConPTY (not iOS) |
 | `std/process/signal` | Interrupt, terminate, hangup, window-change, suspend and continue signals as queued events, read with `poll` or `wait`; `stop_job` for job control |
@@ -245,39 +262,39 @@ loop simply does not run.
 | `std/dynlib` | Dynamic library loading (on Linux, link libc explicitly) |
 | `std/os/linux`, `macos`, `macos/objc`, `unix`, `windows`, `wasi` | Platform services, including the macOS Objective-C runtime bridge (`std/os/macos/objc`), WASI Preview 1 and a Preview 2-shaped interface (both in `std/os/wasi`), and POSIX startup; prefer the portable packages above |
 | `core/parse` | Allocation-free number and bool parsing, and the shared failures for parsers, decoders and stream decoders |
-| `heap/c` | C ABI scalar aliases and C-string helpers |
+| `core/c` | C ABI scalar aliases and C-string helpers |
 
 ### Networking and crypto
 
 | Package | Purpose |
 | --- | --- |
 | `std/font/system` | System and explicit-directory TrueType discovery, owned family/style metadata, weight/slant matching, defaults and cmap fallback; no fontconfig dependency |
-| `heap/font` | TrueType simple/composite rasterizer and atlas packing |
-| `heap/ui` | Immediate-mode buttons, checkboxes, integer sliders and region-owned draw commands |
-| `heap/ui/box` | Box-model UI: keyed boxes, semantic layout, custom rendering, animation, UTF-8 selection/editing, keyboard focus, tabs, menus, tooltips, splitters, scrolling and virtual lists |
-| `heap/ui/software` | RGBA software rendering with caller-provided bitmap glyphs |
-| `heap/ui/font` | TrueType glyphs for `heap/ui`: software renderer fonts from a face or atlas, a layout font, and laid-out labels |
-| `heap/text/layout` | Unicode line layout and Latin pair kerning |
+| `core/font` | TrueType simple/composite rasterizer and atlas packing |
+| `core/ui` | Immediate-mode buttons, checkboxes, integer sliders and region-owned draw commands |
+| `core/ui/box` | Box-model UI: keyed boxes, semantic layout, custom rendering, animation, UTF-8 selection/editing, keyboard focus, tabs, menus, tooltips, splitters, scrolling and virtual lists |
+| `core/ui/software` | RGBA software rendering with caller-provided bitmap glyphs |
+| `core/ui/font` | TrueType glyphs for `core/ui`: software renderer fonts from a face or atlas, a layout font, and laid-out labels |
+| `core/text/layout` | Unicode line layout and Latin pair kerning |
 | `core/embedded/uart`, `timer`, `interrupt`, `mmio` | Polling UART, CLINT/SysTick, bare-metal critical sections and device register access |
-| `heap/audio/wav` | PCM and IEEE floating-point WAVE decoding and encoding |
-| `heap/image/pnm` | Plain/binary PPM and PGM decoding and binary encoding |
-| `heap/encoding/protobuf`, `msgpack`, `cbor` | Borrowed streaming tokens and region-owned wire encoders |
+| `core/audio/wav` | PCM and IEEE floating-point WAVE decoding and encoding |
+| `core/image/pnm` | Plain/binary PPM and PGM decoding and binary encoding |
+| `core/encoding/protobuf`, `msgpack`, `cbor` | Borrowed streaming tokens and region-owned wire encoders |
 | `std/event` | Portable readiness queues: epoll, kqueue, WSAPoll, and Windows IOCP, with `std/fiber` scheduler integration |
-| `std/net` | Stream `Listener` and `Connection` values over TCP (IPv4, IPv6) and Unix sockets |
+| `std/net` | Stream `Listener` and `Connection` values (`nocopy struct`) over TCP (IPv4, IPv6) and Unix sockets |
 | `std/net/socket` | Socket descriptors, addresses, options, UDP, IPv4 multicast and polling; readiness queues are `std/event` |
 | `std/net/dns` | DNS queries into caller storage |
 | `std/net/http`, `http/evented`, `http/session` | HTTP/1 client (with keep-alive pooling, redirects, and pure-Dyn `https://`), protocol core, typed router, cookies, static assets, pages, multipart, SSE and rate limits; the event-loop server (epoll/kqueue) with thread-pool jobs, streams, WebSockets, HTTP/2 and HTTP/3; and cookie sessions with a per-worker cache. See [web apps](web-apps.md) |
 | `std/net/websocket` | RFC 6455 handshake and frame codec |
-| `heap/net/url` | URL parsing and component encoding |
+| `core/net/url` | URL parsing and component encoding |
 | `std/net/tls13` | Pure-Dyn RFC 8446 TLS 1.3 client and server (`AES_256_GCM_SHA384` and `CHACHA20_POLY1305_SHA256`, X25519, Ed25519/P-256/RSA, no C dependencies) |
 | `std/net/tls` | Verified TLS client and server through OpenSSL; link it explicitly |
 | `std/db/redis`, `std/db/postgres` | Pure-Dyn RESP2/RESP3 Redis client and PostgreSQL v3.0 wire-protocol client (simple/extended query, SCRAM-SHA-256, TLS, pooling) |
 | `std/browser`, `browser/websocket`, `browser/webgl`, `browser/audio` | Browser DOM, dynamic listener tables, timers, fetch, canvas, WebSocket, WebGL2, and WebAudio bindings for `wasm32-browser` |
 | `core/crypto/sha256`, `sha512`, `blake2b`, `hmac`, `kdf`, `password` | SHA-256 and SHA-512, BLAKE2b, HMAC-SHA-256 with prepared keys, HKDF, PBKDF2 and Argon2id |
-| `heap/crypto/aead`, `core/crypto/chacha20` | AES-256-GCM and ChaCha20-Poly1305 into the active region, chosen by `aead.Cipher`; the ChaCha20 stream cipher |
+| `core/crypto/aead`, `core/crypto/chacha20` | AES-256-GCM and ChaCha20-Poly1305 into the active region, chosen by `aead.Cipher`; the ChaCha20 stream cipher |
 | `core/crypto/aesgcm`, `chacha20poly1305`, `poly1305` | Native caller-storage AEAD and one-time authentication |
 | `core/crypto/x25519`, `ed25519`, `p256` | Native X25519, Ed25519 and deterministic ECDSA P-256 |
-| `core/crypto/der`, `heap/crypto/pem`, `core/crypto/x509` | Borrowed DER and PEM, certificate envelopes and explicit native trust-path validation |
+| `core/crypto/der`, `core/crypto/pem`, `core/crypto/x509` | Borrowed DER and PEM, certificate envelopes and explicit native trust-path validation |
 | `core/crypto/core` | Constant-time comparison and the AEAD argument checks the crypto modules share |
 | `std/crypto/random` | OS entropy |
 
@@ -342,8 +359,8 @@ with host libm are not a global accuracy proof. Direct calls to trusted SDK math
 
 ### Multicast and local streams
 
-`net.listen_tcp_ipv6` and `connect_tcp_ipv6` use the same owned `Listener`
-and `Connection` handles as IPv4. `listen_unix` and `connect_unix` accept
+`net.listen_tcp_ipv6` and `connect_tcp_ipv6` use the same `nocopy struct` `Listener`
+and `Connection` handles as IPv4 (pass `&h`, move with `#take(&h)`, close with `defer`). `listen_unix` and `connect_unix` accept
 `socket.unix(path)`; empty, oversized and embedded-NUL paths are invalid. The
 caller removes the filesystem socket path after closing its listener. Windows
 requires OS support for AF_UNIX.
@@ -357,8 +374,8 @@ socket semantics. Multicast delivery still depends on interface configuration.
 
 ### Readiness queues
 
-`event.open(capacity)` (`in region`) creates a single-owner, single-thread queue with
-caller-owned registration storage. Add nonblocking socket descriptors with
+`event.open(capacity)` (`in region`) creates a single-owner, single-thread `nocopy struct` `Queue` with
+caller-owned registration storage (pass `&queue` and close with `defer event.close(&queue)`; `event.Waker` is likewise `nocopy`). Add nonblocking socket descriptors with
 `event.add(queue, descriptor, event.Readable | event.Writable, token)`, change
 interests with `modify`, and remove them before closing or reusing descriptors.
 The queue does not own registered sockets. Unix descriptors supported by the
@@ -506,7 +523,7 @@ written against `core/simd` keeps building.
 
 ### Immediate-mode UI
 
-`heap/ui` is a portable UI core with no window system or native library dependency.
+`core/ui` is a portable UI core with no window system or native library dependency.
 Construct `ui.Context{ style: ui.DefaultStyle }` once, then call `begin`, submit widgets, and call `end`
 for each frame. The application supplies integer rectangle bounds and stable,
 nonzero widget IDs; IDs must be unique within a frame. `button`, `checkbox` and
@@ -535,7 +552,7 @@ starting a second frame, reading an unfinished list, or using ID zero panics in
 both debug and release. `push_clip` returns the previous clip; pass it to
 `pop_clip` to restore it. Each command snapshots its clip and color.
 
-`heap/ui/software` renders this list into caller-owned straight-alpha RGBA bytes.
+`core/ui/software` renders this list into caller-owned straight-alpha RGBA bytes.
 A surface provides width, height and byte stride; its pixel slice must contain
 all full row strides, including padding. The renderer clips to the surface and
 the command bounds and performs source-over alpha blending. A caller-provided
@@ -689,7 +706,7 @@ Progressive, arithmetic, lossless and CMYK JPEG are unsupported. Decode failures
 reclaim temporary scratch allocations.
 
 `encoding/toml.parse` owns all keys, strings and scalar lexemes in the active region. `member` and
-`index` return `nil_value` on misses. Parsing covers TOML 1.0 table/array-of-table
+`index` return `toml.Nil` on misses. Parsing covers TOML 1.0 table/array-of-table
 rules, dotted/quoted keys, all four string forms, arrays, inline tables, signed
 64-bit integer syntax, floats and date/time syntax, with 64-level nesting.
 Scalar lexemes preserve precision, leap seconds and year 0000 without requiring
@@ -781,7 +798,7 @@ and line layout, which remain application policy.
 
 ### Revision-checked text editing
 
-`heap/text/edit` provides bounded surrounding-text snapshots, revision tokens,
+`core/text/edit` provides bounded surrounding-text snapshots, revision tokens,
 UTF-8 byte-boundary checks and transactional caller-buffer replacements.
 `Tracker` owns up to 4096 bytes; `apply` uses caller scratch and preserves the
 destination on rejection. Native integration is documented in

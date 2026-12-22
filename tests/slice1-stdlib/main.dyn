@@ -1,6 +1,6 @@
 use atomic "core/sync/atomic"
 use bytes "core/bytes"
-use json "heap/encoding/json"
+use json "core/encoding/json"
 use slice "core/slice"
 use sort "core/sort"
 

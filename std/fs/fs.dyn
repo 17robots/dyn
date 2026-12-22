@@ -9,7 +9,7 @@ pub type IoErr = io.IoErr
 // number, which the system may reuse for the next file opened. File{} is not
 // open. path borrows the text the file was opened with. ended is set when a
 // read finds the end of the file.
-pub struct File { descriptor: isize, active: bool, ended: bool, path: str }
+pub nocopy struct File { descriptor: isize, active: bool, ended: bool, path: str }
 
 // Size, inode, device and the POSIX mode (type and permission bits), then
 // when the contents were last modified and when the file last changed in any
@@ -68,7 +68,7 @@ fn opened_handle(path: str, handle: isize) File!io.IoErr {
   if handle < 0 { fail native_err(handle) }
   file := owned_file(handle)
   file.path = path
-  return file
+  return #take(&file)
 }
 // native_open modes: 0 read, 1 create or empty, 2 append, 3 create
 // exclusively, 4 write, creating but never emptying (copy_file).
@@ -399,9 +399,9 @@ pub fn remove_directory(path: str) !io.IoErr {
 }
 
 // An open directory, from open_directory. path borrows the text it was
-// opened with, storage is the caller's entry storage, and ended is set when
-// next_entry finds no more entries. state belongs to the platform.
-pub struct Directory { path: str, ended: bool, storage: []u8, state: DirectoryState }
+// opened with, storage is the caller's entry storage, and item holds the
+// current entry after next_entry returns true. state belongs to the platform.
+pub nocopy struct Directory { path: str, item: DirectoryEntry, storage: []u8, state: DirectoryState }
 
 // Opens the directory path for listing with next_entry. storage holds
 // entry names and must outlive the directory; 4096 bytes is plenty.
@@ -409,25 +409,26 @@ pub fn open_directory(path: str, storage: []u8) Directory!io.IoErr {
   directory: Directory
   try check(native_open_directory(#cast([]const u8, path), storage, &directory))
   directory.path = path
-  return directory
+  return #take(&directory)
 }
 // Opens the directory path using a 4096-byte entry buffer from the active region.
 pub fn open_dir(path: str) Directory!io.IoErr in region {
   storage := #alloc([]u8, 4096)
   return try open_directory(path, storage)
 }
-// The next entry, without "." and "..". At the end it sets
-// directory.ended and returns an entry with an empty name. A name is the
+// Advances to the next entry, without "." and "..", storing it in
+// directory.item and returning true. Returns false at the end. A name is the
 // system's bytes: on Linux and macOS not always UTF-8; on Windows WTF-8,
 // UTF-8 except that an unpaired surrogate keeps its three-byte form.
-pub fn next_entry(directory: *Directory) DirectoryEntry!io.IoErr {
+pub fn next_entry(directory: *Directory) bool!io.IoErr {
   entry: DirectoryEntry
   try check(native_directory_next(directory, &entry))
   if entry.name.len == 0 {
-    directory.ended = true
-    return DirectoryEntry{}
+    directory.item = DirectoryEntry{}
+    return false
   }
-  return entry
+  directory.item = entry
+  return true
 }
 // Closes the directory. Safe on one that never opened or is closed.
 pub fn close_directory(directory: *Directory) {
@@ -441,9 +442,8 @@ pub fn list(path: str) []DirectoryEntry!io.IoErr in region out {
   defer close_directory(&directory)
   region scratch {
     entries: [..]DirectoryEntry
-    for {
-      entry := try next_entry(&directory)
-      if directory.ended { break }
+    for try next_entry(&directory) {
+      entry := directory.item
       name := #alloc([]u8, entry.name.len)
       _ = slice.copy(name, #cast([]const u8, entry.name))
       #push(&entries, DirectoryEntry{ name: #cast(str, name), kind: entry.kind })
@@ -609,7 +609,7 @@ pub fn clone_file(source: *File, path: str, scratch: []u8) File!io.IoErr {
     _ = try copy_range(source, 0, &file, #max(u64), scratch)
     _ = try seek(&file, 0, 0)
   }
-  return file
+  return #take(&file)
 }
 
 // Copies source to destination, replacing it, and returns the bytes copied.
@@ -732,7 +732,7 @@ pub struct AtomicFile {
 pub fn atomic_begin(destination: str, temporary: str) AtomicFile!io.IoErr {
   if destination.len == 0 || temporary.len == 0 { fail .InvalidInput }
   created := try create_exclusive(temporary)
-  return AtomicFile{ file: created, destination: destination, temporary: temporary, active: true }
+  return AtomicFile{ file: #take(&created), destination: destination, temporary: temporary, active: true }
 }
 
 // Syncs and closes the temporary file and renames it onto the destination.

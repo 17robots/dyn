@@ -1,5 +1,5 @@
 use io "core/io"
-use "heap/c"
+use "core/c"
 #link("tree-sitter")
 
 // Tree-sitter C ABI. Parser/Tree are provider-owned; Node borrows its Tree.

@@ -7,7 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use strings "heap/strings"
+SOURCE = '''use strings "core/strings"
 use "core/bytes"
 
 struct Holder {
@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-arena-strings-') as temporary:
     # dyn vet reports a literal template that does not match its arguments.
     mismatch = project / 'template'
     mismatch.mkdir()
-    (mismatch / 'main.dyn').write_text('use strings "heap/strings"\nuse "core/bytes"\n\nfn main() {\n'
+    (mismatch / 'main.dyn').write_text('use strings "core/strings"\nuse "core/bytes"\n\nfn main() {\n'
                                        '  region { _ = strings.format("{} {}", 1) }\n}\n')
     checked = subprocess.run([DYN, 'vet', str(mismatch)], cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert checked.returncode != 0 and 'format template has 2 holes but the call passes 1 value' in checked.stderr, checked.stderr
@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-arena-strings-') as temporary:
                        ('exhausted', 'strings.format("{}", "too long for eight")')):
         panic = project / name
         panic.mkdir()
-        (panic / 'main.dyn').write_text('use strings "heap/strings"\nuse "core/bytes"\n\nfn main() {\n'
+        (panic / 'main.dyn').write_text('use strings "core/strings"\nuse "core/bytes"\n\nfn main() {\n'
                                         '  storage: [8]u8\n  region storage[..] {\n'
                                         f'    _ = {body}\n  }}\n}}\n')
         subprocess.run([DYN, 'build', str(panic), '--no-cache', '--quiet', '--output', str(panic / 'out')],

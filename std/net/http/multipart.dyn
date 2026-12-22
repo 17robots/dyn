@@ -19,18 +19,17 @@ pub struct Parts {
   delimiter: [74]u8,
   delimiter_length: usize,
   rest: []const u8,
-  // The closing delimiter was read; the next call sets ended.
+  // The closing delimiter was read; the next call returns false.
   closing_seen: bool,
   failed: bool,
-  // Set by a next_part call that returns no part: after the closing
-  // delimiter, or after a failure.
-  ended: bool,
+  // Current part set when next_part returns true.
+  item: Part,
 }
 
-// A malformed part or body: the reader stays failed and ended.
+// A malformed part or body: the reader stays failed.
 fn parts_failed(reader: *Parts) io.IoErr {
   reader.failed = true
-  reader.ended = true
+  reader.item = Part{}
   return .InvalidInput
 }
 
@@ -115,14 +114,14 @@ fn disposition_parameter(value: []const u8, wanted: []const u8) HttpHeader {
   return HttpHeader{}
 }
 
-// The next part. Sets reader.ended after the closing delimiter. Fails with
-// InvalidInput on a malformed part or a body cut short; after that the
-// reader stays failed.
-fn parts_ended(reader: *Parts) Part {
-  reader.ended = true
-  return Part{}
+// Advances to the next part, storing it in reader.item and returning true.
+// Returns false after the closing delimiter. Fails with InvalidInput on a
+// malformed part or a body cut short; after that the reader stays failed.
+fn parts_ended(reader: *Parts) bool {
+  reader.item = Part{}
+  return false
 }
-pub fn next_part(reader: *Parts) Part!io.IoErr {
+pub fn next_part(reader: *Parts) bool!io.IoErr {
   // An earlier part was malformed.
   if reader.failed { fail parts_failed(reader) }
   if reader.closing_seen { return parts_ended(reader) }
@@ -161,5 +160,6 @@ pub fn next_part(reader: *Parts) Part!io.IoErr {
   end := bytes.find(rest, delimiter) catch { fail parts_failed(reader) }
   part.body = rest[..end]
   reader.rest = rest[end + delimiter.len..]
-  return part
+  reader.item = part
+  return true
 }

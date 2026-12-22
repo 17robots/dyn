@@ -8,7 +8,7 @@ import tempfile
 import private_display  # hides the desktop display; see tests/private_display.py
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE=r'''use pnm "heap/image/pnm"
+SOURCE=r'''use pnm "core/image/pnm"
 use bytes "core/bytes"
 fn check(ok: bool) { if !ok { #panic("PNM contract") } }
 fn decode_fails(data: []const u8) bool in region {

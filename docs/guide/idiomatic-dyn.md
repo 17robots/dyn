@@ -19,7 +19,7 @@ specs or value count are wrong.
 ```dyn
 use "std/console"
 
-fn greeting(name: []const u8) {
+fn greeting(name: str) {
   console.println("hello, {}", name)
 }
 
@@ -65,7 +65,9 @@ heap-allocate. Start by deciding how long the value must live:
 - Bounded zero-syscall scratch: a fixed-buffer `region scratch(buf[..]) { ... }`.
 - Long-lived independent object with variable-sized data: a struct owning a `mem: region` field
   (auto-released on scope exit, overwrite, `#delete`, or `#clear`).
-- Foreign or OS resource: use its explicit open/close pair with `defer`.
+- Foreign or OS resource: `nocopy struct` handles (`fs.File`, `fs.Directory`, `net.Connection`,
+  `process.Child`, `event.Queue`, etc.)—borrow with `&h`, move with `#take(&h)`, and close
+  explicitly with `defer`.
 
 ```dyn
 fn do_work() {
@@ -85,7 +87,7 @@ A function that allocates into the caller's active region declares `in region` (
 to bind `out: *region` so it can open an inner scratch region and switch back with `in out { ... }`):
 
 ```dyn
-use "heap/strings"
+use "core/strings"
 
 fn build_greeting(name: str) str in region out {
   region scratch(from: &out) {
@@ -110,10 +112,14 @@ checks the size multiplication and returns zeroed `[]Item`.
 
 ## Slices, strings, arrays, and pointers
 
-A string is a `[]const u8`: a pointer and a byte count, not zero-terminated. Text from source files
-is UTF-8, but the type does not guarantee it: check outside input with `utf8.valid`
-(`core/unicode/utf8`) where it matters. `const` stops writes through this view only; another `[]u8`
-of the same memory can still change the bytes. Slices and pointers borrow storage; they do not own it.
+`str` is the distinct immutable text type (pointer and byte count, not zero-terminated, supporting
+`==`/`!=` and `case`), `[]const u8` is a read-only byte slice, and `cstr` is a NUL-terminated C
+string pointer. String literals default to `str` and adapt to `[]const u8` or `cstr` where
+expected; `str` coerces implicitly to `[]const u8`, while `[]const u8` converts to `str`
+explicitly via `#cast(str, bytes)`. Source text is UTF-8, but external bytes arrive unchecked:
+validate them with `utf8.valid` (`core/unicode/utf8`) where it matters. `const` stops writes
+through this view only; another `[]u8` of the same memory can still change the bytes. Slices and
+pointers borrow storage; they do not own it.
 
 ```dyn
 storage: [64]u8
@@ -193,13 +199,14 @@ fn rank(order: []usize, scores: []const i32) {
 
 ## Errors and cleanup
 
-A function that can fail returns `T!E`: its value, or an error `E`. `E` is
-an enum, or a union of enums (`FsErr | ParseErr`) when a function can fail in
-more than one module's way. `try` passes a failure up, running `defer` and
-`errdefer` on the way; `catch` handles it where the program knows what to do.
-`core/io`, `std/fs` and `std/process` fail with `io.IoErr`, and printing one
-gives its meaning ("not found"). The error does not carry the path, so the
-code that catches it names what it was working on:
+Dyn has one error model: plain `T!E` return values where `E` is an enum or a union of enums.
+Write paren-free error unions `T!A | B` or `!A | B` when a function can fail in more than one
+module's way (parentheses `T!(A | B)` are optional). Small `T!E` values (<= 24 bytes on 64-bit
+targets) return in registers, with no heap allocation and no unwinding. `try` passes a failure up,
+running `defer` and `errdefer` on the way; `catch` handles it where the program knows what to do.
+`core/io`, `std/fs` and `std/process` fail with `io.IoErr`, and printing one gives its meaning
+("not found"). The error does not carry the path, so the code that catches it names what it was
+working on:
 
 ```dyn
 fn copy(path: str, copy_path: str) !io.IoErr in region {
@@ -217,31 +224,30 @@ region {
 }
 ```
 
-React to one kind with `case`: `.NotFound => { ... }`, `_ => { fail err }`.
-When an application layer needs human-readable messages with context (paths,
-names, nested operations) without inventing ad-hoc `{ ok: bool, error: str }`
-structs, return `T!errors.Err` from `heap/errors`:
+React to one kind with `case`: `.NotFound => { ... }`, `_ => fail err`.
+
+`if` and `case` are statements only, and `break` only exits loops (there is no `break value`).
+Use `catch fallback` to substitute a default value, or `catch err { ... }` to handle a failure in
+a block. On a value-returning call, a `catch` block must exit with `return`, `fail`, `break`,
+`continue`, or `#panic` (on a void call it may fall through, as in `catch {}`):
 
 ```dyn
-raw := fs.read_all(path, 1024 * 1024) catch err {
-  fail errors.wrap(err, "reading config {}", path)
-}
+limit := parse.value<u32>(text) catch 100
 ```
 
-`errors.message(err)` yields the formatted message, and `errors.io_cause(err)` /
-`errors.parse_cause(err)` preserve the underlying cause across nested wraps.
-
-To report a failure and go on with a value, end the block with `break value`;
-use `catch fallback` when there is nothing to report:
+When you need to log a warning and still use a default, handle the error in a statement before
+moving on:
 
 ```dyn
-limit := parse.value<u32>(text) catch {
-  console.eprintln("limit {} is not a number; using 100", text)
-  break 100
+limit: u32 = 100
+parsed := parse.value<u32>(text) catch err {
+  console.eprintln("limit {} is invalid ({}); using {}", text, err, limit)
+  return limit
 }
+limit = parsed
 ```
 
-Parsers and decoders (`heap/encoding/*`, `core/parse`, `core/semver`, URLs and
+Parsers and decoders (`core/encoding/*`, `core/parse`, `core/semver`, URLs and
 HTTP heads) fail with `parse.ParseErr`: `Invalid(offset)` for malformed input
 or `TooLarge(offset)` past a limit, with the byte offset where it went wrong.
 A lookup fails with `NotFound` when the value is missing and `InvalidInput`
@@ -251,13 +257,14 @@ when it is there but wrong, so an optional value takes a default:
 fn settings(root: *const json.Value) Settings!io.IoErr {
   port := try json.get<i64>(root, "port")         // required
   debug := json.get<bool>(root, "debug") catch false
-  return Settings{ port: port, debug: debug }
+  return .{ port: port, debug: debug }
 }
 ```
 
-Iterators return their value and set `ended` on their state at the end;
-the end of the input is not a failure. Cleanup cannot fail (`fs.close`),
-so it works in a `defer` after any failure.
+Iterators advance with `next(&it)` returning `bool` (infallible) or `bool!E` (fallible) and store
+the current element in `it.item`; reaching the end returns `false` rather than failing. Cleanup
+cannot fail (`fs.close(&file)`), so it works in a `defer` after any failure, and OS handles are
+`nocopy struct` values so they cannot be accidentally copied or double-closed.
 
 ### Writing a library
 
@@ -287,19 +294,19 @@ pub fn unpack(data: []const u8, limit: usize) []const u8!parse.ParseErr in regio
 
 Other outcomes are values, not failures:
 
-- **Absence in memory you own:** tree navigation returns an empty stub.
-  Built-in `map[K]V` lookup `m[k]` returns `V!` (failing when absent, handled with
-  `m[k] catch fallback` or `try m[k]`), while `k in m` tests membership without a catch and
-  `#upsert(&m, k, init)` inserts-or-returns `*V` in one lookup.
+- **Absence in containers:** `core/container/{list,chain,slot_map,chunk}` pops and lookups return
+  `*T!` (failing when empty or absent, with no sentinel stub). Built-in `map[K]V` lookup `m[k]`
+  returns `V!` (handled with `m[k] catch fallback` or `try m[k]`), while `k in m` tests membership
+  without a catch and `#upsert(&m, k, init)` inserts-or-returns `*V` in one lookup.
 - **A search that misses fails:** every byte `find*` (`bytes.find`,
   `find_byte`, `find_last`) and `sort.search` returns `usize!`. Handle the
   miss with `try`, a fallback such as `bytes.find(text, ",") catch text.len`,
   or `catch { ... }`.
-- **The end of an iterator** is `ended` on its state, set by the call that
-  found nothing left; it is the one end-of-input flag. A field that says one
-  unit is whole, such as `websocket.WebSocketFrame.complete`, is not about
-  the end of the input. A step with several normal outcomes says so in an
-  enum, such as `Want.Read`/`Want.Write` for a nonblocking socket.
+- **Iterators** advance with `next(&it)` (or `next_entry`, `next_line`, etc.) returning `bool`
+  (infallible) or `bool!E` (fallible), storing the current element in `it.item`, and returning
+  `false` at the end. Byte streams (`io.Reader`, `fs.File`) still signal EOF by returning `0`
+  bytes read. A step with several normal outcomes says so in an enum, such as
+  `Want.Read`/`Want.Write` for a nonblocking socket.
 - **Yes-or-no questions** return `bool`: `is_*`, `has_*`, `valid`, `verify`,
   `try_lock`.
 - **"Not now" from a non-blocking `try_*` call** is an ordinary value, never
@@ -312,16 +319,23 @@ Other outcomes are values, not failures:
   decode result that carries `valid`; every other decoder fails.
 - **A broken invariant** is `#panic`. There is no recovery.
 
-A scanner loop passes a failure up with `try` and stops at `ended`:
+A fallible iterator loop passes failures up with `try` directly in the `for` condition, and an
+infallible one loops until `next` returns `false`:
 
 ```dyn
-reader := bufio.reader(input, storage[..])
-for {
-  line := try bufio.read_line(&reader)
-  if reader.ended {
-    break
-  }
-  apply(line)
+dir := try fs.open_directory(path, storage[..])
+defer fs.close_directory(&dir)
+for try fs.next_entry(&dir) {
+  entry := dir.item
+  apply(entry)
+}
+```
+
+```dyn
+parts := bytes.splitter(text, ",")
+for bytes.next(&parts) {
+  part := parts.item
+  apply(part)
 }
 ```
 
@@ -342,16 +356,18 @@ defer { release(resource) }
 
 ## Control flow and data modeling
 
-Prefer early returns for invalid input and failure. Use `case` when modeling a closed set; every case
-must be exhaustive. Use a kind enum beside a struct when the alternatives carry different data.
+`if` and `case` are statements, never expressions. Prefer early returns for invalid input and
+failure. Use `case` when modeling a closed set; every case must be exhaustive. Where the target
+type is known, write `.Variant` for enum variants and `.{ field: value }` for struct literals
+(`dyn fix` normalizes both). Use a payload enum when alternatives carry different data:
 
 ```dyn
 enum State { Pending, Complete(usize) }
 
-fn describe(state: State) []const u8 {
+fn describe(state: State) str {
   case state {
-    State.Pending => { return "pending" }
-    State.Complete(_) => { return "complete" }
+    .Pending => return "pending"
+    .Complete(_) => return "complete"
   }
 }
 ```
@@ -362,8 +378,10 @@ needs the element and its `usize` index. For `map[K]V`, use `for k in m`, `for k
 `for k, *v in m`. Use `for i in 0..count` for index loops instead of a manual counter; use `..=`
 when the last value is included. Use `for i in #reverse(0..count)` or `for value in
 #reverse(values)` to walk backwards instead of a manual down-counter. For iterators such as
-`bytes.lines(text)` or `parse.integers(line)`, walk them explicitly with a condition loop:
-`lines := bytes.lines(text); for bytes.next_line(&lines) { ... }`. Use condition-form `for condition` or bare `for {}` for state
+`bytes.lines(text)`, `bytes.splitter(text, sep)`, `parse.integers(line)`, or `fs.open_directory`,
+walk them with a condition loop and read `.item`:
+`lines := bytes.lines(text); for bytes.next_line(&lines) { line := lines.item ... }`, or
+`for try fs.next_entry(&dir) { entry := dir.item ... }`. Use condition-form `for condition` or bare `for {}` for state
 machines and event loops. Loop and block names are reusable once their scope ends, so consecutive
 loops can all use `i` or `value`.
 
@@ -406,7 +424,7 @@ for {
 `io.write` writes everything, `io.read_exact` fills its buffer or fails if the stream ends partway,
 and `io.copy` copies a reader to a writer.
 Treat partial operations and native errors as ordinary results. Do not assume text is C-compatible;
-use `heap/c` helpers at explicit FFI boundaries.
+use `core/c` helpers at explicit FFI boundaries.
 
 ## C interoperability
 
@@ -442,7 +460,7 @@ what to do with it.
 use "std/fs"
 use "core/io"
 
-fn save(path: []const u8) !io.IoErr {
+fn save(path: str) !io.IoErr {
   file := try fs.create(path)
   defer fs.close(&file)
   try fs.write(&file, "name: ")
@@ -451,4 +469,4 @@ fn save(path: []const u8) !io.IoErr {
 ```
 
 The code stays straight, a failure stops the remaining work, and the `defer` still closes the
-file.
+`nocopy` file handle.

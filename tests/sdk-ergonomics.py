@@ -15,7 +15,7 @@ SOURCE = r'''
 use bytes "core/bytes"
 use fmt "core/fmt"
 use io "core/io"
-use flags "heap/flags"
+use flags "core/flags"
 use fs "std/fs"
 use net "std/net"
 use socket "std/net/socket"
@@ -147,10 +147,8 @@ fn main() !io.IoErr {
     dir := try fs.open_dir(".")
     defer fs.close_directory(&dir)
     found_fixture := false
-    for {
-      ent := try fs.next_entry(&dir)
-      if dir.ended { break }
-      if ent.name == "fixture.txt" { found_fixture = true }
+    for try fs.next_entry(&dir) {
+      if dir.item.name == "fixture.txt" { found_fixture = true }
     }
     check(found_fixture, "fs.open_dir")
 

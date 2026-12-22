@@ -1,6 +1,6 @@
 use io "core/io"
 #target(kernel: linux)
-use "heap/c"
+use "core/c"
 #link("ssl")
 #link("crypto")
 

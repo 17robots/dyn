@@ -759,7 +759,7 @@ the firmware's error code as an `SbiErr` (`InvalidParam`, `Denied`,
 
 ```dyn
 sbi.hart_start(1, arch.hart_entry(), top) catch err {
-  console.println("hart 1 did not start")
+  console.println("hart 1 did not start: {}", err)
 }
 ```
 
@@ -794,7 +794,7 @@ fn console_base() usize!fdt.FdtErr {
   inside the blob); `root`, `find(tree, "/soc/serial@10000000")` (a
   component without `@` matches the first node of that name with any unit
   address, so `"/memory"` finds `memory@80000000`), `find_compatible` and
-  `walk`/`next` (every node in document order, `ended` after the last).
+  `walk`/`next` (every node in document order; `fdt.next(&walk)` returns `bool` and stores the current node in `walk.item`).
 - `property`, `property_u32`, `property_string` and `is_compatible` read a
   node's properties; `reg(tree, node, index)` reads its addresses with the
   parent's `#address-cells` and `#size-cells` (2 and 1 by default).
@@ -964,7 +964,7 @@ a program that prints enums, integers and text on twelve native targets.
 
 ## Library support
 
-Every module under `core/` and `heap/` works: bytes,
+Every module under `core/` works: bytes,
 UTF-8, hashing, crypto primitives, containers, `core/io`,
 `core/embedded/mmio`, `core/fmt`, strings, parsers, codecs and images. The test suite
 checks each of them for riscv64-none, riscv32-none and thumbv7em-none. The

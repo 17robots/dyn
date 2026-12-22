@@ -1213,6 +1213,7 @@ static void shorthand_fix(DynAstProgram *a, DynExprId qualifier, DynSpan variant
     first = a->expressions[first].left;
   if (first == DYN_NO_EXPR) return;
   size_t start = a->expressions[first].span.start_byte, length = 0;
+  if (dyn_source_in_prelude(s, start)) return;
   while (variant.start_byte + length < variant.end_byte &&
          (isalnum((unsigned char)s->text[variant.start_byte + length]) || s->text[variant.start_byte + length] == '_'))
     ++length;
@@ -1226,6 +1227,18 @@ static void shorthand_fix(DynAstProgram *a, DynExprId qualifier, DynSpan variant
   snprintf(replacement, sizeof(replacement), ".%.*s", (int)length, s->text + variant.start_byte);
   dyn_diagnostic_fix(s, start, start, variant.start_byte + length, replacement, true);
   dyn_diagnostic_source("note", s, start, variant.start_byte + length, "write .Variant where the enum is expected");
+}
+/* `dyn fix` writes Struct{ ... } as .{ ... } where exactly that struct is
+   expected (rule 5), matching .Variant shorthand. */
+static void struct_shorthand_fix(DynSpan span, const DynSource *s) {
+  size_t start = span.start_byte, end = span.end_byte;
+  if (dyn_source_in_prelude(s, start) || start >= end || end >= s->length || s->text[end] != '{') return;
+  for (size_t i = start; i < end; ++i) {
+    char c = s->text[i];
+    if (!(isalnum((unsigned char)c) || c == '_' || c == '.')) return;
+  }
+  dyn_diagnostic_fix(s, start, start, end, ".", true);
+  dyn_diagnostic_source("note", s, start, end, "write .{ ... } where the struct is expected");
 }
 #include "renamed_members.inc"
 /* Whether the directory of file ends with the module path module. */
@@ -5435,10 +5448,6 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       }
     }
     uint32_t bstart = a->expressions[id].item_start, bcount = a->expressions[id].item_count;
-    /* `break value` inside the block ends it with that value. */
-    uint32_t targets = sema->catch_target_count;
-    bool target = in_ok != DYN_TYPE_VOID && targets < sizeof(sema->catch_targets) / sizeof(*sema->catch_targets);
-    if (target) sema->catch_targets[sema->catch_target_count++] = (struct SemaCatchTarget){id, in_ok, true};
     if (clocal != UINT32_MAX && !bcount && !discard_name(cname, s) && s->context.vet) {
       /* `catch err { }` drops err without saying so; `catch {}` says it. */
       uint32_t open = cname.end_byte, close;
@@ -5455,42 +5464,17 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       sema_vet_note(s, cname, false, message);
     }
     bool terminates = sema_block(sema, a, bstart, bcount, s, errors, true);
-    sema->catch_target_count = targets;
     if (clocal != UINT32_MAX) a->locals[clocal].active = false;
     if (in_ok != DYN_TYPE_VOID && !terminates)
-      error_span(span, s, errors, "a catch block on a call with a value must end with `break value`, return, fail, break, continue or #panic");
+      error_span(span, s, errors, "a catch block on a call with a value must exit with return, fail, break, continue or #panic");
     return a->expressions[id].type = in_ok;
   }
   if (a->expressions[id].kind == DYN_EXPR_IF || a->expressions[id].kind == DYN_EXPR_CASE) {
-    SEMA_SERIAL_ONLY(return DYN_TYPE_ERROR);
-    DynSpan span = a->expressions[id].span;
-    bool is_if = a->expressions[id].kind == DYN_EXPR_IF;
-    uint32_t bstart = a->expressions[id].item_start, bcount = a->expressions[id].item_count;
-    DynType init_type = (expected != DYN_TYPE_INFER && expected != DYN_TYPE_ERROR &&
-                         expected != DYN_TYPE_ANY && expected != DYN_TYPE_VOID)
-                            ? expected : DYN_TYPE_INFER;
-    uint32_t targets = sema->catch_target_count;
-    if (targets < sizeof(sema->catch_targets) / sizeof(*sema->catch_targets))
-      sema->catch_targets[sema->catch_target_count++] =
-          (struct SemaCatchTarget){id, init_type, init_type != DYN_TYPE_INFER};
-    bool terminates = sema_block(sema, a, bstart, bcount, s, errors, true);
-    DynType out_t = targets < sema->catch_target_count ? sema->catch_targets[targets].type : DYN_TYPE_ERROR;
-    sema->catch_target_count = targets;
-    if (!terminates)
-      error_span(span, s, errors,
-                 is_if ? "every branch of an if expression must produce a value or leave with return, fail, break, continue, or #panic"
-                       : "every arm of a case expression must produce a value or leave with return, fail, break, continue, or #panic");
-    if (out_t == DYN_TYPE_INFER) {
-      if (expected != DYN_TYPE_INFER && expected != DYN_TYPE_ERROR && expected != DYN_TYPE_ANY)
-        out_t = expected;
-      else {
-        error_span(span, s, errors,
-                   is_if ? "if expression needs at least one branch that produces a value"
-                         : "case expression needs at least one arm that produces a value");
-        out_t = DYN_TYPE_ERROR;
-      }
-    }
-    return a->expressions[id].type = out_t;
+    error_span(a->expressions[id].span, s, errors,
+               a->expressions[id].kind == DYN_EXPR_IF
+                   ? "`if` is a statement, not an expression"
+                   : "`case` is a statement, not an expression");
+    return a->expressions[id].type = DYN_TYPE_ERROR;
   }
   /* Recursive checks may grow expression, item and interned-type tables.
      Keep IDs/scalar copies across calls, never table-entry pointers. */
@@ -6566,6 +6550,8 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     }
     a->expressions[id].integer = sid;
     a->expressions[id].type = DYN_TYPE_STRUCT_BASE + sid;
+    if (s->context.fix_pass && !a->expressions[id].boolean && expected == DYN_TYPE_STRUCT_BASE + sid)
+      struct_shorthand_fix(a->expressions[id].span, s);
     /* strings.Builder now binds to the active region automatically. */
     if (struct_has_defaults(a, DYN_TYPE_STRUCT_BASE + sid, 0)) {
       /* Omitted fields take their defaults; omitted struct fields their own. */
@@ -8422,77 +8408,6 @@ static void sema_place_hoists(Sema *sema, DynAstProgram *a, DynAstFn *fn, const 
   if (any && !hoist_block(sema, a, &fn->body_start, &fn->body_count, 0)) error_out_of_memory(fn->name, s, errors);
   sema->hoist_count = 0;
 }
-/* `break value` ends the innermost catch block on a call with a value, and
-   the value becomes the catch's result. `break name` is a label break when
-   an enclosing loop has that label, else a value. Returns false for a loop
-   break, which resolve_loop_control handles. */
-static bool sema_break_value(Sema *sema, DynAstProgram *a, DynAstStmt *st, const DynSource *s,
-                             unsigned *errors) {
-  bool in_catch = sema->catch_target_count > 0;
-  if (st->expression == DYN_NO_EXPR) {
-    if (!span_present(st->control_label)) return false;
-    bool label = false;
-    for (size_t i = sema->active_loop_count; i > 0 && !label; --i)
-      label = span_present(sema->active_loops[i - 1]->label) &&
-              dyn_span_text_equal(st->control_label, sema->active_loops[i - 1]->label, s);
-    bool value = find_local(sema, a, st->control_label, s) != UINT32_MAX ||
-                 sema_find_global_name(sema, a, st->control_label, s) != UINT32_MAX;
-    if (!in_catch) {
-      if (label || !value) return false;
-      int length = (int)(st->control_label.end_byte - st->control_label.start_byte);
-      error_format(st->span, s, errors,
-                   "no enclosing loop is labeled %.*s, and `break value` works only in a catch block "
-                   "on a call that returns a value",
-                   length, s->text + st->control_label.start_byte);
-      return true;
-    }
-    if (label && value) {
-      int length = (int)(st->control_label.end_byte - st->control_label.start_byte);
-      const char *text = s->text + st->control_label.start_byte;
-      error_format(st->control_label, s, errors,
-                   "`break %.*s` is ambiguous: %.*s is both a loop label and a value here; rename one",
-                   length, text, length, text);
-      return true;
-    }
-    if (label) return false;
-    SEMA_SERIAL_ONLY(return true);
-    DynExprId name = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_NAME, .span = st->control_label,
-                                                    .left = DYN_NO_EXPR, .right = DYN_NO_EXPR});
-    if (name == DYN_NO_EXPR) {
-      error_out_of_memory(st->span, s, errors);
-      return true;
-    }
-    st->expression = name;
-    st->control_label = (DynSpan){0};
-  }
-  if (!in_catch) {
-    error_span(st->span, s, errors,
-               "`break value` works only in a catch block on a call that returns a value; "
-               "a loop's break takes no value");
-    (void)check_expr(sema, a, st->expression, s, errors, DYN_TYPE_INFER);
-    st->expression = DYN_NO_EXPR;
-    return true;
-  }
-  struct SemaCatchTarget *target = &sema->catch_targets[sema->catch_target_count - 1];
-  a->expressions[target->catch_expr].catch_break = true;
-  DynType want = target->type;
-  DynType value = check_expr(sema, a, st->expression, s, errors, want);
-  check_nocopy_value(a, st->expression, s, errors);
-  if (want != DYN_TYPE_INFER) vet_cast(sema, a, s, st->expression, want);
-  if (value == DYN_TYPE_VOID) {
-    error_span(st->span, s, errors, "branch value cannot be void");
-  } else if (want == DYN_TYPE_INFER) {
-    if (value != DYN_TYPE_ERROR) target->type = value;
-  } else if (value != want && value != DYN_TYPE_ERROR) {
-    if (can_convert(sema, a, value, want))
-      st->expression = convert_expr(a, st->expression, want);
-    else if (!target->fixed && can_convert(sema, a, want, value))
-      target->type = value;
-    else
-      error_types(a, st->span, s, errors, "break value type mismatch", want, value);
-  }
-  return true;
-}
 static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
                               const DynSource *s, unsigned *errors) {
   if (st->kind == DYN_STMT_INVALID)
@@ -8802,8 +8717,6 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
                  "discard non-void call result with '_ = call()'");
     return false;
   }
-  if (st->kind == DYN_STMT_BREAK && sema_break_value(sema, a, st, s, errors))
-    return true;
   if (st->kind == DYN_STMT_BREAK || st->kind == DYN_STMT_CONTINUE) {
     (void)resolve_loop_control(sema, st, s, errors);
     return true;

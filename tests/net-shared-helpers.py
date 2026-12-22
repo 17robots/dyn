@@ -18,7 +18,7 @@ use "std/console"
 use "core/slice"
 use "std/net/socket"
 use parse "core/parse"
-use url "heap/net/url"
+use url "core/net/url"
 use websocket "std/net/websocket"
 
 fn check(ok: bool, what: str) {

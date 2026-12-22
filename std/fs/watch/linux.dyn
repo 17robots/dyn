@@ -1,7 +1,7 @@
 #target(kernel: linux)
 use io "core/io"
 use fs "std/fs"
-use c "heap/c"
+use c "core/c"
 use "std/os/linux/sys"
 
 pub const SupportedEvents: u32 = 4046
@@ -12,11 +12,10 @@ pub const HasDirectoryFlag: bool = true
 pub const FixedWatchCapacity: usize = 0
 // Zero is a closed watcher: active is false. After a failure in next the
 // watcher stays failed: later calls fail the same way.
-// Ownership: a live watcher is not an independent owner when copied. Keep one
-// stable owner and close it before its storage is released or reused.
-// ended is set by a next call that returns no event: none is pending now,
-// and a later call may return one.
-pub struct Watcher { descriptor: isize, active: bool, storage: []u8, used: usize, offset: usize, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }
+// Ownership: nocopy handle; close it before its storage is released or reused.
+// next stores the current event in item and returns true, or returns false when
+// none is pending now.
+pub nocopy struct Watcher { descriptor: isize, active: bool, storage: []u8, used: usize, offset: usize, rescan_required: bool, failed: bool, failure: io.IoErr, item: Event }
 
 // Watches are non-recursive. Register each directory explicitly. Names borrow
 // storage until next refill. An overflow invalidates all cached workspace state.
@@ -54,20 +53,19 @@ fn load(bytes: []const u8, at: usize) u32 {
 }
 // Buffered records are returned first; reading more needs an active watcher.
 // Empty and rescan events remain protocol states.
-fn next_failed(state: *Watcher, error: io.IoErr) Event!io.IoErr {
+fn next_failed(state: *Watcher, error: io.IoErr) bool!io.IoErr {
   state.failed = true
   state.failure = error
-  state.ended = true
+  state.item = Event{}
   fail error
 }
-fn idle(state: *Watcher) Event {
-  state.ended = true
-  return Event{}
+fn idle(state: *Watcher) bool {
+  state.item = Event{}
+  return false
 }
-pub fn next(state: *Watcher) Event!io.IoErr {
-  state.ended = false
+pub fn next(state: *Watcher) bool!io.IoErr {
   if state.failed {
-    state.ended = true
+    state.item = Event{}
     fail state.failure
   }
   if state.used > state.storage.len || state.offset > state.used { return try next_failed(state, io.linux_err(-74)) }
@@ -105,7 +103,8 @@ pub fn next(state: *Watcher) Event!io.IoErr {
   if rescan {
     state.rescan_required = true
   }
-  return Event{ watch: watch, mask: mask, cookie: load(state.storage, at + 8), name: name[..end], rescan: rescan }
+  state.item = Event{ watch: watch, mask: mask, cookie: load(state.storage, at + 8), name: name[..end], rescan: rescan }
+  return true
 }
 // Call only after rebuilding the snapshot; events may continue arriving during
 // that scan, so drain/reconcile them before treating the workspace as current.

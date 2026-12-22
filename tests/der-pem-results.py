@@ -10,9 +10,9 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
 SOURCE = r'''use parse "core/parse"
 use der "core/crypto/der"
-use pem "heap/crypto/pem"
+use pem "core/crypto/pem"
 use x509 "core/crypto/x509"
-use strings "heap/strings"
+use strings "core/strings"
 use "core/bytes"
 fn check(ok: bool) { if !ok { #panic("DER/PEM result regression") } }
 enum Kind { Ok, InvalidInput, Capacity, Unsupported }

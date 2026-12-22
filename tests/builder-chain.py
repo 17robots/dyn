@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
 SOURCE = r'''use "core/slice"
-use builder "heap/strings"
+use builder "core/strings"
 use bytes "core/bytes"
 fn require(ok: bool) { if !ok { #panic("builder chain contract") } }
 fn moving(bounded: bool) {
@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-builder-chain-') as temporary:
             build(project, output, mode, env)
             subprocess.run([str(output)], env=env, check=True, timeout=15)
             for name, (body, expected_err) in PANICS.items():
-                (project / 'main.dyn').write_text('use builder "heap/strings"\nfn main() {\n  ' + body + '\n}\n')
+                (project / 'main.dyn').write_text('use builder "core/strings"\nfn main() {\n  ' + body + '\n}\n')
                 build(project, output, mode, env)
                 result = subprocess.run([str(output)], env=env, capture_output=True, timeout=15)
                 assert result.returncode != 0 and expected_err in result.stderr, (name, mode, tree, result)

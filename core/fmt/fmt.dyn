@@ -1,6 +1,6 @@
 // Formatting. Buffer writes into bounded caller-owned storage and rolls back
 // compound writes that do not fit; region-allocating format helpers live in
-// heap/strings.
+// core/strings.
 
 use reflect "core/reflect"
 

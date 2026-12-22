@@ -1453,15 +1453,8 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
                 &st.body_count);
   } else if (!(k != SRC_BREAK)) {
     st.kind = DYN_STMT_BREAK;
-    if (compact_count(n)) {
-      /* A lone name is a loop label or, in a catch block, a value; sema
-         decides. Any other expression is `break value`. */
-      CompactNode child = compact_child(n, 0);
-      if (compact_kind(child) == EXP_NAME && !compact_flag(n, EXP_PRIMARY))
-        st.control_label = compact_span(child);
-      else
-        st.expression = compact_expr(child, s, a, errors);
-    }
+    if (compact_count(n))
+      st.control_label = compact_span(compact_child(n, 0));
   } else if (!(k != SRC_CONTINUE)) {
     st.kind = DYN_STMT_CONTINUE;
     if (compact_count(n))

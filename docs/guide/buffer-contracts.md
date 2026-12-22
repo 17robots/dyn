@@ -1,10 +1,11 @@
 # Buffer and region contracts
 
-Std has one way to produce data whose size depends on the input: the function
+The SDK (`core/` and `std/`) has one way to produce data whose size depends on the input: the function
 declares `in region` and returns the result in the caller's active `region`. There are
 no caller-buffer duplicates and no size-query companions (`_size`, `_count`),
 except for codecs whose exact size follows from the input (below), which add a
-`_to` form that writes into caller storage.
+`_to` form that writes into caller storage. Both `core/` (OS-free, bare-metal ready)
+and `std/` (OS/browser) follow this rule; there is no separate `heap/` layer.
 To produce into fixed storage with zero OS calls, enter a fixed-buffer `region`:
 
 ```dyn
@@ -33,17 +34,20 @@ Caller storage remains at fixed-size, streaming, and raw ABI boundaries:
 
 - Fixed-size results: hashes and keys (`sha256.finish`, `hmac.sha256`,
   `x25519`), `binary.store_*`, `utf8.encode`, socket addresses.
-- Raw C ABI scratch: `c.string_into` validates and writes a NUL-terminated
+- Raw C ABI scratch: `c.string_into` and `c.cstr_to` (`core/c`) validate and write a NUL-terminated
   string into borrowed caller storage without allocation. Vendor adapters use
   this bounded primitive to preserve their existing scratch-buffer capacities;
-  ordinary retained C strings use `c.string_from_bytes`.
-- Streaming: `io.read`, `fs.read`, socket and TLS reads, `bufio`, CSV and TAR
-  stream readers, `deflate.resume`. These fill the caller's buffer and report
-  how much they transferred.
+  ordinary retained C strings use `c.string_from_bytes` or `c.cstr_from_str`.
+- Streaming: `io.read`, `fs.read` (0 bytes read signals EOF), socket and TLS reads,
+  `bufio`, CSV and TAR stream readers (iterators returning `bool!E` with the current
+  element in `it.item`), and `deflate.resume`. These fill the caller's buffer and report
+  how much they transferred. OS stream handles (`fs.File`, `net.Connection`, etc.) are
+  `nocopy struct` values passed by `&h`, moved with `#take(&h)`, and closed with `defer`.
 
 Failure of an `in region` producer leaves scratch reclaimed. Input that is not valid
-(bad UTF-8, a malformed escape, a corrupt stream) fails with `parse.ParseErr` and the
-byte offset; size never fails.
+(bad UTF-8, a malformed escape, a corrupt stream) fails with plain `T!E` errors—typically
+`parse.ParseErr` with the byte offset, or a union such as `T!io.IoErr | parse.ParseErr`
+(small `T!E` results up to 24 bytes on 64-bit targets return in registers); size never fails.
 
 | Producer (`in region`) | Result |
 | --- | --- |
@@ -53,11 +57,11 @@ byte offset; size never fails.
 | JSON `encode`, `encode_pretty`, `write_string` | Text in active region; empty when the value is not encodable |
 | `path.join`, `clean`, `safe_join`, `relative`, `url.percent_encode`, `percent_decode`, `file_uri_from_path`, `path_from_file_uri` | Text in active region |
 | `diff.lines` | Hunks in active region; temporary work in an inner scratch region |
-| `c.string_from_bytes` | NUL-terminated copy in active region; embedded NUL is invalid input |
-| `deflate.decompress`, `gzip.decompress`, `zstd.compress`, `decompress`, `zip.extract` | Bytes in active region |
+| `c.string_from_bytes`, `c.cstr_from_str` (`core/c`) | NUL-terminated copy in active region; embedded NUL is invalid input |
+| `deflate.decompress`, `gzip.decompress`, `zip.extract` (`core/`); `zstd.compress`, `decompress` (`vendor/zstd`) | Bytes in active region |
 | `png`, `qoi` `encode`, `decode` | Bytes or pixels in active region |
 | Unicode `case_fold`, `normalize` | Text in active region; invalid UTF-8 fails with `parse.ParseErr` |
-| HTTP and WebSocket writers, DNS queries, `time.format_iso8601`, `debug.hexdump`, `flags.usage` | Bytes in active region |
+| HTTP and WebSocket writers, DNS queries, `time.format_iso8601`, `flags.usage` | Bytes in active region |
 | `process.environment`, `fs.read_link`, `fs.app_directory` | Text in active region |
 
 Region functions in this table panic when the active region is exhausted, with a

@@ -8,7 +8,8 @@ Dyn well, read [idiomatic Dyn](idiomatic-dyn.md) first.
 A directory is one module; its immediate `.dyn` files share one namespace. Files are
 sorted canonically for deterministic processing. `dyn build DIR` requires `DIR/main.dyn`
 containing `fn main()`, which is never `pub`. `fn main() i32` returns the process exit code; plain
-`fn main()` exits 0. `main` takes no parameters, so nothing runs before its first line; for the
+`fn main()` exits 0; and `fn main()` may also return `!E`, `!`, or `i32!E` (printing the error and
+exiting non-zero on failure). `main` takes no parameters, so nothing runs before its first line; for the
 arguments, call `process.start()` yourself (the returned `Program` owns its `mem: region` and
 auto-releases when `main` returns).
 `dyn check` also accepts library modules.
@@ -35,15 +36,19 @@ failure or compiler crash.
 `use "std/terminal"` binds `terminal`; `use raw_io "core/io"` binds `raw_io`. Each `use` imports
 one module, on its own line. An alias always comes before its path; `as` is invalid. Relative
 imports use `./` or `../` but cannot escape project root. Other paths resolve from project
-root; `core/`, `heap/`, `std/` and `vendor/` resolve only inside the SDK. Third-party libraries
+root; `core/`, `std/` and `vendor/` resolve only inside the SDK (`core/` is OS-free and works on
+embedded/bare-metal, with allocating functions declaring `in region`; `std/` needs an OS or
+browser; `vendor/` wraps optional native libraries; there is no `heap/` root). Third-party libraries
 are copied into the project (see [style](style.md#third-party-code)) and must use
 relative paths for their own modules. `DYN_SDK` may name an SDK root containing
-the `core/`, `heap/`, `std/` and `vendor/` layers, which is useful for SDK development and alternate installations.
+the `core/`, `std/` and `vendor/` roots, which is useful for SDK development and alternate installations.
 Import paths are canonicalized. Declarations across
 same module see each other regardless of file/source order. `pub` controls imported access.
 Imported functions and types must currently be module-qualified; imports never inject names into
 the local namespace. Qualified enum construction and patterns use `module.Enum.Variant`, or the
-`.Variant` shorthand where one enum type is expected (see [enums](#values-and-types)).
+`.Variant` shorthand where one enum type is expected; struct literals similarly accept
+`.{ field: value }` when the struct type is known (`dyn fix` normalizes both; see
+[values and types](#values-and-types)).
 
 Top-level variable syntax also declares globals. Globals are zero-initialized before optional
 runtime initialization and may be mutated; imported globals require `pub` and qualified access.
@@ -204,14 +209,17 @@ parameters, `Box(T)` declarations and `#instance(f, T)`.
 
 ## Values and types
 
-A string is a `[]const u8`: pointer and byte count, no trailing zero. The type does not
-guarantee UTF-8. Source files and literal text are UTF-8, but `\x` escapes can write any byte,
+`str` is the distinct immutable text type (pointer and byte count, no trailing zero; supports
+`==`/`!=` by byte content and `case`), `[]const u8` is a read-only byte slice, and `cstr` is a
+NUL-terminated C string pointer. String literals default to `str` and adapt to `cstr` (NUL-free)
+or `[]const u8` where expected. `str` coerces implicitly one-way to `[]const u8` (and `#load("...")`
+adapts to `str` when valid UTF-8), while `[]const u8` converts to `str` explicitly via
+`#cast(str, bytes)`. Source files and literal text are UTF-8, but `\x` escapes can write any byte,
 and bytes read from files, sockets, or the OS arrive unchecked. Text APIs that require UTF-8
 say so and validate; check external input with `utf8.valid` from `core/unicode/utf8` before
 treating it as text. `const` prevents writes through this view only: another `[]u8` alias of the
 same memory can still change the bytes. Character literals are untyped integer constants holding a Unicode scalar value:
-they take any expected integer type the value fits, and default to `u32`. Text can be written
-either as `[]const u8` or via its transparent built-in alias `str` (the two are the exact same type).
+they take any expected integer type the value fits, and default to `u32`.
 
 A backtick string, `` `C:\temp\n` ``, is raw: no escape is processed and it may span lines, so
 `` `a\nb` `` is four bytes and a multi-line template keeps its newlines.
@@ -224,7 +232,7 @@ Untagged `union Name { a: T, b: U }` lays all fields at byte offset 0 with size 
 
 Inside a `packed struct`, integer fields may specify an explicit bit width with `field: T : W` (`1 <= W <= bits(T)`), packed LSB-first with zero padding between adjacent bitfields.
 
-Primitive scalar types include signed integers (`i8`, `i16`, `i32`, `i64`, `i128`, `isize`), unsigned integers (`u8`, `u16`, `u32`, `u64`, `u128`, `usize`), IEEE-754 floats (`f16`, `f32`, `f64`), `bool`, `str` (`[]const u8`), `rawptr`, and `any`.
+Primitive scalar types include signed integers (`i8`, `i16`, `i32`, `i64`, `i128`, `isize`), unsigned integers (`u8`, `u16`, `u32`, `u64`, `u128`, `usize`), IEEE-754 floats (`f16`, `f32`, `f64`), `bool`, `str`, `cstr`, `rawptr`, and `any`.
 
 Fixed-width SIMD vector types are first-class primitives: 128-bit `u8x16`, `i8x16`, `u16x8`, `i16x8`, `u32x4`, `i32x4`, `u64x2`, `i64x2`, `f32x4`, `f64x2` and 256-bit `u32x8`, `i32x8`, `f32x8`, `f64x4`. They support elementwise arithmetic, bitwise ops, lane indexing, and hardware lowering (SSE2/AVX2 on x86-64, NEON on AArch64, with scalar fallback elsewhere); `core/simd` provides additional vector helpers.
 
@@ -275,8 +283,8 @@ pointer operands) before its value: in `a[i()] = f()`, `i()` runs first. A compo
 evaluates its target once, so `a[i()] += f()` calls `i()` once. Struct literal fields evaluate in
 written order, not declaration order.
 
-`if` and condition-form `for` require `bool`. Bare `for {}` is an infinite loop. `break` and
-`continue` require an enclosing loop; `break value` belongs to catch blocks (see [errors](#errors)). Block locals are inaccessible after block exit. `for value in collection` accepts fixed arrays, slices, and `[..]T` dynamic arrays, evaluates the collection once, and copies each element into
+`if` and condition-form `for` require `bool`. `if` and `case` are statements only, never expressions. Bare `for {}` is an infinite loop. `break` and
+`continue` act only on an enclosing loop (or a labeled loop); there is no `break value`. Block locals are inaccessible after block exit. `for value in collection` accepts fixed arrays, slices, `[..]T` dynamic arrays, and `str`, evaluates the collection once, and copies each element into
 the loop-local binding. `for *value` binds a pointer to each source element. The pointer is `*const` when the collection is
 a const slice or `*const [..]T`, so writing through it is an error there; arrays must be assignable.
 `for value, i in values` (and `for *value, i`) also binds the element's index as a `usize`; with
@@ -303,8 +311,9 @@ defers for every exited scope.
 
 Struct field order determines layout. Packed structs preserve order, remove inter-field padding,
 and have alignment 1. Construction gives every field its default (zero when it declares none), then
-applies explicit literal members. A literal always names its type:
-`Point{ x: 1 }`. Struct assignment copies by value. Unknown/duplicate fields, duplicate declarations
+applies explicit literal members. A literal names its type (`Point{ x: 1 }`), or uses the shorthand
+`.{ x: 1 }` (named fields only) where the target struct type is already known (`dyn fix` normalizes
+both `.Variant` and `.{ field: value }`). Struct assignment copies by value. Unknown/duplicate fields, duplicate declarations
 and by-value recursion fail. Empty structs have size and alignment 1 so arrays
 have stable element stride and distinct elements have distinct addresses.
 
@@ -326,11 +335,11 @@ to borrow it. `#take(&session)` moves the value out and leaves `session` fresh, 
 without an initializer would, so the old name no longer owns it. A function may still return a
 `nocopy` value it made. Built-in `[..]T` and `map[K]V` (as well as `ring` and `chunk`) hold `nocopy`
 values moved in with `#take` (`#push(&items, #take(&session))`). Built-in `region`, `[..]T`, and
-`map[K]V` are `nocopy`, as are `pool.Pool<T>` (`heap/container/pool`), `sync.Channel<T>`,
-`thread.Scope` and `fiber.Fiber`.
-Handles to outside resources, such as `fs.File` or `net.Connection`, are plain values instead: a
-copy names the same descriptor, and the program decides which variable closes it (see
-[handles](memory.md#handles)).
+`map[K]V` are `nocopy`, as are `pool.Pool<T>` (`core/container/pool`), `sync.Channel<T>`,
+`thread.Scope`, `fiber.Fiber`, and OS resource handles (`fs.File`, `fs.Directory`,
+`fs/watch.Watcher`, `net.Connection`, `net.Listener`, `process.Child`, `process.Pipe`,
+`event.Queue`, `event.Waker`, etc.): borrow them with `&h`, move ownership explicitly with
+`#take(&h)`, and close them with `defer` (see [handles](memory.md#handles)).
 
 Functions may accept and return primitive or struct values. Neighbouring parameters of one type
 may share it: `fn elapsed(start, end: Instant) i64` declares `start: Instant, end: Instant`.
@@ -350,20 +359,22 @@ with payloads keep automatic tags. `enums.from_int<Errno>(n)` turns an external 
 variant with that tag and fails when none has it (`enums.from_int<Errno>(n) catch Errno.Ok` picks a
 default); dense enums check a range and enums with set tags search their variants. Variants are written `Enum.Variant`. Where exactly one enum type is expected, in an assignment,
 a return, a struct literal field, an argument, a comparison with an enum value, `fail` or a
-`case` arm, `.Variant` is enough:
-`c: Color = .Green`, `fail .NotFound`. On a union `A | B` the enum is always written. Enums support
+a `case` arm, `.Variant` is enough (`dyn fix` normalizes verbose `Enum.Variant` to `.Variant` where
+expected): `c: Color = .Green`, `fail .NotFound`. On a union `A | B` the enum is always written. Enums support
 equality and copy by value. `#cast(u8, op)` gives the tag. An integer
 becomes an enum only through `enums.from_int<Op>(byte)`, which fails for a tag that names none; `#cast(Op, byte)` is an error. An exhaustive `case` that meets a tag matching no
 variant panics with `enum.tag.ok`. Enums without payloads have the size and alignment of the
 backing integer.
 
 A variant may hold one typed value: `enum Node { Null, Number(f64), Link(*Node) }`. Build one with
-`Node.Number(2.5)`. The first variant may carry a payload too; zeroed storage holds the first
-variant with a zero payload. A `case` arm is the only way to reach a payload:
-`Node.Number(value)` copies it, and `Node.Number(*value)` binds a real `*f64` to it, written through
+`Node.Number(2.5)` (or `.Number(2.5)` when `Node` is expected). The first variant may carry a payload too; zeroed storage holds the first
+variant with a zero payload. Unit variants compare directly with `==` / `!=` (`if node == .Null`),
+and `if` / `for` conditions can match and bind a payload (`if node == .Number(v) && v > 0.0`).
+In a `case` arm, `Node.Number(value)` (or `.Number(value)`) copies the payload, and
+`Node.Number(*value)` binds a real `*f64` to it, written through
 with `value.* = ...`, and needs a mutable subject. Replacing the enum while an alias is live leaves the alias on the
 old variant's storage, the same class of error as a dangling pointer. Enums with payloads have
-no `#cast` and no `==`; they are laid out as the tag followed by the largest payload.
+no `#cast`; they are laid out as the tag followed by the largest payload.
 
 An enum can take type parameters: `enum Slot<T> { Empty, Full(T) }`. Write the arguments
 everywhere the enum is named: `Slot<i32>.Full(7)` builds one, and a `case` arm reads
@@ -419,7 +430,7 @@ Most code needs neither: `core/bytes` reads typed values out of bytes with the c
 skips. `bytes.at<T>(data, offset)` returns a `*const T` after checking that it fits and is
 aligned, `bytes.view<T>(data)` gives the bytes as a `[]T`, and `bytes.of(items)` gives a slice's
 bytes. `T` must hold no pointers, so bytes from a file or the network never become a pointer.
-For memory a C function hands over, `c.array(pointer, count)` from `heap/c` makes the slice
+For memory a C function hands over, `c.array(pointer, count)` from `core/c` makes the slice
 and rejects a nil pointer with a nonzero count; `#slice` is left for allocators and OS mappings.
 `rawptr` has native pointer size/alignment, zero-initializes to `nil`, and supports equality and
 an implicit conversion from mutable typed pointers, and explicit casts to/from compatible typed
@@ -451,23 +462,24 @@ See [memory](memory.md) and [collections](collections.md) for the complete rules
 
 ## Control flow and cleanup
 
-Each statement starts on its own line; two statements on one line are a syntax error. A newline
+`if` and `case` are statements only, never expressions. Each statement starts on its own line; two statements on one line are a syntax error. A newline
 ends a statement except inside `(...)` and `[...]` and right after a `,`, a `{` or a binary
 operator, so a long expression continues after `+` or `&&`, or inside parentheses. A block
 with a single statement may stay on one line, as in `if done { return }`, and so may an `if` whose
 two branches are one statement each: `if wide { return 8 } else { return 4 }`. `case` arms are not
-separated by commas; each arm's body is a block:
+separated by commas; each arm's body is a block (`pattern => { ... }`) or a single statement
+(`pattern => stmt`):
 
 ```dyn
 case kind {
-  0 => { return "none" }
-  1 => { return "one" }
-  _ => { return "many" }
+  0 => return "none"
+  1 => return "one"
+  _ => return "many"
 }
 ```
 
 Every `case` is exhaustive or contains `_`; integer interval analysis may prove exhaustive
-coverage. A case on text, a `[]const u8` or `[]u8` subject, takes string literal patterns and
+coverage. A case on text—a `str`, `[]const u8`, or `[]u8` subject—takes string literal patterns and
 always needs `_`; arms take no binding. It evaluates the subject once and makes no calls. Up to
 four patterns are compared in order, length first, then bytes. With more, it dispatches like an
 integer case: on the length, then on the bytes that tell the remaining patterns apart, and
@@ -475,11 +487,11 @@ compares the rest of the one candidate left, so a lookup costs about the same fo
 Patterns never overlap, so the order cannot change which arm runs:
 
 ```dyn
-fn command(word: []const u8) i32 {
+fn command(word: str) i32 {
   case word {
-    "go", "run" => { return 1 }
-    "stop" => { return 2 }
-    _ => { return 0 }
+    "go", "run" => return 1
+    "stop" => return 2
+    _ => return 0
   }
 }
 ```
@@ -529,12 +541,13 @@ panic is a bug, and expected failures are values.
 
 ## Errors
 
-A function that can fail says so in its result type. `T!E` returns a `T` or fails with an `E`;
-`!E` returns nothing or fails with an `E`. `T!` and `!` fail with no value, for code that has only
-one way to fail, such as a cipher given a bad key:
+Dyn has one error model: plain `T!E` return values. A function that can fail says so in its result
+type. `T!E` returns a `T` or fails with an `E`; `!E` returns nothing or fails with an `E`. `T!` and
+`!` fail with no value, for code that has only one way to fail, such as a cipher given a bad key or
+a container lookup/pop that misses:
 
 ```dyn
-fn port(text: []const u8) u16!parse.ParseErr {
+fn port(text: str) u16!parse.ParseErr {
   value := try parse.value<u64>(text)
   if value > 65535 { fail .TooLarge(0) }
   return #cast(u16, value)
@@ -542,39 +555,40 @@ fn port(text: []const u8) u16!parse.ParseErr {
 ```
 
 `E` is an enum, usually with payloads (`io.IoErr`, `parse.ParseErr`, or one of the program's own),
-or a union of enums, `A | B`, written in parentheses in a result type, `!(io.IoErr | StoreErr)`, and
-nameable with a module-level alias: `type AppErr = io.IoErr | ParseErr`.
+or a union of enums, written paren-free as `T!A | B` or `!A | B` (parentheses `T!(A | B)` are
+optional) and nameable with a module-level alias: `type AppErr = io.IoErr | StoreErr`.
 A union is flat and unordered: `A | B` is `B | A`, `(A | B) | C` is `A | B | C`, and `A | A` is `A`.
 Failure is a return value with no unwinding and no allocation: a fallible result is the value or
-the error and one flag.
+the error and one flag. Small `T!E` values (<= 24 bytes on 64-bit targets) return directly in
+general-purpose registers.
 
 - `fail value` returns the error. `fail .Variant` uses the shorthand when the error type is one
   enum; a union needs the enum written, `fail StoreErr.BadLine(n)`. In a `T!` or `!` function,
   `fail` takes no value.
 - `try call()` passes a failure on to the caller, running `defer` and `errdefer` on the way. It is
   allowed only in a fallible function, and the callee's error must fit the caller's: an `E` widens
-  to any union that contains it, with no conversion code.
+  to any union that contains it, with no conversion code. `try` also works directly in a `for`
+  condition for fallible iterators: `for try fs.next_entry(&dir) { entry := dir.item ... }`.
 - `call() catch fallback` gives a value of the result type instead of failing; the fallback is
   evaluated only on failure. `call() catch {}` ignores the failure of a call that returns nothing.
-- `call() catch err { ... }` handles the failure with `err` bound to the error. On a call that
-  returns a value, the block must not fall off its end: it leaves with `break value`, or leaves
-  the enclosing code with `return`, `fail`, `break`, `continue` or `#panic`. `break value` ends
-  the block, and the value becomes the result of the catch, so a program can report a failure
-  and go on with a default:
+- `call() catch err { ... }` handles the failure with `err` bound to the error (or `call() catch { ... }`
+  when the error is ignored). On a call that returns a value, the block must not fall off its end:
+  it must leave with `return`, `fail`, `break` (exiting an enclosing loop), `continue`, or `#panic`.
+  There is no `break value`; use `catch fallback` to substitute a default value:
 
   ```dyn
-  n := parse.value<i32>(text) catch {
-    console.eprintln("bad number {}, counting it as 0", text)
-    break 0
+  n := parse.value<i32>(text) catch 0
+  ```
+
+  Or exit early from a block after reporting the failure:
+
+  ```dyn
+  n := parse.value<i32>(text) catch err {
+    console.eprintln("bad number {}: {}", text, err)
+    return 0
   }
   ```
 
-  The value must fit the call's result type, as a `catch fallback` must. `break value` ends the
-  innermost catch block on a call with a value, also from inside a loop in that block (a catch
-  block on a call with no value is passed over); a bare `break` still leaves the innermost loop.
-  `break name` is a label break when an enclosing loop has that label and otherwise gives the
-  value `name`; when `name` is both a label and a value in the block, it is an error. Defers in the
-  block run as it ends. Outside such a block, `break value` is an error.
 - `case err` matches the error: variants such as `.NotFound`, payloads such as `.Invalid(at)`,
   and on a union whole constituents, `io.IoErr(read) =>`, or single variants, `StoreErr.BadLine(n) =>`.
 - `errdefer statement` runs when the function fails after it, and not when it returns normally.
@@ -911,7 +925,7 @@ same slice for generic code. An enum with payloads is a compile error.
 ## Removed/deferred syntax
 
 No `inline`, `as`, wrapping operators such as `+%`, `~=`, C-style casts,
-`.{ ... }` literals without a type, or chained comparisons.
+`if`/`case` as expressions, `break value`, or chained comparisons.
 `#cast(T, value)` and `#bitcast(T, value)` are explicit. Unary `!` is bool-only;
 unary `~` is integer-only. Comments do not nest; whitespace is insignificant; semicolons are
 unsupported.
@@ -925,8 +939,8 @@ is not a supported-feature claim:
 | Local type alias inside a function | Reserved; diagnosed as unsupported |
 | Enum declaration-order tags | Supported |
 | Explicit enum values | Supported for enums without payloads |
-| `.Variant` where one enum type is expected | Supported |
-| `.{ ... }` without the struct type | Removed; write `Type{ ... }` |
+| `.Variant` and `.{ field: value }` where target type is known | Supported (`dyn fix` normalizes both) |
+| `break value` in `catch` blocks | Removed; use `catch fallback` or exit with `return`/`fail`/`break`/`continue`/`#panic` |
 | Several imports in one `use`, comma-separated | Removed; one module per `use` (`dyn fix` splits them) |
 | Import alias after the path, `use "std/fs" fs` | Removed; write `use fs "std/fs"` |
 | `Variant: T` payloads, `Variant name =>` bindings | Removed; write `Variant(T)` and `Variant(name) =>` |

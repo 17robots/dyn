@@ -38,7 +38,7 @@
 #target(pointer_bits: 64)
 
 use bytes "core/bytes"
-use gzip "heap/compress/gzip"
+use gzip "core/compress/gzip"
 use event "std/event"
 use fmt "core/fmt"
 use io "core/io"
@@ -54,7 +54,7 @@ use tasks "std/thread/pool"
 use clock "std/time"
 use atomic "core/sync/atomic"
 use "core/slice"
-use "heap/compress/deflate"
+use "core/compress/deflate"
 use "std/net/socket"
 
 pub struct Config {
@@ -1460,43 +1460,40 @@ fn worker_loop(worker: *Worker) {
           timeout_ns = quic_ns
         }
       }
-      empty_events: []event.Event
       waited := event.wait(&worker.queue, timeout_ns) catch err {
         worker.stop_failed = true
         worker.stop_error = err
         loop_failed = true
-        break empty_events
+        break
       }
-      if !loop_failed {
-        refresh_date(worker)
-        for item in waited {
-          if item.token == ListenerToken {
-            on_accept(worker)
-            continue
-          }
-          if item.token == WakerToken {
-            event.waker_drain(&worker.waker)
-            read_inbox(worker)
-            continue
-          }
-          if item.token == QuicToken { continue }
-          raw_index := item.token & 0xffffffff
-          if raw_index == 0 { continue }
-          index := #cast(usize, raw_index - 1)
-          token_gen := #cast(u32, item.token >> 32)
-          if index >= worker.connections.len { continue }
-          if !worker.connections[index].active || worker.connections[index].generation != token_gen { continue }
-          if (item.events & (event.Error | event.Hangup)) != 0 && (item.events & event.Readable) == 0 {
-            close_connection(worker, index)
-          } else if worker.connections[index].parked {
-            continue
-          } else if worker.connections[index].handshaking {
-            on_handshake(worker, index)
-          } else if worker.connections[index].writing {
-            on_writable(worker, index)
-          } else {
-            on_readable(worker, index)
-          }
+      refresh_date(worker)
+      for item in waited {
+        if item.token == ListenerToken {
+          on_accept(worker)
+          continue
+        }
+        if item.token == WakerToken {
+          event.waker_drain(&worker.waker)
+          read_inbox(worker)
+          continue
+        }
+        if item.token == QuicToken { continue }
+        raw_index := item.token & 0xffffffff
+        if raw_index == 0 { continue }
+        index := #cast(usize, raw_index - 1)
+        token_gen := #cast(u32, item.token >> 32)
+        if index >= worker.connections.len { continue }
+        if !worker.connections[index].active || worker.connections[index].generation != token_gen { continue }
+        if (item.events & (event.Error | event.Hangup)) != 0 && (item.events & event.Readable) == 0 {
+          close_connection(worker, index)
+        } else if worker.connections[index].parked {
+          continue
+        } else if worker.connections[index].handshaking {
+          on_handshake(worker, index)
+        } else if worker.connections[index].writing {
+          on_writable(worker, index)
+        } else {
+          on_readable(worker, index)
         }
       }
     }

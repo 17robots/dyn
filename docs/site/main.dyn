@@ -1,5 +1,5 @@
 // site: builds the Dyn documentation site (the Book, guides, and generated
-// Core/Heap/Std/Vendor API reference) from the repository.
+// Core/Std/Vendor API reference) from the repository.
 //
 //   site ROOT OUTPUT [EXTRA]
 //
@@ -10,8 +10,8 @@
 // orchestrates generation, compilation, and execution.
 
 use "core/io"
-use "heap/path"
-use "heap/strings"
+use "core/path"
+use "core/strings"
 use "std/console"
 use "std/fs"
 use "std/process"
@@ -21,7 +21,7 @@ const Assets: [3]str = ["site.css", "site.js", "favicon.svg"]
 const Folders: [4]str = ["", "book", "guide", "api"]
 
 fn is_layer_group(group: str) bool {
-  return group == "Core" || group == "Heap" || group == "Std" || group == "Vendor"
+  return group == "Core" || group == "Std" || group == "Vendor"
 }
 
 // Creates directory and any missing parents under base.
@@ -78,7 +78,7 @@ fn read_nav(base: str, nav_rel: str, generated: bool, pages: *[..]Page) !io.IoEr
     out_path := output_path(source)
     sec := page_section(out_path)
     is_mod := generated && is_layer_group(group)
-    #push(pages, Page{
+    #push(pages, .{
       base: base,
       source: source,
       output: out_path,

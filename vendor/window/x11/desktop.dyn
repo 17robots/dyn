@@ -1,5 +1,5 @@
 #target(kernel: linux)
-use box "heap/ui/box"
+use box "core/ui/box"
 use math "core/math"
 use utf8 "core/unicode/utf8"
 use "core/slice"

@@ -1,9 +1,9 @@
 // Headless UI example. Writes ui-demo.png in the working directory.
 // The tiny bitmap alphabet is example-owned; no platform font service is used.
 use io "core/io"
-use ui "heap/ui"
-use software "heap/ui/software"
-use png "heap/image/png"
+use ui "core/ui"
+use software "core/ui/software"
+use png "core/image/png"
 use fs "std/fs"
 use fmt "core/fmt"
 patterns: [38][7]u8 = [

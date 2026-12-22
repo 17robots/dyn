@@ -310,8 +310,7 @@ static uint32_t expression(Parser *p, int minimum);
 static uint32_t type(Parser *p);
 static uint32_t return_type(Parser *p, bool stop_at_brace);
 static uint32_t src_block(Parser *p);
-static uint32_t src_if_expr(Parser *p);
-static uint32_t src_case_expr(Parser *p);
+/* `if` and `case` are statements only (Option A). */
 static uint32_t aggregate(Parser *p);
 static uint32_t expression_tail(Parser *p, uint32_t left, bool primary, int minimum);
 static bool primitive(Parser *p) {
@@ -848,9 +847,11 @@ static uint32_t parse(Parser *p, int minimum) {
       primary = true;
     }
   } else if (is(p, "if")) {
-    left = src_if_expr(p);
+    fail(p, token.start, "`if` is a statement, not an expression");
+    return NONE;
   } else if (is(p, "case")) {
-    left = src_case_expr(p);
+    fail(p, token.start, "`case` is a statement, not an expression");
+    return NONE;
   } else if (is(p, "try")) {
     lex(p);
     uint32_t child = expression(p, 12);

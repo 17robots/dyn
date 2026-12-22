@@ -57,7 +57,7 @@ def make_project(root):
     root.mkdir(parents=True)
     imports = [
         'core/bytes', 'core/hash', 'core/math', 'core/sort',
-        'core/fmt', 'core/io', 'std/console', 'heap/strings', 'heap/encoding/json',
+        'core/fmt', 'core/io', 'std/console', 'core/strings', 'core/encoding/json',
     ]
     for m in range(MODULES):
         mod = root / f'mod{m}'

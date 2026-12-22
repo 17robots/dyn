@@ -4,7 +4,7 @@
 //   - API & Vendor: rustdoc-inspired 2-column layout with in-sidebar section
 //     navigation, layer switcher, and wide signature canvas.
 
-use "heap/strings"
+use "core/strings"
 
 const Tagline: str = "A small systems language empowering everyone to build reliable, fast software with explicit memory."
 
@@ -135,7 +135,6 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
     text(o, cur.title)
     raw(o, "</p>\n<div class=\"layer-pills\" aria-label=\"Package layers\">")
     layer_pill(o, prefix, "api/core.html", "core", cur.group == "Core" || cur.output == "api/core.html")
-    layer_pill(o, prefix, "api/heap.html", "heap", cur.group == "Heap" || cur.output == "api/heap.html")
     layer_pill(o, prefix, "api/std.html", "std", cur.group == "Std" || cur.output == "api/std.html")
     layer_pill(o, prefix, "api/vendor.html", "vendor", cur.group == "Vendor" || cur.output == "api/vendor.html")
     raw(o, "</div>\n</div>\n")
@@ -160,7 +159,7 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
       raw(o, "</ul>\n</div>\n")
     }
 
-    raw(o, "<div class=\"side-filter\"><input id=\"dyn-side-filter\" type=\"search\" placeholder=\"Filter core, heap, std, vendor...\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Filter modules\"></div>\n")
+    raw(o, "<div class=\"side-filter\"><input id=\"dyn-side-filter\" type=\"search\" placeholder=\"Filter core, std, vendor...\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Filter modules\"></div>\n")
   }
 
   i: usize = 0
@@ -183,7 +182,7 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
       end += 1
     }
 
-    // On API tab, layer-pills already jump to core/heap/std/vendor; show just Overview.
+    // On API tab, layer-pills already jump to core/std/vendor; show just Overview.
     if is_api && group == "API Reference" {
       raw(o, "<div class=\"nav-section\">\n<ul>\n")
       sidebar_link(o, prefix, site.pages[i], i == current)
@@ -194,7 +193,6 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
     if use_details {
       is_open := has_current ||
         (group == "Core" && cur.output == "api/core.html") ||
-        (group == "Heap" && cur.output == "api/heap.html") ||
         (group == "Std" && cur.output == "api/std.html") ||
         (group == "Vendor" && cur.output == "api/vendor.html")
       raw(o, "<details class=\"nav-group\"")
@@ -284,7 +282,6 @@ fn footer(o: *Out) in region {
 
 fn api_breadcrumb(o: *Out, prefix: str, page: Page) in region {
   layer: str = "core"
-  if page.group == "Heap" { layer = "heap" }
   if page.group == "Std" { layer = "std" }
   if page.group == "Vendor" { layer = "vendor" }
   raw(o, "<p class=\"rustdoc-crumb\"><a href=\"")
@@ -425,7 +422,6 @@ fn stat_cell(o: *Out, count: usize, label: str) in region {
 // The home page: bold, crisp, zero-dependency showcase.
 fn home(o: *Out, site: *const Site, program: str) in region {
   core_n: usize = 0
-  heap_n: usize = 0
   std_n: usize = 0
   vendor_n: usize = 0
   chapter_n: usize = 0
@@ -433,11 +429,10 @@ fn home(o: *Out, site: *const Site, program: str) in region {
     if page.chapter != 0 { chapter_n += 1 }
     if !page.api_module { continue }
     if page.group == "Core" { core_n += 1 }
-    if page.group == "Heap" { heap_n += 1 }
     if page.group == "Std" { std_n += 1 }
     if page.group == "Vendor" { vendor_n += 1 }
   }
-  total_mods := core_n + heap_n + std_n + vendor_n
+  total_mods := core_n + std_n + vendor_n
 
   head(o, "", "Dyn Programming Language", Tagline)
   raw(o, "<body class=\"home\">\n")
@@ -487,8 +482,7 @@ fn home(o: *Out, site: *const Site, program: str) in region {
 
   // Band 5: Standard Library & Vendor Packages (rustdoc-style crate directory)
   raw(o, "<section class=\"band band-crates\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Standard Library &amp; Vendor Packages</h2>\n<p class=\"band-sub\">Every module page includes a highlighted Dyn usage example, quick symbol index, and full source links.</p>\n<div class=\"crate-grid\">\n")
-  crate_row(o, "api/core.html", "core/", core_n, "Zero-allocation primitives, bytes, formatting, parsing, crypto, codecs, and bare-metal arch support.")
-  crate_row(o, "api/heap.html", "heap/", heap_n, "Region-backed strings, pools, priority queues, JSON, images, font shaping, and UI layout.")
+  crate_row(o, "api/core.html", "core/", core_n, "OS-free primitives, bytes, strings, pools, formatting, parsing, crypto, codecs, images, and bare-metal arch support.")
   crate_row(o, "api/std.html", "std/", std_n, "Files, processes, threads, work-stealing fibers, sockets, pure-Dyn TLS 1.3, HTTP, Postgres, and Redis.")
   crate_row(o, "api/vendor.html", "vendor/", vendor_n, "Optional native C bindings for SQLite, native windows, SDL3, Vulkan, OpenGL, Tree-sitter, FreeType, and more.")
   raw(o, "</div>\n<p class=\"crates-more\"><a href=\"guide/std.html\">Find a module by task &#8594;</a><a href=\"guide/language.html\">Language reference &#8594;</a><a href=\"guide/vendor.html\">Std vs Vendor &#8594;</a><a href=\"guide/index.html\">All guides &#8594;</a></p>\n</div>\n</section>\n")

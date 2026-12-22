@@ -80,7 +80,7 @@ fn main() {
     # A cast through a per-target alias is reported only when no target
     # needs it: c.char is u8 on AArch64 Linux, socket.Descriptor is isize on
     # Windows, c.long is i32 or i64 and widens to i64 everywhere.
-    (root/'main.dyn').write_text('''use c "heap/c"
+    (root/'main.dyn').write_text('''use c "core/c"
 use "std/net/socket"
 fn narrow(value: i8) i8 { return value }
 fn descriptor(value: i32) i32 { return value }

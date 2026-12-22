@@ -292,48 +292,47 @@ per-request `limit:` or inside a stack-backed fixed region).
   list (`64 B .. 8 KiB`) on Stream B; on 64-bit OS targets (when `zero_on_exit` is false),
   containers crossing 16 KiB graduate to their own 64 MiB virtual lane inside the region's single
   64 GiB virtual mapping (zero copies and zero syscalls as they grow). See [collections](collections.md).
-- **Stable element addresses:** use a chunk list (`heap/container/chunk`) when elements must never
+- **Stable element addresses:** use a chunk list (`core/container/chunk`) when elements must never
   move.
 - **Per-frame double buffering:** keep two `region` handles (`current`, `previous`), swap them
   each frame, and `#clear(&current)` so last frame's data stays readable for one more frame.
-- **Individual deletion with reuse:** use an intrusive free list (`core/container/list` with
-  `#alloc(Particle)` when the free list is empty) or generation-checked pools
-  (`heap/container/pool`, `core/container/slot_map`). Pooled entities that own variable-sized data
-  can carry a `mem: region` field, which auto-releases when `pool.remove` clears the slot.
+- **Individual deletion with reuse:** use an intrusive free list (`core/container/list`, where
+  `free_pop` returns `*T!` and falls back to `#alloc(Particle)` when empty) or generation-checked
+  pools (`core/container/pool`, `core/container/slot_map`). Pooled entities that own
+  variable-sized data can carry a `mem: region` field, which auto-releases when `pool.remove`
+  clears the slot.
 
 ```dyn
-spark := list.free_pop(&state.first_free, &nil_particle)
-if spark == &nil_particle {
-  spark = #alloc(Particle)
-} else {
-  #init(spark)
-}
+spark := list.free_pop(&state.first_free) catch #alloc(Particle)
+#init(spark)
 spark.life = 30
 list.free_push(&state.first_free, spark)
 ```
 
 ## Handles
 
-Regions own memory. Everything else that must be cleaned up—files, sockets, child processes,
-threads, watchers, loaded libraries, and provider objects—is a handle: a plain value naming an
-outside resource. Copy a handle freely; close it once.
+Regions own memory. Everything else that must be cleaned up—files (`fs.File`), directories
+(`fs.Directory`), watchers (`fs/watch.Watcher`), connections and listeners (`net.Connection`,
+`net.Listener`), child processes and pipes (`process.Child`, `process.Pipe`), event queues and
+wakers (`event.Queue`, `event.Waker`), threads, loaded libraries, and provider objects—is an OS
+resource handle declared as a `nocopy struct`.
 
-- `close(&handle)` for OS resources clears that variable before returning, even on failure, so a
-  second close of the same variable does nothing. Never retry a failed close: the OS may already
+- Because OS handles are `nocopy`, copying one by value is a compile error, preventing accidental
+  aliases and double-closes. Borrow a handle by passing `&handle` (`*T` or `*const T`), and
+  transfer ownership explicitly with `#take(&handle)` (which zeroes the old variable).
+- Register `defer` right after a successful open (for example `defer fs.close(&file)`).
+  `close(&handle)` clears the variable before returning—even on failure or on a moved-from/zero
+  handle—so cleanup is infallible and idempotent. Never retry a failed close: the OS may already
   have reused the descriptor.
-- Other copies keep the old descriptor. Decide which variable closes the handle, usually with
-  `defer` right after a successful open, and pass `*T` to code that only uses it.
 - Register native resource cleanup *inside* the `region` block (or after region creation) so LIFO
-  `defer` closes the native handle before its backing region ends.
-- `dyn vet` warns when a handle is copied with `=` and both copies are passed to the same release
-  function, or when a `defer` registered *before* a `region` references a handle initialized inside
-  that `region`.
+  `defer` closes the native handle before its backing region ends. `dyn vet` warns when a `defer`
+  registered *before* a `region` references a handle initialized inside that `region`.
 
 ## What each result borrows
 
 | Result | Storage that must stay alive |
 | --- | --- |
-| String trim, strip and scanner views (`core/bytes`, `heap/strings`) | Input bytes |
+| String trim, strip and scanner views (`core/bytes`, `core/strings`) | Input bytes |
 | `#clone(s)`, `strings.join`, `strings.format`, `strings.concat`, `strings.replace`, `strings.split_owned` | Active region (self-contained) |
 | `strings.split` | Active region for the slice table; input for each element (enforced by compile-time tie check) |
 | `json.parse` / `json.parse_bytes` | Active region (nodes, keys, strings, and number text; self-contained) |

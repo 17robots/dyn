@@ -219,7 +219,7 @@ class Contracts(unittest.TestCase):
     def test_partial_import_semantic_tokens_keep_server_alive(self):
         path = self.file('main.dyn', '')
         messages = [opened(path, '')]
-        for index, text in enumerate(['use "', 'use "h', 'use "hea', 'use "heap', 'use "heap/'], 2):
+        for index, text in enumerate(['use "', 'use "c', 'use "cor', 'use "core', 'use "core/'], 2):
             messages.append(request('textDocument/didChange', {
                 'textDocument': {'uri': path.as_uri(), 'version': index},
                 'contentChanges': [{'text': text}]}))
@@ -232,18 +232,17 @@ class Contracts(unittest.TestCase):
             self.assertIn('result', next(r for r in responses if r.get('id') == index))
         result = next(r['result'] for r in responses if r.get('id') == 20)
         items = result.get('items', []) if isinstance(result, dict) else result
-        self.assertTrue({'errors', 'strings', 'path'} <= {item['label'] for item in items}, items)
+        self.assertTrue({'bytes', 'strings', 'path'} <= {item['label'] for item in items}, items)
 
     def test_completion_nested_import_paths_after_edits(self):
         path = self.file('main.dyn', 'use ""')
         messages = [opened(path, 'use ""')]
-        cases = [('heap/', {'errors', 'strings', 'path'}),
-                 ('core/', {'bytes', 'parse', 'math', 'io', 'fmt'}),
+        cases = [('core/', {'bytes', 'parse', 'math', 'io', 'fmt', 'strings', 'path'}),
                  ('std/', {'console', 'fs', 'process'}),
                  ('core/bytes/', {'search'}),
                  ('std/net/', {'http', 'tls', 'dns'}),
                  ('std/net/http/', {'evented'}),
-                 ('heap/encoding/', {'json', 'base64'})]
+                 ('core/encoding/', {'json', 'base64'})]
         previous = ''
         for ident, (typed, expected) in enumerate(cases, 2):
             messages.append(request('textDocument/didChange', {
@@ -280,7 +279,7 @@ class Contracts(unittest.TestCase):
                 capabilities = next(r['result']['capabilities'] for r in responses if r.get('id') == 1)
                 self.assertIn('"', capabilities['completionProvider']['triggerCharacters'])
                 items = next(r['result'] for r in responses if r.get('id') == 2)
-                self.assertTrue({'core', 'heap', 'std', 'vendor'} <= {item['label'] for item in items}, items)
+                self.assertTrue({'core', 'std', 'vendor'} <= {item['label'] for item in items}, items)
                 self.assertEqual(next(item['insertText'] for item in items if item['label'] == 'std'), 'std')
 
     def test_completion_declarations_follow_syntax(self):
@@ -316,8 +315,8 @@ class Contracts(unittest.TestCase):
     def test_completion_import_path_whitespace(self):
         for prefix in ['use\t', 'use  ', 'use /* comment */ ']:
             with self.subTest(prefix=prefix):
-                labels = {i['label'] for i in self.complete(prefix + '"heap/|"\nfn main() {}')}
-                self.assertTrue({'errors', 'strings', 'path'} <= labels, labels)
+                labels = {i['label'] for i in self.complete(prefix + '"core/|"\nfn main() {}')}
+                self.assertTrue({'bytes', 'strings', 'path'} <= labels, labels)
 
     def test_completion_nested_fields_in_incomplete_statements(self):
         definitions = 'struct Inner { value: i32 }\nstruct Outer { inner: Inner }\n' + 'fn make() Inner { return Inner{ value: 1 } }\n'

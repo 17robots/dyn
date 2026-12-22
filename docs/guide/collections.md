@@ -1,28 +1,26 @@
 # Collections
 
 Everyday dynamic lists, hash maps, and sets are built into Dyn (`[..]T` and `map[K]V`) and
-allocate in the active `region`. Specialized containers live in `heap/container` (region-backed)
-and `core/container` (allocation-free).
+allocate in the active `region`. Specialized containers live in `core/container` (OS-free; functions
+that allocate declare `in region`).
 
 | Need | Use | Moves items | Allocates on add |
 | --- | --- | --- | --- |
 | Everyday growing list | `[..]T` (built-in) | Yes, when it grows | Yes |
 | Lookup by key | `map[K]V` (built-in) | Yes, when it grows | Yes |
 | Membership (set) | `map[K]bool` (built-in) | Yes, when it grows | Yes |
-| Bytes or text builder | `strings.Builder` (`heap/strings`) | Yes, when it grows | Yes |
-| Long list with stable items | Chunk list (`heap/container/chunk`) | Never | One chunk at a time |
+| Bytes or text builder | `strings.Builder` (`core/strings`) | Yes, when it grows | Yes |
+| Long list with stable items | Chunk list (`core/container/chunk`) | Never | One chunk at a time |
 | Links through your own nodes | Intrusive list or tree (`core/container/list`) | Never | No |
-| Smallest (or most urgent) first | `pqueue.Queue<T>` (`heap/container/pqueue`) | Yes, when it grows | Yes |
-| Lookup through your own nodes | `heap/container/chain` | Never | No, only the slots |
-| Objects deleted one by one, behind stale checks | `pool.Pool<T>` (`heap/container/pool`) | Never | No, slots come at init |
+| Smallest (or most urgent) first | `pqueue.Queue<T>` (`core/container/pqueue`) | Yes, when it grows | Yes |
+| Lookup through your own nodes | `core/container/chain` | Never | No, only the slots |
+| Objects deleted one by one, behind stale checks | `pool.Pool<T>` (`core/container/pool`) | Never | No, slots come at init |
 | Stale checks on your own slot array | Generation handles (`core/container/slot_map`) | Never | No |
 | First in, first out over fixed storage | `ring.Ring<T>` (`core/container/ring`) | Never | No |
 
-Lookups that can miss in intrusive/pool code take a read-only stub and return it instead of nil:
-
-```dyn
-const nil_entity: Entity = Entity{}
-```
+Pops and lookups that can miss in `core/container/{list,chain,slot_map,chunk}` return `*T!`
+(failing when empty or absent—handled with `try`, `catch fallback`, or `catch { ... }`), with no
+sentinel stub needed. Small `T!E` results (<= 24 bytes on 64-bit targets) return in registers.
 
 ## Dynamic arrays: `[..]T`
 
@@ -143,13 +141,13 @@ fn main() {
 
 ## Byte/string builder
 
-`strings.Builder` in `heap/strings` is a byte-oriented builder backed by `[..]u8` in the active
+`strings.Builder` in `core/strings` is a byte-oriented builder backed by `[..]u8` in the active
 region, usable for UTF-8 strings without imposing text validation. `text: strings.Builder` starts
 empty; `strings.make_builder(cap)` preallocates. For fixed storage that must never grow, write into
 a `fmt.Buffer` (`core/fmt`) instead.
 
 ```dyn
-use "heap/strings"
+use "core/strings"
 
 fn main() {
   storage: [256]u8
@@ -170,12 +168,12 @@ fn main() {
 
 ## Chunk lists
 
-`heap/container/chunk` grows a list in fixed-size chunks in the active region, so nothing is ever
+`core/container/chunk` grows a list in fixed-size chunks in the active region, so nothing is ever
 copied and element addresses never change. For a different chunk size, declare your own structs with
 the same field names (`first`, `last`, `total` and `next`, `count`, `items`):
 
 ```dyn
-use "heap/container/chunk"
+use "core/container/chunk"
 
 fn spawn(enemies: *chunk.List<Enemy>) in region {
   enemy := chunk.push(enemies, Enemy{ hp: 10 })
@@ -191,14 +189,16 @@ fn spawn(enemies: *chunk.List<Enemy>) in region {
 ```
 
 - `chunk.push(&list, value)` returns the stored element's stable `*E`.
-- `chunk.at(&list, index, &nil_enemy)` walks to one element; `chunk.to_slice<Enemy>(&list)` copies
-  the whole list into one contiguous slice in the active region.
+- `chunk.at<Enemy>(&list, index)` walks to one element and returns `*Enemy!`, failing when `index`
+  is past the end; `chunk.to_slice<Enemy>(&list)` copies the whole list into one contiguous slice
+  in the active region.
 
 ## Intrusive lists and trees
 
 `core/container/list` links nodes through fields on your own struct: `next`, `prev`, `first`,
 `last`, `parent`, and `free_next`. A struct missing a field the function needs is a compile error at
-the call (`Node has no field 'prev'`).
+the call (`Node has no field 'prev'`). Pop operations (`sll_stack_pop`, `sll_queue_pop`,
+`free_pop`) return `*T!` and fail when empty:
 
 ```dyn
 use "core/container/list"
@@ -212,21 +212,20 @@ struct Node {
   free_next: *Node,
 }
 
-const nil_node: Node = Node{}
-
 fn reuse(first_free: **Node, root: *Node) *Node in region {
-  node := list.free_pop(first_free, &nil_node)
-  if node == &nil_node {
-    node = #alloc(Node)
-  } else {
-    #init(node)
+  node := list.free_pop(first_free) catch {
+    fresh := #alloc(Node)
+    list.tree_push_child(root, fresh)
+    return fresh
   }
+  #init(node)
   list.tree_push_child(root, node)
   return node
 }
 ```
 
-- Stacks and queues use `next`: `sll_stack_push/pop`, `sll_queue_push/pop`.
+- Stacks and queues use `next`: `sll_stack_push`/`sll_stack_pop` (`*T!`),
+  `sll_queue_push`/`sll_queue_pop` (`*T!`).
 - Doubly linked lists use `next` and `prev`: `dll_push_back`, `dll_push_front`, `dll_insert_after`,
   `dll_remove`.
 - Trees add `parent`, `first`, and `last`: `tree_push_child`, `tree_remove`.
@@ -235,23 +234,22 @@ fn reuse(first_free: **Node, root: *Node) *Node in region {
 
 ## Intrusive chained hash tables
 
-`heap/container/chain` allocates nothing after its fixed slot slice (`[]*T`) and never moves nodes.
-Nodes chain through `key`, `hash`, and `hash_next`:
+`core/container/chain` allocates nothing after its fixed slot slice (`[]*T`) and never moves nodes.
+Nodes chain through `key`, `hash`, and `hash_next`, and `chain.find` returns `*T!`:
 
 ```dyn
 use "core/hash"
-use "heap/container/chain"
+use "core/container/chain"
 
 struct Symbol { key: []const u8, hash: u64, hash_next: *Symbol, kind: u32 }
-const nil_symbol: Symbol = Symbol{}
 
 fn define(table: []*Symbol, symbol: *Symbol, seed: u64) {
   symbol.hash = hash.siphash13(seed, symbol.key)
   chain.insert(table, symbol)
 }
 
-fn lookup(table: []*Symbol, name: []const u8, seed: u64) *Symbol {
-  return chain.find(table, hash.siphash13(seed, name), name, &nil_symbol)
+fn lookup(table: []*Symbol, name: []const u8, seed: u64) *Symbol! {
+  return chain.find(table, hash.siphash13(seed, name), name)
 }
 ```
 
@@ -263,12 +261,12 @@ fn lookup(table: []*Symbol, name: []const u8, seed: u64) *Symbol {
 
 ## Pools
 
-`heap/container/pool` keeps up to a fixed number of values of one type in the active region and
+`core/container/pool` keeps up to a fixed number of values of one type in the active region and
 hands out a generation-checked `Handle` for each. Removing a value frees its slot for reuse, and
 every copy of the old handle stops resolving (`PoolErr.Missing`).
 
 ```dyn
-use "heap/container/pool"
+use "core/container/pool"
 
 struct Enemy {
   hp: i32,
@@ -282,7 +280,7 @@ fn hit(enemies: *pool.Pool<Enemy>, target: pool.Handle) !pool.PoolErr {
 fn main() {
   region {
     enemies := pool.make<Enemy>(1024)
-    boss := pool.add(&enemies, Enemy{ hp: 300 }) catch { #panic("no room") }
+    boss := pool.add(&enemies, .{ hp: 300 }) catch { #panic("no room") }
     hit(&enemies, boss) catch {}
     pool.remove(&enemies, boss)
     hit(&enemies, boss) catch {} // Missing: the boss is gone
@@ -291,13 +289,14 @@ fn main() {
 ```
 
 - `pool.make<T>(capacity)` allocates all slots at once in the active region (`add` fails with
-  `Full` when every slot is live).
-- `get` returns a copy and `get_ref` the value's address. Both fail with `Missing` for a removed,
+  `.Full` when every slot is live).
+- `get` returns a copy and `get_ref` the value's address. Both fail with `.Missing` for a removed,
   reused, zero, or out-of-range handle; `is_live` returns `bool`.
 - Pooled structs that need independently reclaimed dynamic storage can own a `mem: region` field,
   which auto-releases when `pool.remove` or `pool.clear` resets the slot.
 - `remove` zeroes the value and puts the slot at the back of the free list. `walk` and `next` visit
-  live values in slot order (`it.handle`, `it.value`).
+  live values in slot order (`it := pool.walk(&enemies); for pool.next(&it) { ... }` reads
+  `it.handle` and `it.value`).
 - Values never move, so an address from `get_ref` stays valid until its slot is removed. Keep the
   handle, not the address, across code that may remove. Handles are process-local, not serializable
   IDs or security capabilities.
@@ -305,34 +304,32 @@ fn main() {
 ## Generation handles
 
 `core/container/slot_map` gives generation-checked handles into a caller-laid-out slot array with
-zero allocation. The slot struct carries `generation: u32`; an odd generation means live:
+zero allocation. The slot struct carries `generation: u32`; an odd generation means live, and
+`slots.resolve` returns `*T!`:
 
 ```dyn
 use slots "core/container/slot_map"
 
 struct Enemy { generation: u32, free_next: *Enemy, hp: i32 }
-const nil_enemy: Enemy = Enemy{}
 
 fn damage(enemies: []Enemy, target: slots.Handle) {
-  enemy := slots.resolve(enemies, target, &nil_enemy)
-  if enemy != &nil_enemy {
-    enemy.hp -= 10
-  }
+  enemy := slots.resolve(enemies, target) catch { return }
+  enemy.hp -= 10
 }
 ```
 
 - `reset(node)` zeroes the other fields and marks the slot live. `retire(node)` frees it so
-  outstanding handles resolve to the stub.
-- `handle_of(slots, node)` makes a handle; `resolve` returns the slot or the stub. A zero `Handle{}`
-  never resolves.
+  outstanding handles fail to resolve.
+- `handle_of(slots, node)` makes a handle; `resolve` returns `*T!`, failing for a stale, zero, or
+  out-of-range handle. A zero `Handle{}` never resolves.
 
 ## Priority queues
 
-`heap/container/pqueue` is a binary heap backed by a built-in `[..]T` in the active region. `pop`
+`core/container/pqueue` is a binary heap backed by a built-in `[..]T` in the active region. `pop`
 returns the value that sorts first under the `less` function:
 
 ```dyn
-use "heap/container/pqueue"
+use "core/container/pqueue"
 
 struct Step {
   cost: u32,
@@ -346,7 +343,7 @@ fn cheaper(a: Step, b: Step) bool {
 fn main() {
   region {
     frontier := pqueue.make<Step>(cheaper)
-    pqueue.push(&frontier, Step{ cost: 0, node: 0 })
+    pqueue.push(&frontier, .{ cost: 0, node: 0 })
     for !pqueue.is_empty(&frontier) {
       step := pqueue.pop(&frontier) catch { break }
       _ = step.node

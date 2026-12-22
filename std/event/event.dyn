@@ -23,7 +23,7 @@ struct Entry { descriptor: isize, token: u64, events: u32, active: bool }
 // Lookups are O(1): free entry indices are a stack, and an open-addressed
 // table maps descriptor to entry. wait asks the kernel for at most batch
 // events; level triggering reports the rest on the next call.
-pub struct Queue {
+pub nocopy struct Queue {
   handle: isize, active: bool, entries: []Entry,
   failed: bool,
   free: []u32, free_count: usize,
@@ -65,7 +65,7 @@ pub fn open(capacity: usize) Queue!io.IoErr in region {
     native_close(&queue)
     fail err
   }
-  return queue
+  return #take(&queue)
 }
 fn slot_start(queue: *const Queue, descriptor: isize) usize {
   // Fibonacci hashing spreads consecutive descriptors.
@@ -203,7 +203,7 @@ pub fn close(queue: *Queue) {
 // adds descriptor to its queue for Readable and calls waker_drain when it
 // fires; any thread may call wake. One wake may cover several posts: drain,
 // then look at everything posted.
-pub struct Waker { descriptor: isize, active: bool }
+pub nocopy struct Waker { descriptor: isize, active: bool }
 
 fn socket_waker_open() Waker!io.IoErr {
   descriptor := try socket.open(socket.AddressFamilyIpv4, socket.SocketDatagram, 0)

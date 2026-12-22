@@ -36,7 +36,7 @@ fn run_task(task: *Task) {
 
 fn main() {
   region {
-    pool := fiber.pool_open(fiber.PoolOptions{ workers: 2 }) catch {
+    pool := fiber.pool_open(.{ workers: 2 }) catch {
       #panic("cannot start fiber pool")
     }
     defer fiber.pool_shutdown(pool)
@@ -44,7 +44,7 @@ fn main() {
     total := atomic.AtomicU64{}
     tasks: [8]Task
     for i in 0..8 {
-      tasks[i] = Task{ amount: #cast(u64, i + 1), total: &total }
+      tasks[i] = .{ amount: #cast(u64, i + 1), total: &total }
       fiber.pool_submit(pool, run_task, &tasks[i]) catch {
         #panic("cannot submit task")
       }

@@ -1,6 +1,6 @@
 #target(kernel: windows)
 
-use cabi "heap/c"
+use cabi "core/c"
 use io "core/io"
 use slice "core/slice"
 use dynlib "std/dynlib"

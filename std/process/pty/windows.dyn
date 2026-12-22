@@ -183,7 +183,7 @@ fn spawn_native(path: str, arguments: []const str, configuration: Options, size:
     }
     close_handle(information.thread)
     terminal.open = true
-    return terminal
+    return #take(&terminal)
   }
 }
 

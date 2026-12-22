@@ -905,12 +905,9 @@ pub fn client_handshake(input: io.Reader, output: io.Writer, config: ClientConfi
     if 8 + sig_len != cv_len { fail .InvalidInput }
     // Always verify CertificateVerify proof-of-possession when the server presents a parseable X.509 cert
     // (insecure_skip_verify skips CA chain/hostname checks, not key ownership).
-    leaf_ok := true
-    leaf_cert := parse_cert(leaf_der) catch {
-      if !config.insecure_skip_verify { fail .PermissionDenied }
-      leaf_ok = false
-      break ParsedCert{}
-    }
+    leaf_cert: ParsedCert
+    leaf_ok := try_parse_cert(leaf_der, &leaf_cert)
+    if !leaf_ok && !config.insecure_skip_verify { fail .PermissionDenied }
     if leaf_ok {
       if !config.insecure_skip_verify && leaf_cert.has_key_usage && !leaf_cert.digital_signature {
         fail .PermissionDenied

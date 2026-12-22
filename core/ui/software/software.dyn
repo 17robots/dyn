@@ -1,0 +1,438 @@
+use ui "core/ui"
+use utf8 "core/unicode/utf8"
+use math "core/math"
+
+// Straight-alpha RGBA bytes. stride includes row padding, in bytes; pixels
+// contains height full strides. The surface and its bytes remain caller-owned.
+pub struct Surface { pixels: []u8, width: i32, height: i32, stride: usize }
+// Coverage is one alpha byte per pixel, top-to-bottom (or 4 straight-alpha RGBA
+// bytes per pixel when rgba is true, for color emoji/icons). Glyph offsets are
+// relative to the text pen's top-left. Advance and dimensions must be nonnegative.
+pub struct Glyph { pixels: []const u8, width: i32, height: i32, stride: usize, x_offset: i32, y_offset: i32, advance: i32, rgba: bool }
+// A caller supplies bitmap glyphs at the desired size. Coverage need only
+// survive until the next callback. Missing glyph policy belongs to the callback.
+// No font files, platform APIs, native dependencies, or shaping are hidden here.
+pub struct Font { data: rawptr, glyph: fn(rawptr, u32) Glyph, line_height: i32 }
+// Straight-alpha RGBA8 image data supplied by the caller for ui.Kind.Image.
+pub struct Image { pixels: []const u8, width: i32, height: i32, stride: usize }
+// Resolves nonzero ui.Command.image_id handles into caller-owned RGBA pixels.
+pub struct ImageTable { data: rawptr, lookup: fn(rawptr, u32) Image }
+fn valid_surface(surface: *const Surface) bool {
+  if surface.width < 0 || surface.height < 0 { return false }
+  if surface.width == 0 || surface.height == 0 { return true }
+  width := #cast(usize, surface.width)
+  height := #cast(usize, surface.height)
+  if width > surface.pixels.len / 4 { return false }
+  if surface.stride < width * 4 || surface.stride == 0 { return false }
+  return height <= surface.pixels.len / surface.stride
+}
+fn valid_glyph(glyph: *const Glyph) bool {
+  if glyph.width < 0 || glyph.height < 0 || glyph.advance < 0 { return false }
+  if glyph.width == 0 || glyph.height == 0 { return true }
+  row_bytes := #cast(usize, glyph.width)
+  if glyph.rgba {
+    row_bytes *= 4
+  }
+  if glyph.stride < row_bytes || glyph.stride == 0 { return false }
+  if row_bytes > glyph.pixels.len { return false }
+  // Atlas views can end immediately after the last row's used pixels.
+  return #cast(usize, glyph.height - 1) <= (glyph.pixels.len - row_bytes) / glyph.stride
+}
+fn valid_image(image: *const Image) bool {
+  if image.width <= 0 || image.height <= 0 { return false }
+  width := #cast(usize, image.width)
+  height := #cast(usize, image.height)
+  if width > image.pixels.len / 4 { return false }
+  if image.stride < width * 4 || image.stride == 0 { return false }
+  return height <= image.pixels.len / image.stride
+}
+fn blend(surface: *Surface, x, y: i32, tint: ui.Color, coverage: u8) {
+  alpha := (#cast(u32, tint.a) * #cast(u32, coverage) + 127) / 255
+  if alpha == 0 { return }
+  at := #cast(usize, y) * surface.stride + #cast(usize, x) * 4
+  // Full coverage replaces every destination component, including alpha.
+  if alpha == 255 {
+    surface.pixels[at] = tint.r
+    surface.pixels[at + 1] = tint.g
+    surface.pixels[at + 2] = tint.b
+    surface.pixels[at + 3] = 255
+    return
+  }
+  old_alpha := #cast(u32, surface.pixels[at + 3])
+  denominator := alpha * 255 + old_alpha * (255 - alpha)
+  components: [3]u8 = [tint.r, tint.g, tint.b]
+  for i in 0..3 {
+    source := components[i] * alpha * 255
+    destination := surface.pixels[at + i] * old_alpha * (255 - alpha)
+    surface.pixels[at + i] = #cast(u8, ((source + destination + denominator / 2) / denominator))
+  }
+  surface.pixels[at + 3] = #cast(u8, ((denominator + 127) / 255))
+}
+fn rectangle(surface: *Surface, bounds: ui.Rect, tint: ui.Color) {
+  for y in 0..bounds.height {
+    for x in 0..bounds.width {
+      blend(surface, bounds.x + x, bounds.y + y, tint, 255)
+    }
+  }
+}
+
+// Coverage of a rounded rectangle at a pixel center, from its signed distance.
+// GPU renderers evaluate the same expression.
+pub fn rounded_coverage(shape: ui.Rect, radius: i32, x, y: i32) u8 {
+  distance := sdf_distance(shape, radius, 0, x, y)
+  coverage := math.clamp(0.5 - distance, 0.0, 1.0)
+  return #cast(u8, coverage * 255.0 + 0.5)
+}
+
+fn sdf_distance(shape: ui.Rect, radius, softness, x, y: i32) f32 {
+  half_x := #cast(f32, shape.width) / 2.0
+  half_y := #cast(f32, shape.height) / 2.0
+  soft := #cast(f32, softness)
+  inner_x := math.max(half_x - soft, 0.0)
+  inner_y := math.max(half_y - soft, 0.0)
+  r := math.min(#cast(f32, radius), math.min(inner_x, inner_y))
+  if r < 0.0 {
+    r = 0.0
+  }
+  qx := math.abs(#cast(f32, x) + 0.5 - #cast(f32, shape.x) - half_x) - (inner_x - r)
+  qy := math.abs(#cast(f32, y) + 0.5 - #cast(f32, shape.y) - half_y) - (inner_y - r)
+  outside_x := math.max(qx, 0.0)
+  outside_y := math.max(qy, 0.0)
+  return math.sqrt(outside_x * outside_x + outside_y * outside_y) + math.min(math.max(qx, qy), 0.0) - r
+}
+
+fn rounded(surface: *Surface, clip: ui.Rect, shape: ui.Rect, radius: i32, tint: ui.Color) {
+  for y in 0..clip.height {
+    for x in 0..clip.width {
+      coverage := rounded_coverage(shape, radius, clip.x + x, clip.y + y)
+      if coverage != 0 {
+        blend(surface, clip.x + x, clip.y + y, tint, coverage)
+      }
+    }
+  }
+}
+
+fn soft_rect(surface: *Surface, clip: ui.Rect, shape: ui.Rect, radius, softness: i32, tint: ui.Color) {
+  soft := #cast(f32, softness)
+  for y in 0..clip.height {
+    for x in 0..clip.width {
+      distance := sdf_distance(shape, radius, softness, clip.x + x, clip.y + y)
+      t := math.clamp((soft - distance) / (2.0 * soft), 0.0, 1.0)
+      coverage := #cast(u8, t * t * (3.0 - 2.0 * t) * 255.0 + 0.5)
+      if coverage != 0 {
+        blend(surface, clip.x + x, clip.y + y, tint, coverage)
+      }
+    }
+  }
+}
+
+fn gradient_rect(surface: *Surface, clip: ui.Rect, shape: ui.Rect, radius: i32, color_a, color_b: ui.Color, vertical: bool) {
+  bw := #cast(f32, shape.width)
+  bh := #cast(f32, shape.height)
+  if bw <= 0.0 || bh <= 0.0 { return }
+  ar := #cast(f32, color_a.r)
+  ag := #cast(f32, color_a.g)
+  ab := #cast(f32, color_a.b)
+  aa := #cast(f32, color_a.a)
+  dr := color_b.r - ar
+  dg := color_b.g - ag
+  db := color_b.b - ab
+  da := color_b.a - aa
+  for row in 0..clip.height {
+    py := clip.y + row
+    for col in 0..clip.width {
+      px := clip.x + col
+      coverage: u8 = 255
+      if radius > 0 {
+        coverage = rounded_coverage(shape, radius, px, py)
+        if coverage == 0 { continue }
+      }
+      t: f32 = 0.0
+      if vertical {
+        t = math.clamp((#cast(f32, py) + 0.5 - #cast(f32, shape.y)) / bh, 0.0, 1.0)
+      } else {
+        t = math.clamp((#cast(f32, px) + 0.5 - #cast(f32, shape.x)) / bw, 0.0, 1.0)
+      }
+      c := ui.Color{
+        r: #cast(u8, math.clamp(ar + dr * t, 0.0, 255.0) + 0.5),
+        g: #cast(u8, math.clamp(ag + dg * t, 0.0, 255.0) + 0.5),
+        b: #cast(u8, math.clamp(ab + db * t, 0.0, 255.0) + 0.5),
+        a: #cast(u8, math.clamp(aa + da * t, 0.0, 255.0) + 0.5),
+      }
+      blend(surface, px, py, c, coverage)
+    }
+  }
+}
+
+fn draw_line(surface: *Surface, clip: ui.Rect, line: [5]f32, tint: ui.Color) {
+  x0 := line[0]
+  y0 := line[1]
+  x1 := line[2]
+  y1 := line[3]
+  half_t := line[4] * 0.5
+  bax := x1 - x0
+  bay := y1 - y0
+  denom := bax * bax + bay * bay
+  for row in 0..clip.height {
+    py := #cast(f32, clip.y + row) + 0.5
+    pay := py - y0
+    for col in 0..clip.width {
+      px := #cast(f32, clip.x + col) + 0.5
+      pax := px - x0
+      h: f32 = 0.0
+      if denom > 0.0 {
+        h = math.clamp((pax * bax + pay * bay) / denom, 0.0, 1.0)
+      }
+      dx := pax - bax * h
+      dy := pay - bay * h
+      dist := math.sqrt(dx * dx + dy * dy) - half_t
+      cov := math.clamp(0.5 - dist, 0.0, 1.0)
+      alpha := #cast(u8, cov * 255.0 + 0.5)
+      if alpha != 0 {
+        blend(surface, clip.x + col, clip.y + row, tint, alpha)
+      }
+    }
+  }
+}
+
+fn bordered_rect(surface: *Surface, clip: ui.Rect, shape: ui.Rect, radius, border_width: i32, fill, border: ui.Color) {
+  fr := #cast(f32, fill.r) / 255.0
+  fg := #cast(f32, fill.g) / 255.0
+  fb := #cast(f32, fill.b) / 255.0
+  fa := #cast(f32, fill.a) / 255.0
+  br := #cast(f32, border.r) / 255.0
+  bg := #cast(f32, border.g) / 255.0
+  bb := #cast(f32, border.b) / 255.0
+  ba_full := #cast(f32, border.a) / 255.0
+  bw := #cast(f32, border_width)
+  for y in 0..clip.height {
+    for x in 0..clip.width {
+      distance := sdf_distance(shape, radius, 0, clip.x + x, clip.y + y)
+      outer_a := math.clamp(0.5 - distance, 0.0, 1.0)
+      if outer_a <= 0.0 { continue }
+      border_t := math.clamp(0.5 + distance + bw, 0.0, 1.0)
+      ba := ba_full * border_t
+      out_a := ba + fa * (1.0 - ba)
+      if out_a <= 0.0 { continue }
+      inv := 1.0 / out_a
+      or_c := (br * ba + fr * fa * (1.0 - ba)) * inv
+      og_c := (bg * ba + fg * fa * (1.0 - ba)) * inv
+      ob_c := (bb * ba + fb * fa * (1.0 - ba)) * inv
+      final_a := out_a * outer_a
+      color := ui.Color{
+        r: #cast(u8, math.clamp(or_c, 0.0, 1.0) * 255.0 + 0.5),
+        g: #cast(u8, math.clamp(og_c, 0.0, 1.0) * 255.0 + 0.5),
+        b: #cast(u8, math.clamp(ob_c, 0.0, 1.0) * 255.0 + 0.5),
+        a: #cast(u8, math.clamp(final_a, 0.0, 1.0) * 255.0 + 0.5),
+      }
+      blend(surface, clip.x + x, clip.y + y, color, 255)
+    }
+  }
+}
+
+fn clamp_index(value, limit: i32) usize {
+  if value < 0 { return 0 }
+  if value >= limit { return #cast(usize, limit - 1) }
+  return #cast(usize, value)
+}
+
+fn draw_image(surface: *Surface, command: *const ui.Command, clip: ui.Rect, images: ImageTable) bool {
+  if images.lookup == nil || command.image_id == 0 { return false }
+  img := images.lookup(images.data, command.image_id)
+  if !valid_image(&img) { return false }
+  bw := #cast(f32, command.bounds.width)
+  bh := #cast(f32, command.bounds.height)
+  if bw <= 0.0 || bh <= 0.0 { return true }
+  u0 := command.uv[0]
+  v0 := command.uv[1]
+  du := command.uv[2] - u0
+  dv := command.uv[3] - v0
+  iw := #cast(f32, img.width)
+  ih := #cast(f32, img.height)
+  tr := #cast(f32, command.color.r) / 255.0
+  tg := #cast(f32, command.color.g) / 255.0
+  tb := #cast(f32, command.color.b) / 255.0
+  ta := #cast(f32, command.color.a) / 255.0
+  for row in 0..clip.height {
+    py := clip.y + row
+    ty := (#cast(f32, py) + 0.5 - #cast(f32, command.bounds.y)) / bh
+    v := math.clamp(v0 + dv * ty, 0.0, 1.0)
+    fy := v * ih - 0.5
+    iy0 := #cast(i32, math.floor(fy))
+    wy := math.clamp(fy - #cast(f32, iy0), 0.0, 1.0)
+    y0 := clamp_index(iy0, img.height)
+    y1 := clamp_index(iy0 + 1, img.height)
+    row0 := y0 * img.stride
+    row1 := y1 * img.stride
+    for col in 0..clip.width {
+      px := clip.x + col
+      coverage: u8 = 255
+      if command.radius > 0 {
+        coverage = rounded_coverage(command.bounds, command.radius, px, py)
+        if coverage == 0 { continue }
+      }
+      tx := (#cast(f32, px) + 0.5 - #cast(f32, command.bounds.x)) / bw
+      u := math.clamp(u0 + du * tx, 0.0, 1.0)
+      fx := u * iw - 0.5
+      ix0 := #cast(i32, math.floor(fx))
+      wx := math.clamp(fx - #cast(f32, ix0), 0.0, 1.0)
+      x0 := clamp_index(ix0, img.width) * 4
+      x1 := clamp_index(ix0 + 1, img.width) * 4
+      w00 := (1.0 - wx) * (1.0 - wy)
+      w10 := wx * (1.0 - wy)
+      w01 := (1.0 - wx) * wy
+      w11 := wx * wy
+      p00 := row0 + x0
+      p10 := row0 + x1
+      p01 := row1 + x0
+      p11 := row1 + x1
+      sr := img.pixels[p00] * w00 + img.pixels[p10] * w10 + img.pixels[p01] * w01 + img.pixels[p11] * w11
+      sg := img.pixels[p00 + 1] * w00 + img.pixels[p10 + 1] * w10 + img.pixels[p01 + 1] * w01 + img.pixels[p11 + 1] * w11
+      sb := img.pixels[p00 + 2] * w00 + img.pixels[p10 + 2] * w10 + img.pixels[p01 + 2] * w01 + img.pixels[p11 + 2] * w11
+      sa := img.pixels[p00 + 3] * w00 + img.pixels[p10 + 3] * w10 + img.pixels[p01 + 3] * w01 + img.pixels[p11 + 3] * w11
+      color := ui.Color{
+        r: #cast(u8, math.clamp(sr * tr, 0.0, 255.0) + 0.5),
+        g: #cast(u8, math.clamp(sg * tg, 0.0, 255.0) + 0.5),
+        b: #cast(u8, math.clamp(sb * tb, 0.0, 255.0) + 0.5),
+        a: #cast(u8, math.clamp(sa * ta, 0.0, 255.0) + 0.5),
+      }
+      blend(surface, px, py, color, coverage)
+    }
+  }
+  return true
+}
+struct DrawResult { advance: i32, ok: bool }
+fn draw_glyph(surface: *Surface, clip: ui.Rect, tint: ui.Color, font: Font, codepoint: u32, x, y: i64) DrawResult {
+  if font.glyph == nil || font.line_height <= 0 { return DrawResult{} }
+  if x < #cast(i64, clip.x) - 4294967296 || x > #cast(i64, clip.x) + #cast(i64, clip.width) + 4294967296 ||
+    y < #cast(i64, clip.y) - 4294967296 || y > #cast(i64, clip.y) + #cast(i64, clip.height) + 4294967296 {
+    return DrawResult{ ok: true }
+  }
+  glyph := font.glyph(font.data, codepoint)
+  if !valid_glyph(&glyph) { return DrawResult{} }
+  left := x + glyph.x_offset
+  top := y + glyph.y_offset
+  // Intersect in i64: bearings may place the glyph outside i32 coordinates.
+  gx := left
+  gy := top
+  gr := left + glyph.width
+  gb := top + glyph.height
+  if gx < clip.x {
+    gx = clip.x
+  }
+  if gy < clip.y {
+    gy = clip.y
+  }
+  cr := #cast(i64, clip.x) + #cast(i64, clip.width)
+  cb := #cast(i64, clip.y) + #cast(i64, clip.height)
+  if gr > cr {
+    gr = cr
+  }
+  if gb > cb {
+    gb = cb
+  }
+  for gy < gb {
+    px := gx
+    for px < gr {
+      if glyph.rgba {
+        at := #cast(usize, (gy - top)) * glyph.stride + #cast(usize, (px - left)) * 4
+        ga := (#cast(u32, glyph.pixels[at + 3]) * #cast(u32, tint.a) + 127) / 255
+        if ga != 0 {
+          color := ui.Color{ r: glyph.pixels[at], g: glyph.pixels[at + 1], b: glyph.pixels[at + 2], a: #cast(u8, ga) }
+          blend(surface, #cast(i32, px), #cast(i32, gy), color, 255)
+        }
+      } else {
+        coverage := glyph.pixels[#cast(usize, (gy - top)) * glyph.stride + #cast(usize, (px - left))]
+        blend(surface, #cast(i32, px), #cast(i32, gy), tint, coverage)
+      }
+      px += 1
+    }
+    gy += 1
+  }
+  return DrawResult{ advance: glyph.advance, ok: true }
+}
+// Whether every glyph drew.
+fn text(surface: *Surface, command: *const ui.Command, clip: ui.Rect, font: Font) bool {
+  if font.glyph == nil || font.line_height <= 0 { return false }
+  x := #cast(i64, command.bounds.x)
+  y := #cast(i64, command.bounds.y)
+  right := #cast(i64, command.bounds.x) + #cast(i64, command.bounds.width)
+  bottom := #cast(i64, command.bounds.y) + #cast(i64, command.bounds.height)
+  offset: usize = 0
+  for offset < command.text.len {
+    decoded := utf8.decode(command.text, offset)
+    offset += decoded.width
+    codepoint := decoded.codepoint
+    if !decoded.valid {
+      codepoint = 65533
+    }
+    if codepoint == 13 { continue }
+    if codepoint == 10 {
+      x = command.bounds.x
+      y += font.line_height
+      if y >= bottom + 2147483648 { break }
+      continue
+    }
+    // Beyond this bound, even the most negative i32 bearing cannot reach
+    // the clip. Nonnegative advances make it safe to skip the rest of the line.
+    if x >= right + 2147483648 { continue }
+    drawn := draw_glyph(surface, clip, command.color, font, codepoint, x, y)
+    if !drawn.ok { return false }
+    x += drawn.advance
+  }
+  return true
+}
+fn select_font(fonts: []const Font, font_id: u16) Font {
+  if fonts.len == 0 { return Font{} }
+  index := #cast(usize, font_id)
+  if index < fonts.len { return fonts[index] }
+  return fonts[0]
+}
+
+// Render in order after ui.end. Changes pixels in place; malformed glyph or
+// surface data fails. A glyph failure may leave earlier draws visible. This
+// renderer clips text without wrapping, kerning or shaping.
+pub fn render(surface: *Surface, commands: *const ui.Command, font: Font) ! {
+  fonts: [1]Font = [font]
+  render_ex(surface, commands, fonts[..], ImageTable{}) catch { fail }
+}
+
+// Multi-font and image-capable software renderer. Commands select a font slot
+// by command.font_id (falling back to fonts[0]) and resolve Kind.Image through
+// images.lookup.
+pub fn render_ex(surface: *Surface, commands: *const ui.Command, fonts: []const Font, images: ImageTable) ! {
+  if !valid_surface(surface) { fail }
+  if surface.width == 0 || surface.height == 0 { return }
+  viewport := ui.Rect{ width: surface.width, height: surface.height }
+  command := commands
+  for command.kind != .None {
+    clip := ui.intersect(viewport, ui.intersect(command.clip, command.bounds))
+    if clip.width > 0 && clip.height > 0 {
+      if command.kind == .Rectangle {
+        if command.gradient != 0 {
+          gradient_rect(surface, clip, command.bounds, command.radius, command.color, command.border_color, command.gradient == 2)
+        } else if command.softness > 0 {
+          soft_rect(surface, clip, command.bounds, command.radius, command.softness, command.color)
+        } else if command.border_width > 0 && command.border_color.a != 0 {
+          bordered_rect(surface, clip, command.bounds, command.radius, command.border_width, command.color, command.border_color)
+        } else if command.radius > 0 {
+          rounded(surface, clip, command.bounds, command.radius, command.color)
+        } else {
+          rectangle(surface, clip, command.color)
+        }
+      } else if command.kind == .Line {
+        draw_line(surface, clip, command.line, command.color)
+      } else if command.kind == .Image {
+        if !draw_image(surface, command, clip, images) { fail }
+      } else if command.kind == .Glyph {
+        active_font := select_font(fonts, command.font_id)
+        drawn := draw_glyph(surface, clip, command.color, active_font, command.codepoint, command.glyph_x, command.glyph_y)
+        if !drawn.ok { fail }
+      } else if command.kind == .Text {
+        active_font := select_font(fonts, command.font_id)
+        if !text(surface, command, clip, active_font) { fail }
+      }
+    }
+    command = ui.next(command)
+  }
+}

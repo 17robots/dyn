@@ -108,9 +108,8 @@ fn align4(value: usize) usize {
 // The root node.
 pub fn root(tree: *const Tree) Node {
   state := walk(tree)
-  node := next(&state)
-  if state.ended { return Node{ offset: 0, name: "", depth: 0, address_cells: 2, size_cells: 1 } }
-  return node
+  if !next(&state) { return Node{ offset: 0, name: "", depth: 0, address_cells: 2, size_cells: 1 } }
+  return state.item
 }
 
 // Every node in document order: the root, then each node before its
@@ -122,26 +121,28 @@ pub struct Walk {
   depth: u32,
   address_cells: [32]u32,
   size_cells: [32]u32,
-  ended: bool,
+  item: Node,
+  done: bool,
   failed: bool,
 }
 
 pub fn walk(tree: *const Tree) Walk {
-  state := Walk{ tree: tree, offset: 0, depth: 0, ended: false, failed: false }
+  state := Walk{ tree: tree, offset: 0, depth: 0 }
   state.address_cells[0] = 2
   state.size_cells[0] = 1
   return state
 }
 
-fn stop(state: *Walk, failed: bool) Node {
-  state.ended = true
+fn stop(state: *Walk, failed: bool) bool {
+  state.done = true
   state.failed = failed
-  return Node{ offset: 0, name: "", depth: 0, address_cells: 2, size_cells: 1 }
+  state.item = Node{ offset: 0, name: "", depth: 0, address_cells: 2, size_cells: 1 }
+  return false
 }
 
-pub fn next(state: *Walk) Node {
+pub fn next(state: *Walk) bool {
   tree := state.tree
-  for !state.ended {
+  for !state.done {
     if state.offset + 4 > tree.structure.len { return stop(state, true) }
     token := word(tree, state.offset)
     if token == Nop {
@@ -180,7 +181,8 @@ pub fn next(state: *Walk) Node {
     state.size_cells[depth + 1] = cells(tree, node, "#size-cells", 1)
     state.depth = depth + 1
     state.offset = node.offset
-    return node
+    state.item = node
+    return true
   }
   return stop(state, state.failed)
 }
@@ -195,8 +197,8 @@ fn cells(tree: *const Tree, node: Node, name: []const u8, default: u32) u32 {
 pub fn find(tree: *const Tree, path: []const u8) Node!FdtErr {
   if path.len == 0 || path[0] != '/' { fail .NotFound }
   state := walk(tree)
-  current := next(&state)
-  if state.ended { fail .Malformed }
+  if !next(&state) { fail .Malformed }
+  current := state.item
   rest := path[1..]
   for rest.len > 0 {
     slash := bytes.find_byte(rest, '/') catch rest.len
@@ -212,8 +214,8 @@ pub fn find(tree: *const Tree, path: []const u8) Node!FdtErr {
     want := current.depth + 1
     found := false
     for !found {
-      candidate := next(&state)
-      if state.ended || candidate.depth < want { break }
+      if !next(&state) || state.item.depth < want { break }
+      candidate := state.item
       if candidate.depth == want && name_matches(candidate.name, component) {
         current = candidate
         found = true
@@ -233,10 +235,8 @@ fn name_matches(name: []const u8, component: []const u8) bool {
 // The first node in document order whose compatible list has value.
 pub fn find_compatible(tree: *const Tree, value: []const u8) Node!FdtErr {
   state := walk(tree)
-  for {
-    node := next(&state)
-    if state.ended { break }
-    if is_compatible(tree, node, value) { return node }
+  for next(&state) {
+    if is_compatible(tree, state.item, value) { return state.item }
   }
   if state.failed { fail .Malformed }
   fail .NotFound
@@ -317,9 +317,8 @@ pub fn reg(tree: *const Tree, node: Node, index: usize) Reg!FdtErr {
 pub fn memory(tree: *const Tree, index: usize) Reg!FdtErr {
   state := walk(tree)
   left := index
-  for {
-    node := next(&state)
-    if state.ended { break }
+  for next(&state) {
+    node := state.item
     kind := property_string(tree, node, "device_type") catch { continue }
     if !bytes.equal(kind, "memory") { continue }
     count: usize = 0
@@ -351,15 +350,18 @@ pub fn reserved(tree: *const Tree, index: usize) Reg!FdtErr {
   parent := try find(tree, "/reserved-memory")
   state := walk(tree)
   // Skip to the parent, then read its children's reg.
-  for {
-    node := next(&state)
-    if state.ended { fail .NotFound }
-    if node.offset == parent.offset { break }
+  found_parent := false
+  for next(&state) {
+    if state.item.offset == parent.offset {
+      found_parent = true
+      break
+    }
   }
+  if !found_parent { fail .NotFound }
   left := index
-  for {
-    node := next(&state)
-    if state.ended || node.depth <= parent.depth { break }
+  for next(&state) {
+    node := state.item
+    if node.depth <= parent.depth { break }
     if node.depth != parent.depth + 1 { continue }
     entry := reg(tree, node, 0) catch { continue }
     if left == 0 { return entry }

@@ -34,7 +34,7 @@ dyn = str(Path(env.get('DYN', BUILD/'dyn-release')).resolve())
 FIXTURES = {
     'tree-sitter-example': r'''use ts "vendor/tree_sitter"
 use "std/console"
-use "heap/strings"
+use "core/strings"
 use "core/bytes"
 // Grammar is separate from runtime. This example uses the packaged C grammar.
 #link("tree-sitter-c")
@@ -319,9 +319,9 @@ fn main() {
 use gl "vendor/opengl"
 use "std/os/linux"
 use "std/console"
-use "heap/strings"
+use "core/strings"
 use "core/bytes"
-use c "heap/c"
+use c "core/c"
 fn shader(api: *gl.Api, kind: u32, source: []const u8) u32 {
   value := api.create_shader(kind)
   if value == 0 {

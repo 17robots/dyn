@@ -52,10 +52,12 @@ fn expr_if_case_framed(flag: bool, sel: i32) i32 {
   p := &pt
   p.x += 1
   arr: [3]i32 = [10, 20, 30]
-  a := if flag && pt.x == 12 { arr[1..2][0] } else { pt.y }
-  b := case sel {
-    1 => pt.x + arr[0]
-    _ => pt.y + arr[2]
+  a: i32
+  if flag && pt.x == 12 { a = arr[1..2][0] } else { a = pt.y }
+  b: i32
+  case sel {
+    1 => b = pt.x + arr[0]
+    _ => b = pt.y + arr[2]
   }
   return a + b
 }

@@ -5,7 +5,7 @@ use fs "std/fs"
 // on every target with processes) child processes. Handles are native
 // descriptors or HANDLE values.
 
-pub struct Pipe { input: isize, output: isize }
+pub nocopy struct Pipe { input: isize, output: isize }
 
 fn has_nul(text: []const u8) bool {
   for byte in text {

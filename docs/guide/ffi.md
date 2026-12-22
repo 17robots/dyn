@@ -34,8 +34,8 @@ ABI size/alignment tests against their C library. C variadics use trailing `...`
 small integers and `f32` receive C default promotions. The foreign implementation
 must obey the selected platform ABI and Dyn's documented layouts. `cstr` is the built-in
 NUL-terminated C string pointer (`const char*`, ABI-identical to `*const u8`); string literals
-without embedded NUL bytes adapt directly to `cstr`, and `heap/c` provides `cstr_length`,
-`bytes_from_cstr`, `cstr_to` and `cstr_from_bytes`. `heap/c` selects LP64 versus
+without embedded NUL bytes adapt directly to `cstr`, and `core/c` provides `cstr_length`,
+`bytes_from_cstr`, `cstr_to` and `cstr_from_bytes`. `core/c` selects LP64 versus
 Windows LLP64 scalar aliases through target-gated sources; generated C `long` uses those aliases.
 Generated plain `char` uses `c.char`: unsigned on AArch64 Linux, signed on the
 other supported targets with their default C compiler settings. Flags such as

@@ -2,7 +2,7 @@ use "core/bufio"
 use "core/bytes"
 use "std/fs"
 use "core/io"
-use "heap/strings"
+use "core/strings"
 
 use "std/console"
 

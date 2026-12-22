@@ -348,7 +348,8 @@ pub fn connect_tls(addr: *const socket.Ipv4Address, cfg: tls13.ClientConfig) *Tl
   conn := try net.connect_tcp_ipv4(addr)
   errdefer net.connection_close(&conn)
   out := #alloc(TlsConn)
-  out.tcp = conn
+  out.tcp = #take(&conn)
+  errdefer net.connection_close(&out.tcp)
   sess := try tls13.client_handshake(net.connection_reader(&out.tcp), net.connection_writer(&out.tcp), cfg)
   out.tls = sess
   out.redis = client_from_tls(sess)
@@ -588,7 +589,7 @@ pub fn connect(address: str) *Conn!io.IoErr in region {
   tcp := try net.connect_tcp(address)
   errdefer net.connection_close(&tcp)
   out := #alloc(Conn)
-  out.tcp = tcp
+  out.tcp = #take(&tcp)
   out.redis = client(net.connection_reader(&out.tcp), net.connection_writer(&out.tcp))
   return out
 }

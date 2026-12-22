@@ -584,7 +584,7 @@ Linux; this native package is separate from the browser FFmpeg integration. Neit
 `vendor/text/layout` combines them with Unicode grapheme/line-break segmentation
 and caller-selected fonts. It returns owned source bytes, visual glyphs, lines
 and source-cluster hit geometry. These modules remain optional and do not change
-`heap/text/layout`'s dependency-free Latin layout contract. See the
+`core/text/layout`'s dependency-free Latin layout contract. See the
 [shaped layout contract](../../vendor/text/layout/README.md).
 
 `vendor/freetype.face_metrics` exposes checked unscaled scalable-face metrics

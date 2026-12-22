@@ -1,0 +1,1181 @@
+// Widgets are builder code over boxes. Each returns its Signal; state such as
+// a checkbox value or text buffer belongs to the caller.
+
+use utf8 "core/unicode/utf8"
+use unicode_text "core/unicode"
+use "core/slice"
+
+// A box that lays its children left to right.
+pub fn row(state: *State, label: []const u8) *Box in region {
+  box := build(state, 0, label)
+  box.axis = 0
+  return box
+}
+
+// A box that lays its children top to bottom.
+pub fn column(state: *State, label: []const u8) *Box in region {
+  box := build(state, 0, label)
+  box.axis = 1
+  return box
+}
+
+pub fn spacer(state: *State, label: []const u8, width: Size, height: Size) *Box in region {
+  box := build(state, 0, label)
+  box.width = width
+  box.height = height
+  return box
+}
+
+pub fn label(state: *State, text: []const u8) Signal in region {
+  box := build(state, DrawText, text)
+  box.width = text_size(4.0, 1.0)
+  box.height = text_size(2.0, 1.0)
+  return signal(state, box)
+}
+
+pub fn label_font(state: *State, text: []const u8, font_id: u16) Signal in region {
+  box := build(state, DrawText, text)
+  box.font_id = font_id
+  box.width = text_size(4.0, 1.0)
+  box.height = text_size(2.0, 1.0)
+  return signal(state, box)
+}
+
+// A responsive multi-line word-wrapped text block. Fills parent width and
+// computes its height automatically from wrapped line count.
+pub fn paragraph(state: *State, label: []const u8, text: []const u8, font_id: u16) *Box in region {
+  box := build(state, DrawText | WrapText, label)
+  box.text = #clone(text)
+  box.font_id = font_id
+  box.width = percent(1.0, 0.0)
+  box.height = text_size(2.0, 1.0)
+  return box
+}
+
+// An uploaded RGBA image box with optional rounded-corner clipping.
+pub fn image(state: *State, label: []const u8, image_id: u32, width: Size, height: Size, radius: i32) Signal in region {
+  box := build(state, DrawImage, label)
+  box.image_id = image_id
+  box.width = width
+  box.height = height
+  box.radius = radius
+  box.foreground = ui.Color{ r: 255, g: 255, b: 255, a: 255 }
+  return signal(state, box)
+}
+
+pub fn button(state: *State, label: []const u8) Signal in region {
+  box := build(state, Focusable | Clickable | DrawBackground | DrawBorder | DrawText | CenterText | HotAnimation | ActiveAnimation, label)
+  box.width = text_size(10.0, 1.0)
+  box.height = text_size(5.0, 1.0)
+  box.radius = 5
+  return signal(state, box)
+}
+
+pub fn checkbox(state: *State, label: []const u8, value: *bool) Signal in region {
+  box := build(state, Focusable | Clickable | DrawBackground | DrawBorder | DrawText | HotAnimation | ActiveAnimation, label)
+  box.width = text_size(14.0, 1.0)
+  box.height = text_size(5.0, 1.0)
+  result := signal(state, box)
+  if result.clicked {
+    value.* = !value.*
+  }
+  if value.* {
+    box.background = box.active_color
+  }
+  return result
+}
+
+// A horizontal slider over low..high. Dragging sets the value from the pointer.
+pub fn slider(state: *State, label: []const u8, value: *f32, low, high: f32) Signal in region {
+  track := build(state, Focusable | Clickable | DrawBackground | DrawBorder | HotAnimation, label)
+  track.width = pixels(160.0, 0.5)
+  track.height = text_size(5.0, 1.0)
+  result := signal(state, track)
+  if (result.pressed || result.dragging || result.released) && track.size[0] > 0.0 {
+    fraction := (state.input.x - track.rect[0]) / track.size[0]
+    if fraction < 0.0 {
+      fraction = 0.0
+    }
+    if fraction > 1.0 {
+      fraction = 1.0
+    }
+    value.* = low + (high - low) * fraction
+  }
+  if state.focused == track.key && (state.input.left || state.input.right) {
+    step := (high - low) / 100.0
+    if state.input.left {
+      value.* -= step
+    }
+    if state.input.right {
+      value.* += step
+    }
+    if value.* < low {
+      value.* = low
+    }
+    if value.* > high {
+      value.* = high
+    }
+  }
+  push_parent(state, track)
+  track.axis = 0
+  fill := build(state, DrawBackground, "##fill")
+  span := high - low
+  shown: f32 = 0.0
+  if span != 0.0 {
+    shown = (value.* - low) / span
+  }
+  fill.width = percent(shown, 1.0)
+  fill.height = percent(1.0, 1.0)
+  fill.background = track.active_color
+  pop_parent(state)
+  return result
+}
+
+// A clipped, vertically scrolling region. Build its contents between
+// scroll_begin and scroll_end.
+pub fn scroll_begin(state: *State, label: []const u8, width: Size, height: Size) *Box in region {
+  box := build(state, Clip | ScrollY | DrawBackground, label)
+  box.width = width
+  box.height = height
+  _ = signal(state, box)
+  push_parent(state, box)
+  return box
+}
+
+pub fn scroll_end(state: *State) {
+  box := parent(state)
+  if (box.flags & DrawScrollbar) != 0 && box.content[1] > box.size[1] + 1.0 && box.size[1] > 16.0 {
+    scale := state.scale
+    if scale <= 0.0 {
+      scale = 1.0
+    }
+    bar_w := 8.0 * scale
+    inset := 3.0 * scale
+    track_h := box.size[1] - 2.0 * inset
+    if track_h > 8.0 {
+      max_scroll := box.content[1] - box.size[1]
+      ratio := box.size[1] / box.content[1]
+      thumb_h := track_h * ratio
+      min_thumb := 24.0 * scale
+      if thumb_h < min_thumb {
+        thumb_h = min_thumb
+      }
+      if thumb_h > track_h {
+        thumb_h = track_h
+      }
+      travel := track_h - thumb_h
+      frac: f32 = 0.0
+      if max_scroll > 0.0 {
+        frac = box.view[1] / max_scroll
+      }
+      if frac < 0.0 {
+        frac = 0.0
+      }
+      if frac > 1.0 {
+        frac = 1.0
+      }
+      track_x := box.rect[2] - bar_w - inset
+      track_y := box.rect[1] + inset
+      track := build_key(state, AbsoluteX | AbsoluteY | DrawBackground, key(box.key, "##sb-track"), "")
+      track.floating = [track_x, track_y]
+      track.width = pixels(bar_w / scale, 1.0)
+      track.height = pixels(track_h / scale, 1.0)
+      track.radius = #cast(i32, bar_w * 0.5)
+      track.background = ui.Color{ r: 255, g: 255, b: 255, a: 18 }
+      thumb := build_key(state, AbsoluteX | AbsoluteY | Clickable | DrawBackground | HotAnimation | ActiveAnimation, key(box.key, "##sb-thumb"), "")
+      thumb.floating = [track_x, track_y + travel * frac]
+      thumb.width = pixels(bar_w / scale, 1.0)
+      thumb.height = pixels(thumb_h / scale, 1.0)
+      thumb.radius = #cast(i32, bar_w * 0.5)
+      thumb.background = ui.Color{ r: 160, g: 170, b: 190, a: 110 }
+      thumb.hot_color = ui.Color{ r: 195, g: 205, b: 225, a: 175 }
+      thumb.active_color = ui.Color{ r: 110, g: 175, b: 245, a: 230 }
+      sig := signal(state, thumb)
+      if sig.pressed {
+        thumb.view[0] = box.view_target[1]
+      }
+      if (sig.dragging || sig.released) && travel > 0.0 {
+        target := thumb.view[0] + sig.drag_y * (max_scroll / travel)
+        if target < 0.0 {
+          target = 0.0
+        }
+        if target > max_scroll {
+          target = max_scroll
+        }
+        box.view_target[1] = target
+        box.view[1] = target
+      }
+    }
+  }
+  if (box.flags & DrawScrollbarX) != 0 && box.content[0] > box.size[0] + 1.0 && box.size[0] > 16.0 {
+    scale := state.scale
+    if scale <= 0.0 {
+      scale = 1.0
+    }
+    bar_h := 8.0 * scale
+    inset := 3.0 * scale
+    right_pad := inset
+    if (box.flags & DrawScrollbar) != 0 && box.content[1] > box.size[1] + 1.0 {
+      right_pad += bar_h + inset
+    }
+    track_w := box.size[0] - inset - right_pad
+    if track_w > 8.0 {
+      max_scroll := box.content[0] - box.size[0]
+      ratio := box.size[0] / box.content[0]
+      thumb_w := track_w * ratio
+      min_thumb := 24.0 * scale
+      if thumb_w < min_thumb {
+        thumb_w = min_thumb
+      }
+      if thumb_w > track_w {
+        thumb_w = track_w
+      }
+      travel := track_w - thumb_w
+      frac: f32 = 0.0
+      if max_scroll > 0.0 {
+        frac = box.view[0] / max_scroll
+      }
+      if frac < 0.0 { frac = 0.0 }
+      if frac > 1.0 { frac = 1.0 }
+      track_x := box.rect[0] + inset
+      track_y := box.rect[3] - bar_h - inset
+      track := build_key(state, AbsoluteX | AbsoluteY | DrawBackground, key(box.key, "##sbx-track"), "")
+      track.floating = [track_x, track_y]
+      track.width = pixels(track_w / scale, 1.0)
+      track.height = pixels(bar_h / scale, 1.0)
+      track.radius = #cast(i32, bar_h * 0.5)
+      track.background = ui.Color{ r: 255, g: 255, b: 255, a: 18 }
+      thumb := build_key(state, AbsoluteX | AbsoluteY | Clickable | DrawBackground | HotAnimation | ActiveAnimation, key(box.key, "##sbx-thumb"), "")
+      thumb.floating = [track_x + travel * frac, track_y]
+      thumb.width = pixels(thumb_w / scale, 1.0)
+      thumb.height = pixels(bar_h / scale, 1.0)
+      thumb.radius = #cast(i32, bar_h * 0.5)
+      thumb.background = ui.Color{ r: 160, g: 170, b: 190, a: 110 }
+      thumb.hot_color = ui.Color{ r: 195, g: 205, b: 225, a: 175 }
+      thumb.active_color = ui.Color{ r: 110, g: 175, b: 245, a: 230 }
+      sig := signal(state, thumb)
+      if sig.pressed {
+        thumb.view[0] = box.view_target[0]
+      }
+      if (sig.dragging || sig.released) && travel > 0.0 {
+        target := thumb.view[0] + sig.drag_x * (max_scroll / travel)
+        if target < 0.0 { target = 0.0 }
+        if target > max_scroll { target = max_scroll }
+        box.view_target[0] = target
+        box.view[0] = target
+      }
+    }
+  }
+  pop_parent(state)
+}
+
+// The rows of a virtual list visible this frame. Build only rows first..last
+// inside the list, after a spacer of first * row_height; the list adds the
+// trailing space so the scroll extent covers count rows.
+pub struct Range { first: usize, last: usize }
+
+pub fn list_begin(state: *State, label: []const u8, width: Size, height: Size, count: usize, row_height: f32) Range in region {
+  box := scroll_begin(state, label, width, height)
+  // Cover the whole glide between the shown offset and its target, so rows
+  // exist wherever the animation passes this frame.
+  low := box.view[1]
+  high := box.view[1]
+  if box.view_target[1] < low {
+    low = box.view_target[1]
+  }
+  if box.view_target[1] > high {
+    high = box.view_target[1]
+  }
+  first: usize = 0
+  if low > 0.0 {
+    first = #cast(usize, low / row_height)
+  }
+  if first > 0 {
+    first -= 1
+  }
+  last := #cast(usize, (high + box.size[1]) / row_height) + 2
+  if first > count {
+    first = count
+  }
+  if last > count {
+    last = count
+  }
+  _ = spacer(state, "##before", pixels(1.0, 1.0), pixels(#cast(f32, first) * row_height, 1.0))
+  box.floating[1] = #cast(f32, count - last) * row_height
+  return Range{ first: first, last: last }
+}
+
+pub fn list_end(state: *State) in region {
+  box := parent(state)
+  _ = spacer(state, "##after", pixels(1.0, 1.0), pixels(box.floating[1], 1.0))
+  scroll_end(state)
+}
+
+// An editable single-line field over caller storage. length is the used byte
+// count; cursor is a byte offset kept on code point boundaries. Returns
+// changed when the text changed and submitted when Enter was pressed.
+pub struct Edit {
+  length: usize, cursor: usize,
+  // Active range is anchor..cursor when selecting is true.
+  anchor: usize, selecting: bool,
+  // Horizontal scroll in physical pixels; managed by text_field.
+  scroll_x: f32,
+}
+// correction_failed: a correction was offered and rejected, for correction_error.
+pub struct FieldSignal { signal: Signal, focused: bool, changed: bool, submitted: bool, correction_failed: bool, correction_error: text_edits.EditErr }
+
+fn previous_boundary(text: []const u8, at: usize) usize {
+  index := at
+  for index > 0 {
+    index -= 1
+    if (text[index] & 0xc0) != 0x80 { return index }
+  }
+  return 0
+}
+
+fn next_boundary(text: []const u8, at: usize) usize {
+  if at >= text.len { return text.len }
+  decoded := utf8.decode(text, at)
+  if !decoded.valid { return at + 1 }
+  return at + decoded.width
+}
+
+fn selection_low(edit: *const Edit) usize {
+  if edit.selecting && edit.anchor < edit.cursor { return edit.anchor }
+  return edit.cursor
+}
+
+fn selection_high(edit: *const Edit) usize {
+  if edit.selecting && edit.anchor > edit.cursor { return edit.anchor }
+  return edit.cursor
+}
+
+fn insert(storage: []u8, edit: *Edit, text: []const u8) bool {
+  low := selection_low(edit)
+  high := selection_high(edit)
+  if !utf8.valid(text) || text.len > storage.len - (edit.length - (high - low)) { return false }
+  for byte in text {
+    if byte == 0 || byte == 10 || byte == 13 { return false }
+  }
+  region scratch {
+    replacement := #clone(text)
+    remove(storage, edit, low, high)
+    edit.cursor = low
+    index := edit.length
+    for index > edit.cursor {
+      index -= 1
+      storage[index + text.len] = storage[index]
+    }
+    for i in 0..text.len {
+      storage[edit.cursor + i] = replacement[i]
+    }
+    edit.length += text.len
+    edit.cursor += text.len
+    edit.anchor = edit.cursor
+    edit.selecting = false
+    return text.len != 0 || high != low
+  }
+}
+
+fn remove(storage: []u8, edit: *Edit, from: usize, to: usize) {
+  count := to - from
+  for i in from..edit.length - count {
+    storage[i] = storage[i + count]
+  }
+  edit.length -= count
+  if edit.cursor > to {
+    edit.cursor -= count
+  } else if edit.cursor > from {
+    edit.cursor = from
+  }
+}
+
+fn space(byte: u8) bool {
+  return byte == 32 || byte == 9 || byte == 10 || byte == 13
+}
+
+// A context for the native input method, or why there is none.
+struct Snapshot { context: text_edits.Context, failed: bool, error: text_edits.EditErr }
+fn take_snapshot(tracker: *text_edits.Tracker, owner: u64, text: []const u8, cursor, anchor: usize, cause: text_edits.Cause) Snapshot {
+  context := text_edits.snapshot(tracker, owner, text, cursor, anchor, cause) catch err { return Snapshot{ failed: true, error: err } }
+  return Snapshot{ context: context }
+}
+
+fn word_boundary(text: []const u8, at: usize, forward: bool) usize {
+  region scratch {
+    boundaries := unicode_text.word_breaks(text) catch { return at }
+    if forward {
+      target := text.len
+      for boundary in boundaries {
+        if boundary > at {
+          target = boundary
+          break
+        }
+      }
+      for target < text.len && space(text[target]) {
+        target += 1
+      }
+      return target
+    }
+    target := at
+    for target > 0 && space(text[target - 1]) {
+      target -= 1
+    }
+    previous: usize = 0
+    for boundary in boundaries {
+      if boundary >= target { break }
+      previous = boundary
+    }
+    return previous
+  }
+}
+
+fn pointer_boundary(state: *State, box: *const Box, text: []const u8, scroll: f32) usize {
+  x := state.input.x - box.rect[0] - 4.0 + scroll
+  previous: usize = 0
+  previous_width: f32 = 0.0
+  for previous < text.len {
+    next := next_boundary(text, previous)
+    width := state.measure(state.measure_data, text[..next])
+    if x < (previous_width + width) / 2.0 { return previous }
+    previous = next
+    previous_width = width
+  }
+  return text.len
+}
+
+pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) FieldSignal in region {
+  box := build(state, Focusable | Clickable | DrawBackground | DrawBorder | DrawText | Clip | HotAnimation, label)
+  box.width = pixels(220.0, 0.5)
+  box.height = text_size(5.0, 1.0)
+  result := FieldSignal{ signal: signal(state, box) }
+  if result.signal.hovered || result.signal.dragging {
+    state.cursor = .Text
+  }
+  if edit.length > storage.len {
+    edit.length = storage.len
+  }
+  // Caller offsets may have become stale after replacing its buffer.
+  if !utf8.valid(storage[..edit.length]) { return result }
+  if edit.cursor > edit.length {
+    edit.cursor = edit.length
+  }
+  for edit.cursor > 0 && edit.cursor < edit.length && (storage[edit.cursor] & 0xc0) == 0x80 {
+    edit.cursor -= 1
+  }
+  if edit.anchor > edit.length {
+    edit.anchor = edit.length
+  }
+  for edit.anchor > 0 && edit.anchor < edit.length && (storage[edit.anchor] & 0xc0) == 0x80 {
+    edit.anchor -= 1
+  }
+  if !edit.selecting {
+    edit.anchor = edit.cursor
+  }
+  if result.signal.pressed {
+    at := pointer_boundary(state, box, storage[..edit.length], edit.scroll_x)
+    if !state.input.shift {
+      edit.anchor = at
+    }
+    edit.cursor = at
+    edit.selecting = edit.cursor != edit.anchor
+  } else if result.signal.dragging || result.signal.released {
+    edit.cursor = pointer_boundary(state, box, storage[..edit.length], edit.scroll_x)
+    edit.selecting = edit.cursor != edit.anchor
+  }
+  focused := state.focused == box.key
+  result.focused = focused
+  correction_applied := false
+  if focused {
+    anchor := edit.cursor
+    if edit.selecting {
+      anchor = edit.anchor
+    }
+    published := take_snapshot(&state.text_tracker, box.key, storage[..edit.length], edit.cursor, anchor, .Other)
+    before := published.context
+    if state.input.correction != nil {
+      replacement := state.input.correction
+      invalid := state.input.text.len != 0 || state.input.backspace || state.input.delete || state.input.left || state.input.right || state.input.home || state.input.end ||
+        state.input.copy || state.input.cut || state.input.paste || state.input.select_all || state.input.enter || state.input.escape || state.input.tab
+      for byte in replacement.text {
+        if byte == 0 || byte == 10 || byte == 13 {
+          invalid = true
+        }
+      }
+      if published.failed {
+        result.correction_failed = true
+        result.correction_error = published.error
+      } else if invalid {
+        result.correction_failed = true
+        result.correction_error = .InvalidInput
+      } else {
+        buffer := text_edits.Buffer{ storage: storage, length: edit.length, cursor: edit.cursor, anchor: anchor, token: before.token }
+        applied := true
+        text_edits.apply(&buffer, replacement) catch err {
+          applied = false
+          result.correction_failed = true
+          result.correction_error = err
+        }
+        if applied {
+          edit.length = buffer.length
+          edit.cursor = buffer.cursor
+          edit.anchor = buffer.anchor
+          edit.selecting = false
+          result.changed = true
+          correction_applied = true
+        }
+      }
+      text_edits.invalidate(&state.text_tracker)
+    }
+    input := state.input
+    if input.composition_handled || input.composition.len != 0 || input.correction != nil {
+      input.home = false
+      input.end = false
+      input.left = false
+      input.right = false
+      input.backspace = false
+      input.delete = false
+      input.select_all = false
+      input.copy = false
+      input.cut = false
+      input.paste = false
+      input.enter = false
+      input.escape = false
+    }
+    text := storage[..edit.length]
+    if input.select_all {
+      edit.anchor = 0
+      edit.cursor = edit.length
+      edit.selecting = true
+    }
+    moved := input.home || input.end || input.left || input.right
+    if moved {
+      old := edit.cursor
+      target := old
+      if input.home {
+        target = 0
+      }
+      if input.end {
+        target = edit.length
+      }
+      if input.left {
+        if !input.shift && edit.selecting {
+          target = selection_low(edit)
+        } else if input.control {
+          target = word_boundary(text, old, false)
+        } else {
+          target = previous_boundary(text, old)
+        }
+      }
+      if input.right {
+        if !input.shift && edit.selecting {
+          target = selection_high(edit)
+        } else if input.control {
+          target = word_boundary(text, old, true)
+        } else {
+          target = next_boundary(text, old)
+        }
+      }
+      if input.shift {
+        if !edit.selecting {
+          edit.anchor = old
+        }
+        edit.selecting = target != edit.anchor
+      } else {
+        edit.anchor = target
+        edit.selecting = false
+      }
+      edit.cursor = target
+    }
+    if input.backspace || input.delete {
+      low := selection_low(edit)
+      high := selection_high(edit)
+      if low == high {
+        if input.backspace {
+          if input.control {
+            low = word_boundary(text, low, false)
+          } else {
+            low = previous_boundary(text, low)
+          }
+        } else {
+          if input.control {
+            high = word_boundary(text, high, true)
+          } else {
+            high = next_boundary(text, high)
+          }
+        }
+      }
+      if low != high {
+        remove(storage, edit, low, high)
+        edit.cursor = low
+        result.changed = true
+      }
+      edit.anchor = edit.cursor
+      edit.selecting = false
+    }
+    if input.copy || input.cut {
+      low := selection_low(edit)
+      high := selection_high(edit)
+      // Preserve the original whole-field shortcut when there is no selection.
+      if low == high {
+        low = 0
+        high = edit.length
+      }
+      state.copied = #clone(storage[low..high])
+      if input.cut && high != low {
+        remove(storage, edit, low, high)
+        edit.cursor = low
+        edit.anchor = low
+        edit.selecting = false
+        result.changed = true
+      }
+    }
+    if input.paste && input.clipboard.len != 0 {
+      result.changed = insert(storage, edit, input.clipboard) || result.changed
+    }
+    if input.correction == nil && input.text.len != 0 {
+      result.changed = insert(storage, edit, input.text) || result.changed
+    }
+    if input.enter {
+      result.submitted = true
+    }
+    if input.escape {
+      state.focused = 0
+    }
+    box.border = box.active_color
+  }
+  focused = state.focused == box.key
+  result.focused = focused
+  box.text = #clone(storage[..edit.length])
+  composing := state.input.composition
+  if !focused || !utf8.valid(composing) {
+    composing = ""
+  }
+  caret_x := state.measure(state.measure_data, storage[..edit.cursor])
+  caret_offset: f32 = 0.0
+  if composing.len != 0 {
+    low := selection_low(edit)
+    high := selection_high(edit)
+    // Preview the replacement as one text run. Overlaying a second label
+    // would draw preedit on top of the unchanged suffix beneath it.
+    preview := #alloc([]u8, edit.length - (high - low) + composing.len)
+    _ = slice.copy(preview[..low], storage[..low])
+    _ = slice.copy(preview[low..low + composing.len], composing)
+    _ = slice.copy(preview[low + composing.len..], storage[high..edit.length])
+    box.text = preview
+    caret_x = state.measure(state.measure_data, storage[..low])
+    cursor := composing.len
+    if state.input.composition_cursor >= 0 && #cast(usize, state.input.composition_cursor) <= composing.len {
+      cursor = #cast(usize, state.input.composition_cursor)
+    }
+    for cursor > 0 && cursor < composing.len && (composing[cursor] & 0xc0) == 0x80 {
+      cursor -= 1
+    }
+    caret_offset = state.measure(state.measure_data, composing[..cursor])
+  }
+  visual_caret := caret_x + caret_offset
+  available := box.size[0] - 8.0
+  if available > 0.0 {
+    if visual_caret < edit.scroll_x {
+      edit.scroll_x = visual_caret
+    }
+    if visual_caret > edit.scroll_x + available {
+      edit.scroll_x = visual_caret - available
+    }
+  }
+  if edit.scroll_x < 0.0 {
+    edit.scroll_x = 0.0
+  }
+  box.text_offset = edit.scroll_x
+  if focused {
+    if edit.selecting && composing.len == 0 {
+      box.selection[0] = state.measure(state.measure_data, storage[..selection_low(edit)])
+      box.selection[1] = state.measure(state.measure_data, storage[..selection_high(edit)])
+    }
+    push_parent(state, box)
+    box.axis = 0
+    if composing.len != 0 {
+      line := build(state, DrawBackground | FloatingX | FloatingY, "##composition-line")
+      line.floating[0] = 4.0 + caret_x - edit.scroll_x
+      line.floating[1] = (box.size[1] + state.line_height) / 2.0
+      line.width = pixels(state.measure(state.measure_data, composing) / state.scale, 1.0)
+      line.height = pixels(1.0 / state.scale, 1.0)
+      line.background = box.foreground
+    }
+    caret := build(state, DrawBackground | FloatingX | FloatingY, "##caret")
+    caret.floating[0] = 4.0 + visual_caret - edit.scroll_x
+    state.text_input = true
+    state.text_input_anchor = caret
+    cause := text_edits.Cause.Other
+    if correction_applied {
+      cause = .InputMethod
+    }
+    anchor := edit.cursor
+    if edit.selecting {
+      anchor = edit.anchor
+    }
+    snapshot := take_snapshot(&state.text_tracker, box.key, storage[..edit.length], edit.cursor, anchor, cause)
+    state.text_context = snapshot.context
+    if snapshot.failed {
+      state.text_context_failed = true
+      state.text_context_error = snapshot.error
+    }
+    state.text_input_rect[0] = box.rect[0] + caret.floating[0]
+    state.text_input_rect[1] = box.rect[1] + (box.size[1] - state.line_height) / 2.0
+    state.text_input_rect[2] = 1.0
+    state.text_input_rect[3] = state.line_height
+    caret.floating[1] = (box.size[1] - state.line_height) / 2.0
+    caret.width = pixels(1.0 / state.scale, 1.0)
+    caret.height = pixels(state.line_height / state.scale, 1.0)
+    caret.background = box.foreground
+    if composing.len != 0 && state.input.composition_cursor < 0 {
+      caret.flags = 0
+    }
+    pop_parent(state)
+  }
+  return result
+}
+
+// Persistent selection state for selectable_paragraph.
+pub struct TextSelection { anchor: usize, cursor: usize }
+
+fn wrap_pointer_offset(state: *const State, box: *const Box, text: []const u8, px, py: f32) usize {
+  if text.len == 0 { return 0 }
+  inset_x := box.padding[0]
+  if inset_x <= 0.0 { inset_x = 4.0 }
+  inset_y := box.padding[1]
+  wrap_width := box.size[0] - 2.0 * inset_x
+  lh := font_line_height(state, box.font_id)
+  if lh <= 0.0 { lh = 16.0 }
+  target_y := py - (box.rect[1] + inset_y - box.view[1])
+  target_line: i32 = 0
+  if target_y > 0.0 {
+    target_line = #cast(i32, target_y / lh)
+  }
+  pos: usize = 0
+  line_idx: i32 = 0
+  chosen := WrappedLine{ start: 0, end: 0, next: 0 }
+  has_chosen := false
+  for pos < text.len {
+    line := wrap_next_line(state, box.font_id, text, pos, wrap_width)
+    chosen = line
+    has_chosen = true
+    if line_idx >= target_line { break }
+    line_idx += 1
+    if line.next <= pos { break }
+    pos = line.next
+  }
+  if text[text.len - 1] == 10 && target_line > line_idx { return text.len }
+  if !has_chosen { return 0 }
+  local_x := px - (box.rect[0] + inset_x)
+  if local_x <= 0.0 { return chosen.start }
+  prev := chosen.start
+  prev_w: f32 = 0.0
+  for prev < chosen.end {
+    nxt := next_boundary(text, prev)
+    if nxt > chosen.end { nxt = chosen.end }
+    w := prev_w + measure_text(state, box.font_id, text[prev..nxt])
+    if local_x < (prev_w + w) * 0.5 { return prev }
+    prev = nxt
+    prev_w = w
+  }
+  return chosen.end
+}
+
+fn wrap_vertical_move(state: *const State, box: *const Box, text: []const u8, offset: usize, delta_lines: i32) usize {
+  if text.len == 0 { return 0 }
+  inset_x := box.padding[0]
+  if inset_x <= 0.0 { inset_x = 4.0 }
+  wrap_width := box.size[0] - 2.0 * inset_x
+  pos: usize = 0
+  cur_line: i32 = 0
+  cur_x: f32 = 0.0
+  found := false
+  line_idx: i32 = 0
+  for pos < text.len {
+    line := wrap_next_line(state, box.font_id, text, pos, wrap_width)
+    on_line := (offset >= line.start && offset <= line.end) && (offset < line.end || line.next >= text.len || (line.end < text.len && text[line.end] == 10))
+    if on_line {
+      cur_line = line_idx
+      cur_x = measure_text(state, box.font_id, text[line.start..offset])
+      found = true
+      break
+    }
+    line_idx += 1
+    if line.next <= pos { break }
+    pos = line.next
+  }
+  if !found {
+    cur_line = line_idx
+    cur_x = 0.0
+  }
+  target := cur_line + delta_lines
+  if target < 0 { return 0 }
+  lh := font_line_height(state, box.font_id)
+  target_py := box.rect[1] + box.padding[1] - box.view[1] + (#cast(f32, target) + 0.5) * lh
+  return wrap_pointer_offset(state, box, text, box.rect[0] + inset_x + cur_x, target_py)
+}
+
+fn wrap_line_bounds(state: *const State, box: *const Box, text: []const u8, offset: usize) WrappedLine {
+  if text.len == 0 { return WrappedLine{} }
+  inset_x := box.padding[0]
+  if inset_x <= 0.0 { inset_x = 4.0 }
+  wrap_width := box.size[0] - 2.0 * inset_x
+  pos: usize = 0
+  last := WrappedLine{ start: text.len, end: text.len, next: text.len }
+  for pos < text.len {
+    line := wrap_next_line(state, box.font_id, text, pos, wrap_width)
+    last = line
+    on_line := (offset >= line.start && offset <= line.end) && (offset < line.end || line.next >= text.len || (line.end < text.len && text[line.end] == 10))
+    if on_line { return line }
+    if line.next <= pos { break }
+    pos = line.next
+  }
+  if text[text.len - 1] == 10 && offset == text.len {
+    return WrappedLine{ start: text.len, end: text.len, next: text.len }
+  }
+  return last
+}
+
+// Read-only wrapped multi-line paragraph supporting mouse drag selection and Ctrl+C copy.
+pub fn selectable_paragraph(state: *State, label: []const u8, text: []const u8, font_id: u16, sel: *TextSelection) Signal in region {
+  box := build(state, Focusable | Clickable | DrawText | WrapText, label)
+  box.text = #clone(text)
+  box.font_id = font_id
+  box.width = percent(1.0, 0.0)
+  box.height = text_size(2.0, 1.0)
+  result := signal(state, box)
+  if result.hovered || result.dragging {
+    state.cursor = .Text
+  }
+  if sel.anchor > text.len { sel.anchor = text.len }
+  if sel.cursor > text.len { sel.cursor = text.len }
+  if result.pressed {
+    at := wrap_pointer_offset(state, box, text, state.input.x, state.input.y)
+    if !state.input.shift {
+      sel.anchor = at
+    }
+    sel.cursor = at
+  } else if result.dragging || result.released {
+    sel.cursor = wrap_pointer_offset(state, box, text, state.input.x, state.input.y)
+  }
+  if state.focused == box.key {
+    if state.input.select_all {
+      sel.anchor = 0
+      sel.cursor = text.len
+    }
+    if state.input.copy && sel.anchor != sel.cursor {
+      lo := sel.anchor
+      hi := sel.cursor
+      if lo > hi {
+        tmp := lo
+        lo = hi
+        hi = tmp
+      }
+      state.copied = #clone(text[lo..hi])
+    }
+  }
+  if sel.anchor != sel.cursor {
+    box.wrap_sel = [sel.anchor, sel.cursor]
+  }
+  return result
+}
+
+const undo_slots: usize = 16
+const undo_cap: usize = 1024
+
+// Caller-owned state for a multi-line editable text_area, including bounded undo/redo history.
+pub struct TextArea {
+  edit: Edit,
+  undo_buf: [undo_slots][undo_cap]u8,
+  undo_len: [undo_slots]usize,
+  undo_cursor: [undo_slots]usize,
+  undo_count: usize,
+  undo_index: usize,
+  undo_seeded: bool,
+}
+
+fn textarea_push_undo(area: *TextArea, storage: []const u8, length: usize, cursor: usize) {
+  if length > undo_cap { return }
+  if area.undo_count > 0 && area.undo_index < area.undo_count {
+    cur := area.undo_index
+    if area.undo_len[cur] == length {
+      same := true
+      for i in 0..length {
+        if area.undo_buf[cur][i] != storage[i] {
+          same = false
+          break
+        }
+      }
+      if same {
+        area.undo_cursor[cur] = cursor
+        return
+      }
+    }
+  }
+  next_idx := area.undo_index + 1
+  if !area.undo_seeded {
+    next_idx = 0
+    area.undo_seeded = true
+  }
+  if next_idx >= undo_slots {
+    for s in 1..undo_slots {
+      _ = slice.copy(area.undo_buf[s - 1][..area.undo_len[s]], area.undo_buf[s][..area.undo_len[s]])
+      area.undo_len[s - 1] = area.undo_len[s]
+      area.undo_cursor[s - 1] = area.undo_cursor[s]
+    }
+    next_idx = undo_slots - 1
+  }
+  _ = slice.copy(area.undo_buf[next_idx][..length], storage[..length])
+  area.undo_len[next_idx] = length
+  area.undo_cursor[next_idx] = cursor
+  area.undo_index = next_idx
+  area.undo_count = next_idx + 1
+}
+
+fn insert_multiline(storage: []u8, edit: *Edit, text: []const u8) bool {
+  low := selection_low(edit)
+  high := selection_high(edit)
+  if !utf8.valid(text) || text.len > storage.len - (edit.length - (high - low)) { return false }
+  for byte in text {
+    if byte == 0 { return false }
+  }
+  region scratch {
+    replacement := #clone(text)
+    remove(storage, edit, low, high)
+    edit.cursor = low
+    index := edit.length
+    for index > edit.cursor {
+      index -= 1
+      storage[index + text.len] = storage[index]
+    }
+    for i in 0..text.len {
+      storage[edit.cursor + i] = replacement[i]
+    }
+    edit.length += text.len
+    edit.cursor += text.len
+    edit.anchor = edit.cursor
+    edit.selecting = false
+    return text.len != 0 || high != low
+  }
+}
+
+// Multi-line wrapped editable text area with vertical scrolling, selection, clipboard, and undo/redo.
+pub fn text_area(state: *State, label: []const u8, storage: []u8, area: *TextArea, height: Size) FieldSignal in region {
+  box := build(state, Focusable | Clickable | DrawBackground | DrawBorder | DrawText | WrapText | Clip | ScrollY | HotAnimation, label)
+  box.width = percent(1.0, 0.0)
+  box.height = height
+  box.padding = [8.0 * state.scale, 6.0 * state.scale]
+  box.radius = state.theme.radius
+  result := FieldSignal{ signal: signal(state, box) }
+  if result.signal.hovered || result.signal.dragging {
+    state.cursor = .Text
+  }
+  edit := &area.edit
+  if edit.length > storage.len { edit.length = storage.len }
+  if !utf8.valid(storage[..edit.length]) { return result }
+  if !area.undo_seeded {
+    textarea_push_undo(area, storage, edit.length, edit.cursor)
+  }
+  if edit.cursor > edit.length { edit.cursor = edit.length }
+  if edit.anchor > edit.length { edit.anchor = edit.length }
+  if !edit.selecting { edit.anchor = edit.cursor }
+
+  if result.signal.pressed {
+    at := wrap_pointer_offset(state, box, storage[..edit.length], state.input.x, state.input.y)
+    if !state.input.shift { edit.anchor = at }
+    edit.cursor = at
+    edit.selecting = edit.cursor != edit.anchor
+  } else if result.signal.dragging || result.signal.released {
+    edit.cursor = wrap_pointer_offset(state, box, storage[..edit.length], state.input.x, state.input.y)
+    edit.selecting = edit.cursor != edit.anchor
+  }
+
+  focused := state.focused == box.key
+  result.focused = focused
+  if focused {
+    input := state.input
+    if input.undo && area.undo_index > 0 {
+      area.undo_index -= 1
+      idx := area.undo_index
+      n := area.undo_len[idx]
+      if n <= storage.len {
+        _ = slice.copy(storage[..n], area.undo_buf[idx][..n])
+        edit.length = n
+        edit.cursor = area.undo_cursor[idx]
+        if edit.cursor > n { edit.cursor = n }
+        edit.anchor = edit.cursor
+        edit.selecting = false
+        result.changed = true
+      }
+    } else if input.redo && area.undo_index + 1 < area.undo_count {
+      area.undo_index += 1
+      idx := area.undo_index
+      n := area.undo_len[idx]
+      if n <= storage.len {
+        _ = slice.copy(storage[..n], area.undo_buf[idx][..n])
+        edit.length = n
+        edit.cursor = area.undo_cursor[idx]
+        if edit.cursor > n { edit.cursor = n }
+        edit.anchor = edit.cursor
+        edit.selecting = false
+        result.changed = true
+      }
+    } else {
+      if input.select_all {
+        edit.anchor = 0
+        edit.cursor = edit.length
+        edit.selecting = edit.length != 0
+      }
+      if input.copy && edit.selecting {
+        state.copied = #clone(storage[selection_low(edit)..selection_high(edit)])
+      }
+      if input.cut && edit.selecting {
+        state.copied = #clone(storage[selection_low(edit)..selection_high(edit)])
+        remove(storage, edit, selection_low(edit), selection_high(edit))
+        result.changed = true
+      }
+      if input.left {
+        if edit.selecting && !input.shift {
+          edit.cursor = selection_low(edit)
+          edit.selecting = false
+        } else {
+          if !edit.selecting && input.shift {
+            edit.anchor = edit.cursor
+            edit.selecting = true
+          }
+          edit.cursor = previous_boundary(storage[..edit.length], edit.cursor)
+          if !input.shift {
+            edit.anchor = edit.cursor
+            edit.selecting = false
+          }
+        }
+      }
+      if input.right {
+        if edit.selecting && !input.shift {
+          edit.cursor = selection_high(edit)
+          edit.selecting = false
+        } else {
+          if !edit.selecting && input.shift {
+            edit.anchor = edit.cursor
+            edit.selecting = true
+          }
+          edit.cursor = next_boundary(storage[..edit.length], edit.cursor)
+          if !input.shift {
+            edit.anchor = edit.cursor
+            edit.selecting = false
+          }
+        }
+      }
+      if input.up {
+        if !edit.selecting && input.shift {
+          edit.anchor = edit.cursor
+          edit.selecting = true
+        }
+        edit.cursor = wrap_vertical_move(state, box, storage[..edit.length], edit.cursor, -1)
+        if !input.shift {
+          edit.anchor = edit.cursor
+          edit.selecting = false
+        }
+      }
+      if input.down_key {
+        if !edit.selecting && input.shift {
+          edit.anchor = edit.cursor
+          edit.selecting = true
+        }
+        edit.cursor = wrap_vertical_move(state, box, storage[..edit.length], edit.cursor, 1)
+        if !input.shift {
+          edit.anchor = edit.cursor
+          edit.selecting = false
+        }
+      }
+      if input.home {
+        lb := wrap_line_bounds(state, box, storage[..edit.length], edit.cursor)
+        if !edit.selecting && input.shift {
+          edit.anchor = edit.cursor
+          edit.selecting = true
+        }
+        edit.cursor = lb.start
+        if !input.shift {
+          edit.anchor = edit.cursor
+          edit.selecting = false
+        }
+      }
+      if input.end {
+        lb := wrap_line_bounds(state, box, storage[..edit.length], edit.cursor)
+        if !edit.selecting && input.shift {
+          edit.anchor = edit.cursor
+          edit.selecting = true
+        }
+        edit.cursor = lb.end
+        if !input.shift {
+          edit.anchor = edit.cursor
+          edit.selecting = false
+        }
+      }
+      if input.backspace {
+        if edit.selecting {
+          remove(storage, edit, selection_low(edit), selection_high(edit))
+          result.changed = true
+        } else if edit.cursor > 0 {
+          remove(storage, edit, previous_boundary(storage[..edit.length], edit.cursor), edit.cursor)
+          result.changed = true
+        }
+      }
+      if input.delete {
+        if edit.selecting {
+          remove(storage, edit, selection_low(edit), selection_high(edit))
+          result.changed = true
+        } else if edit.cursor < edit.length {
+          remove(storage, edit, edit.cursor, next_boundary(storage[..edit.length], edit.cursor))
+          result.changed = true
+        }
+      }
+      if input.enter {
+        nl: [1]u8 = [10]
+        if insert_multiline(storage, edit, nl[..]) {
+          result.changed = true
+        }
+      }
+      if input.paste && input.clipboard.len != 0 && utf8.valid(input.clipboard) {
+        if insert_multiline(storage, edit, input.clipboard) {
+          result.changed = true
+        }
+      }
+      if input.text.len != 0 && utf8.valid(input.text) {
+        if insert_multiline(storage, edit, input.text) {
+          result.changed = true
+        }
+      }
+      if result.changed {
+        textarea_push_undo(area, storage, edit.length, edit.cursor)
+      }
+    }
+    if input.escape {
+      state.focused = 0
+    }
+    box.border = box.active_color
+  }
+
+  focused = state.focused == box.key
+  result.focused = focused
+  box.text = #clone(storage[..edit.length])
+  // Compute vertical scroll extent from wrapped lines.
+  inset_x := box.padding[0]
+  if inset_x <= 0.0 { inset_x = 4.0 }
+  wrap_w := box.size[0] - 2.0 * inset_x
+  lh := font_line_height(state, box.font_id)
+  if wrap_w > 0.0 {
+    lines := wrapped_line_count(state, box.font_id, box.text, wrap_w)
+    box.content[1] = #cast(f32, lines) * lh + 2.0 * box.padding[1]
+  }
+  if focused {
+    box.wrap_caret = #cast(i32, edit.cursor)
+    if edit.selecting {
+      box.wrap_sel = [selection_low(edit), selection_high(edit)]
+    }
+    state.text_input = true
+    state.text_input_anchor = box
+  }
+  return result
+}

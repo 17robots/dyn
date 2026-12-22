@@ -1,7 +1,7 @@
 use io "core/io"
 use math "core/math"
 use utf8 "core/unicode/utf8"
-use unicode "heap/unicode"
+use unicode "core/unicode"
 use hb "vendor/harfbuzz"
 use bidi "vendor/fribidi"
 use "core/slice"
@@ -322,8 +322,9 @@ fn paragraph(output: *Output, api: *const hb.Api, hb_buf: rawptr, bidi_api: *con
     unicode_api := api.unicode_get_default()
     for iterator.offset < text.len {
       start := iterator.offset
-      grapheme := unicode.next_grapheme(&iterator) catch { return .InvalidInput }
-      if iterator.ended { return .InvalidInput }
+      more := unicode.next_grapheme(&iterator) catch { return .InvalidInput }
+      if !more { return .InvalidInput }
+      grapheme := iterator.item
       face := font.select(font.data, grapheme)
       if face.font == nil { return .NotFound }
       script: u32 = 0

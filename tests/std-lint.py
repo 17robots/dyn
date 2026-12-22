@@ -90,17 +90,17 @@ pub fn output_value(output: *u8) {}
 
     def test_only_fixed_c_string_adapter_name_is_exempt(self):
         source = 'pub fn string_into(destination: []u8, source: []const u8) StringResult {}\n'
-        self.assertEqual(self.check_source(source, 'heap/c/c.dyn'), [])
-        for relative in ('heap/c/raw.dyn', 'std/c/c.dyn', 'heap/other/c.dyn', 'myheap/c/c.dyn',
-                         'heap/c/nested/c.dyn', 'heap/c/c.dyn.extra'):
+        self.assertEqual(self.check_source(source, 'core/c/c.dyn'), [])
+        for relative in ('core/c/raw.dyn', 'std/c/c.dyn', 'heap/other/c.dyn', 'mycore/c/c.dyn',
+                         'core/c/nested/c.dyn', 'core/c/c.dyn.extra'):
             with self.subTest(relative=relative):
                 self.assertEqual(len(self.check_source(source, relative)), 1)
         for name in ('strings_into', 'string_other_into', 'wrapper_into'):
             with self.subTest(name=name):
                 self.assertEqual(len(self.check_source(source.replace('string_into', name),
-                                                       'heap/c/c.dyn')), 1)
+                                                       'core/c/c.dyn')), 1)
         # Exempting the fixed adapter name must not exempt its other diagnostics.
-        problems = self.check_source('pub fn string_into(out: *u8) {}\n', 'heap/c/c.dyn')
+        problems = self.check_source('pub fn string_into(out: *u8) {}\n', 'core/c/c.dyn')
         self.assertEqual(len(problems), 1)
         self.assertIn('out parameter', problems[0][1])
 
@@ -110,7 +110,7 @@ pub fn output_value(output: *u8) {}
 ) isize
 pub fn wrapper_into(out: *u8) {}
 '''
-        for relative in ('std/os/raw.dyn', 'heap/c/raw.dyn'):
+        for relative in ('std/os/raw.dyn', 'core/c/raw.dyn'):
             with self.subTest(relative=relative):
                 self.assertEqual([line for line, _ in self.check_source(source, relative)], [4, 4])
         self.assertEqual([line for line, _ in self.check_source(source, 'std/other/raw.dyn')],
@@ -136,7 +136,7 @@ pub fn get(m: *Map, key: u64) u64 {}
 pub fn get_ref(m: *Map, key: u64) *u64 {}
 '''
         self.assertEqual([line for line, _ in self.check_source(source, 'heap/container/map/map.dyn')], [1])
-        self.assertEqual(self.check_source(source, 'heap/container/pool/pool.dyn'), [])
+        self.assertEqual(self.check_source(source, 'core/container/pool/pool.dyn'), [])
 
     def test_container_reads_return_copies(self):
         source = '''pub fn get(p: *Pool, h: Handle) *u64 {}
@@ -144,7 +144,7 @@ pub fn get_ref(p: *Pool, h: Handle) *u64 {}
 pub fn peek(r: *Ring) *u64 {}
 pub fn arena(p: *Pool, h: Handle) *Arena {}
 '''
-        problems = self.check_source(source, 'heap/container/pool/pool.dyn')
+        problems = self.check_source(source, 'core/container/pool/pool.dyn')
         self.assertEqual([line for line, _ in problems], [1, 3])
         self.assertIn('get_ref', problems[0][1])
         self.assertEqual(self.check_source(source, 'core/container/list/list.dyn'), [])

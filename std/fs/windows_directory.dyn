@@ -32,13 +32,13 @@ fn native_open_directory(path: []const u8, storage: []u8, directory: *Directory)
     // An empty directory reports no files.
     if code == -2 || code == -18 {
       result.state.pending = false
-      directory.* = result
+      directory.* = #take(&result)
       return 0
     }
     return code
   }
   result.state.handle = handle
-  directory.* = result
+  directory.* = #take(&result)
   return 0
 }
 

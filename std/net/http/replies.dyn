@@ -1,5 +1,5 @@
 use html "core/html"
-use json_codec "heap/encoding/json"
+use json_codec "core/encoding/json"
 
 // One-call answers for the usual responses. Each is respond with its
 // options filled in; pass headers for anything more.

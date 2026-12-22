@@ -161,68 +161,7 @@ static uint32_t src_if(Parser *p) {
   }
   return src_node(p, SRC_IF, start, src_end(p, last, start), first);
 }
-static bool src_expression_start(Parser *p);
-/* An expression `if`/`case` branch in braces: either `{ expr }` (wrapped in a
-   synthetic `break expr` marked EXP_PRIMARY) or a multi-statement block. */
-static uint32_t src_expr_block(Parser *p) {
-  uint32_t start = p->token.start;
-  uint32_t prev_bd = p->bracket_depth; p->bracket_depth = 0;
-  bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
-  Parser saved = *p;
-  uint32_t count = p->tree->count, saved_errs = p->tree->error_count;
-  expect(p, "{");
-  if (!p->tree->error && !is(p, "}") && src_expression_start(p)) {
-    bool is_decl = p->token.kind == NAME &&
-        (src_next_is(p, ":=") || src_next_is(p, ":"));
-    if (!is_decl) {
-      uint32_t expr = expression(p, 0);
-      if (!p->tree->error && expr != NONE && is(p, "}")) {
-        uint32_t end = p->token.end; lex(p);
-        p->bracket_depth = prev_bd; p->no_struct_literal = prev_no_struct;
-        uint32_t brk = mark(p, src_node(p, SRC_BREAK, p->tree->nodes[expr].start,
-                                        p->tree->nodes[expr].end, expr), EXP_PRIMARY);
-        return src_node(p, SRC_BLOCK, start, end, brk);
-      }
-    }
-  }
-  if (resource_error(p)) {
-    p->bracket_depth = prev_bd; p->no_struct_literal = prev_no_struct;
-    return NONE;
-  }
-  *p = saved;
-  p->tree->count = count;
-  p->tree->error_count = saved_errs;
-  p->tree->error = NULL;
-  p->tree->error_kind = EXP_OK;
-  uint32_t blk = src_block(p);
-  p->bracket_depth = prev_bd; p->no_struct_literal = prev_no_struct;
-  return blk;
-}
-static uint32_t src_if_expr(Parser *p) {
-  uint32_t start = p->token.start, first = NONE, last = NONE;
-  expect(p, "if"); append(p, &first, &last, src_condition(p));
-  append(p, &first, &last, src_expr_block(p));
-  if (p->tree->error) return NONE;
-  if (!is(p, "else")) {
-    fail(p, p->token.start, "if expression requires an 'else' branch");
-    return NONE;
-  }
-  uint32_t begin = p->token.start; lex(p);
-  uint32_t child = NONE;
-  if (is(p, "if")) {
-    if (++p->depth > depth_limit(p)) {
-      --p->depth;
-      fail(p, p->token.start, "source nesting limit exceeded");
-      return NONE;
-    }
-    child = src_if_expr(p);
-    --p->depth;
-  } else {
-    child = src_expr_block(p);
-  }
-  append(p, &first, &last, src_node(p, SRC_ELSE, begin, src_end(p, child, begin), child));
-  return node(p, EXP_IF, start, src_end(p, last, start), first, (Token){0});
-}
+/* `if` is a statement only. */
 /* #step was removed: a condition loop says the same. */
 static uint32_t src_step_removed(Parser *p) {
   fail(p, p->token.start, "#step was removed: write a condition loop, `i := first` then `for i < last { ...; i += step }`");
@@ -328,11 +267,9 @@ static bool src_extract_case_binding(Parser *p, uint32_t *pattern, uint32_t *bin
   }
   return false;
 }
-static uint32_t src_case_body(Parser *p, bool is_expr) {
+static uint32_t src_case(Parser *p) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
   expect(p, "case"); append(p, &first, &last, src_condition(p)); expect(p, "{");
-  uint32_t prev_bd = p->bracket_depth;
-  if (is_expr) p->bracket_depth = 0;
   while (!is(p, "}") && !p->tree->error) {
     uint32_t begin = p->token.start, af = NONE, al = NONE;
     bool wildcard = false, pointer = false;
@@ -389,17 +326,7 @@ static uint32_t src_case_body(Parser *p, bool is_expr) {
     }
     expect(p, "=>");
     if (is(p, "{")) {
-      append(p, &af, &al, is_expr ? src_expr_block(p) : src_block(p));
-    } else if (is_expr) {
-      bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
-      uint32_t expr = expression(p, 0);
-      p->no_struct_literal = prev_no_struct;
-      if (expr != NONE) {
-        uint32_t brk = mark(p, src_node(p, SRC_BREAK, p->tree->nodes[expr].start,
-                                        p->tree->nodes[expr].end, expr), EXP_PRIMARY);
-        append(p, &af, &al, src_node(p, SRC_BLOCK, p->tree->nodes[expr].start,
-                                     p->tree->nodes[expr].end, brk));
-      }
+      append(p, &af, &al, src_block(p));
     } else {
       uint32_t sbegin = p->token.start;
       uint32_t single = src_statement(p);
@@ -410,12 +337,8 @@ static uint32_t src_case_body(Parser *p, bool is_expr) {
     if (is(p, ",")) fail(p, p->token.start, "case arms are not separated by commas");
   }
   uint32_t end = p->token.end; expect(p, "}");
-  if (is_expr) p->bracket_depth = prev_bd;
-  return is_expr ? node(p, EXP_CASE, start, end, first, (Token){0})
-                 : src_node(p, SRC_CASE, start, end, first);
+  return src_node(p, SRC_CASE, start, end, first);
 }
-static uint32_t src_case(Parser *p) { return src_case_body(p, false); }
-static uint32_t src_case_expr(Parser *p) { return src_case_body(p, true); }
 static bool src_is_fail_stmt(Parser *p) {
   if (!is(p, "fail")) return false;
   if (p->token.end < p->length && (p->text[p->token.end] == '.' || p->text[p->token.end] == '('))
@@ -587,21 +510,20 @@ static uint32_t src_statement_body(Parser *p) {
         fail(p, p->token.start, "loop labels do not use a colon: write `break label` or `continue label`");
         return NONE;
       }
-      /* `break name` names a loop label or, in a catch block, a value;
-         sema decides. Anything longer is `break value`. */
       bool alone = false;
       if (p->token.kind == NAME && !is(p, "true") && !is(p, "false") && !is(p, "nil")) {
         Token next = src_peek(p);
         alone = next.newline || next.kind == END ||
                 (next.end - next.start == 1 && p->text[next.start] == '}');
       }
-      if (alone || kind == SRC_CONTINUE) {
-        if (p->token.kind == NAME && !is(p, "true") && !is(p, "false") && !is(p, "nil")) {
-          child = name(p);
-          end = src_end(p, child, end);
-        }
-      } else if (!is(p, "}") && p->token.kind != END && src_expression_start(p)) {
-        child = expression(p, 0);
+      if (alone) {
+        child = name(p);
+        end = src_end(p, child, end);
+      } else if (kind == SRC_BREAK && !is(p, "}") && p->token.kind != END && src_expression_start(p)) {
+        fail(p, p->token.start, "`break value` was removed: `break` only exits a loop");
+        return NONE;
+      } else if (kind == SRC_CONTINUE && p->token.kind == NAME && !is(p, "true") && !is(p, "false") && !is(p, "nil")) {
+        child = name(p);
         end = src_end(p, child, end);
       }
     }

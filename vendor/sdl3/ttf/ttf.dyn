@@ -1,5 +1,5 @@
 use io "core/io"
-use "heap/c"
+use "core/c"
 use "vendor/sdl3"
 #link("SDL3_ttf")
 pub type Font = rawptr

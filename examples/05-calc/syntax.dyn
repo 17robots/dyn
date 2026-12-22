@@ -138,7 +138,7 @@ fn advance(p: *Parser) {
   }
   start := p.offset
   if start == p.text.len {
-    p.current = Lexeme{ offset: start }
+    p.current = .{ offset: start }
     return
   }
   first := p.text[start]
@@ -158,21 +158,21 @@ fn advance(p: *Parser) {
     digits := p.text[start..p.offset]
     number := parse.value<f64>(digits) catch {
       fail_with(p, .NotANumber(start))
-      p.current = Lexeme{ token: .Number(0.0), offset: start }
+      p.current = .{ token: .Number(0.0), offset: start }
       return
     }
-    p.current = Lexeme{ token: .Number(number), offset: start }
+    p.current = .{ token: .Number(number), offset: start }
     return
   }
   if is_name_byte(first) {
     for p.offset < p.text.len && is_name_byte(p.text[p.offset]) {
       p.offset += 1
     }
-    p.current = Lexeme{ token: .Name(p.text[start..p.offset]), offset: start }
+    p.current = .{ token: .Name(p.text[start..p.offset]), offset: start }
     return
   }
   p.offset += 1
-  p.current = Lexeme{ token: .Symbol(first), offset: start }
+  p.current = .{ token: .Symbol(first), offset: start }
 }
 
 // Whether the current token is the symbol wanted.
@@ -203,13 +203,13 @@ fn atom(p: *Parser) *Expr in region {
     .Name(name) => {
       if name == "let" { return reject(p, .ExpectedValue(at.offset)) }
       advance(p)
-      if !at_symbol(p, '(') { return node(.Variable(Reference{ name: name, offset: at.offset })) }
+      if !at_symbol(p, '(') { return node(.Variable(.{ name: name, offset: at.offset })) }
       if !enter(p, at.offset) { return node(.Invalid) }
       defer { p.depth -= 1 }
       advance(p)
       argument := sum(p)
       expect_symbol(p, ')', .ExpectedClose(p.current.offset))
-      return node(.Call(FunctionCall{ name: name, argument: argument, offset: at.offset }))
+      return node(.Call(.{ name: name, argument: argument, offset: at.offset }))
     }
     .Symbol(symbol) => {
       if symbol != '(' { return reject(p, .ExpectedValue(at.offset)) }
@@ -224,7 +224,7 @@ fn atom(p: *Parser) *Expr in region {
 }
 
 fn binary(operator: u8, left: *Expr, right: *Expr, offset: usize) *Expr in region {
-  return node(.Binary(Operation{ operator: operator, left: left, right: right, offset: offset }))
+  return node(.Binary(.{ operator: operator, left: left, right: right, offset: offset }))
 }
 
 // Exponents group to the right: 2^3^2 is 2^(3^2).

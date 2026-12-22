@@ -1,6 +1,6 @@
 use "core/bytes"
 use "core/parse"
-use "heap/strings"
+use "core/strings"
 use "std/console"
 
 fn check(ok: bool, message: []const u8) {
@@ -61,15 +61,26 @@ fn main() {
   storage: [4]i64
   values := parse.integers_to(storage[..], "x=-5 y=12") catch { #panic("integers_to") }
   check(values.len == 2 && values[0] == -5 && values[1] == 12, "integers_to")
-  full := parse.integers_to(storage[..], "1 2 3 4 -55") catch err {
-    check(parse.offset(err) == 8, "past storage offset")
-    break storage[..0]
+  failed_full := false
+  for {
+    _ = parse.integers_to(storage[..], "1 2 3 4 -55") catch err {
+      check(parse.offset(err) == 8, "past storage offset")
+      failed_full = true
+      break
+    }
+    break
   }
-  check(full.len == 0, "past storage fails")
-  _ = parse.integers_to(storage[..], "9223372036854775808") catch err {
-    check(parse.offset(err) == 0, "too large")
-    break storage[..0]
+  check(failed_full, "past storage fails")
+  failed_large := false
+  for {
+    _ = parse.integers_to(storage[..], "9223372036854775808") catch err {
+      check(parse.offset(err) == 0, "too large")
+      failed_large = true
+      break
+    }
+    break
   }
+  check(failed_large, "too large fails")
 
   region {
     numbers := strings.integers("7: 1 -2 30\n8: -40") catch { #panic("strings.integers") }

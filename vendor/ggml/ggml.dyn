@@ -1,5 +1,5 @@
 use io "core/io"
-use c "heap/c"
+use c "core/c"
 #link("ggml")
 #link("ggml-base")
 #link("ggml-cpu")

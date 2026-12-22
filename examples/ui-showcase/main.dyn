@@ -1,4 +1,4 @@
-// Native GUI showcase built on heap/ui, heap/ui/box, heap/ui/font (lazy Unicode
+// Native GUI showcase built on core/ui, core/ui/box, core/ui/font (lazy Unicode
 // cache + RGBA color glyph), vendor/ui/opengl, vendor/window (cursors, XDND
 // FileDrop, image/png clipboard), and vendor/window/dialog.
 //
@@ -8,36 +8,36 @@ use window "vendor/window"
 use dialog "vendor/window/dialog"
 use gl "vendor/opengl"
 use gpu "vendor/ui/opengl"
-use ui "heap/ui"
-use box "heap/ui/box"
-use font "heap/font"
+use ui "core/ui"
+use box "core/ui/box"
+use font "core/font"
 use system_fonts "std/font/system"
-use ui_font "heap/ui/font"
-use software "heap/ui/software"
+use ui_font "core/ui/font"
+use software "core/ui/software"
 use fs "std/fs"
 use process "std/process"
 use bytes "core/bytes"
 use fmt "core/fmt"
 use math "core/math"
 use time "std/time"
-use png "heap/image/png"
+use png "core/image/png"
 use "core/parse"
 use "core/slice"
 
-const forest_theme: box.Theme = box.Theme{
-  background: ui.Color{ r: 14, g: 22, b: 20, a: 255 },
-  surface: ui.Color{ r: 26, g: 40, b: 36, a: 255 },
-  control: ui.Color{ r: 36, g: 55, b: 49, a: 255 },
-  hover: ui.Color{ r: 49, g: 74, b: 66, a: 255 },
-  active: ui.Color{ r: 64, g: 206, b: 158, a: 255 },
-  border: ui.Color{ r: 210, g: 255, b: 235, a: 28 },
-  text: ui.Color{ r: 234, g: 246, b: 241, a: 255 },
-  muted: ui.Color{ r: 142, g: 176, b: 164, a: 255 },
-  accent: ui.Color{ r: 64, g: 206, b: 158, a: 255 },
-  shadow: ui.Color{ r: 0, g: 0, b: 0, a: 110 },
-  success: ui.Color{ r: 88, g: 226, b: 156, a: 255 },
-  warning: ui.Color{ r: 245, g: 196, b: 92, a: 255 },
-  danger: ui.Color{ r: 242, g: 118, b: 114, a: 255 },
+const forest_theme: box.Theme = .{
+  background: .{ r: 14, g: 22, b: 20, a: 255 },
+  surface: .{ r: 26, g: 40, b: 36, a: 255 },
+  control: .{ r: 36, g: 55, b: 49, a: 255 },
+  hover: .{ r: 49, g: 74, b: 66, a: 255 },
+  active: .{ r: 64, g: 206, b: 158, a: 255 },
+  border: .{ r: 210, g: 255, b: 235, a: 28 },
+  text: .{ r: 234, g: 246, b: 241, a: 255 },
+  muted: .{ r: 142, g: 176, b: 164, a: 255 },
+  accent: .{ r: 64, g: 206, b: 158, a: 255 },
+  shadow: .{ r: 0, g: 0, b: 0, a: 110 },
+  success: .{ r: 88, g: 226, b: 156, a: 255 },
+  warning: .{ r: 245, g: 196, b: 92, a: 255 },
+  danger: .{ r: 242, g: 118, b: 114, a: 255 },
   radius: 7,
   border_width: 1,
 }
@@ -273,9 +273,9 @@ fn styled_tab(state: *box.State, label: []const u8, index: usize, selected: *usi
   sig.box.radius = state.theme.radius + 1
   if selected.* == index {
     sig.box.background = state.theme.accent
-    sig.box.foreground = ui.Color{ r: 255, g: 255, b: 255, a: 255 }
+    sig.box.foreground = .{ r: 255, g: 255, b: 255, a: 255 }
   } else {
-    sig.box.background = ui.Color{ r: 0, g: 0, b: 0, a: 0 }
+    sig.box.background = .{ r: 0, g: 0, b: 0, a: 0 }
     sig.box.flags &= ~box.DrawBorder
   }
   return sig
@@ -317,26 +317,26 @@ fn build_overview(state: *box.State, app: *App) in region {
   banner.width = box.percent(1.0, 0.0)
   banner.height = box.pixels(96.0, 1.0)
   banner.radius = #cast(i32, 10.0 * state.scale + 0.5)
-  banner.background = ui.Color{ r: 34, g: 82, b: 224, a: 255 }
-  banner.gradient_color = ui.Color{ r: 196, g: 76, b: 138, a: 255 }
+  banner.background = .{ r: 34, g: 82, b: 224, a: 255 }
+  banner.gradient_color = .{ r: 196, g: 76, b: 138, a: 255 }
   banner.padding = [18.0 * state.scale, 16.0 * state.scale]
   banner.align = .Start
   banner.gap = 4.0 * state.scale
   box.push_parent(state, banner)
   // Uses UTF-8 Unicode + registered RGBA color glyph (\uE001 = EE 80 81)
   btitle := box.label_font(state, "\xee\x80\x81  Dyn Native GPU UI Stack — Pure Dyn", app.font_display)
-  btitle.box.foreground = ui.Color{ r: 255, g: 255, b: 255, a: 255 }
+  btitle.box.foreground = .{ r: 255, g: 255, b: 255, a: 255 }
   bsub := box.label_font(state, "Single-pass SDF • GPU Gradients • Lazy Unicode • 2D Vectors • OpenGL & Vulkan", app.font_small)
-  bsub.box.foreground = ui.Color{ r: 235, g: 242, b: 255, a: 220 }
+  bsub.box.foreground = .{ r: 235, g: 242, b: 255, a: 220 }
   box.pop_parent(state)
 
   // Attributed inline rich text row
   spans: [5]box.RichSpan = [
-    box.RichSpan{ text: "Rendered via", color: theme.muted },
-    box.RichSpan{ text: "heap/ui/box", color: theme.accent, background: ui.Color{ r: theme.accent.r, g: theme.accent.g, b: theme.accent.b, a: 36 }, font_id: app.font_mono },
-    box.RichSpan{ text: "→", color: theme.muted },
-    box.RichSpan{ text: "vendor/ui/opengl", color: theme.success, background: ui.Color{ r: theme.success.r, g: theme.success.g, b: theme.success.b, a: 36 }, font_id: app.font_mono },
-    box.RichSpan{ text: "zero WebView overhead", color: theme.warning, underline: true },
+    .{ text: "Rendered via", color: theme.muted },
+    .{ text: "core/ui/box", color: theme.accent, background: .{ r: theme.accent.r, g: theme.accent.g, b: theme.accent.b, a: 36 }, font_id: app.font_mono },
+    .{ text: "→", color: theme.muted },
+    .{ text: "vendor/ui/opengl", color: theme.success, background: .{ r: theme.success.r, g: theme.success.g, b: theme.success.b, a: 36 }, font_id: app.font_mono },
+    .{ text: "zero WebView overhead", color: theme.warning, underline: true },
   ]
   _ = box.rich_text(state, "hero-rich", spans[..])
   box.card_end(state)
@@ -544,11 +544,11 @@ fn build_sdf_and_scroll(state: *box.State, app: *App) in region {
   sample.font_id = app.font_heading
   sample.radius = #cast(i32, app.preview_radius + 0.5)
   sample.border_width = #cast(i32, app.preview_border + 0.5)
-  sample.border = ui.Color{ r: 255, g: 255, b: 255, a: 160 }
+  sample.border = .{ r: 255, g: 255, b: 255, a: 160 }
   sample.background = theme.accent
   sample.gradient_color = theme.success
-  sample.foreground = ui.Color{ r: 255, g: 255, b: 255, a: 255 }
-  sample.shadow_color = ui.Color{ r: theme.accent.r, g: theme.accent.g, b: theme.accent.b, a: 120 }
+  sample.foreground = .{ r: 255, g: 255, b: 255, a: 255 }
+  sample.shadow_color = .{ r: theme.accent.r, g: theme.accent.g, b: theme.accent.b, a: 120 }
   sample.shadow_softness = #cast(i32, app.preview_shadow + 0.5)
   sample.shadow_offset = [0, 8]
   box.pop_parent(state)
@@ -594,7 +594,7 @@ fn build_sdf_and_scroll(state: *box.State, app: *App) in region {
     fmt.write(&nf, "Row #")
     fmt.write_u64(&nf, idx + 1)
     _ = box.badge(state, fmt.bytes(&nf), theme.accent)
-    l := box.label_font(state, "Wide horizontal content row demonstrating simultaneous vertical (DrawScrollbar) and horizontal (DrawScrollbarX) thumb dragging in heap/ui/box — scroll right to inspect overflow columns & badges.", app.font_mono)
+    l := box.label_font(state, "Wide horizontal content row demonstrating simultaneous vertical (DrawScrollbar) and horizontal (DrawScrollbarX) thumb dragging in core/ui/box — scroll right to inspect overflow columns & badges.", app.font_mono)
     l.box.foreground = theme.text
     _ = box.badge(state, "2D SCROLL", theme.success)
     l2 := box.label_font(state, "Extra wide telemetry column: SDF radius/border/shadow • Batched OpenGL 3.3 • Lazy Unicode glyph cache • Native X11/Wayland/Win32/Cocoa • Zero WebView overhead", app.font_mono)
@@ -831,7 +831,7 @@ fn main() {
     app := #alloc(App)
     app.tab = start_tab
     app.theme_index = start_theme
-    app.split = box.Split{ position: 224.0 }
+    app.split = .{ position: 224.0 }
     app.section_widgets = true
     app.section_os = true
     app.avatar_image = avatar_id
@@ -847,11 +847,11 @@ fn main() {
 
     initial_note := "Hello from native Dyn UI!"
     _ = slice.copy(app.note[..initial_note.len], initial_note)
-    app.note_edit = box.Edit{ length: initial_note.len, cursor: initial_note.len }
+    app.note_edit = .{ length: initial_note.len, cursor: initial_note.len }
 
     initial_ed := "Multi-line native Dyn editor:\n- Supports Enter, arrows, Home/End\n- Selection, clipboard, Ctrl+Z / Ctrl+Y\n- Rendered directly in OpenGL 3.3"
     _ = slice.copy(app.editor_buf[..initial_ed.len], initial_ed)
-    app.editor.edit = box.Edit{ length: initial_ed.len, cursor: initial_ed.len }
+    app.editor.edit = .{ length: initial_ed.len, cursor: initial_ed.len }
 
     // Seed sparkline with a smooth baseline curve; live PSS appends every 0.5s
     for s in 0..12 {
@@ -954,7 +954,7 @@ fn main() {
         height := host.height
         shown_w = width
         shown_h = height
-        ui.begin(&context, ui.Input{}, ui.Rect{ width: width, height: height })
+        ui.begin(&context, .{}, .{ width: width, height: height })
         box.begin(state, window.box_input(&host), #cast(f32, width), #cast(f32, height), dt)
         build_ui(state, app, width)
         box.end(state, &context)

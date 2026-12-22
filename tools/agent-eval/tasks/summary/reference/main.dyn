@@ -2,9 +2,9 @@ use "core/bytes"
 use "core/fmt"
 use "std/fs"
 use "std/console"
-use "heap/path"
+use "core/path"
 use "std/process"
-use "heap/strings"
+use "core/strings"
 
 fn main() i32 {
   program := process.start()

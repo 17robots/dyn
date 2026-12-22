@@ -11,7 +11,7 @@ documentation site, the Book and the guides, is built by
 
 | Chapter | Built on | You learn |
 | --- | --- | --- |
-| [01 Getting started](chapters/01-start.txt) | a first program | `mise` install, modules, `dyn run`/`build`/`check`/`fmt`/`docs`, `core`/`heap`/`std`/`vendor` |
+| [01 Getting started](chapters/01-start.txt) | a first program | `mise` install, modules, `dyn run`/`build`/`check`/`fmt`/`docs`, `core`/`std`/`vendor` |
 | [02 Values, types, structs and loops](chapters/02-values.txt) | [01-life](../../examples/01-life) | `:=` vs `: T`, zero init, structs, fixed arrays, slices, `*T` pointers, `for` loops |
 | [03 Error handling, files and CLI arguments](chapters/03-files.txt) | [02-wordcount](../../examples/02-wordcount) | `T!E`, `try`, `catch`, `fail`, `defer`, `process.start()`, `[]const u8`, exit codes |
 | [04 Modules, enums and pattern matching](chapters/04-modules.txt) | [03-todo](../../examples/03-todo) | multi-file modules, `pub`, `enum`, exhaustive `case`, domain error enums |
@@ -25,7 +25,7 @@ documentation site, the Book and the guides, is built by
 | [07 Strings, collections and sorting](chapters/07-collections.txt) | [06-ledger](../../examples/06-ledger) | `[]const u8` vs `strings.Builder`, `[..]T`, `map[K]V`, `distinct type`, `sort.sort_by` |
 | [08 Tagged enums and recursive parsing](chapters/08-parsing.txt) | [05-calc](../../examples/05-calc) | payload enums, inline guards, region ASTs (`*Expr`), recursive descent |
 | [09 Generic types and functions](chapters/09-generics.txt) | [07-editor](../../examples/07-editor) | `Stack<T>`, generic inference, monomorphization, local modules (`use "./stack"`) |
-| [10 Filesystems, paths and safe HTML](chapters/10-projects.txt) | [08-site](../../examples/08-site) | `fs.list`, `heap/path`, `process.current_directory`, scratch-per-item, `html.Writer` |
+| [10 Filesystems, paths and safe HTML](chapters/10-projects.txt) | [08-site](../../examples/08-site) | `fs.list`, `core/path`, `process.current_directory`, scratch-per-item, `html.Writer` |
 
 ## Part III — Concurrency & Services
 

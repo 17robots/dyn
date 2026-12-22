@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/strings"
+SOURCE = '''use "core/strings"
 use "std/console"
 
 struct Point { x: i32, y: i32 }

@@ -1,14 +1,14 @@
 // System font discovery without fontconfig. scan walks the platform font
 // directories, maps each TrueType file just long enough to read its family,
 // style, weight, slant and pitch, and returns entries in the active region.
-// Faces that heap/font cannot open (CFF-flavored OpenType and collections)
+// Faces that core/font cannot open (CFF-flavored OpenType and collections)
 // are skipped.
 
 use io "core/io"
 use fs "std/fs"
-use font "heap/font"
+use font "core/font"
 use process "std/process"
-use strings "heap/strings"
+use strings "core/strings"
 use utf8 "core/unicode/utf8"
 use binary "core/encoding/binary"
 
@@ -196,8 +196,9 @@ fn visit(walk: *Walk, directory: str, depth: usize) in region out {
   listing := fs.open_directory(directory, storage[..]) catch { return }
   defer fs.close_directory(&listing)
   for walk.count < walk.entries.len {
-    item := fs.next_entry(&listing) catch { break }
-    if listing.ended { break }
+    more := fs.next_entry(&listing) catch { break }
+    if !more { break }
+    item := listing.item
     region scratch {
       parts: [2]str = [directory, item.name]
       path := strings.join(parts[..], "/")

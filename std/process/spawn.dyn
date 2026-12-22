@@ -1,7 +1,7 @@
 #target(processes: yes)
 use io "core/io"
 use "core/slice"
-use builder "heap/strings"
+use builder "core/strings"
 use time "std/time"
 
 // Starting, waiting for and ending child processes, on every target that
@@ -41,7 +41,7 @@ pub struct Options { input: Redirect, output: Redirect, error: Redirect, environ
 // around rather than copying the Child. active is true until a wait or close
 // reaps it. group is true from a spawn with Options.group until close; job is
 // the Windows Job Object handle (0 elsewhere).
-pub struct Child { handle: isize, active: bool, group: bool, job: isize }
+pub nocopy struct Child { handle: isize, active: bool, group: bool, job: isize }
 // How a child ended. finished is false when a nonblocking wait found it
 // still running. A child killed by a signal has signal set and code 0.
 pub struct Exit { code: u32, signal: u32, finished: bool }

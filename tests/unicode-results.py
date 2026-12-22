@@ -15,7 +15,7 @@ def literal(value):
     return '"' + ''.join('\\x%02x' % byte for byte in value) + '"'
 
 
-SOURCE = '''use text "heap/unicode"
+SOURCE = '''use text "core/unicode"
 use "core/slice"
 use bytes "core/bytes"
 use parse "core/parse"
@@ -32,11 +32,11 @@ fn failure_of(err: parse.ParseErr) Failure {
 struct Converted { value: []u8, offset: usize, failure: Failure }
 struct Grapheme { value: []const u8, found: bool, offset: usize, failure: Failure }
 fn next_grapheme(g: *text.Graphemes) Grapheme {
- r := text.next_grapheme(g) catch err {
+ found := text.next_grapheme(g) catch err {
   failure := failure_of(err)
-  return Grapheme{ found: !g.ended, offset: failure.offset, failure: failure }
+  return Grapheme{ found: false, offset: failure.offset, failure: failure }
  }
- return Grapheme{ value: r, found: !g.ended }
+ return Grapheme{ value: g.item, found: found }
 }
 fn converted(r: Converted, expected: []const u8) {
  require(r.failure.kind == Kind.Ok && bytes.equal(r.value, expected), "conversion golden")
@@ -192,7 +192,7 @@ def main():
                 subprocess.run([str(work / 'run')], check=True, capture_output=True, timeout=30)
                 print(f'PASS Unicode {mode} {"tree" if tree else "SSA"}: {goldens} goldens, {invalid} invalid UTF-8 cases × 5 operations; 120 chained conversions, overlap, zero, grapheme EOF/sticky', flush=True)
                 for operation in ['text.case_fold("ABCD")', 'text.normalize("ABCD", text.Form.NFD)']:
-                    (work / 'main.dyn').write_text('''use text "heap/unicode"
+                    (work / 'main.dyn').write_text('''use text "core/unicode"
     fn main() {
      backing: [1]u8
      region backing[..] {

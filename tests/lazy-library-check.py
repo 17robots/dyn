@@ -30,18 +30,18 @@ with tempfile.TemporaryDirectory(prefix='dyn-lazy-library-') as temporary:
     sdk = work / 'sdk'
     sdk.mkdir()
     for entry in ROOT.iterdir():
-        if entry.name not in ('heap', 'build', 'tests', 'examples', '.jj'):
+        if entry.name not in ('core', 'build', 'tests', 'examples', '.jj'):
             (sdk / entry.name).symlink_to(entry)
-    (sdk / 'heap').mkdir()
-    for module in (ROOT / 'heap').iterdir():
-        (sdk / 'heap' / module.name).symlink_to(module)
-    (sdk / 'heap' / 'probe').mkdir()
-    (sdk / 'heap' / 'probe' / 'probe.dyn').write_text(PROBE)
+    (sdk / 'core').mkdir()
+    for module in (ROOT / 'core').iterdir():
+        (sdk / 'core' / module.name).symlink_to(module)
+    (sdk / 'core' / 'probe').mkdir()
+    (sdk / 'core' / 'probe' / 'probe.dyn').write_text(PROBE)
 
     def program(name, body):
         project = work / name
         project.mkdir()
-        (project / 'main.dyn').write_text('use "heap/probe"\n\nfn main() {\n' + body + '}\n')
+        (project / 'main.dyn').write_text('use "core/probe"\n\nfn main() {\n' + body + '}\n')
         return project
 
     uses_used = program('uses-used', '  _ = probe.used()\n')
@@ -54,6 +54,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-lazy-library-') as temporary:
     own_error = program('own-error', '  _ = probe.used()\n  x: i32 = "text"\n  _ = x\n')
     result = check(sdk, own_error)
     assert result.returncode != 0 and 'main.dyn' in result.stderr and 'probe.dyn' not in result.stderr, result.stderr
-    result = check(sdk, sdk / 'heap' / 'probe')
+    result = check(sdk, sdk / 'core' / 'probe')
     assert result.returncode != 0 and 'probe.dyn' in result.stderr, result.stderr
 print('PASS lazy library check: unused library bodies are skipped, used ones and the program are checked')

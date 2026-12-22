@@ -105,7 +105,7 @@ pub fn open_in(root: Root, name: str) File!io.IoErr {
   path := try inside(root, name, storage[..])
   file := try open_no_follow(path)
   file.path = name
-  return file
+  return #take(&file)
 }
 
 // Reads name inside root into the active region, bounded by maximum, like
