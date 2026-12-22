@@ -318,6 +318,27 @@ pub fn dyn_race_write(address: u64, size: u64) {
   race_access(address, size, 1)
 }
 
+// Clear shadow entries for a freed/recycled region range so subsequent reuse
+// by another thread never triggers false positives without bumping race_epoch.
+fn race_clear_range(address: u64, size: u64) {
+  tbl := atomic_load(&race_table)
+  if tbl == 0 || address == 0 || size == 0 { return }
+  slots := #slice(#cast(*u64, #cast(usize, tbl)), race_slots)
+  word := address >> 3
+  end_word := ((address + size - 1) >> 3) + 1
+  for word < end_word {
+    hash := #wrapping(word * 0x9e3779b97f4a7c15)
+    slot_idx := #cast(usize, (hash >> 48) & 0xffff)
+    tag := (word ^ (word >> 32)) & 0xffffffff
+    slot := &slots[slot_idx]
+    prev := atomic_load(slot)
+    if prev != 0 && (prev >> 32) == tag {
+      _ = atomic_claim(slot, prev, 0)
+    }
+    word += 1
+  }
+}
+
 pub fn dyn_set_memory_checks(enabled: u64) {
   atomic_store(&memory_checks_flag, enabled)
 }

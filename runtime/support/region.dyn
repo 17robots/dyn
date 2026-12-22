@@ -696,8 +696,11 @@ fn region_release_va_ranges(h: *RegionHeader) {
 fn region_release_blocks(h: *RegionHeader) {
   zero_exit := (h.flags & region_flag_zero_on_exit) != 0
   if (h.flags & region_flag_fixed) != 0 {
-    if zero_exit && h.a_cur > h.a_base {
-      region_zero_volatile(h.a_base, h.a_cur - h.a_base)
+    if h.a_cur > h.a_base {
+      race_clear_range(#cast(u64, h.a_base), #cast(u64, h.a_cur - h.a_base))
+      if zero_exit {
+        region_zero_volatile(h.a_base, h.a_cur - h.a_base)
+      }
     }
     h.a_cur = h.a_base
     h.used = 0
@@ -708,6 +711,9 @@ fn region_release_blocks(h: *RegionHeader) {
   mark := blk
   for mark != nil {
     used := region_block_used(h, mark)
+    if used > 0 {
+      race_clear_range(#cast(u64, #cast(usize, mark) + hdr_sz), #cast(u64, used))
+    }
     if zero_exit {
       if used > 0 {
         region_zero_volatile(#cast(usize, mark) + hdr_sz, used)
@@ -1333,8 +1339,11 @@ pub fn dyn_region_clear(hdr: rawptr) {
   }
   zero_exit := (h.flags & region_flag_zero_on_exit) != 0
   if (h.flags & region_flag_fixed) != 0 {
-    if zero_exit && h.a_cur > h.a_base {
-      region_zero_volatile(h.a_base, h.a_cur - h.a_base)
+    if h.a_cur > h.a_base {
+      race_clear_range(#cast(u64, h.a_base), #cast(u64, h.a_cur - h.a_base))
+      if zero_exit {
+        region_zero_volatile(h.a_base, h.a_cur - h.a_base)
+      }
     }
     region_stat_leave(h)
     h.a_cur = h.a_base
@@ -1350,11 +1359,17 @@ pub fn dyn_region_clear(hdr: rawptr) {
   if keep != nil {
     hdr_sz := region_block_hdr_size()
     keep_used := region_block_used(h, keep)
+    if keep_used > 0 {
+      race_clear_range(#cast(u64, #cast(usize, keep) + hdr_sz), #cast(u64, keep_used))
+    }
     extra := keep.next
     keep.next = nil
     for extra != nil {
       next := extra.next
       extra_used := region_block_used(h, extra)
+      if extra_used > 0 {
+        race_clear_range(#cast(u64, #cast(usize, extra) + hdr_sz), #cast(u64, extra_used))
+      }
       if zero_exit {
         if extra_used > 0 {
           region_zero_volatile(#cast(usize, extra) + hdr_sz, extra_used)

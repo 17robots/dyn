@@ -437,6 +437,53 @@ for mode_label, flags in (
     run_dyn(CONCURRENT_PIN, extra_build=flags, expect_stdout='ok:2080000\n', label=mode_label)
     print(f'PASS {mode_label}')
 
+# Cross-thread block recycling via region_overflow_blocks must clear --race
+# shadow entries on region exit so recycled blocks never false-positive.
+CONCURRENT_OVERFLOW_RACE = r'''
+use "std/thread"
+use "std/console"
+
+struct RecycleCtx {
+  id: u64,
+  sum: u64,
+}
+
+fn recycle_worker(ctx: *RecycleCtx) {
+  acc: u64 = 0
+  for round in 0..200 {
+    region {
+      // Allocate >64 KiB across multiple default blocks so blocks spill into
+      // region_overflow_blocks and are popped by other threads.
+      a := #alloc([]u64, 4096)
+      b := #alloc([]u64, 4096)
+      c := #alloc([]u64, 4096)
+      a[0] = ctx.id + #cast(u64, round)
+      b[0] = a[0] + 1
+      c[0] = b[0] + 1
+      acc += a[0] + b[0] + c[0]
+    }
+  }
+  ctx.sum = acc
+}
+
+fn main() {
+  ctxs: [8]RecycleCtx
+  region {
+    sc := thread.scope()
+    for i in 0..8 {
+      ctxs[i] = RecycleCtx{ id: #cast(u64, i), sum: 0 }
+      thread.scope_spawn(&sc, recycle_worker, &ctxs[i], thread.SpawnOptions{}) catch { #panic("spawn") }
+    }
+    thread.scope_join(&sc)
+  }
+  total: u64 = 0
+  for i in 0..8 { total += ctxs[i].sum }
+  console.println("recycle:{}", total)
+}
+'''
+run_dyn(CONCURRENT_OVERFLOW_RACE, extra_build=['--debug', '--race'], expect_stdout='recycle:499200\n', label='concurrent-overflow-race')
+print('PASS concurrent-overflow-race')
+
 # 3. Compile-time negative tests
 NEGATIVES = [
     ('insert-no-region',

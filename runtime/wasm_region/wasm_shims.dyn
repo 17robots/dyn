@@ -39,6 +39,9 @@ fn dyn_memory_checks_enabled() bool {
   return false
 }
 
+fn race_clear_range(_address: u64, _size: u64) {
+}
+
 fn runtime_pages(bytes: u64) u64 {
   if bytes == 0 || bytes > #cast(u64, #max(usize)) { return 0 }
   raw := #cast(usize, bytes)
