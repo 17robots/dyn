@@ -13,6 +13,12 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.90
+
+- **Region runtime & `--race` detector (`runtime/support/support.dyn`, `runtime/support/region.dyn`, `runtime/wasm_region/wasm_shims.dyn`):**
+  - Clear `--race` shadow-table entries for freed/recycled region byte ranges (`race_clear_range`) in `region_release_blocks` and `dyn_region_clear`, eliminating false-positive data-race reports when a 64 KiB block recycled through `region_overflow_blocks` is reused by another thread — without bumping `race_epoch` or adding overhead when `--race` is off.
+  - Add an 8-thread `concurrent-overflow-race` regression test in `tests/regions-stage3.py`.
+
 ## 0.1.0-preview.89
 
 - **Region runtime & memory defaults (`runtime/support/`, `src/sema.c`, `src/parser.c`, `src/sema_regions.inc`):**
