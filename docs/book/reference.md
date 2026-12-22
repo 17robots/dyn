@@ -4,11 +4,9 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.89
+## Release 0.1.0-preview.90
 
-- **Region runtime & memory defaults (`runtime/support/`, `src/sema.c`, `src/parser.c`, `src/sema_regions.inc`):** - Add `zero_on_exit: true` for lexical, struct-owned, and fixed stack-buffer regions: volatile-scrubs touched bytes (`0..high_water_mark`) on scope exit, `#clear`, and container free, propagates across `#adopt`, and skips redundant zeroing on recycle (`blk.touched = 0`).
-- **Owned vs. borrowed parsing (`heap/encoding/json`, `heap/strings`):** - Keep `json.parse` / `json.parse_bytes` and `strings.split_owned` 100% self-contained in the caller's region; statically reject escaping results from `json.parse_borrowed` and `strings.split` via `#tie(return, dep)`.
-- **New `dyn vet` region guards & unified guide (`src/sema.c`, `docs/guide/memory.md`, `src/guide.inc`):** - Add 9 static `dyn vet` region guards catching `zero_on_exit: true` on large (`>= 1 MiB`), `huge_pages: true`, large-`#reserve` (`> 16 KiB`), or process-lifetime `main()` regions; redundant `small_pages: true`; no-op `huge_pages: true`; `block > limit`; oversized (`>= 64 KiB`) fixed stack-buffer regions; and LIFO `defer`-before-`region` use-after-free bugs.
+- **Region runtime & `--race` detector (`runtime/support/support.dyn`, `runtime/support/region.dyn`, `runtime/wasm_region/wasm_shims.dyn`):** - Clear `--race` shadow-table entries for freed/recycled region byte ranges (`race_clear_range`) in `region_release_blocks` and `dyn_region_clear`, eliminating false-positive data-race reports when a 64 KiB block recycled through `region_overflow_blocks` is reused by another thread — without bumping `race_epoch` or adding overhead when `--race` is off.
 
 ## Language lexicon
 
