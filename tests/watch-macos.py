@@ -110,8 +110,8 @@ fn main() {
 AUDIT = r'''
 struct Next { event: Event, found: bool }
 fn audit_next(watcher: *Watcher) Next {
-  item := next(watcher) catch { #panic("audit next") }
-  return Next{ event: item, found: !watcher.ended }
+  found := next(watcher) catch { #panic("audit next") }
+  return Next{ event: watcher.item, found: found }
 }
 fn audit_path(storage: []u8, text: []const u8) *const u8 {
   path := c.string_into(storage, text) catch { #panic("audit path") }

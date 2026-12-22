@@ -81,7 +81,7 @@ fn main() {
         }
       }
       if seen_first == (watch.Create | watch.MoveFrom | watch.MoveTo | watch.Delete) && seen_second == (watch.Create | watch.Delete) { break }
-      if opened.ended { time.sleep(10000000) }
+      if !more { time.sleep(10000000) }
     }
     require(seen_first == (watch.Create | watch.MoveFrom | watch.MoveTo | watch.Delete))
     require(seen_second == (watch.Create | watch.Delete))
