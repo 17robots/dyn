@@ -235,7 +235,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-generics-') as temporary:
                                 '\n  console.println("{}", total)\n}\n')
     def build_big():
         # Native whole-program caching must never reuse stale generic instances.
-        built = subprocess.run([DYN, 'build', str(big), '--verbose', '--backend', 'native', '--output', str(big/'program')],
+        built = subprocess.run([DYN, 'build', str(big), '--verbose', '--output', str(big/'program')],
                                capture_output=True, text=True, timeout=300, env=env)
         assert built.returncode == 0, built.stderr
         out = subprocess.run([str(big/'program')], capture_output=True, text=True, timeout=30)

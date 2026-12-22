@@ -40,41 +40,70 @@ static void rewrite_test_free(void *pointer) {
 #undef strdup
 #undef free
 
-static unsigned declaration_index(unsigned failure) {
+static unsigned module_index_growth(unsigned failure) {
+  enum { N = 64 };
+  Module *modules = calloc(N, sizeof(*modules));
+  assert(modules);
+  char dirs[N][32];
+  for (unsigned i = 0; i < N; ++i) {
+    snprintf(dirs[i], sizeof(dirs[i]), "/mod/dir_%u", i);
+    modules[i].dir = dirs[i];
+  }
+  ModuleIndex index = {0};
+  allocations = copies = 0;
+  fail_copy = 0;
+  fail_allocation = failure;
+  bool failed = false;
+  assert(!module_index_find(&index, modules, "/mod/missing"));
+  for (unsigned i = 0; i < N; ++i) {
+    if (!module_index_add(&index, modules, i)) {
+      assert(failure && allocations == failure);
+      assert(!module_index_find(&index, modules, dirs[i]));
+      /* A failed rehash leaves the index usable for retry. */
+      fail_allocation = 0;
+      assert(module_index_add(&index, modules, i));
+      assert(module_index_find(&index, modules, dirs[i]) == &modules[i]);
+      failed = true;
+      break;
+    }
+    assert(module_index_find(&index, modules, dirs[i]) == &modules[i]);
+  }
+  assert(failed == (failure != 0));
+  assert(!module_index_find(&index, modules, "/mod/absent"));
+  unsigned count = allocations;
+  free(index.slots);
+  free(modules);
+  assert(live == 0);
+  return count;
+}
+
+static unsigned alias_growth(unsigned failure) {
   Module *module = calloc(1, sizeof(*module));
   assert(module);
   allocations = copies = 0;
   fail_copy = 0;
   fail_allocation = failure;
   bool failed = false;
-  assert(!has_decl(module, "missing"));
-  for (unsigned i = 0; i < 160; ++i) {
-    char name[64];
-    snprintf(name, sizeof(name), "same_prefix_%u", i);
-    if (!add_decl(module, name)) {
-      assert(failure && allocations == failure);
-      assert(module->decl_count == i);
-      assert(!has_decl(module, name));
-      /* A failed growth or name copy leaves the index usable for retry. */
+  for (unsigned i = 0; i < 40; ++i) {
+    char name[32], target[32], path[32];
+    snprintf(name, sizeof(name), "a_%u", i);
+    snprintf(target, sizeof(target), "/t_%u", i);
+    snprintf(path, sizeof(path), "./t_%u", i);
+    if (!add_alias(module, name, target, path)) {
+      assert(failure && allocations >= failure);
+      assert(module->alias_count == i);
       fail_allocation = 0;
-      assert(add_decl(module, name));
-      assert(has_decl(module, name));
+      assert(add_alias(module, name, target, path));
+      assert(module->alias_count == i + 1);
       failed = true;
       break;
     }
-    assert(has_decl(module, name));
     unsigned before = allocations;
-    assert(add_decl(module, name));
+    assert(add_alias(module, name, target, path));
     assert(allocations == before);
-    assert(module->decl_count == i + 1);
+    assert(module->alias_count == i + 1);
   }
   assert(failed == (failure != 0));
-  for (size_t i = 0; i < module->decl_count; ++i) {
-    char name[64];
-    snprintf(name, sizeof(name), "same_prefix_%zu", i);
-    assert(has_decl(module, name));
-  }
-  assert(!has_decl(module, "absent"));
   unsigned count = allocations;
   free_modules(module, 1);
   assert(live == 0);
@@ -84,14 +113,19 @@ static unsigned declaration_index(unsigned failure) {
 int main(void) {
   for (fail_copy = 1; fail_copy <= 3; ++fail_copy) {
     copies = 0;
+    allocations = 0;
+    fail_allocation = 0;
     Module module = {0};
     assert(!add_alias(&module, "alias", "target", "./target"));
     assert(module.alias_count == 0);
     free(module.aliases);
     assert(live == 0);
   }
-  unsigned count = declaration_index(0);
-  for (unsigned failure = 1; failure <= count; ++failure)
-    declaration_index(failure);
+  unsigned idx_count = module_index_growth(0);
+  for (unsigned failure = 1; failure <= idx_count; ++failure)
+    module_index_growth(failure);
+  unsigned alias_count = alias_growth(0);
+  for (unsigned failure = 1; failure <= alias_count; ++failure)
+    alias_growth(failure);
   return 0;
 }

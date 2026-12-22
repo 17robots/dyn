@@ -167,7 +167,7 @@ int main(void) {
   assert(tree.root == NONE && tree.error_offset <= length);
   assert(strstr(tree.error, "nesting limit exceeded"));
   exp_free(&tree);
-  const char *metadata = "use mod \"a\"\n#link(\"c\")\npub packed struct S{x:i32}\ndistinct type T=i32\n"
+  const char *metadata = "use mod \"a\"\n#link(\"c\")\npub packed struct S{x:i32}\ntype T=i32\n"
       "extern fn f \"c_f\"(...) fn(i32)u8\nfn g(p:*const T,x:[]const T){\n"
       "for *v in x{v.* = 1}\ncase p{_=>{}}\nfoo<T>(#bitcast(u64,p))\n}";
   cancellation(metadata, true);
@@ -181,8 +181,8 @@ int main(void) {
     for (uint32_t child = n->first; child != NONE; child = tree.nodes[child].next)
       assert(tree.nodes[child].parent == i);
   }
-  assert((flags & (EXP_CONST|EXP_PUBLIC|EXP_PACKED|EXP_DISTINCT|EXP_POINTER_BINDING|EXP_ITERATION|EXP_PRIMARY|EXP_BITCAST|EXP_WILDCARD)) ==
-      (EXP_CONST|EXP_PUBLIC|EXP_PACKED|EXP_DISTINCT|EXP_POINTER_BINDING|EXP_ITERATION|EXP_PRIMARY|EXP_BITCAST|EXP_WILDCARD));
+  assert((flags & (EXP_CONST|EXP_PUBLIC|EXP_PACKED|EXP_POINTER_BINDING|EXP_ITERATION|EXP_PRIMARY|EXP_BITCAST|EXP_WILDCARD)) ==
+      (EXP_CONST|EXP_PUBLIC|EXP_PACKED|EXP_POINTER_BINDING|EXP_ITERATION|EXP_PRIMARY|EXP_BITCAST|EXP_WILDCARD));
   assert((fields & ((1u<<EXP_ROLE_PATH)|(1u<<EXP_ROLE_ALIAS)|(1u<<EXP_ROLE_LIBRARY)|(1u<<EXP_ROLE_NAME)|(1u<<EXP_ROLE_LINK_NAME)|(1u<<EXP_ROLE_RETURN)|(1u<<EXP_ROLE_CALL_ARGS))) ==
       ((1u<<EXP_ROLE_PATH)|(1u<<EXP_ROLE_ALIAS)|(1u<<EXP_ROLE_LIBRARY)|(1u<<EXP_ROLE_NAME)|(1u<<EXP_ROLE_LINK_NAME)|(1u<<EXP_ROLE_RETURN)|(1u<<EXP_ROLE_CALL_ARGS)));
   exp_free(&tree);

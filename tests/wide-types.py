@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""i128, u128, and f16 negative diagnostics and cross-target codegen."""
+"""i128 and u128 negative diagnostics and cross-target codegen."""
 import os
 from pathlib import Path
 import shutil
@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-wide-') as temporary:
         ('check', 'fn main() {\n  x: u128 = 0x100000000000000000000000000000000\n  _ = x\n}\n', [], 'exceeds u128'),
         ('check', 'fn main() {\n  x: i128 = 170141183460469231731687303715884105728\n  _ = x\n}\n', [], 'i128'),
         ('check', 'fn main() {\n  x: u128 = -1\n  _ = x\n}\n', [], 'u128'),
-        ('build', 'fn main() {\n  x: f16 = 1.5\n  _ = x\n}\n', ['--no-link', '--no-float', '--output', str(tmp / 'nf.o')], 'float'),
+        ('check', 'fn main() {\n  x: f16 = 1.5\n  _ = x\n}\n', [], 'f16'),
     ]
     for idx, (cmd, src, extra, expected_msg) in enumerate(bad_cases):
         mod = tmp / f'bad_{idx}'
@@ -31,15 +31,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-wide-') as temporary:
     (cross / 'main.dyn').write_text(
         'const BIG: u128 = 0x123456789abcdef0fedcba9876543210\n'
         'const NEG: i128 = -170141183460469231731687303715884105727\n'
-        'const HALF: f16 = 1.5\n'
-        'fn mix(a: u128, b: i128, h: f16) u128 {\n'
+        'fn mix(a: u128, b: i128) u128 {\n'
         '  c := (a + 1) * 3 - (a / 7) + (a % 5)\n'
         '  d := #cast(u128, b + 42)\n'
-        '  f := #cast(f64, h * 2.0 + 0.5)\n'
-        '  return (c ^ d) + #cast(u128, f)\n'
+        '  return c ^ d\n'
         '}\n'
         'fn main() {\n'
-        '  r := mix(BIG, NEG, HALF)\n'
+        '  r := mix(BIG, NEG)\n'
         '  if r == 0 {\n'
         '    #panic("unexpected zero")\n'
         '  }\n'

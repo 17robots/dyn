@@ -218,7 +218,7 @@ static uint64_t hash_runtime(uint64_t hash, const DynOptions *options,
   if (!target) return 0;
   DynRuntimeObjects objects;
   dyn_runtime_objects(target->name, target->kernel, target->arch, (const DynBoard *)options->optimization.board,
-                      options->release, &objects);
+                      options->release && !options->debug_info, &objects);
   const char *slash = strrchr(compiler_path, '/');
   if (!slash) return 0;
   size_t directory = (size_t)(slash - compiler_path);
@@ -772,8 +772,8 @@ bool dyn_run_stamp_write(const char *directory, const DynSources *sources, const
     ok = run_stamp_line(file, source, false, written);
     /* And every file its #load calls read. */
     const DynSource *item = &sources->items[i];
-    const char *text = item->original_text ? item->original_text : item->text;
-    size_t length = item->original_text ? item->original_length : item->length;
+    const char *text = item->text;
+    size_t length = item->length;
     struct RunLoads loads = {file, written};
     if (ok && text) ok = dyn_load_scan(source, text, length, run_stamp_load, &loads);
   }

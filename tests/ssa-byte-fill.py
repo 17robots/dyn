@@ -100,13 +100,11 @@ def main():
     def one(job):
         (target, runner), mode, work = job
         env = dict(os.environ, DYN_SDK=str(ROOT), WINEDEBUG='-all')
-        env.pop('DYN_NO_SSA', None)
-        if mode == 'tree':
-            env['DYN_NO_SSA'] = '1'
+        flags = ['--release', '--opt-level', '3'] if mode == 'ssa' else ['--debug']
         for name, source, names, panic, stdout in CASES:
             (work/'main.dyn').write_text(source)
             binary = work/('test.exe' if target.endswith('windows') else 'test')
-            build = subprocess.run([DYN, 'build', str(work), '--release', '--opt-level', '3',
+            build = subprocess.run([DYN, 'build', str(work), *flags,
                 '--opt-remarks', '--no-cache', '--quiet', '--target', target, '--output', str(binary)],
                 env=env, capture_output=True, text=True, timeout=120)
             assert build.returncode == 0, (target, mode, name, build.stderr)
@@ -146,7 +144,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='dyn-byte-fill-') as temporary:
         jobs = []
         for target, runner in targets:
-            for mode in ('ssa', 'tree'):
+            for mode in ('ssa', 'debug'):
                 work = Path(temporary)/f'{target}-{mode}'
                 work.mkdir()
                 jobs.append(((target, runner), mode, work))

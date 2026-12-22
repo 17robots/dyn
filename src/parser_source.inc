@@ -9,7 +9,7 @@ const char *exp_source_kind(unsigned kind) {
     "block", "return_", "continue_", "break_", "if_", "else_",
     "case_", "case_arm", "case_pattern", "type_pattern", "for_",
     "for_condition", "defer", "assignment", "static_assert", "panic",
-    "range", "type_qualifier", "reverse", "ERROR", "fail", "errdefer", "align", "bitwidth",
+    "range", "type_qualifier", "ERROR", "fail", "errdefer", "align", "bitwidth",
     "region", "in_", "region_clause"
   };
   return kind >= SRC_FILE && kind - SRC_FILE < sizeof(names) / sizeof(*names)
@@ -42,17 +42,16 @@ static bool src_next_is(Parser *p, const char *word) {
   Token next = src_peek(p);
   return next.end - next.start == strlen(word) && at(p, next.start, word);
 }
-static bool src_distinct(Parser *p) { return is(p, "distinct"); }
 static bool src_packed(Parser *p) {
   return is(p, "packed") || (is(p, "union") && !src_next_is(p, ":") && !src_next_is(p, ":="));
 }
 static bool src_nocopy(Parser *p) {
   return is(p, "nocopy") && (src_next_is(p, "struct") || src_next_is(p, "union") || src_next_is(p, "packed"));
 }
-/* nocopy on an enum or a distinct type: `nocopy enum E {}`, `nocopy distinct type Fd = i32`. */
 static bool src_nocopy_enum(Parser *p) { return is(p, "nocopy") && src_next_is(p, "enum"); }
-static bool src_nocopy_alias(Parser *p) {
-  return is(p, "nocopy") && (src_next_is(p, "distinct") || src_next_is(p, "type"));
+static bool src_distinct_removed(Parser *p) {
+  return (is(p, "distinct") && src_next_is(p, "type")) ||
+         (is(p, "nocopy") && (src_next_is(p, "distinct") || src_next_is(p, "type")));
 }
 static bool src_align_start(Parser *p) {
   return is(p, "align") && src_next_is(p, "(");
@@ -118,13 +117,13 @@ static uint32_t src_const(Parser *p) {
 }
 static uint32_t src_alias(Parser *p) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
-  bool nocopy = take(p, "nocopy");
-  bool distinct = take(p, "distinct");
-  if (nocopy && !distinct) fail(p, start, "nocopy needs a distinct type: write `nocopy distinct type Name = T`");
+  if (src_distinct_removed(p)) {
+    fail(p, start, "distinct type was removed: use a single-field struct (or nocopy struct) instead");
+    return NONE;
+  }
   expect(p, "type"); append(p, &first, &last, name(p));
   expect(p, "="); append(p, &first, &last, type(p));
-  return mark(p, src_node(p, SRC_ALIAS, start, src_end(p, last, start), first),
-              (distinct ? EXP_DISTINCT : 0) | (nocopy ? EXP_NOCOPY : 0));
+  return src_node(p, SRC_ALIAS, start, src_end(p, last, start), first);
 }
 static uint32_t src_block(Parser *p);
 static uint32_t src_statement(Parser *p);
@@ -205,15 +204,8 @@ static uint32_t src_for(Parser *p) {
       if (index != NONE) append(p, &cf, &cl, index);
       if (bound_type != NONE) append(p, &cf, &cl, bound_type);
       if (is(p, "#reverse")) {
-        uint32_t reverse_start = p->token.start; lex(p); expect(p, "(");
-        bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
-        ++p->bracket_depth;
-        if (is(p, "#step")) return src_step_removed(p);
-        uint32_t value = src_range(p, false);
-        --p->bracket_depth;
-        p->no_struct_literal = prev_no_struct;
-        uint32_t end = p->token.end; expect(p, ")");
-        append(p, &cf, &cl, src_node(p, SRC_REVERSE, reverse_start, end, value));
+        fail(p, p->token.start, "#reverse was removed: write a condition loop, `i := items.len` then `for i > 0 { i -= 1; ... }`");
+        return NONE;
       } else if (is(p, "#step")) return src_step_removed(p);
       else append(p, &cf, &cl, src_range(p, true));
     } else {
@@ -357,7 +349,7 @@ static bool src_expression_builtin(Parser *p) {
 static bool src_expression_start(Parser *p) {
   if (is(p, "return") || is(p, "break") || is(p, "continue") ||
       is(p, "const") || is(p, "for") ||
-      is(p, "defer") || is(p, "errdefer") || is(p, "type") || src_distinct(p) ||
+      is(p, "defer") || is(p, "errdefer") || is(p, "type") || src_distinct_removed(p) ||
       src_is_fail_stmt(p)) return false;
   return is(p, "if") || is(p, "case") || is(p, "try") || p->token.kind == NAME ||
       p->token.kind == NUMBER || p->token.kind == STRING ||
@@ -476,7 +468,7 @@ static uint32_t src_statement_body(Parser *p) {
   if (src_is_region_stmt(p)) return src_region(p);
   if (is(p, "in")) return src_in(p);
   if (is(p, "const")) return src_const(p);
-  if (is(p, "type") || src_distinct(p)) return src_alias(p);
+  if (is(p, "type") || src_distinct_removed(p)) return src_alias(p);
   if (is(p, "#panic")) return src_panic(p);
   if (is(p, "#assert")) return src_assert(p);
   if (is(p, "defer") || is(p, "errdefer")) {
@@ -486,7 +478,7 @@ static uint32_t src_statement_body(Parser *p) {
       unsigned kind = p->tree->nodes[child].kind;
       if (kind != SRC_BLOCK && kind != EXP_CALL && kind != EXP_CATCH && kind != SRC_ASSIGNMENT &&
           kind != SRC_IF && kind != SRC_CASE && kind != SRC_FOR &&
-          kind != SRC_PANIC && kind != EXP_ASM && kind != EXP_CLEAR && kind != EXP_ADOPT &&
+          kind != SRC_PANIC && kind != EXP_ASM && kind != EXP_CLEAR &&
           kind != EXP_PUSH && kind != EXP_DELETE && kind != EXP_RESERVE && kind != EXP_UPSERT &&
           kind != EXP_TIE && kind != EXP_RACE_SYNC)
         fail(p, start, "invalid deferred statement");
@@ -558,7 +550,7 @@ static uint32_t src_statement_body(Parser *p) {
   }
   if (p->tree->nodes[value].kind != EXP_CALL && p->tree->nodes[value].kind != EXP_ASM &&
       p->tree->nodes[value].kind != EXP_TRY && p->tree->nodes[value].kind != EXP_CATCH &&
-      p->tree->nodes[value].kind != EXP_CLEAR && p->tree->nodes[value].kind != EXP_ADOPT &&
+      p->tree->nodes[value].kind != EXP_CLEAR &&
       p->tree->nodes[value].kind != EXP_PUSH && p->tree->nodes[value].kind != EXP_DELETE &&
       p->tree->nodes[value].kind != EXP_RESERVE &&
       p->tree->nodes[value].kind != EXP_UPSERT &&
@@ -814,9 +806,7 @@ static uint32_t src_struct(Parser *p) {
     while (take(p, ",") && !p->tree->error) append(p, &mf, &ml, name(p));
     append(p, &mf, &ml, src_qualifier(p));
     if (take(p, ":")) {
-      uint32_t bw_start = p->token.start;
-      uint32_t bw_expr = expression(p, 0);
-      append(p, &mf, &ml, src_node(p, SRC_BITWIDTH, bw_start, src_end(p, bw_expr, bw_start), bw_expr));
+      fail(p, p->token.start, "bitfields were removed: use a packed struct integer field with explicit shifts and masks");
     }
     if (take(p, "=")) append(p, &mf, &ml, expression(p, 0));
     append(p, &first, &last, src_node(p, SRC_STRUCT_MEMBER, begin, src_end(p, ml, begin), mf));
@@ -862,9 +852,9 @@ static uint32_t src_enum(Parser *p) {
 static bool src_export(Parser *p) { return is(p, "export"); }
 static bool src_declaration_keyword(Parser *p) {
   return is(p, "fn") || is(p, "pub") || is(p, "const") || is(p, "extern") || src_export(p) ||
-      is(p, "struct") || src_packed(p) || src_nocopy(p) || src_nocopy_enum(p) || src_nocopy_alias(p) ||
+      is(p, "struct") || src_packed(p) || src_nocopy(p) || src_nocopy_enum(p) ||
       src_align_start(p) || is(p, "enum") || is(p, "type") ||
-      src_distinct(p) || is(p, "use");
+      src_distinct_removed(p) || is(p, "use");
 }
 static uint32_t src_use(Parser *p) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
@@ -929,7 +919,7 @@ static uint32_t src_declaration(Parser *p) {
   } else if (is(p, "struct") || src_packed(p) || src_nocopy(p)) { align_allowed = true; child = src_struct(p); }
   else if (is(p, "enum") || src_nocopy_enum(p)) child = src_enum(p);
   else if (is(p, "const")) { align_allowed = true; child = src_const(p); }
-  else if (is(p, "type") || src_distinct(p) || src_nocopy_alias(p)) child = src_alias(p);
+  else if (is(p, "type") || src_distinct_removed(p)) child = src_alias(p);
   else if (!public && is(p, "use")) child = src_use(p);
   else if (!public && is(p, "#assert")) child = src_assert(p);
   else if (!public && (is(p, "import") || is(p, "package")) &&
@@ -970,7 +960,7 @@ bool exp_parse_source_with_options(const char *source, size_t length, ExpTree *t
   const char *nul = length ? memchr(source, '\0', length) : NULL;
   if (nul) { fail(&p, (uint32_t)(nul - source), "unexpected character"); return false; }
   if (!tree->capacity && length >= 512) {
-    size_t est = length / 8;
+    size_t est = length / 5;
     if (est < 64) est = 64;
     if (est > (1u << 20)) est = 1u << 20;
     ExpNode *pre = malloc(est * sizeof(ExpNode));
@@ -1006,7 +996,8 @@ bool exp_parse_source_with_options(const char *source, size_t length, ExpTree *t
    they must not overwrite the parent or field role of a retained child. */
 static bool finish_tree(Parser *p, uint32_t root) {
   ExpTree *tree = p->tree;
-  uint32_t id = root;
+  uint32_t id = root, depth = 0, max_depth = 0;
+  bool has_reflection = false;
   tree->nodes[root].parent = NONE;
   for (;;) {
     ExpNode *n = &tree->nodes[id];
@@ -1015,6 +1006,9 @@ static bool finish_tree(Parser *p, uint32_t root) {
       ExpNode *c = &tree->nodes[child];
       if (!charge(p, 1, c->start)) return false;
       c->parent = id;
+      if (c->kind == EXP_TYPEOF ||
+          (c->kind == EXP_NAME && c->start < p->length && p->text[c->start] == '#'))
+        has_reflection = true;
       switch (n->kind) {
       case EXP_CALL:
         if (child != n->first) c->field = EXP_ROLE_CALL_ARGS;
@@ -1037,14 +1031,25 @@ static bool finish_tree(Parser *p, uint32_t root) {
       default: break;
       }
     }
-    if (n->first != NONE) { id = n->first; continue; }
+    if (n->first != NONE) {
+      id = n->first;
+      depth += 1u + !!(tree->nodes[id].flags & EXP_PRIMARY);
+      if (depth > max_depth) max_depth = depth;
+      continue;
+    }
     while (id != root && tree->nodes[id].next == NONE) {
       if (!charge(p, 1, tree->nodes[id].start)) return false;
+      depth -= 1u + !!(tree->nodes[id].flags & EXP_PRIMARY);
       id = tree->nodes[id].parent;
     }
     if (id == root) break;
+    depth -= 1u + !!(tree->nodes[id].flags & EXP_PRIMARY);
     id = tree->nodes[id].next;
+    depth += 1u + !!(tree->nodes[id].flags & EXP_PRIMARY);
+    if (depth > max_depth) max_depth = depth;
   }
+  tree->max_depth = max_depth;
+  tree->has_reflection = has_reflection;
   return true;
 }
 

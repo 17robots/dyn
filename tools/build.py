@@ -71,25 +71,41 @@ def compiler_objects(kind, optimize, extra_sources=(), extra_inputs=()):
     for source in [*sources, *extra_sources]:
         name = f'obj/{kind}/{source.stem}.o'
         add(name, [source, *headers, *extra_inputs],
-            [*cc, *object_cppflags, *cflags, *optimize, f'-I{COMPILER}/src', '-c', source, '-o', BUILD/name])
+            [*cc, *object_cppflags, *cflags, *optimize, '-DDYN_COMPILER_BUILD', f'-I{COMPILER}/src', '-c', source, '-o', BUILD/name])
         names.append(name)
     return names
 
-def compiler_link(name, objects):
+def compiler_link(name, objects, extra_flags=()):
     add(name, [BUILD/o for o in objects],
-        [*cc, *cflags, *[BUILD/o for o in objects], *link_cppflags, '-pthread', '-o', BUILD/name],
+        [*cc, *cflags, *extra_flags, *[BUILD/o for o in objects], *link_cppflags, '-pthread', '-o', BUILD/name],
         objects)
+
+def release_flags():
+    flags_out = ['-O3', '-g0']
+    if os.environ.get('DYN_NO_LTO') == '1' or sys.platform == 'win32':
+        return flags_out, ['-O3']
+    if any(f.startswith('-fsanitize') for f in cflags):
+        return flags_out, ['-O3']
+    try:
+        ver = subprocess.check_output([*cc, '--version'], text=True, stderr=subprocess.STDOUT).lower()
+    except OSError:
+        return flags_out, ['-O3']
+    if 'clang' in ver:
+        return ['-O3', '-flto=thin', '-g0'], ['-O3', '-flto=thin']
+    if 'gcc' in ver or 'free software foundation' in ver:
+        return ['-O3', '-flto=auto', '-g0'], ['-O3', '-flto=auto']
+    return flags_out, ['-O3']
 
 # Native emission also bootstraps portable runtime support on every host.
 backend = COMPILER/'src/backend'
 native_sources = [backend/'compiler.c', backend/'dwarf.c']
-native_inputs = [backend/'vector.inc', backend/'allocation.inc', backend/'driver.c', backend/'isa.inc', backend/'a64.inc', backend/'rv64.inc', backend/'rv32.inc', backend/'t32.inc', COMPILER/'src/elf_class.h',
+native_inputs = [backend/'driver.c', backend/'isa.inc', backend/'a64.inc', backend/'rv64.inc', backend/'rv32.inc', backend/'t32.inc', COMPILER/'src/elf_class.h',
                  backend/'coff.inc', backend/'macho.inc', backend/'reachability.inc', backend/'ssa.inc', backend/'ssa_a64.inc', backend/'ssa_rv64.inc', backend/'ssa_32.inc',
                  backend/'ssa_simd.inc', backend/'ssa_simd_emit.inc', backend/'ssa_simd_promote.inc',
                  backend/'elf64.h', backend/'output.h', backend/'dwarf.h']
-# The shipped compiler carries symbols but no DWARF: 1 MB instead of 4.6 MB.
-# Debug the unoptimized build/dyn instead.
-compiler_link('dyn-release', compiler_objects('release', ['-O2', '-g0'], native_sources, native_inputs))
+# The shipped compiler carries symbols but no DWARF; debug the unoptimized build/dyn instead.
+rel_compile_flags, rel_link_flags = release_flags()
+compiler_link('dyn-release', compiler_objects('release', rel_compile_flags, native_sources, native_inputs), rel_link_flags)
 compiler_link('dyn', compiler_objects('debug', [], native_sources, native_inputs))
 
 # Runtime objects are portable build products: no target C compiler/assembler.

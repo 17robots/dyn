@@ -113,7 +113,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-function-alignment-') as directory:
                             ('debug', ['--debug']),
                             ('dwarf', ['--release', '--opt-level', '3', '--debug-info'])]:
             output = work/(target+'-'+mode)
-            run(DYN, 'build', module, '--backend', 'native', '--shared', '--no-link', '--emit-object',
+            run(DYN, 'build', module, '--shared', '--no-link', '--emit-object',
                 '--no-cache', '--quiet', '--target', target, '--output', output, *flags)
             data = output.with_suffix('.o').read_bytes()
             objects[mode] = data

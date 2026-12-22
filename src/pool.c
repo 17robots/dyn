@@ -60,7 +60,7 @@ unsigned dyn_pool_online(void) {
   if (v) return v;
   long online = sysconf(_SC_NPROCESSORS_ONLN);
   v = online > 1 ? (unsigned)online : 1;
-  if (v > 8) v = 8;
+  if (v > 12) v = 12;
   atomic_store_explicit(&cached, v, memory_order_relaxed);
   return v;
 }

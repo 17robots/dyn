@@ -11,9 +11,9 @@ call.
 
 Checked:
 - x86-64: output of a loop that keeps values live across expansions that
-  write rcx, rdx and r8-r11 matches the tree emitter (DYN_NO_SSA=1) and a
-  debug build; main calls neither `mix`, `raw0` nor `raw3` and runs
-  `syscall` itself; `third_on_stack` is still called;
+  write rcx, rdx and r8-r11 matches a debug build; main calls neither `mix`,
+  `raw0` nor `raw3` and runs `syscall` itself; `third_on_stack` is still
+  called;
 - aarch64 and riscv64 under qemu-user, when installed: raw0 and raw3 expand
   (`svc` / `ecall` in main) and the program still writes and exits right."""
 import os
@@ -128,9 +128,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-asm-call-inline-') as temporary:
         source = work / 'main.dyn'
         source.write_text(SOURCE)
         outputs = {}
-        for label, compiler, flags, extra in (('release', DYN, ['--release'], {}), ('tree', DYN, ['--release'], {'DYN_NO_SSA': '1'}),
-                                              ('debug', DEBUG, [], {})):
-            build(compiler, source, work / label, *flags, env=dict(os.environ, **extra))
+        for label, compiler, flags in (('release', DYN, ['--release']), ('debug', DEBUG, [])):
+            build(compiler, source, work / label, *flags)
             run = subprocess.run([str(work / label)], capture_output=True, text=True, timeout=30)
             assert run.returncode == 0, (label, run.returncode, run.stderr)
             outputs[label] = run.stdout

@@ -27,7 +27,7 @@ Tasks are saved in `./todo.txt`, or the file named by `TODO_FILE`. See
 - **A parser that fails.** `parse_task` returns `Task!parse.ParseErr`, like
   the std parsers: `fail .Invalid(offset)` gives the byte where the line went
   wrong. `parse.value<u64>` reports bad numbers the same way.
-- **An error enum of your own.** `load` returns `!(io.IoErr | StoreErr)`:
+- **An error enum of your own.** `load` returns `!io.IoErr | StoreErr`:
   either the read failed, or `StoreErr.BadLine` names the line that is not a
   task. `report` uses `case` to print each kind. `save` returns `!io.IoErr`:
   `try` stops it at a failed write, before the rename.

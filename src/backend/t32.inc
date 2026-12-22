@@ -274,10 +274,6 @@ static void t32_test(BackendContext *c, Reg r) {
 static void t32_compare(BackendContext *c, Reg left, Reg right) {
   t32_compare_regs(c,t32_lo[left],t32_high(c,left,T32_T1),t32_lo[right],t32_high(c,right,T32_T2));
 }
-static void t32_compare_frame(BackendContext *c, uint32_t offset) {
-  t32_frame(c,T32_LDR,T32_T1,offset); t32_to_s2(c,T32_LOW_A,0,T32_T1);
-  t32_frame(c,T32_LDR,T32_T1,offset+4); t32_to_s2(c,T32_HIGH_A,4,T32_T1);
-}
 static void t32_set(BackendContext *c, Cond cond) {
   unsigned arm = t32_condition(c,cond);
   t32_li(c,0,0); t32_it(c,arm); t32_li(c,0,1); t32_li(c,4,0);
@@ -321,38 +317,7 @@ static void t32_store_value(BackendContext *c, unsigned bits) {
   if (bits >= 64) t32_mem(c,T32_STR,4,9,4);
 }
 /* R10 <- size bytes at [R11 + offset], zero-extended, one byte at a time. */
-static void t32_load_chunk(BackendContext *c, unsigned offset, unsigned size) {
-  t32_li(c,8,0); t32_li(c,T32_T1,0);
-  for (unsigned i = 0; i < size; ++i) {
-    unsigned into = i < 4 ? 8 : T32_T1;
-    t32_mem(c,T32_LDRB,T32_T2,9,offset+i);
-    t32_dp(c,T32_ORR,false,into,into,T32_T2,T32_LSL,8*(i%4));
-  }
-  t32_to_s(c,t32_hi[R_10],T32_T1);
-}
 /* [DI + offset] <- the low bytes of R10. */
-static void t32_store_chunk(BackendContext *c, unsigned offset, unsigned bytes) {
-  if (bytes > 4) t32_from_s(c,T32_T1,t32_hi[R_10]);
-  for (unsigned j = 0; j < bytes; ++j) {
-    unsigned from = j < 4 ? 8 : T32_T1;
-    t32_shift_imm(c,T32_LSR,T32_T2,from,8*(j%4));
-    t32_mem(c,T32_STRB,T32_T2,6,offset+j);
-  }
-}
-static void t32_test_mask(BackendContext *c, uint32_t mask) {
-  t32_li(c,T32_T1,mask); T32_OP(T32_AND,T32_T1,0,T32_T1); t32_li(c,T32_T2,0);
-  t32_compare_regs(c,T32_T1,T32_T2,T32_T2,T32_T2);
-}
-static void t32_compare_small(BackendContext *c, Reg r, int value) {
-  unsigned h = t32_high(c,r,T32_T1);
-  t32_li(c,T32_T2,(uint32_t)value); t32_to_s2(c,T32_LOW_A,t32_lo[r],T32_T2);
-  t32_li(c,T32_T2,value < 0 ? UINT32_MAX : 0); t32_to_s2(c,T32_HIGH_A,h,T32_T2);
-}
-static bool t32_compare_immediate(BackendContext *c, uint64_t value) {
-  t32_li(c,T32_T1,(uint32_t)value); t32_li(c,T32_T2,(uint32_t)(value >> 32));
-  t32_compare_regs(c,0,4,T32_T1,T32_T2);
-  return true;
-}
 enum { T32_UDIV, T32_UREM, T32_SDIV, T32_SREM };
 static void t32_helper(BackendContext *c, unsigned runtime, uint32_t mode) { t32_li(c,T32_T1,mode); runtime_call(c,runtime); }
 static void t32_divide(BackendContext *c, bool sign, bool remainder) {
@@ -405,17 +370,12 @@ static void t32_alu(BackendContext *c, int op, Reg to, Reg from) {
   }
   t32_set_high(c,to,h1);
 }
-static void t32_add_immediate(BackendContext *c, uint32_t n) {
-  if (!n) return;
-  t32_li(c,T32_T1,n); T32_OPS(T32_ADD,0,0,T32_T1); t32_dpi(c,T32_ADC,false,4,4,0);
-}
 static void t32_scale(BackendContext *c, Reg r, uint32_t n) {
   unsigned lo = t32_lo[r], h = t32_high(c,r,T32_T2);
   t32_li(c,T32_ADDRESS,n); t32_mul(c,h,h,T32_ADDRESS);
   t32_umull(c,lo,T32_T1,lo,T32_ADDRESS); T32_OP(T32_ADD,h,h,T32_T1);
   t32_set_high(c,r,h);
 }
-static void t32_small_immediate(BackendContext *c, Reg r, uint32_t n) { t32_li(c,t32_lo[r],n); t32_high_imm(c,r,0); }
 /* Argument register cls <- the stack slot at byte offset. GP classes with bit
    5 set are register pairs; 8-15 are d registers and 16-31 s registers. */
 static void t32_argument_load(BackendContext *c, int cls, uint32_t offset) {
@@ -434,15 +394,6 @@ static void t32_call_stack(BackendContext *c, uint32_t offset) {
 static void t32_a_to_float(BackendContext *c) { if (c->soft_float) { t32_mv(c,1,4); return; } t32_to_d(c,0,0,4); }
 /* Descriptors in memory: slices hold a 32-bit pointer and length, any a
    64-bit type identifier and a 32-bit pointer at offset 8. */
-static void t32_load_descriptor(BackendContext *c, bool any) {
-  if (any) { t32_mem(c,T32_LDR,1,0,8); t32_mem(c,T32_LDR,4,0,4); t32_mem(c,T32_LDR,0,0,0); }
-  else { t32_mem(c,T32_LDR,1,0,4); t32_mem(c,T32_LDR,0,0,0); t32_li(c,4,0); }
-  t32_high_imm(c,R_D,0);
-}
-static void t32_store_descriptor(BackendContext *c, bool any) {
-  t32_mem(c,T32_STR,0,9,0);
-  if (any) { t32_mem(c,T32_STR,4,9,4); t32_mem(c,T32_STR,1,9,8); } else t32_mem(c,T32_STR,1,9,4);
-}
 static void t32_soft_helper(BackendContext *c, unsigned runtime, bool input32,
                             bool binary, bool result32) {
   bare_stack_check(c,16);
@@ -608,17 +559,6 @@ static void t32_copy(BackendContext *c, uint32_t size) {
   t32_back(c,next,T32_AL);
   t32_land(c,done); t32_land(c,back_done);
 }
-static void t32_step(BackendContext *c, int delta) {
-  t32_dpi(c,delta > 0 ? T32_ADD : T32_SUB,true,0,0,1); t32_dpi(c,delta > 0 ? T32_ADC : T32_SBC,false,4,4,0);
-}
-static void t32_add_frame(BackendContext *c, uint32_t offset) {
-  t32_frame(c,T32_LDR,T32_T1,offset); t32_frame(c,T32_LDR,T32_T2,offset+4);
-  T32_OPS(T32_ADD,0,0,T32_T1); T32_OP(T32_ADC,4,4,T32_T2);
-}
-static void t32_store_result_pointer(BackendContext *c, uint32_t offset) {
-  t32_frame(c,T32_STR,0,offset); t32_li(c,T32_T1,0); t32_frame(c,T32_STR,T32_T1,offset+4);
-}
-static void t32_result_pointer(BackendContext *c, uint32_t offset) { t32_frame_address(c,0,offset); }
 /* Bank offsets of an incoming argument class: low and high words. */
 static void t32_bank(int cls, int32_t *low, int32_t *high) {
   if (cls & 32) { int k = cls & 31; *low = k * 8; *high = (k + 1) * 8; return; }
@@ -626,28 +566,11 @@ static void t32_bank(int cls, int32_t *low, int32_t *high) {
   if (cls >= 8) { *low = 64 + (cls - 8) * 8; *high = *low + 4; return; }
   *low = cls * 8; *high = -1;
 }
-static void t32_store_argument(BackendContext *c, int cls, uint32_t offset) {
-  if (c->soft_float && !(cls & 32) && cls >= 8) { c->text.failed = true; return; }
-  int32_t low, high; t32_bank(cls,&low,&high);
-  t32_mem(c,T32_LDR,T32_T1,T32_SP,low); t32_frame(c,T32_STR,T32_T1,offset);
-  if (high >= 0) t32_mem(c,T32_LDR,T32_T1,T32_SP,high); else t32_li(c,T32_T1,0);
-  t32_frame(c,T32_STR,T32_T1,offset+4);
-}
 static void t32_argument_to_a(BackendContext *c, int cls) {
   if (c->soft_float && !(cls & 32) && cls >= 8) { c->text.failed = true; return; }
   int32_t low, high; t32_bank(cls,&low,&high);
   t32_mem(c,T32_LDR,0,T32_SP,low);
   if (high >= 0) t32_mem(c,T32_LDR,4,T32_SP,high); else t32_li(c,4,0);
-}
-static size_t t32_once(BackendContext *c) {
-  t32_mem(c,T32_LDRB,T32_T1,0,0); t32_li(c,T32_T2,0); t32_compare_regs(c,T32_T1,T32_T2,T32_T2,T32_T2);
-  size_t done = t32_branch(c,CC_NE);
-  t32_li(c,T32_T1,1); t32_mem(c,T32_STRB,T32_T1,0,0);
-  return done;
-}
-static void t32_compare_top(BackendContext *c) {
-  t32_mem(c,T32_LDR,T32_T1,T32_SP,0); t32_to_s2(c,T32_LOW_A,0,T32_T1);
-  t32_mem(c,T32_LDR,T32_T1,T32_SP,4); t32_to_s2(c,T32_HIGH_A,4,T32_T1);
 }
 /* Runtime routines that take (pointer, u64): the u64 goes in r2:r3. */
 static void t32_runtime_arguments(BackendContext *c, unsigned runtime) {

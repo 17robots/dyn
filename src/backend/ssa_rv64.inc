@@ -252,7 +252,7 @@ static void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   uint32_t id = block->values.items[*k];
   SsaValue *v = &s->values[id];
   e->check_origin = v->check_origin;
-  e->check_pos = v->pos;
+  e->check_pos = ssa_value_pos(s, id);
   if (v->dead && v->op != SO_CALL) return;
   unsigned d;
   uint64_t c;

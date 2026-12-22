@@ -1,5 +1,5 @@
 /* Stage 1 lowering pass for built-in regions (`region`, `in`, `in region`,
-   `#alloc`, `#clear`, `#adopt`, `#clone`, struct-owned `region` auto-release,
+   `#alloc`, `#clear`, `#clone`, struct-owned `region` auto-release,
    and auto-pinning reads of `region`-owning structs).
 
    Runs after sema and before `sema_lower_errors_all`, rewriting every region
@@ -23,14 +23,11 @@ typedef struct {
   uint32_t fn_unpin;
   uint32_t fn_alloc;
   uint32_t fn_try_alloc;
-  uint32_t fn_set_small_pages;
-  uint32_t fn_set_huge_pages;
   uint32_t fn_set_zero_on_exit;
   uint32_t fn_alloc_buf;
   uint32_t fn_realloc_buf;
   uint32_t fn_free_buf;
   uint32_t fn_clear;
-  uint32_t fn_adopt;
   uint32_t fn_clone_bytes;
   uint32_t fn_memmove;
   uint32_t fn_map_seed;
@@ -300,6 +297,31 @@ static void rl_emit_slice_parts(RegLower *rl, ErrStmtBuf *pre, DynExprId slice_e
   *out_len = rl_name(rl, len_loc, DYN_TYPE_USIZE, span);
 }
 
+static void rl_format_default_label(const RegLower *rl, DynSpan span, char *buf, size_t cap) {
+  const char *path = NULL;
+  unsigned line = 0, col = 0;
+  dyn_source_location(rl->s, span.start_byte, &path, &line, &col);
+  if (path) {
+    const char *slash = strrchr(path, '/');
+    if (slash && slash[1]) path = slash + 1;
+  }
+  const char *fname = NULL;
+  size_t flen = 0;
+  if (rl->fn_id < rl->a->function_count) {
+    DynSpan fn_sp = rl->a->functions[rl->fn_id].name;
+    if (fn_sp.end_byte > fn_sp.start_byte) {
+      fname = rl->s->text + fn_sp.start_byte;
+      flen = fn_sp.end_byte - fn_sp.start_byte;
+      size_t pre = dyn_module_prefix_length(fname, flen);
+      fname += pre;
+      flen -= pre;
+    }
+  }
+  if (fname && flen)
+    snprintf(buf, cap, "%s:%u (%.*s)", path ? path : "region", line, (int)flen, fname);
+  else
+    snprintf(buf, cap, "%s:%u", path ? path : "region", line);
+}
 static void rl_emit_default_label(RegLower *rl, ErrStmtBuf *pre, const char *text, DynSpan span,
                                   DynExprId *out_ptr, DynExprId *out_len) {
   size_t n = text ? strlen(text) : 0;
@@ -420,19 +442,16 @@ static void rl_emit_destroy_place(RegLower *rl, ErrStmtBuf *out, DynExprId ptr_e
   }
 }
 
-/* Extracts named options (`block:`, `limit:`, `label:`, `from:`, `small_pages:`,
-   `huge_pages:`, `zero_on_exit:`) from a `DYN_EXPR_REGION_CONFIG` node. */
+/* Extracts named options (`block:`, `limit:`, `label:`, `from:`, `zero_on_exit:`)
+   from a `DYN_EXPR_REGION_CONFIG` node. */
 static void rl_extract_options(RegLower *rl, ErrStmtBuf *pre, DynExprId cfg_id,
                                const char *default_label, DynSpan span,
                                DynExprId *out_block, DynExprId *out_limit,
                                DynExprId *out_lptr, DynExprId *out_llen,
-                               DynExprId *out_from, DynExprId *out_small_pages,
-                               DynExprId *out_huge_pages, DynExprId *out_zero_on_exit) {
+                               DynExprId *out_from, DynExprId *out_zero_on_exit) {
   if (out_block) *out_block = rl_int(rl, DYN_TYPE_USIZE, 0, span);
   if (out_limit) *out_limit = rl_int(rl, DYN_TYPE_USIZE, 0, span);
   if (out_from) *out_from = rl_nil(rl, DYN_TYPE_RAWPTR, span);
-  if (out_small_pages) *out_small_pages = DYN_NO_EXPR;
-  if (out_huge_pages) *out_huge_pages = DYN_NO_EXPR;
   if (out_zero_on_exit) *out_zero_on_exit = DYN_NO_EXPR;
   DynExprId label_expr = DYN_NO_EXPR;
 
@@ -448,10 +467,6 @@ static void rl_extract_options(RegLower *rl, ErrStmtBuf *pre, DynExprId cfg_id,
         if (out_limit) *out_limit = val;
       } else if (span_is(item.name, rl->s, "label")) {
         label_expr = val;
-      } else if (span_is(item.name, rl->s, "small_pages")) {
-        if (out_small_pages) *out_small_pages = val;
-      } else if (span_is(item.name, rl->s, "huge_pages")) {
-        if (out_huge_pages) *out_huge_pages = val;
       } else if (span_is(item.name, rl->s, "zero_on_exit")) {
         if (out_zero_on_exit) *out_zero_on_exit = val;
       } else if (span_is(item.name, rl->s, "from")) {
@@ -613,7 +628,7 @@ static bool rl_expr_mutates_local(const DynAstProgram *a, DynExprId id, uint32_t
   if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 64) return false;
   const DynAstExpr *e = &a->expressions[id];
   if ((e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS) ||
-      e->kind == DYN_EXPR_TAKE || e->kind == DYN_EXPR_CLEAR || e->kind == DYN_EXPR_ADOPT ||
+      e->kind == DYN_EXPR_TAKE || e->kind == DYN_EXPR_CLEAR ||
       e->kind == DYN_EXPR_PUSH || e->kind == DYN_EXPR_POP || e->kind == DYN_EXPR_DELETE ||
       e->kind == DYN_EXPR_RESERVE || e->kind == DYN_EXPR_UPSERT) {
     if (rl_root_local(a, e->left) == loc) return true;
@@ -799,15 +814,15 @@ static DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
   DynSpan span = e.span;
 
   if (e.kind == DYN_EXPR_REGION_CONFIG) {
-    DynExprId blk, lim, lptr, llen, from, sp, hp, zoe;
-    rl_extract_options(rl, pre, id, "region", span, &blk, &lim, &lptr, &llen, &from, &sp, &hp, &zoe);
+    DynExprId blk, lim, lptr, llen, from, zoe;
+    char default_lbl[160];
+    rl_format_default_label(rl, span, default_lbl, sizeof(default_lbl));
+    rl_extract_options(rl, pre, id, default_lbl, span, &blk, &lim, &lptr, &llen, &from, &zoe);
     DynExprId args[5] = {blk, lim, lptr, llen, from};
     DynExprId raw = rl_call(rl, rl->fn_new, args, 5, DYN_TYPE_RAWPTR, span);
-    if (sp != DYN_NO_EXPR || hp != DYN_NO_EXPR || zoe != DYN_NO_EXPR) {
+    if (zoe != DYN_NO_EXPR) {
       uint32_t hloc = rl_new_local(rl, DYN_TYPE_RAWPTR);
       el_buf_push(pre, rl_stmt_local(rl, hloc, DYN_TYPE_RAWPTR, raw, span), rl->a);
-      rl_emit_region_flag(rl, pre, rl->fn_set_small_pages, rl_name(rl, hloc, DYN_TYPE_RAWPTR, span), sp, span);
-      rl_emit_region_flag(rl, pre, rl->fn_set_huge_pages, rl_name(rl, hloc, DYN_TYPE_RAWPTR, span), hp, span);
       rl_emit_region_flag(rl, pre, rl->fn_set_zero_on_exit, rl_name(rl, hloc, DYN_TYPE_RAWPTR, span), zoe, span);
       return rl_cast(rl, rl_name(rl, hloc, DYN_TYPE_RAWPTR, span), DYN_TYPE_REGION, span);
     }
@@ -1420,14 +1435,6 @@ static DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
     return rl_map_insert_or_upsert(rl, pre, ptr_e, key_e, init_e, true, span);
   }
 
-  if (e.kind == DYN_EXPR_ADOPT) {
-    DynExprId outer = rl_lower_expr(rl, pre, e.left);
-    DynExprId inner = rl_lower_expr(rl, pre, e.right);
-    DynType rptr = sema_intern_pointer(rl->a, DYN_TYPE_RAWPTR, false);
-    DynExprId args[2] = {rl_cast(rl, outer, rptr, span), rl_cast(rl, inner, rptr, span)};
-    return rl_call(rl, rl->fn_adopt, args, 2, DYN_TYPE_VOID, span);
-  }
-
   if (e.kind == DYN_EXPR_CLONE) {
     DynExprId src = rl_lower_expr(rl, pre, e.left);
     if (dyn_array_info(rl->a, e.type)) {
@@ -1649,7 +1656,6 @@ static bool rl_expr_may_release(const DynAstProgram *a, DynExprId id, unsigned d
   case DYN_EXPR_CALL:
   case DYN_EXPR_INDIRECT_CALL:
   case DYN_EXPR_CLEAR:
-  case DYN_EXPR_ADOPT:
   case DYN_EXPR_TAKE:
   case DYN_EXPR_TRY:
   case DYN_EXPR_CATCH:
@@ -1695,7 +1701,7 @@ static bool rl_expr_uses_local(const DynAstProgram *a, DynExprId id, uint32_t li
    bulk copy loop (which SSA lowers to SO_COPYN / rep movsb) + length bump. */
 static bool rl_try_bulk_push_for(RegLower *rl, uint32_t stmt_id, ErrStmtBuf *dst) {
   DynAstStmt st = rl->a->statements[stmt_id];
-  if (st.kind != DYN_STMT_FOR || st.for_range || st.for_reverse || st.for_pointer ||
+  if (st.kind != DYN_STMT_FOR || st.for_range || st.for_pointer ||
       st.for_index || st.for_broken || st.body_count != 1 || st.target == DYN_NO_EXPR ||
       st.local_id == UINT32_MAX)
     return false;
@@ -1955,17 +1961,14 @@ static void rl_lower_stmt(RegLower *rl, uint32_t stmt_id, ErrStmtBuf *out) {
     rl_mark_skip_drop(rl, st.local_id);
     el_buf_push(&block, rl_stmt_local(rl, st.local_id, DYN_TYPE_REGION, hdr_ptr, span), rl->a);
 
-    char default_lbl[128];
+    char default_lbl[160];
     if (st.name.end_byte > st.name.start_byte) {
       size_t n = st.name.end_byte - st.name.start_byte;
       if (n >= sizeof(default_lbl)) n = sizeof(default_lbl) - 1;
       memcpy(default_lbl, rl->s->text + st.name.start_byte, n);
       default_lbl[n] = 0;
     } else {
-      const char *path = NULL;
-      unsigned line = 0, col = 0;
-      dyn_source_location(rl->s, span.start_byte, &path, &line, &col);
-      snprintf(default_lbl, sizeof(default_lbl), "%s:%u", path ? path : "region", line);
+      rl_format_default_label(rl, span, default_lbl, sizeof(default_lbl));
     }
 
     DynExprId reg_raw = rl_cast(rl, rl_name(rl, st.local_id, DYN_TYPE_REGION, span), DYN_TYPE_RAWPTR, span);
@@ -1982,7 +1985,7 @@ static void rl_lower_stmt(RegLower *rl, uint32_t stmt_id, ErrStmtBuf *out) {
       rl_emit_slice_parts(rl, &block, buf_expr, DYN_TYPE_U8, false, span, &bptr, &blen);
       if (rl->a->expressions[st.expression].kind == DYN_EXPR_REGION_CONFIG) {
         rl_extract_options(rl, &block, st.expression, default_lbl, span,
-                           NULL, NULL, &lptr, &llen, NULL, NULL, NULL, &zoe);
+                           NULL, NULL, &lptr, &llen, NULL, &zoe);
       } else {
         rl_emit_default_label(rl, &block, default_lbl, span, &lptr, &llen);
       }
@@ -1993,18 +1996,10 @@ static void rl_lower_stmt(RegLower *rl, uint32_t stmt_id, ErrStmtBuf *out) {
         rl_emit_region_flag(rl, &block, rl->fn_set_zero_on_exit, z_hdr, zoe, span);
       }
     } else {
-      DynExprId blk, lim, lptr, llen, from, sp, hp, zoe;
-      rl_extract_options(rl, &block, st.expression, default_lbl, span, &blk, &lim, &lptr, &llen, &from, &sp, &hp, &zoe);
+      DynExprId blk, lim, lptr, llen, from, zoe;
+      rl_extract_options(rl, &block, st.expression, default_lbl, span, &blk, &lim, &lptr, &llen, &from, &zoe);
       DynExprId args[6] = {reg_raw, blk, lim, lptr, llen, from};
       el_buf_push(&block, rl_stmt_expr(rl, rl_call(rl, rl->fn_init, args, 6, DYN_TYPE_VOID, span), span), rl->a);
-      if (sp != DYN_NO_EXPR) {
-        DynExprId sp_hdr = rl_cast(rl, rl_name(rl, st.local_id, DYN_TYPE_REGION, span), DYN_TYPE_RAWPTR, span);
-        rl_emit_region_flag(rl, &block, rl->fn_set_small_pages, sp_hdr, sp, span);
-      }
-      if (hp != DYN_NO_EXPR) {
-        DynExprId hp_hdr = rl_cast(rl, rl_name(rl, st.local_id, DYN_TYPE_REGION, span), DYN_TYPE_RAWPTR, span);
-        rl_emit_region_flag(rl, &block, rl->fn_set_huge_pages, hp_hdr, hp, span);
-      }
       if (zoe != DYN_NO_EXPR) {
         DynExprId z_hdr = rl_cast(rl, rl_name(rl, st.local_id, DYN_TYPE_REGION, span), DYN_TYPE_RAWPTR, span);
         rl_emit_region_flag(rl, &block, rl->fn_set_zero_on_exit, z_hdr, zoe, span);
@@ -2046,7 +2041,9 @@ static void rl_lower_stmt(RegLower *rl, uint32_t stmt_id, ErrStmtBuf *out) {
     DynExprId slot_ptr = dyn_type_is_pointer(tt) ? rl_cast(rl, target, rptr, span)
                                                  : rl_cast(rl, rl_addr(rl, target, span), rptr, span);
     DynExprId lptr, llen;
-    rl_emit_default_label(rl, &block, "in", span, &lptr, &llen);
+    char in_lbl[160];
+    rl_format_default_label(rl, span, in_lbl, sizeof(in_lbl));
+    rl_emit_default_label(rl, &block, in_lbl, span, &lptr, &llen);
     DynExprId eargs[3] = {slot_ptr, lptr, llen};
     DynExprId ensured = rl_cast(rl, rl_call(rl, rl->fn_ensure, eargs, 3, DYN_TYPE_RAWPTR, span), DYN_TYPE_REGION, span);
     rl_mark_skip_drop(rl, st.local_id);
@@ -2344,13 +2341,47 @@ static void rl_lower_block(RegLower *rl, uint32_t start, uint32_t count, ErrStmt
   }
 }
 
-static bool rl_block_needs_lowering(const DynAstProgram *a, uint32_t start, uint32_t count, unsigned depth);
+typedef struct {
+  uint8_t *struct_region_field; /* 1 = has direct DYN_TYPE_REGION field */
+  uint8_t *struct_region_drop;  /* 1 = type_has_region_drop(struct) */
+  uint8_t *enum_region_drop;    /* 1 = type_has_region_drop(enum) */
+  size_t struct_count, enum_count;
+} RlLowerCache;
 
-static bool rl_expr_needs_lowering(const DynAstProgram *a, DynExprId id, unsigned depth) {
+static bool rl_type_has_drop_cached(DynAstProgram *a, const RlLowerCache *c, DynType t) {
+  if (t < DYN_TYPE_STRUCT_BASE) return t == DYN_TYPE_REGION;
+  if (t == DYN_TYPE_REGION) return true;
+  if (dyn_type_is_struct(t)) {
+    size_t idx = t - DYN_TYPE_STRUCT_BASE;
+    if (c && idx < c->struct_count) return c->struct_region_drop[idx] != 0;
+    return type_has_region_drop(a, t, 0);
+  }
+  if (dyn_type_is_enum(t)) {
+    size_t idx = t - DYN_TYPE_ENUM_BASE;
+    if (c && idx < c->enum_count) return c->enum_region_drop[idx] != 0;
+    return type_has_region_drop(a, t, 0);
+  }
+  if (dyn_type_is_array(t)) return rl_type_has_drop_cached(a, c, a->arrays[t - DYN_TYPE_ARRAY_BASE].element);
+  return false;
+}
+
+static bool rl_has_region_field_cached(DynAstProgram *a, const RlLowerCache *c, DynType t) {
+  if (t < DYN_TYPE_STRUCT_BASE) return false;
+  t = underlying_type(a, t);
+  if (dyn_type_is_pointer(t)) t = underlying_type(a, a->pointers[t - DYN_TYPE_POINTER_BASE].pointee);
+  if (!dyn_type_is_struct(t)) return false;
+  size_t idx = t - DYN_TYPE_STRUCT_BASE;
+  if (c && idx < c->struct_count) return c->struct_region_field[idx] != 0;
+  return rl_struct_region_field(a, t) != UINT32_MAX;
+}
+
+static bool rl_block_needs_lowering(const DynAstProgram *a, const RlLowerCache *c, uint32_t start, uint32_t count, unsigned depth);
+
+static bool rl_expr_needs_lowering(const DynAstProgram *a, const RlLowerCache *c, DynExprId id, unsigned depth) {
   if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 256) return false;
   const DynAstExpr *e = &a->expressions[id];
   if (e->kind == DYN_EXPR_REGION_CONFIG || e->kind == DYN_EXPR_ALLOC || e->kind == DYN_EXPR_TRY_ALLOC ||
-      e->kind == DYN_EXPR_CLEAR || e->kind == DYN_EXPR_ADOPT || e->kind == DYN_EXPR_CLONE ||
+      e->kind == DYN_EXPR_CLEAR || e->kind == DYN_EXPR_CLONE ||
       e->kind == DYN_EXPR_PUSH || e->kind == DYN_EXPR_POP || e->kind == DYN_EXPR_DELETE ||
       e->kind == DYN_EXPR_RESERVE || e->kind == DYN_EXPR_UPSERT ||
       (e->kind == DYN_EXPR_BINARY && e->op == DYN_OP_IN))
@@ -2365,46 +2396,53 @@ static bool rl_expr_needs_lowering(const DynAstProgram *a, DynExprId id, unsigne
   if (e->kind == DYN_EXPR_INDIRECT_CALL && e->integer < a->fn_type_count && a->fn_types[e->integer].in_region)
     return true;
   if (e->kind == DYN_EXPR_FIELD && e->left != DYN_NO_EXPR &&
-      rl_struct_region_field((DynAstProgram *)a, a->expressions[e->left].type) != UINT32_MAX)
+      rl_has_region_field_cached((DynAstProgram *)a, c, a->expressions[e->left].type))
     return true;
-  if (rl_expr_needs_lowering(a, e->left, depth + 1)) return true;
-  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE && rl_expr_needs_lowering(a, e->right, depth + 1))
+  if (e->left != DYN_NO_EXPR && rl_expr_needs_lowering(a, c, e->left, depth + 1)) return true;
+  if (e->right != DYN_NO_EXPR && e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE &&
+      rl_expr_needs_lowering(a, c, e->right, depth + 1))
     return true;
-  if (e->kind == DYN_EXPR_SLICE && rl_expr_needs_lowering(a, (DynExprId)e->integer, depth + 1)) return true;
+  if (e->kind == DYN_EXPR_SLICE && (DynExprId)e->integer != DYN_NO_EXPR &&
+      rl_expr_needs_lowering(a, c, (DynExprId)e->integer, depth + 1))
+    return true;
   if (dyn_expr_has_block(e)) {
-    return rl_block_needs_lowering(a, e->item_start, e->item_count, depth + 1);
+    return e->item_count && rl_block_needs_lowering(a, c, e->item_start, e->item_count, depth + 1);
   }
-  if (e->kind != DYN_EXPR_OFFSET) {
-    for (uint32_t i = 0; i < e->item_count; ++i)
-      if (rl_expr_needs_lowering(a, a->items[e->item_start + i].expression, depth + 1)) return true;
+  if (e->item_count && e->kind != DYN_EXPR_OFFSET) {
+    for (uint32_t i = 0; i < e->item_count; ++i) {
+      DynExprId sub = a->items[e->item_start + i].expression;
+      if (sub != DYN_NO_EXPR && rl_expr_needs_lowering(a, c, sub, depth + 1)) return true;
+    }
   }
   return false;
 }
 
-static bool rl_block_needs_lowering(const DynAstProgram *a, uint32_t start, uint32_t count, unsigned depth) {
-  if (depth > 256) return false;
+static bool rl_block_needs_lowering(const DynAstProgram *a, const RlLowerCache *c, uint32_t start, uint32_t count, unsigned depth) {
+  if (!count || depth > 256) return false;
   for (uint32_t i = 0; i < count; ++i) {
     const DynAstStmt *st = &a->statements[a->children[start + i]];
     if (st->kind == DYN_STMT_REGION || st->kind == DYN_STMT_IN) return true;
     if (st->kind == DYN_STMT_LOCAL && st->local_id < a->local_count &&
-        type_has_region_drop((DynAstProgram *)a, a->locals[st->local_id].type, 0))
+        rl_type_has_drop_cached((DynAstProgram *)a, c, a->locals[st->local_id].type))
       return true;
     if (st->kind == DYN_STMT_ASSIGN &&
-        ((st->target != DYN_NO_EXPR && type_has_region_drop((DynAstProgram *)a, a->expressions[st->target].type, 0)) ||
-         (st->local_id < a->local_count && type_has_region_drop((DynAstProgram *)a, a->locals[st->local_id].type, 0))))
+        ((st->target != DYN_NO_EXPR && rl_type_has_drop_cached((DynAstProgram *)a, c, a->expressions[st->target].type)) ||
+         (st->local_id < a->local_count && rl_type_has_drop_cached((DynAstProgram *)a, c, a->locals[st->local_id].type))))
       return true;
     if (st->kind == DYN_STMT_FOR && !st->for_range && st->target != DYN_NO_EXPR) {
       DynType bt = a->expressions[st->target].type;
       if (dyn_type_is_pointer(bt)) bt = a->pointers[bt - DYN_TYPE_POINTER_BASE].pointee;
       if (dyn_array_info((DynAstProgram *)a, bt) || map_info((DynAstProgram *)a, bt)) return true;
     }
-    if (rl_expr_needs_lowering(a, st->expression, 0) || rl_expr_needs_lowering(a, st->target, 0))
+    if ((st->expression != DYN_NO_EXPR && rl_expr_needs_lowering(a, c, st->expression, 0)) ||
+        (st->target != DYN_NO_EXPR && rl_expr_needs_lowering(a, c, st->target, 0)))
       return true;
-    if (rl_block_needs_lowering(a, st->body_start, st->body_count, depth + 1)) return true;
-    if (rl_block_needs_lowering(a, st->else_start, st->else_count, depth + 1)) return true;
-    if (st->kind == DYN_STMT_CASE) {
+    if (st->body_count && rl_block_needs_lowering(a, c, st->body_start, st->body_count, depth + 1)) return true;
+    if (st->else_count && rl_block_needs_lowering(a, c, st->else_start, st->else_count, depth + 1)) return true;
+    if (st->kind == DYN_STMT_CASE && st->case_arm_count) {
       for (uint32_t j = 0; j < st->case_arm_count; ++j)
-        if (rl_block_needs_lowering(a, a->case_arms[st->case_arm_start + j].body_start,
+        if (a->case_arms[st->case_arm_start + j].body_count &&
+            rl_block_needs_lowering(a, c, a->case_arms[st->case_arm_start + j].body_start,
                                     a->case_arms[st->case_arm_start + j].body_count, depth + 1))
           return true;
     }
@@ -2412,17 +2450,87 @@ static bool rl_block_needs_lowering(const DynAstProgram *a, uint32_t start, uint
   return false;
 }
 
-static void sema_lower_regions_all(Sema *sema, DynAstProgram *a, const DynSource *s) {
-  bool any_regions = false;
-  for (uint32_t f = 0; f < a->function_count && !any_regions; ++f) {
-    DynAstFn *fn = &a->functions[f];
-    if (fn->foreign || fn->interface_only || fn->is_generic) continue;
-    if (fn->in_region || rl_block_needs_lowering(a, fn->body_start, fn->body_count, 0))
-      any_regions = true;
+#ifndef _WIN32
+typedef struct {
+  const DynAstProgram *a;
+  const RlLowerCache *cache;
+  uint8_t *needs;
+  atomic_uint next;
+} RlScanWave;
+static void rl_scan_worker(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
+  RlScanWave *w = raw;
+  uint32_t fn_count = (uint32_t)w->a->function_count;
+  for (;;) {
+    uint32_t f = atomic_fetch_add(&w->next, 32);
+    if (f >= fn_count) return;
+    uint32_t end = f + 32 < fn_count ? f + 32 : fn_count;
+    for (; f < end; ++f) {
+      const DynAstFn *fn = &w->a->functions[f];
+      if (fn->foreign || fn->interface_only || fn->is_generic) continue;
+      if (fn->in_region || rl_block_needs_lowering(w->a, w->cache, fn->body_start, fn->body_count, 0))
+        w->needs[f] = 1;
+    }
   }
+}
+#endif
+
+static void sema_lower_regions_all(Sema *sema, DynAstProgram *a, const DynSource *s) {
+  RlLowerCache cache = {.struct_count = a->struct_count, .enum_count = a->enum_count};
+  if (a->struct_count) {
+    cache.struct_region_field = calloc(a->struct_count, 1);
+    cache.struct_region_drop = calloc(a->struct_count, 1);
+  }
+  if (a->enum_count) cache.enum_region_drop = calloc(a->enum_count, 1);
+  uint8_t *needs_reg = a->function_count ? calloc(a->function_count, 1) : NULL;
+  if ((a->struct_count && (!cache.struct_region_field || !cache.struct_region_drop)) ||
+      (a->enum_count && !cache.enum_region_drop) || (a->function_count && !needs_reg)) {
+    free(needs_reg);
+    free(cache.struct_region_field);
+    free(cache.struct_region_drop);
+    free(cache.enum_region_drop);
+    a->allocation_failed = true;
+    return;
+  }
+  const RlLowerCache *cp = &cache;
+  for (size_t i = 0; i < a->struct_count; ++i) {
+    DynType t = (DynType)(DYN_TYPE_STRUCT_BASE + i);
+    cache.struct_region_field[i] = rl_struct_region_field(a, t) != UINT32_MAX ? 1 : 0;
+    cache.struct_region_drop[i] = type_has_region_drop(a, t, 0) ? 1 : 0;
+  }
+  for (size_t i = 0; i < a->enum_count; ++i) {
+    DynType t = (DynType)(DYN_TYPE_ENUM_BASE + i);
+    cache.enum_region_drop[i] = type_has_region_drop(a, t, 0) ? 1 : 0;
+  }
+#ifndef _WIN32
+  unsigned rl_workers = (!s || !s->context.work) && a->function_count >= 128 ? dyn_pool_online() : 1;
+  if (rl_workers > 12) rl_workers = 12;
+  if (rl_workers > 1) {
+    RlScanWave wave = {.a = a, .cache = cp, .needs = needs_reg};
+    atomic_init(&wave.next, 0);
+    dyn_pool_run(rl_scan_worker, &wave, rl_workers);
+  } else
+#endif
+  {
+    for (uint32_t f = 0; f < a->function_count; ++f) {
+      const DynAstFn *fn = &a->functions[f];
+      if (fn->foreign || fn->interface_only || fn->is_generic) continue;
+      if (fn->in_region || rl_block_needs_lowering(a, cp, fn->body_start, fn->body_count, 0))
+        needs_reg[f] = 1;
+    }
+  }
+  bool any_regions = false;
+  for (uint32_t f = 0; f < a->function_count && !any_regions; ++f)
+    if (needs_reg[f]) any_regions = true;
   for (uint32_t i = 0; i < a->fn_type_count && !any_regions; ++i)
     if (a->fn_types[i].in_region) any_regions = true;
-  if (!any_regions) return;
+  if (!any_regions) {
+    free(needs_reg);
+    free(cache.struct_region_field);
+    free(cache.struct_region_drop);
+    free(cache.enum_region_drop);
+    return;
+  }
 
   RegLower rl = {
       .sema = sema, .a = a, .s = s,
@@ -2436,28 +2544,37 @@ static void sema_lower_regions_all(Sema *sema, DynAstProgram *a, const DynSource
       .fn_unpin = prelude_function(a, s, "dyn_region_unpin"),
       .fn_alloc = prelude_function(a, s, "dyn_region_alloc"),
       .fn_try_alloc = prelude_function(a, s, "dyn_region_try_alloc"),
-      .fn_set_small_pages = prelude_function(a, s, "dyn_region_set_small_pages"),
-      .fn_set_huge_pages = prelude_function(a, s, "dyn_region_set_huge_pages"),
       .fn_set_zero_on_exit = prelude_function(a, s, "dyn_region_set_zero_on_exit"),
       .fn_alloc_buf = prelude_function(a, s, "dyn_region_alloc_buf"),
       .fn_realloc_buf = prelude_function(a, s, "dyn_region_realloc_buf"),
       .fn_free_buf = prelude_function(a, s, "dyn_region_free_buf"),
       .fn_clear = prelude_function(a, s, "dyn_region_clear"),
-      .fn_adopt = prelude_function(a, s, "dyn_region_adopt"),
       .fn_clone_bytes = prelude_function(a, s, "dyn_region_clone_bytes"),
       .fn_memmove = prelude_function(a, s, "dyn_region_memmove"),
       .fn_map_seed = prelude_function(a, s, "dyn_region_map_seed"),
       .fn_hash_bytes = prelude_function(a, s, "dyn_region_hash_bytes"),
       .fn_bytes_eq = prelude_function(a, s, "dyn_region_bytes_eq"),
   };
-  if (rl.fn_init == UINT32_MAX || rl.fn_alloc == UINT32_MAX) return;
+  if (rl.fn_init == UINT32_MAX || rl.fn_alloc == UINT32_MAX) {
+    free(needs_reg);
+    free(cache.struct_region_field);
+    free(cache.struct_region_drop);
+    free(cache.enum_region_drop);
+    return;
+  }
 
   /* 1. Lower every function body that uses regions, auto-drop, auto-pin, or calls `in region`. */
   for (uint32_t f = 0; f < a->function_count && !a->allocation_failed && !rl.oom; ++f) {
+    if (!needs_reg[f]) continue;
     DynAstFn *fn = &a->functions[f];
-    if (fn->foreign || fn->interface_only || fn->is_generic) continue;
-    if (!fn->in_region && !rl_block_needs_lowering(a, fn->body_start, fn->body_count, 0)) continue;
-    if (!el_relocate_fn_locals(a, f)) { free(rl.skip_auto_drop); return; }
+    if (!el_relocate_fn_locals(a, f)) {
+      free(needs_reg);
+      free(rl.skip_auto_drop);
+      free(cache.struct_region_field);
+      free(cache.struct_region_drop);
+      free(cache.enum_region_drop);
+      return;
+    }
     fn = &a->functions[f];
     rl.fn_id = f;
     rl.active_depth = 0;
@@ -2487,7 +2604,11 @@ static void sema_lower_regions_all(Sema *sema, DynAstProgram *a, const DynSource
       a->body_count = fn->body_count;
     }
   }
+  free(needs_reg);
   free(rl.skip_auto_drop);
+  free(cache.struct_region_field);
+  free(cache.struct_region_drop);
+  free(cache.enum_region_drop);
 
   /* 2. Rewrite `in region` function signatures & function pointer types to prepend
      their hidden `DYN_TYPE_REGION` (rawptr in IR) first parameter. */

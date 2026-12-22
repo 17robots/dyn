@@ -1,7 +1,7 @@
-// distinct, packed and union are reserved keywords; is is an ordinary name.
+// packed and union are reserved keywords; distinct and is are ordinary names.
 use "std/console"
 
-distinct type Meters = i64
+struct Meters { raw: i64 }
 packed struct Header { tag: u8, size: u32 }
 
 fn describe(value: any) i64 {
@@ -19,9 +19,9 @@ fn describe(value: any) i64 {
 }
 
 fn main() {
-  length: Meters = 4
+  distinct := Meters{raw: 4}
   header := Header{tag: 1, size: 2}
-  total := 6 + #cast(i64, length) + #cast(i64, header.size)
+  total := 6 + distinct.raw + #cast(i64, header.size)
   total += describe(#cast(i64, 10)) + describe(true)
   case total {
     23 => {

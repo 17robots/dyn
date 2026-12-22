@@ -77,7 +77,7 @@ typedef struct { DynType type; uint32_t offset; } ArrayPart;
    index, or -1 for the next eight-byte stack slot. offset/size locate the
    bytes inside an aggregate; leaf is the scalar type of an array leaf. */
 typedef struct { uint32_t offset, size; int cls; DynType leaf; uint32_t stack; } AbiPart;
-typedef struct {
+typedef struct BackendContext_t {
   Bytes text, rodata, globals_data, constants_data; /* globals_data tracks zero-fill size only. */
   BackendDwarf *dwarf;
   const DynSource *debug_source;
@@ -145,12 +145,7 @@ typedef struct {
   unsigned initializer_symbol, initializer_flag_symbol, first_global, dll_entry_symbol;
   bool shared;
   bool runtime_support; /* Internal freestanding support-object compilation. */
-  unsigned runtime_index[RUNTIME_COUNT], stack_slots, frame_bytes, local_words;
-  /* Tree emitter: the frame words of the last #asm's outputs, or 0. An
-     output stored straight into its local is in asm_direct, with the
-     local in asm_direct_local, and its assignment emits nothing. */
-  uint32_t asm_results, asm_direct;
-  uint32_t asm_direct_local[32];
+  unsigned runtime_index[RUNTIME_COUNT], stack_slots, frame_bytes;
   /* Bare-metal stack checks (RISC-V and Thumb) read the limit from
      dyn_stack_limit, a word the program defines weakly in .data with
      bare_stack_limit as its value (a runtime or kernel may define it
@@ -168,11 +163,7 @@ typedef struct {
      fills use integer registers, no vector loops). */
   bool no_float;
   uint32_t stack_limit_global;
-  unsigned allocator_local_count, allocator_used;
-  uint32_t allocator_save[4];
-  unsigned loop_depth;
   const DynIrProgram *active_ir;
-  uint32_t defer_ids[MAX_DEFERS], defer_count, defer_slots, return_offset, call_offset, sret_offset;
   /* Debug builds: stack traces walk frame pointers and look each return
      address up in a table of function ranges and pc-to-line rows, which
      the object carries in its constants (see trace_table_write). main hands
@@ -201,14 +192,10 @@ typedef struct {
   unsigned literals_symbol;
   /* Read-only byte strings already written, by content, so each is stored
      once. Entries past a rolled-back end of rodata are ignored. */
-  struct StoredString { size_t offset, length; } *strings;
+  struct StoredString { size_t offset; uint32_t length, hash; } *strings;
   size_t string_capacity, string_count;
-  size_t touched_expr_count, touched_stmt_count; /* see touched_exprs */
-  bool unwinding;
-  unsigned cleanup_depth;
   bool debug_mode, relocation_failed;
   bool report; /* false: the caller selects another backend silently */
-  unsigned scope_count; /* see local_scope_begin */
   bool vectorize, optimization_remarks;
   bool byte_fill; /* constant fills of global byte arrays become one fill */
   bool bmi2; /* Host-selected flag-preserving variable shifts. */
@@ -232,22 +219,9 @@ typedef struct {
   uint32_t check_origin, message_origins[GUARD_COUNT], stub_origins[GUARD_COUNT];
   /* Debug builds name the failing statement, so its line keys messages and stubs. */
   uint32_t check_byte, message_bytes[GUARD_COUNT], stub_bytes[GUARD_COUNT];
-  /* Per function, the failure path of each runtime check without pending
-     defers is emitted once; later checks of that kind branch to it. */
+  /* Per function, the failure path of each runtime check is emitted once;
+     later checks of that kind branch to it. */
   size_t guard_stubs[GUARD_COUNT];
-  /* x86-64: R9 holds a binary operator's left value while its call-free
-     right operand is evaluated; any call emitted meanwhile is a bug. */
-  bool holding;
-  /* A comparison that a branch consumes directly leaves its operands
-     compared and records the condition instead of producing 0 or 1. */
-  const DynIrExpr *flags_for, *flags_from;
-  int flags_condition;
-  /* The operands of the comparison being lowered are already compared. */
-  bool compared;
-  /* Shared cleanup ladders: paths that run every pending defer and then end
-     the same way emit the cleanup once per defer stack and jump to it. */
-  struct { unsigned kind, count, first; size_t at; } ladders[128];
-  unsigned ladder_count, ladder_pool_used;
   /* x86-64 release builds start a function with loops on a 64-byte
      boundary, so its loop headers align the same wherever it lands; the
      driver's symbol starts after these padding bytes. */
@@ -262,33 +236,22 @@ typedef struct {
      empty. Emission shards (ssa_shard_new) copy every field above this
      line and leave these zeroed, so they cost nothing until touched. ---- */
   unsigned *symbol_remap; /* 2 * symbol_capacity + RUNTIME_COUNT */
-  bool has_canary;
-  size_t *canary_fails;
-  uint32_t canary_fail_count, canary_fail_capacity;
+  Bytes cold_text;
+  Elf64_Rela *cold_relocations;
+  size_t cold_relocation_count, cold_relocation_capacity;
+  struct SsaColdPatch *cold_patches;
+  size_t cold_patch_count, cold_patch_capacity;
+  size_t *function_order;
+  size_t function_order_count;
   /* Windows unwind data per function: text start, prologue bytes, frame
      bytes, saved GP mask/base, saved XMM6-15 mask/base; symbol_capacity of
-     them. Here, beside the fields a shard copies, so that setting them touches
-     no page of the arrays below: one written word there can fault in a 2 MiB
-     huge page. */
+     them. */
   uint32_t (*unwind_frames)[5];
   uint32_t (*arm_epilogues)[2]; /* frame index, text offset; 8 * symbol_capacity */
   uint32_t *local_offsets;
-  signed char allocator_registers[MAX_LOCALS];
-  bool local_alias[MAX_LOCALS];
-  struct { uint32_t id; size_t condition, breaks, continues; unsigned defer_base; } loops[MAX_DEPTH];
-  /* Per expression or statement of the program being emitted, node_capacity
-     of each (object_target_mode sizes them; touched_exprs twice that). */
   size_t node_capacity;
-  uint32_t *captured_offsets, *statement_scratch, *temporary_offsets;
   /* Offset + 1 of each constant literal from literals_symbol, or 0. */
   uint32_t *literal_offsets;
-  bool *visited_expr;
-  uint32_t *pack_offsets;
-  uint32_t *copy_offsets; /* AAPCS64 caller copies of large struct arguments */
-  /* Ids written while sizing one function; reset touches only these, not the program. */
-  uint32_t *touched_exprs, *touched_stmts;
-  ArrayPart call_leaves[512];
-  AbiPart call_parts[512];
   /* DWARF lexical scopes: [begin, end) text offsets per local; zero end means
      the variable is visible in the whole function. */
   size_t *local_scope_begin, *local_scope_end;
@@ -297,54 +260,8 @@ typedef struct {
   size_t local_loc_used, local_loc_cap;
   uint32_t *local_loc_first, *local_loc_count;
   bool local_locs_active;
-  uint32_t *scope_stack;
   uint32_t *rv_anchors;
-  uint32_t ladder_pool[16384];
 } BackendContext;
-enum { LADDER_PANIC, LADDER_UNWIND, LADDER_RETURN };
-static bool emit_defers(BackendContext *ctx, const DynIrProgram *, const DynIrFunction *, unsigned);
-/* Text offset of an earlier ladder for the current defer stack, or SIZE_MAX. */
-static size_t ladder_find(BackendContext *ctx, unsigned kind) {
-  for (unsigned i = 0; i < ctx->ladder_count; ++i) {
-    if (ctx->ladders[i].kind != kind || ctx->ladders[i].count != ctx->defer_count) continue;
-    if (!memcmp(ctx->ladder_pool + ctx->ladders[i].first, ctx->defer_ids, ctx->defer_count * sizeof(uint32_t)))
-      return ctx->ladders[i].at;
-  }
-  return SIZE_MAX;
-}
-static void ladder_remember(BackendContext *ctx, unsigned kind) {
-  if (ctx->ladder_count == sizeof(ctx->ladders) / sizeof(ctx->ladders[0]) ||
-      ctx->ladder_pool_used + ctx->defer_count > sizeof(ctx->ladder_pool) / sizeof(ctx->ladder_pool[0]))
-    return;
-  memcpy(ctx->ladder_pool + ctx->ladder_pool_used, ctx->defer_ids, ctx->defer_count * sizeof(uint32_t));
-  ctx->ladders[ctx->ladder_count++] = (__typeof__(ctx->ladders[0])){kind, ctx->defer_count, ctx->ladder_pool_used, ctx->text.n};
-  ctx->ladder_pool_used += ctx->defer_count;
-}
-static void isa_jump_back(BackendContext *ctx, size_t destination);
-/* Runs the pending defers innermost first. Each level is recorded as a
-   ladder entry, so a later path whose defer stack is a prefix enters partway
-   in; *jumped says the path joined an existing ladder, tail included. */
-static bool ladder_cleanup(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f, unsigned kind,
-                           bool *jumped) {
-  unsigned saved = ctx->defer_count;
-  *jumped = false;
-  for (unsigned level = saved; level > 0; --level) {
-    ctx->defer_count = level;
-    size_t shared = ladder_find(ctx, kind);
-    if (shared != SIZE_MAX) {
-      isa_jump_back(ctx, shared);
-      *jumped = true;
-      break;
-    }
-    ladder_remember(ctx, kind);
-    if (!emit_defers(ctx, ir, f, level - 1)) {
-      ctx->defer_count = saved;
-      return false;
-    }
-  }
-  ctx->defer_count = saved;
-  return true;
-}
 #define backend_report(ctx, ...) do { if ((ctx)->report) fprintf(stderr, __VA_ARGS__); } while (0)
 static void byte(BackendContext *ctx, unsigned x) {
   if (ctx->text.n < ctx->text.capacity || reserve(&ctx->text, ctx->text.n + 1))
@@ -379,7 +296,7 @@ enum { SHARD_RUNTIME_SYMBOL = 0x3f000000u, SHARD_LITERAL_SYMBOL = 0x40000000u };
 #define SHARD_TAG (INT64_C(1) << 60)
 typedef struct SsaShard {
   /* Strings to intern, or raw words placed at an alignment and never shared. */
-  struct SsaShardPiece { size_t at, length; uint32_t align; bool raw; } *pieces;
+  struct SsaShardPiece { size_t at, length; uint32_t hash; uint16_t align; bool raw; } *pieces;
   uint32_t piece_count, piece_capacity;
   char *bytes; size_t byte_count, byte_capacity;
   bool aligned_entry; /* the function starts on a SSA_LOOP_ENTRY_ALIGN boundary (ssa_aligned_entry) */
@@ -389,6 +306,9 @@ typedef struct SsaShard {
   uint32_t row_count, row_capacity;
   uint32_t *epilogues; uint32_t epilogue_count, epilogue_capacity;
   uint32_t prologue_pc;
+  uint32_t hot_length;
+  struct SsaColdPatch { uint32_t at, target, anchor, piece; uint8_t from_cold; } *cold_patches;
+  uint32_t cold_patch_count, cold_patch_capacity;
 } SsaShard;
 /* The rodata addend that names the start of piece. */
 static int64_t shard_tag(uint32_t piece) { return SHARD_TAG + ((int64_t)piece << 32); }
@@ -408,38 +328,73 @@ static size_t shard_piece(BackendContext *ctx, const char *s, size_t length, uin
     shard->bytes = grown; shard->byte_capacity = capacity;
   }
   memcpy(shard->bytes + shard->byte_count, s, length);
-  shard->pieces[shard->piece_count] = (struct SsaShardPiece){shard->byte_count, length, align, raw};
+  uint32_t hash = raw ? 0u : (uint32_t)bytes_hash(s, length);
+  shard->pieces[shard->piece_count] = (struct SsaShardPiece){shard->byte_count, length, hash, (uint16_t)align, raw};
   shard->byte_count += length;
   return (size_t)shard_tag(shard->piece_count++);
 }
-static size_t literal(BackendContext *ctx, const char *s, size_t length) {
+static bool tree_dwarf_prologue(BackendContext *ctx, size_t pc) {
+  if (!ctx->dwarf) return true;
+  if (ctx->shard) { ctx->shard->prologue_pc = (uint32_t)pc; return true; }
+  return backend_dwarf_prologue(ctx->dwarf, pc);
+}
+static bool tree_dwarf_epilogue(BackendContext *ctx, size_t pc) {
+  if (!ctx->dwarf) return true;
+  if (!ctx->shard) return backend_dwarf_epilogue(ctx->dwarf, pc);
+  SsaShard *sh = ctx->shard;
+  if (sh->epilogue_count == sh->epilogue_capacity) {
+    uint32_t cap = sh->epilogue_capacity ? 2 * sh->epilogue_capacity : 16;
+    uint32_t *grown = realloc(sh->epilogues, cap * sizeof(*grown));
+    if (!grown) { ctx->text.failed = true; return false; }
+    sh->epilogues = grown; sh->epilogue_capacity = cap;
+  }
+  sh->epilogues[sh->epilogue_count++] = (uint32_t)pc;
+  return true;
+}
+static bool literal_rehash(BackendContext *ctx, size_t capacity) {
+  struct StoredString *grown = calloc(capacity, sizeof(*grown));
+  if (!grown) return false;
+  size_t mask = capacity - 1;
+  for (size_t i = 0; i < ctx->string_capacity; ++i) {
+    if (!ctx->strings[i].length) continue;
+    size_t j = (size_t)ctx->strings[i].hash & mask;
+    while (grown[j].length) j = (j + 1) & mask;
+    grown[j] = ctx->strings[i];
+  }
+  free(ctx->strings); ctx->strings = grown; ctx->string_capacity = capacity;
+  return true;
+}
+static size_t literal_hashed(BackendContext *ctx, const char *s, size_t length, uint32_t hash) {
   if (!length) return 0;
   if (ctx->shard) return shard_piece(ctx, s, length, 1, false);
   if (2 * (ctx->string_count + 1) > ctx->string_capacity) {
     size_t capacity = ctx->string_capacity ? 2 * ctx->string_capacity : 1024;
-    struct StoredString *grown = calloc(capacity, sizeof(*grown));
-    if (!grown) return literal_store(ctx, s, length);
-    for (size_t i = 0; i < ctx->string_capacity; ++i) {
-      if (!ctx->strings[i].length) continue;
-      size_t j = bytes_hash((const char *)ctx->rodata.data + ctx->strings[i].offset, ctx->strings[i].length) & (capacity - 1);
-      while (grown[j].length) j = (j + 1) & (capacity - 1);
-      grown[j] = ctx->strings[i];
-    }
-    free(ctx->strings); ctx->strings = grown; ctx->string_capacity = capacity;
+    if (!literal_rehash(ctx, capacity)) return literal_store(ctx, s, length);
   }
-  size_t mask = ctx->string_capacity - 1, j = bytes_hash(s, length) & mask;
+  size_t mask = ctx->string_capacity - 1, j = (size_t)hash & mask;
   for (; ctx->strings[j].length; j = (j + 1) & mask) {
-    size_t at = ctx->strings[j].offset;
-    if (ctx->strings[j].length == length && at + length <= ctx->rodata.n &&
-        !memcmp(ctx->rodata.data + at, s, length)) return at;
+    if (ctx->strings[j].hash == hash && ctx->strings[j].length == length) {
+      size_t at = ctx->strings[j].offset;
+      if (at + length <= ctx->rodata.n && !memcmp(ctx->rodata.data + at, s, length)) return at;
+    }
   }
   size_t at = literal_store(ctx, s, length);
   if (!ctx->rodata.failed) {
     static const char nul = 0;
     literal_store(ctx, &nul, 1);
   }
-  if (!ctx->rodata.failed) { ctx->strings[j].offset = at; ctx->strings[j].length = length; ++ctx->string_count; }
+  if (!ctx->rodata.failed) {
+    ctx->strings[j].offset = at;
+    ctx->strings[j].length = (uint32_t)length;
+    ctx->strings[j].hash = hash;
+    ++ctx->string_count;
+  }
   return at;
+}
+static size_t literal(BackendContext *ctx, const char *s, size_t length) {
+  if (!length) return 0;
+  if (ctx->shard) return shard_piece(ctx, s, length, 1, false);
+  return literal_hashed(ctx, s, length, (uint32_t)bytes_hash(s, length));
 }
 static size_t literal_store(BackendContext *ctx, const char *s, size_t length) {
   size_t offset = ctx->rodata.n;
@@ -487,15 +442,6 @@ static bool unix_stack_hardening(const BackendContext *ctx) {
   return !ctx->win64 && !ctx->winarm64 && !ctx->bare_stack_limit &&
          !ctx->bare_stack_checks && !ctx->rv32 && !ctx->t32;
 }
-static void tree_record_canary_fail(BackendContext *ctx, size_t at) {
-  if (ctx->canary_fail_count == ctx->canary_fail_capacity) {
-    uint32_t cap = ctx->canary_fail_capacity ? 2 * ctx->canary_fail_capacity : 8;
-    size_t *grown = realloc(ctx->canary_fails, cap * sizeof(*grown));
-    if (!grown) { ctx->text.failed = true; return; }
-    ctx->canary_fails = grown; ctx->canary_fail_capacity = cap;
-  }
-  ctx->canary_fails[ctx->canary_fail_count++] = at;
-}
 static bool type_has_array(const DynIrProgram *ir, DynType type, unsigned depth) {
   if (depth > 32) return false;
   if (dyn_type_is_array(type)) return true;
@@ -532,7 +478,7 @@ static bool trace_row(BackendContext *ctx, size_t pc, unsigned line) {
   if (ctx->trace_row_count == ctx->trace_row_capacity) {
     size_t capacity = ctx->trace_row_capacity ? 2 * ctx->trace_row_capacity : 1024;
     void *grown = realloc(ctx->trace_rows, capacity * sizeof(*ctx->trace_rows));
-    if (!grown) return false;
+    if (!grown) { ctx->text.failed = true; return false; }
     ctx->trace_rows = grown; ctx->trace_row_capacity = capacity;
   }
   ctx->trace_rows[ctx->trace_row_count++] = (struct TraceRow){(uint32_t)pc, line};
@@ -824,58 +770,15 @@ static uint64_t integer_maximum(DynType to) {
   unsigned bits = integer_bits(to) - (signed_scalar(to) ? 1 : 0);
   return bits == 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
 }
-/* A holds float bits and receives the integer. The value stays on the stack
-   until the single pop at the end, so every path has the same stack depth. */
-static void saturating_float_to_int(BackendContext *ctx, bool f32, DynType to) {
-  isa_push(ctx, R_A);
-  isa_immediate(ctx, R_C, float_cast_low(f32, to));
-  isa_float_operands(ctx, f32); isa_float_compare(ctx, f32, DYN_OP_GE - DYN_OP_EQ);
-  isa_test(ctx, R_A);
-  size_t below = isa_branch(ctx, CC_E);
-  isa_pop(ctx, R_A); isa_push(ctx, R_A);
-  isa_immediate(ctx, R_C, float_cast_high(f32, to));
-  isa_float_operands(ctx, f32); isa_float_compare(ctx, f32, DYN_OP_LT - DYN_OP_EQ);
-  isa_test(ctx, R_A);
-  size_t above = isa_branch(ctx, CC_E);
-  isa_pop(ctx, R_A); isa_push(ctx, R_A);
-  isa_float_to_int(ctx, f32, !signed_scalar(to) && integer_bits(to) == 64);
-  size_t done_converted = isa_branch(ctx, -1);
-  isa_patch(ctx, below, ctx->text.n); isa_patch(ctx, above, ctx->text.n);
-  isa_pop(ctx, R_A); isa_push(ctx, R_A);
-  isa_immediate(ctx, R_C, 0);
-  isa_float_operands(ctx, f32); isa_float_compare(ctx, f32, DYN_OP_LT - DYN_OP_EQ);
-  isa_test(ctx, R_A);
-  size_t not_negative = isa_branch(ctx, CC_E);
-  isa_immediate(ctx, R_A, integer_minimum(to));
-  size_t done_minimum = isa_branch(ctx, -1);
-  isa_patch(ctx, not_negative, ctx->text.n);
-  isa_pop(ctx, R_A); isa_push(ctx, R_A);
-  isa_move(ctx, R_C, R_A);
-  isa_float_operands(ctx, f32); isa_float_compare(ctx, f32, 0);
-  isa_test(ctx, R_A);
-  size_t not_a_number = isa_branch(ctx, CC_E);
-  isa_immediate(ctx, R_A, integer_maximum(to));
-  size_t done_maximum = isa_branch(ctx, -1);
-  isa_patch(ctx, not_a_number, ctx->text.n);
-  isa_immediate(ctx, R_A, 0);
-  isa_patch(ctx, done_converted, ctx->text.n);
-  isa_patch(ctx, done_minimum, ctx->text.n);
-  isa_patch(ctx, done_maximum, ctx->text.n);
-  isa_pop(ctx, R_C);
-}
 static unsigned memory_bits(DynType type) {
   if (dyn_type_is_pointer(type) || dyn_type_is_function(type) || type==DYN_TYPE_RAWPTR || type==DYN_TYPE_CSTR) return backend_pointer_bits;
-  return type==DYN_TYPE_F16?16:type==DYN_TYPE_F32?32:integer_bits(type);
+  return type==DYN_TYPE_F32?32:integer_bits(type);
 }
-/* Address in RAX for loads; destination in R11 and value in RAX for stores. */
+/* Address in RAX for loads. */
 static void load_memory(BackendContext *ctx, DynType type) {
   type=storage_type(ctx->active_ir,type);
   isa_load_value(ctx, memory_bits(type), signed_scalar(type));
   normalize(ctx, type);
-}
-static void store_memory(BackendContext *ctx, DynType type) {
-  type=storage_type(ctx->active_ir,type);
-  isa_store_value(ctx, memory_bits(type));
 }
 /* The object-file symbol: the link name of an extern or export fn, else
    the module path form, heap.io.println (ir.h DynIrFunction.symbol). */
@@ -928,7 +831,6 @@ static void guard(BackendContext *ctx, const DynIrFunction *f, Cond success, uns
   }
   size_t branch = isa_branch(ctx, success);
   ctx->guard_stubs[check] = ctx->text.n; ctx->stub_origins[check] = ctx->check_origin; ctx->stub_bytes[check] = ctx->check_byte;
-  bool held = ctx->holding; ctx->holding = false; /* the failure path never returns */
   isa_reset_stack(ctx);
   unsigned saved_stack=ctx->stack_slots; ctx->stack_slots=0;
   {
@@ -954,12 +856,10 @@ static void guard(BackendContext *ctx, const DynIrFunction *f, Cond success, uns
     runtime_call(ctx, RUNTIME_CHECK_FAILED); isa_trap(ctx); /* never returns */
   }
   ctx->stack_slots=saved_stack;
-  ctx->holding = held;
   isa_patch(ctx, branch, ctx->text.n);
 }
 static bool scalar(const DynIrProgram *ir, DynType);
 static bool float_type(DynType);
-static bool is_f16(DynType t) { return t == DYN_TYPE_F16; }
 static bool int128_type(DynType t) { return t == DYN_TYPE_I128 || t == DYN_TYPE_U128; }
 static bool descriptor(DynType t) { return dyn_type_is_slice(t) || t==DYN_TYPE_STRING || t==DYN_TYPE_ANY; }
 static bool pair_value(DynType t) { return descriptor(t) || int128_type(t); }
@@ -1048,19 +948,6 @@ static bool layout(const DynIrProgram *ir, DynType type, uint32_t *size, uint32_
   unsigned height;
   return layout_walk(ir,type,size,alignment,depth,&height);
 }
-static const DynIrField *ir_bitfield(const DynIrProgram *ir, const DynIrExpr *e) {
-  if (e->kind != DYN_EXPR_FIELD || e->left >= ir->expression_count) return NULL;
-  DynType base = ir->expressions[e->left].type;
-  if (dyn_type_is_pointer(base)) {
-    if (base - DYN_TYPE_POINTER_BASE >= ir->pointer_count) return NULL;
-    base = ir->pointers[base - DYN_TYPE_POINTER_BASE].pointee;
-  }
-  if (!dyn_type_is_struct(base) || base - DYN_TYPE_STRUCT_BASE >= ir->struct_count) return NULL;
-  const DynIrStruct *rec = &ir->structs[base - DYN_TYPE_STRUCT_BASE];
-  if (e->integer >= rec->field_count || (uint64_t)rec->field_start + e->integer >= ir->field_count) return NULL;
-  const DynIrField *f = &ir->fields[rec->field_start + e->integer];
-  return f->bit_width ? f : NULL;
-}
 static bool field_offset(const DynIrProgram *ir,DynType type,uint32_t field,uint32_t *offset) {
   if (!dyn_type_is_struct(type) || type-DYN_TYPE_STRUCT_BASE>=ir->struct_count) return false;
   const DynIrStruct *record=&ir->structs[type-DYN_TYPE_STRUCT_BASE];
@@ -1078,10 +965,6 @@ static bool abi_classify(const DynIrProgram *ir,DynType type,unsigned offset,uns
     const DynIrStruct *record=&ir->structs[type-DYN_TYPE_STRUCT_BASE];
     for (uint32_t i=0;i<record->field_count;++i) {
       const DynIrField *fld = &ir->fields[record->field_start+i];
-      if (fld->bit_width) {
-        for (unsigned b=offset; b<offset+size; ++b) cls[b/8]=1;
-        continue;
-      }
       uint32_t at;
       if (!field_offset(ir,type,i,&at) || !abi_classify(ir,fld->type,offset+at,cls,depth+1)) return false;
     }
@@ -1135,7 +1018,6 @@ static bool array_parts(const DynIrProgram *ir,DynType type,uint32_t offset,Arra
     const DynIrStruct *record=&ir->structs[type-DYN_TYPE_STRUCT_BASE];
     if (record->is_union) return false;
     for (uint32_t i=0;i<record->field_count;++i) {
-      if (ir->fields[record->field_start+i].bit_width) return false;
       uint32_t at;
       if (!field_offset(ir,type,i,&at) || !array_parts(ir,ir->fields[record->field_start+i].type,offset+at,out,count,depth+1)) return false;
     }
@@ -1246,7 +1128,7 @@ static bool abi_memory(const BackendContext *ctx,const DynIrProgram *ir,DynType 
     ArrayPart parts[512]; unsigned count=0,gp=0,fp=0;
     if (!array_parts(ir,type,0,parts,&count,0)) return true;
     for (unsigned i=0;i<count;++i) { if (float_type(parts[i].type)) ++fp; else ++gp; }
-    return gp>3 || fp>4;
+    return count>4 || gp>3 || fp>4;
   }
   unsigned parts,cls[2]; return dyn_type_is_struct(type) && !abi_value(ir,type,&parts,cls);
 }
@@ -1256,19 +1138,6 @@ static int abi_fp(unsigned *fp) { return *fp<8?(int)(*fp)++ + 8:-1; }
    four uses RCX/RDX/R8/R9 or XMM0-3. *position counts every eight-byte slot. */
 static int win64_register(unsigned *position,bool floating) {
   int cls=*position<4?(int)*position+(floating?8:0):-1; ++*position; return cls;
-}
-/* Struct arguments passed as a pointer to a caller-owned copy. */
-static bool abi_copied(const BackendContext *ctx,const DynIrProgram *ir,DynType type) {
-  if (!dyn_type_is_struct(type)) return false;
-  if (ctx->rv64) {uint32_t size,alignment;return layout(ir,type,&size,&alignment,0)&&size>16;}
-  if (ctx->rv32) {
-    /* Even FP-eligible structs need a copy if argument registers run out. */
-    uint32_t size,alignment; return layout(ir,type,&size,&alignment,0)&&size>8;
-  }
-  if (ctx->t32) return false; /* AAPCS composites always travel by value. */
-  if (ctx->win64) return !win64_scalar_size(ir,type);
-  DynType element; unsigned members; uint32_t size,alignment;
-  return ctx->a64 && (ctx->winarm64 || !a64_struct_hfa(ir,type,&element,&members)) && layout(ir,type,&size,&alignment,0) && size>16;
 }
 /* ILP32/ILP32D: 32-bit values take one GP register, 64-bit integers an adjacent pair
    (class bit 5; class 64 splits a fixed pair across a7 and the stack), and
@@ -1532,7 +1401,6 @@ static bool abi_supported(const DynIrProgram *ir,DynType type) {
   uint32_t size,alignment; return type==DYN_TYPE_VOID || value_type(ir, type) ||
     (dyn_type_is_struct(type) && layout(ir,type,&size,&alignment,0) && size<=MAX_AGGREGATE);
 }
-static void load_chunk(BackendContext *ctx, unsigned offset,unsigned size) { isa_load_chunk(ctx, offset, size); }
 /* Bytes a stack-passed part occupies: eight, except that Apple AArch64 packs
    scalars narrower than eight bytes at their natural size and alignment. */
 static uint32_t stack_width(const BackendContext *ctx, const AbiPart *part) {
@@ -1565,275 +1433,10 @@ static void incoming_part(BackendContext *ctx, AbiPart *part, uint32_t *cursor) 
   } else if (part->cls>=0) isa_argument_to_a(ctx, part->cls);
   else incoming_stack(ctx, part, cursor);
 }
-static void save_struct(BackendContext *ctx, uint32_t offset,DynType type) {
-  uint32_t size,alignment; if (!layout(ctx->active_ir,type,&size,&alignment,0)) { ctx->text.failed=true; return; }
-  if (size>64) {
-    /* Large values copy with a loop instead of one load and store per word. */
-    isa_push(ctx, R_A); isa_move(ctx, R_11, R_A); isa_lea(ctx, R_A, offset); isa_push(ctx, R_A);
-    isa_move(ctx, R_A, R_11); isa_copy(ctx, size); isa_pop(ctx, R_A);
-    return;
-  }
-  isa_move(ctx, R_11, R_A);
-  for (unsigned part=0;part<(size+7)/8;++part) {
-    load_chunk(ctx, part*8,size-part*8>8?8:size-part*8);
-    isa_store(ctx, R_10, offset+part*8);
-  }
-}
-static void checked_address(BackendContext *ctx, const DynIrFunction *f, DynType pointee) {
-  isa_test(ctx, R_A); guard(ctx, f, CC_NE, GUARD_NONNULL);
-  uint32_t size,alignment;
-  if (!layout(ctx->active_ir,pointee,&size,&alignment,0)) { ctx->text.failed=true; return; }
-  if (alignment>1) { isa_test_mask(ctx, alignment-1); guard(ctx, f, CC_E, GUARD_ALIGNED); }
-}
-static void divide(BackendContext *ctx, const DynIrFunction *f, bool signed_operation, bool remainder, unsigned bits) {
-  isa_test(ctx, R_C);
-  guard(ctx, f, CC_NE, GUARD_DIVIDE); /* divisor must not be zero */
-  if (signed_operation) {
-    isa_immediate(ctx, R_D, UINT64_C(0) - (UINT64_C(1) << (bits-1)));
-    isa_compare(ctx, R_A, R_D);
-    size_t skip = isa_branch(ctx, CC_NE);
-    isa_compare_small(ctx, R_C, -1);
-    guard(ctx, f, CC_NE, GUARD_DIVISION_OVERFLOW);
-    isa_patch(ctx, skip, ctx->text.n);
-  }
-  isa_divide(ctx, signed_operation, remainder);
-}
-static void shift(BackendContext *ctx, const DynIrFunction *f, bool signed_operation, bool left, bool wraps, unsigned bits) {
-  /* Counts are masked to the operand width, on every target and width. */
-  isa_small_immediate(ctx, R_D, bits - 1); isa_alu(ctx, ALU_AND, R_C, R_D);
-  int restore = signed_operation ? SHIFT_ARITHMETIC : SHIFT_RIGHT;
-  if (!left) { isa_shift(ctx, R_A, restore); return; }
-  if (!wraps) isa_move(ctx, R_D, R_A); /* preserve the original value */
-  isa_shift(ctx, R_A, SHIFT_LEFT);
-  if (!wraps) {
-    isa_move(ctx, R_8, R_A); isa_shift(ctx, R_8, restore); /* shifting back must restore it */
-    isa_compare(ctx, R_8, R_D);
-    guard(ctx, f, CC_E, GUARD_OVERFLOW); /* no value/sign bits lost */
-  }
-}
 static bool float_type(DynType t) { return t == DYN_TYPE_F32 || t == DYN_TYPE_F64; }
 static bool scalar(const DynIrProgram *ir, DynType t) {
-  return (dyn_type_is_enum(t) && t-DYN_TYPE_ENUM_BASE<ir->enum_count && !payload_enum(ir,t)) || integer_type(t) || float_type(t) || is_f16(t) || dyn_type_is_function(t) || dyn_type_is_pointer(t) || t==DYN_TYPE_RAWPTR || t==DYN_TYPE_CSTR;
+  return (dyn_type_is_enum(t) && t-DYN_TYPE_ENUM_BASE<ir->enum_count && !payload_enum(ir,t)) || integer_type(t) || float_type(t) || dyn_type_is_function(t) || dyn_type_is_pointer(t) || t==DYN_TYPE_RAWPTR || t==DYN_TYPE_CSTR;
 }
-static bool binary_result(BackendContext *ctx, const DynIrProgram *, const DynIrFunction *, const DynIrExpr *);
-static bool expression_value(BackendContext *ctx, const DynIrProgram *, const DynIrFunction *, const DynIrExpr *, unsigned);
-static bool expression(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f,
-                       DynExprId id, unsigned depth) {
-  if (depth > MAX_DEPTH || id >= ir->expression_count) return false;
-  if (ctx->unwinding && ctx->captured_offsets[id] && aggregate(ir, ir->expressions[id].type)) { isa_lea(ctx, R_A, ctx->captured_offsets[id]); return !ctx->text.failed; }
-  if (ctx->unwinding && ctx->captured_offsets[id]) { isa_load(ctx, R_A, ctx->captured_offsets[id]); if (descriptor(ir->expressions[id].type)) isa_load(ctx, R_D, ctx->captured_offsets[id]+8); return !ctx->text.failed; }
-  uint32_t saved_origin = ctx->check_origin;
-  if (ir->expressions[id].check_origin) ctx->check_origin = ir->expressions[id].check_origin;
-  bool ok = expression_value(ctx, ir, f, &ir->expressions[id], depth);
-  ctx->check_origin = saved_origin;
-  return ok;
-}
-/* Evaluates a condition and returns the condition code that holds when it is
-   false, so the caller branches past the guarded code on that code. Integer
-   comparisons branch on their own flags instead of testing a 0 or 1.
-   Conditions nest: a runtime check inside this one emits its failure path,
-   which runs pending defers and their own conditions, so only flags that this
-   expression produced count. */
-static bool condition(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f,
-                      DynExprId id, unsigned depth, int *when_false) {
-  if (id >= ir->expression_count) return false;
-  const DynIrExpr *e = &ir->expressions[id], *outer = ctx->flags_for;
-  ctx->flags_for = e->kind == DYN_EXPR_BINARY && e->op >= DYN_OP_EQ && e->op <= DYN_OP_GE ? e : NULL;
-  ctx->flags_from = NULL;
-  bool ok = expression(ctx, ir, f, id, depth);
-  bool flags = ctx->flags_from == e;
-  ctx->flags_for = outer;
-  ctx->flags_from = NULL;
-  if (!ok) return false;
-  if (flags) {
-    /* Conditions come in complementary pairs: E/NE, B/AE, BE/A, L/GE, LE/G. */
-    *when_false = ctx->flags_condition ^ 1;
-  } else {
-    isa_test(ctx, R_A);
-    *when_false = CC_E;
-  }
-  return !ctx->text.failed;
-}
-static bool index_expression(BackendContext *ctx, const DynIrProgram *ir,const DynIrFunction *f,DynExprId id,unsigned depth) {
-  if (!expression(ctx, ir,f,id,depth)) return false;
-  unsigned bits=integer_bits(ir->expressions[id].type);
-  if (bits<64) { isa_immediate(ctx, R_D, (UINT64_C(1)<<bits)-1); isa_alu(ctx, ALU_AND, R_A, R_D); }
-  return !ctx->text.failed;
-}
-static bool local_slot(BackendContext *ctx, const DynIrFunction *f, uint64_t id, uint32_t *offset) {
-  if (id < f->local_start || id - f->local_start >= f->local_count) return false;
-  *offset = ctx->local_offsets[id-f->local_start];
-  return true;
-}
-static bool address_value(BackendContext *, const DynIrProgram *, const DynIrFunction *, DynExprId, unsigned);
-static bool address(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f, DynExprId id, unsigned depth) {
-  uint32_t saved_origin = ctx->check_origin;
-  if (id < ir->expression_count && ir->expressions[id].check_origin) ctx->check_origin = ir->expressions[id].check_origin;
-  bool ok = address_value(ctx, ir, f, id, depth);
-  ctx->check_origin = saved_origin;
-  return ok;
-}
-static bool address_value(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f, DynExprId id, unsigned depth) {
-  if (id>=ir->expression_count || depth > MAX_DEPTH) return false;
-  const DynIrExpr *e=&ir->expressions[id]; uint32_t offset;
-  if (e->kind==DYN_EXPR_NAME) {
-    if (!local_slot(ctx, f,e->integer,&offset)) return false;
-    if (ctx->local_alias[e->integer-f->local_start]) isa_load(ctx, R_A, offset); else isa_lea(ctx, R_A, offset);
-  } else if (e->kind==DYN_EXPR_GLOBAL) {
-    if (e->integer>=ir->global_count) return false;
-    if (ctx->global_tls[e->integer]) isa_tls_address(ctx, R_A, ctx->global_symbols[e->integer]);
-    else isa_symbol_address(ctx, R_A, ctx->global_symbols[e->integer]);
-  } else if (e->kind==DYN_EXPR_UNARY && e->op==DYN_OP_DEREF) {
-    uint32_t size,alignment;
-    if (!layout(ir,e->type,&size,&alignment,0) || dyn_type_is_function(e->type) || !expression(ctx, ir,f,e->left,depth+1)) return false;
-    checked_address(ctx, f,e->type);
-  } else if (e->kind==DYN_EXPR_FIELD) {
-    if (e->left>=ir->expression_count) return false;
-    DynType type=ir->expressions[e->left].type;
-    if (dyn_type_is_pointer(type)) {
-      if (type-DYN_TYPE_POINTER_BASE>=ir->pointer_count || !expression(ctx, ir,f,e->left,depth+1)) return false;
-      type=ir->pointers[type-DYN_TYPE_POINTER_BASE].pointee; checked_address(ctx, f,type);
-    } else if (!address(ctx, ir,f,e->left,depth+1)) return false;
-    uint32_t offset;
-    if (!field_offset(ir,type,(uint32_t)e->integer,&offset)) return false;
-    isa_add_immediate(ctx, offset);
-  } else if (e->kind==DYN_EXPR_INDEX) {
-    if (e->left>=ir->expression_count || e->right>=ir->expression_count) return false;
-    DynType type=ir->expressions[e->left].type;
-    bool simd=dyn_type_is_simd(type);
-    bool array=dyn_type_is_array(type) || simd;
-    if (!array && !descriptor(type)) return false;
-    if (!simd && array && type-DYN_TYPE_ARRAY_BASE>=ir->array_count) return false;
-    uint32_t size,alignment;
-    if (!layout(ir,e->type,&size,&alignment,0) || !expression(ctx, ir,f,e->right,depth+1)) return false;
-    unsigned bits=integer_bits(ir->expressions[e->right].type);
-    if (bits<64) { isa_immediate(ctx, R_D, (UINT64_C(1)<<bits)-1); isa_alu(ctx, ALU_AND, R_A, R_D); }
-    isa_push(ctx, R_A);
-    if (array) {
-      if (!address(ctx, ir,f,e->left,depth+1)) return false;
-      isa_immediate(ctx, R_D, simd ? dyn_simd_lanes(type) : ir->arrays[type-DYN_TYPE_ARRAY_BASE].length);
-    } else if (!expression(ctx, ir,f,e->left,depth+1)) return false;
-    isa_pop(ctx, R_C);
-    /* A proven index (IR range proofs, text case dispatch) needs no check. */
-    if (!e->boolean) { isa_compare(ctx, R_C, R_D); guard(ctx, f, CC_B, GUARD_INDEX); }
-    isa_scale(ctx, R_C, size); isa_alu(ctx, ALU_ADD, R_A, R_C);
-  } else if (ctx->temporary_offsets[id]) return expression(ctx, ir,f,id,depth+1);
-  else return false;
-  return !ctx->text.failed && !ctx->relocation_failed;
-}
-static bool initialize(BackendContext *ctx, const DynIrProgram *,const DynIrFunction *,DynType,DynExprId,unsigned);
-static bool rv_struct_registers(BackendContext *ctx,const DynIrProgram *ir,DynType type,uint32_t offset,bool returning) {
-  AbiPart parts[4];unsigned count=0,gp=0,fp=0;bool indirect;
-  if(!abi_assign(ctx,ir,type,&gp,&fp,parts,&count,4,&indirect)||indirect)return false;
-  if(returning)rv_move(ctx,16,10);else rv_address(ctx,13,8,(int32_t)offset);
-  for(unsigned i=0;i<count;++i) {
-    AbiPart *p=&parts[i];unsigned cls=(unsigned)p->cls;
-    if(returning) {rv_load_chunk(ctx,p->offset,p->size);if(p->leaf==DYN_TYPE_U32)rv_i(ctx,0x1b,15,15,0,0);if(cls>=8)rv_fp_bits(ctx,true,cls>=16,10+cls%8,15);else rv_move(ctx,10+cls,15);}
-    else {if(cls>=8)rv_fp_bits(ctx,false,cls>=16,15,10+cls%8);else rv_move(ctx,15,10+cls);rv_store_chunk(ctx,p->offset,p->size);}
-  }
-  return !ctx->text.failed;
-}
-/* RV32 chunk helpers use x16 as source, x13 as destination, x15/x24
-   as value bits. Keep the base stable while filling a0/a1 or fa0/fa1. */
-static bool rv32_struct_registers(BackendContext *ctx,const DynIrProgram *ir,DynType type,uint32_t offset,bool returning) {
-  AbiPart parts[2]; unsigned count=0,gp=0,fp=0; bool indirect;
-  ArrayPart leaves[512]; unsigned ng,nf;
-  if (!ctx->soft_float && rv32_float_struct(ir,type,leaves,&count,&ng,&nf)) {
-    for (unsigned i=0;i<count;++i) {
-      DynType leaf=leaves[i].type;
-      int cls=float_type(leaf)?(int)fp+++(leaf==DYN_TYPE_F32?16:8):(int)gp++;
-      parts[i]=(AbiPart){leaves[i].offset,(memory_bits(leaf)+7)/8,cls,leaf,0};
-    }
-  } else if (!abi_assign(ctx,ir,type,&gp,&fp,parts,&count,2,&indirect) || indirect) return false;
-  if (returning) rv_move(ctx,16,10); else rv_address(ctx,13,8,(int32_t)offset);
-  for (unsigned i=0;i<count;++i) {
-    AbiPart *p=&parts[i]; unsigned cls=(unsigned)p->cls;
-    if (returning) {
-      r32_load_chunk(ctx,p->offset,p->size);
-      if (cls>=16) rv_r(ctx,0x53,10+cls%8,15,0,0,0x78);
-      else if (cls>=8) r32_pair_to_fp(ctx,10+cls%8,15,24);
-      else rv_move(ctx,10+cls,15);
-    } else {
-      if (cls>=16) rv_r(ctx,0x53,15,10+cls%8,0,0,0x70);
-      else if (cls>=8) r32_fp_to_pair(ctx,15,24,10+cls%8);
-      else rv_move(ctx,15,10+cls);
-      r32_store_chunk(ctx,p->offset,p->size);
-    }
-  }
-  return !ctx->text.failed;
-}
-static bool a64_struct_result(BackendContext *ctx, const DynIrProgram *ir, DynType type, uint32_t offset);
-static void a64_struct_return(BackendContext *ctx, const DynIrProgram *ir, DynType type);
-/* Store a returned struct from its result registers into the temporary at offset. */
-static bool isa_struct_result(BackendContext *ctx, const DynIrProgram *ir, DynType type, bool sret, uint32_t offset) {
-  unsigned parts=0,cls[2],integers=0,floats=0;
-  if (sret) return true;
-  if (ctx->rv64) return rv_struct_registers(ctx,ir,type,offset,false);
-  if (ctx->rv32) return rv32_struct_registers(ctx,ir,type,offset,false);
-  if (ctx->t32) {
-    DynType element; unsigned members;
-    if (!ctx->soft_float && !backend_rv_variadic && a64_struct_hfa(ir,type,&element,&members)) {
-      unsigned bytes=memory_bits(element)/8;
-      t32_frame_address(ctx,T32_T1,offset);
-      for (unsigned i=0;i<members;++i) t32_vmem(ctx,false,bytes==8,i,T32_T1,i*bytes);
-      return !ctx->text.failed;
-    }
-    /* Base ABI results of up to four bytes arrive in r0. */
-    uint32_t size,alignment; if (!layout(ir,type,&size,&alignment,0)) return false;
-    t32_mv(ctx,8,0); isa_lea(ctx, R_DI, offset); isa_store_chunk(ctx, 0, size);
-    return !ctx->text.failed;
-  }
-  if (ctx->a64) return a64_struct_result(ctx, ir, type, offset);
-  if (ctx->win64) {
-    /* A 1, 2, 4 or 8-byte struct arrives in RAX; store exactly its size. */
-    uint32_t size,alignment; if (!layout(ir,type,&size,&alignment,0)) return false;
-    isa_move(ctx, R_10, R_A); isa_lea(ctx, R_DI, offset); isa_store_chunk(ctx, 0, size);
-    return !ctx->text.failed;
-  }
-  if (!abi_value(ir,type,&parts,cls)) return false;
-  for (unsigned part=0;part<parts;++part) {
-    if (cls[part]==2) { CODE(0x66,0x49,0x0f,0x7e); byte(ctx, 0xc2+8*floats++); CODE(0x4c,0x89,0x95); }
-    else { CODE(0x48,0x89); byte(ctx, integers++?0x95:0x85); }
-    word(ctx, offset+part*8);
-  }
-  return true;
-}
-static void rv32_call_result(BackendContext *ctx, DynType type);
-static bool wide_scalar(BackendContext *ctx, DynType type);
-/* Calls keep their ABI classification arrays out of the recursive expression
-   frame, so nested expressions use little stack per level. */
-typedef struct { AbiPart parts[512]; unsigned first[514]; bool indirect[513]; } CallPlan;
-static bool plan_argument(BackendContext *ctx, const DynIrProgram *ir, CallPlan *plan, unsigned index, DynType type,
-                          unsigned *gp, unsigned *fp, unsigned *argument_count) {
-  unsigned count;
-  if (index>=513 || *argument_count>512) return false;
-  plan->first[index]=*argument_count;
-  if (!abi_assign(ctx,ir,type,gp,fp,plan->parts+*argument_count,&count,512-*argument_count,&plan->indirect[index])) return false;
-  if (count>512-*argument_count) return false;
-  *argument_count+=count; plan->first[index+1]=*argument_count;
-  return true;
-}
-/* Whether evaluating a scalar expression emits no call, system call or
-   runtime helper other than a check's noreturn failure path. */
-static bool call_free(const DynIrProgram *ir, DynExprId id, unsigned depth) {
-  if (depth > 12 || id >= ir->expression_count) return false;
-  const DynIrExpr *e = &ir->expressions[id];
-  if (!scalar(ir, e->type)) return false;
-  switch (e->kind) {
-  case DYN_EXPR_NAME: case DYN_EXPR_INT: case DYN_EXPR_CHAR: case DYN_EXPR_BOOL: case DYN_EXPR_FLOAT:
-  case DYN_EXPR_NIL: case DYN_EXPR_GLOBAL:
-    return true;
-  case DYN_EXPR_BINARY:
-    return call_free(ir, e->left, depth + 1) && call_free(ir, e->right, depth + 1);
-  case DYN_EXPR_UNARY: case DYN_EXPR_CAST: case DYN_EXPR_CONVERT: case DYN_EXPR_BITCAST:
-    return call_free(ir, e->left, depth + 1);
-  default:
-    return false;
-  }
-}
-/* Value bits of a compile-time scalar: literals (normalized to their type),
-   folded integer trees, and in optimized builds const globals initialized by
-   such a value. */
 /* A module the runtime support object imports (core/sync/atomic) is weak
    there: a program that imports the same module defines the same symbols,
    and its copy wins. Imported symbols are the dotted ones. */
@@ -1851,7 +1454,6 @@ static bool constant_bits(BackendContext *ctx, const DynIrProgram *ir, const Dyn
                           unsigned depth) {
   if (depth > 8) return false;
   if (e->kind == DYN_EXPR_FLOAT) {
-    if (e->type == DYN_TYPE_F16) { *bits = dyn_f64_to_f16(e->floating); return true; }
     if (e->type == DYN_TYPE_F32) { float value = (float)e->floating; uint32_t raw; memcpy(&raw, &value, 4); *bits = raw; }
     else memcpy(bits, &e->floating, 8);
     return e->type == DYN_TYPE_F32 || e->type == DYN_TYPE_F64;
@@ -1896,611 +1498,6 @@ static bool constant_bits(BackendContext *ctx, const DynIrProgram *ir, const Dyn
   }
   return false;
 }
-static bool call_with(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f,
-                      const DynIrExpr *e, unsigned depth, CallPlan *plan) {
-  bool indirect=e->kind == DYN_EXPR_INDIRECT_CALL;
-  if (e->item_count > 512 || (uint64_t)e->item_start+e->item_count > ir->item_count) return false;
-  /* The base PCS applies to every argument and result of a C variadic
-     function, so inspect its signature before reserving the hidden result. */
-  if (indirect ? e->integer>=ir->fn_type_count : e->integer>=ir->function_count) return false;
-  bool thumb_base=ctx->t32 && (indirect?ir->fn_types[e->integer].variadic:
-      ir->functions[e->integer].variadic && ir->functions[e->integer].foreign);
-  backend_rv_variadic=thumb_base;
-  bool sret=abi_memory(ctx,ir,e->type);
-  backend_rv_variadic=false;
-  unsigned argument_count=0,gp=sret&&!ctx->a64?1:0,fp=0,outgoing=0;
-  const DynIrFunction *callee=NULL;
-  const DynIrFnType *signature=NULL;
-  bool packed=false,variadic=false; unsigned fixed=0; DynType pack_type=DYN_TYPE_VOID;
-  if (indirect) {
-    if (e->integer >= ir->fn_type_count) return false;
-    signature=&ir->fn_types[e->integer];
-    if ((!signature->variadic && signature->param_count != e->item_count) || signature->param_count>e->item_count ||
-        !abi_supported(ir,signature->return_type)) return false;
-    variadic=signature->variadic; fixed=signature->param_count;
-    for (uint32_t i=0;i<e->item_count;++i) {
-      DynType type=i<fixed?ir->fn_type_params[signature->param_start+i]:ir->expressions[ir->items[e->item_start+i].expression].type;
-      backend_rv_variadic=variadic && (ctx->t32 || ((ctx->rv64 || ctx->rv32) && i>=fixed));
-      backend_winarm_variadic=ctx->winarm64 && variadic;
-      bool planned=plan_argument(ctx,ir,plan,i,type,&gp,&fp,&argument_count);
-      backend_winarm_variadic=false;backend_rv_variadic=false;
-      if (!planned) return false;
-      if (ctx->darwin && ctx->a64 && i>=fixed) for (unsigned k=plan->first[i];k<argument_count;++k) { plan->parts[k].cls=-1; plan->parts[k].leaf=DYN_TYPE_U64; }
-    }
-    if (!expression(ctx, ir,f,e->left,depth+1)) return false;
-    isa_test(ctx, R_A); guard(ctx, f, CC_NE, GUARD_FUNCTION);
-    isa_push(ctx, R_A);
-  } else {
-    if (e->integer >= ir->function_count) return false;
-    callee=&ir->functions[e->integer];
-    if (callee->generic || callee->is_main ||
-        (!callee->variadic && callee->param_count != e->item_count) || callee->param_count>e->item_count ||
-        !abi_supported(ir,callee->return_type)) return false;
-    packed=callee->variadic&&!callee->foreign; variadic=callee->variadic&&!packed; fixed=callee->param_count;
-    /* Preflight the complete trusted signature before evaluating any operand.
-       Snapshot in source order: nested argument calls may destroy A/C/D. */
-    unsigned math_arity=callee->math_intrinsic == DYN_MATH_INTRINSIC_FMA ? 3 :
-                        callee->math_intrinsic == DYN_MATH_INTRINSIC_COPYSIGN ? 2 : 1;
-    bool native_math=!callee->variadic && callee->param_count == math_arity &&
-        e->item_count == math_arity && e->type == callee->return_type &&
-        callee->param_start <= ir->param_count && math_arity <= ir->param_count-callee->param_start &&
-        e->item_start <= ir->item_count && math_arity <= ir->item_count-e->item_start &&
-        isa_math_supported(ctx,callee->math_intrinsic,e->type);
-    for (unsigned i=0; native_math && i<math_arity; ++i) {
-      DynExprId argument=ir->items[e->item_start+i].expression;
-      native_math=ir->params[callee->param_start+i].type == e->type &&
-          argument < ir->expression_count && ir->expressions[argument].type == e->type;
-    }
-    if (native_math) {
-      for (unsigned i=0;i<math_arity;++i) {
-        if (!expression(ctx,ir,f,ir->items[e->item_start+i].expression,depth+1)) return false;
-        isa_push(ctx,R_A);
-      }
-      if (math_arity == 3) isa_pop(ctx,R_D);
-      if (math_arity >= 2) isa_pop(ctx,R_C);
-      isa_pop(ctx,R_A);
-      isa_math(ctx,callee->math_intrinsic,e->type);
-      return !ctx->text.failed && !ctx->relocation_failed;
-    }
-    if (packed) {
-      if (!dyn_type_is_slice(callee->variadic_type)) return false;
-      pack_type=ir->slices[callee->variadic_type-DYN_TYPE_SLICE_BASE].element;
-    }
-    for (uint32_t i=0;i<(packed?fixed+1:e->item_count);++i) {
-      DynType type=i<fixed?ir->params[callee->param_start+i].type:packed?callee->variadic_type:ir->expressions[ir->items[e->item_start+i].expression].type;
-      backend_rv_variadic=variadic && (ctx->t32 || ((ctx->rv64 || ctx->rv32) && i>=fixed));
-      backend_winarm_variadic=ctx->winarm64 && variadic;
-      bool planned=plan_argument(ctx,ir,plan,i,type,&gp,&fp,&argument_count);
-      backend_winarm_variadic=false;backend_rv_variadic=false;
-      if (!planned) return false;
-      /* Apple AArch64 passes every variadic argument on the stack. */
-      if (ctx->darwin && ctx->a64 && variadic && i>=fixed) for (unsigned k=plan->first[i];k<argument_count;++k) { plan->parts[k].cls=-1; plan->parts[k].leaf=DYN_TYPE_U64; }
-    }
-  }
-  /* Keep arguments on the expression stack in source order. Nested calls
-     cannot clobber earlier arguments; registers are loaded only afterwards.
-     On x86-64 the last argument, when it is one integer register value and
-     nothing runs between it and the call, moves straight into its register
-     instead of being pushed and reloaded. */
-  bool held=false;
-  if (!ctx->a64 && !ctx->rv64 && !ctx->rv32 && !ctx->t32 && !indirect && !packed && !variadic && e->item_count) {
-    uint32_t last=e->item_count-1;
-    DynType type=ir->expressions[ir->items[e->item_start+last].expression].type;
-    bool registers=true;
-    for (uint32_t i=0;i<argument_count;++i) registers=registers && plan->parts[i].cls>=0;
-    held=registers && !plan->indirect[last] && !aggregate(ir,type) && !descriptor(type) &&
-         plan->first[last]+1==plan->first[last+1] && plan->first[last+1]==argument_count &&
-         plan->parts[plan->first[last]].cls<8;
-  }
-  for (uint32_t i = 0; i < (packed?fixed:e->item_count); ++i) {
-    DynExprId argument=ir->items[e->item_start + i].expression;
-    if (!expression(ctx, ir, f, argument, depth + 1)) return false;
-    DynType type=ir->expressions[argument].type;
-    if (plan->indirect[i]) {
-      /* AAPCS64: pass a pointer to a caller-owned copy the callee may modify. */
-      uint32_t size,alignment,copy=ctx->copy_offsets[argument];
-      if (!copy || !layout(ir,type,&size,&alignment,0)) return false;
-      isa_push(ctx, R_A); isa_lea(ctx, R_A, copy); isa_pop(ctx, R_C);
-      isa_push(ctx, R_A); isa_move(ctx, R_A, R_C); isa_copy(ctx, size);
-      isa_lea(ctx, R_A, copy); isa_push(ctx, R_A);
-    } else if (aggregate(ir,type)) {
-      isa_move(ctx, R_11, R_A);
-      for (unsigned part=plan->first[i];part<plan->first[i+1];++part) {
-        load_chunk(ctx, plan->parts[part].offset, plan->parts[part].size);
-        if(ctx->rv64 && plan->parts[part].leaf==DYN_TYPE_U32)rv_i(ctx,0x1b,15,15,0,0);
-        isa_push(ctx, R_10);
-      }
-    } else if (held && i+1==e->item_count) {
-      unsigned target=x86_argument_register(ctx, plan->parts[plan->first[i]].cls);
-      byte(ctx, 0x48 | (target >= 8)); byte(ctx, 0x89); byte(ctx, 0xc0 | (target & 7));
-    } else { if(ctx->rv64 && type==DYN_TYPE_U32)rv_i(ctx,0x1b,10,10,0,0);isa_push(ctx, R_A); if (descriptor(type)) isa_push(ctx, R_D); }
-  }
-  if (packed) {
-    unsigned count=e->item_count-fixed; uint32_t offset=ctx->pack_offsets[e-ir->expressions],size,alignment;
-    if (!layout(ir,pack_type,&size,&alignment,0) || (count && !offset)) return false;
-    uint32_t boxed=offset+(size*count+7)/8*8;
-    for (unsigned i=0;i<count;++i) {
-      DynExprId argument=ir->items[e->item_start+fixed+i].expression;
-      DynType type=ir->expressions[argument].type;
-      if (pack_type==DYN_TYPE_ANY) {
-        uint32_t value_size,a; if (!layout(ir,type,&value_size,&a,0)) return false;
-        isa_lea(ctx, R_A, boxed);
-        if (!initialize(ctx,ir,f,type,argument,depth+1)) return false;
-        isa_immediate(ctx, R_A, type); isa_store(ctx, R_A, offset+i*size);
-        isa_lea(ctx, R_A, boxed); isa_store(ctx, R_A, offset+i*size+8);
-        boxed+=(value_size?value_size+7:8)/8*8;
-      } else {
-        isa_lea(ctx, R_A, offset+i*size);
-        if (!initialize(ctx,ir,f,pack_type,argument,depth+1)) return false;
-      }
-    }
-    if (count) isa_lea(ctx, R_A, offset); else isa_zero(ctx, R_A);
-    isa_push(ctx, R_A); isa_small_immediate(ctx, R_A, count); isa_push(ctx, R_A);
-  }
-  unsigned slot=isa_slot(ctx);
-  uint32_t outgoing_bytes=0, pushed=argument_count-(held?1u:0u);
-  for (uint32_t i=0;i<pushed;++i) {
-    bool split=ctx->rv32 && plan->parts[i].cls==RV32_SPLIT;
-    if (plan->parts[i].cls<0 || split) {
-      ++outgoing; stack_slot(ctx,&plan->parts[i],&outgoing_bytes);
-      if (!split) continue;
-    }
-    isa_argument_load(ctx, split?7:plan->parts[i].cls, slot*(pushed-i-1));
-    /* Microsoft x64 variadic callees read floating arguments from the GP register too. */
-    if (ctx->win64 && variadic && plan->parts[i].cls>=8) isa_argument_load(ctx, plan->parts[i].cls-8, slot*(pushed-i-1));
-  }
-  /* Outgoing stack arguments occupy eight-byte slots (Apple packs narrower
-     scalars); the area keeps SP 16-byte aligned. */
-  unsigned reserved=(ctx->a64||ctx->rv64||ctx->rv32||ctx->t32) ? (outgoing_bytes+15)/16*16 : (outgoing+((ctx->stack_slots+outgoing)&1))*8;
-  isa_reserve(ctx, reserved);
-  for (uint32_t i=0;i<pushed;++i) {
-    bool split=ctx->rv32 && plan->parts[i].cls==RV32_SPLIT;
-    if (plan->parts[i].cls<0 || split)
-      isa_stack_store(ctx, reserved+slot*(pushed-i-1)+(split?4:0), plan->parts[i].stack, stack_width(ctx,&plan->parts[i]));
-  }
-  if (sret) isa_result_pointer(ctx, ctx->temporary_offsets[e-ir->expressions]);
-  if (variadic && !ctx->a64 && !ctx->rv64 && !ctx->rv32 && !ctx->t32 && !ctx->win64) { byte(ctx,0xb8); word(ctx,fp); } /* SysV vector register count in AL. */
-  if (indirect) isa_call_stack(ctx, reserved+argument_count*slot);
-  else isa_call_symbol(ctx, ctx->function_symbols[e->integer]);
-  isa_release(ctx, (pushed + indirect) * slot + reserved);
-  ctx->stack_slots -= pushed + indirect;
-  if (ctx->rv32) rv32_call_result(ctx, e->type);
-  if (ctx->t32) t32_call_result(ctx, e->type, descriptor(e->type), wide_scalar(ctx, e->type));
-  if (raw_aggregate(ir,e->type)) {
-    DynExprId id=(DynExprId)(e-ir->expressions); if (!ctx->temporary_offsets[id]) return false;
-    if (!sret) {
-      uint32_t fsize = 0;
-      if (fallible_reg_return(ctx, ir, e->type, &fsize)) {
-        unsigned words = (fsize + 7) / 8;
-        if (ctx->rv64) {
-          rv_address(ctx, 13, 8, (int32_t)ctx->temporary_offsets[id]);
-          for (unsigned i = 0; i < words; ++i) {
-            unsigned bytes = fsize - i * 8 > 8 ? 8 : fsize - i * 8;
-            rv_move(ctx, 15, 10 + i);
-            rv_store_chunk(ctx, i * 8, bytes);
-          }
-        } else if (ctx->a64) {
-          isa_lea(ctx, R_DI, ctx->temporary_offsets[id]);
-          for (unsigned i = 0; i < words; ++i) {
-            unsigned bytes = fsize - i * 8 > 8 ? 8 : fsize - i * 8;
-            a64_word(ctx, 0xaa0003e0u | i << 16 | (uint32_t)a64_reg[R_10]); /* mov x11, x<i> */
-            isa_store_chunk(ctx, i * 8, bytes);
-          }
-        } else {
-          static const Reg regs[3] = {R_A, R_D, R_C};
-          isa_lea(ctx, R_DI, ctx->temporary_offsets[id]);
-          for (unsigned i = 0; i < words; ++i) {
-            unsigned bytes = fsize - i * 8 > 8 ? 8 : fsize - i * 8;
-            isa_move(ctx, R_10, regs[i]);
-            isa_store_chunk(ctx, i * 8, bytes);
-          }
-        }
-      } else {
-        if (ctx->a64 || ctx->rv64 || ctx->rv32 || ctx->t32) return false; /* These targets return raw aggregates through memory. */
-        ArrayPart *leaves=ctx->call_leaves; unsigned count=0,gp=0,fp=0;
-        if (!array_parts(ir,e->type,0,leaves,&count,0)) return false;
-        /* Preserve the three GP/two SSE return registers before scratch loads. */
-        CODE(0x50,0x52,0x51,0x66,0x49,0x0f,0x7e,0xc2,0x41,0x52,0x66,0x49,0x0f,0x7e,0xca,0x41,0x52); ctx->stack_slots+=5;
-        for (unsigned part=0;part<count;++part) {
-          DynType type=leaves[part].type; uint32_t at=ctx->temporary_offsets[id]+leaves[part].offset;
-          if (float_type(type) && fp>=2) {
-            byte(ctx, type==DYN_TYPE_F32?0xd9:0xdd); byte(ctx, 0x9d); word(ctx, at); ++fp;
-          } else {
-            unsigned from=float_type(type)?3+fp++:gp++;
-            isa_peek(ctx, R_A, 4-from); normalize(ctx, type);
-            isa_lea(ctx, R_11, at); store_memory(ctx, type);
-          }
-        }
-        CODE(0x48,0x83,0xc4,40); ctx->stack_slots-=5;
-      }
-    }
-    isa_lea(ctx, R_A, ctx->temporary_offsets[id]);
-  } else if (dyn_type_is_struct(e->type)) {
-    DynExprId id=(DynExprId)(e-ir->expressions);
-    backend_rv_variadic=thumb_base;
-    bool stored=ctx->temporary_offsets[id] && isa_struct_result(ctx, ir, e->type, sret, ctx->temporary_offsets[id]);
-    backend_rv_variadic=false;
-    if (!stored) return false;
-    isa_lea(ctx, R_A, ctx->temporary_offsets[id]);
-  }
-  if (thumb_base && float_type(e->type)) {
-    if (e->type==DYN_TYPE_F64) t32_mv(ctx,4,1); else t32_li(ctx,4,0);
-  } else if (float_type(e->type)) isa_float_result(ctx, e->type==DYN_TYPE_F32); /* floating result to bit carrier */
-  normalize(ctx, e->type);
-  return !ctx->text.failed && !ctx->rodata.failed && !ctx->relocation_failed;
-}
-/* Argument classes live across nested argument evaluation, so each call level
-   owns a heap block; array leaves are filled and consumed without recursion. */
-static bool call_value(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f,
-                       const DynIrExpr *e, unsigned depth) {
-  CallPlan *plan = malloc(sizeof(*plan));
-  if (!plan) return false;
-  bool ok = call_with(ctx, ir, f, e, depth, plan);
-  free(plan);
-  return ok;
-}
-static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f, const DynIrExpr *e, unsigned depth);
-static bool expression_value(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f,
-                             const DynIrExpr *e, unsigned depth) {
-  if (e->kind==DYN_EXPR_ASM) return tree_asm(ctx, ir, f, e, depth);
-  if (e->kind==DYN_EXPR_ASM_RESULT) {
-    if (e->integer>=32 || !ctx->asm_results) return false;
-    isa_load(ctx, R_A, ctx->asm_results+8*(uint32_t)e->integer);
-    normalize(ctx, e->type);
-    return true;
-  }
-  if (e->kind==DYN_EXPR_ENUM) {
-    if (!dyn_type_is_enum(e->type) || e->type-DYN_TYPE_ENUM_BASE>=ir->enum_count || e->integer>=ir->variant_count) return false;
-    const DynIrEnum *en=&ir->enums[e->type-DYN_TYPE_ENUM_BASE];
-    const DynIrVariant *variant=&ir->variants[e->integer];
-    if (!en->has_payload) { isa_immediate(ctx, R_A, variant->tag); normalize(ctx,e->type); return true; }
-    DynExprId id=(DynExprId)(e-ir->expressions); uint32_t offset=ctx->temporary_offsets[id];
-    if (!offset) return false;
-    isa_lea(ctx, R_A, offset);
-    if (!initialize(ctx,ir,f,e->type,DYN_NO_EXPR,depth+1)) return false;
-    isa_lea(ctx, R_11, offset); isa_immediate(ctx, R_A, variant->tag); store_memory(ctx,en->tag_type);
-    if (variant->payload_type!=DYN_TYPE_VOID) {
-      if (e->item_count!=1 || e->item_start>=ir->item_count) return false;
-      uint32_t tag_size=(memory_bits(en->tag_type)+7)/8, a=(uint32_t)en->payload_alignment;
-      isa_lea(ctx, R_A, offset+((tag_size+a-1)&~(a-1)));
-      if (!initialize(ctx,ir,f,variant->payload_type,ir->items[e->item_start].expression,depth+1)) return false;
-    }
-    isa_lea(ctx, R_A, offset); return !ctx->text.failed;
-  }
-  if (e->kind==DYN_EXPR_CONVERT && e->type==DYN_TYPE_ANY) {
-    if (e->left>=ir->expression_count) return false;
-    uint32_t offset=ctx->temporary_offsets[e-ir->expressions]; if (!offset) return false;
-    DynType source=ir->expressions[e->left].type;
-    isa_lea(ctx, R_A, offset);
-    if (!initialize(ctx,ir,f,source,e->left,depth+1)) return false;
-    isa_lea(ctx, R_D, offset); isa_immediate(ctx, R_A, source); return !ctx->text.failed;
-  }
-  if (e->kind==DYN_EXPR_STRUCT || e->kind==DYN_EXPR_ARRAY) {
-    DynExprId id=(DynExprId)(e-ir->expressions);
-    if (ctx->literal_offsets[id]) {
-      isa_local_address(ctx, R_A, ctx->literals_symbol, ctx->literal_offsets[id]-1);
-      return !ctx->text.failed && !ctx->relocation_failed;
-    }
-    if (!ctx->temporary_offsets[id]) return false;
-    isa_lea(ctx, R_A, ctx->temporary_offsets[id]);
-    return initialize(ctx, ir,f,e->type,id,depth+1);
-  }
-  if (descriptor(e->type)) {
-    if (e->kind==DYN_EXPR_NIL) { isa_zero(ctx, R_A); isa_zero(ctx, R_D); return true; }
-    if (e->kind==DYN_EXPR_STRING) {
-      if (e->integer>=ir->string_count) return false;
-      const DynIrString *string=&ir->strings[e->integer]; size_t at=literal(ctx, (const char*)string->data,string->length);
-      isa_rodata_address(ctx, R_A, at);
-      isa_immediate(ctx, R_D, string->length); return !ctx->rodata.failed;
-    }
-    if (e->kind==DYN_EXPR_CONVERT || e->kind==DYN_EXPR_CAST) {
-      return e->left<ir->expression_count && descriptor(ir->expressions[e->left].type) && expression(ctx, ir,f,e->left,depth+1);
-    }
-    if (e->kind==DYN_EXPR_GLOBAL || e->kind==DYN_EXPR_NAME || e->kind==DYN_EXPR_FIELD || e->kind==DYN_EXPR_INDEX ||
-        (e->kind==DYN_EXPR_UNARY && e->op==DYN_OP_DEREF)) {
-      if (!address(ctx, ir,f,(DynExprId)(e-ir->expressions),depth+1)) return false;
-      isa_load_descriptor(ctx, e->type); return !ctx->text.failed;
-    }
-    if (e->kind==DYN_EXPR_SLICE) {
-      if (e->left>=ir->expression_count) return false;
-      DynType base=ir->expressions[e->left].type; bool raw=dyn_type_is_pointer(base);
-      if (dyn_type_is_array(base)) {
-        if (base-DYN_TYPE_ARRAY_BASE>=ir->array_count || !address(ctx, ir,f,e->left,depth+1)) return false;
-        isa_immediate(ctx, R_D, ir->arrays[base-DYN_TYPE_ARRAY_BASE].length);
-      } else if (raw) {
-        if (base-DYN_TYPE_POINTER_BASE>=ir->pointer_count || !expression(ctx, ir,f,e->left,depth+1)) return false;
-        checked_address(ctx, f,ir->pointers[base-DYN_TYPE_POINTER_BASE].pointee); isa_zero(ctx, R_D);
-      } else if (!descriptor(base) || !expression(ctx, ir,f,e->left,depth+1)) return false;
-      isa_push(ctx, R_A); isa_push(ctx, R_D);
-      if (e->right==DYN_NO_EXPR) isa_zero(ctx, R_A);
-      else if (!index_expression(ctx, ir,f,e->right,depth+1)) return false;
-      isa_push(ctx, R_A);
-      if (e->integer==DYN_NO_EXPR && !raw) isa_peek_short(ctx, R_A, 1);
-      else if (!index_expression(ctx, ir,f,(DynExprId)e->integer,depth+1)) return false;
-      isa_pop(ctx, R_C); /* start C, end A */
-      isa_compare(ctx, R_C, R_A); guard(ctx, f, CC_BE, GUARD_SLICE_ORDER);
-      if (!raw) { isa_compare_top(ctx); guard(ctx, f, CC_BE, GUARD_SLICE_BOUNDS); }
-      isa_move(ctx, R_D, R_A); isa_alu(ctx, ALU_SUB, R_D, R_C); isa_drop(ctx, 1); isa_pop(ctx, R_A);
-      DynType element=e->type==DYN_TYPE_STRING?DYN_TYPE_U8:ir->slices[e->type-DYN_TYPE_SLICE_BASE].element;
-      uint32_t size,alignment; if (!layout(ir,element,&size,&alignment,0)) return false;
-      isa_scale(ctx, R_C, size); isa_alu(ctx, ALU_ADD, R_A, R_C); return !ctx->text.failed;
-    }
-  }
-  if (!scalar(ir, e->type) && (e->kind==DYN_EXPR_GLOBAL || e->kind==DYN_EXPR_NAME || e->kind==DYN_EXPR_FIELD || e->kind==DYN_EXPR_INDEX ||
-      (e->kind==DYN_EXPR_UNARY && e->op==DYN_OP_DEREF)))
-    return address(ctx, ir,f,(DynExprId)(e-ir->expressions),depth+1);
-  if (e->kind==DYN_EXPR_FIELD || e->kind==DYN_EXPR_INDEX) {
-    if (!scalar(ir, e->type) || !address(ctx, ir,f,(DynExprId)(e-ir->expressions),depth+1)) return false;
-    load_memory(ctx, e->type); return !ctx->text.failed;
-  }
-  if (e->kind==DYN_EXPR_LEN) {
-    if (e->left>=ir->expression_count) return false;
-    DynType type=ir->expressions[e->left].type;
-    if (descriptor(type)) {
-      if (!expression(ctx, ir,f,e->left,depth+1)) return false;
-      isa_move(ctx, R_A, R_D); return !ctx->text.failed;
-    }
-    if (dyn_type_is_simd(type)) { isa_immediate(ctx, R_A, dyn_simd_lanes(type)); return !ctx->text.failed; }
-    if (!dyn_type_is_array(type) || type-DYN_TYPE_ARRAY_BASE>=ir->array_count) return false;
-    isa_immediate(ctx, R_A, ir->arrays[type-DYN_TYPE_ARRAY_BASE].length); return !ctx->text.failed;
-  }
-  if (!value_type(ir, e->type) && !((e->type==DYN_TYPE_VOID || abi_supported(ir,e->type)) && (e->kind==DYN_EXPR_CALL || e->kind==DYN_EXPR_INDIRECT_CALL))) return false;
-  if (e->kind == DYN_EXPR_FLOAT) {
-    uint64_t bits=0;
-    if (e->type==DYN_TYPE_F32) { float value=(float)e->floating; uint32_t raw; memcpy(&raw,&value,4); bits=raw; }
-    else memcpy(&bits,&e->floating,8);
-    isa_immediate(ctx, R_A, bits); return !ctx->text.failed;
-  }
-  uint64_t folded;
-  if (!ctx->debug_mode && e->kind == DYN_EXPR_BINARY && fold_integer(ir, e, &folded, 0)) {
-    isa_immediate(ctx, R_A, folded);
-    return !ctx->text.failed;
-  }
-  if (e->kind == DYN_EXPR_INT || e->kind == DYN_EXPR_CHAR || e->kind == DYN_EXPR_BOOL) {
-    uint64_t n = e->kind == DYN_EXPR_BOOL ? e->boolean : e->integer;
-    isa_immediate(ctx, R_A, n); normalize(ctx, e->type);
-    return true;
-  }
-  if (e->kind == DYN_EXPR_NAME) {
-    uint32_t offset;
-    if (!local_slot(ctx, f, e->integer, &offset)) return false;
-    isa_load(ctx, R_A, offset);
-    if (ctx->local_alias[e->integer-f->local_start]) load_memory(ctx,e->type);
-    normalize(ctx, e->type);
-    return true;
-  }
-  if (e->kind == DYN_EXPR_GLOBAL) {
-    uint64_t bits;
-    if (scalar(ir, e->type) && constant_bits(ctx, ir, e, &bits, 0)) { isa_immediate(ctx, R_A, bits); return !ctx->text.failed; }
-    if (e->integer >= ir->global_count || !ctx->global_symbols[e->integer]) return false;
-    isa_symbol_address(ctx, R_A, ctx->global_symbols[e->integer]);
-    load_memory(ctx, e->type); return !ctx->text.failed && !ctx->relocation_failed;
-  }
-  if (e->kind == DYN_EXPR_FUNCTION) {
-    if (e->integer >= ir->function_count || !ctx->function_symbols[e->integer]) return false;
-    isa_symbol_address(ctx, R_A, ctx->function_symbols[e->integer]);
-    return !ctx->text.failed && !ctx->relocation_failed;
-  }
-  if (e->kind == DYN_EXPR_NIL && (dyn_type_is_pointer(e->type) || e->type==DYN_TYPE_RAWPTR || e->type==DYN_TYPE_CSTR)) { isa_zero(ctx, R_A); return true; }
-  if (e->kind == DYN_EXPR_STRING && e->type == DYN_TYPE_CSTR) {
-    if (e->integer >= ir->string_count) return false;
-    const DynIrString *string = &ir->strings[e->integer];
-    size_t at = literal(ctx, (const char *)string->data, string->length);
-    isa_rodata_address(ctx, R_A, at);
-    return !ctx->rodata.failed;
-  }
-  if (e->kind == DYN_EXPR_CALL || e->kind == DYN_EXPR_INDIRECT_CALL) return call_value(ctx, ir, f, e, depth);
-  if (e->kind == DYN_EXPR_BITCAST) {
-    if (e->left>=ir->expression_count || !scalar(ir, ir->expressions[e->left].type) ||
-        !((integer_type(e->type)||float_type(e->type)) &&
-          (integer_type(ir->expressions[e->left].type)||float_type(ir->expressions[e->left].type))) ||
-        memory_bits(e->type)!=memory_bits(ir->expressions[e->left].type) ||
-        !expression(ctx, ir,f,e->left,depth+1)) return false;
-    normalize(ctx, e->type); return !ctx->text.failed;
-  }
-  if (e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_CONVERT) {
-    if (e->left >= ir->expression_count) return false;
-    DynType from=storage_type(ir,ir->expressions[e->left].type);
-    if (descriptor(e->type) && e->type != DYN_TYPE_ANY && descriptor(from))
-      return expression(ctx, ir, f, e->left, depth + 1);
-    if (dyn_type_is_enum(e->type)) {
-      if (payload_enum(ir,e->type) || !integer_type(from) || !expression(ctx,ir,f,e->left,depth+1)) return false;
-      normalize(ctx,e->type); return !ctx->text.failed;
-    }
-    bool from_pointer=dyn_type_is_pointer(from)||from==DYN_TYPE_RAWPTR||from==DYN_TYPE_CSTR;
-    bool to_pointer=dyn_type_is_pointer(e->type)||e->type==DYN_TYPE_RAWPTR||e->type==DYN_TYPE_CSTR;
-    bool pointer_conversion=(from_pointer||to_pointer) &&
-      (from_pointer||integer_type(from)) && (to_pointer||integer_type(e->type));
-    bool integer_float=integer_type(from)&&float_type(e->type), float_integer=float_type(from)&&integer_type(e->type);
-    if (!((integer_type(e->type)&&integer_type(from)) || (float_type(e->type)&&float_type(from)) || pointer_conversion || integer_float || float_integer) ||
-        !expression(ctx, ir,f,e->left,depth+1)) return false;
-    if (integer_float) {
-      isa_int_to_float(ctx, e->type==DYN_TYPE_F32, !signed_scalar(from) && integer_bits(from)==64);
-      return !ctx->text.failed;
-    }
-    if (float_integer) {
-      saturating_float_to_int(ctx, from==DYN_TYPE_F32, e->type);
-      normalize(ctx, e->type); return !ctx->text.failed;
-    }
-    /* Pointer values use the target width, independently of integer registers.
-       inttoptr also zero-extends narrow source bits, even for signed integers. */
-    if (pointer_conversion) {
-      unsigned bits=backend_pointer_bits;
-      if (to_pointer && integer_type(from) && integer_bits(from)<bits) bits=integer_bits(from);
-      if (bits<64) {
-        isa_immediate(ctx, R_D, (UINT64_C(1)<<bits)-1); isa_alu(ctx, ALU_AND, R_A, R_D);
-      }
-    }
-    if (float_type(e->type) && e->type!=from) isa_float_convert(ctx, from==DYN_TYPE_F32);
-    normalize(ctx, e->type); return !ctx->text.failed;
-  }
-  if (e->kind == DYN_EXPR_UNARY) {
-    if (e->op==DYN_OP_ADDRESS) {
-      if (e->left<ir->expression_count && ir->expressions[e->left].kind==DYN_EXPR_FUNCTION) return expression(ctx, ir,f,e->left,depth+1);
-      /* &T{...} may be written through: the literal's own frame slot, never
-         the shared read-only copy of a constant literal. */
-      if (e->left<ir->expression_count && ir->expressions[e->left].kind==DYN_EXPR_STRUCT) {
-        if (!ctx->temporary_offsets[e->left]) return false;
-        isa_lea(ctx, R_A, ctx->temporary_offsets[e->left]);
-        if (!initialize(ctx, ir,f,ir->expressions[e->left].type,e->left,depth+1)) return false;
-        /* initialize leaves its source in R_A; the result is the slot. */
-        isa_lea(ctx, R_A, ctx->temporary_offsets[e->left]);
-        return !ctx->text.failed;
-      }
-      return address(ctx, ir,f,e->left,depth+1);
-    }
-    if (e->op==DYN_OP_DEREF) {
-      if (dyn_type_is_function(e->type) || !expression(ctx, ir,f,e->left,depth+1)) return false;
-      checked_address(ctx, f,e->type); load_memory(ctx, e->type); return !ctx->text.failed;
-    }
-
-    if (float_type(e->type)) {
-      if (e->op!=DYN_OP_NEG || !expression(ctx, ir,f,e->left,depth+1)) return false;
-      isa_immediate(ctx, R_D, UINT64_C(1)<<(e->type==DYN_TYPE_F32?31:63));
-      isa_alu(ctx, ALU_XOR, R_A, R_D); return !ctx->text.failed;
-    }
-    if (e->op != DYN_OP_BIT_NOT && e->op != DYN_OP_NOT &&
-        e->op != DYN_OP_NEG) return false;
-    /* The checked frontend marks the signed minimum literal specially: its
-       unsigned magnitude is not an independently representable signed value. */
-    if (e->op == DYN_OP_NEG && e->boolean) {
-      if (e->left >= ir->expression_count || ir->expressions[e->left].kind != DYN_EXPR_INT) return false;
-      isa_immediate(ctx, R_A, UINT64_C(0) - ir->expressions[e->left].integer);
-      return true;
-    }
-    if (!expression(ctx, ir, f, e->left, depth + 1)) return false;
-    if (e->op == DYN_OP_BIT_NOT) isa_unary(ctx, UNARY_NOT);
-    else if (e->op == DYN_OP_NEG) {
-      isa_unary(ctx, UNARY_NEGATE);
-      /* Negation borrows exactly when the operand is nonzero. */
-      if (!e->wrap) guard(ctx, f, signed_scalar(e->type) ? CC_NO : CC_AE, GUARD_OVERFLOW);
-    }
-    else isa_unary(ctx, UNARY_BOOL_NOT);
-    bool check=e->op == DYN_OP_NEG && !e->wrap && integer_bits(e->type)<64;
-    if (check) isa_move(ctx, R_10, R_A);
-    normalize(ctx, e->type);
-    if (check) { isa_compare(ctx, R_A, R_10); guard(ctx, f, CC_E, GUARD_OVERFLOW); }
-    return !ctx->text.failed;
-
-  }
-  if (e->kind != DYN_EXPR_BINARY) return false;
-  if (e->op == DYN_OP_LOGICAL_AND || e->op == DYN_OP_LOGICAL_OR) {
-    if (!expression(ctx, ir, f, e->left, depth + 1)) return false;
-    isa_test(ctx, R_A);
-    size_t skip = isa_branch(ctx, e->op == DYN_OP_LOGICAL_AND ? CC_E : CC_NE);
-    if (!expression(ctx, ir, f, e->right, depth + 1)) return false;
-    isa_patch(ctx, skip, ctx->text.n);
-    return !ctx->text.failed && !ctx->rodata.failed && !ctx->relocation_failed;
-  }
-  bool comparison = e->op >= DYN_OP_EQ && e->op <= DYN_OP_GE;
-  if (e->op != DYN_OP_BIT_AND && e->op != DYN_OP_BIT_OR &&
-      e->op != DYN_OP_BIT_XOR &&
-      e->op != DYN_OP_ADD && e->op != DYN_OP_SUB && e->op != DYN_OP_MUL &&
-      e->op != DYN_OP_DIV && e->op != DYN_OP_REM &&
-      e->op != DYN_OP_SHL && e->op != DYN_OP_SHR && !comparison) return false;
-  if (!expression(ctx, ir, f, e->left, depth + 1)) return false;
-  /* A constant or plain local right operand loads straight into C, with no
-     push and pop around it. */
-  const DynIrExpr *right=&ir->expressions[e->right];
-  uint64_t bits;
-  if (constant_bits(ctx, ir, right, &bits, 0)) {
-    bool comparison = e->op >= DYN_OP_EQ && e->op <= DYN_OP_GE;
-    if (comparison && !float_type(ir->expressions[e->left].type) &&
-        isa_compare_immediate(ctx, bits)) {
-      ctx->compared = true;
-      bool ok = binary_result(ctx, ir, f, e);
-      ctx->compared = false;
-      return ok;
-    }
-    isa_immediate(ctx, R_C, bits);
-    return binary_result(ctx, ir,f,e);
-  }
-  uint32_t slot;
-  if (right->kind == DYN_EXPR_NAME && local_slot(ctx, f, right->integer, &slot) &&
-      !ctx->local_alias[right->integer-f->local_start] &&
-      !payload_enum(ir, right->type) && integer_bits(storage_type(ir, right->type)) == 64) {
-    isa_load(ctx, R_C, slot);
-    return binary_result(ctx, ir,f,e);
-  }
-  if (!ctx->a64 && !ctx->rv64 && !ctx->rv32 && !ctx->t32 && !ctx->holding && call_free(ir, e->right, 0)) {
-    CODE(0x49, 0x89, 0xc1); /* mov r9, rax */
-    ctx->holding = true;
-    bool ok = expression(ctx, ir, f, e->right, depth + 1);
-    ctx->holding = false;
-    if (!ok) return false;
-    isa_move(ctx, R_C, R_A);
-    CODE(0x4c, 0x89, 0xc8); /* mov rax, r9 */
-    return binary_result(ctx, ir,f,e);
-  }
-  isa_push(ctx, R_A); /* preserve left while evaluating the right operand */
-  if (!expression(ctx, ir, f, e->right, depth + 1)) return false;
-  isa_move(ctx, R_C, R_A); isa_pop(ctx, R_A);
-  return binary_result(ctx, ir,f,e);
-}
-static bool binary_result(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f, const DynIrExpr *e) {
-  bool comparison=e->op>=DYN_OP_EQ && e->op<=DYN_OP_GE;
-  DynType operand_type=ir->expressions[e->left].type;
-  if (float_type(operand_type)) {
-    bool f32=operand_type==DYN_TYPE_F32;
-    if ((ctx->rv32 || ctx->t32) && ctx->soft_float && e->op==DYN_OP_REM) {
-      if (ctx->t32) t32_float_remainder(ctx, f32);
-      else r32_float_remainder(ctx, f32);
-      return !ctx->text.failed && !ctx->relocation_failed;
-    }
-    isa_float_operands(ctx, f32);
-    if (e->op==DYN_OP_REM) {
-      bool padding=isa_align_call(ctx);
-      runtime_call(ctx, f32?8:7);
-      isa_unalign_call(ctx, padding);
-      isa_float_result(ctx, f32); return !ctx->text.failed && !ctx->relocation_failed;
-    }
-    if (comparison) isa_float_compare(ctx, f32, e->op-DYN_OP_EQ);
-    else {
-      int op=e->op==DYN_OP_ADD?FLOAT_ADD:e->op==DYN_OP_SUB?FLOAT_SUB:e->op==DYN_OP_MUL?FLOAT_MUL:e->op==DYN_OP_DIV?FLOAT_DIV:-1;
-      if (op<0) return false;
-      isa_float_arithmetic(ctx, f32, op);
-    }
-    return !ctx->text.failed;
-  }
-  if (comparison) {
-    static const Cond signed_conditions[] = {CC_E, CC_NE, CC_L, CC_LE, CC_G, CC_GE};
-    static const Cond unsigned_conditions[] = {CC_E, CC_NE, CC_B, CC_BE, CC_A, CC_AE};
-    const Cond *conditions = signed_scalar(storage_type(ir,ir->expressions[e->left].type))
-        ? signed_conditions : unsigned_conditions;
-    if (!ctx->compared) isa_compare(ctx, R_A, R_C);
-    if (ctx->flags_for == e) {
-      ctx->flags_for = NULL;
-      ctx->flags_from = e;
-      ctx->flags_condition = conditions[e->op - DYN_OP_EQ];
-    } else isa_set(ctx, conditions[e->op - DYN_OP_EQ]);
-    return !ctx->text.failed;
-  }
-  if (!integer_type(operand_type)) return false;
-  bool sign=signed_scalar(e->type);
-  switch (e->op) {
-  case DYN_OP_ADD: isa_alu(ctx, ALU_ADD, R_A, R_C); break;
-  case DYN_OP_SUB: isa_alu(ctx, ALU_SUB, R_A, R_C); break;
-  case DYN_OP_MUL: isa_multiply(ctx, !e->wrap, sign); break;
-  case DYN_OP_DIV: case DYN_OP_REM:
-    divide(ctx, f, sign, e->op == DYN_OP_REM, integer_bits(e->type)); break;
-  case DYN_OP_SHL: case DYN_OP_SHR:
-    shift(ctx, f, sign, e->op == DYN_OP_SHL, e->wrap, integer_bits(e->type)); break;
-  case DYN_OP_BIT_AND: isa_alu(ctx, ALU_AND, R_A, R_C); break;
-  case DYN_OP_BIT_OR: isa_alu(ctx, ALU_OR, R_A, R_C); break;
-  case DYN_OP_BIT_XOR: isa_alu(ctx, ALU_XOR, R_A, R_C); break;
-  default: return false;
-  }
-  if (!e->wrap && (e->op == DYN_OP_ADD || e->op == DYN_OP_SUB || e->op == DYN_OP_MUL)) {
-    int op=e->op==DYN_OP_ADD?ALU_ADD:e->op==DYN_OP_SUB?ALU_SUB:ALU_ADD+16;
-    guard(ctx, f, isa_overflow_condition(ctx, op, sign), GUARD_OVERFLOW);
-  }
-  bool check=!e->wrap && integer_bits(e->type)<64 &&
-    (e->op==DYN_OP_ADD || e->op==DYN_OP_SUB || e->op==DYN_OP_MUL || e->op==DYN_OP_SHL);
-  if (check) isa_move(ctx, R_10, R_A);
-  normalize(ctx, e->type);
-  if (check) { isa_compare(ctx, R_A, R_10); guard(ctx, f, CC_E, GUARD_OVERFLOW); }
-  return !ctx->text.failed && !ctx->rodata.failed && !ctx->relocation_failed;
-}
 /* RV32 results: a0, a0/a1 for 64-bit integers and slices, a0/a1/a2 for any,
    fa0 for hard floats; soft floats use a0 or a0/a1. */
 static bool wide_scalar(BackendContext *ctx, DynType type) {
@@ -2519,927 +1516,16 @@ static void rv32_call_result(BackendContext *ctx, DynType type) {
   else if (descriptor(type)) { r32_li(ctx,18,0); r32_li(ctx,20,0); }
   else if (scalar(ctx->active_ir,type) && memory_bits(storage_type(ctx->active_ir,type))==64) rv_move(ctx,18,11);
 }
-static void return_value(BackendContext *ctx, DynType type) {
-  const DynIrProgram *ir=ctx->active_ir;
-  bool sret=abi_memory(ctx,ctx->active_ir,type);
-  if (aggregate(ir, type)) { save_struct(ctx, ctx->return_offset,type); isa_lea(ctx, R_A, ctx->return_offset); }
-  if (sret) {
-    uint32_t size,alignment; if (!layout(ctx->active_ir,type,&size,&alignment,0)) { ctx->text.failed=true; return; }
-    isa_move(ctx, R_11, R_A); isa_load(ctx, R_DI, ctx->sret_offset);
-    for (unsigned part=0;part<(size+7)/8;++part) {
-      unsigned bytes=size-part*8>8?8:size-part*8; load_chunk(ctx, part*8,bytes);
-      isa_store_chunk(ctx, part*8, bytes);
-    }
-    isa_move(ctx, R_A, R_DI);
-  }
-  uint32_t fsize = 0;
-  if (!sret && fallible_reg_return(ctx, ir, type, &fsize)) {
-    unsigned words = (fsize + 7) / 8;
-    if (ctx->rv64) {
-      rv_move(ctx, 16, 10);
-      for (unsigned i = 0; i < words; ++i) {
-        unsigned bytes = fsize - i * 8 > 8 ? 8 : fsize - i * 8;
-        rv_load_chunk(ctx, i * 8, bytes);
-        rv_move(ctx, 10 + i, 15);
-      }
-    } else if (ctx->a64) {
-      isa_move(ctx, R_11, R_A);
-      for (unsigned i = 0; i < words; ++i) {
-        unsigned bytes = fsize - i * 8 > 8 ? 8 : fsize - i * 8;
-        load_chunk(ctx, i * 8, bytes);
-        a64_word(ctx, 0xaa0003e0u | (uint32_t)a64_reg[R_10] << 16 | i); /* mov x<i>, x11 */
-      }
-    } else {
-      static const Reg regs[3] = {R_A, R_D, R_C};
-      isa_move(ctx, R_11, R_A);
-      for (unsigned i = 0; i < words; ++i) {
-        unsigned bytes = fsize - i * 8 > 8 ? 8 : fsize - i * 8;
-        load_chunk(ctx, i * 8, bytes);
-        isa_move(ctx, regs[i], R_10);
-      }
-    }
-    isa_return(ctx); return;
-  }
-  if (ctx->rv64 && aggregate(ir,type) && !sret) {if(!rv_struct_registers(ctx,ir,type,0,true))ctx->text.failed=true;isa_return(ctx);return;}
-  if (ctx->rv32 && aggregate(ir,type) && !sret) {
-    if (!rv32_struct_registers(ctx,ir,type,0,true)) ctx->text.failed=true;
-    isa_return(ctx); return;
-  }
-  if (ctx->t32 && aggregate(ir,type) && !sret) {
-    DynType element; unsigned members;
-    if (!ctx->soft_float && a64_struct_hfa(ir,type,&element,&members)) {
-      unsigned bytes=memory_bits(element)/8;
-      for (unsigned i=0;i<members;++i) t32_vmem(ctx,true,bytes==8,i,t32_lo[R_A],i*bytes);
-      isa_return(ctx); return;
-    }
-    uint32_t size,alignment; if (!layout(ir,type,&size,&alignment,0)) { ctx->text.failed=true; return; }
-    isa_move(ctx, R_11, R_A); load_chunk(ctx, 0, size); t32_mv(ctx,0,8);
-    isa_return(ctx); return;
-  }
-  if (ctx->a64 && aggregate(ir, type) && !sret) { a64_struct_return(ctx, ir, type); isa_return(ctx); return; }
-  if (ctx->win64 && aggregate(ir, type) && !sret) {
-    uint32_t size,alignment; if (!layout(ir,type,&size,&alignment,0)) { ctx->text.failed=true; return; }
-    isa_move(ctx, R_11, R_A); load_chunk(ctx, 0, size); isa_move(ctx, R_A, R_10); isa_return(ctx); return;
-  }
-  if (raw_aggregate(ir,type) && !sret) {
-    ArrayPart leaves[512]; unsigned count=0,gp=0,fp=0; uint32_t x87_offset[2]; DynType x87_type[2]; unsigned x87=0;
-    if (!array_parts(ctx->active_ir,type,0,leaves,&count,0)) { ctx->text.failed=true; return; }
-    CODE(0x49,0x89,0xc3);
-    for (unsigned part=0;part<count;++part) {
-      DynType leaf=leaves[part].type;
-      if (float_type(leaf) && fp>=2) { x87_offset[x87]=ctx->return_offset+leaves[part].offset;x87_type[x87++]=leaf;++fp;continue; }
-      load_chunk(ctx, leaves[part].offset,(memory_bits(leaf)+7)/8);
-      if (float_type(leaf)) { CODE(0x66,0x49,0x0f,0x6e); byte(ctx, 0xc2+8*fp++); }
-      else { CODE(0x4c,0x89); byte(ctx, gp==0?0xd0:gp==1?0xd2:0xd1); ++gp; }
-    }
-    while (x87) { --x87; byte(ctx, x87_type[x87]==DYN_TYPE_F32?0xd9:0xdd);byte(ctx, 0x85);word(ctx, x87_offset[x87]); }
-  }
-  if (dyn_type_is_struct(type) && !sret) {
-    unsigned parts,cls[2],integers=0,floats=0; uint32_t size,alignment;
-    if (!abi_value(ctx->active_ir,type,&parts,cls) || !layout(ctx->active_ir,type,&size,&alignment,0)) { ctx->text.failed=true; return; }
-    CODE(0x49,0x89,0xc3);
-    for (unsigned part=0;part<parts;++part) {
-      load_chunk(ctx, part*8,size-part*8>8?8:size-part*8);
-      if (cls[part]==2) { CODE(0x66,0x49,0x0f,0x6e); byte(ctx, 0xc2+8*floats++); }
-      else { CODE(0x4c,0x89); byte(ctx, integers++?0xd2:0xd0); }
-    }
-  }
-  if(ctx->rv64 && type==DYN_TYPE_U32)rv_i(ctx,0x1b,10,10,0,0);
-  if (ctx->rv32) rv32_return_registers(ctx, type);
-  else if (ctx->t32) t32_return_registers(ctx, type, wide_scalar(ctx, type));
-  else if (float_type(type)) {if(ctx->rv64)rv_fp_bits(ctx,true,type==DYN_TYPE_F32,10,10);else isa_a_to_float(ctx);}
-  isa_return(ctx);
-}
-/* Forward branches form bounded linked lists in their pending displacement words. */
-static void pending_jump(BackendContext *ctx, int condition, size_t *head) {
-  size_t at = isa_branch(ctx, condition);
-  patch_word(ctx, at, (uint32_t)*head); *head = at;
-}
-static bool resolve_jumps(BackendContext *ctx, size_t head, size_t destination) {
-  if (ctx->text.failed) return false;
-  while (head != UINT32_MAX) {
-    if (head > ctx->text.n || ctx->text.n - head < 4) return false;
-    uint32_t next; memcpy(&next, ctx->text.data + head, 4);
-    isa_patch(ctx, head, destination); head = next;
-  }
-  return true;
-}
-static bool tree_scratch_ensure(BackendContext *ctx) {
-  if (ctx->captured_offsets) return true;
-  size_t nodes = ctx->node_capacity;
-  ctx->captured_offsets = calloc(nodes, sizeof(uint32_t));
-  ctx->statement_scratch = calloc(nodes, sizeof(uint32_t));
-  ctx->temporary_offsets = calloc(nodes, sizeof(uint32_t));
-  ctx->visited_expr = calloc(nodes, sizeof(bool));
-  ctx->pack_offsets = calloc(nodes, sizeof(uint32_t));
-  ctx->copy_offsets = calloc(nodes, sizeof(uint32_t));
-  ctx->touched_exprs = calloc(2 * nodes, sizeof(uint32_t));
-  ctx->touched_stmts = calloc(nodes, sizeof(uint32_t));
-  return ctx->captured_offsets && ctx->statement_scratch && ctx->temporary_offsets &&
-         ctx->visited_expr && ctx->pack_offsets && ctx->copy_offsets &&
-         ctx->touched_exprs && ctx->touched_stmts;
-}
-static void reset_scratch(BackendContext *ctx) {
-  if (!ctx->touched_exprs) return;
-  for (size_t i=0;i<ctx->touched_expr_count;++i) {
-    uint32_t id=ctx->touched_exprs[i];
-    ctx->captured_offsets[id]=ctx->temporary_offsets[id]=ctx->pack_offsets[id]=ctx->copy_offsets[id]=0; ctx->visited_expr[id]=false;
-  }
-  for (size_t i=0;i<ctx->touched_stmt_count;++i) ctx->statement_scratch[ctx->touched_stmts[i]]=0;
-  ctx->touched_expr_count=ctx->touched_stmt_count=0;
-}
 static bool frame_layout(const DynIrProgram *ir, DynType type, uint32_t *size, uint32_t *alignment, unsigned depth) {
   return layout(ir, type, size, alignment, depth) && *size <= MAX_AGGREGATE;
 }
-static bool expression_scratch(BackendContext *ctx, const DynIrProgram *ir,DynExprId id,unsigned depth,unsigned *slots) {
-  if (id==DYN_NO_EXPR) return true;
-  if (id>=ir->expression_count || depth > MAX_DEPTH) return false;
-  if (ctx->visited_expr[id]) return true;
-  ctx->visited_expr[id]=true; ctx->touched_exprs[ctx->touched_expr_count++]=id;
-  const DynIrExpr *e=&ir->expressions[id];
-  if ((e->kind==DYN_EXPR_CALL || e->kind==DYN_EXPR_INDIRECT_CALL || e->kind==DYN_EXPR_STRUCT || e->kind==DYN_EXPR_ARRAY || e->kind==DYN_EXPR_ENUM) &&
-      aggregate(ir,e->type)) {
-    uint32_t size,alignment; if (!frame_layout(ir,e->type,&size,&alignment,0)) return false;
-    *slots+=(size?size+7:8)/8; if (*slots>MAX_SCRATCH) return false;
-    ctx->temporary_offsets[id]=0u-8*(ctx->local_words+*slots);
-  }
-  if (e->kind==DYN_EXPR_ASM) {
-    /* One word per operand: the outputs wait there for their assignments. */
-    *slots+=e->item_count?e->item_count:1; if (*slots>MAX_SCRATCH) return false;
-    ctx->temporary_offsets[id]=0u-8*(ctx->local_words+*slots);
-    for (uint32_t i=0;i<e->item_count;++i)
-      if (!expression_scratch(ctx,ir,ir->items[e->item_start+i].expression,depth+1,slots)) return false;
-  }
-  if (e->kind==DYN_EXPR_CONVERT && e->type==DYN_TYPE_ANY) {
-    uint32_t size,a; if (e->left>=ir->expression_count || !frame_layout(ir,ir->expressions[e->left].type,&size,&a,0)) return false;
-    *slots+=(size?size+7:8)/8; if (*slots>MAX_SCRATCH) return false;
-    ctx->temporary_offsets[id]=0u-8*(ctx->local_words+*slots);
-  }
-  switch(e->kind) {
-  case DYN_EXPR_UNARY: case DYN_EXPR_CONVERT: case DYN_EXPR_CAST: case DYN_EXPR_BITCAST:
-  case DYN_EXPR_LEN: case DYN_EXPR_FIELD: case DYN_EXPR_INDIRECT_CALL:
-    if (!expression_scratch(ctx, ir,e->left,depth+1,slots)) return false;
-    break;
-  case DYN_EXPR_SLICE:
-    if (!expression_scratch(ctx, ir,(DynExprId)e->integer,depth+1,slots)) return false;
-    /* fall through */
-  case DYN_EXPR_BINARY: case DYN_EXPR_INDEX:
-    if (!expression_scratch(ctx, ir,e->left,depth+1,slots) || !expression_scratch(ctx, ir,e->right,depth+1,slots)) return false;
-    break;
-  default: break;
-  }
-  if (e->kind==DYN_EXPR_CALL && e->integer<ir->function_count) {
-    const DynIrFunction *callee=&ir->functions[e->integer];
-    if (callee->variadic && !callee->foreign) {
-      if (!dyn_type_is_slice(callee->variadic_type) || e->item_count<callee->param_count || (uint64_t)e->item_start+e->item_count>ir->item_count) return false;
-      DynType element=ir->slices[callee->variadic_type-DYN_TYPE_SLICE_BASE].element;
-      uint32_t size,a; if (!frame_layout(ir,element,&size,&a,0)) return false;
-      unsigned count=e->item_count-callee->param_count; uint64_t needed=((uint64_t)size*count+7)/8;
-      if (element==DYN_TYPE_ANY) for (unsigned i=0;i<count;++i) {
-        DynExprId argument=ir->items[e->item_start+callee->param_count+i].expression;
-        if (argument>=ir->expression_count || !frame_layout(ir,ir->expressions[argument].type,&size,&a,0)) return false;
-        needed+=(size?size+7:8)/8;
-      }
-      if (needed>MAX_SCRATCH-*slots) return false;
-      *slots+=(unsigned)needed; ctx->pack_offsets[id]=0u-8*(ctx->local_words+*slots);
-    }
-  }
-  if (e->kind==DYN_EXPR_ENUM || e->kind==DYN_EXPR_ARRAY || e->kind==DYN_EXPR_STRUCT || e->kind==DYN_EXPR_CALL || e->kind==DYN_EXPR_INDIRECT_CALL) {
-    if ((uint64_t)e->item_start+e->item_count>ir->item_count) return false;
-    for (uint32_t i=0;i<e->item_count;++i) if (!expression_scratch(ctx, ir,ir->items[e->item_start+i].expression,depth+1,slots)) return false;
-    if (e->kind==DYN_EXPR_CALL || e->kind==DYN_EXPR_INDIRECT_CALL)
-      for (uint32_t i=0;i<e->item_count;++i) {
-        DynExprId argument=ir->items[e->item_start+i].expression; DynType type=ir->expressions[argument].type;
-        uint32_t size,alignment;
-        if (!abi_copied(ctx,ir,type) || !frame_layout(ir,type,&size,&alignment,0) || ctx->copy_offsets[argument]) continue;
-        *slots+=(size+7)/8; if (*slots>MAX_SCRATCH) return false;
-        ctx->copy_offsets[argument]=0u-8*(ctx->local_words+*slots); ctx->touched_exprs[ctx->touched_expr_count++]=argument;
-      }
-  }
-  return true;
-}
-static bool count_scratch(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f, uint32_t start, uint32_t count,
-                          unsigned depth, unsigned *slots) {
-  if (!count) return true;
-  if (depth > MAX_DEPTH || (uint64_t)start + count > ir->child_count) return false;
-  for (uint32_t i = 0; i < count; ++i) {
-    if (ir->children[start+i] >= ir->statement_count) return false;
-    const DynIrStmt *s = &ir->statements[ir->children[start+i]];
-    if (!expression_scratch(ctx, ir,s->expression,0,slots) || !expression_scratch(ctx, ir,s->target,0,slots)) return false;
-    unsigned needed=s->kind == DYN_STMT_CASE ? 2 : s->kind == DYN_STMT_FOR && s->for_range ? 2 : 0;
-    if (s->kind==DYN_STMT_CASE && payload_enum(ir,ir->expressions[s->expression].type)) {
-      uint32_t size,a; if (!frame_layout(ir,ir->expressions[s->expression].type,&size,&a,0)) return false; needed+=(size+7)/8;
-    }
-    if (s->kind==DYN_STMT_FOR && !s->for_range && s->target!=DYN_NO_EXPR) {
-      if (s->target>=ir->expression_count) return false;
-      DynType collection=ir->expressions[s->target].type; needed=3;
-      if (dyn_type_is_array(collection) && !s->for_pointer) {
-        uint32_t size,alignment; if (!frame_layout(ir,collection,&size,&alignment,0)) return false;
-        needed+=(size+7)/8;
-      } else if (!dyn_type_is_array(collection) && !descriptor(collection)) return false;
-    }
-    if (needed) { ctx->touched_stmts[ctx->touched_stmt_count++]=ir->children[start+i]; ctx->statement_scratch[ir->children[start+i]]=0u-8*(ctx->local_words+*slots+(s->kind==DYN_STMT_CASE?needed:1)); *slots+=needed; }
-    if (s->kind==DYN_STMT_DEFER) {
-      if (!ctx->defer_slots) { ctx->defer_slots=1; if (!ctx->return_offset) { *slots+=2; ctx->return_offset=0u-8*(ctx->local_words+*slots); } *slots+=2; ctx->call_offset=0u-8*(ctx->local_words+*slots); }
-      if (!s->defer_block && s->body_count==1) {
-        if (s->body_start>=ir->child_count || ir->children[s->body_start]>=ir->statement_count) return false;
-        const DynIrStmt *action=&ir->statements[ir->children[s->body_start]];
-        if (action->kind==DYN_STMT_EXPR) {
-          if (action->expression>=ir->expression_count) return false;
-          const DynIrExpr *call=&ir->expressions[action->expression];
-          if (call->kind==DYN_EXPR_CALL || call->kind==DYN_EXPR_INDIRECT_CALL) {
-            if ((uint64_t)call->item_start+call->item_count>ir->item_count) return false;
-            for (uint32_t j=0;j<call->item_count+(call->kind==DYN_EXPR_INDIRECT_CALL);++j) {
-              DynExprId id=j<call->item_count?ir->items[call->item_start+j].expression:call->left;
-              if (id>=ir->expression_count) return false;
-              if (!ctx->captured_offsets[id]) {
-                DynType type=ir->expressions[id].type;
-                uint32_t size,alignment; if (!frame_layout(ir,type,&size,&alignment,0)) return false;
-                /* Captured descriptors spill two 8-byte model registers, even
-                   when their target object layout uses two 4-byte words. */
-                *slots+=descriptor(type)?2:(size?size+7:8)/8;
-                ctx->captured_offsets[id]=0u-8*(ctx->local_words+*slots);
-                ctx->touched_exprs[ctx->touched_expr_count++]=id;
-              }
-            }
-          }
-        }
-      }
-    }
-    if (*slots > MAX_SCRATCH || !count_scratch(ctx, ir,f,s->body_start,s->body_count,depth+1,slots) ||
-        !count_scratch(ctx, ir,f,s->else_start,s->else_count,depth+1,slots)) return false;
-    if ((uint64_t)s->case_arm_start+s->case_arm_count > ir->case_arm_count) return false;
-    for (uint32_t j=0;j<s->case_arm_count;++j) {
-      const DynIrCaseArm *a=&ir->case_arms[s->case_arm_start+j];
-      if (!count_scratch(ctx, ir,f,a->body_start,a->body_count,depth+1,slots)) return false;
-    }
-  }
-  return true;
-}
-/* Initialize storage in RAX. Aggregate copies preserve overlap, like LLVM memmove. */
-static bool initialize(BackendContext *ctx, const DynIrProgram *ir,const DynIrFunction *f,DynType type,DynExprId id,unsigned depth) {
-  uint32_t size,alignment;
-  if (depth > MAX_DEPTH || !layout(ir,type,&size,&alignment,0) || (id!=DYN_NO_EXPR && id>=ir->expression_count)) return false;
-  isa_push(ctx, R_A);
-  const DynIrExpr *value=id==DYN_NO_EXPR?NULL:&ir->expressions[id];
-  if (value_type(ir, type)) {
-    if (value) { if (!expression(ctx, ir,f,id,0)) return false; } else { isa_zero(ctx, R_A); if (descriptor(type)) isa_zero(ctx, R_D); }
-    isa_pop(ctx, R_11);
-    if (descriptor(type)) isa_store_descriptor(ctx, type);
-    else store_memory(ctx, type);
-    return !ctx->text.failed;
-  }
-  if (value && ctx->literal_offsets[id]) {
-    isa_local_address(ctx, R_A, ctx->literals_symbol, ctx->literal_offsets[id]-1);
-    isa_copy_disjoint(ctx, size);
-    return !ctx->text.failed && !ctx->relocation_failed;
-  }
-  if (!value || value->kind==DYN_EXPR_ARRAY || value->kind==DYN_EXPR_STRUCT) {
-    isa_zero_fill(ctx, size);
-    if (value && value->kind==DYN_EXPR_ARRAY) {
-      bool simd = dyn_type_is_simd(type);
-      if ((!simd && !dyn_type_is_array(type)) || (uint64_t)value->item_start+value->item_count>ir->item_count) return false;
-      DynType elem_type = simd ? dyn_simd_elem(type) : ir->arrays[type-DYN_TYPE_ARRAY_BASE].element;
-      uint64_t arr_len = simd ? dyn_simd_lanes(type) : ir->arrays[type-DYN_TYPE_ARRAY_BASE].length;
-      uint32_t element,a;
-      if (value->item_count>arr_len || !layout(ir,elem_type,&element,&a,0)) return false;
-      for (uint32_t i=0;i<value->item_count;++i) {
-        isa_peek_short(ctx, R_A, 0); isa_add_immediate(ctx, i*element);
-        if (!initialize(ctx, ir,f,elem_type,ir->items[value->item_start+i].expression,depth+1)) return false;
-      }
-    } else if (value) {
-      if (!dyn_type_is_struct(type) || (uint64_t)value->item_start+value->item_count>ir->item_count) return false;
-      const DynIrStruct *record=&ir->structs[type-DYN_TYPE_STRUCT_BASE];
-      for (uint32_t i=0;i<value->item_count;++i) {
-        uint32_t field=ir->items[value->item_start+i].field_index,offset;
-        if (!field_offset(ir,type,field,&offset)) return false;
-        const DynIrField *definition=&ir->fields[record->field_start+field];
-        DynExprId expr=ir->items[value->item_start+i].expression;
-        isa_peek_short(ctx, R_A, 0); isa_add_immediate(ctx, offset);
-        if (!initialize(ctx, ir,f,definition->type,expr,depth+1)) return false;
-      }
-    }
-    isa_pop(ctx, R_A); return !ctx->text.failed;
-  }
-  if (!expression(ctx, ir,f,id,0)) return false;
-  isa_copy(ctx, size); return !ctx->text.failed;
-}
-static bool assign_value(BackendContext *ctx,const DynIrProgram *ir,const DynIrFunction *f,DynType type,DynExprId value) {
-  if (!aggregate(ir,type)) return initialize(ctx,ir,f,type,value,0);
-  uint32_t size,alignment; if (!layout(ir,type,&size,&alignment,0)) return false;
-  isa_push(ctx, R_A);
-  if (!expression(ctx,ir,f,value,0)) return false;
-  isa_copy(ctx, size); return !ctx->text.failed;
-}
-static bool block_statements(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f,
-                             uint32_t start, uint32_t count, unsigned depth, bool *falls);
-static void scope_open(BackendContext *ctx, const DynIrFunction *f, uint32_t local_id, size_t begin) {
-  if (!ctx->dwarf || local_id < f->local_start || local_id - f->local_start >= f->local_count ||
-      local_id - f->local_start >= ctx->local_capacity || ctx->scope_count == ctx->local_capacity) return;
-  uint32_t index = local_id - f->local_start;
-  if (ctx->local_scope_end[index] || ctx->local_scope_begin[index]) return; /* first range wins */
-  ctx->local_scope_begin[index] = begin;
-  ctx->scope_stack[ctx->scope_count++] = index;
-}
-/* Locals declared by a block's statements are scoped to the rest of the block. */
-static bool block(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f,
-                  uint32_t start, uint32_t count, unsigned depth, bool *falls) {
-  unsigned base = ctx->scope_count;
-  bool ok = block_statements(ctx, ir, f, start, count, depth, falls);
-  while (ctx->scope_count > base) ctx->local_scope_end[ctx->scope_stack[--ctx->scope_count]] = ctx->text.n;
-  return ok;
-}
-static void statement_scopes(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f,
-                             const DynIrStmt *s, size_t before) {
-  if (!ctx->dwarf) return;
-  if (s->kind == DYN_STMT_LOCAL) scope_open(ctx, f, s->local_id, ctx->text.n);
-  /* Loop and case bindings cover the statement that introduces them. */
-  unsigned base = ctx->scope_count;
-  if (s->kind == DYN_STMT_FOR) scope_open(ctx, f, s->local_id, before);
-  if (s->kind == DYN_STMT_FOR && s->for_index) scope_open(ctx, f, s->local_id + 1, before);
-  if (s->kind == DYN_STMT_CASE && (uint64_t)s->case_arm_start + s->case_arm_count <= ir->case_arm_count)
-    for (uint32_t j = 0; j < s->case_arm_count; ++j)
-      scope_open(ctx, f, ir->case_arms[s->case_arm_start + j].local_id, before);
-  while (ctx->scope_count > base) ctx->local_scope_end[ctx->scope_stack[--ctx->scope_count]] = ctx->text.n;
-}
-#include "vector.inc"
-
-static bool block_statements_value(BackendContext *, const DynIrProgram *, const DynIrFunction *, uint32_t, uint32_t, unsigned, bool *);
-static bool block_statements(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f,
-                             uint32_t start, uint32_t count, unsigned depth, bool *falls) {
-  uint32_t saved_origin = ctx->check_origin;
-  bool ok = block_statements_value(ctx, ir, f, start, count, depth, falls);
-  ctx->check_origin = saved_origin;
-  return ok;
-}
-static bool block_statements_value(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f,
-                             uint32_t start, uint32_t count, unsigned depth, bool *falls) {
-  uint32_t enclosing_origin = ctx->check_origin;
-  if (depth > MAX_DEPTH || (uint64_t)start + count > ir->child_count) return false;
-  unsigned defer_base=ctx->defer_count;
-  bool reachable = true;
-  /* Scopes close when the next statement begins; several paths below continue early. */
-  const DynIrStmt *previous = NULL;
-  size_t previous_start = 0;
-  for (uint32_t i = 0; i < count; ++i) {
-    uint32_t id = ir->children[start + i];
-    if (id >= ir->statement_count) return false;
-    const DynIrStmt *s = &ir->statements[id];
-    ctx->check_origin = s->check_origin ? s->check_origin : enclosing_origin;
-    if (previous) statement_scopes(ctx, ir, f, previous, previous_start);
-    previous = s; previous_start = ctx->text.n;
-    if (ctx->debug_mode) ctx->check_byte = (uint32_t)s->span.start_byte;
-    if (ctx->dwarf) {
-      const char *path; unsigned line,column;
-      dyn_location_get(ctx->debug_locations,ctx->debug_source,s->span.start_byte,&path,&line,&column);
-      if (!backend_dwarf_line(ctx->dwarf,ctx->text.n,path,line,column,false)) return false;
-    }
-    if (ctx->trace_table && ctx->debug_locations) {
-      const char *path; unsigned line,column;
-      dyn_location_get(ctx->debug_locations,ctx->debug_source,s->span.start_byte,&path,&line,&column);
-      if (!trace_row(ctx, ctx->text.n, line)) return false;
-    }
-    if (s->kind==DYN_STMT_PANIC) {
-      if (s->expression>=ir->expression_count || !descriptor(ir->expressions[s->expression].type) ||
-          !expression(ctx, ir,f,s->expression,0)) return false;
-      isa_push(ctx, R_A); isa_push(ctx, R_D);
-      isa_pop(ctx, isa_argument(ctx, 1)); isa_pop(ctx, isa_argument(ctx, 0));
-      runtime_call(ctx, 0); isa_trap(ctx); reachable=false;
-    } else if (s->kind==DYN_STMT_DEFER) {
-      if (ctx->defer_count==MAX_DEFERS || ctx->unwinding) return false;
-      if (!s->defer_block && s->body_count==1) {
-        const DynIrStmt *action=&ir->statements[ir->children[s->body_start]];
-        if (action->kind==DYN_STMT_EXPR) {
-          const DynIrExpr *call=&ir->expressions[action->expression];
-          if (call->kind==DYN_EXPR_CALL || call->kind==DYN_EXPR_INDIRECT_CALL) {
-            if (call->kind==DYN_EXPR_INDIRECT_CALL) {
-              if (!expression(ctx, ir,f,call->left,0)) return false;
-              isa_store(ctx, R_A, ctx->captured_offsets[call->left]);
-            }
-            for (uint32_t j=0;j<call->item_count;++j) {
-              DynExprId value=ir->items[call->item_start+j].expression;
-              if (!expression(ctx, ir,f,value,0)) return false;
-              if (aggregate(ir, ir->expressions[value].type)) save_struct(ctx, ctx->captured_offsets[value],ir->expressions[value].type);
-              else isa_store(ctx, R_A, ctx->captured_offsets[value]);
-              if (descriptor(ir->expressions[value].type)) isa_store(ctx, R_D, ctx->captured_offsets[value]+8);
-            }
-          }
-        }
-      }
-      ctx->defer_ids[ctx->defer_count++]=id;
-    } else if (s->kind == DYN_STMT_RETURN) {
-      if (s->expression != DYN_NO_EXPR) {
-        if (!expression(ctx, ir, f, s->expression, 0)) return false;
-      } else if (f->return_type != DYN_TYPE_VOID) return false;
-      bool jumped=false;
-      if (ctx->defer_count) {
-        if (aggregate(ir, f->return_type)) save_struct(ctx, ctx->return_offset,f->return_type);
-        else isa_store(ctx, R_A, ctx->return_offset);
-        if (descriptor(f->return_type)) isa_store(ctx, R_D, ctx->return_offset+8);
-        /* Returns with the same pending defers share one cleanup and epilogue. */
-        if (!ctx->stack_slots && !ctx->unwinding) {
-          if (!ladder_cleanup(ctx, ir, f, LADDER_RETURN, &jumped)) return false;
-        } else if (!emit_defers(ctx, ir,f,0)) return false;
-        if (!jumped) {
-          if (aggregate(ir, f->return_type)) isa_lea(ctx, R_A, ctx->return_offset);
-          else isa_load(ctx, R_A, ctx->return_offset);
-          if (descriptor(f->return_type)) isa_load(ctx, R_D, ctx->return_offset+8);
-        }
-      }
-      if (!jumped) {
-        if (f->is_main && f->return_type != DYN_TYPE_I32) isa_zero(ctx, R_A);
-        return_value(ctx,f->is_main?DYN_TYPE_I32:f->return_type);
-      }
-      reachable = false;
-    } else if (s->kind == DYN_STMT_IF) {
-      if (!ctx->debug_mode && s->expression < ir->expression_count &&
-          ir->expressions[s->expression].kind == DYN_EXPR_BOOL) {
-        bool chosen = ir->expressions[s->expression].boolean, falls;
-        if (!block(ctx, ir, f, chosen ? s->body_start : s->else_start,
-                   chosen ? s->body_count : s->else_count, depth + 1, &falls)) return false;
-        reachable = reachable && falls;
-        continue;
-      }
-      int when_false;
-      if (!condition(ctx, ir, f, s->expression, 0, &when_false)) return false;
-      size_t otherwise = isa_branch(ctx, when_false);
-      bool then_falls, else_falls;
-      if (!block(ctx, ir, f, s->body_start, s->body_count, depth + 1, &then_falls)) return false;
-      /* Join only when the then-branch can reach it and an else-branch sits
-         in between; otherwise the jump is dead or jumps to the next byte. */
-      size_t done = then_falls && s->else_count ? isa_branch(ctx, -1) : SIZE_MAX;
-      isa_patch(ctx, otherwise, ctx->text.n);
-      if (!block(ctx, ir, f, s->else_start, s->else_count, depth + 1, &else_falls)) return false;
-      if (done != SIZE_MAX) isa_patch(ctx, done, ctx->text.n);
-      /* Debug keeps a literal condition's branch, but its other side still
-         never runs: text case lowering wraps a case that returns in
-         `if true`, which must not look like falling off the end. */
-      const DynIrExpr *test = &ir->expressions[s->expression];
-      if (test->kind == DYN_EXPR_BOOL) reachable = reachable && (test->boolean ? then_falls : else_falls);
-      else reachable = reachable && (then_falls || else_falls);
-    } else if (s->kind == DYN_STMT_LOCAL || s->kind == DYN_STMT_ASSIGN) {
-      /* An #asm output already in its local (tree_asm stored it there). */
-      if (s->kind == DYN_STMT_ASSIGN && s->assignment_op == DYN_OP_NONE && s->expression < ir->expression_count &&
-          ir->expressions[s->expression].kind == DYN_EXPR_ASM_RESULT && ir->expressions[s->expression].integer < 32 &&
-          (ctx->asm_direct >> ir->expressions[s->expression].integer & 1)) {
-        uint64_t operand = ir->expressions[s->expression].integer, local = UINT64_MAX;
-        if (s->target == DYN_NO_EXPR) local = s->local_id;
-        else if (s->target < ir->expression_count && ir->expressions[s->target].kind == DYN_EXPR_NAME)
-          local = ir->expressions[s->target].integer;
-        if (local == ctx->asm_direct_local[operand]) continue;
-      }
-      if (s->kind == DYN_STMT_ASSIGN && s->local_id == UINT32_MAX && s->target == DYN_NO_EXPR) {
-        if (!expression(ctx, ir, f, s->expression, 0)) return false;
-        continue;
-      }
-      if ((s->kind==DYN_STMT_LOCAL || (s->kind==DYN_STMT_ASSIGN && s->target==DYN_NO_EXPR)) &&
-          s->local_id<ir->local_count && !scalar(ir, ir->locals[s->local_id].type)) {
-        if (s->assignment_op!=DYN_OP_NONE) return false;
-        uint32_t offset; if (!local_slot(ctx, f,s->local_id,&offset)) return false;
-        if (ctx->local_alias[s->local_id-f->local_start]) isa_load(ctx, R_A, offset); else isa_lea(ctx, R_A, offset);
-        if (s->kind==DYN_STMT_ASSIGN) { if (!assign_value(ctx,ir,f,ir->locals[s->local_id].type,s->expression)) return false; }
-        else if (!initialize(ctx,ir,f,ir->locals[s->local_id].type,s->expression,0)) return false;
-        continue;
-      }
-      if (s->kind==DYN_STMT_ASSIGN && s->target<ir->expression_count && !scalar(ir, ir->expressions[s->target].type)) {
-        if (s->assignment_op!=DYN_OP_NONE || !address(ctx, ir,f,s->target,0) ||
-            !assign_value(ctx,ir,f,ir->expressions[s->target].type,s->expression)) return false;
-        continue;
-      }
-      if (s->kind==DYN_STMT_ASSIGN && s->target<ir->expression_count &&
-          ((ir->expressions[s->target].kind==DYN_EXPR_NAME && ir->expressions[s->target].integer>=f->local_start && ir->expressions[s->target].integer-f->local_start<f->local_count && ctx->local_alias[ir->expressions[s->target].integer-f->local_start]) || ir->expressions[s->target].kind==DYN_EXPR_INDEX || ir->expressions[s->target].kind==DYN_EXPR_FIELD ||
-          (ir->expressions[s->target].kind==DYN_EXPR_UNARY && ir->expressions[s->target].op==DYN_OP_DEREF))) {
-        DynType type=ir->expressions[s->target].type;
-        if (!scalar(ir, type) || !address(ctx, ir,f,s->target,0)) return false;
-        isa_push(ctx, R_A);
-        if (s->assignment_op!=DYN_OP_NONE) {
-          load_memory(ctx, type); isa_push(ctx, R_A);
-          if (!expression(ctx, ir,f,s->expression,0)) return false;
-          isa_move(ctx, R_C, R_A); isa_pop(ctx, R_A);
-          DynIrExpr op={.type=type,.op=s->assignment_op,.wrap=s->assignment_wrap,.left=s->target,.right=s->expression};
-          if (!binary_result(ctx, ir,f,&op)) return false;
-        } else if (!expression(ctx, ir,f,s->expression,0)) return false;
-        isa_pop(ctx, R_11); store_memory(ctx, type); continue;
-      }
-      uint64_t id = s->local_id; bool global=false;
-      if (s->kind == DYN_STMT_ASSIGN && s->target != DYN_NO_EXPR) {
-        if (s->target >= ir->expression_count) return false;
-        const DynIrExpr *target=&ir->expressions[s->target];
-        if (target->kind != DYN_EXPR_NAME && target->kind != DYN_EXPR_GLOBAL) return false;
-        global=target->kind == DYN_EXPR_GLOBAL; id=target->integer;
-      }
-      uint32_t offset=0; DynType type;
-      if (global) {
-        if (id>=ir->global_count || ir->globals[id].is_const) return false;
-        type=ir->globals[id].type;
-      } else {
-        if (!local_slot(ctx, f,id,&offset)) return false;
-        type=ir->locals[id].type;
-      }
-      if (!scalar(ir, type)) return false;
-      if (s->assignment_op != DYN_OP_NONE) {
-        if (s->target == DYN_NO_EXPR) return false;
-        DynIrExpr operation = {.kind=DYN_EXPR_BINARY, .type=type,
-          .op=s->assignment_op, .wrap=s->assignment_wrap, .left=s->target, .right=s->expression};
-        if (!expression_value(ctx, ir, f, &operation, 0)) return false;
-      } else if (s->expression == DYN_NO_EXPR && s->kind == DYN_STMT_LOCAL) {
-        isa_zero(ctx, R_A);
-      } else if (!expression(ctx, ir, f, s->expression, 0)) return false;
-      if (global) {
-        if (ctx->global_tls[id]) isa_tls_address(ctx, R_11, ctx->global_symbols[id]);
-        else isa_symbol_address(ctx, R_11, ctx->global_symbols[id]);
-        store_memory(ctx, type);
-      } else if (ctx->local_alias[id-f->local_start]) { isa_load(ctx, R_11, offset); store_memory(ctx,type); }
-      else isa_store(ctx, R_A, offset);
-    } else if (s->kind == DYN_STMT_EXPR) {
-      if (!expression(ctx, ir, f, s->expression, 0)) return false;
-    } else if (s->kind == DYN_STMT_CASE) {
-      DynType type=ir->expressions[s->expression].type;
-      bool payload=payload_enum(ir,type), any=type==DYN_TYPE_ANY, reference=false;
-      for (unsigned i=0;i<s->case_arm_count;++i) if (ir->case_arms[s->case_arm_start+i].pointer_binding) reference=true;
-      uint32_t subject=ctx->statement_scratch[id], payload_offset=0;
-      if (payload) {
-        const DynIrEnum *en=&ir->enums[type-DYN_TYPE_ENUM_BASE];
-        uint32_t tag_size=(memory_bits(en->tag_type)+7)/8,a=(uint32_t)en->payload_alignment;
-        payload_offset=(tag_size+a-1)&~(a-1);
-      }
-      /* A constant integer subject (an atomic ordering after inlining) runs
-         only its arm. */
-      uint64_t known;
-      if (!payload && !any && !dyn_type_is_enum(type) && constant_bits(ctx,ir,&ir->expressions[s->expression],&known,0)) {
-        bool sign_known=signed_scalar(storage_type(ir,type));
-        const DynIrCaseArm *chosen=NULL;
-        for (uint32_t i=0;i<s->case_arm_count && !chosen;++i) {
-          const DynIrCaseArm *a=&ir->case_arms[s->case_arm_start+i];
-          if ((uint64_t)a->pattern_start+a->pattern_count > ir->pattern_count || a->local_id!=UINT32_MAX) return false;
-          for (uint32_t j=0;j<a->pattern_count && !chosen;++j) {
-            const DynIrPattern *p=&ir->patterns[a->pattern_start+j];
-            if (p->is_enum || p->is_type) return false;
-            bool in=sign_known ? (int64_t)p->first<=(int64_t)known && (int64_t)known<=(int64_t)p->last
-                               : p->first<=known && known<=p->last;
-            if (in) chosen=a;
-          }
-          if (!chosen && a->wildcard) chosen=a;
-        }
-        if (chosen) {
-          bool arm_falls;
-          if (!block(ctx,ir,f,chosen->body_start,chosen->body_count,depth+1,&arm_falls)) return false;
-          reachable &= arm_falls;
-          continue;
-        }
-      }
-      if (reference) { if (!payload || !address(ctx,ir,f,s->expression,0)) return false; }
-      else if (!expression(ctx,ir,f,s->expression,0)) return false;
-      if (payload) {
-        if (!reference) { save_struct(ctx,subject+16,type); isa_lea(ctx, R_A, subject+16); }
-        isa_store(ctx, R_A, subject+8); load_memory(ctx,storage_type(ir,type));
-      } else if (any) isa_store(ctx, R_D, subject+8);
-      isa_store(ctx, R_A, subject);
-      bool all_terminate = true;
-      size_t done=UINT32_MAX;
-      bool sign=signed_scalar(storage_type(ir,type));
-      for (uint32_t i=0;i<s->case_arm_count;++i) {
-        if (any && ctx->case_arm_live && !ctx->case_arm_live[s->case_arm_start+i]) continue;
-        const DynIrCaseArm *a=&ir->case_arms[s->case_arm_start+i];
-        if ((uint64_t)a->pattern_start+a->pattern_count > ir->pattern_count) return false;
-        size_t matches=UINT32_MAX, next=UINT32_MAX;
-        for (uint32_t j=0;j<a->pattern_count;++j) {
-          const DynIrPattern *p=&ir->patterns[a->pattern_start+j];
-          uint64_t first=p->first,last=p->last;
-          if (p->is_enum) {
-            if (!dyn_type_is_enum(type) || p->variant>=ir->variant_count) return false;
-            first=last=ir->variants[p->variant].tag;
-            unsigned bits=integer_bits(storage_type(ir,type));
-            if (sign && bits<64 && (first>>(bits-1)&1)) first=last=first|(UINT64_MAX<<bits);
-          } else if (p->is_type) { if (!any) return false; first=last=p->type; }
-          isa_load(ctx, R_A, subject);
-          isa_immediate(ctx, R_C, first); isa_compare(ctx, R_A, R_C);
-          size_t lower=UINT32_MAX; pending_jump(ctx,sign?CC_L:CC_B,&lower);
-          isa_immediate(ctx, R_C, last); isa_compare(ctx, R_A, R_C);
-          pending_jump(ctx,sign?CC_LE:CC_BE,&matches);
-          if (!resolve_jumps(ctx,lower,ctx->text.n)) return false;
-        }
-        if (!a->wildcard) pending_jump(ctx,-1,&next);
-        if (!resolve_jumps(ctx,matches,ctx->text.n)) return false;
-        if (a->local_id!=UINT32_MAX) {
-          uint32_t offset; if (!a->pattern_count || !local_slot(ctx,f,a->local_id,&offset)) return false;
-          const DynIrPattern *pattern=&ir->patterns[a->pattern_start];
-          DynType binding=ir->locals[a->local_id].type;
-          if (!pattern->is_type && !pattern->is_enum) return false;
-          isa_load(ctx, R_A, subject+8);
-          if (payload) isa_add_immediate(ctx, payload_offset);
-          if (a->pointer_binding) isa_store(ctx, R_A, offset);
-          else save_struct(ctx,offset,binding);
-        }
-        bool arm_falls;
-        if (!block(ctx,ir,f,a->body_start,a->body_count,depth+1,&arm_falls)) return false;
-        all_terminate &= !arm_falls;
-        /* An arm that returns or panics has no path to the end of the case; a
-           jump there would be dead and, when every arm ends that way, would
-           target whatever code follows the function. */
-        if (arm_falls) pending_jump(ctx,-1,&done);
-        if (!resolve_jumps(ctx,next,ctx->text.n)) return false;
-      }
-      if (dyn_type_is_enum(type)) {
-        /* Valid enum values always match; the fallback means corrupted storage. */
-        isa_immediate(ctx, R_A, 0); isa_immediate(ctx, R_C, 1); isa_compare(ctx, R_A, R_C);
-        guard(ctx, f, CC_E, GUARD_ENUM_TAG);
-      }
-      isa_trap(ctx);
-      if (!resolve_jumps(ctx,done,ctx->text.n)) return false;
-      reachable &= !all_terminate;
-    } else if (s->kind==DYN_STMT_FOR && !s->for_range && s->target!=DYN_NO_EXPR) {
-      if (s->target>=ir->expression_count || ctx->loop_depth==MAX_DEPTH) return false;
-      DynType collection=ir->expressions[s->target].type,element;
-      bool array=dyn_type_is_array(collection); uint32_t element_size,alignment,binding;
-      if (array) element=ir->arrays[collection-DYN_TYPE_ARRAY_BASE].element;
-      else if (dyn_type_is_slice(collection)) element=ir->slices[collection-DYN_TYPE_SLICE_BASE].element;
-      else if (collection==DYN_TYPE_STRING) element=DYN_TYPE_U8;
-      else return false;
-      if (!layout(ir,element,&element_size,&alignment,0) || !local_slot(ctx, f,s->local_id,&binding) ||
-          !(array && s->for_pointer ? address(ctx, ir,f,s->target,0) : expression(ctx, ir,f,s->target,0))) return false;
-      uint32_t counter=ctx->statement_scratch[id],length=counter-8,data=counter-16;
-      if (array) {
-        const DynIrArray *definition=&ir->arrays[collection-DYN_TYPE_ARRAY_BASE];
-        if (!s->for_pointer) {
-          uint32_t bytes,a; if (!layout(ir,collection,&bytes,&a,0)) return false;
-          uint32_t snapshot=counter-8*(2+(bytes+7)/8);
-          save_struct(ctx, snapshot,collection); isa_lea(ctx, R_A, snapshot);
-        }
-        isa_immediate(ctx, R_D, definition->length);
-      }
-      isa_store(ctx, R_A, data); isa_store(ctx, R_D, length);
-      if (s->for_reverse) isa_move(ctx, R_A, R_D); else isa_zero(ctx, R_A);
-      isa_store(ctx, R_A, counter);
-      unsigned loop=ctx->loop_depth++; ctx->loops[loop].id=s->loop_id; ctx->loops[loop].defer_base=ctx->defer_count;
-      ctx->loops[loop].breaks=ctx->loops[loop].continues=UINT32_MAX; ctx->loops[loop].condition=ctx->text.n;
-      isa_load(ctx, R_A, counter);
-      if (s->for_reverse) { isa_test(ctx, R_A); pending_jump(ctx, CC_E,&ctx->loops[loop].breaks); isa_step(ctx, -1); }
-      else { isa_compare_frame(ctx, length); pending_jump(ctx, CC_AE,&ctx->loops[loop].breaks); }
-      if (s->for_index) {
-        uint32_t index_slot; if (!local_slot(ctx, f,s->local_id+1,&index_slot)) return false;
-        isa_store(ctx, R_A, index_slot);
-      }
-      isa_scale(ctx, R_A, element_size); isa_add_frame(ctx, data);
-      if (s->for_pointer) isa_store(ctx, R_A, binding);
-      else if (scalar(ir, element)) { load_memory(ctx, element); isa_store(ctx, R_A, binding); }
-      else save_struct(ctx, binding,element);
-      bool body_falls;
-      if (!block(ctx, ir,f,s->body_start,s->body_count,depth+1,&body_falls) || !resolve_jumps(ctx, ctx->loops[loop].continues,ctx->text.n)) return false;
-      isa_load(ctx, R_A, counter); isa_step(ctx, s->for_reverse ? -1 : 1);
-      isa_store(ctx, R_A, counter);
-      isa_jump_back(ctx, ctx->loops[loop].condition);
-      if (!resolve_jumps(ctx, ctx->loops[loop].breaks,ctx->text.n)) return false;
-      --ctx->loop_depth;
-    } else if (s->kind == DYN_STMT_FOR) {
-      if (vector_loop(ctx, ir, f, s)) continue;
-      if ((!s->for_range && s->target != DYN_NO_EXPR) || ctx->loop_depth == MAX_DEPTH) return false;
-      unsigned loop = ctx->loop_depth++;
-      ctx->loops[loop].id = s->loop_id; ctx->loops[loop].defer_base=ctx->defer_count;
-      ctx->loops[loop].breaks = ctx->loops[loop].continues = UINT32_MAX;
-      uint32_t counter=0, stop=0, binding=0;
-      if (s->for_range) {
-        if (s->for_pointer || !local_slot(ctx, f,s->local_id,&binding) ||
-            !expression(ctx, ir,f,s->target,0)) return false;
-        counter=ctx->statement_scratch[id]; stop=counter-8;
-        isa_store(ctx, R_A, s->for_reverse?stop:counter);
-        if (!expression(ctx, ir,f,s->expression,0)) return false;
-        isa_store(ctx, R_A, s->for_reverse?counter:stop);
-      }
-      ctx->loops[loop].condition = ctx->text.n;
-      if (s->for_range) {
-        isa_load(ctx, R_A, counter);
-        isa_compare_frame(ctx, stop);
-        bool sign=signed_scalar(ir->expressions[s->target].type);
-        Cond exit = s->for_reverse ? (s->for_inclusive ? (sign?CC_L:CC_B) : (sign?CC_LE:CC_BE))
-          : (s->for_inclusive ? (sign?CC_G:CC_A) : (sign?CC_GE:CC_AE));
-        pending_jump(ctx, exit,&ctx->loops[loop].breaks);
-        if (s->for_reverse && !s->for_inclusive) isa_step(ctx, -1);
-        isa_store(ctx, R_A, binding);
-      } else if (s->expression != DYN_NO_EXPR) {
-        int when_false;
-        if (!condition(ctx, ir, f, s->expression, 0, &when_false)) return false;
-        pending_jump(ctx, when_false, &ctx->loops[loop].breaks);
-      }
-      bool body_falls;
-      if (!block(ctx, ir, f, s->body_start, s->body_count, depth + 1, &body_falls)) return false;
-      if (!resolve_jumps(ctx, ctx->loops[loop].continues,ctx->text.n)) return false;
-      if (s->for_range) {
-        isa_load(ctx, R_A, counter);
-        if (s->for_inclusive) {
-          isa_compare_frame(ctx, stop); pending_jump(ctx, CC_E,&ctx->loops[loop].breaks);
-        }
-        isa_step(ctx, s->for_reverse ? -1 : 1);
-        isa_store(ctx, R_A, counter);
-      }
-      isa_jump_back(ctx, ctx->loops[loop].condition);
-      /* An endless loop no break leaves ends the block, as sema allows a
-         non-void function to end with one. */
-      if (!s->for_range && s->expression == DYN_NO_EXPR && ctx->loops[loop].breaks == UINT32_MAX)
-        reachable = false;
-      if (!resolve_jumps(ctx, ctx->loops[loop].breaks,ctx->text.n)) return false;
-      --ctx->loop_depth;
-    } else if (s->kind == DYN_STMT_BREAK || s->kind == DYN_STMT_CONTINUE) {
-      unsigned loop = ctx->loop_depth;
-      while (loop && ctx->loops[loop - 1].id != s->target_loop_id) --loop;
-      if (!loop) return false;
-      --loop;
-      if (!emit_defers(ctx, ir,f,ctx->loops[loop].defer_base)) return false;
-      pending_jump(ctx, -1,s->kind == DYN_STMT_CONTINUE ? &ctx->loops[loop].continues : &ctx->loops[loop].breaks);
-      reachable = false;
-    } else return false;
-    /* Validate even unreachable statements: unsupported IR never gets hidden
-       by constant conditions or an earlier return. Output is still buffered. */
-  }
-  if (previous) statement_scopes(ctx, ir, f, previous, previous_start);
-  if (reachable && !emit_defers(ctx, ir,f,defer_base)) return false;
-  ctx->defer_count=defer_base;
-  *falls = reachable;
-  return !ctx->text.failed && !ctx->rodata.failed && !ctx->relocation_failed;
-}
-static bool emit_defers(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f, unsigned base) {
-  if (ctx->cleanup_depth++>=MAX_DEPTH) { --ctx->cleanup_depth; return false; }
-  bool old=ctx->unwinding; ctx->unwinding=true;
-  unsigned saved=ctx->defer_count;
-  /* The deferred statements record their own lines; the code after them
-     belongs to the statement that ran them. */
-  unsigned line = ctx->trace_row_count > ctx->trace_row_mark ? ctx->trace_rows[ctx->trace_row_count - 1].line : 0;
-  for (unsigned i=saved;i>base;--i) {
-    const DynIrStmt *s=&ir->statements[ctx->defer_ids[i-1]]; bool falls;
-    if (!block(ctx, ir,f,s->body_start,s->body_count,0,&falls)) { ctx->unwinding=old; --ctx->cleanup_depth; return false; }
-  }
-  ctx->unwinding=old; ctx->defer_count=saved; --ctx->cleanup_depth;
-  return !line || trace_row(ctx, ctx->text.n, line);
-}
-#include "allocation.inc"
 #include "ssa.inc"
-
-/* #asm in the tree emitter: each read operand is evaluated and pushed,
-   then popped into the register it was given (the caller-saved working
-   registers, or the instruction's fixed one); callee-saved registers the
-   text writes are saved around it; outputs go to the #asm's frame words
-   for the assignments after it. */
-static int tree_register(const BackendContext *ctx, unsigned r) {
-  if (ctx->t32) return t32_lo[r];
-  if (ctx->rv32) return r32_lo[r];
-  if (ctx->rv64) return rv_reg[r];
-  if (ctx->a64) return a64_reg[r];
-  return x86_code[r] | x86_extended[r] << 3;
-}
 static uint64_t asm_callee_saved(const BackendContext *ctx) {
-  /* The Thumb and RISC-V32 tree prologues save r4-r11 and s1-s11 already. */
   if (ctx->t32 || ctx->rv32) return 0;
   if (ctx->rv64) return UINT64_C(0x0ffc0200); /* s1-s11 */
   if (ctx->a64) return UINT64_C(0x1ff80000); /* x19-x28 */
   if (ctx->win64) return UINT64_C(1) << 3 | UINT64_C(1) << 6 | UINT64_C(1) << 7 | UINT64_C(0xf000);
   return UINT64_C(1) << 3 | UINT64_C(0xf000); /* rbx, r12-r15 */
-}
-/* Saves or restores one register with the assembler's own text. */
-static bool asm_save(BackendContext *ctx, int reg, bool restore) {
-  uint8_t arch = asm_target_arch(ctx);
-  const char *name = asm_register_name((AsmArch)arch, reg, ctx->rv32 || ctx->t32 ? 32 : 64);
-  if (!name) return false;
-  char line[64];
-  if (ctx->t32) snprintf(line, sizeof(line), restore ? "pop {%s}" : "push {%s}", name);
-  else if (ctx->rv32) snprintf(line, sizeof(line), restore ? "lw %s, 0(sp) ; addi sp, sp, 16" : "addi sp, sp, -16 ; sw %s, 0(sp)", name);
-  else if (ctx->rv64) snprintf(line, sizeof(line), restore ? "ld %s, 0(sp) ; addi sp, sp, 16" : "addi sp, sp, -16 ; sd %s, 0(sp)", name);
-  else if (ctx->a64) snprintf(line, sizeof(line), restore ? "ldr %s, [sp], #16" : "str %s, [sp, #-16]!", name);
-  else snprintf(line, sizeof(line), restore ? "pop %s" : "push %s", name);
-  const char *lines[1] = {line};
-  AsmBlock block;
-  AsmOutput out = {0};
-  char error[128];
-  bool ok = asm_parse((AsmArch)arch, lines, NULL, 1, NULL, 0, &block) && asm_encode(&block, NULL, &out, error, sizeof(error));
-  for (size_t i = 0; ok && i < out.count; ++i) byte(ctx, out.bytes[i]);
-  asm_block_free(&block);
-  asm_output_free(&out);
-  return ok;
-}
-static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f, const DynIrExpr *e, unsigned depth) {
-  if (e->item_count > 32 || (uint64_t)e->item_start + e->item_count > ir->item_count) return false;
-  DynExprId id = (DynExprId)(e - ir->expressions);
-  uint32_t base = ctx->temporary_offsets[id];
-  if (!base) return false;
-  AsmHoleInfo infos[32];
-  AsmHoleValue values[32];
-  uint32_t symbols[32];
-  asm_operands(ctx, ir, e, infos, symbols, values);
-  const char *lines[256];
-  size_t lengths[256];
-  size_t line_count = asm_lines(&ir->strings[e->integer], lines, lengths, 256);
-  AsmBlock block;
-  if (!asm_parse((AsmArch)asm_target_arch(ctx), lines, lengths, line_count, infos, e->item_count, &block)) {
-    backend_report(ctx, "#asm cannot be encoded here: %s\n", block.error);
-    asm_block_free(&block);
-    return false;
-  }
-  uint64_t written = 0;
-  uint64_t taken = asm_named_registers(ctx, &block, &written);
-  for (uint32_t i = 0; i < e->item_count; ++i)
-    if (block.holes[i].fixed >= 0) taken |= UINT64_C(1) << block.holes[i].fixed;
-  unsigned pool_count = 8;
-  static const unsigned char t32_pool[] = {R_A, R_D, R_C, R_SI, R_DI, R_8, R_10, R_11};
-  int abstract[32];
-  for (uint32_t i = 0; i < e->item_count; ++i) {
-    abstract[i] = -1;
-    if (block.holes[i].as != ASM_OPERAND_REG) continue;
-    int fixed = asm_hole_register(ir, e, &block, infos, i);
-    if (fixed >= 0) {
-      for (unsigned r = 0; r < 8 && abstract[i] < 0; ++r)
-        if (tree_register(ctx, r) == fixed) abstract[i] = (int)r;
-      if (abstract[i] < 0) { asm_block_free(&block); return false; }
-      continue;
-    }
-    for (uint32_t j = 0; j < i && abstract[i] < 0; ++j)
-      if (abstract[j] >= 0 && block.holes[j].fixed < 0 && infos[i].kind == ASM_HOLE_VALUE &&
-          infos[j].kind == ASM_HOLE_VALUE && asm_same_operand(ir, e, i, j))
-        abstract[i] = abstract[j];
-    for (unsigned k = 0; k < pool_count && abstract[i] < 0; ++k) {
-      unsigned r = ctx->t32 ? t32_pool[k] : k;
-      int hw = tree_register(ctx, r);
-      if (!(taken >> hw & 1)) {
-        abstract[i] = (int)r;
-        taken |= UINT64_C(1) << hw;
-      }
-    }
-    if (abstract[i] < 0) {
-      backend_report(ctx, "#asm has more register operands than free registers\n");
-      asm_block_free(&block);
-      return false;
-    }
-  }
-  /* Inputs: evaluate and push in order, pop in reverse; register-wide
-     locals load last, straight into their registers. */
-  uint32_t pushed[32], push_count = 0, loads[32], load_offsets[32], load_count = 0;
-  for (uint32_t i = 0; i < e->item_count; ++i) {
-    /* One input per place, when its value is used (asm_input_hole). */
-    if (abstract[i] < 0 || infos[i].kind == ASM_HOLE_CONSTANT || !asm_input_hole(ir, e, &block, infos, i)) continue;
-    const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
-    /* A register-wide local loads straight into its register below. */
-    uint32_t offset = 0;
-    if (x->kind == DYN_EXPR_NAME && x->integer >= f->local_start && x->integer - f->local_start < f->local_count &&
-        !ctx->local_alias[x->integer - f->local_start] && scalar(ir, x->type) && !payload_enum(ir, x->type) &&
-        memory_bits(storage_type(ir, x->type)) == (ctx->rv32 || ctx->t32 ? 32u : 64u) &&
-        local_slot(ctx, f, x->integer, &offset)) {
-      loads[load_count] = i;
-      load_offsets[load_count++] = offset;
-      continue;
-    }
-    if (!expression(ctx, ir, f, ir->items[e->item_start + i].expression, depth + 1)) { asm_block_free(&block); return false; }
-    isa_push(ctx, R_A);
-    pushed[push_count++] = i;
-  }
-  for (uint32_t k = push_count; k-- > 0;) isa_pop(ctx, (Reg)abstract[pushed[k]]);
-  for (uint32_t k = 0; k < load_count; ++k) isa_load(ctx, (Reg)abstract[loads[k]], load_offsets[k]);
-  for (uint32_t i = 0; i < e->item_count; ++i) {
-    if (abstract[i] >= 0) {
-      values[i].as = ASM_OPERAND_REG;
-      values[i].reg = (int16_t)tree_register(ctx, (unsigned)abstract[i]);
-      if (infos[i].kind == ASM_HOLE_CONSTANT && (block.holes[i].access & ASM_ACCESS_READ))
-        isa_immediate(ctx, (Reg)abstract[i], (uint64_t)values[i].imm);
-    } else if (infos[i].kind == ASM_HOLE_CONSTANT) values[i].as = ASM_OPERAND_IMM;
-  }
-  if (block.has_call && ctx->holding) { asm_block_free(&block); return false; }
-  uint64_t saved = written & asm_callee_saved(ctx);
-  for (int r = 0; r < 32; ++r) if (saved >> r & 1 && !asm_save(ctx, r, false)) { asm_block_free(&block); return false; }
-  bool ok = asm_place(ctx, ir, id, infos, values, symbols, 0);
-  for (int r = 32; r-- > 0;) if (ok && saved >> r & 1 && !asm_save(ctx, r, true)) ok = false;
-  /* An output that is a local goes straight to it: a register-wide value
-     as it is, a narrower one normalized in A when it is there; the rest
-     through the frame words its assignment reads. */
-  ctx->asm_direct = 0;
-  unsigned register_bits = ctx->rv32 || ctx->t32 ? 32 : 64;
-  for (uint32_t i = 0; ok && i < e->item_count; ++i) {
-    if (abstract[i] < 0 || !(block.holes[i].access & ASM_ACCESS_WRITE)) continue;
-    const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
-    uint32_t offset = 0;
-    bool local = x->kind == DYN_EXPR_NAME && x->integer >= f->local_start && x->integer - f->local_start < f->local_count &&
-                 !ctx->local_alias[x->integer - f->local_start] && scalar(ir, x->type) &&
-                 !payload_enum(ir, x->type) && local_slot(ctx, f, x->integer, &offset);
-    unsigned bits = local ? memory_bits(storage_type(ir, x->type)) : 0;
-    /* The same variable listed twice is one register: one store serves both. */
-    bool repeated = false;
-    for (uint32_t j = 0; j < i; ++j)
-      if (abstract[j] == abstract[i] && (block.holes[j].access & ASM_ACCESS_WRITE)) {
-        repeated = true;
-        if ((ctx->asm_direct >> j & 1) && local && ctx->asm_direct_local[j] == (uint32_t)x->integer) {
-          ctx->asm_direct |= UINT32_C(1) << i;
-          ctx->asm_direct_local[i] = (uint32_t)x->integer;
-        }
-      }
-    if (ctx->asm_direct >> i & 1) continue;
-    if (local && !repeated && (bits == register_bits || (abstract[i] == R_A && bits < register_bits))) {
-      if (bits < register_bits) normalize(ctx, x->type);
-      isa_store(ctx, (Reg)abstract[i], offset);
-      ctx->asm_direct |= UINT32_C(1) << i;
-      ctx->asm_direct_local[i] = (uint32_t)x->integer;
-      continue;
-    }
-    isa_store(ctx, (Reg)abstract[i], base + 8 * i);
-  }
-  ctx->asm_results = base;
-  asm_block_free(&block);
-  return ok && !ctx->text.failed;
 }
 /* The register a function's parameter arrives in, or -1 past them. */
 static int asm_parameter_register(const BackendContext *ctx, uint32_t index) {
@@ -3583,50 +1669,7 @@ static bool asm_only_function(BackendContext *ctx, const DynIrProgram *ir, const
   }
   return !ctx->text.failed;
 }
-static bool tree_expr_has_address(const DynIrProgram *ir, const DynIrFunction *f, DynExprId id, bool address, unsigned depth) {
-  if (id == DYN_NO_EXPR || depth > MAX_DEPTH || id >= ir->expression_count) return false;
-  const DynIrExpr *e = &ir->expressions[id];
-  if (e->kind == DYN_EXPR_NAME) {
-    return address && e->integer >= f->local_start && e->integer - f->local_start < f->local_count;
-  }
-  bool through = (e->kind == DYN_EXPR_FIELD && e->left < ir->expression_count && !dyn_type_is_pointer(ir->expressions[e->left].type)) ||
-                 (e->kind == DYN_EXPR_INDEX && e->left < ir->expression_count &&
-                  (dyn_type_is_array(ir->expressions[e->left].type) || dyn_type_is_simd(ir->expressions[e->left].type))) ||
-                 (e->kind == DYN_EXPR_SLICE && e->left < ir->expression_count && dyn_type_is_array(ir->expressions[e->left].type));
-  if (tree_expr_has_address(ir, f, e->left, (address && through) || (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS) ||
-                            (e->kind == DYN_EXPR_SLICE && through), depth + 1)) return true;
-  if (tree_expr_has_address(ir, f, e->right, false, depth + 1)) return true;
-  if (e->kind == DYN_EXPR_SLICE && tree_expr_has_address(ir, f, (DynExprId)e->integer, false, depth + 1)) return true;
-  if (e->kind == DYN_EXPR_OFFSET) return false;
-  for (uint32_t i = 0; i < e->item_count && (uint64_t)e->item_start + i < ir->item_count; ++i)
-    if (tree_expr_has_address(ir, f, ir->items[e->item_start + i].expression, false, depth + 1)) return true;
-  return false;
-}
-static bool tree_stmt_has_address(const DynIrProgram *ir, const DynIrFunction *f, uint32_t start, uint32_t count, unsigned depth) {
-  if (depth > MAX_DEPTH || (uint64_t)start + count > ir->child_count) return false;
-  for (uint32_t i = 0; i < count; ++i) {
-    uint32_t id = ir->children[start + i];
-    if (id >= ir->statement_count) continue;
-    const DynIrStmt *st = &ir->statements[id];
-    bool ptr_loop = st->kind == DYN_STMT_FOR && st->for_pointer;
-    if (tree_expr_has_address(ir, f, st->expression, false, 0)) return true;
-    if (tree_expr_has_address(ir, f, st->target, ptr_loop, 0)) return true;
-    if (tree_stmt_has_address(ir, f, st->body_start, st->body_count, depth + 1)) return true;
-    if (tree_stmt_has_address(ir, f, st->else_start, st->else_count, depth + 1)) return true;
-    for (uint32_t j = 0; j < st->case_arm_count && (uint64_t)st->case_arm_start + j < ir->case_arm_count; ++j) {
-      const DynIrCaseArm *arm = &ir->case_arms[st->case_arm_start + j];
-      if (tree_stmt_has_address(ir, f, arm->body_start, arm->body_count, depth + 1)) return true;
-    }
-  }
-  return false;
-}
-static bool tree_function_needs_canary(const BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f) {
-  if (!unix_stack_hardening(ctx) || ctx->runtime_support || f->asm_only) return false;
-  for (uint32_t i = 0; i < f->local_count; ++i)
-    if (type_has_array(ir, ir->locals[f->local_start + i].type, 0)) return true;
-  return tree_stmt_has_address(ir, f, f->body_start, f->body_count, 0);
-}
-static bool function(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir, const DynIrFunction *f, const DynLocationIndex *locations) {
+static bool function(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir, const DynIrFunction *f) {
   if (f->generic ||
       !abi_supported(ir,f->return_type) || f->param_count > 512)
     return false;
@@ -3645,144 +1688,7 @@ static bool function(BackendContext *ctx, const DynSource *source, const DynIrPr
   if (ctx->active_ir!=ir) ctx->active_ir=ir;
   ctx->local_loc_used = 0;
   ctx->local_locs_active = false;
-  int ssa=ssa_function(ctx, source, ir, f);
-  if (ssa==SSA_EMITTED) return true;
-  if (ssa==SSA_FAILED) return false;
-  ctx->has_canary = tree_function_needs_canary(ctx, ir, f);
-  ctx->canary_fail_count = 0;
-  ctx->local_words = ctx->has_canary ? 1 : 0;
-  if (f->local_count <= ctx->local_capacity) memset(ctx->local_alias,0,f->local_count*sizeof(*ctx->local_alias));
-  if (f->local_count <= ctx->local_capacity) {
-    memset(ctx->local_scope_begin,0,f->local_count*sizeof(*ctx->local_scope_begin));
-    memset(ctx->local_scope_end,0,f->local_count*sizeof(*ctx->local_scope_end));
-  }
-  ctx->scope_count=0;
-  for (uint32_t i=0;i<f->local_count;++i) {
-    uint32_t size,alignment;
-    if (!frame_layout(ir,ir->locals[f->local_start+i].type,&size,&alignment,0)) return false;
-    ctx->local_words+=(size+7)/8;
-    if (!size) ++ctx->local_words;
-    if (ctx->local_words>MAX_SCRATCH) return false;
-    ctx->local_offsets[i]=0u-8*ctx->local_words;
-  }
-  if (ir->expression_count>ctx->node_capacity || ir->statement_count>ctx->node_capacity) return false;
-  if (!tree_scratch_ensure(ctx)) return false;
-  reset_scratch(ctx);
-  if (ctx->active_ir!=ir) ctx->active_ir=ir;
-  ctx->sret_offset=ctx->return_offset=ctx->defer_count=ctx->defer_slots=ctx->cleanup_depth=0; ctx->unwinding=false;
-  ctx->ladder_count=ctx->ladder_pool_used=0; ctx->holding=false;
-  if (!allocation_plan(ctx, source, ir, f)) return false;
-  unsigned scratch=0;
-  if (aggregate(ir, f->return_type)) {
-    uint32_t size,alignment; if (!layout(ir,f->return_type,&size,&alignment,0)) return false;
-    if (size>MAX_AGGREGATE) return false;
-    scratch=(size?size+7:8)/8; ctx->return_offset=0u-8*(ctx->local_words+scratch);
-    if (abi_memory(ctx,ir,f->return_type)) { ++scratch; ctx->sret_offset=0u-8*(ctx->local_words+scratch); }
-    if (scratch>MAX_SCRATCH) return false;
-  }
-  if (!count_scratch(ctx, ir,f,f->body_start,f->body_count,0,&scratch)) return false;
-  for (unsigned r = 0; r < 4; ++r)
-    if (ctx->allocator_used & (1u << r)) ctx->allocator_save[r] = 0u - 8 * (ctx->local_words + ++scratch);
-  ctx->frame_bytes = (((ctx->local_words+scratch) * 8 + 15) / 16) * 16;
-  if (!ctx->frame_bytes) ctx->frame_bytes = 16;
-  ctx->stack_slots = ctx->loop_depth = 0;
-  for (unsigned i = 0; i < GUARD_COUNT; ++i) ctx->message_offsets[i] = ctx->guard_stubs[i] = SIZE_MAX;
-  if (ctx->trace_table) {
-    /* Until the first statement, the function's own line. */
-    const char *path; unsigned line, column;
-    dyn_location_get(locations, source, f->source_offset, &path, &line, &column);
-    ctx->trace_row_count = ctx->trace_row_mark;
-    if (!trace_row(ctx, ctx->text.n, line)) return false;
-  }
-  isa_enter(ctx);
-  /* GP and FP register banks exhaust independently; stack slots retain source order. */
-  unsigned gp=ctx->sret_offset && !ctx->a64?1:0,fp=0; uint32_t spilled=0;
-  if (ctx->sret_offset) isa_store_result_pointer(ctx, ctx->sret_offset);
-  for (uint32_t i=0;i<f->param_count+(unsigned)f->variadic;++i) {
-    DynIrParam packed={.type=f->variadic_type,.local_id=f->variadic_local_id};
-    const DynIrParam *p=i<f->param_count?&ir->params[f->param_start+i]:&packed; uint32_t offset;
-    if (!local_slot(ctx, f,p->local_id,&offset)) return false;
-    unsigned parts; bool indirect; AbiPart *assigned=ctx->call_parts;
-    bool array=raw_aggregate(ir,p->type);
-    if (!abi_assign(ctx,ir,p->type,&gp,&fp,assigned,&parts,512,&indirect)) return false;
-    for (unsigned part=0;part<parts;++part) {
-      int cls=assigned[part].cls;
-      if (array || indirect || ((ctx->a64 || ctx->rv64 || ctx->rv32 || ctx->t32) && aggregate(ir,p->type))) {
-        incoming_part(ctx, &assigned[part], &spilled);
-        if (indirect) { save_struct(ctx, offset, p->type); continue; } /* copy the caller's memory */
-        if (array) { normalize(ctx, assigned[part].leaf); isa_lea(ctx, R_11, offset+assigned[part].offset); store_memory(ctx, assigned[part].leaf); continue; }
-        /* AArch64 struct pieces (HFA members or eightbytes) keep their exact size. */
-        isa_move(ctx, R_10, R_A); isa_lea(ctx, R_DI, offset+assigned[part].offset); isa_store_chunk(ctx, 0, assigned[part].size);
-        continue;
-      }
-      if ((ctx->rv32 || ctx->t32) && descriptor(p->type)) {
-        /* Descriptor locals use the memory layout: pointer-sized words. */
-        incoming_part(ctx, &assigned[part], &spilled);
-        isa_lea(ctx, R_11, offset+assigned[part].offset); store_memory(ctx, assigned[part].leaf);
-        continue;
-      }
-      if (cls>=0 && !(ctx->rv32 && cls==RV32_SPLIT)) isa_store_argument(ctx, cls, offset+part*8);
-      else { incoming_part(ctx, &assigned[part], &spilled); isa_store(ctx, R_A, offset+part*8); }
-    }
-  }
-  if (ctx->rv64 || ctx->rv32) rv_i(ctx,0x13,2,2,128,0);
-  if (ctx->t32) t32_release_bank(ctx);
-  bool entry = f->is_main || (size_t)(f - ir->functions) == ctx->entry_function;
-  if (ctx->trace_table && entry) trace_start_call(ctx);
-  if (ctx->dwarf) {
-    const char *path; unsigned line,column;
-    dyn_location_get(locations,source,f->source_offset,&path,&line,&column);
-    if (!backend_dwarf_line(ctx->dwarf,ctx->text.n,path,line,column,true)) return false;
-  }
-  if (entry && ctx->initializer_symbol) isa_call_symbol(ctx, ctx->initializer_symbol);
-  bool falls;
-  if (!block(ctx, ir, f, f->body_start, f->body_count, 0, &falls) || ctx->stack_slots) return false;
-  if (falls) { if (f->return_type != DYN_TYPE_VOID) return false; if (f->is_main) isa_zero(ctx, R_A); return_value(ctx,f->is_main?DYN_TYPE_I32:f->return_type); }
-  if (ctx->canary_fail_count) {
-    size_t fail_pc = ctx->text.n;
-    runtime_call(ctx, RUNTIME_STACK_CHK_FAIL);
-    isa_trap(ctx);
-    for (uint32_t i = 0; i < ctx->canary_fail_count; ++i)
-      isa_patch(ctx, ctx->canary_fails[i], fail_pc);
-    ctx->canary_fail_count = 0;
-  }
-  ctx->has_canary = false;
-  return !ctx->text.failed && !ctx->rodata.failed && !ctx->relocation_failed;
-}
-/* AArch64 struct results: HFA members arrive in v0-v3, other structs up to
-   16 bytes in x0/x1 (AAPCS64); larger structs used the hidden pointer. */
-static bool a64_struct_result(BackendContext *ctx, const DynIrProgram *ir, DynType type, uint32_t offset) {
-  DynType element; unsigned members; uint32_t size,alignment;
-  if (!layout(ir,type,&size,&alignment,0)) return false;
-  if (a64_struct_hfa(ir,type,&element,&members)) {
-    unsigned bytes=memory_bits(element)/8;
-    for (unsigned i=0;i<members;++i) {
-      a64_frame_address(ctx, A64_SCRATCH, (int32_t)(offset+i*bytes));
-      a64_word(ctx, (bytes==4?0xbd000000u:0xfd000000u) | A64_SCRATCH << 5 | i); /* str s/d i, [x16] */
-    }
-    return !ctx->text.failed;
-  }
-  /* Spill x1 before A/D are reused as scratch. */
-  isa_store(ctx, R_A, offset);
-  if (size>8) isa_store(ctx, R_D, offset+8);
-  return !ctx->text.failed;
-}
-static void a64_struct_return(BackendContext *ctx, const DynIrProgram *ir, DynType type) {
-  DynType element; unsigned members; uint32_t size,alignment;
-  if (!layout(ir,type,&size,&alignment,0)) { ctx->text.failed=true; return; }
-  isa_move(ctx, R_11, R_A);
-  if (a64_struct_hfa(ir,type,&element,&members)) {
-    unsigned bytes=memory_bits(element)/8;
-    for (unsigned i=0;i<members;++i) {
-      a64_immediate(ctx, A64_SCRATCH, i*bytes);
-      a64_word(ctx, 0x8b100000 | a64_reg[R_11] << 5 | A64_SCRATCH); /* add x16, x12, x16 */
-      a64_word(ctx, (bytes==4?0xbd400000u:0xfd400000u) | A64_SCRATCH << 5 | i); /* ldr s/d i, [x16] */
-    }
-    return;
-  }
-  /* Exact-size loads: the struct may end at a page boundary. */
-  if (size>8) { load_chunk(ctx, 8, size-8); isa_move(ctx, R_D, R_10); }
-  load_chunk(ctx, 0, size>8?8:size); isa_move(ctx, R_A, R_10);
+  return ssa_function(ctx, source, ir, f) == SSA_EMITTED;
 }
 static size_t align8(size_t n) { return (n + 7) & ~(size_t)7; }
 
@@ -3811,8 +1717,7 @@ static bool static_scalar(const DynIrProgram *ir, DynExprId id, uint64_t *value,
   else if (e->kind==DYN_EXPR_BOOL) *value=e->boolean;
   else if (e->kind==DYN_EXPR_NIL && (dyn_type_is_pointer(e->type)||e->type==DYN_TYPE_RAWPTR||e->type==DYN_TYPE_CSTR)) *value=0;
   else if (e->kind==DYN_EXPR_FLOAT) {
-    if (e->type==DYN_TYPE_F16) *value=dyn_f64_to_f16(e->floating);
-    else if (e->type==DYN_TYPE_F32) { float v=(float)e->floating; uint32_t raw; memcpy(&raw,&v,4); *value=raw; }
+    if (e->type==DYN_TYPE_F32) { float v=(float)e->floating; uint32_t raw; memcpy(&raw,&v,4); *value=raw; }
     else memcpy(value,&e->floating,8);
   } else if (e->kind==DYN_EXPR_GLOBAL) {
     if (e->integer>=ir->global_count || !ir->globals[e->integer].is_const ||
@@ -3822,8 +1727,7 @@ static bool static_scalar(const DynIrProgram *ir, DynExprId id, uint64_t *value,
         !static_scalar(ir,e->left,value,depth+1)) return false;
   } else if (e->kind==DYN_EXPR_UNARY && e->op==DYN_OP_NEG) {
     if (!static_scalar(ir,e->left,value,depth+1)) return false;
-    if (e->type==DYN_TYPE_F16) *value^=0x8000u;
-    else if (float_type(e->type)) *value^=UINT64_C(1)<<(e->type==DYN_TYPE_F32?31:63);
+    if (float_type(e->type)) *value^=UINT64_C(1)<<(e->type==DYN_TYPE_F32?31:63);
     else {
       if (!e->wrap && !e->boolean && ((!signed_scalar(e->type) && *value) ||
           (signed_scalar(e->type) && *value==(UINT64_C(0)-(UINT64_C(1)<<(integer_bits(e->type)-1)))))) return false;
@@ -4001,20 +1905,7 @@ static bool constant_value(BackendContext *ctx,const DynIrProgram *ir,DynType ty
       if (!field_offset(ir,type,field,&at)) return false;
       const DynIrField *definition=&ir->fields[record->field_start+field];
       DynExprId value=ir->items[e->item_start+i].expression;
-      if (definition->bit_width) {
-        uint64_t val = 0;
-        if (!static_scalar(ir, value, &val, depth + 1)) return false;
-        if (definition->bit_width < 64) val &= (UINT64_C(1) << definition->bit_width) - 1;
-        uint32_t bit = definition->bit_offset;
-        for (unsigned b = 0; b < definition->bit_width; ++b) {
-          uint32_t pos = bit + b;
-          uint8_t mask = (uint8_t)(1u << (pos & 7));
-          if ((val >> b) & 1u) ctx->constants_data.data[offset + (pos >> 3)] |= mask;
-          else ctx->constants_data.data[offset + (pos >> 3)] &= (uint8_t)~mask;
-        }
-      } else {
-        if (!constant_value(ctx,ir,definition->type,value,offset+at,depth+1)) return false;
-      }
+      if (!constant_value(ctx,ir,definition->type,value,offset+at,depth+1)) return false;
     }
     return true;
   }
@@ -4037,16 +1928,30 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
     if (ctx->global_live[i] && !g->foreign && g->initializer < ir->expression_count)
       nested[g->initializer] |= LITERAL_GLOBAL;
   }
+  uint32_t *candidates = NULL;
+  size_t cand_count = 0, cand_capacity = 0;
+  const unsigned char *live = ctx->expression_live;
   for (size_t id = 0; id < ir->expression_count; ++id) {
+    if (live && !live[id]) continue;
     const DynIrExpr *e = &ir->expressions[id];
-    bool const_slice = e->type == DYN_TYPE_STRING ||
-      (dyn_type_is_slice(e->type) && e->type - DYN_TYPE_SLICE_BASE < ir->slice_count &&
-       ir->slices[e->type - DYN_TYPE_SLICE_BASE].is_const);
-    if (e->kind == DYN_EXPR_SLICE && e->left < ir->expression_count &&
-        ir->expressions[e->left].kind == DYN_EXPR_ARRAY && const_slice)
-      nested[e->left] |= LITERAL_SLICED;
-    if ((e->kind != DYN_EXPR_STRUCT && e->kind != DYN_EXPR_ARRAY) ||
-        (uint64_t)e->item_start + e->item_count > ir->item_count) continue;
+    if (e->kind == DYN_EXPR_SLICE) {
+      if (e->left < ir->expression_count && ir->expressions[e->left].kind == DYN_EXPR_ARRAY) {
+        bool const_slice = e->type == DYN_TYPE_STRING ||
+          (dyn_type_is_slice(e->type) && e->type - DYN_TYPE_SLICE_BASE < ir->slice_count &&
+           ir->slices[e->type - DYN_TYPE_SLICE_BASE].is_const);
+        if (const_slice) nested[e->left] |= LITERAL_SLICED;
+      }
+      continue;
+    }
+    if (e->kind != DYN_EXPR_STRUCT && e->kind != DYN_EXPR_ARRAY) continue;
+    if (cand_count == cand_capacity) {
+      size_t ncap = cand_capacity ? cand_capacity * 2 : 256;
+      uint32_t *grown = realloc(candidates, ncap * sizeof(*grown));
+      if (!grown) { free(candidates); free(nested); return false; }
+      candidates = grown; cand_capacity = ncap;
+    }
+    candidates[cand_count++] = (uint32_t)id;
+    if ((uint64_t)e->item_start + e->item_count > ir->item_count) continue;
     for (uint32_t i = 0; i < e->item_count; ++i) {
       DynExprId item = ir->items[e->item_start + i].expression;
       if (item < ir->expression_count) nested[item] |= LITERAL_NESTED;
@@ -4063,19 +1968,18 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
   size_t image_count = 0, image_capacity = 0;
   for (unsigned pass = 0; pass < 2; ++pass) {
     if (pass == 1 && any && !ctx->literals_symbol) ctx->literals_symbol = (unsigned)ctx->runtime_base++;
-    for (size_t id = 0; id < ir->expression_count; ++id) {
+    for (size_t ci = 0; ci < cand_count; ++ci) {
+      size_t id = candidates[ci];
       const DynIrExpr *e = &ir->expressions[id];
       uint32_t size = 0, alignment = 0;
       bool sliced = nested[id] == LITERAL_SLICED;
       if (pass == 0 ? !sliced : (sliced || (nested[id] & (LITERAL_NESTED | LITERAL_GLOBAL)))) continue;
-      if ((ctx->expression_live && !ctx->expression_live[id]) ||
-          (e->kind != DYN_EXPR_STRUCT && e->kind != DYN_EXPR_ARRAY) ||
-          !aggregate(ir, e->type) || !layout(ir, e->type, &size, &alignment, 0) ||
+      if (!aggregate(ir, e->type) || !layout(ir, e->type, &size, &alignment, 0) ||
           (!sliced && (size < 16 || size > 512))) continue;
       size_t lit_align = alignment > 8 ? alignment : 8;
       size_t previous = ctx->constants_data.n, at = (previous + lit_align - 1) & ~(lit_align - 1), rodata = ctx->rodata.n;
       size_t relocations = ctx->constant_relocation_count;
-      if (at > LIMIT || size > LIMIT - at || !reserve(&ctx->constants_data, at + size)) { free(nested); free(images); return false; }
+      if (at > LIMIT || size > LIMIT - at || !reserve(&ctx->constants_data, at + size)) { free(candidates); free(nested); free(images); return false; }
       memset(ctx->constants_data.data + previous, 0, at + size - previous);
       ctx->constants_data.n = at + size;
       bool dense = false;
@@ -4102,7 +2006,7 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
         if (2 * (image_count + 1) > image_capacity) {
           size_t capacity = image_capacity ? 2 * image_capacity : 256;
           struct LiteralImage *grown = calloc(capacity, sizeof(*grown));
-          if (!grown) { free(nested); free(images); return false; }
+          if (!grown) { free(candidates); free(nested); free(images); return false; }
           for (size_t i = 0; i < image_capacity; ++i) {
             if (!images[i].size) continue;
             size_t j = images[i].hash & (capacity - 1);
@@ -4146,6 +2050,7 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
       }
     }
   }
+  free(candidates);
   free(nested);
   free(images);
   if (ctx->trace_table) {
@@ -4170,46 +2075,6 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
   }
   if (any && !ctx->literals_symbol) ctx->literals_symbol = (unsigned)ctx->runtime_base++;
   return true;
-}
-static bool global_initializer(BackendContext *ctx,const DynIrProgram *ir) {
-  ctx->allocator_used = ctx->allocator_local_count = 0;
-  DynIrFunction f={.name="__dyn_init_root",.symbol="__dyn_init_root",.return_type=DYN_TYPE_VOID};
-  if (ir->expression_count>ctx->node_capacity) return false;
-  if (!tree_scratch_ensure(ctx)) return false;
-  ctx->has_canary = false; ctx->canary_fail_count = 0;
-  ctx->local_words=ctx->stack_slots=ctx->defer_count=ctx->loop_depth=0; ctx->unwinding=false;
-  reset_scratch(ctx);
-  unsigned slots=0;
-  for (size_t i=0;i<ir->global_init_count;++i) {
-    uint32_t id=ir->global_init_order[i]; if (id>=ir->global_count) return false;
-    const DynIrGlobal *g=&ir->globals[id];
-    if (!ctx->global_live[id]) continue;
-    if (!g->foreign && !ctx->global_static[id] && !expression_scratch(ctx,ir,g->initializer,0,&slots)) return false;
-  }
-  ctx->frame_bytes=((slots*8+15)/16)*16; if (!ctx->frame_bytes) ctx->frame_bytes=16;
-  isa_enter(ctx);
-  isa_symbol_address(ctx, R_A, ctx->initializer_flag_symbol);
-  size_t done=isa_once(ctx);
-  for (size_t i=0;i<ir->global_init_count;++i) {
-    uint32_t id=ir->global_init_order[i]; const DynIrGlobal *g=&ir->globals[id];
-    if (!ctx->global_live[id] || g->foreign || ctx->global_static[id] || g->initializer==DYN_NO_EXPR) continue;
-    /* Named for the module, __dyn_init_heap.io; the root's are __dyn_init_root. */
-    char name[4200];
-    const char *dot=strrchr(g->symbol,'.');
-    if (!g->foreign && dyn_module_prefix_length(g->name,strlen(g->name)) && dot)
-      snprintf(name,sizeof(name),"__dyn_init_%.*s",(int)(dot-g->symbol),g->symbol);
-    else snprintf(name,sizeof(name),"__dyn_init_root");
-    f.name=name;
-    f.symbol=name;
-    for (unsigned j=0;j<GUARD_COUNT;++j) ctx->message_offsets[j]=ctx->guard_stubs[j]=SIZE_MAX;
-    isa_symbol_address(ctx, R_A, ctx->global_symbols[id]);
-    if ((dyn_type_is_array(g->type) || dyn_type_is_simd(g->type)) && ir->expressions[g->initializer].kind==DYN_EXPR_ARRAY) {
-      if (!initialize(ctx,ir,&f,g->type,g->initializer,0)) return false;
-    } else if (!assign_value(ctx,ir,&f,g->type,g->initializer)) return false;
-  }
-  isa_patch(ctx, done, ctx->text.n);
-  isa_return(ctx);
-  return !ctx->stack_slots && !ctx->text.failed && !ctx->relocation_failed;
 }
 static unsigned dwarf_type_get(const BackendContext *ctx, DynType t) {
   if (!ctx->dwarf_type_cap) return 0;
@@ -4262,8 +2127,8 @@ static unsigned dwarf_type(BackendContext *ctx, const DynIrProgram *ir, DynType 
   BackendDwarf *d = ctx->dwarf;
   unsigned id = 0;
   const char *name = dyn_type_name(t);
-  if (integer_type(t) || float_type(t) || is_f16(t) || int128_type(t)) {
-    unsigned encoding = t == DYN_TYPE_BOOL ? 2 : (float_type(t) || is_f16(t)) ? 4 : (signed_scalar(t) || t == DYN_TYPE_I128) ? 5 : 7;
+  if (integer_type(t) || float_type(t) || int128_type(t)) {
+    unsigned encoding = t == DYN_TYPE_BOOL ? 2 : float_type(t) ? 4 : (signed_scalar(t) || t == DYN_TYPE_I128) ? 5 : 7;
     unsigned bytes = int128_type(t) ? 16 : (memory_bits(t) + 7) / 8;
     id = backend_dwarf_base_type(d, name, encoding, bytes);
   } else if (t == DYN_TYPE_RAWPTR || t == DYN_TYPE_CSTR || dyn_type_is_function(t)) {
@@ -4295,9 +2160,20 @@ static unsigned dwarf_type(BackendContext *ctx, const DynIrProgram *ir, DynType 
   } else if (dyn_type_is_struct(t) && t - DYN_TYPE_STRUCT_BASE < ir->struct_count) {
     const DynIrStruct *record = &ir->structs[t - DYN_TYPE_STRUCT_BASE];
     char readable[4096];
+    const char *rec_name = record->name;
+    if (record->module_owner && ctx->debug_source && ctx->debug_source->modules.count &&
+        !strchr(record->name, '<') && !strchr(record->name, '[')) {
+      const char *mpath = dyn_source_module_symbol_path(ctx->debug_source, dyn_source_module_at(ctx->debug_source, record->span.start_byte));
+      size_t used = 0;
+      if (mpath && dyn_symbol_readable_path(mpath, readable, sizeof(readable), &used) &&
+          dyn_symbol_append(readable, sizeof(readable), &used, ".", 1) &&
+          dyn_symbol_append(readable, sizeof(readable), &used, record->name, strlen(record->name)))
+        rec_name = readable;
+    } else if (dyn_symbol_readable(record->name, readable, sizeof(readable))) {
+      rec_name = readable;
+    }
     id = (record->is_union ? backend_dwarf_union_type : backend_dwarf_struct_type)(
-        d, dyn_symbol_readable(record->name, readable, sizeof(readable)) ? readable : record->name,
-        record->size, record->field_count);
+        d, rec_name, record->size, record->field_count);
     if (id) {
       dwarf_type_set(ctx, t, id + 1);
       for (uint32_t i = 0; i < record->field_count; ++i) {
@@ -4310,7 +2186,18 @@ static unsigned dwarf_type(BackendContext *ctx, const DynIrProgram *ir, DynType 
   } else if (dyn_type_is_enum(t) && t - DYN_TYPE_ENUM_BASE < ir->enum_count) {
     const DynIrEnum *e = &ir->enums[t - DYN_TYPE_ENUM_BASE];
     char readable[4096];
-    const char *enum_name = dyn_symbol_readable(e->name, readable, sizeof(readable)) ? readable : e->name;
+    const char *enum_name = e->name;
+    if (e->module_owner && ctx->debug_source && ctx->debug_source->modules.count &&
+        !strchr(e->name, '<') && !strchr(e->name, '!') && !strchr(e->name, '|')) {
+      const char *mpath = dyn_source_module_symbol_path(ctx->debug_source, dyn_source_module_at(ctx->debug_source, e->span.start_byte));
+      size_t used = 0;
+      if (mpath && dyn_symbol_readable_path(mpath, readable, sizeof(readable), &used) &&
+          dyn_symbol_append(readable, sizeof(readable), &used, ".", 1) &&
+          dyn_symbol_append(readable, sizeof(readable), &used, e->name, strlen(e->name)))
+        enum_name = readable;
+    } else if (dyn_symbol_readable(e->name, readable, sizeof(readable))) {
+      enum_name = readable;
+    }
     unsigned tag = backend_dwarf_enum_type(d, enum_name, dwarf_type(ctx, ir, e->tag_type, depth + 1),
                                            (memory_bits(e->tag_type) + 7) / 8, e->variant_count);
     for (uint32_t i = 0; tag && i < e->variant_count; ++i) {
@@ -4372,7 +2259,7 @@ static bool suffix_functions(BackendContext *ctx, const DynIrProgram *ir) {
   qsort(foreign,count,sizeof(*foreign),compare_names);
   for (size_t i=0;i<ir->function_count;++i) {
     const DynIrFunction *f=&ir->functions[i];
-    const char *name=f->name;
+    const char *name=f->symbol ? f->symbol : f->name;
     ctx->function_suffixed[i]=!f->foreign && !f->exported && !f->is_main && name &&
       (!strcmp(name,"exit") || !strcmp(name,"_exit") ||
        bsearch(&name,foreign,count,sizeof(*foreign),compare_names));
@@ -4384,7 +2271,7 @@ static bool suffix_functions(BackendContext *ctx, const DynIrProgram *ir) {
 /* --no-float: an f32 or f64 value anywhere in the code the program reaches
    (its own and the library's, after unused functions and case arms are
    dropped) is an error naming the use. */
-static bool no_float_type(DynType type) { return type == DYN_TYPE_F16 || type == DYN_TYPE_F32 || type == DYN_TYPE_F64 || dyn_simd_is_float(type); }
+static bool no_float_type(DynType type) { return type == DYN_TYPE_F32 || type == DYN_TYPE_F64 || dyn_simd_is_float(type); }
 static bool no_float_check(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir) {
   unsigned reported = 0;
   for (size_t i = 0; i < ir->function_count && reported < 8; ++i) {
@@ -4443,23 +2330,30 @@ static bool stack_limit_word(BackendContext *ctx, uint32_t *offset) {
 }
 
 /* A board's name for a global: its name in the main module, else the
-   module's import path, a dot and the name ("./mm.root_table"), which is
-   the module rewrite's dyn_m<hex path>_name (src/module_rewrite.c symbol). */
-static void board_global_symbol(const char *qualified, char *out, size_t capacity) {
+   module's import path, a dot and the name ("./mm.root_table"). */
+static bool board_global_matches(const DynIrGlobal *g, const char *qualified) {
+  if (g->foreign || !g->name) return false;
   const char *dot = strrchr(qualified, '.');
-  if (!dot || dot == qualified || capacity < 8) {
-    snprintf(out, capacity, "%s", qualified);
-    return;
-  }
+  if (!dot || dot == qualified)
+    return g->module_owner == 0 && !strcmp(g->name, qualified);
+  size_t path_len = (size_t)(dot - qualified);
+  char path[512];
+  if (path_len >= sizeof(path)) return false;
+  memcpy(path, qualified, path_len);
+  path[path_len] = 0;
+  if (g->module_owner == dyn_module_owner_value(path) && !strcmp(g->name, dot + 1))
+    return true;
+  /* Legacy rewritten name fallback. */
   static const char digits[] = "0123456789abcdef";
-  size_t used = 0;
-  memcpy(out, "dyn_m", 5);
-  used = 5;
-  for (const char *c = qualified; c < dot && used + 3 < capacity; ++c) {
-    out[used++] = digits[(unsigned char)*c >> 4];
-    out[used++] = digits[(unsigned char)*c & 15];
+  char legacy[1024];
+  size_t used = 5;
+  memcpy(legacy, "dyn_m", 5);
+  for (size_t i = 0; i < path_len && used + 3 < sizeof(legacy); ++i) {
+    legacy[used++] = digits[(unsigned char)qualified[i] >> 4];
+    legacy[used++] = digits[(unsigned char)qualified[i] & 15];
   }
-  snprintf(out + used, capacity - used, "_%s", dot + 1);
+  snprintf(legacy + used, sizeof(legacy) - used, "_%s", dot + 1);
+  return !strcmp(g->name, legacy);
 }
 /* Finds each global a board places; reports the board's position for a
    name the program does not define. */
@@ -4475,11 +2369,9 @@ static bool board_placement(BackendContext *ctx, const DynSource *source, const 
     ctx->placed[k].name = section->name;
     ctx->placed[k].align = section->align > 8 ? (uint32_t)section->align : 8;
     for (size_t n = 0; n < section->global_count; ++n) {
-      char symbol[512];
-      board_global_symbol(section->globals[n].text, symbol, sizeof(symbol));
       size_t found = ir->global_count;
       for (size_t i = 0; i < ir->global_count && found == ir->global_count; ++i)
-        if (!ir->globals[i].foreign && ir->globals[i].name && !strcmp(ir->globals[i].name, symbol)) found = i;
+        if (board_global_matches(&ir->globals[i], section->globals[n].text)) found = i;
       const char *problem = found == ir->global_count ? "the program has no global named %s"
                             : ir->globals[found].is_const ? "%s is a const; only variables are placed"
                             : ctx->global_placed[found] ? "%s is placed twice" : NULL;
@@ -4504,10 +2396,8 @@ static bool placed_storage(BackendContext *ctx, const DynSource *source, const D
   for (unsigned k = 0; ctx->global_placed && k < ctx->placed_count; ++k) {
     const DynBoardSection *section = &board->sections[k];
     for (size_t n = 0; n < section->global_count; ++n) {
-      char symbol[512];
-      board_global_symbol(section->globals[n].text, symbol, sizeof(symbol));
       size_t i = 0;
-      while (i < ir->global_count && (ir->globals[i].foreign || !ir->globals[i].name || strcmp(ir->globals[i].name, symbol))) ++i;
+      while (i < ir->global_count && !board_global_matches(&ir->globals[i], section->globals[n].text)) ++i;
       if (i == ir->global_count || !ctx->global_live[i]) continue;
       const DynIrGlobal *g = &ir->globals[i];
       uint32_t size, alignment;
@@ -4555,6 +2445,45 @@ typedef struct {
   size_t *names;
   size_t string_limit;
 } EmitFunctionsState;
+typedef struct { uint64_t weight; size_t index; } HotFunctionEntry;
+static int compare_hot_functions(const void *pa, const void *pb) {
+  const HotFunctionEntry *a = pa, *b = pb;
+  if (a->weight != b->weight) return a->weight > b->weight ? -1 : 1;
+  return a->index < b->index ? -1 : a->index > b->index ? 1 : 0;
+}
+static bool build_function_order(BackendContext *ctx, const DynIrProgram *ir) {
+  size_t live = 0;
+  bool has_weights = false;
+  for (size_t i = 0; i < ir->function_count; ++i) {
+    if (!ctx->function_live[i]) continue;
+    ++live;
+    if (!ir->functions[i].foreign && ir->functions[i].profile_weight > 0) has_weights = true;
+  }
+  if (!live) { ctx->function_order = NULL; ctx->function_order_count = 0; return true; }
+  size_t *order = malloc(live * sizeof(*order));
+  if (!order) return false;
+  if (has_weights && !ctx->debug_mode) {
+    HotFunctionEntry *entries = malloc(live * sizeof(*entries));
+    if (!entries) { free(order); return false; }
+    size_t n = 0;
+    for (size_t i = 0; i < ir->function_count; ++i) {
+      if (!ctx->function_live[i]) continue;
+      uint64_t w = ir->functions[i].foreign ? 0 : ir->functions[i].profile_weight;
+      if (i == ctx->entry_function) w = UINT64_MAX;
+      entries[n++] = (HotFunctionEntry){w, i};
+    }
+    qsort(entries, n, sizeof(*entries), compare_hot_functions);
+    for (size_t k = 0; k < n; ++k) order[k] = entries[k].index;
+    free(entries);
+  } else {
+    size_t n = 0;
+    for (size_t i = 0; i < ir->function_count; ++i)
+      if (ctx->function_live[i]) order[n++] = i;
+  }
+  ctx->function_order = order;
+  ctx->function_order_count = live;
+  return true;
+}
 static bool emit_live_functions(void *raw) {
   EmitFunctionsState *st = raw;
   BackendContext *ctx = st->ctx;
@@ -4564,7 +2493,8 @@ static bool emit_live_functions(void *raw) {
   Elf64_Sym *symbols = st->symbols;
   char *strings = st->strings;
   size_t names = *st->names, string_limit = st->string_limit;
-  for (size_t i = 0; i < ir->function_count; ++i) {
+  for (size_t ord = 0; ord < ctx->function_order_count; ++ord) {
+    size_t i = ctx->function_order[ord];
     const DynIrFunction *f = &ir->functions[i];
     if (!ctx->function_live[i]) continue; /* checked, reachable concrete functions only */
     ssa_pipeline_wait(ctx, i);
@@ -4595,7 +2525,7 @@ static bool emit_live_functions(void *raw) {
     }
     ctx->ssa_entry_pad = 0;
     ctx->trace_row_mark = ctx->trace_row_count;
-    bool emitted = length <= string_limit - names && function(ctx, source, ir, f, locations);
+    bool emitted = length <= string_limit - names && function(ctx, source, ir, f);
     ssa_pipeline_done(ctx, i);
     begin += ctx->ssa_entry_pad;
     if (!emitted) {
@@ -4860,29 +2790,58 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     memcpy(strings+names,"$t",3); names+=3;
   }
   bool ok = false;
+  size_t fn_set_cap = 16;
+  while (fn_set_cap < 2 * ir->function_count) fn_set_cap *= 2;
+  const char **fn_names = NULL;
+  if (ir->global_count && ir->function_count) {
+    fn_names = calloc(fn_set_cap, sizeof(*fn_names));
+    if (!fn_names) goto done;
+    size_t fn_mask = fn_set_cap - 1;
+    for (size_t j = 0; j < ir->function_count; ++j) {
+      if (ctx->function_suffixed[j]) continue;
+      const char *fn = function_name(&ir->functions[j]);
+      size_t slot = bytes_hash(fn, strlen(fn)) & fn_mask;
+      while (fn_names[slot] && strcmp(fn_names[slot], fn)) slot = (slot + 1) & fn_mask;
+      fn_names[slot] = fn;
+    }
+  }
   for (size_t i=0;i<ir->global_count;++i) {
     if (!ctx->global_live[i]) continue;
     const DynIrGlobal *g=&ir->globals[i]; const char *name=g->symbol;
     uint32_t size,alignment;
     if (!layout(ir,g->type,&size,&alignment,0)) {
+      free(fn_names);
       backend_report(ctx,"unsupported by native backend global initializer: %s\n",name); goto done;
     }
-    for (size_t j=0;j<ir->function_count;++j) if (!ctx->function_suffixed[j] && !strcmp(name,function_name(&ir->functions[j]))) {
-      backend_report(ctx,"unsupported by native backend: global/function symbol collision\n"); goto done;
+    if (fn_names) {
+      size_t fn_mask = fn_set_cap - 1;
+      size_t slot = bytes_hash(name, strlen(name)) & fn_mask;
+      while (fn_names[slot]) {
+        if (!strcmp(fn_names[slot], name)) {
+          free(fn_names);
+          backend_report(ctx,"unsupported by native backend: global/function symbol collision\n"); goto done;
+        }
+        slot = (slot + 1) & fn_mask;
+      }
+    } else {
+      for (size_t j=0;j<ir->function_count;++j) if (!ctx->function_suffixed[j] && !strcmp(name,function_name(&ir->functions[j]))) {
+        backend_report(ctx,"unsupported by native backend: global/function symbol collision\n"); goto done;
+      }
     }
-    if (!strcmp(name,"__dyn_backend_initialize") || !strcmp(name,"__dyn_backend_initialized")) goto done;
+    if (!strcmp(name,"__dyn_backend_initialize") || !strcmp(name,"__dyn_backend_initialized")) { free(fn_names); goto done; }
     bool limit_word=g->foreign && ctx->bare_stack_limit && (uint32_t)i+1==ctx->stack_limit_global;
     for (unsigned j=0;j<RUNTIME_COUNT && !limit_word && !source->context.runtime_support;++j) if (!strcmp(name,runtime_names[j])) {
+      free(fn_names);
       backend_report(ctx,"unsupported by native backend: reserved global symbol\n"); goto done;
     }
-    size_t length=strlen(name)+1; if (length>string_limit-names) goto done;
+    size_t length=strlen(name)+1; if (length>string_limit-names) { free(fn_names); goto done; }
     size_t at=0;
     unsigned placed=ctx->global_placed && !g->foreign ? ctx->global_placed[i] : 0;
     if (placed) at=ctx->constant_offsets[i];
     else if (ctx->global_static[i]) at=ctx->constant_offsets[i];
     else if (!g->foreign) {
       uint32_t g_align = global_storage_alignment(g->type, size, alignment, g->alignment);
-      at=align_global(ctx->globals_data.n,g->type,size,alignment,g->alignment); if (at>LIMIT || size>LIMIT-at) goto done;
+      at=align_global(ctx->globals_data.n,g->type,size,alignment,g->alignment); if (at>LIMIT || size>LIMIT-at) { free(fn_names); goto done; }
       /* Mutable globals begin zeroed; initializer code supplies their values. */
       ctx->globals_data.n=at+size;
       if (g_align > ctx->bss_align) ctx->bss_align = g_align;
@@ -4899,13 +2858,14 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       symbols[ctx->global_symbols[i]].st_other = 2; /* STV_HIDDEN */
     if (limit_word && !source->context.runtime_support) {
       uint32_t offset;
-      if (!stack_limit_word(ctx,&offset)) goto done;
+      if (!stack_limit_word(ctx,&offset)) { free(fn_names); goto done; }
       symbols[ctx->global_symbols[i]].st_info=ELF64_ST_INFO(STB_WEAK,STT_OBJECT);
       symbols[ctx->global_symbols[i]].st_shndx=13; symbols[ctx->global_symbols[i]].st_value=offset;
       symbols[ctx->global_symbols[i]].st_size=backend_pointer_bits/8;
     }
     memcpy(strings+names,name,length); names+=length;
   }
+  free(fn_names);
   if (ctx->literals_symbol) {
     const char *label="__dyn_backend_literals"; size_t length=strlen(label)+1;
     if (length>string_limit-names) goto done;
@@ -4927,6 +2887,43 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     symbols[ctx->profile_symbol]=(Elf64_Sym){.st_name=(Elf64_Word)names,.st_info=ELF64_ST_INFO(STB_LOCAL,STT_OBJECT),.st_shndx=8,.st_value=at,.st_size=size};
     memcpy(strings+names,label,length); names+=length;
   }
+  if (ir->function_count >= 64) {
+    size_t live_fns = 0;
+    for (size_t i = 0; i < ir->function_count; ++i)
+      if (ctx->function_live[i] && !ir->functions[i].foreign && !ir->functions[i].generic) ++live_fns;
+    if (live_fns >= 64) {
+      size_t stmts = ir->statement_count ? ir->statement_count : live_fns * 8;
+      size_t text_hint = stmts * (ctx->debug_mode ? 64u : 28u);
+      if (text_hint > (16u << 20)) text_hint = 16u << 20;
+      if (text_hint > ctx->text.capacity && text_hint <= LIMIT) {
+        unsigned char *p = realloc(ctx->text.data, text_hint);
+        if (p) { ctx->text.data = p; ctx->text.capacity = text_hint; }
+      }
+      size_t rel_hint = stmts * (ctx->debug_mode ? 3u : 1u);
+      if (rel_hint > 524288u) rel_hint = 524288u;
+      if (rel_hint > ctx->relocation_capacity) {
+        Elf64_Rela *p = realloc(ctx->relocations, rel_hint * sizeof(*p));
+        if (p) { ctx->relocations = p; ctx->relocation_capacity = rel_hint; }
+      }
+      size_t ro_hint = ir->string_count * 128u;
+      if (ro_hint > (8u << 20)) ro_hint = 8u << 20;
+      if (ro_hint > ctx->rodata.capacity && ro_hint <= LIMIT) {
+        unsigned char *p = realloc(ctx->rodata.data, ro_hint);
+        if (p) { ctx->rodata.data = p; ctx->rodata.capacity = ro_hint; }
+      }
+      size_t str_need = (ctx->debug_mode ? stmts * 2u : ir->string_count * 2u) + ctx->string_count;
+      size_t str_hint = 1024;
+      while (str_hint < 262144u && str_hint < str_need * 2u) str_hint *= 2;
+      if (str_hint > ctx->string_capacity) literal_rehash(ctx, str_hint);
+      if (ctx->dwarf) {
+        size_t row_hint = stmts * 3u;
+        if (row_hint > 524288u) row_hint = 524288u;
+        size_t var_hint = ir->local_count < 524288u ? ir->local_count : 524288u;
+        backend_dwarf_reserve(ctx->dwarf, row_hint, live_fns + 8, var_hint);
+      }
+    }
+  }
+  if (!build_function_order(ctx, ir)) goto done;
   EmitFunctionsState emit_state = {ctx, source, ir, active_locations, symbols, strings, &names, string_limit};
   if (!ssa_pipeline_run(ctx, source, ir, emit_live_functions, &emit_state)) goto done;
   ssa_pipeline_stop(ctx);
@@ -4937,7 +2934,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       const char *file; unsigned line,column; dyn_location_get(active_locations,source,0,&file,&line,&column);
       if (!backend_dwarf_begin(ctx->dwarf,begin,name,file,line,column)) goto done;
     }
-    if (length>string_limit-names || !global_initializer(ctx,ir)) { backend_report(ctx,"unsupported by native backend global initialization\n"); goto done; }
+    if (length>string_limit-names || !ssa_global_initializer(ctx,source,ir)) { backend_report(ctx,"unsupported by native backend global initialization\n"); goto done; }
     if (ctx->dwarf && !backend_dwarf_end(ctx->dwarf,ctx->text.n)) goto done;
     symbols[ctx->initializer_symbol]=(Elf64_Sym){.st_name=(Elf64_Word)names,.st_info=ELF64_ST_INFO(STB_LOCAL,STT_FUNC),.st_shndx=1,.st_value=begin,.st_size=ctx->text.n-begin};
     memcpy(strings+names,name,length); names+=length;
@@ -4946,8 +2943,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     const char *name="DllMainCRTStartup"; size_t length=strlen(name)+1, begin=ctx->text.n;
     if (length>string_limit-names) goto done;
     BackendDwarf *dwarf=ctx->dwarf; ctx->dwarf=NULL;
-    ctx->frame_bytes=0; ctx->stack_slots=0; ctx->has_canary=false; ctx->canary_fail_count=0;
-    ctx->allocator_used = ctx->allocator_local_count = 0;
+    ctx->frame_bytes=0; ctx->stack_slots=0;
     isa_enter(ctx);
     if (ctx->initializer_symbol) {
       if (ctx->a64) a64_word(ctx,0xf100043f); /* cmp x1, DLL_PROCESS_ATTACH */
@@ -4963,6 +2959,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       .st_info=ELF64_ST_INFO(STB_GLOBAL,STT_FUNC),.st_shndx=1,.st_value=begin,.st_size=ctx->text.n-begin};
     memcpy(strings+names,name,length); names+=length;
   }
+  if (ctx->cold_text.n && !ssa_finalize_cold_text(ctx)) goto done;
   /* The runtime support object's checks read the word too, so a program
      whose own code has none (stack.check = "off") still defines it. */
   if (ctx->bare_stack_limit && !source->context.runtime_support && !ctx->runtime_index[RUNTIME_STACK_LIMIT] &&
@@ -5186,6 +3183,68 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   }
   h.e_shoff=align8(cursor);
   size_t shbytes=h.e_shnum*sizeof(*sh),total=h.e_shoff+shbytes;
+#ifndef _WIN32
+  if (!ctx->rv32 && !ctx->t32 && !split_text && ctx->placed_count <= 16) {
+    static const unsigned char elf_zeros[64] = {0};
+    struct iovec iov[128];
+    int iov_count = 0;
+    size_t pos = 0;
+    Elf64_Rela init_rel = {.r_info=ELF64_R_INFO(ctx->initializer_symbol,ctx->rv64?2:ctx->a64?R_AARCH64_ABS64:R_X86_64_64)};
+    Elf64_Rela *dw_rels = NULL;
+    size_t dw_off[BACKEND_DWARF_SECTION_COUNT] = {0}, dw_cnt[BACKEND_DWARF_SECTION_COUNT] = {0};
+    if (ctx->dwarf && debug.relocation_count) {
+      dw_rels = malloc(debug.relocation_count * sizeof(*dw_rels));
+      if (!dw_rels) { free(sh); free(shstr); goto done; }
+      for (size_t j = 0; j < debug.relocation_count; ++j) ++dw_cnt[debug.relocations[j].section];
+      for (unsigned i = 1; i < BACKEND_DWARF_SECTION_COUNT; ++i) dw_off[i] = dw_off[i - 1] + dw_cnt[i - 1];
+      size_t dw_cur[BACKEND_DWARF_SECTION_COUNT];
+      memcpy(dw_cur, dw_off, sizeof(dw_cur));
+      for (size_t j = 0; j < debug.relocation_count; ++j) {
+        const BackendDwarfRelocation *r = &debug.relocations[j];
+        unsigned symbol = r->target == BACKEND_DWARF_TEXT ? 2 : 3 + r->target;
+        unsigned type = ctx->rv64 ? (r->type == R_X86_64_64 ? 2 : 1)
+                      : !ctx->a64 ? r->type : r->type == R_X86_64_64 ? R_AARCH64_ABS64 : R_AARCH64_ABS32;
+        dw_rels[dw_cur[r->section]++] = (Elf64_Rela){.r_offset = r->offset, .r_info = ELF64_R_INFO(symbol, type), .r_addend = r->addend};
+      }
+    }
+#define ELF_PUT(off, ptr, len) do { size_t _to = (off), _len = (len); if (_len) { while (pos < _to) { size_t _g = _to - pos; if (_g > sizeof(elf_zeros)) _g = sizeof(elf_zeros); iov[iov_count++] = (struct iovec){(void *)elf_zeros, _g}; pos += _g; } iov[iov_count++] = (struct iovec){(void *)(ptr), _len}; pos += _len; } } while (0)
+    ELF_PUT(0, &h, sizeof(h));
+    ELF_PUT(sh[1].sh_offset, ctx->text.data, main_text_size);
+    ELF_PUT(sh[2].sh_offset, ctx->rodata.data, ctx->rodata.n);
+    ELF_PUT(sh[3].sh_offset, ctx->relocations, relbytes);
+    ELF_PUT(sh[4].sh_offset, symbols, symbytes);
+    ELF_PUT(sh[5].sh_offset, strings, names);
+    ELF_PUT(sh[6].sh_offset, shstr, names_size);
+    if (ctx->initializer_symbol) {
+      ELF_PUT(sh[9].sh_offset, elf_zeros, sh[9].sh_size);
+      ELF_PUT(sh[10].sh_offset, &init_rel, sizeof(init_rel));
+    }
+    ELF_PUT(sh[11].sh_offset, ctx->constants_data.data, ctx->constants_data.n);
+    ELF_PUT(sh[12].sh_offset, ctx->constant_relocations, sh[12].sh_size);
+    ELF_PUT(sh[13].sh_offset, ctx->data_image.data, ctx->data_image.n);
+    ELF_PUT(sh[14].sh_offset, ctx->data_relocations, sh[14].sh_size);
+    for (unsigned i = 0; ctx->dwarf && i < BACKEND_DWARF_SECTION_COUNT; ++i) {
+      unsigned section = 15 + 2 * i;
+      ELF_PUT(sh[section].sh_offset, debug.sections[i].data, debug.sections[i].size);
+      if (dw_cnt[i]) ELF_PUT(sh[section + 1].sh_offset, dw_rels + dw_off[i], dw_cnt[i] * sizeof(*dw_rels));
+    }
+    for (unsigned k = 0; k < ctx->placed_count; ++k) {
+      unsigned section = (ctx->dwarf ? 15 + 2 * BACKEND_DWARF_SECTION_COUNT : 15) + 2 * k;
+      if (ctx->placed[k].data) ELF_PUT(sh[section].sh_offset, ctx->placed[k].image.data, ctx->placed[k].image.n);
+      ELF_PUT(sh[section + 1].sh_offset, ctx->placed[k].relocations, sh[section + 1].sh_size);
+    }
+    if (has_tls) {
+      ELF_PUT(sh[tls_sec_base].sh_offset, ctx->tdata_image.data, ctx->tdata_image.n);
+      ELF_PUT(sh[tls_sec_base + 1].sh_offset, ctx->tdata_relocations, sh[tls_sec_base + 1].sh_size);
+    }
+    ELF_PUT(h.e_shoff, sh, shbytes);
+#undef ELF_PUT
+    ok = pos == total && backend_write_object_iov(path, iov, iov_count);
+    free(dw_rels); free(shstr); free(sh);
+    if (!ok) backend_report(ctx, "native backend: failed to write object\n");
+    goto done;
+  }
+#endif
   unsigned char *data = calloc(total, 1);
   if (!data) { free(sh); free(shstr); goto done; }
   memcpy(data, &h, sizeof(h));
@@ -5275,9 +3334,8 @@ static bool symbol_arrays(BackendContext *ctx, const DynIrProgram *ir) {
   ctx->local_scope_end = calloc(locals, sizeof(*ctx->local_scope_end));
   ctx->local_loc_first = calloc(locals, sizeof(*ctx->local_loc_first));
   ctx->local_loc_count = calloc(locals, sizeof(*ctx->local_loc_count));
-  ctx->scope_stack = calloc(locals, sizeof(*ctx->scope_stack));
   if (!ctx->local_offsets || !ctx->local_scope_begin || !ctx->local_scope_end ||
-      !ctx->local_loc_first || !ctx->local_loc_count || !ctx->scope_stack) return false;
+      !ctx->local_loc_first || !ctx->local_loc_count) return false;
   if (ctx->rv64 || ctx->rv32) {
     ctx->rv_anchors = calloc(MAX_NODES, sizeof(*ctx->rv_anchors));
     if (!ctx->rv_anchors) return false;
@@ -5300,11 +3358,10 @@ static bool symbol_arrays(BackendContext *ctx, const DynIrProgram *ir) {
          (!(ctx->win64 || ctx->winarm64) || ctx->unwind_frames) && (!ctx->winarm64 || ctx->arm_epilogues);
 }
 static void symbol_arrays_free(BackendContext *ctx) {
-  free(ctx->captured_offsets); free(ctx->statement_scratch); free(ctx->temporary_offsets); free(ctx->literal_offsets);
-  free(ctx->visited_expr); free(ctx->pack_offsets); free(ctx->copy_offsets); free(ctx->touched_exprs); free(ctx->touched_stmts);
+  free(ctx->literal_offsets);
   free(ctx->local_offsets); free(ctx->local_scope_begin); free(ctx->local_scope_end);
   free(ctx->local_loc_first); free(ctx->local_loc_count); free(ctx->local_locs);
-  free(ctx->scope_stack); free(ctx->rv_anchors);
+  free(ctx->rv_anchors);
   free(ctx->global_static); free(ctx->function_live); free(ctx->global_live); free(ctx->function_suffixed);
   free(ctx->constant_offsets); free(ctx->function_symbols); free(ctx->global_symbols); free(ctx->symbol_remap);
   free(ctx->unwind_frames); free(ctx->arm_epilogues); free(ctx->global_data); free(ctx->global_rodata);
@@ -5354,7 +3411,7 @@ static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
       ctx->stack_limit_global = (uint32_t)i + 1;
   ctx->debug_mode = debug; ctx->report = report; ctx->a64 = a64; ctx->shared = shared;
   ctx->runtime_support = source->context.runtime_support;
-  ctx->trace_table = debug && !source->context.runtime_support;
+  ctx->trace_table = (debug || debug_info) && !source->context.runtime_support;
   ctx->profile_generate = !debug && !source->context.runtime_support && source->context.optimization &&
                           source->context.optimization->profile_generate;
   const char *features = source->context.optimization ? source->context.optimization->features : NULL;
@@ -5400,12 +3457,13 @@ static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
   backend_dwarf_free(ctx->dwarf);
   free(ctx->dwarf_types);
   free(ctx->text.data); free(ctx->rodata.data); free(ctx->globals_data.data); free(ctx->constants_data.data);
+  free(ctx->cold_text.data); free(ctx->cold_relocations); free(ctx->cold_patches); free(ctx->function_order);
   free(ctx->data_image.data); free(ctx->data_relocations);
   free(ctx->tdata_image.data); free(ctx->tdata_relocations);
   for (unsigned k=0;k<ctx->placed_count;++k) { free(ctx->placed[k].image.data); free(ctx->placed[k].relocations); }
   free(ctx->global_placed);
   free(ctx->strings);
-  free(ctx->relocations); free(ctx->constant_relocations); free(ctx->canary_fails);
+  free(ctx->relocations); free(ctx->constant_relocations);
   free(ctx->trace_rows); free(ctx->trace_functions); free(ctx->trace_names);
   free(ctx->profile_point); free(ctx->profile_entry); free(ctx->profile_arm); free(ctx->profile_layout);
   

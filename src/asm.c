@@ -28,8 +28,16 @@ static bool fail(AsmBlock *b, uint32_t line, const char *format, ...) {
 static bool emit_byte(AsmOutput *o, unsigned value) {
   if (o->count == o->capacity) {
     size_t capacity = o->capacity ? o->capacity * 2 : 256;
-    unsigned char *bytes = realloc(o->bytes, capacity);
-    if (!bytes) return !(o->failed = true);
+    unsigned char *bytes;
+    if (o->borrowed) {
+      bytes = malloc(capacity);
+      if (!bytes) return !(o->failed = true);
+      if (o->count) memcpy(bytes, o->bytes, o->count);
+      o->borrowed = false;
+    } else {
+      bytes = realloc(o->bytes, capacity);
+      if (!bytes) return !(o->failed = true);
+    }
     o->bytes = bytes;
     o->capacity = capacity;
   }
@@ -60,7 +68,7 @@ static bool fixup(AsmOutput *o, uint32_t offset, uint8_t kind, const char *symbo
   return true;
 }
 void asm_output_free(AsmOutput *o) {
-  free(o->bytes);
+  if (!o->borrowed) free(o->bytes);
   free(o->fixups);
   memset(o, 0, sizeof(*o));
 }
@@ -301,7 +309,7 @@ AsmArch asm_mnemonic_arch(const char *mnemonic, AsmArch except) {
 
 static bool add_instruction(AsmBlock *b, AsmInstruction *in) {
   if (b->count == b->capacity) {
-    size_t capacity = b->capacity ? b->capacity * 2 : 32;
+    size_t capacity = b->capacity ? b->capacity * 2 : 16;
     AsmInstruction *items = realloc(b->instructions, capacity * sizeof(*items));
     if (!items) return false;
     b->instructions = items;
@@ -533,11 +541,17 @@ bool asm_old_value_needed(const AsmBlock *b, uint32_t holes) {
     if (holes >> h & 1 && b->holes[h].access & ASM_ACCESS_WRITE) writes = true;
   /* Walk the instructions from the first; index count is the block's end. */
   size_t n = b->count;
-  uint32_t *stack = malloc((n + 1) * 2 * sizeof(*stack));
-  bool *seen = calloc(n + 1, 1);
+  uint32_t stack_buf[128];
+  bool seen_buf[64];
+  bool on_heap = n >= 64;
+  uint32_t *stack = on_heap ? malloc((n + 1) * 2 * sizeof(*stack)) : stack_buf;
+  bool *seen = on_heap ? calloc(n + 1, 1) : seen_buf;
+  if (!on_heap) memset(seen_buf, 0, n + 1);
   if (!stack || !seen) {
-    free(stack);
-    free(seen);
+    if (on_heap) {
+      free(stack);
+      free(seen);
+    }
     return true;
   }
   size_t top = 0;
@@ -578,8 +592,10 @@ bool asm_old_value_needed(const AsmBlock *b, uint32_t holes) {
         stack[top++] = next[k];
       }
   }
-  free(stack);
-  free(seen);
+  if (on_heap) {
+    free(stack);
+    free(seen);
+  }
   return found;
 }
 /* Strips // comments and the architecture's comment character outside
@@ -621,6 +637,13 @@ bool asm_parse(AsmArch arch, const char *const *lines, const size_t *lengths, si
     b->holes[i].fixed = -1;
   }
   b->hole_count = hole_count;
+  if (line_count > 0 && line_count <= SIZE_MAX / sizeof(*b->instructions)) {
+    AsmInstruction *pre = malloc(line_count * sizeof(*pre));
+    if (pre) {
+      b->instructions = pre;
+      b->capacity = line_count;
+    }
+  }
   int next_hole = 0;
   for (size_t li = 0; li < line_count; ++li) {
     const char *text = lines[li];
@@ -747,11 +770,18 @@ static bool encode_layout(const AsmBlock *b, const AsmHoleValue *values, AsmOutp
     return false;
   }
   size_t n = b->count;
-  int64_t *offsets = calloc(n + 1, sizeof(*offsets));
-  size_t *sizes = calloc(n + 1, sizeof(*sizes));
-  int64_t *targets = calloc(n + 1, sizeof(*targets));
+  int64_t stack_offsets[64], stack_targets[64];
+  size_t stack_sizes[64];
+  bool on_heap = offsets_out != NULL || n >= 64;
+  int64_t *offsets = on_heap ? calloc(n + 1, sizeof(*offsets)) : stack_offsets;
+  size_t *sizes = on_heap ? calloc(n + 1, sizeof(*sizes)) : stack_sizes;
+  int64_t *targets = on_heap ? calloc(n + 1, sizeof(*targets)) : stack_targets;
+  if (!on_heap) {
+    memset(stack_offsets, 0, (n + 1) * sizeof(*stack_offsets));
+    memset(stack_sizes, 0, (n + 1) * sizeof(*stack_sizes));
+  }
   if (!offsets || !sizes || !targets) {
-    free(offsets); free(sizes); free(targets);
+    if (on_heap) { free(offsets); free(sizes); free(targets); }
     snprintf(error, capacity, "out of memory");
     return false;
   }
@@ -810,9 +840,11 @@ static bool encode_layout(const AsmBlock *b, const AsmHoleValue *values, AsmOutp
       ok = false;
     }
   }
-  free(sizes); free(targets);
-  if (ok && offsets_out) *offsets_out = offsets;
-  else free(offsets);
+  if (on_heap) {
+    free(sizes); free(targets);
+    if (ok && offsets_out) *offsets_out = offsets;
+    else free(offsets);
+  }
   if (out->failed) {
     snprintf(error, capacity, "out of memory");
     return false;

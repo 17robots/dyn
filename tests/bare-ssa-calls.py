@@ -174,9 +174,6 @@ FALLBACK = []
 
 
 def check_remarks(log, mode):
-    if mode == 'tree':
-        assert 'SSA code generation' not in log, log
-        return
     for name in positive + FALLBACK:
         messages = re.findall(r'^remark: ' + re.escape(name) + r': (.*)$', log, re.M)
         expected = 'SSA code generation,' if name in positive else 'tree emitter (paired SSA boundary)'
@@ -238,22 +235,18 @@ def main():
             ]
             for name, source, expected in cases:
                 (project/'main.dyn').write_text(source)
-                for mode in ('ssa', 'tree'):
-                    env = dict(os.environ)
-                    env.pop('DYN_NO_SSA', None)
-                    if mode == 'tree':
-                        env['DYN_NO_SSA'] = '1'
+                for mode, opt_flags in (('ssa', ['--release']), ('o1', ['--release', '--opt-level', '1'])):
                     image = work/f'{name}-{mode}.elf'
-                    build = subprocess.run([DYN, 'build', '--no-check-overflow', str(project), '--release', '--target', target,
+                    build = subprocess.run([DYN, 'build', '--no-check-overflow', str(project), *opt_flags, '--target', target,
                         '--no-cache', '--opt-remarks', '--link', str(obj), '--output', str(image)],
-                        env=env, capture_output=True, text=True, timeout=120)
+                        env=os.environ, capture_output=True, text=True, timeout=120)
                     log = build.stdout + build.stderr
                     assert build.returncode == 0, (target, name, mode, log)
                     check_remarks(log, mode)
                     actual = run_guest([*qemu, *board, '-nographic', '-kernel', str(image)])
                     assert actual == expected, (target, name, mode, expected, actual)
                     completed += 1
-                print(f'PASS {target} {name}: SSA/tree expected status/output; named lowering', flush=True)
+                print(f'PASS {target} {name}: SSA O2/O1 expected status/output; named lowering', flush=True)
     if completed:
         print(f'PASS scalar calls: {completed}/12 guests; {len(positive)} named SSA, '
               f'{len(FALLBACK)} fallbacks; missing-remark negative controls', flush=True)

@@ -27,9 +27,10 @@ fn floats(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, h: f64, i: f32
 }
 fn big(value: i64) i64 {
   bytes: [12288]u8
-  bytes[0] = #cast(u8, value)
+  idx := #cast(usize, value & 7)
+  bytes[idx] = #cast(u8, value)
   bytes[8192] = 19
-  return #cast(i64, bytes[0]) + #cast(i64, bytes[8192])
+  return #cast(i64, bytes[idx]) + #cast(i64, bytes[8192])
 }
 fn retained(value: i64) i64 {
   x := big(value)
@@ -63,10 +64,13 @@ def main():
             assert starts and len(starts) == len(set(starts)), 'Duplicate unwind records after SSA measurement'
             assert text.count('sub sp, #4080') >= 3, 'Large SSA frame does not probe each page'
             assert 'save_reg' not in text, 'Windows SSA must leave callee-saved registers untouched'
-        fallback = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True,
-                                  env={**os.environ, 'DYN_NO_SSA': '1'})
-        assert 'SSA code generation' not in fallback.stderr
-    print('PASS Windows ARM64 SSA selection, unwind records and tree fallback')
+        debug_output = work/'probe-debug'
+        debug_command = [DYN, 'build', work, '--target', 'aarch64-windows', '--debug', '--opt-remarks',
+                         '--no-cache', '--quiet', '--emit-object', '--no-link', '--output', debug_output]
+        debug_result = subprocess.run(debug_command, cwd=ROOT, capture_output=True, text=True, check=True)
+        for function in ('many', 'floats', 'big', 'retained', 'main'):
+            assert re.search(r'remark: '+function+r': SSA code generation', debug_result.stderr), debug_result.stderr
+    print('PASS Windows ARM64 SSA selection, unwind records and debug build')
 
 if __name__ == '__main__':
     main()

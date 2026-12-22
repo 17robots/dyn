@@ -29,7 +29,7 @@ struct Size { w: u16, h: u16 }
 struct Part { name: []const u8, shape: Shape }
 struct Node { next: *Node, v: i32 }
 
-fn load(n: i32) !(io.IoErr | StoreErr) {
+fn load(n: i32) !io.IoErr | StoreErr {
   if n == 0 { fail io.IoErr.NotFound }
   if n == 1 { fail StoreErr.BadLine(7) }
   fail StoreErr.Full
@@ -105,11 +105,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-format-specs-') as temporary:
     work = Path(temporary)
     (work / 'app').mkdir()
     (work / 'app' / 'main.dyn').write_text(SOURCE)
-    for name, flags, env in (('debug', ['--debug'], {}), ('release', ['--release'], {}),
-                             ('tree', ['--release'], {'DYN_NO_SSA': '1'})):
+    for name, flags in (('debug', ['--debug']), ('release', ['--release'])):
         program = work / name
         subprocess.run([DYN, 'build', str(work / 'app'), *flags, '--quiet', '--no-cache', '--output', str(program)],
-                       check=True, timeout=180, env={**os.environ, **env})
+                       check=True, timeout=180)
         result = subprocess.run([str(program)], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0 and result.stdout == EXPECTED, (name, result.stdout, EXPECTED)
 print('PASS format specs: alignment, payload enums, unions and io.IoErr text on every backend')

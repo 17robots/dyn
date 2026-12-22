@@ -38,14 +38,12 @@ const SrcAssert: u16 = 1035
 const SrcPanic: u16 = 1036
 const SrcRange: u16 = 1037
 const SrcQualifier: u16 = 1038
-const SrcReverse: u16 = 1039
-const SrcFail: u16 = 1041
-const SrcErrdefer: u16 = 1042
-const SrcAlign: u16 = 1043
-const SrcBitwidth: u16 = 1044
-const SrcRegion: u16 = 1045
-const SrcIn: u16 = 1046
-const SrcRegionClause: u16 = 1047
+const SrcFail: u16 = 1040
+const SrcErrdefer: u16 = 1041
+const SrcAlign: u16 = 1042
+const SrcRegion: u16 = 1043
+const SrcIn: u16 = 1044
+const SrcRegionClause: u16 = 1045
 
 fn src_end(p: *const Parser, id: u32, fallback: u32) u32 {
   if id == None { return fallback }
@@ -69,16 +67,17 @@ fn src_next_is(p: *Parser, word: []const u8) bool {
   return #cast(usize, next.end - next.start) == word.len && at(p, next.start, word)
 }
 
-fn src_distinct(p: *Parser) bool {
-  return token_is(p, "distinct")
-}
-
 fn src_packed(p: *Parser) bool {
   return token_is(p, "packed") || (token_is(p, "union") && !src_next_is(p, ":") && !src_next_is(p, ":="))
 }
 
 fn src_nocopy(p: *Parser) bool {
   return token_is(p, "nocopy") && (src_next_is(p, "struct") || src_next_is(p, "union") || src_next_is(p, "packed"))
+}
+
+fn src_distinct_removed(p: *Parser) bool {
+  return (token_is(p, "distinct") && src_next_is(p, "type")) ||
+    (token_is(p, "nocopy") && (src_next_is(p, "distinct") || src_next_is(p, "type")))
 }
 
 fn src_align_start(p: *Parser) bool {
@@ -171,16 +170,15 @@ fn src_alias(p: *Parser) u32 {
   start := p.token.start
   first := None
   last := None
-  is_distinct := take(p, "distinct")
+  if src_distinct_removed(p) {
+    fail(p, start, "distinct type was removed: use a single-field struct (or nocopy struct) instead")
+    return None
+  }
   expect(p, "type")
   chain(p, &first, &last, parse_name(p))
   expect(p, "=")
   chain(p, &first, &last, parse_type(p))
-  flags: u16
-  if is_distinct {
-    flags = FlagDistinct
-  }
-  return mark(p, add_node(p, SrcAlias, start, src_end(p, last, start), first), flags)
+  return add_node(p, SrcAlias, start, src_end(p, last, start), first)
 }
 
 // Unparenthesized struct literals are disallowed directly in if/for/case
@@ -379,23 +377,8 @@ fn src_for(p: *Parser) u32 {
         chain(p, &condition_first, &condition_last, bound_type)
       }
       if token_is(p, "#reverse") {
-        reverse_start := p.token.start
-        lex(p)
-        expect(p, "(")
-        prev_no_struct := p.no_struct_literal
-        p.no_struct_literal = false
-        p.bracket_depth += 1
-        value := None
-        if token_is(p, "#step") {
-          return src_step_removed(p)
-        } else {
-          value = src_range(p, false)
-        }
-        p.bracket_depth -= 1
-        p.no_struct_literal = prev_no_struct
-        end := p.token.end
-        expect(p, ")")
-        chain(p, &condition_first, &condition_last, add_node(p, SrcReverse, reverse_start, end, value))
+        fail(p, p.token.start, "#reverse was removed: write a condition loop, `i := items.len` then `for i > 0 { i -= 1; ... }`")
+        return None
       } else if token_is(p, "#step") {
         return src_step_removed(p)
       } else {
@@ -574,7 +557,7 @@ fn src_case(p: *Parser) u32 { return src_case_body(p, false) }
 fn src_case_expr(p: *Parser) u32 { return src_case_body(p, true) }
 
 fn src_expression_start(p: *Parser) bool {
-  if src_distinct(p) { return false }
+  if src_distinct_removed(p) { return false }
   keywords: [7][]const u8 = ["return", "break", "continue", "const", "for", "defer", "type"]
   for keyword in keywords {
     if token_is(p, keyword) { return false }
@@ -582,7 +565,7 @@ fn src_expression_start(p: *Parser) bool {
   if token_is(p, "if") || token_is(p, "case") { return true }
   kind := p.token.kind
   if kind == .Name || kind == .Number || kind == .Text || kind == .Character { return true }
-  starts: [46][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#variants", "#max", "#min", "#len", "#init", "#take", "#alloc", "#try_alloc", "#tie", "#race_sync", "#clear", "#adopt", "#clone", "#push", "#pop", "#delete", "#reserve", "#upsert", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#volatile_load", "#volatile_store"]
+  starts: [45][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#variants", "#max", "#min", "#len", "#init", "#take", "#alloc", "#try_alloc", "#tie", "#race_sync", "#clear", "#clone", "#push", "#pop", "#delete", "#reserve", "#upsert", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#volatile_load", "#volatile_store"]
   for candidate in starts {
     if token_is(p, candidate) { return true }
   }
@@ -612,7 +595,7 @@ fn src_primary_kind(kind: u16) bool {
 }
 
 fn src_deferrable(kind: u16) bool {
-  return kind == SrcBlock || kind == ExpCall || kind == ExpCatch || kind == SrcAssignment || kind == SrcIf || kind == SrcCase || kind == SrcFor || kind == SrcPanic || kind == ExpAsm || kind == ExpClear || kind == ExpAdopt || kind == ExpPush || kind == ExpDelete || kind == ExpReserve || kind == ExpUpsert || kind == ExpTie || kind == ExpRaceSync
+  return kind == SrcBlock || kind == ExpCall || kind == ExpCatch || kind == SrcAssignment || kind == SrcIf || kind == SrcCase || kind == SrcFor || kind == SrcPanic || kind == ExpAsm || kind == ExpClear || kind == ExpPush || kind == ExpDelete || kind == ExpReserve || kind == ExpUpsert || kind == ExpTie || kind == ExpRaceSync
 }
 
 fn region_config_start(p: *Parser) bool {
@@ -769,7 +752,7 @@ fn src_statement_body(p: *Parser) u32 {
   if src_is_region_stmt(p) { return src_region(p) }
   if token_is(p, "in") { return src_in(p) }
   if token_is(p, "const") { return src_const(p) }
-  if token_is(p, "type") || src_distinct(p) { return src_alias(p) }
+  if token_is(p, "type") || src_distinct_removed(p) { return src_alias(p) }
   if token_is(p, "#panic") { return src_panic(p) }
   if token_is(p, "#assert") { return src_assert(p) }
   if token_is(p, "defer") || token_is(p, "errdefer") {
@@ -863,7 +846,7 @@ fn src_statement_body(p: *Parser) u32 {
     p.tree.nodes[value].next = right
     return add_node(p, SrcAssignment, start, node_end(p, right), value)
   }
-  if p.tree.nodes[value].kind != ExpCall && p.tree.nodes[value].kind != ExpAsm && p.tree.nodes[value].kind != ExpTry && p.tree.nodes[value].kind != ExpCatch && p.tree.nodes[value].kind != ExpClear && p.tree.nodes[value].kind != ExpAdopt && p.tree.nodes[value].kind != ExpPush && p.tree.nodes[value].kind != ExpDelete && p.tree.nodes[value].kind != ExpReserve && p.tree.nodes[value].kind != ExpUpsert && p.tree.nodes[value].kind != ExpTie && p.tree.nodes[value].kind != ExpRaceSync && !(p.tree.nodes[value].kind == ExpLen && at(p, start, "#init")) {
+  if p.tree.nodes[value].kind != ExpCall && p.tree.nodes[value].kind != ExpAsm && p.tree.nodes[value].kind != ExpTry && p.tree.nodes[value].kind != ExpCatch && p.tree.nodes[value].kind != ExpClear && p.tree.nodes[value].kind != ExpPush && p.tree.nodes[value].kind != ExpDelete && p.tree.nodes[value].kind != ExpReserve && p.tree.nodes[value].kind != ExpUpsert && p.tree.nodes[value].kind != ExpTie && p.tree.nodes[value].kind != ExpRaceSync && !(p.tree.nodes[value].kind == ExpLen && at(p, start, "#init")) {
     fail(p, start, "expression is not a statement")
     return None
   }
@@ -1106,9 +1089,7 @@ fn src_struct(p: *Parser) u32 {
     }
     chain(p, &member_first, &member_last, src_qualifier(p))
     if take(p, ":") {
-      bw_start := p.token.start
-      bw_expr := expression(p, 0)
-      chain(p, &member_first, &member_last, add_node(p, SrcBitwidth, bw_start, src_end(p, bw_expr, bw_start), bw_expr))
+      fail(p, p.token.start, "bitfields were removed: use a packed struct integer field with explicit shifts and masks")
     }
     if take(p, "=") {
       chain(p, &member_first, &member_last, expression(p, 0))
@@ -1179,7 +1160,7 @@ fn src_export(p: *Parser) bool {
 }
 
 fn src_declaration_keyword(p: *Parser) bool {
-  if src_distinct(p) || src_packed(p) || src_nocopy(p) || src_align_start(p) || src_export(p) { return true }
+  if src_distinct_removed(p) || src_packed(p) || src_nocopy(p) || src_align_start(p) || src_export(p) { return true }
   keywords: [8][]const u8 = ["fn", "pub", "const", "extern", "struct", "enum", "type", "use"]
   for keyword in keywords {
     if token_is(p, keyword) { return true }
@@ -1304,7 +1285,7 @@ fn src_declaration(p: *Parser) u32 {
   } else if token_is(p, "const") {
     align_allowed = true
     child = src_const(p)
-  } else if token_is(p, "type") || src_distinct(p) {
+  } else if token_is(p, "type") || src_distinct_removed(p) {
     child = src_alias(p)
   } else if !public && token_is(p, "use") {
     child = src_use(p)

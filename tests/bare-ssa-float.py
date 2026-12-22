@@ -118,9 +118,6 @@ c+=f'if(widen(1.25f)!=1.25 || narrowfloat(1.234567890123)!=(float)1.234567890123
 
 
 def check_remarks(log, mode):
-    if mode == 'tree':
-        assert 'SSA code generation' not in log, log
-        return
     for name in names:
         messages = re.findall(r'^remark: ' + re.escape(name) + r': (.*)$', log, re.M)
         assert any(message.startswith('SSA code generation,') for message in messages), (name, log)
@@ -174,15 +171,11 @@ def main():
                 check=True, timeout=60)
             if target == 'thumbv7em-none':
                 b.arm_addends(obj)
-            for mode in ('ssa', 'tree'):
-                env = dict(os.environ)
-                env.pop('DYN_NO_SSA', None)
-                if mode == 'tree':
-                    env['DYN_NO_SSA'] = '1'
+            for mode, flag in (('ssa', '--release'), ('debug', '--debug')):
                 image = work/f'{mode}.elf'
-                build = subprocess.run([DYN, 'build', str(project), '--release', '--target', target,
+                build = subprocess.run([DYN, 'build', str(project), flag, '--target', target,
                     '--no-cache', '--opt-remarks', '--link', str(obj), '--output', str(image)],
-                    env=env, capture_output=True, text=True, timeout=120)
+                    env=os.environ, capture_output=True, text=True, timeout=120)
                 log = build.stdout + build.stderr
                 assert build.returncode == 0, (target, mode, log)
                 check_remarks(log, mode)

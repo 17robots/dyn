@@ -20,10 +20,9 @@
 #include "dyn_cache_dir.h"
 #include "syntax_depth.h"
 
-#define MOD_CACHE_MAGIC UINT64_C(0x44594e4d4f443032) /* "DYNMOD02" */
+#define MOD_CACHE_MAGIC UINT64_C(0x44594e4d4f443033) /* "DYNMOD03" */
 
 enum {
-  MOD_FILE_HAS_ORIG = 1u << 0,
   MOD_FILE_COMPACT_VALIDATED = 1u << 1,
   MOD_FILE_COMPACT_ONLY = 1u << 2,
   MOD_FILE_COMPACT_REFLECTION = 1u << 3,
@@ -50,6 +49,8 @@ typedef struct {
   uint32_t module_count;
   uint32_t source_count;
   uint32_t manifest_count;
+  uint32_t table_module_count;
+  uint32_t table_alias_count;
   uint32_t reserved;
   uint64_t strings_off;
   uint64_t strings_size;
@@ -57,9 +58,26 @@ typedef struct {
   uint64_t modules_off;
   uint64_t decls_off;
   uint64_t aliases_off;
+  uint64_t table_modules_off;
+  uint64_t table_aliases_off;
   uint64_t files_off;
   uint64_t payload_off;
 } ModCacheHeader;
+
+typedef struct {
+  uint32_t dir_off;
+  uint32_t symbol_path_off;
+  uint32_t alias_first;
+  uint32_t alias_count;
+  uint64_t owner_hash;
+  uint32_t is_root;
+  uint32_t reserved;
+} ModCacheTableMod;
+
+typedef struct {
+  uint32_t name_off;
+  uint32_t target_module_id;
+} ModCacheTableAlias;
 
 typedef struct {
   uint32_t dir_off;
@@ -106,11 +124,8 @@ typedef struct {
   uint64_t raw_hash;
   uint64_t text_off;
   uint64_t text_len;
-  uint64_t orig_off;
-  uint64_t orig_len;
-  uint64_t spans_off;
-  uint32_t span_count;
   uint32_t node_count;
+  uint32_t module_id;
   uint64_t nodes_off;
   uint64_t dep_off;
   uint32_t dep_count;
@@ -340,13 +355,7 @@ static bool mc_restore_source(int fd, const unsigned char *meta, size_t file_siz
   if (!path) return false;
   if (mf->text_off > file_size || mf->text_len > file_size - mf->text_off ||
       mf->text_len >= UINT32_MAX) return false;
-  if ((mf->flags & MOD_FILE_HAS_ORIG) &&
-      (mf->orig_off > file_size || mf->orig_len > file_size - mf->orig_off ||
-       mf->orig_len >= UINT32_MAX)) return false;
-  if (mf->span_count &&
-      (mf->spans_off > file_size ||
-       mf->span_count > (file_size - mf->spans_off) / sizeof(DynSourceSpan))) return false;
-  size_t spans_bytes = (size_t)mf->span_count * sizeof(DynSourceSpan);
+  if (hdr->table_module_count && mf->module_id >= hdr->table_module_count) return false;
   if (mf->flags & MOD_FILE_HAS_COMPACT) {
     if (!mf->node_count || mf->root_node >= mf->node_count ||
         mf->compact_root_start > mf->compact_root_end ||
@@ -369,32 +378,8 @@ static bool mc_restore_source(int fd, const unsigned char *meta, size_t file_siz
   }
   dst->text[mf->text_len] = 0;
   dst->length = (size_t)mf->text_len;
+  dst->module_id = mf->module_id;
 
-  if (mf->flags & MOD_FILE_HAS_ORIG) {
-    dst->original_text = malloc((size_t)mf->orig_len + 1);
-    if (!dst->original_text) { dyn_source_free(dst); return false; }
-    if (mf->orig_len && !mc_pread_all(fd, dst->original_text, (size_t)mf->orig_len, mf->orig_off)) {
-      dyn_source_free(dst); return false;
-    }
-    dst->original_text[mf->orig_len] = 0;
-    dst->original_length = (size_t)mf->orig_len;
-  }
-  if (mf->span_count) {
-    dst->spans = malloc(spans_bytes);
-    if (!dst->spans) { dyn_source_free(dst); return false; }
-    if (!mc_pread_all(fd, dst->spans, spans_bytes, mf->spans_off)) {
-      dyn_source_free(dst); return false;
-    }
-    dst->span_count = mf->span_count;
-    size_t orig_lim = (mf->flags & MOD_FILE_HAS_ORIG) ? dst->original_length : dst->length;
-    for (uint32_t i = 0; i < mf->span_count; ++i) {
-      const DynSourceSpan *sp = &dst->spans[i];
-      if (sp->generated_start > sp->generated_end || sp->generated_end > dst->length ||
-          sp->original_start > sp->original_end || sp->original_end > orig_lim) {
-        dyn_source_free(dst); return false;
-      }
-    }
-  }
   if (mf->flags & MOD_FILE_HAS_COMPACT) {
     ExpNode *nodes = malloc(nodes_bytes);
     if (!nodes) { dyn_source_free(dst); return false; }
@@ -604,12 +589,18 @@ static void mc_store(const Resolver *r, const DynSources *root_sources, const Dy
     manifests[i].path_off = mc_str_add(&sb, mpaths[i]);
   }
 
+  size_t tbl_mod_count = out->modules.count;
+  size_t tbl_alias_count = 0;
+  for (size_t m = 0; m < tbl_mod_count; ++m) tbl_alias_count += out->modules.modules[m].alias_count;
+
   ModCacheModule *mods = calloc(mod_count, sizeof(*mods));
   ModCacheDecl *decls = calloc(total_decls ? total_decls : 1, sizeof(*decls));
   ModCacheAlias *aliases = calloc(total_aliases ? total_aliases : 1, sizeof(*aliases));
+  ModCacheTableMod *tbl_mods = calloc(tbl_mod_count ? tbl_mod_count : 1, sizeof(*tbl_mods));
+  ModCacheTableAlias *tbl_aliases = calloc(tbl_alias_count ? tbl_alias_count : 1, sizeof(*tbl_aliases));
   ModCacheFile *files = calloc(src_count, sizeof(*files));
-  if (!mods || !decls || !aliases || !files || sb.failed) {
-    free(mods); free(decls); free(aliases); free(files); free(sb.data);
+  if (!mods || !decls || !aliases || !tbl_mods || !tbl_aliases || !files || sb.failed) {
+    free(mods); free(decls); free(aliases); free(tbl_mods); free(tbl_aliases); free(files); free(sb.data);
     free(mod_ifaces); free(imported_by_other);
     return;
   }
@@ -645,11 +636,27 @@ static void mc_store(const Resolver *r, const DynSources *root_sources, const Dy
     mods[m].imports_hash = mc_imports_hash(d->aliases, d->targets, d->import_paths, d->alias_count);
   }
 
+  size_t tbl_alias_at = 0;
+  for (size_t m = 0; m < tbl_mod_count; ++m) {
+    const DynModuleInfo *mi = &out->modules.modules[m];
+    tbl_mods[m].dir_off = mc_str_add(&sb, mi->dir ? mi->dir : "");
+    tbl_mods[m].symbol_path_off = mc_str_add(&sb, mi->symbol_path ? mi->symbol_path : "");
+    tbl_mods[m].alias_first = (uint32_t)tbl_alias_at;
+    tbl_mods[m].alias_count = (uint32_t)mi->alias_count;
+    tbl_mods[m].owner_hash = mi->owner_hash;
+    tbl_mods[m].is_root = mi->is_root ? 1u : 0u;
+    for (size_t k = 0; k < mi->alias_count; ++k) {
+      tbl_aliases[tbl_alias_at].name_off = mc_str_add(&sb, mi->aliases[k].name ? mi->aliases[k].name : "");
+      tbl_aliases[tbl_alias_at].target_module_id = mi->aliases[k].module_id;
+      ++tbl_alias_at;
+    }
+  }
+
   for (size_t i = 0; i < src_count; ++i)
     files[i].path_off = mc_str_add(&sb, out->items[i].path);
 
   if (sb.failed) {
-    free(mods); free(decls); free(aliases); free(files); free(sb.data);
+    free(mods); free(decls); free(aliases); free(tbl_mods); free(tbl_aliases); free(files); free(sb.data);
     free(mod_ifaces); free(imported_by_other);
     return;
   }
@@ -661,14 +668,16 @@ static void mc_store(const Resolver *r, const DynSources *root_sources, const Dy
   uint64_t modules_off = off; off += mod_count * sizeof(ModCacheModule);
   uint64_t decls_off = off; off += total_decls * sizeof(ModCacheDecl);
   uint64_t aliases_off = off; off += total_aliases * sizeof(ModCacheAlias);
+  uint64_t table_modules_off = off; off += tbl_mod_count * sizeof(ModCacheTableMod);
+  uint64_t table_aliases_off = off; off += tbl_alias_count * sizeof(ModCacheTableAlias);
   uint64_t files_off = off; off += src_count * sizeof(ModCacheFile);
   uint64_t payload_off = off;
 
   for (size_t i = 0; i < src_count; ++i) {
     const DynSource *s = &out->items[i];
     ModCacheFile *mf = &files[i];
-    const char *raw_text = s->original_text ? s->original_text : s->text;
-    size_t raw_len = s->original_text ? s->original_length : s->length;
+    const char *raw_text = s->text;
+    size_t raw_len = s->length;
     /* Check if this file belongs to root_sources (may be in-memory harness). */
     bool in_root = false;
     if (root_sources) {
@@ -695,7 +704,6 @@ static void mc_store(const Resolver *r, const DynSources *root_sources, const Dy
     }
 
     uint32_t fl = 0;
-    if (s->original_text) fl |= MOD_FILE_HAS_ORIG;
     if (s->compact_validated) fl |= MOD_FILE_COMPACT_VALIDATED;
     if (s->compact_only) fl |= MOD_FILE_COMPACT_ONLY;
     if (s->compact_reflection) fl |= MOD_FILE_COMPACT_REFLECTION;
@@ -704,6 +712,7 @@ static void mc_store(const Resolver *r, const DynSources *root_sources, const Dy
     const ExpSnapshotTree *tree = s->compact ? exp_snapshot_tree(s->compact) : NULL;
     if (tree && !tree->error_count) fl |= MOD_FILE_HAS_COMPACT;
     mf->flags = fl;
+    mf->module_id = s->module_id;
     mf->target_state = dyn_source_target_enabled(s);
     mf->compact_root_start = s->compact_root_start;
     mf->compact_root_end = s->compact_root_end;
@@ -711,14 +720,6 @@ static void mc_store(const Resolver *r, const DynSources *root_sources, const Dy
 
     mf->text_off = off; mf->text_len = s->length;
     off += (s->length + 7u) & ~UINT64_C(7);
-    if (fl & MOD_FILE_HAS_ORIG) {
-      mf->orig_off = off; mf->orig_len = s->original_length;
-      off += (s->original_length + 7u) & ~UINT64_C(7);
-    }
-    if (s->span_count) {
-      mf->spans_off = off; mf->span_count = (uint32_t)s->span_count;
-      off += (uint64_t)s->span_count * sizeof(DynSourceSpan);
-    }
     if (fl & MOD_FILE_HAS_COMPACT) {
       mf->nodes_off = off; mf->node_count = tree->count; mf->root_node = tree->root;
       off += (uint64_t)tree->count * sizeof(ExpNode);
@@ -733,9 +734,12 @@ static void mc_store(const Resolver *r, const DynSources *root_sources, const Dy
       .magic = MOD_CACHE_MAGIC, .config_key = config_key, .write_sec = write_sec,
       .module_count = (uint32_t)mod_count, .source_count = (uint32_t)src_count,
       .manifest_count = (uint32_t)manifest_count,
+      .table_module_count = (uint32_t)tbl_mod_count,
+      .table_alias_count = (uint32_t)tbl_alias_count,
       .strings_off = strings_off, .strings_size = sb.len,
       .manifests_off = manifests_off, .modules_off = modules_off,
       .decls_off = decls_off, .aliases_off = aliases_off,
+      .table_modules_off = table_modules_off, .table_aliases_off = table_aliases_off,
       .files_off = files_off, .payload_off = payload_off};
 
   char tmp[4200];
@@ -757,6 +761,8 @@ static void mc_store(const Resolver *r, const DynSources *root_sources, const Dy
       if (ok) ok = fwrite(mods, sizeof(ModCacheModule), mod_count, fp) == mod_count;
       if (ok && total_decls) ok = fwrite(decls, sizeof(ModCacheDecl), total_decls, fp) == total_decls;
       if (ok && total_aliases) ok = fwrite(aliases, sizeof(ModCacheAlias), total_aliases, fp) == total_aliases;
+      if (ok && tbl_mod_count) ok = fwrite(tbl_mods, sizeof(ModCacheTableMod), tbl_mod_count, fp) == tbl_mod_count;
+      if (ok && tbl_alias_count) ok = fwrite(tbl_aliases, sizeof(ModCacheTableAlias), tbl_alias_count, fp) == tbl_alias_count;
       if (ok) ok = fwrite(files, sizeof(ModCacheFile), src_count, fp) == src_count;
       for (size_t i = 0; ok && i < src_count; ++i) {
         const DynSource *s = &out->items[i];
@@ -764,13 +770,6 @@ static void mc_store(const Resolver *r, const DynSources *root_sources, const Dy
         if (s->length) ok = fwrite(s->text, 1, s->length, fp) == s->length;
         size_t tp = ((s->length + 7u) & ~((size_t)7)) - s->length;
         if (ok && tp) ok = fwrite(pad, 1, tp, fp) == tp;
-        if (ok && (mf->flags & MOD_FILE_HAS_ORIG)) {
-          if (s->original_length) ok = fwrite(s->original_text, 1, s->original_length, fp) == s->original_length;
-          size_t op = ((s->original_length + 7u) & ~((size_t)7)) - s->original_length;
-          if (ok && op) ok = fwrite(pad, 1, op, fp) == op;
-        }
-        if (ok && mf->span_count)
-          ok = fwrite(s->spans, sizeof(DynSourceSpan), mf->span_count, fp) == mf->span_count;
         if (ok && (mf->flags & MOD_FILE_HAS_COMPACT)) {
           const ExpSnapshotTree *tree = exp_snapshot_tree(s->compact);
           if (tree->count) ok = fwrite(tree->nodes, sizeof(ExpNode), tree->count, fp) == tree->count;
@@ -783,7 +782,7 @@ static void mc_store(const Resolver *r, const DynSources *root_sources, const Dy
     }
   }
 
-  free(mods); free(decls); free(aliases); free(files); free(sb.data);
+  free(mods); free(decls); free(aliases); free(tbl_mods); free(tbl_aliases); free(files); free(sb.data);
   free(mod_ifaces); free(imported_by_other);
 }
 
@@ -816,7 +815,11 @@ static int mc_try_load(Resolver *r, const DynSources *root_sources, DynSources *
       (hdr.files_off % _Alignof(ModCacheFile)) != 0 ||
       (uint64_t)hdr.source_count > (hdr.payload_off - hdr.files_off) / sizeof(ModCacheFile) ||
       hdr.decls_off > hdr.payload_off || (hdr.decls_off % _Alignof(ModCacheDecl)) != 0 ||
-      hdr.aliases_off > hdr.payload_off || (hdr.aliases_off % _Alignof(ModCacheAlias)) != 0) {
+      hdr.aliases_off > hdr.payload_off || (hdr.aliases_off % _Alignof(ModCacheAlias)) != 0 ||
+      hdr.table_modules_off > hdr.payload_off || (hdr.table_modules_off % _Alignof(ModCacheTableMod)) != 0 ||
+      (uint64_t)hdr.table_module_count > (hdr.payload_off - hdr.table_modules_off) / sizeof(ModCacheTableMod) ||
+      hdr.table_aliases_off > hdr.payload_off || (hdr.table_aliases_off % _Alignof(ModCacheTableAlias)) != 0 ||
+      (uint64_t)hdr.table_alias_count > (hdr.payload_off - hdr.table_aliases_off) / sizeof(ModCacheTableAlias)) {
     close(fd);
     return -1;
   }
@@ -906,8 +909,51 @@ static int mc_try_load(Resolver *r, const DynSources *root_sources, DynSources *
 
   /* Fast Path 1: 0 dirty modules (100% frontend cache hit!). */
   if (dirty_count == 0) {
+    bool tbl_ok = true;
+    if (hdr.table_module_count) {
+      const ModCacheTableMod *tmods = (const ModCacheTableMod *)(mapped + hdr.table_modules_off);
+      const ModCacheTableAlias *taliases = (const ModCacheTableAlias *)(mapped + hdr.table_aliases_off);
+      out->modules.modules = calloc(hdr.table_module_count, sizeof(*out->modules.modules));
+      if (!out->modules.modules) tbl_ok = false;
+      else {
+        out->modules.count = hdr.table_module_count;
+        for (uint32_t m = 0; tbl_ok && m < hdr.table_module_count; ++m) {
+          const char *dir = mc_str_get(mapped, hdr.strings_off, hdr.strings_size, tmods[m].dir_off);
+          const char *sp = mc_str_get(mapped, hdr.strings_off, hdr.strings_size, tmods[m].symbol_path_off);
+          if (!dir || !sp || (uint64_t)tmods[m].alias_first + tmods[m].alias_count > hdr.table_alias_count) {
+            tbl_ok = false;
+            break;
+          }
+          DynModuleInfo *dstm = &out->modules.modules[m];
+          dstm->dir = *dir ? strdup(dir) : NULL;
+          dstm->symbol_path = *sp ? strdup(sp) : NULL;
+          dstm->owner_hash = tmods[m].owner_hash;
+          dstm->is_root = tmods[m].is_root != 0;
+          if ((*dir && !dstm->dir) || (*sp && !dstm->symbol_path)) { tbl_ok = false; break; }
+          if (tmods[m].alias_count) {
+            dstm->aliases = calloc(tmods[m].alias_count, sizeof(*dstm->aliases));
+            if (!dstm->aliases) { tbl_ok = false; break; }
+            for (uint32_t k = 0; k < tmods[m].alias_count; ++k) {
+              const ModCacheTableAlias *ta = &taliases[tmods[m].alias_first + k];
+              const char *an = mc_str_get(mapped, hdr.strings_off, hdr.strings_size, ta->name_off);
+              if (!an || ta->target_module_id >= hdr.table_module_count) { tbl_ok = false; break; }
+              char *copy = strdup(an);
+              if (!copy) { tbl_ok = false; break; }
+              dstm->aliases[dstm->alias_count++] = (DynModuleAlias){copy, strlen(copy), ta->target_module_id};
+            }
+          }
+        }
+      }
+    }
+    if (!tbl_ok) {
+      dyn_sources_free(out);
+      free(mod_dirty);
+      free(mapped);
+      close(fd);
+      return -1;
+    }
     out->items = calloc(hdr.source_count, sizeof(*out->items));
-    if (!out->items) { free(mod_dirty); free(mapped); close(fd); return -1; }
+    if (!out->items) { dyn_sources_free(out); free(mod_dirty); free(mapped); close(fd); return -1; }
     out->count = hdr.source_count;
     McRestoreJob rjob = {.fd = fd, .meta = mapped, .file_size = file_size, .hdr = &hdr, .files = files,
                          .skip = NULL, .context = &r->context, .restore_deps = true, .out_items = out->items};
@@ -967,7 +1013,8 @@ static int mc_try_load(Resolver *r, const DynSources *root_sources, DynSources *
 
     /* Verify direct imports match cached imports_hash exactly. */
     char **d_aliases = NULL, **d_targets = NULL, **d_ipaths = NULL;
-    size_t d_ac = 0, d_tc = 0, d_pc = 0;
+    size_t d_ac = 0, d_tc = 0, d_pc = 0, d_acap = 0, d_tcap = 0, d_pcap = 0;
+    ModStrChunk *mc_arena = NULL;
     bool imp_ok = true;
     for (size_t si = 0; imp_ok && si < dirty_loaded[dnum].count; ++si) {
       const DynSource *s = &dirty_loaded[dnum].items[si];
@@ -985,7 +1032,9 @@ static int mc_try_load(Resolver *r, const DynSources *root_sources, DynSources *
           size_t ex = alias_index(d_aliases, d_ac, al);
           if (ex < d_ac && strcmp(d_targets[ex], tgt)) imp_ok = false;
           else if (ex == d_ac) {
-            if (!push(&d_aliases, &d_ac, al) || !push(&d_targets, &d_tc, tgt) || !push(&d_ipaths, &d_pc, ip))
+            if (!push_arena(&mc_arena, &d_aliases, &d_ac, &d_acap, al) ||
+                !push_arena(&mc_arena, &d_targets, &d_tc, &d_tcap, tgt) ||
+                !push_arena(&mc_arena, &d_ipaths, &d_pc, &d_pcap, ip))
               imp_ok = false;
           }
         }
@@ -995,10 +1044,8 @@ static int mc_try_load(Resolver *r, const DynSources *root_sources, DynSources *
       dyn_imports_close(&imp);
     }
     uint64_t new_ih = imp_ok ? mc_imports_hash(d_aliases, d_targets, d_ipaths, d_ac) : 0;
-    for (size_t k = 0; k < d_ac; ++k) free(d_aliases[k]);
-    for (size_t k = 0; k < d_tc; ++k) free(d_targets[k]);
-    for (size_t k = 0; k < d_pc; ++k) free(d_ipaths[k]);
     free(d_aliases); free(d_targets); free(d_ipaths);
+    mod_str_free(mc_arena);
     if (!imp_ok || new_ih != mods[m].imports_hash) goto bail;
 
     for (uint32_t k = 0; k < mods[m].source_count; ++k)
@@ -1032,11 +1079,12 @@ static int mc_try_load(Resolver *r, const DynSources *root_sources, DynSources *
           const char *nm = mc_str_get(mapped, hdr.strings_off, hdr.strings_size, cd->name_off);
           size_t len = strlen(nm);
           memcpy(cursor, nm, len + 1);
-          val.decls[k] = (InterfaceDecl){.name = cursor, .is_public = cd->is_public != 0, .order = k};
+          val.decls[k] = (InterfaceDecl){.name = cursor, .name_len = len, .is_public = cd->is_public != 0, .order = k};
           cursor += len + 1;
           c_decls_arr[m][k] = nm;
           val.decl_count = k + 1;
         }
+        if (!interface_index_decls(&val)) { free_interface(&val); goto bail; }
       }
       if (r->interface_count == r->interface_capacity) {
         size_t ncap = r->interface_capacity ? r->interface_capacity * 2 : 64;

@@ -130,13 +130,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-aggregate-literal-') as directory:
     (work/'oracle.c').write_text(C_SOURCE)
     run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-O2', '-fno-stack-protector', '-ffreestanding', '-c',
          work/'oracle.c', '-o', work/'oracle.o'])
-    for mode in ('ssa', 'tree'):
-        env = dict(os.environ, DYN_NO_SSA='1' if mode == 'tree' else '0')
+    for mode, flags in (('release', ['--release']), ('debug', ['--debug'])):
         output = work/mode
-        run([DYN, 'build', source, '--release', '--no-cache', '--emit-object',
-             '--link', work/'oracle.o', '--output', output], env=env)
+        run([DYN, 'build', source, *flags, '--no-cache', '--emit-object',
+             '--link', work/'oracle.o', '--output', output])
         run([output])
-        if mode == 'ssa':
+        if mode == 'release':
             assembly = subprocess.check_output(['objdump', '-d', '-Mintel', str(output)+'.o'], text=True)
             body = re.search(r'<allocation>:\n(.*?)(?=\n\n|\Z)', assembly, re.S).group(1)
             # A scalar-only constructor has no reason to read aggregate bytes
@@ -154,12 +153,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-aggregate-literal-') as directory:
     # mark(5) traps independently, so these must report a pointer failure first.
     for arguments in ('nil,nil', 'nil,&x', '&x,nil'):
         failures = []
-        for mode in ('ssa', 'tree'):
-            env = dict(os.environ, DYN_NO_SSA='1' if mode == 'tree' else '0')
+        for mode, flags in (('o2', ['--release']), ('o1', ['--release', '--opt-level', '1'])):
             panic = SOURCE[:SOURCE.index('fn main()')] + 'fn main() { x:u64=1\n_=checked('+arguments+') }\n'
             (source/'main.dyn').write_text(panic)
             output = work/('panic-'+mode)
-            run([DYN, 'build', source, '--release', '--no-cache', '--link', work/'oracle.o', '--output', output], env=env)
+            run([DYN, 'build', source, *flags, '--no-cache', '--link', work/'oracle.o', '--output', output])
             result = subprocess.run([str(output)], text=True, capture_output=True, timeout=20)
             assert result.returncode != 0 and 'pointer.nonnull.ok' in result.stderr, result
             failures.append((result.returncode, result.stderr))

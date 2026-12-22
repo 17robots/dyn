@@ -39,7 +39,9 @@ fn apply(lines: *[..]str, e: Edit) in region {
     .Insert(line) => {
       #push(lines, "")
       // Shift the tail down one, from the end, to open a gap at index.
-      for i in #reverse(line.index + 1..lines.len) {
+      i := lines.len
+      for i > line.index + 1 {
+        i -= 1
         lines[i] = lines[i - 1]
       }
       lines[line.index] = line.text

@@ -25,12 +25,12 @@ static bool lsp_is_keyword(const char *word, size_t length) {
       "fn",      "pub",    "struct",  "enum",    "union",    "type",
       "const",   "use",    "if",      "else",    "for",      "in",
       "case",    "return", "break",   "continue","defer",    "try",
-      "catch",   "extern", "packed",  "nocopy",  "distinct", "true",
+      "catch",   "extern", "packed",  "nocopy",  "true",
       "false",   "nil",    "and",     "or",      "not",      "as",
       "comptime","inline", "align",   "asm",     "volatile", "any",
       "void",    "bool",   "str",     "cstr",    "rawptr",  "i8",       "i16",
       "i32",     "i64",    "i128",    "isize",   "u8",       "u16",
-      "u32",     "u64",    "u128",    "usize",   "f16",      "f32",
+      "u32",     "u64",    "u128",    "usize",   "f32",
       "f64",     NULL};
   for (size_t i = 0; keywords[i]; ++i)
     if (strlen(keywords[i]) == length && !memcmp(keywords[i], word, length))
@@ -55,7 +55,7 @@ static void lsp_append_doc_comment(const DynSource *source, DynSpan span,
   char *owned = NULL;
   for (size_t i = 0; i < source->map_count; ++i)
     if (source->maps[i].path && !strcmp(source->maps[i].path, path)) {
-      text = source->maps[i].original_text;
+      text = source->text + source->maps[i].start;
       break;
     }
   if (!text)

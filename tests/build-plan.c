@@ -46,7 +46,7 @@ static int crash(const DynSources *sources, size_t first, size_t count,
 int main(void) {
   DynSource items[] = {{.path="a/1.dyn",.text=""}, {.path="a/2.dyn",.text=""},
                        {.path="b/1.dyn",.text=""}, {.path="c/1.dyn",.text=""}};
-  DynSources sources = {items, 4};
+  DynSources sources = {.items = items, .count = 4};
   uint64_t *values = NULL;
   size_t count = 0;
   assert(!dyn_build_plan_run(&sources, 8, run, NULL, &values, &count));

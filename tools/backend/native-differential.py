@@ -184,7 +184,9 @@ pub fn agg_nested_loops(a: u64) u64 {
   total: u64 = 0
   stop := false
   for i in 0..(a % 10) {
-    for j in #reverse(0..=(a % 7)) {
+    j := (a % 7) + 1
+    for j > 0 {
+      j -= 1
       if j == 3 { break }
       if i * j > 20 {
         stop = true

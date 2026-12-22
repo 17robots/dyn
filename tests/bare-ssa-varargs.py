@@ -120,14 +120,6 @@ def run_guest(command):
     return process.returncode, stdout.replace(b'\r\n', b'\n'), stderr
 
 
-def environment(mode):
-    env = dict(os.environ)
-    env.pop('DYN_NO_SSA', None)
-    if mode == 'tree':
-        env['DYN_NO_SSA'] = '1'
-    return env
-
-
 def rejections(base):
     completed = 0
     for target in ('riscv32-none', 'riscv32-none-soft', 'thumbv7em-none', 'thumbv7em-none-soft'):
@@ -138,9 +130,9 @@ def rejections(base):
             if name == 'any':
                 source = 'extern fn cv(n:u32,...) u32\npub fn rejected(x:any){_=cv(1,x)}\nfn main(){}\n'
             (work/'main.dyn').write_text(source)
-            for mode in ('ssa', 'tree'):
-                result = subprocess.run([DYN, 'build', str(work), '--release', '--target', target,
-                    '--no-cache', '--output', str(work/(mode+'.elf'))], env=environment(mode),
+            for mode, flag in (('ssa', '--release'), ('debug', '--debug')):
+                result = subprocess.run([DYN, 'build', str(work), flag, '--target', target,
+                    '--no-cache', '--output', str(work/(mode+'.elf'))], env=os.environ,
                     capture_output=True, text=True, timeout=120)
                 expected = ('native variadic function pointers are not supported' if name == 'pointer'
                             else 'C variadic argument requires integer, float, or pointer')
@@ -218,11 +210,11 @@ def main():
                     '-c', str(work/'oracle.c'), '-o', str(obj)], check=True, timeout=60)
                 if not rv:
                     b.arm_addends(obj)
-                for mode in ('ssa', 'tree'):
+                for mode, flag in (('ssa', '--release'), ('debug', '--debug')):
                     image = work/(mode+'.elf')
-                    result = subprocess.run([DYN, 'build', str(project), '--release', '--target', label,
+                    result = subprocess.run([DYN, 'build', str(project), flag, '--target', label,
                         '--no-cache', '--opt-remarks', '--link', str(obj), '--output', str(image)],
-                        env=environment(mode), capture_output=True, text=True, timeout=120)
+                        env=os.environ, capture_output=True, text=True, timeout=120)
                     log = result.stdout + result.stderr
                     assert result.returncode == 0, (label, mode, log)
                     soft.remarks(log, mode, names)

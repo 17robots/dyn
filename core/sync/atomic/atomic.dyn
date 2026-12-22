@@ -30,12 +30,12 @@ pub const AcqRel := Ordering{ kind: 3 }
 // One total order of every SeqCst operation, plus AcqRel.
 pub const SeqCst := Ordering{ kind: 4 }
 
-pub struct AtomicU8 { value: u8 }
-pub struct AtomicU16 { value: u16 }
-pub struct AtomicU32 { value: u32 }
-pub struct AtomicU64 { value: u64 }
-pub struct AtomicUsize { value: usize }
-pub struct AtomicPtr<T> { value: usize }
+pub nocopy struct AtomicU8 { value: u8 }
+pub nocopy struct AtomicU16 { value: u16 }
+pub nocopy struct AtomicU32 { value: u32 }
+pub nocopy struct AtomicU64 { value: u64 }
+pub nocopy struct AtomicUsize { value: usize }
+pub nocopy struct AtomicPtr<T> { value: usize }
 
 // Cells holding initial values, for struct literals or global initializers.
 pub fn atomic_u8(value: u8) AtomicU8 {

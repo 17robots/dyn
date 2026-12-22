@@ -56,12 +56,6 @@ def test_wasm_simd128():
   dc := da / db + db
   if dc[0] != 6.0 || dc[1] != 8.0 { return 4 }
 
-  // 256-bit f32x8 & u32x8 (lowered as 2x v128 chunks)
-  va: f32x8 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
-  vb: f32x8 = #cast(f32x8, #cast(f32, 10.0))
-  vc := va + vb
-  if vc[0] != 11.0 || vc[7] != 18.0 { return 5 }
-
   // 128-bit u8x16 add/sub
   ba: u8x16 = #cast(u8x16, #cast(u8, 100))
   bb: u8x16 = #cast(u8x16, #cast(u8, 25))
@@ -191,9 +185,7 @@ struct __attribute__((aligned(32))) GpuSubmitInfo {
 };
 #pragma pack(push, 1)
 struct GpuPacketHeader {
-  uint32_t kind : 4;
-  uint32_t priority : 4;
-  uint32_t length : 24;
+  uint32_t header;
   uint32_t crc;
 };
 #pragma pack(pop)

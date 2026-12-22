@@ -42,8 +42,6 @@ static bool tie_type_has_region_ptrs_cached(DynAstProgram *a, TieTypeCache *tc, 
   if (t < DYN_TYPE_STRUCT_BASE) {
     return t == DYN_TYPE_ANY || t == DYN_TYPE_STRING || t == DYN_TYPE_CSTR || t == DYN_TYPE_REGION;
   }
-  while (dyn_type_is_distinct(t) && t - DYN_TYPE_DISTINCT_BASE < a->alias_count)
-    t = a->aliases[t - DYN_TYPE_DISTINCT_BASE].target;
   if (dyn_type_is_pointer(t) || dyn_type_is_slice(t) || t == DYN_TYPE_ANY ||
       t == DYN_TYPE_STRING || t == DYN_TYPE_CSTR || t == DYN_TYPE_REGION)
     return true;
@@ -191,8 +189,8 @@ typedef struct {
   TieVal *if_field_scratch;
   uint32_t if_scratch_cap;
   uint32_t if_field_cap;
-  TieRetSummary *ret_summaries;
-  TieVal *ret_field_pool;
+  const TieRetSummary *ret_summaries;
+  const TieVal *ret_field_pool;
   TieVal ret_taint;
   bool ret_has_fields;
   uint8_t ret_field_count;
@@ -1060,11 +1058,13 @@ static void tie_scan_calls_block(const DynAstProgram *a, uint32_t fn_id, TieEdge
   }
 }
 
-static bool sema_infer_fn_ties(DynAstProgram *a, TieTypeCache *tc, TieEdgeBuf *edges,
-                               uint32_t fn_id, TieRetSummary *ret_summaries,
-                               TieVal *ret_field_pool, TieLocal *locals_buf, TieVal *local_fields,
-                               TieLocal *if_scratch, TieVal *if_field_scratch,
-                               uint32_t if_cap, uint32_t if_fcap) {
+static bool sema_infer_fn_ties_ex(DynAstProgram *a, TieTypeCache *tc, TieEdgeBuf *edges,
+                                  uint32_t fn_id, TieRetSummary *ret_summaries,
+                                  TieVal *ret_field_pool, TieLocal *locals_buf, TieVal *local_fields,
+                                  TieLocal *if_scratch, TieVal *if_field_scratch,
+                                  uint32_t if_cap, uint32_t if_fcap,
+                                  DynAstFn *tie_out, const TieRetSummary *ret_summaries_in,
+                                  const TieVal *ret_field_pool_in) {
   DynAstFn *fn = &a->functions[fn_id];
   if (fn->foreign || fn->interface_only || fn->is_generic || fn->asm_only || fn->body_count == 0)
     return false;
@@ -1135,8 +1135,8 @@ static bool sema_infer_fn_ties(DynAstProgram *a, TieTypeCache *tc, TieEdgeBuf *e
       .if_field_scratch = if_field_scratch,
       .if_scratch_cap = if_cap,
       .if_field_cap = if_fcap,
-      .ret_summaries = ret_summaries,
-      .ret_field_pool = ret_field_pool,
+      .ret_summaries = ret_summaries_in,
+      .ret_field_pool = ret_field_pool_in,
       .ret_has_fields = ret_sidx != UINT32_MAX,
       .ret_field_count = ret_sidx != UINT32_MAX ? (uint8_t)a->structs[ret_sidx].field_count : 0,
       .region_depth = fn->in_region ? 1 : 0,
@@ -1175,16 +1175,21 @@ static bool sema_infer_fn_ties(DynAstProgram *a, TieTypeCache *tc, TieEdgeBuf *e
     }
   }
 
+  DynAstFn *dst = tie_out ? tie_out : fn;
+  if (tie_out) {
+    tie_out->tie_count = fn->tie_count;
+    if (fn->tie_count) memcpy(tie_out->ties, fn->ties, fn->tie_count * sizeof(fn->ties[0]));
+  }
   for (uint32_t k = 0; k < pcount; ++k) {
     if ((ctx.global_taint.content | ctx.global_taint.addr) & (1u << k)) {
       uint8_t fl = (uint8_t)(DYN_TIE_FLAG_INFERRED |
                              ((ctx.global_taint.addr & (1u << k)) ? DYN_TIE_FLAG_ADDR_ESCAPE : 0));
-      changed |= sema_fn_add_tie(fn, 0, 0, (uint8_t)k, fl);
+      changed |= sema_fn_add_tie(dst, 0, 0, (uint8_t)k, fl);
     }
     if ((ctx.ret_taint.content | ctx.ret_taint.addr) & (1u << k)) {
       uint8_t fl = (uint8_t)(DYN_TIE_FLAG_INFERRED |
                              ((ctx.ret_taint.addr & (1u << k)) ? DYN_TIE_FLAG_ADDR_ESCAPE : 0));
-      changed |= sema_fn_add_tie(fn, 1, 0, (uint8_t)k, fl);
+      changed |= sema_fn_add_tie(dst, 1, 0, (uint8_t)k, fl);
     }
   }
   for (uint32_t own = 0; own < pcount; ++own) {
@@ -1202,18 +1207,28 @@ static bool sema_infer_fn_ties(DynAstProgram *a, TieTypeCache *tc, TieEdgeBuf *e
       if (dep == own) continue;
       if (deps & (1u << dep)) {
         uint8_t addr_fl = (ot.addr & (1u << dep)) ? DYN_TIE_FLAG_ADDR_ESCAPE : 0;
-        changed |= sema_fn_add_tie(fn, 2, (uint8_t)own, (uint8_t)dep,
+        changed |= sema_fn_add_tie(dst, 2, (uint8_t)own, (uint8_t)dep,
                                    (uint8_t)(DYN_TIE_FLAG_INFERRED | reg_fl | addr_fl));
         added_dep = true;
       }
     }
     if ((grows_container || writes_field_reg) && !added_dep) {
-      changed |= sema_fn_add_tie(fn, 3, (uint8_t)own, 0,
+      changed |= sema_fn_add_tie(dst, 3, (uint8_t)own, 0,
                                  (uint8_t)(DYN_TIE_FLAG_INFERRED | reg_fl));
     }
   }
 
   return changed;
+}
+
+static bool sema_infer_fn_ties(DynAstProgram *a, TieTypeCache *tc, TieEdgeBuf *edges,
+                               uint32_t fn_id, TieRetSummary *ret_summaries,
+                               TieVal *ret_field_pool, TieLocal *locals_buf, TieVal *local_fields,
+                               TieLocal *if_scratch, TieVal *if_field_scratch,
+                               uint32_t if_cap, uint32_t if_fcap) {
+  return sema_infer_fn_ties_ex(a, tc, edges, fn_id, ret_summaries, ret_field_pool,
+                               locals_buf, local_fields, if_scratch, if_field_scratch,
+                               if_cap, if_fcap, NULL, ret_summaries, ret_field_pool);
 }
 
 typedef struct {
@@ -1557,25 +1572,33 @@ static void post_check_inferred_call(Sema *sema, DynAstProgram *a, const PostTie
 
     if (kind == 0) {
       if (dep_idx >= item_count) continue;
+      DynExprId dep_e = a->items[item_start + dep_idx].expression;
       uint32_t dd = 0, do_owner = UINT32_MAX;
       bool d_stack = false;
-      post_dep_lifetime(sema, a, pctx, a->items[item_start + dep_idx].expression, addr_esc,
+      post_dep_lifetime(sema, a, pctx, dep_e, addr_esc,
                         &dd, &do_owner, &d_stack);
-      if (d_stack)
+      bool failed = false;
+      if (d_stack) {
         error_span(call_span, s, errors,
                    "retained argument references local stack storage that does not outlive the call");
-      else if (dd > 0 && do_owner != UINT32_MAX)
+        failed = true;
+      } else if (dd > 0 && do_owner != UINT32_MAX) {
         error_span(call_span, s, errors,
                    "retained argument borrows from a struct-owned region that may not outlive the call");
-      else if (dd > 0)
+        failed = true;
+      } else if (dd > 0) {
         error_span(call_span, s, errors,
                    "retained argument escapes its enclosing region");
+        failed = true;
+      }
+      if (failed) sema_emit_tie_note(a, fn, kind, own_idx, dep_idx, true, dep_e, s);
     } else if (kind == 1) {
       if (dep_idx >= item_count) continue;
       DynExprId dep_e = a->items[item_start + dep_idx].expression;
       if (post_expr_is_dangling(a, pctx, dep_e)) {
         error_span(call_span, s, errors,
                    "retained argument references an inner-region allocation whose region has already ended");
+        sema_emit_tie_note(a, fn, kind, own_idx, dep_idx, true, dep_e, s);
       }
       if (addr_esc) {
         uint32_t dd = 0, do_owner = UINT32_MAX;
@@ -1675,29 +1698,38 @@ static void post_check_inferred_call(Sema *sema, DynAstProgram *a, const PostTie
         }
       }
       if (kind == 2 && dep_idx < item_count) {
+        DynExprId dep_e = a->items[item_start + dep_idx].expression;
         uint32_t dd = 0, do_owner = UINT32_MAX;
         bool d_stack = false;
-        post_dep_lifetime(sema, a, pctx, a->items[item_start + dep_idx].expression, addr_esc,
+        post_dep_lifetime(sema, a, pctx, dep_e, addr_esc,
                           &dd, &do_owner, &d_stack);
+        bool failed = false;
         if (own_is_global) {
-          if (d_stack)
+          if (d_stack) {
             error_span(call_span, s, errors,
                        "retained argument references local stack storage that does not outlive the call");
-          else if (dd > 0)
+            failed = true;
+          } else if (dd > 0) {
             error_span(call_span, s, errors,
                        "cannot store region-allocated value into a global");
+            failed = true;
+          }
         } else if (dd > 0 && do_owner != UINT32_MAX && do_owner != active_o &&
                    do_owner != scope_loc && do_owner != scope_owner) {
           error_span(call_span, s, errors,
                      "retained argument borrows from a struct-owned region that may not outlive its owner");
+          failed = true;
         } else if (scope_is_param && d_stack) {
           error_span(call_span, s, errors,
                      "retained argument references function-local storage passed into a caller's owner");
+          failed = true;
         } else if (scope_d > 0 && dd > scope_d &&
                    (do_owner == UINT32_MAX || (do_owner != scope_loc && do_owner != scope_owner))) {
           error_span(call_span, s, errors,
                      "retained argument escapes its enclosing region or block into an outer owner");
+          failed = true;
         }
+        if (failed) sema_emit_tie_note(a, fn, kind, own_idx, dep_idx, true, dep_e, s);
       }
     }
   }
@@ -1972,6 +2004,15 @@ static void post_check_block(Sema *sema, DynAstProgram *a, PostTieCtx *pctx,
             error_span(st->span, s, errors,
                        st->kind == DYN_STMT_FAIL ? "error value escapes its enclosing region"
                                                  : "value escapes its enclosing region");
+            uint32_t loc = sema_expr_root_local(a, st->expression);
+            if (loc != UINT32_MAX && loc < a->local_count &&
+                a->locals[loc].name.end_byte > a->locals[loc].name.start_byte) {
+              char note[256];
+              DynSpan lspan = a->locals[loc].name;
+              snprintf(note, sizeof(note), "escaping value originates from '%.*s' declared here",
+                       (int)(lspan.end_byte - lspan.start_byte), s->text + lspan.start_byte);
+              dyn_diagnostic_source("note", s, lspan.start_byte, lspan.end_byte, note);
+            }
           } else if (vs && !prev_tl) {
             error_span(st->span, s, errors,
                        "returned value escapes its enclosing scope (captures function-local stack storage)");
@@ -2025,6 +2066,134 @@ static void post_check_block(Sema *sema, DynAstProgram *a, PostTieCtx *pctx,
   }
 }
 
+#ifndef _WIN32
+typedef struct {
+  DynAstProgram *a;
+  TieTypeCache *tc;
+  TieRetSummary *ret_summaries;
+  TieVal *ret_field_pool;
+  const TieRetSummary *ret_summaries_in;
+  const TieVal *ret_field_pool_in;
+  const uint8_t *dirty_mask;
+  DynAstFn *tie_outs;
+  uint8_t *changed;
+  TieEdgeBuf worker_edges[16];
+  uint32_t fn_count, max_locals, max_local_fields, if_cap, if_fcap;
+  atomic_uint next;
+  atomic_bool oom;
+} TiePass0Wave;
+
+static void tie_pass0_worker(void *raw, unsigned id, unsigned total) {
+  (void)total;
+  TiePass0Wave *w = raw;
+  TieLocal *locals_buf = malloc(w->max_locals * sizeof(*locals_buf));
+  TieVal *local_fields = malloc((w->max_local_fields ? w->max_local_fields : 1) * sizeof(*local_fields));
+  TieLocal *if_scratch = malloc((size_t)w->if_cap * 2 * sizeof(*if_scratch));
+  TieVal *if_field_scratch = malloc((size_t)w->if_fcap * 2 * sizeof(*if_field_scratch));
+  if (!locals_buf || !local_fields || !if_scratch || !if_field_scratch) {
+    atomic_store(&w->oom, true);
+    free(if_field_scratch); free(if_scratch); free(local_fields); free(locals_buf);
+    return;
+  }
+  TieEdgeBuf *eb = w->dirty_mask ? NULL : &w->worker_edges[id];
+  for (;;) {
+    uint32_t f = atomic_fetch_add(&w->next, 32);
+    if (f >= w->fn_count) break;
+    uint32_t end = f + 32 < w->fn_count ? f + 32 : w->fn_count;
+    for (; f < end; ++f) {
+      if (w->dirty_mask && !w->dirty_mask[f]) continue;
+      if (sema_infer_fn_ties_ex(w->a, w->tc, eb, f, w->ret_summaries, w->ret_field_pool,
+                                locals_buf, local_fields, if_scratch, if_field_scratch,
+                                w->if_cap, w->if_fcap, &w->tie_outs[f],
+                                w->ret_summaries_in, w->ret_field_pool_in))
+        w->changed[f] = 1;
+      if (eb && eb->oom) { atomic_store(&w->oom, true); break; }
+    }
+    if (eb && eb->oom) break;
+  }
+  free(if_field_scratch);
+  free(if_scratch);
+  free(local_fields);
+  free(locals_buf);
+}
+
+static void tie_ignore_diag(const char *severity, const char *path, unsigned line,
+                            unsigned column, unsigned end_line, unsigned end_column,
+                            const char *message, void *data) {
+  (void)severity; (void)path; (void)line; (void)column;
+  (void)end_line; (void)end_column; (void)message; (void)data;
+}
+
+typedef struct {
+  const Sema *base_sema;
+  DynAstProgram *a;
+  const DynSource *quiet_source;
+  TieTypeCache *tc;
+  const TieRetSummary *ret_summaries;
+  const TieVal *ret_field_pool;
+  const uint8_t *cur_dirty;
+  uint8_t *failed;
+  uint32_t fn_count, max_locals;
+  atomic_uint next;
+  atomic_bool oom;
+} TiePass2Wave;
+
+static void tie_pass2_worker(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
+  TiePass2Wave *w = raw;
+  PostLocal *post_locals = malloc(w->max_locals * sizeof(*post_locals));
+  if (!post_locals) { atomic_store(&w->oom, true); return; }
+  Sema wsema = *w->base_sema;
+  DynAstProgram *a = w->a;
+  for (;;) {
+    uint32_t f = atomic_fetch_add(&w->next, 32);
+    if (f >= w->fn_count) break;
+    uint32_t end = f + 32 < w->fn_count ? f + 32 : w->fn_count;
+    for (; f < end; ++f) {
+      if (!w->cur_dirty[f]) continue;
+      const DynAstFn *fn = &a->functions[f];
+      if (fn->foreign || fn->interface_only || fn->is_generic || fn->asm_only || fn->body_count == 0)
+        continue;
+      wsema.current_function = f;
+      wsema.block_depth = 0;
+      wsema.region_depth = 0;
+      if (fn->in_region && fn->region_local_id < a->local_count) {
+        wsema.region_stack[0].local_id = fn->region_local_id;
+        wsema.region_stack[0].depth = 1;
+        wsema.region_stack[0].owner_local = UINT32_MAX;
+        wsema.region_stack[0].is_caller_param = true;
+        wsema.region_stack[0].is_fixed_buffer = false;
+        wsema.region_depth = 1;
+      }
+      PostTieCtx pctx = {
+          .tc = w->tc,
+          .ret_summaries = w->ret_summaries,
+          .ret_field_pool = w->ret_field_pool,
+          .local_start = fn->local_start,
+          .local_count = fn->local_count,
+          .locals = NULL,
+      };
+      if (fn->local_count > 0 && fn->local_start + fn->local_count <= a->local_count) {
+        pctx.locals = post_locals;
+        for (uint32_t li = 0; li < fn->local_count; ++li) {
+          post_locals[li] = (PostLocal){
+              .owner = UINT32_MAX,
+              .init_call = DYN_NO_EXPR,
+              .init_owner = UINT32_MAX,
+              .written_owner = UINT32_MAX,
+          };
+        }
+      }
+      unsigned local_errors = 0;
+      post_check_block(&wsema, a, &pctx, fn->body_start, fn->body_count,
+                       w->quiet_source, &local_errors, 0);
+      if (local_errors) w->failed[f] = 1;
+    }
+  }
+  free(post_locals);
+}
+#endif
+
 static void sema_infer_and_check_ties(Sema *sema, DynAstProgram *a, const DynSource *s,
                                       unsigned *errors) {
   uint32_t fn_count = (uint32_t)a->function_count;
@@ -2041,6 +2210,10 @@ static void sema_infer_and_check_ties(Sema *sema, DynAstProgram *a, const DynSou
     error_span((DynSpan){0}, s, errors, "out of memory analyzing region ties");
     return;
   }
+  for (uint32_t i = 0; i < a->struct_count; ++i)
+    (void)tie_type_has_region_ptrs_cached(a, &tc, DYN_TYPE_STRUCT_BASE + i, 0);
+  for (uint32_t i = 0; i < a->enum_count; ++i)
+    (void)tie_type_has_region_ptrs_cached(a, &tc, DYN_TYPE_ENUM_BASE + i, 0);
 
   TieRetSummary *ret_summaries = calloc(fn_count, sizeof(*ret_summaries));
   if (!ret_summaries) {
@@ -2106,14 +2279,73 @@ static void sema_infer_and_check_ties(Sema *sema, DynAstProgram *a, const DynSou
 
   TieEdgeBuf edges = {0};
   bool any_changed0 = false;
-  for (uint32_t f = 0; f < fn_count; ++f) {
-    if (sema_infer_fn_ties(a, &tc, &edges, f, ret_summaries, ret_field_pool,
-                           locals_buf, local_fields, if_scratch, if_field_scratch,
-                           if_cap, if_fcap)) {
-      changed_iter0[f] = 1;
-      any_changed0 = true;
+#ifndef _WIN32
+  unsigned tie_workers = (!s || !s->context.work) && fn_count >= 128 ? dyn_pool_online() : 1;
+  if (tie_workers > 16) tie_workers = 16;
+  DynAstFn *tie_outs = NULL;
+  if (tie_workers > 1) {
+    tie_outs = calloc(fn_count, sizeof(*tie_outs));
+    if (!tie_outs) {
+      edges.oom = true;
+    } else {
+      TiePass0Wave wave = {
+          .a = a, .tc = &tc, .ret_summaries = ret_summaries, .ret_field_pool = ret_field_pool,
+          .tie_outs = tie_outs, .changed = changed_iter0,
+          .fn_count = fn_count, .max_locals = max_locals, .max_local_fields = max_local_fields,
+          .if_cap = if_cap, .if_fcap = if_fcap,
+      };
+      atomic_init(&wave.next, 0);
+      atomic_init(&wave.oom, false);
+      dyn_pool_run(tie_pass0_worker, &wave, tie_workers);
+      if (atomic_load(&wave.oom)) {
+        edges.oom = true;
+      } else {
+        uint32_t total_edges = 0;
+        for (unsigned wi = 0; wi < tie_workers; ++wi) total_edges += wave.worker_edges[wi].count;
+        if (total_edges) {
+          edges.callee = malloc(total_edges * sizeof(*edges.callee));
+          edges.caller = malloc(total_edges * sizeof(*edges.caller));
+          if (!edges.callee || !edges.caller) {
+            edges.oom = true;
+          } else {
+            uint32_t off = 0;
+            for (unsigned wi = 0; wi < tie_workers; ++wi) {
+              uint32_t cnt = wave.worker_edges[wi].count;
+              if (!cnt) continue;
+              memcpy(edges.callee + off, wave.worker_edges[wi].callee, cnt * sizeof(*edges.callee));
+              memcpy(edges.caller + off, wave.worker_edges[wi].caller, cnt * sizeof(*edges.caller));
+              off += cnt;
+            }
+            edges.count = total_edges;
+            edges.cap = total_edges;
+          }
+        }
+        for (uint32_t f = 0; f < fn_count; ++f) {
+          if (!changed_iter0[f]) continue;
+          any_changed0 = true;
+          a->functions[f].tie_count = tie_outs[f].tie_count;
+          if (tie_outs[f].tie_count)
+            memcpy(a->functions[f].ties, tie_outs[f].ties,
+                   tie_outs[f].tie_count * sizeof(a->functions[f].ties[0]));
+        }
+      }
+      for (unsigned wi = 0; wi < tie_workers; ++wi) {
+        free(wave.worker_edges[wi].callee);
+        free(wave.worker_edges[wi].caller);
+      }
     }
-    if (edges.oom) break;
+  } else
+#endif
+  {
+    for (uint32_t f = 0; f < fn_count; ++f) {
+      if (sema_infer_fn_ties(a, &tc, &edges, f, ret_summaries, ret_field_pool,
+                             locals_buf, local_fields, if_scratch, if_field_scratch,
+                             if_cap, if_fcap)) {
+        changed_iter0[f] = 1;
+        any_changed0 = true;
+      }
+      if (edges.oom) break;
+    }
   }
 
   /* Build compact CSR reverse call graph (callee -> callers) for dirty worklist + Pass 2 filtering. */
@@ -2128,6 +2360,9 @@ static void sema_infer_and_check_ties(Sema *sema, DynAstProgram *a, const DynSou
     next_dirty = calloc(fn_count, 1);
   }
   if (edges.oom || !caller_off || !caller_ids || !cur_dirty || !next_dirty) {
+#ifndef _WIN32
+    free(tie_outs);
+#endif
     free(next_dirty);
     free(cur_dirty);
     free(caller_ids);
@@ -2173,9 +2408,54 @@ static void sema_infer_and_check_ties(Sema *sema, DynAstProgram *a, const DynSou
       for (uint32_t e = caller_off[f]; e < caller_off[f + 1]; ++e)
         cur_dirty[caller_ids[e]] = 1;
     }
+#ifndef _WIN32
+    TieRetSummary *ret_snap = NULL;
+    TieVal *field_snap = NULL;
+    if (tie_workers > 1 && tie_outs) {
+      ret_snap = malloc(fn_count * sizeof(*ret_snap));
+      field_snap = malloc((ret_field_total ? ret_field_total : 1) * sizeof(*field_snap));
+      if (!ret_snap || !field_snap) { free(ret_snap); free(field_snap); ret_snap = NULL; field_snap = NULL; }
+    }
+#endif
     for (unsigned iter = 1; iter < 8; ++iter) {
       bool changed = false;
       memset(next_dirty, 0, fn_count);
+#ifndef _WIN32
+      uint32_t dirty_n = 0;
+      if (ret_snap) {
+        for (uint32_t f = 0; f < fn_count; ++f) dirty_n += cur_dirty[f] != 0;
+      }
+      if (ret_snap && dirty_n >= 32) {
+        memcpy(ret_snap, ret_summaries, fn_count * sizeof(*ret_snap));
+        if (ret_field_total) memcpy(field_snap, ret_field_pool, ret_field_total * sizeof(*field_snap));
+        memset(changed_iter0, 0, fn_count);
+        TiePass0Wave wave = {
+            .a = a, .tc = &tc, .ret_summaries = ret_summaries, .ret_field_pool = ret_field_pool,
+            .ret_summaries_in = ret_snap, .ret_field_pool_in = field_snap,
+            .dirty_mask = cur_dirty, .tie_outs = tie_outs, .changed = changed_iter0,
+            .fn_count = fn_count, .max_locals = max_locals, .max_local_fields = max_local_fields,
+            .if_cap = if_cap, .if_fcap = if_fcap,
+        };
+        atomic_init(&wave.next, 0);
+        atomic_init(&wave.oom, false);
+        dyn_pool_run(tie_pass0_worker, &wave, tie_workers);
+        if (!atomic_load(&wave.oom)) {
+          for (uint32_t f = 0; f < fn_count; ++f) {
+            if (!changed_iter0[f]) continue;
+            changed = true;
+            a->functions[f].tie_count = tie_outs[f].tie_count;
+            if (tie_outs[f].tie_count)
+              memcpy(a->functions[f].ties, tie_outs[f].ties,
+                     tie_outs[f].tie_count * sizeof(a->functions[f].ties[0]));
+            for (uint32_t e = caller_off[f]; e < caller_off[f + 1]; ++e)
+              next_dirty[caller_ids[e]] = 1;
+          }
+          if (!changed) break;
+          uint8_t *tmp = cur_dirty; cur_dirty = next_dirty; next_dirty = tmp;
+          continue;
+        }
+      }
+#endif
       for (uint32_t f = 0; f < fn_count; ++f) {
         if (!cur_dirty[f]) continue;
         if (sema_infer_fn_ties(a, &tc, NULL, f, ret_summaries, ret_field_pool,
@@ -2191,7 +2471,14 @@ static void sema_infer_and_check_ties(Sema *sema, DynAstProgram *a, const DynSou
       cur_dirty = next_dirty;
       next_dirty = tmp;
     }
+#ifndef _WIN32
+    free(ret_snap);
+    free(field_snap);
+#endif
   }
+#ifndef _WIN32
+  free(tie_outs);
+#endif
   free(changed_iter0);
   free(if_field_scratch);
   free(if_scratch);
@@ -2214,20 +2501,51 @@ static void sema_infer_and_check_ties(Sema *sema, DynAstProgram *a, const DynSou
   free(caller_ids);
   free(caller_off);
 
-  PostLocal *post_locals = malloc(max_locals * sizeof(*post_locals));
-  if (!post_locals) {
-    free(cur_dirty);
-    free(ret_field_pool);
-    free(ret_summaries);
-    free(tc.struct_rptr);
-    free(tc.enum_rptr);
-    a->allocation_failed = true;
-    error_span((DynSpan){0}, s, errors, "out of memory verifying region ties");
-    return;
+  uint8_t *post_check_mask = cur_dirty;
+  uint8_t *post_failed = NULL;
+#ifndef _WIN32
+  uint32_t dirty_count = 0;
+  for (uint32_t f = 0; f < fn_count; ++f) dirty_count += cur_dirty[f] != 0;
+  if (tie_workers > 1 && dirty_count >= 64) {
+    post_failed = calloc(fn_count, 1);
+    if (post_failed) {
+      DynSource quiet_source = *s;
+      quiet_source.context.diagnostic = tie_ignore_diag;
+      TiePass2Wave p2 = {
+          .base_sema = sema, .a = a, .quiet_source = &quiet_source, .tc = &tc,
+          .ret_summaries = ret_summaries, .ret_field_pool = ret_field_pool,
+          .cur_dirty = cur_dirty, .failed = post_failed,
+          .fn_count = fn_count, .max_locals = max_locals,
+      };
+      atomic_init(&p2.next, 0);
+      atomic_init(&p2.oom, false);
+      dyn_pool_run(tie_pass2_worker, &p2, tie_workers);
+      if (!atomic_load(&p2.oom)) post_check_mask = post_failed;
+    }
+  }
+#endif
+
+  PostLocal *post_locals = NULL;
+  bool any_post_serial = false;
+  for (uint32_t f = 0; f < fn_count; ++f)
+    if (post_check_mask[f]) { any_post_serial = true; break; }
+  if (any_post_serial) {
+    post_locals = malloc(max_locals * sizeof(*post_locals));
+    if (!post_locals) {
+      free(post_failed);
+      free(cur_dirty);
+      free(ret_field_pool);
+      free(ret_summaries);
+      free(tc.struct_rptr);
+      free(tc.enum_rptr);
+      a->allocation_failed = true;
+      error_span((DynSpan){0}, s, errors, "out of memory verifying region ties");
+      return;
+    }
   }
 
   for (uint32_t f = 0; f < fn_count; ++f) {
-    if (!cur_dirty[f]) continue;
+    if (!post_check_mask[f]) continue;
     const DynAstFn *fn = &a->functions[f];
     if (fn->foreign || fn->interface_only || fn->is_generic || fn->asm_only || fn->body_count == 0)
       continue;
@@ -2263,6 +2581,7 @@ static void sema_infer_and_check_ties(Sema *sema, DynAstProgram *a, const DynSou
     }
     post_check_block(sema, a, &pctx, fn->body_start, fn->body_count, s, errors, 0);
   }
+  free(post_failed);
   free(post_locals);
   free(cur_dirty);
   free(ret_field_pool);

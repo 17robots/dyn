@@ -70,7 +70,7 @@ fn main() {
     for options in (['--backend', 'llvm'],):
         destination = root / 'unsupported'
         result = run([compiler, 'build', app, '--output', destination, *options], env, success=False)
-        assert 'LLVM backend was removed' in result.stderr, result.stderr
+        assert 'unexpected argument' in result.stderr, result.stderr
         assert not destination.exists()
     env['DYN'] = str(compiler)
     for test in ('lsp-navigation', 'shared-host', 'compiler-contracts', 'aggregate-abi',

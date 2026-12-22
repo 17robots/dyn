@@ -46,7 +46,7 @@ static void module_snapshots(void) {
 }
 static void interface_payloads(void) {
   DynSource source = {.path = "main.dyn", .text = "pub fn f() {}", .length = 13};
-  DynSources sources = {&source, 1};
+  DynSources sources = {.items = &source, .count = 1};
   DynInterface value = {.data = "payload", .length = 7, .source_hash = 123, .interface_hash = 456};
   for (size_t failure = 0; failure <= 3; ++failure) {
     DynAnalysisCache cache = {.interface_entry_limit = 64, .interface_byte_limit = 8u * 1024u * 1024u};
@@ -119,7 +119,7 @@ int main(void) {
   snprintf(manifest, sizeof(manifest), "%s/dyn.project", root);
   write_file(path, "fn main() {}"); write_file(imported, "pub const Answer: i32 = 1");
   DynSource dependencies_items[] = {{.path = path}, {.path = imported}};
-  DynSources dependencies = {dependencies_items, 2};
+  DynSources dependencies = {.items = dependencies_items, .count = 2};
   DynAnalysisInput input = {path, "fn main() {}", 12, 1, 0};
   DynAnalysisResult result = {.parsed = true, .checked = true};
   DynAnalysisDiagnostic diagnostic_item = {0};

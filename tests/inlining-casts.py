@@ -77,26 +77,24 @@ def run(args,**kwargs):
 
 with tempfile.TemporaryDirectory(prefix='dyn-inline-casts-') as directory:
  work=Path(directory);project=work/'source';project.mkdir()
- for tree in (False,True):
-  env=dict(ENV,DYN_NO_SSA='1' if tree else '0')
-  for level in (1,2,3):
-   (project/'main.dyn').write_text(SOURCE)
-   output=work/f'good-{tree}-{level}'
-   run([DYN,'build',project,'--release','--opt-level',level,'--no-cache','--emit-object','--output',output],env=env)
-   run([output])
-   if not tree and level==3 and platform.machine()=='x86_64' and platform.system()=='Linux':
-    asm=subprocess.check_output(['objdump','-dr','-Mintel',str(output)+'.o'],text=True)
-    for name,callee in [('casted','side'),('chain','side'),('bits','side'),('widen','byte'),('typed','raw')]:
-     body=re.search(r'<'+name+r'>:\n(.*?)(?=\n\n|\Z)',asm,re.S).group(1)
-     assert not re.search(r'R_X86_64_\w+\s+'+callee+r'(?:-|\b)',body),body
-   if level==1: continue
-   for label,source,count,kind in [('target',TARGET_FAILURE,'0','main')]:
-    (project/'main.dyn').write_text(source)
-    output=work/f'{label}-{tree}-{level}'
-    run([DYN,'build',project,'--release','--opt-level',level,'--no-cache','--output',output],env=env)
-    result=subprocess.run([str(output)],text=True,capture_output=True,timeout=20)
-    assert result.returncode!=0,result
-    assert result.stdout.splitlines()==[count],result
-    assert (' in '+kind+'\n') in result.stderr,result
-    if label=='target': assert 'pointer.nonnull.ok' in result.stderr,result
+ for level in (1,2,3):
+  (project/'main.dyn').write_text(SOURCE)
+  output=work/f'good-{level}'
+  run([DYN,'build',project,'--release','--opt-level',level,'--no-cache','--emit-object','--output',output],env=ENV)
+  run([output])
+  if level==3 and platform.machine()=='x86_64' and platform.system()=='Linux':
+   asm=subprocess.check_output(['objdump','-dr','-Mintel',str(output)+'.o'],text=True)
+   for name,callee in [('casted','side'),('chain','side'),('bits','side'),('widen','byte'),('typed','raw')]:
+    body=re.search(r'<'+name+r'>:\n(.*?)(?=\n\n|\Z)',asm,re.S).group(1)
+    assert not re.search(r'R_X86_64_\w+\s+'+callee+r'(?:-|\b)',body),body
+  if level==1: continue
+  for label,source,count,kind in [('target',TARGET_FAILURE,'0','main')]:
+   (project/'main.dyn').write_text(source)
+   output=work/f'{label}-{level}'
+   run([DYN,'build',project,'--release','--opt-level',level,'--no-cache','--output',output],env=ENV)
+   result=subprocess.run([str(output)],text=True,capture_output=True,timeout=20)
+   assert result.returncode!=0,result
+   assert result.stdout.splitlines()==[count],result
+   assert (' in '+kind+'\n') in result.stderr,result
+   if label=='target': assert 'pointer.nonnull.ok' in result.stderr,result
 print('PASS cast-chain inlining: call removal, casts, one-shot effects, target capture and check order/origins')

@@ -658,22 +658,6 @@ static int lsp_offset_compare(const void *left, const void *right) {
   uint32_t a = *(const uint32_t *)left, b = *(const uint32_t *)right;
   return (a > b) - (a < b);
 }
-/* Source maps and rewrite spans are ordered by generated position. Mapping an
-   identifier's end also handles qualified names rewritten into module symbols. */
-static size_t lsp_original_offset(const DynSourceSpan *spans, size_t count,
-                                  size_t byte) {
-  size_t low = 0, high = count;
-  while (low < high) {
-    size_t mid = low + (high - low) / 2;
-    if (spans[mid].generated_end < byte) low = mid + 1;
-    else high = mid;
-  }
-  if (low == count || spans[low].generated_start > byte) return byte;
-  DynSourceSpan span = spans[low];
-  size_t generated = span.generated_end - span.generated_start;
-  return span.original_start + (generated ?
-      (byte - span.generated_start) * (span.original_end - span.original_start) / generated : 0);
-}
 static uint32_t *lsp_const_offsets(LspSemantic *semantic, LspDocument *document,
                                    size_t *count) {
   *count = 0;
@@ -698,9 +682,9 @@ static uint32_t *lsp_const_offsets(LspSemantic *semantic, LspDocument *document,
   }
   DynSource *source = &semantic->source;
   for (size_t i = 0; i < ends; ++i) {
-    size_t byte = offsets[i], length = source->original_text ? source->original_length : source->length;
+    size_t byte = offsets[i], length = source->length;
     const char *path = source->path;
-    const char *text = source->original_text ? source->original_text : source->text;
+    const char *text = source->text;
     if (source->map_count) {
       size_t low = 0, high = source->map_count;
       while (low < high) {
@@ -710,10 +694,8 @@ static uint32_t *lsp_const_offsets(LspSemantic *semantic, LspDocument *document,
       }
       if (low == source->map_count || source->maps[low].start > byte) continue;
       DynSourceMap *map = &source->maps[low];
-      path = map->path; text = map->original_text; length = map->original_length;
-      byte = lsp_original_offset(map->spans, map->span_count, byte - map->start);
-    } else {
-      byte = lsp_original_offset(source->spans, source->span_count, byte);
+      path = map->path; text = source->text + map->start; length = map->end - map->start;
+      byte = byte - map->start;
     }
     if (!path || strcmp(lsp_source_path(path), lsp_file_path(document->uri)) ||
         !text || byte > length) continue;
@@ -1189,27 +1171,28 @@ bool lsp_origin_identifier(const DynSource *source, DynSpan span,
   dyn_source_location(source, span.end_byte, &path, &line, &column);
   if (!path || !line || !column)
     return false;
-  const char *text =
-      source->original_text ? source->original_text : source->text;
+  const char *text = source->text;
+  size_t length = source->length;
   for (size_t i = 0; i < source->map_count; ++i)
     if (span.end_byte >= source->maps[i].start &&
         span.end_byte <= source->maps[i].end) {
-      text = source->maps[i].original_text;
+      text = source->text + source->maps[i].start;
+      length = source->maps[i].end - source->maps[i].start;
       break;
     }
   if (!text)
     return false;
+  const char *text_end = text + length;
   const char *row = text;
   for (unsigned i = 1; row && i < line; ++i) {
-    row = strchr(row, '\n');
-    if (row)
-      ++row;
+    const char *nl = memchr(row, '\n', (size_t)(text_end - row));
+    row = nl ? nl + 1 : NULL;
   }
   if (!row)
     return false;
-  const char *row_end = strchr(row, '\n');
+  const char *row_end = memchr(row, '\n', (size_t)(text_end - row));
   if (!row_end)
-    row_end = row + strlen(row);
+    row_end = text_end;
   if ((size_t)(column - 1) > (size_t)(row_end - row))
     return false;
   const char *end = row + (column - 1), *start = end;
@@ -1717,7 +1700,64 @@ static void lsp_function_hover(LspSemantic *semantic, uint32_t index, char *out,
     lsp_type_format(semantic, fn->return_type, type, sizeof(type));
     APPEND(" %s", type);
   }
+  if (fn->in_region)
+    APPEND(" in region");
+  if (fn->tie_count > 0) {
+    bool wrote_tie = false;
+    for (uint8_t ti = 0; ti < fn->tie_count; ++ti) {
+      uint8_t kind = fn->ties[ti].kind;
+      uint8_t own = fn->ties[ti].owner_param;
+      uint8_t dep = fn->ties[ti].dep_param;
+      if (kind == 0 && dep < fn->param_count) {
+        DynSpan dp = a->params[fn->param_start + dep].name;
+        APPEND("%s#tie(%.*s)", wrote_tie ? ", " : "\n// ties: ",
+               (int)(dp.end_byte - dp.start_byte), semantic->source.text + dp.start_byte);
+        wrote_tie = true;
+      } else if (kind == 1 && dep < fn->param_count) {
+        DynSpan dp = a->params[fn->param_start + dep].name;
+        APPEND("%sreturn <- %.*s", wrote_tie ? ", " : "\n// ties: ",
+               (int)(dp.end_byte - dp.start_byte), semantic->source.text + dp.start_byte);
+        wrote_tie = true;
+      } else if (kind == 2 && own < fn->param_count && dep < fn->param_count) {
+        DynSpan op = a->params[fn->param_start + own].name;
+        DynSpan dp = a->params[fn->param_start + dep].name;
+        APPEND("%s%.*s <- %.*s", wrote_tie ? ", " : "\n// ties: ",
+               (int)(op.end_byte - op.start_byte), semantic->source.text + op.start_byte,
+               (int)(dp.end_byte - dp.start_byte), semantic->source.text + dp.start_byte);
+        wrote_tie = true;
+      }
+    }
+  }
 #undef APPEND
+}
+
+static bool lsp_type_is_nocopy(const DynAstProgram *a, DynType t, unsigned depth) {
+  if (depth > 32 || t == DYN_TYPE_ERROR || t == DYN_TYPE_VOID) return false;
+  if (t == DYN_TYPE_REGION) return true;
+  if (dyn_type_is_struct(t)) {
+    uint32_t sid = t - DYN_TYPE_STRUCT_BASE;
+    if (sid >= a->struct_count) return false;
+    const DynAstStruct *st = &a->structs[sid];
+    if (st->nocopy) return true;
+    for (uint32_t i = 0; i < st->field_count; ++i)
+      if (lsp_type_is_nocopy(a, a->fields[st->field_start + i].type, depth + 1)) return true;
+    return false;
+  }
+  if (dyn_type_is_array(t)) {
+    uint32_t aid = t - DYN_TYPE_ARRAY_BASE;
+    return aid < a->array_count && lsp_type_is_nocopy(a, a->arrays[aid].element, depth + 1);
+  }
+  if (dyn_type_is_enum(t)) {
+    uint32_t eid = t - DYN_TYPE_ENUM_BASE;
+    if (eid >= a->enum_count) return false;
+    const DynAstEnum *en = &a->enums[eid];
+    if (en->nocopy) return true;
+    for (uint32_t i = 0; i < en->variant_count; ++i) {
+      DynType pt = a->variants[en->variant_start + i].payload_type;
+      if (pt != DYN_TYPE_VOID && lsp_type_is_nocopy(a, pt, depth + 1)) return true;
+    }
+  }
+  return false;
 }
 
 static bool lsp_field_source_type_with_tree(LspSemantic *semantic,
@@ -1739,21 +1779,11 @@ static bool lsp_field_source_type_with_tree(LspSemantic *semantic,
     DynSourceMap *map = &semantic->source.maps[i];
     if (strcmp(map->path, path))
       continue;
-    text = map->original_text;
-    length = map->original_length;
-    p = text;
-    for (unsigned row = 1; row < source_line; ++row) {
-      const char *next = strchr(p, '\n');
-      if (!next)
-        return false;
-      p = next + 1;
-    }
-    const char *end = strchr(p, '\n');
-    if (!end)
-      end = text + length;
-    if (!source_column || source_column - 1 > (size_t)(end - p))
+    text = semantic->source.text + map->start;
+    length = map->end - map->start;
+    if (field->name.end_byte < map->start || field->name.end_byte > map->end)
       return false;
-    p += source_column - 1;
+    p = semantic->source.text + field->name.end_byte;
     break;
   }
   bool owned_tree = false;
@@ -1830,8 +1860,8 @@ static void lsp_struct_hover(LspSemantic *semantic, uint32_t index, char *out,
       for (size_t i = 0; cached_path && i < semantic->source.map_count; ++i) {
         DynSourceMap *map = &semantic->source.maps[i];
         if (!strcmp(map->path, cached_path)) {
-          cached_text = map->original_text;
-          cached_length = map->original_length;
+          cached_text = semantic->source.text + map->start;
+          cached_length = map->end - map->start;
           break;
         }
       }
@@ -1846,21 +1876,30 @@ static void lsp_struct_hover(LspSemantic *semantic, uint32_t index, char *out,
                                          cached_text, cached_length,
                                          cached_tree, type, sizeof(type)))
       lsp_type_format(semantic, field->type, type, sizeof(type));
-    if (field->bit_width)
-      APPEND_STRUCT("\n  %.*s: %s : %u",
-                    (int)(field->name.end_byte - field->name.start_byte),
-                    semantic->source.text + field->name.start_byte, type,
-                    (unsigned)field->bit_width);
-    else
-      APPEND_STRUCT("\n  %.*s: %s",
-                    (int)(field->name.end_byte - field->name.start_byte),
-                    semantic->source.text + field->name.start_byte, type);
+    APPEND_STRUCT("\n  %.*s: %s",
+                  (int)(field->name.end_byte - field->name.start_byte),
+                  semantic->source.text + field->name.start_byte, type);
   }
   if (cached_tree)
     exp_snapshot_release(cached_tree);
   if (shown < s->field_count)
     APPEND_STRUCT("\n  ... %u more", s->field_count - shown);
   APPEND_STRUCT("\n}");
+  if (!s->is_template && s->alignment > 0) {
+    APPEND_STRUCT("\n// size: %llu B, align: %llu B",
+                  (unsigned long long)s->size, (unsigned long long)s->alignment);
+    if (!s->nocopy) {
+      for (uint32_t i = 0; i < s->field_count; ++i) {
+        DynAstField *field = &a->fields[s->field_start + i];
+        if (lsp_type_is_nocopy(a, field->type, 0)) {
+          APPEND_STRUCT(", nocopy (via '%.*s')",
+                        (int)(field->name.end_byte - field->name.start_byte),
+                        semantic->source.text + field->name.start_byte);
+          break;
+        }
+      }
+    }
+  }
 #undef APPEND_STRUCT
 }
 
@@ -1907,8 +1946,8 @@ static void lsp_alias_hover(LspSemantic *semantic, uint32_t index, char *out,
   const char *aname = semantic->source.text + alias->name.start_byte;
   size_t aname_len = alias->name.end_byte - alias->name.start_byte;
   lsp_unmangle_name(aname, aname_len, &aname, &aname_len);
-  snprintf(out, capacity, "%s%stype %.*s = %s", alias->is_public ? "pub " : "",
-           alias->distinct ? "distinct " : "", (int)aname_len, aname, target);
+  snprintf(out, capacity, "%stype %.*s = %s", alias->is_public ? "pub " : "",
+           (int)aname_len, aname, target);
 }
 
 static void lsp_global_hover(LspSemantic *semantic, uint32_t index, char *out,
@@ -2163,13 +2202,6 @@ bool lsp_type_definition_span(LspSemantic *semantic, uint32_t offset,
     uint32_t i = type - DYN_TYPE_ENUM_BASE;
     if (i < a->enum_count) {
       *definition = a->enums[a->enums[i].template_of ? a->enums[i].template_of - 1 : i].name;
-      return true;
-    }
-  }
-  if (dyn_type_is_distinct(type)) {
-    uint32_t i = type - DYN_TYPE_DISTINCT_BASE;
-    if (i < a->alias_count) {
-      *definition = a->aliases[i].name;
       return true;
     }
   }

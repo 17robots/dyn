@@ -34,10 +34,8 @@ behavior (std, vendor) is not language and is documented with each module.
    anywhere from 32 to 64 bits. Everything else needs `#cast`. An index or slice bound converts
    to `usize` the same way, so it is an integer of at most 32 bits, `usize` or `isize`; an `i64`
    index needs `#cast(usize, i)` on every target. A negative signed index fails the bounds check.
-8. **Literals take the type they go into,** a distinct number type included: `price: Cents = 0`,
-   `price == 0`, `price + 1`. So do constant expressions of literals (`100 * 2`) and constants
-   declared without a type (`const Ten := 10`). A value of the base type still needs `#cast`.
-   With nothing to go into, an integer literal is
+8. **Literals take the type they go into.** So do constant expressions of literals (`100 * 2`)
+   and constants declared without a type (`const Ten := 10`). With nothing to go into, an integer literal is
    `i32`, a float literal `f64`, a character literal `u32` and a string literal `str`. A string
    literal adapts to `cstr` (NUL-free) or `[]const u8` where expected; `str` coerces one-way to
    read-only `[]const u8` (and `#load("...")` adapts to `str` when valid UTF-8), while `[]const u8`
@@ -67,10 +65,10 @@ behavior (std, vendor) is not language and is documented with each module.
 
 17. **`if` and `for` conditions are `bool`.** There is no truthiness. `if` and `case` are
     statements, never expressions.
-18. **`for` has four forms:** condition, infinite, range (`a..b`, `a..=b`, `#reverse(a..b)`), and
+18. **`for` has four forms:** condition, infinite, range (`a..b`, `a..=b`), and
     over an array, slice, `[..]T`, `map[K]V`, or `str` (`for value in values`, `for *value`,
-    `for value, i`; for maps: `for k in m`, `for k, v in m`, `for k, *v in m`). A range steps by
-    one; any other step is a condition loop.
+    `for value, i`; for maps: `for k in m`, `for k, v in m`, `for k, *v in m`). A range steps up
+    by one; reverse or custom steps use a condition loop.
 19. **`break` and `continue` act only on the innermost loop, or on the loop their label names**
     (`break outer`). There is no `break value`. A `for` with no condition and
     no `break` leaves only by `return` or a panic, so no `return` needs to follow it.
@@ -83,8 +81,8 @@ behavior (std, vendor) is not language and is documented with each module.
 
 ## Errors
 
-23. **A function that can fail returns `T!E`.** `E` is an enum or a union of enums (`T!A | B`;
-    parentheses `T!(A | B)` are optional). `T!` and `!` fail with no value. `fn main()` may also
+23. **A function that can fail returns `T!E`.** `E` is an enum or a union of enums (`T!A | B`,
+    without parentheses). `T!` and `!` fail with no value. `fn main()` may also
     return `!E`, `!` or `i32!E` (printing the error and exiting non-zero on failure). Failure is a
     return value: no exceptions, no unwinding.
 24. **Every failure is handled.** `try` passes it on, `catch fallback` replaces it with a value,
@@ -113,8 +111,8 @@ behavior (std, vendor) is not language and is documented with each module.
     `core/` and `std/` are ordinary Dyn code that anyone could write.
 29. **Builtins start with `#`** and exist only for what the compiler must provide: `#cast`,
     `#bitcast`, `#wrapping`, `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#variants`, `#slice`, `#init`,
-    `#take`, `#alloc`, `#try_alloc`, `#clear`, `#adopt`, `#clone`, `#push`, `#pop`, `#delete`, `#reserve`, `#upsert`,
-    `#tie`, `#race_sync`, `#assert`, `#panic`, `#reverse`, `#max`, `#min`, `#load`,
+    `#take`, `#alloc`, `#try_alloc`, `#clear`, `#clone`, `#push`, `#pop`, `#delete`, `#reserve`, `#upsert`,
+    `#tie`, `#race_sync`, `#assert`, `#panic`, `#max`, `#min`, `#load`,
     `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma` where hardware has the
     instruction, `#volatile_load`, `#volatile_store` for device registers, and `#asm` for
     instructions. File directives: `#target`, `#link`, and `#no_race_check`.

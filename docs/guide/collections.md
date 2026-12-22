@@ -63,7 +63,7 @@ fn main() {
   - `#clone(&xs)` copies `xs` into the active region.
 - **Indexing, slicing, and iteration:** `xs[i]` indexes with bounds checking, `xs[..]` / `xs[a..b]`
   produces a `[]T` slice view, and `xs.len` / `xs.cap` are read-only `usize` fields. `for x in xs`,
-  `for *x in xs`, `for x, i in xs`, and `#reverse(xs)` work directly on `[..]T`.
+  `for *x in xs` and `for x, i in xs` work directly on `[..]T`.
 - **Borrow invalidation:** within a function, mutating `xs` (`#push`, `#pop`, `#delete`, `#clear`,
   `#reserve`, or passing `&xs` mutably) invalidates local borrows (`p := &xs[i]`, `s := xs[..]`);
   using an invalidated borrow is a compile error.
@@ -116,7 +116,7 @@ fn main() {
   - `#reserve(&m, count)` pre-sizes the table; `#clear(&m)` empties it; `#clone(&m)` clones it into
     the active region. `m.len` and `m.cap` are read-only `usize` fields.
 - **Iteration:** `for k in m`, `for k, v in m`, and `for k, *v in m` visit every entry in
-  unspecified order (`#reverse` is not allowed on maps). For `nocopy` value types (such as structs
+  unspecified order. For `nocopy` value types (such as structs
   owning `mem: region`), bind by pointer (`for k, *doc in docs`).
 - **Borrow invalidation:** mutating `m` invalidates local `&m[k]` and `#upsert` pointers within the
   function at compile time.

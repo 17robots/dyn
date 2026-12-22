@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""JSON string scanner prefix: all bytes, odd slices, guarded ends, SSA and tree."""
+"""JSON string scanner prefix: all bytes, odd slices, guarded ends, release and debug."""
 from pathlib import Path
 import os,platform,re,shutil,subprocess,tempfile
 R=Path(__file__).resolve().parents[1]
@@ -58,9 +58,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-json-prefix-') as tmp:
   module=sdk/relative
   with module.open('a') as f:f.write('\npub fn test_prefix(source:[]const u8) usize { return scan.text_prefix(source) }\n')
   (project/'main.dyn').write_text(SOURCE.replace('core/encoding/json/read',import_path))
-  for mode in ('ssa','tree'):
-   env=dict(os.environ,DYN_SDK=str(sdk),DYN_NO_SSA='0' if mode=='ssa' else '1')
+  for mode,flags in (('release',['--release','--opt-level','3']),('debug',['--debug'])):
+   env=dict(os.environ,DYN_SDK=str(sdk))
    binary=w/(variant+'-'+mode)
-   run([D,'build',project,'--release','--opt-level','3','--no-cache','--emit-object','--link',w/'oracle.o','--output',binary],env=env)
+   run([D,'build',project,*flags,'--no-cache','--emit-object','--link',w/'oracle.o','--output',binary],env=env)
    run([binary])
    print('PASS private JSON ASCII prefix '+variant+' '+mode+': byte/length/alignment, guarded tail, FP live values')

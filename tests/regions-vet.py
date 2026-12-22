@@ -641,17 +641,13 @@ assert "'zero_on_exit: true' on a large region (>= 1 MiB)" in out, out
 assert out.count("'zero_on_exit: true' on a large region (>= 1 MiB)") == 2, out
 print('PASS vet:zero-on-exit-large-region')
 
-# 13b. Guard 2: zero_on_exit: true combined with huge_pages: true
-out = run_vet(r'''
-fn main() {
-  region hp(huge_pages: true, zero_on_exit: true) {
-    s := #clone("x")
-    _ = s.len
-  }
-}
-''')
-assert "'zero_on_exit: true' combined with 'huge_pages: true'" in out, out
-print('PASS vet:zero-on-exit-huge-pages')
+# 13b. Removed page options (small_pages:, huge_pages:) are rejected at parse/check time
+for opt in ('small_pages: true', 'huge_pages: true'):
+    with tempfile.TemporaryDirectory(prefix='dyn-region-opt-removed-') as d:
+        (Path(d) / 'main.dyn').write_text(f'fn main() {{\n  region r({opt}) {{\n    _ = 1\n  }}\n}}\n')
+        res = subprocess.run([DYN, 'check', d, '--no-cache'], capture_output=True, text=True)
+        assert res.returncode != 0 and 'unknown region option' in res.stderr, (opt, res.stderr)
+print('PASS vet:removed-page-options-rejected')
 
 # 13c. Guard 3: large #reserve (> 16 KiB) inside a zero_on_exit: true region
 out = run_vet(r'''
@@ -665,37 +661,6 @@ fn main() {
 ''')
 assert "large '#reserve' (> 16 KiB) inside a 'zero_on_exit: true' region" in out, out
 print('PASS vet:large-reserve-in-zero-on-exit')
-
-# 13d. Guard 4: redundant small_pages: true
-out = run_vet(r'''
-fn main() {
-  region r(small_pages: true) {
-    s := #clone("x")
-    _ = s.len
-  }
-}
-''')
-assert "redundant 'small_pages: true'" in out, out
-print('PASS vet:redundant-small-pages')
-
-# 13e. Guard 5: no-op huge_pages: true (limit < 2 MiB and from: sub-region)
-out = run_vet(r'''
-fn main() {
-  region outer {
-    region r1(limit: 512 * 1024, huge_pages: true) {
-      s := #clone("x")
-      _ = s.len
-    }
-    region r2(from: &outer, huge_pages: true) {
-      s := #clone("y")
-      _ = s.len
-    }
-  }
-}
-''')
-assert "'huge_pages: true' has no effect when 'limit:' is below 2 MiB" in out, out
-assert "'huge_pages: true' has no effect on a fixed-buffer or 'from:' sub-region" in out, out
-print('PASS vet:noop-huge-pages')
 
 # 13f. Guard 6: contradictory block > limit
 out = run_vet(r'''
@@ -785,7 +750,7 @@ fn main() {
 assert "'zero_on_exit: true' on a process-lifetime region in 'main'" in out, out
 print('PASS vet:main-process-lifetime-zero-on-exit')
 
-# 13k. Guard 9 + Guards 1-7 clean: tight secret stack region, T0 boot + T1 app split, valid huge_pages
+# 13k. Guard 9 + Guards 1-7 clean: tight secret stack region, T0 boot + T1 app split
 out = run_vet(r'''
 fn serve() {}
 fn main() {
@@ -801,7 +766,7 @@ fn main() {
     _ = tok.len
   }
   region app(label: "app.root") {
-    region table(label: "app.table", limit: 8 * 1024 * 1024, huge_pages: true) {
+    region table(label: "app.table", limit: 8 * 1024 * 1024) {
       data := #alloc([]u8, 1024)
       _ = data.len
     }

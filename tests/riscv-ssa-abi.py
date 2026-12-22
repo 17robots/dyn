@@ -46,18 +46,18 @@ def main():
         subprocess.run([*clang, '--target=riscv64-unknown-linux-gnu', '-march=rv64g', '-mno-relax',
                         '-ffreestanding', '-fno-stack-protector', '-O1', '-c', work/'provider.c',
                         '-o', provider], check=True)
-        for name, extra in [('ssa', {}), ('tree', {'DYN_NO_SSA': '1'})]:
+        for name, flags in [('release', ['--release', '--opt-remarks']), ('debug', ['--debug'])]:
             output = work/name
-            result = subprocess.run([DYN, 'build', work, '--target', 'riscv64-linux', '--release',
-                                     '--no-cache', '--quiet', '--opt-remarks', '--link', provider,
-                                     '--output', output], env={**os.environ, **extra},
+            result = subprocess.run([DYN, 'build', work, '--target', 'riscv64-linux', *flags,
+                                     '--no-cache', '--quiet', '--link', provider,
+                                     '--output', output],
                                     capture_output=True, text=True)
             assert result.returncode == 0, result.stderr
-            if name == 'ssa':
+            if name == 'release':
                 for function in ('dyn_spill', 'main'):
                     assert f'remark: {function}: SSA code generation,' in result.stderr, result.stderr
             subprocess.run([qemu, output], check=True, timeout=30)
-    print('PASS RISC-V SSA split aggregate C ABI, incoming/outgoing and tree baseline')
+    print('PASS RISC-V SSA split aggregate C ABI, incoming/outgoing and debug baseline')
 
 if __name__ == '__main__':
     main()

@@ -14,17 +14,17 @@ HARNESS = r'''
 static int check(unsigned hot_uses, bool incoming_hot, bool block_registers) {
  static BackendContext ctx;
  Ssa s={0}; SsaAlloc alloc={0}; SsaBlock block={0};
- uint32_t order[]={0}, items[100]; SsaValue values[100];
- memset(values,0,sizeof(values));
+ uint32_t order[]={0}, items[100]; SsaValue values[100]; SsaLive live[100];
+ memset(values,0,sizeof(values)); memset(live,0,sizeof(live));
  s.ctx=&ctx;s.values=values;s.blocks=&block;s.block_count=1;
- alloc.s=&s;alloc.order=order;alloc.n=1;block.control=-1;
+ alloc.s=&s;alloc.order=order;alloc.n=1;alloc.live=live;block.control=-1;
  for(unsigned i=0;i<13;i++) {
-  items[i]=i;values[i].op=SO_PARAM;values[i].cls=SC_INT;values[i].hint=-1;
+  items[i]=i;values[i].op=SO_PARAM;values[i].cls=SC_INT;live[i].hint=-1;
   values[i].a=values[i].b=values[i].c=-1;
-  values[i].start=2*i;values[i].end=100+i;
+  live[i].start=2*i;live[i].end=100+i;
  }
  unsigned hot=incoming_hot?12:0;
- values[hot].end=500;
+ live[hot].end=500;
  unsigned n=13;
  /* Located definitions fill all twelve SysV registers. Pure unlocated
     consumers supply weights without changing register pressure. */

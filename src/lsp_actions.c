@@ -184,12 +184,6 @@ static bool lsp_default_value(LspSemantic *semantic,
     }                                                                          \
     *at += (size_t)n;                                                          \
   } while (0)
-  if (dyn_type_is_distinct(type)) {
-    uint32_t index = type - DYN_TYPE_DISTINCT_BASE;
-    return index < a->alias_count &&
-           lsp_default_value(semantic, document, a->aliases[index].target, out, capacity,
-                             at, depth + 1);
-  }
   if (type == DYN_TYPE_BOOL) {
     DEFAULT_APPEND("false");
   } else if (dyn_type_is_pointer(type) || type == DYN_TYPE_RAWPTR || type == DYN_TYPE_CSTR || type == DYN_TYPE_REGION) {

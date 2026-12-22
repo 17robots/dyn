@@ -120,7 +120,6 @@ def main():
         print('SKIP inline expressions: Linux x86-64/objdump required')
         return
     env = dict(os.environ, DYN_SDK=str(ROOT))
-    env.pop('DYN_NO_SSA', None)
     with tempfile.TemporaryDirectory(prefix='dyn-inline-expressions-') as tmp:
         work = Path(tmp)
         module = work/'module'
@@ -128,12 +127,9 @@ def main():
         # Dyn separates statements with newlines, not semicolons.
         source = SOURCE.replace(' return ', '\n return ').replace(' v:=', '\n v:=').replace(' i:usize', '\n i:usize').replace(' a[i]=', '\n a[i]=').replace(' a.value=', '\n a.value=').replace(' if enabled', '\n if enabled')
         (module/'main.dyn').write_text(source)
-        for mode in ('ssa', 'tree'):
-            current = dict(env)
-            if mode == 'tree':
-                current['DYN_NO_SSA'] = '1'
+        for mode, level in (('o3', '3'), ('o1', '1')):
             libpath = work/(mode+'.so')
-            result = run([DYN, 'build', '--no-check-overflow', module, '--shared', '--release', '--opt-level', '3', '--no-cache', '--quiet', '--output', libpath], current)
+            result = run([DYN, 'build', '--no-check-overflow', module, '--shared', '--release', '--opt-level', level, '--no-cache', '--quiet', '--output', libpath], env)
             assert result.returncode == 0, result.stderr
             lib = ctypes.CDLL(str(libpath))
             for seed in (0, 1, 19, 100000, 0x7fffffff):
@@ -182,11 +178,11 @@ def main():
                 assert failed.returncode == 101, failed
                 assert 'RHS' not in failed.stdout, failed
                 failures.append((failed.returncode, failed.stdout, failed.stderr))
-            if mode == 'ssa':
+            if mode == 'o3':
                 expected_failures = failures
             else:
                 assert failures == expected_failures, (failures, expected_failures)
-            if mode == 'ssa':
+            if mode == 'o3':
                 asm = run(['objdump', '-d', libpath]).stdout
                 # A call on the right of && expands inside the branch that runs it;
                 # non-logical binary ops capture the left operand in a temp so right-hand

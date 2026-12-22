@@ -47,22 +47,20 @@ const ExpRegionConfig: u16 = 44
 const ExpAlloc: u16 = 45
 const ExpTryAlloc: u16 = 46
 const ExpClear: u16 = 47
-const ExpAdopt: u16 = 48
-const ExpClone: u16 = 49
-const ExpPush: u16 = 50
-const ExpPop: u16 = 51
-const ExpDelete: u16 = 52
-const ExpReserve: u16 = 53
-const ExpMapType: u16 = 54
-const ExpUpsert: u16 = 55
-const ExpTie: u16 = 56
-const ExpRaceSync: u16 = 57
+const ExpClone: u16 = 48
+const ExpPush: u16 = 49
+const ExpPop: u16 = 50
+const ExpDelete: u16 = 51
+const ExpReserve: u16 = 52
+const ExpMapType: u16 = 53
+const ExpUpsert: u16 = 54
+const ExpTie: u16 = 55
+const ExpRaceSync: u16 = 56
 
 const FlagConst: u16 = 1
 const FlagPublic: u16 = 2
 const FlagDynArray: u16 = 2
 const FlagPacked: u16 = 4
-const FlagDistinct: u16 = 8
 const FlagUnion: u16 = 8
 const FlagPointerBinding: u16 = 16
 const FlagInclusive: u16 = 32
@@ -149,12 +147,11 @@ fn precedence(p: *const Parser) i32 {
 }
 
 fn primitive(p: *const Parser) bool {
-  names: [43][]const u8 = [
+  names: [30][]const u8 = [
     "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128",
-    "f16", "f32", "f64", "isize", "usize", "bool", "str", "cstr", "rawptr", "any", "region",
+    "f32", "f64", "isize", "usize", "bool", "str", "cstr", "rawptr", "any", "region",
     "u8x16", "i8x16", "u16x8", "i16x8", "u32x4", "i32x4", "u64x2", "i64x2",
-    "f32x4", "f64x2", "u32x8", "i32x8", "f32x8", "f64x4",
-    "u8x4", "i32x2", "i32x3", "u32x2", "u32x3", "f32x2", "f32x3", "f64x3",
+    "f32x4", "f64x2",
   ]
   for candidate in names {
     if token_is(p, candidate) { return true }
@@ -173,7 +170,7 @@ fn optional_type_start(p: *Parser) bool {
   for candidate in declarations {
     if token_is(p, candidate) { return false }
   }
-  if src_distinct(p) || src_packed(p) { return false }
+  if src_packed(p) { return false }
   return p.token.kind == .Name || token_is(p, "*") || token_is(p, "[") || at(p, p.token.start, "$")
 }
 
@@ -193,7 +190,7 @@ fn parse_name(p: *Parser) u32 {
     fail(p, token.start, "expected identifier")
     return None
   }
-  if token_is(p, "distinct") || token_is(p, "packed") || token_is(p, "union") {
+  if token_is(p, "packed") || token_is(p, "union") {
     fail(p, token.start, "reserved keyword cannot be a name")
     return None
   }
@@ -389,13 +386,44 @@ fn parse_type(p: *Parser) u32 {
   return t
 }
 
+fn catch_is_struct_literal(p: *Parser) bool {
+  name_tok := p.token
+  probe := p.*
+  scratch := Tree{}
+  probe.tree = &scratch
+  lex(&probe)
+  if !token_is(&probe, "{") || scratch.failed { return false }
+  adjacent := probe.token.start == name_tok.end
+  first_ch := p.text[name_tok.start]
+  upper := first_ch >= 'A' && first_ch <= 'Z'
+  lex(&probe)
+  if scratch.failed {
+    propagate_error(p, &scratch)
+    return false
+  }
+  if token_is(&probe, "}") { return upper || adjacent }
+  if probe.token.kind != .Name { return false }
+  if !src_next_is(&probe, ":") { return false }
+  lit := p.*
+  lit_tree := Tree{}
+  lit.tree = &lit_tree
+  _ = aggregate(&lit)
+  ok := !lit_tree.failed
+  if resource_error(&lit) { propagate_error(p, &lit_tree) }
+  return ok
+}
+
 fn parse_return_type(p: *Parser, stop_at_brace: bool) u32 {
   if p.tree.failed { return None }
   start := p.token.start
   if take(p, "!") {
     bang_end := start + 1
     err := None
-    if !(stop_at_brace && token_is(p, "{")) && (optional_type_start(p) || token_is(p, "(")) {
+    if !(stop_at_brace && token_is(p, "{")) && token_is(p, "(") {
+      fail(p, p.token.start, "error unions do not use parentheses; write '!A | B'")
+      return None
+    }
+    if !(stop_at_brace && token_is(p, "{")) && optional_type_start(p) {
       err = parse_type(p)
     }
     end := bang_end
@@ -408,7 +436,11 @@ fn parse_return_type(p: *Parser, stop_at_brace: bool) u32 {
   if !p.token.newline && take(p, "!") {
     bang_end := node_end(p, ok) + 1
     err := None
-    if !(stop_at_brace && token_is(p, "{")) && (optional_type_start(p) || token_is(p, "(")) {
+    if !(stop_at_brace && token_is(p, "{")) && token_is(p, "(") {
+      fail(p, p.token.start, "error unions do not use parentheses; write 'T!A | B'")
+      return None
+    }
+    if !(stop_at_brace && token_is(p, "{")) && optional_type_start(p) {
       err = parse_type(p)
       if err != None { p.tree.nodes[ok].next = err }
     }
@@ -952,11 +984,9 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     expect(p, ")")
     left = add_node(p, kind, token.start, end, child)
     if kind == ExpClone { primary = true }
-  } else if token_is(p, "#adopt") || token_is(p, "#push") || token_is(p, "#delete") || token_is(p, "#reserve") {
+  } else if token_is(p, "#push") || token_is(p, "#delete") || token_is(p, "#reserve") {
     kind := ExpReserve
-    if token_is(p, "#adopt") {
-      kind = ExpAdopt
-    } else if token_is(p, "#push") {
+    if token_is(p, "#push") {
       kind = ExpPush
     } else if token_is(p, "#delete") {
       kind = ExpDelete
@@ -1037,13 +1067,13 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     } else if token.kind == .Name && token_is(p, "nil") {
       kind = ExpNil
     } else if token.kind == .Name {
-      if token_is(p, "distinct") || token_is(p, "packed") || token_is(p, "union") {
+      if token_is(p, "packed") || token_is(p, "union") {
         fail(p, token.start, "reserved keyword cannot be a name")
         return None
       }
       primary = true
     } else if token_is(p, "#reverse") {
-      fail(p, token.start, "#reverse is valid only as a for-loop iterable")
+      fail(p, token.start, "#reverse was removed: write a condition loop, `i := items.len` then `for i > 0 { i -= 1; ... }`")
       return None
     } else {
       fail(p, token.start, "expected expression")
@@ -1191,7 +1221,7 @@ fn expression_tail(p: *Parser, operand: u32, primary_operand: bool, minimum: i32
         p.tree.nodes[left].next = blk
         left = add_node(p, ExpCatch, start, node_end(p, blk), left)
         primary = false
-      } else if p.token.kind == .Name && src_next_is(p, "{") {
+      } else if p.token.kind == .Name && src_next_is(p, "{") && !catch_is_struct_literal(p) {
         ename := parse_name(p)
         blk := src_block(p)
         if ename == None || blk == None { break }

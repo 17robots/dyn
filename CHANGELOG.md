@@ -13,6 +13,21 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.92
+
+- **Language & surface cleanup (`src/`, `runtime/`, `core/`, `tools/`):**
+  - Remove `distinct type` (use a single-field `struct` / `nocopy struct`), `TypeInfo.underlying_id`, `f16` scalar type (use `u16` storage + explicit conversion), `packed struct` bitfields (`field: T : W`; use packed integer fields with explicit shifts/masks), `#reverse` (use condition loops), `#adopt` (use struct-owned `mem: region` with O(1) `#take` or `in out { #clone(...) }`), narrow/256-bit SIMD types (keeping the 10 standard 128-bit vector types), `small_pages` / `huge_pages` region options, and legacy no-op CLI flags (`--backend`, `--no-lto`, `--check-overflow`).
+- **Unified SSA backend across debug, release, and all targets (`src/backend/`):**
+  - Replace `driver.c`'s parallel tree IR walker with a unified zero-phi, block-local fast debug SSA path (`ssa_debug_allocate`), deleting `allocation.inc`, `vector.inc`, and ~3,000+ lines of duplicate emitter code across 64-bit and 32-bit targets.
+  - Shrink `SsaValue` from 104 to 64 bytes (one cache line), emit object files directly via `writev` (`backend_write_object_iov`), accelerate DWARF line encoding, and fix >4-leaf raw aggregate `abi_memory` routing.
+- **Full-pipeline compiler speedups (`src/`):**
+  - Table-driven `lex_cc` lexer fast paths (`parser.c`), parallelized AST `body_merge` (`ast_compact_declarations.inc`), O(1) open-addressed `ModuleInterface` declaration lookup (`module.c`), parallelized sema tie-inference iterations (`sema_ties.inc`), iterative `reachable_expression` (`ir_reachability.inc`), parallelized `scalar optimization` (`native_opt.c`), lifted thread-pool caps (`pool.c`), and a `sema_parallel.inc` rollback zero-length `memcpy` UB fix.
+- **Release codegen & IPA runtime optimizations (`src/backend/ssa.inc`, `src/native_opt.c`, `src/backend/driver.c`):**
+  - Whole-program IPA summaries for `readonly_fn`, `nonnull_params` (with natural struct/enum alignment and root reachability), and `nonnull_fields` (eliminating redundant pointer-field null/alignment checks and exposing dereferenceable pointer roots).
+  - PGO-gated hot/cold function splitting (including `.rodata` switch jump-table patching for cold arms) and PGO hot-function layout ordering.
+  - Loop and scalar SSA passes: `min_u(limit, len)` loop-header bounds-check hoisting (`ssa_hoist_bounds_min`), outer-to-inner multi-latch/nested loop memory-to-register promotion (`ssa_promote_loop_mem`), narrow unsigned store-to-load forwarding & disjoint-store join carry, write-only frame DSE, monotonic unsigned `SO_ADDO` phi bounds, dominator-scoped `CC_E` equality propagation, byte-compare/load combining, branchless flag-OR selects, `bool ^ 1` branch inversion, and reg-reg `test` / `SO_CMP → SO_SELECT` fusion.
+  - x86-64 codegen & register allocation: frameless RSP-relative frames unlocking `%rbp` as a 6th callee-saved GP register on Linux SysV release builds (including stack canaries), sibling tail-call optimization (`jmp callee`), direct non-foreign `u32` `SO_RESULT` normalization, 32-bit checked arithmetic/compare/store forms, compact `0x6b` `imul imm8` encoding, exact live-hole (`ssa_dead_over`) clobber/split awareness, cold-aware 3-tier eviction density, inline `dyn_region_alloc` bump fast path, and aligned AVX2/SSE2 memory copies.
+
 ## 0.1.0-preview.91
 
 - **Language & parser cleanups (`src/parser.c`, `src/parser_source.inc`, `src/sema.c`, `src/sema_errors.inc`, `src/diagnostic.c`):**

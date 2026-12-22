@@ -44,15 +44,14 @@ for(size_t i=0;i<sizeof(values)/sizeof(values[0])+10000;i++){uint64_t x=i<16?val
 '''+ '\n'.join(checks)+'\n}return 0;}\n'
 with tempfile.TemporaryDirectory(prefix='dyn-masked-extension-') as t:
  w=Path(t);project=w/'project';project.mkdir();(project/'main.dyn').write_text('\n'.join(source)+'\n');(w/'oracle.c').write_text(c)
- for tree in (False,True):
-  env=dict(os.environ,DYN_SDK=str(ROOT));env.pop('DYN_NO_SSA',None)
-  if tree:env['DYN_NO_SSA']='1'
-  out=w/('tree' if tree else 'ssa')
-  p=run([DYN,'build',project,'--shared','--release','--opt-level','3','--cpu','generic','--no-cache','--quiet','--opt-remarks','--no-link','--emit-object','--output',out],env=env)
+ env=dict(os.environ,DYN_SDK=str(ROOT))
+ for mode,flags in (('release',['--release','--opt-level','3','--opt-remarks']),('debug',['--debug'])):
+  out=w/mode
+  p=run([DYN,'build',project,'--shared',*flags,'--cpu','generic','--no-cache','--quiet','--no-link','--emit-object','--output',out],env=env)
   obj=Path(str(out)+'.o')
   run(['cc','-O2',w/'oracle.c',obj,BUILD/'dynrt_shared.o',BUILD/'dynrt_support.o','-o',w/'test'])
   run([w/'test'])
-  if not tree:
+  if mode=='release':
    assert all(f'{name}: SSA code generation' in p.stderr for name in positive+negative+full),p.stderr
    def body(name):
     text=run(['objdump','-d','-Mintel','--disassemble='+name,obj]).stdout
@@ -68,4 +67,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-masked-extension-') as t:
     b=body(name)
     assert b!=body(name+'_ref'),(name,b)
     assert any(re.search(r'\b(movzx|movsx|movsxd|and|shl|sar)\b|\bmov\s+(?:e[a-z]{2}|r[0-9]+d),',x) for x in b),(name,b)
- print(f'PASS masked extensions: {len(checks)} cases, {len(checks)*10016} values per SSA/tree; exact positive instruction controls')
+ print(f'PASS masked extensions: {len(checks)} cases, {len(checks)*10016} values per release/debug; exact positive instruction controls')

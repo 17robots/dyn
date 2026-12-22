@@ -61,10 +61,11 @@ fn numbers() {
   console.println("saturate: {}", #cast(u8, 1000.0))
 }
 
-// distinct makes a new numeric type with the same representation. A literal
-// takes it like any number type (width: Meters = 2.5); a value of the base
-// type crosses only with #cast, so meters never mix with plain f64 by accident.
-distinct type Meters = f64
+// A single-field struct makes a nominal wrapper type so meters never mix
+// with plain f64 by accident.
+struct Meters {
+  raw: f64,
+}
 
 // type makes a transparent alias, declared at module scope.
 type Grid = [Cells]u8
@@ -216,9 +217,11 @@ fn control() {
   for i in 1..=3 {
     total += i
   }
-  // Ranges backwards, and typed bindings for negative ranges.
-  for i in #reverse(0..3) {
-    total += i
+  // Walking backwards with a condition loop, and typed bindings for negative ranges.
+  ri: usize = 3
+  for ri > 0 {
+    ri -= 1
+    total += ri
   }
   for i: i32 in -2..2 {
     total += #cast(usize, i + 2)
@@ -524,6 +527,6 @@ fn main() {
   layout()
   board[0] = 1
   grid: Grid = board
-  width: Meters = 2.5
-  console.println("grid {} width {}", grid[0], #cast(f64, width))
+  width := Meters{ raw: 2.5 }
+  console.println("grid {} width {}", grid[0], width.raw)
 }

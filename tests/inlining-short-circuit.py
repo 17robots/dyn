@@ -10,7 +10,7 @@ Checked:
 - results and effect order: right sides with effects (a trace) in `if`,
   `for` conditions with `continue`, `return`, `:=` and assignment, nested
   chains (`a && f() && g()`, `a || (b && f())`, `!f() && !g()`), all match
-  the uninlined build (DYN_NO_INLINE=1) and the tree emitter (DYN_NO_SSA=1);
+  the uninlined build (DYN_NO_INLINE=1) and a debug build;
 - shape on x86-64: the loop helpers `alpha` and `digit` are not called
   from `count_word`, `count_or` and `scan` (they inline), the flag is not
   tested twice in a row; `effect`, which prints, runs only when the left
@@ -136,15 +136,15 @@ with tempfile.TemporaryDirectory(prefix='dyn-inlining-short-circuit-') as tempor
     source = Path(temporary) / 'main.dyn'
     source.write_text(SOURCE)
     outputs = {}
-    for label, extra, flags in (('o2', {}, []), ('o3', {}, ['--opt-level', '3']),
-                                ('called', {'DYN_NO_INLINE': '1'}, []), ('tree', {'DYN_NO_SSA': '1'}, [])):
+    for label, extra, flags in (('o2', {}, ['--release']), ('o3', {}, ['--release', '--opt-level', '3']),
+                                ('called', {'DYN_NO_INLINE': '1'}, ['--release']), ('debug', {}, ['--debug'])):
         program = Path(temporary) / label
-        subprocess.run([DYN, 'build', str(source), '--release', *flags, '--no-cache', '--quiet', '--output', str(program)],
+        subprocess.run([DYN, 'build', str(source), *flags, '--no-cache', '--quiet', '--output', str(program)],
                        check=True, env=dict(os.environ, **extra))
         run = subprocess.run([str(program)], capture_output=True, text=True, timeout=30)
         assert run.returncode == 0, (label, run.returncode, run.stderr)
         outputs[label] = run.stdout
-    assert outputs['o2'] == outputs['called'] == outputs['tree'] == outputs['o3'], outputs
+    assert outputs['o2'] == outputs['called'] == outputs['debug'] == outputs['o3'], outputs
     # effect(3) never runs: the left side of || holds.
     expected = '''11 13 1300
 602

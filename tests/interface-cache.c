@@ -11,7 +11,7 @@ int main(void) {
       "pub struct Pair { x: i64, y: i64 }\n"
       "pub enum(u8) State { off, on }\n"
       "pub type Number = i64\n"
-      "pub distinct type Handle = u64\n"
+      "pub nocopy struct Handle { raw: u64 }\n"
       "pub count: i64 = 1\n"
       "pub extern foreign_count \"foreign_count\": i64\n"
       "pub extern fn foreign_add \"foreign_add\" (a: i64, b: i64) i64\n"

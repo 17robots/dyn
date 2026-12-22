@@ -340,10 +340,53 @@ int dyn_sources_load_quiet(const DynContext *context, const char *dir,
     dyn_sources_free(out);
   return result;
 }
+void dyn_module_table_free(DynModuleTable *t) {
+  if (!t) return;
+  for (size_t i = 0; i < t->count; ++i) {
+    free(t->modules[i].dir);
+    free(t->modules[i].symbol_path);
+    for (size_t j = 0; j < t->modules[i].alias_count; ++j)
+      free(t->modules[i].aliases[j].name);
+    free(t->modules[i].aliases);
+  }
+  free(t->modules);
+  t->modules = NULL;
+  t->count = 0;
+}
+bool dyn_module_table_copy(const DynModuleTable *src, DynModuleTable *dst) {
+  memset(dst, 0, sizeof(*dst));
+  if (!src || !src->count) return true;
+  dst->modules = calloc(src->count, sizeof(*dst->modules));
+  if (!dst->modules) return false;
+  dst->count = src->count;
+  for (size_t i = 0; i < src->count; ++i) {
+    const DynModuleInfo *sm = &src->modules[i];
+    DynModuleInfo *dm = &dst->modules[i];
+    dm->owner_hash = sm->owner_hash;
+    dm->is_root = sm->is_root;
+    if (sm->dir && !(dm->dir = strdup(sm->dir))) { dyn_module_table_free(dst); return false; }
+    if (sm->symbol_path && !(dm->symbol_path = strdup(sm->symbol_path))) { dyn_module_table_free(dst); return false; }
+    if (sm->alias_count) {
+      dm->aliases = calloc(sm->alias_count, sizeof(*dm->aliases));
+      if (!dm->aliases) { dyn_module_table_free(dst); return false; }
+      dm->alias_count = sm->alias_count;
+      for (size_t j = 0; j < sm->alias_count; ++j) {
+        dm->aliases[j].module_id = sm->aliases[j].module_id;
+        dm->aliases[j].name_len = sm->aliases[j].name_len;
+        if (sm->aliases[j].name && !(dm->aliases[j].name = strdup(sm->aliases[j].name))) {
+          dyn_module_table_free(dst);
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
 void dyn_sources_free(DynSources *sources) {
   for (size_t i = 0; i < sources->count; ++i)
     dyn_source_free(&sources->items[i]);
   free(sources->items);
+  dyn_module_table_free(&sources->modules);
   memset(sources, 0, sizeof(*sources));
 }
 /* Target filtering precedes parsing, including for files excluded from this
@@ -614,14 +657,11 @@ static const char region_prelude[] =
     "extern fn dyn_region_unpin \"dyn_region_unpin\"(hdr: rawptr)\n"
     "extern fn dyn_region_alloc \"dyn_region_alloc\"(hdr: rawptr, size: usize, align: usize) rawptr\n"
     "extern fn dyn_region_try_alloc \"dyn_region_try_alloc\"(hdr: rawptr, size: usize, align: usize) rawptr\n"
-    "extern fn dyn_region_set_small_pages \"dyn_region_set_small_pages\"(hdr: rawptr)\n"
-    "extern fn dyn_region_set_huge_pages \"dyn_region_set_huge_pages\"(hdr: rawptr)\n"
     "extern fn dyn_region_set_zero_on_exit \"dyn_region_set_zero_on_exit\"(hdr: rawptr)\n"
     "extern fn dyn_region_alloc_buf \"dyn_region_alloc_buf\"(hdr: rawptr, size: usize, align: usize) rawptr\n"
     "extern fn dyn_region_realloc_buf \"dyn_region_realloc_buf\"(hdr: rawptr, old_ptr: rawptr, old_size: usize, new_size: usize, align: usize, pinned: u64) rawptr\n"
     "extern fn dyn_region_free_buf \"dyn_region_free_buf\"(hdr: rawptr, old_ptr: rawptr, old_size: usize)\n"
     "extern fn dyn_region_clear \"dyn_region_clear\"(hdr: rawptr)\n"
-    "extern fn dyn_region_adopt \"dyn_region_adopt\"(outer: *rawptr, inner: *rawptr)\n"
     "extern fn dyn_region_clone_bytes \"dyn_region_clone_bytes\"(hdr: rawptr, src: *const u8, len: usize) *u8\n"
     "extern fn dyn_region_memmove \"dyn_region_memmove\"(dst: rawptr, src: rawptr, len: usize)\n"
     "extern fn dyn_region_map_seed \"dyn_region_map_seed\"() u64\n"
@@ -638,8 +678,7 @@ static bool source_mentions_region(const char *text, size_t len) {
   return strstr(text, "region") != NULL || strstr(text, "[..]") != NULL ||
          strstr(text, "map[") != NULL || strstr(text, "#upsert") != NULL ||
          strstr(text, "#alloc") != NULL || strstr(text, "#try_alloc") != NULL ||
-         strstr(text, "#clear") != NULL ||
-         strstr(text, "#adopt") != NULL || strstr(text, "#clone") != NULL ||
+         strstr(text, "#clear") != NULL || strstr(text, "#clone") != NULL ||
          strstr(text, "#push") != NULL || strstr(text, "#pop") != NULL ||
          strstr(text, "#delete") != NULL || strstr(text, "#reserve") != NULL;
 }
@@ -718,6 +757,15 @@ static int sources_merge_impl(DynSources *sources, bool move_owned, const char *
       at += n;
     }
   }
+  if (sources->modules.count) {
+    if (move_owned) {
+      out->modules = sources->modules;
+      sources->modules = (DynModuleTable){0};
+    } else if (!dyn_module_table_copy(&sources->modules, &out->modules)) {
+      dyn_source_free(out);
+      return 2;
+    }
+  }
   for (size_t i = 0; i < sources->count; ++i) {
     if (!dyn_source_target_enabled(&sources->items[i]))
       continue;
@@ -729,6 +777,7 @@ static int sources_merge_impl(DynSources *sources, bool move_owned, const char *
     } else {
       map->path = strdup(input->path);
     }
+    map->module_id = input->module_id;
     map->no_race_check = input->no_race_check;
     if (!map->no_race_check && input->text && strstr(input->text, "#no_race_check")) {
       const char *p = input->text;
@@ -747,57 +796,19 @@ static int sources_merge_impl(DynSources *sources, bool move_owned, const char *
         break;
       }
     }
-    map->original_length =
-        input->original_text ? input->original_length : input->length;
-    if (move_owned && input->original_text) {
-      map->original_text = input->original_text;
-      input->original_text = NULL;
-      input->original_length = 0;
-    } else if (move_owned && !input->original_text && input->text) {
-      map->original_text = input->text;
-    } else {
-      map->original_text = malloc(map->original_length + 1);
-      if (map->original_text) {
-        memcpy(map->original_text, input->original_text ? input->original_text : input->text,
-               map->original_length);
-        map->original_text[map->original_length] = 0;
-      }
-    }
-    if (!map->path || !map->original_text) {
-      if (move_owned && map->original_text == input->text) map->original_text = NULL;
+    if (!map->path) {
       dyn_source_free(out);
       return 2;
     }
     map->start = at;
-    if (input->span_count) {
-      if (move_owned) {
-        map->spans = input->spans;
-        map->span_count = input->span_count;
-        input->spans = NULL;
-        input->span_count = 0;
-      } else {
-        map->spans = malloc(input->span_count * sizeof(*map->spans));
-        if (!map->spans) {
-          dyn_source_free(out);
-          return 2;
-        }
-        memcpy(map->spans, input->spans, input->span_count * sizeof(*map->spans));
-        map->span_count = input->span_count;
-      }
-    }
     memcpy(out->text + at, input->text, input->length);
     at += input->length;
     map->end = at;
     out->text[at++] = '\n';
     if (move_owned) {
-      if (map->original_text == input->text) {
-        input->text = NULL;
-        input->length = 0;
-      } else {
-        free(input->text);
-        input->text = NULL;
-        input->length = 0;
-      }
+      free(input->text);
+      input->text = NULL;
+      input->length = 0;
     }
   }
   out->text[at] = 0;
@@ -910,55 +921,100 @@ int dyn_sources_merge_owned(DynSources *sources, const char *module_name,
 }
 /* Original offset of local inside the first span containing it, if any.
    Spans ascend and meet only at their ends. */
-static bool source_span_offset(const DynSourceSpan *spans, size_t count, size_t local, size_t *offset) {
-  size_t lo = 0, hi = count;
-  while (lo < hi) {
-    size_t mid = lo + (hi - lo) / 2;
-    if (spans[mid].generated_end < local) lo = mid + 1; else hi = mid;
+size_t dyn_source_map_index(const DynSource *s, size_t byte) {
+  if (!s->map_count) return SIZE_MAX;
+  static _Thread_local const DynSourceMap *last_maps;
+  static _Thread_local size_t last_map_idx;
+  size_t lo;
+  if (s->maps == last_maps && last_map_idx < s->map_count &&
+      byte <= s->maps[last_map_idx].end &&
+      (last_map_idx == 0 || s->maps[last_map_idx - 1].end < byte)) {
+    lo = last_map_idx;
+  } else if (s->maps == last_maps && last_map_idx + 1 < s->map_count &&
+             s->maps[last_map_idx].end < byte && byte <= s->maps[last_map_idx + 1].end) {
+    lo = last_map_idx + 1;
+    last_map_idx = lo;
+  } else {
+    lo = 0;
+    size_t hi = s->map_count;
+    while (lo < hi) {
+      size_t mid = lo + (hi - lo) / 2;
+      if (s->maps[mid].end < byte) lo = mid + 1; else hi = mid;
+    }
+    last_maps = s->maps;
+    last_map_idx = lo;
   }
-  if (lo == count || local < spans[lo].generated_start) return false;
-  DynSourceSpan p = spans[lo];
-  size_t gn = p.generated_end - p.generated_start, on = p.original_end - p.original_start;
-  *offset = p.original_start + (gn ? (local - p.generated_start) * on / gn : 0);
+  if (lo < s->map_count && byte >= s->maps[lo].start) return lo;
+  return SIZE_MAX;
+}
+uint32_t dyn_source_module_at(const DynSource *s, size_t byte) {
+  if (s->map_count) {
+    if (byte < s->maps[0].start) return DYN_MODULE_PRELUDE;
+    size_t mi = dyn_source_map_index(s, byte);
+    if (mi != SIZE_MAX) return s->maps[mi].module_id;
+    return 0;
+  }
+  return s->module_id;
+}
+uint32_t dyn_source_module_alias(const DynSource *s, uint32_t mod_id, const char *name, size_t len) {
+  if (!s || mod_id >= s->modules.count || !len) return UINT32_MAX;
+  const DynModuleInfo *m = &s->modules.modules[mod_id];
+  for (size_t i = 0; i < m->alias_count; ++i) {
+    const DynModuleAlias *a = &m->aliases[i];
+    if (a->name && a->name_len == len && !memcmp(a->name, name, len))
+      return a->module_id;
+  }
+  return UINT32_MAX;
+}
+bool dyn_source_resolve_name(const DynSource *s, size_t start, size_t end,
+                             uint32_t *out_mod, const char **out_name, size_t *out_len) {
+  if (!s || !s->text || start > end || end > s->length) return false;
+  const char *p = s->text + start;
+  size_t len = end - start;
+  const char *dot = memchr(p, '.', len);
+  if (!dot) {
+    *out_mod = dyn_source_module_at(s, start);
+    *out_name = p;
+    *out_len = len;
+    return true;
+  }
+  size_t alen = (size_t)(dot - p);
+  while (alen && (p[alen - 1] == ' ' || p[alen - 1] == '\t')) --alen;
+  const char *mstart = dot + 1;
+  size_t mlen = (size_t)((p + len) - mstart);
+  while (mlen && (*mstart == ' ' || *mstart == '\t')) { ++mstart; --mlen; }
+  uint32_t use_mod = dyn_source_module_at(s, start);
+  uint32_t target = dyn_source_module_alias(s, use_mod, p, alen);
+  if (target == UINT32_MAX) return false;
+  *out_mod = target;
+  *out_name = mstart;
+  *out_len = mlen;
   return true;
+}
+const char *dyn_source_module_symbol_path(const DynSource *s, uint32_t mod_id) {
+  if (!s || mod_id >= s->modules.count) return NULL;
+  const DynModuleInfo *m = &s->modules.modules[mod_id];
+  return m->is_root ? NULL : m->symbol_path;
 }
 void dyn_source_position(const DynSource *s, size_t byte, const char **path,
                          const char **original, size_t *original_length, size_t *original_offset) {
-  const char *text = s->original_text ? s->original_text : s->text;
-  size_t length = s->original_text ? s->original_length : s->length,
-         offset = byte;
-  *path = s->path;
-  /* Maps ascend and meet only at their ends: the first with end >= byte is
-     the only candidate. */
-  size_t lo = 0, hi = s->map_count;
-  while (lo < hi) {
-    size_t mid = lo + (hi - lo) / 2;
-    if (s->maps[mid].end < byte) lo = mid + 1; else hi = mid;
-  }
-  if (lo < s->map_count && byte >= s->maps[lo].start) {
-    const DynSourceMap *m = &s->maps[lo];
+  size_t mi = dyn_source_map_index(s, byte);
+  if (mi != SIZE_MAX) {
+    const DynSourceMap *m = &s->maps[mi];
     *path = m->path;
-    text = m->original_text;
-    length = m->original_length;
-    offset = byte - m->start;
-    source_span_offset(m->spans, m->span_count, byte - m->start, &offset);
+    *original = s->text + m->start;
+    *original_length = m->end - m->start;
+    *original_offset = byte - m->start;
+    return;
   }
-  if (!s->map_count && s->span_count) source_span_offset(s->spans, s->span_count, byte, &offset);
-  *original = text; *original_length = length; *original_offset = offset;
+  *path = s->path;
+  *original = s->text;
+  *original_length = s->length;
+  *original_offset = byte;
 }
-/* The bytes start..end as the program wrote them: module sources are
-   rewritten with mangled names, so the span is read back from the original.
-   Falls back to the rewritten text when the span crosses files. */
 const char *dyn_source_written(const DynSource *s, size_t start, size_t end, size_t *length) {
   *length = end > start ? end - start : 0;
-  if (end <= start) return s->text + start;
-  const char *path, *first_text, *last_text;
-  size_t first_length, first, last_length, last;
-  dyn_source_position(s, start, &path, &first_text, &first_length, &first);
-  dyn_source_position(s, end - 1, &path, &last_text, &last_length, &last);
-  if (first_text != last_text || last < first || last >= last_length) return s->text + start;
-  *length = last - first + 1;
-  return first_text + first;
+  return s->text + start;
 }
 bool dyn_source_in_prelude(const DynSource *s, size_t byte) {
   return s->map_count && byte < s->maps[0].start;
@@ -989,15 +1045,12 @@ void dyn_source_free(DynSource *s) {
   }
   free(s->path);
   free(s->text);
-  free(s->original_text);
-  free(s->spans);
   free(s->dependency_sources);
   for (size_t i = 0; i < s->map_count; ++i) {
     free(s->maps[i].path);
-    free(s->maps[i].original_text);
-    free(s->maps[i].spans);
   }
   free(s->maps);
+  dyn_module_table_free(&s->modules);
   memset(s, 0, sizeof(*s));
 }
 
@@ -1010,23 +1063,64 @@ static bool sdk_within(const char *root, const char *path) {
   if (n == 1 && root[0] == '/') return path[0] == '/';
   return !strncmp(root, path, n) && (path[n] == 0 || path[n] == '/');
 }
+static char *source_path_join_buf(const char *a, const char *b, char *buf, size_t cap, bool *heap) {
+  size_t an = strlen(a), bn = strlen(b);
+  bool slash = an && a[an - 1] != '/';
+  size_t need = an + (size_t)slash + bn + 1;
+  if (need <= cap) {
+    memcpy(buf, a, an);
+    if (slash) buf[an++] = '/';
+    memcpy(buf + an, b, bn + 1);
+    *heap = false;
+    return buf;
+  }
+  *heap = true;
+  return dyn_path_join(a, b);
+}
+static _Thread_local char cached_dyn_sdk_env[4096];
+static _Thread_local char cached_dyn_sdk_root[4096];
+static _Thread_local bool cached_dyn_sdk_valid;
 static char *resolve_configured_sdk(const char *path, bool *oom) {
   const char *configured = getenv("DYN_SDK");
   if (!configured || !*configured)
     return NULL;
-  char *root = realpath(configured, NULL);
-  if (!root)
+  const char *root = NULL;
+  char *owned_root = NULL;
+  size_t clen = strlen(configured);
+  if (cached_dyn_sdk_valid && clen < sizeof(cached_dyn_sdk_env) && !strcmp(cached_dyn_sdk_env, configured)) {
+    root = cached_dyn_sdk_root[0] ? cached_dyn_sdk_root : NULL;
+  } else {
+    owned_root = realpath(configured, NULL);
+    if (clen < sizeof(cached_dyn_sdk_env)) {
+      memcpy(cached_dyn_sdk_env, configured, clen + 1);
+      if (owned_root && strlen(owned_root) < sizeof(cached_dyn_sdk_root)) {
+        strcpy(cached_dyn_sdk_root, owned_root);
+        cached_dyn_sdk_valid = true;
+      } else if (!owned_root) {
+        cached_dyn_sdk_root[0] = 0;
+        cached_dyn_sdk_valid = true;
+      } else {
+        cached_dyn_sdk_valid = false;
+      }
+    }
+    root = owned_root;
+  }
+  if (!root) {
+    free(owned_root);
     return NULL;
-  char *candidate = dyn_path_join(root, path);
+  }
+  char stack_candidate[4096];
+  bool candidate_heap = false;
+  char *candidate = source_path_join_buf(root, path, stack_candidate, sizeof(stack_candidate), &candidate_heap);
   if (!candidate)
     *oom = true;
   char *result = candidate ? realpath(candidate, NULL) : NULL;
-  free(candidate);
+  if (candidate_heap) free(candidate);
   if (!result || !sdk_within(root, result)) {
     free(result);
     result = NULL;
   }
-  free(root);
+  free(owned_root);
   return result;
 }
 bool dyn_sdk_path(const char *path) {
@@ -1050,19 +1144,19 @@ bool dyn_sdk_path(const char *path) {
   }
   return true;
 }
-char *dyn_sdk_resolve(const char *path, bool *oom) {
-  if (!dyn_sdk_path(path)) return NULL;
-  char *configured = resolve_configured_sdk(path, oom);
-  if (configured)
-    return configured;
+static _Thread_local bool sdk_bases_ready;
+static _Thread_local char sdk_base_roots[4][4096];
+static _Thread_local size_t sdk_base_count;
+static void sdk_bases_init(void) {
+  if (sdk_bases_ready) return;
+  sdk_bases_ready = true;
+  sdk_base_count = 0;
   char executable[4096];
   ssize_t n = dyn_host_executable(executable, sizeof(executable) - 1);
-  if (n < 0)
-    return NULL;
+  if (n < 0) return;
   executable[n] = 0;
   char *slash = strrchr(executable, '/');
-  if (!slash)
-    return NULL;
+  if (!slash) return;
   *slash = 0;
   static const char *const bases[] = {"%s/../compiler", "%s/../sdk", "%s/..", "%s/../share/dyn"};
   for (size_t i = 0; i < sizeof(bases) / sizeof(bases[0]); ++i) {
@@ -1070,22 +1164,37 @@ char *dyn_sdk_resolve(const char *path, bool *oom) {
     if (snprintf(base_rel, sizeof(base_rel), bases[i], executable) >= (int)sizeof(base_rel))
       continue;
     char *base_root = realpath(base_rel, NULL);
-    if (!base_root)
-      continue;
-    char *candidate = dyn_path_join(base_root, path);
+    if (!base_root) continue;
+    size_t len = strlen(base_root);
+    if (len < sizeof(sdk_base_roots[0])) {
+      bool dup = false;
+      for (size_t j = 0; j < sdk_base_count; ++j)
+        if (!strcmp(sdk_base_roots[j], base_root)) { dup = true; break; }
+      if (!dup) memcpy(sdk_base_roots[sdk_base_count++], base_root, len + 1);
+    }
+    free(base_root);
+  }
+}
+char *dyn_sdk_resolve(const char *path, bool *oom) {
+  if (!dyn_sdk_path(path)) return NULL;
+  char *configured = resolve_configured_sdk(path, oom);
+  if (configured)
+    return configured;
+  sdk_bases_init();
+  for (size_t i = 0; i < sdk_base_count; ++i) {
+    const char *base_root = sdk_base_roots[i];
+    char stack_candidate[4096];
+    bool candidate_heap = false;
+    char *candidate = source_path_join_buf(base_root, path, stack_candidate, sizeof(stack_candidate), &candidate_heap);
     if (!candidate) {
       *oom = true;
-      free(base_root);
       return NULL;
     }
     char *found = realpath(candidate, NULL);
-    free(candidate);
-    if (found && sdk_within(base_root, found)) {
-      free(base_root);
+    if (candidate_heap) free(candidate);
+    if (found && sdk_within(base_root, found))
       return found;
-    }
     free(found);
-    free(base_root);
   }
   return NULL;
 }
@@ -1159,7 +1268,7 @@ static bool sdk_file_declares_pub(const char *file_path, const char *member, siz
     p += 3;
     for (;;) {
       while (*p == ' ' || *p == '\t') ++p;
-      static const char *const mods[] = {"nocopy", "packed", "distinct", "extern", "thread_local",
+      static const char *const mods[] = {"nocopy", "packed", "extern", "thread_local",
                                          "fn", "struct", "enum", "union", "type", "const"};
       bool skipped = false;
       for (size_t i = 0; i < sizeof(mods) / sizeof(mods[0]); ++i) {
@@ -1192,10 +1301,12 @@ static bool sdk_directory_declares_pub(const char *directory, const char *member
     size_t n = strlen(e->d_name);
     if (n <= 4 || strcmp(e->d_name + n - 4, ".dyn") != 0) continue;
     if (n > 9 && !strcmp(e->d_name + n - 9, "_test.dyn")) continue;
-    char *full = dyn_path_join(directory, e->d_name);
+    char stack_full[4096];
+    bool full_heap = false;
+    char *full = source_path_join_buf(directory, e->d_name, stack_full, sizeof(stack_full), &full_heap);
     if (full) {
       found = sdk_file_declares_pub(full, member, mlen);
-      free(full);
+      if (full_heap) free(full);
     }
   }
   closedir(d);
@@ -1286,7 +1397,9 @@ static void sdk_suggest_walk(SdkSuggestWalk *w, const char *dir, const char *mod
   if (!d) return;
   for (struct dirent *e; (e = readdir(d));) {
     if (e->d_name[0] == '.') continue;
-    char *child_dir = dyn_path_join(dir, e->d_name);
+    char stack_child[4096];
+    bool child_heap = false;
+    char *child_dir = source_path_join_buf(dir, e->d_name, stack_child, sizeof(stack_child), &child_heap);
     if (!child_dir) continue;
     if (dyn_path_is_directory(child_dir)) {
       char child_mod[256];
@@ -1294,7 +1407,7 @@ static void sdk_suggest_walk(SdkSuggestWalk *w, const char *dir, const char *mod
       if (n > 0 && (size_t)n < sizeof(child_mod))
         sdk_suggest_walk(w, child_dir, child_mod, depth + 1);
     }
-    free(child_dir);
+    if (child_heap) free(child_dir);
   }
   closedir(d);
 }

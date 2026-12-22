@@ -64,21 +64,18 @@ CASES = [
 def main():
  with tempfile.TemporaryDirectory(prefix='dyn-loop-bounds-') as directory:
   work=Path(directory)
-  for mode in ('ssa','tree'):
+  for mode,flags in (('ssa',['--release','--opt-level','3']),('debug',['--debug'])):
    # The helpers stay calls (main calls them on the right of ||, which
    # inlines): this checks each one's own code.
    env=dict(os.environ,DYN_SDK=str(ROOT),DYN_NO_INLINE='1')
-   env.pop('DYN_NO_SSA',None)
-   if mode=='tree': env['DYN_NO_SSA']='1'
    for name,body,panic in CASES:
     (work/'main.dyn').write_text(FUNCTIONS+'\nfn main() {\n'+body+'\nconsole.print("OK\\n")\n}\n')
     binary=work/'program'
-    build=subprocess.run([DYN,'build','--no-check-overflow',str(work),'--release','--opt-level','3','--no-cache','--quiet','--opt-remarks','--output',str(binary)],env=env,text=True,capture_output=True,timeout=120)
+    build=subprocess.run([DYN,'build','--no-check-overflow',str(work),*flags,'--no-cache','--quiet','--opt-remarks','--output',str(binary)],env=env,text=True,capture_output=True,timeout=120)
     assert build.returncode==0,(mode,name,build.stderr)
     if mode=='ssa' and name=='success':
      for function in ('loop_sum','reversed','false_edge','joined','equality','signed','changed','phi'):
       assert re.search(r'remark: '+function+r': SSA code generation,',build.stderr),build.stderr
-    elif mode=='tree': assert 'SSA code generation' not in build.stderr,build.stderr
     result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=10)
     if panic: assert result.returncode!=0 and 'index.ok' in result.stderr.lower() and result.stdout=='',(mode,name,result)
     else:

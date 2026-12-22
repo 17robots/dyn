@@ -37,7 +37,7 @@ static void check(unsigned mode, unsigned reg, int64_t immediate, Cond condition
  if(mode==1 || mode==4) { values[1].op=SO_CONST;values[1].slot=-1;values[1].aux=immediate; }
  if(mode==3) { values[0].op=SO_CONST;values[0].slot=-1;values[0].aux=immediate; }
  size_t start=ctx->text.n;
- Cond actual=ssa_compare_values(&e,0,1,condition);
+ Cond actual=ssa_compare_values(&e,0,1,condition,false);
  /* Folded forms begin directly with CMP, not a scratch reload. */
  if(mode==0) {
    unsigned opcode=ctx->text.data[start+1];

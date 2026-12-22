@@ -37,7 +37,7 @@ def test_slice4_native_and_modes():
     for flags in [
         [],
         ["--release"],
-        ["--check-overflow"],
+        [],
         ["--check-memory"],
         ["--race"],
     ]:
@@ -115,7 +115,7 @@ def test_negative_diagnostics():
         ("flt_bit", "fn main() {\n  a: f32x4\n  b: f32x4\n  _ = a & b\n}\n", "integer SIMD"),
         ("flt_not", "fn main() {\n  a: f32x4\n  _ = ~a\n}\n", "integer SIMD"),
         ("uns_neg", "fn main() {\n  a: u32x4\n  _ = -a\n}\n", "signed/float SIMD"),
-        ("reserved_256", "fn main() {\n  f32x8 := 1\n  _ = f32x8\n}\n", "reserved for a vector type"),
+        ("reserved_128", "fn main() {\n  f32x4 := 1\n  _ = f32x4\n}\n", "reserved for a vector type"),
     ]
     with tempfile.TemporaryDirectory() as td:
         for name, src, needle in cases:

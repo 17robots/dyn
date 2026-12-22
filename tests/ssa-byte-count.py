@@ -242,24 +242,24 @@ fn main() { if oracle()!=0 { #panic("byte count oracle") } }
 ''')
     (work / 'oracle.c').write_text(C)
     outcomes = {}
-    for mode in ('ssa', 'tree', 'o2'):
-        env = dict(os.environ, DYN_NO_SSA='1' if mode == 'tree' else '0')
+    for mode in ('ssa', 'debug', 'o2'):
         for failure in range(1):
             obj = work / f'oracle-{failure}.o'
             p = run([os.environ.get('CC', 'cc'), '-O2', '-ffreestanding', '-fno-stack-protector', f'-DFAIL={failure}', '-c', work / 'oracle.c', '-o', obj])
             assert p.returncode == 0, p.stderr
             binary = work / f'{mode}-{failure}'
-            p = run([DYN, 'build', project, '--release', '--opt-level', '2' if mode == 'o2' else '3', '--cpu', 'generic', '--no-cache', '--opt-remarks', '--emit-object', '--link', obj, '--output', binary], env=env)
+            flags = ['--debug'] if mode == 'debug' else ['--release', '--opt-level', '2' if mode == 'o2' else '3']
+            p = run([DYN, 'build', project, *flags, '--cpu', 'generic', '--no-cache', '--opt-remarks', '--emit-object', '--link', obj, '--output', binary])
             assert p.returncode == 0, (mode, failure, p.stdout, p.stderr)
             if failure == 0:
                 selected = set(re.findall(r'remark: (\w+): vectorized byte predicate count', p.stderr))
                 expected = {'count_eq', 'count_lt', 'count_usize', 'count_union', 'count_rounds', 'count_live', 'count_low', 'count_high', 'count_duplicate'}
                 expected |= set(INVERSE_PREDICATES) | {'count_inverse_live', 'rejected_wrap'}
-                # Plain --release (o2) vectorizes as O3 does; the tree backend never does.
-                assert selected == (set() if mode == 'tree' else expected), (mode, selected, p.stderr)
+                # Plain --release (o2) vectorizes as O3 does; debug builds do not.
+                assert selected == (set() if mode == 'debug' else expected), (mode, selected, p.stderr)
                 asm = run(['objdump', '-d', '-Mintel', str(binary) + '.o'])
                 assert asm.returncode == 0, asm.stderr
-                assert ('psadbw' in asm.stdout) == (mode != 'tree'), mode
+                assert ('psadbw' in asm.stdout) == (mode != 'debug'), mode
                 if mode == 'ssa':
                     union = re.search(r'<count_union>:\n(.*?)(?=\n[0-9a-f]+ <|\Z)', asm.stdout, re.S)
                     assert union, asm.stdout
@@ -277,9 +277,9 @@ fn main() { if oracle()!=0 { #panic("byte count oracle") } }
                 assert p.returncode == 101 and 'overflow' in p.stdout + p.stderr, (mode, failure, p.returncode, p.stdout, p.stderr)
         print(f'PASS byte count {mode}: predicates, exact extents, page tails, live FP, rounds, near-overflow, precise overflow')
     for failure in range(1):
-        assert outcomes['ssa', failure] == outcomes['tree', failure], (failure, outcomes)
+        assert outcomes['ssa', failure] == outcomes['debug', failure], (failure, outcomes)
         assert outcomes['ssa', failure] == outcomes['o2', failure], (failure, outcomes)
-    print('PASS byte count admission controls and exact SSA/tree overflow diagnostics')
+    print('PASS byte count admission controls and exact SSA/debug overflow diagnostics')
     budget_project = work / 'budget'
     budget_project.mkdir()
     (budget_project / 'main.dyn').write_text('''extern fn effect(value:u8) bool
@@ -293,7 +293,7 @@ pub fn rejected_proof_budget(p:*const u8,n:usize,rounds:usize) u64 {
  return count
 }
 ''')
-    p = run([DYN, 'build', budget_project, '--release', '--opt-level', '3', '--cpu', 'generic', '--no-cache', '--opt-remarks', '--shared', '--emit-object', '--output', work / 'budget.so'], env=dict(os.environ, DYN_NO_SSA='0'))
+    p = run([DYN, 'build', budget_project, '--release', '--opt-level', '3', '--cpu', 'generic', '--no-cache', '--opt-remarks', '--shared', '--emit-object', '--output', work / 'budget.so'])
     assert p.returncode == 0, (p.stdout, p.stderr)
     assert 'vectorized byte predicate count' not in p.stderr, p.stderr
     assert 'rejected_proof_budget: SSA code generation' in p.stderr, p.stderr
@@ -315,14 +315,15 @@ static long long call6(long long n,long long a,long long b,long long c,long long
         portable = C[:begin] + adapter + C[end:]
         portable = re.sub(r'(?<!long )\blong\b(?! long)', 'long long', portable)
         (work / 'windows.c').write_text(portable)
-        for mode in ('ssa', 'tree'):
-            env = dict(os.environ, DYN_NO_SSA='1' if mode == 'tree' else '0', WINEDEBUG='-all')
+        for mode in ('ssa', 'debug'):
+            env = dict(os.environ, WINEDEBUG='-all')
             for failure in range(1):
                 obj = work / f'windows-{failure}.o'
                 p = run([clang, '--target=x86_64-pc-windows-msvc', '-O2', '-ffreestanding', '-fno-stack-protector', f'-DFAIL={failure}', '-c', work / 'windows.c', '-o', obj])
                 assert p.returncode == 0, p.stderr
                 binary = work / f'windows-{mode}-{failure}.exe'
-                p = run([DYN, 'build', project, '--target', 'x86_64-windows', '--release', '--opt-level', '3', '--cpu', 'generic', '--no-cache', '--opt-remarks', '--link', obj, '--output', binary], env=env)
+                flags = ['--debug'] if mode == 'debug' else ['--release', '--opt-level', '3']
+                p = run([DYN, 'build', project, '--target', 'x86_64-windows', *flags, '--cpu', 'generic', '--no-cache', '--opt-remarks', '--link', obj, '--output', binary], env=env)
                 assert p.returncode == 0, (mode, p.stdout, p.stderr)
                 selected = set(re.findall(r'remark: (\w+): vectorized byte predicate count', p.stderr))
                 assert selected == (expected if mode == 'ssa' else set()), (mode, selected)

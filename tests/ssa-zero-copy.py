@@ -112,23 +112,21 @@ def run(work):
     for target,runner in targets:
         guard=target=='host' and platform.system()=='Linux' and platform.machine()=='x86_64'
         (project/'main.dyn').write_text(source(guard))
-        modes=['ssa','tree']
-        for mode in modes:
+        for mode,flags in (('release',['--release','--opt-level','2','--opt-remarks']),('debug',['--debug'])):
             output=work/(target+'-'+mode)
-            env=dict(os.environ,DYN_NO_SSA='1' if mode=='tree' else '0')
-            command=[DYN,'build',str(project),'--release','--opt-level','2','--no-cache','--quiet','--opt-remarks','--output',str(output)]
+            command=[DYN,'build',str(project),*flags,'--no-cache','--quiet','--output',str(output)]
             if target!='host':command += ['--target',target]
-            result=subprocess.run(command,cwd=ROOT,env=env,capture_output=True,timeout=120)
+            result=subprocess.run(command,cwd=ROOT,capture_output=True,timeout=120)
             assert result.returncode==0,result.stderr
             (work/(output.name+'.build.log')).write_bytes(result.stderr)
-            if mode=='ssa':
+            if mode=='release':
                 # zero64 compiles with SSA on its own, or inlined into main
                 # when main's budget lets every call of it expand.
                 assert b'remark: zero64: SSA code generation,' in result.stderr or (
                     b'zero64: tree emitter' not in result.stderr and b'remark: main: SSA code generation,' in result.stderr),result.stderr
             result=subprocess.run([*runner,str(output)],capture_output=True,timeout=15)
             assert result.returncode==0 and result.stdout.replace(b'\r\n',b'\n')==b'ZERO COPY PASS\n',(target,mode,result.returncode,result.stdout,result.stderr)
-            if target=='host' and mode=='ssa' and guard:
+            if target=='host' and mode=='release' and guard:
                 (work/'fixed.asm').write_text(shape(output))
             print('PASS zero copy',target,mode,flush=True)
     baseline=os.environ.get('DYN_ZERO_BASELINE')

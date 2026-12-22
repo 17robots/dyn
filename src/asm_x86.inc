@@ -924,7 +924,8 @@ static size_t x86_size(const AsmInstruction *in, const AsmHoleValue *v, int64_t 
     if (distance == 0 || (distance - 2 >= -128 && distance - 2 <= 127)) return 2;
     return in->entry->format == X_JMP ? 5 : 6;
   }
-  AsmOutput scratch = {0};
+  unsigned char buf[32];
+  AsmOutput scratch = {.bytes = buf, .capacity = sizeof(buf), .borrowed = true};
   char error[64];
   x86_encode_into(in, v, 0, true, &scratch, error, sizeof(error), true);
   size_t n = scratch.count;

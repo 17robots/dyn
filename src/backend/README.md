@@ -17,7 +17,7 @@ Wasm output is written by `src/codegen_wasm.c`, not by this backend.
 | File | Contents |
 | --- | --- |
 | `compiler.c` | Entry point used by the compiler (`dyn_native_object`) |
-| `driver.c` | Tree emitter: functions, statements, expressions, calls, runtime checks, defers |
+| `driver.c` | Object layout, ELF/COFF/Mach-O emission, ABI/frame layout, DWARF/trace wiring, runtime helpers |
 | `ssa.inc` | SSA code generation: construction, optimization, register allocation, x86-64 emission |
 | `ssa_a64.inc` | AArch64 emission for SSA code generation |
 | `ssa_rv64.inc` | RISC-V64 emission for SSA code generation |
@@ -26,8 +26,7 @@ Wasm output is written by `src/codegen_wasm.c`, not by this backend.
 | `rv64.inc` | RISC-V64 encodings |
 | `rv32.inc` | RISC-V32: the 64-bit register model as register pairs, ILP32D calls |
 | `t32.inc` | Thumb-2 (ARMv7E-M with FPv5-D16): the same 32-bit model, AAPCS-VFP calls |
-| `allocation.inc` | Linear-scan allocation of integer locals to callee-saved registers |
-| `vector.inc` | Fixed-bound elementwise integer loops |
+| `ssa_32.inc` | Paired-register 32-bit SSA lowering (RV32 / Thumb-2) |
 | `reachability.inc` | Removal of private functions that nothing references |
 | `coff.inc`, `macho.inc` | Translation of the ELF-form symbols and relocations |
 | `dwarf.c`, `dwarf.h` | Line, frame and variable debug information |
@@ -37,9 +36,9 @@ Wasm output is written by `src/codegen_wasm.c`, not by this backend.
 
 ## Code generation
 
-Optimized builds for x86-64 and AArch64 Linux and macOS, RISC-V64 Linux and
-Windows x86-64 and ARM64 use
-SSA code generation (`ssa.inc`), modeled on Go's compiler. Each function is
+All native targets (x86-64, AArch64, RISC-V64, RISC-V32, and Thumb-2) across
+debug, `-O1`, `-O2`, and `-O3` builds use the unified
+SSA code generation pipeline (`ssa.inc`), modeled on Go's compiler. Each function is
 built into SSA form while walking the IR (Braun et al.), then optimized:
 constant folding, dominator-based CSE that also removes repeated checks, a
 local load reuse pass that shares identical typed reads within one block until
@@ -116,9 +115,7 @@ budget (`inline_growth`), and a function that tests for
 its slow path first expands only the test and its fast path, calling
 itself on the slow one (`inline_partial`). Small leaf
 functions inside loops are inlined under a separate size budget at O2; their
-arguments are captured once, and constant subtrees are shared. Runtime checks
-retain their originating callee through inlining, including tree fallback and
-cleanup. Linear-scan register allocation runs over all values, with clobber-aware live intervals and hints that coalesce
+arguments are captured once, and constant subtrees are shared. Runtime checks retain their originating callee through inlining and cleanup. Linear-scan register allocation runs over all values, with clobber-aware live intervals and hints that coalesce
 moves. Before allocation, an extension whose uses read only the bits it
 keeps is dropped (`ssa_drop_extensions`), and on x86-64 an `and` with a
 32-bit mask tested against zero becomes one `test` (`ssa_fuse`). A value
@@ -139,23 +136,20 @@ caller-saved registers, then the callee-saved ones the allocator uses; `ssa_asm_
 chooses again once the function is simplified, so an input stays in the
 register it is already in (a parameter's) and a returned output takes the
 result register. A cloned `SO_ASM` (unswitching, self-inlining) copies its
-list and its record. The tree emitter pushes the inputs, places the block
-with the values in abstract registers and stores the outputs to their
-frame words. A call of an asm-only function whose block ends in `ret` (the system call
+list and its record. A call of an asm-only function whose block ends in `ret` (the system call
 stubs) becomes such an `SO_ASM` too (`ssa_asm_call`): its inputs are fixed
 to the argument registers, its output is the result register, and the
 encoder leaves out the `ret` (`SsaAsm.lines`). `core/sync/atomic`,
 `core/arch` and the RISC-V mmio fences are
 `#asm` in the library; no code generator knows them by name.
 
-RISC-V32 always uses the tree emitter. Each model register is a pair of
+RISC-V32 lowers SSA functions through `ssa_32.inc` and `rv32.inc`. Each model register is a pair of
 32-bit registers (low words where RV64 keeps the value, high words in s2-s9),
 so every operation keeps its 64-bit meaning; `usize` and pointers are 32 bits
 in memory and are normalized like `u32`. Division, checked multiplication and
 64-bit integer/float conversion call helpers in the start runtime.
 
-Thumb-2 (`thumbv7em-none`) uses the same 32-bit model, also only through the
-tree emitter. ARMv7-M has twelve free core registers, too few for sixteen
+Thumb-2 (`thumbv7em-none`) uses the same 32-bit SSA model (`ssa_32.inc` + `t32.inc`). ARMv7-M has twelve free core registers, too few for sixteen
 words, so the low words and the high words of A and C stay in core registers
 and the other high words in callee-saved VFP registers (s16-s21). The frame
 pointer r11 is biased by 4092 so one 12-bit offset reaches most locals.
@@ -189,26 +183,23 @@ pc-to-line rows and `function (path:` labels, with the target's frame layout
 before cleanups unwind them (`runtime/support/trace.dyn`), and a memory fault
 walks from the faulting instruction in the signal or exception context.
 
-A function the SSA path cannot build yet falls back to the tree emitter;
-`--opt-remarks` reports the line of `ssa.inc` that stopped it. Debug builds
-on the 64-bit targets also use SSA code generation, without the optimizing
-passes: every local stays in its frame slot (DWARF variables with lexical
-scopes), each statement gets a line row, emission runs once with long
-branches, and two preparation workers keep
-emission fed. Each worker prepares a fixed share of the functions with its
-own pool of arena chunks, so a build's heap calls do not depend on thread
-timing. Debug builds on RV32 and Thumb use the tree emitter. Windows ARM64 SSA reserves callee-saved GP registers
-and spills values that cross calls, so it can reuse the canonical Windows
-unwind records and stack probing. `DYN_NO_SSA=1` selects the tree
-emitter everywhere. SSA code
-keeps the runtime checks, their order and their messages, so both paths
-produce the same output; `tests/native-ssa.py` checks that across targets.
+Debug builds across all native targets use the same SSA pipeline without the
+optimizing passes: locals and synthetic control-flow temporaries stay in frame
+slots (emitting zero `SO_PHI` values), each statement gets a line row, a fast
+block-local allocator (`ssa_debug_allocate`) replaces global linear-scan
+allocation on 64-bit targets, and emission runs once with long branches. `-O1`
+runs a lightweight SSA pass subset; `-O2`/`-O3` run the full optimization
+pipeline. Parallel preparation/emission workers use per-worker shards and arena
+pools (`ssa_pipeline_*`), then merge deterministically into the object on the
+driver thread. Windows ARM64 SSA reserves callee-saved GP registers and spills
+values that cross calls, so it can reuse the canonical Windows unwind records
+and stack probing. SSA code keeps runtime checks, their order, and their
+messages consistent across debug and optimized builds; `tests/native-ssa.py`
+checks that across targets.
 
-`driver.c` emits named operations from the target `.inc` file over a small
-register model: an accumulator, a descriptor word, an operand register, scratch
-and copy registers, the frame pointer and an expression stack. AArch64 pushes
-are 16 bytes so SP stays aligned. In release builds, integer locals that never
-escape and do not live across deferred cleanup move to callee-saved registers.
+`driver.c` owns object layout, constant/global placement, ELF/COFF/Mach-O
+serialization, DWARF/trace wiring, ABI layout helpers, and shared target
+instruction primitives from the target `.inc` files.
 
 Runtime-check failures share one failure path per check kind and originating
 function; later checks with the same origin branch to it. In release code a
@@ -288,7 +279,7 @@ From the compiler directory:
 - `tools/backend/feature-contracts.py` and `global-contracts.py` cover enums,
   `any`, variadics, globals, initializers and shared constructors.
 - `tests/native-ssa.py` checks division by constants against hardware
-  division and compares SSA and tree-emitter output on x86-64 and AArch64.
+  division and compares optimized and debug SSA output on x86-64 and AArch64.
 - `tools/bench/run.py` times five kernels against `cc -O2` and Go.
 - `tools/backend/object-hashes.py --compare` checks that a refactor leaves
   emitted objects byte-identical.

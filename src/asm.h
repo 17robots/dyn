@@ -143,6 +143,7 @@ typedef struct {
   AsmFixup *fixups;
   size_t fixup_count, fixup_capacity;
   bool failed;
+  bool borrowed;
 } AsmOutput;
 
 AsmArch asm_arch_for(const char *target_arch);

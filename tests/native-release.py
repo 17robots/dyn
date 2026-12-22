@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-native-release-') as directory:
     for ty, expression, expected in cases:
         source.write_text(f'fn value() {ty} {{ return {expression} }}\n'
                           f'fn main() {{ if value() != {expected} {{ #panic("constant folding") }} }}\n')
-        subprocess.run([str(DYN), 'build', str(root), '--backend', 'native', '--release',
+        subprocess.run([str(DYN), 'build', str(root), '--release',
                         '--no-cache', '--quiet', '--output', str(output)], check=True)
         subprocess.run([str(output)], check=True)
     # Runtime overflow wraps at the type's width once --no-check-overflow
@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-native-release-') as directory:
     source.write_text('''fn value(start: u8) u8 { return start + 10 }
 fn main() { if value(250) != 4 { #panic("wrap") } }
 ''')
-    subprocess.run([str(DYN), 'build', str(root), '--backend', 'native', '--release', '--no-check-overflow',
+    subprocess.run([str(DYN), 'build', str(root), '--release', '--no-check-overflow',
                     '--no-cache', '--quiet', '--output', str(output)], check=True)
     subprocess.run([str(output)], check=True)
 print('PASS native release literal folding, integer boundaries and wrapping')

@@ -17,7 +17,7 @@ use "core/panic"
 use "core/encoding/json"
 use "std/console"
 
-distinct type Port = u16
+type Port = u16
 
 enum Role {
   Viewer,

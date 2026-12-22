@@ -1,6 +1,6 @@
 Chapter 07: Strings, collections and sorting
 
-Built on `examples/06-ledger`, an expense report computed from CSV data. Now that you know how regions work, this chapter introduces Dyn's everyday data structures: byte slices vs `strings.Builder`, built-in `[..]T` dynamic arrays, built-in `map[K]V` hash maps, `distinct type`, and sorting with function values.
+Built on `examples/06-ledger`, an expense report computed from CSV data. Now that you know how regions work, this chapter introduces Dyn's everyday data structures: byte slices vs `strings.Builder`, built-in `[..]T` dynamic arrays, built-in `map[K]V` hash maps, wrapper structs, and sorting with function values.
 
 # Byte slices, strings and collections
 In Dyn, text is a plain byte slice (`[]const u8` or `str`): there is no hidden heap-allocated `String` class. Choose the lightest tool for the job:
@@ -15,27 +15,28 @@ In Dyn, text is a plain byte slice (`[]const u8` or `str`): there is no hidden h
 
 > Tip: `[..]T` and `map[K]V` are `nocopy`, start empty with zero allocation, bind to the active `region` on first insert, and are reclaimed automatically at `}`. Call `#reserve(&xs, n)` or `#reserve(&m, n)` up front when you know the count.
 
-# Distinct types, maps and sorting
-`distinct type Cents = i64` creates a brand-new type backed by `i64` so money amounts can never accidentally mix with raw integers or counts. Functions are ordinary values too, so `sort.sort_by` accepts a plain comparator function directly.
+# Wrapper structs, maps and sorting
+`struct Cents { raw: i64 }` creates a nominal wrapper type so money amounts can never accidentally mix with raw integers or counts. Functions are ordinary values too, so `sort.sort_by` accepts a plain comparator function directly.
 
 ```dyn
 use "core/sort"
 use "std/console"
 
-distinct type Cents = i64
+struct Cents {
+  raw: i64,
+}
 
 struct Row {
   name: []const u8,
   total: Cents,
 }
 
-// Crossing into a distinct type takes an explicit cast.
 fn cents(amount: i64) Cents {
-  return #cast(Cents, amount)
+  return .{ raw: amount }
 }
 
 fn larger(a: Row, b: Row) bool {
-  return a.total > b.total
+  return a.total.raw > b.total.raw
 }
 
 fn main() {
@@ -48,7 +49,7 @@ fn main() {
       .{ name: "books", total: cents(2400) },
     ]
     for row in spent {
-      #upsert(&totals, row.name, 0).* += row.total
+      #upsert(&totals, row.name, .{}).raw += row.total.raw
     }
 
     rows: [..]Row
@@ -58,18 +59,18 @@ fn main() {
     }
     sort.sort_by(rows[..], larger)
     for row in rows {
-      console.println("{} {}", row.name, #cast(i64, row.total))
+      console.println("{} {}", row.name, row.total.raw)
     }
   }
 }
 ```
 
 # Walking through it
-## Type safety with distinct type
-Unlike a transparent alias (`type Bytes = []const u8`), `distinct type Cents = i64` forbids passing a raw `i64` where `Cents` is expected, while still letting two `Cents` values be added (`.* += row.total`) or compared (`a.total > b.total`). Untyped numeric literals still work directly (`total: Cents = 0`, `row.total > 0`); only an already-typed `i64` requires `#cast`.
+## Type safety with a wrapper struct
+Unlike a transparent alias (`type Bytes = []const u8`), `struct Cents { raw: i64 }` forbids passing a raw `i64` where `Cents` is expected, with zero runtime overhead and no extra language syntax.
 
 ## Updating map entries in place
-`totals: map[[]const u8]Cents` binds to the active region on first insert, with built-in byte-slice hashing and equality. `#upsert(&totals, row.name, 0)` returns a `*Cents` pointer to the category's total, inserting `0` when absent, so each row takes one lookup. `totals["food"]` returns `Cents!` and fails when absent: `totals["food"] catch 0`.
+`totals: map[[]const u8]Cents` binds to the active region on first insert, with built-in byte-slice hashing and equality. `#upsert(&totals, row.name, Cents{})` returns a `*Cents` pointer to the category's total, inserting zero when absent, so each row takes one lookup. `totals["food"]` returns `Cents!` and fails when absent: `totals["food"] catch Cents{}`.
 
 ## Who owns what
 A `map[str]V` copies string keys into its region on insert, so a key can come from a buffer you overwrite next. Both `totals` and `rows` live in the same `region`, and everything they allocate disappears together at `}`.

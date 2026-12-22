@@ -112,12 +112,6 @@ def remark_controls(names):
         except AssertionError:
             continue
         raise AssertionError(('missing named SSA remark accepted', name))
-    c.check_remarks('', 'tree', names)
-    try:
-        c.check_remarks('\n'.join(lines), 'tree', names)
-    except AssertionError:
-        return
-    raise AssertionError('tree accepted SSA remarks')
 
 
 def fixtures():
@@ -367,15 +361,11 @@ def build_run(work, source, oracle, names, expected, target, flags, qemu, board,
                     '-O2', '-c', str(work/'oracle.c'), '-o', str(obj)], check=True, timeout=120)
     if target.startswith('thumb'):
         b.arm_addends(obj)
-    for mode in ('ssa', 'tree'):
-        env = dict(os.environ)
-        env.pop('DYN_NO_SSA', None)
-        if mode == 'tree':
-            env['DYN_NO_SSA'] = '1'
+    for mode, opt_flags in (('ssa', ['--release']), ('o1', ['--release', '--opt-level', '1'])):
         image = work/(mode+'.elf')
-        result = subprocess.run([b.DYN, 'build', '--no-check-overflow', str(work), '--release', '--target', target,
+        result = subprocess.run([b.DYN, 'build', '--no-check-overflow', str(work), *opt_flags, '--target', target,
             '--no-cache', '--opt-remarks', '--output', str(image), '--link', str(obj)],
-            env=env, capture_output=True, text=True, timeout=120)
+            env=os.environ, capture_output=True, text=True, timeout=120)
         log = result.stdout + result.stderr
         assert result.returncode == 0, (target, work.name, mode, log[-8000:])
         c.check_remarks(log, mode, names)

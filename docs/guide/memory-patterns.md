@@ -125,11 +125,10 @@ fn main() {
 }
 ```
 
-## Bounded growth, adoption, and struct-owned regions
+## Bounded growth and struct-owned regions
 
-`limit:` caps total backing bytes across all blocks of a region. `#adopt(&outer, &inner)` splices
-`inner`'s blocks onto `outer` in O(1) time without copying, leaving `inner` empty. Struct-owned
-`mem: region` fields release automatically when the struct leaves scope, is overwritten, or is
+`limit:` caps total backing bytes across all blocks of a region. Struct-owned
+`mem: region` fields move in O(1) via `#take` and release automatically when the struct leaves scope, is overwritten, or is
 deleted from a container.
 
 ```dyn
@@ -155,13 +154,13 @@ fn main() {
   doc := make_doc("notes")
   if doc.title != "notes" || doc.lines.len != 2 { #panic("doc") }
 
-  // Build in a staging region and splice its blocks into `target` in O(1).
-  target: Document
+  // Build in a staging struct and transfer ownership in O(1) with #take.
   staging: Document
   in staging.mem {
     staging.title = #clone("staged")
   }
-  #adopt(&target.mem, &staging.mem)
+  target := #take(&staging)
+  if target.title != "staged" { #panic("staged") }
 }
 ```
 

@@ -222,19 +222,75 @@ pub fn read_text(path: str) str!io.IoErr in region {
 // Capacity if the file is larger than maximum.
 pub fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out {
   try usable(file)
+  unknown: Metadata
+  info := file_metadata(file) catch unknown
+  if is_file(info) && info.size != 0 && info.size <= maximum {
+    // Fast path for regular files with known size: read directly into `out` to
+    // avoid allocating/unmapping a scratch region and cloning the entire buffer.
+    hint := #cast(usize, info.size)
+    direct := #alloc([]u8, hint)
+    total: usize = 0
+    for total < hint {
+      capacity := hint - total
+      if capacity > 1048576 {
+        capacity = 1048576
+      }
+      part := try read(file, direct[total..total + capacity])
+      if part == 0 {
+        if total == 0 {
+          empty: []u8
+          return empty
+        }
+        return direct[..total]
+      }
+      total += part
+    }
+    probe: [1]u8
+    extra := try read(file, probe[..])
+    if extra == 0 { return direct[..total] }
+    if total == maximum { fail .Capacity }
+    region scratch {
+      wanted := maximum
+      if total <= maximum / 2 {
+        wanted = total * 2
+      }
+      output := #alloc([]u8, wanted)
+      _ = slice.copy(output, direct[..total])
+      output[total] = probe[0]
+      total += 1
+      for {
+        capacity := output.len - total
+        if capacity > 1048576 {
+          capacity = 1048576
+        }
+        if capacity == 0 {
+          p2: [1]u8
+          e2 := try read(file, p2[..])
+          if e2 == 0 { break }
+          if total == maximum { fail .Capacity }
+          w2 := maximum
+          if total <= maximum / 2 {
+            w2 = total * 2
+          }
+          next := #alloc([]u8, w2)
+          _ = slice.copy(next, output[..total])
+          output = next
+          output[total] = p2[0]
+          total += 1
+          continue
+        }
+        part := try read(file, output[total..total + capacity])
+        total += part
+        if part == 0 { break }
+      }
+      in out {
+        return #clone(output[..total])
+      }
+    }
+  }
   region scratch {
     output: []u8
     total: usize = 0
-    // Size the first allocation from the descriptor when it reports a length.
-    // The size is only a hint: growth and EOF probing still handle files that
-    // change length while being read, and pseudo files that report zero.
-    hint: usize = 0
-    unknown: Metadata
-    info := file_metadata(file) catch unknown
-    if is_file(info) && info.size != 0 && info.size <= maximum {
-      hint = #cast(usize, info.size)
-      output = #alloc([]u8, hint)
-    }
     for {
       capacity := output.len - total
       if capacity > 1048576 {
@@ -248,9 +304,7 @@ pub fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out {
         if extra == 0 { break }
         if total == maximum { fail .Capacity }
         wanted := maximum
-        if total == 0 && hint != 0 {
-          wanted = hint
-        } else if total == 0 {
+        if total == 0 {
           if wanted > 65536 {
             wanted = 65536
           }
@@ -719,7 +773,7 @@ pub fn truncate(path: str, length: usize) !io.IoErr {
 
 // A file written under a temporary name and renamed onto its destination
 // when committed, so the destination is never partly written.
-pub struct AtomicFile {
+pub nocopy struct AtomicFile {
   file: File,
   destination: str,
   temporary: str,

@@ -5,10 +5,10 @@
    names (tests/builtin-table.py checks that they agree). Removed builtins
    are not here: the parser reports each with its replacement.
 
-   kind: an expression (#cast), a statement (#assert, #panic), a `for`
-   iterable (#reverse) or a file directive (#target, #link). signature and
-   doc are plain text (the server escapes them); snippet is an LSP snippet. */
-typedef enum { DYN_BUILTIN_EXPRESSION, DYN_BUILTIN_STATEMENT, DYN_BUILTIN_ITERABLE, DYN_BUILTIN_DIRECTIVE } DynBuiltinKind;
+   kind: an expression (#cast), a statement (#assert, #panic) or a file
+   directive (#target, #link). signature and doc are plain text (the server
+   escapes them); snippet is an LSP snippet. */
+typedef enum { DYN_BUILTIN_EXPRESSION, DYN_BUILTIN_STATEMENT, DYN_BUILTIN_DIRECTIVE } DynBuiltinKind;
 typedef struct {
   const char *name;
   DynBuiltinKind kind;
@@ -20,7 +20,7 @@ static const DynBuiltin dyn_builtins[] = {
   {"#bitcast", DYN_BUILTIN_EXPRESSION, "#bitcast(type, value) -> type", "#bitcast(${1:type}, ${2:value})",
    "Reinterprets equal-sized compatible scalar bits without numeric conversion."},
   {"#wrapping", DYN_BUILTIN_EXPRESSION, "#wrapping(expression) -> same type", "#wrapping(${1:expression})",
-   "Integer arithmetic inside wraps, even under --check-overflow; for hashes, rotations and other code that means "
+   "Integer arithmetic inside wraps instead of panicking on overflow; for hashes, rotations and other code that means "
    "to wrap."},
   {"#sizeof", DYN_BUILTIN_EXPRESSION, "#sizeof(type_or_value) -> usize", "#sizeof(${1:type_or_value})",
    "Returns the compile-time size in bytes."},
@@ -46,8 +46,6 @@ static const DynBuiltin dyn_builtins[] = {
    "Fallibly allocates storage in the active region, failing on OOM or region limit."},
   {"#clear", DYN_BUILTIN_EXPRESSION, "#clear(&target)", "#clear(&${1:target})",
    "Resets a region or empties a dynamic container, keeping its backing storage."},
-  {"#adopt", DYN_BUILTIN_EXPRESSION, "#adopt(&outer, &inner)", "#adopt(&${1:outer}, &${2:inner})",
-   "Splices inner region's backing blocks onto outer in O(1), leaving inner empty."},
   {"#clone", DYN_BUILTIN_EXPRESSION, "#clone(value) -> same type", "#clone(${1:value})",
    "Copies a value's heap data into the active region."},
   {"#push", DYN_BUILTIN_EXPRESSION, "#push(&array, value)", "#push(&${1:xs}, ${2:value})",
@@ -64,8 +62,6 @@ static const DynBuiltin dyn_builtins[] = {
    "A compile-time check: the build fails when the constant condition is false."},
   {"#panic", DYN_BUILTIN_STATEMENT, "#panic(message: []const u8) -> never", "#panic(${1:message})",
    "Prints the message and a stack trace, runs the panic handler and ends the program; defers do not run."},
-  {"#reverse", DYN_BUILTIN_ITERABLE, "for item in #reverse(range_or_collection)", "#reverse(${1:range_or_collection})",
-   "Visits a range, array, or slice from its last value to its first."},
   {"#max", DYN_BUILTIN_EXPRESSION, "#max(integer_type) -> integer_type", "#max(${1:integer_type})",
    "Returns the largest value of the type, for this target's usize and isize."},
   {"#min", DYN_BUILTIN_EXPRESSION, "#min(integer_type) -> integer_type", "#min(${1:integer_type})",

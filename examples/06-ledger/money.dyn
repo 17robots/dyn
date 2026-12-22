@@ -1,22 +1,23 @@
-// Money as whole cents. A distinct type has i64's representation but is its
-// own type: a Cents never mixes with a plain i64, or with a count, by
-// accident. Converting either way takes an explicit #cast.
+// Money as whole cents. A single-field struct wraps i64 so Cents never mixes
+// with a plain i64, or with a count, by accident.
 
 use "core/bytes"
 use "core/fmt"
 use "core/parse"
 
-distinct type Cents = i64
+struct Cents {
+  raw: i64,
+}
 
 const MaxCents: i64 = 9223372036854775807
 const MinCents: i64 = -9223372036854775807 - 1
 
 fn checked_add_cents(a: Cents, b: Cents) Cents! {
-  av := #cast(i64, a)
-  bv := #cast(i64, b)
+  av := a.raw
+  bv := b.raw
   if bv > 0 && av > MaxCents - bv { fail }
   if bv < 0 && av < MinCents - bv { fail }
-  return #cast(Cents, av + bv)
+  return .{ raw: av + bv }
 }
 
 // "12", "12.5", "12.50" or "-3.25" as cents. Bad text fails with Invalid,
@@ -42,16 +43,16 @@ fn parse_cents(text: []const u8) Cents!parse.ParseErr {
   // A debug build checks every + and * for overflow; a release build wraps.
   // An amount this large is bad input, not a reason to crash, so test it.
   if whole > 1000000000000 { fail .TooLarge(0) }
-  cents := #cast(Cents, whole * 100 + fraction)
+  raw := #cast(i64, whole * 100 + fraction)
   if negative {
-    cents = -cents
+    raw = -raw
   }
-  return cents
+  return .{ raw: raw }
 }
 
 // 1234 as "12.34", into a sticky fmt.Buffer. Handles i64::MIN safely.
 fn write_cents(buffer: *fmt.Buffer, amount: Cents) {
-  value := #cast(i64, amount)
+  value := amount.raw
   magnitude: u64 = 0
   if value < 0 {
     fmt.write_byte(buffer, '-')

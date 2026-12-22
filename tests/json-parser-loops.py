@@ -9,7 +9,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve()
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
-ENV.pop('DYN_NO_SSA', None)
 
 
 def quote(data):
@@ -139,14 +138,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-json-parser-loops-') as temporary:
     project.mkdir()
     (project / 'main.dyn').write_text(source)
     for mode in ('--debug', '--release'):
-        for tree in (False, True):
-            env = dict(ENV)
-            if tree:
-                env['DYN_NO_SSA'] = '1'
-            output = work / ('out.exe' if os.name == 'nt' else 'out')
-            subprocess.run([str(DYN), 'build', str(project), '--no-cache', '--quiet',
-                            '--output', str(output), mode], cwd=ROOT, env=env,
-                           check=True, timeout=120)
-            subprocess.run([str(output)], env=env, check=True, timeout=30)
-            print('PASS JSON parser loops', mode[2:], 'tree' if tree else 'default',
-                  '256 byte classifications, numeric grammar, exact offsets, rollback and large bounds')
+        output = work / ('out.exe' if os.name == 'nt' else 'out')
+        subprocess.run([str(DYN), 'build', str(project), '--no-cache', '--quiet',
+                        '--output', str(output), mode], cwd=ROOT, env=ENV,
+                       check=True, timeout=120)
+        subprocess.run([str(output)], env=ENV, check=True, timeout=30)
+        print('PASS JSON parser loops', mode[2:],
+              '256 byte classifications, numeric grammar, exact offsets, rollback and large bounds')

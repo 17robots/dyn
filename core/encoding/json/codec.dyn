@@ -118,10 +118,6 @@ fn decode_member(value: *const Value, at: usize, type_id: u64, depth: usize) !pa
 fn decode_reflected_at(value: *const Value, at: usize, type_id: u64, depth: usize) !parse.ParseErr in region {
   if depth > MaxDepth { fail .TooLarge(0) }
   info := type_info_for(type_id)
-  if info.underlying_id != 0 {
-    try decode_member(value, at, info.underlying_id, depth + 1)
-    return
-  }
   case info.kind {
     .Struct => {
       if value.kind != .Object { fail .Invalid(0) }

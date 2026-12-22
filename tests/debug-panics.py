@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Debug panics, with SSA code generation and the tree emitter: the check
-message names the statement's file and line and, for an index, the index and
-the length; the stack trace, walked from frame pointers, names each caller's
-call line."""
+"""Debug panics: the check message names the statement's file and line and, for
+an index, the index and the length; the stack trace, walked from frame
+pointers, names each caller's call line."""
 import os
 from pathlib import Path
 import platform
@@ -45,24 +44,23 @@ with tempfile.TemporaryDirectory(prefix='dyn-debug-panics-') as directory:
     work = Path(directory)
     main = work / 'main.dyn'
     main.write_text(SOURCE)
-    for tree in ('0', '1'):
-        output = work / ('tree' if tree == '1' else 'ssa')
-        built = subprocess.run([DYN, 'build', '--no-cache', str(work), '--output', str(output)],
-                               capture_output=True, text=True, timeout=120, env={**os.environ, 'DYN_NO_SSA': tree})
-        assert built.returncode == 0, built.stderr
-        result = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
-        assert result.returncode == 101, result
-        lines = result.stderr.splitlines()
-        assert lines[0] == f'index out of bounds (index.ok) in get at {main}:6: index 9, length 4', (tree, lines)
-        assert lines[1:5] == ['stack trace:', f'  at get ({main}:6)', f'  at middle ({main}:11)',
-                              f'  at main ({main}:25)'], (tree, lines)
-        # A pending defer does not run on a failed check, and the report
-        # still carries the values.
-        result = subprocess.run([str(output), 'x'], capture_output=True, text=True, timeout=30)
-        expected = f'index out of bounds (index.ok) in cleaned at {main}:16: index 6, length 4'
-        assert result.stdout == '' and result.stderr.splitlines()[0] == expected, (tree, result)
-        assert result.stderr.splitlines()[1:4] == ['stack trace:', f'  at cleaned ({main}:16)',
-                                                   f'  at main ({main}:23)'], (tree, result)
+    output = work / 'ssa'
+    built = subprocess.run([DYN, 'build', '--no-cache', str(work), '--output', str(output)],
+                           capture_output=True, text=True, timeout=120)
+    assert built.returncode == 0, built.stderr
+    result = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 101, result
+    lines = result.stderr.splitlines()
+    assert lines[0] == f'index out of bounds (index.ok) in get at {main}:6: index 9, length 4', lines
+    assert lines[1:5] == ['stack trace:', f'  at get ({main}:6)', f'  at middle ({main}:11)',
+                          f'  at main ({main}:25)'], lines
+    # A pending defer does not run on a failed check, and the report
+    # still carries the values.
+    result = subprocess.run([str(output), 'x'], capture_output=True, text=True, timeout=30)
+    expected = f'index out of bounds (index.ok) in cleaned at {main}:16: index 6, length 4'
+    assert result.stdout == '' and result.stderr.splitlines()[0] == expected, result
+    assert result.stderr.splitlines()[1:4] == ['stack trace:', f'  at cleaned ({main}:16)',
+                                               f'  at main ({main}:23)'], result
 # A deep stack keeps its 48 innermost and 16 outermost frames and counts the
 # rest: deep's own failing line, its 70 recursive calls, then main.
 DEEP = '''use "std/console"
@@ -92,16 +90,15 @@ with tempfile.TemporaryDirectory(prefix='dyn-debug-deep-') as directory:
     work = Path(directory)
     main = work / 'main.dyn'
     main.write_text(DEEP)
-    for tree in ('0', '1'):
-        output = work / ('tree' if tree == '1' else 'ssa')
-        built = subprocess.run([DYN, 'build', '--no-cache', str(work), '--output', str(output)],
-                               capture_output=True, text=True, timeout=120, env={**os.environ, 'DYN_NO_SSA': tree})
-        assert built.returncode == 0, built.stderr
-        result = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
-        lines = result.stderr.splitlines()
-        assert result.returncode == 101 and result.stdout == '5050\n', (tree, result)
-        trace = lines[lines.index('stack trace:') + 1:]
-        recursive = f'  at deep ({main}:11)'
-        assert trace == [f'  at deep ({main}:9)'] + [recursive] * 47 + ['  ... 8 more frames'] + \
-            [recursive] * 15 + [f'  at main ({main}:21)'], (tree, lines)
-print('PASS debug panics: located checks, index and length, call lines in traces (SSA and tree)')
+    output = work / 'ssa'
+    built = subprocess.run([DYN, 'build', '--no-cache', str(work), '--output', str(output)],
+                           capture_output=True, text=True, timeout=120)
+    assert built.returncode == 0, built.stderr
+    result = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
+    lines = result.stderr.splitlines()
+    assert result.returncode == 101 and result.stdout == '5050\n', result
+    trace = lines[lines.index('stack trace:') + 1:]
+    recursive = f'  at deep ({main}:11)'
+    assert trace == [f'  at deep ({main}:9)'] + [recursive] * 47 + ['  ... 8 more frames'] + \
+        [recursive] * 15 + [f'  at main ({main}:21)'], lines
+print('PASS debug panics: located checks, index and length, call lines in traces')

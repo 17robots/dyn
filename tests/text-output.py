@@ -94,7 +94,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-text-') as directory:
     for target, triple in TARGETS:
         for release in (False, True):
             output = work/(target + ('-release' if release else '-debug'))
-            flags = ['--backend','native','--target',target,'--no-cache',
+            flags = ['--target',target,'--no-cache',
                      '--emit-object','--no-link','--output',output]
             if release:
                 flags += ['--release', '--debug-info']
@@ -112,8 +112,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-text-') as directory:
     blocked = work/'blocked.s'
     blocked.mkdir()
     (blocked/'sentinel').write_text('keep')
-    result = subprocess.run([DYN,'build',str(module),'--backend','native',
-                             '--emit-asm','--no-link','--output',str(work/'blocked')],
+    result = subprocess.run([DYN,'build',str(module),'--emit-asm','--no-link','--output',str(work/'blocked')],
                             env=env,cwd=ROOT,capture_output=True,text=True)
     assert result.returncode != 0
     assert (blocked/'sentinel').read_text() == 'keep'
@@ -122,8 +121,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-text-') as directory:
     sentinel = work/'preserved.s'
     sentinel.write_text('previous successful export\n')
     (module/'main.dyn').write_text('fn main( { invalid')
-    result = subprocess.run([DYN,'build',str(module),'--backend','native',
-                             '--emit-asm','--no-link','--output',str(work/'preserved')],
+    result = subprocess.run([DYN,'build',str(module),'--emit-asm','--no-link','--output',str(work/'preserved')],
                             env=env,cwd=ROOT,capture_output=True,text=True)
     assert result.returncode != 0
     assert sentinel.read_text() == 'previous successful export\n'

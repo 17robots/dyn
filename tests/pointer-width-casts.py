@@ -79,25 +79,17 @@ def main():
         for target, runner, bits in targets:
             program, names = source(bits)
             (work / 'main.dyn').write_text(program)
-            for mode in ('ssa', 'tree'):
-                env = dict(os.environ)
-                env.pop('DYN_NO_SSA', None)
-                if mode == 'tree':
-                    env['DYN_NO_SSA'] = '1'
+            for mode, flag in (('ssa', '--release'), ('debug', '--debug')):
                 image = work / 'program'
-                command = [DYN, 'build', str(work), '--release', '--no-cache', '--opt-remarks',
+                command = [DYN, 'build', str(work), flag, '--no-cache', '--opt-remarks',
                            '--output', str(image)]
                 if target:
                     command += ['--target', target]
-                built = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
+                built = subprocess.run(command, env=os.environ, capture_output=True, text=True, timeout=120)
                 log = built.stdout + built.stderr
                 assert built.returncode == 0, (target, mode, log)
-                if mode == 'tree':
-
-                    assert 'SSA code generation' not in log, log
-                else:
-                    for name in names:
-                        assert re.search(rf'^remark: {name}: SSA code generation,', log, re.MULTILINE), (name, log)
+                for name in names:
+                    assert re.search(rf'^remark: {name}: SSA code generation,', log, re.MULTILINE), (name, log)
                 run([*runner, str(image)])
                 print(f'PASS {target or "host64"} {mode}: {", ".join(names)}', flush=True)
 

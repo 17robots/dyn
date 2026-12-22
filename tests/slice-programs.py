@@ -13,7 +13,6 @@ ENV = {**os.environ, "DYN_SDK": str(ROOT)}
 TEST_MODULES = [
     "slice1-stdlib",
     "slice2a-align-union",
-    "slice2b-bitfields",
     "slice2c-wide-types",
     "slice3-tls-fiber-event",
 ]

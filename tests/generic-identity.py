@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-generic-identity-') as directory:
         (package / 'main.dyn').write_text('''use "alloc"
 pub struct Event { bytes: [''' + str(size) + ''']u64 }
 pub enum Mode { A, B }
-pub distinct type Id = u64
+pub struct Id { raw: u64 }
 type Transform = fn(Event) Event
 pub fn exercise() usize {
   region {

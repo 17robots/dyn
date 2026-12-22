@@ -72,12 +72,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-self-inline-') as temporary:
     expected = None
     for target, emulator in (('x86_64-linux', []), ('aarch64-linux', ['qemu-aarch64']),
                               ('riscv64-linux', ['qemu-riscv64']), ('x86_64-windows', ['wine'])):
-        for name, env in (('tree', {'DYN_NO_SSA': '1'}), ('ssa', {})):
+        for name, flags in (('debug', ['--debug']), ('release', ['--release', '--opt-remarks'])):
             program = Path(temporary) / f'{target}-{name}{".exe" if "windows" in target else ""}'
-            built = subprocess.run([DYN, 'build', '--no-check-overflow', str(source), '--release', '--target', target, '--no-cache', '--quiet',
-                                    '--opt-remarks', '--output', str(program)], capture_output=True, text=True, check=True,
-                                   timeout=120, env={**os.environ, **env})
-            if name == 'ssa':
+            built = subprocess.run([DYN, 'build', '--no-check-overflow', str(source), *flags, '--target', target, '--no-cache', '--quiet',
+                                    '--output', str(program)], capture_output=True, text=True, check=True,
+                                   timeout=120)
+            if name == 'release':
                 for function in (*INLINED, 'scaled'):
                     remark = f'remark: {function}: recursive call inlined'
                     assert (remark in built.stderr) == (function in INLINED), (target, function, built.stderr)
@@ -89,4 +89,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-self-inline-') as temporary:
             output = result.stdout.replace('\r\n', '\n')
             expected = expected or output
             assert output == expected, (target, name, output, expected)
-print('PASS self inline: accumulated recursion inlines into itself; outputs match the tree emitter on every target')
+print('PASS self inline: accumulated recursion inlines into itself; outputs match debug builds on every target')

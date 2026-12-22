@@ -176,13 +176,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-cross-runtime-') as temporary:
             for mode in ('debug', 'release'):
                 source.write_text('pub fn calculate(value: f64) f64 { return value % 2.0 }\n')
                 shared = root / (target + '-' + mode + '-shared')
-                run([compiler, 'build', project, '--target', target, '--backend', 'native',
-                     '--' + mode, '--shared', '--no-cache', '--jobs', '1', '--output', shared], env=environment)
+                run([compiler, 'build', project, '--target', target, '--' + mode, '--shared', '--no-cache', '--jobs', '1', '--output', shared], env=environment)
                 for name, text in (('success', success), ('panic', panic)):
                     source.write_text(text)
                     output = root / (target + '-' + mode + '-' + name + ('.exe' if target.endswith('windows') else ''))
-                    run([compiler, 'build', project, '--target', target, '--backend', 'native',
-                         '--' + mode, '--no-cache', '--jobs', '1', '--output', output], env=environment)
+                    run([compiler, 'build', project, '--target', target, '--' + mode, '--no-cache', '--jobs', '1', '--output', output], env=environment)
                     runner = [] if target == host_target else [rv_qemu] if target == 'riscv64-linux' and rv_qemu else [qemu] if target == 'aarch64-linux' and qemu else None
                     if runner is not None:
                         result = subprocess.run([*runner, str(output)], text=True, capture_output=True, timeout=20)

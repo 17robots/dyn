@@ -38,23 +38,18 @@ def main():
     with tempfile.TemporaryDirectory(prefix='dyn-subtraction-range-') as temporary:
         work = Path(temporary)
         for target, runner in targets:
-            for mode in ('ssa', 'tree'):
+            for mode, flags in (('ssa', ['--release', '--opt-level', '3']), ('debug', ['--debug'])):
                 env = dict(os.environ, DYN_SDK=str(ROOT))
-                env.pop('DYN_NO_SSA', None)
-                if mode == 'tree':
-                    env['DYN_NO_SSA'] = '1'
                 for name, body, panic, prefix in CASES:
                     (work/'main.dyn').write_text(FUNCS+'\nfn main() {\n'+body+'\nconsole.print("OK\\n") }\n')
                     binary = work/'test'
-                    build = subprocess.run([DYN, 'build', '--no-check-overflow', str(work), '--release', '--opt-level', '3',
+                    build = subprocess.run([DYN, 'build', '--no-check-overflow', str(work), *flags,
                         '--no-cache', '--quiet', '--opt-remarks', '--target', target,
                         '--output', str(binary)], env=env, capture_output=True, text=True, timeout=120)
                     assert build.returncode == 0, (target, mode, name, build.stderr)
                     if mode == 'ssa':
                         function = 'main'
                         assert re.search(r'remark: '+function+r': SSA code generation,', build.stderr), build.stderr
-                    else:
-                        assert 'SSA code generation' not in build.stderr, build.stderr
                     result = subprocess.run([*runner, str(binary)], capture_output=True, text=True, timeout=15)
                     assert result.stdout == prefix + ('' if panic else 'OK\n'), (target, mode, name, result)
                     if panic:

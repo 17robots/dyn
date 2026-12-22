@@ -161,9 +161,6 @@ return x[mark(a)..mark(b)].len }
 
 
 def check_remarks(log, mode, names):
-    if mode == 'tree':
-        assert 'SSA code generation' not in log, log
-        return
     for name in names:
         messages = re.findall(r'^remark: ' + re.escape(name) + r': (.*)$', log, re.M)
         assert any(m.startswith('SSA code generation,') for m in messages), (name, messages, log)
@@ -203,17 +200,14 @@ def main():
 
             def execute(label, source, mode, expected, required, soft=False, link=False):
                 (project/'main.dyn').write_text(source)
-                env = dict(os.environ)
-                env.pop('DYN_NO_SSA', None)
-                if mode == 'tree':
-                    env['DYN_NO_SSA'] = '1'
                 image = work/f'{label}-{mode}.elf'
-                command = [DYN, 'build', str(project), '--release', '--target',
+                opt_flags = ['--debug'] if mode == 'debug' else (['--release', '--opt-level', '1'] if mode == 'o1' else ['--release'])
+                command = [DYN, 'build', str(project), *opt_flags, '--target',
                            target + ('-soft' if soft else ''), '--no-cache', '--opt-remarks',
                            '--output', str(image)]
                 if link:
                     command += ['--link', str(obj)]
-                build = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
+                build = subprocess.run(command, env=os.environ, capture_output=True, text=True, timeout=120)
                 log = build.stdout + build.stderr
                 assert build.returncode == 0, (target, label, mode, log)
                 check_remarks(log, mode, required)
@@ -246,19 +240,19 @@ def main():
                 actual = calls.run_guest([*qemu, *board, '-nographic', '-kernel', str(image)])
                 assert actual == expected, (target, label, mode, expected, actual)
 
-            for mode in ('ssa', 'tree'):
+            for mode in ('ssa', 'debug'):
                 execute('success', SOURCE, mode, (0, b'LOCALS OK\n', b''), POSITIVE, link=True)
                 completed += 1
             alignment_check = 'RV32 byte-store opcodes' if target == 'riscv32-none' else 'Thumb UNALIGN_TRP enabled'
-            print(f'PASS {target} success: 13 named SSA; SSA/tree match nine C oracle groups; {alignment_check}', flush=True)
+            print(f'PASS {target} success: 13 named SSA; release/debug match nine C oracle groups; {alignment_check}', flush=True)
             functions = SOURCE.split('extern fn oracle()')[0] + ORDERED
             for label, expression, function, guard, trace in GUARDS:
                 source = functions + 'fn main() { _=' + expression + ' }\n'
                 expected = (101, (trace + f'{CHECK_WORDS[guard]} ({guard}) in {function}\n').encode(), b'')
-                for mode in ('ssa', 'tree'):
+                for mode in ('ssa', 'o1'):
                     execute(label, source, mode, expected, [function])
                     completed += 1
-                print(f'PASS {target} {label}: named SSA/tree exact panic and evaluation trace', flush=True)
+                print(f'PASS {target} {label}: named SSA O2/O1 exact panic and evaluation trace', flush=True)
             soft = SOURCE.split('extern fn oracle()')[0]
             soft = soft.replace('extern fn verifydescs(p:*Descs) u32', 'fn verifydescs(p:*Descs) u32 { return 0 }')
             soft = soft.replace('extern fn verifybox(p:*Box) u64', 'fn verifybox(p:*Box) u64 { return 0 }')
@@ -266,11 +260,11 @@ def main():
 fn main() { if arrays(3,100)!=207 || descs(2)!=456 || boxed(123)!=267 { #panic("soft") }
 console.print("SOFT OK\n") }
 '''
-            for mode in ('ssa', 'tree'):
+            for mode in ('ssa', 'debug'):
                 execute('soft', soft, mode, (0, b'SOFT OK\n', b''),
                         ['arrays', 'descs', 'boxed'], soft=True)
                 completed += 1
-            print(f'PASS {target}-soft: named SSA/tree lowering and output', flush=True)
+            print(f'PASS {target}-soft: named SSA release/debug lowering and output', flush=True)
     if completed:
         print(f'PASS aggregates: {completed}/40 guests; 15 missing-remark negative controls', flush=True)
     else:

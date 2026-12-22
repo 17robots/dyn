@@ -332,13 +332,6 @@ fn main() {
     console.println("sb_after_clear={}", k2[0])
   }
 
-  staging: SecretBox
-  in staging.mem {
-    _ = #alloc([]u8, 64)
-  }
-  target_mem: region
-  #adopt(&target_mem, &staging.mem)
-
   // 3. huge_pages: true on lexical and struct-owned regions
   region hp(label: "test.huge", huge_pages: true) {
     p := #alloc([]u8, 64)

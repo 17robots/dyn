@@ -8,7 +8,7 @@ static bool reachable_functions(BackendContext *ctx, const DynSource *source, co
   p.statements = calloc(ir->statement_count ? ir->statement_count : 1, 1);
   p.case_arms = calloc(ir->case_arm_count ? ir->case_arm_count : 1, 1);
   p.queue = calloc(ir->function_count ? ir->function_count : 1, sizeof(*p.queue));
-  bool ok = p.case_arms && reachable_collect(&p, !ir->live.functions, source->context.runtime_support);
+  bool ok = p.case_arms && reachable_collect(&p, !(ir->live.functions || ir->live.prune_executable), source->context.runtime_support);
   if (ok && source->context.optimization && source->context.optimization->remarks) {
     size_t removed = 0;
     for (size_t i = 0; i < ir->function_count; ++i) removed += !ir->functions[i].generic && !p.live[i];

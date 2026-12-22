@@ -22,7 +22,7 @@ documentation site, the Book and the guides, is built by
 | Chapter | Built on | You learn |
 | --- | --- | --- |
 | [06 Arenas, sub-arenas and pools](chapters/06-arenas.txt) | [04-journal](../../examples/04-journal) | `region`, `in`, `from:`, `#alloc`, `#clone`, `pool.make<T>`, per-slot `mem: region` |
-| [07 Strings, collections and sorting](chapters/07-collections.txt) | [06-ledger](../../examples/06-ledger) | `[]const u8` vs `strings.Builder`, `[..]T`, `map[K]V`, `distinct type`, `sort.sort_by` |
+| [07 Strings, collections and sorting](chapters/07-collections.txt) | [06-ledger](../../examples/06-ledger) | `[]const u8` vs `strings.Builder`, `[..]T`, `map[K]V`, wrapper structs, `sort.sort_by` |
 | [08 Tagged enums and recursive parsing](chapters/08-parsing.txt) | [05-calc](../../examples/05-calc) | payload enums, inline guards, region ASTs (`*Expr`), recursive descent |
 | [09 Generic types and functions](chapters/09-generics.txt) | [07-editor](../../examples/07-editor) | `Stack<T>`, generic inference, monomorphization, local modules (`use "./stack"`) |
 | [10 Filesystems, paths and safe HTML](chapters/10-projects.txt) | [08-site](../../examples/08-site) | `fs.list`, `core/path`, `process.current_directory`, scratch-per-item, `html.Writer` |
@@ -39,7 +39,7 @@ documentation site, the Book and the guides, is built by
 
 | Chapter | Built on | You learn |
 | --- | --- | --- |
-| [14 Low-level data layout](chapters/14-layout.txt) | memory layout | `packed struct` bitfields, `union`, `align(N)` cache lines, `#sizeof`/`#alignof` |
+| [14 Low-level data layout](chapters/14-layout.txt) | memory layout | `packed struct`, `union`, `align(N)` cache lines, `#sizeof`/`#alignof` |
 | [15 SIMD vector math](chapters/15-simd.txt) | vectorized math | `f32x4` operators, `#cast` splats, `core/simd` reductions and clamping |
 | [16 Bare metal and operating system kernels](chapters/16-kernel.txt) | `projects/kernel-eval-v4` | `--board`, `#volatile_load`/`#volatile_store`, `#asm`, `export fn`, traps |
 | [Current release & surface](reference.md) | auto-generated | release notes, CLI commands, targets, boards, lexicon, std layers, verified sample outputs |

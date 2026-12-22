@@ -36,7 +36,6 @@ const DynTarget *dyn_target_find(const char *name);
 const DynTarget *dyn_target_at(size_t index);
 const char *dyn_target_property(const DynTarget *target, const char *key);
 typedef struct DynSyntaxCacheEntry DynSyntaxCacheEntry;
-typedef struct DynRewriteTable DynRewriteTable;
 /* Zero limits select the defaults, sized so a whole project's sources stay
    cached between edits: least-recently-used eviction of a project larger
    than the cache would miss on every file. */
@@ -48,10 +47,6 @@ typedef struct {
   size_t count, bytes; /* bytes includes an estimated syntax-tree charge. */
   uint64_t hits, misses;
   size_t entry_limit, byte_limit;
-  /* Editor sessions also keep each file's import-rewritten revision; the
-     rewriter owns them and releases them through release_rewrites. */
-  DynRewriteTable *rewrites;
-  void (*release_rewrites)(DynRewriteTable *);
 } DynSyntaxCache;
 void dyn_syntax_cache_clear(DynSyntaxCache *);
 
@@ -163,15 +158,11 @@ static inline bool dyn_work_step(const DynContext *context, uint64_t units) {
 static inline const DynTarget *dyn_context_target(const DynContext *context) {
   return context && context->target ? context->target : dyn_target_find(DYN_HOST_TARGET);
 }
-/* Debug code generator. AUTO selects native emission where it is available
-   and supports the program, otherwise LLVM. Release always uses LLVM. */
-typedef enum { DYN_BACKEND_AUTO, DYN_BACKEND_NATIVE, DYN_BACKEND_LLVM } DynBackend;
 typedef struct {
   const char *command, *input, *output, *target, *filter, *budget_path;
   uint64_t iterations;
   DynOptimization optimization;
-  bool vet_raw, strict, release, debug_info, debug_info_set, overflow_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, no_link, shared, no_pie, timings, no_cache;
-  DynBackend backend;
+  bool vet_raw, strict, release, debug_info, debug_info_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, no_link, shared, no_pie, timings, no_cache;
   bool native_backend; /* Resolved for this command; part of the build cache key. */
   bool format_check, format_diff, fix_dry_run, docs_json, json_diagnostics;
   bool watch, update_snapshots;
@@ -198,22 +189,33 @@ typedef struct {
   size_t explicit_link_input_count; /* --link inputs; #link discoveries follow them. */
 } DynOptions;
 typedef struct {
-  size_t generated_start, generated_end, original_start, original_end;
-} DynSourceSpan;
+  char *name;
+  size_t name_len;
+  uint32_t module_id;
+} DynModuleAlias;
+typedef struct {
+  char *dir;
+  char *symbol_path;
+  uint64_t owner_hash;
+  bool is_root;
+  DynModuleAlias *aliases;
+  size_t alias_count;
+} DynModuleInfo;
+typedef struct {
+  DynModuleInfo *modules;
+  size_t count;
+} DynModuleTable;
+enum { DYN_MODULE_PRELUDE = UINT32_MAX - 1 };
 typedef struct {
   char *path;
   size_t start, end;
-  char *original_text;
-  size_t original_length;
-  DynSourceSpan *spans;
-  size_t span_count;
+  uint32_t module_id;
   bool no_race_check;
 } DynSourceMap;
 typedef struct {
-  char *path, *text, *original_text;
-  size_t length, original_length;
-  DynSourceSpan *spans;
-  size_t span_count;
+  char *path, *text;
+  size_t length;
+  uint32_t module_id;
   DynContext context;
   /* Owned immutable source revision and its tree. Editor revisions may hold recovered syntax errors; batch commands never keep one with errors. */
   struct ExpSnapshot *compact;
@@ -233,7 +235,8 @@ typedef struct {
   bool no_race_check; /* File-level #no_race_check directive. */
   DynSourceMap *maps;
   size_t map_count;
-  /* First source of each rewritten module owns its transitive dependencies, captured from resolved imports. Indices refer to the containing project. */
+  DynModuleTable modules;
+  /* First source of each module owns its transitive dependencies, captured from resolved imports. Indices refer to the containing project. */
   size_t *dependency_sources;
   size_t dependency_count;
   uint64_t dependency_hash;
@@ -248,7 +251,16 @@ typedef struct {
 typedef struct {
   DynSource *items;
   size_t count;
+  DynModuleTable modules;
 } DynSources;
+void dyn_module_table_free(DynModuleTable *);
+bool dyn_module_table_copy(const DynModuleTable *src, DynModuleTable *dst);
+size_t dyn_source_map_index(const DynSource *s, size_t byte);
+uint32_t dyn_source_module_at(const DynSource *s, size_t byte);
+uint32_t dyn_source_module_alias(const DynSource *s, uint32_t mod_id, const char *name, size_t len);
+bool dyn_source_resolve_name(const DynSource *s, size_t start, size_t end,
+                             uint32_t *out_mod, const char **out_name, size_t *out_len);
+const char *dyn_source_module_symbol_path(const DynSource *s, uint32_t mod_id);
 
 /* Versioned, canonical public module interface. The payload is owned by the value and contains newline-separated declarations; no function bodies. */
 typedef struct {
@@ -384,6 +396,10 @@ int dyn_module_rewrite_project_cached(const char *project_root, DynSources *sour
                                       size_t scope_first, size_t scope_count,
                                       const DynCachedModuleInfo *cached, size_t cached_count);
 char *dyn_module_resolve_import(const DynContext *, const char *project_root, const char *current, const char *path);
+typedef struct DynImportResolver DynImportResolver;
+DynImportResolver *dyn_module_resolver_open(const DynContext *, const char *project_root);
+char *dyn_module_resolver_resolve(DynImportResolver *, const char *current, const char *path);
+void dyn_module_resolver_close(DynImportResolver *);
 /* Owned canonical SDK path, or NULL. Does not read a project manifest. */
 char *dyn_module_resolve_sdk(const char *path);
 /* When the SDK path (heap/unicode/text) is a module that moved or was

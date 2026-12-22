@@ -52,12 +52,13 @@ static inline bool backend_write_object(const char *path, const void *data, size
   return ok;
 }
 #else
+#include <sys/uio.h>
 /* Publish a complete object in one rename. A private sibling directory lets
    open apply the caller's umask without changing process-global state. This
    guarantees atomic visibility, not persistence across a system crash. */
-static inline bool backend_write_object(const char *path, const void *data, size_t length) {
+static inline bool backend_write_object_iov(const char *path, const struct iovec *iov, int count) {
   size_t n = strlen(path);
-  if (n > SIZE_MAX - 32) return false;
+  if (n > SIZE_MAX - 32 || count < 0) return false;
   char *directory = malloc(n + 32), *temporary = malloc(n + 32);
   if (!directory || !temporary) { free(directory); free(temporary); return false; }
   const char *slash = strrchr(path, '/');
@@ -68,14 +69,32 @@ static inline bool backend_write_object(const char *path, const void *data, size
   snprintf(temporary, n + 32, "%s/object", directory);
   int fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
   bool ok = fd >= 0;
-  size_t at = 0;
-  while (ok && at < length) {
-    size_t count = length - at;
-    if (count > (size_t)SSIZE_MAX) count = (size_t)SSIZE_MAX;
-    ssize_t wrote = write(fd, (const unsigned char *)data + at, count);
+  int idx = 0;
+  size_t off = 0;
+  while (ok && idx < count) {
+    struct iovec batch[64];
+    int nb = 0;
+    size_t total = 0;
+    for (int i = idx; i < count && nb < 64; ++i) {
+      size_t len = i == idx ? iov[i].iov_len - off : iov[i].iov_len;
+      if (!len) continue;
+      if (len > (size_t)SSIZE_MAX - total) len = (size_t)SSIZE_MAX - total;
+      batch[nb].iov_base = (unsigned char *)iov[i].iov_base + (i == idx ? off : 0);
+      batch[nb].iov_len = len;
+      total += len;
+      ++nb;
+      if (total == (size_t)SSIZE_MAX) break;
+    }
+    if (!nb) break;
+    ssize_t wrote = nb == 1 ? write(fd, batch[0].iov_base, batch[0].iov_len) : writev(fd, batch, nb);
     if (wrote < 0 && errno == EINTR) continue;
     if (wrote <= 0) { ok = false; break; }
-    at += (size_t)wrote;
+    size_t rem = (size_t)wrote;
+    while (idx < count && rem > 0) {
+      size_t avail = iov[idx].iov_len - off;
+      if (rem >= avail) { rem -= avail; ++idx; off = 0; }
+      else { off += rem; rem = 0; }
+    }
   }
   /* Never retry close: on Linux an error can still mean the fd was released. */
   if (fd >= 0 && close(fd)) ok = false;
@@ -84,6 +103,10 @@ static inline bool backend_write_object(const char *path, const void *data, size
   rmdir(directory);
   free(directory); free(temporary);
   return ok;
+}
+static inline bool backend_write_object(const char *path, const void *data, size_t length) {
+  struct iovec vec = {.iov_base = (void *)data, .iov_len = length};
+  return backend_write_object_iov(path, &vec, length ? 1 : 0);
 }
 #endif /* _WIN32 */
 #endif

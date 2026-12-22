@@ -144,9 +144,6 @@ ARM_SHIM = '.syntax unified\n.thumb\n.eabi_attribute 28,1\n.text\n.global cdesc\
 
 
 def check_remarks(log, mode):
-    if mode == 'tree':
-        assert 'SSA code generation' not in log, log
-        return
     for name in POSITIVE + FALLBACK:
         messages = re.findall(r'^remark: ' + re.escape(name) + r': (.*)$', log, re.M)
         if name in POSITIVE:
@@ -164,7 +161,6 @@ def negative_controls():
     bad = [('ssa', '\n'.join(v for k, v in remarks.items() if k != n)) for n in remarks]
     bad += [('ssa', '\n'.join(remarks.values()) + f'\nremark: {n}: tree emitter (paired SSA boundary)') for n in POSITIVE]
     bad += [('ssa', '\n'.join(remarks.values()) + f'\nremark: {n}: SSA code generation, test') for n in FALLBACK]
-    bad += [('tree', '\n'.join(remarks.values()))]
     for mode, log in bad:
         try:
             check_remarks(log, mode)
@@ -200,16 +196,12 @@ def main():
                 if target.startswith('thumb'):
                     b.arm_addends(obj)
                 links += ['--link', str(obj)]
-            for mode in ('ssa', 'tree'):
-                env = dict(os.environ)
-                env.pop('DYN_NO_SSA', None)
-                if mode == 'tree':
-                    env['DYN_NO_SSA'] = '1'
+            for mode, flag in (('ssa', '--release'), ('debug', '--debug')):
                 image = work/f'{mode}.elf'
-                command = [DYN, 'build', str(project), '--release', '--target', target,
+                command = [DYN, 'build', str(project), flag, '--target', target,
                            '--no-cache', '--opt-remarks', '--output', str(image)]
                 (project/'main.dyn').write_text(SOURCE)
-                result = subprocess.run([*command, *links], env=env, capture_output=True, text=True, timeout=120)
+                result = subprocess.run([*command, *links], env=os.environ, capture_output=True, text=True, timeout=120)
                 log = result.stdout + result.stderr
                 assert result.returncode == 0, (target, mode, log)
                 check_remarks(log, mode)
@@ -217,10 +209,10 @@ def main():
                 assert actual == (0, b'DESCRIPTORS OK\n', b''), (target, mode, actual)
                 completed += 1
                 (project/'main.dyn').write_text('pub fn rejected(x:any) any { return x }\nfn main() {}\n')
-                result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
+                result = subprocess.run(command, env=os.environ, capture_output=True, text=True, timeout=120)
                 assert result.returncode != 0 and 'a function cannot return any: an any holds the address of its value' in result.stdout + result.stderr, (target, mode, result)
                 rejected += 1
-            print(f'PASS {target}: SSA/tree exact output; {len(POSITIVE)} named SSA, {len(FALLBACK)} fallback; any-return rejected in both modes', flush=True)
+            print(f'PASS {target}: release/debug exact output; {len(POSITIVE)} named SSA, {len(FALLBACK)} fallback; any-return rejected in both modes', flush=True)
     print(f'{"PASS" if completed else "SKIP"} descriptors: {completed}/4 guests; {rejected}/4 frontend negatives; {controls} lowering negative controls', flush=True)
 
 

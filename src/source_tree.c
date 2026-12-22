@@ -89,8 +89,6 @@ void dyn_syntax_cache_clear(DynSyntaxCache *cache) {
   cache->buckets = NULL;
   cache->bucket_capacity = 0;
   cache->tail = NULL;
-  if (cache->rewrites && cache->release_rewrites) cache->release_rewrites(cache->rewrites);
-  cache->rewrites = NULL;
 }
 /* Snapshots are immutable; a hit shares one with an extra reference. */
 static void syntax_cache_store(DynSyntaxCache *cache, const DynSource *source,
@@ -176,7 +174,10 @@ bool dyn_source_prepare(DynSource *source) {
     }
   }
   const ExpSnapshotTree *tree = dyn_compact_tree(source);
-  if (!exp_depth_certified(tree, DYN_SYNTAX_DEPTH_LIMIT)) {
+  bool depth_ok = tree && tree->max_depth != UINT32_MAX
+                      ? tree->max_depth < DYN_SYNTAX_DEPTH_LIMIT
+                      : exp_depth_certified(tree, DYN_SYNTAX_DEPTH_LIMIT);
+  if (!depth_ok) {
     exp_snapshot_release(source->compact); source->compact = NULL;
     source->syntax_too_deep = true;
     return false;
@@ -193,7 +194,9 @@ bool dyn_source_prepare(DynSource *source) {
   }
   source->compact_reflection = false;
   if (!source->context.work) {
-    if (memchr(source->text, '#', source->length)) {
+    if (tree->max_depth != UINT32_MAX) {
+      source->compact_reflection = tree->has_reflection;
+    } else if (memchr(source->text, '#', source->length)) {
       for (uint32_t i = 0; i < tree->count; ++i) {
         if (tree->nodes[i].parent != UINT32_MAX &&
             (tree->nodes[i].kind == EXP_TYPEOF ||

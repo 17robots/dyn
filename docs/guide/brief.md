@@ -82,9 +82,9 @@ fn main() i32 {
   `[N]T` is a fixed array (`x: [_]T = [...]` infers `N`), `[]T` a slice (`xs.len`),
   `[..]T` a built-in dynamic array, `map[K]V` a built-in hash map,
   `*T` a pointer (`p.*` reads it; fields auto-deref). Raw strings use backticks.
-- Vector primitives (`f32x2`, `f32x3`, `f32x4`, `f64x3`, `i32x2`, `i32x3`,
-  `u32x2`, `u32x3`, `u8x4`, plus 128/256-bit SIMD lanes) support elementwise
-  arithmetic, scalar broadcast (`v * s`), `.x/.y/.z/.w` lanes, and swizzles (`v.xyz`).
+- Fixed-width 128-bit SIMD primitives (`u8x16`, `i8x16`, `u16x8`, `i16x8`,
+  `u32x4`, `i32x4`, `u64x2`, `i64x2`, `f32x4`, `f64x2`) support elementwise
+  arithmetic, bitwise ops, scalar broadcast (`v * s`), and lane indexing (`v[i]`).
 - `for` is the only loop: `for cond`, `for {}`, `for i in 0..n`,
   `for value in values`, `for *value in values`, and `for value, i in values`
   (over arrays, slices, `[..]T`, `map[K]V`, and `str`).
@@ -112,7 +112,7 @@ fn main() i32 {
 ## Failure: `T!E`, `try` and `catch`
 
 1. A function that can fail returns `T!E` (or `T!A | B` for a union of error
-   enums; parentheses `T!(A | B)` are optional). `!E` returns nothing on
+   enums; no parentheses). `!E` returns nothing on
    success; `T!` and `!` fail without an error payload. `fail .NotFound` fails;
    `return value` succeeds.
 2. `try f()` passes a failure up to the caller (running `defer` and
@@ -143,13 +143,13 @@ overflow: check `fmt.overflowed(&buffer)` once, or let `finish` fail.
 ## Memory: built-in regions
 
 - Values live on the stack; dynamic memory lives in a `region { ... }` and is bulk-reclaimed at `}`.
-  Fixed storage: `region scratch(buf[..]) { ... }`. Options: `from: &parent`, `limit: N`, `block: N`, `label: "name"`, `small_pages: true`.
+  Fixed storage: `region scratch(buf[..]) { ... }`. Options: `from: &parent`, `limit: N`, `block: N`, `label: "name"`, `zero_on_exit: true`.
 - Functions that allocate in the caller's region declare `in region` (or `in region out` to switch back
   with `in out { ... }` from an inner scratch region). A plain `fn` without `in region` or a `region` block
   cannot heap-allocate.
 - Struct-owned `mem: region` fields (`nocopy`, moved with `#take`) auto-release on scope exit, overwrite,
   `#delete`, and `#clear`. Enter with `in doc.mem { ... }`.
-- Region builtins: `#alloc(T)`, `#alloc(val)`, `#alloc([]T, n)`, `#try_alloc(...)`, `#clone(val)`, `#clear(&r)`, `#adopt(&outer, &inner)`.
+- Region builtins: `#alloc(T)`, `#alloc(val)`, `#alloc([]T, n)`, `#try_alloc(...)`, `#clone(val)`, `#clear(&r)`.
 - Built-in containers (bound to the active `region`): `[..]T` (`#push`, `#pop`, `#delete`, `#reserve`, `#clear`,
   `#clone`, `xs[i]`, `xs[..]`, `for x in xs`) and `map[K]V` (`m[k] = v`, `m[k]` -> `V!`, `k in m`, `#upsert`,
   `#delete`, `for k, v in m`). Sets are `map[K]bool`. Inspect usage with `--region-stats`.

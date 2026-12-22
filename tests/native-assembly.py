@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-native-asm-') as directory:
     (module/'main.dyn').write_text(SOURCE)
     for target,triple in TARGETS.items():
         output=work/target
-        run(DYN,'build','--no-check-overflow',module,'--backend','native','--release','--debug-info','--shared',
+        run(DYN,'build','--no-check-overflow',module,'--release','--debug-info','--shared',
             '--no-link','--emit-object','--emit-asm','--target',target,'--output',output)
         assembly=output.with_suffix('.s');original=output.with_suffix('.o');rebuilt=work/(target+'-roundtrip.o')
         text=assembly.read_text()

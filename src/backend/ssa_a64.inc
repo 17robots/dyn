@@ -172,15 +172,22 @@ static void a64s_fail(SsaEmit *e, unsigned code, unsigned kind) {
     e->stub_uses[e->stub_use_count].index = e->check_index; e->stub_uses[e->stub_use_count].limit = e->check_limit;
     e->stub_uses[e->stub_use_count++].kind = kind; }
 }
-static Cond a64s_compare(SsaEmit *e, int32_t a, int32_t b, Cond cond) {
+static Cond a64s_compare(SsaEmit *e, int32_t a, int32_t b, Cond cond, bool w32) {
   Ssa *s = e->s; BackendContext *ctx = e->ctx;
   uint64_t c;
   if (ssa_is_const(s, a, &c) && !ssa_is_const(s, b, &c)) { int32_t t = a; a = b; b = t; cond = ssa_swap(cond); }
   unsigned ra = a64s_get(e, a, A_S1);
-  if (ssa_is_const(s, b, &c) && c < 4096) { a64_word(ctx, 0xf100001fu | (uint32_t)c << 10 | ra << 5); return cond; }
-  if (ssa_is_const(s, b, &c) && (0 - c) < 4096) { a64_word(ctx, 0xb100001fu | (uint32_t)(0 - c) << 10 | ra << 5); return cond; }
+  uint32_t wmask = w32 ? ~0x80000000u : ~0u;
+  if (ssa_is_const(s, b, &c) && c < 4096) { a64_word(ctx, (0xf100001fu & wmask) | (uint32_t)c << 10 | ra << 5); return cond; }
+  if (ssa_is_const(s, b, &c)) {
+    uint64_t neg = w32 ? (uint64_t)(0u - (uint32_t)c) : (0 - c);
+    if ((!w32 || c <= UINT32_MAX) && neg < 4096) {
+      a64_word(ctx, (0xb100001fu & wmask) | (uint32_t)neg << 10 | ra << 5);
+      return cond;
+    }
+  }
   unsigned rb = a64s_get(e, b, A_S2);
-  a64_word(ctx, 0xeb00001fu | rb << 16 | ra << 5);
+  a64_word(ctx, (0xeb00001fu & wmask) | rb << 16 | ra << 5);
   return cond;
 }
 /* d = a op b for three-register integer instructions. */
@@ -740,7 +747,6 @@ static void a64s_simd(SsaEmit *e, SsaValue *v) {
   }
   ssa_parallel(e, moves, n);
   a64s_simd_half(ctx, vtype, op, 0);
-  if (dyn_simd_bytes(vtype) == 32) a64s_simd_half(ctx, vtype, op, 1);
 }
 
 static void a64s_simd_cmp_half(BackendContext *ctx, DynType vtype, unsigned imm12, unsigned dst_v) {
@@ -762,10 +768,6 @@ static void a64s_simd_cmp(SsaEmit *e, SsaValue *v) {
   moves[1].dst_kind = L_REG; moves[1].dst = A_S2; moves[1].cls = SC_INT;
   ssa_parallel(e, moves, 2);
   a64s_simd_cmp_half(ctx, vtype, 0, A_F3);
-  if (dyn_simd_bytes(vtype) == 32) {
-    a64s_simd_cmp_half(ctx, vtype, 1, A_F1);
-    a64_word(ctx, 0x4e201c00u | A_F1 << 16 | A_F3 << 5 | A_F3); /* and v29.16b, v29.16b, v31.16b */
-  }
   a64_word(ctx, 0x6e31a800u | A_F3 << 5 | A_F1); /* uminv b31, v29.16b */
   a64_word(ctx, 0x0e013c00u | A_F1 << 5 | A_S4); /* umov w14, v31.b[0] */
   a64_word(ctx, 0x7103fc1fu | A_S4 << 5);        /* cmp w14, #0xff */
@@ -823,7 +825,7 @@ static void a64s_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   uint32_t id = block->values.items[*k];
   SsaValue *v = &s->values[id];
   e->check_origin = v->check_origin;
-  e->check_pos = v->pos;
+  e->check_pos = ssa_value_pos(s, id);
   if (v->dead && v->op != SO_CALL) return;
   unsigned d;
   uint64_t c;
@@ -872,7 +874,9 @@ static void a64s_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   case SO_ADDO: case SO_SUBO: {
     d = a64s_target(v);
     unsigned ra = a64s_get(e, v->a, A_S1), rb = a64s_get(e, v->b, A_S2);
-    a64_word(ctx, (v->op == SO_ADDO ? 0xab000000u : 0xeb000000u) | rb << 16 | ra << 5 | d);
+    uint32_t op = v->op == SO_ADDO ? 0xab000000u : 0xeb000000u;
+    if (v->w32) op &= ~0x80000000u;
+    a64_word(ctx, op | rb << 16 | ra << 5 | d);
     /* Failure: signed overflow (vs), unsigned carry out (hs) or borrow (lo). */
     a64s_fail(e, v->aux2 ? 6 : v->op == SO_ADDO ? 2 : 3, GUARD_OVERFLOW);
     a64s_put(e, v, d);
@@ -922,6 +926,11 @@ static void a64s_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
                   a64s_get(e, v->a, A_S1) << 16 | d);
     a64s_put(e, v, d);
     return;
+  case SO_BSWAP:
+    d = a64s_target(v);
+    a64_word(ctx, (v->aux == 64 ? 0xdac00c00u : 0x5ac00800u) | a64s_get(e, v->a, A_S1) << 5 | d);
+    a64s_put(e, v, d);
+    return;
   case SO_EXT:
     d = a64s_target(v);
     a64s_extend(ctx, d, a64s_get(e, v->a, A_S1), (unsigned)v->aux, v->aux2 != 0);
@@ -938,7 +947,7 @@ static void a64s_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     if (c->fused && c->op == SO_CMP) {
       if (e->flags_cmp == v->a) code = a64_cond[e->flags_cond];
       else {
-        Cond cond = a64s_compare(e, c->a, c->b, (Cond)c->cond);
+        Cond cond = a64s_compare(e, c->a, c->b, (Cond)c->cond, c->w32);
         e->flags_cmp = v->a;
         e->flags_cond = cond;
         code = a64_cond[cond];
@@ -956,7 +965,7 @@ static void a64s_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   }
   case SO_CMP: {
     if (v->fused) return;
-    Cond cond = a64s_compare(e, v->a, v->b, (Cond)v->cond);
+    Cond cond = a64s_compare(e, v->a, v->b, (Cond)v->cond, v->w32);
     d = a64s_target(v);
     a64s_cset(ctx, d, a64_cond[cond]);
     a64s_put(e, v, d);
@@ -1139,7 +1148,7 @@ static void a64s_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     return;
   }
   case SO_CHECK: {
-    Cond cond = a64s_compare(e, v->a, v->b, (Cond)v->cond);
+    Cond cond = a64s_compare(e, v->a, v->b, (Cond)v->cond, v->w32);
     ssa_check_values(e, v);
     a64s_fail(e, a64_cond[cond] ^ 1, (unsigned)v->aux);
     e->check_values = false;

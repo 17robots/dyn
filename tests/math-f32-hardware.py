@@ -10,9 +10,9 @@ rounding mode through f64 (tests/math-riscv-rounding.py checks f64 too). The
 
 Checked: a table of edge values (signed zeros, halves, the largest
 fractions, 2^23, infinities, NaN, subnormals) and 200000 pseudo-random bit
-patterns give the same output in release (generic and native CPU), the
-tree emitter (DYN_NO_SSA=1), debug, and under qemu on aarch64 and riscv64,
-matching the software results; and the instructions appear."""
+patterns give the same output in release (generic and native CPU), debug,
+and under qemu on aarch64 and riscv64, matching the software results; and
+the instructions appear."""
 import os
 from pathlib import Path
 import platform
@@ -89,15 +89,15 @@ with tempfile.TemporaryDirectory(prefix='dyn-math-f32-') as temporary:
     source = work / 'main.dyn'
     source.write_text(SOURCE)
     host = platform.system() == 'Linux' and platform.machine() in ('x86_64', 'AMD64')
-    runs = [('release', DYN, ['--release'], {}, []), ('native', DYN, ['--release', '--cpu', 'native'], {}, []),
-            ('tree', DYN, ['--release'], {'DYN_NO_SSA': '1'}, []), ('debug', DEBUG, [], {}, []),
-            ('aarch64', DYN, ['--release', '--target', 'aarch64-linux'], {}, ['qemu-aarch64']),
-            ('riscv64', DYN, ['--release', '--target', 'riscv64-linux'], {}, ['qemu-riscv64'])]
-    for label, compiler, flags, extra, emulator in runs:
+    runs = [('release', DYN, ['--release'], []), ('native', DYN, ['--release', '--cpu', 'native'], []),
+            ('debug', DEBUG, [], []),
+            ('aarch64', DYN, ['--release', '--target', 'aarch64-linux'], ['qemu-aarch64']),
+            ('riscv64', DYN, ['--release', '--target', 'riscv64-linux'], ['qemu-riscv64'])]
+    for label, compiler, flags, emulator in runs:
         if not emulator and not host:
             continue
         program = work / label
-        build(compiler, source, program, *flags, env=dict(os.environ, **extra))
+        build(compiler, source, program, *flags)
         if emulator and not shutil.which(emulator[0]):
             print('SKIP', label, 'run: missing', emulator[0], flush=True)
             continue

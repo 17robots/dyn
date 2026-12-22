@@ -62,19 +62,18 @@ with tempfile.TemporaryDirectory(prefix='dyn-phi-ranges-') as directory:
     source = work / 'src'
     source.mkdir()
     (source / 'main.dyn').write_text(SOURCE)
-    for mode, tree in (('--release', '0'), ('--release', '1'), ('--debug', '0')):
-        output = work / f'out{mode}{tree}'
-        env = dict(os.environ, DYN_NO_SSA=tree)
+    for mode in ('--release', '--debug'):
+        output = work / f'out{mode}'
         built = run(DYN, 'build', source, mode, '--no-cache', '--opt-remarks' if mode == '--release' else '--quiet',
-                    '--output', output, env=env)
+                    '--output', output)
         assert built.returncode == 0, built.stderr
         ran = run(output)
         # The second wide probe passes the table end: index 1024 must still fail.
-        assert ran.returncode != 0 and ran.stdout == '6 7\n', (mode, tree, ran)
-        assert 'index out of bounds (index.ok) in wide' in ran.stderr, (mode, tree, ran.stderr)
+        assert ran.returncode != 0 and ran.stdout == '6 7\n', (mode, ran)
+        assert 'index out of bounds (index.ok) in wide' in ran.stderr, (mode, ran.stderr)
         # Debug builds name the values.
         assert mode != '--debug' or 'index 1024, length 1024' in ran.stderr, ran.stderr
-        if mode != '--release' or tree != '0':
+        if mode != '--release':
             continue
         assert 'remark: probe: 2 repeated loads reused' in built.stderr, built.stderr
         if platform.system() == 'Linux' and platform.machine() == 'x86_64' and shutil.which('objdump'):

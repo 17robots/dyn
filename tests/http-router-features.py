@@ -215,14 +215,14 @@ fn auth_login(res: *http.Response, req: *const http.Request, auth: *AuthState) !
 // --- Handlers & error mapper for unified Router<ApiState, ApiErr | http.IoErr> ---
 
 fn api_mw(res: *http.Response, req: *const http.Request, state: *ApiState,
-  chain: *http.Chain<ApiState, ApiErr | http.IoErr>) !(ApiErr | http.IoErr) {
+  chain: *http.Chain<ApiState, ApiErr | http.IoErr>) !ApiErr | http.IoErr {
   if req.query == "deny=1" {
     fail ApiErr.Unauthorized
   }
   try http.next(chain, res, req, state)
 }
 
-fn api_user(res: *http.Response, req: *const http.Request, state: *ApiState) !(ApiErr | http.IoErr) {
+fn api_user(res: *http.Response, req: *const http.Request, state: *ApiState) !ApiErr | http.IoErr {
   id := http.param_as<u64>(req, "id") catch { fail ApiErr.BadRequest }
   if id == 0 { fail ApiErr.NotFound }
   buf: [64]u8
@@ -526,7 +526,7 @@ fn stateless_ping(res: *http.Response, req: *const http.Request, state: *http.Em
   try http.text(res, 200, "pong")
 }
 
-fn stateless_api(res: *http.Response, req: *const http.Request, state: *http.Empty) !(ApiErr | http.IoErr) {
+fn stateless_api(res: *http.Response, req: *const http.Request, state: *http.Empty) !ApiErr | http.IoErr {
   _ = state
   if req.query == "missing=1" { fail ApiErr.NotFound }
   try http.text(res, 200, "stateless-ok")

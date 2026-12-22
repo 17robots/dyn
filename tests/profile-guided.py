@@ -120,8 +120,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-profile-guided-') as temporary:
         code = function(listing, holder)
         calls = [k for k, line in enumerate(code) if re.match(r'call\s+\S+ <rare>', line)]
         returns = [k for k, line in enumerate(code) if line == 'ret']
-        assert calls and returns, (label, code)
-        assert (calls[0] > returns[0]) == after, (label, calls, returns, code)
+        assert returns, (label, code)
+        if after and not calls:
+            # Hot/cold splitting moved the cold block (and its call to rare) out of holder into cold_text.
+            assert re.search(r'call\s+\S+ <rare>', listing), (label, code)
+        else:
+            assert calls, (label, code)
+            assert (calls[0] > returns[0]) == after, (label, calls, returns, code)
 
     # An edited function falls back to static estimates; the rest match.
     (work / 'app/main.dyn').write_text(SOURCE.replace('      total += 1\n', '      total += 1\n      if c == 0 {\n        total += 5\n      }\n'))

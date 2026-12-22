@@ -129,7 +129,7 @@ The JSON report lists any omitted declarations with kind, name, reason and sourc
 `tools/dyn-bind.py` includes a pure-Python C11 preprocessor (`#include`, `-I`, `-D`,
 object and function-like `#define` macros with `#` stringification and `##` token pasting,
 `#ifdef`/`#ifndef`/`#if`/`#elif`/`#else`/`#endif`, `#pragma once`/`pack`) and recursive-descent
-C11 parser translating `struct`, `packed`, `align(N)`, bitfields, `union`, `enum` expressions,
+C11 parser translating `struct`, `packed`, `align(N)`, `union`, `enum` expressions,
 `typedef`, function pointers, and `__int128`/`_Float16`. Ordinary UTF-8 source string literals
 are translated byte-for-byte, including C octal/hex/simple escapes; wide/universal
 escapes and out-of-byte-range escapes are reported instead of guessed. Comment

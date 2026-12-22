@@ -68,6 +68,8 @@ static ExpSnapshot *snapshot_create_impl(const char *text, size_t length,
     }
     snapshot->text[length] = 0;
     parse_text = snapshot->text;
+  } else if (!parse_options.work) {
+    remaining -= length;
   } else {
     for (size_t offset = 0; offset < length;) {
       size_t bytes = length - offset;
@@ -103,9 +105,10 @@ static ExpSnapshot *snapshot_create_impl(const char *text, size_t length,
     exp_snapshot_release(snapshot);
     return NULL;
   }
-  /* Frozen snapshots never append nodes. Do not retain the parser's geometric
-     growth slack for every loaded module and lazy generic body. */
-  if (snapshot->storage.capacity != snapshot->storage.count) {
+  /* Frozen cached snapshots never append nodes; shrink to exact size so
+     long-lived caches do not retain growth slack. Batch notext snapshots are
+     ephemeral and skip the shrink realloc. */
+  if (copy_text && snapshot->storage.capacity != snapshot->storage.count) {
     size_t bytes = (size_t)snapshot->storage.count * sizeof(*snapshot->storage.nodes);
     ExpNode *nodes = realloc(snapshot->storage.nodes, bytes);
     if (!nodes) {
@@ -120,7 +123,9 @@ static ExpSnapshot *snapshot_create_impl(const char *text, size_t length,
                                     snapshot->storage.count,
                                     snapshot->storage.root,
                                     snapshot->storage.errors,
-                                    snapshot->storage.error_count};
+                                    snapshot->storage.error_count,
+                                    snapshot->storage.max_depth,
+                                    snapshot->storage.has_reflection};
   return snapshot;
 }
 
@@ -134,23 +139,6 @@ ExpSnapshot *exp_snapshot_create_notext(const char *text, size_t length,
                                         const ExpOptions *options,
                                         ExpSnapshotError *error) {
   return snapshot_create_impl(text, length, options, error, false);
-}
-
-bool exp_snapshot_is_unique(const ExpSnapshot *snapshot) {
-  return snapshot && atomic_load_explicit(&snapshot->references, memory_order_acquire) == 1;
-}
-
-ExpNode *exp_snapshot_mutable_nodes(ExpSnapshot *snapshot, uint32_t *count, uint32_t *root,
-                                    size_t new_length) {
-  if (!exp_snapshot_is_unique(snapshot) || snapshot->storage.error_count ||
-      snapshot->storage.root == UINT32_MAX || new_length >= UINT32_MAX)
-    return NULL;
-  free(snapshot->text);
-  snapshot->text = NULL;
-  snapshot->length = new_length;
-  if (count) *count = snapshot->storage.count;
-  if (root) *root = snapshot->storage.root;
-  return snapshot->storage.nodes;
 }
 
 ExpSnapshot *exp_snapshot_adopt(const char *text, size_t length, ExpNode *nodes,
@@ -172,7 +160,7 @@ ExpSnapshot *exp_snapshot_adopt(const char *text, size_t length, ExpNode *nodes,
   memcpy(snapshot->text, text, length);
   snapshot->text[length] = 0;
   snapshot->length = length;
-  snapshot->view = (ExpSnapshotTree){nodes, count, root, NULL, 0};
+  snapshot->view = (ExpSnapshotTree){nodes, count, root, NULL, 0, UINT32_MAX, false};
   return snapshot;
 }
 
@@ -189,7 +177,7 @@ ExpSnapshot *exp_snapshot_adopt_notext(size_t length, ExpNode *nodes,
   snapshot->storage.root = root;
   snapshot->text = NULL;
   snapshot->length = length;
-  snapshot->view = (ExpSnapshotTree){nodes, count, root, NULL, 0};
+  snapshot->view = (ExpSnapshotTree){nodes, count, root, NULL, 0, UINT32_MAX, false};
   return snapshot;
 }
 

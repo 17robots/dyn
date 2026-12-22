@@ -177,9 +177,7 @@ enum Mode {
 };
 
 typedef struct __attribute__((packed)) {
-  uint32_t kind : 4;
-  uint32_t flags : 4;
-  uint32_t payload : 24;
+  uint32_t header;
   uint16_t port;
 } PacketHdr;
 
@@ -223,7 +221,7 @@ int MAKE_TAG(sample, init)(PacketHdr *hdr, ScalarBox *box, CallbackFn cb);
         assert "pub const MAGIC_CODE: u64 = 298" in gen, gen
         assert "pub const MODE_FAST: Mode = 4" in gen, gen
         assert "pub packed struct PacketHdr {" in gen, gen
-        assert "kind: u32 : 4," in gen, gen
+        assert "header: u32," in gen, gen
         assert "pub union ScalarBox {" in gen, gen
         assert "pub align(32) struct AlignedBlock {" in gen, gen
         assert "pub type CallbackFn = fn(i32, *const c.char) i32" in gen, gen

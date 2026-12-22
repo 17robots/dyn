@@ -12,6 +12,7 @@ static inline bool dyn_op_wraps(DynOperator op) {
 typedef struct {
   bool *functions;
   unsigned char *expressions, *statements;
+  bool prune_executable;
 } DynIrLiveness;
 
 /* Fields ordered by size, so the record packs into 48 bytes. */
@@ -41,8 +42,6 @@ typedef struct {
   char *name;
   DynType type;
   uint32_t offset;
-  uint32_t bit_offset;
-  uint8_t bit_width;
 } DynIrField;
 typedef struct {
   char *name;
@@ -53,6 +52,7 @@ typedef struct {
   uint64_t module_owner;
   uint32_t field_start, field_count;
   uint64_t size, alignment;
+  uint64_t nonnull_fields; /* bit f: pointer field f (*T) proven non-null & aligned in all instances */
 } DynIrStruct;
 typedef struct {
   char *name;
@@ -172,6 +172,9 @@ typedef struct {
   DynType variadic_type;
   DynMathIntrinsic math_intrinsic;
   uint32_t alignment;
+  uint64_t profile_weight; /* --profile-use: peak/entry count for hot-function layout */
+  bool readonly_fn;        /* proven not to write memory outside own non-escaping locals */
+  uint64_t nonnull_params; /* bit p: internal fn param p (*T) proven non-null & aligned at all calls */
 } DynIrFunction;
 typedef struct {
   DynStmtKind kind;
@@ -182,7 +185,7 @@ typedef struct {
   /* A DynOperator in one byte, and one bit per flag, keep a statement at 64 bytes. No switch reads assignment_op. */
   uint8_t assignment_op;
   /* for_index: the loop also sets local_id + 1 to the element index. */
-  bool defer_block : 1, for_pointer : 1, for_range : 1, for_inclusive : 1, for_reverse : 1, for_index : 1, assignment_wrap : 1;
+  bool defer_block : 1, for_pointer : 1, for_range : 1, for_inclusive : 1, for_index : 1, assignment_wrap : 1;
   /* --profile-use (src/native_opt.c profile_hints): DYN_PROFILE_BODY_COLD
      when an if's body or a for's body never ran in training while the
      statement did, DYN_PROFILE_ELSE_COLD when an if's else never did. */

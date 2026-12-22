@@ -142,8 +142,7 @@ def main():
                 for mode in ('debug','release'):
                     try:
                         image=work/'test.elf'
-                        env=dict(os.environ); env.pop('DYN_NO_SSA',None)
-                        build=subprocess.run([DYN,'build',str(project),'--target',target,'--'+mode,'--no-cache','--quiet','--opt-remarks','--link',str(obj),'--output',str(image)],capture_output=True,text=True,env=env,timeout=180)
+                        build=subprocess.run([DYN,'build',str(project),'--target',target,'--'+mode,'--no-cache','--quiet','--opt-remarks','--link',str(obj),'--output',str(image)],capture_output=True,text=True,timeout=180)
                         assert build.returncode==0,build.stdout+build.stderr
                         if mode=='release':
                             assert re.search(r'^remark: math_selected_sqrt: SSA code generation,',build.stdout+build.stderr,re.M),build.stdout+build.stderr

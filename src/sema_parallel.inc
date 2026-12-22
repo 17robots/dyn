@@ -29,7 +29,7 @@
    program size, and =N uses N workers, for tests. */
 #ifndef _WIN32
 /* Below this many functions, starting workers costs more than it saves. */
-enum { SEMA_PARALLEL_FUNCTIONS = 2048 };
+enum { SEMA_PARALLEL_FUNCTIONS = 512 };
 enum { SEMA_EXPRS, SEMA_ITEMS, SEMA_STMTS, SEMA_ARMS, SEMA_PATTERNS, SEMA_KINDS };
 /* What a field holds, for rewriting it at the commit. */
 enum { SEMA_EXPR_ID, SEMA_ITEM_ID, SEMA_LOCAL_ID, SEMA_TYPE, SEMA_FN_TYPE_INDEX };
@@ -106,6 +106,20 @@ static void sema_out_of_memory(SemaPlan *plan) { atomic_store(&plan->out_of_memo
    take reads as memory running out: the function is checked again anyway. */
 static void sema_work_out_of_memory(void) {
   if (!sema_work->aborted) sema_out_of_memory(sema_work->plan);
+}
+static bool sema_reserve_exact(void **array, size_t *capacity, size_t need, size_t element) {
+  if (need <= *capacity) return true;
+  if (need > SIZE_MAX / element) {
+    if (sema_work) sema_out_of_memory(sema_work->plan);
+    return false;
+  }
+  void *p = realloc(*array, need * element);
+  if (!p) {
+    if (sema_work) sema_out_of_memory(sema_work->plan);
+    return false;
+  }
+  *array = p; *capacity = need;
+  return true;
 }
 static bool sema_grow(void **array, size_t *capacity, size_t need, size_t element) {
   if (need <= *capacity) return true;
@@ -466,8 +480,9 @@ static bool sema_chunk_open(SemaWork *k, SemaChunk *c) {
 #define SEMA_SAVE(k, saved, capacity, source, r, kind, back)                                        \
   do {                                                                                              \
     size_t _n = (r)->high[kind] - (r)->low[kind];                                                   \
+    if (!_n) break;                                                                                 \
     if (back) memcpy((source) + (r)->low[kind], (k)->saved, _n * sizeof(*(k)->saved));              \
-    else if (_n) memcpy((k)->saved, (source) + (r)->low[kind], _n * sizeof(*(k)->saved));           \
+    else memcpy((k)->saved, (source) + (r)->low[kind], _n * sizeof(*(k)->saved));                   \
   } while (0)
 static bool sema_save(SemaWork *k, const SemaRanges *r, bool back) {
   DynAstProgram *w = &k->w;
@@ -661,7 +676,7 @@ static void *sema_worker(void *argument) {
 #define SEMA_PRIVATE(field, count, capacity)                                         \
   do {                                                                               \
     k.w.field = NULL; k.w.capacity = 0;                                              \
-    if (ok && !sema_grow((void **)&k.w.field, &k.w.capacity, a->count + 64, sizeof(*a->field))) ok = false; \
+    if (ok && !sema_reserve_exact((void **)&k.w.field, &k.w.capacity, a->count + 64, sizeof(*a->field))) ok = false; \
     else if (ok && a->count) memcpy(k.w.field, a->field, a->count * sizeof(*a->field)); \
   } while (0)
   SEMA_PRIVATE(pointers, pointer_count, pointer_capacity);
@@ -756,9 +771,12 @@ static bool sema_commit_serial(SemaPlan *plan, uint32_t ci, unsigned *errors, ui
     at[k] = *sema_count(a, k);
     base[k] = plan->free_at[k];
   }
-  if (!sema_grow((void **)&a->expressions, &a->expression_capacity, base[0] + 1024, sizeof(*a->expressions)) ||
-      !sema_grow((void **)&a->items, &a->item_capacity, base[1] + 256, sizeof(*a->items)) ||
-      !sema_grow((void **)&a->locals, &a->local_capacity, base[2] + 256, sizeof(*a->locals)))
+  if ((base[0] + 1024 > a->expression_capacity &&
+       !sema_reserve_exact((void **)&a->expressions, &a->expression_capacity, base[0] + 4096, sizeof(*a->expressions))) ||
+      (base[1] + 256 > a->item_capacity &&
+       !sema_reserve_exact((void **)&a->items, &a->item_capacity, base[1] + 1024, sizeof(*a->items))) ||
+      (base[2] + 256 > a->local_capacity &&
+       !sema_reserve_exact((void **)&a->locals, &a->local_capacity, base[2] + 1024, sizeof(*a->locals))))
     return false;
   for (unsigned k = 0; k < 3; ++k) *sema_count(a, k) = base[k];
   size_t expansions = a->expansion_count;
@@ -894,10 +912,10 @@ static unsigned sema_parallel_workers(const DynAstProgram *a, const DynSource *s
   long online = sysconf(_SC_NPROCESSORS_ONLN);
   if (forced && atoi(setting) > 1) return (unsigned)(atoi(setting) > 16 ? 16 : atoi(setting));
   if (online < 2) return forced ? 2 : 0;
-  /* A worker per 1024 functions, at most 8: past that the commit dominates. */
-  long workers = (long)(a->function_count / 1024) + 1;
+  /* Scale up to 8 workers past 512 functions: chunks parallelize both checking and fixup. */
+  long workers = (long)(a->function_count / 256) + 1;
   if (workers > online) workers = online;
-  if (workers > 8) workers = 8;
+  if (workers > 12) workers = 12;
   return workers < 2 ? 2 : (unsigned)workers;
 }
 /* Checks the functions there are now, [0, n), as the serial loop would,
@@ -922,19 +940,20 @@ static uint32_t sema_parallel(Sema *sema, DynAstProgram *a, const DynSource *s, 
     a->allocation_failed = true;
     return n;
   }
-  /* Regions: an even share of each array's current size plus slack, past the shared counts. */
+  /* Regions: modest share of each array's current size plus slack, past the shared counts. */
   size_t expressions = a->expression_count, items = a->item_count, locals = a->local_count;
-  size_t expr_share = expressions / plan.chunk_count + 1024, item_share = items / plan.chunk_count + 256;
-  size_t local_share = (a->statement_count + a->param_count) / plan.chunk_count + 256;
+  size_t expr_share = (expressions / 4) / plan.chunk_count + 512;
+  size_t item_share = (items / 4) / plan.chunk_count + 256;
+  size_t local_share = (a->statement_count / 2 + a->param_count) / plan.chunk_count + 256;
   size_t top[3] = {expressions + expr_share * plan.chunk_count, items + item_share * plan.chunk_count,
                    locals + local_share * plan.chunk_count};
   if (top[0] > UINT32_MAX / 2 || top[1] > UINT32_MAX / 2 || top[2] > UINT32_MAX / 2) {
     free(plan.chunks);
     return 0;
   }
-  if (!sema_grow((void **)&a->expressions, &a->expression_capacity, top[0] + 1024, sizeof(*a->expressions)) ||
-      !sema_grow((void **)&a->items, &a->item_capacity, top[1] + 256, sizeof(*a->items)) ||
-      !sema_grow((void **)&a->locals, &a->local_capacity, top[2] + 256, sizeof(*a->locals))) {
+  if (!sema_reserve_exact((void **)&a->expressions, &a->expression_capacity, top[0] + 4096, sizeof(*a->expressions)) ||
+      !sema_reserve_exact((void **)&a->items, &a->item_capacity, top[1] + 1024, sizeof(*a->items)) ||
+      !sema_reserve_exact((void **)&a->locals, &a->local_capacity, top[2] + 1024, sizeof(*a->locals))) {
     free(plan.chunks);
     a->allocation_failed = true;
     return n;

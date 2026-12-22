@@ -1,11 +1,7 @@
-/* WebAssembly 32-bit lowering for IEEE 754 binary16 (f16) and 128-bit
- * integers (i128 / u128). Included by codegen_wasm.c. */
+/* WebAssembly 32-bit lowering for 128-bit integers (i128 / u128). Included by codegen_wasm.c. */
 
 static bool w128(DynType t) {
   return t == DYN_TYPE_I128 || t == DYN_TYPE_U128;
-}
-static bool wf16(DynType t) {
-  return t == DYN_TYPE_F16;
 }
 
 static unsigned w128_pack(WG *g, unsigned lo, unsigned hi) {
@@ -21,227 +17,6 @@ static unsigned w128_lo(WG *g, unsigned p) {
 
 static unsigned w128_hi(WG *g, unsigned p) {
   return load(g, offset(g, p, 8), DYN_TYPE_U64);
-}
-
-/* ---- IEEE 754 binary16 <-> binary32 / binary64 ---- */
-
-static unsigned wf16_to_f32(WG *g, unsigned h) {
-  get(g, h); icon(g, 0x8000u, 0x7f); op(g, 0x71); icon(g, 16, 0x7f); op(g, 0x74);
-  unsigned sign = save(g, 0x7f);
-  get(g, h); icon(g, 10, 0x7f); op(g, 0x76); icon(g, 0x1fu, 0x7f); op(g, 0x71);
-  unsigned exp = save(g, 0x7f);
-  get(g, h); icon(g, 0x3ffu, 0x7f); op(g, 0x71);
-  unsigned frac = save(g, 0x7f);
-  unsigned bits = tmp(g, 0x7f);
-
-  get(g, exp); op(g, 0x45); /* exp == 0 */
-  begin(g, 4, 0x40);
-  get(g, frac); op(g, 0x45); /* frac == 0 */
-  begin(g, 4, 0x40);
-  get(g, sign); set(g, bits);
-  op(g, 5);
-  /* Subnormal: normalize frac until bit 10 is set. */
-  unsigned e = constant(g, 127 - 14, 0x7f);
-  unsigned f = tmp(g, 0x7f);
-  get(g, frac); set(g, f);
-  unsigned out = g->depth; begin(g, 2, 0x40);
-  unsigned lp = g->depth; begin(g, 3, 0x40);
-  get(g, f); icon(g, 0x400u, 0x7f); op(g, 0x71);
-  branch(g, out, true);
-  get(g, f); icon(g, 1, 0x7f); op(g, 0x74); set(g, f);
-  get(g, e); icon(g, 1, 0x7f); op(g, 0x6b); set(g, e);
-  branch(g, lp, false);
-  end(g); end(g);
-  get(g, sign);
-  get(g, e); icon(g, 23, 0x7f); op(g, 0x74); op(g, 0x72);
-  get(g, f); icon(g, 0x3ffu, 0x7f); op(g, 0x71); icon(g, 13, 0x7f); op(g, 0x74); op(g, 0x72);
-  set(g, bits);
-  end(g);
-  op(g, 5);
-  get(g, exp); icon(g, 31, 0x7f); op(g, 0x46); /* exp == 31 */
-  begin(g, 4, 0x40);
-  get(g, sign); icon(g, 0x7f800000u, 0x7f); op(g, 0x72);
-  get(g, frac); icon(g, 0, 0x7f); op(g, 0x47);
-  begin(g, 4, 0x7f);
-  icon(g, 0x00400000u, 0x7f);
-  get(g, frac); icon(g, 13, 0x7f); op(g, 0x74); op(g, 0x72);
-  op(g, 5);
-  icon(g, 0, 0x7f);
-  end(g);
-  op(g, 0x72);
-  set(g, bits);
-  op(g, 5);
-  /* Normal */
-  get(g, sign);
-  get(g, exp); icon(g, 112, 0x7f); op(g, 0x6a); icon(g, 23, 0x7f); op(g, 0x74); op(g, 0x72);
-  get(g, frac); icon(g, 13, 0x7f); op(g, 0x74); op(g, 0x72);
-  set(g, bits);
-  end(g);
-  end(g);
-
-  get(g, bits);
-  op(g, 0xbe); /* f32.reinterpret_i32 */
-  return save(g, 0x7d);
-}
-
-static unsigned wf32_to_f16(WG *g, unsigned f) {
-  get(g, f); op(g, 0xbc); /* i32.reinterpret_f32 */
-  unsigned bits = save(g, 0x7f);
-  get(g, bits); icon(g, 16, 0x7f); op(g, 0x76); icon(g, 0x8000u, 0x7f); op(g, 0x71);
-  unsigned sign = save(g, 0x7f);
-  get(g, bits); icon(g, 23, 0x7f); op(g, 0x76); icon(g, 0xffu, 0x7f); op(g, 0x71);
-  unsigned exp = save(g, 0x7f);
-  get(g, bits); icon(g, 0x7fffffu, 0x7f); op(g, 0x71);
-  unsigned frac = save(g, 0x7f);
-  unsigned res = tmp(g, 0x7f);
-
-  get(g, exp); icon(g, 255, 0x7f); op(g, 0x46);
-  begin(g, 4, 0x40);
-  get(g, frac); icon(g, 0, 0x7f); op(g, 0x47);
-  begin(g, 4, 0x40);
-  get(g, frac); icon(g, 13, 0x7f); op(g, 0x76);
-  unsigned pay = save(g, 0x7f);
-  get(g, sign); icon(g, 0x7e00u, 0x7f); op(g, 0x72);
-  get(g, pay); icon(g, 0, 0x7f); op(g, 0x47);
-  begin(g, 4, 0x7f); get(g, pay); op(g, 5); icon(g, 1, 0x7f); end(g);
-  op(g, 0x72); set(g, res);
-  op(g, 5);
-  get(g, sign); icon(g, 0x7c00u, 0x7f); op(g, 0x72); set(g, res);
-  end(g);
-  op(g, 5);
-  /* e = (int)exp - 112 */
-  get(g, exp); icon(g, 112, 0x7f); op(g, 0x6b);
-  unsigned e = save(g, 0x7f);
-  get(g, e); icon(g, 31, 0x7f); op(g, 0x4e); /* e >=s 31 */
-  begin(g, 4, 0x40);
-  get(g, sign); icon(g, 0x7c00u, 0x7f); op(g, 0x72); set(g, res);
-  op(g, 5);
-  get(g, e); icon(g, 0, 0x7f); op(g, 0x4c); /* e <=s 0 */
-  begin(g, 4, 0x40);
-  get(g, e); icon(g, (uint32_t)-10, 0x7f); op(g, 0x48); /* e <s -10 */
-  begin(g, 4, 0x40);
-  get(g, sign); set(g, res);
-  op(g, 5);
-  /* Subnormal: mant = frac | 0x800000, shift = 14 - e (14..24) */
-  get(g, frac); icon(g, 0x800000u, 0x7f); op(g, 0x72);
-  unsigned mant = save(g, 0x7f);
-  icon(g, 14, 0x7f); get(g, e); op(g, 0x6b);
-  unsigned shift = save(g, 0x7f);
-  get(g, mant); get(g, shift); op(g, 0x76);
-  unsigned q = save(g, 0x7f);
-  icon(g, 1, 0x7f); get(g, shift); op(g, 0x74); icon(g, 1, 0x7f); op(g, 0x6b);
-  get(g, mant); op(g, 0x71);
-  unsigned rem = save(g, 0x7f);
-  icon(g, 1, 0x7f); get(g, shift); icon(g, 1, 0x7f); op(g, 0x6b); op(g, 0x74);
-  unsigned half = save(g, 0x7f);
-  get(g, rem); get(g, half); op(g, 0x4b); /* rem >u half */
-  get(g, rem); get(g, half); op(g, 0x46);
-  get(g, q); icon(g, 1, 0x7f); op(g, 0x71);
-  op(g, 0x71);
-  op(g, 0x72);
-  get(g, q); op(g, 0x6a);
-  get(g, sign); op(g, 0x72);
-  set(g, res);
-  end(g);
-  op(g, 5);
-  /* Normal: biased = (e << 23) | frac, round at bit 13 */
-  get(g, e); icon(g, 23, 0x7f); op(g, 0x74); get(g, frac); op(g, 0x72);
-  unsigned biased = save(g, 0x7f);
-  get(g, biased); icon(g, 13, 0x7f); op(g, 0x76);
-  unsigned qn = save(g, 0x7f);
-  get(g, biased); icon(g, 0x1fffu, 0x7f); op(g, 0x71);
-  unsigned remn = save(g, 0x7f);
-  get(g, remn); icon(g, 0x1000u, 0x7f); op(g, 0x4b);
-  get(g, remn); icon(g, 0x1000u, 0x7f); op(g, 0x46);
-  get(g, qn); icon(g, 1, 0x7f); op(g, 0x71);
-  op(g, 0x71);
-  op(g, 0x72);
-  get(g, qn); op(g, 0x6a);
-  get(g, sign); op(g, 0x72);
-  set(g, res);
-  end(g);
-  end(g);
-  end(g);
-  return res;
-}
-
-static unsigned wf64_to_f16(WG *g, unsigned d) {
-  get(g, d); op(g, 0xbd); /* i64.reinterpret_f64 */
-  unsigned bits = save(g, 0x7e);
-  get(g, bits); icon(g, 48, 0x7e); op(g, 0x88); icon(g, 0x8000u, 0x7e); op(g, 0x83); op(g, 0xa7);
-  unsigned sign = save(g, 0x7f);
-  get(g, bits); icon(g, 52, 0x7e); op(g, 0x88); icon(g, 0x7ffu, 0x7e); op(g, 0x83); op(g, 0xa7);
-  unsigned exp = save(g, 0x7f);
-  get(g, bits); icon(g, UINT64_C(0x000fffffffffffff), 0x7e); op(g, 0x83);
-  unsigned frac = save(g, 0x7e);
-  unsigned res = tmp(g, 0x7f);
-
-  get(g, exp); icon(g, 2047, 0x7f); op(g, 0x46);
-  begin(g, 4, 0x40);
-  get(g, frac); icon(g, 0, 0x7e); op(g, 0x52);
-  begin(g, 4, 0x40);
-  get(g, frac); icon(g, 42, 0x7e); op(g, 0x88); op(g, 0xa7);
-  unsigned pay = save(g, 0x7f);
-  get(g, sign); icon(g, 0x7e00u, 0x7f); op(g, 0x72);
-  get(g, pay); icon(g, 0, 0x7f); op(g, 0x47);
-  begin(g, 4, 0x7f); get(g, pay); op(g, 5); icon(g, 1, 0x7f); end(g);
-  op(g, 0x72); set(g, res);
-  op(g, 5);
-  get(g, sign); icon(g, 0x7c00u, 0x7f); op(g, 0x72); set(g, res);
-  end(g);
-  op(g, 5);
-  get(g, exp); icon(g, 1008, 0x7f); op(g, 0x6b);
-  unsigned e = save(g, 0x7f);
-  get(g, e); icon(g, 31, 0x7f); op(g, 0x4e);
-  begin(g, 4, 0x40);
-  get(g, sign); icon(g, 0x7c00u, 0x7f); op(g, 0x72); set(g, res);
-  op(g, 5);
-  get(g, e); icon(g, 0, 0x7f); op(g, 0x4c);
-  begin(g, 4, 0x40);
-  get(g, e); icon(g, (uint32_t)-10, 0x7f); op(g, 0x48);
-  begin(g, 4, 0x40);
-  get(g, sign); set(g, res);
-  op(g, 5);
-  get(g, frac); icon(g, UINT64_C(1) << 52, 0x7e); op(g, 0x84);
-  unsigned mant = save(g, 0x7e);
-  icon(g, 43, 0x7f); get(g, e); op(g, 0x6b); op(g, 0xad);
-  unsigned shift = save(g, 0x7e);
-  get(g, mant); get(g, shift); op(g, 0x88);
-  unsigned q = save(g, 0x7e);
-  icon(g, 1, 0x7e); get(g, shift); op(g, 0x86); icon(g, 1, 0x7e); op(g, 0x7d);
-  get(g, mant); op(g, 0x83);
-  unsigned rem = save(g, 0x7e);
-  icon(g, 1, 0x7e); get(g, shift); icon(g, 1, 0x7e); op(g, 0x7d); op(g, 0x86);
-  unsigned half = save(g, 0x7e);
-  get(g, rem); get(g, half); op(g, 0x56); /* rem >u half */
-  get(g, rem); get(g, half); op(g, 0x51);
-  get(g, q); icon(g, 1, 0x7e); op(g, 0x83); op(g, 0xa7);
-  op(g, 0x71);
-  op(g, 0x72);
-  get(g, q); op(g, 0xa7); op(g, 0x6a);
-  get(g, sign); op(g, 0x72);
-  set(g, res);
-  end(g);
-  op(g, 5);
-  get(g, e); op(g, 0xad); icon(g, 52, 0x7e); op(g, 0x86); get(g, frac); op(g, 0x84);
-  unsigned biased = save(g, 0x7e);
-  get(g, biased); icon(g, 42, 0x7e); op(g, 0x88);
-  unsigned qn = save(g, 0x7e);
-  get(g, biased); icon(g, (UINT64_C(1) << 42) - 1, 0x7e); op(g, 0x83);
-  unsigned remn = save(g, 0x7e);
-  unsigned halfn = constant(g, UINT64_C(1) << 41, 0x7e);
-  get(g, remn); get(g, halfn); op(g, 0x56);
-  get(g, remn); get(g, halfn); op(g, 0x51);
-  get(g, qn); icon(g, 1, 0x7e); op(g, 0x83); op(g, 0xa7);
-  op(g, 0x71);
-  op(g, 0x72);
-  get(g, qn); op(g, 0xa7); op(g, 0x6a);
-  get(g, sign); op(g, 0x72);
-  set(g, res);
-  end(g);
-  end(g);
-  end(g);
-  return res;
 }
 
 /* ---- 128-bit integer helpers ---- */
@@ -621,10 +396,9 @@ static unsigned w128_convert(WG *g, unsigned v, DynType from, DynType to) {
   if (w128(from) && w128(to))
     return v;
   if (w128(to)) {
-    if (from == DYN_TYPE_F16 || from == DYN_TYPE_F32 || from == DYN_TYPE_F64) {
+    if (from == DYN_TYPE_F32 || from == DYN_TYPE_F64) {
       unsigned d = from == DYN_TYPE_F64 ? v
-                   : from == DYN_TYPE_F32 ? convert(g, v, DYN_TYPE_F32, DYN_TYPE_F64, false)
-                                          : convert(g, wf16_to_f32(g, v), DYN_TYPE_F32, DYN_TYPE_F64, false);
+                                        : convert(g, v, DYN_TYPE_F32, DYN_TYPE_F64, false);
       return wf64_to_128(g, d, to == DYN_TYPE_I128);
     }
     unsigned lo;
@@ -645,11 +419,10 @@ static unsigned w128_convert(WG *g, unsigned v, DynType from, DynType to) {
     return w128_pack(g, lo, hi);
   }
   /* w128(from) -> non-128 */
-  if (to == DYN_TYPE_F16 || to == DYN_TYPE_F32 || to == DYN_TYPE_F64) {
+  if (to == DYN_TYPE_F32 || to == DYN_TYPE_F64) {
     unsigned d = w128_to_f64(g, v, from == DYN_TYPE_I128);
     if (to == DYN_TYPE_F64) return d;
-    if (to == DYN_TYPE_F32) return convert(g, d, DYN_TYPE_F64, DYN_TYPE_F32, false);
-    return wf64_to_f16(g, d);
+    return convert(g, d, DYN_TYPE_F64, DYN_TYPE_F32, false);
   }
   unsigned lo = w128_lo(g, v);
   if (wvt(g, to) == 0x7e)

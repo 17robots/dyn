@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-library-paths-') as temporary:
         project.mkdir(parents=True)
         (project / 'main.dyn').write_text(SOURCE)
         program = project / 'program'
-        subprocess.run([DYN, 'build', str(project), '--debug', '--check-overflow', '--quiet', '--no-cache', '--output', str(program)],
+        subprocess.run([DYN, 'build', str(project), '--debug', '--quiet', '--no-cache', '--output', str(program)],
                        check=True, timeout=180)
         run = subprocess.run([str(program)], capture_output=True, text=True, timeout=30)
         assert run.returncode == 101 and 'overflow.ok' in run.stderr, (directory, run.returncode, run.stdout, run.stderr)

@@ -19,11 +19,12 @@ typedef struct {
 /* Append-only declaration index (open-addressed, inline 32-bit hash).
    Spans borrow the AST's source revision. */
 typedef struct {
-  uint32_t hash, id;
+  uint32_t hash, id, mod;
 } DynNameSlot;
 typedef struct {
   DynNameSlot *slots;
   size_t count, capacity;
+  bool has_prelude;
 } DynNameIndex;
 uint32_t dyn_name_index_find(DynNameIndex *, const void *, size_t, size_t, DynSpan, const DynSource *, bool, bool *);
 
@@ -50,7 +51,6 @@ enum {
   DYN_TYPE_ANY,
   DYN_TYPE_I128,
   DYN_TYPE_U128,
-  DYN_TYPE_F16,
   DYN_TYPE_U8X16,
   DYN_TYPE_I8X16,
   DYN_TYPE_U16X8,
@@ -61,18 +61,6 @@ enum {
   DYN_TYPE_I64X2,
   DYN_TYPE_F32X4,
   DYN_TYPE_F64X2,
-  DYN_TYPE_U32X8,
-  DYN_TYPE_I32X8,
-  DYN_TYPE_F32X8,
-  DYN_TYPE_F64X4,
-  DYN_TYPE_U8X4,
-  DYN_TYPE_I32X2,
-  DYN_TYPE_I32X3,
-  DYN_TYPE_U32X2,
-  DYN_TYPE_U32X3,
-  DYN_TYPE_F32X2,
-  DYN_TYPE_F32X3,
-  DYN_TYPE_F64X3,
   DYN_TYPE_CSTR,
   DYN_TYPE_REGION,
   /* 27-bit index per composite kind (134,217,728 types per kind, all <= INT_MAX). */
@@ -82,7 +70,6 @@ enum {
   DYN_TYPE_ARRAY_BASE = 0x20000000,
   DYN_TYPE_SLICE_BASE = 0x28000000,
   DYN_TYPE_FN_BASE = 0x30000000,
-  DYN_TYPE_DISTINCT_BASE = 0x38000000,
   /* Type parameter k of the generic being declared; only in signatures. */
   DYN_TYPE_PARAM_BASE = 0x40000000,
 };
@@ -149,7 +136,6 @@ typedef enum {
   DYN_EXPR_ALLOC,
   DYN_EXPR_TRY_ALLOC,
   DYN_EXPR_CLEAR,
-  DYN_EXPR_ADOPT,
   DYN_EXPR_CLONE,
   DYN_EXPR_PUSH,
   DYN_EXPR_POP,
@@ -163,76 +149,44 @@ static inline bool dyn_type_is_param(DynType t) {
   return t >= DYN_TYPE_PARAM_BASE && t < DYN_TYPE_PARAM_BASE + DYN_MAX_TYPE_PARAMS;
 }
 static inline bool dyn_type_is_simd(DynType t) {
-  return t >= DYN_TYPE_U8X16 && t <= DYN_TYPE_F64X3;
+  return t >= DYN_TYPE_U8X16 && t <= DYN_TYPE_F64X2;
 }
 static inline DynType dyn_simd_elem(DynType t) {
   switch (t) {
-  case DYN_TYPE_U8X16: case DYN_TYPE_U8X4: return DYN_TYPE_U8;
+  case DYN_TYPE_U8X16: return DYN_TYPE_U8;
   case DYN_TYPE_I8X16: return DYN_TYPE_I8;
   case DYN_TYPE_U16X8: return DYN_TYPE_U16;
   case DYN_TYPE_I16X8: return DYN_TYPE_I16;
-  case DYN_TYPE_U32X2: case DYN_TYPE_U32X3: case DYN_TYPE_U32X4: case DYN_TYPE_U32X8: return DYN_TYPE_U32;
-  case DYN_TYPE_I32X2: case DYN_TYPE_I32X3: case DYN_TYPE_I32X4: case DYN_TYPE_I32X8: return DYN_TYPE_I32;
+  case DYN_TYPE_U32X4: return DYN_TYPE_U32;
+  case DYN_TYPE_I32X4: return DYN_TYPE_I32;
   case DYN_TYPE_U64X2: return DYN_TYPE_U64;
   case DYN_TYPE_I64X2: return DYN_TYPE_I64;
-  case DYN_TYPE_F32X2: case DYN_TYPE_F32X3: case DYN_TYPE_F32X4: case DYN_TYPE_F32X8: return DYN_TYPE_F32;
-  case DYN_TYPE_F64X2: case DYN_TYPE_F64X3: case DYN_TYPE_F64X4: return DYN_TYPE_F64;
+  case DYN_TYPE_F32X4: return DYN_TYPE_F32;
+  case DYN_TYPE_F64X2: return DYN_TYPE_F64;
   default: return DYN_TYPE_ERROR;
   }
 }
 static inline unsigned dyn_simd_lanes(DynType t) {
   switch (t) {
   case DYN_TYPE_U8X16: case DYN_TYPE_I8X16: return 16;
-  case DYN_TYPE_U16X8: case DYN_TYPE_I16X8:
-  case DYN_TYPE_U32X8: case DYN_TYPE_I32X8: case DYN_TYPE_F32X8: return 8;
-  case DYN_TYPE_U8X4: case DYN_TYPE_U32X4: case DYN_TYPE_I32X4: case DYN_TYPE_F32X4: case DYN_TYPE_F64X4: return 4;
-  case DYN_TYPE_U32X3: case DYN_TYPE_I32X3: case DYN_TYPE_F32X3: case DYN_TYPE_F64X3: return 3;
-  case DYN_TYPE_U32X2: case DYN_TYPE_I32X2: case DYN_TYPE_F32X2:
+  case DYN_TYPE_U16X8: case DYN_TYPE_I16X8: return 8;
+  case DYN_TYPE_U32X4: case DYN_TYPE_I32X4: case DYN_TYPE_F32X4: return 4;
   case DYN_TYPE_U64X2: case DYN_TYPE_I64X2: case DYN_TYPE_F64X2: return 2;
   default: return 0;
   }
 }
 static inline unsigned dyn_simd_bytes(DynType t) {
-  if (t >= DYN_TYPE_U8X16 && t <= DYN_TYPE_F64X2) return 16;
-  if (t >= DYN_TYPE_U32X8 && t <= DYN_TYPE_F64X4) return 32;
-  switch (t) {
-  case DYN_TYPE_U8X4: return 4;
-  case DYN_TYPE_I32X2: case DYN_TYPE_U32X2: case DYN_TYPE_F32X2: return 8;
-  case DYN_TYPE_I32X3: case DYN_TYPE_U32X3: case DYN_TYPE_F32X3: return 12;
-  case DYN_TYPE_F64X3: return 24;
-  default: return 0;
-  }
+  return dyn_type_is_simd(t) ? 16 : 0;
 }
 static inline unsigned dyn_simd_align(DynType t) {
-  if (t >= DYN_TYPE_U8X16 && t <= DYN_TYPE_F64X2) return 16;
-  if (t >= DYN_TYPE_U32X8 && t <= DYN_TYPE_F64X4) return 32;
-  switch (t) {
-  case DYN_TYPE_U8X4: return 1;
-  case DYN_TYPE_I32X2: case DYN_TYPE_I32X3:
-  case DYN_TYPE_U32X2: case DYN_TYPE_U32X3:
-  case DYN_TYPE_F32X2: case DYN_TYPE_F32X3: return 4;
-  case DYN_TYPE_F64X3: return 8;
-  default: return 0;
-  }
-}
-static inline DynType dyn_simd_with_lanes(DynType elem, unsigned lanes) {
-  if (elem == DYN_TYPE_F32) return lanes == 2 ? DYN_TYPE_F32X2 : lanes == 3 ? DYN_TYPE_F32X3 : lanes == 4 ? DYN_TYPE_F32X4 : DYN_TYPE_ERROR;
-  if (elem == DYN_TYPE_F64) return lanes == 2 ? DYN_TYPE_F64X2 : lanes == 3 ? DYN_TYPE_F64X3 : lanes == 4 ? DYN_TYPE_F64X4 : DYN_TYPE_ERROR;
-  if (elem == DYN_TYPE_I32) return lanes == 2 ? DYN_TYPE_I32X2 : lanes == 3 ? DYN_TYPE_I32X3 : lanes == 4 ? DYN_TYPE_I32X4 : DYN_TYPE_ERROR;
-  if (elem == DYN_TYPE_U32) return lanes == 2 ? DYN_TYPE_U32X2 : lanes == 3 ? DYN_TYPE_U32X3 : lanes == 4 ? DYN_TYPE_U32X4 : DYN_TYPE_ERROR;
-  if (elem == DYN_TYPE_U8) return lanes == 4 ? DYN_TYPE_U8X4 : DYN_TYPE_ERROR;
-  if (elem == DYN_TYPE_I64) return lanes == 2 ? DYN_TYPE_I64X2 : DYN_TYPE_ERROR;
-  if (elem == DYN_TYPE_U64) return lanes == 2 ? DYN_TYPE_U64X2 : DYN_TYPE_ERROR;
-  return DYN_TYPE_ERROR;
+  return dyn_type_is_simd(t) ? 16 : 0;
 }
 static inline bool dyn_simd_is_float(DynType t) {
-  return t == DYN_TYPE_F32X2 || t == DYN_TYPE_F32X3 || t == DYN_TYPE_F32X4 || t == DYN_TYPE_F32X8 ||
-         t == DYN_TYPE_F64X2 || t == DYN_TYPE_F64X3 || t == DYN_TYPE_F64X4;
+  return t == DYN_TYPE_F32X4 || t == DYN_TYPE_F64X2;
 }
 static inline bool dyn_simd_is_signed(DynType t) {
   return t == DYN_TYPE_I8X16 || t == DYN_TYPE_I16X8 ||
-         t == DYN_TYPE_I32X2 || t == DYN_TYPE_I32X3 || t == DYN_TYPE_I32X4 || t == DYN_TYPE_I32X8 ||
-         t == DYN_TYPE_I64X2;
+         t == DYN_TYPE_I32X4 || t == DYN_TYPE_I64X2;
 }
 
 typedef enum {
@@ -305,9 +259,6 @@ typedef struct {
   DynSpan name;
   DynType type;
   uint64_t offset;
-  /* Packed struct bitfield: bit_width == 0 for ordinary fields, 1..64 for bitfields. */
-  uint32_t bit_offset;
-  uint8_t bit_width;
   /* name: T = value. Sema keeps an unchecked copy that each new value of
      the struct copies again. */
   bool has_default;
@@ -418,9 +369,6 @@ typedef struct {
   DynSpan name;
   DynType target;
   DynAstCompactRef compact_type;
-  bool distinct;
-  /* nocopy distinct type: values move with #take, never copy. */
-  bool nocopy;
   bool is_public;
   uint64_t module_owner;
   unsigned char state;
@@ -513,7 +461,7 @@ typedef struct {
   uint8_t kind;
   uint8_t assignment_op;
   /* Range for-in stores the first bound in target and the last in expression. */
-  bool defer_block : 1, for_pointer : 1, is_const : 1, for_range : 1, for_inclusive : 1, for_reverse : 1;
+  bool defer_block : 1, for_pointer : 1, is_const : 1, for_range : 1, for_inclusive : 1;
   /* for x, i in xs: the index local is local_id + 1. */
   bool for_index : 1;
   /* `{ ... }` as a statement: an if on literal true that ends when its body does. */
@@ -719,10 +667,7 @@ static inline bool dyn_type_is_slice(DynType t) {
   return t >= DYN_TYPE_SLICE_BASE && t < DYN_TYPE_FN_BASE;
 }
 static inline bool dyn_type_is_function(DynType t) {
-  return t >= DYN_TYPE_FN_BASE && t < DYN_TYPE_DISTINCT_BASE;
-}
-static inline bool dyn_type_is_distinct(DynType t) {
-  return t >= DYN_TYPE_DISTINCT_BASE && t < DYN_TYPE_PARAM_BASE;
+  return t >= DYN_TYPE_FN_BASE && t < DYN_TYPE_PARAM_BASE;
 }
 void dyn_type_format(DynAstProgram *, DynType, const DynSource *, char *, size_t);
 /* The same, with module types keeping their dyn_m<hex>_ names (symbols). */

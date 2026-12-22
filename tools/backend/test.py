@@ -329,9 +329,14 @@ for ty in ('i64','u64'):
     for reverse in (False,True):
         for inclusive in (False,True):
             name = f'range_{ty}_{int(reverse)}_{int(inclusive)}'
-            interval = 'a' + ('..=' if inclusive else '..') + 'b'
-            if reverse: interval = f'#reverse({interval})'
-            SOURCE += f'pub fn {name}(a:{ty},b:{ty}) {ty} {{ total:{ty} = 0\nfor i in {interval} {{ total = (total*17+i) }}\nreturn total }}\n'
+            if not reverse:
+                interval = 'a' + ('..=' if inclusive else '..') + 'b'
+                body = f'for i in {interval} {{ total = (total*17+i) }}'
+            elif inclusive:
+                body = 'if a <= b {\ni := b\nfor {\ntotal = (total*17+i)\nif i == a { break }\ni = (i - 1)\n}\n}'
+            else:
+                body = 'if a < b {\ni := b\nfor i > a {\ni = (i - 1)\ntotal = (total*17+i)\n}\n}'
+            SOURCE += f'pub fn {name}(a:{ty},b:{ty}) {ty} {{ total:{ty} = 0\n{body}\nreturn total }}\n'
 
 NARROW_TYPES = {f'{sign}{bits}': (bits,sign=='i',getattr(ctypes,f'c_{"int" if sign=="i" else "uint"}{bits}')) for sign in ('i','u') for bits in (8,16,32)}
 for ty,(bits,sign,ctype) in NARROW_TYPES.items():
@@ -519,10 +524,9 @@ def inspect(path, debug):
         b'dyn_region_init', b'dyn_region_init_buffer', b'dyn_region_leave',
         b'dyn_region_new', b'dyn_region_ensure', b'dyn_region_destroy',
         b'dyn_region_pin', b'dyn_region_unpin', b'dyn_region_alloc',
-        b'dyn_region_try_alloc', b'dyn_region_set_small_pages',
-        b'dyn_region_set_huge_pages', b'dyn_region_set_zero_on_exit',
+        b'dyn_region_try_alloc', b'dyn_region_set_zero_on_exit',
         b'dyn_region_alloc_buf', b'dyn_region_realloc_buf', b'dyn_region_free_buf',
-        b'dyn_region_clear', b'dyn_region_adopt', b'dyn_region_clone_bytes',
+        b'dyn_region_clear', b'dyn_region_clone_bytes',
         b'dyn_region_memmove', b'dyn_region_map_seed', b'dyn_region_hash_bytes',
         b'dyn_region_bytes_eq', b'dyn_region_set_stats', b'dyn_region_report_stats',
         b'dyn_region_used', b'dyn_region_allocs', b'dyn_region_total_allocs',
@@ -807,8 +811,11 @@ return total }
 pub fn each_pointer(a:u64) u64 { x:[3]u64=[1,2,3]
 for *item in x { item.*+=a }
 return x[0]+x[1]+x[2] }
-pub fn each_reverse(a:u64) u64 { total:u64=0
-for item in #reverse([1,2,3]) { total=total*10+#cast(u64,item) }
+pub fn each_reverse(a:u64) u64 { items:[3]u64=[1,2,3]
+total:u64=0
+i:=items.len
+for i>0 { i-=1
+total=total*10+items[i] }
 return total }
 pub fn each_nested(a:u64) u64 { x:[2][2]u64=[[1,2],[3,4]]
 total:u64=0

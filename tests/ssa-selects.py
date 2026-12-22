@@ -104,9 +104,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-selects-') as temporary:
     expected = None
     for target, emulator, disassembler in (('x86_64-linux', [], ['objdump']), ('aarch64-linux', ['qemu-aarch64'], ['llvm-objdump']),
                                            ('riscv64-linux', ['qemu-riscv64'], None), ('x86_64-windows', ['wine'], None)):
-        for name, env in (('tree', {'DYN_NO_SSA': '1'}), ('ssa', {'DYN_NO_INLINE': '1'}), ('inlined', {})):
+        for name, flags, env in (('debug', ['--debug'], {}), ('ssa', ['--release'], {'DYN_NO_INLINE': '1'}), ('inlined', ['--release'], {})):
             program = Path(temporary) / f'{target}-{name}{".exe" if "windows" in target else ""}'
-            subprocess.run([DYN, 'build', str(source), '--release', '--target', target, '--no-cache', '--quiet',
+            subprocess.run([DYN, 'build', str(source), *flags, '--target', target, '--no-cache', '--quiet',
                             '--output', str(program)], check=True, timeout=120, env={**os.environ, **env})
             if name == 'ssa' and disassembler and shutil.which(disassembler[0]):
                 listing = subprocess.run([*disassembler, '-d', '--no-show-raw-insn', str(program)], capture_output=True,

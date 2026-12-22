@@ -25,10 +25,6 @@ fn runtime_free_pages(address: u64, bytes: u64) {
 }
 fn runtime_discard_pages(_address: u64, _bytes: u64) {
 }
-fn runtime_small_pages(_address: u64, _bytes: u64) {
-}
-fn runtime_huge_pages(_address: u64, _bytes: u64) {
-}
 fn runtime_reserve_va(bytes: u64) u64 {
   // MEM_RESERVE = 0x2000 (8192), PAGE_NOACCESS = 1.
   return #cast(usize, virtual_alloc(nil, #cast(usize, bytes), 8192, 1))

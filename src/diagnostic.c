@@ -886,7 +886,7 @@ static bool foreign_syntax_hint(const char *text, size_t length, size_t start, c
 /* Whether at starts a module-level declaration at column zero. */
 static bool declaration_start(const char *text, size_t length, size_t at) {
   static const char *const words[] = {"fn", "pub", "struct", "enum", "union", "use", "extern", "export", "type",
-                                      "const", "distinct", "packed", "nocopy", "align", "thread_local"};
+                                      "const", "packed", "nocopy", "align", "thread_local"};
   if (at >= length || (at && text[at - 1] != '\n')) return false;
   for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
     if (word_is(text, length, at, words[i])) return true;

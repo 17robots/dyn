@@ -204,21 +204,14 @@ static bool compact_add_alias_names(const DynSource *s, DynAstProgram *a,
       compact_report(name, s, errors, "duplicate type declaration");
       continue;
     }
-    if (a->alias_count >= DYN_TYPE_PARAM_BASE - DYN_TYPE_DISTINCT_BASE) {
-      compact_report(d, s, errors, "alias type capacity exceeded");
-      return false;
-    }
     if (!reserve_alias(a)) {
       compact_report(d, s, errors, "out of memory");
       return false;
     }
-    bool distinct = compact_flag(d, EXP_DISTINCT);
     a->aliases[a->alias_count++] =
         (DynAstAlias){.name = ns,
                       .target = DYN_TYPE_ERROR,
                       .compact_type = compact_reference(type),
-                      .distinct = distinct,
-                      .nocopy = compact_flag(d, EXP_NOCOPY),
                       .is_public = is_public,
                       .module_owner = declaration_owner(ns, s)};
   }
@@ -272,15 +265,13 @@ static bool compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
       }
       if ((compact_kind(m) != SRC_STRUCT_MEMBER))
         continue;
-      CompactNode tq = {0}, bw = {0}, init = {0};
+      CompactNode tq = {0}, init = {0};
       for (CompactNode c = compact_first(m); !compact_null(c); c = compact_next(c)) {
         uint16_t ck = compact_kind(c);
-        /* The initializer is the one operand that is not the name, type, or bitwidth;
+        /* The initializer is the one operand that is not the name or type;
            a value identifier stays wrapped in primary. */
         if (ck == SRC_QUALIFIER)
           tq = c;
-        else if (ck == SRC_BITWIDTH)
-          bw = c;
         else if ((ck != EXP_NAME || compact_flag(c, EXP_PRIMARY)))
           init = c;
       }
@@ -294,44 +285,6 @@ static bool compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
           compact_report(compact_child(tq, 0), s, errors, a->type_param_error);
         else
           compact_report_unknown_type(tq, s, errors, "unknown or unsupported struct field type");
-      }
-      uint8_t bit_width = 0;
-      if (!compact_null(bw)) {
-        if (!st->packed || st->is_union) {
-          compact_report(bw, s, errors, "bitfields are only allowed in packed structs");
-        } else {
-          uint64_t width_val = 0;
-          unsigned remaining = 4096;
-          CompactNode bw_expr = compact_child(bw, 0);
-          if (compact_null(bw_expr) ||
-              !compact_extent(compact_unwrap(bw_expr), s, a, &width_val, 0, &remaining)) {
-            compact_report(bw, s, errors, "bitfield width must be a constant positive integer");
-          } else {
-            DynType base = type;
-            unsigned depth = 0;
-            while (dyn_type_is_distinct(base) && depth++ < 64 &&
-                   base - DYN_TYPE_DISTINCT_BASE < a->alias_count)
-              base = a->aliases[base - DYN_TYPE_DISTINCT_BASE].target;
-            if (dyn_type_is_enum(base) && base - DYN_TYPE_ENUM_BASE < a->enum_count &&
-                !a->enums[base - DYN_TYPE_ENUM_BASE].has_payload)
-              base = a->enums[base - DYN_TYPE_ENUM_BASE].tag_type;
-            unsigned max_bits = 0;
-            if (base == DYN_TYPE_BOOL) max_bits = 1;
-            else if (base == DYN_TYPE_I8 || base == DYN_TYPE_U8) max_bits = 8;
-            else if (base == DYN_TYPE_I16 || base == DYN_TYPE_U16) max_bits = 16;
-            else if (base == DYN_TYPE_I32 || base == DYN_TYPE_U32) max_bits = 32;
-            else if (base == DYN_TYPE_I64 || base == DYN_TYPE_U64) max_bits = 64;
-            else if (base == DYN_TYPE_ISIZE || base == DYN_TYPE_USIZE)
-              max_bits = dyn_target_pointer_bytes(dyn_context_target(&s->context)) * 8;
-            if (!max_bits) {
-              compact_report(bw, s, errors, "bitfield type must be bool, an integer, or a plain enum");
-            } else if (width_val == 0 || width_val > max_bits) {
-              compact_report(bw, s, errors, "bitfield width must be between 1 and the bit width of its type");
-            } else {
-              bit_width = (uint8_t)width_val;
-            }
-          }
-        }
       }
       for (CompactNode c = compact_first(m); !compact_null(c); c = compact_next(c)) {
         if (compact_kind(c) != EXP_NAME || compact_flag(c, EXP_PRIMARY))
@@ -349,7 +302,7 @@ static bool compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
           compact_report(c, s, errors, "out of memory");
           return false;
         }
-        DynAstField field = {.name = name, .type = type, .bit_width = bit_width, .default_value = DYN_NO_EXPR};
+        DynAstField field = {.name = name, .type = type, .default_value = DYN_NO_EXPR};
         if (!compact_null(init)) {
           if (st->is_union) {
             compact_report(init, s, errors, "union fields cannot have default values");
@@ -1027,6 +980,7 @@ typedef struct {
   unsigned errors;
   BodyJob *jobs;
   size_t count;
+  size_t source_bytes;
   bool expression; /* one global initializer: jobs[0].block is the expression, .start its id */
 } BodyRun;
 static void body_silent(const char *severity, const char *path, unsigned line, unsigned column,
@@ -1045,6 +999,15 @@ static bool body_array(void **array, size_t *capacity, size_t base, size_t eleme
   *capacity = n;
   return true;
 }
+static bool body_reserve_exact(void **array, size_t *capacity, size_t need, size_t element) {
+  if (need <= *capacity) return true;
+  if (need > SIZE_MAX / element) return false;
+  void *p = realloc(*array, need * element);
+  if (!p) return false;
+  *array = p;
+  *capacity = need;
+  return true;
+}
 static bool body_run_open(BodyRun *r, const DynAstProgram *a, const DynSource *s) {
   r->w = *a;
   r->source = *s;
@@ -1055,12 +1018,9 @@ static bool body_run_open(BodyRun *r, const DynAstProgram *a, const DynSource *s
   w->patterns = NULL; w->case_arms = NULL; w->strings = NULL; w->string_chunks = NULL; w->int128s = NULL; w->pointers = NULL;
   w->arrays = NULL; w->slices = NULL; w->fn_types = NULL; w->fn_type_params = NULL;
   w->expression_count = w->item_count = w->statement_count = w->child_count = 0;
+  w->expression_capacity = w->item_capacity = w->statement_capacity = w->child_capacity = 0;
   w->pattern_count = w->case_arm_count = w->string_count = w->int128_count = 0;
-  return body_array((void **)&w->expressions, &w->expression_capacity, 0, sizeof(*w->expressions), NULL) &&
-         body_array((void **)&w->items, &w->item_capacity, 0, sizeof(*w->items), NULL) &&
-         body_array((void **)&w->statements, &w->statement_capacity, 0, sizeof(*w->statements), NULL) &&
-         body_array((void **)&w->children, &w->child_capacity, 0, sizeof(*w->children), NULL) &&
-         body_array((void **)&w->patterns, &w->pattern_capacity, 0, sizeof(*w->patterns), NULL) &&
+  return body_array((void **)&w->patterns, &w->pattern_capacity, 0, sizeof(*w->patterns), NULL) &&
          body_array((void **)&w->case_arms, &w->case_arm_capacity, 0, sizeof(*w->case_arms), NULL) &&
          body_array((void **)&w->strings, &w->string_capacity, 0, sizeof(*w->strings), NULL) &&
          body_array((void **)&w->int128s, &w->int128_capacity, 0, sizeof(*w->int128s), NULL) &&
@@ -1098,31 +1058,38 @@ static void body_run(BodyRun *r) {
     else r->jobs[0].start = compact_expr(r->jobs[0].block, &r->source, &r->w, &r->errors);
     return;
   }
+  if (r->source_bytes) {
+    size_t ee = r->source_bytes / 9; if (ee < 256) ee = 256;
+    size_t ei = r->source_bytes / 22; if (ei < 128) ei = 128;
+    size_t es = r->source_bytes / 32; if (es < 128) es = 128;
+    size_t ec = r->source_bytes / 30; if (ec < 128) ec = 128;
+    if (!body_reserve_exact((void **)&r->w.expressions, &r->w.expression_capacity, ee, sizeof(*r->w.expressions)) ||
+        !body_reserve_exact((void **)&r->w.items, &r->w.item_capacity, ei, sizeof(*r->w.items)) ||
+        !body_reserve_exact((void **)&r->w.statements, &r->w.statement_capacity, es, sizeof(*r->w.statements)) ||
+        !body_reserve_exact((void **)&r->w.children, &r->w.child_capacity, ec, sizeof(*r->w.children))) {
+      r->w.allocation_failed = true;
+      return;
+    }
+  }
   for (size_t i = 0; i < r->count; ++i)
     compact_block(r->jobs[i].block, &r->source, &r->w, &r->errors, 0, &r->jobs[i].start, &r->jobs[i].count);
 }
 typedef struct {
   BodyRun *runs;
-  bool *done;
+  const DynAstProgram *a;
+  const DynSource *s;
   size_t count;
   atomic_size_t next;
-#ifndef _WIN32
-  pthread_mutex_t lock;
-  pthread_cond_t finished;
-#endif
 } BodyPool;
 static void *body_worker(void *raw) {
   BodyPool *pool = raw;
-  for (size_t i; (i = atomic_fetch_add(&pool->next, 1)) < pool->count;) {
-    body_run(&pool->runs[i]);
-#ifndef _WIN32
-    pthread_mutex_lock(&pool->lock);
-    pool->done[i] = true;
-    pthread_cond_broadcast(&pool->finished);
-    pthread_mutex_unlock(&pool->lock);
-#else
-    pool->done[i] = true;
-#endif
+  for (size_t i; (i = atomic_fetch_add_explicit(&pool->next, 1, memory_order_relaxed)) < pool->count;) {
+    BodyRun *r = &pool->runs[i];
+    if (pool->a && !body_run_open(r, pool->a, pool->s)) {
+      r->w.allocation_failed = true;
+      continue;
+    }
+    body_run(r);
   }
   ast_type_hashes_reset();
   return NULL;
@@ -1140,7 +1107,7 @@ static DynType body_type(const BodyTypes *m, DynType t) {
     return m->arrays[t - DYN_TYPE_ARRAY_BASE - m->base->arrays];
   if (t >= DYN_TYPE_SLICE_BASE && t < DYN_TYPE_FN_BASE && t - DYN_TYPE_SLICE_BASE >= m->base->slices)
     return m->slices[t - DYN_TYPE_SLICE_BASE - m->base->slices];
-  if (t >= DYN_TYPE_FN_BASE && t < DYN_TYPE_DISTINCT_BASE && t - DYN_TYPE_FN_BASE >= m->base->fn_types)
+  if (t >= DYN_TYPE_FN_BASE && t < DYN_TYPE_PARAM_BASE && t - DYN_TYPE_FN_BASE >= m->base->fn_types)
     return m->fn_types[t - DYN_TYPE_FN_BASE - m->base->fn_types];
   return t;
 }
@@ -1200,105 +1167,63 @@ static bool body_grow(void **array, size_t *capacity, size_t need, size_t elemen
   *capacity = n;
   return true;
 }
-/* Best effort: a failed shrink keeps the larger block. */
-static void body_shrink(void **array, size_t *capacity, size_t count, size_t element) {
-  if (!count || count >= *capacity) return;
-  void *p = realloc(*array, count * element);
-  if (!p) return;
-  *array = p;
-  *capacity = count;
-}
 #define BODY_SHIFT(id, from, by) ((id) != UINT32_MAX && (id) >= (from) ? (id) + (by) : (id))
-static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
+typedef struct {
+  BodyTypes types;
+  DynType sp[64], sa[64], ss[64], sf[64];
+  bool hp, ha, hs, hf;
+  bool remap_types;
+  size_t dst_e, dst_i, dst_st, dst_c, dst_p, dst_ar, dst_str, dst_i128;
+  uint32_t dst_loop;
+  size_t ne, ni, nst, nc, npt, nar, nstr, ni128;
+} BodyMergePlan;
+static void body_merge_plan_free(BodyMergePlan *p) {
+  if (p->hp) free(p->types.pointers);
+  if (p->ha) free(p->types.arrays);
+  if (p->hs) free(p->types.slices);
+  if (p->hf) free(p->types.fn_types);
+  p->hp = p->ha = p->hs = p->hf = false;
+}
+static bool body_merge_plan_init(DynAstProgram *a, BodyRun *r, const BodyBase *b, BodyMergePlan *p) {
   DynAstProgram *w = &r->w;
-  BodyTypes m = {b, w, NULL, NULL, NULL, NULL};
+  p->types = (BodyTypes){b, w, NULL, NULL, NULL, NULL};
   size_t np = w->pointer_count - b->pointers, na = w->array_count - b->arrays;
   size_t ns = w->slice_count - b->slices, nf = w->fn_type_count - b->fn_types;
-  m.pointers = malloc((np + 1) * sizeof(DynType));
-  m.arrays = malloc((na + 1) * sizeof(DynType));
-  m.slices = malloc((ns + 1) * sizeof(DynType));
-  m.fn_types = malloc((nf + 1) * sizeof(DynType));
-  bool ok = m.pointers && m.arrays && m.slices && m.fn_types;
-  if (ok) {
-    memset(m.pointers, 0xff, (np + 1) * sizeof(DynType));
-    memset(m.arrays, 0xff, (na + 1) * sizeof(DynType));
-    memset(m.slices, 0xff, (ns + 1) * sizeof(DynType));
-    memset(m.fn_types, 0xff, (nf + 1) * sizeof(DynType));
+  p->remap_types = (np | na | ns | nf) != 0;
+  p->hp = np >= 64; p->ha = na >= 64; p->hs = ns >= 64; p->hf = nf >= 64;
+  p->types.pointers = p->hp ? malloc((np + 1) * sizeof(DynType)) : p->sp;
+  p->types.arrays = p->ha ? malloc((na + 1) * sizeof(DynType)) : p->sa;
+  p->types.slices = p->hs ? malloc((ns + 1) * sizeof(DynType)) : p->ss;
+  p->types.fn_types = p->hf ? malloc((nf + 1) * sizeof(DynType)) : p->sf;
+  bool ok = p->types.pointers && p->types.arrays && p->types.slices && p->types.fn_types;
+  if (ok && p->remap_types) {
+    if (np) memset(p->types.pointers, 0xff, (np + 1) * sizeof(DynType));
+    if (na) memset(p->types.arrays, 0xff, (na + 1) * sizeof(DynType));
+    if (ns) memset(p->types.slices, 0xff, (ns + 1) * sizeof(DynType));
+    if (nf) memset(p->types.fn_types, 0xff, (nf + 1) * sizeof(DynType));
+    ok = body_merge_types(a, &p->types);
   }
-  ok = ok && body_merge_types(a, &m);
-  size_t ne = w->expression_count - b->expressions, ni = w->item_count - b->items;
-  size_t nst = w->statement_count - b->statements, nc = w->child_count - b->children;
-  size_t npt = w->pattern_count - b->patterns, nar = w->case_arm_count - b->arms;
-  size_t nstr = w->string_count - b->strings, ni128 = w->int128_count - b->int128s;
-  ok = ok &&
-       body_grow((void **)&a->expressions, &a->expression_capacity, a->expression_count + ne, sizeof(*a->expressions)) &&
-       body_grow((void **)&a->items, &a->item_capacity, a->item_count + ni, sizeof(*a->items)) &&
-       body_grow((void **)&a->statements, &a->statement_capacity, a->statement_count + nst, sizeof(*a->statements)) &&
-       body_grow((void **)&a->children, &a->child_capacity, a->child_count + nc, sizeof(*a->children)) &&
-       body_grow((void **)&a->patterns, &a->pattern_capacity, a->pattern_count + npt, sizeof(*a->patterns)) &&
-       body_grow((void **)&a->case_arms, &a->case_arm_capacity, a->case_arm_count + nar, sizeof(*a->case_arms)) &&
-       body_grow((void **)&a->strings, &a->string_capacity, a->string_count + nstr, sizeof(*a->strings)) &&
-       body_grow((void **)&a->int128s, &a->int128_capacity, a->int128_count + ni128, sizeof(*a->int128s));
   if (!ok) {
     a->allocation_failed = true;
-    goto done;
+    return false;
   }
-  /* Shifts from the run's ids to the shared ones. */
-  uint32_t de = (uint32_t)(a->expression_count - b->expressions), di = (uint32_t)(a->item_count - b->items);
-  uint32_t ds = (uint32_t)(a->statement_count - b->statements), dc = (uint32_t)(a->child_count - b->children);
-  uint32_t dp = (uint32_t)(a->pattern_count - b->patterns), da = (uint32_t)(a->case_arm_count - b->arms);
-  uint32_t dstr = (uint32_t)(a->string_count - b->strings), di128 = (uint32_t)(a->int128_count - b->int128s), dl = a->loop_count - b->loops;
-  uint32_t be = (uint32_t)b->expressions, bi = (uint32_t)b->items, bs = (uint32_t)b->statements;
-  uint32_t bc = (uint32_t)b->children, bp = (uint32_t)b->patterns, ba = (uint32_t)b->arms;
-  for (size_t k = 0; k < ne; ++k) {
-    DynAstExpr e = w->expressions[b->expressions + k];
-    e.type = body_type(&m, e.type);
-    e.left = BODY_SHIFT(e.left, be, de);
-    e.right = BODY_SHIFT(e.right, be, de);
-    if (dyn_expr_has_block(&e)) e.item_start = BODY_SHIFT(e.item_start, bc, dc);
-    else if (e.kind != DYN_EXPR_OFFSET) e.item_start = BODY_SHIFT(e.item_start, bi, di);
-    if (e.kind == DYN_EXPR_SLICE) e.integer = BODY_SHIFT((uint32_t)e.integer, be, de);
-    else if (e.kind == DYN_EXPR_STRING || e.kind == DYN_EXPR_ASM) e.integer = (uint32_t)e.integer + dstr;
-    else if (e.kind == DYN_EXPR_INT128) e.integer = (uint32_t)e.integer + di128;
-    else if (e.kind == DYN_EXPR_CAST || e.kind == DYN_EXPR_BITCAST || e.kind == DYN_EXPR_OFFSET ||
-             ((e.kind == DYN_EXPR_SIZE || e.kind == DYN_EXPR_ALIGN || e.kind == DYN_EXPR_TYPEOF ||
-               e.kind == DYN_EXPR_LIMIT || e.kind == DYN_EXPR_ALLOC || e.kind == DYN_EXPR_TRY_ALLOC) && e.boolean))
-      e.integer = body_type(&m, (DynType)e.integer);
-    a->expressions[a->expression_count++] = e;
-  }
-  for (size_t k = 0; k < ni; ++k) {
-    DynAstItem item = w->items[b->items + k];
-    item.expression = BODY_SHIFT(item.expression, be, de);
-    a->items[a->item_count++] = item;
-  }
-  for (size_t k = 0; k < nst; ++k) {
-    DynAstStmt st = w->statements[b->statements + k];
-    st.expression = BODY_SHIFT(st.expression, be, de);
-    st.target = BODY_SHIFT(st.target, be, de);
-    st.declared_type = body_type(&m, st.declared_type);
-    st.body_start = BODY_SHIFT(st.body_start, bc, dc);
-    st.else_start = BODY_SHIFT(st.else_start, bc, dc);
-    st.case_arm_start = BODY_SHIFT(st.case_arm_start, ba, da);
-    if (st.kind == DYN_STMT_FOR) st.loop_id += dl;
-    a->statements[a->statement_count++] = st;
-  }
-  for (size_t k = 0; k < nc; ++k)
-    a->children[a->child_count++] = BODY_SHIFT(w->children[b->children + k], bs, ds);
-  for (size_t k = 0; k < npt; ++k) {
-    DynAstPattern pattern = w->patterns[b->patterns + k];
-    pattern.first = BODY_SHIFT(pattern.first, be, de);
-    pattern.last = BODY_SHIFT(pattern.last, be, de);
-    pattern.type = body_type(&m, pattern.type);
-    a->patterns[a->pattern_count++] = pattern;
-  }
-  for (size_t k = 0; k < nar; ++k) {
-    DynAstCaseArm arm = w->case_arms[b->arms + k];
-    arm.pattern_start = BODY_SHIFT(arm.pattern_start, bp, dp);
-    arm.body_start = BODY_SHIFT(arm.body_start, bc, dc);
-    a->case_arms[a->case_arm_count++] = arm;
-  }
-  for (size_t k = 0; k < nstr; ++k) a->strings[a->string_count++] = w->strings[b->strings + k];
-  w->string_count = b->strings; /* ownership moved */
+  p->ne = w->expression_count - b->expressions;
+  p->ni = w->item_count - b->items;
+  p->nst = w->statement_count - b->statements;
+  p->nc = w->child_count - b->children;
+  p->npt = w->pattern_count - b->patterns;
+  p->nar = w->case_arm_count - b->arms;
+  p->nstr = w->string_count - b->strings;
+  p->ni128 = w->int128_count - b->int128s;
+  p->dst_e = a->expression_count; a->expression_count += p->ne;
+  p->dst_i = a->item_count; a->item_count += p->ni;
+  p->dst_st = a->statement_count; a->statement_count += p->nst;
+  p->dst_c = a->child_count; a->child_count += p->nc;
+  p->dst_p = a->pattern_count; a->pattern_count += p->npt;
+  p->dst_ar = a->case_arm_count; a->case_arm_count += p->nar;
+  p->dst_str = a->string_count; a->string_count += p->nstr;
+  p->dst_i128 = a->int128_count; a->int128_count += p->ni128;
+  p->dst_loop = a->loop_count; a->loop_count += w->loop_count - b->loops;
   if (w->string_chunks) {
     DynAstStringChunk *tail = w->string_chunks;
     while (tail->next) tail = tail->next;
@@ -1306,8 +1231,81 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
     a->string_chunks = w->string_chunks;
     w->string_chunks = NULL;
   }
-  for (size_t k = 0; k < ni128; ++k) a->int128s[a->int128_count++] = w->int128s[b->int128s + k];
-  a->loop_count += w->loop_count - b->loops;
+  return true;
+}
+static void body_merge_copy(DynAstProgram *a, BodyRun *r, const BodyBase *b, const BodyMergePlan *p) {
+  DynAstProgram *w = &r->w;
+  const BodyTypes *m = &p->types;
+  bool remap = p->remap_types;
+  uint32_t de = (uint32_t)(p->dst_e - b->expressions), di = (uint32_t)(p->dst_i - b->items);
+  uint32_t ds = (uint32_t)(p->dst_st - b->statements), dc = (uint32_t)(p->dst_c - b->children);
+  uint32_t dp = (uint32_t)(p->dst_p - b->patterns), da = (uint32_t)(p->dst_ar - b->arms);
+  uint32_t dstr = (uint32_t)(p->dst_str - b->strings), di128 = (uint32_t)(p->dst_i128 - b->int128s);
+  uint32_t dl = p->dst_loop - b->loops;
+  uint32_t be = (uint32_t)b->expressions, bi = (uint32_t)b->items, bs = (uint32_t)b->statements;
+  uint32_t bc = (uint32_t)b->children, bp = (uint32_t)b->patterns, ba = (uint32_t)b->arms;
+  DynAstExpr *out_e = a->expressions + p->dst_e;
+  const DynAstExpr *in_e = w->expressions + b->expressions;
+  for (size_t k = 0; k < p->ne; ++k) {
+    DynAstExpr e = in_e[k];
+    if (remap) e.type = body_type(m, e.type);
+    e.left = BODY_SHIFT(e.left, be, de);
+    e.right = BODY_SHIFT(e.right, be, de);
+    if (dyn_expr_has_block(&e)) e.item_start = BODY_SHIFT(e.item_start, bc, dc);
+    else if (e.kind != DYN_EXPR_OFFSET) e.item_start = BODY_SHIFT(e.item_start, bi, di);
+    if (e.kind == DYN_EXPR_SLICE) e.integer = BODY_SHIFT((uint32_t)e.integer, be, de);
+    else if (e.kind == DYN_EXPR_STRING || e.kind == DYN_EXPR_ASM) e.integer = (uint32_t)e.integer + dstr;
+    else if (e.kind == DYN_EXPR_INT128) e.integer = (uint32_t)e.integer + di128;
+    else if (remap && (e.kind == DYN_EXPR_CAST || e.kind == DYN_EXPR_BITCAST || e.kind == DYN_EXPR_OFFSET ||
+             ((e.kind == DYN_EXPR_SIZE || e.kind == DYN_EXPR_ALIGN || e.kind == DYN_EXPR_TYPEOF ||
+               e.kind == DYN_EXPR_LIMIT || e.kind == DYN_EXPR_ALLOC || e.kind == DYN_EXPR_TRY_ALLOC) && e.boolean)))
+      e.integer = body_type(m, (DynType)e.integer);
+    out_e[k] = e;
+  }
+  DynAstItem *out_i = a->items + p->dst_i;
+  const DynAstItem *in_i = w->items + b->items;
+  for (size_t k = 0; k < p->ni; ++k) {
+    DynAstItem item = in_i[k];
+    item.expression = BODY_SHIFT(item.expression, be, de);
+    out_i[k] = item;
+  }
+  DynAstStmt *out_st = a->statements + p->dst_st;
+  const DynAstStmt *in_st = w->statements + b->statements;
+  for (size_t k = 0; k < p->nst; ++k) {
+    DynAstStmt st = in_st[k];
+    st.expression = BODY_SHIFT(st.expression, be, de);
+    st.target = BODY_SHIFT(st.target, be, de);
+    if (remap) st.declared_type = body_type(m, st.declared_type);
+    st.body_start = BODY_SHIFT(st.body_start, bc, dc);
+    st.else_start = BODY_SHIFT(st.else_start, bc, dc);
+    st.case_arm_start = BODY_SHIFT(st.case_arm_start, ba, da);
+    if (st.kind == DYN_STMT_FOR) st.loop_id += dl;
+    out_st[k] = st;
+  }
+  uint32_t *out_c = a->children + p->dst_c;
+  const uint32_t *in_c = w->children + b->children;
+  for (size_t k = 0; k < p->nc; ++k)
+    out_c[k] = BODY_SHIFT(in_c[k], bs, ds);
+  DynAstPattern *out_p = a->patterns + p->dst_p;
+  const DynAstPattern *in_p = w->patterns + b->patterns;
+  for (size_t k = 0; k < p->npt; ++k) {
+    DynAstPattern pattern = in_p[k];
+    pattern.first = BODY_SHIFT(pattern.first, be, de);
+    pattern.last = BODY_SHIFT(pattern.last, be, de);
+    if (remap) pattern.type = body_type(m, pattern.type);
+    out_p[k] = pattern;
+  }
+  DynAstCaseArm *out_ar = a->case_arms + p->dst_ar;
+  const DynAstCaseArm *in_ar = w->case_arms + b->arms;
+  for (size_t k = 0; k < p->nar; ++k) {
+    DynAstCaseArm arm = in_ar[k];
+    arm.pattern_start = BODY_SHIFT(arm.pattern_start, bp, dp);
+    arm.body_start = BODY_SHIFT(arm.body_start, bc, dc);
+    out_ar[k] = arm;
+  }
+  if (p->nstr) memcpy(a->strings + p->dst_str, w->strings + b->strings, p->nstr * sizeof(*a->strings));
+  w->string_count = b->strings; /* ownership moved */
+  if (p->ni128) memcpy(a->int128s + p->dst_i128, w->int128s + b->int128s, p->ni128 * sizeof(*a->int128s));
   if (r->expression) r->jobs[0].start = BODY_SHIFT(r->jobs[0].start, be, de);
   else
     for (size_t k = 0; k < r->count; ++k) {
@@ -1315,8 +1313,30 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
       fn->body_start = BODY_SHIFT(r->jobs[k].start, bc, dc);
       fn->body_count = r->jobs[k].count;
     }
-done:
-  free(m.pointers); free(m.arrays); free(m.slices); free(m.fn_types);
+}
+static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
+  DynAstProgram *w = &r->w;
+  size_t ne = w->expression_count - b->expressions, ni = w->item_count - b->items;
+  size_t nst = w->statement_count - b->statements, nc = w->child_count - b->children;
+  size_t npt = w->pattern_count - b->patterns, nar = w->case_arm_count - b->arms;
+  size_t nstr = w->string_count - b->strings, ni128 = w->int128_count - b->int128s;
+  bool ok =
+      body_grow((void **)&a->expressions, &a->expression_capacity, a->expression_count + ne, sizeof(*a->expressions)) &&
+      body_grow((void **)&a->items, &a->item_capacity, a->item_count + ni, sizeof(*a->items)) &&
+      body_grow((void **)&a->statements, &a->statement_capacity, a->statement_count + nst, sizeof(*a->statements)) &&
+      body_grow((void **)&a->children, &a->child_capacity, a->child_count + nc, sizeof(*a->children)) &&
+      body_grow((void **)&a->patterns, &a->pattern_capacity, a->pattern_count + npt, sizeof(*a->patterns)) &&
+      body_grow((void **)&a->case_arms, &a->case_arm_capacity, a->case_arm_count + nar, sizeof(*a->case_arms)) &&
+      body_grow((void **)&a->strings, &a->string_capacity, a->string_count + nstr, sizeof(*a->strings)) &&
+      body_grow((void **)&a->int128s, &a->int128_capacity, a->int128_count + ni128, sizeof(*a->int128s));
+  if (!ok) {
+    a->allocation_failed = true;
+    return false;
+  }
+  BodyMergePlan plan = {0};
+  ok = body_merge_plan_init(a, r, b, &plan);
+  if (ok) body_merge_copy(a, r, b, &plan);
+  body_merge_plan_free(&plan);
   return ok;
 }
 static unsigned body_workers(const DynSource *s, size_t jobs) {
@@ -1327,47 +1347,27 @@ static unsigned body_workers(const DynSource *s, size_t jobs) {
   /* Budgeted analysis charges work in order on one context. */
   if (s->context.work || jobs < 64) return 1;
   unsigned online = dyn_pool_online();
-  return online < 2 ? 1 : online > 4 ? 4 : online;
+  return online < 2 ? 1 : online > 12 ? 12 : online;
 #endif
 }
 #ifndef _WIN32
 typedef struct {
-  BodyPool *pool;
   DynAstProgram *a;
   BodyRun *runs;
+  BodyMergePlan *plans;
   const BodyBase *base;
   size_t used;
-  bool merged;
-} BodyParallelTask;
-static void body_parallel_fn(void *raw, unsigned id, unsigned total) {
-  BodyParallelTask *task = raw;
-  if (total == 1) {
-    body_worker(task->pool);
-    for (size_t r = 0; r < task->used && task->merged; ++r) {
-      bool clean = !task->runs[r].errors && !task->runs[r].w.allocation_failed &&
-                   !task->runs[r].w.type_capacity_exceeded && !task->runs[r].w.invalid_array_extent.end_byte;
-      task->merged = clean && body_merge(task->a, &task->runs[r], task->base);
-      body_run_close(&task->runs[r], task->base);
-      task->runs[r] = (BodyRun){0};
-    }
-    return;
-  }
-  if (id > 0) {
-    body_worker(task->pool);
-    return;
-  }
-  for (size_t r = 0; r < task->used && task->merged; ++r) {
-    pthread_mutex_lock(&task->pool->lock);
-    while (!task->pool->done[r]) pthread_cond_wait(&task->pool->finished, &task->pool->lock);
-    pthread_mutex_unlock(&task->pool->lock);
-    bool clean = !task->runs[r].errors && !task->runs[r].w.allocation_failed &&
-                 !task->runs[r].w.type_capacity_exceeded && !task->runs[r].w.invalid_array_extent.end_byte;
-    task->merged = clean && body_merge(task->a, &task->runs[r], task->base);
+  atomic_size_t next;
+} BodyMergeTask;
+static void body_merge_pool_fn(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
+  BodyMergeTask *task = raw;
+  for (size_t r; (r = atomic_fetch_add_explicit(&task->next, 1, memory_order_relaxed)) < task->used;) {
+    body_merge_copy(task->a, &task->runs[r], task->base, &task->plans[r]);
+    body_merge_plan_free(&task->plans[r]);
     body_run_close(&task->runs[r], task->base);
     task->runs[r] = (BodyRun){0};
   }
-  /* Unmerged runs still finish; the pool hands out no new ones. */
-  atomic_store(&task->pool->next, task->used);
 }
 static void body_worker_pool_fn(void *raw, unsigned id, unsigned total) {
   (void)id; (void)total;
@@ -1387,7 +1387,7 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
   BodyBase base = {0, 0, 0, 0, 0, 0, 0, 0, a->pointer_count, a->array_count, a->slice_count,
                    a->fn_type_count, a->fn_type_param_count, a->loop_count};
   /* Runs of about equal source size, a few per worker for balance. */
-  size_t run_count = 8 * (size_t)workers, total = 0;
+  size_t run_count = 4 * (size_t)workers, total = 0;
   for (size_t i = 0; i < count; ++i) total += compact_span(jobs[i].block).end_byte - compact_span(jobs[i].block).start_byte;
   BodyRun *runs = calloc(run_count, sizeof(*runs));
   if (!runs) return false;
@@ -1400,47 +1400,86 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
       ++at;
     }
     runs[r].jobs = malloc((at - first) * sizeof(*runs[r].jobs));
-    ok = runs[r].jobs && body_run_open(&runs[r], a, s);
+    ok = runs[r].jobs != NULL;
     if (runs[r].jobs) memcpy(runs[r].jobs, jobs + first, (at - first) * sizeof(*jobs));
     runs[r].count = at - first;
+    runs[r].source_bytes = size;
     used = r + 1;
   }
-  /* Runs merge in order as soon as they finish, so at most the unmerged
-     runs exist beside the program. Merging only appends; a run reporting a
-     diagnostic truncates the program back to these counts. */
+  /* Merging only appends; a run reporting a diagnostic truncates back. */
   size_t before[13] = {a->expression_count, a->item_count, a->statement_count, a->child_count,
                        a->pattern_count, a->case_arm_count, a->string_count, a->pointer_count,
                        a->array_count, a->slice_count, a->fn_type_count, a->fn_type_param_count,
                        a->int128_count};
   uint32_t loops = a->loop_count;
-  BodyPool pool = {.runs = runs, .count = used, .done = calloc(used ? used : 1, sizeof(bool))};
+  BodyPool pool = {.runs = runs, .a = a, .s = s, .count = used};
   atomic_init(&pool.next, 0);
-  bool merged = ok && pool.done;
+  bool merged = ok;
+  if (merged) {
 #ifndef _WIN32
-  if (merged) {
-    pthread_mutex_init(&pool.lock, NULL);
-    pthread_cond_init(&pool.finished, NULL);
-    BodyParallelTask task = {.pool = &pool, .a = a, .runs = runs, .base = &base, .used = used, .merged = true};
-    dyn_pool_run(body_parallel_fn, &task, workers + 1);
-    merged = task.merged;
-    pthread_mutex_destroy(&pool.lock);
-    pthread_cond_destroy(&pool.finished);
-  }
+    dyn_pool_run(body_worker_pool_fn, &pool, workers);
 #else
-  if (merged) {
     body_worker(&pool);
+#endif
+    size_t sum_e = 0, sum_i = 0, sum_st = 0, sum_c = 0, sum_p = 0, sum_ar = 0, sum_str = 0, sum_i128 = 0;
     for (size_t r = 0; r < used && merged; ++r) {
       bool clean = !runs[r].errors && !runs[r].w.allocation_failed && !runs[r].w.type_capacity_exceeded &&
                    !runs[r].w.invalid_array_extent.end_byte;
-      merged = clean && body_merge(a, &runs[r], &base);
-      body_run_close(&runs[r], &base);
-      runs[r] = (BodyRun){0};
+      if (!clean) { merged = false; break; }
+      sum_e += runs[r].w.expression_count;
+      sum_i += runs[r].w.item_count;
+      sum_st += runs[r].w.statement_count;
+      sum_c += runs[r].w.child_count;
+      sum_p += runs[r].w.pattern_count;
+      sum_ar += runs[r].w.case_arm_count;
+      sum_str += runs[r].w.string_count;
+      sum_i128 += runs[r].w.int128_count;
+    }
+    if (merged) {
+      bool grew =
+          body_grow((void **)&a->expressions, &a->expression_capacity, a->expression_count + sum_e, sizeof(*a->expressions)) &&
+          body_grow((void **)&a->items, &a->item_capacity, a->item_count + sum_i, sizeof(*a->items)) &&
+          body_grow((void **)&a->statements, &a->statement_capacity, a->statement_count + sum_st, sizeof(*a->statements)) &&
+          body_grow((void **)&a->children, &a->child_capacity, a->child_count + sum_c, sizeof(*a->children)) &&
+          body_grow((void **)&a->patterns, &a->pattern_capacity, a->pattern_count + sum_p, sizeof(*a->patterns)) &&
+          body_grow((void **)&a->case_arms, &a->case_arm_capacity, a->case_arm_count + sum_ar, sizeof(*a->case_arms)) &&
+          body_grow((void **)&a->strings, &a->string_capacity, a->string_count + sum_str, sizeof(*a->strings)) &&
+          body_grow((void **)&a->int128s, &a->int128_capacity, a->int128_count + sum_i128, sizeof(*a->int128s));
+      if (!grew) {
+        a->allocation_failed = true;
+        merged = false;
+      }
+    }
+    if (merged) {
+      BodyMergePlan *plans = calloc(used ? used : 1, sizeof(*plans));
+      if (!plans) {
+        a->allocation_failed = true;
+        merged = false;
+      } else {
+        for (size_t r = 0; r < used && merged; ++r)
+          merged = body_merge_plan_init(a, &runs[r], &base, &plans[r]);
+        if (merged) {
+#ifndef _WIN32
+          BodyMergeTask mtask = {.a = a, .runs = runs, .plans = plans, .base = &base, .used = used};
+          atomic_init(&mtask.next, 0);
+          dyn_pool_run(body_merge_pool_fn, &mtask, workers);
+#else
+          for (size_t r = 0; r < used; ++r) {
+            body_merge_copy(a, &runs[r], &base, &plans[r]);
+            body_merge_plan_free(&plans[r]);
+            body_run_close(&runs[r], &base);
+            runs[r] = (BodyRun){0};
+          }
+#endif
+        } else {
+          for (size_t r = 0; r < used; ++r) body_merge_plan_free(&plans[r]);
+        }
+        free(plans);
+      }
     }
   }
-#endif
   for (size_t r = 0; r < used; ++r) body_run_close(&runs[r], &base);
   free(runs);
-  free(pool.done);
   if (!merged && !a->allocation_failed) {
     a->expression_count = before[0]; a->item_count = before[1]; a->statement_count = before[2];
     a->child_count = before[3]; a->pattern_count = before[4]; a->case_arm_count = before[5];
@@ -1449,18 +1488,6 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
     a->int128_count = before[12];
     a->loop_count = loops;
   }
-  /* Doubling while merging leaves slack the program would keep. */
-  if (merged) {
-    body_shrink((void **)&a->expressions, &a->expression_capacity, a->expression_count, sizeof(*a->expressions));
-    body_shrink((void **)&a->items, &a->item_capacity, a->item_count, sizeof(*a->items));
-    body_shrink((void **)&a->statements, &a->statement_capacity, a->statement_count, sizeof(*a->statements));
-    body_shrink((void **)&a->children, &a->child_capacity, a->child_count, sizeof(*a->children));
-  }
-#ifdef __GLIBC__
-  /* The runs grew in the workers' heap arenas, which later allocations on
-     this thread never reuse; return those pages instead of holding them. */
-  malloc_trim(0);
-#endif
   /* A failed merge already changed the program; it reports out of memory. */
   return merged || a->allocation_failed;
 }
@@ -1578,21 +1605,12 @@ static void global_runs_start(GlobalRuns **out, const DynSource *s, DynAstProgra
     r->count = 1;
     r->expression = true;
     ++g->count;
-    ok = body_run_open(r, a, s);
-  }
-  BodyPool pool = {.runs = g->runs, .count = g->count, .done = ok ? calloc(g->count, sizeof(bool)) : NULL};
-  ok = ok && pool.done && !pthread_mutex_init(&pool.lock, NULL);
-  if (ok && pthread_cond_init(&pool.finished, NULL)) {
-    pthread_mutex_destroy(&pool.lock);
-    ok = false;
   }
   if (ok) {
+    BodyPool pool = {.runs = g->runs, .a = a, .s = s, .count = g->count};
     atomic_init(&pool.next, 0);
     dyn_pool_run(body_worker_pool_fn, &pool, workers > 8 ? 8 : workers);
-    pthread_mutex_destroy(&pool.lock);
-    pthread_cond_destroy(&pool.finished);
   }
-  free(pool.done);
   if (!ok) {
     global_runs_free(g);
     return;
@@ -1620,7 +1638,7 @@ typedef struct {
   DynAstProgram *a;
   const BodyJob *jobs;
   size_t count;
-  InstanceScan scans[8];
+  InstanceScan scans[16];
   unsigned active;
 } InstanceScanTask;
 static void instance_scan_pool_fn(void *raw, unsigned id, unsigned total) {
@@ -1643,7 +1661,7 @@ static bool compact_create_instances_parallel(const BodyJob *jobs, size_t count,
   /* Build the name indexes now so the scan only reads them. */
   (void)find_struct(a, (DynSpan){0}, s);
   if (a->allocation_failed) return false;
-  if (workers > 8) workers = 8;
+  if (workers > 12) workers = 12;
   InstanceScanTask task = {.s = s, .a = a, .jobs = jobs, .count = count};
   dyn_pool_run(instance_scan_pool_fn, &task, workers);
   bool ok = true;
@@ -1680,8 +1698,7 @@ static inline void lazy_filter_add(LazyFilter *f, const char *text, size_t lengt
   f->bits[b1 >> 6] |= UINT64_C(1) << (b1 & 63);
   f->bits[b2 >> 6] |= UINT64_C(1) << (b2 & 63);
 }
-static inline bool lazy_filter_may_have(const LazyFilter *f, const char *text, size_t length) {
-  uint64_t h = ast_bytes_hash(text, length);
+static inline bool lazy_filter_may_have_hash(const LazyFilter *f, uint64_t h) {
   uint32_t b1 = (uint32_t)(h & (LAZY_FILTER_BITS - 1));
   if (!(f->bits[b1 >> 6] & (UINT64_C(1) << (b1 & 63)))) return false;
   uint32_t b2 = (uint32_t)((h >> 22) & (LAZY_FILTER_BITS - 1));
@@ -1698,11 +1715,15 @@ static const uint8_t lazy_char_class[256] = {
     ['k'] = 2, ['l'] = 2, ['m'] = 2, ['n'] = 2, ['o'] = 2, ['p'] = 2, ['q'] = 2, ['r'] = 2, ['s'] = 2, ['t'] = 2,
     ['u'] = 2, ['v'] = 2, ['w'] = 2, ['x'] = 2, ['y'] = 2, ['z'] = 2,
 };
-/* Calls found(id) for each word of span that names a function. */
+/* Calls found(id) for each word (and dotted alias.member) of span that names a function. */
 #define LAZY_WORDS(s, a, index, filter, span, found)                                                      \
   do {                                                                                                    \
     const char *text_ = (s)->text;                                                                        \
     size_t i_ = (span).start_byte, end_ = (span).end_byte;                                                \
+    bool mod_fast_ = (s)->modules.count > 0 && (index)->slots != NULL &&                                  \
+                     (index)->count == (a)->function_count && (a)->function_count > 0;                    \
+    uint32_t span_mod_ = mod_fast_ && i_ < end_ ? dyn_source_module_at((s), i_) : 0;                      \
+    const void *fn_names_ = (a)->function_count ? &(a)->functions[0].name : NULL;                         \
     while (i_ < end_) {                                                                                   \
       uint8_t cls_ = lazy_char_class[(unsigned char)text_[i_]];                                           \
       if (!cls_) {                                                                                        \
@@ -1716,9 +1737,52 @@ static const uint8_t lazy_char_class[256] = {
       }                                                                                                   \
       size_t start_ = i_++;                                                                               \
       while (i_ < end_ && lazy_char_class[(unsigned char)text_[i_]]) ++i_;                                \
-      if ((filter) && !lazy_filter_may_have((filter), text_ + start_, i_ - start_)) continue;             \
-      uint32_t id_ = find_function(index, a, (DynSpan){.start_byte = (uint32_t)start_, .end_byte = (uint32_t)i_}, s); \
-      if (id_ != UINT32_MAX) found(id_);                                                                  \
+      size_t len_ = i_ - start_;                                                                          \
+      uint64_t h_ = ast_bytes_hash(text_ + start_, len_);                                                 \
+      if (!(filter) || lazy_filter_may_have_hash((filter), h_)) {                                         \
+        uint32_t id_ = mod_fast_                                                                          \
+                           ? ast_name_index_find_mod((index), fn_names_, sizeof(*(a)->functions), (s),    \
+                                                     span_mod_, text_ + start_, len_, h_, true)           \
+                           : find_function(index, a,                                                      \
+                                           (DynSpan){.start_byte = (uint32_t)start_,                      \
+                                                     .end_byte = (uint32_t)i_},                           \
+                                           s);                                                            \
+        if (id_ != UINT32_MAX) found(id_);                                                                \
+      }                                                                                                   \
+      while (i_ < end_ && text_[i_] == '.') {                                                             \
+        size_t mstart_ = i_ + 1;                                                                          \
+        if (mstart_ >= end_ || lazy_char_class[(unsigned char)text_[mstart_]] != 2) break;                \
+        size_t mend_ = mstart_ + 1;                                                                       \
+        while (mend_ < end_ && lazy_char_class[(unsigned char)text_[mend_]]) ++mend_;                     \
+        size_t mlen_ = mend_ - mstart_;                                                                   \
+        uint64_t mh_ = ast_bytes_hash(text_ + mstart_, mlen_);                                            \
+        if (!(filter) || lazy_filter_may_have_hash((filter), mh_)) {                                      \
+          if (mod_fast_) {                                                                                \
+            uint32_t tmod_ = dyn_source_module_alias((s), span_mod_, text_ + start_, i_ - start_);        \
+            if (tmod_ != UINT32_MAX) {                                                                    \
+              uint32_t id_ = ast_name_index_find_mod((index), fn_names_, sizeof(*(a)->functions), (s),    \
+                                                     tmod_, text_ + mstart_, mlen_, mh_, false);          \
+              if (id_ != UINT32_MAX) found(id_);                                                          \
+            }                                                                                             \
+            uint32_t mid_ = ast_name_index_find_mod((index), fn_names_, sizeof(*(a)->functions), (s),     \
+                                                    span_mod_, text_ + mstart_, mlen_, mh_, true);        \
+            if (mid_ != UINT32_MAX) found(mid_);                                                          \
+          } else {                                                                                        \
+            uint32_t id_ = find_function(index, a,                                                        \
+                                         (DynSpan){.start_byte = (uint32_t)start_,                        \
+                                                   .end_byte = (uint32_t)mend_},                          \
+                                         s);                                                              \
+            if (id_ != UINT32_MAX) found(id_);                                                            \
+            uint32_t mid_ = find_function(index, a,                                                       \
+                                          (DynSpan){.start_byte = (uint32_t)mstart_,                      \
+                                                    .end_byte = (uint32_t)mend_},                         \
+                                          s);                                                             \
+            if (mid_ != UINT32_MAX) found(mid_);                                                          \
+          }                                                                                               \
+        }                                                                                                 \
+        start_ = mstart_;                                                                                 \
+        i_ = mend_;                                                                                       \
+      }                                                                                                   \
     }                                                                                                     \
   } while (0)
 static void lazy_scan(const DynSource *s, DynAstProgram *a, DynNameIndex *index, const LazyFilter *filter,

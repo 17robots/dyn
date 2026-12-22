@@ -210,9 +210,6 @@ def check_remarks(log, mode):
     remarks = {}
     for name, message in re.findall(r'^remark: (\w+): (.*)$', log, re.MULTILINE):
         remarks.setdefault(name, []).append(message)
-    if mode == 'tree':
-        assert 'SSA code generation' not in log, log
-        return
     for name in POSITIVE:
         messages = remarks.get(name, [])
         assert any(message.startswith('SSA code generation,') for message in messages), (name, messages, log)
@@ -221,9 +218,10 @@ def check_remarks(log, mode):
         messages = remarks.get(name, [])
         assert 'tree emitter (paired SSA boundary)' in messages, (name, messages, log)
         assert not any('SSA code generation' in message for message in messages), (name, messages)
-    assert any('699 paired frame slots' in message for message in remarks['large']), remarks['large']
-    for name in ('cycle', 'cycle3'):
-        assert any(re.search(r'[1-9]\d* phi temporaries', message) for message in remarks[name]), remarks[name]
+    if mode == 'ssa':
+        assert any('699 paired frame slots' in message for message in remarks['large']), remarks['large']
+        for name in ('cycle', 'cycle3'):
+            assert any(re.search(r'[1-9]\d* phi temporaries', message) for message in remarks[name]), remarks[name]
 
 
 def run_guest(command):
@@ -271,15 +269,11 @@ def main():
             if target == 'thumbv7em-none':
                 arm_addends(obj)
             outputs = []
-            for mode in ('ssa', 'tree'):
-                env = dict(os.environ)
-                env.pop('DYN_NO_SSA', None)
-                if mode == 'tree':
-                    env['DYN_NO_SSA'] = '1'
+            for mode, flag in (('ssa', '--release'), ('debug', '--debug')):
                 image = work/f'{mode}.elf'
-                build = subprocess.run([DYN, 'build', '--no-check-overflow', str(project), '--release', '--target', target,
+                build = subprocess.run([DYN, 'build', '--no-check-overflow', str(project), flag, '--target', target,
                                         '--no-cache', '--opt-remarks', '--link', str(obj), '--output', str(image)],
-                                       env=env, capture_output=True, text=True, timeout=120)
+                                       env=os.environ, capture_output=True, text=True, timeout=120)
                 log = build.stdout + build.stderr
                 assert build.returncode == 0, log
                 check_remarks(log, mode)
@@ -287,7 +281,7 @@ def main():
             assert outputs[0] == outputs[1], outputs
             completed += 1
             print(f'PASS {target}: {len(POSITIVE)} named SSA, {len(FALLBACK)} explicit fallbacks; '
-                  'SSA/tree release match clang oracle (14 check groups, all 64 counts for left/logical-right/arithmetic-right shifts)', flush=True)
+                  'SSA release/debug match clang oracle (14 check groups, all 64 counts for left/logical-right/arithmetic-right shifts)', flush=True)
     if not completed:
         print('SKIP bare SSA: no QEMU targets executed', flush=True)
 

@@ -208,7 +208,7 @@ fn test_atomics_extended() {
 }
 
 enum Status { Pending, Active, Done }
-distinct type UserId = u64
+type UserId = u64
 
 struct Meta {
   score: i32,

@@ -102,14 +102,14 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-early-return-') as temporary:
     expected = None
     for target, emulator, disassembler in (('x86_64-linux', [], ['objdump']), ('aarch64-linux', ['qemu-aarch64'], ['llvm-objdump']),
                                            ('riscv64-linux', ['qemu-riscv64'], None), ('x86_64-windows', ['wine'], None)):
-        for name, env in (('tree', {'DYN_NO_SSA': '1'}), ('ssa', {'DYN_NO_INLINE': '1'}), ('inlined', {})):
+        for name, flags, env in (('debug', ['--debug'], {}), ('ssa', ['--release'], {'DYN_NO_INLINE': '1'}), ('inlined', ['--release'], {})):
             program = Path(temporary) / f'{target}-{name}{".exe" if "windows" in target else ""}'
-            subprocess.run([DYN, 'build', '--no-check-overflow', str(source), '--release', '--target', target, '--no-cache', '--quiet',
+            subprocess.run([DYN, 'build', '--no-check-overflow', str(source), *flags, '--target', target, '--no-cache', '--quiet',
                             '--output', str(program)], check=True, timeout=120, env={**os.environ, **env})
             if name == 'ssa' and disassembler and shutil.which(disassembler[0]):
                 listing = subprocess.run([*disassembler, '-d', '--no-show-raw-insn', str(program)], capture_output=True,
                                          text=True, check=True).stdout
-                prologue = r'\tpush\s+%rbp' if target == 'x86_64-linux' else r'\tstp\tx29, x30'
+                prologue = r'\t(?:push\s+%rbp|sub\s+\$0x[0-9a-f]+,%rsp)' if target == 'x86_64-linux' else r'\tstp\tx29, x30'
                 for function in (*EARLY, 'noted'):
                     body = re.search(rf'<{function}>:\n(.*?)\n\n', listing, re.S).group(1)
                     ret, push = re.search(r'\tret', body), re.search(prologue, body)

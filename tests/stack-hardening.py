@@ -94,9 +94,10 @@ fn main() {
 PROBE_DYN_SRC = '''
 pub fn big_frame(seed: i64) i64 {
   buf: [65536]u8
-  buf[0] = #cast(u8, seed & 0xff)
-  buf[65535] = #cast(u8, (seed >> 8) & 0xff)
-  return #cast(i64, buf[0]) + (#cast(i64, buf[65535]) << 8)
+  idx := #cast(usize, seed & 7)
+  buf[idx] = #cast(u8, seed & 0xff)
+  buf[65535 - idx] = #cast(u8, (seed >> 8) & 0xff)
+  return #cast(i64, buf[idx]) + (#cast(i64, buf[65535 - idx]) << 8)
 }
 '''
 
@@ -293,16 +294,15 @@ def check_disassembly(work):
     (src_dir / 'main.dyn').write_text(DISASM_SRC)
 
     for target in ('x86_64-linux', 'aarch64-linux', 'riscv64-linux', 'x86_64-macos', 'aarch64-macos'):
-        for mode_name, extra_flags, extra_env in (
-            ('ssa-release', ['--release'], {}),
-            ('tree', [], {'DYN_NO_SSA': '1'}),
+        for mode_name, extra_flags in (
+            ('release', ['--release']),
+            ('debug', []),
         ):
             out = work / f'obj_{target}_{mode_name}'
-            env = {**ENV, **extra_env}
             subprocess.run(
                 [DYN, 'build', str(src_dir), '--target', target, '--no-cache',
                  '--emit-object', '--no-link', '--quiet', '--output', str(out), *extra_flags],
-                env=env, check=True, timeout=120,
+                env=ENV, check=True, timeout=120,
             )
             dis = subprocess.run(
                 ['llvm-objdump', '-d', '-r', str(out) + '.o'],
@@ -329,7 +329,8 @@ def check_disassembly(work):
                 assert '__stack_chk_fail' in body, (target, mode_name, fn, 'missing __stack_chk_fail')
                 if target == 'x86_64-linux':
                     assert '%fs:0x28' in body, (target, mode_name, fn, 'missing %fs:0x28')
-                    assert '-0x8(%rbp)' in body, (target, mode_name, fn, 'missing -0x8(%rbp)')
+                    assert '-0x8(%rbp)' in body or re.search(r'%r11,\s*0x[0-9a-f]+\(%rsp\)', body), (
+                        target, mode_name, fn, 'missing canary stack slot')
                 elif target == 'x86_64-macos':
                     assert '___stack_chk_guard' in body, (target, mode_name, fn, 'missing ___stack_chk_guard')
                     assert '-0x8(%rbp)' in body, (target, mode_name, fn, 'missing -0x8(%rbp)')
@@ -379,16 +380,15 @@ def check_live_probe(work):
     harness_c = work / 'probe_harness.c'
     harness_c.write_text(PROBE_HARNESS_C)
 
-    for mode_name, extra_flags, extra_env in (
-        ('ssa-release', ['--release'], {}),
-        ('ssa-debug', [], {}),
-        ('tree', [], {'DYN_NO_SSA': '1'}),
+    for mode_name, extra_flags in (
+        ('release', ['--release']),
+        ('debug', []),
     ):
         obj = work / f'probe_{mode_name}'
         subprocess.run(
             [DYN, 'build', str(probe_dir), '--shared', '--emit-object', '--no-link',
              '--no-cache', '--quiet', '--output', str(obj), *extra_flags],
-            env={**ENV, **extra_env}, check=True, timeout=120,
+            env=ENV, check=True, timeout=120,
         )
         exe = work / f'probe_exe_{mode_name}'
         subprocess.run(
@@ -401,10 +401,10 @@ def check_live_probe(work):
         # Mode 2: verify impassable guard page is hit (exit 77) instead of skipped
         r2 = subprocess.run([str(exe), 'guard'], capture_output=True, text=True, timeout=30)
         assert r2.returncode == 77, (mode_name, 'guard page hit', r2.returncode, r2.stdout, r2.stderr)
-    print('PASS live x86_64 stack-clash guard-page probe test (SSA debug/release + tree)')
+    print('PASS live x86_64 stack-clash guard-page probe test (debug/release)')
 
 
-def run_canary_case(work, name, target, link_c, release, tree=False, runner=None):
+def run_canary_case(work, name, target, link_c, release, runner=None):
     for smash in (False, True):
         case_dir = work / f'{name}_{"smash" if smash else "ok"}'
         case_dir.mkdir()
@@ -421,8 +421,7 @@ def run_canary_case(work, name, target, link_c, release, tree=False, runner=None
         cmd = [DYN, 'build', str(case_dir), '--target', target, '--no-cache', '--quiet', '--output', str(exe)]
         if release:
             cmd.append('--release')
-        env = {**ENV, **({'DYN_NO_SSA': '1'} if tree else {})}
-        subprocess.run(cmd, env=env, check=True, timeout=120)
+        subprocess.run(cmd, env=ENV, check=True, timeout=120)
         run_cmd = [*runner, str(exe)] if runner else [str(exe)]
         res = subprocess.run(run_cmd, capture_output=True, text=True, timeout=30)
         if not smash:
@@ -438,14 +437,13 @@ def run_canary_case(work, name, target, link_c, release, tree=False, runner=None
 
 def check_live_canaries(work):
     if platform.machine() == 'x86_64' and sys.platform == 'linux':
-        # Freestanding static PIE (debug, release, tree)
+        # Freestanding static PIE (debug, release)
         run_canary_case(work, 'x64_static_debug', 'x86_64-linux', link_c=False, release=False)
         run_canary_case(work, 'x64_static_release', 'x86_64-linux', link_c=False, release=True)
-        run_canary_case(work, 'x64_static_tree', 'x86_64-linux', link_c=False, release=False, tree=True)
         # Dynamic PIE with glibc (#link("c"))
         run_canary_case(work, 'x64_libc_debug', 'x86_64-linux', link_c=True, release=False)
         run_canary_case(work, 'x64_libc_release', 'x86_64-linux', link_c=True, release=True)
-        print('PASS live x86_64 stack canaries (static PIE, dynamic PIE/glibc, threads, SSA + tree)')
+        print('PASS live x86_64 stack canaries (static PIE, dynamic PIE/glibc, threads)')
 
     if shutil.which('qemu-aarch64'):
         run_canary_case(work, 'a64_static_debug', 'aarch64-linux', link_c=False, release=False, runner=['qemu-aarch64'])

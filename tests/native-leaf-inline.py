@@ -109,7 +109,7 @@ fn main() {{
             assert message in result.stderr.lower(), result.stderr
             assert 'overflow' not in result.stderr.lower(), result.stderr
     # Caller and multiple inlined callees can share one check kind without
-    # sharing diagnostic origins. Exercise SSA and the fallback tree emitter.
+    # sharing diagnostic origins.
     for failure, origin in ((0, 'leaf_add'), (1, 'leaf_other'), (2, 'main')):
         (module / 'main.dyn').write_text(f'''
 limit: i64 = 9223372036854775807
@@ -132,14 +132,12 @@ third: i64 = 0
 }}
 ''')
         expected = f'division by zero (divide.ok) in {origin}\n'
-        for tree in (False, True):
-            environment = dict(os.environ, DYN_NO_SSA='1' if tree else '0')
-            for level in (1, 2, 3):
-                output = root / f'origin-{failure}-{tree}-{level}'
-                run(DYN, 'build', module, '--release', '--opt-level', level,
-                    '--no-cache', '--output', output, env=environment)
-                result = run(output, success=False)
-                assert result.stderr == expected, (level, tree, result.stderr, expected)
+        for level in (1, 2, 3):
+            output = root / f'origin-{failure}-{level}'
+            run(DYN, 'build', module, '--release', '--opt-level', level,
+                '--no-cache', '--output', output)
+            result = run(output, success=False)
+            assert result.stderr == expected, (level, result.stderr, expected)
     # Nested expansion and compound assignments retain the original callee.
     for source, origin in (('''
 limit: i64 = 0
@@ -163,14 +161,12 @@ _ = value } }
 ''', 'leaf_compound')):
         (module / 'main.dyn').write_text(source)
         expected = f'division by zero (divide.ok) in {origin}\n'
-        for tree in (False, True):
-            environment = dict(os.environ, DYN_NO_SSA='1' if tree else '0')
-            for level in (1, 2, 3):
-                output = root / f'origin-extra-{origin}-{tree}-{level}'
-                run(DYN, 'build', module, '--release', '--opt-level', level,
-                    '--no-cache', '--output', output, env=environment)
-                result = run(output, success=False)
-                assert result.stderr == expected, (level, tree, result.stderr, expected)
+        for level in (1, 2, 3):
+            output = root / f'origin-extra-{origin}-{level}'
+            run(DYN, 'build', module, '--release', '--opt-level', level,
+                '--no-cache', '--output', output)
+            result = run(output, success=False)
+            assert result.stderr == expected, (level, result.stderr, expected)
     # A caller cleanup that itself fails must not inherit the failed callee's
     # origin while emitting the cleanup ladder.
     (module/'main.dyn').write_text("""
@@ -182,13 +178,11 @@ fn main() {
   _ = value }
 }
 """)
-    for tree in (False, True):
-        outputs=[]
-        environment=dict(os.environ,DYN_NO_SSA='1' if tree else '0')
-        for level in (1,2,3):
-            output=root/f'cleanup-origin-{tree}-{level}'
-            run(DYN,'build',module,'--release','--opt-level',level,'--no-cache','--output',output,env=environment)
-            result=run(output,success=False)
-            outputs.append((result.returncode,result.stdout,result.stderr))
-        assert len(set(outputs))==1,outputs
+    outputs=[]
+    for level in (1,2,3):
+        output=root/f'cleanup-origin-{level}'
+        run(DYN,'build',module,'--release','--opt-level',level,'--no-cache','--output',output)
+        result=run(output,success=False)
+        outputs.append((result.returncode,result.stdout,result.stderr))
+    assert len(set(outputs))==1,outputs
 print('PASS loop leaf capture order, aggregate returns, target aliases and checked overflow cleanup')

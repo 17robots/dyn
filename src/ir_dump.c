@@ -72,13 +72,10 @@ static const char *builtin(DynType t) {
     B(I8,"i8"); B(I16,"i16"); B(I32,"i32"); B(I64,"i64");
     B(U8,"u8"); B(U16,"u16"); B(U32,"u32"); B(U64,"u64");
     B(ISIZE,"isize"); B(USIZE,"usize"); B(F32,"f32"); B(F64,"f64");
-    B(I128,"i128"); B(U128,"u128"); B(F16,"f16");
+    B(I128,"i128"); B(U128,"u128");
     B(U8X16,"u8x16"); B(I8X16,"i8x16"); B(U16X8,"u16x8"); B(I16X8,"i16x8");
     B(U32X4,"u32x4"); B(I32X4,"i32x4"); B(U64X2,"u64x2"); B(I64X2,"i64x2");
-    B(F32X4,"f32x4"); B(F64X2,"f64x2"); B(U32X8,"u32x8"); B(I32X8,"i32x8");
-    B(F32X8,"f32x8"); B(F64X4,"f64x4");
-    B(U8X4,"u8x4"); B(I32X2,"i32x2"); B(I32X3,"i32x3"); B(U32X2,"u32x2");
-    B(U32X3,"u32x3"); B(F32X2,"f32x2"); B(F32X3,"f32x3"); B(F64X3,"f64x3");
+    B(F32X4,"f32x4"); B(F64X2,"f64x2");
     B(STRING,"string"); B(RAWPTR,"rawptr"); B(CSTR,"cstr"); B(ANY,"any");
 #undef B
     default: return NULL;
@@ -95,7 +92,7 @@ static void type(Dump *d, const char *s, DynType t) {
   T(POINTER_BASE, ARRAY_BASE, "pointer", pointer_count)
   T(ARRAY_BASE, SLICE_BASE, "array", array_count)
   T(SLICE_BASE, FN_BASE, "slice", slice_count)
-  T(FN_BASE, DISTINCT_BASE, "fn_type", fn_type_count)
+  T(FN_BASE, PARAM_BASE, "fn_type", fn_type_count)
 #undef T
   if (dyn_type_is_param(t)) {
     key(d,s); text(d,"type_param:"); number(d,t-DYN_TYPE_PARAM_BASE); return;
@@ -140,7 +137,7 @@ static void declaration(Dump *d, const char *value, uint64_t module,
   if (!value) { d->valid = false; return; }
   size_t n = strlen(value);
   size_t generated = dyn_module_prefix_length(value,n);
-  if (generated) {
+  if (generated || module) {
     char prefix[64];
     int k = snprintf(prefix,sizeof(prefix),"module.%zu.",ordinal);
     number(d,(size_t)k+n-generated); text(d,":");
@@ -185,7 +182,7 @@ static void expression(Dump *d, const DynIrExpr *e) {
     /* Error and region lowering replace these with new nodes and leave the
        originals in the table, unreferenced (generic templates keep theirs too). */
     K(TRY,"source"); K(CATCH,"source"); K(TAKE,"source"); K(IF,"source"); K(CASE,"source");
-    K(REGION_CONFIG,"source"); K(ALLOC,"source"); K(CLEAR,"source"); K(ADOPT,"source"); K(CLONE,"source");
+    K(REGION_CONFIG,"source"); K(ALLOC,"source"); K(CLEAR,"source"); K(CLONE,"source");
     K(PUSH,"source"); K(POP,"source"); K(DELETE,"source"); K(RESERVE,"source"); K(UPSERT,"source");
 #undef K
     default: d->valid=false; return;
@@ -261,7 +258,7 @@ static void expression(Dump *d, const DynIrExpr *e) {
       /* Source-only nodes that sema must lower before IR. */
       d->valid=false; break;
     case DYN_EXPR_TRY: case DYN_EXPR_CATCH: case DYN_EXPR_TAKE: case DYN_EXPR_IF: case DYN_EXPR_CASE:
-    case DYN_EXPR_REGION_CONFIG: case DYN_EXPR_ALLOC: case DYN_EXPR_TRY_ALLOC: case DYN_EXPR_CLEAR: case DYN_EXPR_ADOPT: case DYN_EXPR_CLONE:
+    case DYN_EXPR_REGION_CONFIG: case DYN_EXPR_ALLOC: case DYN_EXPR_TRY_ALLOC: case DYN_EXPR_CLEAR: case DYN_EXPR_CLONE:
     case DYN_EXPR_PUSH: case DYN_EXPR_POP: case DYN_EXPR_DELETE: case DYN_EXPR_RESERVE: case DYN_EXPR_UPSERT:
     case DYN_EXPR_TIE: case DYN_EXPR_RACE_SYNC: break;
     case DYN_EXPR_NIL: case DYN_EXPR_TYPE: break;
@@ -298,7 +295,7 @@ static void statement(Dump *d,const DynIrStmt *s) {
       ref(d,"loop","loop",s->loop_id,p->statement_count,false);
       flag(d,"pointer",s->for_pointer);
       flag(d,"range",s->for_range); flag(d,"inclusive",s->for_inclusive);
-      flag(d,"reverse",s->for_reverse); flag(d,"index",s->for_index); break;
+      flag(d,"index",s->for_index); break;
     case DYN_STMT_BREAK: case DYN_STMT_CONTINUE:
       ref(d,"target_loop","loop",s->target_loop_id,p->statement_count,false); break;
     case DYN_STMT_CASE:
@@ -330,7 +327,7 @@ static bool storage(const DynIrProgram *p) {
     p->pointer_count <= DYN_TYPE_ARRAY_BASE-DYN_TYPE_POINTER_BASE &&
     p->array_count <= DYN_TYPE_SLICE_BASE-DYN_TYPE_ARRAY_BASE &&
     p->slice_count <= DYN_TYPE_FN_BASE-DYN_TYPE_SLICE_BASE &&
-    p->fn_type_count <= DYN_TYPE_DISTINCT_BASE-DYN_TYPE_FN_BASE;
+    p->fn_type_count <= DYN_TYPE_PARAM_BASE-DYN_TYPE_FN_BASE;
 }
 static void walk(Dump *d,const DynTarget *t) {
   const DynIrProgram *p=d->p;
@@ -360,7 +357,6 @@ static void walk(Dump *d,const DynTarget *t) {
   SECTION(fields,field_count) {
     const DynIrField *f=&p->fields[i]; row(d,"field",i);
     name(d,"name",f->name,false); type(d,"type",f->type);
-    if(f->bit_width) { raw(d,"bit_width",f->bit_width); raw(d,"bit_offset",f->bit_offset); }
     END;
   }
   SECTION(variants,variant_count) {

@@ -4,7 +4,7 @@
 - `in r { ... }` and `in doc.mem { ... }`
 - `fn ... in region` and `fn ... in region out`, function pointers, generic `in region`
 - `#alloc(T)`, `#alloc(val)`, `#alloc([]T, n)` (with defaults & 0-count)
-- `#clear(&r)`, `#adopt(&outer, &inner)`, `#clone(val)` (str, []T, Point, NamedPoint)
+- `#clear(&r)`, `#clone(val)` (str, []T, Point, NamedPoint)
 - struct-owned `mem: region` + `#take` + auto-release + auto-pin + `active_count` panic
 - compile-time escape, active-#clear, nocopy-#clone, and missing-region errors
 """
@@ -172,14 +172,6 @@ fn main() {
   region req3 {
     console.println("doc3:{}", #clone(doc.title))
   }
-  // #adopt between two owned regions
-  a: Document
-  b: Document
-  in b.mem {
-    b.title = #clone("from-b")
-  }
-  #adopt(&a.mem, &b.mem)
-  console.println("adopted-ok")
 }
 '''
 
@@ -193,7 +185,6 @@ EXPECTED_HAPPY = (
     'doc:notes.md\n'
     'doc2:second.md\n'
     'doc3:reused.md\n'
-    'adopted-ok\n'
 )
 
 for name, comp, flags in [

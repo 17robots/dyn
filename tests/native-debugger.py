@@ -58,7 +58,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-native-debugger-') as directory:
     program = root / 'program'
     # Debug builds check overflow, so each checked operation has an
     # out-of-line failure path; sibling if/else scopes must still not overlap.
-    built = subprocess.run([DYN, 'build', str(root / 'app'), '--backend', 'native', '--quiet',
+    built = subprocess.run([DYN, 'build', str(root / 'app'), '--quiet',
                             '--no-cache', '--output', str(program)],
                            capture_output=True, text=True, timeout=120)
     if built.returncode == 2 and '--backend native requires' in built.stderr:

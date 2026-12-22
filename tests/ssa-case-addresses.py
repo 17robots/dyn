@@ -4,8 +4,8 @@
 The scan for address-taken locals skipped case arms, so taking `&wide` in an
 arm sent the whole function to the tree emitter; std's number parsing
 (strings.parse_into) was one. Integer, enum and `any` cases must compile to
-SSA on every 64-bit Linux backend and give the same results as the tree
-emitter (DYN_NO_SSA=1)."""
+SSA on every 64-bit Linux backend and give the same results in release and
+debug builds."""
 import os
 from pathlib import Path
 import shutil
@@ -96,13 +96,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-case-addresses-') as temporary:
     for name, flags, emulator in (('x86', [], []),
                                   ('arm', ['--target', 'aarch64-linux'], ['qemu-aarch64']),
                                   ('riscv', ['--target', 'riscv64-linux'], ['qemu-riscv64'])):
-        for ssa in (True, False):
-            program = Path(temporary) / f'{name}-{ssa}'
-            env = {**os.environ, 'DYN_NO_INLINE': '1', **({} if ssa else {'DYN_NO_SSA': '1'})}
-            built = subprocess.run([DYN, 'build', str(source), '--release', '--opt-remarks', *flags, '--no-cache',
+        for mode, extra_flags in (('release', ['--release', '--opt-remarks']), ('debug', ['--debug'])):
+            program = Path(temporary) / f'{name}-{mode}'
+            env = {**os.environ, 'DYN_NO_INLINE': '1'}
+            built = subprocess.run([DYN, 'build', str(source), *extra_flags, *flags, '--no-cache',
                                     '--output', str(program)], capture_output=True, text=True, timeout=120, env=env)
             assert built.returncode == 0, (name, built.stderr)
-            if ssa:
+            if mode == 'release':
                 for function in FUNCTIONS:
                     line = [l for l in built.stderr.splitlines() if l.startswith(f'remark: {function}: ')
                             and ('SSA code generation' in l or 'tree emitter' in l)]
@@ -110,5 +110,5 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-case-addresses-') as temporary:
             if emulator and not shutil.which(emulator[0]):
                 continue
             result = subprocess.run([*emulator, str(program)], capture_output=True, text=True, timeout=60)
-            assert result.returncode == 0 and result.stdout == EXPECTED, (name, ssa, result)
-print('PASS case arms that take addresses compile to SSA and match the tree emitter')
+            assert result.returncode == 0 and result.stdout == EXPECTED, (name, mode, result)
+print('PASS case arms that take addresses compile to SSA in release and debug builds')

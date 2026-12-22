@@ -41,11 +41,11 @@ Names never shadow: a local cannot reuse the name of anything still in scope, in
 a nested one, nor the name of a global, function or module. Pick a new name
 (`parsed := parse(text)`) or reassign the existing variable. A name is free again once its block
 or loop ends. Use
-`const` for compile-time constants and `distinct type` for values that must not mix by accident.
+`const` for compile-time constants and single-field structs for values that must not mix by accident.
 
 ```dyn
 const BufferCapacity: usize = 4096
-distinct type UserId = u32
+struct UserId { raw: u32 }
 ```
 
 Fixed-array lengths accept integer constants, simple nonnegative constant
@@ -165,8 +165,7 @@ fn lookup(app: *const App, id: UserId) *const User {
 
 Implicit numeric conversion happens only when every source value is exactly representable on every
 target. Thus `u32 -> usize`, `i32 -> isize`, `u8 -> f64` and `i32 -> f64` are implicit, while
-`i32 -> usize`, `u64 -> usize`, `i64 -> f64`, narrowing, and distinct-type conversion require `#cast`.
-A literal needs no cast into a distinct type: `id: UserId = 7`.
+`i32 -> usize`, `u64 -> usize`, `i64 -> f64`, and narrowing conversions require `#cast`.
 
 Use native variadics through their named slice:
 
@@ -376,8 +375,7 @@ Use `for item in values` when copying each element is fine. Use `for *item` when
 slice, or `[..]T` elements in place. Use `for item, i in values` (or `for *item, i`) when the body
 needs the element and its `usize` index. For `map[K]V`, use `for k in m`, `for k, v in m`, or
 `for k, *v in m`. Use `for i in 0..count` for index loops instead of a manual counter; use `..=`
-when the last value is included. Use `for i in #reverse(0..count)` or `for value in
-#reverse(values)` to walk backwards instead of a manual down-counter. For iterators such as
+when the last value is included. To walk backwards, use a condition loop (`i := values.len; for i > 0 { i -= 1; ... }`). For iterators such as
 `bytes.lines(text)`, `bytes.splitter(text, sep)`, `parse.integers(line)`, or `fs.open_directory`,
 walk them with a condition loop and read `.item`:
 `lines := bytes.lines(text); for bytes.next_line(&lines) { line := lines.item ... }`, or
@@ -385,7 +383,7 @@ walk them with a condition loop and read `.item`:
 machines and event loops. Loop and block names are reusable once their scope ends, so consecutive
 loops can all use `i` or `value`.
 
-Use structs for related state and distinct unsigned integer types for bit masks. Enums represent one
+Use structs for related state and unsigned integer constants or single-field structs for bit masks. Enums represent one
 choice, not an arbitrary collection of flags.
 
 ## Text and I/O

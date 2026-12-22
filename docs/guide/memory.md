@@ -81,7 +81,7 @@ several of these tiers:
    work in a T0 `region boot` that exits before long-lived serving starts.
 2. **Separate scratch from retained output.** Functions that allocate caller-retained output
    declare `in region out`, put temporaries in `region scratch(from: &out)`, and switch back with
-   `in out { return #clone(...) }` (or `#adopt`). Plain scalar helpers omit `in region` and use
+   `in out { return #clone(...) }`. Plain scalar helpers omit `in region` and use
    internal scratch if needed.
 3. **Bound untrusted inputs and fixed stack buffers.** Give every tier-boundary region a `label:`
    and `limit:`; use `#try_alloc` (not panicking `#alloc`) at untrusted input boundaries. Keep
@@ -98,7 +98,7 @@ several of these tiers:
    outside a `region` for a handle initialized inside it.
 6. **Scope `zero_on_exit: true` tightly to secrets.** Put `zero_on_exit: true` on small secret
    scopes (T5 stack scratch, small T0 bootstrap key loads, or secret-only T2 entities—typically
-   `< 1 MiB`), never on general request arenas, `huge_pages: true` tables, large `#reserve`
+   `< 1 MiB`), never on general request arenas, large `#reserve`
    containers (`> 16 KiB`), or process-lifetime regions in `main()`.
 7. **Prefer built-in containers and pools over hand-rolled slabs.** Use `[..]T`, `map[K]V`,
    `pool.Pool<T>`, and `strings.Builder` instead of fixed `[N]Slot` arrays, manual buffer doubling,
@@ -110,13 +110,10 @@ several of these tiers:
 9. **Never allocate or do blocking I/O while holding a mutex.** Build values in a region outside
    the lock, swap or publish pointers quickly under the lock, and release before network, HTTP,
    file, database, subprocess, or sleep calls.
-10. **Leave default 4 KiB pages alone; opt into `huge_pages: true` only for dense `>= 2 MiB` tables.**
-    Linux defaults to `MADV_NOHUGEPAGE` on all mappings so sparse regions stay lean. Remove any
-    legacy `small_pages: true`, and only set `huge_pages: true` on dense compute arenas `>= 2 MiB`.
-11. **Avoid O(N²) loops and redundant I/O.** Use `map[K]V` for deduplication/membership,
+10. **Avoid O(N²) loops and redundant I/O.** Use `map[K]V` for deduplication/membership,
     `strings.Builder` for string concatenation in loops, and avoid double-querying (`SELECT COUNT(*)`
     followed by `SELECT ...`) when `[..]T` can grow dynamically in one pass.
-12. **Verify with the toolchain.** Profile peak bytes and `os_maps` with `--region-stats`, run
+11. **Verify with the toolchain.** Profile peak bytes and `os_maps` with `--region-stats`, run
     `dyn vet` in CI, test with `dyn test --strict`, and lock hot-path allocation counts with
     `dyn bench --budget`.
 
@@ -157,9 +154,8 @@ Region options:
 | `from: *region` | Carve blocks from a parent region instead of the OS |
 | `limit: usize` | Cap total backing bytes (`0` = uncapped); exceeding panics (`#try_alloc` fails cleanly) |
 | `block: usize` | Preferred block size in bytes (`0` = target default: 64 KiB on 64-bit, 16 KiB on 32-bit); must not exceed `limit:` |
-| `label: str` | Name shown in `--region-stats` and pin panics (defaults to `"file.dyn:line"`, `"<name>"`, or `"Struct.field"`) |
-| `zero_on_exit: bool` | Volatile-scrub all touched bytes (`#volatile_store`) on block exit, `#clear`, and container buffer free; propagates across `#adopt` |
-| `huge_pages: bool` | Opt `>= 2 MiB` OS mappings into transparent huge pages (`MADV_HUGEPAGE` on Linux); default is 4 KiB (`MADV_NOHUGEPAGE`). Legacy `small_pages: bool` is a redundant no-op |
+| `label: str` | Name shown in `--region-stats` and limit/pin panics (defaults to `"file.dyn:line (fn)"`, or `"<name>"` for named regions) |
+| `zero_on_exit: bool` | Volatile-scrub all touched bytes (`#volatile_store`) on block exit, `#clear`, and container buffer free |
 
 ### How `zero_on_exit: true` performs
 
@@ -278,7 +274,6 @@ type Formatter = fn(str) str in region
 | `#try_alloc(...) -> *T! / []T!` | Fallible form of `#alloc`: fails cleanly instead of panicking on `limit:`, fixed-buffer full, size overflow, or OOM |
 | `#clone(val)` | Deep-copy `str`, `[]T`, `[..]T`, `map[K]V`, or plain non-`nocopy` value/struct (without raw pointers) into the active region |
 | `#clear(&r)` | Reset a `region` while keeping its primary backing block (panics with `[<label>]` if pinned; compile error if active in current `in` scope); also empties `[..]T` and `map[K]V` |
-| `#adopt(&outer, &inner)` | O(1) splice of `inner`'s blocks onto `outer`, leaving `inner` empty (propagates `zero_on_exit: true` if set on `inner`) |
 
 Every `#alloc` either succeeds or panics (like an out-of-bounds index) when a fixed buffer is
 full, a `limit` is reached, a size overflows, or the OS refuses memory. Use `#try_alloc` when a
@@ -361,10 +356,9 @@ resource handle declared as a `nocopy struct`.
     missing `#reserve` in bounded `#push`/map-insert loops, and `k in m` + `m[k]` double lookups
   - Allocating, opening a `region`, or doing blocking I/O / sleep while holding a mutex lock
   - Shallow-copying pointer-bearing structs from parameters into a region
-  - `zero_on_exit: true` on large regions (`>= 1 MiB`), combined with `huge_pages: true`, with
+  - `zero_on_exit: true` on large regions (`>= 1 MiB`), with
     large `#reserve` (`> 16 KiB`) containers inside, or on process-lifetime regions in `main()`
-  - Redundant `small_pages: true`, no-op `huge_pages: true` (`limit < 2 MiB` or fixed/`from:`
-    sub-regions), contradictory `block > limit`, and oversized (`>= 64 KiB`) stack buffers backing
+  - Contradictory `block > limit`, and oversized (`>= 64 KiB`) stack buffers backing
     fixed regions
   - `defer` registered *before* a `region` referencing a local initialized inside that `region`
   See [tools](tools.md).

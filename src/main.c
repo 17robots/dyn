@@ -1498,15 +1498,6 @@ static int execute_command(DynOptions *options, const char *compiler) {
     return 2;
   }
   bool native = (is_command(options, "build") || run) && !options->emit_ir;
-  if (options->backend == DYN_BACKEND_LLVM) {
-    fprintf(stderr, "error: LLVM backend was removed; use --backend native\n");
-    return 2;
-  }
-  if (options->backend == DYN_BACKEND_NATIVE && !native) {
-    fprintf(stderr, "error: --backend native requires build/run\n");
-    return 2;
-  }
-  if (native) options->backend = DYN_BACKEND_NATIVE;
   if (options->runtime_support && (!native || !options->release || !options->shared || !options->emit_object || !options->no_link || options->emit_asm)) {
     fprintf(stderr, "error: --runtime-support requires native --release --shared --emit-object --no-link\n"); return 2;
   }
@@ -1840,9 +1831,14 @@ static int execute_command(DynOptions *options, const char *compiler) {
         !options->runtime_support) {
       struct timespec pruning = timer_start();
       if (!dyn_ir_fold_build_flags(&prepared, options->optimization.check_memory)) result = 2;
-      if (!result && !dyn_ir_prune_functions_imports(&prepared, !strcmp(context.target->arch, "wasm32"))) {
+      bool wasm = !strcmp(context.target->arch, "wasm32");
+      bool need_early_prune = options->release || wasm || options->optimization.profile_generate ||
+                              options->optimization.profile_use;
+      if (!result && need_early_prune && !dyn_ir_prune_functions_imports(&prepared, wasm)) {
         fprintf(stderr, "error: failed to compute executable reachability\n");
         result = 2;
+      } else if (!result && !need_early_prune) {
+        prepared.live.prune_executable = true;
       }
       if (options->timings) fprintf(stderr, "timing detail reachability %.3f ms\n", elapsed_ms(pruning));
     }
@@ -1851,13 +1847,6 @@ static int execute_command(DynOptions *options, const char *compiler) {
         !options->optimization.remarks && strcmp(context.target->arch, "wasm32")) {
       /* Release builds without debug info or profiles never read source text, maps, or line tables during codegen. */
       free(module_source.text); module_source.text = NULL; module_source.length = 0;
-      free(module_source.original_text); module_source.original_text = NULL; module_source.original_length = 0;
-      free(module_source.spans); module_source.spans = NULL; module_source.span_count = 0;
-      for (size_t i = 0; i < module_source.map_count; ++i) {
-        free(module_source.maps[i].original_text); module_source.maps[i].original_text = NULL;
-        free(module_source.maps[i].spans); module_source.maps[i].spans = NULL;
-        module_source.maps[i].span_count = 0;
-      }
       dyn_location_free(&prepared.locations);
     }
     if (!result) result = emit_native(&module_source, &prepared, object, options->emit_asm ? assembly : NULL, options);
@@ -1868,7 +1857,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
   if (options->timings) fprintf(stderr, "timing codegen %.3f ms\n", elapsed_ms(phase));
   phase = timer_start();
   if (!result && !options->no_link)
-    result = options->shared ? dyn_link_shared(&context, object, output, options->link_inputs, options->link_input_count, options->verbose) : dyn_link_executable(&context, object, output, options->link_inputs, options->link_input_count, options->release, options->no_pie, options->verbose);
+    result = options->shared ? dyn_link_shared(&context, object, output, options->link_inputs, options->link_input_count, options->verbose) : dyn_link_executable(&context, object, output, options->link_inputs, options->link_input_count, options->release && !options->debug_info, options->no_pie, options->verbose);
   /* A browser app (no --shared): its JavaScript glue and page beside it. */
   if (!result && !options->no_link && !options->shared && !strcmp(context.target->kernel, "browser")) {
     char directory[4096];

@@ -81,22 +81,28 @@ static void ssa32_parameters(Ssa *s) {
   }
 }
 static const DynIrExpr *ssa32_call_expression(Ssa *s, SsaValue *v) {
-  if (!v->abi_expr || v->abi_expr > s->ir->expression_count) return NULL;
-  const DynIrExpr *e = &s->ir->expressions[v->abi_expr - 1];
+  const SsaCallAbi *abi = ssa_call_abi(s, (uint32_t)(v - s->values));
+  if (!abi || !abi->expr || abi->expr > s->ir->expression_count) return NULL;
+  const DynIrExpr *e = &s->ir->expressions[abi->expr - 1];
   if (e->kind != (v->aux2 == 2 ? DYN_EXPR_INDIRECT_CALL : DYN_EXPR_CALL)) return NULL;
   return e;
 }
 /* Original type/group boundaries are part of the plan, not inferred from
    flattened leaves (which lose aggregate alignment). Reassign and compare. */
 static bool ssa32_call_parts(Ssa *s, SsaValue *v, AbiPart *parts, uint32_t *bytes) {
+  const SsaCallAbi *abi = ssa_call_abi(s, (uint32_t)(v - s->values));
+  uint32_t abi_expr = abi ? abi->expr : 0;
+  uint32_t abi_groups = abi ? abi->groups : 0;
+  uint32_t abi_group_count = abi ? abi->group_count : 0;
   if (v->cls != SC_NONE || v->cond > 1 || (v->aux2 != 0 && v->aux2 != 2) ||
       v->a != -1 || v->b != -1 || v->c != -1 ||
       v->count < (v->aux2 == 2) || v->count > 512u + (v->aux2 == 2) ||
       (uint64_t)v->list + 3u * v->count > s->list_count ||
-      v->abi_group_count > 512 || (uint64_t)v->abi_groups + 3u * v->abi_group_count > s->list_count) return false;
-  /* main's call to the global initializer has no arguments and no source
-     expression. */
-  if (v->aux2 == 0 && v->count == 0 && !v->abi_expr && s->f->is_main &&
+      abi_group_count > 512 || (uint64_t)abi_groups + 3u * abi_group_count > s->list_count) return false;
+  /* main's or board entry's call to the global initializer has no arguments
+     and no source expression. */
+  if (v->aux2 == 0 && v->count == 0 && !abi_expr &&
+      (s->f->is_main || (size_t)(s->f - s->ir->functions) == s->ctx->entry_function) &&
       s->ctx->initializer_symbol && v->aux == s->ctx->initializer_symbol) {
     *bytes = 0;
     return true;
@@ -104,7 +110,7 @@ static bool ssa32_call_parts(Ssa *s, SsaValue *v, AbiPart *parts, uint32_t *byte
   const DynIrExpr *e = ssa32_call_expression(s, v);
   if (!e || !abi_supported(s->ir, e->type)) return false;
   SsaCallPlan plan;
-  if (!ssa_call_plan(s,e,&plan) || plan.groups != v->abi_group_count ||
+  if (!ssa_call_plan(s,e,&plan) || plan.groups != abi_group_count ||
       (v->aux2 == 2 ? v->aux != 0 : v->aux != s->ctx->function_symbols[e->integer])) return false;
   bool sret = plan.sret;
   unsigned gp = sret ? 1 : 0, fp = 0, at = gp;
@@ -117,7 +123,7 @@ static bool ssa32_call_parts(Ssa *s, SsaValue *v, AbiPart *parts, uint32_t *byte
     parts[0] = (AbiPart){0, 4, 0, DYN_TYPE_RAWPTR, 0};
   }
   for (uint32_t i = 0; i < plan.groups; ++i) {
-    const uint32_t *group = &s->lists[v->abi_groups + 3 * i];
+    const uint32_t *group = &s->lists[abi_groups + 3 * i];
     DynType type = ssa_call_type(s,e,&plan,i);
     unsigned n; bool indirect;
     if (group[0] != type || group[1] != at || !abi_supported(s->ir, type) ||
@@ -141,11 +147,20 @@ static bool ssa32_float(unsigned cls) { return cls == SC_F32 || cls == SC_F64; }
 static bool ssa32_operand(Ssa *s, int32_t id, unsigned cls) {
   return id >= 0 && (uint32_t)id < s->value_count && s->values[id].cls == cls;
 }
-/* Only the builder's two-operand fmod runtime form is admitted. */
+/* Only the builder's two-operand fmod runtime form or zero-operand trace_start
+   is admitted. */
+static bool ssa32_no_abi(const Ssa *s, const SsaValue *v) {
+  const SsaCallAbi *abi = ssa_call_abi(s, (uint32_t)(v - s->values));
+  return !abi || (!abi->expr && !abi->groups && !abi->group_count);
+}
+static bool ssa32_trace_start(const Ssa *s, const SsaValue *v) {
+  return v->op == SO_CALL && v->cls == SC_NONE && !v->cond && v->aux2 == 1 && v->aux == 1 &&
+         v->a == -1 && v->b == -1 && v->c == -1 && !v->count && ssa32_no_abi(s, v);
+}
 static bool ssa32_remainder(Ssa *s, SsaValue *v) {
   if (v->op != SO_CALL || v->cls != SC_NONE || v->cond || v->aux2 != 1 ||
       (v->aux != 7 && v->aux != 8) || v->a != -1 || v->b != -1 || v->c != -1 ||
-      v->abi_expr || v->abi_groups || v->abi_group_count ||
+      !ssa32_no_abi(s, v) ||
       v->count != 2 || (uint64_t)v->list + 6 > s->list_count) return false;
   const uint32_t *a = &s->lists[v->list];
   unsigned cls = v->aux == 8 ? SC_F32 : SC_F64;
@@ -201,7 +216,8 @@ static bool ssa32_boundary(Ssa *s, bool live) {
   for (uint32_t i = 0; i < s->block_count; ++i) {
     SsaBlock *b = &s->blocks[i];
     if (live && !b->reachable) continue;
-    int32_t call = -1; unsigned seen = 0;
+    int32_t call = -1, asm_id = -1; unsigned seen = 0;
+    uint64_t asm_seen = 0;
     bool terminal = false;
     for (uint32_t k = 0; k < b->values.count; ++k) {
       uint32_t id = b->values.items[k];
@@ -209,8 +225,9 @@ static bool ssa32_boundary(Ssa *s, bool live) {
       SsaValue *v = &s->values[id];
       if (live && v->dead) continue;
       if (terminal) return false;
-      if (v->op == SO_PHI && seen) return false;
+      if (v->op == SO_PHI && (seen || asm_seen)) return false;
       if (v->op == SO_PHI && call >= 0 && s->values[call].block == i) call = -1;
+      if (v->op == SO_PHI && asm_id >= 0 && s->values[asm_id].block == i) asm_id = -1;
       if ((v->op == SO_CALL || v->op == SO_PANIC) && v->cond) return false;
       if (v->op == SO_TRAP || v->op == SO_PANIC) terminal = true;
       if (v->op == SO_RESULT) {
@@ -218,7 +235,15 @@ static bool ssa32_boundary(Ssa *s, bool live) {
         unsigned bit = v->aux == 0 ? 1 : v->aux == 1 ? 2 : v->aux >= X_XMM0 && v->aux < X_XMM0 + 4 ? 4u << (v->aux - X_XMM0) : 0;
         if (!bit || (seen & bit)) return false;
         seen |= bit;
-      } else if (v->op != SO_PHI) { call = v->op == SO_CALL ? (int32_t)id : -1; seen = 0; }
+      } else if (v->op == SO_ASM_OUT) {
+        if (v->a != asm_id || asm_id < 0 || v->aux < 0 || v->aux >= 32) return false;
+        uint64_t bit = UINT64_C(1) << (unsigned)v->aux;
+        if (asm_seen & bit) return false;
+        asm_seen |= bit;
+      } else if (v->op != SO_PHI) {
+        call = v->op == SO_CALL ? (int32_t)id : -1; seen = 0;
+        asm_id = v->op == SO_ASM ? (int32_t)id : -1; asm_seen = 0;
+      }
     }
     /* Terminal effects end exits. */
     if (terminal != (b->kind == SB_EXIT)) return false;
@@ -252,6 +277,7 @@ static bool ssa32_boundary(Ssa *s, bool live) {
     }
     switch (v->op) {
     case SO_CALL: {
+      if (ssa32_trace_start(s, v)) break;
       AbiPart parts[512]; uint32_t bytes;
       if (v->aux2 == 1 ? !ssa32_remainder(s, v) : !ssa32_call_parts(s, v, parts, &bytes)) return false;
       if (v->aux2 == 1) {
@@ -382,13 +408,13 @@ static bool ssa32_boundary(Ssa *s, bool live) {
           v->cls != SC_NONE || !ssa32_operand(s, v->a, SC_INT) ||
           !ssa32_operand(s, v->b, SC_INT) || v->c != -1 || v->scale != 1 ||
           v->aux || v->aux2 || v->cond || v->count || v->list ||
-          v->abi_expr || v->abi_groups || v->abi_group_count) return false;
+          !ssa32_no_abi(s, v)) return false;
       break;
     case SO_TRAP:
       if (s->blocks[v->block].kind != SB_EXIT || !v->effect ||
           v->cls != SC_NONE || v->a != -1 || v->b != -1 || v->c != -1 ||
           v->aux || v->aux2 || v->cond || v->count || v->list ||
-          v->abi_expr || v->abi_groups || v->abi_group_count) return false;
+          !ssa32_no_abi(s, v)) return false;
       break;
     case SO_CHECK:
       if (v->cond > CC_G || v->aux2) return false;
@@ -408,6 +434,24 @@ static bool ssa32_boundary(Ssa *s, bool live) {
         if (live) return false;
       }
       break;
+    case SO_ASM: {
+      if (v->cls != SC_NONE || v->a != -1 || v->b != -1 || v->c != -1 || v->cond || v->aux2 ||
+          v->aux < 0 || (uint64_t)v->aux >= s->asm_count || v->count > 32 ||
+          (uint64_t)v->list + v->count > s->list_count) return false;
+      const struct SsaAsm *info = &s->asm_blocks[v->aux];
+      unsigned max_reg = s->ctx->t32 ? 13 : 32;
+      for (uint32_t j = 0; j < v->count; ++j)
+        if (!ssa32_operand(s, (int32_t)s->lists[v->list + j], SC_INT) || info->input_reg[j] >= max_reg) return false;
+      break;
+    }
+    case SO_ASM_OUT: {
+      unsigned max_reg = s->ctx->t32 ? 13 : 32;
+      if (v->cls != SC_INT || v->cond || v->b != -1 || v->c != -1 || v->aux2 ||
+          v->aux < 0 || (uint64_t)v->aux >= max_reg ||
+          v->a < 0 || (uint32_t)v->a >= s->value_count ||
+          s->values[v->a].op != SO_ASM || s->values[v->a].block != v->block) return false;
+      break;
+    }
     default: return false;
     }
   }
@@ -476,6 +520,10 @@ static void ssa32_capture(Ssa *s, SsaValue *call) {
 }
 static void ssa32_call(Ssa *s, SsaValue *v) {
   BackendContext *ctx = s->ctx;
+  if (v->aux2 == 1 && v->aux == 1) {
+    trace_start_call(ctx);
+    return;
+  }
   if (v->aux2 == 1) {
     ssa32_get(s, s->lists[v->list], R_A); ssa32_get(s, s->lists[v->list + 3], R_C);
     isa_float_operands(ctx, v->aux == 8);
@@ -528,11 +576,62 @@ static void ssa32_address(Ssa *s, SsaValue *v) {
   if (v->aux) { isa_immediate(ctx, R_C, (uint64_t)v->aux); isa_alu(ctx, ALU_ADD, R_A, R_C); }
   isa_extend(ctx, 32, false);
 }
+static void ssa32_asm(Ssa *s, uint32_t id) {
+  BackendContext *ctx = s->ctx;
+  SsaValue *v = &s->values[id];
+  const struct SsaAsm *info = &s->asm_blocks[v->aux];
+  /* Load any input that uses the address-scratch register last so earlier loads
+     cannot clobber it; store any output in that register first for the same reason. */
+  for (unsigned pass = 0; pass < 2; ++pass) {
+    for (uint32_t j = 0; j < v->count; ++j) {
+      unsigned hw = info->input_reg[j];
+      bool is_scratch = ctx->rv32 ? (hw == R32_T1) : (hw == T32_T1 || hw == T32_T2);
+      if (is_scratch != (pass == 1)) continue;
+      uint32_t slot = ssa32_slot(s, (int32_t)s->lists[v->list + j]);
+      if (ctx->rv32) rv_memory(ctx, false, hw, 8, (int32_t)slot, 2, false);
+      else t32_frame(ctx, T32_LDR, hw, slot);
+    }
+  }
+  if (!asm_place(ctx, s->ir, info->expression, info->infos, info->values, info->symbols, info->lines)) {
+    ctx->text.failed = true;
+    return;
+  }
+  SsaBlock *b = &s->blocks[v->block];
+  uint32_t out_ids[32];
+  unsigned out_count = 0;
+  for (uint32_t k = 0; k < b->values.count; ++k) {
+    uint32_t oid = b->values.items[k];
+    SsaValue *ov = &s->values[oid];
+    if (!ov->dead && ov->op == SO_ASM_OUT && ov->a == (int32_t)id && out_count < 32) out_ids[out_count++] = oid;
+  }
+  for (unsigned pass = 0; pass < 2; ++pass) {
+    for (unsigned j = 0; j < out_count; ++j) {
+      SsaValue *ov = &s->values[out_ids[j]];
+      unsigned hw = (unsigned)ov->aux;
+      bool is_scratch = ctx->rv32 ? (hw == R32_T1) : (hw == T32_T1 || hw == T32_T2);
+      if (is_scratch != (pass == 0)) continue;
+      uint32_t slot = ssa32_slot(s, (int32_t)out_ids[j]);
+      if (ctx->rv32) {
+        rv_memory(ctx, true, hw, 8, (int32_t)slot, 2, false);
+        rv_memory(ctx, true, 0, 8, (int32_t)slot + 4, 2, false);
+      } else {
+        t32_frame(ctx, T32_STR, hw, slot);
+      }
+    }
+  }
+  if (ctx->t32 && out_count) {
+    t32_li(ctx, T32_T2, 0);
+    for (unsigned j = 0; j < out_count; ++j)
+      t32_frame(ctx, T32_STR, T32_T2, ssa32_slot(s, (int32_t)out_ids[j]) + 4);
+  }
+}
 static void ssa32_value(Ssa *s, uint32_t id) {
   BackendContext *ctx = s->ctx; SsaValue *v = &s->values[id];
   switch (v->op) {
   case SO_CALL: ssa32_call(s, v); return;
   case SO_RESULT: return; /* captured atomically at the call */
+  case SO_ASM: ssa32_asm(s, id); return;
+  case SO_ASM_OUT: return; /* captured atomically at the asm */
   case SO_PARAM: case SO_PHI: return; /* entry capture / incoming edge */
   case SO_CONST: isa_immediate(ctx, R_A, (uint64_t)v->aux); break;
   case SO_COPY: case SO_BITS:
@@ -575,6 +674,9 @@ static void ssa32_value(Ssa *s, uint32_t id) {
     int op = v->op == SO_ADDO ? ALU_ADD : v->op == SO_SUBO ? ALU_SUB : ALU_ADD + 16;
     if (v->op == SO_MULO) isa_multiply(ctx, true, v->aux2 != 0);
     else isa_alu(ctx, op, R_A, R_C);
+    ctx->check_origin = v->check_origin;
+    uint32_t vpos = ssa_value_pos(s, id);
+    ctx->check_byte = vpos ? vpos - 1 : 0;
     guard(ctx, s->f, isa_overflow_condition(ctx, op, v->aux2 != 0), GUARD_OVERFLOW);
     break;
   }
@@ -592,8 +694,17 @@ static void ssa32_value(Ssa *s, uint32_t id) {
     isa_set(ctx, isa_overflow_condition(ctx, ALU_ADD + 16, v->aux2 != 0));
     break;
   case SO_CHECK:
-    ssa32_get(s, v->a, R_A); ssa32_get(s, v->b, R_C);
-    isa_compare(ctx, R_A, R_C); guard(ctx, s->f, (Cond)v->cond, (unsigned)v->aux); return;
+    if (ctx->debug_mode && v->aux == GUARD_INDEX) {
+      ssa32_get(s, v->a, R_C); ssa32_get(s, v->b, R_D);
+      isa_compare(ctx, R_C, R_D);
+    } else {
+      ssa32_get(s, v->a, R_A); ssa32_get(s, v->b, R_C);
+      isa_compare(ctx, R_A, R_C);
+    }
+    ctx->check_origin = v->check_origin;
+    uint32_t vpos = ssa_value_pos(s, id);
+    ctx->check_byte = vpos ? vpos - 1 : 0;
+    guard(ctx, s->f, (Cond)v->cond, (unsigned)v->aux); return;
   case SO_DIV: case SO_REM:
     /* The ordered SO_CHECK effects already checked zero and MIN/-1. Every
        live value resides in its frame slot across the hidden runtime call. */
@@ -648,26 +759,90 @@ static void ssa32_edge(Ssa *s, uint32_t from, uint32_t to, uint32_t temporary) {
     isa_load(s->ctx, R_A, temporary - 8 * count++); isa_store(s->ctx, R_A, ssa32_slot(s, (int32_t)id));
   }
 }
-static int ssa32_function(Ssa *s, const uint32_t *order, uint32_t n) {
+static int ssa32_function(SsaEmit *emit, const uint32_t *order, uint32_t n) {
+  Ssa *s = emit->s;
   BackendContext *ctx = s->ctx;
   if (!n || n > s->block_count || n > (UINT32_MAX - 1) / 2 ||
       !ssa32_boundary(s, true)) return SSA_UNSUPPORTED;
   uint32_t slots = 0, phis = 0;
   for (uint32_t i = 0; i < s->value_count; ++i) s->values[i].slot = -1;
+  uint32_t *last_use = NULL, *free_slots = NULL;
+  uint8_t *cross_block = NULL;
+  if (ctx->debug_mode && s->value_count) {
+    last_use = ssa_temp_zero(s, s->value_count * sizeof(uint32_t));
+    cross_block = ssa_temp_zero(s, s->value_count);
+    free_slots = ssa_temp(s, s->value_count * sizeof(uint32_t));
+    if (!last_use || !cross_block || !free_slots) return SSA_FAILED;
+    for (uint32_t i = 0; i < n; ++i) {
+      uint32_t bid = order[i];
+      if (bid >= s->block_count || !s->blocks[bid].reachable) return SSA_UNSUPPORTED;
+      SsaBlock *b = &s->blocks[bid];
+      for (uint32_t k = 0; k < b->values.count; ++k) {
+        uint32_t vid = b->values.items[k];
+        if (vid >= s->value_count) return SSA_UNSUPPORTED;
+        SsaValue *v = &s->values[vid];
+        if (v->dead) continue;
+        if (v->op == SO_PARAM || v->op == SO_PHI) cross_block[vid] = 1;
+        int32_t *ops[513];
+        uint32_t oc = ssa_operands(s, vid, ops, 513);
+        for (uint32_t o = 0; o < oc; ++o) {
+          int32_t u = *ops[o];
+          if (u < 0 || (uint32_t)u >= s->value_count) continue;
+          if (s->values[u].block != bid) cross_block[u] = 1;
+          else last_use[u] = k + 1;
+        }
+      }
+      int32_t ctrls[4] = {b->control, b->control2, b->control3, b->control4};
+      for (unsigned c = 0; c < 4; ++c) {
+        int32_t u = ctrls[c];
+        if (u < 0 || (uint32_t)u >= s->value_count) continue;
+        if (s->values[u].block != bid) cross_block[u] = 1;
+        else last_use[u] = b->values.count + 1;
+      }
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+      SsaBlock *b = &s->blocks[order[i]];
+      for (uint32_t k = 0; k < b->values.count; ++k) {
+        uint32_t vid = b->values.items[k];
+        SsaValue *v = &s->values[vid];
+        if (!v->dead && v->cls != SC_NONE && cross_block[vid]) v->slot = (int32_t)slots++;
+      }
+    }
+  }
+  uint32_t persistent = slots;
   for (uint32_t i = 0; i < n; ++i) {
     if (order[i] >= s->block_count || !s->blocks[order[i]].reachable) return SSA_UNSUPPORTED;
     for (uint32_t j = 0; j < i; ++j) if (order[j] == order[i]) return SSA_UNSUPPORTED;
     SsaBlock *b = &s->blocks[order[i]]; uint32_t count = 0;
+    uint32_t free_top = 0, cur = free_slots ? persistent : slots;
     for (uint32_t k = 0; k < b->values.count; ++k) {
       if (b->values.items[k] >= s->value_count) return SSA_UNSUPPORTED;
-      SsaValue *v = &s->values[b->values.items[k]];
+      uint32_t vid = b->values.items[k];
+      SsaValue *v = &s->values[vid];
       if (v->dead) continue;
-      if (v->cls != SC_NONE) v->slot = (int32_t)slots++;
+      if (v->cls != SC_NONE && v->slot < 0) {
+        if (free_slots && free_top > 0) v->slot = (int32_t)free_slots[--free_top];
+        else v->slot = (int32_t)cur++;
+      }
       if (v->op == SO_PHI) {
         if (v->count != b->preds.count || v->count > 512) return SSA_UNSUPPORTED;
         ++count;
       }
+      if (free_slots) {
+        if (v->cls != SC_NONE && !cross_block[vid] && !last_use[vid]) free_slots[free_top++] = (uint32_t)v->slot;
+        int32_t *ops[513];
+        uint32_t oc = ssa_operands(s, vid, ops, 513);
+        for (uint32_t o = 0; o < oc; ++o) {
+          int32_t u = *ops[o];
+          if (u >= 0 && (uint32_t)u < s->value_count && !cross_block[u] && last_use[u] == k + 1 && s->values[u].slot >= 0) {
+            bool dup = false;
+            for (uint32_t p = 0; p < o; ++p) if (*ops[p] == u) { dup = true; break; }
+            if (!dup) free_slots[free_top++] = (uint32_t)s->values[u].slot;
+          }
+        }
+      }
     }
+    if (cur > slots) slots = cur;
     if (count > phis) phis = count;
   }
   for (uint32_t i = 0; i < s->block_count; ++i) {
@@ -698,9 +873,9 @@ static int ssa32_function(Ssa *s, const uint32_t *order, uint32_t n) {
     for (uint32_t k = 0; k < b->values.count; ++k) {
       uint32_t id = b->values.items[k]; SsaValue *v = &s->values[id];
       if (v->dead) continue;
-      if (v->op == SO_RESULT) {
+      if (v->op == SO_RESULT || v->op == SO_ASM_OUT) {
         /* Its dependency is an effect, deliberately without a value slot.
-           The contiguous result group shares this one live call. */
+           The contiguous result group shares this one live call or asm. */
         if (v->a != previous || s->values[v->a].dead || s->values[v->a].cls != SC_NONE)
           return SSA_UNSUPPORTED;
         continue;
@@ -719,11 +894,9 @@ static int ssa32_function(Ssa *s, const uint32_t *order, uint32_t n) {
   if (!jumps) return SSA_FAILED;
   uint32_t jump_count = 0, temporary = 0u - (uint32_t)base - 8;
   ctx->frame_bytes = (uint32_t)total;
-  ctx->stack_slots = ctx->loop_depth = 0;
-  ctx->allocator_used = ctx->allocator_local_count = 0;
-  /* Guard state belongs to this function, never the preceding tree/SSA one. */
-  ctx->defer_count = ctx->cleanup_depth = 0;
-  ctx->unwinding = ctx->holding = false;
+  ctx->stack_slots = 0;
+  /* Guard state belongs to this function, never the preceding one. */
+  ctx->check_origin = 0; ctx->check_byte = 0;
   for (unsigned i = 0; i < GUARD_COUNT; ++i)
     ctx->message_offsets[i] = ctx->guard_stubs[i] = SIZE_MAX;
   isa_enter(ctx);
@@ -737,11 +910,27 @@ static int ssa32_function(Ssa *s, const uint32_t *order, uint32_t n) {
   }
   if (ctx->rv32) rv_i(ctx, 0x13, 2, 2, 128, 0);
   else t32_release_bank(ctx);
+  if (ctx->dwarf && ctx->debug_locations) {
+    const char *path; unsigned line, column;
+    dyn_location_get(ctx->debug_locations, ctx->debug_source, s->f->source_offset, &path, &line, &column);
+    emit->rows = ssa_grow(s, emit->rows, &emit->row_capacity, emit->row_count + 1, sizeof(*emit->rows));
+    if (!s->failed) {
+      emit->rows[emit->row_count].pc = ctx->text.n;
+      emit->rows[emit->row_count].path = path;
+      emit->rows[emit->row_count].line = line;
+      emit->rows[emit->row_count].column = column;
+      emit->rows[emit->row_count].pos = 0;
+      emit->rows[emit->row_count++].prologue_end = true;
+    }
+  }
   for (uint32_t i = 0; i < n; ++i) {
     uint32_t id = order[i]; SsaBlock *b = &s->blocks[id]; b->at = ctx->text.n;
+    emit->last_pos = 0;
     for (uint32_t k = 0; k < b->values.count; ++k) {
       SsaValue *v = &s->values[b->values.items[k]];
       if (v->dead) continue;
+      if (v->op != SO_PHI && v->op != SO_PARAM && v->op != SO_RESULT && v->op != SO_ASM_OUT)
+        ssa_debug_position(emit, ssa_value_pos(s, b->values.items[k]));
       ssa32_value(s, b->values.items[k]);
     }
     if (b->kind == SB_RETURN) {

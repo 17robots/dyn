@@ -52,8 +52,8 @@ fn main() {
 with tempfile.TemporaryDirectory(prefix='dyn-check-overflow-') as directory:
     work = Path(directory)
     (work / 'main.dyn').write_text(SOURCE)
-    for checked, flags in ((True, []), (True, ['--check-overflow']), (False, ['--no-check-overflow']),
-                           (True, ['--release']), (True, ['--release', '--check-overflow']),
+    for checked, flags in ((True, []), (False, ['--no-check-overflow']),
+                           (True, ['--release']),
                            (False, ['--release', '--no-check-overflow'])):
         output = work / ('checked' if checked else 'plain')
         built = subprocess.run([DYN, 'build', *flags, '--no-cache', str(work), '--output', str(output)],

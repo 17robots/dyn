@@ -7,9 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdatomic.h>
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
 #ifndef _WIN32
 #include <pthread.h>
 #include <unistd.h>
@@ -35,10 +32,26 @@ static const char *module_source_path(const DynSource *source, size_t offset) {
   }
   return source->path;
 }
-/* Rewritten imported names are explicit module-qualified bindings. Unqualified
-   names may only see declarations in their own source directory. */
+/* Module-qualified uses ("alias.member") resolve through the use's module
+   import table; unqualified uses see declarations in their own module or the
+   compiler prelude. */
 bool dyn_module_name_equal(DynSpan use, DynSpan declaration,
                            const DynSource *source) {
+  const char *dp = source->text + declaration.start_byte;
+  size_t dn = declaration.end_byte - declaration.start_byte;
+  if (source->modules.count) {
+    uint32_t use_mod;
+    const char *un;
+    size_t ul;
+    if (!dyn_source_resolve_name(source, use.start_byte, use.end_byte, &use_mod, &un, &ul))
+      return false;
+    if (ul != dn || memcmp(un, dp, dn))
+      return false;
+    uint32_t decl_mod = dyn_source_module_at(source, declaration.start_byte);
+    if (decl_mod == DYN_MODULE_PRELUDE)
+      return un == source->text + use.start_byte;
+    return use_mod == decl_mod;
+  }
   if (!dyn_span_text_equal(use, declaration, source))
     return false;
   /* Compiler-generated reflection declarations precede every source map. */
@@ -71,20 +84,52 @@ static inline uint64_t ast_bytes_hash(const char *text, size_t length) {
   }
   return dyn_hash_finish(h);
 }
-static uint64_t ast_name_hash(DynSpan name, const DynSource *s) {
-  return ast_bytes_hash(s->text + name.start_byte, name.end_byte - name.start_byte);
+static inline uint64_t ast_mix_mod(uint64_t h, uint32_t mod_id) {
+  return dyn_hash_finish(h ^ ((uint64_t)mod_id * UINT64_C(0x9e3779b97f4a7c15)));
 }
 static DynSpan ast_index_span(const void *names, size_t stride, size_t i) {
   DynSpan name;
   memcpy(&name, (const unsigned char *)names + stride * i, sizeof(name));
   return name;
 }
+static inline uint32_t ast_name_index_find_mod(const DynNameIndex *index, const void *names,
+                                               size_t stride, const DynSource *s, uint32_t use_mod,
+                                               const char *un, size_t ul, uint64_t base_h,
+                                               bool check_prelude) {
+  size_t mask = index->capacity - 1;
+  uint64_t h = ast_mix_mod(base_h, use_mod);
+  uint32_t h32 = (uint32_t)(h ^ (h >> 32));
+  for (size_t pos = (size_t)h & mask; index->slots[pos].id; pos = (pos + 1) & mask) {
+    const DynNameSlot *slot = &index->slots[pos];
+    if (slot->hash != h32 || slot->mod != use_mod) continue;
+    uint32_t id = slot->id - 1;
+    DynSpan declaration = ast_index_span(names, stride, id);
+    if (declaration.end_byte - declaration.start_byte == ul &&
+        !memcmp(s->text + declaration.start_byte, un, ul))
+      return id;
+  }
+  if (check_prelude && index->has_prelude && use_mod != DYN_MODULE_PRELUDE) {
+    h = ast_mix_mod(base_h, DYN_MODULE_PRELUDE);
+    h32 = (uint32_t)(h ^ (h >> 32));
+    for (size_t pos = (size_t)h & mask; index->slots[pos].id; pos = (pos + 1) & mask) {
+      const DynNameSlot *slot = &index->slots[pos];
+      if (slot->hash != h32 || slot->mod != DYN_MODULE_PRELUDE) continue;
+      uint32_t id = slot->id - 1;
+      DynSpan declaration = ast_index_span(names, stride, id);
+      if (declaration.end_byte - declaration.start_byte == ul &&
+          !memcmp(s->text + declaration.start_byte, un, ul))
+        return id;
+    }
+  }
+  return UINT32_MAX;
+}
 uint32_t dyn_name_index_find(DynNameIndex *index, const void *names, size_t stride,
                              size_t count, DynSpan name, const DynSource *s,
                              bool module, bool *failed) {
-  if (count >= 32 && !*failed) {
+  if (!count) return UINT32_MAX;
+  if (count >= 8 && !*failed) {
     if (count > index->capacity / 2) {
-      size_t capacity = 64;
+      size_t capacity = 16;
       while (capacity / 2 < count && capacity <= SIZE_MAX / 2) capacity *= 2;
       if (capacity / 2 < count || capacity > SIZE_MAX / sizeof(DynNameSlot)) {
         *failed = true;
@@ -93,21 +138,39 @@ uint32_t dyn_name_index_find(DynNameIndex *index, const void *names, size_t stri
         if (!slots) { *failed = true; }
         else {
           free(index->slots);
-          *index = (DynNameIndex){slots, 0, capacity};
+          *index = (DynNameIndex){slots, 0, capacity, false};
         }
       }
     }
     if (!*failed) {
       size_t mask = index->capacity - 1;
+      bool mod_table = module && s->modules.count > 0;
       for (size_t i = index->count; i < count; ++i) {
-        uint64_t h = ast_name_hash(ast_index_span(names, stride, i), s);
+        DynSpan d = ast_index_span(names, stride, i);
+        uint64_t h = ast_bytes_hash(s->text + d.start_byte, d.end_byte - d.start_byte);
+        uint32_t dm = 0;
+        if (mod_table) {
+          dm = dyn_source_module_at(s, d.start_byte);
+          if (dm == DYN_MODULE_PRELUDE) index->has_prelude = true;
+          h = ast_mix_mod(h, dm);
+        }
         uint32_t h32 = (uint32_t)(h ^ (h >> 32));
         size_t pos = (size_t)h & mask;
         while (index->slots[pos].id) pos = (pos + 1) & mask;
-        index->slots[pos] = (DynNameSlot){h32, (uint32_t)i + 1};
+        index->slots[pos] = (DynNameSlot){h32, (uint32_t)i + 1, dm};
       }
       index->count = count;
-      uint64_t h = ast_name_hash(name, s);
+      if (mod_table) {
+        uint32_t use_mod;
+        const char *un;
+        size_t ul;
+        if (!dyn_source_resolve_name(s, name.start_byte, name.end_byte, &use_mod, &un, &ul))
+          return UINT32_MAX;
+        uint64_t base_h = ast_bytes_hash(un, ul);
+        return ast_name_index_find_mod(index, names, stride, s, use_mod, un, ul, base_h,
+                                       un == s->text + name.start_byte);
+      }
+      uint64_t h = ast_bytes_hash(s->text + name.start_byte, name.end_byte - name.start_byte);
       uint32_t h32 = (uint32_t)(h ^ (h >> 32));
       for (size_t pos = (size_t)h & mask; index->slots[pos].id; pos = (pos + 1) & mask) {
         if (index->slots[pos].hash != h32) continue;
@@ -119,6 +182,24 @@ uint32_t dyn_name_index_find(DynNameIndex *index, const void *names, size_t stri
       }
       return UINT32_MAX;
     }
+  }
+  if (module && s->modules.count > 0) {
+    uint32_t use_mod;
+    const char *un;
+    size_t ul;
+    if (!dyn_source_resolve_name(s, name.start_byte, name.end_byte, &use_mod, &un, &ul))
+      return UINT32_MAX;
+    bool unqualified = un == s->text + name.start_byte;
+    for (uint32_t i = 0; i < count; ++i) {
+      DynSpan declaration = ast_index_span(names, stride, i);
+      if (declaration.end_byte - declaration.start_byte != ul ||
+          memcmp(s->text + declaration.start_byte, un, ul))
+        continue;
+      uint32_t decl_mod = dyn_source_module_at(s, declaration.start_byte);
+      if (decl_mod == use_mod || (decl_mod == DYN_MODULE_PRELUDE && unqualified))
+        return i;
+    }
+    return UINT32_MAX;
   }
   for (uint32_t i = 0; i < count; ++i) {
     DynSpan declaration = ast_index_span(names, stride, i);
@@ -135,10 +216,8 @@ const char *dyn_type_name(DynType t) {
       "<infer>", "<error>", "void",       "bool",   "i8",    "i16",   "i32",
       "i64",     "u8",      "u16",        "u32",    "u64",   "isize", "usize",
       "f32",     "f64",     "str",        "rawptr", "any",   "i128",  "u128",
-      "f16",     "u8x16",   "i8x16",      "u16x8",  "i16x8", "u32x4", "i32x4",
-      "u64x2",   "i64x2",   "f32x4",      "f64x2",  "u32x8", "i32x8", "f32x8",
-      "f64x4",   "u8x4",    "i32x2",      "i32x3",  "u32x2", "u32x3", "f32x2",
-      "f32x3",   "f64x3",   "cstr",  "region"};
+      "u8x16",   "i8x16",      "u16x8",  "i16x8", "u32x4", "i32x4",
+      "u64x2",   "i64x2",   "f32x4",      "f64x2",  "cstr",  "region"};
   return t < DYN_TYPE_STRUCT_BASE ? names[t]
          : dyn_type_is_enum(t)    ? "enum"
          : dyn_type_is_pointer(t) ? "pointer"
@@ -695,7 +774,7 @@ static DynType intern_fn_type_ex(DynAstProgram *a, const DynType *params,
       }
     }
   }
-  if (a->fn_type_count >= DYN_TYPE_DISTINCT_BASE - DYN_TYPE_FN_BASE) {
+  if (a->fn_type_count >= DYN_TYPE_PARAM_BASE - DYN_TYPE_FN_BASE) {
     a->type_capacity_exceeded = true;
     return DYN_TYPE_ERROR;
   }
@@ -747,7 +826,7 @@ static bool report_reserved_name(DynSpan name, const DynSource *s, unsigned *err
 }
 static uint32_t find_struct(DynAstProgram *a, DynSpan name,
                             const DynSource *s) {
-  name = unqualified_span(name, s);
+  if (!s->modules.count) name = unqualified_span(name, s);
   uint32_t id = dyn_name_index_find(&a->struct_names,
       a->struct_count ? &a->structs[0].name : NULL, sizeof(*a->structs), a->struct_count,
       name, s, true, &a->allocation_failed);
@@ -758,14 +837,16 @@ static uint32_t find_struct(DynAstProgram *a, DynSpan name,
   return id == UINT32_MAX ? id : DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE + id;
 }
 static uint32_t find_enum(DynAstProgram *a, DynSpan name, const DynSource *s) {
+  if (!s->modules.count) name = unqualified_span(name, s);
   return dyn_name_index_find(&a->enum_names,
       a->enum_count ? &a->enums[0].name : NULL, sizeof(*a->enums), a->enum_count,
-      unqualified_span(name, s), s, true, &a->allocation_failed);
+      name, s, true, &a->allocation_failed);
 }
 static uint32_t find_alias(DynAstProgram *a, DynSpan name, const DynSource *s) {
+  if (!s->modules.count) name = unqualified_span(name, s);
   return dyn_name_index_find(&a->alias_names,
       a->alias_count ? &a->aliases[0].name : NULL, sizeof(*a->aliases), a->alias_count,
-      unqualified_span(name, s), s, true, &a->allocation_failed);
+      name, s, true, &a->allocation_failed);
 }
 static DynOperator op_from(const char *s) {
   struct {
@@ -797,36 +878,17 @@ static DynType compact_alias_type(DynAstCompactRef, const DynSource *, DynAstPro
 static DynType resolve_alias(DynAstProgram *a, uint32_t id,
                              const DynSource *s) {
   DynAstAlias *x = &a->aliases[id];
-  if (x->state == 2) {
-    return x->distinct ? DYN_TYPE_DISTINCT_BASE + id : x->target;
-  }
-  if (x->state == 1) {
-    return DYN_TYPE_ERROR;
-  }
+  if (x->state == 2) return x->target;
+  if (x->state == 1) return DYN_TYPE_ERROR;
   x->state = 1;
   x->target = compact_alias_type(x->compact_type, s, a);
-  DynType representation = x->target;
-  size_t guard = 0;
-  while (dyn_type_is_distinct(representation) && guard++ <= a->alias_count) {
-    uint32_t inner = representation - DYN_TYPE_DISTINCT_BASE;
-    if (inner >= a->alias_count) {
-      representation = DYN_TYPE_ERROR;
-      break;
-    }
-    representation = a->aliases[inner].target;
-  }
-  bool numeric =
-      (representation >= DYN_TYPE_I8 && representation <= DYN_TYPE_USIZE) ||
-      representation == DYN_TYPE_I128 || representation == DYN_TYPE_U128 ||
-      representation == DYN_TYPE_F16 || representation == DYN_TYPE_F32 ||
-      representation == DYN_TYPE_F64;
   if (x->target == DYN_TYPE_ERROR || x->target == DYN_TYPE_VOID ||
-      x->target == DYN_TYPE_INFER || (x->distinct && !numeric)) {
+      x->target == DYN_TYPE_INFER) {
     x->state = 3;
     return DYN_TYPE_ERROR;
   }
   x->state = 2;
-  return x->distinct ? DYN_TYPE_DISTINCT_BASE + id : x->target;
+  return x->target;
 }
 static uint64_t parse_uint(DynSpan n, const DynSource *s, bool *ok) {
   uint32_t i = n.start_byte, e = n.end_byte;
@@ -1074,7 +1136,7 @@ static DynType parse_type_name(DynSpan p, const DynSource *s, DynAstProgram *a) 
            {"u8", DYN_TYPE_U8},       {"u16", DYN_TYPE_U16},
            {"u32", DYN_TYPE_U32},     {"u64", DYN_TYPE_U64},
            {"u128", DYN_TYPE_U128},   {"isize", DYN_TYPE_ISIZE},
-           {"usize", DYN_TYPE_USIZE}, {"f16", DYN_TYPE_F16},
+           {"usize", DYN_TYPE_USIZE},
            {"f32", DYN_TYPE_F32},     {"f64", DYN_TYPE_F64},
            {"rawptr", DYN_TYPE_RAWPTR}, {"cstr", DYN_TYPE_CSTR}, {"any", DYN_TYPE_ANY},
            {"region", DYN_TYPE_REGION},
@@ -1082,13 +1144,7 @@ static DynType parse_type_name(DynSpan p, const DynSource *s, DynAstProgram *a) 
            {"u16x8", DYN_TYPE_U16X8}, {"i16x8", DYN_TYPE_I16X8},
            {"u32x4", DYN_TYPE_U32X4}, {"i32x4", DYN_TYPE_I32X4},
            {"u64x2", DYN_TYPE_U64X2}, {"i64x2", DYN_TYPE_I64X2},
-           {"f32x4", DYN_TYPE_F32X4}, {"f64x2", DYN_TYPE_F64X2},
-           {"u32x8", DYN_TYPE_U32X8}, {"i32x8", DYN_TYPE_I32X8},
-           {"f32x8", DYN_TYPE_F32X8}, {"f64x4", DYN_TYPE_F64X4},
-           {"u8x4", DYN_TYPE_U8X4},   {"i32x2", DYN_TYPE_I32X2},
-           {"i32x3", DYN_TYPE_I32X3}, {"u32x2", DYN_TYPE_U32X2},
-           {"u32x3", DYN_TYPE_U32X3}, {"f32x2", DYN_TYPE_F32X2},
-           {"f32x3", DYN_TYPE_F32X3}, {"f64x3", DYN_TYPE_F64X3}};
+           {"f32x4", DYN_TYPE_F32X4}, {"f64x2", DYN_TYPE_F64X2}};
   if (p.end_byte - p.start_byte == 3 && !memcmp(s->text + p.start_byte, "str", 3))
     return DYN_TYPE_STRING;
   for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i)
@@ -1778,6 +1834,10 @@ bool dyn_ast_lower_instance(DynAstProgram *a, const DynSource *s, uint32_t funct
   return ok;
 }
 static uint64_t declaration_owner(DynSpan name, const DynSource *s) {
+  if (s->modules.count) {
+    uint32_t m = dyn_source_module_at(s, name.start_byte);
+    return m < s->modules.count ? s->modules.modules[m].owner_hash : 0;
+  }
   const char *text = s->text + name.start_byte;
   size_t prefix = dyn_module_prefix_length(text, name.end_byte - name.start_byte);
   if (!prefix) return 0;
@@ -1816,7 +1876,7 @@ static bool layout_struct(uint32_t id, DynAstProgram *a, LayoutState *ls,
     *slot = 2;
     return true;
   }
-  uint64_t size = 0, max_align = 1, bit_pos = 0;
+  uint64_t size = 0, max_align = 1;
   uint64_t limit = dyn_target_pointer_bytes(dyn_context_target(&s->context)) == 4 ? UINT32_MAX : UINT64_MAX;
   for (uint32_t i = 0; i < st->field_count; ++i) {
     DynAstField *f = &a->fields[st->field_start + i];
@@ -1832,22 +1892,6 @@ static bool layout_struct(uint32_t id, DynAstProgram *a, LayoutState *ls,
       f->offset = 0;
       if (field_size > size)
         size = field_size;
-    } else if (st->packed) {
-      if (f->bit_width) {
-        if (bit_pos / 8 > limit || bit_pos > UINT32_MAX - f->bit_width) goto oversized_struct;
-        f->bit_offset = (uint32_t)bit_pos;
-        f->offset = bit_pos / 8;
-        bit_pos += f->bit_width;
-      } else {
-        bit_pos = (bit_pos + 7) & ~UINT64_C(7);
-        uint64_t byte_at = bit_pos / 8;
-        if (field_size > limit - byte_at) goto oversized_struct;
-        f->offset = byte_at;
-        f->bit_offset = 0;
-        if (field_size > (UINT64_MAX - bit_pos) / 8) goto oversized_struct;
-        bit_pos += field_size * 8;
-      }
-      size = (bit_pos + 7) / 8;
     } else {
       if (size > limit - (align - 1)) goto oversized_struct;
       size = (size + align - 1) / align * align;
@@ -1872,12 +1916,6 @@ oversized_struct:
 static uint64_t type_layout(DynType t, bool alignment, DynAstProgram *a,
                             LayoutState *ls, const DynSource *s,
                             unsigned *errors) {
-  if (dyn_type_is_distinct(t)) {
-    uint32_t id = t - DYN_TYPE_DISTINCT_BASE;
-    if (id >= a->alias_count)
-      return 0;
-    return type_layout(a->aliases[id].target, alignment, a, ls, s, errors);
-  }
   if (dyn_type_is_struct(t)) {
     uint32_t id = t - DYN_TYPE_STRUCT_BASE;
     if (id >= a->struct_count || !layout_struct(id, a, ls, s, errors))
@@ -1909,7 +1947,7 @@ static uint64_t type_layout(DynType t, bool alignment, DynAstProgram *a,
   if (dyn_type_is_pointer(t) || dyn_type_is_function(t) || t == DYN_TYPE_RAWPTR || t == DYN_TYPE_CSTR ||
       t == DYN_TYPE_REGION || t == DYN_TYPE_USIZE || t == DYN_TYPE_ISIZE) return pointer;
   uint64_t size = t == DYN_TYPE_BOOL || t == DYN_TYPE_I8 || t == DYN_TYPE_U8 ? 1
-                  : t == DYN_TYPE_I16 || t == DYN_TYPE_U16 || t == DYN_TYPE_F16 ? 2
+                  : t == DYN_TYPE_I16 || t == DYN_TYPE_U16 ? 2
                   : t == DYN_TYPE_I32 || t == DYN_TYPE_U32 || t == DYN_TYPE_F32
                       ? 4
                       : 8;
@@ -2012,18 +2050,19 @@ static bool reserve_generic(DynAstProgram *a, size_t params) {
   }
   return true;
 }
-/* An owner key is "root" or a module's "dyn_m<hex>" prefix without its "_". */
+/* An owner key is "root", a module symbol path, or legacy "dyn_m<hex>". */
 static uint64_t owner_key_value(const char *owner_key) {
   if (!owner_key || !strcmp(owner_key, "root"))
     return 0;
   char key[4200];
   int n = snprintf(key, sizeof(key), "%s_x", owner_key);
   size_t prefix = n > 0 && (size_t)n < sizeof(key) ? dyn_module_prefix_length(key, (size_t)n) : 0;
-  if (!prefix)
-    return UINT64_MAX;
-  char path[2048];
-  dyn_module_prefix_path(key, prefix, path, sizeof(path));
-  return dyn_module_owner_value(path);
+  if (prefix) {
+    char path[2048];
+    dyn_module_prefix_path(key, prefix, path, sizeof(path));
+    return dyn_module_owner_value(path);
+  }
+  return dyn_module_owner_value(owner_key);
 }
 #include "ast_compact_declarations.inc"
 

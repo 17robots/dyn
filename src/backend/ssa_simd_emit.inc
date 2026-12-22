@@ -98,33 +98,7 @@ static void ssa_simd_x64_half(BackendContext *ctx, DynType vtype, DynOperator op
   x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), x0, (SsaMemory){X_R10, -1, 1, off}, false);
 }
 
-static bool ssa_simd_x64_avx2(BackendContext *ctx, DynType vtype, DynOperator op) {
-  if (!ctx->avx2 || dyn_simd_bytes(vtype) != 32) return false;
-  if (op == DYN_OP_NEG || op == DYN_OP_BIT_NOT) return false; /* 2x128-bit SSE2 handles unary cleanly */
-  unsigned y0 = SSA_XS1 - X_XMM0, y1 = SSA_XS2 - X_XMM0;
-  DynType elem = dyn_simd_elem(vtype);
-  bool fl = dyn_simd_is_float(vtype);
-  /* vmovdqu y0, [r11]; vmovdqu y1, [rcx] */
-  x86_vex_mem(ctx, 1, false, 2, true, y0, 0, 0x6f, (SsaMemory){X_R11, -1, 1, 0});
-  x86_vex_mem(ctx, 1, false, 2, true, y1, 0, 0x6f, (SsaMemory){X_RCX, -1, 1, 0});
-  if (fl) {
-    unsigned pp = elem == DYN_TYPE_F64 ? 1u : 0u;
-    uint8_t opc = op == DYN_OP_ADD ? 0x58 : op == DYN_OP_SUB ? 0x5c : op == DYN_OP_MUL ? 0x59 : 0x5e;
-    x86_vex_reg(ctx, 1, false, pp, true, y0, y0, opc, y1);
-  } else if (op == DYN_OP_MUL) {
-    /* u32x8 / i32x8: vpmulld (0F 38 40) */
-    x86_vex_reg(ctx, 2, false, 1, true, y0, y0, 0x40, y1);
-  } else {
-    uint8_t opc = op == DYN_OP_ADD ? 0xfe : op == DYN_OP_SUB ? 0xfa :
-                  op == DYN_OP_BIT_AND ? 0xdb : op == DYN_OP_BIT_OR ? 0xeb : 0xef;
-    x86_vex_reg(ctx, 1, false, 1, true, y0, y0, opc, y1);
-  }
-  /* vmovdqu [r10], y0 (vzeroupper is hoisted to calls/epilogue via e->has_avx2). */
-  x86_vex_mem(ctx, 1, false, 2, true, y0, 0, 0x7f, (SsaMemory){X_R10, -1, 1, 0});
-  return true;
-}
-
-/* Register-to-register SSE2 (SC_V128) and AVX2 (SC_V256) emission for SO_VOP. */
+/* Register-to-register 128-bit SSE2 / SSE4.1 emission for SO_VOP. */
 static void ssa_vop_emit_x64(SsaEmit *e, SsaValue *v) {
   BackendContext *ctx = e->ctx;
   DynType vtype = (DynType)v->aux;
@@ -135,42 +109,6 @@ static void ssa_vop_emit_x64(SsaEmit *e, SsaValue *v) {
   unsigned d = ssa_target(e, v);
   unsigned ra = ssa_get(e, v->a, SSA_XS1);
   unsigned rb = v->b >= 0 ? ssa_get(e, v->b, SSA_XS2) : 0;
-
-  if (v->cls == SC_V256) {
-    unsigned dr = d - X_XMM0, ar = ra - X_XMM0, br = v->b >= 0 ? rb - X_XMM0 : 0;
-    unsigned t0 = SSA_XS3 - X_XMM0;
-    if (op == DYN_OP_BIT_NOT) {
-      x86_vex_reg(ctx, 1, false, 1, true, t0, t0, 0x76, t0); /* vpcmpeqd t0, t0, t0 */
-      x86_vex_reg(ctx, 1, false, 1, true, dr, ar, 0xef, t0); /* vpxor dr, ar, t0 */
-    } else if (op == DYN_OP_NEG) {
-      if (fl && elem == DYN_TYPE_F32) {
-        x86_move_immediate(ctx, X_RAX, UINT32_C(0x80000000));
-        x86_vex_reg(ctx, 1, false, 1, false, t0, 0, 0x6e, X_RAX); /* vmovd xmm_t0, eax */
-        x86_vex_reg(ctx, 2, false, 1, true, t0, 0, 0x58, t0);     /* vpbroadcastd ymm_t0, xmm_t0 */
-        x86_vex_reg(ctx, 1, false, 0, true, dr, ar, 0x57, t0);    /* vxorps dr, ar, t0 */
-      } else if (fl && elem == DYN_TYPE_F64) {
-        x86_move_immediate(ctx, X_RAX, UINT64_C(0x8000000000000000));
-        x86_vex_reg(ctx, 1, true, 1, false, t0, 0, 0x6e, X_RAX);  /* vmovq xmm_t0, rax */
-        x86_vex_reg(ctx, 2, false, 1, true, t0, 0, 0x59, t0);     /* vpbroadcastq ymm_t0, xmm_t0 */
-        x86_vex_reg(ctx, 1, false, 1, true, dr, ar, 0x57, t0);    /* vxorpd dr, ar, t0 */
-      } else {
-        x86_vex_reg(ctx, 1, false, 1, true, t0, t0, 0xef, t0);    /* vpxor t0, t0, t0 */
-        x86_vex_reg(ctx, 1, false, 1, true, dr, t0, 0xfa, ar);    /* vpsubd dr, t0, ar */
-      }
-    } else if (fl) {
-      unsigned pp = elem == DYN_TYPE_F64 ? 1u : 0u;
-      uint8_t opc = op == DYN_OP_ADD ? 0x58 : op == DYN_OP_SUB ? 0x5c : op == DYN_OP_MUL ? 0x59 : 0x5e;
-      x86_vex_reg(ctx, 1, false, pp, true, dr, ar, opc, br);
-    } else if (op == DYN_OP_MUL) {
-      x86_vex_reg(ctx, 2, false, 1, true, dr, ar, 0x40, br);      /* vpmulld */
-    } else {
-      uint8_t opc = op == DYN_OP_ADD ? 0xfe : op == DYN_OP_SUB ? 0xfa :
-                    op == DYN_OP_BIT_AND ? 0xdb : op == DYN_OP_BIT_OR ? 0xeb : 0xef;
-      x86_vex_reg(ctx, 1, false, 1, true, dr, ar, opc, br);
-    }
-    ssa_put(e, v, d);
-    return;
-  }
 
   /* 128-bit SSE2 / SSE4.1 register-to-register op. */
   unsigned s1 = SSA_XS1 - X_XMM0, s2 = SSA_XS2 - X_XMM0, s3 = SSA_XS3 - X_XMM0;
@@ -276,9 +214,7 @@ static void ssa_simd_emit_x64(SsaEmit *e, SsaValue *v) {
     moves[i].dst_kind = L_REG; moves[i].dst = regs[i]; moves[i].cls = SC_INT;
   }
   ssa_parallel(e, moves, n);
-  if (ssa_simd_x64_avx2(ctx, vtype, op)) return;
   ssa_simd_x64_half(ctx, vtype, op, 0);
-  if (dyn_simd_bytes(vtype) == 32) ssa_simd_x64_half(ctx, vtype, op, 16);
 }
 
 static void ssa_simd_cmp_half_x64(BackendContext *ctx, DynType vtype, int32_t off, unsigned dst_gpr) {
@@ -309,10 +245,6 @@ static void ssa_simd_cmp_x64(SsaEmit *e, SsaValue *v) {
   DynType elem = dyn_simd_elem(vtype);
   uint32_t expected = elem == DYN_TYPE_F32 ? 0x0fu : elem == DYN_TYPE_F64 ? 0x03u : 0xffffu;
   ssa_simd_cmp_half_x64(ctx, vtype, 0, X_RAX);
-  if (dyn_simd_bytes(vtype) == 32) {
-    ssa_simd_cmp_half_x64(ctx, vtype, 16, X_RDX);
-    x86_reg_op(ctx, -1, false, OP1(0x21), X_RDX, X_RAX, false); /* and eax, edx */
-  }
   /* cmp eax, expected; set{e,ne} al; movzx eax, al */
   CODE(0x3d); word(ctx, expected);
   unsigned d = ssa_target(e, v);

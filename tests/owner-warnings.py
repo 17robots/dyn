@@ -62,10 +62,28 @@ fn main() {
   #clear(&moved.mem)
 }
 ''')
-    subprocess.run([DYN, 'vet', str(project), '--no-cache', '--quiet'], check=True, timeout=30)
+    vet_taken = subprocess.run([DYN, 'vet', str(project), '--no-cache'], capture_output=True, text=True, timeout=30)
+    assert vet_taken.returncode == 1 and "after '#take(&created)'" in vet_taken.stderr and 'moved and zeroed here' in vet_taken.stderr, vet_taken.stderr
     for release in (False, True):
         output = project / 'program'
         subprocess.run([DYN, 'build', str(project), '--no-cache',
                         '--output', str(output), *(['--release'] if release else [])], check=True, timeout=120)
         subprocess.run([str(output)], check=True, timeout=10)
+    # Clean vet when moved-from variable is not read after #take
+    source.write_text('''struct Holder {
+  pointer: *u8,
+  mem: region,
+}
+fn main() {
+  created: Holder
+  in created.mem {
+    created.pointer = #alloc(u8)
+    created.pointer.* = 42
+  }
+  moved := #take(&created)
+  if moved.pointer.* != 42 { #panic("transfer") }
+  #clear(&moved.mem)
+}
+''')
+    subprocess.run([DYN, 'vet', str(project), '--no-cache', '--quiet'], check=True, timeout=30)
 print('PASS dyn vet findings, silent check/build and explicit ownership transfer')

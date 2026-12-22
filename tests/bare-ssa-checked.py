@@ -68,9 +68,6 @@ cases += [('boundaries', 'if mul_i64(-9223372036854775808,1)!=-92233720368547758
 
 
 def check_remarks(log, mode, names, fallback=()):
-    if mode == 'tree':
-        assert 'SSA code generation' not in log, log
-        return
     for name in names:
         messages = re.findall(r'^remark: ' + re.escape(name) + r': (.*)$', log, re.MULTILINE)
         expected = ('tree emitter (paired SSA boundary)' if name in fallback
@@ -122,15 +119,11 @@ def main():
                     names += ['main']
                 assert names, name
                 outputs = []
-                for mode in ('ssa', 'tree'):
-                    env = dict(os.environ)
-                    env.pop('DYN_NO_SSA', None)
-                    if mode == 'tree':
-                        env['DYN_NO_SSA'] = '1'
+                for mode, opt_flags in (('ssa', ['--release']), ('o1', ['--release', '--opt-level', '1'])):
                     image = project/(mode+'.elf')
-                    build = subprocess.run([DYN, 'build', '--no-check-overflow', str(project), '--release',
+                    build = subprocess.run([DYN, 'build', '--no-check-overflow', str(project), *opt_flags,
                         '--target', target, '--no-cache', '--opt-remarks', '--output', str(image)],
-                        env=env, capture_output=True, text=True, timeout=120)
+                        env=os.environ, capture_output=True, text=True, timeout=120)
                     log = build.stdout + build.stderr
                     assert build.returncode == 0, (target, name, mode, log)
                     check_remarks(log, mode, names, fallback)

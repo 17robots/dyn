@@ -171,12 +171,8 @@ def source():
     return program + '}\n', len(goldens), len(malformed) * 3
 
 
-def build(work, mode, tree=False):
+def build(work, mode):
     env = dict(os.environ, DYN_SDK=str(ROOT))
-    if tree:
-        env["DYN_NO_SSA"] = "1"
-    else:
-        env.pop("DYN_NO_SSA", None)
     subprocess.run([DYN, 'build', str(work), '--' + mode, '--quiet', '--no-cache',
                     '--output', str(work / 'run')], cwd=ROOT, env=env, check=True, timeout=120)
 
@@ -186,13 +182,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix='dyn-unicode-results-') as tmp:
         work = Path(tmp)
         for mode in ('debug', 'release'):
-            for tree in (False, True):
-                (work / 'main.dyn').write_text(program)
-                build(work, mode, tree)
-                subprocess.run([str(work / 'run')], check=True, capture_output=True, timeout=30)
-                print(f'PASS Unicode {mode} {"tree" if tree else "SSA"}: {goldens} goldens, {invalid} invalid UTF-8 cases × 5 operations; 120 chained conversions, overlap, zero, grapheme EOF/sticky', flush=True)
-                for operation in ['text.case_fold("ABCD")', 'text.normalize("ABCD", text.Form.NFD)']:
-                    (work / 'main.dyn').write_text('''use text "core/unicode"
+            (work / 'main.dyn').write_text(program)
+            build(work, mode)
+            subprocess.run([str(work / 'run')], check=True, capture_output=True, timeout=30)
+            print(f'PASS Unicode {mode}: {goldens} goldens, {invalid} invalid UTF-8 cases × 5 operations; 120 chained conversions, overlap, zero, grapheme EOF/sticky', flush=True)
+            for operation in ['text.case_fold("ABCD")', 'text.normalize("ABCD", text.Form.NFD)']:
+                (work / 'main.dyn').write_text('''use text "core/unicode"
     fn main() {
      backing: [1]u8
      region backing[..] {
@@ -200,10 +195,10 @@ def main():
      }
     }
     '''.replace('OPERATION', operation))
-                    build(work, mode, tree)
-                    result = subprocess.run([str(work / 'run')], capture_output=True, timeout=10)
-                    assert result.returncode != 0 and b'fixed buffer capacity exceeded' in result.stderr, (mode, operation, result)
-                print(f'PASS Unicode exhaustion panics {mode} {"tree" if tree else "SSA"}: fold/normalize', flush=True)
+                build(work, mode)
+                result = subprocess.run([str(work / 'run')], capture_output=True, timeout=10)
+                assert result.returncode != 0 and b'fixed buffer capacity exceeded' in result.stderr, (mode, operation, result)
+            print(f'PASS Unicode exhaustion panics {mode}: fold/normalize', flush=True)
 
 if __name__ == '__main__':
     main()

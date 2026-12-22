@@ -60,15 +60,20 @@ static size_t retained_index(size_t total, const DynNameIndex *index) {
 static size_t snapshot_bytes(const DynSource *s, const DynAstProgram *a) {
   size_t total = sizeof(DynAnalysisSnapshot) + 2; /* Text terminators. */
   total = retained_add(total, s->length, 1);
-  total = retained_add(total, s->original_length, 1);
   total = retained_add(total, s->path ? strlen(s->path) + 1 : 0, 1);
-  total = retained_add(total, s->span_count, sizeof(*s->spans));
   total = retained_add(total, s->dependency_count, sizeof(*s->dependency_sources));
   total = retained_add(total, s->map_count, sizeof(*s->maps));
   for (size_t i = 0; i < s->map_count; ++i) {
-    total = retained_add(total, s->maps[i].original_length + 1, 1);
     total = retained_add(total, strlen(s->maps[i].path) + 1, 1);
-    total = retained_add(total, s->maps[i].span_count, sizeof(*s->maps[i].spans));
+  }
+  total = retained_add(total, s->modules.count, sizeof(*s->modules.modules));
+  for (size_t i = 0; i < s->modules.count; ++i) {
+    const DynModuleInfo *m = &s->modules.modules[i];
+    if (m->dir) total = retained_add(total, strlen(m->dir) + 1, 1);
+    if (m->symbol_path) total = retained_add(total, strlen(m->symbol_path) + 1, 1);
+    total = retained_add(total, m->alias_count, sizeof(*m->aliases));
+    for (size_t j = 0; j < m->alias_count; ++j)
+      if (m->aliases[j].name) total = retained_add(total, strlen(m->aliases[j].name) + 1, 1);
   }
 #define OWNED(array, capacity) total = retained_add(total, a->capacity, sizeof(*a->array))
   OWNED(expressions, expression_capacity);
@@ -234,20 +239,29 @@ static void analysis_module_drop(DynAnalysisCache *cache, DynModuleSnapshotEntry
   --cache->module_count; cache->module_bytes -= entry->bytes;
   dyn_analysis_snapshot_release(entry->snapshot); free(entry);
 }
+static bool analysis_str_equal(const char *a, const char *b) {
+  if (a == b) return true;
+  if (!a || !b) return false;
+  return !strcmp(a, b);
+}
 static bool analysis_module_equal(const DynSource *a, const DynSource *b) {
   if (strcmp(a->path, b->path) || a->length != b->length ||
-      memcmp(a->text, b->text, a->length) || a->map_count != b->map_count) return false;
+      memcmp(a->text, b->text, a->length) || a->map_count != b->map_count ||
+      a->module_id != b->module_id || a->modules.count != b->modules.count) return false;
   for (size_t i = 0; i < a->map_count; ++i) {
     const DynSourceMap *x = &a->maps[i], *y = &b->maps[i];
     if (strcmp(x->path, y->path) || x->start != y->start || x->end != y->end ||
-        x->original_length != y->original_length ||
-        memcmp(x->original_text, y->original_text, x->original_length) ||
-        x->span_count != y->span_count) return false;
-    for (size_t j = 0; j < x->span_count; ++j) {
-      DynSourceSpan u = x->spans[j], v = y->spans[j];
-      if (u.generated_start != v.generated_start || u.generated_end != v.generated_end ||
-          u.original_start != v.original_start || u.original_end != v.original_end) return false;
-    }
+        x->module_id != y->module_id) return false;
+  }
+  for (size_t i = 0; i < a->modules.count; ++i) {
+    const DynModuleInfo *x = &a->modules.modules[i], *y = &b->modules.modules[i];
+    if (x->is_root != y->is_root || x->owner_hash != y->owner_hash ||
+        x->alias_count != y->alias_count ||
+        !analysis_str_equal(x->dir, y->dir) ||
+        !analysis_str_equal(x->symbol_path, y->symbol_path)) return false;
+    for (size_t j = 0; j < x->alias_count; ++j)
+      if (x->aliases[j].module_id != y->aliases[j].module_id ||
+          !analysis_str_equal(x->aliases[j].name, y->aliases[j].name)) return false;
   }
   return true;
 }

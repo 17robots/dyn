@@ -85,14 +85,6 @@ static void rv_alu(BackendContext *c,int op,Reg dest,Reg source) {
     rv_r(c,0x33,29,op?30:a,op?31:30,3,0);
   }
 }
-static void rv_load_chunk(BackendContext *c,unsigned offset,unsigned size) {
-  rv_address(c,6,16,offset);rv_imm(c,15,0);
-  for(unsigned i=0;i<size;++i) {rv_memory(c,false,7,6,i,4,false);if(i)rv_i(c,0x13,7,7,i*8,1);rv_r(c,0x33,15,15,7,6,0);}
-}
-static void rv_store_chunk(BackendContext *c,unsigned offset,unsigned size) {
-  rv_address(c,6,13,offset);
-  for(unsigned i=0;i<size;++i) {rv_memory(c,true,15,6,i,0,false);if(i+1<size)rv_i(c,0x13,15,15,8,5);}
-}
 /* #floor, #ceil, #trunc and #round of f register in to f register out
    (out may be in), as the prelude's kernels compute them: below 2^52 in
    magnitude, fcvt.l.d with the static rounding mode rm (RDN, RUP, RTZ or
@@ -166,7 +158,6 @@ static size_t rv_canary_check(BackendContext *c) {
 static void rv_enter(BackendContext *c) {
   rv_i(c,0x13,2,2,-16,0);rv_memory(c,true,8,2,0,3,false);rv_memory(c,true,1,2,8,3,false);
   rv_move(c,8,2);rv_unix_stack_alloc(c,c->frame_bytes);
-  if(c->has_canary) rv_canary_prologue(c);
   /* Preserve incoming banks before aggregate copies use caller-saved scratch.
      --no-float code has no float parameter and never touches fa0-fa7. */
   rv_i(c,0x13,2,2,-128,0);
@@ -176,7 +167,6 @@ static void rv_enter(BackendContext *c) {
   }
 }
 static void rv_return(BackendContext *c) {
-  if(c->has_canary) tree_record_canary_fail(c, rv_canary_check(c));
   if(c->dwarf&&!backend_dwarf_epilogue(c->dwarf,c->text.n))c->text.failed=true;
   rv_move(c,2,8);rv_memory(c,false,8,2,0,3,false);rv_memory(c,false,1,2,8,3,false);
   rv_i(c,0x13,2,2,16,0);rv_i(c,0x67,0,1,0,0);

@@ -24,7 +24,6 @@ typedef enum {
   EXP_ALLOC,
   EXP_TRY_ALLOC,
   EXP_CLEAR,
-  EXP_ADOPT,
   EXP_CLONE,
   EXP_PUSH,
   EXP_POP,
@@ -43,21 +42,20 @@ typedef enum {
   SRC_BLOCK, SRC_RETURN, SRC_CONTINUE, SRC_BREAK, SRC_IF, SRC_ELSE,
   SRC_CASE, SRC_CASE_ARM, SRC_CASE_PATTERN, SRC_TYPE_PATTERN, SRC_FOR,
   SRC_FOR_CONDITION, SRC_DEFER, SRC_ASSIGNMENT, SRC_ASSERT, SRC_PANIC,
-  SRC_RANGE, SRC_QUALIFIER, SRC_REVERSE,
+  SRC_RANGE, SRC_QUALIFIER,
   /* Recovering parses replace a failed statement or declaration with this leaf. */
   SRC_ERROR,
   SRC_FAIL,
   SRC_ERRDEFER,
   SRC_ALIGN,
-  SRC_BITWIDTH,
   SRC_REGION,
   SRC_IN,
   SRC_REGION_CLAUSE
 } ExpSourceKind;
 
 typedef enum {
-  EXP_CONST = 1, EXP_PUBLIC = 2, EXP_DYN_ARRAY = 2 /* EXP_ARRAY_TYPE only; EXP_PUBLIC is top-level only */, EXP_PACKED = 4, EXP_DISTINCT = 8,
-  EXP_UNION = 8, /* union declaration (SRC_STRUCT only; EXP_DISTINCT is SRC_ALIAS only) */
+  EXP_CONST = 1, EXP_PUBLIC = 2, EXP_DYN_ARRAY = 2 /* EXP_ARRAY_TYPE only; EXP_PUBLIC is top-level only */, EXP_PACKED = 4,
+  EXP_UNION = 8, /* union declaration (SRC_STRUCT only) */
   EXP_POINTER_BINDING = 16, EXP_INCLUSIVE = 32, EXP_ITERATION = 64,
   EXP_PRIMARY = 128, EXP_BITCAST = 256, EXP_WILDCARD = 512,
   EXP_FALLIBLE_VOID = 1024, /* !E or ! return type: void ok payload */
@@ -107,6 +105,10 @@ typedef struct {
   /* Errors recovered from by a recovering parse, in source order. */
   ExpSyntaxError *errors;
   uint32_t error_count, error_capacity;
+  /* Computed during finish_tree: max certified depth (UINT32_MAX if unknown) and
+     whether any reachable node uses #typeof or a #-prefixed builtin name. */
+  uint32_t max_depth;
+  bool has_reflection;
 } ExpTree;
 /* No recovery or partial success. Syntax errors are reported at the first
    failure; error_offset is the start of the offending token. Error offsets are byte offsets in source.

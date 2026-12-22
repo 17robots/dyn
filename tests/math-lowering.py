@@ -97,17 +97,14 @@ with tempfile.TemporaryDirectory(prefix='dyn-math-lowering-') as directory:
     assert cc,'C compiler required for opaque-input oracle'
     (work/'opaque.c').write_text('typedef unsigned long long uint64_t;\nuint64_t dyn_math_opaque(uint64_t x) { volatile uint64_t y=x; return y; }\n')
     run([cc,'-c',work/'opaque.c','-o',work/'opaque.o'])
+    env=dict(os.environ,DYN_SDK=str(ROOT))
     for mode,cpu in [('debug','generic'),('release','generic'),('debug','native'),('release','native')]:
-        for tree in (False,True):
-            env=dict(os.environ,DYN_SDK=str(ROOT))
-            if tree: env['DYN_NO_SSA']='1'
-            else: env.pop('DYN_NO_SSA',None)
-            flags=['--'+mode,'--cpu',cpu]
-            if mode=='release': flags+=['--opt-remarks']
-            result=run([DYN,'build',project,*flags,'--quiet','--no-cache','--link',work/'opaque.o','--output',work/'test'],env=env)
-            if mode=='release' and not tree:
-                assert all((name+': SSA code generation').encode() in result.stderr for name in ('square','signed','fused64','fused32','pressure')),result.stderr
-            run([work/'test'])
+        flags=['--'+mode,'--cpu',cpu]
+        if mode=='release': flags+=['--opt-remarks']
+        result=run([DYN,'build',project,*flags,'--quiet','--no-cache','--link',work/'opaque.o','--output',work/'test'],env=env)
+        if mode=='release':
+            assert all((name+': SSA code generation').encode() in result.stderr for name in ('square','signed','fused64','fused32','pressure')),result.stderr
+        run([work/'test'])
     clang=shutil.which('clang')
     for target,triple,emulator,extra in [('aarch64-linux','aarch64-linux-gnu','qemu-aarch64',[]),('riscv64-linux','riscv64-linux-gnu','qemu-riscv64',['-march=rv64g'])]:
         runner=shutil.which(emulator)
@@ -116,14 +113,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-math-lowering-') as directory:
             continue
         obj=work/(target+'.o')
         run([clang,'--target='+triple,*extra,'-c',work/'opaque.c','-o',obj])
-        for tree in (False,True):
-            env=dict(os.environ,DYN_SDK=str(ROOT))
-            if tree: env['DYN_NO_SSA']='1'
-            else: env.pop('DYN_NO_SSA',None)
-            result=run([DYN,'build',project,'--target',target,'--release','--opt-remarks','--no-cache','--quiet','--link',obj,'--output',work/'cross'],env=env)
-            if not tree: assert all((name+': SSA code generation').encode() in result.stderr for name in ('square','signed','fused64','fused32','pressure')),result.stderr
+        for mode in ('release','debug'):
+            flags=['--'+mode] + (['--opt-remarks'] if mode=='release' else [])
+            result=run([DYN,'build',project,'--target',target,*flags,'--no-cache','--quiet','--link',obj,'--output',work/'cross'],env=env)
+            if mode=='release': assert all((name+': SSA code generation').encode() in result.stderr for name in ('square','signed','fused64','fused32','pressure')),result.stderr
             run([runner,work/'cross'])
-        print('PASS math-lowering '+target+' SSA/tree IEEE oracle')
+        print('PASS math-lowering '+target+' release/debug IEEE oracle')
     # New x86 opcode must be visible in assembly, rather than an opaque byte comment.
     assembly=work/'square'
     run([DYN,'build',project,'--release','--shared','--no-link','--emit-object','--emit-asm','--target','x86_64-linux','--output',assembly],env=dict(os.environ,DYN_SDK=str(ROOT)))
@@ -151,4 +146,4 @@ for(const y of [0,-0,1,-1])a.ok(Object.is(e.sign(x,y),(Object.is(y,-0)||y<0)?-Ma
             run([DYN,'build',project,'--target','wasm32-browser','--shared','--'+mode,'--output',work/'test.wasm'],env=dict(os.environ,DYN_SDK=str(ROOT)))
             run([node,'-e',js,work/'test.wasm'])
     else: print('SKIP math-lowering Wasm execution: Node unavailable')
-print('PASS math lowering: opaque IEEE sqrt/FMA/rounding oracles, sign bits, evaluation order, spills, shadow names, SSA/tree; Wasm where available')
+print('PASS math lowering: opaque IEEE sqrt/FMA/rounding oracles, sign bits, evaluation order, spills, shadow names, release/debug; Wasm where available')

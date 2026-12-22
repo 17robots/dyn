@@ -130,7 +130,7 @@ fn main() {''']
     for target in ('x86_64-linux', 'aarch64-macos', 'x86_64-windows'):
         run(DYN, 'check', src, '--target', target)
     output=root/('program.exe' if os.name == 'nt' else 'program')
-    for flags in ([], ['--release'], ['--release','--no-lto'], ['--release','--opt-level','3']):
+    for flags in ([], ['--release'], ['--release','--opt-level','3']):
         run(DYN,'build',src,'--output',output,*flags)
         run(output)
     if platform.system() == 'Linux':

@@ -1,10 +1,11 @@
-/* First-class SIMD register promotion pass for x86-64 SSE2 / AVX2 (included by ssa.inc).
-   Promotes non-escaping 16-byte (SC_V128) and 32-byte AVX2 (SC_V256) SIMD frame
-   slots into SSA vector values + SO_PHI nodes in XMM/YMM registers, turning
-   memory-to-memory SO_SIMD chains and loop accumulators into pure register ops
-   with on-demand materialization for scalar lane reads or comparisons. */
+/* First-class 128-bit SIMD register promotion pass for x86-64 SSE2 / AArch64 NEON (included by ssa.inc).
+   Promotes non-escaping 16-byte (SC_V128) SIMD frame slots into SSA vector
+   values + SO_PHI nodes in XMM/V registers, turning memory-to-memory SO_SIMD
+   chains and loop accumulators into pure register ops with on-demand
+   materialization for scalar lane reads or comparisons. */
 
 static bool ssa_simd_reg_supported(const BackendContext *ctx, DynType vtype, DynOperator op) {
+  (void)ctx;
   unsigned bytes = dyn_simd_bytes(vtype);
   if (bytes == 16) {
     /* 64-bit integer lane multiply uses scalar GPR imul/mul; keep memory path. */
@@ -12,7 +13,6 @@ static bool ssa_simd_reg_supported(const BackendContext *ctx, DynType vtype, Dyn
       return false;
     return true;
   }
-  if (bytes == 32 && !ctx->a64 && ctx->avx2) return true;
   return false;
 }
 
@@ -164,7 +164,7 @@ static bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
       if (v->dead || v->op != SO_SIMD) continue;
       if (!ssa_simd_reg_supported(ctx, (DynType)v->aux, (DynOperator)v->aux2)) continue;
       uint32_t sz = dyn_simd_bytes((DynType)v->aux);
-      uint8_t cls = sz == 32 ? SC_V256 : SC_V128;
+      uint8_t cls = SC_V128;
       int32_t ops[3] = {v->a, v->b, v->c};
       for (unsigned o = 0; o < 3; ++o) {
         if (ops[o] < 0) continue;
@@ -198,9 +198,8 @@ static bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
       SsaBlock *block = &s->blocks[order[i]];
       for (uint32_t k = 0; k < block->values.count; ++k) {
         SsaValue *v = &s->values[block->values.items[k]];
-        if (v->dead || v->op != SO_COPYMEM || (v->aux != 16 && v->aux != 32)) continue;
+        if (v->dead || v->op != SO_COPYMEM || v->aux != 16) continue;
         uint32_t sz = (uint32_t)v->aux;
-        if (sz == 32 && (ctx->a64 || !ctx->avx2)) continue;
         int64_t doff = 0, soff = 0;
         int32_t dfid = -1, daid = -1, sfid = -1, said = -1;
         uint32_t dpad = 0, spad = 0;
@@ -548,8 +547,7 @@ static bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
       }
 
       if (vcopy.op == SO_SIMD && ssa_simd_reg_supported(ctx, (DynType)vcopy.aux, (DynOperator)vcopy.aux2)) {
-        DynType vtype = (DynType)vcopy.aux;
-        uint8_t vcls = dyn_simd_bytes(vtype) == 32 ? SC_V256 : SC_V128;
+        uint8_t vcls = SC_V128;
         int lhs_p = P > 0 ? ssa_simd_match_addr(s, slots, P, vcopy.b) : -1;
         int rhs_p = (P > 0 && vcopy.c >= 0) ? ssa_simd_match_addr(s, slots, P, vcopy.c) : -1;
         int dst_p = P > 0 ? ssa_simd_match_addr(s, slots, P, vcopy.a) : -1;

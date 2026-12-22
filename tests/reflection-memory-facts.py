@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """TypeInfo.has_pointers, nocopy and unique_bytes fold at compile time, so a library
-#assert can refuse types; nocopy also applies to enums and distinct types."""
+#assert can refuse types; nocopy applies to structs and enums."""
 import os
 from pathlib import Path
 import subprocess
@@ -19,7 +19,7 @@ enum(u8) Dir { Up, Down }
 struct Step { at: [2]i16, dir: Dir, done: bool, pad: [2]u8 }
 struct Holds { name: []const u8 }
 enum Shape { Dot, Line(Holds) }
-nocopy distinct type Fd = i32
+nocopy struct Fd { raw: i32 }
 nocopy enum Handle { None, Open(i32) }
 
 fn plain_only<T>(value: T) T {
@@ -33,17 +33,17 @@ fn main() {
   console.println("{} {} {} {} {}", #typeof(Plain).unique_bytes, #typeof(Step).unique_bytes, #typeof(Fd).unique_bytes, #typeof(*i32).unique_bytes, #typeof(Dir).unique_bytes)
   console.println("{} {} {} {} {}", #typeof(Gap).unique_bytes, #typeof(Real).unique_bytes, #typeof(Holds).unique_bytes, #typeof(Shape).unique_bytes, #typeof(f64).unique_bytes)
   _ = plain_only(Plain{a: 1})
-  f: Fd = 3
+  f := Fd{ raw: 3 }
   g := #take(&f)
-  console.println("{} {}", #cast(i32, g), #cast(i32, f))
+  console.println("{} {}", g.raw, f.raw)
 }
 '''
 EXPECTED = 'false true true true\ntrue true false\ntrue true true true true\nfalse false false false false\n3 0\n'
 
 BAD = (
-    ('nocopy distinct type Fd = i32\nfn main() {\n  f: Fd = 3\n  g := f\n  _ = g\n}\n', "cannot copy nocopy type 'Fd'"),
+    ('nocopy struct Fd { raw: i32 }\nfn main() {\n  f := Fd{ raw: 3 }\n  g := f\n  _ = g\n}\n', "cannot copy nocopy type 'Fd'"),
     ('nocopy enum H { A, B(i32) }\nfn main() {\n  h := H.A\n  k := h\n  _ = k\n}\n', "cannot copy nocopy type 'H'"),
-    ('nocopy type Fd = i32\nfn main() {}\n', 'nocopy needs a distinct type'),
+    ('nocopy type Fd = i32\nfn main() {}\n', 'distinct type was removed'),
     ('struct Holds { name: []const u8 }\nfn plain_only<T>(value: T) T {\n  #assert(!#typeof(T).has_pointers, "plain values only")\n  return value\n}\nfn main() {\n  _ = plain_only(Holds{})\n}\n', 'plain values only'),
 )
 
@@ -57,4 +57,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-reflection-memory-') as temporary:
         path.write_text(source)
         result = subprocess.run([DYN, 'check', str(path)], capture_output=True, text=True, env=ENV, timeout=120)
         assert result.returncode != 0 and message in result.stdout + result.stderr, (source, result.stdout, result.stderr)
-print('PASS reflection memory facts: has_pointers, nocopy and unique_bytes fold; nocopy enums and distinct types move only')
+print('PASS reflection memory facts: has_pointers, nocopy and unique_bytes fold; nocopy structs and enums move only')

@@ -18,9 +18,9 @@ carries on. See [session.txt](session.txt).
 
 ## What it teaches
 
-- **Distinct types.** `distinct type Cents = i64` has `i64`'s representation
-  but is its own type. Cents add to cents, but never mix with a plain count
-  or an `i64` by accident; converting takes `#cast`. Money is whole cents,
+- **Newtype structs.** `struct Cents { raw: i64 }` has `i64`'s layout
+  but is its own type. Cents never mix with a plain count or an `i64` by
+  accident; arithmetic goes through explicit helpers. Money is whole cents,
   never a float.
 - **Parsing by hand.** `parse_cents` splits `"12.50"` at the dot and reads
   each part with `parse.value<u64>`, passing any failure on with `try`.

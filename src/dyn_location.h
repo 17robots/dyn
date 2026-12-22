@@ -20,8 +20,8 @@ static inline bool dyn_location_build(DynLocationIndex *index, const DynSource *
   index->count = s->map_count + 1;
   for (size_t i = 0; i < index->count; ++i) {
     DynLocationFile *file = &index->files[i];
-    file->text = i ? s->maps[i - 1].original_text : s->original_text ? s->original_text : s->text;
-    size_t length = i ? s->maps[i - 1].original_length : s->original_text ? s->original_length : s->length;
+    file->text = i ? s->text + s->maps[i - 1].start : s->text;
+    size_t length = i ? s->maps[i - 1].end - s->maps[i - 1].start : s->length;
     size_t count = 1;
     for (size_t j = 0; j < length; ++j) count += file->text[j] == '\n';
     if (count > SIZE_MAX / sizeof(*file->lines)) { dyn_location_free(index); return false; }
@@ -34,34 +34,53 @@ static inline bool dyn_location_build(DynLocationIndex *index, const DynSource *
   return true;
 }
 static inline void dyn_location_get(const DynLocationIndex *index, const DynSource *s, size_t byte, const char **path, unsigned *line, unsigned *column) {
-  const char *text;
+  size_t mi = dyn_source_map_index(s, byte);
   size_t length, offset;
-  dyn_source_position(s, byte, path, &text, &length, &offset);
-  if (offset > length) offset = length;
-  /* Files are the source itself and then its maps in order, so the map
-     holding byte names the file; the scan below covers an index built for
-     another source. Code generation asks for one function's statements in a
-     row, so the scan tries the file of the previous answer first. */
-  static _Thread_local size_t hint;
-  size_t lo = 0, hi = s->map_count;
-  while (lo < hi) {
-    size_t mid = lo + (hi - lo) / 2;
-    if (s->maps[mid].end < byte) lo = mid + 1; else hi = mid;
+  if (mi != SIZE_MAX) {
+    const DynSourceMap *m = &s->maps[mi];
+    *path = m->path;
+    length = m->end - m->start;
+    offset = byte - m->start;
+  } else {
+    *path = s->path;
+    length = s->length;
+    offset = byte;
   }
-  size_t guess = lo < s->map_count && byte >= s->maps[lo].start ? lo + 1 : 0;
-  if (guess < index->count && index->files[guess].text == text) hint = guess;
-  for (size_t n = 0; n < index->count; ++n) {
-    size_t i = n ? n - 1 : (hint < index->count ? hint : 0);
-    if (n && i == hint) continue;
-    const DynLocationFile *file = &index->files[i];
-    if (file->text != text) continue;
-    hint = i;
-    size_t first = 0, end = file->count;
+  if (offset > length) offset = length;
+  /* Code generation asks for one function's statements in order, so probe
+     the previous line cursor before falling back to binary search. */
+  static _Thread_local const size_t *last_lines;
+  static _Thread_local size_t last_first;
+  size_t fi = mi != SIZE_MAX ? mi + 1 : 0;
+  const DynLocationFile *file = fi < index->count ? &index->files[fi] : NULL;
+  if (file && file->count) {
+    size_t first;
+    if (file->lines == last_lines && last_first >= 1 && last_first <= file->count &&
+        file->lines[last_first - 1] <= offset) {
+      size_t probe = last_first;
+      if (probe == file->count || offset < file->lines[probe]) {
+        first = probe;
+        goto resolved;
+      }
+      for (unsigned step = 0; step < 4 && probe < file->count; ++step) {
+        ++probe;
+        if (probe == file->count || offset < file->lines[probe]) {
+          first = probe;
+          last_first = first;
+          goto resolved;
+        }
+      }
+    }
+    first = 0;
+    size_t end = file->count;
     while (first < end) {
       size_t mid = first + (end - first) / 2;
       if (file->lines[mid] <= offset) first = mid + 1;
       else end = mid;
     }
+    last_lines = file->lines;
+    last_first = first;
+  resolved:
     *line = (unsigned)first;
     *column = (unsigned)(offset - file->lines[first - 1] + 1);
     return;

@@ -4,8 +4,8 @@
 Includes a pure-Python C11 preprocessor (#include, #define/#undef, object and
 function-like macros, #if/#elif/#else/#endif/#ifdef/#ifndef, #pragma pack/once)
 and a recursive-descent C11 declaration parser mapping structs, packed structs,
-align(N) structs, bitfields, untagged unions, enums, typedefs, function
-pointers, i128/u128/f16, and extern functions directly to Dyn.
+align(N) structs, untagged unions, enums, typedefs, function
+pointers, i128/u128, and extern functions directly to Dyn.
 """
 
 from __future__ import annotations
@@ -71,16 +71,16 @@ INTEGER_TYPES = {
     "ptrdiff_t": "isize",
     "intptr_t": "isize",
     "uintptr_t": "usize",
-    "_Float16": "f16",
-    "__fp16": "f16",
+    "_Float16": "u16",
+    "__fp16": "u16",
     "float": "f32",
     "double": "f64",
     "void": "void",
 }
 
-KEYWORDS = set("""distinct packed align is union use type struct enum pub fn extern const if else
+KEYWORDS = set("""packed align is union use type struct enum pub fn extern const if else
 for in return break continue defer errdefer case true false nil rawptr bool void any string str
-i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f16 f32 f64 usize isize try catch fail thread_local""".split())
+i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 usize isize try catch fail thread_local""".split())
 
 
 def safe_name(name: str) -> str:
@@ -693,6 +693,7 @@ class CField:
     name: str
     dyn_type: str
     bit_width: int | None = None
+    # kept unused for compatibility during parse
 
 
 @dataclass
@@ -928,12 +929,13 @@ class C11Parser:
             while True:
                 fname, ftype = self.parse_declarator(base_type, base_ro)
                 bit_width: int | None = None
+    # kept unused for compatibility during parse
                 if self.match(":"):
                     try:
-                        bit_width = self.parse_const_until({",", ";", "}"})
-                        has_bitfield = True
+                        _ = self.parse_const_until({",", ";", "}"})
                     except ValueError:
-                        ok = False
+                        pass
+                    ok = False
                 f_packed2, f_align2 = self.parse_attributes()
                 packed = packed or f_packed or f_packed2
                 align = max(align, f_align, f_align2)
@@ -1282,7 +1284,7 @@ def generate(
     defined_names: set[str] = set()
     known_types: set[str] = {
         "void", "bool", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128",
-        "isize", "usize", "f16", "f32", "f64", "rawptr", "any", "str",
+        "isize", "usize", "f32", "f64", "rawptr", "any", "str",
         "c.char", "c.schar", "c.uchar", "c.short", "c.ushort", "c.int", "c.uint",
         "c.long", "c.unsigned_long", "c.ulong", "c.longlong", "c.ulonglong", "c.size", "c.ssize",
     }
@@ -1410,10 +1412,7 @@ def generate(
         mod_prefix = (" ".join(mods) + " ") if mods else ""
         output.append(f"pub {mod_prefix}{rec.kind} {safe_name(rec.name)} {{")
         for f in rec.fields:
-            if f.bit_width is not None:
-                output.append(f"  {safe_name(f.name)}: {f.dyn_type} : {f.bit_width},")
-            else:
-                output.append(f"  {safe_name(f.name)}: {f.dyn_type},")
+            output.append(f"  {safe_name(f.name)}: {f.dyn_type},")
         output.extend(["}", ""])
 
     alias_lines: list[str] = []
@@ -1467,7 +1466,7 @@ def report(header: pathlib.Path, source: str, generated: str) -> dict:
         schema=1,
         source=str(header),
         frontend="c11-preprocessor-parser",
-        completeness="C11 preprocessor + recursive-descent parser (structs, packed, align, bitfields, unions, enums, typedefs, callbacks)",
+        completeness="C11 preprocessor + recursive-descent parser (structs, packed, align, unions, enums, typedefs, callbacks)",
         unsupported=omissions,
         layout_verification="not requested",
     )

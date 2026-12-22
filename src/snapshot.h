@@ -16,6 +16,8 @@ typedef struct {
   /* Nonempty only for recovering parses; such trees contain SRC_ERROR nodes. */
   const ExpSyntaxError *errors;
   uint32_t error_count;
+  uint32_t max_depth; /* UINT32_MAX when not precomputed (e.g., adopted tree) */
+  bool has_reflection;
 } ExpSnapshotTree;
 
 /* Copy the exact source revision and parse it before publication. The returned
@@ -30,9 +32,6 @@ ExpSnapshot *exp_snapshot_create(const char *text, size_t length,
 ExpSnapshot *exp_snapshot_create_notext(const char *text, size_t length,
                                         const ExpOptions *options,
                                         ExpSnapshotError *error);
-bool exp_snapshot_is_unique(const ExpSnapshot *snapshot);
-ExpNode *exp_snapshot_mutable_nodes(ExpSnapshot *snapshot, uint32_t *count, uint32_t *root,
-                                    size_t new_length);
 /* Retaining requires an existing live reference or external synchronization
    protecting one. Independent references may be released on separate threads.
    Overflow refuses the retain without changing the reference count. */

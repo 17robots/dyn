@@ -79,16 +79,14 @@ def controls():
     bad = [('\n'.join(lines[:i]+lines[i+1:]), 'ssa') for i in range(len(lines))]
     bad += [('\n'.join(lines+[f'remark: {n}: '+('SSA code generation, control'
              if n in FALLBACK else 'tree emitter (paired SSA boundary)')]), 'ssa') for n in NAMES]
-    bad.append(('\n'.join(lines), 'tree'))
     for log, mode in bad:
         try:
             c.check_remarks(log, mode, NAMES, FALLBACK)
         except AssertionError:
             continue
         raise AssertionError(('lowering negative control accepted', mode, log))
-    c.check_remarks('', 'tree', NAMES, FALLBACK)
     soft.controls(['wide'])
-    print('PASS panic: 17 production + 2 backend named-remark negative controls', flush=True)
+    print('PASS panic: 16 production + 1 backend named-remark negative controls', flush=True)
 
 
 def build_adapter(work):
@@ -109,9 +107,6 @@ def build_adapter(work):
     (work/'ssa.inc').write_text(source)
     source = soft.replace_once((ROOT/'src/backend/driver.c').read_text(),
         '{"dyn_panic", "dyn_trace_start"', '{"oraclepanic", "dyn_trace_start"')
-    anchor = 'runtime_call(ctx, 0); isa_trap(ctx); reachable=false;'
-    source = soft.replace_once(source, anchor,
-        'if (!strcmp(f->name,"wide")) isa_load(ctx, isa_argument(ctx,1), ctx->local_offsets[0]);\n      '+anchor)
     (work/'driver.c').write_text(source)
     (work/'compiler.c').write_text((ROOT/'src/backend/compiler.c').read_text())
     compiler = work/'dyn-wide'
@@ -138,12 +133,12 @@ def object_file(work, code, flags, rv):
 
 def pair(project, compiler, target, obj, board, qemu, audit, expected, backend=False):
     results = []
-    for mode in ('ssa', 'tree'):
+    for mode, opt_flags in (('ssa', ['--release']), ('o1', ['--release', '--opt-level', '1'])):
         image = project/(mode+'.elf')
         env = helpers.environment(mode)
         if backend:
             env['DYN_SDK'] = str(ROOT)
-        result = subprocess.run([compiler, 'build', str(project), '--release', '--target', target,
+        result = subprocess.run([compiler, 'build', str(project), *opt_flags, '--target', target,
             '--no-cache', '--opt-remarks', '--output', str(image), '--link', str(obj)],
             env=env, capture_output=True, text=True, timeout=120)
         log = result.stdout+result.stderr

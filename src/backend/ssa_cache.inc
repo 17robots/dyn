@@ -26,7 +26,7 @@ static inline FnCache *fn_cache_open(BackendContext *ctx, const DynSource *sourc
 #include <unistd.h>
 #include "dyn_cache_dir.h"
 
-#define FN_CACHE_MAGIC UINT64_C(0x44594e464e433035) /* "DYNFNC05" */
+#define FN_CACHE_MAGIC UINT64_C(0x44594e464e433041) /* "DYNFNC0A" */
 #define FN_CACHE_DUPLICATE UINT32_MAX
 
 typedef struct {
@@ -131,6 +131,8 @@ typedef struct {
   int32_t result;
   uint32_t flags; /* bit 0: aligned_entry, bit 1: dwarf */
   uint32_t text_length;
+  uint32_t hot_length;
+  uint32_t cold_patch_count;
   uint32_t relocation_count;
   uint32_t piece_count;
   uint32_t piece_bytes_length;
@@ -252,11 +254,11 @@ static uint64_t fn_hash_type(FnTypeHasher *th, DynType t, unsigned depth) {
     FnHash h = fn_hash_init(0x201);
     fn_hash_u64(&h, st->size); fn_hash_u64(&h, st->alignment);
     fn_hash_u64(&h, (uint64_t)st->packed | ((uint64_t)st->is_union << 1));
+    fn_hash_u64(&h, st->nonnull_fields);
     fn_hash_u64(&h, st->field_count);
     for (uint32_t i = 0; i < st->field_count && st->field_start + i < ir->field_count; ++i) {
       const DynIrField *fld = &ir->fields[st->field_start + i];
       fn_hash_u64(&h, fld->offset);
-      fn_hash_u64(&h, ((uint64_t)fld->bit_offset << 8) | fld->bit_width);
       fn_hash_u64(&h, fn_hash_type(th, fld->type, depth + 1));
     }
     th->struct_h[idx] = h.h1 ^ h.h2;
@@ -399,7 +401,7 @@ static void fn_hash_stmt(const FnBodyHasher *bh, FnHash *h, uint32_t sid, unsign
   uint64_t meta = ((uint64_t)st->kind) | ((uint64_t)st->assignment_op << 8) |
                   ((uint64_t)st->defer_block << 16) | ((uint64_t)st->for_pointer << 17) |
                   ((uint64_t)st->for_range << 18) | ((uint64_t)st->for_inclusive << 19) |
-                  ((uint64_t)st->for_reverse << 20) | ((uint64_t)st->for_index << 21) |
+                  ((uint64_t)st->for_index << 21) |
                   ((uint64_t)st->assignment_wrap << 22) | ((uint64_t)st->profile_hint << 24);
   fn_hash_u64(h, meta);
   uint32_t loc = (st->local_id >= bh->f->local_start && st->local_id < bh->f->local_start + bh->f->local_count)
@@ -644,8 +646,10 @@ static SsaEmitted *fn_cache_restore_emitted(const FnCache *fc, const BackendCont
 
   size_t need = 0;
   size_t reloc_bytes = 0, piece_bytes = 0, anchor_bytes = 0, unwind_bytes = 0, arm_ep_bytes = 0, trace_bytes = 0;
+  size_t cold_patch_bytes = 0;
   size_t drow_disk_bytes = 0, ep_bytes = 0, loc_off_bytes = 0, scope_bytes = 0, dpath_bytes = 0;
   if (!fn_cache_mul_add(&need, hdr.text_length, 1, NULL) ||
+      !fn_cache_mul_add(&need, hdr.cold_patch_count, sizeof(struct SsaColdPatch), &cold_patch_bytes) ||
       !fn_cache_mul_add(&need, hdr.relocation_count, sizeof(FnCacheDiskReloc), &reloc_bytes) ||
       !fn_cache_mul_add(&need, hdr.piece_count, sizeof(struct SsaShardPiece), &piece_bytes) ||
       !fn_cache_mul_add(&need, hdr.piece_bytes_length, 1, NULL) ||
@@ -664,6 +668,7 @@ static SsaEmitted *fn_cache_restore_emitted(const FnCache *fc, const BackendCont
   if ((size_t)(end - p) < need) return NULL;
 
   const unsigned char *text_src = p; p += hdr.text_length;
+  const unsigned char *cold_patch_src = p; p += cold_patch_bytes;
   const unsigned char *reloc_src = p; p += reloc_bytes;
   const unsigned char *pieces_src = p; p += piece_bytes;
   const unsigned char *pbytes_src = p; p += hdr.piece_bytes_length;
@@ -724,7 +729,7 @@ static SsaEmitted *fn_cache_restore_emitted(const FnCache *fc, const BackendCont
       (has_dwarf && !fn_cache_mul(hdr.dwarf_row_count, sizeof(struct SsaShardRow), &drow_mem_bytes))) {
     free(dpaths); free(resolved_syms); return NULL;
   }
-  size_t sizes[] = {hdr.text_length, reloc_mem_bytes,
+  size_t sizes[] = {hdr.text_length, cold_patch_bytes, reloc_mem_bytes,
                     piece_bytes, hdr.piece_bytes_length, anchor_bytes, unwind_bytes,
                     arm_ep_bytes, trace_bytes,
                     drow_mem_bytes, ep_bytes, loc_off_bytes, scope_bytes, scope_bytes};
@@ -742,6 +747,8 @@ static SsaEmitted *fn_cache_restore_emitted(const FnCache *fc, const BackendCont
   size_t at = (sizeof(SsaEmitted) + 7) & ~(size_t)7;
   if (hdr.result == SSA_EMITTED) {
     m->text = ssa_copy_out(block, &at, text_src, m->text_length = hdr.text_length, 1);
+    m->hot_length = hdr.hot_length;
+    m->cold_patches = ssa_copy_out(block, &at, cold_patch_src, m->cold_patch_count = hdr.cold_patch_count, sizeof(struct SsaColdPatch));
     if (hdr.relocation_count) {
       m->relocations = (Elf64_Rela *)(block + at);
       m->relocation_count = hdr.relocation_count;
@@ -908,6 +915,8 @@ static bool fn_cache_record_emitted(FnCache *fc, size_t place, const SsaEmitted 
       .result = m->result,
       .flags = (m->aligned_entry ? 1u : 0u) | (has_dwarf ? 2u : 0u),
       .text_length = emitted ? (uint32_t)m->text_length : 0,
+      .hot_length = emitted ? (uint32_t)m->hot_length : 0,
+      .cold_patch_count = emitted ? m->cold_patch_count : 0,
       .relocation_count = emitted ? (uint32_t)m->relocation_count : 0,
       .piece_count = emitted ? m->pieces.piece_count : 0,
       .piece_bytes_length = emitted ? (uint32_t)m->pieces.byte_count : 0,
@@ -924,6 +933,7 @@ static bool fn_cache_record_emitted(FnCache *fc, size_t place, const SsaEmitted 
       .dwarf_path_count = dpath_count,
       .dwarf_paths_bytes = (uint32_t)dpaths_bytes};
 
+  size_t cold_patch_bytes = (size_t)hdr.cold_patch_count * sizeof(struct SsaColdPatch);
   size_t reloc_bytes = (size_t)hdr.relocation_count * sizeof(FnCacheDiskReloc);
   size_t piece_bytes = (size_t)hdr.piece_count * sizeof(struct SsaShardPiece);
   size_t anchor_bytes = (size_t)hdr.anchor_count * sizeof(uint32_t);
@@ -934,7 +944,7 @@ static bool fn_cache_record_emitted(FnCache *fc, size_t place, const SsaEmitted 
   size_t ep_bytes = (size_t)hdr.epilogue_count * sizeof(uint32_t);
   size_t loc_off_bytes = (size_t)hdr.local_count * sizeof(uint32_t);
   size_t scope_bytes = (size_t)hdr.local_count * sizeof(size_t);
-  size_t total = sizeof(hdr) + hdr.text_length + reloc_bytes + piece_bytes + hdr.piece_bytes_length +
+  size_t total = sizeof(hdr) + hdr.text_length + cold_patch_bytes + reloc_bytes + piece_bytes + hdr.piece_bytes_length +
                  anchor_bytes + unwind_bytes + arm_ep_bytes + trace_bytes + names_bytes +
                  drow_bytes + ep_bytes + loc_off_bytes + 2 * scope_bytes + dpaths_bytes;
   if (total > UINT32_MAX) { free(drows); free(dpaths); free(drelocs); free(local_syms); return false; }
@@ -944,6 +954,7 @@ static bool fn_cache_record_emitted(FnCache *fc, size_t place, const SsaEmitted 
   unsigned char *w = buf;
   memcpy(w, &hdr, sizeof(hdr)); w += sizeof(hdr);
   if (hdr.text_length) { memcpy(w, m->text, hdr.text_length); w += hdr.text_length; }
+  if (cold_patch_bytes) { memcpy(w, m->cold_patches, cold_patch_bytes); w += cold_patch_bytes; }
   if (reloc_bytes) { memcpy(w, drelocs, reloc_bytes); w += reloc_bytes; }
   if (piece_bytes) { memcpy(w, m->pieces.pieces, piece_bytes); w += piece_bytes; }
   if (hdr.piece_bytes_length) { memcpy(w, m->pieces.bytes, hdr.piece_bytes_length); w += hdr.piece_bytes_length; }
@@ -1054,6 +1065,7 @@ static void fn_cache_probe_worker(void *raw, unsigned id, unsigned total) {
       FnHash h = fn_hash_init(job->config_key);
       fn_hash_u64(&h, job->fn_sig_h[fn_idx]);
       fn_hash_u64(&h, f->local_count);
+      fn_hash_u64(&h, f->nonnull_params);
       bool is_entry = f->is_main || fn_idx == ctx->entry_function;
       fn_hash_u64(&h, ((uint64_t)is_entry) | ((uint64_t)(is_entry && ctx->initializer_symbol) << 1));
       if (is_entry && ctx->trace_table) fn_hash_u64(&h, ctx->trace_header);
@@ -1249,7 +1261,8 @@ static FnCache *fn_cache_open(BackendContext *ctx, const DynSource *source, cons
                     ((uint64_t)f->variadic << 2) | ((uint64_t)f->is_public << 3) |
                     ((uint64_t)f->exported << 4) | ((uint64_t)f->linked << 5) |
                     ((uint64_t)f->asm_only << 6) | ((uint64_t)f->asm_ends << 7) |
-                    ((uint64_t)f->asm_kept << 8) | ((uint64_t)f->math_intrinsic << 12) |
+                    ((uint64_t)f->asm_kept << 8) | ((uint64_t)f->readonly_fn << 9) |
+                    ((uint64_t)f->math_intrinsic << 12) |
                     ((uint64_t)(ctx->function_suffixed && ctx->function_suffixed[i]) << 20);
       fn_hash_u64(&h, fl);
       fn_hash_u64(&h, f->alignment);

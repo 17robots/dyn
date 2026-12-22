@@ -16,28 +16,29 @@
 #include "snapshot.h"
 #include <assert.h>
 #include <limits.h>
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-static void global_module_key(const char *name, char *out, size_t capacity) {
-  size_t prefix = dyn_module_prefix_length(name, strlen(name));
-  if (prefix)
-    snprintf(out, capacity, "%.*s", (int)(prefix - 1), name);
-  else
-    snprintf(out, capacity, "root");
+static uint64_t codegen_owner_value(const char *owner_key) {
+  if (!owner_key || !strcmp(owner_key, "root"))
+    return 0;
+  char key[4200];
+  int n = snprintf(key, sizeof(key), "%s_x", owner_key);
+  size_t prefix = n > 0 && (size_t)n < sizeof(key) ? dyn_module_prefix_length(key, (size_t)n) : 0;
+  if (prefix) {
+    char path[2048];
+    dyn_module_prefix_path(key, prefix, path, sizeof(path));
+    return dyn_module_owner_value(path);
+  }
+  return dyn_module_owner_value(owner_key);
 }
-static bool module_owns(const char *owner_key, const char *name) {
+static bool module_owns(const char *owner_key, uint64_t module_owner) {
   if (!owner_key)
     return true;
-  char key[4200];
-  global_module_key(name, key, sizeof(key));
-  return !strcmp(owner_key, key);
+  return module_owner == codegen_owner_value(owner_key);
 }
 uint64_t dyn_codegen_chunk_instances(const DynSource *source,
                                      const DynIrProgram *ir,
@@ -46,7 +47,7 @@ uint64_t dyn_codegen_chunk_instances(const DynSource *source,
   uint64_t hash = UINT64_C(1469598103934665603);
   for (uint32_t i = 0; i < ir->function_count; ++i) {
     const DynIrFunction *fn = &ir->functions[i];
-    if (!fn->instance || !module_owns(owner_key, fn->name))
+    if (!fn->instance || !module_owns(owner_key, fn->module_owner))
       continue;
     const char *path = source->path;
     unsigned line, column;
@@ -139,9 +140,6 @@ static int codegen_prepare(const DynSource *source, DynSource *owned,
   }
   dyn_ast_program_free(&ast);
   release_syntax(owned);
-#ifdef __GLIBC__
-  malloc_trim(0);
-#endif
   if (!local_facts_build(ir)) {
     dyn_ir_free(ir);
     return 2;

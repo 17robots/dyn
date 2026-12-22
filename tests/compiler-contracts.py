@@ -107,78 +107,17 @@ class Contracts(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, source)
                 self.assertIn(message, result.stderr, source)
 
-    def test_reverse_range_and_collection_loops(self):
-        program = """fn main() {
-  n: usize = 3
-  order: usize = 0
-  for i in #reverse(0..n) {
-    order = order * 10 + i
-  }
-  for i in #reverse(1..=n) {
-    order = order * 10 + i
-  }
-  zero: usize = 0
-  for i in #reverse(0..zero) {
-    _ = i
-    #panic("empty reverse range ran")
-  }
-  for i in #reverse(5..2) {
-    _ = i
-    #panic("descending reverse range ran")
-  }
-  low: u8 = 0
-  high: u8 = 255
-  count: u32 = 0
-  for b in #reverse(low..=5) {
-    _ = b
-    count += 1
-  }
-  for b in #reverse(250..=high) {
-    _ = b
-    count += 1
-  }
-  signed: isize = 0
-  for i: isize in #reverse(-2..1) {
-    signed = signed * 10 + i
-  }
-  values: [4]i32 = [1, 2, 3, 4]
-  digits: i32 = 0
-  for v in #reverse(values) {
-    if v == 2 {
-      continue
-    }
-    digits = digits * 10 + v
-  }
-  for *v in #reverse(values) {
-    v.* += 1
-  }
-  for v in #reverse(values[..0]) {
-    _ = v
-    #panic("empty reverse slice ran")
-  }
-  reverse := 1
-  if order != 210321 || count != 12 || signed != -12 || digits != 431 || values[0] != 2 || reverse != 1 {
-    #panic("reverse loop")
-  }
-}
-"""
-        with tempfile.TemporaryDirectory(prefix='dyn-reverse-loop-') as directory:
-            root = Path(directory)
-            (root / 'main.dyn').write_text(program)
-            for options in ([], ['--release']):
-                result = subprocess.run([DYN, 'build', directory, '--quiet', '--no-cache',
-                                         '--output', str(root / 'program'), *options],
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(subprocess.run([str(root / 'program')]).returncode, 0)
-
-    def test_reverse_outside_for_iterable_is_rejected(self):
-        with tempfile.TemporaryDirectory(prefix='dyn-reverse-misuse-') as directory:
-            root = Path(directory)
-            (root / 'main.dyn').write_text('fn main() {\n  a: [3]i64 = [1, 2, 3]\n  b := #reverse(a)\n}\n')
-            result = subprocess.run([DYN, 'check', directory], capture_output=True, text=True)
-            self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn('#reverse is valid only as a for-loop iterable', result.stderr + result.stdout)
+    def test_reverse_builtin_is_removed(self):
+        for source in (
+            'fn main() {\n  for i in #reverse(0..3) { _ = i }\n}\n',
+            'fn main() {\n  a: [3]i64 = [1, 2, 3]\n  b := #reverse(a)\n  _ = b\n}\n',
+        ):
+            with tempfile.TemporaryDirectory(prefix='dyn-reverse-removed-') as directory:
+                root = Path(directory)
+                (root / 'main.dyn').write_text(source)
+                result = subprocess.run([DYN, 'check', directory], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('#reverse was removed', result.stderr + result.stdout)
 
     def test_direct_local_borrows_cannot_escape_returns(self):
         invalid = [

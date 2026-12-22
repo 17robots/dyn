@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Verify Phase 5 unified <T>x<N> vectors, scalar broadcast, .x/.y/.z/.w, swizzles,
-natural alignment, and core/math Vec2/Vec3/Vec4/Vec2i aliases."""
+"""Verify 128-bit SIMD scalar broadcast and plain-struct core/math Vec2/Vec3/Vec4/Vec2i,
+and confirm removed scalar pseudo-vectors and SIMD .x/swizzle magic are rejected."""
 import os
 from pathlib import Path
 import subprocess
@@ -19,112 +19,75 @@ fn check(ok: bool, msg: []const u8) {
 }
 
 struct Vertex {
-  pos: f32x3,
-  uv: f32x2,
-  color: u8x4,
-}
-
-fn make_vec3(calls: *i32) f32x3 {
-  calls.* += 1
-  return f32x3{ x: 1.0, y: 2.0, z: 3.0 }
+  pos: math.Vec3,
+  uv: math.Vec2,
+  color: [4]u8,
 }
 
 fn main() {
-  // Size and alignment checks (GPU / C vertex buffer layout).
-  check(#sizeof(f32x2) == 8 && #alignof(f32x2) == 4, "f32x2 layout")
-  check(#sizeof(f32x3) == 12 && #alignof(f32x3) == 4, "f32x3 layout")
+  // Plain-struct math vector layout (GPU / C vertex buffer layout).
+  check(#sizeof(math.Vec2) == 8 && #alignof(math.Vec2) == 4, "Vec2 layout")
+  check(#sizeof(math.Vec3) == 12 && #alignof(math.Vec3) == 4, "Vec3 layout")
+  check(#sizeof(math.Vec4) == 16 && #alignof(math.Vec4) == 4, "Vec4 layout")
+  check(#sizeof(math.Vec2i) == 8 && #alignof(math.Vec2i) == 4, "Vec2i layout")
   check(#sizeof(f32x4) == 16 && #alignof(f32x4) == 16, "f32x4 layout")
-  check(#sizeof(f64x3) == 24 && #alignof(f64x3) == 8, "f64x3 layout")
-  check(#sizeof(i32x2) == 8 && #alignof(i32x2) == 4, "i32x2 layout")
-  check(#sizeof(i32x3) == 12 && #alignof(i32x3) == 4, "i32x3 layout")
-  check(#sizeof(u32x2) == 8 && #alignof(u32x2) == 4, "u32x2 layout")
-  check(#sizeof(u32x3) == 12 && #alignof(u32x3) == 4, "u32x3 layout")
-  check(#sizeof(u8x4) == 4 && #alignof(u8x4) == 1, "u8x4 layout")
   check(#sizeof(Vertex) == 24, "Vertex packed layout")
 
-  // Construction: array literal, named component literal, target-typed .{...}
-  a: f32x3 = [1.0, 2.0, 3.0]
-  b := f32x3{ x: 4.0, y: 5.0, z: 6.0 }
-  c: f32x3 = .{ x: 10.0, z: 30.0 }
-  check(c.x == 10.0 && c.y == 0.0 && c.z == 30.0, "omitted component zero")
+  // Plain-struct core/math operations
+  a := math.Vec3{ x: 1.0, y: 2.0, z: 3.0 }
+  b := math.Vec3{ x: 4.0, y: 5.0, z: 6.0 }
+  sum := math.vec3_add(a, b)
+  check(sum.x == 5.0 && sum.y == 7.0 && sum.z == 9.0, "vec3_add")
+  check(math.vec3_dot(sum, math.Vec3{ x: 1.0, y: 0.0, z: 0.0 }) == 5.0, "vec3_dot")
+  v2 := math.Vec2{ x: sum.x, y: sum.y }
+  check(v2.x == 5.0 && v2.y == 7.0, "Vec2 fields")
+  v4 := math.vec4_scale(math.Vec4{ x: 1.0, y: 2.0, z: 3.0, w: 4.0 }, 2.0)
+  check(v4.w == 8.0 && v4.x == 2.0 && v4.y == 4.0 && v4.z == 6.0, "vec4_scale")
+  vi := math.Vec2i{ x: 3, y: 4 }
+  check(math.vec2i_dot(vi, vi) == 25, "vec2i_dot")
 
-  // Vector + vector and scalar broadcast (both orders and literals)
-  sum := a + b
-  check(sum == f32x3{ x: 5.0, y: 7.0, z: 9.0 }, "f32x3 add")
+  // 128-bit SIMD vector arithmetic and scalar broadcast
+  va: f32x4 = [1.0, 2.0, 3.0, 4.0]
+  vb: f32x4 = [4.0, 5.0, 6.0, 7.0]
   dt: f32 = 0.5
-  scaled := b * dt
-  check(scaled.x == 2.0 && scaled.y == 2.5 && scaled.z == 3.0, "v * s")
-  scaled2 := dt * b
+  scaled := vb * dt
+  check(scaled == [2.0, 2.5, 3.0, 3.5], "v * s")
+  scaled2 := dt * vb
   check(scaled == scaled2, "s * v")
-  lit_scaled := a * 2.0 + 1.0
-  check(lit_scaled.x == 3.0 && lit_scaled.y == 5.0 && lit_scaled.z == 7.0, "v * lit + lit")
-  rev_sub := 10.0 - a
-  check(rev_sub.x == 9.0 && rev_sub.y == 8.0 && rev_sub.z == 7.0, "lit - v")
-  div := b / 2.0
-  check(div.x == 2.0 && div.y == 2.5 && div.z == 3.0, "v / lit")
+  lit_scaled := va * 2.0 + 1.0
+  check(lit_scaled == [3.0, 5.0, 7.0, 9.0], "v * lit + lit")
+  rev_sub := 10.0 - va
+  check(rev_sub == [9.0, 8.0, 7.0, 6.0], "lit - v")
+  div := vb / 2.0
+  check(div == [2.0, 2.5, 3.0, 3.5], "v / lit")
 
   // Compound assignment with scalar broadcast and vector
-  pos := f32x3{ x: 1.0, y: 2.0, z: 3.0 }
-  pos += a * dt
-  check(pos.x == 1.5 && pos.y == 3.0 && pos.z == 4.5, "v += vec")
+  pos: f32x4 = [1.0, 2.0, 3.0, 4.0]
+  pos += va * dt
+  check(pos == [1.5, 3.0, 4.5, 6.0], "v += vec")
   pos *= 2.0
-  check(pos.x == 3.0 && pos.y == 6.0 && pos.z == 9.0, "v *= scalar")
-  pos.y = 12.0
-  pos.z += 1.0
-  check(pos.x == 3.0 && pos.y == 12.0 && pos.z == 10.0, "component lvalue")
+  check(pos == [3.0, 6.0, 9.0, 12.0], "v *= scalar")
+  pos[1] = 12.0
+  pos[2] += 1.0
+  check(pos[0] == 3.0 && pos[1] == 12.0 && pos[2] == 10.0, "lane lvalue")
 
-  // Pointer auto-deref on components and swizzles
-  p := &pos
-  p.x = 7.0
-  check(pos.x == 7.0, "ptr.x lvalue")
-  pxy := p.xy
-  check(pxy.x == 7.0 && pxy.y == 12.0, "ptr.xy swizzle")
-
-  // Swizzles (2, 3, 4 lanes, reorder, duplicate, evaluate base once!)
-  s2 := a.xz
-  check(s2 == f32x2{ x: 1.0, y: 3.0 }, "xz swizzle")
-  s3 := a.zyx
-  check(s3 == f32x3{ x: 3.0, y: 2.0, z: 1.0 }, "zyx swizzle")
-  s4 := a.xyxz
-  check(s4 == f32x4{ x: 1.0, y: 2.0, z: 1.0, w: 3.0 }, "xyxz swizzle")
-  calls: i32 = 0
-  once := make_vec3(&calls).zyx
-  check(calls == 1 && once.x == 3.0 && once.y == 2.0 && once.z == 1.0, "swizzle eval once")
-
-  // Integer and f64 vectors + u8x4
-  iv := i32x3{ x: 2, y: -3, z: 4 }
+  // Integer and f64 128-bit vectors
+  iv: i32x4 = [2, -3, 4, 5]
   iv2 := iv * 3 + 1
-  check(iv2.x == 7 && iv2.y == -8 && iv2.z == 13, "i32x3 broadcast")
-  uv := u32x2{ x: 10, y: 20 } + 5
-  check(uv.x == 15 && uv.y == 25, "u32x2 broadcast")
-  dv := f64x3{ x: 1.5, y: 2.5, z: 3.5 } * 2.0
-  check(dv.x == 3.0 && dv.y == 5.0 && dv.z == 7.0, "f64x3 broadcast")
-  rgba := u8x4{ x: 255, y: 128, z: 64, w: 255 }
-  check(rgba.x == 255 && rgba.y == 128 && rgba.z == 64 && rgba.w == 255, "u8x4")
-
-  // core/math Vec2/Vec3/Vec4/Vec2i aliases are unified with <T>x<N>
-  mv: math.Vec3 = a + b
-  check(math.vec3_dot(mv, f32x3{ x: 1.0, y: 0.0, z: 0.0 }) == 5.0, "math.Vec3 == f32x3")
-  v2: math.Vec2 = mv.xy
-  check(v2.x == 5.0 && v2.y == 7.0, "math.Vec2 == f32x2")
-  v4: math.Vec4 = math.Vec4{ x: 1.0, y: 2.0, z: 3.0, w: 4.0 } * 2.0
-  check(v4.w == 8.0 && v4.xyz == f32x3{ x: 2.0, y: 4.0, z: 6.0 }, "math.Vec4 == f32x4")
-  vi: math.Vec2i = i32x2{ x: 3, y: 4 }
-  check(math.vec2i_dot(vi, vi) == 25, "math.Vec2i == i32x2")
-
-  // Address of vector component works
-  px := &pos.x
-  px.* = 99.0
-  check(pos.x == 99.0, "&pos.x")
+  check(iv2 == [7, -8, 13, 16], "i32x4 broadcast")
+  uv: u32x4 = [10, 20, 30, 40] + 5
+  check(uv == [15, 25, 35, 45], "u32x4 broadcast")
+  dv: f64x2 = [1.5, 2.5] * 2.0
+  check(dv == [3.0, 5.0], "f64x2 broadcast")
 
   console.println("PASS vector math")
 }
 '''
 
 ERRORS = [
-    ("swizzle lvalue", "fn main() {\n  v := f32x3{ x: 1.0, y: 2.0, z: 3.0 }\n  v.xy = f32x2{ x: 4.0, y: 5.0 }\n}\n", "not assignable"),
-    ("out of range component", "fn main() {\n  v := f32x2{ x: 1.0, y: 2.0 }\n  _ = v.z\n}\n", "no component 'z'"),
-    ("no rgba alias", "fn main() {\n  v := f32x4{ x: 1.0, y: 2.0, z: 3.0, w: 4.0 }\n  _ = v.r\n}\n", "no component 'r'"),
+    ("removed f32x3", "fn main() {\n  v: f32x3 = [1.0, 2.0, 3.0]\n  _ = v\n}\n", "unknown or invalid local type"),
+    ("removed f32x8", "fn main() {\n  v: f32x8\n  _ = v\n}\n", "unknown or invalid local type"),
+    ("no component field", "fn main() {\n  v: f32x4 = [1.0, 2.0, 3.0, 4.0]\n  _ = v.x\n}\n", "field access requires struct"),
 ]
 
 with tempfile.TemporaryDirectory(prefix='dyn-vector-math-') as tmp:

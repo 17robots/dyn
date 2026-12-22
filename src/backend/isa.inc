@@ -18,28 +18,6 @@ static const unsigned char x86_extended[] = {0, 0, 0, 0, 0, 1, 1, 1};
 static const unsigned char x86_sysv_arguments[] = {7, 6, 2, 1, 8, 9};
 static const unsigned char x86_win64_arguments[] = {1, 2, 8, 9};
 /* Physical registers reserved by the local interval allocator. */
-static int allocation_register(BackendContext *ctx, uint32_t offset) {
-  unsigned low = 0, high = ctx->allocator_local_count;
-  while (low < high) {
-    unsigned mid = low + (high - low) / 2;
-    if (ctx->local_offsets[mid] > offset) low = mid + 1;
-    else high = mid;
-  }
-  return low < ctx->allocator_local_count && ctx->local_offsets[low] == offset
-      ? ctx->allocator_registers[low] : -1;
-}
-static unsigned allocation_hardware(BackendContext *ctx, unsigned r) {
-  return (ctx->a64 ? 19 : 12) + r;
-}
-static unsigned allocation_model(BackendContext *ctx, Reg r) {
-  return ctx->a64 ? a64_reg[r] : x86_code[r] + 8 * x86_extended[r];
-}
-static void allocation_move(BackendContext *ctx, unsigned dest, unsigned source) {
-  if (dest == source) return;
-  if (ctx->a64) { a64_word(ctx, 0xaa0003e0 | source << 16 | dest); return; }
-  byte(ctx, 0x48 | (source >= 8) << 2 | (dest >= 8)); byte(ctx, 0x89);
-  byte(ctx, 0xc0 | (source & 7) << 3 | (dest & 7));
-}
 static unsigned x86_argument_register(BackendContext *ctx, int cls) {
   return ctx->win64 ? x86_win64_arguments[cls] : x86_sysv_arguments[cls];
 }
@@ -177,8 +155,6 @@ static void isa_load(BackendContext *ctx, Reg r, uint32_t offset) {
   if (ctx->t32) { t32_load(ctx, r, offset); return; }
   if (ctx->rv32) { r32_load(ctx, r, offset); return; }
   if (ctx->rv64) { rv_memory(ctx,false,rv_reg[r],8,(int32_t)offset,3,false); return; }
-  int assigned = allocation_register(ctx, offset);
-  if (assigned >= 0) { allocation_move(ctx, allocation_model(ctx, r), allocation_hardware(ctx, (unsigned)assigned)); return; }
   if (ctx->a64) { a64_frame(ctx, A64_LDR, r, offset); return; }
   byte(ctx, x86_extended[r] ? 0x4c : 0x48); byte(ctx, 0x8b); x86_address(ctx, x86_code[r], 5, offset);
 }
@@ -187,8 +163,6 @@ static void isa_store(BackendContext *ctx, Reg r, uint32_t offset) {
   if (ctx->t32) { t32_store(ctx, r, offset); return; }
   if (ctx->rv32) { r32_store(ctx, r, offset); return; }
   if (ctx->rv64) { rv_memory(ctx,true,rv_reg[r],8,(int32_t)offset,3,false); return; }
-  int assigned = allocation_register(ctx, offset);
-  if (assigned >= 0) { allocation_move(ctx, allocation_hardware(ctx, (unsigned)assigned), allocation_model(ctx, r)); return; }
   if (ctx->a64) { a64_frame(ctx, A64_STR, r, offset); return; }
   byte(ctx, x86_extended[r] ? 0x4c : 0x48); byte(ctx, 0x89); x86_address(ctx, x86_code[r], 5, offset);
 }
@@ -197,7 +171,6 @@ static void isa_lea(BackendContext *ctx, Reg r, uint32_t offset) {
   if (ctx->t32) { t32_lea(ctx, r, offset); return; }
   if (ctx->rv32) { r32_lea(ctx, r, offset); return; }
   if (ctx->rv64) { rv_address(ctx,rv_reg[r],8,(int32_t)offset); return; }
-  if (allocation_register(ctx, offset) >= 0) { ctx->text.failed = true; return; }
   if (ctx->a64) { a64_frame(ctx, A64_ADD, r, offset); return; }
   byte(ctx, x86_extended[r] ? 0x4c : 0x48); byte(ctx, 0x8d); x86_address(ctx, x86_code[r], 5, offset);
 }
@@ -253,15 +226,6 @@ static void isa_pop(BackendContext *ctx, Reg r) {
   byte(ctx, 0x58 + x86_code[r]);
 }
 /* reg <- the value `slot` pushes below the top, x86-64 short displacement form. */
-static void isa_peek_short(BackendContext *ctx, Reg r, unsigned slot) {
-  if (ctx->t32) { t32_peek(ctx, r, slot); return; }
-  if (ctx->rv32) { r32_peek(ctx, r, slot); return; }
-  if (ctx->rv64) { rv_memory(ctx,false,rv_reg[r],2,(uint64_t)slot*16,3,false); return; }
-  if (ctx->a64) { a64_sp_offset(ctx, A64_LDR, a64_reg[r], slot * 16); return; }
-  byte(ctx, x86_extended[r] ? 0x4c : 0x48); byte(ctx, 0x8b);
-  if (!slot) { byte(ctx, 0x04 | x86_code[r] << 3); byte(ctx, 0x24); return; }
-  byte(ctx, 0x44 | x86_code[r] << 3); byte(ctx, 0x24); byte(ctx, slot * 8);
-}
 /* reg <- the 64-bit value pushed `slot` pushes before the top (slot 0 is the top). */
 static void isa_peek(BackendContext *ctx, Reg r, unsigned slot) {
   if (ctx->t32) { t32_peek(ctx, r, slot); return; }
@@ -316,20 +280,6 @@ static void isa_compare(BackendContext *ctx, Reg left, Reg right) {
   byte(ctx, 0x48 | x86_extended[right] << 2 | x86_extended[left]); byte(ctx, 0x39);
   byte(ctx, 0xc0 | x86_code[right] << 3 | x86_code[left]);
 }
-static void isa_compare_frame(BackendContext *ctx, uint32_t offset) {
-  if (ctx->t32) { t32_compare_frame(ctx, offset); return; }
-  if (ctx->rv32) { r32_compare_frame(ctx, offset); return; }
-  if (ctx->rv64) { rv_memory(ctx,false,6,8,(int32_t)offset,3,false);rv_compare(ctx,10,6); return; }
-  int assigned = allocation_register(ctx, offset);
-  if (assigned >= 0) {
-    unsigned reg = allocation_hardware(ctx, (unsigned)assigned);
-    if (ctx->a64) a64_word(ctx, 0xeb00001f | reg << 16);
-    else { CODE(0x4c, 0x39); byte(ctx, 0xc0 | (reg & 7) << 3); }
-    return;
-  }
-  if (ctx->a64) { a64_frame(ctx, A64_LDR, R_C, offset); a64_word(ctx, 0xeb00001f | a64_reg[R_C] << 16 | a64_reg[R_A] << 5); return; }
-  CODE(0x48, 0x3b, 0x85); word(ctx, offset);
-}
 static void isa_set(BackendContext *ctx, Cond condition) {
   if (ctx->t32) { t32_set(ctx, condition); return; }
   if (ctx->rv32) { r32_set(ctx, condition); return; }
@@ -345,7 +295,6 @@ static void isa_trap(BackendContext *ctx) {
 }
 /* Relocated references. x86-64 uses RIP-relative forms; AArch64 uses adrp pairs. */
 static void isa_call_symbol(BackendContext *ctx, unsigned symbol) {
-  if (ctx->holding) ctx->text.failed = true; /* R9 would not survive the call */
   if (ctx->t32) { t32_call(ctx,symbol); return; }
   if (ctx->rv64 || ctx->rv32) { rv_call(ctx,symbol); return; }
   if (ctx->a64) { relocate(ctx, symbol, R_AARCH64_CALL26, 0); a64_word(ctx, 0x94000000); return; }
@@ -592,11 +541,6 @@ static void isa_tls_address_reg(BackendContext *ctx, unsigned d, unsigned symbol
   relocate(ctx, symbol, R_X86_64_TPOFF32, 0);
   word(ctx, 0);
 }
-static void isa_tls_address(BackendContext *ctx, Reg r, unsigned symbol) {
-  if (ctx->rv64) { isa_tls_address_reg(ctx, rv_reg[r], symbol); return; }
-  if (ctx->a64) { isa_tls_address_reg(ctx, a64_reg[r], symbol); return; }
-  isa_tls_address_reg(ctx, (unsigned)(x86_code[r] + (x86_extended[r] ? 8 : 0)), symbol);
-}
 /* Panic message arguments: pointer and length in the first two argument registers. */
 static void isa_string_arguments(BackendContext *ctx, size_t offset, size_t length) {
   if (ctx->t32) { t32_string_arguments(ctx, offset, length); return; }
@@ -671,72 +615,10 @@ static void isa_store_value(BackendContext *ctx, unsigned bits) {
 }
 /* R10 <- exactly `size` bytes at [R11 + offset], zero-extended. Never reads past
    the object, even when it ends at a page boundary. */
-static void isa_load_chunk(BackendContext *ctx, unsigned offset, unsigned size) {
-  if (ctx->t32) { t32_load_chunk(ctx, offset, size); return; }
-  if (ctx->rv32) { r32_load_chunk(ctx, offset, size); return; }
-  if (ctx->rv64) { rv_load_chunk(ctx,offset,size); return; }
-  if (ctx->a64) {
-    unsigned base = a64_reg[R_11];
-    if (offset) { a64_immediate(ctx, A64_SCRATCH, offset); a64_word(ctx, 0x8b000000 | A64_SCRATCH << 16 | base << 5 | A64_SCRATCH); base = A64_SCRATCH; }
-    if (size == 8) { a64_word(ctx, 0xf9400000 | base << 5 | a64_reg[R_10]); return; }
-    a64_immediate(ctx, a64_reg[R_10], 0);
-    for (unsigned i = 0; i < size; ++i) {
-      a64_word(ctx, 0x39400000 | i << 10 | base << 5 | A64_SCRATCH2); /* ldrb w17, [base, #i] */
-      a64_word(ctx, 0xaa000000 | A64_SCRATCH2 << 16 | (i * 8) << 10 | a64_reg[R_10] << 5 | a64_reg[R_10]); /* orr x11, x11, x17, lsl #8i */
-    }
-    return;
-  }
-  if (size==8) { CODE(0x4d,0x8b); x86_address(ctx, 10, 3, offset); return; } /* mov r10, [r11+offset] */
-  CODE(0x45,0x31,0xd2);
-  for (unsigned i=0;i<size;++i) {
-    CODE(0x4d,0x0f,0xb6); x86_address(ctx, 8, 3, offset+i); /* movzx r8, byte [r11+offset+i] */
-    if (i) { CODE(0x49,0xc1,0xe0); byte(ctx, i*8); }
-    CODE(0x4d,0x09,0xc2);
-  }
-}
 /* Flags from A & mask, for alignment tests. mask is 2^k - 1. */
-static void isa_test_mask(BackendContext *ctx, uint32_t mask) {
-  if (ctx->t32) { t32_test_mask(ctx, mask); return; }
-  if (ctx->rv32) { r32_test_mask(ctx, mask); return; }
-  if (ctx->rv64) { rv_imm(ctx,6,mask);rv_r(ctx,0x33,6,10,6,7,0);rv_compare(ctx,6,0); return; }
-  if (ctx->a64) {
-    unsigned ones = 0; while (mask >> ones & 1) ++ones;
-    a64_word(ctx, 0xf240001f | (ones - 1) << 10 | a64_reg[R_A] << 5); /* tst x0, #mask */
-    return;
-  }
-  if (mask < 256) { CODE(0xa8); byte(ctx, (uint8_t)mask); return; } /* test al, mask */
-  CODE(0x48,0xa9); word(ctx, mask);
-}
 /* Flags from reg compared with a small signed immediate. */
-static void isa_compare_small(BackendContext *ctx, Reg r, int value) {
-  if (ctx->t32) { t32_compare_small(ctx, r, value); return; }
-  if (ctx->rv32) { r32_compare_small(ctx, r, value); return; }
-  if (ctx->rv64) { rv_imm(ctx,6,(uint64_t)(int64_t)value);rv_compare(ctx,rv_reg[r],6); return; }
-  if (ctx->a64) {
-    if (value < 0) a64_word(ctx, 0xb100001f | (unsigned)(-value) << 10 | a64_reg[r] << 5); /* cmn */
-    else a64_word(ctx, 0xf100001f | (unsigned)value << 10 | a64_reg[r] << 5);
-    return;
-  }
-  byte(ctx, x86_extended[r] ? 0x49 : 0x48); byte(ctx, 0x83); byte(ctx, 0xf8 | x86_code[r]); byte(ctx, (unsigned)value & 0xff);
-}
 /* Compares A with a 64-bit constant without loading it into a register.
    Returns false when the constant has no immediate form on this target. */
-static bool isa_compare_immediate(BackendContext *ctx, uint64_t value) {
-  if (ctx->t32) return t32_compare_immediate(ctx, value);
-  if (ctx->rv32) return r32_compare_immediate(ctx, value);
-  int64_t n = (int64_t)value;
-  if (ctx->rv64) { rv_imm(ctx, 6, value); rv_compare(ctx, rv_reg[R_A], 6); return true; }
-  if (ctx->a64) {
-    if (n < -4095 || n > 4095) return false;
-    isa_compare_small(ctx, R_A, (int)n);
-    return true;
-  }
-  if (n == 0) { isa_test(ctx, R_A); return true; }
-  if (n >= -128 && n <= 127) { isa_compare_small(ctx, R_A, (int)n); return true; }
-  if (n < INT32_MIN || n > INT32_MAX) return false;
-  CODE(0x48, 0x3d); word(ctx, (uint32_t)n); /* cmp rax, imm32 */
-  return true;
-}
 /* A <- A / C or A % C; the caller has already checked the divisor. */
 static void isa_divide(BackendContext *ctx, bool sign, bool remainder) {
   if (ctx->t32) { t32_divide(ctx, sign, remainder); return; }
@@ -790,22 +672,6 @@ static void isa_alu(BackendContext *ctx, int op, Reg to, Reg from) {
   byte(ctx, 0xc0 | x86_code[from] << 3 | x86_code[to]);
 }
 /* A <- A + unsigned 32-bit immediate (address offsets). */
-static void isa_add_immediate(BackendContext *ctx, uint32_t n) {
-  if (ctx->t32) { t32_add_immediate(ctx, n); return; }
-  if (ctx->rv32) { r32_add_immediate(ctx, n); return; }
-  if (ctx->rv64) { rv_address(ctx,10,10,n); return; }
-  if (ctx->a64) {
-    if (n < 4096) { a64_word(ctx, 0x91000000 | n << 10 | a64_reg[R_A] << 5 | a64_reg[R_A]); return; }
-    a64_immediate(ctx, A64_SCRATCH, n);
-    a64_word(ctx, 0x8b000000 | A64_SCRATCH << 16 | a64_reg[R_A] << 5 | a64_reg[R_A]);
-    return;
-  }
-  /* add rax,imm32 sign-extends; large heap field offsets are unsigned. */
-  while (n > INT32_MAX) { CODE(0x48,0x05); word(ctx, INT32_MAX); n -= INT32_MAX; }
-  if (!n) return;
-  if (n < 128) { CODE(0x48,0x83,0xc0); byte(ctx, (uint8_t)n); return; }
-  CODE(0x48,0x05); word(ctx, n);
-}
 /* reg <- reg * unsigned 32-bit immediate (element scaling; cannot overflow after bounds checks). */
 static void isa_scale(BackendContext *ctx, Reg r, uint32_t n) {
   if (ctx->t32) { t32_scale(ctx, r, n); return; }
@@ -854,13 +720,6 @@ static Reg isa_argument(BackendContext *ctx, unsigned n) {
 static unsigned isa_slot(BackendContext *ctx) {
   if (ctx->rv64 || ctx->rv32 || ctx->t32) { return 16; } return ctx->a64 ? 16 : 8; }
 /* A <- small unsigned immediate (x86-64 uses the 32-bit form). */
-static void isa_small_immediate(BackendContext *ctx, Reg r, uint32_t n) {
-  if (ctx->t32) { t32_small_immediate(ctx, r, n); return; }
-  if (ctx->rv32) { r32_small_immediate(ctx, r, n); return; }
-  if (ctx->rv64) { rv_imm(ctx,rv_reg[r],n); return; }
-  if (ctx->a64) { a64_immediate(ctx, a64_reg[r], n); return; }
-  byte(ctx, 0xb8 + x86_code[r]); word(ctx, n);
-}
 /* Argument register `cls` (GP index, or 8 + FP index) <- stack slot at byte offset. */
 static void isa_argument_load(BackendContext *ctx, int cls, uint32_t offset) {
   if (ctx->t32) { t32_argument_load(ctx, cls, offset); return; }
@@ -908,12 +767,6 @@ static void isa_stack_store(BackendContext *ctx, uint32_t from, uint32_t to, uin
   x86_memory(ctx, 0x89, 0, 4, to);
 }
 /* Hidden result pointer argument: RDI on SysV, RCX on Microsoft x64, X8 on AArch64. */
-static void isa_result_pointer(BackendContext *ctx, uint32_t offset) {
-  if (ctx->t32) { t32_result_pointer(ctx,offset); return; }
-  if (ctx->rv64 || ctx->rv32) { rv_address(ctx,10,8,(int32_t)offset); return; }
-  if (ctx->a64) { a64_frame_address(ctx, 8, (int32_t)offset); return; }
-  x86_memory(ctx, 0x8d, ctx->win64 ? 1 : 7, 5, offset);
-}
 /* Call the address stored at [SP + offset]. */
 static void isa_call_stack(BackendContext *ctx, uint32_t offset) {
   if (ctx->t32) { t32_call_stack(ctx, offset); return; }
@@ -934,29 +787,8 @@ static void isa_a_to_float(BackendContext *ctx) {
   CODE(0x66,0x48,0x0f,0x6e,0xc0);
 }
 /* Flags from A compared with the top of the expression stack. */
-static void isa_compare_top(BackendContext *ctx) {
-  if (ctx->t32) { t32_compare_top(ctx); return; }
-  if (ctx->rv32) { r32_compare_top(ctx); return; }
-  if (ctx->rv64) { rv_memory(ctx,false,6,2,0,3,false);rv_compare(ctx,10,6); return; }
-  if (ctx->a64) { a64_word(ctx, 0xf94003f0); a64_word(ctx, 0xeb10001f); return; } /* ldr x16, [sp]; cmp x0, x16 */
-  CODE(0x48,0x3b,0x04,0x24);
-}
 /* D <- [A + 8]; A <- [A]: load a two-word descriptor. */
-static void isa_load_descriptor(BackendContext *ctx, DynType type) {
-  if (ctx->t32) { t32_load_descriptor(ctx, type == DYN_TYPE_ANY); return; }
-  if (ctx->rv32) { r32_load_descriptor(ctx, type == DYN_TYPE_ANY); return; }
-  if (ctx->rv64) { rv_memory(ctx,false,11,10,8,3,false);rv_memory(ctx,false,10,10,0,3,false); return; }
-  if (ctx->a64) { a64_word(ctx, 0xa9400400); return; } /* ldp x0, x1, [x0] */
-  CODE(0x48,0x8b,0x50,8,0x48,0x8b,0x00);
-}
 /* [R11] <- A, [R11 + 8] <- D. */
-static void isa_store_descriptor(BackendContext *ctx, DynType type) {
-  if (ctx->t32) { t32_store_descriptor(ctx, type == DYN_TYPE_ANY); return; }
-  if (ctx->rv32) { r32_store_descriptor(ctx, type == DYN_TYPE_ANY); return; }
-  if (ctx->rv64) { rv_memory(ctx,true,10,16,0,3,false);rv_memory(ctx,true,11,16,8,3,false); return; }
-  if (ctx->a64) { a64_word(ctx, 0xa9000400 | a64_reg[R_11] << 5); return; } /* stp x0, x1, [x12] */
-  CODE(0x49,0x89,0x03,0x49,0x89,0x53,8);
-}
 /* dyn_syscall6(a, b, c, d, e, f, number): seven pushed values, first pushed first. */
 static void isa_int_to_float(BackendContext *ctx, bool f32, bool unsigned64) {
   if (ctx->t32) { t32_int_to_float(ctx, f32, unsigned64); return; }
@@ -1194,42 +1026,12 @@ static Cond isa_overflow_condition(BackendContext *ctx, int op, bool sign) {
   return op == ALU_ADD ? CC_NO_CARRY : CC_AE; /* subtraction succeeds without a borrow */
 }
 /* [DI + offset] <- the low `bytes` bytes of R10, without touching later bytes. */
-static void isa_store_chunk(BackendContext *ctx, unsigned offset, unsigned bytes) {
-  if (ctx->t32) { t32_store_chunk(ctx, offset, bytes); return; }
-  if (ctx->rv32) { r32_store_chunk(ctx, offset, bytes); return; }
-  if (ctx->rv64) { rv_store_chunk(ctx,offset,bytes); return; }
-  if (ctx->a64) {
-    unsigned base = a64_reg[R_DI];
-    if (offset) { a64_immediate(ctx, A64_SCRATCH, offset); a64_word(ctx, 0x8b000000 | A64_SCRATCH << 16 | base << 5 | A64_SCRATCH); base = A64_SCRATCH; }
-    if (bytes == 8) { a64_word(ctx, 0xf9000000 | base << 5 | a64_reg[R_10]); return; }
-    for (unsigned j = 0; j < bytes; ++j) {
-      a64_word(ctx, 0x39000000 | j << 10 | base << 5 | a64_reg[R_10]); /* strb w11, [base, #j] */
-      if (j + 1 < bytes) a64_word(ctx, 0xd348fc00 | a64_reg[R_10] << 5 | a64_reg[R_10]); /* lsr x11, x11, #8 */
-    }
-    return;
-  }
-  if (bytes==8) { CODE(0x4c,0x89); x86_address(ctx, 10, 7, offset); return; } /* mov [rdi+offset], r10 */
-  for (unsigned j=0;j<bytes;++j) {
-    CODE(0x44,0x88); x86_address(ctx, 10, 7, offset+j); /* mov [rdi+offset+j], r10b */
-    if (j+1<bytes) CODE(0x49,0xc1,0xea,8);
-  }
-}
-static void allocation_preserve(BackendContext *ctx, bool restore) {
-  for (unsigned r = 0; r < 4; ++r) {
-    if (!(ctx->allocator_used & (1u << r))) continue;
-    unsigned reg = allocation_hardware(ctx, r);
-    if (ctx->a64) a64_frame_raw(ctx, restore ? A64_LDR : A64_STR, reg, ctx->allocator_save[r]);
-    else x86_memory(ctx, restore ? 0x8b : 0x89, reg, 5, ctx->allocator_save[r]);
-  }
-}
 /* Function epilogue: restore the caller frame and return. */
 static void isa_return(BackendContext *ctx) {
   if (ctx->t32) { t32_return(ctx); return; }
   if (ctx->rv32) { r32_return(ctx); return; }
   if (ctx->rv64) { rv_return(ctx); return; }
-  allocation_preserve(ctx, true);
-  if (ctx->has_canary) tree_record_canary_fail(ctx, canary_emit_check(ctx));
-  if (ctx->dwarf && !backend_dwarf_epilogue(ctx->dwarf,ctx->text.n)) ctx->text.failed=true;
+  if (ctx->dwarf && !tree_dwarf_epilogue(ctx, ctx->text.n)) ctx->text.failed=true;
   if (ctx->a64) {
     if (ctx->winarm64) {
       if (!ctx->unwind_frame_count || ctx->arm_epilogue_count >= 8*ctx->symbol_capacity) ctx->text.failed=true;
@@ -1248,7 +1050,7 @@ static void isa_return(BackendContext *ctx) {
 static void isa_enter(BackendContext *ctx) {
   if (ctx->bare_stack_checks) {
     bare_stack_check(ctx,ctx->frame_bytes + (ctx->t32 ? T32_PUSHED + 64 + 128 : ctx->rv32 ? 16 + R32_SAVED + 128 : 16 + 128));
-    if (ctx->dwarf && !backend_dwarf_prologue(ctx->dwarf,ctx->text.n)) ctx->text.failed=true;
+    if (ctx->dwarf && !tree_dwarf_prologue(ctx, ctx->text.n)) ctx->text.failed=true;
   }
   if (ctx->t32) { t32_enter(ctx); return; }
   if (ctx->rv32) { r32_enter(ctx); return; }
@@ -1273,9 +1075,7 @@ static void isa_enter(BackendContext *ctx) {
       ctx->unwind_frames[ctx->unwind_frame_count-1][1]=(uint32_t)ctx->text.n-ctx->unwind_frames[ctx->unwind_frame_count-1][0];
     } else {
       a64_unix_stack_alloc(ctx, ctx->frame_bytes);
-      if (ctx->has_canary) canary_emit_prologue(ctx);
     }
-    allocation_preserve(ctx, false);
     return;
   }
   if (ctx->win64) {
@@ -1297,8 +1097,6 @@ static void isa_enter(BackendContext *ctx) {
   }
   CODE(0x55, 0x48, 0x89, 0xe5);
   x86_unix_stack_alloc(ctx, ctx->frame_bytes);
-  if (ctx->has_canary) canary_emit_prologue(ctx);
-  allocation_preserve(ctx, false);
 }
 /* [A, A + size) <- 0. */
 static void isa_zero_fill(BackendContext *ctx, uint32_t size) {
@@ -1406,63 +1204,10 @@ static void isa_copy(BackendContext *ctx, uint32_t size) {
 }
 /* Copy size bytes from A to the popped destination when the two cannot
    overlap, as when A is constant data. */
-static void isa_copy_disjoint(BackendContext *ctx, uint32_t size) {
-  if (ctx->rv32 || ctx->t32) { isa_copy(ctx, size); return; }
-  if (ctx->rv64 || ctx->a64 || size > 64) { isa_copy(ctx, size); return; }
-  isa_move(ctx, R_SI, R_A); isa_pop(ctx, R_DI);
-  x86_copy_words(ctx, size, false);
-}
 /* A <- A + delta (delta is 1 or -1); loop counters never overflow here. */
-static void isa_step(BackendContext *ctx, int delta) {
-  if (ctx->t32) { t32_step(ctx, delta); return; }
-  if (ctx->rv32) { r32_step(ctx, delta); return; }
-  if (ctx->rv64) { rv_i(ctx,0x13,10,10,delta,0); return; }
-  if (ctx->a64) { a64_word(ctx, (delta > 0 ? 0x91000400 : 0xd1000400)); return; }
-  CODE(0x48,0xff); byte(ctx, delta > 0 ? 0xc0 : 0xc8);
-}
 /* A <- A + [FP + offset]. */
-static void isa_add_frame(BackendContext *ctx, uint32_t offset) {
-  if (ctx->t32) { t32_add_frame(ctx, offset); return; }
-  if (ctx->rv32) { r32_add_frame(ctx, offset); return; }
-  if (ctx->rv64) { rv_memory(ctx,false,6,8,(int32_t)offset,3,false);rv_r(ctx,0x33,10,10,6,0,0); return; }
-  int assigned = allocation_register(ctx, offset);
-  if (assigned >= 0) {
-    unsigned reg = allocation_hardware(ctx, (unsigned)assigned);
-    if (ctx->a64) a64_word(ctx, 0x8b000000 | reg << 16);
-    else { CODE(0x4c, 0x01); byte(ctx, 0xc0 | (reg & 7) << 3); }
-    return;
-  }
-  if (ctx->a64) { a64_frame_raw(ctx, A64_LDR, A64_SCRATCH, offset); a64_word(ctx, 0x8b100000); return; }
-  CODE(0x48,0x03,0x85); word(ctx, offset);
-}
 /* Save the hidden result pointer register on entry. */
-static void isa_store_result_pointer(BackendContext *ctx, uint32_t offset) {
-  if (ctx->t32) { t32_store_result_pointer(ctx, offset); return; }
-  if (ctx->rv32) { r32_store_result_pointer(ctx, offset); return; }
-  if (ctx->rv64) { rv_memory(ctx,true,10,8,(int32_t)offset,3,false); return; }
-  if (ctx->a64) { a64_frame_raw(ctx, A64_STR, 8, offset); return; }
-  x86_memory(ctx, 0x89, ctx->win64 ? 1 : 7, 5, offset);
-}
 /* [FP + offset] <- incoming argument register cls (GP index or 8 + FP index). */
-static void isa_store_argument(BackendContext *ctx, int cls, uint32_t offset) {
-  if (ctx->t32) { t32_store_argument(ctx, cls, offset); return; }
-  if (ctx->rv32) { r32_store_argument(ctx, cls, offset); return; }
-  if (ctx->rv64) { rv_memory(ctx,false,6,2,cls>=8?64+(cls%8)*8:cls*8,3,false);rv_memory(ctx,true,6,8,(int32_t)offset,3,false); return; }
-  int assigned = allocation_register(ctx, offset);
-  if (assigned >= 0) {
-    if (cls >= 8) { ctx->text.failed = true; return; }
-    allocation_move(ctx, allocation_hardware(ctx, (unsigned)assigned),
-                    ctx->a64 ? (unsigned)cls : x86_argument_register(ctx, cls));
-    return;
-  }
-  if (ctx->a64) {
-    if (cls >= 8) { a64_word(ctx, 0x9e660000 | (unsigned)(cls - 8) << 5 | A64_SCRATCH); a64_frame_raw(ctx, A64_STR, A64_SCRATCH, offset); }
-    else a64_frame_raw(ctx, A64_STR, (unsigned)cls, offset);
-    return;
-  }
-  if (cls>=8) { CODE(0x66,0x48,0x0f,0x7e); byte(ctx, 0xc0+8*(unsigned)(cls-8)); CODE(0x48,0x89,0x85); word(ctx, offset); return; }
-  x86_memory(ctx, 0x89, x86_argument_register(ctx, cls), 5, offset);
-}
 /* A <- incoming argument register cls. */
 static void isa_argument_to_a(BackendContext *ctx, int cls) {
   if (ctx->t32) { t32_argument_to_a(ctx, cls); return; }
@@ -1477,19 +1222,4 @@ static void isa_argument_to_a(BackendContext *ctx, int cls) {
   unsigned reg = x86_argument_register(ctx, cls); /* mov rax, reg */
   byte(ctx, 0x48 | (reg >= 8) << 2); byte(ctx, 0x89); byte(ctx, 0xc0 | (reg & 7) << 3);
 }
-/* Run-once flag at [A]: branch (returned slot) when already set, else set it. */
-static size_t isa_once(BackendContext *ctx) {
-  if (ctx->t32) return t32_once(ctx);
-  if (ctx->rv32) return r32_once(ctx);
-  if (ctx->rv64) { rv_memory(ctx,false,6,10,0,4,false);rv_compare(ctx,6,0);size_t done=rv_branch(ctx,CC_NE);rv_imm(ctx,6,1);rv_memory(ctx,true,6,10,0,0,false);return done; }
-  if (ctx->a64) {
-    a64_word(ctx, 0x39400010); /* ldrb w16, [x0] */
-    a64_word(ctx, 0x7100021f); /* cmp w16, #0 */
-    size_t done = a64_branch(ctx, CC_NE);
-    a64_word(ctx, 0x52800030); /* mov w16, #1 */
-    a64_word(ctx, 0x39000010); /* strb w16, [x0] */
-    return done;
-  }
-  CODE(0x80,0x38,0,0x0f,0x85); size_t done=ctx->text.n; word(ctx,0); CODE(0xc6,0x00,1);
-  return done;
-}
+

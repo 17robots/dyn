@@ -244,18 +244,42 @@ static bool el_block_scan(const DynAstProgram *a, uint32_t start, uint32_t count
   for (uint32_t i = 0; i < count; ++i) {
     const DynAstStmt *st = &a->statements[a->children[start + i]];
     if (st->kind == DYN_STMT_FAIL) needs = true;
-    if (st->kind == DYN_STMT_ERRDEFER) { needs = true; *has_errdefer = true; }
-    if (st->kind == DYN_STMT_CASE && st->expression != DYN_NO_EXPR &&
-        type_is_error_union(a, a->expressions[st->expression].type))
+    else if (st->kind == DYN_STMT_ERRDEFER) {
       needs = true;
-    if (el_expr_scan(a, st->expression, has_errdefer, instrument_race, depth + 1)) needs = true;
-    if (el_expr_scan(a, st->target, has_errdefer, instrument_race, depth + 1)) needs = true;
-    if (el_block_scan(a, st->body_start, st->body_count, has_errdefer, instrument_race, depth + 1)) needs = true;
-    if (el_block_scan(a, st->else_start, st->else_count, has_errdefer, instrument_race, depth + 1)) needs = true;
+      if (has_errdefer) *has_errdefer = true;
+    } else if (st->kind == DYN_STMT_CASE && st->expression != DYN_NO_EXPR &&
+               type_is_error_union(a, a->expressions[st->expression].type)) {
+      needs = true;
+    }
+    if (needs && (!has_errdefer || *has_errdefer)) return true;
+    if (st->expression != DYN_NO_EXPR &&
+        el_expr_scan(a, st->expression, has_errdefer, instrument_race, depth + 1)) {
+      needs = true;
+      if (!has_errdefer || *has_errdefer) return true;
+    }
+    if (st->target != DYN_NO_EXPR &&
+        el_expr_scan(a, st->target, has_errdefer, instrument_race, depth + 1)) {
+      needs = true;
+      if (!has_errdefer || *has_errdefer) return true;
+    }
+    if (st->body_count &&
+        el_block_scan(a, st->body_start, st->body_count, has_errdefer, instrument_race, depth + 1)) {
+      needs = true;
+      if (!has_errdefer || *has_errdefer) return true;
+    }
+    if (st->else_count &&
+        el_block_scan(a, st->else_start, st->else_count, has_errdefer, instrument_race, depth + 1)) {
+      needs = true;
+      if (!has_errdefer || *has_errdefer) return true;
+    }
     if (st->kind == DYN_STMT_CASE) {
       for (uint32_t j = 0; j < st->case_arm_count; ++j) {
         const DynAstCaseArm *arm = &a->case_arms[st->case_arm_start + j];
-        if (el_block_scan(a, arm->body_start, arm->body_count, has_errdefer, instrument_race, depth + 1)) needs = true;
+        if (arm->body_count &&
+            el_block_scan(a, arm->body_start, arm->body_count, has_errdefer, instrument_race, depth + 1)) {
+          needs = true;
+          if (!has_errdefer || *has_errdefer) return true;
+        }
       }
     }
   }
@@ -294,35 +318,75 @@ static bool el_expr_scan(const DynAstProgram *a, DynExprId id, bool *has_errdefe
   if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 512) return false;
   const DynAstExpr *e = &a->expressions[id];
   bool needs = false;
-  if (e->kind == DYN_EXPR_TRY || e->kind == DYN_EXPR_CATCH || e->kind == DYN_EXPR_TAKE ||
-      e->kind == DYN_EXPR_IF || e->kind == DYN_EXPR_CASE ||
-      e->kind == DYN_EXPR_TIE || e->kind == DYN_EXPR_RACE_SYNC) needs = true;
-  if (e->kind == DYN_EXPR_FIELD && e->left != DYN_NO_EXPR &&
-      dyn_type_is_simd(a->expressions[e->left].type)) needs = true;
-  if (e->kind == DYN_EXPR_BINARY && (e->op == DYN_OP_EQ || e->op == DYN_OP_NE) &&
-      e->left != DYN_NO_EXPR && a->expressions[e->left].type == DYN_TYPE_STRING) needs = true;
-  if (e->kind == DYN_EXPR_CONVERT && type_is_error_union(a, e->type)) needs = true;
-  if (e->kind == DYN_EXPR_BINARY && e->enum_match) needs = true;
-  if (el_is_mixed_sign_cmp(a, e)) needs = true;
-  if (instrument_race) {
-    if (e->kind == DYN_EXPR_GLOBAL && e->integer < a->global_count &&
-        !a->globals[e->integer].is_const && e->type != DYN_TYPE_ERROR) needs = true;
-    if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF && e->left != DYN_NO_EXPR) needs = true;
-    if (e->kind == DYN_EXPR_FIELD && e->left != DYN_NO_EXPR &&
-        dyn_type_is_pointer(a->expressions[e->left].type)) needs = true;
-    if (e->kind == DYN_EXPR_INDEX && e->left != DYN_NO_EXPR && e->right != DYN_NO_EXPR &&
-        dyn_type_is_slice(a->expressions[e->left].type)) needs = true;
+  switch (e->kind) {
+  case DYN_EXPR_TRY:
+  case DYN_EXPR_CATCH:
+  case DYN_EXPR_TAKE:
+  case DYN_EXPR_IF:
+  case DYN_EXPR_CASE:
+  case DYN_EXPR_TIE:
+  case DYN_EXPR_RACE_SYNC:
+    needs = true;
+    break;
+  case DYN_EXPR_BINARY:
+    if (e->enum_match ||
+        ((e->op == DYN_OP_EQ || e->op == DYN_OP_NE) &&
+         e->left != DYN_NO_EXPR && a->expressions[e->left].type == DYN_TYPE_STRING) ||
+        el_is_mixed_sign_cmp(a, e))
+      needs = true;
+    break;
+  case DYN_EXPR_CONVERT:
+    if (type_is_error_union(a, e->type)) needs = true;
+    break;
+  case DYN_EXPR_GLOBAL:
+    if (instrument_race && e->integer < a->global_count &&
+        !a->globals[e->integer].is_const && e->type != DYN_TYPE_ERROR)
+      needs = true;
+    break;
+  case DYN_EXPR_UNARY:
+    if (instrument_race && e->op == DYN_OP_DEREF && e->left != DYN_NO_EXPR) needs = true;
+    break;
+  case DYN_EXPR_FIELD:
+    if (instrument_race && e->left != DYN_NO_EXPR &&
+        dyn_type_is_pointer(a->expressions[e->left].type))
+      needs = true;
+    break;
+  case DYN_EXPR_INDEX:
+    if (instrument_race && e->left != DYN_NO_EXPR && e->right != DYN_NO_EXPR &&
+        dyn_type_is_slice(a->expressions[e->left].type))
+      needs = true;
+    break;
+  default:
+    break;
   }
-  if (el_expr_scan(a, e->left, has_errdefer, instrument_race, depth + 1)) needs = true;
-  if (el_expr_scan(a, e->right, has_errdefer, instrument_race, depth + 1)) needs = true;
-  if (e->kind == DYN_EXPR_SLICE) {
-    if (el_expr_scan(a, (DynExprId)e->integer, has_errdefer, instrument_race, depth + 1)) needs = true;
+  if (needs && (!has_errdefer || *has_errdefer)) return true;
+  if (e->left != DYN_NO_EXPR &&
+      el_expr_scan(a, e->left, has_errdefer, instrument_race, depth + 1)) {
+    needs = true;
+    if (!has_errdefer || *has_errdefer) return true;
+  }
+  if (e->right != DYN_NO_EXPR &&
+      el_expr_scan(a, e->right, has_errdefer, instrument_race, depth + 1)) {
+    needs = true;
+    if (!has_errdefer || *has_errdefer) return true;
+  }
+  if (e->kind == DYN_EXPR_SLICE && (DynExprId)e->integer != DYN_NO_EXPR &&
+      el_expr_scan(a, (DynExprId)e->integer, has_errdefer, instrument_race, depth + 1)) {
+    needs = true;
+    if (!has_errdefer || *has_errdefer) return true;
   }
   if (dyn_expr_has_block(e)) {
-    if (el_block_scan(a, e->item_start, e->item_count, has_errdefer, instrument_race, depth + 1)) needs = true;
+    if (e->item_count &&
+        el_block_scan(a, e->item_start, e->item_count, has_errdefer, instrument_race, depth + 1)) {
+      needs = true;
+      if (!has_errdefer || *has_errdefer) return true;
+    }
   } else if (e->kind != DYN_EXPR_OFFSET) {
     for (uint32_t i = 0; i < e->item_count; ++i)
-      if (el_expr_scan(a, a->items[e->item_start + i].expression, has_errdefer, instrument_race, depth + 1)) needs = true;
+      if (el_expr_scan(a, a->items[e->item_start + i].expression, has_errdefer, instrument_race, depth + 1)) {
+        needs = true;
+        if (!has_errdefer || *has_errdefer) return true;
+      }
   }
   return needs;
 }
@@ -394,34 +458,6 @@ static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint
   if (id == DYN_NO_EXPR || el->oom) return id;
   DynAstProgram *a = el->a;
   DynAstExpr copy = a->expressions[id];
-  if (copy.kind == DYN_EXPR_FIELD && copy.left != DYN_NO_EXPR &&
-      dyn_type_is_simd(a->expressions[copy.left].type)) {
-    DynExprId base = el_lower_expr(el, copy.left, pre, loop_depth);
-    DynType base_t = a->expressions[base].type;
-    DynType elem_t = dyn_simd_elem(base_t);
-    uint32_t lanes = (uint32_t)(copy.integer & 0xfu);
-    if (a->expressions[base].kind != DYN_EXPR_NAME && a->expressions[base].kind != DYN_EXPR_GLOBAL)
-      base = el_hoist_val(el, base, pre, loop_depth);
-    if (!reserve_reflection_items(a, lanes)) { el->oom = true; return id; }
-    uint32_t start = (uint32_t)a->item_count;
-    a->item_count += lanes;
-    for (uint32_t i = 0; i < lanes; ++i) {
-      uint64_t lane = (copy.integer >> (4u * (i + 1u))) & 0xfu;
-      DynExprId idx = sema_push_expr(a, (DynAstExpr){
-          .kind = DYN_EXPR_INT, .type = DYN_TYPE_USIZE,
-          .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
-          .integer = lane, .span = copy.span});
-      DynExprId elem_e = sema_push_expr(a, (DynAstExpr){
-          .kind = DYN_EXPR_INDEX, .type = elem_t,
-          .left = base, .right = idx, .boolean = true, .span = copy.span});
-      a->items[start + i] = (DynAstItem){.expression = elem_e, .field_index = UINT32_MAX};
-    }
-    a->expressions[id] = (DynAstExpr){
-        .kind = DYN_EXPR_ARRAY, .type = copy.type,
-        .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
-        .item_start = start, .item_count = lanes, .span = copy.span};
-    return id;
-  }
   if (copy.kind == DYN_EXPR_BINARY && (copy.op == DYN_OP_EQ || copy.op == DYN_OP_NE) &&
       copy.left != DYN_NO_EXPR && a->expressions[copy.left].type == DYN_TYPE_STRING) {
     DynExprId lhs = el_lower_expr(el, copy.left, pre, loop_depth);
@@ -536,8 +572,7 @@ static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint
       (copy.op == DYN_OP_LOGICAL_AND || copy.op == DYN_OP_LOGICAL_OR)) {
     DynExprId lhs = el_lower_expr(el, copy.left, pre, loop_depth);
     a->expressions[id].left = lhs;
-    bool dummy = false;
-    if (!el_expr_scan(a, copy.right, &dummy, el->instrument_race, 0)) return id;
+    if (!el_expr_scan(a, copy.right, NULL, el->instrument_race, 0)) return id;
     /* Preserve short-circuiting when RHS has try/catch/error-widening. */
     uint32_t res = el_new_local(el, DYN_TYPE_BOOL);
     if (res == UINT32_MAX) return id;
@@ -871,17 +906,20 @@ static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint
   }
   bool saved_addr = el->in_addr;
   el->in_addr = false;
-  bool dummy_scan = false;
-  bool right_needs = copy.right != DYN_NO_EXPR && el_expr_scan(a, copy.right, &dummy_scan, el->instrument_race, 0);
-  bool slice_hi_needs = copy.kind == DYN_EXPR_SLICE && (DynExprId)copy.integer != DYN_NO_EXPR &&
-                        el_expr_scan(a, (DynExprId)copy.integer, &dummy_scan, el->instrument_race, 0);
-  bool any_item_needs = false;
+  bool right_needs = copy.left != DYN_NO_EXPR && copy.right != DYN_NO_EXPR &&
+                     el_expr_scan(a, copy.right, NULL, el->instrument_race, 0);
+  bool slice_hi_needs = copy.kind == DYN_EXPR_SLICE &&
+                        (copy.left != DYN_NO_EXPR || copy.right != DYN_NO_EXPR) &&
+                        (DynExprId)copy.integer != DYN_NO_EXPR &&
+                        el_expr_scan(a, (DynExprId)copy.integer, NULL, el->instrument_race, 0);
+  uint32_t last_item_need = 0;
   if (copy.kind != DYN_EXPR_OFFSET && copy.item_count) {
-    for (uint32_t i = 0; i < copy.item_count; ++i)
-      if (el_expr_scan(a, a->items[copy.item_start + i].expression, &dummy_scan, el->instrument_race, 0)) {
-        any_item_needs = true; break;
+    for (uint32_t i = copy.item_count; i-- > 0;)
+      if (el_expr_scan(a, a->items[copy.item_start + i].expression, NULL, el->instrument_race, 0)) {
+        last_item_need = i + 1; break;
       }
   }
+  bool any_item_needs = last_item_need > 0;
   if (copy.left != DYN_NO_EXPR) {
     DynExprId l = el_lower_expr(el, copy.left, pre, loop_depth);
     if (!saved_addr && (right_needs || slice_hi_needs || any_item_needs) &&
@@ -901,13 +939,9 @@ static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint
     a->expressions[id].integer = h;
   }
   if (copy.kind != DYN_EXPR_OFFSET && copy.item_count) {
-    uint32_t last_need = 0;
-    for (uint32_t i = 0; i < copy.item_count; ++i)
-      if (el_expr_scan(a, a->items[copy.item_start + i].expression, &dummy_scan, el->instrument_race, 0))
-        last_need = i + 1;
     for (uint32_t i = 0; i < copy.item_count; ++i) {
       DynExprId it = el_lower_expr(el, a->items[copy.item_start + i].expression, pre, loop_depth);
-      if (i + 1 < last_need)
+      if (i + 1 < last_item_need)
         it = el_hoist_val(el, it, pre, loop_depth);
       a->items[copy.item_start + i].expression = it;
     }
@@ -1460,7 +1494,6 @@ static void el_lower_stmt(ErrLower *el, uint32_t stmt_id, ErrStmtBuf *out, uint3
     return;
   }
   if (st.kind == DYN_STMT_FOR) {
-    bool dummy = false;
     bool has_bind = !st.for_range && st.target == DYN_NO_EXPR &&
                     st.expression != DYN_NO_EXPR && el_cond_has_enum_binding(a, st.expression);
     if (has_bind) {
@@ -1492,7 +1525,7 @@ static void el_lower_stmt(ErrLower *el, uint32_t stmt_id, ErrStmtBuf *out, uint3
       return;
     }
     bool cond_needs = !st.for_range && st.target == DYN_NO_EXPR &&
-                      st.expression != DYN_NO_EXPR && el_expr_scan(a, st.expression, &dummy, el->instrument_race, 0);
+                      st.expression != DYN_NO_EXPR && el_expr_scan(a, st.expression, NULL, el->instrument_race, 0);
     if (!cond_needs) {
       if (st.target != DYN_NO_EXPR) {
         DynExprId t = el_lower_expr(el, st.target, out, loop_depth);
@@ -1628,8 +1661,7 @@ static void el_lower_stmt(ErrLower *el, uint32_t stmt_id, ErrStmtBuf *out, uint3
         a->statements[stmt_id].target = t;
       }
     } else {
-      bool dummy_rhs = false;
-      bool rhs_needs = st.expression != DYN_NO_EXPR && el_expr_scan(a, st.expression, &dummy_rhs, el->instrument_race, 0);
+      bool rhs_needs = st.expression != DYN_NO_EXPR && el_expr_scan(a, st.expression, NULL, el->instrument_race, 0);
       bool prev_addr = el->in_addr;
       el->in_addr = true;
       DynExprId t = el_lower_expr(el, st.target, out, loop_depth);
@@ -2109,21 +2141,26 @@ static void sema_lower_errors_function(Sema *sema, DynAstProgram *a, uint32_t fn
 
 static void el_shift_expr_locals(DynAstProgram *a, DynExprId id, uint32_t old_start, uint32_t old_count, uint32_t new_start, unsigned depth);
 static void el_shift_block_locals(DynAstProgram *a, uint32_t start, uint32_t count, uint32_t old_start, uint32_t old_count, uint32_t new_start, unsigned depth) {
-  if (depth > 512) return;
+  if (!count || depth > 512) return;
   for (uint32_t i = 0; i < count; ++i) {
     DynAstStmt *st = &a->statements[a->children[start + i]];
     if (st->local_id != UINT32_MAX && st->local_id >= old_start && st->local_id - old_start < old_count)
       st->local_id = st->local_id - old_start + new_start;
-    el_shift_expr_locals(a, st->expression, old_start, old_count, new_start, depth + 1);
-    el_shift_expr_locals(a, st->target, old_start, old_count, new_start, depth + 1);
-    el_shift_block_locals(a, st->body_start, st->body_count, old_start, old_count, new_start, depth + 1);
-    el_shift_block_locals(a, st->else_start, st->else_count, old_start, old_count, new_start, depth + 1);
+    if (st->expression != DYN_NO_EXPR)
+      el_shift_expr_locals(a, st->expression, old_start, old_count, new_start, depth + 1);
+    if (st->target != DYN_NO_EXPR)
+      el_shift_expr_locals(a, st->target, old_start, old_count, new_start, depth + 1);
+    if (st->body_count)
+      el_shift_block_locals(a, st->body_start, st->body_count, old_start, old_count, new_start, depth + 1);
+    if (st->else_count)
+      el_shift_block_locals(a, st->else_start, st->else_count, old_start, old_count, new_start, depth + 1);
     if (st->kind == DYN_STMT_CASE) {
       for (uint32_t j = 0; j < st->case_arm_count; ++j) {
         DynAstCaseArm *arm = &a->case_arms[st->case_arm_start + j];
         if (arm->local_id != UINT32_MAX && arm->local_id >= old_start && arm->local_id - old_start < old_count)
           arm->local_id = arm->local_id - old_start + new_start;
-        el_shift_block_locals(a, arm->body_start, arm->body_count, old_start, old_count, new_start, depth + 1);
+        if (arm->body_count)
+          el_shift_block_locals(a, arm->body_start, arm->body_count, old_start, old_count, new_start, depth + 1);
       }
     }
   }
@@ -2131,21 +2168,38 @@ static void el_shift_block_locals(DynAstProgram *a, uint32_t start, uint32_t cou
 static void el_shift_expr_locals(DynAstProgram *a, DynExprId id, uint32_t old_start, uint32_t old_count, uint32_t new_start, unsigned depth) {
   if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 512) return;
   DynAstExpr *e = &a->expressions[id];
-  if (e->kind == DYN_EXPR_NAME && e->integer >= old_start && e->integer - old_start < old_count)
-    e->integer = e->integer - old_start + new_start;
+  switch (e->kind) {
+  case DYN_EXPR_INT: case DYN_EXPR_FLOAT: case DYN_EXPR_BOOL: case DYN_EXPR_CHAR:
+  case DYN_EXPR_STRING: case DYN_EXPR_NIL: case DYN_EXPR_GLOBAL:
+  case DYN_EXPR_FUNCTION: case DYN_EXPR_INT128: case DYN_EXPR_OFFSET:
+    return;
+  case DYN_EXPR_NAME:
+    if (e->integer >= old_start && e->integer - old_start < old_count)
+      e->integer = e->integer - old_start + new_start;
+    return;
+  default:
+    break;
+  }
   if (((e->kind == DYN_EXPR_CATCH && e->boolean) ||
        (e->kind == DYN_EXPR_BINARY && e->enum_match)) &&
       e->catch_local != UINT32_MAX && e->catch_local >= old_start && e->catch_local - old_start < old_count)
     e->catch_local = e->catch_local - old_start + new_start;
-  el_shift_expr_locals(a, e->left, old_start, old_count, new_start, depth + 1);
-  el_shift_expr_locals(a, e->right, old_start, old_count, new_start, depth + 1);
-  if (e->kind == DYN_EXPR_SLICE)
+  if (e->left != DYN_NO_EXPR)
+    el_shift_expr_locals(a, e->left, old_start, old_count, new_start, depth + 1);
+  if (e->right != DYN_NO_EXPR)
+    el_shift_expr_locals(a, e->right, old_start, old_count, new_start, depth + 1);
+  if (e->kind == DYN_EXPR_SLICE && (DynExprId)e->integer != DYN_NO_EXPR)
     el_shift_expr_locals(a, (DynExprId)e->integer, old_start, old_count, new_start, depth + 1);
-  if (dyn_expr_has_block(e)) {
-    el_shift_block_locals(a, e->item_start, e->item_count, old_start, old_count, new_start, depth + 1);
-  } else if (e->kind != DYN_EXPR_OFFSET) {
-    for (uint32_t i = 0; i < e->item_count; ++i)
-      el_shift_expr_locals(a, a->items[e->item_start + i].expression, old_start, old_count, new_start, depth + 1);
+  if (e->item_count) {
+    if (dyn_expr_has_block(e)) {
+      el_shift_block_locals(a, e->item_start, e->item_count, old_start, old_count, new_start, depth + 1);
+    } else {
+      for (uint32_t i = 0; i < e->item_count; ++i) {
+        DynExprId sub = a->items[e->item_start + i].expression;
+        if (sub != DYN_NO_EXPR)
+          el_shift_expr_locals(a, sub, old_start, old_count, new_start, depth + 1);
+      }
+    }
   }
 }
 static bool el_relocate_fn_locals(DynAstProgram *a, uint32_t fn_id) {
@@ -2188,6 +2242,30 @@ static bool el_program_function(const DynSource *s, DynSpan span) {
   dyn_source_position(s, span.start_byte, &path, &text, &length, &at);
   return path && !dyn_path_in_library(path) && !strstr(path, "/runtime/");
 }
+#ifndef _WIN32
+typedef struct {
+  const DynAstProgram *a;
+  uint8_t *flags; /* bit 1: needs lowering, bit 2: has_errdefer */
+  atomic_uint next;
+} ElScanWave;
+static void el_scan_worker(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
+  ElScanWave *w = raw;
+  uint32_t fn_count = (uint32_t)w->a->function_count;
+  for (;;) {
+    uint32_t f = atomic_fetch_add(&w->next, 32);
+    if (f >= fn_count) return;
+    uint32_t end = f + 32 < fn_count ? f + 32 : fn_count;
+    for (; f < end; ++f) {
+      const DynAstFn *fn = &w->a->functions[f];
+      if (fn->foreign || fn->interface_only || fn->is_generic) continue;
+      bool has_errdefer = false;
+      bool needs = sema_fn_needs_error_lowering(w->a, fn, &has_errdefer);
+      w->flags[f] = (uint8_t)((needs ? 1u : 0u) | (has_errdefer ? 2u : 0u));
+    }
+  }
+}
+#endif
 static void sema_lower_errors_all(Sema *sema, DynAstProgram *a, const DynSource *s) {
   const DynOptimization *opt = s ? s->context.optimization : NULL;
   bool check_memory = opt && opt->check_memory && !s->context.runtime_support;
@@ -2209,6 +2287,18 @@ static void sema_lower_errors_all(Sema *sema, DynAstProgram *a, const DynSource 
   uint32_t race_read_fn = race ? prelude_function(a, s, "dyn_race_read") : UINT32_MAX;
   uint32_t race_write_fn = race ? prelude_function(a, s, "dyn_race_write") : UINT32_MAX;
   uint32_t race_sync_fn = race ? prelude_function(a, s, "dyn_race_sync") : UINT32_MAX;
+  uint8_t *err_flags = NULL;
+#ifndef _WIN32
+  unsigned el_workers = (!s || !s->context.work) && a->function_count >= 128 ? dyn_pool_online() : 1;
+  if (el_workers > 12) el_workers = 12;
+  if (el_workers > 1 && a->function_count) {
+    err_flags = calloc(a->function_count, 1);
+    if (!err_flags) { a->allocation_failed = true; return; }
+    ElScanWave wave = {.a = a, .flags = err_flags};
+    atomic_init(&wave.next, 0);
+    dyn_pool_run(el_scan_worker, &wave, el_workers);
+  }
+#endif
   for (uint32_t f = 0; f < a->function_count && !a->allocation_failed; ++f) {
     DynAstFn *fn = &a->functions[f];
     if (fn->foreign || fn->interface_only || fn->is_generic) continue;
@@ -2218,8 +2308,15 @@ static void sema_lower_errors_all(Sema *sema, DynAstProgram *a, const DynSource 
     bool fn_memory_checks = fn->is_main && set_memory_checks_fn != UINT32_MAX;
     bool fn_region_stats = fn->is_main && set_region_stats_fn != UINT32_MAX;
     bool fn_frame = frames && fn->local_count && !fn->asm_only && el_program_function(s, fn->span);
-    if (!sema_fn_needs_error_lowering(a, fn, &has_errdefer) && !fn_race && !fn_memory_checks && !fn_region_stats && !fn_frame) continue;
-    if (!el_relocate_fn_locals(a, f)) return;
+    bool needs_err;
+    if (err_flags) {
+      needs_err = (err_flags[f] & 1u) != 0;
+      has_errdefer = (err_flags[f] & 2u) != 0;
+    } else {
+      needs_err = sema_fn_needs_error_lowering(a, fn, &has_errdefer);
+    }
+    if (!needs_err && !fn_race && !fn_memory_checks && !fn_region_stats && !fn_frame) continue;
+    if (!el_relocate_fn_locals(a, f)) { free(err_flags); return; }
     sema_lower_errors_function(sema, a, f, has_errdefer, fn_race, race_read_fn, race_write_fn, race_sync_fn,
                                fn_memory_checks ? set_memory_checks_fn : UINT32_MAX,
                                fn_memory_checks ? memory_exit_fn : UINT32_MAX,
@@ -2233,6 +2330,7 @@ static void sema_lower_errors_all(Sema *sema, DynAstProgram *a, const DynSource 
       a->body_count = fn->body_count;
     }
   }
+  free(err_flags);
   /* Lowering gave every reachable `break value` its loop. One left over is
      in a branch a compile-time condition dropped: keep its checked value as
      an inert statement so no break without a target remains. */

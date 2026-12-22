@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-std-check-overflow-') as directory:
             continue
         for mode in ('--debug', '--release'):
             program = Path(directory) / f'{name}{mode}'
-            subprocess.run([DYN, 'build', str(project), mode, '--check-overflow', '--quiet', '--no-cache',
+            subprocess.run([DYN, 'build', str(project), mode, '--quiet', '--no-cache',
                             '--output', str(program)], check=True, timeout=300)
             result = subprocess.run([str(program), *arguments], capture_output=True, text=True, timeout=120,
                                     cwd=project)

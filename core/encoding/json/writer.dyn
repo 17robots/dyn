@@ -627,10 +627,6 @@ fn write_reflected_at(target: *Writer, at: usize, type_id: u64, depth: usize) {
     return
   }
   info := type_info_for(type_id)
-  if info.underlying_id != 0 {
-    write_member(target, at, info.underlying_id, depth + 1)
-    return
-  }
   case info.kind {
     .Struct => {
       object_begin(target)

@@ -201,7 +201,7 @@ In an editor, `dyn lsp` publishes each fix in the diagnostic's `data.fix`
 is the preferred action.
 
 The compiler generates machine code directly for every target, in debug and
-release builds. There is no LLVM backend; `--backend llvm` reports an error.
+release builds. There is no LLVM backend.
 See the [independent toolchain guide](independent-toolchain.md).
 
 `dyn check` and `dyn vet` check the body of every function in your own code,

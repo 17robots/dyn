@@ -1,11 +1,9 @@
-/* First-class SIMD vector lowering for SSA (included by ssa.inc).
-   x86-64 emits hardware SSE2 (and AVX2 when +avx2 is enabled on 256-bit
-   vectors); AArch64 emits hardware NEON; RISC-V, Thumb-2 and --no-float
-   lower to portable scalar lane loops over the aligned vector storage. */
+/* First-class 128-bit SIMD vector lowering for SSA (included by ssa.inc).
+   x86-64 emits hardware SSE2; AArch64 emits hardware NEON; RISC-V, Thumb-2
+   and --no-float lower to portable scalar lane loops over aligned 16-byte storage. */
 
 static bool ssa_simd_hw(const Ssa *s, DynType vtype) {
-  unsigned bytes = dyn_simd_bytes(vtype);
-  return (bytes == 16 || bytes == 32) && !s->ctx->no_float && !s->ctx->rv64 && !s->ctx->rv32 && !s->ctx->t32;
+  return dyn_simd_bytes(vtype) == 16 && !s->ctx->no_float && !s->ctx->rv64 && !s->ctx->rv32 && !s->ctx->t32;
 }
 
 static int32_t ssa_simd_splat(Ssa *s, DynType vtype, int32_t elem_val) {

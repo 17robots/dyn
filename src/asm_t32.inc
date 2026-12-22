@@ -784,7 +784,8 @@ static size_t t32_size(const AsmInstruction *in, const AsmHoleValue *v, int64_t 
     return (cond ? offset >= -256 && offset <= 254 : offset >= -2048 && offset <= 2046) ? 2 : 4;
   }
   if (in->entry->format == T_CBZ) return 2;
-  AsmOutput scratch = {0};
+  unsigned char buf[16];
+  AsmOutput scratch = {.bytes = buf, .capacity = sizeof(buf), .borrowed = true};
   char error[64];
   t32_encode_into(in, v, 4, true, &scratch, error, sizeof(error), true);
   size_t n = scratch.count;

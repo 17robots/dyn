@@ -26,6 +26,9 @@ typedef struct {
   DynType type_info;
   uint64_t type_table;
   bool in_type_table;
+  /* Lazy per-type memo tables for reachable_type_has_any / reachable_type_refs_any:
+     0 = unknown, bit 0/1 = has_any (1=false, 2=true), bit 2/3 = refs_any (4=false, 8=true). */
+  uint8_t *struct_any, *enum_any, *pointer_any, *slice_any, *array_any;
 } Reachability;
 static bool reachable_any_add(Reachability *p, DynType type) {
   for (size_t i = 0; i < p->any_type_count; ++i)
@@ -106,8 +109,9 @@ static bool reachable_any_seen(const Reachability *p, DynType type) {
   return false;
 }
 static bool reachable_type_has_any(const DynIrProgram *ir, DynType type, unsigned depth) {
-  if (depth > 8) return true;
   if (type == DYN_TYPE_ANY) return true;
+  if (type < DYN_TYPE_STRUCT_BASE) return false;
+  if (depth > 8) return true;
   if (dyn_type_is_array(type) && type - DYN_TYPE_ARRAY_BASE < ir->array_count)
     return reachable_type_has_any(ir, ir->arrays[type - DYN_TYPE_ARRAY_BASE].element, depth + 1);
   if (dyn_type_is_struct(type) && type - DYN_TYPE_STRUCT_BASE < ir->struct_count) {
@@ -129,6 +133,8 @@ static bool reachable_type_has_any(const DynIrProgram *ir, DynType type, unsigne
   return false;
 }
 static bool reachable_type_refs_any(const DynIrProgram *ir, DynType type, unsigned depth) {
+  if (type == DYN_TYPE_ANY) return true;
+  if (type < DYN_TYPE_STRUCT_BASE) return false;
   if (depth > 8) return true;
   if (reachable_type_has_any(ir, type, depth)) return true;
   if (dyn_type_is_pointer(type) && type - DYN_TYPE_POINTER_BASE < ir->pointer_count)
@@ -137,6 +143,38 @@ static bool reachable_type_refs_any(const DynIrProgram *ir, DynType type, unsign
     return reachable_type_refs_any(ir, ir->slices[type - DYN_TYPE_SLICE_BASE].element, depth + 1);
   return false;
 }
+static uint8_t *reachable_any_slot(Reachability *p, DynType type) {
+  const DynIrProgram *ir = p->ir;
+  if (dyn_type_is_struct(type) && p->struct_any && type - DYN_TYPE_STRUCT_BASE < ir->struct_count)
+    return &p->struct_any[type - DYN_TYPE_STRUCT_BASE];
+  if (dyn_type_is_enum(type) && p->enum_any && type - DYN_TYPE_ENUM_BASE < ir->enum_count)
+    return &p->enum_any[type - DYN_TYPE_ENUM_BASE];
+  if (dyn_type_is_pointer(type) && p->pointer_any && type - DYN_TYPE_POINTER_BASE < ir->pointer_count)
+    return &p->pointer_any[type - DYN_TYPE_POINTER_BASE];
+  if (dyn_type_is_slice(type) && p->slice_any && type - DYN_TYPE_SLICE_BASE < ir->slice_count)
+    return &p->slice_any[type - DYN_TYPE_SLICE_BASE];
+  if (dyn_type_is_array(type) && p->array_any && type - DYN_TYPE_ARRAY_BASE < ir->array_count)
+    return &p->array_any[type - DYN_TYPE_ARRAY_BASE];
+  return NULL;
+}
+static bool reachable_has_any_cached(Reachability *p, DynType type) {
+  if (type == DYN_TYPE_ANY) return true;
+  if (type < DYN_TYPE_STRUCT_BASE) return false;
+  uint8_t *slot = reachable_any_slot(p, type);
+  if (slot && (*slot & 3u)) return (*slot & 3u) == 2u;
+  bool r = reachable_type_has_any(p->ir, type, 0);
+  if (slot) *slot = (uint8_t)((*slot & ~3u) | (r ? 2u : 1u));
+  return r;
+}
+static bool reachable_refs_any_cached(Reachability *p, DynType type) {
+  if (type == DYN_TYPE_ANY) return true;
+  if (type < DYN_TYPE_STRUCT_BASE) return false;
+  uint8_t *slot = reachable_any_slot(p, type);
+  if (slot && (*slot & 12u)) return (*slot & 12u) == 8u;
+  bool r = reachable_type_refs_any(p->ir, type, 0);
+  if (slot) *slot = (uint8_t)((*slot & ~12u) | (r ? 8u : 4u));
+  return r;
+}
 static bool reachable_function(Reachability *p, uint64_t id) {
   if (id >= p->ir->function_count) return false;
   if (!p->live[id] && !p->ir->functions[id].generic) {
@@ -144,10 +182,10 @@ static bool reachable_function(Reachability *p, uint64_t id) {
     p->queue[p->count++] = (uint32_t)id;
     const DynIrFunction *f = &p->ir->functions[id];
     if (p->case_arms && !p->any_all && f->foreign) {
-      if (reachable_type_refs_any(p->ir, f->return_type, 0)) p->any_all = true;
+      if (reachable_refs_any_cached(p, f->return_type)) p->any_all = true;
       else if ((uint64_t)f->param_start + f->param_count <= p->ir->param_count) {
         for (uint32_t k = 0; k < f->param_count; ++k)
-          if (reachable_type_refs_any(p->ir, p->ir->params[f->param_start + k].type, 0)) {
+          if (reachable_refs_any_cached(p, p->ir->params[f->param_start + k].type)) {
             p->any_all = true;
             break;
           }
@@ -162,7 +200,7 @@ static bool reachable_global(Reachability *p, uint64_t id, unsigned depth) {
   if (!p->globals || p->globals[id]) return true;
   p->globals[id] = true;
   const DynIrGlobal *g = &p->ir->globals[id];
-  if (p->case_arms && g->initializer == DYN_NO_EXPR && reachable_type_has_any(p->ir, g->type, 0))
+  if (p->case_arms && !p->any_all && !p->any_zero && g->initializer == DYN_NO_EXPR && reachable_has_any_cached(p, g->type))
     p->any_zero = true;
   bool outer = p->in_type_table;
   p->in_type_table = outer || id == p->type_table;
@@ -191,12 +229,12 @@ static bool initializer_effects(const DynIrProgram *ir, DynExprId id, unsigned d
   case DYN_EXPR_UNARY:
     if (e->op == DYN_OP_DEREF) return true;
     if (e->op == DYN_OP_NEG && !e->wrap &&
-        e->type != DYN_TYPE_F16 && e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64) return true;
+        e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64) return true;
     return initializer_effects(ir, e->left, depth + 1);
   case DYN_EXPR_BINARY:
     if (e->op == DYN_OP_DIV || e->op == DYN_OP_REM || e->op == DYN_OP_SHL || e->op == DYN_OP_SHR) return true;
     if (dyn_op_wraps(e->op) && !e->wrap &&
-        e->type != DYN_TYPE_F16 && e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64) return true;
+        e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64) return true;
     return initializer_effects(ir, e->left, depth + 1) || initializer_effects(ir, e->right, depth + 1);
   case DYN_EXPR_STRUCT: case DYN_EXPR_ARRAY:
     if ((uint64_t)e->item_start + e->item_count > ir->item_count) return true;
@@ -207,60 +245,165 @@ static bool initializer_effects(const DynIrProgram *ir, DynExprId id, unsigned d
     return true;
   }
 }
-static bool reachable_expression(Reachability *p, DynExprId id, unsigned depth) {
-  if (id == DYN_NO_EXPR) return true;
-  if (id >= p->ir->expression_count || depth > 1024) return false;
-  if (p->expressions[id]) return true;
-  p->expressions[id] = 1;
-  const DynIrExpr *e = &p->ir->expressions[id];
-  if (e->kind == DYN_EXPR_FUNCTION) return reachable_function(p, e->integer);
-  if (e->kind == DYN_EXPR_GLOBAL) return reachable_global(p, e->integer, depth);
-  if (e->kind == DYN_EXPR_INT || e->kind == DYN_EXPR_FLOAT || e->kind == DYN_EXPR_BOOL ||
-      e->kind == DYN_EXPR_CHAR || e->kind == DYN_EXPR_STRING || e->kind == DYN_EXPR_NIL ||
-      e->kind == DYN_EXPR_NAME) return true;
-  if (e->kind == DYN_EXPR_CALL && !reachable_function(p, e->integer)) return false;
-  if (p->case_arms && !p->any_all) {
-    if (e->kind == DYN_EXPR_CONVERT && e->type == DYN_TYPE_ANY && e->left < p->ir->expression_count)
-      reachable_any_type(p, p->ir->expressions[e->left].type);
-    else if (e->kind == DYN_EXPR_CALL && e->integer < p->ir->function_count) {
-      const DynIrFunction *callee = &p->ir->functions[e->integer];
-      if (callee->variadic && !callee->foreign && dyn_type_is_slice(callee->variadic_type) &&
-          callee->variadic_type - DYN_TYPE_SLICE_BASE < p->ir->slice_count &&
-          p->ir->slices[callee->variadic_type - DYN_TYPE_SLICE_BASE].element == DYN_TYPE_ANY &&
-          (uint64_t)e->item_start + e->item_count <= p->ir->item_count) {
-        for (uint32_t k = callee->param_count; k < e->item_count; ++k) {
-          DynExprId arg = p->ir->items[e->item_start + k].expression;
-          if (arg < p->ir->expression_count) reachable_any_type(p, p->ir->expressions[arg].type);
+static inline bool reachable_expr_is_leaf(uint8_t kind) {
+  switch (kind) {
+  case DYN_EXPR_INT: case DYN_EXPR_FLOAT: case DYN_EXPR_BOOL: case DYN_EXPR_CHAR:
+  case DYN_EXPR_STRING: case DYN_EXPR_NIL: case DYN_EXPR_NAME: case DYN_EXPR_INT128:
+    return true;
+  default:
+    return false;
+  }
+}
+static bool reachable_expression(Reachability *p, DynExprId root_id, unsigned root_depth) {
+  if (root_id == DYN_NO_EXPR) return true;
+  const DynIrProgram *ir = p->ir;
+  const size_t ecount = ir->expression_count;
+  if (root_id >= ecount || root_depth > 1024) return false;
+  uint8_t *seen = p->expressions;
+  if (seen[root_id]) return true;
+  const DynIrExpr *exprs = ir->expressions;
+  const DynIrItem *all_items = ir->items;
+  const size_t icount = ir->item_count;
+  const DynIrExpr *re = &exprs[root_id];
+  if (reachable_expr_is_leaf(re->kind)) {
+    seen[root_id] = 1;
+    return true;
+  }
+  if (re->kind == DYN_EXPR_FUNCTION) {
+    seen[root_id] = 1;
+    return reachable_function(p, re->integer);
+  }
+  if (re->kind == DYN_EXPR_GLOBAL) {
+    seen[root_id] = 1;
+    return reachable_global(p, re->integer, root_depth);
+  }
+  typedef struct { DynExprId id; uint16_t depth; } ReachFrame;
+  ReachFrame local_stack[512];
+  ReachFrame *stack = local_stack;
+  size_t cap = 512, top = 0;
+  stack[top++] = (ReachFrame){root_id, (uint16_t)root_depth};
+  bool ok = true;
+  while (top > 0) {
+    ReachFrame f = stack[--top];
+    DynExprId id = f.id;
+    unsigned depth = f.depth;
+    if (seen[id]) continue;
+    seen[id] = 1;
+    const DynIrExpr *e = &exprs[id];
+    uint8_t kind = e->kind;
+    if (kind == DYN_EXPR_FUNCTION) {
+      if (!reachable_function(p, e->integer)) { ok = false; break; }
+      continue;
+    }
+    if (kind == DYN_EXPR_GLOBAL) {
+      if (!reachable_global(p, e->integer, depth)) { ok = false; break; }
+      continue;
+    }
+    if (kind == DYN_EXPR_CALL && !reachable_function(p, e->integer)) { ok = false; break; }
+    if (p->case_arms && !p->any_all) {
+      switch (kind) {
+      case DYN_EXPR_CONVERT:
+        if (e->type == DYN_TYPE_ANY && e->left < ecount)
+          reachable_any_type(p, exprs[e->left].type);
+        break;
+      case DYN_EXPR_CALL:
+        if (e->integer < ir->function_count) {
+          const DynIrFunction *callee = &ir->functions[e->integer];
+          if (callee->variadic && !callee->foreign && dyn_type_is_slice(callee->variadic_type) &&
+              callee->variadic_type - DYN_TYPE_SLICE_BASE < ir->slice_count &&
+              ir->slices[callee->variadic_type - DYN_TYPE_SLICE_BASE].element == DYN_TYPE_ANY &&
+              (uint64_t)e->item_start + e->item_count <= icount) {
+            for (uint32_t k = callee->param_count; k < e->item_count; ++k) {
+              DynExprId arg = all_items[e->item_start + k].expression;
+              if (arg < ecount) reachable_any_type(p, exprs[arg].type);
+            }
+          }
+        }
+        break;
+      case DYN_EXPR_INDIRECT_CALL:
+        if (e->integer < ir->fn_type_count && ir->fn_types[e->integer].variadic)
+          p->any_all = true;
+        break;
+      case DYN_EXPR_CAST:
+      case DYN_EXPR_BITCAST:
+        if (reachable_refs_any_cached(p, e->type) ||
+            (e->left < ecount && reachable_refs_any_cached(p, exprs[e->left].type)))
+          reachable_any_rewritten(p);
+        break;
+      case DYN_EXPR_STRUCT:
+        if (e->type == p->type_info && !p->in_type_table && e->item_count && e->item_start < icount) {
+          DynExprId id_item = all_items[e->item_start].expression;
+          if (id_item < ecount && exprs[id_item].kind == DYN_EXPR_INT)
+            reachable_reflected(p, (DynType)exprs[id_item].integer);
+          else
+            reachable_any_rewritten(p);
+        }
+        break;
+      case DYN_EXPR_UNARY:
+        if (e->op == DYN_OP_DEREF && e->type == DYN_TYPE_ANY)
+          p->any_all = true;
+        break;
+      default:
+        break;
+      }
+    }
+    uint32_t need = 3u + e->item_count;
+    if (top + need > cap) {
+      size_t ncap = cap * 2;
+      while (ncap < top + need) ncap *= 2;
+      ReachFrame *grown = stack == local_stack ? malloc(ncap * sizeof(*grown))
+                                               : realloc(stack, ncap * sizeof(*grown));
+      if (!grown) { ok = false; break; }
+      if (stack == local_stack) memcpy(grown, local_stack, top * sizeof(*grown));
+      stack = grown;
+      cap = ncap;
+    }
+    uint16_t ndepth = (uint16_t)(depth + 1);
+    if (e->item_count) {
+      if ((uint64_t)e->item_start + e->item_count > icount) { ok = false; break; }
+      const DynIrItem *items = all_items + e->item_start;
+      for (uint32_t i = e->item_count; i-- > 0;) {
+        DynExprId sub = items[i].expression;
+        if (sub == DYN_NO_EXPR) continue;
+        if (sub >= ecount || ndepth > 1024) { ok = false; break; }
+        if (seen[sub]) continue;
+        if (reachable_expr_is_leaf(exprs[sub].kind)) seen[sub] = 1;
+        else stack[top++] = (ReachFrame){sub, ndepth};
+      }
+      if (!ok) break;
+    }
+    if (kind == DYN_EXPR_SLICE) {
+      DynExprId hi = (DynExprId)e->integer;
+      if (hi != DYN_NO_EXPR) {
+        if (hi >= ecount || ndepth > 1024) { ok = false; break; }
+        if (!seen[hi]) {
+          if (reachable_expr_is_leaf(exprs[hi].kind)) seen[hi] = 1;
+          else stack[top++] = (ReachFrame){hi, ndepth};
         }
       }
-    } else if (e->kind == DYN_EXPR_INDIRECT_CALL && e->integer < p->ir->fn_type_count &&
-               p->ir->fn_types[e->integer].variadic) {
-      p->any_all = true;
-    } else if ((e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_BITCAST) &&
-               (reachable_type_refs_any(p->ir, e->type, 0) ||
-                (e->left < p->ir->expression_count &&
-                 reachable_type_refs_any(p->ir, p->ir->expressions[e->left].type, 0)))) {
-      reachable_any_rewritten(p);
-    } else if (e->kind == DYN_EXPR_STRUCT && e->type == p->type_info && !p->in_type_table && e->item_count &&
-               e->item_start < p->ir->item_count) {
-      DynExprId id_item = p->ir->items[e->item_start].expression;
-      if (id_item < p->ir->expression_count && p->ir->expressions[id_item].kind == DYN_EXPR_INT)
-        reachable_reflected(p, (DynType)p->ir->expressions[id_item].integer);
-      else
-        reachable_any_rewritten(p);
-    } else if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF && e->type == DYN_TYPE_ANY) {
-      p->any_all = true;
+    }
+    if (e->right != DYN_NO_EXPR) {
+      DynExprId r = e->right;
+      if (r >= ecount || ndepth > 1024) { ok = false; break; }
+      if (!seen[r]) {
+        if (reachable_expr_is_leaf(exprs[r].kind)) seen[r] = 1;
+        else stack[top++] = (ReachFrame){r, ndepth};
+      }
+    }
+    if (e->left != DYN_NO_EXPR) {
+      DynExprId l = e->left;
+      if (l >= ecount || ndepth > 1024) { ok = false; break; }
+      if (!seen[l]) {
+        if (reachable_expr_is_leaf(exprs[l].kind)) seen[l] = 1;
+        else stack[top++] = (ReachFrame){l, ndepth};
+      }
     }
   }
-  if (!reachable_expression(p, e->left, depth + 1) ||
-      !reachable_expression(p, e->right, depth + 1)) return false;
-  if (e->kind == DYN_EXPR_SLICE && !reachable_expression(p, (DynExprId)e->integer, depth + 1)) return false;
-  if ((uint64_t)e->item_start + e->item_count > p->ir->item_count) return false;
-  for (uint32_t i = 0; i < e->item_count; ++i)
-    if (!reachable_expression(p, p->ir->items[e->item_start + i].expression, depth + 1)) return false;
-  return true;
+  if (stack != local_stack) free(stack);
+  return ok;
 }
 static bool reachable_block(Reachability *p, uint32_t start, uint32_t count, unsigned depth) {
+  if (!count) return true;
   if (depth > 1024 || (uint64_t)start + count > p->ir->child_count) return false;
   for (uint32_t i = 0; i < count; ++i) {
     uint32_t id = p->ir->children[start + i];
@@ -268,12 +411,18 @@ static bool reachable_block(Reachability *p, uint32_t start, uint32_t count, uns
     if (p->statements[id]) continue;
     p->statements[id] = 1;
     const DynIrStmt *s = &p->ir->statements[id];
-    if (p->case_arms && s->kind == DYN_STMT_LOCAL && s->expression == DYN_NO_EXPR &&
-        s->local_id < p->ir->local_count && reachable_type_has_any(p->ir, p->ir->locals[s->local_id].type, 0))
+    if (p->case_arms && !p->any_all && !p->any_zero && s->kind == DYN_STMT_LOCAL && s->expression == DYN_NO_EXPR &&
+        s->local_id < p->ir->local_count && reachable_has_any_cached(p, p->ir->locals[s->local_id].type))
       p->any_zero = true;
-    if (!reachable_expression(p, s->expression, 0) || !reachable_expression(p, s->target, 0) ||
-        !reachable_block(p, s->body_start, s->body_count, depth + 1) ||
-        !reachable_block(p, s->else_start, s->else_count, depth + 1)) return false;
+    if (s->expression != DYN_NO_EXPR && (s->expression >= p->ir->expression_count || !p->expressions[s->expression])) {
+      if (!reachable_expression(p, s->expression, 0)) return false;
+    }
+    if (s->target != DYN_NO_EXPR && (s->target >= p->ir->expression_count || !p->expressions[s->target])) {
+      if (!reachable_expression(p, s->target, 0)) return false;
+    }
+    if (s->body_count && !reachable_block(p, s->body_start, s->body_count, depth + 1)) return false;
+    if (s->else_count && !reachable_block(p, s->else_start, s->else_count, depth + 1)) return false;
+    if (!s->case_arm_count) continue;
     if ((uint64_t)s->case_arm_start + s->case_arm_count > p->ir->case_arm_count) return false;
     bool is_any_case = p->case_arms && s->kind == DYN_STMT_CASE && s->expression < p->ir->expression_count &&
                        p->ir->expressions[s->expression].type == DYN_TYPE_ANY;
@@ -296,6 +445,13 @@ static bool reachable_collect(Reachability *p, bool public_roots, bool all_roots
   bool ok = p->expressions && p->statements && p->queue;
   const DynIrProgram *ir = p->ir;
   if (public_roots || all_roots) p->any_all = true;
+  if (ok && p->case_arms && !p->any_all) {
+    if (ir->struct_count) p->struct_any = calloc(ir->struct_count, 1);
+    if (ir->enum_count) p->enum_any = calloc(ir->enum_count, 1);
+    if (ir->pointer_count) p->pointer_any = calloc(ir->pointer_count, 1);
+    if (ir->slice_count) p->slice_any = calloc(ir->slice_count, 1);
+    if (ir->array_count) p->array_any = calloc(ir->array_count, 1);
+  }
   p->type_info = DYN_TYPE_VOID;
   p->type_table = UINT64_MAX;
   for (size_t i = 0; i < ir->global_count; ++i) {
@@ -372,5 +528,7 @@ static bool reachable_collect(Reachability *p, bool public_roots, bool all_roots
     }
     if (at < p->count || (p->any_all && !was_all)) progress = true;
   }
+  free(p->struct_any); free(p->enum_any); free(p->pointer_any); free(p->slice_any); free(p->array_any);
+  p->struct_any = p->enum_any = p->pointer_any = p->slice_any = p->array_any = NULL;
   return ok;
 }

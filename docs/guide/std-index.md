@@ -1590,7 +1590,7 @@ needs an operating system.
 - `fn rng2i32_center(r: Rng2i32) Vec2i`
 - `fn rng2i32_pad(r: Rng2i32, amount: i32) Rng2i32`
 - `fn rng2i32_clamp(r: Rng2i32, point: Vec2i) Vec2i`: Clamp to the closed endpoint rectangle, including its maximum edges.
-- `type Vec2 = f32x2`
+- `struct Vec2 { x: f32, y: f32, }`
 - `fn vec2_add(a, b: Vec2) Vec2`
 - `fn vec2_sub(a, b: Vec2) Vec2`
 - `fn vec2_mul(a, b: Vec2) Vec2`
@@ -1601,7 +1601,7 @@ needs an operating system.
 - `fn vec2_lerp(a, b: Vec2, t: f32) Vec2`
 - `fn vec2_min(a, b: Vec2) Vec2`
 - `fn vec2_max(a, b: Vec2) Vec2`
-- `type Vec3 = f32x3`
+- `struct Vec3 { x: f32, y: f32, z: f32, }`
 - `fn vec3_add(a, b: Vec3) Vec3`
 - `fn vec3_sub(a, b: Vec3) Vec3`
 - `fn vec3_mul(a, b: Vec3) Vec3`
@@ -1613,7 +1613,7 @@ needs an operating system.
 - `fn vec3_min(a, b: Vec3) Vec3`
 - `fn vec3_max(a, b: Vec3) Vec3`
 - `fn vec3_cross(a, b: Vec3) Vec3`
-- `type Vec4 = f32x4`
+- `struct Vec4 { x: f32, y: f32, z: f32, w: f32, }`
 - `fn vec4_add(a, b: Vec4) Vec4`
 - `fn vec4_sub(a, b: Vec4) Vec4`
 - `fn vec4_mul(a, b: Vec4) Vec4`
@@ -1624,7 +1624,7 @@ needs an operating system.
 - `fn vec4_lerp(a, b: Vec4, t: f32) Vec4`
 - `fn vec4_min(a, b: Vec4) Vec4`
 - `fn vec4_max(a, b: Vec4) Vec4`
-- `type Vec2i = i32x2`
+- `struct Vec2i { x: i32, y: i32, }`
 - `fn vec2i_add(a, b: Vec2i) Vec2i`
 - `fn vec2i_sub(a, b: Vec2i) Vec2i`
 - `fn vec2i_mul(a, b: Vec2i) Vec2i`
@@ -1775,173 +1775,38 @@ needs an operating system.
 
 ## core/simd
 
-- `type U8x16 = [16]u8`
-- `fn u8x16_splat(value: u8) U8x16`
-- `fn u8x16_load(source: []const u8) U8x16`: Requires at least 16 elements;
-- `fn u8x16_store(destination: []u8, value: U8x16)`: Writes exactly 16 elements;
-- `fn u8x16_add(a, b: U8x16) U8x16`
-- `fn u8x16_sub(a, b: U8x16) U8x16`
-- `fn u8x16_mul(a, b: U8x16) U8x16`
-- `fn u8x16_and(a, b: U8x16) U8x16`
-- `fn u8x16_or(a, b: U8x16) U8x16`
-- `fn u8x16_xor(a, b: U8x16) U8x16`
-- `fn u8x16_equal(a, b: U8x16) U8x16`: Full-bit equality mask in each lane: all ones for equal, zero otherwise.
-- `fn u8x16_select(mask, a, b: U8x16) U8x16`: Select individual bits from a where mask is one and b where mask is zero.
-- `type I8x16 = [16]i8`
-- `fn i8x16_splat(value: i8) I8x16`
-- `fn i8x16_load(source: []const i8) I8x16`: Requires at least 16 elements;
-- `fn i8x16_store(destination: []i8, value: I8x16)`: Writes exactly 16 elements;
-- `fn i8x16_add(a, b: I8x16) I8x16`
-- `fn i8x16_sub(a, b: I8x16) I8x16`
-- `fn i8x16_mul(a, b: I8x16) I8x16`
-- `fn i8x16_and(a, b: I8x16) I8x16`
-- `fn i8x16_or(a, b: I8x16) I8x16`
-- `fn i8x16_xor(a, b: I8x16) I8x16`
-- `fn i8x16_equal(a, b: I8x16) I8x16`: Full-bit equality mask in each lane: all ones for equal, zero otherwise.
-- `fn i8x16_select(mask, a, b: I8x16) I8x16`: Select individual bits from a where mask is one and b where mask is zero.
-- `type U16x8 = [8]u16`
-- `fn u16x8_splat(value: u16) U16x8`
-- `fn u16x8_load(source: []const u16) U16x8`: Requires at least 8 elements;
-- `fn u16x8_store(destination: []u16, value: U16x8)`: Writes exactly 8 elements;
-- `fn u16x8_add(a, b: U16x8) U16x8`
-- `fn u16x8_sub(a, b: U16x8) U16x8`
-- `fn u16x8_mul(a, b: U16x8) U16x8`
-- `fn u16x8_and(a, b: U16x8) U16x8`
-- `fn u16x8_or(a, b: U16x8) U16x8`
-- `fn u16x8_xor(a, b: U16x8) U16x8`
-- `fn u16x8_equal(a, b: U16x8) U16x8`: Full-bit equality mask in each lane: all ones for equal, zero otherwise.
-- `fn u16x8_select(mask, a, b: U16x8) U16x8`: Select individual bits from a where mask is one and b where mask is zero.
-- `type I16x8 = [8]i16`
-- `fn i16x8_splat(value: i16) I16x8`
-- `fn i16x8_load(source: []const i16) I16x8`: Requires at least 8 elements;
-- `fn i16x8_store(destination: []i16, value: I16x8)`: Writes exactly 8 elements;
-- `fn i16x8_add(a, b: I16x8) I16x8`
-- `fn i16x8_sub(a, b: I16x8) I16x8`
-- `fn i16x8_mul(a, b: I16x8) I16x8`
-- `fn i16x8_and(a, b: I16x8) I16x8`
-- `fn i16x8_or(a, b: I16x8) I16x8`
-- `fn i16x8_xor(a, b: I16x8) I16x8`
-- `fn i16x8_equal(a, b: I16x8) I16x8`: Full-bit equality mask in each lane: all ones for equal, zero otherwise.
-- `fn i16x8_select(mask, a, b: I16x8) I16x8`: Select individual bits from a where mask is one and b where mask is zero.
-- `type U32x4 = [4]u32`
-- `fn u32x4_splat(value: u32) U32x4`
-- `fn u32x4_load(source: []const u32) U32x4`: Requires at least 4 elements;
-- `fn u32x4_store(destination: []u32, value: U32x4)`: Writes exactly 4 elements;
-- `fn u32x4_add(a, b: U32x4) U32x4`
-- `fn u32x4_sub(a, b: U32x4) U32x4`
-- `fn u32x4_mul(a, b: U32x4) U32x4`
-- `fn u32x4_and(a, b: U32x4) U32x4`
-- `fn u32x4_or(a, b: U32x4) U32x4`
-- `fn u32x4_xor(a, b: U32x4) U32x4`
-- `fn u32x4_equal(a, b: U32x4) U32x4`: Full-bit equality mask in each lane: all ones for equal, zero otherwise.
-- `fn u32x4_select(mask, a, b: U32x4) U32x4`: Select individual bits from a where mask is one and b where mask is zero.
-- `type I32x4 = [4]i32`
-- `fn i32x4_splat(value: i32) I32x4`
-- `fn i32x4_load(source: []const i32) I32x4`: Requires at least 4 elements;
-- `fn i32x4_store(destination: []i32, value: I32x4)`: Writes exactly 4 elements;
-- `fn i32x4_add(a, b: I32x4) I32x4`
-- `fn i32x4_sub(a, b: I32x4) I32x4`
-- `fn i32x4_mul(a, b: I32x4) I32x4`
-- `fn i32x4_and(a, b: I32x4) I32x4`
-- `fn i32x4_or(a, b: I32x4) I32x4`
-- `fn i32x4_xor(a, b: I32x4) I32x4`
-- `fn i32x4_equal(a, b: I32x4) I32x4`: Full-bit equality mask in each lane: all ones for equal, zero otherwise.
-- `fn i32x4_select(mask, a, b: I32x4) I32x4`: Select individual bits from a where mask is one and b where mask is zero.
-- `type U64x2 = [2]u64`
-- `fn u64x2_splat(value: u64) U64x2`
-- `fn u64x2_load(source: []const u64) U64x2`: Requires at least 2 elements;
-- `fn u64x2_store(destination: []u64, value: U64x2)`: Writes exactly 2 elements;
-- `fn u64x2_add(a, b: U64x2) U64x2`
-- `fn u64x2_sub(a, b: U64x2) U64x2`
-- `fn u64x2_mul(a, b: U64x2) U64x2`
-- `fn u64x2_and(a, b: U64x2) U64x2`
-- `fn u64x2_or(a, b: U64x2) U64x2`
-- `fn u64x2_xor(a, b: U64x2) U64x2`
-- `fn u64x2_equal(a, b: U64x2) U64x2`: Full-bit equality mask in each lane: all ones for equal, zero otherwise.
-- `fn u64x2_select(mask, a, b: U64x2) U64x2`: Select individual bits from a where mask is one and b where mask is zero.
-- `type I64x2 = [2]i64`
-- `fn i64x2_splat(value: i64) I64x2`
-- `fn i64x2_load(source: []const i64) I64x2`: Requires at least 2 elements;
-- `fn i64x2_store(destination: []i64, value: I64x2)`: Writes exactly 2 elements;
-- `fn i64x2_add(a, b: I64x2) I64x2`
-- `fn i64x2_sub(a, b: I64x2) I64x2`
-- `fn i64x2_mul(a, b: I64x2) I64x2`
-- `fn i64x2_and(a, b: I64x2) I64x2`
-- `fn i64x2_or(a, b: I64x2) I64x2`
-- `fn i64x2_xor(a, b: I64x2) I64x2`
-- `fn i64x2_equal(a, b: I64x2) I64x2`: Full-bit equality mask in each lane: all ones for equal, zero otherwise.
-- `fn i64x2_select(mask, a, b: I64x2) I64x2`: Select individual bits from a where mask is one and b where mask is zero.
-- `type F32x4 = [4]f32`
-- `fn f32x4_splat(value: f32) F32x4`
-- `fn f32x4_load(source: []const f32) F32x4`: Requires at least 4 elements;
-- `fn f32x4_store(destination: []f32, value: F32x4)`: Writes exactly 4 elements;
-- `fn f32x4_add(a, b: F32x4) F32x4`
-- `fn f32x4_sub(a, b: F32x4) F32x4`
-- `fn f32x4_mul(a, b: F32x4) F32x4`
-- `fn f32x4_div(a, b: F32x4) F32x4`
-- `type F64x2 = [2]f64`
-- `fn f64x2_splat(value: f64) F64x2`
-- `fn f64x2_load(source: []const f64) F64x2`: Requires at least 2 elements;
-- `fn f64x2_store(destination: []f64, value: F64x2)`: Writes exactly 2 elements;
-- `fn f64x2_add(a, b: F64x2) F64x2`
-- `fn f64x2_sub(a, b: F64x2) F64x2`
-- `fn f64x2_mul(a, b: F64x2) F64x2`
-- `fn f64x2_div(a, b: F64x2) F64x2`
 - `fn load_u8x16(source: []const u8) u8x16`
 - `fn store_u8x16(destination: []u8, value: u8x16)`
 - `fn load_u32x4(source: []const u32) u32x4`
 - `fn store_u32x4(destination: []u32, value: u32x4)`
+- `fn load_i32x4(source: []const i32) i32x4`
+- `fn store_i32x4(destination: []i32, value: i32x4)`
 - `fn load_f32x4(source: []const f32) f32x4`
 - `fn store_f32x4(destination: []f32, value: f32x4)`
 - `fn load_f64x2(source: []const f64) f64x2`
 - `fn store_f64x2(destination: []f64, value: f64x2)`
-- `fn load_f32x8(source: []const f32) f32x8`
-- `fn store_f32x8(destination: []f32, value: f32x8)`
-- `fn load_f64x4(source: []const f64) f64x4`
-- `fn store_f64x4(destination: []f64, value: f64x4)`
 - `fn sum_u32x4(v: u32x4) u32`
 - `fn sum_i32x4(v: i32x4) i32`
 - `fn sum_f32x4(v: f32x4) f32`
 - `fn sum_f64x2(v: f64x2) f64`
-- `fn sum_f32x8(v: f32x8) f32`
-- `fn sum_f64x4(v: f64x4) f64`
 - `fn dot_f32x4(a, b: f32x4) f32`
 - `fn dot_f64x2(a, b: f64x2) f64`
-- `fn dot_f32x8(a, b: f32x8) f32`
-- `fn dot_f64x4(a, b: f64x4) f64`
 - `fn fma_f32x4(a, b, c: f32x4) f32x4`
 - `fn fma_f64x2(a, b, c: f64x2) f64x2`
-- `fn fma_f32x8(a, b, c: f32x8) f32x8`
-- `fn fma_f64x4(a, b, c: f64x4) f64x4`
 - `fn sqrt_f32x4(v: f32x4) f32x4`
 - `fn sqrt_f64x2(v: f64x2) f64x2`
-- `fn sqrt_f32x8(v: f32x8) f32x8`
-- `fn sqrt_f64x4(v: f64x4) f64x4`
 - `fn abs_f32x4(v: f32x4) f32x4`
 - `fn abs_f64x2(v: f64x2) f64x2`
-- `fn abs_f32x8(v: f32x8) f32x8`
-- `fn abs_f64x4(v: f64x4) f64x4`
 - `fn abs_i32x4(v: i32x4) i32x4`
-- `fn load_i32x4(source: []const i32) i32x4`
-- `fn store_i32x4(destination: []i32, value: i32x4)`
-- `fn load_u32x8(source: []const u32) u32x8`
-- `fn store_u32x8(destination: []u32, value: u32x8)`
-- `fn load_i32x8(source: []const i32) i32x8`
-- `fn store_i32x8(destination: []i32, value: i32x8)`
 - `fn min_f32x4(a, b: f32x4) f32x4`
 - `fn max_f32x4(a, b: f32x4) f32x4`
 - `fn min_f64x2(a, b: f64x2) f64x2`
 - `fn max_f64x2(a, b: f64x2) f64x2`
-- `fn min_f32x8(a, b: f32x8) f32x8`
-- `fn max_f32x8(a, b: f32x8) f32x8`
-- `fn min_f64x4(a, b: f64x4) f64x4`
-- `fn max_f64x4(a, b: f64x4) f64x4`
 - `fn min_i32x4(a, b: i32x4) i32x4`
 - `fn max_i32x4(a, b: i32x4) i32x4`
 - `fn min_u32x4(a, b: u32x4) u32x4`
 - `fn max_u32x4(a, b: u32x4) u32x4`
 - `fn clamp_f32x4(v, lo, hi: f32x4) f32x4`
-- `fn clamp_f32x8(v, lo, hi: f32x8) f32x8`
 - `fn clamp_i32x4(v, lo, hi: i32x4) i32x4`
 - `fn cmp_eq_u8x16(a, b: u8x16) u8x16`: Per-lane comparisons returning all-1s (0xff / 0xffffffff) for true, 0 for false.
 - `fn cmp_eq_i32x4(a, b: i32x4) u32x4`
@@ -1951,11 +1816,8 @@ needs an operating system.
 - `fn cmp_lt_f32x4(a, b: f32x4) u32x4`
 - `fn cmp_le_f32x4(a, b: f32x4) u32x4`
 - `fn cmp_gt_f32x4(a, b: f32x4) u32x4`
-- `fn cmp_lt_f32x8(a, b: f32x8) u32x8`
-- `fn cmp_gt_f32x8(a, b: f32x8) u32x8`
 - `fn movemask_u8x16(mask: u8x16) u16`: Mask extraction & boolean reductions (high bit per lane).
 - `fn movemask_u32x4(mask: u32x4) u8`
-- `fn movemask_u32x8(mask: u32x8) u8`
 - `fn any_u8x16(mask: u8x16) bool`
 - `fn all_u8x16(mask: u8x16) bool`
 - `fn any_u32x4(mask: u32x4) bool`
@@ -1965,7 +1827,6 @@ needs an operating system.
 - `fn select_i32x4(mask: u32x4, a, b: i32x4) i32x4`
 - `fn select_f32x4(mask: u32x4, a, b: f32x4) f32x4`
 - `fn select_f64x2(mask: u64x2, a, b: f64x2) f64x2`
-- `fn select_f32x8(mask: u32x8, a, b: f32x8) f32x8`
 - `fn shuffle_u8x16(table, idx: u8x16) u8x16`: Byte table shuffle (PSHUFB / NEON TBL semantics: high bit set -> 0, else table[idx & 15]).
 - `fn swizzle_f32x4(a: f32x4, i0, i1, i2, i3: u8) f32x4`
 - `fn shuffle_f32x4(a, b: f32x4, i0, i1, i2, i3: u8) f32x4`
@@ -1973,16 +1834,10 @@ needs an operating system.
 - `fn shuffle_i32x4(a, b: i32x4, i0, i1, i2, i3: u8) i32x4`
 - `fn hmin_f32x4(v: f32x4) f32`: Horizontal min/max reductions.
 - `fn hmax_f32x4(v: f32x4) f32`
-- `fn hmin_f32x8(v: f32x8) f32`
-- `fn hmax_f32x8(v: f32x8) f32`
 - `fn hmin_i32x4(v: i32x4) i32`
 - `fn hmax_i32x4(v: i32x4) i32`
 - `fn hmin_f64x2(v: f64x2) f64`
 - `fn hmax_f64x2(v: f64x2) f64`
-- `fn hmin_f64x4(v: f64x4) f64`
-- `fn hmax_f64x4(v: f64x4) f64`
-- `fn sum_i32x8(v: i32x8) i32`: Wrapping horizontal 256-bit integer lane sums.
-- `fn sum_u32x8(v: u32x8) u32`
 - `fn add_sat_u8x16(a, b: u8x16) u8x16`: Saturating integer lane arithmetic (clamps on overflow/underflow).
 - `fn sub_sat_u8x16(a, b: u8x16) u8x16`
 - `fn add_sat_i8x16(a, b: i8x16) i8x16`
@@ -2004,8 +1859,6 @@ needs an operating system.
 - `fn narrow_sat_i32x4_to_i16x8(lo, hi: i32x4) i16x8`
 - `fn i32x4_to_f32x4(v: i32x4) f32x4`: Per-lane integer <-> float conversions.
 - `fn f32x4_to_i32x4(v: f32x4) i32x4`
-- `fn i32x8_to_f32x8(v: i32x8) f32x8`
-- `fn f32x8_to_i32x8(v: f32x8) i32x8`
 
 ## core/slice
 
@@ -2132,12 +1985,12 @@ needs an operating system.
 - `const Release := Ordering{ kind: 2 }`: Earlier reads and writes stay before this store.
 - `const AcqRel := Ordering{ kind: 3 }`: Acquire and Release, for a read-modify-write.
 - `const SeqCst := Ordering{ kind: 4 }`: One total order of every SeqCst operation, plus AcqRel.
-- `struct AtomicU8 { value: u8 }`
-- `struct AtomicU16 { value: u16 }`
-- `struct AtomicU32 { value: u32 }`
-- `struct AtomicU64 { value: u64 }`
-- `struct AtomicUsize { value: usize }`
-- `struct AtomicPtr<T> { value: usize }`
+- `nocopy struct AtomicU8 { value: u8 }`
+- `nocopy struct AtomicU16 { value: u16 }`
+- `nocopy struct AtomicU32 { value: u32 }`
+- `nocopy struct AtomicU64 { value: u64 }`
+- `nocopy struct AtomicUsize { value: usize }`
+- `nocopy struct AtomicPtr<T> { value: usize }`
 - `fn atomic_u8(value: u8) AtomicU8`: Cells holding initial values, for struct literals or global initializers.
 - `fn atomic_u16(value: u16) AtomicU16`
 - `fn atomic_u32(value: u32) AtomicU32`
@@ -2902,7 +2755,7 @@ needs an operating system.
 - `const LockUnlock: usize = 8`
 - `fn lock(file: *File, operation: usize) !io.IoErr`: Locks file with operation: LockShared (1) or LockExclusive (2), either with LockNonBlocking (4) to fail with WouldBlock instead of waiting;
 - `fn truncate(path: str, length: usize) !io.IoErr`: Sets the length of the file at path.
-- `struct AtomicFile { file: File, destination: str, temporary: str, active: bool, }`: A file written under a temporary name and renamed onto its destination when committed, so the destination is never partly written.
+- `nocopy struct AtomicFile { file: File, destination: str, temporary: str, active: bool, }`: A file written under a temporary name and renamed onto its destination when committed, so the destination is never partly written.
 - `fn atomic_begin(destination: str, temporary: str) AtomicFile!io.IoErr`: Both paths are borrowed until commit or abort.
 - `fn atomic_commit(transaction: *AtomicFile) !io.IoErr`: Syncs and closes the temporary file and renames it onto the destination.
 - `fn atomic_commit_durable(transaction: *AtomicFile, parent_directory: str) !io.IoErr`: Also syncs the parent directory, making the committed rename durable across power loss on file systems that honor fsync for directories ...

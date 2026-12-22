@@ -69,17 +69,14 @@ def main():
                 for shape in ('ordered', 'cross', 'special', 'alias', 'branch', 'odd', 'inner-carry'):
                     (work/'main.dyn').write_text(program(width, shape))
                     outputs = []
-                    for mode in ('ssa', 'tree'):
-                        env = dict(os.environ, DYN_SDK=str(ROOT))
-                        env.pop('DYN_NO_SSA', None)
-                        if mode == 'tree':
-                            env['DYN_NO_SSA'] = '1'
+                    env = dict(os.environ, DYN_SDK=str(ROOT))
+                    for mode, flags in (('release', ['--release', '--opt-level', '3', '--opt-remarks']), ('debug', ['--debug'])):
                         binary = work/'test'
-                        build = subprocess.run([DYN, 'build', str(work), '--release', '--opt-level', '3',
-                            '--no-cache', '--quiet', '--opt-remarks', '--target', target,
+                        build = subprocess.run([DYN, 'build', str(work), *flags,
+                            '--no-cache', '--quiet', '--target', target,
                             '--output', str(binary)], env=env, capture_output=True, text=True, timeout=120)
                         assert build.returncode == 0, (target, width, shape, mode, build.stderr)
-                        if mode == 'ssa':
+                        if mode == 'release':
                             assert re.search(r'remark: (?:kernel|main): SSA code generation,', build.stderr), build.stderr
                             jammed = 'unrolled and jammed' in build.stderr
                             eligible = shape in ('ordered', 'cross', 'special')
