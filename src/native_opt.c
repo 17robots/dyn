@@ -1,3 +1,22 @@
+/* ---- Whole-program / interprocedural IR optimizer (native_opt.c) ----
+ *
+ * Boundary with the per-function SSA backend (src/backend/ssa_*.c):
+ *   native_opt.c owns whole-program, cross-function passes over DynIrProgram
+ *   that run once before backend code generation (shared by native and Wasm):
+ *     1. Cross-function / const-global constant folding & pre-inline dead-branch
+ *        pruning (so inline cost budgets and reachability see folded constants).
+ *     2. Profile ingestion (--profile-use / sample profiles) attaching block
+ *        hints and site weights to IR statements and case arms.
+ *     3. Priority-ranked inlining, partial cold-guard expansion, dispatch-from-
+ *        inlined-case, indirect-call devirtualization, and uniform-parameter
+ *        propagation.
+ *     4. Whole-program call-graph summaries (readonly_fn, nonnull_params,
+ *        nonnull/aligned struct fields) consumed by per-function SSA passes.
+ *
+ *   Intraprocedural scalar, memory/SROA, loop, CSE/GVN, range-proving,
+ *   register allocation, and target lowering passes belong exclusively in
+ *   src/backend/ssa_*.c — do not add per-function scalar rewrites here.
+ */
 #include "native_opt.h"
 #include "profile.h"
 #include "dyn_timing.h"

@@ -18,8 +18,8 @@ static bool ssa_frame_offset_slow(Ssa *s, int32_t id, int64_t *offset) {
   for (unsigned depth = 0; id >= 0 && depth < 16; ++depth) {
     SsaValue *v = &s->values[id];
     if (v->op == SO_COPY) id = v->a;
-    else if (v->op == SO_LEA && v->b < 0) { disp += v->aux; id = v->a; }
-    else if (v->op == SO_FRAME) { *offset = (int32_t)v->aux + disp; return true; }
+    else if (v->op == SO_LEA && v->b < 0) { disp += ssa_aux(s, v); id = v->a; }
+    else if (v->op == SO_FRAME) { *offset = (int32_t)ssa_aux(s, v) + disp; return true; }
     else return false;
   }
   return false;
@@ -27,7 +27,7 @@ static bool ssa_frame_offset_slow(Ssa *s, int32_t id, int64_t *offset) {
 bool ssa_frame_offset(Ssa *s, int32_t id, int64_t *offset) {
   if (id < 0) return false;
   SsaValue *v = &s->values[id];
-  if (v->op == SO_FRAME) { *offset = (int32_t)v->aux; return true; }
+  if (v->op == SO_FRAME) { *offset = (int32_t)ssa_aux(s, v); return true; }
   if (v->op != SO_LEA && v->op != SO_COPY) return false;
   return ssa_frame_offset_slow(s, id, offset);
 }
@@ -43,38 +43,37 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
   for (uint32_t i = 0; i < n && !s->failed; ++i) {
     uint32_t b = order[i];
     SsaBlock *block = &s->blocks[b];
-    for (uint32_t k = 0; k < block->values.count && !s->failed; ++k) {
-      uint32_t zid = block->values.items[k];
+    for (int32_t zid = block->first_val; zid >= 0 && !s->failed; zid = s->val_links[zid].next) {
       SsaValue *z = &s->values[zid];
-      if (z->dead || z->op != SO_ZEROMEM || z->aux <= 0) continue;
+      if (z->dead || z->op != SO_ZEROMEM || ssa_aux(s, z) <= 0) continue;
       int64_t zoff = 0;
       bool zexact = false;
       int32_t zroot = ssa_ptr_root_off(s, z->a, &zoff, &zexact);
       if (zroot < 0 || !zexact) continue;
       uint8_t zrop = s->values[zroot].op;
       if (zrop != SO_FRAME && zrop != SO_PARAM) continue;
-      int64_t zsize = z->aux;
+      int64_t zsize = ssa_aux(s, z);
       int64_t clo = zoff, chi = zoff + zsize;
       /* Sub-pass 1a: kill subsumed SO_ZEROMEMs and zero SO_STOREs. */
-      for (uint32_t k2 = k + 1; k2 < block->values.count && clo < chi; ++k2) {
-        SsaValue *u = &s->values[block->values.items[k2]];
+      for (int32_t uid = s->val_links[zid].next; uid >= 0 && clo < chi; uid = s->val_links[uid].next) {
+        SsaValue *u = &s->values[uid];
         if (u->dead) continue;
-        if (u->op == SO_ZEROMEM && u->aux > 0) {
+        if (u->op == SO_ZEROMEM && ssa_aux(s, u) > 0) {
           int64_t uoff = 0; bool uex = false;
           int32_t ur = ssa_ptr_root_off(s, u->a, &uoff, &uex);
-          if (ur == zroot && uex && uoff >= clo && uoff + u->aux <= chi) {
+          if (ur == zroot && uex && uoff >= clo && uoff + ssa_aux(s, u) <= chi) {
             u->dead = true; u->effect = false; changed = true;
             continue;
           }
           if (ur >= 0 && uex && ((s->values[ur].op == SO_FRAME && zrop == SO_PARAM) ||
                                  (s->values[ur].op == SO_PARAM && zrop == SO_FRAME) ||
-                                 (ur == zroot && (uoff + u->aux <= clo || uoff >= chi))))
+                                 (ur == zroot && (uoff + ssa_aux(s, u) <= clo || uoff >= chi))))
             continue;
           break;
         }
         if (u->op == SO_STORE) {
           int64_t uoff = 0, ioff = 0; bool uex = false;
-          unsigned uw = (unsigned)((u->aux2 & 0xff) / 8);
+          unsigned uw = (unsigned)((ssa_aux2(s, u) & 0xff) / 8);
           bool idx_ok = u->b < 0;
           if (!idx_ok) {
             uint64_t ic = 0;
@@ -82,10 +81,10 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
           }
           int32_t ur = idx_ok ? ssa_ptr_root_off(s, u->a, &uoff, &uex) : -1;
           if (ur == zroot && uex && uw > 0) {
-            int64_t pos = uoff + u->aux + ioff;
+            int64_t pos = uoff + ssa_aux(s, u) + ioff;
             if (pos + (int64_t)uw <= clo || pos >= chi) continue;
             uint64_t cv = 0;
-            if (!(u->aux2 >> 9 & 1) && u->c >= 0 && s->values[u->c].cls == SC_INT &&
+            if (!(ssa_aux2(s, u) >> 9 & 1) && u->c >= 0 && s->values[u->c].cls == SC_INT &&
                 ssa_is_const(s, u->c, &cv) && cv == 0 && pos >= clo && pos + (int64_t)uw <= chi) {
               u->dead = true; u->effect = false; changed = true;
               continue;
@@ -99,7 +98,7 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
             continue;
           break;
         }
-        if (u->op == SO_LOAD || ssa_pure(u) || u->op == SO_CHECK || u->op == SO_CHECK_SHL ||
+        if (u->op == SO_LOAD || ssa_pure(s, u) || u->op == SO_CHECK || u->op == SO_CHECK_SHL ||
             u->op == SO_ADDO || u->op == SO_SUBO || u->op == SO_MULO || u->op == SO_DIV || u->op == SO_REM)
           continue;
         break;
@@ -109,60 +108,46 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
          no intervening read of that slice, split the zero around the copy. */
       z = &s->values[zid];
       if (!z->dead && zsize > 64) {
-        for (uint32_t k2 = k + 1; k2 < block->values.count; ++k2) {
-          SsaValue *u = &s->values[block->values.items[k2]];
+        for (int32_t uid = s->val_links[zid].next; uid >= 0; uid = s->val_links[uid].next) {
+          SsaValue *u = &s->values[uid];
           if (u->dead) continue;
-          if (u->op == SO_COPYMEM && u->aux >= 64) {
+          if (u->op == SO_COPYMEM && ssa_aux(s, u) >= 64) {
             int64_t doff = 0, soff = 0; bool dex = false, sex = false;
             int32_t dr = ssa_ptr_root_off(s, u->a, &doff, &dex);
             int32_t sr = ssa_ptr_root_off(s, u->b, &soff, &sex);
             bool src_disjoint = sr >= 0 && sex &&
                 ((s->values[sr].op == SO_FRAME && zrop == SO_PARAM) ||
                  (s->values[sr].op == SO_PARAM && zrop == SO_FRAME) ||
-                 (sr == zroot && (soff + u->aux <= zoff || soff >= zoff + zsize)));
-            if (dr == zroot && dex && src_disjoint && doff >= zoff && doff + u->aux <= zoff + zsize) {
+                 (sr == zroot && (soff + ssa_aux(s, u) <= zoff || soff >= zoff + zsize)));
+            if (dr == zroot && dex && src_disjoint && doff >= zoff && doff + ssa_aux(s, u) <= zoff + zsize) {
               int64_t pre = doff - zoff;
-              int64_t suf_off = doff + u->aux;
+              int64_t suf_off = doff + ssa_aux(s, u);
               int64_t suf = (zoff + zsize) - suf_off;
               if (pre == 0 && suf == 0) {
                 z->dead = true; z->effect = false; changed = true;
               } else if (pre > 0 && suf == 0) {
-                z->aux = pre; changed = true;
+                ssa_set_aux(s, z, pre); changed = true;
               } else if (pre == 0 && suf > 0) {
                 int32_t addr = ssa_value(s, b, SO_LEA, SC_INT, z->a, -1, -1, suf_off - zoff, 0);
                 if (!s->failed) {
                   s->values[addr].scale = 1;
                   s->values[zid].a = addr;
-                  s->values[zid].aux = suf;
-                  SsaList *vl = &s->blocks[b].values;
-                  ssa_push(s, vl, 0);
-                  if (!s->failed) {
-                    vl = &s->blocks[b].values;
-                    memmove(vl->items + k + 1, vl->items + k, (vl->count - 1 - k) * sizeof(uint32_t));
-                    vl->items[k] = (uint32_t)addr;
-                    ++k;
-                  }
+                  ssa_set_aux(s, &s->values[zid], suf);
+                  ssa_block_insert_before(s, b, zid, (uint32_t)addr);
                   changed = true;
                 }
               } else {
                 /* Both prefix and suffix remain: shrink z to prefix and insert
                    suffix SO_ZEROMEM right after z (before any subsequent stores). */
                 int32_t base_a = z->a;
-                z->aux = pre;
+                ssa_set_aux(s, z, pre);
                 int32_t addr = ssa_value(s, b, SO_LEA, SC_INT, base_a, -1, -1, suf_off - zoff, 0);
                 int32_t sz2 = s->failed ? -1 : ssa_value(s, b, SO_ZEROMEM, SC_NONE, addr, -1, -1, suf, 0);
                 if (!s->failed && sz2 >= 0) {
                   s->values[addr].scale = 1;
                   s->values[sz2].effect = true;
-                  SsaList *vl = &s->blocks[b].values;
-                  ssa_push(s, vl, 0);
-                  ssa_push(s, &s->blocks[b].values, 0);
-                  if (!s->failed) {
-                    vl = &s->blocks[b].values;
-                    memmove(vl->items + k + 3, vl->items + k + 1, (vl->count - 3 - k) * sizeof(uint32_t));
-                    vl->items[k + 1] = (uint32_t)addr;
-                    vl->items[k + 2] = (uint32_t)sz2;
-                  }
+                  ssa_block_insert_after(s, b, zid, (uint32_t)addr);
+                  ssa_block_insert_after(s, b, addr, (uint32_t)sz2);
                   changed = true;
                 }
               }
@@ -182,16 +167,16 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
           }
           if (u->op == SO_LOAD) {
             int64_t loff = 0; bool lex = false;
-            unsigned lw = (unsigned)((u->aux2 & 0xff) / 8);
+            unsigned lw = (unsigned)((ssa_aux2(s, u) & 0xff) / 8);
             int32_t lr = u->b < 0 ? ssa_ptr_root_off(s, u->a, &loff, &lex) : -1;
             if (lr >= 0 && lex &&
-                ((lr == zroot && (loff + u->aux + (int64_t)lw <= zoff || loff + u->aux >= zoff + zsize)) ||
+                ((lr == zroot && (loff + ssa_aux(s, u) + (int64_t)lw <= zoff || loff + ssa_aux(s, u) >= zoff + zsize)) ||
                  (s->values[lr].op == SO_FRAME && zrop == SO_PARAM) ||
                  (s->values[lr].op == SO_PARAM && zrop == SO_FRAME)))
               continue;
             break;
           }
-          if (ssa_pure(u) || u->op == SO_CHECK || u->op == SO_CHECK_SHL || u->op == SO_ADDO ||
+          if (ssa_pure(s, u) || u->op == SO_CHECK || u->op == SO_CHECK_SHL || u->op == SO_ADDO ||
               u->op == SO_SUBO || u->op == SO_MULO || u->op == SO_DIV || u->op == SO_REM)
             continue;
           break;
@@ -204,24 +189,23 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
   for (uint32_t i = 0; i < n && !s->failed; ++i) {
     uint32_t b = order[i];
     SsaBlock *block = &s->blocks[b];
-    for (uint32_t k = 0; k < block->values.count && !s->failed; ++k) {
-      uint32_t zid = block->values.items[k];
+    for (int32_t zid = block->first_val; zid >= 0 && !s->failed; zid = s->val_links[zid].next) {
       SsaValue *v = &s->values[zid];
-      if (v->dead || v->op != SO_ZEROMEM || v->aux <= 0 || v->aux > 64) continue;
+      if (v->dead || v->op != SO_ZEROMEM || ssa_aux(s, v) <= 0 || ssa_aux(s, v) > 64) continue;
       int64_t zoff = 0; bool zex = false;
       int32_t zroot = ssa_ptr_root_off(s, v->a, &zoff, &zex);
       if (zroot < 0 || !zex) continue;
       uint8_t zrop = s->values[zroot].op;
       if (zrop != SO_FRAME && zrop != SO_PARAM) continue;
-      int64_t zsize = v->aux;
+      int64_t zsize = ssa_aux(s, v);
       uint64_t full = zsize == 64 ? ~UINT64_C(0) : ((UINT64_C(1) << (unsigned)zsize) - 1);
       uint64_t covered = 0;
-      for (uint32_t k2 = k + 1; k2 < block->values.count; ++k2) {
-        SsaValue *u = &s->values[block->values.items[k2]];
+      for (int32_t uid = s->val_links[zid].next; uid >= 0; uid = s->val_links[uid].next) {
+        SsaValue *u = &s->values[uid];
         if (u->dead) continue;
         if (u->op == SO_STORE) {
           int64_t soff = 0, idx_off = 0; bool sex = false;
-          unsigned w = (unsigned)((u->aux2 & 0xff) / 8);
+          unsigned w = (unsigned)((ssa_aux2(s, u) & 0xff) / 8);
           bool idx_ok = u->b < 0;
           if (!idx_ok) {
             uint64_t ic = 0;
@@ -229,7 +213,7 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
           }
           int32_t sr = idx_ok ? ssa_ptr_root_off(s, u->a, &soff, &sex) : -1;
           if (sr == zroot && sex && w > 0 && w <= 8) {
-            int64_t pos = soff + u->aux + idx_off;
+            int64_t pos = soff + ssa_aux(s, u) + idx_off;
             if (pos >= zoff && pos + (int64_t)w <= zoff + zsize) {
               uint64_t mask = (w == 8 ? UINT64_C(0xff) : ((UINT64_C(1) << w) - 1)) << (unsigned)(pos - zoff);
               covered |= mask;
@@ -240,10 +224,10 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
         }
         if (u->op == SO_LOAD) {
           int64_t loff = 0; bool lex = false;
-          unsigned lw = (unsigned)((u->aux2 & 0xff) / 8);
+          unsigned lw = (unsigned)((ssa_aux2(s, u) & 0xff) / 8);
           int32_t lr = u->b < 0 ? ssa_ptr_root_off(s, u->a, &loff, &lex) : -1;
           if (lr == zroot && lex && lw > 0) {
-            int64_t lpos = loff + u->aux;
+            int64_t lpos = loff + ssa_aux(s, u);
             if (lpos + (int64_t)lw <= zoff || lpos >= zoff + zsize) continue;
             if (lpos >= zoff && lpos + (int64_t)lw <= zoff + zsize) {
               uint64_t lmask = (lw == 8 ? UINT64_C(0xff) : ((UINT64_C(1) << lw) - 1)) << (unsigned)(lpos - zoff);
@@ -254,7 +238,7 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
           if (lr >= 0 && lex &&
               ((s->values[lr].op == SO_PARAM && zrop == SO_FRAME) ||
                (s->values[lr].op == SO_FRAME && zrop == SO_PARAM) ||
-               (s->values[lr].op == SO_SYMBOL && s->values[lr].aux2 == SYM_GLOBAL)))
+               (s->values[lr].op == SO_SYMBOL && ssa_aux2(s, &s->values[lr]) == SYM_GLOBAL)))
             continue;
           break;
         }
@@ -266,15 +250,15 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
           bool src_ok = sr >= 0 && sex &&
               ((s->values[sr].op == SO_FRAME && zrop == SO_PARAM) ||
                (s->values[sr].op == SO_PARAM && zrop == SO_FRAME) ||
-               (sr == zroot && (soff + u->aux <= zoff || soff >= zoff + zsize)));
+               (sr == zroot && (soff + ssa_aux(s, u) <= zoff || soff >= zoff + zsize)));
           bool dst_ok = dr >= 0 && dex &&
               ((s->values[dr].op == SO_FRAME && zrop == SO_PARAM) ||
                (s->values[dr].op == SO_PARAM && zrop == SO_FRAME) ||
-               (dr == zroot && (doff + u->aux <= zoff || doff >= zoff + zsize)));
+               (dr == zroot && (doff + ssa_aux(s, u) <= zoff || doff >= zoff + zsize)));
           if (src_ok && dst_ok) continue;
           break;
         }
-        if (ssa_pure(u) || u->op == SO_CHECK || u->op == SO_CHECK_SHL || u->op == SO_ADDO || u->op == SO_SUBO ||
+        if (ssa_pure(s, u) || u->op == SO_CHECK || u->op == SO_CHECK_SHL || u->op == SO_ADDO || u->op == SO_SUBO ||
             u->op == SO_MULO || u->op == SO_DIV || u->op == SO_REM)
           continue;
         break;
@@ -285,28 +269,21 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
         unsigned lead = 0, trail = (unsigned)zsize;
         while (lead < (unsigned)zsize && !((rem >> lead) & 1)) ++lead;
         while (trail > lead && !((rem >> (trail - 1)) & 1)) --trail;
-        if (trail < (unsigned)zsize) { v->aux = (int64_t)trail; changed = true; }
+        if (trail < (unsigned)zsize) { ssa_set_aux(s, v, (int64_t)trail); changed = true; }
         if (lead >= 8 && lead < trail) {
           int32_t base_a = v->a;
           int64_t disp = (int64_t)lead;
           if (base_a >= 0 && s->values[base_a].op == SO_LEA && s->values[base_a].b < 0 &&
-              s->values[base_a].aux + disp == (int32_t)(s->values[base_a].aux + disp)) {
-            disp += s->values[base_a].aux;
+              ssa_aux(s, &s->values[base_a]) + disp == (int32_t)(ssa_aux(s, &s->values[base_a]) + disp)) {
+            disp += ssa_aux(s, &s->values[base_a]);
             base_a = s->values[base_a].a;
           }
           int32_t addr = ssa_value(s, b, SO_LEA, SC_INT, base_a, -1, -1, disp, 0);
           if (!s->failed) {
             s->values[addr].scale = 1;
             s->values[zid].a = addr;
-            s->values[zid].aux = (int64_t)(trail - lead);
-            SsaList *vl = &s->blocks[b].values;
-            ssa_push(s, vl, 0);
-            if (!s->failed) {
-              vl = &s->blocks[b].values;
-              memmove(vl->items + k + 1, vl->items + k, (vl->count - 1 - k) * sizeof(uint32_t));
-              vl->items[k] = (uint32_t)addr;
-              ++k;
-            }
+            ssa_set_aux(s, &s->values[zid], (int64_t)(trail - lead));
+            ssa_block_insert_before(s, b, zid, (uint32_t)addr);
             block = &s->blocks[b];
             changed = true;
           }
@@ -332,12 +309,11 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
       }
       for (uint32_t i = 0; i < n; ++i) {
         SsaBlock *block = &s->blocks[order[i]];
-        for (uint32_t k = 0; k < block->values.count; ++k) {
-          uint32_t id = block->values.items[k];
+        SSA_FOR_VAL(s, block, id) {
           const SsaValue *u = &s->values[id];
           if (u->dead) continue;
           if (u->op == SO_FRAME) {
-            val_reg[id] = ssa_region(s, u->aux);
+            val_reg[id] = ssa_region(s, ssa_aux(s, u));
           } else if (u->op == SO_COPY && u->a >= 0) {
             val_reg[id] = val_reg[u->a];
           } else if (u->op == SO_LEA && u->a >= 0 && val_reg[u->a] >= 0) {
@@ -359,8 +335,7 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
         int32_t controls[4] = {block->control, block->control2, block->control3, block->control4};
         for (unsigned c = 0; c < 4; ++c)
           if (controls[c] >= 0 && val_reg[controls[c]] >= 0) reg_used[val_reg[controls[c]]] = 1;
-        for (uint32_t k = 0; k < block->values.count; ++k) {
-          uint32_t id = block->values.items[k];
+        SSA_FOR_VAL(s, block, id) {
           const SsaValue *u = &s->values[id];
           if (u->dead) continue;
           if (u->op == SO_STORE) {
@@ -374,7 +349,7 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
             continue;
           }
           if (u->op == SO_LEA || u->op == SO_ADD || u->op == SO_SUB || u->op == SO_COPY) continue;
-          uint32_t oc = ssa_operands(s, id, ssa_slots, SSA_MAX_OPERANDS);
+          uint32_t oc = ssa_operands(s, (uint32_t)id, ssa_slots, SSA_MAX_OPERANDS);
           for (uint32_t q = 0; q < oc; ++q) {
             int32_t op = *ssa_slots[q];
             if (op >= 0 && val_reg[op] >= 0) reg_used[val_reg[op]] = 1;
@@ -383,8 +358,8 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
       }
       for (uint32_t i = 0; i < n; ++i) {
         SsaBlock *block = &s->blocks[order[i]];
-        for (uint32_t k = 0; k < block->values.count; ++k) {
-          SsaValue *u = &s->values[block->values.items[k]];
+        SSA_FOR_VAL(s, block, id) {
+          SsaValue *u = &s->values[id];
           if (u->dead) continue;
           if ((u->op == SO_STORE || u->op == SO_ZEROMEM || u->op == SO_COPYMEM) &&
               u->a >= 0 && val_reg[u->a] >= 0 && !reg_used[val_reg[u->a]]) {
@@ -422,8 +397,8 @@ static int32_t ssa_region_access(Ssa *s, int32_t address, int64_t disp, uint64_t
   *at = (uint32_t)rel;
   return r;
 }
-static uint64_t ssa_access_size(const SsaValue *v) {
-  return v->op == SO_LOAD || v->op == SO_STORE ? (uint64_t)(v->aux2 & 0xff) / 8 : (uint64_t)v->aux;
+static uint64_t ssa_access_size(const Ssa *s, const SsaValue *v) {
+  return v->op == SO_LOAD || v->op == SO_STORE ? (uint64_t)(ssa_aux2(s, v) & 0xff) / 8 : (uint64_t)ssa_aux(s, v);
 }
 /* Marks regions whose address escapes and regions something reads.
    Returns whether any unmarked SO_COPYMEM exists in the function. */
@@ -441,32 +416,29 @@ static bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint
   const uint32_t *lists = s->lists;
   for (uint32_t i = 0; i < n; ++i) {
     SsaBlock *block = &s->blocks[order[i]];
-    const uint32_t *items = block->values.items;
-    uint32_t vc = block->values.count;
-    for (uint32_t k = 0; k < vc; ++k) {
-      uint32_t id = items[k];
+    SSA_FOR_VAL(s, block, id) {
       const SsaValue *v = &values[id];
       if (v->dead) continue;
       uint8_t op = v->op;
       if (op == SO_FRAME) {
-        frame_bits[id >> 6] |= UINT64_C(1) << (id & 63);
+        frame_bits[(uint32_t)id >> 6] |= UINT64_C(1) << ((uint32_t)id & 63);
         continue;
       }
       if (op == SO_LEA && v->b < 0) {
         if (v->a >= 0 && ((frame_bits[(uint32_t)v->a >> 6] >> ((uint32_t)v->a & 63)) & 1))
-          frame_bits[id >> 6] |= UINT64_C(1) << (id & 63);
+          frame_bits[(uint32_t)id >> 6] |= UINT64_C(1) << ((uint32_t)id & 63);
         continue;
       }
       if (op == SO_COPY) {
         int64_t dummy;
         if (v->a >= 0 && (((frame_bits[(uint32_t)v->a >> 6] >> ((uint32_t)v->a & 63)) & 1) ||
                           ssa_frame_offset(s, v->a, &dummy)))
-          frame_bits[id >> 6] |= UINT64_C(1) << (id & 63);
+          frame_bits[(uint32_t)id >> 6] |= UINT64_C(1) << ((uint32_t)id & 63);
         continue;
       }
       if (op == SO_CONST || op == SO_PARAM || op == SO_SYMBOL || op == SO_THREAD_PTR)
         continue;
-      if (op == SO_COPYMEM && !v->aux2) any_copymem = true;
+      if (op == SO_COPYMEM && !ssa_aux2(s, v)) any_copymem = true;
 #define CLASSIFY_OP(operand_, is_addr_, is_src_, check_bits_)                                              \
   do {                                                                                                     \
     int32_t opnd_ = (operand_);                                                                            \
@@ -481,8 +453,8 @@ static bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint
                    ((op == SO_COPYMEM || op == SO_ZEROMEM) && address_) || (op == SO_COPYMEM && source_);  \
     uint32_t at_;                                                                                          \
     bool inside_ = false;                                                                                  \
-    if (memory_) ssa_region_access(s, opnd_, source_ || op == SO_COPYMEM || op == SO_ZEROMEM ? 0 : v->aux, \
-                                   ssa_access_size(v), &at_, &inside_);                                    \
+    if (memory_) ssa_region_access(s, opnd_, source_ || op == SO_COPYMEM || op == SO_ZEROMEM ? 0 : ssa_aux(s, v), \
+                                   ssa_access_size(s, v), &at_, &inside_);                                    \
     if (!memory_ || !inside_) {                                                                            \
       state[r_] |= REGION_ESCAPED;                                                                         \
       if (((op == SO_BYTE_COUNT || op == SO_SUM || op == SO_AXPY || op == SO_SVECTOR) && address_) ||      \
@@ -494,14 +466,14 @@ static bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint
     if (op == SO_LOAD || source_) state[r_] |= REGION_READ;                                                \
   } while (0)
       if (op == SO_PHI) {
-        const uint32_t *list = lists + v->list;
-        for (uint32_t j = 0; j < v->count; ++j) CLASSIFY_OP((int32_t)list[j], false, false, false);
+        const uint32_t *list = lists + ssa_val_list(s, v);
+        for (uint32_t j = 0; j < ssa_val_count(s, v); ++j) CLASSIFY_OP((int32_t)list[j], false, false, false);
       } else if (op == SO_ASM) {
-        const uint32_t *list = lists + v->list;
-        for (uint32_t j = 0; j < v->count; ++j) CLASSIFY_OP((int32_t)list[j], false, false, true);
+        const uint32_t *list = lists + ssa_val_list(s, v);
+        for (uint32_t j = 0; j < ssa_val_count(s, v); ++j) CLASSIFY_OP((int32_t)list[j], false, false, true);
       } else if (op == SO_CALL) {
-        const uint32_t *list = lists + v->list;
-        for (uint32_t j = 0; j < v->count; ++j) CLASSIFY_OP((int32_t)list[3 * j], false, false, true);
+        const uint32_t *list = lists + ssa_val_list(s, v);
+        for (uint32_t j = 0; j < ssa_val_count(s, v); ++j) CLASSIFY_OP((int32_t)list[3 * j], false, false, true);
       } else {
         CLASSIFY_OP(v->a, true, false, true);
         CLASSIFY_OP(v->b, false, true, true);
@@ -528,9 +500,9 @@ static bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint
     simd_changed = false;
     for (uint32_t i = 0; i < n; ++i) {
       SsaBlock *block = &s->blocks[order[i]];
-      for (uint32_t k = 0; k < block->values.count; ++k) {
-        SsaValue *v = &s->values[block->values.items[k]];
-        if (v->op != SO_COPYMEM || (v->aux != 16 && v->aux != 32)) continue;
+      SSA_FOR_VAL(s, block, id) {
+        SsaValue *v = &s->values[id];
+        if (v->op != SO_COPYMEM || (ssa_aux(s, v) != 16 && ssa_aux(s, v) != 32)) continue;
         int64_t doff = 0, soff = 0;
         int32_t dr = v->a >= 0 && ssa_frame_offset(s, v->a, &doff) ? ssa_region(s, doff) : -1;
         int32_t sr = v->b >= 0 && ssa_frame_offset(s, v->b, &soff) ? ssa_region(s, soff) : -1;
@@ -543,21 +515,18 @@ static bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint
   }
   return any_copymem;
 }
-/* Replaces the value at position k of block b with `count` new values. */
-static void ssa_splice(Ssa *s, uint32_t b, uint32_t k, const int32_t *items, uint32_t count) {
-  SsaList *list = &s->blocks[b].values;
-  for (uint32_t i = 1; i < count; ++i) ssa_push(s, list, 0);
-  if (s->failed) return;
-  memmove(list->items + k + count, list->items + k + 1, (list->count - k - count) * sizeof(uint32_t));
-  for (uint32_t i = 0; i < count; ++i) list->items[k + i] = (uint32_t)items[i];
+/* Replaces value `old_id` in block b with `count` new values. */
+static void ssa_splice(Ssa *s, uint32_t b, int32_t old_id, const int32_t *items, uint32_t count) {
+  for (uint32_t i = 0; i < count; ++i) ssa_block_insert_before(s, b, old_id, (uint32_t)items[i]);
+  ssa_block_unlink(s, b, (uint32_t)old_id);
 }
 static bool ssa_address_facts(Ssa *s, int32_t id, unsigned *align, bool guard, unsigned depth);
 /* A copy out of a region whose bytes are all known becomes stores; returns
-   whether it did. */
-static bool ssa_copy_known(Ssa *s, uint32_t b, uint32_t k, const int32_t *owner, const SsaKnown *known) {
-  SsaValue *v = &s->values[s->blocks[b].values.items[k]];
+   whether it did, and sets *resume to the first value to visit next. */
+static bool ssa_copy_known(Ssa *s, uint32_t b, int32_t old_id, const int32_t *owner, const SsaKnown *known, int32_t *resume) {
+  SsaValue *v = &s->values[old_id];
   int32_t destination = v->a;
-  uint32_t size = (uint32_t)v->aux, at = 0, count = 0;
+  uint32_t size = (uint32_t)ssa_aux(s, v), at = 0, count = 0;
   /* An empty copy needs no stores; ssa_splice requires a nonempty replacement. */
   if (!size) return false;
   bool all_zero = true;
@@ -568,7 +537,8 @@ static bool ssa_copy_known(Ssa *s, uint32_t b, uint32_t k, const int32_t *owner,
        destination alignment without manufacturing byte stores here. */
     v->op = SO_ZEROMEM;
     v->b = v->c = -1;
-    v->aux2 = 0;
+    ssa_set_aux2(s, v, 0);
+    *resume = old_id;
     return true;
   }
   int32_t items[2 * SSA_TRACKED + 1];
@@ -604,17 +574,18 @@ static bool ssa_copy_known(Ssa *s, uint32_t b, uint32_t k, const int32_t *owner,
     at += width;
   }
   if (s->failed) return false;
-  s->values[s->blocks[b].values.items[k]].dead = true;
-  ssa_splice(s, b, k, items, count);
+  s->values[old_id].dead = true;
+  ssa_splice(s, b, old_id, items, count);
+  *resume = items[0];
   return !s->failed;
 }
 /* Expose small aggregate snapshots to forwarding. Read the complete source
    before writing the private destination, preserving overlap and snapshot
    semantics even if later code changes the source. x86 and AArch64 permit
    these unaligned word loads; other targets retain their copy lowering. */
-static bool ssa_snapshot_copy(Ssa *s, const uint32_t *order, uint32_t n, int32_t target, uint32_t to, uint32_t b, uint32_t k) {
-  SsaValue original = s->values[s->blocks[b].values.items[k]];
-  if (s->ctx->rv64 || original.aux <= 0 || original.aux > 32) return false;
+static bool ssa_snapshot_copy(Ssa *s, const uint32_t *order, uint32_t n, int32_t target, uint32_t to, uint32_t b, int32_t old_id, int32_t *resume) {
+  SsaValue original = s->values[old_id];
+  if (s->ctx->rv64 || ssa_aux(s, &original) <= 0 || ssa_aux(s, &original) > 32) return false;
   /* When every read of a non-escaping destination region is a fixed-offset
      scalar load, snapshot at those exact field offsets and widths. This avoids
      store-to-load forwarding stalls (e.g. a 32-bit load over narrow u8/u16
@@ -623,19 +594,20 @@ static bool ssa_snapshot_copy(Ssa *s, const uint32_t *order, uint32_t n, int32_t
     struct { uint32_t off, width; } fields[8];
     unsigned fcount = 0;
     bool exact_ok = true;
-    uint64_t copy_end = (uint64_t)to + (uint64_t)original.aux;
+    uint64_t copy_end = (uint64_t)to + (uint64_t)ssa_aux(s, &original);
     for (uint32_t i = 0; i < n && exact_ok; ++i) {
       SsaBlock *blk = &s->blocks[order[i]];
-      for (uint32_t j = 0; j < blk->values.count && exact_ok; ++j) {
-        const SsaValue *u = &s->values[blk->values.items[j]];
+      SSA_FOR_VAL(s, blk, jid) {
+        if (!exact_ok) break;
+        const SsaValue *u = &s->values[jid];
         if (u->dead) continue;
         if (u->op == SO_COPYMEM) {
           uint32_t at; bool in;
-          if (ssa_region_access(s, u->b, 0, ssa_access_size(u), &at, &in) == target) exact_ok = false;
+          if (ssa_region_access(s, u->b, 0, ssa_access_size(s, u), &at, &in) == target) exact_ok = false;
         } else if (u->op == SO_LOAD && u->b < 0) {
           uint32_t at; bool in;
-          uint64_t sz = ssa_access_size(u);
-          if (ssa_region_access(s, u->a, u->aux, sz, &at, &in) != target) continue;
+          uint64_t sz = ssa_access_size(s, u);
+          if (ssa_region_access(s, u->a, ssa_aux(s, u), sz, &at, &in) != target) continue;
           if (!in || (sz != 1 && sz != 2 && sz != 4 && sz != 8)) { exact_ok = false; break; }
           if ((uint64_t)at + sz <= to || at >= copy_end) continue;
           if (at < to || (uint64_t)at + sz > copy_end) { exact_ok = false; break; }
@@ -665,18 +637,19 @@ static bool ssa_snapshot_copy(Ssa *s, const uint32_t *order, uint32_t n, int32_t
         items[count++] = ssa_value(s, b, SO_STORE, SC_NONE, original.a, -1, loads[f], fields[f].off, type);
       }
       if (s->failed) return false;
-      s->values[s->blocks[b].values.items[k]].dead = true;
-      ssa_splice(s, b, k, items, count);
+      s->values[old_id].dead = true;
+      ssa_splice(s, b, old_id, items, count);
+      *resume = items[0];
       return !s->failed;
     }
   }
   /* Copying a struct of 32-bit fields in 64-bit words would miss store
      forwarding from the field stores before it. */
   bool x86 = !s->ctx->rv32 && !s->ctx->t32;
-  uint32_t width = original.aux % 8 == 0 && (!x86 || original.scale != 4) ? 8 : 4;
-  if (original.aux % width || (width == 4 && !x86)) return false;
+  uint32_t width = ssa_aux(s, &original) % 8 == 0 && (!x86 || original.scale != 4) ? 8 : 4;
+  if (ssa_aux(s, &original) % width || (width == 4 && !x86)) return false;
   int32_t items[16], loads[8];
-  uint32_t words = (uint32_t)original.aux / width, count = 0;
+  uint32_t words = (uint32_t)ssa_aux(s, &original) / width, count = 0;
   int64_t type = SSA_MEM(width * 8, 0, 0);
   for (uint32_t i = 0; i < words; ++i) {
     loads[i] = ssa_value(s, b, SO_LOAD, SC_INT, original.b, -1, -1, i * width, type);
@@ -685,8 +658,9 @@ static bool ssa_snapshot_copy(Ssa *s, const uint32_t *order, uint32_t n, int32_t
   for (uint32_t i = 0; i < words; ++i)
     items[count++] = ssa_value(s, b, SO_STORE, SC_NONE, original.a, -1, loads[i], i * width, type);
   if (s->failed) return false;
-  s->values[s->blocks[b].values.items[k]].dead = true;
-  ssa_splice(s, b, k, items, count);
+  s->values[old_id].dead = true;
+  ssa_splice(s, b, old_id, items, count);
+  *resume = items[0];
   return !s->failed;
 }
 /* SO_COPYN of a constant count up to eight bytes, as a one-character
@@ -698,8 +672,9 @@ bool ssa_small_copies(Ssa *s, const uint32_t *order, uint32_t n) {
   bool changed = false;
   for (uint32_t i = 0; i < n && !s->failed; ++i) {
     uint32_t b = order[i];
-    for (uint32_t k = 0; k < s->blocks[b].values.count && !s->failed; ++k) {
-      SsaValue *v = &s->values[s->blocks[b].values.items[k]];
+    SSA_FOR_VAL_SAFE(s, &s->blocks[b], id, nxt) {
+      if (s->failed) break;
+      SsaValue *v = &s->values[id];
       uint64_t count;
       if (v->dead || v->op != SO_COPYN || !ssa_is_const(s, ssa_resolve(s, v->c), &count) || count > 8) continue;
       if (!count) { v->dead = true; changed = true; continue; }
@@ -711,9 +686,8 @@ bool ssa_small_copies(Ssa *s, const uint32_t *order, uint32_t n) {
         items[2 * j + 1] = ssa_value(s, b, SO_STORE, SC_NONE, destination, -1, items[2 * j], j, type);
       }
       if (s->failed) return changed;
-      s->values[s->blocks[b].values.items[k]].dead = true;
-      ssa_splice(s, b, k, items, 2 * (uint32_t)count);
-      k += 2 * (uint32_t)count - 1;
+      s->values[id].dead = true;
+      ssa_splice(s, b, id, items, 2 * (uint32_t)count);
       changed = true;
     }
   }
@@ -728,7 +702,7 @@ static int64_t ssa_copy_object(Ssa *s, int32_t address, uint64_t size) {
   if (r >= 0) return inside ? r + 1 : 0;
   while (address >= 0 && s->values[address].op == SO_COPY) address = s->values[address].a;
   SsaValue *v = address >= 0 ? &s->values[address] : NULL;
-  if (v && v->op == SO_SYMBOL && v->aux2 == SYM_GLOBAL && v->c == 0) return -(int64_t)v->aux - 1;
+  if (v && v->op == SO_SYMBOL && ssa_aux2(s, v) == SYM_GLOBAL && v->c == 0) return -(int64_t)ssa_aux(s, v) - 1;
   return 0;
 }
 /* Copies between different objects, or out of a region whose address never
@@ -752,26 +726,26 @@ static bool ssa_is_param_ptr(Ssa *s, int32_t id) {
 static void ssa_disjoint_copies(Ssa *s, const uint32_t *order, uint32_t n, const uint8_t *state) {
   for (uint32_t i = 0; i < n; ++i) {
     SsaBlock *block = &s->blocks[order[i]];
-    for (uint32_t k = 0; k < block->values.count; ++k) {
-      SsaValue *v = &s->values[block->values.items[k]];
-      if (v->dead || v->op != SO_COPYMEM || v->aux2) continue;
-      int64_t to = ssa_copy_object(s, v->a, (uint64_t)v->aux), from = ssa_copy_object(s, v->b, (uint64_t)v->aux);
+    SSA_FOR_VAL(s, block, id) {
+      SsaValue *v = &s->values[id];
+      if (v->dead || v->op != SO_COPYMEM || ssa_aux2(s, v)) continue;
+      int64_t to = ssa_copy_object(s, v->a, (uint64_t)ssa_aux(s, v)), from = ssa_copy_object(s, v->b, (uint64_t)ssa_aux(s, v));
       bool hidden = (from > 0 && !(state[from - 1] & REGION_ESCAPED)) || (to > 0 && !(state[to - 1] & REGION_ESCAPED));
       bool sret_vs_frame = (from > 0 && ssa_is_sret_ptr(s, v->a)) || (to > 0 && ssa_is_sret_ptr(s, v->b));
       bool param_vs_frame = (from > 0 && ssa_is_param_ptr(s, v->a)) || (to > 0 && ssa_is_param_ptr(s, v->b));
-      if ((to && from && to != from) || (hidden && to != from) || sret_vs_frame || param_vs_frame) v->aux2 = 1;
+      if ((to && from && to != from) || (hidden && to != from) || sret_vs_frame || param_vs_frame) ssa_set_aux2(s, v, 1);
     }
   }
 }
-static int32_t ssa_insert(Ssa *s, uint32_t b, uint32_t *k, SsaOp op, int32_t a, int32_t c, int64_t aux, int64_t aux2);
+static int32_t ssa_insert(Ssa *s, uint32_t b, int32_t before, SsaOp op, int32_t a, int32_t c, int64_t aux, int64_t aux2);
 /* An integer load that spans several known stores and zeroed bytes, as a
    copy of a small struct built field by field reads them (a literal passed
    by value or returned in registers): its value is built from the stored
    values, each zero-extended, shifted into place and or-ed in. The CPU
    cannot forward a load wider than the stores it covers; that stall cost
    the lang-compare parser's add_node most of its time. The new values go
-   before the load at *k, which becomes a copy of the result. */
-static bool ssa_compose_load(Ssa *s, uint32_t b, uint32_t *k, uint32_t id, const int32_t *bytes, uint32_t at,
+   before the load `id`, which becomes a copy of the result. */
+static bool ssa_compose_load(Ssa *s, uint32_t b, int32_t id, const int32_t *bytes, uint32_t at,
                              uint64_t size, bool sign, const SsaKnown *known, uint32_t local, uint32_t region_size) {
   int32_t parts[8];
   unsigned count = 0;
@@ -793,13 +767,13 @@ static bool ssa_compose_load(Ssa *s, uint32_t b, uint32_t *k, uint32_t id, const
     const SsaKnown *x = &known[parts[i]];
     int32_t value = x->value;
     unsigned shift = 8 * (x->offset - at);
-    if (x->width < 8) value = ssa_insert(s, b, k, SO_EXT, value, -1, 8 * x->width, 0);
-    if (shift) value = ssa_insert(s, b, k, SO_SHL, value, ssa_insert(s, b, k, SO_CONST, -1, -1, shift, 0), 0, 0);
-    result = result < 0 ? value : ssa_insert(s, b, k, SO_OR, result, value, 0, 0);
+    if (x->width < 8) value = ssa_insert(s, b, id, SO_EXT, value, -1, 8 * x->width, 0);
+    if (shift) value = ssa_insert(s, b, id, SO_SHL, value, ssa_insert(s, b, id, SO_CONST, -1, -1, shift, 0), 0, 0);
+    result = result < 0 ? value : ssa_insert(s, b, id, SO_OR, result, value, 0, 0);
   }
-  if (size < 8 && sign && !s->failed) result = ssa_insert(s, b, k, SO_EXT, result, -1, 8 * size, 1);
+  if (size < 8 && sign && !s->failed) result = ssa_insert(s, b, id, SO_EXT, result, -1, 8 * size, 1);
   if (s->failed) return false;
-  ssa_replace(s, id, result);
+  ssa_replace(s, (uint32_t)id, result);
   return true;
 }
 static bool ssa_is_sret_load(Ssa *s, int32_t id) {
@@ -807,7 +781,7 @@ static bool ssa_is_sret_load(Ssa *s, int32_t id) {
   id = ssa_resolve(s, id);
   if (s->return_param >= 0 && id == ssa_resolve(s, s->return_param)) return true;
   const SsaValue *v = &s->values[id];
-  if (v->op != SO_LOAD || v->b >= 0 || v->aux != 0) return false;
+  if (v->op != SO_LOAD || v->b >= 0 || ssa_aux(s, v) != 0) return false;
   int64_t off = 0;
   return ssa_frame_offset(s, v->a, &off) && off == (int32_t)s->return_slot;
 }
@@ -825,21 +799,21 @@ static bool ssa_elide_large_copies(Ssa *s, const uint32_t *order, uint32_t n, co
   for (uint32_t i = 0; i < n; ++i) {
     uint32_t b = order[i];
     SsaBlock *block = &s->blocks[b];
-    for (uint32_t k = 0; k < block->values.count; ++k) {
-      const SsaValue *v = &s->values[block->values.items[k]];
+    SSA_FOR_VAL(s, block, vid) {
+      const SsaValue *v = &s->values[vid];
       if (v->dead) continue;
-      if (v->op == SO_COPYMEM && v->aux > 0) any_copy = true;
+      if (v->op == SO_COPYMEM && ssa_aux(s, v) > 0) any_copy = true;
       if (v->op == SO_LOAD || v->op == SO_COPYMEM) {
         int32_t opnd = v->op == SO_LOAD ? v->a : v->b;
-        int64_t disp = v->op == SO_LOAD ? v->aux : 0;
+        int64_t disp = v->op == SO_LOAD ? ssa_aux(s, v) : 0;
         uint32_t at; bool inside;
-        int32_t r = ssa_region_access(s, opnd, disp, ssa_access_size(v), &at, &inside);
+        int32_t r = ssa_region_access(s, opnd, disp, ssa_access_size(s, v), &at, &inside);
         if (r >= 0 && !(state[r] & REGION_ESCAPED)) ++read_count[r];
       }
       if ((v->op == SO_STORE && v->b < 0) || v->op == SO_COPYMEM || v->op == SO_ZEROMEM) {
-        int64_t disp = v->op == SO_STORE ? v->aux : 0;
+        int64_t disp = v->op == SO_STORE ? ssa_aux(s, v) : 0;
         uint32_t at; bool inside;
-        int32_t r = ssa_region_access(s, v->a, disp, ssa_access_size(v), &at, &inside);
+        int32_t r = ssa_region_access(s, v->a, disp, ssa_access_size(s, v), &at, &inside);
         if (r >= 0 && !(state[r] & REGION_ESCAPED))
           write_block[r] = (write_block[r] == UINT32_MAX || write_block[r] == b) ? b : UINT32_MAX - 1;
       }
@@ -850,46 +824,47 @@ static bool ssa_elide_large_copies(Ssa *s, const uint32_t *order, uint32_t n, co
   /* Pass 1: copy-chain forwarding (Rule A) and dead pre-zero trimming (Rule B). */
   for (uint32_t i = 0; i < n && !s->failed; ++i) {
     uint32_t b = order[i];
-    for (uint32_t k = 0; k < s->blocks[b].values.count && !s->failed; ++k) {
-      uint32_t vid = s->blocks[b].values.items[k];
+    for (int32_t vid = s->blocks[b].first_val; vid >= 0 && !s->failed; vid = s->val_links[vid].next) {
       SsaValue *v = &s->values[vid];
       if (v->dead) continue;
-      if (v->op == SO_COPYMEM && v->aux > 0) {
-        uint64_t sz = (uint64_t)v->aux;
+      if (v->op == SO_COPYMEM && ssa_aux(s, v) > 0) {
+        uint64_t sz = (uint64_t)ssa_aux(s, v);
         uint32_t src_off; bool src_in;
         int32_t r_src = ssa_region_access(s, v->b, 0, sz, &src_off, &src_in);
         if (r_src >= 0 && src_in && !(state[r_src] & REGION_ESCAPED)) {
           /* Walk backwards in block b and across up to 4 straight-line single-pred jumps. */
           uint32_t chain_b[5];
-          uint32_t chain_end[5];
+          int32_t chain_stop[5];
           unsigned chain_n = 0;
           uint32_t cur_b = b;
-          uint32_t cur_end = k;
+          int32_t cur_start = s->val_links[vid].prev;
+          int32_t cur_stop = vid;
           bool found_copy = false;
-          uint32_t found_bi = 0, found_j = 0;
+          uint32_t found_bi = 0;
+          int32_t found_uid = -1;
           for (unsigned hop = 0; hop < 5 && !found_copy; ++hop) {
             chain_b[chain_n] = cur_b;
-            chain_end[chain_n] = cur_end;
+            chain_stop[chain_n] = cur_stop;
             bool stopped = false;
-            for (uint32_t j = cur_end; j-- > 0;) {
-              const SsaValue *u = &s->values[s->blocks[cur_b].values.items[j]];
+            for (int32_t uid = cur_start; uid >= 0; uid = s->val_links[uid].prev) {
+              const SsaValue *u = &s->values[uid];
               if (u->dead || !ssa_value_writes(u)) continue;
-              if (u->op == SO_COPYMEM && u->aux > 0) {
+              if (u->op == SO_COPYMEM && ssa_aux(s, u) > 0) {
                 uint32_t w_off; bool w_in;
-                int32_t r_w = ssa_region_access(s, u->a, 0, (uint64_t)u->aux, &w_off, &w_in);
+                int32_t r_w = ssa_region_access(s, u->a, 0, (uint64_t)ssa_aux(s, u), &w_off, &w_in);
                 if (r_w == r_src) {
-                  if (w_in && w_off <= src_off && (uint64_t)w_off + (uint64_t)u->aux >= (uint64_t)src_off + sz) {
+                  if (w_in && w_off <= src_off && (uint64_t)w_off + (uint64_t)ssa_aux(s, u) >= (uint64_t)src_off + sz) {
                     found_copy = true;
                     found_bi = chain_n;
-                    found_j = j;
+                    found_uid = uid;
                   }
                   stopped = true;
                   break;
                 }
               } else if ((u->op == SO_STORE && u->b < 0) || u->op == SO_ZEROMEM) {
                 uint32_t w_off; bool w_in;
-                int64_t w_disp = u->op == SO_STORE ? u->aux : 0;
-                uint64_t w_sz = ssa_access_size(u);
+                int64_t w_disp = u->op == SO_STORE ? ssa_aux(s, u) : 0;
+                uint64_t w_sz = ssa_access_size(s, u);
                 int32_t r_w = ssa_region_access(s, u->a, w_disp, w_sz, &w_off, &w_in);
                 if (r_w == r_src && (!w_in || ((uint64_t)w_off < (uint64_t)src_off + sz && (uint64_t)w_off + w_sz > src_off))) {
                   stopped = true;
@@ -906,27 +881,28 @@ static bool ssa_elide_large_copies(Ssa *s, const uint32_t *order, uint32_t n, co
             for (unsigned h2 = 0; h2 < chain_n; ++h2) if (chain_b[h2] == pred) { cycle = true; break; }
             if (cycle) break;
             cur_b = pred;
-            cur_end = s->blocks[pred].values.count;
+            cur_start = s->blocks[pred].last_val;
+            cur_stop = -1;
           }
           if (found_copy) {
-            const SsaValue *u = &s->values[s->blocks[chain_b[found_bi]].values.items[found_j]];
+            const SsaValue *u = &s->values[found_uid];
             uint32_t w_off; bool w_in;
-            ssa_region_access(s, u->a, 0, (uint64_t)u->aux, &w_off, &w_in);
+            ssa_region_access(s, u->a, 0, (uint64_t)ssa_aux(s, u), &w_off, &w_in);
             uint32_t delta = src_off - w_off;
             uint32_t orig_off = 0; bool orig_in = false;
-            int32_t r_orig = ssa_region_access(s, u->b, 0, (uint64_t)u->aux, &orig_off, &orig_in);
+            int32_t r_orig = ssa_region_access(s, u->b, 0, (uint64_t)ssa_aux(s, u), &orig_off, &orig_in);
             bool orig_ok = true;
             for (int bi = (int)found_bi; bi >= 0 && orig_ok; --bi) {
               uint32_t mb = chain_b[bi];
-              uint32_t m0 = (bi == (int)found_bi) ? found_j + 1 : 0;
-              uint32_t m1 = chain_end[bi];
-              for (uint32_t m = m0; m < m1 && orig_ok; ++m) {
-                const SsaValue *w = &s->values[s->blocks[mb].values.items[m]];
+              int32_t wid = (bi == (int)found_bi) ? s->val_links[found_uid].next : s->blocks[mb].first_val;
+              int32_t stop_id = chain_stop[bi];
+              for (; wid >= 0 && wid != stop_id && orig_ok; wid = s->val_links[wid].next) {
+                const SsaValue *w = &s->values[wid];
                 if (w->dead || !ssa_value_writes(w)) continue;
                 if ((w->op == SO_STORE && w->b < 0) || w->op == SO_COPYMEM || w->op == SO_ZEROMEM) {
                   uint32_t mw_off; bool mw_in;
-                  int64_t mw_disp = w->op == SO_STORE ? w->aux : 0;
-                  uint64_t mw_sz = ssa_access_size(w);
+                  int64_t mw_disp = w->op == SO_STORE ? ssa_aux(s, w) : 0;
+                  uint64_t mw_sz = ssa_access_size(s, w);
                   int32_t r_mw = ssa_region_access(s, w->a, mw_disp, mw_sz, &mw_off, &mw_in);
                   if (r_mw >= 0 && mw_in && !(state[r_mw] & REGION_ESCAPED)) {
                     if (r_orig >= 0 && r_mw == r_orig) {
@@ -943,32 +919,32 @@ static bool ssa_elide_large_copies(Ssa *s, const uint32_t *order, uint32_t n, co
               int32_t new_src = u->b;
               if (delta || new_src != s->values[vid].b) {
                 if (delta) {
-                  new_src = ssa_insert(s, b, &k, SO_LEA, new_src, -1, (int64_t)delta, 0);
+                  new_src = ssa_insert(s, b, vid, SO_LEA, new_src, -1, (int64_t)delta, 0);
                   if (s->failed) return changed;
                 }
                 s->values[vid].b = new_src;
-                s->values[vid].aux2 = 0;
+                ssa_set_aux2(s, &s->values[vid], 0);
                 changed = true;
               }
             }
           }
         }
-      } else if (v->op == SO_ZEROMEM && v->aux > 0) {
-        int64_t zsize = v->aux;
+      } else if (v->op == SO_ZEROMEM && ssa_aux(s, v) > 0) {
+        int64_t zsize = ssa_aux(s, v);
         bool z_sret = ssa_is_sret_load(s, v->a);
         uint32_t z_off = 0; bool z_in = false;
         int32_t r_z = z_sret ? -1 : ssa_region_access(s, v->a, 0, (uint64_t)zsize, &z_off, &z_in);
         if (z_sret || (r_z >= 0 && z_in && !(state[r_z] & REGION_ESCAPED))) {
           int32_t z_base = ssa_resolve(s, v->a);
-          for (uint32_t j = k + 1; j < s->blocks[b].values.count; ++j) {
-            const SsaValue *u = &s->values[s->blocks[b].values.items[j]];
+          for (int32_t uid = s->val_links[vid].next; uid >= 0; uid = s->val_links[uid].next) {
+            const SsaValue *u = &s->values[uid];
             if (u->dead) continue;
-            if (u->op == SO_COPYMEM && u->aux > 0) {
+            if (u->op == SO_COPYMEM && ssa_aux(s, u) > 0) {
               uint32_t toff; bool tin; int64_t foff;
               if (z_sret) {
                 if (!ssa_frame_offset(s, u->b, &foff)) break;
               } else {
-                int32_t rs = ssa_region_access(s, u->b, 0, (uint64_t)u->aux, &toff, &tin);
+                int32_t rs = ssa_region_access(s, u->b, 0, (uint64_t)ssa_aux(s, u), &toff, &tin);
                 if (rs == r_z) break;
               }
               int64_t c_off = -1;
@@ -976,14 +952,14 @@ static bool ssa_elide_large_copies(Ssa *s, const uint32_t *order, uint32_t n, co
                 int32_t ua = ssa_resolve(s, u->a);
                 if (ua == z_base) c_off = 0;
                 else if (ua >= 0 && s->values[ua].op == SO_LEA && s->values[ua].b < 0 &&
-                         ssa_resolve(s, s->values[ua].a) == z_base && s->values[ua].aux >= 0)
-                  c_off = s->values[ua].aux;
+                         ssa_resolve(s, s->values[ua].a) == z_base && ssa_aux(s, &s->values[ua]) >= 0)
+                  c_off = ssa_aux(s, &s->values[ua]);
               } else {
-                int32_t ur = ssa_region_access(s, u->a, 0, (uint64_t)u->aux, &toff, &tin);
+                int32_t ur = ssa_region_access(s, u->a, 0, (uint64_t)ssa_aux(s, u), &toff, &tin);
                 if (ur == r_z && tin && toff >= z_off) c_off = (int64_t)(toff - z_off);
               }
-              if (c_off >= 0 && c_off + u->aux == zsize) {
-                s->values[vid].aux = c_off;
+              if (c_off >= 0 && c_off + ssa_aux(s, u) == zsize) {
+                ssa_set_aux(s, &s->values[vid], c_off);
                 if (c_off == 0) { s->values[vid].dead = true; s->values[vid].effect = false; }
                 changed = true;
                 break;
@@ -994,10 +970,10 @@ static bool ssa_elide_large_copies(Ssa *s, const uint32_t *order, uint32_t n, co
               uint32_t loff; bool lin; int64_t foff;
               if (z_sret) {
                 if (u->b >= 0 || !ssa_frame_offset(s, u->a, &foff)) break;
-              } else if (ssa_region_access(s, u->a, u->aux, ssa_access_size(u), &loff, &lin) == r_z) {
+              } else if (ssa_region_access(s, u->a, ssa_aux(s, u), ssa_access_size(s, u), &loff, &lin) == r_z) {
                 break;
               }
-            } else if (ssa_pure(u)) {
+            } else if (ssa_pure(s, u)) {
               continue;
             } else {
               break;
@@ -1012,11 +988,10 @@ static bool ssa_elide_large_copies(Ssa *s, const uint32_t *order, uint32_t n, co
      non-escaping frame region when all writes to r_src live cleanly in this block. */
   for (uint32_t i = 0; i < n && !s->failed; ++i) {
     uint32_t b = order[i];
-    for (uint32_t k = 0; k < s->blocks[b].values.count && !s->failed; ++k) {
-      uint32_t vid = s->blocks[b].values.items[k];
+    for (int32_t vid = s->blocks[b].first_val; vid >= 0 && !s->failed; vid = s->val_links[vid].next) {
       const SsaValue *v = &s->values[vid];
-      if (v->dead || v->op != SO_COPYMEM || v->aux <= 0) continue;
-      uint64_t sz = (uint64_t)v->aux;
+      if (v->dead || v->op != SO_COPYMEM || ssa_aux(s, v) <= 0) continue;
+      uint64_t sz = (uint64_t)ssa_aux(s, v);
       uint32_t src_off; bool src_in;
       int32_t r_src = ssa_region_access(s, v->b, 0, sz, &src_off, &src_in);
       if (r_src < 0 || !src_in || src_off != 0 || sz != s->regions[r_src].size ||
@@ -1027,107 +1002,102 @@ static bool ssa_elide_large_copies(Ssa *s, const uint32_t *order, uint32_t n, co
       int32_t r_dst = dst_sret ? -1 : ssa_region_access(s, v->a, 0, sz, &dst_off, &dst_in);
       if (!dst_sret && (r_dst < 0 || !dst_in || r_dst == r_src || (state[r_dst] & REGION_ESCAPED)))
         continue;
-      /* Ensure no write to r_src occurs after k in block b, and locate first write. */
-      uint32_t first_w = UINT32_MAX;
+      /* Ensure no write to r_src occurs after vid in block b, and locate first write. */
+      int32_t first_w = -1;
       bool ok = true;
-      for (uint32_t m = k + 1; m < s->blocks[b].values.count && ok; ++m) {
-        const SsaValue *w = &s->values[s->blocks[b].values.items[m]];
+      for (int32_t wid = s->val_links[vid].next; wid >= 0 && ok; wid = s->val_links[wid].next) {
+        const SsaValue *w = &s->values[wid];
         if (w->dead) continue;
         if ((w->op == SO_STORE && w->b < 0) || w->op == SO_COPYMEM || w->op == SO_ZEROMEM) {
           uint32_t at; bool in;
-          int32_t rw = ssa_region_access(s, w->a, w->op == SO_STORE ? w->aux : 0, ssa_access_size(w), &at, &in);
+          int32_t rw = ssa_region_access(s, w->a, w->op == SO_STORE ? ssa_aux(s, w) : 0, ssa_access_size(s, w), &at, &in);
           if (rw == r_src) ok = false;
         }
       }
-      for (uint32_t m = 0; m < k && ok; ++m) {
-        const SsaValue *w = &s->values[s->blocks[b].values.items[m]];
+      for (int32_t wid = s->blocks[b].first_val; wid >= 0 && wid != vid && ok; wid = s->val_links[wid].next) {
+        const SsaValue *w = &s->values[wid];
         if (w->dead) continue;
         bool writes_src = false;
         if ((w->op == SO_STORE && w->b < 0) || w->op == SO_COPYMEM || w->op == SO_ZEROMEM) {
           uint32_t at; bool in;
-          int32_t rw = ssa_region_access(s, w->a, w->op == SO_STORE ? w->aux : 0, ssa_access_size(w), &at, &in);
+          int32_t rw = ssa_region_access(s, w->a, w->op == SO_STORE ? ssa_aux(s, w) : 0, ssa_access_size(s, w), &at, &in);
           if (rw == r_src) {
             if (!in) { ok = false; break; }
             writes_src = true;
-            if (first_w == UINT32_MAX) first_w = m;
+            if (first_w < 0) first_w = wid;
           }
         }
-        if (first_w == UINT32_MAX) continue;
+        if (first_w < 0) continue;
         if (writes_src) {
           if (w->op == SO_COPYMEM) {
             int64_t foff; uint32_t at; bool in;
             if (dst_sret) { if (!ssa_frame_offset(s, w->b, &foff)) ok = false; }
-            else if (ssa_region_access(s, w->b, 0, (uint64_t)w->aux, &at, &in) == r_dst) ok = false;
+            else if (ssa_region_access(s, w->b, 0, (uint64_t)ssa_aux(s, w), &at, &in) == r_dst) ok = false;
           }
           continue;
         }
-        if (ssa_pure(w)) continue;
+        if (ssa_pure(s, w)) continue;
         if (w->op == SO_LOAD) {
-          if (ssa_is_sret_load(s, (int32_t)s->blocks[b].values.items[m])) continue;
+          if (ssa_is_sret_load(s, wid)) continue;
           int64_t foff; uint32_t at; bool in;
           if (dst_sret) { if (w->b >= 0 || !ssa_frame_offset(s, w->a, &foff)) ok = false; }
-          else if (ssa_region_access(s, w->a, w->aux, ssa_access_size(w), &at, &in) == r_dst) ok = false;
+          else if (ssa_region_access(s, w->a, ssa_aux(s, w), ssa_access_size(s, w), &at, &in) == r_dst) ok = false;
           continue;
         }
         if ((w->op == SO_STORE && w->b < 0) || w->op == SO_COPYMEM || w->op == SO_ZEROMEM) {
           uint32_t at; bool in;
-          int32_t rw = ssa_region_access(s, w->a, w->op == SO_STORE ? w->aux : 0, ssa_access_size(w), &at, &in);
+          int32_t rw = ssa_region_access(s, w->a, w->op == SO_STORE ? ssa_aux(s, w) : 0, ssa_access_size(s, w), &at, &in);
           if (dst_sret) { if (rw < 0 || !in || (state[rw] & REGION_ESCAPED)) ok = false; }
           else if (rw == r_dst) ok = false;
           if (ok && w->op == SO_COPYMEM) {
             int64_t foff;
             if (dst_sret) { if (!ssa_frame_offset(s, w->b, &foff)) ok = false; }
-            else if (ssa_region_access(s, w->b, 0, (uint64_t)w->aux, &at, &in) == r_dst) ok = false;
+            else if (ssa_region_access(s, w->b, 0, (uint64_t)ssa_aux(s, w), &at, &in) == r_dst) ok = false;
           }
           continue;
         }
         ok = false;
       }
-      if (!ok || first_w == UINT32_MAX) continue;
+      if (!ok || first_w < 0) continue;
       int32_t dst_val = -1;
-      uint32_t insert_at = first_w;
       if (dst_sret) {
         int32_t cur_dst = ssa_resolve(s, v->a);
         bool dom_before = s->values[cur_dst].block != b;
         if (!dom_before) {
-          for (uint32_t m = 0; m < first_w; ++m)
-            if (s->blocks[b].values.items[m] == (uint32_t)cur_dst) { dom_before = true; break; }
+          for (int32_t mid = s->blocks[b].first_val; mid >= 0 && mid != first_w; mid = s->val_links[mid].next)
+            if (mid == cur_dst) { dom_before = true; break; }
         }
         if (dom_before) {
           dst_val = cur_dst;
         } else {
-          int32_t slot_addr = ssa_insert(s, b, &insert_at, SO_FRAME, -1, -1, (int32_t)s->return_slot, 0);
+          int32_t slot_addr = ssa_insert(s, b, first_w, SO_FRAME, -1, -1, (int32_t)s->return_slot, 0);
           if (s->failed) return changed;
           int64_t ptr_mem = SSA_MEM((s->ctx->rv32 || s->ctx->t32) ? 32 : 64, 0, 0);
-          dst_val = ssa_insert(s, b, &insert_at, SO_LOAD, slot_addr, -1, 0, ptr_mem);
+          dst_val = ssa_insert(s, b, first_w, SO_LOAD, slot_addr, -1, 0, ptr_mem);
           if (s->failed) return changed;
-          k += 2;
         }
       } else {
-        dst_val = ssa_insert(s, b, &insert_at, SO_FRAME, -1, -1, (int32_t)s->regions[r_dst].offset + (int32_t)dst_off, 0);
+        dst_val = ssa_insert(s, b, first_w, SO_FRAME, -1, -1, (int32_t)s->regions[r_dst].offset + (int32_t)dst_off, 0);
         if (s->failed) return changed;
-        ++k;
       }
-      for (uint32_t m = insert_at; m < k && !s->failed; ++m) {
-        uint32_t wid = s->blocks[b].values.items[m];
+      for (int32_t wid = first_w; wid >= 0 && wid != vid && !s->failed; wid = s->val_links[wid].next) {
         SsaValue *w = &s->values[wid];
         if (w->dead) continue;
         if ((w->op == SO_STORE && w->b < 0) || w->op == SO_COPYMEM || w->op == SO_ZEROMEM) {
           uint32_t rel; bool in;
-          int32_t rw = ssa_region_access(s, w->a, w->op == SO_STORE ? w->aux : 0, ssa_access_size(w), &rel, &in);
+          int32_t rw = ssa_region_access(s, w->a, w->op == SO_STORE ? ssa_aux(s, w) : 0, ssa_access_size(s, w), &rel, &in);
           if (rw != r_src || !in) continue;
           if (w->op == SO_STORE) {
             w->a = dst_val;
-            w->aux = (int64_t)rel;
+            ssa_set_aux(s, w, (int64_t)rel);
           } else {
             int32_t target_addr = dst_val;
             if (rel) {
-              target_addr = ssa_insert(s, b, &m, SO_LEA, dst_val, -1, (int64_t)rel, 0);
+              target_addr = ssa_insert(s, b, wid, SO_LEA, dst_val, -1, (int64_t)rel, 0);
               if (s->failed) return changed;
-              ++k;
             }
             s->values[wid].a = target_addr;
-            if (s->values[wid].op == SO_COPYMEM) s->values[wid].aux2 = 0;
+            if (s->values[wid].op == SO_COPYMEM) ssa_set_aux2(s, &s->values[wid], 0);
           }
         }
       }
@@ -1168,12 +1138,12 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
   for (uint32_t t = 0; t < track_count; ++t) writer[t] = UINT32_MAX;
   for (uint32_t i = 0; i < n; ++i) {
     SsaBlock *block = &s->blocks[order[i]];
-    for (uint32_t k = 0; k < block->values.count; ++k) {
-      SsaValue *v = &s->values[block->values.items[k]];
+    SSA_FOR_VAL(s, block, id) {
+      SsaValue *v = &s->values[id];
       if ((v->op != SO_STORE || v->b >= 0) && v->op != SO_COPYMEM && v->op != SO_ZEROMEM) continue;
       bool inside;
       uint32_t at;
-      int32_t r = ssa_region_access(s, v->a, v->op == SO_STORE ? v->aux : 0, ssa_access_size(v), &at, &inside);
+      int32_t r = ssa_region_access(s, v->a, v->op == SO_STORE ? ssa_aux(s, v) : 0, ssa_access_size(s, v), &at, &inside);
       if (r >= 0 && track_id[r] >= 0) {
         uint32_t tr = (uint32_t)track_id[r];
         writer[tr] = writer[tr] == UINT32_MAX || writer[tr] == order[i] ? order[i] : UINT32_MAX - 1;
@@ -1194,13 +1164,13 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
       memcpy(owner + (size_t)tr * SSA_TRACKED, saved + (size_t)tr * SSA_TRACKED, SSA_TRACKED * sizeof(int32_t));
       touched[touched_count++] = tr;
     }
-    for (uint32_t k = 0; k < s->blocks[b].values.count && !s->failed; ++k) {
-      uint32_t id = s->blocks[b].values.items[k];
+    for (int32_t id = s->blocks[b].first_val, next_id; id >= 0 && !s->failed; id = next_id) {
+      next_id = s->val_links[id].next;
       SsaValue *v = &s->values[id];
       if (v->op != SO_LOAD && v->op != SO_STORE && v->op != SO_COPYMEM && v->op != SO_ZEROMEM) continue;
       bool inside;
       uint32_t at;
-      uint64_t size = ssa_access_size(v);
+      uint64_t size = ssa_access_size(s, v);
       /* A copy out of a tracked region. */
       if (v->op == SO_COPYMEM) {
         uint32_t from;
@@ -1208,16 +1178,17 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
         uint32_t to;
         bool target_inside;
         target = ssa_region_access(s, v->a, 0, size, &to, &target_inside);
+        int32_t repl = id;
         if (source >= 0 && inside && track_id[source] >= 0 &&
-            target != source && ssa_copy_known(s, b, k, owner + (size_t)track_id[source] * SSA_TRACKED + from, known)) {
+            target != source && ssa_copy_known(s, b, id, owner + (size_t)track_id[source] * SSA_TRACKED + from, known, &repl)) {
           changed = true;
-          --k; /* the new stores update what the destination holds */
+          next_id = repl; /* the new stores update what the destination holds */
           continue;
         }
         if (target >= 0 && target_inside && track_id[target] >= 0 && !(state[target] & REGION_SIMD) &&
-            ssa_snapshot_copy(s, order, n, target, to, b, k)) {
+            ssa_snapshot_copy(s, order, n, target, to, b, id, &repl)) {
           changed = true;
-          --k;
+          next_id = repl;
           continue;
         }
         /* A rejected forwarding attempt may still grow the value array. */
@@ -1228,7 +1199,7 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
       /* Copy expansion can grow the value array even when it cannot finish. */
       v = &s->values[id];
       if (v->op == SO_LOAD && v->b >= 0) continue;
-      int32_t r = ssa_region_access(s, v->a, v->op == SO_LOAD || v->op == SO_STORE ? v->aux : 0, size, &at, &inside);
+      int32_t r = ssa_region_access(s, v->a, v->op == SO_LOAD || v->op == SO_STORE ? ssa_aux(s, v) : 0, size, &at, &inside);
       if (r < 0 || !inside || track_id[r] < 0) continue;
       uint32_t tr = (uint32_t)track_id[r];
       int32_t *bytes = owner + (size_t)tr * SSA_TRACKED + at;
@@ -1236,12 +1207,12 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
       for (uint32_t t = 0; t < touched_count && !seen; ++t) seen = touched[t] == tr;
       if (!seen) touched[touched_count++] = tr;
       if (v->op == SO_LOAD) {
-        unsigned bits = (unsigned)(v->aux2 & 0xff);
-        bool sign = v->aux2 >> 8 & 1, floating = v->aux2 >> 9 & 1;
+        unsigned bits = (unsigned)(ssa_aux2(s, v) & 0xff);
+        bool sign = ssa_aux2(s, v) >> 8 & 1, floating = ssa_aux2(s, v) >> 9 & 1;
         bool zero = true;
         for (uint32_t j = 0; j < size; ++j) zero = zero && bytes[j] == SSA_ZERO;
         if (zero) {
-          v->op = SO_CONST; v->a = v->b = v->c = -1; v->aux = 0; v->aux2 = 0; v->effect = false;
+          v->op = SO_CONST; v->a = v->b = v->c = -1; ssa_set_aux(s, v, 0); ssa_set_aux2(s, v, 0); v->effect = false;
           changed = true;
           continue;
         }
@@ -1257,18 +1228,18 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
             int32_t src_val = known[e].value;
             unsigned shift = (at - known[e].offset) * 8;
             if (shift) {
-              int32_t sc = ssa_insert(s, b, &k, SO_CONST, -1, -1, shift, 0);
-              src_val = ssa_insert(s, b, &k, SO_SHR, src_val, sc, 0, 0);
+              int32_t sc = ssa_insert(s, b, id, SO_CONST, -1, -1, shift, 0);
+              src_val = ssa_insert(s, b, id, SO_SHR, src_val, sc, 0, 0);
               if (s->failed) break;
               v = &s->values[id];
             }
-            v->op = SO_EXT; v->a = src_val; v->b = v->c = -1; v->aux = bits; v->aux2 = sign; v->effect = false; v->cls = SC_INT;
+            v->op = SO_EXT; v->a = src_val; v->b = v->c = -1; ssa_set_aux(s, v, bits); ssa_set_aux2(s, v, sign); v->effect = false; v->cls = SC_INT;
             changed = true;
             continue;
           }
         }
         if (e < 0 || known[e].offset != at || known[e].width != size) {
-          if (!floating && size <= 8 && ssa_compose_load(s, b, &k, id, bytes, at, size, sign, known, local, s->regions[r].size))
+          if (!floating && size <= 8 && ssa_compose_load(s, b, id, bytes, at, size, sign, known, local, s->regions[r].size))
             changed = true;
           continue;
         }
@@ -1281,13 +1252,13 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
         if (!whole || (stored & 0xff) != bits) continue;
         /* A snapshot stores float fields through integer registers. */
         if (floating && !(stored >> 9 & 1) && (bits == 32 || bits == 64) && s->values[known[e].value].cls == SC_INT) {
-          v->op = SO_BITS; v->a = known[e].value; v->b = v->c = -1; v->aux = v->aux2 = 0; v->effect = false;
+          v->op = SO_BITS; v->a = known[e].value; v->b = v->c = -1; ssa_set_aux(s, v, 0); ssa_set_aux2(s, v, 0); v->effect = false;
           changed = true;
           continue;
         }
         if ((stored >> 9 & 1) != floating) continue;
-        if (floating || bits == 64) ssa_replace(s, id, known[e].value);
-        else { v->op = SO_EXT; v->a = known[e].value; v->b = v->c = -1; v->aux = bits; v->aux2 = sign; v->effect = false; v->cls = SC_INT; }
+        if (floating || bits == 64) ssa_replace(s, (uint32_t)id, known[e].value);
+        else { v->op = SO_EXT; v->a = known[e].value; v->b = v->c = -1; ssa_set_aux(s, v, bits); ssa_set_aux2(s, v, sign); v->effect = false; v->cls = SC_INT; }
         changed = true;
         continue;
       }
@@ -1296,7 +1267,7 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
       else if (v->op == SO_STORE && v->b < 0) {
         known = ssa_grow_temp(s, known, &known_capacity, known_count + 1, sizeof(SsaKnown));
         if (s->failed) break;
-        known[known_count] = (SsaKnown){v->c, at, (uint32_t)size, v->aux2};
+        known[known_count] = (SsaKnown){v->c, at, (uint32_t)size, ssa_aux2(s, v)};
         fill = (int32_t)known_count++;
       }
       for (uint32_t j = 0; j < size; ++j) bytes[j] = fill;
@@ -1323,24 +1294,21 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
   }
   if (has_unread) {
   for (uint32_t i = 0; i < n; ++i) {
-    SsaBlock *block = &s->blocks[order[i]];
-    uint32_t kept = 0;
-    for (uint32_t k = 0; k < block->values.count; ++k) {
-      uint32_t id = block->values.items[k];
+    uint32_t b = order[i];
+    SsaBlock *block = &s->blocks[b];
+    SSA_FOR_VAL_SAFE(s, block, id, nxt) {
       SsaValue *v = &s->values[id];
       if (v->op == SO_STORE || v->op == SO_COPYMEM || v->op == SO_ZEROMEM) {
         bool inside;
         uint32_t at;
-        int32_t r = ssa_region_access(s, v->a, v->op == SO_STORE ? v->aux : 0, ssa_access_size(v), &at, &inside);
+        int32_t r = ssa_region_access(s, v->a, v->op == SO_STORE ? ssa_aux(s, v) : 0, ssa_access_size(s, v), &at, &inside);
         if (r >= 0 && inside && !(state[r] & (REGION_ESCAPED | REGION_READ)) && (v->op != SO_STORE || v->b < 0)) {
           v->dead = true;
+          ssa_block_unlink(s, b, (uint32_t)id);
           changed = true;
-          continue;
         }
       }
-      block->values.items[kept++] = id;
     }
-    block->values.count = kept;
   }
   }
   if (any_copymem) ssa_disjoint_copies(s, order, n, state);
@@ -1360,25 +1328,25 @@ static bool ssa_nonnegative(Ssa *s, int32_t id, unsigned depth) {
   SsaValue *v = &s->values[id];
   uint64_t c;
   switch (v->op) {
-  case SO_CONST: return v->cls == SC_INT && (int64_t)v->aux >= 0;
-  case SO_EXT: return !v->aux2 && v->aux < 64;
+  case SO_CONST: return v->cls == SC_INT && (int64_t)ssa_aux(s, v) >= 0;
+  case SO_EXT: return !ssa_aux2(s, v) && ssa_aux(s, v) < 64;
   case SO_CMP: case SO_FCMP: return true;
   case SO_AND: return ssa_nonnegative(s, v->a, depth + 1) || ssa_nonnegative(s, v->b, depth + 1);
   case SO_SHR: return ssa_is_const(s, v->b, &c) && c > 0;
-  case SO_LOAD: return !(v->aux2 >> 9 & 1) && !(v->aux2 >> 8 & 1) && (v->aux2 & 0xff) < 64;
-  case SO_RESULT: return !s->ctx->rv32 && !s->ctx->t32 && v->aux2 && !(v->aux2 >> 8 & 1) && (v->aux2 & 0xff) < 64;
+  case SO_LOAD: return !(ssa_aux2(s, v) >> 9 & 1) && !(ssa_aux2(s, v) >> 8 & 1) && (ssa_aux2(s, v) & 0xff) < 64;
+  case SO_RESULT: return !s->ctx->rv32 && !s->ctx->t32 && ssa_aux2(s, v) && !(ssa_aux2(s, v) >> 8 & 1) && (ssa_aux2(s, v) & 0xff) < 64;
   case SO_ADDO: case SO_MULO:
     /* Checked signed arithmetic of non-negative values stays non-negative. */
-    return v->aux2 && ssa_nonnegative(s, v->a, depth + 1) && ssa_nonnegative(s, v->b, depth + 1);
+    return ssa_aux2(s, v) && ssa_nonnegative(s, v->a, depth + 1) && ssa_nonnegative(s, v->b, depth + 1);
   case SO_PHI: {
     /* An induction variable: every operand non-negative or the phi plus a
        non-negative step through checked addition. */
-    for (uint32_t i = 0; i < v->count; ++i) {
-      int32_t op = (int32_t)s->lists[v->list + i];
+    for (uint32_t i = 0; i < ssa_val_count(s, v); ++i) {
+      int32_t op = (int32_t)s->lists[ssa_val_list(s, v) + i];
       SsaValue *o = &s->values[op];
-      if (o->op == SO_ADDO && o->aux2 && o->a == id && ssa_nonnegative(s, o->b, depth + 1)) continue;
+      if (o->op == SO_ADDO && ssa_aux2(s, o) && o->a == id && ssa_nonnegative(s, o->b, depth + 1)) continue;
       /* Steps of signed loop counters stay below their exit bound. */
-      if (o->op == SO_ADD && o->a == id && o->aux2 == 1) continue;
+      if (o->op == SO_ADD && o->a == id && ssa_aux2(s, o) == 1) continue;
       if (!ssa_nonnegative(s, op, depth + 1)) return false;
     }
     return true;
@@ -1508,23 +1476,23 @@ static int32_t ssa_match_div_mul(Ssa *s, int32_t id, uint32_t block, unsigned de
   if (id < 0 || depth > 8) return -1;
   uint64_t mul_mask = UINT64_MAX;
   SsaValue *mv = &s->values[id];
-  if (mv->op == SO_EXT && !mv->aux2 && mv->aux > 0 && mv->aux < 64 && mv->a >= 0) {
-    mul_mask = (UINT64_C(1) << mv->aux) - 1;
+  if (mv->op == SO_EXT && !ssa_aux2(s, mv) && ssa_aux(s, mv) > 0 && ssa_aux(s, mv) < 64 && mv->a >= 0) {
+    mul_mask = (UINT64_C(1) << ssa_aux(s, mv)) - 1;
     mv = &s->values[mv->a];
   }
-  if (!((mv->op == SO_MUL || (mv->op == SO_MULO && !mv->aux2)) && mv->a >= 0 && mv->b >= 0)) return -1;
+  if (!((mv->op == SO_MUL || (mv->op == SO_MULO && !ssa_aux2(s, mv))) && mv->a >= 0 && mv->b >= 0)) return -1;
   int32_t qid = -1; uint64_t dc = 0;
   if (ssa_is_const(s, mv->b, &dc) && dc > 0) qid = mv->a;
   else if (ssa_is_const(s, mv->a, &dc) && dc > 0) qid = mv->b;
   if (qid < 0) return -1;
   uint64_t q_mask = UINT64_MAX;
   SsaValue *qv = &s->values[qid];
-  if (qv->op == SO_EXT && !qv->aux2 && qv->aux > 0 && qv->aux < 64 && qv->a >= 0) {
-    q_mask = (UINT64_C(1) << qv->aux) - 1;
+  if (qv->op == SO_EXT && !ssa_aux2(s, qv) && ssa_aux(s, qv) > 0 && ssa_aux(s, qv) < 64 && qv->a >= 0) {
+    q_mask = (UINT64_C(1) << ssa_aux(s, qv)) - 1;
     qv = &s->values[qv->a];
   }
   uint64_t qc = 0;
-  if (qv->op != SO_DIV || qv->aux2 || qv->a < 0 || !ssa_is_const(s, qv->b, &qc) || qc != dc) return -1;
+  if (qv->op != SO_DIV || ssa_aux2(s, qv) || qv->a < 0 || !ssa_is_const(s, qv->b, &qc) || qc != dc) return -1;
   uint64_t req_mask = mul_mask < q_mask ? mul_mask : q_mask;
   if (req_mask < UINT64_MAX) {
     uint64_t xlo = 0, xhi = UINT64_MAX;
@@ -1539,15 +1507,15 @@ static bool ssa_same_uval(Ssa *s, int32_t a, int32_t b, uint32_t block, unsigned
   if (a == b) return true;
   if (a < 0 || b < 0) return false;
   SsaValue *va = &s->values[a], *vb = &s->values[b];
-  if (va->op == SO_EXT && !va->aux2 && va->aux > 0 && va->aux < 64 && va->a == b) {
+  if (va->op == SO_EXT && !ssa_aux2(s, va) && ssa_aux(s, va) > 0 && ssa_aux(s, va) < 64 && va->a == b) {
     uint64_t lo = 0, hi = UINT64_MAX;
     ssa_range(s, b, block, &lo, &hi, depth + 1);
-    return hi <= (UINT64_C(1) << va->aux) - 1;
+    return hi <= (UINT64_C(1) << ssa_aux(s, va)) - 1;
   }
-  if (vb->op == SO_EXT && !vb->aux2 && vb->aux > 0 && vb->aux < 64 && vb->a == a) {
+  if (vb->op == SO_EXT && !ssa_aux2(s, vb) && ssa_aux(s, vb) > 0 && ssa_aux(s, vb) < 64 && vb->a == a) {
     uint64_t lo = 0, hi = UINT64_MAX;
     ssa_range(s, a, block, &lo, &hi, depth + 1);
-    return hi <= (UINT64_C(1) << vb->aux) - 1;
+    return hi <= (UINT64_C(1) << ssa_aux(s, vb)) - 1;
   }
   return false;
 }
@@ -1556,10 +1524,10 @@ static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, 
   uint64_t alo, ahi, blo, bhi, c;
   if (v->w32) { *hi = UINT32_MAX; return; }
   switch (v->op) {
-  case SO_CONST: if (v->cls == SC_INT) *lo = *hi = (uint64_t)v->aux; return;
+  case SO_CONST: if (v->cls == SC_INT) *lo = *hi = (uint64_t)ssa_aux(s, v); return;
   case SO_EXT:
-    if (!v->aux2 && v->aux < 64) { ssa_range(s, v->a, block, &alo, &ahi, depth + 1);
-      uint64_t mask = (UINT64_C(1) << v->aux) - 1;
+    if (!ssa_aux2(s, v) && ssa_aux(s, v) < 64) { ssa_range(s, v->a, block, &alo, &ahi, depth + 1);
+      uint64_t mask = (UINT64_C(1) << ssa_aux(s, v)) - 1;
       if (ahi <= mask) { *lo = alo; *hi = ahi; } else *hi = mask; }
     break;
   case SO_AND:
@@ -1568,10 +1536,10 @@ static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, 
     break;
   case SO_CMP: case SO_FCMP: *hi = 1; return;
   case SO_LOAD:
-    if (!(v->aux2 >> 9 & 1) && !(v->aux2 >> 8 & 1) && (v->aux2 & 0xff) < 64) *hi = (UINT64_C(1) << (v->aux2 & 0xff)) - 1;
+    if (!(ssa_aux2(s, v) >> 9 & 1) && !(ssa_aux2(s, v) >> 8 & 1) && (ssa_aux2(s, v) & 0xff) < 64) *hi = (UINT64_C(1) << (ssa_aux2(s, v) & 0xff)) - 1;
     break;
   case SO_RESULT:
-    if (!s->ctx->rv32 && !s->ctx->t32 && v->aux2 && !(v->aux2 >> 8 & 1) && (v->aux2 & 0xff) < 64) *hi = (UINT64_C(1) << (v->aux2 & 0xff)) - 1;
+    if (!s->ctx->rv32 && !s->ctx->t32 && ssa_aux2(s, v) && !(ssa_aux2(s, v) >> 8 & 1) && (ssa_aux2(s, v) & 0xff) < 64) *hi = (UINT64_C(1) << (ssa_aux2(s, v) & 0xff)) - 1;
     break;
   case SO_ADD: case SO_ADDO:
     if (v->op == SO_ADD && v->a >= 0 && s->values[v->a].op == SO_PHI && depth > 0) break; /* wrapping counter step */
@@ -1580,7 +1548,7 @@ static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, 
     break;
   case SO_SUB: case SO_SUBO:
     /* Unsigned intervals only: never infer through signed checked subtraction. */
-    if (v->op == SO_SUBO && v->aux2) break;
+    if (v->op == SO_SUBO && ssa_aux2(s, v)) break;
     /* Exact remainder pattern: x - (x / c) * c is always in [0, c - 1]. */
     if (v->a >= 0 && v->b >= 0) {
       uint64_t dc = 0;
@@ -1592,7 +1560,7 @@ static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, 
     }
     ssa_range(s, v->a, block, &alo, &ahi, depth + 1); ssa_range(s, v->b, block, &blo, &bhi, depth + 1);
     if (alo >= bhi) { *lo = alo - bhi; *hi = ahi - blo; }
-    else if ((v->op == SO_SUBO && !v->aux2) ||
+    else if ((v->op == SO_SUBO && !ssa_aux2(s, v)) ||
              (depth < 4 && (ssa_established(s, block, UINT32_MAX, v->b, v->a, CC_BE) ||
                             ssa_established(s, block, UINT32_MAX, v->b, v->a, CC_B)))) {
       *lo = 0; *hi = ahi >= blo ? ahi - blo : 0;
@@ -1600,7 +1568,7 @@ static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, 
     break;
   case SO_MUL: case SO_MULO:
     /* (x / c) * c <= x for unsigned division by nonzero constant c. */
-    if ((v->op == SO_MUL || !v->aux2) && v->a >= 0 && v->b >= 0) {
+    if ((v->op == SO_MUL || !ssa_aux2(s, v)) && v->a >= 0 && v->b >= 0) {
       uint64_t dc = 0;
       int32_t dx = ssa_match_div_mul(s, id, block, depth + 1, &dc);
       if (dx >= 0) {
@@ -1623,11 +1591,11 @@ static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, 
     if (ssa_is_const(s, v->b, &c) && c < 64) { ssa_range(s, v->a, block, &alo, &ahi, depth + 1); *lo = alo >> c; *hi = ahi >> c; }
     break;
   case SO_REM:
-    if (!v->aux2 && ssa_is_const(s, v->b, &c) && c) *hi = c - 1;
-    else if (v->aux2 && ssa_is_const(s, v->b, &c) && (int64_t)c > 0 && ssa_nonnegative(s, v->a, 0)) *hi = c - 1;
+    if (!ssa_aux2(s, v) && ssa_is_const(s, v->b, &c) && c) *hi = c - 1;
+    else if (ssa_aux2(s, v) && ssa_is_const(s, v->b, &c) && (int64_t)c > 0 && ssa_nonnegative(s, v->a, 0)) *hi = c - 1;
     break;
   case SO_DIV:
-    if (!v->aux2 && ssa_is_const(s, v->b, &c) && c) { ssa_range(s, v->a, block, &alo, &ahi, depth + 1); *lo = alo / c; *hi = ahi / c; }
+    if (!ssa_aux2(s, v) && ssa_is_const(s, v->b, &c) && c) { ssa_range(s, v->a, block, &alo, &ahi, depth + 1); *lo = alo / c; *hi = ahi / c; }
     break;
   case SO_SELECT: {
     int32_t ma = -1, mb = -1;
@@ -1643,21 +1611,21 @@ static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, 
        phi's own operand counts as no input, and a cycle through other
        values bottoms out at the depth limit as the full range. So a probe
        index such as (at + 1) & mask stays within mask. */
-    bool bounded = depth < 6 && v->count <= 8 && v->block < s->block_count &&
-                   s->blocks[v->block].preds.count == v->count;
+    bool bounded = depth < 6 && ssa_val_count(s, v) <= 8 && v->block < s->block_count &&
+                   s->blocks[v->block].preds.count == ssa_val_count(s, v);
     uint64_t ulo = UINT64_MAX, uhi = 0;
-    for (uint32_t p = 0; p < v->count && bounded; ++p) {
-      int32_t op = (int32_t)s->lists[v->list + p];
+    for (uint32_t p = 0; p < ssa_val_count(s, v) && bounded; ++p) {
+      int32_t op = (int32_t)s->lists[ssa_val_list(s, v) + p];
       if (op == id) continue;
       if (op >= 0) {
         SsaValue *ov = &s->values[op];
-        if ((ov->op == SO_DIV && !ov->aux2 && ov->a == id) ||
+        if ((ov->op == SO_DIV && !ssa_aux2(s, ov) && ov->a == id) ||
             (ov->op == SO_SHR && ov->a == id) ||
             (ov->op == SO_AND && (ov->a == id || ov->b == id))) {
           ulo = 0;
           continue;
         }
-        if (ov->op == SO_ADDO && !ov->aux2 && (ov->a == id || ov->b == id)) {
+        if (ov->op == SO_ADDO && !ssa_aux2(s, ov) && (ov->a == id || ov->b == id)) {
           uhi = UINT64_MAX;
           continue;
         }
@@ -1821,9 +1789,9 @@ static unsigned ssa_zero_bits(Ssa *s, int32_t id, unsigned depth) {
 /* Only compiler-owned global storage has the backend's minimum alignment.
    Foreign symbols retain their linker-provided address and alignment. */
 static bool ssa_defined_global(Ssa *s, const SsaValue *v) {
-  if (v->op != SO_SYMBOL || v->aux2 != SYM_GLOBAL || v->aux < 0) return false;
+  if (v->op != SO_SYMBOL || ssa_aux2(s, v) != SYM_GLOBAL || ssa_aux(s, v) < 0) return false;
   for (size_t i = 0; i < s->ir->global_count; ++i)
-    if ((uint64_t)v->aux == s->ctx->global_symbols[i]) return !s->ir->globals[i].foreign;
+    if ((uint64_t)ssa_aux(s, v) == s->ctx->global_symbols[i]) return !s->ir->globals[i].foreign;
   return false;
 }
 /* guard: for the compiler's own pointer checks before an access. Those
@@ -1839,8 +1807,8 @@ static bool ssa_address_facts(Ssa *s, int32_t id, unsigned *align, bool guard, u
     if (!guard) return false;
     unsigned least = 6;
     bool any = false;
-    for (uint32_t p = 0; p < v->count; ++p) {
-      int32_t op = (int32_t)s->lists[v->list + p];
+    for (uint32_t p = 0; p < ssa_val_count(s, v); ++p) {
+      int32_t op = (int32_t)s->lists[ssa_val_list(s, v) + p];
       unsigned each;
       if (op == id) continue;
       if (!ssa_address_facts(s, op, &each, guard, depth + 1)) return false;
@@ -1854,7 +1822,7 @@ static bool ssa_address_facts(Ssa *s, int32_t id, unsigned *align, bool guard, u
   case SO_LOAD:
     if (guard && v->element_address) { *align = v->element_align; return true; }
     return false;
-  case SO_FRAME: *align = ssa_low_zero_bits((uint64_t)v->aux, 4); return true;
+  case SO_FRAME: *align = ssa_low_zero_bits((uint64_t)ssa_aux(s, v), 4); return true;
   case SO_SYMBOL:
     if (!ssa_defined_global(s, v)) return false;
     *align = ssa_low_zero_bits((uint64_t)v->c, 3);
@@ -1864,7 +1832,7 @@ static bool ssa_address_facts(Ssa *s, int32_t id, unsigned *align, bool guard, u
     if (guard && v->element_address) { *align = v->element_align; return true; }
     if (!ssa_address_facts(s, v->a, &base, guard, depth + 1)) return false;
     unsigned index = v->b >= 0 ? ssa_low_zero_bits(v->scale, 3) + ssa_zero_bits(s, v->b, 0) : 6;
-    unsigned offset = ssa_low_zero_bits((uint64_t)v->aux, 6);
+    unsigned offset = ssa_low_zero_bits((uint64_t)ssa_aux(s, v), 6);
     *align = base < index ? base : index;
     if (offset < *align) *align = offset;
     return true;
@@ -1877,8 +1845,9 @@ static bool ssa_address_facts(Ssa *s, int32_t id, unsigned *align, bool guard, u
    overflow, which covers the index step after a bounds check. */
 static bool ssa_checks_below(Ssa *s, uint32_t block, uint32_t before, int32_t x) {
   SsaBlock *b = &s->blocks[block];
-  for (uint32_t k = 0; k < before && k < b->values.count; ++k) {
-    SsaValue *v = &s->values[b->values.items[k]];
+  uint32_t k = 0;
+  for (int32_t id = b->first_val; id >= 0 && k < before; id = s->val_links[id].next, ++k) {
+    SsaValue *v = &s->values[id];
     if (v->op == SO_CHECK && v->a == x && v->cond == CC_B) return true;
   }
   return false;
@@ -1889,8 +1858,9 @@ static bool ssa_established_nonzero(Ssa *s, uint32_t block, uint32_t before, int
   uint32_t at = block, limit = before;
   for (unsigned depth = 0; depth < 32 && at < s->block_count; ++depth) {
     SsaBlock *here = &s->blocks[at];
-    for (uint32_t k = 0; k < limit && k < here->values.count; ++k) {
-      SsaValue *v = &s->values[here->values.items[k]];
+    uint32_t k = 0;
+    for (int32_t id = here->first_val; id >= 0 && k < limit; id = s->val_links[id].next, ++k) {
+      SsaValue *v = &s->values[id];
       uint64_t z;
       if (v->op == SO_CHECK && ((v->a == x && (v->cond == CC_NE || v->cond == CC_A) && ssa_is_const(s, v->b, &z) && z == 0) ||
                                 (v->b == x && (v->cond == CC_NE || v->cond == CC_B) && ssa_is_const(s, v->a, &z) && z == 0)))
@@ -1916,8 +1886,9 @@ static bool ssa_established_positive(Ssa *s, uint32_t block, uint32_t before, in
   uint32_t at = block, limit = before;
   for (unsigned depth = 0; depth < 32 && at < s->block_count; ++depth) {
     SsaBlock *here = &s->blocks[at];
-    for (uint32_t k = 0; k < limit && k < here->values.count; ++k) {
-      SsaValue *v = &s->values[here->values.items[k]];
+    uint32_t k = 0;
+    for (int32_t id = here->first_val; id >= 0 && k < limit; id = s->val_links[id].next, ++k) {
+      SsaValue *v = &s->values[id];
       uint64_t z;
       if (v->op == SO_CHECK && ((v->a == x && (v->cond == CC_A || (v->cond == CC_NE && ssa_is_const(s, v->b, &z) && !z))) ||
                                 (v->b == x && (v->cond == CC_B || (v->cond == CC_NE && ssa_is_const(s, v->a, &z) && !z)))))
@@ -1943,12 +1914,13 @@ bool ssa_established(Ssa *s, uint32_t block, uint32_t before, int32_t a, int32_t
   uint32_t at = block, limit = before;
   for (unsigned depth = 0; depth < 32 && at < s->block_count; ++depth) {
     SsaBlock *here = &s->blocks[at];
-    for (uint32_t k = 0; k < limit && k < here->values.count; ++k) {
-      SsaValue *v = &s->values[here->values.items[k]];
+    uint32_t k = 0;
+    for (int32_t id = here->first_val; id >= 0 && k < limit; id = s->val_links[id].next, ++k) {
+      SsaValue *v = &s->values[id];
       if (v->op == SO_CHECK && v->a == a && v->b == b && v->cond == cond) return true;
       /* A dominating unsigned checked subtraction (b - a) guarantees a <=u b. */
-      if (cond == CC_BE && v->op == SO_SUBO && !v->aux2 && v->a == b && v->b == a) return true;
-      if (cond == CC_AE && v->op == SO_SUBO && !v->aux2 && v->a == a && v->b == b) return true;
+      if (cond == CC_BE && v->op == SO_SUBO && !ssa_aux2(s, v) && v->a == b && v->b == a) return true;
+      if (cond == CC_AE && v->op == SO_SUBO && !ssa_aux2(s, v) && v->a == a && v->b == b) return true;
     }
     int32_t compare; bool holds; uint32_t next;
     if (ssa_fact(s, at, &compare, &holds, &next)) {
@@ -2000,7 +1972,7 @@ static bool ssa_shrinks(Ssa *s, uint32_t block, int32_t a, int32_t b, unsigned d
     return lo >= c;
   }
   if ((v->op == SO_SHR && ssa_is_const(s, v->b, &c) && c && c < 64) ||
-      (v->op == SO_DIV && !v->aux2 && ssa_is_const(s, v->b, &c) && c >= 2)) {
+      (v->op == SO_DIV && !ssa_aux2(s, v) && ssa_is_const(s, v->b, &c) && c >= 2)) {
     if (v->a != b) return ssa_shrinks(s, block, v->a, b, depth + 1);
     ssa_range(s, b, block, &lo, &hi, 0);
     return lo >= 1;
@@ -2019,7 +1991,7 @@ static bool ssa_below_some(Ssa *s, uint32_t block, uint32_t before, int32_t x) {
       if ((c->a == x && cond == CC_B) || (c->b == x && cond == CC_A)) return true;
     }
     if (next == UINT32_MAX || next == at || next >= s->block_count) return false;
-    if (ssa_checks_below(s, next, s->blocks[next].values.count, x)) return true;
+    if (ssa_checks_below(s, next, s->blocks[next].val_count, x)) return true;
     at = next;
   }
   return false;
@@ -2072,11 +2044,12 @@ static bool ssa_address_comparison(Ssa *s, const SsaValue *cmp, bool *holds) {
    <=u bound, proving x <u bound without a second check. */
 static bool ssa_established_step_above(Ssa *s, uint32_t block, uint32_t before, int32_t x, int32_t bound, uint64_t x_hi) {
   SsaBlock *here = &s->blocks[block];
-  for (uint32_t k = 0; k < before && k < here->values.count; ++k) {
-    SsaValue *c = &s->values[here->values.items[k]];
+  uint32_t k = 0;
+  for (int32_t id = here->first_val; id >= 0 && k < before; id = s->val_links[id].next, ++k) {
+    SsaValue *c = &s->values[id];
     if (c->op != SO_CHECK || c->b != bound || (c->cond != CC_B && c->cond != CC_BE) || c->a < 0) continue;
     SsaValue *sum = &s->values[c->a];
-    if (sum->op != SO_ADD && !(sum->op == SO_ADDO && !sum->aux2)) continue;
+    if (sum->op != SO_ADD && !(sum->op == SO_ADDO && !ssa_aux2(s, sum))) continue;
     uint64_t step = 0;
     if (sum->a == x && ssa_is_const(s, sum->b, &step)) {}
     else if (sum->b == x && ssa_is_const(s, sum->a, &step)) {}
@@ -2102,15 +2075,15 @@ static bool ssa_phi_arm_below(Ssa *s, uint32_t pred, int32_t val, int32_t bound,
     if (!s->dom_enter || s->dom_enter[target_block] > s->dom_enter[v->block] ||
         s->dom_leave[v->block] > s->dom_leave[target_block]) return false;
     SsaBlock *vb = &s->blocks[v->block];
-    if (v->count != vb->preds.count || !v->count) return false;
-    for (uint32_t p = 0; p < v->count; ++p) {
+    if (ssa_val_count(s, v) != vb->preds.count || !ssa_val_count(s, v)) return false;
+    for (uint32_t p = 0; p < ssa_val_count(s, v); ++p) {
       uint32_t pp = vb->preds.items[p];
       if (pp >= s->block_count) return false;
       /* Reject inner loop phis (predecessors dominated by vb). */
       if (s->dom_enter[v->block] <= s->dom_enter[pp] && s->dom_leave[pp] <= s->dom_leave[v->block]) return false;
     }
-    for (uint32_t p = 0; p < v->count; ++p) {
-      int32_t arm = (int32_t)s->lists[v->list + p];
+    for (uint32_t p = 0; p < ssa_val_count(s, v); ++p) {
+      int32_t arm = (int32_t)s->lists[ssa_val_list(s, v) + p];
       if (!ssa_phi_arm_below(s, vb->preds.items[p], arm, bound, target_phi, target_block, depth + 1)) return false;
     }
     return true;
@@ -2141,14 +2114,14 @@ static bool ssa_down_count_below(Ssa *s, uint32_t block, uint32_t before, int32_
   if (step->op != SO_SUB || step->a < 0 || !ssa_is_const(s, step->b, &one) || one != 1) return false;
   int32_t x = step->a;
   SsaValue *phi = &s->values[x];
-  if (phi->op != SO_PHI || !phi->count) return false;
+  if (phi->op != SO_PHI || !ssa_val_count(s, phi)) return false;
   uint32_t h = phi->block, bb = s->values[bound].block;
   if (h >= s->block_count || bb >= s->block_count || bb == h || !ssa_dominates(s, bb, h)) return false;
   SsaBlock *header = &s->blocks[h];
-  if (phi->count != header->preds.count || !ssa_established_positive(s, block, before, x)) return false;
+  if (ssa_val_count(s, phi) != header->preds.count || !ssa_established_positive(s, block, before, x)) return false;
   bool base = false;
-  for (uint32_t p = 0; p < phi->count; ++p) {
-    int32_t arm = ssa_resolve(s, (int32_t)s->lists[phi->list + p]);
+  for (uint32_t p = 0; p < ssa_val_count(s, phi); ++p) {
+    int32_t arm = ssa_resolve(s, (int32_t)s->lists[ssa_val_list(s, phi) + p]);
     uint32_t pred = header->preds.items[p];
     if (pred >= s->block_count || arm < 0) return false;
     if (arm == a) {
@@ -2168,15 +2141,15 @@ static bool ssa_down_count_below(Ssa *s, uint32_t block, uint32_t before, int32_
 static bool ssa_phi_bounded(Ssa *s, int32_t id, int32_t bound) {
   if (id < 0 || bound < 0 || !s->dom_enter) return false;
   SsaValue *v = &s->values[id];
-  if (v->op != SO_PHI || !v->count) return false;
+  if (v->op != SO_PHI || !ssa_val_count(s, v)) return false;
   uint32_t h = v->block, bb = s->values[bound].block;
   if (bb == h || bb >= s->block_count || h >= s->block_count) return false;
   if (s->dom_enter[bb] > s->dom_enter[h] || s->dom_leave[h] > s->dom_leave[bb]) return false;
   SsaBlock *hb = &s->blocks[h];
-  if (v->count != hb->preds.count) return false;
+  if (ssa_val_count(s, v) != hb->preds.count) return false;
   bool any_base = false;
-  for (uint32_t p = 0; p < v->count; ++p) {
-    int32_t arm = (int32_t)s->lists[v->list + p];
+  for (uint32_t p = 0; p < ssa_val_count(s, v); ++p) {
+    int32_t arm = (int32_t)s->lists[ssa_val_list(s, v) + p];
     if (arm != id) any_base = true;
     if (!ssa_phi_arm_below(s, hb->preds.items[p], arm, bound, id, h, 0)) return false;
   }
@@ -2190,8 +2163,8 @@ static bool ssa_established_add_below(Ssa *s, uint32_t block, int32_t base, uint
   uint32_t at = block;
   for (unsigned depth = 0; depth < 32 && at < s->block_count; ++depth) {
     SsaBlock *here = &s->blocks[at];
-    for (uint32_t k = 0; k < here->values.count; ++k) {
-      SsaValue *c = &s->values[here->values.items[k]];
+    SSA_FOR_VAL(s, here, id) {
+      SsaValue *c = &s->values[id];
       if (c->op != SO_CHECK || c->b != bound || c->cond != CC_B || c->a < 0) continue;
       SsaValue *y = &s->values[c->a];
       uint64_t yc;
@@ -2210,7 +2183,7 @@ static bool ssa_is_sub_of(Ssa *s, int32_t id, int32_t bound, int32_t base, unsig
   if (id < 0 || depth > 4) return false;
   SsaValue *v = &s->values[id];
   if (v->op == SO_COPY) return ssa_is_sub_of(s, v->a, bound, base, depth + 1);
-  return (v->op == SO_SUB || v->op == SO_SUBO) && v->cls == SC_INT && !v->aux2 && v->a == bound && v->b == base;
+  return (v->op == SO_SUB || v->op == SO_SUBO) && v->cls == SC_INT && !ssa_aux2(s, v) && v->a == bound && v->b == base;
 }
 bool ssa_select_min_of(Ssa *s, int32_t id, int32_t *out_a, int32_t *out_b) {
   if (id < 0) return false;
@@ -2237,12 +2210,12 @@ static bool ssa_sub_covers_depth(Ssa *s, uint32_t block, int32_t base, int32_t a
       (ssa_is_sub_of(s, ma, bound, base, 0) || ssa_is_sub_of(s, mb, bound, base, 0)))
     return true;
   SsaValue *av = &s->values[addend];
-  if (av->op == SO_PHI && av->count == 2 && av->block < s->block_count) {
+  if (av->op == SO_PHI && ssa_val_count(s, av) == 2 && av->block < s->block_count) {
     SsaBlock *pb = &s->blocks[av->block];
     if (pb->preds.count == 2 && s->blocks[pb->preds.items[0]].order < pb->order &&
         s->blocks[pb->preds.items[1]].order < pb->order &&
-        ssa_sub_covers_depth(s, pb->preds.items[0], base, (int32_t)s->lists[av->list], bound, depth + 1) &&
-        ssa_sub_covers_depth(s, pb->preds.items[1], base, (int32_t)s->lists[av->list + 1], bound, depth + 1))
+        ssa_sub_covers_depth(s, pb->preds.items[0], base, (int32_t)s->lists[ssa_val_list(s, av)], bound, depth + 1) &&
+        ssa_sub_covers_depth(s, pb->preds.items[1], base, (int32_t)s->lists[ssa_val_list(s, av) + 1], bound, depth + 1))
       return true;
   }
   uint64_t need = 0;
@@ -2284,14 +2257,14 @@ static bool ssa_phi_arm_le(Ssa *s, uint32_t pred, int32_t val, int32_t bound, in
     if (!s->dom_enter || s->dom_enter[target_block] > s->dom_enter[v->block] ||
         s->dom_leave[v->block] > s->dom_leave[target_block]) return false;
     SsaBlock *vb = &s->blocks[v->block];
-    if (v->count != vb->preds.count || !v->count) return false;
-    for (uint32_t p = 0; p < v->count; ++p) {
+    if (ssa_val_count(s, v) != vb->preds.count || !ssa_val_count(s, v)) return false;
+    for (uint32_t p = 0; p < ssa_val_count(s, v); ++p) {
       uint32_t pp = vb->preds.items[p];
       if (pp >= s->block_count) return false;
       if (s->dom_enter[v->block] <= s->dom_enter[pp] && s->dom_leave[pp] <= s->dom_leave[v->block]) return false;
     }
-    for (uint32_t p = 0; p < v->count; ++p) {
-      int32_t arm = (int32_t)s->lists[v->list + p];
+    for (uint32_t p = 0; p < ssa_val_count(s, v); ++p) {
+      int32_t arm = (int32_t)s->lists[ssa_val_list(s, v) + p];
       if (!ssa_phi_arm_le(s, vb->preds.items[p], arm, bound, target_phi, target_block, depth + 1)) return false;
     }
     return true;
@@ -2322,15 +2295,15 @@ static bool ssa_phi_arm_le(Ssa *s, uint32_t pred, int32_t val, int32_t bound, in
 static bool ssa_phi_bounded_le(Ssa *s, int32_t id, int32_t bound) {
   if (id < 0 || bound < 0 || !s->dom_enter) return false;
   SsaValue *v = &s->values[id];
-  if (v->op != SO_PHI || !v->count) return false;
+  if (v->op != SO_PHI || !ssa_val_count(s, v)) return false;
   uint32_t h = v->block, bb = s->values[bound].block;
   if (bb == h || bb >= s->block_count || h >= s->block_count) return false;
   if (s->dom_enter[bb] > s->dom_enter[h] || s->dom_leave[h] > s->dom_leave[bb]) return false;
   SsaBlock *hb = &s->blocks[h];
-  if (v->count != hb->preds.count) return false;
+  if (ssa_val_count(s, v) != hb->preds.count) return false;
   bool any_base = false;
-  for (uint32_t p = 0; p < v->count; ++p) {
-    int32_t arm = (int32_t)s->lists[v->list + p];
+  for (uint32_t p = 0; p < ssa_val_count(s, v); ++p) {
+    int32_t arm = (int32_t)s->lists[ssa_val_list(s, v) + p];
     if (arm != id) any_base = true;
     if (!ssa_phi_arm_le(s, hb->preds.items[p], arm, bound, id, h, 0)) return false;
   }
@@ -2368,9 +2341,9 @@ static bool ssa_masked_by_cap_m1(Ssa *s, int32_t id, int32_t cap, unsigned depth
     }
     return false;
   }
-  if (v->op == SO_PHI && v->count && depth == 0) {
-    for (uint32_t p = 0; p < v->count; ++p) {
-      int32_t arm = (int32_t)s->lists[v->list + p];
+  if (v->op == SO_PHI && ssa_val_count(s, v) && depth == 0) {
+    for (uint32_t p = 0; p < ssa_val_count(s, v); ++p) {
+      int32_t arm = (int32_t)s->lists[ssa_val_list(s, v) + p];
       if (arm == id) continue;
       if (!ssa_masked_by_cap_m1(s, arm, cap, depth + 1)) return false;
     }
@@ -2386,10 +2359,10 @@ static bool ssa_reduced_by_cap(Ssa *s, int32_t id, int32_t cap, unsigned depth) 
   if (id < 0 || cap < 0 || depth > 2) return false;
   SsaValue *v = &s->values[id];
   if (v->op == SO_COPY) return ssa_reduced_by_cap(s, v->a, cap, depth + 1);
-  if (v->op == SO_REM) return !v->aux2 && v->cls == SC_INT && ssa_resolve(s, v->b) == ssa_resolve(s, cap);
-  if (v->op == SO_PHI && v->count && depth == 0) {
-    for (uint32_t p = 0; p < v->count; ++p) {
-      int32_t arm = (int32_t)s->lists[v->list + p];
+  if (v->op == SO_REM) return !ssa_aux2(s, v) && v->cls == SC_INT && ssa_resolve(s, v->b) == ssa_resolve(s, cap);
+  if (v->op == SO_PHI && ssa_val_count(s, v) && depth == 0) {
+    for (uint32_t p = 0; p < ssa_val_count(s, v); ++p) {
+      int32_t arm = (int32_t)s->lists[ssa_val_list(s, v) + p];
       if (arm == id) continue;
       if (!ssa_reduced_by_cap(s, arm, cap, depth + 1)) return false;
     }
@@ -2408,7 +2381,7 @@ static bool ssa_phi_step_le_sibling(Ssa *s, uint32_t block, uint32_t before, int
     else if (xv->b >= 0 && ssa_is_const(s, xv->a, &c)) { p1 = xv->b; off = c; }
   }
   SsaValue *v1 = &s->values[p1];
-  if (v1->op != SO_PHI || v1->cls != SC_INT || v1->count != 2) return false;
+  if (v1->op != SO_PHI || v1->cls != SC_INT || ssa_val_count(s, v1) != 2) return false;
   uint32_t h = v1->block;
   if (h >= s->block_count || s->dom_enter[h] > s->dom_enter[block] || s->dom_leave[block] > s->dom_leave[h]) return false;
   SsaBlock *hb = &s->blocks[h];
@@ -2416,8 +2389,8 @@ static bool ssa_phi_step_le_sibling(Ssa *s, uint32_t block, uint32_t before, int
   unsigned back = s->blocks[hb->preds.items[0]].order >= hb->order ? 0 : 1;
   uint32_t entry_pred = hb->preds.items[1 - back], back_pred = hb->preds.items[back];
   if (s->blocks[entry_pred].order >= hb->order || s->blocks[back_pred].order < hb->order) return false;
-  int32_t init1 = (int32_t)s->lists[v1->list + 1 - back];
-  int32_t next1 = (int32_t)s->lists[v1->list + back];
+  int32_t init1 = (int32_t)s->lists[ssa_val_list(s, v1) + 1 - back];
+  int32_t next1 = (int32_t)s->lists[ssa_val_list(s, v1) + back];
   uint64_t c1;
   if (!ssa_is_const(s, init1, &c1) || next1 < 0) return false;
   /* p1 advances by at most +1 on the backedge (directly, unchanged, or via select). */
@@ -2444,13 +2417,12 @@ static bool ssa_phi_step_le_sibling(Ssa *s, uint32_t block, uint32_t before, int
   if (!step1_ok) return false;
   /* Find a sibling phi p2 in the same header stepping by +1 with c1 + off <= c2
      and p2 <u bound both at block and at the backedge predecessor (no wrap). */
-  for (uint32_t k = 0; k < hb->values.count; ++k) {
-    int32_t p2 = (int32_t)hb->values.items[k];
+  SSA_FOR_VAL(s, hb, p2) {
     SsaValue *v2 = &s->values[p2];
     if (v2->op != SO_PHI) break;
-    if (p2 == p1 || v2->dead || v2->cls != SC_INT || v2->count != 2) continue;
-    int32_t init2 = (int32_t)s->lists[v2->list + 1 - back];
-    int32_t next2 = (int32_t)s->lists[v2->list + back];
+    if (p2 == p1 || v2->dead || v2->cls != SC_INT || ssa_val_count(s, v2) != 2) continue;
+    int32_t init2 = (int32_t)s->lists[ssa_val_list(s, v2) + 1 - back];
+    int32_t next2 = (int32_t)s->lists[ssa_val_list(s, v2) + back];
     uint64_t c2, st2;
     if (!ssa_is_const(s, init2, &c2) || next2 < 0) continue;
     if (c1 > c2 || off > c2 - c1) continue;
@@ -2485,15 +2457,15 @@ static bool ssa_sub_proves_nowrap(Ssa *s, uint32_t block, uint32_t before, int32
   int32_t cands[2] = {-1, -1};
   int32_t ma = -1, mb = -1;
   if (ssa_select_min_of(s, addend, &ma, &mb)) { cands[0] = ma; cands[1] = mb; }
-  else if (s->values[addend].op == SO_PHI && s->values[addend].count == 2) {
-    cands[0] = (int32_t)s->lists[s->values[addend].list];
-    cands[1] = (int32_t)s->lists[s->values[addend].list + 1];
+  else if (s->values[addend].op == SO_PHI && ssa_val_count(s, &s->values[addend]) == 2) {
+    cands[0] = (int32_t)s->lists[ssa_val_list(s, &s->values[addend])];
+    cands[1] = (int32_t)s->lists[ssa_val_list(s, &s->values[addend]) + 1];
   } else cands[0] = addend;
   for (unsigned i = 0; i < 2; ++i) {
     if (cands[i] < 0) continue;
     SsaValue *sv = &s->values[cands[i]];
     if (sv->op == SO_COPY && sv->a >= 0) sv = &s->values[sv->a];
-    if ((sv->op == SO_SUB || sv->op == SO_SUBO) && sv->cls == SC_INT && !sv->aux2 && sv->a >= 0 && sv->b == base &&
+    if ((sv->op == SO_SUB || sv->op == SO_SUBO) && sv->cls == SC_INT && !ssa_aux2(s, sv) && sv->a >= 0 && sv->b == base &&
         ssa_le_bound(s, block, before, base, sv->a) && ssa_sub_covers(s, block, base, addend, sv->a))
       return true;
   }
@@ -2512,7 +2484,7 @@ static bool ssa_sub_proves_nowrap(Ssa *s, uint32_t block, uint32_t before, int32
       if (lhs >= 0 && rhs >= 0) {
         SsaValue *sv = &s->values[lhs];
         if (sv->op == SO_COPY && sv->a >= 0) sv = &s->values[sv->a];
-        if ((sv->op == SO_SUB || sv->op == SO_SUBO) && sv->cls == SC_INT && !sv->aux2 && sv->a >= 0 && sv->b == base) {
+        if ((sv->op == SO_SUB || sv->op == SO_SUBO) && sv->cls == SC_INT && !ssa_aux2(s, sv) && sv->a >= 0 && sv->b == base) {
           bool ok = rhs == addend;
           uint64_t k = 0;
           if (!ok && need_const && ssa_is_const(s, rhs, &k))
@@ -2546,11 +2518,11 @@ static bool ssa_fact_add_below_ex(Ssa *s, uint32_t block, int32_t base, uint64_t
         SsaValue *av = &s->values[sum_id];
         if (av->op == SO_COPY && av->a >= 0) av = &s->values[av->a];
         uint64_t k = 0;
-        if ((av->op == SO_ADD || (av->op == SO_ADDO && !av->aux2)) && av->cls == SC_INT &&
+        if ((av->op == SO_ADD || (av->op == SO_ADDO && !ssa_aux2(s, av))) && av->cls == SC_INT &&
             ((av->a == base && ssa_is_const(s, av->b, &k)) || (av->b == base && ssa_is_const(s, av->a, &k))) &&
             k >= min_k && k >= 1) {
           if (out_k) *out_k = k;
-          if (out_checked) *out_checked = (av->op == SO_ADDO && !av->aux2);
+          if (out_checked) *out_checked = (av->op == SO_ADDO && !ssa_aux2(s, av));
           if (out_bound) *out_bound = matched_bound;
           return true;
         }
@@ -2571,7 +2543,7 @@ static bool ssa_checked_offset_below(Ssa *s, uint32_t block, int32_t x, int32_t 
   int32_t base = x;
   uint64_t off = 0;
   SsaValue *xv = &s->values[x];
-  if ((xv->op == SO_ADD || (xv->op == SO_ADDO && !xv->aux2)) && xv->cls == SC_INT) {
+  if ((xv->op == SO_ADD || (xv->op == SO_ADDO && !ssa_aux2(s, xv))) && xv->cls == SC_INT) {
     uint64_t c = 0;
     if (xv->a >= 0 && ssa_is_const(s, xv->b, &c)) { base = xv->a; off = c; }
     else if (xv->b >= 0 && ssa_is_const(s, xv->a, &c)) { base = xv->b; off = c; }
@@ -2589,7 +2561,7 @@ static bool ssa_offset_add_nowrap(Ssa *s, uint32_t block, int32_t base, uint64_t
   if (ssa_fact_add_below_ex(s, block, base, off, -1, NULL, &checked, NULL) && checked) return true;
   if (!s->dom_enter) return false;
   SsaValue *pv = &s->values[base];
-  if (pv->op != SO_PHI || pv->cls != SC_INT || pv->count != 2) return false;
+  if (pv->op != SO_PHI || pv->cls != SC_INT || ssa_val_count(s, pv) != 2) return false;
   uint32_t h = pv->block;
   if (h >= s->block_count || s->dom_enter[h] > s->dom_enter[block] || s->dom_leave[block] > s->dom_leave[h]) return false;
   SsaBlock *hb = &s->blocks[h];
@@ -2597,13 +2569,13 @@ static bool ssa_offset_add_nowrap(Ssa *s, uint32_t block, int32_t base, uint64_t
   unsigned back = s->blocks[hb->preds.items[0]].order >= hb->order ? 0 : 1;
   uint32_t entry_pred = hb->preds.items[1 - back], back_pred = hb->preds.items[back];
   if (s->blocks[entry_pred].order >= hb->order || s->blocks[back_pred].order < hb->order) return false;
-  int32_t init = (int32_t)s->lists[pv->list + 1 - back];
-  int32_t next = (int32_t)s->lists[pv->list + back];
+  int32_t init = (int32_t)s->lists[ssa_val_list(s, pv) + 1 - back];
+  int32_t next = (int32_t)s->lists[ssa_val_list(s, pv) + back];
   uint64_t c0 = 0;
   if (!ssa_is_const(s, init, &c0) || next < 0) return false;
   SsaValue *nv = &s->values[next];
   bool step_ok = next == base;
-  if (!step_ok && (nv->op == SO_ADD || (nv->op == SO_ADDO && !nv->aux2)) && nv->cls == SC_INT) {
+  if (!step_ok && (nv->op == SO_ADD || (nv->op == SO_ADDO && !ssa_aux2(s, nv))) && nv->cls == SC_INT) {
     uint64_t st = 0;
     if ((nv->a == base && ssa_is_const(s, nv->b, &st) && st <= 1) ||
         (nv->b == base && ssa_is_const(s, nv->a, &st) && st <= 1))
@@ -2622,13 +2594,13 @@ static bool ssa_phi_offset_below(Ssa *s, uint32_t block, int32_t x, int32_t boun
   int32_t phi = x;
   uint64_t off = 0;
   SsaValue *xv = &s->values[x];
-  if ((xv->op == SO_ADD || (xv->op == SO_ADDO && !xv->aux2)) && xv->cls == SC_INT) {
+  if ((xv->op == SO_ADD || (xv->op == SO_ADDO && !ssa_aux2(s, xv))) && xv->cls == SC_INT) {
     uint64_t c = 0;
     if (xv->a >= 0 && ssa_is_const(s, xv->b, &c)) { phi = xv->a; off = c; }
     else if (xv->b >= 0 && ssa_is_const(s, xv->a, &c)) { phi = xv->b; off = c; }
   }
   SsaValue *pv = &s->values[phi];
-  if (pv->op != SO_PHI || pv->cls != SC_INT || pv->count != 2) return false;
+  if (pv->op != SO_PHI || pv->cls != SC_INT || ssa_val_count(s, pv) != 2) return false;
   uint32_t h = pv->block;
   if (h >= s->block_count || s->dom_enter[h] > s->dom_enter[block] || s->dom_leave[block] > s->dom_leave[h]) return false;
   SsaBlock *hb = &s->blocks[h];
@@ -2636,13 +2608,13 @@ static bool ssa_phi_offset_below(Ssa *s, uint32_t block, int32_t x, int32_t boun
   unsigned back = s->blocks[hb->preds.items[0]].order >= hb->order ? 0 : 1;
   uint32_t entry_pred = hb->preds.items[1 - back], back_pred = hb->preds.items[back];
   if (s->blocks[entry_pred].order >= hb->order || s->blocks[back_pred].order < hb->order) return false;
-  int32_t init = (int32_t)s->lists[pv->list + 1 - back];
-  int32_t next = (int32_t)s->lists[pv->list + back];
+  int32_t init = (int32_t)s->lists[ssa_val_list(s, pv) + 1 - back];
+  int32_t next = (int32_t)s->lists[ssa_val_list(s, pv) + back];
   uint64_t c0 = 0;
   if (!ssa_is_const(s, init, &c0) || next < 0) return false;
   SsaValue *nv = &s->values[next];
   bool step_ok = next == phi;
-  if (!step_ok && (nv->op == SO_ADD || (nv->op == SO_ADDO && !nv->aux2)) && nv->cls == SC_INT) {
+  if (!step_ok && (nv->op == SO_ADD || (nv->op == SO_ADDO && !ssa_aux2(s, nv))) && nv->cls == SC_INT) {
     uint64_t st = 0;
     if ((nv->a == phi && ssa_is_const(s, nv->b, &st) && st <= 1) ||
         (nv->b == phi && ssa_is_const(s, nv->a, &st) && st <= 1))
@@ -2672,7 +2644,7 @@ static bool ssa_unsigned_le_value(Ssa *s, uint32_t block, uint32_t before, int32
            ssa_unsigned_le_value(s, block, before, v->b, y, depth + 1);
   if (v->op == SO_SHR)
     return ssa_unsigned_le_value(s, block, before, v->a, y, depth + 1);
-  if (v->op == SO_DIV && !v->aux2 && ssa_is_const(s, v->b, &c) && c >= 1)
+  if (v->op == SO_DIV && !ssa_aux2(s, v) && ssa_is_const(s, v->b, &c) && c >= 1)
     return ssa_unsigned_le_value(s, block, before, v->a, y, depth + 1);
   return false;
 }
@@ -2707,13 +2679,13 @@ static bool ssa_aligned_stride_below(Ssa *s, uint32_t block, uint32_t before, in
   int32_t phi = x;
   SsaValue *xv = &s->values[x];
   if (xv->op == SO_COPY && xv->a >= 0) { phi = xv->a; xv = &s->values[phi]; }
-  if ((xv->op == SO_ADD || (xv->op == SO_ADDO && !xv->aux2)) && xv->cls == SC_INT) {
+  if ((xv->op == SO_ADD || (xv->op == SO_ADDO && !ssa_aux2(s, xv))) && xv->cls == SC_INT) {
     uint64_t c = 0;
     if (xv->a >= 0 && ssa_is_const(s, xv->b, &c) && c <= UINT64_MAX - off) { phi = xv->a; off += c; }
     else if (xv->b >= 0 && ssa_is_const(s, xv->a, &c) && c <= UINT64_MAX - off) { phi = xv->b; off += c; }
   }
   SsaValue *pv = &s->values[phi];
-  if (pv->op != SO_PHI || pv->cls != SC_INT || pv->count != 2) return false;
+  if (pv->op != SO_PHI || pv->cls != SC_INT || ssa_val_count(s, pv) != 2) return false;
   uint32_t h = pv->block;
   if (h >= s->block_count || s->dom_enter[h] > s->dom_enter[block] || s->dom_leave[block] > s->dom_leave[h]) return false;
   SsaBlock *hb = &s->blocks[h];
@@ -2721,12 +2693,12 @@ static bool ssa_aligned_stride_below(Ssa *s, uint32_t block, uint32_t before, in
   unsigned back = s->blocks[hb->preds.items[0]].order >= hb->order ? 0 : 1;
   uint32_t entry_pred = hb->preds.items[1 - back], back_pred = hb->preds.items[back];
   if (s->blocks[entry_pred].order >= hb->order || s->blocks[back_pred].order < hb->order) return false;
-  int32_t init = (int32_t)s->lists[pv->list + 1 - back];
-  int32_t next = (int32_t)s->lists[pv->list + back];
+  int32_t init = (int32_t)s->lists[ssa_val_list(s, pv) + 1 - back];
+  int32_t next = (int32_t)s->lists[ssa_val_list(s, pv) + back];
   uint64_t c0 = 0, step = 0;
   if (!ssa_is_const(s, init, &c0) || next < 0) return false;
   SsaValue *nv = &s->values[next];
-  if (nv->op != SO_ADD && !(nv->op == SO_ADDO && !nv->aux2)) return false;
+  if (nv->op != SO_ADD && !(nv->op == SO_ADDO && !ssa_aux2(s, nv))) return false;
   if (nv->cls != SC_INT) return false;
   if (nv->a == phi && ssa_is_const(s, nv->b, &step)) {}
   else if (nv->b == phi && ssa_is_const(s, nv->a, &step)) {}
@@ -2760,7 +2732,7 @@ static bool ssa_acc_step_matches(Ssa *s, int32_t val, int32_t acc, uint64_t max_
   if (val < 0) return false;
   SsaValue *v = &s->values[val];
   uint64_t d = 0;
-  if ((v->op == SO_ADD || (v->op == SO_ADDO && !v->aux2)) && v->cls == SC_INT) {
+  if ((v->op == SO_ADD || (v->op == SO_ADDO && !ssa_aux2(s, v))) && v->cls == SC_INT) {
     if (v->a == acc && ssa_is_const(s, v->b, &d) && d <= max_step) return true;
     if (v->b == acc && ssa_is_const(s, v->a, &d) && d <= max_step) return true;
   }
@@ -2769,7 +2741,7 @@ static bool ssa_acc_step_matches(Ssa *s, int32_t val, int32_t acc, uint64_t max_
 static bool ssa_acc_bounded_by_index(Ssa *s, uint32_t b, uint32_t kept, int32_t acc, uint64_t step) {
   if (acc < 0 || step == 0 || !s->dom_enter) return false;
   SsaValue *ap = &s->values[acc];
-  if (ap->op != SO_PHI || ap->count != 2) return false;
+  if (ap->op != SO_PHI || ssa_val_count(s, ap) != 2) return false;
   uint32_t h = ap->block;
   if (h >= s->block_count || s->dom_enter[h] > s->dom_enter[b] || s->dom_leave[b] > s->dom_leave[h]) return false;
   SsaBlock *hb = &s->blocks[h];
@@ -2777,7 +2749,7 @@ static bool ssa_acc_bounded_by_index(Ssa *s, uint32_t b, uint32_t kept, int32_t 
   uint64_t c0 = 0;
   int entry_slot = -1;
   for (int p = 0; p < 2; ++p) {
-    int32_t inc = (int32_t)s->lists[ap->list + (uint32_t)p];
+    int32_t inc = (int32_t)s->lists[ssa_val_list(s, ap) + (uint32_t)p];
     if (ssa_is_const(s, inc, &c0) && c0 == 0) { entry_slot = p; break; }
   }
   if (entry_slot < 0) return false;
@@ -2792,24 +2764,24 @@ static bool ssa_acc_bounded_by_index(Ssa *s, uint32_t b, uint32_t kept, int32_t 
   else return false;
   if (idx < 0 || bound < 0 || idx == acc) return false;
   SsaValue *ip = &s->values[idx];
-  if (ip->op != SO_PHI || ip->block != h || ip->count != 2) return false;
+  if (ip->op != SO_PHI || ip->block != h || ssa_val_count(s, ip) != 2) return false;
   uint64_t idx0 = 0, k = 0;
-  if (!ssa_is_const(s, (int32_t)s->lists[ip->list + (uint32_t)entry_slot], &idx0)) return false;
-  int32_t idx_next = (int32_t)s->lists[ip->list + (uint32_t)latch_slot];
+  if (!ssa_is_const(s, (int32_t)s->lists[ssa_val_list(s, ip) + (uint32_t)entry_slot], &idx0)) return false;
+  int32_t idx_next = (int32_t)s->lists[ssa_val_list(s, ip) + (uint32_t)latch_slot];
   if (idx_next < 0) return false;
   SsaValue *in = &s->values[idx_next];
-  if (!((in->op == SO_ADD || (in->op == SO_ADDO && !in->aux2)) && in->cls == SC_INT)) return false;
+  if (!((in->op == SO_ADD || (in->op == SO_ADDO && !ssa_aux2(s, in))) && in->cls == SC_INT)) return false;
   if (!((in->a == idx && ssa_is_const(s, in->b, &k)) || (in->b == idx && ssa_is_const(s, in->a, &k)))) return false;
   if (k < step || step != 1) return false;
   /* Check idx <u bound is established at b. */
   if (!ssa_established(s, b, kept, idx, bound, CC_B)) return false;
   /* Every path into the latch updates acc by at most k. */
-  int32_t acc_next = (int32_t)s->lists[ap->list + (uint32_t)latch_slot];
+  int32_t acc_next = (int32_t)s->lists[ssa_val_list(s, ap) + (uint32_t)latch_slot];
   if (ssa_acc_step_matches(s, acc_next, acc, k)) return true;
-  if (acc_next >= 0 && s->values[acc_next].op == SO_PHI && s->values[acc_next].count <= 8) {
+  if (acc_next >= 0 && s->values[acc_next].op == SO_PHI && ssa_val_count(s, &s->values[acc_next]) <= 8) {
     SsaValue *np = &s->values[acc_next];
-    for (uint32_t j = 0; j < np->count; ++j)
-      if (!ssa_acc_step_matches(s, (int32_t)s->lists[np->list + j], acc, k)) return false;
+    for (uint32_t j = 0; j < ssa_val_count(s, np); ++j)
+      if (!ssa_acc_step_matches(s, (int32_t)s->lists[ssa_val_list(s, np) + j], acc, k)) return false;
     return true;
   }
   return false;
@@ -2819,11 +2791,11 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
   for (uint32_t i = 0; i < n && !has_target; ++i) {
     SsaBlock *block = &s->blocks[order[i]];
     if (block->kind == SB_IF && block->control >= 0) { has_target = true; break; }
-    for (uint32_t k = 0; k < block->values.count; ++k) {
-      const SsaValue *v = &s->values[block->values.items[k]];
+    SSA_FOR_VAL(s, block, id) {
+      const SsaValue *v = &s->values[id];
       if (v->op == SO_CHECK || v->op == SO_ADDO || v->op == SO_MULO || v->op == SO_SUBO ||
-          (v->op == SO_EXT && !v->aux2 && v->aux > 0 && v->aux < 64) ||
-          (v->op == SO_ITOF && v->aux)) {
+          (v->op == SO_EXT && !ssa_aux2(s, v) && ssa_aux(s, v) > 0 && ssa_aux(s, v) < 64) ||
+          (v->op == SO_ITOF && ssa_aux(s, v))) {
         has_target = true;
         break;
       }
@@ -2893,10 +2865,9 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
           if (ub->control3 == from) { ub->control3 = to; sub = true; }
           if (ub->control4 == from) { ub->control4 = to; sub = true; }
         }
-        for (uint32_t k = 0; k < ub->values.count; ++k) {
-          uint32_t vid = ub->values.items[k];
+        SSA_FOR_VAL(s, ub, vid) {
           if (s->values[vid].dead) continue;
-          uint32_t oc = ssa_operands(s, vid, ssa_slots, SSA_MAX_OPERANDS);
+          uint32_t oc = ssa_operands(s, (uint32_t)vid, ssa_slots, SSA_MAX_OPERANDS);
           for (uint32_t o = 0; o < oc; ++o) {
             if (*ssa_slots[o] == from) { *ssa_slots[o] = to; sub = true; }
           }
@@ -2912,13 +2883,12 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
        arm (`if c { ... } else { return c }`), the false edge knows `c == 0`
        and the true edge knows `c == 1` for boolean values. Replaces the arm
        with a constant so single-use SO_CMP can fuse into SB_IF. */
-    for (uint32_t pk = 0; pk < block->values.count; ++pk) {
-      uint32_t pid = block->values.items[pk];
+    SSA_FOR_VAL(s, block, pid) {
       SsaValue *pv = &s->values[pid];
       if (pv->op != SO_PHI) break;
-      if (pv->dead || pv->cls != SC_INT || pv->count != block->preds.count) continue;
-      for (uint32_t pi = 0; pi < pv->count; ++pi) {
-        int32_t op = (int32_t)s->lists[pv->list + pi];
+      if (pv->dead || pv->cls != SC_INT || ssa_val_count(s, pv) != block->preds.count) continue;
+      for (uint32_t pi = 0; pi < ssa_val_count(s, pv); ++pi) {
+        int32_t op = (int32_t)s->lists[ssa_val_list(s, pv) + pi];
         if (op < 0 || s->values[op].op == SO_CONST) continue;
         uint32_t pred_id = block->preds.items[pi];
         if (pred_id >= s->block_count) continue;
@@ -2934,14 +2904,13 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
         if (pb->succ[1] == edge_target) kv = 0;
         else if (pb->succ[0] == edge_target) {
           SsaValue *ov = &s->values[op];
-          if (ov->op == SO_CMP || ov->op == SO_FCMP || (ov->op == SO_EXT && !ov->aux2 && ov->aux == 1)) kv = 1;
+          if (ov->op == SO_CMP || ov->op == SO_FCMP || (ov->op == SO_EXT && !ssa_aux2(s, ov) && ssa_aux(s, ov) == 1)) kv = 1;
         }
         if (kv >= 0) {
           int32_t c = ssa_value(s, pred_id, SO_CONST, SC_INT, -1, -1, -1, kv, 0);
           if (s->failed) return changed;
-          ssa_push(s, &s->blocks[pred_id].values, (uint32_t)c);
-          if (s->failed) return changed;
-          s->lists[s->values[pid].list + pi] = (uint32_t)c;
+          ssa_block_append(s, pred_id, (uint32_t)c);
+          s->lists[ssa_val_list(s, &s->values[pid]) + pi] = (uint32_t)c;
           block = &s->blocks[b];
           pv = &s->values[pid];
           changed = true;
@@ -2949,8 +2918,7 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
       }
     }
     uint32_t kept = 0;
-    for (uint32_t k = 0; k < block->values.count; ++k) {
-      uint32_t id = block->values.items[k];
+    SSA_FOR_VAL_SAFE(s, block, id, nxt) {
       SsaValue *v = &s->values[id];
       uint64_t alo, ahi, blo, bhi;
       if (v->op == SO_CHECK) {
@@ -2982,13 +2950,8 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
               if (!s->failed) {
                 v = &s->values[id];
                 v->a = cap; v->b = zero; v->cond = CC_NE;
-                ssa_push(s, &block->values, 0);
-                if (!s->failed) {
-                  memmove(block->values.items + kept + 1, block->values.items + kept,
-                          (block->values.count - kept - 1) * sizeof(uint32_t));
-                  block->values.items[kept++] = (uint32_t)zero;
-                  ++k;
-                }
+                ssa_block_insert_before(s, b, id, (uint32_t)zero);
+                ++kept;
                 changed = true;
               }
             }
@@ -3009,7 +2972,7 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
                 (s->values[x->b].op != SO_CONST && ssa_sub_covers(s, b, x->b, x->a, v->b) && ssa_le_bound(s, b, kept, x->b, v->b)))
               proven = true;
           }
-          if (!proven && (x->op == SO_SUB || (x->op == SO_SUBO && !x->aux2)) && x->cls == SC_INT &&
+          if (!proven && (x->op == SO_SUB || (x->op == SO_SUBO && !ssa_aux2(s, x))) && x->cls == SC_INT &&
               x->a == v->b && x->b >= 0) {
             /* (b - x) <=u b whenever x <=u b (or x = SO_SUBO already checked no underflow). */
             uint64_t xlo = 0, xhi = UINT64_MAX;
@@ -3018,7 +2981,7 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
           }
           if (!proven && v->b >= 0) {
             SsaValue *y = &s->values[v->b];
-            if ((y->op == SO_ADD || (y->op == SO_ADDO && !y->aux2)) && y->cls == SC_INT && y->a >= 0 && y->b >= 0) {
+            if ((y->op == SO_ADD || (y->op == SO_ADDO && !ssa_aux2(s, y))) && y->cls == SC_INT && y->a >= 0 && y->b >= 0) {
               bool y_nowrap = y->op == SO_ADDO;
               uint64_t olo = 0, ohi = UINT64_MAX;
               if (!y_nowrap && y->a == v->a) { ssa_range(s, y->b, b, &olo, &ohi, 0); if (ahi <= UINT64_MAX - ohi) y_nowrap = true; }
@@ -3027,7 +2990,7 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
                   (y->b == v->a && (y_nowrap || ssa_sub_proves_nowrap(s, b, kept, v->a, y->a))))
                 proven = true;
               /* (base + c1) <=u (base + c2) whenever c1 <= c2 and base + c2 did not wrap. */
-              if (!proven && (x->op == SO_ADD || (x->op == SO_ADDO && !x->aux2)) && x->cls == SC_INT) {
+              if (!proven && (x->op == SO_ADD || (x->op == SO_ADDO && !ssa_aux2(s, x))) && x->cls == SC_INT) {
                 uint64_t c1 = 0, c2 = 0;
                 int32_t b1 = ssa_is_const(s, x->b, &c1) ? x->a : ssa_is_const(s, x->a, &c1) ? x->b : -1;
                 int32_t b2 = ssa_is_const(s, y->b, &c2) ? y->a : ssa_is_const(s, y->a, &c2) ? y->b : -1;
@@ -3054,11 +3017,11 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
         case CC_E: {
           /* Narrowing checks: EXT(t) == t holds when t fits the width. */
           SsaValue *x = &s->values[v->a], *y = &s->values[v->b];
-          if (x->op == SO_EXT && x->a == v->b && x->aux < 64) {
-            uint64_t limit = x->aux2 ? (UINT64_C(1) << (x->aux - 1)) - 1 : (UINT64_C(1) << x->aux) - 1;
+          if (x->op == SO_EXT && x->a == v->b && ssa_aux(s, x) < 64) {
+            uint64_t limit = ssa_aux2(s, x) ? (UINT64_C(1) << (ssa_aux(s, x) - 1)) - 1 : (UINT64_C(1) << ssa_aux(s, x)) - 1;
             proven = blo <= limit && bhi <= limit;
-          } else if (y->op == SO_EXT && y->a == v->a && y->aux < 64) {
-            uint64_t limit = y->aux2 ? (UINT64_C(1) << (y->aux - 1)) - 1 : (UINT64_C(1) << y->aux) - 1;
+          } else if (y->op == SO_EXT && y->a == v->a && ssa_aux(s, y) < 64) {
+            uint64_t limit = ssa_aux2(s, y) ? (UINT64_C(1) << (ssa_aux(s, y) - 1)) - 1 : (UINT64_C(1) << ssa_aux(s, y)) - 1;
             proven = alo <= limit && ahi <= limit;
           } else {
             proven = (alo == ahi && blo == bhi && alo == blo) ||
@@ -3069,8 +3032,8 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
         default: break;
         }
         unsigned align;
-        if (v->aux == GUARD_NONNULL && ssa_address_facts(s, v->a, &align, true, 0)) proven = true;
-        if (v->aux == GUARD_ALIGNED && s->values[v->a].op == SO_AND && ssa_is_const(s, s->values[v->a].b, &blo)) {
+        if (ssa_aux(s, v) == GUARD_NONNULL && ssa_address_facts(s, v->a, &align, true, 0)) proven = true;
+        if (ssa_aux(s, v) == GUARD_ALIGNED && s->values[v->a].op == SO_AND && ssa_is_const(s, s->values[v->a].b, &blo)) {
           if (ssa_address_facts(s, s->values[v->a].a, &align, true, 0) && !(blo & ~((UINT64_C(1) << align) - 1)))
             proven = true;
           else if (!proven && v->cond == CC_E) {
@@ -3080,10 +3043,11 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
             uint32_t at = b, lim = kept;
             for (unsigned dep = 0; dep < 16 && !proven && at < s->block_count; ++dep) {
               SsaBlock *hb = &s->blocks[at];
-              for (uint32_t q = 0; q < lim && q < hb->values.count; ++q) {
-                const SsaValue *cv = &s->values[hb->values.items[q]];
+              uint32_t q = 0;
+              for (int32_t cid = hb->first_val; cid >= 0 && q < lim; cid = s->val_links[cid].next, ++q) {
+                const SsaValue *cv = &s->values[cid];
                 uint64_t pmask = 0;
-                if (!cv->dead && cv->op == SO_CHECK && cv->aux == GUARD_ALIGNED && cv->cond == CC_E &&
+                if (!cv->dead && cv->op == SO_CHECK && ssa_aux(s, cv) == GUARD_ALIGNED && cv->cond == CC_E &&
                     cv->a >= 0 && s->values[cv->a].op == SO_AND && s->values[cv->a].a == ptr &&
                     ssa_is_const(s, s->values[cv->a].b, &pmask) && (pmask & blo) == blo) {
                   proven = true;
@@ -3096,25 +3060,26 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
             }
           }
         }
-        if (proven) { changed = true; continue; }
-      } else if (v->op == SO_EXT && !v->aux2 && v->aux > 0 && v->aux < 64 && v->a >= 0) {
+        if (proven) { ssa_block_unlink(s, b, (uint32_t)id); changed = true; continue; }
+      } else if (v->op == SO_EXT && !ssa_aux2(s, v) && ssa_aux(s, v) > 0 && ssa_aux(s, v) < 64 && v->a >= 0) {
         ssa_range(s, v->a, b, &alo, &ahi, 0);
-        if (ahi <= ((UINT64_C(1) << v->aux) - 1)) {
-          ssa_replace(s, id, v->a);
+        if (ahi <= ((UINT64_C(1) << ssa_aux(s, v)) - 1)) {
+          ssa_replace(s, (uint32_t)id, v->a);
           v->dead = true;
+          ssa_block_unlink(s, b, (uint32_t)id);
           changed = true;
           continue;
         }
-      } else if (v->op == SO_ITOF && v->aux) {
+      } else if (v->op == SO_ITOF && ssa_aux(s, v)) {
         ssa_range(s, v->a, b, &alo, &ahi, 0);
-        if (ahi <= UINT64_C(0x7fffffffffffffff)) { v->aux = 0; changed = true; }
+        if (ahi <= UINT64_C(0x7fffffffffffffff)) { ssa_set_aux(s, v, 0); changed = true; }
       } else if (v->op == SO_ADDO || v->op == SO_MULO || v->op == SO_SUBO) {
         ssa_range(s, v->a, b, &alo, &ahi, 0);
         ssa_range(s, v->b, b, &blo, &bhi, 0);
-        uint64_t limit = v->aux2 ? UINT64_C(0x7fffffffffffffff) : UINT64_MAX;
+        uint64_t limit = ssa_aux2(s, v) ? UINT64_C(0x7fffffffffffffff) : UINT64_MAX;
         bool fits = false;
         if (v->op == SO_ADDO) fits = (ahi <= limit && bhi <= limit - ahi) ||
-            (!v->aux2 && ((blo == 1 && bhi == 1 && (ssa_below_some(s, b, kept, v->a) || ssa_acc_bounded_by_index(s, b, kept, v->a, 1))) ||
+            (!ssa_aux2(s, v) && ((blo == 1 && bhi == 1 && (ssa_below_some(s, b, kept, v->a) || ssa_acc_bounded_by_index(s, b, kept, v->a, 1))) ||
                           (alo == 1 && ahi == 1 && (ssa_below_some(s, b, kept, v->b) || ssa_acc_bounded_by_index(s, b, kept, v->b, 1))) ||
                           (blo == bhi && blo > 0 && ssa_offset_add_nowrap(s, b, v->a, blo)) ||
                           (alo == ahi && alo > 0 && ssa_offset_add_nowrap(s, b, v->b, alo)) ||
@@ -3122,9 +3087,9 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
                           ssa_sub_proves_nowrap(s, b, kept, v->b, v->a)));
         else if (v->op == SO_MULO) fits = ahi <= limit && bhi <= limit && (!bhi || ahi <= limit / bhi);
         else {
-          fits = !v->aux2 ? (alo >= bhi || ssa_le_bound(s, b, kept, v->b, v->a)) : (ahi <= limit && bhi <= limit);
+          fits = !ssa_aux2(s, v) ? (alo >= bhi || ssa_le_bound(s, b, kept, v->b, v->a)) : (ahi <= limit && bhi <= limit);
           /* Unsigned x - (x / c) * c never underflows, nor does a - (a - x) when x <= a. */
-          if (!fits && !v->aux2 && v->a >= 0 && v->b >= 0) {
+          if (!fits && !ssa_aux2(s, v) && v->a >= 0 && v->b >= 0) {
             uint64_t dc = 0;
             int32_t dx = ssa_match_div_mul(s, v->b, b, 0, &dc);
             if (dx >= 0 && ssa_same_uval(s, dx, v->a, b, 0)) fits = true;
@@ -3140,14 +3105,13 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
         }
         if (fits) {
           v->op = v->op == SO_ADDO ? SO_ADD : v->op == SO_MULO ? SO_MUL : SO_SUB;
-          v->effect = false; v->aux2 = 0;
+          v->effect = false; ssa_set_aux2(s, v, 0);
           ++s->range_stamp;
           changed = true;
         }
       }
-      block->values.items[kept++] = id;
+      ++kept;
     }
-    block->values.count = kept;
     /* A check with pending cleanup is an ordinary conditional branch,
        rather than SO_CHECK. Prove its exact unsigned relation too. Replace
        only this use: CSE may share its comparison with an earlier branch. */
@@ -3178,29 +3142,29 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
       if (known >= 0) {
         int32_t constant = ssa_value(s, b, SO_CONST, SC_INT, -1, -1, -1, known, 0);
         if (!s->failed) {
-          ssa_push(s, &block->values, (uint32_t)constant);
+          ssa_block_append(s, b, (uint32_t)constant);
           block->control = constant;
           changed = true;
         }
       } else if (ssa_address_comparison(s, cmp, &address_holds)) {
         int32_t constant = ssa_value(s, b, SO_CONST, SC_INT, -1, -1, -1, address_holds, 0);
         if (!s->failed) {
-          ssa_push(s, &block->values, (uint32_t)constant);
+          ssa_block_append(s, b, (uint32_t)constant);
           block->control = constant;
           changed = true;
         }
       } else if (cmp->op == SO_CMP &&
           (cmp->cond == CC_B || cmp->cond == CC_AE || cmp->cond == CC_A || cmp->cond == CC_BE)) {
         bool reversed = cmp->cond == CC_A || cmp->cond == CC_BE;
-        if (cmp->cond == CC_AE && ssa_increment_fits(s, b, block->values.count, cmp->a, cmp->b)) {
+        if (cmp->cond == CC_AE && ssa_increment_fits(s, b, block->val_count, cmp->a, cmp->b)) {
           int32_t constant = ssa_value(s, b, SO_CONST, SC_INT, -1, -1, -1, 1, 0);
-          if (!s->failed) ssa_push(s, &block->values, (uint32_t)constant);
+          if (!s->failed) ssa_block_append(s, b, (uint32_t)constant);
           block->control = constant;
           changed = true;
         } else if (ssa_unsigned_bound_fact(s, b, reversed ? cmp->b : cmp->a, reversed ? cmp->a : cmp->b)) {
           bool holds = cmp->cond == CC_B || cmp->cond == CC_A;
           int32_t constant = ssa_value(s, b, SO_CONST, SC_INT, -1, -1, -1, holds, 0);
-          if (!s->failed) ssa_push(s, &block->values, (uint32_t)constant);
+          if (!s->failed) ssa_block_append(s, b, (uint32_t)constant);
           block->control = constant;
           changed = true; /* The next folding round repairs the CFG. */
         }
@@ -3225,14 +3189,10 @@ uint64_t ssa_divide_wide(uint64_t high, uint64_t d, uint64_t *remainder) {
   *remainder = r;
   return quotient;
 }
-static int32_t ssa_insert(Ssa *s, uint32_t b, uint32_t *k, SsaOp op, int32_t a, int32_t c, int64_t aux, int64_t aux2) {
+static int32_t ssa_insert(Ssa *s, uint32_t b, int32_t before, SsaOp op, int32_t a, int32_t c, int64_t aux, int64_t aux2) {
   int32_t v = ssa_value(s, b, op, SC_INT, a, c, -1, aux, aux2);
   if (s->failed) return 0;
-  SsaList *list = &s->blocks[b].values;
-  ssa_push(s, list, 0);
-  if (s->failed) return 0;
-  memmove(list->items + *k + 1, list->items + *k, (list->count - *k - 1) * sizeof(uint32_t));
-  list->items[(*k)++] = (uint32_t)v;
+  ssa_block_insert_before(s, b, before, (uint32_t)v);
   return v;
 }
 static int32_t ssa_index_root_offset(Ssa *s, uint32_t b, int32_t id, uint64_t *offset) {
@@ -3241,14 +3201,14 @@ static int32_t ssa_index_root_offset(Ssa *s, uint32_t b, int32_t id, uint64_t *o
     SsaValue *v = &s->values[id];
     uint64_t c;
     if (v->op == SO_COPY && v->a >= 0) id = v->a;
-    else if ((v->op == SO_ADD || (v->op == SO_ADDO && !v->aux2)) && v->a >= 0 && ssa_is_const(s, v->b, &c) && c <= UINT64_MAX - *offset) {
+    else if ((v->op == SO_ADD || (v->op == SO_ADDO && !ssa_aux2(s, v))) && v->a >= 0 && ssa_is_const(s, v->b, &c) && c <= UINT64_MAX - *offset) {
       if (v->op == SO_ADD) {
         uint64_t rlo = 0, rhi = UINT64_MAX;
         ssa_range(s, v->a, b, &rlo, &rhi, 0);
         if (rhi > UINT64_MAX - c) break;
       }
       *offset += c; id = v->a;
-    } else if ((v->op == SO_ADD || (v->op == SO_ADDO && !v->aux2)) && v->b >= 0 && ssa_is_const(s, v->a, &c) && c <= UINT64_MAX - *offset) {
+    } else if ((v->op == SO_ADD || (v->op == SO_ADDO && !ssa_aux2(s, v))) && v->b >= 0 && ssa_is_const(s, v->a, &c) && c <= UINT64_MAX - *offset) {
       if (v->op == SO_ADD) {
         uint64_t rlo = 0, rhi = UINT64_MAX;
         ssa_range(s, v->b, b, &rlo, &rhi, 0);
@@ -3269,25 +3229,25 @@ bool ssa_coalesce_checks(Ssa *s, const uint32_t *order, uint32_t n) {
   for (uint32_t i = 0; i < n && !s->failed; ++i) {
     uint32_t b = order[i];
     SsaBlock *block = &s->blocks[b];
-    if (block->values.count < 2) continue;
-    for (uint32_t k = 0; k < block->values.count && !s->failed; ++k) {
-      uint32_t first_id = block->values.items[k];
+    if (block->val_count < 2) continue;
+    uint32_t k = 0;
+    for (int32_t first_id = block->first_val; first_id >= 0 && !s->failed; first_id = s->val_links[first_id].next, ++k) {
       SsaValue *first = &s->values[first_id];
-      if (first->dead || first->op != SO_CHECK || first->cond != CC_B || first->aux != GUARD_INDEX) continue;
+      if (first->dead || first->op != SO_CHECK || first->cond != CC_B || ssa_aux(s, first) != GUARD_INDEX) continue;
       if (first->a < 0 || first->b < 0) continue;
       uint64_t off0 = 0;
       int32_t root = ssa_index_root_offset(s, b, first->a, &off0);
       int32_t len = first->b;
-      uint32_t origin = first->check_origin;
+      uint32_t origin = ssa_check_origin(s, (uint32_t)first_id);
       if (root < 0) continue;
       uint64_t const_root = 0;
       bool root_const = ssa_is_const(s, root, &const_root);
       if (root_const && const_root > UINT64_MAX - off0) continue;
       uint64_t max_off = off0;
-      uint32_t run_end = k;
+      int32_t run_end = first_id;
       uint32_t matched = 1;
-      for (uint32_t q = k + 1; q < block->values.count; ++q) {
-        SsaValue *u = &s->values[block->values.items[q]];
+      for (int32_t qid = s->val_links[first_id].next; qid >= 0; qid = s->val_links[qid].next) {
+        SsaValue *u = &s->values[qid];
         if (u->dead) continue;
         if (u->op != SO_CHECK && u->op != SO_LOAD &&
             (u->effect || u->op == SO_STORE || u->op == SO_CALL || u->op == SO_COPYMEM ||
@@ -3299,22 +3259,22 @@ bool ssa_coalesce_checks(Ssa *s, const uint32_t *order, uint32_t n) {
              u->op == SO_ADDO || u->op == SO_SUBO || u->op == SO_MULO ||
              u->op == SO_CHECK_SHL || u->op == SO_DIV || u->op == SO_REM)) break;
         if (u->op == SO_CHECK) {
-          if (u->cond != CC_B || u->aux != GUARD_INDEX || u->b != len || u->check_origin != origin || u->a < 0) break;
+          if (u->cond != CC_B || ssa_aux(s, u) != GUARD_INDEX || u->b != len || ssa_check_origin(s, (uint32_t)qid) != origin || u->a < 0) break;
           uint64_t offq = 0;
           int32_t rq = ssa_index_root_offset(s, b, u->a, &offq);
           if (rq != root) break;
           if (root_const && const_root > UINT64_MAX - offq) break;
           if (offq > max_off) max_off = offq;
-          run_end = q;
+          run_end = qid;
           ++matched;
         }
       }
       if (matched < 2) continue;
       if (root_const) {
         uint64_t total = const_root + max_off;
-        int32_t k_val = ssa_insert(s, b, &k, SO_CONST, -1, -1, (int64_t)total, 0);
+        int32_t k_val = ssa_insert(s, b, first_id, SO_CONST, -1, -1, (int64_t)total, 0);
         if (s->failed) break;
-        ++run_end;
+        ++k;
         first = &s->values[first_id];
         first->a = k_val;
       } else {
@@ -3336,12 +3296,10 @@ bool ssa_coalesce_checks(Ssa *s, const uint32_t *order, uint32_t n) {
                         ssa_aligned_stride_below(s, b, k, root, max_off, -1);
           if (!nowrap) continue;
           if (max_off > 0) {
-            uint32_t ins = k;
-            int32_t max_c = ssa_insert(s, b, &ins, SO_CONST, -1, -1, (int64_t)max_off, 0);
-            int32_t top = ssa_insert(s, b, &ins, SO_ADD, root, max_c, 0, 0);
+            int32_t max_c = ssa_insert(s, b, first_id, SO_CONST, -1, -1, (int64_t)max_off, 0);
+            int32_t top = ssa_insert(s, b, first_id, SO_ADD, root, max_c, 0, 0);
             if (s->failed) break;
-            k = ins;
-            run_end += 2;
+            k += 2;
             first = &s->values[first_id];
             first->a = top;
           } else {
@@ -3349,30 +3307,26 @@ bool ssa_coalesce_checks(Ssa *s, const uint32_t *order, uint32_t n) {
             first->a = root;
           }
         } else {
-          uint32_t ins = k;
-          int32_t rem = ssa_insert(s, b, &ins, SO_SUB, len, root, 0, 0);
-          int32_t max_c = ssa_insert(s, b, &ins, SO_CONST, -1, -1, (int64_t)max_off, 0);
+          int32_t rem = ssa_insert(s, b, first_id, SO_SUB, len, root, 0, 0);
+          int32_t max_c = ssa_insert(s, b, first_id, SO_CONST, -1, -1, (int64_t)max_off, 0);
           if (s->failed) break;
-          k = ins;
-          run_end += 2;
+          k += 2;
           first = &s->values[first_id];
           first->a = max_c;
           first->b = rem;
         }
       }
-      /* Remove all subsequent checks in this pure-read run from block->values
-         (ssa_dce keeps SO_CHECK alive by effect=true, so compacting is required). */
-      block = &s->blocks[b];
-      uint32_t write = k + 1;
-      for (uint32_t q = k + 1; q < block->values.count; ++q) {
-        uint32_t qid = block->values.items[q];
-        if (q <= run_end && !s->values[qid].dead && s->values[qid].op == SO_CHECK) {
+      /* Remove all subsequent checks in this pure-read run from block
+         (ssa_dce keeps SO_CHECK alive by effect=true, so unlinking is required). */
+      for (int32_t qid = s->val_links[first_id].next, nxt; qid >= 0; qid = nxt) {
+        nxt = s->val_links[qid].next;
+        bool last = qid == run_end;
+        if (!s->values[qid].dead && s->values[qid].op == SO_CHECK) {
           s->values[qid].dead = true;
-          continue;
+          ssa_block_unlink(s, b, (uint32_t)qid);
         }
-        block->values.items[write++] = qid;
+        if (last) break;
       }
-      block->values.count = write;
       changed = true;
     }
   }
@@ -3384,17 +3338,17 @@ bool ssa_coalesce_checks(Ssa *s, const uint32_t *order, uint32_t n) {
    miss an optimization. Checks retain their original positions. If remainder
    comes first, introduce the quotient at that exact operation, never above its
    checks. Computing x - q*d uses unchecked SSA arithmetic (no new panics). */
-static void ssa_division_pair(Ssa *s, uint32_t b, uint32_t *k, uint32_t id,
+static void ssa_division_pair(Ssa *s, uint32_t b, uint32_t id,
                               uint32_t recent[64], bool *initialized, unsigned *budget) {
   if (!*budget) return;
   SsaValue *v = &s->values[id];
   if (!*initialized) { memset(recent, 0xff, 64 * sizeof(*recent)); *initialized = true; }
   int32_t x = v->a, d = v->b;
-  int64_t sign = v->aux2;
+  int64_t sign = ssa_aux2(s, v);
   uint32_t slot = ((uint32_t)x * 31u + (uint32_t)d * 17u + (uint32_t)sign) & 63u;
   uint32_t previous = recent[slot];
   if (previous == UINT32_MAX || s->values[previous].a != x || s->values[previous].b != d ||
-      s->values[previous].aux2 != sign) {
+      ssa_aux2(s, &s->values[previous]) != sign) {
     recent[slot] = id;
     return;
   }
@@ -3416,29 +3370,23 @@ static void ssa_division_pair(Ssa *s, uint32_t b, uint32_t *k, uint32_t id,
   }
   uint32_t rem = v->op == SO_REM ? id : previous;
   int32_t quotient = v->op == SO_DIV ? (int32_t)id : (int32_t)previous;
-  uint32_t at = s->values[rem].block, position = *k;
-  SsaList *list = &s->blocks[at].values;
+  uint32_t at = s->values[rem].block;
   if (rem != id) {
-    position = at == b ? *k : list->count;
-    uint32_t stop = position > 64 ? position - 64 : 0;
+    int32_t cur = at == b ? s->val_links[id].prev : s->blocks[at].last_val;
     bool found = false;
-    while (position > stop) {
-      --position;
-      if (list->items[position] == rem) { found = true; break; }
+    for (unsigned steps = 0; steps < 64 && cur >= 0; ++steps, cur = s->val_links[cur].prev) {
+      if ((uint32_t)cur == rem) { found = true; break; }
     }
     if (!found) { recent[slot] = id; return; }
   }
-  uint32_t original_position = position;
   if (remainder_first) {
-    quotient = ssa_insert(s, at, &position, SO_DIV, x, d, 0, sign);
+    quotient = ssa_insert(s, at, (int32_t)rem, SO_DIV, x, d, 0, sign);
   }
-  int32_t product = ssa_insert(s, at, &position, SO_MUL, quotient, d, 0, 0);
-  int32_t remainder = ssa_insert(s, at, &position, SO_SUB, x, product, 0, 0);
+  int32_t product = ssa_insert(s, at, (int32_t)rem, SO_MUL, quotient, d, 0, 0);
+  int32_t remainder = ssa_insert(s, at, (int32_t)rem, SO_SUB, x, product, 0, 0);
   if (s->failed) return;
   ssa_replace(s, rem, remainder);
   if (remainder_first) ssa_replace(s, id, quotient);
-  /* Inserts before the current cursor must not make us visit values twice. */
-  if (at == b && original_position <= *k) *k += position - original_position;
   recent[slot] = (uint32_t)quotient;
   --*budget;
 }
@@ -3476,16 +3424,16 @@ static bool ssa_fits32_walk(Ssa *s, int32_t x, uint32_t block, int32_t assumed, 
   uint64_t c;
   switch (v->op) {
   case SO_COPY: return ssa_fits32_walk(s, v->a, block, assumed, depth + 1);
-  case SO_DIV: return !v->aux2 && ssa_is_const(s, v->b, &c) && c >= 1 && ssa_fits32_walk(s, v->a, block, assumed, depth + 1);
+  case SO_DIV: return !ssa_aux2(s, v) && ssa_is_const(s, v->b, &c) && c >= 1 && ssa_fits32_walk(s, v->a, block, assumed, depth + 1);
   case SO_SHR: return (ssa_is_const(s, v->b, &c) && c >= 32 && c < 64) || ssa_fits32_walk(s, v->a, block, assumed, depth + 1);
   case SO_AND: return ssa_fits32_walk(s, v->a, block, assumed, depth + 1) || ssa_fits32_walk(s, v->b, block, assumed, depth + 1);
-  case SO_EXT: return !v->aux2 && v->aux <= 32;
-  case SO_LOAD: return !(v->aux2 >> 8 & 1) && !(v->aux2 >> 9 & 1) && (v->aux2 & 0xff) <= 32;
-  case SO_RESULT: return !s->ctx->rv32 && !s->ctx->t32 && v->aux2 && !(v->aux2 >> 8 & 1) && (v->aux2 & 0xff) <= 32;
+  case SO_EXT: return !ssa_aux2(s, v) && ssa_aux(s, v) <= 32;
+  case SO_LOAD: return !(ssa_aux2(s, v) >> 8 & 1) && !(ssa_aux2(s, v) >> 9 & 1) && (ssa_aux2(s, v) & 0xff) <= 32;
+  case SO_RESULT: return !s->ctx->rv32 && !s->ctx->t32 && ssa_aux2(s, v) && !(ssa_aux2(s, v) >> 8 & 1) && (ssa_aux2(s, v) & 0xff) <= 32;
   case SO_PHI:
-    if (assumed >= 0 || !v->count) return false;
-    for (uint32_t p = 0; p < v->count; ++p)
-      if (!ssa_fits32_walk(s, ssa_resolve(s, (int32_t)s->lists[v->list + p]), block, x, depth + 1)) return false;
+    if (assumed >= 0 || !ssa_val_count(s, v)) return false;
+    for (uint32_t p = 0; p < ssa_val_count(s, v); ++p)
+      if (!ssa_fits32_walk(s, ssa_resolve(s, (int32_t)s->lists[ssa_val_list(s, v) + p]), block, x, depth + 1)) return false;
     return true;
   default: return false;
   }
@@ -3516,7 +3464,7 @@ static bool ssa_magic64(uint64_t d, unsigned bits, uint64_t *m, unsigned *shift)
    even divisor, after its trailing zero bits leave the dividend
    (x / 100 == (x >> 2) / 25). Divisors that need neither keep the
    add-and-halve sequence. */
-static bool ssa_magic_unsigned(Ssa *s, uint32_t b, uint32_t *k, int32_t x, uint64_t d, int32_t *q) {
+static bool ssa_magic_unsigned(Ssa *s, uint32_t b, int32_t before, int32_t x, uint64_t d, int32_t *q) {
   uint64_t lo = 0, hi = UINT64_MAX;
   ssa_range(s, x, b, &lo, &hi, 0);
   unsigned bits = hi ? 64 - (unsigned)__builtin_clzll(hi) : 1;
@@ -3526,10 +3474,10 @@ static bool ssa_magic_unsigned(Ssa *s, uint32_t b, uint32_t *k, int32_t x, uint6
   int32_t dividend = x;
   if (!ssa_magic64(d, bits, &m, &shift)) {
     if (!zeros || bits <= zeros || !ssa_magic64(d >> zeros, bits - zeros, &m, &shift)) return false;
-    dividend = ssa_insert(s, b, k, SO_SHR, x, ssa_insert(s, b, k, SO_CONST, -1, -1, zeros, 0), 0, 0);
+    dividend = ssa_insert(s, b, before, SO_SHR, x, ssa_insert(s, b, before, SO_CONST, -1, -1, zeros, 0), 0, 0);
   }
-  int32_t t = ssa_insert(s, b, k, SO_MULH, dividend, ssa_insert(s, b, k, SO_CONST, -1, -1, (int64_t)m, 0), 0, 0);
-  *q = shift ? ssa_insert(s, b, k, SO_SHR, t, ssa_insert(s, b, k, SO_CONST, -1, -1, shift, 0), 0, 0) : t;
+  int32_t t = ssa_insert(s, b, before, SO_MULH, dividend, ssa_insert(s, b, before, SO_CONST, -1, -1, (int64_t)m, 0), 0, 0);
+  *q = shift ? ssa_insert(s, b, before, SO_SHR, t, ssa_insert(s, b, before, SO_CONST, -1, -1, shift, 0), 0, 0) : t;
   return true;
 }
 static bool ssa_fits32_known(Ssa *s, int32_t x, uint32_t block, const int32_t *known, unsigned count) {
@@ -3542,78 +3490,77 @@ void ssa_divisions(Ssa *s, const uint32_t *order, uint32_t n) {
   if (s->ctx->rv32 || s->ctx->t32) return;
   s->narrow_quotient_count = 0;
   uint32_t recent[64]; bool initialized = false; unsigned pair_budget = 32;
-  for (uint32_t i = 0; i < n; ++i) {
+  for (uint32_t i = 0; i < n && !s->failed; ++i) {
     uint32_t b = order[i];
-    for (uint32_t k = 0; k < s->blocks[b].values.count; ++k) {
-      uint32_t id = s->blocks[b].values.items[k];
+    for (int32_t id = s->blocks[b].first_val; id >= 0 && !s->failed; id = s->val_links[id].next) {
       SsaValue *v = &s->values[id];
       uint64_t d;
       if (v->op != SO_DIV && v->op != SO_REM) continue;
       if (!ssa_is_const(s, v->b, &d)) {
-        ssa_division_pair(s, b, &k, id, recent, &initialized, &pair_budget);
+        ssa_division_pair(s, b, (uint32_t)id, recent, &initialized, &pair_budget);
         if (s->failed) return;
         continue;
       }
       if (d == 0) continue;
-      bool sign = v->aux2 != 0, rem = v->op == SO_REM;
+      bool sign = ssa_aux2(s, v) != 0, rem = v->op == SO_REM;
       int32_t x = v->a, q;
       uint64_t magic;
       unsigned magic_shift;
       bool fits = !sign && ssa_fits32_known(s, x, b, s->narrow_quotients, s->narrow_quotient_count);
       if (sign && (int64_t)d <= 1) continue; /* negative divisors keep IDIV */
-      if (!sign && d == 1) { ssa_replace(s, id, rem ? ssa_insert(s, b, &k, SO_CONST, -1, -1, 0, 0) : x); continue; }
+      if (!sign && d == 1) { ssa_replace(s, (uint32_t)id, rem ? ssa_insert(s, b, id, SO_CONST, -1, -1, 0, 0) : x); continue; }
       unsigned log = 63 - (unsigned)__builtin_clzll(d);
       if (!(d & (d - 1))) {
         if (!sign) {
-          q = rem ? ssa_insert(s, b, &k, SO_AND, x, ssa_insert(s, b, &k, SO_CONST, -1, -1, (int64_t)(d - 1), 0), 0, 0)
-                  : ssa_insert(s, b, &k, SO_SHR, x, ssa_insert(s, b, &k, SO_CONST, -1, -1, log, 0), 0, 0);
-          ssa_replace(s, id, q);
+          q = rem ? ssa_insert(s, b, id, SO_AND, x, ssa_insert(s, b, id, SO_CONST, -1, -1, (int64_t)(d - 1), 0), 0, 0)
+                  : ssa_insert(s, b, id, SO_SHR, x, ssa_insert(s, b, id, SO_CONST, -1, -1, log, 0), 0, 0);
+          ssa_replace(s, (uint32_t)id, q);
           continue;
         }
         /* Signed: bias negative values by d - 1 so the shift truncates toward zero. */
-        int32_t sh63 = ssa_insert(s, b, &k, SO_SAR, x, ssa_insert(s, b, &k, SO_CONST, -1, -1, 63, 0), 0, 0);
-        int32_t bias = ssa_insert(s, b, &k, SO_SHR, sh63, ssa_insert(s, b, &k, SO_CONST, -1, -1, 64 - log, 0), 0, 0);
-        int32_t biased = ssa_insert(s, b, &k, SO_ADD, x, bias, 0, 0);
-        q = ssa_insert(s, b, &k, SO_SAR, biased, ssa_insert(s, b, &k, SO_CONST, -1, -1, log, 0), 0, 0);
+        int32_t sh63 = ssa_insert(s, b, id, SO_SAR, x, ssa_insert(s, b, id, SO_CONST, -1, -1, 63, 0), 0, 0);
+        int32_t bias = ssa_insert(s, b, id, SO_SHR, sh63, ssa_insert(s, b, id, SO_CONST, -1, -1, 64 - log, 0), 0, 0);
+        int32_t biased = ssa_insert(s, b, id, SO_ADD, x, bias, 0, 0);
+        q = ssa_insert(s, b, id, SO_SAR, biased, ssa_insert(s, b, id, SO_CONST, -1, -1, log, 0), 0, 0);
       } else if (fits && d < (UINT64_C(1) << 32) && ssa_magic32(d, &magic, &magic_shift)) {
         /* A dividend below 2^32 (a u32 value, as a digit loop's) takes a
            32-bit magic number: x * m fits in 64 bits, so one IMUL and a
            shift replace MUL's 128-bit product and its fixed registers. */
-        int32_t product = ssa_insert(s, b, &k, SO_MUL, x, ssa_insert(s, b, &k, SO_CONST, -1, -1, (int64_t)magic, 0), 0, 0);
-        q = ssa_insert(s, b, &k, SO_SHR, product, ssa_insert(s, b, &k, SO_CONST, -1, -1, 32 + magic_shift, 0), 0, 0);
-      } else if (!sign && ssa_magic_unsigned(s, b, &k, x, d, &q)) {
+        int32_t product = ssa_insert(s, b, id, SO_MUL, x, ssa_insert(s, b, id, SO_CONST, -1, -1, (int64_t)magic, 0), 0, 0);
+        q = ssa_insert(s, b, id, SO_SHR, product, ssa_insert(s, b, id, SO_CONST, -1, -1, 32 + magic_shift, 0), 0, 0);
+      } else if (!sign && ssa_magic_unsigned(s, b, id, x, d, &q)) {
         /* mulhi and a shift, after a shift for an even divisor */
       } else if (!sign) {
         uint64_t r, m = ssa_divide_wide(UINT64_C(1) << log, d, &r), e = d - r;
         bool add = e >= (UINT64_C(1) << log);
         if (add) { uint64_t twice = r + r; m += m; if (twice >= d || twice < r) m += 1; }
-        int32_t t = ssa_insert(s, b, &k, SO_MULH, x, ssa_insert(s, b, &k, SO_CONST, -1, -1, (int64_t)(m + 1), 0), 0, 0);
+        int32_t t = ssa_insert(s, b, id, SO_MULH, x, ssa_insert(s, b, id, SO_CONST, -1, -1, (int64_t)(m + 1), 0), 0, 0);
         if (add) {
-          int32_t diff = ssa_insert(s, b, &k, SO_SUB, x, t, 0, 0);
-          int32_t half = ssa_insert(s, b, &k, SO_SHR, diff, ssa_insert(s, b, &k, SO_CONST, -1, -1, 1, 0), 0, 0);
-          int32_t sum = ssa_insert(s, b, &k, SO_ADD, half, t, 0, 0);
-          q = ssa_insert(s, b, &k, SO_SHR, sum, ssa_insert(s, b, &k, SO_CONST, -1, -1, log, 0), 0, 0);
-        } else q = log ? ssa_insert(s, b, &k, SO_SHR, t, ssa_insert(s, b, &k, SO_CONST, -1, -1, log, 0), 0, 0) : t;
+          int32_t diff = ssa_insert(s, b, id, SO_SUB, x, t, 0, 0);
+          int32_t half = ssa_insert(s, b, id, SO_SHR, diff, ssa_insert(s, b, id, SO_CONST, -1, -1, 1, 0), 0, 0);
+          int32_t sum = ssa_insert(s, b, id, SO_ADD, half, t, 0, 0);
+          q = ssa_insert(s, b, id, SO_SHR, sum, ssa_insert(s, b, id, SO_CONST, -1, -1, log, 0), 0, 0);
+        } else q = log ? ssa_insert(s, b, id, SO_SHR, t, ssa_insert(s, b, id, SO_CONST, -1, -1, log, 0), 0, 0) : t;
       } else {
         uint64_t r, m = ssa_divide_wide(UINT64_C(1) << (log - 1), d, &r), e = d - r;
         bool add = e >= (UINT64_C(1) << log);
         unsigned shift = log - 1;
         if (add) { uint64_t twice = r + r; m += m; if (twice >= d || twice < r) m += 1; shift = log; }
-        int32_t t = ssa_insert(s, b, &k, SO_MULH, x, ssa_insert(s, b, &k, SO_CONST, -1, -1, (int64_t)(m + 1), 0), 0, 1);
-        if (add) t = ssa_insert(s, b, &k, SO_ADD, t, x, 0, 0);
-        int32_t shifted = shift ? ssa_insert(s, b, &k, SO_SAR, t, ssa_insert(s, b, &k, SO_CONST, -1, -1, shift, 0), 0, 0) : t;
-        int32_t negative = ssa_insert(s, b, &k, SO_SHR, shifted, ssa_insert(s, b, &k, SO_CONST, -1, -1, 63, 0), 0, 0);
-        q = ssa_insert(s, b, &k, SO_ADD, shifted, negative, 0, 0);
+        int32_t t = ssa_insert(s, b, id, SO_MULH, x, ssa_insert(s, b, id, SO_CONST, -1, -1, (int64_t)(m + 1), 0), 0, 1);
+        if (add) t = ssa_insert(s, b, id, SO_ADD, t, x, 0, 0);
+        int32_t shifted = shift ? ssa_insert(s, b, id, SO_SAR, t, ssa_insert(s, b, id, SO_CONST, -1, -1, shift, 0), 0, 0) : t;
+        int32_t negative = ssa_insert(s, b, id, SO_SHR, shifted, ssa_insert(s, b, id, SO_CONST, -1, -1, 63, 0), 0, 0);
+        q = ssa_insert(s, b, id, SO_ADD, shifted, negative, 0, 0);
       }
       if (rem) {
-        int32_t product = ssa_insert(s, b, &k, SO_MUL, q, ssa_insert(s, b, &k, SO_CONST, -1, -1, (int64_t)d, 0), 0, 0);
-        q = ssa_insert(s, b, &k, SO_SUB, x, product, 0, 0);
+        int32_t product = ssa_insert(s, b, id, SO_MUL, q, ssa_insert(s, b, id, SO_CONST, -1, -1, (int64_t)d, 0), 0, 0);
+        q = ssa_insert(s, b, id, SO_SUB, x, product, 0, 0);
       }
       /* A quotient or remainder of a dividend below 2^32 is below it too,
          however it was computed: later divisions of it (a phi of it) can
          use the 32-bit form. */
       if (fits && s->narrow_quotient_count < 16) s->narrow_quotients[s->narrow_quotient_count++] = q;
-      ssa_replace(s, id, q);
+      ssa_replace(s, (uint32_t)id, q);
     }
   }
 }

@@ -25,7 +25,7 @@ static bool ssa_simd_frame_addr(Ssa *s, int32_t id, int64_t *out_off, int32_t *o
   if (id < 0 || (uint32_t)id >= s->value_count) return false;
   SsaValue *v = &s->values[id];
   if (v->op == SO_FRAME) {
-    *out_off = v->aux;
+    *out_off = ssa_aux(s, v);
     if (out_frame_id) *out_frame_id = id;
     if (out_add_id) *out_add_id = -1;
     if (out_span) *out_span = 0;
@@ -46,7 +46,7 @@ static bool ssa_simd_frame_addr(Ssa *s, int32_t id, int64_t *out_off, int32_t *o
         else if (ssa_is_const(s, av->a, &c) && c == pad) fr = av->b;
       }
       if (fr >= 0 && s->values[fr].op == SO_FRAME) {
-        *out_off = s->values[fr].aux;
+        *out_off = ssa_aux(s, &s->values[fr]);
         if (out_frame_id) *out_frame_id = fr;
         if (out_add_id) *out_add_id = inner;
         if (out_span) *out_span = (uint32_t)pad;
@@ -96,7 +96,7 @@ static int ssa_simd_match_addr(Ssa *s, const SimdSlot *slots, uint32_t count, in
 /* Extracts the constant byte displacement of SO_LOAD / SO_STORE, including
    a constant index operand (v->b = SO_CONST(k) with v->scale). */
 static bool ssa_simd_const_disp(Ssa *s, const SsaValue *v, int64_t *out_disp) {
-  int64_t d = v->aux;
+  int64_t d = ssa_aux(s, v);
   if (v->b >= 0) {
     uint64_t c = 0;
     if (!ssa_is_const(s, v->b, &c) || c > 64) return false;
@@ -109,13 +109,13 @@ static bool ssa_simd_const_disp(Ssa *s, const SsaValue *v, int64_t *out_disp) {
 /* Matches scalar SO_LOAD / SO_STORE addressing either the slot base or a folded
    sub-offset SO_FRAME(slot.off + disp) within [slot.off, slot.off + slot.sz). */
 static int ssa_simd_match_scalar(Ssa *s, const SimdSlot *slots, uint32_t count, const SsaValue *v) {
-  unsigned bytes = (unsigned)(v->aux2 & 0xff) / 8u;
+  unsigned bytes = (unsigned)(ssa_aux2(s, v) & 0xff) / 8u;
   int64_t disp = 0;
   if (v->a < 0 || (uint32_t)v->a >= s->value_count || bytes == 0 || !ssa_simd_const_disp(s, v, &disp))
     return -1;
   SsaValue *av = &s->values[v->a];
   if (av->op == SO_FRAME) {
-    int64_t at = av->aux + disp;
+    int64_t at = ssa_aux(s, av) + disp;
     for (uint32_t i = 0; i < count; ++i) {
       if (slots[i].invalid || slots[i].add_id >= 0) continue;
       if (at >= slots[i].off && at + (int64_t)bytes <= slots[i].off + (int64_t)slots[i].sz)
@@ -128,10 +128,10 @@ static int ssa_simd_match_scalar(Ssa *s, const SimdSlot *slots, uint32_t count, 
   return -1;
 }
 
-static int32_t ssa_simd_addr_for(Ssa *s, uint32_t block, const SimdSlot *slot, SsaList *out) {
+static int32_t ssa_simd_addr_for(Ssa *s, uint32_t block, const SimdSlot *slot, int32_t before) {
   if (slot->add_id >= 0) return slot->addr_id;
   int32_t f = ssa_value(s, block, SO_FRAME, SC_INT, -1, -1, -1, slot->off, 0);
-  if (!s->failed) ssa_push(s, out, (uint32_t)f);
+  if (!s->failed) ssa_block_insert_before(s, block, before, (uint32_t)f);
   return f;
 }
 
@@ -144,9 +144,9 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
   bool any_simd = false;
   for (uint32_t i = 0; i < n && !any_simd; ++i) {
     SsaBlock *block = &s->blocks[order[i]];
-    for (uint32_t k = 0; k < block->values.count; ++k) {
-      SsaValue *v = &s->values[block->values.items[k]];
-      if (!v->dead && v->op == SO_SIMD && ssa_simd_reg_supported(ctx, (DynType)v->aux, (DynOperator)v->aux2)) {
+    SSA_FOR_VAL(s, block, id) {
+      SsaValue *v = &s->values[id];
+      if (!v->dead && v->op == SO_SIMD && ssa_simd_reg_supported(ctx, (DynType)ssa_aux(s, v), (DynOperator)ssa_aux2(s, v))) {
         any_simd = true;
         break;
       }
@@ -161,11 +161,11 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
 
   for (uint32_t i = 0; i < n; ++i) {
     SsaBlock *block = &s->blocks[order[i]];
-    for (uint32_t k = 0; k < block->values.count; ++k) {
-      SsaValue *v = &s->values[block->values.items[k]];
+    SSA_FOR_VAL(s, block, id) {
+      SsaValue *v = &s->values[id];
       if (v->dead || v->op != SO_SIMD) continue;
-      if (!ssa_simd_reg_supported(ctx, (DynType)v->aux, (DynOperator)v->aux2)) continue;
-      uint32_t sz = dyn_simd_bytes((DynType)v->aux);
+      if (!ssa_simd_reg_supported(ctx, (DynType)ssa_aux(s, v), (DynOperator)ssa_aux2(s, v))) continue;
+      uint32_t sz = dyn_simd_bytes((DynType)ssa_aux(s, v));
       uint8_t cls = SC_V128;
       int32_t ops[3] = {v->a, v->b, v->c};
       for (unsigned o = 0; o < 3; ++o) {
@@ -198,10 +198,10 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
     added_copy_slot = false;
     for (uint32_t i = 0; i < n; ++i) {
       SsaBlock *block = &s->blocks[order[i]];
-      for (uint32_t k = 0; k < block->values.count; ++k) {
-        SsaValue *v = &s->values[block->values.items[k]];
-        if (v->dead || v->op != SO_COPYMEM || v->aux != 16) continue;
-        uint32_t sz = (uint32_t)v->aux;
+      SSA_FOR_VAL(s, block, id) {
+        SsaValue *v = &s->values[id];
+        if (v->dead || v->op != SO_COPYMEM || ssa_aux(s, v) != 16) continue;
+        uint32_t sz = (uint32_t)ssa_aux(s, v);
         int64_t doff = 0, soff = 0;
         int32_t dfid = -1, daid = -1, sfid = -1, said = -1;
         uint32_t dpad = 0, spad = 0;
@@ -251,8 +251,8 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
         if (idx >= 0) slots[idx].invalid = true;
       }
     }
-    for (uint32_t k = 0; k < block->values.count; ++k) {
-      uint32_t id = block->values.items[k];
+    SSA_FOR_VAL(s, block, vid) {
+      uint32_t id = (uint32_t)vid;
       SsaValue *v = &s->values[id];
       if (v->dead || v->op == SO_FRAME) continue;
       /* For over-aligned slots, allow the alignment SO_ADD and SO_AND definitions themselves. */
@@ -293,33 +293,33 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
         if (is_subframe) {
           /* Folded sub-offset SO_FRAME(slot.off + d): only valid for scalar SO_LOAD / SO_STORE inside [off, off + sz). */
           if (v->op == SO_LOAD && ssa_slots[o] == &v->a && ssa_simd_const_disp(s, v, &disp)) {
-            unsigned lbytes = (unsigned)(v->aux2 & 0xff) / 8u;
+            unsigned lbytes = (unsigned)(ssa_aux2(s, v) & 0xff) / 8u;
             if (lbytes > 0 && off + disp >= slots[idx].off &&
                 off + disp + (int64_t)lbytes <= slots[idx].off + (int64_t)slots[idx].sz)
               ok = true;
           } else if (v->op == SO_STORE && ssa_slots[o] == &v->a && ssa_slots[o] != &v->c &&
                      ssa_simd_const_disp(s, v, &disp)) {
-            unsigned sbytes = (unsigned)(v->aux2 & 0xff) / 8u;
+            unsigned sbytes = (unsigned)(ssa_aux2(s, v) & 0xff) / 8u;
             if (sbytes > 0 && off + disp >= slots[idx].off &&
                 off + disp + (int64_t)sbytes <= slots[idx].off + (int64_t)slots[idx].sz)
               ok = true;
           }
-        } else if (v->op == SO_SIMD && ssa_simd_reg_supported(ctx, (DynType)v->aux, (DynOperator)v->aux2) &&
-                   dyn_simd_bytes((DynType)v->aux) == slots[idx].sz) {
+        } else if (v->op == SO_SIMD && ssa_simd_reg_supported(ctx, (DynType)ssa_aux(s, v), (DynOperator)ssa_aux2(s, v)) &&
+                   dyn_simd_bytes((DynType)ssa_aux(s, v)) == slots[idx].sz) {
           ok = true;
-        } else if (v->op == SO_SIMD_CMP && dyn_simd_bytes((DynType)v->aux) == slots[idx].sz) {
+        } else if (v->op == SO_SIMD_CMP && dyn_simd_bytes((DynType)ssa_aux(s, v)) == slots[idx].sz) {
           ok = true;
-        } else if (v->op == SO_ZEROMEM && ssa_slots[o] == &v->a && v->aux == (int64_t)slots[idx].sz) {
+        } else if (v->op == SO_ZEROMEM && ssa_slots[o] == &v->a && ssa_aux(s, v) == (int64_t)slots[idx].sz) {
           ok = true;
         } else if (v->op == SO_COPYMEM && (ssa_slots[o] == &v->a || ssa_slots[o] == &v->b) &&
-                   v->aux == (int64_t)slots[idx].sz) {
+                   ssa_aux(s, v) == (int64_t)slots[idx].sz) {
           ok = true;
         } else if (v->op == SO_LOAD && ssa_slots[o] == &v->a && ssa_simd_const_disp(s, v, &disp)) {
-          unsigned lbytes = (unsigned)(v->aux2 & 0xff) / 8u;
+          unsigned lbytes = (unsigned)(ssa_aux2(s, v) & 0xff) / 8u;
           if (lbytes > 0 && disp >= 0 && disp + (int64_t)lbytes <= (int64_t)slots[idx].sz) ok = true;
         } else if (v->op == SO_STORE && ssa_slots[o] == &v->a && ssa_slots[o] != &v->c &&
                    ssa_simd_const_disp(s, v, &disp)) {
-          unsigned sbytes = (unsigned)(v->aux2 & 0xff) / 8u;
+          unsigned sbytes = (unsigned)(ssa_aux2(s, v) & 0xff) / 8u;
           if (sbytes > 0 && disp >= 0 && disp + (int64_t)sbytes <= (int64_t)slots[idx].sz) ok = true;
         }
         if (!ok) slots[idx].invalid = true;
@@ -353,10 +353,10 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
       uint32_t b = order[i];
       SsaBlock *block = &s->blocks[b];
       uint64_t u = 0, d = 0, w = 0;
-      for (uint32_t k = 0; k < block->values.count; ++k) {
-        SsaValue *v = &s->values[block->values.items[k]];
+      SSA_FOR_VAL(s, block, id) {
+        SsaValue *v = &s->values[id];
         if (v->dead) continue;
-        if (v->op == SO_SIMD && ssa_simd_reg_supported(ctx, (DynType)v->aux, (DynOperator)v->aux2)) {
+        if (v->op == SO_SIMD && ssa_simd_reg_supported(ctx, (DynType)ssa_aux(s, v), (DynOperator)ssa_aux2(s, v))) {
           int lb = ssa_simd_match_addr(s, slots, P, v->b);
           int lc = v->c >= 0 ? ssa_simd_match_addr(s, slots, P, v->c) : -1;
           int la = ssa_simd_match_addr(s, slots, P, v->a);
@@ -488,31 +488,30 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
       }
     }
 
-    SsaList out = {0};
-    /* Place existing PHIs and new SIMD PHIs at the top of the block. */
-    uint32_t orig_count = s->blocks[b].values.count;
-    uint32_t k0 = 0;
-    while (k0 < orig_count && s->values[s->blocks[b].values.items[k0]].op == SO_PHI) {
-      ssa_push(s, &out, s->blocks[b].values.items[k0++]);
-    }
+    /* Place new SIMD PHIs right after existing PHIs at the top of the block. */
+    int32_t first_non_phi = s->blocks[b].first_val;
+    while (first_non_phi >= 0 && s->values[first_non_phi].op == SO_PHI)
+      first_non_phi = s->val_links[first_non_phi].next;
     for (uint32_t p = 0; p < P && !s->failed; ++p) {
       int32_t ph = phi_id[(size_t)b * P + p];
-      if (ph >= 0) ssa_push(s, &out, (uint32_t)ph);
+      if (ph >= 0) ssa_block_insert_before(s, b, first_non_phi, (uint32_t)ph);
     }
 
-    for (uint32_t k = k0; k < orig_count && !s->failed; ++k) {
-      uint32_t id = s->blocks[b].values.items[k];
+    for (int32_t vid = first_non_phi, next_vid; vid >= 0 && !s->failed; vid = next_vid) {
+      next_vid = s->val_links[vid].next;
+      uint32_t id = (uint32_t)vid;
       SsaValue vcopy = s->values[id];
-      if (vcopy.dead) { ssa_push(s, &out, id); continue; }
+      if (vcopy.dead) continue;
 
       if (vcopy.op == SO_ZEROMEM && P > 0) {
         int p = ssa_simd_match_addr(s, slots, P, vcopy.a);
-        if (p >= 0 && vcopy.aux == (int64_t)slots[p].sz) {
+        if (p >= 0 && ssa_aux(s, &vcopy) == (int64_t)slots[p].sz) {
           int32_t z = ssa_value(s, b, SO_CONST, slots[p].cls, -1, -1, -1, 0, 0);
-          if (!s->failed) ssa_push(s, &out, (uint32_t)z);
+          if (!s->failed) ssa_block_insert_before(s, b, vid, (uint32_t)z);
           cur[p] = z;
           synced[p] = false;
           s->values[id].dead = true;
+          ssa_block_unlink(s, b, id);
           changed = true;
           continue;
         }
@@ -526,29 +525,30 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
           int32_t val = -1;
           if (src_p >= 0) {
             if (cur[src_p] < 0) {
-              int32_t addr = ssa_simd_addr_for(s, b, &slots[src_p], &out);
+              int32_t addr = ssa_simd_addr_for(s, b, &slots[src_p], vid);
               cur[src_p] = ssa_value(s, b, SO_VLOAD_VEC, slots[src_p].cls, addr, -1, -1, 0, 0);
-              if (!s->failed) ssa_push(s, &out, (uint32_t)cur[src_p]);
+              if (!s->failed) ssa_block_insert_before(s, b, vid, (uint32_t)cur[src_p]);
             }
             val = cur[src_p];
           } else {
             val = ssa_value(s, b, SO_VLOAD_VEC, vcls, vcopy.b, -1, -1, 0, 0);
-            if (!s->failed) ssa_push(s, &out, (uint32_t)val);
+            if (!s->failed) ssa_block_insert_before(s, b, vid, (uint32_t)val);
           }
           if (dst_p >= 0) {
             cur[dst_p] = val;
             synced[dst_p] = false;
           } else {
             int32_t st = ssa_value(s, b, SO_VSTORE_VEC, SC_NONE, vcopy.a, -1, val, 0, 0);
-            if (!s->failed) ssa_push(s, &out, (uint32_t)st);
+            if (!s->failed) ssa_block_insert_before(s, b, vid, (uint32_t)st);
           }
           s->values[id].dead = true;
+          ssa_block_unlink(s, b, id);
           changed = true;
           continue;
         }
       }
 
-      if (vcopy.op == SO_SIMD && ssa_simd_reg_supported(ctx, (DynType)vcopy.aux, (DynOperator)vcopy.aux2)) {
+      if (vcopy.op == SO_SIMD && ssa_simd_reg_supported(ctx, (DynType)ssa_aux(s, &vcopy), (DynOperator)ssa_aux2(s, &vcopy))) {
         uint8_t vcls = SC_V128;
         int lhs_p = P > 0 ? ssa_simd_match_addr(s, slots, P, vcopy.b) : -1;
         int rhs_p = (P > 0 && vcopy.c >= 0) ? ssa_simd_match_addr(s, slots, P, vcopy.c) : -1;
@@ -557,42 +557,43 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
         int32_t lv = -1;
         if (lhs_p >= 0) {
           if (cur[lhs_p] < 0) {
-            int32_t addr = ssa_simd_addr_for(s, b, &slots[lhs_p], &out);
+            int32_t addr = ssa_simd_addr_for(s, b, &slots[lhs_p], vid);
             cur[lhs_p] = ssa_value(s, b, SO_VLOAD_VEC, slots[lhs_p].cls, addr, -1, -1, 0, 0);
-            if (!s->failed) ssa_push(s, &out, (uint32_t)cur[lhs_p]);
+            if (!s->failed) ssa_block_insert_before(s, b, vid, (uint32_t)cur[lhs_p]);
           }
           lv = cur[lhs_p];
         } else {
           lv = ssa_value(s, b, SO_VLOAD_VEC, vcls, vcopy.b, -1, -1, 0, 0);
-          if (!s->failed) ssa_push(s, &out, (uint32_t)lv);
+          if (!s->failed) ssa_block_insert_before(s, b, vid, (uint32_t)lv);
         }
 
         int32_t rv = -1;
         if (vcopy.c >= 0) {
           if (rhs_p >= 0) {
             if (cur[rhs_p] < 0) {
-              int32_t addr = ssa_simd_addr_for(s, b, &slots[rhs_p], &out);
+              int32_t addr = ssa_simd_addr_for(s, b, &slots[rhs_p], vid);
               cur[rhs_p] = ssa_value(s, b, SO_VLOAD_VEC, slots[rhs_p].cls, addr, -1, -1, 0, 0);
-              if (!s->failed) ssa_push(s, &out, (uint32_t)cur[rhs_p]);
+              if (!s->failed) ssa_block_insert_before(s, b, vid, (uint32_t)cur[rhs_p]);
             }
             rv = cur[rhs_p];
           } else {
             rv = ssa_value(s, b, SO_VLOAD_VEC, vcls, vcopy.c, -1, -1, 0, 0);
-            if (!s->failed) ssa_push(s, &out, (uint32_t)rv);
+            if (!s->failed) ssa_block_insert_before(s, b, vid, (uint32_t)rv);
           }
         }
 
-        int32_t res = ssa_value(s, b, SO_VOP, vcls, lv, rv, -1, vcopy.aux, vcopy.aux2);
-        if (!s->failed) ssa_push(s, &out, (uint32_t)res);
+        int32_t res = ssa_value(s, b, SO_VOP, vcls, lv, rv, -1, ssa_aux(s, &vcopy), ssa_aux2(s, &vcopy));
+        if (!s->failed) ssa_block_insert_before(s, b, vid, (uint32_t)res);
 
         if (dst_p >= 0) {
           cur[dst_p] = res;
           synced[dst_p] = false;
         } else {
           int32_t st = ssa_value(s, b, SO_VSTORE_VEC, SC_NONE, vcopy.a, -1, res, 0, 0);
-          if (!s->failed) ssa_push(s, &out, (uint32_t)st);
+          if (!s->failed) ssa_block_insert_before(s, b, vid, (uint32_t)st);
         }
         s->values[id].dead = true;
+        ssa_block_unlink(s, b, id);
         changed = true;
         continue;
       }
@@ -600,18 +601,18 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
       if (vcopy.op == SO_LOAD && P > 0) {
         int p = ssa_simd_match_scalar(s, slots, P, &vcopy);
         if (p >= 0 && cur[p] >= 0 && !synced[p]) {
-          int32_t addr = ssa_simd_addr_for(s, b, &slots[p], &out);
+          int32_t addr = ssa_simd_addr_for(s, b, &slots[p], vid);
           int32_t st = ssa_value(s, b, SO_VSTORE_VEC, SC_NONE, addr, -1, cur[p], 0, 0);
-          if (!s->failed) ssa_push(s, &out, (uint32_t)st);
+          if (!s->failed) ssa_block_insert_before(s, b, vid, (uint32_t)st);
           synced[p] = true;
         }
       } else if (vcopy.op == SO_STORE && P > 0) {
         int p = ssa_simd_match_scalar(s, slots, P, &vcopy);
         if (p >= 0) {
           if (cur[p] >= 0 && !synced[p]) {
-            int32_t addr = ssa_simd_addr_for(s, b, &slots[p], &out);
+            int32_t addr = ssa_simd_addr_for(s, b, &slots[p], vid);
             int32_t st = ssa_value(s, b, SO_VSTORE_VEC, SC_NONE, addr, -1, cur[p], 0, 0);
-            if (!s->failed) ssa_push(s, &out, (uint32_t)st);
+            if (!s->failed) ssa_block_insert_before(s, b, vid, (uint32_t)st);
           }
           cur[p] = -1;
           synced[p] = true;
@@ -621,15 +622,13 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
         for (unsigned j = 0; j < 2; ++j) {
           int p = ops_p[j];
           if (p >= 0 && cur[p] >= 0 && !synced[p]) {
-            int32_t addr = ssa_simd_addr_for(s, b, &slots[p], &out);
+            int32_t addr = ssa_simd_addr_for(s, b, &slots[p], vid);
             int32_t st = ssa_value(s, b, SO_VSTORE_VEC, SC_NONE, addr, -1, cur[p], 0, 0);
-            if (!s->failed) ssa_push(s, &out, (uint32_t)st);
+            if (!s->failed) ssa_block_insert_before(s, b, vid, (uint32_t)st);
             synced[p] = true;
           }
         }
       }
-
-      ssa_push(s, &out, id);
     }
 
     /* End-of-block synchronization for successors. */
@@ -644,22 +643,20 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
           else if (s->blocks[succ].preds.count >= 2 && (live_in[succ] >> p & 1)) need_flush = true;
         }
         if (need_reg && cur[p] < 0) {
-          int32_t addr = ssa_simd_addr_for(s, b, &slots[p], &out);
+          int32_t addr = ssa_simd_addr_for(s, b, &slots[p], -1);
           cur[p] = ssa_value(s, b, SO_VLOAD_VEC, slots[p].cls, addr, -1, -1, 0, 0);
-          if (!s->failed) ssa_push(s, &out, (uint32_t)cur[p]);
+          if (!s->failed) ssa_block_append(s, b, (uint32_t)cur[p]);
         }
         if (need_flush && cur[p] >= 0 && !synced[p]) {
-          int32_t addr = ssa_simd_addr_for(s, b, &slots[p], &out);
+          int32_t addr = ssa_simd_addr_for(s, b, &slots[p], -1);
           int32_t st = ssa_value(s, b, SO_VSTORE_VEC, SC_NONE, addr, -1, cur[p], 0, 0);
-          if (!s->failed) ssa_push(s, &out, (uint32_t)st);
+          if (!s->failed) ssa_block_append(s, b, (uint32_t)st);
           synced[p] = true;
         }
         out_val[(size_t)b * P + p] = cur[p];
         out_sync[(size_t)b * P + p] = synced[p] ? 1 : 0;
       }
     }
-
-    if (!s->failed) s->blocks[b].values = out;
   }
 
   /* Step 6: Wire SO_PHI incoming arms and simplify trivial PHIs. */
@@ -690,8 +687,8 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
       } else {
         uint32_t list = ssa_list(s, arms, pc);
         if (!s->failed) {
-          s->values[ph].list = list;
-          s->values[ph].count = pc;
+          ssa_set_val_list(s, &s->values[ph], list);
+          ssa_set_val_count(s, &s->values[ph], pc);
         }
       }
     }

@@ -63,7 +63,7 @@ void rvs_slot_access(BackendContext *ctx, bool store, unsigned reg, SsaMemory m)
   rvs_access(ctx, store, 64, false, rvs_floating(reg), reg, m);
 }
 static SsaMemory rvs_slot(SsaEmit *e, const SsaValue *v) {
-  return (SsaMemory){8, -1, 1, (int32_t)(e->spill_base - 8 * (uint32_t)v->slot)};
+  return (SsaMemory){8, -1, 1, (int32_t)(e->spill_base - 8 * (uint32_t)ssa_vslot(e->s, v))};
 }
 unsigned rvs_get(SsaEmit *e, int32_t id, unsigned scratch) {
   Ssa *s = e->s; BackendContext *ctx = e->ctx;
@@ -71,23 +71,26 @@ unsigned rvs_get(SsaEmit *e, int32_t id, unsigned scratch) {
   bool floating = v->cls == SC_F64 || v->cls == SC_F32;
   if (floating && !rvs_floating(scratch)) scratch = X_XMM0 + R_F1;
   if (v->op == SO_CONST && !ssa_located(e->s, v)) {
-    if (!floating && !v->aux) return 0; /* x0 */
-    rvs_immediate_class(ctx, scratch, (uint64_t)v->aux, v->cls);
+    if (!floating && !ssa_aux(s, v)) return 0; /* x0 */
+    rvs_immediate_class(ctx, scratch, (uint64_t)ssa_aux(s, v), v->cls);
     return scratch;
   }
-  if (v->op == SO_FRAME) { rvs_add_immediate(ctx, scratch, 8, (int32_t)v->aux); return scratch; }
-  if (v->reg >= 0) return (unsigned)v->reg;
-  if (v->slot < 0) { ctx->text.failed = true; return scratch; }
+  if (v->op == SO_FRAME) { rvs_add_immediate(ctx, scratch, 8, (int32_t)ssa_aux(s, v)); return scratch; }
+  int vreg = ssa_reg(e->s, (uint32_t)id);
+  if (vreg >= 0) return (unsigned)vreg;
+  if (ssa_slot(e->s, (uint32_t)id) < 0) { ctx->text.failed = true; return scratch; }
   rvs_slot_access(ctx, false, scratch, rvs_slot(e, v));
   return scratch;
 }
-static unsigned rvs_target(const SsaValue *v) {
-  if (v->reg >= 0) return (unsigned)v->reg;
+static unsigned rvs_target(SsaEmit *e, const SsaValue *v) {
+  int vreg = ssa_vreg(e->s, v);
+  if (vreg >= 0) return (unsigned)vreg;
   return v->cls == SC_F64 || v->cls == SC_F32 ? X_XMM0 + R_F1 : R_S1;
 }
 static void rvs_put(SsaEmit *e, const SsaValue *v, unsigned reg) {
-  if (v->reg >= 0) { rvs_mov(e->ctx, (unsigned)v->reg, reg); return; }
-  if (v->slot >= 0) rvs_slot_access(e->ctx, true, reg, rvs_slot(e, v));
+  int vreg = ssa_vreg(e->s, v);
+  if (vreg >= 0) { rvs_mov(e->ctx, (unsigned)vreg, reg); return; }
+  if (ssa_vslot(e->s, v) >= 0) rvs_slot_access(e->ctx, true, reg, rvs_slot(e, v));
 }
 void rvs_transfer(SsaEmit *e, uint8_t dst_kind, int64_t dst, uint8_t src_kind, int64_t src, uint8_t cls) {
   BackendContext *ctx = e->ctx;
@@ -186,12 +189,12 @@ static void rvs_set(BackendContext *ctx, unsigned d, Cond cond, unsigned a, unsi
   }
 }
 static void rvs_binary(SsaEmit *e, SsaValue *v, unsigned f3, unsigned f7) {
-  unsigned d = rvs_target(v), ra = rvs_get(e, v->a, R_S1), rb = rvs_get(e, v->b, R_S2);
+  unsigned d = rvs_target(e, v), ra = rvs_get(e, v->a, R_S1), rb = rvs_get(e, v->b, R_S2);
   rv_r(e->ctx, 0x33, d, ra, rb, f3, f7);
   rvs_put(e, v, d);
 }
 static void rvs_float_binary(SsaEmit *e, SsaValue *v, unsigned f7) {
-  unsigned d = rvs_target(v), ra = rvs_get(e, v->a, X_XMM0 + R_F1), rb = rvs_get(e, v->b, X_XMM0 + R_F2);
+  unsigned d = rvs_target(e, v), ra = rvs_get(e, v->a, X_XMM0 + R_F1), rb = rvs_get(e, v->b, X_XMM0 + R_F2);
   rv_r(e->ctx, 0x53, rvs_f(d), rvs_f(ra), rvs_f(rb), 7, f7 | (v->cls == SC_F32 ? 0 : 1));
   rvs_put(e, v, d);
 }
@@ -204,7 +207,7 @@ static void rvs_extend(BackendContext *ctx, unsigned d, unsigned n, unsigned bit
 /* Byte-wise memmove of aux bytes: x29 destination, x30 source, x31 count. */
 static void rvs_copy_memory(SsaEmit *e, SsaValue *v) {
   BackendContext *ctx = e->ctx;
-  uint32_t size = (uint32_t)v->aux;
+  uint32_t size = (uint32_t)ssa_aux(e->s, v);
   if (!size) return;
   unsigned rd = rvs_get(e, v->a, R_S3), rs = rvs_get(e, v->b, R_S1);
   rv_move(ctx, 5, rd); rv_move(ctx, R_S1, rs); rv_move(ctx, R_S3, 5);
@@ -231,7 +234,7 @@ static void rvs_copy_memory(SsaEmit *e, SsaValue *v) {
 }
 static void rvs_zero_memory(SsaEmit *e, SsaValue *v) {
   BackendContext *ctx = e->ctx;
-  uint32_t size = (uint32_t)v->aux;
+  uint32_t size = (uint32_t)ssa_aux(e->s, v);
   if (!size) return;
   rv_move(ctx, R_S3, rvs_get(e, v->a, R_S3));
   if (size <= 64) {
@@ -248,40 +251,44 @@ static void rvs_zero_memory(SsaEmit *e, SsaValue *v) {
   rv_i(ctx, 0x13, R_S3, R_S3, 1, 0); rv_i(ctx, 0x13, R_S2, R_S2, -1, 0);
   word(ctx, rvs_b_type(R_S2, 0, 1, (int32_t)((int64_t)loop - (int64_t)ctx->text.n))); /* bne count, x0, loop */
 }
-void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
+void rvs_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
   Ssa *s = e->s; BackendContext *ctx = e->ctx;
-  uint32_t id = block->values.items[*k];
+  uint32_t id = (uint32_t)*cur;
   SsaValue *v = &s->values[id];
-  e->check_origin = v->check_origin;
+  e->check_origin = ssa_check_origin(s, (uint32_t)(v - s->values));
   e->check_pos = ssa_value_pos(s, id);
   if (v->dead && v->op != SO_CALL) return;
   unsigned d;
   uint64_t c;
   switch (v->op) {
   case SO_CONST:
-    if (ssa_located(s, v)) { d = rvs_target(v); rvs_immediate_class(ctx, d, (uint64_t)v->aux, v->cls); rvs_put(e, v, d); }
+    if (ssa_located(s, v)) { d = rvs_target(e, v); rvs_immediate_class(ctx, d, (uint64_t)ssa_aux(s, v), v->cls); rvs_put(e, v, d); }
     return;
   case SO_RESULT:
     if (s->values[v->a].block != v->block) {
-      uint32_t count = 1;
-      while (*k + count < block->values.count && s->values[block->values.items[*k + count]].op == SO_RESULT) ++count;
       SsaMove moves[4]; uint32_t n = 0;
-      for (uint32_t j = 0; j < count && j < 4; ++j) {
-        SsaValue *r = &s->values[block->values.items[*k + j]];
-        if (r->dead || (r->reg < 0 && r->slot < 0)) continue;
-        SsaMove move = {.src_kind = L_REG, .src = ssa_result_register(ctx, r->aux), .cls = r->cls};
-        ssa_destination(e, &move, (int32_t)block->values.items[*k + j]);
-        moves[n++] = move;
+      int32_t at = *cur, last = at;
+      while (at >= 0 && s->values[at].op == SO_RESULT) {
+        if (n < 4) {
+          SsaValue *r = &s->values[at];
+          if (!r->dead && (ssa_vreg(s, r) >= 0 || ssa_vslot(s, r) >= 0)) {
+            SsaMove move = {.src_kind = L_REG, .src = ssa_result_register(ctx, ssa_aux(s, r)), .cls = r->cls};
+            ssa_destination(e, &move, at);
+            moves[n++] = move;
+          }
+        }
+        last = at;
+        at = s->val_links[at].next;
       }
       ssa_parallel(e, moves, n);
-      *k += count - 1;
+      *cur = last;
     }
     return;
   case SO_FRAME: case SO_PHI: case SO_PARAM: case SO_COPY:
     return;
   case SO_ADD: case SO_SUB:
     if (ssa_is_const(s, v->b, &c) && (int64_t)c >= -2047 && (int64_t)c <= 2047) {
-      d = rvs_target(v);
+      d = rvs_target(e, v);
       rvs_add_immediate(ctx, d, rvs_get(e, v->a, R_S1), v->op == SO_ADD ? (int64_t)c : -(int64_t)c);
       rvs_put(e, v, d);
       return;
@@ -292,9 +299,9 @@ void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   case SO_OR: rvs_binary(e, v, 6, 0); return;
   case SO_XOR: rvs_binary(e, v, 4, 0); return;
   case SO_MUL: rvs_binary(e, v, 0, 1); return;
-  case SO_MULH: rvs_binary(e, v, v->aux2 ? 1 : 3, 1); return;
+  case SO_MULH: rvs_binary(e, v, ssa_aux2(s, v) ? 1 : 3, 1); return;
   case SO_SHL: case SO_SHR: case SO_SAR:
-    d = rvs_target(v);
+    d = rvs_target(e, v);
     if (ssa_is_const(s, v->b, &c)) {
       rv_i(ctx, 0x13, d, rvs_get(e, v->a, R_S1), (int64_t)(c & 63) | (v->op == SO_SAR ? 0x400 : 0), v->op == SO_SHL ? 1 : 5);
       rvs_put(e, v, d);
@@ -302,36 +309,36 @@ void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     }
     rvs_binary(e, v, v->op == SO_SHL ? 1 : 5, v->op == SO_SAR ? 0x20 : 0);
     return;
-  case SO_DIV: rvs_binary(e, v, v->aux2 ? 4 : 5, 1); return;
-  case SO_REM: rvs_binary(e, v, v->aux2 ? 6 : 7, 1); return;
+  case SO_DIV: rvs_binary(e, v, ssa_aux2(s, v) ? 4 : 5, 1); return;
+  case SO_REM: rvs_binary(e, v, ssa_aux2(s, v) ? 6 : 7, 1); return;
   case SO_NEG:
-    d = rvs_target(v);
+    d = rvs_target(e, v);
     rv_r(ctx, 0x33, d, 0, rvs_get(e, v->a, R_S1), 0, 0x20);
     rvs_put(e, v, d);
     return;
   case SO_NOT:
-    d = rvs_target(v);
+    d = rvs_target(e, v);
     rv_i(ctx, 0x13, d, rvs_get(e, v->a, R_S1), -1, 4);
     rvs_put(e, v, d);
     return;
   case SO_EXT:
-    d = rvs_target(v);
-    rvs_extend(ctx, d, rvs_get(e, v->a, R_S1), (unsigned)v->aux, v->aux2 != 0);
+    d = rvs_target(e, v);
+    rvs_extend(ctx, d, rvs_get(e, v->a, R_S1), (unsigned)ssa_aux(s, v), ssa_aux2(s, v) != 0);
     rvs_put(e, v, d);
     return;
   case SO_CMP: {
     if (v->fused) return;
     unsigned ra = rvs_get(e, v->a, R_S1), rb = rvs_get(e, v->b, R_S2);
-    d = rvs_target(v);
+    d = rvs_target(e, v);
     rvs_set(ctx, d, (Cond)v->cond, ra, rb);
     rvs_put(e, v, d);
     return;
   }
   case SO_FCMP: {
     bool f32 = s->values[v->a].cls == SC_F32;
-    unsigned ra = rvs_get(e, v->a, X_XMM0 + R_F1), rb = rvs_get(e, v->b, X_XMM0 + R_F2), op = (unsigned)v->aux;
+    unsigned ra = rvs_get(e, v->a, X_XMM0 + R_F1), rb = rvs_get(e, v->b, X_XMM0 + R_F2), op = (unsigned)ssa_aux(s, v);
     unsigned left = op >= 4 ? rb : ra, right = op >= 4 ? ra : rb;
-    d = rvs_target(v);
+    d = rvs_target(e, v);
     rv_r(ctx, 0x53, d, rvs_f(left), rvs_f(right), op < 2 ? 2 : (op == 2 || op == 4) ? 1 : 0, f32 ? 0x50 : 0x51);
     if (op == 1) rv_i(ctx, 0x13, d, d, 1, 4);
     rvs_put(e, v, d);
@@ -342,48 +349,48 @@ void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   case SO_FMUL: rvs_float_binary(e, v, 0x08); return;
   case SO_FDIV: rvs_float_binary(e, v, 0x0c); return;
   case SO_MATH: {
-    d = rvs_target(v);
+    d = rvs_target(e, v);
     unsigned ra = rvs_f(rvs_get(e, v->a, X_XMM0 + R_F1));
-    if (v->aux == DYN_MATH_INTRINSIC_FMA) {
+    if (ssa_aux(s, v) == DYN_MATH_INTRINSIC_FMA) {
       unsigned rb = rvs_f(rvs_get(e, v->b, X_XMM0 + R_F2));
       unsigned rc = rvs_f(rvs_get(e, v->c, X_XMM0 + R_F3));
       word(ctx, 0x43u | rvs_f(d) << 7 | 7u << 12 | ra << 15 | rb << 20 |
               (v->cls == SC_F32 ? 0u : 1u) << 25 | rc << 27);
-    } else if (v->aux == DYN_MATH_INTRINSIC_SQRT)
+    } else if (ssa_aux(s, v) == DYN_MATH_INTRINSIC_SQRT)
       rv_r(ctx, 0x53, rvs_f(d), ra, 0, 7, v->cls == SC_F32 ? 0x2c : 0x2d);
-    else if (v->aux == DYN_MATH_INTRINSIC_FLOOR || v->aux == DYN_MATH_INTRINSIC_CEIL ||
-             v->aux == DYN_MATH_INTRINSIC_TRUNC || v->aux == DYN_MATH_INTRINSIC_ROUND)
-      rv_round(ctx, v->cls == SC_F32, rv_round_mode((DynMathIntrinsic)v->aux), rvs_f(d), ra, R_F2, R_F3, R_S1);
+    else if (ssa_aux(s, v) == DYN_MATH_INTRINSIC_FLOOR || ssa_aux(s, v) == DYN_MATH_INTRINSIC_CEIL ||
+             ssa_aux(s, v) == DYN_MATH_INTRINSIC_TRUNC || ssa_aux(s, v) == DYN_MATH_INTRINSIC_ROUND)
+      rv_round(ctx, v->cls == SC_F32, rv_round_mode((DynMathIntrinsic)ssa_aux(s, v)), rvs_f(d), ra, R_F2, R_F3, R_S1);
     else { ctx->text.failed = true; return; }
     rvs_put(e, v, d);
     return;
   }
   case SO_FNEG: {
-    d = rvs_target(v);
+    d = rvs_target(e, v);
     unsigned ra = rvs_f(rvs_get(e, v->a, X_XMM0 + R_F1));
     rv_r(ctx, 0x53, rvs_f(d), ra, ra, 1, v->cls == SC_F32 ? 0x10 : 0x11);
     rvs_put(e, v, d);
     return;
   }
   case SO_ITOF:
-    d = rvs_target(v);
-    rv_r(ctx, 0x53, rvs_f(d), rvs_get(e, v->a, R_S1), v->aux ? 3 : 2, 7, v->cls == SC_F32 ? 0x68 : 0x69);
+    d = rvs_target(e, v);
+    rv_r(ctx, 0x53, rvs_f(d), rvs_get(e, v->a, R_S1), ssa_aux(s, v) ? 3 : 2, 7, v->cls == SC_F32 ? 0x68 : 0x69);
     rvs_put(e, v, d);
     return;
   case SO_FTOI: {
     bool f32 = s->values[v->a].cls == SC_F32;
-    d = rvs_target(v);
-    rv_r(ctx, 0x53, d, rvs_f(rvs_get(e, v->a, X_XMM0 + R_F1)), v->aux ? 3 : 2, 1, f32 ? 0x60 : 0x61);
+    d = rvs_target(e, v);
+    rv_r(ctx, 0x53, d, rvs_f(rvs_get(e, v->a, X_XMM0 + R_F1)), ssa_aux(s, v) ? 3 : 2, 1, f32 ? 0x60 : 0x61);
     rvs_put(e, v, d);
     return;
   }
   case SO_FCVT:
-    d = rvs_target(v);
+    d = rvs_target(e, v);
     rv_r(ctx, 0x53, rvs_f(d), rvs_f(rvs_get(e, v->a, X_XMM0 + R_F1)), v->cls == SC_F32 ? 1 : 0, 7, v->cls == SC_F32 ? 0x20 : 0x21);
     rvs_put(e, v, d);
     return;
   case SO_BITS: {
-    d = rvs_target(v);
+    d = rvs_target(e, v);
     bool wide = v->cls == SC_F64 || s->values[v->a].cls == SC_F64;
     if (rvs_floating(d)) rv_r(ctx, 0x53, rvs_f(d), rvs_get(e, v->a, R_S1), 0, 0, wide ? 0x79 : 0x78);
     else {
@@ -396,17 +403,17 @@ void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   case SO_VLOAD: case SO_VSTORE:
   case SO_LOAD: case SO_STORE: case SO_LEA: {
     SsaMemory m = {8, -1, v->scale, 0};
-    int64_t disp = v->aux;
-    if (v->a >= 0 && s->values[v->a].op == SO_FRAME) disp += s->values[v->a].aux;
+    int64_t disp = ssa_aux(s, v);
+    if (v->a >= 0 && s->values[v->a].op == SO_FRAME) disp += ssa_aux(s, &s->values[v->a]);
     else if (v->a >= 0) m.base = (int)rvs_get(e, v->a, R_S1);
     if (v->b >= 0 && ssa_is_const(s, v->b, &c)) disp += (int64_t)c * v->scale;
     else if (v->b >= 0) m.index = (int)rvs_get(e, v->b, R_S2);
     if (disp != (int32_t)disp) { ctx->text.failed = true; return; }
     m.disp = (int32_t)disp;
-    unsigned bits = v->aux2 & 0xff;
-    bool sign = v->aux2 >> 8 & 1, fl = v->aux2 >> 9 & 1;
+    unsigned bits = ssa_aux2(s, v) & 0xff;
+    bool sign = ssa_aux2(s, v) >> 8 & 1, fl = ssa_aux2(s, v) >> 9 & 1;
     if (v->op == SO_LEA) {
-      d = rvs_target(v);
+      d = rvs_target(e, v);
       unsigned base = (unsigned)m.base;
       if (m.index >= 0) {
         unsigned shift = m.scale == 8 ? 3 : m.scale == 4 ? 2 : m.scale == 2 ? 1 : 0, index = (unsigned)m.index;
@@ -419,7 +426,7 @@ void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
       return;
     }
     if (v->op == SO_LOAD || v->op == SO_VLOAD) {
-      d = rvs_target(v);
+      d = rvs_target(e, v);
       rvs_access(ctx, false, bits, sign, fl, d, m);
       rvs_put(e, v, d);
       return;
@@ -429,21 +436,21 @@ void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     return;
   }
   case SO_SYMBOL:
-    d = rvs_target(v);
-    if (v->aux2 == SYM_TLS) isa_tls_address_reg(ctx, d, (unsigned)v->aux);
-    else rv_symbol(ctx, d, (unsigned)v->aux, v->aux2 == SYM_LOCAL ? v->c : 0, v->aux2 != SYM_LOCAL);
+    d = rvs_target(e, v);
+    if (ssa_aux2(s, v) == SYM_TLS) isa_tls_address_reg(ctx, d, (unsigned)ssa_aux(s, v));
+    else rv_symbol(ctx, d, (unsigned)ssa_aux(s, v), ssa_aux2(s, v) == SYM_LOCAL ? v->c : 0, ssa_aux2(s, v) != SYM_LOCAL);
     rvs_put(e, v, d);
     return;
   case SO_THREAD_PTR:
-    d = rvs_target(v);
+    d = rvs_target(e, v);
     rvs_mov(ctx, d, 4); /* x4 = tp */
     rvs_put(e, v, d);
     return;
   case SO_ATOMIC_ADD32: {
     unsigned base = rvs_get(e, v->a, R_S1);
-    d = rvs_target(v);
-    rvs_add_immediate(ctx, R_S1, base, v->aux);
-    rv_imm(ctx, R_S2, (uint64_t)(int64_t)(int32_t)v->aux2);
+    d = rvs_target(e, v);
+    rvs_add_immediate(ctx, R_S1, base, ssa_aux(s, v));
+    rv_imm(ctx, R_S2, (uint64_t)(int64_t)(int32_t)ssa_aux2(s, v));
     rv_r(ctx, 0x2f, d, R_S1, R_S2, 2, 0x03); /* amoadd.w.aqrl d, R_S2, (R_S1) */
     /* Zero-extend old 32-bit value to 64-bit for unsigned comparisons (e.g. == 0). */
     rv_i(ctx, 0x13, d, d, 32, 1); /* slli d, d, 32 */
@@ -454,7 +461,7 @@ void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   case SO_CHECK: {
     Cond cond = rvs_compare(e, v->a, v->b, (Cond)v->cond);
     ssa_check_values(e, v);
-    rvs_fail(e, cond ^ 1, (unsigned)v->aux);
+    rvs_fail(e, cond ^ 1, (unsigned)ssa_aux(s, v));
     e->check_values = false;
     return;
   }
@@ -463,7 +470,7 @@ void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   case SO_ZEROMEM: rvs_zero_memory(e, v); return;
   case SO_ASM: ssa_asm_emit(e, v); return;
   case SO_ASM_OUT: return;
-  case SO_CALL: ssa_call_emit(e, block, k); return;
+  case SO_CALL: ssa_call_emit(e, block, cur); return;
   case SO_PANIC: {
     SsaMove moves[2] = {ssa_source(e, v->a), ssa_source(e, v->b)};
     moves[0].dst_kind = moves[1].dst_kind = L_REG; moves[0].dst = 10; moves[1].dst = 11;

@@ -39,20 +39,21 @@ HARNESS = r'''
 #include "backend/ssa_internal.h"
 int main(void) {
  static BackendContext ctx; Ssa s={0}; SsaAlloc alloc={0};
- uint32_t order[]={0}; SsaBlock block={0}; uint32_t items[40]; SsaValue values[40]; SsaLive live[40];
+ uint32_t order[]={0}; SsaBlock block={0}; SsaValue values[40]; SsaValLink links[40]; SsaLive live[40];
  memset(values,0,sizeof(values));
- s.ctx=&ctx; s.values=values; s.value_count=40; s.blocks=&block; s.block_count=1;
- block.values.items=items; block.values.count=40; block.control=-1;
+ s.ctx=&ctx; s.values=values; s.val_links=links; s.value_count=40; s.blocks=&block; s.block_count=1;
+ ssa_block_init_values(&block); block.control=-1;
  alloc.s=&s; alloc.order=order; alloc.n=1; alloc.live=live;
  for(unsigned i=0;i<40;i++) {
-  items[i]=i; values[i].cls=SC_INT; live[i].hint=-1;
+  values[i].cls=SC_INT; live[i].hint=-1;
   values[i].a=values[i].b=values[i].c=-1;
   live[i].start=2*i; live[i].end=1000-i;
   values[i].op=i?SO_ADD:SO_CONST;
+  ssa_block_append(&s,0,i);
  }
- values[0].retain_constant=true; values[0].aux=INT64_C(1844674407370955161);
+ values[0].retain_constant=true; ssa_set_aux(&s,&values[0],INT64_C(1844674407370955161));
  if(!ssa_allocate(&alloc)) return 1;
- if(values[0].reg>=0 || values[0].slot>=0 || values[0].retain_constant || ssa_located(&s, &values[0])) return 2;
+ if(ssa_reg(&s,0)>=0 || ssa_slot(&s,0)>=0 || values[0].retain_constant || ssa_located(&s, &values[0])) return 2;
  /* No free register and no useful eviction: reject the constant outright. */
  for(unsigned i=0;i<40;i++) {
   live[i].start=2*i; live[i].end=1000+i;
@@ -60,7 +61,7 @@ int main(void) {
  }
  alloc.spill_slots=0;
  if(!ssa_allocate(&alloc)) return 3;
- if(values[39].reg>=0 || values[39].slot>=0 || values[39].retain_constant || ssa_located(&s, &values[39])) return 4;
+ if(ssa_reg(&s,39)>=0 || ssa_slot(&s,39)>=0 || values[39].retain_constant || ssa_located(&s, &values[39])) return 4;
  /* A repeatedly used long-lived parameter must survive cold temporaries. */
  for(unsigned i=0;i<40;i++) {
   live[i].start=2*i; live[i].end=1000-i;
@@ -69,26 +70,28 @@ int main(void) {
  }
  alloc.spill_slots=0;
  if(!ssa_allocate(&alloc)) return 5;
- if(values[0].reg<0 || values[0].slot>=0) return 6;
+ if(ssa_reg(&s,0)<0 || ssa_slot(&s,0)>=0) return 6;
  /* Among retained wide constants under pressure, a heavily used constant
     survives eviction ahead of a lightly used one. */
  memset(values,0,sizeof(values));
+ ssa_block_init_values(&block);
  for(unsigned i=0;i<13;i++) {
-  items[i]=i; values[i].cls=SC_INT; live[i].hint=-1;
+  values[i].cls=SC_INT; live[i].hint=-1;
   values[i].a=values[i].b=values[i].c=-1;
   live[i].start=2*i; live[i].end=200;
   if(i==0||i==1) {
    values[i].op=SO_CONST; values[i].retain_constant=true;
-   values[i].aux=INT64_C(0x101010101010101)*(i+1);
+   ssa_set_aux(&s,&values[i],INT64_C(0x101010101010101)*(i+1));
   } else {
    values[i].op=SO_ADD; values[i].a=i==2?0:1; values[i].b=1;
   }
+  ssa_block_append(&s,0,i);
  }
  live[1].end=210; /* longer span, but many more uses */
- block.values.count=13; s.value_count=13;
+ s.value_count=13;
  alloc.spill_slots=0;
  if(!ssa_allocate(&alloc)) return 7;
- if(values[1].reg<0 || values[0].reg>=0) return 8;
+ if(ssa_reg(&s,1)<0 || ssa_reg(&s,0)>=0) return 8;
  return 0;
 }
 '''

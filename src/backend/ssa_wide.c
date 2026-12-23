@@ -114,8 +114,8 @@ int32_t ssa_i128_binary(Ssa *s, DynType operand_type, DynOperator op, bool wrap,
     int32_t c_lo = ssa_compare(s, a_lo, b_lo, lo_cc);
     return ssa_emit(s, SO_OR, SC_INT, c_hi, ssa_emit(s, SO_AND, SC_INT, eq_hi, c_lo, -1, 0, 0), -1, 0, 0);
   }
-  bool a_hi_zero = a_hi >= 0 && s->values[a_hi].op == SO_CONST && s->values[a_hi].aux == 0;
-  bool b_hi_zero = b_hi >= 0 && s->values[b_hi].op == SO_CONST && s->values[b_hi].aux == 0;
+  bool a_hi_zero = a_hi >= 0 && s->values[a_hi].op == SO_CONST && ssa_aux(s, &s->values[a_hi]) == 0;
+  bool b_hi_zero = b_hi >= 0 && s->values[b_hi].op == SO_CONST && ssa_aux(s, &s->values[b_hi]) == 0;
   if (op == DYN_OP_ADD) {
     int32_t rlo = ssa_emit(s, SO_ADD, SC_INT, a_lo, b_lo, -1, 0, 0);
     int32_t carry = ssa_compare(s, rlo, a_lo, CC_B);

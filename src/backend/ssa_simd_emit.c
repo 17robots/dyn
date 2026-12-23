@@ -103,8 +103,8 @@ static void ssa_simd_x64_half(BackendContext *ctx, DynType vtype, DynOperator op
 /* Register-to-register 128-bit SSE2 / SSE4.1 emission for SO_VOP. */
 void ssa_vop_emit_x64(SsaEmit *e, SsaValue *v) {
   BackendContext *ctx = e->ctx;
-  DynType vtype = (DynType)v->aux;
-  DynOperator op = (DynOperator)v->aux2;
+  DynType vtype = (DynType)ssa_aux(e->s, v);
+  DynOperator op = (DynOperator)ssa_aux2(e->s, v);
   DynType elem = dyn_simd_elem(vtype);
   bool fl = dyn_simd_is_float(vtype);
   unsigned ebytes = dyn_simd_bytes(vtype) / dyn_simd_lanes(vtype);
@@ -206,8 +206,8 @@ void ssa_vop_emit_x64(SsaEmit *e, SsaValue *v) {
 
 void ssa_simd_emit_x64(SsaEmit *e, SsaValue *v) {
   BackendContext *ctx = e->ctx;
-  DynType vtype = (DynType)v->aux;
-  DynOperator op = (DynOperator)v->aux2;
+  DynType vtype = (DynType)ssa_aux(e->s, v);
+  DynOperator op = (DynOperator)ssa_aux2(e->s, v);
   unsigned n = v->c >= 0 ? 3u : 2u;
   SsaMove moves[3] = {ssa_source(e, v->a), ssa_source(e, v->b),
                       v->c >= 0 ? ssa_source(e, v->c) : (SsaMove){0}};
@@ -238,8 +238,8 @@ static void ssa_simd_cmp_half_x64(BackendContext *ctx, DynType vtype, int32_t of
 
 void ssa_simd_cmp_x64(SsaEmit *e, SsaValue *v) {
   BackendContext *ctx = e->ctx;
-  DynType vtype = (DynType)v->aux;
-  DynOperator op = (DynOperator)v->aux2;
+  DynType vtype = (DynType)ssa_aux(e->s, v);
+  DynOperator op = (DynOperator)ssa_aux2(e->s, v);
   SsaMove moves[2] = {ssa_source(e, v->a), ssa_source(e, v->b)};
   moves[0].dst_kind = L_REG; moves[0].dst = X_R10; moves[0].cls = SC_INT;
   moves[1].dst_kind = L_REG; moves[1].dst = X_R11; moves[1].cls = SC_INT;

@@ -22,9 +22,12 @@
    messages. */
 
 
-/* Register ids: 0-31 general registers, 32-63 floating registers. */
+/* Register ids: 0-31 general registers, 32-63 floating/vector registers.
+   SSA_FP_BASE is the target-neutral boundary between GP and FP register spaces. */
+enum { SSA_FP_BASE = 32 };
 enum { X_RAX = 0, X_RCX = 1, X_RDX = 2, X_RBX = 3, X_RSP = 4, X_RBP = 5, X_RSI = 6, X_RDI = 7,
-       X_R8 = 8, X_R9 = 9, X_R10 = 10, X_R11 = 11, X_R12 = 12, X_R13 = 13, X_R14 = 14, X_R15 = 15, X_XMM0 = 32,
+       X_R8 = 8, X_R9 = 9, X_R10 = 10, X_R11 = 11, X_R12 = 12, X_R13 = 13, X_R14 = 14, X_R15 = 15,
+       X_XMM0 = SSA_FP_BASE,
        /* Result parts on the x87 stack, st(0) and st(1): System V x86-64
           returns the third and fourth float leaves of an array or payload
           enum there. They pass through Ssa.x87_offset, never a register. */
@@ -98,6 +101,39 @@ typedef enum {
   SO_ATOMIC_ADD32,
   SO_COUNT
 } SsaOp;
+
+typedef enum {
+  SSA_OP_ARG_ABC  = 0, /* operands in a, b, c (>= 0) */
+  SSA_OP_ARG_NONE = 1, /* no SSA value operands */
+  SSA_OP_ARG_LIST = 2, /* operands in s->lists[list .. list + count) */
+  SSA_OP_ARG_CALL = 3, /* operands at s->lists[list + 3*i] for i < count */
+} SsaOpArgKind;
+
+enum {
+  SSA_OP_PURE        = 1u << 0, /* pure value (SO_SYMBOL also requires aux2 != SYM_TLS) */
+  SSA_OP_EFFECT      = 1u << 1, /* default v->effect bit on creation */
+  SSA_OP_WRITES_MEM  = 1u << 2, /* may write memory when v->effect is set */
+  SSA_OP_MAY_CLOBBER = 1u << 3, /* may clobber fixed/caller-saved registers */
+  SSA_OP_COMMUTATIVE = 1u << 4, /* commutative integer binary op */
+  SSA_OP_CLONEABLE   = 1u << 5, /* safe to clone during threading/unswitching */
+  SSA_OP_CSE_EFFECT  = 1u << 6, /* effectful op still eligible for dominating CSE */
+};
+
+typedef struct {
+  const char *name;
+  uint8_t arg_kind;
+  uint8_t flags;
+} SsaOpInfo;
+
+extern const SsaOpInfo ssa_op_info[SO_COUNT];
+
+static inline bool ssa_op_has_no_args(uint8_t op) { return ssa_op_info[op].arg_kind == SSA_OP_ARG_NONE; }
+static inline bool ssa_op_has_list_args(uint8_t op) { return ssa_op_info[op].arg_kind >= SSA_OP_ARG_LIST; }
+static inline bool ssa_op_default_effect(uint8_t op) { return (ssa_op_info[op].flags & SSA_OP_EFFECT) != 0; }
+static inline bool ssa_op_may_clobber(uint8_t op) { return (ssa_op_info[op].flags & SSA_OP_MAY_CLOBBER) != 0; }
+static inline bool ssa_op_is_commutative(uint8_t op) { return (ssa_op_info[op].flags & SSA_OP_COMMUTATIVE) != 0; }
+static inline bool ssa_op_is_cloneable(uint8_t op) { return (ssa_op_info[op].flags & SSA_OP_CLONEABLE) != 0; }
+static inline bool ssa_op_cse_effect(uint8_t op) { return (ssa_op_info[op].flags & SSA_OP_CSE_EFFECT) != 0; }
 enum { SC_NONE, SC_INT, SC_F64, SC_F32, SC_V128, SC_V256 };
 static inline bool ssa_vec_class(uint8_t cls) { return cls == SC_V128 || cls == SC_V256; }
 static inline bool ssa_float_class(uint8_t cls) { return cls == SC_F64 || cls == SC_F32 || cls == SC_V128 || cls == SC_V256; }
@@ -135,36 +171,46 @@ enum {
 #endif
 
 typedef struct {
-  /* Fits in one 64-byte cache line: hot fields used across build/opt/regalloc/emit. */
+  int64_t aux, aux2;
+  uint32_t list, count;
+} SsaExtra;
+
+typedef struct {
+  /* Fits two per 64-byte cache line: hot fields used across build/opt/regalloc/emit. */
   uint8_t op, cls, cond, scale;
-  /* Packed metadata & flags (27 bits of 32):
+  /* Packed metadata & flags (28 bits of 32):
      tbaa: TBAA_* class for SO_LOAD/SO_STORE;
      x87: System V x86-64 x87 float results (bits 0-1 count, bit 2+j marks f32);
      al_count: System V x86-64 indirect C variadic vector count + 1;
      element_align: log2 of element alignment when element_address is set;
+     has_extra: 1 when aux/aux2/list/count live in s->extra[(uint32_t)v->aux32];
      w32/rotate: 32-bit zero-extending / rotate lowering flags set by narrow32/rotate64. */
   unsigned tbaa : 4, x87 : 4, al_count : 5, element_align : 4,
            effect : 1, dead : 1, fused : 1, retain_constant : 1,
            w32 : 1, rotate : 1, element_address : 1, defined_global : 1, index_load : 1,
-           readonly_call : 1;
+           readonly_call : 1, has_extra : 1;
   int32_t a, b, c;
-  int32_t reg, slot;
   uint32_t block;
-  uint32_t list, count, uses;
-  uint32_t check_origin;
-  int64_t aux, aux2;
+  int32_t aux32;   /* inline signed 32-bit aux, or index into s->extra[] when has_extra */
+  int32_t aux2_32; /* inline signed 32-bit aux2 (0 when has_extra) */
 } SsaValue;
-_Static_assert(sizeof(SsaValue) == 64, "SsaValue must fit in one 64-byte cache line");
+_Static_assert(sizeof(SsaValue) == 32, "SsaValue must be 32 bytes (two per 64-byte cache line)");
 /* ILP32 calls retain original signature identity and {type, first, count}
    groups in a lazy side table on Ssa instead of inflating SsaValue. */
 typedef struct { uint32_t expr, groups, group_count; } SsaCallAbi;
+typedef struct {
+  int32_t prev, next; /* intrusive doubly-linked list per block, parallel to s->values[] */
+} SsaValLink;
+
 typedef struct {
   uint32_t *items; uint32_t count, capacity;
 } SsaList;
 enum { SB_PLAIN, SB_IF, SB_RETURN, SB_EXIT,
        SB_SWITCH /* jump table on control: lists[table] = minimum, entries, default, targets... */ };
 typedef struct {
-  SsaList values, preds;
+  int32_t first_val, last_val;
+  uint32_t val_count;
+  SsaList preds;
   uint32_t succ[2];
   uint8_t kind;
   bool sealed, reachable;
@@ -194,6 +240,8 @@ typedef struct {
   const DynIrProgram *ir;
   const DynIrFunction *f;
   SsaValue *values; uint32_t value_count, value_capacity;
+  SsaValLink *val_links; /* parallel to values[], same capacity */
+  SsaExtra *extra; uint32_t extra_count, extra_capacity;
   SsaBlock *blocks; uint32_t block_count, block_capacity;
   uint32_t *lists; uint32_t list_count, list_capacity;
   SsaDef *defs; uint32_t def_capacity, def_count;
@@ -250,6 +298,9 @@ typedef struct {
   int32_t asm_results[32];
   uint32_t pos;         /* 1 + source byte of current statement (debug/DWARF/trace only) */
   uint32_t *value_pos; uint32_t value_pos_cap;
+  uint32_t *val_check_origin; uint32_t val_check_origin_cap;
+  uint32_t *val_uses; uint32_t val_uses_cap;
+  int8_t *val_reg; int32_t *val_slot; uint32_t val_alloc_cap;
   uint32_t *deref_bytes; uint32_t deref_cap;
   SsaCallAbi *call_abi; uint32_t call_abi_cap;
   /* Debug information: where each local is visible, as 1 + source bytes
@@ -323,6 +374,8 @@ typedef struct SsaPool {
   /* Reusable main arrays: grown with realloc (no leaked copies in s->keep)
      and kept warm on the worker up to SSA_POOL_ARRAY_LIMIT bytes each. */
   SsaValue *values; uint32_t value_cap;
+  SsaValLink *val_links;
+  SsaExtra *extra; uint32_t extra_cap;
   SsaBlock *blocks; uint32_t block_cap;
   uint32_t *lists; uint32_t list_cap;
   /* ssa_prove's range memo, made on first use. It was thread-local, which
@@ -519,17 +572,35 @@ typedef struct SsaEmitted {
 typedef bool (*SsaDriverLoopFn)(void *arg);
 
 
+/* Target-specific ABI, register-file, and clobber descriptor.
+   Generic SSA passes and the register allocator query SsaTarget via
+   ssa_target_desc(s) instead of branching on ctx->a64/rv64/win64 or naming
+   x86-64 hardware registers directly. */
+typedef struct SsaTarget {
+  const char *name;
+  const unsigned char *gp_order;
+  const unsigned char *fp_order;   /* offsets from SSA_FP_BASE */
+  uint8_t gp_count;
+  uint8_t fp_count;
+  int8_t div_hint;                 /* fixed output register for SO_DIV, or -1 */
+  int8_t rem_hint;                 /* fixed output register for SO_REM/SO_MULH, or -1 */
+  bool is_x64;
+  bool is_32bit;
+  bool remat_symbols;              /* RIP-relative symbol rematerialization (x86-64) */
+  bool fp_contiguous;              /* fp_order == {0..fp_count-1} fast path */
+  uint64_t allocatable_mask;       /* precomputed bitmask of allocatable GP + FP regs */
+  uint64_t caller_saved;
+  uint64_t callee_saved;
+  uint64_t fast_gp_caller_mask;    /* optional debug-alloc ctzll fast path, or 0 */
+  uint64_t fast_gp_callee_mask;
+  uint64_t v256_call_clobber_mask; /* extra volatile FP regs for SC_V256 across calls */
+  uint64_t (*op_clobbers)(Ssa *s, const SsaValue *v);
+  int (*location_reg)(int location);
+  int (*result_reg)(int64_t aux);
+} SsaTarget;
+
 extern _Thread_local int32_t *ssa_slots[SSA_MAX_OPERANDS];
-extern const unsigned char ssa_gp_order[12];
-extern const unsigned char ssa_gp_order_rbp[13];
-extern const unsigned char ssa_arguments[6];
-extern const unsigned char a64_gp_order[24];
-extern const unsigned char a64_fp_order[21];
-extern const unsigned char win64_gp_order[9];
-extern const unsigned char win64_fp_order[13];
 extern const unsigned char win64_home[4];
-extern const unsigned char rv_gp_order[19];
-extern const unsigned char rv_fp_order[17];
 
 typedef struct FnCache FnCache;
 void fn_cache_free(FnCache *fc);
@@ -588,6 +659,165 @@ void ssa_rewind(Ssa *s, SsaMark mark);
 void ssa_seal(Ssa *s, uint32_t block);
 void ssa_set_local(Ssa *s, uint32_t local, int32_t value, int32_t second);
 void ssa_set_value_pos(Ssa *s, uint32_t id, uint32_t pos);
+uint32_t ssa_check_origin(const Ssa *s, uint32_t id);
+void ssa_set_check_origin(Ssa *s, uint32_t id, uint32_t origin);
+void ssa_ensure_uses(Ssa *s, uint32_t need);
+bool ssa_init_alloc_arrays(Ssa *s);
+static inline int ssa_reg(const Ssa *s, uint32_t id) {
+  return (s->val_reg && id < s->val_alloc_cap) ? (int)s->val_reg[id] : -1;
+}
+static inline int32_t ssa_slot(const Ssa *s, uint32_t id) {
+  return (s->val_slot && id < s->val_alloc_cap) ? s->val_slot[id] : -1;
+}
+static inline int ssa_vreg(const Ssa *s, const SsaValue *v) {
+  return ssa_reg(s, (uint32_t)(v - s->values));
+}
+static inline int32_t ssa_vslot(const Ssa *s, const SsaValue *v) {
+  return ssa_slot(s, (uint32_t)(v - s->values));
+}
+static inline void ssa_set_reg(Ssa *s, uint32_t id, int reg) { s->val_reg[id] = (int8_t)reg; }
+static inline void ssa_set_slot(Ssa *s, uint32_t id, int32_t slot) { s->val_slot[id] = slot; }
+SsaExtra *ssa_ensure_extra(Ssa *s, SsaValue *v);
+void ssa_clone_extra(Ssa *s, uint32_t dst_id);
+static inline int64_t ssa_aux(const Ssa *s, const SsaValue *v) {
+  return v->has_extra ? s->extra[(uint32_t)v->aux32].aux : (int64_t)v->aux32;
+}
+static inline int64_t ssa_aux2(const Ssa *s, const SsaValue *v) {
+  return v->has_extra ? s->extra[(uint32_t)v->aux32].aux2 : (int64_t)v->aux2_32;
+}
+static inline uint32_t ssa_val_list(const Ssa *s, const SsaValue *v) {
+  return v->has_extra ? s->extra[(uint32_t)v->aux32].list : 0u;
+}
+static inline uint32_t ssa_val_count(const Ssa *s, const SsaValue *v) {
+  return v->has_extra ? s->extra[(uint32_t)v->aux32].count : 0u;
+}
+static inline void ssa_set_aux(Ssa *s, SsaValue *v, int64_t val) {
+  if (v->has_extra) { s->extra[(uint32_t)v->aux32].aux = val; return; }
+  if (val >= INT32_MIN && val <= INT32_MAX) { v->aux32 = (int32_t)val; return; }
+  SsaExtra *ex = ssa_ensure_extra(s, v);
+  if (ex) ex->aux = val;
+}
+static inline void ssa_set_aux2(Ssa *s, SsaValue *v, int64_t val) {
+  if (v->has_extra) { s->extra[(uint32_t)v->aux32].aux2 = val; return; }
+  if (val >= INT32_MIN && val <= INT32_MAX) { v->aux2_32 = (int32_t)val; return; }
+  SsaExtra *ex = ssa_ensure_extra(s, v);
+  if (ex) ex->aux2 = val;
+}
+static inline void ssa_set_val_list(Ssa *s, SsaValue *v, uint32_t list) {
+  if (!v->has_extra && !list) return;
+  SsaExtra *ex = ssa_ensure_extra(s, v);
+  if (ex) ex->list = list;
+}
+static inline void ssa_set_val_count(Ssa *s, SsaValue *v, uint32_t count) {
+  if (!v->has_extra && !count) return;
+  SsaExtra *ex = ssa_ensure_extra(s, v);
+  if (ex) ex->count = count;
+}
+static inline void ssa_set_list(Ssa *s, SsaValue *v, uint32_t list, uint32_t count) {
+  if (!v->has_extra && !list && !count) return;
+  SsaExtra *ex = ssa_ensure_extra(s, v);
+  if (ex) { ex->list = list; ex->count = count; }
+}
+/* Intrusive doubly-linked value list operations on SsaBlock (O(1) insert/remove/splice). */
+static inline void ssa_block_init_values(SsaBlock *b) {
+  b->first_val = b->last_val = -1;
+  b->val_count = 0;
+}
+static inline void ssa_block_clear(Ssa *s, uint32_t b) {
+  SsaBlock *blk = &s->blocks[b];
+  blk->first_val = blk->last_val = -1;
+  blk->val_count = 0;
+}
+static inline void ssa_block_append(Ssa *s, uint32_t b, uint32_t id) {
+  SsaBlock *blk = &s->blocks[b];
+  int32_t last = blk->last_val;
+  s->val_links[id].prev = last;
+  s->val_links[id].next = -1;
+  if (last >= 0) s->val_links[last].next = (int32_t)id;
+  else blk->first_val = (int32_t)id;
+  blk->last_val = (int32_t)id;
+  ++blk->val_count;
+  s->values[id].block = b;
+}
+static inline void ssa_block_prepend(Ssa *s, uint32_t b, uint32_t id) {
+  SsaBlock *blk = &s->blocks[b];
+  int32_t first = blk->first_val;
+  s->val_links[id].prev = -1;
+  s->val_links[id].next = first;
+  if (first >= 0) s->val_links[first].prev = (int32_t)id;
+  else blk->last_val = (int32_t)id;
+  blk->first_val = (int32_t)id;
+  ++blk->val_count;
+  s->values[id].block = b;
+}
+static inline void ssa_block_insert_before(Ssa *s, uint32_t b, int32_t before, uint32_t id) {
+  if (before < 0) { ssa_block_append(s, b, id); return; }
+  SsaBlock *blk = &s->blocks[b];
+  int32_t prev = s->val_links[before].prev;
+  s->val_links[id].prev = prev;
+  s->val_links[id].next = before;
+  s->val_links[before].prev = (int32_t)id;
+  if (prev >= 0) s->val_links[prev].next = (int32_t)id;
+  else blk->first_val = (int32_t)id;
+  ++blk->val_count;
+  s->values[id].block = b;
+}
+static inline void ssa_block_insert_after(Ssa *s, uint32_t b, int32_t after, uint32_t id) {
+  if (after < 0) { ssa_block_prepend(s, b, id); return; }
+  SsaBlock *blk = &s->blocks[b];
+  int32_t next = s->val_links[after].next;
+  s->val_links[id].prev = after;
+  s->val_links[id].next = next;
+  s->val_links[after].next = (int32_t)id;
+  if (next >= 0) s->val_links[next].prev = (int32_t)id;
+  else blk->last_val = (int32_t)id;
+  ++blk->val_count;
+  s->values[id].block = b;
+}
+static inline void ssa_block_unlink(Ssa *s, uint32_t b, uint32_t id) {
+  SsaBlock *blk = &s->blocks[b];
+  int32_t prev = s->val_links[id].prev;
+  int32_t next = s->val_links[id].next;
+  if (prev >= 0) s->val_links[prev].next = next;
+  else blk->first_val = next;
+  if (next >= 0) s->val_links[next].prev = prev;
+  else blk->last_val = prev;
+  s->val_links[id].prev = -1;
+  s->val_links[id].next = -1;
+  --blk->val_count;
+}
+static inline void ssa_block_splice_append(Ssa *s, uint32_t dst, uint32_t src) {
+  SsaBlock *sb = &s->blocks[src];
+  if (sb->first_val < 0) return;
+  for (int32_t id = sb->first_val; id >= 0; id = s->val_links[id].next) s->values[id].block = dst;
+  SsaBlock *db = &s->blocks[dst];
+  if (db->last_val >= 0) {
+    s->val_links[db->last_val].next = sb->first_val;
+    s->val_links[sb->first_val].prev = db->last_val;
+  } else {
+    db->first_val = sb->first_val;
+  }
+  db->last_val = sb->last_val;
+  db->val_count += sb->val_count;
+  sb->first_val = sb->last_val = -1;
+  sb->val_count = 0;
+}
+#define SSA_FOR_VAL(s, blk, id) \
+  for (int32_t id = (blk)->first_val; id >= 0; id = (s)->val_links[id].next)
+#define SSA_FOR_VAL_SAFE(s, blk, id, nxt) \
+  for (int32_t id = (blk)->first_val, nxt = id >= 0 ? (s)->val_links[id].next : -1; \
+       id >= 0; id = nxt, nxt = id >= 0 ? (s)->val_links[id].next : -1)
+static inline uint32_t ssa_uses(const Ssa *s, uint32_t id) {
+  return id < s->val_uses_cap ? s->val_uses[id] : 0u;
+}
+static inline void ssa_set_uses(Ssa *s, uint32_t id, uint32_t n) {
+  if (id >= s->val_uses_cap) ssa_ensure_uses(s, id + 1);
+  if (!s->failed) s->val_uses[id] = n;
+}
+static inline void ssa_add_uses(Ssa *s, uint32_t id, uint32_t delta) {
+  if (id >= s->val_uses_cap) ssa_ensure_uses(s, id + 1);
+  if (!s->failed) s->val_uses[id] += delta;
+}
 int32_t ssa_store(Ssa *s, int32_t base, int32_t index, unsigned scale, int64_t offset, int64_t type, int32_t value);
 void ssa_store_bytes(Ssa *s, int32_t address, uint32_t offset, uint32_t size, int32_t value);
 void ssa_store_value(Ssa *s, int32_t address, DynType type, int32_t value, int32_t second);
@@ -621,7 +851,7 @@ SsaPlace ssa_place(Ssa *s, const SsaValue *v);
 bool ssa_places_disjoint(Ssa *s, SsaPlace a, uint64_t a_bytes, uint8_t a_tbaa, SsaPlace b, uint64_t b_bytes, uint8_t b_tbaa);
 int32_t ssa_ptr_root(Ssa *s, int32_t id);
 int32_t ssa_ptr_root_off(Ssa *s, int32_t id, int64_t *offset, bool *exact);
-bool ssa_pure(const SsaValue *v);
+bool ssa_pure(const Ssa *s, const SsaValue *v);
 void ssa_replace(Ssa *s, uint32_t id, int32_t with);
 bool ssa_verify(Ssa *s, const uint32_t *order, uint32_t n, const char *stage);
 void ssa_resolve_all(Ssa *s);
@@ -674,6 +904,13 @@ bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_zero_loops(Ssa *s, const uint32_t *order, uint32_t n);
 
 /* ssa_regalloc.c */
+const SsaTarget *ssa_target_for_ctx(const BackendContext *ctx, bool use_rsp);
+static inline const SsaTarget *ssa_target_desc(const Ssa *s) {
+  return ssa_target_for_ctx(s->ctx, s->use_rsp);
+}
+static inline bool ssa_target_allocatable(const SsaTarget *t, unsigned reg) {
+  return reg < 64 && ((t->allocatable_mask >> reg) & 1u) != 0;
+}
 bool ssa_allocate(SsaAlloc *a);
 void ssa_cache_loops(SsaAlloc *a);
 uint64_t ssa_caller_saved(const BackendContext *ctx);
@@ -693,7 +930,7 @@ size_t asm_lines(const DynIrString *text, const char **lines, size_t *lengths, s
 bool asm_place(BackendContext *ctx, const DynIrProgram *ir, DynExprId expression, const AsmHoleInfo *infos, const AsmHoleValue *values, const uint32_t *symbols, size_t limit);
 uint8_t asm_target_arch(const BackendContext *ctx);
 void ssa_asm_emit(SsaEmit *e, SsaValue *v);
-void ssa_call_emit(SsaEmit *e, SsaBlock *block, uint32_t *k);
+void ssa_call_emit(SsaEmit *e, SsaBlock *block, int32_t *cur);
 void ssa_check_values(SsaEmit *e, const SsaValue *v);
 uint32_t *ssa_cold_layout(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_combine_byte_cmps(Ssa *s, const uint32_t *order, uint32_t n);
@@ -751,7 +988,7 @@ void ssa_vop_emit_x64(SsaEmit *e, SsaValue *v);
 /* ssa_a64.c */
 void a64s_add_immediate(BackendContext *ctx, unsigned rd, unsigned rn, int64_t n);
 Cond a64s_compare(SsaEmit *e, int32_t a, int32_t b, Cond cond, bool w32);
-void a64s_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k);
+void a64s_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur);
 unsigned a64s_get(SsaEmit *e, int32_t id, unsigned scratch);
 void a64s_immediate(BackendContext *ctx, unsigned reg, uint64_t n);
 void a64s_memory(BackendContext *ctx, unsigned bits, bool sign, bool floating, bool store, unsigned rt, SsaMemory m);
@@ -764,7 +1001,7 @@ void a64s_transfer(SsaEmit *e, uint8_t dst_kind, int64_t dst, uint8_t src_kind, 
 void rvs_add_immediate(BackendContext *ctx, unsigned rd, unsigned rn, int64_t n);
 size_t rvs_branch(SsaEmit *e, int condition, bool short_branch);
 Cond rvs_compare(SsaEmit *e, int32_t a, int32_t b, Cond cond);
-void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k);
+void rvs_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur);
 unsigned rvs_get(SsaEmit *e, int32_t id, unsigned scratch);
 void rvs_patch_near(BackendContext *ctx, size_t at, size_t target);
 void rvs_slot_access(BackendContext *ctx, bool store, unsigned reg, SsaMemory m);

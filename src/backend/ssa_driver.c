@@ -41,17 +41,11 @@ static bool ssa_merge_plain(Ssa *s, const uint32_t *order, uint32_t n) {
       SsaBlock *bb = &s->blocks[b];
       if (bb->preds.count != 1 || bb->preds.items[0] != a) break;
       bool has_phi = false;
-      for (uint32_t k = 0; k < bb->values.count; ++k) {
-        SsaValue *v = &s->values[bb->values.items[k]];
-        if (v->op == SO_PHI) { has_phi = true; break; }
+      SSA_FOR_VAL(s, bb, id) {
+        if (s->values[id].op == SO_PHI) { has_phi = true; break; }
       }
       if (has_phi) break;
-      for (uint32_t k = 0; k < bb->values.count && !s->failed; ++k) {
-        uint32_t id = bb->values.items[k];
-        s->values[id].block = a;
-        ssa_push(s, &ab->values, id);
-      }
-      if (s->failed) return false;
+      ssa_block_splice_append(s, a, b);
       ab = &s->blocks[a];
       bb = &s->blocks[b];
       ab->kind = bb->kind;
@@ -70,7 +64,6 @@ static bool ssa_merge_plain(Ssa *s, const uint32_t *order, uint32_t n) {
         for (uint32_t p = 0; p < sb->preds.count; ++p)
           if (sb->preds.items[p] == b) sb->preds.items[p] = a;
       }
-      bb->values.count = 0;
       bb->preds.count = 0;
       bb->kind = SB_EXIT;
       bb->succ[0] = bb->succ[1] = UINT32_MAX;
@@ -112,7 +105,7 @@ static bool ssa_same_pure_expr(Ssa *s, int32_t a, int32_t b) {
   if (a == b) return true;
   if (a < 0 || b < 0) return false;
   const SsaValue *va = &s->values[a], *vb = &s->values[b];
-  if (va->op == SO_CONST && vb->op == SO_CONST && va->cls == vb->cls) return va->aux == vb->aux;
+  if (va->op == SO_CONST && vb->op == SO_CONST && va->cls == vb->cls) return ssa_aux(s, va) == ssa_aux(s, vb);
   if (va->op == SO_SUB && vb->op == SO_SUB && va->cls == SC_INT && vb->cls == SC_INT)
     return ssa_resolve(s, va->a) == ssa_resolve(s, vb->a) && ssa_resolve(s, va->b) == ssa_resolve(s, vb->b);
   if (va->op == SO_ADD && vb->op == SO_ADD && va->cls == SC_INT && vb->cls == SC_INT) {
@@ -131,8 +124,8 @@ static int32_t ssa_edge_value(Ssa *s, uint32_t b, uint32_t pred_idx, int32_t id)
   if (id < 0) return -1;
   const SsaValue *v = &s->values[id];
   if (v->op == SO_CONST || v->block != b) return id;
-  if (v->op == SO_PHI && pred_idx < v->count) {
-    id = ssa_resolve(s, (int32_t)s->lists[v->list + pred_idx]);
+  if (v->op == SO_PHI && pred_idx < ssa_val_count(s, v)) {
+    id = ssa_resolve(s, (int32_t)s->lists[ssa_val_list(s, v) + pred_idx]);
     if (id < 0) return -1;
     if (s->values[id].op == SO_CONST || s->values[id].block != b) return id;
   }
@@ -174,10 +167,10 @@ static bool ssa_thread_edge_facts(Ssa *s, const uint32_t *order, uint32_t n) {
     if (cmp->dead || cmp->op != SO_CMP || cmp->cls != SC_INT || cmp->a < 0 || cmp->b < 0) continue;
     bool pure_ok = true;
     uint32_t non_phis = 0;
-    for (uint32_t k = 0; k < block->values.count; ++k) {
-      const SsaValue *v = &s->values[block->values.items[k]];
+    SSA_FOR_VAL(s, block, vid) {
+      const SsaValue *v = &s->values[vid];
       if (v->dead || v->op == SO_PHI) continue;
-      if (!ssa_pure(v) || ++non_phis > 4) { pure_ok = false; break; }
+      if (!ssa_pure(s, v) || ++non_phis > 4) { pure_ok = false; break; }
     }
     if (!pure_ok) continue;
     bool b_changed = false;
@@ -263,32 +256,32 @@ static bool ssa_thread_edge_facts(Ssa *s, const uint32_t *order, uint32_t n) {
       }
       if (b_hits != 1 || from_dup) continue;
       bool phi_ok = true;
-      for (uint32_t k = 0; k < tb->values.count && phi_ok; ++k) {
-        SsaValue *tp = &s->values[tb->values.items[k]];
+      SSA_FOR_VAL(s, tb, tpid) {
+        SsaValue *tp = &s->values[tpid];
         if (tp->op != SO_PHI) break;
-        if (tp->dead || b_slot >= tp->count) continue;
-        int32_t tv = ssa_resolve(s, (int32_t)s->lists[tp->list + b_slot]);
+        if (tp->dead || b_slot >= ssa_val_count(s, tp)) continue;
+        int32_t tv = ssa_resolve(s, (int32_t)s->lists[ssa_val_list(s, tp) + b_slot]);
         if (tv >= 0 && s->values[tv].block == b &&
-            (s->values[tv].op != SO_PHI || j >= s->values[tv].count))
+            (s->values[tv].op != SO_PHI || j >= ssa_val_count(s, &s->values[tv])))
           phi_ok = false;
+        if (!phi_ok) break;
       }
       if (!phi_ok || !ssa_can_bypass_block(s, b, to)) continue;
-      for (uint32_t k = 0; k < s->blocks[to].values.count; ++k) {
-        SsaValue *tp = &s->values[s->blocks[to].values.items[k]];
+      SSA_FOR_VAL(s, &s->blocks[to], tpid) {
+        SsaValue *tp = &s->values[tpid];
         if (tp->op != SO_PHI) break;
         if (tp->dead) continue;
-        int32_t tv = ssa_resolve(s, (int32_t)s->lists[tp->list + b_slot]);
+        int32_t tv = ssa_resolve(s, (int32_t)s->lists[ssa_val_list(s, tp) + b_slot]);
         int32_t mapped = (tv >= 0 && s->values[tv].op == SO_PHI && s->values[tv].block == b)
-                             ? (int32_t)s->lists[s->values[tv].list + j]
+                             ? (int32_t)s->lists[ssa_val_list(s, &s->values[tv]) + j]
                              : tv;
         int32_t items[256];
-        for (uint32_t p = 0; p < tp->count; ++p) items[p] = (int32_t)s->lists[tp->list + p];
-        items[tp->count] = mapped;
-        uint32_t list = ssa_list(s, items, tp->count + 1);
+        for (uint32_t p = 0; p < ssa_val_count(s, tp); ++p) items[p] = (int32_t)s->lists[ssa_val_list(s, tp) + p];
+        items[ssa_val_count(s, tp)] = mapped;
+        uint32_t list = ssa_list(s, items, ssa_val_count(s, tp) + 1);
         if (s->failed) return true;
-        tp = &s->values[s->blocks[to].values.items[k]];
-        tp->list = list;
-        ++tp->count;
+        tp = &s->values[tpid];
+        ssa_set_list(s, tp, list, ssa_val_count(s, tp) + 1);
       }
       ssa_push(s, &s->blocks[to].preds, from);
       if (s->failed) return true;
@@ -418,7 +411,7 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
   }
   for (unsigned i = 0; i < n; ++i) {
     SsaBlock *block = &s->blocks[order[i]];
-    for (uint32_t k = 0; k < block->values.count; ++k) s->values[block->values.items[k]].block = order[i];
+    SSA_FOR_VAL(s, block, id) s->values[id].block = order[i];
   }
   if (!opt_o1 && s->has_loops && ssa_pass_on("jam") && ssa_jam(s, order, n)) ssa_resolve_all(s);
   ssa_divisions(s, order, n);
@@ -445,17 +438,16 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
     for (unsigned i = 0; i < n; ++i) {
       SsaBlock *block = &s->blocks[order[i]];
       if (block->preds.count != 1) continue;
-      for (uint32_t k = 0; k < block->values.count; ++k) {
-        uint32_t id = block->values.items[k];
+      SSA_FOR_VAL(s, block, id) {
         if (s->values[id].op != SO_PHI) break;
-        ssa_replace(s, id, (int32_t)s->lists[s->values[id].list]);
+        ssa_replace(s, (uint32_t)id, (int32_t)s->lists[ssa_val_list(s, &s->values[id])]);
       }
     }
     ssa_resolve_all(s);
     ssa_dominators(s, order, n);
     for (unsigned i = 0; i < n; ++i) {
       SsaBlock *block = &s->blocks[order[i]];
-      for (uint32_t k = 0; k < block->values.count; ++k) s->values[block->values.items[k]].block = order[i];
+      SSA_FOR_VAL(s, block, id) s->values[id].block = order[i];
     }
   }
   if (!opt_o1 && s->has_loops && ssa_pass_on("strength") && ssa_strength(s, order, n)) ssa_resolve_all(s);
@@ -558,10 +550,9 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
       for (uint32_t i = 0; i < n; ++i) {
         SsaBlock *block = &s->blocks[order[i]];
         if (block->preds.count != 1) continue;
-        for (uint32_t k = 0; k < block->values.count; ++k) {
-          uint32_t id = block->values.items[k];
-          if (s->values[id].op != SO_PHI || s->values[id].count != 1) continue;
-          ssa_replace(s, id, (int32_t)s->lists[s->values[id].list]);
+        SSA_FOR_VAL(s, block, id) {
+          if (s->values[id].op != SO_PHI || ssa_val_count(s, &s->values[id]) != 1) continue;
+          ssa_replace(s, (uint32_t)id, (int32_t)s->lists[ssa_val_list(s, &s->values[id])]);
           collapsed = true;
         }
       }
@@ -698,7 +689,8 @@ static void ssa_prepare(SsaPrepared *p, BackendContext *ctx, const DynSource *so
                         const DynIrFunction *f, bool defer_literals, SsaPool *pool) {
   p->s = (Ssa){.ctx = ctx, .ir = ir, .f = f, .current = UINT32_MAX, .defer_literals = defer_literals, .pool = pool};
   if (pool) {
-    p->s.values = pool->values; p->s.value_capacity = pool->value_cap; pool->values = NULL; pool->value_cap = 0;
+    p->s.values = pool->values; p->s.val_links = pool->val_links; p->s.value_capacity = pool->value_cap; pool->values = NULL; pool->val_links = NULL; pool->value_cap = 0;
+    p->s.extra = pool->extra; p->s.extra_capacity = pool->extra_cap; pool->extra = NULL; pool->extra_cap = 0;
     p->s.blocks = pool->blocks; p->s.block_capacity = pool->block_cap; pool->blocks = NULL; pool->block_cap = 0;
     p->s.lists = pool->lists; p->s.list_capacity = pool->list_cap; pool->lists = NULL; pool->list_cap = 0;
   }
@@ -730,13 +722,13 @@ static bool ssa_finish_literals(Ssa *s) {
   }
   for (uint32_t i = 0; i < s->value_count; ++i) {
     SsaValue *v = &s->values[i];
-    if (v->op != SO_SYMBOL || v->aux != SSA_PENDING_LITERAL) continue;
+    if (v->op != SO_SYMBOL || ssa_aux(s, v) != SSA_PENDING_LITERAL) continue;
     const DynIrString *string = &s->ir->strings[v->c];
     size_t at = literal(ctx, (const char *)string->data, string->length);
     if (ctx->rodata.failed) return false;
     /* In a shard the piece is a symbol of its own: offsets do not fit c. */
-    if (ctx->shard) { v->aux = SHARD_LITERAL_SYMBOL + ctx->shard->piece_count - 1; v->c = 0; continue; }
-    v->aux = 1;
+    if (ctx->shard) { ssa_set_aux(s, v, SHARD_LITERAL_SYMBOL + ctx->shard->piece_count - 1); v->c = 0; continue; }
+    ssa_set_aux(s, v, 1);
     v->c = (int32_t)at;
   }
   return true;
