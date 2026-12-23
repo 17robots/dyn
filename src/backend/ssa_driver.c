@@ -350,6 +350,17 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
     }
     if (threaded) ssa_resolve_all(s);
   }
+  if (!opt_o1 && s->block_count > 1 && ssa_pass_on("sccp")) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) goto done;
+    if (ssa_sccp(s, order, n)) {
+      ssa_resolve_all(s);
+      if (s->cfg_dirty) {
+        order = ssa_order(s, &n);
+        if (!order || s->failed) goto done;
+      }
+    }
+  }
   unsigned rounds = opt_o1 ? 1 : SSA_ROUNDS;
   uint8_t needed = (s->region_count ? 1u : 0u) | 0x1eu;
   s->cfg_dirty = true;
@@ -751,24 +762,67 @@ static uint8_t *ssa_loop_alignment(const BackendContext *ctx, Ssa *s, const uint
   for (uint32_t i = 0; i < n; ++i) position[order[i]] = i;
   bool any = false;
   for (uint32_t i = 0; i < n; ++i) {
-    const SsaBlock *block = &s->blocks[order[i]];
+    uint32_t b = order[i];
+    const SsaBlock *block = &s->blocks[b];
     last[i] = UINT32_MAX;
-    bool hot = false;
+    bool hot = false, all_rotate = ssa_is_rotatable_header(s, block);
+    uint32_t back_count = 0, single_back = UINT32_MAX;
     for (uint32_t p = 0; p < block->preds.count; ++p) {
-      const SsaBlock *from = &s->blocks[block->preds.items[p]];
-      if (from->order < block->order) continue;
-      if (last[i] == UINT32_MAX || position[block->preds.items[p]] > last[i]) last[i] = position[block->preds.items[p]];
+      uint32_t pred = block->preds.items[p];
+      const SsaBlock *from = &s->blocks[pred];
+      /* A backward jump in emitted layout (or an RPO back-edge). */
+      if (position[pred] < i) continue;
+      if (last[i] == UINT32_MAX || position[pred] > last[i]) last[i] = position[pred];
       if (!from->cold) hot = true;
+      ++back_count;
+      single_back = pred;
+      if (from->order <= block->order || from->kind != SB_PLAIN || from->succ[0] != b)
+        all_rotate = false;
     }
-    if (last[i] == UINT32_MAX) continue;
-    if (hot) { align[order[i]] = SSA_LOOP_HEADER_ALIGN; any = true; }
+    if (last[i] == UINT32_MAX || !hot) continue;
+    if (all_rotate && back_count > 0) {
+      /* All back-edges repeat `block`'s compare and branch directly to its
+         in-loop successor `body` — never to `block` itself. Align `body`
+         instead (unless `single_back` falls straight through into `body`,
+         in which case `single_back` is the backward jump target). */
+      uint32_t body = UINT32_MAX;
+      for (unsigned e = 0; e < 2; ++e) {
+        uint32_t succ = block->succ[e];
+        if (succ < s->block_count && position[succ] > i &&
+            (position[succ] <= last[i] ||
+             (back_count == 1 && position[single_back] + 1 == position[succ] &&
+              s->blocks[succ].loop_depth >= block->loop_depth)))
+          body = succ;
+      }
+      if (body != UINT32_MAX) {
+        bool falls_through = back_count == 1 && position[single_back] + 1 == position[body];
+        if (!falls_through) {
+          align[body] = SSA_LOOP_HEADER_ALIGN;
+          any = true;
+        }
+        continue;
+      }
+    }
+    align[b] = SSA_LOOP_HEADER_ALIGN;
+    any = true;
   }
   bool promote = !ctx->debug_mode && !ctx->dwarf && !ctx->trace_table;
   for (uint32_t i = 0; i < n && any && promote; ++i) {
-    if (align[order[i]] != SSA_LOOP_HEADER_ALIGN || last[i] < i) continue;
+    uint32_t b = order[i];
+    if (align[b] != SSA_LOOP_HEADER_ALIGN) continue;
+    /* Find the furthest backward-jumping predecessor of `b` (or of a rotated
+       header whose in-loop successor is `b`). */
+    uint32_t loop_end = last[i];
+    if (loop_end == UINT32_MAX && i > 0) {
+      const SsaBlock *prev = &s->blocks[order[i - 1]];
+      if (ssa_is_rotatable_header(s, prev) && (prev->succ[0] == b || prev->succ[1] == b))
+        loop_end = last[i - 1];
+    }
+    if (loop_end == UINT32_MAX || loop_end < i) continue;
     bool inner = true;
-    for (uint32_t j = i + 1; j <= last[i] && j < n && inner; ++j) inner = last[j] == UINT32_MAX;
-    if (inner) align[order[i]] = SSA_LOOP_INNER_ALIGN;
+    for (uint32_t j = i + 1; j <= loop_end && j < n && inner; ++j)
+      inner = last[j] == UINT32_MAX && align[order[j]] == 0;
+    if (inner) align[b] = SSA_LOOP_INNER_ALIGN;
   }
   ssa_rewind(s, mark);
   return any ? align : NULL;
@@ -997,7 +1051,7 @@ static int ssa_emit_prepared(BackendContext *ctx, const DynSource *source, const
      each passing check falls through instead of jumping over cold code. */
   emit.rpo = order;
   if (!ctx->debug_mode) {
-    uint32_t *layout = ssa_cold_layout(s, order, n);
+    uint32_t *layout = ssa_cold_layout(s, alloc, order, n);
     if (!layout) goto done;
     order = layout;
   }

@@ -796,21 +796,75 @@ void ssa_asm_emit(SsaEmit *e, SsaValue *v) {
 }
 static void ssa_fill_memory(SsaEmit *e, SsaValue *v) {
   BackendContext *ctx = e->ctx;
+  uint8_t fill_byte = (uint8_t)ssa_aux2(e->s, v);
   if (ctx->win64) CODE(0x57); /* RDI is callee-saved on Windows. */
   if (v->b >= 0) {
     SsaMove moves[2] = {ssa_source(e, v->a), ssa_source(e, v->b)};
     moves[0].dst_kind = L_REG; moves[0].dst = X_RDI; moves[0].cls = SC_INT;
     moves[1].dst_kind = L_REG; moves[1].dst = X_RCX; moves[1].cls = SC_INT;
     ssa_parallel(e, moves, 2);
-    if (!ssa_aux2(e->s, v)) { CODE(0x31, 0xc0); } /* xor eax, eax */
-    else { CODE(0xb8); word(ctx, (uint32_t)ssa_aux2(e->s, v)); }
-    CODE(0xfc, 0xf3, 0xaa); /* cld; rep stosb */
+    if (ctx->no_float) {
+      if (!fill_byte) { CODE(0x31, 0xc0); }
+      else { CODE(0xb8); word(ctx, fill_byte); }
+      CODE(0xfc, 0xf3, 0xaa); /* cld; rep stosb */
+    } else {
+      unsigned xmm = SSA_XS1 - X_XMM0;
+      CODE(0x48, 0x83, 0xf9, 0x40, 0x0f, 0x82); size_t tail = ctx->text.n; word(ctx, 0); /* cmp rcx, 64; jb tail */
+      if (!fill_byte) {
+        x86_reg_op(ctx, 0x66, false, OP2(0x0f, 0xef), xmm, xmm, false); /* pxor xmm14, xmm14 */
+      } else {
+        x86_move_immediate(ctx, X_RAX, UINT64_C(0x0101010101010101) * fill_byte);
+        x86_reg_op(ctx, 0x66, true, OP2(0x0f, 0x6e), xmm, X_RAX, false);  /* movq xmm14, rax */
+        x86_reg_op(ctx, 0x66, false, OP2(0x0f, 0x6c), xmm, xmm, false);   /* punpcklqdq xmm14, xmm14 */
+      }
+      size_t loop = ctx->text.n;
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), xmm, (SsaMemory){X_RDI, -1, 1, 0}, false);
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), xmm, (SsaMemory){X_RDI, -1, 1, 16}, false);
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), xmm, (SsaMemory){X_RDI, -1, 1, 32}, false);
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), xmm, (SsaMemory){X_RDI, -1, 1, 48}, false);
+      CODE(0x48, 0x83, 0xc7, 0x40, 0x48, 0x83, 0xe9, 0x40); /* add rdi, 64; sub rcx, 64 */
+      CODE(0x48, 0x83, 0xf9, 0x40, 0x0f, 0x83); word(ctx, (uint32_t)((int64_t)loop - (int64_t)(ctx->text.n + 4))); /* cmp rcx, 64; jae loop */
+      patch_word(ctx, tail, (uint32_t)(ctx->text.n - tail - 4));
+      CODE(0x48, 0x85, 0xc9, 0x0f, 0x84); size_t done = ctx->text.n; word(ctx, 0); /* test rcx, rcx; jz done */
+      if (!fill_byte) { CODE(0x31, 0xc0); }
+      else { CODE(0xb8); word(ctx, fill_byte); }
+      CODE(0xfc, 0xf3, 0xaa); /* cld; rep stosb */
+      patch_word(ctx, done, (uint32_t)(ctx->text.n - done - 4));
+    }
   } else {
+    uint32_t size = (uint32_t)ssa_aux(e->s, v);
     SsaMove move = ssa_source(e, v->a);
     ssa_transfer(e, L_REG, X_RDI, move.src_kind, move.src, SC_INT, X_R10);
-    CODE(0xb8); word(ctx, (uint32_t)ssa_aux2(e->s, v));
-    CODE(0xb9); word(ctx, (uint32_t)ssa_aux(e->s, v));
-    CODE(0xfc, 0xf3, 0xaa); /* cld; rep stosb */
+    if (ctx->no_float || size < 64) {
+      if (!fill_byte) { CODE(0x31, 0xc0); }
+      else { CODE(0xb8); word(ctx, fill_byte); }
+      CODE(0xb9); word(ctx, size);
+      CODE(0xfc, 0xf3, 0xaa); /* cld; rep stosb */
+    } else {
+      unsigned xmm = SSA_XS1 - X_XMM0;
+      if (!fill_byte) {
+        x86_reg_op(ctx, 0x66, false, OP2(0x0f, 0xef), xmm, xmm, false); /* pxor xmm14, xmm14 */
+      } else {
+        x86_move_immediate(ctx, X_RAX, UINT64_C(0x0101010101010101) * fill_byte);
+        x86_reg_op(ctx, 0x66, true, OP2(0x0f, 0x6e), xmm, X_RAX, false);  /* movq xmm14, rax */
+        x86_reg_op(ctx, 0x66, false, OP2(0x0f, 0x6c), xmm, xmm, false);   /* punpcklqdq xmm14, xmm14 */
+      }
+      uint32_t iters = size / 64, rem = size % 64;
+      CODE(0xb9); word(ctx, iters); /* mov ecx, size / 64 */
+      size_t loop = ctx->text.n;
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), xmm, (SsaMemory){X_RDI, -1, 1, 0}, false);
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), xmm, (SsaMemory){X_RDI, -1, 1, 16}, false);
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), xmm, (SsaMemory){X_RDI, -1, 1, 32}, false);
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), xmm, (SsaMemory){X_RDI, -1, 1, 48}, false);
+      CODE(0x48, 0x83, 0xc7, 0x40); /* add rdi, 64 */
+      CODE(0xff, 0xc9); /* dec ecx */
+      CODE(0x0f, 0x85); word(ctx, (uint32_t)((int64_t)loop - (int64_t)(ctx->text.n + 4))); /* jnz loop */
+      uint32_t at = 0;
+      for (; rem - at >= 16; at += 16)
+        x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), xmm, (SsaMemory){X_RDI, -1, 1, (int32_t)at}, false);
+      if (at < rem)
+        x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), xmm, (SsaMemory){X_RDI, -1, 1, (int32_t)rem - 16}, false);
+    }
   }
   if (ctx->win64) CODE(0x5f);
 }
@@ -1875,7 +1929,16 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
     ssa_put(e, v, d);
     return;
   }
-  case SO_SUB: ssa_alu(e, v, 5, 0x2b, false); ssa_put(e, v, ssa_target(e, v)); return;
+  case SO_SUB: {
+    /* Three-address subtraction by immediate through LEA when dst != src. */
+    int xr = ssa_reg(s, (uint32_t)v->a);
+    d = ssa_target(e, v);
+    if (xr >= 0 && (unsigned)xr != d && ssa_imm32(s, v->b, &imm32_scratch) && imm32_scratch != INT32_MIN) {
+      x86_mem_op(ctx, -1, !v->w32, OP1(0x8d), d, (SsaMemory){xr, -1, 1, -imm32_scratch}, false);
+    } else ssa_alu(e, v, 5, 0x2b, false);
+    ssa_put(e, v, d);
+    return;
+  }
   case SO_AND: {
     uint64_t mask;
     if (!v->w32 && ssa_is_const(s, v->b, &mask) && mask == UINT32_MAX && v->a >= 0) {
@@ -1897,6 +1960,23 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
     ssa_put(e, v, ssa_target(e, v));
     return;
   case SO_MUL: case SO_MULO: {
+    int32_t mvar = -1; unsigned mshift = 0;
+    if (ssa_u64_pow2_mul(s, v, &mvar, &mshift)) {
+      /* Unsigned checked multiply by 2^k overflows iff top k bits are non-zero. */
+      d = ssa_target(e, v);
+      unsigned ra = ssa_get(e, mvar, X_R10);
+      x86_mov(ctx, X_R11, ra);
+      x86_reg_op(ctx, -1, true, OP1(0xc1), 5, X_R11, false); byte(ctx, (uint8_t)(64 - mshift));
+      ssa_fail_raw(e, JCC_NE, GUARD_OVERFLOW);
+      if (mshift == 1 && ra != X_RSP && ra != d) {
+        x86_mem_op(ctx, -1, true, OP1(0x8d), d, (SsaMemory){(int)ra, (int)ra, 1, 0}, false);
+      } else {
+        x86_mov(ctx, d, ra);
+        x86_reg_op(ctx, -1, true, OP1(0xc1), 4, d, false); byte(ctx, (uint8_t)mshift);
+      }
+      ssa_put(e, v, d);
+      return;
+    }
     if (v->op == SO_MULO && !ssa_aux2(s, v)) {
       /* Unsigned checked multiply: MUL sets CF and OF on a high half. */
       unsigned rb = ssa_get(e, v->b, X_R11);
@@ -1937,8 +2017,14 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
     d = ssa_target(e, v);
     uint64_t c;
     if (ssa_is_const(s, v->b, &c)) {
-      x86_mov(ctx, d, ssa_get(e, v->a, d));
-      x86_reg_op(ctx, -1, !v->w32, OP1(0xc1), extension, d, false); byte(ctx, (uint8_t)(c & (v->w32 ? 31 : 63)));
+      unsigned amt = (unsigned)(c & (v->w32 ? 31 : 63));
+      int ra = ssa_reg(s, (uint32_t)v->a);
+      if (!v->rotate && v->op == SO_SHL && amt == 1 && ra >= 0 && (unsigned)ra != d && ra != X_RSP) {
+        x86_mem_op(ctx, -1, !v->w32, OP1(0x8d), d, (SsaMemory){ra, ra, 1, 0}, false);
+      } else {
+        x86_mov(ctx, d, ssa_get(e, v->a, d));
+        x86_reg_op(ctx, -1, !v->w32, OP1(0xc1), extension, d, false); byte(ctx, (uint8_t)amt);
+      }
     } else if (ctx->bmi2) {
       unsigned ra = ssa_get(e, v->a, X_R11), rc = ssa_get(e, v->b, X_R10);
       byte(ctx, 0xc4);
@@ -4314,12 +4400,160 @@ static void ssa_early_return(SsaEmit *e, const uint32_t *order) {
 /* order with cold blocks moved to the end, keeping relative order within
    each group. A block is cold when it is a failure exit or every successor
    is cold. The entry block stays first. */
-uint32_t *ssa_cold_layout(Ssa *s, const uint32_t *order, uint32_t n) {
+bool ssa_is_rotatable_header(const Ssa *s, const SsaBlock *h) {
+  if (h->kind != SB_IF || h->control < 0) return false;
+  const SsaValue *c = &s->values[h->control];
+  if (!c->fused || c->op != SO_CMP) return false;
+  SSA_FOR_VAL(s, h, vid) {
+    const SsaValue *v = &s->values[vid];
+    if (v->op == SO_PHI || vid == h->control ||
+        (v->op == SO_CONST && !ssa_located(s, v)) || ssa_remat_sym(s, v))
+      continue;
+    return false;
+  }
+  return true;
+}
+/* Follow empty forwarding blocks with zero phi moves (mirrors ssa_landing
+   before SsaEmit is constructed). */
+static uint32_t ssa_layout_landing(const Ssa *s, const SsaAlloc *a, uint32_t b) {
+  for (uint32_t hops = 0; hops < s->block_count && b < s->block_count; ++hops) {
+    if (a && a->cache_count) {
+      bool cm = false;
+      for (uint32_t c = 0; c < a->cache_count && !cm; ++c)
+        cm = a->caches[c].preheader == b || a->cache_member[(size_t)c * s->block_count + b] == 2;
+      if (cm) return b;
+    }
+    const SsaBlock *block = &s->blocks[b];
+    if (block->kind != SB_PLAIN || block->succ[0] == b || block->succ[0] >= s->block_count ||
+        s->blocks[block->succ[0]].order <= block->order)
+      return b;
+    bool empty = true;
+    SSA_FOR_VAL(s, block, id) {
+      const SsaValue *v = &s->values[id];
+      if (!(v->dead && v->op != SO_CALL) && v->op != SO_COPY && v->op != SO_PARAM && v->op != SO_FRAME &&
+          !(v->op == SO_CONST && !ssa_located(s, v)) && !ssa_remat_sym(s, v)) {
+        empty = false;
+        break;
+      }
+    }
+    if (!empty) return b;
+    const SsaBlock *to = &s->blocks[block->succ[0]];
+    uint32_t pred = UINT32_MAX;
+    for (uint32_t p = 0; p < to->preds.count; ++p)
+      if (to->preds.items[p] == b) { pred = p; break; }
+    if (pred == UINT32_MAX) return b;
+    bool zero_moves = true;
+    SSA_FOR_VAL(s, to, pid) {
+      const SsaValue *phi = &s->values[pid];
+      if (phi->op != SO_PHI) break;
+      if (phi->dead || pred >= ssa_val_count(s, phi)) continue;
+      uint32_t src = s->lists[ssa_val_list(s, phi) + pred];
+      int pr = ssa_reg(s, (uint32_t)pid), sr = ssa_reg(s, src);
+      int ps = ssa_slot(s, (uint32_t)pid), ss = ssa_slot(s, src);
+      if (pr != sr || (pr < 0 && ps != ss)) { zero_moves = false; break; }
+    }
+    if (!zero_moves) return b;
+    b = block->succ[0];
+  }
+  return b;
+}
+uint32_t *ssa_cold_layout(Ssa *s, const SsaAlloc *a, const uint32_t *order, uint32_t n) {
   uint32_t *layout = ssa_keep(s, (n + 1) * sizeof(uint32_t));
   if (!layout) return NULL;
-  uint32_t at = 0;
-  for (uint32_t i = 0; i < n; ++i) if (i == 0 || !s->blocks[order[i]].cold) layout[at++] = order[i];
+  uint32_t hot_n = 0;
+  for (uint32_t i = 0; i < n; ++i) if (i == 0 || !s->blocks[order[i]].cold) layout[hot_n++] = order[i];
+  uint32_t at = hot_n;
   for (uint32_t i = 1; i < n; ++i) if (s->blocks[order[i]].cold) layout[at++] = order[i];
+  /* Loop-top latch rotation (MachineBlockPlacement): for a loop with a
+     rotatable pure-compare header `h` and a single hot back-edge `latch`,
+     when the loop body starts with `if cond { taken } -> latch`, placing
+     `latch` immediately before `body_top` lets `latch` fall straight through
+     into `body_top` after repeating `h`'s test. That cuts skipped iterations
+     from 2 taken branches (`jne latch` + `jb body_top`) down to 1 (`jne latch`),
+     strictly reducing taken branches across all branch probabilities. */
+  if (hot_n >= 4 && s->has_loops && !s->ctx->debug_mode && (!a || !a->split_count)) {
+    for (uint32_t hi = 0; hi + 2 < hot_n; ++hi) {
+      uint32_t h = layout[hi];
+      const SsaBlock *hb = &s->blocks[h];
+      if (!ssa_is_rotatable_header(s, hb)) continue;
+      uint32_t latch = UINT32_MAX, back_edges = 0;
+      for (uint32_t p = 0; p < hb->preds.count; ++p) {
+        uint32_t pred = hb->preds.items[p];
+        if (s->blocks[pred].order >= hb->order) {
+          ++back_edges;
+          latch = pred;
+        }
+      }
+      if (back_edges != 1 || latch == h || s->blocks[latch].cold ||
+          s->blocks[latch].kind != SB_PLAIN || s->blocks[latch].succ[0] != h)
+        continue;
+      /* Find the real in-loop body_top (following any empty forwarding block). */
+      uint32_t l0 = ssa_layout_landing(s, a, hb->succ[0]);
+      uint32_t l1 = ssa_layout_landing(s, a, hb->succ[1]);
+      uint32_t bt_pos = UINT32_MAX, latch_pos = UINT32_MAX;
+      for (uint32_t k = hi + 1; k < hot_n; ++k) {
+        if (layout[k] == latch) latch_pos = k;
+        if (bt_pos == UINT32_MAX && (layout[k] == l0 || layout[k] == l1) &&
+            s->blocks[layout[k]].loop_depth >= hb->loop_depth)
+          bt_pos = k;
+      }
+      if (bt_pos == UINT32_MAX || latch_pos == UINT32_MAX || latch_pos <= bt_pos) continue;
+      /* A loop latch often follows a PHI-only merge block (`merge -> latch`)
+         where `if` arms join before the loop counter increment. Treat that
+         2-block `[merge, latch]` pair as one latch unit when rotating. */
+      uint32_t latch_start_pos = latch_pos;
+      uint32_t target_latch = latch;
+      const SsaBlock *lb = &s->blocks[latch];
+      if (lb->preds.count == 1 && latch_pos > bt_pos + 1 && layout[latch_pos - 1] == lb->preds.items[0]) {
+        uint32_t m = layout[latch_pos - 1];
+        const SsaBlock *mb = &s->blocks[m];
+        if (mb->kind == SB_PLAIN && !mb->cold && mb->succ[0] == latch) {
+          bool phi_only = true;
+          SSA_FOR_VAL(s, mb, mvid) {
+            const SsaValue *mv = &s->values[mvid];
+            if (!mv->dead && mv->op != SO_PHI && mv->op != SO_COPY &&
+                !(mv->op == SO_CONST && !ssa_located(s, mv)) && !ssa_remat_sym(s, mv)) {
+              phi_only = false;
+              break;
+            }
+          }
+          if (phi_only) { latch_start_pos = latch_pos - 1; target_latch = m; }
+        }
+      }
+      uint32_t body_top = layout[bt_pos];
+      const SsaBlock *bt = &s->blocks[body_top];
+      if (bt->kind != SB_IF || bt->cold) continue;
+      uint32_t bt0 = ssa_layout_landing(s, a, bt->succ[0]);
+      uint32_t bt1 = ssa_layout_landing(s, a, bt->succ[1]);
+      bool s0_latch = bt0 == target_latch;
+      bool s1_latch = bt1 == target_latch;
+      if (s0_latch == s1_latch) continue;
+      uint32_t taken = s0_latch ? bt1 : bt0;
+      bool taken_inside = false;
+      for (uint32_t k = bt_pos + 1; k < latch_start_pos; ++k)
+        if (layout[k] == taken) { taken_inside = true; break; }
+      if (!taken_inside) continue;
+      bool ok = true;
+      for (uint32_t k = bt_pos; k <= latch_pos && ok; ++k)
+        if (s->blocks[layout[k]].loop_depth < hb->loop_depth) ok = false;
+      if (a && a->cache_count) {
+        for (uint32_t c = 0; c < a->cache_count && ok; ++c) {
+          uint8_t hm = a->cache_member[(size_t)c * s->block_count + h];
+          for (uint32_t k = hi; k <= latch_pos && ok; ++k) {
+            uint32_t bk = layout[k];
+            uint8_t bm = a->cache_member[(size_t)c * s->block_count + bk];
+            if (a->caches[c].preheader == bk || bm == 2 || bm != hm) ok = false;
+          }
+        }
+      }
+      if (!ok) continue;
+      uint32_t move_n = latch_pos - latch_start_pos + 1;
+      uint32_t moved[2] = {layout[latch_start_pos], layout[latch_pos]};
+      memmove(&layout[bt_pos + move_n], &layout[bt_pos], (latch_start_pos - bt_pos) * sizeof(uint32_t));
+      for (uint32_t m = 0; m < move_n; ++m) layout[bt_pos + m] = moved[m];
+      hi = bt_pos + move_n - 1;
+    }
+  }
   return layout;
 }
 typedef struct {

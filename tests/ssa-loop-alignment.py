@@ -85,12 +85,15 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-loop-align-') as temporary:
             addr = int(m.group(1), 16)
             assert addr % 64 == 0, f'{sym} entry 0x{addr:x} not 64-byte aligned'
             if sym == 'nested_sum':
-                # The innermost loop header (cmp $0x20,%rsi right before the inner body)
-                # is aligned to 32 bytes.
-                headers = [int(re.match(r'\s*([0-9a-f]+):', line).group(1), 16)
-                           for line in m.group(2).splitlines() if 'cmp' in line and '$0x20' in line]
-                assert headers, m.group(2)
-                assert headers[0] % 32 == 0, f'inner loop header 0x{headers[0]:x} not 32-byte aligned'
+                # The innermost loop's actual backward-branch target is aligned to 32 bytes.
+                targets = []
+                for line in m.group(2).splitlines():
+                    jm = re.match(r'\s*([0-9a-f]+):\s+j\w+\s+([0-9a-f]+)\b', line)
+                    if jm and int(jm.group(2), 16) < int(jm.group(1), 16):
+                        targets.append((int(jm.group(1), 16) - int(jm.group(2), 16), int(jm.group(2), 16)))
+                assert targets, m.group(2)
+                innermost_target = min(targets)[1]
+                assert innermost_target % 32 == 0, f'inner loop target 0x{innermost_target:x} not 32-byte aligned\n{m.group(2)}'
             else:
                 lines = m.group(2).splitlines()
                 mulpd_idx = [i for i, l in enumerate(lines) if 'mulpd' in l]

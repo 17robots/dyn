@@ -73,7 +73,7 @@ static uint64_t x64_op_clobbers(Ssa *s, const SsaValue *v) {
   case SO_DIV: case SO_REM: case SO_MULH:
     return UINT64_C(1) << X_RAX | UINT64_C(1) << X_RDX;
   case SO_MULO:
-    return ssa_aux2(s, v) ? 0 : UINT64_C(1) << X_RAX | UINT64_C(1) << X_RDX;
+    return (ssa_aux2(s, v) || ssa_u64_pow2_mul(s, v, NULL, NULL)) ? 0 : (UINT64_C(1) << X_RAX | UINT64_C(1) << X_RDX);
   case SO_SHL: case SO_SHR: case SO_SAR: {
     uint64_t c;
     return ssa_is_const(s, v->b, &c) || s->ctx->bmi2 ? 0 : UINT64_C(1) << X_RCX;
@@ -561,7 +561,8 @@ bool ssa_intervals(SsaAlloc *a) {
 static bool ssa_two_address(const SsaValue *v) {
   switch (v->op) {
   case SO_ADD: case SO_SUB: case SO_ADDO: case SO_SUBO: case SO_MUL: case SO_AND: case SO_OR: case SO_XOR: case SO_SHL: case SO_SHR:
-  case SO_SAR: case SO_NEG: case SO_NOT: case SO_BSWAP: case SO_EXT: case SO_LEA: case SO_VOP: return !v->dead;
+  case SO_SAR: case SO_NEG: case SO_NOT: case SO_BSWAP: case SO_EXT: case SO_LEA: case SO_VOP:
+  case SO_FADD: case SO_FSUB: case SO_FMUL: case SO_FDIV: case SO_FNEG: return !v->dead;
   default: return false;
   }
 }
@@ -698,10 +699,25 @@ void ssa_hints(SsaAlloc *a) {
       case SO_ADD: case SO_SUB: case SO_MUL: case SO_AND: case SO_OR: case SO_XOR: case SO_SHL: case SO_SHR:
       case SO_SAR: case SO_NEG: case SO_NOT: case SO_BSWAP: case SO_EXT: case SO_ADDO: case SO_SUBO: case SO_FADD: case SO_FSUB:
       case SO_FMUL: case SO_FDIV: case SO_FNEG: case SO_MATH: case SO_LEA: case SO_VPAIR: case SO_VPACK: case SO_VOP:
-        if (live[id].hint == -1 && v->a >= 0 && s->values[v->a].op != SO_CONST && s->values[v->a].op != SO_FRAME &&
-            !ssa_remat_sym(s, &s->values[v->a]) &&
-            live[v->a].end == live[id].start)
-          live[id].hint = v->a;
+        if (live[id].hint == -1) {
+          if (v->a >= 0 && s->values[v->a].op != SO_CONST && s->values[v->a].op != SO_FRAME &&
+              !ssa_remat_sym(s, &s->values[v->a]) && live[v->a].end == live[id].start)
+            live[id].hint = v->a;
+          else if (ssa_op_is_commutative(v->op) && v->b >= 0 && s->values[v->b].op != SO_CONST &&
+                   s->values[v->b].op != SO_FRAME && !ssa_remat_sym(s, &s->values[v->b]) &&
+                   live[v->b].end == live[id].start)
+            live[id].hint = v->b;
+        }
+        break;
+      case SO_SELECT:
+        if (live[id].hint == -1) {
+          if (v->c >= 0 && s->values[v->c].op != SO_CONST && s->values[v->c].op != SO_FRAME &&
+              !ssa_remat_sym(s, &s->values[v->c]) && live[v->c].end == live[id].start)
+            live[id].hint = v->c;
+          else if (v->b >= 0 && s->values[v->b].op != SO_CONST && s->values[v->b].op != SO_FRAME &&
+                   !ssa_remat_sym(s, &s->values[v->b]) && live[v->b].end == live[id].start)
+            live[id].hint = v->b;
+        }
         break;
       case SO_PARAM:
         live[id].hint = -2 - ssa_location_register(s->ctx, (int)ssa_aux(s, v));
@@ -749,11 +765,19 @@ void ssa_hints(SsaAlloc *a) {
         int32_t at = (int32_t)s->lists[ssa_val_list(s, p) + j];
         for (unsigned depth = 0; depth < 4 && at >= 0; ++depth) {
           SsaValue *v = &s->values[at];
-          if (live[at].hint != (int32_t)id || !ssa_two_address(v) || v->a < 0 || v->a == (int32_t)id) break;
-          SsaValue *x = &s->values[v->a];
-          if (live[v->a].hint != -1 || !ssa_two_address(x) || live[v->a].end != live[at].start || x->block != v->block) break;
-          live[v->a].hint = (int32_t)id;
-          at = v->a;
+          if (live[at].hint != (int32_t)id || !ssa_two_address(v)) break;
+          int32_t prev = -1;
+          if (v->a >= 0 && v->a != (int32_t)id && live[v->a].hint == -1 &&
+              ssa_two_address(&s->values[v->a]) && live[v->a].end == live[at].start &&
+              s->values[v->a].block == v->block)
+            prev = v->a;
+          else if (ssa_op_is_commutative(v->op) && v->b >= 0 && v->b != (int32_t)id && live[v->b].hint == -1 &&
+                   ssa_two_address(&s->values[v->b]) && live[v->b].end == live[at].start &&
+                   s->values[v->b].block == v->block)
+            prev = v->b;
+          if (prev < 0) break;
+          live[prev].hint = (int32_t)id;
+          at = prev;
         }
       }
       /* Conditional update inside a loop: `p = phi(init, q)` where `q = phi(p, upd)`.
@@ -848,7 +872,8 @@ static bool ssa_phi_hole(SsaAlloc *a, uint32_t phi, uint32_t id, const bool *sav
     SSA_FOR_VAL(s, block, uk_i) {
       uint32_t uk = (uint32_t)uk_i;
       SsaValue *u = &s->values[uk];
-      if (ssa_two_address(u) && u->a == (int32_t)operand && a->live[uk].hint == (int32_t)phi && a->live[uk].start == a->live[operand].end) {
+      bool feeds = u->a == (int32_t)operand || (ssa_op_is_commutative(u->op) && u->b == (int32_t)operand);
+      if (ssa_two_address(u) && feeds && a->live[uk].hint == (int32_t)phi && a->live[uk].start == a->live[operand].end) {
         next = uk;
         break;
       }
@@ -1851,12 +1876,16 @@ void ssa_local_splits(SsaAlloc *a) {
         bool floating = v->cls == SC_F64 || v->cls == SC_F32;
         int chosen = -1;
         uint32_t hole_from = defined ? from : (from ? from - 1 : 0);
+        const SsaTarget *t = ssa_target_desc(s);
+        const unsigned char *regs = floating ? t->fp_order : t->gp_order;
+        unsigned rcount = floating ? t->fp_count : t->gp_count;
         for (unsigned pass = 0; pass < 2 && chosen < 0; ++pass) {
           if (pass == 1 && (a->n > 2048 || !ssa_pass_on("hole_share"))) break;
-          for (unsigned r = floating ? SSA_FP_BASE : 0; r < (floating ? 64u : (unsigned)SSA_FP_BASE) && chosen < 0; ++r) {
+          for (unsigned ri = 0; ri < rcount && chosen < 0; ++ri) {
+            unsigned r = floating ? (SSA_FP_BASE + regs[ri]) : regs[ri];
             /* The first use may itself clobber (a call taking the value as an
                argument), unlike a definition there: include it. */
-            if (!ssa_allocatable_s(s, r) || ssa_clobbered(a, r, defined ? from : from - 1, to, id)) continue;
+            if (ssa_clobbered(a, r, defined ? from : from - 1, to, id)) continue;
             /* Occupied when some span in r starts by `to` and ends at `from` or later. */
             uint32_t lo = 0, hi = counts[r];
             while (lo < hi) { uint32_t mid = (lo + hi) / 2; if (spans[r][mid].start <= to) lo = mid + 1; else hi = mid; }
@@ -2132,8 +2161,10 @@ void ssa_cache_loops(SsaAlloc *a) {
           bool carried = member[v->block] && ssa_slot(s, (uint32_t)best) >= 0;
           int chosen = -1;
           uint32_t evicted = UINT32_MAX;
-          for (unsigned r = 0; r < 64 && chosen < 0; ++r) {
-            if ((r >= SSA_FP_BASE) != floating || !ssa_allocatable_s(s, r)) continue;
+          const unsigned char *regs = floating ? target->fp_order : target->gp_order;
+          unsigned rcount = floating ? target->fp_count : target->gp_count;
+          for (unsigned ri = 0; ri < rcount && chosen < 0; ++ri) {
+            unsigned r = floating ? (SSA_FP_BASE + regs[ri]) : regs[ri];
             if (carried && ((exit_phi_mask >> r) & 1)) continue;
             if (ssa_cache_free(a, r, member, loop_blocks, loop_block_count, preheader, from, to, UINT32_MAX,
                                reg_live, reg_off, loop_clobber_mask))

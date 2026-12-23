@@ -261,6 +261,25 @@ target (only ELF also lists them in `.init_array`) into zero-fill storage.
   mappings, and fixed-register op clobber hooks are encapsulated in static
   `SsaTarget` tables (`ssa_target_desc(s)` in `ssa_regalloc.c`) rather than
   scattering target conditionals or x86 register IDs across generic SSA code.
+- **Optimization & layout passes (Stage 3):**
+  - Dominator-tree scoped GVN (`ssa_cse` in `ssa_opt.c`) walks the dominator
+    tree in DFS preorder with a LIFO-scoped chained hash table, canonicalizing
+    commutative integer ops, swapped comparisons/checks, scale-1 LEAs, and
+    identical same-block phis.
+  - Wegman-Zadeck Sparse Conditional Constant Propagation (`ssa_sccp` in
+    `ssa_opt.c`) propagates conditional constants over executable CFG and SSA
+    def-use edges before the optimization rounds, folding constant phis,
+    branches, switches, and proven checks.
+  - Register allocation (`ssa_regalloc.c`) coalesces commutative second
+    operands, `SO_SELECT` arms, and floating-point two-address phi chains, and
+    searches `SsaTarget` register orders in local splits and loop caches to
+    prefer caller-saved registers before callee-saved ones.
+  - x86-64 lowering (`ssa_emit_x86.c`, `ssa_loop.c`, `ssa_driver.c`) uses
+    3-address `lea` for `SO_SUB` by immediate and `SO_SHL` by 1, shift+test
+    overflow checks for unsigned power-of-2 `SO_MULO`, SIB shift-scale folding
+    (`[base + (idx << k)*scale]`), 64B/iter SSE2 `movdqu` bulk fills for
+    `SO_FILLMEM`, loop-top latch rotation (`ssa_cold_layout`), and alignment of
+    actual rotated loop jump targets (`ssa_loop_alignment`).
 - **IR verifier (`ssa_verify`):** Setting `DYN_VERIFY_SSA=1` checks value/block
   invariants, operand bounds, intrusive list integrity, and `SsaExtra`
   anti-aliasing after SSA build and optimization.

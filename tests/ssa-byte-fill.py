@@ -129,7 +129,7 @@ def main():
                 functions = re.split(r'\n(?=[0-9a-f]+ <)', dis)
                 for function in names:
                     bodies = [f for f in functions if re.match(r'[0-9a-f]+ <'+function+r'>:', f)]
-                    assert len(bodies) == 1 and 'rep stos' in bodies[0], (function, bodies)
+                    assert len(bodies) == 1 and ('movdqu' in bodies[0] or 'rep stos' in bodies[0]), (function, bodies)
                     if target.endswith('windows'):
                         assert re.search(r'\bpush\s+rdi\b', bodies[0]), bodies[0]
                         assert re.search(r'\bpop\s+rdi\b', bodies[0]), bodies[0]

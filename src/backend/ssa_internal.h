@@ -531,7 +531,7 @@ static inline bool ssa_cold_split_enabled(const BackendContext *ctx) {
 #define OP2(a, b) ((uint32_t)(a) | (uint32_t)(b) << 8 | 2u << 24)
 #define OP3(a, b, c) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | 3u << 24)
 
-enum { JCC_O = 0x80, JCC_B = 0x82 };
+enum { JCC_O = 0x80, JCC_B = 0x82, JCC_NE = 0x85 };
 enum { A_S1 = 16, A_S2 = 17, A_S3 = 15, A_S4 = 14, A_ZR = 31, A_F1 = 31, A_F2 = 30, A_F3 = 29 };
 enum { R_S1 = 30, R_S2 = 31, R_S3 = 29, R_S4 = 7, R_T = 28, R_F1 = 31, R_F2 = 30, R_F3 = 29 };
 
@@ -845,6 +845,17 @@ void ssa_drop_pred_edge(Ssa *s, uint32_t block_id, uint32_t pred_index);
 bool ssa_float_loads(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_fold(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_is_const(Ssa *s, int32_t id, uint64_t *value);
+static inline bool ssa_u64_pow2_mul(Ssa *s, const SsaValue *v, int32_t *var_out, unsigned *shift_out) {
+  if (v->op != SO_MULO || ssa_aux2(s, v) || v->w32 || v->a < 0 || v->b < 0) return false;
+  uint64_t c = 0;
+  int32_t other = -1;
+  if (ssa_is_const(s, v->b, &c) && c >= 2 && (c & (c - 1)) == 0) other = v->a;
+  else if (ssa_is_const(s, v->a, &c) && c >= 2 && (c & (c - 1)) == 0) other = v->b;
+  if (other < 0) return false;
+  if (var_out) *var_out = other;
+  if (shift_out) *shift_out = (unsigned)__builtin_ctzll(c);
+  return true;
+}
 uint32_t ssa_operands(Ssa *s, uint32_t id, int32_t **slots, uint32_t capacity);
 uint32_t *ssa_order(Ssa *s, uint32_t *count);
 SsaPlace ssa_place(Ssa *s, const SsaValue *v);
@@ -858,6 +869,7 @@ void ssa_resolve_all(Ssa *s);
 int32_t ssa_resolve_fast(const SsaValue *values, int32_t v);
 bool ssa_reuse_loads(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_same_place(const Ssa *s, SsaPlace x, SsaPlace y);
+bool ssa_sccp(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_selects(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_split_bool_branches(Ssa *s, const uint32_t *initial_order, uint32_t initial_n);
 void ssa_split_edges(Ssa *s);
@@ -879,13 +891,19 @@ bool ssa_established(Ssa *s, uint32_t block, uint32_t before, int32_t a, int32_t
 bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_frame_offset(Ssa *s, int32_t id, int64_t *offset);
 unsigned ssa_low_zero_bits(uint64_t x, unsigned cap);
-Cond ssa_negate(Cond c);
+static inline Cond ssa_negate(Cond c) { return (Cond)(c ^ 1); }
+static inline Cond ssa_swap(Cond c) {
+  switch (c) {
+  case CC_B: return CC_A; case CC_A: return CC_B; case CC_BE: return CC_AE; case CC_AE: return CC_BE;
+  case CC_L: return CC_G; case CC_G: return CC_L; case CC_LE: return CC_GE; case CC_GE: return CC_LE;
+  default: return c;
+  }
+}
 bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n);
 void ssa_range(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, uint64_t *hi, unsigned depth);
 int32_t ssa_region(Ssa *s, int64_t offset);
 bool ssa_select_min_of(Ssa *s, int32_t id, int32_t *out_a, int32_t *out_b);
 bool ssa_small_copies(Ssa *s, const uint32_t *order, uint32_t n);
-Cond ssa_swap(Cond c);
 
 /* ssa_loop.c */
 bool ssa_accumulate(Ssa *s, const uint32_t *order, uint32_t n);
@@ -932,7 +950,8 @@ uint8_t asm_target_arch(const BackendContext *ctx);
 void ssa_asm_emit(SsaEmit *e, SsaValue *v);
 void ssa_call_emit(SsaEmit *e, SsaBlock *block, int32_t *cur);
 void ssa_check_values(SsaEmit *e, const SsaValue *v);
-uint32_t *ssa_cold_layout(Ssa *s, const uint32_t *order, uint32_t n);
+bool ssa_is_rotatable_header(const Ssa *s, const SsaBlock *h);
+uint32_t *ssa_cold_layout(Ssa *s, const SsaAlloc *a, const uint32_t *order, uint32_t n);
 bool ssa_combine_byte_cmps(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_combine_loads(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_combine_stores(Ssa *s, const uint32_t *order, uint32_t n);

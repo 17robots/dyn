@@ -3225,6 +3225,18 @@ void ssa_addressing(Ssa *s, const uint32_t *order, uint32_t n) {
         if (base->b >= 0) { v->b = base->b; v->scale = base->scale; }
         v->a = base->a; ssa_set_aux(s, v, disp);
       }
+      /* x86-64: fold [base + (idx << k)*scale + disp] into
+         [base + idx*(scale << k) + disp] when scale << k <= 8. */
+      if (non_addr && v->b >= 0 && v->scale >= 1 && v->scale < 8 && (uint32_t)v->b < s->value_count && !non_addr[v->b]) {
+        SsaValue *idx = &s->values[v->b];
+        uint64_t sh = 0;
+        if (idx->op == SO_SHL && idx->cls == SC_INT && !idx->w32 && !idx->rotate && idx->a >= 0 &&
+            ssa_is_const(s, idx->b, &sh) && sh >= 1 && sh <= 3 && ((uint64_t)v->scale << sh) <= 8 &&
+            s->values[idx->a].op != SO_CONST && s->values[idx->a].op != SO_FRAME) {
+          v->b = idx->a;
+          v->scale = (uint8_t)(v->scale << sh);
+        }
+      }
       /* x86-64: fold [base + (idx +/- c) * scale + disp] into
          [base + idx * scale + (disp +/- c * scale)] when (idx +/- c) has no
          non-address uses (so folding eliminates it without extending idx). */
@@ -3318,6 +3330,18 @@ void ssa_fold_combined_addresses(Ssa *s, const uint32_t *order, uint32_t n) {
           continue;
         }
         break;
+      }
+      /* Fold [base + (idx << k)*scale + disp] into [base + idx*(scale << k) + disp]. */
+      if (v->b >= 0 && v->scale >= 1 && v->scale < 8) {
+        SsaValue *idx = &s->values[v->b];
+        uint64_t sh = 0;
+        if (idx->op == SO_SHL && idx->cls == SC_INT && !idx->w32 && !idx->rotate && idx->a >= 0 &&
+            ssa_is_const(s, idx->b, &sh) && sh >= 1 && sh <= 3 && ((uint64_t)v->scale << sh) <= 8 &&
+            s->values[idx->a].op != SO_CONST && s->values[idx->a].op != SO_FRAME) {
+          v->b = idx->a;
+          v->scale = (uint8_t)(v->scale << sh);
+          folded = true;
+        }
       }
       /* Also fold a constant offset out of the index operand: [base + (idx + c)*scale + disp]. */
       if (v->b >= 0 && v->scale >= 1 && v->scale <= 8) {

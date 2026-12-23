@@ -3754,77 +3754,147 @@ void ssa_dominator_numbers(Ssa *s, const uint32_t *order, uint32_t n, uint32_t *
     }
   }
 }
+/* Canonicalize commutative integer operations, swapped comparisons/checks,
+   and scale-1 LEAs so equivalent expressions hash and compare identically. */
+static inline void ssa_gvn_canon(const SsaValue *v, int32_t *a_out, int32_t *b_out, uint8_t *cond_out) {
+  int32_t a = v->a, b = v->b;
+  uint8_t cond = v->cond;
+  if (v->op == SO_CMP || v->op == SO_CHECK) {
+    if (a > b) { int32_t t = a; a = b; b = t; cond = (uint8_t)ssa_swap((Cond)cond); }
+  } else if (v->cls == SC_INT && ssa_op_is_commutative(v->op)) {
+    if (a > b) { int32_t t = a; a = b; b = t; }
+  } else if (v->op == SO_LEA && v->scale == 1 && b >= 0 && a > b) {
+    int32_t t = a; a = b; b = t;
+  }
+  *a_out = a; *b_out = b; *cond_out = cond;
+}
 static uint64_t ssa_cse_key(const Ssa *s, const SsaValue *v) {
-  uint8_t op = v->op;
+  if (v->op == SO_PHI) {
+    uint32_t cnt = ssa_val_count(s, v);
+    const uint32_t *list = s->lists + ssa_val_list(s, v);
+    uint64_t h = (SO_PHI * UINT64_C(0x100000001b3) ^ v->cls ^ ((uint64_t)v->block << 16)) * UINT64_C(0x100000001b3);
+    h = (h ^ cnt) * UINT64_C(0x100000001b3);
+    for (uint32_t j = 0; j < cnt; ++j)
+      h = (h ^ list[j]) * UINT64_C(0x100000001b3);
+    return h;
+  }
+  uint8_t op = v->op, cond;
+  int32_t a, b;
+  ssa_gvn_canon(v, &a, &b, &cond);
   int64_t aux2 = ssa_aux2(s, v);
   if (op == SO_ADDO) { op = SO_ADD; aux2 = 0; }
   else if (op == SO_SUBO) { op = SO_SUB; aux2 = 0; }
   else if (op == SO_MULO) { op = SO_MUL; aux2 = 0; }
   uint64_t h = op * UINT64_C(0x100000001b3) ^ v->cls;
-  h = (h ^ (uint64_t)(uint32_t)v->a) * UINT64_C(0x100000001b3);
-  h = (h ^ (uint64_t)(uint32_t)v->b) * UINT64_C(0x100000001b3);
+  h = (h ^ (uint64_t)(uint32_t)a) * UINT64_C(0x100000001b3);
+  h = (h ^ (uint64_t)(uint32_t)b) * UINT64_C(0x100000001b3);
   h = (h ^ (uint64_t)(uint32_t)v->c) * UINT64_C(0x100000001b3);
   h = (h ^ (uint64_t)ssa_aux(s, v)) * UINT64_C(0x100000001b3);
-  h = (h ^ (uint64_t)aux2 ^ (uint64_t)v->cond << 40 ^ (uint64_t)v->scale << 48) * UINT64_C(0x100000001b3);
+  h = (h ^ (uint64_t)aux2 ^ (uint64_t)cond << 40 ^ (uint64_t)v->scale << 48) * UINT64_C(0x100000001b3);
   return h;
 }
+static bool ssa_gvn_match(const Ssa *s, const SsaValue *other, const SsaValue *v) {
+  uint8_t vop = v->op;
+  if (vop == SO_PHI) {
+    if (other->op != SO_PHI || other->block != v->block || other->cls != v->cls) return false;
+    uint32_t cnt = ssa_val_count(s, v);
+    if (ssa_val_count(s, other) != cnt) return false;
+    const uint32_t *lx = s->lists + ssa_val_list(s, other);
+    const uint32_t *ly = s->lists + ssa_val_list(s, v);
+    return !cnt || memcmp(lx, ly, cnt * sizeof(uint32_t)) == 0;
+  }
+  int32_t oa, ob, va, vb;
+  uint8_t ocond, vcond;
+  ssa_gvn_canon(other, &oa, &ob, &ocond);
+  ssa_gvn_canon(v, &va, &vb, &vcond);
+  if (other->op == vop) {
+    return other->cls == v->cls && oa == va && ob == vb && other->c == v->c &&
+           ssa_aux(s, other) == ssa_aux(s, v) && ssa_aux2(s, other) == ssa_aux2(s, v) &&
+           ocond == vcond && other->scale == v->scale;
+  }
+  /* Unchecked arithmetic can reuse a dominating checked version of the
+     same operation (never the reverse). */
+  return ((vop == SO_ADD && other->op == SO_ADDO) ||
+          (vop == SO_SUB && other->op == SO_SUBO) ||
+          (vop == SO_MUL && other->op == SO_MULO)) &&
+         other->cls == v->cls && oa == va && ob == vb;
+}
+/* Dominator-tree scoped Global Value Numbering (GVN): walks the dominator
+   tree in DFS preorder with a LIFO-scoped chained hash table so every lookup
+   is guaranteed to dominate the current block in O(1) without sibling hash
+   pollution. Canonicalizes commutative integer ops, swapped comparisons and
+   checks, scale-1 LEAs, and identical same-block phis. */
 bool ssa_cse(Ssa *s, const uint32_t *order, uint32_t n) {
-  typedef struct { uint32_t hash; uint32_t id; } CseSlot;
+  if (!n) return false;
+  if (!s->dom_valid) ssa_dominators(s, order, n);
+  typedef struct { uint32_t hash; uint32_t id; uint32_t bucket; uint32_t prev; } GvnEntry;
+  typedef struct { uint32_t block; uint32_t next_child; uint32_t mark; } GvnFrame;
   uint32_t live_values = 0;
   for (uint32_t i = 0; i < n; ++i) live_values += s->blocks[order[i]].val_count;
   uint32_t capacity = 64;
   while (capacity < 2 * live_values) capacity *= 2;
-  CseSlot *table = ssa_temp_zero(s, (size_t)capacity * sizeof(*table));
-  if (!table) { ssa_out_of_memory(s); return false; }
-  uint32_t mask = capacity - 1;
+  SsaMark gvn_mark = ssa_mark(s);
+  uint32_t *buckets = ssa_temp_zero(s, (size_t)capacity * sizeof(uint32_t));
+  GvnEntry *entries = ssa_temp(s, ((size_t)live_values + 1) * sizeof(*entries));
+  uint32_t *child = ssa_temp(s, (size_t)s->block_count * sizeof(uint32_t));
+  uint32_t *sibling = ssa_temp(s, (size_t)s->block_count * sizeof(uint32_t));
+  GvnFrame *stack = ssa_temp(s, ((size_t)n + 1) * sizeof(*stack));
+  if (!buckets || !entries || !child || !sibling || !stack) {
+    ssa_rewind(s, gvn_mark);
+    ssa_out_of_memory(s);
+    return false;
+  }
+  for (uint32_t b = 0; b < s->block_count; ++b) child[b] = UINT32_MAX;
+  for (uint32_t i = n; i-- > 1;) {
+    uint32_t b = order[i], parent = s->blocks[b].idom;
+    if (parent >= s->block_count) continue;
+    sibling[b] = child[parent];
+    child[parent] = b;
+  }
+  uint32_t mask = capacity - 1, entry_count = 0, top = 0;
   bool changed = false;
   SsaValue *values = s->values;
   uint32_t *lists = s->lists;
-  for (uint32_t i = 0; i < n; ++i) {
-    uint32_t b = order[i];
-    SsaBlock *block = &s->blocks[b];
-    SSA_FOR_VAL_SAFE(s, block, vid, nxt) {
-      uint32_t id = (uint32_t)vid;
-      SsaValue *v = &values[id];
-      if (s->has_copies) {
-        uint8_t kind = ssa_op_info[v->op].arg_kind;
-        if (kind == SSA_OP_ARG_LIST) {
-          uint32_t *list = lists + ssa_val_list(s, v);
-          for (uint32_t o = 0; o < ssa_val_count(s, v); ++o) list[o] = (uint32_t)ssa_resolve_fast(values, (int32_t)list[o]);
-        } else if (kind == SSA_OP_ARG_CALL) {
-          uint32_t *list = lists + ssa_val_list(s, v);
-          for (uint32_t o = 0; o < ssa_val_count(s, v); ++o) list[3 * o] = (uint32_t)ssa_resolve_fast(values, (int32_t)list[3 * o]);
-        } else if (kind == SSA_OP_ARG_ABC) {
-          v->a = ssa_resolve_fast(values, v->a);
-          v->b = ssa_resolve_fast(values, v->b);
-          v->c = ssa_resolve_fast(values, v->c);
+  /* Push root block onto DFS stack. */
+  uint32_t root = order[0];
+  stack[top++] = (GvnFrame){root, child[root], 0};
+  bool entering = true;
+  while (top) {
+    GvnFrame *fr = &stack[top - 1];
+    if (entering) {
+      uint32_t b = fr->block;
+      SsaBlock *block = &s->blocks[b];
+      SSA_FOR_VAL_SAFE(s, block, vid, nxt) {
+        uint32_t id = (uint32_t)vid;
+        SsaValue *v = &values[id];
+        if (s->has_copies) {
+          uint8_t kind = ssa_op_info[v->op].arg_kind;
+          if (kind == SSA_OP_ARG_LIST) {
+            uint32_t *list = lists + ssa_val_list(s, v);
+            for (uint32_t o = 0; o < ssa_val_count(s, v); ++o) list[o] = (uint32_t)ssa_resolve_fast(values, (int32_t)list[o]);
+          } else if (kind == SSA_OP_ARG_CALL) {
+            uint32_t *list = lists + ssa_val_list(s, v);
+            for (uint32_t o = 0; o < ssa_val_count(s, v); ++o) list[3 * o] = (uint32_t)ssa_resolve_fast(values, (int32_t)list[3 * o]);
+          } else if (kind == SSA_OP_ARG_ABC) {
+            v->a = ssa_resolve_fast(values, v->a);
+            v->b = ssa_resolve_fast(values, v->b);
+            v->c = ssa_resolve_fast(values, v->c);
+          }
         }
-      }
-      uint8_t vop = v->op;
-      bool candidate = ssa_pure(s, v) || ssa_op_cse_effect(vop);
-      if (candidate) {
+        uint8_t vop = v->op;
+        bool candidate = ssa_pure(s, v) || ssa_op_cse_effect(vop) ||
+                         (vop == SO_PHI && ssa_val_count(s, v) > 0 && ssa_val_count(s, v) <= 64);
+        if (!candidate) continue;
         uint64_t key = ssa_cse_key(s, v);
         uint32_t h32 = (uint32_t)(key ^ (key >> 32));
-        uint32_t slot = (uint32_t)key & mask;
+        uint32_t bkt = (uint32_t)key & mask;
         int32_t found = -1;
-        while (table[slot].id) {
-          if (table[slot].hash == h32) {
-            uint32_t oid = table[slot].id - 1;
-            const SsaValue *other = &values[oid];
-            /* Unchecked arithmetic can reuse a dominating checked version of the
-               same operation (never the reverse). */
-            bool match = other->op == vop
-                             ? ssa_same(s, other, v)
-                             : ((vop == SO_ADD && other->op == SO_ADDO) ||
-                                (vop == SO_SUB && other->op == SO_SUBO) ||
-                                (vop == SO_MUL && other->op == SO_MULO)) &&
-                                   other->cls == v->cls && other->a == v->a && other->b == v->b;
-            if (match && (other->block == b || ssa_dominates(s, other->block, b))) {
-              found = (int32_t)oid;
-              break;
-            }
+        for (uint32_t eidx = buckets[bkt]; eidx; eidx = entries[eidx - 1].prev) {
+          const GvnEntry *ent = &entries[eidx - 1];
+          if (ent->hash == h32 && ssa_gvn_match(s, &values[ent->id], v)) {
+            found = (int32_t)ent->id;
+            break;
           }
-          slot = (slot + 1) & mask;
         }
         if (found >= 0) {
           if (vop == SO_CHECK) v->dead = true;
@@ -3833,10 +3903,466 @@ bool ssa_cse(Ssa *s, const uint32_t *order, uint32_t n) {
           changed = true;
           continue;
         }
-        table[slot] = (CseSlot){h32, id + 1};
+        uint32_t e = entry_count++;
+        entries[e] = (GvnEntry){h32, id, bkt, buckets[bkt]};
+        buckets[bkt] = e + 1;
+      }
+      entering = false;
+    }
+    if (fr->next_child != UINT32_MAX) {
+      uint32_t next = fr->next_child;
+      fr->next_child = sibling[next];
+      stack[top++] = (GvnFrame){next, child[next], entry_count};
+      entering = true;
+    } else {
+      uint32_t mark = fr->mark;
+      while (entry_count > mark) {
+        --entry_count;
+        buckets[entries[entry_count].bucket] = entries[entry_count].prev;
+      }
+      --top;
+    }
+  }
+  ssa_rewind(s, gvn_mark);
+  return changed;
+}
+
+/* ---- Sparse Conditional Constant Propagation (Wegman-Zadeck) ----
+ * Lattice: 0 = TOP (unreachable/unevaluated), 1 = CONST(cval), 2 = OVERDEF.
+ * Propagates conditional constants simultaneously across executable CFG edges
+ * and SSA def-use edges, folding constant phis, checks, and branches across
+ * loops and conditional diamonds before the main optimization rounds. */
+enum { SCCP_TOP = 0, SCCP_CONST = 1, SCCP_OVERDEF = 2 };
+
+typedef struct {
+  Ssa *s;
+  uint32_t vc;
+  uint8_t *lat;
+  uint64_t *cval;
+  uint8_t *block_exec;
+  uint32_t *pred_base;
+  uint8_t *edge_exec;
+  uint32_t *cfg_work;
+  uint32_t cfg_head, cfg_tail;
+  uint32_t *ssa_work;
+  uint32_t ssa_head, ssa_tail;
+  uint8_t *in_ssa_work;
+} Sccp;
+
+static inline void sccp_push_ssa(Sccp *st, uint32_t id) {
+  if (!st->in_ssa_work[id]) {
+    st->in_ssa_work[id] = 1;
+    st->ssa_work[st->ssa_tail++] = id;
+  }
+}
+static inline void sccp_set(Sccp *st, uint32_t id, uint8_t nl, uint64_t nv) {
+  uint8_t ol = st->lat[id];
+  if (ol == SCCP_OVERDEF || nl == SCCP_TOP) return;
+  if (ol == SCCP_CONST) {
+    if (nl == SCCP_CONST && st->cval[id] == nv) return;
+    st->lat[id] = SCCP_OVERDEF;
+    sccp_push_ssa(st, id);
+    return;
+  }
+  st->lat[id] = nl;
+  st->cval[id] = nv;
+  sccp_push_ssa(st, id);
+}
+static void sccp_eval_phi(Sccp *st, uint32_t b, uint32_t id) {
+  Ssa *s = st->s;
+  const SsaValue *v = &s->values[id];
+  if (v->dead || v->cls != SC_INT) { sccp_set(st, id, SCCP_OVERDEF, 0); return; }
+  const SsaBlock *blk = &s->blocks[b];
+  uint32_t cnt = ssa_val_count(s, v);
+  if (cnt != blk->preds.count) { sccp_set(st, id, SCCP_OVERDEF, 0); return; }
+  const uint32_t *list = s->lists + ssa_val_list(s, v);
+  uint32_t pb = st->pred_base[b];
+  uint8_t acc = SCCP_TOP;
+  uint64_t av = 0;
+  for (uint32_t p = 0; p < cnt; ++p) {
+    if (!st->edge_exec[pb + p]) continue;
+    int32_t op = (int32_t)list[p];
+    if (op == (int32_t)id) continue;
+    if (op < 0 || (uint32_t)op >= st->vc) { acc = SCCP_OVERDEF; break; }
+    uint8_t ol = st->lat[op];
+    if (ol == SCCP_TOP) continue;
+    if (ol == SCCP_OVERDEF) { acc = SCCP_OVERDEF; break; }
+    if (acc == SCCP_TOP) { acc = SCCP_CONST; av = st->cval[op]; }
+    else if (av != st->cval[op]) { acc = SCCP_OVERDEF; break; }
+  }
+  if (acc != SCCP_TOP) sccp_set(st, id, acc, av);
+}
+static void sccp_eval_val(Sccp *st, uint32_t b, uint32_t id) {
+  Ssa *s = st->s;
+  const SsaValue *v = &s->values[id];
+  if (v->dead) return;
+  if (v->op == SO_PHI) { sccp_eval_phi(st, b, id); return; }
+  if (v->cls != SC_INT) { sccp_set(st, id, SCCP_OVERDEF, 0); return; }
+  if (v->op == SO_CONST) { sccp_set(st, id, SCCP_CONST, (uint64_t)ssa_aux(s, v)); return; }
+  if (v->op == SO_COPY) {
+    if (v->a >= 0 && (uint32_t)v->a < st->vc) {
+      if (st->lat[v->a] != SCCP_TOP) sccp_set(st, id, st->lat[v->a], st->cval[v->a]);
+    } else sccp_set(st, id, SCCP_OVERDEF, 0);
+    return;
+  }
+  if (v->op == SO_SELECT) {
+    int32_t a = v->a, b_id = v->b, c_id = v->c;
+    if (a < 0 || b_id < 0 || c_id < 0 || (uint32_t)a >= st->vc || (uint32_t)b_id >= st->vc || (uint32_t)c_id >= st->vc) {
+      sccp_set(st, id, SCCP_OVERDEF, 0); return;
+    }
+    if (b_id == c_id) {
+      if (st->lat[b_id] != SCCP_TOP) sccp_set(st, id, st->lat[b_id], st->cval[b_id]);
+      return;
+    }
+    uint8_t la = st->lat[a];
+    if (la == SCCP_CONST) {
+      int32_t pick = st->cval[a] ? b_id : c_id;
+      if (st->lat[pick] != SCCP_TOP) sccp_set(st, id, st->lat[pick], st->cval[pick]);
+      return;
+    }
+    if (la == SCCP_OVERDEF) {
+      uint8_t lb = st->lat[b_id], lc = st->lat[c_id];
+      if (lb == SCCP_CONST && lc == SCCP_CONST && st->cval[b_id] == st->cval[c_id])
+        sccp_set(st, id, SCCP_CONST, st->cval[b_id]);
+      else if (lb == SCCP_OVERDEF || lc == SCCP_OVERDEF || (lb == SCCP_CONST && lc == SCCP_CONST))
+        sccp_set(st, id, SCCP_OVERDEF, 0);
+    }
+    return;
+  }
+  /* Unary integer ops */
+  if (v->op == SO_NEG || v->op == SO_NOT || v->op == SO_BSWAP || v->op == SO_EXT) {
+    if (v->a < 0 || (uint32_t)v->a >= st->vc) { sccp_set(st, id, SCCP_OVERDEF, 0); return; }
+    uint8_t la = st->lat[v->a];
+    if (la == SCCP_TOP) return;
+    if (la == SCCP_OVERDEF) { sccp_set(st, id, SCCP_OVERDEF, 0); return; }
+    uint64_t x = st->cval[v->a], r = 0;
+    if (v->op == SO_NEG) r = 0 - x;
+    else if (v->op == SO_NOT) r = ~x;
+    else if (v->op == SO_BSWAP) r = ssa_aux(s, v) == 64 ? __builtin_bswap64(x) : (uint64_t)__builtin_bswap32((uint32_t)x);
+    else r = ssa_extend(x, (unsigned)ssa_aux(s, v), ssa_aux2(s, v) != 0);
+    sccp_set(st, id, SCCP_CONST, r);
+    return;
+  }
+  /* Binary integer ops */
+  switch (v->op) {
+  case SO_ADD: case SO_SUB: case SO_MUL: case SO_AND: case SO_OR: case SO_XOR:
+  case SO_SHL: case SO_SHR: case SO_SAR: case SO_CMP:
+  case SO_ADDO: case SO_SUBO: case SO_MULO: case SO_DIV: case SO_REM: {
+    if (v->a < 0 || v->b < 0 || (uint32_t)v->a >= st->vc || (uint32_t)v->b >= st->vc) {
+      sccp_set(st, id, SCCP_OVERDEF, 0); return;
+    }
+    uint8_t la = st->lat[v->a], lb = st->lat[v->b];
+    /* Absorbing / identity laws for pure ops */
+    if (v->op == SO_AND && ((la == SCCP_CONST && st->cval[v->a] == 0) || (lb == SCCP_CONST && st->cval[v->b] == 0))) {
+      sccp_set(st, id, SCCP_CONST, 0); return;
+    }
+    if (v->op == SO_MUL && ((la == SCCP_CONST && st->cval[v->a] == 0) || (lb == SCCP_CONST && st->cval[v->b] == 0))) {
+      sccp_set(st, id, SCCP_CONST, 0); return;
+    }
+    if (v->op == SO_OR && ((la == SCCP_CONST && st->cval[v->a] == UINT64_MAX) || (lb == SCCP_CONST && st->cval[v->b] == UINT64_MAX))) {
+      sccp_set(st, id, SCCP_CONST, UINT64_MAX); return;
+    }
+    if (v->a == v->b && (v->op == SO_SUB || v->op == SO_XOR)) {
+      sccp_set(st, id, SCCP_CONST, 0); return;
+    }
+    if (v->a == v->b && v->op == SO_CMP) {
+      sccp_set(st, id, SCCP_CONST, ssa_condition_holds((Cond)v->cond, 0, 0)); return;
+    }
+    if (la == SCCP_OVERDEF || lb == SCCP_OVERDEF) { sccp_set(st, id, SCCP_OVERDEF, 0); return; }
+    if (la == SCCP_TOP || lb == SCCP_TOP) return;
+    uint64_t x = st->cval[v->a], y = st->cval[v->b], r = 0;
+    bool ok = true;
+    switch (v->op) {
+    case SO_ADD: r = x + y; break;
+    case SO_SUB: r = x - y; break;
+    case SO_MUL: r = x * y; break;
+    case SO_AND: r = x & y; break;
+    case SO_OR: r = x | y; break;
+    case SO_XOR: r = x ^ y; break;
+    case SO_SHL: if (y < 64) r = x << y; else ok = false; break;
+    case SO_SHR: if (y < 64) r = x >> y; else ok = false; break;
+    case SO_SAR: if (y < 64) r = (uint64_t)((int64_t)x >> y); else ok = false; break;
+    case SO_CMP: r = ssa_condition_holds((Cond)v->cond, x, y); break;
+    case SO_ADDO: {
+      if (ssa_aux2(s, v)) {
+        int64_t sr;
+        if (!__builtin_add_overflow((int64_t)x, (int64_t)y, &sr)) r = (uint64_t)sr;
+        else ok = false;
+      } else {
+        if (!__builtin_add_overflow(x, y, &r)) {} else ok = false;
+      }
+      break;
+    }
+    case SO_SUBO: {
+      if (ssa_aux2(s, v)) {
+        int64_t sr;
+        if (!__builtin_sub_overflow((int64_t)x, (int64_t)y, &sr)) r = (uint64_t)sr;
+        else ok = false;
+      } else {
+        if (!__builtin_sub_overflow(x, y, &r)) {} else ok = false;
+      }
+      break;
+    }
+    case SO_MULO: {
+      if (ssa_aux2(s, v)) {
+        int64_t sr;
+        if (!__builtin_mul_overflow((int64_t)x, (int64_t)y, &sr)) r = (uint64_t)sr;
+        else ok = false;
+      } else {
+        if (!__builtin_mul_overflow(x, y, &r)) {} else ok = false;
+      }
+      break;
+    }
+    case SO_DIV:
+      if (!y || (ssa_aux2(s, v) && (int64_t)x == INT64_MIN && (int64_t)y == -1)) ok = false;
+      else r = ssa_aux2(s, v) ? (uint64_t)((int64_t)x / (int64_t)y) : x / y;
+      break;
+    case SO_REM:
+      if (!y || (ssa_aux2(s, v) && (int64_t)x == INT64_MIN && (int64_t)y == -1)) ok = false;
+      else r = ssa_aux2(s, v) ? (uint64_t)((int64_t)x % (int64_t)y) : x % y;
+      break;
+    default: ok = false; break;
+    }
+    sccp_set(st, id, ok ? SCCP_CONST : SCCP_OVERDEF, r);
+    return;
+  }
+  default:
+    sccp_set(st, id, SCCP_OVERDEF, 0);
+    return;
+  }
+}
+static void sccp_mark_edge(Sccp *st, uint32_t from, uint32_t to) {
+  Ssa *s = st->s;
+  if (to >= s->block_count) return;
+  SsaBlock *tb = &s->blocks[to];
+  if (!tb->reachable) return;
+  uint32_t pb = st->pred_base[to];
+  bool newly_exec = false;
+  for (uint32_t p = 0; p < tb->preds.count; ++p) {
+    if (tb->preds.items[p] == from && !st->edge_exec[pb + p]) {
+      st->edge_exec[pb + p] = 1;
+      newly_exec = true;
+    }
+  }
+  if (!st->block_exec[to]) {
+    st->block_exec[to] = 1;
+    st->cfg_work[st->cfg_tail++] = to;
+  } else if (newly_exec) {
+    SSA_FOR_VAL(s, tb, vid) {
+      if (s->values[vid].op != SO_PHI) break;
+      sccp_eval_phi(st, to, (uint32_t)vid);
+    }
+  }
+}
+static void sccp_visit_term(Sccp *st, uint32_t b) {
+  Ssa *s = st->s;
+  SsaBlock *blk = &s->blocks[b];
+  if (blk->kind == SB_PLAIN) {
+    sccp_mark_edge(st, b, blk->succ[0]);
+  } else if (blk->kind == SB_IF) {
+    int32_t ctrl = blk->control;
+    if (ctrl >= 0 && (uint32_t)ctrl < st->vc) {
+      uint8_t lc = st->lat[ctrl];
+      if (lc == SCCP_CONST) {
+        sccp_mark_edge(st, b, blk->succ[st->cval[ctrl] ? 0 : 1]);
+        return;
+      }
+      if (lc == SCCP_TOP) return;
+    }
+    sccp_mark_edge(st, b, blk->succ[0]);
+    sccp_mark_edge(st, b, blk->succ[1]);
+  } else if (blk->kind == SB_SWITCH) {
+    int32_t ctrl = blk->control;
+    uint64_t min_bits = 0;
+    if (ctrl >= 0 && (uint32_t)ctrl < st->vc) {
+      uint8_t lc = st->lat[ctrl];
+      if (lc == SCCP_TOP) return;
+      if (lc == SCCP_CONST && blk->control2 >= 0 && ssa_is_const(s, blk->control2, &min_bits)) {
+        uint64_t slot = st->cval[ctrl] - min_bits;
+        uint32_t entries = s->lists[blk->table + 1];
+        uint32_t target = slot < entries ? s->lists[blk->table + 3 + slot] : s->lists[blk->table + 2];
+        sccp_mark_edge(st, b, target);
+        return;
+      }
+    }
+    uint32_t ns = ssa_successors(s, blk);
+    for (uint32_t k = 0; k < ns; ++k) sccp_mark_edge(st, b, ssa_successor(s, blk, k));
+  }
+}
+bool ssa_sccp(Ssa *s, const uint32_t *order, uint32_t n) {
+  if (n <= 1 || !s->value_count) return false;
+  SsaMark mark = ssa_mark(s);
+  uint32_t vc = s->value_count, bc = s->block_count;
+  uint32_t total_preds = 0;
+  for (uint32_t i = 0; i < n; ++i) total_preds += s->blocks[order[i]].preds.count;
+  uint32_t *pred_base = ssa_temp_zero(s, (size_t)bc * sizeof(uint32_t));
+  uint8_t *edge_exec = ssa_temp_zero(s, (size_t)(total_preds ? total_preds : 1));
+  uint8_t *block_exec = ssa_temp_zero(s, (size_t)bc);
+  uint8_t *lat = ssa_temp_zero(s, (size_t)vc);
+  uint64_t *cval = ssa_temp(s, (size_t)vc * sizeof(uint64_t));
+  uint32_t *cfg_work = ssa_temp(s, ((size_t)n + 1) * sizeof(uint32_t));
+  uint32_t *ssa_work = ssa_temp(s, ((size_t)vc * 2 + 2) * sizeof(uint32_t));
+  uint8_t *in_ssa_work = ssa_temp_zero(s, (size_t)vc);
+  uint32_t *use_off = ssa_temp_zero(s, ((size_t)vc + 1) * sizeof(uint32_t));
+  if (!pred_base || !edge_exec || !block_exec || !lat || !cval || !cfg_work || !ssa_work || !in_ssa_work || !use_off) {
+    ssa_rewind(s, mark);
+    return false;
+  }
+  /* Build predecessor offsets and sparse def-use graph in two linear passes. */
+  uint32_t pcur = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    uint32_t b = order[i];
+    SsaBlock *blk = &s->blocks[b];
+    pred_base[b] = pcur;
+    pcur += blk->preds.count;
+    SSA_FOR_VAL(s, blk, vid) {
+      SsaValue *v = &s->values[vid];
+      v->block = b;
+      if (v->dead) continue;
+      if (v->op == SO_PHI) {
+        const uint32_t *list = s->lists + ssa_val_list(s, v);
+        for (uint32_t p = 0; p < ssa_val_count(s, v); ++p)
+          if (list[p] < vc && list[p] != (uint32_t)vid) ++use_off[list[p] + 1];
+      } else if (v->cls == SC_INT && ssa_op_info[v->op].arg_kind == SSA_OP_ARG_ABC) {
+        if (v->a >= 0 && (uint32_t)v->a < vc) ++use_off[v->a + 1];
+        if (v->b >= 0 && (uint32_t)v->b < vc) ++use_off[v->b + 1];
+        if (v->c >= 0 && (uint32_t)v->c < vc) ++use_off[v->c + 1];
+      }
+    }
+    if ((blk->kind == SB_IF || blk->kind == SB_SWITCH) && blk->control >= 0 && (uint32_t)blk->control < vc)
+      ++use_off[blk->control + 1];
+  }
+  for (uint32_t v = 0; v < vc; ++v) use_off[v + 1] += use_off[v];
+  uint32_t total_uses = use_off[vc];
+  uint32_t *uses = ssa_temp(s, ((size_t)total_uses + 1) * sizeof(uint32_t));
+  uint32_t *use_cur = ssa_temp(s, ((size_t)vc + 1) * sizeof(uint32_t));
+  if (!uses || !use_cur) { ssa_rewind(s, mark); return false; }
+  memcpy(use_cur, use_off, ((size_t)vc + 1) * sizeof(uint32_t));
+  for (uint32_t i = 0; i < n; ++i) {
+    uint32_t b = order[i];
+    SsaBlock *blk = &s->blocks[b];
+    SSA_FOR_VAL(s, blk, vid) {
+      SsaValue *v = &s->values[vid];
+      v->block = b;
+      if (v->dead) continue;
+      if (v->op == SO_PHI) {
+        const uint32_t *list = s->lists + ssa_val_list(s, v);
+        for (uint32_t p = 0; p < ssa_val_count(s, v); ++p)
+          if (list[p] < vc && list[p] != (uint32_t)vid) uses[use_cur[list[p]]++] = (uint32_t)vid;
+      } else if (v->cls == SC_INT && ssa_op_info[v->op].arg_kind == SSA_OP_ARG_ABC) {
+        if (v->a >= 0 && (uint32_t)v->a < vc) uses[use_cur[v->a]++] = (uint32_t)vid;
+        if (v->b >= 0 && (uint32_t)v->b < vc) uses[use_cur[v->b]++] = (uint32_t)vid;
+        if (v->c >= 0 && (uint32_t)v->c < vc) uses[use_cur[v->c]++] = (uint32_t)vid;
+      }
+    }
+    if ((blk->kind == SB_IF || blk->kind == SB_SWITCH) && blk->control >= 0 && (uint32_t)blk->control < vc)
+      uses[use_cur[blk->control]++] = vc + b;
+  }
+  Sccp st = {
+    .s = s, .vc = vc, .lat = lat, .cval = cval,
+    .block_exec = block_exec, .pred_base = pred_base, .edge_exec = edge_exec,
+    .cfg_work = cfg_work, .cfg_head = 0, .cfg_tail = 0,
+    .ssa_work = ssa_work, .ssa_head = 0, .ssa_tail = 0, .in_ssa_work = in_ssa_work
+  };
+  block_exec[order[0]] = 1;
+  cfg_work[st.cfg_tail++] = order[0];
+  while (st.cfg_head < st.cfg_tail || st.ssa_head < st.ssa_tail) {
+    while (st.cfg_head < st.cfg_tail) {
+      uint32_t b = cfg_work[st.cfg_head++];
+      SsaBlock *blk = &s->blocks[b];
+      SSA_FOR_VAL(s, blk, vid) sccp_eval_val(&st, b, (uint32_t)vid);
+      sccp_visit_term(&st, b);
+    }
+    while (st.ssa_head < st.ssa_tail) {
+      uint32_t id = ssa_work[st.ssa_head++];
+      in_ssa_work[id] = 0;
+      for (uint32_t u = use_off[id], ue = use_off[id + 1]; u < ue; ++u) {
+        uint32_t target = uses[u];
+        if (target >= vc) {
+          uint32_t tb = target - vc;
+          if (block_exec[tb]) sccp_visit_term(&st, tb);
+        } else {
+          uint32_t tb = s->values[target].block;
+          if (tb < bc && block_exec[tb]) sccp_eval_val(&st, tb, target);
+        }
       }
     }
   }
+  /* Materialize folded constants, dead proven checks, and constant branches. */
+  bool changed = false;
+  for (uint32_t i = 0; i < n; ++i) {
+    uint32_t b = order[i];
+    if (!block_exec[b]) continue;
+    SsaBlock *blk = &s->blocks[b];
+    /* Find insertion point right after all surviving SO_PHIs so any folded
+       SO_PHI converted to SO_CONST never sits before a remaining SO_PHI. */
+    int32_t first_non_phi = blk->first_val;
+    while (first_non_phi >= 0 && s->values[first_non_phi].op == SO_PHI)
+      first_non_phi = s->val_links[first_non_phi].next;
+    SSA_FOR_VAL_SAFE(s, blk, vid, nxt) {
+      uint32_t id = (uint32_t)vid;
+      SsaValue *v = &s->values[id];
+      if (v->dead) continue;
+      if (v->op == SO_CHECK && v->a >= 0 && v->b >= 0 &&
+          (uint32_t)v->a < vc && (uint32_t)v->b < vc &&
+          lat[v->a] == SCCP_CONST && lat[v->b] == SCCP_CONST &&
+          ssa_condition_holds((Cond)v->cond, cval[v->a], cval[v->b])) {
+        v->dead = true;
+        ssa_block_unlink(s, b, id);
+        changed = true;
+        continue;
+      }
+      if (lat[id] != SCCP_CONST || v->op == SO_CONST) continue;
+      bool was_phi = v->op == SO_PHI;
+      v->op = SO_CONST;
+      v->cls = SC_INT;
+      v->a = v->b = v->c = -1;
+      v->effect = false;
+      ssa_set_val_count(s, v, 0);
+      ssa_set_aux(s, v, (int64_t)cval[id]);
+      ssa_set_aux2(s, v, 0);
+      if (was_phi) {
+        ssa_block_unlink(s, b, id);
+        if (first_non_phi >= 0) ssa_block_insert_before(s, b, first_non_phi, id);
+        else ssa_block_append(s, b, id);
+      }
+      changed = true;
+    }
+    if (blk->kind == SB_IF && blk->control >= 0 && (uint32_t)blk->control < vc && lat[blk->control] == SCCP_CONST) {
+      uint32_t keep = blk->succ[cval[blk->control] ? 0 : 1];
+      uint32_t drop = blk->succ[cval[blk->control] ? 1 : 0];
+      blk->kind = SB_PLAIN; blk->succ[0] = keep; blk->succ[1] = UINT32_MAX; blk->control = -1;
+      s->cfg_dirty = true;
+      if (drop != keep) ssa_drop_pred(s, drop, b);
+      else {
+        /* Both edges reached keep: remove one duplicate predecessor entry. */
+        SsaBlock *tb = &s->blocks[keep];
+        for (uint32_t p = tb->preds.count; p-- > 0;) {
+          if (tb->preds.items[p] != b) continue;
+          ssa_drop_pred_edge(s, keep, p);
+          break;
+        }
+      }
+      changed = true;
+    } else if (blk->kind == SB_SWITCH && blk->control >= 0 && (uint32_t)blk->control < vc && lat[blk->control] == SCCP_CONST) {
+      uint64_t min_bits = 0;
+      if (blk->control2 >= 0 && ssa_is_const(s, blk->control2, &min_bits)) {
+        uint64_t slot = cval[blk->control] - min_bits;
+        uint32_t entries = s->lists[blk->table + 1];
+        uint32_t keep = slot < entries ? s->lists[blk->table + 3 + slot] : s->lists[blk->table + 2];
+        uint32_t ns = ssa_successors(s, blk);
+        for (uint32_t k = 0; k < ns; ++k) {
+          uint32_t t = ssa_successor(s, blk, k);
+          if (t != keep) ssa_drop_pred(s, t, b);
+        }
+        blk->kind = SB_PLAIN; blk->succ[0] = keep; blk->succ[1] = UINT32_MAX;
+        blk->control = blk->control2 = -1;
+        s->cfg_dirty = true;
+        changed = true;
+      }
+    }
+  }
+  ssa_rewind(s, mark);
   return changed;
 }
 

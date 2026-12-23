@@ -1441,14 +1441,6 @@ static bool ssa_fact_index(Ssa *s, const uint32_t *order, uint32_t n) {
   s->fact_value_count = values;
   return true;
 }
-Cond ssa_negate(Cond c) { return (Cond)(c ^ 1); }
-Cond ssa_swap(Cond c) {
-  switch (c) {
-  case CC_B: return CC_A; case CC_A: return CC_B; case CC_BE: return CC_AE; case CC_AE: return CC_BE;
-  case CC_L: return CC_G; case CC_G: return CC_L; case CC_LE: return CC_GE; case CC_GE: return CC_LE;
-  default: return c;
-  }
-}
 static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, uint64_t *hi, unsigned depth);
 /* The result depends on the depth through the recursion limit, so the memo
    keys on it too and returns exactly what the computation would. */
