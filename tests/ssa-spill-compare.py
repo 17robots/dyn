@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
-#include "backend/compiler.c"
+#include "backend/ssa_emit_x86.c"
 #include <sys/mman.h>
 #define abort() do { fprintf(stderr,"spill comparison failed at line %d\n",__LINE__); __builtin_abort(); } while(0)
 
@@ -92,7 +92,16 @@ def main():
         (work/'compare.c').write_text(HARNESS)
         subprocess.run([*cc, '-std=c11', '-D_GNU_SOURCE', '-D_POSIX_C_SOURCE=200809L', '-O1',
                         '-ffunction-sections', '-fdata-sections', '-I'+str(ROOT/'src'),
-                        str(work/'compare.c'), '-Wl,--gc-sections', '-pthread', '-lm',
+                        str(work/'compare.c'),
+                        str(ROOT/'src/backend/isa.c'),
+                        str(ROOT/'src/backend/driver.c'),
+                        str(ROOT/'src/backend/ssa_regalloc.c'),
+                        str(ROOT/'src/backend/ssa_opt.c'),
+                        str(ROOT/'src/backend/ssa_mem.c'),
+                        str(ROOT/'src/backend/ssa_build.c'),
+                        str(ROOT/'src/backend/ssa_loop.c'),
+                        str(ROOT/'src/backend/ssa_driver.c'),
+                        '-Wl,--gc-sections', '-pthread', '-lm',
                         '-o', str(work/'compare')], check=True, timeout=120)
         subprocess.run([str(work/'compare')], check=True, timeout=20)
     print('PASS SSA spill compare: 240 forms, 34560 executable flag checks')

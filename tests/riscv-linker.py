@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-riscv-linker-') as directory:
     work = Path(directory)
     (work/'driver.c').write_text(DRIVER)
     subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-Wall', '-Wextra', '-Werror',
-                    '-I'+str(ROOT/'src'), str(work/'driver.c'), str(ROOT/'src/link_elf.c'),
+                    '-I'+str(ROOT/'src'), str(work/'driver.c'), str(ROOT/'src/link_elf.c'), str(ROOT/'src/link_script.c'),
                     '-o', str(work/'link')], check=True)
     for name, source in [('static', STATIC), ('dynamic', DYNAMIC), ('library', LIBRARY)]:
         (work/(name+'.S')).write_text(source)

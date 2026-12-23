@@ -636,7 +636,7 @@ bool dyn_module_member_gap(const DynContext *context, const char *directory, con
   dyn_sources_free(&sources);
   return found;
 }
-#include "prelude.inc"
+#include "prelude_data.h"
 static const char instrumentation_prelude[] =
     "extern fn dyn_race_read \"dyn_race_read\"(address: u64, size: u64)\n"
     "extern fn dyn_race_write \"dyn_race_write\"(address: u64, size: u64)\n"
@@ -684,8 +684,8 @@ static bool source_mentions_region(const char *text, size_t len) {
 }
 static size_t compiler_prelude_length(void) {
   size_t total = 0;
-  for (size_t i = 0; i < sizeof(compiler_prelude) / sizeof(*compiler_prelude); ++i)
-    total += strlen(compiler_prelude[i]);
+  for (size_t i = 0; i < dyn_compiler_prelude_count; ++i)
+    total += strlen(dyn_compiler_prelude[i]);
   return total;
 }
 static int sources_merge_impl(DynSources *sources, bool move_owned, const char *module_name,
@@ -740,9 +740,9 @@ static int sources_merge_impl(DynSources *sources, bool move_owned, const char *
   size_t at = 0;
   if (prelude) {
     if (reflection) {
-      for (size_t i = 0; i < sizeof(compiler_prelude) / sizeof(*compiler_prelude); ++i) {
-        size_t n = strlen(compiler_prelude[i]);
-        memcpy(out->text + at, compiler_prelude[i], n);
+      for (size_t i = 0; i < dyn_compiler_prelude_count; ++i) {
+        size_t n = strlen(dyn_compiler_prelude[i]);
+        memcpy(out->text + at, dyn_compiler_prelude[i], n);
         at += n;
       }
     }

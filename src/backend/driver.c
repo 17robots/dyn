@@ -1,288 +1,13 @@
 /* Native x86-64 and AArch64 Linux ELF emitter for checked Dyn IR (debug builds). */
-#include "frontend.h"
-#include "ir.h"
-#include "dyn_location.h"
-#include "dyn_timing.h"
-#include "elf64.h"
-#include "dyn_hash.h"
-#include "dyn_pool.h"
-#include "elf_class.h"
-#include "board.h"
-#include "profile.h"
-#include <stddef.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <pthread.h>
-#include <stdatomic.h>
-#include <unistd.h>
-#include "output.h"
-#include "dwarf.h"
-#include "native_cpu.h"
-#include "asm.h"
-
-/* Per-section and per-object byte bound; buffers grow on demand up to it. */
-#define LIMIT (1024u * 1024u * 1024u)
-/* Fixed per-object capacities; exceeding one fails emission explicitly. */
-#define MAX_LOCALS 65536
-/* Functions and globals in one object. Relocations name shard placeholders
-   from SHARD_RUNTIME_SYMBOL (0x3f000000) up, so symbols stay well below. */
-#define SYMBOL_LIMIT (1u << 28)
-#define MAX_SCRATCH (1u << 23) /* frame eightbytes: 64 MiB */
-#define MAX_AGGREGATE (1u << 26) /* 64 MiB aggregate bound */
-#define MAX_LAYOUT (UINT32_MAX - 15u) /* Sparse heap layouts; frame limits remain separate. */
-#define MAX_NODES (1u << 22)
-/* Recursion bound for expressions, statements and types; matches the syntax depth limit. */
-#define MAX_DEPTH 1024
-#define MAX_DEFERS 4096
-typedef struct { unsigned char *data; size_t n, capacity; bool failed; } Bytes;
-/* Ensures capacity for total bytes; failure marks the buffer. */
-static bool reserve(Bytes *b, size_t total) {
-  if (total <= b->capacity) return true;
-  if (b->failed || total > LIMIT) { b->failed = true; return false; }
-  size_t capacity = b->capacity ? b->capacity : 65536;
-  while (capacity < total) capacity = capacity > LIMIT / 2 ? LIMIT : capacity * 2;
-  unsigned char *data = realloc(b->data, capacity);
-  if (!data) { b->failed = true; return false; }
-  b->data = data; b->capacity = capacity;
-  return true;
-}
-/* Aggregate per-function worker timings; disabled builds do not read clocks. */
-static double backend_timing(const DynContext *context, struct timespec *start) {
-  if (!context->timings) return 0;
-  struct timespec now = dyn_timing_start(context);
-  double ms = (now.tv_sec - start->tv_sec) * 1000.0 + (now.tv_nsec - start->tv_nsec) / 1000000.0;
-  *start = now;
-  return ms;
-}
+#include "backend_internal.h"
 static const char *const runtime_names[] = {"dyn_panic", "dyn_trace_start", "dyn_trace_pop", "dyn_unwind_set", "dyn_unwind_link", "dyn_unwind_unlink", "dyn_unwind_continue", "fmod", "fmodf", "dyn_syscall6", "__chkstk", "dyn_check_failed",
   "dyn_rv32_divide", "dyn_rv32_multiply", "dyn_rv32_int_to_float", "dyn_rv32_float_to_int", "dyn_stack_overflow",
   "dyn_soft_f32_add", "dyn_soft_f32_sub", "dyn_soft_f32_mul", "dyn_soft_f32_div", "dyn_soft_f32_rem", "dyn_soft_f32_eq", "dyn_soft_f32_ne", "dyn_soft_f32_lt", "dyn_soft_f32_le", "dyn_soft_f32_gt", "dyn_soft_f32_ge", "dyn_soft_f32_unordered", "dyn_soft_i64_to_f32", "dyn_soft_f32_to_i64", "dyn_soft_u64_to_f32", "dyn_soft_f32_to_u64", "dyn_soft_f64_add", "dyn_soft_f64_sub", "dyn_soft_f64_mul", "dyn_soft_f64_div", "dyn_soft_f64_rem", "dyn_soft_f64_eq", "dyn_soft_f64_ne", "dyn_soft_f64_lt", "dyn_soft_f64_le", "dyn_soft_f64_gt", "dyn_soft_f64_ge", "dyn_soft_f64_unordered", "dyn_soft_i64_to_f64", "dyn_soft_f64_to_i64", "dyn_soft_u64_to_f64", "dyn_soft_f64_to_u64", "dyn_soft_f32_to_f64", "dyn_soft_f64_to_f32", "dyn_stack_limit", "__dyn_stack_limit", "dyn_profile_write", "_tls_index", "_tlv_bootstrap", "__stack_chk_fail", "__stack_chk_guard"};
 /* Thumb-2 names of the 32-bit helpers, in the same order. */
 static const char *const t32_runtime_names[] = {"dyn_t32_divide", "dyn_t32_multiply", "dyn_t32_int_to_float", "dyn_t32_float_to_int"};
-#define RUNTIME_COUNT 58
-enum { RUNTIME_CHKSTK = 10, RUNTIME_CHECK_FAILED = 11, RUNTIME_RV32_DIVIDE, RUNTIME_RV32_MULTIPLY,
-       RUNTIME_RV32_INT_TO_FLOAT, RUNTIME_RV32_FLOAT_TO_INT, RUNTIME_STACK_OVERFLOW,
-       RUNTIME_SOFT_F32_ADD, RUNTIME_SOFT_F32_SUB, RUNTIME_SOFT_F32_MUL, RUNTIME_SOFT_F32_DIV, RUNTIME_SOFT_F32_REM, RUNTIME_SOFT_F32_EQ, RUNTIME_SOFT_F32_NE, RUNTIME_SOFT_F32_LT, RUNTIME_SOFT_F32_LE, RUNTIME_SOFT_F32_GT, RUNTIME_SOFT_F32_GE, RUNTIME_SOFT_F32_UNORDERED, RUNTIME_SOFT_I64_TO_F32, RUNTIME_SOFT_F32_TO_I64, RUNTIME_SOFT_U64_TO_F32, RUNTIME_SOFT_F32_TO_U64, RUNTIME_SOFT_F64_ADD, RUNTIME_SOFT_F64_SUB, RUNTIME_SOFT_F64_MUL, RUNTIME_SOFT_F64_DIV, RUNTIME_SOFT_F64_REM, RUNTIME_SOFT_F64_EQ, RUNTIME_SOFT_F64_NE, RUNTIME_SOFT_F64_LT, RUNTIME_SOFT_F64_LE, RUNTIME_SOFT_F64_GT, RUNTIME_SOFT_F64_GE, RUNTIME_SOFT_F64_UNORDERED, RUNTIME_SOFT_I64_TO_F64, RUNTIME_SOFT_F64_TO_I64, RUNTIME_SOFT_U64_TO_F64, RUNTIME_SOFT_F64_TO_U64, RUNTIME_SOFT_F32_TO_F64, RUNTIME_SOFT_F64_TO_F32, RUNTIME_STACK_LIMIT,
-       RUNTIME_STACK_LIMIT_VALUE, RUNTIME_PROFILE_WRITE, RUNTIME_TLS_INDEX, RUNTIME_TLV_BOOTSTRAP,
-       RUNTIME_STACK_CHK_FAIL, RUNTIME_STACK_CHK_GUARD };
-_Static_assert(RUNTIME_STACK_CHK_GUARD + 1 == RUNTIME_COUNT, "runtime_names and its enum disagree");
-enum { SHNDX_TDATA = 0xff01, SHNDX_TBSS = 0xff02 };
 _Static_assert(sizeof(runtime_names) / sizeof(runtime_names[0]) == RUNTIME_COUNT, "runtime_names and RUNTIME_COUNT disagree");
-/* Check kinds pass to dyn_check_failed by number; runtime/support/support.dyn
-   names them in this order. */
-enum { GUARD_OVERFLOW, GUARD_DIVIDE, GUARD_DIVISION_OVERFLOW, GUARD_SHIFT, GUARD_FUNCTION, GUARD_NONNULL, GUARD_ALIGNED, GUARD_INDEX, GUARD_SLICE_ORDER, GUARD_SLICE_BOUNDS, GUARD_ENUM, GUARD_ENUM_TAG, GUARD_COUNT };
-typedef struct { DynType type; uint32_t offset; } ArrayPart;
-/* One register- or stack-passed piece of an argument. cls: GP index, 8 + FP
-   index, or -1 for the next eight-byte stack slot. offset/size locate the
-   bytes inside an aggregate; leaf is the scalar type of an array leaf. */
-typedef struct { uint32_t offset, size; int cls; DynType leaf; uint32_t stack; } AbiPart;
-typedef struct BackendContext_t {
-  Bytes text, rodata, globals_data, constants_data; /* globals_data tracks zero-fill size only. */
-  BackendDwarf *dwarf;
-  const DynSource *debug_source;
-  const DynLocationIndex *debug_locations;
-  Elf64_Rela *constant_relocations;
-  size_t constant_relocation_count, constant_relocation_capacity;
-  /* .data (Mach-O __DATA,__data): the initial bytes of mutable globals
-     whose initializer is constant, so they hold their value before any code
-     runs; and its relocations. global_data marks those globals (global_static is set too). */
-  Bytes data_image;
-  Elf64_Rela *data_relocations;
-  size_t data_relocation_count, data_relocation_capacity;
-  bool *global_data;
-  bool *global_rodata;
-  /* Thread-local storage (.tdata / .tbss; Mach-O __thread_data / __thread_bss;
-     COFF .tls). Only used on targets with OS TLS (!ctx->bare). */
-  Bytes tdata_image;
-  Elf64_Rela *tdata_relocations;
-  size_t tdata_relocation_count, tdata_relocation_capacity;
-  size_t tbss_size;
-  uint32_t tdata_align, tbss_align;
-  bool *global_tls;
-  bool *global_tdata;
-  /* A board's sections (DynBoardSection) for the program's own globals:
-     global_placed[i] is 1 + the section global i goes to, or 0. Each section
-     keeps its bytes and relocations like .data, and is NOBITS when no global
-     in it has a constant initializer. index is its ELF section. */
-  unsigned char *global_placed;
-  /* Runtime "none": the export fn the board enters at, which initializes
-     the program's globals first as main does; or SIZE_MAX. */
-  size_t entry_function;
-  struct {
-    const char *name;
-    Bytes image;
-    Elf64_Rela *relocations;
-    size_t relocation_count, relocation_capacity;
-    bool data;
-    unsigned index;
-    uint32_t align, name_offset;
-  } placed[64];
-  unsigned placed_count;
-  /* Per function or global, sized for the program by object_target_mode:
-     symbol_capacity is the larger count plus two (the initializer and the
-     DLL entry). */
-  size_t symbol_capacity;
-  bool *global_static;
-  bool *function_live;
-  bool *global_live;
-  unsigned char *expression_live; /* reachability's expression marks; null keeps all */
-  unsigned char *case_arm_live; /* reachability's case arm marks; null keeps all */
-  double ssa_build_ms, ssa_optimize_ms, ssa_allocate_ms, ssa_emit_ms, serialization_ms;
-  /* SSA preparations made ahead on worker threads, indexed by function, and
-     each IR string's first index with identical contents. */
-  struct SsaPrepared **ssa_prepared; size_t ssa_prepared_count;
-  struct SsaPipeline *ssa_pipeline;
-  struct SsaPool *ssa_pool; /* the pipeline's, while it runs */
-  uint32_t *literal_canonical;
-  uint32_t *constant_offsets;
-  Elf64_Rela *relocations;
-  size_t relocation_capacity;
-  size_t relocation_count, runtime_base, runtime_count;
-  unsigned *function_symbols, *global_symbols;
-  /* Production symbol policy: local bodies named like a foreign link name or exit/_exit get ".dyn". */
-  bool *function_suffixed;
-  unsigned initializer_symbol, initializer_flag_symbol, first_global, dll_entry_symbol;
-  bool shared;
-  bool runtime_support; /* Internal freestanding support-object compilation. */
-  unsigned runtime_index[RUNTIME_COUNT], stack_slots, frame_bytes;
-  /* Bare-metal stack checks (RISC-V and Thumb) read the limit from
-     dyn_stack_limit, a word the program defines weakly in .data with
-     bare_stack_limit as its value (a runtime or kernel may define it
-     instead), and a context switch stores the next stack's limit there.
-     bare_stack_limit is the board's default bottom plus 4 KiB headroom for
-     bounded assembly helpers, or 0 on hosted targets, which have no check.
-     stack_limit_global is 1 + the index of a foreign global the program
-     declares under that name, or 0. The board decides the rest:
-     bare_stack_checks is false for stack.check = "off" (the word then
-     starts at 0), and a stack reserved in the image, whose bottom only the
-     linker knows, starts the word at the symbol __dyn_stack_limit. */
-  uint64_t bare_stack_limit;
-  bool bare_stack_checks, stack_limit_relocated;
-  /* --no-float: no FP/SIMD register in generated code (copies and zero
-     fills use integer registers, no vector loops). */
-  bool no_float;
-  uint32_t stack_limit_global;
-  const DynIrProgram *active_ir;
-  /* Debug builds: stack traces walk frame pointers and look each return
-     address up in a table of function ranges and pc-to-line rows, which
-     the object carries in its constants (see trace_table_write). main hands
-     the table's header to dyn_trace_start; nothing runs per call. */
-  bool trace_table;
-  uint32_t trace_header; /* constants offset of {text start, table} */
-  /* --profile-generate (src/profile.h): counter c is 8 * c bytes into the
-     zero-fill symbol profile_symbol; profile_point[s] and profile_entry[f]
-     hold 1 + the first counter of statement s and of function f's entry.
-     main's return calls dyn_profile_write with the header at
-     profile_header in the constants (see profile_header_write). */
-  bool profile_generate;
-  unsigned profile_symbol;
-  uint32_t profile_header, profile_counters;
-  uint32_t *profile_point, *profile_entry, *profile_arm;
-  char *profile_layout;
-  size_t profile_layout_size;
-  unsigned trace_base_symbol; uint32_t trace_base_offset; /* the first traced function */
-  struct TraceRow { uint32_t pc, line; } *trace_rows;
-  size_t trace_row_count, trace_row_capacity, trace_row_mark;
-  struct TraceFunction { uint32_t start, end, row_first, row_count, name, name_length; } *trace_functions;
-  size_t trace_function_count, trace_function_capacity;
-  char *trace_names; size_t trace_names_size, trace_names_capacity;
-  /* Struct and array literals whose every field is constant are laid out in
-     the constants section once, after literals_symbol (see literal_offsets). */
-  unsigned literals_symbol;
-  /* Read-only byte strings already written, by content, so each is stored
-     once. Entries past a rolled-back end of rodata are ignored. */
-  struct StoredString { size_t offset; uint32_t length, hash; } *strings;
-  size_t string_capacity, string_count;
-  bool debug_mode, relocation_failed;
-  bool report; /* false: the caller selects another backend silently */
-  bool vectorize, optimization_remarks;
-  bool byte_fill; /* constant fills of global byte arrays become one fill */
-  bool bmi2; /* Host-selected flag-preserving variable shifts. */
-  bool sse41, fma, avx2; /* Selected x86 scalar/vector extensions. */
-  bool rv64;
-  bool rv32; /* RV32 pairs each 64-bit model register (rv32.inc) */
-  bool t32; /* Thumb-2 (ARMv7E-M) with the same 32-bit model (t32.inc) */
-  unsigned rv_anchor_count;
-  bool soft_float; /* Explicit software FP target or Thumb --no-float; independent of variadic ABI. */
-  bool soft_float_abi; /* The target's software FP calling convention (the ELF float ABI flag). */
-  bool a64; /* AArch64 encodings, relocations and ABI instead of x86-64 */
-  bool winarm64; /* Windows AArch64 calling convention and COFF objects. */
-  bool win64; /* x86-64 Windows: Microsoft x64 calling convention and COFF objects */
-  bool darwin; /* macOS: Apple's AAPCS64 variant and Mach-O objects */
-  uint8_t asm_kernel; /* AsmKernel: what an #asm system call writes */
-  unsigned unwind_frame_count; /* see unwind_frames */
-  unsigned arm_epilogue_count;
-  struct DwarfTypeEntry { DynType key; unsigned value; } *dwarf_types; /* open-addressed DynType -> DWARF id + 1 */
-  size_t dwarf_type_cap, dwarf_type_count;
-  size_t message_offsets[GUARD_COUNT], message_lengths[GUARD_COUNT];
-  uint32_t check_origin, message_origins[GUARD_COUNT], stub_origins[GUARD_COUNT];
-  /* Debug builds name the failing statement, so its line keys messages and stubs. */
-  uint32_t check_byte, message_bytes[GUARD_COUNT], stub_bytes[GUARD_COUNT];
-  /* Per function, the failure path of each runtime check is emitted once;
-     later checks of that kind branch to it. */
-  size_t guard_stubs[GUARD_COUNT];
-  /* x86-64 release builds start a function with loops on a 64-byte
-     boundary, so its loop headers align the same wherever it lands; the
-     driver's symbol starts after these padding bytes. */
-  unsigned ssa_entry_pad;
-  bool text_aligned_64; /* true when at least one function/loop used 64-byte alignment */
-  uint32_t text_align, rodata_align, bss_align, constants_align, data_align;
-  /* Set in an emission shard: a worker's private context, whose read-only
-     data goes to the shard's own list for the driver to place in order. */
-  struct SsaShard *shard;
-  size_t local_capacity;
-  /* ---- Arrays: per-node and per-local scratch, and outputs that start
-     empty. Emission shards (ssa_shard_new) copy every field above this
-     line and leave these zeroed, so they cost nothing until touched. ---- */
-  unsigned *symbol_remap; /* 2 * symbol_capacity + RUNTIME_COUNT */
-  Bytes cold_text;
-  Elf64_Rela *cold_relocations;
-  size_t cold_relocation_count, cold_relocation_capacity;
-  struct SsaColdPatch *cold_patches;
-  size_t cold_patch_count, cold_patch_capacity;
-  size_t *function_order;
-  size_t function_order_count;
-  /* Windows unwind data per function: text start, prologue bytes, frame
-     bytes, saved GP mask/base, saved XMM6-15 mask/base; symbol_capacity of
-     them. */
-  uint32_t (*unwind_frames)[5];
-  uint32_t (*arm_epilogues)[2]; /* frame index, text offset; 8 * symbol_capacity */
-  uint32_t *local_offsets;
-  size_t node_capacity;
-  /* Offset + 1 of each constant literal from literals_symbol, or 0. */
-  uint32_t *literal_offsets;
-  /* DWARF lexical scopes: [begin, end) text offsets per local; zero end means
-     the variable is visible in the whole function. */
-  size_t *local_scope_begin, *local_scope_end;
-  /* SSA DWARF location lists for the active function (!debug_mode). */
-  BackendDwarfLoc *local_locs;
-  size_t local_loc_used, local_loc_cap;
-  uint32_t *local_loc_first, *local_loc_count;
-  bool local_locs_active;
-  uint32_t *rv_anchors;
-} BackendContext;
-#define backend_report(ctx, ...) do { if ((ctx)->report) fprintf(stderr, __VA_ARGS__); } while (0)
-static void byte(BackendContext *ctx, unsigned x) {
-  if (ctx->text.n < ctx->text.capacity || reserve(&ctx->text, ctx->text.n + 1))
-    ctx->text.data[ctx->text.n++] = (unsigned char)x;
-}
-static void code(BackendContext *ctx, const unsigned char *p, size_t n) { while (n--) byte(ctx, *p++); }
-#define CODE(...) do { const unsigned char p[] = {__VA_ARGS__}; code(ctx, p, sizeof(p)); } while (0)
-static void word(BackendContext *ctx, uint32_t n) {
-  for (unsigned i = 0; i < 4; ++i) byte(ctx, n >> (8 * i));
-}
-static void immediate(BackendContext *ctx, uint64_t n) {
-  for (unsigned i = 0; i < 8; ++i) byte(ctx, (unsigned)(n >> (8 * i)));
-}
-static void patch_word(BackendContext *ctx, size_t offset, uint32_t n) {
-  if (offset > ctx->text.n || ctx->text.n - offset < 4) { ctx->text.failed = true; return; }
-  for (unsigned i = 0; i < 4; ++i) ctx->text.data[offset + i] = (unsigned char)(n >> (8 * i));
-}
-static uint64_t bytes_hash(const char *s, size_t length) {
-  return dyn_hash_bytes(UINT64_C(1469598103934665603), s, length);
-}
-static size_t literal_store(BackendContext *ctx, const char *s, size_t length);
+
+size_t literal_store(BackendContext *ctx, const char *s, size_t length);
 /* ---- Emission shards ----
 
    A pipeline worker emits a function into a context of its own whose text
@@ -292,26 +17,6 @@ static size_t literal_store(BackendContext *ctx, const char *s, size_t length);
    symbol; RISC-V anchors by their index in the shard. ssa_shard_merge gives
    each its place when the driver reaches the function, in the order serial
    emission would have used. */
-enum { SHARD_RUNTIME_SYMBOL = 0x3f000000u, SHARD_LITERAL_SYMBOL = 0x40000000u };
-#define SHARD_TAG (INT64_C(1) << 60)
-typedef struct SsaShard {
-  /* Strings to intern, or raw words placed at an alignment and never shared. */
-  struct SsaShardPiece { size_t at, length; uint32_t hash; uint16_t align; bool raw; } *pieces;
-  uint32_t piece_count, piece_capacity;
-  char *bytes; size_t byte_count, byte_capacity;
-  bool aligned_entry; /* the function starts on a SSA_LOOP_ENTRY_ALIGN boundary (ssa_aligned_entry) */
-  /* DWARF calls are the driver's: a worker records the function's frame
-     setup, line rows and epilogues, from its start, for it to replay. */
-  struct SsaShardRow { uint32_t pc, line, column; bool prologue_end; const char *path; } *rows;
-  uint32_t row_count, row_capacity;
-  uint32_t *epilogues; uint32_t epilogue_count, epilogue_capacity;
-  uint32_t prologue_pc;
-  uint32_t hot_length;
-  struct SsaColdPatch { uint32_t at, target, anchor, piece; uint8_t from_cold; } *cold_patches;
-  uint32_t cold_patch_count, cold_patch_capacity;
-} SsaShard;
-/* The rodata addend that names the start of piece. */
-static int64_t shard_tag(uint32_t piece) { return SHARD_TAG + ((int64_t)piece << 32); }
 static size_t shard_piece(BackendContext *ctx, const char *s, size_t length, uint32_t align, bool raw) {
   SsaShard *shard = ctx->shard;
   if (shard->piece_count == shard->piece_capacity) {
@@ -333,12 +38,12 @@ static size_t shard_piece(BackendContext *ctx, const char *s, size_t length, uin
   shard->byte_count += length;
   return (size_t)shard_tag(shard->piece_count++);
 }
-static bool tree_dwarf_prologue(BackendContext *ctx, size_t pc) {
+bool be_tree_dwarf_prologue(BackendContext *ctx, size_t pc) {
   if (!ctx->dwarf) return true;
   if (ctx->shard) { ctx->shard->prologue_pc = (uint32_t)pc; return true; }
   return backend_dwarf_prologue(ctx->dwarf, pc);
 }
-static bool tree_dwarf_epilogue(BackendContext *ctx, size_t pc) {
+bool be_tree_dwarf_epilogue(BackendContext *ctx, size_t pc) {
   if (!ctx->dwarf) return true;
   if (!ctx->shard) return backend_dwarf_epilogue(ctx->dwarf, pc);
   SsaShard *sh = ctx->shard;
@@ -364,7 +69,7 @@ static bool literal_rehash(BackendContext *ctx, size_t capacity) {
   free(ctx->strings); ctx->strings = grown; ctx->string_capacity = capacity;
   return true;
 }
-static size_t literal_hashed(BackendContext *ctx, const char *s, size_t length, uint32_t hash) {
+size_t literal_hashed(BackendContext *ctx, const char *s, size_t length, uint32_t hash) {
   if (!length) return 0;
   if (ctx->shard) return shard_piece(ctx, s, length, 1, false);
   if (2 * (ctx->string_count + 1) > ctx->string_capacity) {
@@ -391,12 +96,12 @@ static size_t literal_hashed(BackendContext *ctx, const char *s, size_t length, 
   }
   return at;
 }
-static size_t literal(BackendContext *ctx, const char *s, size_t length) {
+size_t literal(BackendContext *ctx, const char *s, size_t length) {
   if (!length) return 0;
   if (ctx->shard) return shard_piece(ctx, s, length, 1, false);
   return literal_hashed(ctx, s, length, (uint32_t)bytes_hash(s, length));
 }
-static size_t literal_store(BackendContext *ctx, const char *s, size_t length) {
+size_t literal_store(BackendContext *ctx, const char *s, size_t length) {
   size_t offset = ctx->rodata.n;
   if (length > LIMIT - ctx->rodata.n || !reserve(&ctx->rodata, ctx->rodata.n + length)) { ctx->rodata.failed = true; return 0; }
   if (length) memcpy(ctx->rodata.data + ctx->rodata.n, s, length);
@@ -404,13 +109,13 @@ static size_t literal_store(BackendContext *ctx, const char *s, size_t length) {
   return offset;
 }
 /* Raw words in read-only data at a 4-byte boundary, never shared. */
-static size_t rodata_words(BackendContext *ctx, const char *bytes, size_t length) {
+size_t rodata_words(BackendContext *ctx, const char *bytes, size_t length) {
   if (ctx->shard) return shard_piece(ctx, bytes, length, 4, true);
   static const char zeros[4] = {0};
   if (ctx->rodata.n & 3) literal_store(ctx, zeros, 4 - (ctx->rodata.n & 3));
   return literal_store(ctx, bytes, length);
 }
-static bool grow_relocations(Elf64_Rela **items, size_t *capacity) {
+bool grow_relocations(Elf64_Rela **items, size_t *capacity) {
   size_t next = *capacity ? *capacity * 2 : 4096;
   if (next > LIMIT / sizeof(Elf64_Rela)) return false;
   Elf64_Rela *grown = realloc(*items, next * sizeof(**items));
@@ -418,7 +123,7 @@ static bool grow_relocations(Elf64_Rela **items, size_t *capacity) {
   *items = grown; *capacity = next;
   return true;
 }
-static void relocate(BackendContext *ctx, unsigned symbol, unsigned type, int64_t addend) {
+void be_relocate(BackendContext *ctx, unsigned symbol, unsigned type, int64_t addend) {
   if (ctx->relocation_count == ctx->relocation_capacity &&
       !grow_relocations(&ctx->relocations, &ctx->relocation_capacity)) {
     ctx->relocation_failed = true; return;
@@ -426,23 +131,20 @@ static void relocate(BackendContext *ctx, unsigned symbol, unsigned type, int64_
   ctx->relocations[ctx->relocation_count++] = (Elf64_Rela){.r_offset = ctx->text.n,
       .r_info = ELF64_R_INFO(symbol, type), .r_addend = addend};
 }
-static void isa_call_symbol(BackendContext *ctx, unsigned symbol);
-static void r32_runtime_arguments(BackendContext *c, unsigned runtime);
-static void t32_runtime_arguments(BackendContext *c, unsigned runtime);
-static unsigned runtime_symbol(BackendContext *ctx, unsigned runtime) {
+unsigned be_runtime_symbol(BackendContext *ctx, unsigned runtime) {
   if (!ctx->runtime_index[runtime]) ctx->runtime_index[runtime] = (unsigned)(ctx->runtime_base + ctx->runtime_count++);
   return ctx->runtime_index[runtime];
 }
-static void runtime_call(BackendContext *ctx, unsigned runtime) {
+void be_runtime_call(BackendContext *ctx, unsigned runtime) {
   if (ctx->rv32) r32_runtime_arguments(ctx, runtime);
   if (ctx->t32) t32_runtime_arguments(ctx, runtime);
-  isa_call_symbol(ctx, runtime_symbol(ctx, runtime));
+  isa_call_symbol(ctx, be_runtime_symbol(ctx, runtime));
 }
-static bool unix_stack_hardening(const BackendContext *ctx) {
+bool be_unix_stack_hardening(const BackendContext *ctx) {
   return !ctx->win64 && !ctx->winarm64 && !ctx->bare_stack_limit &&
          !ctx->bare_stack_checks && !ctx->rv32 && !ctx->t32;
 }
-static bool type_has_array(const DynIrProgram *ir, DynType type, unsigned depth) {
+bool type_has_array(const DynIrProgram *ir, DynType type, unsigned depth) {
   if (depth > 32) return false;
   if (dyn_type_is_array(type)) return true;
   if (dyn_type_is_struct(type)) {
@@ -468,7 +170,7 @@ static bool type_has_array(const DynIrProgram *ir, DynType type, unsigned depth)
 /* Debug builds: code from pc on runs line, until the next row. A function's
    emission starts again from trace_row_mark, so a retried or abandoned
    emission leaves no rows behind. */
-static bool trace_row(BackendContext *ctx, size_t pc, unsigned line) {
+bool trace_row(BackendContext *ctx, size_t pc, unsigned line) {
   if (!ctx->trace_table) return true;
   if (ctx->trace_row_count > ctx->trace_row_mark) {
     struct TraceRow *last = &ctx->trace_rows[ctx->trace_row_count - 1];
@@ -485,31 +187,24 @@ static bool trace_row(BackendContext *ctx, size_t pc, unsigned line) {
   return true;
 }
 
-#include "a64.inc"
-#include "rv64.inc"
-#include "rv32.inc"
-#include "t32.inc"
-#include "isa.inc"
-#include "coff.inc"
-#include "macho.inc"
 static size_t align8(size_t n);
 static bool constant_relocation(BackendContext *ctx,uint32_t at,unsigned symbol,int64_t addend);
 /* Debug builds: main's first call is dyn_trace_start(&header). */
-static void trace_start_argument(BackendContext *ctx) {
+void trace_start_argument(BackendContext *ctx) {
   isa_local_address(ctx, ctx->rv64 || ctx->a64 || ctx->rv32 || ctx->t32 ? R_A : ctx->win64 ? R_C : R_DI,
                     ctx->literals_symbol, ctx->trace_header);
 }
 /* --profile-generate: dyn_profile_write(&header) as main returns. */
-static void profile_write_argument(BackendContext *ctx) {
+void profile_write_argument(BackendContext *ctx) {
   isa_local_address(ctx, ctx->rv64 || ctx->a64 ? R_A : R_DI, ctx->literals_symbol, ctx->profile_header);
 }
-static void trace_start_call(BackendContext *ctx) {
+void trace_start_call(BackendContext *ctx) {
   trace_start_argument(ctx);
-  runtime_call(ctx, 1);
+  be_runtime_call(ctx, 1);
 }
 /* Debug builds: function at [start, end) of .text, named "name (path:" in
    traces, with the rows emitted since trace_row_mark. */
-static const char *report_name(const DynIrFunction *f);
+const char *report_name(const DynIrFunction *f);
 static bool trace_function(BackendContext *ctx, const DynIrFunction *f, const DynSource *source,
                            const DynLocationIndex *locations, uint32_t start, unsigned symbol) {
   const char *path = "?"; unsigned line, column;
@@ -666,20 +361,20 @@ static bool trace_table_write(BackendContext *ctx) {
   return constant_relocation(ctx, ctx->trace_header, ctx->trace_base_symbol, 0) &&
          constant_relocation(ctx, ctx->trace_header + pointer, ctx->literals_symbol, (int64_t)at);
 }
-static bool signed_scalar(DynType type) {
+bool signed_scalar(DynType type) {
   return (type >= DYN_TYPE_I8 && type <= DYN_TYPE_I64) || type == DYN_TYPE_ISIZE;
 }
-static bool integer_type(DynType t) {
+bool integer_type(DynType t) {
   return (t >= DYN_TYPE_I8 && t <= DYN_TYPE_USIZE) || t == DYN_TYPE_BOOL;
 }
 /* Width of pointers and usize for the object being emitted. Each emission
    runs on one thread, so the width is per thread. */
-static _Thread_local unsigned backend_pointer_bits = 64;
+_Thread_local unsigned backend_pointer_bits = 64;
 /* Variadic argument classification for the call being lowered, per thread
    so SSA preparation can run on worker threads. */
-static _Thread_local bool backend_rv_variadic;
-static _Thread_local bool backend_winarm_variadic;
-static unsigned integer_bits(DynType t) {
+_Thread_local bool backend_rv_variadic;
+_Thread_local bool backend_winarm_variadic;
+unsigned integer_bits(DynType t) {
   if (t == DYN_TYPE_USIZE || t == DYN_TYPE_ISIZE) return backend_pointer_bits;
   switch (t) {
   case DYN_TYPE_BOOL: return 1;
@@ -691,7 +386,7 @@ static unsigned integer_bits(DynType t) {
 }
 /* Only literal integer trees are folded. Checked overflow remains in the
    emitter, preserving runtime guards and deferred cleanup. */
-static bool fold_integer(const DynIrProgram *ir, const DynIrExpr *e,
+bool fold_integer(const DynIrProgram *ir, const DynIrExpr *e,
                          uint64_t *value, unsigned depth) {
   if (depth > MAX_DEPTH || !integer_type(e->type)) return false;
   unsigned bits = integer_bits(e->type);
@@ -739,13 +434,13 @@ static bool fold_integer(const DynIrProgram *ir, const DynIrExpr *e,
   *value = result;
   return true;
 }
-static DynType storage_type(const DynIrProgram *ir, DynType t) {
+DynType storage_type(const DynIrProgram *ir, DynType t) {
   return dyn_type_is_enum(t) && t-DYN_TYPE_ENUM_BASE<ir->enum_count ? ir->enums[t-DYN_TYPE_ENUM_BASE].tag_type : t;
 }
-static bool payload_enum(const DynIrProgram *ir,DynType t) {
+bool payload_enum(const DynIrProgram *ir,DynType t) {
   return dyn_type_is_enum(t) && t-DYN_TYPE_ENUM_BASE<ir->enum_count && ir->enums[t-DYN_TYPE_ENUM_BASE].has_payload;
 }
-static bool raw_aggregate(const DynIrProgram *ir,DynType t) { return dyn_type_is_array(t)||dyn_type_is_simd(t)||payload_enum(ir,t); }
+bool raw_aggregate(const DynIrProgram *ir,DynType t) { return dyn_type_is_array(t)||dyn_type_is_simd(t)||payload_enum(ir,t); }
 static void normalize(BackendContext *ctx, DynType t) {
   if (payload_enum(ctx->active_ir,t)) return;
   t=storage_type(ctx->active_ir,t);
@@ -757,20 +452,20 @@ static uint64_t float_power_bits(bool f32, unsigned power, bool negative) {
   if (f32) return (uint64_t)(127 + power) << 23 | (uint64_t)negative << 31;
   return (uint64_t)(1023 + power) << 52 | (uint64_t)negative << 63;
 }
-static uint64_t float_cast_low(bool f32, DynType to) {
+uint64_t float_cast_low(bool f32, DynType to) {
   return signed_scalar(to) ? float_power_bits(f32, integer_bits(to) - 1, true) : 0;
 }
-static uint64_t float_cast_high(bool f32, DynType to) {
+uint64_t float_cast_high(bool f32, DynType to) {
   return float_power_bits(f32, integer_bits(to) - (signed_scalar(to) ? 1 : 0), false);
 }
-static uint64_t integer_minimum(DynType to) {
+uint64_t integer_minimum(DynType to) {
   return signed_scalar(to) ? ~UINT64_C(0) << (integer_bits(to) - 1) : 0;
 }
-static uint64_t integer_maximum(DynType to) {
+uint64_t integer_maximum(DynType to) {
   unsigned bits = integer_bits(to) - (signed_scalar(to) ? 1 : 0);
   return bits == 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
 }
-static unsigned memory_bits(DynType type) {
+unsigned memory_bits(DynType type) {
   if (dyn_type_is_pointer(type) || dyn_type_is_function(type) || type==DYN_TYPE_RAWPTR || type==DYN_TYPE_CSTR) return backend_pointer_bits;
   return type==DYN_TYPE_F32?32:integer_bits(type);
 }
@@ -782,12 +477,12 @@ static void load_memory(BackendContext *ctx, DynType type) {
 }
 /* The object-file symbol: the link name of an extern or export fn, else
    the module path form, heap.io.println (ir.h DynIrFunction.symbol). */
-static const char *function_name(const DynIrFunction *f) {
+const char *function_name(const DynIrFunction *f) {
   return f->symbol ? f->symbol : f->foreign || f->exported ? f->link_name : f->name;
 }
 /* The name a failed check or a trace reports: the symbol. */
-static const char *report_name(const DynIrFunction *f) { return function_name(f); }
-static void guard(BackendContext *ctx, const DynIrFunction *f, Cond success, unsigned check) {
+const char *report_name(const DynIrFunction *f) { return function_name(f); }
+void guard(BackendContext *ctx, const DynIrFunction *f, Cond success, unsigned check) {
   if (ctx->message_offsets[check] == SIZE_MAX || ctx->message_origins[check] != ctx->check_origin ||
       ctx->message_bytes[check] != ctx->check_byte) {
     ctx->message_origins[check] = ctx->check_origin;
@@ -853,28 +548,27 @@ static void guard(BackendContext *ctx, const DynIrFunction *f, Cond success, uns
       else CODE(0x48, 0x87, 0xd1);                                             /* xchg rcx, rdx */
     }
     isa_string_arguments(ctx, ctx->message_offsets[check], ctx->message_lengths[check] | (values ? 0x800000u : 0));
-    runtime_call(ctx, RUNTIME_CHECK_FAILED); isa_trap(ctx); /* never returns */
+    be_runtime_call(ctx, RUNTIME_CHECK_FAILED); isa_trap(ctx); /* never returns */
   }
   ctx->stack_slots=saved_stack;
   isa_patch(ctx, branch, ctx->text.n);
 }
-static bool scalar(const DynIrProgram *ir, DynType);
-static bool float_type(DynType);
-static bool int128_type(DynType t) { return t == DYN_TYPE_I128 || t == DYN_TYPE_U128; }
-static bool descriptor(DynType t) { return dyn_type_is_slice(t) || t==DYN_TYPE_STRING || t==DYN_TYPE_ANY; }
-static bool pair_value(DynType t) { return descriptor(t) || int128_type(t); }
-static bool aggregate(const DynIrProgram *ir, DynType t) { return dyn_type_is_struct(t)||raw_aggregate(ir,t); }
-static bool value_type(const DynIrProgram *ir, DynType t) { return scalar(ir, t)||pair_value(t); }
+bool scalar(const DynIrProgram *ir, DynType);
+bool float_type(DynType);
+bool int128_type(DynType t) { return t == DYN_TYPE_I128 || t == DYN_TYPE_U128; }
+bool descriptor(DynType t) { return dyn_type_is_slice(t) || t==DYN_TYPE_STRING || t==DYN_TYPE_ANY; }
+bool pair_value(DynType t) { return descriptor(t) || int128_type(t); }
+bool aggregate(const DynIrProgram *ir, DynType t) { return dyn_type_is_struct(t)||raw_aggregate(ir,t); }
+bool value_type(const DynIrProgram *ir, DynType t) { return scalar(ir, t)||pair_value(t); }
 /* Struct layouts and field offsets memoized for the program being emitted.
    Each emission runs on one thread, like backend_pointer_bits. A struct entry
    records its nesting height so a cached hit fails at the same depth an
    uncached walk would. Other programs bypass the cache. */
-typedef struct { uint32_t size, alignment, height; bool known; } LayoutEntry;
-static _Thread_local const DynIrProgram *layout_program;
-static _Thread_local LayoutEntry *layout_structs;
-static _Thread_local uint32_t *layout_offsets;
-static bool layout(const DynIrProgram *ir, DynType type, uint32_t *size, uint32_t *alignment, unsigned depth);
-static bool field_offset(const DynIrProgram *ir,DynType type,uint32_t field,uint32_t *offset);
+_Thread_local const DynIrProgram *layout_program;
+_Thread_local LayoutEntry *layout_structs;
+_Thread_local uint32_t *layout_offsets;
+bool layout(const DynIrProgram *ir, DynType type, uint32_t *size, uint32_t *alignment, unsigned depth);
+bool field_offset(const DynIrProgram *ir,DynType type,uint32_t field,uint32_t *offset);
 static void layout_cache_begin(const DynIrProgram *ir) {
   layout_structs = calloc(ir->struct_count ? ir->struct_count : 1, sizeof(*layout_structs));
   layout_offsets = malloc((ir->field_count ? ir->field_count : 1) * sizeof(*layout_offsets));
@@ -944,11 +638,11 @@ static bool layout_walk(const DynIrProgram *ir, DynType type, uint32_t *size, ui
   }
   return false;
 }
-static bool layout(const DynIrProgram *ir, DynType type, uint32_t *size, uint32_t *alignment, unsigned depth) {
+bool layout(const DynIrProgram *ir, DynType type, uint32_t *size, uint32_t *alignment, unsigned depth) {
   unsigned height;
   return layout_walk(ir,type,size,alignment,depth,&height);
 }
-static bool field_offset(const DynIrProgram *ir,DynType type,uint32_t field,uint32_t *offset) {
+bool field_offset(const DynIrProgram *ir,DynType type,uint32_t field,uint32_t *offset) {
   if (!dyn_type_is_struct(type) || type-DYN_TYPE_STRUCT_BASE>=ir->struct_count) return false;
   const DynIrStruct *record=&ir->structs[type-DYN_TYPE_STRUCT_BASE];
   if (field>=record->field_count || (uint64_t)record->field_start+field>=ir->field_count) return false;
@@ -978,7 +672,7 @@ static bool abi_classify(const DynIrProgram *ir,DynType type,unsigned offset,uns
   }
   return true;
 }
-static bool abi_value(const DynIrProgram *ir,DynType type,unsigned *parts,unsigned cls[2]) {
+bool abi_value(const DynIrProgram *ir,DynType type,unsigned *parts,unsigned cls[2]) {
   cls[0]=cls[1]=1;
   if (scalar(ir, type)) { *parts=1; cls[0]=float_type(type)?2:1; return true; }
   if (pair_value(type)) { *parts=2; return true; }
@@ -988,7 +682,7 @@ static bool abi_value(const DynIrProgram *ir,DynType type,unsigned *parts,unsign
   return abi_classify(ir,type,0,cls,0);
 }
 /* LLVM's native array ABI flattens scalar leaves, independently of C struct ABI. */
-static bool array_parts(const DynIrProgram *ir,DynType type,uint32_t offset,ArrayPart *out,unsigned *count,unsigned depth) {
+bool array_parts(const DynIrProgram *ir,DynType type,uint32_t offset,ArrayPart *out,unsigned *count,unsigned depth) {
   uint32_t size,alignment;
   if (depth > MAX_DEPTH || !layout(ir,type,&size,&alignment,0)) return false;
   if (dyn_type_is_array(type)) {
@@ -1078,7 +772,7 @@ static bool a64_hfa(const DynIrProgram *ir,DynType type,DynType *element,unsigne
   return false;
 }
 /* Mirrors codegen_abi.h: an HFA whose size equals its members, else none. */
-static bool a64_struct_hfa(const DynIrProgram *ir,DynType type,DynType *element,unsigned *count) {
+bool a64_struct_hfa(const DynIrProgram *ir,DynType type,DynType *element,unsigned *count) {
   uint32_t size,alignment; *element=0; *count=0;
   return dyn_type_is_struct(type) && layout(ir,type,&size,&alignment,0) &&
          a64_hfa(ir,type,element,count,0) && *count && size==*count*(memory_bits(*element)/8);
@@ -1094,7 +788,7 @@ static bool win64_scalar_size(const DynIrProgram *ir,DynType type) {
 /* Small fallible payload enums (T!E up to 24 bytes on 64-bit targets) are
    internal to Dyn (never C ABI) and return packed into 1-3 GP registers:
    RAX/RDX/RCX on x86-64 (SysV & Win64), x0/x1/x2 on AArch64, a0/a1/a2 on RV64. */
-static bool fallible_reg_return(const BackendContext *ctx, const DynIrProgram *ir, DynType type, uint32_t *size_out) {
+bool fallible_reg_return(const BackendContext *ctx, const DynIrProgram *ir, DynType type, uint32_t *size_out) {
   if (ctx->rv32 || ctx->t32 || !payload_enum(ir, type)) return false;
   if (!ir->enums[type - DYN_TYPE_ENUM_BASE].fallible) return false;
   uint32_t size, alignment;
@@ -1102,7 +796,7 @@ static bool fallible_reg_return(const BackendContext *ctx, const DynIrProgram *i
   if (size_out) *size_out = size;
   return true;
 }
-static bool abi_memory(const BackendContext *ctx,const DynIrProgram *ir,DynType type) {
+bool abi_memory(const BackendContext *ctx,const DynIrProgram *ir,DynType type) {
   if (fallible_reg_return(ctx, ir, type, NULL)) return false;
   if (dyn_type_is_simd(type)) return true;
   if (ctx->t32) {
@@ -1146,7 +840,6 @@ static int win64_register(unsigned *position,bool floating) {
    use flattened FP/GP leaves; otherwise up to eight bytes travel as 32-bit
    words and larger structs as a pointer to a copy. Slices pass
    pointer and length; any passes its 64-bit type and the data pointer. */
-enum { RV32_SPLIT = 64, T32_STACK_STARTED = 1u << 16 };
 static int rv32_gp(unsigned *gp, bool pair, bool even) {
   if (even && pair) *gp = (*gp + 1) & ~1u;
   if (pair && *gp==7) { *gp=8; return RV32_SPLIT; }
@@ -1274,7 +967,7 @@ static bool t32_abi_assign(const BackendContext *ctx,const DynIrProgram *ir,DynT
 }
 /* Assign argument registers. *indirect means the single part is a pointer to a
    caller-owned copy (AAPCS64 composites over 16 bytes). */
-static bool abi_assign(const BackendContext *ctx,const DynIrProgram *ir,DynType type,unsigned *gp,unsigned *fp,AbiPart *parts,unsigned *count,unsigned capacity,bool *indirect) {
+bool abi_assign(const BackendContext *ctx,const DynIrProgram *ir,DynType type,unsigned *gp,unsigned *fp,AbiPart *parts,unsigned *count,unsigned capacity,bool *indirect) {
   unsigned cls[2]; uint32_t size=8,alignment;
   bool a64=ctx->a64;
   *indirect=false; *count=0;
@@ -1396,21 +1089,21 @@ static bool abi_assign(const BackendContext *ctx,const DynIrProgram *ir,DynType 
   }
   return true;
 }
-static bool abi_supported(const DynIrProgram *ir,DynType type) {
+bool abi_supported(const DynIrProgram *ir,DynType type) {
   if (raw_aggregate(ir,type)) { ArrayPart leaves[512]; unsigned n=0; return array_parts(ir,type,0,leaves,&n,0); }
   uint32_t size,alignment; return type==DYN_TYPE_VOID || value_type(ir, type) ||
     (dyn_type_is_struct(type) && layout(ir,type,&size,&alignment,0) && size<=MAX_AGGREGATE);
 }
 /* Bytes a stack-passed part occupies: eight, except that Apple AArch64 packs
    scalars narrower than eight bytes at their natural size and alignment. */
-static uint32_t stack_width(const BackendContext *ctx, const AbiPart *part) {
+uint32_t stack_width(const BackendContext *ctx, const AbiPart *part) {
   if (ctx->rv32 && part->cls==RV32_SPLIT) return 4;
   unsigned bits=memory_bits(storage_type(ctx->active_ir,part->leaf));
   if (ctx->rv32 || ctx->t32) return bits==64 ? 8 : 4;
   return ctx->darwin && ctx->a64 && bits<64 ? (bits+7)/8 : 8;
 }
 /* Assign the next stack offset to a stack-passed part. */
-static uint32_t stack_slot(const BackendContext *ctx, AbiPart *part, uint32_t *cursor) {
+uint32_t stack_slot(const BackendContext *ctx, AbiPart *part, uint32_t *cursor) {
   uint32_t width=stack_width(ctx,part);
   /* Before allocation, stack holds an optional ILP32 aggregate alignment;
      afterward it holds the assigned byte offset. Each part is assigned once. */
@@ -1426,15 +1119,15 @@ static void incoming_stack(BackendContext *ctx, AbiPart *part, uint32_t *cursor)
   isa_lea(ctx, R_A, at); load_memory(ctx, part->leaf);
 }
 /* Reassemble a fixed RV32 pair whose high word arrived on the stack. */
-static void incoming_part(BackendContext *ctx, AbiPart *part, uint32_t *cursor) {
+void incoming_part(BackendContext *ctx, AbiPart *part, uint32_t *cursor) {
   if (ctx->rv32 && part->cls==RV32_SPLIT) {
     isa_argument_to_a(ctx, 7);
     rv_memory(ctx,false,r32_hi[R_A],8,16+stack_slot(ctx,part,cursor),2,false);
   } else if (part->cls>=0) isa_argument_to_a(ctx, part->cls);
   else incoming_stack(ctx, part, cursor);
 }
-static bool float_type(DynType t) { return t == DYN_TYPE_F32 || t == DYN_TYPE_F64; }
-static bool scalar(const DynIrProgram *ir, DynType t) {
+bool float_type(DynType t) { return t == DYN_TYPE_F32 || t == DYN_TYPE_F64; }
+bool scalar(const DynIrProgram *ir, DynType t) {
   return (dyn_type_is_enum(t) && t-DYN_TYPE_ENUM_BASE<ir->enum_count && !payload_enum(ir,t)) || integer_type(t) || float_type(t) || dyn_type_is_function(t) || dyn_type_is_pointer(t) || t==DYN_TYPE_RAWPTR || t==DYN_TYPE_CSTR;
 }
 /* A module the runtime support object imports (core/sync/atomic) is weak
@@ -1450,7 +1143,7 @@ static bool imported_into_runtime(const DynSource *source, const char *name) {
 static unsigned char runtime_import_binding(const DynSource *source) {
   return strcmp(dyn_context_target(&source->context)->kernel, "darwin") ? STB_WEAK : STB_LOCAL;
 }
-static bool constant_bits(BackendContext *ctx, const DynIrProgram *ir, const DynIrExpr *e, uint64_t *bits,
+bool constant_bits(BackendContext *ctx, const DynIrProgram *ir, const DynIrExpr *e, uint64_t *bits,
                           unsigned depth) {
   if (depth > 8) return false;
   if (e->kind == DYN_EXPR_FLOAT) {
@@ -1500,26 +1193,25 @@ static bool constant_bits(BackendContext *ctx, const DynIrProgram *ir, const Dyn
 }
 /* RV32 results: a0, a0/a1 for 64-bit integers and slices, a0/a1/a2 for any,
    fa0 for hard floats; soft floats use a0 or a0/a1. */
-static bool wide_scalar(BackendContext *ctx, DynType type) {
+bool wide_scalar(BackendContext *ctx, DynType type) {
   return !descriptor(type) && scalar(ctx->active_ir,type) && memory_bits(storage_type(ctx->active_ir,type))==64;
 }
-static void rv32_return_registers(BackendContext *ctx, DynType type) {
+void rv32_return_registers(BackendContext *ctx, DynType type) {
   if (!ctx->soft_float && type==DYN_TYPE_F32) rv_r(ctx,0x53,10,10,0,0,0x78);
   else if (!ctx->soft_float && type==DYN_TYPE_F64) r32_pair_to_fp(ctx,10,10,18);
   else if (type==DYN_TYPE_ANY) { rv_move(ctx,12,11); rv_move(ctx,11,18); }
   else if (!descriptor(type) && scalar(ctx->active_ir,type) && memory_bits(storage_type(ctx->active_ir,type))==64) rv_move(ctx,11,18);
 }
-static void rv32_call_result(BackendContext *ctx, DynType type) {
+void rv32_call_result(BackendContext *ctx, DynType type) {
   if (float_type(type) && !ctx->soft_float) return; /* isa_float_result reads fa0 */
   if (type==DYN_TYPE_F32) { r32_li(ctx,18,0); return; }
   if (type==DYN_TYPE_ANY) { rv_move(ctx,18,11); rv_move(ctx,11,12); r32_li(ctx,20,0); }
   else if (descriptor(type)) { r32_li(ctx,18,0); r32_li(ctx,20,0); }
   else if (scalar(ctx->active_ir,type) && memory_bits(storage_type(ctx->active_ir,type))==64) rv_move(ctx,18,11);
 }
-static bool frame_layout(const DynIrProgram *ir, DynType type, uint32_t *size, uint32_t *alignment, unsigned depth) {
+bool frame_layout(const DynIrProgram *ir, DynType type, uint32_t *size, uint32_t *alignment, unsigned depth) {
   return layout(ir, type, size, alignment, depth) && *size <= MAX_AGGREGATE;
 }
-#include "ssa.inc"
 static uint64_t asm_callee_saved(const BackendContext *ctx) {
   if (ctx->t32 || ctx->rv32) return 0;
   if (ctx->rv64) return UINT64_C(0x0ffc0200); /* s1-s11 */
@@ -1528,7 +1220,7 @@ static uint64_t asm_callee_saved(const BackendContext *ctx) {
   return UINT64_C(1) << 3 | UINT64_C(0xf000); /* rbx, r12-r15 */
 }
 /* The register a function's parameter arrives in, or -1 past them. */
-static int asm_parameter_register(const BackendContext *ctx, uint32_t index) {
+int asm_parameter_register(const BackendContext *ctx, uint32_t index) {
   static const unsigned char sysv[] = {7, 6, 2, 1, 8, 9}, win64[] = {1, 2, 8, 9};
   if (ctx->t32) return index < 4 ? (int)index : -1;
   if (ctx->rv32 || ctx->rv64) return index < 8 ? 10 + (int)index : -1;
@@ -2267,7 +1959,32 @@ static bool suffix_functions(BackendContext *ctx, const DynIrProgram *ir) {
   free(foreign);
   return true;
 }
-#include "reachability.inc"
+#include "ir_reachability.h"
+
+static bool reachable_functions(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir) {
+  memset(ctx->global_live, 0, ctx->symbol_capacity * sizeof(*ctx->global_live));
+  DynIrReachability p = {.ir = ir, .live = ctx->function_live, .globals = ctx->global_live, .kept_globals = ctx->global_placed,
+                         .prelude_end = source && source->map_count ? source->maps[0].start : 0};
+  p.expressions = calloc(ir->expression_count ? ir->expression_count : 1, 1);
+  p.statements = calloc(ir->statement_count ? ir->statement_count : 1, 1);
+  p.case_arms = calloc(ir->case_arm_count ? ir->case_arm_count : 1, 1);
+  p.queue = calloc(ir->function_count ? ir->function_count : 1, sizeof(*p.queue));
+  bool ok = p.case_arms && dyn_ir_reachable_collect(&p, !(ir->live.functions || ir->live.prune_executable), source->context.runtime_support);
+  if (ok && source->context.optimization && source->context.optimization->remarks) {
+    size_t removed = 0;
+    for (size_t i = 0; i < ir->function_count; ++i) removed += !ir->functions[i].generic && !p.live[i];
+    size_t globals = 0;
+    for (size_t i = 0; i < ir->global_count; ++i) globals += !ctx->global_live[i];
+    fprintf(stderr, "remark: removed %zu unreachable functions and %zu unused globals\n", removed, globals);
+  }
+  free(ctx->expression_live);
+  free(ctx->case_arm_live);
+  ctx->expression_live = ok ? p.expressions : NULL;
+  ctx->case_arm_live = ok ? p.case_arms : NULL;
+  if (!ok) { free(p.expressions); free(p.case_arms); }
+  free(p.statements); free(p.queue);
+  return ok;
+}
 /* --no-float: an f32 or f64 value anywhere in the code the program reaches
    (its own and the library's, after unused functions and case arms are
    dropped) is an error naming the use. */
@@ -2966,7 +2683,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       !(ctx->stack_limit_global && ctx->global_symbols[ctx->stack_limit_global - 1]))
     ctx->runtime_index[RUNTIME_STACK_LIMIT] = (unsigned)(ctx->runtime_base + ctx->runtime_count++);
   if (ctx->darwin && (ctx->tdata_image.n || ctx->tbss_size))
-    (void)runtime_symbol(ctx, RUNTIME_TLV_BOOTSTRAP);
+    (void)be_runtime_symbol(ctx, RUNTIME_TLV_BOOTSTRAP);
   for (unsigned i = 0; i < RUNTIME_COUNT; ++i) if (ctx->runtime_index[i]) {
     const char *runtime_name = ctx->t32 && i >= RUNTIME_RV32_DIVIDE && i <= RUNTIME_RV32_FLOAT_TO_INT ? t32_runtime_names[i-RUNTIME_RV32_DIVIDE] : runtime_names[i];
     size_t length = strlen(runtime_name) + 1;
@@ -3316,7 +3033,6 @@ done:
   dyn_location_free(&locations);
   free(symbols); free(strings); return ok;
 }
-typedef enum { TARGET_X64_ELF, TARGET_A64_ELF, TARGET_X64_COFF, TARGET_A64_MACHO, TARGET_X64_MACHO, TARGET_A64_COFF, TARGET_RV64_ELF, TARGET_RV32_ELF, TARGET_T32_ELF } ObjectTarget;
 /* Per-symbol and per-node arrays for a program; false without memory. */
 static bool symbol_arrays(BackendContext *ctx, const DynIrProgram *ir) {
   size_t functions = ir->function_count, globals = ir->global_count;
@@ -3367,7 +3083,7 @@ static void symbol_arrays_free(BackendContext *ctx) {
   free(ctx->unwind_frames); free(ctx->arm_epilogues); free(ctx->global_data); free(ctx->global_rodata);
   free(ctx->global_tls); free(ctx->global_tdata);
 }
-static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
+bool backend_object_target_mode(const DynSource *source, const DynIrProgram *ir,
                           const char *path, bool debug, bool debug_info, bool report, ObjectTarget target, bool shared) {
   BackendContext *ctx = calloc(1, sizeof(*ctx));
   if (!ctx) return false;
@@ -3472,7 +3188,7 @@ static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
 }
 static bool object_target(const DynSource *source, const DynIrProgram *ir,
                           const char *path, bool debug, bool debug_info, bool report, ObjectTarget target) {
-  return object_target_mode(source, ir, path, debug, debug_info, report, target, false);
+  return backend_object_target_mode(source, ir, path, debug, debug_info, report, target, false);
 }
 static bool object_report(const DynSource *source, const DynIrProgram *ir,
                           const char *path, bool debug, bool debug_info, bool report) {
@@ -3482,13 +3198,13 @@ static bool object_options(const DynSource *source, const DynIrProgram *ir,
                            const char *path, bool debug, bool debug_info) {
   return object_report(source, ir, path, debug, debug_info, true);
 }
-static bool object_mode(const DynSource *source,const DynIrProgram *ir,const char *path,bool debug) {
+bool backend_object_mode(const DynSource *source,const DynIrProgram *ir,const char *path,bool debug) {
   return object_options(source,ir,path,debug,false);
 }
-#ifndef DYN_BACKEND_EMBEDDED
+#ifdef DYN_BACKEND_STANDALONE_MAIN
 /* Retain the benchmark's release-mode entry point. */
 static bool object(const DynSource *source, const DynIrProgram *ir, const char *path) {
-  return object_mode(source, ir, path, false);
+  return backend_object_mode(source, ir, path, false);
 }
 int main(int argc, char **argv) {
   bool debug_mode=false,debug_info=false,shared=false;
@@ -3521,11 +3237,11 @@ int main(int argc, char **argv) {
   bool ok = input_ok && dyn_sources_merge(&inputs,source.path,&merged)==0;
   if (ok) ok=dyn_analyze(&merged,&ast,(DynAnalysisOptions){0}).checked;
   if (ok) ok = dyn_ir_lower(&ast, &merged, &ir);
-  if (ok) ok = shared ? object_target_mode(&merged, &ir, argv[2], debug_mode, debug_info, true, TARGET_X64_ELF, true)
+  if (ok) ok = shared ? backend_object_target_mode(&merged, &ir, argv[2], debug_mode, debug_info, true, TARGET_X64_ELF, true)
                : debug_info ? object_options(&merged, &ir, argv[2], debug_mode, true)
-               : debug_mode ? object_mode(&merged, &ir, argv[2], true) : object(&merged, &ir, argv[2]);
+               : debug_mode ? backend_object_mode(&merged, &ir, argv[2], true) : object(&merged, &ir, argv[2]);
   dyn_ir_free(&ir); dyn_ast_program_free(&ast); dyn_source_free(&merged); dyn_source_free(&source);
   return ok ? 0 : 1;
 }
 
-#endif /* DYN_BACKEND_EMBEDDED */
+#endif /* DYN_BACKEND_STANDALONE_MAIN */

@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
-#include "backend/compiler.c"
+#include "backend/ssa_internal.h"
 static int check(unsigned hot_uses, bool incoming_hot, bool block_registers) {
  static BackendContext ctx;
  Ssa s={0}; SsaAlloc alloc={0}; SsaBlock block={0};
@@ -68,7 +68,13 @@ def main():
         (work/'allocator.c').write_text(HARNESS)
         subprocess.run([*cc, '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-O1',
                         '-ffunction-sections', '-fdata-sections', '-I'+str(ROOT/'src'),
-                        str(work/'allocator.c'), '-Wl,--gc-sections', '-pthread', '-lm',
+                        str(work/'allocator.c'),
+                        str(ROOT/'src/backend/ssa_regalloc.c'),
+                        str(ROOT/'src/backend/ssa_opt.c'),
+                        str(ROOT/'src/backend/ssa_build.c'),
+                        str(ROOT/'src/backend/ssa_loop.c'),
+                        str(ROOT/'src/backend/ssa_driver.c'),
+                        '-Wl,--gc-sections', '-pthread', '-lm',
                         '-o', str(work/'allocator')], check=True, timeout=120)
         subprocess.run([str(work/'allocator')], check=True, timeout=10)
     print('PASS SSA hot intervals: incoming/existing weights, strict threshold, clobbers')

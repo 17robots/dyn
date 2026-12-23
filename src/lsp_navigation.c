@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "lsp_internal.h"
-#include "builtins.inc"
+#include "builtins.h"
 
 static void lsp_identifier_edits(const ExpSnapshotTree *tree, const LspDocument *document,
                                  const char *word, size_t word_length,

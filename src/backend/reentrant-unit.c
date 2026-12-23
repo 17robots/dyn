@@ -19,17 +19,13 @@ static bool emitter_allocation_fails(const char *caller) {
     if (!strcmp(caller, optional[i])) failed_optional_cache = true;
   return true;
 }
-static void *emitter_calloc(size_t count,size_t size,const char *caller) {
-  return emitter_allocation_fails(caller) ? NULL : calloc(count,size);
+void *dyn_backend_calloc(size_t count, size_t size, const char *caller) {
+  return emitter_allocation_fails(caller) ? NULL : calloc(count, size);
 }
-static void *emitter_malloc(size_t size,const char *caller) {
+void *dyn_backend_malloc(size_t size, const char *caller) {
   return emitter_allocation_fails(caller) ? NULL : malloc(size);
 }
-#define calloc(count,size) emitter_calloc(count,size,__func__)
-#define malloc(size) emitter_malloc(size,__func__)
-#define main backend_cli_main
-#include "driver.c"
-#undef main
+#include "backend_internal.h"
 #undef calloc
 #undef malloc
 
@@ -56,10 +52,13 @@ static void *run(void *raw) {
     bool debug=(i+job->id)%2;
     snprintf(path,sizeof(path),"%s/thread-%u-%u.o",job->directory,job->id,i);
     snprintf(expected,sizeof(expected),"%s/reference-%u-%u.o",job->directory,job->id%2,debug);
-    assert(object_mode(&job->fixture->source,&job->fixture->ir,path,debug));
+    assert(backend_object_mode(&job->fixture->source,&job->fixture->ir,path,debug));
     assert(equal_files(path,expected)); assert(!unlink(path));
   }
   return NULL;
+}
+static bool object(const DynSource *source, const DynIrProgram *ir, const char *path) {
+  return backend_object_mode(source, ir, path, false);
 }
 int main(void) {
   Fixture fixtures[2]={0};
@@ -69,33 +68,33 @@ int main(void) {
   char path[1024],expected[1024];
   for(unsigned fixture=0;fixture<2;++fixture) for(unsigned debug=0;debug<2;++debug) {
     snprintf(path,sizeof(path),"%s/reference-%u-%u.o",directory,fixture,debug);
-    assert(object_mode(&fixtures[fixture].source,&fixtures[fixture].ir,path,debug));
+    assert(backend_object_mode(&fixtures[fixture].source,&fixtures[fixture].ir,path,debug));
   }
   /* Fail after earlier functions emitted bytes, then reuse unrelated IR. */
   DynIrFunction *rejected=&fixtures[1].ir.functions[fixtures[1].ir.function_count-1];
   uint32_t local_count=rejected->local_count;rejected->local_count=257;
   snprintf(path,sizeof(path),"%s/rejected.o",directory);
   FILE *sentinel=fopen(path,"wb");assert(sentinel);assert(fputs("preserved",sentinel)>=0);assert(!fclose(sentinel));
-  for(unsigned i=0;i<3;++i) assert(!object_mode(&fixtures[1].source,&fixtures[1].ir,path,i%2));
+  for(unsigned i=0;i<3;++i) assert(!backend_object_mode(&fixtures[1].source,&fixtures[1].ir,path,i%2));
   sentinel=fopen(path,"rb");assert(sentinel);char bytes[16]={0};assert(fread(bytes,1,sizeof(bytes),sentinel)==9);assert(!strcmp(bytes,"preserved"));fclose(sentinel);unlink(path);
   rejected->local_count=local_count;
   /* An output-open failure must release the same context as rejection. */
-  assert(!object_mode(&fixtures[1].source,&fixtures[1].ir,directory,true));
+  assert(!backend_object_mode(&fixtures[1].source,&fixtures[1].ir,directory,true));
   for(unsigned i=0;i<8;++i) {
     unsigned fixture=i%2,debug=(i/2)%2;
     snprintf(path,sizeof(path),"%s/repeat.o",directory);
     snprintf(expected,sizeof(expected),"%s/reference-%u-%u.o",directory,fixture,debug);
-    assert(debug ? object_mode(&fixtures[fixture].source,&fixtures[fixture].ir,path,true) : object(&fixtures[fixture].source,&fixtures[fixture].ir,path));
+    assert(debug ? backend_object_mode(&fixtures[fixture].source,&fixtures[fixture].ir,path,true) : object(&fixtures[fixture].source,&fixtures[fixture].ir,path));
     assert(equal_files(path,expected));unlink(path);
   }
   snprintf(path,sizeof(path),"%s/allocation.o",directory);
   allocation_count=0;
-  assert(object_mode(&fixtures[1].source,&fixtures[1].ir,path,true));
+  assert(backend_object_mode(&fixtures[1].source,&fixtures[1].ir,path,true));
   unsigned allocations=allocation_count;unlink(path);
   unsigned optional_failures=0,required_failures=0;
   for(unsigned failure=1;failure<=allocations;++failure) {
     allocation_count=0;fail_allocation=failure;failed_optional_cache=false;
-    bool emitted=object_mode(&fixtures[1].source,&fixtures[1].ir,path,true);
+    bool emitted=backend_object_mode(&fixtures[1].source,&fixtures[1].ir,path,true);
     assert(allocation_count>=failure);
     if(failed_optional_cache) {
       ++optional_failures;

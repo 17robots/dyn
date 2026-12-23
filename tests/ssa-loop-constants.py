@@ -36,7 +36,7 @@ CHECKS
 # This constructs intervals directly so the fallback test deterministically
 # exercises eviction, rather than depending on a source program's allocation.
 HARNESS = r'''
-#include "backend/compiler.c"
+#include "backend/ssa_internal.h"
 int main(void) {
  static BackendContext ctx; Ssa s={0}; SsaAlloc alloc={0};
  uint32_t order[]={0}; SsaBlock block={0}; uint32_t items[40]; SsaValue values[40]; SsaLive live[40];
@@ -130,7 +130,13 @@ def main():
         (work/'allocator.c').write_text(HARNESS)
         subprocess.run([*cc, '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-O1',
                         '-ffunction-sections', '-fdata-sections', '-I'+str(ROOT/'src'),
-                        str(work/'allocator.c'), '-Wl,--gc-sections', '-pthread', '-lm',
+                        str(work/'allocator.c'),
+                        str(ROOT/'src/backend/ssa_regalloc.c'),
+                        str(ROOT/'src/backend/ssa_opt.c'),
+                        str(ROOT/'src/backend/ssa_build.c'),
+                        str(ROOT/'src/backend/ssa_loop.c'),
+                        str(ROOT/'src/backend/ssa_driver.c'),
+                        '-Wl,--gc-sections', '-pthread', '-lm',
                         '-o', str(work/'allocator')], check=True, timeout=120)
         subprocess.run([str(work/'allocator')], check=True, timeout=10)
         print('PASS deterministic constant eviction and rejected-allocation rematerialization', flush=True)

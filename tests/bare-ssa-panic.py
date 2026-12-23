@@ -94,26 +94,24 @@ def build_adapter(work):
         print('SKIP panic backend adapter: requires CC and release compiler objects', flush=True)
         return None
     work.mkdir()
-    (work.parent/'ir_reachability.inc').symlink_to(ROOT/'src/ir_reachability.inc')
-    # Copy only the two adapted implementation files and their include entry;
+    # Copy only the two adapted implementation files;
     # production sources and frontend are never modified.
     for path in (ROOT/'src/backend').iterdir():
-        if path.name not in ('driver.c', 'ssa.inc', 'compiler.c'):
+        if path.name not in ('driver.c', 'ssa_build.c'):
             (work/path.name).symlink_to(path)
-    source = (ROOT/'src/backend/ssa.inc').read_text()
+    source = (ROOT/'src/backend/ssa_build.c').read_text()
     anchor = 'ssa_emit(s, SO_PANIC, SC_NONE, data, length, -1, 0, 0);'
     source = soft.replace_once(source, anchor,
         'if (!strcmp(s->f->name,"wide")) length = ssa_load_value(s, ssa_local_address(s, 0), DYN_TYPE_U64, NULL);\n    '+anchor)
-    (work/'ssa.inc').write_text(source)
+    (work/'ssa_build.c').write_text(source)
     source = soft.replace_once((ROOT/'src/backend/driver.c').read_text(),
         '{"dyn_panic", "dyn_trace_start"', '{"oraclepanic", "dyn_trace_start"')
     (work/'driver.c').write_text(source)
-    (work/'compiler.c').write_text((ROOT/'src/backend/compiler.c').read_text())
     compiler = work/'dyn-wide'
     objects = sorted((BUILD/'obj/release').glob('*.o'))
     subprocess.run([*COMPILER_CC, '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-O1',
-        '-I'+str(ROOT/'src'), str(work/'compiler.c'),
-        *[str(p) for p in objects if p.name != 'compiler.o'], '-pthread', '-o', str(compiler)],
+        '-I'+str(ROOT/'src'), str(work/'driver.c'), str(work/'ssa_build.c'),
+        *[str(p) for p in objects if p.name not in ('driver.o', 'ssa_build.o')], '-pthread', '-o', str(compiler)],
         check=True, timeout=120)
     for runtime in BUILD.glob('dynrt*.o'):
         (work/runtime.name).symlink_to(runtime.resolve())

@@ -39,9 +39,9 @@ jobs:
         run: python3 tools/build.py all dyn dyn-release
       - name: Run deterministic Book sync
         run: DYN_SDK="$PWD" python3 tools/sync-book.py
-      - name: Rebuild compiler if src/guide.inc changed
+      - name: Rebuild compiler if src/guide_data.c changed
         run: |
-          if ! git diff --quiet -- src/guide.inc; then
+          if ! git diff --quiet -- src/guide_data.c; then
             python3 tools/build.py dyn dyn-release
           fi
       - name: Run optional AI prose/example update when drift exists
@@ -74,7 +74,7 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git checkout -B "$BRANCH"
-            git add docs/book docs/guide examples src/guide.inc docs/site
+            git add docs/book docs/guide examples src/guide_data.c docs/site
             git commit -m "docs(book): sync Book with current compiler and std"
             git push --force origin "$BRANCH"
             BODY=$(mktemp)

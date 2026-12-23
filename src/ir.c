@@ -1344,7 +1344,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
   return true;
 }
 
-#include "ir_reachability.inc"
+#include "ir_reachability.h"
 
 bool dyn_ir_lower(const DynAstProgram *a, const DynSource *source, DynIrProgram *ir) {
   return lower_ir(a, source, ir, true);
@@ -1426,12 +1426,12 @@ bool dyn_ir_prune_functions(DynIrProgram *ir) {
 }
 
 bool dyn_ir_prune_functions_imports(DynIrProgram *ir, bool called_foreign) {
-  Reachability p = {.ir = ir, .called_foreign = called_foreign};
+  DynIrReachability p = {.ir = ir, .called_foreign = called_foreign};
   p.live = calloc(ir->function_count ? ir->function_count : 1, sizeof(*p.live));
   p.expressions = calloc(ir->expression_count ? ir->expression_count : 1, 1);
   p.statements = calloc(ir->statement_count ? ir->statement_count : 1, 1);
   p.queue = calloc(ir->function_count ? ir->function_count : 1, sizeof(*p.queue));
-  bool ok = p.live && reachable_collect(&p, false, false);
+  bool ok = p.live && dyn_ir_reachable_collect(&p, false, false);
   free(p.queue);
   if (!ok) {
     free(p.live); free(p.expressions); free(p.statements);

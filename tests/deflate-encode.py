@@ -24,7 +24,7 @@ inputs = {
                         for i in range(2000)]).encode(),
     'words': ' '.join(random.choice(['alpha', 'beta', 'gamma', 'the', 'of', 'and']) for _ in range(50000)).encode(),
     'source': (ROOT / 'std/net/http/http.dyn').read_bytes(),
-    'large': (ROOT / 'src/backend/ssa.inc').read_bytes()[:300000],
+    'large': (ROOT / 'src/sema.c').read_bytes()[:300000],
     'binary': Path(DYN).read_bytes()[:400000],
     'short-runs': bytes(random.choice(b'ab') for _ in range(40000)),
     # Small enough for a fixed-Huffman block, with literals from 144 to 255,

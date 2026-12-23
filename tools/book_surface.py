@@ -34,7 +34,7 @@ def dyn_env(root=ROOT):
 def extract_lexicon(root=ROOT):
     """Keywords, primitive types and builtins, matching docs/site/highlight.dyn."""
     parser_c = (root / 'src/parser.c').read_text()
-    parser_source = (root / 'src/parser_source.inc').read_text()
+    parser_source = (root / 'src/parser_source.c').read_text()
     combined = parser_c + parser_source
     keywords = sorted(
         set(re.findall(r'(?:is|take|expect)\(p, "([a-z_]+)"', combined))
@@ -42,7 +42,7 @@ def extract_lexicon(root=ROOT):
     )
     primitive_block = parser_c.split('static bool primitive(Parser *p) {\n', 1)[1].split('};', 1)[0]
     primitive_types = sorted(set(re.findall(r'"(\w+)"', primitive_block)))
-    builtins = sorted(set(re.findall(r'^  \{"(#[a-z_]+)"', (root / 'src/builtins.inc').read_text(), re.M)))
+    builtins = sorted(set(re.findall(r'^  \{"(#[a-z_]+)"', (root / 'src/builtins.h').read_text(), re.M)))
     return keywords, primitive_types, builtins
 
 
@@ -202,9 +202,9 @@ def _parse_c_rows(array_body):
 
 
 def parse_migration_tables(root=ROOT):
-    """Read removed/moved modules and APIs directly from src/*.inc."""
+    """Read removed/moved modules and APIs directly from src/removed_*.h."""
     removed_modules = {}
-    rm_text = _strip_c_comments((root / 'src/removed_modules.inc').read_text())
+    rm_text = _strip_c_comments((root / 'src/removed_modules.h').read_text())
     rm_body = rm_text.split('removed_modules[] = {', 1)[1].split('};', 1)[0]
     for row in _parse_c_rows(rm_body):
         if len(row) < 3:
@@ -215,7 +215,7 @@ def parse_migration_tables(root=ROOT):
         if old_path:
             removed_modules[old_path] = (moved, hint)
 
-    api_text = _strip_c_comments((root / 'src/removed_api.inc').read_text())
+    api_text = _strip_c_comments((root / 'src/removed_api.h').read_text())
     removed_apis = []
     ra_body = api_text.split('removed_apis[] = {', 1)[1].split('};', 1)[0]
     for row in _parse_c_rows(ra_body):

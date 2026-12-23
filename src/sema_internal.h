@@ -1,0 +1,240 @@
+#ifndef DYN_SEMA_INTERNAL_H
+#define DYN_SEMA_INTERNAL_H
+
+#include "sema.h"
+#include "dyn_pool.h"
+#include "asm.h"
+#include "dyn_symbols.h"
+#include <ctype.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef _WIN32
+#include <pthread.h>
+#include <stdatomic.h>
+#include <unistd.h>
+#endif
+
+typedef struct {
+  uint32_t *buckets, *next, *mods;
+  size_t mask;
+  bool has_prelude;
+} SemaNames;
+typedef struct {
+  DynAstProgram *program;
+  unsigned pointer_bytes;
+  SemaNames functions, globals, locals;
+  size_t indexed_locals;
+  uint32_t current_function, block_depth;
+  DynType current_return_type;
+  DynAstStmt **active_loops;
+  size_t active_loop_count, active_loop_capacity;
+  bool last_endless;
+  struct SemaHoist { DynExprId call, init; uint32_t local, stmt, local_stmt; } *hoists;
+  size_t hoist_count, hoist_capacity;
+  uint32_t defer_depth;
+  struct SemaCatchTarget { DynExprId catch_expr; DynType type; bool fixed; } catch_targets[32];
+  uint32_t catch_target_count;
+  bool union_pattern;
+  bool in_case_pattern;
+  bool in_cond_and;
+  bool in_if_ne_guard;
+  uint32_t cond_locals[64];
+  uint32_t cond_local_count;
+  bool allow_fallible;
+  uint32_t asm_written;
+  bool asm_ok, asm_writes_sp, asm_ends_flow;
+  DynSpan asm_sp_span;
+  bool function_writes_sp;
+  DynSpan function_sp_span;
+  DynExprId method_target;
+  bool method_target_set;
+  uint32_t method_argument_count;
+  struct {
+    uint32_t local_id;
+    uint32_t depth;
+    uint32_t owner_local;
+    bool is_caller_param;
+    bool is_fixed_buffer;
+  } region_stack[64];
+  uint32_t region_depth;
+  struct {
+    uint32_t borrow_local;
+    uint32_t source_local;
+    bool invalidated;
+  } borrows[64];
+  uint32_t borrow_count;
+} Sema;
+
+#define SEMA_HOIST_PENDING UINT32_MAX
+#define SEMA_HOIST_DROPPED (UINT32_MAX - 1)
+
+typedef struct {
+  bool assert_failed;
+  bool has_origin;
+  DynSpan origin;
+  uint32_t instance;
+  char gap_module[4096];
+} SemaReport;
+
+typedef struct SemaWork SemaWork;
+extern _Thread_local SemaReport sema_report;
+extern _Thread_local SemaWork *sema_work;
+
+#define SEMA_SERIAL_ONLY(fail) do { if (sema_work) { sema_work_abort(); fail; } } while (0)
+
+typedef struct {
+  uint32_t stack[16];
+  uint32_t *data;
+  uint32_t count, cap;
+} ErrStmtBuf;
+
+typedef struct {
+  Sema *sema;
+  DynAstProgram *a;
+  const DynSource *s;
+  uint32_t fn_id;
+  bool oom;
+
+  uint32_t fn_init;
+  uint32_t fn_init_buffer;
+  uint32_t fn_leave;
+  uint32_t fn_new;
+  uint32_t fn_ensure;
+  uint32_t fn_destroy;
+  uint32_t fn_pin;
+  uint32_t fn_unpin;
+  uint32_t fn_alloc;
+  uint32_t fn_try_alloc;
+  uint32_t fn_set_zero_on_exit;
+  uint32_t fn_alloc_buf;
+  uint32_t fn_realloc_buf;
+  uint32_t fn_free_buf;
+  uint32_t fn_clear;
+  uint32_t fn_clone_bytes;
+  uint32_t fn_memmove;
+  uint32_t fn_map_seed;
+  uint32_t fn_hash_bytes;
+  uint32_t fn_bytes_eq;
+
+  struct {
+    uint32_t local_id;
+    uint32_t owner_local;
+  } active[64];
+  uint32_t active_depth;
+
+  uint32_t hoisted_owners[32];
+  uint32_t hoisted_count;
+  uint32_t in_defer;
+
+  bool *skip_auto_drop;
+  size_t skip_auto_drop_cap;
+} RegLower;
+
+/* sema.c exports */
+DynType sema_check_expr(Sema *sema, DynAstProgram *a, DynExprId id, const DynSource *s, unsigned *errors, DynType expected);
+DynExprId sema_convert_expr(DynAstProgram *a, DynExprId source, DynType target);
+bool sema_discard_name(DynSpan n, const DynSource *s);
+DynAstStruct *sema_dyn_array_info(DynAstProgram *a, DynType t);
+void sema_error_span(DynSpan span, const DynSource *s, unsigned *e, const char *m);
+bool sema_expr_captures_thread_local(const DynAstProgram *a, DynExprId id, unsigned guard);
+DynAstStruct *sema_expr_map_index(DynAstProgram *a, DynExprId id);
+void sema_expr_region_info(const Sema *sema, DynAstProgram *a, DynExprId id, uint32_t *out_depth, uint32_t *out_owner, unsigned guard);
+DynExprId sema_fresh_struct(DynAstProgram *a, DynType type, DynSpan span);
+bool sema_global_storage(DynAstProgram *a, DynExprId id);
+bool sema_integer(Sema *sema, DynType t);
+bool sema_lvalue_const(DynAstProgram *a, DynExprId id);
+DynAstStruct *sema_map_info(DynAstProgram *a, DynType t);
+DynAstPointer *sema_pointer_info(DynAstProgram *a, DynType t);
+uint32_t sema_prelude_function(DynAstProgram *a, const DynSource *s, const char *name);
+bool sema_pure_operand(const DynAstProgram *a, DynExprId id, unsigned depth);
+bool sema_reserve_local(DynAstProgram *a);
+void sema_check_function(Sema *sema, DynAstProgram *a, const DynSource *s, unsigned *errors, uint32_t f);
+void sema_emit_tie_note(const DynAstProgram *a, const DynAstFn *fn, uint8_t kind, uint8_t own_idx, uint8_t dep_idx, bool inferred, DynExprId dep_e, const DynSource *s);
+uint32_t sema_expr_root_local(const DynAstProgram *a, DynExprId id);
+uint32_t sema_find_enum(DynAstProgram *a, DynSpan name, const DynSource *s);
+uint32_t sema_find_field(DynAstProgram *a, uint32_t sid, DynSpan name, const DynSource *s);
+uint32_t sema_find_struct(DynAstProgram *a, DynSpan name, const DynSource *s);
+uint32_t sema_find_variant(DynAstProgram *a, uint32_t eid, DynSpan name, const DynSource *s);
+DynType sema_intern_array(DynAstProgram *a, DynType element, uint64_t length);
+DynType sema_intern_fn_type_full(DynAstProgram *a, const DynType *params, uint32_t count, DynType result, bool variadic, bool in_region);
+DynType sema_intern_pointer(DynAstProgram *a, DynType pointee, bool is_const);
+DynType sema_intern_slice(DynAstProgram *a, DynType element, bool is_const);
+DynExprId sema_push_expr(DynAstProgram *a, DynAstExpr e);
+uint32_t sema_struct_region_field(DynAstProgram *a, DynType t);
+void sema_type_hashes_reset(void);
+uint64_t sema_type_layout(Sema *sema, DynAstProgram *a, DynType t, bool alignment);
+bool sema_span_is(DynSpan p, const DynSource *s, const char *name);
+bool sema_struct_has_defaults(DynAstProgram *a, DynType type, unsigned depth);
+void sema_thread_arg_lifetime(const Sema *sema, DynAstProgram *a, DynExprId id, uint32_t *out_depth, uint32_t *out_owner, bool *out_stack_local, unsigned guard);
+bool sema_type_has_pointers(DynAstProgram *a, DynType t, unsigned depth);
+bool sema_type_has_region_drop(DynAstProgram *a, DynType t, unsigned depth);
+bool sema_type_is_error_union(const DynAstProgram *a, DynType t);
+bool sema_type_is_fallible(const DynAstProgram *a, DynType t);
+DynExprId sema_typed_binary(DynAstProgram *a, DynOperator op, DynType type, DynExprId left, DynExprId right, DynSpan span);
+DynExprId sema_typed_cast(DynAstProgram *a, DynExprId value, DynType type, DynSpan span);
+DynExprId sema_typed_int(DynAstProgram *a, DynType type, uint64_t value, DynSpan span);
+DynType sema_underlying_type(DynAstProgram *a, DynType t);
+
+/* sema_errors.c exports */
+void el_buf_free(ErrStmtBuf *b);
+void el_buf_init(ErrStmtBuf *b);
+bool el_buf_push(ErrStmtBuf *b, uint32_t stmt_id, DynAstProgram *a);
+bool el_relocate_fn_locals(DynAstProgram *a, uint32_t fn_id);
+bool el_reserve_children(DynAstProgram *a, size_t extra);
+bool el_reserve_item(DynAstProgram *a);
+bool el_reserve_stmt(DynAstProgram *a);
+void sema_lower_errors_all(Sema *sema, DynAstProgram *a, const DynSource *s);
+
+/* sema_regions.c exports */
+DynExprId rl_active_reg(RegLower *rl, DynSpan span);
+DynExprId rl_addr(RegLower *rl, DynExprId place, DynSpan span);
+DynExprId rl_bool(RegLower *rl, bool val, DynSpan span);
+DynExprId rl_call(RegLower *rl, uint32_t fn_id, const DynExprId *args, uint32_t argc, DynType ret, DynSpan span);
+DynExprId rl_cast(RegLower *rl, DynExprId value, DynType target, DynSpan span);
+void rl_commit_children(RegLower *rl, const ErrStmtBuf *buf, uint32_t *out_start, uint32_t *out_count);
+DynExprId rl_emit_clone_value(RegLower *rl, ErrStmtBuf *pre, DynExprId src_expr, DynType t, DynSpan span, unsigned depth);
+void rl_emit_destroy_place(RegLower *rl, ErrStmtBuf *out, DynExprId ptr_expr, DynType t, DynSpan span, unsigned depth);
+DynExprId rl_field(RegLower *rl, DynExprId base, uint32_t field_idx, DynType ftype, DynSpan span);
+DynExprId rl_index(RegLower *rl, DynExprId base, DynExprId idx, DynType elem, DynSpan span);
+DynExprId rl_int(RegLower *rl, DynType type, uint64_t val, DynSpan span);
+DynExprId rl_len(RegLower *rl, DynExprId slice_or_str, DynSpan span);
+void rl_lower_block(RegLower *rl, uint32_t start, uint32_t count, ErrStmtBuf *out);
+DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id);
+void rl_mark_skip_drop(RegLower *rl, uint32_t local_id);
+DynExprId rl_name(RegLower *rl, uint32_t local_id, DynType type, DynSpan span);
+uint32_t rl_new_local(RegLower *rl, DynType type);
+DynExprId rl_nil(RegLower *rl, DynType type, DynSpan span);
+DynExprId rl_push_expr(RegLower *rl, DynAstExpr e);
+uint32_t rl_push_stmt(RegLower *rl, DynAstStmt st);
+uint32_t rl_stmt_assign_local(RegLower *rl, uint32_t local_id, DynExprId val, DynSpan span);
+uint32_t rl_stmt_assign_target(RegLower *rl, DynExprId target, DynExprId val, DynSpan span);
+uint32_t rl_stmt_expr(RegLower *rl, DynExprId expr, DynSpan span);
+uint32_t rl_stmt_local(RegLower *rl, uint32_t local_id, DynType type, DynExprId init, DynSpan span);
+void sema_lower_regions_all(Sema *sema, DynAstProgram *a, const DynSource *s);
+
+/* sema_maps.c exports */
+DynExprId rl_bin(RegLower *rl, DynOperator op, DynType type, DynExprId left, DynExprId right, bool wrap, DynSpan span);
+uint32_t rl_if_stmt(RegLower *rl, DynExprId cond, const ErrStmtBuf *then_buf, const ErrStmtBuf *else_buf, DynSpan span);
+DynExprId rl_map_clear(RegLower *rl, ErrStmtBuf *pre, DynExprId map_ptr_e, DynSpan span);
+DynExprId rl_map_clone(RegLower *rl, ErrStmtBuf *pre, DynExprId src_ptr_e, DynType map_t, DynSpan span);
+DynExprId rl_map_delete(RegLower *rl, ErrStmtBuf *pre, DynExprId map_ptr_e, DynExprId key_e, DynSpan span);
+void rl_map_destroy(RegLower *rl, ErrStmtBuf *out, DynExprId ptr_expr, const DynAstStruct *mp, DynSpan span, unsigned depth);
+void rl_map_ensure_cap(RegLower *rl, ErrStmtBuf *pre, uint32_t mptr_loc, DynType mptr_t, const DynAstStruct *mp, DynExprId want_len_e, DynSpan span);
+void rl_map_for(RegLower *rl, uint32_t stmt_id, ErrStmtBuf *dst);
+DynExprId rl_map_insert_or_upsert(RegLower *rl, ErrStmtBuf *pre, DynExprId map_e, DynExprId key_e, DynExprId val_e, bool is_upsert, DynSpan span);
+DynExprId rl_map_lookup(RegLower *rl, ErrStmtBuf *pre, DynExprId map_e, DynExprId key_e, DynType result_t, int mode, bool is_const, DynSpan span);
+
+/* sema_parallel.c exports */
+uint32_t sema_parallel(Sema *sema, DynAstProgram *a, const DynSource *s, unsigned *errors);
+unsigned sema_parallel_workers(const DynAstProgram *a, const DynSource *s);
+void sema_work_abort(void);
+void sema_work_created(unsigned kind, uint32_t index);
+void sema_work_out_of_memory(void);
+
+/* sema_ties.c exports */
+void sema_infer_and_check_ties(Sema *sema, DynAstProgram *a, const DynSource *s, unsigned *errors);
+
+#endif

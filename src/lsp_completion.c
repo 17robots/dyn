@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "lsp_internal.h"
-#include "builtins.inc"
+#include "builtins.h"
 
 static const unsigned lsp_completion_kinds[] = {3, 22, 13, 25, 21, 6};
 typedef struct {

@@ -35,14 +35,22 @@ if os.environ.get('DYN_WITH_LLVM', '0') != '0':
     sys.exit('LLVM backend was removed; omit DYN_WITH_LLVM or set it to 0')
 cppflags = flags('CPPFLAGS')
 sources = sorted(COMPILER.glob('src/*.c'))
-headers = sorted(COMPILER.glob('src/*.h')) + sorted(COMPILER.glob('src/*.inc'))
-parser_sources = [COMPILER/'src/parser.c', COMPILER/'src/snapshot.c']
-frontend = [COMPILER/'src'/name for name in ('frontend.c', 'ast.c', 'asm.c', 'sema.c', 'sema_globals.c', 'source.c', 'source_tree.c', 'diagnostic.c', 'target.c', 'pool.c')] + parser_sources
+headers = sorted(COMPILER.glob('src/*.h'))
+sema_sources = [COMPILER/'src'/name for name in ('sema.c', 'sema_errors.c', 'sema_regions.c', 'sema_maps.c', 'sema_parallel.c', 'sema_ties.c', 'sema_globals.c')]
+ast_sources = [COMPILER/'src'/name for name in ('ast.c', 'ast_compact.c', 'ast_compact_declarations.c')]
+asm_sources = [COMPILER/'src'/name for name in ('asm.c', 'asm_rv.c', 'asm_a64.c', 'asm_x86.c', 'asm_t32.c', 'asm_file.c')]
+parser_sources = [COMPILER/'src/parser.c', COMPILER/'src/parser_source.c', COMPILER/'src/snapshot.c']
+source_sources = [COMPILER/'src/source.c', COMPILER/'src/prelude_data.c']
+board_sources = [COMPILER/'src/board.c', COMPILER/'src/boards_data.c']
+frontend = [COMPILER/'src'/name for name in ('frontend.c', 'source_tree.c', 'diagnostic.c', 'target.c', 'pool.c')] + source_sources + sema_sources + ast_sources + asm_sources + parser_sources
 artifacts = {}
 requires = {}
-def add(name, inputs, command, needs=()):
+depfiles = {}
+def add(name, inputs, command, needs=(), depfile=None):
     artifacts[name] = (list(map(Path, inputs)), list(map(str, command)))
     requires[name] = list(needs)
+    if depfile is not None:
+        depfiles[name] = Path(depfile)
 
 if sys.platform in ('win32', 'darwin') or platform.machine() == 'aarch64':
     clang = cc
@@ -67,11 +75,19 @@ if sys.platform == 'win32':
         cc += ['--driver-mode=gcc']
 
 def compiler_objects(kind, optimize, extra_sources=(), extra_inputs=()):
+    del extra_inputs
     names = []
+    seen = set()
     for source in [*sources, *extra_sources]:
+        if source.stem in seen:
+            raise ValueError(f'duplicate C source stem: {source.stem}')
+        seen.add(source.stem)
         name = f'obj/{kind}/{source.stem}.o'
-        add(name, [source, *headers, *extra_inputs],
-            [*cc, *object_cppflags, *cflags, *optimize, '-DDYN_COMPILER_BUILD', f'-I{COMPILER}/src', '-c', source, '-o', BUILD/name])
+        depfile = BUILD/(name + '.d')
+        add(name, [source],
+            [*cc, *object_cppflags, *cflags, *optimize, '-DDYN_COMPILER_BUILD', f'-I{COMPILER}/src',
+             '-MMD', '-MF', depfile, '-c', source, '-o', BUILD/name],
+            depfile=depfile)
         names.append(name)
     return names
 
@@ -98,11 +114,8 @@ def release_flags():
 
 # Native emission also bootstraps portable runtime support on every host.
 backend = COMPILER/'src/backend'
-native_sources = [backend/'compiler.c', backend/'dwarf.c']
-native_inputs = [backend/'driver.c', backend/'isa.inc', backend/'a64.inc', backend/'rv64.inc', backend/'rv32.inc', backend/'t32.inc', COMPILER/'src/elf_class.h',
-                 backend/'coff.inc', backend/'macho.inc', backend/'reachability.inc', backend/'ssa.inc', backend/'ssa_a64.inc', backend/'ssa_rv64.inc', backend/'ssa_32.inc',
-                 backend/'ssa_simd.inc', backend/'ssa_simd_emit.inc', backend/'ssa_simd_promote.inc',
-                 backend/'elf64.h', backend/'output.h', backend/'dwarf.h']
+native_sources = sorted(p for p in backend.glob('*.c') if not p.name.endswith('-unit.c'))
+native_inputs = sorted(backend.glob('*.h')) + [COMPILER/'src/elf_class.h']
 # The shipped compiler carries symbols but no DWARF; debug the unoptimized build/dyn instead.
 rel_compile_flags, rel_link_flags = release_flags()
 compiler_link('dyn-release', compiler_objects('release', rel_compile_flags, native_sources, native_inputs), rel_link_flags)
@@ -178,26 +191,26 @@ add('dynrt_wasm_region.o',
      '--target', 'wasm32-browser', '--output', BUILD/'dynrt_wasm_region.o'],
     needs=['dyn-release'])
 
-add('cache-failure-test', [f'{COMPILER}/tests/cache-failure.c', f'{COMPILER}/src/cache.c', f'{COMPILER}/src/build.c', f'{COMPILER}/src/board.c', f'{COMPILER}/src/target.c', *headers],
-    [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', 'tests/cache-failure.c', f'{COMPILER}/src/build.c', f'{COMPILER}/src/board.c', f'{COMPILER}/src/target.c', '-pthread', '-o', f'{BUILD}/cache-failure-test'])
+add('cache-failure-test', [f'{COMPILER}/tests/cache-failure.c', f'{COMPILER}/src/cache.c', f'{COMPILER}/src/build.c', *board_sources, f'{COMPILER}/src/target.c', *headers],
+    [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', 'tests/cache-failure.c', f'{COMPILER}/src/build.c', *board_sources, f'{COMPILER}/src/target.c', '-pthread', '-o', f'{BUILD}/cache-failure-test'])
 
 add('interface-allocation-test', [f'{COMPILER}/tests/interface-allocation.c', f'{COMPILER}/src/interface.c', *headers],
     [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', 'tests/interface-allocation.c', f'{COMPILER}/src/source_tree.c', *parser_sources, '-o', f'{BUILD}/interface-allocation-test'])
 
-add('module-allocation-test', [f'{COMPILER}/tests/interface-allocation.c', f'{COMPILER}/src/module.c', f'{COMPILER}/src/pool.c', *headers],
-    [*cc, *cppflags, *cflags, '-DTEST_MODULE', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/interface-allocation.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/pool.c', *parser_sources, '-pthread', '-o', f'{BUILD}/module-allocation-test'])
+add('module-allocation-test', [f'{COMPILER}/tests/interface-allocation.c', f'{COMPILER}/src/module.c', f'{COMPILER}/src/module_cache.c', f'{COMPILER}/src/pool.c', *headers],
+    [*cc, *cppflags, *cflags, '-DTEST_MODULE', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/interface-allocation.c', f'{COMPILER}/src/module_cache.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/pool.c', *parser_sources, '-pthread', '-o', f'{BUILD}/module-allocation-test'])
 
-add('global-allocation-test', [f'{COMPILER}/tests/global-allocation.c', f'{COMPILER}/src/sema_globals.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/pool.c', *headers],
-    [*cc, *cppflags, *cflags, '-D_POSIX_C_SOURCE=200809L', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/global-allocation.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/pool.c', *parser_sources, '-pthread', '-o', f'{BUILD}/global-allocation-test'])
+add('global-allocation-test', [f'{COMPILER}/tests/global-allocation.c', f'{COMPILER}/src/sema_globals.c', *source_sources, f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/pool.c', *headers],
+    [*cc, *cppflags, *cflags, '-D_POSIX_C_SOURCE=200809L', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/global-allocation.c', *source_sources, f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/pool.c', *parser_sources, '-pthread', '-o', f'{BUILD}/global-allocation-test'])
 
-add('source-failure-test', [f'{COMPILER}/tests/source-failure.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', f'{COMPILER}/src/pool.c', *headers],
-    [*cc, *cppflags, *cflags, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/source-failure.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', f'{COMPILER}/src/pool.c', *parser_sources, '-pthread', '-o', f'{BUILD}/source-failure-test'])
+add('source-failure-test', [f'{COMPILER}/tests/source-failure.c', *source_sources, f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', f'{COMPILER}/src/pool.c', *headers],
+    [*cc, *cppflags, *cflags, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/source-failure.c', f'{COMPILER}/src/prelude_data.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', f'{COMPILER}/src/pool.c', *parser_sources, '-pthread', '-o', f'{BUILD}/source-failure-test'])
 
-add('ast-allocation-test', [f'{COMPILER}/tests/ast-allocation.c', f'{COMPILER}/src/ast.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', f'{COMPILER}/src/pool.c', *headers],
-    [*cc, *cppflags, *cflags, '-D_POSIX_C_SOURCE=200809L', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/ast-allocation.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', f'{COMPILER}/src/pool.c', *parser_sources, '-pthread', '-o', f'{BUILD}/ast-allocation-test'])
+add('ast-allocation-test', [f'{COMPILER}/tests/ast-allocation.c', *ast_sources, *source_sources, f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', f'{COMPILER}/src/pool.c', *headers],
+    [*cc, *cppflags, *cflags, '-D_POSIX_C_SOURCE=200809L', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/ast-allocation.c', *source_sources, f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', f'{COMPILER}/src/pool.c', *parser_sources, '-pthread', '-o', f'{BUILD}/ast-allocation-test'])
 
 add('module-rewrite-allocation-test', [f'{COMPILER}/tests/module-rewrite-allocation.c', f'{COMPILER}/src/module_rewrite.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/pool.c', *headers],
-    [*cc, *cppflags, *cflags, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/module-rewrite-allocation.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', f'{COMPILER}/src/pool.c', *parser_sources, '-pthread', '-o', f'{BUILD}/module-rewrite-allocation-test'])
+    [*cc, *cppflags, *cflags, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/module-rewrite-allocation.c', *source_sources, f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', f'{COMPILER}/src/pool.c', *parser_sources, '-pthread', '-o', f'{BUILD}/module-rewrite-allocation-test'])
 
 add('stack-probe-test', [f'{COMPILER}/tests/stack-probe.c', f'{COMPILER}/tests/stack-probe.S', f'{COMPILER}/runtime/windows_stack_probe.S'],
     [*cc, *cppflags, *cflags, 'tests/stack-probe.c', 'tests/stack-probe.S', f'{COMPILER}/runtime/windows_stack_probe.S', '-o', f'{BUILD}/stack-probe-test'])
@@ -205,17 +218,17 @@ add('stack-probe-test', [f'{COMPILER}/tests/stack-probe.c', f'{COMPILER}/tests/s
 add('frontend-state-test', [f'{COMPILER}/tests/frontend-state.c', *frontend, *headers],
     [*cc, *cppflags, *cflags, '-D_POSIX_C_SOURCE=200809L', f'-I{COMPILER}/src', f'{COMPILER}/tests/frontend-state.c', *frontend, '-pthread', '-o', f'{BUILD}/frontend-state-test'])
 
-add('frontend-failure-test', [f'{COMPILER}/tests/frontend-failure.c', f'{COMPILER}/tests/fault-alloc.h', *frontend, f'{COMPILER}/src/ir.c', *headers],
-    [*cc, *cppflags, *cflags, '-D_POSIX_C_SOURCE=200809L', f'-I{COMPILER}/src', f'{COMPILER}/tests/frontend-failure.c', *frontend, f'{COMPILER}/src/ir.c', '-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup,--wrap=strndup', '-o', f'{BUILD}/frontend-failure-test'])
+add('frontend-failure-test', [f'{COMPILER}/tests/frontend-failure.c', f'{COMPILER}/tests/fault-alloc.h', *frontend, f'{COMPILER}/src/ir.c', f'{COMPILER}/src/ir_reachability.c', *headers],
+    [*cc, *cppflags, *cflags, '-D_POSIX_C_SOURCE=200809L', f'-I{COMPILER}/src', f'{COMPILER}/tests/frontend-failure.c', *frontend, f'{COMPILER}/src/ir.c', f'{COMPILER}/src/ir_reachability.c', '-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup,--wrap=strndup', '-o', f'{BUILD}/frontend-failure-test'])
 
 add('analysis-cache-test', [f'{COMPILER}/tests/analysis-cache.c', f'{COMPILER}/tests/fault-alloc.h', f'{COMPILER}/src/analysis_cache.c', *frontend, *headers],
     [*cc, *cppflags, *cflags, '-D_POSIX_C_SOURCE=200809L', f'-I{COMPILER}/src', f'{COMPILER}/tests/analysis-cache.c', f'{COMPILER}/src/analysis_cache.c', *frontend, '-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup,--wrap=strndup', '-o', f'{BUILD}/analysis-cache-test'])
 
-add('codegen-failure-test', [f'{COMPILER}/tests/frontend-failure.c', f'{COMPILER}/tests/fault-alloc.h', *frontend, f'{COMPILER}/src/ir.c', f'{COMPILER}/src/board.c', f'{COMPILER}/src/codegen.c', f'{COMPILER}/src/link_elf.c', f'{COMPILER}/src/link_macho.c', f'{COMPILER}/src/link_coff.c', f'{COMPILER}/src/link_wasm.c', *[COMPILER/'src'/n for n in ('native_asm.c', 'codegen_wasm.c')], *native_sources, *native_inputs, *headers],
-    [*cc, *cppflags, *cflags, '-DTEST_CODEGEN', '-D_POSIX_C_SOURCE=200809L', f'-I{COMPILER}/src', f'{COMPILER}/tests/frontend-failure.c', *frontend, f'{COMPILER}/src/ir.c', f'{COMPILER}/src/board.c', f'{COMPILER}/src/codegen.c', f'{COMPILER}/src/link_elf.c', f'{COMPILER}/src/link_macho.c', f'{COMPILER}/src/link_coff.c', f'{COMPILER}/src/link_wasm.c', *[COMPILER/'src'/n for n in ('native_asm.c', 'codegen_wasm.c')], *native_sources, '-pthread', '-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup,--wrap=strndup', '-o', f'{BUILD}/codegen-failure-test'])
+add('codegen-failure-test', [f'{COMPILER}/tests/frontend-failure.c', f'{COMPILER}/tests/fault-alloc.h', *frontend, f'{COMPILER}/src/ir.c', f'{COMPILER}/src/ir_reachability.c', *board_sources, f'{COMPILER}/src/codegen.c', f'{COMPILER}/src/link_elf.c', f'{COMPILER}/src/link_script.c', f'{COMPILER}/src/link_macho.c', f'{COMPILER}/src/link_coff.c', f'{COMPILER}/src/link_wasm.c', *[COMPILER/'src'/n for n in ('native_asm.c', 'codegen_wasm.c', 'codegen_wasm_wide.c', 'codegen_wasm_asm.c')], *native_sources, *native_inputs, *headers],
+    [*cc, *cppflags, *cflags, '-DTEST_CODEGEN', '-D_POSIX_C_SOURCE=200809L', f'-I{COMPILER}/src', f'{COMPILER}/tests/frontend-failure.c', *frontend, f'{COMPILER}/src/ir.c', f'{COMPILER}/src/ir_reachability.c', *board_sources, f'{COMPILER}/src/codegen.c', f'{COMPILER}/src/link_elf.c', f'{COMPILER}/src/link_script.c', f'{COMPILER}/src/link_macho.c', f'{COMPILER}/src/link_coff.c', f'{COMPILER}/src/link_wasm.c', *[COMPILER/'src'/n for n in ('native_asm.c', 'codegen_wasm.c', 'codegen_wasm_wide.c', 'codegen_wasm_asm.c')], *native_sources, '-pthread', '-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup,--wrap=strndup', '-o', f'{BUILD}/codegen-failure-test'])
 
-add('project-failure-test', [f'{COMPILER}/tests/project-failure.c', f'{COMPILER}/tests/fault-alloc.h', *frontend, f'{COMPILER}/src/module.c', f'{COMPILER}/src/module_rewrite.c', *headers],
-    [*cc, *cppflags, *cflags, '-D_POSIX_C_SOURCE=200809L', f'-I{COMPILER}/src', f'{COMPILER}/tests/project-failure.c', *frontend, f'{COMPILER}/src/module.c', f'{COMPILER}/src/module_rewrite.c', '-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup,--wrap=strndup', '-o', f'{BUILD}/project-failure-test'])
+add('project-failure-test', [f'{COMPILER}/tests/project-failure.c', f'{COMPILER}/tests/fault-alloc.h', *frontend, f'{COMPILER}/src/module.c', f'{COMPILER}/src/module_cache.c', f'{COMPILER}/src/module_rewrite.c', *headers],
+    [*cc, *cppflags, *cflags, '-D_POSIX_C_SOURCE=200809L', f'-I{COMPILER}/src', f'{COMPILER}/tests/project-failure.c', *frontend, f'{COMPILER}/src/module.c', f'{COMPILER}/src/module_cache.c', f'{COMPILER}/src/module_rewrite.c', '-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup,--wrap=strndup', '-o', f'{BUILD}/project-failure-test'])
 
 add('syntax-cache-test', [f'{COMPILER}/tests/syntax-cache.c', f'{COMPILER}/tests/fault-alloc.h', f'{COMPILER}/src/source_tree.c', *headers],
     [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', 'tests/syntax-cache.c', *parser_sources, '-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup,--wrap=strndup', '-o', f'{BUILD}/syntax-cache-test'])
@@ -234,12 +247,12 @@ add('parser-snapshot-test', [COMPILER/'tests/parser-snapshot.c', *parser_sources
 add('dyn-per-file', [*sources, *headers, *native_sources, *native_inputs],
     [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', *sources, *native_sources, '-pthread', '-o', BUILD/'dyn-per-file'])
 
-add('asm-tool', [COMPILER/'tests/asm-tool.c', COMPILER/'src/asm.c', *headers],
-    [*cc, *cflags, f'-I{COMPILER}/src', COMPILER/'tests/asm-tool.c', COMPILER/'src/asm.c', '-o', BUILD/'asm-tool'])
+add('asm-tool', [COMPILER/'tests/asm-tool.c', *asm_sources, *headers],
+    [*cc, *cflags, f'-I{COMPILER}/src', COMPILER/'tests/asm-tool.c', *asm_sources, '-o', BUILD/'asm-tool'])
 add('build-plan-test', [COMPILER/'tests/build-plan.c', COMPILER/'src/build.c', *headers],
     [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', COMPILER/'tests/build-plan.c', COMPILER/'src/build.c', '-pthread', '-Wl,--wrap=waitpid', '-o', BUILD/'build-plan-test'])
-add('interface-test', [COMPILER/'tests/interface-cache.c', *[COMPILER/'src'/n for n in ('interface.c', 'source.c', 'source_tree.c', 'diagnostic.c', 'target.c', 'pool.c')], *headers],
-    [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', COMPILER/'tests/interface-cache.c', *[COMPILER/'src'/n for n in ('interface.c', 'source.c', 'source_tree.c', 'diagnostic.c', 'target.c', 'pool.c')], *parser_sources, '-pthread', '-o', BUILD/'interface-test'])
+add('interface-test', [COMPILER/'tests/interface-cache.c', *[COMPILER/'src'/n for n in ('interface.c', 'source_tree.c', 'diagnostic.c', 'target.c', 'pool.c')], *source_sources, *headers],
+    [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', COMPILER/'tests/interface-cache.c', *[COMPILER/'src'/n for n in ('interface.c', 'source_tree.c', 'diagnostic.c', 'target.c', 'pool.c')], *source_sources, *parser_sources, '-pthread', '-o', BUILD/'interface-test'])
 
 ALL = ['asm-tool', 'dynrt_wasi_start.o', 'dynrt_wasi_support.o', 'dynrt_wasm.o', 'dynrt_wasm_region.o', 'dyn', 'dynrt_start.o', 'dynrt_release.o', 'dynrt_support.o', 'dynrt_support_pic.o', 'dynrt_aarch64_support_pic.o', 'dynrt_shared.o', 'dynrt_aarch64_shared.o', 'dynrt_aarch64_start.o', 'dynrt_aarch64_release.o', 'dynrt_aarch64_support.o', 'dynrt_windows_start.o', 'dynrt_windows_support.o', 'dynrt_macos_start.o', 'dynrt_macos_support.o', 'dynrt_windows_shared.o', 'dynrt_macos_shared.o']
 
@@ -267,9 +280,72 @@ def write_changed(path, text):
     if not path.exists() or path.read_text() != text:
         path.write_text(text)
 
+def parse_depfile(path):
+    text = path.read_text()
+    text = re.sub(r'\\\r?\n', ' ', text)
+    # Target precedes the first ': ' (or ':' at end of line); avoids splitting Windows drive letters.
+    match = re.search(r':(?:\s|$)', text)
+    if not match:
+        return []
+    body = text[match.end():]
+    deps = []
+    token = []
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch == '\\' and i + 1 < len(body) and body[i + 1] in ' \t#':
+            token.append(body[i + 1])
+            i += 2
+        elif ch.isspace():
+            if token:
+                deps.append(''.join(token))
+                token = []
+            i += 1
+        else:
+            token.append(ch)
+            i += 1
+    if token:
+        deps.append(''.join(token))
+    resolved = []
+    for item in deps:
+        p = Path(item)
+        if not p.is_absolute():
+            p = (COMPILER/p).resolve()
+        resolved.append(p)
+    return resolved
+
+def stat_inputs(paths):
+    seen = {}
+    for p in paths:
+        key = str(p)
+        if key not in seen:
+            st = p.stat()
+            seen[key] = [st.st_mtime_ns, st.st_size]
+    return seen
+
+def stamp_fresh(stamp, command):
+    try:
+        data = json.loads(stamp.read_text())
+    except (OSError, ValueError):
+        return False
+    if data.get('command') != command:
+        return False
+    recorded = data.get('inputs')
+    if not isinstance(recorded, dict):
+        return False
+    for path_str, sig in recorded.items():
+        try:
+            st = Path(path_str).stat()
+        except OSError:
+            return False
+        if [st.st_mtime_ns, st.st_size] != sig:
+            return False
+    return True
+
 def build(name):
     inputs, command = artifacts[name]
     inputs = list(inputs)
+    depfile = depfiles.get(name)
     output = BUILD/(name + ('.exe' if sys.platform == 'win32' and name.startswith('dyn') and not name.endswith('.o') else ''))
     stamp = BUILD/(name + '.build.json')
     # Header changes, flags, compiler selection and removed source files invalidate
@@ -278,8 +354,20 @@ def build(name):
     if executable:
         inputs.append(Path(executable).resolve())
     inputs += [Path(__file__), COMPILER/'justfile']
-    identity = dict(command=command, inputs={str(p): [p.stat().st_mtime_ns, p.stat().st_size] for p in inputs})
-    encoded = json.dumps(identity, sort_keys=True)
+    if depfile is not None:
+        if output.is_file() and stamp.is_file() and depfile.is_file() and stamp_fresh(stamp, command):
+            return
+        print(shlex.join(command), flush=True)
+        stamp.unlink(missing_ok=True)
+        depfile.unlink(missing_ok=True)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        depfile.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(command, cwd=COMPILER, check=True)
+        all_inputs = inputs + parse_depfile(depfile)
+        encoded = json.dumps(dict(command=command, inputs=stat_inputs(all_inputs)), sort_keys=True)
+        stamp.write_text(encoded)
+        return
+    encoded = json.dumps(dict(command=command, inputs=stat_inputs(inputs)), sort_keys=True)
     if output.is_file() and stamp.is_file() and stamp.read_text() == encoded:
         return
     print(shlex.join(command), flush=True)

@@ -244,6 +244,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-inlining-budget-') as directory:
     output = directory/'test'
     subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-O2',
                     '-D_POSIX_C_SOURCE=200809L', '-ffunction-sections', '-fdata-sections',
-                    '-I'+str(ROOT/'src'), str(source), str(ROOT/'src/ast.c'), '-Wl,--gc-sections',
+                    '-I'+str(ROOT/'src'), str(source), str(ROOT/'src/ast.c'), str(ROOT/'src/ast_compact.c'), str(ROOT/'src/ast_compact_declarations.c'), '-Wl,--gc-sections',
                     '-o', str(output)], check=True)
     subprocess.run([str(output)], check=True, timeout=30)

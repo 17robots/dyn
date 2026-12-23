@@ -4,7 +4,7 @@
    lays out local labels; asm_x86.inc, asm_a64.inc, asm_rv.inc and
    asm_t32.inc hold the tables, register names, operand matching, encoders
    and decoders. */
-#include "asm.h"
+#include "asm_internal.h"
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -25,7 +25,7 @@ static bool fail(AsmBlock *b, uint32_t line, const char *format, ...) {
   b->error_line = line;
   return false;
 }
-static bool emit_byte(AsmOutput *o, unsigned value) {
+bool asm_emit_byte(AsmOutput *o, unsigned value) {
   if (o->count == o->capacity) {
     size_t capacity = o->capacity ? o->capacity * 2 : 256;
     unsigned char *bytes;
@@ -44,14 +44,14 @@ static bool emit_byte(AsmOutput *o, unsigned value) {
   o->bytes[o->count++] = (unsigned char)value;
   return true;
 }
-static void emit16(AsmOutput *o, uint32_t value) {
-  emit_byte(o, value & 255);
-  emit_byte(o, (value >> 8) & 255);
+void asm_emit16(AsmOutput *o, uint32_t value) {
+  asm_emit_byte(o, value & 255);
+  asm_emit_byte(o, (value >> 8) & 255);
 }
-static void emit32(AsmOutput *o, uint32_t value) {
-  for (unsigned i = 0; i < 4; ++i) emit_byte(o, (value >> (8 * i)) & 255);
+void asm_emit32(AsmOutput *o, uint32_t value) {
+  for (unsigned i = 0; i < 4; ++i) asm_emit_byte(o, (value >> (8 * i)) & 255);
 }
-static bool fixup(AsmOutput *o, uint32_t offset, uint8_t kind, const char *symbol, int64_t addend) {
+bool asm_fixup(AsmOutput *o, uint32_t offset, uint8_t kind, const char *symbol, int64_t addend) {
   if (o->fixup_count == o->fixup_capacity) {
     size_t capacity = o->fixup_capacity ? o->fixup_capacity * 2 : 8;
     AsmFixup *items = realloc(o->fixups, capacity * sizeof(*items));
@@ -79,34 +79,34 @@ void asm_block_free(AsmBlock *b) {
 }
 
 /* Lowercases a word into out; returns its length. */
-static size_t lower_word(const char *text, size_t length, char *out, size_t capacity) {
+size_t asm_lower_word(const char *text, size_t length, char *out, size_t capacity) {
   size_t n = length < capacity - 1 ? length : capacity - 1;
   for (size_t i = 0; i < n; ++i) out[i] = (char)tolower((unsigned char)text[i]);
   out[n] = 0;
   return n;
 }
-static bool word_is(const char *text, size_t length, const char *word) {
+bool asm_word_is(const char *text, size_t length, const char *word) {
   size_t n = strlen(word);
   if (n != length) return false;
   for (size_t i = 0; i < n; ++i)
     if (tolower((unsigned char)text[i]) != word[i]) return false;
   return true;
 }
-static void trim(const char **text, size_t *length) {
+void asm_trim(const char **text, size_t *length) {
   while (*length && isspace((unsigned char)**text)) { ++*text; --*length; }
   while (*length && isspace((unsigned char)(*text)[*length - 1])) --*length;
 }
 /* An integer literal: decimal, 0x hex, 0b binary, optional sign; true when
    the whole text is one. */
-static bool parse_integer(const char *text, size_t length, int64_t *value) {
-  trim(&text, &length);
+bool asm_parse_integer(const char *text, size_t length, int64_t *value) {
+  asm_trim(&text, &length);
   if (!length) return false;
   bool negative = false;
   if (*text == '-' || *text == '+') {
     negative = *text == '-';
     ++text;
     --length;
-    trim(&text, &length);
+    asm_trim(&text, &length);
   }
   if (!length) return false;
   unsigned base = 10;
@@ -128,8 +128,8 @@ static bool parse_integer(const char *text, size_t length, int64_t *value) {
   return true;
 }
 /* A GNU local label reference: 1f, 23b. */
-static bool parse_local_label(const char *text, size_t length, int32_t *label, char *direction) {
-  trim(&text, &length);
+bool asm_parse_local_label(const char *text, size_t length, int32_t *label, char *direction) {
+  asm_trim(&text, &length);
   if (length < 2) return false;
   char d = (char)tolower((unsigned char)text[length - 1]);
   if (d != 'f' && d != 'b') return false;
@@ -147,8 +147,8 @@ static bool symbol_char(char c, bool first) {
   return isalpha((unsigned char)c) || c == '_' || c == '.' || c == '$' || (!first && isdigit((unsigned char)c));
 }
 /* A symbol: an identifier with dots, or a quoted name ("heap.io.println"). */
-static bool parse_symbol(const char *text, size_t length, char *out, size_t capacity, int64_t *addend) {
-  trim(&text, &length);
+bool asm_parse_symbol(const char *text, size_t length, char *out, size_t capacity, int64_t *addend) {
+  asm_trim(&text, &length);
   *addend = 0;
   if (!length) return false;
   size_t end = 0;
@@ -169,12 +169,12 @@ static bool parse_symbol(const char *text, size_t length, char *out, size_t capa
   if (end == length) return true;
   const char *rest = text + end;
   size_t rest_length = length - end;
-  trim(&rest, &rest_length);
-  return (rest[0] == '+' || rest[0] == '-') && parse_integer(rest, rest_length, addend);
+  asm_trim(&rest, &rest_length);
+  return (rest[0] == '+' || rest[0] == '-') && asm_parse_integer(rest, rest_length, addend);
 }
 
 /* Splits operands at top-level commas (not inside [], () or quotes). */
-static size_t split_operands(const char *text, size_t length, const char **starts, size_t *lengths, size_t max) {
+size_t asm_split_operands(const char *text, size_t length, const char **starts, size_t *lengths, size_t max) {
   size_t count = 0, depth = 0, begin = 0;
   bool quoted = false;
   for (size_t i = 0; i <= length; ++i) {
@@ -187,7 +187,7 @@ static size_t split_operands(const char *text, size_t length, const char **start
       if (count == max) return max + 1;
       const char *s = text + begin;
       size_t n = i - begin;
-      trim(&s, &n);
+      asm_trim(&s, &n);
       starts[count] = s;
       lengths[count] = n;
       ++count;
@@ -198,46 +198,24 @@ static size_t split_operands(const char *text, size_t length, const char **start
   return count;
 }
 
-typedef struct ArchOps {
-  bool (*operand)(AsmBlock *, uint32_t line, const char *text, size_t length, AsmOperand *out, int *next_hole);
-  bool (*match)(const AsmEntry *, AsmInstruction *, const AsmHoleInfo *, size_t, AsmHoleUse *);
-  /* Size of the instruction when its local branch reaches `distance`
-     bytes; fixed-size architectures ignore it. */
-  size_t (*size)(const AsmInstruction *, const AsmHoleValue *, int64_t distance, bool known);
-  bool (*encode)(const AsmInstruction *, const AsmHoleValue *, int64_t label_offset, bool label_known, AsmOutput *,
-                 char *error, size_t capacity);
-  const AsmEntry *table;
-  size_t table_size;
-  const char comment;
-  int stack_pointer;
-} ArchOps;
 
 /* Shared operand pieces the architectures use. */
-static bool parse_hole(const char *text, size_t length, int *next_hole, int16_t *hole) {
-  trim(&text, &length);
+bool asm_parse_hole(const char *text, size_t length, int *next_hole, int16_t *hole) {
+  asm_trim(&text, &length);
   if (length != 2 || text[0] != '{' || text[1] != '}') return false;
   *hole = (int16_t)(*next_hole)++;
   return true;
 }
 
-typedef struct {
-  /* A .S file's label of the current section: its number and direction. */
-  bool (*find)(void *context, const char *name, int32_t *number, char *direction);
-  void *context;
-} AsmFileLabels;
 
-#include "asm_rv.inc"
-#include "asm_a64.inc"
-#include "asm_x86.inc"
-#include "asm_t32.inc"
 
-static const ArchOps *ops_for(AsmArch arch) {
+const ArchOps *asm_ops_for(AsmArch arch) {
   switch (arch) {
-  case ASM_RISCV64: return &rv64_ops;
-  case ASM_RISCV32: return &rv32_ops;
-  case ASM_AARCH64: return &a64_ops;
-  case ASM_X86_64: return &x86_ops;
-  case ASM_THUMB: return &t32_ops;
+  case ASM_RISCV64: return &asm_rv64_ops;
+  case ASM_RISCV32: return &asm_rv32_ops;
+  case ASM_AARCH64: return &asm_a64_ops;
+  case ASM_X86_64: return &asm_x86_ops;
+  case ASM_THUMB: return &asm_t32_ops;
   default: return NULL;
   }
 }
@@ -281,15 +259,15 @@ const char *asm_arch_name(AsmArch arch) {
   return arch < ASM_ARCH_COUNT ? names[arch] : "unknown";
 }
 size_t asm_table_size(AsmArch arch) {
-  const ArchOps *o = ops_for(arch);
+  const ArchOps *o = asm_ops_for(arch);
   return o ? o->table_size : 0;
 }
 const AsmEntry *asm_table_entry(AsmArch arch, size_t index) {
-  const ArchOps *o = ops_for(arch);
+  const ArchOps *o = asm_ops_for(arch);
   return o && index < o->table_size ? &o->table[index] : NULL;
 }
 int asm_stack_pointer(AsmArch arch) {
-  const ArchOps *o = ops_for(arch);
+  const ArchOps *o = asm_ops_for(arch);
   return o ? o->stack_pointer : -1;
 }
 static bool table_has(const ArchOps *o, const char *mnemonic) {
@@ -302,12 +280,12 @@ AsmArch asm_mnemonic_arch(const char *mnemonic, AsmArch except) {
     if ((AsmArch)a == except) continue;
     if (except == ASM_RISCV64 && a == ASM_RISCV32) continue;
     if (except == ASM_RISCV32 && a == ASM_RISCV64) continue;
-    if (table_has(ops_for((AsmArch)a), mnemonic)) return (AsmArch)a;
+    if (table_has(asm_ops_for((AsmArch)a), mnemonic)) return (AsmArch)a;
   }
   return ASM_ARCH_COUNT;
 }
 
-static bool add_instruction(AsmBlock *b, AsmInstruction *in) {
+bool asm_add_instruction(AsmBlock *b, AsmInstruction *in) {
   if (b->count == b->capacity) {
     size_t capacity = b->capacity ? b->capacity * 2 : 16;
     AsmInstruction *items = realloc(b->instructions, capacity * sizeof(*items));
@@ -320,13 +298,13 @@ static bool add_instruction(AsmBlock *b, AsmInstruction *in) {
 }
 /* Local labels in a block are kept as zero-operand pseudo instructions
    whose entry is NULL and whose operands[0].label is the number. */
-static bool add_label(AsmBlock *b, int32_t number, uint32_t line) {
+bool asm_add_label(AsmBlock *b, int32_t number, uint32_t line) {
   AsmInstruction label;
   memset(&label, 0, sizeof(label));
   label.operands[0].kind = ASM_OPERAND_LABEL;
   label.operands[0].label = number;
   label.line = line;
-  return add_instruction(b, &label);
+  return asm_add_instruction(b, &label);
 }
 
 static void merge_use(AsmHoleUse *into, const AsmHoleUse *use) {
@@ -374,21 +352,21 @@ static int64_t label_target(const AsmBlock *b, size_t i, const AsmOperand *op) {
 /* One instruction (with any leading GNU local labels) into the block. In a
    .S file (labels != NULL) a symbol naming a label of the same section
    becomes a label operand when the instruction takes only labels there. */
-static bool parse_piece(AsmBlock *b, const ArchOps *o, const char *piece, size_t n, uint32_t line,
+bool asm_parse_piece(AsmBlock *b, const ArchOps *o, const char *piece, size_t n, uint32_t line,
                         const AsmHoleInfo *infos, size_t hole_count, int *next_hole, const AsmFileLabels *labels) {
   AsmArch arch = b->arch;
-  trim(&piece, &n);
+  asm_trim(&piece, &n);
   /* Leading local labels: "1:" */
   for (;;) {
     size_t k = 0;
     while (k < n && isdigit((unsigned char)piece[k])) ++k;
     if (k && k < n && piece[k] == ':') {
       int64_t number;
-      parse_integer(piece, k, &number);
-      if (!add_label(b, (int32_t)number, line)) return fail(b, line, "out of memory");
+      asm_parse_integer(piece, k, &number);
+      if (!asm_add_label(b, (int32_t)number, line)) return fail(b, line, "out of memory");
       piece += k + 1;
       n -= k + 1;
-      trim(&piece, &n);
+      asm_trim(&piece, &n);
       continue;
     }
     break;
@@ -400,24 +378,24 @@ static bool parse_piece(AsmBlock *b, const ArchOps *o, const char *piece, size_t
   char mnemonic[32];
   if (m >= sizeof(mnemonic)) return fail(b, line, "unknown instruction '%.*s'", (int)m, piece);
   if (m && piece[m - 1] == ':') return fail(b, line, "named labels are not allowed here; use a GNU local label (1:, 1b, 1f)");
-  lower_word(piece, m, mnemonic, sizeof(mnemonic));
+  asm_lower_word(piece, m, mnemonic, sizeof(mnemonic));
   AsmInstruction in;
   memset(&in, 0, sizeof(in));
   in.line = line;
   in.file = labels != NULL;
   const char *rest = piece + m;
   size_t rest_length = n - m;
-  trim(&rest, &rest_length);
+  asm_trim(&rest, &rest_length);
   /* x86 lock prefix. */
   if (arch == ASM_X86_64 && !strcmp(mnemonic, "lock")) {
     in.lock = true;
     size_t k = 0;
     while (k < rest_length && !isspace((unsigned char)rest[k])) ++k;
     if (!k || k >= sizeof(mnemonic)) return fail(b, line, "lock needs an instruction");
-    lower_word(rest, k, mnemonic, sizeof(mnemonic));
+    asm_lower_word(rest, k, mnemonic, sizeof(mnemonic));
     rest += k;
     rest_length -= k;
-    trim(&rest, &rest_length);
+    asm_trim(&rest, &rest_length);
   }
   /* Thumb width suffixes: .w asks for the 32-bit encoding, .n is the default choice. */
   size_t ml = strlen(mnemonic);
@@ -434,7 +412,7 @@ static bool parse_piece(AsmBlock *b, const ArchOps *o, const char *piece, size_t
   }
   const char *starts[6];
   size_t sizes[6];
-  size_t count = split_operands(rest, rest_length, starts, sizes, 6);
+  size_t count = asm_split_operands(rest, rest_length, starts, sizes, 6);
   if (count > 6) return fail(b, line, "too many operands for '%s'", mnemonic);
   for (size_t k = 0; k < count; ++k)
     if (!o->operand(b, line, starts[k], sizes[k], &in.operands[k], next_hole)) {
@@ -531,7 +509,7 @@ static bool parse_piece(AsmBlock *b, const ArchOps *o, const char *piece, size_t
   if (asm_system(&in)) b->memory = ASM_MEMORY_READ_WRITE;
   if (in.entry->flow == ASM_FLOW_CALL) b->has_call = true;
   if (in.entry->sets_sp) b->writes_sp = true;
-  if (!add_instruction(b, &in)) return fail(b, line, "out of memory");
+  if (!asm_add_instruction(b, &in)) return fail(b, line, "out of memory");
   for (int h = first_hole; h < *next_hole; ++h) b->holes[h].instruction = (uint32_t)(b->count - 1);
   return true;
 }
@@ -611,7 +589,7 @@ static size_t strip_comment(const ArchOps *o, const char *text, size_t length) {
 }
 /* Jumps resolve to labels in the block (GNU local numbers, or a .S file's
    labels of the same section). */
-static bool check_jumps(AsmBlock *b, const char *where) {
+bool asm_check_jumps(AsmBlock *b, const char *where) {
   for (size_t i = 0; i < b->count; ++i) {
     const AsmInstruction *in = &b->instructions[i];
     if (!in->entry) continue;
@@ -630,7 +608,7 @@ bool asm_parse(AsmArch arch, const char *const *lines, const size_t *lengths, si
   memset(b, 0, sizeof(*b));
   b->arch = arch;
   b->error_hole = -1;
-  const ArchOps *o = ops_for(arch);
+  const ArchOps *o = asm_ops_for(arch);
   if (!o) return fail(b, 0, "no assembler for this target");
   if (hole_count > sizeof(b->holes) / sizeof(*b->holes)) return fail(b, 0, "too many operands (32 at most)");
   for (size_t i = 0; i < hole_count; ++i) {
@@ -657,7 +635,7 @@ bool asm_parse(AsmArch arch, const char *const *lines, const size_t *lengths, si
         if (text[semi] == '"' && (semi == 0 || text[semi - 1] != '\\')) quoted = !quoted;
         if (quoted || text[semi] != ';') continue;
       }
-      if (!parse_piece(b, o, text + start, semi - start, line, infos, hole_count, &next_hole, NULL)) return false;
+      if (!asm_parse_piece(b, o, text + start, semi - start, line, infos, hole_count, &next_hole, NULL)) return false;
       start = semi + 1;
     }
   }
@@ -677,7 +655,7 @@ bool asm_parse(AsmArch arch, const char *const *lines, const size_t *lengths, si
       if (op->kind == ASM_OPERAND_MEM && op->writeback && op->reg == o->stack_pointer) b->writes_sp = true;
     }
   }
-  if (!check_jumps(b, "block")) return false;
+  if (!asm_check_jumps(b, "block")) return false;
   for (size_t i = b->count; i-- > 0;)
     if (b->instructions[i].entry) {
       b->ends_flow = b->instructions[i].entry->flow == ASM_FLOW_END || b->instructions[i].entry->flow == ASM_FLOW_JUMP;
@@ -701,7 +679,7 @@ static size_t pseudo_size(const AsmInstruction *in, int64_t at) {
   }
 }
 /* The absolute data relocation for a width in bytes, or NONE. */
-static uint8_t data_relocation(AsmArch arch, unsigned bytes) {
+uint8_t asm_data_relocation(AsmArch arch, unsigned bytes) {
   switch (arch) {
   case ASM_X86_64: return bytes == 8 ? ASM_RELOC_X86_64 : bytes == 4 ? ASM_RELOC_X86_32 : ASM_RELOC_NONE;
   case ASM_AARCH64: return bytes == 8 ? ASM_RELOC_A64_ABS64 : bytes == 4 ? ASM_RELOC_A64_ABS32 : ASM_RELOC_NONE;
@@ -716,21 +694,21 @@ static bool emit_pseudo(const AsmBlock *b, const AsmInstruction *in, size_t size
                         size_t capacity) {
   const AsmOperand *op = &in->operands[0];
   if (op->kind == ASM_OPERAND_DATA && op->symbol[0]) {
-    uint8_t kind = data_relocation(b->arch, (unsigned)size);
+    uint8_t kind = asm_data_relocation(b->arch, (unsigned)size);
     if (!kind) {
       snprintf(error, capacity, "line %u: a %zu-byte value cannot hold an address", in->line, size);
       return false;
     }
-    if (!fixup(out, (uint32_t)out->count, kind, op->symbol, in->operands[1].imm)) return false;
-    for (size_t i = 0; i < size; ++i) emit_byte(out, 0);
+    if (!asm_fixup(out, (uint32_t)out->count, kind, op->symbol, in->operands[1].imm)) return false;
+    for (size_t i = 0; i < size; ++i) asm_emit_byte(out, 0);
     return true;
   }
   if (op->kind == ASM_OPERAND_DATA) {
-    for (size_t i = 0; i < size; ++i) emit_byte(out, b->data[op->imm + (int64_t)i]);
+    for (size_t i = 0; i < size; ++i) asm_emit_byte(out, b->data[op->imm + (int64_t)i]);
     return true;
   }
   if (op->kind == ASM_OPERAND_FILL) {
-    for (size_t i = 0; i < size; ++i) emit_byte(out, (unsigned)op->imm & 255);
+    for (size_t i = 0; i < size; ++i) asm_emit_byte(out, (unsigned)op->imm & 255);
     return true;
   }
   if (op->kind == ASM_OPERAND_ALIGN) {
@@ -750,10 +728,10 @@ static bool emit_pseudo(const AsmBlock *b, const AsmInstruction *in, size_t size
     }
     size_t i = 0;
     if (nop) {
-      for (; i < size % nop_size; ++i) emit_byte(out, 0);
-      for (; i < size; ++i) emit_byte(out, nop[(i - size % nop_size) % nop_size]);
+      for (; i < size % nop_size; ++i) asm_emit_byte(out, 0);
+      for (; i < size; ++i) asm_emit_byte(out, nop[(i - size % nop_size) % nop_size]);
     }
-    for (; i < size; ++i) emit_byte(out, (unsigned)op->addend & 255);
+    for (; i < size; ++i) asm_emit_byte(out, (unsigned)op->addend & 255);
     return true;
   }
   (void)error;
@@ -762,9 +740,9 @@ static bool emit_pseudo(const AsmBlock *b, const AsmInstruction *in, size_t size
 }
 /* Lays out labels (x86 branches shrink to rel8 when in range) and encodes;
    offsets_out, when given, receives each instruction's offset. */
-static bool encode_layout(const AsmBlock *b, const AsmHoleValue *values, AsmOutput *out, char *error, size_t capacity,
+bool asm_encode_layout(const AsmBlock *b, const AsmHoleValue *values, AsmOutput *out, char *error, size_t capacity,
                           int64_t **offsets_out) {
-  const ArchOps *o = ops_for(b->arch);
+  const ArchOps *o = asm_ops_for(b->arch);
   if (!o) {
     snprintf(error, capacity, "no assembler for this target");
     return false;
@@ -852,27 +830,26 @@ static bool encode_layout(const AsmBlock *b, const AsmHoleValue *values, AsmOutp
   return ok;
 }
 bool asm_encode(const AsmBlock *b, const AsmHoleValue *values, AsmOutput *out, char *error, size_t capacity) {
-  return encode_layout(b, values, out, error, capacity, NULL);
+  return asm_encode_layout(b, values, out, error, capacity, NULL);
 }
 
 size_t asm_disassemble(AsmArch arch, const unsigned char *bytes, size_t size, uint64_t address, char *text,
                        size_t capacity) {
   switch (arch) {
-  case ASM_RISCV64: case ASM_RISCV32: return rv_disassemble(arch == ASM_RISCV32, bytes, size, address, text, capacity);
-  case ASM_AARCH64: return a64_disassemble(bytes, size, address, text, capacity);
-  case ASM_X86_64: return x86_disassemble(bytes, size, address, text, capacity);
-  case ASM_THUMB: return t32_disassemble(bytes, size, address, text, capacity);
+  case ASM_RISCV64: case ASM_RISCV32: return asm_rv_disassemble(arch == ASM_RISCV32, bytes, size, address, text, capacity);
+  case ASM_AARCH64: return asm_a64_disassemble(bytes, size, address, text, capacity);
+  case ASM_X86_64: return asm_x86_disassemble(bytes, size, address, text, capacity);
+  case ASM_THUMB: return asm_t32_disassemble(bytes, size, address, text, capacity);
   default: return 0;
   }
 }
 const char *asm_register_name(AsmArch arch, int reg, unsigned width) {
   switch (arch) {
-  case ASM_RISCV64: case ASM_RISCV32: return reg >= 0 && reg < 32 ? rv_names[reg] : NULL;
-  case ASM_AARCH64: return a64_register_name(reg, width);
-  case ASM_X86_64: return x86_register_name(reg, width);
-  case ASM_THUMB: return reg >= 0 && reg < 16 ? t32_names[reg] : NULL;
+  case ASM_RISCV64: case ASM_RISCV32: return reg >= 0 && reg < 32 ? asm_rv_names[reg] : NULL;
+  case ASM_AARCH64: return asm_a64_register_name(reg, width);
+  case ASM_X86_64: return asm_x86_register_name(reg, width);
+  case ASM_THUMB: return reg >= 0 && reg < 16 ? asm_t32_names[reg] : NULL;
   default: return NULL;
   }
 }
 
-#include "asm_file.inc"

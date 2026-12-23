@@ -106,8 +106,8 @@ fn to_slice(items: *const [..]str) []str in region {
 // site that colors nothing.
 fn load_lexicon(root: str) Lexicon!io.IoErr in region {
   parser := try read_source(root, "src/parser.c")
-  statements := try read_source(root, "src/parser_source.inc")
-  table := try read_source(root, "src/builtins.inc")
+  statements := try read_source(root, "src/parser_source.c")
+  table := try read_source(root, "src/builtins.h")
 
   keywords: [..]str
   parser_keywords(&keywords, parser)

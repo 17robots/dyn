@@ -110,11 +110,11 @@ class Page(html.parser.HTMLParser):
 
 def lexicon():
     """The highlighter's word counts, read from the compiler the way docs/site/highlight.dyn reads them."""
-    parser = (ROOT / 'src/parser.c').read_text() + (ROOT / 'src/parser_source.inc').read_text()
+    parser = (ROOT / 'src/parser.c').read_text() + (ROOT / 'src/parser_source.c').read_text()
     keywords = set(re.findall(r'(?:is|take|expect)\(p, "([a-z_]+)"', parser)) - {'_', 'import', 'is', 'package'}
     primitive = (ROOT / 'src/parser.c').read_text().split('static bool primitive(Parser *p) {\n', 1)[1].split('};', 1)[0]
     types = re.findall(r'"(\w+)"', primitive)
-    builtins = re.findall(r'^  \{"(#[a-z_]+)"', (ROOT / 'src/builtins.inc').read_text(), re.M)
+    builtins = re.findall(r'^  \{"(#[a-z_]+)"', (ROOT / 'src/builtins.h').read_text(), re.M)
     return f'{len(keywords)} keywords, {len(types)} types, {len(builtins)} builtins'
 
 
@@ -294,8 +294,8 @@ trigger = workflow[workflow.index('\non:\n') + 1:workflow.index('\npermissions:'
 assert set(re.findall(r'^  (\w+):', trigger, re.M)) == {'push', 'release', 'workflow_dispatch'}, trigger
 assert re.search(r'^    branches: \[main\]$', trigger, re.M) and 'pull_request' not in trigger, trigger
 assert not (ROOT / 'docs/book/build.py').exists(), 'docs/site/build.py builds the site'
-for path in ('docs/book/**', 'docs/guide/**', 'docs/site/**', 'docs/README.md', 'src/builtins.inc', 'src/parser.c',
-             'src/parser_source.inc', 'src/target.c', 'core/**', 'std/**', 'vendor/**',
+for path in ('docs/book/**', 'docs/guide/**', 'docs/site/**', 'docs/README.md', 'src/builtins.h', 'src/parser.c',
+             'src/parser_source.c', 'src/target.c', 'core/**', 'std/**', 'vendor/**',
              'tools/site_api.py'):
     assert f"      - '{path}'" in trigger, f'.github/workflows/book.yml: no trigger on {path}'
 for step in ('python3 tools/build.py all dyn-release', 'python3 tests/book.py', 'python3 docs/site/build.py build/site',

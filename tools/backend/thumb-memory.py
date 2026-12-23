@@ -15,11 +15,11 @@ import tempfile
 
 
 def run(d):
-    p = (Path(__file__).resolve().parents[2] / 'src/backend/t32.inc').read_text()
+    p = (Path(__file__).resolve().parents[2] / 'src/backend/t32.c').read_text()
     names=['t16','t32w','t32_dp','t32_mv','t32_modimm','t32_dpi','t32_movw','t32_li','t32_mem','t32_branch_at','t32_skip','t32_land','t32_jump','t32_back','t32_zero_fill','t32_copy']
     parts=[]
     for name in names:
-        m = re.search(r'static [^\n]*\b' + name + r'\(', p)
+        m = re.search(r'^(?:static )?[^\n]*\b' + name + r'\(', p, re.M)
         if m is None:
             raise RuntimeError(f'Cannot find production emitter {name}')
         start = m.start()
@@ -35,11 +35,12 @@ def run(d):
 #include <stddef.h>
 #include <string.h>
 #include <stdio.h>
-typedef struct { struct { unsigned char data[4096]; size_t n; bool failed; } text; } BackendContext;
+typedef struct { bool soft_float; struct { unsigned char data[4096]; size_t n; bool failed; } text; } BackendContext;
 static void byte(BackendContext*c,unsigned v){c->text.data[c->text.n++]=v;}
 static void patch_word(BackendContext*c,size_t a,uint32_t v){memcpy(c->text.data+a,&v,4);}
 '''
-    head+='\n'.join(re.findall(r'enum \{.*?\};',p[:p.index('static void t32_vmem')],re.S))+'\n'
+    bh = (Path(__file__).resolve().parents[2] / 'src/backend/backend_internal.h').read_text()
+    head+='\n'.join(e for e in re.findall(r'enum \{.*?\};',bh,re.S) if 'T32_' in e)+'\n'
     head+=re.search(r'static const unsigned short t32_memory_op\[\].*?;',p).group()+'\n'
     head+='#define T32_OP(op,d,n,m) t32_dp(c,op,false,d,n,m,0,0)\n#define T32_CMP(n,m) t32_dp(c,T32_SUB,true,15,n,m,0,0)\n#define R_DI 0\n'
     # Production pop encoding, including DI high-word transfer; wrapper provides 16-byte slot.

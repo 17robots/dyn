@@ -167,7 +167,7 @@ def main():
         print('SKIP hot budget: C compiler unavailable');return
     with tempfile.TemporaryDirectory(prefix='dyn-inline-hot-') as directory:
         work=Path(directory);(work/'harness.c').write_text(HARNESS)
-        built=run([*cc,'-std=c11','-O1','-D_POSIX_C_SOURCE=200809L','-ffunction-sections','-fdata-sections','-I'+str(ROOT/'src'),work/'harness.c',ROOT/'src/ast.c','-Wl,--gc-sections','-o',work/'harness'])
+        built=run([*cc,'-std=c11','-O1','-D_POSIX_C_SOURCE=200809L','-ffunction-sections','-fdata-sections','-I'+str(ROOT/'src'),work/'harness.c',ROOT/'src/ast.c',ROOT/'src/ast_compact.c',ROOT/'src/ast_compact_declarations.c','-Wl,--gc-sections','-o',work/'harness'])
         assert built.returncode==0,built.stderr
         result=run([work/'harness'],timeout=30);assert result.returncode==0,(result.returncode,result.stderr);print(result.stdout.strip(),flush=True)
         if platform.system()!='Linux' or platform.machine().lower() not in ('x86_64','amd64') or not shutil.which('objdump'):

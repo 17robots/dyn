@@ -17,8 +17,8 @@ if platform.system() != 'Linux' or platform.machine() != 'x86_64':
 # Compile the actual emitter function with a minimal byte sink. Execute its
 # bytes against an independent bytewise oracle, including inaccessible zero
 # destinations. No source-language pointer checks hide boundary overwrites.
-isa = (ROOT/'src/backend/isa.inc').read_text()
-start = isa.index('static void isa_zero_fill(')
+isa = (ROOT/'src/backend/isa.c').read_text()
+start = isa.index('void isa_zero_fill(')
 emitter = isa[start:isa.index('\n}\n', start)+3]
 HARNESS = r'''
 #define _GNU_SOURCE

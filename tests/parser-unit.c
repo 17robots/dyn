@@ -9,6 +9,7 @@ static void *allocate(void *pointer, size_t size) {
 }
 #define realloc allocate
 #include "parser.c"
+#include "parser_source.c"
 #undef realloc
 
 static void allocation_failures(const char *source, bool (*parse)(const char *, size_t, ExpTree *)) {
@@ -153,8 +154,8 @@ int main(void) {
   tree.root = NONE;
   Parser limited = {.text = "#sizeof([1]*u8)", .length = 15, .tree = &tree,
                     .work_remaining = &remaining};
-  lex(&limited);
-  assert(expression(&limited, 0) == NONE);
+  parser_lex(&limited);
+  assert(parser_expression(&limited, 0) == NONE);
   assert(!remaining && !strcmp(tree.error, "parse work limit exceeded"));
   assert(tree.root == NONE);
   assert(exp_parse_source("fn f(){}", 8, &tree));

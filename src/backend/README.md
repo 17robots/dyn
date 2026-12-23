@@ -18,17 +18,25 @@ Wasm output is written by `src/codegen_wasm.c`, not by this backend.
 | --- | --- |
 | `compiler.c` | Entry point used by the compiler (`dyn_native_object`) |
 | `driver.c` | Object layout, ELF/COFF/Mach-O emission, ABI/frame layout, DWARF/trace wiring, runtime helpers |
-| `ssa.inc` | SSA code generation: construction, optimization, register allocation, x86-64 emission |
-| `ssa_a64.inc` | AArch64 emission for SSA code generation |
-| `ssa_rv64.inc` | RISC-V64 emission for SSA code generation |
-| `isa.inc` | x86-64 encodings |
-| `a64.inc` | AArch64 encodings |
-| `rv64.inc` | RISC-V64 encodings |
-| `rv32.inc` | RISC-V32: the 64-bit register model as register pairs, ILP32D calls |
-| `t32.inc` | Thumb-2 (ARMv7E-M with FPv5-D16): the same 32-bit model, AAPCS-VFP calls |
-| `ssa_32.inc` | Paired-register 32-bit SSA lowering (RV32 / Thumb-2) |
-| `reachability.inc` | Removal of private functions that nothing references |
-| `coff.inc`, `macho.inc` | Translation of the ELF-form symbols and relocations |
+| `backend_internal.h` | Shared native backend context, target macros, and internal declarations |
+| `ssa_internal.h` | SSA IR structures, opcodes, arena helpers, and cross-phase declarations |
+| `ssa_build.c` | SSA construction from `DynIrProgram` (Braun et al.) |
+| `ssa_opt.c` | Core SSA optimization passes: folding, dominators, CSE, range prover, `ssa_verify` |
+| `ssa_mem.c` | Memory/alias passes: store forwarding, load reuse, dead zero-fill, load/store combining, frame compaction |
+| `ssa_loop.c` | Loop passes: LICM hoisting, unswitching, strength reduction, zero-loops, vector loops, loop jamming |
+| `ssa_regalloc.c` | Linear-scan and debug block-local register allocation |
+| `ssa_emit_x86.c` | x86-64 SSA machine-code emission |
+| `ssa_driver.c` | SSA pipeline orchestration, CFG cleanup, and parallel shard emission |
+| `ssa_wide.c`, `ssa_simd.c`, `ssa_simd_promote.c`, `ssa_simd_emit.c`, `ssa_cache.c` | Wide integer ops, 128-bit SIMD lowering/promotion/emission, and function object cache |
+| `ssa_a64.c` | AArch64 emission for SSA code generation |
+| `ssa_rv64.c` | RISC-V64 emission for SSA code generation |
+| `isa.c` | x86-64 encodings |
+| `a64.c` | AArch64 encodings |
+| `rv64.c` | RISC-V64 encodings |
+| `rv32.c` | RISC-V32: the 64-bit register model as register pairs, ILP32D calls |
+| `t32.c` | Thumb-2 (ARMv7E-M with FPv5-D16): the same 32-bit model, AAPCS-VFP calls |
+| `ssa_32.c` | Paired-register 32-bit SSA lowering (RV32 / Thumb-2) |
+| `coff.c`, `macho.c` | Translation of the ELF-form symbols and relocations |
 | `dwarf.c`, `dwarf.h` | Line, frame and variable debug information |
 | `elf64.h` | ELF definitions, so the backend never needs host headers |
 | `output.h` | Atomic publication of output files |
@@ -38,7 +46,7 @@ Wasm output is written by `src/codegen_wasm.c`, not by this backend.
 
 All native targets (x86-64, AArch64, RISC-V64, RISC-V32, and Thumb-2) across
 debug, `-O1`, `-O2`, and `-O3` builds use the unified
-SSA code generation pipeline (`ssa.inc`), modeled on Go's compiler. Each function is
+SSA code generation pipeline (`ssa_*.c`, orchestrated by `ssa_driver.c`), modeled on Go's compiler. Each function is
 built into SSA form while walking the IR (Braun et al.), then optimized:
 constant folding, dominator-based CSE that also removes repeated checks, a
 local load reuse pass that shares identical typed reads within one block until
@@ -143,13 +151,13 @@ encoder leaves out the `ret` (`SsaAsm.lines`). `core/sync/atomic`,
 `core/arch` and the RISC-V mmio fences are
 `#asm` in the library; no code generator knows them by name.
 
-RISC-V32 lowers SSA functions through `ssa_32.inc` and `rv32.inc`. Each model register is a pair of
+RISC-V32 lowers SSA functions through `ssa_32.c` and `rv32.c`. Each model register is a pair of
 32-bit registers (low words where RV64 keeps the value, high words in s2-s9),
 so every operation keeps its 64-bit meaning; `usize` and pointers are 32 bits
 in memory and are normalized like `u32`. Division, checked multiplication and
 64-bit integer/float conversion call helpers in the start runtime.
 
-Thumb-2 (`thumbv7em-none`) uses the same 32-bit SSA model (`ssa_32.inc` + `t32.inc`). ARMv7-M has twelve free core registers, too few for sixteen
+Thumb-2 (`thumbv7em-none`) uses the same 32-bit SSA model (`ssa_32.c` + `t32.c`). ARMv7-M has twelve free core registers, too few for sixteen
 words, so the low words and the high words of A and C stay in core registers
 and the other high words in callee-saved VFP registers (s16-s21). The frame
 pointer r11 is biased by 4092 so one 12-bit offset reaches most locals.
@@ -199,7 +207,7 @@ checks that across targets.
 
 `driver.c` owns object layout, constant/global placement, ELF/COFF/Mach-O
 serialization, DWARF/trace wiring, ABI layout helpers, and shared target
-instruction primitives from the target `.inc` files.
+instruction primitives from the target `.c` files.
 
 Runtime-check failures share one failure path per check kind and originating
 function; later checks with the same origin branch to it. In release code a
@@ -208,8 +216,8 @@ use) has no frame setup: each failure path sets the frame up itself before
 calling `dyn_check_failed`. Paths that run pending defers and then panic, keep
 unwinding or return share one cleanup ladder per defer stack.
 
-Code generation records symbols and relocations in ELF form. `coff.inc` and
-`macho.inc` translate them: COFF and Mach-O keep addends in the relocated bytes,
+Code generation records symbols and relocations in ELF form. `coff.c` and
+`macho.c` translate them: COFF and Mach-O keep addends in the relocated bytes,
 Mach-O page references take a preceding `ARM64_RELOC_ADDEND`, and every Darwin
 symbol gains a leading underscore. Mach-O objects lay sections out from address
 zero, so their DWARF needs no relocations; macOS builds keep the object beside

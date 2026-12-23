@@ -228,11 +228,11 @@ static int validate_compact_refs(Resolver *r, const DynSource *s, const ExpSnaps
     }
   }
   for (size_t i = 0; i < count; ++i) {
-    target_ifaces[i] = find_interface(r, targets[i]);
+    target_ifaces[i] = mod_find_interface(r, targets[i]);
     target_reshaped[i] = target_has_reshaped(targets[i]);
     alias_lens[i] = strlen(aliases[i]);
   }
-  CompactRefCache cache = {find_interface(r, directory), target_ifaces, target_reshaped, alias_lens};
+  CompactRefCache cache = {mod_find_interface(r, directory), target_ifaces, target_reshaped, alias_lens};
   int errors = 0;
   uint32_t node = tree->root;
   while (node != UINT32_MAX) {

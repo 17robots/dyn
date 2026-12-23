@@ -197,7 +197,7 @@ def main():
             print('PASS inline expressions', mode, 'nested values, side effects, conditional, indexed/field alias snapshots', flush=True)
         cc = shlex.split(os.environ.get('CC', 'cc'))
         (work/'harness.c').write_text(HARNESS)
-        result = run([*cc, '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-O1', '-ffunction-sections', '-fdata-sections', '-I'+str(ROOT/'src'), work/'harness.c', ROOT/'src/ast.c', '-Wl,--gc-sections', '-pthread', '-lm', '-o', work/'harness'])
+        result = run([*cc, '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-O1', '-ffunction-sections', '-fdata-sections', '-I'+str(ROOT/'src'), work/'harness.c', ROOT/'src/ast.c', ROOT/'src/ast_compact.c', ROOT/'src/ast_compact_declarations.c', '-Wl,--gc-sections', '-pthread', '-lm', '-o', work/'harness'])
         assert result.returncode == 0, result.stderr
         assert run([work/'harness']).returncode == 0
         print('PASS inline expressions pointer-type absence/const/table-limit fallbacks', flush=True)

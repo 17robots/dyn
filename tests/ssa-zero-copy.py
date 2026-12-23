@@ -89,13 +89,13 @@ def shape(binary, expected=True):
     return assembly
 
 
-UNIT = '#define DYN_BACKEND_EMBEDDED\n#include "backend/driver.c"\n#include <assert.h>\nint main(void) {\n  SsaValue values[1]={{.op=SO_COPYMEM,.a=17,.b=23,.c=-1,.aux=32,.aux2=1}};\n  uint32_t ids[1]={0}; SsaBlock blocks[1]={0};\n  blocks[0].values.items=ids; blocks[0].values.count=1;\n  Ssa s={.values=values,.value_count=1,.blocks=blocks,.block_count=1};\n  int32_t owner[64]; for(unsigned i=0;i<64;i++)owner[i]=SSA_ZERO;\n  assert(ssa_copy_known(&s,0,0,owner,NULL));\n  assert(values[0].op==SO_ZEROMEM && values[0].a==17 && values[0].aux==32);\n  assert(values[0].b==-1 && values[0].c==-1 && values[0].aux2==0 && s.value_count==1);\n  values[0]=(SsaValue){.op=SO_COPYMEM,.a=17,.b=23,.c=-1,.aux=0,.aux2=1};\n  assert(!ssa_copy_known(&s,0,0,NULL,NULL));\n  assert(values[0].op==SO_COPYMEM && values[0].aux2==1 && s.value_count==1);\n  return 0;\n}\n'
+UNIT = '#define DYN_BACKEND_EMBEDDED\n#include "backend/ssa_mem.c"\n#include <assert.h>\nint main(void) {\n  SsaValue values[1]={{.op=SO_COPYMEM,.a=17,.b=23,.c=-1,.aux=32,.aux2=1}};\n  uint32_t ids[1]={0}; SsaBlock blocks[1]={0};\n  blocks[0].values.items=ids; blocks[0].values.count=1;\n  Ssa s={.values=values,.value_count=1,.blocks=blocks,.block_count=1};\n  int32_t owner[64]; for(unsigned i=0;i<64;i++)owner[i]=SSA_ZERO;\n  assert(ssa_copy_known(&s,0,0,owner,NULL));\n  assert(values[0].op==SO_ZEROMEM && values[0].a==17 && values[0].aux==32);\n  assert(values[0].b==-1 && values[0].c==-1 && values[0].aux2==0 && s.value_count==1);\n  values[0]=(SsaValue){.op=SO_COPYMEM,.a=17,.b=23,.c=-1,.aux=0,.aux2=1};\n  assert(!ssa_copy_known(&s,0,0,NULL,NULL));\n  assert(values[0].op==SO_COPYMEM && values[0].aux2==1 && s.value_count==1);\n  return 0;\n}\n'
 
 def run(work):
     # Constructed zero-size and pre-marked nonoverlap copies exercise guards
     # that source-level zero-sized aggregates cannot reach on this backend.
     (work/'unit.c').write_text(UNIT)
-    subprocess.run([os.environ.get('CC','cc'),'-std=c11','-D_POSIX_C_SOURCE=200809L','-O2','-ffunction-sections','-fdata-sections','-I'+str(ROOT/'src'),str(work/'unit.c'),'-Wl,--gc-sections','-o',str(work/'unit')],check=True,timeout=120)
+    subprocess.run([os.environ.get('CC','cc'),'-std=c11','-D_POSIX_C_SOURCE=200809L','-O2','-ffunction-sections','-fdata-sections','-I'+str(ROOT/'src'),str(work/'unit.c'),str(ROOT/'src/backend/ssa_build.c'),str(ROOT/'src/backend/ssa_opt.c'),'-Wl,--gc-sections','-o',str(work/'unit')],check=True,timeout=120)
     subprocess.run([str(work/'unit')],check=True,timeout=10)
     print('PASS zero copy constructed zero-size/nonoverlap controls',flush=True)
     project=work/'source';project.mkdir(exist_ok=True)
