@@ -2819,11 +2819,37 @@ bool ssa_fold(Ssa *s, const uint32_t *order, uint32_t n) {
           else if (y == 0 && (v->cond == CC_B || v->cond == CC_AE)) { r = v->cond == CC_AE; constant = true; }
           else if ((int64_t)y == INT64_MAX && (v->cond == CC_G || v->cond == CC_LE)) { r = v->cond == CC_LE; constant = true; }
           else if ((int64_t)y == INT64_MIN && (v->cond == CC_L || v->cond == CC_GE)) { r = v->cond == CC_GE; constant = true; }
+          else if ((v->cond == CC_E || v->cond == CC_NE) && v->a >= 0) {
+            const SsaValue *av = &s->values[v->a];
+            uint64_t k = 0;
+            if (av->op == SO_OR && av->cls == SC_INT &&
+                ((ssa_is_const(s, av->b, &k) && (k & ~y) != 0) ||
+                 (ssa_is_const(s, av->a, &k) && (k & ~y) != 0))) {
+              r = v->cond == CC_NE; constant = true;
+            } else if (av->op == SO_AND && av->cls == SC_INT &&
+                       ((ssa_is_const(s, av->b, &k) && (y & ~k) != 0) ||
+                        (ssa_is_const(s, av->a, &k) && (y & ~k) != 0))) {
+              r = v->cond == CC_NE; constant = true;
+            }
+          }
         } else if (ca) {
           if (x == UINT64_MAX && (v->cond == CC_B || v->cond == CC_AE)) { r = v->cond == CC_AE; constant = true; }
           else if (x == 0 && (v->cond == CC_A || v->cond == CC_BE)) { r = v->cond == CC_BE; constant = true; }
           else if ((int64_t)x == INT64_MAX && (v->cond == CC_L || v->cond == CC_GE)) { r = v->cond == CC_GE; constant = true; }
           else if ((int64_t)x == INT64_MIN && (v->cond == CC_G || v->cond == CC_LE)) { r = v->cond == CC_LE; constant = true; }
+          else if ((v->cond == CC_E || v->cond == CC_NE) && v->b >= 0) {
+            const SsaValue *bv = &s->values[v->b];
+            uint64_t k = 0;
+            if (bv->op == SO_OR && bv->cls == SC_INT &&
+                ((ssa_is_const(s, bv->b, &k) && (k & ~x) != 0) ||
+                 (ssa_is_const(s, bv->a, &k) && (k & ~x) != 0))) {
+              r = v->cond == CC_NE; constant = true;
+            } else if (bv->op == SO_AND && bv->cls == SC_INT &&
+                       ((ssa_is_const(s, bv->b, &k) && (x & ~k) != 0) ||
+                        (ssa_is_const(s, bv->a, &k) && (x & ~k) != 0))) {
+              r = v->cond == CC_NE; constant = true;
+            }
+          }
         }
         break;
       case SO_SELECT: {

@@ -9,8 +9,13 @@ const runtime_page_size: usize = 4096
 fn runtime_pages(bytes: u64) u64 {
   address := syscall_raw(mmap_number(), 0, #cast(i64, bytes), 3, 34, -1, 0)
   if address < 0 { return 0 }
-  // MADV_NOHUGEPAGE = 15: default to 4 KiB pages so sparse regions never suffer 2 MiB THP RSS bloat.
-  _ = syscall_raw(madvise_number(), address, #cast(i64, bytes), 15, 0, 0, 0)
+  // MADV_NOHUGEPAGE = 15: keep 4 KiB pages for normal/sparse blocks (< 8 MiB) so
+  // small regions and fiber stacks never suffer 2 MiB THP RSS bloat, while explicit
+  // jumbo allocations (>= 8 MiB) use the OS default THP policy to avoid tens of
+  // thousands of 4 KiB minor faults.
+  if bytes < 8 * 1024 * 1024 {
+    _ = syscall_raw(madvise_number(), address, #cast(i64, bytes), 15, 0, 0, 0)
+  }
   return #cast(u64, address)
 }
 // Gives the pages back and keeps the addresses: a fresh inaccessible

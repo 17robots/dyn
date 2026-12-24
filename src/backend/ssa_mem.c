@@ -2288,42 +2288,70 @@ static bool ssa_established_step_above(Ssa *s, uint32_t block, uint32_t before, 
   return false;
 }
 /* Proves `val <u bound` at the end of `pred` for an inductive phi check:
-   base arms use established checks, bound facts, or disjoint ranges;
-   never relies on a SO_CHECK of another phi to avoid circular proofs. */
-static bool ssa_phi_arm_below(Ssa *s, uint32_t pred, int32_t val, int32_t bound, int32_t target_phi, uint32_t target_block, unsigned depth) {
+   base arms use established checks, bound facts, disjoint ranges, or
+   non-underflowing subtractions from `bound`; supports mutually inductive
+   nested downward-counting phis (e.g. Hoare partition) without relying on
+   any SO_CHECK of an active phi. */
+static bool ssa_phi_arm_below(Ssa *s, uint32_t pred, int32_t val, int32_t bound,
+                              int32_t *active, uint32_t active_n, bool *saw_base, unsigned depth) {
   if (val < 0 || bound < 0 || pred >= s->block_count) return false;
-  if (val == target_phi) return true;
+  for (uint32_t i = 0; i < active_n; ++i)
+    if (val == active[i]) return true;
+  if (depth >= 8) return false;
   SsaValue *v = &s->values[val];
-  if (v->op == SO_COPY) return depth < 4 && ssa_phi_arm_below(s, pred, v->a, bound, target_phi, target_block, depth + 1);
+  if (v->op == SO_COPY)
+    return ssa_phi_arm_below(s, pred, v->a, bound, active, active_n, saw_base, depth + 1);
+  if (v->op == SO_SUBO && !ssa_aux2(s, v) && v->a >= 0) {
+    /* Checked unsigned subtract cannot wrap: v <=u v->a. */
+    uint64_t k = 0;
+    if (v->a == bound && ssa_is_const(s, v->b, &k) && k >= 1) {
+      *saw_base = true;
+      return true;
+    }
+    if (ssa_phi_arm_below(s, pred, v->a, bound, active, active_n, saw_base, depth + 1))
+      return true;
+  }
+  if (v->op == SO_SUB && !v->w32 && v->a >= 0 && v->b >= 0) {
+    uint64_t k = 0;
+    if (v->a == bound && ssa_is_const(s, v->b, &k) && k >= 1) {
+      uint64_t blo = 0, bhi = 0;
+      ssa_range(s, bound, pred, &blo, &bhi, 0);
+      if (blo >= k || ssa_established(s, pred, UINT32_MAX, bound, v->b, CC_AE)) {
+        *saw_base = true;
+        return true;
+      }
+    } else if (ssa_established(s, pred, UINT32_MAX, v->a, v->b, CC_AE) &&
+               ssa_phi_arm_below(s, pred, v->a, bound, active, active_n, saw_base, depth + 1)) {
+      return true;
+    }
+  }
   if (v->op == SO_PHI) {
-    if (depth >= 6 || v->block == target_block || v->block >= s->block_count) return false;
-    if (!s->dom_enter || s->dom_enter[target_block] > s->dom_enter[v->block] ||
-        s->dom_leave[v->block] > s->dom_leave[target_block]) return false;
+    if (active_n >= 6 || v->block >= s->block_count || !s->dom_enter) return false;
+    uint32_t bb = s->values[bound].block;
+    if (bb == v->block || bb >= s->block_count ||
+        s->dom_enter[bb] > s->dom_enter[v->block] || s->dom_leave[v->block] > s->dom_leave[bb])
+      return false;
     SsaBlock *vb = &s->blocks[v->block];
     if (ssa_val_count(s, v) != vb->preds.count || !ssa_val_count(s, v)) return false;
-    for (uint32_t p = 0; p < ssa_val_count(s, v); ++p) {
-      uint32_t pp = vb->preds.items[p];
-      if (pp >= s->block_count) return false;
-      /* Reject inner loop phis (predecessors dominated by vb). */
-      if (s->dom_enter[v->block] <= s->dom_enter[pp] && s->dom_leave[pp] <= s->dom_leave[v->block]) return false;
-    }
+    active[active_n] = val;
     for (uint32_t p = 0; p < ssa_val_count(s, v); ++p) {
       int32_t arm = (int32_t)s->lists[ssa_val_list(s, v) + p];
-      if (!ssa_phi_arm_below(s, vb->preds.items[p], arm, bound, target_phi, target_block, depth + 1)) return false;
+      if (!ssa_phi_arm_below(s, vb->preds.items[p], arm, bound, active, active_n + 1, saw_base, depth + 1))
+        return false;
     }
     return true;
   }
   if (v->op == SO_SELECT) {
-    if (depth >= 2) return false;
-    return ssa_phi_arm_below(s, pred, v->b, bound, target_phi, target_block, depth + 1) &&
-           ssa_phi_arm_below(s, pred, v->c, bound, target_phi, target_block, depth + 1);
+    if (depth >= 4) return false;
+    return ssa_phi_arm_below(s, pred, v->b, bound, active, active_n, saw_base, depth + 1) &&
+           ssa_phi_arm_below(s, pred, v->c, bound, active, active_n, saw_base, depth + 1);
   }
   uint64_t vlo, vhi, blo, bhi;
   ssa_range(s, val, pred, &vlo, &vhi, 0);
   ssa_range(s, bound, pred, &blo, &bhi, 0);
-  if (vhi < blo) return true;
-  if (ssa_unsigned_bound_fact(s, pred, val, bound)) return true;
-  if (ssa_established(s, pred, UINT32_MAX, val, bound, CC_B)) return true;
+  if (vhi < blo) { *saw_base = true; return true; }
+  if (ssa_unsigned_bound_fact(s, pred, val, bound)) { *saw_base = true; return true; }
+  if (ssa_established(s, pred, UINT32_MAX, val, bound, CC_B)) { *saw_base = true; return true; }
   return false;
 }
 /* A counter counting down, `for at > used { at -= 1; line[at] = ... }`:
@@ -2365,6 +2393,19 @@ static bool ssa_down_count_below(Ssa *s, uint32_t block, uint32_t before, int32_
 }
 static bool ssa_phi_bounded(Ssa *s, int32_t id, int32_t bound) {
   if (id < 0 || bound < 0 || !s->dom_enter) return false;
+  /* Peel checked unsigned subtract(s): if x <u bound and id = x -u y (checked), then id <u bound. */
+  for (unsigned peel = 0; peel < 3 && id >= 0; ++peel) {
+    SsaValue *pv = &s->values[id];
+    if (pv->op == SO_COPY) { id = pv->a; continue; }
+    if (pv->op == SO_SUBO && !ssa_aux2(s, pv) && pv->a >= 0) {
+      uint64_t k = 0;
+      if (pv->a == bound && ssa_is_const(s, pv->b, &k) && k >= 1) return true;
+      id = pv->a;
+      continue;
+    }
+    break;
+  }
+  if (id < 0) return false;
   SsaValue *v = &s->values[id];
   if (v->op != SO_PHI || !ssa_val_count(s, v)) return false;
   uint32_t h = v->block, bb = s->values[bound].block;
@@ -2372,13 +2413,14 @@ static bool ssa_phi_bounded(Ssa *s, int32_t id, int32_t bound) {
   if (s->dom_enter[bb] > s->dom_enter[h] || s->dom_leave[h] > s->dom_leave[bb]) return false;
   SsaBlock *hb = &s->blocks[h];
   if (ssa_val_count(s, v) != hb->preds.count) return false;
-  bool any_base = false;
+  int32_t active[6];
+  active[0] = id;
+  bool saw_base = false;
   for (uint32_t p = 0; p < ssa_val_count(s, v); ++p) {
     int32_t arm = (int32_t)s->lists[ssa_val_list(s, v) + p];
-    if (arm != id) any_base = true;
-    if (!ssa_phi_arm_below(s, hb->preds.items[p], arm, bound, id, h, 0)) return false;
+    if (!ssa_phi_arm_below(s, hb->preds.items[p], arm, bound, active, 1, &saw_base, 0)) return false;
   }
-  return any_base;
+  return saw_base;
 }
 /* Checks whether a check `y <u bound` holds along `block`'s dominator chain,
    where `y` equals `base + want` (mod 2^64). Since `y <u bound <= UINT64_MAX`,
