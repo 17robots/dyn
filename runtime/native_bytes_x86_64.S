@@ -89,18 +89,29 @@ dyn_json_text_prefix:
     mov %rdi, %r10
     mov %rsi, %r11
 #endif
-    mov $0x20202020, %eax
-    movd %eax, %xmm1
-    pshufd $0, %xmm1, %xmm1
-    mov $0x22222222, %eax
-    movd %eax, %xmm3
-    pshufd $0, %xmm3, %xmm3
-    mov $0x5c5c5c5c, %eax
-    movd %eax, %xmm4
-    pshufd $0, %xmm4, %xmm4
     xor %ecx, %ecx
     cmp $16, %r11
     jb .Ldyn_json_text_tail
+    // First 16-byte chunk: compare directly against .rodata constants with zero
+    // GPR-to-XMM broadcast setup (handles >90% of JSON keys and short strings).
+    movdqu (%r10), %xmm2
+    movdqa .Ldyn_json_c20(%rip), %xmm5
+    pcmpgtb %xmm2, %xmm5
+    movdqa %xmm2, %xmm0
+    pcmpeqb .Ldyn_json_c22(%rip), %xmm0
+    por %xmm0, %xmm5
+    pcmpeqb .Ldyn_json_c5c(%rip), %xmm2
+    por %xmm2, %xmm5
+    pmovmskb %xmm5, %eax
+    test %eax, %eax
+    jnz .Ldyn_json_text_lane0
+    add $16, %rcx
+    sub $16, %r11
+    cmp $16, %r11
+    jb .Ldyn_json_text_tail
+    movdqa .Ldyn_json_c20(%rip), %xmm1
+    movdqa .Ldyn_json_c22(%rip), %xmm3
+    movdqa .Ldyn_json_c5c(%rip), %xmm4
 .Ldyn_json_text_loop:
     movdqu (%r10,%rcx), %xmm2
     movdqa %xmm1, %xmm5
@@ -136,10 +147,25 @@ dyn_json_text_prefix:
 .Ldyn_json_text_done:
     mov %rcx, %rax
     ret
+.Ldyn_json_text_lane0:
+    bsf %eax, %eax
+    ret
 .Ldyn_json_text_lane:
     bsf %eax, %eax
     add %rcx, %rax
     ret
+#ifdef DYN_MACOS
+.section __TEXT,__const
+#else
+.section .rodata
+#endif
+.p2align 4
+.Ldyn_json_c20:
+    .quad 0x2020202020202020, 0x2020202020202020
+.Ldyn_json_c22:
+    .quad 0x2222222222222222, 0x2222222222222222
+.Ldyn_json_c5c:
+    .quad 0x5c5c5c5c5c5c5c5c, 0x5c5c5c5c5c5c5c5c
 #ifdef __ELF__
 .section .note.GNU-stack,"",@progbits
 #endif

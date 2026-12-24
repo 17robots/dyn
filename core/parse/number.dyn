@@ -161,7 +161,7 @@ fn digits(text: []const u8, base: u8) Digits {
       for i in 0..text.len {
         digit := #wrapping(text[i] - '0')
         if digit >= 10 { return Digits{ value: value, stop: i } }
-        value = value * 10 + digit
+        value = #wrapping(value * 10 + #cast(u64, digit))
       }
       return Digits{ value: value, stop: text.len }
     }
@@ -202,6 +202,16 @@ fn digits(text: []const u8, base: u8) Digits {
 
 fn parse_u64_into(text: []const u8, base: u8, output: *u64) bool {
   if text.len == 0 || base < 2 || base > 36 { return false }
+  if base == 10 && text.len <= 19 {
+    val: u64 = 0
+    for i in 0..text.len {
+      digit := #wrapping(text[i] - '0')
+      if digit >= 10 { return false }
+      val = #wrapping(val * 10 + #cast(u64, digit))
+    }
+    output.* = val
+    return true
+  }
   scanned := digits(text, base)
   if scanned.stop != text.len { return false }
   output.* = scanned.value
@@ -396,7 +406,7 @@ fn parse_f64_into(text: []const u8, output: *f64) bool {
         pure = false
         break
       }
-      val = val * 10 + d
+      val = #wrapping(val * 10 + #cast(u64, d))
     }
     if pure {
       output.* = #cast(f64, val)

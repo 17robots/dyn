@@ -199,10 +199,8 @@ pub fn valid_bytes(source: []const u8) bool {
   return cursor.at == source.len
 }
 
-// Unescapes source[start..end] (with first escape at esc_pos) into out without
-// creating a scratch region for short strings, keeping the 512-byte stack buffer
-// out of the unescaped fast path.
-fn decoded_string_escaped(cursor: *Cursor, start: usize, esc_pos: usize, end: usize) []const u8 in region out {
+// Medium/large escaped string fallback (65..512 bytes on stack, >512 in scratch region).
+fn decoded_string_escaped_large(cursor: *Cursor, start: usize, esc_pos: usize, end: usize) []const u8 in region out {
   len := end - start
   prefix_len := esc_pos - start
   if len <= 512 {
@@ -234,6 +232,27 @@ fn decoded_string_escaped(cursor: *Cursor, start: usize, esc_pos: usize, end: us
       return #clone(output[..decoded])
     }
   }
+}
+
+// Unescapes source[start..end] (with first escape at esc_pos) into out using
+// a 64-byte stack buffer for short strings (avoiding 512-byte stack zeroing).
+fn decoded_string_escaped(cursor: *Cursor, start: usize, esc_pos: usize, end: usize) []const u8 in region out {
+  len := end - start
+  if len > 64 { return decoded_string_escaped_large(cursor, start, esc_pos, end) }
+  prefix_len := esc_pos - start
+  stack_buf: [64]u8
+  if prefix_len > 0 {
+    _ = slice.copy(stack_buf[..prefix_len], cursor.source[start..esc_pos])
+  }
+  tail_decoded := scan.unescape(stack_buf[prefix_len..len], cursor.source[esc_pos..end]) catch {
+    return failed_string(cursor)
+  }
+  decoded := prefix_len + tail_decoded
+  cursor.at = end + 1
+  if decoded == 0 { return #cast([]const u8, "") }
+  output := #alloc([]u8, decoded)
+  _ = slice.copy(output, stack_buf[..decoded])
+  return output
 }
 
 // Decodes the string at the cursor into the active region (or borrows source when
@@ -545,9 +564,19 @@ pub fn add_member(parent: *Value, key: str, child: *Value) {
 pub fn object_get(object: *const Value, key: str) *const Value {
   if object == nil || object.kind != .Object { return &Nil }
   key_bytes := #cast([]const u8, key)
+  klen := key_bytes.len
   child := object.first
+  if klen == 0 {
+    for child != nil {
+      if child.key.len == 0 { return child }
+      child = child.next
+    }
+    return &Nil
+  }
+  first := key_bytes[0]
   for child != nil {
-    if bytes.equal(#cast([]const u8, child.key), key_bytes) { return child }
+    ck := #cast([]const u8, child.key)
+    if ck.len == klen && ck[0] == first && bytes.equal(ck, key_bytes) { return child }
     child = child.next
   }
   return &Nil
