@@ -251,6 +251,71 @@ static void rvs_zero_memory(SsaEmit *e, SsaValue *v) {
   rv_i(ctx, 0x13, R_S3, R_S3, 1, 0); rv_i(ctx, 0x13, R_S2, R_S2, -1, 0);
   word(ctx, rvs_b_type(R_S2, 0, 1, (int32_t)((int64_t)loop - (int64_t)ctx->text.n))); /* bne count, x0, loop */
 }
+static void rvs_fill_memory(SsaEmit *e, SsaValue *v) {
+  BackendContext *ctx = e->ctx;
+  if (v->b >= 0) {
+    unsigned rd = rvs_get(e, v->a, R_S3);
+    unsigned rc = rvs_get(e, v->b, R_S2);
+    if (rc == R_S3) { rv_move(ctx, R_S4, rc); rc = R_S4; }
+    rv_move(ctx, R_S3, rd);
+    rv_move(ctx, R_S2, rc);
+  } else {
+    uint32_t size = (uint32_t)ssa_aux(e->s, v);
+    if (!size) return;
+    rv_move(ctx, R_S3, rvs_get(e, v->a, R_S3));
+    rv_imm(ctx, R_S2, size);
+  }
+  unsigned fill_byte = (unsigned)(ssa_aux2(e->s, v) & 0xff);
+  unsigned val_reg = 0;
+  if (fill_byte) {
+    rv_imm(ctx, R_S1, UINT64_C(0x0101010101010101) * fill_byte);
+    val_reg = R_S1;
+  }
+  /* Use aligned 64-bit word stores when count >= 64, aligning dst up first. */
+  rv_i(ctx, 0x13, R_T, 0, 64, 0); /* addi x28, x0, 64 */
+  size_t byte_tail_branch = ctx->text.n;
+  word(ctx, rvs_b_type(R_S2, R_T, 6, 0)); /* bltu count, 64, byte_tail */
+  size_t align_loop = ctx->text.n;
+  rv_i(ctx, 0x13, R_S4, R_S3, 7, 7); /* andi x7, dst, 7 */
+  size_t aligned_branch = ctx->text.n;
+  word(ctx, rvs_b_type(R_S4, 0, 0, 0)); /* beq x7, x0, aligned */
+  rv_memory(ctx, true, val_reg, R_S3, 0, 0, false); /* sb */
+  rv_i(ctx, 0x13, R_S3, R_S3, 1, 0);
+  rv_i(ctx, 0x13, R_S2, R_S2, -1, 0);
+  word(ctx, rvs_j_type((int32_t)((int64_t)align_loop - (int64_t)ctx->text.n)));
+  size_t aligned = ctx->text.n;
+  patch_word(ctx, aligned_branch, rvs_b_type(R_S4, 0, 0, (int32_t)(aligned - aligned_branch)));
+  size_t skip64 = ctx->text.n;
+  word(ctx, rvs_b_type(R_S2, R_T, 6, 0)); /* bltu count, 64, loop8_check */
+  size_t loop64 = ctx->text.n;
+  for (int32_t off = 0; off < 64; off += 8)
+    rv_memory(ctx, true, val_reg, R_S3, off, 3, false); /* sd */
+  rv_i(ctx, 0x13, R_S3, R_S3, 64, 0);
+  rv_i(ctx, 0x13, R_S2, R_S2, -64, 0);
+  word(ctx, rvs_b_type(R_S2, R_T, 7, (int32_t)((int64_t)loop64 - (int64_t)ctx->text.n))); /* bgeu count, 64, loop64 */
+  size_t loop8_check = ctx->text.n;
+  patch_word(ctx, skip64, rvs_b_type(R_S2, R_T, 6, (int32_t)(loop8_check - skip64)));
+  rv_i(ctx, 0x13, R_T, 0, 8, 0); /* addi x28, x0, 8 */
+  size_t skip8 = ctx->text.n;
+  word(ctx, rvs_b_type(R_S2, R_T, 6, 0)); /* bltu count, 8, byte_tail */
+  size_t loop8 = ctx->text.n;
+  rv_memory(ctx, true, val_reg, R_S3, 0, 3, false); /* sd */
+  rv_i(ctx, 0x13, R_S3, R_S3, 8, 0);
+  rv_i(ctx, 0x13, R_S2, R_S2, -8, 0);
+  word(ctx, rvs_b_type(R_S2, R_T, 7, (int32_t)((int64_t)loop8 - (int64_t)ctx->text.n))); /* bgeu count, 8, loop8 */
+  size_t byte_tail = ctx->text.n;
+  patch_word(ctx, byte_tail_branch, rvs_b_type(R_S2, R_T, 6, (int32_t)(byte_tail - byte_tail_branch)));
+  patch_word(ctx, skip8, rvs_b_type(R_S2, R_T, 6, (int32_t)(byte_tail - skip8)));
+  size_t done_branch = ctx->text.n;
+  word(ctx, rvs_b_type(R_S2, 0, 0, 0)); /* beq count, x0, done */
+  size_t byte_loop = ctx->text.n;
+  rv_memory(ctx, true, val_reg, R_S3, 0, 0, false); /* sb */
+  rv_i(ctx, 0x13, R_S3, R_S3, 1, 0);
+  rv_i(ctx, 0x13, R_S2, R_S2, -1, 0);
+  word(ctx, rvs_b_type(R_S2, 0, 1, (int32_t)((int64_t)byte_loop - (int64_t)ctx->text.n))); /* bne count, x0, byte_loop */
+  size_t done = ctx->text.n;
+  patch_word(ctx, done_branch, rvs_b_type(R_S2, 0, 0, (int32_t)(done - done_branch)));
+}
 void rvs_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
   Ssa *s = e->s; BackendContext *ctx = e->ctx;
   uint32_t id = (uint32_t)*cur;
@@ -468,6 +533,7 @@ void rvs_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
   case SO_TRAP: isa_trap(ctx); return;
   case SO_COPYMEM: rvs_copy_memory(e, v); return;
   case SO_ZEROMEM: rvs_zero_memory(e, v); return;
+  case SO_FILLMEM: rvs_fill_memory(e, v); return;
   case SO_ASM: ssa_asm_emit(e, v); return;
   case SO_ASM_OUT: return;
   case SO_CALL: ssa_call_emit(e, block, cur); return;

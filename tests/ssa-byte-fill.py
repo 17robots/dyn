@@ -109,30 +109,39 @@ def main():
                 env=env, capture_output=True, text=True, timeout=120)
             assert build.returncode == 0, (target, mode, name, build.stderr)
             bulk = 'bulk byte fill' in build.stderr
-            expected = mode == 'ssa' and target.startswith('x86_64') and name == 'success'
+            expected = mode == 'ssa' and name == 'success'
             assert bulk == expected, (target, mode, name, build.stderr)
             if expected:
                 assert 'bulk byte fill 129 elements with 128' in build.stderr, build.stderr
                 for function in names:
                     assert re.search(r'remark: '+function+r': bulk byte fill ', build.stderr), build.stderr
                     assert re.search(r'remark: '+function+r': SSA code generation,', build.stderr), build.stderr
-                inspect = binary
-                if target.endswith('windows'):
-                    # Linked PE images omit the COFF symbol table.
-                    inspect = work/'inspect.o'
-                    subprocess.run([DYN, 'build', str(work), '--release', '--opt-level', '3',
-                        '--no-cache', '--quiet', '--target', target, '--emit-object', '--no-link',
-                        '--output', str(work/'inspect')], env=env, check=True,
-                        capture_output=True, text=True, timeout=120)
-                dis = subprocess.run(['objdump', '-d', '-Mintel', str(inspect)], check=True,
-                                     capture_output=True, text=True, timeout=15).stdout
-                functions = re.split(r'\n(?=[0-9a-f]+ <)', dis)
-                for function in names:
-                    bodies = [f for f in functions if re.match(r'[0-9a-f]+ <'+function+r'>:', f)]
-                    assert len(bodies) == 1 and ('movdqu' in bodies[0] or 'rep stos' in bodies[0]), (function, bodies)
+                if target.startswith('x86_64'):
+                    inspect = binary
                     if target.endswith('windows'):
-                        assert re.search(r'\bpush\s+rdi\b', bodies[0]), bodies[0]
-                        assert re.search(r'\bpop\s+rdi\b', bodies[0]), bodies[0]
+                        # Linked PE images omit the COFF symbol table.
+                        inspect = work/'inspect.o'
+                        subprocess.run([DYN, 'build', str(work), '--release', '--opt-level', '3',
+                            '--no-cache', '--quiet', '--target', target, '--emit-object', '--no-link',
+                            '--output', str(work/'inspect')], env=env, check=True,
+                            capture_output=True, text=True, timeout=120)
+                    dis = subprocess.run(['objdump', '-d', '-Mintel', str(inspect)], check=True,
+                                         capture_output=True, text=True, timeout=15).stdout
+                    functions = re.split(r'\n(?=[0-9a-f]+ <)', dis)
+                    for function in names:
+                        bodies = [f for f in functions if re.match(r'[0-9a-f]+ <'+function+r'>:', f)]
+                        assert len(bodies) == 1 and ('movdqu' in bodies[0] or 'rep stos' in bodies[0]), (function, bodies)
+                        if target.endswith('windows'):
+                            assert re.search(r'\bpush\s+rdi\b', bodies[0]), bodies[0]
+                            assert re.search(r'\bpop\s+rdi\b', bodies[0]), bodies[0]
+                elif shutil.which('llvm-objdump'):
+                    dis = subprocess.run(['llvm-objdump', '-d', str(binary)], check=True,
+                                         capture_output=True, text=True, timeout=15).stdout
+                    functions = re.split(r'\n(?=[0-9a-f]+ <)', dis)
+                    needle = 'stp\tq30, q30' if target.startswith('aarch64') else '\tsd\t'
+                    for function in names:
+                        bodies = [f for f in functions if re.match(r'[0-9a-f]+ <'+function+r'>:', f)]
+                        assert len(bodies) == 1 and needle in bodies[0], (target, function, bodies)
             result = subprocess.run([*runner, str(binary)], env=env, capture_output=True,
                                     text=True, timeout=45)
             assert result.stdout.replace('\r\n','\n') == stdout, (target, mode, name, result)

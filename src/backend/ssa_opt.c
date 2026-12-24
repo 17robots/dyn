@@ -61,7 +61,7 @@ const SsaOpInfo ssa_op_info[SO_COUNT] = {
   [SO_VSTORE_VEC]   = {"vstore_vec",   SSA_OP_ARG_ABC,  SSA_OP_EFFECT | SSA_OP_WRITES_MEM},
   [SO_VOP]          = {"vop",          SSA_OP_ARG_ABC,  SSA_OP_MAY_CLOBBER},
   [SO_MULOK32]      = {"mulok32",      SSA_OP_ARG_ABC,  0},
-  [SO_MULH]         = {"mulh",         SSA_OP_ARG_ABC,  SSA_OP_PURE | SSA_OP_MAY_CLOBBER},
+  [SO_MULH]         = {"mulh",         SSA_OP_ARG_ABC,  SSA_OP_PURE | SSA_OP_COMMUTATIVE | SSA_OP_MAY_CLOBBER},
   [SO_TRAP]         = {"trap",         SSA_OP_ARG_ABC,  SSA_OP_EFFECT | SSA_OP_WRITES_MEM},
   [SO_VPAIR]        = {"vpair",        SSA_OP_ARG_ABC,  0},
   [SO_VPACK]        = {"vpack",        SSA_OP_ARG_ABC,  0},
@@ -2684,6 +2684,20 @@ bool ssa_fold(Ssa *s, const uint32_t *order, uint32_t n) {
           v->op = SO_SHL; v->b = amount;
           ssa_block_insert_before(s, b, vid, (uint32_t)amount);
           changed = true;
+        }
+        break;
+      case SO_MULH:
+        if (!ssa_aux2(s, v)) {
+          if (cb && (y == 0 || y == 1)) { r = 0; constant = true; }
+          else if (cb && y && !(y & (y - 1))) {
+            unsigned shift = 0; while (!(y >> shift & 1)) ++shift;
+            int32_t amount = ssa_value(s, order[i], SO_CONST, SC_INT, -1, -1, -1, 64 - shift, 0);
+            if (s->failed) return false;
+            v = &s->values[id];
+            v->op = SO_SHR; v->b = amount; ssa_set_aux2(s, v, 0);
+            ssa_block_insert_before(s, b, vid, (uint32_t)amount);
+            changed = true;
+          }
         }
         break;
       case SO_AND:

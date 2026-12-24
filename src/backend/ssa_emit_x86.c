@@ -3387,7 +3387,7 @@ bool ssa_combine_byte_cmps(Ssa *s, const uint32_t *order, uint32_t n) {
   return changed;
 }
 void ssa_late_lea(Ssa *s, const uint32_t *order, uint32_t n) {
-  if (!x86_lea_target(s)) return;
+  if (!x86_lea_target(s) && !s->ctx->a64) return;
   bool changed = false;
   for (uint32_t i = 0; i < n; ++i) {
     SsaBlock *block = &s->blocks[order[i]];
@@ -5156,9 +5156,17 @@ bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
        emission workers can make it. The measuring pass reserves the most a
        32-byte header can need, so no branch it measured as short grows longer. */
     unsigned align = e->header_align ? e->header_align[b] : 0;
-    if (align && !ctx->a64 && !ctx->rv64 && !ctx->debug_mode) {
-      unsigned pad = align > SSA_LOOP_HEADER_ALIGN && !e->measured_blocks ? align - 1 : (unsigned)(-ctx->text.n & (align - 1));
-      ssa_pad_nops(ctx, pad);
+    if (align && !ctx->debug_mode) {
+      if (ctx->a64) {
+        unsigned pad = align > SSA_LOOP_HEADER_ALIGN && !e->measured_blocks ? (align - 4) : (unsigned)(-ctx->text.n & (align - 1));
+        for (unsigned k = 0; k < pad; k += 4) a64_word(ctx, 0xd503201fu); /* nop */
+      } else if (ctx->rv64) {
+        unsigned pad = align > SSA_LOOP_HEADER_ALIGN && !e->measured_blocks ? (align - 4) : (unsigned)(-ctx->text.n & (align - 1));
+        for (unsigned k = 0; k < pad; k += 4) word(ctx, 0x00000013u); /* nop */
+      } else if (!ctx->rv32 && !ctx->t32) {
+        unsigned pad = align > SSA_LOOP_HEADER_ALIGN && !e->measured_blocks ? align - 1 : (unsigned)(-ctx->text.n & (align - 1));
+        ssa_pad_nops(ctx, pad);
+      }
     }
     block->at = ctx->text.n;
     for (uint32_t c = 0; c < a->cache_count; ++c) {

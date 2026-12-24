@@ -758,7 +758,7 @@ static bool ssa_finish_literals(Ssa *s) {
    --profile-use, a loop whose back edges never ran in training (cold) gets
    no padding. NULL when nothing is aligned. */
 static uint8_t *ssa_loop_alignment(const BackendContext *ctx, Ssa *s, const uint32_t *order, uint32_t n) {
-  if (ctx->debug_mode || ctx->a64 || ctx->rv64 || ctx->rv32 || ctx->t32 || !n) return NULL;
+  if (ctx->debug_mode || ctx->rv32 || ctx->t32 || !n) return NULL;
   uint8_t *align = ssa_keep_zero(s, s->block_count + 1);
   SsaMark mark = ssa_mark(s);
   uint32_t *position = ssa_temp(s, (s->block_count + 1) * sizeof(uint32_t));
@@ -838,6 +838,15 @@ static uint8_t *ssa_loop_alignment(const BackendContext *ctx, Ssa *s, const uint
    object). */
 static bool ssa_aligned_entry(const BackendContext *ctx, const uint8_t *header_align) {
   return header_align && !ctx->debug_mode && !ctx->dwarf && !ctx->trace_table;
+}
+static void ssa_pad_entry(BackendContext *ctx) {
+  if (ctx->a64) {
+    while (ctx->text.n & (SSA_LOOP_ENTRY_ALIGN - 1)) { a64_word(ctx, 0xd503201fu); ctx->ssa_entry_pad += 4; }
+  } else if (ctx->rv64) {
+    while (ctx->text.n & (SSA_LOOP_ENTRY_ALIGN - 1)) { word(ctx, 0x00000013u); ctx->ssa_entry_pad += 4; }
+  } else {
+    while (ctx->text.n & (SSA_LOOP_ENTRY_ALIGN - 1)) { byte(ctx, 0xcc); ++ctx->ssa_entry_pad; }
+  }
 }
 /* A worker's DWARF for one function, kept in its shard for the driver. */
 static bool ssa_shard_dwarf(SsaShard *shard, const SsaEmit *emit) {
@@ -1064,7 +1073,7 @@ static int ssa_emit_prepared(BackendContext *ctx, const DynSource *source, const
   if (ssa_aligned_entry(ctx, emit.header_align)) {
     ctx->text_aligned_64 = true;
     if (ctx->shard) ctx->shard->aligned_entry = true;
-    while (ctx->text.n & (SSA_LOOP_ENTRY_ALIGN - 1)) { byte(ctx, 0xcc); ++ctx->ssa_entry_pad; }
+    ssa_pad_entry(ctx);
   }
   /* Measure, then emit again with short branches. */
   emit.start = ctx->text.n;
@@ -1289,7 +1298,7 @@ static int ssa_shard_merge(BackendContext *ctx, const SsaEmitted *m) {
   if (m->result != SSA_EMITTED) return m->result;
   if (m->aligned_entry) {
     ctx->text_aligned_64 = true;
-    while (ctx->text.n & (SSA_LOOP_ENTRY_ALIGN - 1)) { byte(ctx, 0xcc); ++ctx->ssa_entry_pad; }
+    ssa_pad_entry(ctx);
   }
   size_t base = ctx->text.n;
   bool split = ssa_cold_split_enabled(ctx) && m->hot_length > 0 && m->hot_length < m->text_length;

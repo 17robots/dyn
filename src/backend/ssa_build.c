@@ -3295,7 +3295,7 @@ static bool ssa_vector_array(Ssa *s, DynExprId id, uint32_t index, uint32_t *loc
    REP STOSB without changing panic or aliasing semantics. */
 static bool ssa_slice_zero_fill(Ssa *s, const DynIrStmt *st) {
   const DynIrProgram *ir = s->ir;
-  if (s->ctx->debug_mode || !s->ctx->byte_fill || s->ctx->a64 || s->ctx->rv64 || s->ctx->rv32 || s->ctx->t32 ||
+  if (s->ctx->debug_mode || !s->ctx->byte_fill || s->ctx->rv32 || s->ctx->t32 ||
       !st->for_range || st->for_inclusive || st->for_pointer ||
       (st->body_count != 1 && st->body_count != 2) ||
       (uint64_t)st->body_start + st->body_count > ir->child_count ||
@@ -3361,7 +3361,7 @@ static bool ssa_slice_zero_fill(Ssa *s, const DynIrStmt *st) {
    forwarding needs a separate memory-state model for bulk fills. */
 static bool ssa_byte_fill(Ssa *s, const DynIrStmt *st) {
   const DynIrProgram *ir = s->ir;
-  if (!s->ctx->byte_fill || s->ctx->a64 || s->ctx->rv64 || s->ctx->rv32 || s->ctx->t32 ||
+  if (!s->ctx->byte_fill || s->ctx->rv32 || s->ctx->t32 ||
       !st->for_range || st->for_inclusive || st->for_pointer ||
       st->body_count != 1 || st->body_start >= ir->child_count ||
       st->target >= ir->expression_count || st->expression >= ir->expression_count) return false;

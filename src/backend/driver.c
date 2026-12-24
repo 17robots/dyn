@@ -2798,7 +2798,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   size_t symbytes = (ctx->runtime_base + ctx->runtime_count) * sizeof(*symbols);
   size_t relbytes = split_text ? 0 : ctx->relocation_count * sizeof(*ctx->relocations);
   size_t main_text_size = split_text ? 0 : ctx->text.n;
-  size_t text_section_align = (ctx->a64||ctx->rv64||ctx->rv32||ctx->t32)?4:ctx->text_aligned_64?64:16;
+  size_t text_section_align = (ctx->rv32||ctx->t32)?4:ctx->text_aligned_64?64:(ctx->a64||ctx->rv64)?4:16;
   if (ctx->text_align > text_section_align) text_section_align = ctx->text_align;
   size_t rodata_section_align = ctx->rodata_align > 16 ? ctx->rodata_align : 16;
   size_t bss_section_align = ctx->bss_align > 16 ? ctx->bss_align : 16;
@@ -2844,7 +2844,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     .sh_size=ctx->data_relocation_count*sizeof(*ctx->data_relocations),.sh_link=4,.sh_info=13,.sh_addralign=8,.sh_entsize=sizeof(Elf64_Rela)};
   size_t cursor=align8(sh[14].sh_offset+sh[14].sh_size);
   if (split_text) {
-    size_t align = (ctx->a64||ctx->rv64||ctx->rv32||ctx->t32)?4:ctx->text_aligned_64?64:16;
+    size_t align = (ctx->rv32||ctx->t32)?4:ctx->text_aligned_64?64:(ctx->a64||ctx->rv64)?4:16;
     for (size_t f = 0; f < split_count; ++f) {
       unsigned sec = (unsigned)(15 + 2 * f);
       cursor = (cursor + align - 1) & ~(align - 1);
@@ -3150,7 +3150,7 @@ bool backend_object_target_mode(const DynSource *source, const DynIrProgram *ir,
   /* Plain --release (level 0, meaning 2) vectorizes, as LLVM and GCC do at -O2. */
   ctx->vectorize = !ctx->no_float && !ctx->rv64 && !ctx->rv32 && !ctx->t32 && !debug && !debug_info && source->context.optimization &&
                    (source->context.optimization->level ? source->context.optimization->level : 2) >= 2;
-  ctx->byte_fill = !ctx->rv64 && !ctx->rv32 && !ctx->t32 && !debug && !debug_info && source->context.optimization &&
+  ctx->byte_fill = !ctx->rv32 && !ctx->t32 && !debug && !debug_info && source->context.optimization &&
                    (source->context.optimization->level ? source->context.optimization->level : 2) >= 2;
   ctx->optimization_remarks = source->context.optimization && source->context.optimization->remarks;
   ctx->winarm64 = target == TARGET_A64_COFF;

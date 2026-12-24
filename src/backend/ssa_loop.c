@@ -1819,7 +1819,7 @@ static bool ssa_is_frame_addr(Ssa *s, int32_t id, unsigned depth) {
    hardware REP STOSB (`SO_FILLMEM`). Runs after `ssa_prove` when all bounds
    checks are already proven away and phis are sealed. */
 bool ssa_zero_loops(Ssa *s, const uint32_t *order, uint32_t n) {
-  if (s->ctx->debug_mode || !s->ctx->byte_fill || s->ctx->a64 || s->ctx->rv64 || s->ctx->rv32 || s->ctx->t32)
+  if (s->ctx->debug_mode || !s->ctx->byte_fill || s->ctx->rv32 || s->ctx->t32)
     return false;
   bool changed = false;
   for (uint32_t i = 0; i < n && !s->failed; ++i) {
@@ -3253,7 +3253,8 @@ void ssa_addressing(Ssa *s, const uint32_t *order, uint32_t n) {
      live uses (e.g. a phi backedge or bounds check) that would extend idx's
      live range and cause interference copies. */
   bool x86_fold = !s->ctx->a64 && !s->ctx->rv64 && !s->ctx->rv32 && !s->ctx->t32;
-  uint8_t *non_addr = x86_fold ? ssa_temp_zero(s, s->value_count + 1) : NULL;
+  bool shift_fold = !s->ctx->rv64 && !s->ctx->rv32 && !s->ctx->t32;
+  uint8_t *non_addr = shift_fold ? ssa_temp_zero(s, s->value_count + 1) : NULL;
   if (non_addr) {
     for (uint32_t i = 0; i < n; ++i) {
       SsaBlock *block = &s->blocks[order[i]];
@@ -3303,7 +3304,7 @@ void ssa_addressing(Ssa *s, const uint32_t *order, uint32_t n) {
       /* x86-64: fold [base + (idx +/- c) * scale + disp] into
          [base + idx * scale + (disp +/- c * scale)] when (idx +/- c) has no
          non-address uses (so folding eliminates it without extending idx). */
-      if (non_addr && v->b >= 0 && v->scale && (uint32_t)v->b < s->value_count && !non_addr[v->b]) {
+      if (x86_fold && non_addr && v->b >= 0 && v->scale && (uint32_t)v->b < s->value_count && !non_addr[v->b]) {
         SsaValue *idx = &s->values[v->b];
         uint64_t c = 0;
         int64_t sc = 0;
@@ -3327,7 +3328,8 @@ void ssa_addressing(Ssa *s, const uint32_t *order, uint32_t n) {
    on x86-64, fold single-use or same-block base-only SO_LEA / SO_ADD operands
    into the combined memory operand so the slice base+offset addition disappears. */
 void ssa_fold_combined_addresses(Ssa *s, const uint32_t *order, uint32_t n) {
-  if (s->ctx->a64 || s->ctx->rv64 || s->ctx->rv32 || s->ctx->t32) return;
+  if (s->ctx->rv64 || s->ctx->rv32 || s->ctx->t32) return;
+  bool a64 = s->ctx->a64;
   SsaMark mark = ssa_mark(s);
   uint8_t *info = ssa_temp_zero(s, s->value_count + 1);
   if (!info) return;
@@ -3365,6 +3367,7 @@ void ssa_fold_combined_addresses(Ssa *s, const uint32_t *order, uint32_t n) {
         if (base->op == SO_LEA) {
           int64_t disp = ssa_aux(s, v) + ssa_aux(s, base);
           if (disp != (int32_t)disp || (base->b >= 0 && v->b >= 0)) break;
+          if (a64 && ((base->b >= 0 || v->b >= 0) ? disp != 0 : (disp < -256 || disp >= 4096))) break;
           if (base->b >= 0 && (info[v->a] & 12u) > 4u && (base->block != order[i] || (info[v->a] & 2u))) break;
           if (base->b >= 0) { v->b = base->b; v->scale = base->scale; }
           v->a = base->a; ssa_set_aux(s, v, disp); folded = true;
@@ -3379,11 +3382,12 @@ void ssa_fold_combined_addresses(Ssa *s, const uint32_t *order, uint32_t n) {
           if (other >= 0) {
             int64_t disp = ssa_aux(s, v) + (int64_t)c;
             if (disp != (int32_t)disp || s->values[other].op == SO_CONST) break;
+            if (a64 && (v->b >= 0 || disp < -256 || disp >= 4096)) break;
             if (s->values[other].op == SO_FRAME && (disp + ssa_aux(s, &s->values[other])) != (int32_t)(disp + ssa_aux(s, &s->values[other]))) break;
             v->a = other; ssa_set_aux(s, v, disp); folded = true;
             continue;
           }
-          if (v->b >= 0) break;
+          if (v->b >= 0 || (a64 && ssa_aux(s, v) != 0)) break;
           int32_t a = base->a, b = base->b;
           if (s->values[a].op == SO_CONST || s->values[b].op == SO_CONST) break;
           if (s->values[b].op == SO_FRAME && s->values[a].op != SO_FRAME) { int32_t t = a; a = b; b = t; }
@@ -3407,7 +3411,7 @@ void ssa_fold_combined_addresses(Ssa *s, const uint32_t *order, uint32_t n) {
         }
       }
       /* Also fold a constant offset out of the index operand: [base + (idx + c)*scale + disp]. */
-      if (v->b >= 0 && v->scale >= 1 && v->scale <= 8) {
+      if (!a64 && v->b >= 0 && v->scale >= 1 && v->scale <= 8) {
         SsaValue *idx = &s->values[v->b];
         if (idx->op == SO_ADD && idx->cls == SC_INT && idx->a >= 0 && idx->b >= 0 &&
             ((info[v->b] & 12u) <= 4u || (idx->block == order[i] && !(info[v->b] & 2u)))) {
