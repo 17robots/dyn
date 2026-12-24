@@ -125,6 +125,7 @@
     "lsp",
     "query",
     "run",
+    "sandbox",
     "test",
     "version",
     "vet"

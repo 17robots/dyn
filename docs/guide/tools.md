@@ -306,28 +306,20 @@ Dyn makes the common memory mistakes compile-time errors and catches the rest ch
 
 Follow the [memory rules](memory.md) for the rest.
 
-## Semantic program database
+## Semantic program index
 
 ```sh
 dyn query app --target x86_64-linux > build/program.json
-dyn-query build app --output build/program.sqlite
-dyn-query symbol build/program.sqlite save_name
-dyn-query callers build/program.sqlite save_name
-dyn-query sql build/program.sqlite 'select name,type,path,line from symbols where kind=?' function
+dyn query app --symbol save_name
+dyn query app --callers save_name
+dyn query app --file main.dyn
 ```
 
-The SDK installs `dyn-query`; in a source checkout run `python3 tools/dyn-query.py`. Extraction resolves imports and types and
-checks all loaded function bodies for the selected target. SQLite tables contain
-symbols, parameters, fields, expression references, calls, types and source
-dependencies. Function symbol types are return types; parameters are separate.
-The database records compiler/source hashes and rejects queries after source,
-module membership or compiler changes. Build with a quiescent workspace. It is a
-local snapshot, not a transactional filesystem or a durable symbol-ID service.
-
-Scope: expression references only; type-use syntax is not indexed. Dependencies
-include transitive source dependencies. Foreign/indirect call effects remain
-unknown. Source comments remain author contracts, not inferred ownership/effect
-proofs. IDs are snapshot-local. Invalid programs produce no semantic index.
+`dyn query` is built into the `dyn` CLI. Extraction resolves imports and types and
+checks all loaded function bodies for the selected target, emitting structured JSON
+covering symbols, parameters, fields, expression references, type references, calls,
+types, and source dependencies. Function symbol types are return types; parameters
+are separate. Invalid programs produce no semantic index.
 `dyn docs` remains useful for cheap syntax-only SDK declaration lookup.
 
 ## Bounded runtime observation
@@ -355,15 +347,15 @@ absolute paths, parent escapes and symlinks with Linux `openat2`. Unsupported ke
 fail closed. It returns `usize!io.IoErr` and can record resource events.
 
 This interface does not restrict arbitrary native code: raw syscalls remain possible.
-For untrusted preview programs, use the separate runner:
+For untrusted preview programs, use the built-in sandbox runner:
 
 ```sh
-dyn-sandbox app/main.dyn
+dyn sandbox app/main.dyn
 # Explicitly expose an approved directory, read-only:
-dyn-sandbox example.dyn --read ./fixtures
+dyn sandbox example.dyn --read ./fixtures
 ```
 
-In a source checkout run `python3 tools/dyn-sandbox.py`. Linux, Bubblewrap, enabled user namespaces
+Linux, Bubblewrap, enabled user namespaces
 and libseccomp are required. Missing isolation never falls back to native execution.
 Compilation and execution use separate namespaces; networking and process creation
 in user programs are denied. No home directory is mounted. Approved read/write paths

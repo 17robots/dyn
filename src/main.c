@@ -2131,6 +2131,8 @@ int main(int argc, char **argv) {
   if (argc >= 2 && !strcmp(argv[1], "init")) return dyn_init_command(argc, argv);
   /* dyn bind [options] <header.h>: bind.c. */
   if (argc >= 2 && !strcmp(argv[1], "bind")) return dyn_bind_command(argc, argv);
+  /* dyn sandbox [options] <file.dyn>: sandbox.c. */
+  if (argc >= 2 && !strcmp(argv[1], "sandbox")) return dyn_sandbox_command(argc, argv);
   DynOptions o;
   int cli = dyn_cli_parse(argc, argv, &o);
   if (cli) {

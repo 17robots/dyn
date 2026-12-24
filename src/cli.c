@@ -94,6 +94,12 @@ void dyn_cli_help(const char *command) {
            "         --report <json>  --verify-layout <target>  --run-layout  --cc <cmd>  --dyn <path>");
       return;
     }
+    if (!strcmp(command, "sandbox")) {
+      puts("Usage: dyn sandbox [options] <file.dyn>\n\n"
+           "Compile and run a Dyn source file in a Linux Bubblewrap + libseccomp sandbox (fail-closed).\n"
+           "Options: --read <dir>  --write <dir>  --dyn <path>  --sdk <dir>  --runtimes <dir>");
+      return;
+    }
   }
   printf(
       "Dyn compiler\n\nUsage: dyn <command> [options] <directory>\n\n"
@@ -113,6 +119,7 @@ void dyn_cli_help(const char *command) {
       "  init     create a starter Dyn project (--lib or --web) in a directory\n"
       "  get      fetch dyn.dcf's dependencies into deps/, pinned in dyn.lock (-u updates, --offline, --check)\n"
       "  bind     generate Dyn FFI declarations from a C11 header (-I, -D, --report, --verify-layout)\n"
+      "  sandbox  compile and run a source file in a Linux Bubblewrap + seccomp sandbox\n"
       "  help     show help (dyn help <command>)\n  version  show version\n\n"
       "Build options:\n  -o, --output <path>  --debug  --release  --debug-info  --watch\n"
       "  --emit-object  --emit-asm  --emit-ir  --no-link  --shared  --pie  --no-pie\n"
@@ -144,7 +151,7 @@ void dyn_cli_help(const char *command) {
    starts with #!: the script form of run. */
 static bool dyn_cli_script(const char *word) {
   static const char *commands[] = {"check", "fix", "vet", "build", "run", "test", "bench", "fuzz", "fmt",
-                                   "docs", "guide", "query", "lsp", "cache", "help", "version", "get", "init", "bind"};
+                                   "docs", "guide", "query", "lsp", "cache", "help", "version", "get", "init", "bind", "sandbox"};
   for (size_t i = 0; i < sizeof(commands) / sizeof(*commands); ++i)
     if (!strcmp(word, commands[i])) return false;
   if (word[0] == '-') return false;

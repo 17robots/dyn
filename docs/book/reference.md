@@ -42,6 +42,7 @@ See the [language reference](../guide/language.md) for exact rules.
 | `dyn init` | create a starter Dyn project (--lib or --web) in a directory |
 | `dyn get` | fetch dyn.dcf's dependencies into deps/, pinned in dyn.lock (-u updates, --offline, --check) |
 | `dyn bind` | generate Dyn FFI declarations from a C11 header (-I, -D, --report, --verify-layout) |
+| `dyn sandbox` | compile and run a source file in a Linux Bubblewrap + seccomp sandbox |
 | `dyn help` | show help (dyn help <command>) |
 | `dyn version` | show version |
 
