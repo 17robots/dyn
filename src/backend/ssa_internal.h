@@ -1008,6 +1008,11 @@ bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint8_t *st
 int32_t ssa_region_access(Ssa *s, int32_t address, int64_t disp, uint64_t size, uint32_t *at, bool *inside);
 uint64_t ssa_access_size(const Ssa *s, const SsaValue *v);
 bool ssa_sroa(Ssa *s, const uint32_t *order, uint32_t n);
+bool ssa_address_facts(Ssa *s, int32_t id, unsigned *align, bool guard, unsigned depth);
+int32_t ssa_insert(Ssa *s, uint32_t b, int32_t before, SsaOp op, int32_t a, int32_t c, int64_t aux, int64_t aux2);
+uint64_t ssa_extend(uint64_t x, unsigned bits, bool sign);
+bool ssa_condition_holds(Cond cond, uint64_t a, uint64_t b);
+bool ssa_imm32(Ssa *s, int32_t id, int32_t *out);
 
 /* ssa_simd_emit.c */
 void ssa_simd_cmp_x64(SsaEmit *e, SsaValue *v);

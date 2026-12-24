@@ -95,7 +95,7 @@ def run(work):
     # Constructed zero-size and pre-marked nonoverlap copies exercise guards
     # that source-level zero-sized aggregates cannot reach on this backend.
     (work/'unit.c').write_text(UNIT)
-    subprocess.run([os.environ.get('CC','cc'),'-std=c11','-D_POSIX_C_SOURCE=200809L','-O2','-ffunction-sections','-fdata-sections','-I'+str(ROOT/'src'),str(work/'unit.c'),str(ROOT/'src/backend/ssa_build.c'),str(ROOT/'src/backend/ssa_opt.c'),'-Wl,--gc-sections','-o',str(work/'unit')],check=True,timeout=120)
+    subprocess.run([os.environ.get('CC','cc'),'-std=c11','-D_POSIX_C_SOURCE=200809L','-O2','-ffunction-sections','-fdata-sections','-I'+str(ROOT/'src'),str(work/'unit.c'),str(ROOT/'src/backend/ssa_build.c'),str(ROOT/'src/backend/ssa_opt.c'),str(ROOT/'src/backend/ssa_prove.c'),'-Wl,--gc-sections','-o',str(work/'unit')],check=True,timeout=120)
     subprocess.run([str(work/'unit')],check=True,timeout=10)
     print('PASS zero copy constructed zero-size/nonoverlap controls',flush=True)
     project=work/'source';project.mkdir(exist_ok=True)

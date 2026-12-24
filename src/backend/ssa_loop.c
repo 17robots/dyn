@@ -768,8 +768,9 @@ bool ssa_jam(Ssa *s, const uint32_t *order, uint32_t n) {
   uint32_t *stamp = ssa_temp_zero(s, (size_t)(s->block_count) * (sizeof(uint32_t))), *work = ssa_temp(s, (s->block_count + 1) * sizeof(uint32_t));
   uint32_t depends_size = s->value_count + 1;
   uint8_t *depends = ssa_temp(s, depends_size);
+  uint8_t *jammed = ssa_temp_zero(s, (size_t)(n ? n : 1));
   bool changed = false;
-  if (!stamp || !work || !depends) { ssa_out_of_memory(s); goto done; }
+  if (!stamp || !work || !depends || !jammed) { ssa_out_of_memory(s); goto done; }
   uint32_t mark = 1;
   for (unsigned round = 0; round < 2 && !s->failed; ++round) {
     bool round_changed = false;
@@ -785,10 +786,14 @@ bool ssa_jam(Ssa *s, const uint32_t *order, uint32_t n) {
       if (!ssa_jam_loop(s, order, n, i, stamp, mark++, work, depends)) continue;
       changed = true;
       round_changed = true;
-      if (s->ctx->optimization_remarks)
-        fprintf(stderr, "remark: %s: unrolled and jammed a loop nest by %u\n", s->f->name, round == 0 ? 2u : 4u);
+      jammed[i] = jammed[i] ? (uint8_t)(jammed[i] * 2) : 2;
     }
     if (!round_changed) break;
+  }
+  if (s->ctx->optimization_remarks) {
+    for (uint32_t i = 0; i < n; ++i)
+      if (jammed[i])
+        fprintf(stderr, "remark: %s: unrolled and jammed a loop nest by %u\n", s->f->name, (unsigned)jammed[i]);
   }
 done:
   return changed;
