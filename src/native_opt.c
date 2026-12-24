@@ -957,19 +957,41 @@ static void inline_uniform_call(Inline *b, const DynIrExpr *call) {
     bool scalar = param->type == DYN_TYPE_BOOL ||
       (param->type >= DYN_TYPE_I8 && param->type <= DYN_TYPE_U64) ||
       param->type == DYN_TYPE_ISIZE || param->type == DYN_TYPE_USIZE;
-    if (!scalar || argument->type != param->type ||
-        (argument->kind != DYN_EXPR_INT && argument->kind != DYN_EXPR_BOOL &&
-         argument->kind != DYN_EXPR_CHAR)) { *fact = 1; continue; }
-    uint64_t bits = argument->kind == DYN_EXPR_BOOL ? argument->boolean : argument->integer;
-    // Large constants may be rematerialized inside loops. Limit this target's
-    // specialization to values encodable as sign-extended 32-bit immediates.
-    if (argument->kind == DYN_EXPR_INT && bits > (uint64_t)INT32_MAX &&
-        bits < UINT64_MAX - (uint64_t)INT32_MAX) { *fact = 1; continue; }
+    bool is_flt = param->type == DYN_TYPE_F32 || param->type == DYN_TYPE_F64;
+    bool is_fn = dyn_type_is_function(param->type);
+    bool is_enum = dyn_type_is_enum(param->type);
+    bool ok_arg = false;
+    if (argument->type == param->type) {
+      if (scalar && (argument->kind == DYN_EXPR_INT || argument->kind == DYN_EXPR_BOOL || argument->kind == DYN_EXPR_CHAR))
+        ok_arg = true;
+      else if (is_flt && argument->kind == DYN_EXPR_FLOAT)
+        ok_arg = true;
+      else if (is_fn && argument->kind == DYN_EXPR_FUNCTION && argument->integer < b->in->function_count)
+        ok_arg = true;
+      else if (is_enum && argument->kind == DYN_EXPR_ENUM && !argument->item_count)
+        ok_arg = true;
+    }
+    if (!ok_arg) { *fact = 1; continue; }
+    if (argument->kind == DYN_EXPR_INT) {
+      uint64_t bits = argument->integer;
+      // Large constants may be rematerialized inside loops. Limit this target's
+      // specialization to values encodable as sign-extended 32-bit immediates.
+      if (bits > (uint64_t)INT32_MAX && bits < UINT64_MAX - (uint64_t)INT32_MAX) { *fact = 1; continue; }
+    }
     if (*fact > 1) {
       const DynIrExpr *previous = &b->in->expressions[*fact - 2];
-      uint64_t a = argument->kind == DYN_EXPR_BOOL ? argument->boolean : argument->integer;
-      uint64_t p = previous->kind == DYN_EXPR_BOOL ? previous->boolean : previous->integer;
-      if (a != p) *fact = 1;
+      bool same = previous->kind == argument->kind;
+      if (same && argument->kind == DYN_EXPR_FLOAT) {
+        uint64_t ab, pb;
+        memcpy(&ab, &argument->floating, sizeof(ab));
+        memcpy(&pb, &previous->floating, sizeof(pb));
+        same = ab == pb;
+      } else if (same) {
+        uint64_t a = argument->kind == DYN_EXPR_BOOL ? argument->boolean : argument->integer;
+        uint64_t p = previous->kind == DYN_EXPR_BOOL ? previous->boolean : previous->integer;
+        same = a == p;
+      }
+      if (!same) *fact = 1;
     } else *fact = id + 2;
   }
 }
@@ -977,9 +999,48 @@ static DynExprId inline_name(Inline *b, uint32_t local, DynSpan span);
 /* An expression with no operands whose value never changes. */
 static bool inline_constant(const DynIrProgram *ir, const DynIrExpr *e) {
   if (e->kind == DYN_EXPR_ENUM) return !e->item_count;
+  if (e->kind == DYN_EXPR_FUNCTION) return e->integer < ir->function_count;
+  if (e->kind == DYN_EXPR_BOOL || e->kind == DYN_EXPR_CHAR || e->kind == DYN_EXPR_FLOAT) return true;
+  if (e->kind == DYN_EXPR_INT)
+    return e->integer <= (uint64_t)INT32_MAX || e->integer >= UINT64_MAX - (uint64_t)INT32_MAX;
   if (e->kind != DYN_EXPR_GLOBAL || e->integer >= ir->global_count) return false;
   const DynIrGlobal *g = &ir->globals[e->integer];
   return g->is_const && !g->foreign && g->type == e->type;
+}
+/* Resolve an indirect callee expression statically to a known function index,
+   or UINT32_MAX if unknown. Checks direct function refs, scope literal bindings,
+   uniform function-pointer parameters, and immutable const globals. */
+static uint32_t inline_known_callee(const Inline *b, const InlineScope *scope, DynExprId id) {
+  for (unsigned hops = 0; hops < 8 && id < b->in->expression_count; ++hops) {
+    const DynIrExpr *e = &b->in->expressions[id];
+    if (e->kind == DYN_EXPR_FUNCTION && e->integer < b->in->function_count)
+      return (uint32_t)e->integer;
+    if (e->kind == DYN_EXPR_NAME) {
+      bool stepped = false;
+      if (scope) {
+        for (uint32_t i = 0; i < scope->literal_count; ++i) {
+          if (scope->literal_from[i] == e->integer) { id = scope->literal_to[i]; stepped = true; break; }
+        }
+      }
+      if (stepped) continue;
+      if (b->uniform_params && b->param_literals && e->integer < b->in->local_count &&
+          b->param_literals[e->integer] > 1 && b->in->unstable_locals &&
+          !b->in->unstable_locals[e->integer] && !b->addressed[e->integer]) {
+        id = b->param_literals[e->integer] - 2;
+        continue;
+      }
+      return UINT32_MAX;
+    }
+    if (e->kind == DYN_EXPR_GLOBAL && e->integer < b->in->global_count) {
+      const DynIrGlobal *g = &b->in->globals[e->integer];
+      if (g->is_const && !g->foreign && g->type == e->type && g->initializer < b->in->expression_count) {
+        id = g->initializer;
+        continue;
+      }
+    }
+    break;
+  }
+  return UINT32_MAX;
 }
 static DynExprId inline_expr(Inline *b, const InlineScope *scope, DynExprId id, unsigned depth);
 /* The output local a pointer parameter named by expression id points at,
@@ -1081,6 +1142,16 @@ static DynExprId inline_expr(Inline *b, const InlineScope *scope, DynExprId id,
     e.integer = inline_expr(b, scope, (DynExprId)e.integer, depth + 1);
   e.left = inline_expr(b, scope, e.left, depth + 1);
   e.right = inline_expr(b, scope, e.right, depth + 1);
+  /* Static devirtualization: an indirect call whose callee resolved to a
+     known function reference becomes a direct call. */
+  if (e.kind == DYN_EXPR_INDIRECT_CALL && e.left < b->out.expression_count) {
+    const DynIrExpr *callee_e = inline_out_expr(b, e.left);
+    if (callee_e && callee_e->kind == DYN_EXPR_FUNCTION && callee_e->integer < b->in->function_count) {
+      e.kind = DYN_EXPR_CALL;
+      e.integer = callee_e->integer;
+      e.left = DYN_NO_EXPR;
+    }
+  }
   /* A field of a constant struct (atomic.Acquire.kind, after the inliner
      gave the ordering parameter its constant) is the field's literal, so a
      case on it folds. */
@@ -1894,10 +1965,18 @@ static bool inline_admits(const Inline *b, const InlineScope *scope, uint64_t id
 static bool inline_call_bound(Inline *b, const InlineScope *scope,
                               const DynIrExpr *site, InlineList *list,
                               DynExprId *result, unsigned depth, const DynExprId *bound) {
-  const DynIrExpr original = *site, *call = &original;
+  DynIrExpr original = *site, *call = &original;
   bool overridden = b->overridden;
   uint32_t node = overridden ? b->override_node : 0;
   b->overridden = false;
+  if (call->kind == DYN_EXPR_INDIRECT_CALL && call->left < b->in->expression_count) {
+    uint32_t known_fn = inline_known_callee(b, scope, call->left);
+    if (known_fn != UINT32_MAX && b->in->functions[known_fn].return_type == call->type) {
+      call->kind = DYN_EXPR_CALL;
+      call->integer = known_fn;
+      call->left = DYN_NO_EXPR;
+    }
+  }
   if (call->kind != DYN_EXPR_CALL || (uint64_t)call->item_start + call->item_count > b->in->item_count)
     return false;
   /* Already expanded by inline_hoist; its value is substituted. */
@@ -1962,6 +2041,11 @@ static bool inline_call_bound(Inline *b, const InlineScope *scope,
     for (uint32_t k = 0; given < b->in->expression_count && b->in->expressions[given].kind == DYN_EXPR_NAME &&
                          k < scope->literal_count; ++k)
       if (scope->literal_from[k] == b->in->expressions[given].integer) given = scope->literal_to[k];
+    if (!bound && given < b->in->expression_count && b->in->expressions[given].kind == DYN_EXPR_NAME &&
+        b->uniform_params && b->param_literals && b->in->expressions[given].integer < b->in->local_count &&
+        b->param_literals[b->in->expressions[given].integer] > 1 && b->in->unstable_locals &&
+        !b->in->unstable_locals[b->in->expressions[given].integer] && !b->addressed[b->in->expressions[given].integer])
+      given = b->param_literals[b->in->expressions[given].integer] - 2;
     if (!bound && b->written && param < b->in->local_count && nested.literal_count < 8 &&
         !b->written[param] && !b->addressed[param] && given < b->in->expression_count &&
         inline_constant(b->in, &b->in->expressions[given]) &&
@@ -2189,7 +2273,7 @@ static bool inline_guarded_call(Inline *b, const InlineScope *scope,
 static bool inline_literal(const DynIrExpr *e) {
   return e->kind == DYN_EXPR_INT || e->kind == DYN_EXPR_CHAR ||
          e->kind == DYN_EXPR_FLOAT || e->kind == DYN_EXPR_BOOL ||
-         e->kind == DYN_EXPR_NIL;
+         e->kind == DYN_EXPR_NIL || e->kind == DYN_EXPR_FUNCTION;
 }
 /* Evaluating a call before this operand cannot change the operand's value
    or trap order: a literal, or a local no pointer can reach. */
@@ -2451,8 +2535,11 @@ static bool inline_would_expand(const Inline *b, const InlineScope *scope, DynEx
   const DynIrExpr *site = &b->in->expressions[id];
   if (site->kind == DYN_EXPR_CALL || site->kind == DYN_EXPR_INDIRECT_CALL) {
     uint64_t target = site->integer;
-    if (site->kind == DYN_EXPR_INDIRECT_CALL)
-      target = site->left < b->in->expression_count ? inline_guess(b, b->in->expressions[site->left].type) : UINT32_MAX;
+    if (site->kind == DYN_EXPR_INDIRECT_CALL) {
+      target = site->left < b->in->expression_count ? inline_known_callee(b, scope, site->left) : UINT32_MAX;
+      if (target == UINT32_MAX && site->left < b->in->expression_count)
+        target = inline_guess(b, b->in->expressions[site->left].type);
+    }
     if (!inline_sub_lookup(b, id, NULL)) {
       if (target != UINT32_MAX &&
           inline_admits(b, scope, target, site->item_count, depth, inline_plan_node(b, scope, id)))
@@ -2870,7 +2957,8 @@ static void inline_plan_site(Inline *b, uint32_t parent, DynExprId expression, d
         inline_plan_site(b, parent, b->in->items[call->item_start + i].expression, weight, level + 1);
     }
   } else if (level == 0 && call->kind == DYN_EXPR_INDIRECT_CALL && call->left < b->in->expression_count) {
-    uint32_t guess = inline_guess(b, b->in->expressions[call->left].type);
+    uint32_t guess = inline_known_callee(b, NULL, call->left);
+    if (guess == UINT32_MAX) guess = inline_guess(b, b->in->expressions[call->left].type);
     if (guess != UINT32_MAX) inline_plan_add(b, parent, e, guess, weight);
   }
   if (level < 16) {
@@ -5147,6 +5235,148 @@ static void scalar_opt_worker(void *raw, unsigned id, unsigned total) {
   }
 }
 #endif
+/* Fast O(E + S) post-inline devirtualization and constant-branch pruning pass.
+   Runs before analyze_program_summaries so readonly_fn / nonnull_params /
+   nonnull_fields see devirtualized direct calls and pruned dead branches. */
+static bool post_inline_const_bool(const DynIrProgram *ir, const DynExprId *local_const,
+                                   DynExprId id, bool *out, unsigned depth) {
+  if (id >= ir->expression_count || depth > 8) return false;
+  const DynIrExpr *e = &ir->expressions[id];
+  if (e->kind == DYN_EXPR_BOOL) { *out = e->boolean; return true; }
+  if (e->kind == DYN_EXPR_NAME && e->integer < ir->local_count && local_const[e->integer] != DYN_NO_EXPR)
+    return post_inline_const_bool(ir, local_const, local_const[e->integer], out, depth + 1);
+  if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_NOT) {
+    bool v;
+    if (post_inline_const_bool(ir, local_const, e->left, &v, depth + 1)) { *out = !v; return true; }
+    return false;
+  }
+  if (e->kind == DYN_EXPR_BINARY && (e->op == DYN_OP_LOGICAL_AND || e->op == DYN_OP_LOGICAL_OR)) {
+    bool lv = false, rv = false;
+    bool lok = post_inline_const_bool(ir, local_const, e->left, &lv, depth + 1);
+    if (lok && e->op == DYN_OP_LOGICAL_AND && !lv) { *out = false; return true; }
+    if (lok && e->op == DYN_OP_LOGICAL_OR && lv) { *out = true; return true; }
+    if (lok && post_inline_const_bool(ir, local_const, e->right, &rv, depth + 1)) {
+      *out = e->op == DYN_OP_LOGICAL_AND ? (lv && rv) : (lv || rv);
+      return true;
+    }
+    return false;
+  }
+  if (e->kind == DYN_EXPR_BINARY && (e->op == DYN_OP_EQ || e->op == DYN_OP_NE)) {
+    DynExprId l = e->left, r = e->right;
+    if (l < ir->expression_count && ir->expressions[l].kind == DYN_EXPR_NAME &&
+        ir->expressions[l].integer < ir->local_count && local_const[ir->expressions[l].integer] != DYN_NO_EXPR)
+      l = local_const[ir->expressions[l].integer];
+    if (r < ir->expression_count && ir->expressions[r].kind == DYN_EXPR_NAME &&
+        ir->expressions[r].integer < ir->local_count && local_const[ir->expressions[r].integer] != DYN_NO_EXPR)
+      r = local_const[ir->expressions[r].integer];
+    if (l < ir->expression_count && r < ir->expression_count) {
+      const DynIrExpr *le = &ir->expressions[l], *re = &ir->expressions[r];
+      if (le->kind == re->kind &&
+          (le->kind == DYN_EXPR_INT || le->kind == DYN_EXPR_BOOL || le->kind == DYN_EXPR_CHAR ||
+           (le->kind == DYN_EXPR_ENUM && !le->item_count && !re->item_count))) {
+        uint64_t lv = le->kind == DYN_EXPR_BOOL ? le->boolean : le->integer;
+        uint64_t rv = re->kind == DYN_EXPR_BOOL ? re->boolean : re->integer;
+        *out = e->op == DYN_OP_EQ ? (lv == rv) : (lv != rv);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+static void post_inline_simplify(DynIrProgram *ir, size_t *out_devirt, size_t *out_pruned) {
+  if (!ir->local_count || !ir->expression_count || !ir->statement_count) return;
+  uint8_t *mut = calloc(ir->local_count, 1);
+  DynExprId *linit = malloc(ir->local_count * sizeof(*linit));
+  if (!mut || !linit) { free(mut); free(linit); return; }
+  for (size_t i = 0; i < ir->local_count; ++i) linit[i] = DYN_NO_EXPR;
+  /* Mark function parameters as non-constant (unknown runtime values). */
+  for (size_t i = 0; i < ir->param_count; ++i)
+    if (ir->params[i].local_id < ir->local_count) mut[ir->params[i].local_id] = 1;
+  /* Mark address-taken locals as mutable. */
+  for (size_t i = 0; i < ir->expression_count; ++i) {
+    const DynIrExpr *e = &ir->expressions[i];
+    if ((e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS) || e->kind == DYN_EXPR_SLICE) {
+      DynExprId at = e->left;
+      for (unsigned d = 0; d < 16 && at < ir->expression_count; ++d) {
+        const DynIrExpr *x = &ir->expressions[at];
+        if (x->kind == DYN_EXPR_NAME) {
+          if (x->integer < ir->local_count) mut[x->integer] = 1;
+          break;
+        }
+        if (x->kind != DYN_EXPR_FIELD && x->kind != DYN_EXPR_INDEX && x->kind != DYN_EXPR_SLICE) break;
+        at = x->left;
+      }
+    }
+  }
+  /* Scan statements for single-assignment constant/fn-ptr locals. */
+  for (size_t i = 0; i < ir->statement_count; ++i) {
+    const DynIrStmt *s = &ir->statements[i];
+    if (s->kind == DYN_STMT_LOCAL && s->local_id < ir->local_count) {
+      if (linit[s->local_id] != DYN_NO_EXPR) mut[s->local_id] = 1;
+      else if (s->expression < ir->expression_count) {
+        const DynIrExpr *v = &ir->expressions[s->expression];
+        if (v->kind == DYN_EXPR_FUNCTION || v->kind == DYN_EXPR_BOOL || v->kind == DYN_EXPR_INT ||
+            v->kind == DYN_EXPR_CHAR || (v->kind == DYN_EXPR_ENUM && !v->item_count))
+          linit[s->local_id] = s->expression;
+        else mut[s->local_id] = 1;
+      } else mut[s->local_id] = 1;
+    } else if (s->kind == DYN_STMT_ASSIGN) {
+      if (s->target == DYN_NO_EXPR && s->local_id < ir->local_count) mut[s->local_id] = 1;
+      else if (s->target < ir->expression_count) {
+        DynExprId at = s->target;
+        for (unsigned d = 0; d < 16 && at < ir->expression_count; ++d) {
+          const DynIrExpr *x = &ir->expressions[at];
+          if (x->kind == DYN_EXPR_NAME) {
+            if (x->integer < ir->local_count) mut[x->integer] = 1;
+            break;
+          }
+          if (x->kind != DYN_EXPR_FIELD && x->kind != DYN_EXPR_INDEX && x->kind != DYN_EXPR_SLICE) break;
+          at = x->left;
+        }
+      }
+    } else if (s->kind == DYN_STMT_FOR && s->local_id < ir->local_count) {
+      mut[s->local_id] = 1;
+    }
+  }
+  for (size_t i = 0; i < ir->local_count; ++i)
+    if (mut[i]) linit[i] = DYN_NO_EXPR;
+  /* 1. Devirtualize indirect calls whose callee is a known single-assignment fn local. */
+  for (size_t i = 0; i < ir->expression_count; ++i) {
+    DynIrExpr *e = &ir->expressions[i];
+    if (e->kind != DYN_EXPR_INDIRECT_CALL || e->left >= ir->expression_count) continue;
+    DynExprId cid = e->left;
+    for (unsigned hops = 0; hops < 4 && cid < ir->expression_count; ++hops) {
+      const DynIrExpr *ce = &ir->expressions[cid];
+      if (ce->kind == DYN_EXPR_FUNCTION && ce->integer < ir->function_count) {
+        e->kind = DYN_EXPR_CALL;
+        e->integer = ce->integer;
+        e->left = DYN_NO_EXPR;
+        if (out_devirt) ++*out_devirt;
+        break;
+      }
+      if (ce->kind == DYN_EXPR_NAME && ce->integer < ir->local_count && linit[ce->integer] != DYN_NO_EXPR) {
+        cid = linit[ce->integer];
+        continue;
+      }
+      break;
+    }
+  }
+  /* 2. Prune constant `if` branches exposed by inlining and uniform params. */
+  for (size_t i = 0; i < ir->statement_count; ++i) {
+    DynIrStmt *s = &ir->statements[i];
+    if (s->kind != DYN_STMT_IF || s->expression >= ir->expression_count) continue;
+    if (!s->body_count && !s->else_count) continue;
+    bool val = false;
+    if (!post_inline_const_bool(ir, linit, s->expression, &val, 0)) continue;
+    if (val) {
+      if (s->else_count) { s->else_count = 0; if (out_pruned) ++*out_pruned; }
+    } else {
+      if (s->body_count) { s->body_count = 0; if (out_pruned) ++*out_pruned; }
+    }
+  }
+  free(mut);
+  free(linit);
+}
 static bool optimize(const DynSource *source, const DynIrProgram *input, DynIrProgram *owned,
                      unsigned level, bool allow_ssa_intrinsics, DynNativeOptimization *o) {
   memset(o, 0, sizeof(*o));
@@ -5377,8 +5607,15 @@ static bool optimize(const DynSource *source, const DynIrProgram *input, DynIrPr
     free(owned->live.statements); owned->live.statements = NULL;
   }
   profile_use_free(&profile);
-  if (level >= 2 && o->owns_expansion && dyn_optimization_pass_on("ipa"))
+  if (level >= 2 && o->owns_expansion && dyn_optimization_pass_on("ipa")) {
+    size_t devirt = 0, pruned = 0;
+    post_inline_simplify(&o->ir, &devirt, &pruned);
+    o->branches += pruned;
+    if (policy && policy->remarks && (devirt || pruned))
+      fprintf(stderr, "remark: post-inline IPA: %zu indirect calls devirtualized, %zu constant branches pruned\n",
+              devirt, pruned);
     analyze_program_summaries(source, &o->ir);
+  }
   dyn_timing_phase(&source->context, &optimization_time, "inlining");
   if (policy && policy->remarks)
     fprintf(stderr,
