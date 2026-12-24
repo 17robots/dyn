@@ -60,7 +60,6 @@ default:panic("mode")};fmt.Println(sum)}
 '''
 DYN = r'''
 use "std/console"
-use "heap/mem"
 use "std/process"
 use "core/sort"
 use "core/bytes"
@@ -74,45 +73,45 @@ fn number(text: []const u8) usize {
 }
 
 fn next(x: *u32) u32 {
-  x.* = x.* * 1664525 + 1013904223
+  x.* = #wrapping(x.* * 1664525 + 1013904223)
   return x.*
 }
 
-fn sort_mode(arena: *mem.Arena, n: usize, rounds: usize, seed: u32) u64 {
+fn sort_mode(n: usize, rounds: usize, seed: u32) u64 in region {
   sum: u64 = 0
-  v := mem.push_array<u32>(arena, n)
+  v := #alloc([]u32, n)
   for r in 0..rounds {
-    x := seed + #cast(u32, r)
+    x := #wrapping(seed + #cast(u32, r))
     for i in 0..n {
       v[i] = next(&x)
     }
     sort.sort(v)
     for i in 0..n {
-      sum = sum + #cast(u64, v[i]) * #cast(u64, i + 1)
+      sum = #wrapping(sum + #cast(u64, v[i]) * #cast(u64, i + 1))
     }
   }
   return sum
 }
 
-fn map_mode(arena: *mem.Arena, n: usize, rounds: usize, seed: u32) u64 {
+fn map_mode(n: usize, rounds: usize, seed: u32) u64 in region {
   sum: u64 = 0
   capacity: usize = 1
   for capacity < n * 2 {
     capacity *= 2
   }
-  k := mem.push_array<u32>(arena, capacity)
-  v := mem.push_array<u32>(arena, capacity)
-  input := mem.push_array<u32>(arena, n)
+  k := #alloc([]u32, capacity)
+  v := #alloc([]u32, capacity)
+  input := #alloc([]u32, n)
   for r in 0..rounds {
     for i in 0..capacity {
       k[i] = 0
       v[i] = 0
     }
-    x := seed + #cast(u32, r)
+    x := #wrapping(seed + #cast(u32, r))
     for i in 0..n {
       key := 1 + (next(&x) >> 8) % #cast(u32, n * 8)
       input[i] = key
-      p := #cast(usize, key * 2654435761) & (capacity - 1)
+      p := #cast(usize, #wrapping(key * 2654435761)) & (capacity - 1)
       for k[p] != 0 && k[p] != key {
         p = (p + 1) & (capacity - 1)
       }
@@ -120,22 +119,22 @@ fn map_mode(arena: *mem.Arena, n: usize, rounds: usize, seed: u32) u64 {
       v[p] += 1
     }
     for p in 0..capacity {
-      sum = sum + #cast(u64, k[p]) * #cast(u64, v[p])
+      sum = #wrapping(sum + #cast(u64, k[p]) * #cast(u64, v[p]))
     }
     for key in input {
-      p := #cast(usize, key * 2654435761) & (capacity - 1)
+      p := #cast(usize, #wrapping(key * 2654435761)) & (capacity - 1)
       for k[p] != key {
         p = (p + 1) & (capacity - 1)
       }
-      sum = sum + #cast(u64, key) * #cast(u64, v[p])
+      sum = #wrapping(sum + #cast(u64, key) * #cast(u64, v[p]))
     }
   }
   return sum
 }
 
-fn utf8_mode(arena: *mem.Arena, n: usize, rounds: usize, seed: u32) u64 {
+fn utf8_mode(n: usize, rounds: usize, seed: u32) u64 in region {
   sum: u64 = 0
-  v := mem.push_array<u8>(arena, n * 4)
+  v := #alloc([]u8, n * 4)
   used: usize = 0
   x := seed
   for j in 0..n {
@@ -183,52 +182,52 @@ fn utf8_mode(arena: *mem.Arena, n: usize, rounds: usize, seed: u32) u64 {
         c = (c << 6) | #cast(u32, v[i] & 63)
         i += 1
       }
-      sum = sum + #cast(u64, c)
+      sum = #wrapping(sum + #cast(u64, c))
     }
   }
   return sum
 }
 
-fn allocate_mode(arena: *mem.Arena, n: usize, rounds: usize, seed: u32) u64 {
+fn allocate_mode(n: usize, rounds: usize, seed: u32) u64 {
   sum: u64 = 0
-  blocks := mem.push_array<[]u64>(arena, n)
-  mark := mem.arena_mark(arena)
   for r in 0..rounds {
-    x := seed + #cast(u32, r)
-    for i in 0..n {
-      blocks[i] = mem.push_array<u64>(arena, 8)
-      blocks[i][0] = #cast(u64, next(&x))
-      blocks[i][7] = #cast(u64, next(&x))
+    region round_mem {
+      blocks := #alloc([][]u64, n)
+      x := #wrapping(seed + #cast(u32, r))
+      for i in 0..n {
+        blocks[i] = #alloc([]u64, 8)
+        blocks[i][0] = #cast(u64, next(&x))
+        blocks[i][7] = #cast(u64, next(&x))
+      }
+      for b in blocks {
+        sum = #wrapping(sum + b[0] + b[7])
+      }
     }
-    for b in blocks {
-      sum = sum + b[0] + b[7]
-    }
-    mem.arena_rewind(arena, mark)
   }
   return sum
 }
 
 fn main() {
-  arena := mem.arena_alloc(268435456)
-  defer mem.arena_release(arena)
-  args := process.arguments(arena) catch { #panic("args") }
-  mode := args[1]
-  n := number(args[2])
-  rounds := number(args[3])
-  seed := #cast(u32, number(args[4]))
-  sum: u64 = 0
-  if bytes.equal(mode, "sort") {
-    sum = sort_mode(arena, n, rounds, seed)
-  } else if bytes.equal(mode, "map") {
-    sum = map_mode(arena, n, rounds, seed)
-  } else if bytes.equal(mode, "utf8") {
-    sum = utf8_mode(arena, n, rounds, seed)
-  } else if bytes.equal(mode, "allocate") {
-    sum = allocate_mode(arena, n, rounds, seed)
-  } else {
-    #panic("mode")
+  region {
+    args := process.arguments() catch { #panic("args") }
+    mode := args[1]
+    n := number(args[2])
+    rounds := number(args[3])
+    seed := #cast(u32, number(args[4]))
+    sum: u64 = 0
+    if bytes.equal(mode, "sort") {
+      sum = sort_mode(n, rounds, seed)
+    } else if bytes.equal(mode, "map") {
+      sum = map_mode(n, rounds, seed)
+    } else if bytes.equal(mode, "utf8") {
+      sum = utf8_mode(n, rounds, seed)
+    } else if bytes.equal(mode, "allocate") {
+      sum = allocate_mode(n, rounds, seed)
+    } else {
+      #panic("mode")
+    }
+    console.println("{}", sum)
   }
-  console.println("{}", sum)
 }
 '''
 
