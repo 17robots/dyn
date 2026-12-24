@@ -1006,6 +1006,10 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n);
 void ssa_simd_cmp_x64(SsaEmit *e, SsaValue *v);
 void ssa_simd_emit_x64(SsaEmit *e, SsaValue *v);
 void ssa_vop_emit_x64(SsaEmit *e, SsaValue *v);
+void x86_vex_mem(BackendContext *ctx, unsigned map, bool w, unsigned pp, bool l256,
+                 unsigned reg, unsigned vvvv, uint8_t opcode, SsaMemory m);
+void x86_vex_reg(BackendContext *ctx, unsigned map, bool w, unsigned pp, bool l256,
+                 unsigned reg, unsigned vvvv, uint8_t opcode, unsigned rm);
 
 /* ssa_a64.c */
 void a64s_add_immediate(BackendContext *ctx, unsigned rd, unsigned rn, int64_t n);

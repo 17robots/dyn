@@ -1489,11 +1489,18 @@ bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
     }
     if (!ok || !any_work || !vp_registers(&p)) continue;
     /* Upgrade to 256-bit AVX2 on x86-64 when all strides are 1x or 2x element
-       size, no float sums (exact scalar order), and no 4-lane VP_INDEX. */
+       size (for float sums, require contiguous 1x stride so lane order matches
+       scalar accumulation exactly), and no 4-lane VP_INDEX. */
     if (ctx->avx2 && !ctx->a64 && !ctx->rv64) {
-      bool can_avx2 = (p.sum_count == 0 || p.integer);
-      for (uint32_t k = 0; k < p.base_count && can_avx2; ++k)
-        if (p.strides[k] != p.bytes && p.strides[k] != 2 * p.bytes) can_avx2 = false;
+      bool float_sum = p.sum_count > 0 && !p.integer;
+      bool can_avx2 = true;
+      for (uint32_t k = 0; k < p.base_count && can_avx2; ++k) {
+        if (float_sum) {
+          if (p.strides[k] != p.bytes) can_avx2 = false;
+        } else if (p.strides[k] != p.bytes && p.strides[k] != 2 * p.bytes) {
+          can_avx2 = false;
+        }
+      }
       for (uint32_t j = 0; j < p.op_count && can_avx2; ++j)
         if (p.ops[j].op == VP_INDEX || p.ops[j].op == VP_LANES || p.ops[j].op == VP_STORE3) can_avx2 = false;
       if (can_avx2) p.avx2 = true;

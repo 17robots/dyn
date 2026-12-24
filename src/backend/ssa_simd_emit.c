@@ -147,6 +147,31 @@ void ssa_vop_emit_x64(SsaEmit *e, SsaValue *v) {
   }
 
   bool commutes = op == DYN_OP_ADD || op == DYN_OP_MUL || op == DYN_OP_BIT_AND || op == DYN_OP_BIT_OR || op == DYN_OP_BIT_XOR;
+  if (ctx->avx2 && (fl || op == DYN_OP_ADD || op == DYN_OP_SUB ||
+                    op == DYN_OP_BIT_AND || op == DYN_OP_BIT_OR || op == DYN_OP_BIT_XOR ||
+                    (op == DYN_OP_MUL && (ebytes == 2 || ebytes == 4)))) {
+    /* 3-address VEX128 avoids register copy moves when d != ra or d == rb. */
+    unsigned dr = d - X_XMM0, ar = ra - X_XMM0, br = rb - X_XMM0;
+    if (fl) {
+      unsigned pp = elem == DYN_TYPE_F64 ? 1u : 0u;
+      uint8_t opc = op == DYN_OP_ADD ? 0x58 : op == DYN_OP_SUB ? 0x5c : op == DYN_OP_MUL ? 0x59 : 0x5e;
+      x86_vex_reg(ctx, 1, false, pp, false, dr, ar, opc, br);
+    } else if (op == DYN_OP_ADD || op == DYN_OP_SUB) {
+      uint8_t opc = op == DYN_OP_ADD
+                        ? (ebytes == 1 ? 0xfc : ebytes == 2 ? 0xfd : ebytes == 4 ? 0xfe : 0xd4)
+                        : (ebytes == 1 ? 0xf8 : ebytes == 2 ? 0xf9 : ebytes == 4 ? 0xfa : 0xfb);
+      x86_vex_reg(ctx, 1, false, 1, false, dr, ar, opc, br);
+    } else if (op == DYN_OP_BIT_AND || op == DYN_OP_BIT_OR || op == DYN_OP_BIT_XOR) {
+      uint8_t opc = op == DYN_OP_BIT_AND ? 0xdb : op == DYN_OP_BIT_OR ? 0xeb : 0xef;
+      x86_vex_reg(ctx, 1, false, 1, false, dr, ar, opc, br);
+    } else if (ebytes == 2) {
+      x86_vex_reg(ctx, 1, false, 1, false, dr, ar, 0xd5, br); /* vpmullw */
+    } else {
+      x86_vex_reg(ctx, 2, false, 1, false, dr, ar, 0x40, br); /* vpmulld */
+    }
+    ssa_put(e, v, d);
+    return;
+  }
   unsigned work = d;
   if (d == rb && d != ra) {
     if (commutes) { unsigned t = ra; ra = rb; rb = t; }
