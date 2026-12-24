@@ -613,6 +613,7 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
   /* AArch64 addressing makes element addresses values of their own. */
   ssa_addressing(s, order, n);
   ssa_dead_zeromem(s, order, n);
+  if (!opt_o1 && ssa_pass_on("dse")) ssa_dse(s, order, n);
   if (s->cfg_dirty) {
     s->dom_valid = false;
     order = ssa_order(s, &n);

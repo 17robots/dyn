@@ -887,6 +887,7 @@ bool ssa_is_fresh_region_alloc(Ssa *s, int32_t id);
 /* ssa_mem.c */
 bool ssa_coalesce_checks(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n);
+bool ssa_dse(Ssa *s, const uint32_t *order, uint32_t n);
 uint64_t ssa_divide_wide(uint64_t high, uint64_t d, uint64_t *remainder);
 void ssa_divisions(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_established(Ssa *s, uint32_t block, uint32_t before, int32_t a, int32_t b, Cond cond);

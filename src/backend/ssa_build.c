@@ -4633,6 +4633,137 @@ static bool ssa_case_table(Ssa *s, const DynIrStmt *st, DynType type, bool any, 
   s->current = s->blocks[done].preds.count ? done : UINT32_MAX;
   return true;
 }
+typedef struct { uint64_t first, last; uint32_t arm; } SsaCaseIv;
+static bool ssa_case_iv_lt(uint64_t a, uint64_t b, bool sign) {
+  return sign ? (int64_t)a < (int64_t)b : a < b;
+}
+static void ssa_case_bsearch(Ssa *s, const SsaCaseIv *ivs, uint32_t lo, uint32_t hi, int32_t subject,
+                             bool sign, const uint32_t *bodies, uint32_t fallback) {
+  if (s->failed || s->current == UINT32_MAX) return;
+  if (lo >= hi) { ssa_jump(s, fallback); return; }
+  if (hi - lo == 1) {
+    SsaCaseIv iv = ivs[lo];
+    if (iv.first == iv.last) {
+      ssa_branch(s, ssa_compare(s, subject, ssa_const(s, iv.first, SC_INT), CC_E), bodies[iv.arm], fallback);
+    } else if (iv.last - iv.first == UINT64_MAX) {
+      ssa_jump(s, bodies[iv.arm]);
+    } else {
+      int32_t shifted = iv.first ? ssa_emit(s, SO_SUB, SC_INT, subject, ssa_const(s, iv.first, SC_INT), -1, 0, 0) : subject;
+      ssa_branch(s, ssa_compare(s, shifted, ssa_const(s, iv.last - iv.first, SC_INT), CC_BE), bodies[iv.arm], fallback);
+    }
+    return;
+  }
+  if (hi - lo == 2) {
+    uint32_t miss = ssa_block(s);
+    if (s->failed) return;
+    SsaCaseIv iv = ivs[lo];
+    if (iv.first == iv.last) {
+      ssa_branch(s, ssa_compare(s, subject, ssa_const(s, iv.first, SC_INT), CC_E), bodies[iv.arm], miss);
+    } else if (iv.last - iv.first == UINT64_MAX) {
+      ssa_jump(s, bodies[iv.arm]);
+    } else {
+      int32_t shifted = iv.first ? ssa_emit(s, SO_SUB, SC_INT, subject, ssa_const(s, iv.first, SC_INT), -1, 0, 0) : subject;
+      ssa_branch(s, ssa_compare(s, shifted, ssa_const(s, iv.last - iv.first, SC_INT), CC_BE), bodies[iv.arm], miss);
+    }
+    ssa_seal(s, miss);
+    s->current = miss;
+    ssa_case_bsearch(s, ivs, lo + 1, hi, subject, sign, bodies, fallback);
+    return;
+  }
+  uint32_t mid = lo + (hi - lo) / 2;
+  uint32_t left_b = ssa_block(s), right_b = ssa_block(s);
+  if (s->failed) return;
+  ssa_branch(s, ssa_compare(s, subject, ssa_const(s, ivs[mid].first, SC_INT), sign ? CC_L : CC_B), left_b, right_b);
+  ssa_seal(s, left_b);
+  s->current = left_b;
+  ssa_case_bsearch(s, ivs, lo, mid, subject, sign, bodies, fallback);
+  ssa_seal(s, right_b);
+  s->current = right_b;
+  ssa_case_bsearch(s, ivs, mid, hi, subject, sign, bodies, fallback);
+}
+/* Sparse multi-arm cases (>= 6 disjoint patterns) that do not qualify for a
+   dense jump table lower as a balanced O(log N) binary search tree. */
+static bool ssa_case_binary(Ssa *s, const DynIrStmt *st, DynType type, bool any, bool sign,
+                            int32_t subject, int32_t pointer, uint32_t done, unsigned depth) {
+  if (s->ctx->debug_mode || s->ctx->rv32 || s->ctx->t32) return false;
+  if (any && s->ctx->case_arm_live) return false;
+  const DynIrProgram *ir = s->ir;
+  uint32_t wildcard = UINT32_MAX, total = 0;
+  for (uint32_t i = 0; i < st->case_arm_count && wildcard == UINT32_MAX; ++i) {
+    const DynIrCaseArm *arm = &ir->case_arms[st->case_arm_start + i];
+    if (arm->wildcard) { if (arm->pattern_count) return false; wildcard = i; break; }
+    total += arm->pattern_count;
+  }
+  if (total < 6 || total > 512) return false;
+  SsaCaseIv *ivs = ssa_temp(s, total * sizeof(SsaCaseIv));
+  if (!ivs) return false;
+  uint32_t count = 0;
+  uint32_t last_arm = wildcard != UINT32_MAX ? wildcard : st->case_arm_count;
+  for (uint32_t i = 0; i < last_arm; ++i) {
+    const DynIrCaseArm *arm = &ir->case_arms[st->case_arm_start + i];
+    for (uint32_t j = 0; j < arm->pattern_count; ++j) {
+      uint64_t first, last;
+      if (!ssa_pattern_range(s, &ir->patterns[arm->pattern_start + j], type, any, &first, &last)) return false;
+      if (ssa_case_iv_lt(last, first, sign)) continue; /* empty range */
+      ivs[count++] = (SsaCaseIv){first, last, i};
+    }
+  }
+  if (count < 6) return false;
+  /* Insertion sort (count <= 512) ascending by interval start. */
+  for (uint32_t i = 1; i < count; ++i) {
+    SsaCaseIv key = ivs[i];
+    uint32_t j = i;
+    while (j > 0 && ssa_case_iv_lt(key.first, ivs[j - 1].first, sign)) {
+      ivs[j] = ivs[j - 1];
+      --j;
+    }
+    ivs[j] = key;
+  }
+  /* Require disjoint intervals (overlapping patterns fall back to ordered chain)
+     and coalesce adjacent intervals that target the same arm. */
+  uint32_t merged = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (merged > 0) {
+      SsaCaseIv *prev = &ivs[merged - 1];
+      if (!ssa_case_iv_lt(prev->last, ivs[i].first, sign)) return false; /* overlap */
+      if (prev->arm == ivs[i].arm && prev->last + 1u == ivs[i].first &&
+          !(sign && prev->last == (uint64_t)INT64_MAX)) {
+        prev->last = ivs[i].last;
+        continue;
+      }
+    }
+    ivs[merged++] = ivs[i];
+  }
+  if (merged < 5) return false;
+  uint32_t *bodies = ssa_temp(s, (st->case_arm_count + 1) * sizeof(uint32_t));
+  if (!bodies) return false;
+  for (uint32_t i = 0; i < st->case_arm_count; ++i) bodies[i] = ssa_block(s);
+  uint32_t fallback = wildcard != UINT32_MAX ? bodies[wildcard] : ssa_block(s);
+  if (s->failed) return true;
+  ssa_case_bsearch(s, ivs, 0, merged, subject, sign, bodies, fallback);
+  s->current = UINT32_MAX;
+  for (uint32_t i = 0; i < st->case_arm_count && !s->unsupported; ++i) {
+    ssa_seal(s, bodies[i]);
+    if (!s->blocks[bodies[i]].preds.count) continue;
+    s->current = bodies[i];
+    ssa_case_body(s, &ir->case_arms[st->case_arm_start + i], pointer, done, depth);
+  }
+  if (wildcard == UINT32_MAX) {
+    ssa_seal(s, fallback);
+    if (s->blocks[fallback].preds.count) {
+      s->current = fallback;
+      ssa_case_invalid_tag(s, type);
+      ssa_emit(s, SO_TRAP, SC_NONE, -1, -1, -1, 0, 0);
+      s->blocks[fallback].kind = SB_EXIT;
+    }
+  }
+  s->current = UINT32_MAX;
+  ssa_seal(s, done);
+  s->current = s->blocks[done].preds.count ? done : UINT32_MAX;
+  if (s->ctx->optimization_remarks)
+    fprintf(stderr, "remark: %s: lowered %u-pattern sparse case as binary search\n", s->f->name, merged);
+  return true;
+}
 /* Whether every return path of direct callee `fn_id` produces an enum of the
    exact same variant tag (e.g. a parser error helper that always executes
    `fail .Syntax`, or a wrapper calling `try failure_at(...)`). */
@@ -4817,7 +4948,9 @@ static void ssa_case(Ssa *s, const DynIrStmt *st, unsigned depth) {
       return;
     }
   }
-  if (ssa_case_table(s, st, type, any, subject, payload ? ssa_add_offset(s, data, payload_offset) : data, done, depth)) return;
+  int32_t case_ptr = payload ? ssa_add_offset(s, data, payload_offset) : data;
+  if (ssa_case_table(s, st, type, any, subject, case_ptr, done, depth)) return;
+  if (ssa_case_binary(s, st, type, any, sign, subject, case_ptr, done, depth)) return;
   for (uint32_t i = 0; i < st->case_arm_count && !s->unsupported && s->current != UINT32_MAX; ++i) {
     if (any && s->ctx->case_arm_live && !s->ctx->case_arm_live[st->case_arm_start + i]) continue;
     const DynIrCaseArm *arm = &ir->case_arms[st->case_arm_start + i];

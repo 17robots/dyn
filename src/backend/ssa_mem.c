@@ -1488,3 +1488,227 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
 done:
   return changed;
 }
+
+/* Intra-block and cross-block Dead Store Elimination (DSE) for both frame and
+   heap/struct/slice stores: removes stores overwritten before any aliasing read
+   within the same block or across all post-dominating successor paths. */
+typedef struct {
+  int32_t root;   /* -2 = canonical SO_FRAME space, >= 0 = SSA pointer root */
+  int32_t idx;    /* -1 = constant offset, >= 0 = SSA index */
+  uint8_t scale;
+  uint8_t tbaa;
+  uint8_t is_frame;
+  uint8_t exact;
+  int64_t disp;
+  uint32_t width;
+} DseLoc;
+
+static bool dse_loc(Ssa *s, const SsaValue *v, DseLoc *out) {
+  unsigned bits = (unsigned)(ssa_aux2(s, v) & 0xff);
+  if (v->op == SO_VLOAD_VEC || v->op == SO_VSTORE_VEC) bits = 128;
+  uint32_t w = bits / 8;
+  if (w == 0) return false;
+  int64_t disp = ssa_aux(s, v);
+  int32_t idx = -1;
+  uint8_t scale = 1;
+  if (v->b >= 0) {
+    uint64_t ic = 0;
+    if (ssa_is_const(s, v->b, &ic)) {
+      disp += (int64_t)ic * (int64_t)v->scale;
+    } else {
+      idx = ssa_resolve(s, v->b);
+      scale = v->scale;
+    }
+  }
+  int64_t roff = 0;
+  bool exact = false;
+  int32_t r = ssa_ptr_root_off(s, v->a, &roff, &exact);
+  if (r < 0) {
+    r = ssa_resolve(s, v->a);
+    if (r < 0) return false;
+    roff = 0;
+    exact = false;
+  }
+  disp += roff;
+  uint8_t is_frame = 0;
+  if (s->values[r].op == SO_FRAME) {
+    disp += ssa_aux(s, &s->values[r]);
+    r = -2;
+    is_frame = 1;
+  }
+  *out = (DseLoc){.root = r, .idx = idx, .scale = scale, .tbaa = (uint8_t)v->tbaa,
+                  .is_frame = is_frame, .exact = exact ? 1u : 0u, .disp = disp, .width = w};
+  return true;
+}
+
+static bool dse_covers(const DseLoc *killer, const DseLoc *victim) {
+  if (killer->root != victim->root || killer->idx != victim->idx || killer->scale != victim->scale)
+    return false;
+  if (killer->root == -2 && (!killer->exact || !victim->exact)) return false;
+  return killer->disp <= victim->disp &&
+         killer->disp + (int64_t)killer->width >= victim->disp + (int64_t)victim->width;
+}
+
+static bool dse_may_alias(const Ssa *s, const DseLoc *a, const DseLoc *b) {
+  if (a->tbaa && b->tbaa && a->tbaa != b->tbaa) return false;
+  if (a->root == b->root && a->idx == b->idx && a->scale == b->scale && a->exact && b->exact) {
+    if (a->disp + (int64_t)a->width <= b->disp || b->disp + (int64_t)b->width <= a->disp)
+      return false;
+    return true;
+  }
+  if (a->is_frame && !b->is_frame && b->root >= 0 &&
+      (s->values[b->root].op == SO_PARAM || s->values[b->root].op == SO_SYMBOL))
+    return false;
+  if (b->is_frame && !a->is_frame && a->root >= 0 &&
+      (s->values[a->root].op == SO_PARAM || s->values[a->root].op == SO_SYMBOL))
+    return false;
+  return true;
+}
+
+static bool dse_is_hard_barrier(uint8_t op) {
+  switch (op) {
+  case SO_CALL: case SO_ASM: case SO_VLOAD: case SO_VSTORE:
+  case SO_VLOOP: case SO_AXPY: case SO_SVECTOR:
+  case SO_COPYMEM: case SO_COPYN: case SO_FILLMEM: case SO_ZEROMEM:
+  case SO_ATOMIC_ADD32: case SO_TRAP:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static bool dse_is_trap_op(uint8_t op) {
+  switch (op) {
+  case SO_CHECK: case SO_CHECK_SHL: case SO_ADDO: case SO_SUBO:
+  case SO_MULO: case SO_DIV: case SO_REM:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static bool dse_block_kills(Ssa *s, uint32_t b, const DseLoc *victim, unsigned depth) {
+  SsaBlock *block = &s->blocks[b];
+  for (int32_t id = block->first_val; id >= 0; id = s->val_links[id].next) {
+    SsaValue *u = &s->values[id];
+    if (u->dead) continue;
+    if (u->op == SO_STORE) {
+      DseLoc kl;
+      if (dse_loc(s, u, &kl) && dse_covers(&kl, victim)) return true;
+      continue;
+    }
+    if (u->op == SO_ZEROMEM && ssa_aux(s, u) > 0 && victim->idx < 0) {
+      int64_t zoff = 0; bool zex = false;
+      int32_t zr = ssa_ptr_root_off(s, u->a, &zoff, &zex);
+      if (zr >= 0 && zex) {
+        if (s->values[zr].op == SO_FRAME) { zoff += ssa_aux(s, &s->values[zr]); zr = -2; }
+        if (zr == victim->root && zoff <= victim->disp &&
+            zoff + ssa_aux(s, u) >= victim->disp + (int64_t)victim->width)
+          return true;
+      }
+      return false;
+    }
+    if (u->op == SO_LOAD || u->op == SO_VLOAD_VEC) {
+      DseLoc ll;
+      if (!dse_loc(s, u, &ll) || dse_may_alias(s, &ll, victim)) return false;
+      continue;
+    }
+    if (dse_is_hard_barrier(u->op)) return false;
+    if (!victim->is_frame && dse_is_trap_op(u->op)) return false;
+  }
+  if (depth == 0) return false;
+  if (block->kind == SB_PLAIN) {
+    uint32_t s0 = block->succ[0];
+    if (s0 == b || s0 == UINT32_MAX) return false;
+    return dse_block_kills(s, s0, victim, depth - 1);
+  }
+  if (block->kind == SB_IF) {
+    uint32_t s0 = block->succ[0], s1 = block->succ[1];
+    if (s0 == b || s1 == b || s0 == UINT32_MAX || s1 == UINT32_MAX) return false;
+    return dse_block_kills(s, s0, victim, depth - 1) && dse_block_kills(s, s1, victim, depth - 1);
+  }
+  return false;
+}
+
+bool ssa_dse(Ssa *s, const uint32_t *order, uint32_t n) {
+  if (s->ctx->debug_mode) return false;
+  bool changed = false;
+  uint32_t killed = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    uint32_t b = order[i];
+    SsaBlock *block = &s->blocks[b];
+    DseLoc live_kills[32];
+    uint32_t kc = 0;
+    bool can_cross = (block->kind == SB_PLAIN || block->kind == SB_IF);
+    /* Tail stores (no intervening barrier/aliasing read to end of block) can
+       check post-dominating successors. Track reads seen from the tail back. */
+    DseLoc tail_loads[32];
+    uint32_t tlc = 0;
+    bool tail_hard_barrier = false;
+    bool tail_trap = false;
+    for (int32_t id = block->last_val; id >= 0; id = s->val_links[id].prev) {
+      SsaValue *v = &s->values[id];
+      if (v->dead) continue;
+      if (v->op == SO_STORE) {
+        DseLoc sl;
+        if (!dse_loc(s, v, &sl)) continue;
+        bool dead = false;
+        for (uint32_t k = 0; k < kc; ++k) {
+          if (dse_covers(&live_kills[k], &sl)) { dead = true; break; }
+        }
+        if (!dead && can_cross && !tail_hard_barrier && (sl.is_frame || !tail_trap)) {
+          bool aliased_in_tail = false;
+          for (uint32_t l = 0; l < tlc; ++l) {
+            if (dse_may_alias(s, &tail_loads[l], &sl)) { aliased_in_tail = true; break; }
+          }
+          if (!aliased_in_tail) {
+            if (block->kind == SB_PLAIN && block->succ[0] != b && block->succ[0] != UINT32_MAX) {
+              dead = dse_block_kills(s, block->succ[0], &sl, 1);
+            } else if (block->kind == SB_IF && block->succ[0] != b && block->succ[1] != b &&
+                       block->succ[0] != UINT32_MAX && block->succ[1] != UINT32_MAX) {
+              dead = dse_block_kills(s, block->succ[0], &sl, 1) &&
+                     dse_block_kills(s, block->succ[1], &sl, 1);
+            }
+          }
+        }
+        if (dead) {
+          v->dead = true;
+          v->effect = false;
+          changed = true;
+          ++killed;
+          continue;
+        }
+        if (kc < 32) live_kills[kc++] = sl;
+        continue;
+      }
+      if (v->op == SO_LOAD || v->op == SO_VLOAD_VEC) {
+        DseLoc ll;
+        bool ok = dse_loc(s, v, &ll);
+        uint32_t kept = 0;
+        for (uint32_t k = 0; k < kc; ++k) {
+          if (ok && !dse_may_alias(s, &ll, &live_kills[k])) live_kills[kept++] = live_kills[k];
+        }
+        kc = kept;
+        if (!ok || tlc >= 32) tail_hard_barrier = true;
+        else tail_loads[tlc++] = ll;
+        continue;
+      }
+      if (dse_is_hard_barrier(v->op)) {
+        kc = 0;
+        tail_hard_barrier = true;
+        continue;
+      }
+      if (dse_is_trap_op(v->op)) {
+        uint32_t kept = 0;
+        for (uint32_t k = 0; k < kc; ++k)
+          if (live_kills[k].is_frame) live_kills[kept++] = live_kills[k];
+        kc = kept;
+        tail_trap = true;
+        continue;
+      }
+    }
+  }
+  if (killed && s->ctx->optimization_remarks)
+    fprintf(stderr, "remark: %s: eliminated %u dead stores\n", s->f->name, killed);
+  return changed;
+}
