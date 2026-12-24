@@ -764,6 +764,29 @@ static void a64s_vloop(SsaEmit *e, SsaValue *v) {
       a64_word(ctx, code | y << 16 | x << 5 | d);
       break;
     }
+    case VP_CMP: {
+      if (integer) {
+        uint32_t code = base ? 0x4ea03400u : 0x6ea08c00u; /* cmgt.4s / cmeq.4s */
+        a64_word(ctx, code | y << 16 | x << 5 | d);
+      } else {
+        uint32_t fbit = wide ? 1u << 22 : 0;
+        if (base == 0) a64_word(ctx, 0x4e20e400u | fbit | y << 16 | x << 5 | d);       /* fcmeq */
+        else if (base == 1) a64_word(ctx, 0x6ea0e400u | fbit | x << 16 | y << 5 | d);  /* fcmgt y, x (x < y) */
+        else if (base == 2) a64_word(ctx, 0x6e20e400u | fbit | x << 16 | y << 5 | d);  /* fcmge y, x (x <= y) */
+        else { /* NEQ (4) */
+          a64_word(ctx, 0x4e20e400u | fbit | y << 16 | x << 5 | d);
+          a64_word(ctx, 0x6e205800u | d << 5 | d);                                     /* mvn d.16b, d.16b */
+        }
+      }
+      break;
+    }
+    case VP_SELECT: {
+      unsigned mask = a64vp_reg(o[5]);
+      a64vp_copy(ctx, 28, mask);
+      a64_word(ctx, 0x6e601c00u | y << 16 | x << 5 | 28u); /* bsl v28.16b, vx.16b, vy.16b */
+      a64vp_copy(ctx, d, 28);
+      break;
+    }
     case VP_SUM: {
       if (integer) { a64_word(ctx, (o[5] & 1 ? 0x6ea08400u : 0x4ea08400u) | x << 16 | d << 5 | d); break; }
       /* Lane 0, then lanes 1, 2 and 3: the scalar loop's order. */
@@ -1097,6 +1120,14 @@ void a64s_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
     } else {
       e->flags_cmp = -1;
       a64_word(ctx, 0xf100001fu | a64s_get(e, v->a, A_S1) << 5);     /* cmp rc, #0 */
+    }
+    if (v->cls == SC_F32 || v->cls == SC_F64) {
+      unsigned rf = a64s_v(a64s_get(e, v->c, X_XMM0 + A_F2));
+      unsigned rt = a64s_v(a64s_get(e, v->b, X_XMM0 + A_F1));
+      d = a64s_target(e, v);
+      a64_word(ctx, 0x1e200c00u | (v->cls == SC_F64 ? 1u << 22 : 0) | rf << 16 | code << 12 | rt << 5 | a64s_v(d)); /* fcsel */
+      a64s_put(e, v, d);
+      return;
     }
     unsigned rf = a64s_get(e, v->c, A_S4);
     unsigned rt = a64s_get(e, v->b, A_S3);

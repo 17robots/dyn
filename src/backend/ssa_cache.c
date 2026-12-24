@@ -560,6 +560,7 @@ static uint64_t fn_cache_config_key(const BackendContext *ctx, const DynSource *
                    ((uint64_t)ctx->bmi2 << 26) | ((uint64_t)ctx->sse41 << 27) |
                    ((uint64_t)ctx->fma << 28) | ((uint64_t)(ctx->dwarf != NULL) << 29) |
                    ((uint64_t)ctx->runtime_support << 30) |
+                   ((uint64_t)ctx->avx512 << 31) |
                    ((uint64_t)ctx->asm_kernel << 32);
   fn_hash_u64(&h, flags);
   fn_hash_u64(&h, ctx->bare_stack_limit);

@@ -2237,10 +2237,11 @@ static bool ssa_select_arm(Ssa *s, uint32_t arm, uint32_t head, uint32_t join) {
   SSA_FOR_VAL(s, block, vid) {
     SsaValue *v = &s->values[vid];
     if (v->dead) continue;
-    if (v->cls != SC_INT && v->cls != SC_NONE) return false;
+    if (v->cls != SC_INT && v->cls != SC_F32 && v->cls != SC_F64 && v->cls != SC_NONE) return false;
     switch (v->op) {
     case SO_CONST: case SO_ADD: case SO_SUB: case SO_AND: case SO_OR: case SO_XOR: case SO_NOT: case SO_NEG:
-    case SO_EXT: case SO_CMP: case SO_COPY: break;
+    case SO_EXT: case SO_CMP: case SO_COPY:
+    case SO_FADD: case SO_FSUB: case SO_FMUL: case SO_FNEG: case SO_FCMP: break;
     case SO_SHL: case SO_SHR: case SO_SAR: { uint64_t c; if (!ssa_is_const(s, v->b, &c)) return false; break; }
     default: return false;
     }
@@ -2278,7 +2279,7 @@ bool ssa_selects(Ssa *s, const uint32_t *order, uint32_t n) {
       if (!ok) break;
       SsaValue *phi = &s->values[vid];
       if (phi->op != SO_PHI) break;
-      ok = phi->cls == SC_INT && ssa_val_count(s, phi) == 2;
+      ok = (phi->cls == SC_INT || phi->cls == SC_F32 || phi->cls == SC_F64) && ssa_val_count(s, phi) == 2;
       single_phi = vid;
       ++phis;
     }
@@ -2291,7 +2292,7 @@ bool ssa_selects(Ssa *s, const uint32_t *order, uint32_t n) {
     bool one_sided = arms[0] == UINT32_MAX || arms[1] == UINT32_MAX ||
                      s->blocks[arms[0]].val_count == 0 || s->blocks[arms[1]].val_count == 0;
     int bool_or_flag = 0; /* 1: wt==1 -> wf | cond; 2: wf==1 -> wt | !cond */
-    if (phis == 1 && single_phi >= 0 && s->values[head->control].op == SO_CMP) {
+    if (phis == 1 && single_phi >= 0 && s->values[single_phi].cls == SC_INT && s->values[head->control].op == SO_CMP) {
       int32_t wt = ssa_resolve(s, (int32_t)s->lists[ssa_val_list(s, &s->values[single_phi]) + (uint32_t)true_index]);
       int32_t wf = ssa_resolve(s, (int32_t)s->lists[ssa_val_list(s, &s->values[single_phi]) + (uint32_t)false_index]);
       uint64_t kc = 0;
@@ -2313,7 +2314,7 @@ bool ssa_selects(Ssa *s, const uint32_t *order, uint32_t n) {
     /* Do not flatten short-circuit boolean `a || b` / `a && b` diamonds into
        setcc+movzbl+cmov chains; keeping branches lets the hot LHS short-circuit
        and fuse directly with jumps. */
-    if (phis == 1 && single_phi >= 0 && !bool_or_flag) {
+    if (phis == 1 && single_phi >= 0 && s->values[single_phi].cls == SC_INT && !bool_or_flag) {
       int32_t wt = (int32_t)s->lists[ssa_val_list(s, &s->values[single_phi]) + (uint32_t)true_index];
       int32_t wf = (int32_t)s->lists[ssa_val_list(s, &s->values[single_phi]) + (uint32_t)false_index];
       uint64_t kc = 0;
@@ -2343,16 +2344,17 @@ bool ssa_selects(Ssa *s, const uint32_t *order, uint32_t n) {
       int32_t when_false = (int32_t)s->lists[ssa_val_list(s, &s->values[id]) + (uint32_t)false_index];
       int32_t select;
       uint64_t kc_t = 0, kc_f = 0;
-      if (bool_or_flag == 1) {
+      uint8_t pcls = s->values[id].cls;
+      if (bool_or_flag == 1 && pcls == SC_INT) {
         select = ssa_value(s, h, SO_OR, SC_INT, when_false, condition, -1, 0, 0);
-      } else if (bool_or_flag == 2) {
+      } else if (bool_or_flag == 2 && pcls == SC_INT) {
         SsaValue *cv = &s->values[condition];
         int32_t neg_cmp = ssa_value(s, h, SO_CMP, SC_INT, cv->a, cv->b, -1, 0, 0);
         if (s->failed) return changed;
         s->values[neg_cmp].cond = ssa_negate((Cond)cv->cond);
         ssa_block_append(s, h, (uint32_t)neg_cmp);
         select = ssa_value(s, h, SO_OR, SC_INT, when_true, neg_cmp, -1, 0, 0);
-      } else if (ssa_is_const(s, when_true, &kc_t) && kc_t == 1 &&
+      } else if (pcls == SC_INT && ssa_is_const(s, when_true, &kc_t) && kc_t == 1 &&
                  ssa_is_const(s, when_false, &kc_f) && kc_f == 0 &&
                  (s->values[condition].op == SO_CMP || s->values[condition].op == SO_FCMP ||
                   (s->values[condition].op == SO_EXT && !ssa_aux2(s, &s->values[condition]) && ssa_aux(s, &s->values[condition]) == 1))) {
@@ -2360,7 +2362,7 @@ bool ssa_selects(Ssa *s, const uint32_t *order, uint32_t n) {
         j = &s->blocks[join];
         continue;
       } else {
-        select = ssa_value(s, h, SO_SELECT, SC_INT, condition, when_true, when_false, 0, 0);
+        select = ssa_value(s, h, SO_SELECT, pcls, condition, when_true, when_false, 0, 0);
       }
       if (s->failed) return changed;
       ssa_block_append(s, h, (uint32_t)select);

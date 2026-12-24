@@ -991,6 +991,7 @@ void ssa_fuse(Ssa *s, const uint32_t *order, uint32_t n) {
     for (int32_t kid = s->val_links[block->first_val].next; kid >= 0; kid = s->val_links[kid].next) {
       SsaValue *v = &s->values[kid];
       if (v->op != SO_SELECT || v->dead || v->a < 0) continue;
+      if (v->cls != SC_INT && !s->ctx->a64) continue;
       SsaValue *c = &s->values[v->a];
       uint32_t cuses = ssa_uses(s, (uint32_t)v->a);
       if (c->op != SO_CMP || cuses == 0 || c->block != order[i] || c->fused) continue;

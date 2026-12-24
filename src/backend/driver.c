@@ -3136,14 +3136,20 @@ bool backend_object_target_mode(const DynSource *source, const DynIrProgram *ir,
   ctx->sse41 = x86 && dyn_cpu_has_feature(features, "+sse4.1");
   ctx->fma = x86 && dyn_cpu_has_feature(features, "+fma");
   ctx->avx2 = x86 && dyn_cpu_has_feature(features, "+avx2");
+  ctx->avx512 = x86 && ctx->avx2 &&
+                dyn_cpu_has_feature(features, "+avx512f") &&
+                dyn_cpu_has_feature(features, "+avx512bw") &&
+                dyn_cpu_has_feature(features, "+avx512vl");
   if (source->context.optimization && source->context.optimization->remarks &&
       source->context.optimization->native_cpu) {
     fprintf(stderr, "remark: independent CPU selection: ");
     const char *separator = "";
     if (ctx->bmi2) { fprintf(stderr, "+bmi2 variable shifts"); separator = ", "; }
     if (ctx->sse41) { fprintf(stderr, "%s+sse4.1 scalar rounding", separator); separator = ", "; }
-    if (ctx->fma) fprintf(stderr, "%s+fma fused multiply-add", separator);
-    if (!ctx->bmi2 && !ctx->sse41 && !ctx->fma)
+    if (ctx->fma) { fprintf(stderr, "%s+fma fused multiply-add", separator); separator = ", "; }
+    if (ctx->avx2) { fprintf(stderr, "%s+avx2 256-bit vectors", separator); separator = ", "; }
+    if (ctx->avx512) { fprintf(stderr, "%s+avx512 512-bit vectors", separator); separator = ", "; }
+    if (!ctx->bmi2 && !ctx->sse41 && !ctx->fma && !ctx->avx2 && !ctx->avx512)
       fprintf(stderr, "baseline ISA (no additional implemented host features)");
     fprintf(stderr, "\n");
   }

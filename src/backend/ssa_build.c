@@ -3574,30 +3574,140 @@ static bool ssa_byte_count(Ssa *s, const DynIrStmt *st) {
   if (s->ctx->optimization_remarks) fprintf(stderr, "remark: %s: vectorized byte predicate count (%u terms)\n", s->f->name, count);
   return true;
 }
-/* An index expression free of the loop variable and of memory. */
-static bool ssa_axpy_pure(Ssa *s, DynExprId id, uint64_t index, unsigned depth) {
+typedef struct {
+  uint8_t kind; /* 0: local slice, 1: local array, 2: global array */
+  uint32_t id;  /* local slot (relative to f->local_start) or global index */
+  uint64_t array_len;
+} SsaAxpyBase;
+static bool ssa_axpy_same_base(SsaAxpyBase a, SsaAxpyBase b) {
+  return a.kind == b.kind && a.id == b.id;
+}
+static bool ssa_axpy_base_match(Ssa *s, const DynIrExpr *base, SsaAxpyBase *out, DynType *element) {
+  const DynIrProgram *ir = s->ir;
+  if (base->kind == DYN_EXPR_NAME) {
+    if (dyn_type_is_slice(base->type)) {
+      if (!ssa_byte_count_private(s, base->integer)) return false;
+      *out = (SsaAxpyBase){0, (uint32_t)(base->integer - s->f->local_start), 0};
+      *element = ir->slices[base->type - DYN_TYPE_SLICE_BASE].element;
+      return true;
+    }
+    if (dyn_type_is_array(base->type) && base->type - DYN_TYPE_ARRAY_BASE < ir->array_count) {
+      uint32_t local;
+      if (!ssa_local_index(s, base->integer, &local) || !ssa_in_memory(s, local)) return false;
+      *out = (SsaAxpyBase){1, local, ir->arrays[base->type - DYN_TYPE_ARRAY_BASE].length};
+      *element = ir->arrays[base->type - DYN_TYPE_ARRAY_BASE].element;
+      return true;
+    }
+    return false;
+  }
+  if (base->kind == DYN_EXPR_GLOBAL && base->integer < ir->global_count &&
+      s->ctx->global_symbols[base->integer] &&
+      dyn_type_is_array(base->type) && base->type - DYN_TYPE_ARRAY_BASE < ir->array_count) {
+    *out = (SsaAxpyBase){2, (uint32_t)base->integer, ir->arrays[base->type - DYN_TYPE_ARRAY_BASE].length};
+    *element = ir->arrays[base->type - DYN_TYPE_ARRAY_BASE].element;
+    return true;
+  }
+  return false;
+}
+static void ssa_axpy_base_eval(Ssa *s, SsaAxpyBase b, int32_t *ptr, int32_t *len) {
+  if (b.kind == 0) {
+    *ptr = ssa_read(s, 2 * b.id, s->current, SC_INT);
+    *len = ssa_read(s, 2 * b.id + 1, s->current, SC_INT);
+  } else if (b.kind == 1) {
+    *ptr = ssa_local_address(s, b.id);
+    *len = ssa_const(s, b.array_len, SC_INT);
+  } else {
+    *ptr = ssa_global_symbol(s, b.id);
+    *len = ssa_const(s, b.array_len, SC_INT);
+  }
+}
+/* An index expression free of forbidden locals and of memory. */
+static bool ssa_axpy_pure_ex(Ssa *s, DynExprId id, uint64_t skip0, uint64_t skip1, unsigned depth) {
   const DynIrProgram *ir = s->ir;
   if (id >= ir->expression_count || depth > 8) return false;
   const DynIrExpr *e = &ir->expressions[id];
   if (e->type != DYN_TYPE_USIZE) return false;
   if (e->kind == DYN_EXPR_INT) return true;
-  if (e->kind == DYN_EXPR_NAME) return e->integer != index && ssa_byte_count_private(s, e->integer);
+  if (e->kind == DYN_EXPR_NAME)
+    return e->integer != skip0 && e->integer != skip1 && ssa_byte_count_private(s, e->integer);
   if (e->kind == DYN_EXPR_LEN)
     return e->left < ir->expression_count && ir->expressions[e->left].kind == DYN_EXPR_NAME &&
            dyn_type_is_slice(ir->expressions[e->left].type) && ssa_byte_count_private(s, ir->expressions[e->left].integer);
   return e->kind == DYN_EXPR_BINARY && (e->op == DYN_OP_ADD || e->op == DYN_OP_SUB || e->op == DYN_OP_MUL) &&
-         ssa_axpy_pure(s, e->left, index, depth + 1) && ssa_axpy_pure(s, e->right, index, depth + 1);
+         ssa_axpy_pure_ex(s, e->left, skip0, skip1, depth + 1) &&
+         ssa_axpy_pure_ex(s, e->right, skip0, skip1, depth + 1);
 }
-/* slice[offset + index] or slice[index]; offset is DYN_NO_EXPR for none. */
-static bool ssa_axpy_element(Ssa *s, DynExprId id, uint64_t index, uint32_t *slice, DynExprId *offset, DynType *element) {
+static bool ssa_axpy_pure(Ssa *s, DynExprId id, uint64_t index, unsigned depth) {
+  return ssa_axpy_pure_ex(s, id, index, UINT64_MAX, depth);
+}
+/* A pure, non-trapping float expression free of forbidden locals and memory. */
+static bool ssa_axpy_float_pure(Ssa *s, DynExprId id, uint64_t skip0, uint64_t skip1, uint64_t skip2, unsigned depth) {
+  const DynIrProgram *ir = s->ir;
+  if (id >= ir->expression_count || depth > 6) return false;
+  const DynIrExpr *e = &ir->expressions[id];
+  if (e->kind == DYN_EXPR_FLOAT || e->kind == DYN_EXPR_INT) return true;
+  if (e->kind == DYN_EXPR_NAME)
+    return e->integer != skip0 && e->integer != skip1 && e->integer != skip2 &&
+           ssa_byte_count_private(s, e->integer);
+  if (e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_CONVERT) {
+    if (!float_type(e->type) || e->left >= ir->expression_count) return false;
+    DynType src = ir->expressions[e->left].type;
+    if (!integer_type(src) && !float_type(src)) return false;
+    return ssa_axpy_float_pure(s, e->left, skip0, skip1, skip2, depth + 1);
+  }
+  if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_NEG && float_type(e->type))
+    return ssa_axpy_float_pure(s, e->left, skip0, skip1, skip2, depth + 1);
+  if (e->kind == DYN_EXPR_BINARY && float_type(e->type) &&
+      (e->op == DYN_OP_ADD || e->op == DYN_OP_SUB || e->op == DYN_OP_MUL))
+    return ssa_axpy_float_pure(s, e->left, skip0, skip1, skip2, depth + 1) &&
+           ssa_axpy_float_pure(s, e->right, skip0, skip1, skip2, depth + 1);
+  return false;
+}
+/* Parse `base + k * stride`, `k * stride`, `base + k`, `k`, or invariant `base` (stride = 0). */
+static bool ssa_axpy_linear(Ssa *s, DynExprId id, uint64_t k_id, uint64_t j_id,
+                            DynExprId *out_base, DynExprId *out_stride, bool *unit_stride) {
+  const DynIrProgram *ir = s->ir;
+  *out_base = DYN_NO_EXPR; *out_stride = DYN_NO_EXPR; *unit_stride = false;
+  if (id == DYN_NO_EXPR) return true;
+  if (id >= ir->expression_count) return false;
+  const DynIrExpr *e = &ir->expressions[id];
+  if (e->type != DYN_TYPE_USIZE) return false;
+  if (e->kind == DYN_EXPR_NAME && e->integer == k_id) { *unit_stride = true; return true; }
+  if (ssa_axpy_pure_ex(s, id, j_id, k_id, 0)) { *out_base = id; return true; }
+  if (e->kind == DYN_EXPR_BINARY && e->op == DYN_OP_MUL &&
+      e->left < ir->expression_count && e->right < ir->expression_count) {
+    const DynIrExpr *l = &ir->expressions[e->left], *r = &ir->expressions[e->right];
+    if (l->kind == DYN_EXPR_NAME && l->integer == k_id && ssa_axpy_pure_ex(s, e->right, j_id, k_id, 0)) {
+      *out_stride = e->right; return true;
+    }
+    if (r->kind == DYN_EXPR_NAME && r->integer == k_id && ssa_axpy_pure_ex(s, e->left, j_id, k_id, 0)) {
+      *out_stride = e->left; return true;
+    }
+    return false;
+  }
+  if (e->kind == DYN_EXPR_BINARY && e->op == DYN_OP_ADD &&
+      e->left < ir->expression_count && e->right < ir->expression_count) {
+    DynExprId b1, s1; bool u1;
+    if (ssa_axpy_pure_ex(s, e->left, j_id, k_id, 0) &&
+        ssa_axpy_linear(s, e->right, k_id, j_id, &b1, &s1, &u1) && b1 == DYN_NO_EXPR) {
+      *out_base = e->left; *out_stride = s1; *unit_stride = u1; return true;
+    }
+    if (ssa_axpy_pure_ex(s, e->right, j_id, k_id, 0) &&
+        ssa_axpy_linear(s, e->left, k_id, j_id, &b1, &s1, &u1) && b1 == DYN_NO_EXPR) {
+      *out_base = e->right; *out_stride = s1; *unit_stride = u1; return true;
+    }
+  }
+  return false;
+}
+/* base[offset + index] or base[index]; offset is DYN_NO_EXPR for none. */
+static bool ssa_axpy_element_ex(Ssa *s, DynExprId id, uint64_t index, uint64_t extra_skip,
+                                SsaAxpyBase *out_base, DynExprId *offset, DynType *element) {
   const DynIrProgram *ir = s->ir;
   if (id >= ir->expression_count) return false;
   const DynIrExpr *e = &ir->expressions[id];
   if (e->kind != DYN_EXPR_INDEX || e->left >= ir->expression_count || e->right >= ir->expression_count) return false;
   const DynIrExpr *base = &ir->expressions[e->left], *at = &ir->expressions[e->right];
-  if (base->kind != DYN_EXPR_NAME || !dyn_type_is_slice(base->type) || !ssa_byte_count_private(s, base->integer)) return false;
-  *slice = (uint32_t)(base->integer - s->f->local_start);
-  *element = ir->slices[base->type - DYN_TYPE_SLICE_BASE].element;
+  if (!ssa_axpy_base_match(s, base, out_base, element)) return false;
   *offset = DYN_NO_EXPR;
   if (at->kind == DYN_EXPR_NAME) return at->integer == index;
   if (at->kind != DYN_EXPR_BINARY || at->op != DYN_OP_ADD || at->left >= ir->expression_count || at->right >= ir->expression_count) return false;
@@ -3605,7 +3715,13 @@ static bool ssa_axpy_element(Ssa *s, DynExprId id, uint64_t index, uint32_t *sli
   if (right->kind == DYN_EXPR_NAME && right->integer == index) *offset = at->left;
   else if (left->kind == DYN_EXPR_NAME && left->integer == index) *offset = at->right;
   else return false;
-  return ssa_axpy_pure(s, *offset, index, 0);
+  return ssa_axpy_pure_ex(s, *offset, index, extra_skip, 0);
+}
+static bool ssa_axpy_element(Ssa *s, DynExprId id, uint64_t index, uint32_t *slice, DynExprId *offset, DynType *element) {
+  SsaAxpyBase b;
+  if (!ssa_axpy_element_ex(s, id, index, UINT64_MAX, &b, offset, element) || b.kind != 0) return false;
+  *slice = b.id;
+  return true;
 }
 /* Branch to the scalar path when a <= b fails, unsigned. */
 static void ssa_axpy_guard(Ssa *s, int32_t a, int32_t b, uint32_t scalar_path) {
@@ -3613,6 +3729,305 @@ static void ssa_axpy_guard(Ssa *s, int32_t a, int32_t b, uint32_t scalar_path) {
   ssa_branch(s, ssa_compare(s, a, b, CC_A), scalar_path, next);
   ssa_seal(s, next);
   s->current = next;
+}
+/* Branch to scalar_path if [a0, a0 + alen) and [b0, b0 + blen) overlap (unsigned byte ranges). */
+static void ssa_axpy_guard_disjoint(Ssa *s, int32_t a0, int32_t alen, int32_t b0, int32_t blen,
+                                    uint32_t scalar_path) {
+  int32_t a1 = ssa_emit(s, SO_ADD, SC_INT, a0, alen, -1, 0, 0);
+  int32_t b1 = ssa_emit(s, SO_ADD, SC_INT, b0, blen, -1, 0, 0);
+  uint32_t check2 = ssa_block(s), ok = ssa_block(s);
+  /* Disjoint if a1 <= b0 or b1 <= a0 (with no wrap: guard a1 >= a0 and b1 >= b0). */
+  ssa_branch(s, ssa_compare(s, a1, a0, CC_B), scalar_path, check2);
+  ssa_seal(s, check2); s->current = check2;
+  uint32_t check3 = ssa_block(s);
+  ssa_branch(s, ssa_compare(s, b1, b0, CC_B), scalar_path, check3);
+  ssa_seal(s, check3); s->current = check3;
+  uint32_t check4 = ssa_block(s);
+  ssa_branch(s, ssa_compare(s, a1, b0, CC_BE), ok, check4);
+  ssa_seal(s, check4); s->current = check4;
+  ssa_branch(s, ssa_compare(s, b1, a0, CC_BE), ok, scalar_path);
+  ssa_seal(s, ok); s->current = ok;
+}
+/* Bit-exact loop interchange `for j in 0..M { sum := init; for k in 0..K { sum +/-= factor(k) * b[off_b(k) + j] }; c[off_c + j] = sum [+/- post] }`
+   into `c[off_c..+M] = init; for k in 0..K { axpy(c[off_c..+M], b[off_b(k)..+M], factor(k)) }; [c[off_c..+M] +/-= post]`.
+   Every destination element executes the exact same sequence of FP operations in k = 0..K-1 order. */
+static bool ssa_interchange_axpy(Ssa *s, const DynIrStmt *st, unsigned depth) {
+  if (s->ctx->no_float) return false;
+  const DynIrProgram *ir = s->ir;
+  if (s->scalar_loop == st || !s->ctx->vectorize || s->ctx->rv64 || s->ctx->rv32 || s->ctx->t32 ||
+      !st->for_range || st->for_inclusive || st->for_pointer || st->body_count != 3 ||
+      st->body_start + 2 >= ir->child_count || st->target >= ir->expression_count ||
+      st->expression >= ir->expression_count || !ssa_byte_count_private(s, st->local_id)) return false;
+  const DynIrExpr *j_start = &ir->expressions[st->target];
+  if (j_start->kind != DYN_EXPR_INT || j_start->integer || j_start->type != DYN_TYPE_USIZE ||
+      !ssa_axpy_pure(s, st->expression, st->local_id, 0)) return false;
+  uint64_t j_id = st->local_id;
+
+  const DynIrStmt *decl = &ir->statements[ir->children[st->body_start]];
+  const DynIrStmt *k_loop = &ir->statements[ir->children[st->body_start + 1]];
+  const DynIrStmt *store = &ir->statements[ir->children[st->body_start + 2]];
+  if (decl->kind != DYN_STMT_LOCAL || decl->expression >= ir->expression_count ||
+      !ssa_byte_count_private(s, decl->local_id)) return false;
+  uint64_t sum_id = decl->local_id;
+  DynType sum_type = ir->locals[sum_id].type;
+  if (sum_type != DYN_TYPE_F64 && sum_type != DYN_TYPE_F32) return false;
+  if (!ssa_axpy_float_pure(s, decl->expression, j_id, sum_id, UINT64_MAX, 0)) return false;
+
+  if (k_loop->kind != DYN_STMT_FOR || !k_loop->for_range || k_loop->for_inclusive || k_loop->for_pointer ||
+      k_loop->body_count != 1 || k_loop->body_start >= ir->child_count ||
+      k_loop->target >= ir->expression_count || k_loop->expression >= ir->expression_count ||
+      !ssa_byte_count_private(s, k_loop->local_id)) return false;
+  uint64_t k_id = k_loop->local_id;
+  if (k_id == j_id || k_id == sum_id) return false;
+  const DynIrExpr *k_start = &ir->expressions[k_loop->target];
+  if (k_start->kind != DYN_EXPR_INT || k_start->integer || k_start->type != DYN_TYPE_USIZE ||
+      !ssa_axpy_pure_ex(s, k_loop->expression, j_id, k_id, 0)) return false;
+
+  const DynIrStmt *acc = &ir->statements[ir->children[k_loop->body_start]];
+  if (acc->kind != DYN_STMT_ASSIGN || acc->expression >= ir->expression_count) return false;
+  DynOperator acc_op = acc->assignment_op;
+  DynExprId prod_expr = acc->expression;
+  if (acc->target == DYN_NO_EXPR && acc->local_id == sum_id && acc_op == DYN_OP_NONE) {
+    /* Lowered `sum = sum +/- prod` form in IR. */
+    const DynIrExpr *ae = &ir->expressions[acc->expression];
+    if (ae->kind != DYN_EXPR_BINARY || (ae->op != DYN_OP_ADD && ae->op != DYN_OP_SUB) ||
+        ae->left >= ir->expression_count || ae->right >= ir->expression_count) return false;
+    const DynIrExpr *al = &ir->expressions[ae->left], *ar = &ir->expressions[ae->right];
+    if (al->kind == DYN_EXPR_NAME && al->integer == sum_id) {
+      acc_op = ae->op; prod_expr = ae->right;
+    } else if (ae->op == DYN_OP_ADD && ar->kind == DYN_EXPR_NAME && ar->integer == sum_id) {
+      acc_op = DYN_OP_ADD; prod_expr = ae->left;
+    } else return false;
+  } else {
+    if (acc->target >= ir->expression_count || (acc_op != DYN_OP_ADD && acc_op != DYN_OP_SUB)) return false;
+    const DynIrExpr *acc_dst = &ir->expressions[acc->target];
+    if (acc_dst->kind != DYN_EXPR_NAME || acc_dst->integer != sum_id) return false;
+  }
+  const DynIrExpr *prod = &ir->expressions[prod_expr];
+  if (prod->kind != DYN_EXPR_BINARY || prod->op != DYN_OP_MUL ||
+      prod->left >= ir->expression_count || prod->right >= ir->expression_count) return false;
+
+  /* Match one operand of `*` as b[off_b(k) + j], the other as factor(k). */
+  SsaAxpyBase b_base; DynExprId off_b = DYN_NO_EXPR; DynType b_type;
+  DynExprId factor_expr = DYN_NO_EXPR;
+  if (ssa_axpy_element_ex(s, prod->right, j_id, UINT64_MAX, &b_base, &off_b, &b_type) && b_type == sum_type) {
+    factor_expr = prod->left;
+  } else if (ssa_axpy_element_ex(s, prod->left, j_id, UINT64_MAX, &b_base, &off_b, &b_type) && b_type == sum_type) {
+    factor_expr = prod->right;
+  } else return false;
+  DynExprId b0_expr, b_stride_expr; bool b_unit_stride;
+  if (!ssa_axpy_linear(s, off_b, k_id, j_id, &b0_expr, &b_stride_expr, &b_unit_stride)) return false;
+
+  /* Match factor(k): either pure a[a0 + k * a_stride] or pure j/k-invariant float. */
+  bool factor_is_array = false;
+  SsaAxpyBase a_base = {0}; DynExprId a0_expr = DYN_NO_EXPR, a_stride_expr = DYN_NO_EXPR; bool a_unit_stride = false;
+  const DynIrExpr *fe = &ir->expressions[factor_expr];
+  if (fe->type != sum_type) return false;
+  if (fe->kind == DYN_EXPR_INDEX && fe->left < ir->expression_count && fe->right < ir->expression_count) {
+    DynType a_type;
+    if (!ssa_axpy_base_match(s, &ir->expressions[fe->left], &a_base, &a_type) || a_type != sum_type) return false;
+    if (!ssa_axpy_linear(s, fe->right, k_id, j_id, &a0_expr, &a_stride_expr, &a_unit_stride)) return false;
+    factor_is_array = true;
+  } else if (!ssa_axpy_float_pure(s, factor_expr, j_id, k_id, sum_id, 0)) {
+    return false;
+  }
+
+  /* Match final store: c[off_c + j] = sum [+/- post]. */
+  if (store->kind != DYN_STMT_ASSIGN || store->assignment_op != DYN_OP_NONE ||
+      store->target >= ir->expression_count || store->expression >= ir->expression_count) return false;
+  SsaAxpyBase c_base; DynExprId off_c = DYN_NO_EXPR; DynType c_type;
+  if (!ssa_axpy_element_ex(s, store->target, j_id, k_id, &c_base, &off_c, &c_type) || c_type != sum_type) return false;
+  if (ssa_axpy_same_base(c_base, b_base)) return false;
+  if (factor_is_array && ssa_axpy_same_base(c_base, a_base)) return false;
+
+  const DynIrExpr *rhs = &ir->expressions[store->expression];
+  DynExprId post_expr = DYN_NO_EXPR;
+  DynOperator post_op = DYN_OP_NONE;
+  if (rhs->kind == DYN_EXPR_NAME && rhs->integer == sum_id) {
+    /* plain c[...] = sum */
+  } else if (rhs->kind == DYN_EXPR_BINARY && (rhs->op == DYN_OP_ADD || rhs->op == DYN_OP_SUB) &&
+             rhs->left < ir->expression_count && rhs->right < ir->expression_count) {
+    const DynIrExpr *rl = &ir->expressions[rhs->left], *rr = &ir->expressions[rhs->right];
+    if (rl->kind == DYN_EXPR_NAME && rl->integer == sum_id &&
+        ssa_axpy_float_pure(s, rhs->right, j_id, k_id, sum_id, 0)) {
+      post_expr = rhs->right; post_op = rhs->op;
+    } else if (rhs->op == DYN_OP_ADD && rr->kind == DYN_EXPR_NAME && rr->integer == sum_id &&
+               ssa_axpy_float_pure(s, rhs->left, j_id, k_id, sum_id, 0)) {
+      post_expr = rhs->left; post_op = DYN_OP_ADD;
+    } else return false;
+  } else return false;
+
+  /* Emit pre-guarded interchanged fast path with untouched original loop as fallback. */
+  unsigned bytes = sum_type == DYN_TYPE_F64 ? 8 : 4;
+  uint8_t fcls = sum_type == DYN_TYPE_F64 ? SC_F64 : SC_F32;
+  int64_t fmem = SSA_MEM(bytes * 8, 0, 1);
+  int64_t word = SSA_MEM(64, 0, 0);
+  uint32_t scalar_path = ssa_block(s), join = ssa_block(s);
+  if (s->failed) return true;
+
+  int32_t M = ssa_expr(s, st->expression, NULL, 0);
+  int32_t zero = ssa_const(s, 0, SC_INT), one = ssa_const(s, 1, SC_INT);
+  int32_t elem_bytes = ssa_const(s, bytes, SC_INT);
+  /* If M == 0, nothing runs at all. */
+  uint32_t nonempty = ssa_block(s);
+  ssa_branch(s, ssa_compare(s, M, zero, CC_E), join, nonempty);
+  ssa_seal(s, nonempty); s->current = nonempty;
+
+  int32_t K = ssa_expr(s, k_loop->expression, NULL, 0);
+  int32_t c_ptr, c_len; ssa_axpy_base_eval(s, c_base, &c_ptr, &c_len);
+  int32_t c_off = off_c == DYN_NO_EXPR ? zero : ssa_expr(s, off_c, NULL, 0);
+  ssa_axpy_guard(s, M, c_len, scalar_path);
+  ssa_axpy_guard(s, c_off, ssa_emit(s, SO_SUB, SC_INT, c_len, M, -1, 0, 0), scalar_path);
+  int32_t c_row = ssa_emit(s, SO_ADD, SC_INT, c_ptr, ssa_emit(s, SO_MUL, SC_INT, c_off, elem_bytes, -1, 0, 0), -1, 0, 0);
+  int32_t c_bytes = ssa_emit(s, SO_MUL, SC_INT, M, elem_bytes, -1, 0, 0);
+
+  int32_t b_ptr = -1, b_len = -1, b0 = zero, b_stride = zero;
+  int32_t a_ptr = -1, a_len = -1, a0 = zero, a_stride = zero;
+  ssa_axpy_base_eval(s, b_base, &b_ptr, &b_len);
+  if (b0_expr != DYN_NO_EXPR) b0 = ssa_expr(s, b0_expr, NULL, 0);
+  if (b_unit_stride) b_stride = one;
+  else if (b_stride_expr != DYN_NO_EXPR) b_stride = ssa_expr(s, b_stride_expr, NULL, 0);
+  if (factor_is_array) {
+    ssa_axpy_base_eval(s, a_base, &a_ptr, &a_len);
+    if (a0_expr != DYN_NO_EXPR) a0 = ssa_expr(s, a0_expr, NULL, 0);
+    if (a_unit_stride) a_stride = one;
+    else if (a_stride_expr != DYN_NO_EXPR) a_stride = ssa_expr(s, a_stride_expr, NULL, 0);
+  }
+
+  /* Guard b and a ranges when K > 0 (and check slice disjointness against c_row). */
+  uint32_t guard_k = ssa_block(s), do_init = ssa_block(s);
+  ssa_branch(s, ssa_compare(s, K, zero, CC_E), do_init, guard_k);
+  ssa_seal(s, guard_k); s->current = guard_k;
+  int32_t km1 = ssa_emit(s, SO_SUB, SC_INT, K, one, -1, 0, 0);
+  ssa_axpy_guard(s, M, b_len, scalar_path);
+  int32_t b_rem = ssa_emit(s, SO_SUB, SC_INT, b_len, M, -1, 0, 0);
+  ssa_axpy_guard(s, b0, b_rem, scalar_path);
+  int32_t b_span = ssa_emit(s, SO_MUL, SC_INT, km1, b_stride, -1, 0, 0);
+  int32_t b_hi = ssa_emit(s, SO_MULH, SC_INT, km1, b_stride, -1, 0, 0);
+  ssa_axpy_guard(s, b_hi, zero, scalar_path);
+  ssa_axpy_guard(s, b_span, ssa_emit(s, SO_SUB, SC_INT, b_rem, b0, -1, 0, 0), scalar_path);
+  if (c_base.kind == 0 || b_base.kind == 0) {
+    int32_t b_start = ssa_emit(s, SO_ADD, SC_INT, b_ptr, ssa_emit(s, SO_MUL, SC_INT, b0, elem_bytes, -1, 0, 0), -1, 0, 0);
+    int32_t b_bytes = ssa_emit(s, SO_MUL, SC_INT, ssa_emit(s, SO_ADD, SC_INT, b_span, M, -1, 0, 0), elem_bytes, -1, 0, 0);
+    ssa_axpy_guard_disjoint(s, c_row, c_bytes, b_start, b_bytes, scalar_path);
+  }
+  if (factor_is_array) {
+    ssa_axpy_guard(s, one, a_len, scalar_path);
+    int32_t a_rem = ssa_emit(s, SO_SUB, SC_INT, a_len, one, -1, 0, 0);
+    ssa_axpy_guard(s, a0, a_rem, scalar_path);
+    int32_t a_span = ssa_emit(s, SO_MUL, SC_INT, km1, a_stride, -1, 0, 0);
+    int32_t a_hi = ssa_emit(s, SO_MULH, SC_INT, km1, a_stride, -1, 0, 0);
+    ssa_axpy_guard(s, a_hi, zero, scalar_path);
+    ssa_axpy_guard(s, a_span, ssa_emit(s, SO_SUB, SC_INT, a_rem, a0, -1, 0, 0), scalar_path);
+    if (c_base.kind == 0 || a_base.kind == 0) {
+      int32_t a_start = ssa_emit(s, SO_ADD, SC_INT, a_ptr, ssa_emit(s, SO_MUL, SC_INT, a0, elem_bytes, -1, 0, 0), -1, 0, 0);
+      int32_t a_bytes = ssa_emit(s, SO_MUL, SC_INT, ssa_emit(s, SO_ADD, SC_INT, a_span, one, -1, 0, 0), elem_bytes, -1, 0, 0);
+      ssa_axpy_guard_disjoint(s, c_row, c_bytes, a_start, a_bytes, scalar_path);
+    }
+  }
+  ssa_jump(s, do_init);
+
+  /* Phase 1: Initialize c_row[0..M] = init_val. */
+  ssa_seal(s, do_init); s->current = do_init;
+  int32_t init_val = ssa_expr(s, decl->expression, NULL, 0);
+  int32_t inv_factor = factor_is_array ? -1 : ssa_expr(s, factor_expr, NULL, 0);
+  int32_t post_val = post_expr != DYN_NO_EXPR ? ssa_expr(s, post_expr, NULL, 0) : -1;
+  {
+    uint32_t jj_var = s->variable_count + s->hidden_variables++;
+    ++s->loop_depth;
+    uint32_t ih = ssa_block(s), ib = ssa_block(s), id = ssa_block(s);
+    --s->loop_depth;
+    s->blocks[id].loop_depth = s->loop_depth;
+    ssa_write(s, jj_var, zero);
+    ssa_jump(s, ih);
+    s->current = ih;
+    int32_t jj = ssa_read(s, jj_var, ih, SC_INT);
+    ssa_branch(s, ssa_compare(s, jj, M, CC_AE), id, ib);
+    ssa_seal(s, ib); s->current = ib;
+    ssa_store(s, c_row, jj, bytes, 0, fmem, init_val);
+    ssa_write(s, jj_var, ssa_emit(s, SO_ADD, SC_INT, jj, one, -1, 0, 0));
+    ssa_jump(s, ih);
+    ssa_seal(s, ih); ssa_seal(s, id);
+    s->current = id;
+  }
+
+  /* Phase 2: Interchanged k loop: for k in 0..K { axpy(c_row, b_row(k), M, factor(k)) }. */
+  {
+    int32_t frame = ssa_frame(s, ssa_reserve(s, 32, 8));
+    ssa_store(s, frame, -1, 1, 0, word, c_row);
+    ssa_store(s, frame, -1, 1, 16, word, M);
+    int32_t b_base_ptr = ssa_emit(s, SO_ADD, SC_INT, b_ptr, ssa_emit(s, SO_MUL, SC_INT, b0, elem_bytes, -1, 0, 0), -1, 0, 0);
+    int32_t b_step_bytes = ssa_emit(s, SO_MUL, SC_INT, b_stride, elem_bytes, -1, 0, 0);
+    int32_t a_base_ptr = factor_is_array
+        ? ssa_emit(s, SO_ADD, SC_INT, a_ptr, ssa_emit(s, SO_MUL, SC_INT, a0, elem_bytes, -1, 0, 0), -1, 0, 0) : -1;
+    int32_t a_step_bytes = factor_is_array ? ssa_emit(s, SO_MUL, SC_INT, a_stride, elem_bytes, -1, 0, 0) : -1;
+    uint32_t kk_var = s->variable_count + s->hidden_variables++;
+    uint32_t bp_var = s->variable_count + s->hidden_variables++;
+    uint32_t ap_var = factor_is_array ? (s->variable_count + s->hidden_variables++) : 0;
+    ++s->loop_depth;
+    uint32_t kh = ssa_block(s), kb = ssa_block(s), kd = ssa_block(s);
+    --s->loop_depth;
+    s->blocks[kd].loop_depth = s->loop_depth;
+    ssa_write(s, kk_var, zero);
+    ssa_write(s, bp_var, b_base_ptr);
+    if (factor_is_array) ssa_write(s, ap_var, a_base_ptr);
+    ssa_jump(s, kh);
+    s->current = kh;
+    int32_t kk = ssa_read(s, kk_var, kh, SC_INT);
+    int32_t bp = ssa_read(s, bp_var, kh, SC_INT);
+    int32_t ap = factor_is_array ? ssa_read(s, ap_var, kh, SC_INT) : -1;
+    ssa_branch(s, ssa_compare(s, kk, K, CC_AE), kd, kb);
+    ssa_seal(s, kb); s->current = kb;
+    int32_t fv = factor_is_array ? ssa_load(s, ap, -1, 1, 0, fmem) : inv_factor;
+    ssa_store(s, frame, -1, 1, 8, word, bp);
+    ssa_store(s, frame, -1, 1, 24, fmem, fv);
+    ssa_emit(s, SO_AXPY, SC_NONE, frame, -1, -1, bytes, acc_op);
+    ssa_write(s, kk_var, ssa_emit(s, SO_ADD, SC_INT, kk, one, -1, 0, 0));
+    ssa_write(s, bp_var, ssa_emit(s, SO_ADD, SC_INT, bp, b_step_bytes, -1, 0, 0));
+    if (factor_is_array) ssa_write(s, ap_var, ssa_emit(s, SO_ADD, SC_INT, ap, a_step_bytes, -1, 0, 0));
+    ssa_jump(s, kh);
+    ssa_seal(s, kh); ssa_seal(s, kd);
+    s->current = kd;
+  }
+
+  /* Phase 3: Optional post-op `c_row[j] = c_row[j] +/- post_val`. */
+  if (post_expr != DYN_NO_EXPR) {
+    uint32_t jj_var = s->variable_count + s->hidden_variables++;
+    ++s->loop_depth;
+    uint32_t ph = ssa_block(s), pb = ssa_block(s), pd = ssa_block(s);
+    --s->loop_depth;
+    s->blocks[pd].loop_depth = s->loop_depth;
+    ssa_write(s, jj_var, zero);
+    ssa_jump(s, ph);
+    s->current = ph;
+    int32_t jj = ssa_read(s, jj_var, ph, SC_INT);
+    ssa_branch(s, ssa_compare(s, jj, M, CC_AE), pd, pb);
+    ssa_seal(s, pb); s->current = pb;
+    int32_t cur = ssa_load(s, c_row, jj, bytes, 0, fmem);
+    int32_t upd = ssa_emit(s, post_op == DYN_OP_SUB ? SO_FSUB : SO_FADD, fcls, cur, post_val, -1, 0, 0);
+    ssa_store(s, c_row, jj, bytes, 0, fmem, upd);
+    ssa_write(s, jj_var, ssa_emit(s, SO_ADD, SC_INT, jj, one, -1, 0, 0));
+    ssa_jump(s, ph);
+    ssa_seal(s, ph); ssa_seal(s, pd);
+    s->current = pd;
+  }
+  ssa_jump(s, join);
+
+  /* Fallback: untouched original scalar loop nest. */
+  ssa_seal(s, scalar_path);
+  s->current = scalar_path;
+  const DynIrStmt *outer = s->scalar_loop;
+  s->scalar_loop = st;
+  ssa_statement_value(s, st, depth);
+  s->scalar_loop = outer;
+  if (s->failed) return true;
+  if (s->current != UINT32_MAX) ssa_jump(s, join);
+  ssa_seal(s, join);
+  s->current = s->blocks[join].preds.count ? join : UINT32_MAX;
+  ++s->vectorized;
+  if (s->ctx->optimization_remarks)
+    fprintf(stderr, "remark: %s: interchanged j,k loop nest into vectorized axpy\n", s->f->name);
+  return true;
 }
 /* `for j in 0..n { c[p + j] += v * b[q + j] }`. Elements stay independent, so
    float results match the scalar loop bit for bit. An out-of-range index must
@@ -3637,19 +4052,20 @@ static bool ssa_axpy(Ssa *s, const DynIrStmt *st, unsigned depth) {
   if (ir->expressions[factor].kind != DYN_EXPR_NAME) { factor = product->right; source = product->left; }
   const DynIrExpr *scale = &ir->expressions[factor];
   if (scale->kind != DYN_EXPR_NAME || scale->integer == st->local_id || !ssa_byte_count_private(s, scale->integer)) return false;
-  uint32_t destination, from;
+  SsaAxpyBase destination, from;
   DynExprId destination_offset, source_offset;
   DynType type, other;
-  if (!ssa_axpy_element(s, assign->target, st->local_id, &destination, &destination_offset, &type) ||
-      !ssa_axpy_element(s, source, st->local_id, &from, &source_offset, &other) ||
+  if (!ssa_axpy_element_ex(s, assign->target, st->local_id, UINT64_MAX, &destination, &destination_offset, &type) ||
+      !ssa_axpy_element_ex(s, source, st->local_id, UINT64_MAX, &from, &source_offset, &other) ||
       type != other || (type != DYN_TYPE_F64 && type != DYN_TYPE_F32) || scale->type != type) return false;
   unsigned bytes = type == DYN_TYPE_F64 ? 8 : 4;
   uint32_t scalar_path = ssa_block(s), join = ssa_block(s), factor_local = (uint32_t)(scale->integer - s->f->local_start);
   int32_t count = ssa_expr(s, st->expression, NULL, 0), zero = ssa_const(s, 0, SC_INT);
   int32_t p = destination_offset == DYN_NO_EXPR ? zero : ssa_expr(s, destination_offset, NULL, 0);
   int32_t q = source_offset == DYN_NO_EXPR ? zero : ssa_expr(s, source_offset, NULL, 0);
-  int32_t destination_length = ssa_read(s, 2 * destination + 1, s->current, SC_INT);
-  int32_t source_length = ssa_read(s, 2 * from + 1, s->current, SC_INT);
+  int32_t destination_ptr, destination_length, source_ptr, source_length;
+  ssa_axpy_base_eval(s, destination, &destination_ptr, &destination_length);
+  ssa_axpy_base_eval(s, from, &source_ptr, &source_length);
   ssa_axpy_guard(s, count, destination_length, scalar_path);
   ssa_axpy_guard(s, count, source_length, scalar_path);
   ssa_axpy_guard(s, p, ssa_emit(s, SO_SUB, SC_INT, destination_length, count, -1, 0, 0), scalar_path);
@@ -3657,9 +4073,9 @@ static bool ssa_axpy(Ssa *s, const DynIrStmt *st, unsigned depth) {
   int64_t word = SSA_MEM(64, 0, 0);
   int32_t frame = ssa_frame(s, ssa_reserve(s, 32, 8));
   int32_t size = ssa_const(s, bytes, SC_INT);
-  ssa_store(s, frame, -1, 1, 0, word, ssa_emit(s, SO_ADD, SC_INT, ssa_read(s, 2 * destination, s->current, SC_INT),
+  ssa_store(s, frame, -1, 1, 0, word, ssa_emit(s, SO_ADD, SC_INT, destination_ptr,
                                                ssa_emit(s, SO_MUL, SC_INT, p, size, -1, 0, 0), -1, 0, 0));
-  ssa_store(s, frame, -1, 1, 8, word, ssa_emit(s, SO_ADD, SC_INT, ssa_read(s, 2 * from, s->current, SC_INT),
+  ssa_store(s, frame, -1, 1, 8, word, ssa_emit(s, SO_ADD, SC_INT, source_ptr,
                                                ssa_emit(s, SO_MUL, SC_INT, q, size, -1, 0, 0), -1, 0, 0));
   ssa_store(s, frame, -1, 1, 16, word, count);
   ssa_store(s, frame, -1, 1, 24, SSA_MEM(bytes * 8, 0, 1), ssa_read(s, 2 * factor_local, s->current, ssa_class(type)));
@@ -4672,6 +5088,7 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
     if (patterns && ssa_vector_slice(s, st, depth)) return;
     if (patterns && ssa_sum(s, st, depth)) return;
     if (patterns && ssa_axpy(s, st, depth)) return;
+    if (patterns && ssa_interchange_axpy(s, st, depth)) return;
     if (patterns && ssa_copy_loop(s, st, depth)) return;
     if (patterns && ssa_short_loop(s, st, depth)) return;
     if (patterns && ssa_is_oneshot_loop(ir, st)) {

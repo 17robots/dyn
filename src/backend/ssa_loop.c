@@ -1133,7 +1133,122 @@ static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t st
         vp_learn(p, (uint32_t)base, (uint32_t)ssa_aux(s, v), x);
         continue;
       }
+      if (v->op == SO_FCMP && !p->integer && v->a >= 0 && v->b >= 0 &&
+          s->values[v->a].cls == p->cls && s->values[v->b].cls == p->cls) {
+        unsigned fc = (unsigned)ssa_aux(s, v);
+        if (fc > 5) return false;
+        int32_t lhs_id = v->a, rhs_id = v->b;
+        uint32_t imm = 0;
+        if (fc == 0) imm = 0;      /* EQ */
+        else if (fc == 1) imm = 4; /* NEQ (unordered) */
+        else if (fc == 2) imm = 1; /* LT */
+        else if (fc == 3) imm = 2; /* LE */
+        else if (fc == 4) { int32_t t = lhs_id; lhs_id = rhs_id; rhs_id = t; imm = 1; } /* GT -> swapped LT */
+        else { int32_t t = lhs_id; lhs_id = rhs_id; rhs_id = t; imm = 2; }              /* GE -> swapped LE */
+        int32_t x = vp_operand(p, lhs_id), y = vp_operand(p, rhs_id);
+        int32_t op = x < 0 || y < 0 ? -1 : vp_push(p, (VpOp){VP_CMP, 0, (uint32_t)x, (uint32_t)y, imm, 0});
+        if (op < 0) return false;
+        p->map[id] = op + 1;
+        continue;
+      }
+      if (v->op == SO_CMP && p->integer && p->bytes == 4 && v->a >= 0 && v->b >= 0 &&
+          s->values[v->a].cls == SC_INT && s->values[v->b].cls == SC_INT) {
+        Cond cc = (Cond)v->cond;
+        bool signed_cmp = cc == CC_G || cc == CC_L || cc == CC_GE || cc == CC_LE;
+        if (cc != CC_E && cc != CC_NE && !signed_cmp) return false;
+        if (signed_cmp) {
+          /* Require both operands to be 32-bit sign-extended values so low 32-bit signed compare matches. */
+          for (int k = 0; k < 2; ++k) {
+            SsaValue *ov = &s->values[k ? v->b : v->a];
+            bool ok32 = (ov->op == SO_LOAD && ssa_aux2(s, ov) == SSA_MEM(32, 1, 0)) ||
+                        (ov->op == SO_EXT && ssa_aux(s, ov) == 32 && ssa_aux2(s, ov) != 0) ||
+                        (ov->op == SO_CONST && ssa_aux(s, ov) >= INT32_MIN && ssa_aux(s, ov) <= INT32_MAX);
+            if (!ok32) return false;
+          }
+        }
+        int32_t lhs_id = v->a, rhs_id = v->b;
+        uint32_t kind = 0, neg = 0; /* kind: 0 = EQ, 1 = GT */
+        if (cc == CC_E) { kind = 0; neg = 0; }
+        else if (cc == CC_NE) { kind = 0; neg = 1; }
+        else if (cc == CC_G) { kind = 1; neg = 0; }
+        else if (cc == CC_L) { int32_t t = lhs_id; lhs_id = rhs_id; rhs_id = t; kind = 1; neg = 0; }
+        else if (cc == CC_LE) { kind = 1; neg = 1; }
+        else { int32_t t = lhs_id; lhs_id = rhs_id; rhs_id = t; kind = 1; neg = 1; } /* GE -> !(rhs > lhs) */
+        int32_t x = vp_operand(p, lhs_id), y = vp_operand(p, rhs_id);
+        int32_t op = x < 0 || y < 0 ? -1 : vp_push(p, (VpOp){VP_CMP, 0, (uint32_t)x, (uint32_t)y, kind, neg});
+        if (op < 0) return false;
+        p->map[id] = op + 1;
+        continue;
+      }
+      if (v->op == SO_SELECT && v->a >= 0 && v->b >= 0 && v->c >= 0 && p->map[v->a] > 0 &&
+          p->ops[p->map[v->a] - 1].op == VP_CMP) {
+        int32_t mask_op = p->map[v->a] - 1;
+        bool neg = p->ops[mask_op].off != 0;
+        /* Check conditional reduction: sum_next = select(cond, sum +/- term, sum) or reversed. */
+        int32_t sum = -1;
+        for (uint32_t r = 0; r < p->sum_count; ++r) {
+          SsaValue *sn = &s->values[p->sum_next[r]];
+          if (p->sum_next[r] == id || (sn->op == SO_EXT && sn->a == id)) sum = (int32_t)r;
+        }
+        if (sum >= 0) {
+          int32_t sphi = p->sums[sum];
+          int32_t t_id = neg ? v->c : v->b, f_id = neg ? v->b : v->c;
+          bool update_on_true = (f_id == sphi);
+          int32_t upd_id = update_on_true ? t_id : (t_id == sphi ? f_id : -1);
+          if (upd_id < 0) return false;
+          SsaValue *uv = &s->values[upd_id];
+          if (p->integer && uv->op == SO_EXT && ssa_aux(s, uv) == 32) uv = &s->values[uv->a];
+          bool is_sub = false;
+          int32_t term_id = -1;
+          if (!p->integer && (uv->op == SO_FADD || uv->op == SO_FSUB) && uv->cls == p->cls) {
+            is_sub = uv->op == SO_FSUB;
+            term_id = uv->a == sphi ? uv->b : (uv->op == SO_FADD && uv->b == sphi ? uv->a : -1);
+          } else if (p->integer && p->bytes == 4 && (uv->op == SO_ADD || uv->op == SO_SUB) && uv->cls == SC_INT) {
+            is_sub = uv->op == SO_SUB;
+            term_id = uv->a == sphi ? uv->b : (uv->op == SO_ADD && uv->b == sphi ? uv->a : -1);
+          }
+          int32_t term = vp_operand(p, term_id);
+          if (term < 0) return false;
+          /* Exact additive identity: -0.0 for fadd (preserves -0.0 + -0.0 = -0.0), +0.0 for fsub, 0 for int. */
+          uint64_t ident = (!p->integer && !is_sub)
+                               ? (p->bytes == 8 ? UINT64_C(0x8000000000000000) : UINT64_C(0x80000000))
+                               : 0;
+          int32_t zop = vp_const_u64(p, ident);
+          if (zop < 0) return false;
+          int32_t sel = vp_push(p, (VpOp){VP_SELECT, 0,
+                                          (uint32_t)(update_on_true ? term : zop),
+                                          (uint32_t)(update_on_true ? zop : term),
+                                          0, (uint32_t)mask_op});
+          if (sel < 0) return false;
+          uint32_t flags = (uint32_t)is_sub;
+          if (p->integer) {
+            SsaValue *sn_ext = &s->values[p->sum_next[sum]];
+            if (sn_ext->op == SO_SELECT) {
+              int32_t arm = update_on_true ? t_id : f_id;
+              if (arm >= 0 && s->values[arm].op == SO_EXT) sn_ext = &s->values[arm];
+            }
+            bool zero_extend = sn_ext->op == SO_EXT && !ssa_aux2(s, sn_ext);
+            flags |= (uint32_t)zero_extend << 1;
+          }
+          if (vp_push(p, (VpOp){VP_SUM, 0, (uint32_t)sel, 0, (uint32_t)sum, flags}) < 0) return false;
+          continue;
+        }
+        if (v->cls != p->cls) return false;
+        int32_t t_id = neg ? v->c : v->b, f_id = neg ? v->b : v->c;
+        int32_t x = vp_operand(p, t_id), y = vp_operand(p, f_id);
+        int32_t op = x < 0 || y < 0 ? -1 : vp_push(p, (VpOp){VP_SELECT, 0, (uint32_t)x, (uint32_t)y, 0, (uint32_t)mask_op});
+        if (op < 0) return false;
+        p->map[id] = op + 1;
+        continue;
+      }
       if ((v->op == SO_FADD || v->op == SO_FSUB) && v->cls == p->cls) {
+        /* Skip if this add/sub is only consumed by a conditional sum select. */
+        bool cond_sum = false;
+        for (uint32_t r = 0; r < p->sum_count; ++r) {
+          SsaValue *sn = &s->values[p->sum_next[r]];
+          if (sn->op == SO_SELECT && (sn->b == id || sn->c == id)) cond_sum = true;
+        }
+        if (cond_sum) continue;
         int32_t sum = -1;
         for (uint32_t r = 0; r < p->sum_count; ++r)
           if (p->sum_next[r] == id) sum = (int32_t)r;
@@ -1159,7 +1274,10 @@ static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t st
       if (p->integer && v->op == SO_EXT && ssa_aux(s, v) == 32 && v->cls == SC_INT) {
         /* Lanes hold the low 32 bits: extension changes nothing in them. */
         int32_t x = -1;
-        for (uint32_t r = 0; r < p->sum_count; ++r) if (p->sum_next[r] == id) x = -2;
+        for (uint32_t r = 0; r < p->sum_count; ++r) {
+          SsaValue *sn = &s->values[p->sum_next[r]];
+          if (p->sum_next[r] == id || (sn->op == SO_SELECT && (sn->b == id || sn->c == id))) x = -2;
+        }
         if (x == -2) continue;
         x = vp_operand(p, v->a);
         if (x < 0) return false;
@@ -1167,6 +1285,18 @@ static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t st
         continue;
       }
       if (p->integer && (v->op == SO_ADD || v->op == SO_SUB) && v->cls == SC_INT) {
+        bool cond_sum = false;
+        for (uint32_t r = 0; r < p->sum_count; ++r) {
+          SsaValue *sn = &s->values[p->sum_next[r]];
+          if (sn->op == SO_EXT && sn->a >= 0) sn = &s->values[sn->a];
+          if (sn->op == SO_SELECT) {
+            int32_t ob = sn->b, oc = sn->c;
+            if (ob >= 0 && s->values[ob].op == SO_EXT && s->values[ob].a >= 0) ob = s->values[ob].a;
+            if (oc >= 0 && s->values[oc].op == SO_EXT && s->values[oc].a >= 0) oc = s->values[oc].a;
+            if (ob == id || oc == id) cond_sum = true;
+          }
+        }
+        if (cond_sum) continue;
         int32_t sum = -1;
         for (uint32_t r = 0; r < p->sum_count; ++r) {
           SsaValue *next = &s->values[p->sum_next[r]];
@@ -1296,10 +1426,11 @@ static bool vp_registers(Vp *p) {
   bool needed[VP_MAX_OPS] = {0};
   for (uint32_t i = 0; i < p->op_count; ++i) {
     VpOp *o = &p->ops[i];
-    bool two = (o->op >= VP_ADD && o->op <= VP_DIV) || (o->op >= VP_AND && o->op <= VP_XOR) || o->op == VP_MUL32;
+    bool two = (o->op >= VP_ADD && o->op <= VP_DIV) || (o->op >= VP_AND && o->op <= VP_XOR) ||
+               o->op == VP_MUL32 || o->op == VP_CMP || o->op == VP_SELECT;
     if (o->op == VP_STORE || o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SUM || o->op == VP_SREM_C || two) needed[o->x] = true;
     if (o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SREM_C || two) needed[o->y] = true;
-    if (o->op == VP_STORE3) needed[o->off] = true;
+    if (o->op == VP_STORE3 || o->op == VP_SELECT) needed[o->off] = true;
     if (o->op == VP_SREM_C) needed[o->base] = true;
   }
   /* A three-field group loads together, so its unused fields stay. */
@@ -1308,10 +1439,11 @@ static bool vp_registers(Vp *p) {
   for (uint32_t i = 0; i < p->op_count; ++i) {
     VpOp *o = &p->ops[i];
     if (!o->op) continue;
-    bool two = (o->op >= VP_ADD && o->op <= VP_DIV) || (o->op >= VP_AND && o->op <= VP_XOR) || o->op == VP_MUL32;
+    bool two = (o->op >= VP_ADD && o->op <= VP_DIV) || (o->op >= VP_AND && o->op <= VP_XOR) ||
+               o->op == VP_MUL32 || o->op == VP_CMP || o->op == VP_SELECT;
     if (o->op == VP_STORE || o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SUM || o->op == VP_SREM_C || two) last[o->x] = i;
     if (o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SREM_C || two) last[o->y] = i;
-    if (o->op == VP_STORE3) last[o->off] = i;
+    if (o->op == VP_STORE3 || o->op == VP_SELECT) last[o->off] = i;
     if (o->op == VP_SREM_C) last[o->base] = i;
   }
   bool used[VP_TEMP] = {0};
@@ -1334,7 +1466,8 @@ static bool vp_registers(Vp *p) {
     VpOp *o = &p->ops[i];
     if (!o->op || o->op == VP_CONST || o->op == VP_BCAST || o->op == VP_LANES) continue;
     if (o->op == VP_SUM) { o->dst = sum_regs[o->base]; }
-    bool two = (o->op >= VP_ADD && o->op <= VP_DIV) || (o->op >= VP_AND && o->op <= VP_XOR) || o->op == VP_MUL32;
+    bool two = (o->op >= VP_ADD && o->op <= VP_DIV) || (o->op >= VP_AND && o->op <= VP_XOR) ||
+               o->op == VP_MUL32 || o->op == VP_CMP || o->op == VP_SELECT;
     uint32_t prefer = UINT32_MAX, avoid = UINT32_MAX;
     if (o->op == VP_STORE || o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SUM || o->op == VP_SREM_C || two) {
       VpOp *x = &p->ops[o->x];
@@ -1345,7 +1478,7 @@ static bool vp_registers(Vp *p) {
       avoid = y->dst;
       if (last[o->y] == i && o->y != o->x && y->op != VP_CONST && y->op != VP_BCAST) used[y->dst] = false;
     }
-    if (o->op == VP_STORE3) {
+    if (o->op == VP_STORE3 || o->op == VP_SELECT) {
       VpOp *z = &p->ops[o->off];
       if (last[o->off] == i && o->off != o->x && o->off != o->y && z->op != VP_CONST && z->op != VP_BCAST) used[z->dst] = false;
     }
@@ -1417,12 +1550,19 @@ bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
         step = next;
       } else if (counter && p.second < 0) {
         p.second = id; p.second_step = by; second_step = next;
-      } else if ((v->cls == SC_F32 || v->cls == SC_F64) && p.sum_count < VP_MAX_SUMS && (w->op == SO_FADD || w->op == SO_FSUB) && in_loop[w->block]) {
+      } else if ((v->cls == SC_F32 || v->cls == SC_F64) && p.sum_count < VP_MAX_SUMS && in_loop[w->block] &&
+                 (w->op == SO_FADD || w->op == SO_FSUB ||
+                  (w->op == SO_SELECT && (w->b == id || w->c == id)))) {
         p.sums[p.sum_count] = id; p.sum_next[p.sum_count++] = next;
-      } else if (v->cls == SC_INT && p.sum_count < VP_MAX_SUMS && w->op == SO_EXT && ssa_aux(s, w) == 32 && in_loop[w->block] &&
-                 w->a >= 0 && (s->values[w->a].op == SO_ADD || s->values[w->a].op == SO_SUB) &&
-                 (s->values[w->a].a == id || s->values[w->a].b == id)) {
-        /* A wrapping 32-bit sum: any order gives the same bits. */
+      } else if (v->cls == SC_INT && p.sum_count < VP_MAX_SUMS && in_loop[w->block] &&
+                 ((w->op == SO_EXT && ssa_aux(s, w) == 32 && w->a >= 0 &&
+                   (((s->values[w->a].op == SO_ADD || s->values[w->a].op == SO_SUB) &&
+                     (s->values[w->a].a == id || s->values[w->a].b == id)) ||
+                    (s->values[w->a].op == SO_SELECT && (s->values[w->a].b == id || s->values[w->a].c == id)))) ||
+                  (w->op == SO_SELECT && (w->b == id || w->c == id) &&
+                   ((w->b != id && w->b >= 0 && s->values[w->b].op == SO_EXT && ssa_aux(s, &s->values[w->b]) == 32) ||
+                    (w->c != id && w->c >= 0 && s->values[w->c].op == SO_EXT && ssa_aux(s, &s->values[w->c]) == 32))))) {
+        /* A wrapping 32-bit sum (unconditional or masked): any order gives the same bits. */
         p.sums[p.sum_count] = id; p.sum_next[p.sum_count++] = next;
       } else ok = false;
     }
@@ -1490,8 +1630,22 @@ bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
           if (operands[j] == p.primary && !address && !(j == 0 && (v->op == SO_CHECK || v->op == SO_ITOF)) &&
               self != step && self != p.derived) ok = false;
           if (p.second >= 0 && operands[j] == p.second && !address && self != second_step) ok = false;
-          for (uint32_t r = 0; r < p.sum_count; ++r)
-            if (operands[j] == p.sums[r] && self != p.sum_next[r] && self != s->values[p.sum_next[r]].a) ok = false;
+          for (uint32_t r = 0; r < p.sum_count; ++r) {
+            if (operands[j] != p.sums[r]) continue;
+            SsaValue *sn = &s->values[p.sum_next[r]];
+            bool ok_sum_use = self == p.sum_next[r] || self == sn->a;
+            if (!ok_sum_use && sn->op == SO_SELECT) {
+              int32_t arm = sn->b == p.sums[r] ? sn->c : sn->b;
+              if (arm == self || (arm >= 0 && s->values[arm].op == SO_EXT && s->values[arm].a == self))
+                ok_sum_use = true;
+            }
+            if (!ok_sum_use && sn->op == SO_EXT && sn->a >= 0 && s->values[sn->a].op == SO_SELECT) {
+              SsaValue *sel = &s->values[sn->a];
+              int32_t arm = sel->b == p.sums[r] ? sel->c : sel->b;
+              if (arm == self) ok_sum_use = true;
+            }
+            if (!ok_sum_use) ok = false;
+          }
         }
       }
     }
@@ -1582,7 +1736,7 @@ bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
       uint32_t xr = x < p.op_count ? p.ops[x].dst : 0, yr = y < p.op_count ? p.ops[y].dst : 0;
       uint32_t w[VP_WORDS] = {o->op, o->dst, xr, yr,
                               o->op == VP_SREM_C ? p.ops[o->base].dst : o->base,
-                              o->op == VP_STORE3 ? p.ops[o->off].dst : o->off};
+                              (o->op == VP_STORE3 || o->op == VP_SELECT) ? p.ops[o->off].dst : o->off};
       if (o->op == VP_CONST) {
         w[4] = 0;
         if (o->y == UINT32_MAX) { w[3] = o->base; w[5] = o->off; }
@@ -1745,13 +1899,169 @@ static void ssa_pairs_undo(SsaPairs *p, uint32_t mark, uint32_t memo_mark, unsig
   for (uint32_t j = mark; j < p->added_count; ++j) p->s->values[p->added[j].id].dead = true;
   p->added_count = mark; p->memo_count = memo_mark; p->gains = gains;
 }
+/* 128-bit SLP vectorization for 2xf64, 4xf32, 4xi32, and 2xi64 contiguous store trees
+   using native SC_V128 (SO_VLOAD_VEC / SO_VOP / SO_VSTORE_VEC) across x86-64 and AArch64. */
+typedef struct {
+  SsaPairs *p;
+  DynType vtype;
+  unsigned lanes, ebytes;
+  bool fl;
+  uint8_t scls;
+} Slp128;
+static bool ssa_slp_loads_safe(SsaPairs *p, const int32_t *ids, unsigned lanes, uint32_t *out_blk, uint32_t *out_anchor) {
+  Ssa *s = p->s;
+  uint32_t blk = s->values[ids[0]].block;
+  uint32_t lo = UINT32_MAX, hi = 0;
+  int32_t lo_id = -1, hi_id = -1;
+  for (unsigned i = 0; i < lanes; ++i) {
+    if (s->values[ids[i]].block != blk) return false;
+    uint32_t pos = ssa_pairs_index(s, blk, ids[i]);
+    if (pos == UINT32_MAX || (blk == p->block && pos >= p->at)) return false;
+    if (pos < lo) { lo = pos; lo_id = ids[i]; }
+    if (pos >= hi) { hi = pos; hi_id = ids[i]; }
+  }
+  if (lo_id != hi_id) {
+    for (int32_t vid = s->val_links[lo_id].next; vid >= 0 && vid != hi_id; vid = s->val_links[vid].next) {
+      SsaValue *w = &s->values[vid];
+      if (w->dead || !w->effect || w->op == SO_LOAD || w->op == SO_VLOAD_VEC || w->op == SO_CHECK ||
+          w->op == SO_CHECK_SHL || w->op == SO_ADDO || w->op == SO_SUBO || w->op == SO_MULO ||
+          w->op == SO_DIV || w->op == SO_REM) continue;
+      return false;
+    }
+  }
+  *out_blk = blk; *out_anchor = hi;
+  return true;
+}
+static int32_t ssa_slp_unwrap(Ssa *s, const Slp128 *slp, int32_t id) {
+  id = ssa_resolve(s, id);
+  if (!slp->fl && slp->ebytes == 4 && id >= 0) {
+    SsaValue *v = &s->values[id];
+    if (v->op == SO_EXT && ssa_aux(s, v) == 32 && v->a >= 0) return ssa_resolve(s, v->a);
+  }
+  return id;
+}
+static int32_t ssa_slp_pack(Slp128 *slp, const int32_t *raw_ids, unsigned depth) {
+  SsaPairs *p = slp->p;
+  Ssa *s = p->s;
+  if (depth > 8) return -1;
+  int32_t ids[4];
+  for (unsigned i = 0; i < slp->lanes; ++i) {
+    ids[i] = ssa_slp_unwrap(s, slp, raw_ids[i]);
+    if (ids[i] < 0 || s->values[ids[i]].cls != slp->scls) return -1;
+  }
+  /* Base case: contiguous loads of the same element size and floatness. */
+  SsaValue v0 = s->values[ids[0]];
+  if (v0.op == SO_LOAD) {
+    int64_t want_mem = SSA_MEM(slp->ebytes * 8, 0, slp->fl ? 1 : 0);
+    bool all_loads = (ssa_aux2(s, &v0) & ~(int64_t)0x100) == want_mem;
+    SsaPlace p0 = ssa_place(s, &v0);
+    for (unsigned i = 1; i < slp->lanes && all_loads; ++i) {
+      SsaValue vi = s->values[ids[i]];
+      if (vi.op != SO_LOAD || (ssa_aux2(s, &vi) & ~(int64_t)0x100) != want_mem) { all_loads = false; break; }
+      SsaPlace pi = ssa_place(s, &vi);
+      if (pi.base != p0.base || pi.index != p0.index || pi.scale != p0.scale ||
+          pi.displacement != p0.displacement + (int64_t)(i * slp->ebytes)) all_loads = false;
+    }
+    uint32_t blk, anchor;
+    if (all_loads && ssa_slp_loads_safe(p, ids, slp->lanes, &blk, &anchor)) {
+      int32_t v = ssa_pairs_add(p, blk, anchor, SO_VLOAD_VEC, SC_V128, p0.base, p0.index, p0.displacement, 0);
+      if (v >= 0) { s->values[v].scale = (uint8_t)p0.scale; s->values[v].effect = true; ++p->gains; }
+      return v;
+    }
+    return -1;
+  }
+  /* Recursive case: isomorphic elementwise operations. */
+  DynOperator dop = DYN_OP_NONE;
+  if (slp->fl) {
+    if (v0.op == SO_FADD) dop = DYN_OP_ADD;
+    else if (v0.op == SO_FSUB) dop = DYN_OP_SUB;
+    else if (v0.op == SO_FMUL) dop = DYN_OP_MUL;
+    else if (v0.op == SO_FDIV) dop = DYN_OP_DIV;
+  } else {
+    if (v0.op == SO_ADD) dop = DYN_OP_ADD;
+    else if (v0.op == SO_SUB) dop = DYN_OP_SUB;
+    else if (v0.op == SO_AND) dop = DYN_OP_BIT_AND;
+    else if (v0.op == SO_OR) dop = DYN_OP_BIT_OR;
+    else if (v0.op == SO_XOR) dop = DYN_OP_BIT_XOR;
+    else if (v0.op == SO_MUL && slp->ebytes == 4 && (s->ctx->a64 || s->ctx->sse41)) dop = DYN_OP_MUL;
+  }
+  if (dop == DYN_OP_NONE) return -1;
+  int32_t lhs[4], rhs[4];
+  for (unsigned i = 0; i < slp->lanes; ++i) {
+    SsaValue vi = s->values[ids[i]];
+    if (vi.op != v0.op || vi.a < 0 || vi.b < 0) return -1;
+    lhs[i] = vi.a; rhs[i] = vi.b;
+  }
+  int32_t a = ssa_slp_pack(slp, lhs, depth + 1);
+  if (a < 0) return -1;
+  int32_t b = ssa_slp_pack(slp, rhs, depth + 1);
+  if (b < 0) return -1;
+  int32_t v = ssa_pairs_add(p, p->block, p->at, SO_VOP, SC_V128, a, b, (int64_t)slp->vtype, (int64_t)dop);
+  if (v >= 0) ++p->gains;
+  return v;
+}
+static unsigned ssa_slp128_block(SsaPairs *p, uint32_t block_id) {
+  Ssa *s = p->s;
+  unsigned packed = 0;
+  uint32_t k = 0;
+  for (int32_t first = s->blocks[block_id].first_val; first >= 0 && !s->failed;
+       first = s->val_links[first].next, ++k) {
+    SsaValue *s0 = &s->values[first];
+    if (s0->dead || s0->op != SO_STORE) continue;
+    int64_t mem0 = ssa_aux2(s, s0);
+    unsigned bits = (unsigned)(mem0 & 0xff);
+    bool fl = (mem0 >> 9 & 1) != 0;
+    if (bits != 32 && bits != 64) continue;
+    unsigned ebytes = bits / 8, lanes = 16 / ebytes;
+    DynType vtype = fl ? (ebytes == 8 ? DYN_TYPE_F64X2 : DYN_TYPE_F32X4)
+                       : (ebytes == 8 ? DYN_TYPE_I64X2 : DYN_TYPE_I32X4);
+    uint8_t scls = fl ? (ebytes == 8 ? SC_F64 : SC_F32) : SC_INT;
+    int32_t stores[4] = {first, -1, -1, -1};
+    SsaPlace p0 = ssa_place(s, s0);
+    int32_t cur = s->val_links[first].next;
+    bool ok = true;
+    for (unsigned lane = 1; lane < lanes; ++lane) {
+      while (cur >= 0 && (s->values[cur].dead || !s->values[cur].effect)) cur = s->val_links[cur].next;
+      if (cur < 0) { ok = false; break; }
+      SsaValue *si = &s->values[cur];
+      if (si->op != SO_STORE || (ssa_aux2(s, si) & ~(int64_t)0x100) != (mem0 & ~(int64_t)0x100)) { ok = false; break; }
+      SsaPlace pi = ssa_place(s, si);
+      if (pi.base != p0.base || pi.index != p0.index || pi.scale != p0.scale ||
+          pi.displacement != p0.displacement + (int64_t)(lane * ebytes)) { ok = false; break; }
+      stores[lane] = cur;
+      cur = s->val_links[cur].next;
+    }
+    if (!ok) continue;
+    int32_t vals[4];
+    p->at = k;
+    for (unsigned lane = 0; lane < lanes && ok; ++lane) {
+      vals[lane] = ssa_resolve(s, s->values[stores[lane]].c);
+      if (vals[lane] < 0 || !ssa_pairs_before(p, vals[lane])) ok = false;
+    }
+    if (!ok) continue;
+    uint32_t mark = p->added_count, memo_mark = p->memo_count; unsigned gains = p->gains;
+    Slp128 slp = {.p = p, .vtype = vtype, .lanes = lanes, .ebytes = ebytes, .fl = fl, .scls = scls};
+    int32_t vec = ssa_slp_pack(&slp, vals, 0);
+    /* Require at least 2 gains (e.g., 1+ packed op and 1+ packed load) so SLP is strictly profitable. */
+    if (vec < 0 || p->gains - gains < 2) { ssa_pairs_undo(p, mark, memo_mark, gains); continue; }
+    int32_t vst = ssa_pairs_add(p, block_id, k, SO_VSTORE_VEC, SC_NONE, p0.base, p0.index, p0.displacement, 0);
+    if (vst < 0) { ssa_pairs_undo(p, mark, memo_mark, gains); continue; }
+    s->values[vst].c = vec;
+    s->values[vst].scale = (uint8_t)p0.scale;
+    s->values[vst].effect = true;
+    for (unsigned lane = 0; lane < lanes; ++lane) s->values[stores[lane]].dead = true;
+    ++packed;
+  }
+  return packed;
+}
 bool ssa_pairs(Ssa *s, const uint32_t *order, uint32_t n) {
-  unsigned stores = 0, sums = 0;
+  unsigned stores = 0, sums = 0, slp128 = 0;
   SsaPairs p = {.s = s};
   for (uint32_t i = 0; i < n && !s->failed; ++i) {
     uint32_t block_id = order[i];
     if (s->blocks[block_id].val_count > 512) continue;
     p.block = block_id; p.memo_count = 0;
+    slp128 += ssa_slp128_block(&p, block_id);
     uint32_t k = 0;
     for (int32_t first = s->blocks[block_id].first_val; first >= 0 && !s->failed;
          first = s->val_links[first].next, ++k) {
@@ -1829,9 +2139,10 @@ bool ssa_pairs(Ssa *s, const uint32_t *order, uint32_t n) {
       if (p.added[j].block == block_id && p.added[j].anchor == orig_count && !s->values[p.added[j].id].dead)
         ssa_block_append(s, block_id, (uint32_t)p.added[j].id);
   }
-  if ((stores || sums) && s->ctx->optimization_remarks)
-    fprintf(stderr, "remark: %s: paired %u f32 stores and %u dot products into two-lane vectors\n", s->f->name, stores, sums);
-  return stores || sums;
+  if ((stores || sums || slp128) && s->ctx->optimization_remarks)
+    fprintf(stderr, "remark: %s: paired %u f32 stores, %u dot products, and %u 128-bit SLP trees\n",
+            s->f->name, stores, sums, slp128);
+  return stores || sums || slp128;
 }
 static bool ssa_is_frame_addr(Ssa *s, int32_t id, unsigned depth) {
   if (id < 0 || depth > 4) return false;
