@@ -825,7 +825,8 @@ static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint
       if (!el->oom) {
         el_buf_push(pre, el_stmt_local(el, p_loc, p_t, p_expr, copy.span, loop_depth), a);
         el_emit_race_call(el, false, el_expr_name(el, p_loc, p_t, copy.span), copy.span, pre, loop_depth);
-        a->expressions[id].left = el_expr_name(el, p_loc, p_t, copy.span);
+        DynExprId name_e = el_expr_name(el, p_loc, p_t, copy.span);
+        a->expressions[id].left = name_e;
       }
       return id;
     }
@@ -846,7 +847,8 @@ static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint
           addr = el_expr_addr_of(el, f2, copy.type, true, copy.span);
         }
         el_emit_race_call(el, false, addr, copy.span, pre, loop_depth);
-        a->expressions[id].left = el_expr_name(el, p_loc, p_t, copy.span);
+        DynExprId name_e = el_expr_name(el, p_loc, p_t, copy.span);
+        a->expressions[id].left = name_e;
       }
       return id;
     }
@@ -866,8 +868,10 @@ static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint
         DynExprId idx2 = sema_push_expr(a, ic);
         DynExprId addr = el_expr_addr_of(el, idx2, copy.type, true, copy.span);
         el_emit_race_call(el, false, addr, copy.span, pre, loop_depth);
-        a->expressions[id].left = el_expr_name(el, s_loc, s_t, copy.span);
-        a->expressions[id].right = el_expr_name(el, i_loc, i_t, copy.span);
+        DynExprId s_name = el_expr_name(el, s_loc, s_t, copy.span);
+        DynExprId i_name = el_expr_name(el, i_loc, i_t, copy.span);
+        a->expressions[id].left = s_name;
+        a->expressions[id].right = i_name;
       }
       return id;
     }
@@ -1611,7 +1615,8 @@ static void el_lower_stmt(ErrLower *el, uint32_t stmt_id, ErrStmtBuf *out, uint3
         if (!el->oom) {
           el_buf_push(out, el_stmt_local(el, p_loc, p_t, p_expr, st.span, loop_depth), a);
           el_emit_race_call(el, true, el_expr_name(el, p_loc, p_t, st.span), st.span, out, loop_depth);
-          a->expressions[st.target].left = el_expr_name(el, p_loc, p_t, st.span);
+          DynExprId name_e = el_expr_name(el, p_loc, p_t, st.span);
+          a->expressions[st.target].left = name_e;
         }
       } else if (tcopy.kind == DYN_EXPR_FIELD && tcopy.left != DYN_NO_EXPR &&
                  dyn_type_is_pointer(a->expressions[tcopy.left].type)) {
@@ -1630,7 +1635,8 @@ static void el_lower_stmt(ErrLower *el, uint32_t stmt_id, ErrStmtBuf *out, uint3
             addr = el_expr_addr_of(el, f2, tcopy.type, true, st.span);
           }
           el_emit_race_call(el, true, addr, st.span, out, loop_depth);
-          a->expressions[st.target].left = el_expr_name(el, p_loc, p_t, st.span);
+          DynExprId name_e = el_expr_name(el, p_loc, p_t, st.span);
+          a->expressions[st.target].left = name_e;
         }
       } else if (tcopy.kind == DYN_EXPR_INDEX && tcopy.left != DYN_NO_EXPR && tcopy.right != DYN_NO_EXPR &&
                  dyn_type_is_slice(a->expressions[tcopy.left].type)) {
@@ -1647,8 +1653,10 @@ static void el_lower_stmt(ErrLower *el, uint32_t stmt_id, ErrStmtBuf *out, uint3
           ic.right = el_expr_name(el, i_loc, i_t, st.span);
           DynExprId idx2 = sema_push_expr(a, ic);
           el_emit_race_call(el, true, el_expr_addr_of(el, idx2, tcopy.type, true, st.span), st.span, out, loop_depth);
-          a->expressions[st.target].left = el_expr_name(el, s_loc, s_t, st.span);
-          a->expressions[st.target].right = el_expr_name(el, i_loc, i_t, st.span);
+          DynExprId s_name = el_expr_name(el, s_loc, s_t, st.span);
+          DynExprId i_name = el_expr_name(el, i_loc, i_t, st.span);
+          a->expressions[st.target].left = s_name;
+          a->expressions[st.target].right = i_name;
         }
       } else {
         bool prev_addr = el->in_addr;
@@ -1667,15 +1675,21 @@ static void el_lower_stmt(ErrLower *el, uint32_t stmt_id, ErrStmtBuf *out, uint3
       if (rhs_needs && t != DYN_NO_EXPR && !el->oom) {
         DynAstExpr tc = a->expressions[t];
         if (tc.kind == DYN_EXPR_INDEX) {
-          if (tc.left != DYN_NO_EXPR && dyn_type_is_slice(a->expressions[tc.left].type))
-            a->expressions[t].left = el_hoist_val(el, tc.left, out, loop_depth);
-          if (tc.right != DYN_NO_EXPR)
-            a->expressions[t].right = el_hoist_val(el, tc.right, out, loop_depth);
+          if (tc.left != DYN_NO_EXPR && dyn_type_is_slice(a->expressions[tc.left].type)) {
+            DynExprId hl = el_hoist_val(el, tc.left, out, loop_depth);
+            a->expressions[t].left = hl;
+          }
+          if (tc.right != DYN_NO_EXPR) {
+            DynExprId hr = el_hoist_val(el, tc.right, out, loop_depth);
+            a->expressions[t].right = hr;
+          }
         } else if (tc.kind == DYN_EXPR_FIELD && tc.left != DYN_NO_EXPR &&
                    dyn_type_is_pointer(a->expressions[tc.left].type)) {
-          a->expressions[t].left = el_hoist_val(el, tc.left, out, loop_depth);
+          DynExprId hl = el_hoist_val(el, tc.left, out, loop_depth);
+          a->expressions[t].left = hl;
         } else if (tc.kind == DYN_EXPR_UNARY && tc.op == DYN_OP_DEREF && tc.left != DYN_NO_EXPR) {
-          a->expressions[t].left = el_hoist_val(el, tc.left, out, loop_depth);
+          DynExprId hl = el_hoist_val(el, tc.left, out, loop_depth);
+          a->expressions[t].left = hl;
         }
       }
       a->statements[stmt_id].target = t;

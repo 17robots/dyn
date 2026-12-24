@@ -1145,7 +1145,7 @@ bool dyn_sdk_path(const char *path) {
   return true;
 }
 static _Thread_local bool sdk_bases_ready;
-static _Thread_local char sdk_base_roots[4][4096];
+static _Thread_local char sdk_base_roots[5][4096];
 static _Thread_local size_t sdk_base_count;
 static void sdk_bases_init(void) {
   if (sdk_bases_ready) return;
@@ -1158,7 +1158,7 @@ static void sdk_bases_init(void) {
   char *slash = strrchr(executable, '/');
   if (!slash) return;
   *slash = 0;
-  static const char *const bases[] = {"%s/../compiler", "%s/../sdk", "%s/..", "%s/../share/dyn"};
+  static const char *const bases[] = {"%s/../compiler", "%s/../sdk", "%s/..", "%s/../share/dyn", "%s/../.."};
   for (size_t i = 0; i < sizeof(bases) / sizeof(bases[0]); ++i) {
     char base_rel[4096];
     if (snprintf(base_rel, sizeof(base_rel), bases[i], executable) >= (int)sizeof(base_rel))
@@ -1203,14 +1203,22 @@ char *dyn_module_resolve_sdk(const char *path) {
   return dyn_sdk_resolve(path, &oom);
 }
 /* The SDK's core, std and vendor directories, found the way `use`
-   finds them. Each thread resolves them once. */
-static _Thread_local char *library_roots[3];
+   finds them. Each thread resolves them once into fixed storage so worker
+   threads never leak heap allocations on exit. */
+static _Thread_local char library_roots[3][4096];
 static _Thread_local bool library_ready;
 static void library_roots_ready(void) {
   if (!library_ready) {
-    library_roots[0] = dyn_module_resolve_sdk("core/");
-    library_roots[1] = dyn_module_resolve_sdk("std/");
-    library_roots[2] = dyn_module_resolve_sdk("vendor/");
+    static const char *const names[3] = {"core/", "std/", "vendor/"};
+    for (size_t i = 0; i < 3; ++i) {
+      library_roots[i][0] = 0;
+      char *resolved = dyn_module_resolve_sdk(names[i]);
+      if (resolved) {
+        size_t len = strlen(resolved);
+        if (len < sizeof(library_roots[i])) memcpy(library_roots[i], resolved, len + 1);
+        free(resolved);
+      }
+    }
     library_ready = true;
   }
 }
@@ -1221,7 +1229,7 @@ bool dyn_path_in_library(const char *path) {
      returns, so the path compares as it is. */
   for (size_t i = 0; i < sizeof(library_roots) / sizeof(library_roots[0]); ++i) {
     const char *root = library_roots[i];
-    if (!root) continue;
+    if (!root[0]) continue;
     size_t n = strlen(root);
     if (!strncmp(root, path, n) && path[n] == '/') return true;
   }
@@ -1232,7 +1240,7 @@ const char *dyn_library_import_path(const char *path) {
   library_roots_ready();
   for (size_t i = 0; i < sizeof(library_roots) / sizeof(library_roots[0]); ++i) {
     const char *root = library_roots[i];
-    if (!root) continue;
+    if (!root[0]) continue;
     size_t n = strlen(root);
     if (strncmp(root, path, n) || (path[n] != '/' && path[n] != 0)) continue;
     const char *name = strrchr(root, '/');

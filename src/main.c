@@ -568,7 +568,10 @@ static int check_targets(const DynOptions *options, const char *compiler) {
     }
   }
   --multi_iteration_depth;
-  if (!options->quiet) printf("%zu of %zu targets ok\n", count - failed, count);
+  if (!options->quiet) {
+    printf("%zu of %zu targets ok\n", count - failed, count);
+    fflush(stdout);
+  }
   return status;
 }
 static int fix_command(DynOptions *options, const char *compiler) {

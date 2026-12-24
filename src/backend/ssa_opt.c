@@ -2488,6 +2488,8 @@ bool ssa_dominates(Ssa *s, uint32_t a, uint32_t b) {
   return a == b;
 }
 void ssa_replace(Ssa *s, uint32_t id, int32_t with) {
+  with = ssa_resolve(s, with);
+  if (with == (int32_t)id) return;
   SsaValue *v = &s->values[id];
   if (v->retain_constant && with >= 0 && v->op == s->values[with].op &&
       ((v->op == SO_CONST && v->cls == s->values[with].cls && ssa_aux(s, v) == ssa_aux(s, &s->values[with])) ||

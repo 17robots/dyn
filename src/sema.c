@@ -4969,9 +4969,10 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       }
       DynType ct = sema_check_expr(sema, a, a->expressions[id].right, s, errors, DYN_TYPE_USIZE);
       if (ct != DYN_TYPE_USIZE && ct != DYN_TYPE_ERROR) {
-        if (can_convert(sema, a, ct, DYN_TYPE_USIZE))
-          a->expressions[id].right = sema_convert_expr(a, a->expressions[id].right, DYN_TYPE_USIZE);
-        else
+        if (can_convert(sema, a, ct, DYN_TYPE_USIZE)) {
+          DynExprId conv = sema_convert_expr(a, a->expressions[id].right, DYN_TYPE_USIZE);
+          a->expressions[id].right = conv;
+        } else
           error_format(span, s, errors, "%s([]T, count) count requires usize", aname);
       }
       result_t = st;
@@ -5068,9 +5069,10 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     DynType vt = sema_check_expr(sema, a, a->expressions[id].right, s, errors, elem);
     check_nocopy_value(a, a->expressions[id].right, s, errors);
     if (vt != elem && vt != DYN_TYPE_ERROR && elem != DYN_TYPE_ERROR) {
-      if (can_convert(sema, a, vt, elem))
-        a->expressions[id].right = sema_convert_expr(a, a->expressions[id].right, elem);
-      else
+      if (can_convert(sema, a, vt, elem)) {
+        DynExprId conv = sema_convert_expr(a, a->expressions[id].right, elem);
+        a->expressions[id].right = conv;
+      } else
         error_value_types(sema, a, span, a->expressions[id].right, s, errors, "#push element type mismatch", elem, vt);
     }
     /* Escape check: active region and pushed value must not be shorter-lived than target container. */
@@ -5140,9 +5142,10 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     if (mp) {
       DynType kt = sema_check_expr(sema, a, a->expressions[id].right, s, errors, mp->key_type);
       if (kt != mp->key_type && kt != DYN_TYPE_ERROR) {
-        if (can_convert(sema, a, kt, mp->key_type))
-          a->expressions[id].right = sema_convert_expr(a, a->expressions[id].right, mp->key_type);
-        else
+        if (can_convert(sema, a, kt, mp->key_type)) {
+          DynExprId conv = sema_convert_expr(a, a->expressions[id].right, mp->key_type);
+          a->expressions[id].right = conv;
+        } else
           error_value_types(sema, a, span, a->expressions[id].right, s, errors, "#delete key type mismatch", mp->key_type, kt);
       }
       sema_invalidate_borrows(sema, sema_expr_root_local(a, a->expressions[id].left));
@@ -5150,9 +5153,10 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     }
     DynType it = sema_check_expr(sema, a, a->expressions[id].right, s, errors, DYN_TYPE_USIZE);
     if (it != DYN_TYPE_USIZE && it != DYN_TYPE_ERROR) {
-      if (can_convert(sema, a, it, DYN_TYPE_USIZE))
-        a->expressions[id].right = sema_convert_expr(a, a->expressions[id].right, DYN_TYPE_USIZE);
-      else
+      if (can_convert(sema, a, it, DYN_TYPE_USIZE)) {
+        DynExprId conv = sema_convert_expr(a, a->expressions[id].right, DYN_TYPE_USIZE);
+        a->expressions[id].right = conv;
+      } else
         sema_error_span(span, s, errors, "#delete index on [..]T requires usize");
     }
     sema_invalidate_borrows(sema, sema_expr_root_local(a, a->expressions[id].left));
@@ -5175,9 +5179,10 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     }
     DynType ct = sema_check_expr(sema, a, a->expressions[id].right, s, errors, DYN_TYPE_USIZE);
     if (ct != DYN_TYPE_USIZE && ct != DYN_TYPE_ERROR) {
-      if (can_convert(sema, a, ct, DYN_TYPE_USIZE))
-        a->expressions[id].right = sema_convert_expr(a, a->expressions[id].right, DYN_TYPE_USIZE);
-      else
+      if (can_convert(sema, a, ct, DYN_TYPE_USIZE)) {
+        DynExprId conv = sema_convert_expr(a, a->expressions[id].right, DYN_TYPE_USIZE);
+        a->expressions[id].right = conv;
+      } else
         sema_error_span(span, s, errors, "#reserve count requires usize");
     }
     sema_invalidate_borrows(sema, sema_expr_root_local(a, a->expressions[id].left));
@@ -5200,18 +5205,20 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     DynType key_t = mp->key_type, val_t = mp->val_type;
     DynType kt = sema_check_expr(sema, a, a->expressions[id].right, s, errors, key_t);
     if (kt != key_t && kt != DYN_TYPE_ERROR) {
-      if (can_convert(sema, a, kt, key_t))
-        a->expressions[id].right = sema_convert_expr(a, a->expressions[id].right, key_t);
-      else
+      if (can_convert(sema, a, kt, key_t)) {
+        DynExprId conv = sema_convert_expr(a, a->expressions[id].right, key_t);
+        a->expressions[id].right = conv;
+      } else
         error_value_types(sema, a, span, a->expressions[id].right, s, errors, "#upsert key type mismatch", key_t, kt);
     }
     DynExprId init_id = a->items[a->expressions[id].item_start].expression;
     DynType vt = sema_check_expr(sema, a, init_id, s, errors, val_t);
     check_nocopy_value(a, init_id, s, errors);
     if (vt != val_t && vt != DYN_TYPE_ERROR) {
-      if (can_convert(sema, a, vt, val_t))
-        a->items[a->expressions[id].item_start].expression = sema_convert_expr(a, init_id, val_t);
-      else
+      if (can_convert(sema, a, vt, val_t)) {
+        DynExprId conv = sema_convert_expr(a, init_id, val_t);
+        a->items[a->expressions[id].item_start].expression = conv;
+      } else
         error_value_types(sema, a, span, init_id, s, errors, "#upsert default value type mismatch", val_t, vt);
     }
     /* Escape check: active region and default value must not be shorter-lived than target map. */
@@ -5337,9 +5344,10 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       DynType fb_t = sema_check_expr(sema, a, a->expressions[id].right, s, errors, out_t);
       check_nocopy_value(a, a->expressions[id].right, s, errors);
       if (in_ok != DYN_TYPE_VOID && fb_t != out_t && fb_t != DYN_TYPE_ERROR) {
-        if (can_convert(sema, a, fb_t, out_t))
-          a->expressions[id].right = sema_convert_expr(a, a->expressions[id].right, out_t);
-        else
+        if (can_convert(sema, a, fb_t, out_t)) {
+          DynExprId conv = sema_convert_expr(a, a->expressions[id].right, out_t);
+          a->expressions[id].right = conv;
+        } else
           error_types(a, span, s, errors, "catch fallback type mismatch", out_t, fb_t);
       }
       return a->expressions[id].type = out_t;
@@ -5980,9 +5988,10 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       DynType key_t = mp->key_type, val_t = mp->val_type;
       DynType kt = sema_check_expr(sema, a, a->expressions[id].right, s, errors, key_t);
       if (kt != key_t && kt != DYN_TYPE_ERROR) {
-        if (can_convert(sema, a, kt, key_t))
-          a->expressions[id].right = sema_convert_expr(a, a->expressions[id].right, key_t);
-        else
+        if (can_convert(sema, a, kt, key_t)) {
+          DynExprId conv = sema_convert_expr(a, a->expressions[id].right, key_t);
+          a->expressions[id].right = conv;
+        } else
           error_value_types(sema, a, a->expressions[id].span, a->expressions[id].right, s, errors,
                             "map key type mismatch", key_t, kt);
       }
@@ -6003,8 +6012,9 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     }
     a->expressions[id].boolean = false;
     DynType index = sema_check_expr(sema, a, a->expressions[id].right, s, errors, DYN_TYPE_USIZE);
-    a->expressions[id].right = index_operand(sema, a, a->expressions[id].right, index,
-                                             a->expressions[id].span, s, errors, "array index");
+    DynExprId idx_op = index_operand(sema, a, a->expressions[id].right, index,
+                                     a->expressions[id].span, s, errors, "array index");
+    a->expressions[id].right = idx_op;
     DynAstArray *ar = array_info(a, base);
     DynAstSlice *sl = slice_info(a, base);
     DynAstStruct *da = sema_dyn_array_info(a, base);
@@ -6058,14 +6068,16 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
                             : sl ? sl->is_const : pointer ? pointer->is_const : is_str ? true : sema_lvalue_const(a, a->expressions[id].left);
     if (a->expressions[id].right != DYN_NO_EXPR) {
       DynType t = sema_check_expr(sema, a, a->expressions[id].right, s, errors, DYN_TYPE_USIZE);
-      a->expressions[id].right = index_operand(sema, a, a->expressions[id].right, t,
-                                               a->expressions[id].span, s, errors, "slice bound");
+      DynExprId bnd = index_operand(sema, a, a->expressions[id].right, t,
+                                    a->expressions[id].span, s, errors, "slice bound");
+      a->expressions[id].right = bnd;
     }
     if (a->expressions[id].integer != DYN_NO_EXPR) {
       DynType t =
           sema_check_expr(sema, a, (DynExprId)a->expressions[id].integer, s, errors, DYN_TYPE_USIZE);
-      a->expressions[id].integer = index_operand(sema, a, (DynExprId)a->expressions[id].integer, t,
-                                                 a->expressions[id].span, s, errors, "slice bound");
+      DynExprId bnd = index_operand(sema, a, (DynExprId)a->expressions[id].integer, t,
+                                    a->expressions[id].span, s, errors, "slice bound");
+      a->expressions[id].integer = bnd;
     }
     return a->expressions[id].type = is_str ? DYN_TYPE_STRING : sema_intern_slice(a, element, element_const);
   }
@@ -6773,9 +6785,10 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     DynType key_t = mp->key_type;
     DynType lt = sema_check_expr(sema, a, a->expressions[id].left, s, errors, key_t);
     if (lt != key_t && lt != DYN_TYPE_ERROR) {
-      if (can_convert(sema, a, lt, key_t))
-        a->expressions[id].left = sema_convert_expr(a, a->expressions[id].left, key_t);
-      else
+      if (can_convert(sema, a, lt, key_t)) {
+        DynExprId conv = sema_convert_expr(a, a->expressions[id].left, key_t);
+        a->expressions[id].left = conv;
+      } else
         error_value_types(sema, a, a->expressions[id].span, a->expressions[id].left, s, errors,
                           "map membership key type mismatch", key_t, lt);
     }
@@ -7031,7 +7044,8 @@ binary_left_checked:
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
     if (widens_to_target(sema, left, expected)) {
-        a->expressions[id].left = sema_convert_expr(a, a->expressions[id].left, expected);
+      DynExprId conv = sema_convert_expr(a, a->expressions[id].left, expected);
+      a->expressions[id].left = conv;
       left = expected;
     }
     ConstantUInt rhs = constant_uint(a, a->expressions[id].right);
@@ -7086,10 +7100,12 @@ binary_left_checked:
   if (left != right && numeric(sema, left) && numeric(sema, right) &&
       a->expressions[id].op != DYN_OP_LOGICAL_AND && a->expressions[id].op != DYN_OP_LOGICAL_OR) {
     if (lossless(sema, right, left)) {
-      a->expressions[id].right = sema_convert_expr(a, a->expressions[id].right, left);
+      DynExprId conv = sema_convert_expr(a, a->expressions[id].right, left);
+      a->expressions[id].right = conv;
       right = left;
     } else if (lossless(sema, left, right)) {
-      a->expressions[id].left = sema_convert_expr(a, a->expressions[id].left, right);
+      DynExprId conv = sema_convert_expr(a, a->expressions[id].left, right);
+      a->expressions[id].left = conv;
       left = right;
     }
   }
@@ -7104,7 +7120,8 @@ binary_left_checked:
       (right == dyn_simd_elem(left) || lossless(sema, right, dyn_simd_elem(left)))) {
     DynExprId r = a->expressions[id].right;
     if (right != dyn_simd_elem(left)) r = sema_convert_expr(a, r, dyn_simd_elem(left));
-    a->expressions[id].right = sema_typed_cast(a, r, left, a->expressions[r].span);
+    DynExprId casted = sema_typed_cast(a, r, left, a->expressions[r].span);
+    a->expressions[id].right = casted;
     right = left;
   } else if (left != right && dyn_type_is_simd(right) && numeric(sema, left) &&
              (op == DYN_OP_ADD || op == DYN_OP_SUB || op == DYN_OP_MUL ||
@@ -7114,7 +7131,8 @@ binary_left_checked:
              (left == dyn_simd_elem(right) || lossless(sema, left, dyn_simd_elem(right)))) {
     DynExprId l = a->expressions[id].left;
     if (left != dyn_simd_elem(right)) l = sema_convert_expr(a, l, dyn_simd_elem(right));
-    a->expressions[id].left = sema_typed_cast(a, l, right, a->expressions[l].span);
+    DynExprId casted = sema_typed_cast(a, l, right, a->expressions[l].span);
+    a->expressions[id].left = casted;
     left = right;
   }
   if (left != right) {
@@ -7138,8 +7156,10 @@ binary_left_checked:
   if ((op == DYN_OP_ADD || op == DYN_OP_SUB || op == DYN_OP_MUL || op == DYN_OP_DIV ||
        op == DYN_OP_REM || op == DYN_OP_BIT_AND || op == DYN_OP_BIT_OR || op == DYN_OP_BIT_XOR) &&
       a->expressions[id].kind == DYN_EXPR_BINARY && widens_to_target(sema, left, expected)) {
-    a->expressions[id].left = sema_convert_expr(a, a->expressions[id].left, expected);
-    a->expressions[id].right = sema_convert_expr(a, a->expressions[id].right, expected);
+    DynExprId lc = sema_convert_expr(a, a->expressions[id].left, expected);
+    a->expressions[id].left = lc;
+    DynExprId rc = sema_convert_expr(a, a->expressions[id].right, expected);
+    a->expressions[id].right = rc;
     left = right = expected;
   }
   if (numeric(sema, left) && a->expressions[id].op != DYN_OP_LOGICAL_AND &&
