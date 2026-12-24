@@ -156,6 +156,26 @@ struct Digits { value: u64, stop: usize, overflow: bool }
 
 fn digits(text: []const u8, base: u8) Digits {
   value: u64 = 0
+  if base == 10 {
+    if text.len <= 19 {
+      for i in 0..text.len {
+        digit := #wrapping(text[i] - '0')
+        if digit >= 10 { return Digits{ value: value, stop: i } }
+        value = value * 10 + #cast(u64, digit)
+      }
+      return Digits{ value: value, stop: text.len }
+    }
+    for i in 0..text.len {
+      digit := #wrapping(text[i] - '0')
+      if digit >= 10 { return Digits{ value: value, stop: i } }
+      wide := #cast(u64, digit)
+      if value > 1844674407370955161 || (value == 1844674407370955161 && wide > 5) {
+        return Digits{ value: value, stop: i, overflow: true }
+      }
+      value = value * 10 + wide
+    }
+    return Digits{ value: value, stop: text.len }
+  }
   radix := #cast(u64, base)
   maximum: u64 = 18446744073709551615
   quotient := maximum / radix
@@ -320,12 +340,69 @@ fn decimal_compare_bits(numerator: *const DecimalInteger, denominator: *const De
 exact_powers: [23]f64 = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
   1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22]
 
+fn parse_f64_bignum(text: []const u8, mantissa_start: usize, mantissa_end: usize, shift_in: i64, sticky: bool) u64 {
+  shift := shift_in
+  numerator := DecimalInteger{}
+  sig_built: usize = 0
+  for idx in mantissa_start..mantissa_end {
+    byte := text[idx]
+    if digit_byte(byte) && sig_built < 800 {
+      decimal_multiply(&numerator, 10, (byte - '0'))
+      if byte != '0' || sig_built > 0 {
+        sig_built += 1
+      }
+    }
+  }
+  denominator := DecimalInteger{}
+  decimal_multiply(&denominator, 1, 1)
+  for shift > 0 {
+    decimal_multiply(&numerator, 10, 0)
+    shift -= 1
+  }
+  for shift < 0 {
+    decimal_multiply(&denominator, 10, 0)
+    shift += 1
+  }
+  low: u64 = 0
+  high: u64 = 9218868437227405311
+  for low < high {
+    middle := low + (high - low) / 2 + 1
+    if decimal_compare_bits(&numerator, &denominator, middle, false) >= 0 {
+      low = middle
+    } else {
+      high = middle - 1
+    }
+  }
+  comparison := decimal_compare_bits(&numerator, &denominator, low, true)
+  bits := low
+  if comparison > 0 || (comparison == 0 && (sticky || (low & 1) != 0)) {
+    bits += 1
+  }
+  return bits
+}
+
 // Decimal syntax, rounded to binary64 with round-to-nearest/ties-to-even.
 // Overflow yields signed infinity; underflow preserves signed zero. Invalid
 // syntax leaves output unchanged. No heap allocations or locale dependence.
 // Reached through parse<f64>(text).
 fn parse_f64_into(text: []const u8, output: *f64) bool {
   if text.len == 0 || #cast(u64, text.len) > 9223372036854765807 { return false }
+  if text.len <= 15 && digit_byte(text[0]) {
+    val: u64 = 0
+    pure := true
+    for i in 0..text.len {
+      d := #wrapping(text[i] - '0')
+      if d >= 10 {
+        pure = false
+        break
+      }
+      val = val * 10 + #cast(u64, d)
+    }
+    if pure {
+      output.* = #cast(f64, val)
+      return true
+    }
+  }
   at: usize = 0
   negative := text[0] == '-'
   if negative || text[0] == '+' {
@@ -417,42 +494,7 @@ fn parse_f64_into(text: []const u8, output: *f64) bool {
     } else if order > 309 {
       bits = 9218868437227405312
     } else if order >= -323 {
-      numerator := DecimalInteger{}
-      sig_built: usize = 0
-      for idx in mantissa_start..mantissa_end {
-        byte := text[idx]
-        if digit_byte(byte) && sig_built < 800 {
-          decimal_multiply(&numerator, 10, (byte - '0'))
-          if byte != '0' || sig_built > 0 {
-            sig_built += 1
-          }
-        }
-      }
-      denominator := DecimalInteger{}
-      decimal_multiply(&denominator, 1, 1)
-      for shift > 0 {
-        decimal_multiply(&numerator, 10, 0)
-        shift -= 1
-      }
-      for shift < 0 {
-        decimal_multiply(&denominator, 10, 0)
-        shift += 1
-      }
-      low: u64 = 0
-      high: u64 = 9218868437227405311
-      for low < high {
-        middle := low + (high - low) / 2 + 1
-        if decimal_compare_bits(&numerator, &denominator, middle, false) >= 0 {
-          low = middle
-        } else {
-          high = middle - 1
-        }
-      }
-      comparison := decimal_compare_bits(&numerator, &denominator, low, true)
-      bits = low
-      if comparison > 0 || (comparison == 0 && (sticky || (low & 1) != 0)) {
-        bits += 1
-      }
+      bits = parse_f64_bignum(text, mantissa_start, mantissa_end, shift, sticky)
     }
   }
   if negative {

@@ -2645,11 +2645,17 @@ bool ssa_fold(Ssa *s, const uint32_t *order, uint32_t n) {
               }
             }
           }
-          /* Wrapping arithmetic: a - (a - x) is x (e.g. slice length of xs[len - 4..]). */
+          /* Wrapping arithmetic: a - (a - x) is x (e.g. slice length of xs[len - 4..]),
+             and (a + x) - a is x (e.g. slice length of xs[start..start + len]). */
           SsaValue *sub = &s->values[v->b];
           if (!constant && replacement < 0 && (sub->op == SO_SUB || (sub->op == SO_SUBO && !ssa_aux2(s, sub))) &&
               sub->cls == SC_INT && sub->a == v->a && sub->b >= 0) {
             replacement = sub->b;
+          }
+          SsaValue *add = &s->values[v->a];
+          if (!constant && replacement < 0 && (add->op == SO_ADD || add->op == SO_ADDO) && add->cls == SC_INT) {
+            if (add->a == v->b && add->b >= 0) replacement = add->b;
+            else if (add->b == v->b && add->a >= 0) replacement = add->a;
           }
         }
         break;
@@ -3083,7 +3089,7 @@ bool ssa_same_place(const Ssa *s, SsaPlace x, SsaPlace y) {
   return false;
 }
 /* Cached symbol id for dyn_region_alloc (0=unchecked, UINT32_MAX=absent). */
-static uint32_t ssa_region_alloc_sym(Ssa *s) {
+uint32_t ssa_region_alloc_sym(Ssa *s) {
   if (s->alloc_sym) return s->alloc_sym;
   s->alloc_sym = UINT32_MAX;
   for (size_t i = 0; i < s->ir->function_count; ++i) {
@@ -3159,9 +3165,14 @@ static bool ssa_is_fresh_region_alloc_call(Ssa *s, int32_t id) {
 static bool ssa_is_fresh_region_alloc(Ssa *s, int32_t id) {
   if (id < 0) return false;
   const SsaValue *v = &s->values[id];
-  if (v->op == SO_PHI && ssa_val_count(s, v) == 2)
-    return ssa_is_fresh_region_alloc_call(s, (int32_t)s->lists[ssa_val_list(s, v) + 1]) ||
-           ssa_is_fresh_region_alloc_call(s, (int32_t)s->lists[ssa_val_list(s, v) + 0]);
+  if (v->op == SO_PHI) {
+    uint32_t cnt = ssa_val_count(s, v);
+    if (cnt == 2 || cnt == 3) {
+      for (uint32_t k = 0; k < cnt; ++k)
+        if (ssa_is_fresh_region_alloc_call(s, (int32_t)s->lists[ssa_val_list(s, v) + k])) return true;
+    }
+    return false;
+  }
   return ssa_is_fresh_region_alloc_call(s, id);
 }
 /* Extract a positive constant stride (> 1) of an index expression `idx * scale`, or 0. */

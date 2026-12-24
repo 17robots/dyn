@@ -2449,10 +2449,18 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
         int32_t flags = ssa_load(s, hdr, -1, 1, 14 * 8 + 4, SSA_MEM(32, 0, 0));
         if (!s->failed) s->values[flags].tbaa = TBAA_REGION_PIN;
         int32_t fixed = ssa_emit(s, SO_AND, SC_INT, flags, ssa_const(s, 1, SC_INT), -1, 0, 0);
-        int32_t slow_bits = ssa_emit(s, SO_OR, SC_INT, limit, fixed, -1, 0, 0);
-        int32_t fast_ok = ssa_emit(s, SO_CMP, SC_INT, slow_bits, ssa_const(s, 0, SC_INT), -1, 0, 0);
-        if (!s->failed) s->values[fast_ok].cond = CC_E;
-        ssa_branch(s, fast_ok, bump_b, slow_b);
+        /* Heap regions need limit == 0; fixed-buffer regions enforce their limit
+           through a_end directly and zero inline on the fast path. */
+        uint32_t lim_check_b = ssa_block(s);
+        if (s->failed) return 0;
+        int32_t is_fixed = ssa_emit(s, SO_CMP, SC_INT, fixed, ssa_const(s, 0, SC_INT), -1, 0, 0);
+        if (!s->failed) s->values[is_fixed].cond = CC_NE;
+        ssa_branch(s, is_fixed, bump_b, lim_check_b);
+        ssa_seal(s, lim_check_b);
+        s->current = lim_check_b;
+        int32_t no_lim = ssa_emit(s, SO_CMP, SC_INT, limit, ssa_const(s, 0, SC_INT), -1, 0, 0);
+        if (!s->failed) s->values[no_lim].cond = CC_E;
+        ssa_branch(s, no_lim, bump_b, slow_b);
         ssa_seal(s, bump_b);
         s->current = bump_b;
         int32_t cur = ssa_load(s, hdr, -1, 1, 0, SSA_MEM(64, 0, 0));
@@ -2500,6 +2508,15 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
           int32_t st_allocs = ssa_store(s, hdr, -1, 1, 26 * 8, SSA_MEM(64, 0, 0), next_allocs);
           if (!s->failed) s->values[st_allocs].tbaa = TBAA_REGION_PIN;
         }
+        uint32_t zero_b = ssa_block(s);
+        if (s->failed) return 0;
+        int32_t need_zero = ssa_emit(s, SO_CMP, SC_INT, fixed, ssa_const(s, 0, SC_INT), -1, 0, 0);
+        if (!s->failed) s->values[need_zero].cond = CC_NE;
+        ssa_branch(s, need_zero, zero_b, done_b);
+        ssa_seal(s, zero_b);
+        s->current = zero_b;
+        if (sz_const) ssa_emit(s, SO_ZEROMEM, SC_NONE, aligned, -1, -1, (int64_t)c_size, 0);
+        else ssa_emit(s, SO_FILLMEM, SC_NONE, aligned, size_v, -1, 0, 0);
         ssa_jump(s, done_b);
         ssa_seal(s, slow_b);
         s->current = slow_b;
@@ -2516,11 +2533,11 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
         ssa_jump(s, done_b);
         ssa_seal(s, done_b);
         s->current = done_b;
-        int32_t phi_items[2] = {aligned, slow_res};
+        int32_t phi_items[3] = {aligned, aligned, slow_res};
         int32_t phi = ssa_new_phi(s, done_b, SC_INT);
         if (!s->failed) {
-          ssa_set_val_list(s, &s->values[phi], ssa_list(s, phi_items, 2));
-          ssa_set_val_count(s, &s->values[phi], 2);
+          ssa_set_val_list(s, &s->values[phi], ssa_list(s, phi_items, 3));
+          ssa_set_val_count(s, &s->values[phi], 3);
         }
         return phi;
       }
