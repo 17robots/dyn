@@ -4036,9 +4036,11 @@ static bool ssa_unroll_ok_op(const Ssa *s, const SsaValue *v) {
   if (ssa_val_count(s, v) > 0) return false;
   switch (v->op) {
   case SO_PHI: case SO_CALL: case SO_VLOOP: case SO_AXPY:
-  case SO_SVECTOR: case SO_ASM: case SO_TRAP: case SO_COPYMEM: case SO_COPYN:
-  case SO_FILLMEM: case SO_ZEROMEM: case SO_DIV: case SO_REM:
-  case SO_FDIV: case SO_MATH:
+  case SO_SVECTOR: case SO_SUM: case SO_VECTOR: case SO_SIMD: case SO_SIMD_CMP:
+  case SO_VLOAD_VEC: case SO_VSTORE_VEC: case SO_VOP:
+  case SO_ASM: case SO_TRAP: case SO_PANIC: case SO_CHECK: case SO_CHECK_SHL:
+  case SO_COPYMEM: case SO_COPYN: case SO_FILLMEM: case SO_ZEROMEM:
+  case SO_DIV: case SO_REM: case SO_MULH: case SO_FDIV: case SO_MATH:
     return false;
   default:
     return true;
@@ -4181,11 +4183,11 @@ bool ssa_unroll_scalar(Ssa *s, const uint32_t *order, uint32_t n) {
     if (step_id < 0) continue;
     uint64_t const_step = 0;
     bool has_const_step = ssa_is_const(s, step_id, &const_step);
-    if (!has_const_step || const_step < 1 || const_step > 8) continue;
-    /* Don't unroll small-constant-bound loops (< 16 trips). */
-    if (has_const_bound && const_bound < 16u * const_step) continue;
-    /* Inspect body: compact, side-effect-safe, no calls/nested control. */
-    int32_t body_vals[16];
+    if (!has_const_step || const_step < 1 || const_step > 4) continue;
+    /* Don't unroll small-constant-bound loops (<= 64 trips). */
+    if (has_const_bound && const_bound <= 64u * const_step) continue;
+    /* Inspect body: compact, check-free, no calls/nested control. */
+    int32_t body_vals[10];
     uint32_t body_count = 0;
     bool body_ok = true;
     bool has_mem_or_alu = false;
@@ -4194,7 +4196,7 @@ bool ssa_unroll_scalar(Ssa *s, const uint32_t *order, uint32_t n) {
         SsaValue *v = &s->values[bvid];
         if (v->dead) continue;
         if (self_loop && (v->op == SO_PHI || bvid == cmp_id)) continue;
-        if (body_count >= 16 || !ssa_unroll_ok_op(s, v)) { body_ok = false; break; }
+        if (body_count >= 10 || !ssa_unroll_ok_op(s, v)) { body_ok = false; break; }
         if (v->op == SO_LOAD || v->op == SO_STORE || v->op == SO_MUL || v->op == SO_XOR ||
             v->op == SO_FMUL || v->op == SO_FADD) has_mem_or_alu = true;
         body_vals[body_count++] = bvid;

@@ -1565,18 +1565,6 @@ static bool dse_may_alias(const Ssa *s, const DseLoc *a, const DseLoc *b) {
   return true;
 }
 
-static bool dse_is_hard_barrier(uint8_t op) {
-  switch (op) {
-  case SO_CALL: case SO_ASM: case SO_VLOAD: case SO_VSTORE:
-  case SO_VLOOP: case SO_AXPY: case SO_SVECTOR:
-  case SO_COPYMEM: case SO_COPYN: case SO_FILLMEM: case SO_ZEROMEM:
-  case SO_ATOMIC_ADD32: case SO_TRAP:
-    return true;
-  default:
-    return false;
-  }
-}
-
 static bool dse_is_trap_op(uint8_t op) {
   switch (op) {
   case SO_CHECK: case SO_CHECK_SHL: case SO_ADDO: case SO_SUBO:
@@ -1585,6 +1573,12 @@ static bool dse_is_trap_op(uint8_t op) {
   default:
     return false;
   }
+}
+
+static bool dse_is_hard_barrier(const SsaValue *v) {
+  if (v->op == SO_STORE || v->op == SO_LOAD || v->op == SO_VLOAD_VEC || dse_is_trap_op(v->op))
+    return false;
+  return v->effect || (ssa_op_info[v->op].flags & (SSA_OP_EFFECT | SSA_OP_WRITES_MEM)) != 0;
 }
 
 static bool dse_block_kills(Ssa *s, uint32_t b, const DseLoc *victim, unsigned depth) {
@@ -1613,18 +1607,22 @@ static bool dse_block_kills(Ssa *s, uint32_t b, const DseLoc *victim, unsigned d
       if (!dse_loc(s, u, &ll) || dse_may_alias(s, &ll, victim)) return false;
       continue;
     }
-    if (dse_is_hard_barrier(u->op)) return false;
+    if (dse_is_hard_barrier(u)) return false;
     if (!victim->is_frame && dse_is_trap_op(u->op)) return false;
   }
   if (depth == 0) return false;
   if (block->kind == SB_PLAIN) {
     uint32_t s0 = block->succ[0];
-    if (s0 == b || s0 == UINT32_MAX) return false;
+    if (s0 == b || s0 == UINT32_MAX || s->blocks[s0].preds.count != 1 || s->blocks[s0].order <= block->order)
+      return false;
     return dse_block_kills(s, s0, victim, depth - 1);
   }
   if (block->kind == SB_IF) {
     uint32_t s0 = block->succ[0], s1 = block->succ[1];
-    if (s0 == b || s1 == b || s0 == UINT32_MAX || s1 == UINT32_MAX) return false;
+    if (s0 == b || s1 == b || s0 == UINT32_MAX || s1 == UINT32_MAX ||
+        s->blocks[s0].preds.count != 1 || s->blocks[s1].preds.count != 1 ||
+        s->blocks[s0].order <= block->order || s->blocks[s1].order <= block->order)
+      return false;
     return dse_block_kills(s, s0, victim, depth - 1) && dse_block_kills(s, s1, victim, depth - 1);
   }
   return false;
@@ -1662,10 +1660,13 @@ bool ssa_dse(Ssa *s, const uint32_t *order, uint32_t n) {
             if (dse_may_alias(s, &tail_loads[l], &sl)) { aliased_in_tail = true; break; }
           }
           if (!aliased_in_tail) {
-            if (block->kind == SB_PLAIN && block->succ[0] != b && block->succ[0] != UINT32_MAX) {
+            if (block->kind == SB_PLAIN && block->succ[0] != b && block->succ[0] != UINT32_MAX &&
+                s->blocks[block->succ[0]].preds.count == 1 && s->blocks[block->succ[0]].order > block->order) {
               dead = dse_block_kills(s, block->succ[0], &sl, 1);
             } else if (block->kind == SB_IF && block->succ[0] != b && block->succ[1] != b &&
-                       block->succ[0] != UINT32_MAX && block->succ[1] != UINT32_MAX) {
+                       block->succ[0] != UINT32_MAX && block->succ[1] != UINT32_MAX &&
+                       s->blocks[block->succ[0]].preds.count == 1 && s->blocks[block->succ[1]].preds.count == 1 &&
+                       s->blocks[block->succ[0]].order > block->order && s->blocks[block->succ[1]].order > block->order) {
               dead = dse_block_kills(s, block->succ[0], &sl, 1) &&
                      dse_block_kills(s, block->succ[1], &sl, 1);
             }
@@ -1693,7 +1694,7 @@ bool ssa_dse(Ssa *s, const uint32_t *order, uint32_t n) {
         else tail_loads[tlc++] = ll;
         continue;
       }
-      if (dse_is_hard_barrier(v->op)) {
+      if (dse_is_hard_barrier(v)) {
         kc = 0;
         tail_hard_barrier = true;
         continue;

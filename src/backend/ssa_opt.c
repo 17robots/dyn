@@ -114,7 +114,7 @@ void ssa_resolve_all(Ssa *s) {
   s->has_copies = false;
   SsaValue *values = s->values;
   uint32_t *lists = s->lists;
-  bool has_reach = s->block_count > 0 && s->blocks[0].reachable;
+  bool has_reach = !s->cfg_dirty && s->block_count > 0 && s->blocks[0].reachable;
   for (uint32_t b = 0; b < s->block_count; ++b) {
     SsaBlock *block = &s->blocks[b];
     if (has_reach && !block->reachable) continue;
