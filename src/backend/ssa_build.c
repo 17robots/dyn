@@ -2538,6 +2538,8 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
         if (!s->failed) {
           ssa_set_val_list(s, &s->values[phi], ssa_list(s, phi_items, 3));
           ssa_set_val_count(s, &s->values[phi], 3);
+          s->values[phi].element_address = true;
+          s->values[phi].element_align = (uint8_t)ssa_low_zero_bits(c_align, 6);
         }
         return phi;
       }
@@ -2756,6 +2758,18 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
     }
   }
   int32_t v = ssa_emit(s, SO_RESULT, ssa_class(result), call, -1, -1, float_type(result) ? X_XMM0 : 0, rmeta);
+  if (!s->failed && !indirect && callee && result == DYN_TYPE_RAWPTR &&
+      !strcmp(callee->name, "dyn_region_alloc") && e->item_count == 3) {
+    DynExprId al_expr = ir->items[e->item_start + 2].expression;
+    if (al_expr < ir->expression_count && ir->expressions[al_expr].kind == DYN_EXPR_INT) {
+      uint64_t ca = ir->expressions[al_expr].integer;
+      if (ca == 0) ca = 1;
+      if ((ca & (ca - 1)) == 0) {
+        s->values[v].element_address = true;
+        s->values[v].element_align = (uint8_t)ssa_low_zero_bits(ca, 6);
+      }
+    }
+  }
   return dyn_norm ? v : ssa_normalize(s, v, result);
 }
 static bool ssa_expr_is_all_zero(const DynIrProgram *ir, DynExprId id) {

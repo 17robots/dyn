@@ -590,6 +590,12 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
   /* AArch64 addressing makes element addresses values of their own. */
   ssa_addressing(s, order, n);
   ssa_dead_zeromem(s, order, n);
+  if (s->cfg_dirty) {
+    s->dom_valid = false;
+    order = ssa_order(s, &n);
+    if (!order || s->failed) goto done;
+    ssa_resolve_all(s);
+  }
   ssa_dce(s, order, n);
   ssa_check_invariants(s, order, n, "post-dce");
   if (!opt_o1 && ssa_pass_on("promote_simd") && ssa_promote_simd(s, order, n)) {

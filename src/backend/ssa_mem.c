@@ -372,6 +372,180 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
     }
     ssa_rewind(s, dmark);
   }
+  /* Pass 4: cross-block dead SO_FILLMEM / SO_ZEROMEM elimination for freshly
+     bump-allocated fixed-region buffers that are completely overwritten by an
+     immediate SO_COPYN / SO_COPYMEM in the post-alloc merge block. */
+  if (!s->failed) {
+    for (uint32_t i = 0; i < n && !s->failed; ++i) {
+      uint32_t zb_id = order[i];
+      SsaBlock *zb = &s->blocks[zb_id];
+      if (zb->kind != SB_PLAIN || zb->preds.count != 1) continue;
+      uint32_t db_id = zb->succ[0];
+      if (db_id == zb_id || db_id >= s->block_count) continue;
+      int32_t fill_id = -1;
+      bool sole = true;
+      SSA_FOR_VAL(s, zb, vid) {
+        if (s->values[vid].dead) continue;
+        if (fill_id >= 0) { sole = false; break; }
+        fill_id = vid;
+      }
+      if (!sole || fill_id < 0) continue;
+      SsaValue *fill = &s->values[fill_id];
+      bool is_fill = fill->op == SO_FILLMEM && fill->a >= 0 && fill->b >= 0;
+      bool is_zero = fill->op == SO_ZEROMEM && fill->a >= 0 && ssa_aux(s, fill) > 0;
+      if (!is_fill && !is_zero) continue;
+      int32_t aligned = fill->a;
+      int32_t size_v = is_fill ? fill->b : -1;
+      int64_t zero_sz = is_zero ? ssa_aux(s, fill) : 0;
+      SsaBlock *db = &s->blocks[db_id];
+      uint32_t zb_pred_idx = UINT32_MAX;
+      for (uint32_t p = 0; p < db->preds.count; ++p)
+        if (db->preds.items[p] == zb_id) { zb_pred_idx = p; break; }
+      if (zb_pred_idx == UINT32_MAX) continue;
+      int32_t phi_id = -1;
+      SSA_FOR_VAL(s, db, vid) {
+        SsaValue *pv = &s->values[vid];
+        if (pv->op != SO_PHI) break;
+        if (pv->dead || zb_pred_idx >= ssa_val_count(s, pv)) continue;
+        if ((int32_t)s->lists[ssa_val_list(s, pv) + zb_pred_idx] == aligned &&
+            ssa_is_fresh_region_alloc(s, vid)) {
+          phi_id = vid;
+          break;
+        }
+      }
+      if (phi_id < 0) continue;
+      /* Scan `db` along sole-predecessor SB_PLAIN chains (plus an optional
+         `size_v != 0` branch) for an exact full overwrite of [phi_id, phi_id + size)
+         before any read or escape of `phi_id` or any address derived from it. */
+      bool overwritten = false;
+      uint32_t scan_b = db_id;
+      int32_t derived[16];
+      uint32_t derived_n = 0;
+      derived[derived_n++] = phi_id;
+      if (aligned != phi_id) derived[derived_n++] = aligned;
+      bool used_nz_branch = false;
+      for (unsigned hop = 0; hop < 8 && !overwritten; ++hop) {
+        SsaBlock *sb = &s->blocks[scan_b];
+        bool blocked = false;
+        SSA_FOR_VAL(s, sb, uid) {
+          SsaValue *u = &s->values[uid];
+          if (u->dead || u->op == SO_PHI) continue;
+          bool dst_matches = u->a == phi_id;
+          if (!dst_matches && u->a >= 0 && s->values[u->a].op == SO_LEA &&
+              s->values[u->a].a == phi_id && ssa_aux(s, &s->values[u->a]) == 0) {
+            uint64_t ic = 1;
+            if (s->values[u->a].b < 0 || (ssa_is_const(s, s->values[u->a].b, &ic) && ic == 0))
+              dst_matches = true;
+          }
+          bool src_is_derived = false;
+          if (dst_matches) {
+            for (uint32_t d = 0; d < derived_n; ++d)
+              if (u->b == derived[d]) { src_is_derived = true; break; }
+          }
+          if (is_fill && u->op == SO_COPYN && dst_matches && !src_is_derived && u->c == size_v) {
+            overwritten = true;
+            break;
+          }
+          if (is_zero && u->op == SO_COPYMEM && dst_matches && !src_is_derived && ssa_aux(s, u) == zero_sz) {
+            overwritten = true;
+            break;
+          }
+          if (u->op == SO_CALL || u->op == SO_ASM || u->op == SO_ASM_OUT ||
+              u->op == SO_PANIC || u->op == SO_TRAP) {
+            blocked = true;
+            break;
+          }
+          if (u->op == SO_CHECK) continue;
+          bool uses_derived = false;
+          uint32_t oc = ssa_operands(s, (uint32_t)uid, ssa_slots, SSA_MAX_OPERANDS);
+          for (uint32_t q = 0; q < oc && !uses_derived; ++q) {
+            int32_t op = *ssa_slots[q];
+            for (uint32_t d = 0; d < derived_n; ++d)
+              if (op == derived[d]) { uses_derived = true; break; }
+          }
+          if (!uses_derived) continue;
+          if ((u->op == SO_LEA || u->op == SO_ADD || u->op == SO_SUB || u->op == SO_COPY) && derived_n < 16) {
+            derived[derived_n++] = uid;
+            continue;
+          }
+          blocked = true;
+          break;
+        }
+        if (overwritten || blocked) break;
+        if (sb->kind == SB_PLAIN) {
+          uint32_t nxt = sb->succ[0];
+          if (nxt == scan_b || nxt == db_id || nxt >= s->block_count ||
+              s->blocks[nxt].preds.count != 1) break;
+          scan_b = nxt;
+          continue;
+        }
+        if (!is_fill || used_nz_branch || sb->kind != SB_IF || sb->control < 0) break;
+        /* Allow `if size_v != 0 goto copy_b` (when size_v == 0, SO_FILLMEM is a no-op). */
+        SsaValue *cv = &s->values[sb->control];
+        uint64_t zero_c = 1;
+        uint32_t nz_succ = UINT32_MAX;
+        if (cv->op == SO_CMP && cv->a == size_v && ssa_is_const(s, cv->b, &zero_c) && zero_c == 0) {
+          if (cv->cond == CC_NE || cv->cond == CC_A || cv->cond == CC_G) nz_succ = sb->succ[0];
+          else if (cv->cond == CC_E) nz_succ = sb->succ[1];
+        } else if (sb->control == size_v) {
+          nz_succ = sb->succ[0];
+        }
+        if (nz_succ == UINT32_MAX || nz_succ == scan_b || nz_succ == db_id ||
+            nz_succ >= s->block_count || s->blocks[nz_succ].preds.count != 1) break;
+        used_nz_branch = true;
+        scan_b = nz_succ;
+      }
+      if (!overwritten) continue;
+      fill->dead = true;
+      fill->effect = false;
+      ssa_block_unlink(s, zb_id, (uint32_t)fill_id);
+      changed = true;
+      /* Collapse the now-empty `zb` if its predecessor branches to `{zb, other}`
+         where both paths deliver identical phi operands into `db`. */
+      uint32_t pb_id = zb->preds.items[0];
+      if (pb_id != zb_id && pb_id < s->block_count && s->blocks[pb_id].kind == SB_IF) {
+        SsaBlock *pb = &s->blocks[pb_id];
+        uint32_t other = pb->succ[0] == zb_id ? pb->succ[1] : pb->succ[0];
+        uint32_t other_pred_block = UINT32_MAX;
+        if (other == db_id) {
+          other_pred_block = pb_id;
+        } else if (other != zb_id && other < s->block_count) {
+          SsaBlock *ob = &s->blocks[other];
+          if (ob->kind == SB_PLAIN && ob->preds.count == 1 && ob->preds.items[0] == pb_id &&
+              ob->val_count == 0 && ob->succ[0] == db_id)
+            other_pred_block = other;
+        }
+        uint32_t other_pred_idx = UINT32_MAX;
+        if (other_pred_block != UINT32_MAX) {
+          for (uint32_t p = 0; p < db->preds.count; ++p)
+            if (db->preds.items[p] == other_pred_block) { other_pred_idx = p; break; }
+        }
+        if (other_pred_idx != UINT32_MAX && other_pred_idx != zb_pred_idx) {
+          bool phis_match = true;
+          SSA_FOR_VAL(s, db, vid) {
+            SsaValue *pv = &s->values[vid];
+            if (pv->op != SO_PHI) break;
+            if (pv->dead) continue;
+            if (zb_pred_idx >= ssa_val_count(s, pv) || other_pred_idx >= ssa_val_count(s, pv) ||
+                s->lists[ssa_val_list(s, pv) + zb_pred_idx] != s->lists[ssa_val_list(s, pv) + other_pred_idx]) {
+              phis_match = false;
+              break;
+            }
+          }
+          if (phis_match) {
+            pb->kind = SB_PLAIN;
+            pb->succ[0] = other;
+            pb->succ[1] = 0;
+            pb->control = -1;
+            ssa_drop_pred_edge(s, db_id, zb_pred_idx);
+            zb->preds.count = 0;
+            if (db->preds.count == 1) ssa_collapse_single_phis(s, db_id);
+            s->cfg_dirty = true;
+          }
+        }
+      }
+    }
+  }
   return changed;
 }
 /* Region containing a frame offset, or -1. Offsets fall as regions are reserved. */
@@ -1853,6 +2027,7 @@ static bool ssa_address_facts(Ssa *s, int32_t id, unsigned *align, bool guard, u
   case SO_PHI: {
     /* Every incoming address, ignoring the phi itself around a loop. */
     if (!guard) return false;
+    if (v->element_address) { *align = v->element_align; return true; }
     unsigned least = 6;
     bool any = false;
     for (uint32_t p = 0; p < ssa_val_count(s, v); ++p) {
@@ -1868,6 +2043,7 @@ static bool ssa_address_facts(Ssa *s, int32_t id, unsigned *align, bool guard, u
   }
   case SO_PARAM:
   case SO_LOAD:
+  case SO_RESULT:
     if (guard && v->element_address) { *align = v->element_align; return true; }
     return false;
   case SO_FRAME: *align = ssa_low_zero_bits((uint64_t)ssa_aux(s, v), 4); return true;

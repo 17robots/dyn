@@ -3164,7 +3164,7 @@ static bool ssa_is_fresh_region_alloc_call(Ssa *s, int32_t id) {
   if (call->op != SO_CALL || ssa_aux2(s, call) != 0 || asym == UINT32_MAX || (uint32_t)ssa_aux(s, call) != asym) return false;
   return true;
 }
-static bool ssa_is_fresh_region_alloc(Ssa *s, int32_t id) {
+bool ssa_is_fresh_region_alloc(Ssa *s, int32_t id) {
   if (id < 0) return false;
   const SsaValue *v = &s->values[id];
   if (v->op == SO_PHI) {

@@ -882,6 +882,7 @@ bool ssa_unswitch(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_value_writes(const SsaValue *v);
 bool x86_lea_target(const Ssa *s);
 uint32_t ssa_region_alloc_sym(Ssa *s);
+bool ssa_is_fresh_region_alloc(Ssa *s, int32_t id);
 
 /* ssa_mem.c */
 bool ssa_coalesce_checks(Ssa *s, const uint32_t *order, uint32_t n);
