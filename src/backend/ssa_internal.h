@@ -1002,6 +1002,13 @@ int32_t ssa_simd_unary(Ssa *s, DynType vtype, DynOperator op, int32_t src_addr);
 /* ssa_simd_promote.c */
 bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n);
 
+/* ssa_sroa.c */
+enum { SSA_REGION_ESCAPED = 1, SSA_REGION_READ = 2, SSA_REGION_SIMD = 4 };
+bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint8_t *state);
+int32_t ssa_region_access(Ssa *s, int32_t address, int64_t disp, uint64_t size, uint32_t *at, bool *inside);
+uint64_t ssa_access_size(const Ssa *s, const SsaValue *v);
+bool ssa_sroa(Ssa *s, const uint32_t *order, uint32_t n);
+
 /* ssa_simd_emit.c */
 void ssa_simd_cmp_x64(SsaEmit *e, SsaValue *v);
 void ssa_simd_emit_x64(SsaEmit *e, SsaValue *v);

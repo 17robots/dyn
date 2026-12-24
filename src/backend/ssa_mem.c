@@ -10,7 +10,7 @@
    a region nobody reads are removed. Go's compiler gets the same effect by
    decomposing small structs into SSA values (decompose.go). */
 enum { SSA_TRACKED = 64, SSA_UNKNOWN = -1, SSA_ZERO = -2 };
-enum { REGION_ESCAPED = 1, REGION_READ = 2, REGION_SIMD = 4 };
+enum { REGION_ESCAPED = SSA_REGION_ESCAPED, REGION_READ = SSA_REGION_READ, REGION_SIMD = SSA_REGION_SIMD };
 typedef struct { int32_t value; uint32_t offset, width; int64_t type; } SsaKnown;
 /* Frame offset an address points at, through copies and constant LEAs. */
 static bool ssa_frame_offset_slow(Ssa *s, int32_t id, int64_t *offset) {
@@ -299,12 +299,12 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
     int32_t *val_reg = ssa_temp(s, ((size_t)s->value_count + 1) * sizeof(int32_t));
     if (reg_used && val_reg) {
       for (uint32_t v_i = 0; v_i <= s->value_count; ++v_i) val_reg[v_i] = -1;
-      if (s->return_slot) {
-        int32_t rr = ssa_region(s, (int64_t)s->return_slot);
+      if (s->return_slot != UINT32_MAX) {
+        int32_t rr = ssa_region(s, (int32_t)s->return_slot);
         if (rr >= 0) reg_used[rr] = 1;
       }
       if (s->has_canary) {
-        int32_t cr = ssa_region(s, (int64_t)s->canary_offset);
+        int32_t cr = ssa_region(s, (int32_t)s->canary_offset);
         if (cr >= 0) reg_used[cr] = 1;
       }
       for (uint32_t i = 0; i < n; ++i) {
@@ -560,7 +560,7 @@ int32_t ssa_region(Ssa *s, int64_t offset) {
   return (int32_t)lo;
 }
 /* Region and offset within it that a memory operation addresses, or -1. */
-static int32_t ssa_region_access(Ssa *s, int32_t address, int64_t disp, uint64_t size, uint32_t *at, bool *inside) {
+int32_t ssa_region_access(Ssa *s, int32_t address, int64_t disp, uint64_t size, uint32_t *at, bool *inside) {
   int64_t offset;
   *inside = false;
   if (!ssa_frame_offset(s, address, &offset)) return -1;
@@ -572,12 +572,12 @@ static int32_t ssa_region_access(Ssa *s, int32_t address, int64_t disp, uint64_t
   *at = (uint32_t)rel;
   return r;
 }
-static uint64_t ssa_access_size(const Ssa *s, const SsaValue *v) {
+uint64_t ssa_access_size(const Ssa *s, const SsaValue *v) {
   return v->op == SO_LOAD || v->op == SO_STORE ? (uint64_t)(ssa_aux2(s, v) & 0xff) / 8 : (uint64_t)ssa_aux(s, v);
 }
 /* Marks regions whose address escapes and regions something reads.
    Returns whether any unmarked SO_COPYMEM exists in the function. */
-static bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint8_t *state) {
+bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint8_t *state) {
   memset(state, 0, s->region_count);
   if (s->x87_offset) {
     int32_t r = ssa_region(s, (int32_t)s->x87_offset);

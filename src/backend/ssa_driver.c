@@ -398,10 +398,33 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
     ssa_dominators(s, order, n);
   }
   ssa_check_invariants(s, order, n, "post-rounds");
+  bool sroa_ran = false;
+  if (!opt_o1 && s->region_count && n > 1 && ssa_pass_on("sroa") && ssa_sroa(s, order, n)) {
+    ssa_resolve_all(s);
+    sroa_ran = true;
+  }
   if (!opt_o1 && ssa_pass_on("small_copies") && ssa_small_copies(s, order, n)) {
     /* The bytes a literal holds fold, and loads after the stores reuse. */
+    if (s->region_count && n > 1 && ssa_pass_on("sroa") && ssa_sroa(s, order, n)) {
+      ssa_resolve_all(s);
+      sroa_ran = true;
+    }
     ssa_dominators(s, order, n);
     if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+    if (s->cfg_dirty) {
+      order = ssa_order(s, &n);
+      if (!order || s->failed) goto done;
+      ssa_dominators(s, order, n);
+    }
+  }
+  if (sroa_ran && !s->failed) {
+    ssa_dominators(s, order, n);
+    if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+    if (ssa_pass_on("cse") && ssa_cse(s, order, n)) ssa_resolve_all(s);
+    if (ssa_pass_on("prove") && ssa_prove(s, order, n)) {
+      ssa_resolve_all(s);
+      if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+    }
     if (s->cfg_dirty) {
       order = ssa_order(s, &n);
       if (!order || s->failed) goto done;
