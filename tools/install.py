@@ -18,7 +18,7 @@ else:
         (prefix/relative).mkdir(parents=True, exist_ok=True)
     programs = {'dyn': BUILD/'dyn-release', 'dyn-query': COMPILER/'tools/dyn-query.py',
                 'dyn-sandbox': COMPILER/'tools/dyn-sandbox.py', 'dyn-browser-ffmpeg': COMPILER/'tools/setup-browser-ffmpeg.py',
-                'dyn-bind': COMPILER/'tools/dyn-bind.py', 'dyn-build-vendors': COMPILER/'tools/build-vendors.py',
+                'dyn-build-vendors': COMPILER/'tools/build-vendors.py',
                 'dyn-bind-vendors': COMPILER/'tools/bind-vendors.py', 'dyn-raw-bind': COMPILER/'tools/vendor-bindings.py'}
     host_only = '--host' in sys.argv
     if host_only:

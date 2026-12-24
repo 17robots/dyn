@@ -2,7 +2,7 @@
 """End-to-end verification for Slice 5b (Platform Reach):
 1. std/os/macos/objc bridge (aarch64-macos & x86_64-macos Mach-O emission)
 2. Windows CodeView v4 (.debug$S) + PE IMAGE_DEBUG_DIRECTORY (RSDS) + MSF 7.00 .pdb
-3. tools/dyn-bind.py C11 preprocessor + parser + real C/Dyn layout probe
+3. Built-in `dyn bind` C11 preprocessor + parser + real C/Dyn layout probe
 4. std/browser dynamic listener table (>256), panic -> console.error, WebSocket/WebGL2/WebAudio
 5. std/os/wasi Preview 2 interface execution under Node node:wasi
 """
@@ -21,7 +21,6 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 DYN = pathlib.Path(os.environ.get("DYN", str(ROOT / "build" / "dyn-release"))).resolve()
 if not DYN.exists():
     DYN = ROOT / "build" / "dyn"
-BIND = ROOT / "tools" / "dyn-bind.py"
 
 
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -147,7 +146,7 @@ fn main() {
 
 
 def test_dyn_bind_c11() -> None:
-    print("  [3/5] tools/dyn-bind.py C11 preprocessor + parser + layout verification...")
+    print("  [3/5] dyn bind C11 preprocessor + parser + layout verification...")
     with tempfile.TemporaryDirectory(prefix="dyn-bind-") as td:
         d = pathlib.Path(td)
         inc = d / "inc"
@@ -201,8 +200,8 @@ int MAKE_TAG(sample, init)(PacketHdr *hdr, ScalarBox *box, CallbackFn cb);
         rep_json = d / "report.json"
         run(
             [
-                sys.executable,
-                str(BIND),
+                str(DYN),
+                "bind",
                 str(hdr),
                 "-I",
                 str(inc),

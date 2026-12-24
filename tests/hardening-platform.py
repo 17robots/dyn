@@ -2,7 +2,7 @@
 """Phase 3C hardening verification:
 1. Wasm32 SIMD128 (v128) native lowering + Node.js V8 execution + WAT opcode check.
 2. Windows .pdb verification with llvm-pdbutil (MSF 7.00, streams, S_PUB32 publics).
-3. tools/dyn-bind.py stress test on real system headers (/usr/include/sqlite3.h,
+3. Built-in `dyn bind` stress test on real system headers (/usr/include/sqlite3.h,
    /usr/include/zlib.h) and multi-header C11 structs/unions/bitfields with --run-layout.
 4. Bare-metal riscv64-none QEMU verification with -monitor none."""
 
@@ -132,7 +132,7 @@ fn main() {
 
 
 def test_dyn_bind_real_headers():
-    print("  [3/4] tools/dyn-bind.py real-world C11 header stress test...")
+    print("  [3/4] dyn bind real-world C11 header stress test...")
     with tempfile.TemporaryDirectory(prefix="dyn-bind-stress-") as td:
         w = Path(td)
         # 1. Real system headers (zlib.h & sqlite3.h) if present
@@ -141,7 +141,7 @@ def test_dyn_bind_real_headers():
                 continue
             out_dyn = w / f"{name}.dyn"
             rep = w / f"{name}.json"
-            run(["python3", str(ROOT / "tools/dyn-bind.py"), hdr_path, "-I", "/usr/include",
+            run([DYN, "bind", hdr_path, "-I", "/usr/include",
                  "-o", out_dyn, "--report", rep])
             txt = out_dyn.read_text()
             assert "extern fn " in txt, f"{name}: expected extern fn bindings"
@@ -194,7 +194,7 @@ int gpu_submit(const struct GpuSubmitInfo *info, const struct GpuPacketHeader *h
         )
         out_gpu = w / "gpu.dyn"
         rep_gpu = w / "gpu.json"
-        run(["python3", str(ROOT / "tools/dyn-bind.py"), str(inc / "gpu.h"), "-I", str(inc),
+        run([DYN, "bind", str(inc / "gpu.h"), "-I", str(inc),
              "-o", out_gpu, "--report", rep_gpu,
              "--verify-layout", "x86_64-linux", "--cc", "cc", "--dyn", DYN, "--run-layout"])
         rep_data = json.loads(rep_gpu.read_text())

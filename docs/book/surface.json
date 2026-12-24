@@ -110,6 +110,7 @@
   "cli_commands": [
     "FILE.dyn",
     "bench",
+    "bind",
     "build",
     "cache",
     "check",
