@@ -3064,7 +3064,7 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
     return link_elf_fail(linker, "out of memory%s%s", "", "");
   }
   /* Section contents, relocated in place. */
-  int trap_byte = linker->machine == MACHINE_AARCH64 ? 0xd4
+  int trap_byte = linker->machine == MACHINE_AARCH64 ? 0x00
                 : linker->machine == MACHINE_RISCV   ? 0x00
                 : linker->machine == MACHINE_ARM     ? 0xde
                                                      : 0xcc;

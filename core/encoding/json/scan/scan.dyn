@@ -194,9 +194,7 @@ pub fn string_body(source: []const u8, start: usize) Body {
   end := start
   if start < source.len {
     end += text_prefix(source[start..])
-    if end < source.len && source[end] == '"' {
-      return Body{ end: end, escape: end }
-    }
+    if end < source.len && source[end] == '"' { return Body{ end: end, escape: end } }
   }
   return string_body_from(source, start, end)
 }

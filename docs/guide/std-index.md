@@ -1114,8 +1114,11 @@ needs an operating system.
 - `fn literal(source: []const u8, at: usize, word: []const u8) bool`: Whether source holds word at offset at.
 - `enum Form { Invalid, Integer, Real }`: What number found: Invalid syntax, an Integer whose magnitude fits u64 (negative or not), or any other valid number, Real.
 - `struct Number { end: usize, magnitude: u64, negative: bool, form: Form }`: A number scanned by number.
+- `struct NumberSpan { end: usize, ok: bool }`: A number span scanned by number_span when only syntax validation and the end offset are needed (no u64 magnitude accumulation).
+- `fn number_span(source: []const u8, at: usize) NumberSpan`
 - `fn number(source: []const u8, at: usize) Number`: The JSON number that starts at at: an optional '-', an integer without leading zeros, an optional fraction and an optional exponent.
 - `struct Body { end: usize, escape: usize }`: A string body scanned by string_body: end is the offset of its closing quote, or source.len when the string is malformed (no closing quote ...
+- `fn string_body_from(source: []const u8, start: usize, at: usize) Body`: The body of the string whose opening quote ends just before start, resuming from an already-scanned plain ASCII offset at >= start.
 - `fn string_body(source: []const u8, start: usize) Body`: The body of the string whose opening quote ends just before start.
 - `fn escapes_valid(body: []const u8) bool`: Whether every escape in body is valid UTF-8 JSON: \u escapes need four hex digits and UTF-16 surrogates must be properly paired (matching ...
 - `fn unescape(output: []u8, body: []const u8) usize!`: Decodes the escapes in body, a string body without its quotes, into output and returns the decoded length.

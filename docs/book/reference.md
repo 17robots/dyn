@@ -10,6 +10,9 @@ verified by `tests/book.py`.
 - **Unified SSA backend across debug, release, and all targets (`src/backend/`):** - Replace `driver.c`'s parallel tree IR walker with a unified zero-phi, block-local fast debug SSA path (`ssa_debug_allocate`), deleting `allocation.inc`, `vector.inc`, and ~3,000+ lines of duplicate emitter code across 64-bit and 32-bit targets.
 - **Full-pipeline compiler speedups (`src/`):** - Table-driven `lex_cc` lexer fast paths (`parser.c`), parallelized AST `body_merge` (`ast_compact_declarations.inc`), O(1) open-addressed `ModuleInterface` declaration lookup (`module.c`), parallelized sema tie-inference iterations (`sema_ties.inc`), iterative `reachable_expression` (`ir_reachability.inc`), parallelized `scalar optimization` (`native_opt.c`), lifted thread-pool caps (`pool.c`), and a `sema_parallel.inc` rollback zero-length `memcpy` UB fix.
 - **Release codegen & IPA runtime optimizations (`src/backend/ssa.inc`, `src/native_opt.c`, `src/backend/driver.c`):** - Whole-program IPA summaries for `readonly_fn`, `nonnull_params` (with natural struct/enum alignment and root reachability), and `nonnull_fields` (eliminating redundant pointer-field null/alignment checks and exposing dereferenceable pointer roots).
+- **Modular C11 compiler architecture & zero-`.inc` build (`src/`, `tools/build.py`):** - Eliminate all `.inc` files across `src/` and `src/backend/` (splitting `ssa.inc` into phase/target `.c` translation units with `-MMD -MF` incremental depfiles and LTO release builds), shrink `SsaValue` from 64 to 32 bytes (`_Static_assert`) with intrusive `SsaValLink` lists and `SsaOpInfo` metadata, decouple register allocation via static `SsaTarget` descriptors, and add a structural `ssa_verify()` invariant checker (`DYN_VERIFY_SSA=1`).
+- **Built-in `dyn bind` & `dyn sandbox` with zero-Python `bin/` install (`src/bind.c`, `src/bind_pp.c`, `src/sandbox.c`, `tools/install.py`):** - Replace `tools/dyn-bind.py`, `tools/dyn-sandbox.py`, and `tools/dyn-query.py` with built-in C11 subcommands (`dyn bind` with pure-C11 preprocessor, 128-bit const-expr evaluator, recursive-descent parser, and `--verify-layout`/`--run-layout`; `dyn sandbox` with Linux Bubblewrap + `libseccomp` fail-closed isolation and SHA-256 digests).
+- **Stage 3–4 SSA optimizations, cross-target parity & JSONL speedups (`src/backend/`, `core/encoding/json/`, `core/parse/`):** - Add dominator-tree scoped GVN with commutative/comparison canonicalization, Wegman–Zadeck SCCP (`ssa_sccp`), FP two-address coalescing & caller-saved-first `SsaTarget` ordering, 3-address `lea`, shift-overflow unsigned pow2 `SO_MULO`/`SO_MULH` lowering, SSE2 64 B/iter + fast small-tail `SO_FILLMEM`, SIB shift-scale folding, loop-top latch rotation, shared-accumulator self-inlining, nested dead-hole register sharing, and post-SIMD bounds-check coalescing (`0.63×` geomean vs Clang `-O3` and `0.75×` vs GCC `-O3` across the 10-workload O3 benchmark suite, beating/matching GCC `-O3` on 10/10).
 
 ## Language lexicon
 
@@ -57,7 +60,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **167 modules** (3,644 public declarations in the [std index](../guide/std-index.md)), split into two layers:
+The SDK ships **167 modules** (3,647 public declarations in the [std index](../guide/std-index.md)), split into two layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |

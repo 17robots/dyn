@@ -426,7 +426,7 @@ bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *symbols,
   const char *names[COFF_MAX_SECTIONS] = {".text", ".rdata", ".bss", ".rdata", ".data", ".xdata", ".pdata",
     ".debug_info", ".debug_abbrev", ".debug_line", ".debug_frame", ".debug_loc", ".debug$S"};
   uint32_t coff_aligns[5] = {
-    ctx->text_align > (ctx->text_aligned_64 ? 64u : 16u) ? ctx->text_align : (ctx->text_aligned_64 ? 64u : 16u),
+    ctx->text_align > 16 ? ctx->text_align : 16,
     ctx->rodata_align > 16 ? ctx->rodata_align : 16,
     ctx->bss_align > 16 ? ctx->bss_align : 16,
     ctx->constants_align > 16 ? ctx->constants_align : 16,

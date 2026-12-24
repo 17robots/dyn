@@ -155,7 +155,7 @@ bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *symbols
   /* Zero-fill storage belongs at the VM tail and consumes no file bytes. */
   uint64_t sec_align[MACHO_MAX_SECTIONS];
   for (unsigned i = 0; i < section_count; ++i) {
-    uint64_t a = i == MACHO_TEXT ? (ctx->text_align > (ctx->text_aligned_64 ? 64u : 4u) ? ctx->text_align : (ctx->text_aligned_64 ? 64u : 4u))
+    uint64_t a = i == MACHO_TEXT ? (ctx->text_align > 4 ? ctx->text_align : 4)
                : i == MACHO_RODATA ? (ctx->rodata_align > 16 ? ctx->rodata_align : 16)
                : i == MACHO_DATA ? (ctx->bss_align > 16 ? ctx->bss_align : 16)
                : i == MACHO_CONSTANTS ? (ctx->constants_align > 16 ? ctx->constants_align : 16)
