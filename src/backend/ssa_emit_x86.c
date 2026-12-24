@@ -1826,21 +1826,34 @@ static void ssa_axpy_emit(SsaEmit *e, SsaValue *v) {
     ssa_pad_nops(ctx, pad);
   }
   size_t loop = ctx->text.n;
+  bool minus = ssa_aux2(e->s, v) == DYN_OP_SUB;
   if (avx512) {
     unsigned pp = wide ? 1u : 0u;
-    x86_evex_mem(ctx, 1, wide, pp, 2, one, 0, 0x10, (SsaMemory){X_R11,X_RDX,1,0}, 64); /* vmovupd/ps zmm */
-    x86_evex_reg(ctx, 1, wide, pp, 2, one, one, 0x59, factor);                         /* vmulpd/ps zmm */
-    x86_evex_mem(ctx, 1, wide, pp, 2, two, 0, 0x10, (SsaMemory){X_R10,X_RDX,1,0}, 64); /* vmovupd/ps zmm */
-    x86_evex_reg(ctx, 1, wide, pp, 2, two, two, op, one);                              /* vaddpd/vsubpd zmm */
-    x86_evex_mem(ctx, 1, wide, pp, 2, two, 0, 0x11, (SsaMemory){X_R10,X_RDX,1,0}, 64); /* vmovupd/ps zmm */
+    if (ctx->fp_contract) {
+      x86_evex_mem(ctx, 1, wide, pp, 2, two, 0, 0x10, (SsaMemory){X_R10,X_RDX,1,0}, 64); /* vmovupd/ps */
+      x86_evex_mem(ctx, 2, wide, 1, 2, two, factor, minus ? 0xbc : 0xb8, (SsaMemory){X_R11,X_RDX,1,0}, 64); /* vfmadd231/vfnmadd231 */
+      x86_evex_mem(ctx, 1, wide, pp, 2, two, 0, 0x11, (SsaMemory){X_R10,X_RDX,1,0}, 64); /* vmovupd/ps */
+    } else {
+      x86_evex_mem(ctx, 1, wide, pp, 2, one, 0, 0x10, (SsaMemory){X_R11,X_RDX,1,0}, 64); /* vmovupd/ps zmm */
+      x86_evex_reg(ctx, 1, wide, pp, 2, one, one, 0x59, factor);                         /* vmulpd/ps zmm */
+      x86_evex_mem(ctx, 1, wide, pp, 2, two, 0, 0x10, (SsaMemory){X_R10,X_RDX,1,0}, 64); /* vmovupd/ps zmm */
+      x86_evex_reg(ctx, 1, wide, pp, 2, two, two, op, one);                              /* vaddpd/vsubpd zmm */
+      x86_evex_mem(ctx, 1, wide, pp, 2, two, 0, 0x11, (SsaMemory){X_R10,X_RDX,1,0}, 64); /* vmovupd/ps zmm */
+    }
     CODE(0x48,0x83,0xc2,0x40);                  /* add rdx, 64 */
   } else if (avx2) {
     unsigned pp = wide ? 1u : 0u;
-    x86_vex_mem(ctx, 1, false, pp, true, one, 0, 0x10, (SsaMemory){X_R11,X_RDX,1,0});   /* vmovupd/ps */
-    x86_vex_reg(ctx, 1, false, pp, true, one, one, 0x59, factor);                       /* vmulpd/ps */
-    x86_vex_mem(ctx, 1, false, pp, true, two, 0, 0x10, (SsaMemory){X_R10,X_RDX,1,0});   /* vmovupd/ps */
-    x86_vex_reg(ctx, 1, false, pp, true, two, two, op, one);                            /* vaddpd/vsubpd */
-    x86_vex_mem(ctx, 1, false, pp, true, two, 0, 0x11, (SsaMemory){X_R10,X_RDX,1,0});   /* vmovupd/ps */
+    if (ctx->fp_contract && ctx->fma) {
+      x86_vex_mem(ctx, 1, false, pp, true, two, 0, 0x10, (SsaMemory){X_R10,X_RDX,1,0});
+      x86_vex_mem(ctx, 2, wide, 1, true, two, factor, minus ? 0xbc : 0xb8, (SsaMemory){X_R11,X_RDX,1,0});
+      x86_vex_mem(ctx, 1, false, pp, true, two, 0, 0x11, (SsaMemory){X_R10,X_RDX,1,0});
+    } else {
+      x86_vex_mem(ctx, 1, false, pp, true, one, 0, 0x10, (SsaMemory){X_R11,X_RDX,1,0});   /* vmovupd/ps */
+      x86_vex_reg(ctx, 1, false, pp, true, one, one, 0x59, factor);                       /* vmulpd/ps */
+      x86_vex_mem(ctx, 1, false, pp, true, two, 0, 0x10, (SsaMemory){X_R10,X_RDX,1,0});   /* vmovupd/ps */
+      x86_vex_reg(ctx, 1, false, pp, true, two, two, op, one);                            /* vaddpd/vsubpd */
+      x86_vex_mem(ctx, 1, false, pp, true, two, 0, 0x11, (SsaMemory){X_R10,X_RDX,1,0});   /* vmovupd/ps */
+    }
     CODE(0x48,0x83,0xc2,0x20);                  /* add rdx, 32 */
   } else {
     x86_mem_op(ctx, -1, false, OP2(0x0f,0x10), one, (SsaMemory){X_R11,X_RDX,1,0}, false);
@@ -2743,18 +2756,18 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
       unsigned rc = ssa_get(e, v->c, SSA_XS3);
       bool f64 = v->cls == SC_F64;
       unsigned dr = d - X_XMM0, ar = ra - X_XMM0, br = rb - X_XMM0, cr = rc - X_XMM0;
+      int64_t mode = ssa_aux2(s, v); /* 0: a*b+c, 1: a*b-c, 2: c-a*b */
+      uint8_t op213 = mode == 1 ? 0xab : mode == 2 ? 0xad : 0xa9;
+      uint8_t op231 = mode == 1 ? 0xbb : mode == 2 ? 0xbd : 0xb9;
       if (d == ra) {
-        /* vfmadd213s{s,d} d, rb, rc  =>  d = d * rb + rc */
-        x86_vex_reg(ctx, 2, f64, 1, false, dr, br, 0xa9, cr);
+        x86_vex_reg(ctx, 2, f64, 1, false, dr, br, op213, cr);
       } else if (d == rb) {
-        /* vfmadd213s{s,d} d, ra, rc  =>  d = d * ra + rc */
-        x86_vex_reg(ctx, 2, f64, 1, false, dr, ar, 0xa9, cr);
+        x86_vex_reg(ctx, 2, f64, 1, false, dr, ar, op213, cr);
       } else if (d == rc) {
-        /* vfmadd231s{s,d} d, ra, rb  =>  d = ra * rb + d */
-        x86_vex_reg(ctx, 2, f64, 1, false, dr, ar, 0xb9, br);
+        x86_vex_reg(ctx, 2, f64, 1, false, dr, ar, op231, br);
       } else {
         x86_mov(ctx, d, ra);
-        x86_vex_reg(ctx, 2, f64, 1, false, dr, br, 0xa9, cr);
+        x86_vex_reg(ctx, 2, f64, 1, false, dr, br, op213, cr);
       }
       ssa_put(e, v, d);
       return;

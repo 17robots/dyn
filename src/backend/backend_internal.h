@@ -175,7 +175,7 @@ typedef struct BackendContext_t {
   bool vectorize, optimization_remarks;
   bool byte_fill; /* constant fills of global byte arrays become one fill */
   bool bmi2; /* Host-selected flag-preserving variable shifts. */
-  bool sse41, fma, avx2, avx512; /* Selected x86 scalar/vector extensions. */
+  bool sse41, fma, avx2, avx512, fp_contract; /* Selected x86/FP extensions. */
   bool rv64;
   bool rv32; /* RV32 pairs each 64-bit model register (rv32.inc) */
   bool t32; /* Thumb-2 (ARMv7E-M) with the same 32-bit model (t32.inc) */

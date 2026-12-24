@@ -64,7 +64,7 @@ typedef struct {
   bool reported;
 } DynWork;
 typedef struct {
-  bool native_cpu, remarks;
+  bool native_cpu, remarks, fp_contract;
   /* Debug builds with --check-overflow: + - * << and negation in the
      program's own modules panic on overflow instead of wrapping. */
   bool check_overflow;

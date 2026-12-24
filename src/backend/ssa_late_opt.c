@@ -1270,3 +1270,59 @@ void ssa_fuse(Ssa *s, const uint32_t *order, uint32_t n) {
     }
   }
 }
+/* Opt-in FP contraction (--fp-contract=fast): fuse same-block single-use
+   a * b + c, a * b - c, and c - a * b into hardware FMA (SO_MATH FMA with
+   aux2 = 0: a*b+c, 1: a*b-c, 2: c-a*b). */
+bool ssa_contract_fma(Ssa *s, const uint32_t *order, uint32_t n) {
+  const BackendContext *ctx = s->ctx;
+  if (!ctx->fp_contract || ctx->no_float) return false;
+  if (!ctx->fma && !ctx->a64 && !ctx->rv64) return false;
+  SsaMark mark = ssa_mark(s);
+  uint32_t *uses = ssa_temp_zero(s, (size_t)(s->value_count ? s->value_count : 1) * sizeof(uint32_t));
+  if (!uses) { ssa_rewind(s, mark); return false; }
+  for (uint32_t i = 0; i < n; ++i) {
+    SsaBlock *b = &s->blocks[order[i]];
+    SSA_FOR_VAL(s, b, vid) {
+      if (s->values[vid].dead) continue;
+      uint32_t oc = ssa_operands(s, (uint32_t)vid, ssa_slots, SSA_MAX_OPERANDS);
+      for (uint32_t j = 0; j < oc; ++j)
+        if (*ssa_slots[j] >= 0 && (uint32_t)*ssa_slots[j] < s->value_count) ++uses[*ssa_slots[j]];
+    }
+    int32_t ctrls[4] = {b->control, b->control2, b->control3, b->control4};
+    for (unsigned c = 0; c < 4; ++c)
+      if (ctrls[c] >= 0 && (uint32_t)ctrls[c] < s->value_count) ++uses[ctrls[c]];
+  }
+  unsigned contracted = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    uint32_t blk = order[i];
+    SsaBlock *b = &s->blocks[blk];
+    SSA_FOR_VAL(s, b, vid) {
+      SsaValue *v = &s->values[vid];
+      if (v->dead || (v->op != SO_FADD && v->op != SO_FSUB) || (v->cls != SC_F32 && v->cls != SC_F64)) continue;
+      int32_t a = ssa_resolve(s, v->a), rhs = ssa_resolve(s, v->b);
+      if (a < 0 || rhs < 0) continue;
+      int32_t mul_id = -1, addend = -1;
+      int64_t mode = 0; /* 0: a*b+c, 1: a*b-c, 2: c-a*b */
+      SsaValue *va = &s->values[a], *vb = &s->values[rhs];
+      if (va->op == SO_FMUL && !va->dead && va->cls == v->cls && va->block == blk && uses[a] == 1) {
+        mul_id = a; addend = rhs; mode = v->op == SO_FSUB ? 1 : 0;
+      } else if (vb->op == SO_FMUL && !vb->dead && vb->cls == v->cls && vb->block == blk && uses[rhs] == 1) {
+        mul_id = rhs; addend = a; mode = v->op == SO_FSUB ? 2 : 0;
+      }
+      if (mul_id < 0) continue;
+      SsaValue *mv = &s->values[mul_id];
+      int32_t ma = ssa_resolve(s, mv->a), mb = ssa_resolve(s, mv->b);
+      if (ma < 0 || mb < 0) continue;
+      v->op = SO_MATH;
+      v->a = ma; v->b = mb; v->c = addend;
+      ssa_set_aux(s, v, (int64_t)DYN_MATH_INTRINSIC_FMA);
+      ssa_set_aux2(s, v, mode);
+      mv->dead = true;
+      ++contracted;
+    }
+  }
+  ssa_rewind(s, mark);
+  if (contracted && ctx->optimization_remarks)
+    fprintf(stderr, "remark: %s: contracted %u float ops into FMA\n", s->f->name, contracted);
+  return contracted > 0;
+}

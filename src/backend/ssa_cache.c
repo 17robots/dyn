@@ -570,7 +570,8 @@ static uint64_t fn_cache_config_key(const BackendContext *ctx, const DynSource *
     fn_hash_u64(&h, opt->level);
     fn_hash_u64(&h, ((uint64_t)opt->native_cpu) | ((uint64_t)opt->check_overflow << 1) |
                         ((uint64_t)opt->check_memory << 2) | ((uint64_t)opt->region_stats << 3) |
-                        ((uint64_t)opt->race << 4) | ((uint64_t)opt->no_float << 5));
+                        ((uint64_t)opt->race << 4) | ((uint64_t)opt->no_float << 5) |
+                        ((uint64_t)opt->fp_contract << 6));
     fn_hash_str(&h, opt->cpu);
     fn_hash_str(&h, opt->features);
   }

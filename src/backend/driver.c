@@ -3140,6 +3140,8 @@ bool backend_object_target_mode(const DynSource *source, const DynIrProgram *ir,
                 dyn_cpu_has_feature(features, "+avx512f") &&
                 dyn_cpu_has_feature(features, "+avx512bw") &&
                 dyn_cpu_has_feature(features, "+avx512vl");
+  ctx->fp_contract = !debug && !ctx->no_float && source->context.optimization &&
+                     source->context.optimization->fp_contract;
   if (source->context.optimization && source->context.optimization->remarks &&
       source->context.optimization->native_cpu) {
     fprintf(stderr, "remark: independent CPU selection: ");

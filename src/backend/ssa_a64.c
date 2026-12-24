@@ -583,9 +583,15 @@ static void a64s_axpy(SsaEmit *e, SsaValue *v) {
   a64_word(ctx, 0xf100001fu | lanes << 10 | A_S3 << 5);
   size_t tail = a64s_later(ctx);
   a64_word(ctx, 0x3cc10400u | A_S2 << 5 | A_F1);
-  a64_word(ctx, (wide ? 0x6e60dc00u : 0x6e20dc00u) | A_F3 << 16 | A_F1 << 5 | A_F1); /* fmul */
-  a64_word(ctx, 0x3dc00000u | A_S1 << 5 | A_F2);
-  a64_word(ctx, (minus ? (wide ? 0x4ee0d400u : 0x4ea0d400u) : (wide ? 0x4e60d400u : 0x4e20d400u)) | A_F1 << 16 | A_F2 << 5 | A_F2);
+  if (ctx->fp_contract) {
+    a64_word(ctx, 0x3dc00000u | A_S1 << 5 | A_F2);
+    uint32_t fma_op = (minus ? 0x4ea0cc00u : 0x4e20cc00u) | (wide ? 1u << 22 : 0); /* fmls / fmla */
+    a64_word(ctx, fma_op | A_F3 << 16 | A_F1 << 5 | A_F2);
+  } else {
+    a64_word(ctx, (wide ? 0x6e60dc00u : 0x6e20dc00u) | A_F3 << 16 | A_F1 << 5 | A_F1); /* fmul */
+    a64_word(ctx, 0x3dc00000u | A_S1 << 5 | A_F2);
+    a64_word(ctx, (minus ? (wide ? 0x4ee0d400u : 0x4ea0d400u) : (wide ? 0x4e60d400u : 0x4e20d400u)) | A_F1 << 16 | A_F2 << 5 | A_F2);
+  }
   a64_word(ctx, 0x3c810400u | A_S1 << 5 | A_F2);
   a64_word(ctx, 0xd1000000u | lanes << 10 | A_S3 << 5 | A_S3);
   a64_word(ctx, 0x14000000u | (uint32_t)(((int64_t)loop - (int64_t)ctx->text.n) / 4 & 0x3ffffff));
@@ -1192,7 +1198,9 @@ void a64s_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
     if (ssa_aux(s, v) == DYN_MATH_INTRINSIC_FMA) {
       unsigned rb = a64s_v(a64s_get(e, v->b, X_XMM0 + A_F2));
       unsigned rc = a64s_v(a64s_get(e, v->c, X_XMM0 + A_F3));
-      a64_word(ctx, (f32 ? 0x1f000000u : 0x1f400000u) | rb << 16 | rc << 10 | ra << 5 | a64s_v(d));
+      int64_t mode = ssa_aux2(s, v); /* 0: fmadd (a*b+c), 1: fnmsub (a*b-c), 2: fmsub (c-a*b) */
+      uint32_t base = (f32 ? 0x1f000000u : 0x1f400000u) | (mode == 1 ? 0x00208000u : mode == 2 ? 0x00008000u : 0u);
+      a64_word(ctx, base | rb << 16 | rc << 10 | ra << 5 | a64s_v(d));
     } else {
       uint32_t opcode = ssa_aux(s, v) == DYN_MATH_INTRINSIC_SQRT ? 0x1e61c000u :
                         ssa_aux(s, v) == DYN_MATH_INTRINSIC_FLOOR ? 0x1e654000u :

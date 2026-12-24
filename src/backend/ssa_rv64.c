@@ -419,7 +419,9 @@ void rvs_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
     if (ssa_aux(s, v) == DYN_MATH_INTRINSIC_FMA) {
       unsigned rb = rvs_f(rvs_get(e, v->b, X_XMM0 + R_F2));
       unsigned rc = rvs_f(rvs_get(e, v->c, X_XMM0 + R_F3));
-      word(ctx, 0x43u | rvs_f(d) << 7 | 7u << 12 | ra << 15 | rb << 20 |
+      int64_t mode = ssa_aux2(s, v); /* 0: fmadd (a*b+c), 1: fmsub (a*b-c), 2: fnmsub (c-a*b) */
+      uint32_t opc = mode == 1 ? 0x47u : mode == 2 ? 0x4bu : 0x43u;
+      word(ctx, opc | rvs_f(d) << 7 | 7u << 12 | ra << 15 | rb << 20 |
               (v->cls == SC_F32 ? 0u : 1u) << 25 | rc << 27);
     } else if (ssa_aux(s, v) == DYN_MATH_INTRINSIC_SQRT)
       rv_r(ctx, 0x53, rvs_f(d), ra, 0, 7, v->cls == SC_F32 ? 0x2c : 0x2d);

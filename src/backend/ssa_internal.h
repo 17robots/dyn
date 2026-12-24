@@ -963,6 +963,7 @@ void ssa_destination(SsaEmit *e, SsaMove *m, int32_t id);
 bool ssa_drop_extensions(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n);
 void ssa_fuse(Ssa *s, const uint32_t *order, uint32_t n);
+bool ssa_contract_fma(Ssa *s, const uint32_t *order, uint32_t n);
 unsigned ssa_get(SsaEmit *e, int32_t id, unsigned scratch);
 void ssa_late_lea(Ssa *s, const uint32_t *order, uint32_t n);
 void ssa_narrow32(Ssa *s, const uint32_t *order, uint32_t n);

@@ -697,6 +697,7 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
   ssa_drop_extensions(s, order, n);
   if (!opt_o1 && !ctx->debug_mode && !ctx->dwarf && !ctx->rv32 && !ctx->t32 && s->region_count && ssa_pass_on("compact_frame"))
     ssa_compact_frame(s, order, n);
+  if (!opt_o1 && ctx->fp_contract && ssa_contract_fma(s, order, n)) ssa_dce(s, order, n);
   ssa_fuse(s, order, n);
   ssa_check_invariants(s, order, n, "pre-regalloc");
   if (s->has_loops) ssa_loop_depths(s, order, n);

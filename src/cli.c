@@ -126,7 +126,7 @@ void dyn_cli_help(const char *command) {
       "  --target <name>  (e.g. x86_64-linux, aarch64-macos, x86_64-windows, wasm32-wasi, riscv64-none)\n"
       "  --targets <a,b,...>  --all-targets  (check and fix: once per target, so every target's #target files are seen)\n"
       "  --jobs <1..256>  --max-work <positive frontend work units>\n"
-      "  --cpu <generic|native>  --opt-level <1|2|3>  --opt-remarks\n"
+      "  --cpu <generic|native>  --opt-level <1|2|3>  --fp-contract=<off|fast>  --opt-remarks\n"
       "  --no-check-overflow  (let + - * << and negation wrap; by default overflow panics in debug and release)\n"
       "  --check-memory  (rewound and released arena memory and the address-taken locals of a returned call fault and are never reused, poison, thread affinity, unreleased arenas reported)\n"
       "  --race  (instrument shared memory reads/writes for dynamic data-race detection)\n"
@@ -167,7 +167,8 @@ static bool dyn_cli_script(const char *word) {
 static bool is_run_compiler_option(const char *a) {
   static const char *const opts[] = {
     "--target", "--link", "--diagnostics", "--jobs", "--max-work",
-    "--cpu", "--opt-level", "--sample-profile", "--profile-generate", "--profile-use",
+    "--cpu", "--opt-level", "--fp-contract", "--fp-contract=fast", "--fp-contract=off",
+    "--sample-profile", "--profile-generate", "--profile-use",
     "--board", "--runtime", "--linker-script", "--opt-remarks",
     "--emit-ir", "--emit-object", "--emit-asm", "--no-link", "--shared", "--pie", "--no-pie",
     "--no-check-overflow", "--no-float", "--check-memory",
@@ -293,6 +294,16 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       } else o->link_inputs[o->link_input_count++] = argv[i];
     } else if (strcmp(a, "--opt-remarks") == 0) {
       o->optimization.remarks = true;
+    } else if (strcmp(a, "--fp-contract=fast") == 0) {
+      o->optimization.fp_contract = true;
+    } else if (strcmp(a, "--fp-contract=off") == 0) {
+      o->optimization.fp_contract = false;
+    } else if (strcmp(a, "--fp-contract") == 0) {
+      if (++i >= argc || (strcmp(argv[i], "fast") && strcmp(argv[i], "off"))) {
+        fprintf(stderr, "error: --fp-contract accepts off or fast\n");
+        return 2;
+      }
+      o->optimization.fp_contract = !strcmp(argv[i], "fast");
     } else if (strcmp(a, "--no-check-overflow") == 0) {
       o->no_check_overflow = true;
     } else if (strcmp(a, "--all-targets") == 0) {
