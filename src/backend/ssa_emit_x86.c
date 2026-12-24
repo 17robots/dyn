@@ -419,6 +419,24 @@ static uint32_t ssa_landing(SsaEmit *e, uint32_t b) {
   }
   return b;
 }
+static bool a64_can_short(SsaEmit *e, uint32_t block, int64_t limit) {
+  block = ssa_landing(e, block);
+  if (!e->measured_blocks || e->jump_count >= e->measured_jump_count) return false;
+  if (e->cold_block && e->cold_block[e->cur_block] != e->cold_block[block]) return false;
+  int64_t distance = (int64_t)e->measured_blocks[block] - (int64_t)e->measured_jumps[e->jump_count];
+  return distance > -limit && distance < limit;
+}
+static void a64_emit_short_branch(SsaEmit *e, uint32_t ins_word, uint32_t block) {
+  block = ssa_landing(e, block);
+  size_t at = e->ctx->text.n;
+  a64_word(e->ctx, ins_word);
+  e->jumps = ssa_grow(e->s, e->jumps, &e->jump_capacity, e->jump_count + 1, sizeof(*e->jumps));
+  if (!e->s->failed) {
+    e->jumps[e->jump_count].at = at;
+    e->jumps[e->jump_count].block = block;
+    e->jumps[e->jump_count++].short_branch = true;
+  }
+}
 static void ssa_jump_to(SsaEmit *e, int condition, uint32_t block) {
   BackendContext *ctx = e->ctx;
   block = ssa_landing(e, block);
@@ -3288,13 +3306,13 @@ static bool ssa_frame_escapes(Ssa *s, const uint32_t *order, uint32_t n) {
   ssa_rewind(s, mark);
   return escapes;
 }
-/* Returns the value id within `block` of a direct x86-64 SysV SO_CALL
-   eligible for sibling tail-call optimization, or -1 if none. */
+/* Returns the value id within `block` of a direct ELF SO_CALL (x86-64 SysV,
+   AArch64 Linux, or RV64 Linux) eligible for sibling tail-call optimization, or -1. */
 static int32_t ssa_find_sibling_tail_call(SsaEmit *e, const SsaBlock *block) {
   Ssa *s = e->s; BackendContext *ctx = e->ctx;
   if (block->kind != SB_RETURN || !block->val_count ||
       ctx->debug_mode || ctx->dwarf || ctx->trace_table ||
-      ctx->win64 || ctx->darwin || ctx->a64 || ctx->rv64 || ctx->rv32 || ctx->t32 ||
+      ctx->win64 || ctx->winarm64 || ctx->darwin || ctx->rv32 || ctx->t32 ||
       ctx->bare_stack_limit || ctx->bare_stack_checks ||
       e->has_avx2 || e->frame_escapes || s->x87_offset ||
       !s->f || s->f->is_main || abi_memory(ctx, s->ir, s->f->return_type))
@@ -3366,6 +3384,55 @@ static void ssa_emit_sibling_tail_call(SsaEmit *e, int32_t call_id) {
     moves[count++] = m;
   }
   ssa_parallel(e, moves, count);
+  if (ctx->rv64) {
+    unsigned k = 0;
+    for (unsigned r = 0; r < 32; ++r)
+      if (e->alloc->used_callee >> r & 1)
+        rvs_slot_access(ctx, false, r, (SsaMemory){8, -1, 1, (int32_t)(e->save_base - 8 * k++)});
+    if (s->has_canary) {
+      size_t at = canary_emit_check(ctx);
+      e->canary_fails = ssa_grow(s, e->canary_fails, &e->canary_fail_capacity, e->canary_fail_count + 1, sizeof(*e->canary_fails));
+      if (!s->failed) e->canary_fails[e->canary_fail_count++] = at;
+    }
+    rv_move(ctx, 2, 8);
+    rv_memory(ctx, false, 8, 2, 0, 3, false); rv_memory(ctx, false, 1, 2, 8, 3, false);
+    rv_i(ctx, 0x13, 2, 2, 16, 0);
+    be_relocate(ctx, (unsigned)ssa_aux(s, v), 19 /* R_RISCV_CALL_PLT */, 0);
+    word(ctx, 0x00000317u);      /* auipc t1, sym */
+    rv_i(ctx, 0x67, 0, 6, 0, 0); /* jalr x0, 0(t1) */
+    return;
+  }
+  if (ctx->a64) {
+    unsigned regs[32], rc = 0;
+    for (unsigned r = 0; r < 32; ++r)
+      if (e->alloc->used_callee >> r & 1) regs[rc++] = r;
+    for (unsigned j = 0; j < rc; ) {
+      int32_t off0 = (int32_t)(e->save_base - 8 * j);
+      if (j + 1 < rc) {
+        int32_t off1 = (int32_t)(e->save_base - 8 * (j + 1));
+        if (off1 >= -512 && off1 <= 504 && !(off1 & 7)) {
+          uint32_t imm7 = ((uint32_t)(off1 / 8)) & 0x7fu;
+          a64_word(ctx, 0xa9400000u | imm7 << 15 | regs[j] << 10 | A64_FP << 5 | regs[j + 1]); /* ldp */
+          j += 2;
+          continue;
+        }
+      }
+      a64s_slot_access(ctx, false, regs[j], (SsaMemory){A64_FP, -1, 1, off0});
+      ++j;
+    }
+    if (s->has_canary) {
+      size_t at = canary_emit_check(ctx);
+      e->canary_fails = ssa_grow(s, e->canary_fails, &e->canary_fail_capacity, e->canary_fail_count + 1, sizeof(*e->canary_fails));
+      if (!s->failed) e->canary_fails[e->canary_fail_count++] = at;
+    }
+    if (!e->omit_fp) {
+      a64_word(ctx, 0x910003bfu); /* mov sp, x29 */
+      a64_word(ctx, 0xa8c17bfdu); /* ldp x29, x30, [sp], #16 */
+    }
+    be_relocate(ctx, (unsigned)ssa_aux(s, v), 282 /* R_AARCH64_JUMP26 */, 0);
+    a64_word(ctx, 0x14000000u); /* b sym */
+    return;
+  }
   unsigned k = 0;
   for (unsigned r = 0; r < 16; ++r) {
     if (!(e->alloc->used_callee >> r & 1)) continue;
@@ -4836,6 +4903,24 @@ bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
         x86_reg_op(ctx, -1, false, OP1(0xf6), 0, ssa_get(e, c->a, X_R11), true);
         byte(ctx, 1);
         cond = CC_NE;
+      } else if (c->fused && c->op == SO_AND && ctx->a64) {
+        uint64_t mask = 0;
+        int32_t x = ssa_is_const(s, c->b, &mask) ? c->a : (ssa_is_const(s, c->a, &mask), c->b);
+        unsigned bit = (unsigned)__builtin_ctzll(mask);
+        unsigned rx = a64s_get(e, x, A_S1);
+        uint32_t branch_target = SSA_NEXT(block->succ[0]) ? block->succ[1] : block->succ[0];
+        bool take_nz = !SSA_NEXT(block->succ[0]);
+        if (a64_can_short(e, branch_target, 30000)) {
+          uint32_t b5 = (bit >> 5) & 1u, b40 = bit & 31u;
+          uint32_t ins = (b5 << 31) | (take_nz ? 0x37000000u : 0x36000000u) | (b40 << 19) | rx;
+          a64_emit_short_branch(e, ins, branch_target);
+          if (!SSA_NEXT(block->succ[0]) && !SSA_NEXT(block->succ[1])) ssa_jump_to(e, -1, block->succ[1]);
+          if (loc_tracker.active) ssa_loc_flush(e, &loc_tracker, ctx->text.n);
+          continue;
+        }
+        unsigned immr = (64u - bit) & 63u;
+        a64_word(ctx, 0xf240001fu | (immr << 16) | (rx << 5)); /* tst x, #(1<<bit) */
+        cond = CC_NE;
       } else if (c->fused && c->op == SO_AND) {
         int32_t x = -1, imm = 0;
         if (ssa_imm32(s, c->b, &imm) && imm >= 0) x = c->a;
@@ -4854,11 +4939,61 @@ bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
           x86_reg_op(ctx, -1, !c->w32, OP1(0x85), rb, ra, false);
           cond = CC_NE;
         }
-      } else if (c->fused) cond = ctx->a64 ? a64s_compare(e, c->a, c->b, (Cond)c->cond, c->w32) : ctx->rv64 ? rvs_compare(e, c->a, c->b, (Cond)c->cond)
+      } else if (c->fused && ctx->a64) {
+        uint64_t zero = 0;
+        bool is_eq_zero = (c->cond == CC_E || c->cond == CC_NE) &&
+                          ((ssa_is_const(s, c->b, &zero) && !zero) ||
+                           (ssa_is_const(s, c->a, &zero) && !zero));
+        if (is_eq_zero) {
+          int32_t x = (ssa_is_const(s, c->b, &zero) && !zero) ? c->a : c->b;
+          uint32_t branch_target = SSA_NEXT(block->succ[0]) ? block->succ[1] : block->succ[0];
+          bool take_nz = (c->cond == CC_NE) ^ SSA_NEXT(block->succ[0]);
+          if (x >= 0 && s->values[x].op == SO_AND && s->values[x].fused) {
+            SsaValue *m = &s->values[x];
+            uint64_t mask = 0;
+            int32_t mx = ssa_is_const(s, m->b, &mask) ? m->a : (ssa_is_const(s, m->a, &mask), m->b);
+            unsigned bit = (unsigned)__builtin_ctzll(mask);
+            unsigned rx = a64s_get(e, mx, A_S1);
+            if (a64_can_short(e, branch_target, 30000)) {
+              uint32_t b5 = (bit >> 5) & 1u, b40 = bit & 31u;
+              uint32_t ins = (b5 << 31) | (take_nz ? 0x37000000u : 0x36000000u) | (b40 << 19) | rx;
+              a64_emit_short_branch(e, ins, branch_target);
+              if (!SSA_NEXT(block->succ[0]) && !SSA_NEXT(block->succ[1])) ssa_jump_to(e, -1, block->succ[1]);
+              if (loc_tracker.active) ssa_loc_flush(e, &loc_tracker, ctx->text.n);
+              continue;
+            }
+            unsigned immr = (64u - bit) & 63u;
+            a64_word(ctx, 0xf240001fu | (immr << 16) | (rx << 5)); /* tst x, #(1<<bit) */
+            cond = (Cond)c->cond;
+          } else if (a64_can_short(e, branch_target, 1 << 20)) {
+            unsigned rx = a64s_get(e, x, A_S1);
+            uint32_t sf = c->w32 ? 0u : 0x80000000u;
+            uint32_t ins = sf | (take_nz ? 0x35000000u : 0x34000000u) | rx; /* cbnz / cbz */
+            a64_emit_short_branch(e, ins, branch_target);
+            if (!SSA_NEXT(block->succ[0]) && !SSA_NEXT(block->succ[1])) ssa_jump_to(e, -1, block->succ[1]);
+            if (loc_tracker.active) ssa_loc_flush(e, &loc_tracker, ctx->text.n);
+            continue;
+          } else {
+            cond = a64s_compare(e, c->a, c->b, (Cond)c->cond, c->w32);
+          }
+        } else {
+          cond = a64s_compare(e, c->a, c->b, (Cond)c->cond, c->w32);
+        }
+      } else if (c->fused) cond = ctx->rv64 ? rvs_compare(e, c->a, c->b, (Cond)c->cond)
                            : ssa_compare_values(e, c->a, c->b, (Cond)c->cond, c->w32);
       else if (ctx->rv64) { e->rv_a = rvs_get(e, block->control, R_S1); e->rv_b = 0; cond = CC_NE; }
       else if (ctx->a64) {
-        a64_word(ctx, 0xf100001fu | a64s_get(e, block->control, A_S1) << 5);
+        unsigned rx = a64s_get(e, block->control, A_S1);
+        uint32_t branch_target = SSA_NEXT(block->succ[0]) ? block->succ[1] : block->succ[0];
+        bool take_nz = !SSA_NEXT(block->succ[0]);
+        if (a64_can_short(e, branch_target, 1 << 20)) {
+          uint32_t ins = 0x80000000u | (take_nz ? 0x35000000u : 0x34000000u) | rx; /* cbnz / cbz */
+          a64_emit_short_branch(e, ins, branch_target);
+          if (!SSA_NEXT(block->succ[0]) && !SSA_NEXT(block->succ[1])) ssa_jump_to(e, -1, block->succ[1]);
+          if (loc_tracker.active) ssa_loc_flush(e, &loc_tracker, ctx->text.n);
+          continue;
+        }
+        a64_word(ctx, 0xf100001fu | rx << 5);
         cond = CC_NE;
       } else {
         unsigned r = ssa_get(e, block->control, X_R11);
@@ -5040,10 +5175,15 @@ bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
     if (e->jumps[i].short_branch && ctx->rv64) { rvs_patch_near(ctx, at, target); continue; }
     if (e->jumps[i].short_branch && ctx->a64) {
       int64_t delta = ((int64_t)target - (int64_t)at) / 4;
-      if (delta >= (1 << 18) || delta < -(1 << 18)) { ctx->text.failed = true; continue; }
-      patch_word(ctx, at, (uint32_t)ctx->text.data[at] | (uint32_t)ctx->text.data[at + 1] << 8 |
-                          (uint32_t)ctx->text.data[at + 2] << 16 | (uint32_t)ctx->text.data[at + 3] << 24 |
-                          ((uint32_t)delta & 0x7ffff) << 5);
+      uint32_t ins = (uint32_t)ctx->text.data[at] | (uint32_t)ctx->text.data[at + 1] << 8 |
+                     (uint32_t)ctx->text.data[at + 2] << 16 | (uint32_t)ctx->text.data[at + 3] << 24;
+      if ((ins & 0x7e000000u) == 0x36000000u) { /* tbz / tbnz (imm14) */
+        if (delta >= (1 << 13) || delta < -(1 << 13)) { ctx->text.failed = true; continue; }
+        patch_word(ctx, at, ins | ((uint32_t)delta & 0x3fffu) << 5);
+      } else { /* b.cc / cbz / cbnz (imm19) */
+        if (delta >= (1 << 18) || delta < -(1 << 18)) { ctx->text.failed = true; continue; }
+        patch_word(ctx, at, ins | ((uint32_t)delta & 0x7ffffu) << 5);
+      }
       continue;
     }
     if (e->jumps[i].short_branch) {

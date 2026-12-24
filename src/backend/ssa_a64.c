@@ -182,6 +182,17 @@ Cond a64s_compare(SsaEmit *e, int32_t a, int32_t b, Cond cond, bool w32) {
   Ssa *s = e->s; BackendContext *ctx = e->ctx;
   uint64_t c;
   if (ssa_is_const(s, a, &c) && !ssa_is_const(s, b, &c)) { int32_t t = a; a = b; b = t; cond = ssa_swap(cond); }
+  if ((cond == CC_E || cond == CC_NE) && ssa_is_const(s, b, &c) && !c &&
+      a >= 0 && s->values[a].op == SO_AND && s->values[a].fused) {
+    SsaValue *m = &s->values[a];
+    uint64_t mask = 0;
+    int32_t mx = ssa_is_const(s, m->b, &mask) ? m->a : (ssa_is_const(s, m->a, &mask), m->b);
+    unsigned bit = (unsigned)__builtin_ctzll(mask);
+    unsigned rx = a64s_get(e, mx, A_S1);
+    unsigned immr = (64u - bit) & 63u;
+    a64_word(ctx, 0xf240001fu | (immr << 16) | (rx << 5)); /* tst x, #(1<<bit) */
+    return cond;
+  }
   unsigned ra = a64s_get(e, a, A_S1);
   uint32_t wmask = w32 ? ~0x80000000u : ~0u;
   if (ssa_is_const(s, b, &c) && c < 4096) { a64_word(ctx, (0xf100001fu & wmask) | (uint32_t)c << 10 | ra << 5); return cond; }
@@ -1028,6 +1039,7 @@ void a64s_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
     a64s_binary(e, v, v->op == SO_ADD ? 0x8b000000u : 0xcb000000u);
     return;
   case SO_AND: case SO_OR: case SO_XOR: {
+    if (v->op == SO_AND && v->fused) return;
     uint64_t mask = 0;
     if (!v->w32 && ssa_is_const(s, v->b, &mask) && mask != 0 && mask != UINT64_MAX) {
       uint64_t starts = mask & ~((mask << 1) | (mask >> 63));

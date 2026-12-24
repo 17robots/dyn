@@ -401,6 +401,41 @@ void rvs_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
     rvs_extend(ctx, d, rvs_get(e, v->a, R_S1), (unsigned)ssa_aux(s, v), ssa_aux2(s, v) != 0);
     rvs_put(e, v, d);
     return;
+  case SO_SELECT: {
+    unsigned rc = rvs_get(e, v->a, R_S1);
+    d = rvs_target(e, v);
+    if (ssa_float_class(v->cls)) {
+      unsigned rt = rvs_f(rvs_get(e, v->b, X_XMM0 + R_F1));
+      unsigned rf = rvs_f(rvs_get(e, v->c, X_XMM0 + R_F2));
+      unsigned df = rvs_f(d);
+      if (rt != rf) {
+        if (df == rf) {
+          word(ctx, rvs_b_type(rc, 0, 0, 8)); /* beq rc, x0, +8 */
+          rv_r(ctx, 0x53, df, rt, rt, 0, v->cls == SC_F32 ? 0x10 : 0x11);
+        } else {
+          if (df != rt) rv_r(ctx, 0x53, df, rt, rt, 0, v->cls == SC_F32 ? 0x10 : 0x11);
+          word(ctx, rvs_b_type(rc, 0, 1, 8)); /* bne rc, x0, +8 */
+          rv_r(ctx, 0x53, df, rf, rf, 0, v->cls == SC_F32 ? 0x10 : 0x11);
+        }
+      }
+    } else {
+      unsigned rt = rvs_get(e, v->b, R_S2);
+      unsigned rf = rvs_get(e, v->c, R_S3);
+      if (rt != rf) {
+        if (rc == d) { rv_move(ctx, R_S4, rc); rc = R_S4; }
+        if (d == rf) {
+          word(ctx, rvs_b_type(rc, 0, 0, 8)); /* beq rc, x0, +8 */
+          rv_move(ctx, d, rt);
+        } else {
+          if (d != rt) rv_move(ctx, d, rt);
+          word(ctx, rvs_b_type(rc, 0, 1, 8)); /* bne rc, x0, +8 */
+          rv_move(ctx, d, rf);
+        }
+      }
+    }
+    rvs_put(e, v, d);
+    return;
+  }
   case SO_CMP: {
     if (v->fused) return;
     Cond cond = (Cond)v->cond;

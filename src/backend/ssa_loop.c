@@ -2887,7 +2887,7 @@ static bool ssa_promote_loop_mem(Ssa *s, const uint32_t *order, uint32_t n, uint
    once on the loop-exit edge (which fails iff `len < limit` and `idx` reached `len`). */
 static bool ssa_hoist_bounds_min(Ssa *s, uint32_t header, uint32_t entry,
                                  const uint32_t *stamp, uint32_t mark) {
-  if (s->ctx->debug_mode || s->ctx->rv64 || s->ctx->rv32 || s->ctx->t32 || !ssa_pass_on("hoist_checks")) return false;
+  if (s->ctx->debug_mode || s->ctx->rv32 || s->ctx->t32 || !ssa_pass_on("hoist_checks")) return false;
   if (s->blocks[entry].kind != SB_PLAIN) return false;
   SsaBlock *h = &s->blocks[header];
   if (h->kind != SB_IF || h->control < 0) return false;

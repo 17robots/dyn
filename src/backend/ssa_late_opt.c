@@ -1014,11 +1014,10 @@ void ssa_fuse(Ssa *s, const uint32_t *order, uint32_t n) {
       c->fused = true;
     }
   }
-  /* x86-64: when a SO_CMP is shared solely across 2..4 SB_IF branches (e.g. GVN
-     merged identical guard compares from adjacent inlined calls), clone it into
-     each branch so every branch emits one macro-fused `cmp; jcc` instead of
-     `cmp; setcc; movzbl; test; jcc` + `test; jcc`. */
-  if (!s->ctx->a64 && !s->ctx->rv64 && !s->ctx->rv32 && !s->ctx->t32) {
+  /* When a SO_CMP is shared solely across 2..4 SB_IF branches (e.g. GVN merged
+     identical guard compares from adjacent inlined calls), clone it into each
+     branch so every branch emits a fused compare-and-branch. */
+  if (!s->ctx->rv32 && !s->ctx->t32) {
     for (uint32_t i = 0; i < n && !s->failed; ++i) {
       SsaBlock *block = &s->blocks[order[i]];
       if (block->kind != SB_IF || block->control < 0) continue;
@@ -1065,8 +1064,14 @@ void ssa_fuse(Ssa *s, const uint32_t *order, uint32_t n) {
        test. Equality keeps the materialized form. */
     bool float_branch = v->op == SO_FCMP && !s->ctx->a64 && !s->ctx->rv64 && !s->ctx->rv32 && !s->ctx->t32 &&
                         ssa_aux(s, v) >= 2 && ssa_aux(s, v) <= 5;
-    bool and_branch = v->op == SO_AND && v->cls == SC_INT && !s->ctx->a64 && !s->ctx->rv64 && !s->ctx->rv32 &&
+    bool and_branch = v->op == SO_AND && v->cls == SC_INT && !s->ctx->rv64 && !s->ctx->rv32 &&
                       !s->ctx->t32 && ssa_pass_on("and_test") && v->a >= 0 && v->b >= 0;
+    if (and_branch && s->ctx->a64) {
+      uint64_t mask = 0;
+      bool single_bit = (ssa_is_const(s, v->b, &mask) || ssa_is_const(s, v->a, &mask)) &&
+                        mask != 0 && (mask & (mask - 1)) == 0;
+      if (!single_bit) and_branch = false;
+    }
     bool bool_ext_branch = v->op == SO_EXT && ssa_aux(s, v) == 1 && v->cls == SC_INT && !s->ctx->a64 && !s->ctx->rv64 &&
                            !s->ctx->rv32 && !s->ctx->t32 && ssa_pass_on("and_test") && v->a >= 0;
     if ((v->op != SO_CMP && !float_branch && !and_branch && !bool_ext_branch) || ssa_uses(s, (uint32_t)block->control) != 1) continue;
@@ -1094,6 +1099,33 @@ void ssa_fuse(Ssa *s, const uint32_t *order, uint32_t n) {
         ssa_block_unlink(s, order[i], (uint32_t)block->control);
         ssa_block_append(s, order[i], (uint32_t)block->control);
       }
+    }
+  }
+  /* AArch64: `(x & (1 << k)) == 0` / `!= 0` in a fused branch becomes one
+     `tbz`/`tbnz` (or `tst; b.cc` when far) when nothing else reads the and. */
+  if (s->ctx->a64 && ssa_pass_on("and_test")) {
+    for (uint32_t i = 0; i < n; ++i) {
+      SsaBlock *block = &s->blocks[order[i]];
+      if (block->kind != SB_IF || block->control < 0) continue;
+      SsaValue *c = &s->values[block->control];
+      if (c->dead || !c->fused || c->op != SO_CMP || (c->cond != CC_E && c->cond != CC_NE) ||
+          c->a < 0 || c->b < 0)
+        continue;
+      uint64_t zero;
+      int32_t and_id = ssa_is_const(s, c->b, &zero) && !zero ? c->a : ssa_is_const(s, c->a, &zero) && !zero ? c->b : -1;
+      if (and_id < 0) continue;
+      SsaValue *m = &s->values[and_id];
+      uint64_t mask = 0;
+      if (m->op != SO_AND || m->dead || m->fused || ssa_uses(s, (uint32_t)and_id) != 1 || m->cls != SC_INT ||
+          m->block != order[i] || m->a < 0 || m->b < 0 ||
+          !((ssa_is_const(s, m->b, &mask) || ssa_is_const(s, m->a, &mask)) &&
+            mask != 0 && (mask & (mask - 1)) == 0))
+        continue;
+      if (s->val_links[block->control].prev != and_id) {
+        ssa_block_unlink(s, order[i], (uint32_t)and_id);
+        ssa_block_insert_before(s, order[i], block->control, (uint32_t)and_id);
+      }
+      m->fused = true;
     }
   }
   /* x86-64: `(x & mask) == 0` or `!= 0`, as alignment checks and flag
