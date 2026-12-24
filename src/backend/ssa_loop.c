@@ -865,6 +865,7 @@ typedef struct {
   uint8_t cls; uint32_t bytes;
   bool integer; /* i32/u32 lanes: wrapping, so only low 32 bits matter */
   bool avx2;    /* x86-64 AVX2: 256-bit YMM lanes (32 / bytes) */
+  bool avx512;  /* x86-64 AVX-512: 512-bit ZMM lanes (64 / bytes) */
   bool u27_guard; /* 64-bit int: guard all loads in [0, 2^27) for exact 32-bit mul/rem & no overflow */
   uint64_t max_val[VP_MAX_OPS]; /* upper bound under u27_guard */
   /* The loop counter the test reads, and an address index stepping with it
@@ -1661,10 +1662,19 @@ bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
       j += 2;
     }
     if (!ok || !any_work || !vp_registers(&p)) continue;
-    /* Upgrade to 256-bit AVX2 on x86-64 when all strides are 1x or 2x element
-       size (for float sums, require contiguous 1x stride so lane order matches
-       scalar accumulation exactly), and no 4-lane VP_INDEX. */
-    if (ctx->avx2 && !ctx->a64 && !ctx->rv64) {
+    /* Upgrade to 512-bit AVX-512 (contiguous 1x strides, no u27_guard) or
+       256-bit AVX2 (1x or 2x strides) on x86-64. */
+    if (ctx->avx512 && !ctx->a64 && !ctx->rv64 && !p.u27_guard) {
+      bool can_avx512 = true;
+      for (uint32_t k = 0; k < p.base_count && can_avx512; ++k)
+        if (p.strides[k] != p.bytes) can_avx512 = false;
+      for (uint32_t j = 0; j < p.op_count && can_avx512; ++j)
+        if (p.ops[j].op == VP_INDEX || p.ops[j].op == VP_LANES || p.ops[j].op == VP_STORE2 ||
+            p.ops[j].op == VP_STORE3)
+          can_avx512 = false;
+      if (can_avx512) p.avx512 = true;
+    }
+    if (!p.avx512 && ctx->avx2 && !ctx->a64 && !ctx->rv64) {
       bool float_sum = p.sum_count > 0 && !p.integer;
       bool can_avx2 = true;
       for (uint32_t k = 0; k < p.base_count && can_avx2; ++k) {
@@ -1727,7 +1737,8 @@ bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
     uint32_t count = VP_HEADER;
     for (uint32_t k = 0; k < p.base_count; ++k) { words[4 + k] = p.strides[k]; words[12 + k] = p.scales[k]; }
     words[16] = (uint32_t)p.step; words[17] = (uint32_t)p.primary_step;
-    words[18] = p.bytes | ((uint32_t)p.integer << 8) | ((uint32_t)p.avx2 << 9) | ((uint32_t)p.u27_guard << 10);
+    words[18] = p.bytes | ((uint32_t)p.integer << 8) | ((uint32_t)p.avx2 << 9) |
+                ((uint32_t)p.u27_guard << 10) | ((uint32_t)p.avx512 << 11);
     for (uint32_t j = 0; j < p.op_count; ++j) {
       VpOp *o = &p.ops[j];
       if (!o->op) continue;
@@ -1764,8 +1775,8 @@ bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
     ++s->vectorized;
     if (ctx->optimization_remarks)
       fprintf(stderr, "remark: %s: vectorized %s%u loop (%u lanes%s, %u ops, %u arrays)\n", s->f->name,
-              p.integer ? "i" : "f", 8 * p.bytes, (p.avx2 ? 32u : 16u) / p.bytes, p.avx2 ? " avx2" : "",
-              words[3], p.base_count);
+              p.integer ? "i" : "f", 8 * p.bytes, (p.avx512 ? 64u : p.avx2 ? 32u : 16u) / p.bytes,
+              p.avx512 ? " avx512" : p.avx2 ? " avx2" : "", words[3], p.base_count);
   }
   return changed;
 }
@@ -4015,5 +4026,361 @@ void ssa_compact_frame(Ssa *s, const uint32_t *order, uint32_t n) {
     if (used[r]) s->regions[r].offset = 0u - p_end[r];
   s->frame = (uint32_t)new_frame;
   ssa_rewind(s, mark);
+}
+
+/* Runtime 4x scalar loop unrolling for compact single-body counted inner loops
+   that were not vectorized (e.g. hash accumulators, sieves, byte scanners).
+   Inserts a guarded 4x unrolled pre-loop feeding into the untouched scalar loop
+   as its epilogue, preserving exact trap/overflow semantics and CFG dominance. */
+static bool ssa_unroll_ok_op(const Ssa *s, const SsaValue *v) {
+  if (ssa_val_count(s, v) > 0) return false;
+  switch (v->op) {
+  case SO_PHI: case SO_CALL: case SO_VLOOP: case SO_AXPY:
+  case SO_SVECTOR: case SO_ASM: case SO_TRAP: case SO_COPYMEM: case SO_COPYN:
+  case SO_FILLMEM: case SO_ZEROMEM: case SO_DIV: case SO_REM:
+  case SO_FDIV: case SO_MATH:
+    return false;
+  default:
+    return true;
+  }
+}
+
+static int32_t ssa_unroll_emit(Ssa *s, uint32_t block, SsaOp op, uint8_t cls,
+                               int32_t a, int32_t b, int32_t c, int64_t aux, int64_t aux2) {
+  int32_t v = ssa_value(s, block, op, cls, a, b, c, aux, aux2);
+  if (!s->failed) ssa_block_append(s, block, (uint32_t)v);
+  return v;
+}
+
+bool ssa_unroll_scalar(Ssa *s, const uint32_t *order, uint32_t n) {
+  if (s->ctx->debug_mode || s->ctx->rv32 || s->ctx->t32) return false;
+  bool changed = false;
+  uint32_t orig_blocks = s->block_count;
+  for (uint32_t bi = 0; bi < n && !s->failed; ++bi) {
+    uint32_t h = order[bi];
+    if (h >= orig_blocks) continue;
+    SsaBlock *hb = &s->blocks[h];
+    if (hb->kind != SB_IF || hb->preds.count != 2 || hb->profile_cold) continue;
+    uint32_t s0 = hb->succ[0], s1 = hb->succ[1];
+    uint32_t body_blocks[4];
+    uint32_t nb = 0, latch = UINT32_MAX, exit_b = UINT32_MAX;
+    bool inverted = false, self_loop = false;
+    if (s0 == h && s1 != h) {
+      body_blocks[0] = h; nb = 1; latch = h; exit_b = s1; inverted = false; self_loop = true;
+    } else if (s1 == h && s0 != h) {
+      body_blocks[0] = h; nb = 1; latch = h; exit_b = s0; inverted = true; self_loop = true;
+    } else {
+      for (int side = 0; side < 2 && latch == UINT32_MAX; ++side) {
+        uint32_t at = side == 0 ? s0 : s1;
+        uint32_t cand_exit = side == 0 ? s1 : s0;
+        uint32_t chain[4], cn = 0;
+        bool ok_chain = true;
+        while (ok_chain && cn < 4 && at < orig_blocks) {
+          SsaBlock *cb = &s->blocks[at];
+          if (cb->kind != SB_PLAIN || cb->preds.count != 1 || cb->profile_cold) { ok_chain = false; break; }
+          chain[cn++] = at;
+          if (cb->succ[0] == h) {
+            for (uint32_t ci = 0; ci < cn; ++ci) body_blocks[ci] = chain[ci];
+            nb = cn; latch = at; exit_b = cand_exit; inverted = (side == 1);
+            break;
+          }
+          at = cb->succ[0];
+        }
+      }
+    }
+    if (latch == UINT32_MAX || exit_b == h) continue;
+    /* ssa_split_edges splits critical self-loop edges h -> h into h -> empty_latch -> h. */
+    if (!self_loop && nb == 1) {
+      bool latch_empty = true;
+      SSA_FOR_VAL(s, &s->blocks[latch], lvid) {
+        if (!s->values[lvid].dead) { latch_empty = false; break; }
+      }
+      if (latch_empty) { body_blocks[0] = h; nb = 1; self_loop = true; }
+    }
+    bool exit_in_body = false;
+    for (uint32_t ci = 0; ci < nb; ++ci) if (body_blocks[ci] == exit_b) exit_in_body = true;
+    if (exit_in_body) continue;
+    uint32_t outside = hb->preds.items[0] == latch ? 1u : hb->preds.items[1] == latch ? 0u : UINT32_MAX;
+    if (outside == UINT32_MAX) continue;
+    uint32_t inside = 1u - outside;
+    uint32_t pre = hb->preds.items[outside];
+    if (pre >= orig_blocks || pre == h || pre == latch) continue;
+    bool pre_in_body = false;
+    for (uint32_t ci = 0; ci < nb; ++ci) if (body_blocks[ci] == pre) pre_in_body = true;
+    if (pre_in_body) continue;
+    SsaBlock *pb = &s->blocks[pre];
+    if (pb->kind != SB_PLAIN && !(pb->kind == SB_IF && pb->succ[0] != pb->succ[1])) continue;
+    /* Skip loops already preceded by a vector loop (scalar tail only). */
+    bool has_vloop = false;
+    SSA_FOR_VAL(s, pb, pvid) {
+      if (!s->values[pvid].dead && s->values[pvid].op == SO_VLOOP) { has_vloop = true; break; }
+    }
+    if (has_vloop) continue;
+    /* Inspect header phis and branch comparison. */
+    int32_t cmp_id = ssa_resolve(s, hb->control);
+    if (cmp_id < 0 || s->values[cmp_id].block != h || s->values[cmp_id].op != SO_CMP || s->values[cmp_id].dead)
+      continue;
+    int32_t phis[8], init_vals[8], next_vals[8];
+    uint32_t phi_count = 0;
+    bool hdr_ok = true;
+    SSA_FOR_VAL(s, hb, hvid) {
+      SsaValue *v = &s->values[hvid];
+      if (v->dead) continue;
+      if (v->op == SO_PHI) {
+        if (phi_count >= 8 || ssa_val_count(s, v) != 2) { hdr_ok = false; break; }
+        phis[phi_count] = hvid;
+        init_vals[phi_count] = ssa_resolve(s, (int32_t)s->lists[ssa_val_list(s, v) + outside]);
+        next_vals[phi_count] = ssa_resolve(s, (int32_t)s->lists[ssa_val_list(s, v) + inside]);
+        ++phi_count;
+      } else if (!self_loop && hvid != cmp_id && v->op != SO_CONST) {
+        hdr_ok = false; break;
+      }
+    }
+    if (!hdr_ok || phi_count == 0) continue;
+    /* Normalize loop-continue condition to `tested < bound` (unsigned CC_B or signed CC_L). */
+    SsaValue *cmpv = &s->values[cmp_id];
+    uint8_t cond = inverted ? (uint8_t)(cmpv->cond ^ 1u) : cmpv->cond;
+    int32_t lhs = ssa_resolve(s, cmpv->a), rhs = ssa_resolve(s, cmpv->b);
+    if (lhs < 0 || rhs < 0) continue;
+    int32_t tested = -1, bound = -1;
+    bool is_signed = false;
+    if (cond == CC_B || cond == CC_L) {
+      tested = lhs; bound = rhs; is_signed = (cond == CC_L);
+    } else if (cond == CC_A || cond == CC_G) {
+      tested = rhs; bound = lhs; is_signed = (cond == CC_G);
+    } else {
+      continue;
+    }
+    uint32_t iv_idx = UINT32_MAX;
+    if (self_loop) {
+      for (uint32_t k = 0; k < phi_count; ++k) if (next_vals[k] == tested) { iv_idx = k; break; }
+    } else {
+      for (uint32_t k = 0; k < phi_count; ++k) if (phis[k] == tested) { iv_idx = k; break; }
+    }
+    if (iv_idx == UINT32_MAX) continue;
+    int32_t iv = phis[iv_idx];
+    uint64_t const_bound = 0;
+    bool has_const_bound = ssa_is_const(s, bound, &const_bound);
+    bool bound_in_loop = s->values[bound].block == h;
+    for (uint32_t ci = 0; ci < nb; ++ci) if (s->values[bound].block == body_blocks[ci]) bound_in_loop = true;
+    if (!has_const_bound && bound_in_loop) continue;
+    /* Check induction step: iv_next = iv + step (in body). */
+    int32_t iv_next = next_vals[iv_idx];
+    if (iv_next < 0) continue;
+    bool iv_next_in_body = false;
+    for (uint32_t ci = 0; ci < nb; ++ci) if (s->values[iv_next].block == body_blocks[ci]) iv_next_in_body = true;
+    if (!iv_next_in_body) continue;
+    SsaValue *ivnv = &s->values[iv_next];
+    bool iv_is_addo = ivnv->op == SO_ADDO && (ssa_aux2(s, ivnv) != 0) == is_signed;
+    if (ivnv->op != SO_ADD && !iv_is_addo) continue;
+    int32_t iv_a = ssa_resolve(s, ivnv->a), iv_b = ssa_resolve(s, ivnv->b);
+    int32_t step_id = -1;
+    if (iv_a == iv) step_id = iv_b;
+    else if (iv_b == iv) step_id = iv_a;
+    else continue;
+    if (step_id < 0) continue;
+    uint64_t const_step = 0;
+    bool has_const_step = ssa_is_const(s, step_id, &const_step);
+    if (!has_const_step || const_step < 1 || const_step > 8) continue;
+    /* Don't unroll small-constant-bound loops (< 16 trips). */
+    if (has_const_bound && const_bound < 16u * const_step) continue;
+    /* Inspect body: compact, side-effect-safe, no calls/nested control. */
+    int32_t body_vals[16];
+    uint32_t body_count = 0;
+    bool body_ok = true;
+    bool has_mem_or_alu = false;
+    for (uint32_t ci = 0; ci < nb && body_ok; ++ci) {
+      SSA_FOR_VAL(s, &s->blocks[body_blocks[ci]], bvid) {
+        SsaValue *v = &s->values[bvid];
+        if (v->dead) continue;
+        if (self_loop && (v->op == SO_PHI || bvid == cmp_id)) continue;
+        if (body_count >= 16 || !ssa_unroll_ok_op(s, v)) { body_ok = false; break; }
+        if (v->op == SO_LOAD || v->op == SO_STORE || v->op == SO_MUL || v->op == SO_XOR ||
+            v->op == SO_FMUL || v->op == SO_FADD) has_mem_or_alu = true;
+        body_vals[body_count++] = bvid;
+      }
+    }
+    if (!body_ok || body_count < 2 || !has_mem_or_alu) continue;
+    /* Ensure all other phi back-edge values come from body, header phis, or loop-invariant defs. */
+    for (uint32_t k = 0; k < phi_count && body_ok; ++k) {
+      int32_t nv = next_vals[k];
+      if (nv < 0 || nv == cmp_id) { body_ok = false; break; }
+      if (!self_loop && s->values[nv].block == h) {
+        bool is_phi = false;
+        for (uint32_t j = 0; j < phi_count; ++j) if (phis[j] == nv) is_phi = true;
+        if (!is_phi && s->values[nv].op != SO_CONST) body_ok = false;
+      }
+    }
+    if (!body_ok) continue;
+    /* Ensure no body value references cmp_id (in self-loop) or non-phi header values. */
+    for (uint32_t i = 0; i < body_count && body_ok; ++i) {
+      SsaValue *v = &s->values[body_vals[i]];
+      int32_t ops[3] = {v->a, v->b, v->c};
+      for (int oi = 0; oi < 3; ++oi) {
+        int32_t op = ssa_resolve(s, ops[oi]);
+        if (op < 0) continue;
+        if (op == cmp_id) { body_ok = false; break; }
+        if (!self_loop && s->values[op].block == h) {
+          bool is_phi = false;
+          for (uint32_t k = 0; k < phi_count; ++k) if (phis[k] == op) is_phi = true;
+          if (!is_phi) { body_ok = false; break; }
+        }
+      }
+    }
+    if (!body_ok) continue;
+
+    /* Create CFG: pre -> guard1 -> u_pre -> u_hdr -> (u_body -> u_hdr | merge) -> h. */
+    uint32_t guard1 = ssa_block(s);
+    uint32_t u_pre = ssa_block(s);
+    uint32_t u_hdr = ssa_block(s);
+    uint32_t u_body = ssa_block(s);
+    uint32_t merge = ssa_block(s);
+    if (s->failed) break;
+
+    /* Redirect pre -> h to pre -> guard1. */
+    if (s->blocks[pre].kind == SB_PLAIN) s->blocks[pre].succ[0] = guard1;
+    else {
+      if (s->blocks[pre].succ[0] == h) s->blocks[pre].succ[0] = guard1;
+      else s->blocks[pre].succ[1] = guard1;
+    }
+    ssa_push(s, &s->blocks[guard1].preds, pre);
+    s->blocks[guard1].sealed = true;
+
+    int32_t bound_id = has_const_bound
+        ? ssa_unroll_emit(s, guard1, SO_CONST, SC_INT, -1, -1, -1, (int64_t)const_bound, 0)
+        : bound;
+    uint64_t c4 = 4u * const_step;
+    int32_t step4_id = ssa_unroll_emit(s, guard1, SO_CONST, SC_INT, -1, -1, -1, (int64_t)c4, 0);
+    int32_t min_bound = is_signed
+        ? ssa_unroll_emit(s, guard1, SO_CONST, SC_INT, -1, -1, -1, (int64_t)(INT64_MIN + (int64_t)c4), 0)
+        : step4_id;
+    int32_t gcmp = ssa_unroll_emit(s, guard1, SO_CMP, SC_INT, bound_id, min_bound, -1, 0, 0);
+    if (s->failed) break;
+    s->values[gcmp].cond = is_signed ? CC_GE : CC_AE;
+    s->blocks[guard1].kind = SB_IF;
+    s->blocks[guard1].control = gcmp;
+    s->blocks[guard1].succ[0] = u_pre;
+    s->blocks[guard1].succ[1] = merge;
+    ssa_push(s, &s->blocks[u_pre].preds, guard1);
+    ssa_push(s, &s->blocks[merge].preds, guard1);
+
+    /* u_pre: limit = bound - step4 -> u_hdr. */
+    s->blocks[u_pre].sealed = true;
+    int32_t limit = ssa_unroll_emit(s, u_pre, SO_SUB, SC_INT, bound_id, step4_id, -1, 0, 0);
+    if (s->failed) break;
+    s->blocks[u_pre].kind = SB_PLAIN;
+    s->blocks[u_pre].succ[0] = u_hdr;
+    s->blocks[u_pre].succ[1] = UINT32_MAX;
+
+    /* u_hdr: phis + test u_iv <= limit -> u_body / merge. */
+    ssa_push(s, &s->blocks[u_hdr].preds, u_pre);
+    ssa_push(s, &s->blocks[u_hdr].preds, u_body);
+    s->blocks[u_hdr].sealed = true;
+    int32_t u_phis[8];
+    for (uint32_t k = 0; k < phi_count; ++k) {
+      int32_t in2[2] = {init_vals[k], init_vals[k]};
+      uint32_t lst = ssa_list(s, in2, 2);
+      u_phis[k] = ssa_unroll_emit(s, u_hdr, SO_PHI, s->values[phis[k]].cls, -1, -1, -1, 0, 0);
+      if (s->failed) break;
+      ssa_set_val_list(s, &s->values[u_phis[k]], lst);
+      ssa_set_val_count(s, &s->values[u_phis[k]], 2);
+    }
+    if (s->failed) break;
+    int32_t u_cmp = ssa_unroll_emit(s, u_hdr, SO_CMP, SC_INT, u_phis[iv_idx], limit, -1, 0, 0);
+    if (s->failed) break;
+    /* Bottom-tested self-loops always run >= 1 scalar iteration on entry to h,
+       so require strict `<` (u_iv + 4*step < bound) to leave at least 1 iter. */
+    s->values[u_cmp].cond = self_loop ? (is_signed ? CC_L : CC_B) : (is_signed ? CC_LE : CC_BE);
+    s->blocks[u_hdr].kind = SB_IF;
+    s->blocks[u_hdr].control = u_cmp;
+    s->blocks[u_hdr].succ[0] = u_body;
+    s->blocks[u_hdr].succ[1] = merge;
+
+    /* u_body: clone body 4 times sequentially. */
+    ssa_push(s, &s->blocks[u_body].preds, u_hdr);
+    s->blocks[u_body].sealed = true;
+    int32_t cur[8];
+    for (uint32_t k = 0; k < phi_count; ++k) cur[k] = u_phis[k];
+    for (unsigned copy = 0; copy < 4 && !s->failed; ++copy) {
+      int32_t cmap[16];
+      for (uint32_t i = 0; i < body_count; ++i) {
+        int32_t orig_id = body_vals[i];
+        SsaValue orig = s->values[orig_id];
+        int64_t aux = ssa_aux(s, &orig), aux2 = ssa_aux2(s, &orig);
+        int32_t ops[3] = {orig.a, orig.b, orig.c};
+        for (int oi = 0; oi < 3; ++oi) {
+          int32_t op = ssa_resolve(s, ops[oi]);
+          if (op < 0) { ops[oi] = -1; continue; }
+          bool mapped = false;
+          for (uint32_t k = 0; k < phi_count; ++k)
+            if (phis[k] == op) { ops[oi] = cur[k]; mapped = true; break; }
+          if (!mapped) {
+            for (uint32_t j = 0; j < i; ++j)
+              if (body_vals[j] == op) { ops[oi] = cmap[j]; mapped = true; break; }
+          }
+          if (!mapped) ops[oi] = op;
+        }
+        uint8_t new_op = (orig_id == iv_next && orig.op == SO_ADDO) ? SO_ADD : orig.op;
+        int64_t new_aux = (orig_id == iv_next && orig.op == SO_ADDO) ? 0 : aux;
+        int64_t new_aux2 = (orig_id == iv_next && orig.op == SO_ADDO) ? 0 : aux2;
+        int32_t nid = ssa_unroll_emit(s, u_body, new_op, orig.cls, ops[0], ops[1], ops[2], new_aux, new_aux2);
+        if (s->failed) break;
+        SsaValue *nv = &s->values[nid];
+        nv->cond = orig.cond;
+        nv->scale = orig.scale;
+        nv->tbaa = orig.tbaa;
+        nv->element_align = orig.element_align;
+        nv->effect = (new_op == SO_ADD && orig.op == SO_ADDO) ? 0u : orig.effect;
+        nv->element_address = orig.element_address;
+        nv->defined_global = orig.defined_global;
+        nv->index_load = orig.index_load;
+        cmap[i] = nid;
+      }
+      if (s->failed) break;
+      int32_t next_cur[8];
+      for (uint32_t k = 0; k < phi_count; ++k) {
+        int32_t nv = next_vals[k];
+        int32_t mapped = nv;
+        for (uint32_t j = 0; j < phi_count; ++j) if (phis[j] == nv) mapped = cur[j];
+        for (uint32_t j = 0; j < body_count; ++j) if (body_vals[j] == nv) mapped = cmap[j];
+        next_cur[k] = mapped;
+      }
+      for (uint32_t k = 0; k < phi_count; ++k) cur[k] = next_cur[k];
+    }
+    if (s->failed) break;
+    for (uint32_t k = 0; k < phi_count; ++k)
+      s->lists[ssa_val_list(s, &s->values[u_phis[k]]) + 1] = (uint32_t)cur[k];
+    s->blocks[u_body].kind = SB_PLAIN;
+    s->blocks[u_body].succ[0] = u_hdr;
+    s->blocks[u_body].succ[1] = UINT32_MAX;
+
+    /* merge: join guard-fail path(s) and u_hdr exit -> h. */
+    ssa_push(s, &s->blocks[merge].preds, u_hdr);
+    s->blocks[merge].sealed = true;
+    uint32_t m_preds = s->blocks[merge].preds.count;
+    for (uint32_t k = 0; k < phi_count; ++k) {
+      int32_t min_vals[3];
+      for (uint32_t pi = 0; pi + 1 < m_preds; ++pi) min_vals[pi] = init_vals[k];
+      min_vals[m_preds - 1] = u_phis[k];
+      uint32_t lst = ssa_list(s, min_vals, m_preds);
+      int32_t mp = ssa_unroll_emit(s, merge, SO_PHI, s->values[phis[k]].cls, -1, -1, -1, 0, 0);
+      if (s->failed) break;
+      ssa_set_val_list(s, &s->values[mp], lst);
+      ssa_set_val_count(s, &s->values[mp], m_preds);
+      s->lists[ssa_val_list(s, &s->values[phis[k]]) + outside] = (uint32_t)mp;
+    }
+    if (s->failed) break;
+    s->blocks[merge].kind = SB_PLAIN;
+    s->blocks[merge].succ[0] = h;
+    s->blocks[merge].succ[1] = UINT32_MAX;
+    s->blocks[h].preds.items[outside] = merge;
+
+    s->cfg_dirty = true;
+    s->dom_valid = false;
+    changed = true;
+    if (s->ctx->optimization_remarks)
+      fprintf(stderr, "remark: %s: unrolled scalar inner loop by 4\n", s->f->name);
+  }
+  return changed;
 }
 

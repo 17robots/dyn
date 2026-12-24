@@ -646,6 +646,27 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
     if (!order || s->failed) goto done;
     ssa_dce(s, order, n);
   }
+  if (!opt_o1 && s->has_loops && ssa_pass_on("unroll_scalar") && ssa_unroll_scalar(s, order, n)) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) goto done;
+    ssa_dominators(s, order, n);
+    if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+    if (s->cfg_dirty) {
+      order = ssa_order(s, &n);
+      if (!order || s->failed) goto done;
+    }
+    for (uint32_t i = 0; i < n; ++i)
+      if (s->blocks[order[i]].preds.count == 1) ssa_collapse_single_phis(s, order[i]);
+    ssa_resolve_all(s);
+    ssa_split_edges(s);
+    if (s->cfg_dirty) {
+      s->dom_valid = false;
+      order = ssa_order(s, &n);
+      if (!order || s->failed) goto done;
+    }
+    ssa_addressing(s, order, n);
+    ssa_dce(s, order, n);
+  }
   if (!opt_o1 && ctx->vectorize && !ctx->rv64 && ssa_pass_on("pairs") && ssa_pairs(s, order, n)) {
     ssa_resolve_all(s);
     /* Two trees may load the same pair. */
