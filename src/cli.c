@@ -122,7 +122,7 @@ void dyn_cli_help(const char *command) {
       "  sandbox  compile and run a source file in a Linux Bubblewrap + seccomp sandbox\n"
       "  help     show help (dyn help <command>)\n  version  show version\n\n"
       "Build options:\n  -o, --output <path>  --debug  --release  --debug-info  --watch\n"
-      "  --emit-object  --emit-asm  --emit-ir  --no-link  --shared  --pie  --no-pie\n"
+      "  --emit-object  --emit-asm  --emit-ir  --emit-c  --emit-header  --no-link  --shared  --pie  --no-pie\n"
       "  --target <name>  (e.g. x86_64-linux, aarch64-macos, x86_64-windows, wasm32-wasi, riscv64-none)\n"
       "  --targets <a,b,...>  --all-targets  (check and fix: once per target, so every target's #target files are seen)\n"
       "  --jobs <1..256>  --max-work <positive frontend work units>\n"
@@ -170,7 +170,7 @@ static bool is_run_compiler_option(const char *a) {
     "--cpu", "--opt-level", "--fp-contract", "--fp-contract=fast", "--fp-contract=off",
     "--sample-profile", "--profile-generate", "--profile-use",
     "--board", "--runtime", "--linker-script", "--opt-remarks",
-    "--emit-ir", "--emit-object", "--emit-asm", "--no-link", "--shared", "--pie", "--no-pie",
+    "--emit-ir", "--emit-c", "--emit-header", "--emit-object", "--emit-asm", "--no-link", "--shared", "--pie", "--no-pie",
     "--no-check-overflow", "--no-float", "--check-memory",
     "--race", "--strict", "--debug", "--release", "--debug-info", "--quiet",
     "--verbose", "--timings", "--no-cache", "--"
@@ -368,6 +368,12 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
     else if (strcmp(a, "--emit-ir") == 0) {
       o->emit_ir = true;
     }
+    else if (strcmp(a, "--emit-c") == 0) {
+      o->emit_c = true;
+    }
+    else if (strcmp(a, "--emit-header") == 0) {
+      o->emit_header = true;
+    }
     else if (strcmp(a, "--emit-object") == 0)
       o->emit_object = true;
     else if (strcmp(a, "--emit-asm") == 0)
@@ -398,12 +404,17 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       return 2;
     }
   }
-  if (o->emit_ir && (strcmp(o->command, "build") || o->emit_object || o->emit_asm ||
+  if (o->emit_ir && (strcmp(o->command, "build") || o->emit_object || o->emit_asm || o->emit_c || o->emit_header ||
       o->no_link || o->runtime_support || o->link_input_count || o->release ||
       o->debug_info_set || o->optimization.level || o->optimization.native_cpu ||
       o->optimization.sample_profile || o->optimization.profile_generate || o->optimization.profile_use ||
       o->optimization.remarks)) {
     fprintf(stderr, "error: --emit-ir requires build without code-generation, link or optimization options\n");
+    return 2;
+  }
+  if ((o->emit_c || o->emit_header) && (strcmp(o->command, "build") || (o->emit_c && o->emit_header) ||
+      o->emit_object || o->emit_asm || o->runtime_support)) {
+    fprintf(stderr, "error: --emit-c and --emit-header require build without object/assembly options\n");
     return 2;
   }
   /* --strict turns on every check the command has: the run-time checks for

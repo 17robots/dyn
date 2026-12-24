@@ -53,7 +53,6 @@ pub fn name<E>(value: E) str {
 // Every variant of E in declaration order, in read-only memory, for a loop
 // over them: for dir in enums.all<Dir>() { ... }. E must be an enum without
 // payloads.
-pub fn all<E>() []const E {
-  #assert(#typeof(E).kind == TypeKind.Enum, "enums.all: E must be an enum without payloads")
+pub fn all<E: enum>() []const E {
   return #variants(E)
 }

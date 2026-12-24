@@ -515,6 +515,48 @@ bool ast_reserve_alias(DynAstProgram *a) {
   a->alias_capacity = c;
   return true;
 }
+bool ast_reserve_meta(DynAstProgram *a) {
+  if (a->meta_count < a->meta_capacity) return true;
+  size_t c = a->meta_capacity ? a->meta_capacity * 2 : 16;
+  void *p = realloc(a->metas, c * sizeof(*a->metas));
+  if (!p) { a->allocation_failed = true; return false; }
+  a->metas = p;
+  a->meta_capacity = c;
+  return true;
+}
+bool ast_push_constraint_type(DynAstProgram *a, DynType t) {
+  if (a->constraint_type_count == a->constraint_type_capacity) {
+    size_t c = a->constraint_type_capacity ? a->constraint_type_capacity * 2 : 16;
+    void *p = realloc(a->constraint_types, c * sizeof(*a->constraint_types));
+    if (!p) { a->allocation_failed = true; return false; }
+    a->constraint_types = p;
+    a->constraint_type_capacity = c;
+  }
+  a->constraint_types[a->constraint_type_count++] = t;
+  return true;
+}
+bool ast_push_constraint_meta(DynAstProgram *a, DynType t) {
+  if (a->constraint_meta_count == a->constraint_meta_capacity) {
+    size_t c = a->constraint_meta_capacity ? a->constraint_meta_capacity * 2 : 8;
+    void *p = realloc(a->constraint_metas, c * sizeof(*a->constraint_metas));
+    if (!p) { a->allocation_failed = true; return false; }
+    a->constraint_metas = p;
+    a->constraint_meta_capacity = c;
+  }
+  a->constraint_metas[a->constraint_meta_count++] = t;
+  return true;
+}
+bool ast_push_type_set_member(DynAstProgram *a, DynType t) {
+  if (a->type_set_member_count == a->type_set_member_capacity) {
+    size_t c = a->type_set_member_capacity ? a->type_set_member_capacity * 2 : 16;
+    void *p = realloc(a->type_set_members, c * sizeof(*a->type_set_members));
+    if (!p) { a->allocation_failed = true; return false; }
+    a->type_set_members = p;
+    a->type_set_member_capacity = c;
+  }
+  a->type_set_members[a->type_set_member_count++] = t;
+  return true;
+}
 /* Lightweight thread-local hash indexes for hot type-interning tables.
    Activated once a table reaches 32 entries; falls back cleanly to linear scan
    on OOM so fault-injection tests never observe extra failures. */
@@ -744,7 +786,7 @@ bool ast_report_reserved_name(DynSpan name, const DynSource *s, unsigned *errors
   text += prefix;
   n -= prefix;
   char message[160];
-  static const char *types[] = {"TypeInfo", "TypeMember", "TypeKind"};
+  static const char *types[] = {"TypeInfo", "TypeMember", "TypeKind", "TypeMeta"};
   for (size_t i = 0; i < sizeof(types) / sizeof(*types); ++i)
     if (n == strlen(types[i]) && !memcmp(text, types[i], n)) {
       snprintf(message, sizeof(message), "%s is a builtin type, used by #typeof; choose another name", types[i]);
@@ -813,7 +855,22 @@ DynType ast_resolve_alias(DynAstProgram *a, uint32_t id,
   if (x->state == 2) return x->target;
   if (x->state == 1) return DYN_TYPE_ERROR;
   x->state = 1;
-  x->target = ast_compact_alias_type(x->compact_type, s, a);
+  bool is_set = false;
+  if (ast_compact_resolve_alias_set(a, id, s, &is_set)) {
+    x = &a->aliases[id];
+    if (is_set) {
+      x->is_type_set = true;
+      x->target = DYN_TYPE_VOID;
+      x->state = 2;
+      return DYN_TYPE_VOID;
+    }
+  } else {
+    a->aliases[id].state = 3;
+    return DYN_TYPE_ERROR;
+  }
+  DynType resolved = ast_compact_alias_type(a->aliases[id].compact_type, s, a);
+  x = &a->aliases[id];
+  x->target = resolved;
   if (x->target == DYN_TYPE_ERROR || x->target == DYN_TYPE_VOID ||
       x->target == DYN_TYPE_INFER) {
     x->state = 3;
@@ -1087,7 +1144,12 @@ DynType ast_parse_type_name(DynSpan p, const DynSource *s, DynAstProgram *a) {
   if (bound != DYN_TYPE_ERROR) return bound;
   uint32_t alias = ast_find_alias(a, p, s);
   if (alias != UINT32_MAX) {
-    return ast_resolve_alias(a, alias, s);
+    DynType resolved = ast_resolve_alias(a, alias, s);
+    if (a->aliases[alias].is_type_set) {
+      a->type_param_error = "type set can only be used as a generic constraint, as in <T: Float>";
+      return DYN_TYPE_ERROR;
+    }
+    return resolved;
   }
   uint32_t id = ast_find_struct(a, p, s);
   return id == UINT32_MAX ? DYN_TYPE_ERROR : DYN_TYPE_STRUCT_BASE + id;
@@ -1152,13 +1214,26 @@ void dyn_ast_program_free(DynAstProgram *a) {
   free(a->generic_params);
   free(a->instances);
   free(a->dyn_array_cache);
+  free(a->soa_cache);
   free(a->fallible_cache);
+  free(a->constraint_types);
+  free(a->constraint_metas);
+  free(a->type_set_members);
+  free(a->metas);
+  free(a->comptime_nodes);
+  free(a->comptime_vets);
   memset(a, 0, sizeof(*a));
 }
 DynType dyn_ast_named_type(DynAstProgram *a, DynSpan name, const DynSource *s) {
   uint32_t alias = ast_find_alias(a, name, s);
-  if (alias != UINT32_MAX)
-    return ast_resolve_alias(a, alias, s);
+  if (alias != UINT32_MAX) {
+    DynType resolved = ast_resolve_alias(a, alias, s);
+    if (a->aliases[alias].is_type_set) {
+      a->type_param_error = "type set can only be used as a generic constraint, as in <T: Float>";
+      return DYN_TYPE_ERROR;
+    }
+    return resolved;
+  }
   uint32_t id = ast_find_struct(a, name, s);
   return id == UINT32_MAX ? DYN_TYPE_ERROR : DYN_TYPE_STRUCT_BASE + id;
 }
@@ -1197,6 +1272,8 @@ static void fill_instances(DynAstProgram *a) {
     a->enums[i].variant_count = model.variant_count;
     a->enums[i].has_payload = model.has_payload;
     a->enums[i].tag_type = model.tag_type;
+    a->enums[i].meta_start = model.meta_start;
+    a->enums[i].meta_count = model.meta_count;
   }
   a->enums_filled = (uint32_t)a->enum_count;
   for (uint32_t i = a->instances_filled; i < a->struct_count; ++i) {
@@ -1217,6 +1294,7 @@ static void fill_instances(DynAstProgram *a) {
       }
       continue;
     }
+    if (st.is_soa) continue;
     if (st.is_map_entry) {
       if (st.field_count == 0) {
         uint32_t start = (uint32_t)a->field_count;
@@ -1257,6 +1335,38 @@ static void fill_instances(DynAstProgram *a) {
     }
     a->structs[i].field_start = start;
     a->structs[i].field_count = model.field_count;
+    a->structs[i].meta_start = model.meta_start;
+    a->structs[i].meta_count = model.meta_count;
+    a->structs[i].is_trusted_sync = model.is_trusted_sync;
+  }
+  for (uint32_t i = a->instances_filled; i < a->struct_count; ++i) {
+    DynAstStruct st = a->structs[i];
+    if (st.open_instance || !st.is_soa || st.field_count != 0) continue;
+    DynType et = st.elem_type;
+    if (!dyn_type_is_struct(et)) continue;
+    uint32_t eid = et - DYN_TYPE_STRUCT_BASE;
+    if (eid >= a->struct_count) continue;
+    DynAstStruct est = a->structs[eid];
+    if (est.is_union || est.is_dyn_array || est.is_soa || est.is_map || est.is_map_entry || est.field_count == 0)
+      continue;
+    uint32_t kcount = est.field_count;
+    uint32_t start = (uint32_t)a->field_count;
+    DynType meta_types[3] = {DYN_TYPE_USIZE, DYN_TYPE_USIZE, DYN_TYPE_RAWPTR};
+    for (uint32_t m = 0; m < 3 && !a->allocation_failed; ++m) {
+      if (!ast_reserve_field(a)) { a->allocation_failed = true; break; }
+      a->fields[a->field_count++] = (DynAstField){.type = meta_types[m]};
+    }
+    for (uint32_t f = 0; f < kcount && !a->allocation_failed; ++f) {
+      DynAstField ef = a->fields[est.field_start + f];
+      DynType cptr = ast_intern_pointer(a, ef.type, false);
+      if (cptr == DYN_TYPE_ERROR) { a->allocation_failed = true; break; }
+      if (!ast_reserve_field(a)) { a->allocation_failed = true; break; }
+      a->fields[a->field_count++] = (DynAstField){.name = ef.name, .type = cptr};
+    }
+    if (!a->allocation_failed) {
+      a->structs[i].field_start = start;
+      a->structs[i].field_count = 3 + kcount;
+    }
   }
   a->instances_filled = (uint32_t)a->struct_count;
   }
@@ -1532,6 +1642,39 @@ DynType dyn_ast_intern_dyn_array(DynAstProgram *a, DynType elem_type) {
   }
   return DYN_TYPE_STRUCT_BASE + id;
 }
+DynType dyn_ast_intern_soa(DynAstProgram *a, DynType elem_type) {
+  if (elem_type == DYN_TYPE_ERROR) return DYN_TYPE_ERROR;
+  if (elem_type == DYN_TYPE_VOID) {
+    a->type_param_error = "'#soa(T)' requires a struct element type";
+    return DYN_TYPE_ERROR;
+  }
+  for (size_t i = 0; i < a->soa_cache_count; ++i) {
+    if (a->soa_cache[i].elem == elem_type)
+      return DYN_TYPE_STRUCT_BASE + a->soa_cache[i].id;
+  }
+  if (a->struct_count >= DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE || !ast_reserve_struct(a)) {
+    a->allocation_failed = true;
+    return DYN_TYPE_ERROR;
+  }
+  bool is_open = dyn_ast_type_is_open(a, elem_type);
+  DynAstStruct st = {.nocopy = true, .is_public = true, .field_start = 0, .field_count = 0,
+                     .open_instance = is_open, .is_soa = true, .elem_type = elem_type};
+  uint32_t id = (uint32_t)a->struct_count;
+  a->structs[a->struct_count++] = st;
+  if (a->soa_cache_count == a->soa_cache_capacity) {
+    size_t nc = a->soa_cache_capacity ? a->soa_cache_capacity * 2 : 16;
+    struct DynAstDynArrayEntry *p = realloc(a->soa_cache, nc * sizeof(*p));
+    if (!p) { a->allocation_failed = true; return DYN_TYPE_ERROR; }
+    a->soa_cache = p;
+    a->soa_cache_capacity = nc;
+  }
+  a->soa_cache[a->soa_cache_count++] = (struct DynAstDynArrayEntry){elem_type, id};
+  if (!a->structs_open && !a->filling_instances && !is_open) {
+    fill_instances(a);
+    layout_instances(a);
+  }
+  return DYN_TYPE_STRUCT_BASE + id;
+}
 static bool map_span_eq(DynSpan x, DynSpan y, const DynSource *s) {
   uint32_t lx = x.end_byte - x.start_byte, ly = y.end_byte - y.start_byte;
   if (lx != ly) return false;
@@ -1647,6 +1790,10 @@ DynType dyn_ast_substitute(DynAstProgram *a, DynType t, const DynType *args) {
       DynType et = dyn_ast_substitute(a, st.elem_type, args);
       return dyn_ast_intern_dyn_array(a, et);
     }
+    if (st.is_soa) {
+      DynType et = dyn_ast_substitute(a, st.elem_type, args);
+      return dyn_ast_intern_soa(a, et);
+    }
     if (st.is_map) {
       DynType kt = dyn_ast_substitute(a, st.key_type, args);
       DynType vt = dyn_ast_substitute(a, st.val_type, args);
@@ -1753,6 +1900,7 @@ bool dyn_ast_lower_instance(DynAstProgram *a, const DynSource *s, uint32_t funct
     if (compact_kind(c) == SRC_BLOCK) prepared = c;
   memcpy(a->scope_names, g.type_names, sizeof(a->scope_names));
   memcpy(a->scope_types, instance.args, sizeof(a->scope_types));
+  memcpy(a->scope_constraints, g.type_constraints, sizeof(a->scope_constraints));
   a->scope_count = g.type_param_count;
   uint32_t start = 0, count = 0;
   bool ok = !compact_null(prepared) &&

@@ -664,6 +664,22 @@ needs an operating system.
 - `fn handle_of<T>(slots: []T, node: *const T) Handle`: The handle for node, which must be an element of slots.
 - `fn resolve<T>(slots: []T, handle: Handle) *T!`: The live slot the handle was made for, or fails when the handle is stale, zero, or out of range.
 
+## core/container/soa
+
+- `struct Handle { index: u32, generation: u32 }`
+- `enum SoaErr { Missing }`
+- `nocopy struct Table<T: struct> { data: #soa(T), dense_to_slot: [..]u32, slot_to_dense: [..]u32, generations: [..]u32, free_slots: [..]u32, }`
+- `fn reserve<T: struct>(table: *Table<T>, count: usize) in region`: Pre-allocates column and handle-table storage in the active region.
+- `fn spawn<T: struct>(table: *Table<T>, value: T) Handle in region`: Appends value into the dense SoA columns and returns a stable handle.
+- `fn is_live<T: struct>(table: *const Table<T>, handle: Handle) bool`: Whether handle currently refers to a live dense entry.
+- `fn index_of<T: struct>(table: *const Table<T>, handle: Handle) usize!SoaErr`: Returns the dense SoA index for handle, or fails with Missing if stale.
+- `fn get<T: struct>(table: *const Table<T>, handle: Handle) T!SoaErr`: Gathers a copy of the struct at handle, or fails with Missing if stale.
+- `fn set<T: struct>(table: *Table<T>, handle: Handle, value: T) !SoaErr`: Scatters value into the columns for handle, or fails with Missing if stale.
+- `fn despawn<T: struct>(table: *Table<T>, handle: Handle) in region`: Removes handle in O(1) using #swap_delete across all SoA columns, updating the moved tail element's handle mapping automatically.
+- `fn clear<T: struct>(table: *Table<T>) in region`: Removes all entries while preserving column allocations and invalidating all handles.
+- `fn len<T: struct>(table: *const Table<T>) usize`
+- `fn is_empty<T: struct>(table: *const Table<T>) bool`
+
 ## core/crypto/aead
 
 - `enum Cipher { Aes256Gcm, Chacha20Poly1305 }`
@@ -1225,7 +1241,7 @@ needs an operating system.
 - `fn count<E>() usize`
 - `fn from_int<E>(value: u64) E!`: The variant with this tag, or a failure when no variant has it.
 - `fn name<E>(value: E) str`: The variant's source name, or "" for a tag that is not a variant.
-- `fn all<E>() []const E`: Every variant of E in declaration order, in read-only memory, for a loop over them: for dir in enums.all<Dir>() { ...
+- `fn all<E: enum>() []const E`: Every variant of E in declaration order, in read-only memory, for a loop over them: for dir in enums.all<Dir>() { ...
 
 ## core/flags
 
@@ -1244,7 +1260,7 @@ needs an operating system.
 - `fn float_option(name: str, short: u8) Option`
 - `fn choice_option(name: str, short: u8, choices: []const str) Option`
 - `fn completion(options: []const Option) str in region`: One long-option candidate per line.
-- `fn parse_struct<T>(arguments: []const str) T!ArgsErr in region out`: Parses command-line arguments directly into a struct T using #typeof(T).
+- `fn parse_struct<T: struct>(arguments: []const str) T!ArgsErr in region out`: Parses command-line arguments directly into a struct T using #typeof(T).
 
 ## core/fmt
 
@@ -1449,6 +1465,7 @@ needs an operating system.
 
 ## core/math
 
+- `type Float = f32 | f64`: Floating-point type-set alias for generic narrowing (<T: math.Float>).
 - `const Pi := 3.14159265358979323846`: Untyped, like a float literal: each takes the f32 or f64 it goes into.
 - `const Tau := 6.28318530717958647692`
 - `const E := 2.71828182845904523536`
@@ -1462,31 +1479,36 @@ needs an operating system.
 - `fn is_nan<T>(x: T) bool`
 - `fn is_inf<T>(x: T) bool`
 - `fn is_finite<T>(x: T) bool`
-- `fn sqrt<T>(x: T) T`
-- `fn floor<T>(x: T) T`
-- `fn ceil<T>(x: T) T`
-- `fn trunc<T>(x: T) T`
-- `fn round<T>(x: T) T`: Rounds half away from zero.
-- `fn copysign<T>(x, sign: T) T`: x's magnitude with sign's sign.
-- `fn fma<T>(x, y, z: T) T`: x * y + z with one rounding.
-- `fn sin<T>(x: T) T`
-- `fn cos<T>(x: T) T`
-- `fn tan<T>(x: T) T`
-- `fn asin<T>(x: T) T`
-- `fn acos<T>(x: T) T`
-- `fn atan<T>(x: T) T`
-- `fn atan2<T>(y, x: T) T`
-- `fn exp<T>(x: T) T`
-- `fn exp2<T>(x: T) T`
-- `fn log<T>(x: T) T`
-- `fn log2<T>(x: T) T`
-- `fn log10<T>(x: T) T`
-- `fn pow<T>(x, y: T) T`
-- `fn hypot<T>(x, y: T) T`: sqrt(x * x + y * y) without intermediate overflow.
+- `fn sqrt<T: Float>(x: T) T`
+- `fn floor<T: Float>(x: T) T`
+- `fn ceil<T: Float>(x: T) T`
+- `fn trunc<T: Float>(x: T) T`
+- `fn round<T: Float>(x: T) T`: Rounds half away from zero.
+- `fn copysign<T: Float>(x, sign: T) T`: x's magnitude with sign's sign.
+- `fn fma<T: Float>(x, y, z: T) T`: x * y + z with one rounding.
+- `fn sin<T: Float>(x: T) T`
+- `fn cos<T: Float>(x: T) T`
+- `fn tan<T: Float>(x: T) T`
+- `fn asin<T: Float>(x: T) T`
+- `fn acos<T: Float>(x: T) T`
+- `fn atan<T: Float>(x: T) T`
+- `fn atan2<T: Float>(y, x: T) T`
+- `fn exp<T: Float>(x: T) T`
+- `fn exp2<T: Float>(x: T) T`
+- `fn log<T: Float>(x: T) T`
+- `fn log2<T: Float>(x: T) T`
+- `fn log10<T: Float>(x: T) T`
+- `fn pow<T: Float>(x, y: T) T`
+- `fn hypot<T: Float>(x, y: T) T`: sqrt(x * x + y * y) without intermediate overflow.
 - `fn lerp<T>(a, b, t: T) T`: a + (b - a) * t.
 - `fn unlerp<T>(a, b, value: T) T`: The t for which lerp(a, b, t) is value.
 - `fn smoothstep<T>(edge0, edge1, x: T) T`: Hermite step from 0 at edge0 to 1 at edge1.
 - `fn wrap<T>(x, minimum, maximum: T) T`: x wrapped into [minimum, maximum).
+- `type Signed = i8 | i16 | i32 | i64 | isize`: Type-set aliases for generic narrowing (<T: math.Float>, <T: math.Number>, ...).
+- `type Uint = u8 | u16 | u32 | u64 | usize`
+- `type Int = Signed | Uint`
+- `type Number = Int | Float`
+- `type VecF = f32x4 | f64x2`
 - `fn min<T>(a, b: T) T`: Operands must support <.
 - `fn max<T>(a, b: T) T`
 - `fn clamp<T>(value, minimum, maximum: T) T`
@@ -1821,6 +1843,7 @@ needs an operating system.
 - `fn cmp_gt_f32x4(a, b: f32x4) u32x4`
 - `fn movemask_u8x16(mask: u8x16) u16`: Mask extraction & boolean reductions (high bit per lane).
 - `fn movemask_u32x4(mask: u32x4) u8`
+- `fn movemask_u64x2(mask: u64x2) u8`
 - `fn any_u8x16(mask: u8x16) bool`
 - `fn all_u8x16(mask: u8x16) bool`
 - `fn any_u32x4(mask: u32x4) bool`
@@ -1839,6 +1862,8 @@ needs an operating system.
 - `fn hmax_f32x4(v: f32x4) f32`
 - `fn hmin_i32x4(v: i32x4) i32`
 - `fn hmax_i32x4(v: i32x4) i32`
+- `fn hmin_u32x4(v: u32x4) u32`
+- `fn hmax_u32x4(v: u32x4) u32`
 - `fn hmin_f64x2(v: f64x2) f64`
 - `fn hmax_f64x2(v: f64x2) f64`
 - `fn add_sat_u8x16(a, b: u8x16) u8x16`: Saturating integer lane arithmetic (clamps on overflow/underflow).
@@ -1862,6 +1887,16 @@ needs an operating system.
 - `fn narrow_sat_i32x4_to_i16x8(lo, hi: i32x4) i16x8`
 - `fn i32x4_to_f32x4(v: i32x4) f32x4`: Per-lane integer <-> float conversions.
 - `fn f32x4_to_i32x4(v: f32x4) i32x4`
+- `fn view_f32x4(xs: []f32) []f32x4`: Aligned 128-bit vector slice views (ideal for 16-byte-aligned #soa(T) columns).
+- `fn view_const_f32x4(xs: []const f32) []const f32x4`
+- `fn view_f64x2(xs: []f64) []f64x2`
+- `fn view_const_f64x2(xs: []const f64) []const f64x2`
+- `fn view_i32x4(xs: []i32) []i32x4`
+- `fn view_const_i32x4(xs: []const i32) []const i32x4`
+- `fn view_u32x4(xs: []u32) []u32x4`
+- `fn view_const_u32x4(xs: []const u32) []const u32x4`
+- `fn view_u8x16(xs: []u8) []u8x16`
+- `fn view_const_u8x16(xs: []const u8) []const u8x16`
 
 ## core/slice
 
@@ -1963,25 +1998,25 @@ needs an operating system.
 ## core/sync/atomic
 
 - `fn load_u32(cell: *const AtomicU32, order: Ordering) u32`
-- `fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering)`
-- `fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32`
-- `fn compare_exchange_u32(cell: *AtomicU32, expected: u32, desired: u32, order: Ordering) bool`
-- `fn fetch_add_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32`
+- `fn store_u32(cell: *const AtomicU32, desired: u32, order: Ordering)`
+- `fn exchange_u32(cell: *const AtomicU32, desired: u32, order: Ordering) u32`
+- `fn compare_exchange_u32(cell: *const AtomicU32, expected: u32, desired: u32, order: Ordering) bool`
+- `fn fetch_add_u32(cell: *const AtomicU32, amount: u32, order: Ordering) u32`
 - `fn load_u64(cell: *const AtomicU64, order: Ordering) u64`
-- `fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering)`
-- `fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64`
-- `fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order: Ordering) bool`
-- `fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64`
+- `fn store_u64(cell: *const AtomicU64, desired: u64, order: Ordering)`
+- `fn exchange_u64(cell: *const AtomicU64, desired: u64, order: Ordering) u64`
+- `fn compare_exchange_u64(cell: *const AtomicU64, expected: u64, desired: u64, order: Ordering) bool`
+- `fn fetch_add_u64(cell: *const AtomicU64, amount: u64, order: Ordering) u64`
 - `fn load_u8(cell: *const AtomicU8, order: Ordering) u8`
-- `fn store_u8(cell: *AtomicU8, desired: u8, order: Ordering)`
-- `fn exchange_u8(cell: *AtomicU8, desired: u8, order: Ordering) u8`
-- `fn compare_exchange_u8(cell: *AtomicU8, expected: u8, desired: u8, order: Ordering) bool`
-- `fn fetch_add_u8(cell: *AtomicU8, amount: u8, order: Ordering) u8`
+- `fn store_u8(cell: *const AtomicU8, desired: u8, order: Ordering)`
+- `fn exchange_u8(cell: *const AtomicU8, desired: u8, order: Ordering) u8`
+- `fn compare_exchange_u8(cell: *const AtomicU8, expected: u8, desired: u8, order: Ordering) bool`
+- `fn fetch_add_u8(cell: *const AtomicU8, amount: u8, order: Ordering) u8`
 - `fn load_u16(cell: *const AtomicU16, order: Ordering) u16`
-- `fn store_u16(cell: *AtomicU16, desired: u16, order: Ordering)`
-- `fn exchange_u16(cell: *AtomicU16, desired: u16, order: Ordering) u16`
-- `fn compare_exchange_u16(cell: *AtomicU16, expected: u16, desired: u16, order: Ordering) bool`
-- `fn fetch_add_u16(cell: *AtomicU16, amount: u16, order: Ordering) u16`
+- `fn store_u16(cell: *const AtomicU16, desired: u16, order: Ordering)`
+- `fn exchange_u16(cell: *const AtomicU16, desired: u16, order: Ordering) u16`
+- `fn compare_exchange_u16(cell: *const AtomicU16, expected: u16, desired: u16, order: Ordering) bool`
+- `fn fetch_add_u16(cell: *const AtomicU16, amount: u16, order: Ordering) u16`
 - `struct Ordering { kind: u32 }`
 - `const Relaxed := Ordering{ kind: 0 }`: No ordering beyond the operation's own atomicity.
 - `const Acquire := Ordering{ kind: 1 }`: Later reads and writes stay after this load.
@@ -2000,39 +2035,39 @@ needs an operating system.
 - `fn atomic_u64(value: u64) AtomicU64`
 - `fn atomic_usize(value: usize) AtomicUsize`
 - `fn atomic_ptr<T>(value: *T) AtomicPtr<T>`
-- `fn fetch_sub_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32`: Bitwise and subtraction read-modify-writes on u32 and u64.
-- `fn fetch_and_u32(cell: *AtomicU32, mask: u32, order: Ordering) u32`
-- `fn fetch_or_u32(cell: *AtomicU32, mask: u32, order: Ordering) u32`
-- `fn fetch_xor_u32(cell: *AtomicU32, mask: u32, order: Ordering) u32`
-- `fn fetch_sub_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64`
-- `fn fetch_and_u64(cell: *AtomicU64, mask: u64, order: Ordering) u64`
-- `fn fetch_or_u64(cell: *AtomicU64, mask: u64, order: Ordering) u64`
-- `fn fetch_xor_u64(cell: *AtomicU64, mask: u64, order: Ordering) u64`
-- `fn fetch_sub_u8(cell: *AtomicU8, amount: u8, order: Ordering) u8`
-- `fn fetch_and_u8(cell: *AtomicU8, mask: u8, order: Ordering) u8`
-- `fn fetch_or_u8(cell: *AtomicU8, mask: u8, order: Ordering) u8`
-- `fn fetch_xor_u8(cell: *AtomicU8, mask: u8, order: Ordering) u8`
-- `fn fetch_sub_u16(cell: *AtomicU16, amount: u16, order: Ordering) u16`
-- `fn fetch_and_u16(cell: *AtomicU16, mask: u16, order: Ordering) u16`
-- `fn fetch_or_u16(cell: *AtomicU16, mask: u16, order: Ordering) u16`
-- `fn fetch_xor_u16(cell: *AtomicU16, mask: u16, order: Ordering) u16`
+- `fn fetch_sub_u32(cell: *const AtomicU32, amount: u32, order: Ordering) u32`: Bitwise and subtraction read-modify-writes on u32 and u64.
+- `fn fetch_and_u32(cell: *const AtomicU32, mask: u32, order: Ordering) u32`
+- `fn fetch_or_u32(cell: *const AtomicU32, mask: u32, order: Ordering) u32`
+- `fn fetch_xor_u32(cell: *const AtomicU32, mask: u32, order: Ordering) u32`
+- `fn fetch_sub_u64(cell: *const AtomicU64, amount: u64, order: Ordering) u64`
+- `fn fetch_and_u64(cell: *const AtomicU64, mask: u64, order: Ordering) u64`
+- `fn fetch_or_u64(cell: *const AtomicU64, mask: u64, order: Ordering) u64`
+- `fn fetch_xor_u64(cell: *const AtomicU64, mask: u64, order: Ordering) u64`
+- `fn fetch_sub_u8(cell: *const AtomicU8, amount: u8, order: Ordering) u8`
+- `fn fetch_and_u8(cell: *const AtomicU8, mask: u8, order: Ordering) u8`
+- `fn fetch_or_u8(cell: *const AtomicU8, mask: u8, order: Ordering) u8`
+- `fn fetch_xor_u8(cell: *const AtomicU8, mask: u8, order: Ordering) u8`
+- `fn fetch_sub_u16(cell: *const AtomicU16, amount: u16, order: Ordering) u16`
+- `fn fetch_and_u16(cell: *const AtomicU16, mask: u16, order: Ordering) u16`
+- `fn fetch_or_u16(cell: *const AtomicU16, mask: u16, order: Ordering) u16`
+- `fn fetch_xor_u16(cell: *const AtomicU16, mask: u16, order: Ordering) u16`
 - `fn load_usize(cell: *const AtomicUsize, order: Ordering) usize`: Pointer-width atomics (usize), compiling to u64 on 64-bit targets and u32 on 32-bit targets.
-- `fn store_usize(cell: *AtomicUsize, desired: usize, order: Ordering)`
-- `fn exchange_usize(cell: *AtomicUsize, desired: usize, order: Ordering) usize`
-- `fn compare_exchange_usize(cell: *AtomicUsize, expected: usize, desired: usize, order: Ordering) bool`
-- `fn fetch_add_usize(cell: *AtomicUsize, amount: usize, order: Ordering) usize`
-- `fn fetch_sub_usize(cell: *AtomicUsize, amount: usize, order: Ordering) usize`
-- `fn fetch_and_usize(cell: *AtomicUsize, mask: usize, order: Ordering) usize`
-- `fn fetch_or_usize(cell: *AtomicUsize, mask: usize, order: Ordering) usize`
-- `fn fetch_xor_usize(cell: *AtomicUsize, mask: usize, order: Ordering) usize`
+- `fn store_usize(cell: *const AtomicUsize, desired: usize, order: Ordering)`
+- `fn exchange_usize(cell: *const AtomicUsize, desired: usize, order: Ordering) usize`
+- `fn compare_exchange_usize(cell: *const AtomicUsize, expected: usize, desired: usize, order: Ordering) bool`
+- `fn fetch_add_usize(cell: *const AtomicUsize, amount: usize, order: Ordering) usize`
+- `fn fetch_sub_usize(cell: *const AtomicUsize, amount: usize, order: Ordering) usize`
+- `fn fetch_and_usize(cell: *const AtomicUsize, mask: usize, order: Ordering) usize`
+- `fn fetch_or_usize(cell: *const AtomicUsize, mask: usize, order: Ordering) usize`
+- `fn fetch_xor_usize(cell: *const AtomicUsize, mask: usize, order: Ordering) usize`
 - `fn load_ptr<T>(cell: *const AtomicPtr<T>, order: Ordering) *T`: Typed atomic pointers.
-- `fn store_ptr<T>(cell: *AtomicPtr<T>, desired: *T, order: Ordering)`
-- `fn exchange_ptr<T>(cell: *AtomicPtr<T>, desired: *T, order: Ordering) *T`
-- `fn compare_exchange_ptr<T>(cell: *AtomicPtr<T>, expected: *T, desired: *T, order: Ordering) bool`
+- `fn store_ptr<T>(cell: *const AtomicPtr<T>, desired: *T, order: Ordering)`
+- `fn exchange_ptr<T>(cell: *const AtomicPtr<T>, desired: *T, order: Ordering) *T`
+- `fn compare_exchange_ptr<T>(cell: *const AtomicPtr<T>, expected: *T, desired: *T, order: Ordering) bool`
 - `nocopy struct SpinLock { held: AtomicU32 }`: A test-and-set lock for short critical sections between harts or CPUs.
-- `fn try_lock(lock: *SpinLock) bool`
-- `fn lock(lock: *SpinLock)`
-- `fn unlock(lock: *SpinLock)`
+- `fn try_lock(lock: *const SpinLock) bool`
+- `fn lock(lock: *const SpinLock)`
+- `fn unlock(lock: *const SpinLock)`
 
 ## core/text/diff
 
@@ -2552,7 +2587,7 @@ needs an operating system.
 - `struct Conn { tcp: net.Connection, pg: Client, }`
 - `fn connect(cfg: ConnectConfig) *Conn!io.IoErr in region`: Connects over TCP to cfg.address ("host:port") and completes PostgreSQL startup authentication.
 - `fn close(conn: *Conn)`
-- `fn decode_rows<T>(res: *const QueryResult) []T!io.IoErr in region out`: Decodes rows of res into a slice of structs T by matching column names to struct field names.
+- `fn decode_rows<T: struct>(res: *const QueryResult) []T!io.IoErr in region out`: Decodes rows of res into a slice of structs T by matching column names to struct field names.
 - `fn parse_url(url_text: str) ConnectConfig!io.IoErr in region`: Parses a PostgreSQL connection URL such as "postgres://user:pass@127.0.0.1:5432/mydb" or "postgresql://[::1]:5432/mydb" into a ...
 - `fn connect_url(url_text: str) *Conn!io.IoErr in region out`: Parses a PostgreSQL URL ("postgres://user:pass@host:5432/db") and connects.
 - `fn query_rows<T>(c: *Client, sql: str) []T!io.IoErr in region`: Runs a simple SQL query and decodes every returned row into a slice of T.
@@ -2614,7 +2649,23 @@ needs an operating system.
 - `const Global: i32 = 256`
 - `fn open(path: str, flags: i32) Handle!io.IoErr`: Opens the library at path.
 - `fn symbol(handle: Handle, name: str) rawptr!io.IoErr`: The address of the symbol called name.
+- `fn bind<F>(handle: Handle, name: str) F!io.IoErr`: Looks up a symbol and casts it to a typed function or data pointer F.
 - `fn close(handle: *Handle)`: Unloads the library and clears the handle.
+- `const Extension: str = ".so"`: Shared-library filename suffix on Linux.
+- `const Extension: str = ".dylib"`: Shared-library filename suffix on macOS.
+- `const Extension: str = ".dll"`: Shared-library filename suffix on Windows.
+
+## std/dynlib/reload
+
+- `nocopy struct Module { source_path: []u8, shadow_dir: []u8, shadow_path_buf: []u8, shadow_path_len: usize, handle: dynlib.Handle, last_meta: fs.Metadata, generation: u64, tag: u64, flags: i32, mem: region, }`
+- `fn abi_hash<T>() u64`: Deterministic compile-time-derived ABI layout fingerprint for a shared state struct T.
+- `fn open(source_path: str, shadow_dir: str) Module!io.IoErr`: Opens a shared library at source_path by staging a shadow copy in shadow_dir.
+- `fn changed(module: *const Module) bool`: Non-blocking check whether source_path was replaced or modified on disk.
+- `fn reload(module: *Module) bool!io.IoErr`: Reloads the module if source_path changed on disk, returning true on reload.
+- `fn force_reload(module: *Module) !io.IoErr`: Unconditionally stages a new shadow copy and reloads the shared library.
+- `fn symbol(module: *const Module, name: str) rawptr!io.IoErr`
+- `fn bind<F>(module: *const Module, name: str) F!io.IoErr`
+- `fn close(module: *Module)`
 
 ## std/event
 
@@ -3949,19 +4000,20 @@ needs an operating system.
 
 - `enum ChannelErr { Closed }`
 - `nocopy struct Channel<T> { lock: Mutex, readable: Condition, writable: Condition, items: []T, head: usize, count: usize, closed: bool, }`: A bounded first-in first-out queue between threads.
-- `fn channel<T>(capacity: usize) *Channel<T> in region`: A channel that holds up to capacity values.
+- `fn channel<T: Send>(capacity: usize) *Channel<T> in region`: A channel that holds up to capacity values.
 - `fn channel_borrowing<T>(capacity: usize) *Channel<T> in region`: Like channel, for values that point to memory the threads share, such as text in a region both can read.
-- `fn send<T>(c: *Channel<T>, value: T) !ChannelErr`: Queues value, waiting while the channel is full.
-- `fn try_send<T>(c: *Channel<T>, value: T) bool!ChannelErr`: As send, without waiting: whether value was queued;
-- `fn receive<T>(c: *Channel<T>) T!ChannelErr`: The oldest queued value, waiting while the channel is empty.
-- `fn try_receive<T>(c: *Channel<T>, destination: *T) bool!ChannelErr`: As receive, without waiting: whether a value was taken into destination;
-- `fn close<T>(c: *Channel<T>)`: Stops further sends and wakes every waiting thread.
-- `fn channel_count<T>(c: *Channel<T>) usize`: Values queued right now.
+- `fn send<T>(ch: *const Channel<T>, value: T) !ChannelErr`: Queues value, waiting while the channel is full.
+- `fn try_send<T>(ch: *const Channel<T>, value: T) bool!ChannelErr`: As send, without waiting: whether value was queued;
+- `fn receive<T>(ch: *const Channel<T>) T!ChannelErr`: The oldest queued value, waiting while the channel is empty.
+- `fn try_receive<T>(ch: *const Channel<T>, destination: *T) bool!ChannelErr`: As receive, without waiting: whether a value was taken into destination;
+- `fn close<T>(ch: *const Channel<T>)`: Stops further sends and wakes every waiting thread.
+- `fn channel_count<T>(ch: *const Channel<T>) usize`: Values queued right now.
 - `nocopy struct Locked<T> { lock: Mutex, value: T }`
 - `fn locked<T>(value: T) Locked<T>`: A Locked holding value.
-- `fn acquire<T>(guarded: *Locked<T>) *T`: Waits for the lock and returns the value's address.
-- `fn try_acquire<T>(guarded: *Locked<T>) *T`: As acquire, without waiting: the value's address, or nil when another thread holds the lock.
-- `fn release<T>(guarded: *Locked<T>)`: Gives the lock back.
+- `fn acquire<T>(guarded: *const Locked<T>) *T`: Waits for the lock and returns the value's address.
+- `fn try_acquire<T>(guarded: *const Locked<T>) *T`: As acquire, without waiting: the value's address, or nil when another thread holds the lock.
+- `fn release<T>(guarded: *const Locked<T>)`: Gives the lock back.
+- `fn with_lock<T, R>(guarded: *const Locked<T>, body: fn(*T) R) R`: Runs body(&value) while holding guarded's lock and releases before returning.
 - `nocopy struct Mutex { state: atomic.AtomicU32 }`
 - `fn mutex() Mutex`
 - `fn try_lock(value: *Mutex) bool`
@@ -4068,6 +4120,8 @@ needs an operating system.
 - `struct SpawnOptions { stack_size: usize, stack: []u8, }`: How a thread gets its stack.
 - `struct Spawner { data: rawptr, spawn: fn(rawptr, usize, fn(rawptr) isize, rawptr) rawptr in region, join: fn(rawptr, rawptr) bool, }`: A thread creator chosen by the caller, for code that starts threads on someone else's behalf (servers, pools).
 - `fn spawn<C>(entry: fn(*C), context: *C, options: SpawnOptions) *Thread!io.IoErr in region`: Starts entry(context) on a new thread.
+- `fn spawn_owned<C: Send>(entry: fn(C), job: C, options: SpawnOptions) *Thread!io.IoErr in region`: Starts entry(job) on a new thread, moving a Send value by value so the caller cannot race on it afterwards.
+- `fn spawn_shared<S: Sync>(entry: fn(*const S), shared: *const S, options: SpawnOptions) *Thread!io.IoErr in region`: Starts entry(shared) on a new thread, sharing a *const S whose fields are compiler-proven Sync (internally synchronized via Locked ...
 - `nocopy struct Scope { first: *ScopeThread, }`: Threads started through a scope are all joined by scope_join, so their contexts may live on the stack of the function that owns the scope:  ...
 - `fn scope() Scope`
 - `fn scope_spawn<C>(scope: *Scope, entry: fn(*C), context: *C, options: SpawnOptions) !io.IoErr in region`: Starts entry(context) inside scope, as spawn does.

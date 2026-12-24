@@ -346,8 +346,7 @@ fn write_parsed_field(at: usize, type_id: u64, val: Value, opt_idx: usize) !Args
 // Struct field names map to --kebab-case long flags (underscores become '-').
 // Omitted flags keep T's field defaults. An optional `positionals: []str` (or
 // `[][]const u8`) field receives any positional arguments.
-pub fn parse_struct<T>(arguments: []const str) T!ArgsErr in region out {
-  #assert(#typeof(T).kind == TypeKind.Struct, "flags.parse_struct: T must be a struct")
+pub fn parse_struct<T: struct>(arguments: []const str) T!ArgsErr in region out {
   info := #typeof(T)
   result: T
   #init(&result)

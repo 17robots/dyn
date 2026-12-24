@@ -37,7 +37,7 @@ pub fn load_u32(cell: *const AtomicU32, order: Ordering) u32 {
   return value
 }
 
-pub fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering) {
+pub fn store_u32(cell: *const AtomicU32, desired: u32, order: Ordering) {
   // Acquire and AcqRel do not apply to a store: they mean SeqCst.
   case order.kind {
     0 => {}
@@ -50,7 +50,7 @@ pub fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering) {
   }
 }
 
-pub fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32 {
+pub fn exchange_u32(cell: *const AtomicU32, desired: u32, order: Ordering) u32 {
   old: u32 = 0
   status: u32 = 0
   before(order)
@@ -64,7 +64,7 @@ pub fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32 {
   return old
 }
 
-pub fn compare_exchange_u32(cell: *AtomicU32, expected: u32, desired: u32, order: Ordering) bool {
+pub fn compare_exchange_u32(cell: *const AtomicU32, expected: u32, desired: u32, order: Ordering) bool {
   old: u32 = 0
   status: u32 = 0
   before(order)
@@ -81,7 +81,7 @@ pub fn compare_exchange_u32(cell: *AtomicU32, expected: u32, desired: u32, order
   return old == expected
 }
 
-pub fn fetch_add_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32 {
+pub fn fetch_add_u32(cell: *const AtomicU32, amount: u32, order: Ordering) u32 {
   old: u32 = 0
   sum: u32 = 0
   status: u32 = 0
@@ -113,7 +113,7 @@ pub fn load_u64(cell: *const AtomicU64, order: Ordering) u64 {
   })
 }
 
-pub fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering) {
+pub fn store_u64(cell: *const AtomicU64, desired: u64, order: Ordering) {
   #asm({
     "mrs r12, primask"
     "cpsid i"
@@ -124,7 +124,7 @@ pub fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering) {
   })
 }
 
-pub fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64 {
+pub fn exchange_u64(cell: *const AtomicU64, desired: u64, order: Ordering) u64 {
   #asm({
     "mrs r12, primask"
     "cpsid i"
@@ -139,7 +139,7 @@ pub fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64 {
   })
 }
 
-pub fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64 {
+pub fn fetch_add_u64(cell: *const AtomicU64, amount: u64, order: Ordering) u64 {
   #asm({
     "push {r4, r5, r6, lr}"
     "mrs r12, primask"
@@ -157,7 +157,7 @@ pub fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64 {
   })
 }
 
-pub fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order: Ordering) bool {
+pub fn compare_exchange_u64(cell: *const AtomicU64, expected: u64, desired: u64, order: Ordering) bool {
   #asm({
     "push {r4, r5, r6, lr}"
     "mrs r12, primask"
@@ -181,12 +181,12 @@ pub fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order
 }
 
 pub fn load_u8(cell: *const AtomicU8, order: Ordering) u8 { return word_load_u8(cell, order) }
-pub fn store_u8(cell: *AtomicU8, desired: u8, order: Ordering) { word_store_u8(cell, desired, order) }
-pub fn exchange_u8(cell: *AtomicU8, desired: u8, order: Ordering) u8 { return word_exchange_u8(cell, desired, order) }
-pub fn compare_exchange_u8(cell: *AtomicU8, expected: u8, desired: u8, order: Ordering) bool { return word_compare_exchange_u8(cell, expected, desired, order) }
-pub fn fetch_add_u8(cell: *AtomicU8, amount: u8, order: Ordering) u8 { return word_fetch_add_u8(cell, amount, order) }
+pub fn store_u8(cell: *const AtomicU8, desired: u8, order: Ordering) { word_store_u8(cell, desired, order) }
+pub fn exchange_u8(cell: *const AtomicU8, desired: u8, order: Ordering) u8 { return word_exchange_u8(cell, desired, order) }
+pub fn compare_exchange_u8(cell: *const AtomicU8, expected: u8, desired: u8, order: Ordering) bool { return word_compare_exchange_u8(cell, expected, desired, order) }
+pub fn fetch_add_u8(cell: *const AtomicU8, amount: u8, order: Ordering) u8 { return word_fetch_add_u8(cell, amount, order) }
 pub fn load_u16(cell: *const AtomicU16, order: Ordering) u16 { return word_load_u16(cell, order) }
-pub fn store_u16(cell: *AtomicU16, desired: u16, order: Ordering) { word_store_u16(cell, desired, order) }
-pub fn exchange_u16(cell: *AtomicU16, desired: u16, order: Ordering) u16 { return word_exchange_u16(cell, desired, order) }
-pub fn compare_exchange_u16(cell: *AtomicU16, expected: u16, desired: u16, order: Ordering) bool { return word_compare_exchange_u16(cell, expected, desired, order) }
-pub fn fetch_add_u16(cell: *AtomicU16, amount: u16, order: Ordering) u16 { return word_fetch_add_u16(cell, amount, order) }
+pub fn store_u16(cell: *const AtomicU16, desired: u16, order: Ordering) { word_store_u16(cell, desired, order) }
+pub fn exchange_u16(cell: *const AtomicU16, desired: u16, order: Ordering) u16 { return word_exchange_u16(cell, desired, order) }
+pub fn compare_exchange_u16(cell: *const AtomicU16, expected: u16, desired: u16, order: Ordering) bool { return word_compare_exchange_u16(cell, expected, desired, order) }
+pub fn fetch_add_u16(cell: *const AtomicU16, amount: u16, order: Ordering) u16 { return word_fetch_add_u16(cell, amount, order) }

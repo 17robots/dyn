@@ -2532,7 +2532,7 @@ bool ssa_condition_holds(Cond cond, uint64_t a, uint64_t b) {
 }
 /* Replaces values computable now. Returns whether anything changed. */
 bool x86_lea_target(const Ssa *s) {
-  return !s->ctx->a64 && !s->ctx->rv64 && !s->ctx->rv32 && !s->ctx->t32;
+  return !s->ctx->a64 && !s->ctx->rv64 && !s->ctx->rv32 && !s->ctx->t32 && !s->ctx->wasm;
 }
 bool ssa_fold(Ssa *s, const uint32_t *order, uint32_t n) {
   bool changed = false;

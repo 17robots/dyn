@@ -12,7 +12,7 @@ REJECTED = {
     'too many': ('struct Box<T> { value: T }\nfn main() {\n  x: Box<i32, u8>\n  _ = x\n}\n', 'unknown'),
     'not generic': ('struct Box { value: i32 }\nfn main() {\n  x: Box<i32>\n  _ = x\n}\n', 'unknown'),
     'by value': ('struct Box<T> { next: Box<T> }\nfn main() {\n  x: Box<i32>\n  _ = x\n}\n', 'itself'),
-    'value parameter': ('struct Box<n: i32> { value: i32 }\nfn main() {\n}\n', 'write `<T>`, not `<T: type>`'),
+    'value parameter': ('struct Box<T: type> { value: i32 }\nfn main() {\n}\n', 'write `<T>`, not `<T: type>`'),
 }
 with tempfile.TemporaryDirectory(prefix='dyn-generic-structs-') as temporary:
     root = Path(temporary)

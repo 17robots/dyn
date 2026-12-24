@@ -956,6 +956,54 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
     }
   } else {
     if (requested) {
+      /* Offer constraint atoms (`Send`, `Sync`, `struct`, `enum`, `#meta(...)`)
+         when cursor is inside a generic type-parameter constraint `<T: ...>`. */
+      const char *row = requested->text;
+      for (size_t ln = 0; row && ln < line; ++ln) {
+        const char *nl = strchr(row, '\n');
+        row = nl ? nl + 1 : NULL;
+      }
+      if (row) {
+        const char *row_end = strchr(row, '\n');
+        size_t row_len = row_end ? (size_t)(row_end - row) : strlen(row);
+        size_t col = character < row_len ? character : row_len;
+        bool in_constraint = false;
+        int angle = 0;
+        bool saw_colon = false;
+        for (size_t i = col; i > 0; --i) {
+          char ch = row[i - 1];
+          if (ch == '>') ++angle;
+          else if (ch == '<') {
+            if (angle == 0) { in_constraint = saw_colon; break; }
+            --angle;
+          } else if (angle == 0 && ch == ':' && (i < 2 || row[i - 2] != ':')) {
+            saw_colon = true;
+          } else if (angle == 0 && (ch == '{' || ch == '(' || ch == ')' || ch == ';')) {
+            break;
+          }
+        }
+        if (in_constraint) {
+          static const struct { const char *label, *detail, *ins; int kind, fmt; } catoms[] = {
+            {"Send", "compiler-proven: safe to move across threads", "Send", 25, 1},
+            {"Sync", "compiler-proven: safe to share via *const across threads", "Sync", 25, 1},
+            {"struct", "structural constraint: any struct type", "struct", 14, 1},
+            {"enum", "structural constraint: any enum type", "enum", 14, 1},
+            {"#meta", "metadata constraint: requires #meta(M)", "#meta(${1:Tag})", 3, 2},
+          };
+          for (size_t i = 0; i < sizeof(catoms) / sizeof(catoms[0]); ++i) {
+            if (!lsp_completion_has_label(body, at, catoms[i].label, strlen(catoms[i].label))) {
+              lsp_label_set_insert(lsp_active_labels, catoms[i].label, strlen(catoms[i].label));
+              at += (size_t)lsp_bounded_printf(
+                  body + at, capacity - at,
+                  "%s{\"label\":\"%s\",\"kind\":%d,\"detail\":\"%s\","
+                  "\"insertText\":\"%s\",\"insertTextFormat\":%d,\"sortText\":\"0_%s\"}",
+                  comma ? "," : "", catoms[i].label, catoms[i].kind, catoms[i].detail,
+                  catoms[i].ins, catoms[i].fmt, catoms[i].label);
+              comma = true;
+            }
+          }
+        }
+      }
       lsp_completion_expression_fields(documents, count, requested, line,
                                        character, NULL, NULL, body, capacity,
                                        &at, &comma);
@@ -1074,10 +1122,13 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
 static void lsp_completion_type_fields(LspSemantic *semantic, DynType type,
                                        char *body, size_t capacity, size_t *at,
                                        bool *comma) {
+  bool is_const = false;
   if (dyn_type_is_pointer(type)) {
     uint32_t p = type - DYN_TYPE_POINTER_BASE;
-    if (p < semantic->ast.pointer_count)
+    if (p < semantic->ast.pointer_count) {
+      is_const = semantic->ast.pointers[p].is_const;
       type = semantic->ast.pointers[p].pointee;
+    }
   }
   if (dyn_type_is_array(type) || dyn_type_is_slice(type) ||
       dyn_type_is_simd(type) || type == DYN_TYPE_STRING) {
@@ -1094,6 +1145,40 @@ static void lsp_completion_type_fields(LspSemantic *semantic, DynType type,
   if (sid >= semantic->ast.struct_count)
     return;
   DynAstStruct *s = &semantic->ast.structs[sid];
+  if (s->is_dyn_array || s->is_map) {
+    *at += (size_t)lsp_bounded_printf(
+        body + *at, capacity - *at,
+        "%s{\"label\":\"len\",\"kind\":5,\"detail\":\"usize\"},"
+        "{\"label\":\"cap\",\"kind\":5,\"detail\":\"usize\"}",
+        *comma ? "," : "");
+    *comma = true;
+    return;
+  }
+  if (s->is_soa) {
+    *at += (size_t)lsp_bounded_printf(
+        body + *at, capacity - *at,
+        "%s{\"label\":\"len\",\"kind\":5,\"detail\":\"usize\"},"
+        "{\"label\":\"cap\",\"kind\":5,\"detail\":\"usize\"}",
+        *comma ? "," : "");
+    *comma = true;
+    for (uint32_t i = 3; i < s->field_count; ++i) {
+      DynAstField *field = &semantic->ast.fields[s->field_start + i];
+      DynType col_t = field->type;
+      if (dyn_type_is_pointer(col_t) &&
+          col_t - DYN_TYPE_POINTER_BASE < semantic->ast.pointer_count)
+        col_t = semantic->ast.pointers[col_t - DYN_TYPE_POINTER_BASE].pointee;
+      char elem_type[128];
+      lsp_type_format(semantic, col_t, elem_type, sizeof(elem_type));
+      *at += (size_t)lsp_bounded_printf(
+          body + *at, capacity - *at,
+          "%s{\"label\":\"%.*s\",\"kind\":5,\"detail\":\"[]%s%s\"}",
+          *comma ? "," : "", (int)(field->name.end_byte - field->name.start_byte),
+          semantic->source.text + field->name.start_byte,
+          is_const ? "const " : "", elem_type);
+      *comma = true;
+    }
+    return;
+  }
   for (uint32_t i = 0; i < s->field_count; ++i) {
     DynAstField *field = &semantic->ast.fields[s->field_start + i];
     char field_type[128];

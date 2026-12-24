@@ -6,6 +6,9 @@
 // are not guaranteed correctly rounded. FMA rounds directly to either width.
 // NaN payload propagation and floating-point exception flags are unspecified.
 
+// Floating-point type-set alias for generic narrowing (<T: math.Float>).
+pub type Float = f32 | f64
+
 // Untyped, like a float literal: each takes the f32 or f64 it goes into.
 pub const Pi := 3.14159265358979323846
 pub const Tau := 6.28318530717958647692
@@ -43,30 +46,24 @@ pub fn is_finite<T>(x: T) bool {
   return !is_nan(x) && !is_inf(x)
 }
 
-pub fn sqrt<T>(x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn sqrt<T: Float>(x: T) T {
   return #sqrt(x)
 }
-pub fn floor<T>(x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn floor<T: Float>(x: T) T {
   return #floor(x)
 }
-pub fn ceil<T>(x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn ceil<T: Float>(x: T) T {
   return #ceil(x)
 }
-pub fn trunc<T>(x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn trunc<T: Float>(x: T) T {
   return #trunc(x)
 }
 // Rounds half away from zero.
-pub fn round<T>(x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn round<T: Float>(x: T) T {
   return #round(x)
 }
 // x's magnitude with sign's sign.
-pub fn copysign<T>(x, sign: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn copysign<T: Float>(x, sign: T) T {
   if #sizeof(T) == 4 {
     magnitude := #bitcast(u32, #cast(f32, x)) & 0x7fffffff
     sign_bit := #bitcast(u32, #cast(f32, sign)) & 0x80000000
@@ -75,70 +72,56 @@ pub fn copysign<T>(x, sign: T) T {
   return #cast(T, copysign_f64(#cast(f64, x), #cast(f64, sign)))
 }
 // x * y + z with one rounding.
-pub fn fma<T>(x, y, z: T) T {
+pub fn fma<T: Float>(x, y, z: T) T {
   return #fma(x, y, z)
 }
-pub fn sin<T>(x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn sin<T: Float>(x: T) T {
   if #sizeof(T) == 4 { return #cast(T, sin_f32(#cast(f32, x))) }
   return #cast(T, sin_f64(#cast(f64, x)))
 }
-pub fn cos<T>(x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn cos<T: Float>(x: T) T {
   if #sizeof(T) == 4 { return #cast(T, cos_f32(#cast(f32, x))) }
   return #cast(T, cos_f64(#cast(f64, x)))
 }
-pub fn tan<T>(x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn tan<T: Float>(x: T) T {
   return #cast(T, tan_f64(#cast(f64, x)))
 }
-pub fn asin<T>(x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn asin<T: Float>(x: T) T {
   return #cast(T, asin_f64(#cast(f64, x)))
 }
-pub fn acos<T>(x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn acos<T: Float>(x: T) T {
   return #cast(T, acos_f64(#cast(f64, x)))
 }
-pub fn atan<T>(x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn atan<T: Float>(x: T) T {
   return #cast(T, atan_f64(#cast(f64, x)))
 }
-pub fn atan2<T>(y, x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn atan2<T: Float>(y, x: T) T {
   return #cast(T, atan2_f64(#cast(f64, y), #cast(f64, x)))
 }
-pub fn exp<T>(x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn exp<T: Float>(x: T) T {
   if #sizeof(T) == 4 { return #cast(T, exp_f32(#cast(f32, x))) }
   return #cast(T, exp_f64(#cast(f64, x)))
 }
-pub fn exp2<T>(x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn exp2<T: Float>(x: T) T {
   if #sizeof(T) == 4 { return #cast(T, exp2_f32(#cast(f32, x))) }
   return #cast(T, exp2_f64(#cast(f64, x)))
 }
-pub fn log<T>(x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn log<T: Float>(x: T) T {
   return #cast(T, log_f64(#cast(f64, x)))
 }
-pub fn log2<T>(x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn log2<T: Float>(x: T) T {
   return #cast(T, log2_f64(#cast(f64, x)))
 }
-pub fn log10<T>(x: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn log10<T: Float>(x: T) T {
   return #cast(T, log10_f64(#cast(f64, x)))
 }
-pub fn pow<T>(x, y: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn pow<T: Float>(x, y: T) T {
   if #sizeof(T) == 4 { return #cast(T, pow_f32(#cast(f32, x), #cast(f32, y))) }
   if signaling_nan(x) || signaling_nan(y) { return #cast(T, nan()) }
   return #cast(T, pow_f64(#cast(f64, x), #cast(f64, y)))
 }
 // sqrt(x * x + y * y) without intermediate overflow.
-pub fn hypot<T>(x, y: T) T {
-  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+pub fn hypot<T: Float>(x, y: T) T {
   if signaling_nan(x) || signaling_nan(y) { return #cast(T, nan()) }
   return #cast(T, hypot_f64(#cast(f64, x), #cast(f64, y)))
 }

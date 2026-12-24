@@ -6,6 +6,7 @@
  * prepass. The object uses the standard linking v2 and reloc.CODE conventions.
  */
 #include "codegen_wasm_internal.h"
+#include "backend/wasm_ssa.h"
 #undef malloc
 #undef calloc
 #undef realloc
@@ -1960,8 +1961,42 @@ static bool wasm_function_live(const DynIrProgram *ir, size_t i) {
          !(ir->functions[i].generic && !ir->functions[i].instance);
 }
 
+static unsigned wasm_ssa_sig_cb(void *user, DynType ret, const DynType *args, unsigned n) {
+  return signature((WG *)user, ret, args, n);
+}
+
+static void wasm_commit_ssa_body(WG *g, const WasmSsaBody *ssa_body) {
+  /* Run-length encode contiguous identical local types. */
+  WB body = {0};
+  size_t groups = 0;
+  for (size_t i = 0; i < ssa_body->local_count; ) {
+    unsigned char vt = ssa_body->local_types[i];
+    while (i < ssa_body->local_count && ssa_body->local_types[i] == vt) ++i;
+    ++groups;
+  }
+  wu(&body, groups);
+  for (size_t i = 0; i < ssa_body->local_count; ) {
+    unsigned char vt = ssa_body->local_types[i];
+    size_t start = i;
+    while (i < ssa_body->local_count && ssa_body->local_types[i] == vt) ++i;
+    wu(&body, i - start);
+    wb(&body, vt);
+  }
+  unsigned prefix = (unsigned)body.n;
+  if (ssa_body->code_len) wasm_cg_wn(&body, ssa_body->code, ssa_body->code_len);
+  wb(&body, 0x0b);
+  wu(&g->code, body.n);
+  unsigned base = (unsigned)g->code.n + prefix;
+  for (size_t i = 0; i < ssa_body->reloc_count; ++i) {
+    WasmSsaReloc r = ssa_body->relocs[i];
+    wradd(&g->relocs, (WR){r.type, base + r.offset, r.symbol, r.addend});
+  }
+  wasm_cg_wn(&g->code, body.p, body.n);
+  free(body.p);
+}
+
 static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
-                            const char *path, bool report, bool assembly) {
+                            const char *path, bool debug, bool report, bool assembly) {
   WG g = {.ir = ir, .source = source};
   size_t nf = ir->function_count;
   g.fn_symbol = calloc(nf, sizeof(unsigned));
@@ -2100,10 +2135,28 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   }
   static_literals(&g);
   wu(&g.code, rt ? defined : defined + 1);
+  const char *ssa_env = getenv("DYN_WASM_SSA");
+  bool use_ssa = !debug;
+  if (ssa_env && *ssa_env) use_ssa = strcmp(ssa_env, "0") != 0;
+  WasmSsaSession *ssa_sess = use_ssa
+      ? wasm_ssa_begin(source, ir, g.fn_symbol, g.global_symbol, g.string_symbol,
+                       g.static_literal, !rt, g.init_symbol, g.stack_symbol,
+                       g.stack_low_symbol, g.has_browser_console, g.browser_console_sym,
+                       debug)
+      : NULL;
   for (size_t i = 0; i < nf; i++) {
     const DynIrFunction *f = &ir->functions[i];
     if (f->foreign || !wasm_function_live(ir, i))
       continue;
+    if (ssa_sess) {
+      WasmSsaBody ssa_body = {0};
+      if (wasm_ssa_emit_function(ssa_sess, i, wasm_ssa_sig_cb, &g, &ssa_body)) {
+        wasm_commit_ssa_body(&g, &ssa_body);
+        wasm_ssa_body_free(&ssa_body);
+        continue;
+      }
+      wasm_ssa_body_free(&ssa_body);
+    }
     bool sr =
         wagg(&g, f->return_type) && wflat(&g, f->return_type) == DYN_TYPE_VOID;
     unsigned params = f->param_count + sr + (f->variadic ? 2 : 0);
@@ -2139,6 +2192,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
       wasm_cg_op(&g, 0);
     finishbody(&g);
   }
+  wasm_ssa_end(ssa_sess);
   if (!rt) {
     startbody(&g, NULL, 0);
     unsigned guardp = symaddr(&g, g.guard_symbol);
@@ -2299,7 +2353,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
 }
 
 static int wasm_emit(const DynSource *source, const DynIrProgram *ir,
-                     const char *path, bool report, bool assembly) {
+                     const char *path, bool debug, bool report, bool assembly) {
   WHeap *heap = wasm_heap_new();
   if (!heap) {
     if (report)
@@ -2314,16 +2368,16 @@ static int wasm_emit(const DynSource *source, const DynIrProgram *ir,
       fprintf(stderr, "error: Wasm compiler allocation failed\n");
     result = 2;
   } else
-    result = wasm_object_impl(source, ir, path, report, assembly);
+    result = wasm_object_impl(source, ir, path, debug, report, assembly);
   wasm_heap = heap->previous;
   wasm_heap_destroy(heap);
   return result;
 }
 
-int dyn_wasm_object(const DynSource *source, const DynIrProgram *ir, const char *path, bool report) {
-  return wasm_emit(source, ir, path, report, false);
+int dyn_wasm_object(const DynSource *source, const DynIrProgram *ir, const char *path, bool debug, bool report) {
+  return wasm_emit(source, ir, path, debug, report, false);
 }
 
-int dyn_wasm_assembly(const DynSource *source, const DynIrProgram *ir, const char *path, bool report) {
-  return wasm_emit(source, ir, path, report, true);
+int dyn_wasm_assembly(const DynSource *source, const DynIrProgram *ir, const char *path, bool debug, bool report) {
+  return wasm_emit(source, ir, path, debug, report, true);
 }

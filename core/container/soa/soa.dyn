@@ -1,0 +1,130 @@
+// Dense Struct-of-Arrays (SoA) table with generation-checked handles.
+// Backed by `#soa(T)` so every field of `T` lives in its own 16-byte-aligned
+// contiguous column slice (`table.data.x`, `table.data.vx`, ...) for cache- and
+// SIMD-friendly iteration, while `spawn`, `despawn` and `index_of` stay O(1)
+// via sparse-set remapping and `#swap_delete`.
+//
+//   struct Particle { x: f32, y: f32, vx: f32, vy: f32 }
+//   region {
+//     table: soa.Table<Particle>
+//     soa.reserve(&table, 1024)
+//     h := soa.spawn(&table, Particle{ x: 1.0, y: 2.0, vx: 3.0, vy: 4.0 })
+//     for i in 0..table.data.len {
+//       table.data.x[i] += table.data.vx[i] * dt
+//     }
+//     soa.despawn(&table, h)
+//   }
+
+pub struct Handle { index: u32, generation: u32 }
+
+pub enum SoaErr { Missing }
+
+const LastGeneration: u32 = 4294967293
+
+pub nocopy struct Table<T: struct> {
+  data: #soa(T),
+  dense_to_slot: [..]u32,
+  slot_to_dense: [..]u32,
+  generations: [..]u32,
+  free_slots: [..]u32,
+}
+
+// Pre-allocates column and handle-table storage in the active region.
+pub fn reserve<T: struct>(table: *Table<T>, count: usize) in region {
+  #reserve(&table.data, count)
+  #reserve(&table.dense_to_slot, count)
+  #reserve(&table.slot_to_dense, count)
+  #reserve(&table.generations, count)
+}
+
+// Appends value into the dense SoA columns and returns a stable handle.
+pub fn spawn<T: struct>(table: *Table<T>, value: T) Handle in region {
+  dense := table.data.len
+  if dense >= #cast(usize, #max(u32)) {
+    #panic("soa.spawn: table exceeds u32 index range")
+  }
+  #push(&table.data, value)
+  slot: u32 = 0
+  gen: u32 = 1
+  if table.free_slots.len > 0 {
+    slot = #pop(&table.free_slots) catch { #panic("soa.spawn: free_slots pop") }
+    si := #cast(usize, slot)
+    gen = table.generations[si] + 1
+    table.generations[si] = gen
+    table.slot_to_dense[si] = #cast(u32, dense)
+  } else {
+    if table.generations.len >= #cast(usize, #max(u32)) {
+      #panic("soa.spawn: handle table exceeds u32 range")
+    }
+    slot = #cast(u32, table.generations.len)
+    #push(&table.generations, 1)
+    #push(&table.slot_to_dense, #cast(u32, dense))
+  }
+  #push(&table.dense_to_slot, slot)
+  return Handle{ index: slot, generation: gen }
+}
+
+// Whether handle currently refers to a live dense entry.
+pub fn is_live<T: struct>(table: *const Table<T>, handle: Handle) bool {
+  slot := #cast(usize, handle.index)
+  return slot < table.generations.len && handle.generation % 2 == 1 && table.generations[slot] == handle.generation
+}
+
+// Returns the dense SoA index for handle, or fails with Missing if stale.
+pub fn index_of<T: struct>(table: *const Table<T>, handle: Handle) usize!SoaErr {
+  if !is_live(table, handle) { fail .Missing }
+  return #cast(usize, table.slot_to_dense[#cast(usize, handle.index)])
+}
+
+// Gathers a copy of the struct at handle, or fails with Missing if stale.
+pub fn get<T: struct>(table: *const Table<T>, handle: Handle) T!SoaErr {
+  idx := try index_of(table, handle)
+  return table.data[idx]
+}
+
+// Scatters value into the columns for handle, or fails with Missing if stale.
+pub fn set<T: struct>(table: *Table<T>, handle: Handle, value: T) !SoaErr {
+  idx := try index_of(table, handle)
+  table.data[idx] = value
+}
+
+// Removes handle in O(1) using #swap_delete across all SoA columns, updating
+// the moved tail element's handle mapping automatically.
+pub fn despawn<T: struct>(table: *Table<T>, handle: Handle) in region {
+  if !is_live(table, handle) { return }
+  slot := #cast(usize, handle.index)
+  dense := #cast(usize, table.slot_to_dense[slot])
+  last := table.data.len - 1
+  #swap_delete(&table.data, dense)
+  #swap_delete(&table.dense_to_slot, dense)
+  if dense < last {
+    moved_slot := #cast(usize, table.dense_to_slot[dense])
+    table.slot_to_dense[moved_slot] = #cast(u32, dense)
+  }
+  table.generations[slot] = handle.generation + 1
+  if handle.generation < LastGeneration {
+    #push(&table.free_slots, handle.index)
+  }
+}
+
+// Removes all entries while preserving column allocations and invalidating all handles.
+pub fn clear<T: struct>(table: *Table<T>) in region {
+  for i in 0..table.dense_to_slot.len {
+    slot := #cast(usize, table.dense_to_slot[i])
+    gen := table.generations[slot]
+    table.generations[slot] = gen + 1
+    if gen < LastGeneration {
+      #push(&table.free_slots, #cast(u32, slot))
+    }
+  }
+  #clear(&table.data)
+  #clear(&table.dense_to_slot)
+}
+
+pub fn len<T: struct>(table: *const Table<T>) usize {
+  return table.data.len
+}
+
+pub fn is_empty<T: struct>(table: *const Table<T>) bool {
+  return table.data.len == 0
+}

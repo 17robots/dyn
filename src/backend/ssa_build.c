@@ -1472,6 +1472,11 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
     bool is_cstr = e->type == DYN_TYPE_CSTR;
     if (e->integer >= ir->string_count || (!descriptor(e->type) && !is_cstr)) break;
     const DynIrString *string = &ir->strings[e->integer];
+    if (s->ctx->wasm) {
+      if (!s->ctx->wasm_string_symbols) { SSA_GIVE_UP(s); return 0; }
+      if (!is_cstr && second) *second = ssa_const(s, string->length, SC_INT);
+      return ssa_symbol(s, s->ctx->wasm_string_symbols[e->integer] + 1u, SYM_GLOBAL, 0);
+    }
     if (s->defer_literals && string->length) {
       /* Equal contents share one placeholder, as they share one offset. */
       s->literal_uses = ssa_grow(s, s->literal_uses, &s->literal_use_capacity, s->literal_use_count + 1, sizeof(uint32_t));
@@ -1667,8 +1672,11 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
     if (e->integer >= 32 || s->asm_results[e->integer] < 0) { SSA_GIVE_UP(s); return 0; }
     return s->asm_results[e->integer];
   case DYN_EXPR_STRUCT: case DYN_EXPR_ARRAY: {
-    if (s->ctx->literal_offsets[id])
+    if (s->ctx->literal_offsets && s->ctx->literal_offsets[id]) {
+      if (s->ctx->wasm)
+        return ssa_symbol(s, s->ctx->literal_offsets[id], SYM_GLOBAL, 0);
       return ssa_symbol(s, s->ctx->literals_symbol, SYM_LOCAL, s->ctx->literal_offsets[id] - 1);
+    }
     int32_t address = ssa_temporary(s, e->type);
     ssa_initialize(s, address, e->type, id, depth + 1);
     return address;
@@ -2294,7 +2302,7 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
     int32_t operands[3] = {-1, -1, -1};
     for (unsigned i = 0; i < count; ++i)
       operands[i] = ssa_expr(s, ir->items[e->item_start + i].expression, NULL, depth + 1);
-    if (kind == DYN_MATH_INTRINSIC_COPYSIGN) {
+    if (kind == DYN_MATH_INTRINSIC_COPYSIGN && !ctx->wasm) {
       int32_t magnitude = ssa_emit(s, SO_BITS, SC_INT, operands[0], -1, -1, 0, 0);
       int32_t sign = ssa_emit(s, SO_BITS, SC_INT, operands[1], -1, -1, 0, 0);
       uint64_t mask = UINT64_C(1) << (result == DYN_TYPE_F32 ? 31 : 63);
@@ -2305,6 +2313,122 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
     }
     return ssa_emit(s, SO_MATH, ssa_class(result), operands[0], operands[1], operands[2], kind, 0);
   }
+  if (callee && callee->math_intrinsic >= DYN_MATH_INTRINSIC_SIMD_MIN &&
+      callee->math_intrinsic <= DYN_MATH_INTRINSIC_SIMD_DOT &&
+      !ctx->no_float && !ctx->rv64 && !ctx->rv32 && !ctx->t32 &&
+      !callee->variadic && (uint64_t)callee->param_start + callee->param_count <= ir->param_count &&
+      e->item_count == callee->param_count) {
+    DynMathIntrinsic kind = callee->math_intrinsic;
+    DynType vtype = kind == DYN_MATH_INTRINSIC_SIMD_SELECT ? result : ir->params[callee->param_start].type;
+    if (kind == DYN_MATH_INTRINSIC_SIMD_FMA || kind == DYN_MATH_INTRINSIC_SIMD_SELECT) {
+      bool hw_ok = kind == DYN_MATH_INTRINSIC_SIMD_FMA
+                       ? (!ctx->wasm && (ctx->fma || ctx->a64) && (vtype == DYN_TYPE_F32X4 || vtype == DYN_TYPE_F64X2))
+                       : (dyn_simd_bytes(vtype) == 16);
+      if (hw_ok) {
+        int64_t sop = 64 + (int64_t)(kind - DYN_MATH_INTRINSIC_SIMD_MIN);
+        int32_t a0 = ssa_expr(s, ir->items[e->item_start].expression, NULL, depth + 1);
+        int32_t a1 = ssa_expr(s, ir->items[e->item_start + 1].expression, NULL, depth + 1);
+        int32_t a2 = ssa_expr(s, ir->items[e->item_start + 2].expression, NULL, depth + 1);
+        int32_t v0 = ssa_emit(s, SO_VLOAD_VEC, SC_V128, a0, -1, -1, 0, 0);
+        int32_t v1 = ssa_emit(s, SO_VLOAD_VEC, SC_V128, a1, -1, -1, 0, 0);
+        int32_t v2 = ssa_emit(s, SO_VLOAD_VEC, SC_V128, a2, -1, -1, 0, 0);
+        int32_t res = ssa_emit(s, SO_VOP, SC_V128, v0, v1, v2, (int64_t)vtype, sop);
+        int32_t dst = destination >= 0 ? destination : ssa_temporary(s, result);
+        ssa_emit(s, SO_VSTORE_VEC, SC_NONE, dst, -1, res, 0, 0);
+        return dst;
+      }
+    } else if (kind == DYN_MATH_INTRINSIC_SIMD_MOVEMASK) {
+      unsigned ebytes = dyn_simd_bytes(vtype) / dyn_simd_lanes(vtype);
+      if (dyn_simd_bytes(vtype) == 16 && (ebytes == 1 || (ctx->wasm && ebytes == 2) || ebytes == 4 || ebytes == 8)) {
+        int32_t a0 = ssa_expr(s, ir->items[e->item_start].expression, NULL, depth + 1);
+        int32_t v0 = ssa_emit(s, SO_VLOAD_VEC, SC_V128, a0, -1, -1, 0, 0);
+        return ssa_emit(s, SO_VOP, SC_INT, v0, -1, -1, (int64_t)vtype, 64 + 11);
+      }
+    } else if (kind == DYN_MATH_INTRINSIC_SIMD_SHUFFLE_BYTES) {
+      if (vtype == DYN_TYPE_U8X16 && (ctx->wasm || ctx->a64 || ctx->sse41 || ctx->avx2)) {
+        int32_t a0 = ssa_expr(s, ir->items[e->item_start].expression, NULL, depth + 1);
+        int32_t a1 = ssa_expr(s, ir->items[e->item_start + 1].expression, NULL, depth + 1);
+        int32_t v0 = ssa_emit(s, SO_VLOAD_VEC, SC_V128, a0, -1, -1, 0, 0);
+        int32_t v1 = ssa_emit(s, SO_VLOAD_VEC, SC_V128, a1, -1, -1, 0, 0);
+        int32_t res = ssa_emit(s, SO_VOP, SC_V128, v0, v1, -1, (int64_t)vtype, 64 + 12);
+        int32_t dst = destination >= 0 ? destination : ssa_temporary(s, result);
+        ssa_emit(s, SO_VSTORE_VEC, SC_NONE, dst, -1, res, 0, 0);
+        return dst;
+      }
+    } else if (kind == DYN_MATH_INTRINSIC_SIMD_SHUFFLE) {
+      if (!ctx->wasm && (vtype == DYN_TYPE_F32X4 || vtype == DYN_TYPE_I32X4 || vtype == DYN_TYPE_U32X4)) {
+        uint64_t idx[4] = {0, 0, 0, 0};
+        bool all_const = true;
+        for (uint32_t k = 0; k < 4; ++k) {
+          DynExprId ie = ir->items[e->item_start + 2 + k].expression;
+          if (ie >= ir->expression_count || ir->expressions[ie].kind != DYN_EXPR_INT) { all_const = false; break; }
+          idx[k] = ir->expressions[ie].integer & 7u;
+        }
+        if (all_const) {
+          bool all_a = idx[0] < 4 && idx[1] < 4 && idx[2] < 4 && idx[3] < 4;
+          bool all_b = idx[0] >= 4 && idx[1] >= 4 && idx[2] >= 4 && idx[3] >= 4;
+          bool split_ab = idx[0] < 4 && idx[1] < 4 && idx[2] >= 4 && idx[3] >= 4;
+          if (all_a || all_b || split_ab) {
+            int32_t a0 = ssa_expr(s, ir->items[e->item_start].expression, NULL, depth + 1);
+            int32_t a1 = ssa_expr(s, ir->items[e->item_start + 1].expression, NULL, depth + 1);
+            uint64_t imm8 = (idx[0] & 3u) | ((idx[1] & 3u) << 2) | ((idx[2] & 3u) << 4) | ((idx[3] & 3u) << 6);
+            int32_t res = -1;
+            if (all_a || all_b) {
+              int32_t v0 = ssa_emit(s, SO_VLOAD_VEC, SC_V128, all_a ? a0 : a1, -1, -1, 0, 0);
+              res = ssa_emit(s, SO_VOP, SC_V128, v0, -1, -1, (int64_t)vtype, (int64_t)((64 + 13) | (imm8 << 8)));
+            } else {
+              int32_t v0 = ssa_emit(s, SO_VLOAD_VEC, SC_V128, a0, -1, -1, 0, 0);
+              int32_t v1 = ssa_emit(s, SO_VLOAD_VEC, SC_V128, a1, -1, -1, 0, 0);
+              res = ssa_emit(s, SO_VOP, SC_V128, v0, v1, -1, (int64_t)vtype, (int64_t)((64 + 14) | (imm8 << 8)));
+            }
+            int32_t dst = destination >= 0 ? destination : ssa_temporary(s, result);
+            ssa_emit(s, SO_VSTORE_VEC, SC_NONE, dst, -1, res, 0, 0);
+            return dst;
+          }
+        }
+      }
+    } else if (kind >= DYN_MATH_INTRINSIC_SIMD_HADD && kind <= DYN_MATH_INTRINSIC_SIMD_DOT) {
+      bool is_int_minmax = (kind == DYN_MATH_INTRINSIC_SIMD_HMIN || kind == DYN_MATH_INTRINSIC_SIMD_HMAX) &&
+                           (vtype == DYN_TYPE_I32X4 || vtype == DYN_TYPE_U32X4);
+      bool hw_ok = !ctx->wasm && (!is_int_minmax || ctx->a64 || ctx->sse41 || ctx->avx2);
+      if (hw_ok) {
+        int64_t sop = kind == DYN_MATH_INTRINSIC_SIMD_HADD ? (64 + 15)
+                    : kind == DYN_MATH_INTRINSIC_SIMD_HMIN ? (64 + 16)
+                    : kind == DYN_MATH_INTRINSIC_SIMD_HMAX ? (64 + 17)
+                                                           : (64 + 18);
+        int32_t a0 = ssa_expr(s, ir->items[e->item_start].expression, NULL, depth + 1);
+        int32_t v0 = ssa_emit(s, SO_VLOAD_VEC, SC_V128, a0, -1, -1, 0, 0);
+        int32_t v1 = -1;
+        if (kind == DYN_MATH_INTRINSIC_SIMD_DOT) {
+          int32_t a1 = ssa_expr(s, ir->items[e->item_start + 1].expression, NULL, depth + 1);
+          v1 = ssa_emit(s, SO_VLOAD_VEC, SC_V128, a1, -1, -1, 0, 0);
+        }
+        return ssa_emit(s, SO_VOP, ssa_class(result), v0, v1, -1, (int64_t)vtype, sop);
+      }
+    } else {
+      bool hw_ok = false;
+      if (kind == DYN_MATH_INTRINSIC_SIMD_SQRT)
+        hw_ok = (vtype == DYN_TYPE_F32X4 || vtype == DYN_TYPE_F64X2);
+      else if (kind == DYN_MATH_INTRINSIC_SIMD_ABS)
+        hw_ok = (vtype == DYN_TYPE_F32X4 || vtype == DYN_TYPE_F64X2 || vtype == DYN_TYPE_I32X4 ||
+                 vtype == DYN_TYPE_I16X8 || vtype == DYN_TYPE_I8X16);
+      else if (kind == DYN_MATH_INTRINSIC_SIMD_MIN || kind == DYN_MATH_INTRINSIC_SIMD_MAX)
+        hw_ok = (vtype == DYN_TYPE_F32X4 || vtype == DYN_TYPE_F64X2 || vtype == DYN_TYPE_I32X4 ||
+                 vtype == DYN_TYPE_U32X4 || vtype == DYN_TYPE_I16X8 || vtype == DYN_TYPE_U8X16);
+      else if (kind == DYN_MATH_INTRINSIC_SIMD_EQ)
+        hw_ok = (vtype == DYN_TYPE_F32X4 || vtype == DYN_TYPE_I32X4 || vtype == DYN_TYPE_U8X16);
+      else if (kind >= DYN_MATH_INTRINSIC_SIMD_LT && kind <= DYN_MATH_INTRINSIC_SIMD_GE)
+        hw_ok = (vtype == DYN_TYPE_F32X4 || vtype == DYN_TYPE_I32X4);
+      if (hw_ok) {
+        int64_t sop = 64 + (int64_t)(kind - DYN_MATH_INTRINSIC_SIMD_MIN);
+        int32_t a0 = ssa_expr(s, ir->items[e->item_start].expression, NULL, depth + 1);
+        int32_t a1 = callee->param_count == 2 ? ssa_expr(s, ir->items[e->item_start + 1].expression, NULL, depth + 1) : -1;
+        int32_t dst = destination >= 0 ? destination : ssa_temporary(s, result);
+        ssa_emit(s, SO_SIMD, SC_NONE, dst, a0, a1, (int64_t)vtype, sop);
+        return dst;
+      }
+    }
+  }
   if (callee && callee->asm_kept) {
     uint32_t lines = ssa_asm_callee(s, callee, e);
     if (lines != UINT32_MAX) return ssa_asm_call(s, e, callee, lines, depth);
@@ -2312,11 +2436,11 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
   /* Fast per-thread identity token shared between runtime/support/region.dyn
      and the SSA inline pin/unpin fast path below. */
   bool is_bare = ctx->asm_kernel == ASM_KERNEL_NONE;
-  bool has_fast_tp = !is_bare && !ilp32 && !(ctx->darwin && !ctx->a64);
+  bool has_fast_tp = !is_bare && !ilp32 && !ctx->wasm && !(ctx->darwin && !ctx->a64);
   if (callee && !callee->foreign && callee->param_count == 0 && e->item_count == 0 &&
       callee->name && !strcmp(callee->name, "dyn_region_thread_token_internal")) {
     if (has_fast_tp) return ssa_emit(s, SO_THREAD_PTR, SC_INT, -1, -1, -1, 0, 0);
-    if (is_bare || ilp32) return ssa_const(s, 1, SC_INT);
+    if (is_bare || ilp32 || ctx->wasm) return ssa_const(s, 1, SC_INT);
     return ssa_const(s, 0, SC_INT);
   }
   /* Inline dyn_region_pin / dyn_region_unpin directly in SSA on 64-bit OS targets
@@ -2408,7 +2532,7 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
      compile-time power-of-two constant (handles both constant and dynamic sizes).
      Keeps caller-saved regs and TBAA intact across #alloc while falling back to
      the cold dyn_region_alloc call for nil/fixed/limited/zero/large/refill. */
-  if (callee && !ctx->debug_mode && !ilp32 && !is_bare && !ctx->runtime_support &&
+  if (callee && !ctx->debug_mode && !ilp32 && !ctx->wasm && !is_bare && !ctx->runtime_support &&
       callee->foreign && callee->param_count == 3 && e->item_count == 3 &&
       result == DYN_TYPE_RAWPTR && !strcmp(callee->name, "dyn_region_alloc") &&
       !(ssa_region_queries_live(s) & 2)) {
@@ -2574,6 +2698,128 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
     uint64_t bytes = (uint64_t)pack_element * (e->item_count - fixed);
     if (bytes > MAX_AGGREGATE) { SSA_GIVE_UP(s); return 0; }
     pack_bytes = (uint32_t)bytes;
+  }
+  if (ctx->wasm) {
+    if (callee && callee->variadic && callee->foreign) { SSA_GIVE_UP(s); return 0; }
+    if (indirect) {
+      target = ssa_expr(s, e->left, NULL, depth + 1);
+      ssa_check(s, target, ssa_const(s, 0, SC_INT), CC_NE, GUARD_FUNCTION);
+    }
+    if (e->item_count > 512) { SSA_GIVE_UP(s); return 0; }
+    int32_t arg_val[512], arg_sec[512];
+    for (uint32_t i = 0; i < e->item_count && !s->unsupported && !s->failed; ++i) {
+      DynExprId arg_id = ir->items[e->item_start + i].expression;
+      DynType at = ir->expressions[arg_id].type;
+      arg_sec[i] = -1;
+      arg_val[i] = ssa_expr(s, arg_id, pair_value(at) ? &arg_sec[i] : NULL, depth + 1);
+      if (s->unsupported || s->failed) break;
+      if (i < fixed) {
+        DynType pt = indirect ? ir->fn_type_params[ir->fn_types[e->integer].param_start + i]
+                              : ir->params[callee->param_start + i].type;
+        if (ssa_wasm_agg(ir, pt)) {
+          DynType flat = ssa_wasm_flat(ir, pt);
+          if (flat != DYN_TYPE_VOID) {
+            arg_val[i] = ssa_load_value(s, arg_val[i], flat, NULL);
+          } else if (!pair_value(pt)) {
+            uint32_t sz, al;
+            if (!layout(ir, pt, &sz, &al, 0)) { SSA_GIVE_UP(s); break; }
+            int32_t copy = ssa_temporary(s, pt);
+            ssa_copy_aggregate(s, copy, arg_val[i], sz, al);
+            arg_val[i] = copy;
+          }
+        }
+      } else if (packed && ssa_wasm_agg(ir, at) && !pair_value(at)) {
+        uint32_t sz, al;
+        if (!layout(ir, at, &sz, &al, 0)) { SSA_GIVE_UP(s); break; }
+        int32_t copy = ssa_temporary(s, at);
+        ssa_copy_aggregate(s, copy, arg_val[i], sz, al);
+        arg_val[i] = copy;
+      }
+    }
+    if (s->unsupported || s->failed) return 0;
+    SsaArguments list = {0};
+    uint32_t pos = 0;
+    bool wsret = ssa_wasm_sret(ir, result);
+    int32_t result_address = -1;
+    if (wsret) {
+      result_address = (destination >= 0 && !pair_value(result)) ? destination : ssa_temporary(s, result);
+      if ((destination < 0 || pair_value(result)) && s->region_count && !s->failed)
+        s->regions[s->region_count - 1].sret_temp = 1;
+      ssa_argument(s, &list, result_address, (int32_t)pos++, DYN_TYPE_RAWPTR);
+    }
+    for (uint32_t i = 0; i < fixed && !s->unsupported && !s->failed; ++i) {
+      DynType pt = indirect ? ir->fn_type_params[ir->fn_types[e->integer].param_start + i]
+                            : ir->params[callee->param_start + i].type;
+      DynType flat = ssa_wasm_flat(ir, pt);
+      if (!ssa_wasm_agg(ir, pt)) {
+        ssa_argument(s, &list, arg_val[i], (int32_t)pos++, pt);
+      } else if (flat != DYN_TYPE_VOID) {
+        ssa_argument(s, &list, arg_val[i], (int32_t)pos++, flat);
+      } else if (pair_value(pt)) {
+        int32_t slot = ssa_temporary(s, pt);
+        ssa_store_value(s, slot, pt, arg_val[i], arg_sec[i]);
+        ssa_argument(s, &list, slot, (int32_t)pos++, DYN_TYPE_RAWPTR);
+      } else {
+        ssa_argument(s, &list, arg_val[i], (int32_t)pos++, DYN_TYPE_RAWPTR);
+      }
+    }
+    if (packed && !s->unsupported && !s->failed) {
+      unsigned extra = e->item_count - fixed;
+      uint32_t element = pack_element;
+      int32_t array = extra ? ssa_aligned_frame(s, pack_bytes, pack_alignment) : ssa_const(s, 0, SC_INT);
+      for (unsigned k = 0; k < extra && !s->unsupported && !s->failed; ++k) {
+        DynExprId arg_id = ir->items[e->item_start + fixed + k].expression;
+        DynType at = ir->expressions[arg_id].type;
+        if (pack_type == DYN_TYPE_ANY) {
+          uint32_t sz, al;
+          if (!layout(ir, at, &sz, &al, 0)) { SSA_GIVE_UP(s); break; }
+          int32_t box = ssa_aligned_frame(s, sz, al);
+          ssa_store_value(s, box, at, arg_val[fixed + k], arg_sec[fixed + k]);
+          int32_t slot = ssa_add_offset(s, array, (int64_t)k * element);
+          ssa_descriptor_store(s, slot, DYN_TYPE_ANY, 0, ssa_const(s, at, SC_INT));
+          ssa_descriptor_store(s, slot, DYN_TYPE_ANY, 1, box);
+        } else {
+          ssa_store_value(s, ssa_add_offset(s, array, (int64_t)k * element), pack_type,
+                          arg_val[fixed + k], arg_sec[fixed + k]);
+        }
+      }
+      ssa_argument(s, &list, array, (int32_t)pos++, DYN_TYPE_RAWPTR);
+      ssa_argument(s, &list, ssa_const(s, extra, SC_INT), (int32_t)pos++, DYN_TYPE_USIZE);
+    }
+    if (s->unsupported || s->failed) return 0;
+    if (indirect) ssa_argument(s, &list, target, SSA_TARGET, (int32_t)e->integer);
+    int32_t call = ssa_emit(s, SO_CALL, SC_NONE, -1, -1, -1,
+                            indirect ? 0 : ctx->function_symbols[e->integer], indirect ? 2 : 0);
+    if (!s->failed && !indirect && !wsret && e->integer < ir->function_count && ir->functions[e->integer].readonly_fn)
+      s->values[call].readonly_call = true;
+    if (!s->failed) {
+      ssa_set_val_list(s, &s->values[call], ssa_list(s, list.items, list.count));
+      ssa_set_val_count(s, &s->values[call], list.count / 3);
+    }
+    s->calls = true;
+    if (result == DYN_TYPE_VOID) return 0;
+    if (wsret) {
+      if (pair_value(result)) return ssa_load_value(s, result_address, result, second);
+      return result_address;
+    }
+    DynType flat = ssa_wasm_flat(ir, result);
+    DynType st = storage_type(ir, flat);
+    int64_t rmeta = 0;
+    if (!float_type(st)) {
+      unsigned bits = (dyn_type_is_pointer(st) || dyn_type_is_function(st) ||
+                       st == DYN_TYPE_RAWPTR || st == DYN_TYPE_CSTR)
+                        ? backend_pointer_bits : integer_bits(st);
+      if (bits < 32 && (indirect || (callee && callee->foreign))) bits = 32;
+      rmeta = SSA_MEM(bits, signed_scalar(st) ? 1 : 0, 0);
+    }
+    int32_t v = ssa_emit(s, SO_RESULT, ssa_class(flat), call, -1, -1,
+                         float_type(flat) ? X_XMM0 : 0, rmeta);
+    if (ssa_wasm_agg(ir, result)) {
+      int32_t addr = destination >= 0 ? destination : ssa_temporary(s, result);
+      ssa_store_value(s, addr, flat, v, -1);
+      return addr;
+    }
+    return v;
   }
   if (indirect) {
     target = ssa_expr(s, e->left, NULL, depth + 1);
@@ -2794,8 +3040,10 @@ void ssa_initialize(Ssa *s, int32_t destination, DynType type, DynExprId id, uns
   uint32_t size, alignment;
   if (!layout(ir, type, &size, &alignment, 0)) { SSA_GIVE_UP(s); return; }
   /* Small literals are built field by field so ssa_forward sees the values. */
-  if (value && s->ctx->literal_offsets[id] && size > 64) {
-    int32_t source = ssa_symbol(s, s->ctx->literals_symbol, SYM_LOCAL, s->ctx->literal_offsets[id] - 1);
+  if (value && s->ctx->literal_offsets && s->ctx->literal_offsets[id] && size > 64) {
+    int32_t source = s->ctx->wasm
+                         ? ssa_symbol(s, s->ctx->literal_offsets[id], SYM_GLOBAL, 0)
+                         : ssa_symbol(s, s->ctx->literals_symbol, SYM_LOCAL, s->ctx->literal_offsets[id] - 1);
     ssa_emit(s, SO_COPYMEM, SC_NONE, destination, source, -1, size, 1);
     return;
   }
@@ -2849,7 +3097,7 @@ static bool ssa_return_literal(Ssa *s, DynExprId id) {
   const DynIrProgram *ir = s->ir;
   DynType type = s->f->return_type;
   if (s->return_slot == UINT32_MAX || s->f->is_main || s->defer_count || s->unwinding ||
-      s->ctx->rv32 || s->ctx->t32 || id >= ir->expression_count || !dyn_type_is_struct(type) ||
+      s->ctx->rv32 || s->ctx->t32 || s->ctx->wasm || id >= ir->expression_count || !dyn_type_is_struct(type) ||
       type - DYN_TYPE_STRUCT_BASE >= ir->struct_count) return false;
   const DynIrExpr *e = &ir->expressions[id];
   if (e->kind != DYN_EXPR_STRUCT || e->type != type ||
@@ -2894,7 +3142,7 @@ static bool ssa_return_literal(Ssa *s, DynExprId id) {
 static bool ssa_literal_in_place(Ssa *s, int32_t destination, DynType type, DynExprId id) {
   const DynIrProgram *ir = s->ir;
   if (s->ctx->rv32 || s->ctx->t32 || id >= ir->expression_count || !dyn_type_is_struct(type) ||
-      type - DYN_TYPE_STRUCT_BASE >= ir->struct_count || s->ctx->literal_offsets[id]) return false;
+      type - DYN_TYPE_STRUCT_BASE >= ir->struct_count || (s->ctx->literal_offsets && s->ctx->literal_offsets[id])) return false;
   const DynIrExpr *e = &ir->expressions[id];
   if (e->kind != DYN_EXPR_STRUCT || e->type != type || e->item_count > 64 ||
       (uint64_t)e->item_start + e->item_count > ir->item_count) return false;
@@ -2942,6 +3190,30 @@ void ssa_return_value(Ssa *s, int32_t value, int32_t second) {
   }
   /* fn main() exits 0; fn main() i32 exits with its result. */
   if (s->f->is_main && (type != DYN_TYPE_I32 || value < 0)) { ssa_return(s, ssa_const(s, 0, SC_INT), -1); return; }
+  if (s->ctx->wasm) {
+    if (type == DYN_TYPE_VOID) { ssa_return(s, -1, -1); return; }
+    if (ssa_wasm_sret(ir, type)) {
+      int32_t pointer = s->return_param;
+      if (pointer < 0) { SSA_GIVE_UP(s); return; }
+      if (pair_value(type)) {
+        ssa_store_value(s, pointer, type, value, second);
+      } else {
+        uint32_t size, alignment;
+        if (!layout(ir, type, &size, &alignment, 0)) { SSA_GIVE_UP(s); return; }
+        ssa_copy_aggregate(s, pointer, value, size, alignment);
+      }
+      ssa_return(s, -1, -1);
+      return;
+    }
+    if (ssa_wasm_agg(ir, type)) {
+      DynType flat = ssa_wasm_flat(ir, type);
+      int32_t v = ssa_load_value(s, value, flat, NULL);
+      ssa_return(s, v, -1);
+      return;
+    }
+    ssa_return(s, value, -1);
+    return;
+  }
   if (type == DYN_TYPE_VOID || value_type(ir, type)) {
     if (scalar(ir, type) && value >= 0) value = ssa_rv_word(s, value, type);
     if ((s->ctx->rv32 || s->ctx->t32) && descriptor(type)) {
@@ -5187,6 +5459,27 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
   case DYN_STMT_PANIC: {
     if (st->expression >= ir->expression_count || !descriptor(ir->expressions[st->expression].type)) break;
     int32_t length = -1, data = ssa_expr(s, st->expression, &length, 0);
+    if (s->ctx->wasm) {
+      if (s->ctx->wasm_has_browser_console) {
+        SsaArguments list = {0};
+        ssa_argument(s, &list, ssa_const(s, 2, SC_INT), 0, DYN_TYPE_I32);
+        ssa_argument(s, &list, data, 1, DYN_TYPE_RAWPTR);
+        ssa_argument(s, &list, length, 2, DYN_TYPE_U32);
+        int32_t call = ssa_emit(s, SO_CALL, SC_NONE, -1, -1, -1, s->ctx->wasm_browser_console_sym + 1u, 0);
+        if (!s->failed) {
+          ssa_set_val_list(s, &s->values[call], ssa_list(s, list.items, list.count));
+          ssa_set_val_count(s, &s->values[call], list.count / 3);
+        }
+        s->calls = true;
+      }
+      if (s->defer_count) ssa_run_defers(s, 0);
+      if (s->current != UINT32_MAX) {
+        ssa_emit(s, SO_TRAP, SC_NONE, -1, -1, -1, 0, 0);
+        s->blocks[s->current].kind = SB_EXIT;
+        s->current = UINT32_MAX;
+      }
+      return;
+    }
     ssa_emit(s, SO_PANIC, SC_NONE, data, length, -1, 0, 0);
     s->calls = true;
     if (s->current != UINT32_MAX) s->blocks[s->current].kind = SB_EXIT;
@@ -5222,15 +5515,16 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
   case DYN_STMT_FOR: {
     /* An instrumented loop runs as written, so its body counts. */
     bool patterns = !s->ctx->profile_generate;
-    if (patterns && ssa_byte_fill(s, st)) return;
-    if (patterns && ssa_slice_zero_fill(s, st)) return;
-    if (patterns && ssa_byte_count(s, st)) return;
-    if (patterns && ssa_vector(s, st)) return;
-    if (patterns && ssa_vector_slice(s, st, depth)) return;
-    if (patterns && ssa_sum(s, st, depth)) return;
-    if (patterns && ssa_axpy(s, st, depth)) return;
-    if (patterns && ssa_interchange_axpy(s, st, depth)) return;
-    if (patterns && ssa_copy_loop(s, st, depth)) return;
+    bool native_patterns = patterns && !s->ctx->wasm;
+    if (native_patterns && ssa_byte_fill(s, st)) return;
+    if (native_patterns && ssa_slice_zero_fill(s, st)) return;
+    if (native_patterns && ssa_byte_count(s, st)) return;
+    if (native_patterns && ssa_vector(s, st)) return;
+    if (native_patterns && ssa_vector_slice(s, st, depth)) return;
+    if (native_patterns && ssa_sum(s, st, depth)) return;
+    if (native_patterns && ssa_axpy(s, st, depth)) return;
+    if (native_patterns && ssa_interchange_axpy(s, st, depth)) return;
+    if (native_patterns && ssa_copy_loop(s, st, depth)) return;
     if (patterns && ssa_short_loop(s, st, depth)) return;
     if (patterns && ssa_is_oneshot_loop(ir, st)) {
       uint32_t exit = ssa_block(s);
@@ -5509,6 +5803,102 @@ void ssa_align_locals(Ssa *s) {
     }
   }
 }
+bool ssa_wasm_agg(const DynIrProgram *ir, DynType t) {
+  return dyn_type_is_struct(t) || dyn_type_is_array(t) ||
+         dyn_type_is_slice(t) || t == DYN_TYPE_STRING || t == DYN_TYPE_ANY ||
+         t == DYN_TYPE_I128 || t == DYN_TYPE_U128 || dyn_type_is_simd(t) ||
+         (dyn_type_is_enum(t) && t - DYN_TYPE_ENUM_BASE < ir->enum_count &&
+          ir->enums[t - DYN_TYPE_ENUM_BASE].has_payload);
+}
+DynType ssa_wasm_flat(const DynIrProgram *ir, DynType t) {
+  for (unsigned depth = 0; depth < 64; ++depth) {
+    if (dyn_type_is_struct(t) && t - DYN_TYPE_STRUCT_BASE < ir->struct_count) {
+      const DynIrStruct *st = &ir->structs[t - DYN_TYPE_STRUCT_BASE];
+      if (st->field_count == 1) { t = ir->fields[st->field_start].type; continue; }
+    }
+    if (dyn_type_is_array(t) && t - DYN_TYPE_ARRAY_BASE < ir->array_count &&
+        ir->arrays[t - DYN_TYPE_ARRAY_BASE].length == 1) {
+      t = ir->arrays[t - DYN_TYPE_ARRAY_BASE].element;
+      continue;
+    }
+    break;
+  }
+  return ssa_wasm_agg(ir, t) ? DYN_TYPE_VOID : t;
+}
+bool ssa_wasm_sret(const DynIrProgram *ir, DynType t) {
+  return ssa_wasm_agg(ir, t) && ssa_wasm_flat(ir, t) == DYN_TYPE_VOID;
+}
+static void ssa_wasm_parameters(Ssa *s) {
+  const DynIrProgram *ir = s->ir;
+  const DynIrFunction *f = s->f;
+  bool sret = !f->is_main && ssa_wasm_sret(ir, f->return_type);
+  uint32_t wparam = 0;
+  if (sret)
+    s->return_param = ssa_emit(s, SO_PARAM, SC_INT, -1, -1, -1, wparam++, DYN_TYPE_RAWPTR);
+  int32_t param_vals[512];
+  if (f->param_count > 512) { SSA_GIVE_UP(s); return; }
+  for (uint32_t j = 0; j < f->param_count && !s->unsupported && !s->failed; ++j) {
+    DynType t = ir->params[f->param_start + j].type;
+    DynType flat = ssa_wasm_flat(ir, t);
+    if (!ssa_wasm_agg(ir, t)) {
+      int32_t v = ssa_emit(s, SO_PARAM, ssa_class(t), -1, -1, -1, wparam++, t);
+      if (!s->failed && v >= 0 && j < 64 && (f->nonnull_params >> j & 1) && dyn_type_is_pointer(t)) {
+        uint32_t psz = 0, palign = 1;
+        if (layout(ir, ir->pointers[t - DYN_TYPE_POINTER_BASE].pointee, &psz, &palign, 0)) {
+          s->values[v].element_address = true;
+          s->values[v].element_align = (uint8_t)ssa_low_zero_bits(palign, 6);
+          ssa_set_deref_bytes(s, (uint32_t)v, psz);
+        }
+      }
+      param_vals[j] = v;
+    } else if (flat != DYN_TYPE_VOID) {
+      param_vals[j] = ssa_emit(s, SO_PARAM, ssa_class(flat), -1, -1, -1, wparam++, flat);
+    } else {
+      param_vals[j] = ssa_emit(s, SO_PARAM, SC_INT, -1, -1, -1, wparam++, DYN_TYPE_RAWPTR);
+    }
+  }
+  int32_t vptr = -1, vlen = -1;
+  if (f->variadic) {
+    vptr = ssa_emit(s, SO_PARAM, SC_INT, -1, -1, -1, wparam++, DYN_TYPE_RAWPTR);
+    vlen = ssa_emit(s, SO_PARAM, SC_INT, -1, -1, -1, wparam++, DYN_TYPE_USIZE);
+  }
+  if (s->unsupported || s->failed) return;
+  ssa_align_locals(s);
+  if (s->unsupported || s->failed) return;
+  for (uint32_t j = 0; j < f->param_count && !s->unsupported && !s->failed; ++j) {
+    const DynIrParam *p = &ir->params[f->param_start + j];
+    uint32_t local;
+    if (!ssa_local_index(s, p->local_id, &local)) { SSA_GIVE_UP(s); return; }
+    DynType t = p->type;
+    DynType flat = ssa_wasm_flat(ir, t);
+    if (!ssa_wasm_agg(ir, t)) {
+      DynType st = storage_type(ir, t);
+      unsigned bits = (dyn_type_is_pointer(st) || dyn_type_is_function(st) ||
+                       st == DYN_TYPE_RAWPTR || st == DYN_TYPE_CSTR)
+                        ? 32u : integer_bits(st);
+      int32_t v = (!float_type(st) && bits < 32) ? ssa_normalize(s, param_vals[j], t) : param_vals[j];
+      ssa_set_local(s, local, v, -1);
+    } else if (flat != DYN_TYPE_VOID) {
+      DynType st = storage_type(ir, flat);
+      unsigned bits = (dyn_type_is_pointer(st) || dyn_type_is_function(st) ||
+                       st == DYN_TYPE_RAWPTR || st == DYN_TYPE_CSTR)
+                        ? 32u : integer_bits(st);
+      int32_t v = (!float_type(st) && bits < 32) ? ssa_normalize(s, param_vals[j], flat) : param_vals[j];
+      ssa_store_value(s, ssa_local_address(s, local), flat, v, -1);
+    } else if (pair_value(t)) {
+      int32_t sec = -1;
+      int32_t first = ssa_load_value(s, param_vals[j], t, &sec);
+      ssa_set_local(s, local, first, sec);
+    } else {
+      s->alias[local] = param_vals[j];
+    }
+  }
+  if (f->variadic) {
+    uint32_t vlocal;
+    if (!ssa_local_index(s, f->variadic_local_id, &vlocal)) { SSA_GIVE_UP(s); return; }
+    ssa_set_local(s, vlocal, vptr, vlen);
+  }
+}
 void ssa_build(Ssa *s) {
   if ((s->ctx->rv32 || s->ctx->t32) && !ssa32_signature(s)) { SSA_GIVE_UP(s); return; }
   const DynIrProgram *ir = s->ir;
@@ -5567,7 +5957,10 @@ void ssa_build(Ssa *s) {
   s->blocks[entry].sealed = true;
   s->current = entry;
   BackendContext *ctx = s->ctx;
-  if (ctx->rv32 || ctx->t32) {
+  if (ctx->wasm) {
+    ssa_wasm_parameters(s);
+    if (s->unsupported || s->failed) return;
+  } else if (ctx->rv32 || ctx->t32) {
     ssa32_parameters(s);
     if (s->unsupported || s->failed) return;
   } else {

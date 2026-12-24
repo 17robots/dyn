@@ -7,9 +7,17 @@
    materialization for scalar lane reads or comparisons. */
 
 static bool ssa_simd_reg_supported(const BackendContext *ctx, DynType vtype, DynOperator op) {
-  (void)ctx;
+  if ((int)op >= 64) {
+    if (ctx->wasm) return false;
+    return dyn_simd_bytes(vtype) == 16;
+  }
   unsigned bytes = dyn_simd_bytes(vtype);
   if (bytes == 16) {
+    if (ctx->wasm) {
+      DynType elem = dyn_simd_elem(vtype);
+      if ((elem == DYN_TYPE_U8 || elem == DYN_TYPE_I8) && op == DYN_OP_MUL) return false;
+      return true;
+    }
     /* 64-bit integer lane multiply uses scalar GPR imul/mul; keep memory path. */
     if (!dyn_simd_is_float(vtype) && (bytes / dyn_simd_lanes(vtype)) == 8 && op == DYN_OP_MUL)
       return false;
@@ -140,13 +148,15 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
   if (ctx->debug_mode || ctx->no_float || ctx->rv64 || ctx->rv32 || ctx->t32)
     return false;
 
-  /* Quick check: any register-promotable SO_SIMD in this function? */
+  /* Quick check: any register-promotable SO_SIMD or SO_VLOAD_VEC/SO_VSTORE_VEC in this function? */
   bool any_simd = false;
   for (uint32_t i = 0; i < n && !any_simd; ++i) {
     SsaBlock *block = &s->blocks[order[i]];
     SSA_FOR_VAL(s, block, id) {
       SsaValue *v = &s->values[id];
-      if (!v->dead && v->op == SO_SIMD && ssa_simd_reg_supported(ctx, (DynType)ssa_aux(s, v), (DynOperator)ssa_aux2(s, v))) {
+      if (v->dead) continue;
+      if ((v->op == SO_SIMD && ssa_simd_reg_supported(ctx, (DynType)ssa_aux(s, v), (DynOperator)ssa_aux2(s, v))) ||
+          ((v->op == SO_VLOAD_VEC || v->op == SO_VSTORE_VEC) && v->b < 0 && ssa_aux(s, v) == 0)) {
         any_simd = true;
         break;
       }
@@ -154,7 +164,7 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
   }
   if (!any_simd) return false;
 
-  /* Step 1: Discover candidate SIMD frame slots from supported SO_SIMD ops. */
+  /* Step 1: Discover candidate SIMD frame slots from supported SO_SIMD and SO_VLOAD_VEC/SO_VSTORE_VEC ops. */
   enum { MAX_SIMD_SLOTS = 64 };
   SimdSlot slots[MAX_SIMD_SLOTS];
   uint32_t slot_count = 0;
@@ -163,11 +173,20 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
     SsaBlock *block = &s->blocks[order[i]];
     SSA_FOR_VAL(s, block, id) {
       SsaValue *v = &s->values[id];
-      if (v->dead || v->op != SO_SIMD) continue;
-      if (!ssa_simd_reg_supported(ctx, (DynType)ssa_aux(s, v), (DynOperator)ssa_aux2(s, v))) continue;
-      uint32_t sz = dyn_simd_bytes((DynType)ssa_aux(s, v));
+      if (v->dead) continue;
+      int32_t ops[3] = {-1, -1, -1};
+      uint32_t sz = 0;
       uint8_t cls = SC_V128;
-      int32_t ops[3] = {v->a, v->b, v->c};
+      if (v->op == SO_SIMD && ssa_simd_reg_supported(ctx, (DynType)ssa_aux(s, v), (DynOperator)ssa_aux2(s, v))) {
+        sz = dyn_simd_bytes((DynType)ssa_aux(s, v));
+        ops[0] = v->a; ops[1] = v->b; ops[2] = v->c;
+      } else if (v->op == SO_VLOAD_VEC && v->b < 0 && ssa_aux(s, v) == 0 && v->cls == SC_V128) {
+        sz = 16; ops[0] = v->a;
+      } else if (v->op == SO_VSTORE_VEC && v->b < 0 && ssa_aux(s, v) == 0 && v->c >= 0 && s->values[v->c].cls == SC_V128) {
+        sz = 16; ops[0] = v->a;
+      } else {
+        continue;
+      }
       for (unsigned o = 0; o < 3; ++o) {
         if (ops[o] < 0) continue;
         int64_t off = 0;
@@ -314,6 +333,13 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
         } else if (v->op == SO_COPYMEM && (ssa_slots[o] == &v->a || ssa_slots[o] == &v->b) &&
                    ssa_aux(s, v) == (int64_t)slots[idx].sz) {
           ok = true;
+        } else if (v->op == SO_VLOAD_VEC && ssa_slots[o] == &v->a && v->b < 0 && ssa_aux(s, v) == 0 &&
+                   v->cls == slots[idx].cls && slots[idx].sz == 16) {
+          ok = true;
+        } else if (v->op == SO_VSTORE_VEC && ssa_slots[o] == &v->a && ssa_slots[o] != &v->c &&
+                   v->b < 0 && ssa_aux(s, v) == 0 && v->c >= 0 && s->values[v->c].cls == slots[idx].cls &&
+                   slots[idx].sz == 16) {
+          ok = true;
         } else if (v->op == SO_LOAD && ssa_slots[o] == &v->a && ssa_simd_const_disp(s, v, &disp)) {
           unsigned lbytes = (unsigned)(ssa_aux2(s, v) & 0xff) / 8u;
           if (lbytes > 0 && disp >= 0 && disp + (int64_t)lbytes <= (int64_t)slots[idx].sz) ok = true;
@@ -370,6 +396,12 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
           int lb = ssa_simd_match_addr(s, slots, P, v->b);
           int la = ssa_simd_match_addr(s, slots, P, v->a);
           if (lb >= 0 && !(d >> lb & 1)) u |= UINT64_C(1) << lb;
+          if (la >= 0) { d |= UINT64_C(1) << la; w |= UINT64_C(1) << la; }
+        } else if (v->op == SO_VLOAD_VEC && v->b < 0 && ssa_aux(s, v) == 0) {
+          int la = ssa_simd_match_addr(s, slots, P, v->a);
+          if (la >= 0 && !(d >> la & 1)) u |= UINT64_C(1) << la;
+        } else if (v->op == SO_VSTORE_VEC && v->b < 0 && ssa_aux(s, v) == 0) {
+          int la = ssa_simd_match_addr(s, slots, P, v->a);
           if (la >= 0) { d |= UINT64_C(1) << la; w |= UINT64_C(1) << la; }
         } else if (v->op == SO_SIMD_CMP) {
           int la = ssa_simd_match_addr(s, slots, P, v->a);
@@ -541,6 +573,34 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
             int32_t st = ssa_value(s, b, SO_VSTORE_VEC, SC_NONE, vcopy.a, -1, val, 0, 0);
             if (!s->failed) ssa_block_insert_before(s, b, vid, (uint32_t)st);
           }
+          s->values[id].dead = true;
+          ssa_block_unlink(s, b, id);
+          changed = true;
+          continue;
+        }
+      }
+
+      if (vcopy.op == SO_VLOAD_VEC && P > 0 && vcopy.b < 0 && ssa_aux(s, &vcopy) == 0) {
+        int p = ssa_simd_match_addr(s, slots, P, vcopy.a);
+        if (p >= 0) {
+          if (cur[p] < 0) {
+            cur[p] = (int32_t)id;
+            synced[p] = true;
+          } else {
+            ssa_replace(s, id, cur[p]);
+            s->values[id].dead = true;
+            ssa_block_unlink(s, b, id);
+            changed = true;
+          }
+          continue;
+        }
+      }
+
+      if (vcopy.op == SO_VSTORE_VEC && P > 0 && vcopy.b < 0 && ssa_aux(s, &vcopy) == 0) {
+        int p = ssa_simd_match_addr(s, slots, P, vcopy.a);
+        if (p >= 0) {
+          cur[p] = vcopy.c;
+          synced[p] = false;
           s->values[id].dead = true;
           ssa_block_unlink(s, b, id);
           changed = true;

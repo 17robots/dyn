@@ -5,6 +5,7 @@
 #include "dyn_compact.h"
 #include "ir.h"
 #include "ir_dump.h"
+#include "emit_c.h"
 #include "frontend.h"
 #include "native_opt.h"
 #include "native_cpu.h"
@@ -34,21 +35,59 @@ static bool native_link_matches(const char *path, const char *name) {
   const char *base = strrchr(path, '/');
   base = base ? base + 1 : path;
   size_t name_length = strlen(name), base_length = strlen(base);
+  /* Windows MSVC `<name>.lib` and macOS `<Name>.framework`. */
+  if (base_length == name_length + 4 && !memcmp(base, name, name_length) && !strcmp(base + name_length, ".lib"))
+    return true;
+  if (base_length == name_length + 10 && !memcmp(base, name, name_length) && !strcmp(base + name_length, ".framework"))
+    return true;
   if (base_length < 3 + name_length || strncmp(base, "lib", 3) || memcmp(base + 3, name, name_length)) return false;
   const char *suffix = base + 3 + name_length;
-  return !strcmp(suffix, ".so") || !strncmp(suffix, ".so.", 4) || !strcmp(suffix, ".dylib") || !strcmp(suffix, ".dll.a");
+  return !strcmp(suffix, ".so") || !strncmp(suffix, ".so.", 4) || !strcmp(suffix, ".dylib") ||
+         !strcmp(suffix, ".dll.a") || !strcmp(suffix, ".lib");
 }
 static char *native_link_in_directory(const DynContext *context, const char *directory, const char *name) {
-  const char *format = !strcmp(dyn_context_target(context)->kernel, "darwin") ? "lib%s.dylib" : !strcmp(dyn_context_target(context)->kernel, "windows") ? "lib%s.dll.a" : "lib%s.so";
+  const char *kernel = dyn_context_target(context)->kernel;
+  bool is_darwin = !strcmp(kernel, "darwin");
+  bool is_windows = !strcmp(kernel, "windows");
   char filename[160], candidate[4096];
-  if (snprintf(filename, sizeof(filename), format, name) >= (int)sizeof(filename) || snprintf(candidate, sizeof(candidate), "%s/%s", directory, filename) >= (int)sizeof(candidate)) return NULL;
-  char *resolved = realpath(candidate, NULL);
-  if (resolved) return resolved;
-  if (strcmp(dyn_context_target(context)->kernel, "linux")) return NULL;
+  if (is_darwin) {
+    /* Support `#link("Metal.framework")` or `#link("Metal")` finding a framework bundle. */
+    size_t nlen = strlen(name);
+    if (nlen > 10 && !strcmp(name + nlen - 10, ".framework")) {
+      if (snprintf(candidate, sizeof(candidate), "%s/%s", directory, name) < (int)sizeof(candidate)) {
+        char *r = realpath(candidate, NULL);
+        if (r) return r;
+      }
+    } else if (snprintf(candidate, sizeof(candidate), "%s/%s.framework", directory, name) < (int)sizeof(candidate)) {
+      char *r = realpath(candidate, NULL);
+      if (r) return r;
+    }
+  }
+  const char *format = is_darwin ? "lib%s.dylib" : is_windows ? "lib%s.dll.a" : "lib%s.so";
+  if (snprintf(filename, sizeof(filename), format, name) < (int)sizeof(filename) &&
+      snprintf(candidate, sizeof(candidate), "%s/%s", directory, filename) < (int)sizeof(candidate)) {
+    char *resolved = realpath(candidate, NULL);
+    if (resolved) return resolved;
+  }
+  if (is_windows) {
+    /* MSVC import/static library naming: `<name>.lib` and `lib<name>.lib`. */
+    const char *win_fmts[2] = {"%s.lib", "lib%s.lib"};
+    for (int i = 0; i < 2; ++i) {
+      if (snprintf(filename, sizeof(filename), win_fmts[i], name) < (int)sizeof(filename) &&
+          snprintf(candidate, sizeof(candidate), "%s/%s", directory, filename) < (int)sizeof(candidate)) {
+        char *resolved = realpath(candidate, NULL);
+        if (resolved) return resolved;
+      }
+    }
+    return NULL;
+  }
+  if (strcmp(kernel, "linux")) return NULL;
+  if (snprintf(filename, sizeof(filename), format, name) >= (int)sizeof(filename)) return NULL;
   DIR *entries = opendir(directory);
   if (!entries) return NULL;
   size_t prefix = strlen(filename);
   struct dirent *entry;
+  char *resolved = NULL;
   while ((entry = readdir(entries))) {
     if (strncmp(entry->d_name, filename, prefix) || entry->d_name[prefix] != '.') continue;
     if (snprintf(candidate, sizeof(candidate), "%s/%s", directory, entry->d_name) >= (int)sizeof(candidate)) continue;
@@ -85,10 +124,38 @@ static char *find_native_link(const DynContext *context, const char *name) {
     return NULL;
   }
   /* Prefer our supported libSystem ABI metadata; fall back to the target SDK. */
-  if (!strcmp(dyn_context_target(context)->kernel, "darwin") && !strcmp(name, "System")) {
-    char stub[4096];
-    if (dyn_host_runtime_file("libSystem.tbd", stub, sizeof(stub))) return strdup(stub);
-    return strdup("-lSystem");
+  if (!strcmp(dyn_context_target(context)->kernel, "darwin")) {
+    if (!strcmp(name, "System")) {
+      char stub[4096];
+      if (dyn_host_runtime_file("libSystem.tbd", stub, sizeof(stub))) return strdup(stub);
+      return strdup("-lSystem");
+    }
+    /* Framework link request: `#link("framework:Metal")` or `#link("Metal.framework")`. */
+    const char *fw = NULL;
+    size_t fwlen = 0;
+    if (!strncmp(name, "framework:", 10) && name[10]) {
+      fw = name + 10;
+      fwlen = strlen(fw);
+    } else {
+      size_t nlen = strlen(name);
+      if (nlen > 10 && !strcmp(name + nlen - 10, ".framework")) {
+        fw = name;
+        fwlen = nlen - 10;
+      }
+    }
+    if (fw && fwlen > 0 && fwlen < 128) {
+      static const char *fw_dirs[] = {"/System/Library/Frameworks", "/Library/Frameworks"};
+      char bundle[4096];
+      for (size_t i = 0; i < 2; ++i) {
+        if (snprintf(bundle, sizeof(bundle), "%s/%.*s.framework", fw_dirs[i], (int)fwlen, fw) < (int)sizeof(bundle)) {
+          char *r = realpath(bundle, NULL);
+          if (r) return r;
+        }
+      }
+      char flag[160];
+      if (snprintf(flag, sizeof(flag), "-framework %.*s", (int)fwlen, fw) < (int)sizeof(flag))
+        return strdup(flag);
+    }
   }
   static const char *directories[] = {
       "/usr/lib",
@@ -195,9 +262,9 @@ static int emit_native(const DynSource *source, DynIrProgram *input, const char 
     if (!dyn_native_optimize_owned(source, input, level, !options->debug_info, &optimized)) return 2;
     ir = &optimized.ir;
   }
-  int result = !strcmp(dyn_context_target(&source->context)->arch, "wasm32") ? dyn_wasm_object(source, ir, object, report) : dyn_native_object(source, ir, object, !options->release, options->debug_info, options->shared, report);
+  int result = !strcmp(dyn_context_target(&source->context)->arch, "wasm32") ? dyn_wasm_object(source, ir, object, !options->release, report) : dyn_native_object(source, ir, object, !options->release, options->debug_info, options->shared, report);
   if (!result && asm_path)
-    result = !strcmp(dyn_context_target(&source->context)->arch, "wasm32") ? dyn_wasm_assembly(source, ir, asm_path, report) : dyn_native_assembly(object, asm_path);
+    result = !strcmp(dyn_context_target(&source->context)->arch, "wasm32") ? dyn_wasm_assembly(source, ir, asm_path, !options->release, report) : dyn_native_assembly(object, asm_path);
   if (options->release) dyn_native_optimization_free(&optimized);
   if (options->timings) fprintf(stderr, "timing detail native emit %.3f ms\n", elapsed_ms(phase));
   return result;
@@ -259,6 +326,52 @@ static int emit_ir_dump(const DynSources *sources, const char *main_path,
     }
   }
   if (result == 2) fprintf(stderr, "error: failed to write Dyn IR dump\n");
+  dyn_ir_free(&ir);
+  dyn_source_free(&merged);
+  return result;
+}
+static int emit_c_output(const DynSources *sources, const char *main_path,
+                         const DynOptions *options) {
+  DynSource merged = {0};
+  int result = dyn_sources_merge(sources, main_path, &merged);
+  if (result) return result;
+  DynAstProgram ast = {0};
+  DynIrProgram ir = {0};
+  DynAnalysisResult analyzed = dyn_analyze(&merged, &ast,
+      (DynAnalysisOptions){.main_path = main_path, .require_main = !options->shared && !options->emit_header});
+  if (!analyzed.checked) result = 1;
+  else if (!dyn_ir_lower_structural(&ast, &merged, &ir)) {
+    fprintf(stderr, "error: failed to lower Dyn IR for C emission\n");
+    result = 2;
+  }
+  dyn_ast_program_free(&ast);
+  if (!result && !options->output) {
+    result = options->emit_header ? dyn_emit_header(stdout, &ir) : dyn_emit_c(stdout, &ir);
+    if (fflush(stdout) || ferror(stdout)) result = 2;
+  } else if (!result) {
+    size_t length = strlen(options->output);
+    char *temporary = length <= SIZE_MAX - 12 ? malloc(length + 12) : NULL;
+    if (!temporary) result = 2;
+    else {
+      memcpy(temporary, options->output, length);
+      memcpy(temporary + length, ".tmp.XXXXXX", 12);
+      int descriptor = mkstemp(temporary);
+      if (descriptor < 0) result = 2;
+      else {
+        FILE *stream = fdopen(descriptor, "wb");
+        if (!stream) { close(descriptor); result = 2; }
+        else {
+          result = options->emit_header ? dyn_emit_header(stream, &ir) : dyn_emit_c(stream, &ir);
+          if (fflush(stream) || ferror(stream)) result = 2;
+          if (fclose(stream)) result = 2;
+        }
+        if (!result && rename(temporary, options->output)) result = 2;
+        if (result) remove(temporary);
+      }
+      free(temporary);
+    }
+  }
+  if (result == 2) fprintf(stderr, "error: failed to write %s output\n", options->emit_header ? "C header" : "C11");
   dyn_ir_free(&ir);
   dyn_source_free(&merged);
   return result;
@@ -1489,18 +1602,19 @@ static int execute_command(DynOptions *options, const char *compiler) {
     fputc('\n', stderr);
     return 2;
   }
-  if (!options->emit_ir && !strcmp(context.target->kernel, "none") && (run || (options->shared && !options->no_link))) {
+  bool text_emit = options->emit_ir || options->emit_c || options->emit_header;
+  if (!text_emit && !strcmp(context.target->kernel, "none") && (run || (options->shared && !options->no_link))) {
     fprintf(stderr, "error: bare-metal targets build static images only; run them under an emulator or on the board\n");
     return 2;
   }
-  if (!options->emit_ir && !strcmp(context.target->arch, "wasm32") &&
+  if (!text_emit && !strcmp(context.target->arch, "wasm32") &&
       (run || (is_command(options, "build") &&
        (!strcmp(context.target->kernel, "wasi") && options->shared)))) {
     fprintf(stderr, "error: Wasm requires an external host: run a browser app from its index.html or a WASI command "
                     "under a WASI runtime; WASI commands forbid --shared\n");
     return 2;
   }
-  bool native = (is_command(options, "build") || run) && !options->emit_ir;
+  bool native = (is_command(options, "build") || run) && !text_emit;
   if (options->runtime_support && (!native || !options->release || !options->shared || !options->emit_object || !options->no_link || options->emit_asm)) {
     fprintf(stderr, "error: --runtime-support requires native --release --shared --emit-object --no-link\n"); return 2;
   }
@@ -1636,6 +1750,12 @@ static int execute_command(DynOptions *options, const char *compiler) {
   char *main_path = dyn_path_join(options->input, harness_cmd ? DYN_HARNESS_FILE : (single_file_name ? single_file_name : "main.dyn"));
   if (options->emit_ir) {
     result = main_path ? emit_ir_dump(&sources, main_path, options) : 2;
+    dyn_sources_free(&sources);
+    free(main_path);
+    return result;
+  }
+  if (options->emit_c || options->emit_header) {
+    result = main_path ? emit_c_output(&sources, main_path, options) : 2;
     dyn_sources_free(&sources);
     free(main_path);
     return result;
@@ -2139,9 +2259,10 @@ int main(int argc, char **argv) {
   DynOptions o;
   int cli = dyn_cli_parse(argc, argv, &o);
   if (cli) {
-    bool dump_requested = o.emit_ir;
+    bool dump_requested = o.emit_ir || o.emit_c || o.emit_header;
     for (int i = 2; i < argc; ++i)
-      if (!strcmp(argv[i], "--emit-ir")) dump_requested = true;
+      if (!strcmp(argv[i], "--emit-ir") || !strcmp(argv[i], "--emit-c") || !strcmp(argv[i], "--emit-header"))
+        dump_requested = true;
     if (!dump_requested) dyn_cli_help(NULL);
     return cli;
   }

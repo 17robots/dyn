@@ -889,6 +889,12 @@ void isa_float_result(BackendContext *ctx, bool f32) {
 /* Pure capability query shared by tree and SSA. Thumb hard FP is FPv5-D16
    (including double-precision VFMA); soft COPYSIGN uses only core integers. */
 bool isa_math_supported(BackendContext *ctx, DynMathIntrinsic kind, DynType type) {
+  if (ctx->wasm) {
+    if (type != DYN_TYPE_F32 && type != DYN_TYPE_F64) return false;
+    return kind == DYN_MATH_INTRINSIC_SQRT || kind == DYN_MATH_INTRINSIC_FLOOR ||
+           kind == DYN_MATH_INTRINSIC_CEIL || kind == DYN_MATH_INTRINSIC_TRUNC ||
+           kind == DYN_MATH_INTRINSIC_COPYSIGN;
+  }
   if (kind == DYN_MATH_INTRINSIC_COPYSIGN) return type == DYN_TYPE_F64;
   if (ctx->soft_float || (type != DYN_TYPE_F32 && type != DYN_TYPE_F64)) return false;
   /* f32 forms on the 64-bit targets: sqrtss, roundss, fsqrt and frint* on

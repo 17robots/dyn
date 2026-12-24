@@ -17,7 +17,7 @@ static bool ssa_nonnegative(Ssa *s, int32_t id, unsigned depth) {
   case SO_EXT: return !ssa_aux2(s, v) && ssa_aux(s, v) < 64;
   case SO_CMP: case SO_FCMP: return true;
   case SO_AND: return ssa_nonnegative(s, v->a, depth + 1) || ssa_nonnegative(s, v->b, depth + 1);
-  case SO_SHR: return ssa_is_const(s, v->b, &c) && c > 0;
+  case SO_SHR: return !v->rotate && ssa_is_const(s, v->b, &c) && c > 0;
   case SO_LOAD: return !(ssa_aux2(s, v) >> 9 & 1) && !(ssa_aux2(s, v) >> 8 & 1) && (ssa_aux2(s, v) & 0xff) < 64;
   case SO_RESULT: return !s->ctx->rv32 && !s->ctx->t32 && ssa_aux2(s, v) && !(ssa_aux2(s, v) >> 8 & 1) && (ssa_aux2(s, v) & 0xff) < 64;
   case SO_ADDO: case SO_MULO:
@@ -307,6 +307,7 @@ static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, 
     if (ahi <= type_max && bhi <= type_max && (!bhi || ahi <= type_max / bhi)) { *lo = alo * blo; *hi = ahi * bhi; }
     break;
   case SO_SHL: {
+    if (v->rotate) break;
     unsigned max_shift = v->w32 ? 32 : 64;
     if (ssa_is_const(s, v->b, &c) && c < max_shift) {
       ssa_range(s, v->a, block, &alo, &ahi, depth + 1);
@@ -315,6 +316,7 @@ static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, 
     break;
   }
   case SO_SHR: {
+    if (v->rotate) break;
     unsigned max_shift = v->w32 ? 32 : 64;
     if (ssa_is_const(s, v->b, &c) && c < max_shift) {
       ssa_range(s, v->a, block, &alo, &ahi, depth + 1);
@@ -356,7 +358,7 @@ static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, 
       if (op >= 0) {
         SsaValue *ov = &s->values[op];
         if ((ov->op == SO_DIV && !ssa_aux2(s, ov) && ov->a == id) ||
-            (ov->op == SO_SHR && ov->a == id) ||
+            (ov->op == SO_SHR && !ov->rotate && ov->a == id) ||
             (ov->op == SO_AND && (ov->a == id || ov->b == id))) {
           ulo = 0;
           continue;

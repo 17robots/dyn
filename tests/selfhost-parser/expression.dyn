@@ -56,6 +56,12 @@ const ExpMapType: u16 = 53
 const ExpUpsert: u16 = 54
 const ExpTie: u16 = 55
 const ExpRaceSync: u16 = 56
+const ExpTypeConstraint: u16 = 57
+const ExpConstraintAnd: u16 = 58
+const ExpMeta: u16 = 59
+const ExpMetaof: u16 = 60
+const ExpSwapDelete: u16 = 61
+const ExpSoaType: u16 = 62
 
 const FlagConst: u16 = 1
 const FlagPublic: u16 = 2
@@ -299,6 +305,18 @@ fn type_body_inner(p: *Parser) u32 {
     if last != None {
       end = node_end(p, last)
     }
+  } else if token_is(p, "#soa") {
+    kind = ExpSoaType
+    lex(p)
+    expect(p, "(")
+    p.bracket_depth += 1
+    prev_no_struct := p.no_struct_literal
+    p.no_struct_literal = false
+    chain(p, &first, &last, parse_type(p))
+    p.no_struct_literal = prev_no_struct
+    p.bracket_depth -= 1
+    end = p.token.end
+    expect(p, ")")
   } else if primitive(p) {
     kind = ExpPrimitive
     lex(p)
@@ -754,6 +772,24 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     if kind == ExpTypeof {
       primary = true
     }
+  } else if token_is(p, "#metaof") {
+    lex(p)
+    expect(p, "(")
+    prev_no_struct := p.no_struct_literal
+    p.no_struct_literal = false
+    p.bracket_depth += 1
+    subject := type_or_expr(p)
+    expect(p, ",")
+    meta_type := parse_type(p)
+    p.bracket_depth -= 1
+    p.no_struct_literal = prev_no_struct
+    end := p.token.end
+    expect(p, ")")
+    if !p.tree.failed && subject != None {
+      p.tree.nodes[subject].next = meta_type
+    }
+    left = add_node(p, ExpMetaof, token.start, end, subject)
+    primary = true
   } else if token_is(p, "#syscall") {
     fail(p, token.start, "#syscall was removed: call sys.syscall0 to sys.syscall6 from std/os/linux/sys (or std/os/macos/sys), as in sys.syscall3(sys.Write, descriptor, &bytes[0], bytes.len)")
     return None
@@ -874,7 +910,12 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     left = mark(p, add_node(p, ExpCall, token.start, end, generic), FlagPrimary)
     primary = true
   } else if token_is(p, "#sqrt") || token_is(p, "#floor") || token_is(p, "#ceil") || token_is(p, "#trunc") ||
-    token_is(p, "#round") || token_is(p, "#fma") {
+    token_is(p, "#round") || token_is(p, "#fma") || token_is(p, "#simd_min") || token_is(p, "#simd_max") ||
+    token_is(p, "#simd_abs") || token_is(p, "#simd_select") || token_is(p, "#simd_shuffle") ||
+    token_is(p, "#simd_shuffle_bytes") || token_is(p, "#simd_eq") || token_is(p, "#simd_lt") ||
+    token_is(p, "#simd_le") || token_is(p, "#simd_gt") || token_is(p, "#simd_ge") ||
+    token_is(p, "#simd_movemask") || token_is(p, "#simd_hadd") || token_is(p, "#simd_hmin") ||
+    token_is(p, "#simd_hmax") || token_is(p, "#simd_dot") {
     // A math builtin names a function of the compiler's prelude, so
     // #sqrt(x) parses as a call.
     lex(p)
@@ -984,12 +1025,14 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     expect(p, ")")
     left = add_node(p, kind, token.start, end, child)
     if kind == ExpClone { primary = true }
-  } else if token_is(p, "#push") || token_is(p, "#delete") || token_is(p, "#reserve") {
+  } else if token_is(p, "#push") || token_is(p, "#delete") || token_is(p, "#swap_delete") || token_is(p, "#reserve") {
     kind := ExpReserve
     if token_is(p, "#push") {
       kind = ExpPush
     } else if token_is(p, "#delete") {
       kind = ExpDelete
+    } else if token_is(p, "#swap_delete") {
+      kind = ExpSwapDelete
     }
     lex(p)
     expect(p, "(")
@@ -1007,7 +1050,7 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
       p.tree.nodes[a0].next = a1
     }
     left = add_node(p, kind, token.start, end, a0)
-    if kind == ExpDelete { primary = true }
+    if kind == ExpDelete || kind == ExpSwapDelete { primary = true }
   } else if token_is(p, "#pop") {
     lex(p)
     expect(p, "(")
@@ -1161,7 +1204,7 @@ fn expression_tail(p: *Parser, operand: u32, primary_operand: bool, minimum: i32
       last := left
       for !token_is(p, ")") && !p.tree.failed {
         value := None
-        if p.in_case_pattern && token_is(p, "*") {
+        if token_is(p, "*") {
           star := p.token
           lex(p)
           bound := parse_name(p)

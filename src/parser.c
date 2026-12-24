@@ -412,6 +412,17 @@ static uint32_t type_body_inner(Parser *p) {
     uint32_t val = inner == NONE ? NONE : parser_node(p, EXP_TYPE, p->tree->nodes[inner].start, p->tree->nodes[inner].end, inner, (Token){0});
     parser_append(p, &first, &last, val);
     if (last != NONE) end = p->tree->nodes[last].end;
+  } else if (is(p, "#soa")) {
+    kind = EXP_SOA_TYPE;
+    parser_lex(p);
+    expect(p, "(");
+    ++p->bracket_depth;
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    parser_append(p, &first, &last, parser_type(p));
+    p->no_struct_literal = prev_no_struct;
+    --p->bracket_depth;
+    end = p->token.end;
+    expect(p, ")");
   } else if (primitive(p)) {
     kind = EXP_PRIMITIVE; parser_lex(p);
   } else if (at(p, token.start, "$")) {
@@ -842,10 +853,24 @@ static uint32_t parse(Parser *p, int minimum) {
   if (is(p, "[") || struct_start(p)) {
     left = aggregate(p);
   } else if (take(p, ".")) {
-    uint32_t field = parser_name(p);
-    if (field != NONE) {
-      left = parser_node(p, EXP_DOT_NAME, token.start, p->tree->nodes[field].end, field, (Token){0});
-      primary = true;
+    if (is(p, "(") && p->token.start == token.end) {
+      parser_lex(p);
+      bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+      ++p->bracket_depth;
+      uint32_t field = parser_name(p);
+      --p->bracket_depth;
+      p->no_struct_literal = prev_no_struct;
+      uint32_t end = p->token.end; expect(p, ")");
+      if (field != NONE && !p->tree->error) {
+        left = mark(p, parser_node(p, EXP_DOT_NAME, token.start, end, field, (Token){0}), EXP_COMPTIME);
+        primary = true;
+      }
+    } else {
+      uint32_t field = parser_name(p);
+      if (field != NONE) {
+        left = parser_node(p, EXP_DOT_NAME, token.start, p->tree->nodes[field].end, field, (Token){0});
+        primary = true;
+      }
     }
   } else if (take(p, "(")) {
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
@@ -872,8 +897,17 @@ static uint32_t parse(Parser *p, int minimum) {
   } else if (is(p, "if")) {
     parser_fail(p, token.start, "`if` is a statement, not an expression");
     return NONE;
+  } else if (is(p, "#if")) {
+    parser_fail(p, token.start, "`#if` is a statement, not an expression");
+    return NONE;
+  } else if (is(p, "#for")) {
+    parser_fail(p, token.start, "`#for` is a statement, not an expression");
+    return NONE;
   } else if (is(p, "case")) {
     parser_fail(p, token.start, "`case` is a statement, not an expression");
+    return NONE;
+  } else if (is(p, "#case")) {
+    parser_fail(p, token.start, "`#case` is a statement, not an expression");
     return NONE;
   } else if (is(p, "try")) {
     parser_lex(p);
@@ -920,6 +954,53 @@ static uint32_t parse(Parser *p, int minimum) {
     left = parser_node(p, kind, token.start, end, child, (Token){0});
     /* #typeof(T).kind: reflection reads fields directly. */
     if (kind == EXP_TYPEOF) primary = true;
+  } else if (is(p, "#metaof") || is(p, "#meta")) {
+    bool is_query = is(p, "#meta");
+    parser_lex(p); expect(p, "(");
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    ++p->bracket_depth;
+    uint32_t subject = type_or_expr(p);
+    expect(p, ",");
+    uint32_t meta_type = parser_type(p);
+    --p->bracket_depth;
+    p->no_struct_literal = prev_no_struct;
+    uint32_t end = p->token.end; expect(p, ")");
+    if (!p->tree->error && subject != NONE) p->tree->nodes[subject].next = meta_type;
+    left = parser_node(p, is_query ? EXP_META : EXP_METAOF, token.start, end, subject, (Token){0});
+    primary = true;
+  } else if (is(p, "#target")) {
+    parser_lex(p); expect(p, "(");
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    ++p->bracket_depth;
+    uint32_t first = NONE, last = NONE;
+    do {
+      uint32_t begin = p->token.start, cf = NONE, cl = NONE;
+      uint32_t k = parser_name(p);
+      if (k != NONE) { cf = cl = k; }
+      expect(p, ":");
+      uint32_t v = NONE;
+      if (p->token.kind == NUMBER) {
+        Token lit = p->token; parser_lex(p);
+        v = parser_node(p, EXP_NUMBER, lit.start, lit.end, NONE, (Token){0});
+      } else {
+        v = parser_name(p);
+      }
+      if (v != NONE) {
+        if (cl != NONE) p->tree->nodes[cl].next = v; else cf = v;
+        cl = v;
+      }
+      uint32_t cend = cl != NONE ? p->tree->nodes[cl].end : begin;
+      uint32_t cond = parser_node(p, (ExpKind)SRC_TARGET_CONDITION, begin, cend, cf, (Token){0});
+      if (cond != NONE) {
+        if (last != NONE) p->tree->nodes[last].next = cond; else first = cond;
+        last = cond;
+      }
+    } while (take(p, ",") && !p->tree->error);
+    --p->bracket_depth;
+    p->no_struct_literal = prev_no_struct;
+    uint32_t end = p->token.end; expect(p, ")");
+    left = parser_node(p, (ExpKind)SRC_TARGET, token.start, end, first, (Token){0});
+    primary = true;
   } else if (is(p, "#syscall")) {
     parser_fail(p, token.start, "#syscall was removed: call sys.syscall0 to sys.syscall6 from std/os/linux/sys (or std/os/macos/sys), as in sys.syscall3(sys.Write, descriptor, &bytes[0], bytes.len)");
     return NONE;
@@ -1008,13 +1089,29 @@ static uint32_t parse(Parser *p, int minimum) {
     left = mark(p, parser_node(p, EXP_CALL, token.start, end, generic, (Token){0}), EXP_PRIMARY);
     primary = true;
   } else if (is(p, "#sqrt") || is(p, "#floor") || is(p, "#ceil") || is(p, "#trunc") || is(p, "#round") ||
-             is(p, "#fma")) {
+             is(p, "#fma") || is(p, "#simd_min") || is(p, "#simd_max") || is(p, "#simd_abs") ||
+             is(p, "#simd_select") || is(p, "#simd_shuffle") ||
+             is(p, "#simd_eq") || is(p, "#simd_lt") || is(p, "#simd_le") ||
+             is(p, "#simd_movemask") || is(p, "#simd_hadd") ||
+             is(p, "#simd_hmin") || is(p, "#simd_hmax")) {
     /* A math builtin names a function of the compiler's prelude, so
        #sqrt(x) parses as a call. */
     parser_lex(p);
     if (!is(p, "(")) { parser_fail(p, p->token.start, "expected '(' after a math builtin, as in #sqrt(x)"); return NONE; }
     left = parser_node(p, EXP_NAME, token.start, token.end, NONE, (Token){0});
     primary = true;
+  } else if (is(p, "#simd_dot")) {
+    parser_fail(p, token.start, "#simd_dot was removed: use #simd_hadd(a * b) or simd.dot_f32x4/dot_f64x2 instead");
+    return NONE;
+  } else if (is(p, "#simd_gt")) {
+    parser_fail(p, token.start, "#simd_gt was removed: use #simd_lt(b, a) instead");
+    return NONE;
+  } else if (is(p, "#simd_ge")) {
+    parser_fail(p, token.start, "#simd_ge was removed: use #simd_le(b, a) instead");
+    return NONE;
+  } else if (is(p, "#simd_shuffle_bytes")) {
+    parser_fail(p, token.start, "#simd_shuffle_bytes was removed: use #simd_shuffle(table, idx) instead");
+    return NONE;
   } else if (is(p, "#len")) {
     parser_fail(p, token.start, "#len was removed: use xs.len instead");
     return NONE;
@@ -1090,8 +1187,8 @@ static uint32_t parse(Parser *p, int minimum) {
     uint32_t end = p->token.end;
     expect(p, ")"); left = parser_node(p, kind, token.start, end, child, (Token){0});
     if (kind == EXP_CLONE) primary = true;
-  } else if (is(p, "#push") || is(p, "#delete") || is(p, "#reserve")) {
-    ExpKind kind = is(p, "#push") ? EXP_PUSH : is(p, "#delete") ? EXP_DELETE : EXP_RESERVE;
+  } else if (is(p, "#push") || is(p, "#delete") || is(p, "#swap_delete") || is(p, "#reserve")) {
+    ExpKind kind = is(p, "#push") ? EXP_PUSH : is(p, "#delete") ? EXP_DELETE : is(p, "#swap_delete") ? EXP_SWAP_DELETE : EXP_RESERVE;
     parser_lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
     ++p->bracket_depth;
@@ -1103,7 +1200,7 @@ static uint32_t parse(Parser *p, int minimum) {
     expect(p, ")");
     if (a0 != NONE && !p->tree->error) p->tree->nodes[a0].next = a1;
     left = parser_node(p, kind, token.start, end, a0, (Token){0});
-    if (kind == EXP_DELETE) primary = true;
+    if (kind == EXP_DELETE || kind == EXP_SWAP_DELETE) primary = true;
   } else if (is(p, "#pop")) {
     parser_lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
@@ -1162,15 +1259,29 @@ static uint32_t expression_tail(Parser *p, uint32_t left, bool primary, int mini
     if (take(p, ".*")) {
       left = mark(p, parser_node(p, EXP_DEREF, start, token.end, left, token), EXP_PRIMARY); primary = true;
     } else if ((primary || p->tree->nodes[left].kind == EXP_STRING || p->tree->nodes[left].kind == EXP_ARRAY || p->tree->nodes[left].kind == EXP_STRUCT) && take(p, ".")) {
-      if (p->token.kind != NAME) { parser_fail(p, p->token.start, "expected field name"); break; }
-      /* The name follows the dot directly: `a.b`, never `a. b` or `a.` then a newline. */
-      if (p->token.start != token.end) { parser_fail(p, token.end, "write the field name right after '.': a.b"); break; }
-      Token field = p->token; parser_lex(p);
-      uint32_t name = parser_node(p, EXP_NAME, field.start, field.end, NONE, (Token){0});
-      if (name == NONE) break;
-      p->tree->nodes[left].next = name;
-      left = mark(p, parser_node(p, EXP_FIELD, start, field.end, left, (Token){0}), EXP_PRIMARY);
-      primary = true;
+      if (is(p, "(") && p->token.start == token.end) {
+        parser_lex(p);
+        bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+        ++p->bracket_depth;
+        uint32_t name = parser_name(p);
+        --p->bracket_depth;
+        p->no_struct_literal = prev_no_struct;
+        uint32_t end = p->token.end; expect(p, ")");
+        if (name == NONE || p->tree->error) break;
+        p->tree->nodes[left].next = name;
+        left = mark(p, parser_node(p, EXP_FIELD, start, end, left, (Token){0}), EXP_PRIMARY | EXP_COMPTIME);
+        primary = true;
+      } else {
+        if (p->token.kind != NAME) { parser_fail(p, p->token.start, "expected field name"); break; }
+        /* The name follows the dot directly: `a.b`, never `a. b` or `a.` then a newline. */
+        if (p->token.start != token.end) { parser_fail(p, token.end, "write the field name right after '.': a.b"); break; }
+        Token field = p->token; parser_lex(p);
+        uint32_t name = parser_node(p, EXP_NAME, field.start, field.end, NONE, (Token){0});
+        if (name == NONE) break;
+        p->tree->nodes[left].next = name;
+        left = mark(p, parser_node(p, EXP_FIELD, start, field.end, left, (Token){0}), EXP_PRIMARY);
+        primary = true;
+      }
     } else if (primary && is(p, "<") &&
                (p->tree->nodes[left].kind == EXP_NAME || p->tree->nodes[left].kind == EXP_FIELD) &&
                prescan_generic_args(p, p, false)) {

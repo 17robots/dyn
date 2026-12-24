@@ -738,15 +738,15 @@ algorithms belong in libraries.
 
 - Conversion: `#cast(Type, value)` and `#bitcast(Type, value)`.
 - Arithmetic that wraps on purpose: `#wrapping(expr)`.
-- Layout and reflection: `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, and `#variants`.
+- Layout and reflection: `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#meta`, `#metaof`, and `#variants`.
 - Integer limits: `#max` and `#min`.
 - Representation and pointers: `#slice` and `#init`.
 - Ownership: `#take(&value)` moves a `nocopy` value out and leaves `value` fresh.
-- Regions and built-in collections: `#alloc` and fallible `#try_alloc` allocate into the active `region`; `#clone` deep-copies values or containers into the active `region`; `#clear` resets a `region`, `[..]T`, or `map[K]V`; `#push`, `#pop`, `#delete`, `#reserve`, and `#upsert` operate on built-in `[..]T` dynamic arrays and `map[K]V` hash maps.
+- Regions and built-in collections: `#alloc` and fallible `#try_alloc` allocate into the active `region`; `#clone` deep-copies values or containers into the active `region`; `#clear` resets a `region`, `[..]T`, `#soa(T)`, or `map[K]V`; `#push`, `#pop`, `#delete`, `#swap_delete`, `#reserve`, and `#upsert` operate on built-in `[..]T` dynamic arrays, `#soa(T)` Struct-of-Arrays collections, and `map[K]V` hash maps.
 - Concurrency & lifetime contracts: `#tie(owner, dep)` / `#tie(return, dep)` / `#tie(dep)` declares pointer retention across FFI/thread/DMA boundaries so any library gets compile-time escape checking; `#race_sync()` marks a synchronization edge for `--race` (zero cost otherwise).
 - Validation and termination: compile-time `#assert` and runtime `#panic`.
 - Build input: `#load`.
-- Floating-point operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round` and `#fma`.
+- Floating-point and SIMD operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#simd_min`, `#simd_max`, `#simd_abs`, `#simd_select`, `#simd_shuffle`, `#simd_shuffle_bytes`, `#simd_movemask`, `#simd_hadd`, `#simd_hmin`, `#simd_hmax`, `#simd_dot`, `#simd_eq`, `#simd_lt`, `#simd_le`, `#simd_gt`, and `#simd_ge`.
 - Device registers: `#volatile_load(T, address)` and `#volatile_store(T, address, value)`.
 - Instructions: `#asm`, below.
 - Module directives: `#target`, `#link`, and `#no_race_check` (exempts a low-level synchronization/syscall file from `--race` read/write instrumentation).

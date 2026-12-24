@@ -60,6 +60,43 @@ pub fn spawn<C>(entry: fn(*C), context: *C, options: SpawnOptions) *Thread!io.Io
   return try spawn_with_size_untyped(resolved_stack_size(options), start, box)
 }
 
+struct OwnedEntry<C> {
+  run: fn(C),
+  value: C,
+}
+
+fn run_owned_entry<C>(entry: *OwnedEntry<C>) isize {
+  entry.run(#take(&entry.value))
+  return 0
+}
+
+// Starts entry(job) on a new thread, moving a Send value by value so the caller
+// cannot race on it afterwards.
+pub fn spawn_owned<C: Send>(entry: fn(C), job: C, options: SpawnOptions) *Thread!io.IoErr in region {
+  #tie(return, options)
+  if entry == nil { fail .InvalidInput }
+  box := #alloc(OwnedEntry<C>)
+  box.run = entry
+  box.value = #take(&job)
+  start := #cast(fn(rawptr) isize, run_owned_entry<C>)
+  if options.stack.len != 0 { return try spawn_untyped(options.stack, start, box) }
+  return try spawn_with_size_untyped(resolved_stack_size(options), start, box)
+}
+
+// Starts entry(shared) on a new thread, sharing a *const S whose fields are
+// compiler-proven Sync (internally synchronized via Locked, Channel, or atomics).
+pub fn spawn_shared<S: Sync>(entry: fn(*const S), shared: *const S, options: SpawnOptions) *Thread!io.IoErr in region {
+  #tie(return, shared)
+  #tie(return, options)
+  if entry == nil { fail .InvalidInput }
+  box := #alloc(VoidEntry)
+  box.run = #cast(fn(rawptr), entry)
+  box.data = #cast(rawptr, shared)
+  start := #cast(fn(rawptr) isize, run_void_entry)
+  if options.stack.len != 0 { return try spawn_untyped(options.stack, start, box) }
+  return try spawn_with_size_untyped(resolved_stack_size(options), start, box)
+}
+
 // Threads started through a scope are all joined by scope_join, so their
 // contexts may live on the stack of the function that owns the scope:
 //

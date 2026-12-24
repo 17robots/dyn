@@ -70,7 +70,7 @@ typedef enum {
   SO_COPYN,      /* x86 only: copy c bytes from b to a, as a forward byte loop would */
   SO_PANIC,      /* dyn_panic(a, b) */
   SO_VECTOR,     /* SIMD loop over frame arrays a = b op c; aux: elements, aux2: op | bytes << 8 */
-  SO_SIMD,       /* First-class SIMD op: dst a = b op c (or unary b); aux: DynType, aux2: DynOperator */
+  SO_SIMD,       /* First-class SIMD op: dst a = b op c (or unary b); aux: DynType, aux2: DynOperator or SSA_SIMD_* */
   SO_SIMD_CMP,   /* First-class SIMD ==/!=: a cmp b -> 0/1; aux: DynType, aux2: DynOperator */
   SO_VLOAD_VEC,  /* Register SIMD load: 16B (SC_V128) or 32B (SC_V256) from [a + b*scale + aux] */
   SO_VSTORE_VEC, /* Register SIMD store: store c (SC_V128/SC_V256) to [a + b*scale + aux] */
@@ -1066,5 +1066,11 @@ bool ssa32_boundary(Ssa *s, bool live);
 int ssa32_function(SsaEmit *emit, const uint32_t *order, uint32_t n);
 void ssa32_parameters(Ssa *s);
 bool ssa32_signature(Ssa *s);
+
+/* Wasm SSA helpers (ssa_build.c / ssa_driver.c) */
+bool ssa_wasm_agg(const DynIrProgram *ir, DynType t);
+DynType ssa_wasm_flat(const DynIrProgram *ir, DynType t);
+bool ssa_wasm_sret(const DynIrProgram *ir, DynType t);
+bool ssa_prepare_wasm(Ssa *s, const DynSource *source, uint32_t **order_out, uint32_t *n_out);
 
 #endif

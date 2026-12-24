@@ -193,11 +193,11 @@ int dyn_codegen_emit(const DynSource *source, const DynIrProgram *prepared,
     return 2;
   }
   int result = !strcmp(dyn_context_target(&source->context)->arch, "wasm32")
-    ? dyn_wasm_object(source, prepared, object_path, true)
+    ? dyn_wasm_object(source, prepared, object_path, !release, true)
     : dyn_native_object(source, prepared, object_path, !release, debug_info, shared, true);
   if (!result && asm_path)
     result = !strcmp(dyn_context_target(&source->context)->arch, "wasm32")
-      ? dyn_wasm_assembly(source, prepared, asm_path, true)
+      ? dyn_wasm_assembly(source, prepared, asm_path, !release, true)
       : dyn_native_assembly(object_path, asm_path);
   return result;
 }

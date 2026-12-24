@@ -859,6 +859,44 @@ static void a64s_simd_half(BackendContext *ctx, DynType vtype, DynOperator op, u
   unsigned fsz = elem == DYN_TYPE_F64 ? 1u : 0u;
   /* ldr q31, [x17, #off] */
   a64_word(ctx, 0x3dc00000u | imm12 << 10 | A_S2 << 5 | A_F1);
+  if ((int)op >= 64) {
+    int sop = (int)op - 64; /* 0=MIN,1=MAX,2=ABS,3=SQRT,4=EQ,5=LT,6=LE,7=GT,8=GE */
+    if (sop == 3) { /* fsqrt */
+      a64_word(ctx, 0x6ea1f800u | fsz << 22 | A_F1 << 5 | A_F1);
+      a64_word(ctx, 0x3d800000u | imm12 << 10 | A_S1 << 5 | A_F1);
+      return;
+    }
+    if (sop == 2) { /* fabs / abs */
+      if (fl) a64_word(ctx, 0x4ea0f800u | fsz << 22 | A_F1 << 5 | A_F1);
+      else a64_word(ctx, 0x4e20b800u | sz << 22 | A_F1 << 5 | A_F1);
+      a64_word(ctx, 0x3d800000u | imm12 << 10 | A_S1 << 5 | A_F1);
+      return;
+    }
+    /* ldr q30, [x15, #off] */
+    a64_word(ctx, 0x3dc00000u | imm12 << 10 | A_S3 << 5 | A_F2);
+    uint32_t insn = 0;
+    unsigned rn = A_F1, rm = A_F2;
+    if (sop == 0 || sop == 1) {
+      if (fl) insn = (sop == 0 ? 0x4ea0f400u : 0x4e20f400u) | fsz << 22; /* fmin / fmax */
+      else if (dyn_simd_is_signed(vtype)) insn = (sop == 0 ? 0x4e206c00u : 0x4e206400u) | sz << 22; /* smin / smax */
+      else insn = (sop == 0 ? 0x6e206c00u : 0x6e206400u) | sz << 22; /* umin / umax */
+    } else if (fl) {
+      if (sop == 4) insn = 0x4e20e400u | fsz << 22; /* fcmeq */
+      else if (sop == 7) insn = 0x6ea0e400u | fsz << 22; /* fcmgt */
+      else if (sop == 8) insn = 0x6e20e400u | fsz << 22; /* fcmge */
+      else if (sop == 5) { insn = 0x6ea0e400u | fsz << 22; rn = A_F2; rm = A_F1; } /* fcmgt b, a */
+      else { insn = 0x6e20e400u | fsz << 22; rn = A_F2; rm = A_F1; } /* fcmge b, a */
+    } else {
+      if (sop == 4) insn = 0x6e208c00u | sz << 22; /* cmeq */
+      else if (sop == 7) insn = 0x4e203400u | sz << 22; /* cmgt */
+      else if (sop == 8) insn = 0x4e203c00u | sz << 22; /* cmge */
+      else if (sop == 5) { insn = 0x4e203400u | sz << 22; rn = A_F2; rm = A_F1; } /* cmgt b, a */
+      else { insn = 0x4e203c00u | sz << 22; rn = A_F2; rm = A_F1; } /* cmge b, a */
+    }
+    a64_word(ctx, insn | rm << 16 | rn << 5 | A_F1);
+    a64_word(ctx, 0x3d800000u | imm12 << 10 | A_S1 << 5 | A_F1);
+    return;
+  }
   if (op == DYN_OP_BIT_NOT) {
     a64_word(ctx, 0x6e205800u | A_F1 << 5 | A_F1); /* mvn v31.16b, v31.16b */
     a64_word(ctx, 0x3d800000u | imm12 << 10 | A_S1 << 5 | A_F1);
@@ -956,7 +994,188 @@ static void a64s_vop(SsaEmit *e, SsaValue *v) {
   unsigned fsz = elem == DYN_TYPE_F64 ? 1u : 0u;
   unsigned d = a64s_target(e, v);
   unsigned ra = a64s_get(e, v->a, X_XMM0 + A_F1);
-  unsigned vd = a64s_v(d), va = a64s_v(ra);
+  unsigned va = a64s_v(ra);
+  if ((int)op >= 64) {
+    int sop = ((int)op & 0xff) - 64; /* 0..10, 11=MOVEMASK, 12=SHUF_BYTES, 13=SWIZZLE, 14=SHUFPS, 15=HADD, 16=HMIN, 17=HMAX, 18=DOT */
+    uint8_t shuf_imm = (uint8_t)(((uint64_t)op >> 8) & 0xffu);
+    if (sop == 11) { /* MOVEMASK -> GPR d */
+      if (ebytes == 1) {
+        a64_word(ctx, 0x4f090400u | va << 5 | A_F1); /* sshr vF1.16b, va.16b, #7 */
+        a64s_immediate(ctx, A_S1, UINT64_C(0x8040201008040201));
+        a64_word(ctx, 0x4e080c00u | A_S1 << 5 | A_F2); /* dup vF2.2d, xS1 */
+        a64_word(ctx, 0x4e201c00u | A_F2 << 16 | A_F1 << 5 | A_F1); /* and vF1.16b, vF1.16b, vF2.16b */
+        a64_word(ctx, 0x6e004000u | A_F1 << 16 | A_F1 << 5 | A_F2); /* ext vF2.16b, vF1.16b, vF1.16b, #8 */
+        a64_word(ctx, 0x0e31b800u | A_F1 << 5 | A_F1); /* addv bF1, vF1.8b */
+        a64_word(ctx, 0x0e31b800u | A_F2 << 5 | A_F2); /* addv bF2, vF2.8b */
+        a64_word(ctx, 0x0e013c00u | A_F1 << 5 | A_S1); /* umov wS1, vF1.b[0] */
+        a64_word(ctx, 0x0e013c00u | A_F2 << 5 | A_S2); /* umov wS2, vF2.b[0] */
+        a64_word(ctx, 0x2a002000u | A_S2 << 16 | A_S1 << 5 | d); /* orr wd, wS1, wS2, lsl #8 */
+      } else if (ebytes == 4) {
+        a64_word(ctx, 0x4f210400u | va << 5 | A_F1); /* sshr vF1.4s, va.4s, #31 */
+        a64s_immediate(ctx, A_S1, UINT64_C(0x0000000200000001));
+        a64s_immediate(ctx, A_S2, UINT64_C(0x0000000800000004));
+        a64_word(ctx, 0x9e670000u | A_S1 << 5 | A_F2); /* fmov dF2, xS1 */
+        a64_word(ctx, 0x4e181c00u | A_S2 << 5 | A_F2); /* ins vF2.d[1], xS2 */
+        a64_word(ctx, 0x4e201c00u | A_F2 << 16 | A_F1 << 5 | A_F1); /* and */
+        a64_word(ctx, 0x4eb1b800u | A_F1 << 5 | A_F1); /* addv sF1, vF1.4s */
+        a64_word(ctx, 0x0e043c00u | A_F1 << 5 | d);    /* umov wd, vF1.s[0] */
+      } else {
+        a64_word(ctx, 0x9e660000u | va << 5 | A_S1); /* fmov xS1, dA */
+        a64_word(ctx, 0x4e183c00u | va << 5 | A_S2); /* umov xS2, vA.d[1] */
+        a64_word(ctx, 0xd37ffc00u | A_S1 << 5 | A_S1); /* lsr xS1, xS1, #63 */
+        a64_word(ctx, 0xd37ffc00u | A_S2 << 5 | A_S2); /* lsr xS2, xS2, #63 */
+        a64_word(ctx, 0x2a000400u | A_S2 << 16 | A_S1 << 5 | d); /* orr wd, wS1, wS2, lsl #1 */
+      }
+      a64s_put(e, v, d);
+      return;
+    }
+    if (sop == 15 || sop == 16 || sop == 17 || sop == 18) { /* HADD / HMIN / HMAX / DOT */
+      unsigned src_v = va;
+      if (sop == 18) {
+        unsigned rb = a64s_get(e, v->b, X_XMM0 + A_F2);
+        unsigned vb = a64s_v(rb);
+        a64_word(ctx, (0x6e20dc00u | fsz << 22) | vb << 16 | va << 5 | A_F1); /* fmul vF1, va, vb */
+        src_v = A_F1;
+      }
+      if (elem == DYN_TYPE_F32) {
+        unsigned vd = a64s_v(d);
+        if (sop == 15 || sop == 18) {
+          a64_word(ctx, 0x6e20d400u | src_v << 16 | src_v << 5 | A_F1); /* faddp vF1.4s, src, src */
+          a64_word(ctx, 0x7e30d800u | A_F1 << 5 | vd);                   /* faddp sD, vF1.2s */
+        } else if (sop == 16) {
+          a64_word(ctx, 0x6eb0f800u | src_v << 5 | vd); /* fminv sD, src.4s */
+        } else {
+          a64_word(ctx, 0x6e30f800u | src_v << 5 | vd); /* fmaxv sD, src.4s */
+        }
+      } else if (elem == DYN_TYPE_F64) {
+        unsigned vd = a64s_v(d);
+        uint32_t insn = (sop == 15 || sop == 18) ? 0x7e70d800u : sop == 16 ? 0x7ef0f800u : 0x7e70f800u;
+        a64_word(ctx, insn | src_v << 5 | vd); /* faddp / fminp / fmaxp dD, src.2d */
+      } else { /* i32x4 / u32x4 -> GPR d */
+        uint32_t insn = sop == 15 ? 0x4eb1b800u
+                      : vtype == DYN_TYPE_I32X4 ? (sop == 16 ? 0x4eb1a800u : 0x4eb0a800u)
+                                                : (sop == 16 ? 0x6eb1a800u : 0x6eb0a800u);
+        a64_word(ctx, insn | src_v << 5 | A_F1); /* addv / sminv / smaxv / uminv / umaxv sF1, src.4s */
+        if (vtype == DYN_TYPE_I32X4)
+          a64_word(ctx, 0x4e042c00u | A_F1 << 5 | d); /* smov xd, vF1.s[0] */
+        else
+          a64_word(ctx, 0x0e043c00u | A_F1 << 5 | d); /* umov wd, vF1.s[0] */
+      }
+      a64s_put(e, v, d);
+      return;
+    }
+    unsigned vd = a64s_v(d);
+    if (sop == 12) { /* SHUFFLE_BYTES: tbl with idx & 0x8f */
+      unsigned rb = a64s_get(e, v->b, X_XMM0 + A_F2);
+      unsigned vb = a64s_v(rb);
+      a64_word(ctx, 0x4f04e5e0u | A_F3); /* movi vF3.16b, #0x8f */
+      a64_word(ctx, 0x4e201c00u | A_F3 << 16 | vb << 5 | A_F2); /* and vF2.16b, vb.16b, vF3.16b */
+      a64_word(ctx, 0x4e000000u | A_F2 << 16 | va << 5 | vd);   /* tbl vd.16b, {va.16b}, vF2.16b */
+      a64s_put(e, v, d);
+      return;
+    }
+    if (sop == 13 || sop == 14) { /* SWIZZLE / SHUFPS via TBL */
+      uint64_t lo = 0, hi = 0;
+      for (unsigned lane = 0; lane < 4; ++lane) {
+        unsigned src_lane = (shuf_imm >> (lane * 2)) & 3u;
+        uint64_t b = (uint64_t)(src_lane * 4u) | ((uint64_t)(src_lane * 4u + 1u) << 8) |
+                     ((uint64_t)(src_lane * 4u + 2u) << 16) | ((uint64_t)(src_lane * 4u + 3u) << 24);
+        if (lane < 2) lo |= b << (lane * 32u);
+        else hi |= b << ((lane - 2u) * 32u);
+      }
+      if (sop == 13) {
+        a64s_immediate(ctx, A_S1, lo);
+        a64s_immediate(ctx, A_S2, hi);
+        a64_word(ctx, 0x9e670000u | A_S1 << 5 | A_F2); /* fmov dF2, xS1 */
+        a64_word(ctx, 0x4e181c00u | A_S2 << 5 | A_F2); /* ins vF2.d[1], xS2 */
+        a64_word(ctx, 0x4e000000u | A_F2 << 16 | va << 5 | vd); /* tbl vd.16b, {va.16b}, vF2.16b */
+      } else {
+        unsigned rb = a64s_get(e, v->b, X_XMM0 + A_F3);
+        unsigned vb = a64s_v(rb);
+        a64s_immediate(ctx, A_S1, lo);
+        a64s_immediate(ctx, A_S2, UINT64_C(0xffffffffffffffff));
+        a64_word(ctx, 0x9e670000u | A_S1 << 5 | A_F2);
+        a64_word(ctx, 0x4e181c00u | A_S2 << 5 | A_F2);
+        a64_word(ctx, 0x4e000000u | A_F2 << 16 | va << 5 | A_F1); /* vF1 = low 2 lanes from va */
+        a64s_immediate(ctx, A_S1, UINT64_C(0xffffffffffffffff));
+        a64s_immediate(ctx, A_S2, hi);
+        a64_word(ctx, 0x9e670000u | A_S1 << 5 | A_F2);
+        a64_word(ctx, 0x4e181c00u | A_S2 << 5 | A_F2);
+        a64_word(ctx, 0x4e000000u | A_F2 << 16 | vb << 5 | A_F2); /* vF2 = high 2 lanes from vb */
+        a64_word(ctx, 0x4ea01c00u | A_F2 << 16 | A_F1 << 5 | vd); /* orr vd.16b, vF1.16b, vF2.16b */
+      }
+      a64s_put(e, v, d);
+      return;
+    }
+    if (sop == 3) { /* fsqrt */
+      a64_word(ctx, 0x6ea1f800u | fsz << 22 | va << 5 | vd);
+      a64s_put(e, v, d);
+      return;
+    }
+    if (sop == 2) { /* fabs / abs */
+      if (fl) a64_word(ctx, 0x4ea0f800u | fsz << 22 | va << 5 | vd);
+      else a64_word(ctx, 0x4e20b800u | sz << 22 | va << 5 | vd);
+      a64s_put(e, v, d);
+      return;
+    }
+    unsigned rb = a64s_get(e, v->b, X_XMM0 + A_F2);
+    unsigned vb = a64s_v(rb);
+    if (sop == 9) { /* FMA: a * b + c */
+      unsigned rc = a64s_get(e, v->c, X_XMM0 + A_F3);
+      unsigned vc = a64s_v(rc);
+      if (vd == vc) {
+        a64_word(ctx, (0x4e20cc00u | fsz << 22) | vb << 16 | va << 5 | vd); /* fmla vd, va, vb */
+      } else if (vd != va && vd != vb) {
+        a64_word(ctx, 0x4ea01c00u | vc << 16 | vc << 5 | vd); /* mov vd.16b, vc.16b */
+        a64_word(ctx, (0x4e20cc00u | fsz << 22) | vb << 16 | va << 5 | vd);
+      } else {
+        if (vc != A_F3) a64_word(ctx, 0x4ea01c00u | vc << 16 | vc << 5 | A_F3);
+        a64_word(ctx, (0x4e20cc00u | fsz << 22) | vb << 16 | va << 5 | A_F3);
+        a64_word(ctx, 0x4ea01c00u | A_F3 << 16 | A_F3 << 5 | vd);
+      }
+      a64s_put(e, v, d);
+      return;
+    }
+    if (sop == 10) { /* SELECT: bsl mask, a, b (va=mask, vb=a, vc=b) */
+      unsigned rc = a64s_get(e, v->c, X_XMM0 + A_F3);
+      unsigned vc = a64s_v(rc);
+      if (vd == va) {
+        a64_word(ctx, 0x6e601c00u | vc << 16 | vb << 5 | vd); /* bsl vd.16b, vb.16b, vc.16b */
+      } else if (vd != vb && vd != vc) {
+        a64_word(ctx, 0x4ea01c00u | va << 16 | va << 5 | vd);
+        a64_word(ctx, 0x6e601c00u | vc << 16 | vb << 5 | vd);
+      } else {
+        if (va != A_F1) a64_word(ctx, 0x4ea01c00u | va << 16 | va << 5 | A_F1);
+        a64_word(ctx, 0x6e601c00u | vc << 16 | vb << 5 | A_F1);
+        a64_word(ctx, 0x4ea01c00u | A_F1 << 16 | A_F1 << 5 | vd);
+      }
+      a64s_put(e, v, d);
+      return;
+    }
+    uint32_t insn = 0;
+    unsigned rn = va, rm = vb;
+    if (sop == 0 || sop == 1) {
+      if (fl) insn = (sop == 0 ? 0x4ea0f400u : 0x4e20f400u) | fsz << 22;
+      else if (dyn_simd_is_signed(vtype)) insn = (sop == 0 ? 0x4e206c00u : 0x4e206400u) | sz << 22;
+      else insn = (sop == 0 ? 0x6e206c00u : 0x6e206400u) | sz << 22;
+    } else if (fl) {
+      if (sop == 4) insn = 0x4e20e400u | fsz << 22;
+      else if (sop == 7) insn = 0x6ea0e400u | fsz << 22;
+      else if (sop == 8) insn = 0x6e20e400u | fsz << 22;
+      else if (sop == 5) { insn = 0x6ea0e400u | fsz << 22; rn = vb; rm = va; }
+      else { insn = 0x6e20e400u | fsz << 22; rn = vb; rm = va; }
+    } else {
+      if (sop == 4) insn = 0x6e208c00u | sz << 22;
+      else if (sop == 7) insn = 0x4e203400u | sz << 22;
+      else if (sop == 8) insn = 0x4e203c00u | sz << 22;
+      else if (sop == 5) { insn = 0x4e203400u | sz << 22; rn = vb; rm = va; }
+      else { insn = 0x4e203c00u | sz << 22; rn = vb; rm = va; }
+    }
+    a64_word(ctx, insn | rm << 16 | rn << 5 | vd);
+    a64s_put(e, v, d);
+    return;
+  }
+  unsigned vd = a64s_v(d);
   if (op == DYN_OP_BIT_NOT) {
     a64_word(ctx, 0x6e205800u | va << 5 | vd); /* mvn vd.16b, va.16b */
     a64s_put(e, v, d);

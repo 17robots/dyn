@@ -179,6 +179,10 @@ typedef struct BackendContext_t {
   bool rv64;
   bool rv32; /* RV32 pairs each 64-bit model register (rv32.inc) */
   bool t32; /* Thumb-2 (ARMv7E-M) with the same 32-bit model (t32.inc) */
+  bool wasm; /* WebAssembly 32-bit linear memory with native i32/i64/f32/f64/v128 */
+  const unsigned *wasm_string_symbols; /* 0-based Wasm symbol per IR string */
+  unsigned wasm_browser_console_sym;
+  bool wasm_has_browser_console;
   unsigned rv_anchor_count;
   bool soft_float; /* Explicit software FP target or Thumb --no-float; independent of variadic ABI. */
   bool soft_float_abi; /* The target's software FP calling convention (the ELF float ABI flag). */
@@ -627,6 +631,8 @@ uint64_t integer_maximum(DynType to);
 uint64_t integer_minimum(DynType to);
 bool integer_type(DynType t);
 bool layout(const DynIrProgram *ir, DynType type, uint32_t *size, uint32_t *alignment, unsigned depth);
+void layout_cache_begin(const DynIrProgram *ir);
+void layout_cache_end(void);
 size_t literal(BackendContext *ctx, const char *s, size_t length);
 size_t literal_hashed(BackendContext *ctx, const char *s, size_t length, uint32_t hash);
 size_t literal_store(BackendContext *ctx, const char *s, size_t length);

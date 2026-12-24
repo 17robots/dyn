@@ -157,6 +157,10 @@ bool ast_reserve_function(DynAstProgram *a);
 bool ast_reserve_global(DynAstProgram *a);
 bool ast_reserve_string(DynAstProgram *a);
 bool ast_reserve_alias(DynAstProgram *a);
+bool ast_reserve_meta(DynAstProgram *a);
+bool ast_push_constraint_type(DynAstProgram *a, DynType t);
+bool ast_push_constraint_meta(DynAstProgram *a, DynType t);
+bool ast_push_type_set_member(DynAstProgram *a, DynType t);
 bool ast_reserve_generic(DynAstProgram *a, size_t params);
 void ast_type_hashes_reset(void);
 DynType ast_intern_pointer(DynAstProgram *a, DynType pointee, bool is_const);
@@ -192,7 +196,21 @@ void ast_compact_resolve_template_defaults(DynAstProgram *a, uint32_t id, bool e
 DynType ast_compact_fill_template_defaults(DynAstProgram *a, uint32_t id, bool enumeration, const DynSource *s, DynType *args);
 bool ast_compact_block(CompactNode block, const DynSource *s, DynAstProgram *a,
                        unsigned *errors, uint32_t loop_depth, uint32_t *start, uint32_t *count);
+uint32_t ast_add_comptime_node(DynAstProgram *a, CompactNode n);
+bool ast_lower_comptime_block(DynAstProgram *a, const DynSource *s, uint32_t fn_id,
+                              uint32_t ref_idx, uint32_t loop_depth, bool from_unroll,
+                              unsigned *errors, uint32_t *out_start, uint32_t *out_count);
+uint32_t ast_lower_comptime_if_branch(DynAstProgram *a, const DynSource *s, uint32_t fn_id,
+                                      uint32_t ref_idx, bool take_then, uint32_t loop_depth,
+                                      bool from_unroll, unsigned *errors,
+                                      uint32_t *out_start, uint32_t *out_count);
+void ast_record_comptime_vet(DynAstProgram *a, DynAstComptimeVet entry);
 DynType ast_compact_alias_type(DynAstCompactRef ref, const DynSource *s, DynAstProgram *a);
+bool ast_compact_resolve_alias_set(DynAstProgram *a, uint32_t alias_id, const DynSource *s, bool *is_set);
+void ast_compact_type_constraint(CompactNode node, const DynSource *s, DynAstProgram *a,
+                                 unsigned *errors, DynAstTypeConstraint *out);
+void ast_compact_meta_list(CompactNode node, const DynSource *s, DynAstProgram *a,
+                           unsigned *errors, uint32_t *out_start, uint32_t *out_count);
 bool ast_compact_prepare_bodies(DynAstProgram *a, const DynSource *s);
 
 /* ast_compact_declarations.c internal functions */

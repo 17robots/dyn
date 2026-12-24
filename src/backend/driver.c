@@ -141,7 +141,7 @@ void be_runtime_call(BackendContext *ctx, unsigned runtime) {
   isa_call_symbol(ctx, be_runtime_symbol(ctx, runtime));
 }
 bool be_unix_stack_hardening(const BackendContext *ctx) {
-  return !ctx->win64 && !ctx->winarm64 && !ctx->bare_stack_limit &&
+  return !ctx->wasm && !ctx->win64 && !ctx->winarm64 && !ctx->bare_stack_limit &&
          !ctx->bare_stack_checks && !ctx->rv32 && !ctx->t32;
 }
 bool type_has_array(const DynIrProgram *ir, DynType type, unsigned depth) {
@@ -569,7 +569,7 @@ _Thread_local LayoutEntry *layout_structs;
 _Thread_local uint32_t *layout_offsets;
 bool layout(const DynIrProgram *ir, DynType type, uint32_t *size, uint32_t *alignment, unsigned depth);
 bool field_offset(const DynIrProgram *ir,DynType type,uint32_t field,uint32_t *offset);
-static void layout_cache_begin(const DynIrProgram *ir) {
+void layout_cache_begin(const DynIrProgram *ir) {
   layout_structs = calloc(ir->struct_count ? ir->struct_count : 1, sizeof(*layout_structs));
   layout_offsets = malloc((ir->field_count ? ir->field_count : 1) * sizeof(*layout_offsets));
   if (!layout_structs || !layout_offsets) {
@@ -587,7 +587,7 @@ static void layout_cache_begin(const DynIrProgram *ir) {
     for (uint32_t k = 0; k < ir->structs[i].field_count; ++k) field_offset(ir, type, k, &offset);
   }
 }
-static void layout_cache_end(void) {
+void layout_cache_end(void) {
   free(layout_structs); free(layout_offsets);
   layout_structs = NULL; layout_offsets = NULL; layout_program = NULL;
 }

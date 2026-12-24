@@ -357,7 +357,7 @@ static bool mc_pread_all(int fd, void *buf, size_t len, uint64_t off) {
 }
 
 static bool mc_kind_valid(uint16_t kind) {
-  return kind <= EXP_RACE_SYNC || (kind >= SRC_FILE && kind <= SRC_REGION_CLAUSE);
+  return kind <= EXP_SOA_TYPE || (kind >= SRC_FILE && kind <= SRC_REGION_CLAUSE);
 }
 
 static bool mc_restore_source(int fd, const unsigned char *meta, size_t file_size,

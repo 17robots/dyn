@@ -150,7 +150,27 @@ typedef enum {
   /* #volatile_load / #volatile_store: one access of the integer width, never
      removed, merged, duplicated or moved across other volatile accesses and calls. */
   DYN_MATH_INTRINSIC_VOLATILE_LOAD,
-  DYN_MATH_INTRINSIC_VOLATILE_STORE
+  DYN_MATH_INTRINSIC_VOLATILE_STORE,
+  /* Hardware 128-bit SIMD builtins (#simd_min, #simd_max, #simd_abs, #sqrt on f32x4/f64x2,
+     and lane comparisons #simd_eq/lt/le/gt/ge). */
+  DYN_MATH_INTRINSIC_SIMD_MIN,
+  DYN_MATH_INTRINSIC_SIMD_MAX,
+  DYN_MATH_INTRINSIC_SIMD_ABS,
+  DYN_MATH_INTRINSIC_SIMD_SQRT,
+  DYN_MATH_INTRINSIC_SIMD_EQ,
+  DYN_MATH_INTRINSIC_SIMD_LT,
+  DYN_MATH_INTRINSIC_SIMD_LE,
+  DYN_MATH_INTRINSIC_SIMD_GT,
+  DYN_MATH_INTRINSIC_SIMD_GE,
+  DYN_MATH_INTRINSIC_SIMD_FMA,
+  DYN_MATH_INTRINSIC_SIMD_SELECT,
+  DYN_MATH_INTRINSIC_SIMD_MOVEMASK,
+  DYN_MATH_INTRINSIC_SIMD_SHUFFLE_BYTES,
+  DYN_MATH_INTRINSIC_SIMD_SHUFFLE,
+  DYN_MATH_INTRINSIC_SIMD_HADD,
+  DYN_MATH_INTRINSIC_SIMD_HMIN,
+  DYN_MATH_INTRINSIC_SIMD_HMAX,
+  DYN_MATH_INTRINSIC_SIMD_DOT
 } DynMathIntrinsic;
 /* Private derived identity; never serialized in the public IR dump. */
 typedef struct {

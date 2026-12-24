@@ -118,6 +118,22 @@ static uint32_t src_const(Parser *p) {
   uint32_t child = src_variable(p);
   return mark(p, src_node(p, SRC_CONST, start, src_end(p, child, start), child), EXP_CONST);
 }
+static uint32_t src_meta_list(Parser *p) {
+  uint32_t start = p->token.start, first = NONE, last = NONE;
+  expect(p, "#meta");
+  expect(p, "(");
+  bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+  ++p->bracket_depth;
+  while (!is(p, ")") && !p->tree->error) {
+    parser_append(p, &first, &last, parser_expression(p, 0));
+    if (!take(p, ",")) break;
+  }
+  --p->bracket_depth;
+  p->no_struct_literal = prev_no_struct;
+  uint32_t end = p->token.end;
+  expect(p, ")");
+  return src_node(p, EXP_META, start, end, first);
+}
 static uint32_t src_alias(Parser *p) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
   if (src_distinct_removed(p)) {
@@ -126,6 +142,8 @@ static uint32_t src_alias(Parser *p) {
   }
   expect(p, "type"); parser_append(p, &first, &last, parser_name(p));
   expect(p, "="); parser_append(p, &first, &last, parser_type(p));
+  if (!p->token.newline && is(p, "#meta"))
+    parser_append(p, &first, &last, src_meta_list(p));
   return src_node(p, SRC_ALIAS, start, src_end(p, last, start), first);
 }
 static uint32_t src_statement(Parser *p);
@@ -153,14 +171,16 @@ static uint32_t src_range(Parser *p, bool condition) {
 }
 static uint32_t src_if(Parser *p) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
-  expect(p, "if"); parser_append(p, &first, &last, src_condition(p));
+  bool comptime = take(p, "#if");
+  if (!comptime) expect(p, "if");
+  parser_append(p, &first, &last, src_condition(p));
   parser_append(p, &first, &last, parser_src_block(p));
   if (is(p, "else")) {
     uint32_t begin = p->token.start; parser_lex(p);
-    uint32_t child = is(p, "if") ? src_statement(p) : parser_src_block(p);
+    uint32_t child = (is(p, "if") || is(p, "#if")) ? src_statement(p) : parser_src_block(p);
     parser_append(p, &first, &last, src_node(p, SRC_ELSE, begin, src_end(p, child, begin), child));
   }
-  return src_node(p, SRC_IF, start, src_end(p, last, start), first);
+  return mark(p, src_node(p, SRC_IF, start, src_end(p, last, start), first), comptime ? EXP_COMPTIME : 0);
 }
 /* `if` is a statement only. */
 /* #step was removed: a condition loop says the same. */
@@ -170,15 +190,25 @@ static uint32_t src_step_removed(Parser *p) {
 }
 static uint32_t src_for(Parser *p) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
-  if (p->token.kind == NAME && !is(p, "for")) {
-    parser_append(p, &first, &last, parser_name(p));
-    expect(p, ":");
+  bool comptime = false;
+  if (is(p, "#for")) {
+    comptime = true;
+    parser_lex(p);
+  } else {
+    if (p->token.kind == NAME && !is(p, "for")) {
+      parser_append(p, &first, &last, parser_name(p));
+      expect(p, ":");
+    }
+    expect(p, "for");
   }
-  expect(p, "for");
   if (!is(p, "{")) {
     uint32_t begin = p->token.start, cf = NONE, cl = NONE;
     Parser saved = *p; uint32_t count = p->tree->count;
     bool pointer = take(p, "*");
+    if (pointer && comptime) {
+      parser_fail(p, begin, "#for cannot use pointer binding '*'; iterate a range or #typeof(T).fields");
+      return NONE;
+    }
     if (pointer && is(p, "const")) {
       parser_fail(p, p->token.start, "write `for *value in`: the pointer is const when the collection is");
       return NONE;
@@ -188,6 +218,10 @@ static uint32_t src_for(Parser *p) {
     uint32_t bound_type = NONE, index = NONE;
     if (binding != NONE && take(p, ",")) {
       if (!pointer && take(p, "*")) {
+        if (comptime) {
+          parser_fail(p, p->token.start, "#for cannot use pointer binding '*'");
+          return NONE;
+        }
         if (is(p, "const")) {
           parser_fail(p, p->token.start, "write `for k, *v in`: the pointer is const when the map is");
           return NONE;
@@ -210,60 +244,109 @@ static uint32_t src_for(Parser *p) {
         return NONE;
       } else if (is(p, "#step")) return src_step_removed(p);
       else parser_append(p, &cf, &cl, src_range(p, true));
+    } else if (comptime) {
+      parser_fail(p, begin, "#for requires an 'in' range or compile-time sequence, as in `#for i in 0..4` or `#for f in #typeof(T).fields`");
+      return NONE;
     } else {
       if (!src_restore(p, saved, count)) return NONE;
       parser_append(p, &cf, &cl, src_condition(p));
     }
     parser_append(p, &first, &last, mark(p, src_node(p, SRC_FOR_CONDITION, begin, src_end(p, cl, begin), cf), flags));
+  } else if (comptime) {
+    parser_fail(p, start, "#for requires an 'in' range or compile-time sequence, as in `#for i in 0..4`");
+    return NONE;
   }
   parser_append(p, &first, &last, parser_src_block(p));
-  return src_node(p, SRC_FOR, start, src_end(p, last, start), first);
+  return mark(p, src_node(p, SRC_FOR, start, src_end(p, last, start), first), comptime ? EXP_COMPTIME : 0);
 }
-static bool src_extract_case_binding(Parser *p, uint32_t *pattern, uint32_t *binding, bool *pointer) {
+static bool src_same_name(const Parser *p, uint32_t a, uint32_t b) {
+  if (a == NONE || b == NONE) return a == b;
+  ExpNode na = p->tree->nodes[a], nb = p->tree->nodes[b];
+  return (na.end - na.start) == (nb.end - nb.start) &&
+         !memcmp(p->text + na.start, p->text + nb.start, na.end - na.start);
+}
+static bool src_extract_case_binding(Parser *p, bool comptime, uint32_t *pattern,
+                                     uint32_t *binding, uint32_t *variant_binding, bool *pointer) {
   ExpNode *nodes = p->tree->nodes;
   uint32_t id = *pattern;
   if (id == NONE || nodes[id].kind != EXP_CALL) return false;
   uint32_t callee = nodes[id].first;
   if (callee == NONE) return false;
   uint32_t arg = nodes[callee].next;
-  if (arg == NONE || nodes[arg].next != NONE) return false;
+  if (arg == NONE) return false;
+  uint32_t arg2 = nodes[arg].next;
+  if (arg2 != NONE && nodes[arg2].next != NONE) return false;
   unsigned ck = nodes[callee].kind;
   if (ck != EXP_FIELD && ck != EXP_DOT_NAME && ck != EXP_NAME && ck != EXP_GENERIC_TYPE) return false;
+  uint32_t this_binding = NONE;
+  bool this_pointer = false;
   if (nodes[arg].kind == EXP_NAME) {
     bool ignored = nodes[arg].end - nodes[arg].start == 1 && p->text[nodes[arg].start] == '_';
     if (!ignored) {
-      if (*binding != NONE) {
-        parser_fail(p, nodes[arg].start, "a case arm can bind at most one payload");
-        return false;
-      }
       nodes[arg].flags &= ~EXP_PRIMARY;
-      *binding = arg;
+      this_binding = arg;
     }
-    nodes[callee].next = NONE;
-    *pattern = callee;
-    return true;
-  }
-  if (nodes[arg].kind == EXP_PREFIX && nodes[arg].operator_length == 1 &&
-      p->text[nodes[arg].operator_start] == '*') {
+  } else if (nodes[arg].kind == EXP_PREFIX && nodes[arg].operator_length == 1 &&
+             p->text[nodes[arg].operator_start] == '*') {
     uint32_t bound = nodes[arg].first;
-    if (bound != NONE && nodes[bound].kind == EXP_NAME && nodes[bound].next == NONE) {
-      if (*binding != NONE) {
-        parser_fail(p, nodes[bound].start, "a case arm can bind at most one payload");
+    if (bound == NONE || nodes[bound].kind != EXP_NAME || nodes[bound].next != NONE) return false;
+    nodes[bound].flags &= ~EXP_PRIMARY;
+    this_binding = bound;
+    this_pointer = true;
+  } else {
+    return false;
+  }
+  uint32_t this_variant = NONE;
+  if (arg2 != NONE) {
+    if (!comptime) {
+      parser_fail(p, nodes[arg2].start, "variant metadata binding `(p, v)` requires `#case`");
+      return false;
+    }
+    if (nodes[arg2].kind != EXP_NAME) {
+      parser_fail(p, nodes[arg2].start, "expected variant binding name after ','");
+      return false;
+    }
+    bool ignored2 = nodes[arg2].end - nodes[arg2].start == 1 && p->text[nodes[arg2].start] == '_';
+    if (!ignored2) {
+      nodes[arg2].flags &= ~EXP_PRIMARY;
+      nodes[arg2].field = EXP_ROLE_VARIANT;
+      this_variant = arg2;
+    }
+  }
+  if (this_binding != NONE) {
+    if (*binding != NONE) {
+      if (!comptime) {
+        parser_fail(p, nodes[this_binding].start, "multi-variant payload bindings require `#case` to specialize per variant");
         return false;
       }
-      nodes[bound].flags &= ~EXP_PRIMARY;
-      *binding = bound;
-      *pointer = true;
-      nodes[callee].next = NONE;
-      *pattern = callee;
-      return true;
+      if (!src_same_name(p, *binding, this_binding) || *pointer != this_pointer) {
+        parser_fail(p, nodes[this_binding].start, "all patterns in a `#case` arm must use the same payload binding name and '*' form");
+        return false;
+      }
+    } else {
+      *binding = this_binding;
+      *pointer = this_pointer;
     }
   }
-  return false;
+  if (this_variant != NONE) {
+    if (*variant_binding != NONE) {
+      if (!src_same_name(p, *variant_binding, this_variant)) {
+        parser_fail(p, nodes[this_variant].start, "all patterns in a `#case` arm must use the same variant binding name");
+        return false;
+      }
+    } else {
+      *variant_binding = this_variant;
+    }
+  }
+  nodes[callee].next = NONE;
+  *pattern = callee;
+  return true;
 }
 static uint32_t src_case(Parser *p) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
-  expect(p, "case"); parser_append(p, &first, &last, src_condition(p)); expect(p, "{");
+  bool comptime = take(p, "#case");
+  if (!comptime) expect(p, "case");
+  parser_append(p, &first, &last, src_condition(p)); expect(p, "{");
   while (!is(p, "}") && !p->tree->error) {
     uint32_t begin = p->token.start, af = NONE, al = NONE;
     bool wildcard = false, pointer = false;
@@ -291,11 +374,34 @@ static uint32_t src_case(Parser *p) {
         }
       }
     } else {
+      uint32_t binding = NONE, variant_binding = NONE;
       wildcard = take(p, "_");
-      if (!wildcard) {
-        uint32_t binding = NONE;
+      if (wildcard) {
+        if (take(p, "(")) {
+          if (!comptime) {
+            parser_fail(p, begin, "wildcard payload binding `_(...)` requires `#case` to specialize per variant");
+            break;
+          }
+          if (take(p, "*")) {
+            pointer = true;
+            binding = parser_name(p);
+          } else if (!take(p, "_")) {
+            binding = parser_name(p);
+          }
+          if (take(p, ",")) {
+            if (!take(p, "_")) {
+              variant_binding = parser_name(p);
+              if (variant_binding != NONE) p->tree->nodes[variant_binding].field = EXP_ROLE_VARIANT;
+            }
+          }
+          expect(p, ")");
+          if (binding != NONE) parser_append(p, &af, &al, binding);
+          if (variant_binding != NONE) parser_append(p, &af, &al, variant_binding);
+        }
+      } else {
         bool prev_cp = p->in_case_pattern;
         p->in_case_pattern = true;
+        uint32_t pat_count = 0;
         do {
           if (src_type_pattern(p)) {
             uint32_t tbegin = p->token.start;
@@ -305,13 +411,16 @@ static uint32_t src_case(Parser *p) {
           }
           uint32_t pattern = src_range(p, false);
           if (pattern == NONE) break;
-          src_extract_case_binding(p, &pattern, &binding, &pointer);
+          src_extract_case_binding(p, comptime, &pattern, &binding, &variant_binding, &pointer);
           if (p->tree->error) break;
           parser_append(p, &af, &al, src_node(p, SRC_CASE_PATTERN, p->tree->nodes[pattern].start,
                   p->tree->nodes[pattern].end, pattern));
+          ++pat_count;
         } while (take(p, ",") && !p->tree->error);
         p->in_case_pattern = prev_cp;
         if (binding != NONE) parser_append(p, &af, &al, binding);
+        if (variant_binding != NONE) parser_append(p, &af, &al, variant_binding);
+        (void)pat_count;
       }
       if (p->token.kind == NAME) {
         parser_fail(p, p->token.start, "case bindings use parentheses: write `Variant(name) =>`, not `Variant name =>`");
@@ -331,7 +440,7 @@ static uint32_t src_case(Parser *p) {
     if (is(p, ",")) parser_fail(p, p->token.start, "case arms are not separated by commas");
   }
   uint32_t end = p->token.end; expect(p, "}");
-  return src_node(p, SRC_CASE, start, end, first);
+  return mark(p, src_node(p, SRC_CASE, start, end, first), comptime ? EXP_COMPTIME : 0);
 }
 static bool src_is_fail_stmt(Parser *p) {
   if (!is(p, "fail")) return false;
@@ -357,8 +466,10 @@ static bool src_expression_start(Parser *p) {
       p->token.kind == NUMBER || p->token.kind == STRING ||
       p->token.kind == CHARACTER || is(p, "(") || is(p, "[") || is(p, ".") ||
       is(p, "-") || is(p, "&") || is(p, "!") || is(p, "~") || src_expression_builtin(p) ||
+      is(p, "#meta") || is(p, "#target") ||
       /* Removed builtins still start an expression, so the parser names their replacement. */
-      is(p, "#len") || is(p, "#instance") || is(p, "#offset") || is(p, "#syscall");
+      is(p, "#len") || is(p, "#instance") || is(p, "#offset") || is(p, "#syscall") ||
+      is(p, "#simd_dot") || is(p, "#simd_gt") || is(p, "#simd_ge") || is(p, "#simd_shuffle_bytes");
 }
 static uint32_t src_assert(Parser *p);
 static uint32_t src_panic(Parser *p) {
@@ -464,9 +575,9 @@ static uint32_t src_statement_body(Parser *p) {
   if (p->tree->error) return NONE;
   uint32_t start = p->token.start;
   if (is(p, "{")) return parser_src_block(p);
-  if (is(p, "if")) return src_if(p);
-  if (is(p, "case")) return src_case(p);
-  if (is(p, "for")) return src_for(p);
+  if (is(p, "if") || is(p, "#if")) return src_if(p);
+  if (is(p, "case") || is(p, "#case")) return src_case(p);
+  if (is(p, "for") || is(p, "#for")) return src_for(p);
   if (src_is_region_stmt(p)) return src_region(p);
   if (is(p, "in")) return src_in(p);
   if (is(p, "const")) return src_const(p);
@@ -481,7 +592,7 @@ static uint32_t src_statement_body(Parser *p) {
       if (kind != SRC_BLOCK && kind != EXP_CALL && kind != EXP_CATCH && kind != SRC_ASSIGNMENT &&
           kind != SRC_IF && kind != SRC_CASE && kind != SRC_FOR &&
           kind != SRC_PANIC && kind != EXP_ASM && kind != EXP_CLEAR &&
-          kind != EXP_PUSH && kind != EXP_DELETE && kind != EXP_RESERVE && kind != EXP_UPSERT &&
+          kind != EXP_PUSH && kind != EXP_DELETE && kind != EXP_SWAP_DELETE && kind != EXP_RESERVE && kind != EXP_UPSERT &&
           kind != EXP_TIE && kind != EXP_RACE_SYNC)
         parser_fail(p, start, "invalid deferred statement");
     }
@@ -554,6 +665,7 @@ static uint32_t src_statement_body(Parser *p) {
       p->tree->nodes[value].kind != EXP_TRY && p->tree->nodes[value].kind != EXP_CATCH &&
       p->tree->nodes[value].kind != EXP_CLEAR &&
       p->tree->nodes[value].kind != EXP_PUSH && p->tree->nodes[value].kind != EXP_DELETE &&
+      p->tree->nodes[value].kind != EXP_SWAP_DELETE &&
       p->tree->nodes[value].kind != EXP_RESERVE &&
       p->tree->nodes[value].kind != EXP_UPSERT &&
       p->tree->nodes[value].kind != EXP_TIE &&
@@ -762,6 +874,55 @@ static uint32_t src_function(Parser *p, bool external, bool exported) {
   uint32_t fn = src_node(p, external ? SRC_EXTERN_FN : SRC_FN, start, end, first);
   return exported ? mark(p, fn, EXP_EXPORT) : fn;
 }
+static bool src_constraint_ident(const Parser *p, const char *word) {
+  size_t len = strlen(word);
+  return p->token.kind == NAME && p->token.end - p->token.start == len &&
+         memcmp(p->text + p->token.start, word, len) == 0;
+}
+static uint32_t src_constraint_atom(Parser *p) {
+  if (p->tree->error) return NONE;
+  if (is(p, "struct") || is(p, "enum") || src_constraint_ident(p, "Send") || src_constraint_ident(p, "Sync")) {
+    Token tok = p->token;
+    parser_lex(p);
+    return parser_node(p, EXP_NAME, tok.start, tok.end, NONE, (Token){0});
+  }
+  if (is(p, "#meta")) {
+    uint32_t start = p->token.start;
+    parser_lex(p);
+    expect(p, "(");
+    uint32_t ty = parser_type(p);
+    uint32_t end = p->token.end;
+    expect(p, ")");
+    return src_node(p, EXP_META, start, end, ty);
+  }
+  uint32_t body = parser_type_body(p);
+  if (body == NONE) return NONE;
+  return parser_node(p, EXP_TYPE, p->tree->nodes[body].start, p->tree->nodes[body].end, body, (Token){0});
+}
+static uint32_t src_constraint_and(Parser *p) {
+  uint32_t start = p->token.start, first = src_constraint_atom(p), last = first;
+  if (first == NONE || p->tree->error || !is(p, "&")) return first;
+  while (take(p, "&") && !p->tree->error) {
+    uint32_t rhs = src_constraint_atom(p);
+    if (rhs == NONE) break;
+    parser_append(p, &first, &last, rhs);
+  }
+  return p->tree->error ? NONE : parser_node(p, EXP_CONSTRAINT_AND, start, p->tree->nodes[last].end, first, (Token){0});
+}
+static uint32_t src_type_constraint(Parser *p) {
+  uint32_t start = p->token.start, first = src_constraint_and(p), last = first;
+  if (first == NONE || p->tree->error) return NONE;
+  if (is(p, "|")) {
+    while (take(p, "|") && !p->tree->error) {
+      uint32_t rhs = src_constraint_and(p);
+      if (rhs == NONE) break;
+      parser_append(p, &first, &last, rhs);
+    }
+    if (!p->tree->error)
+      first = parser_node(p, EXP_UNION_TYPE, start, p->tree->nodes[last].end, first, (Token){0});
+  }
+  return p->tree->error ? NONE : src_node(p, EXP_TYPE_CONSTRAINT, start, p->tree->nodes[first].end, first);
+}
 static void src_type_parameters(Parser *p, uint32_t *first, uint32_t *last) {
   if (!take(p, "<")) return;
   ++p->bracket_depth;
@@ -775,8 +936,13 @@ static void src_type_parameters(Parser *p, uint32_t *first, uint32_t *last) {
     parser_lex(p);
     parser_append(p, first, last, parser_node(p, EXP_TYPE_PARAMETER, t.start, t.end, NONE, (Token){0}));
     if (is(p, ":")) {
-      parser_fail(p, p->token.start, "write `<T>`, not `<T: type>`");
-      break;
+      uint32_t colon = p->token.start;
+      parser_lex(p);
+      if (is(p, "type") && (parser_src_next_is(p, ",") || parser_src_next_is(p, ">") || parser_src_next_is(p, "="))) {
+        parser_fail(p, colon, "write `<T>`, not `<T: type>`");
+        break;
+      }
+      parser_append(p, first, last, src_type_constraint(p));
     }
     if (is(p, "=")) {
       uint32_t eq_start = p->token.start;
@@ -801,6 +967,7 @@ static uint32_t src_struct(Parser *p) {
   if (!is_union) expect(p, "struct");
   parser_append(p, &first, &last, parser_name(p));
   src_type_parameters(p, &first, &last);
+  if (is(p, "#meta")) parser_append(p, &first, &last, src_meta_list(p));
   expect(p, "{");
   while (!is(p, "}") && !p->tree->error) {
     uint32_t begin = p->token.start, mf = NONE, ml = NONE;
@@ -810,6 +977,7 @@ static uint32_t src_struct(Parser *p) {
     if (take(p, ":")) {
       parser_fail(p, p->token.start, "bitfields were removed: use a packed struct integer field with explicit shifts and masks");
     }
+    if (is(p, "#meta")) parser_append(p, &mf, &ml, src_meta_list(p));
     if (take(p, "=")) parser_append(p, &mf, &ml, parser_expression(p, 0));
     parser_append(p, &first, &last, src_node(p, SRC_STRUCT_MEMBER, begin, src_end(p, ml, begin), mf));
     if (!take(p, ",")) break;
@@ -828,6 +996,7 @@ static uint32_t src_enum(Parser *p) {
   }
   parser_append(p, &first, &last, parser_name(p));
   src_type_parameters(p, &first, &last);
+  if (is(p, "#meta")) parser_append(p, &first, &last, src_meta_list(p));
   expect(p, "{");
   while (!is(p, "}") && !p->tree->error) {
     uint32_t begin = p->token.start, mf = NONE, ml = NONE;

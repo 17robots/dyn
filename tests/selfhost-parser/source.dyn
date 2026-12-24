@@ -166,6 +166,26 @@ fn src_const(p: *Parser) u32 {
   return mark(p, add_node(p, SrcConst, start, src_end(p, child, start), child), FlagConst)
 }
 
+fn src_meta_list(p: *Parser) u32 {
+  start := p.token.start
+  first := None
+  last := None
+  expect(p, "#meta")
+  expect(p, "(")
+  prev_no_struct := p.no_struct_literal
+  p.no_struct_literal = false
+  p.bracket_depth += 1
+  for !token_is(p, ")") && !p.tree.failed {
+    chain(p, &first, &last, expression(p, 0))
+    if !take(p, ",") { break }
+  }
+  p.bracket_depth -= 1
+  p.no_struct_literal = prev_no_struct
+  end := p.token.end
+  expect(p, ")")
+  return add_node(p, ExpMeta, start, end, first)
+}
+
 fn src_alias(p: *Parser) u32 {
   start := p.token.start
   first := None
@@ -178,6 +198,9 @@ fn src_alias(p: *Parser) u32 {
   chain(p, &first, &last, parse_name(p))
   expect(p, "=")
   chain(p, &first, &last, parse_type(p))
+  if !p.token.newline && token_is(p, "#meta") {
+    chain(p, &first, &last, src_meta_list(p))
+  }
   return add_node(p, SrcAlias, start, src_end(p, last, start), first)
 }
 
@@ -565,7 +588,7 @@ fn src_expression_start(p: *Parser) bool {
   if token_is(p, "if") || token_is(p, "case") { return true }
   kind := p.token.kind
   if kind == .Name || kind == .Number || kind == .Text || kind == .Character { return true }
-  starts: [45][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#variants", "#max", "#min", "#len", "#init", "#take", "#alloc", "#try_alloc", "#tie", "#race_sync", "#clear", "#clone", "#push", "#pop", "#delete", "#reserve", "#upsert", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#volatile_load", "#volatile_store"]
+  starts: [64][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#metaof", "#variants", "#max", "#min", "#len", "#init", "#take", "#alloc", "#try_alloc", "#tie", "#race_sync", "#clear", "#clone", "#push", "#pop", "#delete", "#swap_delete", "#soa", "#reserve", "#upsert", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#simd_min", "#simd_max", "#simd_abs", "#simd_select", "#simd_shuffle", "#simd_shuffle_bytes", "#simd_eq", "#simd_lt", "#simd_le", "#simd_gt", "#simd_ge", "#simd_movemask", "#simd_hadd", "#simd_hmin", "#simd_hmax", "#simd_dot", "#volatile_load", "#volatile_store"]
   for candidate in starts {
     if token_is(p, candidate) { return true }
   }
@@ -595,7 +618,7 @@ fn src_primary_kind(kind: u16) bool {
 }
 
 fn src_deferrable(kind: u16) bool {
-  return kind == SrcBlock || kind == ExpCall || kind == ExpCatch || kind == SrcAssignment || kind == SrcIf || kind == SrcCase || kind == SrcFor || kind == SrcPanic || kind == ExpAsm || kind == ExpClear || kind == ExpPush || kind == ExpDelete || kind == ExpReserve || kind == ExpUpsert || kind == ExpTie || kind == ExpRaceSync
+  return kind == SrcBlock || kind == ExpCall || kind == ExpCatch || kind == SrcAssignment || kind == SrcIf || kind == SrcCase || kind == SrcFor || kind == SrcPanic || kind == ExpAsm || kind == ExpClear || kind == ExpPush || kind == ExpDelete || kind == ExpSwapDelete || kind == ExpReserve || kind == ExpUpsert || kind == ExpTie || kind == ExpRaceSync
 }
 
 fn region_config_start(p: *Parser) bool {
@@ -846,7 +869,7 @@ fn src_statement_body(p: *Parser) u32 {
     p.tree.nodes[value].next = right
     return add_node(p, SrcAssignment, start, node_end(p, right), value)
   }
-  if p.tree.nodes[value].kind != ExpCall && p.tree.nodes[value].kind != ExpAsm && p.tree.nodes[value].kind != ExpTry && p.tree.nodes[value].kind != ExpCatch && p.tree.nodes[value].kind != ExpClear && p.tree.nodes[value].kind != ExpPush && p.tree.nodes[value].kind != ExpDelete && p.tree.nodes[value].kind != ExpReserve && p.tree.nodes[value].kind != ExpUpsert && p.tree.nodes[value].kind != ExpTie && p.tree.nodes[value].kind != ExpRaceSync && !(p.tree.nodes[value].kind == ExpLen && at(p, start, "#init")) {
+  if p.tree.nodes[value].kind != ExpCall && p.tree.nodes[value].kind != ExpAsm && p.tree.nodes[value].kind != ExpTry && p.tree.nodes[value].kind != ExpCatch && p.tree.nodes[value].kind != ExpClear && p.tree.nodes[value].kind != ExpPush && p.tree.nodes[value].kind != ExpDelete && p.tree.nodes[value].kind != ExpSwapDelete && p.tree.nodes[value].kind != ExpReserve && p.tree.nodes[value].kind != ExpUpsert && p.tree.nodes[value].kind != ExpTie && p.tree.nodes[value].kind != ExpRaceSync && !(p.tree.nodes[value].kind == ExpLen && at(p, start, "#init")) {
     fail(p, start, "expression is not a statement")
     return None
   }
@@ -1026,6 +1049,60 @@ fn src_function(p: *Parser, external: bool, exported: bool) u32 {
   return function
 }
 
+fn src_constraint_atom(p: *Parser) u32 {
+  if p.tree.failed { return None }
+  if token_is(p, "struct") || token_is(p, "enum") || token_is(p, "Send") || token_is(p, "Sync") {
+    tok := p.token
+    lex(p)
+    return add_node(p, ExpName, tok.start, tok.end, None)
+  }
+  if token_is(p, "#meta") {
+    start := p.token.start
+    lex(p)
+    expect(p, "(")
+    ty := parse_type(p)
+    end := p.token.end
+    expect(p, ")")
+    return add_node(p, ExpMeta, start, end, ty)
+  }
+  body := type_body(p)
+  if body == None { return None }
+  return add_node(p, ExpType, p.tree.nodes[body].start, p.tree.nodes[body].end, body)
+}
+
+fn src_constraint_and(p: *Parser) u32 {
+  start := p.token.start
+  first := src_constraint_atom(p)
+  last := first
+  if first == None || p.tree.failed || !token_is(p, "&") { return first }
+  for take(p, "&") && !p.tree.failed {
+    rhs := src_constraint_atom(p)
+    if rhs == None { break }
+    chain(p, &first, &last, rhs)
+  }
+  if p.tree.failed { return None }
+  return add_node(p, ExpConstraintAnd, start, p.tree.nodes[last].end, first)
+}
+
+fn src_type_constraint(p: *Parser) u32 {
+  start := p.token.start
+  first := src_constraint_and(p)
+  last := first
+  if first == None || p.tree.failed { return None }
+  if token_is(p, "|") {
+    for take(p, "|") && !p.tree.failed {
+      rhs := src_constraint_and(p)
+      if rhs == None { break }
+      chain(p, &first, &last, rhs)
+    }
+    if !p.tree.failed {
+      first = add_node(p, ExpUnionType, start, p.tree.nodes[last].end, first)
+    }
+  }
+  if p.tree.failed { return None }
+  return add_node(p, ExpTypeConstraint, start, p.tree.nodes[first].end, first)
+}
+
 fn src_type_parameters(p: *Parser, first: *u32, last: *u32) {
   if !take(p, "<") { return }
   p.bracket_depth += 1
@@ -1042,8 +1119,13 @@ fn src_type_parameters(p: *Parser, first: *u32, last: *u32) {
     lex(p)
     chain(p, first, last, add_node(p, ExpTypeParameter, token.start, token.end, None))
     if token_is(p, ":") {
-      fail(p, p.token.start, "write `<T>`, not `<T: type>`")
-      break
+      colon := p.token.start
+      lex(p)
+      if token_is(p, "type") && (src_next_is(p, ",") || src_next_is(p, ">") || src_next_is(p, "=")) {
+        fail(p, colon, "write `<T>`, not `<T: type>`")
+        break
+      }
+      chain(p, first, last, src_type_constraint(p))
     }
     if token_is(p, "=") {
       eq_start := p.token.start
@@ -1078,6 +1160,9 @@ fn src_struct(p: *Parser) u32 {
   }
   chain(p, &first, &last, parse_name(p))
   src_type_parameters(p, &first, &last)
+  if token_is(p, "#meta") {
+    chain(p, &first, &last, src_meta_list(p))
+  }
   expect(p, "{")
   for !token_is(p, "}") && !p.tree.failed {
     begin := p.token.start
@@ -1090,6 +1175,9 @@ fn src_struct(p: *Parser) u32 {
     chain(p, &member_first, &member_last, src_qualifier(p))
     if take(p, ":") {
       fail(p, p.token.start, "bitfields were removed: use a packed struct integer field with explicit shifts and masks")
+    }
+    if token_is(p, "#meta") {
+      chain(p, &member_first, &member_last, src_meta_list(p))
     }
     if take(p, "=") {
       chain(p, &member_first, &member_last, expression(p, 0))
@@ -1126,6 +1214,9 @@ fn src_enum(p: *Parser) u32 {
   }
   chain(p, &first, &last, parse_name(p))
   src_type_parameters(p, &first, &last)
+  if token_is(p, "#meta") {
+    chain(p, &first, &last, src_meta_list(p))
+  }
   expect(p, "{")
   for !token_is(p, "}") && !p.tree.failed {
     begin := p.token.start

@@ -138,6 +138,8 @@ DynType sema_check_expr(Sema *sema, DynAstProgram *a, DynExprId id, const DynSou
 DynExprId sema_convert_expr(DynAstProgram *a, DynExprId source, DynType target);
 bool sema_discard_name(DynSpan n, const DynSource *s);
 DynAstStruct *sema_dyn_array_info(DynAstProgram *a, DynType t);
+DynAstStruct *sema_soa_info(DynAstProgram *a, DynType t);
+DynAstStruct *sema_expr_soa_index(DynAstProgram *a, DynExprId id);
 void sema_error_span(DynSpan span, const DynSource *s, unsigned *e, const char *m);
 bool sema_expr_captures_thread_local(const DynAstProgram *a, DynExprId id, unsigned guard);
 DynAstStruct *sema_expr_map_index(DynAstProgram *a, DynExprId id);

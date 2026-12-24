@@ -104,9 +104,15 @@ static uint64_t x64_op_clobbers(Ssa *s, const SsaValue *v) {
     return UINT64_C(1) << X_RAX | UINT64_C(1) << X_RCX | UINT64_C(1) << X_RDX;
   case SO_SIMD_CMP:
     return UINT64_C(1) << X_RAX | UINT64_C(1) << X_RDX;
-  case SO_VOP:
-    return ssa_aux2(s, v) == DYN_OP_NEG && dyn_simd_is_float((DynType)ssa_aux(s, v))
-         ? (UINT64_C(1) << X_RAX) : 0;
+  case SO_VOP: {
+    int64_t op = ssa_aux2(s, v);
+    DynType vt = (DynType)ssa_aux(s, v);
+    if ((op == DYN_OP_NEG || op == 66 /* ABS */) && dyn_simd_is_float(vt))
+      return UINT64_C(1) << X_RAX;
+    if ((op == 64 /* MIN */ || op == 65 /* MAX */) && vt == DYN_TYPE_U32X4 && !s->ctx->sse41)
+      return UINT64_C(1) << X_RAX;
+    return 0;
+  }
   default: return 0;
   }
 }
@@ -578,8 +584,9 @@ bool ssa_intervals(SsaAlloc *a) {
 static bool ssa_two_address(const SsaValue *v) {
   switch (v->op) {
   case SO_ADD: case SO_SUB: case SO_ADDO: case SO_SUBO: case SO_MUL: case SO_AND: case SO_OR: case SO_XOR: case SO_SHL: case SO_SHR:
-  case SO_SAR: case SO_NEG: case SO_NOT: case SO_BSWAP: case SO_EXT: case SO_LEA: case SO_VOP:
+  case SO_SAR: case SO_NEG: case SO_NOT: case SO_BSWAP: case SO_EXT: case SO_LEA:
   case SO_FADD: case SO_FSUB: case SO_FMUL: case SO_FDIV: case SO_FNEG: return !v->dead;
+  case SO_VOP: return !v->dead && v->cls == SC_V128;
   default: return false;
   }
 }
@@ -716,7 +723,7 @@ void ssa_hints(SsaAlloc *a) {
       case SO_ADD: case SO_SUB: case SO_MUL: case SO_AND: case SO_OR: case SO_XOR: case SO_SHL: case SO_SHR:
       case SO_SAR: case SO_NEG: case SO_NOT: case SO_BSWAP: case SO_EXT: case SO_ADDO: case SO_SUBO: case SO_FADD: case SO_FSUB:
       case SO_FMUL: case SO_FDIV: case SO_FNEG: case SO_MATH: case SO_LEA: case SO_VPAIR: case SO_VPACK: case SO_VOP:
-        if (live[id].hint == -1) {
+        if (live[id].hint == -1 && (v->op != SO_VOP || v->cls == SC_V128)) {
           if (v->a >= 0 && s->values[v->a].op != SO_CONST && s->values[v->a].op != SO_FRAME &&
               !ssa_remat_sym(s, &s->values[v->a]) && live[v->a].end == live[id].start)
             live[id].hint = v->a;

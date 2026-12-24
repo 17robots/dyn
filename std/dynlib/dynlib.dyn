@@ -33,6 +33,14 @@ pub fn symbol(handle: Handle, name: str) rawptr!io.IoErr {
   return try platform_symbol(handle, native_name)
 }
 
+// Looks up a symbol and casts it to a typed function or data pointer F.
+// Fails with NotFound when the symbol is absent or nil.
+pub fn bind<F>(handle: Handle, name: str) F!io.IoErr {
+  ptr := try symbol(handle, name)
+  if ptr == nil { fail .NotFound }
+  return #cast(F, ptr)
+}
+
 // Unloads the library and clears the handle. Cleanup cannot fail, so it
 // works in a defer: a handle that is not open is left alone, and the
 // system's answer to the unload is not reported.

@@ -1319,8 +1319,7 @@ fn pg_decode_field(at: usize, type_id: u64, value: str) !io.IoErr {
 
 // Decodes rows of res into a slice of structs T by matching column names to
 // struct field names. NULL columns leave fields at T's defaults.
-pub fn decode_rows<T>(res: *const QueryResult) []T!io.IoErr in region out {
-  #assert(#typeof(T).kind == TypeKind.Struct, "postgres.decode_rows: T must be a struct")
+pub fn decode_rows<T: struct>(res: *const QueryResult) []T!io.IoErr in region out {
   if res.has_error { fail .InvalidInput }
   info := #typeof(T)
   decoded := #alloc([]T, res.rows.len)

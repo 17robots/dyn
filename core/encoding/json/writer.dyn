@@ -560,8 +560,7 @@ pub fn array_of<T>(target: *Writer, values: []const T) {
 fn anchor_type(_boxed: any) {
 }
 
-fn object_at<T>(target: *Writer, value: *const T) {
-  #assert(#typeof(T).kind == TypeKind.Struct, "json.object_of: value must be a struct")
+fn object_at<T: struct>(target: *Writer, value: *const T) {
   anchor_type(value)
   info := #typeof(T)
   base := #cast(usize, value)

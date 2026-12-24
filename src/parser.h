@@ -32,7 +32,13 @@ typedef enum {
   EXP_MAP_TYPE,
   EXP_UPSERT,
   EXP_TIE,
-  EXP_RACE_SYNC
+  EXP_RACE_SYNC,
+  EXP_TYPE_CONSTRAINT,
+  EXP_CONSTRAINT_AND,
+  EXP_META,
+  EXP_METAOF,
+  EXP_SWAP_DELETE,
+  EXP_SOA_TYPE
 } ExpKind;
 typedef enum {
   SRC_FILE = 1000, SRC_DECLARATION, SRC_TARGET, SRC_TARGET_CONDITION, SRC_LINK, SRC_NO_RACE_CHECK,
@@ -55,6 +61,7 @@ typedef enum {
 
 typedef enum {
   EXP_CONST = 1, EXP_PUBLIC = 2, EXP_DYN_ARRAY = 2 /* EXP_ARRAY_TYPE only; EXP_PUBLIC is top-level only */, EXP_PACKED = 4,
+  EXP_COMPTIME = 4, /* #if / #for / #case / x.(f) / .(v) (EXP_PACKED is SRC_STRUCT only) */
   EXP_UNION = 8, /* union declaration (SRC_STRUCT only) */
   EXP_POINTER_BINDING = 16, EXP_INCLUSIVE = 32, EXP_ITERATION = 64,
   EXP_PRIMARY = 128, EXP_BITCAST = 256, EXP_WILDCARD = 512,
@@ -70,7 +77,7 @@ typedef enum {
 typedef enum {
   EXP_ROLE_NONE, EXP_ROLE_NAME, EXP_ROLE_LINK_NAME, EXP_ROLE_PATH,
   EXP_ROLE_ALIAS, EXP_ROLE_LIBRARY, EXP_ROLE_LENGTH, EXP_ROLE_CALL_ARGS,
-  EXP_ROLE_TYPE, EXP_ROLE_RETURN
+  EXP_ROLE_TYPE, EXP_ROLE_RETURN, EXP_ROLE_VARIANT
 } ExpField;
 typedef struct {
   uint32_t start, end, first, next, operator_start, parent;

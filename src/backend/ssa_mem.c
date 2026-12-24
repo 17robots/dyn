@@ -1245,7 +1245,7 @@ static bool ssa_elide_large_copies(Ssa *s, const uint32_t *order, uint32_t n, co
         } else {
           int32_t slot_addr = ssa_insert(s, b, first_w, SO_FRAME, -1, -1, (int32_t)s->return_slot, 0);
           if (s->failed) return changed;
-          int64_t ptr_mem = SSA_MEM((s->ctx->rv32 || s->ctx->t32) ? 32 : 64, 0, 0);
+          int64_t ptr_mem = SSA_MEM((s->ctx->rv32 || s->ctx->t32 || s->ctx->wasm) ? 32 : 64, 0, 0);
           dst_val = ssa_insert(s, b, first_w, SO_LOAD, slot_addr, -1, 0, ptr_mem);
           if (s->failed) return changed;
         }
@@ -1527,7 +1527,7 @@ static bool dse_loc(Ssa *s, const SsaValue *v, DseLoc *out) {
     r = ssa_resolve(s, v->a);
     if (r < 0) return false;
     roff = 0;
-    exact = false;
+    exact = true;
   }
   disp += roff;
   uint8_t is_frame = 0;
@@ -1544,7 +1544,7 @@ static bool dse_loc(Ssa *s, const SsaValue *v, DseLoc *out) {
 static bool dse_covers(const DseLoc *killer, const DseLoc *victim) {
   if (killer->root != victim->root || killer->idx != victim->idx || killer->scale != victim->scale)
     return false;
-  if (killer->root == -2 && (!killer->exact || !victim->exact)) return false;
+  if (!killer->exact || !victim->exact) return false;
   return killer->disp <= victim->disp &&
          killer->disp + (int64_t)killer->width >= victim->disp + (int64_t)victim->width;
 }

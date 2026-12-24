@@ -162,7 +162,7 @@ typedef struct {
   const char *command, *input, *output, *target, *filter, *budget_path;
   uint64_t iterations;
   DynOptimization optimization;
-  bool vet_raw, strict, release, debug_info, debug_info_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, no_link, shared, no_pie, timings, no_cache;
+  bool vet_raw, strict, release, debug_info, debug_info_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, emit_c, emit_header, no_link, shared, no_pie, timings, no_cache;
   bool native_backend; /* Resolved for this command; part of the build cache key. */
   bool format_check, format_diff, fix_dry_run, docs_json, json_diagnostics;
   bool watch, update_snapshots;
@@ -354,8 +354,8 @@ static inline unsigned dyn_chunk_of_path(const char *path, unsigned chunks) {
 }
 /* Native and Wasm emission of the whole program. Returns 0 on success.
    With report false, unsupported programs fail without a diagnostic. */
-int dyn_wasm_object(const DynSource *, const struct DynIrProgram *, const char *, bool);
-int dyn_wasm_assembly(const DynSource *, const struct DynIrProgram *, const char *, bool);
+int dyn_wasm_object(const DynSource *, const struct DynIrProgram *, const char *, bool, bool);
+int dyn_wasm_assembly(const DynSource *, const struct DynIrProgram *, const char *, bool, bool);
 int dyn_native_object(const DynSource *, const struct DynIrProgram *, const char *path, bool runtime_trace, bool debug_info, bool shared, bool report);
 int dyn_codegen_prepare(const DynSource *source, bool shared, const char *owner_key, struct DynIrProgram *ir);
 /* Consumes syntax ownership after complete strict compact analysis. */

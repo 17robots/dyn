@@ -69,7 +69,7 @@ fn main() {
 
 ERRORS = {
     'pointer-channel': ('  c := sync.channel<[]const u8>(1)\n  _ = c\n',
-                        'sync.channel: T holds pointers both threads could reach'),
+                        'is not Send'),
     'locked-copy': ('  a := sync.locked<u64>(1)\n  b := a\n  _ = sync.acquire(&b)\n', 'cannot copy nocopy type'),
 }
 

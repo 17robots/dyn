@@ -615,6 +615,7 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
   }
   /* AArch64 addressing makes element addresses values of their own. */
   ssa_addressing(s, order, n);
+  ssa_addressing(s, order, n);
   ssa_dead_zeromem(s, order, n);
   if (!opt_o1 && ssa_pass_on("dse")) ssa_dse(s, order, n);
   if (s->cfg_dirty) {
@@ -755,6 +756,403 @@ done:
      rest of the function to the heap. */
   if (defer_literals) s->pool = NULL;
   p->order = order; p->n = n;
+}
+/* Build and optimize a single function for the WebAssembly SSA emitter.
+   Runs the target-neutral SSA optimization pipeline (SCCP, GVN/CSE, prove,
+   SROA, LICM, unswitching, strength reduction, jump threading, branchless
+   selects, DSE, SIMD promotion, scalar loop unrolling, narrow32/rotate64,
+   frame compaction) without native register allocation or x86/AArch64 passes. */
+bool ssa_prepare_wasm(Ssa *s, const DynSource *source, uint32_t **order_out, uint32_t *n_out) {
+  *order_out = NULL; *n_out = 0;
+  BackendContext *ctx = s->ctx;
+  SsaMark base = ssa_mark(s);
+  ssa_build(s);
+  ssa_rewind(s, base);
+  s->defs = NULL; s->pending = NULL; s->captures = NULL; s->debug_var_slots = NULL;
+  s->def_capacity = s->def_count = s->pending_count = s->pending_capacity = 0;
+  s->capture_count = s->capture_capacity = s->debug_var_cap = 0;
+  if (s->unsupported || s->failed) return false;
+  uint32_t *order = NULL, n = 0;
+  ssa_resolve_all(s);
+  if (ctx->debug_mode) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) return false;
+    ssa_dominators(s, order, n);
+    ssa_check_invariants(s, order, n, "wasm-debug");
+    *order_out = order; *n_out = n;
+    return true;
+  }
+  enum { SSA_PASSES = 5, SSA_ROUNDS = 6 };
+  bool opt_o1 = source->context.optimization && source->context.optimization->level == 1;
+  bool switches = false;
+  for (uint32_t i = 0; !opt_o1 && i < s->block_count && !switches; ++i)
+    switches = s->blocks[i].kind == SB_SWITCH;
+  if (switches && ssa_pass_on("thread_switches")) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) return false;
+    bool threaded = false;
+    for (uint32_t i = 0; i < n && !s->failed; ++i)
+      if (s->blocks[order[i]].kind == SB_SWITCH && ssa_thread_switch(s, order[i])) threaded = true;
+    if (threaded) ssa_resolve_all(s);
+  }
+  if (!opt_o1 && s->block_count > 1 && ssa_pass_on("sccp")) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) return false;
+    if (ssa_sccp(s, order, n)) {
+      ssa_resolve_all(s);
+      if (s->cfg_dirty) {
+        order = ssa_order(s, &n);
+        if (!order || s->failed) return false;
+      }
+    }
+  }
+  unsigned rounds = opt_o1 ? 1 : SSA_ROUNDS;
+  uint8_t needed = (s->region_count ? 1u : 0u) | 0x1eu;
+  s->cfg_dirty = true;
+  for (unsigned step = 0; step < SSA_PASSES * rounds && needed && !s->failed; ++step) {
+    unsigned pass = step % SSA_PASSES;
+    if (!(needed & (1u << pass))) continue;
+    needed &= (uint8_t)~(1u << pass);
+    ssa_rewind(s, base);
+    if (s->cfg_dirty) {
+      order = ssa_order(s, &n);
+      if (!order) return false;
+      ssa_dominators(s, order, n);
+    }
+    bool changed = false;
+    switch (pass) {
+    case 0: changed = ssa_pass_on("forward") && ssa_forward(s, order, n); break;
+    case 1: changed = ssa_pass_on("fold") && ssa_fold(s, order, n); break;
+    case 2: changed = ssa_pass_on("cse") && ssa_cse(s, order, n); break;
+    case 3: changed = ssa_pass_on("reuse_loads") && ssa_reuse_loads(s, order, n); break;
+    default: changed = ssa_pass_on("prove") && ssa_prove(s, order, n); break;
+    }
+    if (changed) {
+      if (pass != 4) ssa_resolve_all(s);
+      uint8_t fwd_bit = s->region_count ? 1u : 0u;
+      if (pass <= 1) needed = fwd_bit | 0x1eu;
+      else if (pass == 2) needed |= fwd_bit | (1u << 1) | (1u << 3) | (1u << 4);
+      else if (pass == 3) needed |= fwd_bit | (1u << 1) | (1u << 2) | (1u << 4);
+      else needed |= (1u << 1) | (1u << 2);
+    }
+  }
+  if (s->cfg_dirty) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) return false;
+    ssa_dominators(s, order, n);
+  }
+  ssa_check_invariants(s, order, n, "wasm-post-rounds");
+  bool sroa_ran = false;
+  if (!opt_o1 && s->region_count && n > 1 && ssa_pass_on("sroa") && ssa_sroa(s, order, n)) {
+    ssa_resolve_all(s);
+    sroa_ran = true;
+  }
+  if (!opt_o1 && ssa_pass_on("small_copies") && ssa_small_copies(s, order, n)) {
+    if (s->region_count && n > 1 && ssa_pass_on("sroa") && ssa_sroa(s, order, n)) {
+      ssa_resolve_all(s);
+      sroa_ran = true;
+    }
+    ssa_dominators(s, order, n);
+    if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+    if (s->cfg_dirty) {
+      order = ssa_order(s, &n);
+      if (!order || s->failed) return false;
+      ssa_dominators(s, order, n);
+    }
+  }
+  if (sroa_ran && !s->failed) {
+    ssa_dominators(s, order, n);
+    if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+    if (ssa_pass_on("cse") && ssa_cse(s, order, n)) ssa_resolve_all(s);
+    if (ssa_pass_on("prove") && ssa_prove(s, order, n)) {
+      ssa_resolve_all(s);
+      if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+    }
+    if (s->cfg_dirty) {
+      order = ssa_order(s, &n);
+      if (!order || s->failed) return false;
+      ssa_dominators(s, order, n);
+    }
+  }
+  if (!opt_o1 && n > 1 && ssa_pass_on("accumulate") && ssa_accumulate(s, order, n)) {
+    ssa_resolve_all(s);
+    order = ssa_order(s, &n);
+    if (!order || s->failed) return false;
+    ssa_dominators(s, order, n);
+    if (ssa_pass_on("self_inline") && ssa_self_inline(s, order, n)) {
+      ssa_resolve_all(s);
+      order = ssa_order(s, &n);
+      if (!order || s->failed) return false;
+      ssa_dominators(s, order, n);
+    }
+  }
+  for (unsigned i = 0; i < n; ++i) {
+    SsaBlock *block = &s->blocks[order[i]];
+    SSA_FOR_VAL(s, block, id) s->values[id].block = order[i];
+  }
+  if (!opt_o1 && s->has_loops && ssa_pass_on("jam") && ssa_jam(s, order, n)) ssa_resolve_all(s);
+  ssa_divisions(s, order, n);
+  ssa_resolve_all(s);
+  if (n > 1) ssa_mark_cold(s, order, n);
+  if (!opt_o1 && s->has_loops && ssa_pass_on("hoist") && ssa_hoist(s, order, n)) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) return false;
+    ssa_dominators(s, order, n);
+    ssa_cse(s, order, n);
+    ssa_resolve_all(s);
+  }
+  if (!opt_o1 && s->has_loops && ssa_zero_loops(s, order, n)) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) return false;
+    ssa_dominators(s, order, n);
+  }
+  if (!opt_o1 && s->has_loops && ssa_pass_on("unswitch") && ssa_unswitch(s, order, n)) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) return false;
+    for (unsigned i = 0; i < n; ++i) {
+      SsaBlock *block = &s->blocks[order[i]];
+      if (block->preds.count != 1) continue;
+      SSA_FOR_VAL(s, block, id) {
+        if (s->values[id].op != SO_PHI) break;
+        ssa_replace(s, (uint32_t)id, (int32_t)s->lists[ssa_val_list(s, &s->values[id])]);
+      }
+    }
+    ssa_resolve_all(s);
+    ssa_dominators(s, order, n);
+    for (unsigned i = 0; i < n; ++i) {
+      SsaBlock *block = &s->blocks[order[i]];
+      SSA_FOR_VAL(s, block, id) s->values[id].block = order[i];
+    }
+  }
+  if (!opt_o1 && s->has_loops && ssa_pass_on("strength") && ssa_strength(s, order, n)) ssa_resolve_all(s);
+  if (!opt_o1 && n > 1 && ssa_pass_on("thread_conditions")) {
+    bool threaded = false;
+    for (unsigned tr = 0; tr < 4 && !s->failed; ++tr) {
+      if (!ssa_thread_conditions(s, order, n)) break;
+      threaded = true;
+      ssa_resolve_all(s);
+      order = ssa_order(s, &n);
+      if (!order || s->failed) return false;
+    }
+    if (threaded || !s->dom_valid) ssa_dominators(s, order, n);
+    bool ef_proved = false;
+    for (unsigned round = 0; round < 2 && !s->failed; ++round) {
+      bool ef_changed = false;
+      for (unsigned ef = 0; ef < 16 && !s->failed; ++ef) {
+        if (!ssa_thread_edge_facts(s, order, n)) break;
+        ef_changed = true;
+        threaded = true;
+        order = ssa_order(s, &n);
+        if (!order || s->failed) return false;
+        ssa_dominators(s, order, n);
+      }
+      if (!ef_changed) break;
+      if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+      if (ssa_pass_on("prove") && ssa_prove(s, order, n)) {
+        ssa_resolve_all(s);
+        if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+        if (s->cfg_dirty) {
+          order = ssa_order(s, &n);
+          if (!order || s->failed) return false;
+          ssa_dominators(s, order, n);
+        }
+      }
+      ef_proved = true;
+    }
+    if (threaded) {
+      if (!s->dom_valid) ssa_dominators(s, order, n);
+      bool post_cse = ssa_cse(s, order, n);
+      if (post_cse) ssa_resolve_all(s);
+      bool post_fold = ssa_pass_on("fold") && ssa_fold(s, order, n);
+      if (post_fold) ssa_resolve_all(s);
+      if ((!ef_proved || post_cse || post_fold) && ssa_pass_on("prove") && ssa_prove(s, order, n)) {
+        ssa_resolve_all(s);
+        if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+        if (s->cfg_dirty) {
+          order = ssa_order(s, &n);
+          if (!order || s->failed) return false;
+          ssa_dominators(s, order, n);
+        }
+      }
+      if (s->has_loops) ssa_mark_cold(s, order, n);
+      if (ssa_pass_on("reuse_loads") && ssa_reuse_loads(s, order, n)) ssa_resolve_all(s);
+      for (unsigned hr = 0; hr < 5 && s->has_loops && !s->failed && ssa_pass_on("hoist"); ++hr) {
+        if (!ssa_hoist(s, order, n)) break;
+        ssa_resolve_all(s);
+        order = ssa_order(s, &n);
+        if (!order || s->failed) return false;
+        ssa_dominators(s, order, n);
+        ssa_cse(s, order, n);
+        ssa_resolve_all(s);
+        if (ssa_pass_on("reuse_loads") && ssa_reuse_loads(s, order, n)) ssa_resolve_all(s);
+        if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+        if (ssa_pass_on("prove") && ssa_prove(s, order, n)) {
+          ssa_resolve_all(s);
+          if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+          if (s->cfg_dirty) {
+            order = ssa_order(s, &n);
+            if (!order || s->failed) return false;
+            ssa_dominators(s, order, n);
+          }
+        }
+        if (s->has_loops) ssa_mark_cold(s, order, n);
+      }
+      if (ssa_pass_on("forward") && ssa_forward(s, order, n)) ssa_resolve_all(s);
+      if (ssa_pass_on("reuse_loads") && ssa_reuse_loads(s, order, n)) ssa_resolve_all(s);
+    }
+  }
+  bool post_cfg_changed = false;
+  if (!opt_o1 && n > 1 && ssa_split_bool_branches(s, order, n)) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) return false;
+    ssa_dominators(s, order, n);
+    post_cfg_changed = true;
+  }
+  if (!opt_o1 && n > 2 && ssa_bitmask_chain(s, order, n)) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) return false;
+    ssa_dominators(s, order, n);
+    post_cfg_changed = true;
+  }
+  if (!opt_o1 && n > 1 && ssa_pass_on("selects") && ssa_selects(s, order, n)) {
+    ssa_resolve_all(s);
+    if (ssa_pass_on("merge_plain") && ssa_merge_plain(s, order, n)) {
+      order = ssa_order(s, &n);
+      if (!order || s->failed) return false;
+      bool collapsed = false;
+      for (uint32_t i = 0; i < n; ++i) {
+        SsaBlock *block = &s->blocks[order[i]];
+        if (block->preds.count != 1) continue;
+        SSA_FOR_VAL(s, block, id) {
+          if (s->values[id].op != SO_PHI || ssa_val_count(s, &s->values[id]) != 1) continue;
+          ssa_replace(s, (uint32_t)id, (int32_t)s->lists[ssa_val_list(s, &s->values[id])]);
+          collapsed = true;
+        }
+      }
+      if (collapsed) ssa_resolve_all(s);
+      ssa_dominators(s, order, n);
+      post_cfg_changed = true;
+    }
+  }
+  if (!opt_o1 && post_cfg_changed && ssa_pass_on("reuse_loads") && ssa_reuse_loads(s, order, n))
+    ssa_resolve_all(s);
+  if (!opt_o1 && ssa_coalesce_checks(s, order, n)) ssa_resolve_all(s);
+  if (s->failed) return false;
+  if (n > 1) {
+    for (uint32_t i = 0; i < n; ++i)
+      if (s->blocks[order[i]].preds.count == 1) ssa_collapse_single_phis(s, order[i]);
+    ssa_resolve_all(s);
+    ssa_split_edges(s);
+    if (s->cfg_dirty) {
+      s->dom_valid = false;
+      order = ssa_order(s, &n);
+      if (!order || s->failed) return false;
+    }
+  }
+  ssa_addressing(s, order, n);
+  ssa_dead_zeromem(s, order, n);
+  if (!opt_o1 && ssa_pass_on("dse")) ssa_dse(s, order, n);
+  if (s->cfg_dirty) {
+    s->dom_valid = false;
+    order = ssa_order(s, &n);
+    if (!order || s->failed) return false;
+    ssa_resolve_all(s);
+  }
+  ssa_dce(s, order, n);
+  ssa_check_invariants(s, order, n, "wasm-post-dce");
+  if (!opt_o1 && ssa_pass_on("promote_simd") && ssa_promote_simd(s, order, n)) {
+    ssa_resolve_all(s);
+    ssa_addressing(s, order, n);
+    ssa_dce(s, order, n);
+  }
+  if (!opt_o1 && ssa_pass_on("prove") && ssa_coalesce_bounds_checks(s, order, n)) {
+    ssa_resolve_all(s);
+    ssa_addressing(s, order, n);
+    ssa_dce(s, order, n);
+  }
+  if (ssa_pass_on("float_loads") && ssa_float_loads(s, order, n)) {
+    ssa_resolve_all(s);
+    ssa_dce(s, order, n);
+  }
+  if (!opt_o1 && s->has_loops && ssa_pass_on("unroll_scalar") && ssa_unroll_scalar(s, order, n)) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) return false;
+    ssa_dominators(s, order, n);
+    if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+    if (s->cfg_dirty) {
+      order = ssa_order(s, &n);
+      if (!order || s->failed) return false;
+    }
+    for (uint32_t i = 0; i < n; ++i)
+      if (s->blocks[order[i]].preds.count == 1) ssa_collapse_single_phis(s, order[i]);
+    ssa_resolve_all(s);
+    ssa_split_edges(s);
+    if (s->cfg_dirty) {
+      s->dom_valid = false;
+      order = ssa_order(s, &n);
+      if (!order || s->failed) return false;
+    }
+    ssa_addressing(s, order, n);
+    ssa_dce(s, order, n);
+  }
+  if (!opt_o1 && ssa_pass_on("combine_loads") && ssa_combine_byte_cmps(s, order, n)) {
+    ssa_resolve_all(s);
+    order = ssa_order(s, &n);
+    if (!order || s->failed) return false;
+    for (uint32_t i = 0; i < n; ++i)
+      if (s->blocks[order[i]].preds.count == 1) ssa_collapse_single_phis(s, order[i]);
+    ssa_resolve_all(s);
+    if (n > 1 && ssa_pass_on("selects") && ssa_selects(s, order, n)) {
+      ssa_resolve_all(s);
+      if (ssa_pass_on("merge_plain") && ssa_merge_plain(s, order, n)) {
+        order = ssa_order(s, &n);
+        if (!order || s->failed) return false;
+        for (uint32_t i = 0; i < n; ++i)
+          if (s->blocks[order[i]].preds.count == 1) ssa_collapse_single_phis(s, order[i]);
+        ssa_resolve_all(s);
+      }
+      if (ssa_pass_on("fold") && ssa_fold(s, order, n)) {
+        ssa_resolve_all(s);
+        if (s->cfg_dirty) {
+          order = ssa_order(s, &n);
+          if (!order || s->failed) return false;
+        }
+      }
+      ssa_split_edges(s);
+      if (s->cfg_dirty) {
+        s->dom_valid = false;
+        order = ssa_order(s, &n);
+        if (!order || s->failed) return false;
+      }
+    }
+    ssa_dce(s, order, n);
+  }
+  bool combined = false;
+  if (!opt_o1 && ssa_pass_on("combine_loads")) combined |= ssa_combine_loads(s, order, n);
+  if (!opt_o1 && ssa_pass_on("combine_stores")) combined |= ssa_combine_stores(s, order, n);
+  if (combined) ssa_fold_combined_addresses(s, order, n);
+  if (!opt_o1) {
+    if (!s->dom_valid) ssa_dominators(s, order, n);
+    if (ssa_pass_on("narrow32")) {
+      ssa_narrow32(s, order, n);
+      if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+    }
+    if (ssa_pass_on("rotate64")) ssa_rotate64(s, order, n);
+  }
+  ssa_drop_extensions(s, order, n);
+  if (!opt_o1 && s->region_count && ssa_pass_on("compact_frame"))
+    ssa_compact_frame(s, order, n);
+  ssa_dce(s, order, n);
+  if (s->cfg_dirty) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) return false;
+  }
+  if (!s->dom_valid) ssa_dominators(s, order, n);
+  ssa_check_invariants(s, order, n, "pre-wasm");
+  ssa_rewind(s, base);
+  if (s->failed) return false;
+  *order_out = order; *n_out = n;
+  return true;
 }
 static void ssa_prepare(SsaPrepared *p, BackendContext *ctx, const DynSource *source, const DynIrProgram *ir,
                         const DynIrFunction *f, bool defer_literals, SsaPool *pool) {

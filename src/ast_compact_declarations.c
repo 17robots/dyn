@@ -156,6 +156,14 @@ void ast_compact_resolve_template_defaults(DynAstProgram *a, uint32_t id,
     if (declared == DYN_TYPE_ERROR) continue;
     a->scope_explicit[declared - DYN_TYPE_PARAM_BASE] = true;
     CompactNode next = compact_next(c);
+    if (!compact_null(next) && compact_kind(next) == EXP_TYPE_CONSTRAINT) {
+      DynAstTypeConstraint tc;
+      ast_compact_type_constraint(next, s, a, errors, &tc);
+      if (enumeration) a->enums[id].type_constraints[param_index] = tc;
+      else a->structs[id].type_constraints[param_index] = tc;
+      c = next;
+      next = compact_next(c);
+    }
     if (!compact_null(next) && compact_kind(next) == EXP_TYPE_DEFAULT) {
       saw_default = true;
       uint32_t cur_scope = a->scope_count;
@@ -238,8 +246,22 @@ bool ast_compact_add_alias_names(const DynSource *s, DynAstProgram *a,
       (void)ast_compact_fill_template_defaults(a, i, false, s, args);
     }
   for (uint32_t i = 0; i < a->alias_count; ++i)
-    if (ast_resolve_alias(a, i, s) == DYN_TYPE_ERROR)
+    if (ast_resolve_alias(a, i, s) == DYN_TYPE_ERROR && !a->aliases[i].is_type_set)
       compact_report(a->aliases[i].name, s, errors, "invalid or cyclic type alias");
+  /* Compact #meta(...) attached to transparent type aliases. */
+  uint32_t ai = 0;
+  for (uint32_t i = 0; i < a->compact_declaration_count && ai < a->alias_count; ++i) {
+    CompactNode d = compact_first(compact_declaration(a, i));
+    if (compact_kind(d) != SRC_ALIAS) continue;
+    uint32_t alias_id = ai++;
+    CompactNode third = compact_child(d, 2);
+    if (!compact_null(third) && compact_kind(third) == EXP_META) {
+      uint32_t ms = 0, mc = 0;
+      ast_compact_meta_list(third, s, a, errors, &ms, &mc);
+      a->aliases[alias_id].meta_start = ms;
+      a->aliases[alias_id].meta_count = mc;
+    }
+  }
   return true;
 }
 bool ast_compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
@@ -264,29 +286,55 @@ bool ast_compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
           compact_report(m, s, errors, "duplicate or too many type parameters");
         else
           a->scope_explicit[declared - DYN_TYPE_PARAM_BASE] = true;
+      } else if (compact_kind(m) == EXP_META) {
+        uint32_t ms = 0, mc = 0;
+        ast_compact_meta_list(m, s, a, errors, &ms, &mc);
+        st = &a->structs[struct_id];
+        st->meta_start = ms;
+        st->meta_count = mc;
+        continue;
       }
       if ((compact_kind(m) != SRC_STRUCT_MEMBER))
         continue;
-      CompactNode tq = {0}, init = {0};
+      CompactNode tq = {0}, init = {0}, meta_node = {0};
       for (CompactNode c = compact_first(m); !compact_null(c); c = compact_next(c)) {
         uint16_t ck = compact_kind(c);
-        /* The initializer is the one operand that is not the name or type;
+        /* The initializer is the one operand that is not the name, type, or #meta;
            a value identifier stays wrapped in primary. */
         if (ck == SRC_QUALIFIER)
           tq = c;
+        else if (ck == EXP_META)
+          meta_node = c;
         else if ((ck != EXP_NAME || ast_compact_flag(c, EXP_PRIMARY)))
           init = c;
       }
       a->type_param_error = NULL;
+      CompactNode ftype_node = compact_null(tq) ? tq : compact_child(tq, 0);
+      uint32_t field_source_alias = 0;
+      if (!compact_null(ftype_node)) {
+        CompactNode inner_ft = ftype_node;
+        while (compact_kind(inner_ft) == EXP_TYPE) inner_ft = compact_first(inner_ft);
+        uint16_t ifk = compact_kind(inner_ft);
+        if (ifk == EXP_NAME || ifk == EXP_FIELD || ifk == EXP_FIELD_TYPE) {
+          uint32_t aid = ast_find_alias(a, compact_span(inner_ft), s);
+          if (aid != UINT32_MAX && a->aliases[aid].meta_count > 0)
+            field_source_alias = aid + 1;
+        }
+      }
       DynType type = compact_null(tq)
                          ? DYN_TYPE_ERROR
-                         : ast_compact_type(compact_child(tq, 0), s, a);
+                         : ast_compact_type(ftype_node, s, a);
       st = &a->structs[struct_id]; /* an instance may have moved the table */
       if (type == DYN_TYPE_ERROR) {
         if (a->type_param_error)
-          compact_report(compact_child(tq, 0), s, errors, a->type_param_error);
+          compact_report(ftype_node, s, errors, a->type_param_error);
         else
           ast_compact_report_unknown_type(tq, s, errors, "unknown or unsupported struct field type");
+      }
+      uint32_t fmeta_start = 0, fmeta_count = 0;
+      if (!compact_null(meta_node)) {
+        ast_compact_meta_list(meta_node, s, a, errors, &fmeta_start, &fmeta_count);
+        st = &a->structs[struct_id];
       }
       for (CompactNode c = compact_first(m); !compact_null(c); c = compact_next(c)) {
         if (compact_kind(c) != EXP_NAME || ast_compact_flag(c, EXP_PRIMARY))
@@ -304,7 +352,9 @@ bool ast_compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
           compact_report(c, s, errors, "out of memory");
           return false;
         }
-        DynAstField field = {.name = name, .type = type, .default_value = DYN_NO_EXPR};
+        DynAstField field = {.name = name, .type = type, .default_value = DYN_NO_EXPR,
+                             .meta_start = fmeta_start, .meta_count = fmeta_count,
+                             .source_alias = field_source_alias};
         if (!compact_null(init)) {
           if (st->is_union) {
             compact_report(init, s, errors, "union fields cannot have default values");
@@ -360,6 +410,14 @@ bool ast_compact_add_enum_variants(const DynSource *s, DynAstProgram *a,
           compact_report(c, s, errors, "duplicate or too many type parameters");
         else
           a->scope_explicit[declared - DYN_TYPE_PARAM_BASE] = true;
+        continue;
+      }
+      if (k == EXP_META) {
+        uint32_t ms = 0, mc = 0;
+        ast_compact_meta_list(c, s, a, errors, &ms, &mc);
+        en = &a->enums[enum_id];
+        en->meta_start = ms;
+        en->meta_count = mc;
         continue;
       }
       if ((k != SRC_ENUM_MEMBER))
@@ -734,6 +792,11 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
         uint32_t pidx = param - DYN_TYPE_PARAM_BASE;
         a->scope_explicit[pidx] = true;
         CompactNode next = compact_next(c);
+        if (!compact_null(next) && compact_kind(next) == EXP_TYPE_CONSTRAINT) {
+          ast_compact_type_constraint(next, s, a, errors, &g.type_constraints[pidx]);
+          c = next;
+          next = compact_next(c);
+        }
         if (!compact_null(next) && compact_kind(next) == EXP_TYPE_DEFAULT) {
           uint32_t cur_scope = a->scope_count;
           a->scope_count = pidx;
@@ -1019,6 +1082,8 @@ static bool body_run_open(BodyRun *r, const DynAstProgram *a, const DynSource *s
   w->expressions = NULL; w->items = NULL; w->statements = NULL; w->children = NULL;
   w->patterns = NULL; w->case_arms = NULL; w->strings = NULL; w->string_chunks = NULL; w->int128s = NULL; w->pointers = NULL;
   w->arrays = NULL; w->slices = NULL; w->fn_types = NULL; w->fn_type_params = NULL;
+  w->comptime_nodes = NULL; w->comptime_node_count = w->comptime_node_capacity = 0;
+  w->comptime_vets = NULL; w->comptime_vet_count = w->comptime_vet_capacity = 0;
   w->expression_count = w->item_count = w->statement_count = w->child_count = 0;
   w->expression_capacity = w->item_capacity = w->statement_capacity = w->child_capacity = 0;
   w->pattern_count = w->case_arm_count = w->string_count = w->int128_count = 0;
@@ -1041,6 +1106,7 @@ static void body_run_close(BodyRun *r, const BodyBase *base) {
   free(w->expressions); free(w->items); free(w->statements); free(w->children);
   free(w->patterns); free(w->case_arms); free(w->strings); free(w->int128s); free(w->pointers);
   free(w->arrays); free(w->slices); free(w->fn_types); free(w->fn_type_params);
+  free(w->comptime_nodes); free(w->comptime_vets);
   free(r->jobs);
 }
 /* Whether lowering n could create a generic, union or fallible instance,
@@ -1048,7 +1114,9 @@ static void body_run_close(BodyRun *r, const BodyBase *base) {
 static bool compact_names_instance(CompactNode n, unsigned depth) {
   uint16_t k = compact_kind(n);
   if (depth > 1024 || k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE ||
-      k == EXP_MAP_TYPE || (k == EXP_ARRAY_TYPE && ast_compact_flag(n, EXP_DYN_ARRAY))) return true;
+      k == EXP_MAP_TYPE || k == EXP_SOA_TYPE || (k == EXP_ARRAY_TYPE && ast_compact_flag(n, EXP_DYN_ARRAY)) ||
+      ((k == SRC_IF || k == SRC_FOR || k == SRC_CASE) && ast_compact_flag(n, EXP_COMPTIME)) ||
+      k == EXP_META || k == EXP_METAOF) return true;
   for (CompactNode c = compact_first(n); !compact_null(c); c = compact_next(c))
     if (compact_names_instance(c, depth + 1)) return true;
   return false;
@@ -1497,7 +1565,7 @@ static void compact_create_instances(CompactNode n, const DynSource *s, DynAstPr
   if (compact_null(n) || depth > 2048 || !dyn_work_step(&s->context, 1)) return;
   uint16_t k = compact_kind(n);
   if (k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE ||
-      k == EXP_MAP_TYPE || (k == EXP_ARRAY_TYPE && ast_compact_flag(n, EXP_DYN_ARRAY))) (void)ast_compact_type(n, s, a);
+      k == EXP_MAP_TYPE || k == EXP_SOA_TYPE || (k == EXP_ARRAY_TYPE && ast_compact_flag(n, EXP_DYN_ARRAY))) (void)ast_compact_type(n, s, a);
   for (CompactNode c = compact_first(n); !compact_null(c); c = compact_next(c))
     compact_create_instances(c, s, a, depth + 1);
 }
@@ -1518,7 +1586,7 @@ static void instance_scan_node(InstanceScan *w, CompactNode n, unsigned depth) {
   if (compact_null(n) || depth > 2048 || w->failed) return;
   uint16_t k = compact_kind(n);
   if (k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE ||
-      k == EXP_MAP_TYPE || (k == EXP_ARRAY_TYPE && ast_compact_flag(n, EXP_DYN_ARRAY))) {
+      k == EXP_MAP_TYPE || k == EXP_SOA_TYPE || (k == EXP_ARRAY_TYPE && ast_compact_flag(n, EXP_DYN_ARRAY))) {
     if (w->count == w->capacity) {
       size_t capacity = w->capacity ? w->capacity * 2 : 64;
       CompactNode *found = realloc(w->found, capacity * sizeof(*found));
@@ -1540,7 +1608,7 @@ static void *instance_scan(void *data) {
 static void compact_create_found(CompactNode n, const DynSource *s, DynAstProgram *a) {
   uint16_t k = compact_kind(n);
   if (k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE ||
-      k == EXP_MAP_TYPE || (k == EXP_ARRAY_TYPE && ast_compact_flag(n, EXP_DYN_ARRAY))) (void)ast_compact_type(n, s, a);
+      k == EXP_MAP_TYPE || k == EXP_SOA_TYPE || (k == EXP_ARRAY_TYPE && ast_compact_flag(n, EXP_DYN_ARRAY))) (void)ast_compact_type(n, s, a);
 }
 #endif
 /* Global initializers of at least GLOBAL_RUN_BYTES (generated tables)
