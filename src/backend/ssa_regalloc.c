@@ -1371,6 +1371,39 @@ bool ssa_allocate(SsaAlloc *a) {
         chosen = vreg[vid];
         vreg[vid] = -1;
         active[victim] = active[--actives];
+      } else if (v_hot && !v_remat) {
+        /* Fallback: if a hot call-crossing value found no unclobbered victim,
+           evict a lower-density active value from a caller-saved register when
+           saving across its cold calls still beats spilling the hot value. */
+        int save_victim = -1;
+        double best_gain = 0.0;
+        for (uint32_t j = 0; j < actives; ++j) {
+          uint32_t aid = active[j];
+          SsaValue *w = &s->values[aid];
+          int wr = vreg[aid];
+          if (wr < 0 || (wr >= SSA_FP_BASE) != floating || shares[aid] || owner[wr] != aid || saved[aid]) continue;
+          uint64_t scost = ssa_save_cost(a, (unsigned)wr, vl.start, vl.end, id);
+          if (scost >= weight[id]) continue;
+          double net_density = (double)(weight[id] - scost) / (double)(vl.end - vl.start + 1);
+          bool w_hot = has_hot_use[aid];
+          bool w_remat = (w->op == SO_CONST && !(w->retain_constant && weight[aid] >= 128)) ||
+                         (x64_remat && w->op == SO_SYMBOL && ssa_aux2(s, w) != SYM_TLS);
+          double w_density = (double)weight[aid] / (double)(live[aid].end - live[aid].start + 1);
+          double victim_score = w_remat ? -1.0 - 1.0 / (1.0 + w_density)
+                                        : (!w_hot ? -1.0 / (1.0 + w_density) : w_density);
+          double gain = net_density - victim_score;
+          if (gain > best_gain && victim_score < net_density) {
+            best_gain = gain;
+            save_victim = (int)j;
+          }
+        }
+        if (save_victim >= 0) {
+          uint32_t vid = active[save_victim];
+          chosen = vreg[vid];
+          vreg[vid] = -1;
+          active[save_victim] = active[--actives];
+          saved[id] = true;
+        }
       }
     }
     if (chosen >= 0) {

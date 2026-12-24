@@ -550,14 +550,15 @@ static bool ssa_jam_loop(Ssa *s, const uint32_t *order, uint32_t n, uint32_t ind
   }
   if (counter < 0 || compare < 0) return false;
   SsaValue *c = &s->values[compare], *phi = &s->values[counter];
-  uint64_t start, bound, one;
+  uint64_t start, bound, inc;
   int32_t step = (int32_t)s->lists[ssa_val_list(s, phi) + (h->preds.items[0] == latch ? 0 : 1)];
   int32_t initial = (int32_t)s->lists[ssa_val_list(s, phi) + (h->preds.items[0] == latch ? 1 : 0)];
-  if (c->op != SO_CMP || (c->cond != CC_B && c->cond != CC_AE) || c->a != counter || !ssa_is_const(s, c->b, &bound) ||
-      !ssa_is_const(s, initial, &start) || start >= bound || (bound - start) % 2) return false;
   SsaValue *increment = &s->values[step];
-  if (increment->op != SO_ADD || increment->a != counter || !ssa_is_const(s, increment->b, &one) || one != 1 ||
-      increment->block != latch) return false;
+  if (increment->op != SO_ADD || increment->a != counter || !ssa_is_const(s, increment->b, &inc) ||
+      (inc != 1 && inc != 2) || increment->block != latch) return false;
+  if (inc == 2 && reduction_count > 0) return false;
+  if (c->op != SO_CMP || (c->cond != CC_B && c->cond != CC_AE) || c->a != counter || !ssa_is_const(s, c->b, &bound) ||
+      !ssa_is_const(s, initial, &start) || start >= bound || (bound - start) % (2 * inc)) return false;
   /* The body: blocks reaching the latch without passing the header. */
   uint32_t top = 0;
   stamp[header] = mark;
@@ -657,27 +658,33 @@ static bool ssa_jam_loop(Ssa *s, const uint32_t *order, uint32_t n, uint32_t ind
   }
   for (unsigned r = 0; r < reduction_count; ++r)
     if (!depends[incoming[r]]) return false;
+  uint32_t body_vals = 0, inner_phis = 0;
   for (uint32_t i = index + 1; i < n; ++i) {
     uint32_t b = order[i];
     if (stamp[b] != mark) continue;
     SsaBlock *block = &s->blocks[b];
+    body_vals += block->val_count;
     int32_t controls[2] = {block->control, block->control2};
     for (unsigned k = 0; k < 2; ++k)
       if ((block->kind == SB_IF) && controls[k] >= 0 && depends[controls[k]]) return false;
     if (b != inner) continue;
     SSA_FOR_VAL(s, block, vid) {
       SsaValue *v = &s->values[vid];
-      if (v->op == SO_PHI && depends[vid] && (v->cls == SC_F64 || v->cls == SC_F32)) floating = true;
+      if (v->op == SO_PHI && depends[vid]) {
+        ++inner_phis;
+        if (v->cls == SC_F64 || v->cls == SC_F32) floating = true;
+      }
     }
   }
   if (!floating) return false;
-  /* The second copy reads counter + 1. */
+  if (inc == 2 && (body_vals > 48 || inner_phis > 4)) return false;
+  /* The second copy reads counter + inc. */
   uint32_t value_limit = s->value_count;
   int32_t *map = ssa_temp(s, value_limit * sizeof(int32_t));
   if (!map) { ssa_out_of_memory(s); return false; }
   for (uint32_t i = 0; i < value_limit; ++i) map[i] = -1;
   int32_t next = ssa_value(s, first, SO_ADD, SC_INT, counter, -1, -1, 0, 0);
-  int32_t constant = ssa_value(s, first, SO_CONST, SC_INT, -1, -1, -1, 1, 0);
+  int32_t constant = ssa_value(s, first, SO_CONST, SC_INT, -1, -1, -1, (int64_t)inc, 0);
   if (s->failed) { return false; }
   s->values[next].b = constant;
   map[counter] = next;
@@ -750,11 +757,11 @@ static bool ssa_jam_loop(Ssa *s, const uint32_t *order, uint32_t n, uint32_t ind
     }
   }
   if (s->failed) return false;
-  /* The counter now steps by two. */
-  int32_t two = ssa_value(s, latch, SO_CONST, SC_INT, -1, -1, -1, 2, 0);
+  /* The counter now steps by 2 * inc. */
+  int32_t new_step = ssa_value(s, latch, SO_CONST, SC_INT, -1, -1, -1, (int64_t)(2 * inc), 0);
   if (s->failed) return false;
-  ssa_block_prepend(s, latch, (uint32_t)two);
-  s->values[step].b = two;
+  ssa_block_prepend(s, latch, (uint32_t)new_step);
+  s->values[step].b = new_step;
   return true;
 }
 bool ssa_jam(Ssa *s, const uint32_t *order, uint32_t n) {
@@ -763,18 +770,25 @@ bool ssa_jam(Ssa *s, const uint32_t *order, uint32_t n) {
   uint8_t *depends = ssa_temp(s, depends_size);
   bool changed = false;
   if (!stamp || !work || !depends) { ssa_out_of_memory(s); goto done; }
-  for (uint32_t i = 0; i < n && !s->failed; ++i) {
-    if (s->value_count > 100000) break;
-    if (depends_size < s->value_count + 1) {
-      uint8_t *grown = ssa_temp(s, s->value_count + 1);
-      if (!grown) break;
-      memcpy(grown, depends, depends_size);
-      depends = grown;
-      depends_size = s->value_count + 1;
+  uint32_t mark = 1;
+  for (unsigned round = 0; round < 2 && !s->failed; ++round) {
+    bool round_changed = false;
+    for (uint32_t i = 0; i < n && !s->failed; ++i) {
+      if (s->value_count > 100000) break;
+      if (depends_size < s->value_count + 1) {
+        uint8_t *grown = ssa_temp(s, s->value_count + 1);
+        if (!grown) break;
+        memcpy(grown, depends, depends_size);
+        depends = grown;
+        depends_size = s->value_count + 1;
+      }
+      if (!ssa_jam_loop(s, order, n, i, stamp, mark++, work, depends)) continue;
+      changed = true;
+      round_changed = true;
+      if (s->ctx->optimization_remarks)
+        fprintf(stderr, "remark: %s: unrolled and jammed a loop nest by %u\n", s->f->name, round == 0 ? 2u : 4u);
     }
-    if (!ssa_jam_loop(s, order, n, i, stamp, i + 1, work, depends)) continue;
-    changed = true;
-    if (s->ctx->optimization_remarks) fprintf(stderr, "remark: %s: unrolled and jammed a loop nest by 2\n", s->f->name);
+    if (!round_changed) break;
   }
 done:
   return changed;
