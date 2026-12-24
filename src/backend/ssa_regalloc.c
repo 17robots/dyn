@@ -22,7 +22,7 @@ static const unsigned char a64_fp_order[21] = {0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 1
    where the prologue saves them; XMM3-XMM5 are emitter scratch, XMM0-XMM2 are
    caller-saved, and XMM6-XMM15 are callee-saved in 16-byte-aligned frame slots
    described by UWOP_SAVE_XMM128 unwind codes. */
-static const unsigned char win64_gp_order[9] = {X_RAX, X_RCX, X_RDX, X_R8, X_R9, X_RSI, X_RDI, X_RBX, X_R12};
+static const unsigned char win64_gp_order[12] = {X_RAX, X_RCX, X_RDX, X_R8, X_R9, X_RSI, X_RDI, X_RBX, X_R12, X_R13, X_R14, X_R15};
 static const unsigned char win64_fp_order[13] = {0, 1, 2, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
 const unsigned char win64_home[4] = {X_RSI, X_RDI, X_RBX, X_R12};
 /* RISC-V: a0-a7 and s1-s11 are allocated; t0-t6 are emitter scratch and s0
@@ -163,7 +163,7 @@ static const SsaTarget ssa_target_win64_x64 = {
   .gp_count = (uint8_t)sizeof(win64_gp_order), .fp_count = (uint8_t)sizeof(win64_fp_order),
   .div_hint = X_RAX, .rem_hint = X_RDX,
   .is_x64 = true, .is_32bit = false, .remat_symbols = true, .fp_contiguous = false,
-  .allocatable_mask = UINT64_C(0x0000ffc7000013cf),
+  .allocatable_mask = UINT64_C(0x0000ffc70000f3cf),
   .caller_saved = WIN64_CALLER_SAVED,
   .callee_saved = WIN64_CALLEE_SAVED,
   .fast_gp_caller_mask = 0, .fast_gp_callee_mask = 0,

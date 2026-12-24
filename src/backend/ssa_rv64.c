@@ -362,9 +362,17 @@ void rvs_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
     }
     rvs_binary(e, v, 0, v->op == SO_ADD ? 0 : 0x20);
     return;
-  case SO_AND: rvs_binary(e, v, 7, 0); return;
-  case SO_OR: rvs_binary(e, v, 6, 0); return;
-  case SO_XOR: rvs_binary(e, v, 4, 0); return;
+  case SO_AND: case SO_OR: case SO_XOR: {
+    unsigned f3 = v->op == SO_AND ? 7u : v->op == SO_OR ? 6u : 4u;
+    if (ssa_is_const(s, v->b, &c) && (int64_t)c >= -2048 && (int64_t)c <= 2047) {
+      d = rvs_target(e, v);
+      rv_i(ctx, 0x13, d, rvs_get(e, v->a, R_S1), (int64_t)c, f3);
+      rvs_put(e, v, d);
+      return;
+    }
+    rvs_binary(e, v, f3, 0);
+    return;
+  }
   case SO_MUL: rvs_binary(e, v, 0, 1); return;
   case SO_MULH: rvs_binary(e, v, ssa_aux2(s, v) ? 1 : 3, 1); return;
   case SO_SHL: case SO_SHR: case SO_SAR:
@@ -395,9 +403,30 @@ void rvs_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
     return;
   case SO_CMP: {
     if (v->fused) return;
-    unsigned ra = rvs_get(e, v->a, R_S1), rb = rvs_get(e, v->b, R_S2);
+    Cond cond = (Cond)v->cond;
     d = rvs_target(e, v);
-    rvs_set(ctx, d, (Cond)v->cond, ra, rb);
+    if (ssa_is_const(s, v->b, &c) && (int64_t)c >= -2048 && (int64_t)c <= 2047) {
+      unsigned ra = rvs_get(e, v->a, R_S1);
+      if (cond == CC_L || cond == CC_B) {
+        rv_i(ctx, 0x13, d, ra, (int64_t)c, cond == CC_L ? 2u : 3u); /* slti / sltiu */
+        rvs_put(e, v, d);
+        return;
+      }
+      if (cond == CC_GE || cond == CC_AE) {
+        rv_i(ctx, 0x13, d, ra, (int64_t)c, cond == CC_GE ? 2u : 3u);
+        rv_i(ctx, 0x13, d, d, 1, 4); /* xori 1 */
+        rvs_put(e, v, d);
+        return;
+      }
+      if (c == 0 && (cond == CC_E || cond == CC_NE)) {
+        if (cond == CC_E) rv_i(ctx, 0x13, d, ra, 1, 3); /* seqz: sltiu d, ra, 1 */
+        else rv_r(ctx, 0x33, d, 0, ra, 3, 0);           /* snez: sltu d, x0, ra */
+        rvs_put(e, v, d);
+        return;
+      }
+    }
+    unsigned ra = rvs_get(e, v->a, R_S1), rb = rvs_get(e, v->b, R_S2);
+    rvs_set(ctx, d, cond, ra, rb);
     rvs_put(e, v, d);
     return;
   }

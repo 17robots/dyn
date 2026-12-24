@@ -1494,7 +1494,7 @@ static bool vp_registers(Vp *p) {
 bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
   if (s->ctx->no_float) return false; /* SIMD lowering */
   BackendContext *ctx = s->ctx;
-  if (!ctx->vectorize || ctx->rv64 || ctx->rv32 || ctx->t32 || ctx->win64) return false;
+  if (!ctx->vectorize || ctx->rv64 || ctx->rv32 || ctx->t32) return false;
   bool changed = false;
   bool *in_loop = ssa_temp_zero(s, (size_t)(s->block_count + n + 1) * (sizeof(bool)));
   int32_t *map = ssa_temp_zero(s, (size_t)(s->value_count ? s->value_count : 1) * (sizeof(int32_t)));

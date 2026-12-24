@@ -1027,9 +1027,27 @@ void a64s_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
     }
     a64s_binary(e, v, v->op == SO_ADD ? 0x8b000000u : 0xcb000000u);
     return;
-  case SO_AND: a64s_binary(e, v, 0x8a000000u); return;
-  case SO_OR: a64s_binary(e, v, 0xaa000000u); return;
-  case SO_XOR: a64s_binary(e, v, 0xca000000u); return;
+  case SO_AND: case SO_OR: case SO_XOR: {
+    uint64_t mask = 0;
+    if (!v->w32 && ssa_is_const(s, v->b, &mask) && mask != 0 && mask != UINT64_MAX) {
+      uint64_t starts = mask & ~((mask << 1) | (mask >> 63));
+      if (starts && (starts & (starts - 1)) == 0) {
+        unsigned r = (unsigned)__builtin_ctzll(starts);
+        unsigned ones = (unsigned)__builtin_popcountll(mask);
+        unsigned immr = (64u - r) & 63u;
+        unsigned imms = ones - 1u;
+        uint32_t imm = (1u << 22) | (immr << 16) | (imms << 10);
+        uint32_t opc = v->op == SO_AND ? 0x92000000u : v->op == SO_OR ? 0xb2000000u : 0xd2000000u;
+        d = a64s_target(e, v);
+        unsigned ra = a64s_get(e, v->a, A_S1);
+        a64_word(ctx, opc | imm | ra << 5 | d);
+        a64s_put(e, v, d);
+        return;
+      }
+    }
+    a64s_binary(e, v, v->op == SO_AND ? 0x8a000000u : v->op == SO_OR ? 0xaa000000u : 0xca000000u);
+    return;
+  }
   case SO_MUL: a64s_binary(e, v, 0x9b007c00u); return;
   case SO_MULH: a64s_binary(e, v, ssa_aux2(s, v) ? 0x9b407c00u : 0x9bc07c00u); return;
   case SO_ADDO: case SO_SUBO: {

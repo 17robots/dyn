@@ -3321,9 +3321,23 @@ static void ssa_epilogue(SsaEmit *e) {
       ctx->dwarf = NULL; isa_return(ctx); ctx->dwarf = dwarf;
       return;
     }
+    unsigned regs[32], rc = 0;
     for (unsigned r = 0; r < 32; ++r)
-      if (e->alloc->used_callee >> r & 1)
-        a64s_slot_access(ctx, false, r, (SsaMemory){A64_FP, -1, 1, (int32_t)(e->save_base - 8 * k++)});
+      if (e->alloc->used_callee >> r & 1) regs[rc++] = r;
+    for (unsigned j = 0; j < rc; ) {
+      int32_t off0 = (int32_t)(e->save_base - 8 * j);
+      if (j + 1 < rc) {
+        int32_t off1 = (int32_t)(e->save_base - 8 * (j + 1));
+        if (off1 >= -512 && off1 <= 504 && !(off1 & 7)) {
+          uint32_t imm7 = ((uint32_t)(off1 / 8)) & 0x7fu;
+          a64_word(ctx, 0xa9400000u | imm7 << 15 | regs[j] << 10 | A64_FP << 5 | regs[j + 1]); /* ldp */
+          j += 2;
+          continue;
+        }
+      }
+      a64s_slot_access(ctx, false, regs[j], (SsaMemory){A64_FP, -1, 1, off0});
+      ++j;
+    }
     if (e->s->has_canary) {
       size_t at = canary_emit_check(ctx);
       e->canary_fails = ssa_grow(e->s, e->canary_fails, &e->canary_fail_capacity, e->canary_fail_count + 1, sizeof(*e->canary_fails));
@@ -4293,9 +4307,23 @@ bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
       a64_word(ctx, 0x910003fdu); /* mov x29, sp */
       a64_unix_stack_alloc(ctx, total);
       if (s->has_canary) canary_emit_prologue(ctx);
+      unsigned regs[32], rc = 0;
       for (unsigned r = 0; r < 32; ++r)
-        if (a->used_callee >> r & 1)
-          a64s_slot_access(ctx, true, r, (SsaMemory){A64_FP, -1, 1, (int32_t)(e->save_base - 8 * k++)});
+        if (a->used_callee >> r & 1) regs[rc++] = r;
+      for (unsigned j = 0; j < rc; ) {
+        int32_t off0 = (int32_t)(e->save_base - 8 * j);
+        if (j + 1 < rc) {
+          int32_t off1 = (int32_t)(e->save_base - 8 * (j + 1));
+          if (off1 >= -512 && off1 <= 504 && !(off1 & 7)) {
+            uint32_t imm7 = ((uint32_t)(off1 / 8)) & 0x7fu;
+            a64_word(ctx, 0xa9000000u | imm7 << 15 | regs[j] << 10 | A64_FP << 5 | regs[j + 1]); /* stp */
+            j += 2;
+            continue;
+          }
+        }
+        a64s_slot_access(ctx, true, regs[j], (SsaMemory){A64_FP, -1, 1, off0});
+        ++j;
+      }
     }
   } else if (ctx->win64) {
     /* Callee-saved registers go to the caller's home area (RSI, RDI, RBX, R12)

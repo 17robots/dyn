@@ -1108,7 +1108,7 @@ static bool asm_input_hole(const DynIrProgram *ir, const DynIrExpr *e, const Asm
    Windows on Arm saves none, so it has only the first. */
 size_t asm_pool(const BackendContext *ctx, uint8_t *pool) {
   static const uint8_t x86[] = {X_RAX, X_RCX, X_RDX, X_RSI, X_RDI, X_R8, X_R9, X_RBX, X_R12, X_R13, X_R14, X_R15};
-  static const uint8_t win64[] = {X_RAX, X_RCX, X_RDX, X_R8, X_R9, X_RSI, X_RDI, X_RBX, X_R12};
+  static const uint8_t win64[] = {X_RAX, X_RCX, X_RDX, X_R8, X_R9, X_RSI, X_RDI, X_RBX, X_R12, X_R13, X_R14, X_R15};
   static const uint8_t a64[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28};
   static const uint8_t rv[] = {10, 11, 12, 13, 14, 15, 16, 17, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
   static const uint8_t r32[] = {10, 5, 11, 12, 13, 14, 15, 16};
