@@ -5368,6 +5368,13 @@ static void post_inline_simplify(DynIrProgram *ir, size_t *out_devirt, size_t *o
     if (!s->body_count && !s->else_count) continue;
     bool val = false;
     if (!post_inline_const_bool(ir, linit, s->expression, &val, 0)) continue;
+    DynIrExpr *cond = &ir->expressions[s->expression];
+    cond->kind = DYN_EXPR_BOOL;
+    cond->type = DYN_TYPE_BOOL;
+    cond->boolean = val;
+    cond->integer = val ? 1 : 0;
+    cond->left = DYN_NO_EXPR;
+    cond->right = DYN_NO_EXPR;
     if (val) {
       if (s->else_count) { s->else_count = 0; if (out_pruned) ++*out_pruned; }
     } else {

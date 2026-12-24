@@ -4049,9 +4049,14 @@ static bool ssa_axpy(Ssa *s, const DynIrStmt *st, unsigned depth) {
   if (product->kind != DYN_EXPR_BINARY || product->op != DYN_OP_MUL || product->left >= ir->expression_count ||
       product->right >= ir->expression_count) return false;
   DynExprId factor = product->left, source = product->right;
-  if (ir->expressions[factor].kind != DYN_EXPR_NAME) { factor = product->right; source = product->left; }
+  if (ir->expressions[factor].kind != DYN_EXPR_NAME && ir->expressions[factor].kind != DYN_EXPR_FLOAT) {
+    factor = product->right; source = product->left;
+  }
   const DynIrExpr *scale = &ir->expressions[factor];
-  if (scale->kind != DYN_EXPR_NAME || scale->integer == st->local_id || !ssa_byte_count_private(s, scale->integer)) return false;
+  bool scale_const = scale->kind == DYN_EXPR_FLOAT;
+  if (!scale_const &&
+      (scale->kind != DYN_EXPR_NAME || scale->integer == st->local_id || !ssa_byte_count_private(s, scale->integer)))
+    return false;
   SsaAxpyBase destination, from;
   DynExprId destination_offset, source_offset;
   DynType type, other;
@@ -4059,7 +4064,7 @@ static bool ssa_axpy(Ssa *s, const DynIrStmt *st, unsigned depth) {
       !ssa_axpy_element_ex(s, source, st->local_id, UINT64_MAX, &from, &source_offset, &other) ||
       type != other || (type != DYN_TYPE_F64 && type != DYN_TYPE_F32) || scale->type != type) return false;
   unsigned bytes = type == DYN_TYPE_F64 ? 8 : 4;
-  uint32_t scalar_path = ssa_block(s), join = ssa_block(s), factor_local = (uint32_t)(scale->integer - s->f->local_start);
+  uint32_t scalar_path = ssa_block(s), join = ssa_block(s);
   int32_t count = ssa_expr(s, st->expression, NULL, 0), zero = ssa_const(s, 0, SC_INT);
   int32_t p = destination_offset == DYN_NO_EXPR ? zero : ssa_expr(s, destination_offset, NULL, 0);
   int32_t q = source_offset == DYN_NO_EXPR ? zero : ssa_expr(s, source_offset, NULL, 0);
@@ -4078,7 +4083,10 @@ static bool ssa_axpy(Ssa *s, const DynIrStmt *st, unsigned depth) {
   ssa_store(s, frame, -1, 1, 8, word, ssa_emit(s, SO_ADD, SC_INT, source_ptr,
                                                ssa_emit(s, SO_MUL, SC_INT, q, size, -1, 0, 0), -1, 0, 0));
   ssa_store(s, frame, -1, 1, 16, word, count);
-  ssa_store(s, frame, -1, 1, 24, SSA_MEM(bytes * 8, 0, 1), ssa_read(s, 2 * factor_local, s->current, ssa_class(type)));
+  int32_t scale_val = scale_const
+    ? ssa_expr(s, factor, NULL, 0)
+    : ssa_read(s, 2 * (uint32_t)(scale->integer - s->f->local_start), s->current, ssa_class(type));
+  ssa_store(s, frame, -1, 1, 24, SSA_MEM(bytes * 8, 0, 1), scale_val);
   ssa_emit(s, SO_AXPY, SC_NONE, frame, -1, -1, bytes, assign->assignment_op);
   ssa_jump(s, join);
   ssa_seal(s, scalar_path);

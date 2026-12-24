@@ -148,6 +148,7 @@
     "--emit-object",
     "--file",
     "--filter",
+    "--fp-contract",
     "--iterations",
     "--jobs",
     "--json",

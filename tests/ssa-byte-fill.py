@@ -84,7 +84,7 @@ pub fn too_far() { for i in 0..65 { small[i]=1 } }
 '''
 CASES = [
     ('success', *success_source(), '', 'OK\n'),
-    ('rejected', REJECT+'fn main() {\nsmall[0]=77\noffset()\nif small[0]!=77 { #panic("offset") }\nside_effect()\nif calls!=64 { #panic("effects") }\nextra()\nif calls!=128 { #panic("extra") }\ndynamic(64)\nother_type()\nshort()\nif local()!=255 || wide[63]!=255 { #panic("fallback") }\nindirect(&small)\nif small[0]!=128 || small[63]!=128 { #panic("pointer fallback") }\npointer_length(&small)\nsliced(small[..])\neffect_length()\nif calls!=129 || small[63]!=1 { #panic("length expression fallback") }\nconsole.print("OK\\n")\n}', [], '', 'OK\n'),
+    ('rejected', REJECT+'fn main() {\nsmall[0]=77\noffset()\nif small[0]!=77 { #panic("offset") }\nside_effect()\nif calls!=64 { #panic("effects") }\nextra()\nif calls!=128 { #panic("extra") }\ndynamic(#cast(usize, calls - 64))\nother_type()\nshort()\nif local()!=255 || wide[63]!=255 { #panic("fallback") }\nindirect(&small)\nif small[0]!=128 || small[63]!=128 { #panic("pointer fallback") }\npointer_length(&small)\nsliced(small[..])\neffect_length()\nif calls!=129 || small[63]!=1 { #panic("length expression fallback") }\nconsole.print("OK\\n")\n}', [], '', 'OK\n'),
     ('overbound', REJECT+'fn main() { too_far() }', [], 'index.ok', ''),
     ('dynamic-overbound', REJECT+'fn main() { dynamic(65) }', [], 'index.ok', ''),
 ]

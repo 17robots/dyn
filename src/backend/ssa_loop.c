@@ -2139,9 +2139,12 @@ bool ssa_pairs(Ssa *s, const uint32_t *order, uint32_t n) {
       if (p.added[j].block == block_id && p.added[j].anchor == orig_count && !s->values[p.added[j].id].dead)
         ssa_block_append(s, block_id, (uint32_t)p.added[j].id);
   }
-  if ((stores || sums || slp128) && s->ctx->optimization_remarks)
-    fprintf(stderr, "remark: %s: paired %u f32 stores, %u dot products, and %u 128-bit SLP trees\n",
-            s->f->name, stores, sums, slp128);
+  if (s->ctx->optimization_remarks) {
+    if (stores || sums)
+      fprintf(stderr, "remark: %s: paired %u f32 stores and %u dot products\n", s->f->name, stores, sums);
+    if (slp128)
+      fprintf(stderr, "remark: %s: vectorized %u 128-bit SLP trees\n", s->f->name, slp128);
+  }
   return stores || sums || slp128;
 }
 static bool ssa_is_frame_addr(Ssa *s, int32_t id, unsigned depth) {
