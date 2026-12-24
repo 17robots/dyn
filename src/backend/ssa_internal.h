@@ -403,7 +403,7 @@ typedef struct {
 
 typedef struct { int32_t base, index; int64_t scale, displacement; } SsaPlace;
 
-enum { SSA_RANGE_MEMO = 4096 };
+enum { SSA_RANGE_MEMO = 8192 };
 typedef struct SsaRangeMemo {
   int32_t id;
   uint32_t block, depth, stamp;
@@ -458,6 +458,10 @@ typedef struct {
   uint32_t *dead_used, *dead_seen, *dead_work;
   uint32_t dead_stamp;
   bool dead_indexed;
+  /* Per-value memo of ssa_dead_over(a, id, clobbers[i].position, pos) across
+     candidate register checks in ssa_clobber_hits / ssa_clobbered. */
+  uint32_t dead_call_id;
+  uint8_t *dead_call_cache; /* 0 = unknown, 1 = dead, 2 = live; length clobber_count */
 } SsaAlloc;
 
 typedef struct SsaCache { uint32_t value, preheader, evicted; int reg; int32_t evicted_slot; bool carried; } SsaCache;

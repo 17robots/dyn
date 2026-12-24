@@ -379,6 +379,24 @@ static inline bool ssa_clobber_reg_hit(const SsaAlloc *a, uint32_t i, unsigned r
 }
 /* Whether clobber i takes reg from value id. */
 static bool ssa_dead_over(SsaAlloc *a, uint32_t w, uint32_t from, uint32_t to);
+static bool ssa_dead_at_clobber(SsaAlloc *a, uint32_t id, uint32_t clobber_idx) {
+  if (!a->dead_call_cache && a->clobber_count) {
+    a->dead_call_cache = ssa_keep_zero(a->s, (size_t)a->clobber_count);
+    a->dead_call_id = UINT32_MAX;
+  }
+  if (a->dead_call_cache) {
+    if (a->dead_call_id != id) {
+      memset(a->dead_call_cache, 0, (size_t)a->clobber_count);
+      a->dead_call_id = id;
+    }
+    uint8_t cached = a->dead_call_cache[clobber_idx];
+    if (cached) return cached == 1;
+    bool dead = ssa_dead_over(a, id, a->clobbers[clobber_idx].position, a->clobbers[clobber_idx].position);
+    a->dead_call_cache[clobber_idx] = dead ? 1u : 2u;
+    return dead;
+  }
+  return ssa_dead_over(a, id, a->clobbers[clobber_idx].position, a->clobbers[clobber_idx].position);
+}
 static bool ssa_clobber_hits(SsaAlloc *a, uint32_t i, unsigned reg, uint32_t id) {
   if (!ssa_clobber_reg_hit(a, i, reg, id)) return false;
   SsaBlock *b = &a->s->blocks[a->clobbers[i].block];
@@ -387,8 +405,7 @@ static bool ssa_clobber_hits(SsaAlloc *a, uint32_t i, unsigned reg, uint32_t id)
     return false;
   if (id != UINT32_MAX && a->block_start && a->block_end && a->n <= 2048) {
     uint8_t op = a->s->values[a->clobbers[i].value].op;
-    if ((op == SO_CALL || op == SO_PANIC) &&
-        ssa_dead_over(a, id, a->clobbers[i].position, a->clobbers[i].position))
+    if ((op == SO_CALL || op == SO_PANIC) && ssa_dead_at_clobber(a, id, i))
       return false;
   }
   return true;
@@ -424,8 +441,7 @@ static bool ssa_clobbered(SsaAlloc *a, unsigned reg, uint32_t start, uint32_t en
         !ssa_used_from(a, a->clobbers[i].block, a->clobbers[i].position, id)) continue;
     if (id != UINT32_MAX && a->block_start && a->block_end && a->n <= 2048) {
       uint8_t op = a->s->values[a->clobbers[i].value].op;
-      if ((op == SO_CALL || op == SO_PANIC) &&
-          ssa_dead_over(a, id, a->clobbers[i].position, a->clobbers[i].position))
+      if ((op == SO_CALL || op == SO_PANIC) && ssa_dead_at_clobber(a, id, i))
         continue;
     }
     return true;

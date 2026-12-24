@@ -4430,7 +4430,7 @@ bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
   e->first_cold = n;
   e->cur_block = n ? order[0] : 0;
   e->frame_escapes = (!ctx->debug_mode && !ctx->dwarf && !ctx->trace_table &&
-                      !ctx->win64 && !ctx->darwin && !ctx->a64 && !ctx->rv64 && !ctx->rv32 && !ctx->t32)
+                      !ctx->win64 && !ctx->winarm64 && !ctx->darwin && !ctx->rv32 && !ctx->t32)
                          ? ssa_frame_escapes(s, order, n)
                          : true;
   if (ssa_cold_split_enabled(ctx) && s->f && s->f->profile_weight > 0 && n > 0) {

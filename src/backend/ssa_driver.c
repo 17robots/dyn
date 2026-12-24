@@ -495,6 +495,7 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
       if (!order || s->failed) goto done;
     }
     if (threaded || !s->dom_valid) ssa_dominators(s, order, n);
+    bool ef_proved = false;
     for (unsigned round = 0; round < 2 && !s->failed; ++round) {
       bool ef_changed = false;
       for (unsigned ef = 0; ef < 16 && !s->failed; ++ef) {
@@ -516,21 +517,23 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
           ssa_dominators(s, order, n);
         }
       }
+      ef_proved = true;
     }
     if (threaded) {
       if (!s->dom_valid) ssa_dominators(s, order, n);
-      ssa_cse(s, order, n);
-      ssa_resolve_all(s);
-    if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
-    if (ssa_pass_on("prove") && ssa_prove(s, order, n)) {
-      ssa_resolve_all(s);
-      if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
-      if (s->cfg_dirty) {
-        order = ssa_order(s, &n);
-        if (!order || s->failed) goto done;
-        ssa_dominators(s, order, n);
+      bool post_cse = ssa_cse(s, order, n);
+      if (post_cse) ssa_resolve_all(s);
+      bool post_fold = ssa_pass_on("fold") && ssa_fold(s, order, n);
+      if (post_fold) ssa_resolve_all(s);
+      if ((!ef_proved || post_cse || post_fold) && ssa_pass_on("prove") && ssa_prove(s, order, n)) {
+        ssa_resolve_all(s);
+        if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+        if (s->cfg_dirty) {
+          order = ssa_order(s, &n);
+          if (!order || s->failed) goto done;
+          ssa_dominators(s, order, n);
+        }
       }
-    }
     /* Threading disconnects inlined cold error returns from loop latches,
        exposing TBAA-invariant loads and checks that couldn't hoist earlier.
        Run up to 3 hoist rounds so chained loads (e.g. p.tree -> p.tree.failed)

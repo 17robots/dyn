@@ -132,6 +132,10 @@ static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, 
 void ssa_range(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, uint64_t *hi, unsigned depth) {
   *lo = 0; *hi = UINT64_MAX;
   if (id < 0 || depth > 8) return;
+  if (s->values[id].op == SO_CONST) {
+    *lo = *hi = (uint64_t)ssa_aux(s, &s->values[id]);
+    return;
+  }
   if (!s->range_memo) { ssa_range_compute(s, id, block, lo, hi, depth); return; }
   SsaRangeMemo *slot = &s->range_memo[((uint32_t)id * 9 + depth + block * 0x9e3779b1u) & (SSA_RANGE_MEMO - 1)];
   if (slot->stamp == s->range_stamp && slot->id == id && slot->block == block && slot->depth == depth) {

@@ -114,8 +114,10 @@ void ssa_resolve_all(Ssa *s) {
   s->has_copies = false;
   SsaValue *values = s->values;
   uint32_t *lists = s->lists;
+  bool has_reach = s->block_count > 0 && s->blocks[0].reachable;
   for (uint32_t b = 0; b < s->block_count; ++b) {
     SsaBlock *block = &s->blocks[b];
+    if (has_reach && !block->reachable) continue;
     if (!block->val_count && block->kind == SB_EXIT) continue;
     SSA_FOR_VAL_SAFE(s, block, vid, nxt) {
       SsaValue *v = &values[vid];
@@ -125,6 +127,7 @@ void ssa_resolve_all(Ssa *s) {
         ssa_block_unlink(s, b, (uint32_t)vid);
         continue;
       }
+      if (v->dead) continue;
       uint8_t kind = ssa_op_info[op].arg_kind;
       if (kind == SSA_OP_ARG_LIST) {
         uint32_t *list = lists + ssa_val_list(s, v);
