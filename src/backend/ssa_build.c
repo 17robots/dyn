@@ -2444,8 +2444,6 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
         ssa_branch(s, nz, check_b, slow_b);
         ssa_seal(s, check_b);
         s->current = check_b;
-        int32_t limit = ssa_load(s, hdr, -1, 1, 12 * 8, SSA_MEM(64, 0, 0));
-        if (!s->failed) s->values[limit].tbaa = TBAA_REGION_PIN;
         int32_t flags = ssa_load(s, hdr, -1, 1, 14 * 8 + 4, SSA_MEM(32, 0, 0));
         if (!s->failed) s->values[flags].tbaa = TBAA_REGION_PIN;
         int32_t fixed = ssa_emit(s, SO_AND, SC_INT, flags, ssa_const(s, 1, SC_INT), -1, 0, 0);
@@ -2458,6 +2456,8 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
         ssa_branch(s, is_fixed, bump_b, lim_check_b);
         ssa_seal(s, lim_check_b);
         s->current = lim_check_b;
+        int32_t limit = ssa_load(s, hdr, -1, 1, 12 * 8, SSA_MEM(64, 0, 0));
+        if (!s->failed) s->values[limit].tbaa = TBAA_REGION_PIN;
         int32_t no_lim = ssa_emit(s, SO_CMP, SC_INT, limit, ssa_const(s, 0, SC_INT), -1, 0, 0);
         if (!s->failed) s->values[no_lim].cond = CC_E;
         ssa_branch(s, no_lim, bump_b, slow_b);
@@ -2471,26 +2471,21 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
         if (c_align > 1) {
           int32_t bumped = ssa_emit(s, SO_ADD, SC_INT, cur, ssa_const(s, c_align - 1, SC_INT), -1, 0, 0);
           aligned = ssa_emit(s, SO_AND, SC_INT, bumped, ssa_const(s, ~(c_align - 1), SC_INT), -1, 0, 0);
-          uint32_t wrap_ok_b = ssa_block(s);
-          if (s->failed) return 0;
-          int32_t ge_cur = ssa_emit(s, SO_CMP, SC_INT, aligned, cur, -1, 0, 0);
-          if (!s->failed) s->values[ge_cur].cond = CC_AE;
-          ssa_branch(s, ge_cur, wrap_ok_b, slow_b);
-          ssa_seal(s, wrap_ok_b);
-          s->current = wrap_ok_b;
         }
-        int32_t le_end = ssa_emit(s, SO_CMP, SC_INT, aligned, end, -1, 0, 0);
-        if (!s->failed) s->values[le_end].cond = CC_BE;
-        ssa_branch(s, le_end, fit_b, slow_b);
+        /* Since 1 <= size_v <= 4096 and 1 <= c_align <= 64, total advance <= 4159 < 2^64,
+           so `next_cur >= cur && next_cur <= end` proves neither align nor +size_v wrapped
+           and aligned + size_v fits within [cur, end]. */
+        int32_t next_cur = ssa_emit(s, SO_ADD, SC_INT, aligned, size_v, -1, 0, 0);
+        int32_t no_wrap = ssa_emit(s, SO_CMP, SC_INT, next_cur, cur, -1, 0, 0);
+        if (!s->failed) s->values[no_wrap].cond = CC_AE;
+        ssa_branch(s, no_wrap, fit_b, slow_b);
         ssa_seal(s, fit_b);
         s->current = fit_b;
-        int32_t rem = ssa_emit(s, SO_SUB, SC_INT, end, aligned, -1, 0, 0);
-        int32_t fits = ssa_emit(s, SO_CMP, SC_INT, rem, size_v, -1, 0, 0);
-        if (!s->failed) s->values[fits].cond = CC_AE;
+        int32_t fits = ssa_emit(s, SO_CMP, SC_INT, next_cur, end, -1, 0, 0);
+        if (!s->failed) s->values[fits].cond = CC_BE;
         ssa_branch(s, fits, fast_b, slow_b);
         ssa_seal(s, fast_b);
         s->current = fast_b;
-        int32_t next_cur = ssa_emit(s, SO_ADD, SC_INT, aligned, size_v, -1, 0, 0);
         int32_t st_cur = ssa_store(s, hdr, -1, 1, 0, SSA_MEM(64, 0, 0), next_cur);
         if (!s->failed) s->values[st_cur].tbaa = TBAA_REGION_PIN;
         uint8_t qmask = ssa_region_queries_live(s);

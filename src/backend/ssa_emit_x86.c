@@ -1564,12 +1564,16 @@ static void ssa_copy_bytes(SsaEmit *e, SsaValue *v) {
   moves[0].cls = moves[1].cls = moves[2].cls = SC_INT;
   if (ctx->win64) CODE(0x56, 0x57); /* RSI and RDI are callee-saved on Windows */
   ssa_parallel(e, moves, 3);
+  bool disjoint = ssa_aux2(e->s, v) != 0;
   CODE(0x48, 0x83, 0xf9, 0x20, 0x0f, 0x83); size_t large = ctx->text.n; word(ctx, 0); /* cmp rcx, 32; jae */
   /* Disjoint: rdi - rsi >= rcx and rsi - rdi >= rcx, unsigned. */
-  CODE(0x48, 0x89, 0xf8, 0x48, 0x29, 0xf0, 0x48, 0x39, 0xc8, 0x0f, 0x82);              /* rax = rdi - rsi; cmp rax, rcx; jb */
-  size_t overlap1 = ctx->text.n; word(ctx, 0);
-  CODE(0x48, 0x89, 0xf0, 0x48, 0x29, 0xf8, 0x48, 0x39, 0xc8, 0x0f, 0x82);              /* rax = rsi - rdi; cmp rax, rcx; jb */
-  size_t overlap2 = ctx->text.n; word(ctx, 0);
+  size_t overlap1 = SIZE_MAX, overlap2 = SIZE_MAX;
+  if (!disjoint) {
+    CODE(0x48, 0x89, 0xf8, 0x48, 0x29, 0xf0, 0x48, 0x39, 0xc8, 0x0f, 0x82);            /* rax = rdi - rsi; cmp rax, rcx; jb */
+    overlap1 = ctx->text.n; word(ctx, 0);
+    CODE(0x48, 0x89, 0xf0, 0x48, 0x29, 0xf8, 0x48, 0x39, 0xc8, 0x0f, 0x82);            /* rax = rsi - rdi; cmp rax, rcx; jb */
+    overlap2 = ctx->text.n; word(ctx, 0);
+  }
   size_t done_16 = SIZE_MAX;
   if (!ctx->no_float) {
     unsigned x1 = SSA_XS1 - X_XMM0, x2 = SSA_XS2 - X_XMM0;
@@ -1591,13 +1595,25 @@ static void ssa_copy_bytes(SsaEmit *e, SsaValue *v) {
     CODE(0x8b, 0x06, 0x44, 0x8b, 0x5c, 0x0e, 0xfc, 0x89, 0x07, 0x44, 0x89, 0x5c, 0x0f, 0xfc); /* 4 from each end */
     byte(ctx, 0xe9); size_t done_halves = ctx->text.n; word(ctx, 0);
     patch_word(ctx, under4, (uint32_t)(ctx->text.n - under4 - 4));
-    patch_word(ctx, overlap1, (uint32_t)(ctx->text.n - overlap1 - 4));
-    patch_word(ctx, overlap2, (uint32_t)(ctx->text.n - overlap2 - 4));
-    CODE(0x48, 0x85, 0xc9, 0x0f, 0x84); size_t done_bytes = ctx->text.n; word(ctx, 0);  /* test rcx, rcx; jz */
-    size_t bytes = ctx->text.n;
-    CODE(0x8a, 0x06, 0x88, 0x07, 0x48, 0xff, 0xc6, 0x48, 0xff, 0xc7, 0x48, 0xff, 0xc9); /* one byte; rsi++; rdi++; rcx-- */
-    CODE(0x0f, 0x85); word(ctx, (uint32_t)((int64_t)bytes - (int64_t)(ctx->text.n + 4)));
-    byte(ctx, 0xe9); size_t done_tail = ctx->text.n; word(ctx, 0);
+    size_t done_2 = SIZE_MAX, done_bytes = SIZE_MAX, done_tail = SIZE_MAX;
+    if (disjoint) {
+      CODE(0x48, 0x83, 0xf9, 0x02, 0x0f, 0x82); size_t under2 = ctx->text.n; word(ctx, 0); /* cmp rcx, 2; jb */
+      CODE(0x0f, 0xb7, 0x06, 0x44, 0x0f, 0xb7, 0x5c, 0x0e, 0xfe);                       /* movzwl [rsi], eax; [rsi+rcx-2], r11d */
+      CODE(0x66, 0x89, 0x07, 0x66, 0x44, 0x89, 0x5c, 0x0f, 0xfe);                       /* mov [rdi], ax; [rdi+rcx-2], r11w */
+      byte(ctx, 0xe9); done_2 = ctx->text.n; word(ctx, 0);
+      patch_word(ctx, under2, (uint32_t)(ctx->text.n - under2 - 4));
+      CODE(0x48, 0x85, 0xc9, 0x0f, 0x84); done_bytes = ctx->text.n; word(ctx, 0);       /* test rcx, rcx; jz */
+      CODE(0x8a, 0x06, 0x88, 0x07);                                                      /* [rdi] = [rsi] */
+      byte(ctx, 0xe9); done_tail = ctx->text.n; word(ctx, 0);
+    } else {
+      patch_word(ctx, overlap1, (uint32_t)(ctx->text.n - overlap1 - 4));
+      patch_word(ctx, overlap2, (uint32_t)(ctx->text.n - overlap2 - 4));
+      CODE(0x48, 0x85, 0xc9, 0x0f, 0x84); done_bytes = ctx->text.n; word(ctx, 0);       /* test rcx, rcx; jz */
+      size_t bytes = ctx->text.n;
+      CODE(0x8a, 0x06, 0x88, 0x07, 0x48, 0xff, 0xc6, 0x48, 0xff, 0xc7, 0x48, 0xff, 0xc9); /* one byte; rsi++; rdi++; rcx-- */
+      CODE(0x0f, 0x85); word(ctx, (uint32_t)((int64_t)bytes - (int64_t)(ctx->text.n + 4)));
+      byte(ctx, 0xe9); done_tail = ctx->text.n; word(ctx, 0);
+    }
     patch_word(ctx, large, (uint32_t)(ctx->text.n - large - 4));
     size_t done_vector = SIZE_MAX, done_32 = SIZE_MAX, done_aligned = SIZE_MAX;
     if (ctx->avx2) {
@@ -1607,10 +1623,13 @@ static void ssa_copy_bytes(SsaEmit *e, SsaValue *v) {
          - >= 256 B: 32B dst-aligned vmovdqa 64B/iter loop (beats rep movsb
            across L1/L2/L3 sizes on Zen 5 and modern x86-64).
          Overlapping ranges fall through to forward rep movsb. */
-      CODE(0x48, 0x89, 0xf8, 0x48, 0x29, 0xf0, 0x48, 0x39, 0xc8, 0x0f, 0x82);            /* rax = rdi - rsi; cmp rax, rcx; jb */
-      size_t overlap3 = ctx->text.n; word(ctx, 0);
-      CODE(0x48, 0x89, 0xf0, 0x48, 0x29, 0xf8, 0x48, 0x39, 0xc8, 0x0f, 0x82);            /* rax = rsi - rdi; cmp rax, rcx; jb */
-      size_t overlap4 = ctx->text.n; word(ctx, 0);
+      size_t overlap3 = SIZE_MAX, overlap4 = SIZE_MAX;
+      if (!disjoint) {
+        CODE(0x48, 0x89, 0xf8, 0x48, 0x29, 0xf0, 0x48, 0x39, 0xc8, 0x0f, 0x82);          /* rax = rdi - rsi; cmp rax, rcx; jb */
+        overlap3 = ctx->text.n; word(ctx, 0);
+        CODE(0x48, 0x89, 0xf0, 0x48, 0x29, 0xf8, 0x48, 0x39, 0xc8, 0x0f, 0x82);          /* rax = rsi - rdi; cmp rax, rcx; jb */
+        overlap4 = ctx->text.n; word(ctx, 0);
+      }
       CODE(0x48, 0x83, 0xf9, 0x40, 0x0f, 0x83); size_t ge64 = ctx->text.n; word(ctx, 0); /* cmp rcx, 64; jae */
       x86_vex_mem(ctx, 1, false, 2, true, x1, 0, 0x6f, (SsaMemory){X_RSI, -1, 1, 0});
       x86_vex_mem(ctx, 1, false, 2, true, x2, 0, 0x6f, (SsaMemory){X_RSI, X_RCX, 1, -32});
@@ -1648,18 +1667,24 @@ static void ssa_copy_bytes(SsaEmit *e, SsaValue *v) {
       CODE(0x48, 0x83, 0xc6, 0x40, 0x48, 0x83, 0xc7, 0x40, 0x48, 0x83, 0xe9, 0x40);     /* rsi += 64; rdi += 64; rcx -= 64 */
       CODE(0x48, 0x83, 0xf9, 0x40, 0x0f, 0x87); word(ctx, (uint32_t)((int64_t)aligned_loop - (int64_t)(ctx->text.n + 4))); /* cmp 64; ja */
       if (!e->has_avx2) CODE(0xc5, 0xf8, 0x77); /* vzeroupper */
-      byte(ctx, 0xe9); done_aligned = ctx->text.n; word(ctx, 0);
-      patch_word(ctx, overlap3, (uint32_t)(ctx->text.n - overlap3 - 4));
-      patch_word(ctx, overlap4, (uint32_t)(ctx->text.n - overlap4 - 4));
+      if (!disjoint) {
+        byte(ctx, 0xe9); done_aligned = ctx->text.n; word(ctx, 0);
+        patch_word(ctx, overlap3, (uint32_t)(ctx->text.n - overlap3 - 4));
+        patch_word(ctx, overlap4, (uint32_t)(ctx->text.n - overlap4 - 4));
+        CODE(0xf3, 0xa4);                                                               /* rep movsb */
+      }
     } else {
       /* 32 to 1023 disjoint bytes: the last 32 first, then 32 at a time from
          the start with unaligned 16-byte moves. Above 1023 bytes, ERMS rep movsb
          uses wide internal vector paths without bloating SSE2 call sites. */
       CODE(0x48, 0x81, 0xf9); word(ctx, 1024); CODE(0x0f, 0x83); size_t huge = ctx->text.n; word(ctx, 0); /* cmp rcx, 1024; jae */
-      CODE(0x48, 0x89, 0xf8, 0x48, 0x29, 0xf0, 0x48, 0x39, 0xc8, 0x0f, 0x82);            /* rax = rdi - rsi; cmp rax, rcx; jb */
-      size_t overlap3 = ctx->text.n; word(ctx, 0);
-      CODE(0x48, 0x89, 0xf0, 0x48, 0x29, 0xf8, 0x48, 0x39, 0xc8, 0x0f, 0x82);            /* rax = rsi - rdi; cmp rax, rcx; jb */
-      size_t overlap4 = ctx->text.n; word(ctx, 0);
+      size_t overlap3 = SIZE_MAX, overlap4 = SIZE_MAX;
+      if (!disjoint) {
+        CODE(0x48, 0x89, 0xf8, 0x48, 0x29, 0xf0, 0x48, 0x39, 0xc8, 0x0f, 0x82);          /* rax = rdi - rsi; cmp rax, rcx; jb */
+        overlap3 = ctx->text.n; word(ctx, 0);
+        CODE(0x48, 0x89, 0xf0, 0x48, 0x29, 0xf8, 0x48, 0x39, 0xc8, 0x0f, 0x82);          /* rax = rsi - rdi; cmp rax, rcx; jb */
+        overlap4 = ctx->text.n; word(ctx, 0);
+      }
       x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x6f), x1, (SsaMemory){X_RSI, X_RCX, 1, -32}, false);
       x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x6f), x2, (SsaMemory){X_RSI, X_RCX, 1, -16}, false);
       x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), x1, (SsaMemory){X_RDI, X_RCX, 1, -32}, false);
@@ -1673,16 +1698,19 @@ static void ssa_copy_bytes(SsaEmit *e, SsaValue *v) {
       CODE(0x48, 0x83, 0xf9, 0x20, 0x0f, 0x87); word(ctx, (uint32_t)((int64_t)vector - (int64_t)(ctx->text.n + 4))); /* cmp 32; ja */
       byte(ctx, 0xe9); done_vector = ctx->text.n; word(ctx, 0);
       patch_word(ctx, huge, (uint32_t)(ctx->text.n - huge - 4));
-      patch_word(ctx, overlap3, (uint32_t)(ctx->text.n - overlap3 - 4));
-      patch_word(ctx, overlap4, (uint32_t)(ctx->text.n - overlap4 - 4));
+      if (!disjoint) {
+        patch_word(ctx, overlap3, (uint32_t)(ctx->text.n - overlap3 - 4));
+        patch_word(ctx, overlap4, (uint32_t)(ctx->text.n - overlap4 - 4));
+      }
+      CODE(0xf3, 0xa4);                                                                  /* rep movsb */
     }
-    CODE(0xf3, 0xa4);                                                                    /* rep movsb */
     if (done_aligned != SIZE_MAX) patch_word(ctx, done_aligned, (uint32_t)(ctx->text.n - done_aligned - 4));
     if (done_vector != SIZE_MAX) patch_word(ctx, done_vector, (uint32_t)(ctx->text.n - done_vector - 4));
     if (done_32 != SIZE_MAX) patch_word(ctx, done_32, (uint32_t)(ctx->text.n - done_32 - 4));
     patch_word(ctx, done_16, (uint32_t)(ctx->text.n - done_16 - 4));
     patch_word(ctx, done_words, (uint32_t)(ctx->text.n - done_words - 4));
     patch_word(ctx, done_halves, (uint32_t)(ctx->text.n - done_halves - 4));
+    if (done_2 != SIZE_MAX) patch_word(ctx, done_2, (uint32_t)(ctx->text.n - done_2 - 4));
     patch_word(ctx, done_bytes, (uint32_t)(ctx->text.n - done_bytes - 4));
     patch_word(ctx, done_tail, (uint32_t)(ctx->text.n - done_tail - 4));
     if (ctx->win64) CODE(0x5f, 0x5e);
@@ -1701,8 +1729,10 @@ static void ssa_copy_bytes(SsaEmit *e, SsaValue *v) {
   CODE(0x8b, 0x06, 0x44, 0x8b, 0x5c, 0x0e, 0xfc, 0x89, 0x07, 0x44, 0x89, 0x5c, 0x0f, 0xfc); /* 4 from each end */
   byte(ctx, 0xe9); size_t done_halves = ctx->text.n; word(ctx, 0);
   patch_word(ctx, under4, (uint32_t)(ctx->text.n - under4 - 4));
-  patch_word(ctx, overlap1, (uint32_t)(ctx->text.n - overlap1 - 4));
-  patch_word(ctx, overlap2, (uint32_t)(ctx->text.n - overlap2 - 4));
+  if (!disjoint) {
+    patch_word(ctx, overlap1, (uint32_t)(ctx->text.n - overlap1 - 4));
+    patch_word(ctx, overlap2, (uint32_t)(ctx->text.n - overlap2 - 4));
+  }
   CODE(0x48, 0x85, 0xc9, 0x0f, 0x84); size_t done_bytes = ctx->text.n; word(ctx, 0);  /* test rcx, rcx; jz */
   size_t bytes = ctx->text.n;
   CODE(0x8a, 0x06, 0x88, 0x07, 0x48, 0xff, 0xc6, 0x48, 0xff, 0xc7, 0x48, 0xff, 0xc9); /* one byte; rsi++; rdi++; rcx-- */

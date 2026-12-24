@@ -103,6 +103,7 @@ fn append(parent: *Value, child: *Value) {
 }
 
 fn skip(cursor: *Cursor) {
+  if cursor.at < cursor.source.len && cursor.source[cursor.at] > ' ' { return }
   cursor.at = scan.skip_space(cursor.source, cursor.at)
 }
 
@@ -321,10 +322,41 @@ fn failed_string(cursor: *Cursor) []const u8 {
   return #cast([]const u8, "")
 }
 
+fn parse_number_owned(cursor: *Cursor, source: []const u8, start: usize, byte: u8) *Value in region {
+  end := start
+  if byte >= '1' && byte <= '9' {
+    end += 1
+    for end < source.len {
+      b := source[end]
+      if b < '0' || b > '9' { break }
+      end += 1
+    }
+    if end < source.len && (source[end] == '.' || source[end] == 'e' || source[end] == 'E') {
+      if !number(cursor) { return nil }
+      end = cursor.at
+    } else {
+      cursor.at = end
+    }
+  } else if byte == '0' && (start + 1 >= source.len || (source[start + 1] != '.' && source[start + 1] != 'e' && source[start + 1] != 'E')) {
+    end = start + 1
+    cursor.at = end
+  } else {
+    if !number(cursor) { return nil }
+    end = cursor.at
+  }
+  number_node := node(.Number)
+  raw_num := source[start..end]
+  num_copy := #alloc([]u8, raw_num.len)
+  _ = slice.copy(num_copy, raw_num)
+  number_node.text = #cast(str, num_copy)
+  return number_node
+}
+
 fn parse_node_owned(cursor: *Cursor, depth: usize) *Value in region {
+  source := cursor.source
   skip(cursor)
-  if cursor.at >= cursor.source.len { return nil }
-  byte := cursor.source[cursor.at]
+  if cursor.at >= source.len { return nil }
+  byte := source[cursor.at]
   if byte == '"' {
     content := decoded_string_owned(cursor)
     if cursor.failed { return nil }
@@ -345,7 +377,7 @@ fn parse_node_owned(cursor: *Cursor, depth: usize) *Value in region {
     if object {
       closing = '}'
     }
-    if cursor.at < cursor.source.len && cursor.source[cursor.at] == closing {
+    if cursor.at < source.len && source[cursor.at] == closing {
       cursor.at += 1
       return container
     }
@@ -355,20 +387,46 @@ fn parse_node_owned(cursor: *Cursor, depth: usize) *Value in region {
         key = decoded_string_owned(cursor)
         if cursor.failed { return nil }
         skip(cursor)
-        if cursor.at >= cursor.source.len || cursor.source[cursor.at] != ':' { return nil }
+        if cursor.at >= source.len || source[cursor.at] != ':' { return nil }
         cursor.at += 1
       }
-      child := parse_node_owned(cursor, depth + 1)
+      skip(cursor)
+      if cursor.at >= source.len { return nil }
+      vbyte := source[cursor.at]
+      child: *Value = nil
+      if vbyte == '"' {
+        content := decoded_string_owned(cursor)
+        if cursor.failed { return nil }
+        child = node(.String)
+        child.text = #cast(str, content)
+      } else if (vbyte >= '0' && vbyte <= '9') || vbyte == '-' {
+        child = parse_number_owned(cursor, source, cursor.at, vbyte)
+      } else if vbyte == 't' {
+        if literal(cursor, "true") {
+          child = node(.Bool)
+          child.boolean = true
+        }
+      } else if vbyte == 'f' {
+        if literal(cursor, "false") {
+          child = node(.Bool)
+        }
+      } else if vbyte == 'n' {
+        if literal(cursor, "null") {
+          child = node(.Null)
+        }
+      } else if vbyte == '{' || vbyte == '[' {
+        child = parse_node_owned(cursor, depth + 1)
+      }
       if child == nil { return nil }
       child.key = #cast(str, key)
       append(container, child)
       skip(cursor)
-      if cursor.at >= cursor.source.len { return nil }
-      if cursor.source[cursor.at] == closing {
+      if cursor.at >= source.len { return nil }
+      if source[cursor.at] == closing {
         cursor.at += 1
         return container
       }
-      if cursor.source[cursor.at] != ',' { return nil }
+      if source[cursor.at] != ',' { return nil }
       cursor.at += 1
       skip(cursor)
     }
@@ -388,14 +446,7 @@ fn parse_node_owned(cursor: *Cursor, depth: usize) *Value in region {
     if !literal(cursor, "null") { return nil }
     return node(.Null)
   }
-  start := cursor.at
-  if !number(cursor) { return nil }
-  number_node := node(.Number)
-  raw_num := cursor.source[start..cursor.at]
-  num_copy := #alloc([]u8, raw_num.len)
-  _ = slice.copy(num_copy, raw_num)
-  number_node.text = #cast(str, num_copy)
-  return number_node
+  return parse_number_owned(cursor, source, cursor.at, byte)
 }
 
 fn parse_node_borrowed(cursor: *Cursor, depth: usize) *Value in region {
@@ -566,17 +617,9 @@ pub fn object_get(object: *const Value, key: str) *const Value {
   key_bytes := #cast([]const u8, key)
   klen := key_bytes.len
   child := object.first
-  if klen == 0 {
-    for child != nil {
-      if child.key.len == 0 { return child }
-      child = child.next
-    }
-    return &Nil
-  }
-  first := key_bytes[0]
   for child != nil {
     ck := #cast([]const u8, child.key)
-    if ck.len == klen && ck[0] == first && bytes.equal(ck, key_bytes) { return child }
+    if ck.len == klen && (klen == 0 || ck[0] == key_bytes[0]) && bytes.equal(ck, key_bytes) { return child }
     child = child.next
   }
   return &Nil

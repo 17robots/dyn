@@ -443,6 +443,7 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
               if (u->b == derived[d]) { src_is_derived = true; break; }
           }
           if (is_fill && u->op == SO_COPYN && dst_matches && !src_is_derived && u->c == size_v) {
+            ssa_set_aux2(s, u, 1); /* freshly bump-allocated dst cannot overlap src */
             overwritten = true;
             break;
           }

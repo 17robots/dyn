@@ -413,6 +413,10 @@ fn parse_f64_into(text: []const u8, output: *f64) bool {
       return true
     }
   }
+  return parse_f64_slow(text, output)
+}
+
+fn parse_f64_slow(text: []const u8, output: *f64) bool {
   at: usize = 0
   negative := text[0] == '-'
   if negative || text[0] == '+' {
