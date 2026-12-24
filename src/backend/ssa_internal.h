@@ -900,6 +900,7 @@ static inline Cond ssa_swap(Cond c) {
   }
 }
 bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n);
+bool ssa_coalesce_bounds_checks(Ssa *s, const uint32_t *order, uint32_t n);
 void ssa_range(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, uint64_t *hi, unsigned depth);
 int32_t ssa_region(Ssa *s, int64_t offset);
 bool ssa_select_min_of(Ssa *s, int32_t id, int32_t *out_a, int32_t *out_b);

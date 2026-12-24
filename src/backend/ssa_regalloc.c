@@ -850,13 +850,37 @@ static bool ssa_phi_hole(SsaAlloc *a, uint32_t phi, uint32_t id, const bool *sav
   if (p->op != SO_PHI || p->block == v->block) return false;
   if (v->op == SO_PHI) {
     /* A merge phi (e.g. `if cond { count += 1 }`) may share an outer loop phi's
-       register only when EVERY incoming operand is already in `p->reg` (so
-       ssa_phi_moves emits zero moves in predecessors). */
+       register when every incoming operand is either already in `p->reg` (zero
+       moves), or arrives along an unconditional edge where `phi` is dead and
+       not read by another phi in `v->block` (so the edge move into `p->reg`
+       cannot clobber a live `phi`). */
+    SsaBlock *vb = &s->blocks[v->block];
+    if (vb->preds.count != ssa_val_count(s, v)) return false;
+    bool any_same = false;
     for (uint32_t m = 0; m < ssa_val_count(s, v); ++m) {
       uint32_t op = s->lists[ssa_val_list(s, v) + m];
-      if (op == phi) continue;
-      if (ssa_reg(s, op) != ssa_reg(s, phi) || (saved && saved[op])) return false;
+      if (op == phi) { any_same = true; continue; }
+      if (ssa_reg(s, op) == ssa_reg(s, phi) && !(saved && saved[op])) {
+        any_same = true;
+        continue;
+      }
+      uint32_t pred_id = vb->preds.items[m];
+      SsaBlock *pred = &s->blocks[pred_id];
+      if (pred->kind != SB_PLAIN || pred->succ[0] != v->block) return false;
+      bool other_reads_phi = false;
+      SSA_FOR_VAL(s, vb, pid_i) {
+        SsaValue *pv = &s->values[pid_i];
+        if (pv->op != SO_PHI) break;
+        if ((uint32_t)pid_i == id || pv->dead) continue;
+        if (m < ssa_val_count(s, pv) && s->lists[ssa_val_list(s, pv) + m] == phi) {
+          other_reads_phi = true;
+          break;
+        }
+      }
+      if (other_reads_phi) return false;
+      if (!ssa_dead_over(a, phi, a->block_end[pred_id], a->block_end[pred_id])) return false;
     }
+    if (!any_same) return false;
   }
   SsaBlock *header = &s->blocks[p->block];
   /* id is the back-edge operand, a two-address chain into it, or feeds a merge
@@ -1098,7 +1122,8 @@ bool ssa_allocate(SsaAlloc *a) {
   bool *has_hot_use = ssa_temp_zero(s, (size_t)((size_t)s->value_count + 1) * (sizeof(bool)));
   /* shares[v]: the phi whose register v holds through that phi's hole, plus one. */
   uint32_t *shares = ssa_temp_zero(s, (size_t)((size_t)s->value_count + 1) * (sizeof(uint32_t)));
-  if (!list || !active || !weight || !saved || !has_hot_use || !shares) {
+  bool *prefer_callee = ssa_temp_zero(s, (size_t)((size_t)s->value_count + 1) * (sizeof(bool)));
+  if (!list || !active || !weight || !saved || !has_hot_use || !shares || !prefer_callee) {
     return false;
   }
   /* Weight actual uses in loops; cap the depth estimate. Track whether each
@@ -1146,6 +1171,22 @@ bool ssa_allocate(SsaAlloc *a) {
     }
   }
   SsaLive *live = a->live;
+  /* A value that dies directly into a call-crossing phi prefers a callee-saved
+     register so the phi inherits it with zero entry copy and no extra saves. */
+  {
+    const SsaTarget *t = ssa_target_desc(s);
+    uint64_t caller_mask = t->caller_saved;
+    for (uint32_t i = 0; i < count; ++i) {
+      uint32_t pid = list[i];
+      SsaValue *pv = &s->values[pid];
+      if (pv->op != SO_PHI || ssa_float_class(pv->cls)) continue;
+      int32_t h = live[pid].hint;
+      if (h < 0 || live[h].start >= live[pid].start || live[h].end > live[pid].start) continue;
+      if (t->gp_count > 0 && ((caller_mask >> t->gp_order[0]) & 1) &&
+          ssa_clobbered(a, t->gp_order[0], live[pid].start, live[pid].end, pid))
+        prefer_callee[h] = true;
+    }
+  }
   ssa_sort_live = live;
   qsort(list, count, sizeof(uint32_t), ssa_sort_start);
   uint32_t owner[64];
@@ -1163,7 +1204,9 @@ bool ssa_allocate(SsaAlloc *a) {
         if (wr >= 0 && owner[wr] == aid) {
           /* The phi whose hole this value filled has the register back. */
           uint32_t back = shares[aid] ? shares[aid] - 1 : UINT32_MAX;
-          owner[wr] = back != UINT32_MAX && vreg[back] == wr && live[back].end > vl.start ? back : UINT32_MAX;
+          while (back != UINT32_MAX && !(vreg[back] == wr && live[back].end > vl.start))
+            back = shares[back] ? shares[back] - 1 : UINT32_MAX;
+          owner[wr] = back;
         }
       }
       else active[kept++] = aid;
@@ -1184,16 +1227,50 @@ bool ssa_allocate(SsaAlloc *a) {
       chosen = want;
       shares[id] = (uint32_t)vl.hint + 1;
     }
-    /* The register's owner may be dead where this value lives (a hole in
-       its interval): share it, and hand it back when this value ends. A phi
-       never takes a hole: its moves write the register in predecessors,
-       before its interval starts. */
+    /* The register's owner (and any outer owners in a nested hole chain) may
+       be dead where this value lives: share it, and hand it back when this
+       value ends. A nested loop phi may also take the hole when every non-owner
+       incoming operand comes from a backedge inside [vl.start, vl.end] (e.g.
+       a shared accumulator threaded through nested loops). */
     if (chosen < 0 && want >= 0 && (want >= SSA_FP_BASE) == floating && owner[want] != UINT32_MAX &&
-        v->op != SO_PHI && owner[want] != id && !saved[owner[want]] && !shares[owner[want]] &&
-        vreg[owner[want]] == want && !ssa_clobbered(a, (unsigned)want, vl.start, vl.end, id) &&
-        ssa_dead_over(a, owner[want], vl.start, vl.end)) {
-      chosen = want;
-      shares[id] = owner[want] + 1;
+        owner[want] != id && !ssa_clobbered(a, (unsigned)want, vl.start, vl.end, id)) {
+      uint32_t own = owner[want];
+      bool ok = true;
+      unsigned chain = 0;
+      for (uint32_t anc = own; anc != UINT32_MAX; ) {
+        if (++chain > 16 || anc == id || saved[anc] || vreg[anc] != want ||
+            !ssa_dead_over(a, anc, vl.start, vl.end)) {
+          ok = false;
+          break;
+        }
+        anc = shares[anc] ? shares[anc] - 1 : UINT32_MAX;
+      }
+      if (ok && v->op == SO_PHI) {
+        SsaBlock *vb = &s->blocks[v->block];
+        bool has_own_edge = false;
+        if (vb->preds.count != ssa_val_count(s, v)) ok = false;
+        for (uint32_t m = 0; ok && m < ssa_val_count(s, v); ++m) {
+          uint32_t op = s->lists[ssa_val_list(s, v) + m];
+          if (op == own) { has_own_edge = true; continue; }
+          uint32_t pred_id = vb->preds.items[m];
+          if (a->block_end[pred_id] < vl.start || a->block_end[pred_id] > vl.end) ok = false;
+        }
+        if (ok && !has_own_edge) ok = false;
+        if (ok) {
+          SSA_FOR_VAL(s, vb, pid_i) {
+            SsaValue *pv = &s->values[pid_i];
+            if (pv->op != SO_PHI) break;
+            if ((uint32_t)pid_i == id || pv->dead) continue;
+            for (uint32_t m = 0; m < ssa_val_count(s, pv); ++m)
+              if (s->lists[ssa_val_list(s, pv) + m] == own) { ok = false; break; }
+            if (!ok) break;
+          }
+        }
+      }
+      if (ok) {
+        chosen = want;
+        shares[id] = own + 1;
+      }
     }
     if (chosen >= 0) {}
     else if (floating) {
@@ -1204,6 +1281,14 @@ bool ssa_allocate(SsaAlloc *a) {
       }
     } else {
       const SsaTarget *t = ssa_target_desc(s);
+      if (prefer_callee[id]) {
+        uint64_t cm = t->callee_saved;
+        for (unsigned j = 0; j < t->gp_count && chosen < 0; ++j) {
+          unsigned r = t->gp_order[j];
+          if (((cm >> r) & 1) && owner[r] == UINT32_MAX && !ssa_clobbered(a, r, vl.start, vl.end, id))
+            chosen = (int)r;
+        }
+      }
       for (unsigned j = 0; j < t->gp_count && chosen < 0; ++j) {
         unsigned r = t->gp_order[j];
         if (owner[r] == UINT32_MAX && !ssa_clobbered(a, r, vl.start, vl.end, id)) chosen = (int)r;

@@ -597,6 +597,11 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
     ssa_addressing(s, order, n);
     ssa_dce(s, order, n);
   }
+  if (!opt_o1 && ssa_pass_on("prove") && ssa_coalesce_bounds_checks(s, order, n)) {
+    ssa_resolve_all(s);
+    ssa_addressing(s, order, n);
+    ssa_dce(s, order, n);
+  }
   /* After dce: dead frame stores no longer stand between load and use. */
   if (!ctx->rv32 && !ctx->t32 && ssa_pass_on("float_loads") && ssa_float_loads(s, order, n)) {
     ssa_resolve_all(s);

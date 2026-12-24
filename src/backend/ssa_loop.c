@@ -253,7 +253,7 @@ bool ssa_accumulate(Ssa *s, const uint32_t *order, uint32_t n) {
    the parameters and constants, so a copy reads the call's arguments where
    the original reads its parameters. All copies come from the untouched
    loop before any call site is rewired. */
-enum { SSA_SELF_INLINE_DEPTH = 6, SSA_SELF_INLINE_VALUES = 192 };
+enum { SSA_SELF_INLINE_DEPTH = 6, SSA_SELF_INLINE_SHARED_DEPTH = 9, SSA_SELF_INLINE_VALUES = 192, SSA_SELF_INLINE_SHARED_VALUES = 384 };
 bool ssa_self_inline(Ssa *s, const uint32_t *order, uint32_t n) {
   const DynIrProgram *ir = s->ir;
   size_t index = (size_t)(s->f - ir->functions);
@@ -290,9 +290,6 @@ bool ssa_self_inline(Ssa *s, const uint32_t *order, uint32_t n) {
   }
   /* Wiring a copy reads the original blocks' kinds, so the split block stays plain or a branch. */
   if (call < 0 || result < 0 || !return_count || return_count > 16 || s->blocks[call_block].kind == SB_RETURN) return false;
-  unsigned depth = SSA_SELF_INLINE_VALUES / (values ? values : 1);
-  if (depth > SSA_SELF_INLINE_DEPTH) depth = SSA_SELF_INLINE_DEPTH;
-  if (!depth) return false;
   /* Each parameter is one register argument of the call. */
   SsaValue *c = &s->values[call];
   int32_t params[16], arguments[16];
@@ -308,9 +305,61 @@ bool ssa_self_inline(Ssa *s, const uint32_t *order, uint32_t n) {
     params[param_count] = id; arguments[param_count++] = argument;
   }
   if (param_count != ssa_val_count(s, c)) return false;
+  /* Detect the shared accumulator created by ssa_accumulate: a header phi
+     initialized to 0 from entry whose only use in call_block is
+     `acc_add = add_op(acc_phi, result)`. Threading the outer accumulator
+     directly into each inlined copy's accumulator phi eliminates every inner
+     accumulator initialization, merge addition, and live-range overlap, cutting
+     register pressure across nested recursive levels in half. */
+  uint32_t header = s->blocks[entry].succ[0];
+  int32_t acc_phi = -1, acc_add = -1;
+  uint32_t header_entry_pred = UINT32_MAX;
+  for (uint32_t p = 0; p < s->blocks[header].preds.count; ++p)
+    if (s->blocks[header].preds.items[p] == entry) { header_entry_pred = p; break; }
+  if (header_entry_pred != UINT32_MAX) {
+    SSA_FOR_VAL(s, &s->blocks[header], vid) {
+      SsaValue *v = &s->values[vid];
+      if (v->op != SO_PHI) break;
+      uint64_t init_c = 1;
+      if (header_entry_pred < ssa_val_count(s, v) &&
+          ssa_is_const(s, (int32_t)s->lists[ssa_val_list(s, v) + header_entry_pred], &init_c) &&
+          init_c == 0) {
+        acc_phi = vid;
+      }
+    }
+    if (acc_phi >= 0) {
+      uint32_t result_uses = 0, call_block_acc_uses = 0;
+      for (uint32_t i = 0; i < n; ++i) {
+        SsaBlock *blk = &s->blocks[order[i]];
+        if (blk->control == result || blk->control2 == result || blk->control3 == result || blk->control4 == result)
+          ++result_uses;
+        SSA_FOR_VAL(s, blk, vid) {
+          SsaValue *v = &s->values[vid];
+          uint32_t oc = ssa_operands(s, (uint32_t)vid, ssa_slots, SSA_MAX_OPERANDS);
+          for (uint32_t q = 0; q < oc; ++q) {
+            if (*ssa_slots[q] == result) {
+              ++result_uses;
+              if (order[i] == call_block && (v->op == SO_ADD || v->op == SO_ADDO) && v->cls == SC_INT &&
+                  ((v->a == acc_phi && v->b == result) || (v->b == acc_phi && v->a == result)))
+                acc_add = vid;
+            }
+            if (order[i] == call_block && *ssa_slots[q] == acc_phi) ++call_block_acc_uses;
+          }
+        }
+      }
+      if (acc_add < 0 || result_uses != 1 || call_block_acc_uses != 1) {
+        acc_phi = -1; acc_add = -1;
+      }
+    }
+  }
+  unsigned max_depth = acc_phi >= 0 ? SSA_SELF_INLINE_SHARED_DEPTH : SSA_SELF_INLINE_DEPTH;
+  unsigned budget = acc_phi >= 0 ? SSA_SELF_INLINE_SHARED_VALUES : SSA_SELF_INLINE_VALUES;
+  unsigned depth = budget / (values ? values : 1);
+  if (depth > max_depth) depth = max_depth;
+  if (!depth) return false;
   /* The original loop, copied depth times before anything changes. */
   uint32_t original_blocks = s->block_count, original_values = s->value_count;
-  uint32_t *maps[SSA_SELF_INLINE_DEPTH], *block_maps[SSA_SELF_INLINE_DEPTH];
+  uint32_t *maps[SSA_SELF_INLINE_SHARED_DEPTH], *block_maps[SSA_SELF_INLINE_SHARED_DEPTH];
   for (unsigned d = 0; d < depth; ++d) {
     maps[d] = ssa_temp(s, ((size_t)original_values + 1) * sizeof(uint32_t));
     block_maps[d] = ssa_temp(s, ((size_t)original_blocks + 1) * sizeof(uint32_t));
@@ -374,10 +423,10 @@ bool ssa_self_inline(Ssa *s, const uint32_t *order, uint32_t n) {
   }
   /* Each call site jumps into its copy; the copy's returns meet in the
      rest of the call's block. */
-  uint32_t header = s->blocks[entry].succ[0];
   for (unsigned d = 0; d < depth && !s->failed; ++d) {
     uint32_t site = d ? block_maps[d - 1][call_block] : call_block;
     int32_t site_call = d ? (int32_t)maps[d - 1][call] : call, site_result = d ? (int32_t)maps[d - 1][result] : result;
+    int32_t site_add = acc_add >= 0 ? (d ? (int32_t)maps[d - 1][acc_add] : acc_add) : -1;
     uint32_t rest = ssa_block(s);
     if (s->failed) return false;
     SsaBlock *from = &s->blocks[site], *to = &s->blocks[rest];
@@ -394,7 +443,7 @@ bool ssa_self_inline(Ssa *s, const uint32_t *order, uint32_t n) {
     SSA_FOR_VAL_SAFE(s, &s->blocks[site], vid, nxt) {
       uint32_t id = (uint32_t)vid;
       if (vid == site_call) { after_call = true; ssa_block_unlink(s, site, id); continue; }
-      if (vid == site_result) { ssa_block_unlink(s, site, id); continue; }
+      if (vid == site_result || (site_add >= 0 && vid == site_add)) { ssa_block_unlink(s, site, id); continue; }
       if (!after_call) continue;
       ssa_block_unlink(s, site, id);
       ssa_block_append(s, rest, id);
@@ -403,7 +452,16 @@ bool ssa_self_inline(Ssa *s, const uint32_t *order, uint32_t n) {
     from->kind = SB_PLAIN; from->control = from->control2 = from->control3 = from->control4 = -1;
     from->succ[0] = block_maps[d][header]; from->succ[1] = UINT32_MAX;
     SsaBlock *copy_header = &s->blocks[block_maps[d][header]];
-    for (uint32_t p = 0; p < copy_header->preds.count; ++p) if (copy_header->preds.items[p] == entry) copy_header->preds.items[p] = site;
+    for (uint32_t p = 0; p < copy_header->preds.count; ++p) {
+      if (copy_header->preds.items[p] == entry) {
+        copy_header->preds.items[p] = site;
+        if (acc_phi >= 0) {
+          SsaValue *cacc = &s->values[maps[d][acc_phi]];
+          uint32_t outer_acc = d ? maps[d - 1][acc_phi] : (uint32_t)acc_phi;
+          s->lists[ssa_val_list(s, cacc) + p] = outer_acc;
+        }
+      }
+    }
     int32_t returned[16];
     uint32_t returns = 0;
     for (uint32_t i = 1; i < n; ++i) {
@@ -422,7 +480,12 @@ bool ssa_self_inline(Ssa *s, const uint32_t *order, uint32_t n) {
       ssa_set_val_count(s, &s->values[value], returns);
     }
     s->values[site_call].dead = true;
-    ssa_replace(s, (uint32_t)site_result, value);
+    if (site_add >= 0) {
+      ssa_replace(s, (uint32_t)site_add, value);
+      s->values[site_add].dead = true;
+    } else {
+      ssa_replace(s, (uint32_t)site_result, value);
+    }
     s->values[site_result].dead = true;
   }
   if (!s->failed && s->ctx->optimization_remarks)

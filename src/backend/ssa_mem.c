@@ -1511,38 +1511,80 @@ static bool ssa_same_uval(Ssa *s, int32_t a, int32_t b, uint32_t block, unsigned
   }
   return false;
 }
+static uint64_t ssa_bit_mask(uint64_t u) {
+  u |= u >> 1; u |= u >> 2; u |= u >> 4; u |= u >> 8; u |= u >> 16; u |= u >> 32;
+  return u;
+}
 static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, uint64_t *hi, unsigned depth) {
   SsaValue *v = &s->values[id];
   uint64_t alo, ahi, blo, bhi, c;
-  if (v->w32) { *hi = UINT32_MAX; return; }
+  uint64_t type_max = v->w32 ? UINT32_MAX : UINT64_MAX;
+  if (v->w32) *hi = UINT32_MAX;
   switch (v->op) {
-  case SO_CONST: if (v->cls == SC_INT) *lo = *hi = (uint64_t)ssa_aux(s, v); return;
+  case SO_CONST: if (v->cls == SC_INT) *lo = *hi = (uint64_t)ssa_aux(s, v) & type_max; return;
   case SO_EXT:
     if (!ssa_aux2(s, v) && ssa_aux(s, v) < 64) { ssa_range(s, v->a, block, &alo, &ahi, depth + 1);
-      uint64_t mask = (UINT64_C(1) << ssa_aux(s, v)) - 1;
+      uint64_t mask = ((UINT64_C(1) << ssa_aux(s, v)) - 1) & type_max;
       if (ahi <= mask) { *lo = alo; *hi = ahi; } else *hi = mask; }
     break;
-  case SO_AND:
-    if (ssa_is_const(s, v->b, &c)) *hi = c;
-    else if (ssa_is_const(s, v->a, &c)) *hi = c;
+  case SO_AND: {
+    uint64_t u = type_max;
+    if (ssa_is_const(s, v->b, &c)) u = c & type_max;
+    else if (ssa_is_const(s, v->a, &c)) u = c & type_max;
+    else {
+      ssa_range(s, v->a, block, &alo, &ahi, depth + 1);
+      ssa_range(s, v->b, block, &blo, &bhi, depth + 1);
+      u = ahi < bhi ? ahi : bhi;
+      if (u > type_max) u = type_max;
+    }
+    *hi = u;
     break;
+  }
+  case SO_OR: {
+    ssa_range(s, v->a, block, &alo, &ahi, depth + 1);
+    ssa_range(s, v->b, block, &blo, &bhi, depth + 1);
+    if (ahi <= type_max && bhi <= type_max) {
+      *lo = alo > blo ? alo : blo;
+      uint64_t mask = ssa_bit_mask(ahi | bhi);
+      uint64_t sum = ahi <= UINT64_MAX - bhi ? ahi + bhi : UINT64_MAX;
+      uint64_t u = mask < sum ? mask : sum;
+      *hi = u < type_max ? u : type_max;
+      if (*lo > *hi) *lo = 0;
+    }
+    break;
+  }
+  case SO_XOR: {
+    ssa_range(s, v->a, block, &alo, &ahi, depth + 1);
+    ssa_range(s, v->b, block, &blo, &bhi, depth + 1);
+    if (ahi <= type_max && bhi <= type_max) {
+      uint64_t u = ssa_bit_mask(ahi | bhi);
+      *hi = u < type_max ? u : type_max;
+    }
+    break;
+  }
   case SO_CMP: case SO_FCMP: *hi = 1; return;
   case SO_LOAD:
-    if (!(ssa_aux2(s, v) >> 9 & 1) && !(ssa_aux2(s, v) >> 8 & 1) && (ssa_aux2(s, v) & 0xff) < 64) *hi = (UINT64_C(1) << (ssa_aux2(s, v) & 0xff)) - 1;
+    if (!(ssa_aux2(s, v) >> 9 & 1) && !(ssa_aux2(s, v) >> 8 & 1) && (ssa_aux2(s, v) & 0xff) < 64) {
+      uint64_t m = (UINT64_C(1) << (ssa_aux2(s, v) & 0xff)) - 1;
+      *hi = m < type_max ? m : type_max;
+    }
     break;
   case SO_RESULT:
-    if (!s->ctx->rv32 && !s->ctx->t32 && ssa_aux2(s, v) && !(ssa_aux2(s, v) >> 8 & 1) && (ssa_aux2(s, v) & 0xff) < 64) *hi = (UINT64_C(1) << (ssa_aux2(s, v) & 0xff)) - 1;
+    if (!s->ctx->rv32 && !s->ctx->t32 && ssa_aux2(s, v) && !(ssa_aux2(s, v) >> 8 & 1) && (ssa_aux2(s, v) & 0xff) < 64) {
+      uint64_t m = (UINT64_C(1) << (ssa_aux2(s, v) & 0xff)) - 1;
+      *hi = m < type_max ? m : type_max;
+    }
     break;
   case SO_ADD: case SO_ADDO:
     if (v->op == SO_ADD && v->a >= 0 && s->values[v->a].op == SO_PHI && depth > 0) break; /* wrapping counter step */
     ssa_range(s, v->a, block, &alo, &ahi, depth + 1); ssa_range(s, v->b, block, &blo, &bhi, depth + 1);
-    if (ahi <= UINT64_MAX - bhi) { *lo = alo + blo; *hi = ahi + bhi; }
+    if (ahi <= type_max && bhi <= type_max - ahi) { *lo = alo + blo; *hi = ahi + bhi; }
     break;
   case SO_SUB: case SO_SUBO:
     /* Unsigned intervals only: never infer through signed checked subtraction. */
     if (v->op == SO_SUBO && ssa_aux2(s, v)) break;
     /* Exact remainder pattern: x - (x / c) * c is always in [0, c - 1]. */
-    if (v->a >= 0 && v->b >= 0) {
+    if (!v->w32 && v->a >= 0 && v->b >= 0) {
       uint64_t dc = 0;
       int32_t dx = ssa_match_div_mul(s, v->b, block, depth + 1, &dc);
       if (dx >= 0 && ssa_same_uval(s, dx, v->a, block, depth + 1)) {
@@ -1551,16 +1593,18 @@ static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, 
       }
     }
     ssa_range(s, v->a, block, &alo, &ahi, depth + 1); ssa_range(s, v->b, block, &blo, &bhi, depth + 1);
-    if (alo >= bhi) { *lo = alo - bhi; *hi = ahi - blo; }
-    else if ((v->op == SO_SUBO && !ssa_aux2(s, v)) ||
-             (depth < 4 && (ssa_established(s, block, UINT32_MAX, v->b, v->a, CC_BE) ||
-                            ssa_established(s, block, UINT32_MAX, v->b, v->a, CC_B)))) {
-      *lo = 0; *hi = ahi >= blo ? ahi - blo : 0;
+    if (ahi <= type_max && bhi <= type_max) {
+      if (alo >= bhi) { *lo = alo - bhi; *hi = ahi - blo; }
+      else if ((v->op == SO_SUBO && !ssa_aux2(s, v)) ||
+               (!v->w32 && depth < 4 && (ssa_established(s, block, UINT32_MAX, v->b, v->a, CC_BE) ||
+                                         ssa_established(s, block, UINT32_MAX, v->b, v->a, CC_B)))) {
+        *lo = 0; *hi = ahi >= blo ? ahi - blo : 0;
+      }
     }
     break;
   case SO_MUL: case SO_MULO:
     /* (x / c) * c <= x for unsigned division by nonzero constant c. */
-    if ((v->op == SO_MUL || !ssa_aux2(s, v)) && v->a >= 0 && v->b >= 0) {
+    if (!v->w32 && (v->op == SO_MUL || !ssa_aux2(s, v)) && v->a >= 0 && v->b >= 0) {
       uint64_t dc = 0;
       int32_t dx = ssa_match_div_mul(s, id, block, depth + 1, &dc);
       if (dx >= 0) {
@@ -1571,23 +1615,34 @@ static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, 
       }
     }
     ssa_range(s, v->a, block, &alo, &ahi, depth + 1); ssa_range(s, v->b, block, &blo, &bhi, depth + 1);
-    if (!bhi || ahi <= UINT64_MAX / bhi) { *lo = alo * blo; *hi = ahi * bhi; }
+    if (ahi <= type_max && bhi <= type_max && (!bhi || ahi <= type_max / bhi)) { *lo = alo * blo; *hi = ahi * bhi; }
     break;
-  case SO_SHL:
-    if (ssa_is_const(s, v->b, &c) && c < 64) {
+  case SO_SHL: {
+    unsigned max_shift = v->w32 ? 32 : 64;
+    if (ssa_is_const(s, v->b, &c) && c < max_shift) {
       ssa_range(s, v->a, block, &alo, &ahi, depth + 1);
-      if (ahi <= UINT64_MAX >> c) { *lo = alo << c; *hi = ahi << c; }
+      if (ahi <= (type_max >> c)) { *lo = alo << c; *hi = ahi << c; }
     }
     break;
-  case SO_SHR:
-    if (ssa_is_const(s, v->b, &c) && c < 64) { ssa_range(s, v->a, block, &alo, &ahi, depth + 1); *lo = alo >> c; *hi = ahi >> c; }
+  }
+  case SO_SHR: {
+    unsigned max_shift = v->w32 ? 32 : 64;
+    if (ssa_is_const(s, v->b, &c) && c < max_shift) {
+      ssa_range(s, v->a, block, &alo, &ahi, depth + 1);
+      if (ahi <= type_max) { *lo = alo >> c; *hi = ahi >> c; }
+      else { *hi = type_max >> c; }
+    }
     break;
+  }
   case SO_REM:
-    if (!ssa_aux2(s, v) && ssa_is_const(s, v->b, &c) && c) *hi = c - 1;
-    else if (ssa_aux2(s, v) && ssa_is_const(s, v->b, &c) && (int64_t)c > 0 && ssa_nonnegative(s, v->a, 0)) *hi = c - 1;
+    if (!ssa_aux2(s, v) && ssa_is_const(s, v->b, &c) && c && c <= type_max) *hi = c - 1;
+    else if (!v->w32 && ssa_aux2(s, v) && ssa_is_const(s, v->b, &c) && (int64_t)c > 0 && ssa_nonnegative(s, v->a, 0)) *hi = c - 1;
     break;
   case SO_DIV:
-    if (!ssa_aux2(s, v) && ssa_is_const(s, v->b, &c) && c) { ssa_range(s, v->a, block, &alo, &ahi, depth + 1); *lo = alo / c; *hi = ahi / c; }
+    if (!ssa_aux2(s, v) && ssa_is_const(s, v->b, &c) && c && c <= type_max) {
+      ssa_range(s, v->a, block, &alo, &ahi, depth + 1);
+      if (ahi <= type_max) { *lo = alo / c; *hi = ahi / c; }
+    }
     break;
   case SO_SELECT: {
     int32_t ma = -1, mb = -1;
@@ -1632,7 +1687,8 @@ static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, 
   }
   default: break;
   }
-  if (*lo > *hi) { *lo = 0; *hi = UINT64_MAX; }
+  if (*hi > type_max) *hi = type_max;
+  if (*lo > *hi) { *lo = 0; *hi = type_max; }
   /* Dominating conditions on this value. */
   bool nonnegative = *hi <= UINT64_C(0x7fffffffffffffff);
   uint32_t facts[64], fact_count = ssa_fact_blocks(s, id, block, facts);
@@ -3555,4 +3611,86 @@ void ssa_divisions(Ssa *s, const uint32_t *order, uint32_t n) {
       ssa_replace(s, (uint32_t)id, q);
     }
   }
+}
+
+/* Coalesce consecutive same-block GUARD_INDEX checks on (base + k_j) <u bound
+   after loop hoisting and SIMD promotion have finished: when base <u bound is
+   already established and no intervening side effects or other panicking ops
+   lie between them, (bound - base) >u k_max is exact and overflow-free for
+   all 64-bit unsigned values. */
+bool ssa_coalesce_bounds_checks(Ssa *s, const uint32_t *order, uint32_t n) {
+  bool changed = false;
+  if (!s->dom_valid) ssa_dominators(s, order, n);
+  for (uint32_t i = 0; i < n; ++i) {
+    uint32_t b = order[i];
+    SsaBlock *block = &s->blocks[b];
+    uint32_t pos = 0;
+    for (int32_t cid = block->first_val; cid >= 0; ) {
+      int32_t next_cid = s->val_links[cid].next;
+      SsaValue *cv = &s->values[cid];
+      if (!cv->dead && cv->op == SO_CHECK && cv->cond == CC_B && ssa_aux(s, cv) == GUARD_INDEX &&
+          cv->a >= 0 && cv->b >= 0) {
+        SsaValue *av = &s->values[cv->a];
+        uint64_t k1 = 0;
+        int32_t base = -1;
+        if (av->op == SO_ADD && av->cls == SC_INT && !av->w32) {
+          if (ssa_is_const(s, av->b, &k1)) base = av->a;
+          else if (ssa_is_const(s, av->a, &k1)) base = av->b;
+        }
+        int32_t bound = cv->b;
+        uint32_t origin = ssa_check_origin(s, (uint32_t)cid);
+        if (base >= 0 && k1 > 0 && k1 <= 64 &&
+            (ssa_established(s, b, pos, base, bound, CC_B) ||
+             ssa_unsigned_bound_fact(s, b, base, bound) ||
+             ssa_below_via_le_value(s, b, pos, base, bound))) {
+          int32_t extras[16];
+          uint32_t extra_n = 0;
+          uint64_t kmax = k1;
+          for (int32_t scan = next_cid; scan >= 0 && extra_n < 16; scan = s->val_links[scan].next) {
+            SsaValue *sv = &s->values[scan];
+            if (sv->dead) continue;
+            if (sv->op == SO_CHECK && sv->cond == CC_B && ssa_aux(s, sv) == GUARD_INDEX &&
+                sv->b == bound && sv->a >= 0 && ssa_check_origin(s, (uint32_t)scan) == origin) {
+              SsaValue *sav = &s->values[sv->a];
+              uint64_t kj = 0;
+              int32_t sbase = -1;
+              if (sav->op == SO_ADD && sav->cls == SC_INT && !sav->w32) {
+                if (ssa_is_const(s, sav->b, &kj)) sbase = sav->a;
+                else if (ssa_is_const(s, sav->a, &kj)) sbase = sav->b;
+              }
+              if (sbase == base && kj > 0 && kj <= 64) {
+                if (kj > kmax) kmax = kj;
+                extras[extra_n++] = scan;
+                continue;
+              }
+              break;
+            }
+            if (sv->effect && sv->op != SO_LOAD) break;
+          }
+          if (extra_n > 0) {
+            int32_t rem = ssa_value(s, b, SO_SUB, SC_INT, bound, base, -1, 0, 0);
+            int32_t kconst = ssa_value(s, b, SO_CONST, SC_INT, -1, -1, -1, (int64_t)kmax, 0);
+            if (!s->failed) {
+              ssa_block_insert_before(s, b, (uint32_t)cid, (uint32_t)rem);
+              ssa_block_insert_before(s, b, (uint32_t)cid, (uint32_t)kconst);
+              cv = &s->values[cid];
+              cv->a = rem;
+              cv->b = kconst;
+              cv->cond = CC_A;
+              for (uint32_t e = 0; e < extra_n; ++e) {
+                s->values[extras[e]].dead = true;
+                ssa_block_unlink(s, b, (uint32_t)extras[e]);
+              }
+              next_cid = s->val_links[cid].next;
+              pos += 2;
+              changed = true;
+            }
+          }
+        }
+      }
+      cid = next_cid;
+      ++pos;
+    }
+  }
+  return changed;
 }
