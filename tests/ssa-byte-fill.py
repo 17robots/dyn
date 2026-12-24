@@ -159,6 +159,51 @@ def main():
                 jobs.append(((target, runner), mode, work))
         with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
             list(pool.map(one, jobs))
+        # Verify cross-block dead SO_FILLMEM elimination + disjoint SO_COPYN on fixed-buffer regions,
+        # and AVX2 128B/iter SO_FILLMEM when --cpu native supports AVX2.
+        extra_dir = Path(temporary)/'extra'
+        extra_dir.mkdir()
+        (extra_dir/'main.dyn').write_text('''use "std/console"
+use "core/slice"
+g: [300]u8
+pub fn fill_g() { for i in 0..260 { g[i] = 0x5a } }
+pub fn dup_slice(src: []const u8) []u8 in region {
+  out := #alloc([]u8, src.len)
+  _ = slice.copy(out, src)
+  return out
+}
+fn main() {
+  for i in 0..300 { g[i] = 0xff }
+  fill_g()
+  for i in 0..260 { if g[i] != 0x5a { #panic("fill_g") } }
+  for i in 260..300 { if g[i] != 0xff { #panic("fill_g tail") } }
+  buf: [4096]u8
+  f := dup_slice
+  for k in 1..65 {
+    region r(buf[..]) {
+      copied := f(g[..k])
+      if copied.len != k { #panic("len") }
+      for i in 0..k { if copied[i] != 0x5a { #panic("copy") } }
+    }
+  }
+  console.print("EXTRA-OK\\n")
+}
+''')
+        env = dict(os.environ, DYN_SDK=str(ROOT))
+        for cpu in ('generic', 'native'):
+            out_bin = extra_dir/f'extra-{cpu}'
+            build = subprocess.run([DYN, 'build', str(extra_dir), '--release', '--opt-level', '3',
+                '--cpu', cpu, '--no-cache', '--quiet', '--output', str(out_bin)],
+                env=env, capture_output=True, text=True, timeout=120)
+            assert build.returncode == 0, (cpu, build.stderr)
+            run = subprocess.run([str(out_bin)], env=env, capture_output=True, text=True, timeout=30)
+            assert run.returncode == 0 and run.stdout == 'EXTRA-OK\n', (cpu, run)
+            dis = subprocess.run(['objdump', '-d', '-Mintel', str(out_bin)], check=True,
+                                 capture_output=True, text=True, timeout=15).stdout
+            funcs = re.split(r'\n(?=[0-9a-f]+ <)', dis)
+            dup = [f for f in funcs if re.match(r'[0-9a-f]+ <dup_slice>:', f)]
+            assert len(dup) == 1 and 'pxor' not in dup[0] and 'vxorps' not in dup[0], (cpu, dup)
+        print('PASS dead SO_FILLMEM elimination and --cpu generic/native byte fill', flush=True)
 
 
 if __name__ == '__main__':

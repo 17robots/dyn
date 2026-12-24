@@ -19,12 +19,12 @@ os.environ.setdefault('DYN_DEBUG', str(BUILD / 'dyn'))
 TIMES=os.environ.get('DYN_TEST_TIMES')
 JOBS=max(1,int(os.environ.get('DYN_TEST_JOBS',max(1,(os.cpu_count() or 2)//2))))
 ONLY={Path(name.strip()).stem for name in os.environ.get('DYN_TEST_ONLY','').split(',') if name.strip()}
-# Run alone: timing budgets, desktop sessions, and tests that rebuild or
-# rewrite shared files under BUILD.
+# Run alone: timing budgets, desktop sessions, multi-worker compiler tests,
+# and tests that rebuild or rewrite shared files under BUILD.
 SERIAL_PREFIXES=('window-','vulkan-','ui-','native-ui','scale-benchmark','performance-','compile-budget',
-                 'inlining-hot-budget','inlining-expressions','ssa-byte-count','kernels',
-                 'bare-ssa-cases','bare-ssa-panic','no-llvm','vendor-','release-bundle','release-cache',
-                 'benchmark','optimization-benchmark','crypto-ct')
+                 'inlining-hot-budget','inlining-expressions','ssa-byte-count','ssa-shard-emission',
+                 'sema-parallel','kernels','bare-ssa-cases','bare-ssa-panic','no-llvm','vendor-',
+                 'release-bundle','release-cache','benchmark','optimization-benchmark','crypto-ct')
 queue=[]
 def run(*command, timeout=300):
     queue.append(([str(c) for c in command], timeout))
@@ -33,11 +33,11 @@ def label(command):
 def serial(command):
     name=Path(command[1] if command[0]==sys.executable else command[0]).name
     return name.startswith(SERIAL_PREFIXES)
-def execute(item):
+def execute(item, env=None):
     command, timeout=item
     started=time.monotonic()
     try:
-        result=subprocess.run(command,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=timeout)
+        result=subprocess.run(command,cwd=ROOT,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=timeout)
         status, output=result.returncode, result.stdout
     except subprocess.TimeoutExpired as error:
         status, output=f'timeout after {timeout}s', error.stdout or b''
@@ -59,8 +59,14 @@ def drain(pending):
     pending.clear()
     parallel=[item for item in items if JOBS>1 and not serial(item[0])]
     alone=[item for item in items if JOBS<=1 or serial(item[0])]
+    # Avoid nested parallelism (JOBS test workers x compiler worker pools).
+    parallel_env=None
+    if parallel:
+        parallel_env=dict(os.environ)
+        parallel_env.setdefault('DYN_BACKEND_JOBS', '1')
+        parallel_env.setdefault('DYN_SEMA_PARALLEL', '0')
     with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as pool:
-        for future in concurrent.futures.as_completed([pool.submit(execute,item) for item in parallel]):
+        for future in concurrent.futures.as_completed([pool.submit(execute,item,parallel_env) for item in parallel]):
             report(*future.result())
     for item in alone:
         report(*execute(item))

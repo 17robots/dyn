@@ -807,6 +807,80 @@ static void ssa_fill_memory(SsaEmit *e, SsaValue *v) {
       if (!fill_byte) { CODE(0x31, 0xc0); }
       else { CODE(0xb8); word(ctx, fill_byte); }
       CODE(0xfc, 0xf3, 0xaa); /* cld; rep stosb */
+    } else if (ctx->avx2) {
+      unsigned xmm = SSA_XS1 - X_XMM0;
+      CODE(0x48, 0x83, 0xf9, 0x20, 0x0f, 0x82); size_t lt32 = ctx->text.n; word(ctx, 0); /* cmp rcx, 32; jb lt32 */
+      if (!fill_byte) {
+        x86_vex_reg(ctx, 1, false, 0, true, xmm, xmm, 0x57, xmm); /* vxorps ymm, ymm, ymm */
+      } else {
+        x86_move_immediate(ctx, X_RAX, UINT64_C(0x0101010101010101) * fill_byte);
+        x86_vex_reg(ctx, 1, true, 1, false, xmm, 0, 0x6e, X_RAX); /* vmovq xmm, rax */
+        x86_vex_reg(ctx, 2, false, 1, true, xmm, 0, 0x59, xmm);   /* vpbroadcastq ymm, xmm */
+      }
+      CODE(0x48, 0x81, 0xf9); word(ctx, 128); CODE(0x0f, 0x82); size_t lt128 = ctx->text.n; word(ctx, 0); /* cmp rcx, 128; jb lt128 */
+      size_t loop = ctx->text.n;
+      x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, -1, 1, 0});
+      x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, -1, 1, 32});
+      x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, -1, 1, 64});
+      x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, -1, 1, 96});
+      CODE(0x48, 0x81, 0xc7); word(ctx, 128); /* add rdi, 128 */
+      CODE(0x48, 0x81, 0xe9); word(ctx, 128); /* sub rcx, 128 */
+      CODE(0x48, 0x81, 0xf9); word(ctx, 128); CODE(0x0f, 0x83); word(ctx, (uint32_t)((int64_t)loop - (int64_t)(ctx->text.n + 4)));
+      x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, X_RCX, 1, -128});
+      x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, X_RCX, 1, -96});
+      x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, X_RCX, 1, -64});
+      x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, X_RCX, 1, -32});
+      if (!e->has_avx2) CODE(0xc5, 0xf8, 0x77); /* vzeroupper */
+      CODE(0xe9); size_t done1 = ctx->text.n; word(ctx, 0);
+      patch_word(ctx, lt128, (uint32_t)(ctx->text.n - lt128 - 4));
+      x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, -1, 1, 0});
+      x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, X_RCX, 1, -32});
+      CODE(0x48, 0x83, 0xf9, 0x40, 0x0f, 0x86); size_t le64 = ctx->text.n; word(ctx, 0); /* cmp rcx, 64; jbe le64 */
+      x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, -1, 1, 32});
+      x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, X_RCX, 1, -64});
+      patch_word(ctx, le64, (uint32_t)(ctx->text.n - le64 - 4));
+      if (!e->has_avx2) CODE(0xc5, 0xf8, 0x77); /* vzeroupper */
+      CODE(0xe9); size_t done2 = ctx->text.n; word(ctx, 0);
+      patch_word(ctx, lt32, (uint32_t)(ctx->text.n - lt32 - 4));
+      CODE(0x48, 0x83, 0xf9, 0x10, 0x0f, 0x82); size_t lt16 = ctx->text.n; word(ctx, 0); /* cmp rcx, 16; jb lt16 */
+      if (!fill_byte) {
+        x86_reg_op(ctx, 0x66, false, OP2(0x0f, 0xef), xmm, xmm, false);
+      } else {
+        x86_move_immediate(ctx, X_RAX, UINT64_C(0x0101010101010101) * fill_byte);
+        x86_reg_op(ctx, 0x66, true, OP2(0x0f, 0x6e), xmm, X_RAX, false);
+        x86_reg_op(ctx, 0x66, false, OP2(0x0f, 0x6c), xmm, xmm, false);
+      }
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), xmm, (SsaMemory){X_RDI, -1, 1, 0}, false);
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), xmm, (SsaMemory){X_RDI, X_RCX, 1, -16}, false);
+      CODE(0xe9); size_t done3 = ctx->text.n; word(ctx, 0);
+      patch_word(ctx, lt16, (uint32_t)(ctx->text.n - lt16 - 4));
+      if (!fill_byte) { CODE(0x31, 0xc0); }
+      else { x86_move_immediate(ctx, X_RAX, UINT64_C(0x0101010101010101) * fill_byte); }
+      CODE(0x48, 0x83, 0xf9, 0x08, 0x0f, 0x82); size_t lt8 = ctx->text.n; word(ctx, 0);
+      x86_mem_op(ctx, -1, true, OP1(0x89), X_RAX, (SsaMemory){X_RDI, -1, 1, 0}, false);
+      x86_mem_op(ctx, -1, true, OP1(0x89), X_RAX, (SsaMemory){X_RDI, X_RCX, 1, -8}, false);
+      CODE(0xe9); size_t done4 = ctx->text.n; word(ctx, 0);
+      patch_word(ctx, lt8, (uint32_t)(ctx->text.n - lt8 - 4));
+      CODE(0x48, 0x83, 0xf9, 0x04, 0x0f, 0x82); size_t lt4 = ctx->text.n; word(ctx, 0);
+      x86_mem_op(ctx, -1, false, OP1(0x89), X_RAX, (SsaMemory){X_RDI, -1, 1, 0}, false);
+      x86_mem_op(ctx, -1, false, OP1(0x89), X_RAX, (SsaMemory){X_RDI, X_RCX, 1, -4}, false);
+      CODE(0xe9); size_t done5 = ctx->text.n; word(ctx, 0);
+      patch_word(ctx, lt4, (uint32_t)(ctx->text.n - lt4 - 4));
+      CODE(0x48, 0x83, 0xf9, 0x02, 0x0f, 0x82); size_t lt2 = ctx->text.n; word(ctx, 0);
+      x86_mem_op(ctx, 0x66, false, OP1(0x89), X_RAX, (SsaMemory){X_RDI, -1, 1, 0}, false);
+      x86_mem_op(ctx, 0x66, false, OP1(0x89), X_RAX, (SsaMemory){X_RDI, X_RCX, 1, -2}, false);
+      CODE(0xe9); size_t done6 = ctx->text.n; word(ctx, 0);
+      patch_word(ctx, lt2, (uint32_t)(ctx->text.n - lt2 - 4));
+      CODE(0x48, 0x85, 0xc9, 0x0f, 0x84); size_t done7 = ctx->text.n; word(ctx, 0);
+      x86_mem_op(ctx, -1, false, OP1(0x88), X_RAX, (SsaMemory){X_RDI, -1, 1, 0}, false);
+      size_t end_pc = ctx->text.n;
+      patch_word(ctx, done1, (uint32_t)(end_pc - done1 - 4));
+      patch_word(ctx, done2, (uint32_t)(end_pc - done2 - 4));
+      patch_word(ctx, done3, (uint32_t)(end_pc - done3 - 4));
+      patch_word(ctx, done4, (uint32_t)(end_pc - done4 - 4));
+      patch_word(ctx, done5, (uint32_t)(end_pc - done5 - 4));
+      patch_word(ctx, done6, (uint32_t)(end_pc - done6 - 4));
+      patch_word(ctx, done7, (uint32_t)(end_pc - done7 - 4));
     } else {
       unsigned xmm = SSA_XS1 - X_XMM0;
       CODE(0x48, 0x83, 0xf9, 0x10, 0x0f, 0x82); size_t lt16 = ctx->text.n; word(ctx, 0); /* cmp rcx, 16; jb lt16 */
@@ -875,6 +949,31 @@ static void ssa_fill_memory(SsaEmit *e, SsaValue *v) {
       else { CODE(0xb8); word(ctx, fill_byte); }
       CODE(0xb9); word(ctx, size);
       CODE(0xfc, 0xf3, 0xaa); /* cld; rep stosb */
+    } else if (ctx->avx2 && size >= 128) {
+      unsigned xmm = SSA_XS1 - X_XMM0;
+      if (!fill_byte) {
+        x86_vex_reg(ctx, 1, false, 0, true, xmm, xmm, 0x57, xmm); /* vxorps ymm, ymm, ymm */
+      } else {
+        x86_move_immediate(ctx, X_RAX, UINT64_C(0x0101010101010101) * fill_byte);
+        x86_vex_reg(ctx, 1, true, 1, false, xmm, 0, 0x6e, X_RAX); /* vmovq xmm, rax */
+        x86_vex_reg(ctx, 2, false, 1, true, xmm, 0, 0x59, xmm);   /* vpbroadcastq ymm, xmm */
+      }
+      uint32_t iters = size / 128, rem = size % 128;
+      CODE(0xb9); word(ctx, iters); /* mov ecx, size / 128 */
+      size_t loop = ctx->text.n;
+      x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, -1, 1, 0});
+      x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, -1, 1, 32});
+      x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, -1, 1, 64});
+      x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, -1, 1, 96});
+      CODE(0x48, 0x81, 0xc7); word(ctx, 128); /* add rdi, 128 */
+      CODE(0xff, 0xc9); /* dec ecx */
+      CODE(0x0f, 0x85); word(ctx, (uint32_t)((int64_t)loop - (int64_t)(ctx->text.n + 4)));
+      uint32_t at = 0;
+      for (; rem - at >= 32; at += 32)
+        x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, -1, 1, (int32_t)at});
+      if (at < rem)
+        x86_vex_mem(ctx, 1, false, 2, true, xmm, 0, 0x7f, (SsaMemory){X_RDI, -1, 1, (int32_t)rem - 32});
+      if (!e->has_avx2) CODE(0xc5, 0xf8, 0x77); /* vzeroupper */
     } else {
       unsigned xmm = SSA_XS1 - X_XMM0;
       if (!fill_byte) {
