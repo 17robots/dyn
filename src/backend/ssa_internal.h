@@ -920,6 +920,15 @@ bool ssa_immutable_symbol(Ssa *s, int32_t id);
 bool ssa_jam(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_pairs(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_remat_sym(const Ssa *s, const SsaValue *v);
+static inline bool ssa_remat_frame_lea(const Ssa *s, const SsaValue *v, int32_t *out_off) {
+  if (s->ctx->rv32 || s->ctx->t32 || v->op != SO_LEA || v->retain_constant || v->a < 0 || v->b >= 0) return false;
+  const SsaValue *base = &s->values[v->a];
+  if (base->op != SO_FRAME) return false;
+  int64_t total = ssa_aux(s, base) + ssa_aux(s, v);
+  if (total < INT32_MIN / 2 || total > INT32_MAX / 2) return false;
+  if (out_off) *out_off = (int32_t)total;
+  return true;
+}
 bool ssa_self_inline(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_zero_loops(Ssa *s, const uint32_t *order, uint32_t n);

@@ -256,7 +256,8 @@ int ssa_result_register(const BackendContext *ctx, int64_t aux) {
    addresses are rematerialized at each use). */
 bool ssa_located(const Ssa *s, const SsaValue *v) {
   bool constant = v->op == SO_CONST && v->cls == SC_INT && !v->retain_constant;
-  return !v->dead && v->cls != SC_NONE && !constant && !ssa_remat_sym(s, v) && v->op != SO_FRAME && !v->fused;
+  return !v->dead && v->cls != SC_NONE && !constant && !ssa_remat_sym(s, v) && v->op != SO_FRAME &&
+         !ssa_remat_frame_lea(s, v, NULL) && !v->fused;
 }
 static uint64_t ssa_clobbers(Ssa *s, const SsaValue *v) {
   if (v->op == SO_ASM) return s->asm_blocks[ssa_aux(s, v)].clobbers;
@@ -690,7 +691,7 @@ void ssa_hints(SsaAlloc *a) {
         for (uint32_t p = 0; p < ssa_val_count(s, v); ++p) {
           int32_t op = (int32_t)s->lists[ssa_val_list(s, v) + p];
           SsaValue *o = &s->values[op];
-          if (o->op == SO_CONST || o->op == SO_FRAME || ssa_remat_sym(s, o)) continue;
+          if (o->op == SO_CONST || o->op == SO_FRAME || ssa_remat_frame_lea(s, o, NULL) || ssa_remat_sym(s, o)) continue;
           if (live[op].start < live[id].start) {
             if (live[id].hint == -1 || (o->op == SO_PHI && s->values[live[id].hint].op != SO_PHI)) live[id].hint = op;
           } else if (live[op].hint == -1) live[op].hint = (int32_t)id;
@@ -1851,12 +1852,21 @@ void ssa_local_splits(SsaAlloc *a) {
   static _Atomic(const char *) env_slot = dyn_env_unread;
   const char *off = dyn_env_once(&env_slot, "DYN_NO_SPLIT");
   if (off && *off && strcmp(off, "0")) return;
-  /* Occupied spans per register, by start, with the largest end so far. */
+  /* Occupied spans per register, by start, with the largest end so far.
+     Include loop-cached registers across every block of their loop so local
+     splits can safely run inside loop-cached blocks without clobbering them. */
   uint32_t counts[64] = {0}, at[64] = {0};
   for (uint32_t id = 0; id < s->value_count; ++id) {
     SsaValue *v = &s->values[id];
     int r = ssa_reg(s, id);
     if (r >= 0 && r < 64 && !v->dead) ++counts[r];
+  }
+  for (uint32_t c = 0; c < a->cache_count; ++c) {
+    int r = a->caches[c].reg;
+    if (r < 0 || r >= 64) continue;
+    for (uint32_t b = 0; b < s->block_count; ++b)
+      if (a->cache_member[(size_t)c * s->block_count + b]) ++counts[r];
+    if (a->caches[c].preheader < s->block_count) ++counts[r];
   }
   SsaSpan *spans[64];
   for (unsigned r = 0; r < 64; ++r) {
@@ -1869,6 +1879,16 @@ void ssa_local_splits(SsaAlloc *a) {
     if (r >= 0 && r < 64 && !v->dead)
       spans[r][at[r]++] = (SsaSpan){a->live[id].start, a->live[id].end, a->live[id].end, id};
   }
+  for (uint32_t c = 0; c < a->cache_count; ++c) {
+    int r = a->caches[c].reg;
+    if (r < 0 || r >= 64) continue;
+    for (uint32_t b = 0; b < s->block_count; ++b)
+      if (a->cache_member[(size_t)c * s->block_count + b])
+        spans[r][at[r]++] = (SsaSpan){a->block_start[b], a->block_end[b], a->block_end[b], UINT32_MAX};
+    uint32_t ph = a->caches[c].preheader;
+    if (ph < s->block_count)
+      spans[r][at[r]++] = (SsaSpan){a->block_start[ph], a->block_end[ph], a->block_end[ph], UINT32_MAX};
+  }
   for (unsigned r = 0; r < 64; ++r) {
     if (counts[r] > 1) qsort(spans[r], counts[r], sizeof(SsaSpan), ssa_span_order);
     for (uint32_t i = 1; i < counts[r]; ++i)
@@ -1879,12 +1899,19 @@ void ssa_local_splits(SsaAlloc *a) {
   uint32_t uses_capacity = 0, uses_count = 0;
   /* Regions: runs of consecutive blocks where each later block is entered
      from the one before it alone, such as a fast path past its checks. A
-     register loaded in one of them is still there in the next. */
-  bool *cached = ssa_temp_zero(s, (size_t)(s->block_count + 1) * sizeof(bool));
-  if (!cached) { ssa_out_of_memory(s); return; }
-  for (uint32_t c = 0; c < a->cache_count; ++c)
-    for (uint32_t b = 0; b < s->block_count; ++b)
-      if (a->cache_member[(size_t)c * s->block_count + b]) cached[b] = true;
+     register loaded in one of them is still there in the next. Never cross
+     loop-cache entry/exit boundaries (`cache_mask[b]`). */
+  uint32_t *cache_mask = ssa_temp_zero(s, (size_t)(s->block_count + 1) * sizeof(uint32_t));
+  if (!cache_mask) { ssa_out_of_memory(s); return; }
+  for (uint32_t c = 0; c < a->cache_count; ++c) {
+    uint32_t bit = c < 31 ? (1u << c) : (1u << 31);
+    for (uint32_t b = 0; b < s->block_count; ++b) {
+      uint8_t m = a->cache_member[(size_t)c * s->block_count + b];
+      if (m == 1) cache_mask[b] |= bit;
+      else if (m == 2) cache_mask[b] = UINT32_MAX; /* exit restores evicted regs: isolate block */
+    }
+    if (a->caches[c].preheader < s->block_count) cache_mask[a->caches[c].preheader] = UINT32_MAX;
+  }
   /* Loop caches set and clear their values' registers block by block. */
   bool *cache_value = ssa_temp_zero(s, (size_t)(s->value_count + 1) * sizeof(bool));
   if (!cache_value) { ssa_out_of_memory(s); return; }
@@ -1893,12 +1920,13 @@ void ssa_local_splits(SsaAlloc *a) {
     if (a->caches[c].evicted != UINT32_MAX) cache_value[a->caches[c].evicted] = true;
   }
   for (uint32_t i = 0; i < a->n && !s->failed;) {
-    if (cached[a->order[i]]) { ++i; continue; }
+    if (cache_mask[a->order[i]] == UINT32_MAX) { ++i; continue; }
+    uint32_t head_mask = cache_mask[a->order[i]];
     /* Loop rotation emits a header again at its latches, which then jump to
        the header's successors: a region must not continue past a loop
        header, nor past the comparison after a header of phis. */
     uint32_t end = i + 1;
-    while (end < a->n && !cached[a->order[end]] && s->blocks[a->order[end]].preds.count == 1 &&
+    while (end < a->n && cache_mask[a->order[end]] == head_mask && s->blocks[a->order[end]].preds.count == 1 &&
            s->blocks[a->order[end]].preds.items[0] == a->order[end - 1] &&
            !ssa_loop_header(s, a->order[end - 1]) &&
            !(s->blocks[a->order[end - 1]].preds.count == 1 && ssa_loop_header(s, s->blocks[a->order[end - 1]].preds.items[0])))
@@ -2013,7 +2041,7 @@ void ssa_local_splits(SsaAlloc *a) {
               for (uint32_t q = lo; q-- > 0 && spans[r][q].max_end >= from;) {
                 if (spans[r][q].end < from) continue;
                 uint32_t w = spans[r][q].value;
-                if (w == id || cache_value[w] || (spans[r][q].start >= hole_from && spans[r][q].start <= to)) {
+                if (w == UINT32_MAX || w == id || cache_value[w] || (spans[r][q].start >= hole_from && spans[r][q].start <= to)) {
                   all_dead = false; break;
                 }
                 if (s->values[w].op == SO_PHI) {
@@ -2324,8 +2352,27 @@ void ssa_cache_loops(SsaAlloc *a) {
           /* One row of block_count bytes per cache. */
           a->cache_member = ssa_grow(s, a->cache_member, &member_capacity, a->cache_count + 1, s->block_count);
           if (s->failed) break;
-          a->caches[a->cache_count] = (SsaCache){(uint32_t)best, preheader, evicted, chosen,
-                                                 evicted == UINT32_MAX ? -1 : (int32_t)a->spill_slots++, carried};
+          int32_t evict_slot = -1;
+          if (evicted != UINT32_MAX) {
+            /* Reuse an existing loop-cache eviction slot from a strictly disjoint loop. */
+            for (uint32_t pc = 0; pc < a->cache_count && evict_slot < 0; ++pc) {
+              int32_t cand = a->caches[pc].evicted_slot;
+              if (cand < 0) continue;
+              bool conflict = false;
+              for (uint32_t qc = 0; qc < a->cache_count && !conflict; ++qc) {
+                if (a->caches[qc].evicted_slot != cand) continue;
+                const uint8_t *qrow = &a->cache_member[(size_t)qc * s->block_count];
+                if (a->caches[qc].preheader == preheader || qrow[preheader]) { conflict = true; break; }
+                for (uint32_t mi = 0; mi < member_count && !conflict; ++mi)
+                  if (qrow[work[mi]] || a->caches[qc].preheader == work[mi]) conflict = true;
+                for (uint32_t ei = 0; ei < exit_block_count && !conflict; ++ei)
+                  if (qrow[exit_blocks[ei]] || a->caches[qc].preheader == exit_blocks[ei]) conflict = true;
+              }
+              if (!conflict) evict_slot = cand;
+            }
+            if (evict_slot < 0) evict_slot = (int32_t)a->spill_slots++;
+          }
+          a->caches[a->cache_count] = (SsaCache){(uint32_t)best, preheader, evicted, chosen, evict_slot, carried};
           uint8_t *row = &a->cache_member[(size_t)a->cache_count * s->block_count];
           for (uint32_t b = 0; b < s->block_count; ++b) row[b] = member[b] ? 1 : exit_block[b] ? 2 : 0;
           ++a->cache_count;

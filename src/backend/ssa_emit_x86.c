@@ -193,6 +193,11 @@ unsigned ssa_get(SsaEmit *e, int32_t id, unsigned scratch) {
     x86_mem_op(ctx, -1, true, OP1(0x8d), scratch, ssa_frame_mem(e, (int32_t)ssa_aux(s, v)), false);
     return scratch;
   }
+  int32_t fl_off = 0;
+  if (ssa_remat_frame_lea(s, v, &fl_off)) {
+    x86_mem_op(ctx, -1, true, OP1(0x8d), scratch, ssa_frame_mem(e, fl_off), false);
+    return scratch;
+  }
   if (ssa_remat_sym(s, v)) {
     x86_emit_symbol(s, ctx, scratch, v);
     return scratch;
@@ -230,8 +235,13 @@ static SsaMemory ssa_address_of(SsaEmit *e, int32_t base, int32_t index, unsigne
   Ssa *s = e->s;
   SsaMemory m = {e->use_rsp ? X_RSP : X_RBP, -1, 1, 0};
   int64_t total = disp;
+  int32_t fl_off = 0;
   if (base >= 0 && s->values[base].op == SO_FRAME) {
     total += ssa_aux(s, &s->values[base]);
+    if (e->use_rsp) { total += (int64_t)e->frame_bytes; m.base = X_RSP; }
+    else m.base = X_RBP;
+  } else if (base >= 0 && ssa_remat_frame_lea(s, &s->values[base], &fl_off)) {
+    total += fl_off;
     if (e->use_rsp) { total += (int64_t)e->frame_bytes; m.base = X_RSP; }
     else m.base = X_RBP;
   } else if (base >= 0) m.base = (int)ssa_get(e, base, base_scratch);
@@ -258,9 +268,11 @@ SsaMove ssa_source(SsaEmit *e, int32_t id) {
   SsaMove m = {0};
   m.cls = v->cls;
   int vreg = ssa_reg(e->s, (uint32_t)id);
+  int32_t fl_off = 0;
   if (vreg >= 0) { m.src_kind = L_REG; m.src = vreg; }
   else if (v->op == SO_CONST && !ssa_located(e->s, v)) { m.src_kind = L_CONST; m.src = ssa_aux(e->s, v); }
   else if (v->op == SO_FRAME) { m.src_kind = L_FRAME; m.src = ssa_aux(e->s, v); }
+  else if (ssa_remat_frame_lea(e->s, v, &fl_off)) { m.src_kind = L_FRAME; m.src = fl_off; }
   else if (ssa_remat_sym(e->s, v)) { m.src_kind = L_SYM; m.src = id; }
   else { m.src_kind = L_SLOT; m.src = ssa_slot_disp(e, v); }
   return m;
@@ -389,6 +401,7 @@ static uint32_t ssa_landing(SsaEmit *e, uint32_t b) {
     SSA_FOR_VAL(s, block, id) {
       SsaValue *v = &s->values[id];
       if (!(v->dead && v->op != SO_CALL) && v->op != SO_COPY && v->op != SO_PARAM && v->op != SO_FRAME &&
+          !ssa_remat_frame_lea(s, v, NULL) &&
           !(v->op == SO_CONST && !ssa_located(s, v)) && !ssa_remat_sym(s, v)) return b;
     }
     if (!ssa_edge_moves_nothing(e, b, block->succ[0])) return b;
@@ -2563,7 +2576,8 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
     SsaValue *vo = &s->values[other];
     int vor = ssa_reg(s, (uint32_t)other), vos = ssa_slot(s, (uint32_t)other);
     bool other_ok = (vor >= 0 ||
-                     (!(vo->op == SO_CONST && !ssa_located(s, vo)) && vo->op != SO_FRAME && !ssa_remat_sym(s, vo) &&
+                     (!(vo->op == SO_CONST && !ssa_located(s, vo)) && vo->op != SO_FRAME &&
+                      !ssa_remat_frame_lea(s, vo, NULL) && !ssa_remat_sym(s, vo) &&
                       vos >= 0)) &&
                     !(vor >= 0 && (unsigned)vor == d);
     /* A comparison fused into the select (ssa_fuse) is emitted here: d gets
@@ -2931,6 +2945,7 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
     return;
   }
   case SO_LEA: {
+    if (ssa_remat_frame_lea(s, v, NULL)) return;
     d = ssa_target(e, v);
     SsaMemory m = ssa_address_of(e, v->a, v->b, v->scale, ssa_aux(s, v), X_R10, X_R11);
     if (m.index < 0 && !m.disp) x86_mov(ctx, d, (unsigned)m.base);

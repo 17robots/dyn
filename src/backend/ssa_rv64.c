@@ -76,6 +76,8 @@ unsigned rvs_get(SsaEmit *e, int32_t id, unsigned scratch) {
     return scratch;
   }
   if (v->op == SO_FRAME) { rvs_add_immediate(ctx, scratch, 8, (int32_t)ssa_aux(s, v)); return scratch; }
+  int32_t fl_off = 0;
+  if (ssa_remat_frame_lea(s, v, &fl_off)) { rvs_add_immediate(ctx, scratch, 8, fl_off); return scratch; }
   int vreg = ssa_reg(e->s, (uint32_t)id);
   if (vreg >= 0) return (unsigned)vreg;
   if (ssa_slot(e->s, (uint32_t)id) < 0) { ctx->text.failed = true; return scratch; }
@@ -469,9 +471,12 @@ void rvs_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
   }
   case SO_VLOAD: case SO_VSTORE:
   case SO_LOAD: case SO_STORE: case SO_LEA: {
+    if (v->op == SO_LEA && ssa_remat_frame_lea(s, v, NULL)) return;
     SsaMemory m = {8, -1, v->scale, 0};
     int64_t disp = ssa_aux(s, v);
+    int32_t fl_off = 0;
     if (v->a >= 0 && s->values[v->a].op == SO_FRAME) disp += ssa_aux(s, &s->values[v->a]);
+    else if (v->a >= 0 && ssa_remat_frame_lea(s, &s->values[v->a], &fl_off)) disp += fl_off;
     else if (v->a >= 0) m.base = (int)rvs_get(e, v->a, R_S1);
     if (v->b >= 0 && ssa_is_const(s, v->b, &c)) disp += (int64_t)c * v->scale;
     else if (v->b >= 0) m.index = (int)rvs_get(e, v->b, R_S2);
