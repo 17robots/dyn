@@ -111,7 +111,7 @@ WasmSsaSession *wasm_ssa_begin(const DynSource *source, const DynIrProgram *ir,
     return NULL;
   }
   for (size_t i = 0; i < ir->function_count; ++i)
-    sess->fn_syms[i] = fn_symbol[i] + 1u;
+    sess->fn_syms[i] = fn_symbol[i] != UINT32_MAX ? fn_symbol[i] + 1u : 0u;
   for (size_t i = 0; i < ir->global_count; ++i)
     sess->glob_syms[i] = global_symbol[i] + 1u;
   if (static_literal) {
@@ -491,7 +491,7 @@ static bool wasm_ops_supported(Ssa *s, const uint32_t *order, uint32_t n) {
       case SO_CONST: case SO_PARAM: case SO_PHI: case SO_COPY:
       case SO_ADD: case SO_SUB: case SO_MUL: case SO_AND: case SO_OR: case SO_XOR:
       case SO_SHL: case SO_SHR: case SO_SAR: case SO_DIV: case SO_REM:
-      case SO_NEG: case SO_NOT: case SO_BSWAP: case SO_EXT:
+      case SO_NEG: case SO_NOT: case SO_BSWAP: case SO_BITOP: case SO_EXT:
       case SO_CMP: case SO_FCMP:
       case SO_FADD: case SO_FSUB: case SO_FMUL: case SO_FDIV: case SO_FNEG:
       case SO_ITOF: case SO_FTOI: case SO_FCVT: case SO_BITS:
@@ -1186,6 +1186,9 @@ static void wasm_classify_values(WasmEmit *e) {
         e->kind[vid] = bits <= 32 ? (sign ? WV_I32_S : WV_I32_U) : WV_I64;
         break;
       }
+      case SO_BITOP:
+        e->kind[vid] = WV_I32_U;
+        break;
       case SO_EXT: {
         unsigned bits = (unsigned)ssa_aux(s, v);
         bool sign = ssa_aux2(s, v) != 0;
@@ -1528,7 +1531,7 @@ static bool wasm_plan_locals(WasmEmit *e, const bool *is_header, const uint32_t 
       }
       /* Avoid inlining complex multi-instruction ops that use scratch locals if their
          consumer also might evaluate operands on stack with scratch reuse (keep safe). */
-      if (v->op == SO_MULH || v->op == SO_BSWAP) continue;
+      if (v->op == SO_MULH || v->op == SO_BSWAP || v->op == SO_BITOP) continue;
       e->inlined[vid] = true;
       emit_anchor[vid] = anchor;
     }
@@ -2099,6 +2102,38 @@ static void we_emit_compute(WasmEmit *e, uint32_t id) {
         if (dst_sh) { we_i64_const(e, (int64_t)dst_sh); we_byte(e, 0x86); }
         if (bi) we_byte(e, 0x84);
       }
+    }
+    return;
+  }
+  case SO_BITOP: {
+    uint32_t kind = (uint32_t)ssa_aux(s, v);
+    unsigned bits = (unsigned)ssa_aux2(s, v);
+    if (bits == 64) {
+      we_push_i64(e, v->a);
+      we_byte(e, kind == DYN_MATH_INTRINSIC_CLZ ? 0x79 : kind == DYN_MATH_INTRINSIC_CTZ ? 0x7a : 0x7b);
+      if (k != WV_I64) we_byte(e, 0xa7); /* i32.wrap_i64 */
+    } else {
+      we_push_i32(e, v->a);
+      if (bits < 32) {
+        we_i32_const(e, bits == 8 ? 0xff : 0xffff);
+        we_byte(e, 0x71); /* i32.and */
+      }
+      if (kind == DYN_MATH_INTRINSIC_CLZ) {
+        we_byte(e, 0x67); /* i32.clz */
+        if (bits < 32) {
+          we_i32_const(e, (int32_t)(32 - bits));
+          we_byte(e, 0x6b); /* i32.sub */
+        }
+      } else if (kind == DYN_MATH_INTRINSIC_CTZ) {
+        if (bits < 32) {
+          we_i32_const(e, (int32_t)(1u << bits));
+          we_byte(e, 0x72); /* i32.or */
+        }
+        we_byte(e, 0x68); /* i32.ctz */
+      } else {
+        we_byte(e, 0x69); /* i32.popcnt */
+      }
+      if (k == WV_I64) we_byte(e, 0xad); /* i64.extend_i32_u */
     }
     return;
   }
@@ -2941,7 +2976,7 @@ static void we_emit_stmt(WasmEmit *e, uint32_t id) {
       uint32_t sym = (uint32_t)ssa_aux(s, v);
       bool found_fn = false;
       for (size_t fi = 0; fi < s->ir->function_count; ++fi) {
-        if (e->sess->fn_syms[fi] == sym) {
+        if (e->sess->fn_syms[fi] && e->sess->fn_syms[fi] == sym) {
           found_fn = true;
           if (s->ctx->wasm_fn_mv && s->ctx->wasm_fn_mv[fi]) {
             wasm_ret_count = s->ctx->wasm_fn_mv[fi];

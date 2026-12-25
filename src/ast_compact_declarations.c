@@ -1243,9 +1243,9 @@ typedef struct {
   DynType sp[64], sa[64], ss[64], sf[64];
   bool hp, ha, hs, hf;
   bool remap_types;
-  size_t dst_e, dst_i, dst_st, dst_c, dst_p, dst_ar, dst_str, dst_i128;
+  size_t dst_e, dst_i, dst_st, dst_c, dst_p, dst_ar, dst_str, dst_i128, dst_cn;
   uint32_t dst_loop;
-  size_t ne, ni, nst, nc, npt, nar, nstr, ni128;
+  size_t ne, ni, nst, nc, npt, nar, nstr, ni128, ncn;
 } BodyMergePlan;
 static void body_merge_plan_free(BodyMergePlan *p) {
   if (p->hp) free(p->types.pointers);
@@ -1285,6 +1285,7 @@ static bool body_merge_plan_init(DynAstProgram *a, BodyRun *r, const BodyBase *b
   p->nar = w->case_arm_count - b->arms;
   p->nstr = w->string_count - b->strings;
   p->ni128 = w->int128_count - b->int128s;
+  p->ncn = w->comptime_node_count;
   p->dst_e = a->expression_count; a->expression_count += p->ne;
   p->dst_i = a->item_count; a->item_count += p->ni;
   p->dst_st = a->statement_count; a->statement_count += p->nst;
@@ -1293,6 +1294,7 @@ static bool body_merge_plan_init(DynAstProgram *a, BodyRun *r, const BodyBase *b
   p->dst_ar = a->case_arm_count; a->case_arm_count += p->nar;
   p->dst_str = a->string_count; a->string_count += p->nstr;
   p->dst_i128 = a->int128_count; a->int128_count += p->ni128;
+  p->dst_cn = a->comptime_node_count; a->comptime_node_count += p->ncn;
   p->dst_loop = a->loop_count; a->loop_count += w->loop_count - b->loops;
   if (w->string_chunks) {
     DynAstStringChunk *tail = w->string_chunks;
@@ -1311,6 +1313,7 @@ static void body_merge_copy(DynAstProgram *a, BodyRun *r, const BodyBase *b, con
   uint32_t ds = (uint32_t)(p->dst_st - b->statements), dc = (uint32_t)(p->dst_c - b->children);
   uint32_t dp = (uint32_t)(p->dst_p - b->patterns), da = (uint32_t)(p->dst_ar - b->arms);
   uint32_t dstr = (uint32_t)(p->dst_str - b->strings), di128 = (uint32_t)(p->dst_i128 - b->int128s);
+  uint32_t dcn = (uint32_t)p->dst_cn;
   uint32_t dl = p->dst_loop - b->loops;
   uint32_t be = (uint32_t)b->expressions, bi = (uint32_t)b->items, bs = (uint32_t)b->statements;
   uint32_t bc = (uint32_t)b->children, bp = (uint32_t)b->patterns, ba = (uint32_t)b->arms;
@@ -1321,7 +1324,12 @@ static void body_merge_copy(DynAstProgram *a, BodyRun *r, const BodyBase *b, con
     if (remap) e.type = body_type(m, e.type);
     e.left = BODY_SHIFT(e.left, be, de);
     e.right = BODY_SHIFT(e.right, be, de);
-    if (dyn_expr_has_block(&e)) e.item_start = BODY_SHIFT(e.item_start, bc, dc);
+    if (e.kind == DYN_EXPR_METAOF || e.kind == DYN_EXPR_HAS_META) {
+      if (remap) {
+        e.type_arg_count = body_type(m, (DynType)e.type_arg_count);
+        if (e.boolean) e.integer = body_type(m, (DynType)e.integer);
+      }
+    } else if (dyn_expr_has_block(&e)) e.item_start = BODY_SHIFT(e.item_start, bc, dc);
     else if (e.kind != DYN_EXPR_OFFSET) e.item_start = BODY_SHIFT(e.item_start, bi, di);
     if (e.kind == DYN_EXPR_SLICE) e.integer = BODY_SHIFT((uint32_t)e.integer, be, de);
     else if (e.kind == DYN_EXPR_STRING || e.kind == DYN_EXPR_ASM) e.integer = (uint32_t)e.integer + dstr;
@@ -1346,7 +1354,10 @@ static void body_merge_copy(DynAstProgram *a, BodyRun *r, const BodyBase *b, con
     st.expression = BODY_SHIFT(st.expression, be, de);
     st.target = BODY_SHIFT(st.target, be, de);
     if (remap) st.declared_type = body_type(m, st.declared_type);
-    st.body_start = BODY_SHIFT(st.body_start, bc, dc);
+    if (st.is_comptime && (st.kind == DYN_STMT_IF || st.kind == DYN_STMT_FOR))
+      st.body_start = st.body_start != UINT32_MAX ? st.body_start + dcn : UINT32_MAX;
+    else
+      st.body_start = BODY_SHIFT(st.body_start, bc, dc);
     st.else_start = BODY_SHIFT(st.else_start, bc, dc);
     st.case_arm_start = BODY_SHIFT(st.case_arm_start, ba, da);
     if (st.kind == DYN_STMT_FOR) st.loop_id += dl;
@@ -1370,9 +1381,13 @@ static void body_merge_copy(DynAstProgram *a, BodyRun *r, const BodyBase *b, con
   for (size_t k = 0; k < p->nar; ++k) {
     DynAstCaseArm arm = in_ar[k];
     arm.pattern_start = BODY_SHIFT(arm.pattern_start, bp, dp);
-    arm.body_start = BODY_SHIFT(arm.body_start, bc, dc);
+    if (arm.comptime_expand)
+      arm.body_start = arm.body_start != UINT32_MAX ? arm.body_start + dcn : UINT32_MAX;
+    else
+      arm.body_start = BODY_SHIFT(arm.body_start, bc, dc);
     out_ar[k] = arm;
   }
+  if (p->ncn) memcpy(a->comptime_nodes + p->dst_cn, w->comptime_nodes, p->ncn * sizeof(*a->comptime_nodes));
   if (p->nstr) memcpy(a->strings + p->dst_str, w->strings + b->strings, p->nstr * sizeof(*a->strings));
   w->string_count = b->strings; /* ownership moved */
   if (p->ni128) memcpy(a->int128s + p->dst_i128, w->int128s + b->int128s, p->ni128 * sizeof(*a->int128s));
@@ -1398,7 +1413,8 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
       body_grow((void **)&a->patterns, &a->pattern_capacity, a->pattern_count + npt, sizeof(*a->patterns)) &&
       body_grow((void **)&a->case_arms, &a->case_arm_capacity, a->case_arm_count + nar, sizeof(*a->case_arms)) &&
       body_grow((void **)&a->strings, &a->string_capacity, a->string_count + nstr, sizeof(*a->strings)) &&
-      body_grow((void **)&a->int128s, &a->int128_capacity, a->int128_count + ni128, sizeof(*a->int128s));
+      body_grow((void **)&a->int128s, &a->int128_capacity, a->int128_count + ni128, sizeof(*a->int128s)) &&
+      body_grow((void **)&a->comptime_nodes, &a->comptime_node_capacity, a->comptime_node_count + w->comptime_node_count, sizeof(*a->comptime_nodes));
   if (!ok) {
     a->allocation_failed = true;
     return false;
@@ -1477,10 +1493,10 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
     used = r + 1;
   }
   /* Merging only appends; a run reporting a diagnostic truncates back. */
-  size_t before[13] = {a->expression_count, a->item_count, a->statement_count, a->child_count,
+  size_t before[14] = {a->expression_count, a->item_count, a->statement_count, a->child_count,
                        a->pattern_count, a->case_arm_count, a->string_count, a->pointer_count,
                        a->array_count, a->slice_count, a->fn_type_count, a->fn_type_param_count,
-                       a->int128_count};
+                       a->int128_count, a->comptime_node_count};
   uint32_t loops = a->loop_count;
   BodyPool pool = {.runs = runs, .a = a, .s = s, .count = used};
   atomic_init(&pool.next, 0);
@@ -1491,7 +1507,7 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
 #else
     body_worker(&pool);
 #endif
-    size_t sum_e = 0, sum_i = 0, sum_st = 0, sum_c = 0, sum_p = 0, sum_ar = 0, sum_str = 0, sum_i128 = 0;
+    size_t sum_e = 0, sum_i = 0, sum_st = 0, sum_c = 0, sum_p = 0, sum_ar = 0, sum_str = 0, sum_i128 = 0, sum_cn = 0;
     for (size_t r = 0; r < used && merged; ++r) {
       bool clean = !runs[r].errors && !runs[r].w.allocation_failed && !runs[r].w.type_capacity_exceeded &&
                    !runs[r].w.invalid_array_extent.end_byte;
@@ -1504,6 +1520,7 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
       sum_ar += runs[r].w.case_arm_count;
       sum_str += runs[r].w.string_count;
       sum_i128 += runs[r].w.int128_count;
+      sum_cn += runs[r].w.comptime_node_count;
     }
     if (merged) {
       bool grew =
@@ -1514,7 +1531,8 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
           body_grow((void **)&a->patterns, &a->pattern_capacity, a->pattern_count + sum_p, sizeof(*a->patterns)) &&
           body_grow((void **)&a->case_arms, &a->case_arm_capacity, a->case_arm_count + sum_ar, sizeof(*a->case_arms)) &&
           body_grow((void **)&a->strings, &a->string_capacity, a->string_count + sum_str, sizeof(*a->strings)) &&
-          body_grow((void **)&a->int128s, &a->int128_capacity, a->int128_count + sum_i128, sizeof(*a->int128s));
+          body_grow((void **)&a->int128s, &a->int128_capacity, a->int128_count + sum_i128, sizeof(*a->int128s)) &&
+          body_grow((void **)&a->comptime_nodes, &a->comptime_node_capacity, a->comptime_node_count + sum_cn, sizeof(*a->comptime_nodes));
       if (!grew) {
         a->allocation_failed = true;
         merged = false;
@@ -1556,6 +1574,7 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
     a->string_count = before[6]; a->pointer_count = before[7]; a->array_count = before[8];
     a->slice_count = before[9]; a->fn_type_count = before[10]; a->fn_type_param_count = before[11];
     a->int128_count = before[12];
+    a->comptime_node_count = before[13];
     a->loop_count = loops;
   }
   /* A failed merge already changed the program; it reports out of memory. */

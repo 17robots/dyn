@@ -97,6 +97,22 @@ static DynMathIntrinsic math_identity(const DynSource *source, const DynIrProgra
     if (fn->param_count == 1 && nlen > 22 && !memcmp(np, "dyn_builtin_simd_hmax_", 22))
       return DYN_MATH_INTRINSIC_SIMD_HMAX;
   }
+  if (fn->instance && fn->return_type == DYN_TYPE_U32 && fn->param_count == 1 &&
+      fn->param_start < ir->param_count) {
+    DynType p0 = ir->params[fn->param_start].type;
+    bool int64 = p0 == DYN_TYPE_U8 || p0 == DYN_TYPE_I8 || p0 == DYN_TYPE_U16 || p0 == DYN_TYPE_I16 ||
+                 p0 == DYN_TYPE_U32 || p0 == DYN_TYPE_I32 || p0 == DYN_TYPE_U64 || p0 == DYN_TYPE_I64 ||
+                 p0 == DYN_TYPE_USIZE || p0 == DYN_TYPE_ISIZE;
+    if (int64) {
+      size_t blen = end - offset;
+      if (blen == 15 && !memcmp(original + offset, "dyn_builtin_clz", 15))
+        return DYN_MATH_INTRINSIC_CLZ;
+      if (blen == 15 && !memcmp(original + offset, "dyn_builtin_ctz", 15))
+        return DYN_MATH_INTRINSIC_CTZ;
+      if (blen == 18 && !memcmp(original + offset, "dyn_builtin_popcnt", 18))
+        return DYN_MATH_INTRINSIC_POPCNT;
+    }
+  }
   if (fn->return_type != DYN_TYPE_F32 && fn->return_type != DYN_TYPE_F64)
     return DYN_MATH_INTRINSIC_NONE;
   static const struct { const char *name; DynMathIntrinsic kind; uint32_t count; } builtins[] = {

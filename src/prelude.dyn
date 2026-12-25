@@ -203,6 +203,98 @@ fn dyn_builtin_round<T>(dyn_builtin_x: T) T {
   }
 }
 
+fn dyn_builtin_bit_u64<T>(dyn_builtin_x: T) u64 {
+  dyn_builtin_raw := #cast(u64, dyn_builtin_x)
+  dyn_builtin_w := #sizeof(T) * 8
+  if dyn_builtin_w == 64 { return dyn_builtin_raw }
+  return dyn_builtin_raw & ((#cast(u64, 1) << dyn_builtin_w) - 1)
+}
+
+fn dyn_builtin_clz<T>(dyn_builtin_x: T) u32 {
+  case T {
+    u8, i8, u16, i16, u32, i32, u64, i64, usize, isize => {
+      dyn_builtin_w := #cast(u32, #sizeof(T) * 8)
+      dyn_builtin_b := dyn_builtin_bit_u64(dyn_builtin_x)
+      if dyn_builtin_b == 0 { return dyn_builtin_w }
+      dyn_builtin_n: u32 = 0
+      if (dyn_builtin_b & 0xffffffff00000000) == 0 {
+        dyn_builtin_n += 32
+        dyn_builtin_b = #wrapping(dyn_builtin_b << 32)
+      }
+      if (dyn_builtin_b & 0xffff000000000000) == 0 {
+        dyn_builtin_n += 16
+        dyn_builtin_b = #wrapping(dyn_builtin_b << 16)
+      }
+      if (dyn_builtin_b & 0xff00000000000000) == 0 {
+        dyn_builtin_n += 8
+        dyn_builtin_b = #wrapping(dyn_builtin_b << 8)
+      }
+      if (dyn_builtin_b & 0xf000000000000000) == 0 {
+        dyn_builtin_n += 4
+        dyn_builtin_b = #wrapping(dyn_builtin_b << 4)
+      }
+      if (dyn_builtin_b & 0xc000000000000000) == 0 {
+        dyn_builtin_n += 2
+        dyn_builtin_b = #wrapping(dyn_builtin_b << 2)
+      }
+      if (dyn_builtin_b & 0x8000000000000000) == 0 {
+        dyn_builtin_n += 1
+      }
+      return dyn_builtin_n - (64 - dyn_builtin_w)
+    }
+    _ => { #assert(false, "#clz takes an integer of up to 64 bits") }
+  }
+}
+
+fn dyn_builtin_ctz<T>(dyn_builtin_x: T) u32 {
+  case T {
+    u8, i8, u16, i16, u32, i32, u64, i64, usize, isize => {
+      dyn_builtin_w := #cast(u32, #sizeof(T) * 8)
+      dyn_builtin_b := dyn_builtin_bit_u64(dyn_builtin_x)
+      if dyn_builtin_b == 0 { return dyn_builtin_w }
+      dyn_builtin_n: u32 = 0
+      if (dyn_builtin_b & 0x00000000ffffffff) == 0 {
+        dyn_builtin_n += 32
+        dyn_builtin_b >>= 32
+      }
+      if (dyn_builtin_b & 0x000000000000ffff) == 0 {
+        dyn_builtin_n += 16
+        dyn_builtin_b >>= 16
+      }
+      if (dyn_builtin_b & 0x00000000000000ff) == 0 {
+        dyn_builtin_n += 8
+        dyn_builtin_b >>= 8
+      }
+      if (dyn_builtin_b & 0x000000000000000f) == 0 {
+        dyn_builtin_n += 4
+        dyn_builtin_b >>= 4
+      }
+      if (dyn_builtin_b & 0x0000000000000003) == 0 {
+        dyn_builtin_n += 2
+        dyn_builtin_b >>= 2
+      }
+      if (dyn_builtin_b & 0x0000000000000001) == 0 {
+        dyn_builtin_n += 1
+      }
+      return dyn_builtin_n
+    }
+    _ => { #assert(false, "#ctz takes an integer of up to 64 bits") }
+  }
+}
+
+fn dyn_builtin_popcnt<T>(dyn_builtin_x: T) u32 {
+  case T {
+    u8, i8, u16, i16, u32, i32, u64, i64, usize, isize => {
+      dyn_builtin_b := dyn_builtin_bit_u64(dyn_builtin_x)
+      dyn_builtin_b = dyn_builtin_b - ((dyn_builtin_b >> 1) & 0x5555555555555555)
+      dyn_builtin_b = (dyn_builtin_b & 0x3333333333333333) + ((dyn_builtin_b >> 2) & 0x3333333333333333)
+      dyn_builtin_b = (dyn_builtin_b + (dyn_builtin_b >> 4)) & 0x0f0f0f0f0f0f0f0f
+      return #cast(u32, #wrapping(dyn_builtin_b * 0x0101010101010101) >> 56)
+    }
+    _ => { #assert(false, "#popcnt takes an integer of up to 64 bits") }
+  }
+}
+
 // #volatile_load(T, address) and #volatile_store(T, address, value): exactly one
 // access of T's width. The code generator emits the access in place where it
 // can; elsewhere these bodies run as opaque calls the optimizer never inlines.

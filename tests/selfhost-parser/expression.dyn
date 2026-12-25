@@ -910,7 +910,8 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     left = mark(p, add_node(p, ExpCall, token.start, end, generic), FlagPrimary)
     primary = true
   } else if token_is(p, "#sqrt") || token_is(p, "#floor") || token_is(p, "#ceil") || token_is(p, "#trunc") ||
-    token_is(p, "#round") || token_is(p, "#fma") || token_is(p, "#simd_min") || token_is(p, "#simd_max") ||
+    token_is(p, "#round") || token_is(p, "#fma") || token_is(p, "#clz") || token_is(p, "#ctz") ||
+    token_is(p, "#popcnt") || token_is(p, "#simd_min") || token_is(p, "#simd_max") ||
     token_is(p, "#simd_abs") || token_is(p, "#simd_select") || token_is(p, "#simd_shuffle") ||
     token_is(p, "#simd_eq") || token_is(p, "#simd_lt") ||
     token_is(p, "#simd_le") ||

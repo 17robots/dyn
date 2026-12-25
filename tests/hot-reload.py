@@ -86,6 +86,12 @@ fn rebuild(dyn_bin: str, guest_dir: str, out_so: str) in region {
   if res.exit.code != 0 { #panic("rebuild failed") }
 }
 
+struct NestedA { a: i32, b: i32 }
+struct NestedB { a: u32, b: i32 }
+struct WrapA { inner: NestedA }
+struct WrapB { inner: NestedB }
+struct SelfNode { value: i32, next: *SelfNode, kids: []SelfNode }
+
 fn main() {
   region r {
     argv := process.arguments() catch { #panic("arguments failed") }
@@ -135,6 +141,14 @@ fn main() {
     reload.force_reload(&mod) catch { #panic("force_reload v3") }
     abi_fn = reload.bind<AbiFn>(&mod, "game_abi") catch { #panic("bind abi v3") }
     console.println("v3: gen={} abi_match={}", mod.generation, abi_fn() == host_abi)
+
+    // Recursive ABI hash catches nested field signedness/type changes and terminates on cyclic types.
+    if reload.abi_hash<WrapA>() == reload.abi_hash<WrapB>() {
+      #panic("recursive abi_hash failed to detect nested signedness change")
+    }
+    if reload.abi_hash<SelfNode>() == 0 {
+      #panic("cyclic SelfNode abi_hash should be non-zero")
+    }
   }
 }
 '''

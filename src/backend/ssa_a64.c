@@ -1353,6 +1353,40 @@ void a64s_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
     a64_word(ctx, (ssa_aux(s, v) == 64 ? 0xdac00c00u : 0x5ac00800u) | a64s_get(e, v->a, A_S1) << 5 | d);
     a64s_put(e, v, d);
     return;
+  case SO_BITOP: {
+    uint32_t kind = (uint32_t)ssa_aux(s, v);
+    unsigned bw = (unsigned)ssa_aux2(s, v);
+    d = a64s_target(e, v);
+    unsigned ra = a64s_get(e, v->a, A_S1);
+    if (bw < 32) {
+      a64s_extend(ctx, A_S1, ra, bw, false);
+      ra = A_S1;
+    }
+    if (kind == DYN_MATH_INTRINSIC_CLZ) {
+      a64_word(ctx, (bw == 64 ? 0xdac01000u : 0x5ac01000u) | ra << 5 | d); /* clz */
+      if (bw < 32)
+        a64_word(ctx, 0x51000000u | ((32u - bw) << 10) | d << 5 | d);       /* sub wd, wd, #(32-W) */
+    } else if (kind == DYN_MATH_INTRINSIC_CTZ) {
+      if (bw < 32) {
+        a64s_immediate(ctx, A_S2, (uint64_t)(1u << bw));
+        a64_word(ctx, 0x2a000000u | A_S2 << 16 | ra << 5 | A_S1);           /* orr ws1, wra, ws2 */
+        ra = A_S1;
+      }
+      a64_word(ctx, (bw == 64 ? 0xdac00000u : 0x5ac00000u) | ra << 5 | d);  /* rbit */
+      a64_word(ctx, (bw == 64 ? 0xdac01000u : 0x5ac01000u) | d << 5 | d);   /* clz */
+    } else {
+      if (bw == 32) {
+        a64_word(ctx, 0x2a0003e0u | ra << 16 | A_S1);                       /* mov ws1, wra (zero-ext 64) */
+        ra = A_S1;
+      }
+      a64_word(ctx, 0x9e670000u | ra << 5 | A_F1);                          /* fmov d(F1), x(ra) */
+      a64_word(ctx, 0x0e205800u | A_F1 << 5 | A_F1);                        /* cnt v(F1).8b, v(F1).8b */
+      a64_word(ctx, 0x0e31b800u | A_F1 << 5 | A_F1);                        /* addv b(F1), v(F1).8b */
+      a64_word(ctx, 0x0e013c00u | A_F1 << 5 | d);                           /* umov wd, v(F1).b[0] */
+    }
+    a64s_put(e, v, d);
+    return;
+  }
   case SO_EXT:
     d = a64s_target(e, v);
     a64s_extend(ctx, d, a64s_get(e, v->a, A_S1), (unsigned)ssa_aux(s, v), ssa_aux2(s, v) != 0);

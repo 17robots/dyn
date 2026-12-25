@@ -747,7 +747,7 @@ algorithms belong in libraries.
 - Concurrency & lifetime contracts: `#tie(owner, dep)` / `#tie(return, dep)` / `#tie(dep)` declares pointer retention across FFI/thread/DMA boundaries so any library gets compile-time escape checking; `#race_sync()` marks a synchronization edge for `--race` (zero cost otherwise).
 - Validation and termination: compile-time `#assert` and runtime `#panic`.
 - Build input: `#load`.
-- Floating-point and SIMD operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#simd_min`, `#simd_max`, `#simd_abs`, `#simd_select`, `#simd_shuffle`, `#simd_movemask`, `#simd_hadd`, `#simd_hmin`, `#simd_hmax`, `#simd_eq`, `#simd_lt`, and `#simd_le`.
+- Floating-point, bit-scan, and SIMD operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#clz`, `#ctz`, `#popcnt`, `#simd_min`, `#simd_max`, `#simd_abs`, `#simd_select`, `#simd_shuffle`, `#simd_movemask`, `#simd_hadd`, `#simd_hmin`, `#simd_hmax`, `#simd_eq`, `#simd_lt`, and `#simd_le`.
 - Device registers: `#volatile_load(T, address)` and `#volatile_store(T, address, value)`.
 - Instructions: `#asm`, below.
 - Module directives: `#target`, `#link`, and `#no_race_check` (exempts a low-level synchronization/syscall file from `--race` read/write instrumentation).
@@ -761,6 +761,10 @@ the target has it (`sqrt` everywhere with an FPU, for `f32` on the 64-bit target
 rounding operations on AArch64, and on x86-64 with SSE4.1; `fma` on AArch64, RISC-V and x86-64
 with FMA3) and a correctly rounded software routine elsewhere, with the same results. The software comes with the
 compiler, so these need no import; `core/math` wraps them for generic code.
+`#clz(x)`, `#ctz(x)`, and `#popcnt(x)` count leading zeros, trailing zeros, and set 1-bits within
+the bit width of any integer up to 64 bits, returning `u32` (zero returns the type's bit width for
+`#clz`/`#ctz` and 0 for `#popcnt`). Each lowers to native bit-scan/bit-count instructions on
+x86-64, AArch64, and WebAssembly, with a branchless O(1) software fallback elsewhere.
 
 `#volatile_load(T, address)` reads a `T` at `address: usize` and
 `#volatile_store(T, address, value)` writes `value` as a `T` (a literal value is typed by `T`, as

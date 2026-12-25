@@ -584,7 +584,7 @@ bool ssa_intervals(SsaAlloc *a) {
 static bool ssa_two_address(const SsaValue *v) {
   switch (v->op) {
   case SO_ADD: case SO_SUB: case SO_ADDO: case SO_SUBO: case SO_MUL: case SO_AND: case SO_OR: case SO_XOR: case SO_SHL: case SO_SHR:
-  case SO_SAR: case SO_NEG: case SO_NOT: case SO_BSWAP: case SO_EXT: case SO_LEA:
+  case SO_SAR: case SO_NEG: case SO_NOT: case SO_BSWAP: case SO_BITOP: case SO_EXT: case SO_LEA:
   case SO_FADD: case SO_FSUB: case SO_FMUL: case SO_FDIV: case SO_FNEG: return !v->dead;
   case SO_VOP: return !v->dead && v->cls == SC_V128;
   default: return false;
@@ -721,7 +721,7 @@ void ssa_hints(SsaAlloc *a) {
         }
         break;
       case SO_ADD: case SO_SUB: case SO_MUL: case SO_AND: case SO_OR: case SO_XOR: case SO_SHL: case SO_SHR:
-      case SO_SAR: case SO_NEG: case SO_NOT: case SO_BSWAP: case SO_EXT: case SO_ADDO: case SO_SUBO: case SO_FADD: case SO_FSUB:
+      case SO_SAR: case SO_NEG: case SO_NOT: case SO_BSWAP: case SO_BITOP: case SO_EXT: case SO_ADDO: case SO_SUBO: case SO_FADD: case SO_FSUB:
       case SO_FMUL: case SO_FDIV: case SO_FNEG: case SO_MATH: case SO_LEA: case SO_VPAIR: case SO_VPACK: case SO_VOP:
         if (live[id].hint == -1 && (v->op != SO_VOP || v->cls == SC_V128)) {
           if (v->a >= 0 && s->values[v->a].op != SO_CONST && s->values[v->a].op != SO_FRAME &&

@@ -114,7 +114,7 @@ behavior (std, vendor) is not language and is documented with each module.
     `#if`, `#for`, `#case`, `#slice`, `#init`,
     `#take`, `#alloc`, `#try_alloc`, `#clear`, `#clone`, `#push`, `#pop`, `#delete`, `#swap_delete`, `#soa`, `#reserve`, `#upsert`,
     `#tie`, `#race_sync`, `#assert`, `#panic`, `#max`, `#min`, `#load`,
-    `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`,
+    `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#clz`, `#ctz`, `#popcnt`,
     `#simd_min`, `#simd_max`, `#simd_abs`, `#simd_select`, `#simd_shuffle`,
     `#simd_eq`, `#simd_lt`, `#simd_le`,
     `#simd_movemask`, `#simd_hadd`, `#simd_hmin`, `#simd_hmax` where hardware has the

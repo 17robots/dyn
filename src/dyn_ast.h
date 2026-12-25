@@ -292,7 +292,7 @@ typedef struct {
   bool has_default;
   DynExprId default_value;
   uint32_t meta_start, meta_count;
-  uint32_t source_alias; /* UINT32_MAX unless declared via a transparent alias with #meta */
+  uint32_t source_alias; /* 0 unless declared via a transparent alias with #meta (1-based: alias_id + 1) */
 } DynAstField;
 typedef struct {
   DynSpan span, name;

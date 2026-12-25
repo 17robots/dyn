@@ -1262,95 +1262,95 @@ pub fn close(conn: *Conn) {
   net.connection_close(&conn.tcp)
 }
 
-fn pg_decode_field(at: usize, type_id: u64, value: str) !io.IoErr {
-  if type_id == #typeof(str).id {
-    #cast(*str, at).* = value
-    return
-  }
-  if type_id == #typeof([]const u8).id {
-    #cast(*[]const u8, at).* = #cast([]const u8, value)
-    return
-  }
-  if type_id == #typeof(bool).id {
-    if value == "t" || value == "true" || value == "1" {
-      #cast(*bool, at).* = true
-      return
+// Field metadata tags for postgres.decode_rows / query_rows / query_one:
+//   struct User {
+//     id: i64 #meta(postgres.Col{ name: "user_id" }),
+//     cached: i32 #meta(postgres.Skip),
+//   }
+pub struct Skip {}
+pub struct Col { name: str }
+
+fn pg_decode_typed<F>(dst: *F, value: str) !io.IoErr {
+  case F {
+    str => { dst.* = value }
+    []const u8 => { dst.* = #cast([]const u8, value) }
+    bool => {
+      if value == "t" || value == "true" || value == "1" {
+        dst.* = true
+        return
+      }
+      if value == "f" || value == "false" || value == "0" {
+        dst.* = false
+        return
+      }
+      fail .InvalidInput
     }
-    if value == "f" || value == "false" || value == "0" {
-      #cast(*bool, at).* = false
-      return
+    i64 => { dst.* = parse.value<i64>(value) catch { fail .InvalidInput } }
+    i32 => { dst.* = parse.value<i32>(value) catch { fail .InvalidInput } }
+    i16 => { dst.* = parse.value<i16>(value) catch { fail .InvalidInput } }
+    i8 => { dst.* = parse.value<i8>(value) catch { fail .InvalidInput } }
+    isize => { dst.* = parse.value<isize>(value) catch { fail .InvalidInput } }
+    u64 => { dst.* = parse.value<u64>(value) catch { fail .InvalidInput } }
+    u32 => { dst.* = parse.value<u32>(value) catch { fail .InvalidInput } }
+    u16 => { dst.* = parse.value<u16>(value) catch { fail .InvalidInput } }
+    u8 => { dst.* = parse.value<u8>(value) catch { fail .InvalidInput } }
+    usize => { dst.* = parse.value<usize>(value) catch { fail .InvalidInput } }
+    f64 => { dst.* = parse.value<f64>(value) catch { fail .InvalidInput } }
+    f32 => { dst.* = parse.value<f32>(value) catch { fail .InvalidInput } }
+    _ => {
+      #if #typeof(F).kind == TypeKind.Enum {
+        matched := false
+        #for v in #typeof(F).variants {
+          #if v.type_id == 0 {
+            if !matched && value == #cast(str, v.name) {
+              dst.* = F.(v)
+              matched = true
+            }
+          }
+        }
+        if !matched { fail .InvalidInput }
+      } else {
+        fail .Unsupported
+      }
     }
-    fail .InvalidInput
   }
-  if type_id == #typeof(i64).id {
-    #cast(*i64, at).* = parse.value<i64>(value) catch { fail .InvalidInput }
-    return
-  }
-  if type_id == #typeof(i32).id {
-    #cast(*i32, at).* = parse.value<i32>(value) catch { fail .InvalidInput }
-    return
-  }
-  if type_id == #typeof(i16).id {
-    #cast(*i16, at).* = parse.value<i16>(value) catch { fail .InvalidInput }
-    return
-  }
-  if type_id == #typeof(u64).id {
-    #cast(*u64, at).* = parse.value<u64>(value) catch { fail .InvalidInput }
-    return
-  }
-  if type_id == #typeof(u32).id {
-    #cast(*u32, at).* = parse.value<u32>(value) catch { fail .InvalidInput }
-    return
-  }
-  if type_id == #typeof(usize).id {
-    #cast(*usize, at).* = parse.value<usize>(value) catch { fail .InvalidInput }
-    return
-  }
-  if type_id == #typeof(f64).id {
-    #cast(*f64, at).* = parse.value<f64>(value) catch { fail .InvalidInput }
-    return
-  }
-  if type_id == #typeof(f32).id {
-    #cast(*f32, at).* = parse.value<f32>(value) catch { fail .InvalidInput }
-    return
-  }
-  fail .Unsupported
 }
 
 // Decodes rows of res into a slice of structs T by matching column names to
-// struct field names. NULL columns leave fields at T's defaults.
-pub fn decode_rows<T: struct>(res: *const QueryResult) []T!io.IoErr in region out {
+// struct field names (or #meta(postgres.Col{ name: "..." }), skipping fields
+// with #meta(postgres.Skip)). NULL columns leave fields at T's defaults.
+pub fn decode_rows<T: struct>(res: *const QueryResult) []T!io.IoErr in region {
   if res.has_error { fail .InvalidInput }
-  info := #typeof(T)
   decoded := #alloc([]T, res.rows.len)
   if res.rows.len == 0 { return decoded }
-  // Precompute column -> struct field offset/type mapping once for all rows.
-  region scratch {
-    col_offsets := #alloc([]usize, res.columns.len)
-    col_types := #alloc([]u64, res.columns.len)
-    col_matched := #alloc([]bool, res.columns.len)
-    for col_idx in 0..res.columns.len {
-      col_name := res.columns[col_idx].name
-      for member in info.fields {
-        if bytes.equal(member.name, #cast([]const u8, col_name)) {
-          col_offsets[col_idx] = #cast(usize, member.value)
-          col_types[col_idx] = member.type_id
-          col_matched[col_idx] = true
+  for r in 0..res.rows.len {
+    #init(&decoded[r])
+  }
+  #for f in #typeof(T).fields {
+    #if !#meta(f, Skip) {
+      col_name: str
+      #if #meta(f, Col) {
+        col_name = #metaof(f, Col).name
+      } else {
+        col_name = #cast(str, f.name)
+      }
+      col_idx := res.columns.len
+      for c in 0..res.columns.len {
+        if res.columns[c].name == col_name {
+          col_idx = c
           break
         }
       }
-    }
-    for r in 0..res.rows.len {
-      #init(&decoded[r])
-      row := res.rows[r]
-      base := #cast(usize, &decoded[r])
-      limit := res.columns.len
-      if row.fields.len < limit { limit = row.fields.len }
-      for col_idx in 0..limit {
-        if !col_matched[col_idx] { continue }
-        field := row.fields[col_idx]
-        if field.is_null { continue }
-        try pg_decode_field(base + col_offsets[col_idx], col_types[col_idx], field.value)
+      if col_idx < res.columns.len {
+        for r in 0..res.rows.len {
+          row := res.rows[r]
+          if col_idx < row.fields.len {
+            field := row.fields[col_idx]
+            if !field.is_null {
+              try pg_decode_typed(&decoded[r].(f), field.value)
+            }
+          }
+        }
       }
     }
   }

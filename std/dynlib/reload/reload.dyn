@@ -46,31 +46,75 @@ fn fnv1a_u64(seed: u64, v: u64) u64 {
   return h
 }
 
-// Deterministic compile-time-derived ABI layout fingerprint for a shared state
-// struct T. Compare the host's abi_hash<State>() against the guest module's
-// exported abi_hash<State>() on reload to reject incompatible struct changes.
-pub fn abi_hash<T>() u64 {
+fn abi_hash_shallow<T>(seed: u64) u64 {
   info := #typeof(T)
-  h: u64 = 14695981039346656037
+  h := fnv1a_u64(seed, #cast(u64, info.kind))
   h = fnv1a_u64(h, #cast(u64, info.size))
   h = fnv1a_u64(h, #cast(u64, info.alignment))
+  h = fnv1a_u64(h, #cast(u64, info.length))
   h = fnv1a_u64(h, #cast(u64, info.fields.len))
   h = fnv1a_u64(h, #cast(u64, info.variants.len))
-  for i in 0..info.fields.len {
-    f := info.fields[i]
-    h = fnv1a_bytes(h, f.name)
-    h = fnv1a_u64(h, f.value)
-    end := #cast(u64, info.size)
-    if i + 1 < info.fields.len {
-      end = info.fields[i + 1].value
-    }
-    h = fnv1a_u64(h, end - f.value)
-  }
-  for v in info.variants {
-    h = fnv1a_bytes(h, v.name)
-    h = fnv1a_u64(h, v.value)
+  if info.signed {
+    h = fnv1a_u64(h, 1)
+  } else {
+    h = fnv1a_u64(h, 0)
   }
   return h
+}
+
+fn abi_hash_ptr_elem<E>(seed: u64, _sample: *const E) u64 {
+  return abi_hash_shallow<E>(seed)
+}
+
+fn abi_hash_slice_elem<E>(seed: u64, _sample: []const E) u64 {
+  return abi_hash_shallow<E>(seed)
+}
+
+fn abi_hash_val_ptr<U>(seed: u64, _sample: *const U) u64 {
+  return abi_hash_into<U>(seed)
+}
+
+fn abi_hash_into<T>(seed: u64) u64 {
+  h := abi_hash_shallow<T>(seed)
+  #if #typeof(T).kind == TypeKind.Struct {
+    sample: T
+    #for f in #typeof(T).fields {
+      h = fnv1a_bytes(h, f.name)
+      h = fnv1a_u64(h, f.value)
+      h = abi_hash_val_ptr(h, &sample.(f))
+    }
+  } else #if #typeof(T).kind == TypeKind.Array {
+    #if #typeof(T).length > 0 {
+      sample: T
+      h = abi_hash_val_ptr(h, &sample[0])
+    }
+  } else #if #typeof(T).kind == TypeKind.Slice {
+    sample: T
+    h = abi_hash_slice_elem(h, sample)
+  } else #if #typeof(T).kind == TypeKind.Pointer {
+    sample: T
+    h = abi_hash_ptr_elem(h, sample)
+  } else #if #typeof(T).kind == TypeKind.Enum {
+    #for v in #typeof(T).variants {
+      h = fnv1a_bytes(h, v.name)
+      h = fnv1a_u64(h, v.value)
+      if v.type_id != 0 {
+        h = fnv1a_u64(h, 1)
+      } else {
+        h = fnv1a_u64(h, 0)
+      }
+    }
+  }
+  return h
+}
+
+// Deterministic compile-time-derived recursive ABI layout fingerprint for a
+// shared state type T. Hashes sizes, alignments, signedness, field names and
+// offsets, nested value structs/arrays, enum variants, and shallow pointee/
+// slice element layouts. Compare host abi_hash<State>() against guest
+// abi_hash<State>() on reload to reject incompatible ABI changes.
+pub fn abi_hash<T>() u64 {
+  return abi_hash_into<T>(14695981039346656037)
 }
 
 fn dupe_bytes(text: str) []u8 in region {

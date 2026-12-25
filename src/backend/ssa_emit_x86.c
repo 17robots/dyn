@@ -2802,6 +2802,32 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
     CODE(0x0f, (uint8_t)(0xc8 + (d & 7)));
     ssa_put(e, v, d);
     return;
+  case SO_BITOP: {
+    uint32_t kind = (uint32_t)ssa_aux(s, v);
+    unsigned bw = (unsigned)ssa_aux2(s, v);
+    bool is64 = bw == 64;
+    d = ssa_target(e, v);
+    unsigned src = ssa_get(e, v->a, X_R10);
+    if (bw < 32) {
+      ssa_extend_register(ctx, X_R10, src, bw, false);
+      src = X_R10;
+    }
+    if (kind == DYN_MATH_INTRINSIC_CLZ) {
+      x86_reg_op(ctx, -1, is64, OP2(0x0f, 0xbd), d, src, false);        /* bsr d, src */
+      x86_move_immediate(ctx, X_R11, (uint64_t)(2u * bw - 1u));         /* mov r11d, 2*W-1 */
+      x86_reg_op(ctx, -1, false, OP2(0x0f, 0x44), d, X_R11, false);     /* cmovz d32, r11d */
+      x86_reg_op(ctx, -1, false, OP1(0x83), 6, d, false);               /* xor d32, W-1 */
+      byte(ctx, (uint8_t)(bw - 1u));
+    } else if (kind == DYN_MATH_INTRINSIC_CTZ) {
+      x86_reg_op(ctx, -1, is64, OP2(0x0f, 0xbc), d, src, false);        /* bsf d, src */
+      x86_move_immediate(ctx, X_R11, (uint64_t)bw);                     /* mov r11d, W */
+      x86_reg_op(ctx, -1, false, OP2(0x0f, 0x44), d, X_R11, false);     /* cmovz d32, r11d */
+    } else {
+      x86_reg_op(ctx, 0xf3, is64, OP2(0x0f, 0xb8), d, src, false);      /* popcnt d, src */
+    }
+    ssa_put(e, v, d);
+    return;
+  }
   case SO_EXT:
     d = ssa_target(e, v);
     ssa_extend_register(ctx, d, ssa_get(e, v->a, d), (unsigned)ssa_aux(s, v), ssa_aux2(s, v) != 0);
@@ -3572,7 +3598,7 @@ typedef struct {
 static bool ssa_early_pure(uint8_t op) {
   switch (op) {
   case SO_CONST: case SO_PARAM: case SO_PHI: case SO_COPY: case SO_ADD: case SO_SUB: case SO_MUL: case SO_AND:
-  case SO_OR: case SO_XOR: case SO_SHL: case SO_SHR: case SO_SAR: case SO_NEG: case SO_NOT: case SO_BSWAP: case SO_EXT: case SO_CMP:
+  case SO_OR: case SO_XOR: case SO_SHL: case SO_SHR: case SO_SAR: case SO_NEG: case SO_NOT: case SO_BSWAP: case SO_BITOP: case SO_EXT: case SO_CMP:
   case SO_FCMP: case SO_FADD: case SO_FSUB: case SO_FMUL: case SO_FDIV: case SO_FNEG: case SO_ITOF: case SO_FCVT:
   case SO_BITS: case SO_SYMBOL: case SO_FRAME: case SO_LEA: case SO_SELECT: case SO_MULH: case SO_LOAD: return true;
   default: return false;

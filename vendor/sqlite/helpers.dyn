@@ -168,3 +168,103 @@ pub fn transaction<R>(database: Database, rows: []R, write: fn(*R)) !io.IoErr {
   }
   try commit(database)
 }
+
+extern fn sqlite_column_name "sqlite3_column_name"(statement: rawptr, index: i32) c.string
+
+// Field metadata tags for sqlite.scan_row / sqlite.query_all:
+//   struct User {
+//     id: i64 #meta(sqlite.Col{ name: "user_id" }),
+//     cached: i32 #meta(sqlite.Skip),
+//   }
+pub struct Skip {}
+pub struct Col { name: str }
+
+// Returns the SQLite column name for index on the active statement, or "" if
+// out of range.
+pub fn column_name(statement: *const Statement, index: usize) str {
+  if statement == nil || statement.handle == nil || index >= statement.columns {
+    return ""
+  }
+  raw := sqlite_column_name(statement.handle, native_index(index))
+  if raw == nil { return "" }
+  return #cast(str, c.bytes_from_string(raw, 4096) catch "")
+}
+
+fn scan_field_typed<F>(statement: *const Statement, index: usize, dst: *F) !io.IoErr in region {
+  kind := sqlite_column_type(statement.handle, native_index(index))
+  if kind == 5 { return } // SQLITE_NULL keeps T's default value
+  case F {
+    str => { dst.* = text_str(statement, index) }
+    []const u8 => { dst.* = text(statement, index) }
+    bool => { dst.* = sqlite_column_integer(statement.handle, native_index(index)) != 0 }
+    i64 => { dst.* = sqlite_column_integer(statement.handle, native_index(index)) }
+    i32 => { dst.* = #cast(i32, sqlite_column_integer(statement.handle, native_index(index))) }
+    i16 => { dst.* = #cast(i16, sqlite_column_integer(statement.handle, native_index(index))) }
+    i8 => { dst.* = #cast(i8, sqlite_column_integer(statement.handle, native_index(index))) }
+    isize => { dst.* = #cast(isize, sqlite_column_integer(statement.handle, native_index(index))) }
+    u64 => { dst.* = #cast(u64, sqlite_column_integer(statement.handle, native_index(index))) }
+    u32 => { dst.* = #cast(u32, sqlite_column_integer(statement.handle, native_index(index))) }
+    u16 => { dst.* = #cast(u16, sqlite_column_integer(statement.handle, native_index(index))) }
+    u8 => { dst.* = #cast(u8, sqlite_column_integer(statement.handle, native_index(index))) }
+    usize => { dst.* = #cast(usize, sqlite_column_integer(statement.handle, native_index(index))) }
+    f64 => { dst.* = sqlite_column_float(statement.handle, native_index(index)) }
+    f32 => { dst.* = #cast(f32, sqlite_column_float(statement.handle, native_index(index))) }
+    _ => {
+      #if #typeof(F).kind == TypeKind.Enum {
+        raw := borrowed_str(statement, index)
+        matched := false
+        #for v in #typeof(F).variants {
+          #if v.type_id == 0 {
+            if !matched && raw == #cast(str, v.name) {
+              dst.* = F.(v)
+              matched = true
+            }
+          }
+        }
+        if !matched { fail .InvalidInput }
+      } else {
+        fail .Unsupported
+      }
+    }
+  }
+}
+
+// Decodes the current SQLite row into a struct T by matching SQL column names
+// to field names (or #meta(sqlite.Col{ name: "..." }), skipping #meta(sqlite.Skip)).
+// SQL NULL columns preserve T's zero/default field values.
+pub fn scan_row<T: struct>(statement: *const Statement) T!io.IoErr in region {
+  if statement == nil || statement.handle == nil || statement.state != .Row {
+    fail .InvalidInput
+  }
+  result: T
+  #for f in #typeof(T).fields {
+    #if !#meta(f, Skip) {
+      col_name: str
+      #if #meta(f, Col) {
+        col_name = #metaof(f, Col).name
+      } else {
+        col_name = #cast(str, f.name)
+      }
+      for col_idx in 0..statement.columns {
+        if column_name(statement, col_idx) == col_name {
+          try scan_field_typed(statement, col_idx, &result.(f))
+          break
+        }
+      }
+    }
+  }
+  return result
+}
+
+// Binds values, steps through all result rows, and decodes each row into T.
+pub fn query_all<T: struct>(statement: *Statement, values: ...any) []T!io.IoErr in region {
+  done(statement)
+  defer done(statement)
+  try bind_list(statement, values)
+  out: [..]T
+  for try step(statement) == .Row {
+    row := try scan_row<T>(statement)
+    #push(&out, row)
+  }
+  return out[..]
+}

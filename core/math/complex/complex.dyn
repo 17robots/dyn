@@ -1,0 +1,113 @@
+// Complex numbers (Complex32, Complex64) and in-place radix-2 Cooley-Tukey FFT
+// for audio DSP, signal processing, and scientific computing. Zero allocation.
+
+use math "core/math"
+
+pub struct Complex32 {
+  re: f32,
+  im: f32,
+}
+
+pub struct Complex64 {
+  re: f64,
+  im: f64,
+}
+
+pub fn c32(re, im: f32) Complex32 { return Complex32{ re: re, im: im } }
+pub fn c64(re, im: f64) Complex64 { return Complex64{ re: re, im: im } }
+
+pub fn add32(a, b: Complex32) Complex32 { return Complex32{ re: a.re + b.re, im: a.im + b.im } }
+pub fn sub32(a, b: Complex32) Complex32 { return Complex32{ re: a.re - b.re, im: a.im - b.im } }
+pub fn mul32(a, b: Complex32) Complex32 {
+  return Complex32{ re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re }
+}
+pub fn conj32(a: Complex32) Complex32 { return Complex32{ re: a.re, im: -a.im } }
+pub fn abs32(a: Complex32) f32 {
+  r := #cast(f64, a.re)
+  i := #cast(f64, a.im)
+  return #cast(f32, math.sqrt(r * r + i * i))
+}
+
+pub fn add(a, b: Complex64) Complex64 { return Complex64{ re: a.re + b.re, im: a.im + b.im } }
+pub fn sub(a, b: Complex64) Complex64 { return Complex64{ re: a.re - b.re, im: a.im - b.im } }
+pub fn mul(a, b: Complex64) Complex64 {
+  return Complex64{ re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re }
+}
+pub fn div(a, b: Complex64) Complex64 {
+  denom := b.re * b.re + b.im * b.im
+  return Complex64{
+    re: (a.re * b.re + a.im * b.im) / denom,
+    im: (a.im * b.re - a.re * b.im) / denom,
+  }
+}
+pub fn scale(a: Complex64, s: f64) Complex64 { return Complex64{ re: a.re * s, im: a.im * s } }
+pub fn conj(a: Complex64) Complex64 { return Complex64{ re: a.re, im: -a.im } }
+pub fn abs(a: Complex64) f64 { return math.sqrt(a.re * a.re + a.im * a.im) }
+pub fn arg(a: Complex64) f64 { return math.atan2(a.im, a.re) }
+pub fn from_polar(r, theta: f64) Complex64 {
+  return Complex64{ re: r * math.cos(theta), im: r * math.sin(theta) }
+}
+pub fn exp(a: Complex64) Complex64 {
+  er := math.exp(a.re)
+  return Complex64{ re: er * math.cos(a.im), im: er * math.sin(a.im) }
+}
+
+fn fft_impl(buf: []Complex64, inverse: bool) {
+  n := buf.len
+  if n <= 1 { return }
+  if (n & (n - 1)) != 0 {
+    #panic("complex.fft: buffer length must be a power of two")
+  }
+  // Bit-reversal permutation
+  j: usize = 0
+  for i in 1..n {
+    bit := n >> 1
+    for (j & bit) != 0 {
+      j ^= bit
+      bit >>= 1
+    }
+    j ^= bit
+    if i < j {
+      tmp := buf[i]
+      buf[i] = buf[j]
+      buf[j] = tmp
+    }
+  }
+  sign := -1.0
+  if inverse { sign = 1.0 }
+  step: usize = 2
+  for step <= n {
+    half := step >> 1
+    angle := sign * math.Tau / #cast(f64, step)
+    w_step := Complex64{ re: math.cos(angle), im: math.sin(angle) }
+    base: usize = 0
+    for base < n {
+      w := Complex64{ re: 1.0, im: 0.0 }
+      for k in 0..half {
+        u := buf[base + k]
+        t := mul(w, buf[base + k + half])
+        buf[base + k] = add(u, t)
+        buf[base + k + half] = sub(u, t)
+        w = mul(w, w_step)
+      }
+      base += step
+    }
+    step <<= 1
+  }
+  if inverse {
+    inv_n := 1.0 / #cast(f64, n)
+    for i in 0..n {
+      buf[i] = scale(buf[i], inv_n)
+    }
+  }
+}
+
+// In-place forward radix-2 FFT. buf.len must be a power of two (or 0/1).
+pub fn fft(buf: []Complex64) {
+  fft_impl(buf, false)
+}
+
+// In-place inverse radix-2 FFT (normalized by 1/N). buf.len must be a power of two.
+pub fn ifft(buf: []Complex64) {
+  fft_impl(buf, true)
+}

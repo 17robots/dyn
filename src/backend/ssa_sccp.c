@@ -103,7 +103,7 @@ static void sccp_eval_val(Sccp *st, uint32_t b, uint32_t id) {
     return;
   }
   /* Unary integer ops */
-  if (v->op == SO_NEG || v->op == SO_NOT || v->op == SO_BSWAP || v->op == SO_EXT) {
+  if (v->op == SO_NEG || v->op == SO_NOT || v->op == SO_BSWAP || v->op == SO_BITOP || v->op == SO_EXT) {
     if (v->a < 0 || (uint32_t)v->a >= st->vc) { sccp_set(st, id, SCCP_OVERDEF, 0); return; }
     uint8_t la = st->lat[v->a];
     if (la == SCCP_TOP) return;
@@ -112,7 +112,14 @@ static void sccp_eval_val(Sccp *st, uint32_t b, uint32_t id) {
     if (v->op == SO_NEG) r = 0 - x;
     else if (v->op == SO_NOT) r = ~x;
     else if (v->op == SO_BSWAP) r = ssa_aux(s, v) == 64 ? __builtin_bswap64(x) : (uint64_t)__builtin_bswap32((uint32_t)x);
-    else r = ssa_extend(x, (unsigned)ssa_aux(s, v), ssa_aux2(s, v) != 0);
+    else if (v->op == SO_BITOP) {
+      uint32_t kind = (uint32_t)ssa_aux(s, v);
+      unsigned bw = (unsigned)ssa_aux2(s, v);
+      uint64_t mx = bw < 64 ? (x & ((UINT64_C(1) << bw) - 1)) : x;
+      if (kind == DYN_MATH_INTRINSIC_CLZ) r = mx ? (uint64_t)(__builtin_clzll(mx) - (64 - (int)bw)) : (uint64_t)bw;
+      else if (kind == DYN_MATH_INTRINSIC_CTZ) r = mx ? (uint64_t)__builtin_ctzll(mx) : (uint64_t)bw;
+      else r = (uint64_t)__builtin_popcountll(mx);
+    } else r = ssa_extend(x, (unsigned)ssa_aux(s, v), ssa_aux2(s, v) != 0);
     sccp_set(st, id, SCCP_CONST, r);
     return;
   }

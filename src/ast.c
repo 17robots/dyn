@@ -2174,10 +2174,11 @@ static bool lower_declarations(DynSpan root, const DynSource *s, DynAstProgram *
     return false;
   }
   ast_compact_lower_function_bodies(s, a, errors, owner_key, &functions, lazy);
-  /* Release syntax snapshots not needed by generic templates or constant extents
-     before sema runs: non-generic files need no syntax tree after body lowering. */
+  /* Release syntax snapshots not needed by generic templates, deferred comptime
+     statements, or constant extents before sema runs: files without any of those
+     need no syntax tree after body lowering. */
   if (a->compact_declarations) {
-    size_t retain_cap = a->generic_count;
+    size_t retain_cap = a->generic_count + a->comptime_node_count;
     for (size_t i = 0; i < a->struct_count; ++i)
       if (a->structs[i].is_template && a->structs[i].template_node.snapshot) ++retain_cap;
     for (size_t i = 0; i < a->enum_count; ++i)
@@ -2189,6 +2190,11 @@ static bool lower_declarations(DynSpan root, const DynSource *s, DynAstProgram *
       } else {
         for (size_t i = 0; i < a->generic_count; ++i) {
           ExpSnapshot *snap = a->generics[i].compact_node.snapshot;
+          if (snap && exp_snapshot_retain(snap))
+            a->compact_bodies[a->compact_body_count++].snapshot = snap;
+        }
+        for (size_t i = 0; i < a->comptime_node_count; ++i) {
+          ExpSnapshot *snap = a->comptime_nodes[i].snapshot;
           if (snap && exp_snapshot_retain(snap))
             a->compact_bodies[a->compact_body_count++].snapshot = snap;
         }

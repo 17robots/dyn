@@ -170,7 +170,11 @@ typedef enum {
   DYN_MATH_INTRINSIC_SIMD_HADD,
   DYN_MATH_INTRINSIC_SIMD_HMIN,
   DYN_MATH_INTRINSIC_SIMD_HMAX,
-  DYN_MATH_INTRINSIC_SIMD_DOT
+  DYN_MATH_INTRINSIC_SIMD_DOT,
+  /* Hardware integer bit-scan / bit-count builtins (#clz, #ctz, #popcnt). */
+  DYN_MATH_INTRINSIC_CLZ,
+  DYN_MATH_INTRINSIC_CTZ,
+  DYN_MATH_INTRINSIC_POPCNT
 } DynMathIntrinsic;
 /* Private derived identity; never serialized in the public IR dump. */
 typedef struct {

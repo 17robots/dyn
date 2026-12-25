@@ -2313,6 +2313,30 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
     }
     return ssa_emit(s, SO_MATH, ssa_class(result), operands[0], operands[1], operands[2], kind, 0);
   }
+  if (callee && (callee->math_intrinsic == DYN_MATH_INTRINSIC_CLZ ||
+                 callee->math_intrinsic == DYN_MATH_INTRINSIC_CTZ ||
+                 callee->math_intrinsic == DYN_MATH_INTRINSIC_POPCNT) &&
+      !ctx->rv64 && !ctx->rv32 && !ctx->t32 &&
+      !callee->variadic && callee->param_count == 1 && e->item_count == 1 &&
+      callee->param_start < ir->param_count && result == DYN_TYPE_U32) {
+    DynMathIntrinsic kind = callee->math_intrinsic;
+    bool hw_ok = kind != DYN_MATH_INTRINSIC_POPCNT || ctx->wasm ||
+                 (ctx->a64 && !ctx->no_float) || (!ctx->a64 && ctx->avx2);
+    if (hw_ok) {
+      DynType p0 = ir->params[callee->param_start].type;
+      unsigned bwidth = (p0 == DYN_TYPE_U8 || p0 == DYN_TYPE_I8) ? 8 :
+                        (p0 == DYN_TYPE_U16 || p0 == DYN_TYPE_I16) ? 16 :
+                        (p0 == DYN_TYPE_U32 || p0 == DYN_TYPE_I32) ? 32 :
+                        (p0 == DYN_TYPE_U64 || p0 == DYN_TYPE_I64) ? 64 :
+                        (p0 == DYN_TYPE_USIZE || p0 == DYN_TYPE_ISIZE) ? (ctx->wasm ? 32 : 64) : 0;
+      if (bwidth) {
+        int32_t op0 = ssa_expr(s, ir->items[e->item_start].expression, NULL, depth + 1);
+        int32_t res = ssa_emit(s, SO_BITOP, SC_INT, op0, -1, -1, (int64_t)kind, (int64_t)bwidth);
+        s->values[res].w32 = true;
+        return res;
+      }
+    }
+  }
   if (callee && callee->math_intrinsic >= DYN_MATH_INTRINSIC_SIMD_MIN &&
       callee->math_intrinsic <= DYN_MATH_INTRINSIC_SIMD_DOT &&
       !ctx->no_float && !ctx->rv64 && !ctx->rv32 && !ctx->t32 &&

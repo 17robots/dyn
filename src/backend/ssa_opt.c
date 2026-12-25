@@ -20,6 +20,7 @@ const SsaOpInfo ssa_op_info[SO_COUNT] = {
   [SO_NEG]          = {"neg",          SSA_OP_ARG_ABC,  SSA_OP_PURE | SSA_OP_CLONEABLE},
   [SO_NOT]          = {"not",          SSA_OP_ARG_ABC,  SSA_OP_PURE | SSA_OP_CLONEABLE},
   [SO_BSWAP]        = {"bswap",        SSA_OP_ARG_ABC,  SSA_OP_PURE | SSA_OP_CLONEABLE},
+  [SO_BITOP]        = {"bitop",        SSA_OP_ARG_ABC,  SSA_OP_PURE | SSA_OP_CLONEABLE},
   [SO_EXT]          = {"ext",          SSA_OP_ARG_ABC,  SSA_OP_PURE | SSA_OP_CLONEABLE},
   [SO_CMP]          = {"cmp",          SSA_OP_ARG_ABC,  SSA_OP_PURE | SSA_OP_CLONEABLE},
   [SO_FCMP]         = {"fcmp",         SSA_OP_ARG_ABC,  SSA_OP_PURE | SSA_OP_CLONEABLE},
@@ -2765,6 +2766,15 @@ bool ssa_fold(Ssa *s, const uint32_t *order, uint32_t n) {
       case SO_NEG: if (ca) { r = 0 - x; constant = true; } break;
       case SO_NOT: if (ca) { r = ~x; constant = true; } break;
       case SO_BSWAP: if (ca) { r = ssa_aux(s, v) == 64 ? __builtin_bswap64(x) : (uint64_t)__builtin_bswap32((uint32_t)x); constant = true; } break;
+      case SO_BITOP: if (ca) {
+        uint32_t kind = (uint32_t)ssa_aux(s, v);
+        unsigned bw = (unsigned)ssa_aux2(s, v);
+        uint64_t mx = bw < 64 ? (x & ((UINT64_C(1) << bw) - 1)) : x;
+        if (kind == DYN_MATH_INTRINSIC_CLZ) r = mx ? (uint64_t)(__builtin_clzll(mx) - (64 - (int)bw)) : (uint64_t)bw;
+        else if (kind == DYN_MATH_INTRINSIC_CTZ) r = mx ? (uint64_t)__builtin_ctzll(mx) : (uint64_t)bw;
+        else r = (uint64_t)__builtin_popcountll(mx);
+        constant = true;
+      } break;
       case SO_FNEG: {
         /* -constant is a constant with the sign bit flipped. */
         SsaValue *operand = v->a >= 0 ? &s->values[v->a] : NULL;

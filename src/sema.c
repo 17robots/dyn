@@ -3835,12 +3835,13 @@ static uint32_t sema_find_member_meta(Sema *sema, DynAstProgram *a, const SemaCo
         if (sema_underlying_type(a, a->metas[f->meta_start + i].type) == want)
           return f->meta_start + i;
     }
-    if (f->source_alias != UINT32_MAX && f->source_alias < a->alias_count) {
-      DynAstAlias *al = &a->aliases[f->source_alias];
+    if (f->source_alias > 0 && f->source_alias - 1 < a->alias_count) {
+      uint32_t aid = f->source_alias - 1;
+      DynAstAlias *al = &a->aliases[aid];
       if (al->meta_count && !al->metas_checked) {
         bool done = false;
         sema_ensure_metas_checked(sema, a, al->meta_start, al->meta_count, &done, s, errors);
-        al = &a->aliases[f->source_alias];
+        al = &a->aliases[aid];
         al->metas_checked = true;
       }
       for (uint32_t i = 0; i < al->meta_count; ++i)
@@ -9404,7 +9405,7 @@ static bool sema_case_v2(Sema *sema, DynAstProgram *a, DynAstStmt *st,
               a->locals[a->local_count++] =
                   (DynAstLocal){.name = arm->binding,
                                 .depth = sema->block_depth + 1,
-                                .type = DYN_TYPE_VOID,
+                                .type = DYN_TYPE_U8,
                                 .active = true,
                                 .used = true,
                                 .no_payload_binding = true,

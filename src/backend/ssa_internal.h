@@ -41,7 +41,7 @@ typedef enum {
   SO_ADD, SO_SUB, SO_MUL, SO_AND, SO_OR, SO_XOR, /* wrapping 64-bit */
   SO_SHL, SO_SHR, SO_SAR,                        /* count below 64 */
   SO_DIV, SO_REM,                                /* aux2: signed; checks done */
-  SO_NEG, SO_NOT, SO_BSWAP,
+  SO_NEG, SO_NOT, SO_BSWAP, SO_BITOP,
   SO_EXT,        /* a extended from aux bits; aux2: signed */
   SO_CMP,        /* 0 or 1: a cond b */
   SO_FCMP,       /* 0 or 1: float a op b; aux: DYN_OP_EQ.. offset */

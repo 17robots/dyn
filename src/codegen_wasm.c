@@ -2047,6 +2047,8 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   if (!g.fn_symbol || !g.fn_index || !g.fn_type || !g.captured || !g.captured_gen || !g.defers ||
       !g.loops)
     wasm_cg_allocation_failure();
+  for (size_t i = 0; i < nf; i++)
+    g.fn_symbol[i] = UINT32_MAX;
   for (size_t i = 0; i < ir->local_count; i++)
     g.localalias[i] = UINT32_MAX;
   bool browser = !strcmp(dyn_context_target(&source->context)->kernel, "browser");

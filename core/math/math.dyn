@@ -73,33 +73,15 @@ fn bits_of<T>(value: T) u64 {
 }
 
 pub fn count_ones<T>(value: T) u32 {
-  bits := bits_of(value)
-  count: u32 = 0
-  for bits != 0 {
-    bits &= bits - 1
-    count += 1
-  }
-  return count
+  return #popcnt(value)
 }
 // Zero bits above the highest set bit, within T's width.
 pub fn leading_zeros<T>(value: T) u32 {
-  bits := bits_of(value)
-  width := #cast(u32, #sizeof(T) * 8)
-  count: u32 = 0
-  for count < width && (bits & (#cast(u64, 1) << #cast(u64, width - 1 - count))) == 0 {
-    count += 1
-  }
-  return count
+  return #clz(value)
 }
 // Zero bits below the lowest set bit; T's width for zero.
 pub fn trailing_zeros<T>(value: T) u32 {
-  bits := bits_of(value)
-  width := #cast(u32, #sizeof(T) * 8)
-  count: u32 = 0
-  for count < width && (bits & (#cast(u64, 1) << #cast(u64, count))) == 0 {
-    count += 1
-  }
-  return count
+  return #ctz(value)
 }
 pub fn rotate_left<T>(value: T, amount: u32) T {
   width := #cast(u64, #sizeof(T) * 8)

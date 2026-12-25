@@ -1089,7 +1089,8 @@ static uint32_t parse(Parser *p, int minimum) {
     left = mark(p, parser_node(p, EXP_CALL, token.start, end, generic, (Token){0}), EXP_PRIMARY);
     primary = true;
   } else if (is(p, "#sqrt") || is(p, "#floor") || is(p, "#ceil") || is(p, "#trunc") || is(p, "#round") ||
-             is(p, "#fma") || is(p, "#simd_min") || is(p, "#simd_max") || is(p, "#simd_abs") ||
+             is(p, "#fma") || is(p, "#clz") || is(p, "#ctz") || is(p, "#popcnt") ||
+             is(p, "#simd_min") || is(p, "#simd_max") || is(p, "#simd_abs") ||
              is(p, "#simd_select") || is(p, "#simd_shuffle") ||
              is(p, "#simd_eq") || is(p, "#simd_lt") || is(p, "#simd_le") ||
              is(p, "#simd_movemask") || is(p, "#simd_hadd") ||
