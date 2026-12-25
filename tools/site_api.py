@@ -27,6 +27,26 @@ LAYERS = [
 # Curated, concise idiomatic examples for headline modules and modules without
 # standalone tests in the repository.
 CURATED_EXAMPLES = {
+    'core/math/linalg': '''use "core/math/linalg"
+use "std/console"
+
+fn main() {
+  a_data: [4]f32 = [1.0, 2.0, 3.0, 4.0]
+  b_data: [4]f32 = [5.0, 6.0, 7.0, 8.0]
+  c_data: [4]f32
+  a := linalg.mat_f32(a_data[..], 2, 2)
+  b := linalg.mat_f32(b_data[..], 2, 2)
+  c := linalg.mat_mut_f32(c_data[..], 2, 2)
+  linalg.gemm_f32(a, b, c) catch { #panic("gemm") }
+  console.println("c[0,0]={} c[1,1]={}", c_data[0], c_data[3])
+}''',
+    'core/math/stats': '''use "core/math/stats"
+use "std/console"
+
+fn main() {
+  xs: [5]f64 = [2.0, 4.0, 4.0, 4.0, 6.0]
+  console.println("mean={} stddev={}", stats.mean(xs[..]), stats.stddev(xs[..]))
+}''',
     'core/bytes': '''use "core/bytes"
 use "std/console"
 

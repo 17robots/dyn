@@ -6,6 +6,7 @@ verified by `tests/book.py`.
 
 ## Release 0.1.0-preview.92
 
+- **Comptime codecs & multi-domain SDK expansion (`core/`, `std/`, `vendor/`):** - Add 7 zero-reflection `#for`/`#meta` comptime codecs under `core/encoding/`: `cbor`, `msgpack`, `toml`, `csv`, `protobuf`, `binary`, and `xml`, and wire `core/net/grpc` framing/status to `protobuf.marshal<T>`/`unmarshal<T>`.
 - **Language & surface cleanup (`src/`, `runtime/`, `core/`, `tools/`):** - Remove `distinct type` (use a single-field `struct` / `nocopy struct`), `TypeInfo.underlying_id`, `f16` scalar type (use `u16` storage + explicit conversion), `packed struct` bitfields (`field: T : W`; use packed integer fields with explicit shifts/masks), `#reverse` (use condition loops), `#adopt` (use struct-owned `mem: region` with O(1) `#take` or `in out { #clone(...) }`), narrow/256-bit SIMD types (keeping the 10 standard 128-bit vector types), `small_pages` / `huge_pages` region options, and legacy no-op CLI flags (`--backend`, `--no-lto`, `--check-overflow`).
 - **Unified SSA backend across debug, release, and all targets (`src/backend/`):** - Replace `driver.c`'s parallel tree IR walker with a unified zero-phi, block-local fast debug SSA path (`ssa_debug_allocate`), deleting `allocation.inc`, `vector.inc`, and ~3,000+ lines of duplicate emitter code across 64-bit and 32-bit targets.
 - **Full-pipeline compiler speedups (`src/`):** - Table-driven `lex_cc` lexer fast paths (`parser.c`), parallelized AST `body_merge` (`ast_compact_declarations.inc`), O(1) open-addressed `ModuleInterface` declaration lookup (`module.c`), parallelized sema tie-inference iterations (`sema_ties.inc`), iterative `reachable_expression` (`ir_reachability.inc`), parallelized `scalar optimization` (`native_opt.c`), lifted thread-pool caps (`pool.c`), and a `sema_parallel.inc` rollback zero-length `memcpy` UB fix.
@@ -60,14 +61,14 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **171 modules** (3,799 public declarations in the [std index](../guide/std-index.md)), split into two layers:
+The SDK ships **182 modules** (4,258 public declarations in the [std index](../guide/std-index.md)), split into two layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |
-| `core/` | OS-free portable Dyn (works on bare metal and Wasm; allocating fns declare `in region`) | 119 |
+| `core/` | OS-free portable Dyn (works on bare metal and Wasm; allocating fns declare `in region`) | 130 |
 | `std/` | OS-backed (files, console, threads, fibers, sockets, TLS, DBs) | 52 |
 
-- **`core/`:** `core/arch`, `core/archive`, `core/audio`, `core/bufio`, `core/bytes`, `core/c`, `core/compress`, `core/container`, `core/crypto`, `core/embedded`, `core/encoding`, `core/enums`, `core/flags`, `core/fmt`, `core/font`, `core/grid`, `core/hash`, `core/html`, `core/image`, `core/io`, `core/log`, `core/math`, `core/net`, `core/observe`, `core/panic`, `core/parse`, `core/path`, `core/rand`, `core/reflect`, `core/semver`, `core/simd`, `core/slice`, `core/sort`, `core/strings`, `core/sync`, `core/text`, `core/ui`, `core/unicode`
+- **`core/`:** `core/arch`, `core/archive`, `core/audio`, `core/bufio`, `core/bytes`, `core/c`, `core/compress`, `core/container`, `core/control`, `core/crypto`, `core/embedded`, `core/encoding`, `core/enums`, `core/flags`, `core/fmt`, `core/font`, `core/grid`, `core/hash`, `core/html`, `core/image`, `core/io`, `core/log`, `core/math`, `core/net`, `core/observe`, `core/panic`, `core/parse`, `core/path`, `core/rand`, `core/reflect`, `core/semver`, `core/simd`, `core/slice`, `core/sort`, `core/strings`, `core/sync`, `core/text`, `core/ui`, `core/unicode`
 - **`std/`:** `std/browser`, `std/console`, `std/crypto`, `std/db`, `std/dynlib`, `std/event`, `std/fiber`, `std/font`, `std/fs`, `std/net`, `std/os`, `std/process`, `std/profile`, `std/sync`, `std/terminal`, `std/testing`, `std/thread`, `std/time`
 
 ## Verified Book sample outputs

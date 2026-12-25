@@ -57,6 +57,9 @@ constant built only from literals and other such constants, `const LIMIT := 64` 
 `const MASK := 1 << 12`, adapts to each use like a literal: it fits a `u8`, a `u64` or an `f64`
 where one is expected, a value that does not fit is an error at that use, and with no expected
 type it is `i32`. A constant with an explicit type, `const LIMIT: u8 = 64`, has that type.
+`const` initializers and `#assert` also evaluate bounded calls to pure Dyn functions at compile time
+(covering scalars, fixed arrays, structs, enums, loops, and branches, with no pointers, regions,
+mutable globals, or I/O) for lookup tables and derived constants.
 Fixed-array lengths accept integer literals, integer constants, parentheses, and
 nonnegative integer arithmetic. Runtime values and calls are not allowed in array
 lengths. See [memory patterns](memory-patterns.md) for supported
@@ -70,7 +73,9 @@ functions that allocate in the caller's active `region`); omitted result means `
 value is a code pointer, so there is no `*`; `*fn(...)` is a pointer to a function value.
 Parameters may be named for documentation, as in `fn(target: *Entity, damage: i32) bool`; the
 names do not affect the type. A function's name is its value: write `step: fn(u64) u64 = keeper`;
-`&keeper` is an error. Function pointers may be copied, stored in aggregates, and called with
+`&keeper` is an error. Non-capturing inline function literals (`fn(a: i32, b: i32) bool { return a < b }`,
+optionally with `in region`) produce plain function values with zero allocation and cannot capture
+enclosing locals. Function pointers may be copied, stored in aggregates, and called with
 ordinary call syntax. Signature mismatches are errors, and calling `nil` traps at runtime.
 
 Foreign declarations use `extern fn local_name "link_symbol"(parameters) Result` and have no
@@ -140,7 +145,7 @@ only in the result or the body, the call writes the arguments: `pool.make<Enemy>
 
 Each distinct set of type arguments makes one instance, and the compiler checks each instance's
 body as ordinary code: a body that is invalid for a type is an error at the call that created the
-instance. There are no traits, interfaces, operator overloading, or general compile-time execution,
+instance. There are no traits, interfaces, operator overloading, or macros,
 and types are inferred only from arguments, never from the expected result, with one exception
 below. The [generics design](../internals/generics-design.md) records the rules and what is
 deliberately left out.
@@ -739,7 +744,7 @@ algorithms belong in libraries.
 - Conversion: `#cast(Type, value)` and `#bitcast(Type, value)`.
 - Arithmetic that wraps on purpose: `#wrapping(expr)`.
 - Layout and reflection: `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#meta`, `#metaof`, and `#variants`.
-- Compile-time expansion (no interpreter): `#if`, `#for`, and `#case` (branch on compile-time `bool` conditions including `#meta(x, Tag)` and `#target(...)`, unroll constant ranges / `#typeof(T).fields` / `#typeof(E).variants` / `#variants(E)` / constant arrays with `x.(f)` and `E.(v)` / `.(v)`, and specialize enum `case` payload arms per variant into an O(1) jump table).
+- Compile-time expansion: `#if`, `#for`, and `#case` (branch on compile-time `bool` conditions including `#meta(x, Tag)` and `#target(...)`, unroll constant ranges / `#typeof(T).fields` / `#typeof(E).variants` / `#variants(E)` / constant arrays with `x.(f)` and `E.(v)` / `.(v)`, and specialize enum `case` payload arms per variant into an O(1) jump table).
 - Integer limits: `#max` and `#min`.
 - Representation and pointers: `#slice` and `#init`.
 - Ownership: `#take(&value)` moves a `nocopy` value out and leaves `value` fresh.

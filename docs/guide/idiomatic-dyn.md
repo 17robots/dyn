@@ -180,9 +180,11 @@ fn sum(values: ...usize) usize {
 Use `...any` only when heterogeneous values are genuinely useful. Values in an `any` pack are
 borrowed; inspect them with an exhaustive type `case` and do not retain them.
 
-Dyn has no closures. A function value that needs outside state takes it as a context pointer, and
-the API that calls it passes the pointer through: `sort.sort_by_ctx` sorts by a `less` that also
-receives `*C`, here the scores that the indices name.
+Dyn has no closures. For stateless callbacks, comparators, or custom `map` key hooks, you can write
+a non-capturing inline function literal (`fn(a: i32, b: i32) bool { return a < b }`) which compiles
+to an ordinary function pointer with no hidden allocation. A function value that needs outside state
+takes it explicitly as a context pointer, and the API that calls it passes the pointer through:
+`sort.sort_by_ctx` sorts by a `less` that also receives `*C`, here the scores that the indices name.
 
 ```dyn
 use "core/sort"
@@ -204,8 +206,10 @@ module's way (parentheses `T!(A | B)` are optional). Small `T!E` values (<= 24 b
 targets) return in registers, with no heap allocation and no unwinding. `try` passes a failure up,
 running `defer` and `errdefer` on the way; `catch` handles it where the program knows what to do.
 `core/io`, `std/fs` and `std/process` fail with `io.IoErr`, and printing one gives its meaning
-("not found"). The error does not carry the path, so the code that catches it names what it was
-working on:
+("not found"). Plain `io.IoErr` values stay compact without carrying a heap-allocated message; when
+a caller wants structured operation/subject/OS-code diagnostics, the `core/io.ErrorContext` helpers
+(and `*_with_context` variants across `std/fs`, `std/net`, `std/db`, and `vendor/sqlite`) capture it
+explicitly, or the code that catches the error names what it was working on:
 
 ```dyn
 fn copy(path: str, copy_path: str) !io.IoErr in region {

@@ -99,10 +99,11 @@ fn main() {
 }
 ```
 
-- **Key types:** integers, enums, `bool`, pointers, `str`, and structs or arrays of them with no
-  padding bytes (`#typeof(K).unique_bytes`, such as `struct Point { x: i32, y: i32 }`) work out of
-  the box. `str` keys are cloned into the map's region when inserted so temporary key buffers can
-  be reused safely. For any other key type, supply custom hash and equality functions in the type:
+- **Key types:** integers, enums, `bool`, pointers, `str`, and plain structs or fixed arrays of
+  hashable fields work out of the box—including structs with padding bytes (hashed and compared
+  field-by-field so padding never affects lookup). `str` keys are cloned into the map's region when
+  inserted so temporary key buffers can be reused safely. For custom equivalence or hashing, supply
+  named functions or non-capturing inline `fn` literals in the type:
   `map[K, hash_fn, eq_fn]V` with `fn(K) u64` and `fn(K, K) bool`.
 - **Operations:**
   - `m[k] = v` inserts or overwrites `v` (auto-releasing an overwritten value owning a `region`).

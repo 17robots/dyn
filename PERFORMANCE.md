@@ -1,5 +1,24 @@
 # Performance qualification
 
+## SIMD register promotion, sub-offset bounds proving, and linalg kernels — 2026-12-25
+
+Measured on x86-64 Linux (AMD Ryzen 9 9950X) comparing pre-session Stage 10 (`ppwnozkr`) against
+the updated compiler with SIMD register promotion (`REGION_SIMD` for `SO_VLOAD_VEC`/`SO_VSTORE_VEC`),
+direct register splats for uniform 128-bit vector literals, 3-operand FMA coalescing hints,
+`<=u` (`CC_BE`/`CC_AE`) sub-offset overflow/bounds proving, constant-index folding in `ssa_addressing`,
+`has_fn_literal` prescan gating, and register-blocked SIMD `core/math/linalg` microkernels:
+
+- **Compile-time & binary footprint (vs `ppwnozkr`, 36k-LOC scale benchmark):**
+  - Compiler binary: `+148 KiB` (`+1.2%`).
+  - 36k-LOC `--release`: `+0.2 ms` (`+1.1%`), `-0.4 MiB` peak RSS, `0` bytes added to output binary.
+  - 36k-LOC `check`: `+0.9 ms` (`+7.7%`, reduced from `+18.5%` after gating `compact_prescan_fn_literals` via `has_fn_literal`).
+- **General SIMD & standard O3 suite:**
+  - User 128-bit `core/simd` loops: **14×–25× faster** automatically (eliminating stack store-forwarding stalls, 4× stack splat writes, inner-loop `lea`s, and redundant sub-offset bounds/overflow checks).
+  - 10-kernel `o3-baseline` suite: **~4–5% faster** overall (`utf8` **+25%**, beating both Clang `-O3` and GCC `-O3`); geomean **`0.555×`** vs Clang `-O3` and **`0.661×`** vs GCC `-O3`.
+- **`core/math/linalg` (default portable `--release` vs Clang `-O3` generic, and `--cpu native --fp-contract=fast` vs Clang `-O3 -march=native`):**
+  - Portable `--release`: **146×–376× faster** than before (replacing unconditional software 128-bit `#fma` fallback with auto-contractible `a * b + c` and 4×8 / 4×4 register-blocked SIMD microkernels); beats Clang `-O3` generic on `axpy_f32` (**1.10×**), `gemm_f32` (**1.47×**), and `gemm_f64` (**1.55×**).
+  - `--release --cpu native --fp-contract=fast`: beats Clang `-O3 -march=native` on `axpy_f32` (**1.18×**) and `gemm_f32` (**1.03×**), within ~12% on `gemm_f64`.
+
 ## Loop-invariant loads and probe-loop index checks — 2026-12-03
 
 A newcomer's generic open-addressing hash map (`for { slot := &m.slots[i]
