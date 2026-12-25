@@ -36,7 +36,8 @@ typedef enum {
   EXP_TYPE_CONSTRAINT,
   EXP_CONSTRAINT_AND,
   EXP_META,
-  EXP_METAOF
+  EXP_METAOF,
+  EXP_FN_LITERAL
 } ExpKind;
 typedef enum {
   SRC_FILE = 1000, SRC_DECLARATION, SRC_TARGET, SRC_TARGET_CONDITION, SRC_LINK, SRC_NO_RACE_CHECK,
@@ -114,6 +115,7 @@ typedef struct {
      whether any reachable node uses #typeof or a #-prefixed builtin name. */
   uint32_t max_depth;
   bool has_reflection;
+  bool has_fn_literal;
 } ExpTree;
 /* No recovery or partial success. Syntax errors are reported at the first
    failure; error_offset is the start of the offending token. Error offsets are byte offsets in source.

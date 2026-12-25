@@ -873,6 +873,43 @@ static uint32_t src_function(Parser *p, bool external, bool exported) {
   uint32_t fn = src_node(p, external ? SRC_EXTERN_FN : SRC_FN, start, end, first);
   return exported ? mark(p, fn, EXP_EXPORT) : fn;
 }
+/* Non-capturing inline function literal expression: fn(a, b: i32) bool { ... } */
+uint32_t parser_src_fn_literal(Parser *p) {
+  uint32_t start = p->token.start, first = NONE, last = NONE;
+  bool prev_no_struct = p->no_struct_literal;
+  p->no_struct_literal = false;
+  expect(p, "fn");
+  expect(p, "(");
+  ++p->bracket_depth;
+  while (!is(p, ")") && !p->tree->error) {
+    parser_append(p, &first, &last, src_param(p, false));
+    if (!take(p, ",")) break;
+  }
+  --p->bracket_depth;
+  uint32_t end = p->token.end;
+  expect(p, ")");
+  if (!is(p, "{") && !is(p, "in"))
+    parser_append(p, &first, &last, parser_return_type(p, true));
+  if (is(p, "in")) {
+    uint32_t cstart = p->token.start;
+    parser_lex(p);
+    uint32_t cend = p->token.end;
+    expect(p, "region");
+    uint32_t rname = NONE;
+    if (p->token.kind == NAME && !is(p, "{")) {
+      rname = parser_name(p);
+      if (rname != NONE) {
+        p->tree->nodes[rname].field = EXP_ROLE_NAME;
+        cend = p->tree->nodes[rname].end;
+      }
+    }
+    parser_append(p, &first, &last, src_node(p, SRC_REGION_CLAUSE, cstart, cend, rname));
+  }
+  parser_append(p, &first, &last, parser_src_block(p));
+  end = src_end(p, last, end);
+  p->no_struct_literal = prev_no_struct;
+  return parser_node(p, EXP_FN_LITERAL, start, end, first, (Token){0});
+}
 static bool src_constraint_ident(const Parser *p, const char *word) {
   size_t len = strlen(word);
   return p->token.kind == NAME && p->token.end - p->token.start == len &&
@@ -1167,7 +1204,7 @@ bool exp_parse_source_with_options(const char *source, size_t length, ExpTree *t
 bool parser_finish_tree(Parser *p, uint32_t root) {
   ExpTree *tree = p->tree;
   uint32_t id = root, depth = 0, max_depth = 0;
-  bool has_reflection = false;
+  bool has_reflection = false, has_fn_literal = false;
   tree->nodes[root].parent = NONE;
   for (;;) {
     ExpNode *n = &tree->nodes[id];
@@ -1180,6 +1217,7 @@ bool parser_finish_tree(Parser *p, uint32_t root) {
           (c->kind == SRC_CASE && (c->flags & EXP_COMPTIME)) ||
           (c->kind == EXP_NAME && c->start < p->length && p->text[c->start] == '#'))
         has_reflection = true;
+      if (c->kind == EXP_FN_LITERAL) has_fn_literal = true;
       switch (n->kind) {
       case EXP_CALL:
         if (child != n->first) c->field = EXP_ROLE_CALL_ARGS;
@@ -1221,6 +1259,7 @@ bool parser_finish_tree(Parser *p, uint32_t root) {
   }
   tree->max_depth = max_depth;
   tree->has_reflection = has_reflection;
+  tree->has_fn_literal = has_fn_literal;
   return true;
 }
 

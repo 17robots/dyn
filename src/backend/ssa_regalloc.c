@@ -731,6 +731,12 @@ void ssa_hints(SsaAlloc *a) {
                    s->values[v->b].op != SO_FRAME && !ssa_remat_sym(s, &s->values[v->b]) &&
                    live[v->b].end == live[id].start)
             live[id].hint = v->b;
+          else if (((v->op == SO_MATH && ssa_aux(s, v) == DYN_MATH_INTRINSIC_FMA) ||
+                    (v->op == SO_VOP && v->cls == SC_V128 && (ssa_aux2(s, v) & 0xff) == 64 + 9)) &&
+                   v->c >= 0 && s->values[v->c].cls == v->cls && s->values[v->c].op != SO_CONST &&
+                   s->values[v->c].op != SO_FRAME && !ssa_remat_sym(s, &s->values[v->c]) &&
+                   live[v->c].end == live[id].start)
+            live[id].hint = v->c;
         }
         break;
       case SO_SELECT:

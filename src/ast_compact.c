@@ -186,7 +186,7 @@ static bool compact_local_name(CompactNode use, const DynSource *s) {
         CompactNode v = compact_kind(d) == SRC_CONST ? compact_first(d) : d;
         if (compact_kind(v) == SRC_VARIABLE && compact_same_name(compact_first(v), use, s)) return true;
       }
-    } else if (kind == SRC_FN) {
+    } else if (kind == SRC_FN || kind == EXP_FN_LITERAL) {
       for (CompactNode p = compact_first(scope); !compact_null(p); p = compact_next(p)) {
         if (!dyn_work_step(&s->context, 1)) return true;
         if (compact_kind(p) != SRC_FN_PARAM && compact_kind(p) != SRC_VARIADIC_PARAM) continue;
@@ -383,11 +383,31 @@ DynType ast_compact_type(CompactNode n, const DynSource *s, DynAstProgram *a) {
     DynType vt = ast_compact_type(compact_last(n), s, a);
     if (kt == DYN_TYPE_ERROR || vt == DYN_TYPE_ERROR) return DYN_TYPE_ERROR;
     DynSpan hsp = {0}, esp = {0};
+    uint32_t hfn_id = UINT32_MAX, efn_id = UINT32_MAX;
     if (cnt == 4) {
-      hsp = compact_span(compact_child(n, 1));
-      esp = compact_span(compact_child(n, 2));
+      CompactNode hn = compact_child(n, 1), en = compact_child(n, 2);
+      hsp = compact_span(hn);
+      esp = compact_span(en);
+      unsigned errs = 0;
+      if (compact_kind(hn) == EXP_FN_LITERAL) {
+        DynExprId he = ast_compact_expr(hn, s, a, &errs);
+        if (he != DYN_NO_EXPR && a->expressions[he].kind == DYN_EXPR_FUNCTION)
+          hfn_id = (uint32_t)a->expressions[he].integer;
+      }
+      if (compact_kind(en) == EXP_FN_LITERAL) {
+        DynExprId ee = ast_compact_expr(en, s, a, &errs);
+        if (ee != DYN_NO_EXPR && a->expressions[ee].kind == DYN_EXPR_FUNCTION)
+          efn_id = (uint32_t)a->expressions[ee].integer;
+      }
+      if (errs) a->instance_errors += errs;
     }
-    return dyn_ast_intern_map(a, kt, vt, hsp, esp, s);
+    DynType mt = dyn_ast_intern_map(a, kt, vt, hsp, esp, s);
+    if (mt != DYN_TYPE_ERROR && dyn_type_is_struct(mt)) {
+      DynAstStruct *ms = &a->structs[mt - DYN_TYPE_STRUCT_BASE];
+      if (hfn_id != UINT32_MAX && ms->map_hash_fn == UINT32_MAX) ms->map_hash_fn = hfn_id;
+      if (efn_id != UINT32_MAX && ms->map_eq_fn == UINT32_MAX) ms->map_eq_fn = efn_id;
+    }
+    return mt;
   }
   if (kind == EXP_GENERIC_TYPE) {
     CompactNode path = compact_first(n);
@@ -474,11 +494,31 @@ static DynType compact_case_type(CompactNode n, const DynSource *s, DynAstProgra
     DynType vt = ast_compact_type(compact_last(n), s, a);
     if (kt == DYN_TYPE_ERROR || vt == DYN_TYPE_ERROR) return DYN_TYPE_ERROR;
     DynSpan hsp = {0}, esp = {0};
+    uint32_t hfn_id = UINT32_MAX, efn_id = UINT32_MAX;
     if (cnt == 4) {
-      hsp = compact_span(compact_child(n, 1));
-      esp = compact_span(compact_child(n, 2));
+      CompactNode hn = compact_child(n, 1), en = compact_child(n, 2);
+      hsp = compact_span(hn);
+      esp = compact_span(en);
+      unsigned errs = 0;
+      if (compact_kind(hn) == EXP_FN_LITERAL) {
+        DynExprId he = ast_compact_expr(hn, s, a, &errs);
+        if (he != DYN_NO_EXPR && a->expressions[he].kind == DYN_EXPR_FUNCTION)
+          hfn_id = (uint32_t)a->expressions[he].integer;
+      }
+      if (compact_kind(en) == EXP_FN_LITERAL) {
+        DynExprId ee = ast_compact_expr(en, s, a, &errs);
+        if (ee != DYN_NO_EXPR && a->expressions[ee].kind == DYN_EXPR_FUNCTION)
+          efn_id = (uint32_t)a->expressions[ee].integer;
+      }
+      if (errs) a->instance_errors += errs;
     }
-    return dyn_ast_intern_map(a, kt, vt, hsp, esp, s);
+    DynType mt = dyn_ast_intern_map(a, kt, vt, hsp, esp, s);
+    if (mt != DYN_TYPE_ERROR && dyn_type_is_struct(mt)) {
+      DynAstStruct *ms = &a->structs[mt - DYN_TYPE_STRUCT_BASE];
+      if (hfn_id != UINT32_MAX && ms->map_hash_fn == UINT32_MAX) ms->map_hash_fn = hfn_id;
+      if (efn_id != UINT32_MAX && ms->map_eq_fn == UINT32_MAX) ms->map_eq_fn = efn_id;
+    }
+    return mt;
   }
   if (kind == EXP_GENERIC_TYPE) {
     if (!compact_template(a, compact_span(compact_first(n)), s, NULL, NULL)) return DYN_TYPE_ERROR;
@@ -1188,6 +1228,39 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
       }
       e.right = ast_compact_expr(c1, s, a, errors);
     }
+  } else if (k == EXP_FN_LITERAL) {
+    DynSpan span = compact_span(node);
+    uint32_t fn_id = UINT32_MAX;
+    if (a->scope_count == 0 && a->anon_fn_count > 0) {
+      for (size_t ai = 0; ai < a->anon_fn_count; ++ai) {
+        uint32_t cand = a->anon_fn_ids[ai];
+        if (cand < a->function_count &&
+            a->functions[cand].span.start_byte == span.start_byte &&
+            a->functions[cand].span.end_byte == span.end_byte) {
+          fn_id = cand;
+          break;
+        }
+      }
+    }
+    if (fn_id == UINT32_MAX) {
+      CompactNode block = compact_none();
+      fn_id = ast_compact_register_fn_literal(node, s, a, errors, a->current_lowering_fn_plus1, &block);
+      if (fn_id == UINT32_MAX) return DYN_NO_EXPR;
+      uint32_t prev_loop = a->current_loop_depth;
+      uint32_t prev_fn = a->current_lowering_fn_plus1;
+      a->current_loop_depth = 0;
+      a->current_lowering_fn_plus1 = fn_id + 1;
+      uint32_t bstart = 0, bcount = 0;
+      if (!compact_null(block))
+        ast_compact_block(block, s, a, errors, 0, &bstart, &bcount);
+      a->functions[fn_id].body_start = bstart;
+      a->functions[fn_id].body_count = bcount;
+      a->current_loop_depth = prev_loop;
+      a->current_lowering_fn_plus1 = prev_fn;
+    }
+    e.kind = DYN_EXPR_FUNCTION;
+    e.type = DYN_TYPE_VOID;
+    e.integer = fn_id;
   } else if (k == EXP_IF || k == EXP_CASE) {
     e.kind = k == EXP_IF ? DYN_EXPR_IF : DYN_EXPR_CASE;
     e.type = DYN_TYPE_INFER;
@@ -1211,6 +1284,35 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
   DynExprId id = (DynExprId)a->expression_count;
   a->expressions[a->expression_count++] = e;
   return id;
+}
+
+static void compact_type_label(const DynAstProgram *a, DynType t, const DynSource *s,
+                               char *out, size_t cap) {
+  static const char *const prims[] = {
+    [DYN_TYPE_VOID] = "void", [DYN_TYPE_BOOL] = "bool",
+    [DYN_TYPE_I8] = "i8", [DYN_TYPE_I16] = "i16", [DYN_TYPE_I32] = "i32", [DYN_TYPE_I64] = "i64",
+    [DYN_TYPE_U8] = "u8", [DYN_TYPE_U16] = "u16", [DYN_TYPE_U32] = "u32", [DYN_TYPE_U64] = "u64",
+    [DYN_TYPE_ISIZE] = "isize", [DYN_TYPE_USIZE] = "usize",
+    [DYN_TYPE_F32] = "f32", [DYN_TYPE_F64] = "f64",
+    [DYN_TYPE_STRING] = "str", [DYN_TYPE_CSTR] = "cstr", [DYN_TYPE_RAWPTR] = "rawptr",
+    [DYN_TYPE_ANY] = "any", [DYN_TYPE_REGION] = "region",
+    [DYN_TYPE_I128] = "i128", [DYN_TYPE_U128] = "u128",
+  };
+  if (t < sizeof(prims) / sizeof(prims[0]) && prims[t]) {
+    snprintf(out, cap, "%s", prims[t]);
+    return;
+  }
+  if (dyn_type_is_struct(t) && t - DYN_TYPE_STRUCT_BASE < a->struct_count) {
+    DynSpan nm = a->structs[t - DYN_TYPE_STRUCT_BASE].name;
+    snprintf(out, cap, "%.*s", (int)(nm.end_byte - nm.start_byte), s->text + nm.start_byte);
+    return;
+  }
+  if (dyn_type_is_enum(t) && t - DYN_TYPE_ENUM_BASE < a->enum_count) {
+    DynSpan nm = a->enums[t - DYN_TYPE_ENUM_BASE].name;
+    snprintf(out, cap, "%.*s", (int)(nm.end_byte - nm.start_byte), s->text + nm.start_byte);
+    return;
+  }
+  snprintf(out, cap, "type#%u", (unsigned)t);
 }
 
 static void compact_case(CompactNode n, const DynSource *s, DynAstProgram *a,
@@ -1285,7 +1387,7 @@ static void compact_case(CompactNode n, const DynSource *s, DynAstProgram *a,
             if (covered[k] == req) { found = true; break; }
           if (!found) {
             char req_name[128], msg[384];
-            dyn_type_format(a, req, s, req_name, sizeof(req_name));
+            compact_type_label(a, req, s, req_name, sizeof(req_name));
             snprintf(msg, sizeof(msg),
                      "compile-time case on constrained type parameter is not exhaustive (missing '%s'); handle every type in the constraint or add '_'",
                      req_name);
@@ -1308,7 +1410,7 @@ static void compact_case(CompactNode n, const DynSource *s, DynAstProgram *a,
       st->expression = (DynExprId)a->expression_count++;
       if (compact_null(matched_block)) {
         char act_name[128], msg[384];
-        dyn_type_format(a, actual, s, act_name, sizeof(act_name));
+        compact_type_label(a, actual, s, act_name, sizeof(act_name));
         snprintf(msg, sizeof(msg),
                  "compile-time case does not match type '%s'; add a '_' arm or handle '%s'",
                  act_name, act_name);

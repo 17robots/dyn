@@ -56,9 +56,9 @@ CASES = (
     ('fn main() {\n  for i := 0; i < 9; i += 2 {\n    _ = i\n  }\n}\n',
      "Dyn has no C-style for loop: write 'for i in first..last {', or a condition loop 'for i < last {'\n"
      " 2 |   for i := 0; i < 9; i += 2 {\n   |         ^~\n"),
-    ('fn main() {\n  add := fn(x: i32) i32 { return x + 1 }\n  _ = add\n}\n',
-     "Dyn has no closures or anonymous functions: declare a named fn at module level and pass what it needs as arguments"),
-    ('fn main() {\n  add := |x| x + 1\n  _ = add\n}\n', "Dyn has no closures or anonymous functions"),
+    ('fn main() {\n  bias := 1\n  add := fn(x: i32) i32 { return x + bias }\n  _ = add\n}\n',
+     "function literal cannot capture enclosing local 'bias'"),
+    ('fn main() {\n  add := |x| x + 1\n  _ = add\n}\n', "Dyn has no closures: use a non-capturing fn(params) R { ... } literal"),
     ('struct HitCounter {\n  value: i32,\n  fn bump(self) {\n    self.value += 1\n  }\n}\n\nfn main() {}\n',
      "structs hold only fields: declare 'fn bump(hit_counter: *HitCounter)' at module level"),
     ('func main() {\n}\n', "write 'fn', not 'func'\n 1 | func main() {\n   |      ^~~~\n fix: replace 'func' with 'fn'"),

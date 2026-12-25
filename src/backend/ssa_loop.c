@@ -3831,6 +3831,13 @@ void ssa_addressing(Ssa *s, const uint32_t *order, uint32_t n) {
     SSA_FOR_VAL(s, block, vid) {
       SsaValue *v = &s->values[vid];
       if (v->op != SO_LOAD && v->op != SO_STORE && v->op != SO_LEA && v->op != SO_VLOAD_VEC && v->op != SO_VSTORE_VEC) continue;
+      if (v->b >= 0) {
+        uint64_t kc = 0;
+        if (ssa_is_const(s, v->b, &kc) && kc <= 0x10000000u) {
+          int64_t disp = ssa_aux(s, v) + (int64_t)kc * (int64_t)v->scale;
+          if (disp == (int32_t)disp) { v->b = -1; v->scale = 0; ssa_set_aux(s, v, disp); }
+        }
+      }
       for (unsigned rounds = 0; rounds < 4 && v->a >= 0; ++rounds) {
         SsaValue *base = &s->values[v->a];
         if (base->op != SO_LEA) break;
@@ -4383,8 +4390,8 @@ bool ssa_unroll_scalar(Ssa *s, const uint32_t *order, uint32_t n) {
     uint64_t const_step = 0;
     bool has_const_step = ssa_is_const(s, step_id, &const_step);
     if (!has_const_step || const_step < 1 || const_step > 4) continue;
-    /* Don't unroll tiny constant-bound loops (< 16 trips). */
-    if (has_const_bound && const_bound < 16u * const_step) continue;
+    /* Don't unroll small-constant-bound loops (<= 64 trips). */
+    if (has_const_bound && const_bound <= 64u * const_step) continue;
     /* Inspect body: compact, check-free, no calls/nested control. */
     int32_t body_vals[24];
     uint32_t body_count = 0;

@@ -155,6 +155,7 @@ uint32_t ssa_block(Ssa *s) {
   b->control = b->control2 = b->control3 = b->control4 = -1;
   b->succ[0] = b->succ[1] = UINT32_MAX;
   b->loop_depth = s->loop_depth;
+  b->unroll_scope = s->unroll_scope;
   s->cfg_dirty = true;
   return s->block_count++;
 }
@@ -3098,6 +3099,34 @@ void ssa_initialize(Ssa *s, int32_t destination, DynType type, DynExprId id, uns
     return;
   }
   if (!value || value->kind == DYN_EXPR_ARRAY || value->kind == DYN_EXPR_STRUCT) {
+    if (value && value->kind == DYN_EXPR_ARRAY && dyn_type_is_simd(type) && dyn_simd_bytes(type) == 16 &&
+        !s->ctx->no_float && !s->ctx->rv64 && !s->ctx->rv32 && !s->ctx->t32 &&
+        (uint64_t)value->item_start + value->item_count <= ir->item_count &&
+        value->item_count == dyn_simd_lanes(type) && value->item_count > 0) {
+      DynType elem_type = dyn_simd_elem(type);
+      DynExprId e0_id = ir->items[value->item_start].expression;
+      if (e0_id < ir->expression_count && !ssa_expr_is_all_zero(ir, e0_id)) {
+        const DynIrExpr *e0 = &ir->expressions[e0_id];
+        if (e0->type == elem_type &&
+            (e0->kind == DYN_EXPR_NAME || e0->kind == DYN_EXPR_INT || e0->kind == DYN_EXPR_FLOAT)) {
+          bool same = true;
+          for (uint32_t i = 1; i < value->item_count; ++i) {
+            DynExprId ei_id = ir->items[value->item_start + i].expression;
+            if (ei_id >= ir->expression_count) { same = false; break; }
+            const DynIrExpr *ei = &ir->expressions[ei_id];
+            if (ei->kind != e0->kind || ei->type != elem_type) { same = false; break; }
+            if ((e0->kind == DYN_EXPR_NAME || e0->kind == DYN_EXPR_INT) && ei->integer != e0->integer) { same = false; break; }
+            if (e0->kind == DYN_EXPR_FLOAT && memcmp(&ei->floating, &e0->floating, sizeof(double)) != 0) { same = false; break; }
+          }
+          if (same) {
+            int32_t sv = ssa_expr(s, e0_id, NULL, depth + 1);
+            int32_t vec = ssa_emit(s, SO_VOP, SC_V128, sv, -1, -1, (int64_t)type, -1);
+            ssa_emit(s, SO_VSTORE_VEC, SC_NONE, destination, -1, vec, 0, 0);
+            return;
+          }
+        }
+      }
+    }
     ssa_emit(s, SO_ZEROMEM, SC_NONE, destination, -1, -1, size, 0);
     if (value && value->kind == DYN_EXPR_ARRAY) {
       bool simd = dyn_type_is_simd(type);
@@ -5231,7 +5260,9 @@ static void ssa_case(Ssa *s, const DynIrStmt *st, unsigned depth) {
   bool payload = payload_enum(ir, type), any = type == DYN_TYPE_ANY, reference = false;
   if (!payload && !any && !scalar(ir, type)) { SSA_GIVE_UP(s); return; }
   if ((uint64_t)st->case_arm_start + st->case_arm_count > ir->case_arm_count) { SSA_GIVE_UP(s); return; }
-  for (uint32_t i = 0; i < st->case_arm_count; ++i) if (ir->case_arms[st->case_arm_start + i].pointer_binding) reference = true;
+  for (uint32_t i = 0; i < st->case_arm_count; ++i)
+    if (ir->case_arms[st->case_arm_start + i].pointer_binding &&
+        ir->case_arms[st->case_arm_start + i].local_id != UINT32_MAX) reference = true;
   if (reference && !payload) { SSA_GIVE_UP(s); return; }
   uint32_t payload_offset = 0;
   int32_t subject, data = -1;
@@ -5562,6 +5593,25 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
   case DYN_STMT_IF: {
     if (st->expression < ir->expression_count && ir->expressions[st->expression].kind == DYN_EXPR_BOOL) {
       bool chosen = ir->expressions[st->expression].boolean;
+      if (chosen && st->from_unroll && s->ctx->debug_mode) {
+        uint32_t prev_scope = s->unroll_scope;
+        uint32_t next_scope = ++s->next_unroll_scope;
+        s->unroll_scope = next_scope;
+        uint32_t iter_blk = ssa_block(s);
+        s->unroll_scope = prev_scope;
+        uint32_t after_blk = ssa_block(s);
+        if (s->failed) return;
+        ssa_jump(s, iter_blk);
+        ssa_seal(s, iter_blk);
+        s->current = iter_blk;
+        s->unroll_scope = next_scope;
+        ssa_statements(s, st->body_start, st->body_count, depth + 1);
+        s->unroll_scope = prev_scope;
+        ssa_jump(s, after_blk);
+        ssa_seal(s, after_blk);
+        s->current = s->blocks[after_blk].preds.count ? after_blk : UINT32_MAX;
+        return;
+      }
       ssa_statements(s, chosen ? st->body_start : st->else_start, chosen ? st->body_count : st->else_count, depth + 1);
       return;
     }
@@ -5791,6 +5841,7 @@ static void ssa_statements(Ssa *s, uint32_t start, uint32_t count, unsigned dept
         if (locals[j] < s->f->local_start || locals[j] - s->f->local_start >= s->f->local_count) continue;
         s->scope_low[locals[j] - s->f->local_start] = low + 1;
         s->scope_high[locals[j] - s->f->local_start] = high + 1;
+        if (s->scope_unroll) s->scope_unroll[locals[j] - s->f->local_start] = s->unroll_scope;
       }
     }
   }
@@ -5798,7 +5849,19 @@ static void ssa_statements(Ssa *s, uint32_t start, uint32_t count, unsigned dept
     if (s->current == UINT32_MAX) break; /* unreachable code */
     uint32_t id = ir->children[start + i];
     if (id >= ir->statement_count) { SSA_GIVE_UP(s); return; }
-    ssa_statement(s, &ir->statements[id], depth);
+    const DynIrStmt *st = &ir->statements[id];
+    if (s->ctx->debug_mode && st->from_unroll && i > 0) {
+      const DynIrStmt *prev = &ir->statements[ir->children[start + i - 1]];
+      if (prev->from_unroll && prev->span.start_byte == st->span.start_byte &&
+          prev->span.end_byte == st->span.end_byte) {
+        uint32_t next_blk = ssa_block(s);
+        if (s->failed) return;
+        ssa_jump(s, next_blk);
+        ssa_seal(s, next_blk);
+        s->current = next_blk;
+      }
+    }
+    ssa_statement(s, st, depth);
   }
   /* Defers of this block run when it falls through to its end. */
   if (s->current != UINT32_MAX && s->defer_count > base) ssa_run_defers(s, base);
@@ -5987,7 +6050,8 @@ void ssa_build(Ssa *s) {
   if (s->ctx->dwarf) {
     s->scope_low = ssa_keep_zero(s, locals * sizeof(uint32_t));
     s->scope_high = ssa_keep_zero(s, locals * sizeof(uint32_t));
-    if (!s->scope_low || !s->scope_high) { ssa_out_of_memory(s); return; }
+    s->scope_unroll = ssa_keep_zero(s, locals * sizeof(uint32_t));
+    if (!s->scope_low || !s->scope_high || !s->scope_unroll) { ssa_out_of_memory(s); return; }
   }
   for (uint32_t i = 0; i < locals; ++i) s->alias[i] = -1;
   s->variable_count = 2 * f->local_count;

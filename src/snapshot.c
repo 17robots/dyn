@@ -125,7 +125,8 @@ static ExpSnapshot *snapshot_create_impl(const char *text, size_t length,
                                     snapshot->storage.errors,
                                     snapshot->storage.error_count,
                                     snapshot->storage.max_depth,
-                                    snapshot->storage.has_reflection};
+                                    snapshot->storage.has_reflection,
+                                    snapshot->storage.has_fn_literal};
   return snapshot;
 }
 
@@ -160,7 +161,7 @@ ExpSnapshot *exp_snapshot_adopt(const char *text, size_t length, ExpNode *nodes,
   memcpy(snapshot->text, text, length);
   snapshot->text[length] = 0;
   snapshot->length = length;
-  snapshot->view = (ExpSnapshotTree){nodes, count, root, NULL, 0, UINT32_MAX, false};
+  snapshot->view = (ExpSnapshotTree){nodes, count, root, NULL, 0, UINT32_MAX, false, true};
   return snapshot;
 }
 
@@ -177,7 +178,7 @@ ExpSnapshot *exp_snapshot_adopt_notext(size_t length, ExpNode *nodes,
   snapshot->storage.root = root;
   snapshot->text = NULL;
   snapshot->length = length;
-  snapshot->view = (ExpSnapshotTree){nodes, count, root, NULL, 0, UINT32_MAX, false};
+  snapshot->view = (ExpSnapshotTree){nodes, count, root, NULL, 0, UINT32_MAX, false, true};
   return snapshot;
 }
 

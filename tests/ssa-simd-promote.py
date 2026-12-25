@@ -99,6 +99,19 @@ fn strided_dot(w: []const f32, x: []const f32, row_idx: usize, n: usize) f32 {
   return val
 }
 
+fn fma_splat_v4(alpha: f32, x: []const f32, y: []f32) {
+  va: f32x4 = [alpha, alpha, alpha, alpha]
+  n := x.len
+  if y.len < n { n = y.len }
+  j: usize = 0
+  for j + 4 <= n {
+    vx := simd.load_f32x4(x[j..j + 4])
+    vy := simd.load_f32x4(y[j..j + 4])
+    simd.store_f32x4(y[j..j + 4], #fma(va, vx, vy))
+    j += 4
+  }
+}
+
 fn check(ok: bool, msg: str) {
   if !ok { #panic(msg) }
 }
@@ -133,6 +146,13 @@ fn main() {
     dst_u: [5]f32
     simd.store_f32x4(dst_u[1..], simd.load_f32x4(ua[1..]) + [10.0, 10.0, 10.0, 10.0])
     check(dst_u[1] == 11.0 && dst_u[2] == 12.0 && dst_u[3] == 13.0 && dst_u[4] == 14.0, "store_f32x4")
+
+    // Dynamic SIMD splat + #fma + unaligned load/store promotion (no GP copy round-trips).
+    fa: [8]f32 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    fy: [8]f32 = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0]
+    ffma: fn(f32, []const f32, []f32) = fma_splat_v4
+    ffma(2.0, fa[..], fy[..])
+    check(fy[0] == 12.0 && fy[3] == 48.0 && fy[7] == 96.0, "fma_splat_v4")
 
     args := process.arguments() catch { return }
     if args.len >= 2 && args[1].len > 0 && args[1][0] == 'o' {
@@ -197,6 +217,23 @@ with tempfile.TemporaryDirectory(prefix="dyn-simd-promote-") as td:
         body_sd = disasm_fn(td / "release", "strided_dot")
         checks = count_index_checks(body_sd)
         assert checks <= 2, f"expected <=2 index checks in strided_dot, got {checks}:\n{body_sd}"
+
+        # Verify dynamic SIMD splat uses shufps/vbroadcastss instead of scalar stack stores,
+        # and native #fma promotes load/store directly to movups with zero stack GP copies
+        # and folds slice base+index addressing directly into movups (no redundant lea).
+        body_fma_rel = disasm_fn(td / "release", "fma_splat_v4")
+        assert ("shufps" in body_fma_rel or "vbroadcastss" in body_fma_rel), body_fma_rel
+        body_fma_nat = disasm_fn(td / "native", "fma_splat_v4")
+        if "vfmadd" in body_fma_nat:
+            assert "vbroadcastss" in body_fma_nat or "shufps" in body_fma_nat, body_fma_nat
+            m_fma = re.search(r"(movups.*?vfmadd.*?movups)", body_fma_nat, re.S)
+            assert m_fma, body_fma_nat
+            assert "(%rsp)" not in m_fma.group(1) and "(%rbp)" not in m_fma.group(1), (
+                f"unexpected stack round-trip in native fma_splat_v4:\n{m_fma.group(1)}"
+            )
+            assert "\tlea" not in m_fma.group(1), (
+                f"unexpected redundant lea before movups in native fma_splat_v4:\n{m_fma.group(1)}"
+            )
 
     # Verify AArch64 NEON register promotion (SC_V128) + unaligned ldr q when qemu-aarch64 / llvm-objdump exist.
     a64_exe = td / "a64_release"

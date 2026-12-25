@@ -1675,8 +1675,8 @@ static void lsp_completion_locals(LspDocument *documents, size_t count,
           continue;
         DynNode scope = parent;
         while (!dyn_node_null(scope) && !dyn_node_is(scope, SRC_BLOCK) &&
-               !dyn_node_is(scope, SRC_FN) && !dyn_node_is(scope, SRC_FOR) &&
-               !dyn_node_is(scope, SRC_CASE_ARM))
+               !dyn_node_is(scope, SRC_FN) && !dyn_node_is(scope, EXP_FN_LITERAL) &&
+               !dyn_node_is(scope, SRC_FOR) && !dyn_node_is(scope, SRC_CASE_ARM))
           scope = dyn_node_parent(scope);
         if (dyn_node_null(scope) || document_offset < dyn_node_start(scope) ||
             document_offset > dyn_node_end(scope))

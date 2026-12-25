@@ -200,7 +200,7 @@ static void sema_range_block(SemaRanges *r, const DynAstProgram *a, uint32_t sta
 static bool sema_ranges(SemaRanges *r, const DynAstProgram *a, const DynAstFn *fn) {
   for (unsigned k = 0; k < SEMA_KINDS; ++k) { r->low[k] = UINT32_MAX; r->high[k] = 0; r->count[k] = 0; }
   r->failed = false;
-  if (!fn->foreign && !fn->interface_only) sema_range_block(r, a, fn->body_start, fn->body_count, 0);
+  if (!fn->foreign && !fn->interface_only && !fn->sema_checked) sema_range_block(r, a, fn->body_start, fn->body_count, 0);
   for (unsigned k = 0; k < SEMA_KINDS; ++k) {
     if (!r->count[k]) r->low[k] = r->high[k] = 0;
     else if (r->high[k] - r->low[k] != r->count[k]) r->failed = true;
@@ -449,7 +449,7 @@ static void sema_rewrite_tree_block(DynAstProgram *a, uint32_t start, uint32_t c
 }
 static void sema_rewrite_tree_all(DynAstProgram *a, uint32_t f, const uint32_t appended[3], const SemaShift *m) {
   const DynAstFn *fn = &a->functions[f];
-  if (!fn->foreign && !fn->interface_only)
+  if (!fn->foreign && !fn->interface_only && !fn->sema_checked)
     sema_rewrite_tree_block(a, fn->body_start, fn->body_count, appended, m, 0);
   uint32_t blocks[3][2] = {{SEMA_EXPRS, m->expr_to}, {SEMA_ITEMS, m->item_to}, {SEMA_KINDS, m->local_to}};
   uint32_t lengths[3] = {m->expr_count, m->item_count, m->local_count};

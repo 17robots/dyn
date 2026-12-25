@@ -632,10 +632,11 @@ bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint8_t *st
                                    ssa_access_size(s, v), &at_, &inside_);                                    \
     if (!memory_ || !inside_) {                                                                            \
       state[r_] |= REGION_ESCAPED;                                                                         \
-      if (((op == SO_BYTE_COUNT || op == SO_SUM || op == SO_AXPY || op == SO_SVECTOR) && address_) ||      \
+      if (((op == SO_BYTE_COUNT || op == SO_SUM || op == SO_AXPY || op == SO_SVECTOR || op == SO_VLOAD_VEC) && address_) || \
           (op == SO_COPYN && source_) || (op == SO_SIMD && !address_) || op == SO_SIMD_CMP)                \
         state[r_] |= REGION_READ;                                                                          \
-      if (op == SO_SIMD || op == SO_SIMD_CMP) { state[r_] |= REGION_SIMD; any_simd = true; }               \
+      if (op == SO_SIMD || op == SO_SIMD_CMP || ((op == SO_VLOAD_VEC || op == SO_VSTORE_VEC) && address_)) \
+        { state[r_] |= REGION_SIMD; any_simd = true; }                                                     \
       break;                                                                                               \
     }                                                                                                      \
     if (op == SO_LOAD || source_) state[r_] |= REGION_READ;                                                \
@@ -677,7 +678,7 @@ bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint8_t *st
       SsaBlock *block = &s->blocks[order[i]];
       SSA_FOR_VAL(s, block, id) {
         SsaValue *v = &s->values[id];
-        if (v->op != SO_COPYMEM || (ssa_aux(s, v) != 16 && ssa_aux(s, v) != 32)) continue;
+        if (v->dead || v->op != SO_COPYMEM || (ssa_aux(s, v) != 16 && ssa_aux(s, v) != 32)) continue;
         int64_t doff = 0, soff = 0;
         int32_t dr = v->a >= 0 && ssa_frame_offset(s, v->a, &doff) ? ssa_region(s, doff) : -1;
         int32_t sr = v->b >= 0 && ssa_frame_offset(s, v->b, &soff) ? ssa_region(s, soff) : -1;
@@ -1352,7 +1353,7 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
         bool target_inside;
         target = ssa_region_access(s, v->a, 0, size, &to, &target_inside);
         int32_t repl = id;
-        if (source >= 0 && inside && track_id[source] >= 0 &&
+        if (source >= 0 && inside && track_id[source] >= 0 && !(state[source] & REGION_SIMD) &&
             target != source && ssa_copy_known(s, b, id, owner + (size_t)track_id[source] * SSA_TRACKED + from, known, &repl)) {
           changed = true;
           next_id = repl; /* the new stores update what the destination holds */

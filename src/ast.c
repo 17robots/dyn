@@ -1217,6 +1217,7 @@ void dyn_ast_program_free(DynAstProgram *a) {
   free(a->fallible_cache);
   free(a->constraint_types);
   free(a->constraint_metas);
+  free(a->anon_fn_ids);
   free(a->type_set_members);
   free(a->metas);
   free(a->comptime_nodes);

@@ -1255,7 +1255,7 @@ static bool ssa_sub_proves_nowrap(Ssa *s, uint32_t block, uint32_t before, int32
   uint64_t need = 0;
   bool need_const = ssa_is_const(s, addend, &need);
   uint32_t at = block;
-  for (unsigned depth = 0; depth < 12 && at < s->block_count; ++depth) {
+  for (unsigned depth = 0; depth < 32 && at < s->block_count; ++depth) {
     int32_t cmp_id = -1; bool holds = false; uint32_t next = UINT32_MAX;
     if (ssa_fact(s, at, &cmp_id, &holds, &next)) {
       SsaValue *c = &s->values[cmp_id];
@@ -1281,29 +1281,35 @@ static bool ssa_sub_proves_nowrap(Ssa *s, uint32_t block, uint32_t before, int32
   }
   return false;
 }
-/* Whether a dominating branch at `block` establishes (base + K) <u bound for some
-   constant K >= min_k (if bound < 0, matches any bound). Returns K in *out_k,
-   whether the add was an unsigned checked SO_ADDO in *out_checked, and the matched
-   bound in *out_bound when non-NULL. */
+/* Whether a dominating branch at `block` establishes (base + K) <u bound
+   (or <=u bound when allow_le is true) for some constant K >= min_k (or K > min_k
+   when need_strict_below is true and the matched branch is <=u). If bound < 0,
+   matches any bound. Returns K in *out_k, whether the add was an unsigned
+   checked SO_ADDO in *out_checked, and the matched bound in *out_bound. */
 static bool ssa_fact_add_below_ex(Ssa *s, uint32_t block, int32_t base, uint64_t min_k, int32_t bound,
+                                  bool allow_le, bool need_strict_below,
                                   uint64_t *out_k, bool *out_checked, int32_t *out_bound) {
   if (base < 0 || block >= s->block_count) return false;
   uint32_t at = block;
-  for (unsigned depth = 0; depth < 12 && at < s->block_count; ++depth) {
+  for (unsigned depth = 0; depth < 32 && at < s->block_count; ++depth) {
     int32_t cmp_id = -1; bool holds = false; uint32_t next = UINT32_MAX;
     if (ssa_fact(s, at, &cmp_id, &holds, &next)) {
       SsaValue *c = &s->values[cmp_id];
       Cond cond = holds ? (Cond)c->cond : ssa_negate((Cond)c->cond);
       int32_t sum_id = -1, matched_bound = -1;
-      if ((bound < 0 || c->b == bound) && cond == CC_B) { sum_id = c->a; matched_bound = c->b; }
-      else if ((bound < 0 || c->a == bound) && cond == CC_A) { sum_id = c->b; matched_bound = c->a; }
+      bool strict = false;
+      if ((bound < 0 || c->b == bound) && (cond == CC_B || (allow_le && cond == CC_BE))) {
+        sum_id = c->a; matched_bound = c->b; strict = (cond == CC_B);
+      } else if ((bound < 0 || c->a == bound) && (cond == CC_A || (allow_le && cond == CC_AE))) {
+        sum_id = c->b; matched_bound = c->a; strict = (cond == CC_A);
+      }
       if (sum_id >= 0) {
         SsaValue *av = &s->values[sum_id];
         if (av->op == SO_COPY && av->a >= 0) av = &s->values[av->a];
         uint64_t k = 0;
         if ((av->op == SO_ADD || (av->op == SO_ADDO && !ssa_aux2(s, av))) && av->cls == SC_INT &&
             ((av->a == base && ssa_is_const(s, av->b, &k)) || (av->b == base && ssa_is_const(s, av->a, &k))) &&
-            k >= min_k && k >= 1) {
+            k >= 1 && ((need_strict_below && !strict) ? (k > min_k) : (k >= min_k))) {
           if (out_k) *out_k = k;
           if (out_checked) *out_checked = (av->op == SO_ADDO && !ssa_aux2(s, av));
           if (out_bound) *out_bound = matched_bound;
@@ -1317,11 +1323,11 @@ static bool ssa_fact_add_below_ex(Ssa *s, uint32_t block, int32_t base, uint64_t
   return false;
 }
 static bool ssa_fact_add_below(Ssa *s, uint32_t block, int32_t phi, uint64_t min_k, int32_t bound, uint64_t *out_k) {
-  return bound >= 0 && ssa_fact_add_below_ex(s, block, phi, min_k, bound, out_k, NULL, NULL);
+  return bound >= 0 && ssa_fact_add_below_ex(s, block, phi, min_k, bound, false, true, out_k, NULL, NULL);
 }
-/* Whether a dominating branch established SO_ADDO(base, K) <u bound (unsigned
-   no-overflow) for K >= off, where x is base (off == 0) or base + off. */
-static bool ssa_checked_offset_below(Ssa *s, uint32_t block, int32_t x, int32_t bound) {
+/* Whether a dominating branch established SO_ADDO(base, K) <u bound (for K >= off)
+   or SO_ADDO(base, K) <=u bound (for K > off when strict, or K >= off when !strict). */
+static bool ssa_checked_offset_bound(Ssa *s, uint32_t block, int32_t x, int32_t bound, bool strict) {
   if (x < 0 || bound < 0 || block >= s->block_count) return false;
   int32_t base = x;
   uint64_t off = 0;
@@ -1332,16 +1338,22 @@ static bool ssa_checked_offset_below(Ssa *s, uint32_t block, int32_t x, int32_t 
     else if (xv->b >= 0 && ssa_is_const(s, xv->a, &c)) { base = xv->b; off = c; }
   }
   bool checked = false;
-  return ssa_fact_add_below_ex(s, block, base, off, bound, NULL, &checked, NULL) && checked;
+  return ssa_fact_add_below_ex(s, block, base, off, bound, true, strict, NULL, &checked, NULL) && checked;
+}
+static bool ssa_checked_offset_below(Ssa *s, uint32_t block, int32_t x, int32_t bound) {
+  return ssa_checked_offset_bound(s, block, x, bound, true);
+}
+static bool ssa_checked_offset_le(Ssa *s, uint32_t block, int32_t x, int32_t bound) {
+  return ssa_checked_offset_bound(s, block, x, bound, false);
 }
 /* Whether an unsigned addition (base + off) cannot overflow because either:
-   (1) a dominating branch already established SO_ADDO(base, K) <u some_bound for K >= off, or
+   (1) a dominating branch already established SO_ADDO(base, K) <u or <=u some_bound for K >= off, or
    (2) base is a monotonic loop phi starting at c0 <= UINT64_MAX - K stepping by <= 1
        while guarded by (base + K) <u some_bound on the back-edge with K >= off. */
 static bool ssa_offset_add_nowrap(Ssa *s, uint32_t block, int32_t base, uint64_t off) {
   if (base < 0 || !off || block >= s->block_count) return false;
   bool checked = false;
-  if (ssa_fact_add_below_ex(s, block, base, off, -1, NULL, &checked, NULL) && checked) return true;
+  if (ssa_fact_add_below_ex(s, block, base, off, -1, true, false, NULL, &checked, NULL) && checked) return true;
   if (!s->dom_enter) return false;
   SsaValue *pv = &s->values[base];
   if (pv->op != SO_PHI || pv->cls != SC_INT || ssa_val_count(s, pv) != 2) return false;
@@ -1366,7 +1378,7 @@ static bool ssa_offset_add_nowrap(Ssa *s, uint32_t block, int32_t base, uint64_t
   }
   if (!step_ok) return false;
   uint64_t k = 0;
-  if (!ssa_fact_add_below_ex(s, back_pred, base, off, -1, &k, NULL, NULL)) return false;
+  if (!ssa_fact_add_below_ex(s, back_pred, base, off, -1, false, true, &k, NULL, NULL)) return false;
   return c0 <= UINT64_MAX - k;
 }
 /* For a monotonic loop phi starting at constant c0 <= UINT64_MAX - K and
@@ -1749,6 +1761,7 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
           ssa_range(s, v->b, b, &blo, &bhi, 0);
           proven = ahi <= blo || ssa_established(s, b, kept, v->a, v->b, CC_BE) ||
                    ssa_established(s, b, kept, v->a, v->b, CC_B) || ssa_shrinks(s, b, v->a, v->b, 0) ||
+                   ssa_checked_offset_le(s, b, v->a, v->b) ||
                    (step >= 0 && ssa_established(s, b, kept, step, v->b, CC_B));
           if (!proven && x->op == SO_ADD && x->cls == SC_INT && x->a >= 0 && x->b >= 0) {
             if ((s->values[x->a].op != SO_CONST && ssa_sub_covers(s, b, x->a, x->b, v->b) && ssa_le_bound(s, b, kept, x->a, v->b)) ||
@@ -1767,8 +1780,8 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
             if ((y->op == SO_ADD || (y->op == SO_ADDO && !ssa_aux2(s, y))) && y->cls == SC_INT && y->a >= 0 && y->b >= 0) {
               bool y_nowrap = y->op == SO_ADDO;
               uint64_t olo = 0, ohi = UINT64_MAX;
-              if (!y_nowrap && y->a == v->a) { ssa_range(s, y->b, b, &olo, &ohi, 0); if (ahi <= UINT64_MAX - ohi) y_nowrap = true; }
-              else if (!y_nowrap && y->b == v->a) { ssa_range(s, y->a, b, &olo, &ohi, 0); if (ahi <= UINT64_MAX - ohi) y_nowrap = true; }
+              if (!y_nowrap && y->a == v->a) { ssa_range(s, y->b, b, &olo, &ohi, 0); if (ahi <= UINT64_MAX - ohi || (olo == ohi && olo > 0 && ssa_offset_add_nowrap(s, b, v->a, olo))) y_nowrap = true; }
+              else if (!y_nowrap && y->b == v->a) { ssa_range(s, y->a, b, &olo, &ohi, 0); if (ahi <= UINT64_MAX - ohi || (olo == ohi && olo > 0 && ssa_offset_add_nowrap(s, b, v->a, olo))) y_nowrap = true; }
               if ((y->a == v->a && (y_nowrap || ssa_sub_proves_nowrap(s, b, kept, v->a, y->b))) ||
                   (y->b == v->a && (y_nowrap || ssa_sub_proves_nowrap(s, b, kept, v->a, y->a))))
                 proven = true;
@@ -1778,7 +1791,8 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
                 int32_t b1 = ssa_is_const(s, x->b, &c1) ? x->a : ssa_is_const(s, x->a, &c1) ? x->b : -1;
                 int32_t b2 = ssa_is_const(s, y->b, &c2) ? y->a : ssa_is_const(s, y->a, &c2) ? y->b : -1;
                 int32_t c2_id = ssa_is_const(s, y->b, &c2) ? y->b : y->a;
-                if (b1 >= 0 && b1 == b2 && c1 <= c2 && (y_nowrap || ssa_sub_proves_nowrap(s, b, kept, b2, c2_id)))
+                if (b1 >= 0 && b1 == b2 && c1 <= c2 &&
+                    (y_nowrap || ssa_sub_proves_nowrap(s, b, kept, b2, c2_id) || ssa_offset_add_nowrap(s, b, b2, c2)))
                   proven = true;
               }
             }

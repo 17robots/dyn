@@ -223,5 +223,8 @@ bool ast_compact_add_globals(const DynSource *s, DynAstProgram *a, unsigned *err
 bool ast_compact_add_asserts(const DynSource *s, DynAstProgram *a, unsigned *errors);
 bool ast_compact_add_function_signatures(const DynSource *s, DynAstProgram *a, unsigned *errors, DynNameIndex *index, DynNameIndex *globals);
 void ast_compact_lower_function_bodies(const DynSource *s, DynAstProgram *a, unsigned *errors, const char *owner_key, DynNameIndex *index, bool lazy);
+uint32_t ast_compact_register_fn_literal(CompactNode node, const DynSource *s, DynAstProgram *a,
+                                         unsigned *errors, uint32_t enclosing_fn_plus1,
+                                         CompactNode *out_block);
 
 #endif

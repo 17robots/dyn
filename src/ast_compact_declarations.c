@@ -1023,6 +1023,81 @@ bool ast_compact_add_function_signatures(const DynSource *s,
   }
   return true;
 }
+uint32_t ast_compact_register_fn_literal(CompactNode node, const DynSource *s, DynAstProgram *a,
+                                         unsigned *errors, uint32_t enclosing_fn_plus1,
+                                         CompactNode *out_block) {
+  if (out_block) *out_block = compact_none();
+  if (!ast_reserve_function(a)) {
+    compact_report(node, s, errors, "out of memory");
+    return UINT32_MAX;
+  }
+  DynSpan span = compact_span(node);
+  DynSpan empty_name = {span.start_byte, span.start_byte};
+  DynAstFn fn = {.span = span,
+                 .name = empty_name,
+                 .link_name = empty_name,
+                 .return_type = DYN_TYPE_VOID,
+                 .param_start = (uint32_t)a->param_count,
+                 .is_anon = true,
+                 .enclosing_fn_plus1 = enclosing_fn_plus1,
+                 .module_owner = ast_declaration_owner(empty_name, s),
+                 .region_local_id = UINT32_MAX};
+  CompactNode block = compact_none();
+  for (CompactNode c = compact_child(node, 0); !compact_null(c); c = compact_next(c)) {
+    uint16_t ck = compact_kind(c);
+    if (ck == SRC_FN_PARAM) {
+      CompactNode tq = {0};
+      for (CompactNode q = compact_child(c, 0); !compact_null(q); q = compact_next(q))
+        if (compact_kind(q) == SRC_QUALIFIER) tq = q;
+      a->type_param_error = NULL;
+      DynType type = compact_null(tq) ? DYN_TYPE_ERROR : ast_compact_type(compact_child(tq, 0), s, a);
+      if (type == DYN_TYPE_ERROR) {
+        if (a->type_param_error)
+          compact_report(compact_null(tq) ? c : compact_child(tq, 0), s, errors, a->type_param_error);
+        else
+          ast_compact_report_unknown_type(compact_null(tq) ? c : compact_child(tq, 0), s, errors,
+                                          "unknown type in parameter");
+      } else if (type == DYN_TYPE_VOID) {
+        compact_report(tq, s, errors, "parameter requires a non-void type");
+      }
+      for (CompactNode q = compact_child(c, 0); !compact_null(q); q = compact_next(q)) {
+        if (compact_kind(q) != EXP_NAME) continue;
+        if (!ast_reserve_param(a)) {
+          compact_report(q, s, errors, "out of memory");
+          return UINT32_MAX;
+        }
+        a->params[a->param_count++] = (DynAstParam){
+            .name = compact_span(q), .type = type, .local_id = UINT32_MAX};
+        ++fn.param_count;
+      }
+    } else if (ck == EXP_TYPE) {
+      a->type_param_error = NULL;
+      fn.return_type = ast_compact_type(c, s, a);
+      if (fn.return_type == DYN_TYPE_ERROR) {
+        if (a->type_param_error)
+          compact_report(c, s, errors, a->type_param_error);
+        else
+          ast_compact_report_unknown_type(c, s, errors, "unknown type in return signature");
+      }
+    } else if (ck == SRC_REGION_CLAUSE) {
+      fn.in_region = true;
+      CompactNode rn = compact_first(c);
+      if (!compact_null(rn)) fn.region_name = compact_span(rn);
+    } else if (ck == SRC_BLOCK) {
+      block = c;
+    }
+  }
+  if (fn.param_count > 0 && fn.param_count <= 64) {
+    DynSpan pnames[64];
+    for (uint32_t pi = 0; pi < fn.param_count; ++pi)
+      pnames[pi] = a->params[fn.param_start + pi].name;
+    compact_scan_fn_ties(node, s, pnames, fn.param_count, &fn);
+  }
+  uint32_t fn_id = (uint32_t)a->function_count;
+  a->functions[a->function_count++] = fn;
+  if (out_block) *out_block = block;
+  return fn_id;
+}
 /* Function bodies lower independently: each appends only expressions, items,
    statements, children, patterns, case arms, strings, loop ids and interned
    types. Workers lower contiguous runs of bodies into private arrays that
@@ -1116,7 +1191,7 @@ static bool compact_names_instance(CompactNode n, unsigned depth) {
   if (depth > 1024 || k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE ||
       k == EXP_MAP_TYPE || (k == EXP_ARRAY_TYPE && ast_compact_flag(n, EXP_DYN_ARRAY)) ||
       ((k == SRC_IF || k == SRC_FOR || k == SRC_CASE) && ast_compact_flag(n, EXP_COMPTIME)) ||
-      k == EXP_META || k == EXP_METAOF) return true;
+      k == EXP_META || k == EXP_METAOF || k == EXP_FN_LITERAL) return true;
   for (CompactNode c = compact_first(n); !compact_null(c); c = compact_next(c))
     if (compact_names_instance(c, depth + 1)) return true;
   return false;
@@ -2048,12 +2123,47 @@ static bool *lazy_reachable(const DynSource *s, DynAstProgram *a, DynNameIndex *
   free(spans);
   return reachable;
 }
+static void compact_prescan_fn_literals(CompactNode node, const DynSource *s, DynAstProgram *a,
+                                        unsigned *errors, uint32_t enclosing_fn_plus1,
+                                        BodyJob **jobs, size_t *count, size_t *cap, unsigned depth) {
+  if (compact_null(node) || depth > 512) return;
+  uint16_t k = compact_kind(node);
+  /* Comptime #if/#for/#case bodies are deferred until sema; do not eagerly register fn literals inside them. */
+  if ((k == SRC_IF || k == SRC_FOR || k == SRC_CASE) && ast_compact_flag(node, EXP_COMPTIME))
+    return;
+  if (k == EXP_FN_LITERAL) {
+    CompactNode block = compact_none();
+    uint32_t fn_id = ast_compact_register_fn_literal(node, s, a, errors, enclosing_fn_plus1, &block);
+    if (fn_id == UINT32_MAX) return;
+    if (a->anon_fn_count == a->anon_fn_capacity) {
+      size_t nc = a->anon_fn_capacity ? a->anon_fn_capacity * 2 : 16;
+      uint32_t *p = realloc(a->anon_fn_ids, nc * sizeof(*p));
+      if (!p) { a->allocation_failed = true; return; }
+      a->anon_fn_ids = p;
+      a->anon_fn_capacity = nc;
+    }
+    a->anon_fn_ids[a->anon_fn_count++] = fn_id;
+    if (*count == *cap) {
+      size_t nc = *cap ? *cap * 2 : 16;
+      BodyJob *nj = realloc(*jobs, nc * sizeof(*nj));
+      if (!nj) { a->allocation_failed = true; return; }
+      *jobs = nj;
+      *cap = nc;
+    }
+    (*jobs)[(*count)++] = (BodyJob){fn_id, block, 0, 0};
+    compact_prescan_fn_literals(block, s, a, errors, fn_id + 1, jobs, count, cap, depth + 1);
+    return;
+  }
+  for (CompactNode c = compact_first(node); !compact_null(c); c = compact_next(c))
+    compact_prescan_fn_literals(c, s, a, errors, enclosing_fn_plus1, jobs, count, cap, depth + 1);
+}
 void ast_compact_lower_function_bodies(const DynSource *s,
                                   DynAstProgram *a, unsigned *errors,
                                   const char *owner_key, DynNameIndex *index, bool lazy) {
   uint64_t wanted = ast_owner_key_value(owner_key);
   bool *reachable = lazy && !owner_key ? lazy_reachable(s, a, index) : NULL;
-  BodyJob *jobs = calloc(a->compact_declaration_count ? a->compact_declaration_count : 1, sizeof(*jobs));
+  size_t job_cap = a->compact_declaration_count ? a->compact_declaration_count : 1;
+  BodyJob *jobs = calloc(job_cap, sizeof(*jobs));
   if (!jobs) {
     a->allocation_failed = true;
     return;
@@ -2080,8 +2190,22 @@ void ast_compact_lower_function_bodies(const DynSource *s,
         break;
       }
     }
+    if (count == job_cap) {
+      size_t nc = job_cap * 2;
+      BodyJob *nj = realloc(jobs, nc * sizeof(*nj));
+      if (!nj) { a->allocation_failed = true; free(jobs); free(reachable); return; }
+      jobs = nj;
+      job_cap = nc;
+    }
     jobs[count++] = (BodyJob){id, block, 0, 0};
   }
+  /* Pre-register inline function literals inside function bodies before parallel
+     lowering so worker threads only emit DYN_EXPR_FUNCTION references. */
+  size_t top_count = count;
+  for (size_t i = 0; i < top_count; ++i)
+    if (jobs[i].block.tree && jobs[i].block.tree->has_fn_literal)
+      compact_prescan_fn_literals(jobs[i].block, s, a, errors, jobs[i].function + 1,
+                                  &jobs, &count, &job_cap, 0);
   /* Workers lower bodies on private copies and merge by id, so every struct
      instance must exist before they start. */
   unsigned workers = body_workers(s, count);

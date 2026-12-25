@@ -841,7 +841,10 @@ void ssa_late_lea(Ssa *s, const uint32_t *order, uint32_t n) {
       }
     }
   }
-  if (changed) ssa_dce(s, order, n);
+  if (changed) {
+    ssa_addressing(s, order, n);
+    ssa_dce(s, order, n);
+  }
 }
 /* Cold-path sinking: move pure values and non-aliased loads whose every use is
    dominated by a single cold / early-exit target block T out of hot blocks into T.

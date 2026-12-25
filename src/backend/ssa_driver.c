@@ -1616,16 +1616,19 @@ static int ssa_emit_prepared(BackendContext *ctx, const DynSource *source, const
          function's other code and stay outside, so sibling scopes, such as
          an if and its else, never overlap. */
       uint32_t low = s->scope_low[i], high = s->scope_high[i];
+      uint32_t want_unroll = s->scope_unroll ? s->scope_unroll[i] : 0;
       size_t begin = SIZE_MAX, end = ctx->text.n;
       for (uint32_t r = 0; r < emit.row_count; ++r) {
         uint32_t pos = emit.rows[r].pos;
         if (pos < low || pos > high) continue;
+        if (want_unroll && emit.rows[r].unroll_scope != want_unroll) continue;
         if (emit.rows[r].pc < begin) begin = emit.rows[r].pc;
       }
       if (begin == SIZE_MAX) { ctx->local_scope_begin[i] = ctx->local_scope_end[i] = ctx->text.n; continue; }
       for (uint32_t r = 0; r < emit.row_count; ++r) {
         uint32_t pos = emit.rows[r].pos;
-        if (emit.rows[r].pc > begin && emit.rows[r].pc < end && (pos < low || pos > high)) end = emit.rows[r].pc;
+        bool outside = (pos < low || pos > high) || (want_unroll && emit.rows[r].unroll_scope != want_unroll);
+        if (emit.rows[r].pc > begin && emit.rows[r].pc < end && outside) end = emit.rows[r].pc;
       }
       ctx->local_scope_begin[i] = begin;
       ctx->local_scope_end[i] = end;

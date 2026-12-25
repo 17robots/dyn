@@ -2401,7 +2401,8 @@ void ssa_debug_position(SsaEmit *e, uint32_t pos) {
   if (e->s->failed) return;
   e->rows[e->row_count].pc = ctx->text.n; e->rows[e->row_count].path = path;
   e->rows[e->row_count].line = line; e->rows[e->row_count].column = column;
-  e->rows[e->row_count].pos = pos; e->rows[e->row_count++].prologue_end = false;
+  e->rows[e->row_count].pos = pos; e->rows[e->row_count].unroll_scope = e->cur_unroll_scope;
+  e->rows[e->row_count++].prologue_end = false;
 }
 static void ssa_debug_epilogue(SsaEmit *e) {
   if (!e->ctx->dwarf) return;
@@ -4924,7 +4925,7 @@ bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
       ssa_transfer(e, L_REG, a->caches[c].reg, L_SLOT, (int32_t)(e->spill_base - 8 * (uint32_t)a->caches[c].evicted_slot), w->cls, X_R11);
     }
     /* Control may arrive from anywhere: the first statement stores again. */
-    e->last_pos = 0; e->last_line = 0; e->flags_cmp = -1;
+    e->last_pos = 0; e->last_line = 0; e->cur_unroll_scope = s->blocks[b].unroll_scope; e->flags_cmp = -1;
     /* Splits end before anything past their last use is emitted. */
     for (uint32_t q = 0; q < split_actives;) {
       SsaSplit *split = &a->splits[split_active[q]];

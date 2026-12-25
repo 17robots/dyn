@@ -560,7 +560,7 @@ static uint32_t type_or_expr(Parser *p) {
     }
     return expression_tail(p, array, false, 0);
   }
-  bool committed = primitive(p) || parser_fn_type_start(p) || is(p, "*");
+  bool committed = primitive(p) || is(p, "*");
   Parser saved = *p;
   uint32_t count = p->tree->count;
   uint32_t child = parser_type(p);
@@ -883,6 +883,9 @@ static uint32_t parse(Parser *p, int minimum) {
       left = mark(p, parser_node(p, EXP_GROUP, token.start, end, child, (Token){0}), EXP_WRAPPING);
       primary = true;
     }
+  } else if (parser_fn_type_start(p)) {
+    left = parser_src_fn_literal(p);
+    primary = true;
   } else if (is(p, "if")) {
     parser_fail(p, token.start, "`if` is a statement, not an expression");
     return NONE;

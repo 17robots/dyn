@@ -214,6 +214,7 @@ bool sema_type_has_pointers(DynAstProgram *a, DynType t, unsigned depth);
 bool sema_type_has_region_drop(DynAstProgram *a, DynType t, unsigned depth);
 bool sema_type_is_error_union(const DynAstProgram *a, DynType t);
 bool sema_type_is_fallible(const DynAstProgram *a, DynType t);
+bool sema_type_unique_bytes(Sema *sema, DynAstProgram *a, DynType t, unsigned depth);
 DynExprId sema_typed_binary(DynAstProgram *a, DynOperator op, DynType type, DynExprId left, DynExprId right, DynSpan span);
 DynExprId sema_typed_cast(DynAstProgram *a, DynExprId value, DynType type, DynSpan span);
 DynExprId sema_typed_int(DynAstProgram *a, DynType type, uint64_t value, DynSpan span);
@@ -277,5 +278,9 @@ void sema_work_out_of_memory(void);
 
 /* sema_ties.c exports */
 void sema_infer_and_check_ties(Sema *sema, DynAstProgram *a, const DynSource *s, unsigned *errors);
+
+/* sema_ctfe.c exports */
+bool sema_ctfe_eval_expr(Sema *sema, DynAstProgram *a, DynExprId expr_id, DynType target_type,
+                         const DynSource *s, unsigned *errors, DynExprId *out_expr);
 
 #endif

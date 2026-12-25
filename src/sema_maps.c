@@ -62,27 +62,14 @@ static DynExprId rl_make_slice_raw(RegLower *rl, DynExprId ptr_e, DynExprId len_
       .left = ptr_e, .right = DYN_NO_EXPR, .integer = len_e});
 }
 
-/* Computes keyed 64-bit hash for a map key `key_expr` (evaluated once) with `seed_expr`. */
-static DynExprId rl_map_hash(RegLower *rl, ErrStmtBuf *pre, const DynAstStruct *mp,
-                             DynExprId key_expr, DynExprId seed_expr, DynSpan span) {
-  DynType kt = mp->key_type;
+/* Recursively hashes any default-hashable value of type `kt` using `seed_expr`. */
+static DynExprId rl_hash_value(RegLower *rl, ErrStmtBuf *pre, DynType kt,
+                               DynExprId val_expr, DynExprId seed_expr, DynSpan span, unsigned depth) {
   DynType ku = sema_underlying_type(rl->a, kt);
   uint32_t kloc = rl_new_local(rl, kt);
-  el_buf_push(pre, rl_stmt_local(rl, kloc, kt, key_expr, span), rl->a);
+  el_buf_push(pre, rl_stmt_local(rl, kloc, kt, val_expr, span), rl->a);
   uint32_t sloc = rl_new_local(rl, DYN_TYPE_U64);
   el_buf_push(pre, rl_stmt_local(rl, sloc, DYN_TYPE_U64, seed_expr, span), rl->a);
-
-  if (mp->map_hash_fn != UINT32_MAX) {
-    DynAstFn *hf = &rl->a->functions[mp->map_hash_fn];
-    if (hf->param_count == 2) {
-      DynExprId args[2] = {rl_name(rl, sloc, DYN_TYPE_U64, span), rl_name(rl, kloc, kt, span)};
-      return rl_call(rl, mp->map_hash_fn, args, 2, DYN_TYPE_U64, span);
-    }
-    DynExprId arg = rl_name(rl, kloc, kt, span);
-    DynExprId raw = rl_call(rl, mp->map_hash_fn, &arg, 1, DYN_TYPE_U64, span);
-    DynExprId mixed = rl_bin(rl, DYN_OP_BIT_XOR, DYN_TYPE_U64, raw, rl_name(rl, sloc, DYN_TYPE_U64, span), false, span);
-    return rl_bin(rl, DYN_OP_MUL, DYN_TYPE_U64, mixed, rl_int(rl, DYN_TYPE_U64, 0x9e3779b97f4a7c15ULL, span), true, span);
-  }
 
   /* String or []u8 / []const u8: call dyn_region_hash_bytes(seed, ptr, len). */
   bool is_u8_slice = dyn_type_is_slice(ku) &&
@@ -150,6 +137,39 @@ static DynExprId rl_map_hash(RegLower *rl, ErrStmtBuf *pre, const DynAstStruct *
     return rl_name(rl, xloc, DYN_TYPE_U64, span);
   }
 
+  /* Padded structs / arrays: hash field-by-field or element-by-element to avoid padding bytes. */
+  if (depth < 32 && !sema_type_unique_bytes(rl->sema, rl->a, ku, 0)) {
+    if (dyn_type_is_struct(ku)) {
+      uint32_t sid = ku - DYN_TYPE_STRUCT_BASE;
+      uint32_t fstart = rl->a->structs[sid].field_start;
+      uint32_t fcount = rl->a->structs[sid].field_count;
+      uint32_t hloc = rl_new_local(rl, DYN_TYPE_U64);
+      el_buf_push(pre, rl_stmt_local(rl, hloc, DYN_TYPE_U64, rl_name(rl, sloc, DYN_TYPE_U64, span), span), rl->a);
+      for (uint32_t fi = 0; fi < fcount; ++fi) {
+        DynType ft = rl->a->fields[fstart + fi].type;
+        DynExprId fexpr = rl_field(rl, rl_name(rl, kloc, kt, span), fi, ft, span);
+        DynExprId fh = rl_hash_value(rl, pre, ft, fexpr, rl_name(rl, hloc, DYN_TYPE_U64, span), span, depth + 1);
+        el_buf_push(pre, rl_stmt_assign_local(rl, hloc, fh, span), rl->a);
+      }
+      return rl_name(rl, hloc, DYN_TYPE_U64, span);
+    }
+    if (dyn_type_is_array(ku)) {
+      DynAstArray ar = rl->a->arrays[ku - DYN_TYPE_ARRAY_BASE];
+      uint32_t hloc = rl_new_local(rl, DYN_TYPE_U64);
+      el_buf_push(pre, rl_stmt_local(rl, hloc, DYN_TYPE_U64, rl_name(rl, sloc, DYN_TYPE_U64, span), span), rl->a);
+      uint32_t iloc = rl_new_local(rl, DYN_TYPE_USIZE);
+      uint32_t lid = rl->a->loop_count++;
+      ErrStmtBuf body; el_buf_init(&body);
+      DynExprId elem_e = rl_index(rl, rl_name(rl, kloc, kt, span), rl_name(rl, iloc, DYN_TYPE_USIZE, span), ar.element, span);
+      DynExprId eh = rl_hash_value(rl, &body, ar.element, elem_e, rl_name(rl, hloc, DYN_TYPE_U64, span), span, depth + 1);
+      el_buf_push(&body, rl_stmt_assign_local(rl, hloc, eh, span), rl->a);
+      el_buf_push(pre, rl_for_range_stmt(rl, iloc, rl_int(rl, DYN_TYPE_USIZE, 0, span),
+                                         rl_int(rl, DYN_TYPE_USIZE, ar.length, span), lid, &body, span), rl->a);
+      el_buf_free(&body);
+      return rl_name(rl, hloc, DYN_TYPE_U64, span);
+    }
+  }
+
   /* Enums, 128-bit ints, and unique-bytes structs/arrays: hash raw bytes of kloc. */
   uint64_t ksz = sema_type_layout(rl->sema, rl->a, kt, false);
   DynExprId hargs[3] = {rl_name(rl, sloc, DYN_TYPE_U64, span),
@@ -158,15 +178,32 @@ static DynExprId rl_map_hash(RegLower *rl, ErrStmtBuf *pre, const DynAstStruct *
   return rl_call(rl, rl->fn_hash_bytes, hargs, 3, DYN_TYPE_U64, span);
 }
 
-/* Computes key equality for map keys `a_expr` and `b_expr`. */
-static DynExprId rl_map_key_eq(RegLower *rl, ErrStmtBuf *pre, const DynAstStruct *mp,
-                               DynExprId a_expr, DynExprId b_expr, DynSpan span) {
+/* Computes keyed 64-bit hash for a map key `key_expr` (evaluated once) with `seed_expr`. */
+static DynExprId rl_map_hash(RegLower *rl, ErrStmtBuf *pre, const DynAstStruct *mp,
+                             DynExprId key_expr, DynExprId seed_expr, DynSpan span) {
   DynType kt = mp->key_type;
-  DynType ku = sema_underlying_type(rl->a, kt);
-  if (mp->map_eq_fn != UINT32_MAX) {
-    DynExprId args[2] = {a_expr, b_expr};
-    return rl_call(rl, mp->map_eq_fn, args, 2, DYN_TYPE_BOOL, span);
+  if (mp->map_hash_fn != UINT32_MAX) {
+    uint32_t kloc = rl_new_local(rl, kt);
+    el_buf_push(pre, rl_stmt_local(rl, kloc, kt, key_expr, span), rl->a);
+    uint32_t sloc = rl_new_local(rl, DYN_TYPE_U64);
+    el_buf_push(pre, rl_stmt_local(rl, sloc, DYN_TYPE_U64, seed_expr, span), rl->a);
+    DynAstFn *hf = &rl->a->functions[mp->map_hash_fn];
+    if (hf->param_count == 2) {
+      DynExprId args[2] = {rl_name(rl, sloc, DYN_TYPE_U64, span), rl_name(rl, kloc, kt, span)};
+      return rl_call(rl, mp->map_hash_fn, args, 2, DYN_TYPE_U64, span);
+    }
+    DynExprId arg = rl_name(rl, kloc, kt, span);
+    DynExprId raw = rl_call(rl, mp->map_hash_fn, &arg, 1, DYN_TYPE_U64, span);
+    DynExprId mixed = rl_bin(rl, DYN_OP_BIT_XOR, DYN_TYPE_U64, raw, rl_name(rl, sloc, DYN_TYPE_U64, span), false, span);
+    return rl_bin(rl, DYN_OP_MUL, DYN_TYPE_U64, mixed, rl_int(rl, DYN_TYPE_U64, 0x9e3779b97f4a7c15ULL, span), true, span);
   }
+  return rl_hash_value(rl, pre, kt, key_expr, seed_expr, span, 0);
+}
+
+/* Recursively compares two default-hashable values of type `kt`. */
+static DynExprId rl_eq_value(RegLower *rl, ErrStmtBuf *pre, DynType kt,
+                             DynExprId a_expr, DynExprId b_expr, DynSpan span, unsigned depth) {
+  DynType ku = sema_underlying_type(rl->a, kt);
   if (ku == DYN_TYPE_STRING || ku == DYN_TYPE_BOOL || ku == DYN_TYPE_RAWPTR || ku == DYN_TYPE_CSTR ||
       sema_integer(rl->sema, ku) || dyn_type_is_pointer(ku) || dyn_type_is_enum(ku)) {
     return rl_bin(rl, DYN_OP_EQ, DYN_TYPE_BOOL, a_expr, b_expr, false, span);
@@ -200,15 +237,67 @@ static DynExprId rl_map_key_eq(RegLower *rl, ErrStmtBuf *pre, const DynAstStruct
     el_buf_free(&tb);
     return rl_name(rl, rloc, DYN_TYPE_BOOL, span);
   }
-  /* Unique-bytes struct / array. */
   uint32_t aloc = rl_new_local(rl, kt), bloc = rl_new_local(rl, kt);
   el_buf_push(pre, rl_stmt_local(rl, aloc, kt, a_expr, span), rl->a);
   el_buf_push(pre, rl_stmt_local(rl, bloc, kt, b_expr, span), rl->a);
+  if (depth < 32 && !sema_type_unique_bytes(rl->sema, rl->a, ku, 0)) {
+    if (dyn_type_is_struct(ku)) {
+      uint32_t sid = ku - DYN_TYPE_STRUCT_BASE;
+      uint32_t fstart = rl->a->structs[sid].field_start;
+      uint32_t fcount = rl->a->structs[sid].field_count;
+      uint32_t rloc = rl_new_local(rl, DYN_TYPE_BOOL);
+      el_buf_push(pre, rl_stmt_local(rl, rloc, DYN_TYPE_BOOL, rl_bool(rl, true, span), span), rl->a);
+      for (uint32_t fi = 0; fi < fcount; ++fi) {
+        DynType ft = rl->a->fields[fstart + fi].type;
+        ErrStmtBuf check_b; el_buf_init(&check_b);
+        DynExprId fa = rl_field(rl, rl_name(rl, aloc, kt, span), fi, ft, span);
+        DynExprId fb = rl_field(rl, rl_name(rl, bloc, kt, span), fi, ft, span);
+        DynExprId feq = rl_eq_value(rl, &check_b, ft, fa, fb, span, depth + 1);
+        el_buf_push(&check_b, rl_stmt_assign_local(rl, rloc, feq, span), rl->a);
+        el_buf_push(pre, rl_if_stmt(rl, rl_name(rl, rloc, DYN_TYPE_BOOL, span), &check_b, NULL, span), rl->a);
+        el_buf_free(&check_b);
+      }
+      return rl_name(rl, rloc, DYN_TYPE_BOOL, span);
+    }
+    if (dyn_type_is_array(ku)) {
+      DynAstArray ar = rl->a->arrays[ku - DYN_TYPE_ARRAY_BASE];
+      uint32_t rloc = rl_new_local(rl, DYN_TYPE_BOOL);
+      el_buf_push(pre, rl_stmt_local(rl, rloc, DYN_TYPE_BOOL, rl_bool(rl, true, span), span), rl->a);
+      uint32_t iloc = rl_new_local(rl, DYN_TYPE_USIZE);
+      uint32_t lid = rl->a->loop_count++;
+      ErrStmtBuf body; el_buf_init(&body);
+      DynExprId ea = rl_index(rl, rl_name(rl, aloc, kt, span), rl_name(rl, iloc, DYN_TYPE_USIZE, span), ar.element, span);
+      DynExprId eb = rl_index(rl, rl_name(rl, bloc, kt, span), rl_name(rl, iloc, DYN_TYPE_USIZE, span), ar.element, span);
+      DynExprId eeq = rl_eq_value(rl, &body, ar.element, ea, eb, span, depth + 1);
+      ErrStmtBuf neq_b; el_buf_init(&neq_b);
+      el_buf_push(&neq_b, rl_stmt_assign_local(rl, rloc, rl_bool(rl, false, span), span), rl->a);
+      el_buf_push(&neq_b, rl_break_stmt(rl, lid, span), rl->a);
+      DynExprId not_eq = rl_push_expr(rl, (DynAstExpr){
+          .kind = DYN_EXPR_UNARY, .op = DYN_OP_NOT, .type = DYN_TYPE_BOOL, .span = span, .left = eeq});
+      el_buf_push(&body, rl_if_stmt(rl, not_eq, &neq_b, NULL, span), rl->a);
+      el_buf_free(&neq_b);
+      el_buf_push(pre, rl_for_range_stmt(rl, iloc, rl_int(rl, DYN_TYPE_USIZE, 0, span),
+                                         rl_int(rl, DYN_TYPE_USIZE, ar.length, span), lid, &body, span), rl->a);
+      el_buf_free(&body);
+      return rl_name(rl, rloc, DYN_TYPE_BOOL, span);
+    }
+  }
+  /* Unique-bytes struct / array. */
   uint64_t ksz = sema_type_layout(rl->sema, rl->a, kt, false);
   DynExprId eargs[3] = {rl_cast(rl, rl_addr(rl, rl_name(rl, aloc, kt, span), span), DYN_TYPE_RAWPTR, span),
                         rl_cast(rl, rl_addr(rl, rl_name(rl, bloc, kt, span), span), DYN_TYPE_RAWPTR, span),
                         rl_int(rl, DYN_TYPE_USIZE, ksz, span)};
   return rl_call(rl, rl->fn_bytes_eq, eargs, 3, DYN_TYPE_BOOL, span);
+}
+
+/* Computes key equality for map keys `a_expr` and `b_expr`. */
+static DynExprId rl_map_key_eq(RegLower *rl, ErrStmtBuf *pre, const DynAstStruct *mp,
+                               DynExprId a_expr, DynExprId b_expr, DynSpan span) {
+  if (mp->map_eq_fn != UINT32_MAX) {
+    DynExprId args[2] = {a_expr, b_expr};
+    return rl_call(rl, mp->map_eq_fn, args, 2, DYN_TYPE_BOOL, span);
+  }
+  return rl_eq_value(rl, pre, mp->key_type, a_expr, b_expr, span, 0);
 }
 
 static DynExprId rl_map_tag(RegLower *rl, DynExprId hash_e, DynSpan span) {

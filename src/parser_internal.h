@@ -60,6 +60,7 @@ void parser_region_parse_options(Parser *p, uint32_t *first, uint32_t *last, boo
 
 bool parser_finish_tree(Parser *p, uint32_t root);
 uint32_t parser_src_block(Parser *p);
+uint32_t parser_src_fn_literal(Parser *p);
 bool parser_src_next_is(Parser *p, const char *word);
 bool parser_src_packed(Parser *p);
 

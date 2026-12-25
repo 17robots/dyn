@@ -702,7 +702,7 @@ static bool c_for_hint(const char *text, size_t length, size_t start, char *mess
            text + low, range, high_length, text + high);
   return true;
 }
-/* `fn(x: i32) i32 { ... }` as a value, or `|x| x + 1`. */
+/* `|x| x + 1` closure syntax or malformed inline `fn(...)`. */
 static bool closure_hint(const char *text, size_t length, size_t start, const char *error, char *message,
                          size_t capacity) {
   bool closure = false;
@@ -719,8 +719,8 @@ static bool closure_hint(const char *text, size_t length, size_t start, const ch
     }
   }
   if (closure)
-    snprintf(message, capacity, "Dyn has no closures or anonymous functions: declare a named fn at module level "
-                                "and pass what it needs as arguments");
+    snprintf(message, capacity,
+             "Dyn has no closures: use a non-capturing fn(params) R { ... } literal or pass state as arguments");
   return closure;
 }
 /* `func main()`, `def main()`, `function main()`: a declaration keyword

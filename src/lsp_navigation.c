@@ -1166,7 +1166,7 @@ static DynSpan lsp_expr_definition(DynAstProgram *a, DynAstExpr *e) {
   if (e->kind == DYN_EXPR_GLOBAL && e->integer < a->global_count)
     return a->globals[e->integer].name;
   if (e->kind == DYN_EXPR_FUNCTION && e->integer < a->function_count)
-    return a->functions[e->integer].name;
+    return a->functions[e->integer].is_anon ? (DynSpan){0} : a->functions[e->integer].name;
   if (e->kind == DYN_EXPR_CALL && e->integer < a->function_count)
     return a->functions[e->integer].name;
   if (e->kind == DYN_EXPR_FIELD && e->left < a->expression_count) {
@@ -2101,7 +2101,7 @@ bool lsp_typed_symbol(LspSemantic *semantic, uint32_t offset, char *hover,
     } else if (best->kind == DYN_EXPR_FUNCTION &&
                best->integer < a->function_count) {
       function = (uint32_t)best->integer;
-      declared = a->functions[function].name;
+      declared = a->functions[function].is_anon ? (DynSpan){0} : a->functions[function].name;
       kind = "function";
     } else if (best->kind == DYN_EXPR_FIELD &&
                best->left < a->expression_count) {

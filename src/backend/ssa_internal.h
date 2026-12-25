@@ -223,6 +223,7 @@ typedef struct {
   uint32_t table;      /* SB_SWITCH: index into the value lists */
   uint32_t order, idom, depth, loop_depth;
   uint32_t dom_in, dom_out;
+  uint32_t unroll_scope;
   size_t at;           /* emitted text offset */
 } SsaBlock;
 typedef struct { uint64_t key; int32_t value; } SsaDef;
@@ -306,7 +307,8 @@ typedef struct {
   SsaCallAbi *call_abi; uint32_t call_abi_cap;
   /* Debug information: where each local is visible, as 1 + source bytes
      [scope_low, scope_high]; 0 when it is visible in the whole function. */
-  uint32_t *scope_low, *scope_high;
+  uint32_t *scope_low, *scope_high, *scope_unroll;
+  uint32_t unroll_scope, next_unroll_scope;
   /* Non-debug-mode DWARF: side-table of SSA value-to-local bindings recorded
      during ssa_build; never read by optimization or register allocation. */
   SsaDebugBind *debug_binds;
@@ -491,14 +493,14 @@ typedef struct {
      succeeds: line rows by statement position, epilogue starts, and where
      the frame is set up. last_pos tracks the statement the code being
      emitted belongs to. */
-  struct { size_t pc; const char *path; unsigned line, column; uint32_t pos; bool prologue_end; } *rows; uint32_t row_count, row_capacity;
+  struct { size_t pc; const char *path; unsigned line, column; uint32_t pos; uint32_t unroll_scope; bool prologue_end; } *rows; uint32_t row_count, row_capacity;
   size_t *epilogues; uint32_t epilogue_count, epilogue_capacity;
   size_t prologue_pc;
   const uint32_t *rpo; /* RPO block order for DWARF location dataflow */
   size_t call_save_end, call_insn_pc;
   struct { uint32_t local; BackendDwarfLoc loc; } *dwarf_locs;
   uint32_t dwarf_loc_count, dwarf_loc_capacity;
-  uint32_t last_pos; unsigned last_line;
+  uint32_t last_pos, cur_unroll_scope; unsigned last_line;
   struct { size_t at; uint32_t block; bool short_branch; } *jumps; uint32_t jump_count, jump_capacity;
   /* From a first emission: block and jump offsets from the function start,
      so the final emission can pick short branches. */

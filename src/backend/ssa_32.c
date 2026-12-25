@@ -933,6 +933,7 @@ int ssa32_function(SsaEmit *emit, const uint32_t *order, uint32_t n) {
   for (uint32_t i = 0; i < n; ++i) {
     uint32_t id = order[i]; SsaBlock *b = &s->blocks[id]; b->at = ctx->text.n;
     emit->last_pos = 0;
+    emit->cur_unroll_scope = b->unroll_scope;
     SSA_FOR_VAL(s, b, vid) {
       SsaValue *v = &s->values[vid];
       if (v->dead) continue;

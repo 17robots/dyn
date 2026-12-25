@@ -1213,7 +1213,14 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
       ir_strset_insert(&linked_set, optimization->linked_symbols[k]);
   }
   for (size_t i = 0; i < a->function_count; ++i) {
+    char anon_name[32];
+    const char *name_src = source->text + a->functions[i].name.start_byte;
     size_t n = a->functions[i].name.end_byte - a->functions[i].name.start_byte;
+    if (a->functions[i].is_anon && n == 0) {
+      int an = snprintf(anon_name, sizeof(anon_name), "__anon_fn_%zu", i);
+      name_src = anon_name;
+      n = an > 0 ? (size_t)an : 0;
+    }
     /* An instance is the generic's name plus its type arguments, so it reads
        well in symbols and traces and stays stable when other code changes. */
     char suffix[1024] = "";
@@ -1235,7 +1242,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
       dyn_ir_free(ir);
       return false;
     }
-    memcpy(ir->functions[i].name, source->text + a->functions[i].name.start_byte, n);
+    memcpy(ir->functions[i].name, name_src, n);
     memcpy(ir->functions[i].name + n, suffix, suffix_length + 1);
     ir->functions[i].generic = a->functions[i].is_generic;
     ir->functions[i].instance = a->functions[i].is_instance;
