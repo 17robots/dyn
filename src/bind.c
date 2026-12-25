@@ -143,6 +143,7 @@ typedef struct {
   BindFn *functions;
   size_t fn_count, fn_cap;
   BindStrList unsupported;
+  size_t anon_counter;
 } BindParser;
 
 static bool is_id_start(char c) {
@@ -576,7 +577,30 @@ static char *p_parse_record_body(BindParser *p, const char *kind, const char *na
     bool base_ro = false;
     BindRecord *nested_anon = NULL;
     char *base_type = p_parse_type_specifiers(p, &base_ro, &nested_anon);
-    if (nested_anon) record_free(nested_anon);
+    size_t anon_id = 0;
+    bool had_nested_anon = false;
+    if (nested_anon) {
+      anon_id = p->anon_counter++;
+      had_nested_anon = true;
+      BindBuf ab;
+      bind_buf_init(&ab);
+      if (name && name[0])
+        bind_buf_printf(&ab, "%s_Anon%zu", name, anon_id);
+      else
+        bind_buf_printf(&ab, "Anon%zu", anon_id);
+      char *aname = bind_buf_take(&ab);
+      free(nested_anon->name);
+      nested_anon->name = bind_strdup(aname);
+      if (!p_register_record(p, nested_anon)) {
+        record_free(nested_anon);
+        free(aname);
+        free(base_type);
+        base_type = NULL;
+      } else {
+        free(base_type);
+        base_type = aname;
+      }
+    }
     if (!base_type) {
       ok = false;
       while (p_peek(p, 0) && !p_at_sym(p, ";") && !p_at_sym(p, "}")) p_take(p);
@@ -584,6 +608,30 @@ static char *p_parse_record_body(BindParser *p, const char *kind, const char *na
       continue;
     }
     if (p_match(p, ";")) {
+      if (had_nested_anon) {
+        /* C11 unnamed anonymous nested struct/union member: synthesize explicit field
+           preserving exact C ABI size, alignment, and member access. */
+        BindBuf fn_b;
+        bind_buf_init(&fn_b);
+        bind_buf_printf(&fn_b, "anon_%zu", anon_id);
+        char *afname = bind_buf_take(&fn_b);
+        if (rec->field_count == rec->field_cap) {
+          size_t ncap = rec->field_cap ? rec->field_cap * 2 : 8;
+          BindField *nf = realloc(rec->fields, ncap * sizeof(*nf));
+          if (!nf) {
+            free(afname);
+            free(base_type);
+            ok = false;
+            continue;
+          }
+          rec->fields = nf;
+          rec->field_cap = ncap;
+        }
+        rec->fields[rec->field_count].name = afname;
+        rec->fields[rec->field_count].dyn_type = base_type;
+        rec->field_count++;
+        continue;
+      }
       free(base_type);
       ok = false;
       continue;
@@ -1270,6 +1318,69 @@ static bool is_single_c_string_literal(const char *s, size_t len) {
   return true;
 }
 
+static bool parse_c_float_macro(const char *s, size_t len, bool *is_f32, char **out_lit) {
+  /* Strip matching outer parentheses and whitespace, e.g. (-1.5f). */
+  size_t a = 0, b = len;
+  for (;;) {
+    while (a < b && isspace((unsigned char)s[a])) a++;
+    while (b > a && isspace((unsigned char)s[b - 1])) b--;
+    if (b - a >= 2 && s[a] == '(' && s[b - 1] == ')') {
+      int depth = 0;
+      bool wraps = true;
+      for (size_t i = a; i < b; ++i) {
+        if (s[i] == '(') depth++;
+        else if (s[i] == ')') {
+          depth--;
+          if (depth == 0 && i + 1 < b) { wraps = false; break; }
+        }
+      }
+      if (wraps && depth == 0) { a++; b--; continue; }
+    }
+    break;
+  }
+  if (a >= b) return false;
+  bool neg = false;
+  if (s[a] == '-' || s[a] == '+') {
+    neg = (s[a] == '-');
+    a++;
+    while (a < b && isspace((unsigned char)s[a])) a++;
+  }
+  if (a >= b) return false;
+  if (b - a >= 2 && s[a] == '0' && (s[a + 1] == 'x' || s[a + 1] == 'X')) return false;
+  bool f32_suffix = false;
+  if (s[b - 1] == 'f' || s[b - 1] == 'F') { f32_suffix = true; b--; }
+  else if (s[b - 1] == 'l' || s[b - 1] == 'L') { b--; }
+  if (a >= b) return false;
+  bool saw_digit = false, saw_dot = false, saw_exp = false;
+  size_t i = a;
+  while (i < b && isdigit((unsigned char)s[i])) { saw_digit = true; i++; }
+  if (i < b && s[i] == '.') {
+    saw_dot = true;
+    i++;
+    while (i < b && isdigit((unsigned char)s[i])) { saw_digit = true; i++; }
+  }
+  if (!saw_digit) return false;
+  if (i < b && (s[i] == 'e' || s[i] == 'E')) {
+    saw_exp = true;
+    i++;
+    if (i < b && (s[i] == '+' || s[i] == '-')) i++;
+    size_t ed = i;
+    while (i < b && isdigit((unsigned char)s[i])) i++;
+    if (i == ed) return false;
+  }
+  if (i != b || (!saw_dot && !saw_exp && !f32_suffix)) return false;
+  BindBuf lit;
+  bind_buf_init(&lit);
+  if (neg) bind_buf_push(&lit, '-');
+  if (s[a] == '.') bind_buf_push(&lit, '0');
+  bind_buf_append(&lit, s + a, b - a);
+  if (s[b - 1] == '.') bind_buf_push(&lit, '0');
+  else if (!saw_dot && !saw_exp) bind_buf_puts(&lit, ".0");
+  *is_f32 = f32_suffix;
+  *out_lit = bind_buf_take(&lit);
+  return true;
+}
+
 static bool bind_generate(const char *source, const char *header_path,
                           const BindStrList *include_dirs,
                           const BindStrPair *defines, size_t define_count,
@@ -1345,6 +1456,19 @@ static bool bind_generate(const char *source, const char *header_path,
     }
     BindI128 val;
     if (!bind_eval_const_expr(expanded, &const_env, false, &val)) {
+      bool is_f32 = false;
+      char *flit = NULL;
+      if (parse_c_float_macro(expanded, elen, &is_f32, &flit)) {
+        char *sname = bind_safe_name(mname);
+        BindBuf line;
+        bind_buf_init(&line);
+        bind_buf_printf(&line, "pub const %s: %s = %s", sname, is_f32 ? "f32" : "f64", flit);
+        bind_strlist_push_owned(&macro_names, sname);
+        bind_strlist_push_owned(&macro_lines, bind_buf_take(&line));
+        free(flit);
+        free(expanded);
+        continue;
+      }
       BindBuf u;
       bind_buf_init(&u);
       bind_buf_printf(&u, "macro %s: expression is not a standalone constant or string", mname);

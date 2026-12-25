@@ -10,9 +10,7 @@ pub fn f16_from_f32(x: f32) u16 {
   mant := bits & 0x007fffff
   if exp == 255 {
     // Inf or NaN
-    if mant == 0 {
-      return sign | 0x7c00
-    }
+    if mant == 0 { return sign | 0x7c00 }
     nan_mant := #cast(u16, mant >> 13)
     if nan_mant == 0 { nan_mant = 1 }
     return sign | 0x7c00 | nan_mant
@@ -33,9 +31,7 @@ pub fn f16_from_f32(x: f32) u16 {
       if h_mant == 0x400 {
         h_mant = 0
         h_exp += 1
-        if h_exp >= 31 {
-          return sign | 0x7c00
-        }
+        if h_exp >= 31 { return sign | 0x7c00 }
       }
     }
     return sign | #cast(u16, (h_exp << 10) | h_mant)
@@ -64,9 +60,7 @@ pub fn f16_to_f32(h: u16) f32 {
   exp := #cast(u32, (h >> 10) & 0x1f)
   mant := #cast(u32, h & 0x03ff)
   if exp == 0 {
-    if mant == 0 {
-      return #bitcast(f32, sign)
-    }
+    if mant == 0 { return #bitcast(f32, sign) }
     // Normalize subnormal using hardware #clz!
     // mant is in 1..=0x3ff (bits 0..9), so lz is in 22..=31 and k = lz - 21 is in 1..=10.
     k := #clz(mant) - 21
@@ -75,9 +69,7 @@ pub fn f16_to_f32(h: u16) f32 {
     return #bitcast(f32, sign | f_exp | norm_mant)
   }
   if exp == 31 {
-    if mant == 0 {
-      return #bitcast(f32, sign | 0x7f800000)
-    }
+    if mant == 0 { return #bitcast(f32, sign | 0x7f800000) }
     return #bitcast(f32, sign | 0x7fc00000 | (mant << 13))
   }
   f_exp := (exp + (127 - 15)) << 23

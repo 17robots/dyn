@@ -19,7 +19,7 @@ verified by `tests/book.py`.
 - **Keywords (32):** `align`, `break`, `case`, `catch`, `const`, `continue`, `defer`, `else`, `enum`, `errdefer`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `if`, `in`, `map`, `nil`, `nocopy`, `packed`, `pub`, `region`, `return`, `struct`, `thread_local`, `true`, `try`, `type`, `union`, `use`
 - **Scalar & special types (20):** `any`, `bool`, `cstr`, `f32`, `f64`, `i128`, `i16`, `i32`, `i64`, `i8`, `isize`, `rawptr`, `region`, `str`, `u128`, `u16`, `u32`, `u64`, `u8`, `usize`
 - **SIMD vector types (10):** `f32x4`, `f64x2`, `i16x8`, `i32x4`, `i64x2`, `i8x16`, `u16x8`, `u32x4`, `u64x2`, `u8x16`
-- **Builtins (58):** `#alignof`, `#alloc`, `#asm`, `#assert`, `#bitcast`, `#case`, `#cast`, `#ceil`, `#clear`, `#clone`, `#delete`, `#floor`, `#fma`, `#for`, `#if`, `#init`, `#link`, `#load`, `#max`, `#meta`, `#metaof`, `#min`, `#no_race_check`, `#offsetof`, `#panic`, `#pop`, `#push`, `#race_sync`, `#reserve`, `#round`, `#simd_abs`, `#simd_eq`, `#simd_hadd`, `#simd_hmax`, `#simd_hmin`, `#simd_le`, `#simd_lt`, `#simd_max`, `#simd_min`, `#simd_movemask`, `#simd_select`, `#simd_shuffle`, `#sizeof`, `#slice`, `#soa`, `#sqrt`, `#swap_delete`, `#take`, `#target`, `#tie`, `#trunc`, `#try_alloc`, `#typeof`, `#upsert`, `#variants`, `#volatile_load`, `#volatile_store`, `#wrapping`
+- **Builtins (61):** `#alignof`, `#alloc`, `#asm`, `#assert`, `#bitcast`, `#case`, `#cast`, `#ceil`, `#clear`, `#clone`, `#clz`, `#ctz`, `#delete`, `#floor`, `#fma`, `#for`, `#if`, `#init`, `#link`, `#load`, `#max`, `#meta`, `#metaof`, `#min`, `#no_race_check`, `#offsetof`, `#panic`, `#pop`, `#popcnt`, `#push`, `#race_sync`, `#reserve`, `#round`, `#simd_abs`, `#simd_eq`, `#simd_hadd`, `#simd_hmax`, `#simd_hmin`, `#simd_le`, `#simd_lt`, `#simd_max`, `#simd_min`, `#simd_movemask`, `#simd_select`, `#simd_shuffle`, `#sizeof`, `#slice`, `#soa`, `#sqrt`, `#swap_delete`, `#take`, `#target`, `#tie`, `#trunc`, `#try_alloc`, `#typeof`, `#upsert`, `#variants`, `#volatile_load`, `#volatile_store`, `#wrapping`
 
 See the [language reference](../guide/language.md) for exact rules.
 
@@ -60,11 +60,11 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **169 modules** (3,695 public declarations in the [std index](../guide/std-index.md)), split into two layers:
+The SDK ships **174 modules** (3,830 public declarations in the [std index](../guide/std-index.md)), split into two layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |
-| `core/` | OS-free portable Dyn (works on bare metal and Wasm; allocating fns declare `in region`) | 117 |
+| `core/` | OS-free portable Dyn (works on bare metal and Wasm; allocating fns declare `in region`) | 122 |
 | `std/` | OS-backed (files, console, threads, fibers, sockets, TLS, DBs) | 52 |
 
 - **`core/`:** `core/arch`, `core/archive`, `core/audio`, `core/bufio`, `core/bytes`, `core/c`, `core/compress`, `core/container`, `core/crypto`, `core/embedded`, `core/encoding`, `core/enums`, `core/flags`, `core/fmt`, `core/font`, `core/grid`, `core/hash`, `core/html`, `core/image`, `core/io`, `core/log`, `core/math`, `core/net`, `core/observe`, `core/panic`, `core/parse`, `core/path`, `core/rand`, `core/reflect`, `core/semver`, `core/simd`, `core/slice`, `core/sort`, `core/strings`, `core/sync`, `core/text`, `core/ui`, `core/unicode`

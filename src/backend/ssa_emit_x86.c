@@ -3960,6 +3960,20 @@ static uint32_t ssa_layout_landing(const Ssa *s, const SsaAlloc *a, uint32_t b) 
   }
   return b;
 }
+static bool ssa_layout_in_loop(const uint32_t *loop_hdr, const uint32_t *loop_parent, uint32_t b, uint32_t L) {
+  if (L == UINT32_MAX) return true;
+  uint32_t cur = loop_hdr[b];
+  for (unsigned d = 0; cur != UINT32_MAX && d < 32; ++d) {
+    if (cur == L) return true;
+    cur = loop_parent[cur];
+  }
+  return false;
+}
+static bool ssa_layout_is_early_ret(const Ssa *s, const SsaAlloc *a, uint32_t b) {
+  uint32_t t = ssa_layout_landing(s, a, b);
+  const SsaBlock *tb = &s->blocks[t];
+  return tb->kind == SB_RETURN && tb->loop_depth == 0;
+}
 uint32_t *ssa_cold_layout(Ssa *s, const SsaAlloc *a, const uint32_t *order, uint32_t n) {
   uint32_t *layout = ssa_keep(s, (n + 1) * sizeof(uint32_t));
   if (!layout) return NULL;
@@ -3967,6 +3981,176 @@ uint32_t *ssa_cold_layout(Ssa *s, const SsaAlloc *a, const uint32_t *order, uint
   for (uint32_t i = 0; i < n; ++i) if (i == 0 || !s->blocks[order[i]].cold) layout[hot_n++] = order[i];
   uint32_t at = hot_n;
   for (uint32_t i = 1; i < n; ++i) if (s->blocks[order[i]].cold) layout[at++] = order[i];
+  /* Loop-contiguous hot-chain block placement (MachineBlockPlacement):
+     1. Compute each block's innermost natural-loop header so all hot blocks
+        of a loop stay contiguous and early-exit blocks (`if err { return }`
+        or `break` targets) are pushed strictly outside the loop body.
+     2. Greedily chain hot fallthrough successors, de-prioritizing early
+        returns so guard-clause chains execute linearly with zero taken
+        branches on the common path. */
+  if (hot_n >= 3 && !s->ctx->debug_mode && (!a || !a->split_count)) {
+    uint32_t bc = s->block_count;
+    SsaMark lm = ssa_mark(s);
+    uint32_t *loop_hdr = ssa_temp(s, bc * sizeof(uint32_t));
+    uint32_t *loop_parent = ssa_temp(s, bc * sizeof(uint32_t));
+    uint32_t *rpo_pos = ssa_temp(s, bc * sizeof(uint32_t));
+    uint32_t *out = ssa_temp(s, hot_n * sizeof(uint32_t));
+    uint32_t *work = ssa_temp(s, bc * sizeof(uint32_t));
+    bool *placed = ssa_temp_zero(s, bc * sizeof(bool));
+    bool *empty_fwd = ssa_temp_zero(s, bc * sizeof(bool));
+    bool *is_early = ssa_temp_zero(s, bc * sizeof(bool));
+    if (loop_hdr && loop_parent && rpo_pos && out && work && placed && empty_fwd && is_early) {
+      for (uint32_t b = 0; b < bc; ++b) { loop_hdr[b] = UINT32_MAX; loop_parent[b] = UINT32_MAX; rpo_pos[b] = UINT32_MAX; }
+      for (uint32_t i = 0; i < hot_n; ++i) {
+        uint32_t b = layout[i];
+        rpo_pos[b] = i;
+        if (i > 0 && ssa_layout_landing(s, a, b) != b) empty_fwd[b] = true;
+        if (i > 0 && !empty_fwd[b]) is_early[b] = ssa_layout_is_early_ret(s, a, b);
+      }
+      if (s->has_loops) {
+        uint32_t *stamp = ssa_temp_zero(s, bc * sizeof(uint32_t));
+        uint32_t mark = 0;
+        if (stamp) {
+          /* Forward RPO order: outer headers run before inner headers, so
+             loop_hdr[h] at visit time is already h's enclosing parent loop. */
+          for (uint32_t i = 0; i < hot_n; ++i) {
+            uint32_t h = layout[i];
+            const SsaBlock *hb = &s->blocks[h];
+            uint32_t top = 0;
+            ++mark;
+            for (uint32_t p = 0; p < hb->preds.count; ++p) {
+              uint32_t pred = hb->preds.items[p];
+              if (pred < bc && !s->blocks[pred].cold && s->blocks[pred].order >= hb->order && stamp[pred] != mark) {
+                stamp[pred] = mark;
+                work[top++] = pred;
+              }
+            }
+            if (!top) continue;
+            loop_parent[h] = loop_hdr[h];
+            loop_hdr[h] = h;
+            stamp[h] = mark;
+            while (top) {
+              uint32_t x = work[--top];
+              if (x == h) continue;
+              loop_hdr[x] = h;
+              const SsaBlock *xb = &s->blocks[x];
+              for (uint32_t p = 0; p < xb->preds.count; ++p) {
+                uint32_t pred = xb->preds.items[p];
+                if (pred < bc && !s->blocks[pred].cold && stamp[pred] != mark) {
+                  stamp[pred] = mark;
+                  work[top++] = pred;
+                }
+              }
+            }
+          }
+        }
+      }
+      uint32_t real_hot = 0;
+      for (uint32_t i = 0; i < hot_n; ++i) if (!empty_fwd[layout[i]]) ++real_hot;
+      uint32_t out_n = 0;
+      out[out_n++] = layout[0];
+      placed[layout[0]] = true;
+      uint32_t cur_loop = loop_hdr[layout[0]];
+      while (out_n < real_hot) {
+        uint32_t last = out[out_n - 1];
+        if (loop_hdr[last] != UINT32_MAX && ssa_layout_in_loop(loop_hdr, loop_parent, last, cur_loop))
+          cur_loop = loop_hdr[last];
+        uint32_t finished_loop = UINT32_MAX;
+        while (cur_loop != UINT32_MAX) {
+          bool any = false;
+          for (uint32_t i = 0; i < hot_n; ++i) {
+            uint32_t b = layout[i];
+            if (!placed[b] && !empty_fwd[b] && ssa_layout_in_loop(loop_hdr, loop_parent, b, cur_loop)) {
+              any = true;
+              break;
+            }
+          }
+          if (any) break;
+          finished_loop = cur_loop;
+          cur_loop = loop_parent[cur_loop];
+        }
+        uint32_t best = UINT32_MAX;
+        int best_score = INT32_MIN;
+        /* If we just finished a loop whose header is a branch (e.g. a rotated
+           counted loop), prefer placing the header's natural loop-exit target
+           immediately after the latch so the latch emits a single conditional
+           back-edge and falls straight through into the loop exit. */
+        if (finished_loop != UINT32_MAX) {
+          const SsaBlock *hb = &s->blocks[finished_loop];
+          if (hb->kind == SB_IF) {
+            for (unsigned e = 0; e < 2; ++e) {
+              uint32_t raw = hb->succ[e];
+              if (raw >= bc) continue;
+              uint32_t t = ssa_layout_landing(s, a, raw);
+              if (t >= bc || rpo_pos[t] >= hot_n || placed[t] || empty_fwd[t]) continue;
+              if (!ssa_layout_in_loop(loop_hdr, loop_parent, t, cur_loop)) continue;
+              if (ssa_layout_in_loop(loop_hdr, loop_parent, t, finished_loop)) continue;
+              uint32_t tl = loop_hdr[t];
+              if (tl != UINT32_MAX && tl != cur_loop && t != tl) continue;
+              best = t;
+              break;
+            }
+          }
+        }
+        const SsaBlock *lb = &s->blocks[last];
+        unsigned ns = (best == UINT32_MAX) ? (lb->kind == SB_IF ? 2u : lb->kind == SB_PLAIN ? 1u : 0u) : 0u;
+        for (unsigned e = 0; e < ns; ++e) {
+          uint32_t raw = lb->succ[e];
+          if (raw >= bc) continue;
+          uint32_t t = ssa_layout_landing(s, a, raw);
+          if (t >= bc || rpo_pos[t] >= hot_n || placed[t] || empty_fwd[t]) continue;
+          if (!ssa_layout_in_loop(loop_hdr, loop_parent, t, cur_loop)) continue;
+          /* Enter any distinct nested or sibling loop only through its header. */
+          uint32_t tl = loop_hdr[t];
+          if (tl != UINT32_MAX && tl != cur_loop && !ssa_layout_in_loop(loop_hdr, loop_parent, last, tl) && t != tl)
+            continue;
+          const SsaBlock *tb = &s->blocks[t];
+          /* For an unconditional jump to a multi-predecessor merge block, avoid
+             pulling the merge ahead of an unplaced sibling arm in the same loop. */
+          if (lb->kind == SB_PLAIN && tb->preds.count > 1 && !is_early[t]) {
+            bool ready = true;
+            for (uint32_t p = 0; p < tb->preds.count && ready; ++p) {
+              uint32_t pred = tb->preds.items[p];
+              if (pred < bc && pred != last && rpo_pos[pred] < hot_n && !placed[pred] && !empty_fwd[pred] &&
+                  s->blocks[pred].order < tb->order && ssa_layout_in_loop(loop_hdr, loop_parent, pred, cur_loop))
+                ready = false;
+            }
+            if (!ready) continue;
+          }
+          int score = 1000;
+          if (tb->loop_depth > lb->loop_depth) score += 400;
+          if (is_early[t]) score -= 300;
+          if (tb->preds.count == 1) score += 100;
+          if (best == UINT32_MAX || score > best_score || (score == best_score && rpo_pos[t] < rpo_pos[best])) {
+            best = t;
+            best_score = score;
+          }
+        }
+        if (best == UINT32_MAX) {
+          uint32_t fallback_early = UINT32_MAX;
+          for (uint32_t i = 0; i < hot_n; ++i) {
+            uint32_t b = layout[i];
+            if (placed[b] || empty_fwd[b]) continue;
+            if (!ssa_layout_in_loop(loop_hdr, loop_parent, b, cur_loop)) continue;
+            if (is_early[b]) {
+              if (fallback_early == UINT32_MAX) fallback_early = b;
+              continue;
+            }
+            best = b;
+            break;
+          }
+          if (best == UINT32_MAX) best = fallback_early;
+        }
+        if (best == UINT32_MAX) break;
+        out[out_n++] = best;
+        placed[best] = true;
+      }
+      for (uint32_t i = 0; i < hot_n; ++i)
+        if (!placed[layout[i]]) out[out_n++] = layout[i];
+      if (out_n == hot_n) memcpy(layout, out, hot_n * sizeof(uint32_t));
+    }
+    ssa_rewind(s, lm);
+  }
   /* Loop-top latch rotation (MachineBlockPlacement): for a loop with a
      rotatable pure-compare header `h` and a single hot back-edge `latch`,
      when the loop body starts with `if cond { taken } -> latch`, placing

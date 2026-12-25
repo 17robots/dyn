@@ -66,7 +66,7 @@ pub fn next_set<const N: usize>(b: *const BitSet<N>, start: usize) usize!BitSetE
   if start >= N { fail .NotFound }
   w_idx := start >> 6
   bit_off := start & 63
-  first_word := b.words[w_idx] & (~#cast(u64, 0) << #cast(u64, bit_off))
+  first_word := b.words[w_idx] & #wrapping(~#cast(u64, 0) << #cast(u64, bit_off))
   if first_word != 0 {
     idx := (w_idx << 6) + #cast(usize, #ctz(first_word))
     if idx < N { return idx }
@@ -104,9 +104,7 @@ pub fn intersect_with<const N: usize>(dst: *BitSet<N>, other: *const BitSet<N>) 
 // True if every set bit in `required` is also set in `b` (ECS archetype match).
 pub fn contains_all<const N: usize>(b: *const BitSet<N>, required: *const BitSet<N>) bool {
   for i in 0..b.words.len {
-    if (b.words[i] & required.words[i]) != required.words[i] {
-      return false
-    }
+    if (b.words[i] & required.words[i]) != required.words[i] { return false }
   }
   return true
 }

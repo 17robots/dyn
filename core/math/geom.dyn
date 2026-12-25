@@ -126,9 +126,7 @@ pub fn ray_intersects_sphere(ray: Ray, center: Vec3, radius: f32) f32 {
 }
 
 fn slab_axis(origin, dir, bmin, bmax: f32, tmin, tmax: *f32) bool {
-  if abs(dir) < 1.0e-8 {
-    return origin >= bmin && origin <= bmax
-  }
+  if abs(dir) < 1.0e-8 { return origin >= bmin && origin <= bmax }
   inv := 1.0 / dir
   t1 := (bmin - origin) * inv
   t2 := (bmax - origin) * inv
@@ -197,9 +195,7 @@ pub fn frustum_from_view_proj_zo(m: Mat4) Frustum {
 
 pub fn frustum_intersects_sphere(frustum: Frustum, center: Vec3, radius: f32) bool {
   for i in 0..6 {
-    if plane_distance(frustum.planes[i], center) < -radius {
-      return false
-    }
+    if plane_distance(frustum.planes[i], center) < -radius { return false }
   }
   return true
 }
@@ -213,9 +209,7 @@ pub fn frustum_intersects_aabb(frustum: Frustum, box: Aabb) bool {
     if p.normal.y >= 0.0 { py = box.max.y }
     pz := box.min.z
     if p.normal.z >= 0.0 { pz = box.max.z }
-    if plane_distance(p, Vec3{ x: px, y: py, z: pz }) < 0.0 {
-      return false
-    }
+    if plane_distance(p, Vec3{ x: px, y: py, z: pz }) < 0.0 { return false }
   }
   return true
 }

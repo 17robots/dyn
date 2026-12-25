@@ -22,10 +22,12 @@ behavior (std, vendor) is not language and is documented with each module.
    function is used as. Where an expected type is known (annotation, argument, return, field,
    assignment), `.Variant` names an enum variant and `.{ field: value }` builds a struct literal
    (named fields only).
-6. **Generics take `<T>`.** Functions, structs and enums declare type parameters in angle
-   brackets, with optional default types such as `<T, E = io.IoErr>`; a call infers them from its
-   arguments, fills remaining defaults, or writes them explicitly (`_` leaves a position to be
-   inferred or filled from its default), `pool.make<Enemy>(64)`.
+6. **Generics take `<T>` and `<const N: usize>`.** Functions, structs and enums declare type
+   parameters and typed compile-time constant parameters (`const N: usize`, integers up to 64 bits
+   or `bool`) in angle brackets, with optional defaults such as `<T, const N: usize = 16>` or
+   `<T, E = io.IoErr>`; a call infers them from its arguments (including fixed array lengths `[N]T`),
+   fills remaining defaults, or writes them explicitly (`_` leaves a position to be inferred or
+   filled from its default), `pool.make<Enemy>(64)`.
    Arguments that give one parameter different types meet at the type the others widen to.
 
 ## Values and conversions

@@ -140,10 +140,16 @@ only in the result or the body, the call writes the arguments: `pool.make<Enemy>
 
 Each distinct set of type arguments makes one instance, and the compiler checks each instance's
 body as ordinary code: a body that is invalid for a type is an error at the call that created the
-instance. There are no constraints, traits, interfaces, operator overloading or compile-time
-execution, and types are inferred only from arguments, never from the expected result, with one
-exception below. The [generics design](../internals/generics-design.md) records the rules and what
-is deliberately left out.
+instance. Generic structs, enums, and functions can also take typed compile-time constant
+parameters (`const N: usize`, any integer type up to 64 bits, or `bool`), with optional defaults
+such as `struct SmallVec<T, const N: usize = 16> { data: [N]T, len: usize }`. Constant parameters
+work in array extents (including constant arithmetic like `[(N + 63) / 64]u64`), `#if` / `#for`
+comptime statements, and ordinary expressions inside the body, and are inferred automatically from
+fixed-array arguments (`[N]T`) and generic struct arguments (`*SmallVec<T, N>`). There are no
+traits, interfaces, operator overloading, or general compile-time execution, and types are inferred
+only from arguments, never from the expected result, with one exception below. The
+[generics design](../internals/generics-design.md) records the rules and what is deliberately left
+out.
 
 A generic function used as a value names its instance: `hash := key_hash<u32>`. Where a function
 type is expected, the instance comes from that type instead: with

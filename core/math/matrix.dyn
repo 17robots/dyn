@@ -431,9 +431,7 @@ pub fn quat_rotate_vec3(q: Quat, v: Vec3) Vec3 {
 
 pub fn quat_to_mat4(q: Quat) Mat4 {
   m := quat_to_mat3(q)
-  if !mat3_finite(m) || (vec3_zero(m.c0) && vec3_zero(m.c1) && vec3_zero(m.c2)) {
-    return Mat4{}
-  }
+  if !mat3_finite(m) || (vec3_zero(m.c0) && vec3_zero(m.c1) && vec3_zero(m.c2)) { return Mat4{} }
   return Mat4{
     c0: Vec4{ x: m.c0.x, y: m.c0.y, z: m.c0.z },
     c1: Vec4{ x: m.c1.x, y: m.c1.y, z: m.c1.z },
@@ -469,9 +467,7 @@ pub fn quat_slerp(a, b: Quat, t: f32) Quat {
     dot = -dot
     nb = Quat{ x: -nb.x, y: -nb.y, z: -nb.z, w: -nb.w }
   }
-  if dot > 0.9995 {
-    return quat_nlerp(na, nb, t)
-  }
+  if dot > 0.9995 { return quat_nlerp(na, nb, t) }
   if dot > 1.0 { dot = 1.0 }
   theta := acos(dot)
   sin_theta := sin(theta)
@@ -480,9 +476,9 @@ pub fn quat_slerp(a, b: Quat, t: f32) Quat {
   w0 := sin((1.0 - tf) * theta) / sin_theta
   w1 := sin(tf * theta) / sin_theta
   return quat_normalize(Quat{
-    x: #cast(f32, #cast(f64, na.x) * w0 + #cast(f64, nb.x) * w1),
-    y: #cast(f32, #cast(f64, na.y) * w0 + #cast(f64, nb.y) * w1),
-    z: #cast(f32, #cast(f64, na.z) * w0 + #cast(f64, nb.z) * w1),
-    w: #cast(f32, #cast(f64, na.w) * w0 + #cast(f64, nb.w) * w1),
+    x: #cast(f32, na.x * w0 + nb.x * w1),
+    y: #cast(f32, na.y * w0 + nb.y * w1),
+    z: #cast(f32, na.z * w0 + nb.z * w1),
+    w: #cast(f32, na.w * w0 + nb.w * w1),
   })
 }

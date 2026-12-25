@@ -182,9 +182,7 @@ pub struct Col { name: str }
 // Returns the SQLite column name for index on the active statement, or "" if
 // out of range.
 pub fn column_name(statement: *const Statement, index: usize) str {
-  if statement == nil || statement.handle == nil || index >= statement.columns {
-    return ""
-  }
+  if statement == nil || statement.handle == nil || index >= statement.columns { return "" }
   raw := sqlite_column_name(statement.handle, native_index(index))
   if raw == nil { return "" }
   return #cast(str, c.bytes_from_string(raw, 4096) catch "")
@@ -233,9 +231,7 @@ fn scan_field_typed<F>(statement: *const Statement, index: usize, dst: *F) !io.I
 // to field names (or #meta(sqlite.Col{ name: "..." }), skipping #meta(sqlite.Skip)).
 // SQL NULL columns preserve T's zero/default field values.
 pub fn scan_row<T: struct>(statement: *const Statement) T!io.IoErr in region {
-  if statement == nil || statement.handle == nil || statement.state != .Row {
-    fail .InvalidInput
-  }
+  if statement == nil || statement.handle == nil || statement.state != .Row { fail .InvalidInput }
   result: T
   #for f in #typeof(T).fields {
     #if !#meta(f, Skip) {

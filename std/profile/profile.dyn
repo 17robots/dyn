@@ -1,20 +1,39 @@
 use clock "std/time"
-// Caller-backed monotonic profiling: how long named work took. Event names
-// are borrowed. core/observe records what happened to resources, with no
-// clock; this module times spans with std/time.
+use sync "std/sync"
+use io "core/io"
+use fmt "core/fmt"
+
+// Caller-backed monotonic profiling: how long named work took, plus named
+// counters, multi-thread recording, trace merging, and Chrome Trace / Perfetto
+// JSON export. Event names and categories are borrowed; zero heap allocation.
+
+pub enum EventKind {
+  Complete,
+  Counter,
+}
+
 pub struct Event {
   name: []const u8,
   started_nanoseconds: i64,
   duration_nanoseconds: i64,
+  category: []const u8,
+  thread_id: u32,
+  kind: EventKind,
+  counter_value: i64,
 }
 
-pub struct Span { name: []const u8, started: clock.Instant }
+pub struct Span {
+  name: []const u8,
+  category: []const u8,
+  started: clock.Instant,
+}
 
-// Events go in caller storage; once it is full, finish counts them in dropped.
+// Events go in caller storage; once it is full, finish/counter count them in dropped.
 pub nocopy struct Trace {
   events: []Event,
   count: usize,
   dropped: usize,
+  lock: sync.Mutex,
 }
 
 pub fn trace(events: []Event) Trace {
@@ -22,29 +41,193 @@ pub fn trace(events: []Event) Trace {
 }
 
 pub fn begin(name: []const u8) Span {
-  return Span{ name: name, started: clock.monotonic_now() }
+  return Span{ name: name, category: "", started: clock.monotonic_now() }
 }
 
-// Records span as ended now. When the trace is full the event is dropped
-// and counted in dropped.
-pub fn finish(destination: *Trace, span: Span) {
+pub fn begin_cat(name: []const u8, category: []const u8) Span {
+  return Span{ name: name, category: category, started: clock.monotonic_now() }
+}
+
+fn push_event(destination: *Trace, ev: Event) {
   if destination.count >= destination.events.len {
     destination.dropped += 1
     return
   }
+  destination.events[destination.count] = ev
+  destination.count += 1
+}
+
+// Records span as ended now (single-threaded fast path). When the trace is
+// full the event is dropped and counted in dropped.
+pub fn finish(destination: *Trace, span: Span) {
   finished := clock.monotonic_now()
-  destination.events[destination.count] = Event{
+  push_event(destination, Event{
     name: span.name,
+    category: span.category,
     started_nanoseconds: clock.elapsed(clock.Instant{}, span.started),
     duration_nanoseconds: clock.elapsed(span.started, finished),
+    thread_id: 0,
+    kind: .Complete,
+  })
+}
+
+// Thread-safe version of `finish` tagged with `thread_id`. Safe to call
+// concurrently from worker threads into a shared `Trace`.
+pub fn finish_sync(destination: *Trace, span: Span, thread_id: u32) {
+  finished := clock.monotonic_now()
+  ev := Event{
+    name: span.name,
+    category: span.category,
+    started_nanoseconds: clock.elapsed(clock.Instant{}, span.started),
+    duration_nanoseconds: clock.elapsed(span.started, finished),
+    thread_id: thread_id,
+    kind: .Complete,
   }
-  destination.count += 1
+  sync.lock(&destination.lock)
+  push_event(destination, ev)
+  sync.unlock(&destination.lock)
+}
+
+// Records a point-in-time counter sample (e.g., entity count, bytes used).
+pub fn counter(destination: *Trace, name: []const u8, value: i64) {
+  now := clock.monotonic_now()
+  push_event(destination, Event{
+    name: name,
+    category: "counter",
+    started_nanoseconds: clock.elapsed(clock.Instant{}, now),
+    duration_nanoseconds: 0,
+    thread_id: 0,
+    kind: .Counter,
+    counter_value: value,
+  })
+}
+
+// Thread-safe counter sample tagged with `thread_id`.
+pub fn counter_sync(destination: *Trace, name: []const u8, value: i64, thread_id: u32) {
+  now := clock.monotonic_now()
+  ev := Event{
+    name: name,
+    category: "counter",
+    started_nanoseconds: clock.elapsed(clock.Instant{}, now),
+    duration_nanoseconds: 0,
+    thread_id: thread_id,
+    kind: .Counter,
+    counter_value: value,
+  }
+  sync.lock(&destination.lock)
+  push_event(destination, ev)
+  sync.unlock(&destination.lock)
+}
+
+// Appends all recorded events from `source` into `destination`, tagging each
+// copied event with `thread_id` if `override_tid` is true. Ideal for merging
+// contention-free per-thread traces at the end of a frame.
+pub fn merge(destination: *Trace, source: *const Trace, thread_id: u32, override_tid: bool) {
+  for i in 0..source.count {
+    ev := source.events[i]
+    if override_tid { ev.thread_id = thread_id }
+    push_event(destination, ev)
+  }
+  destination.dropped += source.dropped
 }
 
 pub fn recorded(value: *Trace) []Event {
   return value.events[..value.count]
 }
+
 pub fn clear(value: *Trace) {
   value.count = 0
   value.dropped = 0
+}
+
+fn write_json_escaped(dst: io.Writer, text: []const u8) !io.IoErr {
+  try io.write_str(dst, "\"")
+  start: usize = 0
+  for i in 0..text.len {
+    b := text[i]
+    needs_esc := b == '"' || b == '\\' || b < 0x20
+    if !needs_esc { continue }
+    if i > start {
+      try io.write(dst, text[start..i])
+    }
+    case b {
+      '"' => { try io.write_str(dst, "\\\"") }
+      '\\' => { try io.write_str(dst, "\\\\") }
+      '\n' => { try io.write_str(dst, "\\n") }
+      '\r' => { try io.write_str(dst, "\\r") }
+      '\t' => { try io.write_str(dst, "\\t") }
+      _ => {
+        hex_digits := "0123456789abcdef"
+        esc: [6]u8 = ['\\', 'u', '0', '0', hex_digits[(b >> 4) & 0x0f], hex_digits[b & 0x0f]]
+        try io.write(dst, esc[..])
+      }
+    }
+    start = i + 1
+  }
+  if start < text.len {
+    try io.write(dst, text[start..])
+  }
+  try io.write_str(dst, "\"")
+}
+
+fn write_i64_raw(dst: io.Writer, v: i64) !io.IoErr {
+  buf: [32]u8
+  try io.write(dst, fmt.i64_decimal_to(buf[..], v))
+}
+
+fn write_u64_raw(dst: io.Writer, v: u64) !io.IoErr {
+  buf: [32]u8
+  try io.write(dst, fmt.u64_decimal_to(buf[..], v))
+}
+
+// Writes the trace in Chrome Trace Event Format JSON (`{"traceEvents":[...]}`),
+// directly loadable in Perfetto UI (ui.perfetto.dev) and chrome://tracing.
+// Timestamps and durations are emitted in microseconds relative to the earliest
+// event in the trace. Zero heap allocation.
+pub fn write_chrome_trace(t: *const Trace, dst: io.Writer) !io.IoErr {
+  base_ns: i64 = 0
+  if t.count > 0 {
+    base_ns = t.events[0].started_nanoseconds
+    for i in 1..t.count {
+      if t.events[i].started_nanoseconds < base_ns {
+        base_ns = t.events[i].started_nanoseconds
+      }
+    }
+  }
+  try io.write_str(dst, "{\"traceEvents\":[")
+  for i in 0..t.count {
+    if i > 0 { try io.write_str(dst, ",") }
+    ev := t.events[i]
+    ts_us := (ev.started_nanoseconds - base_ns) / 1000
+    if ts_us < 0 { ts_us = 0 }
+    cat := ev.category
+    if cat.len == 0 { cat = "app" }
+    try io.write_str(dst, "{\"name\":")
+    try write_json_escaped(dst, ev.name)
+    try io.write_str(dst, ",\"cat\":")
+    try write_json_escaped(dst, cat)
+    case ev.kind {
+      .Complete => {
+        dur_us := ev.duration_nanoseconds / 1000
+        if dur_us < 0 { dur_us = 0 }
+        try io.write_str(dst, ",\"ph\":\"X\",\"ts\":")
+        try write_i64_raw(dst, ts_us)
+        try io.write_str(dst, ",\"dur\":")
+        try write_i64_raw(dst, dur_us)
+        try io.write_str(dst, ",\"pid\":1,\"tid\":")
+        try write_u64_raw(dst, ev.thread_id)
+        try io.write_str(dst, "}")
+      }
+      .Counter => {
+        try io.write_str(dst, ",\"ph\":\"C\",\"ts\":")
+        try write_i64_raw(dst, ts_us)
+        try io.write_str(dst, ",\"pid\":1,\"tid\":")
+        try write_u64_raw(dst, ev.thread_id)
+        try io.write_str(dst, ",\"args\":{\"value\":")
+        try write_i64_raw(dst, ev.counter_value)
+        try io.write_str(dst, "}}")
+      }
+    }
+  }
+  try io.write_str(dst, "]}")
 }

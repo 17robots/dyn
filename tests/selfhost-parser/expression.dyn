@@ -67,6 +67,7 @@ const FlagConst: u16 = 1
 const FlagPublic: u16 = 2
 const FlagDynArray: u16 = 2
 const FlagPacked: u16 = 4
+const FlagComptime: u16 = 4
 const FlagUnion: u16 = 8
 const FlagPointerBinding: u16 = 16
 const FlagInclusive: u16 = 32
@@ -204,6 +205,42 @@ fn parse_name(p: *Parser) u32 {
   return add_node(p, ExpName, token.start, token.end, None)
 }
 
+fn parse_generic_arg(p: *Parser) u32 {
+  t := p.token
+  if t.kind == .Number || t.kind == .Character || token_is(p, "true") || token_is(p, "false") ||
+    token_is(p, "-") || token_is(p, "~") || token_is(p, "!") {
+    expr := expression(p, 10)
+    if expr == None { return None }
+    return mark(p, add_node(p, ExpTypeArgument, t.start, node_end(p, expr), expr), FlagConst)
+  }
+  if token_is(p, "(") {
+    saved := p.*
+    count := p.tree.count
+    expr := expression(p, 10)
+    at_delim := !p.tree.failed && expr != None &&
+      (token_is(p, ",") || token_is(p, ">") ||
+        (p.token.kind == .Punct && p.token.start < p.length && p.text[p.token.start] == '>'))
+    if at_delim {
+      return mark(p, add_node(p, ExpTypeArgument, t.start, node_end(p, expr), expr), FlagConst)
+    }
+    restore(p, &saved, count)
+  }
+  if t.kind == .Name {
+    saved := p.*
+    count := p.tree.count
+    ty := parse_type(p)
+    if !p.tree.failed && ty != None &&
+      (token_is(p, "+") || token_is(p, "-") || token_is(p, "*") || token_is(p, "/") || token_is(p, "%")) {
+      restore(p, &saved, count)
+      expr := expression(p, 10)
+      if expr == None { return None }
+      return mark(p, add_node(p, ExpTypeArgument, t.start, node_end(p, expr), expr), FlagConst)
+    }
+    return ty
+  }
+  return parse_type(p)
+}
+
 fn type_body_inner(p: *Parser) u32 {
   if p.tree.failed { return None }
   token := p.token
@@ -339,7 +376,7 @@ fn type_body_inner(p: *Parser) u32 {
       chain(p, &first, &last, path)
       p.bracket_depth += 1
       for !token_is(p, ">") && !(p.token.kind == .Punct && p.token.start < p.length && p.text[p.token.start] == '>') && !p.tree.failed {
-        chain(p, &first, &last, parse_type(p))
+        chain(p, &first, &last, parse_generic_arg(p))
         if !take(p, ",") { break }
       }
       p.bracket_depth -= 1
@@ -666,10 +703,26 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
       left = add_node(p, ExpTry, token.start, node_end(p, operand), operand)
     }
   } else if take(p, ".") {
-    field := parse_name(p)
-    if field != None {
-      left = add_node(p, ExpDotName, token.start, node_end(p, field), field)
-      primary = true
+    if token_is(p, "(") && p.token.start == token.end {
+      lex(p)
+      prev_no_struct := p.no_struct_literal
+      p.no_struct_literal = false
+      p.bracket_depth += 1
+      field := parse_name(p)
+      p.bracket_depth -= 1
+      p.no_struct_literal = prev_no_struct
+      end := p.token.end
+      expect(p, ")")
+      if field != None && !p.tree.failed {
+        left = mark(p, add_node(p, ExpDotName, token.start, end, field), FlagComptime)
+        primary = true
+      }
+    } else {
+      field := parse_name(p)
+      if field != None {
+        left = add_node(p, ExpDotName, token.start, node_end(p, field), field)
+        primary = true
+      }
     }
   } else if take(p, "(") {
     prev_no_struct := p.no_struct_literal
@@ -700,8 +753,17 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
   } else if token_is(p, "if") {
     fail(p, token.start, "`if` is a statement, not an expression")
     return None
+  } else if token_is(p, "#if") {
+    fail(p, token.start, "`#if` is a statement, not an expression")
+    return None
+  } else if token_is(p, "#for") {
+    fail(p, token.start, "`#for` is a statement, not an expression")
+    return None
   } else if token_is(p, "case") {
     fail(p, token.start, "`case` is a statement, not an expression")
+    return None
+  } else if token_is(p, "#case") {
+    fail(p, token.start, "`#case` is a statement, not an expression")
     return None
   } else if token_is(p, "-") || token_is(p, "&") || token_is(p, "!") || token_is(p, "~") {
     lex(p)
@@ -772,7 +834,8 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     if kind == ExpTypeof {
       primary = true
     }
-  } else if token_is(p, "#metaof") {
+  } else if token_is(p, "#metaof") || token_is(p, "#meta") {
+    is_query := token_is(p, "#meta")
     lex(p)
     expect(p, "(")
     prev_no_struct := p.no_struct_literal
@@ -788,7 +851,62 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     if !p.tree.failed && subject != None {
       p.tree.nodes[subject].next = meta_type
     }
-    left = add_node(p, ExpMetaof, token.start, end, subject)
+    mkind := ExpMetaof
+    if is_query { mkind = ExpMeta }
+    left = add_node(p, mkind, token.start, end, subject)
+    primary = true
+  } else if token_is(p, "#target") {
+    lex(p)
+    expect(p, "(")
+    prev_no_struct := p.no_struct_literal
+    p.no_struct_literal = false
+    p.bracket_depth += 1
+    first := None
+    last := None
+    for {
+      begin := p.token.start
+      cf := None
+      cl := None
+      k := parse_name(p)
+      if k != None {
+        cf = k
+        cl = k
+      }
+      expect(p, ":")
+      v := None
+      if p.token.kind == .Number {
+        lit := p.token
+        lex(p)
+        v = add_node(p, ExpNumber, lit.start, lit.end, None)
+      } else {
+        v = parse_name(p)
+      }
+      if v != None {
+        if cl != None {
+          p.tree.nodes[cl].next = v
+        } else {
+          cf = v
+        }
+        cl = v
+      }
+      cend := begin
+      if cl != None { cend = node_end(p, cl) }
+      cond := add_node(p, SrcTargetCondition, begin, cend, cf)
+      if cond != None {
+        if last != None {
+          p.tree.nodes[last].next = cond
+        } else {
+          first = cond
+        }
+        last = cond
+      }
+      if !take(p, ",") || p.tree.failed { break }
+    }
+    p.bracket_depth -= 1
+    p.no_struct_literal = prev_no_struct
+    end := p.token.end
+    expect(p, ")")
+    left = add_node(p, SrcTarget, token.start, end, first)
     primary = true
   } else if token_is(p, "#syscall") {
     fail(p, token.start, "#syscall was removed: call sys.syscall0 to sys.syscall6 from std/os/linux/sys (or std/os/macos/sys), as in sys.syscall3(sys.Write, descriptor, &bytes[0], bytes.len)")
@@ -1142,22 +1260,38 @@ fn expression_tail(p: *Parser, operand: u32, primary_operand: bool, minimum: i32
     if take(p, ".*") {
       left = mark(p, add_node(p, ExpDeref, start, token.end, left), FlagPrimary)
       primary = true
-    } else if (primary || p.tree.nodes[left].kind == ExpString || p.tree.nodes[left].kind == ExpArray) && take(p, ".") {
-      if p.token.kind != .Name {
-        fail(p, p.token.start, "expected field name")
-        break
+    } else if (primary || p.tree.nodes[left].kind == ExpString || p.tree.nodes[left].kind == ExpArray || p.tree.nodes[left].kind == ExpStruct) && take(p, ".") {
+      if token_is(p, "(") && p.token.start == token.end {
+        lex(p)
+        prev_no_struct := p.no_struct_literal
+        p.no_struct_literal = false
+        p.bracket_depth += 1
+        name := parse_name(p)
+        p.bracket_depth -= 1
+        p.no_struct_literal = prev_no_struct
+        end := p.token.end
+        expect(p, ")")
+        if name == None || p.tree.failed { break }
+        p.tree.nodes[left].next = name
+        left = mark(p, add_node(p, ExpField, start, end, left), FlagPrimary | FlagComptime)
+        primary = true
+      } else {
+        if p.token.kind != .Name {
+          fail(p, p.token.start, "expected field name")
+          break
+        }
+        if p.token.start != token.end {
+          fail(p, token.end, "write the field name right after '.': a.b")
+          break
+        }
+        field := p.token
+        lex(p)
+        field_name := add_node(p, ExpName, field.start, field.end, None)
+        if field_name == None { break }
+        p.tree.nodes[left].next = field_name
+        left = mark(p, add_node(p, ExpField, start, field.end, left), FlagPrimary)
+        primary = true
       }
-      if p.token.start != token.end {
-        fail(p, token.end, "write the field name right after '.': a.b")
-        break
-      }
-      field := p.token
-      lex(p)
-      field_name := add_node(p, ExpName, field.start, field.end, None)
-      if field_name == None { break }
-      p.tree.nodes[left].next = field_name
-      left = mark(p, add_node(p, ExpField, start, field.end, left), FlagPrimary)
-      primary = true
     } else if primary && token_is(p, "<") &&
       (p.tree.nodes[left].kind == ExpName || p.tree.nodes[left].kind == ExpField) {
       saved := p.*
@@ -1167,7 +1301,7 @@ fn expression_tail(p: *Parser, operand: u32, primary_operand: bool, minimum: i32
       last := left
       parsed := false
       for !token_is(p, ">") && !(p.token.kind == .Punct && p.token.start < p.length && p.text[p.token.start] == '>') && !p.tree.failed {
-        arg := parse_type(p)
+        arg := parse_generic_arg(p)
         if arg == None { break }
         p.tree.nodes[last].next = arg
         last = arg

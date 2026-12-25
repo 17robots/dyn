@@ -26,7 +26,7 @@ pub struct Decimal {
 }
 
 pub fn from_int(v: i64) Decimal {
-  return Decimal{ mantissa: #cast(i128, v), scale: 0 }
+  return Decimal{ mantissa: v, scale: 0 }
 }
 
 pub fn from_parts(mantissa: i128, scale: u8) Decimal!DecimalErr {
@@ -111,10 +111,8 @@ pub fn mul(a, b: Decimal) Decimal!DecimalErr {
   total_scale := #cast(u16, a.scale) + #cast(u16, b.scale)
   m: i128 = 0
   try checked_mul_i128(a.mantissa, b.mantissa, &m)
-  if total_scale <= #cast(u16, MaxScale) {
-    return Decimal{ mantissa: m, scale: #cast(u8, total_scale) }
-  }
-  drop := #cast(u8, total_scale - #cast(u16, MaxScale))
+  if total_scale <= MaxScale { return Decimal{ mantissa: m, scale: #cast(u8, total_scale) } }
+  drop := #cast(u8, total_scale - MaxScale)
   if drop > 38 { fail .Overflow }
   div_by := pow10_i128(drop)
   q := round_div(m, div_by, .HalfEven)

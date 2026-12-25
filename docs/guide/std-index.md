@@ -579,6 +579,24 @@ needs an operating system.
 - `fn compress_to(destination: []u8, source: []const u8, level: i32, encoder: *deflate.Encoder) []u8!`: One gzip member holding source, compressed at level (1-9, see core/compress/deflate) into destination;
 - `fn compress(source: []const u8, level: i32) []u8 in region out`: compress_to with the output in the active region.
 
+## core/container/bitset
+
+- `enum BitSetErr { NotFound, }`
+- `struct BitSet<const N: usize> { words: [(N + 63) / 64]u64, }`
+- `fn capacity<const N: usize>(_b: *const BitSet<N>) usize`
+- `fn set<const N: usize>(b: *BitSet<N>, bit: usize)`
+- `fn clear_bit<const N: usize>(b: *BitSet<N>, bit: usize)`
+- `fn toggle<const N: usize>(b: *BitSet<N>, bit: usize)`
+- `fn test<const N: usize>(b: *const BitSet<N>, bit: usize) bool`
+- `fn clear_all<const N: usize>(b: *BitSet<N>)`
+- `fn count<const N: usize>(b: *const BitSet<N>) usize`
+- `fn is_empty<const N: usize>(b: *const BitSet<N>) bool`
+- `fn next_set<const N: usize>(b: *const BitSet<N>, start: usize) usize!BitSetErr`: Returns the index of the lowest set bit >= start, or fails with NotFound.
+- `fn first_set<const N: usize>(b: *const BitSet<N>) usize!BitSetErr`
+- `fn union_with<const N: usize>(dst: *BitSet<N>, other: *const BitSet<N>)`
+- `fn intersect_with<const N: usize>(dst: *BitSet<N>, other: *const BitSet<N>)`
+- `fn contains_all<const N: usize>(b: *const BitSet<N>, required: *const BitSet<N>) bool`: True if every set bit in `required` is also set in `b` (ECS archetype match).
+
 ## core/container/chain
 
 - `fn slots<T>(count: usize) []*T in region`: Returns count empty slots from the active region.
@@ -593,6 +611,19 @@ needs an operating system.
 - `fn push<L, E>(list: *L, value: E) *E in region`: Appends value and returns its stable address.
 - `fn at<T, L>(list: *const L, index: usize) *T!`: Element number index, or fails when index is past the end.
 - `fn to_slice<T, L>(list: *const L) []T in region`: Copies every element, in order, into one new contiguous slice in the active region.
+
+## core/container/fixed_ring
+
+- `enum RingErr { Full, Empty, }`
+- `struct FixedRing<T, const N: usize> { data: [N]T, head: usize, len: usize, }`
+- `fn capacity<T, const N: usize>(_r: *const FixedRing<T, N>) usize`
+- `fn is_empty<T, const N: usize>(r: *const FixedRing<T, N>) bool`
+- `fn is_full<T, const N: usize>(r: *const FixedRing<T, N>) bool`
+- `fn push<T, const N: usize>(r: *FixedRing<T, N>, value: T) !RingErr`
+- `fn push_overwrite<T, const N: usize>(r: *FixedRing<T, N>, value: T)`: Pushes value, overwriting the oldest element if the ring is full.
+- `fn pop<T, const N: usize>(r: *FixedRing<T, N>) T!RingErr`
+- `fn peek<T, const N: usize>(r: *const FixedRing<T, N>) T!RingErr`
+- `fn clear<T, const N: usize>(r: *FixedRing<T, N>)`
 
 ## core/container/list
 
@@ -663,6 +694,20 @@ needs an operating system.
 - `fn is_live<T>(node: *const T) bool`
 - `fn handle_of<T>(slots: []T, node: *const T) Handle`: The handle for node, which must be an element of slots.
 - `fn resolve<T>(slots: []T, handle: Handle) *T!`: The live slot the handle was made for, or fails when the handle is stale, zero, or out of range.
+
+## core/container/small_vec
+
+- `enum SmallVecErr { Full, Empty, OutOfBounds, }`
+- `struct SmallVec<T, const N: usize> { data: [N]T, len: usize, }`
+- `fn capacity<T, const N: usize>(_v: *const SmallVec<T, N>) usize`
+- `fn is_empty<T, const N: usize>(v: *const SmallVec<T, N>) bool`
+- `fn is_full<T, const N: usize>(v: *const SmallVec<T, N>) bool`
+- `fn push<T, const N: usize>(v: *SmallVec<T, N>, value: T) !SmallVecErr`
+- `fn pop<T, const N: usize>(v: *SmallVec<T, N>) T!SmallVecErr`
+- `fn swap_delete<T, const N: usize>(v: *SmallVec<T, N>, index: usize) !SmallVecErr`
+- `fn clear<T, const N: usize>(v: *SmallVec<T, N>)`
+- `fn slice<T, const N: usize>(v: *SmallVec<T, N>) []T`
+- `fn slice_const<T, const N: usize>(v: *const SmallVec<T, N>) []const T`
 
 ## core/container/soa
 
@@ -1098,6 +1143,9 @@ needs an operating system.
 - `fn write_string(source: str) str in region`: source as a quoted JSON string, in the active region.
 - `fn encode(value: *const Value) str in region`: value as compact JSON, in the active region.
 - `fn encode_pretty(value: *const Value, indent: usize) str in region`: value as JSON indented by indent spaces per level, in the active region.
+- `struct Skip {}`: Field metadata tags for JSON serialization and deserialization: struct User { id: i64 #meta(json.Name{ text: "user_id" }), secret: str ...
+- `struct Name { text: str }`
+- `struct OmitEmpty {}`
 - `const MaxDepth: usize = 256`: JSON output into bounded caller storage, without a Value tree.
 - `nocopy struct Writer { buffer: fmt.Buffer, // The innermost open container: whether it is an object, and whether it // holds a member yet. object: bool, member: bool, // Whether each container around it is an object: bit level % 64 of word // level / 64 for the one at depth level. Those containers all hold a // member already, the one the inner container is. objects: [MaxDepth / 64]u64, depth: usize, // An object member's key was written and its value is due. keyed: bool, // Misuse or a value JSON cannot hold stopped the writer. invalid: bool, // Spaces per nesting level. Zero, the default, writes compact JSON; set it // after writer() to start each member and element on its own line, // indented, with ": " after each key. indent: usize, // For the Value encoders: when drains is set, a full buffer is handed to // sink (when it has a write function) and emptied, so output is not // bounded by storage; flushed counts the bytes handed over, and // sink_failed and sink_error keep the sink's first failure. drains: bool, sink: io.Writer, flushed: usize, sink_failed: bool, sink_error: io.IoErr, // When non-nil, grows buffer.data geometrically in this bound region // (Stream-A bump storage, zero os_maps) instead of failing on capacity. out: rawptr, }`
 - `fn writer(storage: []u8) Writer`
@@ -1119,9 +1167,9 @@ needs an operating system.
 - `fn null(target: *Writer)`
 - `fn raw(target: *Writer, encoded: str)`: Already-encoded JSON, written as is: output of another Writer or encode.
 - `fn field(target: *Writer, name: str, value: any)`: An object member in one call: key, then value written as text (str, []const u8 or []u8), integer (any width), unsigned, float or bool.
-- `fn object_of<T>(target: *Writer, value: T)`: Writes the struct value as a JSON object: each field by name, in declaration order.
-- `fn value_of<T>(target: *Writer, value: T)`: Writes any JSON-representable value (struct, slice, array, primitive, plain enum, distinct number, or pointer) through reflection.
-- `fn array_of<T>(target: *Writer, values: []const T)`: Writes the structs in values as a JSON array of objects (see object_of).
+- `fn object_of<T: struct>(target: *Writer, value: T)`: Writes the struct value as a JSON object: each field by name, in declaration order, respecting #meta(json.Skip), #meta(json.Name), and ...
+- `fn value_of<T>(target: *Writer, value: T)`: Writes any JSON-representable value (struct, slice, array, primitive, plain or payload enum, or pointer) using compile-time specialization.
+- `fn array_of<T: struct>(target: *Writer, values: []const T)`: Writes the structs in values as a JSON array of objects (see object_of).
 
 ## core/encoding/json/scan
 
@@ -1465,6 +1513,8 @@ needs an operating system.
 
 ## core/math
 
+- `fn f16_from_f32(x: f32) u16`
+- `fn f16_to_f32(h: u16) f32`
 - `type Float = f32 | f64`: Floating-point type-set alias for generic narrowing (<T: math.Float>).
 - `const Pi := 3.14159265358979323846`: Untyped, like a float literal: each takes the f32 or f64 it goes into.
 - `const Tau := 6.28318530717958647692`
@@ -1504,6 +1554,31 @@ needs an operating system.
 - `fn unlerp<T>(a, b, value: T) T`: The t for which lerp(a, b, t) is value.
 - `fn smoothstep<T>(edge0, edge1, x: T) T`: Hermite step from 0 at edge0 to 1 at edge1.
 - `fn wrap<T>(x, minimum, maximum: T) T`: x wrapped into [minimum, maximum).
+- `struct Transform { position: Vec3, rotation: Quat, scale: Vec3, }`
+- `fn transform_identity() Transform`
+- `fn transform_to_mat4(tr: Transform) Mat4`
+- `fn transform_point(tr: Transform, p: Vec3) Vec3`
+- `fn transform_lerp(a, b: Transform, t: f32) Transform`
+- `struct Aabb { min: Vec3, max: Vec3, }`
+- `fn aabb_center(box: Aabb) Vec3`
+- `fn aabb_extents(box: Aabb) Vec3`
+- `fn aabb_contains(box: Aabb, point: Vec3) bool`
+- `fn aabb_intersects(a, b: Aabb) bool`
+- `fn aabb_merge(a, b: Aabb) Aabb`
+- `fn aabb_expand(box: Aabb, point: Vec3) Aabb`
+- `struct Ray { origin: Vec3, direction: Vec3, }`
+- `fn ray_at(ray: Ray, t: f32) Vec3`
+- `struct Plane { normal: Vec3, distance: f32, }`: Plane equation: dot(normal, p) + distance = 0 (positive side along normal).
+- `fn plane_normalize(p: Plane) Plane`
+- `fn plane_distance(p: Plane, point: Vec3) f32`
+- `fn ray_intersects_plane(ray: Ray, plane: Plane) f32`: Ray-plane intersection.
+- `fn ray_intersects_sphere(ray: Ray, center: Vec3, radius: f32) f32`: Ray-sphere intersection.
+- `fn ray_intersects_aabb(ray: Ray, box: Aabb) f32`: Ray-AABB slab intersection.
+- `struct Frustum { planes: [6]Plane, }`: Six inward-facing clip planes: left, right, bottom, top, near, far.
+- `fn frustum_from_view_proj(m: Mat4) Frustum`: Extracts frustum planes from a column-major view-projection matrix using Gribb-Hartmann extraction (OpenGL [-1, 1] depth convention).
+- `fn frustum_from_view_proj_zo(m: Mat4) Frustum`: Extracts frustum planes for [0, 1] NDC depth (Vulkan, WebGPU, Direct3D, Metal).
+- `fn frustum_intersects_sphere(frustum: Frustum, center: Vec3, radius: f32) bool`
+- `fn frustum_intersects_aabb(frustum: Frustum, box: Aabb) bool`
 - `type Signed = i8 | i16 | i32 | i64 | isize`: Type-set aliases for generic narrowing (<T: math.Float>, <T: math.Number>, ...).
 - `type Uint = u8 | u16 | u32 | u64 | usize`
 - `type Int = Signed | Uint`
@@ -1565,6 +1640,15 @@ needs an operating system.
 - `fn mat4_look_at(eye, target, up: Vec3) Mat4`
 - `fn mat4_perspective(fov_y, aspect, near, far: f32) Mat4`
 - `fn mat4_orthographic(left, right, bottom, top, near, far: f32) Mat4`
+- `fn mat4_perspective_zo(fov_y, aspect, near, far: f32) Mat4`: Right-handed perspective projection mapping near/far to NDC [0, 1] depth (Vulkan, WebGPU, Direct3D, Metal).
+- `fn mat4_perspective_infinite_reverse_z(fov_y, aspect, near: f32) Mat4`: Right-handed infinite reverse-Z perspective projection mapping near -> 1.0 and infinity -> 0.0 in [0, 1] depth for maximum floating-point ...
+- `fn mat4_orthographic_zo(left, right, bottom, top, near, far: f32) Mat4`: Right-handed orthographic projection mapping near/far to NDC [0, 1] depth (Vulkan, WebGPU, Direct3D, Metal).
+- `fn quat_conjugate(q: Quat) Quat`
+- `fn quat_dot(a, b: Quat) f32`
+- `fn quat_rotate_vec3(q: Quat, v: Vec3) Vec3`: Rotates v by unit quaternion q (normalizes q first;
+- `fn quat_to_mat4(q: Quat) Mat4`
+- `fn quat_nlerp(a, b: Quat, t: f32) Quat`: Shortest-arc normalized linear interpolation between unit quaternions a and b.
+- `fn quat_slerp(a, b: Quat, t: f32) Quat`: Shortest-arc spherical linear interpolation between unit quaternions a and b.
 - `struct Rng1u64 { min: u64, max: u64 }`
 - `fn rng1u64_empty(r: Rng1u64) bool`
 - `fn rng1u64_contains(r: Rng1u64, value: u64) bool`
@@ -1687,6 +1771,51 @@ needs an operating system.
 - `fn format(value: Int, base: u32) []u8 in region out`: The value's digits in base 2 through 36, lowercase, with a leading '-' when negative.
 - `fn from_bytes(data: []const u8) Int in region`: A non-negative value from big-endian bytes.
 - `fn to_bytes(value: Int) []u8 in region`: The magnitude as big-endian bytes without leading zeros;
+
+## core/math/complex
+
+- `struct Complex32 { re: f32, im: f32, }`
+- `struct Complex64 { re: f64, im: f64, }`
+- `fn c32(re, im: f32) Complex32`
+- `fn c64(re, im: f64) Complex64`
+- `fn add32(a, b: Complex32) Complex32`
+- `fn sub32(a, b: Complex32) Complex32`
+- `fn mul32(a, b: Complex32) Complex32`
+- `fn conj32(a: Complex32) Complex32`
+- `fn abs32(a: Complex32) f32`
+- `fn add(a, b: Complex64) Complex64`
+- `fn sub(a, b: Complex64) Complex64`
+- `fn mul(a, b: Complex64) Complex64`
+- `fn div(a, b: Complex64) Complex64`
+- `fn scale(a: Complex64, s: f64) Complex64`
+- `fn conj(a: Complex64) Complex64`
+- `fn abs(a: Complex64) f64`
+- `fn arg(a: Complex64) f64`
+- `fn from_polar(r, theta: f64) Complex64`
+- `fn exp(a: Complex64) Complex64`
+- `fn fft(buf: []Complex64)`: In-place forward radix-2 FFT.
+- `fn ifft(buf: []Complex64)`: In-place inverse radix-2 FFT (normalized by 1/N).
+
+## core/math/decimal
+
+- `const MaxScale: u8 = 28`
+- `enum DecimalErr { Invalid, Overflow, DivideByZero, }`
+- `enum RoundMode { HalfEven, HalfUp, Floor, Ceil, Trunc, }`
+- `struct Decimal { mantissa: i128, scale: u8, }`
+- `fn from_int(v: i64) Decimal`
+- `fn from_parts(mantissa: i128, scale: u8) Decimal!DecimalErr`
+- `fn neg(d: Decimal) Decimal!DecimalErr`
+- `fn abs(d: Decimal) Decimal!DecimalErr`
+- `fn add(a, b: Decimal) Decimal!DecimalErr`
+- `fn sub(a, b: Decimal) Decimal!DecimalErr`
+- `fn mul(a, b: Decimal) Decimal!DecimalErr`
+- `fn rescale(d: Decimal, target_scale: u8, mode: RoundMode) Decimal!DecimalErr`: Rescales d to target_scale, rounding with mode if reducing scale.
+- `fn div_round(a, b: Decimal, target_scale: u8, mode: RoundMode) Decimal!DecimalErr`: Divides a by b and rounds the quotient to target_scale using mode.
+- `fn cmp(a, b: Decimal) i32!DecimalErr`: Compares a and b numerically (-1 if a < b, 0 if a == b, 1 if a > b).
+- `fn equal(a, b: Decimal) bool`
+- `fn parse(text: str) Decimal!DecimalErr`: Parses a decimal string such as "-1234.56" or "0.005".
+- `fn write(dst: *fmt.Buffer, d: Decimal)`: Writes the exact decimal representation into a fmt.Buffer.
+- `fn format(d: Decimal, storage: []u8) str!DecimalErr`
 
 ## core/net/http/hpack
 
@@ -2587,7 +2716,9 @@ needs an operating system.
 - `struct Conn { tcp: net.Connection, pg: Client, }`
 - `fn connect(cfg: ConnectConfig) *Conn!io.IoErr in region`: Connects over TCP to cfg.address ("host:port") and completes PostgreSQL startup authentication.
 - `fn close(conn: *Conn)`
-- `fn decode_rows<T: struct>(res: *const QueryResult) []T!io.IoErr in region out`: Decodes rows of res into a slice of structs T by matching column names to struct field names.
+- `struct Skip {}`: Field metadata tags for postgres.decode_rows / query_rows / query_one: struct User { id: i64 #meta(postgres.Col{ name: "user_id" }) ...
+- `struct Col { name: str }`
+- `fn decode_rows<T: struct>(res: *const QueryResult) []T!io.IoErr in region`: Decodes rows of res into a slice of structs T by matching column names to struct field names (or #meta(postgres.Col{ name: "..." }) ...
 - `fn parse_url(url_text: str) ConnectConfig!io.IoErr in region`: Parses a PostgreSQL connection URL such as "postgres://user:pass@127.0.0.1:5432/mydb" or "postgresql://[::1]:5432/mydb" into a ...
 - `fn connect_url(url_text: str) *Conn!io.IoErr in region out`: Parses a PostgreSQL URL ("postgres://user:pass@host:5432/db") and connects.
 - `fn query_rows<T>(c: *Client, sql: str) []T!io.IoErr in region`: Runs a simple SQL query and decodes every returned row into a slice of T.
@@ -2658,7 +2789,7 @@ needs an operating system.
 ## std/dynlib/reload
 
 - `nocopy struct Module { source_path: []u8, shadow_dir: []u8, shadow_path_buf: []u8, shadow_path_len: usize, handle: dynlib.Handle, last_meta: fs.Metadata, generation: u64, tag: u64, flags: i32, mem: region, }`
-- `fn abi_hash<T>() u64`: Deterministic compile-time-derived ABI layout fingerprint for a shared state struct T.
+- `fn abi_hash<T>() u64`: Deterministic compile-time-derived recursive ABI layout fingerprint for a shared state type T.
 - `fn open(source_path: str, shadow_dir: str) Module!io.IoErr`: Opens a shared library at source_path by staging a shadow copy in shadow_dir.
 - `fn changed(module: *const Module) bool`: Non-blocking check whether source_path was replaced or modified on disk.
 - `fn reload(module: *Module) bool!io.IoErr`: Reloads the module if source_path changed on disk, returning true on reload.
@@ -3987,17 +4118,34 @@ needs an operating system.
 
 ## std/profile
 
-- `struct Event { name: []const u8, started_nanoseconds: i64, duration_nanoseconds: i64, }`: Caller-backed monotonic profiling: how long named work took.
-- `struct Span { name: []const u8, started: clock.Instant }`
-- `nocopy struct Trace { events: []Event, count: usize, dropped: usize, }`: Events go in caller storage;
+- `enum EventKind { Complete, Counter, }`
+- `struct Event { name: []const u8, started_nanoseconds: i64, duration_nanoseconds: i64, category: []const u8, thread_id: u32, kind: EventKind, counter_value: i64, }`
+- `struct Span { name: []const u8, category: []const u8, started: clock.Instant, }`
+- `nocopy struct Trace { events: []Event, count: usize, dropped: usize, lock: sync.Mutex, }`: Events go in caller storage;
 - `fn trace(events: []Event) Trace`
 - `fn begin(name: []const u8) Span`
-- `fn finish(destination: *Trace, span: Span)`: Records span as ended now.
+- `fn begin_cat(name: []const u8, category: []const u8) Span`
+- `fn finish(destination: *Trace, span: Span)`: Records span as ended now (single-threaded fast path).
+- `fn finish_sync(destination: *Trace, span: Span, thread_id: u32)`: Thread-safe version of `finish` tagged with `thread_id`.
+- `fn counter(destination: *Trace, name: []const u8, value: i64)`: Records a point-in-time counter sample (e.g., entity count, bytes used).
+- `fn counter_sync(destination: *Trace, name: []const u8, value: i64, thread_id: u32)`: Thread-safe counter sample tagged with `thread_id`.
+- `fn merge(destination: *Trace, source: *const Trace, thread_id: u32, override_tid: bool)`: Appends all recorded events from `source` into `destination`, tagging each copied event with `thread_id` if `override_tid` is true.
 - `fn recorded(value: *Trace) []Event`
 - `fn clear(value: *Trace)`
+- `fn write_chrome_trace(t: *const Trace, dst: io.Writer) !io.IoErr`: Writes the trace in Chrome Trace Event Format JSON (`{"traceEvents":[...]}`), directly loadable in Perfetto UI (ui.perfetto.dev) and ...
 
 ## std/sync
 
+- `nocopy struct CancelToken { cancelled: atomic.AtomicU32, has_deadline: bool, deadline: time.Deadline, parent: *const CancelToken, }`
+- `fn cancel_token() CancelToken`
+- `fn cancel_token_with_timeout(timeout_ns: i64) CancelToken`
+- `fn cancel_token_with_deadline(deadline: time.Deadline) CancelToken`
+- `fn cancel_token_child(parent: *const CancelToken) CancelToken`
+- `fn cancel_token_child_with_timeout(parent: *const CancelToken, timeout_ns: i64) CancelToken`
+- `fn cancel(tok: *CancelToken)`: Atomically marks `tok` as cancelled.
+- `fn reset_cancel(tok: *CancelToken)`: Clears the explicit cancellation flag on `tok` (does not alter deadline or parent).
+- `fn is_cancelled(tok: *const CancelToken) bool`: True if `tok` or any ancestor in its parent chain has been cancelled or passed its monotonic deadline.
+- `fn cancel_remaining_ns(tok: *const CancelToken) i64`: Remaining nanoseconds until the earliest deadline in the token chain, `0` if already cancelled or expired, or `-1` if no deadline is set.
 - `enum ChannelErr { Closed }`
 - `nocopy struct Channel<T> { lock: Mutex, readable: Condition, writable: Condition, items: []T, head: usize, count: usize, closed: bool, }`: A bounded first-in first-out queue between threads.
 - `fn channel<T: Send>(capacity: usize) *Channel<T> in region`: A channel that holds up to capacity values.
@@ -4149,6 +4297,8 @@ needs an operating system.
 - `fn group_add(group: *Group, amount: usize)`
 - `fn group_done(group: *Group)`: Marks one unit finished.
 - `fn group_wait(group: *Group)`
+- `fn parallel_for<C>(pool: *Pool, count: usize, chunk: usize, ctx: *C, body: fn(*C, usize, usize))`: Runs `body(ctx, start, end)` across `[0, count)` in contiguous chunks using `pool`'s worker threads plus the calling thread, waiting for ...
+- `fn parallel_for_slice<T, C>(pool: *Pool, items: []T, chunk: usize, ctx: *C, body: fn(*C, []T))`: Convenience wrapper over `parallel_for` that passes disjoint mutable sub-slices `items[start..end]` to `body(ctx, subslice)` with zero heap ...
 
 ## std/thread/posix
 

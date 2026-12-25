@@ -1285,18 +1285,42 @@ fn pg_decode_typed<F>(dst: *F, value: str) !io.IoErr {
       }
       fail .InvalidInput
     }
-    i64 => { dst.* = parse.value<i64>(value) catch { fail .InvalidInput } }
-    i32 => { dst.* = parse.value<i32>(value) catch { fail .InvalidInput } }
-    i16 => { dst.* = parse.value<i16>(value) catch { fail .InvalidInput } }
-    i8 => { dst.* = parse.value<i8>(value) catch { fail .InvalidInput } }
-    isize => { dst.* = parse.value<isize>(value) catch { fail .InvalidInput } }
-    u64 => { dst.* = parse.value<u64>(value) catch { fail .InvalidInput } }
-    u32 => { dst.* = parse.value<u32>(value) catch { fail .InvalidInput } }
-    u16 => { dst.* = parse.value<u16>(value) catch { fail .InvalidInput } }
-    u8 => { dst.* = parse.value<u8>(value) catch { fail .InvalidInput } }
-    usize => { dst.* = parse.value<usize>(value) catch { fail .InvalidInput } }
-    f64 => { dst.* = parse.value<f64>(value) catch { fail .InvalidInput } }
-    f32 => { dst.* = parse.value<f32>(value) catch { fail .InvalidInput } }
+    i64 => {
+      dst.* = parse.value<i64>(value) catch { fail .InvalidInput }
+    }
+    i32 => {
+      dst.* = parse.value<i32>(value) catch { fail .InvalidInput }
+    }
+    i16 => {
+      dst.* = parse.value<i16>(value) catch { fail .InvalidInput }
+    }
+    i8 => {
+      dst.* = parse.value<i8>(value) catch { fail .InvalidInput }
+    }
+    isize => {
+      dst.* = parse.value<isize>(value) catch { fail .InvalidInput }
+    }
+    u64 => {
+      dst.* = parse.value<u64>(value) catch { fail .InvalidInput }
+    }
+    u32 => {
+      dst.* = parse.value<u32>(value) catch { fail .InvalidInput }
+    }
+    u16 => {
+      dst.* = parse.value<u16>(value) catch { fail .InvalidInput }
+    }
+    u8 => {
+      dst.* = parse.value<u8>(value) catch { fail .InvalidInput }
+    }
+    usize => {
+      dst.* = parse.value<usize>(value) catch { fail .InvalidInput }
+    }
+    f64 => {
+      dst.* = parse.value<f64>(value) catch { fail .InvalidInput }
+    }
+    f32 => {
+      dst.* = parse.value<f32>(value) catch { fail .InvalidInput }
+    }
     _ => {
       #if #typeof(F).kind == TypeKind.Enum {
         matched := false

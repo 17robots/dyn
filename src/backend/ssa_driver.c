@@ -1246,12 +1246,13 @@ static bool ssa_finish_literals(Ssa *s) {
    --profile-use, a loop whose back edges never ran in training (cold) gets
    no padding. NULL when nothing is aligned. */
 static uint8_t *ssa_loop_alignment(const BackendContext *ctx, Ssa *s, const uint32_t *order, uint32_t n) {
-  if (ctx->debug_mode || ctx->rv32 || ctx->t32 || !n) return NULL;
+  if (ctx->debug_mode || ctx->rv32 || ctx->t32 || !n || !s->has_loops) return NULL;
   uint8_t *align = ssa_keep_zero(s, s->block_count + 1);
   SsaMark mark = ssa_mark(s);
   uint32_t *position = ssa_temp(s, (s->block_count + 1) * sizeof(uint32_t));
   uint32_t *last = ssa_temp(s, (n + 1) * sizeof(uint32_t));
   if (!align || !position || !last) { ssa_rewind(s, mark); return NULL; }
+  for (uint32_t b = 0; b <= s->block_count; ++b) position[b] = UINT32_MAX;
   for (uint32_t i = 0; i < n; ++i) position[order[i]] = i;
   bool any = false;
   for (uint32_t i = 0; i < n; ++i) {
@@ -1262,9 +1263,10 @@ static uint8_t *ssa_loop_alignment(const BackendContext *ctx, Ssa *s, const uint
     uint32_t back_count = 0, single_back = UINT32_MAX;
     for (uint32_t p = 0; p < block->preds.count; ++p) {
       uint32_t pred = block->preds.items[p];
+      if (pred >= s->block_count || position[pred] == UINT32_MAX) continue;
       const SsaBlock *from = &s->blocks[pred];
-      /* A backward jump in emitted layout (or an RPO back-edge). */
-      if (position[pred] < i) continue;
+      /* A real loop back-edge (both RPO back-edge and backward in layout). */
+      if (position[pred] < i || from->order < block->order) continue;
       if (last[i] == UINT32_MAX || position[pred] > last[i]) last[i] = position[pred];
       if (!from->cold) hot = true;
       ++back_count;
