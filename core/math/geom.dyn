@@ -31,6 +31,36 @@ pub fn transform_point(tr: Transform, p: Vec3) Vec3 {
   return vec3_add(rotated, tr.position)
 }
 
+pub fn transform_direction(tr: Transform, dir: Vec3) Vec3 {
+  return quat_rotate_vec3(tr.rotation, vec3_mul(dir, tr.scale))
+}
+
+// Composes parent and child transforms: apply child first, then parent.
+pub fn transform_mul(parent, child: Transform) Transform {
+  return Transform{
+    position: transform_point(parent, child.position),
+    rotation: quat_normalize(quat_mul(parent.rotation, child.rotation)),
+    scale: vec3_mul(parent.scale, child.scale),
+  }
+}
+
+// Computes the inverse of a Transform (assuming non-zero scale).
+pub fn transform_inverse(tr: Transform) Transform {
+  inv_rot := quat_conjugate(quat_normalize(tr.rotation))
+  inv_scale := Vec3{
+    x: 1.0 / tr.scale.x,
+    y: 1.0 / tr.scale.y,
+    z: 1.0 / tr.scale.z,
+  }
+  neg_pos := Vec3{ x: -tr.position.x, y: -tr.position.y, z: -tr.position.z }
+  inv_pos := vec3_mul(quat_rotate_vec3(inv_rot, neg_pos), inv_scale)
+  return Transform{
+    position: inv_pos,
+    rotation: inv_rot,
+    scale: inv_scale,
+  }
+}
+
 pub fn transform_lerp(a, b: Transform, t: f32) Transform {
   return Transform{
     position: vec3_lerp(a.position, b.position, t),
@@ -189,6 +219,27 @@ pub fn frustum_from_view_proj_zo(m: Mat4) Frustum {
       plane_normalize(Plane{ normal: Vec3{ x: r3.x - r1.x, y: r3.y - r1.y, z: r3.z - r1.z }, distance: r3.w - r1.w }),
       plane_normalize(Plane{ normal: Vec3{ x: r2.x, y: r2.y, z: r2.z }, distance: r2.w }),
       plane_normalize(Plane{ normal: Vec3{ x: r3.x - r2.x, y: r3.y - r2.y, z: r3.z - r2.z }, distance: r3.w - r2.w }),
+    ],
+  }
+}
+
+// Extracts frustum planes for reverse-Z [0, 1] projections (both finite reverse-Z
+// and infinite reverse-Z where near maps to z=1 and far maps to z=0).
+// Plane slots follow [left, right, bottom, top, near, far]; for infinite
+// reverse-Z the far plane degenerates cleanly to a zero no-op plane.
+pub fn frustum_from_view_proj_reverse_z(m: Mat4) Frustum {
+  r0 := Vec4{ x: m.c0.x, y: m.c1.x, z: m.c2.x, w: m.c3.x }
+  r1 := Vec4{ x: m.c0.y, y: m.c1.y, z: m.c2.y, w: m.c3.y }
+  r2 := Vec4{ x: m.c0.z, y: m.c1.z, z: m.c2.z, w: m.c3.z }
+  r3 := Vec4{ x: m.c0.w, y: m.c1.w, z: m.c2.w, w: m.c3.w }
+  return Frustum{
+    planes: [
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x + r0.x, y: r3.y + r0.y, z: r3.z + r0.z }, distance: r3.w + r0.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x - r0.x, y: r3.y - r0.y, z: r3.z - r0.z }, distance: r3.w - r0.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x + r1.x, y: r3.y + r1.y, z: r3.z + r1.z }, distance: r3.w + r1.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x - r1.x, y: r3.y - r1.y, z: r3.z - r1.z }, distance: r3.w - r1.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x - r2.x, y: r3.y - r2.y, z: r3.z - r2.z }, distance: r3.w - r2.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r2.x, y: r2.y, z: r2.z }, distance: r2.w }),
     ],
   }
 }

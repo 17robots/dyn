@@ -159,7 +159,7 @@ fn dyn_builtin_kernel_sqrt(dyn_builtin_x: f64) f64 {
 // f32 are f32 values, and sqrt rounds once more without changing the result
 // (53 >= 2 * 24 + 2 bits).
 fn dyn_builtin_sqrt<T>(dyn_builtin_x: T) T {
-  case T {
+  #case T {
     f32, f64 => { return #cast(T, dyn_builtin_kernel_sqrt(#cast(f64, dyn_builtin_x))) }
     f32x4 => {
       dyn_builtin_out: f32x4
@@ -176,28 +176,28 @@ fn dyn_builtin_sqrt<T>(dyn_builtin_x: T) T {
 }
 
 fn dyn_builtin_floor<T>(dyn_builtin_x: T) T {
-  case T {
+  #case T {
     f32, f64 => { return #cast(T, dyn_builtin_kernel_floor(#cast(f64, dyn_builtin_x))) }
     _ => { #assert(false, "#floor takes f32 or f64") }
   }
 }
 
 fn dyn_builtin_ceil<T>(dyn_builtin_x: T) T {
-  case T {
+  #case T {
     f32, f64 => { return #cast(T, dyn_builtin_kernel_ceil(#cast(f64, dyn_builtin_x))) }
     _ => { #assert(false, "#ceil takes f32 or f64") }
   }
 }
 
 fn dyn_builtin_trunc<T>(dyn_builtin_x: T) T {
-  case T {
+  #case T {
     f32, f64 => { return #cast(T, dyn_builtin_kernel_trunc(#cast(f64, dyn_builtin_x))) }
     _ => { #assert(false, "#trunc takes f32 or f64") }
   }
 }
 
 fn dyn_builtin_round<T>(dyn_builtin_x: T) T {
-  case T {
+  #case T {
     f32, f64 => { return #cast(T, dyn_builtin_kernel_round(#cast(f64, dyn_builtin_x))) }
     _ => { #assert(false, "#round takes f32 or f64") }
   }
@@ -211,7 +211,7 @@ fn dyn_builtin_bit_u64<T>(dyn_builtin_x: T) u64 {
 }
 
 fn dyn_builtin_clz<T>(dyn_builtin_x: T) u32 {
-  case T {
+  #case T {
     u8, i8, u16, i16, u32, i32, u64, i64, usize, isize => {
       dyn_builtin_w := #cast(u32, #sizeof(T) * 8)
       dyn_builtin_b := dyn_builtin_bit_u64(dyn_builtin_x)
@@ -247,7 +247,7 @@ fn dyn_builtin_clz<T>(dyn_builtin_x: T) u32 {
 }
 
 fn dyn_builtin_ctz<T>(dyn_builtin_x: T) u32 {
-  case T {
+  #case T {
     u8, i8, u16, i16, u32, i32, u64, i64, usize, isize => {
       dyn_builtin_w := #cast(u32, #sizeof(T) * 8)
       dyn_builtin_b := dyn_builtin_bit_u64(dyn_builtin_x)
@@ -283,7 +283,7 @@ fn dyn_builtin_ctz<T>(dyn_builtin_x: T) u32 {
 }
 
 fn dyn_builtin_popcnt<T>(dyn_builtin_x: T) u32 {
-  case T {
+  #case T {
     u8, i8, u16, i16, u32, i32, u64, i64, usize, isize => {
       dyn_builtin_b := dyn_builtin_bit_u64(dyn_builtin_x)
       dyn_builtin_b = dyn_builtin_b - ((dyn_builtin_b >> 1) & 0x5555555555555555)
@@ -308,7 +308,7 @@ fn dyn_builtin_volatile_store<T>(dyn_builtin_address: usize, dyn_builtin_value: 
 
 // x * y + z with one rounding, to f32, f64, f32x4 or f64x2.
 fn dyn_builtin_fma<T>(dyn_builtin_x, dyn_builtin_y, dyn_builtin_z: T) T {
-  case T {
+  #case T {
     f32, f64 => {
       if #sizeof(T) == 4 {
         return #cast(T, dyn_builtin_fused(#cast(f64, dyn_builtin_x), #cast(f64, dyn_builtin_y), #cast(f64, dyn_builtin_z), 24, -149))
@@ -548,11 +548,11 @@ fn dyn_builtin_round_wide(dyn_builtin_negative: bool, dyn_builtin_high_value: u6
   return dyn_builtin_result
 }
 
-// Hardware SIMD builtins (#simd_min, #simd_max, #simd_abs, #simd_select, #simd_shuffle,
-// #simd_eq, #simd_lt, #simd_le). Native x86-64/AArch64 emit hardware
+// Hardware SIMD builtins (#simd_min, #simd_max, #simd_shuffle,
+// #simd_eq, #simd_lt, #simd_le, #simd_movemask). Native x86-64/AArch64 emit hardware
 // vector instructions directly; these bodies run everywhere else.
 fn dyn_builtin_simd_min<T>(dyn_builtin_a, dyn_builtin_b: T) T {
-  case T {
+  #case T {
     f32x4, i32x4, u32x4 => {
       dyn_builtin_out: T
       for dyn_builtin_i in 0..4 {
@@ -586,7 +586,7 @@ fn dyn_builtin_simd_min<T>(dyn_builtin_a, dyn_builtin_b: T) T {
 }
 
 fn dyn_builtin_simd_max<T>(dyn_builtin_a, dyn_builtin_b: T) T {
-  case T {
+  #case T {
     f32x4, i32x4, u32x4 => {
       dyn_builtin_out: T
       for dyn_builtin_i in 0..4 {
@@ -619,76 +619,8 @@ fn dyn_builtin_simd_max<T>(dyn_builtin_a, dyn_builtin_b: T) T {
   }
 }
 
-fn dyn_builtin_simd_abs<T>(dyn_builtin_a: T) T {
-  case T {
-    f32x4 => {
-      dyn_builtin_out: f32x4
-      for dyn_builtin_i in 0..4 {
-        dyn_builtin_out[dyn_builtin_i] = #bitcast(f32, #bitcast(u32, dyn_builtin_a[dyn_builtin_i]) & 0x7fffffff)
-      }
-      return dyn_builtin_out
-    }
-    f64x2 => {
-      dyn_builtin_out: f64x2
-      for dyn_builtin_i in 0..2 {
-        dyn_builtin_out[dyn_builtin_i] = #bitcast(f64, #bitcast(u64, dyn_builtin_a[dyn_builtin_i]) & 0x7fffffffffffffff)
-      }
-      return dyn_builtin_out
-    }
-    i32x4 => {
-      dyn_builtin_out: i32x4
-      for dyn_builtin_i in 0..4 {
-        dyn_builtin_v := dyn_builtin_a[dyn_builtin_i]
-        if dyn_builtin_v < 0 { dyn_builtin_out[dyn_builtin_i] = #wrapping(-dyn_builtin_v) } else { dyn_builtin_out[dyn_builtin_i] = dyn_builtin_v }
-      }
-      return dyn_builtin_out
-    }
-    i16x8 => {
-      dyn_builtin_out: i16x8
-      for dyn_builtin_i in 0..8 {
-        dyn_builtin_v := dyn_builtin_a[dyn_builtin_i]
-        if dyn_builtin_v < 0 { dyn_builtin_out[dyn_builtin_i] = #wrapping(-dyn_builtin_v) } else { dyn_builtin_out[dyn_builtin_i] = dyn_builtin_v }
-      }
-      return dyn_builtin_out
-    }
-    i8x16 => {
-      dyn_builtin_out: i8x16
-      for dyn_builtin_i in 0..16 {
-        dyn_builtin_v := dyn_builtin_a[dyn_builtin_i]
-        if dyn_builtin_v < 0 { dyn_builtin_out[dyn_builtin_i] = #wrapping(-dyn_builtin_v) } else { dyn_builtin_out[dyn_builtin_i] = dyn_builtin_v }
-      }
-      return dyn_builtin_out
-    }
-    _ => { #assert(false, "#simd_abs requires f32x4, f64x2, i32x4, i16x8 or i8x16") }
-  }
-}
-
-fn dyn_builtin_simd_select<M, T>(dyn_builtin_mask: M, dyn_builtin_a, dyn_builtin_b: T) T {
-  case T {
-    f32x4 => {
-      dyn_builtin_ma := #cast(*const u32x4, &dyn_builtin_mask).*
-      dyn_builtin_va := #cast(*const u32x4, &dyn_builtin_a).*
-      dyn_builtin_vb := #cast(*const u32x4, &dyn_builtin_b).*
-      dyn_builtin_r := (dyn_builtin_va & dyn_builtin_ma) | (dyn_builtin_vb & ~dyn_builtin_ma)
-      return #cast(*const f32x4, &dyn_builtin_r).*
-    }
-    f64x2 => {
-      dyn_builtin_ma := #cast(*const u64x2, &dyn_builtin_mask).*
-      dyn_builtin_va := #cast(*const u64x2, &dyn_builtin_a).*
-      dyn_builtin_vb := #cast(*const u64x2, &dyn_builtin_b).*
-      dyn_builtin_r := (dyn_builtin_va & dyn_builtin_ma) | (dyn_builtin_vb & ~dyn_builtin_ma)
-      return #cast(*const f64x2, &dyn_builtin_r).*
-    }
-    u32x4, i32x4, u64x2, i64x2, u16x8, i16x8, u8x16, i8x16 => {
-      dyn_builtin_ma := #cast(*const T, &dyn_builtin_mask).*
-      return (dyn_builtin_a & dyn_builtin_ma) | (dyn_builtin_b & ~dyn_builtin_ma)
-    }
-    _ => { #assert(false, "#simd_select requires a 128-bit SIMD vector type") }
-  }
-}
-
 fn dyn_builtin_simd_shuffle<T>(dyn_builtin_a, dyn_builtin_b: T, dyn_builtin_i0, dyn_builtin_i1, dyn_builtin_i2, dyn_builtin_i3: u32) T {
-  case T {
+  #case T {
     f32x4, i32x4, u32x4 => {
       dyn_builtin_out: T
       dyn_builtin_idx: [4]u32 = [dyn_builtin_i0, dyn_builtin_i1, dyn_builtin_i2, dyn_builtin_i3]
@@ -703,7 +635,7 @@ fn dyn_builtin_simd_shuffle<T>(dyn_builtin_a, dyn_builtin_b: T, dyn_builtin_i0, 
 }
 
 fn dyn_builtin_simd_eq<T>(dyn_builtin_a, dyn_builtin_b: T) u32x4 {
-  case T {
+  #case T {
     f32x4, i32x4, u32x4 => {
       dyn_builtin_out: u32x4
       for dyn_builtin_i in 0..4 {
@@ -716,7 +648,7 @@ fn dyn_builtin_simd_eq<T>(dyn_builtin_a, dyn_builtin_b: T) u32x4 {
 }
 
 fn dyn_builtin_simd_lt<T>(dyn_builtin_a, dyn_builtin_b: T) u32x4 {
-  case T {
+  #case T {
     f32x4, i32x4, u32x4 => {
       dyn_builtin_out: u32x4
       for dyn_builtin_i in 0..4 {
@@ -729,7 +661,7 @@ fn dyn_builtin_simd_lt<T>(dyn_builtin_a, dyn_builtin_b: T) u32x4 {
 }
 
 fn dyn_builtin_simd_le<T>(dyn_builtin_a, dyn_builtin_b: T) u32x4 {
-  case T {
+  #case T {
     f32x4, i32x4, u32x4 => {
       dyn_builtin_out: u32x4
       for dyn_builtin_i in 0..4 {
@@ -750,7 +682,7 @@ fn dyn_builtin_simd_eq_u8x16<T>(dyn_builtin_a, dyn_builtin_b: T) u8x16 {
 }
 
 fn dyn_builtin_simd_movemask<T>(dyn_builtin_v: T) u32 {
-  case T {
+  #case T {
     u8x16 => {
       dyn_builtin_bits: u32 = 0
       for dyn_builtin_i in 0..16 {
@@ -825,80 +757,4 @@ fn dyn_builtin_simd_shuffle_bytes<T>(dyn_builtin_table, dyn_builtin_idx: T) u8x1
     if (dyn_builtin_k & 0x80) != 0 { dyn_builtin_out[dyn_builtin_i] = 0 } else { dyn_builtin_out[dyn_builtin_i] = dyn_builtin_table[dyn_builtin_k & 15] }
   }
   return dyn_builtin_out
-}
-
-fn dyn_builtin_simd_hadd_f32x4<T>(dyn_builtin_v: T) f32 {
-  return (dyn_builtin_v[0] + dyn_builtin_v[1]) + (dyn_builtin_v[2] + dyn_builtin_v[3])
-}
-
-fn dyn_builtin_simd_hadd_f64x2<T>(dyn_builtin_v: T) f64 {
-  return dyn_builtin_v[0] + dyn_builtin_v[1]
-}
-
-fn dyn_builtin_simd_hadd_i32x4<T>(dyn_builtin_v: T) i32 {
-  return #wrapping(dyn_builtin_v[0] + dyn_builtin_v[1] + dyn_builtin_v[2] + dyn_builtin_v[3])
-}
-
-fn dyn_builtin_simd_hadd_u32x4<T>(dyn_builtin_v: T) u32 {
-  return #wrapping(dyn_builtin_v[0] + dyn_builtin_v[1] + dyn_builtin_v[2] + dyn_builtin_v[3])
-}
-
-fn dyn_builtin_simd_hmin_f32x4<T>(dyn_builtin_v: T) f32 {
-  dyn_builtin_a := dyn_builtin_v[0]
-  if dyn_builtin_v[1] < dyn_builtin_a { dyn_builtin_a = dyn_builtin_v[1] }
-  dyn_builtin_b := dyn_builtin_v[2]
-  if dyn_builtin_v[3] < dyn_builtin_b { dyn_builtin_b = dyn_builtin_v[3] }
-  if dyn_builtin_b < dyn_builtin_a { return dyn_builtin_b }
-  return dyn_builtin_a
-}
-
-fn dyn_builtin_simd_hmin_f64x2<T>(dyn_builtin_v: T) f64 {
-  if dyn_builtin_v[1] < dyn_builtin_v[0] { return dyn_builtin_v[1] }
-  return dyn_builtin_v[0]
-}
-
-fn dyn_builtin_simd_hmin_i32x4<T>(dyn_builtin_v: T) i32 {
-  dyn_builtin_m := dyn_builtin_v[0]
-  if dyn_builtin_v[1] < dyn_builtin_m { dyn_builtin_m = dyn_builtin_v[1] }
-  if dyn_builtin_v[2] < dyn_builtin_m { dyn_builtin_m = dyn_builtin_v[2] }
-  if dyn_builtin_v[3] < dyn_builtin_m { dyn_builtin_m = dyn_builtin_v[3] }
-  return dyn_builtin_m
-}
-
-fn dyn_builtin_simd_hmin_u32x4<T>(dyn_builtin_v: T) u32 {
-  dyn_builtin_m := dyn_builtin_v[0]
-  if dyn_builtin_v[1] < dyn_builtin_m { dyn_builtin_m = dyn_builtin_v[1] }
-  if dyn_builtin_v[2] < dyn_builtin_m { dyn_builtin_m = dyn_builtin_v[2] }
-  if dyn_builtin_v[3] < dyn_builtin_m { dyn_builtin_m = dyn_builtin_v[3] }
-  return dyn_builtin_m
-}
-
-fn dyn_builtin_simd_hmax_f32x4<T>(dyn_builtin_v: T) f32 {
-  dyn_builtin_a := dyn_builtin_v[0]
-  if dyn_builtin_v[1] > dyn_builtin_a { dyn_builtin_a = dyn_builtin_v[1] }
-  dyn_builtin_b := dyn_builtin_v[2]
-  if dyn_builtin_v[3] > dyn_builtin_b { dyn_builtin_b = dyn_builtin_v[3] }
-  if dyn_builtin_b > dyn_builtin_a { return dyn_builtin_b }
-  return dyn_builtin_a
-}
-
-fn dyn_builtin_simd_hmax_f64x2<T>(dyn_builtin_v: T) f64 {
-  if dyn_builtin_v[1] > dyn_builtin_v[0] { return dyn_builtin_v[1] }
-  return dyn_builtin_v[0]
-}
-
-fn dyn_builtin_simd_hmax_i32x4<T>(dyn_builtin_v: T) i32 {
-  dyn_builtin_m := dyn_builtin_v[0]
-  if dyn_builtin_v[1] > dyn_builtin_m { dyn_builtin_m = dyn_builtin_v[1] }
-  if dyn_builtin_v[2] > dyn_builtin_m { dyn_builtin_m = dyn_builtin_v[2] }
-  if dyn_builtin_v[3] > dyn_builtin_m { dyn_builtin_m = dyn_builtin_v[3] }
-  return dyn_builtin_m
-}
-
-fn dyn_builtin_simd_hmax_u32x4<T>(dyn_builtin_v: T) u32 {
-  dyn_builtin_m := dyn_builtin_v[0]
-  if dyn_builtin_v[1] > dyn_builtin_m { dyn_builtin_m = dyn_builtin_v[1] }
-  if dyn_builtin_v[2] > dyn_builtin_m { dyn_builtin_m = dyn_builtin_v[2] }
-  if dyn_builtin_v[3] > dyn_builtin_m { dyn_builtin_m = dyn_builtin_v[3] }
-  return dyn_builtin_m
 }

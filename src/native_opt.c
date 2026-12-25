@@ -4571,7 +4571,6 @@ static void summary_walk_expr(SummaryWalk *w, uint32_t fn_idx, DynExprId eid, un
   case DYN_EXPR_TIE:
   case DYN_EXPR_RACE_SYNC:
   case DYN_EXPR_METAOF:
-  case DYN_EXPR_SWAP_DELETE:
     if (fn_idx < w->ir->function_count) w->ro_local[fn_idx] = false;
     break;
   default:

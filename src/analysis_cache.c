@@ -87,7 +87,6 @@ static size_t snapshot_bytes(const DynSource *s, const DynAstProgram *a) {
   OWNED(globals, global_capacity);
   OWNED(pointers, pointer_capacity);
   OWNED(arrays, array_capacity);
-  OWNED(const_vals, const_val_capacity);
   OWNED(slices, slice_capacity);
   OWNED(fn_types, fn_type_capacity);
   OWNED(fn_type_params, fn_type_param_capacity);

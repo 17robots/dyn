@@ -46,8 +46,10 @@ static int64_t wa_signed(WARead *r) {
   return (int64_t)v;
 }
 static void wa_print(WB *out, const char *format, ...) {
-  if (!format)
+  if (!format) {
     wasm_cg_allocation_failure();
+    return;
+  }
   va_list a, b;
   va_start(a, format);
   va_copy(b, a);
@@ -576,8 +578,8 @@ static void wa_body(WG *g, WB *out, WARead *r, size_t *reloc_cursor,
             sub == 160 ? "i32x4.abs" : sub == 161 ? "i32x4.neg" : sub == 164 ? "i32x4.bitmask" :
             sub == 171 ? "i32x4.shl" : sub == 172 ? "i32x4.shr_s" : sub == 173 ? "i32x4.shr_u" :
             sub == 174 ? "i32x4.add" : sub == 177 ? "i32x4.sub" : sub == 181 ? "i32x4.mul" :
-            sub == 184 ? "i32x4.min_s" : sub == 185 ? "i32x4.min_u" :
-            sub == 186 ? "i32x4.max_s" : sub == 187 ? "i32x4.max_u" :
+            sub == 182 ? "i32x4.min_s" : sub == 183 ? "i32x4.min_u" :
+            sub == 184 ? "i32x4.max_s" : sub == 185 ? "i32x4.max_u" :
             sub == 193 ? "i64x2.neg" : sub == 196 ? "i64x2.bitmask" :
             sub == 203 ? "i64x2.shl" : sub == 204 ? "i64x2.shr_s" : sub == 205 ? "i64x2.shr_u" :
             sub == 206 ? "i64x2.add" : sub == 209 ? "i64x2.sub" : sub == 213 ? "i64x2.mul" :

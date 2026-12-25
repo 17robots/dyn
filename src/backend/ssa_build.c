@@ -1699,7 +1699,7 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
     if (!layout(ir, e->type, &size, &alignment, 0)) break;
     ssa_emit(s, SO_ZEROMEM, SC_NONE, address, -1, -1, size, 0);
     ssa_store(s, address, -1, 1, 0, ssa_memory_type(ir, en->tag_type), ssa_const(s, variant->tag, SC_INT));
-    if (variant->payload_type != DYN_TYPE_VOID) {
+    if (variant->payload_type != DYN_TYPE_VOID && e->item_count > 0) {
       if (e->item_count != 1 || e->item_start >= ir->item_count) break;
       uint32_t tag_size = (memory_bits(en->tag_type) + 7) / 8, a = (uint32_t)en->payload_alignment;
       int32_t payload = ssa_add_offset(s, address, (tag_size + a - 1) & ~(a - 1));

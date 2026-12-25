@@ -1,83 +1,120 @@
-// Stack-backed fixed-capacity BitSet<N> accelerated with hardware #popcnt and #ctz.
-// Ideal for ECS component masks, visibility sets, free-list bitmaps, and graph
-// visited flags with zero allocation.
+// Fixed-capacity BitSet over caller storage, accelerated with hardware #popcnt
+// and #ctz. Ideal for ECS component masks, visibility sets, free-list bitmaps,
+// and graph visited flags with zero heap allocation:
+//
+//   storage: [4]u64
+//   bits := bitset.make(storage[..])
+//   bitset.set(&bits, 42)
+//   if bitset.test(&bits, 42) { ... }
 
 pub enum BitSetErr {
   NotFound,
 }
 
-pub struct BitSet<const N: usize> {
-  words: [(N + 63) / 64]u64,
+pub nocopy struct BitSet {
+  words: []u64,
+  bits: usize,
 }
 
-pub fn capacity<const N: usize>(_b: *const BitSet<N>) usize {
-  return N
+// Returns a bitset covering every bit of `backing` (`backing.len * 64` bits).
+pub fn make(backing: []u64) BitSet {
+  b := BitSet{ words: backing, bits: backing.len * 64 }
+  return #take(&b)
 }
 
-pub fn set<const N: usize>(b: *BitSet<N>, bit: usize) {
-  if bit >= N {
+// Returns a bitset over `backing` capped at `bit_count` bits.
+// Panics if `backing` does not have enough words to hold `bit_count` bits.
+pub fn make_bits(backing: []u64, bit_count: usize) BitSet {
+  needed := (bit_count + 63) / 64
+  if backing.len < needed {
+    #panic("bitset.make_bits: backing slice too small for bit_count")
+  }
+  b := BitSet{ words: backing[..needed], bits: bit_count }
+  return #take(&b)
+}
+
+pub fn capacity(b: *const BitSet) usize {
+  return b.bits
+}
+
+pub fn set(b: *BitSet, bit: usize) {
+  if bit >= b.bits {
     #panic("bitset.set: bit index out of range")
   }
   b.words[bit >> 6] |= #cast(u64, 1) << #cast(u64, bit & 63)
 }
 
-pub fn clear_bit<const N: usize>(b: *BitSet<N>, bit: usize) {
-  if bit >= N {
+pub fn clear_bit(b: *BitSet, bit: usize) {
+  if bit >= b.bits {
     #panic("bitset.clear_bit: bit index out of range")
   }
   b.words[bit >> 6] &= ~(#cast(u64, 1) << #cast(u64, bit & 63))
 }
 
-pub fn toggle<const N: usize>(b: *BitSet<N>, bit: usize) {
-  if bit >= N {
+pub fn toggle(b: *BitSet, bit: usize) {
+  if bit >= b.bits {
     #panic("bitset.toggle: bit index out of range")
   }
   b.words[bit >> 6] ^= #cast(u64, 1) << #cast(u64, bit & 63)
 }
 
-pub fn test<const N: usize>(b: *const BitSet<N>, bit: usize) bool {
-  if bit >= N { return false }
+pub fn test(b: *const BitSet, bit: usize) bool {
+  if bit >= b.bits { return false }
   return (b.words[bit >> 6] & (#cast(u64, 1) << #cast(u64, bit & 63))) != 0
 }
 
-pub fn clear_all<const N: usize>(b: *BitSet<N>) {
+pub fn clear_all(b: *BitSet) {
   for i in 0..b.words.len {
     b.words[i] = 0
   }
 }
 
-pub fn count<const N: usize>(b: *const BitSet<N>) usize {
+fn tail_mask(bits: usize) u64 {
+  rem := bits & 63
+  if rem == 0 { return ~#cast(u64, 0) }
+  return (#cast(u64, 1) << #cast(u64, rem)) - 1
+}
+
+fn word_masked(b: *const BitSet, idx: usize) u64 {
+  w := b.words[idx]
+  if b.words.len > 0 && idx + 1 == b.words.len {
+    return w & tail_mask(b.bits)
+  }
+  return w
+}
+
+pub fn count(b: *const BitSet) usize {
   total: usize = 0
   for i in 0..b.words.len {
-    total += #cast(usize, #popcnt(b.words[i]))
+    total += #popcnt(word_masked(b, i))
   }
   return total
 }
 
-pub fn is_empty<const N: usize>(b: *const BitSet<N>) bool {
+pub fn is_empty(b: *const BitSet) bool {
   for i in 0..b.words.len {
-    if b.words[i] != 0 { return false }
+    if word_masked(b, i) != 0 { return false }
   }
   return true
 }
 
 // Returns the index of the lowest set bit >= start, or fails with NotFound.
-pub fn next_set<const N: usize>(b: *const BitSet<N>, start: usize) usize!BitSetErr {
-  if start >= N { fail .NotFound }
+pub fn next_set(b: *const BitSet, start: usize) usize!BitSetErr {
+  if start >= b.bits { fail .NotFound }
   w_idx := start >> 6
   bit_off := start & 63
   first_word := b.words[w_idx] & #wrapping(~#cast(u64, 0) << #cast(u64, bit_off))
   if first_word != 0 {
-    idx := (w_idx << 6) + #cast(usize, #ctz(first_word))
-    if idx < N { return idx }
+    idx := (w_idx << 6) + #ctz(first_word)
+    if idx < b.bits { return idx }
     fail .NotFound
   }
   w_idx += 1
   for w_idx < b.words.len {
     w := b.words[w_idx]
     if w != 0 {
-      idx := (w_idx << 6) + #cast(usize, #ctz(w))
-      if idx < N { return idx }
+      idx := (w_idx << 6) + #ctz(w)
+      if idx < b.bits { return idx }
       fail .NotFound
     }
     w_idx += 1
@@ -85,26 +122,85 @@ pub fn next_set<const N: usize>(b: *const BitSet<N>, start: usize) usize!BitSetE
   fail .NotFound
 }
 
-pub fn first_set<const N: usize>(b: *const BitSet<N>) usize!BitSetErr {
+pub fn first_set(b: *const BitSet) usize!BitSetErr {
   return try next_set(b, 0)
 }
 
-pub fn union_with<const N: usize>(dst: *BitSet<N>, other: *const BitSet<N>) {
-  for i in 0..dst.words.len {
-    dst.words[i] |= other.words[i]
+pub fn union_with(dst: *BitSet, other: *const BitSet) {
+  limit := dst.words.len
+  if other.words.len < limit { limit = other.words.len }
+  for i in 0..limit {
+    dst.words[i] |= word_masked(other, i)
+  }
+  if dst.words.len > 0 {
+    dst.words[dst.words.len - 1] &= tail_mask(dst.bits)
   }
 }
 
-pub fn intersect_with<const N: usize>(dst: *BitSet<N>, other: *const BitSet<N>) {
-  for i in 0..dst.words.len {
-    dst.words[i] &= other.words[i]
+pub fn intersect_with(dst: *BitSet, other: *const BitSet) {
+  limit := dst.words.len
+  if other.words.len < limit { limit = other.words.len }
+  for i in 0..limit {
+    dst.words[i] &= word_masked(other, i)
   }
+  for i in limit..dst.words.len {
+    dst.words[i] = 0
+  }
+}
+
+pub fn difference_with(dst: *BitSet, other: *const BitSet) {
+  limit := dst.words.len
+  if other.words.len < limit { limit = other.words.len }
+  for i in 0..limit {
+    dst.words[i] &= ~word_masked(other, i)
+  }
+}
+
+pub fn xor_with(dst: *BitSet, other: *const BitSet) {
+  limit := dst.words.len
+  if other.words.len < limit { limit = other.words.len }
+  for i in 0..limit {
+    dst.words[i] ^= word_masked(other, i)
+  }
+  if dst.words.len > 0 {
+    dst.words[dst.words.len - 1] &= tail_mask(dst.bits)
+  }
+}
+
+pub fn intersects(a, b: *const BitSet) bool {
+  limit := a.words.len
+  if b.words.len < limit { limit = b.words.len }
+  for i in 0..limit {
+    if (word_masked(a, i) & word_masked(b, i)) != 0 { return true }
+  }
+  return false
+}
+
+pub fn equal(a, b: *const BitSet) bool {
+  if a.bits != b.bits { return false }
+  limit := a.words.len
+  if b.words.len < limit { limit = b.words.len }
+  for i in 0..limit {
+    if word_masked(a, i) != word_masked(b, i) { return false }
+  }
+  for i in limit..a.words.len {
+    if word_masked(a, i) != 0 { return false }
+  }
+  for i in limit..b.words.len {
+    if word_masked(b, i) != 0 { return false }
+  }
+  return true
 }
 
 // True if every set bit in `required` is also set in `b` (ECS archetype match).
-pub fn contains_all<const N: usize>(b: *const BitSet<N>, required: *const BitSet<N>) bool {
-  for i in 0..b.words.len {
+pub fn contains_all(b: *const BitSet, required: *const BitSet) bool {
+  limit := b.words.len
+  if required.words.len < limit { limit = required.words.len }
+  for i in 0..limit {
     if (b.words[i] & required.words[i]) != required.words[i] { return false }
+  }
+  for i in limit..required.words.len {
+    if required.words[i] != 0 { return false }
   }
   return true
 }

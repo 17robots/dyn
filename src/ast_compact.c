@@ -230,41 +230,10 @@ static bool compact_is_module_field(CompactNode n, const DynSource *s) {
   return dyn_source_module_alias(s, mod, s->text + bsp.start_byte, bsp.end_byte - bsp.start_byte) != UINT32_MAX;
 }
 static bool compact_global_extent(CompactNode, const DynSource *, DynAstProgram *, uint64_t *, unsigned, unsigned *);
-static bool compact_extent_mentions_open_param(CompactNode n, const DynSource *s, const DynAstProgram *a,
-                                               DynType *single_param, unsigned depth) {
-  if (depth > 64 || compact_null(n)) return false;
-  n = compact_unwrap(n);
-  while (compact_kind(n) == EXP_TYPE || compact_kind(n) == EXP_TYPE_ARGUMENT) n = compact_first(n);
-  if (compact_kind(n) == EXP_FIELD_TYPE && compact_count(n) == 1) n = compact_first(n);
-  uint16_t k = compact_kind(n);
-  if (k == EXP_NAME) {
-    DynSpan sp = compact_span(n);
-    for (uint32_t si = 0; si < a->scope_count; ++si) {
-      if (dyn_span_text_equal(a->scope_names[si], sp, s) &&
-          dyn_type_is_param(a->scope_types[si]) &&
-          a->scope_const_types[si] != DYN_TYPE_INFER) {
-        if (depth == 0 && single_param) *single_param = a->scope_types[si];
-        return true;
-      }
-    }
-    return false;
-  }
-  if (k == EXP_BINARY) {
-    bool l = compact_extent_mentions_open_param(compact_child(n, 0), s, a, NULL, depth + 1);
-    bool r = compact_extent_mentions_open_param(compact_child(n, 1), s, a, NULL, depth + 1);
-    return l || r;
-  }
-  if (k == EXP_PREFIX)
-    return compact_extent_mentions_open_param(compact_child(n, 0), s, a, NULL, depth + 1);
-  return false;
-}
-
 bool ast_compact_extent(CompactNode n, const DynSource *s, DynAstProgram *a, uint64_t *value, unsigned depth, unsigned *remaining) {
   if (depth > 64 || !*remaining || !dyn_work_step(&s->context, 1)) return false;
   --*remaining;
   n = compact_unwrap(n);
-  while (compact_kind(n) == EXP_TYPE || compact_kind(n) == EXP_TYPE_ARGUMENT) n = compact_first(n);
-  if (compact_kind(n) == EXP_FIELD_TYPE && compact_count(n) == 1) n = compact_first(n);
   if (compact_kind(n) == EXP_NUMBER) {
     DynSpan p = compact_span(n);
     bool hex = p.end_byte - p.start_byte > 2 && s->text[p.start_byte] == '0' && s->text[p.start_byte + 1] == 'x';
@@ -278,16 +247,6 @@ bool ast_compact_extent(CompactNode n, const DynSource *s, DynAstProgram *a, uin
   if (compact_kind(n) == EXP_FIELD && compact_is_module_field(n, s))
     return compact_global_extent(n, s, a, value, depth, remaining);
   if (compact_kind(n) == EXP_NAME) {
-    DynSpan sp = compact_span(n);
-    for (uint32_t si = 0; si < a->scope_count; ++si) {
-      if (dyn_span_text_equal(a->scope_names[si], sp, s)) {
-        if (dyn_type_is_const_val(a->scope_types[si])) {
-          *value = a->const_vals[a->scope_types[si] - DYN_TYPE_CONST_BASE].value;
-          return true;
-        }
-        return false;
-      }
-    }
     for (CompactNode scope = compact_parent(n); !compact_null(scope); scope = compact_parent(scope)) {
       if (!dyn_work_step(&s->context, 1)) return false;
       if (compact_kind(scope) != SRC_BLOCK) continue;
@@ -354,65 +313,10 @@ DynType ast_compact_fill_template_defaults(DynAstProgram *a, uint32_t id, bool e
   }
   return enumeration ? dyn_ast_enum_instance(a, id, args) : dyn_ast_struct_instance(a, id, args);
 }
-DynType ast_compact_const_arg(CompactNode n, DynType expected_type, const DynSource *s, DynAstProgram *a) {
-  n = compact_unwrap(n);
-  while (compact_kind(n) == EXP_TYPE || compact_kind(n) == EXP_TYPE_ARGUMENT) n = compact_first(n);
-  n = compact_unwrap(n);
-  if (compact_kind(n) == EXP_FIELD_TYPE && compact_count(n) == 1) n = compact_first(n);
-  if (compact_kind(n) == EXP_NAME) {
-    DynSpan sp = compact_span(n);
-    for (uint32_t si = 0; si < a->scope_count; ++si) {
-      if (dyn_span_text_equal(a->scope_names[si], sp, s)) {
-        if (dyn_type_is_param(a->scope_types[si]) && a->scope_const_types[si] != DYN_TYPE_INFER)
-          return a->scope_types[si];
-        if (dyn_type_is_const_val(a->scope_types[si])) {
-          DynAstConstVal cv = a->const_vals[a->scope_types[si] - DYN_TYPE_CONST_BASE];
-          DynType vt = expected_type != DYN_TYPE_INFER ? expected_type : cv.type;
-          return ast_intern_const_val(a, vt, cv.value);
-        }
-        return DYN_TYPE_ERROR;
-      }
-    }
-    if (dyn_span_text_equal(sp, (DynSpan){0, 0}, s)) return DYN_TYPE_ERROR;
-  }
-  if (compact_kind(n) == EXP_BOOL ||
-      (compact_kind(n) == EXP_NAME &&
-       ((compact_span(n).end_byte - compact_span(n).start_byte == 4 &&
-         !memcmp(s->text + compact_span(n).start_byte, "true", 4)) ||
-        (compact_span(n).end_byte - compact_span(n).start_byte == 5 &&
-         !memcmp(s->text + compact_span(n).start_byte, "false", 5))))) {
-    if (expected_type != DYN_TYPE_INFER && expected_type != DYN_TYPE_BOOL)
-      return DYN_TYPE_ERROR;
-    DynSpan sp = compact_span(n);
-    bool b = (sp.end_byte - sp.start_byte == 4 && !memcmp(s->text + sp.start_byte, "true", 4));
-    return ast_intern_const_val(a, DYN_TYPE_BOOL, b ? 1u : 0u);
-  }
-  if (compact_kind(n) == EXP_PREFIX && s->text[compact_span(n).start_byte] == '!') {
-    DynType inner = ast_compact_const_arg(compact_child(n, 0), DYN_TYPE_BOOL, s, a);
-    if (!dyn_type_is_const_val(inner)) return DYN_TYPE_ERROR;
-    uint64_t bv = a->const_vals[inner - DYN_TYPE_CONST_BASE].value;
-    return ast_intern_const_val(a, DYN_TYPE_BOOL, bv ? 0u : 1u);
-  }
-  if (expected_type == DYN_TYPE_BOOL) return DYN_TYPE_ERROR;
-  bool neg = false;
-  CompactNode cur = n;
-  if (compact_kind(cur) == EXP_PREFIX && s->text[compact_span(cur).start_byte] == '-') {
-    neg = true;
-    cur = compact_child(cur, 0);
-  }
-  uint64_t val = 0;
-  unsigned remaining = 4096;
-  if (!ast_compact_extent(cur, s, a, &val, 0, &remaining)) return DYN_TYPE_ERROR;
-  if (neg) val = (uint64_t)(0 - val);
-  DynType vt = expected_type != DYN_TYPE_INFER ? expected_type : (neg ? DYN_TYPE_I64 : DYN_TYPE_USIZE);
-  return ast_intern_const_val(a, vt, val);
-}
-
 static DynType compact_instance(CompactNode path, CompactNode argument, const DynSource *s, DynAstProgram *a) {
   uint32_t id;
   bool enumeration;
   if (!compact_template(a, compact_span(path), s, &id, &enumeration)) return DYN_TYPE_ERROR;
-  ast_compact_resolve_template_defaults(a, id, enumeration, s, NULL);
   uint32_t expected = enumeration ? a->enums[id].type_param_count : a->structs[id].type_param_count;
   DynType args[DYN_MAX_TYPE_PARAMS];
   for (uint32_t i = 0; i < DYN_MAX_TYPE_PARAMS; ++i) args[i] = DYN_TYPE_INFER;
@@ -425,15 +329,7 @@ static DynType compact_instance(CompactNode path, CompactNode argument, const Dy
       has_placeholder = true;
       continue;
     }
-    DynType ctype = enumeration ? a->enums[id].const_param_types[count] : a->structs[id].const_param_types[count];
-    DynType type;
-    if (ctype != DYN_TYPE_INFER) {
-      type = ast_compact_const_arg(argument, ctype, s, a);
-    } else {
-      if (compact_kind(argument) == EXP_TYPE_ARGUMENT && ast_compact_flag(argument, EXP_CONST))
-        return DYN_TYPE_ERROR;
-      type = ast_compact_type(argument, s, a);
-    }
+    DynType type = ast_compact_type(argument, s, a);
     if (type == DYN_TYPE_ERROR) return type;
     args[count++] = type;
   }
@@ -476,11 +372,6 @@ DynType ast_compact_type(CompactNode n, const DynSource *s, DynAstProgram *a) {
       }
       unsigned remaining = 4096;
       if (ast_compact_extent(extent, s, a, &length, 0, &remaining)) return ast_intern_array(a, element, length);
-      if (a->scope_count > 0) {
-        DynType single_param = DYN_TYPE_INFER;
-        if (compact_extent_mentions_open_param(extent, s, a, &single_param, 0))
-          return ast_intern_open_array(a, element, compact_reference(extent), single_param);
-      }
       if (!a->invalid_array_extent.end_byte) a->invalid_array_extent = compact_span(extent);
       return DYN_TYPE_ERROR;
     }
@@ -497,10 +388,6 @@ DynType ast_compact_type(CompactNode n, const DynSource *s, DynAstProgram *a) {
       esp = compact_span(compact_child(n, 2));
     }
     return dyn_ast_intern_map(a, kt, vt, hsp, esp, s);
-  }
-  if (kind == EXP_SOA_TYPE) {
-    DynType elem = ast_compact_type(compact_first(n), s, a);
-    return elem == DYN_TYPE_ERROR ? elem : dyn_ast_intern_soa(a, elem);
   }
   if (kind == EXP_GENERIC_TYPE) {
     CompactNode path = compact_first(n);
@@ -593,10 +480,6 @@ static DynType compact_case_type(CompactNode n, const DynSource *s, DynAstProgra
     }
     return dyn_ast_intern_map(a, kt, vt, hsp, esp, s);
   }
-  if (kind == EXP_SOA_TYPE) {
-    DynType elem = ast_compact_type(compact_first(n), s, a);
-    return elem == DYN_TYPE_ERROR ? elem : dyn_ast_intern_soa(a, elem);
-  }
   if (kind == EXP_GENERIC_TYPE) {
     if (!compact_template(a, compact_span(compact_first(n)), s, NULL, NULL)) return DYN_TYPE_ERROR;
     return compact_instance(compact_first(n), compact_next(compact_first(n)), s, a);
@@ -613,22 +496,7 @@ static DynType compact_case_type(CompactNode n, const DynSource *s, DynAstProgra
   return ast_parse_type_name(compact_span(n), s, a);
 }
 static DynExprId compact_type_expr(CompactNode n, const DynSource *s, DynAstProgram *a, unsigned *errors) {
-  DynType parsed;
-  if (compact_is_type_placeholder(n, s)) {
-    parsed = DYN_TYPE_INFER;
-  } else if (compact_kind(n) == EXP_TYPE_ARGUMENT && ast_compact_flag(n, EXP_CONST)) {
-    parsed = ast_compact_const_arg(n, DYN_TYPE_INFER, s, a);
-    if (parsed == DYN_TYPE_ERROR) {
-      compact_diagnostic(n, s, errors, "invalid const generic argument");
-      return DYN_NO_EXPR;
-    }
-  } else {
-    parsed = ast_compact_type(n, s, a);
-    if (parsed == DYN_TYPE_ERROR) {
-      DynType cval = ast_compact_const_arg(n, DYN_TYPE_INFER, s, a);
-      if (cval != DYN_TYPE_ERROR) parsed = cval;
-    }
-  }
+  DynType parsed = compact_is_type_placeholder(n, s) ? DYN_TYPE_INFER : ast_compact_type(n, s, a);
   if (parsed == DYN_TYPE_ERROR) { ast_compact_report_unknown_type(n, s, errors, "unknown type"); return DYN_NO_EXPR; }
   if (!ast_reserve_expr(a)) { compact_diagnostic(n, s, errors, "out of memory"); return DYN_NO_EXPR; }
   a->expressions[a->expression_count] = (DynAstExpr){.kind = DYN_EXPR_TYPE, .type = parsed,
@@ -1138,17 +1006,20 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
     e.type = DYN_TYPE_INFER;
     e.left = ast_compact_expr(compact_child(node, 0), s, a, errors);
     e.right = ast_compact_expr(compact_child(node, 1), s, a, errors);
-  } else if (k == EXP_SWAP_DELETE) {
-    e.kind = DYN_EXPR_SWAP_DELETE;
-    e.type = DYN_TYPE_INFER;
-    e.left = ast_compact_expr(compact_child(node, 0), s, a, errors);
-    e.right = ast_compact_expr(compact_child(node, 1), s, a, errors);
   } else if (k == EXP_METAOF || k == EXP_META) {
     e.kind = k == EXP_META ? DYN_EXPR_HAS_META : DYN_EXPR_METAOF;
     e.type = k == EXP_META ? DYN_TYPE_BOOL : DYN_TYPE_INFER;
     CompactNode subject = compact_child(node, 0);
     CompactNode meta_t = compact_child(node, 1);
     DynType want = ast_compact_type(meta_t, s, a);
+    if (want == DYN_TYPE_ERROR) {
+      DynSpan ms = compact_span(meta_t);
+      char msg[256];
+      snprintf(msg, sizeof(msg), "unknown metadata type '%.*s' in %s",
+               (int)(ms.end_byte - ms.start_byte), s->text + ms.start_byte,
+               k == EXP_META ? "#meta" : "#metaof");
+      compact_diagnostic(meta_t, s, errors, msg);
+    }
     e.type_arg_count = want;
     if (compact_kind(subject) == EXP_TYPE) {
       CompactNode inner = subject;
@@ -1345,12 +1216,17 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
 static void compact_case(CompactNode n, const DynSource *s, DynAstProgram *a,
                             unsigned *errors, uint32_t loop_depth,
                             DynAstStmt *st) {
-  /* Compile-time `case T` inside a generic function: evaluate which arm matches
+  /* Compile-time `#case T` inside a generic function: evaluate which arm matches
      the concrete type T and lower ONLY that arm as a bare block. */
   CompactNode subject = compact_unwrap(compact_child(n, 0));
   if (a->scope_count && compact_kind(subject) == EXP_NAME && !compact_local_name(subject, s)) {
     DynType actual = ast_scope_type(a, compact_span(subject), s, false);
     if (actual != DYN_TYPE_ERROR) {
+      if (!ast_compact_flag(n, EXP_COMPTIME)) {
+        compact_diagnostic(subject, s, errors,
+                           "compile-time case on a type parameter requires '#case': write '#case T { ... }'");
+        return;
+      }
       uint32_t pidx = DYN_MAX_TYPE_PARAMS;
       for (uint32_t pi = 0; pi < a->scope_count; ++pi) {
         if (dyn_span_text_equal(a->scope_names[pi], compact_span(subject), s)) {
@@ -1408,25 +1284,35 @@ static void compact_case(CompactNode n, const DynSource *s, DynAstProgram *a,
           for (uint32_t k = 0; k < covered_count; ++k)
             if (covered[k] == req) { found = true; break; }
           if (!found) {
-            compact_diagnostic(subject, s, errors,
-                               "compile-time case on constrained type parameter is not exhaustive; handle every type in the constraint or add '_'");
+            char req_name[128], msg[384];
+            dyn_type_format(a, req, s, req_name, sizeof(req_name));
+            snprintf(msg, sizeof(msg),
+                     "compile-time case on constrained type parameter is not exhaustive (missing '%s'); handle every type in the constraint or add '_'",
+                     req_name);
+            compact_diagnostic(subject, s, errors, msg);
             break;
           }
         }
       }
       st->kind = DYN_STMT_IF;
       st->bare_block = true;
+      st->is_comptime = false;
       if (!ast_reserve_expr(a)) {
         compact_diagnostic(n, s, errors, "out of memory");
         return;
       }
       DynSpan open = st->span;
-      open.end_byte = open.start_byte + 4;
+      open.end_byte = open.start_byte + 5;
       a->expressions[a->expression_count] = (DynAstExpr){.kind = DYN_EXPR_BOOL, .type = DYN_TYPE_BOOL,
         .boolean = true, .span = open, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR};
       st->expression = (DynExprId)a->expression_count++;
       if (compact_null(matched_block)) {
-        compact_diagnostic(subject, s, errors, "compile-time case does not match this type; add a '_' arm or handle the type");
+        char act_name[128], msg[384];
+        dyn_type_format(a, actual, s, act_name, sizeof(act_name));
+        snprintf(msg, sizeof(msg),
+                 "compile-time case does not match type '%s'; add a '_' arm or handle '%s'",
+                 act_name, act_name);
+        compact_diagnostic(subject, s, errors, msg);
         return;
       }
       ast_compact_block(matched_block, s, a, errors, loop_depth, &st->body_start, &st->body_count);
@@ -1838,7 +1724,7 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
     }
     st.body_count = count;
   } else if (!(k != EXP_CALL) || k == EXP_LEN || k == EXP_TRY || k == EXP_CATCH ||
-             k == EXP_CLEAR || k == EXP_PUSH || k == EXP_DELETE || k == EXP_SWAP_DELETE || k == EXP_RESERVE || k == EXP_UPSERT ||
+             k == EXP_CLEAR || k == EXP_PUSH || k == EXP_DELETE || k == EXP_RESERVE || k == EXP_UPSERT ||
              k == EXP_TIE || k == EXP_RACE_SYNC) {
     /* A call, try/catch expression, or #init(pointer), which the parser admits as a statement. */
     st.kind = DYN_STMT_EXPR;
@@ -1920,7 +1806,6 @@ static void ast_enter_fn_scope(DynAstProgram *a, uint32_t fn_id) {
     DynAstGeneric g = a->generics[inst.generic];
     memcpy(a->scope_names, g.type_names, sizeof(a->scope_names));
     memcpy(a->scope_types, inst.args, sizeof(a->scope_types));
-    memcpy(a->scope_const_types, g.const_param_types, sizeof(a->scope_const_types));
     memcpy(a->scope_constraints, g.type_constraints, sizeof(a->scope_constraints));
     a->scope_count = g.type_param_count;
   } else {

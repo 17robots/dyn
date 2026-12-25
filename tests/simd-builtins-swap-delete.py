@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """End-to-end tests for Phase 4:
-- #swap_delete(&arr, idx) O(1) unordered removal on [..]T
-- Hardware SIMD builtins (#simd_min, #simd_max, #simd_abs, #simd_select,
-  #simd_shuffle, #simd_eq, #simd_lt, #simd_le,
-  #sqrt on f32x4/f64x2, #fma on f32x4/f64x2) and core/simd integration."""
+- slice.swap_delete(&arr, idx) O(1) unordered removal on [..]T
+- Hardware SIMD builtins (#simd_min, #simd_max, #simd_shuffle, #simd_movemask,
+  #simd_eq, #simd_lt, #simd_le, #sqrt on f32x4/f64x2, #fma on f32x4/f64x2)
+  and core/simd integration (abs, select, sum, hmin, hmax, dot)."""
 import os
 from pathlib import Path
 import platform
@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
 SOURCE = '''use "core/simd"
+use "core/slice"
 use "std/console"
 
 fn test_swap_delete() {
@@ -25,16 +26,16 @@ fn test_swap_delete() {
     #push(&xs, 30)
     #push(&xs, 40)
     // Remove middle: 20 replaced by 40 -> [10, 40, 30]
-    #swap_delete(&xs, 1)
+    slice.swap_delete(&xs, 1)
     console.println("sd1: {} {} {} {}", xs.len, xs[0], xs[1], xs[2])
     // Remove last: [10, 40]
-    #swap_delete(&xs, 2)
+    slice.swap_delete(&xs, 2)
     console.println("sd2: {} {} {}", xs.len, xs[0], xs[1])
     // Remove first: [40]
-    #swap_delete(&xs, 0)
+    slice.swap_delete(&xs, 0)
     console.println("sd3: {} {}", xs.len, xs[0])
     // Remove only element: []
-    #swap_delete(&xs, 0)
+    slice.swap_delete(&xs, 0)
     console.println("sd4: {}", xs.len)
   }
 }
@@ -46,12 +47,12 @@ fn test_simd_builtins() {
   ones: f32x4 = [ 1.0, 1.0, 1.0, 1.0 ]
   mn := #simd_min(a, b)
   mx := #simd_max(a, b)
-  ab := #simd_abs(a)
+  ab := simd.abs_f32x4(a)
   sq := #sqrt(ab)
   fm := #fma(b, twos, ones)
   sh := #simd_shuffle(b, b, 3, 2, 1, 0)
   lt := #simd_lt(a, b)
-  sel := #simd_select(lt, b, ab)
+  sel := simd.select_f32x4(lt, b, ab)
   c_eq: f32x4 = [ 1.0, 0.0, 3.0, 0.0 ]
   c_le: f32x4 = [ 1.0, 1.0, 3.0, 5.0 ]
   c_gt: f32x4 = [ 0.0, 2.0, 2.0, 5.0 ]
@@ -88,9 +89,9 @@ fn test_simd_builtins() {
   ib: i32x4 = [ 5, -5, -20, 40 ]
   imn := #simd_min(ia, ib)
   imx := #simd_max(ia, ib)
-  iab := #simd_abs(ia)
+  iab := simd.abs_i32x4(ia)
   ilt := #simd_lt(ia, ib)
-  isel := #simd_select(ilt, ib, ia)
+  isel := simd.select_i32x4(ilt, ib, ia)
   ua: u32x4 = [ 10, 3000000000, 5, 4000000000 ]
   ub: u32x4 = [ 20, 2000000000, 3500000000, 100 ]
   umn := #simd_min(ua, ub)
@@ -110,19 +111,19 @@ fn test_simd_builtins() {
   df: f64x2 = [ -1.0, 2.0 ]
   mm_f64 := #simd_movemask(df)
   sh2 := #simd_shuffle(a, b, 0, 2, 5, 7)
-  ha_f := #simd_hadd(b)
-  ha_d := #simd_hadd(d)
-  ha_i := #simd_hadd(ia)
+  ha_f := simd.sum_f32x4(b)
+  ha_d := simd.sum_f64x2(d)
+  ha_i := simd.sum_i32x4(ia)
   uu: u32x4 = [ 100, 200, 300, 400 ]
-  ha_u := #simd_hadd(uu)
-  hmn_f := #simd_hmin(a)
-  hmx_f := #simd_hmax(a)
-  hmn_d := #simd_hmin(d)
-  hmx_d := #simd_hmax(d)
-  hmn_i := #simd_hmin(ia)
-  hmx_i := #simd_hmax(ia)
-  hmn_u := #simd_hmin(ua)
-  hmx_u := #simd_hmax(ua)
+  ha_u := simd.sum_u32x4(uu)
+  hmn_f := simd.hmin_f32x4(a)
+  hmx_f := simd.hmax_f32x4(a)
+  hmn_d := simd.hmin_f64x2(d)
+  hmx_d := simd.hmax_f64x2(d)
+  hmn_i := simd.hmin_i32x4(ia)
+  hmx_i := simd.hmax_i32x4(ia)
+  hmn_u := simd.hmin_u32x4(ua)
+  hmx_u := simd.hmax_u32x4(ua)
   dt_f := simd.dot_f32x4(b, twos)
   dt_d := simd.dot_f64x2(d, d2)
   console.println("sb: {} {} {} {} {} {}", sb[0], sb[1], sb[2], sb[3], sb[4], sb[6])
@@ -159,11 +160,13 @@ EXPECTED = (
     'red: 10 13 20 1000 | -16 25 4 9 | -30 40 5 4000000000 | 20 35\n'
 )
 
-OOB_SOURCE = '''fn main() {
+OOB_SOURCE = '''use "core/slice"
+
+fn main() {
   region r {
     xs: [..]i32
     #push(&xs, 1)
-    #swap_delete(&xs, 5)
+    slice.swap_delete(&xs, 5)
   }
 }
 '''
@@ -197,7 +200,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-p4-') as temporary:
         ).stdout
         assert 'pshufb' in native_listing, 'expected hardware pshufb/vpshufb in --cpu native binary'
 
-    # Verify out-of-bounds #swap_delete panics cleanly
+    # Verify out-of-bounds slice.swap_delete panics cleanly
     oob = work / 'oob'
     oob.mkdir()
     (oob / 'main.dyn').write_text(OOB_SOURCE)
@@ -207,6 +210,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-p4-') as temporary:
         check=True, timeout=180,
     )
     oob_run = subprocess.run([str(oob_exe)], capture_output=True, text=True, timeout=60)
-    assert oob_run.returncode != 0, 'out-of-bounds #swap_delete should panic'
+    assert oob_run.returncode != 0, 'out-of-bounds slice.swap_delete should panic'
 
-print('PASS hardware SIMD builtins and #swap_delete')
+print('PASS hardware SIMD builtins and slice.swap_delete')

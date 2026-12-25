@@ -582,20 +582,22 @@ needs an operating system.
 ## core/container/bitset
 
 - `enum BitSetErr { NotFound, }`
-- `struct BitSet<const N: usize> { words: [(N + 63) / 64]u64, }`
-- `fn capacity<const N: usize>(_b: *const BitSet<N>) usize`
-- `fn set<const N: usize>(b: *BitSet<N>, bit: usize)`
-- `fn clear_bit<const N: usize>(b: *BitSet<N>, bit: usize)`
-- `fn toggle<const N: usize>(b: *BitSet<N>, bit: usize)`
-- `fn test<const N: usize>(b: *const BitSet<N>, bit: usize) bool`
-- `fn clear_all<const N: usize>(b: *BitSet<N>)`
-- `fn count<const N: usize>(b: *const BitSet<N>) usize`
-- `fn is_empty<const N: usize>(b: *const BitSet<N>) bool`
-- `fn next_set<const N: usize>(b: *const BitSet<N>, start: usize) usize!BitSetErr`: Returns the index of the lowest set bit >= start, or fails with NotFound.
-- `fn first_set<const N: usize>(b: *const BitSet<N>) usize!BitSetErr`
-- `fn union_with<const N: usize>(dst: *BitSet<N>, other: *const BitSet<N>)`
-- `fn intersect_with<const N: usize>(dst: *BitSet<N>, other: *const BitSet<N>)`
-- `fn contains_all<const N: usize>(b: *const BitSet<N>, required: *const BitSet<N>) bool`: True if every set bit in `required` is also set in `b` (ECS archetype match).
+- `nocopy struct BitSet { words: []u64, bits: usize, }`
+- `fn make(backing: []u64) BitSet`: Returns a bitset covering every bit of `backing` (`backing.len * 64` bits).
+- `fn make_bits(backing: []u64, bit_count: usize) BitSet`: Returns a bitset over `backing` capped at `bit_count` bits.
+- `fn capacity(b: *const BitSet) usize`
+- `fn set(b: *BitSet, bit: usize)`
+- `fn clear_bit(b: *BitSet, bit: usize)`
+- `fn toggle(b: *BitSet, bit: usize)`
+- `fn test(b: *const BitSet, bit: usize) bool`
+- `fn clear_all(b: *BitSet)`
+- `fn count(b: *const BitSet) usize`
+- `fn is_empty(b: *const BitSet) bool`
+- `fn next_set(b: *const BitSet, start: usize) usize!BitSetErr`: Returns the index of the lowest set bit >= start, or fails with NotFound.
+- `fn first_set(b: *const BitSet) usize!BitSetErr`
+- `fn union_with(dst: *BitSet, other: *const BitSet)`
+- `fn intersect_with(dst: *BitSet, other: *const BitSet)`
+- `fn contains_all(b: *const BitSet, required: *const BitSet) bool`: True if every set bit in `required` is also set in `b` (ECS archetype match).
 
 ## core/container/chain
 
@@ -611,19 +613,6 @@ needs an operating system.
 - `fn push<L, E>(list: *L, value: E) *E in region`: Appends value and returns its stable address.
 - `fn at<T, L>(list: *const L, index: usize) *T!`: Element number index, or fails when index is past the end.
 - `fn to_slice<T, L>(list: *const L) []T in region`: Copies every element, in order, into one new contiguous slice in the active region.
-
-## core/container/fixed_ring
-
-- `enum RingErr { Full, Empty, }`
-- `struct FixedRing<T, const N: usize> { data: [N]T, head: usize, len: usize, }`
-- `fn capacity<T, const N: usize>(_r: *const FixedRing<T, N>) usize`
-- `fn is_empty<T, const N: usize>(r: *const FixedRing<T, N>) bool`
-- `fn is_full<T, const N: usize>(r: *const FixedRing<T, N>) bool`
-- `fn push<T, const N: usize>(r: *FixedRing<T, N>, value: T) !RingErr`
-- `fn push_overwrite<T, const N: usize>(r: *FixedRing<T, N>, value: T)`: Pushes value, overwriting the oldest element if the ring is full.
-- `fn pop<T, const N: usize>(r: *FixedRing<T, N>) T!RingErr`
-- `fn peek<T, const N: usize>(r: *const FixedRing<T, N>) T!RingErr`
-- `fn clear<T, const N: usize>(r: *FixedRing<T, N>)`
 
 ## core/container/list
 
@@ -694,36 +683,6 @@ needs an operating system.
 - `fn is_live<T>(node: *const T) bool`
 - `fn handle_of<T>(slots: []T, node: *const T) Handle`: The handle for node, which must be an element of slots.
 - `fn resolve<T>(slots: []T, handle: Handle) *T!`: The live slot the handle was made for, or fails when the handle is stale, zero, or out of range.
-
-## core/container/small_vec
-
-- `enum SmallVecErr { Full, Empty, OutOfBounds, }`
-- `struct SmallVec<T, const N: usize> { data: [N]T, len: usize, }`
-- `fn capacity<T, const N: usize>(_v: *const SmallVec<T, N>) usize`
-- `fn is_empty<T, const N: usize>(v: *const SmallVec<T, N>) bool`
-- `fn is_full<T, const N: usize>(v: *const SmallVec<T, N>) bool`
-- `fn push<T, const N: usize>(v: *SmallVec<T, N>, value: T) !SmallVecErr`
-- `fn pop<T, const N: usize>(v: *SmallVec<T, N>) T!SmallVecErr`
-- `fn swap_delete<T, const N: usize>(v: *SmallVec<T, N>, index: usize) !SmallVecErr`
-- `fn clear<T, const N: usize>(v: *SmallVec<T, N>)`
-- `fn slice<T, const N: usize>(v: *SmallVec<T, N>) []T`
-- `fn slice_const<T, const N: usize>(v: *const SmallVec<T, N>) []const T`
-
-## core/container/soa
-
-- `struct Handle { index: u32, generation: u32 }`
-- `enum SoaErr { Missing }`
-- `nocopy struct Table<T: struct> { data: #soa(T), dense_to_slot: [..]u32, slot_to_dense: [..]u32, generations: [..]u32, free_slots: [..]u32, }`
-- `fn reserve<T: struct>(table: *Table<T>, count: usize) in region`: Pre-allocates column and handle-table storage in the active region.
-- `fn spawn<T: struct>(table: *Table<T>, value: T) Handle in region`: Appends value into the dense SoA columns and returns a stable handle.
-- `fn is_live<T: struct>(table: *const Table<T>, handle: Handle) bool`: Whether handle currently refers to a live dense entry.
-- `fn index_of<T: struct>(table: *const Table<T>, handle: Handle) usize!SoaErr`: Returns the dense SoA index for handle, or fails with Missing if stale.
-- `fn get<T: struct>(table: *const Table<T>, handle: Handle) T!SoaErr`: Gathers a copy of the struct at handle, or fails with Missing if stale.
-- `fn set<T: struct>(table: *Table<T>, handle: Handle, value: T) !SoaErr`: Scatters value into the columns for handle, or fails with Missing if stale.
-- `fn despawn<T: struct>(table: *Table<T>, handle: Handle) in region`: Removes handle in O(1) using #swap_delete across all SoA columns, updating the moved tail element's handle mapping automatically.
-- `fn clear<T: struct>(table: *Table<T>) in region`: Removes all entries while preserving column allocations and invalidating all handles.
-- `fn len<T: struct>(table: *const Table<T>) usize`
-- `fn is_empty<T: struct>(table: *const Table<T>) bool`
 
 ## core/crypto/aead
 
@@ -1977,7 +1936,7 @@ needs an operating system.
 - `fn all_u8x16(mask: u8x16) bool`
 - `fn any_u32x4(mask: u32x4) bool`
 - `fn all_u32x4(mask: u32x4) bool`
-- `fn select_u8x16(mask, a, b: u8x16) u8x16`: Lane-wise select / blend (picks lane from a where mask high bit is set, else b).
+- `fn select_u8x16(mask, a, b: u8x16) u8x16`: Lane-wise bitwise select / blend (picks bits from a where mask bit is 1, else b).
 - `fn select_u32x4(mask, a, b: u32x4) u32x4`
 - `fn select_i32x4(mask: u32x4, a, b: i32x4) i32x4`
 - `fn select_f32x4(mask: u32x4, a, b: f32x4) f32x4`
@@ -2016,7 +1975,7 @@ needs an operating system.
 - `fn narrow_sat_i32x4_to_i16x8(lo, hi: i32x4) i16x8`
 - `fn i32x4_to_f32x4(v: i32x4) f32x4`: Per-lane integer <-> float conversions.
 - `fn f32x4_to_i32x4(v: f32x4) i32x4`
-- `fn view_f32x4(xs: []f32) []f32x4`: Aligned 128-bit vector slice views (ideal for 16-byte-aligned #soa(T) columns).
+- `fn view_f32x4(xs: []f32) []f32x4`: Aligned 128-bit vector slice views (ideal for 16-byte-aligned parallel arrays).
 - `fn view_const_f32x4(xs: []const f32) []const f32x4`
 - `fn view_f64x2(xs: []f64) []f64x2`
 - `fn view_const_f64x2(xs: []const f64) []const f64x2`
@@ -2047,6 +2006,7 @@ needs an operating system.
 - `fn zero<T>(destination: []T)`: Sets every element of destination to its zero value.
 - `fn fill<T>(destination: []T, value: T)`: Sets every element of destination to value.
 - `fn reverse<T>(items: []T)`: Reverses `items` in place.
+- `fn swap_delete<T>(items: *[..]T, index: usize)`: Removes the element at `index` from a dynamic array in O(1) time by moving the last element into its slot.
 
 ## core/sort
 

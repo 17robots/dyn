@@ -1036,3 +1036,47 @@ pub fn client_post_json<Res, Req>(url_text: str, payload: Req) Res!io.IoErr in r
     }
   }
 }
+
+// One-shot PUT request marshaling payload as JSON and decoding a 2xx JSON response into Res.
+pub fn client_put_json<Res, Req>(url_text: str, payload: Req) Res!io.IoErr in region out {
+  region scratch {
+    encoded := try json_codec.marshal<Req>(payload)
+    headers: [2]Header = [
+      Header{ name: "Content-Type", value: "application/json" },
+      Header{ name: "Accept", value: "application/json" },
+    ]
+    resp := try client_request(url_text, "PUT", headers[..], #cast([]const u8, encoded))
+    try client_check_status(resp.status)
+    in out {
+      return json_codec.unmarshal_bytes<Res>(resp.body) catch { fail .InvalidInput }
+    }
+  }
+}
+
+// One-shot PATCH request marshaling payload as JSON and decoding a 2xx JSON response into Res.
+pub fn client_patch_json<Res, Req>(url_text: str, payload: Req) Res!io.IoErr in region out {
+  region scratch {
+    encoded := try json_codec.marshal<Req>(payload)
+    headers: [2]Header = [
+      Header{ name: "Content-Type", value: "application/json" },
+      Header{ name: "Accept", value: "application/json" },
+    ]
+    resp := try client_request(url_text, "PATCH", headers[..], #cast([]const u8, encoded))
+    try client_check_status(resp.status)
+    in out {
+      return json_codec.unmarshal_bytes<Res>(resp.body) catch { fail .InvalidInput }
+    }
+  }
+}
+
+// One-shot DELETE request expecting a 2xx JSON response decoded into Res.
+pub fn client_delete_json<Res>(url_text: str) Res!io.IoErr in region out {
+  region scratch {
+    headers: [1]Header = [Header{ name: "Accept", value: "application/json" }]
+    resp := try client_request(url_text, "DELETE", headers[..], "")
+    try client_check_status(resp.status)
+    in out {
+      return json_codec.unmarshal_bytes<Res>(resp.body) catch { fail .InvalidInput }
+    }
+  }
+}

@@ -188,27 +188,73 @@ pub fn column_name(statement: *const Statement, index: usize) str {
   return #cast(str, c.bytes_from_string(raw, 4096) catch "")
 }
 
+fn scan_ptr_elem<E>(statement: *const Statement, index: usize, _sample: *E) *E!io.IoErr in region {
+  out := #alloc(E)
+  try scan_field_typed(statement, index, out)
+  return out
+}
+
 fn scan_field_typed<F>(statement: *const Statement, index: usize, dst: *F) !io.IoErr in region {
   kind := sqlite_column_type(statement.handle, native_index(index))
-  if kind == 5 { return } // SQLITE_NULL keeps T's default value
-  case F {
+  if kind == 5 {
+    // SQLITE_NULL: set pointer fields to nil; keep T's default value otherwise.
+    #if #typeof(F).kind == TypeKind.Pointer {
+      dst.* = nil
+    }
+    return
+  }
+  #case F {
     str => { dst.* = text_str(statement, index) }
     []const u8 => { dst.* = text(statement, index) }
     bool => { dst.* = sqlite_column_integer(statement.handle, native_index(index)) != 0 }
     i64 => { dst.* = sqlite_column_integer(statement.handle, native_index(index)) }
-    i32 => { dst.* = #cast(i32, sqlite_column_integer(statement.handle, native_index(index))) }
-    i16 => { dst.* = #cast(i16, sqlite_column_integer(statement.handle, native_index(index))) }
-    i8 => { dst.* = #cast(i8, sqlite_column_integer(statement.handle, native_index(index))) }
+    i32 => {
+      v := sqlite_column_integer(statement.handle, native_index(index))
+      if v < #cast(i64, #min(i32)) || v > #cast(i64, #max(i32)) { fail .InvalidInput }
+      dst.* = #cast(i32, v)
+    }
+    i16 => {
+      v := sqlite_column_integer(statement.handle, native_index(index))
+      if v < #cast(i64, #min(i16)) || v > #cast(i64, #max(i16)) { fail .InvalidInput }
+      dst.* = #cast(i16, v)
+    }
+    i8 => {
+      v := sqlite_column_integer(statement.handle, native_index(index))
+      if v < #cast(i64, #min(i8)) || v > #cast(i64, #max(i8)) { fail .InvalidInput }
+      dst.* = #cast(i8, v)
+    }
     isize => { dst.* = #cast(isize, sqlite_column_integer(statement.handle, native_index(index))) }
-    u64 => { dst.* = #cast(u64, sqlite_column_integer(statement.handle, native_index(index))) }
-    u32 => { dst.* = #cast(u32, sqlite_column_integer(statement.handle, native_index(index))) }
-    u16 => { dst.* = #cast(u16, sqlite_column_integer(statement.handle, native_index(index))) }
-    u8 => { dst.* = #cast(u8, sqlite_column_integer(statement.handle, native_index(index))) }
-    usize => { dst.* = #cast(usize, sqlite_column_integer(statement.handle, native_index(index))) }
+    u64 => {
+      v := sqlite_column_integer(statement.handle, native_index(index))
+      if v < 0 { fail .InvalidInput }
+      dst.* = #cast(u64, v)
+    }
+    u32 => {
+      v := sqlite_column_integer(statement.handle, native_index(index))
+      if v < 0 || v > #cast(i64, #max(u32)) { fail .InvalidInput }
+      dst.* = #cast(u32, v)
+    }
+    u16 => {
+      v := sqlite_column_integer(statement.handle, native_index(index))
+      if v < 0 || v > #cast(i64, #max(u16)) { fail .InvalidInput }
+      dst.* = #cast(u16, v)
+    }
+    u8 => {
+      v := sqlite_column_integer(statement.handle, native_index(index))
+      if v < 0 || v > #cast(i64, #max(u8)) { fail .InvalidInput }
+      dst.* = #cast(u8, v)
+    }
+    usize => {
+      v := sqlite_column_integer(statement.handle, native_index(index))
+      if v < 0 { fail .InvalidInput }
+      dst.* = #cast(usize, v)
+    }
     f64 => { dst.* = sqlite_column_float(statement.handle, native_index(index)) }
     f32 => { dst.* = #cast(f32, sqlite_column_float(statement.handle, native_index(index))) }
     _ => {
-      #if #typeof(F).kind == TypeKind.Enum {
+      #if #typeof(F).kind == TypeKind.Pointer {
+        dst.* = try scan_ptr_elem(statement, index, dst.*)
+      } else #if #typeof(F).kind == TypeKind.Enum {
         raw := borrowed_str(statement, index)
         matched := false
         #for v in #typeof(F).variants {
@@ -227,9 +273,32 @@ fn scan_field_typed<F>(statement: *const Statement, index: usize, dst: *F) !io.I
   }
 }
 
+fn find_column_index(statement: *const Statement, col_name: str) i32 {
+  for col_idx in 0..statement.columns {
+    if column_name(statement, col_idx) == col_name {
+      return #cast(i32, col_idx)
+    }
+  }
+  return -1
+}
+
+fn scan_row_mapped<T: struct>(statement: *const Statement, mapping: []const i32) T!io.IoErr in region {
+  result: T
+  slot: usize = 0
+  #for f in #typeof(T).fields {
+    #if !#meta(f, Skip) {
+      if slot < mapping.len && mapping[slot] >= 0 {
+        try scan_field_typed(statement, #cast(usize, mapping[slot]), &result.(f))
+      }
+      slot += 1
+    }
+  }
+  return result
+}
+
 // Decodes the current SQLite row into a struct T by matching SQL column names
 // to field names (or #meta(sqlite.Col{ name: "..." }), skipping #meta(sqlite.Skip)).
-// SQL NULL columns preserve T's zero/default field values.
+// SQL NULL sets pointer (*T) fields to nil and preserves T's default otherwise.
 pub fn scan_row<T: struct>(statement: *const Statement) T!io.IoErr in region {
   if statement == nil || statement.handle == nil || statement.state != .Row { fail .InvalidInput }
   result: T
@@ -241,11 +310,9 @@ pub fn scan_row<T: struct>(statement: *const Statement) T!io.IoErr in region {
       } else {
         col_name = #cast(str, f.name)
       }
-      for col_idx in 0..statement.columns {
-        if column_name(statement, col_idx) == col_name {
-          try scan_field_typed(statement, col_idx, &result.(f))
-          break
-        }
+      col_idx := find_column_index(statement, col_name)
+      if col_idx >= 0 {
+        try scan_field_typed(statement, #cast(usize, col_idx), &result.(f))
       }
     }
   }
@@ -253,14 +320,46 @@ pub fn scan_row<T: struct>(statement: *const Statement) T!io.IoErr in region {
 }
 
 // Binds values, steps through all result rows, and decodes each row into T.
+// Column indices are resolved once before stepping rows.
 pub fn query_all<T: struct>(statement: *Statement, values: ...any) []T!io.IoErr in region {
   done(statement)
   defer done(statement)
   try bind_list(statement, values)
+  mapping: [64]i32
+  map_len: usize = 0
+  #for f in #typeof(T).fields {
+    #if !#meta(f, Skip) {
+      if map_len < 64 {
+        col_name: str
+        #if #meta(f, Col) {
+          col_name = #metaof(f, Col).name
+        } else {
+          col_name = #cast(str, f.name)
+        }
+        mapping[map_len] = find_column_index(statement, col_name)
+        map_len += 1
+      }
+    }
+  }
   out: [..]T
   for try step(statement) == .Row {
-    row := try scan_row<T>(statement)
+    row: T
+    if map_len < 64 {
+      row = try scan_row_mapped<T>(statement, mapping[..map_len])
+    } else {
+      row = try scan_row<T>(statement)
+    }
     #push(&out, row)
   }
   return out[..]
+}
+
+// Binds values, steps to the first result row, and decodes it into T.
+// Fails with io.IoErr.NotFound if no rows are returned.
+pub fn query_one<T: struct>(statement: *Statement, values: ...any) T!io.IoErr in region {
+  done(statement)
+  defer done(statement)
+  try bind_list(statement, values)
+  if try step(statement) != .Row { fail .NotFound }
+  return try scan_row<T>(statement)
 }

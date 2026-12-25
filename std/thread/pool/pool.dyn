@@ -309,6 +309,78 @@ pub fn parallel_for<C>(pool: *Pool, count: usize, chunk: usize, ctx: *C, body: f
   #race_sync()
 }
 
+struct ParallelForIndexedState<C> {
+  next: atomic.AtomicU64,
+  next_worker: atomic.AtomicU64,
+  count: usize,
+  chunk: usize,
+  ctx: *C,
+  body: fn(*C, usize, usize, usize),
+  group: Group,
+}
+
+fn parallel_for_indexed_drain<C>(state: *ParallelForIndexedState<C>, worker_id: usize) {
+  for {
+    start := #cast(usize, atomic.fetch_add_u64(&state.next, #cast(u64, state.chunk), atomic.Relaxed))
+    if start >= state.count { break }
+    end := start + state.chunk
+    if end > state.count { end = state.count }
+    state.body(state.ctx, worker_id, start, end)
+  }
+}
+
+fn parallel_for_indexed_worker<C>(state: *ParallelForIndexedState<C>) {
+  wid := #cast(usize, atomic.fetch_add_u64(&state.next_worker, 1, atomic.Relaxed)) + 1
+  parallel_for_indexed_drain(state, wid)
+  group_done(&state.group)
+}
+
+// Runs `body(ctx, worker_id, start, end)` across `[0, count)` with a unique
+// per-worker index in `0..=pool.started` (0 for the calling thread), allowing
+// lock-free per-worker scratch buffers and profiler traces.
+pub fn parallel_for_indexed<C>(pool: *Pool, count: usize, chunk: usize, ctx: *C, body: fn(*C, usize, usize, usize)) {
+  #assert(!#typeof(*C).has_region_ptr && !#typeof(C).has_region_ptr,
+    "pool.parallel_for_indexed: cannot share a '*region' across worker threads; create a 'region' inside body instead")
+  if count == 0 || body == nil { return }
+  eff_chunk := chunk
+  if eff_chunk == 0 {
+    workers: usize = 1
+    if pool != nil && pool.started > 0 { workers = pool.started }
+    target_chunks := workers * 4
+    eff_chunk = (count + target_chunks - 1) / target_chunks
+    if eff_chunk == 0 { eff_chunk = 1 }
+  }
+  if pool == nil || pool.started == 0 || count <= eff_chunk {
+    body(ctx, 0, 0, count)
+    return
+  }
+  total_chunks := (count + eff_chunk - 1) / eff_chunk
+  helper_count := pool.started
+  if total_chunks > 1 && helper_count > total_chunks - 1 {
+    helper_count = total_chunks - 1
+  }
+  state := ParallelForIndexedState<C>{
+    next: atomic.atomic_u64(0),
+    next_worker: atomic.atomic_u64(0),
+    count: count,
+    chunk: eff_chunk,
+    ctx: ctx,
+    body: body,
+  }
+  #race_sync()
+  state_addr := #cast(usize, &state)
+  for _ in 0..helper_count {
+    group_add(&state.group, 1)
+    if !submit_scoped_task(pool, #cast(fn(rawptr), parallel_for_indexed_worker<C>), state_addr) {
+      group_done(&state.group)
+      break
+    }
+  }
+  parallel_for_indexed_drain(&state, 0)
+  group_wait(&state.group)
+  #race_sync()
+}
+
 struct ParallelSliceCtx<T, C> {
   items: []T,
   ctx: *C,

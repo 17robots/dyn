@@ -21,7 +21,7 @@ pub fn expect_false(condition: bool, message: str) {
 // console.println prints them (text quoted). Text ([]u8, str) compares by
 // content; other values with ==.
 pub fn expect_equal<T>(actual, expected: T, message: str) {
-  case T {
+  #case T {
     str => {
       if actual != expected { text_not_equal(message, #cast([]const u8, actual), #cast([]const u8, expected)) }
     }
@@ -60,7 +60,7 @@ fn text_not_equal(message: str, actual: []const u8, expected: []const u8) {
 // Panics if actual equals unexpected. Text compares by content; other values
 // with ==.
 pub fn expect_not_equal<T>(actual, unexpected: T, message: str) {
-  case T {
+  #case T {
     str => {
       if actual == unexpected { text_equal_fail(message, #cast([]const u8, actual)) }
     }

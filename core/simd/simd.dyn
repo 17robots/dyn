@@ -73,27 +73,30 @@ pub fn store_f64x2(destination: []f64, value: f64x2) {
 }
 
 pub fn sum_u32x4(v: u32x4) u32 {
-  return #simd_hadd(v)
+  t := #wrapping(v + #simd_shuffle(v, v, 2, 3, 0, 1))
+  return #wrapping(t[0] + t[1])
 }
 
 pub fn sum_i32x4(v: i32x4) i32 {
-  return #simd_hadd(v)
+  t := #wrapping(v + #simd_shuffle(v, v, 2, 3, 0, 1))
+  return #wrapping(t[0] + t[1])
 }
 
 pub fn sum_f32x4(v: f32x4) f32 {
-  return #simd_hadd(v)
+  t := v + #simd_shuffle(v, v, 2, 3, 0, 1)
+  return t[0] + t[1]
 }
 
 pub fn sum_f64x2(v: f64x2) f64 {
-  return #simd_hadd(v)
+  return v[0] + v[1]
 }
 
 pub fn dot_f32x4(a, b: f32x4) f32 {
-  return #simd_hadd(a * b)
+  return sum_f32x4(a * b)
 }
 
 pub fn dot_f64x2(a, b: f64x2) f64 {
-  return #simd_hadd(a * b)
+  return sum_f64x2(a * b)
 }
 
 pub fn fma_f32x4(a, b, c: f32x4) f32x4 {
@@ -113,15 +116,18 @@ pub fn sqrt_f64x2(v: f64x2) f64x2 {
 }
 
 pub fn abs_f32x4(v: f32x4) f32x4 {
-  return #simd_abs(v)
+  mask: u32x4 = [0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff]
+  return #bitcast(f32x4, #bitcast(u32x4, v) & mask)
 }
 
 pub fn abs_f64x2(v: f64x2) f64x2 {
-  return #simd_abs(v)
+  mask: u64x2 = [0x7fffffffffffffff, 0x7fffffffffffffff]
+  return #bitcast(f64x2, #bitcast(u64x2, v) & mask)
 }
 
 pub fn abs_i32x4(v: i32x4) i32x4 {
-  return #simd_abs(v)
+  z: i32x4 = [0, 0, 0, 0]
+  return #simd_max(v, #wrapping(z - v))
 }
 
 pub fn min_f32x4(a, b: f32x4) f32x4 {
@@ -215,25 +221,31 @@ pub fn all_u8x16(mask: u8x16) bool { return movemask_u8x16(mask) == 0xffff }
 pub fn any_u32x4(mask: u32x4) bool { return movemask_u32x4(mask) != 0 }
 pub fn all_u32x4(mask: u32x4) bool { return movemask_u32x4(mask) == 0x0f }
 
-// Lane-wise select / blend (picks lane from a where mask high bit is set, else b).
+// Lane-wise bitwise select / blend (picks bits from a where mask bit is 1, else b).
 pub fn select_u8x16(mask, a, b: u8x16) u8x16 {
-  return #simd_select(mask, a, b)
+  return (a & mask) | (b & ~mask)
 }
 
 pub fn select_u32x4(mask, a, b: u32x4) u32x4 {
-  return #simd_select(mask, a, b)
+  return (a & mask) | (b & ~mask)
 }
 
 pub fn select_i32x4(mask: u32x4, a, b: i32x4) i32x4 {
-  return #simd_select(mask, a, b)
+  va := #bitcast(u32x4, a)
+  vb := #bitcast(u32x4, b)
+  return #bitcast(i32x4, (va & mask) | (vb & ~mask))
 }
 
 pub fn select_f32x4(mask: u32x4, a, b: f32x4) f32x4 {
-  return #simd_select(mask, a, b)
+  va := #bitcast(u32x4, a)
+  vb := #bitcast(u32x4, b)
+  return #bitcast(f32x4, (va & mask) | (vb & ~mask))
 }
 
 pub fn select_f64x2(mask: u64x2, a, b: f64x2) f64x2 {
-  return #simd_select(mask, a, b)
+  va := #bitcast(u64x2, a)
+  vb := #bitcast(u64x2, b)
+  return #bitcast(f64x2, (va & mask) | (vb & ~mask))
 }
 
 // Byte table shuffle (PSHUFB / NEON TBL semantics: high bit set -> 0, else table[idx & 15]).
@@ -271,35 +283,49 @@ pub fn shuffle_i32x4(a, b: i32x4, i0, i1, i2, i3: u8) i32x4 {
 
 // Horizontal min/max reductions.
 pub fn hmin_f32x4(v: f32x4) f32 {
-  return #simd_hmin(v)
+  t := #simd_min(v, #simd_shuffle(v, v, 2, 3, 0, 1))
+  t = #simd_min(t, #simd_shuffle(t, t, 1, 0, 3, 2))
+  return t[0]
 }
 
 pub fn hmax_f32x4(v: f32x4) f32 {
-  return #simd_hmax(v)
+  t := #simd_max(v, #simd_shuffle(v, v, 2, 3, 0, 1))
+  t = #simd_max(t, #simd_shuffle(t, t, 1, 0, 3, 2))
+  return t[0]
 }
 
 pub fn hmin_i32x4(v: i32x4) i32 {
-  return #simd_hmin(v)
+  t := #simd_min(v, #simd_shuffle(v, v, 2, 3, 0, 1))
+  t = #simd_min(t, #simd_shuffle(t, t, 1, 0, 3, 2))
+  return t[0]
 }
 
 pub fn hmax_i32x4(v: i32x4) i32 {
-  return #simd_hmax(v)
+  t := #simd_max(v, #simd_shuffle(v, v, 2, 3, 0, 1))
+  t = #simd_max(t, #simd_shuffle(t, t, 1, 0, 3, 2))
+  return t[0]
 }
 
 pub fn hmin_u32x4(v: u32x4) u32 {
-  return #simd_hmin(v)
+  t := #simd_min(v, #simd_shuffle(v, v, 2, 3, 0, 1))
+  t = #simd_min(t, #simd_shuffle(t, t, 1, 0, 3, 2))
+  return t[0]
 }
 
 pub fn hmax_u32x4(v: u32x4) u32 {
-  return #simd_hmax(v)
+  t := #simd_max(v, #simd_shuffle(v, v, 2, 3, 0, 1))
+  t = #simd_max(t, #simd_shuffle(t, t, 1, 0, 3, 2))
+  return t[0]
 }
 
 pub fn hmin_f64x2(v: f64x2) f64 {
-  return #simd_hmin(v)
+  if v[1] < v[0] { return v[1] }
+  return v[0]
 }
 
 pub fn hmax_f64x2(v: f64x2) f64 {
-  return #simd_hmax(v)
+  if v[1] > v[0] { return v[1] }
+  return v[0]
 }
 
 // Saturating integer lane arithmetic (clamps on overflow/underflow).
@@ -511,7 +537,7 @@ pub fn f32x4_to_i32x4(v: f32x4) i32x4 {
   return out
 }
 
-// Aligned 128-bit vector slice views (ideal for 16-byte-aligned #soa(T) columns).
+// Aligned 128-bit vector slice views (ideal for 16-byte-aligned parallel arrays).
 // Returns the full vector prefix (`xs.len / lanes`), panicking if a non-empty
 // slice base address is not 16-byte aligned.
 pub fn view_f32x4(xs: []f32) []f32x4 {

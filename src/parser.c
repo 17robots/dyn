@@ -340,46 +340,6 @@ uint32_t parser_name(Parser *p) {
   parser_lex(p);
   return parser_node(p, EXP_NAME, token.start, token.end, NONE, (Token){0});
 }
-static uint32_t parser_generic_arg(Parser *p) {
-  Token t = p->token;
-  if (t.kind == NUMBER || t.kind == CHARACTER || is(p, "true") || is(p, "false") ||
-      is(p, "-") || is(p, "~") || is(p, "!")) {
-    uint32_t expr = parser_expression(p, 10);
-    if (expr == NONE) return NONE;
-    return mark(p, parser_node(p, EXP_TYPE_ARGUMENT, t.start, p->tree->nodes[expr].end, expr, (Token){0}), EXP_CONST);
-  }
-  if (is(p, "(")) {
-    Parser saved = *p;
-    uint32_t count = p->tree->count;
-    uint32_t expr = parser_expression(p, 10);
-    bool at_delim = !p->tree->error && expr != NONE &&
-                    (is(p, ",") || is(p, ">") ||
-                     (p->token.kind == PUNCT && p->token.start < p->length && p->text[p->token.start] == '>'));
-    if (at_delim) {
-      return mark(p, parser_node(p, EXP_TYPE_ARGUMENT, t.start, p->tree->nodes[expr].end, expr, (Token){0}), EXP_CONST);
-    }
-    *p = saved;
-    p->tree->count = count;
-    p->tree->error = NULL; p->tree->error_expected = NULL; p->tree->error_kind = EXP_OK; p->tree->error_offset = 0;
-  }
-  if (t.kind == NAME) {
-    Parser saved = *p;
-    uint32_t count = p->tree->count;
-    uint32_t ty = parser_type(p);
-    if (!p->tree->error && ty != NONE &&
-        (is(p, "+") || is(p, "-") || is(p, "*") || is(p, "/") || is(p, "%"))) {
-      *p = saved;
-      p->tree->count = count;
-      p->tree->error = NULL; p->tree->error_expected = NULL; p->tree->error_kind = EXP_OK; p->tree->error_offset = 0;
-      uint32_t expr = parser_expression(p, 10);
-      if (expr == NONE) return NONE;
-      return mark(p, parser_node(p, EXP_TYPE_ARGUMENT, t.start, p->tree->nodes[expr].end, expr, (Token){0}), EXP_CONST);
-    }
-    return ty;
-  }
-  return parser_type(p);
-}
-
 static uint32_t type_body_inner(Parser *p) {
   if (p->tree->error) return NONE;
   Token token = p->token;
@@ -452,17 +412,6 @@ static uint32_t type_body_inner(Parser *p) {
     uint32_t val = inner == NONE ? NONE : parser_node(p, EXP_TYPE, p->tree->nodes[inner].start, p->tree->nodes[inner].end, inner, (Token){0});
     parser_append(p, &first, &last, val);
     if (last != NONE) end = p->tree->nodes[last].end;
-  } else if (is(p, "#soa")) {
-    kind = EXP_SOA_TYPE;
-    parser_lex(p);
-    expect(p, "(");
-    ++p->bracket_depth;
-    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
-    parser_append(p, &first, &last, parser_type(p));
-    p->no_struct_literal = prev_no_struct;
-    --p->bracket_depth;
-    end = p->token.end;
-    expect(p, ")");
   } else if (primitive(p)) {
     kind = EXP_PRIMITIVE; parser_lex(p);
   } else if (at(p, token.start, "$")) {
@@ -479,7 +428,7 @@ static uint32_t type_body_inner(Parser *p) {
       parser_append(p, &first, &last, path);
       ++p->bracket_depth;
       while (!is(p, ">") && !(p->token.kind == PUNCT && p->token.start < p->length && p->text[p->token.start] == '>') && !p->tree->error) {
-        parser_append(p, &first, &last, parser_generic_arg(p));
+        parser_append(p, &first, &last, parser_type(p));
         if (!take(p, ",")) break;
       }
       --p->bracket_depth;
@@ -748,22 +697,6 @@ static bool prescan_generic_args(const Parser *p, const Parser *at_lt, bool for_
       prev_in = cur_in;
       continue;
     }
-    if (digit(c)) {
-      if (prev_name) return false;
-      while (i < len && (alpha((unsigned char)text[i]) || digit((unsigned char)text[i]) || text[i] == '_')) ++i;
-      prev_name = true;
-      prev_const = prev_in = false;
-      continue;
-    }
-    if (c == '#') {
-      if (prev_name) return false;
-      ++i;
-      while (i < len && (alpha((unsigned char)text[i]) || digit((unsigned char)text[i]))) ++i;
-      prev_name = true;
-      prev_const = prev_in = false;
-      continue;
-    }
-    if (c == '\'') return true;
     prev_name = prev_const = prev_in = false;
     if (c == '<') {
       if (i + 1 < len && (text[i + 1] == '<' || text[i + 1] == '=')) return false;
@@ -783,15 +716,6 @@ static bool prescan_generic_args(const Parser *p, const Parser *at_lt, bool for_
       if (i + 1 < len && text[i + 1] == '=') return false;
       ++i; continue;
     }
-    if (c == '+' || c == '-' || c == '/' || c == '%' || c == '^') {
-      if (i + 1 < len && text[i + 1] == '=') return false;
-      ++i; continue;
-    }
-    if (c == '&') {
-      if (i + 1 < len && (text[i + 1] == '&' || text[i + 1] == '=')) return false;
-      ++i; continue;
-    }
-    if (c == '~') { ++i; continue; }
     if (c == '.') {
       if (i + 1 < len && (text[i + 1] == '.' || text[i + 1] == '*' || digit((unsigned char)text[i + 1])))
         return false;
@@ -1155,19 +1079,35 @@ static uint32_t parse(Parser *p, int minimum) {
     primary = true;
   } else if (is(p, "#sqrt") || is(p, "#floor") || is(p, "#ceil") || is(p, "#trunc") || is(p, "#round") ||
              is(p, "#fma") || is(p, "#clz") || is(p, "#ctz") || is(p, "#popcnt") ||
-             is(p, "#simd_min") || is(p, "#simd_max") || is(p, "#simd_abs") ||
-             is(p, "#simd_select") || is(p, "#simd_shuffle") ||
+             is(p, "#simd_min") || is(p, "#simd_max") || is(p, "#simd_shuffle") ||
              is(p, "#simd_eq") || is(p, "#simd_lt") || is(p, "#simd_le") ||
-             is(p, "#simd_movemask") || is(p, "#simd_hadd") ||
-             is(p, "#simd_hmin") || is(p, "#simd_hmax")) {
+             is(p, "#simd_movemask")) {
     /* A math builtin names a function of the compiler's prelude, so
        #sqrt(x) parses as a call. */
     parser_lex(p);
     if (!is(p, "(")) { parser_fail(p, p->token.start, "expected '(' after a math builtin, as in #sqrt(x)"); return NONE; }
     left = parser_node(p, EXP_NAME, token.start, token.end, NONE, (Token){0});
     primary = true;
+  } else if (is(p, "#simd_abs")) {
+    parser_fail(p, token.start, "#simd_abs was removed: use core/simd (simd.abs_f32x4 / abs_f64x2 / abs_i32x4) instead");
+    return NONE;
+  } else if (is(p, "#simd_select")) {
+    parser_fail(p, token.start, "#simd_select was removed: use core/simd (simd.select_*) or bitwise (a & mask) | (b & ~mask) instead");
+    return NONE;
+  } else if (is(p, "#simd_hadd")) {
+    parser_fail(p, token.start, "#simd_hadd was removed: use core/simd (simd.sum_*) instead");
+    return NONE;
+  } else if (is(p, "#simd_hmin") || is(p, "#simd_hmax")) {
+    parser_fail(p, token.start, "#simd_hmin/#simd_hmax were removed: use core/simd (simd.hmin_* / simd.hmax_*) instead");
+    return NONE;
   } else if (is(p, "#simd_dot")) {
-    parser_fail(p, token.start, "#simd_dot was removed: use #simd_hadd(a * b) or simd.dot_f32x4/dot_f64x2 instead");
+    parser_fail(p, token.start, "#simd_dot was removed: use core/simd (simd.dot_f32x4 / dot_f64x2) instead");
+    return NONE;
+  } else if (is(p, "#swap_delete")) {
+    parser_fail(p, token.start, "#swap_delete was removed: use slice.swap_delete(&xs, index) from core/slice instead");
+    return NONE;
+  } else if (is(p, "#soa")) {
+    parser_fail(p, token.start, "#soa was removed: use explicit parallel arrays in a struct instead");
     return NONE;
   } else if (is(p, "#simd_gt")) {
     parser_fail(p, token.start, "#simd_gt was removed: use #simd_lt(b, a) instead");
@@ -1253,8 +1193,8 @@ static uint32_t parse(Parser *p, int minimum) {
     uint32_t end = p->token.end;
     expect(p, ")"); left = parser_node(p, kind, token.start, end, child, (Token){0});
     if (kind == EXP_CLONE) primary = true;
-  } else if (is(p, "#push") || is(p, "#delete") || is(p, "#swap_delete") || is(p, "#reserve")) {
-    ExpKind kind = is(p, "#push") ? EXP_PUSH : is(p, "#delete") ? EXP_DELETE : is(p, "#swap_delete") ? EXP_SWAP_DELETE : EXP_RESERVE;
+  } else if (is(p, "#push") || is(p, "#delete") || is(p, "#reserve")) {
+    ExpKind kind = is(p, "#push") ? EXP_PUSH : is(p, "#delete") ? EXP_DELETE : EXP_RESERVE;
     parser_lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
     ++p->bracket_depth;
@@ -1266,7 +1206,7 @@ static uint32_t parse(Parser *p, int minimum) {
     expect(p, ")");
     if (a0 != NONE && !p->tree->error) p->tree->nodes[a0].next = a1;
     left = parser_node(p, kind, token.start, end, a0, (Token){0});
-    if (kind == EXP_DELETE || kind == EXP_SWAP_DELETE) primary = true;
+    if (kind == EXP_DELETE) primary = true;
   } else if (is(p, "#pop")) {
     parser_lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
@@ -1360,7 +1300,7 @@ static uint32_t expression_tail(Parser *p, uint32_t left, bool primary, int mini
       uint32_t last = left;
       bool parsed = false;
       while (!is(p, ">") && !(p->token.kind == PUNCT && p->token.start < p->length && p->text[p->token.start] == '>') && !p->tree->error) {
-        uint32_t arg = parser_generic_arg(p);
+        uint32_t arg = parser_type(p);
         if (arg == NONE) break;
         p->tree->nodes[last].next = arg;
         last = arg;

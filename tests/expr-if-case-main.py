@@ -47,7 +47,7 @@ fn calc_damage(h: Hit, bonus: i32) i32 {
 }
 
 fn generic_width<T>() usize {
-  case T {
+  #case T {
     u8 => return 1
     u16 => return 2
     _ => return #sizeof(T)

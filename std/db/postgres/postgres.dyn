@@ -1270,8 +1270,14 @@ pub fn close(conn: *Conn) {
 pub struct Skip {}
 pub struct Col { name: str }
 
-fn pg_decode_typed<F>(dst: *F, value: str) !io.IoErr {
-  case F {
+fn pg_decode_ptr_elem<E>(value: str, _sample: *E) *E!io.IoErr in region {
+  out := #alloc(E)
+  try pg_decode_typed(out, value)
+  return out
+}
+
+fn pg_decode_typed<F>(dst: *F, value: str) !io.IoErr in region {
+  #case F {
     str => { dst.* = value }
     []const u8 => { dst.* = #cast([]const u8, value) }
     bool => {
@@ -1322,7 +1328,9 @@ fn pg_decode_typed<F>(dst: *F, value: str) !io.IoErr {
       dst.* = parse.value<f32>(value) catch { fail .InvalidInput }
     }
     _ => {
-      #if #typeof(F).kind == TypeKind.Enum {
+      #if #typeof(F).kind == TypeKind.Pointer {
+        dst.* = try pg_decode_ptr_elem(value, dst.*)
+      } else #if #typeof(F).kind == TypeKind.Enum {
         matched := false
         #for v in #typeof(F).variants {
           #if v.type_id == 0 {
@@ -1501,21 +1509,21 @@ pub fn connect_url(url_text: str) *Conn!io.IoErr in region out {
 }
 
 // Runs a simple SQL query and decodes every returned row into a slice of T.
-pub fn query_rows<T>(c: *Client, sql: str) []T!io.IoErr in region {
+pub fn query_rows<T: struct>(c: *Client, sql: str) []T!io.IoErr in region {
   res := try query(c, sql)
   return try decode_rows<T>(&res)
 }
 
 // Runs a parameterized SQL query ($1, $2, ...) and decodes every returned row
 // into a slice of T.
-pub fn query_rows_params<T>(c: *Client, sql: str, params: []const str) []T!io.IoErr in region {
+pub fn query_rows_params<T: struct>(c: *Client, sql: str, params: []const str) []T!io.IoErr in region {
   res := try query_params(c, sql, params)
   return try decode_rows<T>(&res)
 }
 
 // Runs a simple SQL query expected to return exactly one row, decoded into T.
 // Fails with NotFound when 0 rows match and InvalidInput when more than 1 match.
-pub fn query_one<T>(c: *Client, sql: str) T!io.IoErr in region {
+pub fn query_one<T: struct>(c: *Client, sql: str) T!io.IoErr in region {
   rows := try query_rows<T>(c, sql)
   if rows.len == 0 { fail .NotFound }
   if rows.len > 1 { fail .InvalidInput }
@@ -1524,7 +1532,7 @@ pub fn query_one<T>(c: *Client, sql: str) T!io.IoErr in region {
 
 // Runs a parameterized SQL query expected to return exactly one row, decoded
 // into T. Fails with NotFound on 0 rows and InvalidInput on >1 rows.
-pub fn query_one_params<T>(c: *Client, sql: str, params: []const str) T!io.IoErr in region {
+pub fn query_one_params<T: struct>(c: *Client, sql: str, params: []const str) T!io.IoErr in region {
   rows := try query_rows_params<T>(c, sql, params)
   if rows.len == 0 { fail .NotFound }
   if rows.len > 1 { fail .InvalidInput }

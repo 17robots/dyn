@@ -140,16 +140,10 @@ only in the result or the body, the call writes the arguments: `pool.make<Enemy>
 
 Each distinct set of type arguments makes one instance, and the compiler checks each instance's
 body as ordinary code: a body that is invalid for a type is an error at the call that created the
-instance. Generic structs, enums, and functions can also take typed compile-time constant
-parameters (`const N: usize`, any integer type up to 64 bits, or `bool`), with optional defaults
-such as `struct SmallVec<T, const N: usize = 16> { data: [N]T, len: usize }`. Constant parameters
-work in array extents (including constant arithmetic like `[(N + 63) / 64]u64`), `#if` / `#for`
-comptime statements, and ordinary expressions inside the body, and are inferred automatically from
-fixed-array arguments (`[N]T`) and generic struct arguments (`*SmallVec<T, N>`). There are no
-traits, interfaces, operator overloading, or general compile-time execution, and types are inferred
-only from arguments, never from the expected result, with one exception below. The
-[generics design](../internals/generics-design.md) records the rules and what is deliberately left
-out.
+instance. There are no traits, interfaces, operator overloading, or general compile-time execution,
+and types are inferred only from arguments, never from the expected result, with one exception
+below. The [generics design](../internals/generics-design.md) records the rules and what is
+deliberately left out.
 
 A generic function used as a value names its instance: `hash := key_hash<u32>`. Where a function
 type is expected, the instance comes from that type instead: with
@@ -157,13 +151,13 @@ type is expected, the instance comes from that type instead: with
 instance, and so is passing `key_hash` to a parameter of that type. A call `f(...)` always runs
 the function.
 
-`case T` chooses code by type, at compile time, inside a generic body. Its arms are types and `_`;
+`#case T` chooses code by type, at compile time, inside a generic body. Its arms are types and `_`;
 only the matching arm is compiled for an instance, so the other arms may use operations that type
 does not have:
 
 ```dyn
 fn width<T>() usize {
-  case T {
+  #case T {
     u8 => { return 1 }
     u16 => { return 2 }
     _ => { return #sizeof(T) }
@@ -185,7 +179,7 @@ fn bits<K>(key: K) u64 {
 When an `#assert` in a body fails, that function's other errors are not reported: they would only
 restate that its type arguments are wrong. An `if` whose condition is a compile-time constant
 compiles to the branch it takes; both branches must still type-check for the instance, so this
-removes dead code but never chooses code by type. `case T` is the way to choose by type.
+removes dead code but never chooses code by type. `#case T` and `#if` are the ways to choose by type.
 
 A struct or enum may take type parameters, and each set of arguments makes one concrete type:
 
@@ -749,11 +743,11 @@ algorithms belong in libraries.
 - Integer limits: `#max` and `#min`.
 - Representation and pointers: `#slice` and `#init`.
 - Ownership: `#take(&value)` moves a `nocopy` value out and leaves `value` fresh.
-- Regions and built-in collections: `#alloc` and fallible `#try_alloc` allocate into the active `region`; `#clone` deep-copies values or containers into the active `region`; `#clear` resets a `region`, `[..]T`, `#soa(T)`, or `map[K]V`; `#push`, `#pop`, `#delete`, `#swap_delete`, `#reserve`, and `#upsert` operate on built-in `[..]T` dynamic arrays, `#soa(T)` Struct-of-Arrays collections, and `map[K]V` hash maps.
+- Regions and built-in collections: `#alloc` and fallible `#try_alloc` allocate into the active `region`; `#clone` deep-copies values or containers into the active `region`; `#clear` resets a `region`, `[..]T`, or `map[K]V`; `#push`, `#pop`, `#delete`, `#reserve`, and `#upsert` operate on built-in `[..]T` dynamic arrays and `map[K]V` hash maps.
 - Concurrency & lifetime contracts: `#tie(owner, dep)` / `#tie(return, dep)` / `#tie(dep)` declares pointer retention across FFI/thread/DMA boundaries so any library gets compile-time escape checking; `#race_sync()` marks a synchronization edge for `--race` (zero cost otherwise).
 - Validation and termination: compile-time `#assert` and runtime `#panic`.
 - Build input: `#load`.
-- Floating-point, bit-scan, and SIMD operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#clz`, `#ctz`, `#popcnt`, `#simd_min`, `#simd_max`, `#simd_abs`, `#simd_select`, `#simd_shuffle`, `#simd_movemask`, `#simd_hadd`, `#simd_hmin`, `#simd_hmax`, `#simd_eq`, `#simd_lt`, and `#simd_le`.
+- Floating-point, bit-scan, and SIMD operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#clz`, `#ctz`, `#popcnt`, `#simd_min`, `#simd_max`, `#simd_shuffle`, `#simd_movemask`, `#simd_eq`, `#simd_lt`, and `#simd_le`.
 - Device registers: `#volatile_load(T, address)` and `#volatile_store(T, address, value)`.
 - Instructions: `#asm`, below.
 - Module directives: `#target`, `#link`, and `#no_race_check` (exempts a low-level synchronization/syscall file from `--race` read/write instrumentation).

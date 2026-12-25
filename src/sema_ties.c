@@ -246,7 +246,7 @@ static uint32_t tie_struct_for_type(DynAstProgram *a, TieTypeCache *tc, DynType 
   if (!dyn_type_is_struct(t)) return UINT32_MAX;
   uint32_t idx = (uint32_t)(t - DYN_TYPE_STRUCT_BASE);
   const DynAstStruct *st = &a->structs[idx];
-  if (st->is_union || st->is_dyn_array || st->is_soa || st->is_map || st->is_map_entry) return UINT32_MAX;
+  if (st->is_union || st->is_dyn_array || st->is_map || st->is_map_entry) return UINT32_MAX;
   if (st->field_count == 0 || st->field_count > DYN_TIE_MAX_FIELDS) return UINT32_MAX;
   if (!tie_type_has_region_ptrs_cached(a, tc, t, 0)) return UINT32_MAX;
   return idx;

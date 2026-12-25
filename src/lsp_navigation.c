@@ -79,6 +79,24 @@ const char *lsp_builtin_hover(const char *text, size_t line, size_t character) {
       snprintf(hover, sizeof(hover), "%s\n%s", dyn_builtins[i].signature, dyn_builtins[i].doc);
       return hover;
     }
+  if ((n == 4 && !memcmp(a, "Send", 4)) || (n == 4 && !memcmp(a, "Sync", 4))) {
+    int angle = 0;
+    bool in_constraint = false, saw_colon = false;
+    for (const char *p = a; p > row; --p) {
+      char ch = p[-1];
+      if (ch == '>') ++angle;
+      else if (ch == '<') {
+        if (angle == 0) { in_constraint = saw_colon; break; }
+        --angle;
+      } else if (angle == 0 && ch == ':' && (p - 2 < row || p[-2] != ':'))
+        saw_colon = true;
+    }
+    if (in_constraint) {
+      if (a[1] == 'e')
+        return "Send (generic constraint)\nCompiler-proven: values of this type can safely move across threads.";
+      return "Sync (generic constraint)\nCompiler-proven: values of this type can safely be shared via *const across threads.";
+    }
+  }
   return NULL;
 }
 
@@ -582,7 +600,10 @@ static void lsp_semantic_token_nodes(const LspDocument *document, char *body,
                (kind == EXP_MEMBER && dyn_node_first(parent).id == node.id)) {
       type = 6;
     } else if (kind == SRC_ENUM_MEMBER || kind == EXP_DOT_NAME) {
-      type = 7;
+      bool is_ct = kind == EXP_DOT_NAME &&
+                   dyn_node_start(node) > 0 && document->text &&
+                   document->text[dyn_node_start(node) - 1] == '(';
+      type = is_ct ? 5 : 7;
     } else if (kind == EXP_CALL && dyn_node_first(parent).id == node.id) {
       type = 8;
     } else if (kind == EXP_GENERIC_TYPE && dyn_node_first(parent).id == node.id) {
@@ -613,6 +634,9 @@ static void lsp_semantic_token_nodes(const LspDocument *document, char *body,
               !dyn_node_null(dyn_node_parent(gp)) && dyn_node_is(dyn_node_parent(gp), EXP_CALL) &&
               dyn_node_first(dyn_node_parent(gp)).id == gp.id));
         type = is_call ? 8 : 6;
+        if (dyn_node_start(node) > 0 && document->text &&
+            document->text[dyn_node_start(node) - 1] == '(')
+          type = 5;
       }
     } else if (kind == EXP_FIELD_TYPE) {
       DynNode first_child = dyn_node_first(parent);
@@ -1096,7 +1120,7 @@ void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
       while (argument->kind == DYN_EXPR_CONVERT &&
              argument->left < semantic.ast.expression_count)
         argument = &semantic.ast.expressions[argument->left];
-      /* Synthesized lowering calls (region enter/leave, #push, #soa, etc.)
+      /* Synthesized lowering calls (region enter/leave, #push, etc.)
          reuse the enclosing statement span, so their argument start_byte is
          never strictly past the call start_byte. */
       if (argument->span.start_byte <= call->span.start_byte)
@@ -2267,7 +2291,7 @@ bool lsp_type_definition_span(LspSemantic *semantic, uint32_t offset,
     } else if (dyn_type_is_struct(type) &&
                type - DYN_TYPE_STRUCT_BASE < a->struct_count) {
       DynAstStruct *s = &a->structs[type - DYN_TYPE_STRUCT_BASE];
-      if (s->is_soa || s->is_dyn_array) {
+      if (s->is_dyn_array) {
         type = s->elem_type;
         continue;
       }

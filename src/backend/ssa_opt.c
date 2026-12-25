@@ -58,9 +58,9 @@ const SsaOpInfo ssa_op_info[SO_COUNT] = {
   [SO_VECTOR]       = {"vector",       SSA_OP_ARG_ABC,  SSA_OP_EFFECT | SSA_OP_WRITES_MEM},
   [SO_SIMD]         = {"simd",         SSA_OP_ARG_ABC,  SSA_OP_EFFECT | SSA_OP_WRITES_MEM | SSA_OP_MAY_CLOBBER},
   [SO_SIMD_CMP]     = {"simd_cmp",     SSA_OP_ARG_ABC,  SSA_OP_EFFECT | SSA_OP_WRITES_MEM | SSA_OP_MAY_CLOBBER},
-  [SO_VLOAD_VEC]    = {"vload_vec",    SSA_OP_ARG_ABC,  SSA_OP_EFFECT | SSA_OP_WRITES_MEM},
+  [SO_VLOAD_VEC]    = {"vload_vec",    SSA_OP_ARG_ABC,  SSA_OP_EFFECT},
   [SO_VSTORE_VEC]   = {"vstore_vec",   SSA_OP_ARG_ABC,  SSA_OP_EFFECT | SSA_OP_WRITES_MEM},
-  [SO_VOP]          = {"vop",          SSA_OP_ARG_ABC,  SSA_OP_MAY_CLOBBER},
+  [SO_VOP]          = {"vop",          SSA_OP_ARG_ABC,  SSA_OP_PURE | SSA_OP_MAY_CLOBBER},
   [SO_MULOK32]      = {"mulok32",      SSA_OP_ARG_ABC,  0},
   [SO_MULH]         = {"mulh",         SSA_OP_ARG_ABC,  SSA_OP_PURE | SSA_OP_COMMUTATIVE | SSA_OP_MAY_CLOBBER},
   [SO_TRAP]         = {"trap",         SSA_OP_ARG_ABC,  SSA_OP_EFFECT | SSA_OP_WRITES_MEM},
@@ -2785,16 +2785,116 @@ bool ssa_fold(Ssa *s, const uint32_t *order, uint32_t n) {
         }
         break;
       }
-      case SO_FMUL: {
-        /* IEEE-754 exact for all values (including +-0, subnormals, inf, NaN):
-           2.0 * x == x + x, saving a multiplier latency cycle and constant reg. */
+      case SO_FADD: case SO_FSUB: case SO_FMUL: case SO_FDIV: {
         if ((v->cls == SC_F64 || v->cls == SC_F32) && v->a >= 0 && v->b >= 0) {
-          uint64_t two = v->cls == SC_F64 ? UINT64_C(0x4000000000000000) : UINT64_C(0x40000000);
           SsaValue *va = &s->values[v->a], *vb = &s->values[v->b];
-          if (vb->op == SO_CONST && vb->cls == v->cls && (uint64_t)ssa_aux(s, vb) == two) {
-            v->op = SO_FADD; v->b = v->a; changed = true;
-          } else if (va->op == SO_CONST && va->cls == v->cls && (uint64_t)ssa_aux(s, va) == two) {
-            v->op = SO_FADD; v->a = v->b; changed = true;
+          if (va->op == SO_CONST && vb->op == SO_CONST && va->cls == v->cls && vb->cls == v->cls) {
+            uint64_t ba = (uint64_t)ssa_aux(s, va), bb = (uint64_t)ssa_aux(s, vb);
+            if (v->cls == SC_F64) {
+              uint64_t em = UINT64_C(0x7ff0000000000000);
+              if ((ba & em) != em && (bb & em) != em) {
+                double da, db, dr = 0.0;
+                memcpy(&da, &ba, 8); memcpy(&db, &bb, 8);
+                if (v->op != SO_FDIV || db != 0.0) {
+                  dr = v->op == SO_FADD ? da + db : v->op == SO_FSUB ? da - db :
+                       v->op == SO_FMUL ? da * db : da / db;
+                  uint64_t br; memcpy(&br, &dr, 8);
+                  if ((br & em) != em) {
+                    v->op = SO_CONST; ssa_set_aux(s, v, (int64_t)br);
+                    v->a = v->b = v->c = -1; v->effect = false; changed = true;
+                    break;
+                  }
+                }
+              }
+            } else {
+              uint32_t fa = (uint32_t)ba, fb = (uint32_t)bb, em = UINT32_C(0x7f800000);
+              if ((fa & em) != em && (fb & em) != em) {
+                float xa, xb, xr = 0.0f;
+                memcpy(&xa, &fa, 4); memcpy(&xb, &fb, 4);
+                if (v->op != SO_FDIV || xb != 0.0f) {
+                  xr = v->op == SO_FADD ? xa + xb : v->op == SO_FSUB ? xa - xb :
+                       v->op == SO_FMUL ? xa * xb : xa / xb;
+                  uint32_t fr; memcpy(&fr, &xr, 4);
+                  if ((fr & em) != em) {
+                    v->op = SO_CONST; ssa_set_aux(s, v, (int64_t)(uint64_t)fr);
+                    v->a = v->b = v->c = -1; v->effect = false; changed = true;
+                    break;
+                  }
+                }
+              }
+            }
+          }
+          if (v->op == SO_FMUL) {
+            /* IEEE-754 exact for all values (including +-0, subnormals, inf, NaN):
+               2.0 * x == x + x, saving a multiplier latency cycle and constant reg. */
+            uint64_t two = v->cls == SC_F64 ? UINT64_C(0x4000000000000000) : UINT64_C(0x40000000);
+            if (vb->op == SO_CONST && vb->cls == v->cls && (uint64_t)ssa_aux(s, vb) == two) {
+              v->op = SO_FADD; v->b = v->a; changed = true;
+            } else if (va->op == SO_CONST && va->cls == v->cls && (uint64_t)ssa_aux(s, va) == two) {
+              v->op = SO_FADD; v->a = v->b; changed = true;
+            }
+          }
+        }
+        break;
+      }
+      case SO_FCMP: {
+        if (v->a >= 0 && v->b >= 0) {
+          SsaValue *va = &s->values[v->a], *vb = &s->values[v->b];
+          if (va->op == SO_CONST && vb->op == SO_CONST && va->cls == vb->cls &&
+              (va->cls == SC_F64 || va->cls == SC_F32)) {
+            unsigned op = (unsigned)ssa_aux(s, v);
+            bool res = false;
+            if (va->cls == SC_F64) {
+              uint64_t ba = (uint64_t)ssa_aux(s, va), bb = (uint64_t)ssa_aux(s, vb);
+              double da, db; memcpy(&da, &ba, 8); memcpy(&db, &bb, 8);
+              res = op == 0 ? (da == db) : op == 1 ? (da != db) : op == 2 ? (da < db) :
+                    op == 3 ? (da <= db) : op == 4 ? (da > db) : (da >= db);
+            } else {
+              uint32_t fa = (uint32_t)ssa_aux(s, va), fb = (uint32_t)ssa_aux(s, vb);
+              float xa, xb; memcpy(&xa, &fa, 4); memcpy(&xb, &fb, 4);
+              res = op == 0 ? (xa == xb) : op == 1 ? (xa != xb) : op == 2 ? (xa < xb) :
+                    op == 3 ? (xa <= xb) : op == 4 ? (xa > xb) : (xa >= xb);
+            }
+            r = res ? 1 : 0; constant = true;
+          }
+        }
+        break;
+      }
+      case SO_ITOF: {
+        if (ca && (v->cls == SC_F64 || v->cls == SC_F32)) {
+          bool is_unsigned = ssa_aux(s, v) != 0;
+          if (v->cls == SC_F64) {
+            double d = is_unsigned ? (double)x : (double)(int64_t)x;
+            uint64_t bits; memcpy(&bits, &d, 8);
+            v->op = SO_CONST; ssa_set_aux(s, v, (int64_t)bits);
+          } else {
+            float f = is_unsigned ? (float)x : (float)(int64_t)x;
+            uint32_t bits; memcpy(&bits, &f, 4);
+            v->op = SO_CONST; ssa_set_aux(s, v, (int64_t)(uint64_t)bits);
+          }
+          v->a = v->b = v->c = -1; v->effect = false; changed = true;
+        }
+        break;
+      }
+      case SO_FCVT: {
+        if (v->a >= 0) {
+          SsaValue *va = &s->values[v->a];
+          if (va->op == SO_CONST && (va->cls == SC_F64 || va->cls == SC_F32)) {
+            if (v->cls == SC_F32 && va->cls == SC_F64) {
+              uint64_t ba = (uint64_t)ssa_aux(s, va);
+              double da; memcpy(&da, &ba, 8);
+              float fr = (float)da;
+              uint32_t bits; memcpy(&bits, &fr, 4);
+              v->op = SO_CONST; ssa_set_aux(s, v, (int64_t)(uint64_t)bits);
+              v->a = v->b = v->c = -1; v->effect = false; changed = true;
+            } else if (v->cls == SC_F64 && va->cls == SC_F32) {
+              uint32_t fa = (uint32_t)ssa_aux(s, va);
+              float xa; memcpy(&xa, &fa, 4);
+              double dr = (double)xa;
+              uint64_t bits; memcpy(&bits, &dr, 8);
+              v->op = SO_CONST; ssa_set_aux(s, v, (int64_t)bits);
+              v->a = v->b = v->c = -1; v->effect = false; changed = true;
+            }
           }
         }
         break;

@@ -22,12 +22,10 @@ behavior (std, vendor) is not language and is documented with each module.
    function is used as. Where an expected type is known (annotation, argument, return, field,
    assignment), `.Variant` names an enum variant and `.{ field: value }` builds a struct literal
    (named fields only).
-6. **Generics take `<T>` and `<const N: usize>`.** Functions, structs and enums declare type
-   parameters and typed compile-time constant parameters (`const N: usize`, integers up to 64 bits
-   or `bool`) in angle brackets, with optional defaults such as `<T, const N: usize = 16>` or
-   `<T, E = io.IoErr>`; a call infers them from its arguments (including fixed array lengths `[N]T`),
-   fills remaining defaults, or writes them explicitly (`_` leaves a position to be inferred or
-   filled from its default), `pool.make<Enemy>(64)`.
+6. **Generics take `<T>`.** Functions, structs and enums declare type parameters in angle
+   brackets, with optional default types such as `<T, E = io.IoErr>`; a call infers them from its
+   arguments, fills remaining defaults, or writes them explicitly (`_` leaves a position to be
+   inferred or filled from its default), `pool.make<Enemy>(64)`.
    Arguments that give one parameter different types meet at the type the others widen to.
 
 ## Values and conversions
@@ -114,12 +112,12 @@ behavior (std, vendor) is not language and is documented with each module.
 29. **Builtins start with `#`** and exist only for what the compiler must provide: `#cast`,
     `#bitcast`, `#wrapping`, `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#meta`, `#metaof`, `#variants`,
     `#if`, `#for`, `#case`, `#slice`, `#init`,
-    `#take`, `#alloc`, `#try_alloc`, `#clear`, `#clone`, `#push`, `#pop`, `#delete`, `#swap_delete`, `#soa`, `#reserve`, `#upsert`,
+    `#take`, `#alloc`, `#try_alloc`, `#clear`, `#clone`, `#push`, `#pop`, `#delete`, `#reserve`, `#upsert`,
     `#tie`, `#race_sync`, `#assert`, `#panic`, `#max`, `#min`, `#load`,
     `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#clz`, `#ctz`, `#popcnt`,
-    `#simd_min`, `#simd_max`, `#simd_abs`, `#simd_select`, `#simd_shuffle`,
+    `#simd_min`, `#simd_max`, `#simd_shuffle`,
     `#simd_eq`, `#simd_lt`, `#simd_le`,
-    `#simd_movemask`, `#simd_hadd`, `#simd_hmin`, `#simd_hmax` where hardware has the
+    `#simd_movemask` where hardware has the
     instruction, `#volatile_load`, `#volatile_store` for device registers, and `#asm` for
     instructions. File directives: `#target`, `#link`, and `#no_race_check`.
 30. **Debug and release run valid programs the same way.** Debug adds information for debuggers;

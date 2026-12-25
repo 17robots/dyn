@@ -794,6 +794,14 @@ static void a64s_vloop(SsaEmit *e, SsaValue *v) {
       a64_word(ctx, base_op | (imm & 0x7fu) << 16 | x << 5 | d);
       break;
     }
+    case VP_FNEG: {
+      a64_word(ctx, 0x6ea0f800u | (wide ? 1u << 22 : 0) | x << 5 | d); /* fneg.4s/2d */
+      break;
+    }
+    case VP_SQRT: {
+      a64_word(ctx, 0x6ea1f800u | (wide ? 1u << 22 : 0) | x << 5 | d); /* fsqrt.4s/2d */
+      break;
+    }
     case VP_CMP: {
       if (integer) {
         uint32_t code = base ? 0x4ea03400u : 0x6ea08c00u; /* cmgt.4s / cmeq.4s */
@@ -1456,6 +1464,13 @@ void a64s_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
         e->flags_cond = cond;
         code = a64_cond[cond];
       }
+    } else if (c->fused && c->op == SO_FCMP) {
+      static const unsigned char fcodes[] = {0, 1, 4, 9, 12, 10}; /* eq ne mi ls gt ge */
+      bool f32 = s->values[c->a].cls == SC_F32;
+      unsigned fra = a64s_get(e, c->a, X_XMM0 + A_F1), frb = a64s_get(e, c->b, X_XMM0 + A_F2);
+      a64_word(ctx, (f32 ? 0x1e202000u : 0x1e602000u) | a64s_v(frb) << 16 | a64s_v(fra) << 5);
+      e->flags_cmp = -1;
+      code = fcodes[ssa_aux(s, c)];
     } else {
       e->flags_cmp = -1;
       a64_word(ctx, 0xf100001fu | a64s_get(e, v->a, A_S1) << 5);     /* cmp rc, #0 */
@@ -1484,6 +1499,7 @@ void a64s_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
     return;
   }
   case SO_FCMP: {
+    if (v->fused) return;
     static const unsigned char codes[] = {0, 1, 4, 9, 12, 10}; /* eq ne mi ls gt ge */
     bool f32 = s->values[v->a].cls == SC_F32;
     unsigned ra = a64s_get(e, v->a, X_XMM0 + A_F1), rb = a64s_get(e, v->b, X_XMM0 + A_F2);

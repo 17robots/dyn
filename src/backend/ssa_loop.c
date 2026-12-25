@@ -1409,6 +1409,14 @@ static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t st
         p->map[id] = op + 1;
         continue;
       }
+      if (v->cls == p->cls && (v->op == SO_FNEG || (v->op == SO_MATH && ssa_aux(s, v) == (int64_t)DYN_MATH_INTRINSIC_SQRT))) {
+        int32_t x = vp_operand(p, v->a);
+        uint32_t ukind = v->op == SO_FNEG ? VP_FNEG : VP_SQRT;
+        int32_t op = x < 0 ? -1 : vp_push(p, (VpOp){ukind, 0, (uint32_t)x, 0, 0, 0});
+        if (op < 0) return false;
+        p->map[id] = op + 1;
+        continue;
+      }
       uint32_t kind = v->cls != p->cls ? 0 : v->op == SO_FADD ? VP_ADD : v->op == SO_FSUB ? VP_SUB :
                       v->op == SO_FMUL ? VP_MUL : v->op == SO_FDIV ? VP_DIV : 0;
       if (!kind) return false;
@@ -1472,7 +1480,7 @@ static bool vp_registers(Vp *p) {
     VpOp *o = &p->ops[i];
     bool two = (o->op >= VP_ADD && o->op <= VP_DIV) || (o->op >= VP_AND && o->op <= VP_XOR) ||
                o->op == VP_MUL32 || o->op == VP_CMP || o->op == VP_SELECT;
-    bool one = (o->op >= VP_SHL && o->op <= VP_SAR);
+    bool one = (o->op >= VP_SHL && o->op <= VP_SQRT);
     if (o->op == VP_STORE || o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SUM || o->op == VP_SREM_C || two || one) needed[o->x] = true;
     if (o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SREM_C || two) needed[o->y] = true;
     if (o->op == VP_STORE3 || o->op == VP_SELECT) needed[o->off] = true;
@@ -1486,7 +1494,7 @@ static bool vp_registers(Vp *p) {
     if (!o->op) continue;
     bool two = (o->op >= VP_ADD && o->op <= VP_DIV) || (o->op >= VP_AND && o->op <= VP_XOR) ||
                o->op == VP_MUL32 || o->op == VP_CMP || o->op == VP_SELECT;
-    bool one = (o->op >= VP_SHL && o->op <= VP_SAR);
+    bool one = (o->op >= VP_SHL && o->op <= VP_SQRT);
     if (o->op == VP_STORE || o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SUM || o->op == VP_SREM_C || two || one) last[o->x] = i;
     if (o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SREM_C || two) last[o->y] = i;
     if (o->op == VP_STORE3 || o->op == VP_SELECT) last[o->off] = i;
@@ -1514,7 +1522,7 @@ static bool vp_registers(Vp *p) {
     if (o->op == VP_SUM) { o->dst = sum_regs[o->base]; }
     bool two = (o->op >= VP_ADD && o->op <= VP_DIV) || (o->op >= VP_AND && o->op <= VP_XOR) ||
                o->op == VP_MUL32 || o->op == VP_CMP || o->op == VP_SELECT;
-    bool one = (o->op >= VP_SHL && o->op <= VP_SAR);
+    bool one = (o->op >= VP_SHL && o->op <= VP_SQRT);
     uint32_t prefer = UINT32_MAX, avoid = UINT32_MAX;
     if (o->op == VP_STORE || o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SUM || o->op == VP_SREM_C || two || one) {
       VpOp *x = &p->ops[o->x];
@@ -4229,10 +4237,9 @@ static bool ssa_unroll_ok_op(const Ssa *s, const SsaValue *v) {
   switch (v->op) {
   case SO_PHI: case SO_CALL: case SO_VLOOP: case SO_AXPY:
   case SO_SVECTOR: case SO_SUM: case SO_VECTOR: case SO_SIMD: case SO_SIMD_CMP:
-  case SO_VLOAD_VEC: case SO_VSTORE_VEC: case SO_VOP:
   case SO_ASM: case SO_TRAP: case SO_PANIC: case SO_CHECK: case SO_CHECK_SHL:
   case SO_COPYMEM: case SO_COPYN: case SO_FILLMEM: case SO_ZEROMEM:
-  case SO_DIV: case SO_REM: case SO_MULH: case SO_FDIV: case SO_MATH:
+  case SO_DIV: case SO_REM: case SO_MULH: case SO_FDIV:
     return false;
   default:
     return true;
@@ -4376,10 +4383,10 @@ bool ssa_unroll_scalar(Ssa *s, const uint32_t *order, uint32_t n) {
     uint64_t const_step = 0;
     bool has_const_step = ssa_is_const(s, step_id, &const_step);
     if (!has_const_step || const_step < 1 || const_step > 4) continue;
-    /* Don't unroll small-constant-bound loops (<= 64 trips). */
-    if (has_const_bound && const_bound <= 64u * const_step) continue;
+    /* Don't unroll tiny constant-bound loops (< 16 trips). */
+    if (has_const_bound && const_bound < 16u * const_step) continue;
     /* Inspect body: compact, check-free, no calls/nested control. */
-    int32_t body_vals[10];
+    int32_t body_vals[24];
     uint32_t body_count = 0;
     bool body_ok = true;
     bool has_mem_or_alu = false;
@@ -4388,9 +4395,10 @@ bool ssa_unroll_scalar(Ssa *s, const uint32_t *order, uint32_t n) {
         SsaValue *v = &s->values[bvid];
         if (v->dead) continue;
         if (self_loop && (v->op == SO_PHI || bvid == cmp_id)) continue;
-        if (body_count >= 10 || !ssa_unroll_ok_op(s, v)) { body_ok = false; break; }
+        if (body_count >= 24 || !ssa_unroll_ok_op(s, v)) { body_ok = false; break; }
         if (v->op == SO_LOAD || v->op == SO_STORE || v->op == SO_MUL || v->op == SO_XOR ||
-            v->op == SO_FMUL || v->op == SO_FADD) has_mem_or_alu = true;
+            v->op == SO_FMUL || v->op == SO_FADD || v->op == SO_VOP ||
+            v->op == SO_VLOAD_VEC || v->op == SO_VSTORE_VEC || v->op == SO_MATH) has_mem_or_alu = true;
         body_vals[body_count++] = bvid;
       }
     }
@@ -4496,7 +4504,7 @@ bool ssa_unroll_scalar(Ssa *s, const uint32_t *order, uint32_t n) {
     int32_t cur[8];
     for (uint32_t k = 0; k < phi_count; ++k) cur[k] = u_phis[k];
     for (unsigned copy = 0; copy < 4 && !s->failed; ++copy) {
-      int32_t cmap[16];
+      int32_t cmap[24];
       for (uint32_t i = 0; i < body_count; ++i) {
         int32_t orig_id = body_vals[i];
         SsaValue orig = s->values[orig_id];
@@ -4521,6 +4529,7 @@ bool ssa_unroll_scalar(Ssa *s, const uint32_t *order, uint32_t n) {
         if (s->failed) break;
         SsaValue *nv = &s->values[nid];
         nv->cond = orig.cond;
+        nv->w32 = orig.w32;
         nv->scale = orig.scale;
         nv->tbaa = orig.tbaa;
         nv->element_align = orig.element_align;
@@ -5389,6 +5398,7 @@ bool ssa_version_alias_loops(Ssa *s, const uint32_t *order, uint32_t n) {
         if (s->failed) break;
         SsaValue *nv = &s->values[nid];
         nv->cond = orig.cond;
+        nv->w32 = orig.w32;
         nv->scale = orig.scale;
         nv->tbaa = orig.tbaa;
         nv->w32 = orig.w32;

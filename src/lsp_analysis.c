@@ -661,7 +661,9 @@ static void lsp_emit_diagnostics(const LspDiagnostics *diagnostics,
         "\"line\":%u,\"character\":%u}},\"severity\":%u,\"source\":\"dyn\","
         "\"message\":\"%s\"%s}",
         *comma ? "," : "", line, column, end_line, end_column,
-        !strcmp(item->severity, "error") ? 1u : 2u, message, data);
+        !strcmp(item->severity, "error") ? 1u
+        : !strcmp(item->severity, "note") ? 3u
+        : 2u, message, data);
     *comma = true;
     free(message);
   }

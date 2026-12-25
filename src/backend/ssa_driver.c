@@ -627,6 +627,8 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
   ssa_dce(s, order, n);
   ssa_check_invariants(s, order, n, "post-dce");
   if (!opt_o1 && ssa_pass_on("promote_simd") && ssa_promote_simd(s, order, n)) {
+    if (s->has_loops && ssa_pass_on("hoist")) ssa_hoist(s, order, n);
+    if (ssa_pass_on("cse")) ssa_cse(s, order, n);
     ssa_resolve_all(s);
     ssa_addressing(s, order, n);
     ssa_dce(s, order, n);
@@ -1074,6 +1076,8 @@ bool ssa_prepare_wasm(Ssa *s, const DynSource *source, uint32_t **order_out, uin
   ssa_dce(s, order, n);
   ssa_check_invariants(s, order, n, "wasm-post-dce");
   if (!opt_o1 && ssa_pass_on("promote_simd") && ssa_promote_simd(s, order, n)) {
+    if (s->has_loops && ssa_pass_on("hoist")) ssa_hoist(s, order, n);
+    if (ssa_pass_on("cse")) ssa_cse(s, order, n);
     ssa_resolve_all(s);
     ssa_addressing(s, order, n);
     ssa_dce(s, order, n);

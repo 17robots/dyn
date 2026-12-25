@@ -78,7 +78,7 @@ fn decode_ptr_elem<E>(value: *const Value, _sample: *const E, depth: usize) *E!p
 fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr in region {
   if value == nil || value.kind == .Missing { fail .Invalid(0) }
   if depth > MaxDepth { fail .TooLarge(0) }
-  case T {
+  #case T {
     i64 => { dst.* = try decode_number_value<i64>(value) }
     str => {
       if value.kind != .String { fail .Invalid(0) }
@@ -145,17 +145,35 @@ fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr i
           dst.* = try decode_ptr_elem(value, dst.*, depth)
         }
       } else #if #typeof(T).kind == TypeKind.Enum {
-        if value.kind != .String { fail .Invalid(0) }
         matched := false
+        payload_node: *const Value = nil
         #for v in #typeof(T).variants {
           #if v.type_id == 0 {
-            if !matched && value.text == #cast(str, v.name) {
+            if !matched && value.kind == .String && value.text == #cast(str, v.name) {
               dst.* = T.(v)
               matched = true
+            }
+          } else {
+            if !matched && value.kind == .Object {
+              child := object_get(value, #cast(str, v.name))
+              if child.kind != .Missing {
+                dst.* = T.(v)()
+                payload_node = child
+                matched = true
+              }
             }
           }
         }
         if !matched { fail .Invalid(0) }
+        if payload_node != nil {
+          #case dst.* {
+            _(*p, cv) => {
+              #if cv.type_id != 0 {
+                try decode_typed(payload_node, p, depth + 1)
+              }
+            }
+          }
+        }
       } else {
         fail .Unsupported(0)
       }

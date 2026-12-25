@@ -8,6 +8,7 @@
 3. Composable compile-time metadata (#meta(...), #metaof(T_or_val, M),
    transparent type aliases, field overrides, <T: struct & Send & #meta(M)>,
    actionable hints, and lazy TypeInfo.meta inspection)."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -34,7 +35,7 @@ fn lerp_f<T: math.Float>(a, b, t: T) T {
 }
 
 fn byte_width<T: u8 | u16 | u32 | u64>() usize {
-  case T {
+  #case T {
     u8  => return 1
     u16 => return 2
     u32 => return 4
@@ -43,7 +44,7 @@ fn byte_width<T: u8 | u16 | u32 | u64>() usize {
 }
 
 fn kind_tag<T: IntOrFloat>(x: T) i32 {
-  case T {
+  #case T {
     i32 => return x + 1
     f32 => return 99
   }
@@ -225,7 +226,7 @@ NEGATIVE_CASES = [
     ),
     # 3. Exhaustive case T rejects missing arm
     (
-        'fn w<T: u8 | u16>() usize {\n  case T {\n    u8 => return 1\n  }\n}\nfn main() { _ = w<u8>() }\n',
+        'fn w<T: u8 | u16>() usize {\n  #case T {\n    u8 => return 1\n  }\n}\nfn main() { _ = w<u8>() }\n',
         'not exhaustive',
     ),
     # 4. Structural kind constraint rejects non-struct
@@ -263,6 +264,11 @@ NEGATIVE_CASES = [
         'struct Tag { v: i32 }\ng: i32 = 1\nstruct Bad #meta(Tag{ v: g }) { x: i32 }\nfn main() {}\n',
         'constant',
     ),
+    # 11. Bare `case T` without `#` is rejected (must write `#case T`)
+    (
+        'fn w<T: u8 | u16>() usize {\n  case T {\n    u8 => return 1\n    u16 => return 2\n  }\n}\nfn main() { _ = w<u8>() }\n',
+        '#case',
+    ),
 ]
 
 with tempfile.TemporaryDirectory(prefix='dyn-p123-') as temporary:
@@ -287,5 +293,82 @@ with tempfile.TemporaryDirectory(prefix='dyn-p123-') as temporary:
         checked = subprocess.run([DYN, 'check', str(bad)], capture_output=True, text=True, timeout=60)
         assert checked.returncode != 0, f'case {idx} unexpectedly succeeded:\n{src}'
         assert expected_msg in checked.stderr, f'case {idx} expected {expected_msg!r} in:\n{checked.stderr}'
+
+    # Verify LSP support for #meta/#metaof, <T: Send>, and clean inlay hints
+    lsp_src = '''struct Range {
+  min: f32,
+  max: f32,
+}
+
+type Health = f32 #meta(Range{ min: 0.0, max: 100.0 })
+
+struct Particle #meta(Range{ min: 0.0, max: 10.0 }) {
+  x: f32,
+  hp: Health #meta(Range{ min: 0.0, max: 1.0 }),
+}
+
+fn check_send<T: Send>(x: T) T {
+  return x
+}
+
+fn main() {
+  region {
+    xs: [..]f32
+    #push(&xs, 1.0)
+    r := #metaof(Health, Range)
+    _ = xs.len
+    _ = r.max
+    _ = check_send(42)
+  }
+}
+'''
+    lsp_dir = work / 'lsp'
+    lsp_dir.mkdir()
+    lsp_file = lsp_dir / 'main.dyn'
+    lsp_file.write_text(lsp_src)
+    uri = lsp_file.as_uri()
+    lines = lsp_src.splitlines()
+
+    def fpos(needle, sub=None):
+        for lidx, ln in enumerate(lines):
+            if needle in ln:
+                return {'line': lidx, 'character': ln.index(sub if sub else needle)}
+        raise AssertionError(needle)
+
+    def frame(msg):
+        b = json.dumps(msg).encode()
+        return b'Content-Length: %d\r\n\r\n' % len(b) + b
+
+    msgs = [
+        {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}},
+        {'jsonrpc': '2.0', 'method': 'textDocument/didOpen', 'params': {'textDocument': {'uri': uri, 'languageId': 'dyn', 'version': 1, 'text': lsp_src}}},
+        {'jsonrpc': '2.0', 'id': 4, 'method': 'textDocument/hover', 'params': {'textDocument': {'uri': uri}, 'position': fpos('struct Particle', 'Particle')}},
+        {'jsonrpc': '2.0', 'id': 5, 'method': 'textDocument/hover', 'params': {'textDocument': {'uri': uri}, 'position': fpos('type Health', 'Health')}},
+        {'jsonrpc': '2.0', 'id': 6, 'method': 'textDocument/hover', 'params': {'textDocument': {'uri': uri}, 'position': fpos('r := #metaof', 'r')}},
+        {'jsonrpc': '2.0', 'id': 7, 'method': 'textDocument/completion', 'params': {'textDocument': {'uri': uri}, 'position': {'line': fpos('fn check_send')['line'], 'character': lines[fpos('fn check_send')['line']].index('Send')}}},
+        {'jsonrpc': '2.0', 'id': 8, 'method': 'textDocument/inlayHint', 'params': {'textDocument': {'uri': uri}, 'range': {'start': {'line': 0, 'character': 0}, 'end': {'line': len(lines), 'character': 0}}}},
+        {'jsonrpc': '2.0', 'id': 999, 'method': 'shutdown'},
+        {'jsonrpc': '2.0', 'method': 'exit'},
+    ]
+    out = subprocess.run([DYN, 'lsp'], input=b''.join(frame(m) for m in msgs),
+                         capture_output=True, timeout=30, check=True,
+                         env=dict(os.environ, DYN_SDK=str(ROOT))).stdout
+    resps = {}
+    while out:
+        hdr, out = out.split(b'\r\n\r\n', 1)
+        n = int(hdr.split(b':', 1)[1])
+        body = json.loads(out[:n])
+        out = out[n:]
+        if 'id' in body:
+            resps[body['id']] = body.get('result')
+    assert '#meta(Range{ min: 0.0, max: 10.0 })' in resps[4]['contents']['value'], resps[4]
+    assert '#meta(Range{ min: 0.0, max: 100.0 })' in resps[5]['contents']['value'], resps[5]
+    assert 'variable r: Range' in resps[6]['contents']['value'], resps[6]
+    c_items = resps[7]['items'] if isinstance(resps[7], dict) else resps[7]
+    c_labels = {it['label'] for it in c_items}
+    assert {'Send', 'Sync', 'struct', 'enum', '#meta'}.issubset(c_labels), c_labels
+    hint_labels = [h['label'] for h in resps[8]]
+    assert ': Range' in hint_labels, hint_labels
+    assert 'hdr:' not in hint_labels and 'old_ptr:' not in hint_labels, hint_labels
 
 print('PASS type narrowing, Send/Sync race prevention, and #meta/#metaof reflection')

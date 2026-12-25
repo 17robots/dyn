@@ -44,13 +44,11 @@ static DynMathIntrinsic math_identity(const DynSource *source, const DynIrProgra
     static const struct { const char *name; DynMathIntrinsic kind; uint32_t count; bool cmp; } sbuiltins[] = {
       {"dyn_builtin_simd_min", DYN_MATH_INTRINSIC_SIMD_MIN, 2, false},
       {"dyn_builtin_simd_max", DYN_MATH_INTRINSIC_SIMD_MAX, 2, false},
-      {"dyn_builtin_simd_abs", DYN_MATH_INTRINSIC_SIMD_ABS, 1, false},
       {"dyn_builtin_sqrt",     DYN_MATH_INTRINSIC_SIMD_SQRT, 1, false},
       {"dyn_builtin_simd_eq",  DYN_MATH_INTRINSIC_SIMD_EQ, 2, true},
       {"dyn_builtin_simd_lt",  DYN_MATH_INTRINSIC_SIMD_LT, 2, true},
       {"dyn_builtin_simd_le",  DYN_MATH_INTRINSIC_SIMD_LE, 2, true},
       {"dyn_builtin_fma",         DYN_MATH_INTRINSIC_SIMD_FMA, 3, false},
-      {"dyn_builtin_simd_select", DYN_MATH_INTRINSIC_SIMD_SELECT, 3, true},
       {"dyn_builtin_simd_shuffle", DYN_MATH_INTRINSIC_SIMD_SHUFFLE, 6, false},
     };
     for (size_t i = 0; i < sizeof(sbuiltins) / sizeof(*sbuiltins); ++i) {
@@ -59,13 +57,6 @@ static DynMathIntrinsic math_identity(const DynSource *source, const DynIrProgra
       if (fn->param_count != count || fn->param_start > ir->param_count || count > ir->param_count - fn->param_start) break;
       DynType p0 = ir->params[fn->param_start].type;
       if (!dyn_type_is_simd(p0)) return DYN_MATH_INTRINSIC_NONE;
-      if (sbuiltins[i].kind == DYN_MATH_INTRINSIC_SIMD_SELECT) {
-        DynType p1 = ir->params[fn->param_start + 1].type;
-        DynType p2 = ir->params[fn->param_start + 2].type;
-        if (p1 != fn->return_type || p2 != fn->return_type || dyn_simd_bytes(p0) != dyn_simd_bytes(fn->return_type))
-          return DYN_MATH_INTRINSIC_NONE;
-        return sbuiltins[i].kind;
-      }
       if (sbuiltins[i].kind == DYN_MATH_INTRINSIC_SIMD_SHUFFLE) {
         if (p0 != fn->return_type || ir->params[fn->param_start + 1].type != p0) return DYN_MATH_INTRINSIC_NONE;
         return sbuiltins[i].kind;
@@ -90,12 +81,6 @@ static DynMathIntrinsic math_identity(const DynSource *source, const DynIrProgra
     if (nlen == 25 && !memcmp(np, "dyn_builtin_simd_eq_u8x16", 25) &&
         fn->param_count == 2 && fn->return_type == DYN_TYPE_U8X16)
       return DYN_MATH_INTRINSIC_SIMD_EQ;
-    if (fn->param_count == 1 && nlen > 22 && !memcmp(np, "dyn_builtin_simd_hadd_", 22))
-      return DYN_MATH_INTRINSIC_SIMD_HADD;
-    if (fn->param_count == 1 && nlen > 22 && !memcmp(np, "dyn_builtin_simd_hmin_", 22))
-      return DYN_MATH_INTRINSIC_SIMD_HMIN;
-    if (fn->param_count == 1 && nlen > 22 && !memcmp(np, "dyn_builtin_simd_hmax_", 22))
-      return DYN_MATH_INTRINSIC_SIMD_HMAX;
   }
   if (fn->instance && fn->return_type == DYN_TYPE_U32 && fn->param_count == 1 &&
       fn->param_start < ir->param_count) {
@@ -1129,7 +1114,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
   size_t name_bytes = 1;
   for (size_t i = 0; i < a->field_count; ++i) name_bytes += span_bytes(a->fields[i].name);
   for (size_t i = 0; i < a->struct_count; ++i)
-    name_bytes += (a->structs[i].template_of || a->structs[i].is_dyn_array || a->structs[i].is_soa ||
+    name_bytes += (a->structs[i].template_of || a->structs[i].is_dyn_array ||
                    a->structs[i].is_map || a->structs[i].is_map_entry)
                       ? IR_INSTANCE_NAME : span_bytes(a->structs[i].name);
   for (size_t i = 0; i < a->enum_count; ++i)
@@ -1172,7 +1157,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
   }
   for (size_t i = 0; i < a->struct_count; ++i) {
     ir->structs[i] =
-        (DynIrStruct){.name = (a->structs[i].template_of || a->structs[i].is_dyn_array || a->structs[i].is_soa ||
+        (DynIrStruct){.name = (a->structs[i].template_of || a->structs[i].is_dyn_array ||
                                a->structs[i].is_map || a->structs[i].is_map_entry)
                                   ? copy_instance_name(a, DYN_TYPE_STRUCT_BASE + (DynType)i, source, &cursor)
                                   : copy_span(a->structs[i].name, source, &cursor),

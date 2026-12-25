@@ -60,8 +60,6 @@ const ExpTypeConstraint: u16 = 57
 const ExpConstraintAnd: u16 = 58
 const ExpMeta: u16 = 59
 const ExpMetaof: u16 = 60
-const ExpSwapDelete: u16 = 61
-const ExpSoaType: u16 = 62
 
 const FlagConst: u16 = 1
 const FlagPublic: u16 = 2
@@ -205,42 +203,6 @@ fn parse_name(p: *Parser) u32 {
   return add_node(p, ExpName, token.start, token.end, None)
 }
 
-fn parse_generic_arg(p: *Parser) u32 {
-  t := p.token
-  if t.kind == .Number || t.kind == .Character || token_is(p, "true") || token_is(p, "false") ||
-    token_is(p, "-") || token_is(p, "~") || token_is(p, "!") {
-    expr := expression(p, 10)
-    if expr == None { return None }
-    return mark(p, add_node(p, ExpTypeArgument, t.start, node_end(p, expr), expr), FlagConst)
-  }
-  if token_is(p, "(") {
-    saved := p.*
-    count := p.tree.count
-    expr := expression(p, 10)
-    at_delim := !p.tree.failed && expr != None &&
-      (token_is(p, ",") || token_is(p, ">") ||
-        (p.token.kind == .Punct && p.token.start < p.length && p.text[p.token.start] == '>'))
-    if at_delim {
-      return mark(p, add_node(p, ExpTypeArgument, t.start, node_end(p, expr), expr), FlagConst)
-    }
-    restore(p, &saved, count)
-  }
-  if t.kind == .Name {
-    saved := p.*
-    count := p.tree.count
-    ty := parse_type(p)
-    if !p.tree.failed && ty != None &&
-      (token_is(p, "+") || token_is(p, "-") || token_is(p, "*") || token_is(p, "/") || token_is(p, "%")) {
-      restore(p, &saved, count)
-      expr := expression(p, 10)
-      if expr == None { return None }
-      return mark(p, add_node(p, ExpTypeArgument, t.start, node_end(p, expr), expr), FlagConst)
-    }
-    return ty
-  }
-  return parse_type(p)
-}
-
 fn type_body_inner(p: *Parser) u32 {
   if p.tree.failed { return None }
   token := p.token
@@ -342,18 +304,6 @@ fn type_body_inner(p: *Parser) u32 {
     if last != None {
       end = node_end(p, last)
     }
-  } else if token_is(p, "#soa") {
-    kind = ExpSoaType
-    lex(p)
-    expect(p, "(")
-    p.bracket_depth += 1
-    prev_no_struct := p.no_struct_literal
-    p.no_struct_literal = false
-    chain(p, &first, &last, parse_type(p))
-    p.no_struct_literal = prev_no_struct
-    p.bracket_depth -= 1
-    end = p.token.end
-    expect(p, ")")
   } else if primitive(p) {
     kind = ExpPrimitive
     lex(p)
@@ -376,7 +326,7 @@ fn type_body_inner(p: *Parser) u32 {
       chain(p, &first, &last, path)
       p.bracket_depth += 1
       for !token_is(p, ">") && !(p.token.kind == .Punct && p.token.start < p.length && p.text[p.token.start] == '>') && !p.tree.failed {
-        chain(p, &first, &last, parse_generic_arg(p))
+        chain(p, &first, &last, parse_type(p))
         if !take(p, ",") { break }
       }
       p.bracket_depth -= 1
@@ -1030,11 +980,8 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
   } else if token_is(p, "#sqrt") || token_is(p, "#floor") || token_is(p, "#ceil") || token_is(p, "#trunc") ||
     token_is(p, "#round") || token_is(p, "#fma") || token_is(p, "#clz") || token_is(p, "#ctz") ||
     token_is(p, "#popcnt") || token_is(p, "#simd_min") || token_is(p, "#simd_max") ||
-    token_is(p, "#simd_abs") || token_is(p, "#simd_select") || token_is(p, "#simd_shuffle") ||
-    token_is(p, "#simd_eq") || token_is(p, "#simd_lt") ||
-    token_is(p, "#simd_le") ||
-    token_is(p, "#simd_movemask") || token_is(p, "#simd_hadd") || token_is(p, "#simd_hmin") ||
-    token_is(p, "#simd_hmax") {
+    token_is(p, "#simd_shuffle") || token_is(p, "#simd_eq") || token_is(p, "#simd_lt") ||
+    token_is(p, "#simd_le") || token_is(p, "#simd_movemask") {
     // A math builtin names a function of the compiler's prelude, so
     // #sqrt(x) parses as a call.
     lex(p)
@@ -1144,14 +1091,12 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     expect(p, ")")
     left = add_node(p, kind, token.start, end, child)
     if kind == ExpClone { primary = true }
-  } else if token_is(p, "#push") || token_is(p, "#delete") || token_is(p, "#swap_delete") || token_is(p, "#reserve") {
+  } else if token_is(p, "#push") || token_is(p, "#delete") || token_is(p, "#reserve") {
     kind := ExpReserve
     if token_is(p, "#push") {
       kind = ExpPush
     } else if token_is(p, "#delete") {
       kind = ExpDelete
-    } else if token_is(p, "#swap_delete") {
-      kind = ExpSwapDelete
     }
     lex(p)
     expect(p, "(")
@@ -1169,7 +1114,7 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
       p.tree.nodes[a0].next = a1
     }
     left = add_node(p, kind, token.start, end, a0)
-    if kind == ExpDelete || kind == ExpSwapDelete { primary = true }
+    if kind == ExpDelete { primary = true }
   } else if token_is(p, "#pop") {
     lex(p)
     expect(p, "(")
@@ -1301,7 +1246,7 @@ fn expression_tail(p: *Parser, operand: u32, primary_operand: bool, minimum: i32
       last := left
       parsed := false
       for !token_is(p, ">") && !(p.token.kind == .Punct && p.token.start < p.length && p.text[p.token.start] == '>') && !p.tree.failed {
-        arg := parse_generic_arg(p)
+        arg := parse_type(p)
         if arg == None { break }
         p.tree.nodes[last].next = arg
         last = arg

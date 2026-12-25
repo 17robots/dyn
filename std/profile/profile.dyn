@@ -180,10 +180,27 @@ fn write_u64_raw(dst: io.Writer, v: u64) !io.IoErr {
   try io.write(dst, fmt.u64_decimal_to(buf[..], v))
 }
 
+fn write_us_from_ns(dst: io.Writer, ns: i64) !io.IoErr {
+  v := ns
+  if v < 0 { v = 0 }
+  whole := v / 1000
+  frac := v % 1000
+  try write_i64_raw(dst, whole)
+  if frac != 0 {
+    try io.write_str(dst, ".")
+    d1 := #cast(u8, frac / 100) + '0'
+    d2 := #cast(u8, (frac / 10) % 10) + '0'
+    d3 := #cast(u8, frac % 10) + '0'
+    fbuf: [3]u8 = [d1, d2, d3]
+    try io.write(dst, fbuf[..])
+  }
+}
+
 // Writes the trace in Chrome Trace Event Format JSON (`{"traceEvents":[...]}`),
 // directly loadable in Perfetto UI (ui.perfetto.dev) and chrome://tracing.
-// Timestamps and durations are emitted in microseconds relative to the earliest
-// event in the trace. Zero heap allocation.
+// Timestamps and durations are emitted in microseconds (with nanosecond
+// fractional precision when sub-microsecond) relative to the earliest event.
+// Zero heap allocation.
 pub fn write_chrome_trace(t: *const Trace, dst: io.Writer) !io.IoErr {
   base_ns: i64 = 0
   if t.count > 0 {
@@ -198,8 +215,8 @@ pub fn write_chrome_trace(t: *const Trace, dst: io.Writer) !io.IoErr {
   for i in 0..t.count {
     if i > 0 { try io.write_str(dst, ",") }
     ev := t.events[i]
-    ts_us := (ev.started_nanoseconds - base_ns) / 1000
-    if ts_us < 0 { ts_us = 0 }
+    ts_ns := ev.started_nanoseconds - base_ns
+    if ts_ns < 0 { ts_ns = 0 }
     cat := ev.category
     if cat.len == 0 { cat = "app" }
     try io.write_str(dst, "{\"name\":")
@@ -208,19 +225,19 @@ pub fn write_chrome_trace(t: *const Trace, dst: io.Writer) !io.IoErr {
     try write_json_escaped(dst, cat)
     case ev.kind {
       .Complete => {
-        dur_us := ev.duration_nanoseconds / 1000
-        if dur_us < 0 { dur_us = 0 }
+        dur_ns := ev.duration_nanoseconds
+        if dur_ns < 0 { dur_ns = 0 }
         try io.write_str(dst, ",\"ph\":\"X\",\"ts\":")
-        try write_i64_raw(dst, ts_us)
+        try write_us_from_ns(dst, ts_ns)
         try io.write_str(dst, ",\"dur\":")
-        try write_i64_raw(dst, dur_us)
+        try write_us_from_ns(dst, dur_ns)
         try io.write_str(dst, ",\"pid\":1,\"tid\":")
         try write_u64_raw(dst, ev.thread_id)
         try io.write_str(dst, "}")
       }
       .Counter => {
         try io.write_str(dst, ",\"ph\":\"C\",\"ts\":")
-        try write_i64_raw(dst, ts_us)
+        try write_us_from_ns(dst, ts_ns)
         try io.write_str(dst, ",\"pid\":1,\"tid\":")
         try write_u64_raw(dst, ev.thread_id)
         try io.write_str(dst, ",\"args\":{\"value\":")
@@ -230,4 +247,24 @@ pub fn write_chrome_trace(t: *const Trace, dst: io.Writer) !io.IoErr {
     }
   }
   try io.write_str(dst, "]}")
+}
+
+// Writes a compact human-readable summary of all recorded zones and counters.
+pub fn write_summary(t: *const Trace, dst: io.Writer) !io.IoErr {
+  for i in 0..t.count {
+    ev := t.events[i]
+    try io.write(dst, ev.name)
+    case ev.kind {
+      .Complete => {
+        try io.write_str(dst, ": ")
+        try write_us_from_ns(dst, ev.duration_nanoseconds)
+        try io.write_str(dst, " us\n")
+      }
+      .Counter => {
+        try io.write_str(dst, " = ")
+        try write_i64_raw(dst, ev.counter_value)
+        try io.write_str(dst, "\n")
+      }
+    }
+  }
 }

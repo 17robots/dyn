@@ -991,10 +991,25 @@ void ssa_fuse(Ssa *s, const uint32_t *order, uint32_t n) {
     for (int32_t kid = s->val_links[block->first_val].next; kid >= 0; kid = s->val_links[kid].next) {
       SsaValue *v = &s->values[kid];
       if (v->op != SO_SELECT || v->dead || v->a < 0) continue;
-      if (v->cls != SC_INT && !s->ctx->a64) continue;
       SsaValue *c = &s->values[v->a];
       uint32_t cuses = ssa_uses(s, (uint32_t)v->a);
-      if (c->op != SO_CMP || cuses == 0 || c->block != order[i] || c->fused) continue;
+      if (cuses == 0 || c->block != order[i] || c->fused) continue;
+      bool can_fuse = false;
+      if (c->op == SO_CMP && (v->cls == SC_INT || s->ctx->a64)) {
+        can_fuse = true;
+      } else if (c->op == SO_FCMP && s->ctx->a64) {
+        can_fuse = true;
+      } else if (c->op == SO_FCMP && !s->ctx->a64 && (v->cls == SC_F32 || v->cls == SC_F64) && cuses == 1) {
+        /* x86-64 IEEE-754 bit-exact scalar minss/maxss/minsd/maxsd:
+           a < b ? a : b  -> min(a, b)     a > b ? b : a  -> min(b, a)
+           a > b ? a : b  -> max(a, b)     a < b ? b : a  -> max(b, a)
+           In all 4 cases, NaN and +-0.0 ties return the 2nd operand (v->c). */
+        int64_t fop = ssa_aux(s, c);
+        if ((fop == 2 || fop == 4) && c->a >= 0 && c->b >= 0 && s->values[c->a].cls == v->cls &&
+            ((v->b == c->a && v->c == c->b) || (v->b == c->b && v->c == c->a)))
+          can_fuse = true;
+      }
+      if (!can_fuse) continue;
       if (cuses > 1) {
         uint32_t select_uses = 0;
         SSA_FOR_VAL(s, block, qid) {
@@ -1330,7 +1345,39 @@ bool ssa_contract_fma(Ssa *s, const uint32_t *order, uint32_t n) {
     SsaBlock *b = &s->blocks[blk];
     SSA_FOR_VAL(s, b, vid) {
       SsaValue *v = &s->values[vid];
-      if (v->dead || (v->op != SO_FADD && v->op != SO_FSUB) || (v->cls != SC_F32 && v->cls != SC_F64)) continue;
+      if (v->dead) continue;
+      if (v->op == SO_VOP && v->cls == SC_V128 && (ctx->fma || ctx->a64) &&
+          ssa_aux2(s, v) == (int64_t)DYN_OP_ADD) {
+        DynType vt = (DynType)ssa_aux(s, v);
+        if (vt == DYN_TYPE_F32X4 || vt == DYN_TYPE_F64X2) {
+          int32_t a = ssa_resolve(s, v->a), rhs = ssa_resolve(s, v->b);
+          if (a >= 0 && rhs >= 0) {
+            int32_t mul_id = -1, addend = -1;
+            SsaValue *va = &s->values[a], *vb = &s->values[rhs];
+            if (va->op == SO_VOP && !va->dead && va->cls == SC_V128 &&
+                (DynType)ssa_aux(s, va) == vt && ssa_aux2(s, va) == (int64_t)DYN_OP_MUL &&
+                va->block == blk && uses[a] == 1) {
+              mul_id = a; addend = rhs;
+            } else if (vb->op == SO_VOP && !vb->dead && vb->cls == SC_V128 &&
+                       (DynType)ssa_aux(s, vb) == vt && ssa_aux2(s, vb) == (int64_t)DYN_OP_MUL &&
+                       vb->block == blk && uses[rhs] == 1) {
+              mul_id = rhs; addend = a;
+            }
+            if (mul_id >= 0) {
+              SsaValue *mv = &s->values[mul_id];
+              int32_t ma = ssa_resolve(s, mv->a), mb = ssa_resolve(s, mv->b);
+              if (ma >= 0 && mb >= 0) {
+                v->a = ma; v->b = mb; v->c = addend;
+                ssa_set_aux2(s, v, 64 + 9); /* SO_VOP FMA: a * b + c */
+                mv->dead = true;
+                ++contracted;
+              }
+            }
+          }
+        }
+        continue;
+      }
+      if ((v->op != SO_FADD && v->op != SO_FSUB) || (v->cls != SC_F32 && v->cls != SC_F64)) continue;
       int32_t a = ssa_resolve(s, v->a), rhs = ssa_resolve(s, v->b);
       if (a < 0 || rhs < 0) continue;
       int32_t mul_id = -1, addend = -1;

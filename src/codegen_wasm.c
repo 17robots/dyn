@@ -1219,7 +1219,7 @@ static unsigned expr(WG *g, DynExprId id) {
     p = wasm_cg_slot(g, wsize(g, e->type), wa(g, e->type));
     zero(g, p, wsize(g, e->type));
     wasm_cg_store(g, p, wasm_cg_constant(g, x->tag, wasm_cg_wvt(g, en->tag_type)), en->tag_type);
-    if (x->payload_type != DYN_TYPE_VOID)
+    if (x->payload_type != DYN_TYPE_VOID && e->item_count > 0)
       wasm_cg_store(g, wasm_cg_offset(g, p, wpayload(g, e->type)),
             expr(g, g->ir->items[e->item_start].expression), x->payload_type);
     return p;

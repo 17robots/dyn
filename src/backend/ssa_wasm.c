@@ -463,8 +463,8 @@ static unsigned we_simd_ext_bin_op(int sop, DynType vt) {
     switch (vt) {
     case DYN_TYPE_F32X4: return 232;
     case DYN_TYPE_F64X2: return 244;
-    case DYN_TYPE_I32X4: return 184;
-    case DYN_TYPE_U32X4: return 185;
+    case DYN_TYPE_I32X4: return 182;
+    case DYN_TYPE_U32X4: return 183;
     case DYN_TYPE_I16X8: return 150;
     case DYN_TYPE_U8X16: return 119;
     default: return 0;
@@ -474,8 +474,8 @@ static unsigned we_simd_ext_bin_op(int sop, DynType vt) {
     switch (vt) {
     case DYN_TYPE_F32X4: return 233;
     case DYN_TYPE_F64X2: return 245;
-    case DYN_TYPE_I32X4: return 186;
-    case DYN_TYPE_U32X4: return 187;
+    case DYN_TYPE_I32X4: return 184;
+    case DYN_TYPE_U32X4: return 185;
     case DYN_TYPE_I16X8: return 152;
     case DYN_TYPE_U8X16: return 121;
     default: return 0;

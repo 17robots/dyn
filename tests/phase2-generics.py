@@ -40,7 +40,7 @@ fn narrow_to<T, U>(x: U) T {
 }
 
 fn hash_tag<K>(key: K) u64 {
-  case K {
+  #case K {
     []const u8, []u8 => { return #cast(u64, key.len) + 100 }
     bool => {
       if key { return 201 }
@@ -141,7 +141,7 @@ ERRORS = [
     ('hash_instance', 'fn id<T>(x: T) T { return x }\nfn main() { _ = #instance(id, i32) }\n', '#instance was removed'),
     ('case_t_assert', '''
 fn check<K>(x: K) u64 {
-  case K {
+  #case K {
     u64 => { return x }
     _ => { #assert(false, "custom compile-time failure") }
   }
@@ -150,7 +150,7 @@ fn main() { _ = check(1.5) }
 ''', 'custom compile-time failure'),
     ('case_t_unmatched', '''
 fn check<K>(x: K) u64 {
-  case K {
+  #case K {
     u64 => { return x }
   }
 }

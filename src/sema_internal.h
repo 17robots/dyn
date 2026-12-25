@@ -103,11 +103,21 @@ typedef struct {
 #define SEMA_HOIST_DROPPED (UINT32_MAX - 1)
 
 typedef struct {
+  DynSpan span;
+  char desc[256];
+} SemaComptimeFrame;
+
+typedef struct {
   bool assert_failed;
   bool has_origin;
   DynSpan origin;
   uint32_t instance;
   char gap_module[4096];
+  bool has_member_override;
+  DynSpan member_target_span;
+  DynSpan member_override_span;
+  SemaComptimeFrame comptime_stack[16];
+  uint32_t comptime_depth;
 } SemaReport;
 
 typedef struct SemaWork SemaWork;
@@ -169,8 +179,6 @@ DynType sema_check_expr(Sema *sema, DynAstProgram *a, DynExprId id, const DynSou
 DynExprId sema_convert_expr(DynAstProgram *a, DynExprId source, DynType target);
 bool sema_discard_name(DynSpan n, const DynSource *s);
 DynAstStruct *sema_dyn_array_info(DynAstProgram *a, DynType t);
-DynAstStruct *sema_soa_info(DynAstProgram *a, DynType t);
-DynAstStruct *sema_expr_soa_index(DynAstProgram *a, DynExprId id);
 void sema_error_span(DynSpan span, const DynSource *s, unsigned *e, const char *m);
 bool sema_expr_captures_thread_local(const DynAstProgram *a, DynExprId id, unsigned guard);
 DynAstStruct *sema_expr_map_index(DynAstProgram *a, DynExprId id);

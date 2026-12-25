@@ -98,8 +98,16 @@ fn abi_hash_into<T>(seed: u64) u64 {
     #for v in #typeof(T).variants {
       h = fnv1a_bytes(h, v.name)
       h = fnv1a_u64(h, v.value)
-      if v.type_id != 0 {
+      #if v.type_id != 0 {
         h = fnv1a_u64(h, 1)
+        sample := T.(v)()
+        #case sample {
+          _(p, cv) => {
+            #if cv.type_id != 0 {
+              h = abi_hash_val_ptr(h, &p)
+            }
+          }
+        }
       } else {
         h = fnv1a_u64(h, 0)
       }

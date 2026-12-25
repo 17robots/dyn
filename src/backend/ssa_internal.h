@@ -411,7 +411,7 @@ typedef struct SsaRangeMemo {
   uint64_t lo, hi;
 } SsaRangeMemo;
 
-enum { VP_LOAD = 1, VP_STORE, VP_STORE2, VP_STORE3, VP_BCAST, VP_CONST, VP_ADD, VP_SUB, VP_MUL, VP_DIV, VP_SUM, VP_LANES, VP_INDEX, VP_AND, VP_OR, VP_XOR, VP_MUL32, VP_SREM_C, VP_CMP, VP_SELECT, VP_SHL, VP_SHR, VP_SAR };
+enum { VP_LOAD = 1, VP_STORE, VP_STORE2, VP_STORE3, VP_BCAST, VP_CONST, VP_ADD, VP_SUB, VP_MUL, VP_DIV, VP_SUM, VP_LANES, VP_INDEX, VP_AND, VP_OR, VP_XOR, VP_MUL32, VP_SREM_C, VP_CMP, VP_SELECT, VP_SHL, VP_SHR, VP_SAR, VP_FNEG, VP_SQRT };
 enum { VP_HEADER = 19, VP_WORDS = 6, VP_MAX_OPS = 64, VP_MAX_BASES = 4, VP_MAX_INPUTS = 8, VP_MAX_SUMS = 4,
        VP_TEMP = 14 /* xmm14 and xmm15 are the emitter's temporaries */ };
 typedef struct { uint32_t op, dst, x, y, base, off; } VpOp;

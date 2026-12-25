@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """End-to-end multi-domain stress test combining:
 - dyn bind (anonymous nested structs/unions + float #define constants)
-- #soa(T) + SIMD f32x4 + core/math (reverse-Z, Quat slerp, Frustum, f16, FFT, Decimal)
-- Const generics (SmallVec<T, N>, BitSet<N> with #popcnt/#ctz, FixedRing<T, N>)
+- Explicit parallel arrays + SIMD f32x4 + core/math (reverse-Z, Quat slerp, Frustum, f16, FFT, Decimal)
+- Caller-slice stack containers (BitSet with #popcnt/#ctz, Ring<u64>, slice.swap_delete)
 - std/thread/pool parallel_for + std/profile Chrome Trace JSON + std/sync CancelToken
 - std/dynlib/reload recursive abi_hash + core/encoding/json #meta(Skip/Name/OmitEmpty)
 """
@@ -40,9 +40,9 @@ MAIN_SRC = r'''
 use "core/math"
 use "core/math/complex"
 use "core/math/decimal"
-use "core/container/small_vec"
 use "core/container/bitset"
-use "core/container/fixed_ring"
+use "core/container/ring"
+use "core/slice"
 use "core/encoding/json"
 use "core/fmt"
 use "core/io"
@@ -53,6 +53,16 @@ use "std/sync"
 use "std/dynlib/reload"
 use "std/console"
 use cbind "./cbind"
+
+struct Entities {
+  px: [..]f32,
+  py: [..]f32,
+  pz: [..]f32,
+  vx: [..]f32,
+  vy: [..]f32,
+  vz: [..]f32,
+  hp: [..]u16,
+}
 
 struct Entity {
   px: f32,
@@ -134,20 +144,28 @@ fn main() {
   panic.assert(#sizeof(cbind.EngineEvent) == 16, "bind EngineEvent C ABI size")
 
   region r {
-    // 2. #soa(Entity) + parallel_for + SIMD + Frustum culling + f16 + BitSet + SmallVec + FixedRing
+    // 2. Explicit parallel arrays + parallel_for + SIMD + Frustum culling + f16 + BitSet + Ring
     p := pool.open(pool.Options{ workers: 4, capacity: 32 }) catch { #panic("pool.open") }
     defer { pool.stop(p) catch {} }
 
     count: usize = 10000
-    ents: #soa(Entity)
-    #reserve(&ents, count)
+    ents: Entities
+    #reserve(&ents.px, count)
+    #reserve(&ents.py, count)
+    #reserve(&ents.pz, count)
+    #reserve(&ents.vx, count)
+    #reserve(&ents.vy, count)
+    #reserve(&ents.vz, count)
+    #reserve(&ents.hp, count)
     for i in 0..count {
       f := #cast(f32, i % 100) * 0.1
-      #push(&ents, Entity{
-        px: f, py: 0.0, pz: -5.0 - f * 0.2,
-        vx: 2.0, vy: 1.0, vz: -0.5,
-        hp: math.f16_from_f32(100.0),
-      })
+      #push(&ents.px, f)
+      #push(&ents.py, 0.0)
+      #push(&ents.pz, -5.0 - f * 0.2)
+      #push(&ents.vx, 2.0)
+      #push(&ents.vy, 1.0)
+      #push(&ents.vz, -0.5)
+      #push(&ents.hp, math.f16_from_f32(100.0))
     }
     panic.assert(math.f16_to_f32(ents.hp[0]) == 100.0, "f16 roundtrip")
 
@@ -155,8 +173,8 @@ fn main() {
     tr := profile.trace(ev_buf[..])
     tok: sync.CancelToken
     sctx := SimCtx{
-      px: ents.px, py: ents.py, pz: ents.pz,
-      vx: ents.vx, vy: ents.vy, vz: ents.vz,
+      px: ents.px[..], py: ents.py[..], pz: ents.pz[..],
+      vx: ents.vx[..], vy: ents.vy[..], vz: ents.vz[..],
       dt: 0.5, tok: &tok, tr: &tr,
     }
     pool.parallel_for(p, count, 2000, &sctx, integrate_chunk)
@@ -176,19 +194,25 @@ fn main() {
     }
     panic.assert(visible > 0, "frustum culling")
 
-    // Const-generic stack containers: BitSet<256>, SmallVec<u32, 16>, FixedRing<u64, 64>
-    arch: bitset.BitSet<256>
+    // Caller-slice zero-alloc stack containers: BitSet (256 bits) + Ring<u64> + slice.swap_delete
+    arch_words: [4]u64
+    arch := bitset.make(arch_words[..])
     bitset.set(&arch, 1)
     bitset.set(&arch, 65)
     bitset.set(&arch, 255)
     panic.assert(bitset.count(&arch) == 3, "bitset popcnt")
-    neighbors: small_vec.SmallVec<u32, 16>
-    small_vec.push(&neighbors, 11) catch { #panic("sv push") }
-    small_vec.push(&neighbors, 22) catch { #panic("sv push") }
-    panic.assert(neighbors.len == 2, "small_vec")
-    ring: fixed_ring.FixedRing<u64, 64>
-    fixed_ring.push_overwrite(&ring, 9001)
-    panic.assert((fixed_ring.pop(&ring) catch { #panic("ring pop") }) == 9001, "fixed_ring")
+    panic.assert((bitset.first_set(&arch) catch { #panic("first_set") }) == 1, "bitset ctz")
+    panic.assert((bitset.next_set(&arch, 2) catch { #panic("next_set") }) == 65, "bitset next_set")
+    neighbors: [..]u32
+    #push(&neighbors, 11)
+    #push(&neighbors, 22)
+    #push(&neighbors, 33)
+    slice.swap_delete(&neighbors, 0)
+    panic.assert(neighbors.len == 2 && neighbors[0] == 33, "slice.swap_delete")
+    ring_buf: [64]u64
+    q := ring.make<u64>(ring_buf[..])
+    ring.push(&q, 9001) catch { #panic("ring push") }
+    panic.assert((ring.pop(&q) catch { #panic("ring pop") }) == 9001, "ring pop")
 
     // 3. Scientific/DSP: 64-point FFT -> IFFT roundtrip
     sig: [64]complex.Complex64
@@ -270,7 +294,7 @@ def main():
             )
             res = subprocess.run([str(out)], env=ENV, capture_output=True, text=True, check=True)
             assert 'OK all domains stress' in res.stdout, res.stdout
-    print('PASS all-domains stress test (bind + SoA + SIMD + const generics + parallel_for + profiler + FFT + Decimal + JSON + reload)')
+    print('PASS all-domains stress test (bind + parallel arrays + SIMD + BitSet/Ring + parallel_for + profiler + FFT + Decimal + JSON + reload)')
 
 if __name__ == '__main__':
     main()

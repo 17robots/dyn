@@ -564,7 +564,7 @@ pub fn array_of<T: struct>(target: *Writer, values: []const T) {
 }
 
 fn is_json_empty<T>(value: *const T) bool {
-  case T {
+  #case T {
     bool => { return !value.* }
     str => { return value.len == 0 }
     []const u8 => { return value.len == 0 }
@@ -639,7 +639,7 @@ fn write_typed<T>(target: *Writer, value: *const T, depth: usize) {
     rejected(target, "nesting deeper than MaxDepth")
     return
   }
-  case T {
+  #case T {
     i64 => { integer(target, value.*) }
     str => { text(target, value.*) }
     []const u8 => { text(target, #cast(str, value.*)) }

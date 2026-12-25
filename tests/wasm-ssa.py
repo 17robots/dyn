@@ -10,6 +10,7 @@ DYN = os.environ.get('DYN', str(ROOT / 'build/dyn'))
 
 SOURCE = r'''
 use "core/math"
+use "core/simd"
 
 struct Vec2 { x: f64, y: f64 }
 struct WrapI32 { v: i32 }
@@ -166,12 +167,12 @@ pub fn simd_f32x4(x: f32) f32 {
 pub fn simd_ext_ops(x: f32) u32 {
   a: f32x4 = [ -x, x, 4.0, 9.0 ]
   b: f32x4 = [ 1.0, 2.0, 3.0, 10.0 ]
-  ab := #simd_abs(a)
+  ab := simd.abs_f32x4(a)
   lo := #simd_min(ab, b)
   hi := #simd_max(ab, b)
   sq := #sqrt(hi)
   mask := #simd_lt(lo, sq)
-  sel := #simd_select(mask, lo, sq)
+  sel := simd.select_f32x4(mask, lo, sq)
   m_f := #simd_movemask(#simd_lt(#cast(f32x4, 1.5), sel))
   tbl: u8x16 = [ 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160 ]
   idx: u8x16 = [ 3, 2, 1, 0, 128, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
@@ -274,7 +275,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-wasm-ssa-') as td:
     assert 'f32x4.add' in fn_body('simd_f32x4') and 'f32x4.mul' in fn_body('simd_f32x4'), \
         'simd_f32x4 should emit Wasm SIMD v128 arithmetic'
     ext_body = fn_body('simd_ext_ops')
-    for op in ('f32x4.abs', 'f32x4.min', 'f32x4.max', 'f32x4.sqrt', 'v128.bitselect', 'i8x16.swizzle', 'i8x16.eq', 'i8x16.bitmask'):
+    for op in ('f32x4.min', 'f32x4.max', 'f32x4.sqrt', 'i8x16.swizzle', 'i8x16.eq', 'i8x16.bitmask'):
         assert op in ext_body, f'simd_ext_ops missing {op}:\n{ext_body}'
 
     # Execute debug and release in Node.js and assert exact parity.

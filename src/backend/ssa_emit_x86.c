@@ -1599,6 +1599,17 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
         x86_vex_reg(ctx, 1, false, 1, true, ext, d, wide ? 0x73u : 0x72u, x); byte(ctx, (uint8_t)o[5]);
         break;
       }
+      case VP_FNEG: {
+        /* Exact IEEE-754 sign-bit flip via vpcmpeqd + vpslld/q + vxorps/pd. */
+        x86_vex_reg(ctx, 1, false, 1, true, t1, t1, 0x76, t1); /* vpcmpeqd t1, t1, t1 */
+        x86_vex_reg(ctx, 1, false, 1, true, 6u, t1, wide ? 0x73u : 0x72u, t1); byte(ctx, wide ? 63 : 31);
+        x86_vex_reg(ctx, 1, false, wide ? 1u : 0u, true, d, x, 0x57, t1); /* vxorps/vxorpd */
+        break;
+      }
+      case VP_SQRT: {
+        x86_vex_reg(ctx, 1, false, wide ? 1u : 0u, true, d, 0, 0x51, x); /* vsqrtps/vsqrtpd */
+        break;
+      }
       case VP_CMP: {
         if (integer) {
           x86_vex_reg(ctx, 1, false, 1, true, d, x, base ? 0x66 : 0x76, y); /* vpcmpgtd / vpcmpeqd */
@@ -1749,6 +1760,17 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
       if (d != x) vp_copy(ctx, d, x);
       x86_reg_op(ctx, 0x66, false, OP2(0x0f, wide ? 0x73u : 0x72u), ext, d, false);
       byte(ctx, (uint8_t)o[5]);
+      break;
+    }
+    case VP_FNEG: {
+      vp_sse(ctx, 0x66, 0x76, t1, t1); /* pcmpeqd t1, t1 */
+      x86_reg_op(ctx, 0x66, false, OP2(0x0f, wide ? 0x73u : 0x72u), 6, t1, false); byte(ctx, wide ? 63 : 31);
+      vp_copy(ctx, d, x);
+      vp_sse(ctx, packed, 0x57, d, t1); /* xorps/xorpd */
+      break;
+    }
+    case VP_SQRT: {
+      vp_sse(ctx, packed, 0x51, d, x); /* sqrtps/sqrtpd */
       break;
     }
     case VP_CMP: {
@@ -2702,6 +2724,26 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, int32_t *cur) {
   case SO_SELECT: {
     d = ssa_target(e, v);
     if (v->cls == SC_F32 || v->cls == SC_F64) {
+      SsaValue *fc = &s->values[v->a];
+      if (fc->fused && fc->op == SO_FCMP) {
+        /* 1-instruction IEEE-754 exact scalar minss/maxss/minsd/maxsd:
+           v->b is always the 1st operand, v->c is always the 2nd (tie/NaN) operand. */
+        bool f32 = v->cls == SC_F32;
+        int64_t fop = ssa_aux(s, fc);
+        bool is_min = (fop == 2 && v->b == fc->a) || (fop == 4 && v->b == fc->b);
+        uint8_t opc = is_min ? 0x5d : 0x5f;
+        unsigned r1 = ssa_get(e, v->b, SSA_XS1);
+        unsigned r2 = ssa_get(e, v->c, SSA_XS2);
+        if (ctx->avx2) {
+          x86_vex_reg(ctx, 1, false, f32 ? 2u : 3u, false, d - X_XMM0, r1 - X_XMM0, opc, r2 - X_XMM0);
+        } else {
+          if (d == r2 && r1 != r2) { x86_mov(ctx, SSA_XS2, r2); r2 = SSA_XS2; }
+          if (d != r1) x86_mov(ctx, d, r1);
+          x86_reg_op(ctx, f32 ? 0xf3 : 0xf2, false, OP2(0x0f, opc), d - X_XMM0, r2 - X_XMM0, false);
+        }
+        ssa_put(e, v, d);
+        return;
+      }
       /* Branchless FP select: mask = (cond != 0) ? ~0 : 0; d = (mask & true) | (~mask & false). */
       unsigned rc = ssa_get(e, v->a, X_R10);
       x86_reg_op(ctx, -1, true, OP1(0x83), 7, rc, false); byte(ctx, 1); /* cmp rc, 1 -> CF=1 iff rc==0 */

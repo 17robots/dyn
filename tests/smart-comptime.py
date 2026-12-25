@@ -48,7 +48,7 @@ enum DrawCmd {
 const WEIGHTS: [4]i32 = [10, 20, 30, 40]
 
 fn format_field_val<T>(v: T) i32 {
-  case T {
+  #case T {
     u32 => return #cast(i32, v)
     i32 => return v
     _ => {

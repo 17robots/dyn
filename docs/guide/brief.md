@@ -95,7 +95,7 @@ fn main() i32 {
   `_`. Unit variants compare directly with `==` / `!=` (`if err == .NotFound`),
   and `if`/`for` conditions can bind a payload (`if tok == .Name(n) && ...`).
 - Generics use `<T>`: `fn max<T>(a: T, b: T) T` infers `T` from arguments;
-  `pool.make<Enemy>(64)` names it. Inside a generic, `case T { ... }` picks
+  `pool.make<Enemy>(64)` names it. Inside a generic, `#case T { ... }` picks
   code per type at compile time.
 - Print templates: `{}` the next value, `{x}`/`{X}` hexadecimal, `{c}` an
   integer as its character (`'#'`, not `35`), `{:N}` pads to N columns
