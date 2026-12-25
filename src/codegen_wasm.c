@@ -982,10 +982,13 @@ unsigned wasm_cg_convert(WG *g, unsigned v, DynType from, DynType to,
     wasm_cg_op(g, c);
   return wasm_cg_normalize(g, wasm_cg_save(g, b), to);
 }
-static unsigned signature(WG *g, DynType ret, const DynType *args, unsigned n) {
+static unsigned signature_ex(WG *g, DynType ret, bool use_mv, const DynType *args, unsigned n) {
   WB b = {0};
   wb(&b, 0x60);
-  bool sr = wagg(g, ret) && wflat(g, ret) == DYN_TYPE_VOID;
+  WasmMvLeaf leaves[4];
+  unsigned lc = 0;
+  if (use_mv && !wasm_mv_leaves(g->ir, ret, leaves, &lc)) use_mv = false;
+  bool sr = !use_mv && wagg(g, ret) && wflat(g, ret) == DYN_TYPE_VOID;
   wu(&b, n + sr);
   if (sr)
     wb(&b, 0x7f);
@@ -993,12 +996,20 @@ static unsigned signature(WG *g, DynType ret, const DynType *args, unsigned n) {
     DynType t = wflat(g, args[i]);
     wb(&b, t == DYN_TYPE_VOID ? 0x7f : wasm_cg_wvt(g, t));
   }
-  wu(&b, ret != DYN_TYPE_VOID && !sr);
-  if (ret != DYN_TYPE_VOID && !sr)
-    wb(&b, wasm_cg_wvt(g, wflat(g, ret)));
+  if (use_mv) {
+    wu(&b, lc);
+    for (unsigned k = 0; k < lc; ++k) wb(&b, leaves[k].vt);
+  } else {
+    wu(&b, ret != DYN_TYPE_VOID && !sr);
+    if (ret != DYN_TYPE_VOID && !sr)
+      wb(&b, wasm_cg_wvt(g, wflat(g, ret)));
+  }
   wasm_cg_wn(&g->types, b.p, b.n);
   free(b.p);
   return g->type_count++;
+}
+static unsigned signature(WG *g, DynType ret, const DynType *args, unsigned n) {
+  return signature_ex(g, ret, false, args, n);
 }
 static unsigned call(WG *g, const DynIrExpr *e) {
   bool indirect = e->kind == DYN_EXPR_INDIRECT_CALL;
@@ -1051,7 +1062,8 @@ static unsigned call(WG *g, const DynIrExpr *e) {
   }
   unsigned result = 0;
   DynType flat = wflat(g, e->type);
-  bool sr = wagg(g, e->type) && flat == DYN_TYPE_VOID;
+  bool mv = !indirect && g->fn_mv && g->fn_mv[e->integer];
+  bool sr = !mv && wagg(g, e->type) && flat == DYN_TYPE_VOID;
   if (wagg(g, e->type))
     result = wasm_cg_slot(g, wsize(g, e->type), wa(g, e->type));
   if (packed) {
@@ -1104,7 +1116,15 @@ static unsigned call(WG *g, const DynIrExpr *e) {
     wasm_cg_op(g, 0x10);
     reloc(g, 0, g->fn_symbol[e->integer], 0);
   }
-  if (e->type != DYN_TYPE_VOID && !sr) {
+  if (mv) {
+    WasmMvLeaf leaves[4];
+    unsigned lc = 0;
+    wasm_mv_leaves(g->ir, e->type, leaves, &lc);
+    unsigned tmp[4];
+    for (unsigned k = lc; k-- > 0;) tmp[k] = wasm_cg_save(g, leaves[k].vt);
+    for (unsigned k = 0; k < lc; ++k)
+      wasm_cg_store(g, wasm_cg_offset(g, result, leaves[k].offset), tmp[k], leaves[k].type);
+  } else if (e->type != DYN_TYPE_VOID && !sr) {
     unsigned v = wasm_cg_save(g, wasm_cg_wvt(g, flat));
     if (wagg(g, e->type))
       wasm_cg_store(g, result, v, flat);
@@ -1508,6 +1528,19 @@ static void statement(WG *g, const DynIrStmt *s) {
       v = copy;
     }
     defers(g, 0);
+    bool ret_mv = g->function && g->fn_mv && g->fn_mv[g->fn_cur];
+    if (ret_mv) {
+      WasmMvLeaf leaves[4];
+      unsigned lc = 0;
+      wasm_mv_leaves(g->ir, t, leaves, &lc);
+      unsigned lv[4];
+      for (unsigned k = 0; k < lc; ++k)
+        lv[k] = wasm_cg_load(g, wasm_cg_offset(g, v, leaves[k].offset), leaves[k].type);
+      restore(g);
+      for (unsigned k = 0; k < lc; ++k) wasm_cg_get(g, lv[k]);
+      wasm_cg_op(g, 0x0f);
+      break;
+    }
     if (wagg(g, t) && wflat(g, t) == DYN_TYPE_VOID)
       wasm_cg_store(g, g->return_ptr, v, t);
     else if (wagg(g, t))
@@ -2002,6 +2035,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   g.fn_symbol = calloc(nf, sizeof(unsigned));
   g.fn_index = calloc(nf, sizeof(unsigned));
   g.fn_type = calloc(nf, sizeof(unsigned));
+  g.fn_mv = calloc(nf + 1, sizeof(uint8_t));
   g.global_symbol = calloc(ir->global_count, sizeof(unsigned));
   g.string_symbol = calloc(ir->string_count, sizeof(unsigned));
   g.localoffset = calloc(ir->local_count, sizeof(unsigned));
@@ -2039,6 +2073,29 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
       g.fn_index[i] = next++;
   }
   g.init_index = next;
+  /* Identify strictly internal release functions whose sret return flattens cleanly
+     into 2..4 scalar Wasm multi-value stack results (eliminating sret frames). */
+  if (!debug && !rt && g.fn_mv) {
+    uint8_t *addr_taken = calloc(nf + 1, 1);
+    if (addr_taken) {
+      for (size_t ei = 0; ei < ir->expression_count; ++ei) {
+        if (ir->expressions[ei].kind == DYN_EXPR_FUNCTION && ir->expressions[ei].integer < nf)
+          addr_taken[ir->expressions[ei].integer] = 1;
+      }
+      for (size_t i = 0; i < nf; ++i) {
+        const DynIrFunction *f = &ir->functions[i];
+        if (!wasm_function_live(ir, i) || f->foreign || f->exported || f->is_main || f->variadic)
+          continue;
+        if (f->is_public && f->module_owner == 0) continue;
+        if (addr_taken[i]) continue;
+        WasmMvLeaf leaves[4];
+        unsigned lc = 0;
+        if (wasm_mv_leaves(ir, f->return_type, leaves, &lc))
+          g.fn_mv[i] = (uint8_t)lc;
+      }
+      free(addr_taken);
+    }
+  }
   for (size_t i = 0; i < nf; i++) {
     const DynIrFunction *f = &ir->functions[i];
     if (!wasm_function_live(ir, i))
@@ -2051,8 +2108,8 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
       args[n - 2] = DYN_TYPE_RAWPTR;
       args[n - 1] = DYN_TYPE_USIZE;
     }
-    g.fn_type[i] =
-        signature(&g, f->is_main ? DYN_TYPE_I32 : f->return_type, args, n);
+    g.fn_type[i] = signature_ex(&g, f->is_main ? DYN_TYPE_I32 : f->return_type,
+                                g.fn_mv && g.fn_mv[i] != 0, args, n);
     free(args);
     /* A browser app's main is exported as "main" for its JavaScript glue
        to call after dyn_initialize; WASI's _start calls __original_main. */
@@ -2140,7 +2197,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   if (ssa_env && *ssa_env) use_ssa = strcmp(ssa_env, "0") != 0;
   WasmSsaSession *ssa_sess = use_ssa
       ? wasm_ssa_begin(source, ir, g.fn_symbol, g.global_symbol, g.string_symbol,
-                       g.static_literal, !rt, g.init_symbol, g.stack_symbol,
+                       g.static_literal, g.fn_mv, !rt, g.init_symbol, g.stack_symbol,
                        g.stack_low_symbol, g.has_browser_console, g.browser_console_sym,
                        debug)
       : NULL;
@@ -2148,6 +2205,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
     const DynIrFunction *f = &ir->functions[i];
     if (f->foreign || !wasm_function_live(ir, i))
       continue;
+    g.fn_cur = i;
     if (ssa_sess) {
       WasmSsaBody ssa_body = {0};
       if (wasm_ssa_emit_function(ssa_sess, i, wasm_ssa_sig_cb, &g, &ssa_body)) {
@@ -2157,7 +2215,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
       }
       wasm_ssa_body_free(&ssa_body);
     }
-    bool sr =
+    bool sr = (!g.fn_mv || !g.fn_mv[i]) &&
         wagg(&g, f->return_type) && wflat(&g, f->return_type) == DYN_TYPE_VOID;
     unsigned params = f->param_count + sr + (f->variadic ? 2 : 0);
     startbody(&g, f, params);
@@ -2348,6 +2406,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   free(g.localtypes.p);
   free(g.relocs.p);
   free(g.bodyrelocs.p);
+  free(g.fn_mv);
   free(out.p);
   return ok ? 0 : 2;
 }

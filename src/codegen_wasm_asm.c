@@ -256,8 +256,8 @@ static const char *wa_numeric(unsigned opcode) {
              : NULL;
 }
 static void wa_sig_info(WG *g, unsigned index, unsigned char *params, unsigned max_p,
-                        unsigned *np_out, unsigned char *ret_out, unsigned *nr_out) {
-  *np_out = 0; *nr_out = 0; *ret_out = 0;
+                        unsigned *np_out, unsigned char *rets, unsigned max_r, unsigned *nr_out) {
+  *np_out = 0; *nr_out = 0;
   WARead r = {g->types.p, 0, g->types.n, g};
   for (unsigned i = 0; i <= index && !g->failed; ++i) {
     if (r.at >= r.end || r.p[r.at++] != 0x60) return;
@@ -269,7 +269,7 @@ static void wa_sig_info(WG *g, unsigned index, unsigned char *params, unsigned m
     unsigned nr = (unsigned)wa_unsigned(&r);
     for (unsigned j = 0; j < nr && r.at < r.end; ++j) {
       unsigned char vt = r.p[r.at++];
-      if (i == index && j == 0) *ret_out = vt;
+      if (i == index && rets && j < max_r) rets[j] = vt;
     }
     if (i == index) { *np_out = np; *nr_out = nr; return; }
   }
@@ -311,9 +311,9 @@ static void wa_body(WG *g, WB *out, WARead *r, size_t *reloc_cursor,
   /* Track local types and operand-stack types so 0x1b emits typed select
      (i32.select / i64.select / f32.select / f64.select) for LLVM MC. */
   unsigned np = 0, nr = 0;
-  unsigned char ret_vt = 0;
+  unsigned char ret_vts[8] = {0};
   unsigned char param_vts[512];
-  wa_sig_info(g, type, param_vts, 512, &np, &ret_vt, &nr);
+  wa_sig_info(g, type, param_vts, 512, &np, ret_vts, 8, &nr);
   WB ltypes = {0};
   for (unsigned i = 0; i < np && i < 512; ++i) wasm_cg_wn(&ltypes, &param_vts[i], 1);
   unsigned groups = (unsigned)wa_unsigned(r), locals = 0;
@@ -434,15 +434,16 @@ static void wa_body(WG *g, WB *out, WARead *r, size_t *reloc_cursor,
       else if (opcode == 0x24) WA_POP(1);
       else if (reloc) {
         unsigned cnp = 0, cnr = 0;
-        unsigned char cret = 0;
+        unsigned char crets[8] = {0};
         for (size_t fi = 0; fi < g->ir->function_count; ++fi) {
           if (g->fn_symbol[fi] == reloc->symbol) {
-            wa_sig_info(g, g->fn_type[fi], NULL, 0, &cnp, &cret, &cnr);
+            wa_sig_info(g, g->fn_type[fi], NULL, 0, &cnp, crets, 8, &cnr);
             break;
           }
         }
         WA_POP(cnp);
-        if (cnr && cret) WA_PUSH(cret);
+        for (unsigned ri = 0; ri < cnr && ri < 8; ++ri)
+          if (crets[ri]) WA_PUSH(crets[ri]);
       }
       wa_print(out, "\t%s ",
                opcode == 0x10   ? "call"
@@ -458,10 +459,11 @@ static void wa_body(WG *g, WB *out, WARead *r, size_t *reloc_cursor,
         break;
       }
       unsigned cnp = 0, cnr = 0;
-      unsigned char cret = 0;
-      wa_sig_info(g, reloc->symbol, NULL, 0, &cnp, &cret, &cnr);
+      unsigned char crets[8] = {0};
+      wa_sig_info(g, reloc->symbol, NULL, 0, &cnp, crets, 8, &cnr);
       WA_POP(cnp + 1);
-      if (cnr && cret) WA_PUSH(cret);
+      for (unsigned ri = 0; ri < cnr && ri < 8; ++ri)
+        if (crets[ri]) WA_PUSH(crets[ri]);
       wa_print(out, "\tcall_indirect __indirect_function_table, ");
       wa_signature(g, out, reloc->symbol);
       wa_print(out, "\n");

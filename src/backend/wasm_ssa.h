@@ -22,6 +22,14 @@ typedef struct {
   size_t reloc_count, reloc_cap;
 } WasmSsaBody;
 
+typedef struct {
+  uint32_t offset;
+  DynType type;
+  unsigned char vt;
+} WasmMvLeaf;
+
+bool wasm_mv_leaves(const DynIrProgram *ir, DynType type, WasmMvLeaf out[4], unsigned *count);
+
 typedef unsigned (*WasmSsaSigFn)(void *user, DynType ret, const DynType *args, unsigned n);
 
 typedef struct WasmSsaSession WasmSsaSession;
@@ -29,6 +37,7 @@ typedef struct WasmSsaSession WasmSsaSession;
 WasmSsaSession *wasm_ssa_begin(const DynSource *source, const DynIrProgram *ir,
                                const unsigned *fn_symbol, const unsigned *global_symbol,
                                const unsigned *string_symbol, const unsigned *static_literal,
+                               const uint8_t *fn_mv,
                                bool has_init, unsigned init_symbol,
                                unsigned stack_symbol, unsigned stack_low_symbol,
                                bool has_browser_console, unsigned browser_console_sym,

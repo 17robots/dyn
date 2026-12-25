@@ -110,13 +110,14 @@ behavior (std, vendor) is not language and is documented with each module.
 28. **No code is special.** The compiler treats every module the same, whatever its name or path.
     `core/` and `std/` are ordinary Dyn code that anyone could write.
 29. **Builtins start with `#`** and exist only for what the compiler must provide: `#cast`,
-    `#bitcast`, `#wrapping`, `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#meta`, `#metaof`, `#variants`, `#slice`, `#init`,
+    `#bitcast`, `#wrapping`, `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#meta`, `#metaof`, `#variants`,
+    `#if`, `#for`, `#case`, `#slice`, `#init`,
     `#take`, `#alloc`, `#try_alloc`, `#clear`, `#clone`, `#push`, `#pop`, `#delete`, `#swap_delete`, `#soa`, `#reserve`, `#upsert`,
     `#tie`, `#race_sync`, `#assert`, `#panic`, `#max`, `#min`, `#load`,
     `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`,
-    `#simd_min`, `#simd_max`, `#simd_abs`, `#simd_select`, `#simd_shuffle`, `#simd_shuffle_bytes`,
-    `#simd_eq`, `#simd_lt`, `#simd_le`, `#simd_gt`, `#simd_ge`,
-    `#simd_movemask`, `#simd_hadd`, `#simd_hmin`, `#simd_hmax`, `#simd_dot` where hardware has the
+    `#simd_min`, `#simd_max`, `#simd_abs`, `#simd_select`, `#simd_shuffle`,
+    `#simd_eq`, `#simd_lt`, `#simd_le`,
+    `#simd_movemask`, `#simd_hadd`, `#simd_hmin`, `#simd_hmax` where hardware has the
     instruction, `#volatile_load`, `#volatile_store` for device registers, and `#asm` for
     instructions. File directives: `#target`, `#link`, and `#no_race_check`.
 30. **Debug and release run valid programs the same way.** Debug adds information for debuggers;

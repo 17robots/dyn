@@ -588,7 +588,7 @@ fn src_expression_start(p: *Parser) bool {
   if token_is(p, "if") || token_is(p, "case") { return true }
   kind := p.token.kind
   if kind == .Name || kind == .Number || kind == .Text || kind == .Character { return true }
-  starts: [64][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#metaof", "#variants", "#max", "#min", "#len", "#init", "#take", "#alloc", "#try_alloc", "#tie", "#race_sync", "#clear", "#clone", "#push", "#pop", "#delete", "#swap_delete", "#soa", "#reserve", "#upsert", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#simd_min", "#simd_max", "#simd_abs", "#simd_select", "#simd_shuffle", "#simd_shuffle_bytes", "#simd_eq", "#simd_lt", "#simd_le", "#simd_gt", "#simd_ge", "#simd_movemask", "#simd_hadd", "#simd_hmin", "#simd_hmax", "#simd_dot", "#volatile_load", "#volatile_store"]
+  starts: [62][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#meta", "#metaof", "#target", "#variants", "#max", "#min", "#len", "#init", "#take", "#alloc", "#try_alloc", "#tie", "#race_sync", "#clear", "#clone", "#push", "#pop", "#delete", "#swap_delete", "#soa", "#reserve", "#upsert", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#simd_min", "#simd_max", "#simd_abs", "#simd_select", "#simd_shuffle", "#simd_eq", "#simd_lt", "#simd_le", "#simd_movemask", "#simd_hadd", "#simd_hmin", "#simd_hmax", "#volatile_load", "#volatile_store"]
   for candidate in starts {
     if token_is(p, candidate) { return true }
   }

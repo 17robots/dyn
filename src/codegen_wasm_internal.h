@@ -56,6 +56,8 @@ typedef struct {
   WSym *symbols;
   size_t ns, cs;
   unsigned *fn_symbol, *fn_index, *fn_type, *global_symbol, *string_symbol;
+  uint8_t *fn_mv;
+  size_t fn_cur;
   unsigned stack_symbol, stack_low_symbol, init_symbol, guard_symbol,
       init_index;
   unsigned browser_console_fn, browser_console_sym;

@@ -912,10 +912,10 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
   } else if token_is(p, "#sqrt") || token_is(p, "#floor") || token_is(p, "#ceil") || token_is(p, "#trunc") ||
     token_is(p, "#round") || token_is(p, "#fma") || token_is(p, "#simd_min") || token_is(p, "#simd_max") ||
     token_is(p, "#simd_abs") || token_is(p, "#simd_select") || token_is(p, "#simd_shuffle") ||
-    token_is(p, "#simd_shuffle_bytes") || token_is(p, "#simd_eq") || token_is(p, "#simd_lt") ||
-    token_is(p, "#simd_le") || token_is(p, "#simd_gt") || token_is(p, "#simd_ge") ||
+    token_is(p, "#simd_eq") || token_is(p, "#simd_lt") ||
+    token_is(p, "#simd_le") ||
     token_is(p, "#simd_movemask") || token_is(p, "#simd_hadd") || token_is(p, "#simd_hmin") ||
-    token_is(p, "#simd_hmax") || token_is(p, "#simd_dot") {
+    token_is(p, "#simd_hmax") {
     // A math builtin names a function of the compiler's prelude, so
     // #sqrt(x) parses as a call.
     lex(p)

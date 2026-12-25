@@ -181,6 +181,7 @@ typedef struct BackendContext_t {
   bool t32; /* Thumb-2 (ARMv7E-M) with the same 32-bit model (t32.inc) */
   bool wasm; /* WebAssembly 32-bit linear memory with native i32/i64/f32/f64/v128 */
   const unsigned *wasm_string_symbols; /* 0-based Wasm symbol per IR string */
+  const uint8_t *wasm_fn_mv; /* >0: internal function returns N multi-value leaves instead of sret */
   unsigned wasm_browser_console_sym;
   bool wasm_has_browser_console;
   unsigned rv_anchor_count;

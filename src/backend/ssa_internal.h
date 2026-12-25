@@ -2,6 +2,7 @@
 #define DYN_SSA_INTERNAL_H
 
 #include "backend_internal.h"
+#include "wasm_ssa.h"
 
 /* SSA code generation for optimized native builds (included by
    driver.c).

@@ -2739,7 +2739,8 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
     if (s->unsupported || s->failed) return 0;
     SsaArguments list = {0};
     uint32_t pos = 0;
-    bool wsret = ssa_wasm_sret(ir, result);
+    bool wmv = !indirect && ctx->wasm_fn_mv && e->integer < ir->function_count && ctx->wasm_fn_mv[e->integer];
+    bool wsret = !wmv && ssa_wasm_sret(ir, result);
     int32_t result_address = -1;
     if (wsret) {
       result_address = (destination >= 0 && !pair_value(result)) ? destination : ssa_temporary(s, result);
@@ -2798,6 +2799,31 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
     }
     s->calls = true;
     if (result == DYN_TYPE_VOID) return 0;
+    if (wmv) {
+      WasmMvLeaf leaves[4];
+      unsigned lc = 0;
+      if (!wasm_mv_leaves(ir, result, leaves, &lc)) { SSA_GIVE_UP(s); return 0; }
+      int32_t rv[4];
+      for (unsigned k = 0; k < lc; ++k) {
+        DynType st = storage_type(ir, leaves[k].type);
+        int64_t rmeta = 0;
+        if (!float_type(st)) {
+          unsigned bits = (dyn_type_is_pointer(st) || dyn_type_is_function(st) ||
+                           st == DYN_TYPE_RAWPTR || st == DYN_TYPE_CSTR)
+                            ? backend_pointer_bits : integer_bits(st);
+          rmeta = SSA_MEM(bits, signed_scalar(st) ? 1 : 0, 0);
+        }
+        rv[k] = ssa_emit(s, SO_RESULT, ssa_class(leaves[k].type), call, -1, -1, (int64_t)k, rmeta);
+      }
+      if (pair_value(result)) {
+        if (second) *second = rv[1];
+        return rv[0];
+      }
+      int32_t addr = destination >= 0 ? destination : ssa_temporary(s, result);
+      for (unsigned k = 0; k < lc; ++k)
+        ssa_store_value(s, ssa_add_offset(s, addr, leaves[k].offset), leaves[k].type, rv[k], -1);
+      return addr;
+    }
     if (wsret) {
       if (pair_value(result)) return ssa_load_value(s, result_address, result, second);
       return result_address;
@@ -3192,6 +3218,29 @@ void ssa_return_value(Ssa *s, int32_t value, int32_t second) {
   if (s->f->is_main && (type != DYN_TYPE_I32 || value < 0)) { ssa_return(s, ssa_const(s, 0, SC_INT), -1); return; }
   if (s->ctx->wasm) {
     if (type == DYN_TYPE_VOID) { ssa_return(s, -1, -1); return; }
+    size_t fn_idx = (size_t)(s->f - ir->functions);
+    if (s->ctx->wasm_fn_mv && fn_idx < ir->function_count && s->ctx->wasm_fn_mv[fn_idx]) {
+      WasmMvLeaf leaves[4];
+      unsigned lc = 0;
+      if (!wasm_mv_leaves(ir, type, leaves, &lc)) { SSA_GIVE_UP(s); return; }
+      int32_t lv[4] = {-1, -1, -1, -1};
+      if (pair_value(type)) {
+        lv[0] = value;
+        lv[1] = second;
+      } else {
+        for (unsigned k = 0; k < lc; ++k)
+          lv[k] = ssa_load_value(s, ssa_add_offset(s, value, leaves[k].offset), leaves[k].type, NULL);
+      }
+      SsaBlock *block = &s->blocks[s->current];
+      block->kind = SB_RETURN;
+      block->control = lv[0];
+      block->control2 = lv[1];
+      block->control3 = lv[2];
+      block->control4 = lv[3];
+      block->succ[0] = block->succ[1] = UINT32_MAX;
+      s->current = UINT32_MAX;
+      return;
+    }
     if (ssa_wasm_sret(ir, type)) {
       int32_t pointer = s->return_param;
       if (pointer < 0) { SSA_GIVE_UP(s); return; }
@@ -5831,7 +5880,9 @@ bool ssa_wasm_sret(const DynIrProgram *ir, DynType t) {
 static void ssa_wasm_parameters(Ssa *s) {
   const DynIrProgram *ir = s->ir;
   const DynIrFunction *f = s->f;
-  bool sret = !f->is_main && ssa_wasm_sret(ir, f->return_type);
+  size_t fn_idx = (size_t)(f - ir->functions);
+  bool mv = s->ctx->wasm_fn_mv && fn_idx < ir->function_count && s->ctx->wasm_fn_mv[fn_idx];
+  bool sret = !f->is_main && !mv && ssa_wasm_sret(ir, f->return_type);
   uint32_t wparam = 0;
   if (sret)
     s->return_param = ssa_emit(s, SO_PARAM, SC_INT, -1, -1, -1, wparam++, DYN_TYPE_RAWPTR);

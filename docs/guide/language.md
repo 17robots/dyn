@@ -739,6 +739,7 @@ algorithms belong in libraries.
 - Conversion: `#cast(Type, value)` and `#bitcast(Type, value)`.
 - Arithmetic that wraps on purpose: `#wrapping(expr)`.
 - Layout and reflection: `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#meta`, `#metaof`, and `#variants`.
+- Compile-time expansion (no interpreter): `#if`, `#for`, and `#case` (branch on compile-time `bool` conditions including `#meta(x, Tag)` and `#target(...)`, unroll constant ranges / `#typeof(T).fields` / `#typeof(E).variants` / `#variants(E)` / constant arrays with `x.(f)` and `E.(v)` / `.(v)`, and specialize enum `case` payload arms per variant into an O(1) jump table).
 - Integer limits: `#max` and `#min`.
 - Representation and pointers: `#slice` and `#init`.
 - Ownership: `#take(&value)` moves a `nocopy` value out and leaves `value` fresh.
@@ -746,7 +747,7 @@ algorithms belong in libraries.
 - Concurrency & lifetime contracts: `#tie(owner, dep)` / `#tie(return, dep)` / `#tie(dep)` declares pointer retention across FFI/thread/DMA boundaries so any library gets compile-time escape checking; `#race_sync()` marks a synchronization edge for `--race` (zero cost otherwise).
 - Validation and termination: compile-time `#assert` and runtime `#panic`.
 - Build input: `#load`.
-- Floating-point and SIMD operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#simd_min`, `#simd_max`, `#simd_abs`, `#simd_select`, `#simd_shuffle`, `#simd_shuffle_bytes`, `#simd_movemask`, `#simd_hadd`, `#simd_hmin`, `#simd_hmax`, `#simd_dot`, `#simd_eq`, `#simd_lt`, `#simd_le`, `#simd_gt`, and `#simd_ge`.
+- Floating-point and SIMD operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#simd_min`, `#simd_max`, `#simd_abs`, `#simd_select`, `#simd_shuffle`, `#simd_movemask`, `#simd_hadd`, `#simd_hmin`, `#simd_hmax`, `#simd_eq`, `#simd_lt`, and `#simd_le`.
 - Device registers: `#volatile_load(T, address)` and `#volatile_store(T, address, value)`.
 - Instructions: `#asm`, below.
 - Module directives: `#target`, `#link`, and `#no_race_check` (exempts a low-level synchronization/syscall file from `--race` read/write instrumentation).

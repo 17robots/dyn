@@ -34,9 +34,65 @@ struct WasmSsaSession {
   uint32_t *lit_offs;
 };
 
+static bool wasm_mv_collect(const DynIrProgram *ir, DynType t, uint32_t base_off,
+                            WasmMvLeaf out[4], unsigned *count, unsigned depth) {
+  if (depth > 16 || t == DYN_TYPE_VOID) return false;
+  if (!ssa_wasm_agg(ir, t)) {
+    if (*count >= 4) return false;
+    DynType st = storage_type(ir, t);
+    unsigned char vt = (st == DYN_TYPE_I64 || st == DYN_TYPE_U64) ? 0x7e :
+                       st == DYN_TYPE_F32 ? 0x7d : st == DYN_TYPE_F64 ? 0x7c : 0x7f;
+    out[(*count)++] = (WasmMvLeaf){base_off, t, vt};
+    return true;
+  }
+  if (t == DYN_TYPE_STRING || dyn_type_is_slice(t)) {
+    if (*count + 2 > 4) return false;
+    out[(*count)++] = (WasmMvLeaf){base_off, DYN_TYPE_RAWPTR, 0x7f};
+    out[(*count)++] = (WasmMvLeaf){base_off + 4u, DYN_TYPE_USIZE, 0x7f};
+    return true;
+  }
+  if (dyn_type_is_struct(t) && t - DYN_TYPE_STRUCT_BASE < ir->struct_count) {
+    const DynIrStruct *st = &ir->structs[t - DYN_TYPE_STRUCT_BASE];
+    if (st->packed || st->is_union || st->field_count == 0) return false;
+    uint32_t off = 0;
+    for (uint32_t i = 0; i < st->field_count; ++i) {
+      DynType ft = ir->fields[st->field_start + i].type;
+      uint32_t fsz = 0, fal = 1;
+      if (!layout(ir, ft, &fsz, &fal, 0) || fsz == 0) return false;
+      off = (off + fal - 1u) & ~(fal - 1u);
+      if (!wasm_mv_collect(ir, ft, base_off + off, out, count, depth + 1)) return false;
+      off += fsz;
+    }
+    return true;
+  }
+  if (dyn_type_is_array(t) && t - DYN_TYPE_ARRAY_BASE < ir->array_count) {
+    const DynIrArray *ar = &ir->arrays[t - DYN_TYPE_ARRAY_BASE];
+    if (ar->length == 0 || ar->length > 4) return false;
+    uint32_t esz = 0, eal = 1;
+    if (!layout(ir, ar->element, &esz, &eal, 0) || esz == 0) return false;
+    for (uint64_t i = 0; i < ar->length; ++i) {
+      if (!wasm_mv_collect(ir, ar->element, base_off + (uint32_t)(i * esz), out, count, depth + 1))
+        return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+bool wasm_mv_leaves(const DynIrProgram *ir, DynType type, WasmMvLeaf out[4], unsigned *count) {
+  *count = 0;
+  if (!ssa_wasm_sret(ir, type)) return false;
+  unsigned saved_bits = backend_pointer_bits;
+  backend_pointer_bits = 32;
+  bool ok = wasm_mv_collect(ir, type, 0, out, count, 0);
+  backend_pointer_bits = saved_bits;
+  return ok && *count >= 2 && *count <= 4;
+}
+
 WasmSsaSession *wasm_ssa_begin(const DynSource *source, const DynIrProgram *ir,
                                const unsigned *fn_symbol, const unsigned *global_symbol,
                                const unsigned *string_symbol, const unsigned *static_literal,
+                               const uint8_t *fn_mv,
                                bool has_init, unsigned init_symbol,
                                unsigned stack_symbol, unsigned stack_low_symbol,
                                bool has_browser_console, unsigned browser_console_sym,
@@ -84,6 +140,7 @@ WasmSsaSession *wasm_ssa_begin(const DynSource *source, const DynIrProgram *ir,
   ctx->literal_offsets = sess->lit_offs;
   ctx->initializer_symbol = has_init ? init_symbol + 1u : 0u;
   ctx->wasm_string_symbols = string_symbol;
+  ctx->wasm_fn_mv = fn_mv;
   ctx->wasm_has_browser_console = has_browser_console;
   ctx->wasm_browser_console_sym = browser_console_sym;
   return sess;
@@ -1247,8 +1304,13 @@ static void wasm_classify_values(WasmEmit *e) {
   uint8_t *need64 = calloc(vc + 1u, 1);
   if (need64) {
     const DynIrFunction *fn = s->f;
+    size_t fn_idx = (size_t)(fn - ir->functions);
+    bool fn_is_mv = s->ctx->wasm_fn_mv && fn_idx < ir->function_count && s->ctx->wasm_fn_mv[fn_idx];
+    WasmMvLeaf ret_leaves[4];
+    unsigned ret_lc = 0;
+    if (fn_is_mv) wasm_mv_leaves(ir, fn->return_type, ret_leaves, &ret_lc);
     DynType ret_t = fn->is_main ? DYN_TYPE_I32 : fn->return_type;
-    bool ret_needs_64 = (ret_t != DYN_TYPE_VOID && !ssa_wasm_sret(ir, ret_t) &&
+    bool ret_needs_64 = (!fn_is_mv && ret_t != DYN_TYPE_VOID && !ssa_wasm_sret(ir, ret_t) &&
                          wasm_dyn_valtype(ir, fn->is_main ? DYN_TYPE_I32 : ssa_wasm_flat(ir, ret_t)) == 0x7e);
     for (uint32_t bi = 0; bi < e->n; ++bi) {
       const SsaBlock *blk = &s->blocks[e->layout[bi]];
@@ -1256,7 +1318,13 @@ static void wasm_classify_values(WasmEmit *e) {
         need64[blk->control] = 1;
       else if (blk->kind == SB_SWITCH && blk->control >= 0 && (uint32_t)blk->control < vc)
         need64[blk->control] = 1;
-      else if (blk->kind == SB_RETURN && ret_needs_64 && blk->control >= 0 && (uint32_t)blk->control < vc)
+      else if (blk->kind == SB_RETURN && fn_is_mv) {
+        int32_t ctrls[4] = {blk->control, blk->control2, blk->control3, blk->control4};
+        for (unsigned k = 0; k < ret_lc; ++k) {
+          if (ret_leaves[k].vt == 0x7e && ctrls[k] >= 0 && (uint32_t)ctrls[k] < vc)
+            need64[ctrls[k]] = 1;
+        }
+      } else if (blk->kind == SB_RETURN && ret_needs_64 && blk->control >= 0 && (uint32_t)blk->control < vc)
         need64[blk->control] = 1;
       SSA_FOR_VAL(s, blk, vid) {
         SsaValue *v = &s->values[vid];
@@ -1399,11 +1467,14 @@ static bool wasm_plan_locals(WasmEmit *e, const bool *is_header, const uint32_t 
         else sole_user[op] = -3;
       }
     }
-    int32_t ctrl = blk->control;
-    if (ctrl >= 0 && (uint32_t)ctrl < vc) {
-      ++uses[ctrl];
-      if (sole_user[ctrl] == -2) { sole_user[ctrl] = -1; sole_user_blk[ctrl] = b; }
-      else sole_user[ctrl] = -3;
+    int32_t ctrls[4] = {blk->control, blk->control2, blk->control3, blk->control4};
+    for (int ci = 0; ci < 4; ++ci) {
+      int32_t ctrl = ctrls[ci];
+      if (ctrl >= 0 && (uint32_t)ctrl < vc) {
+        ++uses[ctrl];
+        if (sole_user[ctrl] == -2) { sole_user[ctrl] = -1; sole_user_blk[ctrl] = b; }
+        else sole_user[ctrl] = -3;
+      }
     }
     blk_end[bi] = inst_idx++;
   }
@@ -1518,8 +1589,12 @@ static bool wasm_plan_locals(WasmEmit *e, const bool *is_header, const uint32_t 
         if (use_pt > iv_end[op]) iv_end[op] = use_pt;
       }
     }
-    if (blk->control >= 0 && (uint32_t)blk->control < vc && iv_start[blk->control] != UINT32_MAX) {
-      if (blk_end[bi] > iv_end[blk->control]) iv_end[blk->control] = blk_end[bi];
+    int32_t ctrls[4] = {blk->control, blk->control2, blk->control3, blk->control4};
+    for (int ci = 0; ci < 4; ++ci) {
+      int32_t ctrl = ctrls[ci];
+      if (ctrl >= 0 && (uint32_t)ctrl < vc && iv_start[ctrl] != UINT32_MAX) {
+        if (blk_end[bi] > iv_end[ctrl]) iv_end[ctrl] = blk_end[bi];
+      }
     }
   }
   /* Extend live ranges across any enclosing loop where the value is live in the loop. */
@@ -2805,12 +2880,21 @@ static void we_emit_stmt(WasmEmit *e, uint32_t id) {
     int64_t a2 = ssa_aux2(s, v);
     uint32_t count = ssa_val_count(s, v);
     const uint32_t *args = count ? &s->lists[ssa_val_list(s, v)] : NULL;
-    /* Find the immediately following SO_RESULT (if any) in this block. */
-    int32_t res_id = -1;
-    int32_t nxt = s->val_links[id].next;
-    while (nxt >= 0 && s->values[nxt].dead) nxt = s->val_links[nxt].next;
-    if (nxt >= 0 && s->values[nxt].op == SO_RESULT && s->values[nxt].a == (int32_t)id)
-      res_id = nxt;
+    /* Find all following SO_RESULTs belonging to this SO_CALL (1 for scalar, 2..4 for multi-value). */
+    int32_t res_ids[4] = {-1, -1, -1, -1};
+    unsigned res_found = 0;
+    for (int32_t nxt = s->val_links[id].next; nxt >= 0; nxt = s->val_links[nxt].next) {
+      const SsaValue *nv = &s->values[nxt];
+      if (nv->dead) continue;
+      if (nv->op == SO_CALL) break;
+      if (nv->op == SO_RESULT && nv->a == (int32_t)id) {
+        int64_t ridx = ssa_aux(s, nv);
+        if (ridx >= 0 && ridx < 4 && res_ids[ridx] < 0) res_ids[ridx] = nxt;
+        else if (res_found < 4 && res_ids[res_found] < 0) res_ids[res_found] = nxt;
+        ++res_found;
+      }
+    }
+    int32_t res_id = res_ids[0];
 
     if (a2 == 1) {
       /* Runtime float remainder: aux 7 = fmod (f64), aux 8 = fmodf (f32). */
@@ -2848,30 +2932,47 @@ static void we_emit_stmt(WasmEmit *e, uint32_t id) {
       we_byte(e, 0x10); /* call */
       we_reloc(e, 0, sym - 1u, 0);
     }
-    /* Does the Wasm callee actually return a value on the stack? */
-    bool has_wasm_ret = false;
+    /* How many Wasm values does the callee leave on the operand stack? */
+    unsigned wasm_ret_count = 0;
     if (indirect) {
       DynType rt = s->ir->fn_types[fn_type_idx].return_type;
-      has_wasm_ret = (rt != DYN_TYPE_VOID && !ssa_wasm_sret(s->ir, rt));
-    } else if (res_id >= 0) {
-      has_wasm_ret = true;
+      wasm_ret_count = (rt != DYN_TYPE_VOID && !ssa_wasm_sret(s->ir, rt)) ? 1u : 0u;
     } else {
-      /* Direct call whose result was dead-code eliminated: check callee's Wasm return type! */
       uint32_t sym = (uint32_t)ssa_aux(s, v);
+      bool found_fn = false;
       for (size_t fi = 0; fi < s->ir->function_count; ++fi) {
         if (e->sess->fn_syms[fi] == sym) {
-          const DynIrFunction *cf = &s->ir->functions[fi];
-          DynType rt = cf->is_main ? DYN_TYPE_I32 : cf->return_type;
-          has_wasm_ret = (rt != DYN_TYPE_VOID && !ssa_wasm_sret(s->ir, rt));
+          found_fn = true;
+          if (s->ctx->wasm_fn_mv && s->ctx->wasm_fn_mv[fi]) {
+            wasm_ret_count = s->ctx->wasm_fn_mv[fi];
+          } else {
+            const DynIrFunction *cf = &s->ir->functions[fi];
+            DynType rt = cf->is_main ? DYN_TYPE_I32 : cf->return_type;
+            wasm_ret_count = (rt != DYN_TYPE_VOID && !ssa_wasm_sret(s->ir, rt)) ? 1u : 0u;
+          }
           break;
         }
       }
+      if (!found_fn && res_found > 0) wasm_ret_count = 1u;
     }
-    if (has_wasm_ret) {
-      if (res_id >= 0 && !s->values[res_id].dead && e->local_of[res_id] != UINT32_MAX)
-        we_set(e, e->local_of[res_id]);
+    if (wasm_ret_count == 1u) {
+      int32_t rid = res_id;
+      if (rid < 0) {
+        for (unsigned k = 0; k < 4; ++k) if (res_ids[k] >= 0) { rid = res_ids[k]; break; }
+      }
+      if (rid >= 0 && !s->values[rid].dead && e->local_of[rid] != UINT32_MAX)
+        we_set(e, e->local_of[rid]);
       else
         we_byte(e, 0x1a); /* drop unused return value */
+    } else if (wasm_ret_count > 1u) {
+      /* Multi-value return: pop leaves in reverse order (top of stack is leaf[lc-1]). */
+      for (unsigned k = wasm_ret_count; k-- > 0;) {
+        int32_t rid = res_ids[k];
+        if (rid >= 0 && !s->values[rid].dead && e->local_of[rid] != UINT32_MAX)
+          we_set(e, e->local_of[rid]);
+        else
+          we_byte(e, 0x1a); /* drop unused leaf */
+      }
     }
     return;
   }
@@ -3026,12 +3127,28 @@ static void we_emit_terminator(WasmEmit *e, uint32_t bi) {
   }
   case SB_RETURN: {
     const DynIrFunction *f = s->f;
-    DynType ret = f->is_main ? DYN_TYPE_I32 : f->return_type;
-    bool has_val = (ret != DYN_TYPE_VOID && !ssa_wasm_sret(s->ir, ret));
-    if (has_val) {
-      DynType flat = f->is_main ? DYN_TYPE_I32 : ssa_wasm_flat(s->ir, ret);
-      if (blk->control >= 0) we_push_for_type(e, blk->control, flat);
-      else we_i32_const(e, 0);
+    size_t fn_idx = (size_t)(f - s->ir->functions);
+    bool fn_is_mv = s->ctx->wasm_fn_mv && fn_idx < s->ir->function_count && s->ctx->wasm_fn_mv[fn_idx];
+    if (fn_is_mv) {
+      WasmMvLeaf leaves[4];
+      unsigned lc = 0;
+      wasm_mv_leaves(s->ir, f->return_type, leaves, &lc);
+      int32_t ctrls[4] = {blk->control, blk->control2, blk->control3, blk->control4};
+      for (unsigned k = 0; k < lc; ++k) {
+        if (ctrls[k] >= 0) we_push_for_type(e, ctrls[k], leaves[k].type);
+        else if (leaves[k].vt == 0x7e) we_i64_const(e, 0);
+        else if (leaves[k].vt == 0x7d) we_f32_bits(e, 0);
+        else if (leaves[k].vt == 0x7c) we_f64_bits(e, 0);
+        else we_i32_const(e, 0);
+      }
+    } else {
+      DynType ret = f->is_main ? DYN_TYPE_I32 : f->return_type;
+      bool has_val = (ret != DYN_TYPE_VOID && !ssa_wasm_sret(s->ir, ret));
+      if (has_val) {
+        DynType flat = f->is_main ? DYN_TYPE_I32 : ssa_wasm_flat(s->ir, ret);
+        if (blk->control >= 0) we_push_for_type(e, blk->control, flat);
+        else we_i32_const(e, 0);
+      }
     }
     we_emit_epilogue(e);
     /* Omit trailing `return` opcode if this is the very last block and no scopes remain. */
@@ -3074,7 +3191,8 @@ bool wasm_ssa_emit_function(WasmSsaSession *sess, size_t fn_idx,
 
   WasmEmit e = {0};
   if (ok) {
-    bool sr = !f->is_main && ssa_wasm_sret(ir, f->return_type);
+    bool fn_is_mv = sess->ctx.wasm_fn_mv && fn_idx < ir->function_count && sess->ctx.wasm_fn_mv[fn_idx];
+    bool sr = !f->is_main && !fn_is_mv && ssa_wasm_sret(ir, f->return_type);
     e.sess = sess;
     e.s = &s;
     e.out = out;
@@ -3124,7 +3242,8 @@ bool wasm_ssa_emit_function(WasmSsaSession *sess, size_t fn_idx,
        a return value so the Wasm validator is always satisfied. */
     if (!e.failed) {
       DynType ret = f->is_main ? DYN_TYPE_I32 : f->return_type;
-      bool has_val = (ret != DYN_TYPE_VOID && !ssa_wasm_sret(ir, ret));
+      bool fn_is_mv = sess->ctx.wasm_fn_mv && fn_idx < ir->function_count && sess->ctx.wasm_fn_mv[fn_idx];
+      bool has_val = fn_is_mv || (ret != DYN_TYPE_VOID && !ssa_wasm_sret(ir, ret));
       if (has_val && !emitted_trailing_val)
         we_byte(&e, 0x00); /* unreachable */
     }
