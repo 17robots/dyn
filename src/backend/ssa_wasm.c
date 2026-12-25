@@ -247,6 +247,10 @@ typedef struct {
 
   /* Persistent scratch locals (allocated lazily on demand) */
   uint32_t tmp_i32[4], tmp_i64[6], tmp_f32[6], tmp_f64[6], tmp_v128[2];
+
+  /* Peephole state for fusing consecutive `local.set L; local.get L` -> `local.tee L`. */
+  size_t last_set_off, last_set_end;
+  uint32_t last_set_loc;
 } WasmEmit;
 
 static void we_byte(WasmEmit *e, unsigned v) {
@@ -311,8 +315,24 @@ static uint32_t we_scratch(WasmEmit *e, unsigned vt, unsigned slot) {
   return arr[slot];
 }
 
-static void we_get(WasmEmit *e, uint32_t loc) { we_byte(e, 0x20); we_u(e, loc); }
-static void we_set(WasmEmit *e, uint32_t loc) { we_byte(e, 0x21); we_u(e, loc); }
+static void we_get(WasmEmit *e, uint32_t loc) {
+  if (!e->failed && e->last_set_off != SIZE_MAX && e->out->code_len == e->last_set_end &&
+      e->last_set_loc == loc && e->out->code[e->last_set_off] == 0x21) {
+    e->out->code[e->last_set_off] = 0x22; /* local.set L; local.get L -> local.tee L */
+    e->last_set_off = SIZE_MAX;
+    return;
+  }
+  we_byte(e, 0x20); we_u(e, loc);
+}
+static void we_set(WasmEmit *e, uint32_t loc) {
+  size_t off = e->out->code_len;
+  we_byte(e, 0x21); we_u(e, loc);
+  if (!e->failed) {
+    e->last_set_off = off;
+    e->last_set_end = e->out->code_len;
+    e->last_set_loc = loc;
+  }
+}
 static void we_tee(WasmEmit *e, uint32_t loc) { we_byte(e, 0x22); we_u(e, loc); }
 static void we_i32_const(WasmEmit *e, int32_t v) { we_byte(e, 0x41); we_s(e, v); }
 static void we_i64_const(WasmEmit *e, int64_t v) { we_byte(e, 0x42); we_s(e, v); }
@@ -1522,7 +1542,8 @@ static bool wasm_plan_locals(WasmEmit *e, const bool *is_header, const uint32_t 
         for (int32_t cur = s->val_links[vid].next; cur >= 0 && cur != anchor; cur = s->val_links[cur].next) {
           const SsaValue *w = &s->values[cur];
           if (w->dead) continue;
-          if (w->effect || (ssa_op_info[w->op].flags & SSA_OP_WRITES_MEM)) {
+          if ((w->effect && w->op != SO_LOAD && w->op != SO_VLOAD_VEC) ||
+              (ssa_op_info[w->op].flags & SSA_OP_WRITES_MEM)) {
             blocked = true;
             break;
           }
@@ -1829,14 +1850,24 @@ static bool we_can_cmp_i32(WasmEmit *e, int32_t a, int32_t b, Cond cond, bool w3
   return false;
 }
 
-static void we_emit_cmp(WasmEmit *e, int32_t a, int32_t b, Cond cond, bool w32) {
+static void we_emit_cmp_ex(WasmEmit *e, int32_t a, int32_t b, Cond cond, bool w32, bool truthy) {
   bool use_s = false;
   if (we_can_cmp_i32(e, a, b, cond, w32, &use_s)) {
-    uint32_t bc;
-    if ((cond == CC_E) && we_const_fits_u32(e->s, b, &bc) && bc == 0) {
-      we_push_i32(e, a);
-      we_byte(e, 0x45); /* i32.eqz */
-      return;
+    uint32_t bc = 0, ac = 0;
+    if ((cond == CC_E || cond == CC_NE) && we_const_fits_u32(e->s, a, &ac) && ac == 0 &&
+        !(we_const_fits_u32(e->s, b, &bc) && bc == 0)) {
+      int32_t t = a; a = b; b = t;
+    }
+    if (we_const_fits_u32(e->s, b, &bc) && bc == 0) {
+      if (cond == CC_E) {
+        we_push_i32(e, a);
+        we_byte(e, 0x45); /* i32.eqz */
+        return;
+      }
+      if (cond == CC_NE && truthy) {
+        we_push_i32(e, a); /* truthy consumer (`if`/`br_if`/`select`) tests != 0 directly */
+        return;
+      }
     }
     we_push_i32(e, a);
     we_push_i32(e, b);
@@ -1858,7 +1889,11 @@ static void we_emit_cmp(WasmEmit *e, int32_t a, int32_t b, Cond cond, bool w32) 
     we_byte(e, op);
     return;
   }
-  uint64_t bc;
+  uint64_t bc = 0, ac = 0;
+  if ((cond == CC_E || cond == CC_NE) && ssa_is_const(e->s, a, &ac) && ac == 0 &&
+      !(ssa_is_const(e->s, b, &bc) && bc == 0)) {
+    int32_t t = a; a = b; b = t;
+  }
   if (cond == CC_E && ssa_is_const(e->s, b, &bc) && bc == 0) {
     we_push_i64(e, a);
     we_byte(e, 0x50); /* i64.eqz */
@@ -1881,6 +1916,10 @@ static void we_emit_cmp(WasmEmit *e, int32_t a, int32_t b, Cond cond, bool w32) 
   default: e->failed = true; return;
   }
   we_byte(e, op);
+}
+
+static void we_emit_cmp(WasmEmit *e, int32_t a, int32_t b, Cond cond, bool w32) {
+  we_emit_cmp_ex(e, a, b, cond, w32, false);
 }
 
 static void we_emit_fcmp(WasmEmit *e, int32_t a, int32_t b, int64_t fop) {
@@ -2423,9 +2462,22 @@ static void we_emit_compute(WasmEmit *e, uint32_t id) {
     return;
   }
   case SO_SELECT: {
-    we_push_as_kind(e, v->b, k);
-    we_push_as_kind(e, v->c, k);
-    if (e->kind[v->a] == WV_I64) {
+    const SsaValue *cv = v->a >= 0 ? &s->values[v->a] : NULL;
+    bool swapped = false;
+    if (cv && e->inlined[v->a] && cv->op == SO_CMP && (Cond)cv->cond == CC_E) {
+      uint32_t z32 = 0;
+      bool use_s = false;
+      if (we_can_cmp_i32(e, cv->a, cv->b, CC_NE, cv->w32, &use_s) &&
+          ((we_const_fits_u32(s, cv->b, &z32) && z32 == 0) ||
+           (we_const_fits_u32(s, cv->a, &z32) && z32 == 0)))
+        swapped = true;
+    }
+    we_push_as_kind(e, swapped ? v->c : v->b, k);
+    we_push_as_kind(e, swapped ? v->b : v->c, k);
+    if (cv && e->inlined[v->a] && cv->op == SO_CMP) {
+      Cond cc = swapped ? ssa_negate((Cond)cv->cond) : (Cond)cv->cond;
+      we_emit_cmp_ex(e, cv->a, cv->b, cc, cv->w32, true);
+    } else if (e->kind[v->a] == WV_I64) {
       we_push_i64(e, v->a); we_i64_const(e, 0); we_byte(e, 0x52); /* i64.ne */
     } else {
       we_push_i32(e, v->a);
@@ -2454,8 +2506,10 @@ static void we_emit_stmt(WasmEmit *e, uint32_t id) {
 
   switch (v->op) {
   case SO_CHECK:
-    we_emit_cmp(e, v->a, v->b, (Cond)v->cond, v->w32);
-    we_emit_trap_if_zero(e);
+    we_emit_cmp_ex(e, v->a, v->b, ssa_negate((Cond)v->cond), v->w32, true);
+    we_byte(e, 0x04); we_byte(e, 0x40); /* if */
+    we_byte(e, 0x00);                   /* unreachable */
+    we_byte(e, 0x0b);                   /* end */
     return;
   case SO_CHECK_SHL: {
     bool sign = ssa_aux2(s, v) != 0;
@@ -3115,8 +3169,19 @@ static void we_emit_cond_i32(WasmEmit *e, int32_t cond_id, bool negate) {
   const SsaValue *v = &s->values[cond_id];
   if (e->inlined[cond_id] && v->op == SO_CMP) {
     Cond c = negate ? ssa_negate((Cond)v->cond) : (Cond)v->cond;
-    we_emit_cmp(e, v->a, v->b, c, v->w32);
+    we_emit_cmp_ex(e, v->a, v->b, c, v->w32, true);
     return;
+  }
+  if (e->inlined[cond_id] && v->op == SO_FCMP) {
+    int64_t fop = ssa_aux(s, v);
+    if (negate && (fop == 0 || fop == 1)) {
+      we_emit_fcmp(e, v->a, v->b, fop ^ 1); /* EQ <-> NE is IEEE-754 exact even with NaN */
+      return;
+    }
+    if (!negate) {
+      we_emit_fcmp(e, v->a, v->b, fop);
+      return;
+    }
   }
   if (e->kind[cond_id] == WV_I64) {
     we_push_i64(e, cond_id);
@@ -3270,6 +3335,9 @@ bool wasm_ssa_emit_function(WasmSsaSession *sess, size_t fn_idx,
     e.sig_user = sig_user;
     e.param_count = f->param_count + (unsigned)sr + (f->variadic ? 2u : 0u);
     e.base_local = UINT32_MAX;
+    e.last_set_off = SIZE_MAX;
+    e.last_set_end = SIZE_MAX;
+    e.last_set_loc = UINT32_MAX;
     e.layout = layout;
     e.pos = pos;
     e.n = n;

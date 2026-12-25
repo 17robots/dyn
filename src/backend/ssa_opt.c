@@ -2833,17 +2833,46 @@ bool ssa_fold(Ssa *s, const uint32_t *order, uint32_t n) {
           else if (y == 0 && (v->cond == CC_B || v->cond == CC_AE)) { r = v->cond == CC_AE; constant = true; }
           else if ((int64_t)y == INT64_MAX && (v->cond == CC_G || v->cond == CC_LE)) { r = v->cond == CC_LE; constant = true; }
           else if ((int64_t)y == INT64_MIN && (v->cond == CC_L || v->cond == CC_GE)) { r = v->cond == CC_GE; constant = true; }
-          else if ((v->cond == CC_E || v->cond == CC_NE) && v->a >= 0) {
-            const SsaValue *av = &s->values[v->a];
-            uint64_t k = 0;
-            if (av->op == SO_OR && av->cls == SC_INT &&
-                ((ssa_is_const(s, av->b, &k) && (k & ~y) != 0) ||
-                 (ssa_is_const(s, av->a, &k) && (k & ~y) != 0))) {
-              r = v->cond == CC_NE; constant = true;
-            } else if (av->op == SO_AND && av->cls == SC_INT &&
-                       ((ssa_is_const(s, av->b, &k) && (y & ~k) != 0) ||
-                        (ssa_is_const(s, av->a, &k) && (y & ~k) != 0))) {
-              r = v->cond == CC_NE; constant = true;
+          else {
+            bool cmp_done = false;
+            if ((v->cond == CC_E || v->cond == CC_NE) && v->a >= 0) {
+              const SsaValue *av = &s->values[v->a];
+              uint64_t k = 0;
+              if (av->op == SO_CMP && (y == 0 || y == 1)) {
+                /* Fold boolean double-compare: (a cc b) == 0 -> !(a cc b), == 1 -> (a cc b). */
+                bool flip = (v->cond == CC_E) ^ (y == 1);
+                v->a = av->a; v->b = av->b; v->w32 = av->w32;
+                v->cond = (uint8_t)(flip ? ssa_negate((Cond)av->cond) : (Cond)av->cond);
+                changed = cmp_done = true;
+              } else if (av->op == SO_OR && av->cls == SC_INT &&
+                  ((ssa_is_const(s, av->b, &k) && (k & ~y) != 0) ||
+                   (ssa_is_const(s, av->a, &k) && (k & ~y) != 0))) {
+                r = v->cond == CC_NE; constant = cmp_done = true;
+              } else if (av->op == SO_AND && av->cls == SC_INT &&
+                         ((ssa_is_const(s, av->b, &k) && (y & ~k) != 0) ||
+                          (ssa_is_const(s, av->a, &k) && (y & ~k) != 0))) {
+                r = v->cond == CC_NE; constant = cmp_done = true;
+              }
+            }
+            if (!cmp_done && v->a >= 0 && s->values[v->a].op == SO_SELECT) {
+              const SsaValue *sel = &s->values[v->a];
+              uint64_t k1 = 0, k2 = 0;
+              if (sel->a >= 0 && ssa_is_const(s, sel->b, &k1) && ssa_is_const(s, sel->c, &k2)) {
+                bool ht = ssa_condition_holds(v->cond, k1, y);
+                bool hf = ssa_condition_holds(v->cond, k2, y);
+                if (ht == hf) { r = ht; constant = true; }
+                else {
+                  const SsaValue *sc = &s->values[sel->a];
+                  if (ht && !hf && (sc->op == SO_CMP || sc->op == SO_FCMP ||
+                                    (sc->op == SO_EXT && !ssa_aux2(s, sc) && ssa_aux(s, sc) == 1))) {
+                    replacement = sel->a;
+                  } else if (!ht && hf && sc->op == SO_CMP) {
+                    v->a = sc->a; v->b = sc->b; v->w32 = sc->w32;
+                    v->cond = (uint8_t)ssa_negate((Cond)sc->cond);
+                    changed = true;
+                  }
+                }
+              }
             }
           }
         } else if (ca) {
@@ -2869,6 +2898,22 @@ bool ssa_fold(Ssa *s, const uint32_t *order, uint32_t n) {
       case SO_SELECT: {
         if (v->b >= 0 && v->b == v->c) { replacement = v->b; break; }
         if (ca) { replacement = x ? v->b : v->c; break; }
+        /* Nested same-condition select: select(c, select(c, x, y), z) -> select(c, x, z). */
+        if (v->a >= 0 && v->b >= 0 && s->values[v->b].op == SO_SELECT && s->values[v->b].a == v->a) {
+          v->b = s->values[v->b].b; changed = true; break;
+        }
+        if (v->a >= 0 && v->c >= 0 && s->values[v->c].op == SO_SELECT && s->values[v->c].a == v->a) {
+          v->c = s->values[v->c].c; changed = true; break;
+        }
+        /* Integer equality-select identity: select(x == y, x, y) -> y; select(x != y, x, y) -> x. */
+        if (v->a >= 0 && v->cls == SC_INT && s->values[v->a].op == SO_CMP) {
+          const SsaValue *cmp = &s->values[v->a];
+          bool same_pair = (cmp->a == v->b && cmp->b == v->c) || (cmp->a == v->c && cmp->b == v->b);
+          if (same_pair && !cmp->w32) {
+            if ((Cond)cmp->cond == CC_E) { replacement = v->c; break; }
+            if ((Cond)cmp->cond == CC_NE) { replacement = v->b; break; }
+          }
+        }
         uint64_t z = 0;
         if (cb && y == 1 && ssa_is_const(s, v->c, &z) && z == 0 && v->a >= 0 && v->cls == SC_INT) {
           SsaValue *cond = &s->values[v->a];
@@ -2877,7 +2922,14 @@ bool ssa_fold(Ssa *s, const uint32_t *order, uint32_t n) {
                          (cond->op == SO_EXT && !ssa_aux2(s, cond) && ssa_aux(s, cond) == 1) ||
                          (cond->op == SO_AND && ((ssa_is_const(s, cond->b, &m) && m == 1) ||
                                                  (ssa_is_const(s, cond->a, &m) && m == 1)));
-          if (is_bool) replacement = v->a;
+          if (is_bool) { replacement = v->a; break; }
+        }
+        if (cb && y == 0 && ssa_is_const(s, v->c, &z) && z == 1 && v->a >= 0 && v->cls == SC_INT &&
+            s->values[v->a].op == SO_CMP) {
+          const SsaValue *cond = &s->values[v->a];
+          v->op = SO_CMP; v->a = cond->a; v->b = cond->b; v->c = -1;
+          v->w32 = cond->w32; v->cond = (uint8_t)ssa_negate((Cond)cond->cond);
+          changed = true;
         }
         break;
       }
