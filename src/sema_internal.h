@@ -17,6 +17,26 @@
 #include <unistd.h>
 #endif
 
+typedef enum {
+  SEMA_CT_INT,
+  SEMA_CT_FIELD,
+  SEMA_CT_VARIANT,
+  SEMA_CT_ENUM_VALUE,
+  SEMA_CT_EXPR
+} SemaComptimeKind;
+typedef struct {
+  DynSpan name;
+  SemaComptimeKind kind;
+  DynType type;
+  DynType owner_type;
+  uint32_t member_index;
+  uint32_t rel_index;
+  uint64_t int_value;
+  bool is_signed;
+  DynExprId expr_id;
+} SemaComptimeVar;
+#define DYN_COMPTIME_MAX_EXPANDED_STMTS 16384u
+#define DYN_COMPTIME_VET_THRESHOLD 256u
 typedef struct {
   uint32_t *buckets, *next, *mods;
   size_t mask;
@@ -66,6 +86,17 @@ typedef struct {
     bool invalidated;
   } borrows[64];
   uint32_t borrow_count;
+  SemaComptimeVar comptime_vars[64];
+  uint32_t comptime_var_count;
+  uint32_t comptime_expanded_stmts;
+  bool comptime_budget_exceeded;
+  DynSpan comptime_first_unroll_span;
+  struct {
+    DynSpan span;
+    uint64_t iter;
+    uint64_t total;
+  } comptime_for_stack[32];
+  uint32_t comptime_for_depth;
 } Sema;
 
 #define SEMA_HOIST_PENDING UINT32_MAX

@@ -646,6 +646,19 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
     p->ready = true;
     goto done;
   }
+  if (!opt_o1 && s->has_loops && ssa_pass_on("version_alias") && ssa_version_alias_loops(s, order, n)) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) goto done;
+    ssa_dominators(s, order, n);
+    if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+    if (s->cfg_dirty) {
+      order = ssa_order(s, &n);
+      if (!order || s->failed) goto done;
+      ssa_dominators(s, order, n);
+    }
+    ssa_addressing(s, order, n);
+    ssa_dce(s, order, n);
+  }
   if (!opt_o1 && s->has_loops && ssa_pass_on("vloops") && ssa_vloops(s, order, n)) {
     order = ssa_order(s, &n);
     if (!order || s->failed) goto done;
@@ -1072,6 +1085,19 @@ bool ssa_prepare_wasm(Ssa *s, const DynSource *source, uint32_t **order_out, uin
   }
   if (ssa_pass_on("float_loads") && ssa_float_loads(s, order, n)) {
     ssa_resolve_all(s);
+    ssa_dce(s, order, n);
+  }
+  if (!opt_o1 && s->has_loops && ssa_pass_on("version_alias") && ssa_version_alias_loops(s, order, n)) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) return false;
+    ssa_dominators(s, order, n);
+    if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+    if (s->cfg_dirty) {
+      order = ssa_order(s, &n);
+      if (!order || s->failed) return false;
+      ssa_dominators(s, order, n);
+    }
+    ssa_addressing(s, order, n);
     ssa_dce(s, order, n);
   }
   if (!opt_o1 && s->has_loops && ssa_pass_on("unroll_scalar") && ssa_unroll_scalar(s, order, n)) {

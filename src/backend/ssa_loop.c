@@ -4386,3 +4386,909 @@ bool ssa_unroll_scalar(Ssa *s, const uint32_t *order, uint32_t n) {
   return changed;
 }
 
+/* Runtime alias-check loop versioning for general counted inner loops:
+   When a counted loop has indexed stores dst[i] and also reads invariant pointer
+   loads (e.g. cfg.scale) or updates invariant pointer accumulators (e.g. stats.total += ...)
+   whose static aliasing against dst blocked LICM / loop-memory promotion, clone
+   a fast loop guarded by an O(1) runtime disjoint-range check. In the fast loop,
+   invariant loads hoist to the fast preheader and invariant read-modify-write
+   accumulators promote to SSA phis (stored back once on fast loop exit).
+   Runs on both native (x86-64/AArch64/RV64) and WebAssembly before ssa_vloops
+   and ssa_unroll_scalar, unlocking vectorization and unrolling on real stateful loops. */
+typedef struct {
+  int32_t base;
+  uint64_t stride;
+  int64_t min_disp;
+  int64_t max_end_disp;
+  int32_t sample_store;
+} VerStoreRange;
+
+typedef struct {
+  int32_t base;
+  int64_t disp;
+  int64_t mem_type;
+  uint64_t bytes;
+  uint8_t cls;
+  uint8_t tbaa;
+  bool written;
+  bool blocked;
+  bool safe_pre;
+} VerInvSlot;
+
+static bool ssa_ver_in_blocks(uint32_t b, uint32_t h, const uint32_t *body, uint32_t nb) {
+  if (b == h) return true;
+  for (uint32_t i = 0; i < nb; ++i) if (body[i] == b) return true;
+  return false;
+}
+
+static bool ssa_ver_may_trap(const SsaValue *v) {
+  switch (v->op) {
+  case SO_CHECK: case SO_CHECK_SHL: case SO_TRAP: case SO_PANIC:
+  case SO_DIV: case SO_REM: case SO_ADDO: case SO_SUBO: case SO_MULO:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static bool ssa_ver_ok_op(const Ssa *s, const SsaValue *v) {
+  if (ssa_val_count(s, v) > 0) return false;
+  switch (v->op) {
+  case SO_PHI: case SO_CALL: case SO_VLOOP: case SO_AXPY:
+  case SO_SVECTOR: case SO_SUM: case SO_VECTOR: case SO_SIMD: case SO_SIMD_CMP:
+  case SO_VLOAD_VEC: case SO_VSTORE_VEC: case SO_VOP:
+  case SO_ASM: case SO_COPYMEM: case SO_COPYN: case SO_FILLMEM: case SO_ZEROMEM:
+    return false;
+  default:
+    return true;
+  }
+}
+
+/* Match an indexed store address `base + iv * stride + disp` with loop-invariant base. */
+static bool ssa_ver_match_indexed_store(Ssa *s, const SsaValue *st, int32_t iv,
+                                        uint32_t h, const uint32_t *body, uint32_t nb,
+                                        int32_t *out_base, uint64_t *out_stride, int64_t *out_disp) {
+  SsaPlace sp = ssa_place(s, st);
+  if (sp.base < 0) return false;
+  if (sp.index >= 0) {
+    if (ssa_ver_in_blocks(s->values[sp.base].block, h, body, nb)) return false;
+    int32_t idx = ssa_resolve(s, sp.index);
+    uint64_t mult = sp.scale ? (uint64_t)sp.scale : 1u;
+    if (idx == iv) {
+      *out_base = sp.base; *out_stride = mult; *out_disp = sp.displacement;
+      return true;
+    }
+    if (idx >= 0) {
+      const SsaValue *iv_expr = &s->values[idx];
+      uint64_t c = 0;
+      if (iv_expr->op == SO_SHL && !iv_expr->rotate && ssa_resolve(s, iv_expr->a) == iv &&
+          ssa_is_const(s, iv_expr->b, &c) && c <= 5) {
+        *out_base = sp.base; *out_stride = mult * (UINT64_C(1) << c); *out_disp = sp.displacement;
+        return *out_stride <= 64;
+      }
+      if (iv_expr->op == SO_MUL && ssa_resolve(s, iv_expr->a) == iv &&
+          ssa_is_const(s, iv_expr->b, &c) && c >= 1 && c <= 64) {
+        *out_base = sp.base; *out_stride = mult * c; *out_disp = sp.displacement;
+        return *out_stride <= 64;
+      }
+    }
+    return false;
+  }
+  /* Unindexed SO_STORE whose base is SO_ADD(inv_base, iv * stride). */
+  int32_t b = ssa_resolve(s, sp.base);
+  if (b < 0 || !ssa_ver_in_blocks(s->values[b].block, h, body, nb)) return false;
+  const SsaValue *bv = &s->values[b];
+  if (bv->op != SO_ADD && bv->op != SO_LEA) return false;
+  int32_t a0 = ssa_resolve(s, bv->a), a1 = ssa_resolve(s, bv->b);
+  int64_t extra_disp = bv->op == SO_LEA ? ssa_aux(s, bv) : 0;
+  if (bv->op == SO_LEA && a0 >= 0 && !ssa_ver_in_blocks(s->values[a0].block, h, body, nb)) {
+    uint64_t mult = bv->scale ? (uint64_t)bv->scale : 1u;
+    if (a1 == iv) {
+      *out_base = a0; *out_stride = mult; *out_disp = sp.displacement + extra_disp;
+      return true;
+    }
+  }
+  if (bv->op == SO_ADD && a0 >= 0 && a1 >= 0) {
+    int32_t inv_b = -1, vary = -1;
+    if (!ssa_ver_in_blocks(s->values[a0].block, h, body, nb) &&
+        ssa_ver_in_blocks(s->values[a1].block, h, body, nb)) {
+      inv_b = a0; vary = a1;
+    } else if (!ssa_ver_in_blocks(s->values[a1].block, h, body, nb) &&
+               ssa_ver_in_blocks(s->values[a0].block, h, body, nb)) {
+      inv_b = a1; vary = a0;
+    }
+    if (inv_b >= 0 && vary >= 0) {
+      if (vary == iv) {
+        *out_base = inv_b; *out_stride = 1; *out_disp = sp.displacement;
+        return true;
+      }
+      const SsaValue *vv = &s->values[vary];
+      uint64_t c = 0;
+      if (vv->op == SO_SHL && !vv->rotate && ssa_resolve(s, vv->a) == iv &&
+          ssa_is_const(s, vv->b, &c) && c <= 6) {
+        *out_base = inv_b; *out_stride = UINT64_C(1) << c; *out_disp = sp.displacement;
+        return *out_stride <= 64;
+      }
+      if (vv->op == SO_MUL && ssa_resolve(s, vv->a) == iv &&
+          ssa_is_const(s, vv->b, &c) && c >= 1 && c <= 64) {
+        *out_base = inv_b; *out_stride = c; *out_disp = sp.displacement;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool ssa_version_alias_loops(Ssa *s, const uint32_t *order, uint32_t n) {
+  if (s->ctx->debug_mode || s->ctx->rv32 || s->ctx->t32) return false;
+  if (!s->dom_valid) ssa_dominators(s, order, n);
+  bool changed = false;
+  uint32_t orig_blocks = s->block_count;
+  uint32_t versioned_count = 0;
+
+  for (uint32_t bi = 0; bi < n && !s->failed && versioned_count < 4; ++bi) {
+    uint32_t h = order[bi];
+    if (h >= orig_blocks) continue;
+    SsaBlock *hb = &s->blocks[h];
+    if (hb->kind != SB_IF || hb->preds.count != 2 || hb->profile_cold) continue;
+    uint32_t s0 = hb->succ[0], s1 = hb->succ[1];
+    if (s0 == h || s1 == h || s0 == s1) continue;
+
+    /* Match header-tested single-entry natural loop: h -> body[0..nb-1] -> h, h -> exit_b. */
+    uint32_t body_blocks[4];
+    uint32_t nb = 0, latch = UINT32_MAX, exit_b = UINT32_MAX;
+    bool inverted = false;
+    for (int side = 0; side < 2 && latch == UINT32_MAX; ++side) {
+      uint32_t at = side == 0 ? s0 : s1;
+      uint32_t cand_exit = side == 0 ? s1 : s0;
+      uint32_t chain[4], cn = 0;
+      bool ok_chain = true;
+      while (ok_chain && cn < 4 && at < orig_blocks) {
+        SsaBlock *cb = &s->blocks[at];
+        if (cb->kind != SB_PLAIN || cb->preds.count != 1 || cb->profile_cold) { ok_chain = false; break; }
+        chain[cn++] = at;
+        if (cb->succ[0] == h) {
+          for (uint32_t ci = 0; ci < cn; ++ci) body_blocks[ci] = chain[ci];
+          nb = cn; latch = at; exit_b = cand_exit; inverted = (side == 1);
+          break;
+        }
+        at = cb->succ[0];
+      }
+    }
+    if (latch == UINT32_MAX || exit_b == h || exit_b >= orig_blocks) continue;
+    if (ssa_ver_in_blocks(exit_b, h, body_blocks, nb)) continue;
+
+    uint32_t outside = hb->preds.items[0] == latch ? 1u : hb->preds.items[1] == latch ? 0u : UINT32_MAX;
+    if (outside == UINT32_MAX) continue;
+    uint32_t inside = 1u - outside;
+    uint32_t pre = hb->preds.items[outside];
+    if (pre >= orig_blocks || ssa_ver_in_blocks(pre, h, body_blocks, nb)) continue;
+    SsaBlock *pb = &s->blocks[pre];
+    if (pb->kind != SB_PLAIN && !(pb->kind == SB_IF && pb->succ[0] != pb->succ[1])) continue;
+    bool has_vloop = false;
+    SSA_FOR_VAL(s, pb, pvid) {
+      if (!s->values[pvid].dead && s->values[pvid].op == SO_VLOOP) { has_vloop = true; break; }
+    }
+    if (has_vloop) continue;
+
+    /* Inspect header phis and loop compare. */
+    int32_t cmp_id = ssa_resolve(s, hb->control);
+    if (cmp_id < 0 || s->values[cmp_id].block != h || s->values[cmp_id].op != SO_CMP || s->values[cmp_id].dead)
+      continue;
+    int32_t phis[12], init_vals[12], next_vals[12];
+    uint32_t phi_count = 0;
+    bool hdr_ok = true;
+    SSA_FOR_VAL(s, hb, hvid) {
+      SsaValue *v = &s->values[hvid];
+      if (v->dead) continue;
+      if (v->op == SO_PHI) {
+        if (phi_count >= 12 || ssa_val_count(s, v) != 2) { hdr_ok = false; break; }
+        phis[phi_count] = hvid;
+        init_vals[phi_count] = ssa_resolve(s, (int32_t)s->lists[ssa_val_list(s, v) + outside]);
+        next_vals[phi_count] = ssa_resolve(s, (int32_t)s->lists[ssa_val_list(s, v) + inside]);
+        ++phi_count;
+      } else if (hvid != cmp_id && v->op != SO_CONST) {
+        hdr_ok = false; break;
+      }
+    }
+    if (!hdr_ok || phi_count == 0) continue;
+
+    /* Normalize continue condition to `iv < bound` (unsigned CC_B or signed CC_L). */
+    SsaValue *cmpv = &s->values[cmp_id];
+    uint8_t cond = inverted ? (uint8_t)(cmpv->cond ^ 1u) : cmpv->cond;
+    int32_t lhs = ssa_resolve(s, cmpv->a), rhs = ssa_resolve(s, cmpv->b);
+    if (lhs < 0 || rhs < 0) continue;
+    int32_t tested = -1, bound = -1;
+    bool is_signed = false;
+    if (cond == CC_B || cond == CC_L) { tested = lhs; bound = rhs; is_signed = (cond == CC_L); }
+    else if (cond == CC_A || cond == CC_G) { tested = rhs; bound = lhs; is_signed = (cond == CC_G); }
+    else continue;
+
+    uint32_t iv_idx = UINT32_MAX;
+    for (uint32_t k = 0; k < phi_count; ++k) if (phis[k] == tested) { iv_idx = k; break; }
+    if (iv_idx == UINT32_MAX) continue;
+    int32_t iv = phis[iv_idx], iv_init = init_vals[iv_idx], iv_next = next_vals[iv_idx];
+    if (iv_init < 0 || iv_next < 0) continue;
+    if (ssa_ver_in_blocks(s->values[bound].block, h, body_blocks, nb) && s->values[bound].op != SO_CONST)
+      continue;
+    if (!ssa_ver_in_blocks(s->values[iv_next].block, h, body_blocks, nb)) continue;
+    SsaValue *ivnv = &s->values[iv_next];
+    bool iv_is_addo = ivnv->op == SO_ADDO && (ssa_aux2(s, ivnv) != 0) == is_signed;
+    if (ivnv->op != SO_ADD && !iv_is_addo) continue;
+    int32_t iv_a = ssa_resolve(s, ivnv->a), iv_b = ssa_resolve(s, ivnv->b);
+    int32_t step_id = iv_a == iv ? iv_b : iv_b == iv ? iv_a : -1;
+    uint64_t const_step = 0;
+    if (step_id < 0 || !ssa_is_const(s, step_id, &const_step) || const_step < 1 || const_step > 8)
+      continue;
+    /* Signed iv must be non-negative so `iv * stride` stays non-negative. */
+    if (is_signed) {
+      uint64_t ilo = 0, ihi = UINT64_MAX;
+      ssa_range(s, iv_init, pre, &ilo, &ihi, 0);
+      if (ihi > (uint64_t)INT64_MAX) continue;
+    }
+
+    /* Collect all body values, indexed store/load ranges, and candidate invariant accesses. */
+    int32_t body_vals[48];
+    uint32_t body_count = 0;
+    bool inv_check_mask[48] = {0};
+    VerStoreRange ranges[4], lranges[4];
+    uint32_t range_count = 0, lrange_count = 0;
+    VerInvSlot slots[6];
+    uint32_t slot_count = 0;
+    bool body_ok = true;
+    bool seen_trap = false;
+
+    for (uint32_t ci = 0; ci < nb && body_ok; ++ci) {
+      SSA_FOR_VAL(s, &s->blocks[body_blocks[ci]], bvid) {
+        SsaValue *v = &s->values[bvid];
+        if (v->dead) continue;
+        if (body_count >= 48 || !ssa_ver_ok_op(s, v)) { body_ok = false; break; }
+        uint32_t cur_idx = body_count++;
+        body_vals[cur_idx] = bvid;
+        /* Loop-invariant SO_CHECK (e.g. pointer null/align checks on invariant params)
+           can hoist safely into fast_pre (which only runs when iv_init < bound) as
+           long as no non-invariant trap preceded it. */
+        if (v->op == SO_CHECK && !seen_trap) {
+          int32_t ca = ssa_resolve(s, v->a), cb = ssa_resolve(s, v->b);
+          bool a_inv = ca < 0 || !ssa_ver_in_blocks(s->values[ca].block, h, body_blocks, nb) || s->values[ca].op == SO_CONST;
+          bool b_inv = cb < 0 || !ssa_ver_in_blocks(s->values[cb].block, h, body_blocks, nb) || s->values[cb].op == SO_CONST;
+          if (a_inv && b_inv) {
+            inv_check_mask[cur_idx] = true;
+            continue;
+          }
+        }
+        if (v->op == SO_STORE) {
+          int32_t sbase = -1;
+          uint64_t sstride = 0;
+          int64_t sdisp = 0;
+          uint64_t sbytes = ((uint64_t)ssa_aux2(s, v) & 0xff) / 8;
+          if (ssa_ver_match_indexed_store(s, v, iv, h, body_blocks, nb, &sbase, &sstride, &sdisp)) {
+            if (sdisp < 0 || !sbytes) { body_ok = false; break; }
+            uint32_t ri = UINT32_MAX;
+            for (uint32_t r = 0; r < range_count; ++r) {
+              if (ranges[r].base == sbase && ranges[r].stride == sstride) { ri = r; break; }
+            }
+            if (ri == UINT32_MAX) {
+              if (range_count >= 4) { body_ok = false; break; }
+              ri = range_count++;
+              ranges[ri] = (VerStoreRange){sbase, sstride, sdisp, sdisp + (int64_t)sbytes, bvid};
+            } else {
+              if (sdisp < ranges[ri].min_disp) ranges[ri].min_disp = sdisp;
+              if (sdisp + (int64_t)sbytes > ranges[ri].max_end_disp)
+                ranges[ri].max_end_disp = sdisp + (int64_t)sbytes;
+            }
+          } else {
+            /* Check if it is an invariant store candidate for accumulator promotion. */
+            SsaPlace sp = ssa_place(s, v);
+            int32_t sv = ssa_resolve(s, v->c);
+            if (sp.index >= 0 || sp.base < 0 || sp.displacement < 0 || sv < 0 ||
+                ssa_ver_in_blocks(s->values[sp.base].block, h, body_blocks, nb) ||
+                !sbytes || (sbytes != 4 && sbytes != 8)) {
+              body_ok = false; break;
+            }
+            /* Only promote if the store value matches the load class (int/f32/f64). */
+            int64_t mt = ssa_aux2(s, v);
+            uint8_t cls = (mt >> 9 & 1) ? (sbytes == 8 ? SC_F64 : SC_F32) : SC_INT;
+            if (s->values[sv].cls != cls) { body_ok = false; break; }
+            uint32_t si = UINT32_MAX;
+            for (uint32_t k = 0; k < slot_count; ++k) {
+              if (slots[k].base == sp.base && slots[k].disp == sp.displacement) { si = k; break; }
+            }
+            if (si == UINT32_MAX) {
+              if (slot_count >= 6) { body_ok = false; break; }
+              si = slot_count++;
+              bool safe_p = !seen_trap || s->values[sp.base].op == SO_FRAME ||
+                            s->values[sp.base].op == SO_SYMBOL ||
+                            ssa_dom_access_safe(s, pre, sp.base, sp.displacement, sbytes, cls, mt, v->tbaa, false, NULL);
+              slots[si] = (VerInvSlot){sp.base, sp.displacement, mt, sbytes, cls, v->tbaa, true, false, safe_p};
+            } else {
+              if ((slots[si].mem_type & ~(int64_t)0x100) != (mt & ~(int64_t)0x100) || slots[si].cls != cls) {
+                body_ok = false; break;
+              }
+              slots[si].written = true;
+            }
+          }
+        } else if (v->op == SO_LOAD) {
+          SsaPlace sp = ssa_place(s, v);
+          uint64_t lbytes = ((uint64_t)ssa_aux2(s, v) & 0xff) / 8;
+          int32_t lbase = -1;
+          uint64_t lstride = 0;
+          int64_t ldisp = 0;
+          if (sp.index < 0 && sp.base >= 0 && sp.displacement >= 0 && lbytes &&
+              !ssa_ver_in_blocks(s->values[sp.base].block, h, body_blocks, nb) &&
+              !ssa_immutable_symbol(s, sp.base)) {
+            int64_t mt = ssa_aux2(s, v);
+            uint32_t si = UINT32_MAX;
+            for (uint32_t k = 0; k < slot_count; ++k) {
+              if (slots[k].base == sp.base && slots[k].disp == sp.displacement) { si = k; break; }
+            }
+            if (si == UINT32_MAX) {
+              if (slot_count < 6) {
+                si = slot_count++;
+                bool safe_p = !seen_trap || s->values[sp.base].op == SO_FRAME ||
+                              s->values[sp.base].op == SO_SYMBOL ||
+                              ssa_dom_access_safe(s, pre, sp.base, sp.displacement, lbytes, v->cls, mt, v->tbaa, false, NULL);
+                slots[si] = (VerInvSlot){sp.base, sp.displacement, mt, lbytes, v->cls, v->tbaa, false, false, safe_p};
+              }
+            } else if (slots[si].mem_type != mt || slots[si].cls != v->cls) {
+              /* Conflicting load width/sign at same offset: disqualify. */
+              slots[si].safe_pre = false;
+            }
+          } else if (lbytes && ssa_ver_match_indexed_store(s, v, iv, h, body_blocks, nb, &lbase, &lstride, &ldisp) &&
+                     ldisp >= 0) {
+            uint32_t li = UINT32_MAX;
+            for (uint32_t r = 0; r < lrange_count; ++r) {
+              if (lranges[r].base == lbase && lranges[r].stride == lstride) { li = r; break; }
+            }
+            if (li == UINT32_MAX) {
+              if (lrange_count < 4) {
+                lranges[lrange_count++] = (VerStoreRange){lbase, lstride, ldisp, ldisp + (int64_t)lbytes, bvid};
+              }
+            } else {
+              if (ldisp < lranges[li].min_disp) lranges[li].min_disp = ldisp;
+              if (ldisp + (int64_t)lbytes > lranges[li].max_end_disp)
+                lranges[li].max_end_disp = ldisp + (int64_t)lbytes;
+            }
+          }
+        }
+        if (ssa_ver_may_trap(v)) seen_trap = true;
+      }
+    }
+    if (!body_ok || range_count == 0 || slot_count == 0) continue;
+
+    /* Merge any indexed load ranges into ranges[] (up to 6 total) so written
+       accumulators can runtime-check disjointness against indexed loads too. */
+    VerStoreRange all_ranges[6];
+    uint32_t store_range_count = range_count;
+    uint32_t total_ranges = range_count;
+    for (uint32_t r = 0; r < range_count; ++r) all_ranges[r] = ranges[r];
+    for (uint32_t lr = 0; lr < lrange_count; ++lr) {
+      uint32_t ri = UINT32_MAX;
+      for (uint32_t r = 0; r < total_ranges; ++r) {
+        if (all_ranges[r].base == lranges[lr].base && all_ranges[r].stride == lranges[lr].stride) { ri = r; break; }
+      }
+      if (ri != UINT32_MAX) {
+        if (lranges[lr].min_disp < all_ranges[ri].min_disp) all_ranges[ri].min_disp = lranges[lr].min_disp;
+        if (lranges[lr].max_end_disp > all_ranges[ri].max_end_disp)
+          all_ranges[ri].max_end_disp = lranges[lr].max_end_disp;
+      } else if (total_ranges < 6) {
+        all_ranges[total_ranges++] = lranges[lr];
+      }
+    }
+
+    /* Filter invariant slots: keep only those safe to pre-load, compatible with
+       any non-indexed loads/stores, and actually blocked by >= 1 indexed range. */
+    typedef struct { uint32_t kind; uint32_t a, b; } VerCheck; /* kind 0: all_ranges[a] vs slot b; kind 1: slot a vs slot b */
+    VerCheck checks[12];
+    uint32_t check_count = 0;
+    bool slot_use[6] = {0};
+    bool range_used[6] = {0};
+    uint32_t usable_slots = 0;
+
+    for (uint32_t si = 0; si < slot_count; ++si) {
+      if (!slots[si].safe_pre) continue;
+      bool ok_slot = true;
+      SsaPlace ip = {slots[si].base, -1, 1, slots[si].disp};
+      if (slots[si].written) {
+        /* Ensure no trap can abort after accumulator writes, and every other load
+           in the loop is either disjoint, another invariant slot, or in all_ranges[]. */
+        if (seen_trap) ok_slot = false;
+        for (uint32_t i = 0; i < body_count && ok_slot; ++i) {
+          const SsaValue *v = &s->values[body_vals[i]];
+          if (v->op != SO_LOAD) continue;
+          SsaPlace lp = ssa_place(s, v);
+          if (lp.index < 0 && lp.base == slots[si].base && lp.displacement == slots[si].disp) continue;
+          uint64_t lb = ((uint64_t)ssa_aux2(s, v) & 0xff) / 8;
+          if (!ssa_places_disjoint(s, ip, slots[si].bytes, slots[si].tbaa, lp, lb, v->tbaa)) {
+            int32_t lbase = -1; uint64_t lstride = 0; int64_t ldisp = 0;
+            if (ssa_ver_match_indexed_store(s, v, iv, h, body_blocks, nb, &lbase, &lstride, &ldisp) && ldisp >= 0) {
+              bool found_r = false;
+              for (uint32_t r = 0; r < total_ranges; ++r) {
+                if (all_ranges[r].base == lbase && all_ranges[r].stride == lstride) { found_r = true; break; }
+              }
+              if (!found_r) ok_slot = false;
+            } else if (lp.index >= 0 || lp.base < 0 || ssa_ver_in_blocks(s->values[lp.base].block, h, body_blocks, nb)) {
+              ok_slot = false;
+            }
+          }
+        }
+      }
+      if (!ok_slot) continue;
+      bool needs_check = false;
+      uint32_t max_r = slots[si].written ? total_ranges : store_range_count;
+      for (uint32_t r = 0; r < max_r && ok_slot; ++r) {
+        const SsaValue *st = &s->values[all_ranges[r].sample_store];
+        SsaPlace sp = ssa_place(s, st);
+        uint64_t sb = ((uint64_t)ssa_aux2(s, st) & 0xff) / 8;
+        if (!ssa_places_disjoint(s, ip, slots[si].bytes, slots[si].tbaa, sp, sb, st->tbaa)) {
+          needs_check = true;
+          if (check_count >= 12) { ok_slot = false; break; }
+          checks[check_count++] = (VerCheck){0, r, si};
+          range_used[r] = true;
+        }
+      }
+      /* For written slots, also check against other invariant slots. */
+      if (ok_slot && slots[si].written) {
+        for (uint32_t sj = 0; sj < slot_count && ok_slot; ++sj) {
+          if (sj == si) continue;
+          SsaPlace jp = {slots[sj].base, -1, 1, slots[sj].disp};
+          if (slots[si].base == slots[sj].base) {
+            int64_t a0 = slots[si].disp, a1 = a0 + (int64_t)slots[si].bytes;
+            int64_t b0 = slots[sj].disp, b1 = b0 + (int64_t)slots[sj].bytes;
+            if (a0 < b1 && b0 < a1) ok_slot = false;
+          } else if (!ssa_places_disjoint(s, ip, slots[si].bytes, slots[si].tbaa, jp, slots[sj].bytes, slots[sj].tbaa)) {
+            if (check_count >= 12) { ok_slot = false; break; }
+            checks[check_count++] = (VerCheck){1, si, sj};
+          }
+        }
+      }
+      if (ok_slot && (needs_check || slots[si].written)) {
+        slot_use[si] = true;
+        ++usable_slots;
+      }
+    }
+    if (!usable_slots || !check_count) continue;
+    /* Also verify every written invariant store in the body is actually promoted (none left unpromoted). */
+    bool all_written_ok = true;
+    for (uint32_t si = 0; si < slot_count; ++si)
+      if (slots[si].written && !slot_use[si]) all_written_ok = false;
+    if (!all_written_ok) continue;
+
+    /* Ensure all loop values used outside {h, body_blocks} are header phis (or header defs). */
+    int32_t out_vals[16];
+    uint32_t out_count = 0;
+    bool out_ok = true;
+    for (uint32_t b = 0; b < s->block_count && out_ok; ++b) {
+      if (ssa_ver_in_blocks(b, h, body_blocks, nb)) continue;
+      SsaBlock *blk = &s->blocks[b];
+      int32_t ctrls[4] = {blk->control, blk->control2, blk->control3, blk->control4};
+      for (int ci = 0; ci < 4; ++ci) {
+        int32_t op = ssa_resolve(s, ctrls[ci]);
+        if (op >= 0 && ssa_ver_in_blocks(s->values[op].block, h, body_blocks, nb)) {
+          bool found = false;
+          for (uint32_t k = 0; k < out_count; ++k) if (out_vals[k] == op) { found = true; break; }
+          if (!found) {
+            if (s->values[op].block != h || out_count >= 16) { out_ok = false; break; }
+            out_vals[out_count++] = op;
+          }
+        }
+      }
+      SSA_FOR_VAL(s, blk, vid) {
+        if (s->values[vid].dead) continue;
+        uint32_t ops = ssa_operands(s, (uint32_t)vid, ssa_slots, SSA_MAX_OPERANDS);
+        for (uint32_t oi = 0; oi < ops; ++oi) {
+          int32_t op = ssa_resolve(s, *ssa_slots[oi]);
+          if (op >= 0 && ssa_ver_in_blocks(s->values[op].block, h, body_blocks, nb)) {
+            bool found = false;
+            for (uint32_t k = 0; k < out_count; ++k) if (out_vals[k] == op) { found = true; break; }
+            if (!found) {
+              if (s->values[op].block != h || out_count >= 16) { out_ok = false; break; }
+              out_vals[out_count++] = op;
+            }
+          }
+        }
+      }
+    }
+    if (!out_ok) continue;
+
+    /* ---- Build Versioned CFG ----
+       pre -> guard0 -> ... -> fast_pre -> fast_h -> fast_body[0..nb-1] -> fast_h
+                 |                               |
+                 +----(any check fails)----> h   +---> fast_exit -> join_exit -> exit_b
+                                             |                         ^
+                                             +-------------------------+ */
+    uint32_t guard0 = ssa_block(s);
+    uint32_t fast_pre = ssa_block(s);
+    uint32_t fast_h = ssa_block(s);
+    uint32_t fast_body[4];
+    for (uint32_t ci = 0; ci < nb; ++ci) fast_body[ci] = ssa_block(s);
+    uint32_t fast_exit = ssa_block(s);
+    uint32_t join_exit = ssa_block(s);
+    if (s->failed) break;
+
+    /* Redirect pre -> h to pre -> guard0. */
+    if (s->blocks[pre].kind == SB_PLAIN) s->blocks[pre].succ[0] = guard0;
+    else {
+      if (s->blocks[pre].succ[0] == h) s->blocks[pre].succ[0] = guard0;
+      else s->blocks[pre].succ[1] = guard0;
+    }
+    ssa_push(s, &s->blocks[guard0].preds, pre);
+    s->blocks[guard0].sealed = true;
+
+    /* Redirect h's exit edge (exit_b) -> join_exit, and replace h with join_exit in exit_b.preds. */
+    if (s->blocks[h].succ[0] == exit_b) s->blocks[h].succ[0] = join_exit;
+    else s->blocks[h].succ[1] = join_exit;
+    ssa_push(s, &s->blocks[join_exit].preds, h);
+    ssa_push(s, &s->blocks[join_exit].preds, fast_exit);
+    s->blocks[join_exit].sealed = true;
+    s->blocks[join_exit].kind = SB_PLAIN;
+    s->blocks[join_exit].succ[0] = exit_b;
+    s->blocks[join_exit].succ[1] = UINT32_MAX;
+    for (uint32_t pi = 0; pi < s->blocks[exit_b].preds.count; ++pi) {
+      if (s->blocks[exit_b].preds.items[pi] == h) {
+        s->blocks[exit_b].preds.items[pi] = join_exit;
+        break;
+      }
+    }
+
+    /* Emit a slow_merge block so all guard-fail edges converge cleanly into h's single outside pred! */
+    uint32_t slow_merge = ssa_block(s);
+    if (s->failed) break;
+    s->blocks[slow_merge].sealed = true;
+    s->blocks[slow_merge].kind = SB_PLAIN;
+    s->blocks[slow_merge].succ[0] = h;
+    s->blocks[slow_merge].succ[1] = UINT32_MAX;
+    s->blocks[h].preds.items[outside] = slow_merge;
+
+    /* Guard chain starting at guard0. */
+    uint32_t cur_g = guard0;
+    int32_t bound_val = s->values[bound].op == SO_CONST
+        ? ssa_unroll_emit(s, cur_g, SO_CONST, SC_INT, -1, -1, -1, ssa_aux(s, &s->values[bound]), 0)
+        : bound;
+    /* Guard 1: iv_init < bound (so loop runs >= 1 iteration). */
+    int32_t c_nonempty = ssa_unroll_emit(s, cur_g, SO_CMP, SC_INT, iv_init, bound_val, -1, 0, 0);
+    if (s->failed) break;
+    s->values[c_nonempty].cond = is_signed ? CC_L : CC_B;
+    uint32_t next_g = ssa_block(s);
+    if (s->failed) break;
+    s->blocks[cur_g].kind = SB_IF;
+    s->blocks[cur_g].control = c_nonempty;
+    s->blocks[cur_g].succ[0] = next_g;
+    s->blocks[cur_g].succ[1] = slow_merge;
+    ssa_push(s, &s->blocks[next_g].preds, cur_g);
+    ssa_push(s, &s->blocks[slow_merge].preds, cur_g);
+    s->blocks[next_g].sealed = true;
+    cur_g = next_g;
+
+    /* Guard 2: count = bound - iv_init <= max_safe_count (prevents count * stride overflow). */
+    int32_t cnt = ssa_unroll_emit(s, cur_g, SO_SUB, SC_INT, bound_val, iv_init, -1, 0, 0);
+    uint64_t max_cnt = s->ctx->wasm ? (UINT64_C(1) << 24) : (UINT64_C(1) << 50);
+    int32_t c_max = ssa_unroll_emit(s, cur_g, SO_CONST, SC_INT, -1, -1, -1, (int64_t)max_cnt, 0);
+    int32_t c_bound_ok = ssa_unroll_emit(s, cur_g, SO_CMP, SC_INT, cnt, c_max, -1, 0, 0);
+    if (s->failed) break;
+    s->values[c_bound_ok].cond = CC_BE;
+    next_g = ssa_block(s);
+    if (s->failed) break;
+    s->blocks[cur_g].kind = SB_IF;
+    s->blocks[cur_g].control = c_bound_ok;
+    s->blocks[cur_g].succ[0] = next_g;
+    s->blocks[cur_g].succ[1] = slow_merge;
+    ssa_push(s, &s->blocks[next_g].preds, cur_g);
+    ssa_push(s, &s->blocks[slow_merge].preds, cur_g);
+    s->blocks[next_g].sealed = true;
+    cur_g = next_g;
+
+    /* Compute [r_start, r_end) for each used indexed range and guard r_end >= r_start (no wrap). */
+    int32_t r_start[6], r_end[6];
+    for (uint32_t r = 0; r < total_ranges && !s->failed; ++r) {
+      if (!range_used[r]) { r_start[r] = r_end[r] = -1; continue; }
+      int32_t stride_c = ssa_unroll_emit(s, cur_g, SO_CONST, SC_INT, -1, -1, -1, (int64_t)all_ranges[r].stride, 0);
+      int32_t off0 = ssa_unroll_emit(s, cur_g, SO_MUL, SC_INT, iv_init, stride_c, -1, 0, 0);
+      int32_t span = ssa_unroll_emit(s, cur_g, SO_MUL, SC_INT, cnt, stride_c, -1, 0, 0);
+      int32_t b_lo = ssa_unroll_emit(s, cur_g, SO_ADD, SC_INT, all_ranges[r].base, off0, -1, 0, 0);
+      if (all_ranges[r].min_disp > 0) {
+        int32_t md = ssa_unroll_emit(s, cur_g, SO_CONST, SC_INT, -1, -1, -1, all_ranges[r].min_disp, 0);
+        b_lo = ssa_unroll_emit(s, cur_g, SO_ADD, SC_INT, b_lo, md, -1, 0, 0);
+      }
+      int64_t extra = all_ranges[r].max_end_disp - all_ranges[r].min_disp;
+      int32_t b_hi = ssa_unroll_emit(s, cur_g, SO_ADD, SC_INT, b_lo, span, -1, 0, 0);
+      if (extra > 0) {
+        int32_t ex = ssa_unroll_emit(s, cur_g, SO_CONST, SC_INT, -1, -1, -1, extra, 0);
+        b_hi = ssa_unroll_emit(s, cur_g, SO_ADD, SC_INT, b_hi, ex, -1, 0, 0);
+      }
+      r_start[r] = b_lo; r_end[r] = b_hi;
+      int32_t no_wrap = ssa_unroll_emit(s, cur_g, SO_CMP, SC_INT, b_hi, b_lo, -1, 0, 0);
+      if (s->failed) break;
+      s->values[no_wrap].cond = CC_AE;
+      next_g = ssa_block(s);
+      if (s->failed) break;
+      s->blocks[cur_g].kind = SB_IF;
+      s->blocks[cur_g].control = no_wrap;
+      s->blocks[cur_g].succ[0] = next_g;
+      s->blocks[cur_g].succ[1] = slow_merge;
+      ssa_push(s, &s->blocks[next_g].preds, cur_g);
+      ssa_push(s, &s->blocks[slow_merge].preds, cur_g);
+      s->blocks[next_g].sealed = true;
+      cur_g = next_g;
+    }
+    if (s->failed) break;
+
+    /* Compute [s_start, s_end) for each invariant slot referenced in checks[]. */
+    bool slot_checked[6] = {0};
+    for (uint32_t ci = 0; ci < check_count; ++ci) {
+      slot_checked[checks[ci].b] = true;
+      if (checks[ci].kind == 1) slot_checked[checks[ci].a] = true;
+    }
+    int32_t s_start[6], s_end[6];
+    for (uint32_t si = 0; si < slot_count && !s->failed; ++si) {
+      if (!slot_checked[si]) { s_start[si] = s_end[si] = -1; continue; }
+      int32_t lo = slots[si].base;
+      if (slots[si].disp > 0) {
+        int32_t dc = ssa_unroll_emit(s, cur_g, SO_CONST, SC_INT, -1, -1, -1, slots[si].disp, 0);
+        lo = ssa_unroll_emit(s, cur_g, SO_ADD, SC_INT, lo, dc, -1, 0, 0);
+      }
+      int32_t szc = ssa_unroll_emit(s, cur_g, SO_CONST, SC_INT, -1, -1, -1, (int64_t)slots[si].bytes, 0);
+      int32_t hi = ssa_unroll_emit(s, cur_g, SO_ADD, SC_INT, lo, szc, -1, 0, 0);
+      s_start[si] = lo; s_end[si] = hi;
+    }
+    if (s->failed) break;
+
+    /* Emit disjointness checks: (a_end <= b_start) | (b_end <= a_start). */
+    for (uint32_t ci = 0; ci < check_count && !s->failed; ++ci) {
+      int32_t a0 = checks[ci].kind == 0 ? r_start[checks[ci].a] : s_start[checks[ci].a];
+      int32_t a1 = checks[ci].kind == 0 ? r_end[checks[ci].a]   : s_end[checks[ci].a];
+      int32_t b0 = s_start[checks[ci].b];
+      int32_t b1 = s_end[checks[ci].b];
+      int32_t c1 = ssa_unroll_emit(s, cur_g, SO_CMP, SC_INT, a1, b0, -1, 0, 0);
+      int32_t c2 = ssa_unroll_emit(s, cur_g, SO_CMP, SC_INT, b1, a0, -1, 0, 0);
+      if (s->failed) break;
+      s->values[c1].cond = CC_BE;
+      s->values[c2].cond = CC_BE;
+      int32_t disj = ssa_unroll_emit(s, cur_g, SO_OR, SC_INT, c1, c2, -1, 0, 0);
+      if (s->failed) break;
+      uint32_t target_ok = (ci + 1 == check_count) ? fast_pre : ssa_block(s);
+      if (s->failed) break;
+      s->blocks[cur_g].kind = SB_IF;
+      s->blocks[cur_g].control = disj;
+      s->blocks[cur_g].succ[0] = target_ok;
+      s->blocks[cur_g].succ[1] = slow_merge;
+      ssa_push(s, &s->blocks[target_ok].preds, cur_g);
+      ssa_push(s, &s->blocks[slow_merge].preds, cur_g);
+      s->blocks[target_ok].sealed = true;
+      cur_g = target_ok;
+    }
+    if (s->failed) break;
+
+    /* fast_pre: hoist loop-invariant checks (since iv_init < bound guarantees iter 0
+       executes) before preloading invariant loads and initial accumulator values. */
+    for (uint32_t i = 0; i < body_count && !s->failed; ++i) {
+      if (!inv_check_mask[i]) continue;
+      SsaValue orig = s->values[body_vals[i]];
+      int32_t ca = ssa_resolve(s, orig.a), cb = ssa_resolve(s, orig.b);
+      if (ca >= 0 && ssa_ver_in_blocks(s->values[ca].block, h, body_blocks, nb) && s->values[ca].op == SO_CONST)
+        ca = ssa_unroll_emit(s, fast_pre, SO_CONST, s->values[ca].cls, -1, -1, -1, ssa_aux(s, &s->values[ca]), 0);
+      if (cb >= 0 && ssa_ver_in_blocks(s->values[cb].block, h, body_blocks, nb) && s->values[cb].op == SO_CONST)
+        cb = ssa_unroll_emit(s, fast_pre, SO_CONST, s->values[cb].cls, -1, -1, -1, ssa_aux(s, &s->values[cb]), 0);
+      int32_t chk = ssa_unroll_emit(s, fast_pre, SO_CHECK, SC_NONE, ca, cb, -1,
+                                    ssa_aux(s, &orig), ssa_aux2(s, &orig));
+      if (s->failed) break;
+      s->values[chk].cond = orig.cond;
+      s->values[chk].w32 = orig.w32;
+      s->values[chk].effect = 1;
+    }
+    int32_t pre_vals[6];
+    for (uint32_t si = 0; si < slot_count && !s->failed; ++si) {
+      if (!slot_use[si]) { pre_vals[si] = -1; continue; }
+      int32_t ld = ssa_unroll_emit(s, fast_pre, SO_LOAD, slots[si].cls, slots[si].base, -1, -1,
+                                   slots[si].disp, slots[si].mem_type);
+      if (s->failed) break;
+      s->values[ld].scale = 1;
+      s->values[ld].tbaa = slots[si].tbaa;
+      pre_vals[si] = ld;
+    }
+    if (s->failed) break;
+    s->blocks[fast_pre].kind = SB_PLAIN;
+    s->blocks[fast_pre].succ[0] = fast_h;
+    s->blocks[fast_pre].succ[1] = UINT32_MAX;
+
+    /* fast_h: clone original header phis + add accumulator phis. */
+    ssa_push(s, &s->blocks[fast_h].preds, fast_pre);
+    ssa_push(s, &s->blocks[fast_h].preds, fast_body[nb - 1]);
+    s->blocks[fast_h].sealed = true;
+    int32_t f_phis[12], acc_phis[6];
+    for (uint32_t k = 0; k < phi_count && !s->failed; ++k) {
+      int32_t in2[2] = {init_vals[k], init_vals[k]};
+      uint32_t lst = ssa_list(s, in2, 2);
+      f_phis[k] = ssa_unroll_emit(s, fast_h, SO_PHI, s->values[phis[k]].cls, -1, -1, -1, 0, 0);
+      if (s->failed) break;
+      ssa_set_val_list(s, &s->values[f_phis[k]], lst);
+      ssa_set_val_count(s, &s->values[f_phis[k]], 2);
+    }
+    for (uint32_t si = 0; si < slot_count && !s->failed; ++si) {
+      if (!slot_use[si] || !slots[si].written) { acc_phis[si] = -1; continue; }
+      int32_t in2[2] = {pre_vals[si], pre_vals[si]};
+      uint32_t lst = ssa_list(s, in2, 2);
+      acc_phis[si] = ssa_unroll_emit(s, fast_h, SO_PHI, slots[si].cls, -1, -1, -1, 0, 0);
+      if (s->failed) break;
+      ssa_set_val_list(s, &s->values[acc_phis[si]], lst);
+      ssa_set_val_count(s, &s->values[acc_phis[si]], 2);
+    }
+    if (s->failed) break;
+
+    /* Clone header compare in fast_h. */
+    SsaValue orig_cmp = s->values[cmp_id];
+    int32_t f_ca = ssa_resolve(s, orig_cmp.a), f_cb = ssa_resolve(s, orig_cmp.b);
+    for (uint32_t k = 0; k < phi_count; ++k) {
+      if (phis[k] == f_ca) f_ca = f_phis[k];
+      if (phis[k] == f_cb) f_cb = f_phis[k];
+    }
+    if (f_ca >= 0 && s->values[f_ca].block == h && s->values[f_ca].op == SO_CONST)
+      f_ca = ssa_unroll_emit(s, fast_h, SO_CONST, s->values[f_ca].cls, -1, -1, -1, ssa_aux(s, &s->values[f_ca]), 0);
+    if (f_cb >= 0 && s->values[f_cb].block == h && s->values[f_cb].op == SO_CONST)
+      f_cb = ssa_unroll_emit(s, fast_h, SO_CONST, s->values[f_cb].cls, -1, -1, -1, ssa_aux(s, &s->values[f_cb]), 0);
+    int32_t f_cmp = ssa_unroll_emit(s, fast_h, SO_CMP, SC_INT, f_ca, f_cb, -1, 0, 0);
+    if (s->failed) break;
+    s->values[f_cmp].cond = orig_cmp.cond;
+    s->values[f_cmp].w32 = orig_cmp.w32;
+    s->blocks[fast_h].kind = SB_IF;
+    s->blocks[fast_h].control = f_cmp;
+    s->blocks[fast_h].succ[0] = inverted ? fast_exit : fast_body[0];
+    s->blocks[fast_h].succ[1] = inverted ? fast_body[0] : fast_exit;
+
+    /* Clone fast_body[0..nb-1], substituting hoisted loads and accumulator state. */
+    int32_t acc_cur[6];
+    for (uint32_t si = 0; si < slot_count; ++si) acc_cur[si] = acc_phis[si];
+    int32_t body_map[48];
+    uint32_t bidx = 0;
+    for (uint32_t ci = 0; ci < nb && !s->failed; ++ci) {
+      uint32_t fb = fast_body[ci];
+      ssa_push(s, &s->blocks[fb].preds, ci == 0 ? fast_h : fast_body[ci - 1]);
+      s->blocks[fb].sealed = true;
+      s->blocks[fb].kind = SB_PLAIN;
+      s->blocks[fb].succ[0] = (ci + 1 < nb) ? fast_body[ci + 1] : fast_h;
+      s->blocks[fb].succ[1] = UINT32_MAX;
+      SSA_FOR_VAL(s, &s->blocks[body_blocks[ci]], bvid) {
+        SsaValue orig = s->values[bvid];
+        if (orig.dead) continue;
+        uint32_t my_idx = bidx++;
+        if (inv_check_mask[my_idx]) { body_map[my_idx] = -1; continue; }
+        /* Check if this is a promoted invariant load or store. */
+        if (orig.op == SO_LOAD || orig.op == SO_STORE) {
+          SsaPlace sp = ssa_place(s, &orig);
+          int match_si = -1;
+          if (sp.index < 0 && sp.base >= 0) {
+            for (uint32_t si = 0; si < slot_count; ++si) {
+              if (slot_use[si] && slots[si].base == sp.base && slots[si].disp == sp.displacement) {
+                match_si = (int)si;
+                break;
+              }
+            }
+          }
+          if (match_si >= 0) {
+            if (orig.op == SO_LOAD) {
+              body_map[my_idx] = slots[match_si].written ? acc_cur[match_si] : pre_vals[match_si];
+              continue;
+            } else {
+              int32_t sv = ssa_resolve(s, orig.c);
+              int32_t mapped = sv;
+              for (uint32_t k = 0; k < phi_count; ++k) if (phis[k] == sv) { mapped = f_phis[k]; break; }
+              for (uint32_t j = 0; j < my_idx; ++j) if (body_vals[j] == sv) { mapped = body_map[j]; break; }
+              acc_cur[match_si] = mapped;
+              body_map[my_idx] = -1;
+              continue;
+            }
+          }
+        }
+        int64_t aux = ssa_aux(s, &orig), aux2 = ssa_aux2(s, &orig);
+        int32_t ops[3] = {orig.a, orig.b, orig.c};
+        for (int oi = 0; oi < 3; ++oi) {
+          int32_t op = ssa_resolve(s, ops[oi]);
+          if (op < 0) { ops[oi] = -1; continue; }
+          bool mapped = false;
+          for (uint32_t k = 0; k < phi_count; ++k)
+            if (phis[k] == op) { ops[oi] = f_phis[k]; mapped = true; break; }
+          if (!mapped) {
+            for (uint32_t j = 0; j < my_idx; ++j)
+              if (body_vals[j] == op) { ops[oi] = body_map[j]; mapped = true; break; }
+          }
+          if (!mapped) ops[oi] = op;
+        }
+        int32_t nid = ssa_unroll_emit(s, fb, orig.op, orig.cls, ops[0], ops[1], ops[2], aux, aux2);
+        if (s->failed) break;
+        SsaValue *nv = &s->values[nid];
+        nv->cond = orig.cond;
+        nv->scale = orig.scale;
+        nv->tbaa = orig.tbaa;
+        nv->w32 = orig.w32;
+        nv->rotate = orig.rotate;
+        nv->element_align = orig.element_align;
+        nv->effect = orig.effect;
+        nv->element_address = orig.element_address;
+        nv->defined_global = orig.defined_global;
+        nv->index_load = orig.index_load;
+        body_map[my_idx] = nid;
+      }
+    }
+    if (s->failed) break;
+
+    /* Patch back-edge phi inputs in fast_h. */
+    for (uint32_t k = 0; k < phi_count; ++k) {
+      int32_t nv = next_vals[k];
+      int32_t mapped = nv;
+      for (uint32_t j = 0; j < phi_count; ++j) if (phis[j] == nv) mapped = f_phis[j];
+      for (uint32_t j = 0; j < body_count; ++j) if (body_vals[j] == nv) mapped = body_map[j];
+      s->lists[ssa_val_list(s, &s->values[f_phis[k]]) + 1] = (uint32_t)mapped;
+    }
+    for (uint32_t si = 0; si < slot_count; ++si) {
+      if (acc_phis[si] >= 0)
+        s->lists[ssa_val_list(s, &s->values[acc_phis[si]]) + 1] = (uint32_t)acc_cur[si];
+    }
+
+    /* fast_exit: write back promoted accumulators once on loop exit -> join_exit. */
+    ssa_push(s, &s->blocks[fast_exit].preds, fast_h);
+    s->blocks[fast_exit].sealed = true;
+    for (uint32_t si = 0; si < slot_count && !s->failed; ++si) {
+      if (acc_phis[si] < 0) continue;
+      int32_t st = ssa_unroll_emit(s, fast_exit, SO_STORE, SC_NONE, slots[si].base, -1, acc_phis[si],
+                                   slots[si].disp, slots[si].mem_type);
+      if (s->failed) break;
+      s->values[st].scale = 1;
+      s->values[st].tbaa = slots[si].tbaa;
+      s->values[st].effect = 1;
+    }
+    if (s->failed) break;
+    s->blocks[fast_exit].kind = SB_PLAIN;
+    s->blocks[fast_exit].succ[0] = join_exit;
+    s->blocks[fast_exit].succ[1] = UINT32_MAX;
+
+    /* join_exit: create join phis for any header values used outside the loop and rewrite outside uses. */
+    int32_t join_phis[16];
+    for (uint32_t oi = 0; oi < out_count && !s->failed; ++oi) {
+      int32_t ov = out_vals[oi];
+      int32_t fv = -1;
+      for (uint32_t k = 0; k < phi_count; ++k) if (phis[k] == ov) { fv = f_phis[k]; break; }
+      if (fv < 0 && ov == cmp_id) fv = f_cmp;
+      if (fv < 0 && s->values[ov].op == SO_CONST)
+        fv = ssa_unroll_emit(s, fast_exit, SO_CONST, s->values[ov].cls, -1, -1, -1, ssa_aux(s, &s->values[ov]), 0);
+      if (fv < 0) { s->failed = true; break; }
+      int32_t in2[2] = {ov, fv};
+      uint32_t lst = ssa_list(s, in2, 2);
+      join_phis[oi] = ssa_unroll_emit(s, join_exit, SO_PHI, s->values[ov].cls, -1, -1, -1, 0, 0);
+      if (s->failed) break;
+      ssa_set_val_list(s, &s->values[join_phis[oi]], lst);
+      ssa_set_val_count(s, &s->values[join_phis[oi]], 2);
+    }
+    if (s->failed) break;
+    if (out_count) {
+      for (uint32_t b = 0; b < guard0; ++b) {
+        if (ssa_ver_in_blocks(b, h, body_blocks, nb)) continue;
+        SsaBlock *blk = &s->blocks[b];
+        int32_t *cptr[4] = {&blk->control, &blk->control2, &blk->control3, &blk->control4};
+        for (int ci = 0; ci < 4; ++ci) {
+          int32_t op = ssa_resolve(s, *cptr[ci]);
+          for (uint32_t oi = 0; oi < out_count; ++oi)
+            if (op == out_vals[oi]) { *cptr[ci] = join_phis[oi]; break; }
+        }
+        SSA_FOR_VAL(s, blk, vid) {
+          if (s->values[vid].dead) continue;
+          uint32_t ops = ssa_operands(s, (uint32_t)vid, ssa_slots, SSA_MAX_OPERANDS);
+          for (uint32_t ui = 0; ui < ops; ++ui) {
+            int32_t op = ssa_resolve(s, *ssa_slots[ui]);
+            for (uint32_t oi = 0; oi < out_count; ++oi)
+              if (op == out_vals[oi]) { *ssa_slots[ui] = join_phis[oi]; break; }
+          }
+        }
+      }
+    }
+
+    s->cfg_dirty = true;
+    s->dom_valid = false;
+    changed = true;
+    ++versioned_count;
+    if (s->ctx->optimization_remarks)
+      fprintf(stderr, "remark: %s: versioned loop with %u runtime alias check(s) (%u invariant slot(s))\n",
+              s->f->name, check_count, usable_slots);
+  }
+  return changed;
+}
+

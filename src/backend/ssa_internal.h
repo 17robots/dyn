@@ -936,6 +936,7 @@ static inline bool ssa_remat_frame_lea(const Ssa *s, const SsaValue *v, int32_t 
 }
 bool ssa_self_inline(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n);
+bool ssa_version_alias_loops(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_unroll_scalar(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_zero_loops(Ssa *s, const uint32_t *order, uint32_t n);
 

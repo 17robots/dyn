@@ -728,6 +728,14 @@ bool dyn_ast_type_is_open(DynAstProgram *, DynType);
 /* Add an instance of a generic with concrete type arguments. The body is lowered later by dyn_ast_lower_instance. Returns the function id. */
 uint32_t dyn_ast_instantiate(DynAstProgram *, const DynSource *, uint32_t generic, const DynType *args, uint32_t depth, DynSpan call, uint64_t hash);
 bool dyn_ast_lower_instance(DynAstProgram *, const DynSource *, uint32_t function, unsigned *errors);
+bool ast_lower_comptime_block(DynAstProgram *a, const DynSource *s, uint32_t fn_id,
+                              uint32_t ref_idx, uint32_t loop_depth, bool from_unroll,
+                              unsigned *errors, uint32_t *out_start, uint32_t *out_count);
+uint32_t ast_lower_comptime_if_branch(DynAstProgram *a, const DynSource *s, uint32_t fn_id,
+                                      uint32_t ref_idx, bool take_then, uint32_t loop_depth,
+                                      bool from_unroll, unsigned *errors,
+                                      uint32_t *out_start, uint32_t *out_count);
+void ast_record_comptime_vet(DynAstProgram *a, DynAstComptimeVet entry);
 DynType dyn_ast_substitute(DynAstProgram *, DynType pattern, const DynType *args);
 /* The struct, enum or alias with this name, or DYN_TYPE_ERROR. */
 DynType dyn_ast_named_type(DynAstProgram *, DynSpan name, const DynSource *);
