@@ -33,10 +33,31 @@ pub nocopy struct Client {
   buf: [8192]u8,
   pos: usize,
   len: usize,
+  last_err_buf: [256]u8,
+  last_err_len: usize,
 }
 
 pub fn client(input: io.Reader, output: io.Writer) Client {
   return Client{ input: input, output: output }
+}
+
+fn record_last_error(c: *Client, msg: []const u8) {
+  n := msg.len
+  if n > c.last_err_buf.len {
+    n = c.last_err_buf.len
+  }
+  if n > 0 {
+    _ = slice.copy(c.last_err_buf[..n], msg[..n])
+  }
+  c.last_err_len = n
+}
+
+// Returns the most recent Redis server error message (-ERR ...) received on
+// client, or "" if the last reply was not an error. Borrows client until the
+// next command.
+pub fn last_error(c: *const Client) str {
+  if c == nil || c.last_err_len == 0 { return "" }
+  return #cast(str, c.last_err_buf[..c.last_err_len])
 }
 
 const MAX_RESP_BULK_LEN: usize = 64 * 1024 * 1024
@@ -140,6 +161,7 @@ fn parse_i64(s: []const u8) i64!io.IoErr {
 }
 
 pub fn read_value(c: *Client) Value!io.IoErr in region {
+  c.last_err_len = 0
   line_buf: [4096]u8
   elem_budget := MAX_RESP_TOTAL_ELEMENTS
   byte_budget := MAX_RESP_BULK_LEN
@@ -158,6 +180,7 @@ fn read_value_depth(c: *Client, depth: usize, line_buf: []u8, elem_budget: *usiz
     out_buf := #alloc([]u8, line.len)
     _ = slice.copy(out_buf, line)
     if prefix == '+' { return Value{ kind: .SimpleString, text: #cast(str, out_buf) } }
+    record_last_error(c, line)
     return Value{ kind: .Error, text: #cast(str, out_buf) }
   }
   if prefix == ':' {
@@ -266,6 +289,10 @@ pub fn get_str(c: *Client, key: str) str!io.IoErr in region {
     .BulkString => { return v.text }
     .SimpleString => { return v.text }
     .Null => { fail .NotFound }
+    .Error => {
+      record_last_error(c, #cast([]const u8, v.text))
+      fail .InvalidInput
+    }
     _ => { fail .InvalidInput }
   }
 }
@@ -284,6 +311,10 @@ pub fn get_i64(c: *Client, key: str) i64!io.IoErr {
         return parse.value<i64>(v.text) catch { fail .InvalidInput }
       }
       .Null => { fail .NotFound }
+      .Error => {
+        record_last_error(c, #cast([]const u8, v.text))
+        fail .InvalidInput
+      }
       _ => { fail .InvalidInput }
     }
   }
@@ -298,7 +329,10 @@ pub fn set(c: *Client, key: str, val: str) Value!io.IoErr in region {
 pub fn set_ok(c: *Client, key: str, val: str) !io.IoErr {
   region scratch {
     v := try set(c, key, val)
-    if v.kind == .Error { fail .InvalidInput }
+    if v.kind == .Error {
+      record_last_error(c, #cast([]const u8, v.text))
+      fail .InvalidInput
+    }
   }
 }
 
@@ -310,7 +344,10 @@ pub fn set_ex(c: *Client, key: str, val: str, seconds: u64) !io.IoErr {
     ttl := #cast(str, fmt.u64_decimal_to(ttl_buf[..], seconds))
     args: [5]str = ["SET", key, val, "EX", ttl]
     v := try command(c, args[..])
-    if v.kind == .Error { fail .InvalidInput }
+    if v.kind == .Error {
+      record_last_error(c, #cast([]const u8, v.text))
+      fail .InvalidInput
+    }
   }
 }
 
@@ -318,6 +355,10 @@ pub fn del(c: *Client, key: str) i64!io.IoErr {
   region scratch {
     args: [2]str = ["DEL", key]
     v := try command(c, args[..])
+    if v.kind == .Error {
+      record_last_error(c, #cast([]const u8, v.text))
+      fail .InvalidInput
+    }
     if v.kind != .Integer { fail .InvalidInput }
     return v.integer
   }
@@ -327,6 +368,10 @@ pub fn incr(c: *Client, key: str) i64!io.IoErr {
   region scratch {
     args: [2]str = ["INCR", key]
     v := try command(c, args[..])
+    if v.kind == .Error {
+      record_last_error(c, #cast([]const u8, v.text))
+      fail .InvalidInput
+    }
     if v.kind != .Integer { fail .InvalidInput }
     return v.integer
   }
@@ -494,6 +539,10 @@ pub fn publish(c: *Client, channel: str, msg: str) i64!io.IoErr {
   region scratch {
     args: [3]str = ["PUBLISH", channel, msg]
     v := try command(c, args[..])
+    if v.kind == .Error {
+      record_last_error(c, #cast([]const u8, v.text))
+      fail .InvalidInput
+    }
     if v.kind != .Integer { fail .InvalidInput }
     return v.integer
   }

@@ -336,7 +336,7 @@ fn parallel_for_indexed_worker<C>(state: *ParallelForIndexedState<C>) {
 }
 
 // Runs `body(ctx, worker_id, start, end)` across `[0, count)` with a unique
-// per-worker index in `0..=pool.started` (0 for the calling thread), allowing
+// per-worker index in `0..=workers` (0 for the calling thread), allowing
 // lock-free per-worker scratch buffers and profiler traces.
 pub fn parallel_for_indexed<C>(pool: *Pool, count: usize, chunk: usize, ctx: *C, body: fn(*C, usize, usize, usize)) {
   #assert(!#typeof(*C).has_region_ptr && !#typeof(C).has_region_ptr,

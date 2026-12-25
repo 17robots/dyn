@@ -61,6 +61,32 @@ pub fn make<T>(capacity: usize) Pool<T> in region {
   return #take(&pool)
 }
 
+// Returns a zero-heap pool over caller-owned backing slices (no region required).
+// Validates that all three slices have identical non-zero length fitting a u32
+// handle index, zeroes generations, and links the free list.
+pub fn make_in<T>(items: []T, generations: []u32, free_links: []u32) Pool<T>!PoolErr {
+  cap := items.len
+  if cap == 0 || generations.len != cap || free_links.len != cap || cap >= #cast(usize, NoSlot) {
+    fail .Full
+  }
+  for i in 0..cap {
+    generations[i] = 0
+  }
+  for i in 0..cap - 1 {
+    free_links[i] = #cast(u32, i + 1)
+  }
+  free_links[cap - 1] = NoSlot
+  pool := Pool<T>{
+    items: items,
+    generations: generations,
+    links: free_links,
+    free_first: 0,
+    free_last: #cast(u32, cap - 1),
+    count: 0,
+  }
+  return #take(&pool)
+}
+
 // Stores value in a free slot and returns its handle. Fails with Full when
 // every slot is live (or retired).
 pub fn add<T>(pool: *Pool<T>, value: T) Handle!PoolErr {

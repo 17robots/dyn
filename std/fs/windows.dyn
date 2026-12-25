@@ -24,7 +24,7 @@ fn native_interrupted(_code: isize) bool {
 fn pointer(handle: isize) rawptr {
   return #cast(rawptr, #cast(usize, handle))
 }
-fn last_error() isize {
+fn win_last_error() isize {
   return 0 - #cast(isize, win_error())
 }
 fn limit(length: usize) u32 {
@@ -67,11 +67,11 @@ fn native_open(path: []const u8, mode: u8) isize {
     creation = 4
   }
   handle := #cast(isize, #cast(usize, win_open(&storage[0], access, 7, nil, creation, 128, nil)))
-  if !native_valid(handle) { return last_error() }
+  if !native_valid(handle) { return win_last_error() }
   return handle
 }
 fn native_close(handle: isize) isize {
-  if win_close(pointer(handle)) == 0 { return last_error() }
+  if win_close(pointer(handle)) == 0 { return win_last_error() }
   return 0
 }
 fn native_read(handle: isize, destination: []u8) isize {
@@ -87,17 +87,17 @@ fn native_read(handle: isize, destination: []u8) isize {
 fn native_write(handle: isize, source: []const u8) isize {
   done: u32 = 0
   if win_write(pointer(handle), &source[0], limit(source.len), &done, nil) == 0 {
-    return last_error()
+    return win_last_error()
   }
   return #cast(isize, done)
 }
 fn native_seek(handle: isize, offset: isize, origin: usize) isize {
   position: i64 = 0
-  if win_seek(pointer(handle), offset, &position, #cast(u32, origin)) == 0 { return last_error() }
+  if win_seek(pointer(handle), offset, &position, #cast(u32, origin)) == 0 { return win_last_error() }
   return #cast(isize, position)
 }
 fn native_sync(handle: isize) isize {
-  if win_sync(pointer(handle)) == 0 { return last_error() }
+  if win_sync(pointer(handle)) == 0 { return win_last_error() }
   return 0
 }
 
@@ -105,17 +105,17 @@ fn native_sync(handle: isize) isize {
 // mapping handle closes at once.
 fn native_map(handle: isize, _size: usize) isize {
   mapping := win_map_create(pointer(handle), nil, 2, 0, 0, nil)
-  if mapping == nil { return last_error() }
+  if mapping == nil { return win_last_error() }
   view := win_map_view(mapping, 4, 0, 0, 0)
   failed: isize = 0
   if view == nil {
-    failed = last_error()
+    failed = win_last_error()
   }
   _ = win_close(mapping)
   if view == nil { return failed }
   return #cast(isize, #cast(usize, view))
 }
 fn native_unmap(address: usize, _size: usize) isize {
-  if win_map_release(#cast(rawptr, address)) == 0 { return last_error() }
+  if win_map_release(#cast(rawptr, address)) == 0 { return win_last_error() }
   return 0
 }

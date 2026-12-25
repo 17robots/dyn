@@ -685,6 +685,51 @@ fn match_hostname(cert: *const ParsedCert, hostname: str) bool {
   return false
 }
 
+struct CertErrorSlot {
+  has_cert_error: bool,
+  last_cert_err: x509.CertErr,
+}
+
+tls_cert_error: CertErrorSlot
+
+fn record_cert_error(err: x509.CertErr) {
+  tls_cert_error.has_cert_error = true
+  tls_cert_error.last_cert_err = err
+}
+
+fn clear_cert_error() {
+  tls_cert_error.has_cert_error = false
+  tls_cert_error.last_cert_err = .Malformed
+}
+
+// Returns whether verify_cert_chain_at recorded a certificate error on this thread.
+pub fn has_last_cert_error() bool {
+  return tls_cert_error.has_cert_error
+}
+
+// Returns the exact x509.CertErr from the most recent failed certificate chain
+// verification on this thread.
+pub fn last_cert_error() x509.CertErr {
+  return tls_cert_error.last_cert_err
+}
+
+// Human-readable description of an x509.CertErr.
+pub fn cert_error_text(err: x509.CertErr) str {
+  case err {
+    .Malformed => { return "malformed certificate" }
+    .UnsupportedAlgorithm => { return "unsupported certificate algorithm" }
+    .UnsupportedExtension => { return "unsupported critical certificate extension" }
+    .Expired => { return "certificate expired" }
+    .NotYetValid => { return "certificate not yet valid" }
+    .Untrusted => { return "untrusted certificate chain" }
+    .Issuer => { return "certificate issuer mismatch" }
+    .Signature => { return "invalid certificate signature" }
+    .Constraints => { return "certificate constraints violated" }
+    .Hostname => { return "certificate hostname mismatch" }
+    .TooDeep => { return "certificate chain too deep" }
+  }
+}
+
 // Verifies a leaf-first X.509 certificate chain against explicit trust anchors,
 // optional hostname, and unix timestamp (0 defaults to current system wall clock).
 pub fn verify_cert_chain_at(
@@ -693,23 +738,59 @@ pub fn verify_cert_chain_at(
   hostname: str,
   now_unix: i64,
 ) !io.IoErr {
-  if chain_ders.len == 0 || anchors.len == 0 || hostname.len == 0 || now_unix < 0 {
+  clear_cert_error()
+  if chain_ders.len == 0 {
+    record_cert_error(.Malformed)
+    fail .PermissionDenied
+  }
+  if anchors.len == 0 {
+    record_cert_error(.Untrusted)
+    fail .PermissionDenied
+  }
+  if hostname.len == 0 {
+    record_cert_error(.Hostname)
+    fail .PermissionDenied
+  }
+  if now_unix < 0 {
+    record_cert_error(.Malformed)
     fail .PermissionDenied
   }
   now := now_unix
   if now == 0 {
     now = time.realtime_now().seconds
   }
-  if now <= 0 { fail .PermissionDenied }
+  if now <= 0 {
+    record_cert_error(.Malformed)
+    fail .PermissionDenied
+  }
   region scratch {
     parsed_chain := #alloc([]ParsedCert, chain_ders.len)
     for i in 0..chain_ders.len {
-      parsed_chain[i] = parse_cert(chain_ders[i]) catch { fail .PermissionDenied }
+      parsed_chain[i] = parse_cert(chain_ders[i]) catch err {
+        case err {
+          .PermissionDenied => { record_cert_error(.UnsupportedExtension) }
+          _ => { record_cert_error(.Malformed) }
+        }
+        fail .PermissionDenied
+      }
     }
     leaf := parsed_chain[0]
-    if now < leaf.not_before || now > leaf.not_after { fail .PermissionDenied }
-    if leaf.has_eku && !leaf.eku_server_auth { fail .PermissionDenied }
-    if !match_hostname(&leaf, hostname) { fail .PermissionDenied }
+    if now < leaf.not_before {
+      record_cert_error(.NotYetValid)
+      fail .PermissionDenied
+    }
+    if now > leaf.not_after {
+      record_cert_error(.Expired)
+      fail .PermissionDenied
+    }
+    if leaf.has_eku && !leaf.eku_server_auth {
+      record_cert_error(.Constraints)
+      fail .PermissionDenied
+    }
+    if !match_hostname(&leaf, hostname) {
+      record_cert_error(.Hostname)
+      fail .PermissionDenied
+    }
 
     // Walk from leaf upward (max 8 hops), lazily parsing only trust anchors
     // whose DER bytes contain the current certificate's issuer Name sequence.
@@ -720,6 +801,7 @@ pub fn verify_cert_chain_at(
       for ai in 0..anchors.len {
         if bytes.equal(cur.raw, anchors[ai]) { return }
       }
+      hop_reason: x509.CertErr = .Untrusted
       // Signed directly by a trust anchor?
       for ai in 0..anchors.len {
         // Every signing anchor contains the issuer's exact DER Name as its subject.
@@ -727,38 +809,66 @@ pub fn verify_cert_chain_at(
           _ = bytes.find(anchors[ai], cur.issuer) catch { continue }
         }
         anchor := parse_cert(anchors[ai]) catch { continue }
-        if !anchor.is_ca { continue }
-        if anchor.has_path_len && intermediates_below > anchor.path_len { continue }
-        if now < anchor.not_before || now > anchor.not_after { continue }
-        if anchor.has_key_usage && !anchor.key_cert_sign { continue }
-        if anchor.has_eku && !anchor.eku_server_auth { continue }
-        if bytes.equal(cur.issuer, anchor.subject) {
-          if verify_cert_sig(&anchor, cur.sig_kind, cur.tbs, cur.sig_bits) { return }
+        if !bytes.equal(cur.issuer, anchor.subject) { continue }
+        if !anchor.is_ca || (anchor.has_path_len && intermediates_below > anchor.path_len) ||
+          (anchor.has_key_usage && !anchor.key_cert_sign) || (anchor.has_eku && !anchor.eku_server_auth) {
+          hop_reason = .Constraints
+          continue
+        }
+        if now < anchor.not_before {
+          hop_reason = .NotYetValid
+          continue
+        }
+        if now > anchor.not_after {
+          hop_reason = .Expired
+          continue
+        }
+        if verify_cert_sig(&anchor, cur.sig_kind, cur.tbs, cur.sig_bits) { return }
+        if cur.sig_kind == .Unknown || anchor.key_kind == .Unknown {
+          hop_reason = .UnsupportedAlgorithm
+        } else {
+          hop_reason = .Signature
         }
       }
       // Otherwise find the next intermediate CA in the presented chain.
       found_next := false
       for ci in 1..chain_ders.len {
         cand := parsed_chain[ci]
-        if !cand.is_ca { continue }
-        if cand.has_key_usage && !cand.key_cert_sign { continue }
-        if cand.has_eku && !cand.eku_server_auth { continue }
-        if cand.has_path_len && intermediates_below > cand.path_len { continue }
-        if now < cand.not_before || now > cand.not_after { continue }
-        if bytes.equal(cur.issuer, cand.subject) && !bytes.equal(cur.raw, cand.raw) {
-          if verify_cert_sig(&cand, cur.sig_kind, cur.tbs, cur.sig_bits) {
-            if !bytes.equal(cand.issuer, cand.subject) {
-              intermediates_below += 1
-            }
-            cur = cand
-            found_next = true
-            break
+        if !bytes.equal(cur.issuer, cand.subject) || bytes.equal(cur.raw, cand.raw) { continue }
+        if !cand.is_ca || (cand.has_key_usage && !cand.key_cert_sign) ||
+          (cand.has_eku && !cand.eku_server_auth) || (cand.has_path_len && intermediates_below > cand.path_len) {
+          hop_reason = .Constraints
+          continue
+        }
+        if now < cand.not_before {
+          hop_reason = .NotYetValid
+          continue
+        }
+        if now > cand.not_after {
+          hop_reason = .Expired
+          continue
+        }
+        if verify_cert_sig(&cand, cur.sig_kind, cur.tbs, cur.sig_bits) {
+          if !bytes.equal(cand.issuer, cand.subject) {
+            intermediates_below += 1
           }
+          cur = cand
+          found_next = true
+          break
+        }
+        if cur.sig_kind == .Unknown || cand.key_kind == .Unknown {
+          hop_reason = .UnsupportedAlgorithm
+        } else {
+          hop_reason = .Signature
         }
       }
-      if !found_next { fail .PermissionDenied }
+      if !found_next {
+        record_cert_error(hop_reason)
+        fail .PermissionDenied
+      }
       _ = hop
     }
+    record_cert_error(.TooDeep)
     fail .PermissionDenied
   }
 }

@@ -1,0 +1,71 @@
+#target(arch: thumbv7em, kernel: none)
+// ARMv7E-M (Cortex-M4/M7) barriers, sleep/event instructions, interrupt mask
+// registers (PRIMASK / BASEPRI), and DWT cycle counter helpers.
+
+use mmio "core/embedded/mmio"
+
+pub fn dsb() {
+  #asm("dsb sy")
+}
+
+pub fn dmb() {
+  #asm("dmb sy")
+}
+
+pub fn isb() {
+  #asm("isb")
+}
+
+pub fn wfi() {
+  #asm("wfi")
+}
+
+pub fn wfe() {
+  #asm("wfe")
+}
+
+pub fn sev() {
+  #asm("sev")
+}
+
+pub fn nop() {
+  #asm("nop")
+}
+
+pub fn read_primask() u32 {
+  value: u32 = 0
+  #asm("mrs {}, primask", value)
+  return value
+}
+
+pub fn write_primask(value: u32) {
+  #asm("msr primask, {}", value)
+}
+
+pub fn read_basepri() u32 {
+  value: u32 = 0
+  #asm("mrs {}, basepri", value)
+  return value
+}
+
+pub fn write_basepri(value: u32) {
+  #asm("msr basepri, {}", value)
+}
+
+const CoreDebugDemcr: usize = 0xe000edfc
+const DemcrTrcena: u32 = 0x01000000
+const DwtCtrl: usize = 0xe0001000
+const DwtCyccnt: usize = 0xe0001004
+const DwtCtrlCyccntena: u32 = 0x00000001
+
+// Enables the ARMv7-M DWT hardware cycle counter (CYCCNT) and resets it to 0.
+pub fn dwt_enable() {
+  mmio.set_bits_u32(CoreDebugDemcr, DemcrTrcena)
+  mmio.store_u32(DwtCyccnt, 0)
+  mmio.set_bits_u32(DwtCtrl, DwtCtrlCyccntena)
+}
+
+// Reads the free-running 32-bit DWT cycle counter.
+pub fn dwt_cycles() u32 {
+  return mmio.load_u32(DwtCyccnt)
+}

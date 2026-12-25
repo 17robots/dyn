@@ -1,0 +1,123 @@
+// Cancel-aware cooperative fiber wait, sleep, and nonblocking socket helpers.
+
+#target(pointer_bits: 64)
+use sync "std/sync"
+use net "std/net"
+
+const CancelPollSliceNs: i64 = 2 * clock.Millisecond
+
+fn clamp_cancel_ns(ns: u64) i64 {
+  if ns >= 9223372036854775807 { return 9223372036854775807 }
+  return #cast(i64, ns)
+}
+
+// Suspends the running scheduled fiber until `fd` reports one of `interest`
+// (Readable and/or Writable), or fails with Interrupted if `tok` is cancelled
+// or its deadline expires.
+pub fn wait_io_cancel(fd: i32, interest: u32, tok: *const sync.CancelToken) u32!io.IoErr {
+  if tok != nil && sync.is_cancelled(tok) { fail .Interrupted }
+  if !in_scheduler() { fail .InvalidInput }
+  if tok == nil { return try wait_io(fd, interest, -1) }
+  for {
+    if sync.is_cancelled(tok) { fail .Interrupted }
+    rem := sync.cancel_remaining_ns(tok)
+    if rem == 0 { fail .Interrupted }
+    slice_ns := CancelPollSliceNs
+    if rem > 0 && rem < slice_ns { slice_ns = rem }
+    ready := try wait_io(fd, interest, slice_ns)
+    if ready != 0 { return ready }
+  }
+}
+
+// Sleeps for `ns` nanoseconds, yielding cooperatively when running inside a
+// fiber Scheduler, and failing with Interrupted if `tok` is cancelled or
+// expires before the sleep finishes.
+pub fn sleep_cancel(ns: u64, tok: *const sync.CancelToken) !io.IoErr {
+  if tok != nil && sync.is_cancelled(tok) { fail .Interrupted }
+  if ns == 0 {
+    if in_scheduler() { fiber.yield_now() }
+    if tok != nil && sync.is_cancelled(tok) { fail .Interrupted }
+    return
+  }
+  deadline := clock.deadline_after(clamp_cancel_ns(ns))
+  for {
+    if tok != nil && sync.is_cancelled(tok) { fail .Interrupted }
+    rem := clock.deadline_remaining(&deadline)
+    if rem <= 0 { return }
+    if !in_scheduler() {
+      if tok == nil {
+        clock.sleep(rem)
+        return
+      }
+      if sync.wait_cancel_timeout(tok, #cast(u64, rem)) { fail .Interrupted }
+      continue
+    }
+    if tok == nil {
+      sleep_ns(rem)
+      return
+    }
+    tok_rem := sync.cancel_remaining_ns(tok)
+    if tok_rem == 0 { fail .Interrupted }
+    slice_ns := rem
+    if tok_rem > 0 && tok_rem < slice_ns { slice_ns = tok_rem }
+    if slice_ns > CancelPollSliceNs { slice_ns = CancelPollSliceNs }
+    sleep_ns(slice_ns)
+  }
+}
+
+// Reads from a (typically nonblocking) net.Connection, yielding cooperatively
+// via wait_io_cancel on WouldBlock when running inside a fiber Scheduler.
+// Fails with Interrupted on cancellation, or propagates WouldBlock outside a
+// scheduler.
+pub fn fiber_read(conn: *net.Connection, buf: []u8, tok: *const sync.CancelToken) usize!io.IoErr {
+  if conn == nil || !conn.active { fail .InvalidInput }
+  if tok != nil && sync.is_cancelled(tok) { fail .Interrupted }
+  if buf.len == 0 { return 0 }
+  for {
+    if tok != nil && sync.is_cancelled(tok) { fail .Interrupted }
+    n := net.connection_read(conn, buf) catch err {
+      case err {
+        .WouldBlock => {
+          if !in_scheduler() { fail .WouldBlock }
+          _ = try wait_io_cancel(#cast(i32, conn.descriptor), Readable, tok)
+          continue
+        }
+        _ => { fail err }
+      }
+    }
+    return n
+  }
+}
+
+// Writes `data` to a (typically nonblocking) net.Connection, yielding
+// cooperatively via wait_io_cancel on WouldBlock when running inside a fiber
+// Scheduler. Returns the total bytes written, failing with Interrupted on
+// cancellation or WouldBlock outside a scheduler when no bytes were sent.
+pub fn fiber_write(conn: *net.Connection, data: []const u8, tok: *const sync.CancelToken) usize!io.IoErr {
+  if conn == nil || !conn.active { fail .InvalidInput }
+  if tok != nil && sync.is_cancelled(tok) { fail .Interrupted }
+  if data.len == 0 { return 0 }
+  total: usize = 0
+  for total < data.len {
+    if tok != nil && sync.is_cancelled(tok) { fail .Interrupted }
+    n := socket.send(conn.descriptor, data[total..], 0) catch err {
+      case err {
+        .WouldBlock => {
+          if !in_scheduler() {
+            if total > 0 { return total }
+            fail .WouldBlock
+          }
+          _ = try wait_io_cancel(#cast(i32, conn.descriptor), Writable, tok)
+          continue
+        }
+        _ => { fail err }
+      }
+    }
+    if n == 0 {
+      if total > 0 { return total }
+      fail .System(-32)
+    }
+    total += n
+  }
+  return total
+}

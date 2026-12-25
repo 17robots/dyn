@@ -55,3 +55,23 @@ pub fn current(timer: *const SysTick) u32 {
 pub fn elapsed(timer: *const SysTick) bool {
   return (mmio.load_u32(timer.base) & 0x10000) != 0
 }
+
+// Wrap-safe elapsed tick count from start to now for free-running 32-bit counters.
+pub fn elapsed_u32(start, now: u32) u32 {
+  return #wrapping(now - start)
+}
+
+// Wrap-safe elapsed tick count from start to now for free-running 64-bit counters.
+pub fn elapsed_u64(start, now: u64) u64 {
+  return #wrapping(now - start)
+}
+
+// True when now has reached or passed deadline (wrap-safe within half the 32-bit range).
+pub fn deadline_reached_u32(now, deadline: u32) bool {
+  return #bitcast(i32, #wrapping(now - deadline)) >= 0
+}
+
+// True when now has reached or passed deadline (wrap-safe within half the 64-bit range).
+pub fn deadline_reached_u64(now, deadline: u64) bool {
+  return #bitcast(i64, #wrapping(now - deadline)) >= 0
+}

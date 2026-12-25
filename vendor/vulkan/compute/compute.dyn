@@ -28,6 +28,10 @@ const CommandPoolResetBuffer: u32 = 0x2
 const OneTimeSubmit: u32 = 0x1
 const WholeSize: u64 = 0xffffffffffffffff
 const Api10: u32 = 0x400000
+const DeviceTypeIntegrated: u32 = 1
+const DeviceTypeDiscrete: u32 = 2
+const DeviceTypeVirtual: u32 = 3
+const DeviceTypeCpu: u32 = 4
 
 struct ApplicationInfo {
   kind: u32,
@@ -255,6 +259,12 @@ struct FenceInfo {
   flags: u32,
 }
 
+struct PushConstantRange {
+  stages: u32,
+  offset: u32,
+  size: u32,
+}
+
 #assert(#sizeof(ApplicationInfo) == 48)
 #assert(#sizeof(InstanceInfo) == 64)
 #assert(#sizeof(QueueFamily) == 24)
@@ -279,6 +289,7 @@ struct FenceInfo {
 #assert(#sizeof(BeginInfo) == 32)
 #assert(#sizeof(SubmitInfo) == 72)
 #assert(#sizeof(FenceInfo) == 24)
+#assert(#sizeof(PushConstantRange) == 12)
 
 extern fn create_instance "vkCreateInstance"(info: *const InstanceInfo, allocator: rawptr, instance: *rawptr) i32
 extern fn destroy_instance "vkDestroyInstance"(instance: rawptr, allocator: rawptr)
@@ -329,6 +340,8 @@ extern fn wait_fences "vkWaitForFences"(device: rawptr, count: u32, fences: *con
 extern fn bind_pipeline "vkCmdBindPipeline"(commands: rawptr, point: u32, pipeline: u64)
 extern fn bind_sets "vkCmdBindDescriptorSets"(commands: rawptr, point: u32, layout: u64, first: u32, count: u32,
   sets: *const u64, dynamic_count: u32, dynamic: rawptr)
+extern fn push_constants "vkCmdPushConstants"(commands: rawptr, layout: u64, stages: u32, offset: u32, size: u32,
+  values: rawptr)
 extern fn dispatch_native "vkCmdDispatch"(commands: rawptr, x: u32, y: u32, z: u32)
 extern fn queue_submit "vkQueueSubmit"(queue: rawptr, count: u32, info: *const SubmitInfo, fence: u64) i32
 extern fn queue_wait "vkQueueWaitIdle"(queue: rawptr) i32
@@ -375,9 +388,15 @@ fn check(code: i32) !io.IoErr {
   if code != Success { fail .Library(#cast(isize, code)) }
 }
 
-// Opens the first device with a compute queue. On failure everything made
-// so far is destroyed.
-pub fn open(gpu: *Gpu) !io.IoErr {
+fn device_rank(kind: u32) u32 {
+  if kind == DeviceTypeDiscrete { return 5 }
+  if kind == DeviceTypeIntegrated { return 4 }
+  if kind == DeviceTypeVirtual { return 3 }
+  if kind == DeviceTypeCpu { return 1 }
+  return 2
+}
+
+fn open_device(gpu: *Gpu, prefer_discrete: bool) !io.IoErr {
   gpu.* = Gpu{}
   label := "dyn\0"
   application := ApplicationInfo{ name: &label[0], engine: &label[0], api_version: Api10 }
@@ -391,18 +410,34 @@ pub fn open(gpu: *Gpu) !io.IoErr {
     fail .Library(#cast(isize, code))
   }
   found := false
+  best_rank: u32 = 0
   for i in 0..count {
-    if found { break }
     families: [16]QueueFamily
     family_count: u32 = 16
     queue_families(devices[i], &family_count, &families[0])
+    compute_family: u32 = 0xffffffff
     for k in 0..family_count {
       if (families[k].flags & QueueCompute) != 0 {
-        gpu.physical = devices[i]
-        gpu.family = #cast(u32, k)
-        found = true
+        compute_family = #cast(u32, k)
         break
       }
+    }
+    if compute_family == 0xffffffff { continue }
+    if !prefer_discrete {
+      gpu.physical = devices[i]
+      gpu.family = compute_family
+      found = true
+      break
+    }
+    props: [824]u8
+    device_properties(devices[i], &props[0])
+    kind := #cast(*const u32, &props[16]).*
+    rank := device_rank(kind)
+    if !found || rank > best_rank {
+      gpu.physical = devices[i]
+      gpu.family = compute_family
+      best_rank = rank
+      found = true
     }
   }
   if !found {
@@ -438,6 +473,21 @@ pub fn open(gpu: *Gpu) !io.IoErr {
     close(gpu)
     fail .Library(#cast(isize, code))
   }
+}
+
+// Opens the first device with a compute queue. On failure everything made
+// so far is destroyed.
+pub fn open(gpu: *Gpu) !io.IoErr {
+  try open_device(gpu, false)
+}
+
+// Opens a compute device by value. When prefer_discrete is true, prefers a
+// discrete GPU (VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) when available and falls
+// back to integrated, virtual, other, or CPU devices.
+pub fn open_preferred(prefer_discrete: bool) Gpu!io.IoErr {
+  gpu := Gpu{}
+  try open_device(&gpu, prefer_discrete)
+  return gpu
 }
 
 // The device's name (VkPhysicalDeviceProperties.deviceName).
@@ -617,21 +667,119 @@ pub fn dispatch(gpu: *Gpu, kernel: *const Kernel, x: u32, y: u32, z: u32) !io.Io
   try check(code)
 }
 
-pub fn destroy_kernel(gpu: *Gpu, kernel: *Kernel) {
+fn destroy_kernel_device(device: rawptr, kernel: *Kernel) {
   if kernel.pool != 0 {
-    destroy_pool(gpu.device, kernel.pool, nil)
+    destroy_pool(device, kernel.pool, nil)
   }
   if kernel.pipeline != 0 {
-    destroy_pipeline(gpu.device, kernel.pipeline, nil)
+    destroy_pipeline(device, kernel.pipeline, nil)
   }
   if kernel.layout != 0 {
-    destroy_pipeline_layout(gpu.device, kernel.layout, nil)
+    destroy_pipeline_layout(device, kernel.layout, nil)
   }
   if kernel.set_layout != 0 {
-    destroy_set_layout(gpu.device, kernel.set_layout, nil)
+    destroy_set_layout(device, kernel.set_layout, nil)
   }
   if kernel.module != 0 {
-    destroy_shader(gpu.device, kernel.module, nil)
+    destroy_shader(device, kernel.module, nil)
   }
   kernel.* = Kernel{}
+}
+
+// A compute pipeline from SPIR-V words with binding_count storage buffer
+// bindings (bound per dispatch via dispatch_push) and push_bytes of compute
+// push constants (must be a multiple of 4).
+pub fn kernel_push(gpu: *const Gpu, spirv: []const u32, binding_count: u32, push_bytes: u32) Kernel!io.IoErr {
+  if spirv.len == 0 || binding_count == 0 || binding_count > #cast(u32, MaxBindings) || (push_bytes & 3) != 0 {
+    fail .InvalidInput
+  }
+  result := Kernel{}
+  shader := ShaderInfo{ kind: 16, size: spirv.len * 4, code: &spirv[0] }
+  try check(create_shader(gpu.device, &shader, nil, &result.module))
+  bindings: [8]LayoutBinding
+  for i in 0..binding_count {
+    bindings[i] = LayoutBinding{ binding: #cast(u32, i), descriptor: DescriptorStorageBuffer, count: 1,
+      stages: StageCompute }
+  }
+  set_info := SetLayoutInfo{ kind: 32, count: binding_count, bindings: &bindings[0] }
+  code := create_set_layout(gpu.device, &set_info, nil, &result.set_layout)
+  if code == Success {
+    push_range := PushConstantRange{ stages: StageCompute, offset: 0, size: push_bytes }
+    range_count: u32 = 0
+    ranges: rawptr = nil
+    if push_bytes > 0 {
+      range_count = 1
+      ranges = #cast(rawptr, &push_range)
+    }
+    layout_info := PipelineLayoutInfo{ kind: 30, set_count: 1, sets: &result.set_layout,
+      range_count: range_count, ranges: ranges }
+    code = create_pipeline_layout(gpu.device, &layout_info, nil, &result.layout)
+  }
+  if code == Success {
+    entry := "main\0"
+    stage := StageInfo{ kind: 18, stage: StageCompute, module: result.module, entry: &entry[0] }
+    compute := ComputeInfo{ kind: 29, stage: stage, layout: result.layout, base_index: -1 }
+    code = create_compute(gpu.device, 0, 1, &compute, nil, &result.pipeline)
+  }
+  if code == Success {
+    size := PoolSize{ descriptor: DescriptorStorageBuffer, count: binding_count }
+    pool := PoolInfo{ kind: 33, max_sets: 1, size_count: 1, sizes: &size }
+    code = create_pool(gpu.device, &pool, nil, &result.pool)
+  }
+  if code == Success {
+    allocate := SetAllocateInfo{ kind: 34, pool: result.pool, count: 1, layouts: &result.set_layout }
+    code = allocate_sets(gpu.device, &allocate, &result.set)
+  }
+  if code != Success {
+    destroy_kernel_device(gpu.device, &result)
+    fail .Library(#cast(isize, code))
+  }
+  return result
+}
+
+// Updates descriptor bindings for buffers, pushes push_data bytes into compute
+// push constants, dispatches gx * gy * gz workgroups, and waits for completion.
+pub fn dispatch_push(gpu: *const Gpu, k: *const Kernel, buffers: []const Buffer, push_data: []const u8, gx, gy, gz: u32) !io.IoErr {
+  if buffers.len == 0 || buffers.len > MaxBindings || (push_data.len & 3) != 0 {
+    fail .InvalidInput
+  }
+  infos: [8]DescriptorBuffer
+  writes: [8]WriteSet
+  for i in 0..buffers.len {
+    infos[i] = DescriptorBuffer{ buffer: buffers[i].buffer, range: WholeSize }
+    writes[i] = WriteSet{ kind: 35, set: k.set, binding: #cast(u32, i), count: 1,
+      descriptor: DescriptorStorageBuffer, buffers: &infos[i] }
+  }
+  update_sets(gpu.device, #cast(u32, buffers.len), &writes[0], 0, nil)
+  commands := gpu.command
+  fence := gpu.fence
+  code := reset_commands(commands, 0)
+  if code == Success {
+    code = reset_fences(gpu.device, 1, &fence)
+  }
+  begin := BeginInfo{ kind: 42, flags: OneTimeSubmit }
+  if code == Success {
+    code = begin_commands(commands, &begin)
+  }
+  if code == Success {
+    bind_pipeline(commands, BindPointCompute, k.pipeline)
+    bind_sets(commands, BindPointCompute, k.layout, 0, 1, &k.set, 0, nil)
+    if push_data.len > 0 {
+      push_constants(commands, k.layout, StageCompute, 0, #cast(u32, push_data.len), #cast(rawptr, &push_data[0]))
+    }
+    dispatch_native(commands, gx, gy, gz)
+    code = end_commands(commands)
+  }
+  if code == Success {
+    submit := SubmitInfo{ kind: 4, command_count: 1, commands: &commands }
+    code = queue_submit(gpu.queue, 1, &submit, fence)
+  }
+  if code == Success {
+    code = wait_fences(gpu.device, 1, &fence, 1, WholeSize)
+  }
+  try check(code)
+}
+
+pub fn destroy_kernel(gpu: *Gpu, kernel: *Kernel) {
+  destroy_kernel_device(gpu.device, kernel)
 }

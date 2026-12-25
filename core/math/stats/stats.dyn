@@ -1,0 +1,199 @@
+// Pure-Dyn descriptive statistics, numerically stable online Welford
+// variance accumulation, and ordinary least-squares linear regression.
+// Zero allocation; operates directly on caller-owned slices.
+
+use math "core/math"
+
+pub struct RangeF64 {
+  min: f64,
+  max: f64,
+}
+
+pub struct Welford {
+  count: u64,
+  mean: f64,
+  m2: f64,
+}
+
+pub struct LinearFit {
+  slope: f64,
+  intercept: f64,
+  r2: f64,
+}
+
+pub fn mean(xs: []const f64) f64 {
+  if xs.len == 0 { return 0.0 }
+  sum: f64 = 0.0
+  for x in xs {
+    sum += x
+  }
+  return sum / #cast(f64, xs.len)
+}
+
+// Sample variance with Bessel's correction (divides by n - 1).
+// Uses Welford's single-pass algorithm for numerical stability.
+pub fn variance(xs: []const f64) f64 {
+  if xs.len < 2 { return 0.0 }
+  w := Welford{}
+  for x in xs {
+    welford_push(&w, x)
+  }
+  return welford_variance(&w)
+}
+
+// Population variance (divides by n).
+pub fn variance_pop(xs: []const f64) f64 {
+  if xs.len == 0 { return 0.0 }
+  w := Welford{}
+  for x in xs {
+    welford_push(&w, x)
+  }
+  return w.m2 / #cast(f64, w.count)
+}
+
+// Sample standard deviation (square root of sample variance).
+pub fn stddev(xs: []const f64) f64 {
+  return math.sqrt(variance(xs))
+}
+
+// Sample covariance (divides by n - 1). Panics if slice lengths differ.
+pub fn covariance(xs, ys: []const f64) f64 {
+  if xs.len != ys.len {
+    #panic("stats.covariance: slice lengths must match")
+  }
+  if xs.len < 2 { return 0.0 }
+  mx := mean(xs)
+  my := mean(ys)
+  acc: f64 = 0.0
+  for i in 0..xs.len {
+    acc += (xs[i] - mx) * (ys[i] - my)
+  }
+  return acc / #cast(f64, xs.len - 1)
+}
+
+// Pearson correlation coefficient in [-1, 1]. Returns 0.0 if either series has
+// zero variance or fewer than 2 samples. Panics if slice lengths differ.
+pub fn correlation(xs, ys: []const f64) f64 {
+  if xs.len != ys.len {
+    #panic("stats.correlation: slice lengths must match")
+  }
+  if xs.len < 2 { return 0.0 }
+  mx := mean(xs)
+  my := mean(ys)
+  sxx: f64 = 0.0
+  syy: f64 = 0.0
+  sxy: f64 = 0.0
+  for i in 0..xs.len {
+    dx := xs[i] - mx
+    dy := ys[i] - my
+    sxx += dx * dx
+    syy += dy * dy
+    sxy += dx * dy
+  }
+  denom := math.sqrt(sxx * syy)
+  if denom == 0.0 { return 0.0 }
+  r := sxy / denom
+  if r > 1.0 { return 1.0 }
+  if r < -1.0 { return -1.0 }
+  return r
+}
+
+pub fn min_max(xs: []const f64) RangeF64 {
+  if xs.len == 0 { return RangeF64{} }
+  lo := xs[0]
+  hi := xs[0]
+  for i in 1..xs.len {
+    if xs[i] < lo { lo = xs[i] }
+    if xs[i] > hi { hi = xs[i] }
+  }
+  return RangeF64{ min: lo, max: hi }
+}
+
+// Median of a slice already sorted in ascending order.
+pub fn median_sorted(xs: []const f64) f64 {
+  n := xs.len
+  if n == 0 { return 0.0 }
+  mid := n / 2
+  if (n & 1) == 1 { return xs[mid] }
+  return 0.5 * (xs[mid - 1] + xs[mid])
+}
+
+// Linear-interpolated p-th percentile (p in [0, 100]) of a slice already
+// sorted in ascending order.
+pub fn percentile_sorted(xs: []const f64, p: f64) f64 {
+  n := xs.len
+  if n == 0 { return 0.0 }
+  if n == 1 || p <= 0.0 { return xs[0] }
+  if p >= 100.0 { return xs[n - 1] }
+  pos := (p / 100.0) * #cast(f64, n - 1)
+  lo := #cast(usize, math.floor(pos))
+  hi := lo + 1
+  if hi >= n { return xs[n - 1] }
+  frac := pos - #cast(f64, lo)
+  return xs[lo] + frac * (xs[hi] - xs[lo])
+}
+
+pub fn welford_push(w: *Welford, x: f64) {
+  w.count += 1
+  delta := x - w.mean
+  w.mean += delta / #cast(f64, w.count)
+  delta2 := x - w.mean
+  w.m2 += delta * delta2
+}
+
+// Sample variance from a Welford accumulator (0.0 when count < 2).
+pub fn welford_variance(w: *const Welford) f64 {
+  if w.count < 2 { return 0.0 }
+  return w.m2 / #cast(f64, w.count - 1)
+}
+
+// Sample standard deviation from a Welford accumulator.
+pub fn welford_stddev(w: *const Welford) f64 {
+  return math.sqrt(welford_variance(w))
+}
+
+// Merges two independent Welford accumulators (Chan's parallel algorithm).
+pub fn welford_merge(a, b: Welford) Welford {
+  if a.count == 0 { return b }
+  if b.count == 0 { return a }
+  count := a.count + b.count
+  na := #cast(f64, a.count)
+  nb := #cast(f64, b.count)
+  n := #cast(f64, count)
+  delta := b.mean - a.mean
+  merged_mean := a.mean + delta * (nb / n)
+  merged_m2 := a.m2 + b.m2 + delta * delta * ((na * nb) / n)
+  return Welford{ count: count, mean: merged_mean, m2: merged_m2 }
+}
+
+// Ordinary least-squares simple linear regression: y = slope * x + intercept.
+// Panics if slice lengths differ.
+pub fn linear_regression(xs, ys: []const f64) LinearFit {
+  if xs.len != ys.len {
+    #panic("stats.linear_regression: slice lengths must match")
+  }
+  if xs.len == 0 { return LinearFit{} }
+  mx := mean(xs)
+  my := mean(ys)
+  if xs.len < 2 { return LinearFit{ slope: 0.0, intercept: my, r2: 0.0 } }
+  sxx: f64 = 0.0
+  syy: f64 = 0.0
+  sxy: f64 = 0.0
+  for i in 0..xs.len {
+    dx := xs[i] - mx
+    dy := ys[i] - my
+    sxx += dx * dx
+    syy += dy * dy
+    sxy += dx * dy
+  }
+  if sxx == 0.0 { return LinearFit{ slope: 0.0, intercept: my, r2: 0.0 } }
+  slope := sxy / sxx
+  intercept := my - slope * mx
+  r2: f64 = 1.0
+  if syy > 0.0 {
+    r2 = (sxy * sxy) / (sxx * syy)
+    if r2 > 1.0 { r2 = 1.0 }
+    if r2 < 0.0 { r2 = 0.0 }
+  }
+  return LinearFit{ slope: slope, intercept: intercept, r2: r2 }
+}

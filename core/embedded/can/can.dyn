@@ -1,0 +1,166 @@
+// Pure-Dyn CAN 2.0 / CAN-FD frame types, DLC conversion, and DBC bit-level
+// signal codecs (Intel little-endian and Motorola big-endian).
+
+// Classic CAN 2.0 frame (up to 8 payload bytes).
+pub struct Frame {
+  id: u32,
+  extended: bool,
+  rtr: bool,
+  len: u8,
+  data: [8]u8,
+}
+
+// CAN-FD frame (up to 64 payload bytes, bit-rate switch and error state flags).
+pub struct FdFrame {
+  id: u32,
+  extended: bool,
+  brs: bool,
+  esi: bool,
+  len: u8,
+  data: [64]u8,
+}
+
+// Converts a CAN / CAN-FD Data Length Code (0..15) to payload byte length (0..64).
+pub fn dlc_to_len(dlc: u8) u8 {
+  if dlc <= 8 { return dlc }
+  case dlc {
+    9 => { return 12 }
+    10 => { return 16 }
+    11 => { return 20 }
+    12 => { return 24 }
+    13 => { return 32 }
+    14 => { return 48 }
+    _ => { return 64 }
+  }
+}
+
+// Converts a payload byte length (0..64) to the smallest CAN-FD DLC (0..15) that holds it.
+pub fn len_to_dlc(len: u8) u8 {
+  if len <= 8 { return len }
+  if len <= 12 { return 9 }
+  if len <= 16 { return 10 }
+  if len <= 20 { return 11 }
+  if len <= 24 { return 12 }
+  if len <= 32 { return 13 }
+  if len <= 48 { return 14 }
+  return 15
+}
+
+// Packs the lowest bit_len bits of value into data at Intel (little-endian) DBC
+// bit offset start_bit (bit 0 = LSB of data[0]).
+pub fn pack_u64_le(data: []u8, start_bit: u16, bit_len: u8, value: u64) {
+  if bit_len == 0 { return }
+  n := bit_len
+  if n > 64 { n = 64 }
+  for k in 0..#cast(usize, n) {
+    pos := start_bit + k
+    byte_idx := pos >> 3
+    if byte_idx >= data.len { break }
+    bit_mask := #cast(u8, 1) << #cast(u8, pos & 7)
+    if ((value >> #cast(u64, k)) & 1) != 0 {
+      data[byte_idx] |= bit_mask
+    } else {
+      data[byte_idx] &= ~bit_mask
+    }
+  }
+}
+
+// Unpacks an unsigned bit_len-bit Intel (little-endian) DBC signal starting at start_bit.
+pub fn unpack_u64_le(data: []const u8, start_bit: u16, bit_len: u8) u64 {
+  if bit_len == 0 { return 0 }
+  n := bit_len
+  if n > 64 { n = 64 }
+  result: u64 = 0
+  for k in 0..#cast(usize, n) {
+    pos := start_bit + k
+    byte_idx := pos >> 3
+    if byte_idx >= data.len { break }
+    bit := #cast(u64, (data[byte_idx] >> #cast(u8, pos & 7)) & 1)
+    result |= bit << #cast(u64, k)
+  }
+  return result
+}
+
+fn sign_extend(raw: u64, bit_len: u8) i64 {
+  if bit_len == 0 { return 0 }
+  if bit_len >= 64 { return #bitcast(i64, raw) }
+  sign_bit := #cast(u64, 1) << #cast(u64, bit_len - 1)
+  if (raw & sign_bit) != 0 {
+    mask := ~((#cast(u64, 1) << #cast(u64, bit_len)) - 1)
+    return #bitcast(i64, raw | mask)
+  }
+  return #bitcast(i64, raw)
+}
+
+// Packs a signed two's-complement bit_len-bit Intel (little-endian) DBC signal.
+pub fn pack_i64_le(data: []u8, start_bit: u16, bit_len: u8, value: i64) {
+  pack_u64_le(data, start_bit, bit_len, #bitcast(u64, value))
+}
+
+// Unpacks a signed two's-complement bit_len-bit Intel (little-endian) DBC signal.
+pub fn unpack_i64_le(data: []const u8, start_bit: u16, bit_len: u8) i64 {
+  raw := unpack_u64_le(data, start_bit, bit_len)
+  return sign_extend(raw, bit_len)
+}
+
+// Packs an unsigned bit_len-bit Motorola (big-endian) DBC signal where start_bit
+// is the MSB position (Vector DBC sawtooth numbering: bit 7 is MSB of byte 0,
+// descending through bit 0, then wrapping to bit 7 of byte 1).
+pub fn pack_u64_be(data: []u8, start_bit: u16, bit_len: u8, value: u64) {
+  if bit_len == 0 { return }
+  n := bit_len
+  if n > 64 { n = 64 }
+  byte_idx := #cast(usize, start_bit) >> 3
+  bit_in_byte := #cast(u8, start_bit & 7)
+  for i in 0..#cast(usize, n) {
+    if byte_idx >= data.len { break }
+    val_bit := #cast(u64, #cast(usize, n) - 1 - i)
+    bit_mask := #cast(u8, 1) << bit_in_byte
+    if ((value >> val_bit) & 1) != 0 {
+      data[byte_idx] |= bit_mask
+    } else {
+      data[byte_idx] &= ~bit_mask
+    }
+    if bit_in_byte == 0 {
+      byte_idx += 1
+      bit_in_byte = 7
+    } else {
+      bit_in_byte -= 1
+    }
+  }
+}
+
+// Unpacks an unsigned bit_len-bit Motorola (big-endian) DBC signal where start_bit
+// is the MSB position in Vector DBC sawtooth numbering.
+pub fn unpack_u64_be(data: []const u8, start_bit: u16, bit_len: u8) u64 {
+  if bit_len == 0 { return 0 }
+  n := bit_len
+  if n > 64 { n = 64 }
+  result: u64 = 0
+  byte_idx := #cast(usize, start_bit) >> 3
+  bit_in_byte := #cast(u8, start_bit & 7)
+  for i in 0..#cast(usize, n) {
+    if byte_idx >= data.len { break }
+    val_bit := #cast(u64, #cast(usize, n) - 1 - i)
+    bit := #cast(u64, (data[byte_idx] >> bit_in_byte) & 1)
+    result |= bit << val_bit
+    if bit_in_byte == 0 {
+      byte_idx += 1
+      bit_in_byte = 7
+    } else {
+      bit_in_byte -= 1
+    }
+  }
+  return result
+}
+
+// Packs a signed two's-complement bit_len-bit Motorola (big-endian) DBC signal.
+pub fn pack_i64_be(data: []u8, start_bit: u16, bit_len: u8, value: i64) {
+  pack_u64_be(data, start_bit, bit_len, #bitcast(u64, value))
+}
+
+// Unpacks a signed two's-complement bit_len-bit Motorola (big-endian) DBC signal.
+pub fn unpack_i64_be(data: []const u8, start_bit: u16, bit_len: u8) i64 {
+  raw := unpack_u64_be(data, start_bit, bit_len)
+  return sign_extend(raw, bit_len)
+}

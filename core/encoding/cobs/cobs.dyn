@@ -1,0 +1,135 @@
+// Zero-allocation Consistent Overhead Byte Stuffing (COBS) wire framing for
+// UART, CAN, SPI, and serial packet streams. Encoded frames contain no 0x00
+// bytes so 0x00 serves as an unambiguous packet delimiter.
+
+use io "core/io"
+use parse "core/parse"
+
+// Maximum encoded byte length for an input payload of input_len bytes
+// (excluding the trailing 0x00 wire delimiter).
+pub fn max_encoded_len(input_len: usize) usize {
+  if input_len == 0 { return 1 }
+  return input_len + (input_len - 1) / 254 + 1
+}
+
+// Encodes src into dst using COBS (without appending a trailing 0x00 delimiter).
+// Returns the number of bytes written to dst, or fails with io.IoErr.Capacity.
+pub fn encode_to(dst: []u8, src: []const u8) usize!io.IoErr {
+  if src.len == 0 {
+    if dst.len < 1 { fail .Capacity }
+    dst[0] = 1
+    return 1
+  }
+  if dst.len < 1 { fail .Capacity }
+
+  code_idx: usize = 0
+  write_idx: usize = 1
+  code: u8 = 1
+
+  for i in 0..src.len {
+    b := src[i]
+    if b == 0 {
+      dst[code_idx] = code
+      code_idx = write_idx
+      if code_idx >= dst.len { fail .Capacity }
+      write_idx += 1
+      code = 1
+    } else {
+      if write_idx >= dst.len { fail .Capacity }
+      dst[write_idx] = b
+      write_idx += 1
+      code += 1
+      if code == 0xff {
+        dst[code_idx] = code
+        if i + 1 < src.len {
+          code_idx = write_idx
+          if code_idx >= dst.len { fail .Capacity }
+          write_idx += 1
+          code = 1
+        }
+      }
+    }
+  }
+
+  if code != 0xff {
+    dst[code_idx] = code
+  }
+  return write_idx
+}
+
+// Decodes a COBS-encoded frame from src (without trailing 0x00 delimiter) into dst.
+// Returns decoded byte count, or fails with parse.ParseErr (.Invalid on malformed
+// frame or embedded 0x00, .TooLarge if dst is too small).
+pub fn decode_to(dst: []u8, src: []const u8) usize!parse.ParseErr {
+  if src.len == 0 { fail .Invalid(0) }
+
+  read_idx: usize = 0
+  write_idx: usize = 0
+
+  for read_idx < src.len {
+    code := src[read_idx]
+    if code == 0 { fail .Invalid(read_idx) }
+    code_pos := read_idx
+    read_idx += 1
+    count := #cast(usize, code - 1)
+    if count > src.len - read_idx { fail .Invalid(code_pos) }
+
+    for j in 0..count {
+      b := src[read_idx + j]
+      if b == 0 { fail .Invalid(read_idx + j) }
+      if write_idx >= dst.len { fail .TooLarge(read_idx + j) }
+      dst[write_idx] = b
+      write_idx += 1
+    }
+    read_idx += count
+
+    if code < 0xff && read_idx < src.len {
+      if write_idx >= dst.len { fail .TooLarge(read_idx) }
+      dst[write_idx] = 0
+      write_idx += 1
+    }
+  }
+
+  return write_idx
+}
+
+// Streaming COBS frame accumulator over caller-owned scratch storage.
+// Feed incoming wire bytes to feed_byte; when it returns true (on 0x00 delimiter),
+// call take_frame_to to decode the completed frame and reset for the next one.
+pub struct FrameDecoder {
+  buf: []u8,
+  len: usize,
+  overflowed: bool,
+}
+
+pub fn frame_decoder(buf: []u8) FrameDecoder {
+  return FrameDecoder{ buf: buf, len: 0, overflowed: false }
+}
+
+pub fn reset(d: *FrameDecoder) {
+  d.len = 0
+  d.overflowed = false
+}
+
+// Feeds one byte from the wire stream. Returns true when a 0x00 delimiter
+// terminates a received frame; leading or repeated 0x00 sync bytes return false.
+pub fn feed_byte(d: *FrameDecoder, b: u8) bool {
+  if b == 0 { return d.len > 0 || d.overflowed }
+  if d.len < d.buf.len {
+    d.buf[d.len] = b
+    d.len += 1
+  } else {
+    d.overflowed = true
+  }
+  return false
+}
+
+// Decodes the accumulated frame into dst and resets the decoder for the next frame.
+pub fn take_frame_to(d: *FrameDecoder, dst: []u8) usize!parse.ParseErr {
+  frame_len := d.len
+  was_overflowed := d.overflowed
+  d.len = 0
+  d.overflowed = false
+  if was_overflowed { fail .TooLarge(frame_len) }
+  return try decode_to(dst, d.buf[..frame_len])
+}

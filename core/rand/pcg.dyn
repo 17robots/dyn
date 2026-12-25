@@ -1,0 +1,110 @@
+// Modern full-64-bit PCG-RXS-M-XS-64 PRNG with SplitMix64 seeding, continuous
+// distributions (uniform, normal, exponential, Bernoulli), and Fisher-Yates
+// slice shuffling. Not suitable for cryptography.
+
+use math "core/math"
+
+const PcgMultiplier: u64 = 6364136223846793005
+const PcgDefaultInc: u64 = 0xda3e39cb94b95bdb
+const PcgOutputMul: u64 = 12605985483714917081
+
+pub struct Pcg64 {
+  state: u64,
+  inc: u64,
+}
+
+fn splitmix64(x: *u64) u64 {
+  x.* = #wrapping(x.* + 0x9e3779b97f4a7c15)
+  z := x.*
+  z = #wrapping((z ^ (z >> 30)) * 0xbf58476d1ce4e5b9)
+  z = #wrapping((z ^ (z >> 27)) * 0x94d049bb133111eb)
+  return z ^ (z >> 31)
+}
+
+pub fn pcg64(seed: u64) Pcg64 {
+  sm := seed
+  init_state := splitmix64(&sm)
+  init_inc := splitmix64(&sm) | 1
+  s := Pcg64{ state: 0, inc: init_inc }
+  _ = pcg_u64(&s)
+  s.state = #wrapping(s.state + init_state)
+  _ = pcg_u64(&s)
+  return s
+}
+
+pub fn pcg_u64(s: *Pcg64) u64 {
+  if s.inc == 0 {
+    s.inc = PcgDefaultInc
+  }
+  old := s.state
+  inc := s.inc | 1
+  s.state = #wrapping(#wrapping(old * PcgMultiplier) + inc)
+  shift := #cast(u32, (old >> 59) + 5)
+  word := #wrapping((old ^ (old >> shift)) * PcgOutputMul)
+  return word ^ (word >> 43)
+}
+
+pub fn pcg_u32(s: *Pcg64) u32 {
+  return pcg_u64(s) >> 32
+}
+
+// Uniform f32 in [0.0, 1.0) with 24 bits of mantissa entropy.
+pub fn pcg_f32(s: *Pcg64) f32 {
+  return #cast(f32, pcg_u64(s) >> 40) * (1.0 / 16777216.0)
+}
+
+// Uniform f64 in [0.0, 1.0) with 53 bits of mantissa entropy.
+pub fn pcg_f64(s: *Pcg64) f64 {
+  return #cast(f64, pcg_u64(s) >> 11) * (1.0 / 9007199254740992.0)
+}
+
+// Uniform f64 in [lo, hi).
+pub fn pcg_range_f64(s: *Pcg64, lo, hi: f64) f64 {
+  return lo + pcg_f64(s) * (hi - lo)
+}
+
+// Normal (Gaussian) variate via Box-Muller transform.
+pub fn pcg_normal(s: *Pcg64, mean, stddev: f64) f64 {
+  // u1 strictly in (0, 1) so log(u1) is always finite.
+  u1 := (#cast(f64, pcg_u64(s) >> 11) + 0.5) * (1.0 / 9007199254740992.0)
+  u2 := pcg_f64(s)
+  z := math.sqrt(-2.0 * math.log(u1)) * math.cos(math.Tau * u2)
+  return mean + stddev * z
+}
+
+// Exponential variate with rate parameter lambda > 0.
+pub fn pcg_exponential(s: *Pcg64, lambda: f64) f64 {
+  if lambda <= 0.0 {
+    #panic("rand.pcg_exponential: lambda must be positive")
+  }
+  u := 1.0 - pcg_f64(s)
+  return -math.log(u) / lambda
+}
+
+// Bernoulli trial returning true with probability p.
+pub fn pcg_bernoulli(s: *Pcg64, p: f64) bool {
+  return pcg_f64(s) < p
+}
+
+fn pcg_below_usize(s: *Pcg64, limit: usize) usize {
+  bound := #cast(u64, limit)
+  threshold := #wrapping(0 - bound) % bound
+  r := pcg_u64(s)
+  for r < threshold {
+    r = pcg_u64(s)
+  }
+  return #cast(usize, r % bound)
+}
+
+// In-place unbiased Fisher-Yates shuffle.
+pub fn shuffle<T>(s: *Pcg64, xs: []T) {
+  if xs.len <= 1 { return }
+  i := xs.len - 1
+  for i > 0 {
+    j := pcg_below_usize(s, i + 1)
+    tmp := xs[i]
+    xs[i] = xs[j]
+    xs[j] = tmp
+    i -= 1
+  }
+}

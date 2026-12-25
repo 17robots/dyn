@@ -22,7 +22,7 @@ pub fn mul32(a, b: Complex32) Complex32 {
   return Complex32{ re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re }
 }
 pub fn div32(a, b: Complex32) Complex32 {
-  c := div(c64(#cast(f64, a.re), #cast(f64, a.im)), c64(#cast(f64, b.re), #cast(f64, b.im)))
+  c := div(c64(a.re, a.im), c64(b.re, b.im))
   return Complex32{ re: #cast(f32, c.re), im: #cast(f32, c.im) }
 }
 pub fn scale32(a: Complex32, s: f32) Complex32 { return Complex32{ re: a.re * s, im: a.im * s } }
@@ -33,16 +33,16 @@ pub fn abs32(a: Complex32) f32 {
   return #cast(f32, math.sqrt(r * r + i * i))
 }
 pub fn arg32(a: Complex32) f32 {
-  return #cast(f32, math.atan2(#cast(f64, a.im), #cast(f64, a.re)))
+  return math.atan2(a.im, a.re)
 }
 pub fn from_polar32(r, theta: f32) Complex32 {
-  t := #cast(f64, theta)
-  rr := #cast(f64, r)
+  t: f64 = theta
+  rr: f64 = r
   return Complex32{ re: #cast(f32, rr * math.cos(t)), im: #cast(f32, rr * math.sin(t)) }
 }
 pub fn exp32(a: Complex32) Complex32 {
-  er := math.exp(#cast(f64, a.re))
-  t := #cast(f64, a.im)
+  er := math.exp(a.re)
+  t: f64 = a.im
   return Complex32{ re: #cast(f32, er * math.cos(t)), im: #cast(f32, er * math.sin(t)) }
 }
 

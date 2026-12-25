@@ -9,11 +9,30 @@ pub fn run(statement: *Statement, values: ...any) !io.IoErr {
   try run_list(statement, values)
 }
 
+fn step_recorded(statement: *Statement) State!io.IoErr {
+  if statement == nil || statement.handle == nil {
+    record_error_detail(InvalidArgument, InvalidArgument, -1, "sqlite.step")
+    fail .InvalidInput
+  }
+  return step(statement) catch err {
+    db := sqlite_db_handle(statement.handle)
+    ext := statement.code
+    if db != nil {
+      db_ext := sqlite_extended_errcode(db)
+      if db_ext != 0 { ext = db_ext }
+    }
+    primary := ext
+    if ext >= 0 { primary = ext & 255 }
+    record_error_detail(primary, ext, -1, "sqlite.step")
+    fail err
+  }
+}
+
 fn run_list(statement: *Statement, values: []const any) !io.IoErr {
   done(statement)
   defer done(statement)
   try bind_list(statement, values)
-  for try step(statement) == .Row {}
+  for try step_recorded(statement) == .Row {}
 }
 
 // Binds values and steps to the first row: true when a row is ready for the
@@ -25,7 +44,7 @@ pub fn first(statement: *Statement, values: ...any) bool!io.IoErr {
 fn first_list(statement: *Statement, values: []const any) bool!io.IoErr {
   done(statement)
   try bind_list(statement, values)
-  return try step(statement) == .Row
+  return try step_recorded(statement) == .Row
 }
 
 // Binds values for a query walked with next: for try sqlite.next(statement) { ... }.
@@ -37,7 +56,7 @@ pub fn query(statement: *Statement, values: ...any) !io.IoErr {
 
 // Steps to the next row; false at the end.
 pub fn next(statement: *Statement) bool!io.IoErr {
-  return try step(statement) == .Row
+  return try step_recorded(statement) == .Row
 }
 
 // Column index of the current row as an integer, converted the way SQLite
@@ -104,8 +123,23 @@ pub fn cached(statements: *Cache, sql: []const u8) *Statement!io.IoErr {
     }
   }
   if statements.count == CacheSize { fail .Capacity }
-  prepared := try prepare(statements.database, sql)
-  if prepared.empty { fail .InvalidInput }
+  prepared := prepare(statements.database, sql) catch err {
+    if statements.database != nil {
+      ext := sqlite_extended_errcode(statements.database)
+      if ext != 0 {
+        record_error_detail(ext & 255, ext, -1, "sqlite.prepare")
+      } else {
+        sqlite_last_detail.op = "sqlite.prepare"
+      }
+    } else {
+      record_error_detail(InvalidArgument, InvalidArgument, -1, "sqlite.prepare")
+    }
+    fail err
+  }
+  if prepared.empty {
+    record_error_detail(InvalidArgument, InvalidArgument, -1, "sqlite.prepare")
+    fail .InvalidInput
+  }
   entry := &statements.entries[statements.count]
   entry.* = CacheEntry{ sql: sql, statement: prepared.statement }
   statements.count += 1
@@ -195,7 +229,8 @@ fn scan_ptr_elem<E>(statement: *const Statement, index: usize, _sample: *E) *E!i
 }
 
 fn scan_field_typed<F>(statement: *const Statement, index: usize, dst: *F) !io.IoErr in region {
-  kind := sqlite_column_type(statement.handle, native_index(index))
+  col_i32 := native_index(index)
+  kind := sqlite_column_type(statement.handle, col_i32)
   if kind == 5 {
     // SQLITE_NULL: set pointer fields to nil; keep T's default value otherwise.
     #if #typeof(F).kind == TypeKind.Pointer {
@@ -206,51 +241,75 @@ fn scan_field_typed<F>(statement: *const Statement, index: usize, dst: *F) !io.I
   #case F {
     str => { dst.* = text_str(statement, index) }
     []const u8 => { dst.* = text(statement, index) }
-    bool => { dst.* = sqlite_column_integer(statement.handle, native_index(index)) != 0 }
-    i64 => { dst.* = sqlite_column_integer(statement.handle, native_index(index)) }
+    bool => { dst.* = sqlite_column_integer(statement.handle, col_i32) != 0 }
+    i64 => { dst.* = sqlite_column_integer(statement.handle, col_i32) }
     i32 => {
-      v := sqlite_column_integer(statement.handle, native_index(index))
-      if v < #cast(i64, #min(i32)) || v > #cast(i64, #max(i32)) { fail .InvalidInput }
+      v := sqlite_column_integer(statement.handle, col_i32)
+      if v < #cast(i64, #min(i32)) || v > #cast(i64, #max(i32)) {
+        record_error_detail(InvalidArgument, InvalidArgument, col_i32, "sqlite.scan")
+        fail .InvalidInput
+      }
       dst.* = #cast(i32, v)
     }
     i16 => {
-      v := sqlite_column_integer(statement.handle, native_index(index))
-      if v < #cast(i64, #min(i16)) || v > #cast(i64, #max(i16)) { fail .InvalidInput }
+      v := sqlite_column_integer(statement.handle, col_i32)
+      if v < #cast(i64, #min(i16)) || v > #cast(i64, #max(i16)) {
+        record_error_detail(InvalidArgument, InvalidArgument, col_i32, "sqlite.scan")
+        fail .InvalidInput
+      }
       dst.* = #cast(i16, v)
     }
     i8 => {
-      v := sqlite_column_integer(statement.handle, native_index(index))
-      if v < #cast(i64, #min(i8)) || v > #cast(i64, #max(i8)) { fail .InvalidInput }
+      v := sqlite_column_integer(statement.handle, col_i32)
+      if v < #cast(i64, #min(i8)) || v > #cast(i64, #max(i8)) {
+        record_error_detail(InvalidArgument, InvalidArgument, col_i32, "sqlite.scan")
+        fail .InvalidInput
+      }
       dst.* = #cast(i8, v)
     }
-    isize => { dst.* = #cast(isize, sqlite_column_integer(statement.handle, native_index(index))) }
+    isize => { dst.* = #cast(isize, sqlite_column_integer(statement.handle, col_i32)) }
     u64 => {
-      v := sqlite_column_integer(statement.handle, native_index(index))
-      if v < 0 { fail .InvalidInput }
+      v := sqlite_column_integer(statement.handle, col_i32)
+      if v < 0 {
+        record_error_detail(InvalidArgument, InvalidArgument, col_i32, "sqlite.scan")
+        fail .InvalidInput
+      }
       dst.* = #cast(u64, v)
     }
     u32 => {
-      v := sqlite_column_integer(statement.handle, native_index(index))
-      if v < 0 || v > #cast(i64, #max(u32)) { fail .InvalidInput }
+      v := sqlite_column_integer(statement.handle, col_i32)
+      if v < 0 || v > #cast(i64, #max(u32)) {
+        record_error_detail(InvalidArgument, InvalidArgument, col_i32, "sqlite.scan")
+        fail .InvalidInput
+      }
       dst.* = #cast(u32, v)
     }
     u16 => {
-      v := sqlite_column_integer(statement.handle, native_index(index))
-      if v < 0 || v > #cast(i64, #max(u16)) { fail .InvalidInput }
+      v := sqlite_column_integer(statement.handle, col_i32)
+      if v < 0 || v > #cast(i64, #max(u16)) {
+        record_error_detail(InvalidArgument, InvalidArgument, col_i32, "sqlite.scan")
+        fail .InvalidInput
+      }
       dst.* = #cast(u16, v)
     }
     u8 => {
-      v := sqlite_column_integer(statement.handle, native_index(index))
-      if v < 0 || v > #cast(i64, #max(u8)) { fail .InvalidInput }
+      v := sqlite_column_integer(statement.handle, col_i32)
+      if v < 0 || v > #cast(i64, #max(u8)) {
+        record_error_detail(InvalidArgument, InvalidArgument, col_i32, "sqlite.scan")
+        fail .InvalidInput
+      }
       dst.* = #cast(u8, v)
     }
     usize => {
-      v := sqlite_column_integer(statement.handle, native_index(index))
-      if v < 0 { fail .InvalidInput }
+      v := sqlite_column_integer(statement.handle, col_i32)
+      if v < 0 {
+        record_error_detail(InvalidArgument, InvalidArgument, col_i32, "sqlite.scan")
+        fail .InvalidInput
+      }
       dst.* = #cast(usize, v)
     }
-    f64 => { dst.* = sqlite_column_float(statement.handle, native_index(index)) }
-    f32 => { dst.* = #cast(f32, sqlite_column_float(statement.handle, native_index(index))) }
+    f64 => { dst.* = sqlite_column_float(statement.handle, col_i32) }
+    f32 => { dst.* = #cast(f32, sqlite_column_float(statement.handle, col_i32)) }
     _ => {
       #if #typeof(F).kind == TypeKind.Pointer {
         dst.* = try scan_ptr_elem(statement, index, dst.*)
@@ -265,8 +324,12 @@ fn scan_field_typed<F>(statement: *const Statement, index: usize, dst: *F) !io.I
             }
           }
         }
-        if !matched { fail .InvalidInput }
+        if !matched {
+          record_error_detail(InvalidArgument, InvalidArgument, col_i32, "sqlite.scan")
+          fail .InvalidInput
+        }
       } else {
+        record_error_detail(InvalidArgument, InvalidArgument, col_i32, "sqlite.scan")
         fail .Unsupported
       }
     }
@@ -275,9 +338,7 @@ fn scan_field_typed<F>(statement: *const Statement, index: usize, dst: *F) !io.I
 
 fn find_column_index(statement: *const Statement, col_name: str) i32 {
   for col_idx in 0..statement.columns {
-    if column_name(statement, col_idx) == col_name {
-      return #cast(i32, col_idx)
-    }
+    if column_name(statement, col_idx) == col_name { return #cast(i32, col_idx) }
   }
   return -1
 }
@@ -300,7 +361,10 @@ fn scan_row_mapped<T: struct>(statement: *const Statement, mapping: []const i32)
 // to field names (or #meta(sqlite.Col{ name: "..." }), skipping #meta(sqlite.Skip)).
 // SQL NULL sets pointer (*T) fields to nil and preserves T's default otherwise.
 pub fn scan_row<T: struct>(statement: *const Statement) T!io.IoErr in region {
-  if statement == nil || statement.handle == nil || statement.state != .Row { fail .InvalidInput }
+  if statement == nil || statement.handle == nil || statement.state != .Row {
+    record_error_detail(InvalidArgument, InvalidArgument, -1, "sqlite.scan")
+    fail .InvalidInput
+  }
   result: T
   #for f in #typeof(T).fields {
     #if !#meta(f, Skip) {
@@ -342,7 +406,7 @@ pub fn query_all<T: struct>(statement: *Statement, values: ...any) []T!io.IoErr 
     }
   }
   out: [..]T
-  for try step(statement) == .Row {
+  for try step_recorded(statement) == .Row {
     row: T
     if map_len < 64 {
       row = try scan_row_mapped<T>(statement, mapping[..map_len])
@@ -360,6 +424,6 @@ pub fn query_one<T: struct>(statement: *Statement, values: ...any) T!io.IoErr in
   done(statement)
   defer done(statement)
   try bind_list(statement, values)
-  if try step(statement) != .Row { fail .NotFound }
+  if try step_recorded(statement) != .Row { fail .NotFound }
   return try scan_row<T>(statement)
 }

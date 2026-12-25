@@ -75,3 +75,57 @@ pub fn f16_to_f32(h: u16) f32 {
   f_exp := (exp + (127 - 15)) << 23
   return #bitcast(f32, sign | f_exp | (mant << 13))
 }
+
+// IEEE-754 bfloat16 (brain floating point) conversion stored as u16.
+// Round-to-nearest-even with NaN preservation for f32 -> bf16; exact lossless
+// widening for bf16 -> f32.
+pub fn bf16_from_f32(x: f32) u16 {
+  bits := #bitcast(u32, x)
+  if (bits & 0x7fffffff) > 0x7f800000 {
+    // Preserve sign, quiet NaN bit, and upper payload bits.
+    return #cast(u16, (bits >> 16) | 0x0040)
+  }
+  lsb := (bits >> 16) & 1
+  rounding_bias := 0x7fff + lsb
+  return #wrapping(bits + rounding_bias) >> 16
+}
+
+pub fn bf16_to_f32(b: u16) f32 {
+  return #bitcast(f32, #cast(u32, b) << 16)
+}
+
+pub fn f16_to_f32_slice(src: []const u16, dst: []f32) {
+  if src.len != dst.len {
+    #panic("math.f16_to_f32_slice: slice lengths must match")
+  }
+  for i in 0..src.len {
+    dst[i] = f16_to_f32(src[i])
+  }
+}
+
+pub fn f32_to_f16_slice(src: []const f32, dst: []u16) {
+  if src.len != dst.len {
+    #panic("math.f32_to_f16_slice: slice lengths must match")
+  }
+  for i in 0..src.len {
+    dst[i] = f16_from_f32(src[i])
+  }
+}
+
+pub fn bf16_to_f32_slice(src: []const u16, dst: []f32) {
+  if src.len != dst.len {
+    #panic("math.bf16_to_f32_slice: slice lengths must match")
+  }
+  for i in 0..src.len {
+    dst[i] = bf16_to_f32(src[i])
+  }
+}
+
+pub fn f32_to_bf16_slice(src: []const f32, dst: []u16) {
+  if src.len != dst.len {
+    #panic("math.f32_to_bf16_slice: slice lengths must match")
+  }
+  for i in 0..src.len {
+    dst[i] = bf16_from_f32(src[i])
+  }
+}

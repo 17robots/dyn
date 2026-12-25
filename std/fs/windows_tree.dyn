@@ -20,7 +20,7 @@ fn delete_path(path: []const u8, directories: bool, is_directory: *bool) isize {
   if handle < 0 { return handle }
   defer _ = win_close(pointer(handle))
   data: [52]u8
-  if win_information(pointer(handle), &data[0]) == 0 { return last_error() }
+  if win_information(pointer(handle), &data[0]) == 0 { return win_last_error() }
   attributes := word32(data[..], 0)
   if (attributes & 16) != 0 && (attributes & 1024) == 0 && !directories {
     is_directory.* = true

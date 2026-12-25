@@ -1,0 +1,317 @@
+// Additional portable floating-point functions: hyperbolic functions, inverse
+// hyperbolics, cube root, expm1, log1p, error functions (erf/erfc), angle
+// conversions, and approximate equality. Pure Dyn with no host libm dependency.
+
+const TwoOverSqrtPi: f64 = 1.12837916709551257390
+const InvSqrtPi: f64 = 0.56418958354775628695
+
+pub fn expm1<T: Float>(x: T) T {
+  return #cast(T, expm1_f64(#cast(f64, x)))
+}
+
+pub fn log1p<T: Float>(x: T) T {
+  return #cast(T, log1p_f64(#cast(f64, x)))
+}
+
+pub fn sinh<T: Float>(x: T) T {
+  return #cast(T, sinh_f64(#cast(f64, x)))
+}
+
+pub fn cosh<T: Float>(x: T) T {
+  return #cast(T, cosh_f64(#cast(f64, x)))
+}
+
+pub fn tanh<T: Float>(x: T) T {
+  return #cast(T, tanh_f64(#cast(f64, x)))
+}
+
+pub fn asinh<T: Float>(x: T) T {
+  return #cast(T, asinh_f64(#cast(f64, x)))
+}
+
+pub fn acosh<T: Float>(x: T) T {
+  return #cast(T, acosh_f64(#cast(f64, x)))
+}
+
+pub fn atanh<T: Float>(x: T) T {
+  return #cast(T, atanh_f64(#cast(f64, x)))
+}
+
+pub fn cbrt<T: Float>(x: T) T {
+  return #cast(T, cbrt_f64(#cast(f64, x)))
+}
+
+pub fn erf<T: Float>(x: T) T {
+  return #cast(T, erf_f64(#cast(f64, x)))
+}
+
+pub fn erfc<T: Float>(x: T) T {
+  return #cast(T, erfc_f64(#cast(f64, x)))
+}
+
+pub fn to_radians<T: Float>(degrees: T) T {
+  return degrees * #cast(T, Pi / 180.0)
+}
+
+pub fn to_degrees<T: Float>(radians: T) T {
+  return radians * #cast(T, 180.0 / Pi)
+}
+
+pub fn approx_eq<T: Float>(a, b, tol: T) bool {
+  zero := #cast(T, 0)
+  if is_nan(a) || is_nan(b) || is_nan(tol) || tol < zero { return false }
+  if a == b { return true }
+  diff := a - b
+  if diff < zero { diff = -diff }
+  return diff <= tol
+}
+
+fn expm1_f64(x: f64) f64 {
+  if x != x { return x }
+  if x == 0.0 { return x }
+  if x > 709.782712893384 { return inf() }
+  if x < -37.0 { return -1.0 }
+  ax := x
+  if ax < 0.0 { ax = -ax }
+  if ax <= 0.5 {
+    // Horner evaluation of x + x^2/2! + ... + x^16/16! (truncation < 2e-20).
+    p: f64 = 4.77947733238738525687e-14
+    p = 7.64716373181981641099e-13 + x * p
+    p = 1.14707455977297245050e-11 + x * p
+    p = 1.60590438368216133407e-10 + x * p
+    p = 2.08767569878681001879e-09 + x * p
+    p = 2.50521083854417202255e-08 + x * p
+    p = 2.75573192239858925107e-07 + x * p
+    p = 2.75573192239858925107e-06 + x * p
+    p = 2.48015873015873015873e-05 + x * p
+    p = 1.98412698412698412698e-04 + x * p
+    p = 1.38888888888888894190e-03 + x * p
+    p = 8.33333333333333321769e-03 + x * p
+    p = 4.16666666666666643537e-02 + x * p
+    p = 1.66666666666666657415e-01 + x * p
+    p = 0.5 + x * p
+    p = 1.0 + x * p
+    return x * p
+  }
+  return exp_f64(x) - 1.0
+}
+
+fn log1p_f64(x: f64) f64 {
+  if x != x { return x }
+  if x < -1.0 { return nan() }
+  if x == -1.0 { return -inf() }
+  if x == 0.0 { return x }
+  if is_inf(x) { return inf() }
+  ax := x
+  if ax < 0.0 { ax = -ax }
+  if ax < 0.25 {
+    // log(1 + x) = 2*s*(1 + s^2/3 + s^4/5 + ...), s = x / (2 + x).
+    // 2*s = x - x*s preserves full precision for tiny x.
+    s := x / (2.0 + x)
+    z := s * s
+    poly: f64 = 1.0 / 23.0
+    poly = (1.0 / 21.0) + z * poly
+    poly = (1.0 / 19.0) + z * poly
+    poly = (1.0 / 17.0) + z * poly
+    poly = (1.0 / 15.0) + z * poly
+    poly = (1.0 / 13.0) + z * poly
+    poly = (1.0 / 11.0) + z * poly
+    poly = (1.0 / 9.0) + z * poly
+    poly = (1.0 / 7.0) + z * poly
+    poly = (1.0 / 5.0) + z * poly
+    poly = (1.0 / 3.0) + z * poly
+    return x - s * (x - 2.0 * z * poly)
+  }
+  if x > 1.0e16 { return log_f64(x) }
+  u := 1.0 + x
+  if u == 1.0 { return x }
+  // First-order compensation for the rounding error of u = 1 + x.
+  c: f64 = 0.0
+  if x >= 1.0 {
+    c = (u - x) - 1.0
+  } else {
+    c = (u - 1.0) - x
+  }
+  return log_f64(u) - c / u
+}
+
+fn sinh_f64(x: f64) f64 {
+  if x != x || is_inf(x) || x == 0.0 { return x }
+  ax := x
+  if ax < 0.0 { ax = -ax }
+  r: f64 = 0.0
+  if ax < 22.0 {
+    t := expm1_f64(ax)
+    r = 0.5 * (t + t / (t + 1.0))
+  } else if ax <= 709.782712893384 {
+    r = 0.5 * exp_f64(ax)
+  } else if ax <= 710.4758600739439 {
+    h := exp_f64(0.5 * ax)
+    r = (0.5 * h) * h
+  } else {
+    r = inf()
+  }
+  return copysign_f64(r, x)
+}
+
+fn cosh_f64(x: f64) f64 {
+  if x != x { return x }
+  if is_inf(x) { return inf() }
+  ax := x
+  if ax < 0.0 { ax = -ax }
+  if ax < 22.0 {
+    e := exp_f64(ax)
+    return 0.5 * (e + 1.0 / e)
+  }
+  if ax <= 709.782712893384 { return 0.5 * exp_f64(ax) }
+  if ax <= 710.4758600739439 {
+    h := exp_f64(0.5 * ax)
+    return (0.5 * h) * h
+  }
+  return inf()
+}
+
+fn tanh_f64(x: f64) f64 {
+  if x != x || x == 0.0 { return x }
+  ax := x
+  if ax < 0.0 { ax = -ax }
+  if ax >= 20.0 { return copysign_f64(1.0, x) }
+  t := expm1_f64(2.0 * ax)
+  return copysign_f64(t / (t + 2.0), x)
+}
+
+fn asinh_f64(x: f64) f64 {
+  if x != x || is_inf(x) || x == 0.0 { return x }
+  ax := x
+  if ax < 0.0 { ax = -ax }
+  r: f64 = 0.0
+  if ax > 1.0e8 {
+    r = log_f64(ax) + Ln2
+  } else if ax >= 2.0 {
+    r = log_f64(2.0 * ax + 1.0 / (ax + sqrt_f64(ax * ax + 1.0)))
+  } else {
+    r = log1p_f64(ax + (ax * ax) / (1.0 + sqrt_f64(1.0 + ax * ax)))
+  }
+  return copysign_f64(r, x)
+}
+
+fn acosh_f64(x: f64) f64 {
+  if x != x { return x }
+  if x < 1.0 { return nan() }
+  if x == 1.0 { return 0.0 }
+  if is_inf(x) { return inf() }
+  if x > 1.0e8 { return log_f64(x) + Ln2 }
+  if x >= 2.0 { return log_f64(2.0 * x - 1.0 / (x + sqrt_f64(x * x - 1.0))) }
+  t := x - 1.0
+  return log1p_f64(t + sqrt_f64(2.0 * t + t * t))
+}
+
+fn atanh_f64(x: f64) f64 {
+  if x != x || x == 0.0 { return x }
+  ax := x
+  if ax < 0.0 { ax = -ax }
+  if ax > 1.0 { return nan() }
+  if ax == 1.0 { return copysign_f64(inf(), x) }
+  r := 0.5 * log1p_f64((2.0 * ax) / (1.0 - ax))
+  return copysign_f64(r, x)
+}
+
+fn cbrt_f64(x: f64) f64 {
+  if x != x || is_inf(x) || x == 0.0 { return x }
+  ax := x
+  if ax < 0.0 { ax = -ax }
+  subnormal := false
+  if ax < 2.2250738585072014e-308 {
+    ax *= 18014398509481984.0 // 2^54
+    subnormal = true
+  }
+  bits := #bitcast(u64, ax)
+  exp := #cast(i32, (bits >> 52) & 0x7ff) - 1023
+  q := exp / 3
+  rem := exp - 3 * q
+  if rem < 0 {
+    rem += 3
+    q -= 1
+  }
+  // Reduced mantissa m in [1, 2), scaled by 2^rem so u in [1, 8).
+  m_bits := (bits & bits_fffffffffffff) | (#cast(u64, 1023) << 52)
+  u := #bitcast(f64, m_bits) * power2(rem)
+  // Quadratic initial estimate on [1, 8), refined by 4 Halley steps (cubic convergence).
+  d := u - 1.0
+  y := 1.0 + d * (0.28 - 0.018 * d)
+  for _ in 0..4 {
+    y3 := y * y * y
+    y = y * (y3 + 2.0 * u) / (2.0 * y3 + u)
+  }
+  y *= power2(q)
+  if subnormal {
+    y *= power2(-18)
+  }
+  return copysign_f64(y, x)
+}
+
+fn erf_series_pos(x: f64) f64 {
+  // Positive-term series: erf(x) = (2/sqrt(pi)) * exp(-x^2) * sum (2*x^2)^k * x / (2k+1)!!
+  x2 := 2.0 * x * x
+  term := x
+  total := x
+  k: i32 = 1
+  for k < 120 {
+    term *= x2 / (2 * k + 1)
+    total += term
+    if term <= total * 1.0e-16 { break }
+    k += 1
+  }
+  return TwoOverSqrtPi * exp_f64(-(x * x)) * total
+}
+
+fn erfc_cf_pos(x: f64) f64 {
+  // Modified Lentz evaluation of Laplace's continued fraction for erfc(x), x >= 2.2.
+  tiny: f64 = 1.0e-300
+  f := x
+  c := f
+  d: f64 = 0.0
+  k: i32 = 1
+  for k < 200 {
+    a := 0.5 * #cast(f64, k)
+    d = x + a * d
+    if d < tiny && d > -tiny { d = tiny }
+    c = x + a / c
+    if c < tiny && c > -tiny { c = tiny }
+    d = 1.0 / d
+    delta := c * d
+    f *= delta
+    diff := delta - 1.0
+    if diff < 0.0 { diff = -diff }
+    if diff < 1.0e-16 { break }
+    k += 1
+  }
+  // Split x to keep exp(-x^2) accurate for large x.
+  x_hi := floor(x * 16.0) * 0.0625
+  x_lo := x - x_hi
+  ex := exp_f64(-(x_hi * x_hi)) * exp_f64(-(x_lo * (x_hi + x)))
+  return (ex * InvSqrtPi) / f
+}
+
+fn erf_f64(x: f64) f64 {
+  if x != x || x == 0.0 { return x }
+  ax := x
+  if ax < 0.0 { ax = -ax }
+  if ax > 6.0 { return copysign_f64(1.0, x) }
+  r: f64 = 0.0
+  if ax < 2.2 {
+    r = erf_series_pos(ax)
+  } else {
+    r = 1.0 - erfc_cf_pos(ax)
+  }
+  return copysign_f64(r, x)
+}
+
+fn erfc_f64(x: f64) f64 {
+  if x != x { return x }
+  if x == 0.0 { return 1.0 }
+  if x < 0.0 { return 2.0 - erfc_f64(-x) }
+  if x > 28.0 { return 0.0 }
+  if x < 2.2 { return 1.0 - erf_series_pos(x) }
+  return erfc_cf_pos(x)
+}

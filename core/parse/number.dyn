@@ -1,6 +1,5 @@
 // Parsing text into numbers and bools without allocating: value and
 // value_base for any integer type, f32, f64 and bool.
-use bytes "core/bytes"
 
 fn digit_byte(byte: u8) bool {
   return byte >= '0' && byte <= '9'
@@ -125,11 +124,11 @@ fn parse_into(text: []const u8, base: u8, target: any) bool {
       return true
     }
     *bool(p) => {
-      if bytes.equal(text, "true") {
+      if text.len == 4 && text[0] == 't' && text[1] == 'r' && text[2] == 'u' && text[3] == 'e' {
         p.* = true
         return true
       }
-      return bytes.equal(text, "false")
+      return text.len == 5 && text[0] == 'f' && text[1] == 'a' && text[2] == 'l' && text[3] == 's' && text[4] == 'e'
     }
     _ => {
       #panic("parse: unsupported type; T must be an integer type, f32, f64 or bool")
