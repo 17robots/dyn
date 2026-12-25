@@ -11,6 +11,11 @@ typedef struct {
   size_t at, end;
   WG *g;
 } WARead;
+static unsigned wa_byte(WARead *r) {
+  if (r->at < r->end) return r->p[r->at++];
+  r->g->failed = true;
+  return 0;
+}
 static uint64_t wa_unsigned(WARead *r) {
   uint64_t v = 0;
   unsigned shift = 0;
@@ -525,16 +530,39 @@ static void wa_body(WG *g, WB *out, WARead *r, size_t *reloc_cursor,
         if (sub == 0) { WA_POP(1); WA_PUSH(0x7b); } else WA_POP(2);
         wa_print(out, "\t%s %" PRIu64 " # p2align=%" PRIu64 "\n",
                  sub == 0 ? "v128.load" : "v128.store", offset, align);
+      } else if (sub == 13) {
+        WA_POP(2); WA_PUSH(0x7b);
+        wa_print(out, "\ti8x16.shuffle ");
+        for (unsigned li = 0; li < 16; ++li) {
+          unsigned lb = wa_byte(r);
+          wa_print(out, "%s%u", li ? ", " : "", lb);
+        }
+        wa_print(out, "\n");
+      } else if (sub == 27 || sub == 29 || sub == 31 || sub == 33) {
+        unsigned lane = wa_byte(r);
+        WA_POP(1);
+        WA_PUSH(sub == 27 ? 0x7f : sub == 29 ? 0x7e : sub == 31 ? 0x7d : 0x7c);
+        const char *m = sub == 27 ? "i32x4.extract_lane" : sub == 29 ? "i64x2.extract_lane" :
+                        sub == 31 ? "f32x4.extract_lane" : "f64x2.extract_lane";
+        wa_print(out, "\t%s %u\n", m, lane);
+      } else if (sub == 28 || sub == 30 || sub == 32 || sub == 34) {
+        unsigned lane = wa_byte(r);
+        WA_POP(2); WA_PUSH(0x7b);
+        const char *m = sub == 28 ? "i32x4.replace_lane" : sub == 30 ? "i64x2.replace_lane" :
+                        sub == 32 ? "f32x4.replace_lane" : "f64x2.replace_lane";
+        wa_print(out, "\t%s %u\n", m, lane);
       } else {
         const char *m =
             sub == 14 ? "i8x16.swizzle" :
             sub == 15 ? "i8x16.splat" : sub == 16 ? "i16x8.splat" : sub == 17 ? "i32x4.splat" :
             sub == 18 ? "i64x2.splat" : sub == 19 ? "f32x4.splat" : sub == 20 ? "f64x2.splat" :
             sub == 35 ? "i8x16.eq" :
-            sub == 55 ? "i32x4.eq" : sub == 57 ? "i32x4.lt_s" : sub == 59 ? "i32x4.gt_s" :
+            sub == 55 ? "i32x4.eq" : sub == 56 ? "i32x4.ne" : sub == 57 ? "i32x4.lt_s" : sub == 59 ? "i32x4.gt_s" :
             sub == 61 ? "i32x4.le_s" : sub == 63 ? "i32x4.ge_s" :
-            sub == 65 ? "f32x4.eq" : sub == 67 ? "f32x4.lt" : sub == 68 ? "f32x4.gt" :
+            sub == 65 ? "f32x4.eq" : sub == 66 ? "f32x4.ne" : sub == 67 ? "f32x4.lt" : sub == 68 ? "f32x4.gt" :
             sub == 69 ? "f32x4.le" : sub == 70 ? "f32x4.ge" :
+            sub == 71 ? "f64x2.eq" : sub == 72 ? "f64x2.ne" : sub == 73 ? "f64x2.lt" : sub == 74 ? "f64x2.gt" :
+            sub == 75 ? "f64x2.le" : sub == 76 ? "f64x2.ge" :
             sub == 77 ? "v128.not" : sub == 78 ? "v128.and" : sub == 80 ? "v128.or" :
             sub == 81 ? "v128.xor" : sub == 82 ? "v128.bitselect" :
             sub == 96 ? "i8x16.abs" : sub == 97 ? "i8x16.neg" : sub == 100 ? "i8x16.bitmask" :
@@ -554,13 +582,14 @@ static void wa_body(WG *g, WB *out, WARead *r, size_t *reloc_cursor,
             sub == 231 ? "f32x4.div" : sub == 232 ? "f32x4.min" : sub == 233 ? "f32x4.max" :
             sub == 236 ? "f64x2.abs" : sub == 237 ? "f64x2.neg" : sub == 239 ? "f64x2.sqrt" :
             sub == 240 ? "f64x2.add" : sub == 241 ? "f64x2.sub" : sub == 242 ? "f64x2.mul" :
-            sub == 243 ? "f64x2.div" : sub == 244 ? "f64x2.min" : sub == 245 ? "f64x2.max" : NULL;
+            sub == 243 ? "f64x2.div" : sub == 244 ? "f64x2.min" : sub == 245 ? "f64x2.max" :
+            sub == 250 ? "f32x4.convert_i32x4_s" : NULL;
         bool bitmask = sub == 100 || sub == 132 || sub == 164 || sub == 196;
         bool unary = bitmask || (sub >= 15 && sub <= 20) || sub == 77 ||
                      sub == 96 || sub == 97 || sub == 128 || sub == 129 ||
                      sub == 160 || sub == 161 || sub == 193 ||
                      sub == 224 || sub == 225 || sub == 227 ||
-                     sub == 236 || sub == 237 || sub == 239;
+                     sub == 236 || sub == 237 || sub == 239 || sub == 250;
         WA_POP(sub == 82 ? 3 : unary ? 1 : 2);
         WA_PUSH(bitmask ? 0x7f : 0x7b);
         if (m) wa_print(out, "\t%s\n", m);

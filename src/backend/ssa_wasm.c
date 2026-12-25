@@ -446,6 +446,19 @@ static bool wasm_ops_supported(Ssa *s, const uint32_t *order, uint32_t n) {
       case SO_PANIC: case SO_TRAP: case SO_MULH: case SO_SELECT:
       case SO_VLOAD_VEC: case SO_VSTORE_VEC:
         break;
+      case SO_VLOOP: {
+        const uint32_t *w = &s->lists[ssa_val_list(s, v)];
+        uint32_t bases = w[0], ops = w[3], bytes = w[18] & 0xff;
+        const uint32_t *stride = w + 4, *program = w + VP_HEADER;
+        if (bytes != 4 && bytes != 8) return false;
+        for (uint32_t k = 0; k < bases; ++k)
+          if (stride[k] != bytes && stride[k] != 2 * bytes) return false;
+        for (uint32_t j = 0; j < ops; ++j) {
+          uint32_t op = program[VP_WORDS * j];
+          if (op == VP_STORE3 || op == VP_MUL32 || op == VP_SREM_C) return false;
+        }
+        break;
+      }
       case SO_MATH: {
         DynMathIntrinsic k = (DynMathIntrinsic)ssa_aux(s, v);
         if (k != DYN_MATH_INTRINSIC_SQRT && k != DYN_MATH_INTRINSIC_FLOOR &&
@@ -1260,7 +1273,7 @@ static void wasm_classify_values(WasmEmit *e) {
           continue;
         }
         if (v->op == SO_LOAD || v->op == SO_VLOAD || v->op == SO_VLOAD_VEC || v->op == SO_LEA ||
-            v->op == SO_COPYMEM || v->op == SO_ZEROMEM || v->op == SO_SIMD)
+            v->op == SO_COPYMEM || v->op == SO_ZEROMEM || v->op == SO_SIMD || v->op == SO_VLOOP)
           continue; /* all operands are 32-bit addresses / indices */
         if (v->op == SO_STORE || v->op == SO_VSTORE) {
           int64_t mem = ssa_aux2(s, v);
@@ -2421,6 +2434,371 @@ static void we_emit_stmt(WasmEmit *e, uint32_t id) {
                                  : we_simd_unary_op((DynOperator)op_raw, elem));
     }
     we_simd_op(e, 11); we_u(e, 0); we_u(e, 0); /* v128.store */
+    return;
+  }
+  case SO_VLOOP: {
+    /* Native Wasm SIMD128 (v128) emission for SO_VLOOP: 4x f32/i32 or 2x f64/i64
+       vector loop with runtime bounds + disjoint-range alias checks and bit-exact
+       IEEE-754 ordered float reductions. */
+    const uint32_t *w = &s->lists[ssa_val_list(s, v)];
+    uint32_t bases = w[0], sum_count = w[1], ops = w[3], step = w[16], counter_step = w[17];
+    uint32_t sums_at = w[8], inputs_at = w[9], length_count = w[10], lengths_at = w[11];
+    uint32_t bytes = w[18] & 0xff, lanes = 16u / bytes;
+    bool wide = bytes == 8, integer = (w[18] >> 8 & 1) != 0;
+    const uint32_t *stride = w + 4, *scale = w + 12, *program = w + VP_HEADER;
+
+    uint32_t fbase = we_alloc_local(e, 0x7f);
+    uint32_t i_start = we_alloc_local(e, 0x7e);
+    uint32_t vec_iters = we_alloc_local(e, 0x7e);
+    uint32_t idx64 = we_alloc_local(e, 0x7e);
+    uint32_t idx_end64 = we_alloc_local(e, 0x7e);
+    uint32_t idx32 = we_alloc_local(e, 0x7f);
+    uint32_t idx_end32 = we_alloc_local(e, 0x7f);
+    uint32_t ptr_tmp = we_alloc_local(e, 0x7f);
+    uint32_t base64[VP_MAX_BASES], base32[VP_MAX_BASES];
+    for (uint32_t k = 0; k < bases; ++k) {
+      base64[k] = we_alloc_local(e, 0x7e);
+      base32[k] = we_alloc_local(e, 0x7f);
+    }
+    /* Allocate v128 locals only for used VP register slots + 2 stride-2 scratch v128s. */
+    uint32_t vreg[VP_TEMP];
+    for (uint32_t r = 0; r < VP_TEMP; ++r) vreg[r] = UINT32_MAX;
+    bool need_shuf = false;
+    for (uint32_t j = 0; j < ops; ++j) {
+      const uint32_t *o = program + VP_WORDS * j;
+      uint32_t op = o[0];
+      if (op == VP_LOAD && stride[o[4]] == 2 * bytes) need_shuf = true;
+      if (op == VP_STORE2) need_shuf = true;
+      if (op != VP_STORE && op != VP_STORE2 && !(op == VP_SUM && !integer)) {
+        if (o[1] < VP_TEMP && vreg[o[1]] == UINT32_MAX) vreg[o[1]] = we_alloc_local(e, 0x7b);
+      }
+    }
+    uint32_t vtmp0 = need_shuf ? we_alloc_local(e, 0x7b) : UINT32_MAX;
+    uint32_t vtmp1 = need_shuf ? we_alloc_local(e, 0x7b) : UINT32_MAX;
+    uint32_t sum_loc[VP_MAX_SUMS];
+    for (uint32_t r = 0; r < sum_count; ++r)
+      sum_loc[r] = !integer ? we_alloc_local(e, wide ? 0x7c : 0x7d) : UINT32_MAX;
+
+    we_push_i32(e, v->a);
+    we_set(e, fbase);
+
+    /* block $done (any failed guard branches to depth 0) */
+    we_byte(e, 0x02); we_byte(e, 0x40);
+
+    /* Guard 1: i_start <u i_end and vec_iters > 0 */
+    we_get(e, fbase); we_byte(e, 0x29); we_u(e, 0); we_u(e, 0); we_tee(e, i_start);
+    we_get(e, fbase); we_byte(e, 0x29); we_u(e, 0); we_u(e, 8);
+    we_byte(e, 0x5a); /* i64.ge_u */
+    we_byte(e, 0x0d); we_u(e, 0); /* br_if $done */
+
+    we_get(e, fbase); we_byte(e, 0x29); we_u(e, 0); we_u(e, 8);
+    we_get(e, i_start);
+    we_byte(e, 0x7d); /* i_end - i_start */
+    if (counter_step > 1) {
+      we_i64_const(e, (int64_t)(counter_step - 1u));
+      we_byte(e, 0x7c); /* add */
+      we_i64_const(e, (int64_t)counter_step);
+      we_byte(e, 0x80); /* i64.div_u */
+    }
+    we_i64_const(e, ~(int64_t)(lanes - 1u));
+    we_byte(e, 0x83); /* i64.and */
+    we_tee(e, vec_iters);
+    we_byte(e, 0x50); /* i64.eqz */
+    we_byte(e, 0x0d); we_u(e, 0); /* br_if $done */
+
+    /* Guard 2: invariant slice length checks (i_start + vec_iters <= length[k]) */
+    for (uint32_t k = 0; k < length_count; ++k) {
+      we_get(e, i_start); we_get(e, vec_iters); we_byte(e, 0x7c); /* add */
+      we_get(e, fbase); we_byte(e, 0x29); we_u(e, 0); we_u(e, lengths_at + 8u * k);
+      we_byte(e, 0x56); /* i64.gt_u */
+      we_byte(e, 0x0d); we_u(e, 0);
+    }
+
+    /* Compute idx64 and idx_end64 = idx64 + vec_iters * step; ensure idx_end64 fits u32 (or 2^31 for VP_INDEX). */
+    we_get(e, fbase); we_byte(e, 0x29); we_u(e, 0); we_u(e, 16); we_tee(e, idx64);
+    we_get(e, vec_iters);
+    if (step > 1) { we_i64_const(e, (int64_t)step); we_byte(e, 0x7e); }
+    we_byte(e, 0x7c); /* add */
+    we_tee(e, idx_end64);
+    bool has_vp_index = false;
+    for (uint32_t j = 0; j < ops; ++j)
+      if (program[VP_WORDS * j] == VP_INDEX) { has_vp_index = true; break; }
+    we_i64_const(e, has_vp_index ? (int64_t)UINT64_C(0x80000000) : (int64_t)UINT64_C(0xffffffff));
+    we_byte(e, 0x56); /* i64.gt_u */
+    we_byte(e, 0x0d); we_u(e, 0);
+
+    /* Load base pointers. */
+    for (uint32_t k = 0; k < bases; ++k) {
+      we_get(e, fbase); we_byte(e, 0x29); we_u(e, 0); we_u(e, 24u + 8u * k);
+      we_tee(e, base64[k]);
+      we_byte(e, 0xa7); /* i32.wrap_i64 */
+      we_set(e, base32[k]);
+    }
+
+    /* Guard 3: runtime disjoint-range alias checks for every stored base vs every other base. */
+    for (uint32_t a = 0; a < bases; ++a) {
+      bool stored = false;
+      for (uint32_t j = 0; j < ops; ++j) {
+        const uint32_t *o = program + VP_WORDS * j;
+        if ((o[0] == VP_STORE || o[0] == VP_STORE2) && o[4] == a) { stored = true; break; }
+      }
+      if (!stored) continue;
+      for (uint32_t b = 0; b < bases; ++b) {
+        if (b == a) continue;
+        unsigned sa = scale[a] == 8 ? 3u : scale[a] == 4 ? 2u : scale[a] == 2 ? 1u : 0u;
+        unsigned sb = scale[b] == 8 ? 3u : scale[b] == 4 ? 2u : scale[b] == 2 ? 1u : 0u;
+        /* (base[a] + idx*scale[a] >=u base[b] + idx_end*scale[b]) |
+           (base[b] + idx*scale[b] >=u base[a] + idx_end*scale[a]) */
+        we_get(e, base64[a]); we_get(e, idx64);
+        if (sa) { we_i64_const(e, sa); we_byte(e, 0x86); }
+        we_byte(e, 0x7c);
+        we_get(e, base64[b]); we_get(e, idx_end64);
+        if (sb) { we_i64_const(e, sb); we_byte(e, 0x86); }
+        we_byte(e, 0x7c);
+        we_byte(e, 0x5a); /* i64.ge_u */
+
+        we_get(e, base64[b]); we_get(e, idx64);
+        if (sb) { we_i64_const(e, sb); we_byte(e, 0x86); }
+        we_byte(e, 0x7c);
+        we_get(e, base64[a]); we_get(e, idx_end64);
+        if (sa) { we_i64_const(e, sa); we_byte(e, 0x86); }
+        we_byte(e, 0x7c);
+        we_byte(e, 0x5a); /* i64.ge_u */
+
+        we_byte(e, 0x72); /* i32.or */
+        we_byte(e, 0x45); /* i32.eqz */
+        we_byte(e, 0x0d); we_u(e, 0); /* br_if $done */
+      }
+    }
+
+    /* Initialize constants, broadcasts, lanes, and running sums before loop. */
+    for (uint32_t j = 0; j < ops; ++j) {
+      const uint32_t *o = program + VP_WORDS * j;
+      if (o[0] == VP_CONST) {
+        if (wide) {
+          we_i64_const(e, (int64_t)((uint64_t)o[3] << 32 | o[5]));
+          we_simd_op(e, 18); /* i64x2.splat */
+        } else {
+          we_i32_const(e, (int32_t)o[5]);
+          we_simd_op(e, 17); /* i32x4.splat */
+        }
+        we_set(e, vreg[o[1]]);
+      } else if (o[0] == VP_BCAST) {
+        we_get(e, fbase);
+        if (wide) {
+          we_byte(e, 0x29); we_u(e, 0); we_u(e, inputs_at + 8u * o[4]);
+          we_simd_op(e, 18); /* i64x2.splat */
+        } else {
+          we_byte(e, 0x28); we_u(e, 0); we_u(e, inputs_at + 4u * o[4]);
+          we_simd_op(e, 17); /* i32x4.splat */
+        }
+        we_set(e, vreg[o[1]]);
+      } else if (o[0] == VP_SUM && integer) {
+        we_i32_const(e, 0);
+        we_simd_op(e, 17); /* i32x4.splat(0) */
+        we_get(e, fbase);
+        we_byte(e, 0x28); we_u(e, 0); we_u(e, sums_at + 8u * o[4]); /* i32.load low 32 bits */
+        we_simd_op(e, 28); we_byte(e, 0); /* i32x4.replace_lane 0 */
+        we_set(e, vreg[o[1]]);
+      } else if (o[0] == VP_SUM) {
+        we_get(e, fbase);
+        we_byte(e, wide ? 0x2b : 0x2a); we_u(e, 0); we_u(e, sums_at + bytes * o[4]);
+        we_set(e, sum_loc[o[4]]);
+      } else if (o[0] == VP_LANES) {
+        we_i32_const(e, 0); we_simd_op(e, 17);
+        we_i32_const(e, 1); we_simd_op(e, 28); we_byte(e, 1);
+        we_i32_const(e, 2); we_simd_op(e, 28); we_byte(e, 2);
+        we_i32_const(e, 3); we_simd_op(e, 28); we_byte(e, 3);
+        we_set(e, vreg[o[1]]);
+      }
+    }
+
+    we_get(e, idx64); we_byte(e, 0xa7); we_set(e, idx32);
+    we_get(e, idx_end64); we_byte(e, 0xa7); we_set(e, idx_end32);
+
+    /* loop $vec (depth 0 inside loop) */
+    we_byte(e, 0x03); we_byte(e, 0x40);
+    for (uint32_t j = 0; j < ops; ++j) {
+      const uint32_t *o = program + VP_WORDS * j;
+      uint32_t op = o[0], d = o[1], x = o[2], y = o[3], base = o[4];
+      switch (op) {
+      case VP_LOAD: {
+        unsigned sh = scale[base] == 8 ? 3u : scale[base] == 4 ? 2u : scale[base] == 2 ? 1u : 0u;
+        we_get(e, base32[base]);
+        we_get(e, idx32);
+        if (sh) { we_i32_const(e, (int32_t)sh); we_byte(e, 0x74); }
+        we_byte(e, 0x6a); /* i32.add */
+        if (stride[base] == bytes) {
+          we_simd_op(e, 0); we_u(e, 0); we_u(e, 0); /* v128.load */
+          we_set(e, vreg[d]);
+        } else {
+          /* Stride-2 deinterleave via two v128.loads + i8x16.shuffle. */
+          we_tee(e, ptr_tmp);
+          we_simd_op(e, 0); we_u(e, 0); we_u(e, 0); we_set(e, vtmp0);
+          we_get(e, ptr_tmp);
+          we_simd_op(e, 0); we_u(e, 0); we_u(e, 16); we_set(e, vtmp1);
+          static const unsigned char shuf4_even[16] = {0,1,2,3, 8,9,10,11, 16,17,18,19, 24,25,26,27};
+          static const unsigned char shuf4_odd[16]  = {4,5,6,7, 12,13,14,15, 20,21,22,23, 28,29,30,31};
+          static const unsigned char shuf8_even[16] = {0,1,2,3,4,5,6,7, 16,17,18,19,20,21,22,23};
+          static const unsigned char shuf8_odd[16]  = {8,9,10,11,12,13,14,15, 24,25,26,27,28,29,30,31};
+          const unsigned char *m0 = wide ? (o[5] ? shuf8_odd : shuf8_even) : (o[5] ? shuf4_odd : shuf4_even);
+          we_get(e, vtmp0); we_get(e, vtmp1); we_simd_op(e, 13);
+          for (int li = 0; li < 16; ++li) we_byte(e, m0[li]);
+          we_set(e, vreg[d]);
+          const uint32_t *next = j + 1 < ops ? o + VP_WORDS : NULL;
+          if (next && next[0] == VP_LOAD && next[4] == base && next[5] == (o[5] ^ bytes)) {
+            const unsigned char *m1 = wide ? (next[5] ? shuf8_odd : shuf8_even) : (next[5] ? shuf4_odd : shuf4_even);
+            we_get(e, vtmp0); we_get(e, vtmp1); we_simd_op(e, 13);
+            for (int li = 0; li < 16; ++li) we_byte(e, m1[li]);
+            we_set(e, vreg[next[1]]);
+            ++j;
+          }
+        }
+        break;
+      }
+      case VP_STORE: {
+        unsigned sh = scale[base] == 8 ? 3u : scale[base] == 4 ? 2u : scale[base] == 2 ? 1u : 0u;
+        we_get(e, base32[base]);
+        we_get(e, idx32);
+        if (sh) { we_i32_const(e, (int32_t)sh); we_byte(e, 0x74); }
+        we_byte(e, 0x6a);
+        we_get(e, vreg[x]);
+        we_simd_op(e, 11); we_u(e, 0); we_u(e, 0); /* v128.store */
+        break;
+      }
+      case VP_STORE2: {
+        unsigned sh = scale[base] == 8 ? 3u : scale[base] == 4 ? 2u : scale[base] == 2 ? 1u : 0u;
+        static const unsigned char ilv4_lo[16] = {0,1,2,3, 16,17,18,19, 4,5,6,7, 20,21,22,23};
+        static const unsigned char ilv4_hi[16] = {8,9,10,11, 24,25,26,27, 12,13,14,15, 28,29,30,31};
+        static const unsigned char ilv8_lo[16] = {0,1,2,3,4,5,6,7, 16,17,18,19,20,21,22,23};
+        static const unsigned char ilv8_hi[16] = {8,9,10,11,12,13,14,15, 24,25,26,27,28,29,30,31};
+        const unsigned char *ml = wide ? ilv8_lo : ilv4_lo;
+        const unsigned char *mh = wide ? ilv8_hi : ilv4_hi;
+        we_get(e, base32[base]);
+        we_get(e, idx32);
+        if (sh) { we_i32_const(e, (int32_t)sh); we_byte(e, 0x74); }
+        we_byte(e, 0x6a);
+        we_tee(e, ptr_tmp);
+        we_get(e, vreg[x]); we_get(e, vreg[y]); we_simd_op(e, 13);
+        for (int li = 0; li < 16; ++li) we_byte(e, ml[li]);
+        we_simd_op(e, 11); we_u(e, 0); we_u(e, 0);
+        we_get(e, ptr_tmp);
+        we_get(e, vreg[x]); we_get(e, vreg[y]); we_simd_op(e, 13);
+        for (int li = 0; li < 16; ++li) we_byte(e, mh[li]);
+        we_simd_op(e, 11); we_u(e, 0); we_u(e, 16);
+        break;
+      }
+      case VP_INDEX:
+        we_get(e, idx32);
+        we_simd_op(e, 17); /* i32x4.splat */
+        we_get(e, vreg[x]);
+        we_simd_op(e, 174); /* i32x4.add */
+        we_simd_op(e, 250); /* f32x4.convert_i32x4_s */
+        we_set(e, vreg[d]);
+        break;
+      case VP_ADD: case VP_SUB: case VP_MUL: case VP_DIV: {
+        we_get(e, vreg[x]);
+        we_get(e, vreg[y]);
+        unsigned sub = 0;
+        if (integer) {
+          if (wide) sub = op == VP_ADD ? 206u : op == VP_SUB ? 209u : 213u;
+          else sub = op == VP_ADD ? 174u : op == VP_SUB ? 177u : 181u;
+        } else if (wide) {
+          sub = op == VP_ADD ? 240u : op == VP_SUB ? 241u : op == VP_MUL ? 242u : 243u;
+        } else {
+          sub = op == VP_ADD ? 228u : op == VP_SUB ? 229u : op == VP_MUL ? 230u : 231u;
+        }
+        we_simd_op(e, sub);
+        we_set(e, vreg[d]);
+        break;
+      }
+      case VP_AND: case VP_OR: case VP_XOR:
+        we_get(e, vreg[x]);
+        we_get(e, vreg[y]);
+        we_simd_op(e, op == VP_AND ? 78u : op == VP_OR ? 80u : 81u);
+        we_set(e, vreg[d]);
+        break;
+      case VP_CMP: {
+        we_get(e, vreg[x]);
+        we_get(e, vreg[y]);
+        unsigned sub = 0;
+        if (integer) sub = base ? 59u : 55u; /* i32x4.gt_s / i32x4.eq */
+        else if (wide) sub = base == 0 ? 71u : base == 1 ? 73u : base == 2 ? 75u : 72u;
+        else sub = base == 0 ? 65u : base == 1 ? 67u : base == 2 ? 69u : 66u;
+        we_simd_op(e, sub);
+        we_set(e, vreg[d]);
+        break;
+      }
+      case VP_SELECT:
+        we_get(e, vreg[x]);
+        we_get(e, vreg[y]);
+        we_get(e, vreg[o[5]]);
+        we_simd_op(e, 82); /* v128.bitselect(x, y, mask) */
+        we_set(e, vreg[d]);
+        break;
+      case VP_SUM:
+        if (integer) {
+          we_get(e, vreg[d]);
+          we_get(e, vreg[x]);
+          we_simd_op(e, (o[5] & 1) ? 177u : 174u); /* i32x4.sub / i32x4.add */
+          we_set(e, vreg[d]);
+        } else {
+          /* Exact scalar-order lane accumulation for bit-exact IEEE-754 parity. */
+          we_get(e, sum_loc[base]);
+          for (unsigned lane = 0; lane < lanes; ++lane) {
+            we_get(e, vreg[x]);
+            we_simd_op(e, wide ? 33u : 31u); we_byte(e, lane); /* f64x2/f32x4.extract_lane */
+            we_byte(e, wide ? (o[5] ? 0xa1u : 0xa0u) : (o[5] ? 0x93u : 0x92u)); /* fadd / fsub */
+          }
+          we_set(e, sum_loc[base]);
+        }
+        break;
+      default:
+        break;
+      }
+    }
+    /* idx32 += lanes * step; br_if $vec (idx32 <u idx_end32) */
+    we_get(e, idx32);
+    we_i32_const(e, (int32_t)(lanes * step));
+    we_byte(e, 0x6a);
+    we_tee(e, idx32);
+    we_get(e, idx_end32);
+    we_byte(e, 0x49); /* i32.lt_u */
+    we_byte(e, 0x0d); we_u(e, 0); /* br_if $vec */
+    we_byte(e, 0x0b); /* end loop $vec */
+
+    /* Write back updated idx, i, and sums to frame. */
+    we_get(e, fbase);
+    we_get(e, idx32);
+    we_byte(e, 0xad); /* i64.extend_i32_u */
+    we_byte(e, 0x37); we_u(e, 0); we_u(e, 16);
+
+    we_get(e, fbase);
+    we_get(e, i_start);
+    we_get(e, vec_iters);
+    if (counter_step > 1) { we_i64_const(e, (int64_t)counter_step); we_byte(e, 0x7e); }
+    we_byte(e, 0x7c); /* add */
+    we_byte(e, 0x37); we_u(e, 0); we_u(e, 0);
+
+    for (uint32_t j = 0; j < ops; ++j) {
+      const uint32_t *o = program + VP_WORDS * j;
+      if (o[0] != VP_SUM) continue;
+      we_get(e, fbase);
+      if (integer) {
+        for (unsigned lane = 0; lane < 4; ++lane) {
+          we_get(e, vreg[o[1]]);
+          we_simd_op(e, 27); we_byte(e, lane); /* i32x4.extract_lane */
+          if (lane) we_byte(e, 0x6a); /* i32.add */
+        }
+        we_byte(e, (o[5] & 2) ? 0xad : 0xac); /* i64.extend_i32_u / _s */
+        we_byte(e, 0x37); we_u(e, 0); we_u(e, sums_at + 8u * o[4]);
+      } else {
+        we_get(e, sum_loc[o[4]]);
+        we_byte(e, wide ? 0x39 : 0x38); we_u(e, 0); we_u(e, sums_at + bytes * o[4]);
+      }
+    }
+
+    we_byte(e, 0x0b); /* end block $done */
     return;
   }
   case SO_CALL: {

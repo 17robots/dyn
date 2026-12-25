@@ -1010,7 +1010,7 @@ static void lower_ir_wave(void *raw, unsigned id, unsigned total) {
         .case_arm_start = from->case_arm_start, .case_arm_count = from->case_arm_count,
         .defer_block = from->defer_block, .for_pointer = from->for_pointer,
         .for_range = from->for_range, .for_inclusive = from->for_inclusive,
-        .for_index = from->for_index, .span = from->span};
+        .for_index = from->for_index, .from_unroll = from->from_unroll, .span = from->span};
   }
   size_t p0 = a->pattern_count * id / total, p1 = a->pattern_count * (id + 1) / total;
   for (size_t i = p0; i < p1; ++i)

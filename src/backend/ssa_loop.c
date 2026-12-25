@@ -1662,9 +1662,19 @@ bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
       j += 2;
     }
     if (!ok || !any_work || !vp_registers(&p)) continue;
+    /* On Wasm32, skip stride-3 and VP_MUL32/VP_SREM_C; everything else lowers natively to v128. */
+    if (ctx->wasm) {
+      bool wasm_ok = true;
+      for (uint32_t k = 0; k < p.base_count && wasm_ok; ++k)
+        if (p.strides[k] != p.bytes && p.strides[k] != 2 * p.bytes) wasm_ok = false;
+      for (uint32_t j = 0; j < p.op_count && wasm_ok; ++j)
+        if (p.ops[j].op == VP_STORE3 || p.ops[j].op == VP_MUL32 || p.ops[j].op == VP_SREM_C)
+          wasm_ok = false;
+      if (!wasm_ok || p.u27_guard) continue;
+    }
     /* Upgrade to 512-bit AVX-512 (contiguous 1x strides, no u27_guard) or
        256-bit AVX2 (1x or 2x strides) on x86-64. */
-    if (ctx->avx512 && !ctx->a64 && !ctx->rv64 && !p.u27_guard) {
+    if (ctx->avx512 && !ctx->a64 && !ctx->rv64 && !ctx->wasm && !p.u27_guard) {
       bool can_avx512 = true;
       for (uint32_t k = 0; k < p.base_count && can_avx512; ++k)
         if (p.strides[k] != p.bytes) can_avx512 = false;
@@ -1674,7 +1684,7 @@ bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
           can_avx512 = false;
       if (can_avx512) p.avx512 = true;
     }
-    if (!p.avx512 && ctx->avx2 && !ctx->a64 && !ctx->rv64) {
+    if (!p.avx512 && ctx->avx2 && !ctx->a64 && !ctx->rv64 && !ctx->wasm) {
       bool float_sum = p.sum_count > 0 && !p.integer;
       bool can_avx2 = true;
       for (uint32_t k = 0; k < p.base_count && can_avx2; ++k) {
@@ -1994,7 +2004,9 @@ static int32_t ssa_slp_pack(Slp128 *slp, const int32_t *raw_ids, unsigned depth)
     else if (v0.op == SO_AND) dop = DYN_OP_BIT_AND;
     else if (v0.op == SO_OR) dop = DYN_OP_BIT_OR;
     else if (v0.op == SO_XOR) dop = DYN_OP_BIT_XOR;
-    else if (v0.op == SO_MUL && slp->ebytes == 4 && (s->ctx->a64 || s->ctx->sse41)) dop = DYN_OP_MUL;
+    else if (v0.op == SO_MUL &&
+             ((slp->ebytes == 4 && (s->ctx->a64 || s->ctx->sse41 || s->ctx->wasm)) ||
+              (slp->ebytes == 8 && s->ctx->wasm))) dop = DYN_OP_MUL;
   }
   if (dop == DYN_OP_NONE) return -1;
   int32_t lhs[4], rhs[4];
@@ -2073,6 +2085,7 @@ bool ssa_pairs(Ssa *s, const uint32_t *order, uint32_t n) {
     if (s->blocks[block_id].val_count > 512) continue;
     p.block = block_id; p.memo_count = 0;
     slp128 += ssa_slp128_block(&p, block_id);
+    if (s->ctx->wasm) continue;
     uint32_t k = 0;
     for (int32_t first = s->blocks[block_id].first_val; first >= 0 && !s->failed;
          first = s->val_links[first].next, ++k) {

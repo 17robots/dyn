@@ -700,7 +700,7 @@ typedef struct InlineScope {
   uint32_t local_base, loop_base, exit_loop, result_local, check_origin;
   /* 1 + the plan node this body belongs to, or 0 for unplanned bodies. */
   uint32_t plan;
-  bool returns, expand, in_loop;
+  bool returns, expand, in_loop, in_unroll;
   /* Parameters bound to a caller's local instead of a copy: parameter
      alias_from[i] (an input local ID) is output local alias_to[i]. */
   uint32_t alias_from[8], alias_to[8];
@@ -1955,8 +1955,10 @@ static bool inline_admits(const Inline *b, const InlineScope *scope, uint64_t id
                        2 * f->param_count + 16;
   bool hot = !scope->plan && !b->leaf_only && !scope->returns && scope->in_loop && cost <= 16;
   /* Like LLVM's threshold bonus for calls in loops: a call that repeats
-     may be twice the size, still within the caller's growth budget. */
-  unsigned limit = scope->in_loop && !b->leaf_only ? 128 : 64;
+     may be twice the size, still within the caller's growth budget.
+     Inside #for/#case unrolled code, cap inlining to tiny leaf helpers
+     so unrolling never multiplies big callees across every iteration. */
+  unsigned limit = scope->in_unroll ? 16 : (scope->in_loop && !b->leaf_only ? 128 : 64);
   return !(b->sizes[id] > limit || growth > b->budget || resources > b->resource_budget ||
            (!hot && (growth > b->budget - b->reserved_growth ||
                      resources > b->resource_budget - b->reserved_resources)));
@@ -3462,6 +3464,8 @@ static void inline_one(Inline *b, const InlineScope *scope, DynIrStmt s, InlineL
     InlineScope child = *scope;
     if (s.kind == DYN_STMT_FOR)
       child.in_loop = true;
+    if (s.from_unroll)
+      child.in_unroll = true;
     if (s.kind == DYN_STMT_DEFER)
       child.expand = false;
     InlineList body = {0}, otherwise = {0};

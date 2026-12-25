@@ -1100,6 +1100,11 @@ bool ssa_prepare_wasm(Ssa *s, const DynSource *source, uint32_t **order_out, uin
     ssa_addressing(s, order, n);
     ssa_dce(s, order, n);
   }
+  if (!opt_o1 && s->has_loops && ssa_pass_on("vloops") && ssa_vloops(s, order, n)) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) return false;
+    ssa_dce(s, order, n);
+  }
   if (!opt_o1 && s->has_loops && ssa_pass_on("unroll_scalar") && ssa_unroll_scalar(s, order, n)) {
     order = ssa_order(s, &n);
     if (!order || s->failed) return false;
@@ -1119,6 +1124,10 @@ bool ssa_prepare_wasm(Ssa *s, const DynSource *source, uint32_t **order_out, uin
       if (!order || s->failed) return false;
     }
     ssa_addressing(s, order, n);
+    ssa_dce(s, order, n);
+  }
+  if (!opt_o1 && ssa_pass_on("pairs") && ssa_pairs(s, order, n)) {
+    ssa_resolve_all(s);
     ssa_dce(s, order, n);
   }
   if (!opt_o1 && ssa_pass_on("combine_loads") && ssa_combine_byte_cmps(s, order, n)) {
