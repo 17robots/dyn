@@ -26,7 +26,7 @@ int32_t ssa_simd_splat(Ssa *s, DynType vtype, int32_t elem_val) {
   unsigned lanes = dyn_simd_lanes(vtype);
   unsigned esize = dyn_simd_bytes(vtype) / lanes;
   int32_t dst = ssa_temporary(s, vtype);
-  if (s->ctx->wasm && dyn_simd_bytes(vtype) == 16) {
+  if (ssa_simd_hw(s, vtype)) {
     int32_t vec = ssa_emit(s, SO_VOP, SC_V128, elem_val, -1, -1, (int64_t)vtype, -1);
     ssa_emit(s, SO_VSTORE_VEC, SC_NONE, dst, -1, vec, 0, 0);
     return dst;

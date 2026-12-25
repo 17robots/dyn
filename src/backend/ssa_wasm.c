@@ -2704,11 +2704,24 @@ static void we_emit_stmt(WasmEmit *e, uint32_t id) {
         }
         we_set(e, vreg[o[1]]);
       } else if (o[0] == VP_SUM && integer) {
-        we_i32_const(e, 0);
-        we_simd_op(e, 17); /* i32x4.splat(0) */
-        we_get(e, fbase);
-        we_byte(e, 0x28); we_u(e, 0); we_u(e, sums_at + 8u * o[4]); /* i32.load low 32 bits */
-        we_simd_op(e, 28); we_byte(e, 0); /* i32x4.replace_lane 0 */
+        uint32_t rkind = (o[5] >> 2) & 3u;
+        if (rkind == 3u) {
+          we_get(e, fbase);
+          if (wide) { we_byte(e, 0x29); we_u(e, 0); we_u(e, sums_at + 8u * o[4]); we_simd_op(e, 18); }
+          else { we_byte(e, 0x28); we_u(e, 0); we_u(e, sums_at + 8u * o[4]); we_simd_op(e, 17); }
+        } else if (wide) {
+          we_i64_const(e, 0);
+          we_simd_op(e, 18); /* i64x2.splat(0) */
+          we_get(e, fbase);
+          we_byte(e, 0x29); we_u(e, 0); we_u(e, sums_at + 8u * o[4]);
+          we_simd_op(e, 30); we_byte(e, 0); /* i64x2.replace_lane 0 */
+        } else {
+          we_i32_const(e, 0);
+          we_simd_op(e, 17); /* i32x4.splat(0) */
+          we_get(e, fbase);
+          we_byte(e, 0x28); we_u(e, 0); we_u(e, sums_at + 8u * o[4]); /* i32.load low 32 bits */
+          we_simd_op(e, 28); we_byte(e, 0); /* i32x4.replace_lane 0 */
+        }
         we_set(e, vreg[o[1]]);
       } else if (o[0] == VP_SUM) {
         we_get(e, fbase);
@@ -2828,6 +2841,15 @@ static void we_emit_stmt(WasmEmit *e, uint32_t id) {
         we_simd_op(e, op == VP_AND ? 78u : op == VP_OR ? 80u : 81u);
         we_set(e, vreg[d]);
         break;
+      case VP_SHL: case VP_SHR: case VP_SAR: {
+        we_get(e, vreg[x]);
+        we_i32_const(e, (int32_t)o[5]);
+        unsigned sub = wide ? (op == VP_SHL ? 203u : op == VP_SAR ? 204u : 205u)
+                            : (op == VP_SHL ? 171u : op == VP_SAR ? 172u : 173u);
+        we_simd_op(e, sub);
+        we_set(e, vreg[d]);
+        break;
+      }
       case VP_CMP: {
         we_get(e, vreg[x]);
         we_get(e, vreg[y]);
@@ -2848,9 +2870,12 @@ static void we_emit_stmt(WasmEmit *e, uint32_t id) {
         break;
       case VP_SUM:
         if (integer) {
+          uint32_t rkind = (o[5] >> 2) & 3u;
+          unsigned sub = rkind == 1u ? 81u : rkind == 2u ? 80u : rkind == 3u ? 78u :
+                         wide ? ((o[5] & 1u) ? 209u : 206u) : ((o[5] & 1u) ? 177u : 174u);
           we_get(e, vreg[d]);
           we_get(e, vreg[x]);
-          we_simd_op(e, (o[5] & 1) ? 177u : 174u); /* i32x4.sub / i32x4.add */
+          we_simd_op(e, sub);
           we_set(e, vreg[d]);
         } else {
           /* Exact scalar-order lane accumulation for bit-exact IEEE-754 parity. */
@@ -2895,13 +2920,23 @@ static void we_emit_stmt(WasmEmit *e, uint32_t id) {
       if (o[0] != VP_SUM) continue;
       we_get(e, fbase);
       if (integer) {
-        for (unsigned lane = 0; lane < 4; ++lane) {
-          we_get(e, vreg[o[1]]);
-          we_simd_op(e, 27); we_byte(e, lane); /* i32x4.extract_lane */
-          if (lane) we_byte(e, 0x6a); /* i32.add */
+        uint32_t rkind = (o[5] >> 2) & 3u;
+        if (wide) {
+          uint8_t i64op = rkind == 1u ? 0x85u : rkind == 2u ? 0x84u : rkind == 3u ? 0x83u : 0x7cu;
+          we_get(e, vreg[o[1]]); we_simd_op(e, 29); we_byte(e, 0); /* i64x2.extract_lane 0 */
+          we_get(e, vreg[o[1]]); we_simd_op(e, 29); we_byte(e, 1); /* i64x2.extract_lane 1 */
+          we_byte(e, i64op);
+          we_byte(e, 0x37); we_u(e, 0); we_u(e, sums_at + 8u * o[4]);
+        } else {
+          uint8_t i32op = rkind == 1u ? 0x73u : rkind == 2u ? 0x72u : rkind == 3u ? 0x71u : 0x6au;
+          for (unsigned lane = 0; lane < 4; ++lane) {
+            we_get(e, vreg[o[1]]);
+            we_simd_op(e, 27); we_byte(e, lane); /* i32x4.extract_lane */
+            if (lane) we_byte(e, i32op);
+          }
+          we_byte(e, (o[5] & 2) ? 0xad : 0xac); /* i64.extend_i32_u / _s */
+          we_byte(e, 0x37); we_u(e, 0); we_u(e, sums_at + 8u * o[4]);
         }
-        we_byte(e, (o[5] & 2) ? 0xad : 0xac); /* i64.extend_i32_u / _s */
-        we_byte(e, 0x37); we_u(e, 0); we_u(e, sums_at + 8u * o[4]);
       } else {
         we_get(e, sum_loc[o[4]]);
         we_byte(e, wide ? 0x39 : 0x38); we_u(e, 0); we_u(e, sums_at + bytes * o[4]);

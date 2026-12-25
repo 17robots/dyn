@@ -1037,6 +1037,30 @@ static bool vp_match_srem_const(Ssa *s, const bool *in_loop, int32_t sub_id,
   *x_out = x; *d_out = d; *inter_count = ic;
   return true;
 }
+static inline bool vp_is_int_red_op(uint8_t op) {
+  return op == SO_ADD || op == SO_SUB || op == SO_XOR || op == SO_OR || op == SO_AND;
+}
+static inline uint32_t vp_int_red_flags(uint8_t op, bool zero_extend) {
+  uint32_t rkind = op == SO_XOR ? 1u : op == SO_OR ? 2u : op == SO_AND ? 3u : 0u;
+  return (op == SO_SUB ? 1u : 0u) | ((uint32_t)zero_extend << 1) | (rkind << 2);
+}
+static inline bool vp_int_red_uses_phi(const SsaValue *v, int32_t phi_id) {
+  if (!vp_is_int_red_op(v->op)) return false;
+  if (v->a == phi_id) return true;
+  return v->op != SO_SUB && v->b == phi_id;
+}
+static bool vp_int32_bits_clean(const Ssa *s, int32_t id, bool signed_bits) {
+  if (id < 0) return false;
+  const SsaValue *v = &s->values[id];
+  if (v->op == SO_LOAD) return ssa_aux2(s, v) == SSA_MEM(32, signed_bits ? 1 : 0, 0);
+  if (v->op == SO_EXT && ssa_aux(s, v) == 32)
+    return signed_bits ? (ssa_aux2(s, v) != 0) : (ssa_aux2(s, v) == 0);
+  if (v->op == SO_CONST) {
+    int64_t c = ssa_aux(s, v);
+    return signed_bits ? (c >= INT32_MIN && c <= INT32_MAX) : ((uint64_t)c <= UINT32_MAX);
+  }
+  return false;
+}
 static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t step) {
   Ssa *s = p->s;
   /* Pre-detect signed `x % const` expansions in 64-bit AVX2 integer loops. */
@@ -1198,22 +1222,24 @@ static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t st
           int32_t upd_id = update_on_true ? t_id : (t_id == sphi ? f_id : -1);
           if (upd_id < 0) return false;
           SsaValue *uv = &s->values[upd_id];
-          if (p->integer && uv->op == SO_EXT && ssa_aux(s, uv) == 32) uv = &s->values[uv->a];
+          if (p->integer && p->bytes == 4 && uv->op == SO_EXT && ssa_aux(s, uv) == 32) uv = &s->values[uv->a];
           bool is_sub = false;
+          uint32_t rkind = 0;
           int32_t term_id = -1;
           if (!p->integer && (uv->op == SO_FADD || uv->op == SO_FSUB) && uv->cls == p->cls) {
             is_sub = uv->op == SO_FSUB;
             term_id = uv->a == sphi ? uv->b : (uv->op == SO_FADD && uv->b == sphi ? uv->a : -1);
-          } else if (p->integer && p->bytes == 4 && (uv->op == SO_ADD || uv->op == SO_SUB) && uv->cls == SC_INT) {
+          } else if (p->integer && vp_is_int_red_op(uv->op) && uv->cls == SC_INT) {
             is_sub = uv->op == SO_SUB;
-            term_id = uv->a == sphi ? uv->b : (uv->op == SO_ADD && uv->b == sphi ? uv->a : -1);
+            rkind = uv->op == SO_XOR ? 1u : uv->op == SO_OR ? 2u : uv->op == SO_AND ? 3u : 0u;
+            term_id = uv->a == sphi ? uv->b : (uv->op != SO_SUB && uv->b == sphi ? uv->a : -1);
           }
           int32_t term = vp_operand(p, term_id);
           if (term < 0) return false;
-          /* Exact additive identity: -0.0 for fadd (preserves -0.0 + -0.0 = -0.0), +0.0 for fsub, 0 for int. */
+          /* Exact identity: -0.0 for fadd, +0.0 for fsub, ~0 for int AND, 0 for int ADD/SUB/XOR/OR. */
           uint64_t ident = (!p->integer && !is_sub)
                                ? (p->bytes == 8 ? UINT64_C(0x8000000000000000) : UINT64_C(0x80000000))
-                               : 0;
+                               : (p->integer && rkind == 3u) ? UINT64_MAX : 0;
           int32_t zop = vp_const_u64(p, ident);
           if (zop < 0) return false;
           int32_t sel = vp_push(p, (VpOp){VP_SELECT, 0,
@@ -1221,8 +1247,8 @@ static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t st
                                           (uint32_t)(update_on_true ? zop : term),
                                           0, (uint32_t)mask_op});
           if (sel < 0) return false;
-          uint32_t flags = (uint32_t)is_sub;
-          if (p->integer) {
+          uint32_t flags = (uint32_t)is_sub | (rkind << 2);
+          if (p->integer && p->bytes == 4) {
             SsaValue *sn_ext = &s->values[p->sum_next[sum]];
             if (sn_ext->op == SO_SELECT) {
               int32_t arm = update_on_true ? t_id : f_id;
@@ -1285,7 +1311,7 @@ static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t st
         p->map[id] = x + 1;
         continue;
       }
-      if (p->integer && (v->op == SO_ADD || v->op == SO_SUB) && v->cls == SC_INT) {
+      if (p->integer && vp_is_int_red_op(v->op) && v->cls == SC_INT) {
         bool cond_sum = false;
         for (uint32_t r = 0; r < p->sum_count; ++r) {
           SsaValue *sn = &s->values[p->sum_next[r]];
@@ -1304,10 +1330,12 @@ static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t st
           if (p->sum_next[r] == id || (next->op == SO_EXT && next->a == id)) sum = (int32_t)r;
         }
         if (sum >= 0) {
-          int32_t term = v->a == p->sums[sum] ? v->b : v->op == SO_ADD && v->b == p->sums[sum] ? v->a : -1;
+          int32_t term = v->a == p->sums[sum] ? v->b : v->op != SO_SUB && v->b == p->sums[sum] ? v->a : -1;
           int32_t x = vp_operand(p, term);
-          bool zero_extend = !ssa_aux2(s, &s->values[p->sum_next[sum]]);
-          if (x < 0 || vp_push(p, (VpOp){VP_SUM, 0, (uint32_t)x, 0, (uint32_t)sum, (v->op == SO_SUB) | (uint32_t)zero_extend << 1}) < 0) return false;
+          SsaValue *sn = &s->values[p->sum_next[sum]];
+          bool zero_extend = (p->bytes == 4 && sn->op == SO_EXT && !ssa_aux2(s, sn));
+          uint32_t flags = vp_int_red_flags(v->op, zero_extend);
+          if (x < 0 || vp_push(p, (VpOp){VP_SUM, 0, (uint32_t)x, 0, (uint32_t)sum, flags}) < 0) return false;
           continue;
         }
       }
@@ -1351,9 +1379,24 @@ static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t st
           p->map[id] = op + 1;
           continue;
         }
+        if ((v->op == SO_SHL || v->op == SO_SHR || v->op == SO_SAR) && v->cls == SC_INT) {
+          uint64_t sh = 0;
+          if (!ssa_is_const(s, v->b, &sh) || sh >= (uint64_t)(8u * p->bytes)) return false;
+          if (v->op == SO_SAR && p->bytes == 8 && !s->ctx->a64 && !s->ctx->wasm) return false;
+          if (p->bytes == 4 && v->op == SO_SHR && !vp_int32_bits_clean(s, v->a, false)) return false;
+          if (p->bytes == 4 && v->op == SO_SAR && !vp_int32_bits_clean(s, v->a, true)) return false;
+          int32_t x = vp_operand(p, v->a);
+          uint32_t sk = v->op == SO_SHL ? VP_SHL : v->op == SO_SHR ? VP_SHR : VP_SAR;
+          int32_t op = x < 0 ? -1 : vp_push(p, (VpOp){sk, 0, (uint32_t)x, 0, 0, (uint32_t)sh});
+          if (op < 0) return false;
+          p->max_val[op] = UINT64_MAX;
+          p->map[id] = op + 1;
+          continue;
+        }
         uint32_t ikind = v->cls != SC_INT ? 0 : v->op == SO_ADD ? VP_ADD : v->op == SO_SUB ? VP_SUB :
-                         v->op == SO_MUL && p->bytes == 4 && (s->ctx->a64 || s->ctx->sse41) ? VP_MUL : v->op == SO_AND ? VP_AND :
-                         v->op == SO_OR ? VP_OR : v->op == SO_XOR ? VP_XOR : 0;
+                         v->op == SO_MUL && ((p->bytes == 4 && (s->ctx->a64 || s->ctx->sse41 || s->ctx->wasm)) ||
+                                             (p->bytes == 8 && s->ctx->wasm)) ? VP_MUL :
+                         v->op == SO_AND ? VP_AND : v->op == SO_OR ? VP_OR : v->op == SO_XOR ? VP_XOR : 0;
         if (!ikind) return false;
         int32_t x = vp_operand(p, v->a), y = vp_operand(p, v->b);
         int32_t op = x < 0 || y < 0 ? -1 : vp_push(p, (VpOp){ikind, 0, (uint32_t)x, (uint32_t)y, 0, 0});
@@ -1429,7 +1472,8 @@ static bool vp_registers(Vp *p) {
     VpOp *o = &p->ops[i];
     bool two = (o->op >= VP_ADD && o->op <= VP_DIV) || (o->op >= VP_AND && o->op <= VP_XOR) ||
                o->op == VP_MUL32 || o->op == VP_CMP || o->op == VP_SELECT;
-    if (o->op == VP_STORE || o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SUM || o->op == VP_SREM_C || two) needed[o->x] = true;
+    bool one = (o->op >= VP_SHL && o->op <= VP_SAR);
+    if (o->op == VP_STORE || o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SUM || o->op == VP_SREM_C || two || one) needed[o->x] = true;
     if (o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SREM_C || two) needed[o->y] = true;
     if (o->op == VP_STORE3 || o->op == VP_SELECT) needed[o->off] = true;
     if (o->op == VP_SREM_C) needed[o->base] = true;
@@ -1442,7 +1486,8 @@ static bool vp_registers(Vp *p) {
     if (!o->op) continue;
     bool two = (o->op >= VP_ADD && o->op <= VP_DIV) || (o->op >= VP_AND && o->op <= VP_XOR) ||
                o->op == VP_MUL32 || o->op == VP_CMP || o->op == VP_SELECT;
-    if (o->op == VP_STORE || o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SUM || o->op == VP_SREM_C || two) last[o->x] = i;
+    bool one = (o->op >= VP_SHL && o->op <= VP_SAR);
+    if (o->op == VP_STORE || o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SUM || o->op == VP_SREM_C || two || one) last[o->x] = i;
     if (o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SREM_C || two) last[o->y] = i;
     if (o->op == VP_STORE3 || o->op == VP_SELECT) last[o->off] = i;
     if (o->op == VP_SREM_C) last[o->base] = i;
@@ -1469,8 +1514,9 @@ static bool vp_registers(Vp *p) {
     if (o->op == VP_SUM) { o->dst = sum_regs[o->base]; }
     bool two = (o->op >= VP_ADD && o->op <= VP_DIV) || (o->op >= VP_AND && o->op <= VP_XOR) ||
                o->op == VP_MUL32 || o->op == VP_CMP || o->op == VP_SELECT;
+    bool one = (o->op >= VP_SHL && o->op <= VP_SAR);
     uint32_t prefer = UINT32_MAX, avoid = UINT32_MAX;
-    if (o->op == VP_STORE || o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SUM || o->op == VP_SREM_C || two) {
+    if (o->op == VP_STORE || o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SUM || o->op == VP_SREM_C || two || one) {
       VpOp *x = &p->ops[o->x];
       if (last[o->x] == i && x->op != VP_CONST && x->op != VP_BCAST) { used[x->dst] = false; prefer = x->dst; }
     }
@@ -1483,7 +1529,7 @@ static bool vp_registers(Vp *p) {
       VpOp *z = &p->ops[o->off];
       if (last[o->off] == i && o->off != o->x && o->off != o->y && z->op != VP_CONST && z->op != VP_BCAST) used[z->dst] = false;
     }
-    if (o->op == VP_LOAD || o->op == VP_INDEX || o->op == VP_SREM_C || two) {
+    if (o->op == VP_LOAD || o->op == VP_INDEX || o->op == VP_SREM_C || two || one) {
       uint32_t reg = prefer != UINT32_MAX && !used[prefer] ? prefer : 0;
       if (reg != prefer) while (reg < VP_TEMP && (used[reg] || reg == avoid)) ++reg;
       if (reg == VP_TEMP) return false;
@@ -1557,13 +1603,11 @@ bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
         p.sums[p.sum_count] = id; p.sum_next[p.sum_count++] = next;
       } else if (v->cls == SC_INT && p.sum_count < VP_MAX_SUMS && in_loop[w->block] &&
                  ((w->op == SO_EXT && ssa_aux(s, w) == 32 && w->a >= 0 &&
-                   (((s->values[w->a].op == SO_ADD || s->values[w->a].op == SO_SUB) &&
-                     (s->values[w->a].a == id || s->values[w->a].b == id)) ||
+                   (vp_int_red_uses_phi(&s->values[w->a], id) ||
                     (s->values[w->a].op == SO_SELECT && (s->values[w->a].b == id || s->values[w->a].c == id)))) ||
-                  (w->op == SO_SELECT && (w->b == id || w->c == id) &&
-                   ((w->b != id && w->b >= 0 && s->values[w->b].op == SO_EXT && ssa_aux(s, &s->values[w->b]) == 32) ||
-                    (w->c != id && w->c >= 0 && s->values[w->c].op == SO_EXT && ssa_aux(s, &s->values[w->c]) == 32))))) {
-        /* A wrapping 32-bit sum (unconditional or masked): any order gives the same bits. */
+                  vp_int_red_uses_phi(w, id) ||
+                  (w->op == SO_SELECT && (w->b == id || w->c == id)))) {
+        /* A 32-bit or 64-bit wrapping sum/sub or bitwise xor/or/and reduction (unconditional or masked). */
         p.sums[p.sum_count] = id; p.sum_next[p.sum_count++] = next;
       } else ok = false;
     }
@@ -1607,12 +1651,21 @@ bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
       }
     }
     if (p.cls == SC_NONE) continue;
-    /* 64-bit integer lanes (two per vector) add, subtract and combine bits;
-       they keep no sums, which the 32-bit lanes' widening covers. */
     p.bytes = p.cls == SC_F64 || wide_int ? 8 : 4;
-    if (wide_int && p.sum_count) continue;
     p.integer = p.cls == SC_INT;
-    for (uint32_t r = 0; r < p.sum_count; ++r) ok &= s->values[p.sums[r]].cls == p.cls;
+    for (uint32_t r = 0; r < p.sum_count; ++r) {
+      ok &= s->values[p.sums[r]].cls == p.cls;
+      if (ok && p.integer) {
+        /* Ensure reduction width matches lane width: 32-bit sums must have SO_EXT 32; 64-bit sums must not. */
+        SsaValue *sn = &s->values[p.sum_next[r]];
+        bool has_ext32 = (sn->op == SO_EXT && ssa_aux(s, sn) == 32);
+        if (!has_ext32 && sn->op == SO_SELECT) {
+          int32_t arm = sn->b == p.sums[r] ? sn->c : sn->b;
+          has_ext32 = (arm >= 0 && s->values[arm].op == SO_EXT && ssa_aux(s, &s->values[arm]) == 32);
+        }
+        if (wide_int ? has_ext32 : !has_ext32) ok = false;
+      }
+    }
     if (!ok) continue;
     for (uint32_t j = 0; j < value_limit; ++j) map[j] = 0;
     if (!vp_body(&p, body, body_count, p.index == p.second ? second_step : step) || !vp_pair_stores(&p)) continue;
@@ -1928,27 +1981,57 @@ typedef struct {
   unsigned lanes, ebytes;
   bool fl;
   uint8_t scls;
+  int32_t splat_src[8], splat_vec[8];
+  unsigned splat_n;
 } Slp128;
 static bool ssa_slp_loads_safe(SsaPairs *p, const int32_t *ids, unsigned lanes, uint32_t *out_blk, uint32_t *out_anchor) {
   Ssa *s = p->s;
   uint32_t blk = s->values[ids[0]].block;
   uint32_t lo = UINT32_MAX, hi = 0;
   int32_t lo_id = -1, hi_id = -1;
+  uint32_t load_pos[4] = {0};
+  SsaPlace load_p[4];
+  uint64_t load_bytes = (uint64_t)(ssa_aux2(s, &s->values[ids[0]]) & 0xff) / 8u;
   for (unsigned i = 0; i < lanes; ++i) {
     if (s->values[ids[i]].block != blk) return false;
     uint32_t pos = ssa_pairs_index(s, blk, ids[i]);
     if (pos == UINT32_MAX || (blk == p->block && pos >= p->at)) return false;
+    load_pos[i] = pos;
+    load_p[i] = ssa_place(s, &s->values[ids[i]]);
     if (pos < lo) { lo = pos; lo_id = ids[i]; }
     if (pos >= hi) { hi = pos; hi_id = ids[i]; }
   }
+  bool hoist_to_lo = false;
   if (lo_id != hi_id) {
-    for (int32_t vid = s->val_links[lo_id].next; vid >= 0 && vid != hi_id; vid = s->val_links[vid].next) {
+    uint32_t cur_pos = lo + 1;
+    for (int32_t vid = s->val_links[lo_id].next; vid >= 0 && vid != hi_id; vid = s->val_links[vid].next, ++cur_pos) {
       SsaValue *w = &s->values[vid];
       if (w->dead || !w->effect || w->op == SO_LOAD || w->op == SO_VLOAD_VEC || w->op == SO_CHECK ||
           w->op == SO_CHECK_SHL || w->op == SO_ADDO || w->op == SO_SUBO || w->op == SO_MULO ||
           w->op == SO_DIV || w->op == SO_REM) continue;
+      if (w->op == SO_STORE) {
+        SsaPlace wp = ssa_place(s, w);
+        uint64_t wb = (uint64_t)(ssa_aux2(s, w) & 0xff) / 8u;
+        bool safe = true;
+        for (unsigned i = 0; i < lanes && safe; ++i) {
+          if (load_pos[i] > cur_pos &&
+              !ssa_places_disjoint(s, wp, wb, w->tbaa, load_p[i], load_bytes, s->values[ids[i]].tbaa))
+            safe = false;
+        }
+        if (safe) { hoist_to_lo = true; continue; }
+      }
       return false;
     }
+  }
+  if (hoist_to_lo) {
+    /* Verify base/index of lane 0 are defined before lo (already true if lane 0 == lo_id). */
+    SsaValue *v0 = &s->values[ids[0]];
+    if (ids[0] != lo_id) {
+      if (v0->a >= 0 && s->values[v0->a].block == blk && ssa_pairs_index(s, blk, v0->a) >= lo) return false;
+      if (v0->b >= 0 && s->values[v0->b].block == blk && ssa_pairs_index(s, blk, v0->b) >= lo) return false;
+    }
+    *out_blk = blk; *out_anchor = lo;
+    return true;
   }
   *out_blk = blk; *out_anchor = hi;
   return true;
@@ -1961,16 +2044,44 @@ static int32_t ssa_slp_unwrap(Ssa *s, const Slp128 *slp, int32_t id) {
   }
   return id;
 }
+static int32_t ssa_slp_splat(Slp128 *slp, int32_t scalar_id) {
+  SsaPairs *p = slp->p;
+  if (!ssa_pairs_before(p, scalar_id)) return -1;
+  for (unsigned i = 0; i < slp->splat_n; ++i)
+    if (slp->splat_src[i] == scalar_id) return slp->splat_vec[i];
+  int32_t v = ssa_pairs_add(p, p->block, p->at, SO_VOP, SC_V128, scalar_id, -1, (int64_t)slp->vtype, -1);
+  if (v >= 0 && slp->splat_n < 8) {
+    slp->splat_src[slp->splat_n] = scalar_id;
+    slp->splat_vec[slp->splat_n] = v;
+    ++slp->splat_n;
+  }
+  return v;
+}
+static bool ssa_slp_same_scalar(Ssa *s, const int32_t *ids, unsigned lanes) {
+  int32_t id0 = ids[0];
+  bool all_eq = true;
+  for (unsigned i = 1; i < lanes; ++i)
+    if (ids[i] != id0) { all_eq = false; break; }
+  if (all_eq) return true;
+  if (s->values[id0].op != SO_CONST) return false;
+  int64_t c0 = ssa_aux(s, &s->values[id0]);
+  for (unsigned i = 1; i < lanes; ++i)
+    if (s->values[ids[i]].op != SO_CONST || ssa_aux(s, &s->values[ids[i]]) != c0) return false;
+  return true;
+}
 static int32_t ssa_slp_pack(Slp128 *slp, const int32_t *raw_ids, unsigned depth) {
   SsaPairs *p = slp->p;
   Ssa *s = p->s;
   if (depth > 8) return -1;
-  int32_t ids[4];
+  int32_t ids[4] = {0};
   for (unsigned i = 0; i < slp->lanes; ++i) {
     ids[i] = ssa_slp_unwrap(s, slp, raw_ids[i]);
     if (ids[i] < 0 || s->values[ids[i]].cls != slp->scls) return -1;
   }
-  /* Base case: contiguous loads of the same element size and floatness. */
+  /* Base case 1: uniform scalar or constant across all lanes -> hardware register splat. */
+  if (ssa_slp_same_scalar(s, ids, slp->lanes))
+    return ssa_slp_splat(slp, ids[0]);
+  /* Base case 2: contiguous loads of the same element size and floatness. */
   SsaValue v0 = s->values[ids[0]];
   if (v0.op == SO_LOAD) {
     int64_t want_mem = SSA_MEM(slp->ebytes * 8, 0, slp->fl ? 1 : 0);
@@ -1991,22 +2102,38 @@ static int32_t ssa_slp_pack(Slp128 *slp, const int32_t *raw_ids, unsigned depth)
     }
     return -1;
   }
-  /* Recursive case: isomorphic elementwise operations. */
+  /* Recursive case 1: unary elementwise ops (neg / bit-not). */
+  if ((slp->fl && v0.op == SO_FNEG) || (!slp->fl && (v0.op == SO_NEG || v0.op == SO_NOT))) {
+    int32_t arg[4];
+    for (unsigned i = 0; i < slp->lanes; ++i) {
+      SsaValue vi = s->values[ids[i]];
+      if (vi.op != v0.op || vi.a < 0) return -1;
+      arg[i] = vi.a;
+    }
+    int32_t a = ssa_slp_pack(slp, arg, depth + 1);
+    if (a < 0) return -1;
+    DynOperator uop = v0.op == SO_NOT ? DYN_OP_BIT_NOT : DYN_OP_NEG;
+    int32_t v = ssa_pairs_add(p, p->block, p->at, SO_VOP, SC_V128, a, -1, (int64_t)slp->vtype, (int64_t)uop);
+    if (v >= 0) ++p->gains;
+    return v;
+  }
+  /* Recursive case 2: isomorphic binary elementwise operations. */
   DynOperator dop = DYN_OP_NONE;
+  bool commutes = false;
   if (slp->fl) {
-    if (v0.op == SO_FADD) dop = DYN_OP_ADD;
+    if (v0.op == SO_FADD) { dop = DYN_OP_ADD; commutes = true; }
     else if (v0.op == SO_FSUB) dop = DYN_OP_SUB;
-    else if (v0.op == SO_FMUL) dop = DYN_OP_MUL;
+    else if (v0.op == SO_FMUL) { dop = DYN_OP_MUL; commutes = true; }
     else if (v0.op == SO_FDIV) dop = DYN_OP_DIV;
   } else {
-    if (v0.op == SO_ADD) dop = DYN_OP_ADD;
+    if (v0.op == SO_ADD) { dop = DYN_OP_ADD; commutes = true; }
     else if (v0.op == SO_SUB) dop = DYN_OP_SUB;
-    else if (v0.op == SO_AND) dop = DYN_OP_BIT_AND;
-    else if (v0.op == SO_OR) dop = DYN_OP_BIT_OR;
-    else if (v0.op == SO_XOR) dop = DYN_OP_BIT_XOR;
+    else if (v0.op == SO_AND) { dop = DYN_OP_BIT_AND; commutes = true; }
+    else if (v0.op == SO_OR) { dop = DYN_OP_BIT_OR; commutes = true; }
+    else if (v0.op == SO_XOR) { dop = DYN_OP_BIT_XOR; commutes = true; }
     else if (v0.op == SO_MUL &&
              ((slp->ebytes == 4 && (s->ctx->a64 || s->ctx->sse41 || s->ctx->wasm)) ||
-              (slp->ebytes == 8 && s->ctx->wasm))) dop = DYN_OP_MUL;
+              (slp->ebytes == 8 && s->ctx->wasm))) { dop = DYN_OP_MUL; commutes = true; }
   }
   if (dop == DYN_OP_NONE) return -1;
   int32_t lhs[4], rhs[4];
@@ -2014,6 +2141,38 @@ static int32_t ssa_slp_pack(Slp128 *slp, const int32_t *raw_ids, unsigned depth)
     SsaValue vi = s->values[ids[i]];
     if (vi.op != v0.op || vi.a < 0 || vi.b < 0) return -1;
     lhs[i] = vi.a; rhs[i] = vi.b;
+  }
+  /* Align commutative operands across lanes when one side is a load/splat and swapped in another lane. */
+  if (commutes) {
+    int32_t l0 = ssa_slp_unwrap(s, slp, lhs[0]);
+    int32_t r0 = ssa_slp_unwrap(s, slp, rhs[0]);
+    bool l0_load = l0 >= 0 && s->values[l0].op == SO_LOAD;
+    bool r0_load = r0 >= 0 && s->values[r0].op == SO_LOAD;
+    SsaPlace lp0 = l0_load ? ssa_place(s, &s->values[l0]) : (SsaPlace){0};
+    SsaPlace rp0 = r0_load ? ssa_place(s, &s->values[r0]) : (SsaPlace){0};
+    for (unsigned i = 1; i < slp->lanes; ++i) {
+      int32_t li = ssa_slp_unwrap(s, slp, lhs[i]);
+      int32_t ri = ssa_slp_unwrap(s, slp, rhs[i]);
+      bool swap = false;
+      if (li == r0 && ri != r0) swap = true;
+      else if (ri == l0 && li != l0) swap = true;
+      else if (l0_load && ri >= 0 && s->values[ri].op == SO_LOAD) {
+        SsaPlace rpi = ssa_place(s, &s->values[ri]);
+        bool li_matches = li >= 0 && s->values[li].op == SO_LOAD &&
+                          ssa_place(s, &s->values[li]).base == lp0.base &&
+                          ssa_place(s, &s->values[li]).displacement == lp0.displacement + (int64_t)(i * slp->ebytes);
+        if (!li_matches && rpi.base == lp0.base &&
+            rpi.displacement == lp0.displacement + (int64_t)(i * slp->ebytes)) swap = true;
+      } else if (r0_load && li >= 0 && s->values[li].op == SO_LOAD) {
+        SsaPlace lpi = ssa_place(s, &s->values[li]);
+        bool ri_matches = ri >= 0 && s->values[ri].op == SO_LOAD &&
+                          ssa_place(s, &s->values[ri]).base == rp0.base &&
+                          ssa_place(s, &s->values[ri]).displacement == rp0.displacement + (int64_t)(i * slp->ebytes);
+        if (!ri_matches && lpi.base == rp0.base &&
+            lpi.displacement == rp0.displacement + (int64_t)(i * slp->ebytes)) swap = true;
+      }
+      if (swap) { int32_t t = lhs[i]; lhs[i] = rhs[i]; rhs[i] = t; }
+    }
   }
   int32_t a = ssa_slp_pack(slp, lhs, depth + 1);
   if (a < 0) return -1;
@@ -2042,9 +2201,27 @@ static unsigned ssa_slp128_block(SsaPairs *p, uint32_t block_id) {
     int32_t stores[4] = {first, -1, -1, -1};
     SsaPlace p0 = ssa_place(s, s0);
     int32_t cur = s->val_links[first].next;
+    uint32_t cur_k = k + 1, last_k = k;
     bool ok = true;
     for (unsigned lane = 1; lane < lanes; ++lane) {
-      while (cur >= 0 && (s->values[cur].dead || !s->values[cur].effect)) cur = s->val_links[cur].next;
+      while (cur >= 0) {
+        SsaValue *w = &s->values[cur];
+        if (w->dead || !w->effect) { cur = s->val_links[cur].next; ++cur_k; continue; }
+        /* Allow skipping non-aliasing loads between contiguous stores (e.g., in-place struct
+           updates `v.x = f(v.x); v.y = f(v.y); ...` or disjoint stack frames). */
+        if (w->op == SO_LOAD) {
+          SsaPlace wp = ssa_place(s, w);
+          uint64_t wb = (uint64_t)(ssa_aux2(s, w) & 0xff) / 8u;
+          bool disj = true;
+          for (unsigned prev = 0; prev < lane && disj; ++prev) {
+            SsaPlace sp = ssa_place(s, &s->values[stores[prev]]);
+            if (!ssa_places_disjoint(s, sp, ebytes, s->values[stores[prev]].tbaa, wp, wb, w->tbaa))
+              disj = false;
+          }
+          if (disj) { cur = s->val_links[cur].next; ++cur_k; continue; }
+        }
+        break;
+      }
       if (cur < 0) { ok = false; break; }
       SsaValue *si = &s->values[cur];
       if (si->op != SO_STORE || (ssa_aux2(s, si) & ~(int64_t)0x100) != (mem0 & ~(int64_t)0x100)) { ok = false; break; }
@@ -2052,11 +2229,13 @@ static unsigned ssa_slp128_block(SsaPairs *p, uint32_t block_id) {
       if (pi.base != p0.base || pi.index != p0.index || pi.scale != p0.scale ||
           pi.displacement != p0.displacement + (int64_t)(lane * ebytes)) { ok = false; break; }
       stores[lane] = cur;
+      last_k = cur_k;
       cur = s->val_links[cur].next;
+      ++cur_k;
     }
     if (!ok) continue;
     int32_t vals[4];
-    p->at = k;
+    p->at = last_k;
     for (unsigned lane = 0; lane < lanes && ok; ++lane) {
       vals[lane] = ssa_resolve(s, s->values[stores[lane]].c);
       if (vals[lane] < 0 || !ssa_pairs_before(p, vals[lane])) ok = false;
@@ -2067,7 +2246,7 @@ static unsigned ssa_slp128_block(SsaPairs *p, uint32_t block_id) {
     int32_t vec = ssa_slp_pack(&slp, vals, 0);
     /* Require at least 2 gains (e.g., 1+ packed op and 1+ packed load) so SLP is strictly profitable. */
     if (vec < 0 || p->gains - gains < 2) { ssa_pairs_undo(p, mark, memo_mark, gains); continue; }
-    int32_t vst = ssa_pairs_add(p, block_id, k, SO_VSTORE_VEC, SC_NONE, p0.base, p0.index, p0.displacement, 0);
+    int32_t vst = ssa_pairs_add(p, block_id, last_k, SO_VSTORE_VEC, SC_NONE, p0.base, p0.index, p0.displacement, 0);
     if (vst < 0) { ssa_pairs_undo(p, mark, memo_mark, gains); continue; }
     s->values[vst].c = vec;
     s->values[vst].scale = (uint8_t)p0.scale;

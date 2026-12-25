@@ -724,10 +724,10 @@ void ssa_hints(SsaAlloc *a) {
       case SO_SAR: case SO_NEG: case SO_NOT: case SO_BSWAP: case SO_BITOP: case SO_EXT: case SO_ADDO: case SO_SUBO: case SO_FADD: case SO_FSUB:
       case SO_FMUL: case SO_FDIV: case SO_FNEG: case SO_MATH: case SO_LEA: case SO_VPAIR: case SO_VPACK: case SO_VOP:
         if (live[id].hint == -1 && (v->op != SO_VOP || v->cls == SC_V128)) {
-          if (v->a >= 0 && s->values[v->a].op != SO_CONST && s->values[v->a].op != SO_FRAME &&
+          if (v->a >= 0 && s->values[v->a].cls == v->cls && s->values[v->a].op != SO_CONST && s->values[v->a].op != SO_FRAME &&
               !ssa_remat_sym(s, &s->values[v->a]) && live[v->a].end == live[id].start)
             live[id].hint = v->a;
-          else if (ssa_op_is_commutative(v->op) && v->b >= 0 && s->values[v->b].op != SO_CONST &&
+          else if (ssa_op_is_commutative(v->op) && v->b >= 0 && s->values[v->b].cls == v->cls && s->values[v->b].op != SO_CONST &&
                    s->values[v->b].op != SO_FRAME && !ssa_remat_sym(s, &s->values[v->b]) &&
                    live[v->b].end == live[id].start)
             live[id].hint = v->b;

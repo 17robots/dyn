@@ -701,13 +701,14 @@ bool array_parts(const DynIrProgram *ir,DynType type,uint32_t offset,ArrayPart *
   } else if (payload_enum(ir,type)) {
     const DynIrEnum *e=&ir->enums[type-DYN_TYPE_ENUM_BASE];
     uint32_t tag_size=(memory_bits(e->tag_type)+7)/8, a=(uint32_t)e->payload_alignment;
-    if (!a || a>8 || *count>=512) return false;
+    if (!a || (a & (a - 1)) != 0 || *count>=512) return false;
     out[(*count)++]=(ArrayPart){e->tag_type,offset};
-    unsigned units=(unsigned)((e->payload_size+a-1)/a);
-    DynType unit=a==1?DYN_TYPE_U8:a==2?DYN_TYPE_U16:a==4?DYN_TYPE_U32:DYN_TYPE_U64;
+    uint32_t step = a > 8 ? 8u : a;
+    unsigned units=(unsigned)((e->payload_size+step-1)/step);
+    DynType unit=step==1?DYN_TYPE_U8:step==2?DYN_TYPE_U16:step==4?DYN_TYPE_U32:DYN_TYPE_U64;
     if (units>512-*count) return false;
     uint32_t base=(tag_size+a-1)&~(a-1);
-    for (unsigned i=0;i<units;++i) out[(*count)++]=(ArrayPart){unit,offset+base+i*a};
+    for (unsigned i=0;i<units;++i) out[(*count)++]=(ArrayPart){unit,offset+base+i*step};
   } else if (dyn_type_is_struct(type)) {
     const DynIrStruct *record=&ir->structs[type-DYN_TYPE_STRUCT_BASE];
     if (record->is_union) return false;

@@ -165,6 +165,9 @@ bool ast_reserve_generic(DynAstProgram *a, size_t params);
 void ast_type_hashes_reset(void);
 DynType ast_intern_pointer(DynAstProgram *a, DynType pointee, bool is_const);
 DynType ast_intern_array(DynAstProgram *a, DynType element, uint64_t length);
+DynType ast_intern_open_array(DynAstProgram *a, DynType element, DynAstCompactRef extent_expr, DynType const_param);
+DynType ast_intern_const_val(DynAstProgram *a, DynType type, uint64_t value);
+bool ast_is_const_param_type(DynType t);
 DynType ast_intern_slice(DynAstProgram *a, DynType element, bool is_const);
 DynType ast_intern_fn_type_ex(DynAstProgram *a, const DynType *params, uint32_t count, DynType result, bool in_region);
 bool ast_report_reserved_name(DynSpan name, const DynSource *s, unsigned *errors);
@@ -192,6 +195,7 @@ DynType ast_compact_type_for_init(CompactNode type_node, CompactNode init_node, 
 DynExprId ast_compact_expr(CompactNode node, const DynSource *s, DynAstProgram *a, unsigned *errors);
 bool ast_compact_integer_constant(CompactNode declaration, const DynSource *s, DynAstProgram *a);
 bool ast_compact_extent(CompactNode n, const DynSource *s, DynAstProgram *a, uint64_t *value, unsigned depth, unsigned *remaining);
+DynType ast_compact_const_arg(CompactNode n, DynType expected_type, const DynSource *s, DynAstProgram *a);
 void ast_compact_resolve_template_defaults(DynAstProgram *a, uint32_t id, bool enumeration, const DynSource *s, unsigned *errors);
 DynType ast_compact_fill_template_defaults(DynAstProgram *a, uint32_t id, bool enumeration, const DynSource *s, DynType *args);
 bool ast_compact_block(CompactNode block, const DynSource *s, DynAstProgram *a,

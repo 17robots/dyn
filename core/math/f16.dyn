@@ -68,10 +68,10 @@ pub fn f16_to_f32(h: u16) f32 {
       return #bitcast(f32, sign)
     }
     // Normalize subnormal using hardware #clz!
-    lz := #clz(mant)
-    shift := lz - 21 // mant has 10 bits (bit 9 is top); normalize bit 9 -> bit 23
-    norm_mant := (mant << shift) & 0x007fffff
-    f_exp := (127 - 14 - (shift - 13)) << 23
+    // mant is in 1..=0x3ff (bits 0..9), so lz is in 22..=31 and k = lz - 21 is in 1..=10.
+    k := #clz(mant) - 21
+    norm_mant := #wrapping(mant << (13 + k)) & 0x007fffff
+    f_exp := (127 - 14 - k) << 23
     return #bitcast(f32, sign | f_exp | norm_mant)
   }
   if exp == 31 {

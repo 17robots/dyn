@@ -713,7 +713,10 @@ static void a64s_vloop(SsaEmit *e, SsaValue *v) {
       else a64_word(ctx, 0xbd400000u | (inputs_at + 4 * o[4]) / 4 << 10 | 8u << 5 | d);
       a64_word(ctx, (wide ? 0x4e080400u : 0x4e040400u) | d << 5 | d);    /* dup d, d[0] */
     } else if (o[0] == VP_SUM && integer) {
-      a64_word(ctx, 0xbd400000u | (sums_at + 8 * o[4]) / 4 << 10 | 8u << 5 | d); /* ldr s: low 32 bits, rest zero */
+      unsigned rkind = (o[5] >> 2) & 3u;
+      if (wide) a64_word(ctx, 0xfd400000u | (sums_at + 8 * o[4]) / 8 << 10 | 8u << 5 | d); /* ldr d: low 64 bits, rest zero */
+      else a64_word(ctx, 0xbd400000u | (sums_at + 8 * o[4]) / 4 << 10 | 8u << 5 | d);      /* ldr s: low 32 bits, rest zero */
+      if (rkind == 3) a64_word(ctx, (wide ? 0x4e080400u : 0x4e040400u) | d << 5 | d);      /* dup d, d[0] for AND */
     } else if (o[0] == VP_SUM) {
       if (wide) a64_word(ctx, 0xfd400000u | (sums_at + 8 * o[4]) / 8 << 10 | 8u << 5 | d);
       else a64_word(ctx, 0xbd400000u | (sums_at + 4 * o[4]) / 4 << 10 | 8u << 5 | d);
@@ -783,6 +786,14 @@ static void a64s_vloop(SsaEmit *e, SsaValue *v) {
       a64_word(ctx, code | y << 16 | x << 5 | d);
       break;
     }
+    case VP_SHL: case VP_SHR: case VP_SAR: {
+      unsigned sh = o[5];
+      if (sh == 0) { a64vp_copy(ctx, d, x); break; }
+      uint32_t imm = o[0] == VP_SHL ? ((wide ? 64u : 32u) + sh) : ((wide ? 128u : 64u) - sh);
+      uint32_t base_op = o[0] == VP_SHL ? 0x4f005400u : o[0] == VP_SHR ? 0x6f000400u : 0x4f000400u;
+      a64_word(ctx, base_op | (imm & 0x7fu) << 16 | x << 5 | d);
+      break;
+    }
     case VP_CMP: {
       if (integer) {
         uint32_t code = base ? 0x4ea03400u : 0x6ea08c00u; /* cmgt.4s / cmeq.4s */
@@ -807,7 +818,13 @@ static void a64s_vloop(SsaEmit *e, SsaValue *v) {
       break;
     }
     case VP_SUM: {
-      if (integer) { a64_word(ctx, (o[5] & 1 ? 0x6ea08400u : 0x4ea08400u) | x << 16 | d << 5 | d); break; }
+      if (integer) {
+        unsigned rkind = (o[5] >> 2) & 3u;
+        uint32_t code = rkind == 1 ? 0x6e201c00u : rkind == 2 ? 0x4ea01c00u : rkind == 3 ? 0x4e201c00u :
+                        (o[5] & 1) ? (wide ? 0x6ee08400u : 0x6ea08400u) : (wide ? 0x4ee08400u : 0x4ea08400u);
+        a64_word(ctx, code | x << 16 | d << 5 | d);
+        break;
+      }
       /* Lane 0, then lanes 1, 2 and 3: the scalar loop's order. */
       uint32_t code = (o[5] ? 0x1e203800u : 0x1e202800u) | (wide ? 1u << 22 : 0);
       a64_word(ctx, code | x << 16 | d << 5 | d);
@@ -836,10 +853,26 @@ static void a64s_vloop(SsaEmit *e, SsaValue *v) {
     const uint32_t *o = program + VP_WORDS * j;
     if (o[0] == VP_SUM && integer) {
       unsigned d = a64vp_reg(o[1]);
-      a64_word(ctx, 0x4eb1b800u | d << 5 | 28u);                         /* addv s28, d.4s */
-      a64_word(ctx, 0x1e260000u | 28u << 5 | 16u);                       /* fmov w16, s28 */
-      if (o[5] & 2) a64_word(ctx, 0x2a1003f0u);                          /* mov w16, w16 */
-      else a64_word(ctx, 0x93407c00u | 16u << 5 | 16u);                  /* sxtw x16, w16 */
+      unsigned rkind = (o[5] >> 2) & 3u;
+      if (rkind == 0 && !wide) {
+        a64_word(ctx, 0x4eb1b800u | d << 5 | 28u);                         /* addv s28, d.4s */
+        a64_word(ctx, 0x1e260000u | 28u << 5 | 16u);                       /* fmov w16, s28 */
+      } else {
+        uint32_t rop = rkind == 1 ? 0x6e201c00u : rkind == 2 ? 0x4ea01c00u : rkind == 3 ? 0x4e201c00u : 0x4ee08400u;
+        a64_word(ctx, 0x6e004000u | d << 16 | d << 5 | 28u);               /* ext v28.16b, d.16b, d.16b, #8 */
+        a64_word(ctx, rop | 28u << 16 | d << 5 | d);
+        if (wide) {
+          a64_word(ctx, 0x9e660000u | d << 5 | 16u);                       /* fmov x16, d */
+        } else {
+          a64_word(ctx, 0x6e002000u | d << 16 | d << 5 | 28u);             /* ext v28.16b, d.16b, d.16b, #4 */
+          a64_word(ctx, rop | 28u << 16 | d << 5 | d);
+          a64_word(ctx, 0x1e260000u | d << 5 | 16u);                       /* fmov w16, s(d) */
+        }
+      }
+      if (!wide) {
+        if (o[5] & 2) a64_word(ctx, 0x2a1003f0u);                          /* mov w16, w16 */
+        else a64_word(ctx, 0x93407c00u | 16u << 5 | 16u);                  /* sxtw x16, w16 */
+      }
       a64_word(ctx, 0xf9000000u | (sums_at + 8 * o[4]) / 8 << 10 | 8u << 5 | 16u);
     } else if (o[0] == VP_SUM) {
       if (wide) a64_word(ctx, 0xfd000000u | (sums_at + 8 * o[4]) / 8 << 10 | 8u << 5 | a64vp_reg(o[1]));
@@ -986,13 +1019,28 @@ static void a64s_simd_cmp(SsaEmit *e, SsaValue *v) {
 static void a64s_vop(SsaEmit *e, SsaValue *v) {
   BackendContext *ctx = e->ctx;
   DynType vtype = (DynType)ssa_aux(e->s, v);
-  DynOperator op = (DynOperator)ssa_aux2(e->s, v);
+  int64_t op_raw = ssa_aux2(e->s, v);
+  DynOperator op = (DynOperator)op_raw;
   DynType elem = dyn_simd_elem(vtype);
   bool fl = dyn_simd_is_float(vtype);
   unsigned ebytes = dyn_simd_bytes(vtype) / dyn_simd_lanes(vtype);
   unsigned sz = ebytes == 1 ? 0u : ebytes == 2 ? 1u : ebytes == 4 ? 2u : 3u;
   unsigned fsz = elem == DYN_TYPE_F64 ? 1u : 0u;
   unsigned d = a64s_target(e, v);
+  if (op_raw == -1) {
+    unsigned vd = a64s_v(d);
+    if (fl) {
+      unsigned ra = a64s_get(e, v->a, X_XMM0 + A_F1);
+      unsigned va = a64s_v(ra);
+      a64_word(ctx, (elem == DYN_TYPE_F64 ? 0x4e080400u : 0x4e040400u) | va << 5 | vd); /* dup vd, va[0] */
+    } else {
+      unsigned ra = a64s_get(e, v->a, A_S1);
+      uint32_t imm5 = ebytes == 1 ? 1u : ebytes == 2 ? 2u : ebytes == 4 ? 4u : 8u;
+      a64_word(ctx, 0x4e000c00u | imm5 << 16 | ra << 5 | vd); /* dup vd.<T>, w/x(ra) */
+    }
+    a64s_put(e, v, d);
+    return;
+  }
   unsigned ra = a64s_get(e, v->a, X_XMM0 + A_F1);
   unsigned va = a64s_v(ra);
   if ((int)op >= 64) {

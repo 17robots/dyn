@@ -1747,17 +1747,18 @@ DynType sema_intern_array(DynAstProgram *a, DynType element,
                                  uint64_t length) {
   if (sema_type_hash_prepare(&sema_arr_hash, a, a->array_count)) {
     for (size_t i = sema_arr_hash.indexed; i < a->array_count; ++i)
-      sema_type_hash_insert(&sema_arr_hash, sema_hash_pair(a->arrays[i].element, a->arrays[i].length), (uint32_t)i);
+      if (!a->arrays[i].is_open_extent)
+        sema_type_hash_insert(&sema_arr_hash, sema_hash_pair(a->arrays[i].element, a->arrays[i].length), (uint32_t)i);
     sema_arr_hash.indexed = a->array_count;
     size_t mask = sema_arr_hash.capacity - 1;
     for (size_t pos = (size_t)sema_hash_pair(element, length) & mask; sema_arr_hash.slots[pos]; pos = (pos + 1) & mask) {
       uint32_t i = sema_arr_hash.slots[pos] - 1;
-      if (a->arrays[i].element == element && a->arrays[i].length == length)
+      if (!a->arrays[i].is_open_extent && a->arrays[i].element == element && a->arrays[i].length == length)
         return DYN_TYPE_ARRAY_BASE + i;
     }
   } else {
     for (uint32_t i = 0; i < a->array_count; ++i)
-      if (a->arrays[i].element == element && a->arrays[i].length == length)
+      if (!a->arrays[i].is_open_extent && a->arrays[i].element == element && a->arrays[i].length == length)
         return DYN_TYPE_ARRAY_BASE + i;
   }
   if (a->array_count >= DYN_TYPE_SLICE_BASE - DYN_TYPE_ARRAY_BASE) {
@@ -1774,7 +1775,7 @@ DynType sema_intern_array(DynAstProgram *a, DynType element,
     a->arrays = p;
     a->array_capacity = c;
   }
-  a->arrays[a->array_count] = (DynAstArray){element, length};
+  a->arrays[a->array_count] = (DynAstArray){.element = element, .length = length};
   if (sema_work) sema_work_created(1, (uint32_t)a->array_count);
   return DYN_TYPE_ARRAY_BASE + a->array_count++;
 }
@@ -2456,6 +2457,17 @@ static void type_name_params(DynAstProgram *a, DynType t, const DynSource *s,
     }
     return;
   }
+  if (dyn_type_is_const_val(t)) {
+    DynAstConstVal cv = a->const_vals[t - DYN_TYPE_CONST_BASE];
+    if (cv.type == DYN_TYPE_BOOL)
+      snprintf(out, cap, "%s", cv.value ? "true" : "false");
+    else if (cv.type == DYN_TYPE_I8 || cv.type == DYN_TYPE_I16 || cv.type == DYN_TYPE_I32 ||
+             cv.type == DYN_TYPE_I64 || cv.type == DYN_TYPE_ISIZE)
+      snprintf(out, cap, "%lld", (long long)(int64_t)cv.value);
+    else
+      snprintf(out, cap, "%llu", (unsigned long long)cv.value);
+    return;
+  }
   if (names && dyn_type_is_param(t)) {
     DynSpan name = names[t - DYN_TYPE_PARAM_BASE];
     snprintf(out, cap, "%.*s", (int)(name.end_byte - name.start_byte), s->text + name.start_byte);
@@ -2773,6 +2785,13 @@ static bool untyped_literal(Sema *sema, DynAstProgram *a, DynExprId id, const Dy
 /* Match a parameter pattern against an argument type, binding type
    parameters. Returns false only on a conflicting binding. A shape that does
    not match binds nothing; the ordinary argument check reports it. */
+static DynType sema_intern_const_val(DynAstProgram *a, DynType type, uint64_t value) {
+  for (uint32_t i = 0; i < a->const_val_count; ++i)
+    if (a->const_vals[i].type == type && a->const_vals[i].value == value)
+      return DYN_TYPE_CONST_BASE + i;
+  SEMA_SERIAL_ONLY(return DYN_TYPE_ERROR);
+  return ast_intern_const_val(a, type, value);
+}
 static bool bind_pattern(DynAstProgram *a, DynType pattern, DynType actual,
                          DynType *args, uint32_t *conflict) {
   if (actual == DYN_TYPE_ERROR)
@@ -2834,7 +2853,15 @@ static bool bind_pattern(DynAstProgram *a, DynType pattern, DynType actual,
   if (dyn_type_is_array(pattern) && dyn_type_is_array(actual)) {
     DynAstArray p = a->arrays[pattern - DYN_TYPE_ARRAY_BASE],
                 v = a->arrays[actual - DYN_TYPE_ARRAY_BASE];
-    return p.length == v.length ? bind_pattern(a, p.element, v.element, args, conflict) : true;
+    if (p.is_open_extent && p.const_param != DYN_TYPE_INFER && !v.is_open_extent) {
+      DynType cv = sema_intern_const_val(a, DYN_TYPE_USIZE, v.length);
+      if (cv == DYN_TYPE_ERROR) return false;
+      if (!bind_pattern(a, p.const_param, cv, args, conflict)) return false;
+      return bind_pattern(a, p.element, v.element, args, conflict);
+    }
+    return (!p.is_open_extent && !v.is_open_extent && p.length == v.length)
+               ? bind_pattern(a, p.element, v.element, args, conflict)
+               : true;
   }
   if (dyn_type_is_function(pattern) && dyn_type_is_function(actual)) {
     /* fn(*$C) isize matches a named function: its parameters and result bind. */
@@ -2879,8 +2906,11 @@ static bool pattern_mentions(DynAstProgram *a, DynType pattern, DynType param,
     return pattern_mentions(a, a->pointers[pattern - DYN_TYPE_POINTER_BASE].pointee, param, depth + 1);
   if (dyn_type_is_slice(pattern))
     return pattern_mentions(a, a->slices[pattern - DYN_TYPE_SLICE_BASE].element, param, depth + 1);
-  if (dyn_type_is_array(pattern))
-    return pattern_mentions(a, a->arrays[pattern - DYN_TYPE_ARRAY_BASE].element, param, depth + 1);
+  if (dyn_type_is_array(pattern)) {
+    DynAstArray p = a->arrays[pattern - DYN_TYPE_ARRAY_BASE];
+    if (p.is_open_extent && p.const_param == param) return true;
+    return pattern_mentions(a, p.element, param, depth + 1);
+  }
   if (dyn_type_is_function(pattern)) {
     DynAstFnType f = a->fn_types[pattern - DYN_TYPE_FN_BASE];
     for (uint32_t i = 0; i < f.param_count; ++i)
@@ -2984,6 +3014,11 @@ static uint64_t instance_hash_type(DynAstProgram *a, const DynSource *s,
     for (uint32_t i = 0; i < f.param_count; ++i)
       hash = instance_hash_type(a, s, a->fn_type_params[f.param_start + i], hash);
     return hash;
+  } else if (dyn_type_is_const_val(type)) {
+    DynAstConstVal cv = a->const_vals[type - DYN_TYPE_CONST_BASE];
+    hash = instance_hash_word(hash, DYN_TYPE_CONST_BASE);
+    hash = instance_hash_word(hash, cv.type);
+    return instance_hash_word(hash, cv.value);
   } else {
     return instance_hash_word(hash, type);
   }
@@ -3076,7 +3111,20 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
       if (arg == DYN_NO_EXPR || a->expressions[arg].kind != DYN_EXPR_TYPE) { types = false; break; }
       args[k] = a->expressions[arg].type;
       if (args[k] == DYN_TYPE_INFER) has_placeholder = true;
-      else types = args[k] != DYN_TYPE_ERROR;
+      else if (args[k] == DYN_TYPE_ERROR) types = false;
+      else if (gp->const_param_types[k] != DYN_TYPE_INFER) {
+        if (!dyn_type_is_const_val(args[k])) types = false;
+        else {
+          DynAstConstVal cv = a->const_vals[args[k] - DYN_TYPE_CONST_BASE];
+          if ((gp->const_param_types[k] == DYN_TYPE_BOOL) != (cv.type == DYN_TYPE_BOOL)) types = false;
+          else {
+            args[k] = sema_intern_const_val(a, gp->const_param_types[k], cv.value);
+            if (args[k] == DYN_TYPE_ERROR) types = false;
+          }
+        }
+      } else if (dyn_type_is_const_val(args[k])) {
+        types = false;
+      }
     }
     if (types && (type_arg_count < gp->type_param_count || has_placeholder)) {
       apply_generic_defaults(a, gp, args);
@@ -3133,6 +3181,28 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
       continue;
     }
     args[k] = a->expressions[ta].type;
+    if (gp->const_param_types[k] != DYN_TYPE_INFER) {
+      if (!dyn_type_is_const_val(args[k])) {
+        sema_error_span(a->expressions[ta].span, s, errors, "expected a constant value for const generic parameter");
+        failed = true;
+        continue;
+      }
+      DynAstConstVal cv = a->const_vals[args[k] - DYN_TYPE_CONST_BASE];
+      if ((gp->const_param_types[k] == DYN_TYPE_BOOL) != (cv.type == DYN_TYPE_BOOL)) {
+        sema_error_span(a->expressions[ta].span, s, errors, "const generic argument type mismatch");
+        failed = true;
+        continue;
+      }
+      args[k] = sema_intern_const_val(a, gp->const_param_types[k], cv.value);
+      if (args[k] == DYN_TYPE_ERROR) {
+        failed = true;
+        continue;
+      }
+    } else if (dyn_type_is_const_val(args[k])) {
+      sema_error_span(a->expressions[ta].span, s, errors, "expected a type argument, got a constant value");
+      failed = true;
+      continue;
+    }
     binder[k] = ta;
     explicit_arg[k] = true;
   }
@@ -3592,6 +3662,7 @@ static bool sema_struct_is_trusted_sync(DynAstProgram *a, const DynSource *s, ui
 static bool sema_type_is_send(DynAstProgram *a, const DynSource *s, DynType t, unsigned depth) {
   if (depth > 64) return false;
   t = sema_underlying_type(a, t);
+  if (dyn_type_is_const_val(t)) return true;
   if (t == DYN_TYPE_ERROR || t == DYN_TYPE_VOID || t == DYN_TYPE_BOOL ||
       (t >= DYN_TYPE_I8 && t <= DYN_TYPE_F64) ||
       t == DYN_TYPE_I128 || t == DYN_TYPE_U128 ||
@@ -3662,6 +3733,7 @@ static bool sema_type_is_send(DynAstProgram *a, const DynSource *s, DynType t, u
 }
 static bool sema_type_is_sync(DynAstProgram *a, const DynSource *s, DynType t, unsigned depth) {
   if (depth > 64) return false;
+  if (dyn_type_is_const_val(t)) return true;
   t = sema_underlying_type(a, t);
   if (dyn_type_is_pointer(t)) {
     DynAstPointer *pi = sema_pointer_info(a, t);
@@ -3867,7 +3939,7 @@ static bool sema_check_type_constraints(Sema *sema, DynAstProgram *a,
     DynAstTypeConstraint c = constraints[k];
     if (!c.kind_mask && !c.type_count && !c.meta_count) continue;
     DynType actual = sema_underlying_type(a, args[k]);
-    if (actual == DYN_TYPE_ERROR || dyn_type_is_param(actual) || dyn_ast_type_is_open(a, actual)) continue;
+    if (actual == DYN_TYPE_ERROR || dyn_type_is_param(actual) || dyn_type_is_const_val(actual) || dyn_ast_type_is_open(a, actual)) continue;
     char actual_name[256];
     if (c.type_count > 0) {
       bool matched = false;
@@ -6430,6 +6502,11 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     if (cv) {
       DynSpan span = a->expressions[id].span;
       if (cv->kind == SEMA_CT_INT) {
+        if (cv->type == DYN_TYPE_BOOL) {
+          a->expressions[id].kind = DYN_EXPR_BOOL;
+          a->expressions[id].boolean = cv->int_value != 0;
+          return a->expressions[id].type = DYN_TYPE_BOOL;
+        }
         if (cv->is_signed && (int64_t)cv->int_value < 0) {
           uint64_t mag = (uint64_t)(-(int64_t)cv->int_value);
           DynExprId lit = sema_push_expr(a, (DynAstExpr){
@@ -11196,6 +11273,22 @@ void sema_check_function(Sema *sema, DynAstProgram *a, const DynSource *s, unsig
     sema_report.assert_failed = false;
     sema->block_depth = 0;
     sema->comptime_var_count = 0;
+    if (fn->is_instance && fn->instance < a->instance_count) {
+      DynAstInstance inst = a->instances[fn->instance];
+      DynAstGeneric gen = a->generics[inst.generic];
+      for (uint32_t k = 0; k < gen.type_param_count && sema->comptime_var_count < 64; ++k) {
+        if (dyn_type_is_const_val(inst.args[k])) {
+          DynAstConstVal cv = a->const_vals[inst.args[k] - DYN_TYPE_CONST_BASE];
+          sema->comptime_vars[sema->comptime_var_count++] = (SemaComptimeVar){
+              .name = gen.type_names[k],
+              .kind = SEMA_CT_INT,
+              .type = cv.type,
+              .int_value = cv.value,
+              .is_signed = signed_int(sema, cv.type),
+          };
+        }
+      }
+    }
     sema->comptime_expanded_stmts = 0;
     sema->comptime_budget_exceeded = false;
     sema->comptime_first_unroll_span = (DynSpan){0};

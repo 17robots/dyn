@@ -140,9 +140,11 @@ void ast_compact_resolve_template_defaults(DynAstProgram *a, uint32_t id,
   bool saved_declaring = a->declaring_generic;
   DynSpan saved_names[DYN_MAX_TYPE_PARAMS];
   DynType saved_types[DYN_MAX_TYPE_PARAMS];
+  DynType saved_ctypes[DYN_MAX_TYPE_PARAMS];
   bool saved_explicit[DYN_MAX_TYPE_PARAMS];
   memcpy(saved_names, a->scope_names, sizeof(saved_names));
   memcpy(saved_types, a->scope_types, sizeof(saved_types));
+  memcpy(saved_ctypes, a->scope_const_types, sizeof(saved_ctypes));
   memcpy(saved_explicit, a->scope_explicit, sizeof(saved_explicit));
 
   a->scope_count = 0;
@@ -154,7 +156,23 @@ void ast_compact_resolve_template_defaults(DynAstProgram *a, uint32_t id,
     DynSpan pname = compact_span(c);
     DynType declared = ast_scope_type(a, pname, s, true);
     if (declared == DYN_TYPE_ERROR) continue;
-    a->scope_explicit[declared - DYN_TYPE_PARAM_BASE] = true;
+    uint32_t pidx = declared - DYN_TYPE_PARAM_BASE;
+    a->scope_explicit[pidx] = true;
+    a->scope_const_types[pidx] = DYN_TYPE_INFER;
+    if (enumeration) a->enums[id].type_param_names[param_index] = pname;
+    else a->structs[id].type_param_names[param_index] = pname;
+    bool is_const_param = ast_compact_flag(c, EXP_CONST);
+    DynType const_vtype = DYN_TYPE_INFER;
+    if (is_const_param) {
+      const_vtype = ast_compact_type(compact_first(c), s, a);
+      if (!ast_is_const_param_type(const_vtype)) {
+        if (errors) compact_report(c, s, errors, "const generic parameter must have an integer (up to 64 bits) or bool type");
+        const_vtype = DYN_TYPE_USIZE;
+      }
+      a->scope_const_types[pidx] = const_vtype;
+      if (enumeration) a->enums[id].const_param_types[param_index] = const_vtype;
+      else a->structs[id].const_param_types[param_index] = const_vtype;
+    }
     CompactNode next = compact_next(c);
     if (!compact_null(next) && compact_kind(next) == EXP_TYPE_CONSTRAINT) {
       DynAstTypeConstraint tc;
@@ -169,10 +187,14 @@ void ast_compact_resolve_template_defaults(DynAstProgram *a, uint32_t id,
       uint32_t cur_scope = a->scope_count;
       a->scope_count = param_index;
       a->type_param_error = NULL;
-      DynType def_type = ast_compact_type(compact_first(next), s, a);
+      DynType def_type = is_const_param
+                             ? ast_compact_const_arg(compact_first(next), const_vtype, s, a)
+                             : ast_compact_type(compact_first(next), s, a);
       a->scope_count = cur_scope;
       if (def_type == DYN_TYPE_ERROR && errors) {
-        if (a->type_param_error)
+        if (is_const_param)
+          compact_report(compact_first(next), s, errors, "invalid default value for const generic parameter");
+        else if (a->type_param_error)
           compact_report(compact_first(next), s, errors, a->type_param_error);
         else
           ast_compact_report_unknown_type(next, s, errors, "unknown default type argument");
@@ -190,6 +212,7 @@ void ast_compact_resolve_template_defaults(DynAstProgram *a, uint32_t id,
   a->declaring_generic = saved_declaring;
   memcpy(a->scope_names, saved_names, sizeof(saved_names));
   memcpy(a->scope_types, saved_types, sizeof(saved_types));
+  memcpy(a->scope_const_types, saved_ctypes, sizeof(saved_ctypes));
   memcpy(a->scope_explicit, saved_explicit, sizeof(saved_explicit));
   if (enumeration) {
     a->enums[id].defaults_resolving = false;
@@ -284,8 +307,18 @@ bool ast_compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
         DynType declared = ast_scope_type(a, parameter, s, true);
         if (declared == DYN_TYPE_ERROR)
           compact_report(m, s, errors, "duplicate or too many type parameters");
-        else
-          a->scope_explicit[declared - DYN_TYPE_PARAM_BASE] = true;
+        else {
+          uint32_t pidx = declared - DYN_TYPE_PARAM_BASE;
+          a->scope_explicit[pidx] = true;
+          a->scope_const_types[pidx] = DYN_TYPE_INFER;
+          a->structs[struct_id].type_param_names[pidx] = parameter;
+          if (ast_compact_flag(m, EXP_CONST)) {
+            DynType vt = ast_compact_type(compact_first(m), s, a);
+            if (!ast_is_const_param_type(vt)) vt = DYN_TYPE_USIZE;
+            a->scope_const_types[pidx] = vt;
+            a->structs[struct_id].const_param_types[pidx] = vt;
+          }
+        }
       } else if (compact_kind(m) == EXP_META) {
         uint32_t ms = 0, mc = 0;
         ast_compact_meta_list(m, s, a, errors, &ms, &mc);
@@ -408,8 +441,18 @@ bool ast_compact_add_enum_variants(const DynSource *s, DynAstProgram *a,
         DynType declared = ast_scope_type(a, parameter, s, true);
         if (declared == DYN_TYPE_ERROR)
           compact_report(c, s, errors, "duplicate or too many type parameters");
-        else
-          a->scope_explicit[declared - DYN_TYPE_PARAM_BASE] = true;
+        else {
+          uint32_t pidx = declared - DYN_TYPE_PARAM_BASE;
+          a->scope_explicit[pidx] = true;
+          a->scope_const_types[pidx] = DYN_TYPE_INFER;
+          a->enums[enum_id].type_param_names[pidx] = parameter;
+          if (ast_compact_flag(c, EXP_CONST)) {
+            DynType vt = ast_compact_type(compact_first(c), s, a);
+            if (!ast_is_const_param_type(vt)) vt = DYN_TYPE_USIZE;
+            a->scope_const_types[pidx] = vt;
+            a->enums[enum_id].const_param_types[pidx] = vt;
+          }
+        }
         continue;
       }
       if (k == EXP_META) {
@@ -791,6 +834,19 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
       } else {
         uint32_t pidx = param - DYN_TYPE_PARAM_BASE;
         a->scope_explicit[pidx] = true;
+        a->scope_const_types[pidx] = DYN_TYPE_INFER;
+        bool is_const_param = ast_compact_flag(c, EXP_CONST);
+        DynType const_vtype = DYN_TYPE_INFER;
+        if (is_const_param) {
+          const_vtype = ast_compact_type(compact_first(c), s, a);
+          if (!ast_is_const_param_type(const_vtype)) {
+            compact_report(c, s, errors, "const generic parameter must have an integer (up to 64 bits) or bool type");
+            ok = false;
+            const_vtype = DYN_TYPE_USIZE;
+          }
+          a->scope_const_types[pidx] = const_vtype;
+          g.const_param_types[pidx] = const_vtype;
+        }
         CompactNode next = compact_next(c);
         if (!compact_null(next) && compact_kind(next) == EXP_TYPE_CONSTRAINT) {
           ast_compact_type_constraint(next, s, a, errors, &g.type_constraints[pidx]);
@@ -801,10 +857,14 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
           uint32_t cur_scope = a->scope_count;
           a->scope_count = pidx;
           a->type_param_error = NULL;
-          DynType def_type = ast_compact_type(compact_first(next), s, a);
+          DynType def_type = is_const_param
+                                 ? ast_compact_const_arg(compact_first(next), const_vtype, s, a)
+                                 : ast_compact_type(compact_first(next), s, a);
           a->scope_count = cur_scope;
           if (def_type == DYN_TYPE_ERROR) {
-            if (a->type_param_error)
+            if (is_const_param)
+              compact_report(compact_first(next), s, errors, "invalid default value for const generic parameter");
+            else if (a->type_param_error)
               compact_report(compact_first(next), s, errors, a->type_param_error);
             else
               ast_compact_report_unknown_type(next, s, errors, "unknown default type argument");
@@ -1031,7 +1091,7 @@ bool ast_compact_add_function_signatures(const DynSource *s,
    assigns exactly the ids a serial lowering assigns. */
 typedef struct {
   size_t expressions, items, statements, children, patterns, arms, strings, int128s;
-  size_t pointers, arrays, slices, fn_types, fn_type_params;
+  size_t pointers, arrays, slices, fn_types, fn_type_params, const_vals;
   uint32_t loops;
 } BodyBase;
 typedef struct {
@@ -1081,7 +1141,7 @@ static bool body_run_open(BodyRun *r, const DynAstProgram *a, const DynSource *s
   DynAstProgram *w = &r->w;
   w->expressions = NULL; w->items = NULL; w->statements = NULL; w->children = NULL;
   w->patterns = NULL; w->case_arms = NULL; w->strings = NULL; w->string_chunks = NULL; w->int128s = NULL; w->pointers = NULL;
-  w->arrays = NULL; w->slices = NULL; w->fn_types = NULL; w->fn_type_params = NULL;
+  w->arrays = NULL; w->slices = NULL; w->fn_types = NULL; w->fn_type_params = NULL; w->const_vals = NULL;
   w->comptime_nodes = NULL; w->comptime_node_count = w->comptime_node_capacity = 0;
   w->comptime_vets = NULL; w->comptime_vet_count = w->comptime_vet_capacity = 0;
   w->expression_count = w->item_count = w->statement_count = w->child_count = 0;
@@ -1096,7 +1156,9 @@ static bool body_run_open(BodyRun *r, const DynAstProgram *a, const DynSource *s
          body_array((void **)&w->slices, &w->slice_capacity, a->slice_count, sizeof(*w->slices), a->slices) &&
          body_array((void **)&w->fn_types, &w->fn_type_capacity, a->fn_type_count, sizeof(*w->fn_types), a->fn_types) &&
          body_array((void **)&w->fn_type_params, &w->fn_type_param_capacity, a->fn_type_param_count,
-                    sizeof(*w->fn_type_params), a->fn_type_params);
+                    sizeof(*w->fn_type_params), a->fn_type_params) &&
+         body_array((void **)&w->const_vals, &w->const_val_capacity, a->const_val_count,
+                    sizeof(*w->const_vals), a->const_vals);
 }
 static void body_run_close(BodyRun *r, const BodyBase *base) {
   (void)base;
@@ -1105,7 +1167,7 @@ static void body_run_close(BodyRun *r, const BodyBase *base) {
   w->string_chunks = NULL;
   free(w->expressions); free(w->items); free(w->statements); free(w->children);
   free(w->patterns); free(w->case_arms); free(w->strings); free(w->int128s); free(w->pointers);
-  free(w->arrays); free(w->slices); free(w->fn_types); free(w->fn_type_params);
+  free(w->arrays); free(w->slices); free(w->fn_types); free(w->fn_type_params); free(w->const_vals);
   free(w->comptime_nodes); free(w->comptime_vets);
   free(r->jobs);
 }
@@ -1167,7 +1229,7 @@ static void *body_worker(void *raw) {
 typedef struct {
   const BodyBase *base;
   const DynAstProgram *w;
-  DynType *pointers, *arrays, *slices, *fn_types; /* new worker type -> shared type */
+  DynType *pointers, *arrays, *slices, *fn_types, *const_vals; /* new worker type -> shared type */
 } BodyTypes;
 /* Shared id of a worker type, or UINT32_MAX for a new one not merged yet. */
 static DynType body_type(const BodyTypes *m, DynType t) {
@@ -1179,6 +1241,8 @@ static DynType body_type(const BodyTypes *m, DynType t) {
     return m->slices[t - DYN_TYPE_SLICE_BASE - m->base->slices];
   if (t >= DYN_TYPE_FN_BASE && t < DYN_TYPE_PARAM_BASE && t - DYN_TYPE_FN_BASE >= m->base->fn_types)
     return m->fn_types[t - DYN_TYPE_FN_BASE - m->base->fn_types];
+  if (dyn_type_is_const_val(t) && t - DYN_TYPE_CONST_BASE >= m->base->const_vals)
+    return m->const_vals[t - DYN_TYPE_CONST_BASE - m->base->const_vals];
   return t;
 }
 /* Interns the run's new types. Ids depend only on the order within each
@@ -1189,6 +1253,11 @@ static bool body_merge_types(DynAstProgram *a, BodyTypes *m) {
   const BodyBase *b = m->base;
   size_t np = w->pointer_count - b->pointers, na = w->array_count - b->arrays;
   size_t ns = w->slice_count - b->slices, nf = w->fn_type_count - b->fn_types;
+  size_t ncv = w->const_val_count - b->const_vals;
+  for (size_t icv = 0; icv < ncv; ++icv) {
+    DynAstConstVal cv = w->const_vals[b->const_vals + icv];
+    m->const_vals[icv] = ast_intern_const_val(a, cv.type, cv.value);
+  }
   size_t ip = 0, ia = 0, is = 0, in = 0;
   while (ip < np || ia < na || is < ns || in < nf) {
     bool progress = false;
@@ -1240,8 +1309,8 @@ static bool body_grow(void **array, size_t *capacity, size_t need, size_t elemen
 #define BODY_SHIFT(id, from, by) ((id) != UINT32_MAX && (id) >= (from) ? (id) + (by) : (id))
 typedef struct {
   BodyTypes types;
-  DynType sp[64], sa[64], ss[64], sf[64];
-  bool hp, ha, hs, hf;
+  DynType sp[64], sa[64], ss[64], sf[64], scv[64];
+  bool hp, ha, hs, hf, hcv;
   bool remap_types;
   size_t dst_e, dst_i, dst_st, dst_c, dst_p, dst_ar, dst_str, dst_i128, dst_cn;
   uint32_t dst_loop;
@@ -1252,25 +1321,29 @@ static void body_merge_plan_free(BodyMergePlan *p) {
   if (p->ha) free(p->types.arrays);
   if (p->hs) free(p->types.slices);
   if (p->hf) free(p->types.fn_types);
-  p->hp = p->ha = p->hs = p->hf = false;
+  if (p->hcv) free(p->types.const_vals);
+  p->hp = p->ha = p->hs = p->hf = p->hcv = false;
 }
 static bool body_merge_plan_init(DynAstProgram *a, BodyRun *r, const BodyBase *b, BodyMergePlan *p) {
   DynAstProgram *w = &r->w;
-  p->types = (BodyTypes){b, w, NULL, NULL, NULL, NULL};
+  p->types = (BodyTypes){b, w, NULL, NULL, NULL, NULL, NULL};
   size_t np = w->pointer_count - b->pointers, na = w->array_count - b->arrays;
   size_t ns = w->slice_count - b->slices, nf = w->fn_type_count - b->fn_types;
-  p->remap_types = (np | na | ns | nf) != 0;
-  p->hp = np >= 64; p->ha = na >= 64; p->hs = ns >= 64; p->hf = nf >= 64;
+  size_t ncv = w->const_val_count - b->const_vals;
+  p->remap_types = (np | na | ns | nf | ncv) != 0;
+  p->hp = np >= 64; p->ha = na >= 64; p->hs = ns >= 64; p->hf = nf >= 64; p->hcv = ncv >= 64;
   p->types.pointers = p->hp ? malloc((np + 1) * sizeof(DynType)) : p->sp;
   p->types.arrays = p->ha ? malloc((na + 1) * sizeof(DynType)) : p->sa;
   p->types.slices = p->hs ? malloc((ns + 1) * sizeof(DynType)) : p->ss;
   p->types.fn_types = p->hf ? malloc((nf + 1) * sizeof(DynType)) : p->sf;
-  bool ok = p->types.pointers && p->types.arrays && p->types.slices && p->types.fn_types;
+  p->types.const_vals = p->hcv ? malloc((ncv + 1) * sizeof(DynType)) : p->scv;
+  bool ok = p->types.pointers && p->types.arrays && p->types.slices && p->types.fn_types && p->types.const_vals;
   if (ok && p->remap_types) {
     if (np) memset(p->types.pointers, 0xff, (np + 1) * sizeof(DynType));
     if (na) memset(p->types.arrays, 0xff, (na + 1) * sizeof(DynType));
     if (ns) memset(p->types.slices, 0xff, (ns + 1) * sizeof(DynType));
     if (nf) memset(p->types.fn_types, 0xff, (nf + 1) * sizeof(DynType));
+    if (ncv) memset(p->types.const_vals, 0xff, (ncv + 1) * sizeof(DynType));
     ok = body_merge_types(a, &p->types);
   }
   if (!ok) {
@@ -1471,7 +1544,7 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
   (void)ast_find_alias(a, (DynSpan){0}, s);
   if (a->allocation_failed) return false;
   BodyBase base = {0, 0, 0, 0, 0, 0, 0, 0, a->pointer_count, a->array_count, a->slice_count,
-                   a->fn_type_count, a->fn_type_param_count, a->loop_count};
+                   a->fn_type_count, a->fn_type_param_count, a->const_val_count, a->loop_count};
   /* Runs of about equal source size, a few per worker for balance. */
   size_t run_count = 4 * (size_t)workers, total = 0;
   for (size_t i = 0; i < count; ++i) total += compact_span(jobs[i].block).end_byte - compact_span(jobs[i].block).start_byte;
@@ -1493,10 +1566,10 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
     used = r + 1;
   }
   /* Merging only appends; a run reporting a diagnostic truncates back. */
-  size_t before[14] = {a->expression_count, a->item_count, a->statement_count, a->child_count,
+  size_t before[15] = {a->expression_count, a->item_count, a->statement_count, a->child_count,
                        a->pattern_count, a->case_arm_count, a->string_count, a->pointer_count,
                        a->array_count, a->slice_count, a->fn_type_count, a->fn_type_param_count,
-                       a->int128_count, a->comptime_node_count};
+                       a->int128_count, a->comptime_node_count, a->const_val_count};
   uint32_t loops = a->loop_count;
   BodyPool pool = {.runs = runs, .a = a, .s = s, .count = used};
   atomic_init(&pool.next, 0);
@@ -1575,6 +1648,7 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
     a->slice_count = before[9]; a->fn_type_count = before[10]; a->fn_type_param_count = before[11];
     a->int128_count = before[12];
     a->comptime_node_count = before[13];
+    a->const_val_count = before[14];
     a->loop_count = loops;
   }
   /* A failed merge already changed the program; it reports out of memory. */
@@ -1679,7 +1753,7 @@ static void global_runs_start(GlobalRuns **out, const DynSource *s, DynAstProgra
   g->runs = calloc(count, sizeof(*g->runs));
   g->jobs = calloc(count, sizeof(*g->jobs));
   g->base = (BodyBase){0, 0, 0, 0, 0, 0, 0, 0, a->pointer_count, a->array_count, a->slice_count,
-                       a->fn_type_count, a->fn_type_param_count, a->loop_count};
+                       a->fn_type_count, a->fn_type_param_count, a->const_val_count, a->loop_count};
   bool ok = g->runs && g->jobs;
   for (uint32_t i = 0; ok && i < a->compact_declaration_count; ++i) {
     CompactNode v, tq, init;

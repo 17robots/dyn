@@ -227,11 +227,48 @@ static void ssa_simd_x64_half(BackendContext *ctx, DynType vtype, DynOperator op
 void ssa_vop_emit_x64(SsaEmit *e, SsaValue *v) {
   BackendContext *ctx = e->ctx;
   DynType vtype = (DynType)ssa_aux(e->s, v);
-  DynOperator op = (DynOperator)ssa_aux2(e->s, v);
+  int64_t op_raw = ssa_aux2(e->s, v);
+  DynOperator op = (DynOperator)op_raw;
   DynType elem = dyn_simd_elem(vtype);
   bool fl = dyn_simd_is_float(vtype);
   unsigned ebytes = dyn_simd_bytes(vtype) / dyn_simd_lanes(vtype);
   unsigned d = ssa_target(e, v);
+  if (op_raw == -1) {
+    /* Register SIMD splat: broadcast scalar v->a into all lanes of d (SC_V128). */
+    unsigned dr = d - X_XMM0;
+    if (fl) {
+      unsigned ra = ssa_get(e, v->a, SSA_XS1);
+      unsigned ar = ra - X_XMM0;
+      if (elem == DYN_TYPE_F32) {
+        if (ctx->avx2) {
+          x86_vex_reg(ctx, 2, false, 1, false, dr, 0, 0x18, ar); /* vbroadcastss dr, ar */
+        } else {
+          if (dr != ar) x86_reg_op(ctx, -1, false, OP2(0x0f, 0x28), dr, ar, false);
+          x86_reg_op(ctx, -1, false, OP2(0x0f, 0xc6), dr, dr, false); byte(ctx, 0x00); /* shufps dr, dr, 0 */
+        }
+      } else {
+        if (ctx->avx2) {
+          x86_vex_reg(ctx, 1, false, 1, false, dr, ar, 0x14, ar); /* vunpcklpd dr, ar, ar */
+        } else {
+          if (dr != ar) x86_reg_op(ctx, -1, false, OP2(0x0f, 0x28), dr, ar, false);
+          x86_reg_op(ctx, 0x66, false, OP2(0x0f, 0x14), dr, dr, false); /* unpcklpd dr, dr */
+        }
+      }
+    } else {
+      unsigned ra = ssa_get(e, v->a, X_R11);
+      if (ebytes == 8) {
+        x86_reg_op(ctx, 0x66, true, OP2(0x0f, 0x6e), dr, ra, false);  /* movq dr, ra */
+        x86_reg_op(ctx, 0x66, false, OP2(0x0f, 0x6c), dr, dr, false); /* punpcklqdq dr, dr */
+      } else {
+        x86_reg_op(ctx, 0x66, false, OP2(0x0f, 0x6e), dr, ra, false); /* movd dr, ra */
+        if (ebytes == 1) x86_reg_op(ctx, 0x66, false, OP2(0x0f, 0x60), dr, dr, false); /* punpcklbw dr, dr */
+        if (ebytes <= 2) { x86_reg_op(ctx, 0xf2, false, OP2(0x0f, 0x70), dr, dr, false); byte(ctx, 0x00); } /* pshuflw */
+        x86_reg_op(ctx, 0x66, false, OP2(0x0f, 0x70), dr, dr, false); byte(ctx, 0x00); /* pshufd dr, dr, 0 */
+      }
+    }
+    ssa_put(e, v, d);
+    return;
+  }
   unsigned ra = ssa_get(e, v->a, SSA_XS1);
   unsigned rb = v->b >= 0 ? ssa_get(e, v->b, SSA_XS2) : 0;
   unsigned rc = v->c >= 0 ? ssa_get(e, v->c, SSA_XS3) : 0;

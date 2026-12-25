@@ -1,0 +1,64 @@
+// Stack-backed fixed-capacity FIFO ring buffer with zero heap/region allocation.
+// Ideal for input event queues, audio buffers, embedded UART/DMA rings, and
+// frame history windows.
+
+pub enum RingErr {
+  Full,
+  Empty,
+}
+
+pub struct FixedRing<T, const N: usize> {
+  data: [N]T,
+  head: usize,
+  len: usize,
+}
+
+pub fn capacity<T, const N: usize>(_r: *const FixedRing<T, N>) usize {
+  return N
+}
+
+pub fn is_empty<T, const N: usize>(r: *const FixedRing<T, N>) bool {
+  return r.len == 0
+}
+
+pub fn is_full<T, const N: usize>(r: *const FixedRing<T, N>) bool {
+  return r.len >= N
+}
+
+pub fn push<T, const N: usize>(r: *FixedRing<T, N>, value: T) !RingErr {
+  if N == 0 || r.len >= N { fail .Full }
+  tail := (r.head + r.len) % N
+  r.data[tail] = value
+  r.len += 1
+}
+
+// Pushes value, overwriting the oldest element if the ring is full.
+pub fn push_overwrite<T, const N: usize>(r: *FixedRing<T, N>, value: T) {
+  #assert(N > 0, "FixedRing capacity must be > 0")
+  if r.len < N {
+    tail := (r.head + r.len) % N
+    r.data[tail] = value
+    r.len += 1
+    return
+  }
+  r.data[r.head] = value
+  r.head = (r.head + 1) % N
+}
+
+pub fn pop<T, const N: usize>(r: *FixedRing<T, N>) T!RingErr {
+  if r.len == 0 { fail .Empty }
+  item := r.data[r.head]
+  r.head = (r.head + 1) % N
+  r.len -= 1
+  return item
+}
+
+pub fn peek<T, const N: usize>(r: *const FixedRing<T, N>) T!RingErr {
+  if r.len == 0 { fail .Empty }
+  return r.data[r.head]
+}
+
+pub fn clear<T, const N: usize>(r: *FixedRing<T, N>) {
+  r.head = 0
+  r.len = 0
+}

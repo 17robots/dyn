@@ -340,6 +340,46 @@ uint32_t parser_name(Parser *p) {
   parser_lex(p);
   return parser_node(p, EXP_NAME, token.start, token.end, NONE, (Token){0});
 }
+static uint32_t parser_generic_arg(Parser *p) {
+  Token t = p->token;
+  if (t.kind == NUMBER || t.kind == CHARACTER || is(p, "true") || is(p, "false") ||
+      is(p, "-") || is(p, "~") || is(p, "!")) {
+    uint32_t expr = parser_expression(p, 10);
+    if (expr == NONE) return NONE;
+    return mark(p, parser_node(p, EXP_TYPE_ARGUMENT, t.start, p->tree->nodes[expr].end, expr, (Token){0}), EXP_CONST);
+  }
+  if (is(p, "(")) {
+    Parser saved = *p;
+    uint32_t count = p->tree->count;
+    uint32_t expr = parser_expression(p, 10);
+    bool at_delim = !p->tree->error && expr != NONE &&
+                    (is(p, ",") || is(p, ">") ||
+                     (p->token.kind == PUNCT && p->token.start < p->length && p->text[p->token.start] == '>'));
+    if (at_delim) {
+      return mark(p, parser_node(p, EXP_TYPE_ARGUMENT, t.start, p->tree->nodes[expr].end, expr, (Token){0}), EXP_CONST);
+    }
+    *p = saved;
+    p->tree->count = count;
+    p->tree->error = NULL; p->tree->error_expected = NULL; p->tree->error_kind = EXP_OK; p->tree->error_offset = 0;
+  }
+  if (t.kind == NAME) {
+    Parser saved = *p;
+    uint32_t count = p->tree->count;
+    uint32_t ty = parser_type(p);
+    if (!p->tree->error && ty != NONE &&
+        (is(p, "+") || is(p, "-") || is(p, "*") || is(p, "/") || is(p, "%"))) {
+      *p = saved;
+      p->tree->count = count;
+      p->tree->error = NULL; p->tree->error_expected = NULL; p->tree->error_kind = EXP_OK; p->tree->error_offset = 0;
+      uint32_t expr = parser_expression(p, 10);
+      if (expr == NONE) return NONE;
+      return mark(p, parser_node(p, EXP_TYPE_ARGUMENT, t.start, p->tree->nodes[expr].end, expr, (Token){0}), EXP_CONST);
+    }
+    return ty;
+  }
+  return parser_type(p);
+}
+
 static uint32_t type_body_inner(Parser *p) {
   if (p->tree->error) return NONE;
   Token token = p->token;
@@ -439,7 +479,7 @@ static uint32_t type_body_inner(Parser *p) {
       parser_append(p, &first, &last, path);
       ++p->bracket_depth;
       while (!is(p, ">") && !(p->token.kind == PUNCT && p->token.start < p->length && p->text[p->token.start] == '>') && !p->tree->error) {
-        parser_append(p, &first, &last, parser_type(p));
+        parser_append(p, &first, &last, parser_generic_arg(p));
         if (!take(p, ",")) break;
       }
       --p->bracket_depth;
@@ -708,6 +748,22 @@ static bool prescan_generic_args(const Parser *p, const Parser *at_lt, bool for_
       prev_in = cur_in;
       continue;
     }
+    if (digit(c)) {
+      if (prev_name) return false;
+      while (i < len && (alpha((unsigned char)text[i]) || digit((unsigned char)text[i]) || text[i] == '_')) ++i;
+      prev_name = true;
+      prev_const = prev_in = false;
+      continue;
+    }
+    if (c == '#') {
+      if (prev_name) return false;
+      ++i;
+      while (i < len && (alpha((unsigned char)text[i]) || digit((unsigned char)text[i]))) ++i;
+      prev_name = true;
+      prev_const = prev_in = false;
+      continue;
+    }
+    if (c == '\'') return true;
     prev_name = prev_const = prev_in = false;
     if (c == '<') {
       if (i + 1 < len && (text[i + 1] == '<' || text[i + 1] == '=')) return false;
@@ -727,6 +783,15 @@ static bool prescan_generic_args(const Parser *p, const Parser *at_lt, bool for_
       if (i + 1 < len && text[i + 1] == '=') return false;
       ++i; continue;
     }
+    if (c == '+' || c == '-' || c == '/' || c == '%' || c == '^') {
+      if (i + 1 < len && text[i + 1] == '=') return false;
+      ++i; continue;
+    }
+    if (c == '&') {
+      if (i + 1 < len && (text[i + 1] == '&' || text[i + 1] == '=')) return false;
+      ++i; continue;
+    }
+    if (c == '~') { ++i; continue; }
     if (c == '.') {
       if (i + 1 < len && (text[i + 1] == '.' || text[i + 1] == '*' || digit((unsigned char)text[i + 1])))
         return false;
@@ -1295,7 +1360,7 @@ static uint32_t expression_tail(Parser *p, uint32_t left, bool primary, int mini
       uint32_t last = left;
       bool parsed = false;
       while (!is(p, ">") && !(p->token.kind == PUNCT && p->token.start < p->length && p->text[p->token.start] == '>') && !p->tree->error) {
-        uint32_t arg = parser_type(p);
+        uint32_t arg = parser_generic_arg(p);
         if (arg == NONE) break;
         p->tree->nodes[last].next = arg;
         last = arg;

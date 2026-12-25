@@ -660,17 +660,18 @@ DynType ast_intern_array(DynAstProgram *a, DynType element,
                             uint64_t length) {
   if (ast_type_hash_prepare(&ast_arr_hash, a, a->array_count)) {
     for (size_t i = ast_arr_hash.indexed; i < a->array_count; ++i)
-      ast_type_hash_insert(&ast_arr_hash, ast_hash_pair(a->arrays[i].element, a->arrays[i].length), (uint32_t)i);
+      if (!a->arrays[i].is_open_extent)
+        ast_type_hash_insert(&ast_arr_hash, ast_hash_pair(a->arrays[i].element, a->arrays[i].length), (uint32_t)i);
     ast_arr_hash.indexed = a->array_count;
     size_t mask = ast_arr_hash.capacity - 1;
     for (size_t pos = (size_t)ast_hash_pair(element, length) & mask; ast_arr_hash.slots[pos]; pos = (pos + 1) & mask) {
       uint32_t i = ast_arr_hash.slots[pos] - 1;
-      if (a->arrays[i].element == element && a->arrays[i].length == length)
+      if (!a->arrays[i].is_open_extent && a->arrays[i].element == element && a->arrays[i].length == length)
         return DYN_TYPE_ARRAY_BASE + i;
     }
   } else {
     for (uint32_t i = 0; i < a->array_count; ++i)
-      if (a->arrays[i].element == element && a->arrays[i].length == length) {
+      if (!a->arrays[i].is_open_extent && a->arrays[i].element == element && a->arrays[i].length == length) {
         return DYN_TYPE_ARRAY_BASE + i;
       }
   }
@@ -681,8 +682,47 @@ DynType ast_intern_array(DynAstProgram *a, DynType element,
   if (!reserve_array(a)) {
     return DYN_TYPE_ERROR;
   }
-  a->arrays[a->array_count] = (DynAstArray){element, length};
+  a->arrays[a->array_count] = (DynAstArray){.element = element, .length = length};
   return DYN_TYPE_ARRAY_BASE + a->array_count++;
+}
+DynType ast_intern_open_array(DynAstProgram *a, DynType element, DynAstCompactRef extent_expr, DynType const_param) {
+  if (a->array_count >= DYN_TYPE_SLICE_BASE - DYN_TYPE_ARRAY_BASE) {
+    a->type_capacity_exceeded = true;
+    return DYN_TYPE_ERROR;
+  }
+  if (!reserve_array(a)) {
+    return DYN_TYPE_ERROR;
+  }
+  a->arrays[a->array_count] = (DynAstArray){
+      .element = element,
+      .length = 0,
+      .extent_expr = extent_expr,
+      .const_param = const_param,
+      .is_open_extent = true,
+  };
+  return DYN_TYPE_ARRAY_BASE + a->array_count++;
+}
+bool ast_is_const_param_type(DynType t) {
+  return t == DYN_TYPE_BOOL || (t >= DYN_TYPE_I8 && t <= DYN_TYPE_USIZE);
+}
+DynType ast_intern_const_val(DynAstProgram *a, DynType type, uint64_t value) {
+  for (uint32_t i = 0; i < a->const_val_count; ++i)
+    if (a->const_vals[i].type == type && a->const_vals[i].value == value)
+      return DYN_TYPE_CONST_BASE + i;
+  if (a->const_val_count >= 0x07ffffffu) {
+    a->type_capacity_exceeded = true;
+    return DYN_TYPE_ERROR;
+  }
+  if (a->const_val_count == a->const_val_capacity) {
+    size_t c = a->const_val_capacity ? a->const_val_capacity * 2 : 16;
+    void *p = realloc(a->const_vals, c * sizeof(*a->const_vals));
+    if (!p) { a->allocation_failed = true; return DYN_TYPE_ERROR; }
+    a->const_vals = p;
+    a->const_val_capacity = c;
+  }
+  uint32_t idx = (uint32_t)a->const_val_count++;
+  a->const_vals[idx] = (DynAstConstVal){.type = type, .value = value};
+  return DYN_TYPE_CONST_BASE + idx;
 }
 DynType ast_intern_slice(DynAstProgram *a, DynType element, bool is_const) {
   if (ast_type_hash_prepare(&ast_slice_hash, a, a->slice_count)) {
@@ -1200,6 +1240,7 @@ void dyn_ast_program_free(DynAstProgram *a) {
   free(a->global_init_order);
   free(a->pointers);
   free(a->arrays);
+  free(a->const_vals);
   free(a->slices);
   free(a->fn_types);
   free(a->fn_type_params);
@@ -1238,10 +1279,14 @@ DynType dyn_ast_named_type(DynAstProgram *a, DynSpan name, const DynSource *s) {
   return id == UINT32_MAX ? DYN_TYPE_ERROR : DYN_TYPE_STRUCT_BASE + id;
 }
 bool dyn_ast_type_is_open(DynAstProgram *a, DynType t) {
+  if (dyn_type_is_const_val(t)) return false;
   if (dyn_type_is_param(t)) return true;
   if (dyn_type_is_pointer(t)) return dyn_ast_type_is_open(a, a->pointers[t - DYN_TYPE_POINTER_BASE].pointee);
   if (dyn_type_is_slice(t)) return dyn_ast_type_is_open(a, a->slices[t - DYN_TYPE_SLICE_BASE].element);
-  if (dyn_type_is_array(t)) return dyn_ast_type_is_open(a, a->arrays[t - DYN_TYPE_ARRAY_BASE].element);
+  if (dyn_type_is_array(t)) {
+    DynAstArray ar = a->arrays[t - DYN_TYPE_ARRAY_BASE];
+    return ar.is_open_extent || dyn_ast_type_is_open(a, ar.element);
+  }
   if (dyn_type_is_enum(t)) return a->enums[t - DYN_TYPE_ENUM_BASE].open_instance;
   return dyn_type_is_struct(t) && a->structs[t - DYN_TYPE_STRUCT_BASE].open_instance;
 }
@@ -1260,6 +1305,17 @@ static void fill_instances(DynAstProgram *a) {
     DynAstEnum en = a->enums[i];
     if (!en.template_of || en.open_instance) continue;
     DynAstEnum model = a->enums[en.template_of - 1];
+    DynSpan saved_names[DYN_MAX_TYPE_PARAMS];
+    DynType saved_types[DYN_MAX_TYPE_PARAMS];
+    DynType saved_ctypes[DYN_MAX_TYPE_PARAMS];
+    uint32_t saved_sc = a->scope_count;
+    memcpy(saved_names, a->scope_names, sizeof(saved_names));
+    memcpy(saved_types, a->scope_types, sizeof(saved_types));
+    memcpy(saved_ctypes, a->scope_const_types, sizeof(saved_ctypes));
+    memcpy(a->scope_names, model.type_param_names, sizeof(a->scope_names));
+    memcpy(a->scope_types, en.type_args, sizeof(a->scope_types));
+    memcpy(a->scope_const_types, model.const_param_types, sizeof(a->scope_const_types));
+    a->scope_count = model.type_param_count;
     uint32_t start = (uint32_t)a->variant_count;
     for (uint32_t v = 0; v < model.variant_count && !a->allocation_failed; ++v) {
       if (!ast_reserve_variant(a)) { a->allocation_failed = true; break; }
@@ -1268,6 +1324,10 @@ static void fill_instances(DynAstProgram *a) {
         variant.payload_type = dyn_ast_substitute(a, variant.payload_type, en.type_args);
       a->variants[a->variant_count++] = variant;
     }
+    memcpy(a->scope_names, saved_names, sizeof(saved_names));
+    memcpy(a->scope_types, saved_types, sizeof(saved_types));
+    memcpy(a->scope_const_types, saved_ctypes, sizeof(saved_ctypes));
+    a->scope_count = saved_sc;
     a->enums[i].variant_start = start;
     a->enums[i].variant_count = model.variant_count;
     a->enums[i].has_payload = model.has_payload;
@@ -1326,6 +1386,17 @@ static void fill_instances(DynAstProgram *a) {
     }
     if (!st.template_of) continue;
     DynAstStruct model = a->structs[st.template_of - 1];
+    DynSpan saved_names[DYN_MAX_TYPE_PARAMS];
+    DynType saved_types[DYN_MAX_TYPE_PARAMS];
+    DynType saved_ctypes[DYN_MAX_TYPE_PARAMS];
+    uint32_t saved_sc = a->scope_count;
+    memcpy(saved_names, a->scope_names, sizeof(saved_names));
+    memcpy(saved_types, a->scope_types, sizeof(saved_types));
+    memcpy(saved_ctypes, a->scope_const_types, sizeof(saved_ctypes));
+    memcpy(a->scope_names, model.type_param_names, sizeof(a->scope_names));
+    memcpy(a->scope_types, st.type_args, sizeof(a->scope_types));
+    memcpy(a->scope_const_types, model.const_param_types, sizeof(a->scope_const_types));
+    a->scope_count = model.type_param_count;
     uint32_t start = (uint32_t)a->field_count;
     for (uint32_t f = 0; f < model.field_count && !a->allocation_failed; ++f) {
       if (!ast_reserve_field(a)) { a->allocation_failed = true; break; }
@@ -1333,6 +1404,10 @@ static void fill_instances(DynAstProgram *a) {
       field.type = dyn_ast_substitute(a, field.type, st.type_args);
       a->fields[a->field_count++] = field;
     }
+    memcpy(a->scope_names, saved_names, sizeof(saved_names));
+    memcpy(a->scope_types, saved_types, sizeof(saved_types));
+    memcpy(a->scope_const_types, saved_ctypes, sizeof(saved_ctypes));
+    a->scope_count = saved_sc;
     a->structs[i].field_start = start;
     a->structs[i].field_count = model.field_count;
     a->structs[i].meta_start = model.meta_start;
@@ -1822,6 +1897,23 @@ DynType dyn_ast_substitute(DynAstProgram *a, DynType t, const DynType *args) {
   if (dyn_type_is_array(t)) {
     DynAstArray p = a->arrays[t - DYN_TYPE_ARRAY_BASE];
     DynType element = dyn_ast_substitute(a, p.element, args);
+    if (p.is_open_extent) {
+      if (p.const_param != DYN_TYPE_INFER && dyn_type_is_param(p.const_param)) {
+        DynType sub = args[p.const_param - DYN_TYPE_PARAM_BASE];
+        if (dyn_type_is_const_val(sub)) {
+          uint64_t len = a->const_vals[sub - DYN_TYPE_CONST_BASE].value;
+          return ast_intern_array(a, element, len);
+        }
+        return ast_intern_open_array(a, element, p.extent_expr, sub);
+      }
+      if (p.extent_expr.snapshot && a->instance_source) {
+        uint64_t len = 0;
+        unsigned remaining = 4096;
+        if (ast_compact_extent(compact_node(p.extent_expr), a->instance_source, a, &len, 0, &remaining))
+          return ast_intern_array(a, element, len);
+      }
+      return element == p.element ? t : ast_intern_open_array(a, element, p.extent_expr, p.const_param);
+    }
     return element == p.element ? t : ast_intern_array(a, element, p.length);
   }
   if (dyn_type_is_function(t)) {
@@ -1864,6 +1956,17 @@ uint32_t dyn_ast_instantiate(DynAstProgram *a, const DynSource *s, uint32_t gene
   fn.param_start = (uint32_t)a->param_count;
   fn.param_count = 0;
   fn.region_local_id = UINT32_MAX;
+  DynSpan saved_names[DYN_MAX_TYPE_PARAMS];
+  DynType saved_types[DYN_MAX_TYPE_PARAMS];
+  DynType saved_ctypes[DYN_MAX_TYPE_PARAMS];
+  uint32_t saved_sc = a->scope_count;
+  memcpy(saved_names, a->scope_names, sizeof(saved_names));
+  memcpy(saved_types, a->scope_types, sizeof(saved_types));
+  memcpy(saved_ctypes, a->scope_const_types, sizeof(saved_ctypes));
+  memcpy(a->scope_names, g.type_names, sizeof(a->scope_names));
+  memcpy(a->scope_types, args, g.type_param_count * sizeof(*args));
+  memcpy(a->scope_const_types, g.const_param_types, sizeof(a->scope_const_types));
+  a->scope_count = g.type_param_count;
   fn.return_type = dyn_ast_substitute(a, g.return_pattern, args);
   if (g.variadic) {
     fn.variadic = true;
@@ -1875,13 +1978,22 @@ uint32_t dyn_ast_instantiate(DynAstProgram *a, const DynSource *s, uint32_t gene
     DynAstGenericParam p = a->generic_params[g.param_start + i];
     if (p.is_type)
       continue;
-    if (!ast_reserve_param(a))
+    if (!ast_reserve_param(a)) {
+      memcpy(a->scope_names, saved_names, sizeof(saved_names));
+      memcpy(a->scope_types, saved_types, sizeof(saved_types));
+      memcpy(a->scope_const_types, saved_ctypes, sizeof(saved_ctypes));
+      a->scope_count = saved_sc;
       return UINT32_MAX;
+    }
     a->params[a->param_count++] = (DynAstParam){
         .name = p.name, .type = dyn_ast_substitute(a, p.pattern, args),
         .local_id = UINT32_MAX};
     ++fn.param_count;
   }
+  memcpy(a->scope_names, saved_names, sizeof(saved_names));
+  memcpy(a->scope_types, saved_types, sizeof(saved_types));
+  memcpy(a->scope_const_types, saved_ctypes, sizeof(saved_ctypes));
+  a->scope_count = saved_sc;
   DynAstInstance instance = {.generic = generic, .function = (uint32_t)a->function_count,
                              .depth = depth, .caller = UINT32_MAX, .call = call, .hash = hash};
   memcpy(instance.args, args, g.type_param_count * sizeof(*args));
@@ -1900,6 +2012,7 @@ bool dyn_ast_lower_instance(DynAstProgram *a, const DynSource *s, uint32_t funct
     if (compact_kind(c) == SRC_BLOCK) prepared = c;
   memcpy(a->scope_names, g.type_names, sizeof(a->scope_names));
   memcpy(a->scope_types, instance.args, sizeof(a->scope_types));
+  memcpy(a->scope_const_types, g.const_param_types, sizeof(a->scope_const_types));
   memcpy(a->scope_constraints, g.type_constraints, sizeof(a->scope_constraints));
   a->scope_count = g.type_param_count;
   uint32_t start = 0, count = 0;

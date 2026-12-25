@@ -927,6 +927,22 @@ static void src_type_parameters(Parser *p, uint32_t *first, uint32_t *last) {
   if (!take(p, "<")) return;
   ++p->bracket_depth;
   while (!is(p, ">") && !(p->token.kind == PUNCT && p->token.start < p->length && p->text[p->token.start] == '>') && !p->tree->error) {
+    if (take(p, "const")) {
+      Token t = p->token;
+      if (t.kind != NAME) { parser_fail(p, t.start, "expected a const parameter name, as in `const N: usize`"); break; }
+      parser_lex(p);
+      expect(p, ":");
+      uint32_t vtype = parser_type(p);
+      parser_append(p, first, last, mark(p, parser_node(p, EXP_TYPE_PARAMETER, t.start, t.end, vtype, (Token){0}), EXP_CONST));
+      if (is(p, "=")) {
+        uint32_t eq_start = p->token.start;
+        parser_lex(p);
+        uint32_t def = parser_expression(p, 10);
+        parser_append(p, first, last, mark(p, src_node(p, EXP_TYPE_DEFAULT, eq_start, src_end(p, def, eq_start), def), EXP_CONST));
+      }
+      if (!take(p, ",")) break;
+      continue;
+    }
     Token t = p->token;
     if (at(p, t.start, "$")) {
       parser_fail(p, t.start, "write `<T>`, not `<$T>`");

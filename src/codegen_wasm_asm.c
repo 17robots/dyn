@@ -574,11 +574,14 @@ static void wa_body(WG *g, WB *out, WARead *r, size_t *reloc_cursor,
             sub == 142 ? "i16x8.add" : sub == 145 ? "i16x8.sub" : sub == 149 ? "i16x8.mul" :
             sub == 150 ? "i16x8.min_s" : sub == 152 ? "i16x8.max_s" :
             sub == 160 ? "i32x4.abs" : sub == 161 ? "i32x4.neg" : sub == 164 ? "i32x4.bitmask" :
+            sub == 171 ? "i32x4.shl" : sub == 172 ? "i32x4.shr_s" : sub == 173 ? "i32x4.shr_u" :
             sub == 174 ? "i32x4.add" : sub == 177 ? "i32x4.sub" : sub == 181 ? "i32x4.mul" :
             sub == 184 ? "i32x4.min_s" : sub == 185 ? "i32x4.min_u" :
             sub == 186 ? "i32x4.max_s" : sub == 187 ? "i32x4.max_u" :
             sub == 193 ? "i64x2.neg" : sub == 196 ? "i64x2.bitmask" :
+            sub == 203 ? "i64x2.shl" : sub == 204 ? "i64x2.shr_s" : sub == 205 ? "i64x2.shr_u" :
             sub == 206 ? "i64x2.add" : sub == 209 ? "i64x2.sub" : sub == 213 ? "i64x2.mul" :
+            sub == 214 ? "i64x2.eq" : sub == 215 ? "i64x2.ne" : sub == 217 ? "i64x2.gt_s" :
             sub == 224 ? "f32x4.abs" : sub == 225 ? "f32x4.neg" : sub == 227 ? "f32x4.sqrt" :
             sub == 228 ? "f32x4.add" : sub == 229 ? "f32x4.sub" : sub == 230 ? "f32x4.mul" :
             sub == 231 ? "f32x4.div" : sub == 232 ? "f32x4.min" : sub == 233 ? "f32x4.max" :

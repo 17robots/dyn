@@ -1390,8 +1390,11 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
         SsaMemory bm = {X_RBP, -1, 1, frame + (int32_t)(inputs_at + bytes * o[4])};
         x86_evex_mem(ctx, 2, wide, 1, 2, o[1], 0, wide ? 0x59 : 0x58, bm, bytes);
       } else if (o[0] == VP_SUM && integer) {
-        x86_vex_mem(ctx, 1, false, 1, false, o[1], 0, 0x6e,
-                    (SsaMemory){X_RBP, -1, 1, frame + (int32_t)(sums_at + 8 * o[4])});
+        SsaMemory sm = {X_RBP, -1, 1, frame + (int32_t)(sums_at + 8 * o[4])};
+        if (((o[5] >> 2) & 3u) == 3u)
+          x86_evex_mem(ctx, 2, wide, 1, 2, o[1], 0, wide ? 0x59 : 0x58, sm, wide ? 8 : 4);
+        else
+          x86_vex_mem(ctx, 1, wide, 1, false, o[1], 0, 0x6e, sm);
       } else if (o[0] == VP_SUM) {
         x86_vex_mem(ctx, 1, false, wide ? 3u : 2u, false, o[1], 0, 0x10,
                     (SsaMemory){X_RBP, -1, 1, frame + (int32_t)(sums_at + bytes * o[4])});
@@ -1407,8 +1410,11 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
         SsaMemory bm = {X_RBP, -1, 1, frame + (int32_t)(inputs_at + bytes * o[4])};
         x86_vex_mem(ctx, 2, false, 1, true, o[1], 0, wide ? 0x59 : 0x58, bm);
       } else if (o[0] == VP_SUM && integer) {
-        x86_vex_mem(ctx, 1, false, 1, false, o[1], 0, 0x6e,
-                    (SsaMemory){X_RBP, -1, 1, frame + (int32_t)(sums_at + 8 * o[4])});
+        SsaMemory sm = {X_RBP, -1, 1, frame + (int32_t)(sums_at + 8 * o[4])};
+        if (((o[5] >> 2) & 3u) == 3u)
+          x86_vex_mem(ctx, 2, false, 1, true, o[1], 0, wide ? 0x59 : 0x58, sm);
+        else
+          x86_vex_mem(ctx, 1, wide, 1, false, o[1], 0, 0x6e, sm);
       } else if (o[0] == VP_SUM) {
         x86_vex_mem(ctx, 1, false, wide ? 3u : 2u, false, o[1], 0, 0x10,
                     (SsaMemory){X_RBP, -1, 1, frame + (int32_t)(sums_at + bytes * o[4])});
@@ -1424,8 +1430,13 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
       x86_mem_op(ctx, 0x66, false, OP2(0x0f, 0x6e), o[1], (SsaMemory){X_RBP, -1, 1, frame + (int32_t)(inputs_at + 4 * o[4])}, false);
       vp_sse(ctx, 0x66, 0x70, o[1], o[1]); byte(ctx, 0);                  /* pshufd */
     } else if (o[0] == VP_SUM && integer) {
-      /* Lane 0 starts at the sum's low 32 bits, the others at zero. */
-      x86_mem_op(ctx, 0x66, false, OP2(0x0f, 0x6e), o[1], (SsaMemory){X_RBP, -1, 1, frame + (int32_t)(sums_at + 8 * o[4])}, false);
+      /* Lane 0 starts at the sum's initial value, the others at zero (or broadcast for AND). */
+      SsaMemory sm = {X_RBP, -1, 1, frame + (int32_t)(sums_at + 8 * o[4])};
+      x86_mem_op(ctx, 0x66, wide, OP2(0x0f, 0x6e), o[1], sm, false);
+      if (((o[5] >> 2) & 3u) == 3u) {
+        if (wide) vp_sse(ctx, 0x66, 0x14, o[1], o[1]);
+        else { vp_sse(ctx, 0x66, 0x70, o[1], o[1]); byte(ctx, 0); }
+      }
     } else if (o[0] == VP_BCAST) {
       x86_mem_op(ctx, single, false, OP2(0x0f, 0x10), o[1], (SsaMemory){X_RBP, -1, 1, frame + (int32_t)(inputs_at + bytes * o[4])}, false);
       if (wide) vp_sse(ctx, 0x66, 0x14, o[1], o[1]);
@@ -1477,6 +1488,12 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
           x86_evex_reg(ctx, 1, wide, wide ? 1u : 0u, 2, d, x, codes[o[0] - VP_ADD], y);
         }
         break;
+      case VP_SHL: case VP_SHR: case VP_SAR: {
+        unsigned ext = o[0] == VP_SHL ? 6u : o[0] == VP_SHR ? 2u : 4u;
+        uint8_t opc = (o[0] == VP_SAR) ? 0x72u : (wide ? 0x73u : 0x72u);
+        x86_evex_reg(ctx, 1, wide, 1, 2, ext, d, opc, x); byte(ctx, (uint8_t)o[5]);
+        break;
+      }
       case VP_CMP:
         if (integer) {
           x86_evex_reg(ctx, 1, false, 1, 2, 1, x, base ? 0x66 : 0x76, y); /* vpcmpgtd/vpcmpeqd k1, zmm, zmm */
@@ -1494,7 +1511,10 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
       }
       case VP_SUM:
         if (integer) {
-          x86_evex_reg(ctx, 1, false, 1, 2, d, d, o[5] & 1 ? 0xfa : 0xfe, x); /* vpaddd/vpsubd zmm */
+          unsigned rkind = (o[5] >> 2) & 3u;
+          uint8_t code = rkind == 1 ? 0xef : rkind == 2 ? 0xeb : rkind == 3 ? 0xdb :
+                         (o[5] & 1) ? (wide ? 0xfb : 0xfa) : (wide ? 0xd4 : 0xfe);
+          x86_evex_reg(ctx, 1, wide, 1, 2, d, d, code, x);
         } else {
           vp_reduce_ymm_float(ctx, wide, d, x, t1, t2, o[5] != 0);
           x86_evex_reg(ctx, 3, true, 1, 2, x, 0, 0x1b, t2); byte(ctx, 1); /* vextractf64x4 ymm_t2, zmm_x, 1 */
@@ -1574,6 +1594,11 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
           x86_vex_reg(ctx, 1, false, wide ? 1u : 0u, true, d, x, codes[o[0] - VP_ADD], y);
         }
         break;
+      case VP_SHL: case VP_SHR: case VP_SAR: {
+        unsigned ext = o[0] == VP_SHL ? 6u : o[0] == VP_SHR ? 2u : 4u;
+        x86_vex_reg(ctx, 1, false, 1, true, ext, d, wide ? 0x73u : 0x72u, x); byte(ctx, (uint8_t)o[5]);
+        break;
+      }
       case VP_CMP: {
         if (integer) {
           x86_vex_reg(ctx, 1, false, 1, true, d, x, base ? 0x66 : 0x76, y); /* vpcmpgtd / vpcmpeqd */
@@ -1591,7 +1616,10 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
       }
       case VP_SUM:
         if (integer) {
-          x86_vex_reg(ctx, 1, false, 1, true, d, d, o[5] & 1 ? 0xfa : 0xfe, x);
+          unsigned rkind = (o[5] >> 2) & 3u;
+          uint8_t code = rkind == 1 ? 0xef : rkind == 2 ? 0xeb : rkind == 3 ? 0xdb :
+                         (o[5] & 1) ? (wide ? 0xfb : 0xfa) : (wide ? 0xd4 : 0xfe);
+          x86_vex_reg(ctx, 1, false, 1, true, d, d, code, x);
         } else {
           /* Exact scalar lane order across low 128-bit and high 128-bit halves. */
           vp_reduce_ymm_float(ctx, wide, d, x, t1, t2, o[5] != 0);
@@ -1716,6 +1744,13 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
       else { vp_copy(ctx, d, x); vp_sse(ctx, packed, code, d, y); }
       break;
     }
+    case VP_SHL: case VP_SHR: case VP_SAR: {
+      unsigned ext = o[0] == VP_SHL ? 6u : o[0] == VP_SHR ? 2u : 4u;
+      if (d != x) vp_copy(ctx, d, x);
+      x86_reg_op(ctx, 0x66, false, OP2(0x0f, wide ? 0x73u : 0x72u), ext, d, false);
+      byte(ctx, (uint8_t)o[5]);
+      break;
+    }
     case VP_CMP: {
       if (integer) {
         unsigned code = base ? 0x66 : 0x76; /* pcmpgtd / pcmpeqd */
@@ -1738,7 +1773,13 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
       break;
     }
     case VP_SUM: {
-      if (integer) { vp_sse(ctx, 0x66, o[5] & 1 ? 0xfa : 0xfe, d, x); break; } /* paddd / psubd */
+      if (integer) {
+        unsigned rkind = (o[5] >> 2) & 3u;
+        uint8_t code = rkind == 1 ? 0xef : rkind == 2 ? 0xeb : rkind == 3 ? 0xdb :
+                       (o[5] & 1) ? (wide ? 0xfb : 0xfa) : (wide ? 0xd4 : 0xfe);
+        vp_sse(ctx, 0x66, code, d, x);
+        break;
+      }
       /* Lane 0, then lanes 1, 2 and 3: the scalar loop's order. */
       unsigned code = o[5] ? 0x5c : 0x58;
       vp_sse(ctx, single, code, d, x);
@@ -1770,25 +1811,31 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
   for (uint32_t j = 0; j < ops; ++j) {
     const uint32_t *o = program + VP_WORDS * j;
     if (o[0] == VP_SUM && integer) {
+      unsigned rkind = (o[5] >> 2) & 3u;
+      uint8_t rop = rkind == 1 ? 0xef : rkind == 2 ? 0xeb : rkind == 3 ? 0xdb : (wide ? 0xd4 : 0xfe);
       if (avx512 || avx2) {
         if (avx512) {
           x86_evex_reg(ctx, 3, true, 1, 2, o[1], 0, 0x3b, t1); byte(ctx, 1); /* vextracti64x4 ymm_t1, zmm_o1, 1 */
-          x86_vex_reg(ctx, 1, false, 1, true, o[1], o[1], 0xfe, t1);         /* vpaddd ymm */
+          x86_vex_reg(ctx, 1, false, 1, true, o[1], o[1], rop, t1);
         }
         x86_vex_reg(ctx, 3, false, 1, true, o[1], 0, 0x39, t1); byte(ctx, 1); /* vextracti128 xmm_t1, ymm_o1, 1 */
-        x86_vex_reg(ctx, 1, false, 1, false, o[1], o[1], 0xfe, t1);         /* vpaddd */
+        x86_vex_reg(ctx, 1, false, 1, false, o[1], o[1], rop, t1);
         x86_vex_reg(ctx, 1, false, 1, false, t1, 0, 0x70, o[1]); byte(ctx, 0x4e);
-        x86_vex_reg(ctx, 1, false, 1, false, o[1], o[1], 0xfe, t1);
-        x86_vex_reg(ctx, 1, false, 1, false, t1, 0, 0x70, o[1]); byte(ctx, 0xb1);
-        x86_vex_reg(ctx, 1, false, 1, false, o[1], o[1], 0xfe, t1);
-        x86_vex_reg(ctx, 1, false, 1, false, o[1], 0, 0x7e, X_RAX);         /* vmovd eax, xmm */
+        x86_vex_reg(ctx, 1, false, 1, false, o[1], o[1], rop, t1);
+        if (!wide) {
+          x86_vex_reg(ctx, 1, false, 1, false, t1, 0, 0x70, o[1]); byte(ctx, 0xb1);
+          x86_vex_reg(ctx, 1, false, 1, false, o[1], o[1], rop, t1);
+        }
+        x86_vex_reg(ctx, 1, wide, 1, false, o[1], 0, 0x7e, X_RAX);          /* vmovq / vmovd */
       } else {
         /* Fold the lanes, then extend 32 bits as the scalar sum does. */
-        vp_sse(ctx, 0x66, 0x70, t1, o[1]); byte(ctx, 0x4e); vp_sse(ctx, 0x66, 0xfe, o[1], t1);
-        vp_sse(ctx, 0x66, 0x70, t1, o[1]); byte(ctx, 0xb1); vp_sse(ctx, 0x66, 0xfe, o[1], t1);
-        x86_reg_op(ctx, 0x66, false, OP2(0x0f, 0x7e), o[1], X_RAX, false);  /* movd eax, sum */
+        vp_sse(ctx, 0x66, 0x70, t1, o[1]); byte(ctx, 0x4e); vp_sse(ctx, 0x66, rop, o[1], t1);
+        if (!wide) {
+          vp_sse(ctx, 0x66, 0x70, t1, o[1]); byte(ctx, 0xb1); vp_sse(ctx, 0x66, rop, o[1], t1);
+        }
+        x86_reg_op(ctx, 0x66, wide, OP2(0x0f, 0x7e), o[1], X_RAX, false);   /* movq / movd */
       }
-      if (!(o[5] & 2)) CODE(0x48, 0x63, 0xc0);                              /* movsxd rax, eax */
+      if (!wide && !(o[5] & 2)) CODE(0x48, 0x63, 0xc0);                     /* movsxd rax, eax */
       x86_mem_op(ctx, -1, true, OP1(0x89), X_RAX, (SsaMemory){X_RBP, -1, 1, frame + (int32_t)(sums_at + 8 * o[4])}, false);
     } else if (o[0] == VP_SUM) {
       if (avx512 || avx2)
