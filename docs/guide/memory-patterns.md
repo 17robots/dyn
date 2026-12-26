@@ -209,7 +209,7 @@ struct LoadedPage {
 struct FetchJob {
   live_tab: pool.Handle,
   closed_tab: pool.Handle,
-  done: *sync.Channel<LoadedPage>,
+  done: *const sync.Channel<LoadedPage>,
 }
 
 fn load_page(url: str, count: usize) Document {
@@ -230,7 +230,7 @@ fn load_page(url: str, count: usize) Document {
   return #take(&doc)
 }
 
-fn fetch_worker(job: *FetchJob) {
+fn fetch_worker(job: FetchJob) {
   defer sync.close(job.done)
 
   // First load targets a still-open tab; second targets a tab closed while loading.
@@ -265,7 +265,7 @@ fn main() {
     job := FetchJob{ live_tab: h1, closed_tab: h2, done: done }
     scope := thread.scope()
     defer thread.scope_join(&scope)
-    thread.scope_spawn(&scope, fetch_worker, &job, thread.SpawnOptions{}) catch {
+    thread.scope_spawn(&scope, fetch_worker, job, thread.SpawnOptions{}) catch {
       #panic("spawn")
     }
 

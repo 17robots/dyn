@@ -1,3 +1,4 @@
+#raw
 #target(arch: aarch64)
 // AArch64: ldar/stlr for ordered loads and stores, exclusive-pair loops
 // (ldxr/stxr, with the acquire and release forms the ordering names) for

@@ -1,3 +1,4 @@
+#raw
 #target(kernel: windows, arch: aarch64)
 // The faulting instruction and frame pointer in an ARM64 CONTEXT: flags and
 // cpsr, x0-x28, then fp, lr, sp and pc.

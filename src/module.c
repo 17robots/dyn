@@ -887,12 +887,22 @@ static size_t use_insert_offset(const DynSource *s) {
     if (use != UINT32_MAX && tree->nodes[use].kind == SRC_USE) at = tree->nodes[use].end;
   }
   if (!at) {
-    /* No use yet: after a leading #target line, which stays first. */
-    if (s->length > 7 && !memcmp(s->text, "#target", 7)) {
-      while (at < s->length && s->text[at] != '\n') ++at;
-      return at < s->length ? at + 1 : at;
+    /* No use yet: after leading file directives (#target, #raw, #no_race_check). */
+    size_t pos = 0;
+    while (pos < s->length) {
+      size_t trim = pos;
+      while (trim < s->length && (s->text[trim] == ' ' || s->text[trim] == '\t' || s->text[trim] == '\r')) ++trim;
+      if ((trim + 7 <= s->length && !memcmp(s->text + trim, "#target", 7)) ||
+          (trim + 4 <= s->length && !memcmp(s->text + trim, "#raw", 4)) ||
+          (trim + 14 <= s->length && !memcmp(s->text + trim, "#no_race_check", 14))) {
+        while (pos < s->length && s->text[pos] != '\n') ++pos;
+        if (pos < s->length) ++pos;
+        at = pos;
+        continue;
+      }
+      break;
     }
-    return 0;
+    return at;
   }
   while (at < s->length && s->text[at] != '\n') ++at;
   return at < s->length ? at + 1 : at;
@@ -924,8 +934,8 @@ static bool local_named(const DynScopeIndex *locals, const char *name) {
    `use` in one file binds its name in every file, and a local anywhere in
    the module cannot take a module's name, so a name an added `use` would
    bind must be free in all of them. */
-static _Thread_local const DynSource *module_files;
-static _Thread_local size_t module_file_count;
+static DYN_THREAD_LOCAL const DynSource *module_files;
+static DYN_THREAD_LOCAL size_t module_file_count;
 /* Whether a local or parameter of a file of the module other than s, whose
    locals the caller has, takes name. Only a fix that adds a `use` asks, so
    the other files' scopes are built here rather than kept. A file whose
@@ -1035,8 +1045,8 @@ static const RemovedApi *foreign_member(const char *directory, const char *membe
 }
 /* The reference validate_member_at checks, when it is a callee: the tree
    and the EXP_FIELD node, so a pattern_apis row can rewrite the call. */
-static _Thread_local const ExpSnapshotTree *pattern_tree;
-static _Thread_local uint32_t pattern_field = UINT32_MAX;
+static DYN_THREAD_LOCAL const ExpSnapshotTree *pattern_tree;
+static DYN_THREAD_LOCAL uint32_t pattern_field = UINT32_MAX;
 /* The pattern_apis row for member of the module in directory, or false.
    Test rows: pattern|MODULE|MEMBER|ARGUMENTS|PATTERN|HINT|TO_MODULE (the
    last may be empty). Fields may point into storage. */
@@ -1231,9 +1241,9 @@ static void fix_member(const DynSource *s, uint32_t start, uint32_t end, const c
    keeps its own record, so the reporting pass after it still reports.
    True when key was reported already. */
 static bool gap_reported(const DynSource *s, const char *key) {
-  static _Thread_local char reported[4200];
-  static _Thread_local const char *reported_text;
-  static _Thread_local DynDiagnosticSink reported_sink;
+  static DYN_THREAD_LOCAL char reported[4200];
+  static DYN_THREAD_LOCAL const char *reported_text;
+  static DYN_THREAD_LOCAL DynDiagnosticSink reported_sink;
   if (reported_text == s->text && reported_sink == s->context.diagnostic && !strcmp(reported, key)) return true;
   reported_text = s->text;
   reported_sink = s->context.diagnostic;

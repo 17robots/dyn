@@ -79,7 +79,8 @@ def boot(image, *machine, semihosting=True):
 
 
 PROGRAMS = {
-    'hello': '''use "std/console"
+    'hello': '''#raw
+use "std/console"
 extern boot_dtb "dyn_boot_dtb": usize
 fn fib(n: u64) u64 {
   if n < 2 { return n }
@@ -120,7 +121,8 @@ fn main() {
   console.println("deep {}", deep(0))
 }
 ''',
-    'fault': '''use "std/console"
+    'fault': '''#raw
+use "std/console"
 fn main() {
   console.println("fault next")
   address: usize = 0x8000000000
@@ -128,14 +130,16 @@ fn main() {
   console.println("{}", p.*)
 }
 ''',
-    'status': '''use "std/console"
+    'status': '''#raw
+use "std/console"
 extern fn exit "dyn_exit"(status: i32)
 fn main() {
   console.println("exit 7")
   exit(7)
 }
 ''',
-    'boot': '''use "std/console"
+    'boot': '''#raw
+use "std/console"
 extern boot_dtb "dyn_boot_dtb": usize
 struct Named {
   name: []const u8,
@@ -152,7 +156,8 @@ fn main() {
   }
 }
 ''',
-    'hooks': '''use "std/console"
+    'hooks': '''#raw
+use "std/console"
 use arch "core/arch/aarch64"
 use stack "core/embedded/stack"
 extern stack_top "__dyn_stack_top": u8

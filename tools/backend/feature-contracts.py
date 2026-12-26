@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
 DYN = Path(os.environ.get('DYN', ROOT / 'build/dyn')).resolve()
 CC = shlex.split(os.environ.get('CC', 'cc'))
-SOURCE = '''
+SOURCE = '''#raw
 enum(u8) Small { Zero, One }
 enum(i8) Signed { Low, Zero, High }
 enum(u64) Wide { Zero, High }

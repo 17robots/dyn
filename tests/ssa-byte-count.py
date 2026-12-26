@@ -21,6 +21,7 @@ def run(args, **kwargs):
 
 
 FUNCTIONS = r'''
+#raw
 pub fn count_eq(source:[]const u8, initial:u64) u64 {
  count:=initial
  for i in 0..source.len { if source[i]==34 { count+=1 } }
@@ -102,6 +103,7 @@ FUNCTIONS += '''pub fn count_inverse_live(source:[]const u8,initial:u64,a,b,c,d,
 '''
 
 NEGATIVE = r'''
+#raw
 extern fn effect(value:u8) bool
 extern fn expose(value:*u64)
 pub fn rejected_exposed(source:[]const u8) u64 {
@@ -237,6 +239,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-byte-count-') as temporary:
     project = work / 'project'
     project.mkdir()
     (project / 'main.dyn').write_text(FUNCTIONS + NEGATIVE + '''
+#raw
 extern fn oracle() i32
 fn main() { if oracle()!=0 { #panic("byte count oracle") } }
 ''')
@@ -282,7 +285,8 @@ fn main() { if oracle()!=0 { #panic("byte count oracle") } }
     print('PASS byte count admission controls and exact SSA/debug overflow diagnostics')
     budget_project = work / 'budget'
     budget_project.mkdir()
-    (budget_project / 'main.dyn').write_text('''extern fn effect(value:u8) bool
+    (budget_project / 'main.dyn').write_text('''#raw
+extern fn effect(value:u8) bool
 pub fn rejected_proof_budget(p:*const u8,n:usize,rounds:usize) u64 {
  source:=#slice(p, n)
  count:u64=0

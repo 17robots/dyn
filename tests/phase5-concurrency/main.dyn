@@ -1,3 +1,4 @@
+#raw
 use io "core/io"
 use "std/console"
 use sync "std/sync"
@@ -85,12 +86,12 @@ fn pipeline() !io.IoErr in region {
   defer thread.scope_join(&scope)
   for *c in consumers {
     c.input = numbers
-    try thread.scope_spawn(&scope, consume, c, thread.SpawnOptions{ stack_size: 65536 })
+    try thread.scope_spawn_raw(&scope, #cast(fn(rawptr), consume), c, thread.SpawnOptions{ stack_size: 65536 })
   }
   workers := thread.scope()
   for i in 0..producers.len {
     producers[i] = Producer{ out: numbers, first: #cast(u64, i) * 1000, count: 1000 }
-    try thread.scope_spawn(&workers, produce, &producers[i], thread.SpawnOptions{ stack_size: 65536 })
+    try thread.scope_spawn_raw(&workers, #cast(fn(rawptr), produce), &producers[i], thread.SpawnOptions{ stack_size: 65536 })
   }
   thread.scope_join(&workers)
   sync.close(numbers)
@@ -120,7 +121,7 @@ fn typed_pool() in region {
   workers := pool.open(pool.Options{ workers: 3, capacity: 128, stack_size: 65536 }) catch { #panic("pool start") }
   check(workers != nil, "pool starts")
   for *v in values {
-    check(pool.submit(workers, add_value, v), "submit")
+    check(pool.submit_raw(workers, #cast(fn(rawptr), add_value), v), "submit")
   }
   pool.wait(workers)
   pool.stop(workers) catch { #panic("pool stop") }
@@ -132,7 +133,7 @@ fn bad_spawn() in region {
   defer thread.scope_join(&scope)
   unused: Producer
   invalid := false
-  thread.scope_spawn(&scope, produce, &unused, thread.SpawnOptions{ stack_size: 16 }) catch err {
+  thread.scope_spawn_raw(&scope, #cast(fn(rawptr), produce), &unused, thread.SpawnOptions{ stack_size: 16 }) catch err {
     case err {
       .InvalidInput => { invalid = true }
       _ => {}

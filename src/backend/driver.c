@@ -369,11 +369,11 @@ bool integer_type(DynType t) {
 }
 /* Width of pointers and usize for the object being emitted. Each emission
    runs on one thread, so the width is per thread. */
-_Thread_local unsigned backend_pointer_bits = 64;
+DYN_THREAD_LOCAL unsigned backend_pointer_bits = 64;
 /* Variadic argument classification for the call being lowered, per thread
    so SSA preparation can run on worker threads. */
-_Thread_local bool backend_rv_variadic;
-_Thread_local bool backend_winarm_variadic;
+DYN_THREAD_LOCAL bool backend_rv_variadic;
+DYN_THREAD_LOCAL bool backend_winarm_variadic;
 unsigned integer_bits(DynType t) {
   if (t == DYN_TYPE_USIZE || t == DYN_TYPE_ISIZE) return backend_pointer_bits;
   switch (t) {
@@ -564,9 +564,9 @@ bool value_type(const DynIrProgram *ir, DynType t) { return scalar(ir, t)||pair_
    Each emission runs on one thread, like backend_pointer_bits. A struct entry
    records its nesting height so a cached hit fails at the same depth an
    uncached walk would. Other programs bypass the cache. */
-_Thread_local const DynIrProgram *layout_program;
-_Thread_local LayoutEntry *layout_structs;
-_Thread_local uint32_t *layout_offsets;
+DYN_THREAD_LOCAL const DynIrProgram *layout_program;
+DYN_THREAD_LOCAL LayoutEntry *layout_structs;
+DYN_THREAD_LOCAL uint32_t *layout_offsets;
 bool layout(const DynIrProgram *ir, DynType type, uint32_t *size, uint32_t *alignment, unsigned depth);
 bool field_offset(const DynIrProgram *ir,DynType type,uint32_t field,uint32_t *offset);
 void layout_cache_begin(const DynIrProgram *ir) {

@@ -31,7 +31,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
-SOURCE = '''use "std/console"
+SOURCE = '''#raw
+use "std/console"
 use sys "std/os/linux/sys"
 
 // Names its registers and clobbers rcx, rdx and r8-r11, which the caller

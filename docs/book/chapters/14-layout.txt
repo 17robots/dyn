@@ -13,6 +13,7 @@ Most Dyn code never needs to think about exact byte offsets: normal structs are 
 | `align(N) struct` | Pinned to power-of-two byte boundary `N` | Cache-line isolation (`align(64)`), SIMD/DMA buffers |
 
 ```dyn
+#raw
 use "std/console"
 
 packed struct PacketHeader {

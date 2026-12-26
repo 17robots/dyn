@@ -38,7 +38,8 @@ def patience(seconds):
         load = 1.0
     return seconds * min(10.0, max(1.0, load))
 
-SESSION = r'''use terminal "std/terminal"
+SESSION = r'''#raw
+use terminal "std/terminal"
 use signal "std/process/signal"
 use "std/console"
 

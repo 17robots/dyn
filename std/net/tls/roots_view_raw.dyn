@@ -1,0 +1,8 @@
+#raw
+// Returns a zero-copy view of the immutable process-lifetime default root CA cache.
+
+fn default_roots_view(defaults: *const DefaultRoots) []const []const u8 {
+  empty: []const []const u8
+  if defaults.roots.len == 0 { return empty }
+  return #slice(&defaults.roots[0], defaults.roots.len)
+}

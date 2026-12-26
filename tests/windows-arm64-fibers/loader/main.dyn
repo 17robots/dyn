@@ -1,3 +1,4 @@
+#raw
 // Runs an ARM64 Windows executable on aarch64 Linux (under qemu-aarch64), for
 // tests/windows-arm64-fibers.py: just enough of Windows for std/fiber's
 // switch, boot and stack overflow paths.

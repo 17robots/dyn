@@ -30,7 +30,7 @@ pub fn hkdf_expand(destination: []u8, pseudorandom_key: []const u8, info: []cons
   // (info up to 22 bytes) goes through hmac.sha256_with's one-block path; a longer
   // one continues copies of the keyed hash states.
   key := hmac.sha256_key(pseudorandom_key)
-  defer core.zeroize(#slice(#cast(*u8, &key), #sizeof(hmac.Sha256Key)))
+  defer core.zeroize_value(&key)
   if key.inner.failed { fail }
   previous: [32]u8
   defer core.zeroize(previous[..])
@@ -51,7 +51,7 @@ pub fn hkdf_expand(destination: []u8, pseudorandom_key: []const u8, info: []cons
       if hmac.sha256_with(previous[..], &key, short[..previous_length + info.len + 1]).len != 32 { fail }
     } else {
       inner := key.inner
-      defer core.zeroize(#slice(#cast(*u8, &inner), #sizeof(sha256.State)))
+      defer core.zeroize_value(&inner)
       sha256.update(&inner, previous[..previous_length])
       sha256.update(&inner, info)
       sha256.update(&inner, counter[..])
@@ -59,7 +59,7 @@ pub fn hkdf_expand(destination: []u8, pseudorandom_key: []const u8, info: []cons
       defer core.zeroize(digest[..])
       if sha256.finish(&inner, digest[..]).len != 32 { fail }
       outer := key.outer
-      defer core.zeroize(#slice(#cast(*u8, &outer), #sizeof(sha256.State)))
+      defer core.zeroize_value(&outer)
       sha256.update(&outer, digest[..])
       if sha256.finish(&outer, previous[..]).len != 32 { fail }
     }

@@ -6,6 +6,8 @@ release build a one-instruction wrapper inlines to that instruction.
 tests/core-arch/riscv64 runs core/arch/riscv64 in machine mode under QEMU;
 tests/core-arch/sbi runs the supervisor trap entry, HSM and the timer under
 OpenSBI. The functions are ordinary: their address can be taken."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import re
@@ -74,8 +76,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-core-arch-') as temporary:
     functions = module_functions(ROOT / 'core/arch/riscv64/riscv64.dyn')
     assert len(functions) > 120, len(functions)
     (work / 'rv').mkdir()
-    (work / 'rv' / 'main.dyn').write_text(probe('core/arch/riscv64', functions, riscv_argument,
-                                                skip=('trap_return', 'switch_stack')))
+    (work / 'rv' / 'main.dyn').write_text(_with_raw(probe('core/arch/riscv64', functions, riscv_argument,
+                                                skip=('trap_return', 'switch_stack'))))
     for mode in ([], ['--release']):
         obj = work / f'rv{len(mode)}.o'
         run(DYN, 'build', work / 'rv', '--target', 'riscv64-none', '--quiet', '--no-cache', '--emit-object',
@@ -89,9 +91,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-core-arch-') as temporary:
             assert re.search(r'csr\w*\s+(\w+, )?' + name + r'\b', dump), (mode, name)
     # A release build inlines a wrapper to its instruction.
     (work / 'inline').mkdir()
-    (work / 'inline' / 'main.dyn').write_text('use arch "core/arch/riscv64"\n\nexport fn probe "probe"() {\n'
+    (work / 'inline' / 'main.dyn').write_text(_with_raw('use arch "core/arch/riscv64"\n\nexport fn probe "probe"() {\n'
                                              '  arch.write_satp(arch.read_satp() | 1)\n  arch.sfence_vma()\n}\n\n'
-                                             'fn main() {\n}\n')
+                                             'fn main() {\n}\n'))
     obj = work / 'inline.o'
     run(DYN, 'build', work / 'inline', '--target', 'riscv64-none', '--release', '--quiet', '--no-cache',
         '--emit-object', '--no-link', '--output', obj)
@@ -102,8 +104,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-core-arch-') as temporary:
     # x86_64: every function through core/arch/x86_64 on x86_64-none.
     x86 = module_functions(ROOT / 'core/arch/x86_64/x86_64.dyn')
     (work / 'x86').mkdir()
-    (work / 'x86' / 'main.dyn').write_text(probe('core/arch/x86_64', x86, x86_argument, skip=('switch_stack',))
-                                         .replace('fn main() {', 'fn main() {\n  _ = arch.isr_table[3]'))
+    (work / 'x86' / 'main.dyn').write_text(_with_raw(probe('core/arch/x86_64', x86, x86_argument, skip=('switch_stack',))
+                                         .replace('fn main() {', 'fn main() {\n  _ = arch.isr_table[3]')))
     wanted = ['inb\t', 'inw\t', 'inl\t', 'outb\t', 'outw\t', 'outl\t', '%cr0', '%cr2', '%cr3', '%cr4', 'rdmsr', 'wrmsr',
               'lgdt', 'lidt', 'ltr', 'cli', 'sti', 'hlt', 'invlpg', 'rdtsc', 'cpuid', 'pause', 'swapgs', 'pushfq',
               'int3', '%cs', 'iretq']
@@ -119,8 +121,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-core-arch-') as temporary:
     a64 = module_functions(ROOT / 'core/arch/aarch64/aarch64.dyn')
     assert len(a64) > 70, len(a64)
     (work / 'a64').mkdir()
-    (work / 'a64' / 'main.dyn').write_text(probe('core/arch/aarch64', a64, x86_argument,
-                                                 skip=('switch_stack', 'install_traps', 'svc', 'hvc', 'smc')))
+    (work / 'a64' / 'main.dyn').write_text(_with_raw(probe('core/arch/aarch64', a64, x86_argument,
+                                                 skip=('switch_stack', 'install_traps', 'svc', 'hvc', 'smc'))))
     wanted = ['mrs\t', 'msr\t', 'tlbi\tvmalle1\n', 'tlbi\tvmalle1is', 'tlbi\tvaae1is', 'ic\tiallu', 'dsb\tsy',
               'dsb\tish\n', 'dsb\tishst', 'dmb\tish', 'isb', 'wfi', 'wfe', 'sev', 'brk\t#0', 'DAIFSet', 'DAIFClr']
     for mode in ([], ['--release']):
@@ -134,9 +136,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-core-arch-') as temporary:
                      'CNTPCT_EL0', 'MPIDR_EL1', 'CurrentEL'):
             assert name in dump, (mode, name)
     (work / 'a64inline').mkdir()
-    (work / 'a64inline' / 'main.dyn').write_text('use arch "core/arch/aarch64"\n\nexport fn probe "probe"() {\n'
+    (work / 'a64inline' / 'main.dyn').write_text(_with_raw('use arch "core/arch/aarch64"\n\nexport fn probe "probe"() {\n'
                                                  '  arch.write_ttbr0_el1(arch.read_ttbr0_el1() | 1)\n  arch.isb()\n}\n\n'
-                                                 'fn main() {\n}\n')
+                                                 'fn main() {\n}\n'))
     obj = work / 'a64inline.o'
     run(DYN, 'build', work / 'a64inline', '--target', 'aarch64-none', '--release', '--quiet', '--no-cache',
         '--emit-object', '--no-link', '--output', obj)
@@ -146,8 +148,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-core-arch-') as temporary:
     assert 'mrs' in body and 'msr' in body and 'isb' in body and 'CALL26\tcore.arch' not in body, body
     # The functions are ordinary: taking an address works.
     (work / 'address').mkdir()
-    (work / 'address' / 'main.dyn').write_text('use arch "core/arch/riscv64"\n\n'
-                                              'fn main() {\n  f := arch.wfi\n  _ = f\n}\n')
+    (work / 'address' / 'main.dyn').write_text(_with_raw('use arch "core/arch/riscv64"\n\n'
+                                              'fn main() {\n  f := arch.wfi\n  _ = f\n}\n'))
     run(DYN, 'build', work / 'address', '--target', 'riscv64-none', '--quiet', '--no-cache', '--output',
         work / 'address.elf')
     # The riscv64 module in machine mode.

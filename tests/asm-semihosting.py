@@ -56,7 +56,8 @@ WRITES = [
     ('thumbv7em', 'none', 'svc 0', 0x1),
 ]
 
-PROGRAM = '''use "std/console"
+PROGRAM = '''#raw
+use "std/console"
 
 // Through a pointer, so kept is not inlined: a arrives in the first
 // argument register, which is also the semihosting operation (0x10,

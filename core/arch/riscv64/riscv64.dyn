@@ -1,3 +1,4 @@
+#raw
 #target(arch: riscv64, kernel: none)
 // RISC-V privileged and special instructions for bare-metal code. Each
 // function is one #asm block, so a release build's call costs the

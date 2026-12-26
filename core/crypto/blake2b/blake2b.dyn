@@ -51,12 +51,12 @@ fn mix(v: *[16]u64, a: usize, b: usize, c: usize, d: usize, x: u64, y: u64) {
 
 fn compress(state: *State, last: bool) {
   m: [16]u64
-  defer core.zeroize(#slice(#cast(*u8, &m), #sizeof([16]u64)))
+  defer core.zeroize_value(&m)
   for i in 0..16 {
     m[i] = binary.load_u64_le(state.block[i * 8..i * 8 + 8])
   }
   v: [16]u64
-  defer core.zeroize(#slice(#cast(*u8, &v), #sizeof([16]u64)))
+  defer core.zeroize_value(&v)
   for i in 0..8 {
     v[i] = state.hash[i]
     v[i + 8] = Iv[i]
@@ -156,7 +156,7 @@ pub fn finish(state: *State, destination: []u8) []u8 {
   for i in 0..out_len {
     destination[i] = full[i]
   }
-  core.zeroize(#slice(#cast(*u8, state), #sizeof(State)))
+  core.zeroize_value(state)
   state.failed = true
   return destination[..out_len]
 }

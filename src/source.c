@@ -541,10 +541,10 @@ static void module_target_support(const DynSources *sources, size_t only, char *
   else if (one_arch && count > 1) snprintf(out, capacity, "for %s targets (%s)", arch, list);
   else snprintf(out, capacity, "for %s", list);
 }
-static _Thread_local char gap_cached[4096];
-static _Thread_local const DynTarget *gap_cached_target;
-static _Thread_local bool gap_cached_gap;
-static _Thread_local char gap_cached_support[1100];
+static DYN_THREAD_LOCAL char gap_cached[4096];
+static DYN_THREAD_LOCAL const DynTarget *gap_cached_target;
+static DYN_THREAD_LOCAL bool gap_cached_gap;
+static DYN_THREAD_LOCAL char gap_cached_support[1100];
 static bool module_gap(const DynContext *context, const char *directory) {
   size_t length = strlen(directory);
   if (!length || length >= 4096) return false;
@@ -779,23 +779,9 @@ static int sources_merge_impl(DynSources *sources, bool move_owned, const char *
     }
     map->module_id = input->module_id;
     map->no_race_check = input->no_race_check;
-    if (!map->no_race_check && input->text && strstr(input->text, "#no_race_check")) {
-      const char *p = input->text;
-      while (*p) {
-        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
-        if (p[0] == '/' && p[1] == '/') { while (*p && *p != '\n') ++p; continue; }
-        if (!strncmp(p, "#no_race_check", 14) &&
-            (p[14] == 0 || p[14] == '\n' || p[14] == '\r' || p[14] == ' ' || p[14] == '\t' || p[14] == '/')) {
-          map->no_race_check = true;
-          break;
-        }
-        if (!strncmp(p, "#target", 7) || !strncmp(p, "#link", 5) || !strncmp(p, "#!", 2)) {
-          while (*p && *p != '\n') ++p;
-          continue;
-        }
-        break;
-      }
-    }
+    map->raw = input->raw;
+    if ((!map->no_race_check || !map->raw) && input->text)
+      dyn_source_scan_file_directives(input->text, &map->no_race_check, &map->raw);
     if (!map->path) {
       dyn_source_free(out);
       return 2;
@@ -921,10 +907,19 @@ int dyn_sources_merge_owned(DynSources *sources, const char *module_name,
 }
 /* Original offset of local inside the first span containing it, if any.
    Spans ascend and meet only at their ends. */
+bool dyn_source_span_is_raw(const DynSource *s, size_t start_byte, size_t end_byte) {
+  if (!s || s->context.runtime_support) return true;
+  if (start_byte == 0 && end_byte == 0) return true;
+  if (dyn_source_in_prelude(s, start_byte)) return true;
+  if (s->map_count == 0) return s->raw;
+  size_t mi = dyn_source_map_index(s, start_byte);
+  if (mi != SIZE_MAX) return s->maps[mi].raw;
+  return false;
+}
 size_t dyn_source_map_index(const DynSource *s, size_t byte) {
   if (!s->map_count) return SIZE_MAX;
-  static _Thread_local const DynSourceMap *last_maps;
-  static _Thread_local size_t last_map_idx;
+  static DYN_THREAD_LOCAL const DynSourceMap *last_maps;
+  static DYN_THREAD_LOCAL size_t last_map_idx;
   size_t lo;
   if (s->maps == last_maps && last_map_idx < s->map_count &&
       byte <= s->maps[last_map_idx].end &&
@@ -1077,9 +1072,9 @@ static char *source_path_join_buf(const char *a, const char *b, char *buf, size_
   *heap = true;
   return dyn_path_join(a, b);
 }
-static _Thread_local char cached_dyn_sdk_env[4096];
-static _Thread_local char cached_dyn_sdk_root[4096];
-static _Thread_local bool cached_dyn_sdk_valid;
+static DYN_THREAD_LOCAL char cached_dyn_sdk_env[4096];
+static DYN_THREAD_LOCAL char cached_dyn_sdk_root[4096];
+static DYN_THREAD_LOCAL bool cached_dyn_sdk_valid;
 static char *resolve_configured_sdk(const char *path, bool *oom) {
   const char *configured = getenv("DYN_SDK");
   if (!configured || !*configured)
@@ -1144,9 +1139,9 @@ bool dyn_sdk_path(const char *path) {
   }
   return true;
 }
-static _Thread_local bool sdk_bases_ready;
-static _Thread_local char sdk_base_roots[5][4096];
-static _Thread_local size_t sdk_base_count;
+static DYN_THREAD_LOCAL bool sdk_bases_ready;
+static DYN_THREAD_LOCAL char sdk_base_roots[5][4096];
+static DYN_THREAD_LOCAL size_t sdk_base_count;
 static void sdk_bases_init(void) {
   if (sdk_bases_ready) return;
   sdk_bases_ready = true;
@@ -1205,8 +1200,8 @@ char *dyn_module_resolve_sdk(const char *path) {
 /* The SDK's core, std and vendor directories, found the way `use`
    finds them. Each thread resolves them once into fixed storage so worker
    threads never leak heap allocations on exit. */
-static _Thread_local char library_roots[3][4096];
-static _Thread_local bool library_ready;
+static DYN_THREAD_LOCAL char library_roots[3][4096];
+static DYN_THREAD_LOCAL bool library_ready;
 static void library_roots_ready(void) {
   if (!library_ready) {
     static const char *const names[3] = {"core/", "std/", "vendor/"};

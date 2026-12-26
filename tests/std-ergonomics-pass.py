@@ -97,7 +97,7 @@ fn check(ok: bool, msg: str) {
   if !ok { #panic(msg) }
 }
 
-fn bump(c: *Counter) {
+fn bump(c: *const Counter) {
   _ = atomic.fetch_add_u64(&c.n, 1, atomic.Relaxed)
 }
 

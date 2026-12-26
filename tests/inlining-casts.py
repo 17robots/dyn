@@ -11,6 +11,7 @@ ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 ENV=dict(os.environ,DYN_SDK=str(ROOT))
 SOURCE=r'''
+#raw
 calls:u64
 fn side(x:u64) u64 { calls+=1
 defer { calls+=10 }

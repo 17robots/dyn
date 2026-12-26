@@ -116,7 +116,8 @@ pub fn unlock(s: *SpinLock) {
 }
 '''
 
-SPINLOCK_MAIN = '''use "std/console"
+SPINLOCK_MAIN = '''#raw
+use "std/console"
 use "std/thread"
 use spin "./spin"
 
@@ -138,8 +139,8 @@ fn main() {
   region {
     scope := thread.scope()
     defer thread.scope_join(&scope)
-    thread.scope_spawn(&scope, worker, &shared, thread.SpawnOptions{}) catch { #panic("spawn") }
-    thread.scope_spawn(&scope, worker, &shared, thread.SpawnOptions{}) catch { #panic("spawn") }
+    thread.scope_spawn_raw(&scope, #cast(fn(rawptr), worker), &shared, thread.SpawnOptions{}) catch { #panic("spawn") }
+    thread.scope_spawn_raw(&scope, #cast(fn(rawptr), worker), &shared, thread.SpawnOptions{}) catch { #panic("spawn") }
   }
   console.println("total={}", shared.total)
 }
@@ -280,11 +281,11 @@ nocopy struct HandoffMsg {
 }
 
 struct ProducerCtx {
-  ch: *sync.Channel<HandoffMsg>,
+  ch: *const sync.Channel<HandoffMsg>,
   count: usize,
 }
 
-fn producer_worker(ctx: *ProducerCtx) {
+fn producer_worker(ctx: ProducerCtx) {
   for i in 0..ctx.count {
     msg := HandoffMsg{ size: 4096 + (i % 16) }
     in msg.mem {
@@ -349,7 +350,7 @@ fn main() {
     ctx := ProducerCtx{ ch: ch, count: 24 }
     scope := thread.scope()
     defer thread.scope_join(&scope)
-    thread.scope_spawn(&scope, producer_worker, &ctx, thread.SpawnOptions{}) catch { #panic("spawn") }
+    thread.scope_spawn(&scope, producer_worker, ctx, thread.SpawnOptions{}) catch { #panic("spawn") }
     got: usize = 0
     for {
       m := sync.receive(ch) catch { break }

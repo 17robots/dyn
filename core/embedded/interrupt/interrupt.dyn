@@ -1,3 +1,4 @@
+#raw
 #target(kernel: none)
 // Privileged, single-core interrupt state. Pair disable/restore in LIFO order;
 // restore changes only the global interrupt-enable mask, not other CPU state.

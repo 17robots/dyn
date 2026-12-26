@@ -34,7 +34,7 @@
 #include "dyn_cache_dir.h"
 #include "syntax_depth.h"
 
-#define MOD_CACHE_MAGIC UINT64_C(0x44594e4d4f443033) /* "DYNMOD03" */
+#define MOD_CACHE_MAGIC UINT64_C(0x44594e4d4f443034) /* "DYNMOD04" */
 
 enum {
   MOD_FILE_COMPACT_VALIDATED = 1u << 1,
@@ -42,7 +42,8 @@ enum {
   MOD_FILE_COMPACT_REFLECTION = 1u << 3,
   MOD_FILE_NEEDS_REFLECTION = 1u << 4,
   MOD_FILE_NO_RACE_CHECK = 1u << 5,
-  MOD_FILE_HAS_COMPACT = 1u << 6
+  MOD_FILE_HAS_COMPACT = 1u << 6,
+  MOD_FILE_RAW = 1u << 7
 };
 
 typedef struct {
@@ -438,6 +439,7 @@ static bool mc_restore_source(int fd, const unsigned char *meta, size_t file_siz
   dst->compact_reflection = (mf->flags & MOD_FILE_COMPACT_REFLECTION) != 0;
   dst->needs_reflection = (mf->flags & MOD_FILE_NEEDS_REFLECTION) != 0;
   dst->no_race_check = (mf->flags & MOD_FILE_NO_RACE_CHECK) != 0;
+  dst->raw = (mf->flags & MOD_FILE_RAW) != 0;
   dst->context = *context;
   dst->target_text = dst->text;
   dst->target_length = dst->length;
@@ -723,6 +725,7 @@ void mod_mc_store(const Resolver *r, const DynSources *root_sources, const DynSo
     if (s->compact_reflection) fl |= MOD_FILE_COMPACT_REFLECTION;
     if (s->needs_reflection) fl |= MOD_FILE_NEEDS_REFLECTION;
     if (s->no_race_check) fl |= MOD_FILE_NO_RACE_CHECK;
+    if (s->raw) fl |= MOD_FILE_RAW;
     const ExpSnapshotTree *tree = s->compact ? exp_snapshot_tree(s->compact) : NULL;
     if (tree && !tree->error_count) fl |= MOD_FILE_HAS_COMPACT;
     mf->flags = fl;

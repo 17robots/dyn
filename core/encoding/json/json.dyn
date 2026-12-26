@@ -757,29 +757,21 @@ struct RegionSink {
   reg: rawptr,
 }
 
-fn region_sink_write(data: rawptr, source: []const u8) usize!io.IoErr {
-  s := #cast(*RegionSink, data)
+fn region_sink_write_typed(s: *RegionSink, source: []const u8) usize!io.IoErr {
   if source.len == 0 { return 0 }
   if source.len > #max(usize) - s.len { fail .Capacity }
   need := s.len + source.len
   if need > s.buf.len {
-    reg := #cast(*region, &s.reg)
-    in reg {
-      cap: usize = 4096
-      if s.buf.len > 0 {
-        if s.buf.len > #max(usize) / 2 {
-          cap = need
-        } else {
-          cap = s.buf.len * 2
-        }
+    cap: usize = 4096
+    if s.buf.len > 0 {
+      if s.buf.len > #max(usize) / 2 {
+        cap = need
+      } else {
+        cap = s.buf.len * 2
       }
-      if cap < need { cap = need }
-      next := #alloc([]u8, cap)
-      if s.len > 0 {
-        _ = slice.copy(next[..s.len], s.buf[..s.len])
-      }
-      s.buf = next
     }
+    if cap < need { cap = need }
+    grow_sink_in_stashed_region(s, cap)
   }
   _ = slice.copy(s.buf[s.len..need], source)
   s.len = need
@@ -805,9 +797,9 @@ fn encode_region(value: *const Value, indent: usize, string: str, quote: bool) s
     return #cast(str, output)
   }
   region scratch {
-    sink_state := RegionSink{ buf: #alloc([]u8, 4096), len: 0, reg: #cast(*const rawptr, &scratch).* }
+    sink_state := RegionSink{ buf: #alloc([]u8, 4096), len: 0, reg: stash_active_region() }
     stream_buf: [1024]u8
-    stream := draining(stream_buf[..], io.Writer{ data: &sink_state, write: region_sink_write }, indent)
+    stream := draining(stream_buf[..], io.writer<RegionSink>(&sink_state, region_sink_write_typed), indent)
     if quote { text(&stream, string) } else { write_tree(&stream, value, 0) }
     drain_finish(&stream) catch {
       return empty

@@ -1,3 +1,4 @@
+#raw
 // High-level cloud concurrency primitives: WaitGroup, RwLock, Barrier,
 // timed semaphore acquisition, and timeout/cancel-aware channel operations.
 
@@ -26,59 +27,62 @@ pub fn wait_group() WaitGroup {
 
 // Adds delta (positive or negative) to the WaitGroup counter. Panics if the
 // resulting counter is negative.
-pub fn wg_add(wg: *WaitGroup, delta: i64) {
+pub fn wg_add(wg: *const WaitGroup, delta: i64) {
   if wg == nil { #panic("sync.WaitGroup operation on nil") }
-  lock(&wg.lock)
-  wg.count += delta
-  if wg.count < 0 {
-    unlock(&wg.lock)
+  cell := #cast(*WaitGroup, wg)
+  lock(&cell.lock)
+  cell.count += delta
+  if cell.count < 0 {
+    unlock(&cell.lock)
     #panic("sync.WaitGroup negative counter")
   }
-  if wg.count == 0 {
-    condition_broadcast(&wg.cond)
+  if cell.count == 0 {
+    condition_broadcast(&cell.cond)
   }
-  unlock(&wg.lock)
+  unlock(&cell.lock)
 }
 
 // Decrements the WaitGroup counter by one.
-pub fn wg_done(wg: *WaitGroup) {
+pub fn wg_done(wg: *const WaitGroup) {
   wg_add(wg, -1)
 }
 
 // Blocks until the WaitGroup counter reaches zero.
-pub fn wg_wait(wg: *WaitGroup) {
+pub fn wg_wait(wg: *const WaitGroup) {
   if wg == nil { #panic("sync.WaitGroup operation on nil") }
-  lock(&wg.lock)
-  for wg.count > 0 {
-    condition_wait(&wg.cond, &wg.lock)
+  cell := #cast(*WaitGroup, wg)
+  lock(&cell.lock)
+  for cell.count > 0 {
+    condition_wait(&cell.cond, &cell.lock)
   }
-  unlock(&wg.lock)
+  unlock(&cell.lock)
 }
 
 // Blocks until the WaitGroup counter reaches zero or timeout_ns nanoseconds elapse.
 // Returns true if the counter reached zero, false on timeout.
-pub fn wg_wait_timeout(wg: *WaitGroup, timeout_ns: u64) bool {
+pub fn wg_wait_timeout(wg: *const WaitGroup, timeout_ns: u64) bool {
   if wg == nil { #panic("sync.WaitGroup operation on nil") }
-  lock(&wg.lock)
-  if wg.count == 0 {
-    unlock(&wg.lock)
+  cell := #cast(*WaitGroup, wg)
+  lock(&cell.lock)
+  if cell.count == 0 {
+    unlock(&cell.lock)
     return true
   }
   if timeout_ns == 0 {
-    unlock(&wg.lock)
+    unlock(&cell.lock)
     return false
   }
   deadline := time.deadline_after(clamp_timeout_ns(timeout_ns))
-  for wg.count > 0 {
+  for cell.count > 0 {
     rem := time.deadline_remaining(&deadline)
     if rem <= 0 {
-      unlock(&wg.lock)
+      unlock(&cell.lock)
       return false
     }
-    _ = condition_wait_timeout(&wg.cond, &wg.lock, rem) catch { break }
+    _ = condition_wait_timeout(&cell.cond, &cell.lock, rem) catch { break }
   }
-  done := wg.count == 0
-  unlock(&wg.lock)
+  done := cell.count == 0
+  unlock(&cell.lock)
   return done
 }
 
@@ -101,80 +105,86 @@ pub fn rwlock() RwLock {
   return RwLock{}
 }
 
-pub fn rlock(rw: *RwLock) {
+pub fn rlock(rw: *const RwLock) {
   if rw == nil { #panic("sync.RwLock operation on nil") }
-  lock(&rw.lock)
-  for rw.writer_active || rw.waiting_writers > 0 {
-    condition_wait(&rw.readers_ok, &rw.lock)
+  cell := #cast(*RwLock, rw)
+  lock(&cell.lock)
+  for cell.writer_active || cell.waiting_writers > 0 {
+    condition_wait(&cell.readers_ok, &cell.lock)
   }
-  rw.active_readers += 1
-  unlock(&rw.lock)
+  cell.active_readers += 1
+  unlock(&cell.lock)
 }
 
-pub fn try_rlock(rw: *RwLock) bool {
+pub fn try_rlock(rw: *const RwLock) bool {
   if rw == nil { #panic("sync.RwLock operation on nil") }
-  lock(&rw.lock)
-  if rw.writer_active || rw.waiting_writers > 0 {
-    unlock(&rw.lock)
+  cell := #cast(*RwLock, rw)
+  lock(&cell.lock)
+  if cell.writer_active || cell.waiting_writers > 0 {
+    unlock(&cell.lock)
     return false
   }
-  rw.active_readers += 1
-  unlock(&rw.lock)
+  cell.active_readers += 1
+  unlock(&cell.lock)
   return true
 }
 
-pub fn runlock(rw: *RwLock) {
+pub fn runlock(rw: *const RwLock) {
   if rw == nil { #panic("sync.RwLock operation on nil") }
-  lock(&rw.lock)
-  if rw.active_readers == 0 {
-    unlock(&rw.lock)
+  cell := #cast(*RwLock, rw)
+  lock(&cell.lock)
+  if cell.active_readers == 0 {
+    unlock(&cell.lock)
     #panic("sync.RwLock runlock without rlock")
   }
-  rw.active_readers -= 1
-  if rw.active_readers == 0 && rw.waiting_writers > 0 {
-    condition_signal(&rw.writers_ok)
+  cell.active_readers -= 1
+  if cell.active_readers == 0 && cell.waiting_writers > 0 {
+    condition_signal(&cell.writers_ok)
   }
-  unlock(&rw.lock)
+  unlock(&cell.lock)
 }
 
-pub fn wlock(rw: *RwLock) {
+pub fn wlock(rw: *const RwLock) {
   if rw == nil { #panic("sync.RwLock operation on nil") }
-  lock(&rw.lock)
-  rw.waiting_writers += 1
-  for rw.writer_active || rw.active_readers > 0 {
-    condition_wait(&rw.writers_ok, &rw.lock)
+  cell := #cast(*RwLock, rw)
+  lock(&cell.lock)
+  cell.waiting_writers += 1
+  for cell.writer_active || cell.active_readers > 0 {
+    condition_wait(&cell.writers_ok, &cell.lock)
   }
-  rw.waiting_writers -= 1
-  rw.writer_active = true
-  unlock(&rw.lock)
+  cell.waiting_writers -= 1
+  cell.writer_active = true
+  unlock(&cell.lock)
 }
 
-pub fn try_wlock(rw: *RwLock) bool {
+pub fn try_wlock(rw: *const RwLock) bool {
   if rw == nil { #panic("sync.RwLock operation on nil") }
-  lock(&rw.lock)
-  if rw.writer_active || rw.active_readers > 0 {
-    unlock(&rw.lock)
+  cell := #cast(*RwLock, rw)
+  lock(&cell.lock)
+  if cell.writer_active || cell.active_readers > 0 {
+    unlock(&cell.lock)
     return false
   }
-  rw.writer_active = true
-  unlock(&rw.lock)
+  cell.writer_active = true
+  unlock(&cell.lock)
   return true
 }
 
-pub fn wunlock(rw: *RwLock) {
+pub fn wunlock(rw: *const RwLock) {
   if rw == nil { #panic("sync.RwLock operation on nil") }
-  lock(&rw.lock)
-  if !rw.writer_active {
-    unlock(&rw.lock)
+  cell := #cast(*RwLock, rw)
+  lock(&cell.lock)
+  if !cell.writer_active {
+    unlock(&cell.lock)
     #panic("sync.RwLock wunlock without wlock")
   }
-  rw.writer_active = false
-  if rw.waiting_writers > 0 {
-    condition_signal(&rw.writers_ok)
+  cell.writer_active = false
+  if cell.waiting_writers > 0 {
+    condition_signal(&cell.writers_ok)
   } else {
-    condition_broadcast(&rw.readers_ok)
+    condition_broadcast(&cell.readers_ok)
   }
-  unlock(&rw.lock)
+  unlock(&cell.lock)
 }
 
 // ---------------------------------------------------------------------------
@@ -197,22 +207,23 @@ pub fn barrier(count: usize) Barrier {
 
 // Blocks until all `parties` threads have arrived. Returns true for exactly one
 // thread (the leader) in each generation, and false for all other threads.
-pub fn barrier_wait(b: *Barrier) bool {
+pub fn barrier_wait(b: *const Barrier) bool {
   if b == nil || b.parties == 0 { #panic("sync.Barrier invalid or uninitialized") }
-  lock(&b.lock)
-  gen := b.generation
-  b.arrived += 1
-  if b.arrived >= b.parties {
-    b.arrived = 0
-    b.generation = #wrapping(b.generation + 1)
-    condition_broadcast(&b.cond)
-    unlock(&b.lock)
+  cell := #cast(*Barrier, b)
+  lock(&cell.lock)
+  gen := cell.generation
+  cell.arrived += 1
+  if cell.arrived >= cell.parties {
+    cell.arrived = 0
+    cell.generation = #wrapping(cell.generation + 1)
+    condition_broadcast(&cell.cond)
+    unlock(&cell.lock)
     return true
   }
-  for b.generation == gen {
-    condition_wait(&b.cond, &b.lock)
+  for cell.generation == gen {
+    condition_wait(&cell.cond, &cell.lock)
   }
-  unlock(&b.lock)
+  unlock(&cell.lock)
   return false
 }
 
@@ -222,17 +233,18 @@ pub fn barrier_wait(b: *Barrier) bool {
 
 // Acquires a permit from `s`, waiting up to `timeout_ns` nanoseconds.
 // Returns true if acquired, false if the timeout elapsed.
-pub fn semaphore_acquire_timeout(s: *Semaphore, timeout_ns: u64) bool {
+pub fn semaphore_acquire_timeout(s: *const Semaphore, timeout_ns: u64) bool {
   if s == nil { return false }
-  if semaphore_try_wait(s) { return true }
+  cell := #cast(*Semaphore, s)
+  if semaphore_try_wait(cell) { return true }
   if timeout_ns == 0 { return false }
   deadline := time.deadline_after(clamp_timeout_ns(timeout_ns))
   for {
-    if semaphore_try_wait(s) { return true }
+    if semaphore_try_wait(cell) { return true }
     rem := time.deadline_remaining(&deadline)
     if rem <= 0 { return false }
-    code := native_wait_timeout(&s.count, 0, rem)
-    if code != 0 && code != 1 && !native_wait_interrupted(code) { return semaphore_try_wait(s) }
+    code := native_wait_timeout(&cell.count, 0, rem)
+    if code != 0 && code != 1 && !native_wait_interrupted(code) { return semaphore_try_wait(cell) }
   }
 }
 

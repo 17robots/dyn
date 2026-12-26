@@ -10,7 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 DYN = os.environ.get('DYN', str(ROOT / 'build/dyn-release'))
 ENV = {**os.environ, 'DYN_SDK': str(ROOT)}
 
-SRC = r'''
+SRC = r'''#raw
 use "std/thread/pool"
 use "std/profile"
 use "std/sync"
@@ -40,22 +40,23 @@ fn square_chunk(ctx: *WorkCtx, start: usize, end: usize) {
 }
 
 struct ScaleCtx {
-  factor: i64,
+  factor: atomic.AtomicU64,
 }
 
-fn scale_slice(ctx: *ScaleCtx, items: []i64) {
+fn scale_slice(ctx: *const ScaleCtx, items: []i64) {
+  f := #cast(i64, atomic.load_u64(&ctx.factor, atomic.Relaxed))
   for i in 0..items.len {
-    items[i] *= ctx.factor
+    items[i] *= f
   }
 }
 
 struct CancelWorkerCtx {
-  tok: *sync.CancelToken,
-  cancel_now: *sync.CancelToken,
+  tok: *const sync.CancelToken,
+  cancel_now: *const sync.CancelToken,
   done: atomic.AtomicU32,
 }
 
-fn cancel_watcher(ctx: *CancelWorkerCtx) {
+fn cancel_watcher(ctx: *const CancelWorkerCtx) {
   for !sync.is_cancelled(ctx.tok) {
     time.sleep(500_000)
   }
@@ -85,7 +86,7 @@ fn main() {
       chunks_run: atomic.atomic_u64(0),
     }
     frame_sp := profile.begin_cat("frame", "engine")
-    pool.parallel_for(p, n, 4096, &wctx, square_chunk)
+    pool.parallel_for_raw(p, n, 4096, &wctx, #cast(fn(rawptr, usize, usize), square_chunk))
     profile.counter(&tr, "entities", #cast(i64, n))
     profile.finish(&tr, frame_sp)
 
@@ -97,10 +98,10 @@ fn main() {
     panic.assert(atomic.load_u64(&wctx.chunks_run, atomic.Acquire) == 16, "expected 16 chunks")
 
     // Test parallel_for_slice + nil pool fallback
-    sctx := ScaleCtx{ factor: 3 }
+    sctx := ScaleCtx{ factor: atomic.atomic_u64(3) }
     pool.parallel_for_slice(p, dst[0..1024], 128, &sctx, scale_slice)
     panic.assert(dst[10] == (10 * 10 + 1) * 3, "parallel_for_slice")
-    sctx2 := ScaleCtx{ factor: 2 }
+    sctx2 := ScaleCtx{ factor: atomic.atomic_u64(2) }
     pool.parallel_for_slice(nil, dst[0..16], 4, &sctx2, scale_slice)
     panic.assert(dst[10] == (10 * 10 + 1) * 6, "nil pool fallback")
 

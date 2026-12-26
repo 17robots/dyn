@@ -17,7 +17,7 @@ def main():
         # 1. Pure static freestanding binary -> uses raw clone (!is_pthread)
         stat_dir = base / 'stat'
         stat_dir.mkdir()
-        (stat_dir / 'main.dyn').write_text('''
+        (stat_dir / 'main.dyn').write_text('''#raw
 use "core/panic"
 use "std/console"
 use "std/thread"
@@ -29,7 +29,7 @@ fn worker(out: *i32) {
 fn main() {
   region {
     val: i32 = 0
-    t := thread.spawn(worker, &val, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
+    t := thread.spawn_raw(#cast(fn(rawptr), worker), &val, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
     thread.join(t) catch { #panic("join") }
     panic.assert(!t.is_pthread, "static binary should use clone")
     panic.assert(val == 42, "worker value")
@@ -42,6 +42,7 @@ fn main() {
         libc_dir = base / 'libc'
         libc_dir.mkdir()
         (libc_dir / 'main.dyn').write_text('''
+#raw
 #link("c")
 use "core/panic"
 use "std/console"
@@ -64,7 +65,7 @@ fn main() {
     vals: [8]i32
     threads: [8]*thread.Thread
     for i in 0..8 {
-      threads[i] = thread.spawn(worker, &vals[i], thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
+      threads[i] = thread.spawn_raw(#cast(fn(rawptr), worker), &vals[i], thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
     }
     sum: i32 = 0
     for i in 0..8 {

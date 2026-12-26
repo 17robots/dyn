@@ -1,3 +1,4 @@
+#raw
 #target(kernel: linux)
 // --profile-generate: an instrumented program's main calls dyn_profile_write
 // as it returns, with the header the compiler wrote (profile_header_write in

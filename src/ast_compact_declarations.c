@@ -640,7 +640,20 @@ static bool compact_add_globals_with(const DynSource *s, DynAstProgram *a, unsig
 }
 bool ast_compact_add_asserts(const DynSource *s, DynAstProgram *a, unsigned *errors) {
   for (uint32_t i = 0; i < a->compact_declaration_count && dyn_work_step(&s->context, 1); ++i) {
-    CompactNode d = compact_first(compact_declaration(a, i));
+    CompactNode wrapper = compact_declaration(a, i);
+    if (compact_kind(wrapper) == SRC_LINK) {
+      DynSpan sp = compact_span(wrapper);
+      if (!dyn_source_span_is_raw(s, sp.start_byte, sp.end_byte))
+        compact_report(wrapper, s, errors, "#link requires `#raw` at the top of this file");
+      continue;
+    }
+    if (compact_kind(wrapper) == SRC_NO_RACE_CHECK) {
+      DynSpan sp = compact_span(wrapper);
+      if (!dyn_source_span_is_raw(s, sp.start_byte, sp.end_byte))
+        compact_report(wrapper, s, errors, "#no_race_check requires `#raw` at the top of this file");
+      continue;
+    }
+    CompactNode d = compact_first(wrapper);
     if ((compact_kind(d) != SRC_ASSERT))
       continue;
     if (a->assert_count == a->assert_capacity) {

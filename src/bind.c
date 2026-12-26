@@ -1505,7 +1505,7 @@ static bool bind_generate(const char *source, const char *header_path,
 
   BindBuf output;
   bind_buf_init(&output);
-  bind_buf_puts(&output, "use \"core/c\"\n\n");
+  bind_buf_puts(&output, "#raw\nuse \"core/c\"\n\n");
 
   BindStrList defined_names = {0};
   BindStrList known_types = {0};
@@ -1998,6 +1998,7 @@ static bool bind_verify_layout(const char *header_path, const char *source,
 
   BindBuf main_dyn;
   bind_buf_init(&main_dyn);
+  bind_buf_puts(&main_dyn, "#raw\n");
   if (decls.data) bind_buf_puts(&main_dyn, decls.data);
   bind_buf_puts(&main_dyn, "fn main() {\n");
   if (checks.data) bind_buf_puts(&main_dyn, checks.data);

@@ -17,7 +17,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
-GOOD_SOURCE = '''use "core/math"
+GOOD_SOURCE = '''#raw
+use "core/math"
 use "core/sync/atomic"
 use "std/console"
 use "std/sync"
@@ -187,7 +188,7 @@ fn main() {
   region r {
     ch := sync.channel<i32>(4)
     defer sync.close(ch)
-    t1 := thread.spawn_owned(run_job, Job{ value: 14, tx: ch }, thread.SpawnOptions{}) catch { return }
+    t1 := thread.spawn(run_job, Job{ value: 14, tx: ch }, thread.SpawnOptions{}) catch { return }
     got := sync.receive(ch) catch { return }
     thread.join(t1) catch { return }
 
@@ -236,7 +237,7 @@ NEGATIVE_CASES = [
     ),
     # 5. Send constraint rejects raw mutable pointer
     (
-        'use "std/thread"\nstruct Bad { p: *i32 }\nfn work(b: Bad) {}\nfn main() {\n  region r {\n    x: i32 = 1\n    _ = thread.spawn_owned(work, Bad{ p: &x }, thread.SpawnOptions{}) catch { return }\n  }\n}\n',
+        'use "std/thread"\nstruct Bad { p: *i32 }\nfn work(b: Bad) {}\nfn main() {\n  region r {\n    x: i32 = 1\n    _ = thread.spawn(work, Bad{ p: &x }, thread.SpawnOptions{}) catch { return }\n  }\n}\n',
         'is not Send',
     ),
     # 6. Sync constraint rejects unsynchronized plain field with field-level diagnostic

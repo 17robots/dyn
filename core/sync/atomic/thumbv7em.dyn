@@ -1,3 +1,4 @@
+#raw
 #target(arch: thumbv7em)
 // ARMv7-M: ldrex/strex loops for read-modify-writes, with dmb sy before
 // a releasing operation and after an acquiring one (and on both sides of

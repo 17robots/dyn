@@ -1,3 +1,4 @@
+#raw
 // Fuzzes the HTTP request framer, form decoding, path matching, response
 // header validation and HTML escaping. Each property returns false on a
 // violation; debug builds also panic on any out-of-bounds access. The first

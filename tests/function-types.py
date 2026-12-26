@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-function-types-') as temporary:
     subprocess.run([DYN, 'fmt', '--check', str(project)], check=True, timeout=30)
     assert 'fn(target: *Entity, damage: i32) bool' in source.read_text(), source.read_text()
     # A return-less extern followed by a declaration is not a function return type.
-    source.write_text('extern fn ping "dyn_ping"()\nfn main() {\n}\n')
+    source.write_text('#raw\nextern fn ping "dyn_ping"()\nfn main() {\n}\n')
     subprocess.run([DYN, 'check', str(project), '--no-cache', '--quiet'], check=True, timeout=30)
     for message, text in FAILURES.items():
         source.write_text(text)

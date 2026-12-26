@@ -2116,23 +2116,29 @@ static void rl_lower_stmt(RegLower *rl, uint32_t stmt_id, ErrStmtBuf *out) {
       el_buf_free(&inline_unpins);
       return;
     }
-    /* Check if overwriting a place with `has_region_drop` (destroy old before overwrite). */
+    /* Check if overwriting a place with `has_region_drop` (destroy old before overwrite).
+       Evaluate the assignment target before its value (Rule 15), then destroy the old
+       target value before storing the new value. Skip destruction for #init(p), which
+       initializes potentially uninitialized memory. */
     DynType lhs_t = DYN_TYPE_VOID;
     if (st.target != DYN_NO_EXPR) lhs_t = rl->a->expressions[st.target].type;
     else if (st.local_id < rl->a->local_count) lhs_t = rl->a->locals[st.local_id].type;
-    if (sema_type_has_region_drop(rl->a, lhs_t, 0)) {
-      DynExprId rhs = rl_lower_expr(rl, dst, st.expression);
-      uint32_t tmp_loc = rl_new_local(rl, lhs_t);
-      el_buf_push(dst, rl_stmt_local(rl, tmp_loc, lhs_t, rhs, span), rl->a);
+    if (!st.skip_region_drop && sema_type_has_region_drop(rl->a, lhs_t, 0)) {
       if (st.target != DYN_NO_EXPR) {
         DynExprId lhs = rl_lower_expr(rl, dst, st.target);
         DynType p_type = sema_intern_pointer(rl->a, lhs_t, false);
         uint32_t lhs_ptr = rl_new_local(rl, p_type);
         el_buf_push(dst, rl_stmt_local(rl, lhs_ptr, p_type, rl_addr(rl, lhs, span), span), rl->a);
+        DynExprId rhs = rl_lower_expr(rl, dst, st.expression);
+        uint32_t tmp_loc = rl_new_local(rl, lhs_t);
+        el_buf_push(dst, rl_stmt_local(rl, tmp_loc, lhs_t, rhs, span), rl->a);
         rl_emit_destroy_place(rl, dst, rl_name(rl, lhs_ptr, p_type, span), lhs_t, span, 0);
         el_buf_push(dst, rl_stmt_assign_target(rl, rl_deref(rl, rl_name(rl, lhs_ptr, p_type, span), lhs_t, span),
                                                rl_name(rl, tmp_loc, lhs_t, span), span), rl->a);
       } else {
+        DynExprId rhs = rl_lower_expr(rl, dst, st.expression);
+        uint32_t tmp_loc = rl_new_local(rl, lhs_t);
+        el_buf_push(dst, rl_stmt_local(rl, tmp_loc, lhs_t, rhs, span), rl->a);
         rl_emit_destroy_place(rl, dst, rl_addr(rl, rl_name(rl, st.local_id, lhs_t, span), span), lhs_t, span, 0);
         el_buf_push(dst, rl_stmt_assign_local(rl, st.local_id, rl_name(rl, tmp_loc, lhs_t, span), span), rl->a);
       }

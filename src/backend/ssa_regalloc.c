@@ -857,7 +857,7 @@ bool ssa_can_use_rsp(const Ssa *s, const uint32_t *order, uint32_t n) {
   return true;
 }
 /* qsort has no context argument in C11; emission is single-threaded per context. */
-static _Thread_local SsaLive *ssa_sort_live;
+static DYN_THREAD_LOCAL SsaLive *ssa_sort_live;
 static int ssa_sort_start(const void *x, const void *y) {
   const SsaLive *l = ssa_sort_live;
   uint32_t a = *(const uint32_t *)x, b = *(const uint32_t *)y;

@@ -6,6 +6,8 @@ verified by `tests/book.py`.
 
 ## Release 0.1.0-preview.92
 
+- **Safe-by-default security model & `#raw` opt-in (`src/sema.c`, `src/sema_ties.c`, `src/sema_regions.c`, `src/ast_compact_declarations.c`, `src/parser_source.c`, `core/`, `std/`):** - Gate low-level operations behind line-1 `#raw` with zero new keywords and zero runtime overhead: raw pointer `#cast`/`#bitcast`, `#slice`, `#cast(rawptr, *const T)`, untagged `union` reads, `extern fn`/vars, `export fn`, `#link`, `#asm`, `#volatile_load`/`#volatile_store`, `#no_race_check`, and `*_raw` thread-spawn APIs.
+- **SDK deduplication (`std/net/tls`, `std/fs`, `std/thread`, `vendor/openssl/tls`):** - Promote pure-Dyn TLS 1.3 (`std/net/tls13`) to `std/net/tls` (zero C dependencies, TLS 1.3 only) and move the OpenSSL 3 adapter to `vendor/openssl/tls`.
 - **Comptime codecs & multi-domain SDK expansion (`core/`, `std/`, `vendor/`):** - Add 7 zero-reflection `#for`/`#meta` comptime codecs under `core/encoding/`: `cbor`, `msgpack`, `toml`, `csv`, `protobuf`, `binary`, and `xml`, and wire `core/net/grpc` framing/status to `protobuf.marshal<T>`/`unmarshal<T>`.
 - **Language & surface cleanup (`src/`, `runtime/`, `core/`, `tools/`):** - Remove `distinct type` (use a single-field `struct` / `nocopy struct`), `TypeInfo.underlying_id`, `f16` scalar type (use `u16` storage + explicit conversion), `packed struct` bitfields (`field: T : W`; use packed integer fields with explicit shifts/masks), `#reverse` (use condition loops), `#adopt` (use struct-owned `mem: region` with O(1) `#take` or `in out { #clone(...) }`), narrow/256-bit SIMD types (keeping the 10 standard 128-bit vector types), `small_pages` / `huge_pages` region options, and legacy no-op CLI flags (`--backend`, `--no-lto`, `--check-overflow`).
 - **Unified SSA backend across debug, release, and all targets (`src/backend/`):** - Replace `driver.c`'s parallel tree IR walker with a unified zero-phi, block-local fast debug SSA path (`ssa_debug_allocate`), deleting `allocation.inc`, `vector.inc`, and ~3,000+ lines of duplicate emitter code across 64-bit and 32-bit targets.
@@ -20,7 +22,7 @@ verified by `tests/book.py`.
 - **Keywords (32):** `align`, `break`, `case`, `catch`, `const`, `continue`, `defer`, `else`, `enum`, `errdefer`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `if`, `in`, `map`, `nil`, `nocopy`, `packed`, `pub`, `region`, `return`, `struct`, `thread_local`, `true`, `try`, `type`, `union`, `use`
 - **Scalar & special types (20):** `any`, `bool`, `cstr`, `f32`, `f64`, `i128`, `i16`, `i32`, `i64`, `i8`, `isize`, `rawptr`, `region`, `str`, `u128`, `u16`, `u32`, `u64`, `u8`, `usize`
 - **SIMD vector types (10):** `f32x4`, `f64x2`, `i16x8`, `i32x4`, `i64x2`, `i8x16`, `u16x8`, `u32x4`, `u64x2`, `u8x16`
-- **Builtins (54):** `#alignof`, `#alloc`, `#asm`, `#assert`, `#bitcast`, `#case`, `#cast`, `#ceil`, `#clear`, `#clone`, `#clz`, `#ctz`, `#delete`, `#floor`, `#fma`, `#for`, `#if`, `#init`, `#link`, `#load`, `#max`, `#meta`, `#metaof`, `#min`, `#no_race_check`, `#offsetof`, `#panic`, `#pop`, `#popcnt`, `#push`, `#race_sync`, `#reserve`, `#round`, `#simd_eq`, `#simd_le`, `#simd_lt`, `#simd_max`, `#simd_min`, `#simd_movemask`, `#simd_shuffle`, `#sizeof`, `#slice`, `#sqrt`, `#take`, `#target`, `#tie`, `#trunc`, `#try_alloc`, `#typeof`, `#upsert`, `#variants`, `#volatile_load`, `#volatile_store`, `#wrapping`
+- **Builtins (55):** `#alignof`, `#alloc`, `#asm`, `#assert`, `#bitcast`, `#case`, `#cast`, `#ceil`, `#clear`, `#clone`, `#clz`, `#ctz`, `#delete`, `#floor`, `#fma`, `#for`, `#if`, `#init`, `#link`, `#load`, `#max`, `#meta`, `#metaof`, `#min`, `#no_race_check`, `#offsetof`, `#panic`, `#pop`, `#popcnt`, `#push`, `#race_sync`, `#raw`, `#reserve`, `#round`, `#simd_eq`, `#simd_le`, `#simd_lt`, `#simd_max`, `#simd_min`, `#simd_movemask`, `#simd_shuffle`, `#sizeof`, `#slice`, `#sqrt`, `#take`, `#target`, `#tie`, `#trunc`, `#try_alloc`, `#typeof`, `#upsert`, `#variants`, `#volatile_load`, `#volatile_store`, `#wrapping`
 
 See the [language reference](../guide/language.md) for exact rules.
 
@@ -50,7 +52,7 @@ See the [language reference](../guide/language.md) for exact rules.
 | `dyn help` | show help (dyn help <command>) |
 | `dyn version` | show version |
 
-**Build and global flags (53):** `--all-targets`, `--board`, `--budget`, `--callers`, `--check`, `--check-memory`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-c`, `--emit-header`, `--emit-ir`, `--emit-object`, `--file`, `--filter`, `--fp-contract`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-check-overflow`, `--no-float`, `--no-link`, `--no-pie`, `--opt-level`, `--opt-remarks`, `--output`, `--pie`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--shared`, `--strict`, `--symbol`, `--target`, `--targets`, `--timings`, `--update`, `--verbose`, `--watch`
+**Build and global flags (54):** `--all-targets`, `--board`, `--budget`, `--callers`, `--check`, `--check-memory`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-c`, `--emit-header`, `--emit-ir`, `--emit-object`, `--file`, `--filter`, `--fp-contract`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-check-overflow`, `--no-float`, `--no-link`, `--no-pie`, `--opt-level`, `--opt-remarks`, `--output`, `--pie`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--seed`, `--shared`, `--strict`, `--symbol`, `--target`, `--targets`, `--timings`, `--update`, `--verbose`, `--watch`
 
 ## Targets and boards
 
@@ -61,14 +63,14 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **182 modules** (4,258 public declarations in the [std index](../guide/std-index.md)), split into two layers:
+The SDK ships **182 modules** (4,293 public declarations in the [std index](../guide/std-index.md)), split into two layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |
-| `core/` | OS-free portable Dyn (works on bare metal and Wasm; allocating fns declare `in region`) | 130 |
-| `std/` | OS-backed (files, console, threads, fibers, sockets, TLS, DBs) | 52 |
+| `core/` | OS-free portable Dyn (works on bare metal and Wasm; allocating fns declare `in region`) | 131 |
+| `std/` | OS-backed (files, console, threads, fibers, sockets, TLS, DBs) | 51 |
 
-- **`core/`:** `core/arch`, `core/archive`, `core/audio`, `core/bufio`, `core/bytes`, `core/c`, `core/compress`, `core/container`, `core/control`, `core/crypto`, `core/embedded`, `core/encoding`, `core/enums`, `core/flags`, `core/fmt`, `core/font`, `core/grid`, `core/hash`, `core/html`, `core/image`, `core/io`, `core/log`, `core/math`, `core/net`, `core/observe`, `core/panic`, `core/parse`, `core/path`, `core/rand`, `core/reflect`, `core/semver`, `core/simd`, `core/slice`, `core/sort`, `core/strings`, `core/sync`, `core/text`, `core/ui`, `core/unicode`
+- **`core/`:** `core/arch`, `core/archive`, `core/audio`, `core/bufio`, `core/bytes`, `core/c`, `core/compress`, `core/container`, `core/control`, `core/crypto`, `core/embedded`, `core/encoding`, `core/enums`, `core/flags`, `core/fmt`, `core/font`, `core/grid`, `core/hash`, `core/html`, `core/image`, `core/io`, `core/log`, `core/math`, `core/net`, `core/observe`, `core/panic`, `core/parse`, `core/path`, `core/rand`, `core/reflect`, `core/semver`, `core/sim`, `core/simd`, `core/slice`, `core/sort`, `core/strings`, `core/sync`, `core/text`, `core/ui`, `core/unicode`
 - **`std/`:** `std/browser`, `std/console`, `std/crypto`, `std/db`, `std/dynlib`, `std/event`, `std/fiber`, `std/font`, `std/fs`, `std/net`, `std/os`, `std/process`, `std/profile`, `std/sync`, `std/terminal`, `std/testing`, `std/thread`, `std/time`
 
 ## Verified Book sample outputs

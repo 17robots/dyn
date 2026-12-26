@@ -98,7 +98,11 @@ def compiler_link(name, objects, extra_flags=()):
 
 def release_flags():
     flags_out = ['-O3', '-g0']
-    if os.environ.get('DYN_NO_LTO') == '1' or sys.platform == 'win32':
+    if sys.platform == 'win32':
+        if 'clang' not in compiler_version.lower():
+            return ['-O2', '-g0'], ['-O2']
+        return flags_out, ['-O3']
+    if os.environ.get('DYN_NO_LTO') == '1':
         return flags_out, ['-O3']
     if any(f.startswith('-fsanitize') for f in cflags):
         return flags_out, ['-O3']

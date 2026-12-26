@@ -7,7 +7,8 @@ import subprocess
 import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE=r'''use gpu "vendor/ui/vulkan"
+SOURCE=r'''#raw
+use gpu "vendor/ui/vulkan"
 use ui "core/ui"
 use software "core/ui/software"
 use errors "core/io"

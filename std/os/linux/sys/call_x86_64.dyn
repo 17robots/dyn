@@ -1,3 +1,4 @@
+#raw
 #target(kernel: linux, arch: x86_64)
 // The system call instruction: the number in rax, arguments in rdi, rsi,
 // rdx, r10, r8 and r9; syscall clobbers rcx and r11 and returns in rax.

@@ -1,3 +1,4 @@
+#raw
 use parse "core/parse"
 use csv "core/encoding/csv"
 use xml "core/encoding/xml"

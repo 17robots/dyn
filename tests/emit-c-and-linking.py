@@ -3,6 +3,8 @@
 - --emit-c generates valid C11 that compiles with cc -std=c11 and runs with exact results
 - --emit-header generates a valid C11 header for export fn & structs/enums
 - Windows MSVC .lib resolution and macOS .framework bundle resolution"""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import shutil
@@ -87,7 +89,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-p5-') as temporary:
     work = Path(temporary)
     proj = work / 'proj'
     proj.mkdir()
-    (proj / 'main.dyn').write_text(LIB_SOURCE)
+    (proj / 'main.dyn').write_text(_with_raw(LIB_SOURCE))
 
     c_file = work / 'mylib.c'
     h_file = work / 'mylib.h'
@@ -161,10 +163,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-p5-') as temporary:
     mac_proj = work / 'macproj'
     mac_proj.mkdir()
     (mac_proj / 'main.dyn').write_text(
-        f'extern fn fake_metal_ping "fake_metal_ping"() i32\n'
+        _with_raw(f'extern fn fake_metal_ping "fake_metal_ping"() i32\n'
         f'fn main() {{\n'
         f'  _ = fake_metal_ping()\n'
-        f'}}\n'
+        f'}}\n')
     )
     mac_bin = work / 'macbin'
     mac_res = subprocess.run(

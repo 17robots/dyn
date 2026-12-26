@@ -303,7 +303,7 @@ typedef struct SsaShard {
 } SsaShard;
 
 
-extern _Thread_local unsigned backend_pointer_bits;
+extern DYN_THREAD_LOCAL unsigned backend_pointer_bits;
 
 extern const unsigned char a64_reg[8];
 extern const unsigned char a64_cond[12];
@@ -599,11 +599,11 @@ typedef struct { uint32_t size, alignment, height; bool known; } LayoutEntry;
 enum { RV32_SPLIT = 64, T32_STACK_STARTED = 1u << 16 };
 enum { SSA_UNSUPPORTED, SSA_EMITTED, SSA_FAILED };
 typedef bool (*SsaDriverLoopFn)(void *arg);
-extern _Thread_local bool backend_rv_variadic;
-extern _Thread_local bool backend_winarm_variadic;
-extern _Thread_local const DynIrProgram *layout_program;
-extern _Thread_local LayoutEntry *layout_structs;
-extern _Thread_local uint32_t *layout_offsets;
+extern DYN_THREAD_LOCAL bool backend_rv_variadic;
+extern DYN_THREAD_LOCAL bool backend_winarm_variadic;
+extern DYN_THREAD_LOCAL const DynIrProgram *layout_program;
+extern DYN_THREAD_LOCAL LayoutEntry *layout_structs;
+extern DYN_THREAD_LOCAL uint32_t *layout_offsets;
 
 /* driver.c helpers shared with SSA */
 bool a64_struct_hfa(const DynIrProgram *ir,DynType type,DynType *element,unsigned *count);

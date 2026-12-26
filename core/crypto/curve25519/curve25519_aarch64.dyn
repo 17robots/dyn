@@ -1,3 +1,4 @@
+#raw
 #target(arch: aarch64)
 
 // Each product: mul and umulh give its low and high words; adds and cset add

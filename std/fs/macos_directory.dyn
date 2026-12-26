@@ -153,6 +153,9 @@ fn open_path(path: []const u8, flags: usize, mode: usize) isize {
   if name == nil { return -22 }
   return sys.syscall3(sys.Open, name, flags | 16777216, mode)
 }
+fn native_open_in_root(_root: Root, _name: str, _out: *File) bool!io.IoErr {
+  return false
+}
 fn native_open_no_follow(path: []const u8) isize {
   // O_RDONLY | O_NOFOLLOW; ELOOP (62) means path is a symbolic link.
   opened := open_path(path, 256, 0)

@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
 
-SOURCE = """use "core/bytes"
+SOURCE = """#raw
+use "core/bytes"
 use "core/fmt"
 use "core/io"
 use "core/sync/atomic"
@@ -41,7 +42,7 @@ struct Counter {
   total: atomic.AtomicU64,
 }
 
-fn bump(c: *Counter) {
+fn bump(c: *const Counter) {
   _ = atomic.fetch_add_u64(&c.total, 1, atomic.Relaxed)
 }
 
@@ -116,16 +117,16 @@ fn test_fs_alias() {
 
 fn test_thread_and_pools() {
   region {
-    // thread.run + join
+    // thread.spawn_shared + join
     c := Counter{}
-    t := thread.spawn(bump, &c, thread.SpawnOptions{}) catch { #panic("thread.run") }
+    t := thread.spawn_shared(bump, &c, thread.SpawnOptions{}) catch { #panic("thread.run") }
     thread.join(t) catch { #panic("thread.join") }
 
-    // thread.scope_run
+    // thread.scope_spawn_shared
     scope := thread.scope()
     for i in 0..4 {
       _ = i
-      thread.scope_spawn(&scope, bump, &c, thread.SpawnOptions{}) catch { #panic("scope_run") }
+      thread.scope_spawn_shared(&scope, bump, &c, thread.SpawnOptions{}) catch { #panic("scope_run") }
     }
     thread.scope_join(&scope)
 

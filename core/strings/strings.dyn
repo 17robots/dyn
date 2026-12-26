@@ -335,8 +335,7 @@ pub fn format_f64_shortest(value: f64) str in region {
   return #clone(fmt.text(&state))
 }
 
-fn count_write(data: rawptr, source: []const u8) usize!io.IoErr {
-  total := #cast(*usize, data)
+fn count_write(total: *usize, source: []const u8) usize!io.IoErr {
   total.* += source.len
   return source.len
 }
@@ -366,7 +365,7 @@ pub fn format_arguments(template: str, arguments: []const any) str in region {
   size: usize = 0
   // Neither writer can fail: one counts, the other has exactly that room.
   // InvalidInput only says the markers were written.
-  io.print_arguments(io.Writer{ data: &size, write: count_write }, template, arguments) catch err {
+  io.print_arguments(io.writer(&size, count_write), template, arguments) catch err {
     if err != .InvalidInput { #panic("strings.format: count") }
   }
   output := #alloc([]u8, size)

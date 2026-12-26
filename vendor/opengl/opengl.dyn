@@ -1,3 +1,4 @@
+#raw
 use "core/c"
 use "core/io"
 // OpenGL 3.3 core subset. No link dependency: caller supplies context loader.

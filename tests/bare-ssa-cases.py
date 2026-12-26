@@ -41,6 +41,7 @@ b = module('bare-ssa')
 soft = module('bare-ssa-soft')
 
 SOURCE = r'''
+#raw
 use "std/console"
 enum Key { A,B,C,D,E }
 pub fn dense(x:i64) i64 { case x { -2=>{return 12}-1=>{return 13}0,1=>{return 21}2=>{return 22}3=>{return 23}_=>{return 99} } }

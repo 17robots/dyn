@@ -147,7 +147,7 @@ typedef int (*sc_resolve_fn)(const char *);
 typedef int (*sc_add_array_fn)(void *, uint32_t, int, unsigned, const void *);
 typedef int (*sc_export_bpf_fn)(void *, int);
 
-static int sb_export_seccomp(bool compiling, char **err_out) {
+static int sb_export_seccomp(bool compiling, bool allow_net, bool allow_run, char **err_out) {
   void *lib = dlopen("libseccomp.so.2", RTLD_LAZY);
   if (!lib) lib = dlopen("libseccomp.so", RTLD_LAZY);
   if (!lib) {
@@ -192,6 +192,8 @@ static int sb_export_seccomp(bool compiling, char **err_out) {
   int fd = -1;
   bool ok = true;
   for (size_t i = 0; i < sizeof(base_denied) / sizeof(*base_denied); ++i) {
+    if (allow_net && (!strcmp(base_denied[i], "socket") || !strcmp(base_denied[i], "socketpair")))
+      continue;
     int nr = sc_resolve(base_denied[i]);
     if (nr < 0) continue;
     if (sc_add_array(ctx, 0x00050000u | (uint32_t)EPERM, nr, 0, NULL) != 0) {
@@ -200,7 +202,7 @@ static int sb_export_seccomp(bool compiling, char **err_out) {
       break;
     }
   }
-  if (ok && !compiling) {
+  if (ok && !compiling && !allow_run) {
     for (size_t i = 0; i < sizeof(run_denied) / sizeof(*run_denied); ++i) {
       int nr = sc_resolve(run_denied[i]);
       if (nr < 0) continue;
@@ -285,10 +287,11 @@ static double sb_mono_sec(void) {
 }
 
 static bool sb_bounded(const BindStrList *base_cmd, const BindStrList *tail_cmd,
-                       bool compiling, int timeout_sec, size_t output_limit,
+                       bool compiling, bool allow_net, bool allow_run,
+                       int timeout_sec, uint64_t mem_mb, size_t output_limit,
                        SbRunResult *res, char **err_out) {
   memset(res, 0, sizeof(*res));
-  int policy_fd = sb_export_seccomp(compiling, err_out);
+  int policy_fd = sb_export_seccomp(compiling, allow_net, allow_run, err_out);
   if (policy_fd < 0) return false;
 
   int out_pipe[2], err_pipe[2];
@@ -317,7 +320,8 @@ static bool sb_bounded(const BindStrList *base_cmd, const BindStrList *tail_cmd,
   for (size_t i = 0; i < tail_cmd->count; ++i) argv[k++] = tail_cmd->items[i];
 
   uint64_t nproc_limit = sb_count_uid_tasks() + 64u;
-  uint64_t mem_bytes = (uint64_t)(compiling ? 2048 : 256) * 1024u * 1024u;
+  uint64_t eff_mb = mem_mb ? mem_mb : (uint64_t)(compiling ? 2048 : 256);
+  uint64_t mem_bytes = eff_mb * 1024u * 1024u;
   uint64_t cpu_secs = (uint64_t)(timeout_sec > 0 ? timeout_sec : 1);
 
   pid_t pid = fork();
@@ -418,16 +422,52 @@ static bool sb_bounded(const BindStrList *base_cmd, const BindStrList *tail_cmd,
 
 static bool sb_build_base(BindStrList *cmd, const char *bwrap, const char *work,
                           const BindStrList *reads, const BindStrList *writes,
-                          bool mount_work, char **err_out) {
+                          const BindStrList *envs, const BindStrList *runs,
+                          bool allow_net, bool mount_work, char **err_out) {
   static const char *const prefix[] = {
       "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
-      "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp",
+      "--clearenv", "--setenv", "PATH", "/cap/bin:/usr/bin:/bin", "--setenv", "HOME", "/tmp",
       "--ro-bind", "/usr", "/usr", "--proc", "/proc", "--dev", "/dev",
       "--size", "67108864", "--tmpfs", "/tmp",
   };
   bind_strlist_push(cmd, bwrap);
   for (size_t i = 0; i < sizeof(prefix) / sizeof(*prefix); ++i)
     bind_strlist_push(cmd, prefix[i]);
+  if (allow_net) {
+    bind_strlist_push(cmd, "--share-net");
+    if (access("/etc/resolv.conf", R_OK) == 0) {
+      bind_strlist_push(cmd, "--ro-bind");
+      bind_strlist_push(cmd, "/etc/resolv.conf");
+      bind_strlist_push(cmd, "/etc/resolv.conf");
+    }
+  }
+  if (envs) {
+    for (size_t i = 0; i < envs->count; ++i) {
+      const char *val = getenv(envs->items[i]);
+      if (val) {
+        bind_strlist_push(cmd, "--setenv");
+        bind_strlist_push(cmd, envs->items[i]);
+        bind_strlist_push(cmd, val);
+      }
+    }
+  }
+  if (runs) {
+    for (size_t i = 0; i < runs->count; ++i) {
+      char *bin = sb_find_in_path(runs->items[i]);
+      if (!bin) {
+        *err_out = bind_strdup("allowed --run binary not found in PATH");
+        return false;
+      }
+      const char *base = strrchr(bin, '/');
+      base = base ? base + 1 : bin;
+      BindBuf dst;
+      bind_buf_init(&dst);
+      bind_buf_printf(&dst, "/cap/bin/%s", base);
+      bind_strlist_push(cmd, "--ro-bind");
+      bind_strlist_push_owned(cmd, bin);
+      bind_strlist_push_owned(cmd, bind_buf_take(&dst));
+    }
+  }
   if (mount_work) {
     bind_strlist_push(cmd, "--bind");
     bind_strlist_push(cmd, work);
@@ -503,7 +543,10 @@ int dyn_sandbox_command(int argc, char **argv) {
   const char *dyn_arg = NULL;
   const char *sdk_arg = NULL;
   const char *runtimes_arg = NULL;
-  BindStrList reads = {0}, writes = {0};
+  BindStrList reads = {0}, writes = {0}, envs = {0}, runs = {0};
+  bool allow_net = false;
+  uint64_t max_mem_mb = 256;
+  int max_time_sec = 3;
   int exit_code = 2;
 
   for (int i = 2; i < argc; ++i) {
@@ -528,6 +571,24 @@ int dyn_sandbox_command(int argc, char **argv) {
     } else if (!strcmp(a, "--write")) {
       if (++i >= argc) { fprintf(stderr, "dyn sandbox: --write requires a directory\n"); goto done; }
       bind_strlist_push(&writes, argv[i]);
+    } else if (!strcmp(a, "--net")) {
+      allow_net = true;
+    } else if (!strcmp(a, "--env")) {
+      if (++i >= argc) { fprintf(stderr, "dyn sandbox: --env requires a variable name\n"); goto done; }
+      bind_strlist_push(&envs, argv[i]);
+    } else if (!strcmp(a, "--run")) {
+      if (++i >= argc) { fprintf(stderr, "dyn sandbox: --run requires a binary name or path\n"); goto done; }
+      bind_strlist_push(&runs, argv[i]);
+    } else if (!strcmp(a, "--max-mem")) {
+      if (++i >= argc) { fprintf(stderr, "dyn sandbox: --max-mem requires megabytes\n"); goto done; }
+      unsigned long long v = strtoull(argv[i], NULL, 10);
+      if (v < 16 || v > 65536) { fprintf(stderr, "dyn sandbox: --max-mem must be 16..65536 MB\n"); goto done; }
+      max_mem_mb = (uint64_t)v;
+    } else if (!strcmp(a, "--max-time")) {
+      if (++i >= argc) { fprintf(stderr, "dyn sandbox: --max-time requires seconds\n"); goto done; }
+      long v = strtol(argv[i], NULL, 10);
+      if (v < 1 || v > 3600) { fprintf(stderr, "dyn sandbox: --max-time must be 1..3600 seconds\n"); goto done; }
+      max_time_sec = (int)v;
     } else if (a[0] == '-') {
       fprintf(stderr, "dyn sandbox: unknown option '%s'\n", a);
       goto done;
@@ -661,7 +722,7 @@ int dyn_sandbox_command(int argc, char **argv) {
   char *err_msg = NULL;
   BindStrList empty = {0};
   BindStrList comp_base = {0}, comp_tail = {0};
-  if (!sb_build_base(&comp_base, bwrap, work, &empty, &empty, true, &err_msg)) {
+  if (!sb_build_base(&comp_base, bwrap, work, &empty, &empty, NULL, NULL, false, true, &err_msg)) {
     fprintf(stderr, "error: %s\n", err_msg ? err_msg : "sandbox setup failed");
     free(err_msg);
     goto cleanup_work;
@@ -728,7 +789,7 @@ int dyn_sandbox_command(int argc, char **argv) {
 
   SbRunResult comp_res = {0}, run_res = {0};
   bool has_run = false;
-  if (!sb_bounded(&comp_base, &comp_tail, true, 20, 65536, &comp_res, &err_msg)) {
+  if (!sb_bounded(&comp_base, &comp_tail, true, false, false, 20, 2048, 65536, &comp_res, &err_msg)) {
     fprintf(stderr, "error: %s\n", err_msg ? err_msg : "sandbox compile failed");
     free(err_msg);
     goto cleanup_work;
@@ -736,7 +797,7 @@ int dyn_sandbox_command(int argc, char **argv) {
 
   if (comp_res.exit_code == 0 && !comp_res.limit) {
     BindStrList run_base = {0}, run_tail = {0};
-    if (!sb_build_base(&run_base, bwrap, work, &reads, &writes, false, &err_msg)) {
+    if (!sb_build_base(&run_base, bwrap, work, &reads, &writes, &envs, &runs, allow_net, false, &err_msg)) {
       fprintf(stderr, "error: %s\n", err_msg ? err_msg : "sandbox run setup failed");
       free(err_msg);
       bind_strlist_free(&run_base);
@@ -747,7 +808,8 @@ int dyn_sandbox_command(int argc, char **argv) {
     bind_strlist_push(&run_base, out_prog.data);
     bind_strlist_push(&run_base, "/work/program");
     bind_strlist_push(&run_tail, "/work/program");
-    if (!sb_bounded(&run_base, &run_tail, false, 3, 65536, &run_res, &err_msg)) {
+    if (!sb_bounded(&run_base, &run_tail, false, allow_net, runs.count > 0,
+                    max_time_sec, max_mem_mb, 65536, &run_res, &err_msg)) {
       fprintf(stderr, "error: %s\n", err_msg ? err_msg : "sandbox run failed");
       free(err_msg);
       bind_strlist_free(&run_base);
@@ -791,6 +853,8 @@ cleanup_work:
 done:
   bind_strlist_free(&reads);
   bind_strlist_free(&writes);
+  bind_strlist_free(&envs);
+  bind_strlist_free(&runs);
   return exit_code;
 }
 

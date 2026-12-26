@@ -1,3 +1,4 @@
+#raw
 // Stackful fibers: functions that can pause with yield_now and continue
 // later, each on a stack of its own. There is no async or await: the code
 // in a fiber is ordinary code. A fiber runs only inside resume, on the
@@ -185,4 +186,16 @@ fn fiber_panicked(message: *const u8, length: u64) {
   running = f.previous
   abandoned: usize = 0
   switch_stack(&abandoned, f.caller)
+}
+
+fn first_frame_for_stack(f: *Fiber, mapping: []u8) usize {
+  return first_frame(f, #cast(usize, &mapping[0]) + mapping.len)
+}
+
+fn spawn_pool_worker<W>(entry: fn(*W), w: *W) *thread.Thread!FiberErr in region {
+  return thread.spawn_raw(#cast(fn(rawptr), entry), w, thread.SpawnOptions{ stack_size: 262144 }) catch { fail .InvalidInput }
+}
+
+fn erase_fiber_work<C>(work: fn(*C)) fn(rawptr) {
+  return #cast(fn(rawptr), work)
 }

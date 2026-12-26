@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-os-moves-') as temporary:
 
     # std/os/wasi/raw is gone: its calls become std/os/wasi's, and the use is
     # deleted once nothing names it.
-    source = ('use raw "std/os/wasi/raw"\n\nfn main() {\n  text := "hi\\n"\n  count: usize = 0\n'
+    source = ('#raw\nuse raw "std/os/wasi/raw"\n\nfn main() {\n  text := "hi\\n"\n  count: usize = 0\n'
               '  _ = raw.write(1, #cast(rawptr, &text[0]), text.len, &count)\n}\n')
     wasi = project(temporary, 'wasi', source)
     checked = run('check', '--target', 'wasm32-wasi', str(wasi))

@@ -126,7 +126,7 @@ fn main() {
 '''
 
 WIN_TLS_SRC = '''use "std/console"
-use "std/net/tls13"
+use tls13 "std/net/tls"
 
 fn main() {
   region {

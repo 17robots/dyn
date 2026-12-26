@@ -1,3 +1,4 @@
+#raw
 #target(kernel: linux)
 extern fn syscall_raw "dyn_syscall6"(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) i64
 // Runtime slot chunks: 64 threads per chunk, more chunks on demand.

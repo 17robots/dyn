@@ -85,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-small-zero-') as directory:
     run([work/'emitter'])
     # C observes the complete physical byte array, including unaligned calls.
     lengths=(1,2,3,7,8,9,15,40,63,64,65,72,127,128,129)
-    source=['extern fn oracle() i32',
+    source=['#raw\nextern fn oracle() i32',
             'struct Padded { tag:u8, code:i64, memory:rawptr, size:u64, ok:bool }',
             'pub fn zero_padded(p:*Padded) { p.*=Padded{} }']
     c=['#include <stdint.h>', '#include <stddef.h>', 'extern void zero_padded(void*);']

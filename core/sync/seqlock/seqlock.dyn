@@ -1,3 +1,4 @@
+#raw
 // Wait-free single-writer, optimistic multi-reader sequence lock (SeqLock<T>).
 // Ideal for high-frequency sensor/telemetry snapshots where a single writer
 // (e.g., an IMU ISR or control loop) updates state without ever blocking on readers.

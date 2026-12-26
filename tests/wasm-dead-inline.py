@@ -21,7 +21,8 @@ SOURCE = '''fn main() {
 }
 '''
 WASI = "const {WASI}=require('node:wasi'),fs=require('node:fs');(async()=>{const wasi=new WASI({version:'preview1',returnOnExit:true});const {instance}=await WebAssembly.instantiate(fs.readFileSync(process.argv[1]),{wasi_snapshot_preview1:wasi.wasiImport});process.exitCode=wasi.start(instance);})().catch(e=>{console.error(e);process.exit(1)});"
-LIBRARY = '''extern fn missing "unused_missing"() i32
+LIBRARY = '''#raw
+extern fn missing "unused_missing"() i32
 fn dead() i32 { return missing() }
 fn initial() i32 { return 3 }
 state: i32 = initial()

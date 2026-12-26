@@ -1,8 +1,9 @@
-// Pools: fixed-size slots behind generation-checked handles. A pool holds
-// up to capacity values of one type in the active region. add puts a value in
-// a free slot and returns a Handle; remove frees the slot. A handle remembers
-// its slot's generation, so once the slot is removed, or removed and reused,
-// the handle no longer resolves: get fails with Missing.
+// Pools: generation-checked handle containers. A pool holds values of one
+// type in the active region (fixed-capacity by default, zero-heap via
+// make_in, or explicitly grown via reserve). add puts a value in a free slot
+// and returns a Handle; remove frees the slot. A handle remembers its slot's
+// generation, so once the slot is removed, or removed and reused, the handle
+// no longer resolves: get fails with Missing.
 //
 //   region {
 //     enemies := pool.make<Enemy>(1024)
@@ -168,6 +169,43 @@ pub fn is_empty<T>(pool: *const Pool<T>) bool {
 // Slots, live or not.
 pub fn capacity<T>(pool: *const Pool<T>) usize {
   return pool.items.len
+}
+
+// Grows pool's capacity in the active region to at least min_capacity,
+// preserving every live value and handle index/generation. Existing pointers
+// from get_ref become invalid after growth; handles remain valid. Panics when
+// min_capacity does not fit in a u32 handle index.
+pub fn reserve<T>(pool: *Pool<T>, min_capacity: usize) in region {
+  if min_capacity <= pool.items.len { return }
+  if min_capacity >= #cast(usize, NoSlot) {
+    #panic("pool capacity does not fit a handle index")
+  }
+  old_cap := pool.items.len
+  new_cap := min_capacity
+  if old_cap < #cast(usize, NoSlot) / 2 && old_cap * 2 > new_cap {
+    new_cap = old_cap * 2
+  }
+  new_items := #alloc([]T, new_cap)
+  new_generations := #alloc([]u32, new_cap)
+  new_links := #alloc([]u32, new_cap)
+  for i in 0..old_cap {
+    new_items[i] = #take(&pool.items[i])
+    new_generations[i] = pool.generations[i]
+    new_links[i] = pool.links[i]
+  }
+  for i in old_cap..new_cap - 1 {
+    new_links[i] = #cast(u32, i + 1)
+  }
+  new_links[new_cap - 1] = NoSlot
+  if pool.free_first == NoSlot {
+    pool.free_first = #cast(u32, old_cap)
+  } else {
+    new_links[#cast(usize, pool.free_last)] = #cast(u32, old_cap)
+  }
+  pool.free_last = #cast(u32, new_cap - 1)
+  pool.items = new_items
+  pool.generations = new_generations
+  pool.links = new_links
 }
 
 // A walk over a pool's live values. Removing the value just visited is fine;

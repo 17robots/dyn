@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT.parent / 'build/dyn-release')).resolve())
 
 
-GAME_SIM_APP = r'''use "core/container/bitset"
+GAME_SIM_APP = r'''#raw
+use "core/container/bitset"
 use "core/container/ring"
 use "core/encoding/json"
 use "core/fmt"
@@ -201,7 +202,7 @@ fn main() ! {
   region {
     wp := pool.open(pool.Options{ workers: 3 }) catch { #panic("pool open") }
     defer { pool.stop(wp) catch {} }
-    pool.parallel_for_indexed(wp, EntityCount, 64, &ctx, integrate_and_cull)
+    pool.parallel_for_indexed_raw(wp, EntityCount, 64, &ctx, #cast(fn(rawptr, usize, usize, usize), integrate_and_cull))
 
     total_vis: usize = 0
     total_zones: usize = 0
@@ -394,18 +395,17 @@ fn handle_delete(res: *http.Response, req: *const http.Request, st: *AppState) !
   }
 }
 
-routes: [4]http.Route<AppState> = [
-  http.get("/tasks", handle_list),
-  http.post("/tasks", handle_create),
-  http.put("/tasks/:id", handle_update),
-  http.delete("/tasks/:id", handle_delete),
-]
-
 fn dispatch_req(res: *http.Response, req: *const http.Request, st: *AppState) !io.IoErr {
   try http.dispatch(&st.router, res, req)
 }
 
 fn main() !io.IoErr {
+  routes: [4]http.Route<AppState> = [
+    http.get("/tasks", handle_list),
+    http.post("/tasks", handle_create),
+    http.put("/tasks/:id", handle_update),
+    http.delete("/tasks/:id", handle_delete),
+  ]
   config := evented.default_config()
   region {
     state := #alloc(AppState)

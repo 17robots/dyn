@@ -7,7 +7,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = os.environ.get('DYN', str(ROOT/'build/dyn'))
-SOURCE = r'''use "core/enums"
+SOURCE = r'''#raw
+use "core/enums"
 enum(u64) Big { Zero, Top }
 enum(i8) Sign { Zero, Plus }
 extern fn note "note"(value: i32)

@@ -14,8 +14,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-unions-') as temporary:
 
     # 1. Negative diagnostics
     bad_cases = [
-        ('union U { a: u32 = 1 }\nfn main() {}\n', 'union fields cannot have default values'),
-        ('union U { a: u32, b: f32 }\nfn main() {\n  u := U{a: 1, b: 2.0}\n  _ = u\n}\n',
+        ('#raw\nunion U { a: u32 = 1 }\nfn main() {}\n', 'union fields cannot have default values'),
+        ('#raw\nunion U { a: u32, b: f32 }\nfn main() {\n  u := U{a: 1, b: 2.0}\n  _ = u\n}\n',
          'union literal can initialize at most one field'),
         ('align(0) struct S { x: u32 }\nfn main() {}\n', 'power of two'),
         ('align(3) struct S { x: u32 }\nfn main() {}\n', 'power of two'),
@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-unions-') as temporary:
     vet_mod = tmp / 'vet_union'
     vet_mod.mkdir()
     (vet_mod / 'main.dyn').write_text(
-        'union Bits { f: f32, u: u32 }\n'
+        '#raw\nunion Bits { f: f32, u: u32 }\n'
         'fn main() {\n'
         '  b := Bits{f: 1.0}\n'
         '  _ = b.u\n'
@@ -46,6 +46,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-unions-') as temporary:
     cross_mod = tmp / 'cross'
     cross_mod.mkdir()
     (cross_mod / 'main.dyn').write_text(
+        '#raw\n'
         'align(64) struct Cache { v: u64 }\n'
         'align(64) union Mix { f: f64, u: u64, b: [8]u8 }\n'
         'align(64) g_val: u64 = 7\n'

@@ -8,7 +8,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "std/console"
+SOURCE = '''#raw
+use "std/console"
 
 enum Color { Red, Green, Blue }
 enum Shape { Dot, Circle(f64) }

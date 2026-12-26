@@ -1,3 +1,4 @@
+#raw
 use binary "core/encoding/binary"
 use bytes "core/bytes"
 

@@ -1,3 +1,4 @@
+#raw
 #target(kernel: linux, arch: aarch64)
 // The system call instruction: the number in x8, arguments in x0-x5;
 // svc #0 returns in x0. Each function's parameters arrive in x0-x6

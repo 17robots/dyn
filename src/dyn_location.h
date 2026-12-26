@@ -49,8 +49,8 @@ static inline void dyn_location_get(const DynLocationIndex *index, const DynSour
   if (offset > length) offset = length;
   /* Code generation asks for one function's statements in order, so probe
      the previous line cursor before falling back to binary search. */
-  static _Thread_local const size_t *last_lines;
-  static _Thread_local size_t last_first;
+  static DYN_THREAD_LOCAL const size_t *last_lines;
+  static DYN_THREAD_LOCAL size_t last_first;
   size_t fi = mi != SIZE_MAX ? mi + 1 : 0;
   const DynLocationFile *file = fi < index->count ? &index->files[fi] : NULL;
   if (file && file->count) {

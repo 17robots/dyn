@@ -1,0 +1,72 @@
+// Freestanding unit tests for core/sim (no std/testing so all 22 targets build).
+
+fn sim_assert(ok: bool, msg: str) {
+  if !ok { #panic(msg) }
+}
+
+fn run_scenario(seed: u64) u64 {
+  region {
+    faults := FaultConfig{
+      drop_ppm: 150000,
+      duplicate_ppm: 100000,
+      corrupt_ppm: 50000,
+      min_delay_ns: 1000,
+      max_delay_ns: 20000,
+    }
+    s := open(seed, 4, faults)
+    t_cancel := schedule_timer(&s, 0, 5000, 99)
+    _ = schedule_timer(&s, 1, 3000, 1)
+    cancel_timer(&s, t_cancel)
+
+    msg: [4]u8 = [10, 20, 30, 40]
+    for i: u32 in 0..10 {
+      _ = broadcast(&s, i % 4, i, msg[..])
+    }
+    partition(&s, 0, 3)
+    partitioned := true
+
+    steps: u64 = 0
+    for {
+      ev := step(&s) catch { break }
+      steps += 1
+      if ev.kind == .Timer && ev.tag == 99 {
+        #panic("cancelled timer fired")
+      }
+      if partitioned && ev.kind == .Packet && ((ev.src == 0 && ev.dst == 3) || (ev.src == 3 && ev.dst == 0)) {
+        #panic("partitioned packet delivered")
+      }
+      if steps == 5 {
+        heal(&s, 0, 3)
+        partitioned = false
+      }
+    }
+    sim_assert(steps > 0, "expected simulation steps")
+    sim_assert(s.fired_timers == 1, "expected 1 timer")
+    return s.trace_hash
+  }
+}
+
+pub fn test_sim_determinism() {
+  h1 := run_scenario(0x123456789abcdef0)
+  h2 := run_scenario(0x123456789abcdef0)
+  h3 := run_scenario(0xfeedfacecafebeef)
+  sim_assert(h1 == h2, "same seed must produce identical trace hash")
+  sim_assert(h1 != h3, "different seeds should diverge")
+}
+
+pub fn test_sim_disk_crash_recovery() {
+  region {
+    s := open(42, 1, FaultConfig{})
+    d := disk_open(2048, 512)
+    committed_data: [4]u8 = [1, 2, 3, 4]
+    dirty_data: [4]u8 = [9, 9, 9, 9]
+    sim_assert(disk_write(&d, 0, committed_data[..]), "write committed")
+    disk_fsync(&d)
+    sim_assert(disk_write(&d, 512, dirty_data[..]), "write dirty")
+    disk_crash(&d, &s)
+
+    check_buf: [4]u8
+    sim_assert(disk_read(&d, 0, check_buf[..]), "read committed")
+    sim_assert(check_buf[0] == 1 && check_buf[3] == 4, "fsync'd sector must survive crash")
+  }
+}

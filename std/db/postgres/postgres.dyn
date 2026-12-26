@@ -16,7 +16,7 @@ use base64 "core/encoding/base64"
 use random "std/crypto/random"
 use net "std/net"
 use socket "std/net/socket"
-use tls13 "std/net/tls13"
+use tls13 "std/net/tls"
 use sync "std/sync"
 
 pub const PROTOCOL_V3: u32 = 196608 // (3 << 16) | 0
@@ -72,7 +72,7 @@ struct PgErrorSlot {
   pos_len: usize,
 }
 
-pg_decode_last_err: PgErrorSlot
+thread_local pg_decode_last_err: PgErrorSlot
 
 fn pg_slot_clear(slot: *PgErrorSlot) {
   slot.used = 0

@@ -246,7 +246,7 @@ fn main() {
 ''', expect_runtime_fail='out of bounds', label='panic-oob-delete')
 print('PASS panic-oob-delete')
 
-run_dyn(r'''
+run_dyn(r'''#raw
 struct Doc {
   title: str,
   mem: region,
@@ -298,7 +298,7 @@ fn main() {
 print('PASS va-lanes')
 
 # 2c. Multi-threaded per-thread shard churn (lexical regions + struct-owned mem: region)
-run_dyn(r'''
+run_dyn(r'''#raw
 use "std/thread"
 struct Item {
   label: str,
@@ -327,7 +327,7 @@ fn main() {
     handles: [4]*thread.Thread
     for i in 0..4 {
       args[i] = WorkerArg{ id: #cast(u64, i + 1) }
-      handles[i] = thread.spawn(worker, &args[i], thread.SpawnOptions{}) catch { #panic("spawn") }
+      handles[i] = thread.spawn_raw(#cast(fn(rawptr), worker), &args[i], thread.SpawnOptions{}) catch { #panic("spawn") }
     }
     for i in 0..4 {
       thread.join(handles[i]) catch { #panic("join") }

@@ -67,7 +67,8 @@ values=list(range(1,31))
 expected=sum(values[i]*values[i+1]+values[i+2] for i in range(27,-1,-3))+sum(values)
 args=','.join(f'#bitcast(f64,opaque({bits(float(v))}))' for v in values)
 checks.append(f'if pressure({args})!={expected}.0 {{ #panic("fused spills") }}')
-SOURCE='''use m "core/math"
+SOURCE='''#raw
+use m "core/math"
 use fake "fake"
 extern fn opaque "dyn_math_opaque"(x:u64) u64
 calls:i32

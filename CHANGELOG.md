@@ -15,12 +15,22 @@ servers so they pick up the new `dyn`.
 
 ## 0.1.0-preview.92
 
+Preview 92 introduces safe-by-default compilation (`#raw` opt-in), safe `std/thread` APIs, unified pure-Dyn `std/net/tls` and `std/fs.Root`, and language surface cleanups. See [docs/migrations/0.1.0-preview.92.md](docs/migrations/0.1.0-preview.92.md) for before-and-after upgrade guidance.
+
+- **Safe-by-default security model & `#raw` opt-in (`src/sema.c`, `src/sema_ties.c`, `src/sema_regions.c`, `src/ast_compact_declarations.c`, `src/parser_source.c`, `core/`, `std/`):**
+  - Gate low-level operations behind line-1 `#raw` with zero new keywords and zero runtime overhead: raw pointer `#cast`/`#bitcast`, `#slice`, `#cast(rawptr, *const T)`, untagged `union` reads, `extern fn`/vars, `export fn`, `#link`, `#asm`, `#volatile_load`/`#volatile_store`, `#no_race_check`, and `*_raw` thread-spawn APIs.
+  - Enforce static memory & concurrency safety in safe code: call-site exclusivity (`f(&xs, &xs[0])` rejected; disjoint fields `&x.a, &x.b` allowed), global + parameter aliasing checks, local struct stashed-borrow tracking, uniform `Sync` / `thread_local` enforcement on multi-threaded mutable globals across user code, `core/`, and `std/`, no shadowing module-level types with locals, and LHS-before-RHS owned-region assignment (Rule 15) with clean `#init(p)` drop handling.
+  - Trim `#raw` across the entire SDK from 57.4% to **80.7% safe** (**87.0%** of `core/`, including all 10 pure-Dyn crypto algorithms via `core/crypto/core.zeroize_value<T>`, JSON, HTML, `fmt`, `flags`, `bytes`, `slice`, `strings`, `mdesk`, `ui/box`, and `ui/font/cache`; **70.9%** of `std/`, with 97–100% safe TLS, HTTP/1.1/2/WebSocket/router, Postgres, Redis, DNS, `std/fs`, `std/net`, `std/testing`, and `std/fiber/pool`, plus safe `io.reader<T>`/`io.writer<T>` constructors).
+- **SDK deduplication (`std/net/tls`, `std/fs`, `std/thread`, `vendor/openssl/tls`):**
+  - Promote pure-Dyn TLS 1.3 (`std/net/tls13`) to `std/net/tls` (zero C dependencies, TLS 1.3 only) and move the OpenSSL 3 adapter to `vendor/openssl/tls`.
+  - Fold `std/fs/capability` into `std/fs.Root` (Linux `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS` and `ENOSYS` fallback).
+  - Unify `std/thread` around safe `Send`/`Sync` APIs (`spawn<C: Send>`, `spawn_shared<S: Sync>`, `scope_spawn*`, `parallel_for*`, `pool.submit*`, `posix.spawn*`) vs `#raw`-gated `*_raw` variants.
 - **Compiler language upgrades (`src/parser*.c`, `src/ast_compact*.c`, `src/sema.c`, `src/sema_ctfe.c`, `src/sema_maps.c`, `src/ir.c`, `src/backend/dwarf.c`, `src/lsp_*.c`):**
   - Add non-capturing inline function literals (`fn(params) R { ... }`, optionally `in region`), lowering to plain function pointers with zero allocation, rejecting local captures, and supported across parser, parallel/serial AST lowering, sema, IR, `--emit-c`, LSP, and `tree-sitter-dyn` (with `has_fn_literal`/`has_compound_types`/`has_custom_maps` gating, `NAME`/first-char `parse()` dispatch, `struct_start` peek, and inline `charge()`/`CC_PUNCT` lexer fast paths cutting 36k-LOC `check` by `-13.2%` and 100k-LOC `--release` by `-5.9%` vs Stage 10).
   - Add bounded pure-function compile-time evaluation (`src/sema_ctfe.c`) for `const` values, lookup tables (CRC32, pure-Dyn `core/math` LUTs, lexer DFAs), cross-module `pub const`, and `#assert`.
   - Harden `map[K]V` keys with padding-safe structural field-by-field hashing and equality for plain structs and fixed arrays, plus custom `map[K, hash_fn, eq_fn]V` hooks supporting inline `fn` literals and cross-module type equivalence.
   - Emit per-iteration DWARF line rows and `DW_TAG_lexical_block` scopes for `#for` unrolls so debuggers step cleanly through compile-time expanded loops.
-  - Propagate structured `io.ErrorContext` (`op`, `subject`, `code`, `detail`) across `core/io`, `std/fs`, `std/net/{http,tls13}`, `std/db/{postgres,redis}`, and `vendor/sqlite` while keeping plain `io.IoErr` compact.
+  - Propagate structured `io.ErrorContext` (`op`, `subject`, `code`, `detail`) across `core/io`, `std/fs`, `std/net/{http,tls}`, `std/db/{postgres,redis}`, and `vendor/sqlite` while keeping plain `io.IoErr` compact.
 - **Comptime codecs & multi-domain SDK expansion (`core/`, `std/`, `vendor/`):**
   - Add 7 zero-reflection `#for`/`#meta` comptime codecs under `core/encoding/`: `cbor`, `msgpack`, `toml`, `csv`, `protobuf`, `binary`, and `xml`, and wire `core/net/grpc` framing/status to `protobuf.marshal<T>`/`unmarshal<T>`.
   - Add cloud & observability packages: `core/observe/{metrics,trace}`, `core/log/structured`, `std/event/fiber_net`, `std/sync/primitives`, and cancelable concurrency extensions in `std/sync/cancel` and `std/thread/pool`.

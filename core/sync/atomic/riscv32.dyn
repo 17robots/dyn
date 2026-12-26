@@ -1,3 +1,4 @@
+#raw
 #target(arch: riscv32)
 // RISC-V A: amoswap/amoadd with .aq/.rl/.aqrl from the ordering, lr/sc
 // loops for compare-exchange, and the fences of the standard mapping

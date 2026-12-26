@@ -222,7 +222,7 @@ try:
             wav.writeframes(bytes([1,0,2,0,3,0,4,0]))
         for name, body in cases.items():
             module = manifest[name]['module']
-            imports = 'use raw "vendor/' + module + '"\nuse "core/c"\n'
+            imports = '#raw\nuse raw "vendor/' + module + '"\nuse "core/c"\n'
             if name in ('vulkan', 'opengl'):
                 imports += 'use "std/dynlib"\n#link("c")\n'
             if name == 'sdl3':

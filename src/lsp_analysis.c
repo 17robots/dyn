@@ -43,7 +43,7 @@ static bool lsp_overlay_sources(DynSources *sources, LspDocument *documents,
 static LspSemantic lsp_snapshot_view(DynAnalysisSnapshot *snapshot);
 
 /* The fix the core reported for the diagnostic that comes next. */
-static _Thread_local struct {
+static DYN_THREAD_LOCAL struct {
   bool set, certain, has_also;
   char path[4096], replacement[256], also[256];
   unsigned line, column, end_line, end_column;

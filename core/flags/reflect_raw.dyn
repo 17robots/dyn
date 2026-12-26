@@ -1,0 +1,78 @@
+#raw
+// Reflection field-write bridge for flags.parse_struct<T>.
+use "core/parse"
+
+fn struct_base_address<T>(target: *T) usize {
+  return #cast(usize, target)
+}
+
+fn write_slice_field<E>(base: usize, offset: usize, items: []const E) {
+  ptr: usize = 0
+  if items.len > 0 { ptr = #cast(usize, &items[0]) }
+  #cast(*usize, base + offset).* = ptr
+  #cast(*usize, base + offset + #sizeof(usize)).* = items.len
+}
+
+fn write_parsed_field(at: usize, type_id: u64, val: Value, opt_idx: usize) !ArgsErr {
+  if type_id == #typeof(bool).id {
+    #cast(*bool, at).* = true
+    return
+  }
+  if type_id == #typeof(str).id {
+    #cast(*str, at).* = val.text
+    return
+  }
+  if type_id == #typeof([]const u8).id {
+    #cast(*[]const u8, at).* = #cast([]const u8, val.text)
+    return
+  }
+  if type_id == #typeof(i64).id {
+    #cast(*i64, at).* = parse.value<i64>(val.text) catch { fail .InvalidValue(opt_idx) }
+    return
+  }
+  if type_id == #typeof(i32).id {
+    #cast(*i32, at).* = parse.value<i32>(val.text) catch { fail .InvalidValue(opt_idx) }
+    return
+  }
+  if type_id == #typeof(i16).id {
+    #cast(*i16, at).* = parse.value<i16>(val.text) catch { fail .InvalidValue(opt_idx) }
+    return
+  }
+  if type_id == #typeof(i8).id {
+    #cast(*i8, at).* = parse.value<i8>(val.text) catch { fail .InvalidValue(opt_idx) }
+    return
+  }
+  if type_id == #typeof(isize).id {
+    #cast(*isize, at).* = parse.value<isize>(val.text) catch { fail .InvalidValue(opt_idx) }
+    return
+  }
+  if type_id == #typeof(u64).id {
+    #cast(*u64, at).* = parse.value<u64>(val.text) catch { fail .InvalidValue(opt_idx) }
+    return
+  }
+  if type_id == #typeof(u32).id {
+    #cast(*u32, at).* = parse.value<u32>(val.text) catch { fail .InvalidValue(opt_idx) }
+    return
+  }
+  if type_id == #typeof(u16).id {
+    #cast(*u16, at).* = parse.value<u16>(val.text) catch { fail .InvalidValue(opt_idx) }
+    return
+  }
+  if type_id == #typeof(u8).id {
+    #cast(*u8, at).* = parse.value<u8>(val.text) catch { fail .InvalidValue(opt_idx) }
+    return
+  }
+  if type_id == #typeof(usize).id {
+    #cast(*usize, at).* = parse.value<usize>(val.text) catch { fail .InvalidValue(opt_idx) }
+    return
+  }
+  if type_id == #typeof(f64).id {
+    #cast(*f64, at).* = parse.value<f64>(val.text) catch { fail .InvalidValue(opt_idx) }
+    return
+  }
+  if type_id == #typeof(f32).id {
+    #cast(*f32, at).* = parse.value<f32>(val.text) catch { fail .InvalidValue(opt_idx) }
+    return
+  }
+  fail .InvalidValue(opt_idx)
+}

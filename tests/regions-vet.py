@@ -531,46 +531,43 @@ fn main() {
 assert out.strip() == 'ok', out
 print('PASS vet:explicit-struct-literal-clean')
 
-# 11. `dyn vet` concurrency race lint: unsynchronized mutable global from spawned thread
+# 11. `dyn vet` concurrency race lint: unsynchronized mutable global in multi-threaded safe code
 out = run_vet(r'''
 use "std/thread"
 g_counter: i64 = 0
-fn worker(x: *i64) {
+fn worker(x: i64) {
   _ = x
   g_counter += 1
 }
 fn main() {
   region {
-    arg: i64 = 1
-    t := thread.spawn(worker, &arg, thread.SpawnOptions{}) catch { return }
+    t := thread.spawn(worker, #cast(i64, 1), thread.SpawnOptions{}) catch { return }
     thread.join(t) catch {}
   }
 }
 ''')
-assert "unsynchronized access to mutable global 'g_counter' from a spawned thread" in out, out
+assert "unsynchronized access to mutable global 'g_counter'" in out, out
 print('PASS vet:unsync-global-from-thread')
 
-# 11b. Mutex-locked, atomic, and thread_local globals in spawned threads are clean
+# 11b. sync.Locked, atomic, and thread_local globals in spawned threads are clean
 out = run_vet(r'''
 use "std/thread"
 use "std/sync"
 use "core/sync/atomic"
-g_lock: sync.Mutex
-g_shared: i64 = 0
+g_shared: sync.Locked<i64>
 g_atomic: atomic.AtomicU64
 thread_local tl_counter: i64 = 0
-fn worker(x: *i64) {
+fn worker(x: i64) {
   _ = x
-  sync.lock(&g_lock)
-  g_shared += 1
-  sync.unlock(&g_lock)
+  p := sync.acquire(&g_shared)
+  p.* += 1
+  sync.release(&g_shared)
   _ = atomic.fetch_add_u64(&g_atomic, 1, atomic.SeqCst)
   tl_counter += 1
 }
 fn main() {
   region {
-    arg: i64 = 1
-    t := thread.spawn(worker, &arg, thread.SpawnOptions{}) catch { return }
+    t := thread.spawn(worker, #cast(i64, 1), thread.SpawnOptions{}) catch { return }
     thread.join(t) catch {}
   }
 }

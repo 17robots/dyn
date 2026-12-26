@@ -9,7 +9,8 @@ import private_display  # hides the desktop display; see tests/private_display.p
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 import random
-SOURCE=r'''use aead "core/crypto/aesgcm"
+SOURCE=r'''#raw
+use aead "core/crypto/aesgcm"
 fn seal_ok(output: []u8, tag: []u8, input: []const u8, aad: []const u8, key: []const u8, nonce: []const u8) bool {
  aead.seal(output, tag, input, aad, key, nonce) catch { return false }
  return true

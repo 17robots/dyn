@@ -1,3 +1,4 @@
+#raw
 #target(arch: wasm32)
 // WebAssembly runs one thread here: plain loads and stores are atomic.
 

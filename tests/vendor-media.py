@@ -729,7 +729,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-vendors-') as directory:
                 raise RuntimeError(message)
             project_dir = work/(project+'-source')
             project_dir.mkdir()
-            (project_dir/'main.dyn').write_text(FIXTURES[project])
+            (project_dir/'main.dyn').write_text(FIXTURES[project] if FIXTURES[project].startswith('#raw') else '#raw\n' + FIXTURES[project])
             versions = subprocess.check_output(['pkg-config', '--modversion', *dependencies], env=env, text=True).splitlines()
             for mode in ([], ['--release']):
                 binary = work/project
@@ -745,7 +745,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-vendors-') as directory:
                 if project == 'curl-example':
                     curl_dir = work/'curl-contract'
                     curl_dir.mkdir(exist_ok=True)
-                    (curl_dir/'main.dyn').write_text(FIXTURES['curl-contract'])
+                    (curl_dir/'main.dyn').write_text(FIXTURES['curl-contract'] if FIXTURES['curl-contract'].startswith('#raw') else '#raw\n' + FIXTURES['curl-contract'])
                     run([dyn, 'build', str(curl_dir), '--no-cache', '--quiet', '--output', str(binary), *mode])
                     run([str(binary), url, url + 'missing'])
             print(f'PASS {project}: native debug/release; metadata versions {dict(zip(dependencies, versions))}', flush=True)
@@ -753,7 +753,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-vendors-') as directory:
         if not options.providers:
             abi_dir = work/'provider-abi'
             abi_dir.mkdir()
-            (abi_dir/'main.dyn').write_text(FIXTURES['provider-abi'])
+            (abi_dir/'main.dyn').write_text(FIXTURES['provider-abi'] if FIXTURES['provider-abi'].startswith('#raw') else '#raw\n' + FIXTURES['provider-abi'])
             (abi_dir/'oracle.c').write_text(ABI_ORACLE)
             oracle = work/'oracle.o'
             flags = shlex.split(subprocess.check_output(['pkg-config', '--cflags', 'tree-sitter', 'sdl3', 'sdl3-ttf', 'lua5.4', 'libcurl', 'libpcre2-8'], env=env, text=True))

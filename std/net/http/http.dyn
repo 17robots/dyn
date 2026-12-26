@@ -781,8 +781,7 @@ fn body_output(body: *Body, source: []const u8) !io.IoErr {
 }
 
 // A finished body fails with InvalidInput.
-fn body_write(data: rawptr, source: []const u8) usize!io.IoErr {
-  body := #cast(*Body, data)
+fn body_write(body: *Body, source: []const u8) usize!io.IoErr {
   if body.finished || body.output.write == nil { fail .InvalidInput }
   if source.len == 0 { return 0 }
   // A small chunk leaves in one write: four writes per chunk would each be a
@@ -815,7 +814,7 @@ fn chunk_write(body: *Body, source: []const u8, staging: []u8) !io.IoErr {
 
 // Borrows a stable Body slot: do not move or destroy it during the writer's lifetime.
 pub fn body_writer(body: *Body) io.Writer {
-  return io.Writer{ data: body, write: body_write }
+  return io.writer(body, body_write)
 }
 
 // Ends the body with the last chunk. A finished body fails with

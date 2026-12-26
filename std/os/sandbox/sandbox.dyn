@@ -1,0 +1,24 @@
+// Process self-sandboxing (kernel-enforced filesystem lockdown).
+// Once lockdown() succeeds, the process and all future children are permanently
+// restricted to only the declared read and write paths.
+
+pub struct Policy {
+  read: []const str,
+  write: []const str,
+}
+
+pub enum Err {
+  Unsupported,
+  InvalidPath,
+  PermissionDenied,
+  Failed,
+}
+
+pub fn lockdown(policy: Policy) !Err {
+  #if #target(kernel: linux) {
+    try native_lockdown(policy)
+  } else {
+    _ = policy
+    fail Err.Unsupported
+  }
+}

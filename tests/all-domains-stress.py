@@ -6,6 +6,8 @@
 - std/thread/pool parallel_for + std/profile Chrome Trace JSON + std/sync CancelToken
 - std/dynlib/reload recursive abi_hash + core/encoding/json #meta(Skip/Name/OmitEmpty)
 """
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 import pathlib
 import subprocess
@@ -36,7 +38,7 @@ typedef struct EngineEvent {
 } EngineEvent;
 '''
 
-MAIN_SRC = r'''
+MAIN_SRC = r'''#raw
 use "core/math"
 use "core/math/complex"
 use "core/math/decimal"
@@ -177,7 +179,7 @@ fn main() {
       vx: ents.vx[..], vy: ents.vy[..], vz: ents.vz[..],
       dt: 0.5, tok: &tok, tr: &tr,
     }
-    pool.parallel_for(p, count, 2000, &sctx, integrate_chunk)
+    pool.parallel_for_raw(p, count, 2000, &sctx, #cast(fn(rawptr, usize, usize), integrate_chunk))
     panic.assert(math.abs(ents.px[0] - 1.0) < 0.0001, "simd parallel integrate")
     panic.assert(math.abs(ents.py[9999] - 0.5) < 0.0001, "parallel integrate tail")
 
@@ -285,7 +287,7 @@ def main():
         assert 'pub struct EngineEvent' in bound_text, bound_text
         assert 'unsupported' not in bound_text.lower(), bound_text
 
-        (proj / 'main.dyn').write_text(MAIN_SRC)
+        (proj / 'main.dyn').write_text(_with_raw(MAIN_SRC))
         for mode in ('--debug', '--release'):
             out = tmp_path / f'stress{mode}'
             subprocess.run(

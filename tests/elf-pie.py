@@ -113,7 +113,8 @@ fn main() {
 }
 '''
 
-DYNAMIC_SRC = '''#link("c")
+DYNAMIC_SRC = '''#raw
+#link("c")
 use "std/console"
 use "std/fs"
 
@@ -396,7 +397,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-elf-pie-') as directory:
     if on_x64_linux and cc:
         bad_dir = work / 'bad_pie'
         bad_dir.mkdir()
-        (bad_dir / 'main.dyn').write_text('extern fn get_val "bad_abs_val"() i64\nfn main() { if get_val() == 0 { #panic("bad") } }\n')
+        (bad_dir / 'main.dyn').write_text('#raw\nextern fn get_val "bad_abs_val"() i64\nfn main() { if get_val() == 0 { #panic("bad") } }\n')
         # Absolute 32-bit relocation (R_X86_64_32) in .text.
         (work / 'abs.S').write_text(
             '.text\n.global bad_abs_val\nbad_abs_val:\n    mov $bad_abs_target, %eax\n    ret\n'

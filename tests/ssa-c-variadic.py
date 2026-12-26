@@ -54,7 +54,8 @@ long long sum(int count, ...) {
   return total;
 }
 '''
-SOURCE = '''use "std/console"
+SOURCE = '''#raw
+use "std/console"
 
 extern fn mix "mix"(kinds: *const u8, ...) f64
 extern fn sum "sum"(count: i32, ...) i64

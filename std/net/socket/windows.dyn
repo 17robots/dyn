@@ -1,3 +1,4 @@
+#raw
 #target(kernel: windows)
 use cabi "core/c"
 use raw_bytes "core/bytes"

@@ -1,3 +1,4 @@
+#raw
 #target(kernel: browser)
 // A <canvas> element's 2D context: shapes, paths, text and RGBA pixels from
 // Dyn memory. Coordinates are CSS pixels as f64; colors and fonts are CSS

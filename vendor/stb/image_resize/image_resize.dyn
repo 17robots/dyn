@@ -1,3 +1,4 @@
+#raw
 use bytes "core/bytes"
 use io "core/io"
 #link("dyn_stb")

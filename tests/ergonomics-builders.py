@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
-SOURCE = r'''
+SOURCE = r'''#raw
 use "core/fmt"
 use "core/strings"
 use json "core/encoding/json"
@@ -115,7 +115,7 @@ fn main() {
   region {
     sc := thread.scope()
     for _ in 0..4 {
-      thread.scope_spawn(&sc, db_worker, &ctx, thread.SpawnOptions{}) catch { #panic("spawn") }
+      thread.scope_spawn_raw(&sc, #cast(fn(rawptr), db_worker), &ctx, thread.SpawnOptions{}) catch { #panic("spawn") }
     }
     thread.scope_join(&sc)
   }

@@ -44,7 +44,8 @@ fn secret() u32 {
   return 40
 }
 '''
-ASM_MAIN = '''use "std/console"
+ASM_MAIN = '''#raw
+use "std/console"
 use "parts/greet"
 
 extern fn from_assembly "from_assembly"() u32

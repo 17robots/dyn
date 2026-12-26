@@ -8,6 +8,8 @@ metal in debug, release and -O3; every instruction of every object is scanned
 for x87/SSE, AArch64 V/Q/D/S and RISC-V F registers, and no SIMD runtime
 routine is referenced. The same program without the flag does use SSE, so
 the scan sees something. The hosted output is unchanged."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import re
@@ -80,18 +82,18 @@ with tempfile.TemporaryDirectory(prefix='dyn-no-float-') as temporary:
     # takes rdi, rcx and rax: the parameter in rdi must survive it.
     zero = work / 'zero'
     zero.mkdir()
-    (zero / 'main.dyn').write_text('use "std/console"\n\nfn sum(data: *const u8, size: usize) usize {\n'
+    (zero / 'main.dyn').write_text(_with_raw('use "std/console"\n\nfn sum(data: *const u8, size: usize) usize {\n'
                                    '  buffer: [150]u16\n  total: usize = 0\n  for byte, i in #slice(data, size) {\n'
                                    '    buffer[i] = byte\n    total += buffer[i]\n  }\n  return total\n}\n\n'
-                                   'fn main() {\n  text := "abc"\n  console.println("{}", sum(&text[0], text.len))\n}\n')
+                                   'fn main() {\n  text := "abc"\n  console.println("{}", sum(&text[0], text.len))\n}\n'))
     for mode in ([], ['--release']):
         exe = work / f'zero{len(mode)}'
         run(DYN, 'build', zero, '--no-float', '--quiet', '--no-cache', '--output', exe, *mode)
         assert run(exe).stdout == '294\n', (mode, run(exe).stdout)
     floats = work / 'floats'
     floats.mkdir()
-    (floats / 'main.dyn').write_text('use "std/console"\n\nfn half(x: f64) f64 {\n  return x / 2.0\n}\n\n'
-                                     'fn main() {\n  console.println("{}", half(3.0))\n}\n')
+    (floats / 'main.dyn').write_text(_with_raw('use "std/console"\n\nfn half(x: f64) f64 {\n  return x / 2.0\n}\n\n'
+                                     'fn main() {\n  console.println("{}", half(3.0))\n}\n'))
     result = run(DYN, 'build', floats, '--no-float', '--quiet', '--no-cache', '--output', work / 'f', check=False)
     assert result.returncode != 0, result.stdout
     assert "--no-float: function 'half' takes or returns a float" in result.stdout, result.stdout

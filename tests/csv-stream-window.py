@@ -7,7 +7,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use csv "core/encoding/csv"
+SOURCE = r'''#raw
+use csv "core/encoding/csv"
 use io "core/io"
 use "core/bytes"
 fn expect(ok: bool, message: []const u8) { if !ok { #panic(message) } }

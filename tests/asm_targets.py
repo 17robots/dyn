@@ -42,7 +42,7 @@ def build(arch, source, mode, directory, extra=()):
     target = TARGETS[arch][0]
     work = Path(directory) / f'{arch}{mode}'
     work.mkdir(parents=True, exist_ok=True)
-    (work / 'main.dyn').write_text(source)
+    (work / 'main.dyn').write_text(source if source.lstrip().startswith('#raw') else '#raw\n' + source)
     output = work / ('program.exe' if arch == 'windows' else 'program')
     built = subprocess.run([DYN, 'build', mode, '--no-cache', '--quiet', '--target', target, *extra, '--output',
                             str(output), str(work)], capture_output=True, text=True, env=ENV, timeout=300)

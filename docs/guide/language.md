@@ -139,7 +139,7 @@ meeting are an error naming both, as `max(a, b)` with `a: i64` and `b: u64` repo
 ``T is i64 from `a`, but this argument makes it u64``; cast one argument. A type parameter an earlier
 parameter fixes exactly, as `items: *pool.Pool<T>` does, or one written explicitly, does not widen. A
 number literal or `nil` takes the type the other arguments give, so
-`thread.spawn(worker, nil, thread.SpawnOptions{ stack: stack })` infers `C` from `worker`. When a type parameter appears
+`thread.spawn_shared(worker, nil, thread.SpawnOptions{ stack: stack })` infers `S` from `worker`. When a type parameter appears
 only in the result or the body, the call writes the arguments: `pool.make<Enemy>(64)`,
 `size<u8>()`. Explicit arguments are always allowed, as in `max<i64>(1, 2)`.
 
@@ -169,6 +169,25 @@ fn width<T>() usize {
   }
 }
 ```
+
+Type parameters may declare optional **signature constraints** checked at the call site before
+instantiation: `struct`, `enum`, `Send` (safe to move across threads), `Sync` (safe to share as
+`*const T` across threads), `#meta(M)` (requires a `#meta(M)` attachment on `T`), or concrete type
+unions (`f32 | f64`), composable with `&` and `|`:
+
+```dyn
+pub fn lerp<T: f32 | f64>(a: T, b: T, t: T) T {
+  return a + (b - a) * t
+}
+pub struct Box<T: Send> {
+  value: T,
+}
+```
+
+Use signature constraints for public API contracts—especially `Send`, `Sync`, `#meta(M)`, and
+bounds on generic `struct`/`enum` types (which have no function body). Use `#assert(#typeof(T)...)`
+in a function body for implementation-level layout or numeric invariants (`#sizeof`, `unique_bytes`,
+`has_pointers`, `signed`, etc.):
 
 `#assert` also works in a function body, where it is checked when the body is: in a generic
 function, once per instance. With `#typeof`, whose scalar fields (`kind`, `size`, `id`,
@@ -755,7 +774,7 @@ algorithms belong in libraries.
 - Floating-point, bit-scan, and SIMD operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#clz`, `#ctz`, `#popcnt`, `#simd_min`, `#simd_max`, `#simd_shuffle`, `#simd_movemask`, `#simd_eq`, `#simd_lt`, and `#simd_le`.
 - Device registers: `#volatile_load(T, address)` and `#volatile_store(T, address, value)`.
 - Instructions: `#asm`, below.
-- Module directives: `#target`, `#link`, and `#no_race_check` (exempts a low-level synchronization/syscall file from `--race` read/write instrumentation).
+- Module directives: `#target`, `#link`, `#no_race_check` (exempts a low-level synchronization/syscall file from `--race` read/write instrumentation), and `#raw` (opts a file into raw memory/FFI operations: pointer `#cast`, `#slice`, untagged `union` fields, `extern`, `#link`, and `#asm`).
 
 `#sizeof(T)` and `#alignof(T)` are the short forms of `#typeof(T).size` and `#typeof(T).alignment`.
 

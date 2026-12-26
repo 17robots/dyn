@@ -1,3 +1,4 @@
+#raw
 use ordered "vendor/window/events"
 #link("c")
 pub type EventKind = ordered.Kind

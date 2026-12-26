@@ -1,0 +1,85 @@
+#raw
+#no_race_check
+// Portable, --shared-safe, atomic-guarded last-error context for std/fs.
+// Uses an atomic spinlock rather than thread_local so std/fs works across
+// WASI, 32-bit targets, and --shared hot-reload libraries without TLS.
+
+use atomic "core/sync/atomic"
+use io "core/io"
+use "core/slice"
+
+struct LastErrorSlot {
+  subject_buf: [256]u8,
+  subject_len: usize,
+  op: str,
+  err: io.IoErr,
+  code: isize,
+  has_error: bool,
+}
+
+fs_last_error_lock: atomic.SpinLock
+fs_last_error: LastErrorSlot
+
+fn lock_last_error() {
+  atomic.lock(&fs_last_error_lock)
+}
+
+fn unlock_last_error() {
+  atomic.unlock(&fs_last_error_lock)
+}
+
+fn record_error(op: str, subject: str, err: io.IoErr, code: isize) {
+  lock_last_error()
+  n := subject.len
+  if n > fs_last_error.subject_buf.len {
+    n = fs_last_error.subject_buf.len
+  }
+  if n > 0 {
+    _ = slice.copy(fs_last_error.subject_buf[..n], #cast([]const u8, subject)[..n])
+  }
+  fs_last_error.subject_len = n
+  fs_last_error.op = op
+  fs_last_error.err = err
+  fs_last_error.code = code
+  fs_last_error.has_error = true
+  unlock_last_error()
+}
+
+fn last_error_code() isize {
+  lock_last_error()
+  code := fs_last_error.code
+  unlock_last_error()
+  return code
+}
+
+// Returns rich context for the most recent failed fs operation.
+pub fn last_error() io.ErrorContext {
+  lock_last_error()
+  if !fs_last_error.has_error {
+    unlock_last_error()
+    return io.ErrorContext{}
+  }
+  subject := ""
+  if fs_last_error.subject_len > 0 {
+    subject = #cast(str, fs_last_error.subject_buf[..fs_last_error.subject_len])
+  }
+  ctx := io.ErrorContext{
+    err: fs_last_error.err,
+    op: fs_last_error.op,
+    subject: subject,
+    code: fs_last_error.code,
+    detail: "",
+  }
+  unlock_last_error()
+  return ctx
+}
+
+// Clears the last-error context.
+pub fn clear_last_error() {
+  lock_last_error()
+  fs_last_error.subject_len = 0
+  fs_last_error.op = ""
+  fs_last_error.code = 0
+  fs_last_error.has_error = false
+  unlock_last_error()
+}

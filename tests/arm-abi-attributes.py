@@ -45,7 +45,7 @@ def main():
         work = Path(tmp)
         source = work / 'src'
         source.mkdir()
-        (source / 'main.dyn').write_text('extern fn identity(x:f32) f32\nfn main() { if identity(1.5) != 1.5 { #panic("ABI") } }\n')
+        (source / 'main.dyn').write_text('#raw\nextern fn identity(x:f32) f32\nfn main() { if identity(1.5) != 1.5 { #panic("ABI") } }\n')
         c = work / 'identity.c'
         c.write_text('float identity(float x) { return x; }\n')
         objects = {}

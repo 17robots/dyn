@@ -234,7 +234,8 @@ def test_browser_upgrades() -> None:
     with tempfile.TemporaryDirectory(prefix="dyn-browser-") as td:
         d = pathlib.Path(td)
         (d / "main.dyn").write_text(
-            """use browser "std/browser"
+            """#raw
+use browser "std/browser"
 use dom "std/browser/dom"
 use ws "std/browser/websocket"
 use gl "std/browser/webgl"

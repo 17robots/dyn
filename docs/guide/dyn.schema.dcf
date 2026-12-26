@@ -13,4 +13,7 @@ dependencies?: map { {
   /// The subdirectory of the repository or archive that is the package.
   /// Default: all of it.
   dir?: string
+  /// Optional capability allowlist: fs, net, process, env, ffi, raw.
+  /// Omit to leave unrestricted; [] enforces pure compute only.
+  allow?: [string]
 } }

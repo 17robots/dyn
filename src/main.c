@@ -177,6 +177,187 @@ static char *find_native_link(const DynContext *context, const char *name) {
   return NULL;
 }
 
+static uint32_t source_file_direct_caps(const DynSource *s) {
+  uint32_t caps = 0;
+  if (!s) return 0;
+  if (s->raw) caps |= DYN_CAP_RAW;
+  const ExpSnapshotTree *tree = dyn_compact_tree(s);
+  if (tree && tree->root != UINT32_MAX) {
+    for (uint32_t id = tree->nodes[tree->root].first; id != UINT32_MAX; id = tree->nodes[id].next) {
+      uint16_t k = tree->nodes[id].kind;
+      if (k == SRC_LINK) caps |= DYN_CAP_FFI;
+      else if (k == SRC_DECLARATION) {
+        uint32_t first = tree->nodes[id].first;
+        if (first != UINT32_MAX) {
+          uint16_t fk = tree->nodes[first].kind;
+          if (fk == SRC_EXTERN_FN || fk == SRC_EXTERN_VARIABLE) caps |= DYN_CAP_FFI;
+        }
+      }
+    }
+  }
+  return caps;
+}
+
+static uint32_t path_std_caps(const char *path) {
+  if (!path) return 0;
+  if (strstr(path, "/std/fs/") || strstr(path, "\\std\\fs\\")) return DYN_CAP_FS;
+  if (strstr(path, "/std/net/") || strstr(path, "\\std\\net\\")) return DYN_CAP_NET;
+  if (strstr(path, "/std/process/") || strstr(path, "\\std\\process\\")) return DYN_CAP_PROCESS;
+  if (strstr(path, "/std/os/") || strstr(path, "\\std\\os\\")) return DYN_CAP_ENV;
+  if (strstr(path, "/std/dynlib/") || strstr(path, "\\std\\dynlib\\")) return DYN_CAP_FFI;
+  if (strstr(path, "/vendor/") || strstr(path, "\\vendor\\")) return DYN_CAP_FFI;
+  return 0;
+}
+
+static void format_caps(uint32_t mask, char *buf, size_t cap) {
+  if (mask == 0) { snprintf(buf, cap, "pure"); return; }
+  static const struct { uint32_t bit; const char *name; } table[] = {
+      {DYN_CAP_FS, "fs"}, {DYN_CAP_NET, "net"}, {DYN_CAP_PROCESS, "process"},
+      {DYN_CAP_ENV, "env"}, {DYN_CAP_FFI, "ffi"}, {DYN_CAP_RAW, "raw"},
+  };
+  size_t pos = 0;
+  buf[0] = 0;
+  for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); ++i) {
+    if (!(mask & table[i].bit)) continue;
+    int n = snprintf(buf + pos, cap - pos, "%s%s", pos ? ", " : "", table[i].name);
+    if (n > 0 && pos + (size_t)n < cap) pos += (size_t)n;
+  }
+}
+
+static bool extract_dep_name(const char *path, char *out, size_t cap, char *dep_root, size_t root_cap) {
+  if (!path) return false;
+  const char *p = strstr(path, "/deps/");
+  size_t prefix_len = 6;
+  if (!p) { p = strstr(path, "\\deps\\"); }
+  if (!p) {
+    if (!strncmp(path, "deps/", 5) || !strncmp(path, "deps\\", 5)) { p = path; prefix_len = 5; }
+    else return false;
+  }
+  const char *name_start = p + prefix_len;
+  const char *name_end = name_start;
+  while (*name_end && *name_end != '/' && *name_end != '\\') ++name_end;
+  size_t nlen = (size_t)(name_end - name_start);
+  if (!nlen || nlen >= cap) return false;
+  memcpy(out, name_start, nlen);
+  out[nlen] = 0;
+  if (dep_root && root_cap) {
+    size_t rlen = (size_t)(name_end - path);
+    if (rlen < root_cap) { memcpy(dep_root, path, rlen); dep_root[rlen] = 0; }
+    else dep_root[0] = 0;
+  }
+  return true;
+}
+
+static int check_dependency_capabilities(const DynSources *sources, const char *input_path, bool print_caps) {
+  if (!sources || sources->count == 0) return 0;
+  /* Find project directory holding dyn.dcf (walk up from input_path if needed). */
+  char proj_dir[4096] = {0};
+  if (input_path) {
+    if (dyn_path_is_directory(input_path)) snprintf(proj_dir, sizeof(proj_dir), "%s", input_path);
+    else {
+      const char *slash = strrchr(input_path, '/');
+      if (slash && (size_t)(slash - input_path) < sizeof(proj_dir)) {
+        size_t n = (size_t)(slash - input_path);
+        memcpy(proj_dir, input_path, n);
+        proj_dir[n] = 0;
+      } else {
+        snprintf(proj_dir, sizeof(proj_dir), ".");
+      }
+    }
+  }
+  DynDepAllow *allows = NULL;
+  size_t allow_count = 0;
+  if (proj_dir[0]) {
+    if (!dyn_package_read_allows(proj_dir, &allows, &allow_count))
+      return 1;
+  }
+  /* Collect distinct deps/<name> packages present in loaded sources. */
+  typedef struct { char name[128]; char root[4096]; uint32_t caps; char binary_blob[256]; } DepSummary;
+  DepSummary *deps = NULL;
+  size_t dep_count = 0, dep_cap = 0;
+  const DynModuleTable *mt = &sources->modules;
+  bool *visited_mods = mt->count ? calloc(mt->count, sizeof(bool)) : NULL;
+  uint32_t *mod_queue = mt->count ? malloc(mt->count * sizeof(uint32_t)) : NULL;
+  for (size_t i = 0; i < sources->count; ++i) {
+    const DynSource *src = &sources->items[i];
+    if (dyn_source_target_enabled(src) == 0) continue;
+    char dname[128], droot[4096];
+    if (!extract_dep_name(src->path, dname, sizeof(dname), droot, sizeof(droot))) continue;
+    size_t idx = dep_count;
+    for (size_t k = 0; k < dep_count; ++k)
+      if (!strcmp(deps[k].name, dname)) { idx = k; break; }
+    if (idx == dep_count) {
+      if (dep_count == dep_cap) {
+        size_t nc = dep_cap ? dep_cap * 2 : 8;
+        DepSummary *nd = realloc(deps, nc * sizeof(*nd));
+        if (!nd) { free(visited_mods); free(mod_queue); free(deps); dyn_package_free_allows(allows, allow_count); return 2; }
+        deps = nd; dep_cap = nc;
+      }
+      memset(&deps[idx], 0, sizeof(deps[idx]));
+      snprintf(deps[idx].name, sizeof(deps[idx].name), "%s", dname);
+      snprintf(deps[idx].root, sizeof(deps[idx].root), "%s", droot);
+      if (droot[0] && dyn_package_find_binary_blob(droot, deps[idx].binary_blob, sizeof(deps[idx].binary_blob)))
+        deps[idx].caps |= DYN_CAP_FFI;
+      ++dep_count;
+    }
+    deps[idx].caps |= source_file_direct_caps(src);
+    /* BFS the true module import graph starting from this file's module_id. */
+    if (visited_mods && mod_queue && src->module_id < mt->count) {
+      memset(visited_mods, 0, mt->count * sizeof(bool));
+      size_t qh = 0, qt = 0;
+      visited_mods[src->module_id] = true;
+      mod_queue[qt++] = src->module_id;
+      while (qh < qt) {
+        uint32_t cur = mod_queue[qh++];
+        const DynModuleInfo *mi = &mt->modules[cur];
+        for (size_t ai = 0; ai < mi->alias_count; ++ai) {
+          uint32_t target_mod = mi->aliases[ai].module_id;
+          if (target_mod < mt->count && !visited_mods[target_mod]) {
+            visited_mods[target_mod] = true;
+            mod_queue[qt++] = target_mod;
+          }
+        }
+      }
+      for (size_t j = 0; j < sources->count; ++j) {
+        const DynSource *ds = &sources->items[j];
+        if (ds->module_id >= mt->count || !visited_mods[ds->module_id]) continue;
+        if (dyn_source_target_enabled(ds) == 0) continue;
+        deps[idx].caps |= path_std_caps(ds->path);
+        char other[128];
+        if (extract_dep_name(ds->path, other, sizeof(other), NULL, 0))
+          deps[idx].caps |= source_file_direct_caps(ds);
+      }
+    }
+  }
+  free(visited_mods);
+  free(mod_queue);
+  int status = 0;
+  for (size_t k = 0; k < dep_count; ++k) {
+    if (print_caps) {
+      char cbuf[128];
+      format_caps(deps[k].caps, cbuf, sizeof(cbuf));
+      printf("deps/%-20s %s\n", deps[k].name, cbuf);
+    }
+    for (size_t a = 0; a < allow_count; ++a) {
+      if (strcmp(allows[a].name, deps[k].name) != 0 || !allows[a].has_allow) continue;
+      uint32_t disallowed = deps[k].caps & ~allows[a].allow_mask;
+      if (disallowed) {
+        char got[128], permitted[128];
+        format_caps(disallowed, got, sizeof(got));
+        format_caps(allows[a].allow_mask, permitted, sizeof(permitted));
+        fprintf(stderr, "error: dependency 'deps/%s' uses disallowed capability [%s] (dyn.dcf allow = [%s])\n",
+                deps[k].name, got, allows[a].allow_mask ? permitted : "");
+        if (deps[k].binary_blob[0] && (disallowed & DYN_CAP_FFI))
+          fprintf(stderr, "note: prebuilt binary file found in deps/%s/%s\n", deps[k].name, deps[k].binary_blob);
+        status = 1;
+      }
+    }
+  }
+  free(deps);
+  dyn_package_free_allows(allows, allow_count);
+  return status;
+}
+
 static int add_source_native_links(const DynContext *context, const DynSources *sources, DynOptions *options) {
   char names[32][128];
   size_t name_count = 0;
@@ -887,6 +1068,50 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
     if (options->budget_path)
       ok = ok && strbuf_append(&code, &len, &cap, "use __dyn_fs \"std/fs\"\n");
   }
+  if (is_fuzz) {
+    ok = ok && strbuf_append(&code, &len, &cap,
+                             "__dyn_fuzz_cov_cur: [4096]u8\n"
+                             "__dyn_fuzz_cov_seen: [4096]u8\n"
+                             "__dyn_fuzz_cov_prev: u32 = 0\n"
+                             "fn __dyn_fuzz_cov_hit(edge: u32) {\n"
+                             "  idx := #cast(usize, (__dyn_fuzz_cov_prev ^ edge) & 4095)\n"
+                             "  if __dyn_fuzz_cov_cur[idx] < 255 { __dyn_fuzz_cov_cur[idx] += 1 }\n"
+                             "  __dyn_fuzz_cov_prev = edge >> 1\n"
+                             "}\n"
+                             "fn __dyn_fuzz_cov_reset() {\n"
+                             "  for i in 0..4096 { __dyn_fuzz_cov_cur[i] = 0 }\n"
+                             "  __dyn_fuzz_cov_prev = 0\n"
+                             "}\n"
+                             "fn __dyn_fuzz_cov_merge() u32 {\n"
+                             "  added: u32 = 0\n"
+                             "  for i in 0..4096 {\n"
+                             "    c := __dyn_fuzz_cov_cur[i]\n"
+                             "    if c != 0 {\n"
+                             "      b: u8 = 1\n"
+                             "      if c >= 128 { b = 128 }\n"
+                             "      else if c >= 32 { b = 64 }\n"
+                             "      else if c >= 16 { b = 32 }\n"
+                             "      else if c >= 8 { b = 16 }\n"
+                             "      else if c >= 4 { b = 8 }\n"
+                             "      else if c == 3 { b = 4 }\n"
+                             "      else if c == 2 { b = 2 }\n"
+                             "      if (__dyn_fuzz_cov_seen[i] & b) == 0 {\n"
+                             "        __dyn_fuzz_cov_seen[i] |= b\n"
+                             "        added += 1\n"
+                             "      }\n"
+                             "    }\n"
+                             "  }\n"
+                             "  return added\n"
+                             "}\n"
+                             "fn __dyn_fuzz_next(seed: *u64) u64 {\n"
+                             "  s := seed.*\n"
+                             "  s ^= #wrapping(s << 13)\n"
+                             "  s ^= s >> 7\n"
+                             "  s ^= #wrapping(s << 17)\n"
+                             "  seed.* = s\n"
+                             "  return s\n"
+                             "}\n");
+  }
   ok = ok && strbuf_append(&code, &len, &cap,
                            "fn main() i32 {\n"
                            "  __dyn_buf: [1024]u8\n"
@@ -904,12 +1129,15 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
     ok = ok && strbuf_append(&code, &len, &cap, hdr);
   } else if (is_fuzz) {
     unsigned long long iters = options->iterations ? (unsigned long long)options->iterations : 1000ULL;
+    unsigned long long fseed = (options->has_seed && options->seed != 0)
+                                 ? (unsigned long long)options->seed
+                                 : 0x9e3779b97f4a7c15ULL;
     char hdr[256];
     snprintf(hdr, sizeof(hdr),
              "  __dyn_iters: u64 = %llu\n"
-             "  __dyn_seed: u64 = 0x9e3779b97f4a7c15\n"
+             "  __dyn_seed: u64 = %llu\n"
              "  __dyn_fbuf: [256]u8\n",
-             iters);
+             iters, fseed);
     ok = ok && strbuf_append(&code, &len, &cap, hdr);
   }
   for (size_t i = 0; ok && i < target_count; ++i) {
@@ -988,11 +1216,11 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
       }
     } else {
       snprintf(blk, sizeof(blk),
+               "    __dyn_corpus: [128][256]u8\n"
+               "    __dyn_clens: [128]usize\n"
+               "    __dyn_ccount: usize = 0\n"
                "    __dyn_k: u64 = 0\n"
                "    for __dyn_k < __dyn_iters {\n"
-               "      __dyn_seed ^= #wrapping(__dyn_seed << 13)\n"
-               "      __dyn_seed ^= __dyn_seed >> 7\n"
-               "      __dyn_seed ^= #wrapping(__dyn_seed << 17)\n"
                "      __dyn_flen: usize = 0\n"
                "      if __dyn_k == 0 {\n"
                "        __dyn_flen = 0\n"
@@ -1002,16 +1230,58 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
                "      } else if __dyn_k == 2 {\n"
                "        __dyn_flen = 1\n"
                "        __dyn_fbuf[0] = 255\n"
+               "      } else if __dyn_ccount > 0 && (__dyn_fuzz_next(&__dyn_seed) & 15) != 0 {\n"
+               "        __dyn_pick := __dyn_ccount - 1\n"
+               "        if (__dyn_fuzz_next(&__dyn_seed) & 1) == 0 {\n"
+               "          __dyn_pick = #cast(usize, __dyn_fuzz_next(&__dyn_seed) %% #cast(u64, __dyn_ccount))\n"
+               "        }\n"
+               "        __dyn_flen = __dyn_clens[__dyn_pick]\n"
+               "        for __dyn_j in 0..__dyn_flen { __dyn_fbuf[__dyn_j] = __dyn_corpus[__dyn_pick][__dyn_j] }\n"
+               "        __dyn_rounds: usize = 1\n"
+               "        if (__dyn_fuzz_next(&__dyn_seed) & 3) == 0 {\n"
+               "          __dyn_rounds = 2 + #cast(usize, __dyn_fuzz_next(&__dyn_seed) & 1)\n"
+               "        }\n"
+               "        for __dyn_r in 0..__dyn_rounds {\n"
+               "          __dyn_op := __dyn_fuzz_next(&__dyn_seed) %% 6\n"
+               "          if __dyn_op == 0 && __dyn_flen > 0 {\n"
+               "            __dyn_at := #cast(usize, __dyn_fuzz_next(&__dyn_seed) %% #cast(u64, __dyn_flen))\n"
+               "            __dyn_fbuf[__dyn_at] ^= #cast(u8, 1) << #cast(u8, __dyn_fuzz_next(&__dyn_seed) & 7)\n"
+               "          } else if (__dyn_op == 1 || __dyn_op == 5) && __dyn_flen > 0 {\n"
+               "            __dyn_at := #cast(usize, __dyn_fuzz_next(&__dyn_seed) %% #cast(u64, __dyn_flen))\n"
+               "            __dyn_fbuf[__dyn_at] = #cast(u8, __dyn_fuzz_next(&__dyn_seed) & 255)\n"
+               "          } else if __dyn_op == 2 && __dyn_flen < 256 {\n"
+               "            __dyn_at := #cast(usize, __dyn_fuzz_next(&__dyn_seed) %% #cast(u64, __dyn_flen + 1))\n"
+               "            __dyn_sh := __dyn_flen\n"
+               "            for __dyn_sh > __dyn_at {\n"
+               "              __dyn_fbuf[__dyn_sh] = __dyn_fbuf[__dyn_sh - 1]\n"
+               "              __dyn_sh -= 1\n"
+               "            }\n"
+               "            __dyn_fbuf[__dyn_at] = #cast(u8, __dyn_fuzz_next(&__dyn_seed) & 255)\n"
+               "            __dyn_flen += 1\n"
+               "          } else if __dyn_op == 3 && __dyn_flen > 0 {\n"
+               "            __dyn_at := #cast(usize, __dyn_fuzz_next(&__dyn_seed) %% #cast(u64, __dyn_flen))\n"
+               "            for __dyn_sh in __dyn_at..__dyn_flen - 1 { __dyn_fbuf[__dyn_sh] = __dyn_fbuf[__dyn_sh + 1] }\n"
+               "            __dyn_flen -= 1\n"
+               "          } else if __dyn_flen < 256 {\n"
+               "            __dyn_fbuf[__dyn_flen] = #cast(u8, __dyn_fuzz_next(&__dyn_seed) & 255)\n"
+               "            __dyn_flen += 1\n"
+               "          }\n"
+               "        }\n"
                "      } else {\n"
-               "        __dyn_flen = #cast(usize, __dyn_seed & 63)\n"
+               "        __dyn_mask: u64 = 15\n"
+               "        if (__dyn_fuzz_next(&__dyn_seed) & 1) == 0 { __dyn_mask = 63 }\n"
+               "        __dyn_flen = #cast(usize, __dyn_fuzz_next(&__dyn_seed) & __dyn_mask)\n"
                "        for __dyn_j in 0..__dyn_flen {\n"
-               "          __dyn_seed ^= #wrapping(__dyn_seed << 13)\n"
-               "          __dyn_seed ^= __dyn_seed >> 7\n"
-               "          __dyn_seed ^= #wrapping(__dyn_seed << 17)\n"
-               "          __dyn_fbuf[__dyn_j] = #cast(u8, __dyn_seed & 255)\n"
+               "          __dyn_fbuf[__dyn_j] = #cast(u8, __dyn_fuzz_next(&__dyn_seed) & 255)\n"
                "        }\n"
                "      }\n"
+               "      __dyn_fuzz_cov_reset()\n"
                "      %s(__dyn_fbuf[..__dyn_flen])\n"
+               "      if __dyn_fuzz_cov_merge() > 0 && __dyn_ccount < 128 {\n"
+               "        __dyn_clens[__dyn_ccount] = __dyn_flen\n"
+               "        for __dyn_j in 0..__dyn_flen { __dyn_corpus[__dyn_ccount][__dyn_j] = __dyn_fbuf[__dyn_j] }\n"
+               "        __dyn_ccount += 1\n"
+               "      }\n"
                "      __dyn_k += 1\n"
                "    }\n"
                "    __dyn_out := __dyn_fmt.buffer(__dyn_buf[..])\n"
@@ -1133,10 +1403,16 @@ static bool bench_budget_save(const char *path, const BenchBudgetEntry *entries,
 }
 
 static int run_harness(const char *program, const HarnessTarget *targets, size_t count,
-                       const char *command, const char *budget_path, bool update_budget) {
+                       const char *command, const char *budget_path, bool update_budget,
+                       bool has_seed, uint64_t seed) {
   bool test = !strcmp(command, "test");
   bool bench = !strcmp(command, "bench");
   const char *kind = bench ? "BENCH" : "FUZZ";
+  if (has_seed) {
+    char sbuf[32];
+    snprintf(sbuf, sizeof(sbuf), "%llu", (unsigned long long)seed);
+    setenv("DYN_SEED", sbuf, 1);
+  }
   size_t passed = 0, failed = 0;
   bool *failures = calloc(count ? count : 1, sizeof(bool));
   if (!failures) return 2;
@@ -1474,6 +1750,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
     no_float_target.supervisor = options->optimization.board && board.supervisor;
     selected_target = &no_float_target;
   }
+  if (is_command(options, "fuzz"))
+    options->optimization.fuzz_cov = true;
   DynContext context = {.diagnostic = options->fix_pass ? silent_diagnostic : NULL, .work = options->max_work ? &work : NULL, .target = selected_target, .optimization = &options->optimization, .runtime_support = options->runtime_support, .json_diagnostics = options->json_diagnostics, .vet = vet, .vet_raw = options->vet_raw, .vet_findings = &vet_findings, .vet_casts = vet ? &vet_casts : NULL, .timings = options->timings, .strict_syntax = true, .fix_pass = options->fix_pass};
   if (is_command(options, "help")) {
     dyn_cli_help(options->input);
@@ -1769,6 +2047,11 @@ static int execute_command(DynOptions *options, const char *compiler) {
       return result;
     }
   }
+  if (check_dependency_capabilities(&sources, options->input, vet && options->vet_caps)) {
+    dyn_sources_free(&sources);
+    free(main_path);
+    return 1;
+  }
   if (build && !options->no_link && !context.target->executable_link) {
     fprintf(stderr, "error: target '%s' supports object/assembly generation only; use " "--no-link\n", context.target->name);
     dyn_sources_free(&sources);
@@ -2023,7 +2306,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
   }
   if (!result && harness_cmd) {
     result = run_harness(output, harness_targets, harness_count, options->command,
-                         options->budget_path, options->update_snapshots);
+                         options->budget_path, options->update_snapshots,
+                         options->has_seed, options->seed);
     cleanup_temp_dir_file(run_temp_dir, output);
   } else if (!result && run) {
     char **arguments = calloc(options->run_argument_count + 2, sizeof(char *));

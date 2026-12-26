@@ -178,7 +178,7 @@ browser.
 | `core/path` | `join`, `basename`, `dirname`, `stem`, `extension` |
 | `core/grid` | `view(text)` lines as a grid, `Point`, `add`, `Steps4`, `Steps8`, `in_bounds`, `get`, `get_or`, `find`, `index` |
 | `core/container/{pqueue,pool,chunk,chain,ring}` | `pqueue.make<T>(less)`, `pool.make<T>(n)`, `chunk.List<T>`, `chain.slots<T>(n)`, `ring.make<T>(storage)` (everyday lists/maps/sets are built-in `[..]T` and `map[K]V`) |
-| `std/net/http`, `tls13`, `std/db/{postgres,redis}` | Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3, WebSockets, Postgres & Redis clients |
+| `std/net/http`, `std/net/tls`, `std/db/{postgres,redis}` | Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3, WebSockets, Postgres & Redis clients |
 | `std/thread`, `std/fiber`, `std/sync` | `parallel_for`, `scope`/`scope_spawn`/`scope_join`, `sync.Locked<T>` (`acquire`/`release`), `channel<T>`, `fiber.WorkPool` |
 
 ## Not X, write Y

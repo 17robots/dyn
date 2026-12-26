@@ -15,6 +15,7 @@ os.environ['DYN_NO_INLINE'] = '1'
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn')).resolve())
 SOURCE = r'''
+#raw
 struct Pair { integer: i64, real: f64 }
 struct Large { bytes: [40]u8, value: i64 }
 struct Floats { x:f32, y:f32 }

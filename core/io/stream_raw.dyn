@@ -1,0 +1,14 @@
+#raw
+// Minimal type-erasure bridge for constructing safe io.Reader and io.Writer adapters.
+
+// Wraps a typed state pointer and matching read function as a Reader without
+// requiring `#raw` at the call site. The returned Reader borrows state.
+pub fn reader<T>(state: *T, read_fn: fn(*T, []u8) usize!IoErr) Reader {
+  return Reader{ data: state, read: #cast(fn(rawptr, []u8) usize!IoErr, read_fn) }
+}
+
+// Wraps a typed state pointer and matching write function as a Writer without
+// requiring `#raw` at the call site. The returned Writer borrows state.
+pub fn writer<T>(state: *T, write_fn: fn(*T, []const u8) usize!IoErr) Writer {
+  return Writer{ data: state, write: #cast(fn(rawptr, []const u8) usize!IoErr, write_fn) }
+}

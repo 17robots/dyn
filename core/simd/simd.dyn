@@ -1,3 +1,4 @@
+#raw
 // First-class 128-bit SIMD vector helpers operating on the 10 portable
 // 128-bit primitive types: u8x16, i8x16, u16x8, i16x8, u32x4, i32x4,
 // u64x2, i64x2, f32x4, f64x2.

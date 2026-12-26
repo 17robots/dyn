@@ -392,8 +392,7 @@ pub fn cursor(data: []const u8) Cursor {
   return Cursor{ data: data, offset: 0 }
 }
 
-fn cursor_read(data: rawptr, destination: []u8) usize!IoErr {
-  state := #cast(*Cursor, data)
+fn cursor_read(state: *Cursor, destination: []u8) usize!IoErr {
   if state.offset > state.data.len { fail .InvalidInput }
   remaining := state.data.len - state.offset
   take := remaining
@@ -408,18 +407,17 @@ fn cursor_read(data: rawptr, destination: []u8) usize!IoErr {
 }
 
 pub fn cursor_reader(state: *Cursor) Reader {
-  return Reader{ data: state, read: cursor_read }
+  return reader(state, cursor_read)
 }
 
 // A Writer into a fmt.Buffer, the one fixed-storage byte writer. A write that
 // does not fit fails with Capacity and stops the buffer, as fmt.write does:
 // fmt.finish then fails too.
 pub fn buffer_writer(state: *fmt.Buffer) Writer {
-  return Writer{ data: state, write: buffer_write }
+  return writer(state, buffer_write)
 }
 
-fn buffer_write(data: rawptr, source: []const u8) usize!IoErr {
-  state := #cast(*fmt.Buffer, data)
+fn buffer_write(state: *fmt.Buffer, source: []const u8) usize!IoErr {
   fmt.write(state, source)
   if fmt.overflowed(state) { fail .Capacity }
   return source.len

@@ -1,3 +1,4 @@
+#raw
 #target(kernel: none)
 // Bare metal: one hart, output through the board console in the start runtime.
 extern fn console_write "dyn_console_write"(data: *const u8, size: u64)

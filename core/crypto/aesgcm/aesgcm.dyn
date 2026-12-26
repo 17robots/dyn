@@ -549,7 +549,7 @@ fn hash(state: Block, h: *const Hash, source: []const u8) Block {
 struct Setup { key: Key, h: Hash, j0: Block, mask: Block }
 fn setup(source_key: []const u8, nonce: []const u8) Setup {
   words := schedule(source_key)
-  defer core.zeroize(#slice(#cast(*u8, &words), #sizeof(Schedule)))
+  defer core.zeroize_value(&words)
   result := Setup{ key: slice_key(&words) }
   // H = E(0) and, for a 12-byte nonce, E(J0) in the same pass.
   s: Sliced
@@ -592,7 +592,7 @@ pub fn seal(output: []u8, authentication: []u8, input: []const u8, aad: []const 
   if !valid(true, output, authentication, input, aad, source_key, nonce) { fail }
   if accelerated() {
     state := prepare(source_key, nonce)
-    defer core.zeroize(#slice(#cast(*u8, &state), #sizeof(Accelerated)))
+    defer core.zeroize_value(&state)
     accelerated_transform(&state, output, input)
     value := accelerated_tag(&state, output, aad)
     defer core.zeroize(value[..])
@@ -602,7 +602,7 @@ pub fn seal(output: []u8, authentication: []u8, input: []const u8, aad: []const 
     return
   }
   state := setup(source_key, nonce)
-  defer core.zeroize(#slice(#cast(*u8, &state), #sizeof(Setup)))
+  defer core.zeroize_value(&state)
   transform(&state.key, state.j0, output, input)
   store_tag(authentication, tag(&state, output, aad))
 }
@@ -610,7 +610,7 @@ pub fn open(output: []u8, input: []const u8, authentication: []const u8, aad: []
   if !valid(false, output, authentication, input, aad, source_key, nonce) { fail }
   if accelerated() {
     state := prepare(source_key, nonce)
-    defer core.zeroize(#slice(#cast(*u8, &state), #sizeof(Accelerated)))
+    defer core.zeroize_value(&state)
     value := accelerated_tag(&state, input, aad)
     defer core.zeroize(value[..])
     if !core.equal_constant_time(value[..], authentication) { fail }
@@ -618,7 +618,7 @@ pub fn open(output: []u8, input: []const u8, authentication: []const u8, aad: []
     return
   }
   state := setup(source_key, nonce)
-  defer core.zeroize(#slice(#cast(*u8, &state), #sizeof(Setup)))
+  defer core.zeroize_value(&state)
   expected: [16]u8
   defer core.zeroize(expected[..])
   store_tag(expected[..], tag(&state, input, aad))

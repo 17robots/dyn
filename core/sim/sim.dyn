@@ -1,0 +1,513 @@
+// Deterministic simulation testing (DST) engine: virtual monotonic clock,
+// seeded PRNG, priority-queue event scheduler, asymmetric network partitions,
+// packet drop/duplicate/corrupt/reorder fault injection, and crash-recovery
+// simulated block disk.
+//
+// 100% safe (no #raw) and freestanding: runs identically on every target and
+// produces bit-for-bit reproducible traces for any given seed.
+
+pub enum SimErr { Empty }
+pub enum EventKind { Timer, Packet }
+
+pub struct FaultConfig {
+  // Probabilities in parts per million (0..1000000).
+  drop_ppm: u32,
+  duplicate_ppm: u32,
+  corrupt_ppm: u32,
+  // Packet delivery latency range in virtual nanoseconds.
+  min_delay_ns: i64,
+  max_delay_ns: i64,
+}
+
+pub struct Event {
+  time_ns: i64,
+  seq: u64,
+  kind: EventKind,
+  src: u32,
+  dst: u32,
+  tag: u32,
+  id: u64,
+  payload: []u8,
+}
+
+pub nocopy struct Sim {
+  now_ns: i64,
+  seed: u64,
+  rng_state: u64,
+  next_seq: u64,
+  next_timer_id: u64,
+  node_count: u32,
+  faults: FaultConfig,
+  alive: [..]bool,
+  blocked: [..]bool,
+  cancelled: map[u64]bool,
+  heap: [..]Event,
+  trace_hash: u64,
+  delivered_packets: u64,
+  dropped_packets: u64,
+  duplicated_packets: u64,
+  corrupted_packets: u64,
+  fired_timers: u64,
+}
+
+const FnvOffset: u64 = 14695981039346656037
+const FnvPrime: u64 = 1099511628211
+
+fn hash_u64(h: u64, v: u64) u64 {
+  x := h
+  for i in 0..8 {
+    b := (v >> #cast(u64, i * 8)) & 255
+    x = #wrapping((x ^ b) * FnvPrime)
+  }
+  return x
+}
+
+fn hash_bytes(h: u64, data: []const u8) u64 {
+  x := h
+  for b in data {
+    x = #wrapping((x ^ b) * FnvPrime)
+  }
+  return x
+}
+
+fn event_before(a: *const Event, b: *const Event) bool {
+  if a.time_ns != b.time_ns { return a.time_ns < b.time_ns }
+  return a.seq < b.seq
+}
+
+fn heap_push(sim: *Sim, ev: Event) in region {
+  idx := sim.heap.len
+  #push(&sim.heap, ev)
+  for idx > 0 {
+    parent := (idx - 1) / 2
+    if !event_before(&sim.heap[idx], &sim.heap[parent]) { break }
+    tmp := sim.heap[parent]
+    sim.heap[parent] = sim.heap[idx]
+    sim.heap[idx] = tmp
+    idx = parent
+  }
+}
+
+fn heap_pop(sim: *Sim) Event {
+  top := sim.heap[0]
+  last := sim.heap.len - 1
+  if last > 0 {
+    sim.heap[0] = sim.heap[last]
+  }
+  _ = #pop(&sim.heap) catch { return top }
+  idx: usize = 0
+  n := sim.heap.len
+  for {
+    left := idx * 2 + 1
+    if left >= n { break }
+    best := left
+    right := left + 1
+    if right < n && event_before(&sim.heap[right], &sim.heap[left]) {
+      best = right
+    }
+    if !event_before(&sim.heap[best], &sim.heap[idx]) { break }
+    tmp := sim.heap[idx]
+    sim.heap[idx] = sim.heap[best]
+    sim.heap[best] = tmp
+    idx = best
+  }
+  return top
+}
+
+// Creates a new deterministic simulation for `node_count` nodes (IDs 0..node_count).
+pub fn open(seed: u64, node_count: u32, faults: FaultConfig) Sim in region {
+  init_rng := seed
+  if init_rng == 0 {
+    init_rng = 0x9e3779b97f4a7c15
+  }
+  sim := Sim{
+    now_ns: 0,
+    seed: seed,
+    rng_state: init_rng,
+    next_seq: 1,
+    next_timer_id: 1,
+    node_count: node_count,
+    faults: faults,
+    trace_hash: FnvOffset,
+  }
+  n := #cast(usize, node_count)
+  for _ in 0..n {
+    #push(&sim.alive, true)
+  }
+  for _ in 0..(n * n) {
+    #push(&sim.blocked, false)
+  }
+  return #take(&sim)
+}
+
+pub fn now(sim: *const Sim) i64 {
+  return sim.now_ns
+}
+
+// Deterministic xorshift64* step tied strictly to sim.seed.
+pub fn rng_u64(sim: *Sim) u64 {
+  x := sim.rng_state
+  x ^= x >> 12
+  x ^= #wrapping(x << 25)
+  x ^= x >> 27
+  sim.rng_state = x
+  return #wrapping(x * 2685821657736338717)
+}
+
+pub fn rng_range(sim: *Sim, limit: u64) u64 {
+  if limit <= 1 { return 0 }
+  return rng_u64(sim) % limit
+}
+
+pub fn rng_chance_ppm(sim: *Sim, ppm: u32) bool {
+  if ppm == 0 { return false }
+  if ppm >= 1000000 { return true }
+  return rng_range(sim, 1000000) < ppm
+}
+
+pub fn set_faults(sim: *Sim, faults: FaultConfig) {
+  sim.faults = faults
+}
+
+fn link_index(sim: *const Sim, src: u32, dst: u32) usize {
+  return #cast(usize, src) * #cast(usize, sim.node_count) + #cast(usize, dst)
+}
+
+pub fn partition_one_way(sim: *Sim, src: u32, dst: u32) {
+  if src >= sim.node_count || dst >= sim.node_count { return }
+  sim.blocked[link_index(sim, src, dst)] = true
+}
+
+pub fn partition(sim: *Sim, a: u32, b: u32) {
+  partition_one_way(sim, a, b)
+  partition_one_way(sim, b, a)
+}
+
+pub fn heal(sim: *Sim, a: u32, b: u32) {
+  if a >= sim.node_count || b >= sim.node_count { return }
+  sim.blocked[link_index(sim, a, b)] = false
+  sim.blocked[link_index(sim, b, a)] = false
+}
+
+pub fn isolate(sim: *Sim, node: u32) {
+  if node >= sim.node_count { return }
+  for other in 0..sim.node_count {
+    if other != node {
+      partition(sim, node, other)
+    }
+  }
+}
+
+pub fn heal_all(sim: *Sim) {
+  for i in 0..sim.blocked.len {
+    sim.blocked[i] = false
+  }
+}
+
+pub fn is_partitioned(sim: *const Sim, src: u32, dst: u32) bool {
+  if src >= sim.node_count || dst >= sim.node_count { return true }
+  return sim.blocked[link_index(sim, src, dst)]
+}
+
+pub fn crash_node(sim: *Sim, node: u32) {
+  if node >= sim.node_count { return }
+  sim.alive[node] = false
+}
+
+pub fn restart_node(sim: *Sim, node: u32) {
+  if node >= sim.node_count { return }
+  sim.alive[node] = true
+}
+
+pub fn is_alive(sim: *const Sim, node: u32) bool {
+  if node >= sim.node_count { return false }
+  return sim.alive[node]
+}
+
+// Schedules a timer event on `node` after `delay_ns` virtual nanoseconds.
+pub fn schedule_timer(sim: *Sim, node: u32, delay_ns: i64, tag: u32) u64 in region {
+  delay := delay_ns
+  if delay < 0 { delay = 0 }
+  id := sim.next_timer_id
+  sim.next_timer_id += 1
+  seq := sim.next_seq
+  sim.next_seq += 1
+  ev := Event{
+    time_ns: sim.now_ns + delay,
+    seq: seq,
+    kind: .Timer,
+    src: node,
+    dst: node,
+    tag: tag,
+    id: id,
+  }
+  heap_push(sim, ev)
+  return id
+}
+
+pub fn cancel_timer(sim: *Sim, timer_id: u64) in region {
+  sim.cancelled[timer_id] = true
+}
+
+fn pick_delay(sim: *Sim) i64 {
+  lo := sim.faults.min_delay_ns
+  hi := sim.faults.max_delay_ns
+  if lo < 0 { lo = 0 }
+  if hi < lo { hi = lo }
+  span := #cast(u64, hi - lo)
+  if span == 0 { return lo }
+  return lo + #cast(i64, rng_range(sim, span + 1))
+}
+
+fn clone_payload(sim: *Sim, data: []const u8, allow_corrupt: bool) []u8 in region {
+  buf := #alloc([]u8, data.len)
+  for i in 0..data.len {
+    buf[i] = data[i]
+  }
+  if allow_corrupt && buf.len > 0 && rng_chance_ppm(sim, sim.faults.corrupt_ppm) {
+    pos := #cast(usize, rng_range(sim, buf.len))
+    bit := #cast(u8, 1 << #cast(u8, rng_range(sim, 8)))
+    buf[pos] ^= bit
+    sim.corrupted_packets += 1
+  }
+  return buf
+}
+
+// Sends a virtual packet from `src` to `dst`, applying partitions and fault injection.
+// Returns true if at least one delivery was scheduled, false if dropped/blocked.
+pub fn send(sim: *Sim, src: u32, dst: u32, tag: u32, payload: []const u8) bool in region {
+  if src >= sim.node_count || dst >= sim.node_count { return false }
+  if !sim.alive[src] { return false }
+  if sim.blocked[link_index(sim, src, dst)] || rng_chance_ppm(sim, sim.faults.drop_ppm) {
+    sim.dropped_packets += 1
+    return false
+  }
+  delay := pick_delay(sim)
+  seq := sim.next_seq
+  sim.next_seq += 1
+  ev := Event{
+    time_ns: sim.now_ns + delay,
+    seq: seq,
+    kind: .Packet,
+    src: src,
+    dst: dst,
+    tag: tag,
+    id: seq,
+    payload: clone_payload(sim, payload, true),
+  }
+  heap_push(sim, ev)
+
+  if rng_chance_ppm(sim, sim.faults.duplicate_ppm) {
+    dup_delay := pick_delay(sim)
+    dup_seq := sim.next_seq
+    sim.next_seq += 1
+    dup := Event{
+      time_ns: sim.now_ns + dup_delay,
+      seq: dup_seq,
+      kind: .Packet,
+      src: src,
+      dst: dst,
+      tag: tag,
+      id: dup_seq,
+      payload: clone_payload(sim, payload, true),
+    }
+    heap_push(sim, dup)
+    sim.duplicated_packets += 1
+  }
+  return true
+}
+
+pub fn broadcast(sim: *Sim, src: u32, tag: u32, payload: []const u8) u32 in region {
+  sent: u32 = 0
+  for dst in 0..sim.node_count {
+    if dst == src { continue }
+    if send(sim, src, dst, tag, payload) {
+      sent += 1
+    }
+  }
+  return sent
+}
+
+pub fn pending(sim: *const Sim) usize {
+  return sim.heap.len
+}
+
+fn record_trace(sim: *Sim, ev: *const Event) {
+  h := sim.trace_hash
+  h = hash_u64(h, #cast(u64, ev.time_ns))
+  kind_tag: u64 = 1
+  case ev.kind {
+    .Timer => { kind_tag = 1 }
+    .Packet => { kind_tag = 2 }
+  }
+  h = hash_u64(h, kind_tag)
+  h = hash_u64(h, (#cast(u64, ev.src) << 32) | #cast(u64, ev.dst))
+  h = hash_u64(h, ev.tag)
+  h = hash_bytes(h, ev.payload)
+  sim.trace_hash = h
+}
+
+// Advances virtual time to the next deliverable event and returns it, or fails
+// with Empty when no events remain. Drops events targeting crashed nodes,
+// partitioned packet deliveries, and cancelled timers.
+pub fn step(sim: *Sim) Event!SimErr {
+  for sim.heap.len > 0 {
+    ev := heap_pop(sim)
+    if ev.time_ns > sim.now_ns {
+      sim.now_ns = ev.time_ns
+    }
+    if ev.dst >= sim.node_count || !sim.alive[ev.dst] {
+      case ev.kind {
+        .Packet => { sim.dropped_packets += 1 }
+        .Timer => {}
+      }
+      continue
+    }
+    case ev.kind {
+      .Timer => {
+        if #delete(&sim.cancelled, ev.id) { continue }
+        sim.fired_timers += 1
+      }
+      .Packet => {
+        if sim.blocked[link_index(sim, ev.src, ev.dst)] {
+          sim.dropped_packets += 1
+          continue
+        }
+        sim.delivered_packets += 1
+      }
+    }
+    record_trace(sim, &ev)
+    return ev
+  }
+  fail .Empty
+}
+
+// Pops the next deliverable event with `time_ns <= limit_ns`. If none exists
+// before `limit_ns`, advances `sim.now_ns` to `limit_ns` and fails with Empty.
+pub fn step_until(sim: *Sim, limit_ns: i64) Event!SimErr {
+  for sim.heap.len > 0 {
+    if sim.heap[0].time_ns > limit_ns {
+      if limit_ns > sim.now_ns {
+        sim.now_ns = limit_ns
+      }
+      fail .Empty
+    }
+    ev := heap_pop(sim)
+    if ev.time_ns > sim.now_ns {
+      sim.now_ns = ev.time_ns
+    }
+    if ev.dst >= sim.node_count || !sim.alive[ev.dst] {
+      case ev.kind {
+        .Packet => { sim.dropped_packets += 1 }
+        .Timer => {}
+      }
+      continue
+    }
+    case ev.kind {
+      .Timer => {
+        if #delete(&sim.cancelled, ev.id) { continue }
+        sim.fired_timers += 1
+      }
+      .Packet => {
+        if sim.blocked[link_index(sim, ev.src, ev.dst)] {
+          sim.dropped_packets += 1
+          continue
+        }
+        sim.delivered_packets += 1
+      }
+    }
+    record_trace(sim, &ev)
+    return ev
+  }
+  if limit_ns > sim.now_ns {
+    sim.now_ns = limit_ns
+  }
+  fail .Empty
+}
+
+// Fault-injecting crash-recovery block disk for database/WAL simulation tests.
+// Writes land in `pending` until `disk_fsync` commits them to `committed`.
+// `disk_crash` deterministically keeps or drops each unflushed sector using `sim`'s RNG.
+pub nocopy struct Disk {
+  committed: []u8,
+  pending: []u8,
+  dirty: []bool,
+  sector_size: usize,
+  writes: u64,
+  syncs: u64,
+  crashes: u64,
+}
+
+pub fn disk_open(size: usize, sector_size: usize) Disk in region {
+  sec := sector_size
+  if sec == 0 { sec = 512 }
+  sectors := (size + sec - 1) / sec
+  return Disk{
+    committed: #alloc([]u8, size),
+    pending: #alloc([]u8, size),
+    dirty: #alloc([]bool, sectors),
+    sector_size: sec,
+  }
+}
+
+pub fn disk_write(disk: *Disk, offset: usize, data: []const u8) bool {
+  if offset > disk.pending.len || data.len > disk.pending.len - offset { return false }
+  for i in 0..data.len {
+    disk.pending[offset + i] = data[i]
+  }
+  if data.len > 0 {
+    first := offset / disk.sector_size
+    last := (offset + data.len - 1) / disk.sector_size
+    for s in first..(last + 1) {
+      disk.dirty[s] = true
+    }
+  }
+  disk.writes += 1
+  return true
+}
+
+pub fn disk_read(disk: *const Disk, offset: usize, out: []u8) bool {
+  if offset > disk.pending.len || out.len > disk.pending.len - offset { return false }
+  for i in 0..out.len {
+    out[i] = disk.pending[offset + i]
+  }
+  return true
+}
+
+pub fn disk_fsync(disk: *Disk) {
+  for s in 0..disk.dirty.len {
+    if !disk.dirty[s] { continue }
+    start := s * disk.sector_size
+    end := start + disk.sector_size
+    if end > disk.committed.len { end = disk.committed.len }
+    for i in start..end {
+      disk.committed[i] = disk.pending[i]
+    }
+    disk.dirty[s] = false
+  }
+  disk.syncs += 1
+}
+
+// Simulates sudden power loss: each dirty (unflushed) sector independently either
+// persists or reverts to its last fsync'd contents based on `sim`'s RNG.
+pub fn disk_crash(disk: *Disk, sim: *Sim) {
+  for s in 0..disk.dirty.len {
+    if !disk.dirty[s] { continue }
+    start := s * disk.sector_size
+    end := start + disk.sector_size
+    if end > disk.committed.len { end = disk.committed.len }
+    if (rng_u64(sim) & 1) == 1 {
+      // Unflushed sector happened to hit platter before power loss.
+      for i in start..end {
+        disk.committed[i] = disk.pending[i]
+      }
+    } else {
+      // Unflushed sector lost on power loss.
+      for i in start..end {
+        disk.pending[i] = disk.committed[i]
+      }
+    }
+    disk.dirty[s] = false
+  }
+  disk.crashes += 1
+}

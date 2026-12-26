@@ -847,7 +847,7 @@ pub fn verify(signature: []const u8, message: []const u8, public_key: []const u8
 pub fn public_key(output: []u8, private_key: []const u8) ! {
   if output.len < 65 || private_key.len != 32 || bytes.overlaps(output, private_key) { fail }
   value := decode(private_key)
-  defer core.zeroize(#slice(#cast(*u8, &value), #sizeof(Number)))
+  defer core.zeroize_value(&value)
   if zero_bit(value) != 0 || !canonical(value, N) { fail }
   point := affine(scalar_base(value))
   output[0] = 4
@@ -862,7 +862,7 @@ pub fn sign_hash(output: []u8, digest: []const u8, private_key: []const u8) ! {
     fail
   }
   secret := decode(private_key)
-  defer core.zeroize(#slice(#cast(*u8, &secret), #sizeof(Number)))
+  defer core.zeroize_value(&secret)
   if zero_bit(secret) != 0 || !canonical(secret, N) { fail }
   z := reduced(decode(digest), N)
   key: [32]u8
@@ -881,7 +881,7 @@ pub fn sign_hash(output: []u8, digest: []const u8, private_key: []const u8) ! {
   encode(material[65..], z)
   // Each new K is prepared once and then computes every V that follows it.
   prepared := hmac.sha256_key(key[..])
-  defer core.zeroize(#slice(#cast(*u8, &prepared), #sizeof(hmac.Sha256Key)))
+  defer core.zeroize_value(&prepared)
   _ = hmac.sha256_with(key[..], &prepared, material[..])
   prepared = hmac.sha256_key(key[..])
   _ = hmac.sha256_with(value[..], &prepared, value[..])
@@ -895,7 +895,7 @@ pub fn sign_hash(output: []u8, digest: []const u8, private_key: []const u8) ! {
   for attempt in 0..128 {
     _ = hmac.sha256_with(value[..], &prepared, value[..])
     nonce := decode(value[..])
-    defer core.zeroize(#slice(#cast(*u8, &nonce), #sizeof(Number)))
+    defer core.zeroize_value(&nonce)
     if zero_bit(nonce) == 0 && canonical(nonce, N) {
       r := reduced(affine(scalar_base(nonce)).x, N)
       s := order_multiply(order_inverse(nonce), plus(z, order_multiply(r, secret), N))

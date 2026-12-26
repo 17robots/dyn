@@ -15,7 +15,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve()
-SOURCE = '''extern fn external "external"(x: u64) u64
+SOURCE = '''#raw
+extern fn external "external"(x: u64) u64
 pub fn first(x: u64) u64 { return x + 1 }
 pub fn second(x: u64) u64 { return x * 3 }
 pub fn recursive(x: u64) u64 { if x < 2 { return x }
@@ -124,7 +125,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-function-alignment-') as directory:
             assert foreign['external'] == (0, 0), (target, mode, foreign)
         assert objects['release'] == objects['o2'], (target, 'plain --release differs from --opt-level 2')
     if platform.system() == 'Linux' and platform.machine() in ('x86_64', 'amd64'):
-        (module/'main.dyn').write_text(SOURCE.split('pub fn foreign_call')[0].replace('extern fn external "external"(x: u64) u64\n', '')+
+        (module/'main.dyn').write_text(SOURCE.split('pub fn foreign_call')[0].replace('#raw\nextern fn external "external"(x: u64) u64\n', '')+
                                        'callbacks: [3]fn(u64) u64 = [first, second, recursive]\nfn main() { if callbacks[2](12) != 144 || callbacks[0](8) != 9 || callbacks[1](8) != 24 { #panic("packed calls") } }\n')
         output = work/'linked'
         run(DYN, 'build', module, '--release', '--opt-level', '3', '--no-cache', '--quiet', '--output', output)

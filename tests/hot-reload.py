@@ -3,6 +3,8 @@
 - std/dynlib automatic libc/libSystem linking + dynlib.Extension + dynlib.bind<F>
 - std/dynlib/reload shadow-copy loading, change detection, live reload preserving
   host state, ABI layout hash verification (#typeof), and shadow cleanup."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import subprocess
@@ -164,7 +166,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-hot-reload-') as temporary:
     for name, src in (('v1', GUEST_V1), ('v2', GUEST_V2), ('v3', GUEST_V3_BAD_ABI), ('host', HOST_SRC)):
         d = work / name
         d.mkdir()
-        (d / 'main.dyn').write_text(src)
+        (d / 'main.dyn').write_text(_with_raw(src))
     shadow = work / 'shadow'
     so_path = work / f'libgame{EXT}'
     host_exe = work / 'host-bin'

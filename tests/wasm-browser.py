@@ -10,6 +10,7 @@ def run(args, **kw):
     if result.returncode: raise RuntimeError(shlex.join(map(str,args))+"\n"+result.stdout+result.stderr)
     return result
 source = r'''
+#raw
 use list "core/container/list"
 struct Slot { free_next: *Slot, value: u32 }
 const nil_slot: Slot = Slot{}

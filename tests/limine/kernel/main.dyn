@@ -1,3 +1,4 @@
+#raw
 #target(arch: x86_64, kernel: none)
 // A Limine kernel with no assembly and no linker script (tests/limine.py):
 // boards/limine-x86_64.dcf lays it out, places the requests and enters kmain.

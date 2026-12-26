@@ -309,23 +309,7 @@ pub fn write_escaped(buffer: *fmt.Buffer, text: []const u8) {
     text.len <= (buffer.data.len - buffer.length) / 6 {
     maximum := text.len * 6
     destination := buffer.data[buffer.length..buffer.length + maximum]
-    output_address := #cast(usize, &destination[0])
-    input_address := #cast(usize, &text[0])
-    disjoint := false
-    if output_address >= input_address {
-      disjoint = output_address - input_address >= text.len
-    } else {
-      disjoint = input_address - output_address >= maximum
-    }
-    // Raw byte views of the writer itself must also use the original order.
-    state_address := #cast(usize, buffer)
-    state_disjoint := false
-    if state_address >= input_address {
-      state_disjoint = state_address - input_address >= text.len
-    } else {
-      state_disjoint = input_address - state_address >= #sizeof(fmt.Buffer)
-    }
-    if disjoint && state_disjoint {
+    if escape_regions_disjoint(buffer, destination, text) {
       buffer.length += escape_into(destination, text, first)
       return
     }

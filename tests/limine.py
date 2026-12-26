@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-limine-') as temporary:
     assert result.returncode and 'x86_64-none has no built-in board' in result.stdout, result.stdout
     floats = work / 'floats'
     floats.mkdir()
-    (floats / 'main.dyn').write_text('fn half(x: f64) f64 {\n  return x / 2.0\n}\n\nexport fn go "kmain"() {\n'
+    (floats / 'main.dyn').write_text('#raw\nfn half(x: f64) f64 {\n  return x / 2.0\n}\n\nexport fn go "kmain"() {\n'
                                      '  _ = half(3.0)\n}\n')
     plain = work / 'plain.dcf'
     plain.write_text(BOARD.read_text().split('sections = [')[0])

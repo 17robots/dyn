@@ -21,6 +21,7 @@ TARGETS = {'x86_64-linux':'x86_64-linux-gnu', 'aarch64-linux':'aarch64-linux-gnu
            'x86_64-macos':'x86_64-apple-macos15', 'aarch64-windows':'aarch64-pc-windows-msvc',
            'riscv64-linux':'riscv64-unknown-linux-gnu'}
 SOURCE = '''
+#raw
 extern fn ext "external"(x: i64) i64
 pub state: i64 = 7
 pub fn answer(x: i64) i64 { return ext(x) + state }

@@ -1,3 +1,4 @@
+#raw
 // tests/android.py: a JNI library for Java class dyn.example.Native.
 use jni "std/os/android/jni"
 use fmt "core/fmt"

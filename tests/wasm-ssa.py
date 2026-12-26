@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = os.environ.get('DYN', str(ROOT / 'build/dyn'))
 
 SOURCE = r'''
+#raw
 use "core/math"
 use "core/simd"
 

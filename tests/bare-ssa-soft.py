@@ -9,6 +9,8 @@ ROOT, DYN, CLANG, DYN_QEMU_ARM/RISCV32 and TMPDIR are portable overrides.
 Container wrappers must mount TMPDIR identically and bound their own guests.
 All subprocesses are bounded; fixtures are removed on success or failure.
 """
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import ast
 import os
 from pathlib import Path
@@ -134,11 +136,11 @@ def aggregates(g, ns, target, flags, board, qemu):
         if target.startswith('thumb'):
             # Verify CP10/11 remain disabled around the entire oracle.
             c += '\nunsigned cpacr(void){return *(volatile unsigned*)0xe000ed88u;}\n'
-            source = 'extern fn cpacr() u32\n' + source
+            source = '#raw\nextern fn cpacr() u32\n' + source
             source = replace_once(source, 'n:=oracle()', 'if (cpacr() & 0x00f00000) != 0 { #panic("FPU entry") }\nn:=oracle()\nif (cpacr() & 0x00f00000) != 0 { #panic("FPU exit") }')
         project = work/'source'
         project.mkdir()
-        (project/'main.dyn').write_text(source)
+        (project/'main.dyn').write_text(_with_raw(source))
         (work/'oracle.c').write_text(c)
         obj = work/'oracle.o'
         subprocess.run([*CLANG, *flags, '-ffreestanding', '-fno-stack-protector',

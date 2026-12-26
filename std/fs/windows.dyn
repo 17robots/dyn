@@ -1,3 +1,4 @@
+#raw
 #target(kernel: windows)
 use io "core/io"
 use utf8 "core/unicode/utf8"

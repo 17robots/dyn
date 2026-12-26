@@ -1,3 +1,4 @@
+#raw
 // Lock-free atomics for every native target, bare metal included: load,
 // store, exchange, compare-exchange and fetch-add on u32 and u64 cells, each
 // with an explicit memory ordering, plus a spin lock.

@@ -36,9 +36,9 @@ typedef struct PendingFix {
   char also[256];
   bool also_set;
 } PendingFix;
-static _Thread_local PendingFix pending_fix;
-static _Thread_local DynFixSink fix_sink;
-static _Thread_local void *fix_sink_data;
+static DYN_THREAD_LOCAL PendingFix pending_fix;
+static DYN_THREAD_LOCAL DynFixSink fix_sink;
+static DYN_THREAD_LOCAL void *fix_sink_data;
 void dyn_diagnostic_fix_sink(DynFixSink sink, void *data) {
   fix_sink = sink;
   fix_sink_data = data;
@@ -238,7 +238,7 @@ static void fix_edit_text(const char *text, size_t start, size_t end, const char
   else
     fprintf(stderr, "replace '%.*s' with '%s'", (int)(end - start), text + start, replacement);
 }
-_Thread_local DynDiagnosticCapture *dyn_diagnostic_capture;
+DYN_THREAD_LOCAL DynDiagnosticCapture *dyn_diagnostic_capture;
 static bool diagnostic_keep(DynDiagnosticCapture *capture, const char *severity, const DynSource *source,
                             size_t start, size_t end, const char *message, const PendingFix *fix) {
   if (capture->count == capture->capacity) {
@@ -296,7 +296,9 @@ static size_t file_use_insert_offset(const char *text, size_t length, unsigned *
       at = next;
       continue;
     }
-    if (trim + 7 <= nl && !memcmp(text + trim, "#target", 7)) {
+    if ((trim + 7 <= nl && !memcmp(text + trim, "#target", 7)) ||
+        (trim + 4 <= nl && !memcmp(text + trim, "#raw", 4)) ||
+        (trim + 14 <= nl && !memcmp(text + trim, "#no_race_check", 14))) {
       after_header = next;
       at = next;
       continue;
@@ -1096,7 +1098,7 @@ void dyn_syntax_hint(const char *text, size_t length, size_t start, const char *
 }
 /* The brace last reported as unclosed, so the end of file that follows
    does not report it again. */
-static _Thread_local struct {
+static DYN_THREAD_LOCAL struct {
   const DynSource *source;
   const char *text;
   size_t length;

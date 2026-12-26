@@ -45,6 +45,7 @@ b = sibling('bare-ssa')
 calls = sibling('bare-ssa-calls')
 
 SOURCE = r'''
+#raw
 use "std/console"
 struct Inner { x:u32,y:u64 }
 struct Outer { pre:u32,inner:Inner,post:u32 }

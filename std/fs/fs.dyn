@@ -63,57 +63,6 @@ fn already_exists(code: isize) bool {
   }
 }
 
-// Zero-allocation thread-local last-error context for filesystem operations.
-struct LastErrorSlot {
-  subject_buf: [256]u8,
-  subject_len: usize,
-  op: str,
-  err: io.IoErr,
-  code: isize,
-  has_error: bool,
-}
-
-fs_last_error: LastErrorSlot
-
-fn record_error(op: str, subject: str, err: io.IoErr, code: isize) {
-  n := subject.len
-  if n > fs_last_error.subject_buf.len {
-    n = fs_last_error.subject_buf.len
-  }
-  if n > 0 {
-    _ = slice.copy(fs_last_error.subject_buf[..n], #cast([]const u8, subject)[..n])
-  }
-  fs_last_error.subject_len = n
-  fs_last_error.op = op
-  fs_last_error.err = err
-  fs_last_error.code = code
-  fs_last_error.has_error = true
-}
-
-// Returns rich context for the most recent failed fs operation on this thread.
-pub fn last_error() io.ErrorContext {
-  if !fs_last_error.has_error { return io.ErrorContext{} }
-  subject := ""
-  if fs_last_error.subject_len > 0 {
-    subject = #cast(str, fs_last_error.subject_buf[..fs_last_error.subject_len])
-  }
-  return io.ErrorContext{
-    err: fs_last_error.err,
-    op: fs_last_error.op,
-    subject: subject,
-    code: fs_last_error.code,
-    detail: "",
-  }
-}
-
-// Clears the thread-local last-error context.
-pub fn clear_last_error() {
-  fs_last_error.subject_len = 0
-  fs_last_error.op = ""
-  fs_last_error.code = 0
-  fs_last_error.has_error = false
-}
-
 // A File for handle, a native result opened from path.
 fn opened_handle(path: str, handle: isize) File!io.IoErr {
   if handle < 0 { fail native_err(handle) }
@@ -201,18 +150,15 @@ pub fn write(file: *File, source: []const u8) !io.IoErr {
 // Streams over a File, for code that takes io.Reader or io.Writer. The
 // adapter borrows the File itself: keep it alive and unmoved until I/O
 // completes.
-fn stream_read(data: rawptr, destination: []u8) usize!io.IoErr {
-  return try read(#cast(*File, data), destination)
-}
-fn stream_write(data: rawptr, source: []const u8) usize!io.IoErr {
-  try write(#cast(*File, data), source)
+fn stream_write(file: *File, source: []const u8) usize!io.IoErr {
+  try write(file, source)
   return source.len
 }
 pub fn reader(file: *File) io.Reader {
-  return io.Reader{ data: file, read: stream_read }
+  return io.reader(file, read)
 }
 pub fn writer(file: *File) io.Writer {
-  return io.Writer{ data: file, write: stream_write }
+  return io.writer(file, stream_write)
 }
 
 // Origin constants for seek.
@@ -235,38 +181,10 @@ pub fn sync(file: *File) !io.IoErr {
   try check(native_sync(file.descriptor))
 }
 
-// A read-only view of the whole file, owned by the caller until unmap. The
-// bytes reflect the file when mapped; another writer may change them later.
-// Truncating the file while mapped can fault on access. The file position is
-// unchanged, and the file may be closed while the mapping stays valid. A
-// zero-length file maps to an empty view without a native mapping.
-pub fn map(file: *const File) []const u8!io.IoErr {
-  try usable(file)
-  empty: []const u8
-  info := try file_metadata(file)
-  if !is_file(info) { fail .InvalidInput }
-  if info.size == 0 { return empty }
-  if info.size > #max(usize) { fail .Capacity }
-  size := #cast(usize, info.size)
-  address := native_map(file.descriptor, size)
-  if address >= -4095 && address < 0 { fail native_err(address) }
-  start := #cast(*const u8, #cast(usize, address))
-  return #slice(start, size)
-}
-// Releases a mapping and empties it. Unmapping an empty view does nothing.
-pub fn unmap(mapping: *[]const u8) {
-  view := mapping.*
-  if view.len != 0 {
-    _ = native_unmap(#cast(usize, &view[0]), view.len)
-  }
-  empty: []const u8
-  mapping.* = empty
-}
-
 // Reads one complete file into the active region, bounded by maximum.
 pub fn read_all(path: str, maximum: usize) []u8!io.IoErr in region {
   file := open(path) catch err {
-    code := fs_last_error.code
+    code := last_error_code()
     record_error("fs.read_all", path, err, code)
     fail err
   }
@@ -405,7 +323,7 @@ pub fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out {
 // write_atomic, or create, write and sync, when the write must be durable.
 pub fn write_all(path: str, source: []const u8) !io.IoErr {
   file := create(path) catch err {
-    code := fs_last_error.code
+    code := last_error_code()
     record_error("fs.write_all", path, err, code)
     fail err
   }
@@ -517,7 +435,7 @@ pub fn make_directory_all(path: str) !io.IoErr {
       i += 1
     }
     make_directory(path[..i]) catch err {
-      code := fs_last_error.code
+      code := last_error_code()
       record_error("fs.make_directory_all", path[..i], err, code)
       fail err
     }

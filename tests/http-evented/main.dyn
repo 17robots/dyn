@@ -1,3 +1,4 @@
+#raw
 // Evented HTTP server under a deliberately small configuration so tests reach
 // buffer limits, synchronous large flushes and idle timeouts. Prints "port N"
 // once listening on 127.0.0.1; POST /quit stops it. With argument "shared",

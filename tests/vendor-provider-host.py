@@ -73,7 +73,8 @@ for dyn, (native, fields) in LAYOUTS.items():
     for field in fields:
         C += f'printf("{dyn}.{field} %zu\\n", offsetof({native}, {field}));\n'
 C += '}\n'
-SOURCE = r'''use ts "vendor/tree_sitter"
+SOURCE = r'''#raw
+use ts "vendor/tree_sitter"
 use "core/bytes"
 use "std/console"
 extern fn grammar "tree_sitter_dyn"() ts.Language

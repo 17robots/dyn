@@ -1,0 +1,8 @@
+#target(os: android)
+use io "core/io"
+
+// Android's bionic app seccomp filter blocks openat2; use root.dyn's portable
+// directory walk and O_NOFOLLOW open instead.
+fn native_open_in_root(_root: Root, _name: str, _out: *File) bool!io.IoErr {
+  return false
+}

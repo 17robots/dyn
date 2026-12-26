@@ -1,0 +1,99 @@
+#raw
+#target(kernel: linux)
+#no_race_check
+
+use "std/os/linux/sys"
+
+const SysLandlockCreateRuleset: u64 = 444
+const SysLandlockAddRule: u64 = 445
+const SysLandlockRestrictSelf: u64 = 446
+
+const PrSetNoNewPrivs: u64 = 38
+const LandlockRulePathBeneath: u64 = 1
+
+const AtFdCwd: u64 = #wrapping(#cast(u64, -100))
+const OPath: u64 = 0x200000
+const OCloexec: u64 = 0x80000
+
+// Landlock ABI v1 filesystem access rights (Linux 5.13+).
+const AccessFsExecute: u64 = 1 << 0
+const AccessFsWriteFile: u64 = 1 << 1
+const AccessFsReadFile: u64 = 1 << 2
+const AccessFsReadDir: u64 = 1 << 3
+const AccessFsRemoveDir: u64 = 1 << 4
+const AccessFsRemoveFile: u64 = 1 << 5
+const AccessFsMakeChar: u64 = 1 << 6
+const AccessFsMakeDir: u64 = 1 << 7
+const AccessFsMakeReg: u64 = 1 << 8
+const AccessFsMakeSock: u64 = 1 << 9
+const AccessFsMakeFifo: u64 = 1 << 10
+const AccessFsMakeBlock: u64 = 1 << 11
+const AccessFsMakeSym: u64 = 1 << 12
+
+const AccessRead: u64 = AccessFsReadFile | AccessFsReadDir
+const AccessWrite: u64 = AccessRead | AccessFsWriteFile | AccessFsRemoveDir |
+  AccessFsRemoveFile | AccessFsMakeDir | AccessFsMakeReg | AccessFsMakeSym
+const AccessAllV1: u64 = AccessFsExecute | AccessFsWriteFile | AccessFsReadFile |
+  AccessFsReadDir | AccessFsRemoveDir | AccessFsRemoveFile | AccessFsMakeChar |
+  AccessFsMakeDir | AccessFsMakeReg | AccessFsMakeSock | AccessFsMakeFifo |
+  AccessFsMakeBlock | AccessFsMakeSym
+
+struct LandlockRulesetAttr {
+  handled_access_fs: u64,
+}
+
+packed struct LandlockPathBeneathAttr {
+  allowed_access: u64,
+  parent_fd: i32,
+}
+
+fn add_path_rule(ruleset_fd: i32, path: str, rights: u64) !Err {
+  if path.len == 0 || path.len >= 4095 { fail Err.InvalidPath }
+  buf: [4096]u8
+  for i in 0..path.len {
+    if path[i] == 0 { fail Err.InvalidPath }
+    buf[i] = path[i]
+  }
+  buf[path.len] = 0
+  fd := sys.syscall4(sys.Openat, AtFdCwd, #cast(usize, &buf[0]), OPath | OCloexec, 0)
+  if fd < 0 { fail Err.InvalidPath }
+  defer { _ = sys.syscall1(sys.Close, #cast(u64, fd)) }
+
+  rule := LandlockPathBeneathAttr{
+    allowed_access: rights,
+    parent_fd: #cast(i32, fd),
+  }
+  rc := sys.syscall4(
+    SysLandlockAddRule,
+    #cast(u64, ruleset_fd),
+    LandlockRulePathBeneath,
+    #cast(usize, &rule),
+    0,
+  )
+  if rc < 0 { fail Err.Failed }
+}
+
+fn native_lockdown(policy: Policy) !Err {
+  attr := LandlockRulesetAttr{ handled_access_fs: AccessAllV1 }
+  ruleset := sys.syscall3(SysLandlockCreateRuleset, #cast(usize, &attr), #sizeof(LandlockRulesetAttr), 0)
+  if ruleset < 0 {
+    // ENOSYS (-38) or EOPNOTSUPP (-95) when kernel lacks Landlock
+    if ruleset == -38 || ruleset == -95 { fail Err.Unsupported }
+    fail Err.Failed
+  }
+  rfd := #cast(i32, ruleset)
+  defer { _ = sys.syscall1(sys.Close, #cast(u64, rfd)) }
+
+  for p in policy.read {
+    try add_path_rule(rfd, p, AccessRead)
+  }
+  for p in policy.write {
+    try add_path_rule(rfd, p, AccessWrite)
+  }
+
+  pr := sys.syscall5(sys.Prctl, PrSetNoNewPrivs, 1, 0, 0, 0)
+  if pr < 0 { fail Err.PermissionDenied }
+
+  rc := sys.syscall2(SysLandlockRestrictSelf, #cast(u64, rfd), 0)
+  if rc < 0 { fail Err.Failed }
+}

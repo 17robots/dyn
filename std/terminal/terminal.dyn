@@ -207,54 +207,6 @@ pub fn suspend(session: *Session) !io.IoErr {
 // something installs after enter (a debug program reinstalls its
 // memory-fault handler whenever a thread starts). Restoring is best effort: a write to a terminal that no longer
 // accepts output is dropped.
-pub fn crash_restore() {
-  if !crash_take() { return }
-  if crash_length > 0 {
-    _ = write_some(crash_target.output, crash_sequence[..crash_length]) catch 0
-  }
-  session_restore(&crash_target) catch {}
-}
-
-// The session crash_restore restores. Each platform keeps two flags: claimed
-// from enter to leave (crash_claim, crash_release), and armed once
-// crash_target and crash_sequence are written, until the first restore takes
-// it (crash_set_armed, crash_take).
-crash_target: Session
-crash_sequence: [64]u8
-crash_length: usize
-panic_previous: fn(*const u8, u64)
-
-fn crash_panic(message: *const u8, length: u64) {
-  crash_restore()
-  previous := panic_previous
-  if previous != nil {
-    previous(message, length)
-  }
-}
-
-fn crash_arm(session: *const Session) {
-  crash_set_armed(false)
-  crash_target = session.*
-  crash_length = leave_sequence(session.modes, crash_sequence[..])
-  crash_set_armed(true)
-  panic_previous = swap_panic_hook(crash_panic)
-  crash_install()
-}
-
-// Undoes crash_arm when modes asked for it. A panic hook that replaced the
-// session's stays.
-fn crash_disarm(modes: Modes) {
-  if !modes.crash_restore { return }
-  crash_uninstall()
-  current := swap_panic_hook(panic_previous)
-  if #cast(usize, #cast(rawptr, current)) != #cast(usize, #cast(rawptr, crash_panic)) {
-    _ = swap_panic_hook(current)
-  }
-  panic_previous = nil
-  crash_set_armed(false)
-  crash_release()
-}
-
 fn append(storage: []u8, used: usize, text: []const u8) usize {
   for byte, i in text {
     storage[used + i] = byte

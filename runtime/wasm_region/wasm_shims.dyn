@@ -1,3 +1,4 @@
+#raw
 // Minimal Wasm32 runtime shims for freestanding region.dyn (browser & WASI).
 extern fn dyn_panic "dyn_panic"(data: *const u8, size: usize)
 extern fn dyn_wasm_grow_pages "dyn_wasm_grow_pages"(pages: usize) usize

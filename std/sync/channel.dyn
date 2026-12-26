@@ -1,3 +1,4 @@
+#raw
 #target(pointer_bits: 64)
 
 // Why a channel call did not move a value: the channel was closed (and, for

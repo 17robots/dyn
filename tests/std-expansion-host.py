@@ -111,7 +111,12 @@ font = fixture('font-results.py')
 for long_loca, cmap12 in ((False, False), (True, True)):
     data, _ = font['fixture'](long_loca, cmap12)
     declaration = 'data: [' + str(len(data)) + ']u8 = [' + ','.join(map(str, data)) + ']\n'
-    cases.append(('font-' + ('long' if long_loca else 'short'), declaration + font['SOURCE']))
+    font_src = font['SOURCE']
+    if font_src.startswith('#raw\n'):
+        font_src = '#raw\n' + declaration + font_src[len('#raw\n'):]
+    else:
+        font_src = declaration + font_src
+    cases.append(('font-' + ('long' if long_loca else 'short'), font_src))
 cases.append(('bmp-tga-gif-jpeg-toml', FORMATS))
 
 for script in ('ui-box-edit.py', 'ui-box-extras.py', 'ui-box-cache.py', 'ui-box-ime.py', 'text-edit-results.py', 'ui-box-correction.py'):
@@ -122,7 +127,12 @@ system_bold = system['face']('Test 😀', 'Bold Italic', 700, True, True)
 system_invalid = system['face'](b'\xd8\x00\x00A')
 declarations = ''.join(f'{name}: [{len(data)}]u8 = [{",".join(map(str, data))}]\n'
                        for name, data in [('regular_data', system_regular), ('bold_data', system_bold), ('invalid_data', system_invalid)])
-cases.append(('font-system-metadata', declarations + system['SOURCE']))
+sys_src = system['SOURCE']
+if sys_src.startswith('#raw\n'):
+    sys_src = '#raw\n' + declarations + sys_src[len('#raw\n'):]
+else:
+    sys_src = declarations + sys_src
+cases.append(('font-system-metadata', sys_src))
 cases.append(('font-system-scan', system['SCAN_SOURCE'].replace('FONT_DIRECTORY', 'fonts')))
 
 with tempfile.TemporaryDirectory(prefix='dyn-expansion-host-') as directory:

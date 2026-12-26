@@ -1,3 +1,4 @@
+#raw
 use "core/observe"
 use slots "core/container/slot_map"
 struct Record { generation: u32, name: []const u8 }

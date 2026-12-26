@@ -29,8 +29,9 @@ void dyn_cli_help(const char *command) {
     if (!strcmp(command, "vet")) {
       puts("Usage: dyn vet [options] <directory|file.dyn>\n\n"
            "Check a module (including *_test.dyn) and report suspicious code.\n"
-           "Options: --raw  --strict  --target <t>  --diagnostics json  --quiet\n\n"
+           "Options: --raw  --caps  --strict  --target <t>  --diagnostics json  --quiet\n\n"
            "--raw also lists raw code: #slice, pointer casts, untagged union fields.\n"
+           "--caps prints the capability summary (fs, net, process, env, ffi, raw) of every dependency in deps/.\n"
            "--strict is --raw: every finding fails.");
       return;
     }
@@ -62,7 +63,7 @@ void dyn_cli_help(const char *command) {
     if (!strcmp(command, "test") || !strcmp(command, "bench") || !strcmp(command, "fuzz")) {
       printf("Usage: dyn %s [options] [directory]\n\n"
              "Discover and run %s_* functions (including *_test.dyn).\n"
-             "Options: --filter <substring>  --iterations <count>  --budget <file>  --watch  --update  --release  --check-memory  --race  --strict\n",
+             "Options: --filter <substring>  --iterations <count>  --seed <n>  --budget <file>  --watch  --update  --release  --check-memory  --race  --strict\n",
              command, command);
       return;
     }
@@ -97,7 +98,8 @@ void dyn_cli_help(const char *command) {
     if (!strcmp(command, "sandbox")) {
       puts("Usage: dyn sandbox [options] <file.dyn>\n\n"
            "Compile and run a Dyn source file in a Linux Bubblewrap + libseccomp sandbox (fail-closed).\n"
-           "Options: --read <dir>  --write <dir>  --dyn <path>  --sdk <dir>  --runtimes <dir>");
+           "Options: --read <dir>  --write <dir>  --net  --env <NAME>  --run <bin>\n"
+           "         --max-mem <MB>  --max-time <sec>  --dyn <path>  --sdk <dir>  --runtimes <dir>");
       return;
     }
   }
@@ -134,6 +136,7 @@ void dyn_cli_help(const char *command) {
       "  --no-float  (reject float code; generated code uses no FP or SIMD registers)\n"
       "  --filter <substring>  (filter tests/benchmarks/fuzz targets by name)\n"
       "  --iterations <count>  (iteration count for dyn bench / dyn fuzz)\n"
+      "  --seed <u64>  (deterministic seed for dyn test / dyn fuzz; sets DYN_SEED)\n"
       "  --budget <file>  (dyn bench: enforce per-op allocs/bytes regression budget; pair with --update to record)\n"
       "  --sample-profile <text profile>  (release builds only)\n"
       "  --profile-generate <file>  (release: the program writes its branch and call counts to file when main returns)\n"
@@ -214,7 +217,7 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       o->command = "help";
       return 0;
     }
-    if (strcmp(a, "-o") == 0 || strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--targets") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--profile-generate") == 0 || strcmp(a, "--profile-use") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0 || strcmp(a, "--budget") == 0 || strcmp(a, "--board") == 0 || strcmp(a, "--runtime") == 0 || strcmp(a, "--linker-script") == 0 || strcmp(a, "--search") == 0 || strcmp(a, "--symbol") == 0 || strcmp(a, "--callers") == 0 || strcmp(a, "--file") == 0) {
+    if (strcmp(a, "-o") == 0 || strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--targets") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--profile-generate") == 0 || strcmp(a, "--profile-use") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0 || strcmp(a, "--seed") == 0 || strcmp(a, "--budget") == 0 || strcmp(a, "--board") == 0 || strcmp(a, "--runtime") == 0 || strcmp(a, "--linker-script") == 0 || strcmp(a, "--search") == 0 || strcmp(a, "--symbol") == 0 || strcmp(a, "--callers") == 0 || strcmp(a, "--file") == 0) {
       if (++i >= argc) {
         fprintf(stderr, "error: %s requires a value\n", a);
         return 2;
@@ -245,6 +248,15 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
           fprintf(stderr, "error: --iterations requires a positive integer\n"); return 2;
         }
         o->iterations = value;
+      } else if (strcmp(a, "--seed") == 0) {
+        char *end = NULL;
+        errno = 0;
+        unsigned long long value = strtoull(argv[i], &end, 0);
+        if (errno || argv[i][0] < '0' || argv[i][0] > '9' || *end) {
+          fprintf(stderr, "error: --seed requires an unsigned integer\n"); return 2;
+        }
+        o->seed = value;
+        o->has_seed = true;
       }
       else if (strcmp(a, "--cpu") == 0) {
         if (strcmp(argv[i], "generic") && strcmp(argv[i], "native")) {
@@ -335,6 +347,8 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       return 2;
     } else if (strcmp(a, "--raw") == 0)
       o->vet_raw = true;
+    else if (strcmp(a, "--caps") == 0)
+      o->vet_caps = true;
     else if (strcmp(a, "--strict") == 0)
       o->strict = true;
     else if (strcmp(a, "--quiet") == 0)
@@ -435,6 +449,10 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
      two still behave the same; --no-check-overflow opts out, and
      #wrapping(...) marks arithmetic that wraps on purpose. */
   o->optimization.check_overflow = !o->no_check_overflow;
+  if (o->optimization.fp_contract && !o->release) {
+    fprintf(stderr, "error: --fp-contract=fast requires --release (use #fma(...) for explicit fused multiply-add in debug and release alike)\n");
+    return 2;
+  }
   if (o->docs_json && strcmp(o->command, "docs")) {
     fprintf(stderr, "error: --json is only supported by docs\n");
     return 2;

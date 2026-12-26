@@ -24,7 +24,8 @@ libc = Path(libc_query).resolve()
 if libc_query == 'libc.so.6' or not libc.is_file():
     raise RuntimeError('C compiler did not resolve libc.so.6: ' + libc_query)
 
-HELPERS = r'''use dl "std/dynlib"
+HELPERS = r'''#raw
+use dl "std/dynlib"
 use io "core/io"
 #link("c")
 // The kinds of failure these fixtures meet; Ok when a call worked.

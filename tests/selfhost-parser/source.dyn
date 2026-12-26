@@ -44,6 +44,7 @@ const SrcAlign: u16 = 1042
 const SrcRegion: u16 = 1043
 const SrcIn: u16 = 1044
 const SrcRegionClause: u16 = 1045
+const SrcRaw: u16 = 1046
 
 fn src_end(p: *const Parser, id: u32, fallback: u32) u32 {
   if id == None { return fallback }
@@ -1439,6 +1440,12 @@ fn src_declaration(p: *Parser) u32 {
     end := p.token.end
     lex(p)
     return add_node(p, SrcNoRaceCheck, start, end, None)
+  }
+  if token_is(p, "#raw") {
+    start := p.token.start
+    end := p.token.end
+    lex(p)
+    return add_node(p, SrcRaw, start, end, None)
   }
   if token_is(p, "#target") || token_is(p, "#link") { return src_directive(p) }
   start := p.token.start

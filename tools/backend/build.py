@@ -10,7 +10,7 @@ BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
 BUILD.mkdir(parents=True, exist_ok=True)
 sources = ['frontend.c', 'ast.c', 'ast_compact.c', 'ast_compact_declarations.c',
            'asm.c', 'asm_rv.c', 'asm_a64.c', 'asm_x86.c', 'asm_t32.c', 'asm_file.c',
-           'sema.c', 'sema_errors.c', 'sema_regions.c', 'sema_maps.c', 'sema_parallel.c', 'sema_ties.c', 'sema_globals.c', 'source.c', 'prelude_data.c',
+           'sema.c', 'sema_ctfe.c', 'sema_errors.c', 'sema_regions.c', 'sema_maps.c', 'sema_parallel.c', 'sema_ties.c', 'sema_globals.c', 'source.c', 'prelude_data.c',
            'source_tree.c', 'diagnostic.c', 'target.c', 'pool.c', 'ir.c', 'ir_reachability.c', 'parser.c', 'parser_source.c', 'snapshot.c']
 backend_dir = ROOT / 'src/backend'
 backend_sources = sorted(

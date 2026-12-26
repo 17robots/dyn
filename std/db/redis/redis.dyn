@@ -7,7 +7,7 @@ use parse "core/parse"
 use slice "core/slice"
 use net "std/net"
 use socket "std/net/socket"
-use tls13 "std/net/tls13"
+use tls13 "std/net/tls"
 
 pub enum RespKind {
   SimpleString,

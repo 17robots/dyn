@@ -1,3 +1,4 @@
+#raw
 #target(kernel: linux)
 #link("c")
 // Shared-library filename suffix on Linux.

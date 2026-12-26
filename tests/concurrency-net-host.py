@@ -8,7 +8,8 @@ import sys
 import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build'/('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve())
-SOURCE = r'''use "std/net"
+SOURCE = r'''#raw
+use "std/net"
 use "std/net/socket"
 use "std/thread"
 use "core/bytes"
@@ -35,7 +36,7 @@ fn receive_would_block(udp: isize, buffer: []u8, address: []u8, length: *u32) bo
 }
 // Whether a spawn with too small a stack fails with InvalidInput.
 fn short_stack_rejected(stack: []u8) bool in region {
-  _ = thread.spawn(worker, nil, thread.SpawnOptions{ stack: stack }) catch err {
+  _ = thread.spawn_raw(#cast(fn(rawptr), worker), nil, thread.SpawnOptions{ stack: stack }) catch err {
     case err {
       .InvalidInput => { return true }
       _ => { return false }
@@ -58,7 +59,7 @@ fn main() {
   if local.length != 16 { #panic("local address") }
   port := (#cast(u16, local.bytes[2]) << 8) | #cast(u16, local.bytes[3])
   if port == 0 { #panic("ephemeral port") }
-  active:=thread.spawn(worker, &shared, thread.SpawnOptions{ stack: stack[..] }) catch { #panic("unexpected failure") }
+  active:=thread.spawn_raw(#cast(fn(rawptr), worker), &shared, thread.SpawnOptions{ stack: stack[..] }) catch { #panic("unexpected failure") }
   if active==nil || thread.id(active)==0 { #panic("active ownership") }
   atomic.store_u32(&shared.ready, 1, atomic.SeqCst)
   address = socket.ipv4(127, 0, 0, 1, port)

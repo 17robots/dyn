@@ -135,6 +135,8 @@ static const DynBuiltin dyn_builtins[] = {
    "Declares a native library required when this source file is included."},
   {"#no_race_check", DYN_BUILTIN_DIRECTIVE, "#no_race_check", "#no_race_check",
    "Opts this file out of --race read/write instrumentation for low-level synchronization or OS code."},
+  {"#raw", DYN_BUILTIN_DIRECTIVE, "#raw", "#raw",
+   "Opts this file into raw memory and FFI operations (pointer #cast, #slice, untagged union fields, extern, #link, #asm)."},
 };
 
 #endif

@@ -1,3 +1,4 @@
+#raw
 #target(kernel: wasi)
 #no_race_check
 use io "core/io"

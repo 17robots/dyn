@@ -1,3 +1,4 @@
+#raw
 // Shared SDL-owned surface/texture lifecycle for image and font providers.
 pub type Surface = rawptr
 pub type Texture = rawptr

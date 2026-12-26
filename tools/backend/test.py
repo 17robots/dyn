@@ -19,7 +19,7 @@ BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
 DYN = Path(os.environ.get('DYN', BUILD / 'dyn-release')).resolve()
 BACKEND = BUILD / 'scalar-backend'
 CC = shlex.split(os.environ.get('CC', 'cc'))
-SOURCE = '''
+SOURCE = '''#raw
 pub fn constant() u64 { return 18446744073709551615 }
 pub fn minimum() i64 { return -9223372036854775808 }
 pub fn identity(a: u64) u64 { return a }
@@ -1141,7 +1141,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-scalar-backend-') as directory:
                 assert configure(lib,name,u64,1)(arg)==want,(mode,name);count+=1
         foreign_root=root/'foreign-abi';foreign_root.mkdir(exist_ok=True)
         foreign_source=foreign_root/'main.dyn'
-        foreign_source.write_text("""
+        foreign_source.write_text("""#raw
 struct Pair { value:i64,real:f64 }
 struct Big { a:u64,b:u64,c:u64 }
 packed struct Packed { tag:u8,value:i64 }
@@ -1567,7 +1567,7 @@ raise AssertionError('overflow returned normally')
         'indirect-aggregate-limit': 'pub fn fail(f:fn([513]u8) u64,x:[513]u8) u64 { return f(x) }',
         # The globals are used: an unused internal global is dropped before emission.
         'global-aggregate-limit': 'stored:[536870912]u64 pub fn fail() u64 { return stored[0] }',
-        'global-symbol-collision': 'stored:u64 extern fn alias "stored"() u64 pub fn fail() u64 { stored = 1\nreturn alias() }',
+        'global-symbol-collision': '#raw\nstored:u64 extern fn alias "stored"() u64 pub fn fail() u64 { stored = 1\nreturn alias() }',
         'parameter-limit': 'pub fn fail('+','.join(f'a{i}:u64' for i in range(513))+') u64 { return a512 }',
         'reserved-runtime': 'pub fn dyn_panic(a: u64) u64 { return a }',
         'signed-count': 'pub fn fail(a: i64, b: i64) i64 { return a << b }',

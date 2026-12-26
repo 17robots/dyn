@@ -34,7 +34,7 @@ All of this documentation (plus 207 generated API & Vendor reference pages) is p
 
 - [Standard library](guide/std.md): `core/` vs `heap/` vs `std/` conventions and task table
 - [Std index](guide/std-index.md): every public declaration in one searchable list
-- [TLS](guide/tls.md): pure-Dyn `std/net/tls13` vs OpenSSL `std/net/tls`
+- [TLS](guide/tls.md): pure-Dyn `std/net/tls` (TLS 1.3) vs OpenSSL `vendor/openssl/tls`
 - [SQLite](guide/sqlite.md): embedded SQL via `vendor/sqlite` (for Postgres & Redis, see `std/db/`)
 - [Constant-time crypto](guide/constant-time.md): constant-time primitives and verification
 

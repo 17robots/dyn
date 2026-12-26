@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Independent search oracles, arena retention and release optimization controls."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os, random, subprocess, tempfile, platform, shutil
 from pathlib import Path
 DYN = str(Path(os.environ.get('DYN', './build/dyn-release.exe' if os.name == 'nt' else './build/dyn-release')).resolve())
@@ -10,7 +12,8 @@ def run(*args, ok=True, **kwargs):
 with tempfile.TemporaryDirectory(prefix='dyn-performance-') as directory:
     root = Path(directory); src=root/'src'; src.mkdir()
     body=['use bytes "core/bytes"', 'use search "core/bytes/search"', 'use t "std/testing"',
-          '''use chain "core/container/chain"
+          '''#raw
+use chain "core/container/chain"
 use hash "core/hash"
 use io "core/io"
 use bufio "core/bufio"
@@ -124,7 +127,7 @@ fn main() {''']
   t.expect(summarize_fails(invalid[..]) && invalid[0] == 5, "invalid sample atomic")
 }
 ''']
-    (src/'main.dyn').write_text('\n'.join(body))
+    (src/'main.dyn').write_text(_with_raw('\n'.join(body)))
     # Validate portable helpers on every supported native OS, even on Linux CI.
     # Linux temporary-directory helpers must not leak unavailable fs declarations.
     for target in ('x86_64-linux', 'aarch64-macos', 'x86_64-windows'):
@@ -135,7 +138,7 @@ fn main() {''']
         run(output)
     if platform.system() == 'Linux':
         # Target isolation must preserve the existing Linux temporary helpers.
-        (src/'main.dyn').write_text('''use t "std/testing"
+        (src/'main.dyn').write_text(_with_raw('''use t "std/testing"
 use fs "std/fs"
 use io "core/io"
 use "std/console"
@@ -149,12 +152,12 @@ fn main() {
     t.expect(!created.active, "remove temporary directory")
   }
 }
-''')
+'''))
         for flags in ([], ['--release']):
             run(DYN, 'build', src, '--output', output, *flags)
             run(output)
     # Small fixture exercises cache identities, actual native attributes, and diagnostics.
-    (src/'main.dyn').write_text('fn add(x: i64) i64 { return x + 1 }\nfn main() { if add(4) != 5 { #panic("bad") } }\n')
+    (src/'main.dyn').write_text(_with_raw('fn add(x: i64) i64 { return x + 1 }\nfn main() { if add(4) != 5 { #panic("bad") } }\n'))
     env=dict(os.environ,DYN_CACHE_DIR=str(root/'cache'))
     def build(*flags): return run(DYN,'build',src,'--release','--output',output,*flags,env=env)
     build(); assert 'cached' in build().stdout
@@ -167,7 +170,7 @@ fn main() {
         run(DYN,'build',src,'--release',*args,ok=False)
     run(DYN,'build',src,'--opt-level','3',ok=False)
     if platform.system()=='Linux' and platform.machine()=='x86_64':
-        (src/'main.dyn').write_text('use "std/console"\nfn main() {\n state: u64 = 1729\n for i in 0..1000 {\n state = (state * 48271) % 2147483647\n }\n console.println("{}", state)\n}\n')
+        (src/'main.dyn').write_text(_with_raw('use "std/console"\nfn main() {\n state: u64 = 1729\n for i in 0..1000 {\n state = (state * 48271) % 2147483647\n }\n console.println("{}", state)\n}\n'))
         profile=root/'sample.prof'; profile.write_text('main:10000:1\n'+''.join(f' {i}: 1000\n' for i in range(1,7)))
         profiled=build('--sample-profile',profile,'--opt-remarks'); run(output)
         assert 'samples from profile' in profiled.stdout + profiled.stderr, profiled.stdout + profiled.stderr

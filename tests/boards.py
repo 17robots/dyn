@@ -381,7 +381,7 @@ SECTIONS
         # No main and an assembly entry: initialization would never run.
         nomain = work / 'nomain'
         nomain.mkdir()
-        (nomain / 'main.dyn').write_text('total: u64 = f()\n\nfn f() u64 {\n  return 3\n}\n\n'
+        (nomain / 'main.dyn').write_text('#raw\ntotal: u64 = f()\n\nfn f() u64 {\n  return 3\n}\n\n'
                                          'export fn go "go"() u64 {\n  return total\n}\n')
         result = run(DYN, 'build', nomain, '--board', ROOT / 'boards/qemu-virt-riscv64.dcf', '--runtime', 'none',
                      '--link', work / 'start0.o', '--quiet', '--no-cache', '--output', work / 'nomain.elf')
@@ -389,9 +389,9 @@ SECTIONS
                in result.stdout, result.stdout)
     hook = work / 'hook'
     hook.mkdir()
-    (hook / 'main.dyn').write_text('export fn x "dyn_hook_consol"() {\n}\n\nfn main() {\n}\n')
+    (hook / 'main.dyn').write_text('#raw\nexport fn x "dyn_hook_consol"() {\n}\n\nfn main() {\n}\n')
     result = run(DYN, 'build', hook, '--target', 'riscv64-none', '--quiet', '--no-cache', '--output', work / 'hook.elf')
-    expect('main.dyn:1:14: error: unknown runtime hook; the hooks are dyn_hook_console_write, dyn_hook_exit, '
+    expect('main.dyn:2:14: error: unknown runtime hook; the hooks are dyn_hook_console_write, dyn_hook_exit, '
            'dyn_hook_panic, dyn_hook_trap, dyn_hook_interrupt and dyn_hook_hart_start' in result.stdout, result.stdout)
 
 if failures:

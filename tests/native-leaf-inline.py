@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Loop leaf inlining preserves captures, target addresses and runtime checks."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import re
@@ -22,7 +24,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-leaf-inline-') as directory:
     root = Path(directory)
     module = root / 'module'
     module.mkdir()
-    (module / 'main.dyn').write_text('''
+    (module / 'main.dyn').write_text(_with_raw('''
 struct Pair { x: i64, y: i64 }
 state: i64 = 0
 fn next() i64 { state += 1
@@ -49,7 +51,7 @@ fn main() {
   for i in 0..1 { pointer.* = identity(change(&pointer, &other)) }
   if old != 7 || other != 2 || pointer != &other { #panic("target evaluation order") }
 }
-''')
+'''))
     literal_sizes = []
     for level in (1, 2, 3):
         output = root / f'leaf-{level}'
@@ -74,7 +76,7 @@ fn main() {
             assert count and int(count.group(1)) >= 2, result.stderr
     if literal_sizes:
         assert len(literal_sizes) == 2 and literal_sizes[1] <= literal_sizes[0], literal_sizes
-    (module / 'main.dyn').write_text('''
+    (module / 'main.dyn').write_text(_with_raw('''
 use "std/console"
 use "core/panic"
 fn add(a: i8, b: i8) i8 { return a / b }
@@ -84,7 +86,7 @@ fn main() {
   for i in 0..1 { value := add(127, 0)
   _ = value }
 }
-''')
+'''))
     for level in (2, 3):
         output = root / f'overflow-{level}'
         run(DYN, 'build', module, '--release', '--opt-level', level,
@@ -94,13 +96,13 @@ fn main() {
         assert 'divide' in result.stderr, result.stderr
     # Target checks precede both argument checks and checks in the leaf body.
     for pointer, message in (('nil', 'null'), ('#cast(*i64, #cast(usize, 1))', 'align')):
-        (module / 'main.dyn').write_text(f'''
+        (module / 'main.dyn').write_text(_with_raw(f'''
 fn add(a: i64, b: i64) i64 {{ return a + b }}
 fn main() {{
   pointer: *i64 = {pointer}
   for i in 0..1 {{ pointer.* = add(9223372036854775807, 1) }}
 }}
-''')
+'''))
         for level in (1, 2, 3):
             output = root / f'target-check-{message}-{level}'
             run(DYN, 'build', module, '--release', '--opt-level', level,
@@ -111,7 +113,7 @@ fn main() {{
     # Caller and multiple inlined callees can share one check kind without
     # sharing diagnostic origins.
     for failure, origin in ((0, 'leaf_add'), (1, 'leaf_other'), (2, 'main')):
-        (module / 'main.dyn').write_text(f'''
+        (module / 'main.dyn').write_text(_with_raw(f'''
 limit: i64 = 9223372036854775807
 failure: i64 = {failure}
 fn leaf_add(a: i64, b: i64) i64 {{ return a / b }}
@@ -130,7 +132,7 @@ third: i64 = 0
     if a != limit || b != limit || value != limit {{ #panic("unexpected value") }}
   }}
 }}
-''')
+'''))
         expected = f'division by zero (divide.ok) in {origin}\n'
         for level in (1, 2, 3):
             output = root / f'origin-{failure}-{level}'
@@ -159,7 +161,7 @@ return result }
 fn main() { for i in 0..1 { value := leaf_compound(limit)
 _ = value } }
 ''', 'leaf_compound')):
-        (module / 'main.dyn').write_text(source)
+        (module / 'main.dyn').write_text(_with_raw(source))
         expected = f'division by zero (divide.ok) in {origin}\n'
         for level in (1, 2, 3):
             output = root / f'origin-extra-{origin}-{level}'
@@ -169,7 +171,7 @@ _ = value } }
             assert result.stderr == expected, (level, result.stderr, expected)
     # A caller cleanup that itself fails must not inherit the failed callee's
     # origin while emitting the cleanup ladder.
-    (module/'main.dyn').write_text("""
+    (module/'main.dyn').write_text(_with_raw("""
 limit: i64 = 0
 fn leaf_add(a: i64) i64 { return 1 / a }
 fn main() {
@@ -177,7 +179,7 @@ fn main() {
   for i in 0..1 { value := leaf_add(limit)
   _ = value }
 }
-""")
+"""))
     outputs=[]
     for level in (1,2,3):
         output=root/f'cleanup-origin-{level}'

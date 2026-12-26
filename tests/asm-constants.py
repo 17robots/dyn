@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
 DYN = BUILD / 'dyn'
 
-SOURCE = '''use "std/console"
+SOURCE = '''#raw
+use "std/console"
 
 struct Frame {
   regs: [32]u64,

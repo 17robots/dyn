@@ -1,3 +1,4 @@
+#raw
 #target(kernel: darwin)
 #link("System")
 extern fn entropy "getentropy"(destination: *u8, size: usize) i32

@@ -21,7 +21,7 @@ if not Path(DYN).exists():
     DYN = str(Path(ROOT / 'build/dyn-release').resolve())
 ENV = {**os.environ, 'DYN_SDK': str(ROOT)}
 
-MAIN_SRC = r'''
+MAIN_SRC = r'''#raw
 use atomic "core/sync/atomic"
 use fmt "core/fmt"
 use io "core/io"
@@ -200,7 +200,7 @@ fn test_sync() {
     child := sync.cancel_token_child(&tok)
     ctx := CancelWakeCtx{ tok: &tok, delay_ns: 15 * time.Millisecond }
     t0 := time.monotonic_now()
-    th := thread.spawn(cancel_after_delay, &ctx, thread.SpawnOptions{}) catch { #panic("spawn failed") }
+    th := thread.spawn_raw(#cast(fn(rawptr), cancel_after_delay), &ctx, thread.SpawnOptions{}) catch { #panic("spawn failed") }
     sync.wait_cancel(&tok)
     elapsed := time.elapsed(t0, time.monotonic_now())
     thread.join(th) catch { #panic("join failed") }
@@ -213,7 +213,7 @@ fn test_sync() {
     check(!sync.is_cancelled(&tok), "reset_cancel should clear flag")
     ctx2 := CancelWakeCtx{ tok: &tok, delay_ns: 15 * time.Millisecond }
     t1 := time.monotonic_now()
-    th2 := thread.spawn(cancel_after_delay, &ctx2, thread.SpawnOptions{}) catch { #panic("spawn failed") }
+    th2 := thread.spawn_raw(#cast(fn(rawptr), cancel_after_delay), &ctx2, thread.SpawnOptions{}) catch { #panic("spawn failed") }
     woken := sync.wait_cancel_timeout(&tok, 2 * #cast(u64, time.Second))
     elapsed2 := time.elapsed(t1, time.monotonic_now())
     thread.join(th2) catch { #panic("join failed") }
@@ -233,7 +233,7 @@ fn test_sync() {
     wctx := WgWorkerCtx{ wg: &wg, counter: &cnt }
     threads: [4]*thread.Thread
     for i in 0..4 {
-      threads[i] = thread.spawn(wg_worker, &wctx, thread.SpawnOptions{}) catch { #panic("spawn wg") }
+      threads[i] = thread.spawn_raw(#cast(fn(rawptr), wg_worker), &wctx, thread.SpawnOptions{}) catch { #panic("spawn wg") }
     }
     sync.wg_wait(&wg)
     for i in 0..4 {
@@ -260,10 +260,10 @@ fn test_sync() {
     w_ctx := RwCtx{ rw: &rw, shared_a: &shared_a, shared_b: &shared_b, errors: &rw_errs, writer: true }
     r_ctx := RwCtx{ rw: &rw, shared_a: &shared_a, shared_b: &shared_b, errors: &rw_errs, writer: false }
     rw_threads: [4]*thread.Thread
-    rw_threads[0] = thread.spawn(rw_worker, &w_ctx, thread.SpawnOptions{}) catch { #panic("rw w0") }
-    rw_threads[1] = thread.spawn(rw_worker, &w_ctx, thread.SpawnOptions{}) catch { #panic("rw w1") }
-    rw_threads[2] = thread.spawn(rw_worker, &r_ctx, thread.SpawnOptions{}) catch { #panic("rw r0") }
-    rw_threads[3] = thread.spawn(rw_worker, &r_ctx, thread.SpawnOptions{}) catch { #panic("rw r1") }
+    rw_threads[0] = thread.spawn_raw(#cast(fn(rawptr), rw_worker), &w_ctx, thread.SpawnOptions{}) catch { #panic("rw w0") }
+    rw_threads[1] = thread.spawn_raw(#cast(fn(rawptr), rw_worker), &w_ctx, thread.SpawnOptions{}) catch { #panic("rw w1") }
+    rw_threads[2] = thread.spawn_raw(#cast(fn(rawptr), rw_worker), &r_ctx, thread.SpawnOptions{}) catch { #panic("rw r0") }
+    rw_threads[3] = thread.spawn_raw(#cast(fn(rawptr), rw_worker), &r_ctx, thread.SpawnOptions{}) catch { #panic("rw r1") }
     for i in 0..4 {
       thread.join(rw_threads[i]) catch { #panic("rw join") }
     }
@@ -277,7 +277,7 @@ fn test_sync() {
     bctx := BarrierCtx{ b: &bar, leaders: &leaders, phase_counts: &phase_counts }
     b_threads: [4]*thread.Thread
     for i in 0..4 {
-      b_threads[i] = thread.spawn(barrier_worker, &bctx, thread.SpawnOptions{}) catch { #panic("bar spawn") }
+      b_threads[i] = thread.spawn_raw(#cast(fn(rawptr), barrier_worker), &bctx, thread.SpawnOptions{}) catch { #panic("bar spawn") }
     }
     for i in 0..4 {
       thread.join(b_threads[i]) catch { #panic("bar join") }
@@ -289,7 +289,7 @@ fn test_sync() {
     sem := sync.semaphore(0)
     check(!sync.semaphore_acquire_timeout(&sem, 10 * #cast(u64, time.Millisecond)), "sem should time out")
     sctx := SemPostCtx{ sem: &sem, delay_ns: 15 * time.Millisecond }
-    sth := thread.spawn(sem_poster, &sctx, thread.SpawnOptions{}) catch { #panic("sem spawn") }
+    sth := thread.spawn_raw(#cast(fn(rawptr), sem_poster), &sctx, thread.SpawnOptions{}) catch { #panic("sem spawn") }
     check(sync.semaphore_acquire_timeout(&sem, #cast(u64, time.Second)), "sem should acquire after post")
     thread.join(sth) catch { #panic("sem join") }
 
@@ -312,7 +312,7 @@ fn test_sync() {
     // receive_cancel wakes on cancellation.
     ctok := sync.cancel_token()
     cctx := CancelWakeCtx{ tok: &ctok, delay_ns: 15 * time.Millisecond }
-    cth := thread.spawn(cancel_after_delay, &cctx, thread.SpawnOptions{}) catch { #panic("ch cancel spawn") }
+    cth := thread.spawn_raw(#cast(fn(rawptr), cancel_after_delay), &cctx, thread.SpawnOptions{}) catch { #panic("ch cancel spawn") }
     recv_cancelled := recv_cancel_is_interrupted(ch, &ctok)
     thread.join(cth) catch { #panic("ch cancel join") }
     check(recv_cancelled, "receive_cancel should fail Interrupted")
@@ -321,7 +321,7 @@ fn test_sync() {
     sync.send_timeout(ch, 7, 10 * #cast(u64, time.Millisecond)) catch { #panic("refill") }
     stok := sync.cancel_token()
     sctx2 := CancelWakeCtx{ tok: &stok, delay_ns: 15 * time.Millisecond }
-    sth2 := thread.spawn(cancel_after_delay, &sctx2, thread.SpawnOptions{}) catch { #panic("ch send cancel spawn") }
+    sth2 := thread.spawn_raw(#cast(fn(rawptr), cancel_after_delay), &sctx2, thread.SpawnOptions{}) catch { #panic("ch send cancel spawn") }
     send_cancelled := false
     sync.send_cancel(ch, 8, &stok) catch err {
       case err {

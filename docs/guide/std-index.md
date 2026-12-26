@@ -504,7 +504,6 @@ needs an operating system.
 - `struct Fields { value: []const u8, offset: usize, item: []const u8, ended: bool, }`: Field iterator over text split by ASCII whitespace (space, tab, '\r', '\n'): each field is a run of other bytes, and any amount of ...
 - `fn fields(value: []const u8) Fields`: Creates a field iterator over value.
 - `fn next_field(state: *Fields) bool`: Advances to the next field, storing it in state.item and returning true.
-- `fn overlaps(left: []const u8, right: []const u8) bool`: Empty slices never overlap.
 - `fn ascii_is_digit(byte: u8) bool`: Returns true if byte is an ASCII decimal digit ('0'..'9').
 - `fn ascii_is_lower(byte: u8) bool`: Returns true if byte is an ASCII lowercase letter ('a'..'z').
 - `fn ascii_is_upper(byte: u8) bool`: Returns true if byte is an ASCII uppercase letter ('A'..'Z').
@@ -525,6 +524,7 @@ needs an operating system.
 - `struct Cut { before: []const u8, after: []const u8, found: bool, }`: Result of bytes.cut: before and after the first separator.
 - `fn cut(text: []const u8, separator: []const u8) Cut`: Splits text around the first occurrence of separator.
 - `fn glob_match(pattern: []const u8, text: []const u8) bool`: Byte wildcard matching: * matches any sequence, ? one byte, backslash escapes.
+- `fn overlaps(left: []const u8, right: []const u8) bool`: Empty slices never overlap.
 - `fn at<T>(data: []const u8, offset: usize) *const T`: The T at offset in data, read-only.
 - `fn view<T>(data: []u8) []T`: data as whole Ts, writable: data.len / #sizeof(T) of them, any bytes past the last whole T left out.
 - `fn of<T>(items: []T) []u8`: The bytes of items, writable.
@@ -561,8 +561,8 @@ needs an operating system.
 - `type pointer = rawptr`
 - `fn string_length(value: string, maximum: usize) usize`: Bounded scan: never reads beyond `maximum`;
 - `fn bytes_from_string(value: string, maximum: usize) []const u8!io.IoErr`: The bytes of a NUL-terminated string, borrowed.
-- `fn array<T>(pointer: *const T, count: usize) []const T`: count elements from a C pointer, borrowed and read-only: the view is good for as long as the C side keeps the memory.
-- `fn array_mut<T>(pointer: *T, count: usize) []T`: array, writable, for buffers the C side lends to be filled.
+- `fn array<T>(ptr: *const T, count: usize) []const T`: count elements from a C pointer, borrowed and read-only: the view is good for as long as the C side keeps the memory.
+- `fn array_mut<T>(ptr: *T, count: usize) []T`: array, writable, for buffers the C side lends to be filled.
 - `fn errno_from_result(value: isize) isize`
 - `fn succeeded(value: isize) bool`
 - `fn string_into(destination: []u8, source: []const u8) string!io.IoErr`: Raw C-ABI scratch conversion.
@@ -683,6 +683,7 @@ needs an operating system.
 - `fn len<T>(pool: *const Pool<T>) usize`: Live values.
 - `fn is_empty<T>(pool: *const Pool<T>) bool`: Whether no slots are live.
 - `fn capacity<T>(pool: *const Pool<T>) usize`: Slots, live or not.
+- `fn reserve<T>(pool: *Pool<T>, min_capacity: usize) in region`: Grows pool's capacity in the active region to at least min_capacity, preserving every live value and handle index/generation.
 - `struct Walk<T> { pool: *Pool<T>, index: usize, handle: Handle, value: *T, }`: A walk over a pool's live values.
 - `fn walk<T>(pool: *Pool<T>) Walk<T>`
 - `fn next<T>(it: *Walk<T>) bool`: Moves to the next live value, setting it.handle and it.value, or returns false at the end.
@@ -790,14 +791,16 @@ needs an operating system.
 
 ## core/crypto/core
 
-- `fn zeroize(data: []u8)`: Overwrites data with zeros using volatile stores so dead-store elimination cannot remove the wipe before a secret buffer leaves scope.
-- `fn equal_constant_time(left: []const u8, right: []const u8) bool`: Whether left and right hold the same bytes, in time that depends only on their lengths.
 - `fn aead_valid(sealing: bool, output: []const u8, tag: []const u8, input: []const u8, aad: []const u8, key: []const u8, nonce: []const u8, nonce_min: usize, nonce_max: usize, input_max: u64, aad_max: u64) bool`: The argument checks of a caller-storage AEAD seal or open: a 32-byte key, a nonce of nonce_min to nonce_max bytes, at most input_max ...
 - `struct Wide { low: u64, high: u64 }`: A 128-bit unsigned value as two 64-bit halves, for the wide products of field arithmetic such as core/crypto/curve25519's.
 - `fn multiply_wide(a: u64, b: u64) Wide`: a * b as 128 bits.
 - `fn add_wide(a: Wide, b: Wide) Wide`: a + b, modulo 2^128.
 - `fn shift_right(value: Wide, shift: u64) u64`: The low 64 bits of value >> shift, for shift from 1 to 63.
 - `fn multiply_add(sum: Wide, a: u64, b: u64) Wide`: sum + a * b, modulo 2^128, with no branch and no secret address.
+- `fn zeroize(data: []u8)`: Overwrites data with zeros using volatile stores so dead-store elimination cannot remove the wipe before a secret buffer leaves scope.
+- `fn zeroize_value<T>(target: *T)`: Overwrites a plain-data value with zeros using volatile stores so callers can wipe secret stack state without #raw pointer casts.
+- `fn equal_constant_time(left: []const u8, right: []const u8) bool`: Whether left and right hold the same bytes, in time that depends only on their lengths.
+- `fn valid_overlap(output: []const u8, input: []const u8) bool`: True when output and input either do not overlap at all or start at the exact same byte address (in-place operation).
 
 ## core/crypto/curve25519
 
@@ -1286,7 +1289,7 @@ needs an operating system.
 - `const MaxDepth: usize = 256`: JSON output into bounded caller storage, without a Value tree.
 - `nocopy struct Writer { buffer: fmt.Buffer, // The innermost open container: whether it is an object, and whether it // holds a member yet. object: bool, member: bool, // Whether each container around it is an object: bit level % 64 of word // level / 64 for the one at depth level. Those containers all hold a // member already, the one the inner container is. objects: [MaxDepth / 64]u64, depth: usize, // An object member's key was written and its value is due. keyed: bool, // Misuse or a value JSON cannot hold stopped the writer. invalid: bool, // Spaces per nesting level. Zero, the default, writes compact JSON; set it // after writer() to start each member and element on its own line, // indented, with ": " after each key. indent: usize, // For the Value encoders: when drains is set, a full buffer is handed to // sink (when it has a write function) and emptied, so output is not // bounded by storage; flushed counts the bytes handed over, and // sink_failed and sink_error keep the sink's first failure. drains: bool, sink: io.Writer, flushed: usize, sink_failed: bool, sink_error: io.IoErr, // When non-nil, grows buffer.data geometrically in this bound region // (Stream-A bump storage, zero os_maps) instead of failing on capacity. out: rawptr, }`
 - `fn writer(storage: []u8) Writer`
-- `fn region_writer(capacity: usize) Writer in region out`: Growable JSON writer backed by the active region (Stream-A slice, zero os_maps).
+- `fn region_writer(capacity: usize) Writer in region`: Growable JSON writer backed by the active region (Stream-A slice, zero os_maps).
 - `fn sink_writer(storage: []u8, sink: io.Writer) Writer`: Streaming JSON writer over caller storage that flushes to sink as needed.
 - `fn finish_sink(target: *Writer) !io.IoErr`: Flushes any buffered bytes to the sink and reports sink or JSON errors.
 - `fn finish(target: *const Writer) str!`: The JSON written.
@@ -1677,6 +1680,8 @@ needs an operating system.
 - `fn error_has_context(ctx: ErrorContext) bool`
 - `fn write_error_context(w: Writer, ctx: ErrorContext) !IoErr`
 - `fn format_error_context_to(dst: []u8, ctx: ErrorContext) str!IoErr`
+- `fn reader<T>(state: *T, read_fn: fn(*T, []u8) usize!IoErr) Reader`: Wraps a typed state pointer and matching read function as a Reader without requiring `#raw` at the call site.
+- `fn writer<T>(state: *T, write_fn: fn(*T, []const u8) usize!IoErr) Writer`: Wraps a typed state pointer and matching write function as a Writer without requiring `#raw` at the call site.
 
 ## core/log
 
@@ -2311,6 +2316,42 @@ needs an operating system.
 - `struct Range { minimum: Version, maximum: Version, has_minimum: bool, has_maximum: bool, include_minimum: bool, include_maximum: bool, }`
 - `fn contains(range: *const Range, version: Version) bool`
 
+## core/sim
+
+- `enum SimErr { Empty }`
+- `enum EventKind { Timer, Packet }`
+- `struct FaultConfig { // Probabilities in parts per million (0..1000000). drop_ppm: u32, duplicate_ppm: u32, corrupt_ppm: u32, // Packet delivery latency range in virtual nanoseconds. min_delay_ns: i64, max_delay_ns: i64, }`
+- `struct Event { time_ns: i64, seq: u64, kind: EventKind, src: u32, dst: u32, tag: u32, id: u64, payload: []u8, }`
+- `nocopy struct Sim { now_ns: i64, seed: u64, rng_state: u64, next_seq: u64, next_timer_id: u64, node_count: u32, faults: FaultConfig, alive: [..]bool, blocked: [..]bool, cancelled: map[u64]bool, heap: [..]Event, trace_hash: u64, delivered_packets: u64, dropped_packets: u64, duplicated_packets: u64, corrupted_packets: u64, fired_timers: u64, }`
+- `fn open(seed: u64, node_count: u32, faults: FaultConfig) Sim in region`: Creates a new deterministic simulation for `node_count` nodes (IDs 0..node_count).
+- `fn now(sim: *const Sim) i64`
+- `fn rng_u64(sim: *Sim) u64`: Deterministic xorshift64* step tied strictly to sim.seed.
+- `fn rng_range(sim: *Sim, limit: u64) u64`
+- `fn rng_chance_ppm(sim: *Sim, ppm: u32) bool`
+- `fn set_faults(sim: *Sim, faults: FaultConfig)`
+- `fn partition_one_way(sim: *Sim, src: u32, dst: u32)`
+- `fn partition(sim: *Sim, a: u32, b: u32)`
+- `fn heal(sim: *Sim, a: u32, b: u32)`
+- `fn isolate(sim: *Sim, node: u32)`
+- `fn heal_all(sim: *Sim)`
+- `fn is_partitioned(sim: *const Sim, src: u32, dst: u32) bool`
+- `fn crash_node(sim: *Sim, node: u32)`
+- `fn restart_node(sim: *Sim, node: u32)`
+- `fn is_alive(sim: *const Sim, node: u32) bool`
+- `fn schedule_timer(sim: *Sim, node: u32, delay_ns: i64, tag: u32) u64 in region`: Schedules a timer event on `node` after `delay_ns` virtual nanoseconds.
+- `fn cancel_timer(sim: *Sim, timer_id: u64) in region`
+- `fn send(sim: *Sim, src: u32, dst: u32, tag: u32, payload: []const u8) bool in region`: Sends a virtual packet from `src` to `dst`, applying partitions and fault injection.
+- `fn broadcast(sim: *Sim, src: u32, tag: u32, payload: []const u8) u32 in region`
+- `fn pending(sim: *const Sim) usize`
+- `fn step(sim: *Sim) Event!SimErr`: Advances virtual time to the next deliverable event and returns it, or fails with Empty when no events remain.
+- `fn step_until(sim: *Sim, limit_ns: i64) Event!SimErr`: Pops the next deliverable event with `time_ns <= limit_ns`.
+- `nocopy struct Disk { committed: []u8, pending: []u8, dirty: []bool, sector_size: usize, writes: u64, syncs: u64, crashes: u64, }`: Fault-injecting crash-recovery block disk for database/WAL simulation tests.
+- `fn disk_open(size: usize, sector_size: usize) Disk in region`
+- `fn disk_write(disk: *Disk, offset: usize, data: []const u8) bool`
+- `fn disk_read(disk: *const Disk, offset: usize, out: []u8) bool`
+- `fn disk_fsync(disk: *Disk)`
+- `fn disk_crash(disk: *Disk, sim: *Sim)`: Simulates sudden power loss: each dirty (unflushed) sector independently either persists or reverts to its last fsync'd contents based on ...
+
 ## core/simd
 
 - `fn load_u8x16(source: []const u8) u8x16`
@@ -2462,8 +2503,8 @@ needs an operating system.
 - `fn push_bytes(state: *Builder, source: []const u8) in region`: Appends source bytes, growing geometrically in the active region.
 - `fn push(state: *Builder, source: str) in region`: Appends source text, growing geometrically in the active region.
 - `fn push_byte(state: *Builder, byte: u8) in region`: Appends one byte, growing geometrically in the active region.
-- `fn writer(state: *Builder) io.Writer in region out`: An io.Writer that appends written bytes into state, growing in the active region.
 - `fn push_format(state: *Builder, template: str, arguments: ...any) in region`: Formats template with arguments onto the end of state, growing in the active region.
+- `fn writer(state: *Builder) io.Writer in region out`: An io.Writer that appends written bytes into state, growing in the active region.
 - `fn as_bytes(value: str) []const u8`: Zero-copy view of value as raw bytes.
 - `fn from_bytes(value: []const u8) str`: Zero-copy view of raw bytes as str.
 - `fn compare(left: str, right: str) i32`: Lexicographic byte comparison: -1, 0, or 1.
@@ -2772,7 +2813,7 @@ needs an operating system.
 - `struct Input { x: f32, y: f32, down: bool, // Scroll in pixels this frame, positive scrolls content up and left. scroll_x: f32, scroll_y: f32, // UTF-8 text typed this frame, and editing keys pressed this frame. text: []const u8, backspace: bool, delete: bool, left: bool, right: bool, up: bool, down_key: bool, home: bool, end: bool, enter: bool, escape: bool, tab: bool, shift: bool, control: bool, select_all: bool, copy: bool, cut: bool, paste: bool, undo: bool, redo: bool, // The clipboard text offered for paste this frame. clipboard: []const u8, // The input method's in-progress composition (preedit), shown at the focused // text field's caret but not yet inserted. composition_cursor is a byte // offset into it, or -1. composition: []const u8, composition_cursor: i32, // Editing/navigation keys in this poll were consumed by the input method, // including the poll that clears preedit. Committed text still inserts. composition_handled: bool, // One complete correction as its own ordered input step. Do not combine it // with unrelated keyboard/text input. Stale or invalid corrections fail closed. correction: *const text_edits.Replacement, }`
 - `struct Signal { box: *Box, hovered: bool, pressed: bool, released: bool, clicked: bool, dragging: bool, // Pointer movement since the press while dragging. drag_x: f32, drag_y: f32, }`
 - `nocopy struct State { persistent: rawptr, buckets: []*Box, free: *Box, frame_index: u64, root: *Box, parents: [parent_limit]*Box, depth: usize, id_stack: [id_limit]u64, id_depth: usize, input: Input, previous_down: bool, press_x: f32, press_y: f32, hot: u64, next_hot: u64, active: u64, dt: f32, // Text measurement in pixels, and the line height used for Text sizes. measure: fn(rawptr, []const u8) f32, measure_data: rawptr, line_height: f32, // Optional extra font slots registered via register_font (slot 0 uses measure/line_height). fonts: [font_limit]FontMetric, font_count: usize, // Active color/radius theme applied to new boxes. theme: Theme, // Desired mouse cursor shape for the current frame; pass to window.set_cursor. cursor: Cursor, // Seconds for animations to close half their remaining distance. half_life: f32, // Keyboard focus, and text that a copy or cut this frame produced. focused: u64, focus_claimed: bool, // Snap animations instead of easing them, for users who ask for reduced // motion. reduced_motion: bool, // Display scale applied to pixel sizes and text padding. Pass a font // rasterized at the same scale. scale: f32, copied: []const u8, // Owned previous preedit for change-driven redraw; native snapshots cap256. composition_text: [256]u8, composition_length: usize, composition_cursor: i32, // Set during building when a focused text field wants text input: pass // text_input and text_input_rect (x, y, width, height in window pixels) to // the window so the input method places its candidates at the caret. text_input: bool, text_input_rect: [4]f32, text_input_anchor: *Box, // Publish this bounded context to a native input method before enabling the // focused field. Tracker lifetime must match one window, not one widget. text_context: text_edits.Context, // Why this frame's context could not be published, when it could not. text_context_failed: bool, text_context_error: text_edits.EditErr, text_tracker: text_edits.Tracker, }`
-- `fn push_state<C>(measure: fn(*C, []const u8) f32, measure_data: *C, line_height: f32) *State in region persistent`: A state in the active region.
+- `fn push_state<C>(measure: fn(*C, []const u8) f32, measure_data: *C, line_height: f32) *State in region`: A state in the active region.
 - `fn set_theme(state: *State, theme: Theme)`
 - `fn set_cursor(state: *State, cursor: Cursor)`
 - `fn register_font<C>(state: *State, measure: fn(*C, []const u8) f32, measure_data: *C, line_height: f32) u16`: Registers an additional font metric slot (1..15) for multi-font UIs.
@@ -2848,7 +2889,7 @@ needs an operating system.
 ## core/ui/font
 
 - `struct Cache { faces: [cache_max_faces]*const font.Face, face_count: usize, pixels_per_em: u16, line_height: i32, ascent: i32, out: rawptr, slab: []u8, slab_used: usize, used_count: usize, entries: [cache_slots]CacheEntry, rasterized: u64, }`
-- `fn cache_open(face: *const font.Face, pixels_per_em: u16) *Cache in region out`: Opens a lazy glyph cache bound to region out for bounded glyph bitmap storage.
+- `fn cache_open(face: *const font.Face, pixels_per_em: u16) *Cache in region`: Opens a lazy glyph cache bound to region out for bounded glyph bitmap storage.
 - `fn cache_add_fallback(cache: *Cache, face: *const font.Face)`: Adds a fallback TrueType face consulted when earlier faces lack a codepoint.
 - `fn cache_register_rgba(cache: *Cache, codepoint: u32, pixels: []const u8, width, height: i32, stride: usize, x_offset, y_offset, advance: i32)`: Registers a caller-owned straight-alpha RGBA8 bitmap for a codepoint (for color emoji or inline vector/bitmap icons).
 - `fn cache_renderer(cache: *Cache) software.Font`: Returns a software.Font backed by the lazy Unicode cache (works with software.render_ex, vendor/ui/opengl, and vendor/ui/vulkan).
@@ -3221,6 +3262,7 @@ needs an operating system.
 - `fn remove(queue: *Queue, descriptor: isize) !io.IoErr`: A descriptor not in the queue fails with NotFound.
 - `fn wait(queue: *Queue, timeout: i64) []Event!io.IoErr in region`: Level-triggered readiness.
 - `fn close(queue: *Queue)`
+- `fn backend_name(queue: *const Queue) str`: Returns the active OS readiness backend name ("io_uring", "epoll", "kqueue", "iocp", or "poll"), or "" when the queue is closed.
 - `nocopy struct Waker { descriptor: isize, active: bool }`: Wakes a queue's owner from another thread.
 - `fn waker_open() Waker!io.IoErr`
 - `fn wake(waker: *const Waker)`: Never blocks.
@@ -3288,8 +3330,6 @@ needs an operating system.
 - `struct DirectoryEntry { name: str, kind: EntryKind }`: One directory entry.
 - `fn is_open(file: *const File) bool`
 - `fn adopt_handle(handle: isize) File`: A File for a native handle opened elsewhere;
-- `fn last_error() io.ErrorContext`: Returns rich context for the most recent failed fs operation on this thread.
-- `fn clear_last_error()`: Clears the thread-local last-error context.
 - `fn open(path: str) File!io.IoErr`: Opens path for reading.
 - `fn create(path: str) File!io.IoErr`: Creates path for writing, or empties it when it exists.
 - `fn append(path: str) File!io.IoErr`: Opens path for writing at its end, creating it when missing.
@@ -3304,8 +3344,6 @@ needs an operating system.
 - `const SeekEnd: usize = 2`
 - `fn seek(file: *File, offset: isize, origin: usize) usize!io.IoErr`: Moves the file position and returns it;
 - `fn sync(file: *File) !io.IoErr`: Makes written data durable.
-- `fn map(file: *const File) []const u8!io.IoErr`: A read-only view of the whole file, owned by the caller until unmap.
-- `fn unmap(mapping: *[]const u8)`: Releases a mapping and empties it.
 - `fn read_all(path: str, maximum: usize) []u8!io.IoErr in region`: Reads one complete file into the active region, bounded by maximum.
 - `fn read_text_bounded(path: str, maximum: usize) str!io.IoErr in region`: Reads one complete file into the active region as `str`, bounded by maximum.
 - `fn read_text(path: str) str!io.IoErr in region`: Reads a complete file into the active region as `str` (default bound: 64 MiB).
@@ -3366,17 +3404,16 @@ needs an operating system.
 - `fn app_directory(kind: AppDirectory) str!io.IoErr in region`: The per-user directory of kind, in the active region.
 - `const RemovalScratch: usize = 1048`: Scratch bytes per frame that remove_tree accepts on every platform: enough for one directory read of the longest name.
 - `struct RemovalFrame { directory: Directory, name: str, parent: isize }`: One directory remove_tree is inside: name borrows the parent frame's directory storage, and parent is the parent's descriptor (on Windows ...
+- `fn last_error() io.ErrorContext`: Returns rich context for the most recent failed fs operation.
+- `fn clear_last_error()`: Clears the last-error context.
+- `fn map(file: *const File) []const u8!io.IoErr`: A read-only view of the whole file, owned by the caller until unmap.
+- `fn unmap(mapping: *[]const u8)`: Releases a mapping and empties it.
 - `fn remove_tree(path: str, frames: []RemovalFrame, scratch: []u8) !io.IoErr`: Removes path and everything under it, without following symbolic links.
 - `struct Root { path: str }`: Files inside one directory, opened by names that came from outside the program: a request path, an archive entry, a name a user typed.
 - `fn check_name(name: str) !io.IoErr`: Fails with InvalidInput unless name is a plain relative name (see Root).
 - `fn open_in(root: Root, name: str) File!io.IoErr`: Opens name inside root for reading.
 - `fn read_in(root: Root, name: str, maximum: usize) []u8!io.IoErr in region`: Reads name inside root into the active region, bounded by maximum, like read_all.
 - `fn metadata_in(root: Root, name: str) Metadata!io.IoErr`: Metadata for name inside root.
-
-## std/fs/capability
-
-- `nocopy struct Directory { descriptor: isize, active: bool, events: *observe.Log, resource: u64 }`: A borrowed directory descriptor limits file lookup through this interface.
-- `fn read(directory: *const Directory, path: []const u8, destination: []u8) usize!io.IoErr`: Kernel-enforced relative lookup: no absolute paths, parent escapes, symlinks or magic links.
 
 ## std/fs/watch
 
@@ -3608,12 +3645,12 @@ needs an operating system.
 - `fn route<T, E>(method: str, pattern: str, handler: fn(*Response, *const Request, *T) !E) Route<T, E>`: A route for any other method.
 - `fn wrap<T, E>(item: Route<T, E>, middlewares: []const fn(*Response, *const Request, *T, *Chain<T, E>) !E) Route<T, E>`: Attaches per-route middlewares to item (run in order, outermost first, after router.middlewares and before the route's handler or mounted ...
 - `struct Router<T = Empty, E = io.IoErr> { routes: []const Route<T, E>, state: *T, // Runs when no route matches the path; nil answers 404. fallback: fn(*Response, *const Request, *T) !E, // Runs around every request dispatched by this router, outermost first. middlewares: []const fn(*Response, *const Request, *T, *Chain<T, E>) !E, // Maps an uncaught handler or middleware error to an HTTP response when // nothing has been written yet. nil propagates the failure to the server. on_error: fn(*Response, *const Request, *T, E) !io.IoErr, failed: bool, failure: io.IoErr, failed_route: usize, }`: A route table bound to its state.
-- `fn mount<Parent = Empty, ParentErr = io.IoErr, Child, ChildErr>(prefix: str, child: *Router<Child, ChildErr>) Route<Parent, ParentErr>`: Mounts a child router (with any state and error type) under prefix ("/auth", "/api/v1", or "/").
 - `fn router<T, E>(routes: []const Route<T, E>, state: *T) Router<T, E>`
 - `fn next<T, E>(chain: *Chain<T, E>, response: *Response, request: *const Request, state: *T) !E`: Advances a middleware chain to the next middleware, or invokes the matched handler, mounted sub-router, fallback, 404 or 405 when none ...
 - `fn dispatch<T, E>(table: *Router<T, E>, response: *Response, request: *const Request) !io.IoErr`: Runs the matching route.
 - `fn param(request: *const Request, name: str) str!io.IoErr`: Path parameter captured by a route pattern, still percent-encoded.
 - `fn param_as<V>(request: *const Request, name: str) V!io.IoErr`: Parses a captured path parameter as V (integer, float or bool via core/parse).
+- `fn mount<Parent = Empty, ParentErr = io.IoErr, Child, ChildErr>(prefix: str, child: *Router<Child, ChildErr>) Route<Parent, ParentErr>`: Mounts a child router (with any state and error type) under prefix ("/auth", "/api/v1", or "/").
 - `struct Asset { // URL path below the mount, without a leading slash: "css/app.css". path: str, content_type: str, body: []const u8, // Empty when gzip would not be smaller. gzip: []const u8, // Quoted strong validator: "\"0123456789abcdef\"". etag: str, // Unix seconds for Last-Modified, or 0 to leave it out. modified: i64, }`
 - `struct Assets { items: []Asset, count: usize }`: Assets in caller storage;
 - `fn content_type(name: str) str`: Content type for a file name by its extension, ASCII case-insensitive: "app.CSS" is text/css.
@@ -3655,7 +3692,6 @@ needs an operating system.
 - `fn default_config() Config`
 - `fn storage_size(config: Config, worker_count: usize) usize`: Bytes of backing storage start needs for this many workers.
 - `nocopy struct Worker { thread: *threading.Thread, // Handle from Config.spawner, instead of thread. native: rawptr, listener: *net.Listener, // Set by start_shared: this worker's own SO_REUSEPORT listener. own_listener: net.Listener, handler: http.Handler, context: rawptr, config: Config, connections: []Connection, free: []usize, free_count: usize, // Connections whose requests finish after this pass's events (later). later: []usize, later_count: usize, later_done: usize, // One past the highest slot ever taken. Free slots are reused last in, // first out, so scans over connections stop here, not at the capacity. slots_used: usize, send_pool: SendPool, upload_pool: SendPool, queue: event.Queue, // False while every slot is busy: the level-triggered listener would // otherwise wake the loop continuously. listening: bool, // Set by run and later on first use, and by open_stream: the loop reaches // job and stream code only through these, so a server that never defers or // streams does not link it. on_deferred: fn(*Worker, usize) bool, on_job_done: fn(*Worker, usize), on_later: fn(*Worker), on_deliver: fn(*Worker, usize, Post, []const u8), // Where response heads are composed: 8 KiB, reused by every response this // worker writes, so none zeroes a buffer of its own. head_staging: []u8, // Shared send buffer lent to a plain TCP connection for the duration of its // handler and immediate flush, so slots whose writes drain at once never // fault pages of slot_output. send_staging: []u8, // Pointer to worker_main's slot_mem region for lazily allocated per-slot buffers. slot_reg: rawptr, job_stride: usize, // Why the loop stopped, reported by join. stop_failed: bool, stop_error: io.IoErr, // Set by invoke when the handler call just made failed; handled clears it. request_failed: bool, request_error: io.IoErr, stopping: atomic.AtomicU32, // Counters are written by the worker only; read them after join. accepted: u64, requests: u64, rejected: u64, // Connections closed to make room, and connections refused with 503. evicted: u64, refused: u64, id: u32, waker: event.Waker, inbox: Inbox, // Jobs submitted and not yet finished; only the worker changes it. jobs_running: usize, // Connections in regular slots, at most connections_per_worker, and // clients parked in reserve slots. serving: usize, parked: usize, // All workers started together, and whether this one has no regular slot // free: on a shared listener, a full worker leaves accepting to the others. group: []Worker, full: atomic.AtomicU32, // Current IMF-fixdate for Date headers, refreshed once per loop pass. date: [http.DateLength]u8, date_second: i64, // Workspace for respond_gzip; nil when Config.compress_level is zero. encoder: *deflate.Encoder, h2: H2Pool, // HTTP/3: the UDP socket, QUIC listener, milliseconds to its next timer, // the QUIC connections' slots, and the Alt-Svc value for TCP responses. udp: isize, quic_listener: rawptr, quic_timer: i64, h3_connections: []usize, h3_count: usize, alt_svc: [48]u8, alt_svc_length: usize, }`
-- `fn state<T>(request: *const http.Request) *T`: The state a typed start or serve bound, from a request: for the untyped hooks, such as a large_bodies handler, that receive only the ...
 - `fn start<T>(workers: []Worker, listener: *net.Listener, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr in region`: Starts one event loop per worker, all accepting from listener (made nonblocking here).
 - `fn start_shared<T>(workers: []Worker, address: socket.Ipv4Address, backlog: usize, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr in region`: Like start, but every worker owns a listener on address with SO_REUSEPORT, so the kernel spreads new connections across workers instead of ...
 - `fn local_port(workers: []Worker) u16`: Local port of the first worker's listener, or 0.
@@ -3686,15 +3722,16 @@ needs an operating system.
 - `fn send(workers: []Worker, peer: Peer, payload: []const u8, binary: bool) !io.IoErr`: Queues payload for peer from any thread: a WebSocket text frame (binary frame when binary), or a chunk of an open stream.
 - `fn publish(workers: []Worker, topic: u64, payload: []const u8, binary: bool) !io.IoErr`: Queues payload for every stream and WebSocket opened with topic, on every worker.
 - `fn close_peer(workers: []Worker, peer: Peer) !io.IoErr`: Ends a stream (final chunk) or WebSocket (close frame 1000), then closes it.
+- `fn state<T>(request: *const http.Request) *T`: The state a typed start or serve bound, from a request: for the untyped hooks, such as a large_bodies handler, that receive only the ...
 - `fn open_stream(response: *http.Response, options: http.ResponseOptions, topic: u64) Peer!io.IoErr`: Starts a chunked response that stays open after the handler returns, such as text/event-stream.
 - `fn upgrade(response: *http.Response, request: *const http.Request, topic: u64) Peer!io.IoErr`: Answers a WebSocket upgrade request (RFC 6455 4.2) with 101 and switches the connection to WebSocket frames;
 
 ## std/net/http/evented/tls
 
-- `fn transport(context: provider.Context) evented.Transport`
-- `fn offer_http2(context: provider.Context) !io.IoErr`: Offers HTTP/2 through ALPN on context;
-- `fn quic_context(certificate: str, key: str) provider.Context!io.IoErr`: A QUIC server context offering "h3" through ALPN, from PEM files.
-- `fn quic(context: provider.Context) evented.Quic`: The QUIC stack for Config.quic.
+- `fn transport(context: openssl.Context) evented.Transport`
+- `fn offer_http2(context: openssl.Context) !io.IoErr`: Offers HTTP/2 through ALPN on context;
+- `fn quic_context(certificate: str, key: str) openssl.Context!io.IoErr`: A QUIC server context offering "h3" through ALPN, from PEM files.
+- `fn quic(context: openssl.Context) evented.Quic`: The QUIC stack for Config.quic.
 
 ## std/net/http/session
 
@@ -3791,34 +3828,6 @@ needs an operating system.
 - `struct PollDescriptor { descriptor: Descriptor, events: i16, returned: i16, saved_events: i16 }`
 
 ## std/net/tls
-
-- `type Context = provider.Context`
-- `type Connection = provider.Connection`
-- `type Certificate = provider.Certificate`
-- `type Want = provider.Want`: What a nonblocking connection waits for before the call can go on, and a read or write: the bytes moved, or what the connection waits for.
-- `type Attempt = provider.Attempt`
-- `fn set_alpn_protocols(connection: Connection, protocols: []const u8) !io.IoErr`: The provider copies the protocol wire bytes during this call.
-- `fn server_alpn(context: Context, preference: *const []const u8) !io.IoErr`: Server ALPN: each handshake picks the first protocol of preference (wire format, such as "\x02h2\x08http/1.1") the client offers.
-- `fn selected_alpn(connection: Connection) []const u8`: Borrows provider connection memory.
-- `fn peer_certificate_alloc(connection: Connection) Certificate`: nil when the peer sent no certificate.
-- `fn certificate_release(certificate: *Certificate)`: Frees the certificate and clears the handle;
-- `fn certificate_subject(certificate: Certificate) str!io.IoErr in region`: Complete provider-formatted subject copied into the active region.
-- `fn handshake(connection: Connection) Want!io.IoErr`: Runs the handshake.
-- `fn server_handshake(connection: Connection) Want!io.IoErr`
-- `fn read(connection: Connection, destination: []u8) Attempt!io.IoErr`: Reads what is available;
-- `fn write(connection: Connection, source: []const u8) Attempt!io.IoErr`
-- `fn shutdown(connection: Connection) Want!io.IoErr`: Sends close_notify.
-- `fn error_string(code: u64) str in region`: The provider's text for an error code, in the active region.
-- `fn client_config_alloc() Context!io.IoErr`
-- `fn server_config_alloc( certificate: str, key: str, ) Context!io.IoErr`
-- `fn config_release(context: *Context)`: Frees the configuration and clears the handle;
-- `fn client_connection_alloc( context: Context, descriptor: isize, hostname: str, ) Connection!io.IoErr`
-- `fn server_connection_alloc(context: Context, descriptor: isize) Connection!io.IoErr`
-- `fn connection_release(connection: *Connection)`: Frees the connection state and clears the handle.
-- `fn reader(connection: *Connection) io.Reader`: Blocking I/O adapters borrow the Connection slot and its live handle.
-- `fn writer(connection: *Connection) io.Writer`
-
-## std/net/tls13
 
 - `fn has_last_cert_error() bool`: Returns whether verify_cert_chain_at recorded a certificate error on this thread.
 - `fn last_cert_error() x509.CertErr`: Returns the exact x509.CertErr from the most recent failed certificate chain verification on this thread.
@@ -4311,7 +4320,7 @@ needs an operating system.
 - `fn syscall4<A, B, C, D>(number: u64, a: A, b: B, c: C, d: D) isize`
 - `fn syscall5<A, B, C, D, E>(number: u64, a: A, b: B, c: C, d: D, e: E) isize`
 - `fn syscall6<A, B, C, D, E, F>(number: u64, a: A, b: B, c: C, d: D, e: E, f: F) isize`
-- `const Exit: u64 = 1`
+- `const Exit: u64 = 1`: XNU BSD system call numbers, from bsd/kern/syscalls.master, for syscall0 to syscall6 (call.dyn).
 - `const Read: u64 = 3`
 - `const Write: u64 = 4`
 - `const Open: u64 = 5`
@@ -4370,6 +4379,12 @@ needs an operating system.
 - `const Unlinkat: u64 = 472`
 - `const RenameatxNp: u64 = 488`
 - `const Fclonefileat: u64 = 517`
+
+## std/os/sandbox
+
+- `struct Policy { read: []const str, write: []const str, }`
+- `enum Err { Unsupported, InvalidPath, PermissionDenied, Failed, }`
+- `fn lockdown(policy: Policy) !Err`
 
 ## std/os/unix
 
@@ -4569,8 +4584,8 @@ needs an operating system.
 - `fn cancel_token_with_deadline(deadline: time.Deadline) CancelToken`
 - `fn cancel_token_child(parent: *const CancelToken) CancelToken`
 - `fn cancel_token_child_with_timeout(parent: *const CancelToken, timeout_ns: i64) CancelToken`
-- `fn cancel(tok: *CancelToken)`: Atomically marks `tok` as cancelled and wakes all threads waiting on `tok`.
-- `fn reset_cancel(tok: *CancelToken)`: Clears the explicit cancellation flag on `tok` (does not alter deadline or parent).
+- `fn cancel(tok: *const CancelToken)`: Atomically marks `tok` as cancelled and wakes all threads waiting on `tok`.
+- `fn reset_cancel(tok: *const CancelToken)`: Clears the explicit cancellation flag on `tok` (does not alter deadline or parent).
 - `fn wait_cancel(tok: *const CancelToken)`: Blocks the calling thread until `tok` (or any ancestor / deadline in its chain) is cancelled.
 - `fn wait_cancel_timeout(tok: *const CancelToken, timeout_ns: u64) bool`: Blocks until `tok` is cancelled or `timeout_ns` nanoseconds elapse.
 - `fn is_cancelled(tok: *const CancelToken) bool`: True if `tok` or any ancestor in its parent chain has been cancelled or passed its monotonic deadline.
@@ -4593,47 +4608,47 @@ needs an operating system.
 - `fn with_lock<T, R>(guarded: *const Locked<T>, body: fn(*T) R) R`: Runs body(&value) while holding guarded's lock and releases before returning.
 - `nocopy struct WaitGroup { lock: Mutex, cond: Condition, count: i64, }`: Waits for a collection of concurrent tasks to finish.
 - `fn wait_group() WaitGroup`
-- `fn wg_add(wg: *WaitGroup, delta: i64)`: Adds delta (positive or negative) to the WaitGroup counter.
-- `fn wg_done(wg: *WaitGroup)`: Decrements the WaitGroup counter by one.
-- `fn wg_wait(wg: *WaitGroup)`: Blocks until the WaitGroup counter reaches zero.
-- `fn wg_wait_timeout(wg: *WaitGroup, timeout_ns: u64) bool`: Blocks until the WaitGroup counter reaches zero or timeout_ns nanoseconds elapse.
+- `fn wg_add(wg: *const WaitGroup, delta: i64)`: Adds delta (positive or negative) to the WaitGroup counter.
+- `fn wg_done(wg: *const WaitGroup)`: Decrements the WaitGroup counter by one.
+- `fn wg_wait(wg: *const WaitGroup)`: Blocks until the WaitGroup counter reaches zero.
+- `fn wg_wait_timeout(wg: *const WaitGroup, timeout_ns: u64) bool`: Blocks until the WaitGroup counter reaches zero or timeout_ns nanoseconds elapse.
 - `nocopy struct RwLock { lock: Mutex, readers_ok: Condition, writers_ok: Condition, active_readers: usize, waiting_writers: usize, writer_active: bool, }`: Reader-writer lock allowing multiple concurrent readers or one exclusive writer.
 - `fn rwlock() RwLock`
-- `fn rlock(rw: *RwLock)`
-- `fn try_rlock(rw: *RwLock) bool`
-- `fn runlock(rw: *RwLock)`
-- `fn wlock(rw: *RwLock)`
-- `fn try_wlock(rw: *RwLock) bool`
-- `fn wunlock(rw: *RwLock)`
+- `fn rlock(rw: *const RwLock)`
+- `fn try_rlock(rw: *const RwLock) bool`
+- `fn runlock(rw: *const RwLock)`
+- `fn wlock(rw: *const RwLock)`
+- `fn try_wlock(rw: *const RwLock) bool`
+- `fn wunlock(rw: *const RwLock)`
 - `nocopy struct Barrier { lock: Mutex, cond: Condition, parties: usize, arrived: usize, generation: u64, }`: Synchronizes `parties` threads at a rendezvous point.
 - `fn barrier(count: usize) Barrier`
-- `fn barrier_wait(b: *Barrier) bool`: Blocks until all `parties` threads have arrived.
-- `fn semaphore_acquire_timeout(s: *Semaphore, timeout_ns: u64) bool`: Acquires a permit from `s`, waiting up to `timeout_ns` nanoseconds.
+- `fn barrier_wait(b: *const Barrier) bool`: Blocks until all `parties` threads have arrived.
+- `fn semaphore_acquire_timeout(s: *const Semaphore, timeout_ns: u64) bool`: Acquires a permit from `s`, waiting up to `timeout_ns` nanoseconds.
 - `fn send_timeout<T: Send>(ch: *const Channel<T>, value: T, timeout_ns: u64) !io.IoErr`: Queues `value` into `ch`, waiting up to `timeout_ns` nanoseconds if full.
 - `fn receive_timeout<T: Send>(ch: *const Channel<T>, timeout_ns: u64) T!io.IoErr`: Receives a value from `ch`, waiting up to `timeout_ns` nanoseconds if empty.
 - `fn send_cancel<T: Send>(ch: *const Channel<T>, value: T, tok: *const CancelToken) !io.IoErr`: Queues `value` into `ch`, failing with Interrupted if `tok` is cancelled or expires while waiting, or InvalidInput if the channel is closed.
 - `fn receive_cancel<T: Send>(ch: *const Channel<T>, tok: *const CancelToken) T!io.IoErr`: Receives a value from `ch`, failing with Interrupted if `tok` is cancelled or expires while waiting, or InvalidInput if the channel is ...
 - `nocopy struct Mutex { state: atomic.AtomicU32 }`
 - `fn mutex() Mutex`
-- `fn try_lock(value: *Mutex) bool`
-- `fn lock(value: *Mutex)`
-- `fn unlock(value: *Mutex)`
+- `fn try_lock(value: *const Mutex) bool`
+- `fn lock(value: *const Mutex)`
+- `fn unlock(value: *const Mutex)`
 - `nocopy struct Condition { sequence: atomic.AtomicU32 }`
 - `nocopy struct Semaphore { count: atomic.AtomicU32 }`
 - `nocopy struct Once { state: atomic.AtomicU32 }`
 - `fn condition() Condition`
-- `fn condition_wait(value: *Condition, lock_value: *Mutex)`: Mutex must be held on entry.
+- `fn condition_wait(value: *const Condition, lock_value: *const Mutex)`: Mutex must be held on entry.
 - `enum Wait { Signaled, TimedOut }`
-- `fn condition_wait_timeout(value: *Condition, lock_value: *Mutex, timeout: i64) Wait!io.IoErr`: Relative monotonic timeout in nanoseconds.
-- `fn condition_signal(value: *Condition)`
-- `fn condition_broadcast(value: *Condition)`
+- `fn condition_wait_timeout(value: *const Condition, lock_value: *const Mutex, timeout: i64) Wait!io.IoErr`: Relative monotonic timeout in nanoseconds.
+- `fn condition_signal(value: *const Condition)`
+- `fn condition_broadcast(value: *const Condition)`
 - `fn semaphore(count: u32) Semaphore`
-- `fn semaphore_try_wait(value: *Semaphore) bool`
-- `fn semaphore_wait(value: *Semaphore)`
-- `fn semaphore_post(value: *Semaphore)`
+- `fn semaphore_try_wait(value: *const Semaphore) bool`
+- `fn semaphore_wait(value: *const Semaphore)`
+- `fn semaphore_post(value: *const Semaphore)`
 - `fn once() Once`
-- `fn once_begin(value: *Once) bool`: Returns true exactly once.
-- `fn once_complete(value: *Once)`
+- `fn once_begin(value: *const Once) bool`: Returns true exactly once.
+- `fn once_complete(value: *const Once)`
 
 ## std/sync/cache
 
@@ -4645,6 +4660,7 @@ needs an operating system.
 
 ## std/terminal
 
+- `fn crash_restore()`
 - `struct State { bytes: [72]u8 }`: Saved terminal settings.
 - `struct Size { columns: usize, rows: usize }`
 - `fn is_attached(descriptor: isize) bool`: Descriptors 0, 1 and 2 are the standard streams on every platform.
@@ -4655,7 +4671,6 @@ needs an operating system.
 - `fn enter(session: *Session, input: isize, output: isize, modes: Modes) !io.IoErr`: Takes over a terminal for a full-screen program: raw input (as raw does), then the chosen modes on output.
 - `fn leave(session: *Session) !io.IoErr`: Gives the terminal back: writes the sequence that turns the session's modes off and resets colors and attributes, then restores the ...
 - `fn suspend(session: *Session) !io.IoErr`: Hands the terminal to the shell until the user resumes the program.
-- `fn crash_restore()`: Restores the terminal of the session that entered with modes.crash_restore: writes its leave sequence and puts back the settings enter ...
 - `enum KeyKind { Text, Escape, Up, Down, Left, Right, Home, End, Delete, Unknown, Incomplete }`
 - `struct Key { kind: KeyKind, codepoint: u32, consumed: usize }`
 - `fn key_decode(bytes: []const u8) Key`: Recognizes UTF-8 text and common CSI cursor keys.
@@ -4681,6 +4696,16 @@ needs an operating system.
 - `fn take_below(state: *Source, bound: u64) u64`: A value in 0..bound;
 - `fn take_bytes(state: *Source, count: usize) []const u8`: Up to count bytes, borrowing the input.
 - `fn take_rest(state: *Source) []const u8`
+- `fn take_u16(state: *Source) u16`
+- `fn take_i8(state: *Source) i8`
+- `fn take_i16(state: *Source) i16`
+- `fn take_i32(state: *Source) i32`
+- `fn take_i64(state: *Source) i64`
+- `fn take_f32(state: *Source) f32`
+- `fn take_f64(state: *Source) f64`
+- `fn decode<T>(state: *Source) T`: Structure-aware comptime decoder: populates any plain struct, fixed array, integer, float, or bool from a fuzz byte Source using #for and ...
+- `fn decode_bytes<T>(data: []const u8) T`
+- `fn decode_to<T>(state: *Source, dst: *T)`
 - `struct PropertyOptions { seed: u64, cases: usize, shrink_checks: usize }`
 - `struct PropertyResult { passed: bool, seed: u64, iteration: usize, example: []const u8, checks: usize, shrink_exhausted: bool, }`
 - `fn check_property(options: PropertyOptions, work: []u8, predicate: fn(rawptr, []const u8) bool, context: rawptr) PropertyResult`: Property must be deterministic and must not retain its input.
@@ -4711,6 +4736,7 @@ needs an operating system.
 - `fn benchmark_start(iterations: usize) Benchmark`
 - `fn benchmark_elapsed(benchmark: *Benchmark) i64`: Nanoseconds since benchmark_start.
 - `fn benchmark_nanoseconds_each(benchmark: *Benchmark) i64`: Nanoseconds per iteration since benchmark_start;
+- `fn sim_seed() u64`: Returns the deterministic simulation seed from `dyn test --seed <N>` (DYN_SEED environment variable), or a stable default seed if unset.
 
 ## std/thread
 
@@ -4718,14 +4744,18 @@ needs an operating system.
 - `const DefaultStackSize: usize = 128 * 1024`: Stack size of a thread whose SpawnOptions leave both stack fields zero.
 - `struct SpawnOptions { stack_size: usize, stack: []u8, }`: How a thread gets its stack.
 - `struct Spawner { data: rawptr, spawn: fn(rawptr, usize, fn(rawptr) isize, rawptr) rawptr in region, join: fn(rawptr, rawptr) bool, }`: A thread creator chosen by the caller, for code that starts threads on someone else's behalf (servers, pools).
-- `fn spawn<C>(entry: fn(*C), context: *C, options: SpawnOptions) *Thread!io.IoErr in region`: Starts entry(context) on a new thread.
-- `fn spawn_owned<C: Send>(entry: fn(C), job: C, options: SpawnOptions) *Thread!io.IoErr in region`: Starts entry(job) on a new thread, moving a Send value by value so the caller cannot race on it afterwards.
+- `fn spawn<C: Send>(entry: fn(C), job: C, options: SpawnOptions) *Thread!io.IoErr in region`: Starts entry(job) on a new thread, moving a Send value by value so the caller cannot race on it afterwards.
 - `fn spawn_shared<S: Sync>(entry: fn(*const S), shared: *const S, options: SpawnOptions) *Thread!io.IoErr in region`: Starts entry(shared) on a new thread, sharing a *const S whose fields are compiler-proven Sync (internally synchronized via Locked ...
+- `fn spawn_raw(entry: fn(rawptr), context: rawptr, options: SpawnOptions) *Thread!io.IoErr in region`: Manual low-level thread spawn taking an untyped fn(rawptr) and rawptr.
 - `nocopy struct Scope { first: *ScopeThread, }`: Threads started through a scope are all joined by scope_join, so their contexts may live on the stack of the function that owns the scope:  ...
 - `fn scope() Scope`
-- `fn scope_spawn<C>(scope: *Scope, entry: fn(*C), context: *C, options: SpawnOptions) !io.IoErr in region`: Starts entry(context) inside scope, as spawn does.
+- `fn scope_spawn<C: Send>(scope: *Scope, entry: fn(C), job: C, options: SpawnOptions) !io.IoErr in region`: Starts entry(job) inside scope, moving a Send value by value.
+- `fn scope_spawn_shared<S: Sync>(scope: *Scope, entry: fn(*const S), shared: *const S, options: SpawnOptions) !io.IoErr in region`: Starts entry(shared) inside scope, sharing a Sync value until scope_join.
+- `fn scope_spawn_raw(scope: *Scope, entry: fn(rawptr), context: rawptr, options: SpawnOptions) !io.IoErr in region`: Manual low-level scoped spawn taking fn(rawptr) and rawptr.
 - `fn scope_join(scope: *Scope)`: Waits for every thread the scope started, newest first.
-- `fn parallel_for<C>(count: usize, context: *const C, body: fn(*const C, usize, usize)) !io.IoErr`: Runs body over 0..count, split into one contiguous part per core, on threads that are all joined before parallel_for returns:  try ...
+- `fn parallel_for_raw(count: usize, context: rawptr, body: fn(rawptr, usize, usize)) !io.IoErr`: Manual low-level parallel_for taking an untyped context and callback.
+- `fn parallel_for<S: Sync>(count: usize, shared: *const S, body: fn(*const S, usize, usize)) !io.IoErr`: Runs body over 0..count, split into one contiguous part per core, on threads that are all joined before parallel_for returns:  try ...
+- `fn parallel_for_slice<T: Send, S: Sync>(items: []T, shared: *const S, body: fn(*const S, []T)) !io.IoErr`: Runs body(shared, chunk) over disjoint contiguous sub-slices of items, one part per core, waiting for all threads before returning.
 - `struct Thread { handle: rawptr, identifier: u32, entry: fn(rawptr) isize, context: rawptr, ready: atomic.AtomicU32 }`
 - `fn join(thread: *Thread) !io.IoErr`: Ownership: success ends worker access and clears the native owner.
 - `fn id(thread: *const Thread) u32`: Mach thread identifier while unjoined;
@@ -4740,22 +4770,27 @@ needs an operating system.
 - `struct Options { workers: usize, capacity: usize, stack_size: usize, spawner: *const thread.Spawner, }`: Options for open.
 - `fn open(options: Options) *Pool!io.IoErr in region`: Opens a thread pool using options with defaults for any zero fields.
 - `nocopy struct Pool { lock: sync.Mutex, ready: sync.Condition, idle: sync.Condition, tasks: []Task, head: usize, count: usize, running: usize, stopping: bool, workers: []*thread.Thread, // Handles from spawner instead of workers, when started by start_spawned. natives: []rawptr, spawner: *const thread.Spawner, started: usize, }`: Pools live in the active region and must not move.
-- `fn submit<C>(pool: *Pool, work: fn(*C), context: *C) bool`: Queues work(context) to run on a worker thread.
+- `fn submit<S: Sync>(pool: *Pool, work: fn(*const S), shared: *const S) bool`: Queues work(shared) to run on a worker thread with zero allocation.
+- `fn submit_raw(pool: *Pool, work: fn(rawptr), context: rawptr) bool`: Manual low-level zero-allocation submit taking fn(rawptr) and rawptr.
 - `fn wait(pool: *Pool)`: Blocks until every queued task has finished, including tasks submitted by running tasks.
 - `fn start_spawned(workers: usize, capacity: usize, stack_size: usize, spawner: *const thread.Spawner) *Pool!io.IoErr in region`: Like start, with threads from spawner, such as std/thread/posix spawner() for tasks that call C libraries.
 - `fn stop(pool: *Pool) !io.IoErr`: Finishes queued tasks, then joins every worker.
 - `nocopy struct Group { lock: sync.Mutex, done: sync.Condition, count: usize }`: A counter that waiters block on until it returns to zero, for fan-out work that does not use a pool.
-- `fn group_add(group: *Group, amount: usize)`
-- `fn group_done(group: *Group)`: Marks one unit finished.
-- `fn group_wait(group: *Group)`
-- `fn parallel_for<C>(pool: *Pool, count: usize, chunk: usize, ctx: *C, body: fn(*C, usize, usize))`: Runs `body(ctx, start, end)` across `[0, count)` in contiguous chunks using `pool`'s worker threads plus the calling thread, waiting for ...
-- `fn parallel_for_indexed<C>(pool: *Pool, count: usize, chunk: usize, ctx: *C, body: fn(*C, usize, usize, usize))`: Runs `body(ctx, worker_id, start, end)` across `[0, count)` with a unique per-worker index in `0..=workers` (0 for the calling thread) ...
-- `fn parallel_for_slice<T, C>(pool: *Pool, items: []T, chunk: usize, ctx: *C, body: fn(*C, []T))`: Convenience wrapper over `parallel_for` that passes disjoint mutable sub-slices `items[start..end]` to `body(ctx, subslice)` with zero heap ...
+- `fn group_add(group: *const Group, amount: usize)`
+- `fn group_done(group: *const Group)`: Marks one unit finished.
+- `fn group_wait(group: *const Group)`
+- `fn parallel_for_raw(pool: *Pool, count: usize, chunk: usize, ctx: rawptr, body: fn(rawptr, usize, usize))`: Manual low-level parallel_for taking an untyped context and callback.
+- `fn parallel_for<S: Sync>(pool: *Pool, count: usize, chunk: usize, shared: *const S, body: fn(*const S, usize, usize))`: Runs `body(shared, start, end)` across `[0, count)` in contiguous chunks using `pool`'s worker threads plus the calling thread, waiting for ...
+- `fn parallel_for_indexed_raw(pool: *Pool, count: usize, chunk: usize, ctx: rawptr, body: fn(rawptr, usize, usize, usize))`: Manual low-level parallel_for_indexed taking an untyped context and callback.
+- `fn parallel_for_indexed<S: Sync>(pool: *Pool, count: usize, chunk: usize, shared: *const S, body: fn(*const S, usize, usize, usize))`: Runs `body(shared, worker_id, start, end)` across `[0, count)` with a unique per-worker index in `0..=workers` (0 for the calling thread).
+- `fn parallel_for_slice<T: Send, S: Sync>(pool: *Pool, items: []T, chunk: usize, shared: *const S, body: fn(*const S, []T))`: Convenience wrapper over `parallel_for_raw` that passes disjoint mutable sub-slices `items[start..end]` to `body(shared, subslice)` with ...
 
 ## std/thread/posix
 
 - `struct Thread { handle: rawptr, entry: fn(rawptr) isize, context: rawptr, joined: bool }`: One shape on Linux and macOS.
-- `fn spawn<C>(entry: fn(*C), context: *C, options: threading.SpawnOptions) *Thread!io.IoErr in region`: The system owns the stack;
+- `fn spawn<C: Send>(entry: fn(C), job: C, options: threading.SpawnOptions) *Thread!io.IoErr in region`: Starts entry(job) on a POSIX thread, moving a Send value by value.
+- `fn spawn_shared<S: Sync>(entry: fn(*const S), shared: *const S, options: threading.SpawnOptions) *Thread!io.IoErr in region`: Starts entry(shared) on a POSIX thread, sharing a Sync value until join.
+- `fn spawn_raw(entry: fn(rawptr), context: rawptr, options: threading.SpawnOptions) *Thread!io.IoErr in region`: Manual low-level POSIX thread spawn taking fn(rawptr) and rawptr.
 - `fn join(thread: *Thread) !io.IoErr`: Waits for the thread.
 - `fn spawner() threading.Spawner`: A std/thread Spawner that starts these threads, for servers and pools.
 

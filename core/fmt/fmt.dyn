@@ -744,17 +744,7 @@ fn enum_value(info: TypeInfo, at: usize) EnumValue {
   // Tags start at 0 and increase, so an unsigned read is exact.
   tag_size := info.size
   if info.element_id != 0 { tag_size = type_info_for(info.element_id).size }
-  if tag_size == 1 {
-    held.tag = #cast(*const u8, at).*
-  } else if tag_size == 2 {
-    held.tag = #cast(*const u16, at).*
-  } else if tag_size == 4 {
-    held.tag = #cast(*const u32, at).*
-  } else if tag_size == 8 {
-    held.tag = #cast(*const u64, at).*
-  } else {
-    return held
-  }
+  held.tag = read_enum_tag(at, tag_size) catch { return held }
   held.readable = true
   // The payload starts after the tag, at the largest payload alignment.
   alignment: usize = 1
@@ -798,10 +788,9 @@ fn put_reflected(state: *Buffer, value: any, depth: usize) bool {
   if info.kind == .Array { return put_elements(state, info.element_id, at, info.length, depth + 1) }
   if info.kind == .Slice {
     // A slice is its data pointer and then its length.
-    data := #cast(*const usize, at).*
-    length := #cast(*const usize, at + #sizeof(usize)).*
-    if data == 0 && length > 0 { return false }
-    return put_elements(state, info.element_id, data, length, depth + 1)
+    header := read_slice_header(at)
+    if header.data == 0 && header.length > 0 { return false }
+    return put_elements(state, info.element_id, header.data, header.length, depth + 1)
   }
   if info.kind == .Struct {
     if !put(state, info.name) || !put(state, "{") { return false }
@@ -882,8 +871,9 @@ fn put_char(state: *Buffer, value: any) bool {
 // halves, low first, and divides with 64-bit arithmetic, so printing needs no
 // 128-bit arithmetic: the 32-bit native targets and the tree emitter have none.
 fn put_wide(state: *Buffer, at: usize, signed: bool) bool {
-  low := #cast(*const u64, at).*
-  high := #cast(*const u64, at + 8).*
+  halves := read_wide_halves(at)
+  low := halves.low
+  high := halves.high
   negative := signed && (high >> 63) != 0
   if negative {
     // Two's complement negation; the most negative value stays 2^127.

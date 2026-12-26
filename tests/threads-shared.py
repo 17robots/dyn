@@ -16,21 +16,18 @@ GOOD = '''use "std/console"
 use "std/sync"
 use "std/thread"
 
-// Shared read-only by every part; output is split by index, and hits is
-// reached through a pointer, under its lock.
+// Shared Sync state; each worker receives its own disjoint sub-slice of items.
 struct Job {
-  input: []const u64,
-  output: []u64,
-  hits: *sync.Locked<u64>,
+  hits: *const sync.Locked<u64>,
 }
 
-fn square(job: *const Job, start: usize, end: usize) {
-  for i in start..end {
-    job.output[i] = job.input[i] * job.input[i]
+fn square(job: *const Job, items: []u64) {
+  for i in 0..items.len {
+    items[i] = items[i] * items[i]
   }
   hits := sync.acquire(job.hits)
   defer sync.release(job.hits)
-  hits.* += #cast(u64, end - start)
+  hits.* += #cast(u64, items.len)
 }
 
 nocopy struct Owner { id: u64 }
@@ -38,15 +35,15 @@ nocopy struct Owner { id: u64 }
 fn main() {
   region {
     count: usize = 100000
-    input := #alloc([]u64, count)
+    items := #alloc([]u64, count)
     for i in 0..count {
-      input[i] = #cast(u64, i)
+      items[i] = #cast(u64, i)
     }
     hits := sync.locked<u64>(0)
-    job := Job{ input: input, output: #alloc([]u64, count), hits: &hits }
-    thread.parallel_for(count, &job, square) catch { #panic("parallel_for") }
+    job := Job{ hits: &hits }
+    thread.parallel_for_slice(items, &job, square) catch { #panic("parallel_for_slice") }
     sum: u64 = 0
-    for value in job.output {
+    for value in items {
       sum += value
     }
     total := sync.acquire(&hits)
@@ -62,7 +59,8 @@ fn main() {
     words := sync.channel_borrowing<[]const u8>(1)
     sync.send(words, "shared") catch { #panic("send") }
     console.println("{}", sync.receive(words) catch "")
-    thread.parallel_for(0, &job, square) catch { #panic("empty") }
+    empty: []u64
+    thread.parallel_for_slice(empty, &job, square) catch { #panic("empty") }
   }
 }
 '''

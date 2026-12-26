@@ -1,3 +1,4 @@
+#raw
 #target(kernel: windows)
 use io "core/io"
 use utf8 "core/unicode/utf8"
@@ -301,6 +302,10 @@ fn native_rename_exclusive(old_path: []const u8, new_path: []const u8) isize {
 
 // Opens for reading without following a final link; a symbolic link or
 // junction fails with ERROR_INVALID_PARAMETER (InvalidInput).
+fn native_open_in_root(_root: Root, _name: str, _out: *File) bool!io.IoErr {
+  return false
+}
+
 fn native_open_no_follow(path: []const u8) isize {
   wide := WidePath{}
   wide_path(path, &wide)

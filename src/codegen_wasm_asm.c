@@ -115,12 +115,23 @@ static const WR *wa_relocation(WG *g, size_t *cursor, size_t offset) {
     return &g->relocs.p[*cursor];
   return NULL;
 }
+static void wa_print_sym(WB *out, const char *name) {
+  for (const unsigned char *p = (const unsigned char *)name; *p; ++p) {
+    unsigned char c = *p;
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9') || c == '_' || c == '.') {
+      wa_print(out, "%c", c);
+    } else {
+      wa_print(out, "$%02x", c);
+    }
+  }
+}
 static void wa_symbol(WG *g, WB *out, const WR *relocation) {
   if (!relocation || relocation->symbol >= g->ns) {
     g->failed = true;
     return;
   }
-  wa_print(out, "%s", g->symbols[relocation->symbol].name);
+  wa_print_sym(out, g->symbols[relocation->symbol].name);
   if (relocation->addend)
     wa_print(out, "%+" PRId32, relocation->addend);
 }
@@ -303,11 +314,22 @@ static void wa_body(WG *g, WB *out, WARead *r, size_t *reloc_cursor,
     return;
   }
   size_t end = r->at + (size_t)size;
-  wa_print(out, "\n.section .text.%s,\"\",@\n.globl %s\n.type %s,@function\n",
-           symbol->name, symbol->name, symbol->name);
-  if (symbol->flags & 0x20)
-    wa_print(out, ".export_name %s, %s\n", symbol->name, symbol->name);
-  wa_print(out, "%s:\n.functype %s ", symbol->name, symbol->name);
+  wa_print(out, "\n.section .text.");
+  wa_print_sym(out, symbol->name);
+  wa_print(out, ",\"\",@\n.globl ");
+  wa_print_sym(out, symbol->name);
+  wa_print(out, "\n.type ");
+  wa_print_sym(out, symbol->name);
+  wa_print(out, ",@function\n");
+  if (symbol->flags & 0x20) {
+    wa_print(out, ".export_name ");
+    wa_print_sym(out, symbol->name);
+    wa_print(out, ", %s\n", symbol->name);
+  }
+  wa_print_sym(out, symbol->name);
+  wa_print(out, ":\n.functype ");
+  wa_print_sym(out, symbol->name);
+  wa_print(out, " ");
   wa_signature(g, out, type);
   wa_print(out, "\n");
   /* Track local types and operand-stack types so 0x1b emits typed select
@@ -621,7 +643,9 @@ bool wasm_assembly_write(WG *g, const char *path, unsigned init_type) {
     const DynIrFunction *f = &g->ir->functions[i];
     if (f->generic && !f->instance)
       continue;
-    wa_print(&out, ".functype %s ", g->symbols[g->fn_symbol[i]].name);
+    wa_print(&out, ".functype ");
+    wa_print_sym(&out, g->symbols[g->fn_symbol[i]].name);
+    wa_print(&out, " ");
     wa_signature(g, &out, g->fn_type[i]);
     wa_print(&out, "\n");
   }
@@ -657,10 +681,18 @@ bool wasm_assembly_write(WG *g, const char *path, unsigned init_type) {
     }
     if (!s)
       break;
-    if (!(s->flags & 2))
-      wa_print(&out, ".globl %s\n", s->name);
-    wa_print(&out, ".type %s,@object\n%s:\n.size %s,%u\n", s->name, s->name,
-             s->name, s->size);
+    if (!(s->flags & 2)) {
+      wa_print(&out, ".globl ");
+      wa_print_sym(&out, s->name);
+      wa_print(&out, "\n");
+    }
+    wa_print(&out, ".type ");
+    wa_print_sym(&out, s->name);
+    wa_print(&out, ",@object\n");
+    wa_print_sym(&out, s->name);
+    wa_print(&out, ":\n.size ");
+    wa_print_sym(&out, s->name);
+    wa_print(&out, ",%u\n", s->size);
   }
   bool ok = !g->failed && backend_write_object(path, out.p, out.n);
   free(out.p);

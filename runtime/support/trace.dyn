@@ -1,3 +1,4 @@
+#raw
 // Debug stack traces walk frame pointers; nothing runs per call. main passes
 // dyn_trace_start the header the compiler wrote, {first traced function,
 // table}. The table (trace_table_write in src/backend/driver.c) is u32

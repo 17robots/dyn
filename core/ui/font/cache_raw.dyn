@@ -1,0 +1,28 @@
+#raw
+// Region-handle and callback bridge for core/ui/font's lazy glyph cache.
+use software "core/ui/software"
+
+fn cache_stash_region() rawptr in region out {
+  return #cast(*const rawptr, &out).*
+}
+
+fn cache_alloc_slab_in(raw: rawptr, slab_cap: usize) in region {
+  cache := #cast(*Cache, raw)
+  cache.slab = #alloc([]u8, slab_cap)
+}
+
+fn cache_alloc_slab(cache: *Cache, slab_cap: usize) {
+  raw := #cast(rawptr, cache)
+  reg := #cast(*region, &cache.out)
+  in reg {
+    cache_alloc_slab_in(raw, slab_cap)
+  }
+}
+
+fn cache_glyph_cb(raw: rawptr, codepoint: u32) software.Glyph {
+  return cache_lookup(#cast(*Cache, raw), codepoint)
+}
+
+fn cache_glyph_id_cb(raw: rawptr, glyph_id: u32) software.Glyph {
+  return cache_lookup_glyph_id(#cast(*Cache, raw), glyph_id)
+}

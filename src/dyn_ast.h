@@ -520,6 +520,8 @@ typedef struct {
   bool is_comptime : 1;
   /* Lowered from a #for or #case unroll: caps inlining in native_opt.c. */
   bool from_unroll : 1;
+  /* Lowered from #init(p): initializes potentially uninitialized memory, so skip region drop on old bytes. */
+  bool skip_region_drop : 1;
   DynType declared_type;
   DynSpan span, name, label, control_label, index_name;
   DynExprId expression, target;
@@ -766,6 +768,7 @@ static inline bool dyn_type_is_function(DynType t) {
 void dyn_type_format(DynAstProgram *, DynType, const DynSource *, char *, size_t);
 /* The same, with module types keeping their dyn_m<hex>_ names (symbols). */
 void dyn_type_format_qualified(DynAstProgram *, DynType, const DynSource *, char *, size_t);
+void dyn_ast_take_gap_module(char *out, size_t capacity);
 
 
 /* The constant an expanded literal use names: a global or a local index. */

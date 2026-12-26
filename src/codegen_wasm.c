@@ -24,7 +24,7 @@ typedef struct WHeap {
   WAllocation *allocations;
   struct WHeap *previous;
 } WHeap;
-static _Thread_local WHeap *wasm_heap;
+static DYN_THREAD_LOCAL WHeap *wasm_heap;
 void wasm_cg_allocation_failure(void) { longjmp(wasm_heap->failure, 1); }
 void *wasm_cg_allocate(size_t n) {
   void *p = malloc(n ? n : 1);

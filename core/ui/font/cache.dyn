@@ -34,7 +34,7 @@ pub struct Cache {
 
 // Opens a lazy glyph cache bound to region out for bounded glyph bitmap storage.
 // Keep face (and its font bytes) alive while the cache is in use.
-pub fn cache_open(face: *const font.Face, pixels_per_em: u16) *Cache in region out {
+pub fn cache_open(face: *const font.Face, pixels_per_em: u16) *Cache in region {
   c := #alloc(Cache)
   c.faces[0] = face
   c.face_count = 1
@@ -45,7 +45,7 @@ pub fn cache_open(face: *const font.Face, pixels_per_em: u16) *Cache in region o
   if c.pixels_per_em > 256 {
     c.pixels_per_em = 256
   }
-  c.out = #cast(*const rawptr, &out).*
+  c.out = cache_stash_region()
   if face != nil && face.units_per_em != 0 {
     scale := #cast(f64, c.pixels_per_em) / #cast(f64, face.units_per_em)
     h := #cast(i32, face.ascent) - #cast(i32, face.descent) + #cast(i32, face.line_gap)
@@ -134,13 +134,8 @@ fn cache_ensure_slab(cache: *Cache, need: usize) {
   if cache.slab.len >= need { return }
   slab_cap := cache_slab_bytes
   if need > slab_cap { slab_cap = need }
-  reg := #cast(*region, &cache.out)
-  new_slab: []u8
-  in reg {
-    new_slab = #alloc([]u8, slab_cap)
-  }
   cache_reset(cache)
-  cache.slab = new_slab
+  cache_alloc_slab(cache, slab_cap)
 }
 
 fn cache_raster_face(cache: *Cache, face: *const font.Face, glyph_index: u16) software.Glyph {
@@ -221,12 +216,7 @@ fn cache_lookup(cache: *Cache, codepoint: u32) software.Glyph {
   return g
 }
 
-fn cache_glyph_cb(raw: rawptr, codepoint: u32) software.Glyph {
-  return cache_lookup(#cast(*Cache, raw), codepoint)
-}
-
-fn cache_glyph_id_cb(raw: rawptr, glyph_id: u32) software.Glyph {
-  cache := #cast(*Cache, raw)
+fn cache_lookup_glyph_id(cache: *Cache, glyph_id: u32) software.Glyph {
   if cache == nil || cache.face_count == 0 || glyph_id > 65535 { return software.Glyph{} }
   // Tag glyph-index keys in high bit so they never collide with Unicode scalars.
   tagged := glyph_id | 0x80000000

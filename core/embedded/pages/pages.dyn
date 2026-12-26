@@ -1,3 +1,4 @@
+#raw
 // A pool of fixed-size pages over one memory region, for page tables, kernel
 // stacks and frames. take returns a page or 0 when the pool is empty; give
 // returns one in any order. Free pages are linked through their first word,

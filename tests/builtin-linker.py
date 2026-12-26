@@ -42,7 +42,8 @@ int dyn_fixture_unused(int value) { return value - 1; }
 DUPLICATE = r'''
 int dyn_fixture_helper(int value) { return value; }
 '''
-MAIN = '''extern fn used "dyn_fixture_used"(value: i32) i32
+MAIN = '''#raw
+extern fn used "dyn_fixture_used"(value: i32) i32
 fn main() {
   // helper 10, table 3, weak fallback 100, counter 5.
   if used(5) != 118 { #panic("first call") }
@@ -74,7 +75,8 @@ READER = r'''
 extern int dyn_shared_value;
 int dyn_fixture_read(void) { return dyn_shared_value; }
 '''
-DYNAMIC = '''extern fn add "dyn_shared_add"(value: i32) i32
+DYNAMIC = '''#raw
+extern fn add "dyn_shared_add"(value: i32) i32
 extern fn call "dyn_shared_call"(callback: fn(i32) i32) i32
 extern fn read "dyn_fixture_read"() i32
 fn twice(value: i32) i32 {
@@ -88,7 +90,8 @@ fn main() {
   if read() != 42 { #panic("shared copy") }
 }
 '''
-MISSING = '''extern fn missing "dyn_fixture_missing"(value: i32) i32
+MISSING = '''#raw
+extern fn missing "dyn_fixture_missing"(value: i32) i32
 fn main() {
   if missing(1) != 0 { #panic("unreachable") }
 }
@@ -330,7 +333,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-builtin-linker-') as temporary:
         exports = run('llvm-readobj', '--coff-exports', dll).stdout
         assert 'Name: add_one' in exports, exports
         (root/'caller').mkdir()
-        (root/'caller'/'main.dyn').write_text('extern fn add "add_one"(value: i32) i32\nfn main() {\n  if add(1) != 2 { #panic("dll") }\n}\n')
+        (root/'caller'/'main.dyn').write_text('#raw\nextern fn add "add_one"(value: i32) i32\nfn main() {\n  if add(1) != 2 { #panic("dll") }\n}\n')
         for name, env in (('caller-builtin.exe', bare), ('caller-ld.exe', dict(os.environ, DYN_LINKER='external'))):
             caller = root/name
             run(DYN, 'build', root/'caller', '--target', 'x86_64-windows', '--output', caller, '--link', str(dll) + '.a', env=env)

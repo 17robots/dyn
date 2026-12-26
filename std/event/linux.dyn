@@ -2,25 +2,45 @@
 use "std/os/linux/sys"
 use binary "core/encoding/binary"
 use "std/net/socket"
-// epoll. One struct epoll_event follows the kernel UAPI layout: the 64-bit
-// data field is at EventDataOffset, which linux_<arch>.dyn sets (12 bytes on
-// x86_64, 16 on aarch64 and riscv64). The data field holds the entry index.
+
+// Linux readiness: uses io_uring on Linux desktop/server (see linux_uring.dyn)
+// with automatic runtime fallback to epoll when io_uring_setup is unavailable,
+// and pure epoll on Android (see android_uring.dyn) to stay inside Android's
+// app seccomp filter.
+//
+// epoll: struct epoll_event follows the kernel UAPI layout: the 64-bit data
+// field is at EventDataOffset, which linux_<arch>.dyn sets (4 bytes on x86_64,
+// 8 on aarch64 and riscv64). The data field holds the entry index.
 struct NativeEvent { bytes: [EventDataOffset + 8]u8 }
 const ControlAdd: usize = 1
 const ControlRemove: usize = 2
 const ControlModify: usize = 3
+const EpollCloexec: usize = 524288
 
 fn native_open() isize!io.IoErr {
-  value := sys.syscall1(sys.EpollCreate1, 524288)
+  // Opened lazily in native_init so io_uring can skip epoll_create1 entirely.
+  return -1
+}
+
+fn native_init(queue: *Queue) !io.IoErr in region {
+  if uring_try_init(queue) { return }
+  value := sys.syscall1(sys.EpollCreate1, EpollCloexec)
   if value < 0 { fail io.linux_err(value) }
-  return value
+  queue.handle = value
 }
-fn native_init(_queue: *Queue) !io.IoErr in region {
-}
+
 fn native_close(queue: *Queue) {
-  socket.close(queue.handle)
+  uring_close(queue)
+  if queue.handle >= 0 {
+    socket.close(queue.handle)
+  }
 }
+
 fn native_control(queue: *Queue, index: usize, entry: Entry) !io.IoErr {
+  if queue.native_state != nil {
+    try uring_control(queue, index, entry)
+    return
+  }
   old := queue.entries[index]
   operation := ControlAdd
   descriptor := entry.descriptor
@@ -39,8 +59,9 @@ fn native_control(queue: *Queue, index: usize, entry: Entry) !io.IoErr {
 }
 const NativeEventSize: usize = #sizeof(NativeEvent)
 
-// An interrupted epoll_wait fails with Interrupted; wait resumes it.
+// An interrupted wait fails with Interrupted; wait resumes it.
 fn native_wait(queue: *Queue, timeout: i32) []Event!io.IoErr in region {
+  if queue.native_state != nil { return try uring_wait(queue, timeout) }
   native := bytes.view<NativeEvent>(bytes.of(queue.native))[..queue.batch]
   // epoll_pwait (sys.EpollWait on every architecture): no signal mask.
   code := sys.syscall5(sys.EpollWait, queue.handle, &native[0], native.len, timeout, 0)
@@ -52,6 +73,11 @@ fn native_wait(queue: *Queue, timeout: i32) []Event!io.IoErr in region {
     events[i] = Event{ descriptor: entry.descriptor, token: entry.token, events: binary.load_u32_le(raw[..4]) & Reported }
   }
   return events
+}
+
+fn native_backend_name(queue: *const Queue) str {
+  if queue.native_state != nil { return "io_uring" }
+  return "epoll"
 }
 
 const EfdCloexec: usize = 524288

@@ -25,7 +25,8 @@ fn fuzz_nothing(input: []const u8) {
   _ = input.len
 }
 '''
-STALE = '''use "std/testing"
+STALE = '''#raw
+use "std/testing"
 
 fn test_stale_region() {
   saved: usize = 0

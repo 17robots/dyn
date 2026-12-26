@@ -6,6 +6,8 @@ Both debug and release run. Well-conditioned matrices use abs/relative 3e-5;
 rotations/projections use 5e-5. These sampled acceptance tolerances are not
 condition-independent error bounds. No numpy or implementation-generated oracle.
 """
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import math
 import re
 import os
@@ -288,7 +290,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-math-matrix-') as tmp:
         (module/filename).write_text((ROOT/'core/math'/filename).read_text())
     (work/'input.c').write_text('#include <stdint.h>\nstatic const uint32_t data[] = {'+','.join(map(str,words))+'};\nuint32_t input(uint32_t i) { return data[i]; }\n')
     subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-shared','-fPIC',str(work/'input.c'),'-o',str(work/'input.so')],check=True)
-    (source/'main.dyn').write_text('use "math"\nextern fn input(i:u32) u32\n'+'\n'.join(functions)+'\nfn main() {\n'+'\n'.join(f'test_{i}()' for i in range(len(functions)))+'\n}\n')
+    (source/'main.dyn').write_text(_with_raw('use "math"\nextern fn input(i:u32) u32\n'+'\n'.join(functions)+'\nfn main() {\n'+'\n'.join(f'test_{i}()' for i in range(len(functions)))+'\n}\n'))
     failed = False
     for mode in ('debug','release'):
         result = subprocess.run([DYN,'build',str(source),'--no-cache','--quiet','--jobs','1',f'--{mode}', *(['--no-check-overflow'] if mode == 'debug' else []),'--link',str(work/'input.so'),'--output',str(work/'test')],timeout=180)
@@ -311,9 +313,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-math-matrix-') as tmp:
     }
     for name, (before, after) in controls.items():
         assert original_matrix.count(before) == 1, (name, 'mutation anchor changed')
-        (module/'matrix.dyn').write_text(original_matrix.replace(before, after, 1))
+        (module/'matrix.dyn').write_text(_with_raw(original_matrix.replace(before, after, 1)))
         for case_index, expected_check in control_checks[name]:
-            (source/'main.dyn').write_text('use "math"\nextern fn input(i:u32) u32\n'+'\n'.join(functions)+f'\nfn main() {{ test_{case_index}() }}\n')
+            (source/'main.dyn').write_text(_with_raw('use "math"\nextern fn input(i:u32) u32\n'+'\n'.join(functions)+f'\nfn main() {{ test_{case_index}() }}\n'))
             for mode in ('debug', 'release'):
                 build = subprocess.run([DYN,'build',str(source),'--no-cache','--quiet','--jobs','1',f'--{mode}', *(['--no-check-overflow'] if mode == 'debug' else []),'--link',str(work/'input.so'),'--output',str(work/'test')],timeout=180)
                 if build.returncode:

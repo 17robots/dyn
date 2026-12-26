@@ -1,3 +1,4 @@
+#raw
 #target(libc: bionic)
 // JNI from a Dyn shared library on Android: the calls a native method
 // needs to take and return strings, and the version JNI_OnLoad returns.

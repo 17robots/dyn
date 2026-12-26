@@ -22,7 +22,7 @@ def run(command, **kwargs):
                           timeout=120, **kwargs)
 
 
-functions = ['extern fn observed(value: u64) u64', 'extern fn mutate(value: *u64)']
+functions = ['#raw\nextern fn observed(value: u64) u64', '#raw\nextern fn mutate(value: *u64)']
 prototypes = []
 for signed in [False, True]:
     wide = 'i64' if signed else 'u64'

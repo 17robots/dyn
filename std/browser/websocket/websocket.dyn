@@ -1,3 +1,4 @@
+#raw
 #target(kernel: browser)
 // Browser WebSocket client over std/browser handles and listeners.
 // Listeners receive events with "kind" ("open", "message", "error", "close"),

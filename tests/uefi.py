@@ -63,7 +63,8 @@ def expect(condition, message):
         print('FAIL', message)
 
 
-APP = '''use "std/console"
+APP = '''#raw
+use "std/console"
 use arch "core/arch/x86_64"
 use uefi "core/arch/x86_64/uefi"
 
@@ -209,7 +210,8 @@ fn main() {
 }
 '''
 
-AARCH64_APP = '''use "std/console"
+AARCH64_APP = '''#raw
+use "std/console"
 use uefi "core/arch/aarch64/uefi"
 
 extern fn set_heap "dyn_region_set_heap"(start: usize, end: usize)

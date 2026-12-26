@@ -1,3 +1,4 @@
+#raw
 use surrounding_edit "core/text/edit"
 use ordered "vendor/window/events"
 use pacing "vendor/window/pacing"

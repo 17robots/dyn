@@ -1,3 +1,4 @@
+#raw
 #target(arch: thumbv7em, kernel: none)
 // ARMv7E-M (Cortex-M4/M7) barriers, sleep/event instructions, interrupt mask
 // registers (PRIMASK / BASEPRI), and DWT cycle counter helpers.

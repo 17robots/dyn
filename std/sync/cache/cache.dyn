@@ -1,3 +1,4 @@
+#raw
 // Per-worker copies of shared data. Writers call changed after changing the
 // data; each worker keeps a Copy stamped with the version it was built from
 // and rebuilds when stale says so. Nothing locks: a copy may lag a write by

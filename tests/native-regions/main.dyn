@@ -1,3 +1,4 @@
+#raw
 fn expect(condition: bool, message: str) {
   if !condition { #panic(message) }
 }

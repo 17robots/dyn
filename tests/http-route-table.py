@@ -22,9 +22,6 @@ fn index(response: *http.Response, request: *const http.Request, app: *App) !io.
   try http.text(response, 200, "ok")
 }
 
-good: [3]http.Route<App> = [http.get("/", index), http.post("/posts/:id", index), http.route("OPTIONS", "/", index)]
-bad: [2]http.Route<App> = [http.get("/", index), http.get("posts", index)]
-
 fn check(ok: bool, message: str) {
   if !ok { #panic(message) }
 }
@@ -45,6 +42,8 @@ fn query_err(request: *const http.Request, name: str) u8 {
 }
 
 fn main() {
+  good: [3]http.Route<App> = [http.get("/", index), http.post("/posts/:id", index), http.route("OPTIONS", "/", index)]
+  bad: [2]http.Route<App> = [http.get("/", index), http.get("posts", index)]
   app := App{}
   table := http.router(good[..], &app)
   check(!table.failed && table.routes.len == 3 && good[2].method.len == 7, "good table")

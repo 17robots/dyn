@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Known-zero aggregate copies retain exact byte extents and use target zero fills."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import platform
@@ -29,7 +31,8 @@ expect(backing[i]==expected) }}
         if guard:
             checks += [f'''zero{size}(#cast(*Z{size},&page[0]))
 zero{size}(#cast(*Z{size},#cast(usize,&page[0])+4096-{size}))''']
-    declarations += ['''struct Padded { a:u8,b:u64,c:u8 }
+    declarations += ['''#raw
+struct Padded { a:u8,b:u64,c:u8 }
 pub fn padded(p:*Padded) { r:Padded
 p.*=r }
 pub fn partial(p:*Z64) { r:Z64
@@ -111,7 +114,7 @@ def run(work):
         else:print('SKIP',target,'missing',program,flush=True)
     for target,runner in targets:
         guard=target=='host' and platform.system()=='Linux' and platform.machine()=='x86_64'
-        (project/'main.dyn').write_text(source(guard))
+        (project/'main.dyn').write_text(_with_raw(source(guard)))
         for mode,flags in (('release',['--release','--opt-level','2','--opt-remarks']),('debug',['--debug'])):
             output=work/(target+'-'+mode)
             command=[DYN,'build',str(project),*flags,'--no-cache','--quiet','--output',str(output)]
@@ -131,7 +134,7 @@ def run(work):
             print('PASS zero copy',target,mode,flush=True)
     baseline=os.environ.get('DYN_ZERO_BASELINE')
     if baseline and platform.system()=='Linux' and platform.machine()=='x86_64':
-        (project/'main.dyn').write_text(source(True));output=work/'baseline'
+        (project/'main.dyn').write_text(_with_raw(source(True)));output=work/'baseline'
         subprocess.run([baseline,'build',str(project),'--release','--opt-level','2','--no-cache','--quiet','--output',str(output)],cwd=ROOT,check=True,timeout=120)
         subprocess.run([str(output)],check=True,capture_output=True,timeout=15)
         (work/'baseline.asm').write_text(shape(output,False))

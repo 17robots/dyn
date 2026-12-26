@@ -200,7 +200,8 @@ int main(int argc, char **argv) {
 }
 '''
 
-CANARY_RUNTIME_SRC_TEMPLATE = '''{link_line}
+CANARY_RUNTIME_SRC_TEMPLATE = '''#raw
+{link_line}
 use "core/panic"
 use "std/console"
 use "std/thread"
@@ -260,8 +261,8 @@ fn main() {{
     // 1. Normal execution in main and spawned threads must succeed cleanly.
     r0: i64 = 0
     r1: i64 = 0
-    t0 := thread.spawn(worker_ok, &r0, thread.SpawnOptions{{ stack_size: 65536 }}) catch {{ #panic("spawn0") }}
-    t1 := thread.spawn(worker_ok, &r1, thread.SpawnOptions{{ stack_size: 65536 }}) catch {{ #panic("spawn1") }}
+    t0 := thread.spawn_raw(#cast(fn(rawptr), worker_ok), &r0, thread.SpawnOptions{{ stack_size: 65536 }}) catch {{ #panic("spawn0") }}
+    t1 := thread.spawn_raw(#cast(fn(rawptr), worker_ok), &r1, thread.SpawnOptions{{ stack_size: 65536 }}) catch {{ #panic("spawn1") }}
     thread.join(t0) catch {{ #panic("join0") }}
     thread.join(t1) catch {{ #panic("join1") }}
     panic.assert(r0 == 528 && r1 == 528, "thread canary worker sum")

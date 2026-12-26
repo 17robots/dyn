@@ -1,3 +1,4 @@
+#raw
 use "core/c"
 use "std/console"
 use lua "vendor/lua/raw"

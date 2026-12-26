@@ -18,6 +18,7 @@ Because `core/` never depends on an operating system (and its allocating functio
 The built-in board for `riscv64-none` targets QEMU's `virt` machine in machine mode, where the serial UART lives at physical address `0x10000000`:
 
 ```dyn target=riscv64-none
+#raw
 const Uart: usize = 0x10000000
 
 fn put(byte: u8) {
@@ -42,6 +43,7 @@ qemu-system-riscv64 -machine virt -nographic -bios none -kernel hello.elf
 Under OpenSBI (`--board qemu-virt-riscv64-sbi`), the kernel runs in supervisor mode. `core/arch/riscv64` provides a trap entry stub that saves all registers into an `arch.TrapFrame` and calls the exported symbol `dyn_hook_trap`. This kernel triggers two software breakpoints (`ebreak`) and advances `frame.epc` past each instruction so execution resumes cleanly:
 
 ```dyn board=qemu-virt-riscv64-sbi
+#raw
 use arch "core/arch/riscv64"
 use "std/console"
 

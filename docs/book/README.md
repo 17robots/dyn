@@ -33,7 +33,7 @@ documentation site, the Book and the guides, is built by
 | --- | --- | --- |
 | [11 Threads, channels, pools and atomics](chapters/11-threads.txt) | [09-primes](../../examples/09-primes) | explicit `*Context`, `sync.Channel<T>` + `mem: region`, `thread.scope`, `std/thread/pool`, `core/sync/atomic` |
 | [12 Work-stealing fibers and thread-locals](chapters/12-fibers.txt) | `std/fiber` | OS threads vs fibers, `fiber.WorkPool`, `pool_yield`, `thread_local` |
-| [13 Networking, TLS and web services](chapters/13-web.txt) | `std/net/http` | `evented.listen`, `http.get` routes, per-request regions, pure-Dyn `tls13`, `std/db` & `vendor/sqlite` |
+| [13 Networking, TLS and web services](chapters/13-web.txt) | `std/net/http` | `evented.listen`, `http.get` routes, per-request regions, pure-Dyn `std/net/tls`, `std/db` & `vendor/sqlite` |
 
 ## Part IV — Systems & Low-Level
 

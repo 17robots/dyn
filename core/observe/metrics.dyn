@@ -1,6 +1,7 @@
 // Lock-free atomic Counter, Gauge, and caller-backed Histogram with
 // Prometheus text exposition formatters (bare-metal safe, zero heap allocation).
 
+#raw
 #no_race_check
 use atomic "core/sync/atomic"
 use io "core/io"

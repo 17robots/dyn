@@ -4,6 +4,8 @@
 Uses an assembly ABI shim to deliberately overlap the hidden return pointer
 with an input; ordinary C struct-return calls cannot express that contract.
 """
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import platform
@@ -126,7 +128,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-aggregate-literal-') as directory:
     work = Path(directory)
     source = work/'source'
     source.mkdir()
-    (source/'main.dyn').write_text(SOURCE)
+    (source/'main.dyn').write_text(_with_raw(SOURCE))
     (work/'oracle.c').write_text(C_SOURCE)
     run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-O2', '-fno-stack-protector', '-ffreestanding', '-c',
          work/'oracle.c', '-o', work/'oracle.o'])
@@ -155,7 +157,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-aggregate-literal-') as directory:
         failures = []
         for mode, flags in (('o2', ['--release']), ('o1', ['--release', '--opt-level', '1'])):
             panic = SOURCE[:SOURCE.index('fn main()')] + 'fn main() { x:u64=1\n_=checked('+arguments+') }\n'
-            (source/'main.dyn').write_text(panic)
+            (source/'main.dyn').write_text(_with_raw(panic))
             output = work/('panic-'+mode)
             run([DYN, 'build', source, *flags, '--no-cache', '--link', work/'oracle.o', '--output', output])
             result = subprocess.run([str(output)], text=True, capture_output=True, timeout=20)

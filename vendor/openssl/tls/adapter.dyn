@@ -1,0 +1,113 @@
+#raw
+#target(kernel: linux)
+use c "core/c"
+use io "core/io"
+
+// High-level OpenSSL TLS lifecycle and io.Reader/io.Writer helpers.
+
+// Server ALPN: each handshake picks the first protocol of preference (wire
+// format, such as "\x02h2\x08http/1.1") the client offers. preference must
+// outlive the context; a string literal does.
+pub fn server_alpn(context: Context, preference: *const []const u8) !io.IoErr {
+  try set_server_alpn(context, preference)
+}
+
+// nil when the peer sent no certificate.
+pub fn peer_certificate_alloc(connection: Connection) Certificate {
+  return peer_certificate_owned(connection)
+}
+
+// Frees the certificate and clears the handle; releasing a cleared handle does nothing.
+pub fn certificate_release(certificate: *Certificate) {
+  value := certificate.*
+  certificate.* = nil
+  certificate_free_owned(value)
+}
+
+// Complete provider-formatted subject copied into the active region.
+pub fn certificate_subject(certificate: Certificate) str!io.IoErr in region {
+  formatted := try subject_text_owned(certificate)
+  defer subject_text_free_owned(formatted)
+  length: usize = 0
+  for (#cast(*const u8, #cast(usize, formatted) + length)).* != 0 {
+    length += 1
+  }
+  output := #alloc([]u8, length)
+  source := c.array(formatted, length)
+  for i in 0..length {
+    output[i] = source[i]
+  }
+  return #cast(str, output)
+}
+
+// The provider's text for an error code, in the active region.
+pub fn error_string_alloc(code: u64) str in region {
+  buf: [256]u8
+  text := error_string(buf[..], code)
+  output := #alloc([]u8, text.len)
+  for i in 0..text.len {
+    output[i] = text[i]
+  }
+  return #cast(str, output)
+}
+
+pub fn client_config_alloc() Context!io.IoErr {
+  return try context_create_owned()
+}
+
+pub fn server_config_alloc(certificate: str, key: str) Context!io.IoErr {
+  return try server_context_create_owned(certificate, key)
+}
+
+// Frees the configuration and clears the handle; releasing a cleared handle does nothing.
+pub fn config_release(context: *Context) {
+  value := context.*
+  context.* = nil
+  context_free_owned(value)
+}
+
+pub fn client_connection_alloc(context: Context, descriptor: isize, hostname: str) Connection!io.IoErr {
+  return try connection_create_owned(context, descriptor, hostname)
+}
+
+pub fn server_connection_alloc(context: Context, descriptor: isize) Connection!io.IoErr {
+  return try server_connection_create_owned(context, descriptor)
+}
+
+// Frees the connection state and clears the handle. The socket stays open; close it separately.
+pub fn connection_release(connection: *Connection) {
+  value := connection.*
+  connection.* = nil
+  connection_free_owned(value)
+}
+
+// Blocking adapters: a want here means the socket was nonblocking, which they
+// report as WouldBlock.
+fn reader_read(data: rawptr, destination: []u8) usize!io.IoErr {
+  result := try read(#cast(*Connection, data).*, destination)
+  if result.want != .Nothing { fail .WouldBlock }
+  return result.count
+}
+
+// A connection that accepts no bytes fails with System(0).
+fn writer_write(data: rawptr, source: []const u8) usize!io.IoErr {
+  connection := #cast(*Connection, data)
+  total: usize = 0
+  for total < source.len {
+    result := try write(connection.*, source[total..])
+    if result.want != .Nothing { fail .WouldBlock }
+    if result.count == 0 { fail .System(0) }
+    total += result.count
+  }
+  return total
+}
+
+// Blocking I/O adapters borrow the Connection slot and its live handle.
+// Use read/write directly for nonblocking connections.
+pub fn reader(connection: *Connection) io.Reader {
+  return io.Reader{ data: connection, read: reader_read }
+}
+
+pub fn writer(connection: *Connection) io.Writer {
+  return io.Writer{ data: connection, write: writer_write }
+}

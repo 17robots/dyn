@@ -1,3 +1,4 @@
+#raw
 // Evented server push and offload: run (pool jobs), open_stream (SSE),
 // upgrade (WebSocket), publish, send, close_peer, overflow eviction and 503.
 // Prints "port N" once listening; POST /quit stops it.

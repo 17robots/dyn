@@ -7,10 +7,11 @@ behavior (std, vendor) is not language and is documented with each module.
 ## Names and declarations
 
 1. **One namespace per module.** Functions, globals, types and constants share it. Struct
-   fields and enum variants have their own scope.
+   fields and enum variants have their own scope. The compiler prelude defines the reflection
+   types `TypeInfo`, `TypeKind`, `TypeMember` and `TypeMeta`.
 2. **No shadowing.** A local cannot reuse the name of a local, parameter or loop variable that
-   is still in scope, or of a global, function or module. A name is free again once its block
-   or loop ends.
+   is still in scope, or of a global, function, type or module. A name is free again once its
+   block or loop ends.
 3. **`:=` declares a mutable local from its value; `name: T` declares one of type `T`.**
    `const` names a compile-time constant. Parameters are mutable copies. Neighbouring parameters
    or struct fields of one type may share it: `fn elapsed(start, end: Instant)`,
@@ -23,7 +24,9 @@ behavior (std, vendor) is not language and is documented with each module.
    assignment), `.Variant` names an enum variant and `.{ field: value }` builds a struct literal
    (named fields only).
 6. **Generics take `<T>`.** Functions, structs and enums declare type parameters in angle
-   brackets, with optional default types such as `<T, E = io.IoErr>`; a call infers them from its
+   brackets, with optional constraints (`struct`, `enum`, `Send`, `Sync`, `#meta(M)`, or concrete
+   type sets like `f32 | f64`, combined with `&` or `|`) and optional default types such as
+   `<T, E = io.IoErr>`; a call checks constraints at the call site, infers type arguments from its
    arguments, fills remaining defaults, or writes them explicitly (`_` leaves a position to be
    inferred or filled from its default), `pool.make<Enemy>(64)`.
    Arguments that give one parameter different types meet at the type the others widen to.
@@ -38,8 +41,9 @@ behavior (std, vendor) is not language and is documented with each module.
    and constants declared without a type (`const Ten := 10`). With nothing to go into, an integer literal is
    `i32`, a float literal `f64`, a character literal `u32` and a string literal `str`. A string
    literal adapts to `cstr` (NUL-free) or `[]const u8` where expected; `str` coerces one-way to
-   read-only `[]const u8` (and `#load("...")` adapts to `str` when valid UTF-8), while `[]const u8`
-   converts to `str` explicitly via `#cast(str, bytes)`.
+   read-only `[]const u8` (and `#load("...")` adapts to `str` when valid UTF-8), while `[]u8` or
+   `[]const u8` converts to `str` explicitly via `#cast(str, bytes)` (a shallow read-only view,
+   like `[]const u8`).
    A range of two literals counts in `usize`.
 9. **Mixed number operands meet at the wider type** when one widens to the other without loss.
 10. **Arithmetic is target-typed.** Where a value goes into a wider number type of the same kind
@@ -50,15 +54,17 @@ behavior (std, vendor) is not language and is documented with each module.
     and unsigned `x % M` with a constant `M` or `k`.
 13. **Integer overflow panics.** Overflow of `+ - * <<` and negation panics in every build,
     debug and release, in every module, std included; arithmetic inside `#wrapping(...)` wraps.
-    `--no-check-overflow` lets all of it wrap. Division by zero always panics.
+    Shift counts mask modulo bit-width. `--no-check-overflow` lets all of it wrap. Division by
+    zero always panics.
 14. **`*const T` and `[]const T` are shallow.** They forbid writes through that view only.
     `*T` converts to `*const T` and to `rawptr`, never back.
 
 ## Evaluation
 
 15. **Everything evaluates left to right, once, in written order:** arguments, struct literal
-    fields, operands, range bounds and steps, the target of an assignment before its value, and
-    the subject of a `case`.
+    fields, operands (except Rule 11's mixed-sign comparison, which reads one call-free operand
+    twice), range bounds and steps, the target of an assignment before its value, and the
+    subject of a `case`.
 16. **`&&` and `||` short-circuit.**
 
 ## Control flow
@@ -96,10 +102,16 @@ behavior (std, vendor) is not language and is documented with each module.
     `map[K]V`, `in region` helpers) lives in an explicit `region { ... }` block (or a struct-owned
     `mem: region` that auto-releases on scope exit, overwrite, `#delete`, and `#clear`) and is
     reclaimed in bulk at `}`. Returning a local's address, escaping an inner region, mutating a
-    container while a local borrow is live, or storing a local address in a global is a compile error.
-26. **Bounds, nil and alignment are always checked.** `#slice(pointer, count)` makes a pointer
-    range you vouch for, and indexing it is checked against that count. Prefer `bytes.at`,
-    `bytes.view` and `c.array`, which check the range too.
+    container while a local borrow (including one stored in a local struct) is live, passing
+    overlapping mutable borrows of the same local or global at a call site, or storing a local
+    address in a global is a compile error.
+26. **Safe by default; bounds, nil and alignment are always checked.** Files default to safe Dyn:
+    raw pointer `#cast`, `#slice(pointer, count)`, `#volatile_load`/`#volatile_store`,
+    untagged `union` field access, `extern`/`export` declarations, `#link`, `#no_race_check`,
+    and `#asm` require `#raw` at the top of the file, and in multi-threaded programs non-`#raw`
+    code requires mutable globals to be `Sync` (`sync.Locked<T>`, `core/sync/atomic`) or
+    `thread_local`. `#slice` makes a pointer range you vouch for, and indexing it is checked
+    against that count; prefer `bytes.at`, `bytes.view` and `c.array`, which check the range too.
 27. **A `nocopy` type is never copied.** Built-in `region`, `[..]T`, and `map[K]V` are `nocopy`,
     along with any `nocopy struct` (including OS resource handles like `fs.File` and `net.Connection`)
     or aggregate containing one. Borrow it with `&value`; `#take(&value)` moves it out and leaves
@@ -119,6 +131,6 @@ behavior (std, vendor) is not language and is documented with each module.
     `#simd_eq`, `#simd_lt`, `#simd_le`,
     `#simd_movemask` where hardware has the
     instruction, `#volatile_load`, `#volatile_store` for device registers, and `#asm` for
-    instructions. File directives: `#target`, `#link`, and `#no_race_check`.
+    instructions. File directives: `#target`, `#link`, `#no_race_check`, and `#raw`.
 30. **Debug and release run valid programs the same way.** Debug adds information for debuggers;
     neither mode changes the meaning of a program.

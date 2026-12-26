@@ -19,7 +19,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 TEXTS = ['', 'a', 'ab', 'abc', 'abcd', 'abcde', 'abcdef', 'abcdefg', 'abcdefgh', 'abcdefghi']
-lines = ['use "std/console"', 'use "core/slice"', '', 'storage: [64]u8', '',
+lines = ['#raw', 'use "std/console"', 'use "core/slice"', '', 'storage: [64]u8', '',
          'export fn put "put"(at: usize) usize {', '  return slice.copy(storage[at..], ",;")', '}', '',
          'fn show(label: []const u8) {', '  console.println("{} {}", label, storage[..24])', '}', '',
          'fn reset() {', '  for i in 0..64 { storage[i] = #cast(u8, 65 + i % 26) }', '}', '', 'fn main() {']

@@ -1,3 +1,4 @@
+#raw
 #target(arch: x86_64)
 // x86-64 (TSO): loads and non-SeqCst stores are plain moves, a SeqCst store
 // is xchg, read-modify-writes are xchg, lock xadd and lock cmpxchg, which

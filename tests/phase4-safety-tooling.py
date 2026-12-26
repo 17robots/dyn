@@ -249,7 +249,7 @@ res = run_dyn(region_active_clear_src, expect_rc=101)
 assert "borrowed by an active scope" in res.stderr, res.stderr
 
 # 5. Dynamic Data-Race Detector (--race)
-race_bad_src = """
+race_bad_src = """#raw
 use "std/thread"
 
 shared_counter: u64 = 0
@@ -266,7 +266,7 @@ fn racer(ctx: *Ctx) {
 fn main() {
   region {
     ctx := Ctx{ dummy: 0 }
-    t := thread.spawn(racer, &ctx, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
+    t := thread.spawn_raw(#cast(fn(rawptr), racer), &ctx, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
     for i in 0..20000 {
       shared_counter = shared_counter + 1
     }
@@ -277,7 +277,7 @@ fn main() {
 res = run_dyn(race_bad_src, extra_args=("--race",), expect_rc=101)
 assert "DATA RACE" in res.stderr, res.stderr
 
-race_good_src = """
+race_good_src = """#raw
 use "std/thread"
 use "std/sync"
 
@@ -299,7 +299,7 @@ fn main() {
   mu = sync.mutex()
   region {
     ctx := Ctx{ dummy: 0 }
-    t := thread.spawn(safe_worker, &ctx, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
+    t := thread.spawn_raw(#cast(fn(rawptr), safe_worker), &ctx, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
     for i in 0..200 {
       sync.lock(&mu)
       shared_counter = shared_counter + 1
@@ -312,7 +312,7 @@ fn main() {
 """
 run_dyn(race_good_src, extra_args=("--race",), expect_rc=0)
 
-posix_race_good_src = """
+posix_race_good_src = """#raw
 use "std/thread"
 use "std/thread/posix"
 
@@ -325,7 +325,7 @@ fn posix_worker(t: *Task) {
 fn main() {
   region {
     task := Task{ input: 21, output: 0 }
-    th := posix.spawn(posix_worker, &task, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
+    th := posix.spawn_raw(#cast(fn(rawptr), posix_worker), &task, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }
     posix.join(th) catch { #panic("join") }
     if task.output != 43 { #panic("wrong output") }
   }

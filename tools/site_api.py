@@ -258,13 +258,13 @@ fn main() {
     console.println("event queue ready (waker active={})", waker.active)
   }
 }''',
-    'std/net/tls13': '''use "std/console"
-use "std/net/tls13"
+    'std/net/tls': '''use "std/console"
+use "std/net/tls"
 
 fn main() {
   secret: [32]u8
   key: [16]u8
-  tls13.hkdf_expand_label(key[..], secret[..], "key", "") catch { return }
+  tls.hkdf_expand_label(key[..], secret[..], "key", "") catch { return }
   console.println("derived {}-byte TLS 1.3 traffic key", key.len)
 }''',
     'vendor/vulkan': '''use "std/console"

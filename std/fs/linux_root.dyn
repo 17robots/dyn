@@ -1,0 +1,27 @@
+#target(os: linux)
+use io "core/io"
+use "std/os/linux/sys"
+
+struct OpenHow { flags: u64, mode: u64, resolve: u64 }
+
+// Kernel-enforced relative open inside root.path via openat2 (RESOLVE_BENEATH |
+// RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS). Returns true when opened, or
+// false on ENOSYS so root.dyn falls back to the portable directory walk.
+fn native_open_in_root(root: Root, name: str, out: *File) bool!io.IoErr {
+  dir_fd := open_flags(#cast([]const u8, root.path), directory_flag, 0)
+  if dir_fd < 0 { fail native_err(dir_fd) }
+  defer { _ = sys.syscall1(sys.Close, dir_fd) }
+  storage: [4096]u8
+  raw := terminated(#cast([]const u8, name), storage[..])
+  if raw == nil { fail .InvalidInput }
+  // O_RDONLY | O_CLOEXEC, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS.
+  how := OpenHow{ flags: 524288, resolve: 14 }
+  opened := sys.syscall4(sys.Openat2, dir_fd, raw, &how, #sizeof(OpenHow))
+  if opened == -38 { return false }
+  if opened == -40 || opened == -18 { fail .InvalidInput }
+  if opened < 0 { fail native_err(opened) }
+  file := owned_file(opened)
+  file.path = name
+  out.* = #take(&file)
+  return true
+}

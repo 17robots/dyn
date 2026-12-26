@@ -878,7 +878,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-extra-vendors-') as directory:
    if subprocess.run(['pkg-config','--exists',package],env=env).returncode:
     raise RuntimeError('Missing required provider '+package)
    project=work/(name+'-source');project.mkdir()
-   (project/'main.dyn').write_text(FIXTURES[name])
+   (project/'main.dyn').write_text(FIXTURES[name] if FIXTURES[name].startswith('#raw') else '#raw\n' + FIXTURES[name])
    version=subprocess.check_output(['pkg-config','--modversion',package],env=env,text=True).strip()
    for release in (False,True):
     binary=work/name

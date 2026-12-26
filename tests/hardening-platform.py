@@ -30,7 +30,8 @@ def test_wasm_simd128():
         mod = w / "simd"
         mod.mkdir()
         (mod / "main.dyn").write_text(
-            '''export fn test_simd "test_simd"() i32 {
+            '''#raw
+export fn test_simd "test_simd"() i32 {
   // 128-bit integer ops
   a: i32x4 = [10, 20, 30, 40]
   b: i32x4 = #cast(i32x4, #cast(i32, 3))

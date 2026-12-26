@@ -606,7 +606,7 @@ typedef struct SsaTarget {
   int (*result_reg)(int64_t aux);
 } SsaTarget;
 
-extern _Thread_local int32_t *ssa_slots[SSA_MAX_OPERANDS];
+extern DYN_THREAD_LOCAL int32_t *ssa_slots[SSA_MAX_OPERANDS];
 extern const unsigned char win64_home[4];
 
 typedef struct FnCache FnCache;

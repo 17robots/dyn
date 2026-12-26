@@ -39,6 +39,7 @@ b = sibling('bare-ssa')
 calls = sibling('bare-ssa-calls')
 
 SOURCE = r'''
+#raw
 use "std/console"
 extern fn oracle() u32
 extern fn cdesc_addr() rawptr

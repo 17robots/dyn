@@ -37,7 +37,8 @@ fn outer(n: u32) u32 {
 }
 '''
 
-X86 = '''use "std/console"
+X86 = '''#raw
+use "std/console"
 use arch "core/arch/x86_64"
 
 export fn console "dyn_hook_console_write"(data: *const u8, size: usize) {
@@ -62,7 +63,8 @@ export fn entry "efi_main"(image: usize, table: usize) usize {
 }
 '''
 
-RISCV = '''use "std/console"
+RISCV = '''#raw
+use "std/console"
 use mmio "core/embedded/mmio"
 use arch "core/arch/riscv64"
 
@@ -77,6 +79,7 @@ export fn exit "dyn_hook_exit"(status: i32) {
   mmio.store_u32(0x100000, (#cast(u32, status) << 16) | 0x3333)
 }
 ''' + BODY + '''
+#raw
 extern stack_top "__dyn_stack_top": u8
 
 export fn entry "kentry"() {

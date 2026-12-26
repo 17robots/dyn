@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Composite outlines compared with independently flattened TrueType glyphs."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import math
 import os
 from pathlib import Path
@@ -101,7 +103,8 @@ def fixture():
     offset=12+16*len(tables);directory=b'';body=b''
     for tag,data in tables.items(): directory+=tag.encode()+u32(0)+u32(offset)+u32(len(data));body+=data;offset+=len(data)
     return u32(0x10000)+u16(len(tables))+b'\0'*6+directory+body
-SOURCE='''use font "core/font"
+SOURCE='''#raw
+use font "core/font"
 use parse "core/parse"
 fn check(ok: bool) { if !ok { #panic("composite contract") } }
 fn region_used() usize in region out {
@@ -141,7 +144,7 @@ for index,kind in failures:
 SOURCE+='  }\n}\n'
 with tempfile.TemporaryDirectory(prefix='dyn-composite-results-') as directory:
     work=Path(directory);data=fixture()
-    (work/'main.dyn').write_text('data: []const u8 = "'+''.join('\\x%02x'%byte for byte in data)+'"\n'+SOURCE)
+    (work/'main.dyn').write_text(_with_raw('data: []const u8 = "'+''.join('\\x%02x'%byte for byte in data)+'"\n'+SOURCE))
     for flags in (['--debug'],['--release'],['--release','--opt-level','3']):
         output=work/'program'
         subprocess.run([DYN,'build',str(work),*flags,'--quiet','--no-cache','--output',str(output)],check=True,timeout=300)

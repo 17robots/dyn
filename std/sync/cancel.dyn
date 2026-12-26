@@ -1,3 +1,4 @@
+#raw
 // Composable atomic cancellation and monotonic deadline propagation.
 // Zero heap allocation: a zero-initialized CancelToken is immediately valid
 // (active, no deadline, no parent). Child tokens inherit cancellation and
@@ -51,20 +52,22 @@ pub fn cancel_token_child_with_timeout(parent: *const CancelToken, timeout_ns: i
 
 // Atomically marks `tok` as cancelled and wakes all threads waiting on `tok`.
 // Any child tokens observing `tok` see the cancellation on their next check.
-pub fn cancel(tok: *CancelToken) {
+pub fn cancel(tok: *const CancelToken) {
   if tok == nil { return }
-  lock(&tok.wake_lock)
-  atomic.store_u32(&tok.cancelled, 1, atomic.Release)
-  condition_broadcast(&tok.wake_cond)
-  unlock(&tok.wake_lock)
+  t := #cast(*CancelToken, tok)
+  lock(&t.wake_lock)
+  atomic.store_u32(&t.cancelled, 1, atomic.Release)
+  condition_broadcast(&t.wake_cond)
+  unlock(&t.wake_lock)
 }
 
 // Clears the explicit cancellation flag on `tok` (does not alter deadline or parent).
-pub fn reset_cancel(tok: *CancelToken) {
+pub fn reset_cancel(tok: *const CancelToken) {
   if tok == nil { return }
-  lock(&tok.wake_lock)
-  atomic.store_u32(&tok.cancelled, 0, atomic.Release)
-  unlock(&tok.wake_lock)
+  t := #cast(*CancelToken, tok)
+  lock(&t.wake_lock)
+  atomic.store_u32(&t.cancelled, 0, atomic.Release)
+  unlock(&t.wake_lock)
 }
 
 // Blocks the calling thread until `tok` (or any ancestor / deadline in its chain)

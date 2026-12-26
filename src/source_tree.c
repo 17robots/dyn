@@ -159,9 +159,41 @@ static ExpSnapshot *source_parse(DynSource *source, ExpSnapshotError *error) {
   if (snapshot && cache && !readonly) syntax_cache_store(cache, source, snapshot);
   return snapshot;
 }
+static bool source_has_bidi_trojan(const char *text, size_t length, uint32_t *offset_out) {
+  const unsigned char *p = (const unsigned char *)text;
+  for (size_t i = 0; i < length; ++i) {
+    unsigned char c = p[i];
+    if (c < 0x80u) continue;
+    /* U+061C (ARABIC LETTER MARK): D8 9C */
+    if (c == 0xd8u && i + 1 < length && p[i + 1] == 0x9cu) {
+      *offset_out = (uint32_t)i;
+      return true;
+    }
+    /* U+200E/U+200F (LRM/RLM): E2 80 8E..8F
+       U+202A..U+202E (LRE/RLE/PDF/LRO/RLO): E2 80 AA..AE
+       U+2066..U+2069 (LRI/RLI/FSI/PDI): E2 81 A6..A9 */
+    if (c == 0xe2u && i + 2 < length) {
+      unsigned char b1 = p[i + 1], b2 = p[i + 2];
+      if ((b1 == 0x80u && ((b2 >= 0xaau && b2 <= 0xaeu) || b2 == 0x8eu || b2 == 0x8fu)) ||
+          (b1 == 0x81u && (b2 >= 0xa6u && b2 <= 0xa9u))) {
+        *offset_out = (uint32_t)i;
+        return true;
+      }
+    }
+  }
+  return false;
+}
 /* A source may arrive with an adopted snapshot of its exact text; its facts
    are derived here either way. */
 bool dyn_source_prepare(DynSource *source) {
+  uint32_t bidi_off = 0;
+  if (source->text && source_has_bidi_trojan(source->text, source->length, &bidi_off)) {
+    source->syntax_error = "invisible Unicode bidirectional control character is forbidden (Trojan Source)";
+    source->syntax_expected = NULL;
+    source->syntax_error_offset = bidi_off;
+    source->compact_validated = source->compact_only = false;
+    return false;
+  }
   if (!source->compact) {
     source->syntax_too_deep = false;
     source->syntax_error = source->syntax_expected = NULL;
@@ -185,6 +217,7 @@ bool dyn_source_prepare(DynSource *source) {
   source->compact_root_start = tree->nodes[tree->root].start;
   source->compact_root_end = tree->nodes[tree->root].end;
   source->compact_validated = source->compact_only = !tree->error_count;
+  dyn_source_scan_file_directives(source->text, &source->no_race_check, &source->raw);
   if (tree->error_count) {
     source->syntax_error = tree->errors[0].message;
     source->syntax_expected = tree->errors[0].expected;

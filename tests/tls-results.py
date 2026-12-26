@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """TLS portable results and complete subjects, with independent libcrypto oracle."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import json
 import os
 from pathlib import Path
@@ -48,7 +50,7 @@ int main(int argc, char **argv) {
 '''
 
 COMMON = r'''
-use tls "std/net/tls"
+use tls "vendor/openssl/tls"
 use testing "std/testing"
 use "core/slice"
 use io "core/io"
@@ -81,6 +83,7 @@ fn provider_code(err: io.IoErr) bool {
 }
 '''
 REAL = COMMON + r'''
+#raw
 #link("crypto")
 extern fn bio_new "BIO_new_mem_buf"(data: *const u8, length: i32) rawptr
 extern fn bio_free "BIO_free"(bio: rawptr) i32
@@ -145,7 +148,8 @@ fn main() {
 
 # Copy the actual provider, replacing only its operation bodies with injected
 # results. This keeps all type declarations and unused API signatures exact.
-MOCK = COMMON.replace('"std/net/tls"', '"tls"') + r'''
+MOCK = COMMON.replace('"vendor/openssl/tls"', '"tls"') + r'''
+#raw
 // A want is no failure; the others are: PermissionDenied, or System with the
 // provider's code.
 struct Outcome { want: tls.Want, count: usize, err: io.IoErr, failed: bool }
@@ -206,7 +210,7 @@ def replace_body(source, name, body):
 def project(root, name, source):
     path = root / name
     path.mkdir()
-    (path / 'main.dyn').write_text(source, encoding='utf-8')
+    (path / 'main.dyn').write_text(_with_raw(source), encoding='utf-8')
     return path
 
 
@@ -235,9 +239,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-tls-results-') as temporary:
     real_source = REAL.replace('PEM\n', json.dumps(pem.read_text()) + '\n').replace('ORACLE', json.dumps(subject))
     real = project(root, 'real', real_source)
     mock = project(root, 'mock', MOCK)
-    wrapper = (ROOT / 'std/net/tls/tls.dyn').read_text().replace('"vendor/openssl/tls"', '"stub"')
-    (mock / 'tls').mkdir()
-    (mock / 'tls/tls.dyn').write_text(wrapper)
     provider = (ROOT / 'vendor/openssl/tls/tls.dyn').read_text()
     provider = replace_body(provider, 'handshake', '''  mode := #cast(usize, connection)
   if mode == 1 { return Want.Read }
@@ -250,11 +251,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-tls-results-') as temporary:
     provider = replace_body(provider, 'shutdown', '  _ = connection\nreturn Want.Read')
     provider = replace_body(provider, 'subject_text_owned', '''  _ = certificate
   fail io.IoErr.System(-1)''')
-    (mock / 'stub').mkdir()
-    (mock / 'stub/stub.dyn').write_text(provider)
+    (mock / 'tls').mkdir()
+    (mock / 'tls/tls.dyn').write_text(_with_raw(provider))
     for sibling in (ROOT / 'vendor/openssl/tls').glob('*.dyn'):
         if sibling.name != 'tls.dyn':
-            (mock / 'stub' / sibling.name).write_text(sibling.read_text())
+            (mock / 'tls' / sibling.name).write_text(sibling.read_text())
     sdk = project(root, 'sdk', (WORKSPACE_TESTS / 'sdk-tls-native/main.dyn').read_text())
     # The real certificate also exercises region exhaustion after provider allocation.
     exhausted = project(root, 'exhausted', real_source[:real_source.index('fn main()')] + '''fn main() {

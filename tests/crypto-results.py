@@ -15,7 +15,8 @@ import private_display  # hides the desktop display; see tests/private_display.p
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get("DYN", ROOT / "build/dyn-release")).resolve())
 
-AEAD = r'''use "core/slice"
+AEAD = r'''#raw
+use "core/slice"
 use aead "core/crypto/aead"
 fn check(ok: bool) { if !ok { #panic("fixture failed") } }
 fn seal_fails(kind: aead.Cipher, plaintext: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) bool in region {

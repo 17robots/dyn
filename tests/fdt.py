@@ -191,7 +191,8 @@ reserved 2 none
 13 nodes failed false
 '''
 
-BOOT = '''use "std/console"
+BOOT = '''#raw
+use "std/console"
 use fdt "core/embedded/fdt"
 
 extern boot_dtb "dyn_boot_dtb": usize

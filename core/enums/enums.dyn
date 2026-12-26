@@ -1,3 +1,4 @@
+#raw
 // Enum helpers. Tags count 0, 1, 2 in order unless a variant sets one
 // (Ok = 0, NoEnt = 2); reflection reports each variant's tag. Dense enums
 // index directly; enums with set values search their variants.

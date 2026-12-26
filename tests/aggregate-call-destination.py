@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Fresh aggregate call destinations avoid copies; observable locals retain snapshots."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import platform
@@ -83,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-call-destination-') as directory:
     work = Path(directory)
     source = work/'source'
     source.mkdir()
-    (source/'main.dyn').write_text(SOURCE)
+    (source/'main.dyn').write_text(_with_raw(SOURCE))
     (work/'oracle.c').write_text(C_SOURCE)
     run([os.environ.get('CC', 'cc'), '-std=c11', '-O2', '-fno-stack-protector', '-ffreestanding', '-c', work/'oracle.c', '-o', work/'oracle.o'])
     for mode, flags in (('release', ['--release']), ('debug', ['--debug'])):

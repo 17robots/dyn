@@ -52,7 +52,7 @@ fn short(key: *const Sha256Key, destination: []u8, message: []const u8) []u8 {
   work[62] = #cast(u8, bits >> 8)
   work[63] = #cast(u8, bits)
   inner := key.inner.state
-  defer core.zeroize(#slice(#cast(*u8, &inner), #sizeof([8]u32)))
+  defer core.zeroize_value(&inner)
   sha.compress(&inner, work[..])
   for i in 0..8 {
     work[i * 4] = inner[i] >> 24
@@ -68,7 +68,7 @@ fn short(key: *const Sha256Key, destination: []u8, message: []const u8) []u8 {
   work[62] = 3
   work[63] = 0
   outer := key.outer.state
-  defer core.zeroize(#slice(#cast(*u8, &outer), #sizeof([8]u32)))
+  defer core.zeroize_value(&outer)
   sha.compress(&outer, work[..])
   for i in 0..8 {
     destination[i * 4] = outer[i] >> 24
@@ -89,14 +89,14 @@ pub fn sha256_with(destination: []u8, key: *const Sha256Key, message: []const u8
     return short(key, destination, message)
   }
   inner := key.inner
-  defer core.zeroize(#slice(#cast(*u8, &inner), #sizeof(sha.State)))
+  defer core.zeroize_value(&inner)
   if inner.failed || !inner.initialized { return destination[..0] }
   sha.update(&inner, message)
   inner_digest: [32]u8
   defer core.zeroize(inner_digest[..])
   if sha.finish(&inner, inner_digest[..]).len != 32 { return destination[..0] }
   outer := key.outer
-  defer core.zeroize(#slice(#cast(*u8, &outer), #sizeof(sha.State)))
+  defer core.zeroize_value(&outer)
   sha.update(&outer, inner_digest[..])
   return sha.finish(&outer, destination)
 }
@@ -106,7 +106,7 @@ pub fn sha256_with(destination: []u8, key: *const Sha256Key, message: []const u8
 // destination is too small or an input is past SHA-256's limit.
 pub fn sha256(destination: []u8, key: []const u8, message: []const u8) []u8 {
   state := Sha256Key{}
-  defer core.zeroize(#slice(#cast(*u8, &state), #sizeof(Sha256Key)))
+  defer core.zeroize_value(&state)
   if destination.len < 32 { return destination[..0] }
   prepare(&state, key)
   return sha256_with(destination, &state, message)

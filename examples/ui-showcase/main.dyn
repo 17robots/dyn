@@ -1,3 +1,4 @@
+#raw
 // Native GUI showcase built on core/ui, core/ui/box, core/ui/font (lazy Unicode
 // cache + RGBA color glyph), vendor/ui/opengl, vendor/window (cursors, XDND
 // FileDrop, image/png clipboard), and vendor/window/dialog.

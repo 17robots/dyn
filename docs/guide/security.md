@@ -18,9 +18,24 @@ Trust boundaries:
   sizes/alignment, and never infer union, bitfield, callback, or ownership semantics.
 - Filesystem paths and process arguments are untrusted capabilities. Open files named from
   outside through `fs.Root` (`fs.read_in`, `fs.open_in`), which rejects traversal, device names
-  and links under the root; avoid shell interpolation, and use explicit argument arrays.
+  and links under the root (enforced in the kernel via `openat2` on Linux); avoid shell
+  interpolation, and use explicit argument arrays.
 - Concurrent code must synchronize shared mutable memory. Regions are not thread-safe unless an
   application supplies synchronization or partitions ownership.
+- Safe-by-default (`#raw`): files default to memory-safe Dyn. Raw pointer `#cast`/`#bitcast`,
+  `#slice`, untagged `union` field access, `extern fn`, `extern` variables, `#link`, and `#asm`
+  require `#raw` at the top of the file. Safe threading (`thread.spawn`, `thread.spawn_shared`,
+  `thread.scope_spawn`, `thread.parallel_for`, `thread.parallel_for_slice`, `pool.submit`)
+  enforces `Send`/`Sync` (with `*_raw` escape hatches taking `fn(rawptr)` / `rawptr` for `#raw`
+  files). Non-`#raw` code also enforces call-site exclusivity (including local struct borrows and
+  global-vs-parameter aliasing) and requires mutable globals in multi-threaded programs to be
+  `Sync` (`sync.Locked<T>`, `core/sync/atomic`) or `thread_local`.
+- Supply-chain & runtime sandboxing: `dyn.dcf` supports optional per-dependency `allow = [...]`
+  capability ceilings (`fs`, `net`, `process`, `env`, `ffi`, `raw`; `[]` = pure), checked by
+  `dyn vet --caps` alongside prebuilt binary blob detection in `deps/` and Trojan Source invisible
+  BiDi character rejection. `dyn sandbox` supports `--net`, `--env <NAME>`, `--run <bin>`,
+  `--max-mem <MB>`, and `--max-time <sec>`, and Linux programs can permanently lock down their
+  filesystem via `std/os/sandbox.lockdown(...)` (Landlock + `PR_SET_NO_NEW_PRIVS`).
 
 Release checklist: run `just test` and `just release-check`, review
 new `rawptr`, `sys.syscall*` and foreign declarations, fuzz changed parsers, and test every affected native

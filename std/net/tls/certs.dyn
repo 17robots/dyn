@@ -1,6 +1,6 @@
 // X.509 multi-certificate chain validation (RSA, ECDSA P-256, Ed25519),
 // SAN/wildcard hostname matching, ASN.1 DER ECDSA codecs, and PEM/OS root
-// trust-store loading for std/net/tls13.
+// trust-store loading for std/net/tls.
 
 use bytes "core/bytes"
 use sync "std/sync"
@@ -690,7 +690,7 @@ struct CertErrorSlot {
   last_cert_err: x509.CertErr,
 }
 
-tls_cert_error: CertErrorSlot
+thread_local tls_cert_error: CertErrorSlot
 
 fn record_cert_error(err: x509.CertErr) {
   tls_cert_error.has_cert_error = true
@@ -925,9 +925,12 @@ struct DefaultRoots {
   roots: []const []const u8,
 }
 
-system_roots_lock: sync.Mutex
-system_roots_cache: RootsCache
-default_roots_cache: DefaultRoots
+struct RootsCaches {
+  env: RootsCache,
+  defaults: DefaultRoots,
+}
+
+system_roots_state: sync.Locked<RootsCaches>
 
 fn install_default_roots(cache: *DefaultRoots, roots: []const []const u8) {
   if cache.ready || roots.len == 0 { return }
@@ -1022,25 +1025,25 @@ pub fn load_system_roots() []const []const u8!io.IoErr in region out {
       env_file := process.environment(env_name) catch ""
       if env_file.len > 0 {
         meta := fs.metadata(env_file) catch { continue }
-        sync.lock(&system_roots_lock)
-        if system_roots_cache.ready && system_roots_cache.path.len > 0 && system_roots_cache.path == env_file &&
-          system_roots_cache.size == meta.size && system_roots_cache.mtime_s == meta.modified_seconds &&
-          system_roots_cache.mtime_ns == meta.modified_nanoseconds {
+        caches := sync.acquire(&system_roots_state)
+        if caches.env.ready && caches.env.path.len > 0 && caches.env.path == env_file &&
+          caches.env.size == meta.size && caches.env.mtime_s == meta.modified_seconds &&
+          caches.env.mtime_ns == meta.modified_nanoseconds {
           in out {
-            cloned := clone_roots(system_roots_cache.roots)
-            sync.unlock(&system_roots_lock)
+            cloned := clone_roots(caches.env.roots)
+            sync.release(&system_roots_state)
             return cloned
           }
         }
-        sync.unlock(&system_roots_lock)
+        sync.release(&system_roots_state)
         // Perform file I/O and PEM decoding outside the mutex.
         raw := fs.read_all(env_file, 16 * 1024 * 1024) catch empty_bytes
         if raw.len > 0 {
           decoded := load_pem_roots(raw) catch empty_roots
           if decoded.len > 0 {
-            sync.lock(&system_roots_lock)
-            cache_install_roots(&system_roots_cache, env_file, decoded, meta)
-            sync.unlock(&system_roots_lock)
+            install_caches := sync.acquire(&system_roots_state)
+            cache_install_roots(&install_caches.env, env_file, decoded, meta)
+            sync.release(&system_roots_state)
             in out {
               return clone_roots(decoded)
             }
@@ -1049,27 +1052,22 @@ pub fn load_system_roots() []const []const u8!io.IoErr in region out {
       }
     }
   }
-  sync.lock(&system_roots_lock)
-  if default_roots_cache.ready {
-    n := default_roots_cache.roots.len
-    if n > 0 {
-      ptr := &default_roots_cache.roots[0]
-      sync.unlock(&system_roots_lock)
-      return #slice(ptr, n)
-    }
-    sync.unlock(&system_roots_lock)
+  defaults := &sync.acquire(&system_roots_state).defaults
+  if defaults.ready {
+    roots := default_roots_view(defaults)
+    sync.release(&system_roots_state)
+    if roots.len > 0 { return roots }
     fail .NotFound
   }
-  sync.unlock(&system_roots_lock)
+  sync.release(&system_roots_state)
   // Perform default OS root file I/O and PEM decoding outside the mutex.
   region scratch {
     loaded := try load_default_system_roots()
     if loaded.len == 0 { fail .NotFound }
-    sync.lock(&system_roots_lock)
-    install_default_roots(&default_roots_cache, loaded)
-    n := default_roots_cache.roots.len
-    ptr := &default_roots_cache.roots[0]
-    sync.unlock(&system_roots_lock)
-    return #slice(ptr, n)
+    install_defaults := &sync.acquire(&system_roots_state).defaults
+    install_default_roots(install_defaults, loaded)
+    roots := default_roots_view(install_defaults)
+    sync.release(&system_roots_state)
+    return roots
   }
 }

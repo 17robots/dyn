@@ -270,7 +270,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-stage10-') as td:
     assert fi >= 0 and '.local ' not in asm[fi:fj], f'select_fold should be zero-local pure stack:\n{asm[fi:fj]}'
 
     if shutil.which('clang'):
-        subprocess.run(['clang', '--target=wasm32', '-mbulk-memory', '-msimd128', '-c',
+        subprocess.run(['clang', '--target=wasm32', '-mbulk-memory', '-msimd128',
+                        '-mnontrapping-fptoint', '-c',
                         str(w_ssa) + '.s', '-o', str(root / 'rt.o')], check=True)
 
     if shutil.which('node'):

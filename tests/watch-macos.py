@@ -11,7 +11,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 NATIVE = platform.system() == 'Darwin' and platform.machine() == 'arm64'
-SOURCE = r'''use watch "./watch"
+SOURCE = r'''#raw
+use watch "./watch"
 use "std/console"
 use time "std/time"
 use bytes "core/bytes"

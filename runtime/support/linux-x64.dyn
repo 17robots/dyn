@@ -1,3 +1,4 @@
+#raw
 #target(kernel: linux, arch: x86_64)
 fn exit_number() i64 {
   return 231

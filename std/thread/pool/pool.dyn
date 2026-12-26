@@ -1,3 +1,4 @@
+#raw
 // A fixed set of worker threads draining a bounded task queue. All storage
 // comes from the active region when the pool starts; submit never allocates
 // and reports a full queue instead of growing it.
@@ -92,7 +93,7 @@ fn start(workers: usize, capacity: usize, stack_size: usize) *Pool!io.IoErr in r
   pool.tasks = #alloc([]Task, capacity)
   pool.workers = #alloc([]*thread.Thread, workers)
   for i in 0..workers {
-    spawned := thread.spawn(worker, pool, thread.SpawnOptions{ stack_size: stack_size }) catch err {
+    spawned := thread.spawn_raw(#cast(fn(rawptr), worker), pool, thread.SpawnOptions{ stack_size: stack_size }) catch err {
       stop(pool) catch {}
       fail err
     }
@@ -102,16 +103,21 @@ fn start(workers: usize, capacity: usize, stack_size: usize) *Pool!io.IoErr in r
   return pool
 }
 
-// Queues work(context) to run on a worker thread. context is any *C the
-// caller keeps alive and unmoved until the task finishes; it may be nil.
-// Returns false, queuing nothing, when the queue is full or the pool is
-// stopping, so the caller can retry or run it elsewhere.
-pub fn submit<C>(pool: *Pool, work: fn(*C), context: *C) bool {
-  #assert(!#typeof(*C).has_region_ptr && !#typeof(C).has_region_ptr,
-    "pool.submit: cannot share a '*region' across worker threads; create a 'region' inside each task instead")
+// Queues work(shared) to run on a worker thread with zero allocation. shared
+// must be Sync and stay alive until wait/stop; it may be nil. Returns false,
+// queuing nothing, when the queue is full or the pool is stopping.
+pub fn submit<S: Sync>(pool: *Pool, work: fn(*const S), shared: *const S) bool {
+  #tie(pool, shared)
+  if work == nil { return false }
+  return submit_task(pool, Task{ run: #cast(fn(rawptr), work), data: #cast(rawptr, shared) })
+}
+
+// Manual low-level zero-allocation submit taking fn(rawptr) and rawptr.
+// context must stay alive and unmoved until the task finishes.
+pub fn submit_raw(pool: *Pool, work: fn(rawptr), context: rawptr) bool {
   #tie(pool, context)
   if work == nil { return false }
-  return submit_task(pool, Task{ run: #cast(fn(rawptr), work), data: context })
+  return submit_task(pool, Task{ run: work, data: context })
 }
 
 fn submit_task(pool: *Pool, task: Task) bool {
@@ -202,47 +208,50 @@ pub fn stop(pool: *Pool) !io.IoErr {
 // that does not use a pool. Zero is ready to use.
 pub nocopy struct Group { lock: sync.Mutex, done: sync.Condition, count: usize }
 
-pub fn group_add(group: *Group, amount: usize) {
-  sync.lock(&group.lock)
-  group.count += amount
-  sync.unlock(&group.lock)
+pub fn group_add(group: *const Group, amount: usize) {
+  cell := #cast(*Group, group)
+  sync.lock(&cell.lock)
+  cell.count += amount
+  sync.unlock(&cell.lock)
 }
 
 // Marks one unit finished. Calling it more times than added panics.
-pub fn group_done(group: *Group) {
-  sync.lock(&group.lock)
-  if group.count == 0 {
-    sync.unlock(&group.lock)
+pub fn group_done(group: *const Group) {
+  cell := #cast(*Group, group)
+  sync.lock(&cell.lock)
+  if cell.count == 0 {
+    sync.unlock(&cell.lock)
     #panic("pool.group_done without matching group_add")
   }
-  group.count -= 1
-  if group.count == 0 {
-    sync.condition_broadcast(&group.done)
+  cell.count -= 1
+  if cell.count == 0 {
+    sync.condition_broadcast(&cell.done)
   }
-  sync.unlock(&group.lock)
+  sync.unlock(&cell.lock)
 }
 
-pub fn group_wait(group: *Group) {
-  sync.lock(&group.lock)
-  for group.count != 0 {
-    sync.condition_wait(&group.done, &group.lock)
+pub fn group_wait(group: *const Group) {
+  cell := #cast(*Group, group)
+  sync.lock(&cell.lock)
+  for cell.count != 0 {
+    sync.condition_wait(&cell.done, &cell.lock)
   }
-  sync.unlock(&group.lock)
+  sync.unlock(&cell.lock)
 }
 
 // Internal stack-allocated coordination state for scoped parallel_for.
-struct ParallelForState<C> {
+struct ParallelForState {
   next: atomic.AtomicU64,
   count: usize,
   chunk: usize,
-  ctx: *C,
-  body: fn(*C, usize, usize),
+  ctx: rawptr,
+  body: fn(rawptr, usize, usize),
   group: Group,
 }
 
-fn parallel_for_drain<C>(state: *ParallelForState<C>) {
+fn parallel_for_drain(state: *ParallelForState) {
   for {
-    start := #cast(usize, atomic.fetch_add_u64(&state.next, #cast(u64, state.chunk), atomic.Relaxed))
+    start := #cast(usize, atomic.fetch_add_u64(&state.next, state.chunk, atomic.Relaxed))
     if start >= state.count { break }
     end := start + state.chunk
     if end > state.count { end = state.count }
@@ -250,7 +259,7 @@ fn parallel_for_drain<C>(state: *ParallelForState<C>) {
   }
 }
 
-fn parallel_for_worker<C>(state: *ParallelForState<C>) {
+fn parallel_for_worker(state: *ParallelForState) {
   parallel_for_drain(state)
   group_done(&state.group)
 }
@@ -261,15 +270,8 @@ fn submit_scoped_task(pool: *Pool, run: fn(rawptr), data_addr: usize) bool {
   return submit_task(pool, Task{ run: run, data: #cast(rawptr, data_addr) })
 }
 
-// Runs `body(ctx, start, end)` across `[0, count)` in contiguous chunks using
-// `pool`'s worker threads plus the calling thread, waiting for all chunks to
-// complete before returning. Zero heap allocation: coordination state lives on
-// the caller's stack. If `chunk == 0`, chooses a balanced chunk size
-// automatically. Falls back to single-thread execution when `pool == nil` or
-// `count <= chunk`.
-pub fn parallel_for<C>(pool: *Pool, count: usize, chunk: usize, ctx: *C, body: fn(*C, usize, usize)) {
-  #assert(!#typeof(*C).has_region_ptr && !#typeof(C).has_region_ptr,
-    "pool.parallel_for: cannot share a '*region' across worker threads; create a 'region' inside body instead")
+// Manual low-level parallel_for taking an untyped context and callback.
+pub fn parallel_for_raw(pool: *Pool, count: usize, chunk: usize, ctx: rawptr, body: fn(rawptr, usize, usize)) {
   if count == 0 || body == nil { return }
   eff_chunk := chunk
   if eff_chunk == 0 {
@@ -288,7 +290,7 @@ pub fn parallel_for<C>(pool: *Pool, count: usize, chunk: usize, ctx: *C, body: f
   if total_chunks > 1 && helper_count > total_chunks - 1 {
     helper_count = total_chunks - 1
   }
-  state := ParallelForState<C>{
+  state := ParallelForState{
     next: atomic.atomic_u64(0),
     count: count,
     chunk: eff_chunk,
@@ -299,7 +301,7 @@ pub fn parallel_for<C>(pool: *Pool, count: usize, chunk: usize, ctx: *C, body: f
   state_addr := #cast(usize, &state)
   for _ in 0..helper_count {
     group_add(&state.group, 1)
-    if !submit_scoped_task(pool, #cast(fn(rawptr), parallel_for_worker<C>), state_addr) {
+    if !submit_scoped_task(pool, #cast(fn(rawptr), parallel_for_worker), state_addr) {
       group_done(&state.group)
       break
     }
@@ -309,19 +311,27 @@ pub fn parallel_for<C>(pool: *Pool, count: usize, chunk: usize, ctx: *C, body: f
   #race_sync()
 }
 
-struct ParallelForIndexedState<C> {
+// Runs `body(shared, start, end)` across `[0, count)` in contiguous chunks using
+// `pool`'s worker threads plus the calling thread, waiting for all chunks to
+// complete before returning. Zero heap allocation: coordination state lives on
+// the caller's stack. shared must be Sync.
+pub fn parallel_for<S: Sync>(pool: *Pool, count: usize, chunk: usize, shared: *const S, body: fn(*const S, usize, usize)) {
+  parallel_for_raw(pool, count, chunk, #cast(rawptr, shared), #cast(fn(rawptr, usize, usize), body))
+}
+
+struct ParallelForIndexedState {
   next: atomic.AtomicU64,
   next_worker: atomic.AtomicU64,
   count: usize,
   chunk: usize,
-  ctx: *C,
-  body: fn(*C, usize, usize, usize),
+  ctx: rawptr,
+  body: fn(rawptr, usize, usize, usize),
   group: Group,
 }
 
-fn parallel_for_indexed_drain<C>(state: *ParallelForIndexedState<C>, worker_id: usize) {
+fn parallel_for_indexed_drain(state: *ParallelForIndexedState, worker_id: usize) {
   for {
-    start := #cast(usize, atomic.fetch_add_u64(&state.next, #cast(u64, state.chunk), atomic.Relaxed))
+    start := #cast(usize, atomic.fetch_add_u64(&state.next, state.chunk, atomic.Relaxed))
     if start >= state.count { break }
     end := start + state.chunk
     if end > state.count { end = state.count }
@@ -329,18 +339,14 @@ fn parallel_for_indexed_drain<C>(state: *ParallelForIndexedState<C>, worker_id: 
   }
 }
 
-fn parallel_for_indexed_worker<C>(state: *ParallelForIndexedState<C>) {
+fn parallel_for_indexed_worker(state: *ParallelForIndexedState) {
   wid := #cast(usize, atomic.fetch_add_u64(&state.next_worker, 1, atomic.Relaxed)) + 1
   parallel_for_indexed_drain(state, wid)
   group_done(&state.group)
 }
 
-// Runs `body(ctx, worker_id, start, end)` across `[0, count)` with a unique
-// per-worker index in `0..=workers` (0 for the calling thread), allowing
-// lock-free per-worker scratch buffers and profiler traces.
-pub fn parallel_for_indexed<C>(pool: *Pool, count: usize, chunk: usize, ctx: *C, body: fn(*C, usize, usize, usize)) {
-  #assert(!#typeof(*C).has_region_ptr && !#typeof(C).has_region_ptr,
-    "pool.parallel_for_indexed: cannot share a '*region' across worker threads; create a 'region' inside body instead")
+// Manual low-level parallel_for_indexed taking an untyped context and callback.
+pub fn parallel_for_indexed_raw(pool: *Pool, count: usize, chunk: usize, ctx: rawptr, body: fn(rawptr, usize, usize, usize)) {
   if count == 0 || body == nil { return }
   eff_chunk := chunk
   if eff_chunk == 0 {
@@ -359,7 +365,7 @@ pub fn parallel_for_indexed<C>(pool: *Pool, count: usize, chunk: usize, ctx: *C,
   if total_chunks > 1 && helper_count > total_chunks - 1 {
     helper_count = total_chunks - 1
   }
-  state := ParallelForIndexedState<C>{
+  state := ParallelForIndexedState{
     next: atomic.atomic_u64(0),
     next_worker: atomic.atomic_u64(0),
     count: count,
@@ -371,7 +377,7 @@ pub fn parallel_for_indexed<C>(pool: *Pool, count: usize, chunk: usize, ctx: *C,
   state_addr := #cast(usize, &state)
   for _ in 0..helper_count {
     group_add(&state.group, 1)
-    if !submit_scoped_task(pool, #cast(fn(rawptr), parallel_for_indexed_worker<C>), state_addr) {
+    if !submit_scoped_task(pool, #cast(fn(rawptr), parallel_for_indexed_worker), state_addr) {
       group_done(&state.group)
       break
     }
@@ -381,22 +387,28 @@ pub fn parallel_for_indexed<C>(pool: *Pool, count: usize, chunk: usize, ctx: *C,
   #race_sync()
 }
 
-struct ParallelSliceCtx<T, C> {
+// Runs `body(shared, worker_id, start, end)` across `[0, count)` with a unique
+// per-worker index in `0..=workers` (0 for the calling thread). shared must be Sync.
+pub fn parallel_for_indexed<S: Sync>(pool: *Pool, count: usize, chunk: usize, shared: *const S, body: fn(*const S, usize, usize, usize)) {
+  parallel_for_indexed_raw(pool, count, chunk, #cast(rawptr, shared), #cast(fn(rawptr, usize, usize, usize), body))
+}
+
+struct ParallelSliceCtx<T, S> {
   items: []T,
-  ctx: *C,
-  body: fn(*C, []T),
+  shared: *const S,
+  body: fn(*const S, []T),
 }
 
-fn parallel_slice_trampoline<T, C>(sctx: *ParallelSliceCtx<T, C>, start: usize, end: usize) {
-  sctx.body(sctx.ctx, sctx.items[start..end])
+fn parallel_slice_trampoline<T, S>(raw: rawptr, start: usize, end: usize) {
+  sctx := #cast(*ParallelSliceCtx<T, S>, raw)
+  sctx.body(sctx.shared, sctx.items[start..end])
 }
 
-// Convenience wrapper over `parallel_for` that passes disjoint mutable sub-slices
-// `items[start..end]` to `body(ctx, subslice)` with zero heap allocation.
-pub fn parallel_for_slice<T, C>(pool: *Pool, items: []T, chunk: usize, ctx: *C, body: fn(*C, []T)) {
-  #assert(!#typeof(*C).has_region_ptr && !#typeof(C).has_region_ptr,
-    "pool.parallel_for_slice: cannot share a '*region' across worker threads; create a 'region' inside body instead")
+// Convenience wrapper over `parallel_for_raw` that passes disjoint mutable
+// sub-slices `items[start..end]` to `body(shared, subslice)` with zero heap
+// allocation. Each element is Send; shared state must be Sync.
+pub fn parallel_for_slice<T: Send, S: Sync>(pool: *Pool, items: []T, chunk: usize, shared: *const S, body: fn(*const S, []T)) {
   if items.len == 0 || body == nil { return }
-  sctx := ParallelSliceCtx<T, C>{ items: items, ctx: ctx, body: body }
-  parallel_for(pool, items.len, chunk, &sctx, parallel_slice_trampoline<T, C>)
+  sctx := ParallelSliceCtx<T, S>{ items: items, shared: shared, body: body }
+  parallel_for_raw(pool, items.len, chunk, &sctx, parallel_slice_trampoline<T, S>)
 }

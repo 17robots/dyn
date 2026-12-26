@@ -60,12 +60,12 @@ pub fn writer(storage: []u8) Writer {
 
 // Growable JSON writer backed by the active region (Stream-A slice, zero
 // os_maps). Finish with finish() / finish_bytes() just like writer().
-pub fn region_writer(capacity: usize) Writer in region out {
+pub fn region_writer(capacity: usize) Writer in region {
   cap: usize = capacity
   if cap < 64 { cap = 64 }
   return Writer{
     buffer: fmt.buffer(#alloc([]u8, cap)),
-    out: #cast(*const rawptr, &out).*,
+    out: stash_active_region(),
   }
 }
 
@@ -78,15 +78,6 @@ pub fn sink_writer(storage: []u8, sink: io.Writer) Writer {
 // Flushes any buffered bytes to the sink and reports sink or JSON errors.
 pub fn finish_sink(target: *Writer) !io.IoErr {
   try drain_finish(target)
-}
-
-fn grow_region_in(raw: rawptr, cap: usize) in region {
-  target := #cast(*Writer, raw)
-  next := #alloc([]u8, cap)
-  if target.buffer.length > 0 {
-    _ = slice.copy(next[..target.buffer.length], target.buffer.data[..target.buffer.length])
-  }
-  target.buffer.data = next
 }
 
 fn grow_region(target: *Writer, need: usize) {
@@ -106,11 +97,7 @@ fn grow_region(target: *Writer, need: usize) {
     }
   }
   if cap < want { cap = want }
-  raw := #cast(rawptr, target)
-  reg := #cast(*region, &target.out)
-  in reg {
-    grow_region_in(raw, cap)
-  }
+  grow_writer_in_stashed_region(target, cap)
 }
 
 fn failed(target: *const Writer) bool {

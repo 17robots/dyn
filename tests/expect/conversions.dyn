@@ -1,3 +1,4 @@
+#raw
 // #cast turns an enum into its tag but never an integer into an enum, and
 // #bitcast takes numbers only.
 enum Color { Red, Green }

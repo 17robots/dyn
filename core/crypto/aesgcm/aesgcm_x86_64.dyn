@@ -1,3 +1,4 @@
+#raw
 #target(arch: x86_64, float: hard)
 
 // AES-NI and PCLMULQDQ, in the runtime (runtime/native_aes_x86_64.S). The

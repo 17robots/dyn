@@ -121,8 +121,8 @@ typedef struct {
 } SemaReport;
 
 typedef struct SemaWork SemaWork;
-extern _Thread_local SemaReport sema_report;
-extern _Thread_local SemaWork *sema_work;
+extern DYN_THREAD_LOCAL SemaReport sema_report;
+extern DYN_THREAD_LOCAL SemaWork *sema_work;
 
 #define SEMA_SERIAL_ONLY(fail) do { if (sema_work) { sema_work_abort(); fail; } } while (0)
 
@@ -278,6 +278,7 @@ void sema_work_out_of_memory(void);
 
 /* sema_ties.c exports */
 void sema_infer_and_check_ties(Sema *sema, DynAstProgram *a, const DynSource *s, unsigned *errors);
+void sema_check_call_exclusivity(DynAstProgram *a, const DynSource *s, unsigned *errors);
 
 /* sema_ctfe.c exports */
 bool sema_ctfe_eval_expr(Sema *sema, DynAstProgram *a, DynExprId expr_id, DynType target_type,

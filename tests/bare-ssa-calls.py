@@ -33,6 +33,7 @@ b = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(b)
 
 src=r'''
+#raw
 use "std/console"
 g:u64
 cb:fn(u64) u64
@@ -116,6 +117,7 @@ int oracle(void) {
 }
 '''
 src += r"""
+#raw
 extern fn cnovoid()
 pub fn indirectvoid(p:fn()) { p() }
 pub fn directvoid() { cnovoid() }
@@ -160,7 +162,7 @@ int extra(void) {
  return 0;
 }
 """
-src += 'extern fn extra() i32\n'
+src += '#raw\nextern fn extra() i32\n'
 src=src.replace('status:=oracle()', 'if extra()!=0 { #panic("extra") }\nstatus:=oracle()')
 # 512 scalar operands plus indirect target: exceed the old operand buffer.
 params=','.join(f'a{i}:u32' for i in range(512)); types=','.join(['u32']*512); args=','.join(str(i) for i in range(512))

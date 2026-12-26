@@ -1,3 +1,4 @@
+#raw
 #target(kernel: browser)
 // WebAudio API bindings over std/browser handles: AudioContext, OscillatorNode,
 // GainNode, node routing, playback control, and sample-buffer playback.

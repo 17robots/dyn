@@ -1,3 +1,4 @@
+#raw
 #target(arch: x86_64, kernel: none)
 // Interrupt and exception entry: a 16-byte stub per vector, in eight
 // groups of 32 (an #asm block takes at most 32 operands). A stub pushes 0

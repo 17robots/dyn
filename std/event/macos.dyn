@@ -86,3 +86,7 @@ fn native_waker_drain(waker: *const Waker) {
 fn native_waker_close(waker: *const Waker) {
   socket_waker_close(waker)
 }
+
+fn native_backend_name(_queue: *const Queue) str {
+  return "kqueue"
+}

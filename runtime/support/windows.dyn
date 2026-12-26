@@ -1,3 +1,4 @@
+#raw
 #target(kernel: windows)
 extern fn get_tid "GetCurrentThreadId"() u32
 extern fn get_handle "GetStdHandle"(kind: u32) rawptr

@@ -11,11 +11,10 @@ use io "core/io"
 // root (on Windows, also a junction) fails with InvalidInput; the root itself
 // may be a link. The same names fail on every system.
 //
-// The checks look at each directory before the file is opened, so another
-// program that can write inside the root could swap a directory for a link
-// in between. They guard against names from outside, not against other
-// programs on the machine; on Linux, std/fs/capability has the same rules
-// enforced by the kernel.
+// On Linux (5.6+, non-Android), open_in and read_in enforce confinement in the
+// kernel via openat2 (RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS),
+// eliminating symlink races. Other targets (and pre-5.6 Linux kernels on ENOSYS)
+// check each directory component and open with O_NOFOLLOW.
 pub struct Root { path: str }
 
 const NameLimit: usize = 1024
@@ -101,6 +100,10 @@ fn inside(root: Root, name: str, storage: []u8) str!io.IoErr {
 
 // Opens name inside root for reading. The file's path is name.
 pub fn open_in(root: Root, name: str) File!io.IoErr {
+  try check_name(name)
+  if root.path.len == 0 { fail .InvalidInput }
+  kernel_file: File
+  if try native_open_in_root(root, name, &kernel_file) { return #take(&kernel_file) }
   storage: [4096]u8
   path := try inside(root, name, storage[..])
   file := try open_no_follow(path)

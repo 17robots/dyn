@@ -20,7 +20,8 @@ spec = importlib.util.spec_from_file_location('bare_ssa', ROOT / 'tests/bare-ssa
 bare = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bare)
 
-DYN_SOURCE = '''use "std/console"
+DYN_SOURCE = '''#raw
+use "std/console"
 
 extern fn probe() i32
 extern fn touch(p: rawptr)

@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 
-PROBE = '''use atomic "core/sync/atomic"
+PROBE = '''#raw
+use atomic "core/sync/atomic"
 
 export fn load_relaxed "probe_load_relaxed"(cell: *atomic.AtomicU32) u32 {
   return atomic.load_u32(cell, atomic.Relaxed)
@@ -60,7 +61,8 @@ fn main() {
 }
 '''
 
-COUNTER = '''use "std/console"
+COUNTER = '''#raw
+use "std/console"
 use "std/thread"
 use atomic "core/sync/atomic"
 
@@ -98,7 +100,7 @@ fn main() {
     stacks: [Workers][65536]u8
     workers: [Workers]*thread.Thread
     for i in 0..Workers {
-      workers[i] = thread.spawn(work, &shared, thread.SpawnOptions{ stack: stacks[i][..] }) catch { #panic("spawn") }
+      workers[i] = thread.spawn_raw(#cast(fn(rawptr), work), &shared, thread.SpawnOptions{ stack: stacks[i][..] }) catch { #panic("spawn") }
     }
     for i in 0..Workers {
       thread.join(workers[i]) catch { #panic("join") }

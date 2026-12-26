@@ -24,6 +24,7 @@ PROGRAMS = {
     # A result computed before the block, headed for the register the
     # instruction writes; it must survive.
     'aarch64': '''
+#raw
 fn kept(a: u64, b: u64) u64 {
   r := a * b
   #asm({
@@ -34,6 +35,7 @@ fn kept(a: u64, b: u64) u64 {
 }
 ''',
     'riscv64': '''
+#raw
 fn kept(a: u64, b: u64) u64 {
   r := a * b
   #asm({
@@ -44,6 +46,7 @@ fn kept(a: u64, b: u64) u64 {
 }
 ''',
     'x86_64': '''
+#raw
 fn kept(a: u64, b: u64, c: u64, d: u64) u64 {
   r := a * b + c + d
   #asm({

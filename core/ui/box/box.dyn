@@ -325,11 +325,11 @@ pub nocopy struct State {
 
 // A state in the active region. measure(measure_data, text) returns the pixel
 // width of a text run; measure_data is any *C that outlives the state.
-pub fn push_state<C>(measure: fn(*C, []const u8) f32, measure_data: *C, line_height: f32) *State in region persistent {
+pub fn push_state<C>(measure: fn(*C, []const u8) f32, measure_data: *C, line_height: f32) *State in region {
   state := #alloc(State)
-  state.persistent = #cast(*const rawptr, &persistent).*
+  state.persistent = stash_persistent_region()
   state.buckets = #alloc([]*Box, bucket_count)
-  state.measure = #cast(fn(rawptr, []const u8) f32, measure)
+  state.measure = wrap_measure(measure)
   state.measure_data = measure_data
   state.line_height = line_height
   state.fonts[0] = FontMetric{ measure: state.measure, data: measure_data, line_height: line_height }
@@ -355,7 +355,7 @@ pub fn register_font<C>(state: *State, measure: fn(*C, []const u8) f32, measure_
   if state.font_count >= font_limit { return 0 }
   id := state.font_count
   state.fonts[id] = FontMetric{
-    measure: #cast(fn(rawptr, []const u8) f32, measure),
+    measure: wrap_measure(measure),
     data: measure_data,
     line_height: line_height,
   }
@@ -515,13 +515,7 @@ pub fn build_key(state: *State, flags: u32, value: u64, text: []const u8) *Box {
       state.free = box.hash_next
       box.* = Box{}
     } else {
-      if state.persistent == nil {
-        #panic("ui/box: State has no bound region")
-      }
-      reg := #cast(*region, &state.persistent)
-      in reg {
-        box = #alloc(Box)
-      }
+      box = alloc_persistent_box(state)
     }
     box.key = value
     slot := &state.buckets[#cast(usize, value % bucket_count)]

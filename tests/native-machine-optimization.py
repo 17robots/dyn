@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Qualify real register allocation and SIMD lowering against scalar O2."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import platform
@@ -103,7 +105,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-machine-opt-') as directory:
     work = Path(directory)
     module = work/'src'
     module.mkdir()
-    (module/'main.dyn').write_text(source)
+    (module/'main.dyn').write_text(_with_raw(source))
     for level in (2, 3):
         output = work/f'o{level}'
         p = run(DYN, 'build', '--no-check-overflow', module, '--release', '--opt-level', level,
@@ -156,14 +158,14 @@ with tempfile.TemporaryDirectory(prefix='dyn-machine-opt-') as directory:
     run(debug)
     assert 'allocated to callee-saved registers' not in p.stderr, p.stderr
     assert 'vectorized' not in p.stderr, p.stderr
-    (module/'main.dyn').write_text('''fn main() {
+    (module/'main.dyn').write_text(_with_raw('''fn main() {
   a: [19]u32
   b: [19]u32
   c: [19]u32
   for i in 0..19 { a[i] = 4294967295
   b[i] = 1 }
   for i in 0..19 { c[i] = a[i] + b[i] }
-}''')
+}'''))
     checked = work/'checked'
     p = run(DYN, 'build', '--no-check-overflow', module, '--release', '--opt-level', 3,
             '--opt-remarks', '--output', checked)

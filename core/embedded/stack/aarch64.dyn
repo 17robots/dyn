@@ -1,3 +1,4 @@
+#raw
 #target(arch: aarch64, kernel: none)
 // The lowest address the current stack may use, for the stack checks the
 // compiler puts in every function prologue on aarch64-none. A check

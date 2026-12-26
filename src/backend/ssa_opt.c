@@ -103,7 +103,7 @@ uint32_t ssa_operands(Ssa *s, uint32_t id, int32_t **slots, uint32_t capacity) {
   if (n > capacity) { SSA_GIVE_UP(s); return 0; }
   return n;
 }
-_Thread_local int32_t *ssa_slots[SSA_MAX_OPERANDS];
+DYN_THREAD_LOCAL int32_t *ssa_slots[SSA_MAX_OPERANDS];
 int32_t ssa_resolve_fast(const SsaValue *values, int32_t v) {
   if (v >= 0 && values[v].op == SO_COPY) {
     do { v = values[v].a; } while (v >= 0 && values[v].op == SO_COPY);

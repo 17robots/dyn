@@ -745,8 +745,7 @@ fn flush_blocking(connection: *Connection) bool {
 // Queues source for the connection; the count queued. A failure, a full
 // output that cannot be flushed, fails with WouldBlock and marks the
 // connection failed; a failed connection fails with InvalidInput.
-fn output_write(data: rawptr, source: []const u8) usize!io.IoErr {
-  connection := #cast(*Connection, data)
+fn connection_output_write(connection: *Connection, source: []const u8) usize!io.IoErr {
   if connection.failed { fail .InvalidInput }
   connection.body_reserved = false
   written: usize = 0
@@ -775,8 +774,7 @@ fn output_write(data: rawptr, source: []const u8) usize!io.IoErr {
 
 // A reserved body is borrowed only during the current handler. The prefix
 // leaves room for a checked header, so commit queues both without moving body.
-fn reserve_body(data: rawptr, capacity: usize) []u8 {
-  connection := #cast(*Connection, data)
+fn connection_reserve_body(connection: *Connection, capacity: usize) []u8 {
   if connection.failed || connection.body_reserved || connection.queued != 0 || connection.sent != 0 ||
     capacity > 0xffffffffffffffff - 8192 {
     return connection.output[..0]
@@ -791,8 +789,7 @@ fn reserve_body(data: rawptr, capacity: usize) []u8 {
 }
 
 // No reserved body storage fails with InvalidInput.
-fn commit_body(data: rawptr, head: []const u8, length: usize) usize!io.IoErr {
-  connection := #cast(*Connection, data)
+fn connection_commit_body(connection: *Connection, head: []const u8, length: usize) usize!io.IoErr {
   if !connection.body_reserved || head.len > 8192 || length > connection.output.len - 8192 { fail .InvalidInput }
   connection.sent = 8192 - head.len
   connection.queued = 8192 + length
@@ -1427,14 +1424,6 @@ fn refresh_date(worker: *Worker) {
   _ = http.format_date(worker.date[..], now.seconds)
 }
 
-fn worker_main(worker: *Worker) {
-  region slot_mem {
-    worker.slot_reg = #cast(rawptr, &slot_mem)
-    defer { worker.slot_reg = nil }
-    worker_loop(worker)
-  }
-}
-
 fn worker_loop(worker: *Worker) {
   last_sweep := clock.monotonic_ns()
   refresh_date(worker)
@@ -1576,7 +1565,7 @@ fn take_connection(worker: *Worker) usize {
   connection := &worker.connections[index]
   if connection.worker == nil {
     config := worker.config
-    reg := #cast(*region, worker.slot_reg)
+    reg := raw_slot_reg(worker)
     in reg {
       connection.input = #alloc([]u8, config.receive_size)
       connection.output = #alloc([]u8, config.send_size)
@@ -1649,14 +1638,7 @@ fn start_worker(worker: *Worker) !io.IoErr in region {
   if has_http3(config) {
     try config.http3.start(worker)
   }
-  if config.spawner != nil {
-    worker.native = config.spawner.spawn(config.spawner.data, config.stack_size, #cast(fn(rawptr) isize, worker_main), worker)
-    // The spawner could not start a worker.
-    if worker.native == nil { fail .System(0) }
-  } else {
-    stack := #alloc([]u8, config.stack_size)
-    worker.thread = try threading.spawn(worker_main, worker, threading.SpawnOptions{ stack: stack })
-  }
+  try raw_spawn_worker(worker, config)
 }
 
 // After a failed start: stops the workers already running and closes all owned listeners.
@@ -1669,32 +1651,6 @@ fn abandon(workers: []Worker, started: usize) usize {
     }
   }
   return started
-}
-
-// The handler and state a typed start binds, in the active region: the one
-// place a request's context becomes *T again.
-struct Bound<T> {
-  state: *T,
-  handler: fn(*http.Response, *const http.Request, *T) !io.IoErr,
-}
-
-fn bound_dispatch<T>(response: *http.Response, request: *const http.Request) !io.IoErr {
-  bound := #cast(*Bound<T>, request.context)
-  try bound.handler(response, request, bound.state)
-}
-
-fn bind<T>(handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) *Bound<T> in region {
-  bound := #alloc(Bound<T>)
-  bound.state = state
-  bound.handler = handler
-  return bound
-}
-
-// The state a typed start or serve bound, from a request: for the untyped
-// hooks, such as a large_bodies handler, that receive only the request. T
-// must be the state's type.
-pub fn state<T>(request: *const http.Request) *T {
-  return #cast(*Bound<T>, request.context).state
 }
 
 fn route_dispatch<T, E>(response: *http.Response, request: *const http.Request, table: *http.Router<T, E>) !io.IoErr {

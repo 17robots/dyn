@@ -1,3 +1,4 @@
+#raw
 #target(kernel: browser)
 // The browser as a host for wasm32-browser programs: the console, timers,
 // animation frames and the listener table every callback goes through.

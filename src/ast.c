@@ -161,7 +161,15 @@ const char *dyn_type_name(DynType t) {
 /* Errors inside a module with no source file for the target, such as a
    signature naming a type only another target's file declares, share that
    cause: report it once per module, as sema does for bodies. */
-static _Thread_local char lowering_gap_module[4096];
+static DYN_THREAD_LOCAL char lowering_gap_module[4096];
+void dyn_ast_take_gap_module(char *out, size_t capacity) {
+  if (!out || !capacity) return;
+  size_t len = strlen(lowering_gap_module);
+  if (len >= capacity) len = capacity - 1;
+  memcpy(out, lowering_gap_module, len);
+  out[len] = 0;
+  lowering_gap_module[0] = 0;
+}
 void ast_diagnostic_span(DynSpan p, const DynSource *s, unsigned *errors,
                             const char *message) {
   char name[4096];
@@ -567,7 +575,7 @@ typedef struct {
   size_t indexed;
 } AstTypeHash;
 
-static _Thread_local AstTypeHash ast_ptr_hash, ast_arr_hash, ast_slice_hash,
+static DYN_THREAD_LOCAL AstTypeHash ast_ptr_hash, ast_arr_hash, ast_slice_hash,
     ast_fn_hash, ast_fallible_hash, ast_dyn_array_hash, ast_map_entry_hash, ast_map_hash;
 
 static void ast_type_hash_clear(AstTypeHash *h) {

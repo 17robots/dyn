@@ -1,3 +1,4 @@
+#raw
 #target(kernel: none, arch: aarch64)
 // function(a, b, c, d): AArch64 UEFI firmware takes AAPCS64, Dyn's own
 // convention, so a firmware function is called as it is.

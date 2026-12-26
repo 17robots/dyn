@@ -1,3 +1,4 @@
+#raw
 // The firmware calls of the UEFI start runtime (runtime/none_x86_64_start.S
 // or none_aarch64_start.S built with DYN_UEFI, a board with image.format =
 // "efi" and runtime "dyn"): the watchdog, the heap, the console and the

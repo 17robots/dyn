@@ -1,7 +1,7 @@
 use "core/slice"
 use dns "std/net/dns"
 use socket "std/net/socket"
-use tls13 "std/net/tls13"
+use tls13 "std/net/tls"
 // The HTTP/1.1 client: one exchange over a connection, pooled keep-alive
 // client with redirects and pure-Dyn TLS 1.3, and request/response writers.
 
@@ -74,7 +74,7 @@ struct ClientErrorSlot {
   has_error: bool,
 }
 
-http_client_last_error: ClientErrorSlot
+thread_local http_client_last_error: ClientErrorSlot
 
 fn client_record_error(err: io.IoErr, status: u16, op: str, host: str, parse_offset: usize, detail: str) {
   http_client_last_error.err = err

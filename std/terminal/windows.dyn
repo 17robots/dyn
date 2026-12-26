@@ -1,3 +1,4 @@
+#raw
 use native_windows "std/os/windows"
 use io "core/io"
 use "std/console"

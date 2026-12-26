@@ -1,3 +1,4 @@
+#raw
 // Flagship HTTP service: a small notes server on four evented worker threads.
 // Handlers get application state from the typed router, not module globals.
 // GET /health, GET /notes, POST /notes and POST /quit. Prints "port N" once

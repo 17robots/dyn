@@ -73,6 +73,8 @@ typedef struct {
   bool region_stats;
   /* --race: instruments shared memory reads/writes for dynamic data-race detection. */
   bool race;
+  /* dyn fuzz: instrument user branches with AFL-style edge coverage hits. */
+  bool fuzz_cov;
   /* --no-float: the program and the library code it reaches use no float
      type, and generated code uses no FP or SIMD registers. */
   bool no_float;
@@ -160,9 +162,10 @@ static inline const DynTarget *dyn_context_target(const DynContext *context) {
 }
 typedef struct {
   const char *command, *input, *output, *target, *filter, *budget_path;
-  uint64_t iterations;
+  uint64_t iterations, seed;
+  bool has_seed;
   DynOptimization optimization;
-  bool vet_raw, strict, release, debug_info, debug_info_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, emit_c, emit_header, no_link, shared, no_pie, timings, no_cache;
+  bool vet_raw, vet_caps, strict, release, debug_info, debug_info_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, emit_c, emit_header, no_link, shared, no_pie, timings, no_cache;
   bool native_backend; /* Resolved for this command; part of the build cache key. */
   bool format_check, format_diff, fix_dry_run, docs_json, json_diagnostics;
   bool watch, update_snapshots;
@@ -205,12 +208,13 @@ typedef struct {
   DynModuleInfo *modules;
   size_t count;
 } DynModuleTable;
-enum { DYN_MODULE_PRELUDE = UINT32_MAX - 1 };
+#define DYN_MODULE_PRELUDE (UINT32_MAX - 1u)
 typedef struct {
   char *path;
   size_t start, end;
   uint32_t module_id;
   bool no_race_check;
+  bool raw;
 } DynSourceMap;
 typedef struct {
   char *path, *text;
@@ -233,6 +237,7 @@ typedef struct {
   uint32_t syntax_error_offset;
   bool needs_reflection; /* Synthetic interface dependency on the compiler ABI.*/
   bool no_race_check; /* File-level #no_race_check directive. */
+  bool raw; /* File-level #raw directive (enables raw pointers/casts/FFI/#asm). */
   DynSourceMap *maps;
   size_t map_count;
   DynModuleTable modules;
@@ -256,6 +261,33 @@ typedef struct {
 void dyn_module_table_free(DynModuleTable *);
 bool dyn_module_table_copy(const DynModuleTable *src, DynModuleTable *dst);
 size_t dyn_source_map_index(const DynSource *s, size_t byte);
+static inline void dyn_source_scan_file_directives(const char *text, bool *no_race_check, bool *raw) {
+  if (!text) return;
+  const char *p = text;
+  while (*p) {
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+    if (p[0] == '/' && p[1] == '/') { while (*p && *p != '\n') ++p; continue; }
+    if (p[0] == '#' && p[1] == 'n' && !strncmp(p, "#no_race_check", 14) &&
+        (p[14] == 0 || p[14] == '\n' || p[14] == '\r' || p[14] == ' ' || p[14] == '\t' || p[14] == '/')) {
+      if (no_race_check) *no_race_check = true;
+      p += 14;
+      continue;
+    }
+    if (p[0] == '#' && p[1] == 'r' && !strncmp(p, "#raw", 4) &&
+        (p[4] == 0 || p[4] == '\n' || p[4] == '\r' || p[4] == ' ' || p[4] == '\t' || p[4] == '/')) {
+      if (raw) *raw = true;
+      p += 4;
+      continue;
+    }
+    if (p[0] == '#' &&
+        (!strncmp(p, "#target", 7) || !strncmp(p, "#link", 5) || p[1] == '!')) {
+      while (*p && *p != '\n') ++p;
+      continue;
+    }
+    break;
+  }
+}
+bool dyn_source_span_is_raw(const DynSource *s, size_t start_byte, size_t end_byte);
 uint32_t dyn_source_module_at(const DynSource *s, size_t byte);
 uint32_t dyn_source_module_alias(const DynSource *s, uint32_t mod_id, const char *name, size_t len);
 bool dyn_source_resolve_name(const DynSource *s, size_t start, size_t end,
@@ -536,7 +568,7 @@ typedef struct DynDiagnosticCapture {
   DynDiagnosticRecord *items;
   size_t count, capacity;
 } DynDiagnosticCapture;
-extern _Thread_local DynDiagnosticCapture *dyn_diagnostic_capture;
+extern DYN_THREAD_LOCAL DynDiagnosticCapture *dyn_diagnostic_capture;
 void dyn_diagnostic_replay(DynDiagnosticCapture *capture, size_t first, size_t count);
 void dyn_diagnostic_capture_free(DynDiagnosticCapture *capture);
 bool dyn_format_source(const DynSource *, char **, size_t *);
@@ -544,6 +576,22 @@ bool dyn_format_syntax_ok(const DynSource *, bool);
 int dyn_format_directory(const char *, bool);
 int dyn_format_directory_ex(const char *, bool check, bool diff);
 int dyn_format_stdin(bool check, bool diff);
+enum {
+  DYN_CAP_FS      = 1u << 0,
+  DYN_CAP_NET     = 1u << 1,
+  DYN_CAP_PROCESS = 1u << 2,
+  DYN_CAP_ENV     = 1u << 3,
+  DYN_CAP_FFI     = 1u << 4,
+  DYN_CAP_RAW     = 1u << 5,
+};
+typedef struct {
+  char *name;
+  uint32_t allow_mask;
+  bool has_allow;
+} DynDepAllow;
+bool dyn_package_read_allows(const char *project_dir, DynDepAllow **out, size_t *out_count);
+void dyn_package_free_allows(DynDepAllow *items, size_t count);
+bool dyn_package_find_binary_blob(const char *dir, char *found_rel, size_t cap);
 int dyn_docs_directory(const char *, bool);
 int dyn_docs_list(const char *search);
 /* `dyn guide [--brief | TOPIC]`. */

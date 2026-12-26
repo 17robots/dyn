@@ -21,7 +21,8 @@ pub fn clipboard_inject(reader: *Window, kind: usize, format: i32, data: *const 
  poll(reader) catch { #panic("clipboard injection poll") }
 }
 '''
-SOURCE=r'''use io "core/io"
+SOURCE=r'''#raw
+use io "core/io"
 use window "probe"
 use events "vendor/window/events"
 use bytes "core/bytes"

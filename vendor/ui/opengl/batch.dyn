@@ -1,3 +1,4 @@
+#raw
 // Batched renderer: every rectangle, rounded/bordered card, soft shadow, image
 // and multi-font glyph goes into one vertex stream drawn by a single shader,
 // flushing only when the clip, image texture, or stream capacity requires it.

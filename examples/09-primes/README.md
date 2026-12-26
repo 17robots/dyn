@@ -11,13 +11,8 @@ output.
 
 ## What it teaches
 
-- **Threads with typed context.** `thread.scope_spawn(&scope, work, &workers[i], thread.SpawnOptions{})` starts `work` on a new thread with its own stack. The
-  entry point is `fn work(w: *Worker)`: `scope_spawn` infers the context type
-  from it and checks that the pointer you pass is a `*Worker`.
-- **Who owns what.** Each `Worker` is touched only by its own thread until
-  `thread.join` returns, so its counts need no locks. The workers live in
-  `main`'s frame, which outlives every thread because main joins them all
-  before it returns.
+- **Safe threads with `Send` / `Sync`.** `thread.scope_spawn(&scope, work, job, thread.SpawnOptions{})` starts `work` on a new thread with its own stack, moving the `Send` `WorkerJob` by value and sharing only the `Sync` `Shared` struct (atomic block counter + result channel).
+- **Who owns what.** Each worker owns its own sieve scratch buffer and local counts, and sends one `WorkerResult` over `sync.Channel<WorkerResult>` when done. `thread.scope_join(&scope)` joins every worker before `main` exits.
 - **Atomics.** The one shared value is `Shared.next_block`.
   `atomic.fetch_add_u64` (from `core/sync/atomic`) takes the next block in
   one indivisible step, so no two workers ever count the same numbers, and a

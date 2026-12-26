@@ -29,8 +29,7 @@ pub fn writer_flush(state: *Writer) !io.IoErr {
   state.used = 0
 }
 
-fn writer_write(data: rawptr, source: []const u8) usize!io.IoErr {
-  state := #cast(*Writer, data)
+fn writer_write(state: *Writer, source: []const u8) usize!io.IoErr {
   if state.used > state.storage.len { #panic("bufio: buffered count is past the storage") }
   if state.storage.len == 0 {
     try io.write(state.destination, source)
@@ -63,7 +62,7 @@ fn writer_write(data: rawptr, source: []const u8) usize!io.IoErr {
 }
 
 pub fn writer_adapter(state: *Writer) io.Writer {
-  return io.Writer{ data: state, write: writer_write }
+  return io.writer(state, writer_write)
 }
 
 // Reads source a buffer at a time. Storage and the source are borrowed; both
@@ -94,8 +93,7 @@ fn check_positions(state: *const Reader) {
   }
 }
 
-fn reader_read(data: rawptr, destination: []u8) usize!io.IoErr {
-  state := #cast(*Reader, data)
+fn reader_read(state: *Reader, destination: []u8) usize!io.IoErr {
   check_positions(state)
   total: usize = 0
   for total < destination.len {
@@ -140,7 +138,7 @@ fn reader_read(data: rawptr, destination: []u8) usize!io.IoErr {
 }
 
 pub fn reader_adapter(state: *Reader) io.Reader {
-  return io.Reader{ data: state, read: reader_read }
+  return io.reader(state, reader_read)
 }
 
 fn unread(state: *Reader, byte: u8) {

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Production GLX swap-control dispatch and native drawable qualification."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import shutil
@@ -183,7 +185,8 @@ fn main(){
  restored()
 }
 '''
-NATIVE=r'''use window "vendor/window/x11"
+NATIVE=r'''#raw
+use window "vendor/window/x11"
 use errors "core/io"
 use io "core/io"
 use "std/console"
@@ -258,14 +261,14 @@ with tempfile.TemporaryDirectory(prefix='dyn-swap-interval-') as directory:
  work=Path(directory)
  mock=work/'mock';mock.mkdir()
  source=(ROOT/'vendor/window/x11/swap_interval.dyn').read_text()
- source=source.replace('extern fn swap_extensions "glXQueryExtensionsString"(display: rawptr, screen: i32) *const u8','')
- (mock/'production.dyn').write_text(source)
- (mock/'main.dyn').write_text(MOCK)
+ source=source.replace('#raw\nextern fn swap_extensions "glXQueryExtensionsString"(display: rawptr, screen: i32) *const u8','')
+ (mock/'production.dyn').write_text(_with_raw(source))
+ (mock/'main.dyn').write_text(_with_raw(MOCK))
  for flags in (['--debug'],['--release'],['--release','--opt-level','3']):
   output=work/'mock-test'
   subprocess.run([DYN,'build',str(mock),*flags,'--quiet','--output',str(output)],check=True,timeout=120)
   subprocess.run([str(output)],check=True,timeout=30)
- native=work/'native';native.mkdir();(native/'main.dyn').write_text(NATIVE)
+ native=work/'native';native.mkdir();(native/'main.dyn').write_text(_with_raw(NATIVE))
  for target in ('aarch64-linux','riscv64-linux'):
   subprocess.run([DYN,'build',str(native),'--release','--target',target,'--emit-object','--no-link','--quiet','--output',str(work/target)],check=True,timeout=180)
  if os.environ.get('DISPLAY'):

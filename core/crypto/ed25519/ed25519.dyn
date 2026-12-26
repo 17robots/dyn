@@ -161,7 +161,7 @@ fn select_precomp(t: *Precomp, pos: usize, b: i64, neg: *f.Field) {
 // Requires key[31] <= 127 (holds for all clamped keys and scalars reduced mod L).
 fn base(key: []const u8) Point {
   e: [64]i64
-  defer core.zeroize(#slice(#cast(*u8, &e), #sizeof([64]i64)))
+  defer core.zeroize_value(&e)
   for i in 0..32 {
     e[2 * i] = key[i] & 15
     e[2 * i + 1] = (key[i] >> 4) & 15
@@ -175,9 +175,9 @@ fn base(key: []const u8) Point {
   e[63] += carry
   result := identity()
   t: Precomp
-  defer core.zeroize(#slice(#cast(*u8, &t), #sizeof(Precomp)))
+  defer core.zeroize_value(&t)
   neg: f.Field
-  defer core.zeroize(#slice(#cast(*u8, &neg), #sizeof(f.Field)))
+  defer core.zeroize_value(&neg)
   for i in 0..32 {
     select_precomp(&t, i, e[2 * i + 1], &neg)
     add_precomp_to(&result, &result, &t)
@@ -395,7 +395,7 @@ fn encode(output: []u8, point: Point) {
 }
 fn modulo(output: []u8, wide: [64]i64) {
   x := wide
-  defer core.zeroize(#slice(#cast(*u8, &x), #sizeof([64]i64)))
+  defer core.zeroize_value(&x)
   for step in 0..32 {
     i := 63 - step
     carry: i64
@@ -423,7 +423,7 @@ fn modulo(output: []u8, wide: [64]i64) {
 }
 fn reduce(hash: []u8) {
   wide: [64]i64
-  defer core.zeroize(#slice(#cast(*u8, &wide), #sizeof([64]i64)))
+  defer core.zeroize_value(&wide)
   for i in 0..64 {
     wide[i] = hash[i]
   }
@@ -452,7 +452,7 @@ pub fn sign(output: []u8, message: []const u8, key: []const u8) ! {
   public: [32]u8
   encode(public[..], base(secret[..32]))
   state := sha512.State{}
-  defer core.zeroize(#slice(#cast(*u8, &state), #sizeof(sha512.State)))
+  defer core.zeroize_value(&state)
   sha512.update(&state, secret[32..])
   sha512.update(&state, message)
   r: [64]u8
@@ -470,7 +470,7 @@ pub fn sign(output: []u8, message: []const u8, key: []const u8) ! {
   if sha512.finish(&state, h[..]).len != 64 { fail }
   reduce(h[..])
   wide: [64]i64
-  defer core.zeroize(#slice(#cast(*u8, &wide), #sizeof([64]i64)))
+  defer core.zeroize_value(&wide)
   for i in 0..32 {
     wide[i] = r[i]
   }

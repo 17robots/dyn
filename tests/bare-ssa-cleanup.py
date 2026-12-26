@@ -117,7 +117,8 @@ def remark_controls(names):
 def fixtures():
     # A panic or a failed check runs no defers (rules.md, rule 22): the
     # expected output of a panicking case is its message alone.
-    source=r'''use "std/console"
+    source=r'''#raw
+use "std/console"
     extern fn cpacr() u32
     extern fn opaque() u32
     extern fn touch(p:rawptr)
@@ -216,7 +217,8 @@ def fixtures():
     groups = [("cleanup", source, cases)]
     original = source
     source = original
-    source=r'''use "std/console"
+    source=r'''#raw
+use "std/console"
     extern fn opaque() u32
     extern fn cpacr() u32
     fn mark(s:[]const u8) { console.print("{}", s) }
@@ -291,7 +293,8 @@ def fixtures():
     cases=[('scalarshot','if scalarshot(0xdeadbeef87654321)!=0xdeadbeef87654321 { #panic("scalar snapshot") }',0,b'S\n'),('descshot',r'mark(descshot("ORIGINAL\n"))',0,b'D\nORIGINAL\n')]
     groups.append(('snapshots', source, cases))
     source = original
-    source=r'''use "std/console"
+    source=r'''#raw
+use "std/console"
     extern fn cpacr() u32
     fn mark(s:[]const u8) { console.print("{}", s) }
     fn checkany(x:any) { case x { u64(n) => { if n!=0x1122334455667788 { #panic("any") }
@@ -336,7 +339,7 @@ def abi_fixtures():
         ('aggregate-abi', aggregate['source'], aggregate['c'], aggregate['names'], b'ABI OK\n'),
         ('varargs-abi', varargs.src, varargs.c, varargs.names, b'VARARGS OK\n'),
     ):
-        source = 'extern fn clean(x:u64)\n' + re.sub(
+        source = '#raw\nextern fn clean(x:u64)\n' + re.sub(
             r'(pub fn [^\n{]+\{)', r'\1 defer clean(0x1122334455667788)\n', source)
         if label == 'aggregate-abi':
             # Destructive cleanup proves the return is a snapshot across ABI shapes.
@@ -344,7 +347,7 @@ def abi_fixtures():
                 r'(pub fn id\w+\(x:[^)]+\) \w+ \{) defer clean\(0x1122334455667788\)\n',
                 r'\1 defer { x.a=x.a+x.a\nclean(0x1122334455667788) }\n', source)
             assert count == 14, count
-            source = 'extern fn cpacr() u32\n' + source
+            source = '#raw\nextern fn cpacr() u32\n' + source
             oracle += CLEAN
         else:
             oracle += CLEAN.split('unsigned cpacr')[0]

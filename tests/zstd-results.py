@@ -29,7 +29,8 @@ except (OSError, AttributeError) as exc:
     print('SKIP zstd-results: native zstd prerequisite:', exc)
     raise SystemExit(0)
 
-SOURCE = '''use z "vendor/zstd"
+SOURCE = '''#raw
+use z "vendor/zstd"
 use io "core/io"
 use "core/slice"
 use fs "std/fs"
@@ -99,6 +100,7 @@ fn verify(raw: []const u8, encoded: []const u8, workspace: []u8, chunk: usize, w
 '''
 source = SOURCE
 extra = '''
+#raw
 struct Upstream { calls: usize }
 fn refuse(data: rawptr, destination: []u8) usize!io.IoErr {
  state := #cast(*Upstream, data)

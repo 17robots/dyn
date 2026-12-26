@@ -10,6 +10,13 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+/* Windows compiler builds stay single-threaded (pool.c / ssa_driver.c), so
+   omit _Thread_local on _WIN32 to avoid MinGW-w64 GCC emutls crashes. */
+#ifdef _WIN32
+#define DYN_THREAD_LOCAL
+#else
+#define DYN_THREAD_LOCAL _Thread_local
+#endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX

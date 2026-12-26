@@ -1,3 +1,4 @@
+#raw
 use "core/unicode/utf8"
 
 extern fn sqlite_db_handle "sqlite3_db_handle"(statement: rawptr) rawptr

@@ -1,0 +1,43 @@
+#raw
+// Type-erased sub-router mounting and generic error-to-IoErr extraction for router.dyn.
+
+use reflect "core/reflect"
+
+fn mount_router_dispatch<Child, ChildErr>(response: *Response, request: *const Request, target: rawptr) !io.IoErr {
+  child := #cast(*Router<Child, ChildErr>, target)
+  try dispatch(child, response, request)
+}
+
+// Mounts a child router (with any state and error type) under prefix
+// ("/auth", "/api/v1", or "/"). Matching requests have prefix stripped from
+// request.path ("/auth" -> "/", "/auth/login" -> "/login") after parent
+// middlewares run, then dispatch to child with child's own state, middlewares,
+// fallback and error handler.
+// Specify Parent / ParentErr only when they differ from Empty / io.IoErr;
+// Child and ChildErr are inferred from child:
+//   http.mount("/auth", &auth_router)                  // into Router (Empty, io.IoErr)
+//   http.mount<_, ApiErr>("/auth", &auth_router)       // into Router<_, ApiErr>
+//   http.mount<App>("/auth", &auth_router)             // into Router<App>
+//   http.mount<App, ApiErr>("/auth", &auth_router)     // into Router<App, ApiErr>
+pub fn mount<Parent = Empty, ParentErr = io.IoErr, Child, ChildErr>(prefix: str, child: *Router<Child, ChildErr>) Route<Parent, ParentErr> {
+  if child == nil { return Route<Parent, ParentErr>{ pattern: prefix, mount_failed: true } }
+  return Route<Parent, ParentErr>{
+    pattern: prefix,
+    mount_dispatch: mount_router_dispatch<Child, ChildErr>,
+    mount_target: #cast(rawptr, child),
+    mount_failed: child.failed,
+  }
+}
+
+fn error_as_io<E>(err: E) io.IoErr {
+  info := #typeof(E)
+  io_info := #typeof(io.IoErr)
+  if info.id == io_info.id { return (#cast(*const io.IoErr, &err)).* }
+  member: any
+  if fmt.union_member(err, &member) {
+    if #typeof(member).id == io_info.id {
+      return (#cast(*const io.IoErr, reflect.address(member))).*
+    }
+  }
+  return .InvalidInput
+}

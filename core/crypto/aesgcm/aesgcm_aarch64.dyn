@@ -1,3 +1,4 @@
+#raw
 #target(arch: aarch64, float: hard)
 
 // The AES and PMULL instructions, in the runtime

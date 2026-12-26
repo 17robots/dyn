@@ -352,7 +352,7 @@ run_dyn(RACE_LOOP_SC, compiler=DYN_DEBUG, extra_build=['--race'], expect_stdout=
 print('PASS race-loop-and-shortcircuit')
 
 # 2. Runtime panic test: deleting a pinned Document inside a map
-run_dyn(r'''
+run_dyn(r'''#raw
 struct Doc {
   title: str,
   mem: region,
@@ -379,7 +379,7 @@ print('PASS panic-delete-pinned-map-doc')
 
 # Concurrent read-borrows of a shared struct owning `mem: region` across 8 worker
 # threads must pin/unpin `active_count` atomically without racing or underflowing.
-CONCURRENT_PIN = r'''
+CONCURRENT_PIN = r'''#raw
 use "std/thread"
 use "std/console"
 
@@ -418,7 +418,7 @@ fn main() {
     sc := thread.scope()
     for i in 0..8 {
       ctxs[i] = WorkerCtx{ slot: &slot, total: 0 }
-      thread.scope_spawn(&sc, worker, &ctxs[i], thread.SpawnOptions{}) catch { #panic("spawn") }
+      thread.scope_spawn_raw(&sc, #cast(fn(rawptr), worker), &ctxs[i], thread.SpawnOptions{}) catch { #panic("spawn") }
     }
     thread.scope_join(&sc)
   }
@@ -439,7 +439,7 @@ for mode_label, flags in (
 
 # Cross-thread block recycling via region_overflow_blocks must clear --race
 # shadow entries on region exit so recycled blocks never false-positive.
-CONCURRENT_OVERFLOW_RACE = r'''
+CONCURRENT_OVERFLOW_RACE = r'''#raw
 use "std/thread"
 use "std/console"
 
@@ -472,7 +472,7 @@ fn main() {
     sc := thread.scope()
     for i in 0..8 {
       ctxs[i] = RecycleCtx{ id: #cast(u64, i), sum: 0 }
-      thread.scope_spawn(&sc, recycle_worker, &ctxs[i], thread.SpawnOptions{}) catch { #panic("spawn") }
+      thread.scope_spawn_raw(&sc, #cast(fn(rawptr), recycle_worker), &ctxs[i], thread.SpawnOptions{}) catch { #panic("spawn") }
     }
     thread.scope_join(&sc)
   }

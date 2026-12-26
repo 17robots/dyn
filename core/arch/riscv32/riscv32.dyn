@@ -1,3 +1,4 @@
+#raw
 #target(arch: riscv32, kernel: none)
 // RISC-V 32-bit machine-mode CSRs, barriers, sleep, and 64-bit cycle counter helpers.
 

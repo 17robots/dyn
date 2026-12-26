@@ -1,0 +1,22 @@
+#raw
+// Persistent region-handle and text-measure callback bridge for core/ui/box.
+
+fn stash_persistent_region() rawptr in region persistent {
+  return #cast(*const rawptr, &persistent).*
+}
+
+fn wrap_measure<C>(measure: fn(*C, []const u8) f32) fn(rawptr, []const u8) f32 {
+  return #cast(fn(rawptr, []const u8) f32, measure)
+}
+
+fn alloc_persistent_box(state: *State) *Box {
+  if state.persistent == nil {
+    #panic("ui/box: State has no bound region")
+  }
+  box: *Box = nil
+  reg := #cast(*region, &state.persistent)
+  in reg {
+    box = #alloc(Box)
+  }
+  return box
+}

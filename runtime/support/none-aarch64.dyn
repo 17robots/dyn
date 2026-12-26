@@ -1,3 +1,4 @@
+#raw
 #target(kernel: none, arch: aarch64)
 use fdt "core/embedded/fdt"
 

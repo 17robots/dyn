@@ -54,8 +54,8 @@ fn crash_install() {
 fn crash_uninstall() {
 }
 
-crash_claimed: bool
-crash_armed: bool
+thread_local crash_claimed: bool
+thread_local crash_armed: bool
 
 fn crash_claim() bool {
   if crash_claimed { return false }

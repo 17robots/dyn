@@ -1,3 +1,4 @@
+#raw
 #target(kernel: windows)
 use c "core/c"
 use "std/net/socket"
@@ -488,4 +489,10 @@ fn native_waker_drain(waker: *const Waker) {
 
 fn native_waker_close(waker: *const Waker) {
   socket_waker_close(waker)
+}
+
+fn native_backend_name(queue: *const Queue) str {
+  state := #cast(*const WinState, queue.native_state)
+  if queue.handle != 0 && state != nil && state.afd != 0 { return "iocp" }
+  return "poll"
 }

@@ -72,7 +72,8 @@ fn main() {
         provider=root/'provider.c';provider.write_text('unsigned long backend_value=17;')
         provider_obj=root/'provider.o'
         ok([*shlex.split(os.environ.get('CC','cc')),'-c',provider,'-o',provider_obj])
-        source.write_text('''extern value "backend_value":u64
+        source.write_text('''#raw
+extern value "backend_value":u64
 private_value:u64=3
 fn private_fn() u64 { return private_value+4 }
 fn main() {

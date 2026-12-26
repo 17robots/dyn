@@ -226,7 +226,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-stage9-') as td:
         assert '__stack_pointer' not in asm[i:j], f'{fn} should be frameless with multi-value return'
 
     if shutil.which('clang'):
-        subprocess.run(['clang', '--target=wasm32', '-mbulk-memory', '-msimd128', '-c',
+        subprocess.run(['clang', '--target=wasm32', '-mbulk-memory', '-msimd128',
+                        '-mnontrapping-fptoint', '-mmultivalue', '-c',
                         str(w_ssa) + '.s', '-o', str(root / 'rt.o')], check=True)
 
     if shutil.which('node'):

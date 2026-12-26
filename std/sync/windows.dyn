@@ -1,3 +1,4 @@
+#raw
 #target(kernel: windows)
 
 // WaitOnAddress/WakeByAddress* are process-local synchronization primitives.

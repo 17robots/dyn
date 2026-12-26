@@ -2277,6 +2277,134 @@ static void el_scan_worker(void *raw, unsigned id, unsigned total) {
   }
 }
 #endif
+static uint32_t el_make_fuzz_hit_stmt(DynAstProgram *a, uint32_t cov_fn, uint32_t edge_id) {
+  DynExprId arg = sema_push_expr(a, (DynAstExpr){
+      .kind = DYN_EXPR_INT, .type = DYN_TYPE_U32, .integer = edge_id,
+      .left = DYN_NO_EXPR, .right = DYN_NO_EXPR});
+  if (arg == DYN_NO_EXPR) return UINT32_MAX;
+  if (a->item_count == a->item_capacity) {
+    size_t c = a->item_capacity ? a->item_capacity * 2 : 64;
+    void *p = realloc(a->items, c * sizeof(*a->items));
+    if (!p) { a->allocation_failed = true; return UINT32_MAX; }
+    a->items = p; a->item_capacity = c;
+  }
+  uint32_t item_idx = (uint32_t)a->item_count++;
+  a->items[item_idx] = (DynAstItem){.expression = arg};
+  DynExprId call = sema_push_expr(a, (DynAstExpr){
+      .kind = DYN_EXPR_CALL, .type = DYN_TYPE_VOID, .integer = cov_fn,
+      .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
+      .item_start = item_idx, .item_count = 1});
+  if (call == DYN_NO_EXPR) return UINT32_MAX;
+  if (!el_reserve_stmt(a)) { a->allocation_failed = true; return UINT32_MAX; }
+  uint32_t sid = (uint32_t)a->statement_count++;
+  a->statements[sid] = (DynAstStmt){
+      .kind = DYN_STMT_EXPR, .expression = call, .target = DYN_NO_EXPR,
+      .local_id = UINT32_MAX, .target_loop_id = UINT32_MAX};
+  return sid;
+}
+
+static bool el_prepend_fuzz_hit(DynAstProgram *a, uint32_t cov_fn, uint32_t *edge_seq,
+                                uint32_t *start, uint32_t *count) {
+  uint32_t edge_id = (*edge_seq)++;
+  uint32_t hit = el_make_fuzz_hit_stmt(a, cov_fn, edge_id);
+  if (hit == UINT32_MAX) return false;
+  uint32_t old_start = *start, old_count = *count;
+  uint32_t new_count = old_count + 1;
+  if (!el_reserve_children(a, new_count)) return false;
+  uint32_t new_start = (uint32_t)a->child_count;
+  a->children[a->child_count++] = hit;
+  for (uint32_t i = 0; i < old_count; ++i)
+    a->children[a->child_count++] = a->children[old_start + i];
+  *start = new_start;
+  *count = new_count;
+  return true;
+}
+
+static void el_fuzz_cov_block(DynAstProgram *a, uint32_t cov_fn, uint32_t *edge_seq,
+                              uint32_t start, uint32_t count, unsigned depth) {
+  if (depth > 96 || a->allocation_failed) return;
+  for (uint32_t i = 0; i < count && !a->allocation_failed; ++i) {
+    uint32_t sid = a->children[start + i];
+    DynStmtKind k = a->statements[sid].kind;
+    if (k == DYN_STMT_IF) {
+      if (a->statements[sid].body_count) {
+        el_fuzz_cov_block(a, cov_fn, edge_seq, a->statements[sid].body_start, a->statements[sid].body_count, depth + 1);
+        uint32_t bs = a->statements[sid].body_start, bc = a->statements[sid].body_count;
+        if (el_prepend_fuzz_hit(a, cov_fn, edge_seq, &bs, &bc)) {
+          a->statements[sid].body_start = bs;
+          a->statements[sid].body_count = bc;
+        }
+      }
+      if (a->statements[sid].else_count) {
+        el_fuzz_cov_block(a, cov_fn, edge_seq, a->statements[sid].else_start, a->statements[sid].else_count, depth + 1);
+        uint32_t es = a->statements[sid].else_start, ec = a->statements[sid].else_count;
+        if (el_prepend_fuzz_hit(a, cov_fn, edge_seq, &es, &ec)) {
+          a->statements[sid].else_start = es;
+          a->statements[sid].else_count = ec;
+        }
+      }
+    } else if (k == DYN_STMT_FOR || k == DYN_STMT_REGION || k == DYN_STMT_IN) {
+      if (a->statements[sid].body_count) {
+        el_fuzz_cov_block(a, cov_fn, edge_seq, a->statements[sid].body_start, a->statements[sid].body_count, depth + 1);
+        if (k == DYN_STMT_FOR) {
+          uint32_t bs = a->statements[sid].body_start, bc = a->statements[sid].body_count;
+          if (el_prepend_fuzz_hit(a, cov_fn, edge_seq, &bs, &bc)) {
+            a->statements[sid].body_start = bs;
+            a->statements[sid].body_count = bc;
+          }
+        }
+      }
+    } else if (k == DYN_STMT_CASE) {
+      uint32_t astart = a->statements[sid].case_arm_start;
+      uint32_t acount = a->statements[sid].case_arm_count;
+      for (uint32_t j = 0; j < acount && !a->allocation_failed; ++j) {
+        uint32_t bs = a->case_arms[astart + j].body_start;
+        uint32_t bc = a->case_arms[astart + j].body_count;
+        if (bc) {
+          el_fuzz_cov_block(a, cov_fn, edge_seq, bs, bc, depth + 1);
+          if (el_prepend_fuzz_hit(a, cov_fn, edge_seq, &bs, &bc)) {
+            a->case_arms[astart + j].body_start = bs;
+            a->case_arms[astart + j].body_count = bc;
+          }
+        }
+      }
+    }
+  }
+}
+
+static void el_instrument_fuzz_cov(DynAstProgram *a, const DynSource *s) {
+  if (!s || !s->context.optimization || !s->context.optimization->fuzz_cov) return;
+  uint32_t cov_fn = UINT32_MAX;
+  for (uint32_t f = 0; f < a->function_count; ++f) {
+    const DynAstFn *fn = &a->functions[f];
+    DynSpan n = fn->name;
+    if (n.end_byte > n.start_byte) {
+      size_t len = n.end_byte - n.start_byte;
+      if (len >= 18 && !memcmp(s->text + n.end_byte - 18, "__dyn_fuzz_cov_hit", 18)) {
+        cov_fn = f;
+        break;
+      }
+    }
+  }
+  if (cov_fn == UINT32_MAX) return;
+  uint32_t edge_seq = 1;
+  for (uint32_t f = 0; f < a->function_count && !a->allocation_failed; ++f) {
+    DynAstFn *fn = &a->functions[f];
+    if (fn->foreign || fn->interface_only || fn->is_generic || fn->asm_only || fn->is_main || fn->body_count == 0)
+      continue;
+    if (f == cov_fn) continue;
+    const char *path = NULL, *text = NULL; size_t length = 0, at = 0;
+    dyn_source_position(s, fn->name.start_byte, &path, &text, &length, &at);
+    if (!path || dyn_path_in_library(path) || strstr(path, "__dyn_harness.dyn")) continue;
+    el_fuzz_cov_block(a, cov_fn, &edge_seq, fn->body_start, fn->body_count, 0);
+    uint32_t bs = fn->body_start, bc = fn->body_count;
+    if (el_prepend_fuzz_hit(a, cov_fn, &edge_seq, &bs, &bc)) {
+      a->functions[f].body_start = bs;
+      a->functions[f].body_count = bc;
+    }
+  }
+}
+
 void sema_lower_errors_all(Sema *sema, DynAstProgram *a, const DynSource *s) {
   const DynOptimization *opt = s ? s->context.optimization : NULL;
   bool check_memory = opt && opt->check_memory && !s->context.runtime_support;
@@ -2342,6 +2470,7 @@ void sema_lower_errors_all(Sema *sema, DynAstProgram *a, const DynSource *s) {
     }
   }
   free(err_flags);
+  el_instrument_fuzz_cov(a, s);
   /* Lowering gave every reachable `break value` its loop. One left over is
      in a branch a compile-time condition dropped: keep its checked value as
      an inert statement so no break without a target remains. */

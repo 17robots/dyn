@@ -55,7 +55,8 @@ typedef enum {
   SRC_ALIGN,
   SRC_REGION,
   SRC_IN,
-  SRC_REGION_CLAUSE
+  SRC_REGION_CLAUSE,
+  SRC_RAW
 } ExpSourceKind;
 
 typedef enum {

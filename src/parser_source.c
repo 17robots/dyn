@@ -1107,6 +1107,11 @@ static uint32_t src_declaration(Parser *p) {
     parser_lex(p);
     return src_node(p, SRC_NO_RACE_CHECK, start, end, NONE);
   }
+  if (is(p, "#raw")) {
+    uint32_t start = p->token.start, end = p->token.end;
+    parser_lex(p);
+    return src_node(p, SRC_RAW, start, end, NONE);
+  }
   uint32_t start = p->token.start, child;
   bool public = take(p, "pub");
   uint32_t align_node = NONE;

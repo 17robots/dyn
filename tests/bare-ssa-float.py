@@ -13,6 +13,8 @@ negation preserve exact payload/sign bits. Float-to-integer inputs stay in
 range. Local/global memory is supported; checked arbitrary-pointer memory
 remains covered by fallback guards in bare-ssa.py.
 """
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import importlib.util
 import os
 from pathlib import Path
@@ -162,7 +164,7 @@ def main():
             work = Path(temporary)
             project = work/'source'
             project.mkdir()
-            (project/'main.dyn').write_text(src)
+            (project/'main.dyn').write_text(_with_raw(src))
             (work/'oracle.c').write_text(c)
             obj = work/'oracle.o'
             # One independent C object is used by both Dyn lowering modes.
