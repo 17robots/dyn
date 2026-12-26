@@ -22,10 +22,13 @@ const uint8_t parser_lex_cc[256] = {
     ['o'] = CC_ALPHA, ['p'] = CC_ALPHA, ['q'] = CC_ALPHA, ['r'] = CC_ALPHA | CC_ESCAPE,
     ['s'] = CC_ALPHA, ['t'] = CC_ALPHA | CC_ESCAPE, ['u'] = CC_ALPHA, ['v'] = CC_ALPHA,
     ['w'] = CC_ALPHA, ['x'] = CC_ALPHA, ['y'] = CC_ALPHA, ['z'] = CC_ALPHA,
-    [':'] = CC_EQ_PREFIX, ['+'] = CC_EQ_PREFIX, ['-'] = CC_EQ_PREFIX, ['*'] = CC_EQ_PREFIX,
-    ['/'] = CC_EQ_PREFIX, ['%'] = CC_EQ_PREFIX, ['&'] = CC_EQ_PREFIX, ['|'] = CC_EQ_PREFIX,
-    ['^'] = CC_EQ_PREFIX, ['!'] = CC_EQ_PREFIX, ['<'] = CC_EQ_PREFIX, ['>'] = CC_EQ_PREFIX,
-    ['='] = CC_EQ_PREFIX,
+    [':'] = CC_EQ_PREFIX | CC_PUNCT, ['+'] = CC_EQ_PREFIX | CC_PUNCT, ['-'] = CC_EQ_PREFIX | CC_PUNCT,
+    ['*'] = CC_EQ_PREFIX | CC_PUNCT, ['/'] = CC_EQ_PREFIX | CC_PUNCT, ['%'] = CC_EQ_PREFIX | CC_PUNCT,
+    ['&'] = CC_EQ_PREFIX | CC_PUNCT, ['|'] = CC_EQ_PREFIX | CC_PUNCT, ['^'] = CC_EQ_PREFIX | CC_PUNCT,
+    ['!'] = CC_EQ_PREFIX | CC_PUNCT, ['<'] = CC_EQ_PREFIX | CC_PUNCT, ['>'] = CC_EQ_PREFIX | CC_PUNCT,
+    ['='] = CC_EQ_PREFIX | CC_PUNCT,
+    ['('] = CC_PUNCT, [')'] = CC_PUNCT, ['['] = CC_PUNCT, [']'] = CC_PUNCT,
+    ['{'] = CC_PUNCT, ['}'] = CC_PUNCT, ['.'] = CC_PUNCT, [','] = CC_PUNCT, ['~'] = CC_PUNCT,
     ['\\'] = CC_ESCAPE, ['"'] = CC_ESCAPE, ['\''] = CC_ESCAPE,
 };
 void parser_fail(Parser *p, uint32_t offset, const char *message) {
@@ -82,31 +85,28 @@ static bool escape(Parser *p, uint32_t *i) {
   return false;
 }
 void parser_lex(Parser *p) {
-  const bool metered = p->work_remaining != NULL || (p->options && p->options->work != NULL);
-  if (p->tree->error || (metered && !parser_charge_slow(p, 1, p->offset))) {
+  if (!charge(p, 1, p->offset)) {
     p->token = (Token){p->offset, p->offset, END, false};
     return;
   }
+  const bool metered = p->work_remaining != NULL || (p->options && p->options->work != NULL);
   const char *const text = p->text;
   const uint32_t len = p->length;
   uint32_t i = p->offset;
+  uint32_t safe_end = !metered ? len : (p->scan_next < 1024 ? (len < 1024 ? len : 1024) : (p->scan_next > len ? len : (uint32_t)p->scan_next));
   bool saw_newline = false;
   if (i == 0 && len >= 2 && text[0] == '#' && text[1] == '!') {
     i = 2;
     while (i < len && text[i] != '\n') { if (metered && !parser_scan_byte(p, i)) return; ++i; }
   }
   for (;;) {
-    if (!metered) {
-      while (i < len && space((unsigned char)text[i])) {
-        if (text[i] == '\n') saw_newline = true;
-        ++i;
-      }
-    } else {
-      while (i < len && space((unsigned char)text[i])) {
+    while (i < len && space((unsigned char)text[i])) {
+      if (i >= safe_end) {
         if (!parser_scan_byte(p, i)) return;
-        if (text[i] == '\n') saw_newline = true;
-        ++i;
+        safe_end = p->scan_next > len ? len : (uint32_t)p->scan_next;
       }
+      if (text[i] == '\n') saw_newline = true;
+      ++i;
     }
     if (i + 1 < len && text[i] == '/') {
       if (text[i + 1] == '/') {
@@ -115,7 +115,17 @@ void parser_lex(Parser *p) {
           const char *nl = memchr(text + i, '\n', len - i);
           i = nl ? (uint32_t)(nl - text) : len;
         } else {
-          while (i < len && text[i] != '\n') { if (!parser_scan_byte(p, i)) return; ++i; }
+          for (;;) {
+            uint32_t chunk_end = safe_end < len ? safe_end : len;
+            if (i < chunk_end) {
+              const char *nl = memchr(text + i, '\n', chunk_end - i);
+              if (nl) { i = (uint32_t)(nl - text); break; }
+              i = chunk_end;
+            }
+            if (i >= len || text[i] == '\n') break;
+            if (!parser_scan_byte(p, i)) return;
+            safe_end = p->scan_next > len ? len : (uint32_t)p->scan_next;
+          }
         }
         continue;
       }
@@ -138,10 +148,12 @@ void parser_lex(Parser *p) {
   if (i == len) kind = END;
   else if (alpha((unsigned char)text[i])) {
     kind = NAME; ++i;
-    if (!metered) {
-      while (i < len && alnum((unsigned char)text[i])) ++i;
-    } else {
-      while (i < len && alnum((unsigned char)text[i])) { if (!parser_scan_byte(p, i)) return; ++i; }
+    while (i < len && alnum((unsigned char)text[i])) {
+      if (i >= safe_end) {
+        if (!parser_scan_byte(p, i)) return;
+        safe_end = p->scan_next > len ? len : (uint32_t)p->scan_next;
+      }
+      ++i;
     }
   } else if (digit((unsigned char)text[i]) || (text[i] == '.' && i + 1 < len && digit((unsigned char)text[i + 1]))) {
     kind = NUMBER;
@@ -226,7 +238,7 @@ void parser_lex(Parser *p) {
         ++i;
         if (((c == '.' && next == '.') || ((c == '<' || c == '>') && next == c)) &&
             i < p->length && p->text[i] == '=') ++i;
-      } else if (!c || !strchr("()[]{}.,:+-*/%&|^!~<>=", c)) {
+      } else if (!(parser_lex_cc[c] & CC_PUNCT)) {
         kind = BAD; parser_fail(p, start, "unexpected character");
       }
     }
@@ -731,9 +743,14 @@ static bool prescan_generic_args(const Parser *p, const Parser *at_lt, bool for_
 static bool struct_start(Parser *p) {
   if (p->tree->error) return false;
   if (p->no_struct_literal) return false;
-  if (is(p, ".")) return parser_src_next_is(p, "{");
-  if (is(p, "true") || is(p, "false") || is(p, "nil")) return false;
+  if (p->token.kind == PUNCT) return is(p, ".") && parser_src_next_is(p, "{");
   if (p->token.kind != NAME) return false;
+  uint32_t peek = p->offset;
+  while (peek < p->length && (p->text[peek] == ' ' || p->text[peek] == '\t')) ++peek;
+  if (peek >= p->length) return false;
+  unsigned char ch = (unsigned char)p->text[peek];
+  if (ch != '{' && ch != '.' && ch != '<' && ch != '/') return false;
+  if (is(p, "true") || is(p, "false") || is(p, "nil")) return false;
   Parser probe = *p;
   ExpTree scratch = {0}; probe.tree = &scratch;
   parser_lex(&probe);
@@ -839,6 +856,47 @@ static uint32_t parse(Parser *p, int minimum) {
                 token.start, token.end, NONE, (Token){0});
     return expression_tail(p, left, false, minimum);
   }
+  /* Fast path for identifiers and word keywords: skips all #builtin and punct checks. */
+  if (token.kind == NAME) {
+    if (struct_start(p)) {
+      left = aggregate(p);
+    } else {
+      unsigned char c0 = (unsigned char)p->text[token.start];
+      if (c0 == 'f' && parser_fn_type_start(p)) {
+        left = parser_src_fn_literal(p);
+        primary = true;
+      } else if (c0 == 't' && is(p, "try")) {
+        parser_lex(p);
+        uint32_t child = parser_expression(p, 12);
+        if (child != NONE) left = parser_node(p, EXP_TRY, token.start, p->tree->nodes[child].end, child, token);
+      } else if (c0 == 'r' && region_config_start(p)) {
+        parser_lex(p); expect(p, "(");
+        uint32_t first = NONE, last = NONE;
+        parser_region_parse_options(p, &first, &last, false);
+        uint32_t end = p->token.end; expect(p, ")");
+        left = parser_node(p, EXP_REGION_CONFIG, token.start, end, first, (Token){0});
+        primary = true;
+      } else if (c0 == 'i' && is(p, "if")) {
+        parser_fail(p, token.start, "`if` is a statement, not an expression");
+        return NONE;
+      } else if (c0 == 'c' && is(p, "case")) {
+        parser_fail(p, token.start, "`case` is a statement, not an expression");
+        return NONE;
+      } else if ((c0 == 'p' && is(p, "packed")) || (c0 == 'u' && is(p, "union"))) {
+        parser_fail(p, token.start, "reserved keyword cannot be a name");
+        return NONE;
+      } else {
+        ExpKind kind = EXP_NAME;
+        if ((c0 == 't' && is(p, "true")) || (c0 == 'f' && is(p, "false"))) kind = EXP_BOOL;
+        else if (c0 == 'n' && is(p, "nil")) kind = EXP_NIL;
+        else primary = true;
+        parser_lex(p);
+        left = parser_node(p, kind, token.start, token.end, NONE, (Token){0});
+      }
+    }
+    if (primary) mark(p, left, EXP_PRIMARY);
+    return expression_tail(p, left, primary, minimum);
+  }
   if (is(p, "[") || struct_start(p)) {
     left = aggregate(p);
   } else if (take(p, ".")) {
@@ -869,6 +927,12 @@ static uint32_t parse(Parser *p, int minimum) {
     p->no_struct_literal = prev_no_struct;
     uint32_t end = p->token.end;
     expect(p, ")"); left = parser_node(p, EXP_GROUP, token.start, end, child, (Token){0}); primary = true;
+  } else if (is(p, "-") || is(p, "&") || is(p, "!") || is(p, "~")) {
+    parser_lex(p); uint32_t child = parser_expression(p, 12);
+    if (child != NONE) left = parser_node(p, EXP_PREFIX, token.start, p->tree->nodes[child].end, child, token);
+  } else if (token.kind != PUNCT || p->text[token.start] != '#') {
+    parser_fail(p, token.start, "expected expression");
+    return NONE;
   } else if (is(p, "#wrapping")) {
     /* #wrapping(expr): its integer arithmetic wraps, even under --check-overflow. */
     parser_lex(p); expect(p, "(");
@@ -883,31 +947,15 @@ static uint32_t parse(Parser *p, int minimum) {
       left = mark(p, parser_node(p, EXP_GROUP, token.start, end, child, (Token){0}), EXP_WRAPPING);
       primary = true;
     }
-  } else if (parser_fn_type_start(p)) {
-    left = parser_src_fn_literal(p);
-    primary = true;
-  } else if (is(p, "if")) {
-    parser_fail(p, token.start, "`if` is a statement, not an expression");
-    return NONE;
   } else if (is(p, "#if")) {
     parser_fail(p, token.start, "`#if` is a statement, not an expression");
     return NONE;
   } else if (is(p, "#for")) {
     parser_fail(p, token.start, "`#for` is a statement, not an expression");
     return NONE;
-  } else if (is(p, "case")) {
-    parser_fail(p, token.start, "`case` is a statement, not an expression");
-    return NONE;
   } else if (is(p, "#case")) {
     parser_fail(p, token.start, "`#case` is a statement, not an expression");
     return NONE;
-  } else if (is(p, "try")) {
-    parser_lex(p);
-    uint32_t child = parser_expression(p, 12);
-    if (child != NONE) left = parser_node(p, EXP_TRY, token.start, p->tree->nodes[child].end, child, token);
-  } else if (is(p, "-") || is(p, "&") || is(p, "!") || is(p, "~")) {
-    parser_lex(p); uint32_t child = parser_expression(p, 12);
-    if (child != NONE) left = parser_node(p, EXP_PREFIX, token.start, p->tree->nodes[child].end, child, token);
   } else if (is(p, "#instance")) {
     parser_fail(p, token.start, "#instance was removed: write f<T> instead");
     return NONE;
@@ -1236,26 +1284,15 @@ static uint32_t parse(Parser *p, int minimum) {
     if (a1 != NONE && !p->tree->error) p->tree->nodes[a1].next = a2;
     left = parser_node(p, EXP_UPSERT, token.start, end, a0, (Token){0});
     primary = true;
-  } else if (region_config_start(p)) {
-    parser_lex(p); expect(p, "(");
-    uint32_t first = NONE, last = NONE;
-    parser_region_parse_options(p, &first, &last, false);
-    uint32_t end = p->token.end; expect(p, ")");
-    left = parser_node(p, EXP_REGION_CONFIG, token.start, end, first, (Token){0});
-    primary = true;
+  } else if (is(p, "#reverse")) {
+    parser_fail(p, token.start, "#reverse was removed: write a condition loop, `i := items.len` then `for i > 0 { i -= 1; ... }`");
+    return NONE;
+  } else if (is(p, "#adopt")) {
+    parser_fail(p, token.start, "#adopt was removed: use a struct-owned `mem: region` with `#take`, or `in out { #clone(...) }`");
+    return NONE;
   } else {
-    ExpKind kind = EXP_NAME;
-    if (is(p, "packed") || is(p, "union")) { parser_fail(p, token.start, "reserved keyword cannot be a name"); return NONE; }
-    if (token.kind == NUMBER) kind = EXP_NUMBER;
-    else if (token.kind == STRING) kind = EXP_STRING;
-    else if (token.kind == CHARACTER) kind = EXP_CHAR;
-    else if (token.kind == NAME && (is(p, "true") || is(p, "false"))) kind = EXP_BOOL;
-    else if (token.kind == NAME && is(p, "nil")) kind = EXP_NIL;
-    else if (token.kind == NAME) primary = true;
-    else if (is(p, "#reverse")) { parser_fail(p, token.start, "#reverse was removed: write a condition loop, `i := items.len` then `for i > 0 { i -= 1; ... }`"); return NONE; }
-    else if (is(p, "#adopt")) { parser_fail(p, token.start, "#adopt was removed: use a struct-owned `mem: region` with `#take`, or `in out { #clone(...) }`"); return NONE; }
-    else { parser_fail(p, token.start, "expected expression"); return NONE; }
-    parser_lex(p); left = parser_node(p, kind, token.start, token.end, NONE, (Token){0});
+    parser_fail(p, token.start, "expected expression");
+    return NONE;
   }
   if (primary) mark(p, left, EXP_PRIMARY);
   return expression_tail(p, left, primary, minimum);

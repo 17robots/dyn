@@ -1676,11 +1676,12 @@ typedef struct {
   bool failed;
 } InstanceScan;
 #ifndef _WIN32 /* Windows builds scan serially (compact_create_instances_parallel). */
-static void instance_scan_node(InstanceScan *w, CompactNode n, unsigned depth) {
-  if (compact_null(n) || depth > 2048 || w->failed) return;
-  uint16_t k = compact_kind(n);
+static void instance_scan_id(InstanceScan *w, CompactNode base, const ExpNode *nodes, uint32_t id, unsigned depth) {
+  if (id == UINT32_MAX || depth > 2048 || w->failed) return;
+  const ExpNode *en = &nodes[id];
+  uint16_t k = en->kind;
   if (k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE ||
-      k == EXP_MAP_TYPE || (k == EXP_ARRAY_TYPE && ast_compact_flag(n, EXP_DYN_ARRAY))) {
+      k == EXP_MAP_TYPE || (k == EXP_ARRAY_TYPE && (en->flags & EXP_DYN_ARRAY))) {
     if (w->count == w->capacity) {
       size_t capacity = w->capacity ? w->capacity * 2 : 64;
       CompactNode *found = realloc(w->found, capacity * sizeof(*found));
@@ -1688,14 +1689,23 @@ static void instance_scan_node(InstanceScan *w, CompactNode n, unsigned depth) {
       w->found = found;
       w->capacity = capacity;
     }
-    w->found[w->count++] = n;
+    CompactNode hit = base;
+    hit.id = id;
+    w->found[w->count++] = hit;
   }
-  for (CompactNode c = compact_first(n); !compact_null(c); c = compact_next(c))
-    instance_scan_node(w, c, depth + 1);
+  for (uint32_t c = en->first; c != UINT32_MAX; c = nodes[c].next) {
+    const ExpNode *cn = &nodes[c];
+    if (cn->first != UINT32_MAX || cn->kind == EXP_FALLIBLE_TYPE)
+      instance_scan_id(w, base, nodes, c, depth + 1);
+  }
 }
 static void *instance_scan(void *data) {
   InstanceScan *w = data;
-  for (size_t i = w->begin; i < w->end && !w->failed; ++i) instance_scan_node(w, w->jobs[i].block, 0);
+  for (size_t i = w->begin; i < w->end && !w->failed; ++i) {
+    CompactNode blk = w->jobs[i].block;
+    if (blk.tree && blk.tree->has_compound_types && blk.id < blk.tree->count)
+      instance_scan_id(w, blk, blk.tree->nodes, blk.id, 0);
+  }
   ast_type_hashes_reset();
   return NULL;
 }
@@ -1822,6 +1832,11 @@ static bool compact_create_instances_parallel(const BodyJob *jobs, size_t count,
   return false;
 #else
   if (workers < 2) return false;
+  bool any_compound = false;
+  for (size_t i = 0; i < count; ++i) {
+    if (jobs[i].block.tree && jobs[i].block.tree->has_compound_types) { any_compound = true; break; }
+  }
+  if (!any_compound) return true;
   /* Build the name indexes now so the scan only reads them. */
   (void)ast_find_struct(a, (DynSpan){0}, s);
   if (a->allocation_failed) return false;

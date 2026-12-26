@@ -8,10 +8,10 @@ direct register splats for uniform 128-bit vector literals, 3-operand FMA coales
 `<=u` (`CC_BE`/`CC_AE`) sub-offset overflow/bounds proving, constant-index folding in `ssa_addressing`,
 `has_fn_literal` prescan gating, and register-blocked SIMD `core/math/linalg` microkernels:
 
-- **Compile-time & binary footprint (vs `ppwnozkr`, 36k-LOC scale benchmark):**
-  - Compiler binary: `+148 KiB` (`+1.2%`).
-  - 36k-LOC `--release`: `+0.2 ms` (`+1.1%`), `-0.4 MiB` peak RSS, `0` bytes added to output binary.
-  - 36k-LOC `check`: `+0.9 ms` (`+7.7%`, reduced from `+18.5%` after gating `compact_prescan_fn_literals` via `has_fn_literal`).
+- **Compile-time & binary footprint (vs `ppwnozkr`, Ryzen 9 9950X, cold `--no-cache`):**
+  - Compiler binary: `+148 KiB` (`+1.2%`); `0` bytes added to output binaries that don't use new modules.
+  - 36k-LOC `check`: `12.44 ms` → **`10.80 ms`** (**`-13.2%`**, `load` `-23.6%`), and 100k-LOC `check`: `23.55 ms` → **`22.53 ms`** (**`-4.3%`**, `load` `-21.3%`) after adding fast-path `NAME`/first-char dispatch in `parse()`, same-line peek gating in `struct_start()`, inline `charge()` / chunked `safe_end` scanning and `CC_PUNCT` lookup in `parser_lex()`, `has_compound_types` gating on parallel `instance_scan`, `has_fn_literal` prescan gating, `has_custom_maps` gating in `can_convert()`, and union-packing `DynAstFn.enclosing_fn_plus1`.
+  - 36k-LOC `--release` (`--emit-object`): `24.06 ms` → **`23.46 ms`** (**`-2.5%`**, `-0.4 MiB` peak RSS); 100k-LOC `--release` (`--emit-object`): `51.69 ms` → **`48.66 ms`** (**`-5.9%`**).
 - **General SIMD & standard O3 suite:**
   - User 128-bit `core/simd` loops: **14×–25× faster** automatically (eliminating stack store-forwarding stalls, 4× stack splat writes, inner-loop `lea`s, and redundant sub-offset bounds/overflow checks).
   - 10-kernel `o3-baseline` suite: **~4–5% faster** overall (`utf8` **+25%**, beating both Clang `-O3` and GCC `-O3`); geomean **`0.555×`** vs Clang `-O3` and **`0.661×`** vs GCC `-O3`.

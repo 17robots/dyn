@@ -436,8 +436,11 @@ typedef struct {
   bool asm_only, asm_ends, asm_kept;
   /* A generic is a template: never checked or emitted. An instance is an ordinary function whose body is lowered on first use. */
   bool is_generic, is_instance, body_pending, is_anon, sema_checked;
-  uint32_t generic, instance;
-  uint32_t enclosing_fn_plus1; /* 0 if top-level; enclosing DynAstFn id + 1 for inline fn literals */
+  uint32_t generic;
+  union {
+    uint32_t instance;
+    uint32_t enclosing_fn_plus1; /* when is_anon: enclosing DynAstFn id + 1 */
+  };
   uint64_t module_owner;
   DynType variadic_type;
   uint32_t variadic_local_id;
@@ -701,6 +704,7 @@ typedef struct {
   uint32_t *anon_fn_ids;
   size_t anon_fn_count, anon_fn_capacity;
   uint32_t current_lowering_fn_plus1;
+  bool has_custom_maps;
 } DynAstProgram;
 
 bool dyn_ast_lower_compact(const DynSource *, DynAstProgram *, unsigned *, const char *owner_key);

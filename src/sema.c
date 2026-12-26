@@ -1980,7 +1980,7 @@ static bool can_convert(Sema *sema, DynAstProgram *a, DynType from,
     return true;
   if (lossless(sema, from, to))
     return true;
-  if (same_custom_map(a, from, to))
+  if (a->has_custom_maps && same_custom_map(a, from, to))
     return true;
   if (sema_type_is_error_union(a, to) && dyn_type_is_enum(from) &&
       !sema_type_is_fallible(a, from) && error_is_subset(a, from, to))
@@ -1992,7 +1992,7 @@ static bool can_convert(Sema *sema, DynAstProgram *a, DynType from,
   if (f && t) {
     if (f->pointee == t->pointee && !f->is_const && t->is_const)
       return true;
-    if (same_custom_map(a, f->pointee, t->pointee) && (!f->is_const || t->is_const))
+    if (a->has_custom_maps && same_custom_map(a, f->pointee, t->pointee) && (!f->is_const || t->is_const))
       return true;
     return false;
   }
@@ -6699,7 +6699,7 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
             }
           }
         }
-        enc_p1 = ef->enclosing_fn_plus1;
+        enc_p1 = ef->is_anon ? ef->enclosing_fn_plus1 : 0;
       }
       if (captured) {
         error_format(name, s, errors,

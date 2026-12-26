@@ -19,6 +19,7 @@ typedef struct {
   uint32_t max_depth; /* UINT32_MAX when not precomputed (e.g., adopted tree) */
   bool has_reflection;
   bool has_fn_literal;
+  bool has_compound_types;
 } ExpSnapshotTree;
 
 /* Copy the exact source revision and parse it before publication. The returned

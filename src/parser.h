@@ -116,6 +116,7 @@ typedef struct {
   uint32_t max_depth;
   bool has_reflection;
   bool has_fn_literal;
+  bool has_compound_types;
 } ExpTree;
 /* No recovery or partial success. Syntax errors are reported at the first
    failure; error_offset is the start of the offending token. Error offsets are byte offsets in source.

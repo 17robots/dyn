@@ -404,8 +404,8 @@ DynType ast_compact_type(CompactNode n, const DynSource *s, DynAstProgram *a) {
     DynType mt = dyn_ast_intern_map(a, kt, vt, hsp, esp, s);
     if (mt != DYN_TYPE_ERROR && dyn_type_is_struct(mt)) {
       DynAstStruct *ms = &a->structs[mt - DYN_TYPE_STRUCT_BASE];
-      if (hfn_id != UINT32_MAX && ms->map_hash_fn == UINT32_MAX) ms->map_hash_fn = hfn_id;
-      if (efn_id != UINT32_MAX && ms->map_eq_fn == UINT32_MAX) ms->map_eq_fn = efn_id;
+      if (hfn_id != UINT32_MAX && ms->map_hash_fn == UINT32_MAX) { ms->map_hash_fn = hfn_id; a->has_custom_maps = true; }
+      if (efn_id != UINT32_MAX && ms->map_eq_fn == UINT32_MAX) { ms->map_eq_fn = efn_id; a->has_custom_maps = true; }
     }
     return mt;
   }
@@ -515,8 +515,8 @@ static DynType compact_case_type(CompactNode n, const DynSource *s, DynAstProgra
     DynType mt = dyn_ast_intern_map(a, kt, vt, hsp, esp, s);
     if (mt != DYN_TYPE_ERROR && dyn_type_is_struct(mt)) {
       DynAstStruct *ms = &a->structs[mt - DYN_TYPE_STRUCT_BASE];
-      if (hfn_id != UINT32_MAX && ms->map_hash_fn == UINT32_MAX) ms->map_hash_fn = hfn_id;
-      if (efn_id != UINT32_MAX && ms->map_eq_fn == UINT32_MAX) ms->map_eq_fn = efn_id;
+      if (hfn_id != UINT32_MAX && ms->map_hash_fn == UINT32_MAX) { ms->map_hash_fn = hfn_id; a->has_custom_maps = true; }
+      if (efn_id != UINT32_MAX && ms->map_eq_fn == UINT32_MAX) { ms->map_eq_fn = efn_id; a->has_custom_maps = true; }
     }
     return mt;
   }

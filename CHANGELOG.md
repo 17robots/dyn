@@ -16,7 +16,7 @@ servers so they pick up the new `dyn`.
 ## 0.1.0-preview.92
 
 - **Compiler language upgrades (`src/parser*.c`, `src/ast_compact*.c`, `src/sema.c`, `src/sema_ctfe.c`, `src/sema_maps.c`, `src/ir.c`, `src/backend/dwarf.c`, `src/lsp_*.c`):**
-  - Add non-capturing inline function literals (`fn(params) R { ... }`, optionally `in region`), lowering to plain function pointers with zero allocation, rejecting local captures, and supported across parser, parallel/serial AST lowering, sema, IR, `--emit-c`, LSP, and `tree-sitter-dyn` (gated via `has_fn_literal` so files without inline literals incur zero prescan overhead).
+  - Add non-capturing inline function literals (`fn(params) R { ... }`, optionally `in region`), lowering to plain function pointers with zero allocation, rejecting local captures, and supported across parser, parallel/serial AST lowering, sema, IR, `--emit-c`, LSP, and `tree-sitter-dyn` (with `has_fn_literal`/`has_compound_types`/`has_custom_maps` gating, `NAME`/first-char `parse()` dispatch, `struct_start` peek, and inline `charge()`/`CC_PUNCT` lexer fast paths cutting 36k-LOC `check` by `-13.2%` and 100k-LOC `--release` by `-5.9%` vs Stage 10).
   - Add bounded pure-function compile-time evaluation (`src/sema_ctfe.c`) for `const` values, lookup tables (CRC32, pure-Dyn `core/math` LUTs, lexer DFAs), cross-module `pub const`, and `#assert`.
   - Harden `map[K]V` keys with padding-safe structural field-by-field hashing and equality for plain structs and fixed arrays, plus custom `map[K, hash_fn, eq_fn]V` hooks supporting inline `fn` literals and cross-module type equivalence.
   - Emit per-iteration DWARF line rows and `DW_TAG_lexical_block` scopes for `#for` unrolls so debuggers step cleanly through compile-time expanded loops.

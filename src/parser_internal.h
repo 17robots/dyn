@@ -28,6 +28,7 @@ enum {
   CC_HEX = 8,
   CC_EQ_PREFIX = 16,
   CC_ESCAPE = 32,
+  CC_PUNCT = 64,
 };
 
 extern const uint8_t parser_lex_cc[256];
@@ -65,7 +66,10 @@ bool parser_src_next_is(Parser *p, const char *word);
 bool parser_src_packed(Parser *p);
 
 static inline bool charge(Parser *p, uint64_t units, uint32_t offset) {
-  if (!p->tree->error && !p->work_remaining && !(p->options && p->options->work)) return true;
+  if (!p->tree->error && (!p->options || !p->options->work)) {
+    if (!p->work_remaining) return true;
+    if (*p->work_remaining >= units) { *p->work_remaining -= units; return true; }
+  }
   return parser_charge_slow(p, units, offset);
 }
 static inline bool at(Parser *p, uint32_t offset, const char *s) {

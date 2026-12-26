@@ -1691,6 +1691,8 @@ DynType dyn_ast_intern_map(DynAstProgram *a, DynType key_type, DynType val_type,
                      .is_map = true, .key_type = key_type, .val_type = val_type,
                      .entry_type = entry_t, .map_hash_span = hash_span, .map_eq_span = eq_span,
                      .map_hash_fn = UINT32_MAX, .map_eq_fn = UINT32_MAX};
+  if (hash_span.end_byte > hash_span.start_byte || eq_span.end_byte > eq_span.start_byte)
+    a->has_custom_maps = true;
   uint32_t id = (uint32_t)a->struct_count;
   a->structs[a->struct_count++] = st;
   if (!a->structs_open && !a->filling_instances && !is_open) {

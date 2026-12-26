@@ -1204,7 +1204,7 @@ bool exp_parse_source_with_options(const char *source, size_t length, ExpTree *t
 bool parser_finish_tree(Parser *p, uint32_t root) {
   ExpTree *tree = p->tree;
   uint32_t id = root, depth = 0, max_depth = 0;
-  bool has_reflection = false, has_fn_literal = false;
+  bool has_reflection = false, has_fn_literal = false, has_compound_types = false;
   tree->nodes[root].parent = NONE;
   for (;;) {
     ExpNode *n = &tree->nodes[id];
@@ -1218,6 +1218,10 @@ bool parser_finish_tree(Parser *p, uint32_t root) {
           (c->kind == EXP_NAME && c->start < p->length && p->text[c->start] == '#'))
         has_reflection = true;
       if (c->kind == EXP_FN_LITERAL) has_fn_literal = true;
+      if (c->kind == EXP_GENERIC_TYPE || c->kind == EXP_UNION_TYPE ||
+          c->kind == EXP_FALLIBLE_TYPE || c->kind == EXP_MAP_TYPE ||
+          (c->kind == EXP_ARRAY_TYPE && (c->flags & EXP_DYN_ARRAY)))
+        has_compound_types = true;
       switch (n->kind) {
       case EXP_CALL:
         if (child != n->first) c->field = EXP_ROLE_CALL_ARGS;
@@ -1260,6 +1264,7 @@ bool parser_finish_tree(Parser *p, uint32_t root) {
   tree->max_depth = max_depth;
   tree->has_reflection = has_reflection;
   tree->has_fn_literal = has_fn_literal;
+  tree->has_compound_types = has_compound_types;
   return true;
 }
 
